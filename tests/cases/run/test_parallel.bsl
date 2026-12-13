@@ -53,7 +53,7 @@ test "别的测试照跑" for ([3]i32{ 1, 2, 3 }) |x| {
     try #expect(x > 0);
 }
 
-@serial
+@tag(.serial)
 test "@serial 的单独跑" {
     try #expect(#atomic_load(&running, .seq_cst) == 0);
 }

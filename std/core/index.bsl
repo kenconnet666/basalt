@@ -11,6 +11,7 @@ pub import .collections;
 pub import .collections.{List, HashMap, Set, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap, SoA};
 pub import .hash;
 pub import .diag.testing;
+pub import .diag.test_tags;
 pub import .fmt.schema;
 pub import .fmt.json;
 pub import .math.time;

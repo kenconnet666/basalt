@@ -1312,7 +1312,7 @@ fn same(a: mem.Allocator, cc: *const capi.Compiler, path: []const u8) !bool {
     return lexer.same_dump(path, mine, theirs);
 }
 
-@slow // 装全仓库的包和用例要半分钟（用户 2026-12-11：长的不进 CI）；改了装模块（这个文件或 C++ 的 build/package.cpp）时跑 basalt test --slow
+@tag(.slow) // 装全仓库的包和用例要半分钟（用户 2026-12-11：长的不进 CI）；改了装模块（这个文件或 C++ 的 build/package.cpp）时跑 basalt test --slow
 test "自举的装模块：仓库里的包（std 的、selfhost、engine、用例的包）和每四个散文件的用例，和 C++ 版装得一样：包、模块、前缀、import 的落点、兄弟、index 链" {
     const a = testing.allocator();
     const lib = try process.env_var(a, "BASALT_LIB");

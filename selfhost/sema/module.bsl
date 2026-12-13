@@ -136,11 +136,16 @@ fn collect(c: *Checker) void {
             .import_decl => |imp| import_one(c, n, imp),
             .comptime_expr => c.ct_decls.push(c.al(), n).!,
             .test_decl => |t| {
-                for (t.attrs) |a| { // 认 @allow、@slow、@serial
-                    if (a.name != "slow" and a.name != "serial") {
+                for (t.attrs) |a| { // 认 @allow、@tag(.名字, …)（slow、serial 是运行器认的标签）
+                    if (a.name == "tag") {
+                        var names = a.args.len != 0;
+                        for (a.args) |x| names = names and x.data == .enum_lit;
+                        if (!names) c.err("S025", c.at(a.span), "'@tag' takes tag names: '@tag(.ci, .net)'");
+                    } else if (a.name == "slow" or a.name == "serial") { // 用户 2026-12-12 定统一成 @tag
+                        c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{a.name}' is a tag now: write '@tag(.{a.name})'").!);
+                        c.fix(fmt.alloc_print(c.al(), $"write @tag(.{a.name})").!, c.at(a.span), fmt.alloc_print(c.al(), $"@tag(.{a.name})").!);
+                    } else {
                         other_attr(c, a, "a test");
-                    } else if (a.args.len != 0) {
-                        c.err("S025", c.at(a.span), if (a.name == "slow") "'@slow' takes no arguments" else "'@serial' takes no arguments");
                     }
                 }
                 // 普通构建里没有测试的代码，也不查；测试构建里只要根包的
@@ -498,7 +503,7 @@ test "自举的收名字：检查的用例（sema/ 的散文件和包）收完�
     try compare_names(entries);
 }
 
-@slow // 装全仓库的包和每个散文件的用例要半分钟以上（长的不进 CI）；改了收名字（这个文件或 C++ 的 check/module.cpp）时跑 basalt test --slow
+@tag(.slow) // 装全仓库的包和每个散文件的用例要半分钟以上（长的不进 CI）；改了收名字（这个文件或 C++ 的 check/module.cpp）时跑 basalt test --slow
 test "自举的收名字：仓库里的包（std 的、selfhost、engine、用例的包）和每个散文件的用例，收完名字和 C++ 版一样" {
     const lib = try process.env_var(testing.allocator(), "BASALT_LIB");
     if (lib == null) return;

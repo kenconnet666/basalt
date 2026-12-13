@@ -825,6 +825,6 @@ bool Checker::unaligned_place(const hir::Expr *e) {
 
 llvm::ArrayRef<bs::StringRef> bs::attribute_names() {
     static const StringRef all[] = {"allow", "inline", "cold", "hot", "export", "section", "deprecated", "align", "layout", "releases",
-                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow", "serial"};
+                                    "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "slow", "serial", "tag"};
     return all;
 }

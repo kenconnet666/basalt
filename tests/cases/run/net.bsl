@@ -1,7 +1,7 @@
 // 网络（std.md 第 3.3 节）：同一段 TCP 回显的代码跑在阻塞版（一个连接一个线程）和事件版（一个连接一个协程，IOCP / io_uring）上；
 // 端口给 0 让系统挑；对方关了读到 0；连没人听的端口是 error.connection_refused；地址的解析；DNS（io.lookup）；
 // io.run_blocking 在另一个线程上跑阻塞的调用，事件版的循环照跑别的协程
-// #slow：睡 100 ms 时别的协程得跑起来（看时间），不进 CI
+// #tags: slow：睡 100 ms 时别的协程得跑起来（看时间），不进 CI
 // #output: parse 127.0.0.1:8080 true | [::1]:443 true | bad false false false
 // #output: blocking: 3 clients echoed 18 bytes | refused
 // #output: blocking: localhost true | .invalid true | run_blocking 5, others ran true

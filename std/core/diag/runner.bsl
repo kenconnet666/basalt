@@ -1,9 +1,9 @@
 //*
 测试程序的运行器（docs/build.md 第 3 节）：生成的 main 调这里导出的 bs_test_main；测试构建自动读进来（测试的文件不用 import）。
 
-按名字片段筛选；几个线程同时跑（默认逻辑核数，`--test-threads=n` 改；有调试器挂着时一个个在主线程上跑），
-每个测试的输出（io.print、#expect 和 panic 的说明、泄漏的报告）攒着，跑完按测试的先后打出来；`@serial` 的等并行的跑完
-一个个跑（改全局状态的：环境变量、当前目录、固定的端口）；`@slow` 的 `--slow` 才跑；`--format=json` 时每个测试打
+按名字片段和标签筛选（std.core.test_tags：--tags=ci,!slow）；几个线程同时跑（默认逻辑核数，`--test-threads=n` 改；有调试器挂着时一个个在主线程上跑），
+每个测试的输出（io.print、#expect 和 panic 的说明、泄漏的报告）攒着，跑完按测试的先后打出来；serial 标签的等并行的跑完
+一个个跑（改全局状态的：环境变量、当前目录、固定的端口）；slow 标签的默认不跑；`--format=json` 时每个测试打
 started / ok / failed 事件（编辑器的测试视图读，格式同 Rust 的 libtest）。
 在一个线程上跑一个测试、接住 panic、查泄漏、攒输出是运行时做的（basalt_rt.c 的 bs_test_call、bs_capture_*）。
 *//
@@ -17,6 +17,7 @@ import std.core.concurrent.thread;
 import std.core.concurrent.sync;
 import std.core.collections.{List};
 import std.core.collections.sort;
+import std.core.diag.test_tags.{TagFilter, has};
 
 // #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {
@@ -130,11 +131,9 @@ const Test = struct {
     cases: u32,
     fuzz: ?*anyopaque, // 模糊测试块：语料里的每个文件跑一遍
     corpus: ?[*:0]const u8,
-    flags: u32,
+    tags: [*:0]const u8, // 逗号分开的标签（@tag）
 };
 
-const slow_flag: u32 = 1;
-const serial_flag: u32 = 2;
 const panicked_bit: u32 = 1;
 
 extern fn bs_test_init() void;
@@ -358,7 +357,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     bs_test_init();
     const a = mem.c_allocator();
     var json = false;
-    var slow = false;
+    var by_tag = TagFilter{};
+    defer by_tag.deinit(a);
     var threads: usize = 0;
     var filters: List([]const u8) = .{};
     defer filters.deinit(a);
@@ -366,8 +366,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         const arg = c.span(argv[i]);
         if (arg == "--format=json") {
             json = true;
-        } else if (arg == "--slow") {
-            slow = true;
+        } else if (by_tag.arg(a, arg)) { // --tags=…、--slow
         } else if (arg == "--bless") {
             bless = true;
         } else if (arg.starts_with("--test-threads=")) {
@@ -389,11 +388,11 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     for (0..count) |i| {
         const t = &tests[i];
         const name = c.span(t.name);
-        if ((t.flags & slow_flag) != 0 and !slow) {
+        if (!by_tag.selects(c.span(t.tags))) {
             if (selected(name, filters.items)) skipped += 1;
             continue;
         }
-        const serial = (t.flags & serial_flag) != 0;
+        const serial = has(c.span(t.tags), "serial");
         if (t.fuzz != null) {
             add_corpus(a, &jobs, t, name, filters.items, serial);
             continue;
@@ -444,7 +443,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     if (json) {
         w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n") catch {};
     } else if (skipped > 0) {
-        w.print($"{r.passed} passed, {r.failed} failed, {skipped} slow skipped (basalt test --slow runs them)\n") catch {};
+        w.print($"{r.passed} passed, {r.failed} failed, {skipped} skipped ({by_tag.hint()})\n") catch {};
     } else {
         w.print($"{r.passed} passed, {r.failed} failed\n") catch {};
     }

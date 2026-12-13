@@ -320,7 +320,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.time_trace = true;
         } else if (x == "--remarks" and what == "build") {
             opts.remarks = true;
-        } else if ((x == "--slow" or x == "--bless") and what == "test") { // 交给测试程序（运行器认）
+        } else if ((x == "--slow" or x == "--bless" or x.starts_with("--tags=")) and what == "test") { // 交给测试程序（运行器认）
             pass.push(a, x).!;
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;

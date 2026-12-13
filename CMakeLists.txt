@@ -41,8 +41,10 @@ if(WIN32)
     endforeach()
     # 运行时要的几个 DLL 拷到 exe 旁边（直接跑、调试器里起都找得到）
     get_filename_component(BASALT_TOOLCHAIN_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
-    # 编辑器的 basalt lsp 开着时 basalt.exe 被占着：链接前改个名再写（tools/unlock_exe.cmake）
-    add_custom_command(TARGET basalt PRE_LINK COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:basalt> -P ${CMAKE_SOURCE_DIR}/tools/unlock_exe.cmake VERBATIM)
+    # 编辑器的 basalt lsp 开着时 basalt.exe 和它载进来的 basalt.dll 被占着：链接前改个名再写（tools/unlock_exe.cmake）
+    foreach(t basalt basalt_lib)
+        add_custom_command(TARGET ${t} PRE_LINK COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${t}> -P ${CMAKE_SOURCE_DIR}/tools/unlock_exe.cmake VERBATIM)
+    endforeach()
     foreach(dll libLLVM-23.dll libclang-cpp.dll libc++.dll libunwind.dll)
         add_custom_command(TARGET basalt POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BASALT_TOOLCHAIN_BIN}/${dll} $<TARGET_FILE_DIR:basalt>)
     endforeach()

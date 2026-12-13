@@ -384,8 +384,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
 | `@target(.{ "avx512f", "avx2,fma" })` | 函数 | 多版本（第十五批，同 GCC 的 `target_clones`）：每组特性编一个版本（`f.avx512f`、`f.avx2_fma`，`"target-features"` 各是各的）、再加一个默认的（`f.default`），各自查体（`#lanes` 按各自的宽度）；`f` 本身是分派：第一次调时按写的先后挑第一个这台机器支持的（`#cpu_supports`），存进 `f.impl`，之后直接跳过去（`musttail`，参数原样转）。编译期调到时跑默认的。不能是 `inline fn`、导出的、泛型的；贴进版本里的 `inline fn` 按贴到的版本算，别的函数照它自己的目标 |
 | `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意） |
-| `@slow` | 测试块 | 默认不跑，`basalt test --slow` 才跑（长的、压测的、看时间的不进 CI，[build.md](build.md) 第 3 节）；不生成别的东西 |
-| `@serial` | 测试块 | 不和别的测试同时跑：等并行的都跑完，再一个个在主线程上跑（改全局状态的：环境变量、当前目录、固定的文件名或端口；build.md 第 3 节） |
+| `@tag(.ci, .net)` | 测试块 | 测试的标签，一个或几个（`basalt test --tags=ci,!slow` 按它选；运行器认 slow：默认不跑，serial：等并行的都跑完再一个个在主线程上跑；[build.md](build.md) 第 3 节） |
 | `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` / `@vectorize(.independent)` / `@vectorize(.require)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了）。`.independent`：写的人保证各轮互不依赖（同 OpenMP 的 `simd`），循环里读写内存的指令标上同一个访问组、`llvm.loop.parallel_accesses` 指着它，按下标散着读写的也能向量化（用户 2026-12-11 同意；保证错了是非法行为）。`.require`：一定要向量化——release 档优化完没有“向量化了”的备注就是错误 S032，附上 LLVM 说的原因（有这种循环的模块另外照一个模块一个目标文件的管线优化一遍收备注，ThinLTO 的构建在链接时才向量化；debug 档不向量化、不查；循环被整个算掉、展开没了的不算错）。注意：写了 `@vectorize`（要向量化）LLVM 就当作允许重排这个循环的浮点归约（同 clang 的 `vectorize(enable)`） |
 | `@derive(.eq, …)` | 结构体 | 第 5.2 节 |
 | `@delegate(接口)` / `@delegate(.{ .名字 })` | 字段 | 生成转发到这个字段的方法，第 12.2 节 |

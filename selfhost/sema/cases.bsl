@@ -379,7 +379,7 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     try #expect(t.skipped == 0 and t.todo_fns == 0); // 期望全比、函数全查完（2026-12-12 做到的，退回去就报）
 }
 
-@slow // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
+@tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
 test "自举的检查器：跑的用例（run/）查完没有意外的诊断（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();

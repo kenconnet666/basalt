@@ -1,6 +1,6 @@
 // 热重载（basalt run --hot，第八批）：程序跑着的时候改 greeting 的返回值，补丁装进去以后下一次调进来就是新的；
 // 全局变量留在原地（count 接着数）；on_reload 每打一次补丁调一次。第二次存盘改回原样：入口还原（reverted）
-// #slow：热重载：等补丁编好装上（长），不进 CI
+// #tags: slow：热重载：等补丁编好装上（长），不进 CI
 // #hot: return "hello"; => return "patched";
 // #hot: return "patched"; => return "hello";
 // #output: 0 hello

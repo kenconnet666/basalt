@@ -191,7 +191,7 @@ pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuf
 import std.core.testing;
 import .emit;
 
-@serial // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
+@tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：x86-64-v3 的目标机器、O2 的管线、出目标文件" {
     const a = testing.allocator();
     var l = try emit.Llvm.open(a);

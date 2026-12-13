@@ -1,6 +1,6 @@
 // 热重载：改了的函数读写线程局部变量也能补（Windows 的补丁 DLL 拿不到 exe 的 TLS，经 exe 导出的取地址函数“名字.tls_addr”；
 // 以前提示重起）；线程局部变量留在原地（calls 接着数）
-// #slow：热重载：等补丁编好装上（长），不进 CI
+// #tags: slow：热重载：等补丁编好装上（长），不进 CI
 // #hot: return "hello"; => return "patched";
 // #output: 0 hello
 // #output: hot: patched 1 function

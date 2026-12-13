@@ -1,6 +1,6 @@
 // 子进程（std.md 第 3.3 节，std/core/io/process.bsl）：run 收齐标准输出和标准错误、退出码；stdin 接管道；cwd；kill 连孙进程一起结束；
 // 程序找不到；run_with 限时；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑；环境变量
-// #slow：等子进程超时、比用了多久（看时间），不进 CI
+// #tags: slow：等子进程超时、比用了多久（看时间），不进 CI
 // #test
 // #output: ok   阻塞版
 // #output: ok   事件版

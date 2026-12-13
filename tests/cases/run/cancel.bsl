@@ -1,7 +1,7 @@
 // 取消和超时（事件版 Io，std.md 第 3.3 节）：Group.cancel 叫醒在睡的、撤掉在等的 accept（IOCP 的 CancelIoEx / io_uring 的 ASYNC_CANCEL），
 // 它们拿到 error.canceled、defer 照跑，wait 等它们退出；取消以后再等的操作直接返回 error.canceled；
 // with_timeout：超时取消、返回 timed_out；先做完的马上返回（不等计时器）
-// #slow：超时和先做完比快慢（看时间），不进 CI
+// #tags: slow：超时和先做完比快慢（看时间），不进 CI
 // #output: sleep canceled cleanup | accept canceled | again canceled
 // #output: timeout: slow timed_out | fast ok 1
 import std.core.io;

@@ -1,9 +1,9 @@
 //*
-basalt test-cases [--slow] [路径里的一段…]（docs/compiler.md 第 5 节；同 C++ 版的 compiler/build/cases.cpp）：tests/cases 下一个 .bsl 一个用例，
+basalt test-cases [--tags=…] [--slow] [路径里的一段…]（docs/compiler.md 第 5 节；同 C++ 版的 compiler/build/cases.cpp）：tests/cases 下一个 .bsl 一个用例，
 按子目录分——lex/、syntax/ 只切词 / 语法分析，诊断和 // #error 的期望一条条对上；sema/ 整个检查，同上（sema/cases.bsl）；
 run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器、--profile、覆盖率、fuzz、run --hot 的写法见 Spec）。
 期望的写法同 C++ 版（cases.cpp 的开头）；_ 开头的文件和目录是给别的用例 import 的，有 package.jsonc 的目录只有 main.bsl 是用例。
-// #slow 的不进默认的一遍（--slow 才跑）；几个用例同时跑（线程数 BASALT_TEST_JOBS，不然逻辑核数），fuzz 和 --hot 的放在最后一个个跑，
+按标签选（std.core.test_tags：// #tags: ci, net，每项开头的名字是标签、后面可以接说明；slow 的默认不跑；--tags=ci,!slow 选）；几个用例同时跑（线程数 BASALT_TEST_JOBS，不然逻辑核数），fuzz 和 --hot 的放在最后一个个跑，
 结果按名字的顺序打。--o2-again：只把 run/ 的按 release 编、每个模块优化完再过一遍 O2 不该再变小（llvm.md 第 7 节；不跑；
 插桩的不查，// #o2-again: skip 原因 的跳过）。
 *//
@@ -17,6 +17,7 @@ import std.core.time;
 import std.core.thread;
 import std.core.sync;
 import std.core.collections.{List};
+import std.core.test_tags.{TagFilter};
 import ..load;
 import ..driver.build;
 import ..driver.fuzz;
@@ -27,13 +28,13 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var slow = false;
+    var by_tag = TagFilter{};
+    defer by_tag.deinit(al);
     var o2 = false;
     var filters: List([]const u8) = .{};
     defer filters.deinit(al);
     for (args) |x| {
-        if (x == "--slow") {
-            slow = true;
+        if (by_tag.arg(al, x)) { // --tags=…、--slow
         } else if (x == "--o2-again") {
             o2 = true;
         } else {
@@ -53,7 +54,7 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (hit) picked.push(al, f).!;
     }
     picked.items.sort_by(|x, y| mem.less(x.*, y.*));
-    const t = run_all(a, root, picked.items, slow, o2);
+    const t = run_all(a, root, picked.items, &by_tag, o2);
     io.println($"test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     return if (t.failed == 0) 0 else 1;
 }
@@ -90,7 +91,7 @@ const Kind = enum { pass, fail, skip, none }; // none：这一遍不管它（--o
 const Outcome = struct { kind: Kind, text: []u8, seconds: f64 = 0 };
 
 // 跑这些用例：几个线程同时跑，结果按先后打；fuzz、--hot 的放在最后一个个跑
-pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, slow: bool, o2: bool) Tally {
+pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, by_tag: *const TagFilter, o2: bool) Tally {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -107,7 +108,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, sl
     if (process.env_var(al, "BASALT_TEST_JOBS") catch null) |v| jobs = #max(1, fmt.parse_int(usize, v, 10) catch jobs);
     const results = mem.alloc(al, ?Outcome, files.len).!;
     for (results) |*r| r.* = null;
-    var pool = Pool{ .root, .files, .slow, .o2, .order = pooled.items, .results };
+    var pool = Pool{ .root, .files, .by_tag, .o2, .order = pooled.items, .results };
     var threads: List(?thread.Thread(void)) = .{};
     defer threads.deinit(al);
     for (1..#min(jobs, #max(pooled.items.len, 1))) |_| threads.push(al, thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null).!;
@@ -116,7 +117,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, sl
         if (t.*) |*x| x.join();
     }
     for (serial.items) |i| {
-        results[i] = one(root, files[i], slow, o2);
+        results[i] = one(root, files[i], by_tag, o2);
         pool.show(results[i].?);
     }
     // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
@@ -140,7 +141,7 @@ const Took = struct { seconds: f64, i: usize };
 const Pool = struct {
     root: []const u8,
     files: []const []const u8,
-    slow: bool,
+    by_tag: *const TagFilter,
     o2: bool,
     order: []const usize, // 一起跑的那些（files 的下标）
     results: []?Outcome,
@@ -154,7 +155,7 @@ const Pool = struct {
             const k = #atomic_rmw(&self.next, .add, 1, .relaxed);
             if (k >= self.order.len) return;
             const i = self.order[k];
-            const r = one(self.root, self.files[i], self.slow, self.o2);
+            const r = one(self.root, self.files[i], self.by_tag, self.o2);
             var g = self.mu.lock();
             defer g.deinit();
             self.results[i] = r;
@@ -187,7 +188,7 @@ fn rel_of(root: []const u8, file: []const u8) []const u8 {
 }
 
 // 一个用例（在跑它的线程上；内存都从线程安全的 gpa 来）
-fn one(root: []const u8, file: []const u8, slow: bool, o2: bool) Outcome {
+fn one(root: []const u8, file: []const u8, by_tag: *const TagFilter, o2: bool) Outcome {
     const g = mem.gpa();
     var arena = mem.Arena.init(g);
     defer arena.deinit();
@@ -196,7 +197,7 @@ fn one(root: []const u8, file: []const u8, slow: bool, o2: bool) Outcome {
     const rel = rel_of(root, file);
     const text = io.read_file(io.blocking(), al, file) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: can't read it\n").! };
     const sp = parse_spec(al, text);
-    if (sp.slow and !slow) return .{ .kind = .skip, .text = &.{} }; // 不进默认的一遍
+    if (!by_tag.selects(sp.tags.items)) return .{ .kind = .skip, .text = &.{} }; // 标签没选上（slow 的默认不跑）
     if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // TSan 只在 Linux 上
     const category = rel[0 .. rel.index_of("/") orelse rel.len];
     var why: List(u8) = .{};
@@ -246,7 +247,7 @@ const Spec = struct {
     fuzz_minimize: bool = false, // // #fuzz: minimize：跑完再精简语料
     coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
     hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
-    slow: bool = false, // // #slow：原因——不进默认的一遍（长的、压测的、看时间的）
+    tags: List(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
     o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
     // // #only: windows / linux：只在这个平台上跑（行为本来就分平台的，比如 f128 的数学函数要 C 库有）
     skip: ?[]const u8 = null, // 这一步还不跑的（thread 的消毒器不在 Linux 上时）
@@ -271,8 +272,14 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
                 const why = rest["skip".len..].trim();
                 sp.o2_skip = if (why.len == 0) "(no reason given)" else why;
             }
-        } else if (d.starts_with("slow")) {
-            sp.slow = true;
+        } else if (d.starts_with("tags:")) {
+            var it = d["tags:".len..].split(",");
+            while (it.next()) |item| {
+                const t = item.trim();
+                var n: usize = 0;
+                while (n < t.len and tag_char(t[n])) n += 1;
+                if (n > 0) add_tag(al, &sp.tags, t[0..n]);
+            }
         } else if (d.starts_with("only:")) {
             const here = if (builtin.os == .windows) "windows" else "linux";
             if (!d[5..].trim().starts_with(here)) sp.skip = "only on another platform";
@@ -300,6 +307,15 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
         }
     }
     return sp;
+}
+
+fn tag_char(ch: u8) bool {
+    return (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
+}
+
+fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
+    if (tags.items.len > 0) tags.push(al, ',').!;
+    tags.append_slice(al, name).!;
 }
 
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
@@ -482,8 +498,7 @@ const Capture = struct {
 
 import std.core.testing;
 
-@slow // 全部用例（lex / syntax / sema / run）都编、都跑：几分钟；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "用例语料"
-@serial
+@tag(.slow, .serial) // 全部用例（lex / syntax / sema / run）都编、都跑：几分钟；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "用例语料"
 test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
@@ -499,7 +514,9 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     defer files.deinit(al);
     collect_cases(al, "tests/cases", &files);
     files.items.sort_by(|x, y| mem.less(x.*, y.*));
-    const t = run_all(a, "tests/cases", files.items, true, false);
+    var every = TagFilter{ .all = true }; // 连 slow 的一起
+    defer every.deinit(al);
+    const t = run_all(a, "tests/cases", files.items, &every, false);
     io.println($"selfhost test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     try #expect(t.failed == 0);
 }

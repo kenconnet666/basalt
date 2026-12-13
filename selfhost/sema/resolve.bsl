@@ -2514,7 +2514,7 @@ test "自举的解析声明：检查的用例（sema/ 的散文件和包）每�
     try #expect(tally.same > 30);
 }
 
-@slow // 装全仓库的包和每个散文件的用例要一分钟上下（长的不进 CI）；改了解析声明（这个文件或 C++ 的 check/resolve.cpp）时跑 basalt test --slow
+@tag(.slow) // 装全仓库的包和每个散文件的用例要一分钟上下（长的不进 CI）；改了解析声明（这个文件或 C++ 的 check/resolve.cpp）时跑 basalt test --slow
 test "自举的解析声明：仓库里的包和每个散文件的用例，解析完声明和 C++ 版一样" {
     const lib = try process.env_var(testing.allocator(), "BASALT_LIB");
     if (lib == null) return;

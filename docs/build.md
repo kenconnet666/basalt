@@ -154,14 +154,18 @@ bench "解析一万个数" {
   （工作区里同时跑几个成员时 `basalt test` 按分到的线程数转过去），有调试器挂着时一个个在主线程上跑（断点、单步）。每个测试的输出
   （`io.print`、`#expect` 和 panic 的说明、泄漏的报告）攒着，跑完按测试的先后打，几个同时跑也不交错；panic 只算那个测试失败；
   测试分配器每个测试一份（测试里起的线程拿的 `testing.allocator()` 也算在这个测试上）。改全局状态的（环境变量、当前目录、固定的
-  文件名或端口）写 `@serial`，等并行的都跑完再一个个在主线程上跑。运行器是 basalt 写的（`std.core.diag.runner` 导出的 `bs_test_main`，
+  文件名或端口）打 `serial` 标签（`@tag(.serial)`），等并行的都跑完再一个个在主线程上跑。运行器是 basalt 写的（`std.core.diag.runner` 导出的 `bs_test_main`，
   测试构建自动读进来）；运行时（`basalt_rt.c`）只留在一个线程上跑一个测试并接住 panic（`bs_test_call`）、按线程攒输出（`bs_capture_*`）、
   按测试分开的调试分配器。用例 `run/test_parallel`。
   工作区（`basalt test` / `check` 在带 `basalt.workspace.jsonc` 的目录）：每个成员起一个子进程同时跑，输出攒好按成员的先后打，
   每个子进程的构建分到“逻辑核数 / 成员数”个线程（`--threads=n`：一个构建里同时编几个模块）；用户 2026-12-11 要 CI 的测试能并行就并行。
-- **不进 CI 的测试**（用户 2026-12-08、12-11 定：长的、压测的、看时间的、别的不适合每次跑的不放进 CI；做法自己定的，同 Rust 的 `#[ignore]`、Go 的 `-short`）：
-  测试块前写 `@slow`（`@slow test "…" { … }`），默认不跑，结果的最后一行写跳过了几个；`basalt test --slow` 连它们一起跑。
-  用例语料里写 `// #slow：原因`，`basalt test-cases --slow` 才跑。CI（`ci.ps1`）只跑默认的那一遍；改到它们管的东西时手动跑。
+- **测试的标签**（用户 2026-12-12 定：测试打一个或几个标签，跑的时候按标签选、可以多选、可以去掉一些，比如 ci 里去掉慢的、阻塞的；
+  原来的 `@slow` / `@serial` 统一成标签）：测试块（`bench`、`fuzz` 也一样）前写 `@tag(.ci, .net)`，名字随便起；用例语料里写 `// #tags: ci, net`
+  （每项开头的名字是标签，后面可以接说明：`// #tags: slow：看时间`）。`basalt test --tags=ci,net,!slow,!blocking`、`basalt test-cases --tags=…` 按它选
+  （做法自己定的：可以写几个 `--tags=`；不带 `!` 的取并集，有其中一个才跑，一个都没写就是全部；带 `!` 的去掉）；名字片段照旧再筛一遍。
+  运行器认的两个：**slow**——没写 `--tags=` 时默认去掉（`--slow` 连它们一起跑），结果的最后一行写跳过了几个；**serial**——等并行的都跑完再一个个跑。
+  选法在 `std.core.test_tags`（`TagFilter`），测试的运行器和 `basalt test-cases` 共用。用例 `run/test_tags`、`sema/test_tags`。
+- **不进 CI 的测试**（用户 2026-12-08、12-11 定：长的、压测的、看时间的、别的不适合每次跑的不放进 CI）：打 slow 标签；CI（`ci.ps1`）只跑默认的那一遍，改到它们管的东西时手动跑。
   算“慢”的：跑一次要好几秒以上的（全仓库的对照、大语料）、压测和模糊测试（成千上万轮）、断言里比时间的（谁先到、等超时、用了多久）、等外部的（热重载装补丁、网络）。
   现在标了的：自举的装模块对照（半分钟）；用例 `run/futures`、`cancel`、`process`、`net`（看时间）、`hot`、`hot_tls`（热重载）、`fuzz_find`、`fuzz_minimize`（libFuzzer 跑一百万轮）。
   看时间的以后改用 `testing.SimIo`（虚拟时钟，第十五批）重写，就能回到 CI。
@@ -170,10 +174,10 @@ bench "解析一万个数" {
   selfhost 里拿 C++ 版对照的测试（收名字、解析声明、装模块）不拿它对；用例本身照常由 basalt（自举的编译器）跑。
   C++ 版连语法都分析不了的（带类型的模糊测试输入这样的新写法）写 `// #stage0: syntax 原因`：同上，词法、语法、文档、格式化的对照也不拿它比。
   测试块只在测试构建里检查和生成（自己定的，同 Zig：普通构建不为测试花时间）；测试是返回 `anyerror!void` 的函数，表测试多一个 `usize` 参数（第几组）；
-  入口模块里生成测试表（名字、函数、位置、表测试的组数、语料、`@slow` / `@serial` 的位）和 C 的 `main`，`main` 调运行器的 `bs_test_main`。
+  入口模块里生成测试表（名字、函数、位置、表测试的组数、语料、标签）和 C 的 `main`，`main` 调运行器的 `bs_test_main`。
 - `basalt test --format=json`（第十二批）：诊断是 JSON（第 4.5 节），测试的结果也是一行一个 JSON 事件（照 Rust 的 libtest `--format json`，给编辑器的测试视图读）：
   每个测试前 `{"type":"test","event":"started","name","file","line"}`、后 `{"event":"ok"|"failed","name","ms"}`（失败的带位置），最后
-  `{"type":"suite","event":"finished","passed","failed","skipped"}`（`skipped` 是没跑的 `@slow`）；测试自己的输出、`#expect` 和 panic 的说明照旧是文字、夹在 started 和结果之间
+  `{"type":"suite","event":"finished","passed","failed","skipped"}`（`skipped` 是标签没选上的）；测试自己的输出、`#expect` 和 panic 的说明照旧是文字、夹在 started 和结果之间
   （读的一方把它们算在正在跑的测试上）。并行跑时一个测试的 started、输出、结果在它跑完后一起打出来，按测试的先后。用例 `run/test_events`。
 - 只给测试用的声明写 `test const` / `test var` / `test fn`（从存档的规格带过来，2026-12-10 自己定的）：只在测试构建里有（普通构建里没有它，也就不报"没用到"）；只在文件顶层，不能 `pub`（P001）。
 - `#expect(条件)` 的值是 `error{expect_failed}!void`（配 `try` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。

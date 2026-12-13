@@ -63,10 +63,8 @@ typedef struct BsTest {
     /* 模糊测试块 fuzz "…" |data|：fn 是空的，语料文件夹里的每个文件跑一遍（名字后面带 [文件名]），还没有语料时拿空的输入跑一遍 */
     bs_err (*fuzz)(const uint8_t *, size_t);
     const char *corpus;
-    uint32_t flags; /* BS_TEST_SLOW：@slow，默认不跑，--slow 才跑（长的、压测的、看时间的不进 CI）；BS_TEST_SERIAL：@serial，等并行的跑完一个个跑 */
+    const char *tags; /* 逗号分开的标签（@tag(.ci, .net)）：运行器按 --tags= 选（std.core.test_tags）；slow 默认不跑，serial 等并行的跑完一个个跑 */
 } BsTest;
-#define BS_TEST_SLOW 1u
-#define BS_TEST_SERIAL 2u
 #define BS_TEST_PANICKED 1u
 #define BS_TEST_LEAKED 2u
 void bs_test_init(void); // 测试里哈希的种子固定

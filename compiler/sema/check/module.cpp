@@ -308,7 +308,8 @@ void Checker::collect() {
         } else if (auto *c = dyn_cast<Comptime>(n)) {
             ct_decls_.push_back(c);
         } else if (auto *t = dyn_cast<TestDecl>(n)) {
-            for (const Attr &a : t->attrs) { // 认 @allow、@slow、@serial
+            for (const Attr &a : t->attrs) { // 认 @allow、@slow、@serial；@tag 只认名字（自举的编译器按它选测试，第 0 级不跑测试）
+                if (a.name == "tag") continue;
                 if (a.name != "slow" && a.name != "serial") other_attr(a, "a test");
                 else if (!a.args.empty()) D.error("S025", a.span, "'@" + a.name.str() + "' takes no arguments");
             }

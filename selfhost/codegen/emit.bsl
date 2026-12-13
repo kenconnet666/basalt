@@ -812,14 +812,20 @@ pub const Emitter = struct {
         self.func = null;
     }
 
+    // 一个标签接到逗号分开的表后面
+    fn add_tag(a: mem.Allocator, tags: *List(u8), name: []const u8) void {
+        if (tags.items.len > 0) tags.push(a, ',').!;
+        tags.append_slice(a, name).!;
+    }
+
     // 测试构建的 C main（build.md 第 3 节）：测试表（运行时的 BsTest：名字、函数、文件、行、表测试的函数、组数、模糊测试块的函数、
-    // 语料文件夹、@slow / @serial 的位）交给 bs_test_main（std.core.diag.runner 里 basalt 写的运行器：筛选、几个线程并行跑、按先后打结果）
+    // 语料文件夹、标签）交给 bs_test_main（std.core.diag.runner 里 basalt 写的运行器：筛选、几个线程并行跑、按先后打结果）
     // 或 bs_bench_main（运行时里）
     fn test_main(self: *Emitter) void {
         const api = self.api;
         const p = self.ptr_t();
         const i32_t = self.int_t(32);
-        var fields = [_]?*llvm.Type{ p, p, p, i32_t, p, i32_t, p, p, i32_t };
+        var fields = [_]?*llvm.Type{ p, p, p, i32_t, p, i32_t, p, p, p };
         const row_t = api.struct_type_in_context(self.ctx, &fields, 9, 0);
         var rows: List(?*llvm.Value) = .{};
         defer rows.deinit(self.a);
@@ -829,14 +835,17 @@ pub const Emitter = struct {
             if (t.is_bench != self.opts.benches) continue;
             const func = self.declare(f).func;
             const plain = t.table == null and !t.is_fuzz;
-            var flags: u32 = 0;
+            var tags: List(u8) = .{}; // @tag 的名字，逗号分开
+            defer tags.deinit(self.a);
             for (t.attrs) |at| {
-                if (at.name == "slow") flags |= 1;
-                if (at.name == "serial") flags |= 2;
+                if (at.name != "tag") continue;
+                for (at.args) |x| {
+                    if (x.data == .enum_lit) add_tag(self.a, &tags, x.data.enum_lit);
+                }
             }
             const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
             const corpus = if (t.is_fuzz) self.string_global(self.corpus_dir(f.unit, t.name)) else none;
-            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.is_fuzz) func else none, corpus, self.i32_const(flags) };
+            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.is_fuzz) func else none, corpus, self.string_global(tags.items) };
             rows.push(self.a, api.const_struct_in_context(self.ctx, &vals, 9, 0)).!;
         }
         const init = api.const_array2(row_t, rows.items.ptr, rows.items.len);
@@ -1630,7 +1639,7 @@ fn answer_module(api: *const llvm.Api, ctx: *llvm.Context) *llvm.Module {
     return m;
 }
 
-@serial
+@tag(.serial)
 test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打出的 IR 里有它" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
@@ -1650,7 +1659,7 @@ test "llvm-c：载入 libLLVM，建一个返回 42 的函数，校验过，打�
     try #expect(text.index_of("ret i32 42") != null);
 }
 
-@serial
+@tag(.serial)
 test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的测试以后这样跑）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
@@ -1904,7 +1913,7 @@ const TestJit = struct {
     }
 };
 
-@serial
+@tag(.serial)
 test "生成：整数运算、局部变量、调用" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -1926,7 +1935,7 @@ test "生成：整数运算、局部变量、调用" {
     try #expect(f(-6, 0) == -13);
 }
 
-@serial
+@tag(.serial)
 test "生成：循环、if、break / continue、defer" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -1950,7 +1959,7 @@ test "生成：循环、if、break / continue、defer" {
     try #expect(f(100) == 12025); // 1 + 3 + 5 + 7 + 9，i = 11 时 break（defer 也跑），一共 12 圈
 }
 
-@serial
+@tag(.serial)
 test "生成：结构体、数组、切片、字符串" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -1985,7 +1994,7 @@ test "生成：结构体、数组、切片、字符串" {
     try #expect(f(7) == 105027); // arr[1..3] = { 2, 3 }，+100；两个 'o'；p.y = 7
 }
 
-@serial
+@tag(.serial)
 test "生成：可选值、错误联合、switch、枚举、联合" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2033,7 +2042,7 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
     try #expect(f(-4) == -20000 + 0 + 16 + 10);
 }
 
-@serial
+@tag(.serial)
 test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_cast）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2060,7 +2069,7 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
     try #expect(f(12, -7) == 10000000000 + 1000000000 + 3 * 100000000 + 13 * 1000000 + 2 + 2800 + 20000 + (-7) + (-3) * 10 + 7000);
 }
 
-@serial
+@tag(.serial)
 test "生成：向量（运算、比较、读写、shuffle、归约、掩码、gather）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2106,7 +2115,7 @@ fn host_neg(x: i32) i32 {
     return -x;
 }
 
-@serial
+@tag(.serial)
 test "生成：C 的调用约定（extern、export、*fn 两边互相调）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2402,7 +2411,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 
 const AbiTriple = struct { target: cabi.Target, triple: []const u8, march: []const u8 };
 
-@serial
+@tag(.serial)
 test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
@@ -2477,7 +2486,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
     try #expect(bad == 0);
 }
 
-@serial
+@tag(.serial)
 test "生成：调试信息（函数、变量、类型、内联的位置）能过校验、照样能跑" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2529,7 +2538,7 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     try #expect(ir.index_of("inlinedAt:") != null);
 }
 
-@serial
+@tag(.serial)
 test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer、任务和 await）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2573,7 +2582,7 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer�
     try #expect(f(5) == 10 + 300 + 1000 + 30 * 10000); // 0+1+2+3+4；down 的第一个是 3；放掉跑了 defer；0+1+4+9+16
 }
 
-@serial
+@tag(.serial)
 test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_report_error）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2599,7 +2608,7 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
     try #expect(ir.index_of("@bs.error_names") != null);
 }
 
-@serial
+@tag(.serial)
 test "生成：@target 的分派、循环的属性、含联合的常量、#hash" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2643,7 +2652,7 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
     try #expect(ir.index_of("llvm.loop.unroll.count") != null);
 }
 
-@serial
+@tag(.serial)
 test "生成：测试构建的入口（测试表、bs_test_main）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
@@ -2655,20 +2664,21 @@ test "生成：测试构建的入口（测试表、bs_test_main）" {
         \\    try #expect(1 + 1 == 2);
         \\}
         \\
-        \\@slow
+        \\@tag(.slow, .ci)
         \\test "table" for ([_]i32{ 1, 2, 3 }) |x| {
         \\    try #expect(x > 0);
         \\}
         \\
-        \\@serial
+        \\@tag(.serial)
         \\test "strings" {
         \\    try #expect("a" == "a");
         \\}
         \\
     );
     const ir = j.ir.?;
-    try #expect(ir.index_of("@bs.tests = internal constant [3 x { ptr, ptr, ptr, i32, ptr, i32, ptr, ptr, i32 }]") != null);
-    try #expect(ir.index_of("i32 3, ptr null, ptr null, i32 1 }") != null); // 表测试：3 组、@slow
+    try #expect(ir.index_of("@bs.tests = internal constant [3 x { ptr, ptr, ptr, i32, ptr, i32, ptr, ptr, ptr }]") != null);
+    try #expect(ir.index_of("i32 3, ptr null, ptr null, ptr @") != null); // 表测试：3 组，最后是标签
+    try #expect(ir.index_of("c\"slow,ci\\00\"") != null and ir.index_of("c\"serial\\00\"") != null); // 标签逗号分开
     try #expect(ir.index_of("call i32 @bs_test_main(ptr @bs.tests, i32 3") != null);
     try #expect(ir.index_of("@bs_expect_str(") != null); // #expect 的两边：字符串
 }
@@ -2677,7 +2687,7 @@ test "生成：测试构建的入口（测试表、bs_test_main）" {
 @layout(.std430)
 const HostGpu = struct { a: #Vector(3, f32), b: f32, c: #Vector(2, f32) };
 
-@serial
+@tag(.serial)
 test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字段）" {
     const a = testing.allocator();
     var j = try TestJit.open(a);
