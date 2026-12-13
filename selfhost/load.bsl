@@ -135,6 +135,9 @@ pub const Unit = struct {
     imports: List(ImportEntry) = .{},
     siblings: List(u32) = .{},
     index_chain: List(u32) = .{},
+    // 有人要它：import 到的、装模块时点名读的（入口、测试 / 基准的运行器、钩子……）。只是作为同文件夹的兄弟读进来的不算：
+    // 依赖包里这样的模块的 export fn 不当根、用到了才生成（不然 std.core.diag 的运行器会编进每个程序，resolve.bsl）
+    requested: bool = false,
 };
 
 // 一个文件夹的内容（只列一遍）
@@ -379,6 +382,7 @@ pub const Program = struct {
     // 装之前由调用方设
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.core.diag.runner（导出 bs_test_main）
+    bench_runner: bool = false, // 再读 std 的基准运行器 std.core.diag.bench（导出 bs_bench_main）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.core.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
@@ -787,7 +791,9 @@ pub const Program = struct {
 
     fn run(self: *Program, input: []const u8) bool {
         const a = self.al();
-        if (self.module(input, .{}, 0, true) == no_unit) return false;
+        const entry = self.module(input, .{}, 0, true);
+        if (entry == no_unit) return false;
+        self.units.items[entry].requested = true;
         if (self.tests and !self.packages.items[0].implicit) {
             for (self.package_files(self.packages.items[0].dir)) |f| _ = self.module(f, .{}, 0, false);
         }
@@ -797,13 +803,20 @@ pub const Program = struct {
             for (self.packages.items) |p| any = any or p.hooks;
             if (any) {
                 const sp = &self.packages.items[self.std_package as usize];
-                self.hooks = self.module(path_join(a, path_join(a, sp.source, "hooks"), "index.bsl"), .{}, self.std_package as u32, false) != no_unit;
+                self.hooks = self.wanted(path_join(a, path_join(a, sp.source, "hooks"), "index.bsl"), self.std_package as u32) != no_unit;
             }
         }
         if (self.test_runner and self.std_package >= 0) {
             const sp = &self.packages.items[self.std_package as usize];
-            if (self.module(path_join(a, path_join(a, sp.source, "diag"), "runner.bsl"), .{}, self.std_package as u32, false) == no_unit) {
+            if (self.wanted(path_join(a, path_join(a, sp.source, "diag"), "runner.bsl"), self.std_package as u32) == no_unit) {
                 self.failure = "can't read std's test runner (std.core.diag.runner)";
+                return false;
+            }
+        }
+        if (self.bench_runner and self.std_package >= 0) {
+            const sp = &self.packages.items[self.std_package as usize];
+            if (self.wanted(path_join(a, path_join(a, sp.source, "diag"), "bench.bsl"), self.std_package as u32) == no_unit) {
+                self.failure = "can't read std's bench runner (std.core.diag.bench)";
                 return false;
             }
         }
@@ -815,6 +828,7 @@ pub const Program = struct {
                 switch (n.data) {
                     .import_decl => |imp| {
                         const t = self.resolve(i as u32, imp, self.units.items[i].path);
+                        if (t.unit != no_unit) self.units.items[t.unit].requested = true;
                         self.units.items[i].imports.push(a, .{ .decl = imp, .target = t }).!;
                     },
                     else => {},
@@ -826,13 +840,13 @@ pub const Program = struct {
             if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
                 self.decimals = true;
                 const sp = &self.packages.items[self.std_package as usize];
-                _ = self.module(path_join(a, path_join(a, sp.source, "math"), "decimal.bsl"), .{}, self.std_package as u32, false);
+                _ = self.wanted(path_join(a, path_join(a, sp.source, "math"), "decimal.bsl"), self.std_package as u32);
             }
             // 测试构建里有模糊测试块：把 std.core.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
             if (self.tests and !self.fuzz_input and self.std_package >= 0 and self.units.items[i].text.index_of("fuzz \"") != null) {
                 self.fuzz_input = true;
                 const sp = &self.packages.items[self.std_package as usize];
-                _ = self.module(path_join(a, path_join(a, sp.source, "diag"), "fuzz.bsl"), .{}, self.std_package as u32, false);
+                _ = self.wanted(path_join(a, path_join(a, sp.source, "diag"), "fuzz.bsl"), self.std_package as u32);
             }
         }
         return true;
@@ -867,6 +881,13 @@ pub const Program = struct {
             out.append_slice(a, name_part(a, s)).!;
         }
         return out.to_owned_slice(a).!;
+    }
+
+    // 点名读一个模块（不是 import 来的：测试运行器、钩子这些），记下有人要它
+    fn wanted(self: *Program, file: []const u8, pkg: u32) u32 {
+        const u = self.module(file, .{}, pkg, false);
+        if (u != no_unit) self.units.items[u].requested = true;
+        return u;
     }
 
     // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 no_unit

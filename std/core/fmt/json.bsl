@@ -74,7 +74,7 @@ pub const Enums = enum { names, numbers };
 
 // 解析整段文字成 T（后面只能有空白）
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options) Error!T {
-    var p = Parser{ .s = text, .a = a, .opts = opts };
+    var p = Parser{ .s = text, .a, .opts };
     const v = try value(T, &p);
     if (p.peek() != 0) return p.fail(error.syntax);
     return v;
@@ -121,7 +121,7 @@ pub const Diagnostic = struct {
 pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d: *Diagnostic) Error!T {
     d.len = 0;
     d.append("$");
-    var p = Parser{ .s = text, .a = a, .opts = opts, .diag = d };
+    var p = Parser{ .s = text, .a, .opts, .diag = d };
     const v = value(T, &p) catch |e| {
         d.locate(text, p.at);
         return e;

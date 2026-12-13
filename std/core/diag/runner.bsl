@@ -121,8 +121,8 @@ fn print_lines(prefix: []const u8, text: []const u8, from: usize, count: usize) 
     }
 }
 
-// 生成的测试表的一行（运行时的 BsTest；结构体本来就照 C 的排法）；函数只在运行时里调，这里只看有没有
-const Test = struct {
+// 生成的测试表的一行（运行时的 BsTest；结构体本来就照 C 的排法；基准表同样，std.core.diag.bench 也用）
+pub const Test = struct {
     name: [*:0]const u8,
     run: ?*anyopaque,
     file: [*:0]const u8,
@@ -303,7 +303,7 @@ fn json_str(s: []const u8) void {
 }
 
 // 名字里含任一个片段才跑（没有片段时全跑）
-fn selected(name: []const u8, filters: []const []const u8) bool {
+pub fn selected(name: []const u8, filters: []const []const u8) bool {
     if (filters.len == 0) return true;
     for (filters) |f| {
         if (name.index_of(f) != null) return true;

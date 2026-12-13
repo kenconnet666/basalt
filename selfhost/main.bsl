@@ -99,8 +99,8 @@ fn usage(self_name: []const u8) u8 {
         \\  lsp | mcp                                   language server / MCP on stdin and stdout
         \\  build <file.bsl> [options]                  build; prints the program's path
         \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
-        \\  test <file.bsl> [options] [--slow] [-- name-part…]   run the test blocks
-        \\  bench <file.bsl> [-- name-part…]           run the bench blocks (built with -O2)
+        \\  test <file.bsl> [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks
+        \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
         \\  debug <file.bsl> [-- args…]                 build the debug build and start it in lldb (with basalt's formatters)
         \\  fuzz <file.bsl> [--time=seconds] [--minimize] [-- name-part]   run a fuzz block under libFuzzer
         \\  explain <code>                              what an error code means (S021, L004, …)
@@ -311,16 +311,20 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.release = true;
         } else if ((x == "--test" or x == "--tests") and what == "build") { // --tests 同 C++ 版的写法
             opts.tests = true;
-        } else if (x == "--format=json") { // 诊断一条一行 JSON；test 的结果也是（交给测试程序）
+        } else if (x == "--format=json") { // 诊断一条一行 JSON；test / bench 的结果也是（交给测试程序）
             opts.json_diags = true;
-            if (what == "test") pass.push(a, x).!;
+            if (what == "test" or what == "bench") pass.push(a, x).!;
         } else if (x == "--hints") {
             opts.hints = true;
         } else if (x == "--time-trace") { // 各阶段和每个 pass 的时间写成 <out_dir>/time-trace.json
             opts.time_trace = true;
         } else if (x == "--remarks" and what == "build") {
             opts.remarks = true;
-        } else if ((x == "--slow" or x == "--bless" or x.starts_with("--tags=")) and what == "test") { // 交给测试程序（运行器认）
+        } else if ((x == "--slow" or x.starts_with("--tags=")) and (what == "test" or what == "bench")) { // 交给测试程序（运行器认）
+            pass.push(a, x).!;
+        } else if (x == "--bless" and what == "test") {
+            pass.push(a, x).!;
+        } else if ((x.starts_with("--time=") or x.starts_with("--save=") or x.starts_with("--baseline=")) and what == "bench") { // 交给基准的运行器
             pass.push(a, x).!;
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;
@@ -389,6 +393,9 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     defer argv.deinit(a);
     argv.push(a, r.exe).!;
     argv.append_slice(a, pass.items).!;
+    const bench_dir = fmt.alloc_print(a, $"--bench-dir={opts.out_dir}/bench").!; // 基线放在输出目录里（std.core.diag.bench）
+    defer mem.free(a, bench_dir);
+    if (what == "bench") argv.push(a, bench_dir).!;
     if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
     var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
         log.err($"can't run {r.exe}");

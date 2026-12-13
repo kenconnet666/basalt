@@ -246,6 +246,7 @@ const Spec = struct {
     fuzz: bool = false, // // #fuzz：按 basalt fuzz 编、交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）
     fuzz_minimize: bool = false, // // #fuzz: minimize：跑完再精简语料
     coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
+    bench: bool = false, // // #bench：按 basalt bench 编（O2）跑两遍：--save=base 再 --baseline=base（每个 0.02 秒；时间不比，只比不变的几段）
     hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
     tags: List(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
     o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
@@ -301,6 +302,8 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
             sp.fuzz_minimize = d != "fuzz";
         } else if (d == "coverage") {
             sp.coverage = true;
+        } else if (d == "bench") {
+            sp.bench = true;
         } else if (d.starts_with("hot:")) {
             const e = d[4..];
             if (e.index_of(" => ")) |arrow| sp.hot_edits.push(al, .{ e[0..arrow].trim(), e[arrow + 4 ..].trim() }).!;
@@ -321,7 +324,8 @@ fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
 fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, out_dir: []const u8, why: *List(u8)) bool {
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
-    const r = build.build(a, path, .{ .release, .tests = sp.tests, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
+    if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
         return false;
@@ -338,6 +342,19 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
         if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
         text = mem.dupe(al, u8, out.items).!;
+    } else if (sp.bench) {
+        const dir = fmt.alloc_print(al, $"{case_dir(al, out_dir, path)}/bench").!;
+        io.blocking().delete_tree(al, dir) catch {}; // 上一次留下的基线
+        const at = fmt.alloc_print(al, $"--bench-dir={dir}").!;
+        for ([_][]const u8{ "--save=base", "--baseline=base" }) |which| {
+            var res = process.run_with(io.blocking(), al, .{ .argv = &.{ r.exe, "--time=0.02", at, which }, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+                why.append_slice(al, "  can't run it\n").!;
+                return false;
+            };
+            defer res.deinit(al);
+            text = fmt.alloc_print(al, $"{text}{res.stdout}{res.stderr}").!;
+            code = #max(code, res.code as i32);
+        }
     } else {
         var argv: List([]const u8) = .{};
         defer argv.deinit(al);

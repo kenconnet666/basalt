@@ -1247,21 +1247,10 @@ int bs_report_error(bs_err e, const char *const *names) {
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
 // 运行器用 basalt 写在 std.core.diag.runner（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；
-// 这里只留它调的：在这个线程上跑一个测试并接住 panic、每个测试一份的测试分配器、攒输出（上面）。名字筛选基准测试还在用
+// 这里只留它调的：在这个线程上跑一个测试并接住 panic、每个测试一份的测试分配器、攒输出（上面）
 
 static void bs_trace_reset(void) {
     bs_trace_len = 0;
-}
-
-// 名字里含任一个片段才跑（没有片段时全跑）
-static bool bs_test_selected(const char *name, int argc, char **argv) {
-    bool any = false;
-    for (int i = 1; i < argc; i++) {
-        if (strncmp(argv[i], "--", 2) == 0) continue; // 选项（--time=）不是名字片段
-        any = true;
-        if (strstr(name, argv[i])) return true;
-    }
-    return !any;
 }
 
 void bs_test_init(void) {
@@ -1340,7 +1329,7 @@ int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size
     return 0;
 }
 
-// ---------------------------------------------------------------- basalt bench（build.md 第 3 节）
+// ---------------------------------------------------------------- 计时（测试和基准的运行器用：std.core.diag.runner / bench）
 
 uint64_t bs_now_ns(void) {
 #ifdef _WIN32
@@ -1354,50 +1343,6 @@ uint64_t bs_now_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 #endif
-}
-
-// 时间写成合适的单位
-static void bs_print_duration(double ns) {
-    if (ns < 1e3) bs_printf("%.1f ns", ns);
-    else if (ns < 1e6) bs_printf("%.2f us", ns / 1e3);
-    else if (ns < 1e9) bs_printf("%.2f ms", ns / 1e6);
-    else bs_printf("%.3f s", ns / 1e9);
-}
-
-int bs_bench_main(const BsTest *benches, uint32_t count, int argc, char **argv, const char *const *error_names) {
-    const char *env = getenv("BASALT_BENCH_TIME");
-    double target = env ? atof(env) : 0.5;
-    for (int i = 1; i < argc; i++) // --time=秒：每个跑多久（也能用 BASALT_BENCH_TIME）
-        if (strncmp(argv[i], "--time=", 7) == 0) target = atof(argv[i] + 7);
-    if (target <= 0) target = 0.5;
-    uint64_t budget = (uint64_t)(target * 1e9);
-    int failed = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        const BsTest *b = &benches[i];
-        if (!bs_test_selected(b->name, argc, argv)) continue;
-        bs_err e = b->fn(); // 预热
-        if (e) {
-            bs_printf("FAIL %s  (%s:%d)\n", b->name, b->file, b->line);
-            bs_fflush(stdout);
-            if (error_names) bs_report_error(e, error_names);
-            failed = 1;
-            continue;
-        }
-        // 一轮轮加倍，凑满预算；平均 = 总时间 / 总次数
-        uint64_t runs = 0, spent = 0;
-        for (uint64_t batch = 1; spent < budget; batch *= 2) {
-            uint64_t t0 = bs_now_ns();
-            for (uint64_t k = 0; k < batch; k++) (void)b->fn();
-            spent += bs_now_ns() - t0;
-            runs += batch;
-            if (batch > ((uint64_t)1 << 40)) break;
-        }
-        bs_printf("%s: ", b->name);
-        bs_print_duration((double)spent / (double)runs);
-        bs_printf(" per run (%llu runs)\n", (unsigned long long)runs);
-        bs_fflush(stdout);
-    }
-    return failed;
 }
 
 static bs_err bs_expect_failed(bs_err code, const char *file, int line, const char *text, const char *left, const char *op, const char *right) {

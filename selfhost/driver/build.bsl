@@ -37,7 +37,7 @@ pub const version = "0.9";
 pub const Options = struct {
     release: bool = false,
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
-    benches: bool = false, // basalt bench：bench 块（也是测试构建），入口调运行时的 bs_bench_main
+    benches: bool = false, // basalt bench：bench 块（也是测试构建），入口调 std.core.diag.bench 的 bs_bench_main
     check_only: bool = false, // basalt check：读进整个包（test 块也查）、查完就停，不生成
     deny_warnings: bool = false, // --deny-warnings：有警告就失败
     output: []const u8 = "", // -o：产物放在这（默认 <out_dir>/bin/<档>/<名字>）
@@ -168,6 +168,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     defer p.deinit();
     p.tests = opts.tests or opts.benches or fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
     p.test_runner = opts.tests;
+    p.bench_runner = opts.benches;
     p.c_reader = &reader;
     tr.begin(al, "load", input);
     const loaded = p.load(input);
