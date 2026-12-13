@@ -1231,6 +1231,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
 fn apply_type_attrs(x: Ctx, t: *Type) void {
     const nd = t.named().?;
     if (x.c.w.opts.decls_only) return;
+    var udas: List(*hir.Expr) = .{};
     for (nd.attrs) |a| {
         if (a.name == "derive") {
             derive(x, t, a);
@@ -1242,10 +1243,11 @@ fn apply_type_attrs(x: Ctx, t: *Type) void {
             // 用到时警告（S105）：那一步
         } else if (a.name == "align") {
             if (t.data != .struct_) report(x, "S025", a.span, $"'@align' on a type applies to structs");
-        } else {
-            other_attr(x.c, a, "a type");
+        } else if (user_attr(x, a, "a type")) |v| {
+            udas.push(x.al(), v).!;
         }
     }
+    nd.udas = udas.to_owned_slice(x.al()).!;
 }
 
 // @layout(.std430 / .std140 / .scalar)：每个字段在我们这边内存里的样子要和 GPU 上的一样（不一样的报错、说改成什么），才能整块拷给 GPU
@@ -1445,6 +1447,7 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             report(x, "S015", f.span, $"'{nd.display}' contains itself by value through field '{f.name}'; use a pointer");
             sf.ty = x.error_t();
         }
+        var udas: List(*hir.Expr) = .{};
         for (f.attrs) |a| {
             if (a.name == "deprecated") {
                 sf.deprecated = deprecation(x, a);
@@ -1453,9 +1456,10 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             } else if (a.name == "align") {
                 sf.align = attr_align(x, a);
             } else if (a.name != "delegate") { // @delegate 在类型解析完时生成（derive.bsl）
-                other_attr(x.c, a, "a field");
+                if (user_attr(x, a, "a field")) |v| udas.push(x.al(), v).!;
             }
         }
+        sf.udas = udas.to_owned_slice(x.al()).!;
         st.fields.push(x.al(), sf).!;
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .field, false);
     }
@@ -1561,7 +1565,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
     for (decl.fields) |f| {
         check_name(x.c, f.name, x.c.at(f.span), "enum member", false);
         if (f.ty) |ft| report(x, "S002", ft.span, $"an enum member has no type (a union's variants carry values)");
-        const dep = member_attrs(x, f.attrs, "an enum member");
+        const ma = member_attrs(x, f.attrs, "an enum member");
 
         var v = next;
         if (et.flags) { // 第几个成员就是第几位，不能写值
@@ -1589,7 +1593,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
                 break;
             }
         }
-        et.members.push(x.al(), .{ .name = f.name, .value = v, .span = f.span, .deprecated = dep }).!;
+        et.members.push(x.al(), .{ .name = f.name, .value = v, .span = f.span, .deprecated = ma.dep, .udas = ma.udas }).!;
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
         next = v + 1;
     }
@@ -1669,13 +1673,79 @@ fn deprecation(x: Ctx, a: ast.Attr) []const u8 {
     return "";
 }
 
-// 枚举成员的属性：只有 @deprecated
-fn member_attrs(x: Ctx, attrs: []ast.Attr, site: []const u8) ?[]const u8 {
-    var dep: ?[]const u8 = null;
+// 枚举成员的属性：@deprecated 和库定义的
+const MemberAttrs = struct { dep: ?[]const u8 = null, udas: []*hir.Expr = &.{} };
+
+fn member_attrs(x: Ctx, attrs: []ast.Attr, site: []const u8) MemberAttrs {
+    var out = MemberAttrs{};
+    var udas: List(*hir.Expr) = .{};
     for (attrs) |a| {
-        if (a.name == "deprecated") dep = deprecation(x, a) else other_attr(x.c, a, site);
+        if (a.name == "deprecated") {
+            out.dep = deprecation(x, a);
+        } else if (user_attr(x, a, site)) |v| {
+            udas.push(x.al(), v).!;
+        }
     }
-    return dep;
+    out.udas = udas.to_owned_slice(x.al()).!;
+    return out;
+}
+
+//*
+库定义的属性（syntax.md 第 6 节，第十六批 ①；用户 2026-12-12 定照 D 的 UDA）：不是内建的属性名时按类型找，是结构体类型就是库定义的属性——
+`@ui.Range(.{ .min = 0, .max = 100 })` 的值是 `ui.Range{ .min = 0, .max = 100 }`（编译期常量），没写参数是 `.{}`（各字段用默认值）。
+挂在类型、字段、枚举成员、联合变体、函数上，#attr(x, T) / #attrs(x, T) 读。别处写的（全局变量、参数）、不是结构体类型的报 S025；
+内建的属性写错了地方照旧报“不用在这”（other_attr）。返回属性的值（不是库定义的、报了错的是 null）
+*//
+fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
+    if (known_attr(a.name) or a.name == "allow") {
+        other_attr(x.c, a, site);
+        return null;
+    }
+    const t = attr_type(x, a) orelse {
+        report(x, "S025", a.span, $"unknown attribute '@{a.name}' (a library-defined attribute is a struct type in scope)");
+        return null;
+    };
+    if (is_error(t)) return null;
+    if (t.data != .struct_) {
+        report(x, "S025", a.span, $"'@{a.name}' is {x.name(t)}: a library-defined attribute is a struct type");
+        return null;
+    }
+    if (a.args.len > 1) {
+        report(x, "S025", a.span, $"'@{a.name}' takes one value: '@{a.name}(.{{ … }})'");
+        return null;
+    }
+    if (x.c.w.opts.decls_only) return null;
+    const arg = if (a.args.len == 1) a.args[0] else empty_init_node(x, a.span);
+    const r = check_outside(x, arg, t);
+    if (r.todo) return null;
+    const e = ct_known(r.e);
+    if (is_error(e.ty)) return null;
+    if (!is_constant(e)) {
+        report(x, "S019", arg.span, $"an attribute's value must be a compile-time constant");
+        return null;
+    }
+    return e;
+}
+
+// 属性名指的类型：名字一段段照类型的写法找（ui.Range 是 ui 这个模块里的 Range）；第一段找不到是 null（不认识的属性）
+fn attr_type(x: Ctx, a: ast.Attr) ?*Type {
+    var parts = a.name.split(".");
+    const first = parts.next() orelse return null;
+    if (lookup(x.c, first, x.c.at(a.span)) == null and member_here(x, first) == null) return null;
+    var n = node_at(x, a.span, .{ .ident = first });
+    while (parts.next()) |p| n = node_at(x, a.span, .{ .field = .{ .base = n, .name = p, .name_span = a.span } });
+    return resolve_type(x, n);
+}
+
+fn node_at(x: Ctx, span: ast.Span, data: ast.Data) *ast.Node {
+    const n = mem.create(x.al(), ast.Node).!;
+    n.* = .{ .span, .data };
+    return n;
+}
+
+// 没写参数的属性：当成 .{}（各字段用默认值，缺了的照常报）
+fn empty_init_node(x: Ctx, span: ast.Span) *ast.Node {
+    return node_at(x, span, .{ .anon_init = &.{} });
 }
 
 // union(enum) { circle: f32, none }：变体的载荷类型（没有的是 void）；标签是编译器造的枚举，或者 union(E) 给的枚举（变体和成员一一对应）
@@ -1703,7 +1773,10 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             continue;
         }
         if (f.value) |fv| report(x, "S002", fv.span, $"a union variant has no value; write its payload type: '{f.name}: T'");
-        for (f.attrs) |a| other_attr(x.c, a, "a union variant");
+        var vudas: List(*hir.Expr) = .{};
+        for (f.attrs) |a| {
+            if (user_attr(x, a, "a union variant")) |uv| vudas.push(x.al(), uv).!;
+        }
         var pt = x.tt().void_t;
         if (f.ty) |ft| {
             if (ft.data == .container_type) { // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型
@@ -1719,7 +1792,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             report(x, "S015", f.span, $"'{nd.display}' contains itself by value through variant '{f.name}'; use a pointer");
             pt = x.error_t();
         }
-        vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span }).!;
+        vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span, .udas = vudas.to_owned_slice(x.al()).! }).!;
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
     }
     if (tag) |tt| {
@@ -2134,6 +2207,7 @@ fn attr_string(x: Ctx, a: ast.Attr) ?[]const u8 {
 
 // 函数声明上的属性（同 C++ 的 fn_attrs）
 fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
+    var udas: List(*hir.Expr) = .{};
     for (f.attrs) |a| {
         const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
         const n = a.name;
@@ -2212,10 +2286,11 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             }
         } else if (n == "deprecated") {
             _ = deprecation(x, a); // 用到时警告 S105（lints.bsl）；这里查写法
-        } else {
-            other_attr(x.c, a, "a function");
+        } else if (user_attr(x, a, "a function")) |v| {
+            udas.push(x.al(), v).!;
         }
     }
+    func.udas = udas.to_owned_slice(x.al()).!;
 }
 
 // 全局变量的属性（同 C++ 的 global_attrs）
@@ -2238,9 +2313,22 @@ fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
         } else if (a.name == "deprecated") {
             _ = deprecation(x, a);
         } else {
-            other_attr(x.c, a, "a global variable");
+            not_here(x, a, "a global variable");
         }
     }
+}
+
+// 库定义的属性只挂在类型、字段、枚举成员、联合变体、函数上（#attr 读得到的地方）；别处写的说清楚，内建的照旧
+fn not_here(x: Ctx, a: ast.Attr, site: []const u8) void {
+    if (!known_attr(a.name) and a.name != "allow") {
+        if (attr_type(x, a)) |t| {
+            if (t.data == .struct_) {
+                report(x, "S025", a.span, $"a library-defined attribute like '@{a.name}' goes on a type, a field, an enum member, a union variant or a function, not on {site}");
+                return;
+            }
+        }
+    }
+    other_attr(x.c, a, site);
 }
 
 // 默认值写的是 #src()：调用处补上调用处的位置

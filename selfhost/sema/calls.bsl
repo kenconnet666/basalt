@@ -1165,7 +1165,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     const tt = b.tt();
     const sig = f.ty.?.data.function;
     const fn_ = mem.create(b.al(), hir.Function).!;
-    fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn").!, .unit = c.unit };
+    fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn").!, .unit = c.unit, .udas = f.udas }; // 属性跟着（#attr(f, T)）
     var params: List(*hir.Local) = .{};
     var ps: List(*Type) = .{};
     defer ps.deinit(b.al());

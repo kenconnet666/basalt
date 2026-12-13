@@ -48,6 +48,7 @@ pub const Function = struct {
     self_t: ?*Type = null, // 接口默认实现的实例：Self 是具体的类型
     iface: ?*InterfaceInfo = null, // 接口默认实现的实例：哪个接口（关联类型按它查）
     bounds: []const Bound = &.{}, // 泛型实例：where 约束的接口（T 自己没有的方法用接口的默认实现）
+    udas: []*Expr = &.{}, // 库定义的属性的值（#attr / #attrs 读）
     // async fn（syntax.md 第 19.1 节）：生成器 / 流 yield 出的类型；任务 / 流的 Promise 和体里 return 的类型（返回类型里只放句柄）
     yields: ?*Type = null,
     promise: ?*Type = null,

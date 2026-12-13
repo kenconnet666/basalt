@@ -30,6 +30,7 @@ pub const StructField = struct {
     deprecated: ?[]const u8 = null, // @deprecated("…")：用到时警告 S105
     align: u32 = 0, // @align(n)：至少按 n 对齐（0 是按类型自己的）
     default: ?*hir.Expr = null, // 默认值（编译期常量）
+    udas: []*hir.Expr = &.{}, // 库定义的属性的值（编译期常量，#attr / #attrs 读）
 };
 
 pub const EnumMember = struct {
@@ -37,12 +38,14 @@ pub const EnumMember = struct {
     value: i128, // 标签类型的位宽里的值（有符号的按有符号存）
     span: ast.Span = .{},
     deprecated: ?[]const u8 = null,
+    udas: []*hir.Expr = &.{}, // 库定义的属性的值
 };
 
 pub const UnionVariant = struct {
     name: []const u8,
     payload: *Type, // 没有载荷的是 void
     span: ast.Span = .{},
+    udas: []*hir.Expr = &.{}, // 库定义的属性的值
 };
 
 pub const NamedState = enum { unresolved, resolving, resolved };
@@ -63,6 +66,7 @@ pub const Named = struct {
     // 这里跟着类型走（自己定的：查的时候不用再按类型找一遍）
     unit: u32 = 0, // 在哪个模块里声明（它的成员、方法在那个模块的检查器里解析）
     attrs: []ast.Attr = &.{}, // 声明上的属性（@flags、@align……）
+    udas: []*hir.Expr = &.{}, // 声明上库定义的属性的值（编译期常量，#attr / #attrs 读）
     env: ?*hir.Env = null, // 泛型类型的实例：实参的绑定
     site: Span = .{}, // 泛型类型的实例：在哪里造的（它的方法里报的错，附注指到这里）
     ctor: ?*ast.VarDecl = null, // 泛型类型的实例：哪个构造器（List($T) 按它的参数推）
@@ -842,7 +846,10 @@ pub const TypeTable = struct {
         const str = self.slice(self.u8_t(), true);
         const none = mem.create(self.al(), hir.Expr).!; // .default 不写是“没有默认值”（同 C++：一个 anyval 的 undef）
         none.* = .{ .ty = self.anyval_t, .span = .{}, .data = .undef };
-        const fields = [3]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none } };
+        // .attrs：字段上库定义的属性的编号（World.attr_sets 的下标，0 是没有；#attr(f, T) 按它读，#Struct 造类型时不用）
+        const no_attrs = mem.create(self.al(), hir.Expr).!;
+        no_attrs.* = .{ .ty = self.int_t(32, false, false), .span = .{}, .data = .{ .int = 0 } };
+        const fields = [4]StructField{ .{ .name = "name", .ty = str }, .{ .name = "type", .ty = self.meta_t }, .{ .name = "default", .ty = self.anyval_t, .default = none }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs } };
         const t = self.builtin_struct("#StructField", &fields);
         self.struct_field = t;
         return t;
@@ -851,7 +858,9 @@ pub const TypeTable = struct {
     pub fn enum_field_t(self: *TypeTable) *Type {
         if (self.enum_field) |t| return t;
         const str = self.slice(self.u8_t(), true);
-        const fields = [2]StructField{ .{ .name = "name", .ty = str }, .{ .name = "value", .ty = self.int_t(64, true, false) } };
+        const no_attrs = mem.create(self.al(), hir.Expr).!; // .attrs：同 #StructField 的
+        no_attrs.* = .{ .ty = self.int_t(32, false, false), .span = .{}, .data = .{ .int = 0 } };
+        const fields = [3]StructField{ .{ .name = "name", .ty = str }, .{ .name = "value", .ty = self.int_t(64, true, false) }, .{ .name = "attrs", .ty = no_attrs.ty, .default = no_attrs } };
         const t = self.builtin_struct("#EnumField", &fields);
         self.enum_field = t;
         return t;

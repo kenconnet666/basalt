@@ -35,6 +35,7 @@ pub const builtin_names = [_][]const u8{
     "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
     "has_field", "union_init", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
     "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
+    "attr", "attrs",
     // 运算和转换
     "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
@@ -886,6 +887,23 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         }
         return type_value(b, e.ty, s);
     }
+    if (name == "attr" or name == "attrs") { // #attr(x, T)：x 上第一个 T 类型的库定义属性（?T）；#attrs(x, T)：全部（[N]T）
+        if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
+        const want = resolve_type(b.ctx(), args[1]);
+        if (is_err(want)) return error_expr(b, s);
+        const list = udas_of(b, args[0]) orelse return error_expr(b, s);
+        var hits: List(*hir.Expr) = .{};
+        for (list) |v| {
+            if (v.ty == want) hits.push(b.al(), v).!;
+        }
+        if (name == "attr") {
+            const ot = tt.optional(want);
+            if (hits.items.len == 0) return mk(b, ot, s, .opt_none);
+            return coerce(b, hits.items[0], ot);
+        }
+        const k = hits.items.len;
+        return mk(b, tt.array(want, k), s, .{ .array_init = hits.to_owned_slice(b.al()).! });
+    }
     if (name == "fields") { // #fields(T)：字段 / 变体 / 成员的列表（编译期常量，inline for 走它）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         return fields_of(b, resolve_type(b.ctx(), args[0]), s, args[0].span);
@@ -1105,8 +1123,56 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     return null;
 }
 
+// #attr / #attrs 的 x：类型（声明上的）、函数、#fields 给的记录（#StructField / #EnumField 的 .attrs）；别的报错、是 null
+fn udas_of(b: *Body, n: *ast.Node) ?[]*hir.Expr {
+    const e = ct_known(check(b, n, null));
+    if (is_err(e.ty)) return null;
+    switch (e.data) {
+        .type_value => |t| {
+            const nd = t.named() orelse return &.{};
+            types_ready(b, t);
+            return nd.udas;
+        },
+        .fn_ref => |f| return f.udas,
+        .make_closure => |m| return m.func.udas, // 函数名当值是 Fn（不带上下文的转接）
+        .struct_init => |xs| {
+            if (e.ty == b.tt().struct_field_t() and xs.len > 3) return attrs_list(b, xs[3]);
+            if (e.ty == b.tt().enum_field_t() and xs.len > 2) return attrs_list(b, xs[2]);
+        },
+        else => {},
+    }
+    rep(b, "S002", n.span, $"#attr takes a type, a function, or a field from #fields, found {tname(b, e.ty)}");
+    return null;
+}
+
+// 记录里的 .attrs：World.attr_sets 的编号（0 是没有）
+fn attrs_list(b: *Body, e: *hir.Expr) []*hir.Expr {
+    const sets = b.x.c.w.attr_sets.items;
+    return switch (e.data) {
+        .int => |i| if (i > 0 and i < (sets.len as i512)) sets[i as usize] else &.{},
+        else => &.{},
+    };
+}
+
+// 具名类型的属性要等它解析完（声明上的属性在 apply_type_attrs 里定）
+fn types_ready(b: *Body, t: *Type) void {
+    named_ready(b.x.c.w, t);
+}
+
+// 字段 / 成员的属性当记录的 .attrs：记进 World.attr_sets、给编号（没有属性是 0）
+fn attrs_value(b: *Body, udas: []*hir.Expr, s: ast.Span) *hir.Expr {
+    const w = b.x.c.w;
+    var id: usize = 0;
+    if (udas.len > 0) {
+        if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}).!; // 下标 0 留给“没有”
+        id = w.attr_sets.items.len;
+        w.attr_sets.push(w.a, udas).!;
+    }
+    return mk(b, b.tt().int_t(32, false, false), s, .{ .int = id as i512 });
+}
+
 // #fields(T)：结构体的字段、联合的变体、元组的元素是 [N]#StructField，枚举的成员是 [N]#EnumField；都是常量。
-// .default：字段写了默认值时就是它（按字段的类型；有没有用 #has_default 问）
+// .default：字段写了默认值时就是它（按字段的类型；有没有用 #has_default 问）；.attrs：库定义的属性（#attr(f, T) 读）
 fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     const tt = b.tt();
     if (is_err(t)) return error_expr(b, s);
@@ -1115,9 +1181,10 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     if (t.data == .enum_) {
         const ef = tt.enum_field_t();
         for (t.data.enum_.members.items) |m| {
-            const xs = mem.alloc(b.al(), *hir.Expr, 2).!;
+            const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
             xs[0] = mk(b, str_t, s, .{ .str = m.name });
             xs[1] = mk(b, tt.int_t(64, true, false), s, .{ .int = m.value as i512 });
+            xs[2] = attrs_value(b, m.udas, s);
             items.push(b.al(), mk(b, ef, s, .{ .struct_init = xs })).!;
         }
         const n = items.items.len;
@@ -1126,10 +1193,10 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     const sf = tt.struct_field_t();
     switch (t.data) {
         .struct_ => |si| {
-            for (si.fields.items) |fd| items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, s)).!;
+            for (si.fields.items) |fd| items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, s)).!;
         },
         .union_ => |ut| {
-            for (ut.variants.items) |v| items.push(b.al(), field_item(b, sf, v.name, v.payload, null, s)).!;
+            for (ut.variants.items) |v| items.push(b.al(), field_item(b, sf, v.name, v.payload, null, v.udas, s)).!;
         },
         else => {
             rep(b, "S002", arg, $"#fields takes a struct, a tagged union, an enum or a tuple type, found {tname(b, t)}");
@@ -1140,12 +1207,13 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     return mk(b, tt.array(sf, n), s, .{ .array_init = items.to_owned_slice(b.al()).! });
 }
 
-fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, s: ast.Span) *hir.Expr {
+fn field_item(b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr, s: ast.Span) *hir.Expr {
     const tt = b.tt();
-    const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
+    const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
     xs[0] = mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = name });
     xs[1] = type_value(b, ft, s);
     xs[2] = def orelse mk(b, tt.anyval_t, s, .undef);
+    xs[3] = attrs_value(b, udas, s);
     return mk(b, sf, s, .{ .struct_init = xs });
 }
 

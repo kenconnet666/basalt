@@ -346,7 +346,7 @@ fn add_symbol(c: *Checker, in_auto: bool, name: []const u8, span: Span, given: S
 
 // ---------------------------------------------------------------- 属性（C++ 的 attrs.cpp 里收名字用到的几个）
 
-fn known_attr(name: []const u8) bool {
+pub fn known_attr(name: []const u8) bool {
     for (attribute_names) |n| {
         if (n == name) return true;
     }

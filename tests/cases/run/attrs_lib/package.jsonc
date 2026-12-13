@@ -1,0 +1,4 @@
+// run/attrs_lib/main.bsl 用的包：ui.bsl 是定义属性的模块
+{
+  "name": "attrs_lib",
+}

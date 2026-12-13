@@ -375,8 +375,15 @@ const Parser = struct {
     fn attrs(self: *Parser) []Attr {
         var out: List(Attr) = .{};
         while (self.cur() == .annotation) {
-            var at = Attr{ .name = self.cur_text()[1..], .span = self.cur_span() };
+            const start = self.pos;
             _ = self.advance();
+            // @ui.Range：库定义的属性（一个结构体类型）的名字可以带路径——紧跟着的 .名字 接进名字里
+            while (self.cur() == .dot and self.peek(1) == .identifier and self.t[self.pos].begin == self.t[self.pos - 1].end) {
+                _ = self.advance();
+                _ = self.advance();
+            }
+            const sp = self.since(start);
+            var at = Attr{ .name = self.src[sp.begin + 1 .. sp.end], .span = sp };
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
             out.push(self.a, at).!;
         }

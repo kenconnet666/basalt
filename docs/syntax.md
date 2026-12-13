@@ -367,7 +367,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 
 ### 4.1 编译器认的属性
 
-只有下面这几个，都是编译器认的（不做库定义的注解）；写在声明前（字段的写在类型后）：
+下面这几个是编译器认的；别的名字是库定义的属性（第 4.2 节）。写在声明前（字段的写在类型后）：
 
 | 属性 | 用在 | 等价的 C / IR |
 |---|---|---|
@@ -401,6 +401,36 @@ fn dot8(a: []const f32, b: []const f32) f32 { … }       // 整个函数允许�
 - 以前的 `@bits(n)`（照 C 的位域排，两个平台排法不完全一样）去掉了，换成任意位宽的整数 + `packed struct`（用户 2026-12-09 按建议定）。C 头文件里的位域照 clang 的布局读写。
 - 实现的边界（2026-12-10 自己定的）：`@layout(.packed)` 的字段只收数、`bool`、枚举、指针、数组和别的紧排的结构体（读写按 1 字节对齐），字段不能取地址、不能当要指针的 `self`（地址可能没对齐，指针类型里又没有对齐）；
   `@align` 用在全局和局部变量、结构体和字段上（类型上的只用在结构体上）；`@float_mode` 只认 `.fast` / `.strict`，用在函数和循环上；`@deprecated` 用在函数、全局变量、类型、字段、枚举成员上。
+
+### 4.2 库定义的属性
+
+用户 2026-12-12 定（第十六批 ①，照 D 的 UDA；推翻以前“不做库定义的注解”那条）：**属性就是一个普通的结构体类型**，写法和内建的一样，名字可以带路径。
+
+```zig
+// ui.bsl
+pub const Range = struct { min: f32 = 0, max: f32 = 1 };
+pub const Label = struct { text: []const u8 };
+
+// 用的地方
+const Settings = struct {
+    @ui.Range(.{ .max = 100 })
+    @ui.Label(.{ .text = "音量" })
+    volume: f32 = 50,
+    @ui.Range                            // 没写参数：.{}，各字段用默认值
+    speed: f32 = 0.5,
+};
+
+inline for (#fields(Settings)) |f| {
+    if (#attr(f, ui.Range)) |r| slider(f.name, r.min, r.max);   // 编译期读出来
+}
+```
+
+- 名字不是内建的属性时按类型找（同类型的写法：`ui.Range` 是 `ui` 这个模块里的 `Range`），要是结构体类型；参数是零个（就是 `.{}`）或者一个这个类型的值，
+  要编译期算得出。值是编译期常量，不进运行时。
+- 挂在类型、字段、枚举成员、联合变体、函数上（`#attr` 读得到的地方）；写在全局变量、参数这些上面是错（S025），不是结构体类型、找不到的名字也是 S025。
+- 读：`#attr(x, T)` 是 `?T`（x 上第一个 `T` 类型的属性），`#attrs(x, T)` 是 `[N]T`（全部，能写几个的那种）。`x` 是类型（声明上的）、函数，
+  或者 `#fields(T)` 给的记录（`#StructField` / `#EnumField` 的 `.attrs` 带着字段、变体、成员上的）。
+- 做法（自己定的）：值在解析声明时就查（同字段的默认值，`check_outside`），存在类型表的字段、成员、变体和具名类型、函数上；没有运行时的代价。
 
 ## 5. 结构体和方法
 
@@ -1972,7 +2002,7 @@ static void geo_print_fields(geo_Point p) {
 - 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
 - `inline for (xs) |x|`、`inline for (xs, 0..) |x, i|`：序列编译期就知道（数组、位置元组、字符串、`#fields(T)`、`lo..hi`），每个元素把体查一遍、按顺序排开；常量的元素捕获是编译期的常量（用到的地方直接是它），长度知道的数组 / 元组的变量也能走，捕获是取那个元素。同一个错每遍都报的只留一条。`break` 跳出整个、`continue` 到下一个元素（用到时才包一个只转一圈的循环）。
 - `if` 的条件编译期就知道时（`f.type == i32`、常量）只查走得到的那支，另一支不进 C（同 Zig，自己定的：`inline for` 里按字段的类型分开写要它）。
-- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value }`；只在编译期有，不能存进变量）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写）、`#has_field(T, 名字)`、`#type_name(T)`。
+- 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写）、`#has_field(T, 名字)`、`#type_name(T)`。
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
   类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
   `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 可选的元素、错误联合的值的类型，

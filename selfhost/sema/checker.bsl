@@ -365,6 +365,8 @@ pub const World = struct {
     main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）
     frame_free: ?*hir.Function = null,
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
+    // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
+    attr_sets: List([]*hir.Expr) = .{},
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量
     escapes: List(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
     escape_clears: List(EscapeClear) = .{}, // defer 里给同一个地方赋了别的：出口时一定清了，不报
