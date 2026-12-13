@@ -38,6 +38,12 @@ pub fn init(api: *const llvm.Api) void {
     api.initialize_aarch64_target_mc();
     api.initialize_aarch64_asm_printer();
     api.initialize_aarch64_asm_parser();
+    // riscv64（移植中）：Windows 的 llvm-mingw 的 libLLVM 没带 RISCV，有才初始化（没有时 --target=riscv64-linux 报“没有这个目标”）
+    if (api.initialize_riscv_target_info) |f| f();
+    if (api.initialize_riscv_target) |f| f();
+    if (api.initialize_riscv_target_mc) |f| f();
+    if (api.initialize_riscv_asm_printer) |f| f();
+    if (api.initialize_riscv_asm_parser) |f| f();
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令

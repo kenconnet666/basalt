@@ -647,7 +647,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（942 个）
+// ---------------------------------------------------------------- 函数（948 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -1592,8 +1592,14 @@ pub const Api = struct {
     initialize_aarch64_asm_printer: *fn () void,
     initialize_aarch64_asm_parser: *fn () void,
     initialize_aarch64_disassembler: *fn () void,
+    initialize_riscv_target_info: ?*fn () void,
+    initialize_riscv_target: ?*fn () void,
+    initialize_riscv_target_mc: ?*fn () void,
+    initialize_riscv_asm_printer: ?*fn () void,
+    initialize_riscv_asm_parser: ?*fn () void,
+    initialize_riscv_disassembler: ?*fn () void,
 
-    // 从载进来的 libLLVM 里按名字取；缺哪个给 null
+    // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null
     pub fn load(lib: *const c.Library) ?Api {
         return .{
             .shutdown = need(lib, *fn () void, "LLVMShutdown") orelse return null,
@@ -2538,6 +2544,12 @@ pub const Api = struct {
             .initialize_aarch64_asm_printer = need(lib, *fn () void, "LLVMInitializeAArch64AsmPrinter") orelse return null,
             .initialize_aarch64_asm_parser = need(lib, *fn () void, "LLVMInitializeAArch64AsmParser") orelse return null,
             .initialize_aarch64_disassembler = need(lib, *fn () void, "LLVMInitializeAArch64Disassembler") orelse return null,
+            .initialize_riscv_target_info = lib.symbol(*fn () void, "LLVMInitializeRISCVTargetInfo"),
+            .initialize_riscv_target = lib.symbol(*fn () void, "LLVMInitializeRISCVTarget"),
+            .initialize_riscv_target_mc = lib.symbol(*fn () void, "LLVMInitializeRISCVTargetMC"),
+            .initialize_riscv_asm_printer = lib.symbol(*fn () void, "LLVMInitializeRISCVAsmPrinter"),
+            .initialize_riscv_asm_parser = lib.symbol(*fn () void, "LLVMInitializeRISCVAsmParser"),
+            .initialize_riscv_disassembler = lib.symbol(*fn () void, "LLVMInitializeRISCVDisassembler"),
         };
     }
 };
