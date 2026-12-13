@@ -36,7 +36,7 @@ case "${1:-}" in
         echo "downloading https://github.com/$repo/releases/download/$tag/$name"
         curl -fsSL -o "$tmp/$name" "https://github.com/$repo/releases/download/$tag/$name"
         got=$(sha256sum "$tmp/$name" | cut -d' ' -f1)
-        [ "$got" = "$want" ] || { echo "种子的 SHA-256 对不上：$got，tools/seed.txt 写的是 $want" >&2; exit 1; }
+        [ "$got" = "$want" ] || { echo "种子的 SHA-256 对不上：${got}，tools/seed.txt 写的是 $want" >&2; exit 1; }
         mkdir -p "$(dirname "$dir")"
         rm -rf "$dir.new"
         mkdir -p "$dir.new"

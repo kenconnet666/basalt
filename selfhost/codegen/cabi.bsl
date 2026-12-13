@@ -615,6 +615,7 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
             for (0..count) |k| parts.push(e.a, e.api.struct_get_type_at_index(st, k as u32)).!;
             return .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0) };
         }
+        if (darwin) return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members) }; // Darwin 不定栈上的对齐（同 clang 的 DarwinPCS）
         return .{ .kind = .direct, .coerce = e.api.array_type2(bt, members), .stack_align = if (e.align_of(t) >= 16) 16 else 8 };
     }
     if (size <= 16) {
