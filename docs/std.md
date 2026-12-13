@@ -58,6 +58,7 @@
 | `std.core.co` | 有栈协程、生成器、按帧推进的脚本（第 3.2 节）；无栈协程（`async fn` 的帧，syntax.md 第 19.1 节）的 `co.Gen` / `co.Task` 和驱动 | 自己写（有栈的切栈在运行时，参考 minicoro） | — |
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
+| `std.core.big` | 任意精度的 `IntBig`、`RatBig`（绑在 arena 上、带运算符；第 4 节）；`FloatBig` / `DecimalBig` 以后加 | 自己写（参考 Go 的 math/big） | — |
 | `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序） | 自己写（泛型留在 basalt） | — |
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
@@ -579,6 +580,15 @@ simd.each(8, xs, ys) |x, y| {
 f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一份代码），模块里的名字是 f32 那份的函数别名（`pub const dot = Math(f32).dot;`，syntax.md 第 4 节），f64 的在 `math.F64` 里（`math.F64.Vec3`、`math.F64.inverse4`……）。
 
 `std.core.simd` 第十三批做了第一版（`std/core/simd.bsl`）：`simd.has("avx512f")`（语言的 `#cpu_supports`）、`set_flush_denormals` / `flush_denormals`（`#read_mxcsr` / `#write_mxcsr`，按线程）、`lanes(T)`（默认目标 256 位一个向量放几个）、传 NaN 的 `minimum` / `maximum`。`simd.each(N, xs, ys) |x, y|` / `each_mut(N, ys) |y|` 第十三批做了（按 N 个一批，尾部一个一个；块贴两遍：一遍 `*#Vector(N, T)`、尾部一遍 `*#Vector(1, T)`——自己定的：尾部也给向量（宽度 1，同 Mojo 的 vectorize），块里照样能用 `#reduce_add` 这些按向量的内建，标量自动广播；语言为它加了每次贴时定类型的块参数，syntax.md 第 13.1 节；用例 `run/simd_std`）。`thread.spawn` 的选项里直接开 FTZ 也做了（`.flush_denormals = true`；自己定的：新线程总是按这个选项设、默认关——Linux 的 pthread 会继承创建它的线程的 MXCSR、Windows 不继承，统一成显式的）。注意：编译器按默认的浮点环境优化，常量和 `x * 1.0` 这类编译时就折掉了、不经 MXCSR（要真算的用 `#black_box`）。
+
+`std.core.big`（数的类型 ⑤ 的一部分，2026-12-12，`std/core/big/`）：`IntBig`、`RatBig` 是绑在一块 arena 上的库类型（用户 2026-12-12 定的方向：运算符的结果和临时值都在 arena 里，
+`reset` 一起放）。值不改（`a + b` 是新的一个，可以拷、共用）；运算符和 `i64` 混着写，两边都有（`a * 3 - 5`、`2 * a`），`!=`、`>` 这些由 `==` / `<` 推出（syntax.md 第 6 节）。
+做法（自己定的）：大小是低位在前的 u64 段加符号，乘法逐段（大的以后换 Karatsuba），除法是 Knuth 的算法 D（同 Go 的 `nat.divBasic`），
+`/` / `%` 向 0 截断（同有符号整数）、`div_floor` 向下取整、`>>` 对负数向下取整；按位的 `& | ^` 先不做（负数要按无限长的补码，用到时加）。
+`RatBig` 总是约到最简、分母是正的；`parse` 收小数、十六进制浮点、整数、分数（指数绝对值超过 100000 的不收）；`to_float_bits(格式)` 舍入一次到任何一种二进制浮点
+（f16 … f128，就近、一样近取偶，次正规数、溢出成无穷），编译器拿它让没定类型的小数常量精确落地（数的类型 ②）。
+写法：`{n}` / `{n:x}` 同整数（写了 `format` 的类型自己解释格式，检查器不查进制和精度）；`{r}` 是整数、有限小数或 `分子/分母`，`{r:.N}` 是 N 位小数。
+验证：随机的大数和 Python 的整数（1500 组 × 16 种运算）、随机的有理数舍入到六种格式和 Python 的分数（1200 组）对过（一次性的，没进 CI；CI 跑文件里的边上的测试）。
 
 ## 5. 其他模块和它们的边界
 

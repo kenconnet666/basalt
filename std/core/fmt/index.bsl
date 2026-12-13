@@ -286,6 +286,11 @@ fn to_digits(buf: *[64]u8, v: u64, spec: Spec) []u8 {
     return buf[i..];
 }
 
+// 自己写数的类型（big.IntBig 这些）用：正负号 + 数字，照整数的规矩补齐（默认右对齐、{n:08} 的 0 补在正负号后面）
+pub fn write_numeric(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec) io.Error!void {
+    return pad(w, sign, body, spec, true);
+}
+
 // 前缀（正负号）+ 正文，按宽度补齐：数默认右对齐、补 0 的补在正负号后面；字符串默认左对齐
 fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bool) io.Error!void {
     const len = sign.len + body.len;

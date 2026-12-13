@@ -515,12 +515,18 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         v = coerce(hb, v, bytes_t);
         t = v.ty;
     }
-    if (ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
+    // 写了 format 的类型自己解释格式（big.IntBig 的 {n:x}、{r:.10}）：这里不查进制和精度
+    var custom = false;
+    if (t.named() != null) {
+        named_ready(b.x.c.w, t);
+        custom = method_of(b.x.c.w, t, "format") != null;
+    }
+    if (!custom and ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
         const what = if (hex) "'x' formats integers and bytes ([]const u8, [N]u8)" else "'b', 'o' format integers";
         rep(hb, "S002", at, $"{what}, this is {tname(b, t)}");
         return;
     }
-    if (ps.precision >= 0 and !t.is_float() and t.data != .untyped_float and !types.is_string(t)) {
+    if (!custom and ps.precision >= 0 and !t.is_float() and t.data != .untyped_float and !types.is_string(t)) {
         rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}");
         return;
     }

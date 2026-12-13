@@ -11,6 +11,8 @@ pub const Format = struct { mantissa_bits: u32, exponent_bits: u32, explicit_lea
 
 pub const f16_format = Format{ .mantissa_bits = 10, .exponent_bits = 5 };
 pub const bf16_format = Format{ .mantissa_bits = 7, .exponent_bits = 8 };
+pub const f32_format = Format{ .mantissa_bits = 23, .exponent_bits = 8 };
+pub const f64_format = Format{ .mantissa_bits = 52, .exponent_bits = 11 };
 pub const f80_format = Format{ .mantissa_bits = 64, .exponent_bits = 15, .explicit_leading_bit = true };
 pub const f128_format = Format{ .mantissa_bits = 112, .exponent_bits = 15 };
 
