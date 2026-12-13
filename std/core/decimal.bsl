@@ -1,0 +1,614 @@
+//*
+十进制 d64 / d128 / d256 / d512 的运算（syntax.md 第 2 节，数的类型 ③）。类型是语言内建的：运算符、转换、插值由检查器换成调这里的
+泛型函数（文件末尾的 add / cmp / write 这些，T 是 d64 / d128 / d256 / d512）；它们把值按位模式交给 *_bits（U 是同样宽的 uN：d64 是 u64……）。
+都是泛型，这个文件里不出现 d64 这些名字（C++ 版的第 0 级不认它们）；*_bits 也能直接拿 uN 用（测试就这样对的）。
+
+样子（自己定的）：N 位里低 N - 8 位是系数（不带符号的整数），往上 7 位是小数位数 s（0 … 127），最高位是符号；值 = ±系数 × 10^-s。
+系数最大 2^(N-8) - 1：d64 / d128 / d256 / d512 是 16 / 36 / 74 / 151 位有效数字（再多一位只有一部分值放得下）。0 的符号位总是 0。
+
+运算的规矩（自己定的，照 C# 的 decimal：同样是系数 + 小数位数 + 符号）：
+  + -：结果的小数位数是两边大的那个；装不下时从末尾去掉几位（就近、一样近取偶，只舍入一次），整数部分都装不下是溢出。
+  *：精确的积，小数位数是两边的和；装不下（或者小数位数超过 127）时同上去掉末尾的几位。
+  /：精确的商是有限小数、放得下时取最短的写法（6.00 / 3 是 2，1 / 4 是 0.25）；不然按放得下的最多位舍入（1 / 3 是 0.333…，有效数字占满）。
+  %：a - trunc(a / b) × b，精确（同 C#，余数和被除数同号）。
+  比较按值（2.50 == 2.5）；写出来带上自己的小数位数（2.50 写 2.50）。
+  溢出、除以 0：debug、release 两档都停（panic）；checked_* 给 null。
+*//
+
+import std.core.io;
+import std.core.fmt;
+import std.core.fmt.ryu;
+
+pub const max_scale: u32 = 127;
+
+// ---------------------------------------------------------------- 拆开、拼起来
+
+fn coef_bits(U: type) u32 {
+    return #bits(U) - 8;
+}
+
+// 系数最大是多少
+pub fn max_coef(U: type) U {
+    return ((1 as U) << (#bits(U) - 8)) - 1;
+}
+
+pub fn is_neg(U: type, x: U) bool {
+    return (x >> (#bits(U) - 1)) != 0;
+}
+
+pub fn scale_of(U: type, x: U) u32 {
+    return #trunc(u32, (x >> (#bits(U) - 8)) & 0x7f);
+}
+
+pub fn coef_of(U: type, x: U) U {
+    return x & max_coef(U);
+}
+
+// 拼成位模式（coef <= max_coef、scale <= 127；0 的符号位是 0）
+pub fn make(U: type, neg: bool, scale: u32, coef: U) U {
+    const sign: U = if (neg and coef != 0) (1 as U) << (#bits(U) - 1) else 0;
+    return sign | ((scale as U) << (#bits(U) - 8)) | coef;
+}
+
+// 10^k（X 要装得下）
+fn pow10(X: type, k: u32) X {
+    var p: X = 1;
+    for (0..k) |_| p *= 10;
+    return p;
+}
+
+// 十进制的位数（0 是 0）
+fn digits(X: type, v: X) u32 {
+    var n: u32 = 0;
+    var x = v;
+    while (x != 0) {
+        x /= 10;
+        n += 1;
+    }
+    return n;
+}
+
+// num / den，就近、一样近取偶
+fn div_round(X: type, num: X, den: X) X {
+    const q = num / den;
+    const r = num % den;
+    const rest = den - r;
+    if (r > rest or (r == rest and (q & 1) == 1)) return q + 1;
+    return q;
+}
+
+// 精确的值 mag × 10^-scale 放进 U：小数位数超过 127、系数装不下时从末尾去掉最少的几位（从精确的值只舍入一次）；
+// 整数部分都装不下时是 null（溢出）。X 要比 mag 多出几位（10^(位数 + 1) 装得下）
+fn fit(U: type, X: type, neg: bool, scale: u32, mag: X) ?U {
+    const c = max_coef(U) as X;
+    if (mag <= c and scale <= max_scale) return make(U, neg, scale, mag as U);
+    const dm = digits(X, mag);
+    // 按位数估：至少去掉 dm - dc 位，小数位数也至多 127；估少了一位（或者舍入进了一位）再多去一位
+    var drop: u32 = #max(if (scale > max_scale) scale - max_scale else 0, if (dm > digits(X, c)) dm - digits(X, c) else 0);
+    while (true) {
+        if (drop > scale) return null;
+        if (drop > dm) return 0; // 去掉的比整个数还长：舍成 0（小数位数也是 0）
+        const q = div_round(X, mag, pow10(X, drop));
+        if (q <= c) return make(U, neg, scale - drop, q as U);
+        drop += 1;
+    }
+}
+
+fn overflow() noreturn {
+    #panic("decimal overflow");
+}
+
+// ---------------------------------------------------------------- 加减乘除
+
+// 两个数按同一个小数位数对齐（X 要装得下系数 × 10^127）
+fn aligned(U: type, X: type, x: U, s: u32) X {
+    return (coef_of(U, x) as X) * pow10(X, s - scale_of(U, x));
+}
+
+pub fn checked_add_bits(U: type, a: U, b: U) ?U {
+    const sa = scale_of(U, a);
+    const sb = scale_of(U, b);
+    const s = #max(sa, sb);
+    const na = is_neg(U, a);
+    const nb = is_neg(U, b);
+    // 小数位数差得不多：两倍宽的整数就够；差得多时用装得下系数 × 10^127 的
+    if (s - #min(sa, sb) <= 18) return add_in(U, #Int(.unsigned, 2 * #bits(U)), a, b, s, na, nb);
+    return add_in(U, #Int(.unsigned, #bits(U) + 440), a, b, s, na, nb);
+}
+
+fn add_in(U: type, X: type, a: U, b: U, s: u32, na: bool, nb: bool) ?U {
+    const x = aligned(U, X, a, s);
+    const y = aligned(U, X, b, s);
+    if (na == nb) return fit(U, X, na, s, x + y);
+    if (x >= y) return fit(U, X, na, s, x - y);
+    return fit(U, X, nb, s, y - x);
+}
+
+pub fn add_bits(U: type, a: U, b: U) U {
+    return checked_add_bits(U, a, b) orelse overflow();
+}
+
+pub fn negate_bits(U: type, x: U) U {
+    if (coef_of(U, x) == 0) return x;
+    return x ^ ((1 as U) << (#bits(U) - 1));
+}
+
+pub fn checked_sub_bits(U: type, a: U, b: U) ?U {
+    return checked_add_bits(U, a, negate_bits(U, b));
+}
+
+pub fn sub_bits(U: type, a: U, b: U) U {
+    return checked_sub_bits(U, a, b) orelse overflow();
+}
+
+pub fn checked_mul_bits(U: type, a: U, b: U) ?U {
+    const X = #Int(.unsigned, 2 * #bits(U));
+    const p = (coef_of(U, a) as X) * (coef_of(U, b) as X);
+    return fit(U, X, is_neg(U, a) != is_neg(U, b), scale_of(U, a) + scale_of(U, b), p);
+}
+
+pub fn mul_bits(U: type, a: U, b: U) U {
+    return checked_mul_bits(U, a, b) orelse overflow();
+}
+
+// 除以 0 是 panic（checked_div 也是：它只管溢出）
+pub fn checked_div_bits(U: type, a: U, b: U) ?U {
+    const X = #Int(.unsigned, 3 * #bits(U));
+    const ca = coef_of(U, a) as X;
+    const cb = coef_of(U, b) as X;
+    if (cb == 0) #panic("decimal division by zero");
+    if (ca == 0) return 0;
+    const neg = is_neg(U, a) != is_neg(U, b);
+    const sa = scale_of(U, a) as i32;
+    const sb = scale_of(U, b) as i32;
+    const c = max_coef(U) as X;
+    // 商 q = ca × 10^e / cb，结果的小数位数 s = e + sa - sb（0 … 127）：e 取放得下的最大的那个
+    const e_min: i32 = #max(0, sb - sa);
+    const e_max: i32 = max_scale as i32 + sb - sa;
+    if (e_max < e_min) return null;
+    const cap = digits(X, c) as i32; // 系数至多这么多位
+    var e = #min(e_max, cap - (digits(X, ca) as i32 - digits(X, cb) as i32) + 1);
+    if (e < e_min) e = e_min;
+    while (true) {
+        const num = ca * pow10(X, e as u32);
+        const q = div_round(X, num, cb);
+        if (q <= c) {
+            var s = (e + sa - sb) as u32;
+            var v = q;
+            if (num % cb == 0) { // 精确：去掉末尾的 0，取最短的写法
+                while (s > 0 and v % 10 == 0) {
+                    v /= 10;
+                    s -= 1;
+                }
+            }
+            return make(U, neg, s, v as U);
+        }
+        if (e == e_min) return null; // 整数部分都放不下
+        e -= 1;
+    }
+}
+
+pub fn div_bits(U: type, a: U, b: U) U {
+    return checked_div_bits(U, a, b) orelse overflow();
+}
+
+// a - trunc(a / b) × b（精确，余数和被除数同号）；除以 0 是 panic
+pub fn rem_bits(U: type, a: U, b: U) U {
+    const X = #Int(.unsigned, #bits(U) + 440);
+    if (coef_of(U, b) == 0) #panic("decimal division by zero");
+    const s = #max(scale_of(U, a), scale_of(U, b));
+    const x = aligned(U, X, a, s);
+    const y = aligned(U, X, b, s);
+    return fit(U, X, is_neg(U, a), s, x % y) orelse overflow(); // 余数比两边都小，不会溢出
+}
+
+// -1 / 0 / 1（按值：2.50 == 2.5）
+pub fn cmp_bits(U: type, a: U, b: U) i32 {
+    const X = #Int(.unsigned, #bits(U) + 440);
+    const za = coef_of(U, a) == 0;
+    const zb = coef_of(U, b) == 0;
+    const na = is_neg(U, a) and !za;
+    const nb = is_neg(U, b) and !zb;
+    if (na != nb) return if (na) -1 else 1;
+    const s = #max(scale_of(U, a), scale_of(U, b));
+    const x = aligned(U, X, a, s);
+    const y = aligned(U, X, b, s);
+    const c: i32 = if (x < y) -1 else if (x > y) 1 else 0;
+    return if (na) -c else c;
+}
+
+// 去掉末尾的 0（同一个值只有一种写法：哈希、当键用）
+pub fn normalize_bits(U: type, x: U) U {
+    var c = coef_of(U, x);
+    var s = scale_of(U, x);
+    while (s > 0 and c % 10 == 0) {
+        c /= 10;
+        s -= 1;
+    }
+    if (c == 0) s = 0;
+    return make(U, is_neg(U, x), s, c);
+}
+
+// ---------------------------------------------------------------- 转换
+
+// 整数（任何整数类型）：小数位数是 0；装不下是 null
+pub fn checked_from_int_bits(U: type, v: $I) ?U {
+    const X = #Int(.unsigned, #bits(I) + #bits(U));
+    const neg = #is_signed(I) and v < 0;
+    const mag: X = if (neg) ((0 as X) -% (v as X)) else v as X; // 补码取反：最小的负数也对
+    if (mag > max_coef(U) as X) return null;
+    return make(U, neg, 0, mag as U);
+}
+
+pub fn from_int_bits(U: type, v: $I) U {
+    return checked_from_int_bits(U, v) orelse overflow();
+}
+
+// 向 0 截断成整数类型 I；装不下是 null
+pub fn checked_to_int_bits(U: type, I: type, x: U) ?I {
+    const X = #Int(.unsigned, #bits(I) + #bits(U));
+    const W = #Int(.unsigned, #bits(U) + 440); // 10^127 装得下
+    const t = ((coef_of(U, x) as W) / pow10(W, scale_of(U, x))) as X;
+    const neg = is_neg(U, x) and t != 0;
+    if (neg) {
+        if (!#is_signed(I)) return null;
+        const lim = (1 as X) << (#bits(I) - 1); // 最小的负数的大小
+        if (t > lim) return null;
+        return ((0 as X) -% t) as I;
+    }
+    const room: X = if (#is_signed(I)) ((1 as X) << (#bits(I) - 1)) - 1 else ((1 as X) << #bits(I)) - 1;
+    if (t > room) return null;
+    return t as I;
+}
+
+pub fn to_int_bits(U: type, I: type, x: U) I {
+    return checked_to_int_bits(U, I, x) orelse overflow();
+}
+
+// 换宽度：变宽是精确的，变窄时同 fit（装不下是 null）
+pub fn checked_resize_bits(U: type, V: type, x: U) ?V {
+    const X = #Int(.unsigned, #bits(U) + #bits(V));
+    return fit(V, X, is_neg(U, x), scale_of(U, x), coef_of(U, x) as X);
+}
+
+pub fn resize_bits(U: type, V: type, x: U) V {
+    return checked_resize_bits(U, V, x) orelse overflow();
+}
+
+// f64 → 十进制：取 f64 读回来一样的最短十进制写法（同 Java 的 BigDecimal.valueOf、打印 f64 用的那个，fmt/ryu.bsl：0.1 是 0.1，
+// 不是它精确的二进制值 0.1000000000000000055…），放不下时再舍入（同 fit）；NaN、无穷、装不下是 null（自己定的）
+pub fn checked_from_f64_bits(U: type, v: f64) ?U {
+    const X = #Int(.unsigned, #bits(U) + 440);
+    if (v != v or v - v != 0) return null;
+    if (v == 0) return 0;
+    const neg = v < 0;
+    const d = ryu.shortest_f64(if (neg) -v else v);
+    if (d.exp >= 0) {
+        if (digits(u64, d.digits) + (d.exp as u32) > digits(X, max_coef(U) as X)) return null; // 整数部分都放不下
+        return fit(U, X, neg, 0, (d.digits as X) * pow10(X, d.exp as u32));
+    }
+    return fit(U, X, neg, (-d.exp) as u32, d.digits as X);
+}
+
+pub fn from_f64_bits(U: type, v: f64) U {
+    return checked_from_f64_bits(U, v) orelse overflow();
+}
+
+// 最接近的 f64：系数 / 10^s，用够宽的整数算出 64 位以上的商再舍入
+pub fn to_f64_bits(U: type, x: U) f64 {
+    const X = #Int(.unsigned, #bits(U) + 640);
+    const c = coef_of(U, x);
+    if (c == 0) return 0;
+    const s = scale_of(U, x);
+    // q = c × 2^sh / 10^s，sh 让 q 有 64 位以上；值 = q × 2^-sh
+    const den = pow10(X, s);
+    const sh: u32 = 64 + (s * 4); // 10^s < 2^(4s)
+    const num = (c as X) << (sh as #Int(.unsigned, 16));
+    var q = num / den;
+    if (num % den != 0) q |= 1; // 粘住的位：q 至少 64 位，比 f64 的 53 位多，最低位不改舍入
+    // q 取最高 64 位（再粘住）转成 f64，乘回 2 的幂
+    var n: u32 = 0;
+    var t = q;
+    while (t != 0) {
+        t >>= 1;
+        n += 1;
+    }
+    var top: u64 = 0;
+    var extra: i32 = 0;
+    if (n > 64) {
+        const cut = n - 64;
+        top = #trunc(u64, q >> (cut as #Int(.unsigned, 16)));
+        if ((q & (((1 as X) << (cut as #Int(.unsigned, 16))) - 1)) != 0) top |= 1;
+        extra = cut as i32;
+    } else {
+        top = #trunc(u64, q);
+    }
+    var v = top as f64;
+    var e = extra - (sh as i32);
+    while (e < -1000) {
+        v *= 0x1p-1000;
+        e += 1000;
+    }
+    while (e > 1000) {
+        v *= 0x1p1000;
+        e -= 1000;
+    }
+    v *= #bit_cast(f64, ((e + 1023) as u64) << 52);
+    return if (is_neg(U, x)) -v else v;
+}
+
+// ---------------------------------------------------------------- 写、读
+
+// {d}：带上自己的小数位数（2.50）；{d:.N}：N 位小数（多的就近、一样近取偶，少的在末尾补 0）；宽度、对齐、补 0、+ 同数
+pub fn write_bits(U: type, w: io.Writer, x: U, spec: fmt.Spec) io.Error!void {
+    var c = coef_of(U, x);
+    var s = scale_of(U, x);
+    var pad: u32 = 0;
+    if (spec.has_precision) {
+        const want = #min(spec.precision, 200);
+        if (want < s) {
+            const X = #Int(.unsigned, #bits(U) + 440);
+            c = div_round(X, c as X, pow10(X, s - want)) as U; // 变小了，装得下
+            s = want;
+        } else {
+            pad = want - s;
+        }
+    }
+    const sign = if (is_neg(U, x) and c != 0) "-" else if (spec.plus) "+" else "";
+    var buf: [520]u8 = undefined; // 至多 152 位数字、小数点、补的 200 个 0、前面的 0
+    var at: usize = buf.len;
+    for (0..pad) |_| {
+        at -= 1;
+        buf[at] = '0';
+    }
+    if (pad > 0 and s == 0) {
+        at -= 1;
+        buf[at] = '.';
+    }
+    var n: u32 = 0;
+    while (c != 0 or n <= s) { // 至少写到个位
+        if (n == s and s > 0) {
+            at -= 1;
+            buf[at] = '.';
+        }
+        at -= 1;
+        buf[at] = '0' + #trunc(u8, c % 10);
+        c /= 10;
+        n += 1;
+    }
+    return fmt.write_numeric(w, sign, buf[at..], spec);
+}
+
+// "12.50"、"-3"、"1e-3"、"1_000.5"：精确的值舍入一次放进 U（同 fit）；写错的、装不下的是 null
+pub fn parse_bits(U: type, text: []const u8) ?U {
+    const X = #Int(.unsigned, #bits(U) + 440);
+    var s = text;
+    var neg = false;
+    if (s.len > 0 and (s[0] == '-' or s[0] == '+')) {
+        neg = s[0] == '-';
+        s = s[1..];
+    }
+    // 只留比系数多 3 位的有效数字（够舍入用）；再往后的只看是不是 0，不是 0 时补一位 1（粘住的位：比截掉的大一点、又不到下一个）
+    const keep = digits(U, max_coef(U)) + 3;
+    var mag: X = 0;
+    var kept: u32 = 0;
+    var frac: i32 = 0;
+    var point = false;
+    var any = false;
+    var i: usize = 0;
+    var sticky = false;
+    var extra: i32 = 0; // 小数点前丢掉的位数
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
+        if (ch == '_') continue;
+        if (ch == '.') {
+            if (point) return null;
+            point = true;
+            continue;
+        }
+        if (ch == 'e' or ch == 'E') break;
+        if (ch < '0' or ch > '9') return null;
+        any = true;
+        if (kept < keep) {
+            mag = mag * 10 + (ch - '0');
+            if (mag != 0) kept += 1;
+            if (point) frac += 1;
+        } else {
+            if (ch != '0') sticky = true;
+            if (!point) extra += 1;
+        }
+    }
+    if (!any) return null;
+    if (sticky) {
+        mag = mag * 10 + 1;
+        frac += 1;
+    }
+    var exp: i32 = 0;
+    if (i < s.len) {
+        var j = i + 1;
+        var eneg = false;
+        if (j < s.len and (s[j] == '+' or s[j] == '-')) {
+            eneg = s[j] == '-';
+            j += 1;
+        }
+        if (j >= s.len) return null;
+        while (j < s.len) : (j += 1) {
+            if (s[j] < '0' or s[j] > '9') return null;
+            exp = exp * 10 + ((s[j] - '0') as i32);
+            if (exp > 1000) return null;
+        }
+        if (eneg) exp = -exp;
+    }
+    var scale = frac - exp - extra;
+    if (scale < 0) { // 整数部分有 10^-scale：乘上去（太大的放不下）
+        if (mag == 0) return 0;
+        if (digits(X, mag) + ((-scale) as u32) > keep) return null;
+        mag *= pow10(X, (-scale) as u32);
+        scale = 0;
+    }
+    if (scale > 2000) return 0; // 小到舍成 0
+    return fit(U, X, neg, scale as u32, mag);
+}
+
+// ---------------------------------------------------------------- 按类型的：检查器把 d64 这些的运算、转换、插值换成调这些（T 是 d64 … d512）
+
+pub fn add(a: $T, b: T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, add_bits(U, #bit_cast(U, a), #bit_cast(U, b)));
+}
+
+pub fn sub(a: $T, b: T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, sub_bits(U, #bit_cast(U, a), #bit_cast(U, b)));
+}
+
+pub fn mul(a: $T, b: T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, mul_bits(U, #bit_cast(U, a), #bit_cast(U, b)));
+}
+
+pub fn div(a: $T, b: T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, div_bits(U, #bit_cast(U, a), #bit_cast(U, b)));
+}
+
+pub fn rem(a: $T, b: T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, rem_bits(U, #bit_cast(U, a), #bit_cast(U, b)));
+}
+
+pub fn checked_add(a: $T, b: T) ?T {
+    const U = #Int(.unsigned, #bits(T));
+    const r = checked_add_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    return #bit_cast(T, r);
+}
+
+pub fn checked_sub(a: $T, b: T) ?T {
+    const U = #Int(.unsigned, #bits(T));
+    const r = checked_sub_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    return #bit_cast(T, r);
+}
+
+pub fn checked_mul(a: $T, b: T) ?T {
+    const U = #Int(.unsigned, #bits(T));
+    const r = checked_mul_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    return #bit_cast(T, r);
+}
+
+pub fn checked_div(a: $T, b: T) ?T {
+    const U = #Int(.unsigned, #bits(T));
+    const r = checked_div_bits(U, #bit_cast(U, a), #bit_cast(U, b)) orelse return null;
+    return #bit_cast(T, r);
+}
+
+pub fn negate(x: $T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, negate_bits(U, #bit_cast(U, x)));
+}
+
+pub fn abs(x: $T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, #bit_cast(U, x) & ~((1 as U) << (#bits(T) - 1)));
+}
+
+// -1 / 0 / 1（按值）
+pub fn cmp(a: $T, b: T) i32 {
+    const U = #Int(.unsigned, #bits(T));
+    return cmp_bits(U, #bit_cast(U, a), #bit_cast(U, b));
+}
+
+pub fn normalize(x: $T) T {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, normalize_bits(U, #bit_cast(U, x)));
+}
+
+pub fn from_int(T: type, v: $I) T {
+    return #bit_cast(T, from_int_bits(#Int(.unsigned, #bits(T)), v));
+}
+
+pub fn checked_from_int(T: type, v: $I) ?T {
+    const r = checked_from_int_bits(#Int(.unsigned, #bits(T)), v) orelse return null;
+    return #bit_cast(T, r);
+}
+
+pub fn to_int(I: type, x: $T) I {
+    const U = #Int(.unsigned, #bits(T));
+    return to_int_bits(U, I, #bit_cast(U, x));
+}
+
+pub fn checked_to_int(I: type, x: $T) ?I {
+    const U = #Int(.unsigned, #bits(T));
+    return checked_to_int_bits(U, I, #bit_cast(U, x));
+}
+
+pub fn resize(V: type, x: $T) V {
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(V, resize_bits(U, #Int(.unsigned, #bits(V)), #bit_cast(U, x)));
+}
+
+pub fn checked_resize(V: type, x: $T) ?V {
+    const U = #Int(.unsigned, #bits(T));
+    const r = checked_resize_bits(U, #Int(.unsigned, #bits(V)), #bit_cast(U, x)) orelse return null;
+    return #bit_cast(V, r);
+}
+
+pub fn from_f64(T: type, v: f64) T {
+    return #bit_cast(T, from_f64_bits(#Int(.unsigned, #bits(T)), v));
+}
+
+pub fn checked_from_f64(T: type, v: f64) ?T {
+    const r = checked_from_f64_bits(#Int(.unsigned, #bits(T)), v) orelse return null;
+    return #bit_cast(T, r);
+}
+
+pub fn to_f64(x: $T) f64 {
+    const U = #Int(.unsigned, #bits(T));
+    return to_f64_bits(U, #bit_cast(U, x));
+}
+
+// 插值 {d} 调它（同 fmt.write_* 的参数次序）
+pub fn write(w: io.Writer, x: $T, spec: fmt.Spec) io.Error!void {
+    const U = #Int(.unsigned, #bits(T));
+    return write_bits(U, w, #bit_cast(U, x), spec);
+}
+
+pub fn parse(T: type, text: []const u8) ?T {
+    const r = parse_bits(#Int(.unsigned, #bits(T)), text) orelse return null;
+    return #bit_cast(T, r);
+}
+
+// ---------------------------------------------------------------- 测试（随机的和 Python 按同样的规矩用分数算的对过，四种宽度 1300 组；这里是边上的，拿 uN 直接用 *_bits）
+
+fn same(U: type, x: U, spec: fmt.Spec, want: []const u8) bool {
+    var buf: [600]u8 = undefined;
+    var w = io.FixedWriter.init(&buf);
+    write_bits(U, w.writer(), x, spec) catch return false;
+    return w.written() == want;
+}
+
+fn dec(text0: []const u8) u64 {
+    return parse_bits(u64, text0).?;
+}
+
+test "十进制：四则、小数位数、舍入、溢出" {
+    try #expect(same(u64, add_bits(u64, dec("12.50"), dec("0.25")), .{}, "12.75"));
+    try #expect(same(u64, mul_bits(u64, dec("1.5"), dec("1.5")), .{}, "2.25"));
+    try #expect(same(u64, div_bits(u64, dec("6.00"), dec("3")), .{}, "2") and same(u64, div_bits(u64, dec("1"), dec("4")), .{}, "0.25"));
+    try #expect(same(u64, div_bits(u64, dec("1"), dec("3")), .{}, "0.33333333333333333")); // 有效数字占满：17 位（3 开头的 17 位数小于 2^56）
+    try #expect(same(u64, div_bits(u64, dec("2"), dec("3")), .{}, "0.66666666666666667"));
+    try #expect(same(u64, rem_bits(u64, dec("-7.5"), dec("2")), .{}, "-1.5"));
+    try #expect(cmp_bits(u64, dec("2.50"), dec("2.5")) == 0 and cmp_bits(u64, dec("-0.1"), dec("0")) < 0);
+    try #expect(checked_mul_bits(u64, dec("10000000000"), dec("10000000000")) == null); // 1e20：16 位有效数字放不下
+    try #expect(same(u64, add_bits(u64, dec("1"), dec("1e-100")), .{}, "1.0000000000000000")); // 后面那个舍掉了，小数位数照大的那边去掉最少的
+}
+
+test "十进制：转换和写法" {
+    try #expect(same(u64, from_f64_bits(u64, 0.1), .{}, "0.1") and same(u64, from_f64_bits(u64, 1e-130), .{}, "0"));
+    try #expect(to_f64_bits(u64, dec("0.1")) == 0.1 and to_int_bits(u64, i64, dec("-12.9")) == -12);
+    try #expect(checked_from_f64_bits(u64, 1e17) == null and checked_to_int_bits(u64, u8, dec("256")) == null);
+    try #expect(same(u64, dec("2.5"), .{ .precision = 0, .has_precision = true }, "2") and same(u64, dec("3.5"), .{ .precision = 0, .has_precision = true }, "4"));
+    try #expect(same(u64, dec("1.5"), .{ .precision = 3, .has_precision = true }, "1.500") and same(u64, dec("-0.004"), .{ .precision = 2, .has_precision = true }, "0.00"));
+    try #expect(same(u64, dec("12.5"), .{ .width = 8, .zero = true }, "000012.5") and same(u64, dec("7"), .{ .plus = true }, "+7"));
+    try #expect(parse_bits(u64, "1.2.3") == null and parse_bits(u64, "1e") == null and parse_bits(u64, "99999999999999999999") == null);
+    try #expect(same(u128, resize_bits(u64, u128, dec("-3.25")), .{}, "-3.25"));
+}

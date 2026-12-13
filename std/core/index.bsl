@@ -16,6 +16,7 @@ pub import .fmt.json;
 pub import .time;
 pub import .math;
 pub import .big;
+pub import .decimal;
 pub import .simd;
 pub import .diag.log;
 pub import .c;

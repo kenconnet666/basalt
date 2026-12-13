@@ -59,6 +59,7 @@
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.core.big` | 任意精度的 `IntBig`、`RatBig`（绑在 arena 上、带运算符；第 4 节）；`FloatBig` / `DecimalBig` 以后加 | 自己写（参考 Go 的 math/big） | — |
+| `std.core.decimal` | 内建十进制 `d64` … `d512` 的运算、转换、写法（检查器把运算符换成调它；第 4 节） | 自己写（规矩照 C# 的 decimal） | — |
 | `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序） | 自己写（泛型留在 basalt） | — |
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
@@ -589,6 +590,12 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 （f16 … f128，就近、一样近取偶，次正规数、溢出成无穷），编译器拿它让没定类型的小数常量精确落地（数的类型 ②）。
 写法：`{n}` / `{n:x}` 同整数（写了 `format` 的类型自己解释格式，检查器不查进制和精度）；`{r}` 是整数、有限小数或 `分子/分母`，`{r:.N}` 是 N 位小数。
 验证：随机的大数和 Python 的整数（1500 组 × 16 种运算）、随机的有理数舍入到六种格式和 Python 的分数（1200 组）对过（一次性的，没进 CI；CI 跑文件里的边上的测试）。
+
+`std.core.decimal`（数的类型 ③，`std/core/decimal.bsl`）：内建十进制 `d64` / `d128` / `d256` / `d512` 的实现（syntax.md 第 2 节）。样子和运算的规矩写在文件头（自己定的：
+系数 + 7 位小数位数 + 符号，规矩照 C# 的 decimal——加减取大的小数位数、乘法精确、除法精确时取最短不然占满有效数字，装不下从末尾去掉最少的几位、只舍入一次）。
+全是泛型：`*_bits(U, …)` 按位模式算（`U` 是同样宽的 `uN`），`add(a, b)` 这些按类型的把值 `#bit_cast` 过去再拿回来；`f64` → 十进制取 `f64` 读回来一样的最短写法
+（`0.1` 是 `0.1`，同 Java 的 `BigDecimal.valueOf`，自己定的）。中间值用 `#Int(.unsigned, 2 / 3 倍宽)` 和装得下 `10^127` 的整数。
+验证：随机的和 Python 按同样的规矩用分数算的对过（四种宽度 1300 组 × 11 种运算和两种写法；一次性的），文件里是边上的测试。
 
 ## 5. 其他模块和它们的边界
 
