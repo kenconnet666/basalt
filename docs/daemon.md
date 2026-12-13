@@ -26,7 +26,11 @@
   - 入口留补丁位（函数属性 `patchable-function-entry`，同 clang 的 `-fpatchable-function-entry=18,16`）、开发档不内联、关 `--icf`（几个函数共用地址时改一个等于改几个）、`static` 函数在热重载构建里换成外部可见的名字。
   - lld 没有真正的增量链接（`/incremental` 只是兼容开关）：热重载不重链 exe，只出补丁。
   - Windows 上补丁访问 exe 的线程局部变量要跨模块的 SECREL，lld 做不了：用存档的补丁专用链接器，或者开发档用 `-femulated-tls`。
-- **lld 不进常驻进程**：完整链接照样起 lld 进程（一次约 0.3 s，不常有）；热补丁用存档的补丁专用链接器（`patchlink_win32.c`、`patchlink_linux.c`、`pdb_win32.c`，链一个补丁约 10 ms，起 lld 是 0.27～0.3 s）。
+- **lld 在进程内跑**（用户 2026-12-13 定工具链必要时可以重编、fork 留钩子）：薄层的 `bs_lld_link`（`native/lld.cpp`）调 `lld::lldMain`，
+  编译器已经载着 LLVM 时不再起 lld 进程（起进程、再载一遍 LLVM 约 0.19 s）。lld 有全局状态：同时只链一个（锁），崩了由 `CrashRecoveryContext` 接住、
+  `canRunAgain` 是假时这个进程以后都起 lld 进程。lld 的库：Linux 用官方包里的；Windows 的 llvm-mingw 把 lld 静态链在 `ld.lld.exe` 里、不带库，
+  `.github/workflows/lld-libs.yml` 照 llvm-mingw 的选项编同一版的 lld 静态库（链 llvm-mingw 的 `libLLVM-23.dll`），`tools/toolchain.ps1 -Sdk` 下载。
+  库里没编进 lld 时照旧起进程。热补丁以后可以换存档的补丁专用链接器（`patchlink_win32.c`、`patchlink_linux.c`、`pdb_win32.c`，链一个补丁约 10 ms）。
 
 ### 1.2 分层：平时改代码不重编工具链
 

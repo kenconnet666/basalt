@@ -75,6 +75,11 @@ BASALT_API void bs_hot_prepare(void *module);
 BASALT_API char *bs_hot_fingerprints(void *module);
 BASALT_API void bs_hot_make_patch(void *module, const char *keep);
 
+/* 进程内的 lld（native/lld.cpp）：argv 同 lld 进程的命令行（argv[0] 定风格：ld.lld 是 ELF、加 -m i386pep 这类是 MinGW，ld64.lld 是 Mach-O），
+   lld 打的输出放进 *output（bs_free 放），返回退出码；*can_run_again 是 0 时 lld 的全局状态坏了，这个进程别再调。
+   同时只能有一个在链（调的人加锁）。只编了宿主的风格；库里没编进 lld、或者不是宿主的风格时返回 -1（调的人照旧起 lld 进程） */
+BASALT_API int bs_lld_link(int argc, const char *const *argv, char **output, int *can_run_again);
+
 #ifdef __cplusplus
 }
 #endif
