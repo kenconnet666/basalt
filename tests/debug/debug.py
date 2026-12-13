@@ -141,7 +141,10 @@ def main():
         check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
     else:
         print('skip an f80 shows all 64 bits of precision (f80 is x86 only; floats.bsl uses f64 here)')
-    check('an f128 shows its value', t, r'\) q = 0\.3333333333333333333333333333333333')
+    if platform.system() == 'Darwin' and platform.machine().lower() == 'arm64':
+        print('skip an f128 shows its value (no f128 soft-float on aarch64 macOS yet; floats.bsl uses f64 here)')
+    else:
+        check('an f128 shows its value', t, r'\) q = 0\.3333333333333333333333333333333333')
     check('a decimal shows as a decimal (the formatter decodes coefficient, scale and sign)', t, r'\(d128\) d = -12\.5\s')
     check('a #Fixed shows its value (the formatter reads the fraction bits from the type name)', t, r'\(#Fixed\(i32, 16\)\) fx = -1\.25')
 
