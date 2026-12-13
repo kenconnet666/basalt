@@ -994,7 +994,7 @@ const Fixture = struct {
         var arena = mem.Arena.init(a);
         const al = arena.allocator();
         const tmp = (try process.env_var(al, if (builtin.os == .windows) "TEMP" else "TMPDIR")) orelse "/tmp";
-        const dir = load.file_key(al, try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-{name}"));
+        const dir = io.path.absolute(al, try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-{name}")).!;
         io.blocking().delete_tree(al, dir) catch {};
         try io.blocking().make_path(dir);
         for (files) |f| try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dir}/{f[0]}"), f[1]);
@@ -1028,7 +1028,7 @@ const Fixture = struct {
                 defer out.deinit(a);
                 for (list) |e| {
                     const line = self.an.position(e.at.unit, e.at.begin, .utf8).line + 1;
-                    out.push(a, fmt.alloc_print(a, $"{load.filename(self.an.path_of(e.at.unit))}:{line}:{e.text}").!).!;
+                    out.push(a, fmt.alloc_print(a, $"{io.path.file_name(self.an.path_of(e.at.unit))}:{line}:{e.text}").!).!;
                 }
                 out.items.sort_by(str_less);
                 var joined: List(u8) = .{};
@@ -1052,8 +1052,6 @@ fn to_json(a: mem.Allocator, v: $T) []const u8 {
     json.write_with(w.writer(), v, lsp.json_options) catch {};
     return out.to_owned_slice(a).!;
 }
-
-import ..load;
 
 test "LSP 的查询：改名——类型、字段（解构和结构体字面量的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改" {
     const files = [_][2][]const u8{

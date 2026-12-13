@@ -192,7 +192,7 @@ pub const Buffer = struct {
             try t.steps.push(a, mem.replace(&step, .{})); // 步交给事务
             try self.undo_stack.push(a, t);
         }
-        const t = &self.undo_stack.items[self.undo_stack.items.len - 1];
+        const t = &self.undo_stack.items[^1];
         if (options.after) |af| {
             t.set_after(a, try af.clone(a));
         } else if (options.before) |b| {
@@ -284,7 +284,7 @@ pub const Buffer = struct {
 
     // 之后的编辑不再并进当前这一步（光标移动、失去焦点时调）
     pub fn close_transaction(self: *Buffer) void {
-        if (self.undo_stack.items.len > 0) self.undo_stack.items[self.undo_stack.items.len - 1].closed = true;
+        if (self.undo_stack.items.len > 0) self.undo_stack.items[^1].closed = true;
     }
 
     // 撤销一步，返回要恢复的选区（归调用方 deinit；没有可撤销的是 null）
@@ -322,7 +322,7 @@ pub const Buffer = struct {
             for (step.edits.items, 0..) |e, i| try forward.push(a, .{ .start = e.old_start, .end = e.old_end, .text = step.inserted.items[i] });
             _ = try self.apply(forward.items, null);
         }
-        var restore = if (t.after) |*s| try s.clone(a) else try cursor_at(a, &t.steps.items[t.steps.items.len - 1], true);
+        var restore = if (t.after) |*s| try s.clone(a) else try cursor_at(a, &t.steps.items[^1], true);
         errdefer restore.deinit(a);
         try self.undo_stack.push(a, t);
         return restore;
@@ -347,7 +347,7 @@ pub const Buffer = struct {
     }
 
     fn top_transaction(self: *const Buffer) u64 {
-        return if (self.undo_stack.items.len == 0) 0 else self.undo_stack.items[self.undo_stack.items.len - 1].id;
+        return if (self.undo_stack.items.len == 0) 0 else self.undo_stack.items[^1].id;
     }
 
     // ------------------------------------------------------------ 里面的
@@ -389,14 +389,14 @@ pub const Buffer = struct {
     fn try_merge(self: *Buffer, step: *Step, options: EditOptions, now: u64) mem.Error!bool {
         const a = self.a;
         if (self.undo_stack.items.len == 0 or options.kind == .other) return false;
-        const t = &self.undo_stack.items[self.undo_stack.items.len - 1];
+        const t = &self.undo_stack.items[^1];
         if (t.closed or t.kind != options.kind or t.id == self.saved_transaction or now < t.time_ms or now - t.time_ms > merge_window_ms) return false;
-        const last = &t.steps.items[t.steps.items.len - 1];
+        const last = &t.steps.items[^1];
         if (last.edits.items.len != step.edits.items.len) return false;
         if (options.kind == .typing) { // 新的词开头（非单词字符之后打单词字符）另起一步
             const prev = last.inserted.items[0];
             const next = step.inserted.items[0];
-            if (prev.len == 0 or next.len == 0 or (is_word(next[0]) and !is_word(prev[prev.len - 1]))) return false;
+            if (prev.len == 0 or next.len == 0 or (is_word(next[0]) and !is_word(prev[^1]))) return false;
         }
         // 每个光标都要接着上一步的位置（新的段的旧坐标 = 上一步的新坐标）
         for (step.edits.items, 0..) |n, i| {

@@ -505,8 +505,8 @@ pub fn walk(a: mem.Allocator, n: *Node, out: *List(*Node)) mem.Error!void {
     defer kids.deinit(a);
     try stack.push(a, n);
     while (stack.items.len > 0) {
-        const x = stack.items[stack.items.len - 1];
-        stack.items = stack.items[0 .. stack.items.len - 1];
+        const x = stack.items[^1];
+        stack.items = stack.items[0..^1];
         try out.push(a, x);
         kids.clear();
         try children(a, x, &kids);

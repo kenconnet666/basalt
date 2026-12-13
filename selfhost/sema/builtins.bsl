@@ -208,8 +208,9 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         const op: hir.Intr = if (name == "clmul") .clmul else if (name == "deposit_bits") .deposit_bits else .extract_bits;
         return intrinsic(b, a.ty, s, op, &.{ a, c });
     }
-    if (name.starts_with("aes_")) { // x86 的 AES-NI（同 C++ 版）：一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)
-        if (!arch_only(b, name, .x86_64, s)) return error_expr(b, s);
+    // AES 的一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)，照 x86 的 AES-NI 的意思：
+    // x86 是 AES-NI，aarch64 是 ARMv8 的加密扩展（AESE / AESMC / AESD / AESIMC 拼出同样的结果；2026-12-13 加的，都是硬件、常数时间）
+    if (name.starts_with("aes_")) {
         const op: ?hir.Intr = if (name == "aes_round") .aes_round else if (name == "aes_last_round") .aes_last_round else if (name == "aes_inv_round") .aes_inv_round else if (name == "aes_inv_last_round") .aes_inv_last_round else if (name == "aes_inv_mix") .aes_inv_mix else if (name == "aes_keygen_assist") .aes_keygen_assist else null;
         if (op) |o| {
             const one = o == .aes_inv_mix;
@@ -367,9 +368,11 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
                 rep(b, "S002", arg.span, $"'#{name}' takes a float, found {tname(b, x.ty)} (convert with 'as f64')");
                 return error_expr(b, s);
             }
-            // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：glibc 有，Windows 的 C 运行时（UCRT、mingw）没有（自己定的：不模拟）
-            if (b.x.c.w.opts.target.is_windows() and types.scalar_of(x.ty).data.float == .f128) {
-                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which Windows doesn't have (glibc does); compute in f80 or f64");
+            // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：只有 glibc 有（platform.Target.has_quad_math）
+            const t = b.x.c.w.opts.target;
+            if (!t.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
+                const instead = if (t.arch == .x86_64) "f80 or f64" else "f64";
+                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.os_label()} doesn't have (glibc does); compute in {instead}");
                 return error_expr(b, s);
             }
             ft = x.ty;
@@ -1572,8 +1575,8 @@ fn hoist_part(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *List(Part)) *hir.
     return local;
 }
 
-// 算它没有副作用、也不看会被改的状态以外的东西（里面没有调用）：后算先算一样
-fn pure(e: *const hir.Expr) bool {
+// 算它没有副作用、也不看会被改的状态以外的东西（里面没有调用）：后算先算一样、算两遍和算一遍一样（#expect 的子表达式、xs[^1] 的长度）
+pub fn pure(e: *const hir.Expr) bool {
     return switch (e.data) {
         .int, .float, .float_bits, .rat, .bool_, .str, .local, .global, .type_value, .opt_none, .error_const, .fn_ref => true,
         .binary => |x| pure(x.lhs) and pure(x.rhs),
@@ -1581,6 +1584,7 @@ fn pure(e: *const hir.Expr) bool {
         .unary => |x| pure(x.operand),
         .cast => |x| pure(x.value),
         .field => |x| pure(x.base),
+        .deref => |x| pure(x),
         else => false,
     };
 }
@@ -2020,8 +2024,8 @@ fn where_mask(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         rep(b, "S002", args[0].span, $"the mask of '#where' is a bool vector (a comparison of vectors), found {tname(b, mt)}");
         return error_expr(b, s);
     }
-    if (b.masks.items.len > 0 and b.masks.items[b.masks.items.len - 1].ty.data.vector.len != mt.data.vector.len) {
-        rep(b, "S002", args[0].span, $"a '#where' inside another works on the same lanes ({b.masks.items[b.masks.items.len - 1].ty.data.vector.len}), found {tname(b, mt)}");
+    if (b.masks.items.len > 0 and b.masks.items[^1].ty.data.vector.len != mt.data.vector.len) {
+        rep(b, "S002", args[0].span, $"a '#where' inside another works on the same lanes ({b.masks.items[^1].ty.data.vector.len}), found {tname(b, mt)}");
         return error_expr(b, s);
     }
     const pre = new_block(b, s);
@@ -2030,7 +2034,7 @@ fn where_mask(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     for (args[1..], 1..) |blk, k| {
         var mk_e = local_ref(b, cond, s);
         if (k == 2) mk_e = mk(b, mt, s, .{ .unary = .{ .op = .not, .operand = mk_e } });
-        if (b.masks.items.len > 0) mk_e = mk(b, mt, s, .{ .binary = .{ .op = .band, .lhs = mk_e, .rhs = local_ref(b, b.masks.items[b.masks.items.len - 1].local, s) } });
+        if (b.masks.items.len > 0) mk_e = mk(b, mt, s, .{ .binary = .{ .op = .band, .lhs = mk_e, .rhs = local_ref(b, b.masks.items[^1].local, s) } });
         const l = hidden_local(b, if (k == 1) "__where_then" else "__where_else", mt, s);
         pre.stmts.push(b.al(), var_stmt(b, s, l, mk_e)).!;
         b.masks.push(b.al(), .{ .local = l, .ty = mt }).!;
@@ -2042,7 +2046,7 @@ fn where_mask(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
 
 // #where 的块里的赋值：v = x、v += x 都只写掩码里的分量（v = #select(m, 新的, v)）
 pub fn masked_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr) ?*hir.Stmt {
-    const top = b.masks.items[b.masks.items.len - 1];
+    const top = b.masks.items[^1];
     const lanes = top.ty.data.vector.len;
     const vt = lhs.ty;
     if (vt.data != .vector or vt.data.vector.rows > 0 or vt.data.vector.len != lanes) {
@@ -2299,7 +2303,7 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         xs.push(b.al(), c).!;
     }
     const limit: i512 = (vt.data.vector.len as i512) * (if (args.len == 3) 2 else 1);
-    const mn = args[args.len - 1];
+    const mn = args[^1];
     const u32_t = tt.int_t(32, false, false);
     var idx: List(*hir.Expr) = .{};
     var parts: List(*hir.Expr) = .{};

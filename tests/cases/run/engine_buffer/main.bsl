@@ -233,6 +233,6 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
                 try past.push(a, future.pop().?);
             }
         }
-        try #expect(b.text().equals(past.items[past.items.len - 1]));
+        try #expect(b.text().equals(past.items[^1]));
     }
 }

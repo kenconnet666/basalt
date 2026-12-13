@@ -174,6 +174,7 @@ fn run_type_blocks(w: *World) void {
 pub fn check_world(w: *World) void {
     for (w.mods) |*m| collect_names(m);
     for (w.mods) |*m| resolve_decls(m);
+    settle_pending(w); // 当泛型实参只建了对象的类型（一般外层的声明解析完就补上了）
     drain(w);
     for (w.mods) |*m| { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
         for (m.ct_decls.items, 0..) |n, i| run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}").!, null);
@@ -396,6 +397,11 @@ pub const World = struct {
     vectorize_required: List(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）
     type_blocks: List(TypeBlock) = .{}, // 类型里的 comptime { … }：类型（泛型的每个实例）解析完时排上，函数体查完以后跑
     type_blocks_run: usize = 0, // 前面这么多个跑过了
+    // 泛型的类型实参只要类型对象（实例按名字分）：解析实参时碰到还没解析的类型只建对象、排在这里，最外层的声明解析完再解析它们的字段
+    //（const Env = HashMap(K, Value) 写在前面、Value 经 *Expr 指回 ?*Env 时不再误报 S015）
+    pending_named: List(*Type) = .{},
+    shallow_args: u32 = 0, // 正在解析泛型的类型实参（大于 0 时 type_decl 只建对象）
+    resolve_depth: u32 = 0, // resolve_symbol 套了几层（回到 0 时解析排着的）
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）

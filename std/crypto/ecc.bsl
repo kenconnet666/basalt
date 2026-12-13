@@ -616,7 +616,7 @@ fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8
     db[3] ^= 1;
     try #expect(if (K.verify(d, sig, ka.public_key)) |_| false else |_| true);
     // 不在曲线上的点
-    enc[enc.len - 1] ^= 1;
+    enc[^1] ^= 1;
     try #expect(if (K.PublicKey.from_sec1(&enc)) |_| false else |_| true);
 }
 

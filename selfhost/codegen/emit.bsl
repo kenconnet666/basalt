@@ -157,7 +157,7 @@ fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
     const bases = [_]?[]u8{ near, self };
     for (bases) |base| {
         const bp = base orelse continue;
-        const path = sibling(a, bp, name) catch return error.out_of_memory;
+        const path = io.path.sibling(a, bp, name) catch return error.out_of_memory;
         defer mem.free(a, path);
         if (c.Library.open(path)) |lib| return lib else |_| note_failure(path);
     }
@@ -173,15 +173,6 @@ fn note_failure(path: []const u8) void {
     var buf: [64]u8 = undefined;
     const why = c.Library.open_error(&buf);
     load_failure = fmt.buf_print(&load_failure_buf, $"{path}: {if (why.len != 0) why else "can't load it"}") catch path;
-}
-
-// path 所在的目录里的 name
-fn sibling(a: mem.Allocator, path: []const u8, name: []const u8) mem.Error![]u8 {
-    var cut: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    return fmt.alloc_print(a, $"{path[0..cut]}{name}");
 }
 
 // ---------------------------------------------------------------- Emitter
@@ -1055,7 +1046,7 @@ pub const Emitter = struct {
         self.cond_br(api.build_is_null(self.b, cur, ""), pick, go);
         self.at_end(pick);
         const vs = f.versions.items;
-        var chosen = self.declare(vs[vs.len - 1]).func; // 默认的
+        var chosen = self.declare(vs[^1]).func; // 默认的
         var i = vs.len - 1;
         while (i > 0) { // 从后往前套：写在前面的先查
             i -= 1;
@@ -1550,8 +1541,11 @@ pub const Emitter = struct {
     }
 
     pub fn define(self: *Emitter, f: *hir.Function) void {
+        if (f.yields != null or f.promise != null) { // 协程：恢复函数 + 入口（coro.bsl）
+            coro.define(self, f);
+            return;
+        }
         const info = self.declare(f).*;
-        const is_coro = f.yields != null or f.promise != null;
         self.func = info.func;
         self.cur = f;
         if (self.opts.hot) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），运行时的 bs_hot_jump 改
@@ -1564,7 +1558,6 @@ pub const Emitter = struct {
         self.alloca_point = self.api.build_alloca(self.b, self.int_t(8), "alloca.point"); // 栈槽都插在它前面，最后删掉
         debug.function(self, f, self.external(f));
         self.sret = if (info.sret) self.api.get_param(info.func, 0) else null;
-        if (is_coro) coro.begin(self, f); // coro.id / 分配帧 / coro.begin，句柄写进返回值（参数存进栈槽在这之后）
         self.fast = f.fast_math orelse false;
         // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址
         for (f.params, 0..) |p, i| {
@@ -1572,8 +1565,7 @@ pub const Emitter = struct {
             const slot: ?*llvm.Value = switch (self.cat(p.ty)) {
                 .scalar => self.param_slot(p, .{ .a = self.api.get_param(info.func, k) }),
                 .pair => self.param_slot(p, .{ .a = self.api.get_param(info.func, k), .b = self.api.get_param(info.func, k + 1) }),
-                // 协程：调用方给的地址只在这次调用里有效，拷进自己的栈槽（CoroSplit 挪进帧）
-                .aggregate => if (is_coro) self.param_slot(p, .{ .a = self.api.get_param(info.func, k) }) else self.api.get_param(info.func, k),
+                .aggregate => self.api.get_param(info.func, k),
                 .none => null,
             };
             if (slot) |s| {
@@ -1585,22 +1577,18 @@ pub const Emitter = struct {
         self.loops.clear();
         self.defers.clear();
         self.scopes.clear();
-        if (is_coro) coro.suspend(self, false, null, null, false); // 调用不跑体：先挂起，第一次 next() / await / run 才开始
         coverage.begin(self, f);
         coverage.count_at(self, f.body.?, f.body.?.span);
         stmts.block(self, f.body.?);
         if (!self.terminated()) {
             const ret = f.ty.?.data.function.ret;
-            if (is_coro) {
-                coro.final(self); // 体走完：最后一次挂起（done 了）
-            } else if (self.cat(ret) == .none and ret.data != .noreturn) {
+            if (self.cat(ret) == .none and ret.data != .noreturn) {
                 _ = self.api.build_ret_void(self.b);
             } else {
                 _ = self.api.build_unreachable(self.b);
             }
         }
         coverage.end(self);
-        self.coro = null;
         self.api.instruction_erase_from_parent(self.alloca_point.?);
         self.alloca_point = null;
         debug.end_function(self);
@@ -2475,7 +2463,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         defer named.deinit(al);
         var lines = res.stdout.lines();
         while (lines.next()) |ln| {
-            if (ln.starts_with("target datalayout = \"")) layout = ln[21 .. ln.len - 1];
+            if (ln.starts_with("target datalayout = \"")) layout = ln[21..^1];
             if (ln.starts_with("%") and ln.index_of(" = type ") != null) {
                 const eq = ln.index_of(" = type ").?;
                 try named.push(al, .{ ln[0..eq], ln[eq + 8 ..] });

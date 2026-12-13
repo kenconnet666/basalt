@@ -269,7 +269,7 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
 pub fn op_assign(b: *Body, n: *ast.Node, a: ast.Assign, lhs: *hir.Expr, t: *Type) ?*hir.Stmt {
     const tok = tok_text(a.op);
     const in_place = fmt.alloc_print(b.al(), $"operator{tok}").!;
-    const bin_name = fmt.alloc_print(b.al(), $"operator{tok[0 .. tok.len - 1]}").!;
+    const bin_name = fmt.alloc_print(b.al(), $"operator{tok[0 .. ^1]}").!;
     if (t.named().?.ops.contains(in_place)) {
         const y = op_operand(b, a.rhs, t, in_place, 2, 1);
         if (is_err(y.ty)) return null;

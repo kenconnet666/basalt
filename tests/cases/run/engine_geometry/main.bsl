@@ -97,7 +97,7 @@ test "三角网格：立方体的体积、面积、封闭、相对原点转 f32�
     try #expect(local[0] == -1.0 and local[21] == 1.0);
     m.scale(0.001); // 毫米转米
     try #expect(approx(m.volume() * 1e9, 8));
-    m.indices.items = m.indices.items[0 .. m.indices.items.len - 3]; // 拿掉一个三角形：不封闭
+    m.indices.items = m.indices.items[0 .. ^3]; // 拿掉一个三角形：不封闭
     try #expect(!(try m.is_closed(a)));
     try m.add_triangle(a, 0, 1, 2, 7);
     try #expect(m.tag(m.triangle_count() - 1) == 7);

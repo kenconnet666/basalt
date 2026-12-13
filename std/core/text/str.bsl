@@ -15,6 +15,7 @@
 *//
 
 import std.core.mem;
+import std.core.text.regex;
 
 // ASCII 的空白：空格、\t、\n、\v、\f、\r
 pub fn is_space(c: u8) bool {
@@ -95,6 +96,20 @@ pub fn last_index_of(s: []const u8, needle: []const u8) ?usize {
         if (s[i .. i + needle.len] == needle) return i;
     }
     return null;
+}
+
+// 正则（std.core.text.regex 编好的）：整个 s 都匹配吗、s 里有没有匹配、第一个匹配在哪——同 re.matches(s) / re.is_match(s) / re.find(s)，
+// 写成字符串的方法（2026-12-13 方法写法盘点时加的）
+pub fn matches(s: []const u8, re: *regex.Regex) bool {
+    return re.matches(s);
+}
+
+pub fn has_match(s: []const u8, re: *regex.Regex) bool {
+    return re.is_match(s);
+}
+
+pub fn find(s: []const u8, re: *regex.Regex) ?regex.Match {
+    return re.find(s);
 }
 
 pub fn contains(s: []const u8, needle: []const u8) bool {
@@ -207,23 +222,6 @@ pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) mem.Error![]u8 {
     return out;
 }
 
-// 用 sep 把几段接起来；结果从 a 分配（接收者是几段，不是一个字符串：写 str.join(a, ", ", parts)）
-pub fn join(a: mem.Allocator, sep: []const u8, parts: []const []const u8) mem.Error![]u8 {
-    var n: usize = 0;
-    for (parts, 0..) |p, i| n += p.len + (if (i > 0) sep.len else 0);
-    const out = try mem.alloc(a, u8, n);
-    var at: usize = 0;
-    for (parts, 0..) |p, i| {
-        if (i > 0) {
-            mem.copy(out[at .. at + sep.len], sep);
-            at += sep.len;
-        }
-        mem.copy(out[at .. at + p.len], p);
-        at += p.len;
-    }
-    return out;
-}
-
 // ---------------------------------------------------------------- 测试
 
 import std.core.diag.testing;
@@ -286,7 +284,7 @@ test "要分配的：大小写、替换、重复、接起来" {
     defer mem.free(a, rep);
     try #expect(rep == "ababab");
     const parts = [_][]const u8{ "x", "y", "z" };
-    const j = try join(a, ", ", &parts);
+    const j = try (&parts).join(a, ", ");
     defer mem.free(a, j);
     try #expect(j == "x, y, z");
 }

@@ -68,7 +68,7 @@ const RevBits = struct {
     used: u32,
 
     fn init(s: []const u8) Error!RevBits {
-        if (s.len == 0 or s[s.len - 1] == 0) return error.corrupt;
+        if (s.len == 0 or s[^1] == 0) return error.corrupt;
         var r = RevBits{ .s, .ptr = 0, .bits = 0, .used = 0 };
         if (s.len >= 8) {
             r.ptr = s.len - 8;
@@ -77,7 +77,7 @@ const RevBits = struct {
             for (s, 0..) |b, i| r.bits |= (b as u64) << ((8 * i) as u6);
             r.used = ((8 - s.len) * 8) as u32; // 不够 8 个字节：当前面补了 0 的字节
         }
-        r.used += #clz(s[s.len - 1] as u32) - 23; // 最后一个字节最高的 1 和它上面的 0 是补位
+        r.used += #clz(s[^1] as u32) - 23; // 最后一个字节最高的 1 和它上面的 0 是补位
         return r;
     }
 

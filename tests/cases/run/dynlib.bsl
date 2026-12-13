@@ -12,7 +12,9 @@ import std.core.mem;
 import std.core.fmt;
 
 pub fn main() !void {
-    const libc: []const u8 = if (builtin.os == .windows) "msvcrt.dll" else "libc.so.6";
+    // macOS 的 C 库在 libSystem 里（文件在 dyld 的共享缓存里、盘上没有，dlopen 照样找得到）；系统按名字比（种子的 builtin.Os 还没有 macos）
+    const macos = #tag_name(builtin.os) == "macos";
+    const libc: []const u8 = if (builtin.os == .windows) "msvcrt.dll" else if (macos) "libSystem.dylib" else "libc.so.6";
     var lib = try c.Library.open(libc);
     defer lib.deinit();
     const abs = lib.symbol(*fn (i32) i32, "abs") orelse return error.no_abs;
@@ -36,7 +38,7 @@ pub fn main() !void {
             if (ch.* == '\\') ch.* = '/';
         }
         break :w try fmt.alloc_print(a, $"{root}/System32/kernel32.dll");
-    } else try fmt.alloc_print(a, $"/lib/{builtin.arch}-linux-gnu/libc.so.6"); // Debian 的多架构布局
+    } else if (macos) try mem.dupe(a, u8, "/usr/lib/libSystem.B.dylib") else try fmt.alloc_print(a, $"/lib/{builtin.arch}-linux-gnu/libc.so.6"); // Debian 的多架构布局
     defer mem.free(a, full);
     // 交叉编译到 aarch64、在 qemu 里跑时（QEMU_LD_PREFIX 指着交叉包的 /usr/aarch64-linux-gnu）C 库在它的 /lib 下
     var whole = c.Library.open(full) catch if (builtin.os == .linux) try c.Library.open("/lib/libc.so.6") else return error.not_found;

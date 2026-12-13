@@ -46,7 +46,7 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *List([]const 
         return;
     }
     const bin = load.dir_of(tc.clang); // <工具链>/bin/
-    const clang_dir = fmt.alloc_print(al, $"{load.dir_of(bin[0 .. bin.len - 1])}lib/clang").!;
+    const clang_dir = fmt.alloc_print(al, $"{load.dir_of(bin[0 .. ^1])}lib/clang").!;
     const versions = io.blocking().read_dir(al, clang_dir) catch &.{};
     for (versions) |v| {
         const lib = fmt.alloc_print(al, $"{clang_dir}/{v.name}/lib/windows/libclang_rt.fuzzer-x86_64.a").!;
@@ -167,6 +167,6 @@ fn copy(al: mem.Allocator, from: []const u8, to: []const u8) bool {
 }
 
 fn absolute(al: mem.Allocator, p: []const u8) []const u8 {
-    if (p.len != 0 and (p[0] == '/' or (p.len > 1 and p[1] == ':'))) return toolchain.normalize(al, p);
-    return toolchain.normalize(al, fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{p}").!);
+    if (p.len != 0 and (p[0] == '/' or (p.len > 1 and p[1] == ':'))) return io.path.normalize(al, p).!;
+    return io.path.normalize(al, fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{p}").!).!;
 }

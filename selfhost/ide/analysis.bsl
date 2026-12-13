@@ -50,7 +50,7 @@ pub const Session = struct {
     pub fn set_file(self: *Session, path: []const u8, text: ?[]const u8) mem.Error!void {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
-        const key = load.file_key(arena.allocator(), path);
+        const key = io.path.absolute(arena.allocator(), path).!;
         if (self.overlay.remove_entry(key)) |old| {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
@@ -77,7 +77,7 @@ pub const Session = struct {
         defer ov.deinit(al);
         var it = self.overlay.iter();
         while (it.next()) |e| try ov.put(al, e.key, e.value);
-        try ov.put(al, load.file_key(al, path), try mem.dupe(al, u8, text));
+        try ov.put(al, io.path.absolute(al, path).!, try mem.dupe(al, u8, text));
         return Analysis.run(self.a, path, &ov, p);
     }
 };
@@ -143,7 +143,7 @@ pub const Analysis = struct {
 
     // path 是分析里的哪个模块（按文件的键比，写法不同也认）
     pub fn unit_of(self: *const Analysis, tmp: mem.Allocator, path: []const u8) ?u32 {
-        const key = load.file_key(tmp, path);
+        const key = io.path.absolute(tmp, path).!;
         for (self.prog.units.items, 0..) |u, i| {
             if (u.key == key) return i as u32;
         }
@@ -265,7 +265,7 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []FileDiagnostics {
     const tmp = (process.env_var(a, if (builtin.os == .windows) "TEMP" else "TMPDIR") catch null) orelse "/tmp";
     const gpa = mem.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
-    const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = load.path_join(a, tmp, "basalt-lsp") });
+    const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp").! });
     defer build.free_result(gpa, r);
     if (!r.ok) return &.{};
     var files: List(FileDiagnostics) = .{};
@@ -317,7 +317,7 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
         io.println($"{path} isn't a module of the analysis");
         return 1;
     };
-    const where: Fn(Span) []const u8 = |sp| if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{load.filename(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
+    const where: Fn(Span) []const u8 = |sp| if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
     for (an.index.refs.items) |r| {
         if (r.use.unit != unit) continue;
         const b = an.position(unit, r.use.begin, .utf8);

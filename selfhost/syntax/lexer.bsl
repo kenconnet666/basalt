@@ -298,7 +298,8 @@ const Lexer = struct {
     }
 
     fn top(self: *Lexer) *ModeEntry {
-        return &self.modes.items[self.modes.items.len - 1];
+        const ms = self.modes.items;
+        return &ms[^1];
     }
 
     fn len(self: *const Lexer) u32 {

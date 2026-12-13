@@ -147,8 +147,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             const func = found orelse {
                 if (t.data == .struct_ and t.data.struct_.field_index(f.name) != null) return call_value(b, n, field(b, c.callee, f, null), c.args); // 字段是 Fn / *fn
                 // 切片上的方法来自 std（std.core.text.str、std.core.collections.slice）：程序一个 std.core 的模块都没 import 时它们不在
-                const no_std = base.ty.data == .slice and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null;
-                const hint = if (no_std) " (methods on slices and strings come from std: import std.core.str)" else "";
+                const no_std = (base.ty.data == .slice and std_decl(b.x.c.w, "std.core.collections.slice", "contains") == null) or
+                    ((base.ty.data == .int or base.ty.data == .float) and !base.ty.is_untyped() and std_decl(b.x.c.w, "std.core.math.num", "clamp") == null);
+                const hint = if (no_std) " (methods on numbers, slices and strings come from std: import any std.core module)" else "";
                 rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}");
                 return error_expr(b, n.span);
             };
@@ -192,6 +193,7 @@ fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
     const tt = b.tt();
     switch (base.ty.data) {
         .slice => return base,
+        .int, .float => return if (base.ty.is_untyped()) null else base, // 数：x.clamp(lo, hi)（没定类型的字面量先写 as）
         .pointer => |p| {
             if (p.many or p.elem.data != .array) return null;
             return coerce(b, base, tt.slice(p.elem.data.array.elem, p.is_const));
@@ -205,9 +207,13 @@ fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
     }
 }
 
-// 内建类型的方法（syntax.md 第 8 节：s.trim()、xs.contains(x)；只来自 std 固定的模块，用户不能加）：
-// 字节的切片先找 std.core.text.str（按字符串的意思）、再找 std.core.collections.slice，别的切片只找后者；要是 pub 的函数
+// 内建类型的方法（syntax.md 第 8 节：s.trim()、xs.contains(x)、x.clamp(lo, hi)；只来自 std 固定的模块，用户不能加）：
+// 字节的切片先找 std.core.text.str（按字符串的意思）、再找 std.core.collections.slice，别的切片只找后者；整数、浮点找 std.core.math.num；要是 pub 的函数
 fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
+    if (recv.data == .int or recv.data == .float) {
+        const s = std_decl(b.x.c.w, "std.core.math.num", name) orelse return null;
+        return if (s.kind == .fn_ and s.is_pub) s else null;
+    }
     if (recv.data != .slice) return null;
     const e = recv.data.slice.elem;
     const bytes = e.data == .int and e.data.int.bits == 8 and !e.data.int.is_signed;
@@ -465,7 +471,17 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         return error_expr(b, n.span);
     }
     const m = &w.mods[unit];
-    const tpl = Ctx{ .c = m, .owner, .env = if (owner) |o| o.named().?.env else null };
+    // 模板的绑定：所在类型实例的，加上前面已经给了的类型参数、编译期参数（mem.dupe(a, []const u8, &.{ x })：xs 的类型 []const T 知道了，
+    // &.{ … } 照它查）
+    const tpl_env = mem.create(b.al(), hir.Env).!;
+    tpl_env.* = .{};
+    if (owner) |o| {
+        if (o.named().?.env) |te| {
+            var it = te.iter();
+            while (it.next()) |e| tpl_env.put(b.al(), e.key, e.value).!;
+        }
+    }
+    const tpl = Ctx{ .c = m, .owner, .env = tpl_env };
     const np = f.params.len;
     const checked = mem.alloc(b.al(), ?*hir.Expr, np).!;
     const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
@@ -483,6 +499,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         const p = f.params[i];
         if (is_type_kw(p.ty)) {
             fixed[i] = .{ .ty = resolve_type(b.ctx(), a) };
+            tpl_env.put(b.al(), p.name, fixed[i].?).!;
             continue;
         }
         if (a.data == .lambda) lams[i] = a;
@@ -501,11 +518,12 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
                 .str => |v| .{ .str = .{ .text = v, .at = e.span } },
                 else => blk: {
                     if (is_err(e.ty)) return error_expr(b, n.span);
-                    if (is_constant(e) and const_key(b.al(), e) != null) break :blk .{ .expr = e as *anyopaque }; // 常量的结构体、数组：按渲染出的键分实例
+                    if (is_constant(e) and const_key(b.al(), e) != null) break :blk .{ .expr = e }; // 常量的结构体、数组：按渲染出的键分实例
                     rep(b, "S019", a.span, $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them");
                     return error_expr(b, n.span);
                 },
             };
+            tpl_env.put(b.al(), p.name, fixed[i].?).!;
             continue;
         }
         if (want) |t| {
@@ -665,7 +683,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         if (checked[i]) |c| {
             infer(b, p.ty, c.ty, env, vars.items);
         } else if (fixed[i]) |v| {
-            if (v == .expr) infer(b, p.ty, hir.value_expr(v).ty, env, vars.items); // comptime s: $S：按常量的类型推
+            if (v == .expr) infer(b, p.ty, v.expr.ty, env, vars.items); // comptime s: $S：按常量的类型推
         }
     }
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
@@ -1311,19 +1329,28 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     defer rparams.deinit(b.al());
     var rargs: List(?*ast.Node) = .{};
     defer rargs.deinit(b.al());
+    var rdecl: List(usize) = .{}; // 运行时参数在声明里是第几个（取默认值用）
+    defer rdecl.deinit(b.al());
+    // 尾随块交给按位置给完以后的下一个参数（它要是 Fn）；再后面没给的用默认值（memo(a, deps, || f(x)) 后面的 at: Src = #src()）
+    const trailing_at = self_n + c.args.len;
+    var trailing_param: ?usize = null; // 收尾随块的运行时参数
     for (f.params, 0..) |*p, k| {
         if (compile_time_param(p.*)) continue;
+        if (k == trailing_at and c.trailing != null) trailing_param = rparams.items.len;
         rparams.push(b.al(), p).!;
-        rargs.push(b.al(), if (k < self_n) null else if (k - self_n < c.args.len) c.args[k - self_n] else c.trailing).!;
+        rdecl.push(b.al(), k).!;
+        rargs.push(b.al(), if (k < self_n) null else if (k - self_n < c.args.len) c.args[k - self_n] else if (k == trailing_at) c.trailing else null).!;
     }
     const total = self_n + c.args.len + (if (c.trailing != null) 1 else 0);
     if (c.trailing) |tb| {
-        if (sig.params.len == 0 or sig.params[sig.params.len - 1].data != .closure) {
-            rep(b, "S010", tb.span, $"a trailing block goes to an 'inline fn' whose last parameter is 'Fn'; '{func.display}' has none");
+        if (trailing_param == null or sig.params[trailing_param.?].data != .closure) {
+            rep(b, "S010", tb.span, $"a trailing block goes to an 'inline fn' parameter of type 'Fn', the one after the given arguments; '{func.display}' has none there");
             return error_expr(b, n.span);
         }
     }
-    if (total != f.params.len) {
+    var missing_ok = total <= f.params.len;
+    for (f.params[#min(total, f.params.len)..]) |p| missing_ok = missing_ok and p.value != null;
+    if (!missing_ok) {
         const note = if (c.trailing != null) " (the trailing block is the last)" else "";
         rep(b, "S010", n.span, $"'{func.display}' takes {f.params.len - self_n} arguments{note}, got {total - self_n}");
         return error_expr(b, n.span);
@@ -1384,7 +1411,17 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
             return error_expr(b, n.span);
         }
         const given = if (i < pre.len) pre[i] else null;
-        const v = if (i < self_n) coerce(b, self_arg.?, pt) else if (given) |g| coerce(b, g, pt) else expr(b, arg.?, pt);
+        var v: *hir.Expr = undefined;
+        if (i < self_n) {
+            v = coerce(b, self_arg.?, pt);
+        } else if (given) |g| {
+            v = coerce(b, g, pt);
+        } else if (arg) |x| {
+            v = expr(b, x, pt);
+        } else { // 没给：默认值（#src() 是调用处）
+            const d = call_default(b, func, i, rdecl.items[i], n.span) orelse return error_expr(b, n.span); // 默认值报过错
+            v = coerce(b, d, pt);
+        }
         const l = mem.create(b.al(), hir.Local).!;
         l.* = .{ .name = p.name, .ty = v.ty, .span = b.at(p.span) };
         blk.stmts.push(b.al(), var_stmt(b, p.span, l, v)).!;

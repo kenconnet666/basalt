@@ -1009,9 +1009,10 @@ static void geo_demo(void) {
   自己定的：不为它们每个程序都多读一串模块——读 `text/str.bsl` 连带各层的 index.bsl，会把 Unicode 的表、容器都读进来）。
   `str`：`trim` / `trim_start` / `trim_end` / `trim_chars`、`starts_with` / `ends_with` / `strip_prefix` / `strip_suffix`、`index_of` /
   `index_of_byte` / `last_index_of` / `contains` / `count`、`split`（迭代器）/ `lines` / `split_once`、要分配的 `to_lower_ascii` / `to_upper_ascii` /
-  `replace` / `repeat`（收分配器），`str.join(a, sep, parts)`；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、`reverse` / `fill` /
+  `replace` / `repeat`（收分配器），正则 `s.matches(&re)` / `s.has_match(&re)` / `s.find(&re)`（`std.core.regex` 编好的）；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、`reverse` / `fill` /
   `swap`、`min` / `max` / `sum`、`sort`（原地、不稳定、不分配：快排 + 太深时换堆排序，最坏 n log n）/ `sort_by(less)` / `sort_stable(a, less)`（归并，要缓冲）、
-  `is_sorted` / `binary_search`。
+  `is_sorted` / `binary_search`，几段字符串的 `parts.join(a, sep)`（以前的 `str.join(a, sep, parts)` 分配器在前、当不了方法，挪过来了）。
+  **数的方法**（2026-12-13 方法写法盘点时加的，自己定的）：整数、浮点的值（定了类型的；字面量先写 `as`）找 `std.core.math.num`：`x.clamp(lo, hi)`、`x.abs()`、`x.min(y)` / `x.max(y)`、`x.sign()`，浮点的 `a.lerp(b, t)`、`x.is_nan()`、`x.is_finite()`（`math.Math(T)` 里原来的 `clamp` / `lerp` 删了）。可选、错误联合不加方法：`?.` / `orelse` / `.!` / `catch` 就是它们的写法。
 - 原样字符串 `r"C:\dir\n.txt"`：不认转义，等价的 C 里把反斜杠写成转义：`BS_STR("C:\\dir\\n.txt")`。
 - 多行字符串（Zig 的写法）：每行 `\\` 开头、不认转义，行之间是 `\n`，最后一行后面没有：
 
@@ -1173,7 +1174,7 @@ static bs_err geo_save(bs_slice_const_u8 path) {        /* !void 就是错误码
 
 ### 10.1 资源：`var` + `defer` / `errdefer`（照 Zig）
 
-**用户 2026-12-11 定：去掉 `scope` 和 `take`，照 Zig 写**（12-09 定的 `scope` 声明、交出去和 12-11 的字段级 `take` 随之作废；讨论过的写法和取舍在 [safety.md](safety.md) 第 4 节）。
+**用户 2026-12-11 定：照 Zig 写**，编译器不跟踪谁拥有资源；静态的所有权（不可复制的类型、参数的借用 / 拿走）不做（用户 2026-12-13 定，[safety.md](safety.md)）。
 类型有 `deinit` 就是**资源**；新拿到的资源（调用的返回值、字面量、按值传进来的参数）由这个函数放：紧跟着声明写 `defer x.deinit(…)`，
 造好要交给调用方的写 `errdefer`（只在返回错误时放）：
 
@@ -1626,7 +1627,7 @@ lambda 写成 `|x| 表达式` 或 `|x| { 语句 }`，参数类型从要它的地
 
 | 写法 | 交给 | 等价的 C | `return` / `try` 作用在 |
 |---|---|---|---|
-| 尾随块 `f(…) \|x\| { … }` | `inline fn` 的最后一个 `Fn` 参数 | 块的代码贴进调用处 | 外层函数（块就是贴进来的） |
+| 尾随块 `f(…) \|x\| { … }` | `inline fn` 按位置给完以后的那个 `Fn` 参数（再后面的用默认值） | 块的代码贴进调用处 | 外层函数（块就是贴进来的） |
 | 括号里的 lambda `f(\|x\| …)` | `inline fn` 的 `Fn` 参数 | 也贴进去 | lambda 自己 |
 | 括号里的 lambda `f(\|x\| …)` | 普通函数的 `Fn` / `*fn` 参数 | 一个 `static` 函数 + 栈上的上下文结构体 | lambda 自己 |
 | `#fn_box(a, [x, y] \|e\| …)` | 要存起来的地方 | 分配的上下文，按值拷进 `x`、`y` | lambda 自己 |
@@ -1704,6 +1705,7 @@ static bs_err app_transfer(db_Conn *conn, uint32_t from, uint32_t to, int64_t n)
 ```
 
 - `inline fn` 里 `body(…)` 调几次就贴几次，所以要写得小；尾随块只能被调用，存起来或者再交给别的函数是编译错误（贴的时候报：`'body' is the pasted block`）。尾随块没有值（块里的 `return` 是外层函数的）：`Fn(…) R` 的参数要值时在括号里写 `|x| 表达式`（第 13.2 节，同样贴进来）。
+- 贴进来的 `inline fn` 也能有默认参数（2026-12-13 补的：以前要全写）：没给的用默认值，`#src()` 是调用处；尾随块交给按位置给完以后的那个参数（要是 `Fn`），再后面的用默认值（`ui.memo(a, deps, || f(x))` 后面是 `at: builtin.Src = #src()`）。用例 `run/inline_defaults`。
 - `inline fn` 的参数先算好存进局部变量；实参是不会变的位置（不可变的局部变量、`&w` 取局部变量或全局变量的地址）时直接用它，不另存（自己定的：C 少一个变量；别的照样存，尾随块可能改调用处的变量，按值传的参数不能跟着变）。局部变量展开时加序号（`open1`、`tx1`），和调用处的名字不撞；`inline fn` 里的 lambda 是自己的函数，它的局部变量不加。
 - `inline fn` 自己的 `return`：值存进结果的临时变量、跳出贴进来的代码；有提前 `return` 时整段包在一个只转一圈的循环里（`while (true) { …; break; }`），`return` 是跳出它（先跑贴进来的 `defer`）。
 - 返回错误联合的 `inline fn` 在调用处直接 `try`（`try db.transaction(conn) |tx| { … }`）：它里面出错就从外层函数返回，先跑它登记的 `errdefer`。不在 `try` 后面的（`f() { … } catch 0`、`if (f() { … }) |v| …`）：结果是整个错误联合（存在临时变量里），出错时跑着 `errdefer` 跳出贴进来的代码。尾随块的参数要是 `Fn(…) void`。
@@ -2039,6 +2041,8 @@ static void geo_print_fields(geo_Point p) {
     泛型的每个实例跑一次，`#compile_error` 跑到才报、附注指到造实例的地方（库查自己的编译期实参用：`fsm.Machine` 查转移表、`ecs.World` 查组件有没有写两遍）。不收 `pub`、属性；用例 `sema/type_comptime`。
   - 块里的 `#compile_error(消息)` 跑到才报（同 Zig；块外照旧是查到就报），消息可以是块里算的字符串。
 - 不能做的：在类型函数以外造类型（第 16.2 节）、库定义的注解。
+- **并行**（第十五批原定给查询写法加 `.par()`，**改了做法**，2026-12-13 自己定的）：查询的子句要交给别的线程跑，检查器得把 `where` / `let` / `select` 改写成闭包、替它们造上下文，看代码猜不出会开几个线程、在哪里合并；改成 std 的 `tasks.parallel_reduce(pool, n, opts, init, |r, acc| { … }, |acc, part| { … })`：照 `parallel_for` 切块，每块从 `init`（单位元）起各自聚合，块里照常写查询（`acc.* += from x in xs[r.start..r.end] where … select x into sum;`），做完按块的先后合并——结果确定、收集的保序，并行在哪、怎么合并都写在调用处（std.md 第 3.1 节，用例 `run/parallel_reduce`）。
+
 ### 16.1 编译期解析字符串 DSL
 
 参数写 `comptime s: []const u8` 的函数在编译期拿到字面量，可以拆它、查它、按它展开代码——格式字符串就是这么做的，库也能用同一套写 SQL、正则、路径模板
@@ -2632,31 +2636,29 @@ async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
   返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
   `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
   帧的内存从 `std.core.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `mem.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
-  还的时候带着 `llvm.coro.size`（同 clang 的 `operator delete(p, size)`）；检查时第一次碰到协程就找到这两个函数。量过（Windows、release）：帧逃出调用方、消不掉分配时，
+  还的时候带着帧的大小（常量，同 clang 的 `operator delete(p, size)`）；检查时第一次碰到协程就找到这两个函数。量过（Windows、release）：帧逃出调用方、消不掉分配时，
   一个生成器从建到放 88 ns → 25 ns（以前直接走系统分配）。
 - **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。
   编译器认的约定：第一个字段是句柄、有 `pub const Output = T` 和 `pub const Promise`（字段 0 是结果、字段 1 是等它的协程）；
-  紧跟着调用的 `await f(x)` 标 `coro_elide_safe`；整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `E!T`（`co.Task(Error!u32)`）。
+  整个协程只有一个 final 让出点（各处的 `return` 跳过去）。类型实参里能写 `E!T`（`co.Task(Error!u32)`）。
   交给 `io.Group` / `io.future` / `Evented.run` 的任务在事件循环里跑（只占帧，等 IO 时挂起，[std.md](std.md) 第 3.3 节）；`run()` 就地跑完（里面 await 的操作在有栈协程里停协程、别处阻塞，不挂起帧）。`co.Task(!T)`（任何错误）也行：类型实参里的 `!T` 解析成逻辑非，按类型解析时当 `!T`。
 - **await 的约定（awaiter）**：用户 2026-12-10 定 IO 操作也能 await（任务里等 IO 只占帧，[std.md](std.md) 第 3.3 节）；约定照 C++20 的 awaiter 是自己定的。
   任务以外，值的类型（或者它指着的）有 `await_suspend(self: *Self, h: *anyopaque) bool` 和 `await_resume(self: *Self) R` 就能 `await`：
   `await x` 把 x 放进帧（`await &x` 用 x 本身），存下恢复点，调 `x.await_suspend(自己的句柄)`——返回 true 就挂起（拿到句柄的一方之后 `#coro_resume(h)` 叫醒它），
   false 不挂起、接着跑；`await` 的值是 `x.await_resume()`。编译器只认这两个方法名（不认类型名，同任务的约定）；std 的 IO 操作的 `_op` 版本、计时器、futex、
-  `io.all` / `any` 都是这样的值。IR：`coro.save` → `llvm.coro.await.suspend.bool`（`await_suspend` 降下来就是它要的 `i1 (ptr, ptr)`，直接当 wrapper）→ 为真才 `coro.suspend`（同 clang）。
+  `io.all` / `any` 都是这样的值。生成时：先记下状态号，再调 `await_suspend(awaiter, 自己的帧)`，为真才挂起（同 clang 的顺序：别的线程拿到句柄马上恢复也对得上）。
 - **`await` 的写法**：`await t`、`try await t`、`await t catch …`；`await io.all(io, .{ … })` 等全部（结果是元组，一个出错就取消其余的）、`await io.any(io, .{ … })` 等先做完的（结果类型一样的几个，给出第几个和它的结果，其余的取消）。只能写在 `async fn` 里。原来写成 `co.all` / `co.any`：要真正同时跑得交给 Io 的循环，改成显式收 `io`（自己定的，同“要等 IO 的显式收 Io”，std 没有全局的调度器）；`co.any` 原来打算给带标签的联合，元组的元素没有名字、造不出变体名，先做结果类型一样的。
 - **任务句柄只有一个主人**（不能复制）：`var t = start(job()); defer t.deinit();` 块结束时还没 `await` 就取消并销毁；`await` 以后句柄就用完了。
 - **取消**：销毁挂起的帧会跑它已经登记的 `defer`（第 10.1 节）；`Io` 的操作支持超时和取消令牌，被取消的 `await` 返回 `error.canceled`。
 - **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
 - 有栈协程（`std.core.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。
 
-IR 要点（[llvm.md](llvm.md) 第 2 节，验证过）：
-- 用 switch 降级（clang 的 C++20 协程用的那种）：`presplitcoroutine` 的函数里 `coro.id` / `coro.begin` / `coro.suspend` / `coro.end`，帧的内存从我们的帧分配器来（`std.core.co.frame_alloc`，`mem.Gpa` 的线程堆）；
-  `-O0` 也跑协程那几个 pass（`buildO0DefaultPipeline` 里本来就有）。
-- 帧的大小到优化管线里才定：`#size_of` 拿不到帧的大小（原设计的"帧大小编译期知道、放在调用方的栈上"改成由 LLVM 消掉分配）。
-- `await f()` 紧跟着调用时，调用处标 `coro_elide_safe`，子任务的帧放进自己的帧（每次 0 个分配）；**让出点的 switch 标分支权重**（恢复那路重），不然这道频率门槛过不去。
-- `await` 用对称转移（`coro.await.suspend.handle`）：一个接一个恢复时栈不会越来越深（20 万层验证过）。
-- 生成器在调用方当场消费、内联得进来时，帧的分配消掉、整个折掉（`total()` 那样的就是一个循环）。
-- 调试器里能在协程体里按 `.bsl` 的行断点，跨让出还活着的变量照原名看（CoroSplit 把调试信息跟着挪进帧）。
+IR 要点（[llvm.md](llvm.md) 第 2 节；用户 2026-12-13 定前端自己降级，取代 LLVM 的协程 pass）：
+- 一个协程生成两个函数：恢复函数 `f.resume(帧, 模式)`（体照常生成，生成完拆：跨块的值和 phi 降成栈槽、栈槽挪进帧、让出点换成“记下状态号、返回”、
+  入口按 状态号 × 2 + 模式 分派）和入口 `f(参数)`（按常量大小要帧、填头和参数、句柄写进返回值，不跑体）。`-O0` / `-O2` 拆的样子一样。
+- 帧的头：恢复函数（做完了是 null）、销毁函数、状态号，promise 在 `align_up(24, 对齐)`，后面是参数和局部变量；帧的大小编译时就定了（入口按常量分配）。
+- `await` 用对称转移：挂起以后 `musttail` 调子任务的恢复函数，子任务做完同样转回来，一个接一个恢复时栈不会越来越深。
+- 调试器里协程体照常按 `.bsl` 的行断点，局部变量的调试信息跟着挪进帧（`#dbg_declare` 指着帧上的地址）。
 - 跨让出访问 `threadlocal` 经 `llvm.threadlocal.address`（第 3 节）。
 
 ## 20. 热重载：按函数打补丁
@@ -2726,7 +2728,7 @@ void bs_sort(void *base, size_t n, size_t size, int (*cmp)(const void *, const v
 ## 22. 去掉的（和 2026-12-08 以前的语法比）
 
 trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）、`OwnedFn`（改成 `#fn_box`）、`scope` 块和 `scope` 声明（用户 2026-12-11 定照 Zig 写 `var` + `defer`，第 10.1 节）、界面写法（`ctx` / `state` / `memo` / 组件调用；界面改用尾随块）、
-带载荷的错误、借用检查和它的注解、字面量协议、`operator.` / `operator()`、
+带载荷的错误、字面量协议、`operator.` / `operator()`、
 `distinct` 的 `@niche` / `@check` / `@inherit`（`distinct` 本身留着，第 2 节）、字段平铺、带 `..rest` 的解构、多个类型的展开（解构和同类型更新留着，第 3、5.1 节）、在类型函数以外造类型（类型函数里的 `#Struct` 留着，第 16.2 节）、库定义的注解。
 
 2026-12-09 改成直接出 IR 时去掉的：`#line` 和 `--debug-c`（调试信息直接指向 `.bsl`）、cr.h 整个 DLL 换（改成按函数打补丁，第 20 节）、`@bits` 位域（改成任意位宽整数 + `packed struct`，第 5 节）、
@@ -2785,6 +2787,7 @@ CI 数弃用写法的个数，要是 0。
 | 类型参数 | `T: type` | `comptime T: type`（同一个意思）第十五批删了（S115，改法去掉 `comptime`） |
 | 整个模块的名字 | index.bsl 里的 `pub import x.*`（转出） | 普通文件里的 `import x.*` 第十五批删了（S115），写 `import x.{a, b}` |
 | 字符串、切片的操作 | 方法：`s.trim()`、`xs.contains(x)`（std 给内建类型挂的） | `str.trim(s)` 是同一个函数，报 S114 |
+| 从末尾数的下标 | `xs[^1]`、`xs[a..^2]`（第十五批） | `xs[xs.len - 1]`、`xs[a..xs.len - 2]`（两边写得一样的名字、字段）报 S114，`basalt fix --only=S114` 改（2026-12-13 加的；名字、字段上的 `[^k]` 能赋值、能取地址） |
 | 出错就停 | `x.!` | 自己写的 `catch oom()` 这类辅助报 S114；`catch unreachable` 留着，意思不同（“不会出错”，release 档不查） |
 | 同名字段 | `.{ .x, .y }` | `.x = x` 报 S114 |
 | 结构体字面量 | 有期望的类型写 `.{ … }`，没有才写 `T{ … }` | `var x: T = T{ … }` 报 S114 |

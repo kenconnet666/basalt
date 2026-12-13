@@ -805,7 +805,7 @@ fn norm(a: mem.Allocator, path: []const u8) []u8 {
         const s = path[start..i];
         start = i + 1;
         if (s.len == 0 or s == ".") continue;
-        if (s == ".." and parts.items.len > 0 and parts.items[parts.items.len - 1] != "..") {
+        if (s == ".." and parts.items.len > 0 and parts.items[^1] != "..") {
             _ = parts.pop();
             continue;
         }

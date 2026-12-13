@@ -564,3 +564,33 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
         if (!pool.help()) thread.yield_now();
     }
 }
+
+// 并行的聚合（第十五批：取代查询写法的 .par()，自己定的，见 syntax.md 第 14.1 节）：[0, n) 照 parallel_for 切块，每块从 init 起各自聚合进
+// 自己的一份（body 收这一块的范围和那一份的指针，块里照常写查询），全部做完按块的先后 merge 进结果——结果是确定的，收集的保序。
+// init 要是“单位元”（求和的 0、空的 List）：它既是每块的起点、也是结果的起点。body、merge 写在括号里的 lambda（body 交给别的线程）
+//     const total = tasks.parallel_reduce(pool, xs.len, .{}, 0 as u64, |r, acc| {
+//         acc.* += from x in xs[r.start..r.end] where x % 3 == 0 select x into sum;
+//     }, |acc, part| {
+//         acc.* += part;
+//     });
+pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: Fn(Range, *R) void, merge: Fn(*R, R) void) R {
+    var out = init;
+    const threads = pool.workers.len + 1;
+    const step = #max(opts.min_range, (n + threads * 4 - 1) / (threads * 4));
+    if (n <= step or pool.workers.len == 0) {
+        body(.{ .start = 0, .end = n }, &out);
+        return out;
+    }
+    const chunks = (n + step - 1) / step;
+    const parts = mem.alloc(pool.a, R, chunks) catch { // 分配不到：就在这里整段跑
+        body(.{ .start = 0, .end = n }, &out);
+        return out;
+    };
+    defer mem.free(pool.a, parts);
+    for (parts) |*p| p.* = init;
+    parallel_for(pool, chunks, .{ .min_range = 1 }, |cr| {
+        for (cr.start..cr.end) |ci| body(.{ .start = ci * step, .end = #min(n, (ci + 1) * step) }, &parts[ci]);
+    });
+    for (parts) |p| merge(&out, p);
+    return out;
+}

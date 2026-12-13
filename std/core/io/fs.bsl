@@ -866,9 +866,11 @@ pub fn delete_path(path: []const u8) FsError!void {
         const p = try z_path(path, &z);
         if (unlink(p) == 0) return;
         const e = errno();
-        if (e != posix.eisdir) return posix_error(e);
-        if (rmdir(p) == 0) return; // EISDIR：是目录
-        return posix_error(errno()); // 目录不空报 not_empty
+        // 是目录：Linux 给 EISDIR，macOS 给 EPERM（POSIX 允许）——EPERM 时试一下 rmdir，不是目录（真的没权限）报原来的
+        if (e != posix.eisdir and e != posix.eperm) return posix_error(e);
+        if (rmdir(p) == 0) return;
+        const d = errno();
+        return posix_error(if (e == posix.eperm and d == posix.enotdir) e else d); // 目录不空报 not_empty
     }
 }
 

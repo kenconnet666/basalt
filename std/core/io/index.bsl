@@ -16,6 +16,7 @@ pub import .sim.{SimIo, Fault, FaultOp};
 pub import .net.{Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, NetError, lookup, Stream, stream};
 pub import .group.{Group, with_timeout, TimeoutError, Future, future, select, Selectable, all, any, Outputs, First};
 pub import .process;
+pub import .path;
 pub import .locks.{Mutex, RwLock, Condition, Semaphore, Event, Barrier, Queue, Closed};
 pub import .watch.{Watcher, Change, ChangeKind, WatchOptions};
 pub import .process.{Command, Child, ProcessError};
