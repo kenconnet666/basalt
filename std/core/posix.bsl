@@ -2,7 +2,8 @@
 POSIX 系统（Linux、macOS）上两边不一样的那几样收在一处（2026-12-13 移植 macOS 时自己定的：std 别的模块只调这里，不各写一份 Linux 的）：
 取 errno 和要比的几个 errno 的值、open / socket 的标志、AT_FDCWD、时钟和 sysconf 的编号、等一个地址（Linux 的 futex、macOS 的 __ulock）、
 带 CLOEXEC 的管道 / 套接字、按偏移读写。数值照两边的系统头文件（Linux 的 asm-generic 和 x86、macOS 的 <sys/errno.h> / <sys/fcntl.h>……）。
-条件都是编译期就知道的 if：另一个系统的那支不查、不生成，它的外部函数也不会被引用。Windows 不用这里。
+条件都是编译期就知道的 if：另一个系统的那支不查、不生成，它的外部函数也不会被引用。Windows 不用这里——但这些函数被别的模块调到时是外部可见的、
+链接时去不掉，所以每个都写成三支（macOS、Linux 和安卓、别的），别的系统（Windows）上那支什么外部函数都不引用。
 *//
 
 import builtin;
@@ -10,19 +11,28 @@ import builtin;
 // 临时写法（种子的两步规则）：发布的种子的 builtin.Os 还没有 macos，写 builtin.os == .macos 它编 std 时报错；按名字比它也认（它上面就是 false）。
 // 带 macos 的种子发出来以后改回 builtin.os == .macos（docs/plan.md 记着）
 pub const darwin = #tag_name(builtin.os) == "macos";
+// 安卓：Linux 内核（系统调用、布局同 Linux）+ Bionic 的 C 库（errno 是 __errno()）；同上按名字比
+pub const bionic = #tag_name(builtin.os) == "android";
+// Linux 的内核（含安卓）：系统调用、布局照 Linux
+const linux = builtin.os == .linux or bionic;
 
 // ---------------------------------------------------------------- errno
 
 pub fn errno() i32 {
     if (darwin) {
         return __error().*;
-    } else {
+    } else if (bionic) {
+        return __errno().*;
+    } else if (linux) {
         return __errno_location().*;
+    } else {
+        return 0;
     }
 }
 
 extern fn __errno_location() *i32;
 extern fn __error() *i32;
+extern fn __errno() *i32;
 
 pub const eperm: i32 = 1;
 pub const enoent: i32 = 2;
@@ -64,16 +74,20 @@ pub const at_fdcwd: i32 = if (darwin) -2 else -100;
 pub fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
     if (darwin) {
         return darwin_pread(fd, buf, n, off);
-    } else {
+    } else if (linux) {
         return pread64(fd, buf, n, off);
+    } else {
+        return -1;
     }
 }
 
 pub fn pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
     if (darwin) {
         return darwin_pwrite(fd, data, n, off);
-    } else {
+    } else if (linux) {
         return pwrite64(fd, data, n, off);
+    } else {
+        return -1;
     }
 }
 
@@ -89,14 +103,16 @@ pub fn pipe_cloexec(fds: *[2]i32) i32 {
         set_cloexec(fds[0]);
         set_cloexec(fds[1]);
         return 0;
-    } else {
+    } else if (linux) {
         return pipe2(fds, o_cloexec);
+    } else {
+        return -1;
     }
 }
 
 // fd 设 FD_CLOEXEC（macOS 上建套接字、管道、accept 时要补：没有 SOCK_CLOEXEC / pipe2 / accept4）
 pub fn set_cloexec(fd: i32) void {
-    _ = fcntl(fd, 2, 1); // F_SETFD、FD_CLOEXEC（两边一样）
+    if (darwin or linux) _ = fcntl(fd, 2, 1); // F_SETFD、FD_CLOEXEC（两边一样）
 }
 
 extern fn pipe2(fds: *[2]i32, flags: i32) i32;
@@ -125,8 +141,10 @@ pub fn accept_cloexec(fd: i32) i32 {
         const s = accept(fd, null, null);
         if (s >= 0) after_socket(s);
         return s;
-    } else {
+    } else if (linux) {
         return accept4(fd, null, null, 0x80000); // SOCK_CLOEXEC
+    } else {
+        return -1;
     }
 }
 
@@ -152,12 +170,14 @@ pub fn wait_address(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
         if (timeout_ns) |t| us = #max(1, #min(t / 1000, 0xFFFFFFFF)) as u32;
         const r = __ulock_wait(1, addr, expect as u64, us);
         return !(r < 0 and errno() == etimedout);
-    } else {
+    } else if (linux) {
         if (timeout_ns) |t| {
             var ts = Timespec{ .sec = (t / 1000000000) as i64, .nsec = (t % 1000000000) as i64 };
             return syscall(sys_futex, addr, 128, expect, &ts, 0, 0) == 0; // 超时是 -1（ETIMEDOUT）
         }
         _ = syscall(sys_futex, addr, 128, expect, 0, 0, 0);
+        return true;
+    } else {
         return true;
     }
 }
@@ -166,7 +186,7 @@ pub fn wait_address(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
 pub fn wake_address(addr: *const u32, all: bool) void {
     if (darwin) {
         _ = __ulock_wake(if (all) 0x101 else 1, addr, 0);
-    } else {
+    } else if (linux) {
         const n: i32 = if (all) 0x7FFFFFFF else 1;
         _ = syscall(sys_futex, addr, 129, n, 0, 0, 0); // FUTEX_WAKE_PRIVATE
     }

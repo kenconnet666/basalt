@@ -45,7 +45,7 @@ fetch() { # url 文件名 sha256
 
 if [ ! -x "$dir/bin/clang" ]; then
     archive=$(fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-$llvm_version/$llvm_name.tar.zst" "$llvm_name.tar.zst" "$llvm_sha256")
-    echo "解开到 $root（十来 GB，几分钟）" >&2
+    echo "解开到 ${root}（十来 GB，几分钟）" >&2
     zstd -d --long=31 -c "$archive" | tar -xf - -C "$root" # 官方包是 --long=31 压的：解压也要放大窗口
     [ -x "$dir/bin/clang" ] || { echo "解开以后没找到 $dir/bin/clang" >&2; exit 1; }
 fi
