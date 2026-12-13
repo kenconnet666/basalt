@@ -8,6 +8,7 @@
 每一项打 ok / FAIL，最后一行汇总；有 FAIL 时退出码 1。lldb 的完整输出写在 build/debug-info/ 里。
 """
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -50,6 +51,9 @@ def lldb(tool, exe, name, commands, crash=()):
     return text
 
 
+shown = set()  # 印过输出的那几次 lldb
+
+
 def check(what, text, pattern):
     global failed
     if re.search(pattern, text, re.S):
@@ -57,6 +61,9 @@ def check(what, text, pattern):
     else:
         print(f'FAIL {what}  (pattern: {pattern})')
         failed += 1
+        if id(text) not in shown:  # 同一次 lldb 只印一回：看它实际打了什么（CI 上没有别的办法看）
+            shown.add(id(text))
+            print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
 def main():
@@ -128,7 +135,10 @@ def main():
     t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:18', 'run', 'frame variable h b x q d fx', 'kill'])
     check('an f16 shows its value', t, r'\) h = 3\.14')
     check('a bf16 shows its value (not the half or the raw bits)', t, r'\) b = 3\.14')
-    check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
+    if platform.machine().lower() in ('x86_64', 'amd64'):
+        check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
+    else:
+        print('skip an f80 shows all 64 bits of precision (f80 is x86 only; floats.bsl uses f64 here)')
     check('an f128 shows its value', t, r'\) q = 0\.3333333333333333333333333333333333')
     check('a decimal shows as a decimal (the formatter decodes coefficient, scale and sign)', t, r'\(d128\) d = -12\.5\s')
     check('a #Fixed shows its value (the formatter reads the fraction bits from the type name)', t, r'\(#Fixed\(i32, 16\)\) fx = -1\.25')
