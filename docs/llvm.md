@@ -5,7 +5,7 @@
 
 ## 0. 用户定的（2026-12-09）
 
-- **无栈协程用 LLVM 的协程 pass**，不在前端自己做状态机（第 2 节）。取代 syntax.md 第 19.1 节"编译器生成帧结构体 + 恢复函数"。
+- **无栈协程前端自己降级**（用户 2026-12-13 定，取代 12-09 定的 LLVM 协程 pass）：拆成状态机、帧按偏移排，第 2 节。
 - 其余"大概按建议"（原话"其他大概按照建议"），建议是下面这些，细节改 syntax.md 时再过一遍：
   1. **整数溢出是非法行为**：debug 档查（`llvm.sadd.with.overflow` 这类，溢出停在 `.bsl` 那一行），release 档标 `nsw` / `nuw`；要回绕写 `+%`，饱和 `+|`、检查 `#checked_add` 留着。
      取代 syntax.md 第 2.2 节的"回绕（`-fwrapv`）"：回绕时 LLVM 不能假设下标不溢出，拓宽下标、算循环次数、向量化这些都受影响。
@@ -60,62 +60,23 @@
 | `#Matrix(R, C, T)`（加，用户定） | 按列主序放（内存里是数组、值是向量，同 clang 的 `matrix_type`）；`*` 和转置在生成时拆成 `shufflevector` + `fmuladd`（同 LowerMatrixIntrinsics 的拆法；不出 `llvm.matrix.*`，因为那个 pass 只在进程级的 `-enable-matrix` 开着时进流水线，第六批自己定的）；带步长的读写以后做 | 引擎的 4×4 运算直接出 SIMD |
 | 接口的函数表 | release 档挂 `!type` 元数据，全程序优化时 WholeProgramDevirt 把只有一个实现的接口调用改成直接调用 | 同 C++ 的 `-fwhole-program-vtables` |
 | 泛型实例 | `linkonce_odr` + COMDAT | 第 0 节第 4 条 |
-| `async` / `await` / `yield` | `llvm.coro.*` | 第 2 节 |
+| `async` / `await` / `yield` | 前端拆成状态机（帧 + 恢复函数的 `switch`，2026-12-13 起不用 `llvm.coro.*`） | 第 2 节 |
 
-## 2. 无栈协程：LLVM 的协程 pass（用户定）
+## 2. 无栈协程：前端自己降级（用户 2026-12-13 定）
 
-LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
-
-| 降级 | 谁在用 | 帧和续体 |
-|---|---|---|
-| switch（resume-switch） | C++20 | 帧放一块内存（`coro.alloc` / `coro.free`，分配器我们给），所有让出点共用 resume、destroy 两个函数；`coro.size` 是帧的大小 |
-| retcon / retcon.once | Swift 的 yield-once 访问器 | 调用方给一块固定大小的缓冲，不够再分配；每个让出点返回一个续体函数 |
-| async | Swift 的 async | 上下文的大小写在一个全局里，调用方运行时读出来分配；续体之间 `musttail`（`swifttailcc`） |
-
-`co.Task`、`co.Stream`、`co.Gen` 都用 switch（自己定的；2026-12-12 用户要求量过 retcon 以后定留着 switch，数字在下面）。
-- 和 retcon 比（2026-12-12，Windows、O2，`spikes/retcon/run.sh`：同一个生成器 / await 链各写一份 IR，帧的分配器是最快的线程内空闲链）：
-
-  | 做什么 | switch | retcon（缓冲 32 / 64 字节） |
-  |---|---|---|
-  | 生成器当场消费（`for (count(n))`，最常见的写法），每个元素 | **1.3 ns**（帧消掉、整个状态机内联进循环） | 2.6 ns（每个元素一次间接调用，续体内联不进来） |
-  | 生成器逃出调用方：建 + 跑完 + 放，`n = 0 / 4 / 16` | 10.9 / 25.0 / 61.9 ns，分配 1 次 | **5.5 / 19.4 / 55.1 ns**，不分配 |
-  | 帧比缓冲大的生成器（176 字节） | 67 ns | 66 ns（照样分配） |
-  | 10 万个同时活着的生成器轮着推进一步 | 7.6 ns | **5.0 ns**（帧就在生成器值里，少一次跳到堆上） |
-  | 任务的 await 链，叶子每次让出给调度器，深度 0 / 1 / 4 / 16 / 64，每次恢复 | **3.2 ns，和深度无关**（对称转移，直接恢复叶子） | 2.2 / 4.8 / 13.7 / 69 / 211 ns（从最外层一层层调进去），每层都分配帧 |
-
-- 不换的理由：任务和流要对称转移（恢复的代价和 await 链的深度无关、栈不变深），retcon 没有，只能一层层调进去；
-  子任务的缓冲在父任务的帧里，父任务的帧就超过自己的缓冲，每层都得分配（switch 由 CoroSplit 按实际大小把子任务的帧放进父任务的帧）。
-  生成器最常见的是当场消费，switch 快一倍；retcon 只在“逃出调用方”和“很多个同时活着”时快 3～6 ns，代价是生成器的值变大（48～80 字节）、
-  **建好以后不能挪**（帧就在值里，帧里可能有指着自己的指针，拷走就坏，写法上看不出来），帧比缓冲大时照样分配。
-  LLVM 的文档也说 retcon 内联以后消不掉分配（`Coroutines.md` 的 Returned-Continuation Lowering）。
-- 写 retcon 的 IR 要注意（量的时候踩过）：调 ramp 要经 `llvm.coro.prepare.retcon(@f)`，不然拆分前 IPSCCP 看 ramp 没有 `ret`，把它返回的续体当成 poison 删掉。
-- 以后如果按帧推进的脚本（很多个同时活着、每帧推一步）成了瓶颈，再考虑另加一种“帧放在值里、不能挪”的生成器类型（retcon），不改 `co.Gen`。
-- 帧不逃出调用方时，CoroElide 把堆分配消掉；紧接着就 `await` 的子任务，CoroAnnotationElide 把它的帧放进调用方的帧（见下面的验证）。
-- 原设计的"帧大小编译期知道"做不到：大小到优化管线里（CoroSplit）才定，`#size_of` 拿不到；分配器收到的大小是常量，几十万个任务的池按它分块。
-- `await` 的调度用对称转移（`coro.await.suspend.handle`），一个接一个恢复时栈不会越来越深。
-- 开发档 `-O0` 也要跑协程那几个 pass：`buildO0DefaultPipeline` 里本来就有（CoroEarly、CoroSplit、CoroCleanup）。
-
-验证（2026-12-09，`spikes/coro.cpp`，两个平台都过）：IR 照 clang 编 C++20 协程时拆分前的样子手写。
-
-| 做什么 | Windows | Linux |
-|---|---|---|
-| 生成器 `count(10)` 求和，O0 / O2 | 对；帧 32 字节，O0 分配 1 次，O2 分配 0 次、常量参数的那份整个折成 `ret i64 45` | 同左 |
-| `await` 链 20 万层（递归，帧都在堆上），O0 / O2 每次 await | 对称转移不爆栈；121～154 / 116～129 ns | 76～88 / 81～110 ns |
-| `pair`：`await leaf(1) + await leaf(2)`，O2，普通 / await 处标 `coro_elide_safe` | 每次分配 2 个帧、127～172 ns / **0 个帧、11～15 ns** | 2 个、38～42 ns / **0 个、13～15 ns** |
-| 整个模块的管线（生成器 + 6 个协程），O0 / O2 | 6～8 / 35～51 ms | 5～6 / 52～55 ms |
-| lldb（O0）：生成器里按 `.bsl` 的行断点、跨让出还活着的变量照原名看（`i`、`n`）、继续一次 `i` 变 1、调用栈 | 都对 | 都对 |
-
-照做的几条（踩过的）：
-1. **让出点的 switch 标分支权重**（恢复那路重，比如 1 : 1000 : 1）。不标的话三路各算 1/3，让出点后面的代码全被当成冷的，
-   CoroAnnotationElide 有一道按频率的门槛（调用所在块要不低于入口的 55%，`coro-elide-branch-ratio`）就不放——clang 自己生成的 IR 也没标，所以 clang 的例子也没消掉。
-2. 紧接着就 `await` 的调用标 `coro_elide_safe`（调用处的函数属性，同 clang 的 `[[clang::coro_await_elidable]]`）；CoroSplit 给被调的生成 `.noalloc` 版本，
-   没用上的会被 GlobalDCE 删掉。递归的 `await`（帧里放不下自己）照旧在堆上。
-3. LLVM 23 的 `coro.end` 不再有返回值（要问是不是在 ramp 里用 `coro.is_in_ramp`）；帧还回去以后 clang 加一句 `coro.dead`，照加。
-4. 调试信息的规矩和普通函数一样（序言不带位置、局部变量的栏位挂 `dbg.declare`）；CoroSplit 把跨让出的变量挪进帧时把调试信息一起改好。
-5. Windows 的堆分配比 Linux 慢（每次 await 差 40～60 ns），帧的分配器要用我们自己的（按大小分块的池），不直接走 `malloc`。
-   第七批做了：`std.core.co.frame_alloc` / `frame_free` 走 `mem.Gpa` 的线程堆（syntax.md 第 19.1 节；Windows 上一个生成器从建到放 88 ns → 25 ns）。
-- 热重载：挂起的帧指着旧代码的 resume 函数；旧代码不卸载（照旧），它们回旧代码跑完。
-- 跨让出访问 `threadlocal` 靠 `llvm.threadlocal.address`（第 1 节）。
+用户 2026-12-09 定用 LLVM 的协程 pass，2026-12-13 改成自己做（原话“无栈协程改为自举实现”）：编译器把协程拆成状态机，不用 `llvm.coro.*`
+（`selfhost/codegen/coro.bsl`，写法在 syntax.md 第 19.1 节）。做法（自己定的）：
+- 体照常生成在恢复函数 `f.resume(帧, 模式)` 里，让出点先是一个占位的 `switch`（0 → 接着跑，1 → 被销毁），IR 照样是对的；生成完再拆：
+  跨块的值和 phi 降成栈槽（同 LLVM 的 reg2mem）→ 栈槽全挪进帧（按偏移排，大小定下来）→ 占位的 `switch` 换成“记下状态号、返回”
+  （对称转移的先 `musttail` 调下一个协程的恢复函数）→ 入口按 状态号 × 2 + 模式 分派。在 IR 上拆：哪种表达式、语句里有让出点都一样，不用改写检查器的 HIR。
+- 入口 `f(参数)` 最后生成：帧的大小这时是常量，按它要一块（`std.core.co.frame_alloc`）、填头和参数，不跑体（第一次恢复才跑）。
+- 帧的头同 LLVM 的 switch 降级（0：恢复函数，做完了是 null；8：销毁函数；16：状态号；promise 在 `align_up(24, 对齐)`），
+  `#coro_resume` / `#coro_done` / `#coro_promise` / `#coro_destroy` 只认它，`std.core.co`、`io` 的代码没改。
+- 对称转移照旧：恢复函数的签名都是 `void (ptr, i32)`，`musttail` 一个接一个，await 链多深栈都不变深。
+- 先做简单的：所有栈槽都进帧（不做活跃变量分析），帧比 CoroSplit 排的大一些；比 16 大的对齐按 16 排（`frame_alloc` 给的）。
+- 丢了的两个优化（以后补，plan.md 记着）：生成器当场消费时 CoroElide 把帧的分配消掉、整个内联进循环；紧跟着调用就 `await` 的子任务，
+  帧放进父任务的帧（`coro_elide_safe`，以前每次 0 个分配）。现在每个协程从 `frame_alloc` 要一块（线程自己的堆，按大小分档）。
+- 跨让出点的 `threadlocal` 照旧每次经 `llvm.threadlocal.address`（第 3 节）。
 
 ## 3. 工具链现成的能力：pass、库、运行时
 
@@ -152,7 +113,7 @@ LLVM 23 有四种降级（`Transforms/Coroutines/CoroShape.h`）：
 
 ## 5. 要先验证的（写语法时并着做）
 
-1. ~~协程~~：做完了，结论在第 2 节。
+1. ~~协程~~：先用 LLVM 的协程 pass 验证过，2026-12-13 改成前端自己降级，结论在第 2 节。
 2. JITLink 当热补丁链接器：一个函数的目标文件链进在跑的程序、解析到 exe 里的符号。先查到的（LLVM 23 的头文件）：
    - ORC 给调试器登记 JIT 代码只有 ELF（`ELFDebugObjectPlugin`）和 MachO（`DebuggerSupportPlugin`），没有 COFF：Windows 上链进去的补丁在调试器里没有源码和变量；
      存档的补丁链接器会为补丁出 PDB。

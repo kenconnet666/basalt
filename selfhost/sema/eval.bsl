@@ -242,7 +242,8 @@ const Interp = struct {
     }
 
     fn frame(self: *Interp) *Frame {
-        return &self.frames.items[self.frames.items.len - 1];
+        const fs = self.frames.items;
+        return &fs[^1];
     }
 
     fn tname(self: *Interp, t: *const Type) []u8 {
@@ -1151,7 +1152,7 @@ const Interp = struct {
                 return self.copy(if (m.bool_) lane(v[1], i) else lane(v[2], i));
             }),
             .shuffle => { // {a, [b], 下标}：下标在 a、b 接起来的里面数
-                const idx = v[v.len - 1];
+                const idx = v[^1];
                 const na = v[0].agg.len;
                 return self.lanes(rt.data.vector.len, |i| {
                     const k = idx.agg[i as usize].int as usize;

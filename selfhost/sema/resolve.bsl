@@ -277,6 +277,12 @@ pub fn resolve(c: *Checker, s: *Symbol) void {
 }
 
 fn resolve_symbol(c: *Checker, s: *Symbol) void {
+    // 最外层的声明解析完（它的状态已经是 done）再解析排着的类型：先写在这里，最后才跑
+    c.w.resolve_depth += 1;
+    defer {
+        c.w.resolve_depth -= 1;
+        if (c.w.resolve_depth == 0) settle_pending(c.w);
+    }
     const x = Ctx{ .c }; // 模块里的声明不带谁的泛型绑定
     if (s.state == .resolving) {
         // 结构体的方法、指针字段指回它自己：类型对象已经有了，照用（按值包含自己由 contains_by_value 报）
@@ -350,9 +356,18 @@ fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
             const t = new_named(x.c, val, v.name, v.name_span);
             t.named().?.attrs = v.attrs;
             s.ty = t;
-            resolve_named(x.c, t);
+            if (x.c.w.shallow_args > 0) { // 当泛型的实参：只要类型对象，字段等外面的声明解析完（要字段的地方经 named_ready 当场补）
+                x.c.w.pending_named.push(x.c.w.a, t).!;
+            } else {
+                resolve_named(x.c, t);
+            }
         },
     }
+}
+
+// 解析排着的类型（解析的时候可能又排上新的）
+pub fn settle_pending(w: *World) void {
+    while (w.pending_named.pop()) |t| named_ready(w, t);
 }
 
 // 函数体里声明的类型（const Local = struct { … };）、类型函数里造的（return struct { … };）：同模块级的 type_decl。
@@ -563,6 +578,7 @@ fn alias_fn(x: Ctx, n: *ast.Node) FnAlias {
 // 类型上的函数（没有是 null）；泛型类型实例的还没定签名的这时定。取方法都经这里
 pub fn method_of(w: *World, t: *Type, name: []const u8) ?*hir.Function {
     const nd = t.named() orelse return null;
+    named_ready(w, t); // 当泛型实参只建了对象的类型：方法这时才登记（settle_pending 之前就有人要）
     const func = nd.methods.get(name) orelse return null;
     if (func.sig_pending) {
         func.sig_pending = false;
@@ -990,7 +1006,9 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     for (args, 0..) |arg, i| {
         const p = v.params[i];
         if (is_type_kw(p.ty)) {
+            x.c.w.shallow_args += 1;
             const t = resolve_type(x, arg);
+            x.c.w.shallow_args -= 1;
             if (is_error(t)) return t;
             given.push(x.al(), .{ .ty = t }).!;
             env.put(x.al(), p.name, .{ .ty = t }).!;
@@ -1008,7 +1026,9 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
             env.put(x.al(), p.name, val).!;
         }
     }
-    return type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
+    const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
+    if (x.c.w.resolve_depth == 0) settle_pending(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
+    return inst;
 }
 
 // 类型构造器的编译期实参：整数、bool、字符串，或者由它们（和类型、枚举成员）组成的结构体、数组、元组（写字面量、常量的名字、
@@ -1032,7 +1052,7 @@ fn comptime_value(x: Ctx, n: *ast.Node, want: ?*Type) ?hir.Value {
         else => {},
     }
     if (is_error(e.ty)) return null;
-    if (is_constant(e) and const_key(x.al(), e) != null) return .{ .expr = e as *anyopaque };
+    if (is_constant(e) and const_key(x.al(), e) != null) return .{ .expr = e };
     report(x, "S019", n.span, $"a type's compile-time argument must be known when compiling: an integer, a bool, a string, or a struct / array / tuple built from them");
     return null;
 }
@@ -1074,7 +1094,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
         }
         if (b == .int and !is_type_kw(p.ty) and !has_infer(p.ty)) b = .{ .int = .{ .v = b.int.v, .ty = resolve_type(x, p.ty) } }; // 落到参数的类型上
         // comptime table: $T：按常量的类型绑 T
-        if (b == .expr and p.ty != null and p.ty.?.data == .infer_type) env.put(m.al(), p.ty.?.data.infer_type, .{ .ty = hir.value_expr(b).ty }).!;
+        if (b == .expr and p.ty != null and p.ty.?.data == .infer_type) env.put(m.al(), p.ty.?.data.infer_type, .{ .ty = b.expr.ty }).!;
         env.put(m.al(), p.name, b).!;
     }
     // 实参里带着报过错的类型不造实例：错报过了，造出来里面的错一层层放大
@@ -1123,7 +1143,7 @@ fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
         },
         .int => |iv| fmt.alloc_print(a, $"{iv.v}").!,
         .bool_ => |v| if (v) "true" else "false",
-        .expr => if (key) (const_key(a, hir.value_expr(b)) orelse "?") else short_const(a, hir.value_expr(b)),
+        .expr => if (key) (const_key(a, b.expr) orelse "?") else short_const(a, b.expr),
     };
     return if (!key and s.len > 24) fmt.alloc_print(a, $"{s[0..21]}…").! else s;
 }
@@ -1396,6 +1416,7 @@ fn member_declared(t: *Type, name: []const u8) bool {
 // 类型里的常量、变量、类型别名：在类型所在的模块里、带着实例的绑定解析；没有是 null
 pub fn type_member(w: *World, t: *Type, name: []const u8) ?*Symbol {
     const nd = t.named() orelse return null;
+    named_ready(w, t); // 同 method_of：T.Summary 的 T 可能还只是对象
     for (nd.members.items) |*s| {
         if (s.name == name) {
             resolve_member(w, t, s);

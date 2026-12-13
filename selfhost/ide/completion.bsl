@@ -107,7 +107,7 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
                 if (imp.items.len != 0) {
                     for (imp.items) |it| add(out, it.name, .module);
                 } else if (!imp.glob) {
-                    add(out, if (imp.alias.len != 0) imp.alias else if (imp.path.len != 0) imp.path[imp.path.len - 1] else "", .module);
+                    add(out, if (imp.alias.len != 0) imp.alias else if (imp.path.len != 0) imp.path[^1] else "", .module);
                 }
             },
             .var_decl => |v| {

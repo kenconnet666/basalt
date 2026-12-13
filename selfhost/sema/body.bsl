@@ -308,7 +308,7 @@ fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u3
         xs = local_ref(b, tmp, f.operands[0].span);
     }
     const cap = &f.captures[0];
-    var v = mk(b, t.data.array.elem, cap.span, .{ .index = .{ .base = xs, .index = local_ref(b, func.params[func.params.len - 1], cap.span), .checked = false } }); // 运行时只给 0..组数
+    var v = mk(b, t.data.array.elem, cap.span, .{ .index = .{ .base = xs, .index = local_ref(b, func.params[^1], cap.span), .checked = false } }); // 运行时只给 0..组数
     if (cap.by_ref and !cap.destructure) v = addr_of(b, v, cap.span);
     bind_capture(b, cap, v, body);
     return t.data.array.len as u32;
@@ -417,7 +417,7 @@ fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: 
 pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
     var dead = false;
     for (stmts) |s| {
-        if (!dead and blk.stmts.items.len != 0 and diverges(blk.stmts.items[blk.stmts.items.len - 1])) {
+        if (!dead and blk.stmts.items.len != 0 and diverges(blk.stmts.items[^1])) {
             warn(b, "S104", s.span, $"this code is never reached");
             dead = true;
         }
@@ -954,7 +954,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (lhs.ty.named() != null) {
         const tok = tok_text(a.op);
         const in_place = fmt.alloc_print(b.al(), $"operator{tok}").!;
-        const bin_name = fmt.alloc_print(b.al(), $"operator{tok[0 .. tok.len - 1]}").!;
+        const bin_name = fmt.alloc_print(b.al(), $"operator{tok[0 .. ^1]}").!;
         if (op_type(lhs.ty, &.{ in_place, bin_name })) |t| return op_assign(b, n, a, lhs, t); // a += b：operator+= 或者 a = a + b
     }
     if (lhs.ty.data == .vector) { // v += w、v *= 2.0：同 v = v + w（标量广播）；矩阵乘矩阵要写 m = m * n
@@ -1181,14 +1181,34 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
             const call = c orelse continue;
             var early = false;
             var other_defer = false;
+            var uses_between = false; // 释放用到了中间才声明的名字（defer xs.deinit(a) 而 a 在中间声明）：挪上去就用在声明前面了
+            const call_text = n_text(b, call.span);
             for (stmts[i + 1 .. j]) |x| {
                 early = early or skips_release(b, x, v.name);
                 other_defer = other_defer or x.data == .defer_stmt;
+                if (x.data == .var_decl and x.data.var_decl.name.len != 0) uses_between = uses_between or mentions_word(call_text, x.data.var_decl.name);
             }
-            if (early or (is_defer and j > i + 1)) b.hints.push(b.al(), .{ .local = l, .decl = v, .decl_span = s.span, .release = sj, .call, .early, .manual = !is_defer, .movable = is_defer and !other_defer }).!;
+            if (early or (is_defer and j > i + 1)) b.hints.push(b.al(), .{ .local = l, .decl = v, .decl_span = s.span, .release = sj, .call, .early, .manual = !is_defer, .movable = is_defer and !other_defer and !uses_between }).!;
             break;
         }
     }
+}
+
+// text 里有没有 name 这个完整的词（前后不连着字母、数字、_）
+fn mentions_word(text: []const u8, name: []const u8) bool {
+    var from: usize = 0;
+    while (text[from..].index_of(name)) |k0| {
+        const k = from + k0;
+        const before_ok = k == 0 or !is_word_byte(text[k - 1]);
+        const after_ok = k + name.len >= text.len or !is_word_byte(text[k + name.len]);
+        if (before_ok and after_ok) return true;
+        from = k + 1;
+    }
+    return false;
+}
+
+fn is_word_byte(c: u8) bool {
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c >= 0x80;
 }
 
 fn warn_release_hints(b: *Body) void {

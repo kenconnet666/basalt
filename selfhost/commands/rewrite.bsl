@@ -5,7 +5,8 @@
     路径是文件或文件夹（在文件夹里递归找 .bsl，跳过 basalt-out、node_modules、. 开头的）；不给路径就是当前文件夹。
     --check：不改文件，列出要改的，有就退出码 1（CI 用）。
 
-  - fix [--check] [路径…]：查一遍（同 check：文件夹当包），把诊断里带的改法（只给改了不会变意思的）改进文件；只改用户自己的包
+  - fix [--check] [--only=S114,…] [路径…]：查一遍（同 check：文件夹当包），把诊断里带的改法（只给改了不会变意思的）改进文件；只改用户自己的包；
+    --only 只改这几种编号的（批量改写法时用：别的警告的改法——比如没用到的变量加 _——不跟着改）
     （std、下载的包、C 头文件生成的不动）；同一处改法只改一次，和前一处重叠的不改（再跑一遍接着改）。--check：列出要改的、有就退出码 1。
 *//
 
@@ -26,7 +27,7 @@ fn expand_workspace(al: mem.Allocator, paths: *List([]const u8)) void {
     if (paths.items.len == 0) paths.push(al, dir).!;
     const ms = workspace.members(al, dir) orelse return;
     paths.clear();
-    for (ms) |m| paths.push(al, load.path_join(al, dir, m)).!;
+    for (ms) |m| paths.push(al, io.path.join(al, dir, m).!).!;
 }
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
@@ -80,11 +81,21 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var check = false;
     var paths: List([]const u8) = .{};
     defer paths.deinit(al);
+    var only: List([]const u8) = .{};
+    defer only.deinit(al);
     for (args) |x| {
-        if (x == "--check") check = true else paths.push(al, x).!;
+        if (x == "--check") {
+            check = true;
+        } else if (x.strip_prefix("--only=")) |codes| {
+            for (codes.split(",")) |code| {
+                if (code.len != 0) only.push(al, code).!;
+            }
+        } else {
+            paths.push(al, x).!;
+        }
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
-    var got = Fixes{ .al };
+    var got = Fixes{ .al, .only = only.items };
     for (paths.items) |p| {
         _ = build.build(a, p, .{ .check_only = true, .quiet = true, .on_checked = .{ .ctx = &got, .f = collect_fixes } });
     }
@@ -99,7 +110,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         defer keep.deinit(al);
         for (f.edits.items) |e| {
             if (keep.items.len != 0) {
-                const last = keep.items[keep.items.len - 1];
+                const last = keep.items[^1];
                 if (last.begin == e.begin and last.end == e.end and last.text == e.text) continue; // 同样的
                 if (e.begin < last.end) continue; // 和前一处重叠
             }
@@ -115,7 +126,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
         files += 1;
         applied += keep.items.len;
-        const shown = load.display_path(al, f.path);
+        const shown = io.path.display(al, f.path).!;
         if (check) {
             for (keep.items) |e| io.println($"{shown}: {e.title}");
         } else {
@@ -137,14 +148,20 @@ const FileFixes = struct { path: []const u8, text: []const u8, edits: List(FileE
 // 收到的改法：按文件（几个入口查到同一个文件时同样的改动后面去重）
 const Fixes = struct {
     al: mem.Allocator,
+    only: []const []const u8 = &.{}, // 空的是都要
     files: List(FileFixes) = .{},
+
+    fn wants(self: *const Fixes, code: []const u8) bool {
+        return self.only.len == 0 or self.only.contains(code);
+    }
 
     fn file(self: *Fixes, path: []const u8, text: []const u8) *FileFixes {
         for (self.files.items) |*f| {
             if (f.path == path) return f;
         }
         self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, path).!, .text = mem.dupe(self.al, u8, text).! }).!;
-        return &self.files.items[self.files.items.len - 1];
+        const files = self.files.items; // 先放进局部变量：种子只认局部变量上的 [^1] 是能取地址的位置
+        return &files[^1];
     }
 
     fn add(self: *Fixes, path: []const u8, text: []const u8, begin: u32, end: u32, with: []const u8, title: []const u8) void {
@@ -159,12 +176,14 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     const mine: Fn(u32) bool = |unit| unit < p.units.items.len and !p.units.items[unit].is_c and !p.packages.items[p.units.items[unit].package].external;
     for (p.diags.items) |d| { // 语法报的（缺的 ';'）
         const f = d.fix orelse continue;
+        if (!self.wants(d.code)) continue;
         for (p.units.items) |u| {
             if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external) self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
         }
     }
     const world = w orelse return;
     for (world.diags.items) |d| {
+        if (!self.wants(d.code)) continue;
         for (d.fixes.items) |f| {
             var ok = true;
             for (f.edits) |e| ok = ok and mine(e.span.unit);

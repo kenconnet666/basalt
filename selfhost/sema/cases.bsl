@@ -253,8 +253,8 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
     var t = Tally{};
     for (try io.blocking().read_dir(al, dir)) |e| {
         if (e.name[0] == '_') continue;
-        const full = load.path_join(al, dir, e.name);
-        const path = if (e.is_dir) load.path_join(al, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
+        const full = io.path.join(al, dir, e.name).!;
+        const path = if (e.is_dir) io.path.join(al, full, "main.bsl").! else if (e.name.ends_with(".bsl")) full else continue;
         if (load.other_platform(al, path)) continue; // // #only: 别的平台
         const r = try check_case(al, path, hints);
         if (!r.loaded) continue;
@@ -275,8 +275,8 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
-    const root = load.path_join(al, load.dir_of(#src().file), "../..");
-    const t = try run_cases(load.path_join(al, root, "tests/cases/sema"), true);
+    const root = io.path.join(al, load.dir_of(#src().file), "../..").!;
+    const t = try run_cases(io.path.join(al, root, "tests/cases/sema").!, true);
     try #expect(t.bad == 0);
     try #expect(t.cases > 30);
     try #expect(t.skipped == 0); // 期望全比
@@ -287,8 +287,8 @@ test "自举的检查器：跑的用例（run/）查完没有意外的诊断（�
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
-    const root = load.path_join(al, load.dir_of(#src().file), "../..");
-    const t = try run_cases(load.path_join(al, root, "tests/cases/run"), false);
+    const root = io.path.join(al, load.dir_of(#src().file), "../..").!;
+    const t = try run_cases(io.path.join(al, root, "tests/cases/run").!, false);
     try #expect(t.bad == 0);
     try #expect(t.skipped == 0);
 }

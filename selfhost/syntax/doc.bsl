@@ -298,7 +298,7 @@ const DocLine = struct {
 };
 
 fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
-    var d = DocComment{ .span = .{ .begin = lines[0].span.begin, .end = lines[lines.len - 1].span.end } };
+    var d = DocComment{ .span = .{ .begin = lines[0].span.begin, .end = lines[^1].span.end } };
     var paragraphs: List(List(u8)) = .{}; // 只放外层的数组；里面每段的文字留给结果
     defer paragraphs.deinit(a);
     paragraphs.push(a, .{}).!;
@@ -337,16 +337,18 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
             continue;
         }
         if (tags.items.len > 0) { // 标签后面的行接在它的说明后面（@example 照原样留缩进）
-            const cur = &texts.items[texts.items.len - 1];
+            const ts = texts.items;
+            const cur = &ts[^1];
             if (cur.items.len > 0) put(a, cur, "\n");
-            put(a, cur, if (tags.items[tags.items.len - 1].tag == "example") t else trimmed);
+            put(a, cur, if (tags.items[^1].tag == "example") t else trimmed);
             continue;
         }
         if (trimmed.len == 0 and !fence) {
-            if (paragraphs.items[paragraphs.items.len - 1].items.len > 0) paragraphs.push(a, .{}).!;
+            if (paragraphs.items[^1].items.len > 0) paragraphs.push(a, .{}).!;
             continue;
         }
-        const p = &paragraphs.items[paragraphs.items.len - 1];
+        const ps = paragraphs.items;
+        const p = &ps[^1];
         if (p.items.len > 0) put(a, p, "\n");
         put(a, p, if (fence) t else trimmed);
     }

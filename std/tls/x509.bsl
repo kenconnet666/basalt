@@ -314,8 +314,8 @@ fn days_from_civil(y0: i64, m: i64, d: i64) i64 {
 
 // DNS 名字比较（不分大小写，结尾的点不算）；*. 开头的只配一段、不配顶级域（*.com）
 fn dns_match(pattern_in: []const u8, host_in: []const u8) bool {
-    const pattern = if (pattern_in.ends_with(".")) pattern_in[0 .. pattern_in.len - 1] else pattern_in;
-    const host = if (host_in.ends_with(".")) host_in[0 .. host_in.len - 1] else host_in;
+    const pattern = if (pattern_in.ends_with(".")) pattern_in[0..^1] else pattern_in;
+    const host = if (host_in.ends_with(".")) host_in[0..^1] else host_in;
     if (pattern.len == 0 or host.len == 0) return false;
     if (pattern.starts_with("*.")) {
         const suffix = pattern[1..]; // .example.com
@@ -527,6 +527,6 @@ test "X.509：解析、签名、证书链（中间证书顺序不限）、主机
     const no_roots = Roots{ .certs = &.{} };
     try #expect(if (verify_chain(&chain, &no_roots, "basalt.test", now)) |_| false else |e| e == error.unknown_issuer);
     // 坏的 DER
-    try #expect(if (Certificate.parse(leaf_der[0 .. leaf_der.len - 1])) |_| false else |_| true);
+    try #expect(if (Certificate.parse(leaf_der[0..^1])) |_| false else |_| true);
     try #expect(dns_match("*.example.com", "a.example.com") and !dns_match("*.com", "example.com") and !dns_match("*.example.com", "example.com"));
 }

@@ -126,6 +126,23 @@ pub fn sort_by(xs: []$T, less: *fn (*const T, *const T) bool) void {
 }
 
 // 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
+// 几段字符串用 sep 接起来：parts.join(a, ", ")；结果从 a 分配（以前是 str.join(a, sep, parts)，分配器在前当不了方法）
+pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) mem.Error![]u8 {
+    var n: usize = 0;
+    for (parts, 0..) |p, i| n += p.len + (if (i > 0) sep.len else 0);
+    const out = try mem.alloc(a, u8, n);
+    var at: usize = 0;
+    for (parts, 0..) |p, i| {
+        if (i > 0) {
+            mem.copy(out[at .. at + sep.len], sep);
+            at += sep.len;
+        }
+        mem.copy(out[at .. at + p.len], p);
+        at += p.len;
+    }
+    return out;
+}
+
 pub fn sort_stable(xs: []$T, a: mem.Allocator, less: *fn (*const T, *const T) bool) mem.Error!void {
     return merge.sort_by(a, xs, less);
 }

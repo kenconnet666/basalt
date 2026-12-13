@@ -122,7 +122,7 @@ pub fn main() !void {
         x = x *% 1103515245 +% 12345;
         c.* = if ((x >> 16) & 1 == 0) 'a' else 'b';
     }
-    ab[ab.len - 16] = 'a';
+    ab[^16] = 'a';
     const bm = blow.find(ab) orelse return error.no_match;
     io.println($"blowup {bm.start == 0 and bm.end == ab.len} {bm.end - bm.start - (ab.len - 16)}");
 

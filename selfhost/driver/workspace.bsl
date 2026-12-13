@@ -13,11 +13,10 @@ import std.core.thread;
 import std.core.json;
 import std.core.collections.{List};
 import .build;
-import ..load;
 
 // dir 是工作区的根时给出成员（相对 dir 的文件夹）；不是工作区是 null；文件写错时报出来、给空的
 pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
-    const file = load.path_join(a, dir, "basalt.workspace.jsonc");
+    const file = io.path.join(a, dir, "basalt.workspace.jsonc").!;
     defer mem.free(a, file);
     const text = io.read_file(io.blocking(), a, file) catch return null;
     defer mem.free(a, text);
@@ -25,7 +24,7 @@ pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
     defer arena.deinit();
     const al = arena.allocator();
     const bad: Fn([]const u8) void = |why| {
-        io.eprintln($"error: {load.display_path(al, file)}: {why}");
+        io.eprintln($"error: {io.path.display(al, file).!}: {why}");
     };
     const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
         bad("it isn't valid JSONC");
@@ -46,7 +45,7 @@ pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
             free(a, out.to_owned_slice(a).!);
             return &.{};
         }
-        const pj = load.path_join(al, load.path_join(al, dir, m.string), "package.jsonc");
+        const pj = io.path.join(al, io.path.join(al, dir, m.string).!, "package.jsonc").!;
         if (!(io.blocking().stat(pj) catch null != null)) {
             bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc").!);
             free(a, out.to_owned_slice(a).!);
@@ -72,8 +71,8 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         var rc: u8 = 0;
         for (ms) |m| {
             io.println($"== {m}");
-            const mdir = load.path_join(al, dir, m);
-            const main_file = load.path_join(al, mdir, "main.bsl");
+            const mdir = io.path.join(al, dir, m).!;
+            const main_file = io.path.join(al, mdir, "main.bsl").!;
             const has_main = io.blocking().stat(main_file) catch null != null;
             var mo = opts;
             mo.tests = !has_main;
@@ -92,7 +91,7 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
     defer jobs.deinit(al);
     for (ms) |m| {
         var argv: List([]const u8) = .{};
-        argv.append_slice(al, &.{ self, what, load.path_join(al, dir, m), fmt.alloc_print(al, $"--jobs={per}").! }).!;
+        argv.append_slice(al, &.{ self, what, io.path.join(al, dir, m).!, fmt.alloc_print(al, $"--jobs={per}").! }).!;
         // 各用各的输出目录、共用缓存
         const sub = mem.dupe(al, u8, m).!;
         for (sub) |*ch| {

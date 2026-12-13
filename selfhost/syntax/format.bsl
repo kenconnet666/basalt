@@ -170,7 +170,7 @@ const Formatter = struct {
             if (is_open(k)) {
                 try self.stack.push(self.a, .{ .kind = k, .indent = self.indent, .code_line = self.code_line });
             } else if (is_close(k) and self.stack.items.len > 0) {
-                self.stack.items = self.stack.items[0 .. self.stack.items.len - 1];
+                self.stack.items = self.stack.items[0..^1];
             }
             self.after_open = is_open(k);
             self.last = j;
@@ -451,7 +451,7 @@ const Formatter = struct {
     }
 
     fn innermost_is(self: *const Formatter, k: Tok) bool {
-        return self.stack.items.len > 0 and self.stack.items[self.stack.items.len - 1].kind == k;
+        return self.stack.items.len > 0 and self.stack.items[^1].kind == k;
     }
 
     // 同一行上 i - 1 和 i 之间放几个空格

@@ -70,7 +70,7 @@ const Session = struct {
         self.take_sources(r);
         var files = stamps(self.al, self.watched);
         // 绝对路径（程序可能改了当前目录）；不叫 hot/：Linux 上程序可能就叫 hot
-        self.dir = toolchain.normalize(self.al, absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot").!));
+        self.dir = io.path.normalize(self.al, absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot").!)).!;
         io.blocking().delete_tree(self.al, self.dir) catch {};
         io.blocking().make_path(self.dir) catch {};
         process.set_env("BASALT_HOT", self.dir) catch {

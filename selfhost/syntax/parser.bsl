@@ -102,7 +102,7 @@ fn unescape(a: mem.Allocator, raw: []const u8, istring: bool) []u8 {
 
 // 字符字面量的码点：解转义后的第一个码点（坏的 UTF-8 当 U+FFFD，空的是 0）
 fn decode_char(a: mem.Allocator, raw: []const u8) u32 {
-    const s = unescape(a, raw[1 .. raw.len - 1], false);
+    const s = unescape(a, raw[1..^1], false);
     if (s.len == 0) return 0;
     const c = s[0];
     const n: usize = if (c < 0x80) 1 else if (c & 0xe0 == 0xc0) 2 else if (c & 0xf0 == 0xe0) 3 else if (c & 0xf8 == 0xf0) 4 else 0;
@@ -315,7 +315,7 @@ const Parser = struct {
             if (span) |s| s.* = self.cur_span();
             var name = self.cur_text();
             _ = self.advance();
-            if (name.len >= 2 and name[0] == '`') name = name[1 .. name.len - 1]; // `error` 这种带反引号的名字
+            if (name.len >= 2 and name[0] == '`') name = name[1..^1]; // `error` 这种带反引号的名字
             return name;
         }
         _ = self.error_expected("a name");
@@ -483,7 +483,7 @@ const Parser = struct {
         _ = self.advance();
         const raw = self.text(ns);
         const t = mem.create(self.a, TestDecl).!;
-        t.* = .{ .name = unescape(self.a, raw[1 .. raw.len - 1], false), .name_span = self.since(ns), .is_bench };
+        t.* = .{ .name = unescape(self.a, raw[1..^1], false), .name_span = self.since(ns), .is_bench };
         if (is_fuzz) { // fuzz "名字" |data| { … } / 带类型的输入 |n: u16, s: []const u8| { … }
             if (self.cur() != .pipe) {
                 _ = self.error_expected("'|data|' after the fuzz block's name");
@@ -1526,7 +1526,7 @@ const Parser = struct {
                 if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) return self.query(start);
                 var name = self.cur_text();
                 _ = self.advance();
-                if (name.len >= 2 and name[0] == '`') name = name[1 .. name.len - 1];
+                if (name.len >= 2 and name[0] == '`') name = name[1..^1];
                 return self.make(s, .{ .ident = name });
             },
             .int_lit => {
@@ -1544,7 +1544,7 @@ const Parser = struct {
             .string_lit => {
                 _ = self.advance();
                 const raw = self.text(start);
-                return self.make(s, .{ .string_lit = unescape(self.a, raw[1 .. raw.len - 1], false) });
+                return self.make(s, .{ .string_lit = unescape(self.a, raw[1..^1], false) });
             },
             .ml_string_line => {
                 var value: List(u8) = .{};

@@ -103,7 +103,7 @@ pub const Input = struct {
                 const nl = self.start + from + k;
                 var line = self.buf[self.start..nl];
                 self.start = nl + 1;
-                if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
+                if (line.len > 0 and line[^1] == '\r') line = line[0..^1];
                 return line;
             }
             from = self.end - self.start;

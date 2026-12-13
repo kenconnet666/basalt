@@ -13,8 +13,8 @@ clang / LLVM 在进程里跑（验证过，做法和数字在 [docs/daemon.md](d
 语法和特性重新讨论、适当贴合 IR 的优化（[docs/llvm.md](docs/llvm.md)）；然后**重新 `git init`、删掉多余的东西从头开始**（第三次从头搭；C23 那版和之前的历史在存档里，见下）。
 同一天又收窄了互通：**只要能调 C、能导出给 C**，不保证什么都对得上；C++ 一样只经 C 接口；C++ 库经**钩子**和我们共用线程池、内存、锁，适当 fork 适配（[docs/std.md](docs/std.md) 第 9 节）。
 
-**用户 2026-12-11** 先定按内存安全的规则重新设计语言，讨论代价以后同一天收窄成几条、其他行为不变（不做借用检查）；做完字段级 `take` 后又定：**去掉 `scope` 和 `take`，资源照 Zig 写 `var` + `defer` / `errdefer`**，
-留下明显的地址逃逸检查（S031）和资源的几条检查（[docs/safety.md](docs/safety.md)，第十四批）。
+**用户 2026-12-11** 先定按内存安全的规则重新设计语言，讨论代价以后同一天收窄成几条、其他行为不变；做完字段级 `take` 后又定：**去掉 `scope` 和 `take`，资源照 Zig 写 `var` + `defer` / `errdefer`**，
+留下明显的地址逃逸检查（S031）和资源的几条检查（[docs/safety.md](docs/safety.md)，第十四批）。**用户 2026-12-13**：静态的所有权（不可复制的类型、参数的借用 / 拿走）不做，相关的讨论删了。
 
 **用户 2026-12-12**：自举做完以后**删掉 C++ 版的前端、检查器、后端，只留调 clang、lld 的薄层**（`native/`：llvm-c 没有的几样；删以前的最后一版是标签 `stage0-final`）；
 编译器是 basalt 写的 `selfhost/`，拿上一版编好的 basalt（种子，`tools/seed.ps1`）编自己（[docs/compiler.md](docs/compiler.md) 第 3 节）。之后改语言只在 basalt 这边做。

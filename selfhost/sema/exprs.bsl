@@ -244,7 +244,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
             .bool_ => |x| mk(b, b.tt().bool_t, n.span, .{ .bool_ = x }),
             .str => |s| mk_at(b, b.tt().slice(b.tt().u8_t(), true), if (s.at.end > s.at.begin) s.at else b.at(n.span), .{ .str = s.text }), // 位置是调用处的字面量
             .ty => |t| type_value(b, t, n.span),
-            .expr => mk(b, hir.value_expr(v.*).ty, n.span, hir.value_expr(v.*).data), // 绑定的常量（结构体这些）：照它的值
+            .expr => mk(b, v.expr.ty, n.span, v.expr.data), // 绑定的常量（结构体这些）：照它的值
         };
     }
     if (member_here(b.x, name)) |m| {
@@ -1528,6 +1528,7 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
         const e = base.ty.data.pointer.elem;
         if (e.data == .array or e.data == .vector or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });
     }
+    if (ix.more.len == 0 and (base.ty.data == .array or base.ty.data == .slice)) from_end_style(b, ix.base, ix.index); // xs[xs.len - 1] → xs[^1]
     const t = base.ty;
     if (t.data == .vector) return vector_index(b, base, n, ix); // v[i]、m[r, c]
     if (t.named() != null) return op_index(b, t, base, n, ix); // operator[]
@@ -1568,6 +1569,9 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     if (base.ty.data == .pointer and !base.ty.data.pointer.many) {
         const e = base.ty.data.pointer.elem;
         if (e.data == .array or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });
+    }
+    if (se.hi) |hi| {
+        if (base.ty.data == .array or base.ty.data == .slice) from_end_style(b, se.base, hi); // xs[a..xs.len - 1] → xs[a..^1]
     }
     const t = base.ty;
     if (t.named() != null) return op_slice(b, t, base, n, se); // operator[..]
@@ -1614,7 +1618,7 @@ pub fn usize_index(b: *Body, n: *ast.Node) *hir.Expr {
     return coerce(b, e, b.tt().usize_t());
 }
 
-// 下标、切片的一头；^n 从末尾数：长度 - n（切片不是纯的先存进 pre 里的隐藏变量，只算一次）
+// 下标、切片的一头；^n 从末尾数：长度 - n（切片有副作用的先存进 pre 里的隐藏变量，只算一次）
 fn index_bound(b: *Body, n: *ast.Node, base: **hir.Expr, pre: *hir.Block) *hir.Expr {
     if (n.data != .unary or n.data.unary.op != .caret) return usize_index(b, n);
     const k = usize_index(b, n.data.unary.operand);
@@ -1624,7 +1628,7 @@ fn index_bound(b: *Body, n: *ast.Node, base: **hir.Expr, pre: *hir.Block) *hir.E
     const len: *hir.Expr = switch (t.data) {
         .array => |a| mk(b, tt.usize_t(), n.span, .{ .int = a.len as i512 }),
         .slice => blk: {
-            if (base.*.data != .local and base.*.data != .global) {
+            if (!pure(base.*)) { // 有副作用的（调用）先存起来只算一次；名字、字段直接再读一遍长度（结果照旧是能赋值、能取地址的位置）
                 const h = hidden_local(b, "__base", t, n.span);
                 pre.stmts.push(b.al(), var_stmt(b, n.span, h, base.*)).!;
                 base.* = local_ref(b, h, n.span);

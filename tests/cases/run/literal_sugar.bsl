@@ -6,9 +6,12 @@
 // #output: total 14, after bump 18
 // #output: pick some none, other 7
 // #output: last 4, middle 2..3, tail 3 4, k 3, set 9
-// #output: self 5, payload 7, optional 3, seed 42, line 83
+// #output: field from end 10 11
+// #output: self 5, payload 7, optional 3, seed 42, line 92
 import builtin;
 import std.core.io;
+
+const Box = struct { items: []u32 };
 
 const page = 4096;
 const half = page / 2;
@@ -73,6 +76,12 @@ pub fn main() void {
     const third = xs[^back];
     arr[^1] = 9;
     io.println($"last {xs[^1] - 5}, middle {mid[0]}..{mid[1]}, tail {tail[0]} {tail[1] - 5}, k {third}, set {arr[3]}");
+    // 字段上的 [^1] 也是能赋值、能取地址的位置（名字、字段再读一遍长度，不先存起来）
+    var box = Box{ .items = arr[0..] };
+    box.items[^1] = 11;
+    const lastp = &box.items[^2];
+    lastp.* = 10;
+    io.println($"field from end {arr[2]} {arr[3]}");
 
     const sv = S.make();
     const u: U = .{ .a = 7 };

@@ -414,8 +414,8 @@ const Vec(T: type) = struct {
 
     fn pop(self: *Self) ?T {
         if (self.items.len == 0) return null;
-        const x = self.items[self.items.len - 1];
-        self.items = self.items[0 .. self.items.len - 1];
+        const x = self.items[^1];
+        self.items = self.items[0..^1];
         return x;
     }
 

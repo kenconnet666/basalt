@@ -269,6 +269,30 @@ pub fn catch_noreturn_style(b: *Body, c: ast.Catch) void {
     if (postfix) style_fix(b, "write '.!'", .{ .begin = c.lhs.span.end, .end = c.rhs.span.end }, ".!");
 }
 
+// xs[xs.len - 1]、xs[a..xs.len - 2]：写成倒数下标 xs[^1]、xs[a..^2]（第十五批加的写法；2026-12-13 盘点时加成正写法，basalt fix 一键改）。
+// 两边的 xs 要写得一样、只是名字和字段（不带调用：算两遍和算一遍不一样）
+pub fn from_end_style(b: *Body, base: *ast.Node, idx: *ast.Node) void {
+    if (idx.data != .binary) return;
+    const bin = idx.data.binary;
+    if (bin.op != .minus or bin.rhs.data != .int_lit or bin.lhs.data != .field) return;
+    const f = bin.lhs.data.field;
+    if (f.name != "len" or f.opt or !plain_path(base)) return;
+    const k = bin.rhs.data.int_lit;
+    if (k == "0") return;
+    const c = b.x.c;
+    if (text_of(c, b.at(f.base.span)) != text_of(c, b.at(base.span))) return;
+    style(b, idx.span, fmt.alloc_print(b.al(), $"counting from the end is written '^{k}'").!);
+    style_fix(b, fmt.alloc_print(b.al(), $"write '^{k}'").!, idx.span, fmt.alloc_print(b.al(), $"^{k}").!);
+}
+
+fn plain_path(n: *ast.Node) bool {
+    return switch (n.data) {
+        .ident => true,
+        .field => |f| !f.opt and plain_path(f.base),
+        else => false,
+    };
+}
+
 // str.trim(s)、slice.contains(xs, x)：内建类型的方法的模块里、第一个参数是切片的函数写成方法（syntax.md 第 24 节的写法总表）
 pub fn method_form_style(b: *Body, s: *Symbol, n: *ast.Node, c: ast.Call) void {
     if (s.owner == no_unit or c.args.len == 0 or c.trailing != null) return;

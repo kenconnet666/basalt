@@ -1,4 +1,0 @@
-// std.ecs（docs/std.md 第 6 节，第十六批）：实体组件系统，组件按类型各存一列，查询的循环编译期生成；只依赖 std.core
-{
-  "name": "std.ecs",
-}

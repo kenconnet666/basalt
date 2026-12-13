@@ -147,7 +147,7 @@ fn breaks_with(s: []const u8, opts: text.LineBreakOptions) Line {
     var start: usize = 0;
     while (it.next()) |b| {
         var seg = s[start..b.pos];
-        if (seg.len > 0 and seg[seg.len - 1] == '\n') seg = seg[0 .. seg.len - 1];
+        if (seg.len > 0 and seg[^1] == '\n') seg = seg[0 .. ^1];
         line.add(seg);
         if (b.mandatory and b.pos < s.len) line.mark('!');
         start = b.pos;

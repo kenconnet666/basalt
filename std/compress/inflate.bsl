@@ -794,7 +794,7 @@ fn fails(data: []const u8, container: Container) []const u8 {
 test "解压：坏数据报对原因" {
     const gz = fixtures[9].data;
     try #expect(fails(gz[0 .. gz.len / 2], .gzip) == "truncated");
-    try #expect(fails(gz[0 .. gz.len - 1], .gzip) == "truncated");
+    try #expect(fails(gz[0..^1], .gzip) == "truncated");
     try #expect(fails("", .raw) == "truncated");
     var bad: [5000]u8 = undefined;
     const z = fixtures[8].data;

@@ -103,7 +103,7 @@ test "分几次喂、任意长的输出、final 以后接着喂" {
     while (at < data.len) : (at += 7000) rest.update(data[at..#min(at + 7000, data.len)]);
     var whole: [32]u8 = undefined;
     rest.final(&whole);
-    try expect_hex(&whole, vectors[vectors.len - 1].hash);
+    try expect_hex(&whole, vectors[^1].hash);
 }
 
 test "{s:x} 写字节的十六进制" {

@@ -451,7 +451,7 @@ const Lines = struct {
         while (rest.len > 0) {
             const cut = index_of(rest, '\n') orelse rest.len;
             var l = rest[0..cut];
-            if (l.len > 0 and l[l.len - 1] == '\r') l = l[0 .. l.len - 1];
+            if (l.len > 0 and l[^1] == '\r') l = l[0..^1];
             self.add($"{l}");
             rest = if (cut < rest.len) rest[cut + 1 ..] else rest[rest.len..];
         }
@@ -464,7 +464,7 @@ const Lines = struct {
             self.dropped = 0;
         }
         var s = self.buf.items;
-        while (s.len > 0 and s[s.len - 1] == '\n') s = s[0 .. s.len - 1];
+        while (s.len > 0 and s[^1] == '\n') s = s[0..^1];
         return s;
     }
 };
@@ -601,7 +601,7 @@ fn line_of(text: []const u8, n: i64) ?[]const u8 {
     }
     const end = at + (index_of(text[at..], '\n') orelse text.len - at);
     const s = text[at..end];
-    return if (s.len > 0 and s[s.len - 1] == '\r') s[0 .. s.len - 1] else s;
+    return if (s.len > 0 and s[^1] == '\r') s[0..^1] else s;
 }
 
 // 有几行（同编译器的 SourceFile：换行的个数加一）

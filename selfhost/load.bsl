@@ -154,109 +154,6 @@ const Dir = struct {
 
 const windows = builtin.os == .windows;
 
-fn is_sep(c: u8) bool {
-    return c == '/' or (windows and c == '\\');
-}
-
-fn is_absolute(p: []const u8) bool {
-    if (p.len > 0 and is_sep(p[0])) return true;
-    return windows and p.len >= 3 and p[1] == ':' and is_sep(p[2]);
-}
-
-// 同 path::parent_path：最后一个分隔符前面的（根留着分隔符）；没有分隔符是空
-fn parent(p: []const u8) []const u8 {
-    var i = p.len;
-    while (i > 0 and !is_sep(p[i - 1])) i -= 1;
-    if (i == 0) return "";
-    var e = i - 1;
-    while (e > 0 and is_sep(p[e - 1])) e -= 1;
-    if (e == 0) return p[0..1]; // /x → /
-    if (windows and e == 2 and p[1] == ':') return p[0..3]; // C:/x → C:/
-    return p[0..e];
-}
-
-pub fn filename(p: []const u8) []const u8 {
-    var i = p.len;
-    while (i > 0 and !is_sep(p[i - 1])) i -= 1;
-    return p[i..];
-}
-
-// 文件名去掉最后一个扩展名（同 path::stem：.bsl 这样只有扩展名的整个就是名字）
-pub fn stem(p: []const u8) []const u8 {
-    const f = filename(p);
-    var i = f.len;
-    while (i > 0 and f[i - 1] != '.') i -= 1;
-    if (i <= 1) return f;
-    return f[0 .. i - 1];
-}
-
-fn extension(p: []const u8) []const u8 {
-    const f = filename(p);
-    const s = stem(p);
-    return f[s.len..];
-}
-
-// 显示的路径：分隔符统一成 /、去掉开头的 ./
-pub fn display_path(a: mem.Allocator, p: []const u8) []const u8 {
-    const out = mem.dupe(a, u8, p).!;
-    for (out) |*c| {
-        if (c.* == '\\') c.* = '/';
-    }
-    if (out.len >= 2 and out[0] == '.' and out[1] == '/') return out[2..];
-    return out;
-}
-
-// b 是绝对路径时就是 b（同 Python 的 os.path.join）
-pub fn path_join(a: mem.Allocator, x: []const u8, y: []const u8) []const u8 {
-    if (is_absolute(y) or x.len == 0) return mem.dupe(a, u8, y).!;
-    if (is_sep(x[x.len - 1])) return fmt.alloc_print(a, $"{x}{y}").!;
-    return fmt.alloc_print(a, $"{x}/{y}").!;
-}
-
-// 文件的键：绝对路径、/ 分隔、去掉 . 和 ..
-pub fn file_key(a: mem.Allocator, p: []const u8) []const u8 {
-    var abs = p;
-    if (!is_absolute(p)) {
-        const here = process.cwd(a).!;
-        abs = path_join(a, here, p);
-    }
-    var parts: List([]const u8) = .{};
-    defer parts.deinit(a);
-    var root: []const u8 = "/";
-    var rest = abs;
-    if (windows and abs.len >= 2 and abs[1] == ':') {
-        root = fmt.alloc_print(a, $"{abs[0..2]}/").!;
-        rest = abs[2..];
-    }
-    var start: usize = 0;
-    var i: usize = 0;
-    while (i <= rest.len) : (i += 1) {
-        if (i < rest.len and !is_sep(rest[i])) continue;
-        const seg = rest[start..i];
-        start = i + 1;
-        if (seg.len == 0 or seg == ".") continue;
-        if (seg == "..") {
-            if (parts.items.len > 0) parts.items = parts.items[0 .. parts.items.len - 1];
-            continue;
-        }
-        parts.push(a, seg).!;
-    }
-    var out: List(u8) = .{};
-    out.append_slice(a, root).!;
-    for (parts.items, 0..) |s, k| {
-        if (k > 0) out.push(a, '/').!;
-        out.append_slice(a, s).!;
-    }
-    return out.to_owned_slice(a).!;
-}
-
-// key 在不在文件夹 dir 里（两个都是 file_key 规整过的）
-fn inside(key: []const u8, dir: []const u8) bool {
-    if (!key.starts_with(dir)) return false;
-    if (key.len == dir.len) return true;
-    return is_sep(key[dir.len]) or (dir.len > 0 and is_sep(dir[dir.len - 1]));
-}
-
 fn is_file(p: []const u8) bool {
     const s = io.blocking().stat(p) catch return false;
     return !s.is_dir;
@@ -305,10 +202,10 @@ fn good_package_name(s: []const u8) bool {
 
 // 依赖的 "dir"：压缩包里的相对路径，不许往外走
 pub fn good_subdir(s: []const u8) bool {
-    if (s.len == 0 or is_absolute(s) or is_sep(s[0])) return false;
+    if (s.len == 0 or io.path.is_absolute(s) or io.path.is_sep(s[0])) return false;
     var start: usize = 0;
     for (0 .. s.len + 1) |i| {
-        if (i < s.len and !is_sep(s[i])) continue;
+        if (i < s.len and !io.path.is_sep(s[i])) continue;
         if (s[start..i] == "..") return false;
         start = i + 1;
     }
@@ -349,13 +246,13 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
         if (v.len > 0) return v;
     }
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
-        if (is_file(path_join(a, home, "std/core/index.bsl"))) return path_join(a, home, "std/core");
+        if (is_file(io.path.join(a, home, "std/core/index.bsl").!)) return io.path.join(a, home, "std/core").!;
     }
     const exe = (process.exe_path(a) catch null) orelse return "";
-    var d = parent(exe);
+    var d = io.path.parent(exe);
     while (d.len > 0) {
-        if (is_file(path_join(a, d, "std/core/index.bsl"))) return path_join(a, d, "std/core");
-        const up = parent(d);
+        if (is_file(io.path.join(a, d, "std/core/index.bsl").!)) return io.path.join(a, d, "std/core").!;
+        const up = io.path.parent(d);
         if (up == d) break;
         d = up;
     }
@@ -364,11 +261,11 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
 
 // 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
 pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
-    var dir = file_key(a, start);
-    if (!is_dir(dir)) dir = parent(dir);
+    var dir: []const u8 = io.path.absolute(a, start).!;
+    if (!is_dir(dir)) dir = io.path.parent(dir);
     while (true) {
-        if (is_file(path_join(a, dir, "package.jsonc"))) return dir;
-        const up = parent(dir);
+        if (is_file(io.path.join(a, dir, "package.jsonc").!)) return dir;
+        const up = io.path.parent(dir);
         if (up.len == 0 or up == dir) return "";
         dir = up;
     }
@@ -426,7 +323,10 @@ pub const Program = struct {
         const a = self.al();
         for (diags.list.items) |d| {
             self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message).!);
-            if (d.fix) |f| self.diags.items[self.diags.items.len - 1].fix = .{ .title = mem.dupe(a, u8, f.title).!, .begin = f.begin, .end = f.end, .text = mem.dupe(a, u8, f.text).! };
+            if (d.fix) |f| {
+                const ds = self.diags.items;
+                ds[^1].fix = .{ .title = mem.dupe(a, u8, f.title).!, .begin = f.begin, .end = f.end, .text = mem.dupe(a, u8, f.text).! };
+            }
         }
     }
 
@@ -452,7 +352,7 @@ pub const Program = struct {
                 self.failure = fmt.alloc_print(a, $"{input} isn't in a package (a folder with package.jsonc, or below one)").!;
                 return false;
             }
-            entry = path_join(a, input, "index.bsl");
+            entry = io.path.join(a, input, "index.bsl").!;
             if (!is_file(entry)) {
                 const all = self.package_files(self.packages.items[0].dir);
                 if (all.len == 0) {
@@ -478,12 +378,12 @@ pub const Program = struct {
         if (dir.len > 0) {
             _ = self.load_package(dir, true, .{});
         } else { // 散文件：只有它自己的隐式包
-            const n = name_part(a, stem(entry));
-            self.packages.push(a, .{ .name = n, .prefix = n, .dir = parent(file_key(a, entry)), .implicit = true }).!;
+            const n = name_part(a, io.path.stem(entry));
+            self.packages.push(a, .{ .name = n, .prefix = n, .dir = io.path.parent(io.path.absolute(a, entry).!), .implicit = true }).!;
         }
         const sd = std_dir(a);
         if (sd.len > 0) {
-            const id = self.load_package(file_key(a, sd), false, .{});
+            const id = self.load_package(io.path.absolute(a, sd).!, false, .{});
             if (id != no_unit) {
                 self.std_package = id as i32;
                 const p = &self.packages.items[id];
@@ -499,17 +399,17 @@ pub const Program = struct {
         for (self.packages.items, 0..) |p, i| {
             if (p.implicit or !(p.dir == dir)) continue;
             if (p.state == 1) {
-                self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {display_path(a, dir)})").!);
+                self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir).!})").!);
                 return no_unit;
             }
             return i as u32;
         }
-        const config = path_join(a, dir, "package.jsonc");
+        const config = io.path.join(a, dir, "package.jsonc").!;
         if (!is_file(config)) {
-            self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {display_path(a, dir)}").!);
+            self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {io.path.display(a, dir).!}").!);
             return no_unit;
         }
-        const n = name_part(a, filename(dir)); // package.jsonc 读坏时用目录名
+        const n = name_part(a, io.path.file_name(dir)); // package.jsonc 读坏时用目录名
         self.packages.push(a, .{ .name = n, .prefix = n, .dir, .source = dir, .state = 1 }).!;
         const id = (self.packages.items.len - 1) as u32;
         self.read_config(id, config, root);
@@ -549,7 +449,7 @@ pub const Program = struct {
     // package.jsonc：name、prefix、warnings、deps、c；根包还有 overrides
     fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
         const a = self.al();
-        const shown = display_path(a, config);
+        const shown = io.path.display(a, config).!;
         const text = io.read_file(io.blocking(), a, config) catch |e| {
             self.err("B001", "", 0, 0, fmt.alloc_print(a, $"can't read {shown}: {#error_name(e)}").!);
             return;
@@ -581,7 +481,7 @@ pub const Program = struct {
         }
         for (self.packages.items, 0..) |q, k| { // 符号名靠前缀分开：两个包撞了就撞名
             if (k != id and q.prefix == pk.prefix) {
-                self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {display_path(a, q.dir)} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc").!);
+                self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {io.path.display(a, q.dir).!} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc").!);
             }
         }
         if (j.get("c")) |c| self.c_config(id, shown, c);
@@ -660,7 +560,7 @@ pub const Program = struct {
                 self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings").!);
                 continue;
             }
-            out.push(a, if (dir.len != 0) file_key(a, path_join(a, dir, x.string)) else x.string).!;
+            out.push(a, if (dir.len != 0) io.path.absolute(a, io.path.join(a, dir, x.string).!).! else x.string).!;
         }
         return out.to_owned_slice(a).!;
     }
@@ -710,14 +610,14 @@ pub const Program = struct {
             }
         }
         const source: []const u8 = if (url) |u| (if (sub) |s| fmt.alloc_print(a, $"{u.string}#{s.string}").! else u.string) else "";
-        var ddir: []const u8 = if (p) |v| file_key(a, path_join(a, base, v.string)) else "";
+        var ddir: []const u8 = if (p) |v| io.path.absolute(a, io.path.join(a, base, v.string).!).! else "";
         for (self.packages.items) |q| {
             for (q.deps.items) |qd| {
                 const d = &self.packages.items[qd.index];
                 const same_one = if (url != null) (d.external and d.source == source) else (!d.external and d.dir == ddir);
                 if (!(qd.name == dname) or same_one) continue;
-                const want = if (url != null) source else display_path(a, ddir);
-                self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {display_path(a, d.source)}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\"").!);
+                const want = if (url != null) source else io.path.display(a, ddir).!;
+                self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {io.path.display(a, d.source).!}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\"").!);
                 return qd.index;
             }
         }
@@ -733,7 +633,7 @@ pub const Program = struct {
                 };
                 ddir = packages.hash_dir(a, self.store, got);
             }
-            if (sub) |s| ddir = path_join(a, ddir, s.string);
+            if (sub) |s| ddir = io.path.join(a, ddir, s.string).!;
         }
         const d = self.load_package(ddir, false, .{ .file });
         if (d != no_unit and url != null) {
@@ -747,7 +647,7 @@ pub const Program = struct {
 
     fn key_of(self: *Program, p: []const u8) []const u8 {
         if (self.keys.get(p)) |k| return k;
-        const k = file_key(self.al(), p);
+        const k = io.path.absolute(self.al(), p).!;
         self.keys.put(self.al(), mem.dupe(self.al(), u8, p).!, k).!;
         return k;
     }
@@ -762,9 +662,9 @@ pub const Program = struct {
         while (todo.pop()) |d| {
             const entries = io.blocking().read_dir(a, d) catch continue;
             for (entries) |e| {
-                const p = path_join(a, d, e.name);
+                const p = io.path.join(a, d, e.name).!;
                 if (e.is_dir) {
-                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !is_file(path_join(a, p, "package.jsonc"))) todo.push(a, p).!;
+                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
                 } else if (e.name.ends_with(".bsl")) {
                     out.push(a, p).!;
                 }
@@ -785,7 +685,7 @@ pub const Program = struct {
                 d.dirs.push(a, e.name).!;
             } else {
                 d.files.push(a, e.name).!;
-                if (extension(e.name) == ".bsl") d.bsl.push(a, e.name).!;
+                if (io.path.extension(e.name) == ".bsl") d.bsl.push(a, e.name).!;
             }
         }
         std_sort(a, d.bsl.items);
@@ -807,19 +707,19 @@ pub const Program = struct {
             for (self.packages.items) |p| any = any or p.hooks;
             if (any) {
                 const sp = &self.packages.items[self.std_package as usize];
-                self.hooks = self.wanted(path_join(a, path_join(a, sp.source, "hooks"), "index.bsl"), self.std_package as u32) != no_unit;
+                self.hooks = self.wanted(io.path.join(a, io.path.join(a, sp.source, "hooks").!, "index.bsl").!, self.std_package as u32) != no_unit;
             }
         }
         if (self.test_runner and self.std_package >= 0) {
             const sp = &self.packages.items[self.std_package as usize];
-            if (self.wanted(path_join(a, path_join(a, sp.source, "diag"), "runner.bsl"), self.std_package as u32) == no_unit) {
+            if (self.wanted(io.path.join(a, io.path.join(a, sp.source, "diag").!, "runner.bsl").!, self.std_package as u32) == no_unit) {
                 self.failure = "can't read std's test runner (std.core.diag.runner)";
                 return false;
             }
         }
         if (self.bench_runner and self.std_package >= 0) {
             const sp = &self.packages.items[self.std_package as usize];
-            if (self.wanted(path_join(a, path_join(a, sp.source, "diag"), "bench.bsl"), self.std_package as u32) == no_unit) {
+            if (self.wanted(io.path.join(a, io.path.join(a, sp.source, "diag").!, "bench.bsl").!, self.std_package as u32) == no_unit) {
                 self.failure = "can't read std's bench runner (std.core.diag.bench)";
                 return false;
             }
@@ -844,13 +744,13 @@ pub const Program = struct {
             if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
                 self.decimals = true;
                 const sp = &self.packages.items[self.std_package as usize];
-                _ = self.wanted(path_join(a, path_join(a, sp.source, "math"), "decimal.bsl"), self.std_package as u32);
+                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "decimal.bsl").!, self.std_package as u32);
             }
             // 测试构建里有模糊测试块：把 std.core.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
             if (self.tests and !self.fuzz_input and self.std_package >= 0 and self.units.items[i].text.index_of("fuzz \"") != null) {
                 self.fuzz_input = true;
                 const sp = &self.packages.items[self.std_package as usize];
-                _ = self.wanted(path_join(a, path_join(a, sp.source, "diag"), "fuzz.bsl"), self.std_package as u32);
+                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "diag").!, "fuzz.bsl").!, self.std_package as u32);
             }
         }
         return true;
@@ -862,21 +762,22 @@ pub const Program = struct {
         const pk = &self.packages.items[pkg];
         if (pk.implicit and entry) return pk.prefix;
         const base = if (pk.implicit) self.entry_dir else pk.dir;
-        if (!inside(key, base) or key.len == base.len) return fmt.alloc_print(a, $"{pk.prefix}.{name_part(a, stem(key))}").!;
-        const skip = if (is_sep(base[base.len - 1])) base.len else base.len + 1;
+        if (!io.path.inside(key, base) or key.len == base.len) return fmt.alloc_print(a, $"{pk.prefix}.{name_part(a, io.path.stem(key))}").!;
+        const skip = if (io.path.is_sep(base[^1])) base.len else base.len + 1;
         const rel = key[skip..];
         var parts: List([]const u8) = .{};
         defer parts.deinit(a);
         var start: usize = 0;
         for (0 .. rel.len + 1) |k| {
-            if (k < rel.len and !is_sep(rel[k])) continue;
+            if (k < rel.len and !io.path.is_sep(rel[k])) continue;
             if (k > start) parts.push(a, rel[start..k]).!;
             start = k + 1;
         }
-        if (parts.items.len > 0 and parts.items[parts.items.len - 1] == "index.bsl") {
-            parts.items = parts.items[0 .. parts.items.len - 1];
+        if (parts.items.len > 0 and parts.items[^1] == "index.bsl") {
+            parts.items = parts.items[0..^1];
         } else if (parts.items.len > 0) {
-            parts.items[parts.items.len - 1] = stem(parts.items[parts.items.len - 1]);
+            const ps = parts.items;
+            ps[^1] = io.path.stem(ps[^1]);
         }
         var out: List(u8) = .{};
         out.append_slice(a, pk.prefix).!;
@@ -898,17 +799,17 @@ pub const Program = struct {
     fn module(self: *Program, file: []const u8, from: Span, pkg: u32, entry: bool) u32 {
         const a = self.al();
         const key = self.key_of(file);
-        if (entry) self.entry_dir = parent(key);
+        if (entry) self.entry_dir = io.path.parent(key);
         if (self.by_key.get(key)) |u| return u;
         const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| t as []const u8 else null) else null;
         const text = if (unsaved) |t| t else (io.read_file(io.blocking(), a, file) catch |e| {
-            if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {display_path(a, file)}: {#error_name(e)}").!);
+            if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file).!}: {#error_name(e)}").!);
             if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}").!;
             return no_unit;
         });
         const id = self.units.items.len as u32;
         self.by_key.put(a, key, id).!;
-        const shown = display_path(a, file);
+        const shown = io.path.display(a, file).!;
         var diags = Diags{ .a };
         defer diags.deinit();
         const m = parser.parse(a, text, &diags);
@@ -920,7 +821,7 @@ pub const Program = struct {
             .package = pkg,
             .module = m,
             .text,
-            .is_index = filename(file) == "index.bsl",
+            .is_index = io.path.file_name(file) == "index.bsl",
             .lazy = pkg != 0,
         }).!;
         self.disk.push(a, file).!;
@@ -976,7 +877,7 @@ pub const Program = struct {
         const a = self.al();
         const pkg = self.units.items[i].package;
         const pkg_dir = self.packages.items[pkg].dir;
-        const dir = parent(self.disk.items[i]);
+        const dir = io.path.parent(self.disk.items[i]);
         const here = self.list_dir(dir);
         if (!here.folded) {
             here.folded = true;
@@ -984,19 +885,19 @@ pub const Program = struct {
             var chain: List(u32) = .{};
             const names = mem.dupe(a, []const u8, here.bsl.items).!; // module() 里可能再列别的文件夹
             for (names) |n| {
-                const u = self.module(path_join(a, dir, n), .{}, pkg, false);
+                const u = self.module(io.path.join(a, dir, n).!, .{}, pkg, false);
                 if (u != no_unit) units.push(a, u).!;
             }
             var d = dir;
             while (true) {
                 if (contains(self.list_dir(d).files.items, "index.bsl")) {
-                    const u = self.module(path_join(a, d, "index.bsl"), .{}, pkg, false);
+                    const u = self.module(io.path.join(a, d, "index.bsl").!, .{}, pkg, false);
                     if (u != no_unit) chain.push(a, u).!;
                 }
                 const key = self.key_of(if (d.len == 0) "." else d);
-                if (key == pkg_dir or !inside(key, pkg_dir)) break;
-                const up = parent(d);
-                d = if (up.len == 0) parent(key) else up;
+                if (key == pkg_dir or !io.path.inside(key, pkg_dir)) break;
+                const up = io.path.parent(d);
+                d = if (up.len == 0) io.path.parent(key) else up;
             }
             here.units = units;
             here.chain = chain;
@@ -1028,7 +929,7 @@ pub const Program = struct {
         const pkg = self.units.items[i].package;
         const pk = self.packages.items[pkg];
         var t = ImportTarget{};
-        if (imp.path.len == 0 or imp.path[imp.path.len - 1].len == 0) return t; // 语法错，报过了
+        if (imp.path.len == 0 or imp.path[^1].len == 0) return t; // 语法错，报过了
         const span = Span{ .file, .begin = imp.path_span.begin, .end = imp.path_span.end };
         if (imp.dots == 0) {
             const head = imp.path[0];
@@ -1076,13 +977,13 @@ pub const Program = struct {
             self.err_at("S004", span, fmt.alloc_print(a, $"unknown package '{head}' (a module next to this file is 'import .{head};'; other packages go in \"deps\" of package.jsonc)").!);
             return t;
         }
-        var dir = parent(self.disk.items[i]);
+        var dir = io.path.parent(self.disk.items[i]);
         if (imp.dots == 2) {
             const key = self.key_of(if (dir.len == 0) "." else dir);
-            const up = parent(dir);
-            dir = if (up.len == 0) parent(key) else up;
+            const up = io.path.parent(dir);
+            dir = if (up.len == 0) io.path.parent(key) else up;
         }
-        if (!pk.implicit and !inside(self.key_of(if (dir.len == 0) "." else dir), pk.dir)) {
+        if (!pk.implicit and !io.path.inside(self.key_of(if (dir.len == 0) "." else dir), pk.dir)) {
             self.err_at("S004", span, "this import goes outside the package (its top is the folder with package.jsonc)");
             return t;
         }
@@ -1093,7 +994,7 @@ pub const Program = struct {
     // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
     fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
         const a = self.al();
-        const idx = path_join(a, self.packages.items[pkg].dir, "index.bsl");
+        const idx = io.path.join(a, self.packages.items[pkg].dir, "index.bsl").!;
         if (!is_file(idx)) {
             self.err_at("S004", span, fmt.alloc_print(a, $"package '{self.packages.items[pkg].name}' has no index.bsl to import from").!);
             return false;
@@ -1105,7 +1006,7 @@ pub const Program = struct {
             for (self.units.items[m].module.decls) |n| {
                 switch (n.data) {
                     .import_decl => |imp| {
-                        const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[imp.path.len - 1];
+                        const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
                         if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == part) hit = imp;
                     },
                     else => {},
@@ -1136,15 +1037,15 @@ pub const Program = struct {
         var dir = start_dir;
         for (parts, 0..) |part, i| {
             const name = fmt.alloc_print(a, $"{part}.bsl").!;
-            const file = path_join(a, dir, name);
-            const sub = path_join(a, dir, part);
+            const file = io.path.join(a, dir, name).!;
+            const sub = io.path.join(a, dir, part).!;
             const last = i + 1 == parts.len;
             const here = self.list_dir(dir);
             const exact_file = contains(here.files.items, name);
             const exact_dir = contains(here.dirs.items, part);
             const has_file = exact_file or (windows and contains_lower(a, here.files.items, name)); // 不分大小写的文件系统
             const has_dir = exact_dir or (windows and contains_lower(a, here.dirs.items, part));
-            const index = path_join(a, dir, "index.bsl");
+            const index = io.path.join(a, dir, "index.bsl").!;
             if (last and i > 0 and !exact_file and !exact_dir and contains(here.files.items, "index.bsl")) { // import .collections.List
                 out.* = .{ .unit = self.module(index, span, pkg, false), .member = part };
                 return out.unit != no_unit;
@@ -1161,7 +1062,7 @@ pub const Program = struct {
                 out.* = .{ .unit = self.module(file, span, pkg, false), .member = if (last) "" else parts[i + 1] };
                 return out.unit != no_unit;
             }
-            const sub_index = path_join(a, sub, "index.bsl");
+            const sub_index = io.path.join(a, sub, "index.bsl").!;
             if (last and exact_dir and contains(self.list_dir(sub).files.items, "index.bsl")) { // 文件夹：它的 index.bsl
                 out.* = .{ .unit = self.module(sub_index, span, pkg, false) };
                 return out.unit != no_unit;
@@ -1170,8 +1071,8 @@ pub const Program = struct {
                 dir = sub;
                 continue;
             }
-            const alt = if (has_dir) "" else fmt.alloc_print(a, $" or {display_path(a, sub_index)}").!;
-            self.err_at("S004", span, fmt.alloc_print(a, $"can't find module '{part}': no {display_path(a, file)}{alt}").!);
+            const alt = if (has_dir) "" else fmt.alloc_print(a, $" or {io.path.display(a, sub_index).!}").!;
+            self.err_at("S004", span, fmt.alloc_print(a, $"can't find module '{part}': no {io.path.display(a, file).!}{alt}").!);
             return false;
         }
         return false;

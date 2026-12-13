@@ -819,7 +819,7 @@ pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
 
 // 字段名对应的 JSON 键：撞关键字加的结尾的 _ 去掉（error_ → "error"）
 fn json_key(name: []const u8) []const u8 {
-    return if (name.len > 1 and name[name.len - 1] == '_') name[0 .. name.len - 1] else name;
+    return if (name.len > 1 and name[^1] == '_') name[0..^1] else name;
 }
 
 // 键 key 是不是字段 name 的（camel：text_document 对 "textDocument"，开头的 _ 照原样：_meta 对 "_meta"；不分配，边走边比）

@@ -53,7 +53,7 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     for (s.flags) |f| args.push(a, z(a, f)).!;
     var out = Import{};
     var tr = Tr{ .a, .api, .s };
-    tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{join(a, s.headers, " ")}").!);
+    tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ").!}").!);
     const idx = api.create_index(0, 0);
     defer api.dispose_index(idx);
     // 第一趟：翻声明，记下模块头文件里的对象式宏（第二趟让 clang 求值）
@@ -107,15 +107,6 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
 
 fn z(a: mem.Allocator, s: []const u8) [*:0]const u8 {
     return c.dupe_z(a, s).!.ptr;
-}
-
-fn join(a: mem.Allocator, xs: []const []const u8, sep: []const u8) []const u8 {
-    var out: List(u8) = .{};
-    for (xs, 0..) |x, i| {
-        if (i != 0) out.append_slice(a, sep).!;
-        out.append_slice(a, x).!;
-    }
-    return out.to_owned_slice(a).!;
 }
 
 // 一段内存里的源码交给 libclang；报了错（error / fatal）时 failure 是 clang 的诊断
@@ -621,7 +612,7 @@ const Tr = struct {
         }
         const what = if (is_union) "a union" else "its layout isn't the plain C one (packed, aligned or bit fields)";
         const rest = if (not_reachable.items.len == 0) "" else fmt.alloc_print(a, $"; not accessible: {not_reachable.items}").!;
-        const close = if (body.items[body.items.len - 1] == ',') " };" else "\n};";
+        const close = if (body.items[^1] == ',') " };" else "\n};";
         self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}").!);
         return name;
     }
