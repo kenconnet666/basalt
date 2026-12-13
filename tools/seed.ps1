@@ -1,39 +1,94 @@
 # 种子：编 selfhost/ 用的上一版 basalt（docs/compiler.md 第 3 节）。C++ 版的前端、检查器、后端删了以后（用户 2026-12-12 定），
 # basalt 要拿 basalt 编：build.ps1 先用种子编出第一级，再拿第一级编自己（编得出来、能编自己才算数）。
-# 种子放在工具链的目录里（%LOCALAPPDATA%\basalt\toolchain\seed：basalt.exe 和它旁边的 DLL），本机的构建和 CI 的工作树共用。
+# 种子放在工具链的目录里（%LOCALAPPDATA%\basalt\toolchain\seed：basalt.exe 和它旁边的 DLL），本机的构建和 CI 的工作树共用；
+# 发布的种子在 GitHub Releases（用户同一天定），版本和 SHA-256 记在 tools/seed.txt，build.ps1 没有种子时按它下载。
 #   .\tools\seed.ps1 -Print                     打出种子的目录
+#   .\tools\seed.ps1 -Download                  按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上
 #   .\tools\seed.ps1 -Update [-From <目录>]     把编好的 basalt.exe 和旁边的 DLL 拷成新的种子（默认 build\win-debug；CI 过了以后再换）
-# 什么时候换（自己定的）：编译器开始用种子还不认的写法以前——先提交让编译器认得新写法，换种子，再在 selfhost/ 里用。
-# 新机器上没有种子：从 GitHub Releases 下载（发布要用户点头），或者从别的机器拷一份。
+#   .\tools\seed.ps1 -Pack [-From <目录>] -Out <zip>   打发布用的包（basalt.exe、basalt.dll 和 LLVM 的几个 DLL），打出 SHA-256
+# 什么时候换（自己定的）：编译器开始用种子还不认的写法以前——先提交让编译器认得新写法，发新的种子、改 seed.txt，再在 selfhost/ 里用。
 param(
     [switch]$Print,
+    [switch]$Download,
     [switch]$Update,
-    [string]$From = ''
+    [switch]$Pack,
+    [string]$From = '',
+    [string]$Out = ''
 )
 $ErrorActionPreference = 'Stop'
+$Root = Split-Path $PSScriptRoot -Parent
 $Dir = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\seed'
-if ($Print) {
-    $Dir
-    exit 0
-}
-if ($Update) {
-    if (-not $From) { $From = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\win-debug' }
-    $Exe = Join-Path $From 'basalt.exe'
-    if (-not (Test-Path $Exe)) { throw "没有 $Exe（先 build.ps1 编出来）" }
-    $Tmp = "$Dir.new"
-    if (Test-Path $Tmp) { Remove-Item -Recurse -Force $Tmp }
-    New-Item -ItemType Directory -Force $Tmp | Out-Null
-    Copy-Item $Exe $Tmp
-    Get-ChildItem $From -Filter *.dll | Where-Object { $_.Name -notlike '*.old-*' } | Copy-Item -Destination $Tmp
-    # 换上去：旧的先改名（可能正被跑着的构建用着），换好再删
+$Repo = 'kenconnet666/basalt'
+
+# 把 $Src 目录（basalt.exe 和 DLL）换成种子：先放到旁边、再改名换上，旧的先改名（可能正被跑着的构建用着）
+function Install-Seed([string]$Src) {
     if (Test-Path $Dir) {
         $Old = "$Dir.old-$(Get-Date -Format yyyyMMddHHmmss)"
         Rename-Item $Dir $Old
         Remove-Item -Recurse -Force $Old -ErrorAction SilentlyContinue
     }
-    Rename-Item $Tmp $Dir
+    Rename-Item $Src $Dir
     Write-Output "seed: $Dir"
+}
+
+# seed.txt：tag 一行、各平台的包一行（平台 SHA-256）
+function Read-SeedTxt {
+    $map = @{}
+    foreach ($line in Get-Content (Join-Path $PSScriptRoot 'seed.txt')) {
+        $t = $line.Trim()
+        if (-not $t -or $t.StartsWith('#')) { continue }
+        $parts = $t -split '\s+'
+        $map[$parts[0]] = $parts[1]
+    }
+    $map
+}
+
+if ($Print) {
+    $Dir
     exit 0
 }
-Write-Output "用法：tools\seed.ps1 -Print | -Update [-From <目录>]"
+if ($Download) {
+    $txt = Read-SeedTxt
+    $tag = $txt['tag']
+    $want = $txt['windows-x86_64']
+    if (-not $tag -or -not $want) { throw "tools/seed.txt 里没有 tag 或 windows-x86_64" }
+    $name = "basalt-seed-windows-x86_64.zip"
+    $url = "https://github.com/$Repo/releases/download/$tag/$name"
+    $tmp = Join-Path $env:TEMP "basalt-seed-$tag"
+    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    $zip = Join-Path $tmp $name
+    Write-Output "downloading $url"
+    Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+    $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+    if ($got -ne $want.ToLower()) { throw "种子的 SHA-256 对不上：$got，tools/seed.txt 写的是 $want" }
+    $unpacked = "$Dir.new"
+    if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
+    Expand-Archive $zip -DestinationPath $unpacked
+    Remove-Item -Recurse -Force $tmp
+    Install-Seed $unpacked
+    exit 0
+}
+if ($Update -or $Pack) {
+    if (-not $From) { $From = Join-Path $Root 'build\win-debug' }
+    $Exe = Join-Path $From 'basalt.exe'
+    if (-not (Test-Path $Exe)) { throw "没有 $Exe（先 build.ps1 编出来）" }
+    # basalt.exe 要的：薄层 basalt.dll、llvm-c 的 libLLVM-23.dll、llvm-mingw 的 C++ 运行时（同 CMakeLists.txt 拷到旁边的那几个）
+    $Files = @($Exe) + @('basalt.dll', 'libLLVM-23.dll', 'libc++.dll', 'libunwind.dll' | ForEach-Object { Join-Path $From $_ })
+    foreach ($f in $Files) { if (-not (Test-Path $f)) { throw "没有 $f" } }
+    if ($Pack) {
+        if (-not $Out) { throw "-Pack 要 -Out <zip>" }
+        if (Test-Path $Out) { Remove-Item $Out }
+        Compress-Archive -Path $Files -DestinationPath $Out -CompressionLevel Optimal
+        Write-Output "$((Get-FileHash -Algorithm SHA256 $Out).Hash.ToLower())  $Out"
+        exit 0
+    }
+    $Tmp = "$Dir.new"
+    if (Test-Path $Tmp) { Remove-Item -Recurse -Force $Tmp }
+    New-Item -ItemType Directory -Force $Tmp | Out-Null
+    Copy-Item $Files -Destination $Tmp
+    Install-Seed $Tmp
+    exit 0
+}
+Write-Output "用法：tools\seed.ps1 -Print | -Download | -Update [-From <目录>] | -Pack [-From <目录>] -Out <zip>"
 exit 2

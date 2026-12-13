@@ -35,7 +35,10 @@ cmake --build --preset $Preset
 if ($LASTEXITCODE) { throw "构建失败" }
 Step 'build the thin layer'
 $Seed = Join-Path (& (Join-Path $PSScriptRoot 'tools\seed.ps1') -Print) 'basalt.exe'
-if (-not (Test-Path $Seed)) { throw "没有种子 $Seed：从 GitHub Releases 下载一份放进去，或者用编好的 basalt：tools\seed.ps1 -Update -From <它的目录>" }
+if (-not (Test-Path $Seed)) { # 没有种子：下载 tools/seed.txt 写的那版（GitHub Releases）
+    & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Download
+    if ($LASTEXITCODE -or -not (Test-Path $Seed)) { throw "没有种子 $Seed，也下载不到（用编好的 basalt：tools\seed.ps1 -Update -From <它的目录>）" }
+}
 # 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
 $env:BASALT_HOME = $PSScriptRoot
 $env:BASALT_STD = Join-Path $PSScriptRoot 'std\core'

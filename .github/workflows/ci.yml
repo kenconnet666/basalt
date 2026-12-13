@@ -1,9 +1,9 @@
 # GitHub 上的 CI（用户 2026-12-12 定：其他操作系统和 CPU 架构、要模拟的放这里验证，不挡本地两个平台的主线；本地的 CI 是 ci.ps1）。
-# 一个平台一个 job：每个 job 一台 GitHub 的机器，几个平台并行跑（用户同一天要的）。现在是当前的两个平台：x86_64 Linux（同本地的
-# `bash build.sh debug --test`）、x86_64 Windows（同 `.\build.ps1 -Test`）。自举版的后端加了别的三元组以后在这里各加一个 job：
-# Linux arm64（ubuntu-24.04-arm）、Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）；公开仓库不收钱。
-# C++ 版不加别的目标（用户同一天定）。在那之前 portability 这个 job 在这几台机器上用它们自带的 clang 编运行时，看还有哪些
-# 只认 x86-64 的地方（不挡 CI：continue-on-error，结果在 job 的日志里）。
+# 一个平台一个 job：每个 job 一台 GitHub 的机器，几个平台并行跑。现在是当前的两个平台：x86_64 Linux（同本地的 `bash build.sh debug --test`）、
+# x86_64 Windows（同 `.\build.ps1 -Test`）。编译器是 basalt 写的：构建脚本没有种子时按 tools/seed.txt 从 GitHub Releases 下载（docs/compiler.md 第 3 节）。
+# 自举版的后端加了别的三元组以后在这里各加一个 job：Linux arm64（ubuntu-24.04-arm）、Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）；
+# 公开仓库不收钱。在那之前 portability 这个 job 在这几台机器上用它们自带的 clang 编运行时，看还有哪些只认 x86-64 的地方
+# （不挡 CI：continue-on-error，结果在 job 的日志里）。只在 basalt 这边做（C++ 只留 native/ 的薄层，用户同一天定）。
 name: ci
 
 on:

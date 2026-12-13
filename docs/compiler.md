@@ -66,8 +66,10 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   （Windows `%LOCALAPPDATA%\basalt\toolchain\seed`，Linux `~/.local/share/basalt/toolchain/seed`），本机的构建和 CI 的工作树共用。
   `build.ps1` / `build.sh` 设 `BASALT_HOME` 指到仓库（种子用仓库的运行时和 std），种子编出第一级，第一级再编自己出最终的 `basalt`——编得出来、能编自己才算数
   （按内容的缓存键里有编译器自己的大小和修改时间，第二遍不会拿第一遍的目标文件凑数）。
-  换种子：CI 过了以后 `tools\seed.ps1 -Update`（Linux `tools/seed.sh --update`）把编好的拷过去。**编译器要用种子还不认的写法时分两步**：先提交让编译器认得
-  新写法、换种子，再在 `selfhost/` 里用。新机器没有种子：从 GitHub Releases 下载（发布要用户点头），或者从别的机器拷一份。
+  **发布的种子在 GitHub Releases**（用户 2026-12-12 定，标签 `seed-日期`），版本和每个平台的包的 SHA-256 记在 `tools/seed.txt`：构建脚本没有种子时
+  按它下载、核对、换上（新机器、GitHub 的 CI）；`tools\seed.ps1 -Download` / `tools/seed.sh --download` 也能手动下。
+  换种子：CI 过了以后 `tools\seed.ps1 -Update`（Linux `tools/seed.sh --update`）把编好的拷成本机的种子；要发布时 `-Pack` / `--pack` 打包、发一个新的 release、改 `seed.txt`。
+  **编译器要用种子还不认的写法时分两步**：先提交让编译器认得新写法、换种子（发布、改 `seed.txt`），再在 `selfhost/` 里用。
 - 长的跑法（两个平台全量、调试信息测试）放后台跑；回归 CI 里不放卡时间的测试（用户 2026-12-08，打 slow 标签，build.md 第 3 节）。
 - IDE（CLion、clangd）看薄层用 `win-ide` 预设（构建目录 `build/win-ide`，和命令行的 `build/win-debug` 分开）。
 - 薄层的库只露出 `basalt.h` 里标了 `BASALT_API` 的函数（`-fvisibility=hidden`），Linux 上另外露出 basalt 用到的 LLVM C 接口
