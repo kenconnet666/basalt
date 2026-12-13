@@ -32,4 +32,6 @@ pub import .concurrent.tasks;
 pub import .concurrent.co;
 pub import .collections.seq;
 pub import .collections.fsm;
+pub import .collections.ecs;
+pub import .collections.ui_state;
 pub import .diag.prof;

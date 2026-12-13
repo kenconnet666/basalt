@@ -1,6 +1,6 @@
-// std.ecs 的编译期检查：组件写了两遍、用了不是这个 World 的组件（加、查询）；错在库里套着的实例里，附注一层层指回这里
+// std.core.ecs 的编译期检查：组件写了两遍、用了不是这个 World 的组件（加、查询）；错在库里套着的实例里，附注一层层指回这里
 import std.core.mem;
-import std.ecs;
+import std.core.ecs;
 
 const Position = struct { x: f32 };
 const Velocity = struct { dx: f32 };
