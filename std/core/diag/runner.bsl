@@ -12,6 +12,7 @@ import std.core.mem;
 import std.core.io;
 import std.core.c;
 import std.core.fmt;
+import std.core.fmt.json;
 import std.core.io.fs;
 import std.core.concurrent.thread;
 import std.core.concurrent.sync;
@@ -266,40 +267,14 @@ const Runner = struct {
 fn event(kind: []const u8, name: []const u8, t: ?*const Test, ms: f64) void {
     const w = io.stdout();
     w.print($"{{\"type\":\"test\",\"event\":\"{kind}\",\"name\":") catch {};
-    json_str(name);
+    json.write_string(w, name) catch {};
     if (t) |tt| {
         w.write(",\"file\":") catch {};
-        json_str(c.span(tt.file));
+        json.write_string(w, c.span(tt.file)) catch {};
         w.print($",\"line\":{tt.line}") catch {};
     }
     if (ms >= 0) w.print($",\"ms\":{ms:.3}") catch {};
     w.write("}\n") catch {};
-}
-
-// JSON 的字符串：引号、反斜杠、控制字符转义，别的字节原样（名字和路径是 UTF-8）
-fn json_str(s: []const u8) void {
-    const w = io.stdout();
-    const hex = "0123456789abcdef";
-    w.write("\"") catch {};
-    var from: usize = 0;
-    for (s, 0..) |b, i| {
-        if (b != '"' and b != '\\' and b >= 0x20) continue;
-        w.write(s[from..i]) catch {};
-        from = i + 1;
-        switch (b) {
-            '"' => w.write("\\\"") catch {},
-            '\\' => w.write("\\\\") catch {},
-            '\n' => w.write("\\n") catch {},
-            '\r' => w.write("\\r") catch {},
-            '\t' => w.write("\\t") catch {},
-            else => {
-                const esc = [6]u8{ '\\', 'u', '0', '0', hex[b >> 4], hex[b & 0xf] };
-                w.write(&esc) catch {};
-            },
-        }
-    }
-    w.write(s[from..]) catch {};
-    w.write("\"") catch {};
 }
 
 // 名字里含任一个片段才跑（没有片段时全跑）
@@ -356,7 +331,7 @@ fn add_corpus(a: mem.Allocator, jobs: *List(Job), t: *const Test, name: []const 
 export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]const [*:0]const u8, error_names: [*]const [*:0]const u8) i32 {
     bs_test_init();
     const a = mem.c_allocator();
-    var json = false;
+    var as_json = false;
     var by_tag = TagFilter{};
     defer by_tag.deinit(a);
     var threads: usize = 0;
@@ -365,7 +340,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     for (1 .. argc as usize) |i| { // 选项以 -- 开头，别的是名字片段
         const arg = c.span(argv[i]);
         if (arg == "--format=json") {
-            json = true;
+            as_json = true;
         } else if (by_tag.arg(a, arg)) { // --tags=…、--slow
         } else if (arg == "--bless") {
             bless = true;
@@ -422,7 +397,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             n += 1;
         }
     }
-    var r = Runner{ .jobs = jobs.items, .order, .parallel, .json, .error_names };
+    var r = Runner{ .jobs = jobs.items, .order, .parallel, .json = as_json, .error_names };
     if (bs_debugger_present()) threads = 1; // 调试器挂着：断点、单步都在主线程上
     if (threads == 0) threads = thread.cpu_count();
     var pool: List(thread.Thread(void)) = .{};
@@ -440,7 +415,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         r.finish(&r.jobs[k]);
     }
     const w = io.stdout();
-    if (json) {
+    if (as_json) {
         w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n") catch {};
     } else if (skipped > 0) {
         w.print($"{r.passed} passed, {r.failed} failed, {skipped} skipped ({by_tag.hint()})\n") catch {};
