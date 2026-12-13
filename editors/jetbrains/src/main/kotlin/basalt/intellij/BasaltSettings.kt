@@ -1,5 +1,5 @@
 // 设置：basalt 可执行文件在哪。不填时按顺序找：项目里编译器仓库的构建输出（build/<预设>/，release 和 debug 里新的那个）→ PATH。
-// 语言服务器用哪个：编译器自己的 basalt lsp（C++，默认），或者 basalt 写的 basalt-selfhost lsp（放在 basalt 旁边；功能和 C++ 版对照过一样）。
+// 语言服务器用哪个：basalt 写的 basalt-selfhost lsp（默认，放在 basalt 旁边；没有那个文件时退回 C++ 版），或者 C++ 版编译器自己的 basalt lsp。
 // Settings | Languages & Frameworks | basalt；改了立刻重启语言服务。
 package basalt.intellij
 
@@ -27,21 +27,21 @@ import java.nio.file.Path
 class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data()) {
     class Data : BaseState() {
         var executablePath by string()
-        var languageServer by string() // "selfhost"：basalt 写的那个；空的是编译器自己的
+        var languageServer by string() // "builtin"：C++ 版编译器自己的；空的是 basalt 写的那个
     }
 
     var useSelfhost: Boolean
-        get() = state.languageServer == "selfhost"
+        get() = state.languageServer != "builtin"
         set(value) {
-            state.languageServer = if (value) "selfhost" else null
+            state.languageServer = if (value) null else "builtin"
         }
 
-    /** 语言服务器的可执行文件：basalt 自己，或者它旁边的 basalt-selfhost（选了 selfhost 时；没有那个文件是 null） */
+    /** 语言服务器的可执行文件：basalt 旁边的 basalt-selfhost（选了它、文件在的时候），不然是 basalt 自己 */
     fun resolveServer(project: Project): Path? {
         val basalt = resolveExecutable(project) ?: return null
         if (!useSelfhost) return basalt
         val selfhost = basalt.resolveSibling(if (SystemInfo.isWindows) "basalt-selfhost.exe" else "basalt-selfhost")
-        return selfhost.takeIf { Files.isRegularFile(it) }
+        return if (Files.isRegularFile(selfhost)) selfhost else basalt
     }
 
     var executablePath: String
@@ -81,7 +81,7 @@ class BasaltConfigurable : BoundConfigurable("basalt") {
         row {
             checkBox("Use the language server written in basalt")
                 .bindSelected(settings::useSelfhost)
-                .comment("Runs <code>basalt-selfhost lsp</code> next to the basalt executable instead of <code>basalt lsp</code> (the compiler's own, in C++); both have the same features.")
+                .comment("Runs <code>basalt-selfhost lsp</code> next to the basalt executable (the default; when it isn't there, <code>basalt lsp</code>, the C++ compiler's own, runs instead).")
         }
     }
 

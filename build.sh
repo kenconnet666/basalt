@@ -29,10 +29,15 @@ if [ "$test" = 1 ]; then
     failed=0
     "./build/$preset/basalt" test-self "$filter" || failed=1
     step "test-self"
-    if [ -n "$filter" ]; then "./build/$preset/basalt" test-cases "$filter" || failed=1
+    if [ -n "$filter" ]; then
+        "./build/$preset/basalt" test-cases "$filter" || failed=1
+        "./build/$preset/basalt-selfhost" test-cases "$filter" | grep -v '^ok ' || failed=1
     else
         "./build/$preset/basalt" test-cases || failed=1
         step "test-cases"
+        # 同一批用例交给 basalt 写的编译器（第十三批“自举”④）：两边都要全过；通过的不打（pipefail：没过时整条是失败）
+        "./build/$preset/basalt-selfhost" test-cases | grep -v '^ok ' || failed=1
+        step "selfhost test-cases"
         "./build/$preset/basalt" check --deny-warnings || failed=1 # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         step "check the workspace"
         "./build/$preset/basalt" fmt --check || failed=1 # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）

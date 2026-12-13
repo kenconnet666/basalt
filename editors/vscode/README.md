@@ -26,9 +26,9 @@ The extension looks for `basalt` in this order: the `basalt.path` setting, the w
 compiler repository: the newer of the release and debug presets), then `PATH`. The status item next to the language mode
 shows the server state; click it (or run **basalt: Restart Language Server**) to restart.
 
-`basalt.languageServer` picks the server: `builtin` (default) runs `basalt lsp`, the compiler's own (C++); `selfhost` runs
-`basalt-selfhost lsp`, the language server written in basalt, from the same folder as `basalt` (`build.ps1` / `build.sh`
-build it there). Both have the same features; the integration tests run against each.
+`basalt.languageServer` picks the server: `selfhost` (default) runs `basalt-selfhost lsp`, the language server written in
+basalt, from the same folder as `basalt` (`build.ps1` / `build.sh` build it there; when it isn't there, `basalt lsp` runs
+instead); `builtin` runs `basalt lsp`, the C++ compiler's own. Both have the same features; the integration tests run against each.
 
 ## Development
 

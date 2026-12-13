@@ -47,6 +47,11 @@ if ($Test) {
     if ($Filter) { & $Exe test-cases $Filter } else { & $Exe test-cases }
     if ($LASTEXITCODE) { $Failed = 1 }
     Step 'test-cases'
+    # 同一批用例交给 basalt 写的编译器（第十三批“自举”④）：两边都要全过；通过的不打
+    $Self = Join-Path $PSScriptRoot "build\$Preset\basalt-selfhost.exe"
+    if ($Filter) { & $Self test-cases $Filter | Where-Object { $_ -notmatch '^ok ' } } else { & $Self test-cases | Where-Object { $_ -notmatch '^ok ' } }
+    if ($LASTEXITCODE) { $Failed = 1 }
+    Step 'selfhost test-cases'
     if (-not $Filter) {
         Push-Location $PSScriptRoot # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         & $Exe check --deny-warnings

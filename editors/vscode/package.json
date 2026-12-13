@@ -141,10 +141,10 @@
             "selfhost"
           ],
           "enumDescriptions": [
-            "The compiler's own language server (`basalt lsp`, written in C++).",
-            "The language server written in basalt (`basalt-selfhost lsp`, next to the `basalt` executable; same features)."
+            "The C++ compiler's language server (`basalt lsp`).",
+            "The language server written in basalt (`basalt-selfhost lsp`, next to the `basalt` executable; when it isn't there, the C++ one starts)."
           ],
-          "default": "builtin",
+          "default": "selfhost",
           "description": "Which language server to start."
         },
         "basalt.release": {
