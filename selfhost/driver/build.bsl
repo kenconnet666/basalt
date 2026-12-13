@@ -298,13 +298,16 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const fp_path = fmt.alloc_print(al, $"{obj_dir}/objects.fp").!;
     const fp = program_fingerprint(al, &p, cache.salt, cpu.name, opts.fuzz orelse "");
     const reused = plain and reuse_objects(al, fp_path, fp, &objs);
+    // LLVM 载了就留到最后：链接时用它的薄层在进程内跑 lld
+    var llvm_lib: ?emit.Llvm = null;
+    defer if (llvm_lib) |*x| x.deinit();
     if (!reused) {
         // 生成：每个模块一个 LLVM 模块、一个目标文件
-        var l = emit.Llvm.open(a) catch |err| {
+        llvm_lib = emit.Llvm.open(a) catch |err| {
             io.eprintln($"error: can't load LLVM: {emit.failure_text(a, err)}");
             return .{ .ok = false };
         };
-        defer l.deinit();
+        const l = &llvm_lib.?;
         const api = &l.api;
         target.init(api);
         // 目标在不在（先报清楚；生成的工作线程各自建自己的 TargetMachine）
@@ -313,7 +316,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             return .{ .ok = false };
         };
         api.dispose_target_machine(probe);
-        var work = Work{ .a, .l = &l, .w = &w, .opts, .cpu, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null, .tr };
+        var work = Work{ .a, .l, .w = &w, .opts, .cpu, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null, .tr };
         if (!compile_all(&work, &objs, al)) return .{ .ok = false };
         prune_cache(al, cache.dir);
         if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
@@ -322,7 +325,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.objects_to.len != 0) return .{ .ok = copy_objects(al, objs.items, opts.objects_to) };
     if (opts.compile_only or opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, remarks.list.items) };
     if (opts.patch.len != 0) {
-        var pr = link_patch(a, al, tc, objs.items, opts);
+        var pr = link_patch(a, al, tc, objs.items, opts, if (llvm_lib) |*x| &x.ext else null);
         if (pr.ok) hot_info(a, &pr, &p, &w, on_reload);
         return pr;
     }
@@ -374,7 +377,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const linked = same_link(al, exe, stamp) or blk: {
         tr.begin(al, "link", "");
         defer tr.end();
-        if (!link(al, tc, opts.target, objs.items, link_args.items, exe, cache_root)) break :blk false;
+        if (!link(al, tc, opts.target, objs.items, link_args.items, exe, cache_root, if (llvm_lib) |*x| &x.ext else null)) break :blk false;
         remember_link(al, exe, stamp);
         break :blk true;
     };
@@ -472,7 +475,7 @@ fn sorted_error_names(a: mem.Allocator, w: *const World) []const u8 {
 }
 
 // 热重载的补丁：这次改了的函数（钩子留下来的模块）链成 DLL / .so；没有改了的函数时不出补丁（exe 是空的）
-fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, opts: Options) Result {
+fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs: []const []const u8, opts: Options, ext: ?*const emit.Ext) Result {
     if (objs.len == 0) return .{ .ok = true };
     var extra: List([]const u8) = .{};
     defer extra.deinit(al);
@@ -483,7 +486,7 @@ fn link_patch(a: mem.Allocator, al: mem.Allocator, tc: toolchain.Toolchain, objs
     }
     io.blocking().make_path(io.path.parent(opts.patch)) catch {};
     const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache").!;
-    if (!link(al, tc, opts.target, objs, extra.items, opts.patch, cache_root)) {
+    if (!link(al, tc, opts.target, objs, extra.items, opts.patch, cache_root, ext)) {
         io.eprintln("error: linking the patch failed");
         return .{ .ok = false };
     }
@@ -1072,7 +1075,10 @@ fn split_quoted(al: mem.Allocator, line: []const u8) [][]const u8 {
 
 // 起 lld：占位的换成目标文件，参数写进响应文件（大程序一百多个目标文件，Windows 的命令行最长 32767）。
 // Windows 上 lld 按 Windows 的切法读响应文件（反斜杠只在引号前算数）：路径里的 \ 一律换成 /；别的系统按 GNU 的切法，\ 和 " 前面加 \
-fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, exe: []const u8) bool {
+fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, exe: []const u8, ext: ?*const emit.Ext) bool {
+    if (ext) |x| {
+        if (lld_in_process(al, x, cmd, placeholder, objs)) |ok| return ok;
+    }
     var text: List(u8) = .{};
     defer text.deinit(al);
     for (cmd[1..]) |x| {
@@ -1088,6 +1094,40 @@ fn run_lld(al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, 
         return false;
     };
     return run_tool(al, &.{ cmd[0], fmt.alloc_print(al, $"@{rsp}").! }, "linking");
+}
+
+// 进程内的 lld（薄层的 bs_lld_link）：这个进程已经载着 LLVM 时省掉起 lld 进程、再载一遍 LLVM（约 0.19 s）。
+// lld 有全局状态：同时只链一个（锁）；崩过一次（can_run_again 是 0）以后这个进程不再用。库里没有 lld、或者
+// BASALT_LLD_PROCESS 设了（对比着量、进程内的 lld 出问题时的退路）给 null（调的人起进程）
+var lld_lock: sync.Mutex = .{};
+var lld_broken: bool = false;
+
+fn lld_in_process(al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8) ?bool {
+    const f = ext.lld_link orelse return null;
+    if (process.env_var(al, "BASALT_LLD_PROCESS") catch null) |v| {
+        if (v.len != 0) return null;
+    }
+    var args: List([*:0]const u8) = .{};
+    defer args.deinit(al);
+    for (cmd) |x| {
+        if (x == placeholder) {
+            for (objs) |o| args.push(al, c.dupe_z(al, o).!.ptr).!;
+        } else {
+            args.push(al, c.dupe_z(al, x).!.ptr).!;
+        }
+    }
+    var g = lld_lock.lock();
+    defer g.deinit();
+    if (lld_broken) return null;
+    var out: ?[*:0]u8 = null;
+    var again: i32 = 1;
+    const code = f(args.items.len as i32, args.items.ptr, &out, &again);
+    defer ext.free(out);
+    if (code == -1 and out == null) return null; // 库里没编进 lld
+    if (again == 0) lld_broken = true;
+    if (code == 0) return true;
+    io.eprintln($"error: linking failed:\n{if (out) |o| c.span(o) else ""}");
+    return false;
 }
 
 fn rsp_arg(al: mem.Allocator, out: *List(u8), x: []const u8) void {
@@ -1257,7 +1297,7 @@ fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj
 // 交叉编译到 Linux 时目标的 C 库、crt 文件 clang 照 Debian 的布局自己找（装 gcc-<三元组> 那套交叉的包，/usr/lib/gcc-cross）
 // 驱动的命令行照旧拼，目标文件先用一个占位的：clang 算出的 lld 命令（crt 文件、库的绝对路径）按它缓存在 <缓存>/link，
 // 以后直接起 lld（2026-12-13 量过：clang 驱动光探测文件、再起 lld 就要 0.25～0.6 s）；拿不到 lld 的命令时照旧经驱动
-fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra: []const []const u8, exe: []const u8, cache_root: []const u8) bool {
+fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext) bool {
     const cmd_dir = fmt.alloc_print(al, $"{cache_root}/link").!;
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o").!;
     var argv: List([]const u8) = .{};
@@ -1275,7 +1315,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-lm" }).!;
         if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
     }
-    const ok = if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| run_lld(al, cmd, placeholder, objs, exe) else blk: {
+    const ok = if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| run_lld(al, cmd, placeholder, objs, exe, ext) else blk: {
         var whole: List([]const u8) = .{};
         defer whole.deinit(al);
         for (argv.items) |x| {

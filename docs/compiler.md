@@ -32,7 +32,7 @@ tests/
   debug/       调试信息测试：lldb 脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
 tools/         toolchain.ps1 / .sh（下载、校验固定版本的工具链）、seed.ps1 / .sh（种子）、check_docs.py（文档检查）、
                lsp_coverage.py（LSP 每样功能的覆盖）、gen_llvm_c.py（llvm-c 的绑定）、gen_lsp.py（LSP 的协议类型）、
-               jetbrains_colors.py（插件的 Rider 配色）、unlock_exe.cmake（链接前给占着的 exe / dll 改名）
+               jetbrains_colors.py（插件的 Rider 配色）、unlock_exe.cmake（链接、复制前给占着的 exe / dll 改名）
 spikes/        一次性的验证程序，不进构建和 CI（daemon.md 第 2 节、llvm.md）
 editors/       VS Code 和 JetBrains 插件（第九批）
 ```

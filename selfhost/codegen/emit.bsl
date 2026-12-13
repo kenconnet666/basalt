@@ -115,6 +115,8 @@ pub const Ext = struct {
     time_trace_scope_end: *fn () void,
     time_trace_thread_end: *fn () void,
     time_trace_write: *fn ([*:0]const u8) i32,
+    // 进程内的 lld（argc, argv, 输出, 还能不能再调 → 退出码，-1 是库里没编进 lld）；旧的薄层没有这个函数时是 null
+    lld_link: ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32,
 
     fn load(lib: c.Library) ?Ext {
         return .{
@@ -127,6 +129,7 @@ pub const Ext = struct {
             .hot_fingerprints = llvm.need(&lib, *fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
             .hot_make_patch = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch") orelse return null,
             .remarks = llvm.need(&lib, *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks") orelse return null,
+            .lld_link = llvm.need(&lib, *fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32, "bs_lld_link"),
             .time_trace_begin = llvm.need(&lib, *fn (u32, [*:0]const u8) i32, "bs_time_trace_begin") orelse return null,
             .time_trace_scope_begin = llvm.need(&lib, *fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin") orelse return null,
             .time_trace_scope_end = llvm.need(&lib, *fn () void, "bs_time_trace_scope_end") orelse return null,

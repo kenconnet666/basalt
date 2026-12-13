@@ -260,7 +260,8 @@ bench "解析一万个数" {
   运行时的 C 源文件在另一个线程上和各模块同时编（冷的构建，Windows 上 `basalt_rt.c` 一个就要 1.5 s）。
   量过（2026-12-13，Windows，debug 档，用户把 `C:\code` 和工具链的目录加进了杀毒软件的信任区）：打印一行的小程序没改再 `run` 1.5 s → 0.41 s、改一行 1.5 s → 1.0 s；
   selfhost 没改再 `build` 3.0 s → 0.95 s、不用缓存 5.6 s → 3.8 s。剩下的大头：起进程、读和检查（小程序约 0.35 s）——常驻进程做（daemon.md 第 1.3 节），
-  链接本身约 0.5 s（lld 起进程又载一遍 LLVM 约 0.19 s）——进程内的 lld 做。
+  链接本身约 0.5 s，其中起 lld 进程、再载一遍 LLVM 的部分进程内的 lld 省掉了（小程序改一行 0.85 s → 0.70 s，daemon.md 第 1.1 节；
+  编译器这次没载 LLVM（整个程序没变）时本来就不链；`BASALT_LLD_PROCESS=1` 退回起 lld 进程）。
 - 运行时和包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
 - 读 C 头文件的结果（翻好的 basalt 源码、`static inline` 的包装；第十二批做了）：同上按 clang 实际读到的头文件缓存（`cinterop/clang.cpp` 的 `cache_lookup` / `cache_store`，
   和编 C 源文件共用一份），键是编译器自己、clang、目标、参数、头文件名和 `strip_prefix`，放 `cache/c-import/`（LSP、MCP 没有输出目录，用根包下的 `basalt-out/cache`）。
@@ -398,7 +399,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 - 全机器共享的目标文件缓存和它的清理策略；依赖的泛型实例按编译档挪到单独的文件；发布构建合成一个大文件编（只留 ThinLTO）。
 - 热重载里结构体布局变了按字段搬状态（布局一变就重新 `init`）、跨重载的函数表（`#fn_id`；旧版本不卸载以后也用不着）。
 - 同一个包几个版本并存（改成一个版本 + `overrides`）。
-- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编，甚至 fork 适当修改、留好钩子；先做的是编 lld 的库（常驻进程里进程内链接）和换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。常驻进程照旧链 llvm-mingw 现成的 `libLLVM` / `libclang-cpp`。
+- ~~从源码自己编 LLVM（连带 PGO、ThinLTO、换分配器）~~：用户 2026-12-13 改了——工具链必要时可以重编，甚至 fork 适当修改、留好钩子；做了的是编 lld 的静态库（`.github/workflows/lld-libs.yml`，进程内链接）和换 LLVM 用的分配器（用户同一天定要做，daemon.md 第 1.1 节）。常驻进程照旧链 llvm-mingw 现成的 `libLLVM` / `libclang-cpp`。
 - 同一个文件夹别的文件**不是 `pub`** 的声明也直接看得见（只放开 `pub` 的；第 1 节）。
 - MSVC 目标（`windows-msvc`）：Windows 只用 llvm-mingw；只认 MSVC 的库 fork 改（第 5 节）。
 - 把第三方 C 库尽量 fork 进来接上我们的系统（用户 2026-12-10 改：中小的自己写、大的经钩子直接调，第 5.1 节）。
