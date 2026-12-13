@@ -837,6 +837,7 @@ test "自举的文档注释：仓库里的每个 .bsl（整个、截在一半处
     var bad: u32 = 0;
     for (files.items) |f| {
         const text = try io.read_file(io.blocking(), al, f);
+        if (lexer.stage0_syntax(text)) continue; // C++ 版的第 0 级分析不了的语法
         if (!(try same(al, &cc, f, text))) bad += 1;
         if (!(try same(al, &cc, f, text[0 .. text.len / 2]))) bad += 1;
     }

@@ -319,7 +319,7 @@ const Formatter = struct {
             },
             .catch_expr => |x| self.mark_capture(x.capture),
             .defer_stmt => |x| self.mark_capture(x.capture),
-            .test_decl => |x| self.mark_capture(x.fuzz),
+            .test_decl => |x| if (x.fuzz.len > 0) self.mark_capture(x.fuzz[0].pattern),
             .lambda => self.mark_capture_from(self.at(b)),
             .index => |x| self.set(self.after_parens(x.base.span.end, .l_bracket), .index),
             .slice => |s| {
@@ -744,6 +744,7 @@ test "自举的格式化：仓库里的每个 .bsl（整个、截在三分之一
     var bad: u32 = 0;
     for (files.items) |f| {
         const text = try io.read_file(io.blocking(), al, f);
+        if (lexer.stage0_syntax(text)) continue; // C++ 版的第 0 级分析不了的语法
         if (text.index_of_byte(0) != null) continue; // C 接口按 NUL 结尾的字符串收
         if (!(try same_format(al, &cc, f, text))) bad += 1;
         if (!(try same_format(al, &cc, f, text[0 .. text.len / 3]))) bad += 1;

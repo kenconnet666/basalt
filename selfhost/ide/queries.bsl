@@ -354,7 +354,7 @@ fn decl_symbols(an: *const Analysis, a: mem.Allocator, unit: u32, decls: []*ast.
         switch (n.data) {
             .fn_decl => |f| out.push(a, symbol(an, unit, f.name, if (in_type) .method else .function, n.span, f.name_span, &.{}, enc)).!,
             .test_decl => |t| {
-                const word = if (t.is_bench) "bench" else if (t.fuzz != null) "fuzz" else "test";
+                const word = if (t.is_bench) "bench" else if (t.is_fuzz) "fuzz" else "test";
                 out.push(a, symbol(an, unit, fmt.alloc_print(a, $"{word} \"{t.name}\"").!, .function, n.span, t.name_span, &.{}, enc)).!;
             },
             .var_decl => |v| {

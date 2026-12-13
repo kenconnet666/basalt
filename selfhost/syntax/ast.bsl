@@ -223,7 +223,8 @@ pub const TestDecl = struct {
     name: []const u8, // 解过转义的
     name_span: Span,
     is_bench: bool = false,
-    fuzz: ?*Capture = null,
+    is_fuzz: bool = false,
+    fuzz: []LambdaParam = &.{}, // 模糊测试块的输入：|data|（字节），或者带类型的 |n: u16, s: []const u8|
     table: ?*Node = null, // 表测试的 for（它的体就是测试的体）
     body: ?*Node = null,
     attrs: []Attr = &.{},
@@ -460,7 +461,10 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             try add(a, out, f.ret);
             try add(a, out, f.body);
         },
-        .test_decl => |t| try add(a, out, t.table orelse t.body),
+        .test_decl => |t| {
+            for (t.fuzz) |p| try add(a, out, p.ty);
+            try add(a, out, t.table orelse t.body);
+        },
         .defer_stmt => |x| try out.push(a, x.body),
         .assign => |x| {
             try out.push(a, x.lhs);
@@ -1031,7 +1035,10 @@ const Dumper = struct {
                 try self.flag(x.is_bench, "bench");
                 try self.end();
                 try self.attrs(c, x.attrs);
-                try self.capture(c, "fuzz", x.fuzz);
+                for (x.fuzz) |p| {
+                    try self.capture(c, "fuzz", p.pattern);
+                    try self.opt(c + 1, "type", p.ty);
+                }
                 if (x.table) |t| try self.node(c, "table", t) else try self.opt(c, "body", x.body);
             },
             .import_decl => |x| {

@@ -26,7 +26,7 @@ pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?
     defer found.deinit(al);
     for (w.functions.items) |f| {
         const t = f.test_decl orelse continue;
-        if (t.fuzz != null and t.name.index_of(part) != null) found.push(al, f).!;
+        if (t.is_fuzz and t.name.index_of(part) != null) found.push(al, f).!;
     }
     if (found.items.len == 1) return found.items[0];
     const has = if (part.len == 0) "" else fmt.alloc_print(al, $" has '{part}' in its name").!;

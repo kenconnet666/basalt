@@ -228,16 +228,23 @@ pub fn check_bodies(c: *Checker) void {
 pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
     const a = c.al();
     const tt = c.w.types;
-    const kind = if (t.is_bench) "bench" else if (t.fuzz != null) "fuzz" else "test";
+    const kind = if (t.is_bench) "bench" else if (t.is_fuzz) "fuzz" else "test";
     const decl = mem.create(a, ast.FnDecl).!;
     decl.* = .{ .name = fmt.alloc_print(a, $"{kind} \"{t.name}\"").!, .name_span = t.name_span, .body = t.body };
     var params: List(*hir.Local) = .{};
     var ps: List(*Type) = .{};
     defer ps.deinit(a);
-    if (t.fuzz) |cap| {
-        if (cap.by_ref or cap.destructure) c.err("S005", c.at(cap.span), "a fuzz block takes its input as one name: 'fuzz \"…\" |data| { … }'");
+    if (t.is_fuzz) { // 收输入的字节；带类型的参数在体的开头从字节切出来（fuzz_inputs）
+        const typed = typed_fuzz(t);
+        for (t.fuzz) |p| {
+            const cap = p.pattern;
+            if (cap.by_ref or cap.destructure) c.err("S005", c.at(cap.span), "a fuzz block's inputs are plain names: 'fuzz \"…\" |data| { … }' or 'fuzz \"…\" |n: u16, s: []const u8| { … }'");
+            if (typed and p.ty == null) c.err("S005", c.at(cap.span), fmt.alloc_print(a, $"'{cap.name}' needs a type: when one input of a fuzz block has a type, every one does").!);
+        }
+        const at = if (t.fuzz.len > 0) t.fuzz[0].pattern.span else t.name_span;
+        const name = if (typed or t.fuzz.len == 0 or t.fuzz[0].pattern.destructure) "_" else t.fuzz[0].pattern.name;
         const l = mem.create(a, hir.Local).!;
-        l.* = .{ .name = if (cap.destructure) "_" else cap.name, .ty = tt.slice(tt.u8_t(), true), .span = c.at(cap.span), .is_param = true };
+        l.* = .{ .name, .ty = tt.slice(tt.u8_t(), true), .span = c.at(at), .is_param = true, .used = typed };
         params.push(a, l).!;
         ps.push(a, l.ty).!;
     }
@@ -262,7 +269,11 @@ fn check_test(c: *Checker, func: *hir.Function, t: *ast.TestDecl) void {
     b.push_scope();
     const body_n = if (t.table) |tb| tb.data.for_loop.body else t.body.?;
     const body = new_block(&b, body_n.span);
-    if (t.fuzz != null and func.params[0].name != "_") b.names.push(c.al(), .{ .name = func.params[0].name, .local = func.params[0] }).!;
+    if (t.is_fuzz and typed_fuzz(t)) {
+        fuzz_inputs(&b, func, t, body);
+    } else if (t.is_fuzz and func.params[0].name != "_") {
+        b.names.push(c.al(), .{ .name = func.params[0].name, .local = func.params[0] }).!;
+    }
     if (t.table) |tb| func.test_cases = table_case(&b, func, tb, body);
     if (body_n.data == .block) {
         push_stmts(&b, body, body_n.data.block.stmts);
@@ -273,6 +284,31 @@ fn check_test(c: *Checker, func: *hir.Function, t: *ast.TestDecl) void {
     finish_body(&b, func, body_n.span, errors);
     func.todo = b.todo or c.w.resolve_todos != resolve_todos;
     if (func.todo) spread_todo(func);
+}
+
+// 模糊测试块的输入带类型（|n: u16, p: Point|；不止一个也算）：不是原样的字节
+fn typed_fuzz(t: *const ast.TestDecl) bool {
+    return t.fuzz.len > 1 or (t.fuzz.len == 1 and t.fuzz[0].ty != null);
+}
+
+// 带类型的输入（syntax.md 第 18 节）：体的开头 std.core.diag.fuzz.begin(data)，每个参数 const 名字 = take(T, 是不是最后一个)
+fn fuzz_inputs(b: *Body, func: *hir.Function, t: *ast.TestDecl, body: *hir.Block) void {
+    const a = b.al();
+    const s = t.name_span;
+    const data = local_ref(b, func.params[0], s);
+    body.stmts.push(a, st(b, s, .{ .expr = call_std(b, "std.core.diag.fuzz", "begin", &.{}, &.{data}, b.at(s)) })).!;
+    for (t.fuzz, 0..) |p, k| {
+        const tn = p.ty orelse continue; // 报过了
+        const ty = resolve_type(b.ctx(), tn);
+        if (is_err(ty)) continue;
+        const cap = p.pattern;
+        const last = hir.Value{ .bool_ = k + 1 == t.fuzz.len };
+        const v = call_std(b, "std.core.diag.fuzz", "take", &.{ .{ .ty = ty }, last }, &.{}, b.at(cap.span));
+        const l = mem.create(a, hir.Local).!;
+        l.* = .{ .name = cap.name, .ty, .span = b.at(cap.span) };
+        body.stmts.push(a, var_stmt(b, cap.span, l, v)).!;
+        if (cap.name != "_") b.names.push(a, .{ .name = cap.name, .local = l }).!;
+    }
 }
 
 // 表测试的头 for (cases) |c|：cases 是数组或者指向数组的指针（组数编译期就知道，build.md 第 3 节），

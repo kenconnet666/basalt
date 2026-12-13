@@ -477,13 +477,14 @@ const Parser = struct {
         const raw = self.text(ns);
         const t = mem.create(self.a, TestDecl).!;
         t.* = .{ .name = unescape(self.a, raw[1 .. raw.len - 1], false), .name_span = self.since(ns), .is_bench };
-        if (is_fuzz) { // fuzz "名字" |data| { … }
+        if (is_fuzz) { // fuzz "名字" |data| { … } / 带类型的输入 |n: u16, s: []const u8| { … }
             if (self.cur() != .pipe) {
                 _ = self.error_expected("'|data|' after the fuzz block's name");
                 self.recover_top();
                 return null;
             }
-            t.fuzz = self.capture();
+            t.is_fuzz = true;
+            t.fuzz = self.lambda_params();
             if (self.cur() != .l_brace) {
                 _ = self.error_expected("'{' after '|data|'");
                 self.recover_top();
@@ -925,23 +926,27 @@ const Parser = struct {
     // |a, b: i32, .{ .x, .y }| 表达式 / |x| { 语句 } / || …
     fn lambda(self: *Parser) *Node {
         const start = self.pos;
-        var ps: List(LambdaParam) = .{};
-        if (!self.accept(.pipe2)) {
-            _ = self.expect(.pipe);
-            while (self.cur() != .pipe and self.cur() != .eof) {
-                const c = mem.create(self.a, Capture).!;
-                c.* = .{};
-                self.capture_item(c);
-                var p = LambdaParam{ .pattern = c };
-                if (self.accept(.colon)) p.ty = self.type_expr();
-                ps.push(self.a, p).!;
-                if (!self.accept(.comma)) break;
-            }
-            _ = self.expect(.pipe);
-        }
-        const lparams = ps.to_owned_slice(self.a).!;
+        const lparams = self.lambda_params();
         const body = if (self.cur() == .l_brace) self.block("") else self.expr(0);
         return self.make(self.since(start), .{ .lambda = .{ .params = lparams, .body } });
+    }
+
+    // |a, b: i32, .{ .x, .y }| / ||：lambda 和模糊测试块的参数
+    fn lambda_params(self: *Parser) []LambdaParam {
+        var ps: List(LambdaParam) = .{};
+        if (self.accept(.pipe2)) return &.{};
+        _ = self.expect(.pipe);
+        while (self.cur() != .pipe and self.cur() != .eof) {
+            const c = mem.create(self.a, Capture).!;
+            c.* = .{};
+            self.capture_item(c);
+            var p = LambdaParam{ .pattern = c };
+            if (self.accept(.colon)) p.ty = self.type_expr();
+            ps.push(self.a, p).!;
+            if (!self.accept(.comma)) break;
+        }
+        _ = self.expect(.pipe);
+        return ps.to_owned_slice(self.a).!;
     }
 
     fn type_prefix(self: *Parser) *Node {
@@ -1918,6 +1923,7 @@ test "自举的语法：仓库里的每个 .bsl（整个、截在三分之一和
     var bad: u32 = 0;
     for (files.items) |f| {
         const text = try io.read_file(io.blocking(), al, f);
+        if (lexer.stage0_syntax(text)) continue; // C++ 版的第 0 级分析不了的语法
         if (!(try same(al, &cc, f, text))) bad += 1;
         // 截在中间：没写完的声明、块、表达式（出错以后接着分析的路都走一遍）
         if (!(try same(al, &cc, f, text[0 .. text.len / 3]))) bad += 1;

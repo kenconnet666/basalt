@@ -2439,7 +2439,12 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   }
   ```
 
-  （第八批做了）`data` 是 `[]const u8`，体和测试块一样（`try`、`#expect`、`testing.allocator()`）。语料放在它所在的包的 `fuzz/<名字>/`
+  （第八批做了）`data` 是 `[]const u8`，体和测试块一样（`try`、`#expect`、`testing.allocator()`）。
+  带类型的输入（第十五批，做法自己定的，同 Go 的 `f.Fuzz(func(t, a int, s string))`、Rust 的 arbitrary）：`fuzz "…" |n: u16, p: Point, s: []const u8| { … }`，
+  参数写了类型（写了一个就都要写）时，输入的字节按类型切成值（`std.core.diag.fuzz`，测试构建里有模糊测试块时自动读进来）：
+  定长的（bool、整数、浮点、枚举、数组、结构体）从前面取、不够补 0，切片先取一个 u32 定长度（按剩下的字节收窄），最后一个参数是切片时拿走剩下的全部，
+  可选的、联合先取字节定是哪种，指针指着新分配的一个；切片、指针从这个线程的一个 Arena 分配，下一轮整个放掉（不算泄漏）。
+  同样的字节切出同样的值：语料、`basalt test`、`basalt fuzz` 照旧（块收的还是字节，开头切）。别的类型（函数、接口……）是编译错误。语料放在它所在的包的 `fuzz/<名字>/`
   （文件名里不能有的字符换成 `_`，中文照留）：
   - `basalt test`：语料里的每个文件跑一遍，各算一个测试（`json：…[crash-9f2c…]`）；还没有语料时拿空的输入跑一遍。
   - `basalt fuzz <文件> [--time=秒] [-- 名字片段]`：编一个模糊测试块交给 libFuzzer（程序里不止一个时用名字片段挑）。

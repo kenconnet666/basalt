@@ -383,6 +383,7 @@ pub const Program = struct {
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.core.diag.runner（导出 bs_test_main）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
+    fuzz_input: bool = false, // 读过 std.core.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: List(CWrap) = .{},
@@ -830,6 +831,12 @@ pub const Program = struct {
                 self.decimals = true;
                 const sp = &self.packages.items[self.std_package as usize];
                 _ = self.module(path_join(a, path_join(a, sp.source, "math"), "decimal.bsl"), .{}, self.std_package as u32, false);
+            }
+            // 测试构建里有模糊测试块：把 std.core.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
+            if (self.tests and !self.fuzz_input and self.std_package >= 0 and self.units.items[i].text.index_of("fuzz \"") != null) {
+                self.fuzz_input = true;
+                const sp = &self.packages.items[self.std_package as usize];
+                _ = self.module(path_join(a, path_join(a, sp.source, "diag"), "fuzz.bsl"), .{}, self.std_package as u32, false);
             }
         }
         return true;
@@ -1300,10 +1307,11 @@ fn word_char(c: u8) bool {
     return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
 }
 
-// 用例开头的注释里写了 // #stage0: skip（用了 C++ 版的第 0 级不认的写法，比如 f16）：和 C++ 版对照的测试不拿它对；
+// 用例开头的注释里写了 // #stage0: skip（用了 C++ 版的第 0 级不认的类型、内建，比如 f16）或者 // #stage0: syntax
+// （它连语法都分析不了，syntax/lexer.bsl 的 stage0_syntax）：和 C++ 版对照的测试不拿它对；
 // 写了 // #only: windows / linux 而不是这个平台的，在这里也不算（docs/build.md 第 3 节）
 pub fn stage0_skips(a: mem.Allocator, path: []const u8) bool {
-    return header_marker(a, path, "// #stage0: skip") != null or other_platform(a, path);
+    return header_marker(a, path, "// #stage0:") != null or other_platform(a, path);
 }
 
 // // #only: 写的不是这个平台

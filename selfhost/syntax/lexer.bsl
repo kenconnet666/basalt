@@ -825,6 +825,16 @@ import std.core.log;
 import std.core.testing;
 import ..capi;
 
+// 开头的注释里写了 // #stage0: syntax：用了 C++ 版的第 0 级分析不了的语法（带类型的模糊测试输入……），词法、语法、文档、格式化的对照不拿它比
+pub fn stage0_syntax(text: []const u8) bool {
+    var it = text.lines();
+    while (it.next()) |l| {
+        if (!l.starts_with("//")) return false;
+        if (l.starts_with("// #stage0: syntax")) return true;
+    }
+    return false;
+}
+
 // 两边的转储一样；不一样时打出第一行不一样的（name 是文件名或者用例的说明）
 fn same(a: mem.Allocator, cc: *const capi.Compiler, name: []const u8, text: []const u8) !bool {
     const mine = try dump(a, text);
@@ -880,6 +890,7 @@ test "自举的词法：仓库里的每个 .bsl（整个、截在三分之一和
     var bad: u32 = 0;
     for (files.items) |f| {
         const text = try io.read_file(io.blocking(), al, f);
+        if (stage0_syntax(text)) continue; // C++ 版的第 0 级分析不了的语法
         if (!(try same(al, &cc, f, text))) bad += 1;
         // 截在中间：没关上的字符串、注释、洞，半个 UTF-8 字符
         if (!(try same(al, &cc, f, text[0 .. text.len / 3]))) bad += 1;

@@ -828,15 +828,15 @@ pub const Emitter = struct {
             const t = f.test_decl orelse continue;
             if (t.is_bench != self.opts.benches) continue;
             const func = self.declare(f).func;
-            const plain = t.table == null and t.fuzz == null;
+            const plain = t.table == null and !t.is_fuzz;
             var flags: u32 = 0;
             for (t.attrs) |at| {
                 if (at.name == "slow") flags |= 1;
                 if (at.name == "serial") flags |= 2;
             }
             const span = Span{ .unit = f.unit, .begin = t.name_span.begin, .end = t.name_span.end };
-            const corpus = if (t.fuzz != null) self.string_global(self.corpus_dir(f.unit, t.name)) else none;
-            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.fuzz != null) func else none, corpus, self.i32_const(flags) };
+            const corpus = if (t.is_fuzz) self.string_global(self.corpus_dir(f.unit, t.name)) else none;
+            var vals = [_]?*llvm.Value{ self.string_global(t.name), if (plain) func else none, self.file_name(span), self.i32_const(self.line(span)), if (t.table != null) func else none, self.i32_const(f.test_cases), if (t.is_fuzz) func else none, corpus, self.i32_const(flags) };
             rows.push(self.a, api.const_struct_in_context(self.ctx, &vals, 9, 0)).!;
         }
         const init = api.const_array2(row_t, rows.items.ptr, rows.items.len);
