@@ -187,7 +187,8 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Add
         hints.socktype = 1;
         var res: ?*PosixAddrInfo = null;
         const r = posix_getaddrinfo(&name, null, &hints, &res);
-        if (r != 0) return if (r == -2 or r == -5) error.address_not_available else error.net_failed; // EAI_NONAME / EAI_NODATA
+        const not_found = if (posix.darwin) (r == 8 or r == 7) else (r == -2 or r == -5); // EAI_NONAME / EAI_NODATA（BSD 的是正数）
+        if (r != 0) return if (not_found) error.address_not_available else error.net_failed;
         defer posix_freeaddrinfo(res);
         var p = res;
         while (p) |ai| {
@@ -209,14 +210,14 @@ fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
 
 // sockaddr_in / sockaddr_in6 的字节 → Address（带它的端口；别的地址族是 null）
 pub fn sockaddr_address(b: *const [28]u8) ?Address {
-    const family = (b[0] as u16) | ((b[1] as u16) << 8);
+    const family = if (posix.darwin) (b[1] as u16) else (b[0] as u16) | ((b[1] as u16) << 8); // BSD：第一个字节是长度
     const port = ((b[2] as u16) << 8) | (b[3] as u16);
     var ip = #zero([16]u8);
     if (family == 2) {
         for (0..4) |k| ip[k] = b[4 + k];
         return Address{ .v6 = false, .ip, .port };
     }
-    if (family == (if (builtin.os == .windows) 23 else 10)) {
+    if (family == (ip_family(true) as u16)) {
         for (0..16) |k| ip[k] = b[8 + k];
         return Address{ .v6 = true, .ip, .port };
     }
@@ -225,7 +226,10 @@ pub fn sockaddr_address(b: *const [28]u8) ?Address {
 
 // struct addrinfo：Windows 和 Linux 的 canonname / addr 顺序不一样
 const WinAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: usize, canonname: ?[*]u8, addr: ?*const [28]u8, next: ?*WinAddrInfo };
-const PosixAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: u32, addr: ?*const [28]u8, canonname: ?[*]u8, next: ?*PosixAddrInfo };
+// macOS（BSD）的 canonname 在 addr 前面（同 Windows），Linux 的在后面
+const PosixAddrInfo = if (posix.darwin) BsdAddrInfo else LinuxAddrInfo;
+const LinuxAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: u32, addr: ?*const [28]u8, canonname: ?[*]u8, next: ?*LinuxAddrInfo };
+const BsdAddrInfo = struct { flags: i32, family: i32, socktype: i32, protocol: i32, addrlen: u32, canonname: ?[*]u8, addr: ?*const [28]u8, next: ?*BsdAddrInfo };
 
 pub const Socket = struct { handle: i64 };
 
@@ -338,9 +342,15 @@ pub const LocalStream = struct {
 pub const UnixAddr = struct { bytes: [110]u8, len: i32 };
 
 pub fn unix_sockaddr(path: []const u8) NetError!UnixAddr {
-    if (path.len == 0 or path.len >= 108) return error.address_not_available;
+    const max: usize = if (posix.darwin) 104 else 108; // sun_path 的大小
+    if (path.len == 0 or path.len >= max) return error.address_not_available;
     var u = UnixAddr{ .bytes = #zero([110]u8), .len = (path.len as i32) + 3 };
-    u.bytes[0] = 1;
+    if (posix.darwin) { // BSD：sun_len、sun_family 各一字节
+        u.bytes[0] = u.len as u8;
+        u.bytes[1] = 1;
+    } else {
+        u.bytes[0] = 1; // AF_UNIX（小端的 u16）
+    }
     for (path, 0..) |c, i| {
         if (c == 0) return error.address_not_available;
         u.bytes[2 + i] = c;
@@ -515,19 +525,24 @@ pub fn stream(s: $S, io: Io) Stream(S) {
 
 // ---------------------------------------------------------------- 两个版本共用的同步实现（事件版建套接字、绑地址也用它们）
 
-// sockaddr_in / sockaddr_in6 的字节（family 按小端的 u16、端口按网络字节序）
+// sockaddr_in / sockaddr_in6 的字节（端口按网络字节序）：Windows、Linux 开头是小端的 u16 地址族；
+// macOS（BSD）开头是一字节的长度（sin_len）、一字节的地址族（2026-12-13 修的：以前照 Linux 填，macOS 上绑、连、查端口都不对）
 pub const SockAddr = struct { bytes: [28]u8, len: i32 };
 
 pub fn to_sockaddr(a: Address) SockAddr {
-    var s = SockAddr{ .bytes = #zero([28]u8), .len = 16 };
-    const family: u16 = if (!a.v6) 2 else if (builtin.os == .windows) 23 else 10; // AF_INET / AF_INET6
-    s.bytes[0] = (family & 0xFF) as u8;
-    s.bytes[1] = (family >> 8) as u8;
+    var s = SockAddr{ .bytes = #zero([28]u8), .len = if (a.v6) 28 else 16 };
+    const family = ip_family(a.v6) as u16;
+    if (posix.darwin) {
+        s.bytes[0] = s.len as u8;
+        s.bytes[1] = family as u8;
+    } else {
+        s.bytes[0] = (family & 0xFF) as u8;
+        s.bytes[1] = (family >> 8) as u8;
+    }
     s.bytes[2] = (a.port >> 8) as u8;
     s.bytes[3] = (a.port & 0xFF) as u8;
     if (a.v6) {
         for (0..16) |k| s.bytes[8 + k] = a.ip[k];
-        s.len = 28;
     } else {
         for (0..4) |k| s.bytes[4 + k] = a.ip[k];
     }
@@ -540,7 +555,7 @@ pub fn new_socket(v6: bool) NetError!Socket {
 }
 
 fn ip_family(v6: bool) i32 {
-    return if (!v6) 2 else if (builtin.os == .windows) 23 else 10; // AF_INET / AF_INET6
+    return if (!v6) 2 else if (builtin.os == .windows) 23 else if (posix.darwin) 30 else 10; // AF_INET / AF_INET6
 }
 
 // 新的套接字：af 是地址族（AF_INET / AF_INET6 / AF_UNIX）、kind 是 SOCK_STREAM / SOCK_DGRAM、proto 是 IPPROTO_TCP / UDP / 0

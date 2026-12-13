@@ -35,6 +35,27 @@ if(WIN32)
     foreach(dll libLLVM-23.dll libc++.dll libunwind.dll)
         add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BASALT_TOOLCHAIN_BIN}/${dll} $<TARGET_FILE_DIR:basalt_lib>)
     endforeach()
+    # LLVM 用的分配器换成 mimalloc（用户 2026-12-13 定；VTune 量过：selfhost 不用缓存时 CPU 23 s 里 ucrt 的堆分配占 3.7 s）：
+    # 编 mimalloc.dll（override），旁边放它自带的 mimalloc-redirect.dll；basalt.exe 链接时把导入库放在最前面（build.ps1 的 --preload），
+    # 进程一起来就把 ucrtbase 的 malloc / free 换掉——后载的 libLLVM、libclang 的分配都走它（启动以后再载 mimalloc 不行，redirect 不接）
+    enable_language(C)
+    include(FetchContent)
+    set(MI_BUILD_SHARED ON CACHE BOOL "" FORCE)
+    set(MI_BUILD_STATIC OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
+    set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(MI_OVERRIDE ON CACHE BOOL "" FORCE)
+    set(MI_WIN_REDIRECT ON CACHE BOOL "" FORCE)
+    set(MI_NO_LIB_SUFFIX ON CACHE BOOL "" FORCE) # debug 预设下也叫 mimalloc.dll（不加 -debug）
+    set(MI_NO_DEBUG ON CACHE BOOL "" FORCE) # 不开它自己的断言：要的是快的分配器，查的是我们的代码
+    FetchContent_Declare(mimalloc
+        URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
+        URL_HASH SHA256=17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb)
+    FetchContent_MakeAvailable(mimalloc)
+    target_compile_options(mimalloc PRIVATE -O2) # debug 预设也按优化的编（放在后面，盖掉 -O0）
+    add_dependencies(basalt_lib mimalloc)
+    add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:mimalloc> $<TARGET_LINKER_FILE:mimalloc> ${mimalloc_SOURCE_DIR}/bin/mimalloc-redirect.dll $<TARGET_FILE_DIR:basalt_lib>)
 elseif(APPLE)
     enable_language(C) # LLVM 的 CMake 包在 macOS 上要查 C 的头文件（FindLibEdit 的 check_include_file）
     # LLVM 官方的 macOS 包同 Linux 的：静态链 LLVM 的库（libbasalt.dylib）；ld64 没有版本脚本，用 -u 把绑定用到的 LLVM C 接口链进来

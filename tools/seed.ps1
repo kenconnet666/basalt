@@ -73,8 +73,10 @@ if ($Update -or $Pack) {
     if (-not $From) { $From = Join-Path $Root 'build\win-debug' }
     $Exe = Join-Path $From 'basalt.exe'
     if (-not (Test-Path $Exe)) { throw "没有 $Exe（先 build.ps1 编出来）" }
-    # basalt.exe 要的：薄层 basalt.dll、llvm-c 的 libLLVM-23.dll、llvm-mingw 的 C++ 运行时（同 CMakeLists.txt 拷到旁边的那几个）
+    # basalt.exe 要的：薄层 basalt.dll、llvm-c 的 libLLVM-23.dll、llvm-mingw 的 C++ 运行时（同 CMakeLists.txt 拷到旁边的那几个）；
+    # 链了 mimalloc 的（build.ps1 的 --preload）还要 mimalloc.dll 和 mimalloc-redirect.dll
     $Files = @($Exe) + @('basalt.dll', 'libLLVM-23.dll', 'libc++.dll', 'libunwind.dll' | ForEach-Object { Join-Path $From $_ })
+    foreach ($dll in 'mimalloc.dll', 'mimalloc-redirect.dll') { if (Test-Path (Join-Path $From $dll)) { $Files += Join-Path $From $dll } }
     foreach ($f in $Files) { if (-not (Test-Path $f)) { throw "没有 $f" } }
     if ($Pack) {
         if (-not $Out) { throw "-Pack 要 -Out <zip>" }

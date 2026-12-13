@@ -11,6 +11,7 @@ import builtin;
 import std.core.c;
 import std.core.mem;
 import std.core.text.{LineIndex};
+import std.core.text.ascii;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
@@ -65,6 +66,9 @@ pub const Options = struct {
     // --objects=<目录>：出完目标文件就停，把这次的目标文件（在按内容的缓存里）拷到这个目录、不链接——macOS 的种子在 Linux 上交叉编出、
     // 到 macOS 上用系统的 SDK 和运行时一起链（GitHub CI 的 mac-seed 任务）
     objects_to: []const u8 = "",
+    // --preload=<库>:<符号>：这个库放在链接输入的最前面（Windows 是导入表的第一个 DLL、Linux 是第一个 DT_NEEDED：进程一起来先载它），
+    // 符号记成一定要有的（没人引用时链接器不链它）。编译器自己用它接 mimalloc（build.ps1），程序换整个进程的分配器也能用
+    preload: []const u8 = "",
     time_trace: bool = false, // --time-trace（同 clang 的 -ftime-trace）：各阶段和优化的每个 pass 的时间写成 <out_dir>/time-trace.json（Perfetto / chrome://tracing 看）
     dump_ir: bool = false, // basalt dump llvm（同 C++ 版）：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
     o2_again: bool = false, // release 档：每个模块优化完在拷贝上再过一遍 O2，还能再省 10% 以上的函数报出来、构建失败（llvm.md 第 7 节；不用缓存、不做 ThinLTO）
@@ -352,6 +356,20 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (thin) link_args.push(al, if (opts.target.os == .macos) fmt.alloc_print(al, $"-Wl,-cache_path_lto,{cache_root}/lto").! else fmt.alloc_print(al, $"-Wl,--thinlto-cache-dir={cache_root}/lto").!).!;
     const exe = mem.dupe(a, u8, exe_path).!;
     io.blocking().make_path(io.path.parent(exe)) catch {};
+    if (opts.preload.len != 0) {
+        const cut = opts.preload.last_index_of(":") orelse 0; // 路径里可能有盘符：按最后一个 : 分
+        if (cut <= 1 or cut + 1 >= opts.preload.len) {
+            io.eprintln($"error: --preload wants <library>:<symbol>, got {opts.preload}");
+            return .{ .ok = false };
+        }
+        const sym = opts.preload[cut + 1 ..];
+        // lld 按库的成员被拉进来的先后排导入表，--undefined 是读完文件才处理的：最前面放一个引用这个符号的小目标文件、紧跟着库，
+        // 处理到库时就把它拉进来（别的库都在目标文件后面）
+        const stub = preload_stub(al, tc, opts.target, cpu, cache_root, sym) orelse return .{ .ok = false };
+        objs.insert(al, 0, opts.preload[0..cut]).!;
+        objs.insert(al, 0, stub).!;
+        link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}").!).!;
+    }
     const stamp = link_stamp(al, tc, opts.target, cache.dir, objs.items, link_args.items, exe);
     const linked = same_link(al, exe, stamp) or blk: {
         tr.begin(al, "link", "");
@@ -1200,6 +1218,31 @@ fn same_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) bool {
 fn remember_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) void {
     const st = io.blocking().stat(exe) catch return;
     io.write_file(io.blocking(), fmt.alloc_print(al, $"{exe}.link").!, fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}").!) catch {};
+}
+
+// --preload 的小目标文件：只引用 sym（当数据取地址，函数、变量都行），编一次放在 <缓存>/preload/
+fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, cache_root: []const u8, sym: []const u8) ?[]const u8 {
+    for (sym) |ch| {
+        if (!ascii.is_ident(ch)) {
+            io.eprintln($"error: --preload: '{sym}' isn't a symbol name");
+            return null;
+        }
+    }
+    const dir = fmt.alloc_print(al, $"{cache_root}/preload").!;
+    const obj = fmt.alloc_print(al, $"{dir}/{t.name()}-{sym}.o").!;
+    if (io.exists(io.blocking(), obj)) return obj;
+    io.blocking().make_path(dir) catch {};
+    const src = fmt.alloc_print(al, $"{dir}/{t.name()}-{sym}.c").!;
+    io.write_file(io.blocking(), src, fmt.alloc_print(al, $"extern char {sym};\nchar *bs_preload_{sym} = &{sym};\n").!) catch {
+        io.eprintln($"error: can't write {src}");
+        return null;
+    };
+    var argv: List([]const u8) = .{};
+    defer argv.deinit(al);
+    argv.append_slice(al, &.{ tc.clang, "-O0", "-w" }).!;
+    target_args(al, t, cpu, &argv);
+    if (!compile_into(al, &argv, src, obj, "compiling the --preload reference")) return null;
+    return obj;
 }
 
 // 运行时的 C 源文件在另一个线程上编，和各模块同时（2026-12-13 量过：冷的构建、改了运行时以后，Windows 上 basalt_rt.c 一个就要 1.5 s，

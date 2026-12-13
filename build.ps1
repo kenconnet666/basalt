@@ -49,7 +49,9 @@ cmake "-DEXE=$Exe" -P (Join-Path $PSScriptRoot 'tools\unlock_exe.cmake')
 & $Seed build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Stage1
 if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Exe
+# basalt.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加
+$Preload = Join-Path $PSScriptRoot "build\$Preset\libmimalloc.dll.a"
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Exe "--preload=${Preload}:mi_version"
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
 Step 'build basalt (stage 2, by itself)'
 
