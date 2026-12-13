@@ -55,6 +55,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64/bin/clang++",
+        "CMAKE_C_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64/bin/clang",
         "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/LLVM-23.1.5-macOS-ARM64"
       }
     },
