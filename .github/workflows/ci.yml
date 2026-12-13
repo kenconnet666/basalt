@@ -44,7 +44,8 @@ jobs:
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
           df -h / /mnt
       - name: 装构建要的工具
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
       - name: 缓存下载好的工具链包（按 tools/toolchain.sh 里的版本）
         uses: actions/cache@v6
         with:
@@ -94,7 +95,8 @@ jobs:
           mkdir -p ~/.local/share/basalt
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
       - name: 装构建要的工具
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
       - name: 缓存下载好的工具链包
         uses: actions/cache@v6
         with:
@@ -171,7 +173,8 @@ jobs:
           mkdir -p ~/.local/share/basalt
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
       - name: 装构建要的工具
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
       - name: 缓存下载好的工具链包
         uses: actions/cache@v6
         with:
