@@ -1063,8 +1063,8 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
 }
 
 fn run_tool(al: mem.Allocator, argv: []const []const u8, what: []const u8) bool {
-    var res = process.run(io.blocking(), al, .{ .argv, .stdout = .pipe, .stderr = .pipe }) catch {
-        io.eprintln($"error: {what}: can't run {argv[0]}");
+    var res = process.run(io.blocking(), al, .{ .argv, .stdout = .pipe, .stderr = .pipe }) catch |err| {
+        io.eprintln($"error: {what}: can't run {argv[0]} ({err})");
         return false;
     };
     defer res.deinit(al);
