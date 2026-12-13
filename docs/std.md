@@ -309,6 +309,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
 - `group` 的块是贴进来的尾随块（块里的 `try` 带着错误跳出、先取消组）；`parallel_for` 的体要交给别的线程，写括号里的 lambda。
+- `parallel_reduce(pool, n, opts, init, |r, acc| { … }, |acc, part| { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
 - 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
 
