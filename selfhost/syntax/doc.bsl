@@ -2,12 +2,11 @@
 文档注释（第十三批“自举”的 ③：语法这一层的最后一块）：照 C++ 版的 compiler/syntax/doc.cpp 改写，写法见 doc.h——
 贴在声明上面的一段注释（一串整行的 //，或者 //* … *// 的块；中间可以隔着属性行，隔了空行就不是）就是它的文档，
 文件第一行代码之前最后一段没贴着声明的是模块的说明；正文是 Markdown，第一段是概要，
-行首的 @param / @return / @error / @example / @see 是块标签（像拼错了的也当标签，检查器报 S108；@example 在测试构建里编成测试，
-examples）。包里的测试把仓库里每个 .bsl 两边都取一遍、逐行比到全一样（C 接口的 bs_docs 给 C++ 版的）。字符串都从给的分配器分配（用 Arena）。
+行首的 @param / @return / @error / @example / @see 是块标签（像拼错了的也当标签，检查器报 S108）。
+包里的测试把仓库里每个 .bsl 两边都取一遍、逐行比到全一样（C 接口的 bs_docs 给 C++ 版的）。字符串都从给的分配器分配（用 Arena）。
 *//
 
 import std.core.mem;
-import std.core.fmt;
 import std.core.collections.{List};
 import .lexer.{Diags, block_mark, block_comment_end};
 import .ast.{Span, Node, FnDecl, FieldDecl};
@@ -67,8 +66,6 @@ pub const DocTag = struct {
     name: []const u8 = "", // @param、@error 的名字
     text: []const u8 = "", // 说明（几行的用 \n 连；@example 是原样的代码）
     span: Span = .{}, // 标签那一行
-    at: u32 = 0, // 文件里 @ 的位置
-    code: []Span = &.{}, // @example：每行代码在文件里的位置（去掉注释的记号以后的那段）
 };
 
 pub const DocComment = struct {
@@ -294,11 +291,10 @@ pub fn suggest_doc_tag(word: []const u8) []const u8 {
 
 // ---------------------------------------------------------------- 取文档
 
-// 文档的一行：去掉 // 和它后面的一个空格（块里的去掉共同的缩进）以后的文字，这一行在文件里的位置，文字从哪个字节开始
+// 文档的一行：去掉 // 和它后面的一个空格（块里的去掉共同的缩进）以后的文字，和这一行在文件里的位置
 const DocLine = struct {
     text: []const u8,
     span: Span,
-    at: u32,
 };
 
 fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
@@ -309,8 +305,6 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var tags: List(DocTag) = .{};
     var texts: List(List(u8)) = .{}; // 每个标签的说明，最后再定（同上，只放外层）
     defer texts.deinit(a);
-    var codes: List(List(Span)) = .{}; // 每个标签的代码行的位置（只有 @example 的有）
-    defer codes.deinit(a);
     var fence = false; // ``` 围起来的代码块里
     for (lines) |l| {
         const t = l.text;
@@ -323,7 +317,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
         const word: []const u8 = if (at_word) trimmed[1..n] else "";
         const known = known_tag(word);
         if (at_word and (known.len > 0 or suggest_doc_tag(word).len > 0)) {
-            var dt = DocTag{ .tag = if (known.len > 0) known else word, .span = l.span, .at = l.at + ((t.len - ltrim(t).len) as u32) };
+            var dt = DocTag{ .tag = if (known.len > 0) known else word, .span = l.span };
             var rest = ltrim(trimmed[n..]);
             if (dt.tag == "param" or dt.tag == "error" or dt.tag == "see") {
                 var k: usize = 0;
@@ -340,15 +334,12 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
             var txt: List(u8) = .{};
             put(a, &txt, rest);
             texts.push(a, txt).!;
-            codes.push(a, .{}).!;
             continue;
         }
         if (tags.items.len > 0) { // 标签后面的行接在它的说明后面（@example 照原样留缩进）
             const cur = &texts.items[texts.items.len - 1];
             if (cur.items.len > 0) put(a, cur, "\n");
-            const example = tags.items[tags.items.len - 1].tag == "example";
-            put(a, cur, if (example) t else trimmed);
-            if (example) codes.items[codes.items.len - 1].push(a, .{ .begin = l.at, .end = l.at + (t.len as u32) }).!;
+            put(a, cur, if (tags.items[tags.items.len - 1].tag == "example") t else trimmed);
             continue;
         }
         if (trimmed.len == 0 and !fence) {
@@ -361,10 +352,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     }
     for (tags.items, 0..) |*t, i| {
         t.text = trim_trailing_blank_lines(texts.items[i].items);
-        if (t.tag == "example") {
-            t.text = dedent(a, t.text);
-            t.code = codes.items[i].to_owned_slice(a).!;
-        }
+        if (t.tag == "example") t.text = dedent(a, t.text);
     }
     d.tags = tags.to_owned_slice(a).!;
     var np = paragraphs.items.len;
@@ -394,10 +382,7 @@ fn line_comment(line: []const u8) ?[]const u8 {
 
 fn make_line(f: *const Lines, line: u32, text: []const u8) DocLine {
     const begin = f.starts[line - 1];
-    const p = #int_from_ptr(text.ptr); // text 是这一行的一段
-    const base = #int_from_ptr(f.text.ptr);
-    const at = if (text.len > 0 and p >= base and p - base <= f.text.len) (p - base) as u32 else begin;
-    return .{ .text, .span = .{ .begin, .end = begin + (f.line_text(line).len as u32) }, .at };
+    return .{ .text, .span = .{ .begin, .end = begin + (f.line_text(line).len as u32) } };
 }
 
 // 块注释（open、close 是 //* 和 *// 那两行的行号）的正文：去掉共同的缩进，开头结尾的空行不要
@@ -484,101 +469,6 @@ pub fn doc_before(a: mem.Allocator, f: *const Lines, decl_begin: u32) ?DocCommen
     var line = f.line_of(decl_begin);
     while (line > 1 and trim(f.line_text(line - 1)).starts_with("@")) line -= 1; // 文档和声明之间的属性行
     return group_above(a, f, line);
-}
-
-// ---------------------------------------------------------------- 文档里的例子当测试（docs/build.md 第 3 节）
-
-// 一个模块的 @example 合成的测试源码（测试构建里当这个文件的一个附属模块，load.bsl 的 add_examples）：
-// 和原文一样长、换行在同样的地方，例子的代码在原来的字节位置上（去掉注释的记号），别的都换成空格；
-// 每个例子是一个 test 块：test""{ 写在 @example 那个词上，} 写在代码后面那行起第一个空着的地方（同一行后面可能是代码里的 // 注释）。
-// 这样诊断、调试信息、修复按原文件的位置算都对。owners 是每个测试属于谁（Rect.area；模块说明里的是 ""），按先后；没有例子是 null
-pub const Examples = struct {
-    text: []u8,
-    owners: [][]const u8,
-};
-
-const Found = struct {
-    tag: DocTag,
-    owner: []const u8,
-};
-
-pub fn examples(a: mem.Allocator, f: *const Lines, m: *const ast.Module) ?Examples {
-    if (f.text.index_of("@example") == null) return null;
-    var found: List(Found) = .{};
-    defer found.deinit(a);
-    if (module_doc(a, f)) |d| add_examples(a, &found, d, "");
-    collect_examples(a, f, m.decls, "", &found);
-    if (found.items.len == 0) return null;
-    for (1..found.items.len) |i| { // 按位置排（一般已经是）
-        var k = i;
-        while (k > 0 and found.items[k - 1].tag.at > found.items[k].tag.at) : (k -= 1) {
-            const t = found.items[k];
-            found.items[k] = found.items[k - 1];
-            found.items[k - 1] = t;
-        }
-    }
-    const n = f.text.len;
-    var out: List(u8) = .{};
-    for (f.text) |ch| out.push(a, if (ch == '\n' or ch == '\r') ch else ' ').!;
-    const owners = mem.alloc(a, []const u8, found.items.len).!;
-    var pending = false; // 上一个的 } 没地方放：和这个的开头写在一起
-    for (found.items, 0..) |x, k| {
-        owners[k] = x.owner;
-        const open: []const u8 = if (pending) "}test\"\"{" else "test\"\"{"; // @example 至少 8 个字节
-        pending = false;
-        mem.copy(out.items[x.tag.at .. x.tag.at + open.len], open);
-        var cursor = x.tag.at + (open.len as u32);
-        for (x.tag.code) |s| {
-            mem.copy(out.items[s.begin..s.end], f.text[s.begin..s.end]);
-            if (s.end > s.begin) cursor = s.end;
-        }
-        const limit: usize = if (k + 1 < found.items.len) f.starts[f.line_of(found.items[k + 1].tag.at) - 1] else n;
-        var p: usize = cursor;
-        while (p < n and f.text[p] != '\n') p += 1;
-        while (p < limit and out.items[p] != ' ') p += 1;
-        if (p < limit) {
-            out.items[p] = '}';
-        } else if (k + 1 < found.items.len) {
-            pending = true;
-        } else {
-            out.push(a, '}').!; // 文件在例子后面就完了：接在末尾（不挪前面的位置）
-        }
-    }
-    return .{ .text = out.to_owned_slice(a).!, .owners };
-}
-
-fn add_examples(a: mem.Allocator, out: *List(Found), d: DocComment, owner: []const u8) void {
-    for (d.tags) |t| {
-        if (t.tag == "example") out.push(a, .{ .tag = t, .owner }).!;
-    }
-}
-
-// 声明（函数、常量 / 变量，类型和接口里的也算）上面的文档里的例子
-fn collect_examples(a: mem.Allocator, f: *const Lines, decls: []*Node, outer: []const u8, out: *List(Found)) void {
-    for (decls) |d| {
-        switch (d.data) {
-            .fn_decl => |fd| {
-                if (fd.is_test) continue;
-                if (doc_before(a, f, d.span.begin)) |doc| add_examples(a, out, doc, qualified(a, outer, fd.name));
-            },
-            .var_decl => |v| {
-                if (v.name.len == 0) continue;
-                const name = qualified(a, outer, v.name);
-                if (doc_before(a, f, d.span.begin)) |doc| add_examples(a, out, doc, name);
-                if (v.value) |x| switch (x.data) {
-                    .container_type => |c| collect_examples(a, f, c.decls, name, out),
-                    .interface_type => |i| collect_examples(a, f, i.methods, name, out),
-                    else => {},
-                };
-            },
-            else => {},
-        }
-    }
-}
-
-fn qualified(a: mem.Allocator, outer: []const u8, name: []const u8) []const u8 {
-    if (outer.len == 0) return name;
-    return fmt.alloc_print(a, $"{outer}.{name}").!;
 }
 
 // 模块的说明：第一行代码之前最后一段注释（紧贴着声明的不算，紧贴着 import 的算）

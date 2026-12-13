@@ -139,7 +139,7 @@ fn place(p: *const load.Program, s: Span) []const u8 {
 pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!CaseResult {
     var p = load.Program.init(a);
     defer p.deinit();
-    p.tests = marked_test(a, path); // 按测试构建装（文档里的例子也编进来）
+    p.tests = marked_test(a, path); // 按测试构建装（有模糊测试块时要读进 std.core.diag.fuzz）
     if (!p.load(path)) return .{ .loaded = false, .ok = false, .why = "failed to load" };
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -188,11 +188,11 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
     for (w.diags.items) |d| {
         if (!ported(d.code) or inside(ranges.items, d.span) or (!hints and d.severity == .hint)) continue;
         var line: u32 = 0;
-        if (in_case(&p, d.span.unit)) {
+        if (d.span.unit == 0) {
             line = line_of(text, d.span.begin);
         } else {
             for (d.notes.items) |n| { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
-                if (in_case(&p, n.span.unit)) {
+                if (n.span.unit == 0) {
                     if (inside(ranges.items, n.span)) break;
                     line = line_of(text, n.span.begin);
                     break;
@@ -257,7 +257,7 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!Ca
     return .{ .ok = why.items.len == 0, .why = try mem.dupe(a, u8, why.items), .compared = expects.items.len as u32 };
 }
 
-// 用例写了 // #test（装模块之前要知道：测试构建才把文档里的例子编进来）
+// 用例写了 // #test（装模块之前要知道：测试构建才读进测试要的 std 模块）
 fn marked_test(a: mem.Allocator, path: []const u8) bool {
     const text = io.read_file(io.blocking(), a, path) catch return false;
     defer mem.free(a, text);
@@ -274,11 +274,6 @@ fn marked_test(a: mem.Allocator, path: []const u8) bool {
 fn directive(l: []const u8) ?[]const u8 {
     const at = l.index_of("// #") orelse return null;
     return l[at + 4 ..].trim();
-}
-
-// 落在用例文件里：它自己（第 0 个模块），或者它的文档例子合成的附属模块（位置和原文一样）
-fn in_case(p: *const load.Program, unit: u32) bool {
-    return unit == 0 or (unit < p.units.items.len and p.units.items[unit].host == 0);
 }
 
 // 一条诊断对上一条还没对上的期望（同一行、编号一样或者没写、说法里有写的那段）

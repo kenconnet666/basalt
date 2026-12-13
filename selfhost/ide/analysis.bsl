@@ -164,13 +164,7 @@ pub const Analysis = struct {
     }
 
     pub fn location(self: *const Analysis, a: mem.Allocator, s: Span, enc: Encoding) mem.Error!protocol.Location {
-        return .{ .uri = try lsp.path_to_uri(a, self.path_of(self.shown_unit(s.unit))), .range = self.range(s, enc) };
-    }
-
-    // 报在哪个文件上：文档例子的附属模块报在所在的文件上（例子的代码在同样的位置，换算出的行列一样）
-    pub fn shown_unit(self: *const Analysis, unit: u32) u32 {
-        const host = self.prog.units.items[unit].host;
-        return if (host != load.no_unit) host else unit;
+        return .{ .uri = try lsp.path_to_uri(a, self.path_of(s.unit)), .range = self.range(s, enc) };
     }
 
     pub fn span_text(self: *const Analysis, s: Span) []const u8 {
@@ -230,7 +224,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Err
     }
     for (an.w.diags.items) |*d| {
         if (d.severity == .note or !an.known(d.span)) continue;
-        try files.items[an.shown_unit(d.span.unit)].items.push(a, try diagnostic(an, a, d, enc));
+        try files.items[d.span.unit].items.push(a, try diagnostic(an, a, d, enc));
     }
     return files.to_owned_slice(a);
 }

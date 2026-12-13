@@ -73,11 +73,6 @@ pub fn collect_names(c: *Checker) void {
 // @allow(.种类)：按写法记下它管的范围——函数、常量 / 变量（顺带类型）、import、test、字段 / 变体 / 成员、循环，
 // 连同上面的属性和文档注释。实参不对的在查属性时报（allow_attr）
 fn collect_allows(c: *Checker) void {
-    if (c.src().host != load.no_unit) { // 文档例子：没用到的变量、结果不报（例子里常这样写）
-        var kinds: u32 = 0;
-        for ([_][]const u8{ "unused_result", "unused" }) |k| kinds |= (1 as u32) << (kind_index(k).? as u5);
-        c.w.allows[c.unit].push(c.al(), .{ .begin = 0, .end = c.src().text.len as u32, .kinds }).!;
-    }
     var lines: ?doc.Lines = null;
     var nodes: List(*ast.Node) = .{};
     defer nodes.deinit(c.al());
