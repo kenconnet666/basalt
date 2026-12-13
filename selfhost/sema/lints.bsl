@@ -10,8 +10,12 @@ import ..syntax.ast;
 import ..syntax.doc;
 
 pub fn finish_module(c: *Checker) void {
-    warn_imports(c);
-    warn_docs(c);
+    // 外部包的警告最后都丢掉：没用的 import、文档注释不查（每个模块各要遍历一遍语法树、建一遍行号表，
+    // 打印 hi 的小程序里 std 的几十个模块每次白算几毫秒）；删掉的写法报的是错误（S115），照查
+    if (!c.external()) {
+        warn_imports(c);
+        warn_docs(c);
+    }
     removed_forms(c);
 }
 

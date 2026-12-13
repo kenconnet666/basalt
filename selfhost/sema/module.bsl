@@ -60,7 +60,7 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
 
 // 同 C++ 的 Checker::collect_names
 pub fn collect_names(c: *Checker) void {
-    collect_allows(c); // 先于收名字：收名字时就报命名的警告
+    if (!c.external()) collect_allows(c); // 先于收名字：收名字时就报命名的警告（@allow 只管警告，外部包的警告最后都丢掉）
     collect(c);
 }
 

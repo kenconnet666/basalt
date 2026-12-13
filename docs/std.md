@@ -434,6 +434,12 @@ c.resume();                                          // 跑到下一次让出或
 - 文件监视（`std/core/io/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，
   路径相对监视的目录、`/` 分隔）；Windows 是 ReadDirectoryChangesW（事件版接完成端口），Linux 是 inotify（递归时给每个子目录加监视、新建的目录补上，
   事件版用 io_uring 读）；一批里连着的同一个文件的同一种变化只报一次；系统的缓冲满了报 `.overflow`（要重新扫）。
+  已知的问题（2026-12-13 发现）：Windows 的 ReadDirectoryChangesW 只报第一次调它以后的变化，`init` 和第一次 `next` 之间的会丢；
+  要改成 `init` 里就挂上第一次（overlapped，Io 的接口加一步），在那以前要紧接着的变化的用 `io.FileCache.watch` 那样建个临时文件确认。
+- 文件系统的缓存（`std/core/io/file_cache.bsl`，2026-12-13 给常驻的编译器加的）：`io.FileCache` 的 `read` / `stat` / `is_file` / `is_dir` / `read_dir`
+  结果记下来（读文件按大小和修改时间认，不存在也记），`watch(dir)` 以后 dir 下面没有变化通知就不再碰文件系统（每个目录一个线程等 `io.Watcher`，
+  有变化就把这个目录的代数加一）；给出去的内容归缓存，变了以后换下来的旧内容留到 `sweep`。通知是异步的（存盘以后马上读可能还是旧的）。
+  `watch` 在目录里建一个临时文件再删掉、等监视报上来才用这个目录（同 watchman 的 cookie；等不到、写不了就照常 stat）。
 - Future 和 select（`std/core/io/group.bsl`，用例 `run/futures`）：`io.future(io, a, f, args)` 并发地跑、`fut.wait()` 拿返回值（含错误）并放掉它、`fut.cancel()`；
   `io.select(io, a, &[_]io.Selectable{ … })` 给先做完的那个的下标。叫醒 select 的计数放在堆上、带引用计数（做完的一方从 Future 上 xchg 到它就持有一份），
   做完的一方不会往已经返回的 select 的栈上写；同一个 Future 同时只能在一个 select 里。

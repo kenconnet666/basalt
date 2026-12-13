@@ -211,12 +211,12 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
         if (v.len > 0) return v;
     }
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
-        if (io.is_file(io.blocking(), io.path.join(a, home, "std/core/index.bsl").!)) return io.path.join(a, home, "std/core").!;
+        if (is_file(io.path.join(a, home, "std/core/index.bsl").!)) return io.path.join(a, home, "std/core").!;
     }
     const exe = (process.exe_path(a) catch null) orelse return "";
     var d = io.path.parent(exe);
     while (d.len > 0) {
-        if (io.is_file(io.blocking(), io.path.join(a, d, "std/core/index.bsl").!)) return io.path.join(a, d, "std/core").!;
+        if (is_file(io.path.join(a, d, "std/core/index.bsl").!)) return io.path.join(a, d, "std/core").!;
         const up = io.path.parent(d);
         if (up == d) break;
         d = up;
@@ -227,9 +227,9 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
 // 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
 pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
     var dir: []const u8 = io.path.absolute(a, start).!;
-    if (!io.is_dir(io.blocking(), dir)) dir = io.path.parent(dir);
+    if (!is_dir(dir)) dir = io.path.parent(dir);
     while (true) {
-        if (io.is_file(io.blocking(), io.path.join(a, dir, "package.jsonc").!)) return dir;
+        if (is_file(io.path.join(a, dir, "package.jsonc").!)) return dir;
         const up = io.path.parent(dir);
         if (up.len == 0 or up == dir) return "";
         dir = up;
@@ -245,6 +245,22 @@ pub var file_cache: ?*io.FileCache = null;
 fn read_source(a: mem.Allocator, path: []const u8) io.FsError![]const u8 {
     if (file_cache) |fc| return fc.read(io.blocking(), path);
     return io.read_file(io.blocking(), a, path);
+}
+
+// 是文件 / 是文件夹 / 文件夹里的条目：常驻进程里经 file_cache（监视着的包里没有变化通知就不再问文件系统）
+fn is_file(path: []const u8) bool {
+    if (file_cache) |fc| return fc.is_file(io.blocking(), path);
+    return io.is_file(io.blocking(), path);
+}
+
+fn is_dir(path: []const u8) bool {
+    if (file_cache) |fc| return fc.is_dir(io.blocking(), path);
+    return io.is_dir(io.blocking(), path);
+}
+
+fn read_dir(a: mem.Allocator, dir: []const u8) []const io.DirEntry {
+    if (file_cache) |fc| return fc.read_dir(io.blocking(), dir) catch &.{};
+    return io.blocking().read_dir(a, dir) catch &.{};
 }
 
 // 常驻进程设上：按文件缓存解析的结果——文字没变（file_cache 对没变的文件给回同一块内存）就用上次的语法树和解析时的诊断。
@@ -359,8 +375,8 @@ pub const Program = struct {
     pub fn load(self: *Program, input: []const u8) bool {
         const a = self.al();
         // 测试构建（tests）可以给包的文件夹（同 C++ 版）：根包的文件都读进来，入口取 index.bsl，没有就是第一个文件
-        const folder = self.tests and io.is_dir(io.blocking(), input);
-        if (!folder and !io.is_file(io.blocking(), input)) {
+        const folder = self.tests and is_dir(input);
+        if (!folder and !is_file(input)) {
             self.failure = fmt.alloc_print(a, $"can't read {input}: no such file").!;
             return false;
         }
@@ -374,7 +390,7 @@ pub const Program = struct {
                 return false;
             }
             entry = io.path.join(a, input, "index.bsl").!;
-            if (!io.is_file(io.blocking(), entry)) {
+            if (!is_file(entry)) {
                 const all = self.package_files(self.packages.items[0].dir);
                 if (all.len == 0) {
                     self.failure = fmt.alloc_print(a, $"{input} has no .bsl files").!;
@@ -425,8 +441,10 @@ pub const Program = struct {
             }
             return i as u32;
         }
+        // 常驻进程监视包的目录（连子目录）：之后没改的构建不再一个个 stat 这里的文件
+        if (file_cache) |fc| fc.watch(io.blocking(), dir);
         const config = io.path.join(a, dir, "package.jsonc").!;
-        if (!io.is_file(io.blocking(), config)) {
+        if (!is_file(config)) {
             self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {io.path.display(a, dir).!}").!);
             return no_unit;
         }
@@ -644,7 +662,7 @@ pub const Program = struct {
         }
         if (url) |u| {
             ddir = packages.hash_dir(a, self.store, hash.?.string);
-            if (ddir.len == 0 or !io.is_dir(io.blocking(), ddir)) { // 仓库里还没有：下载（packages.bsl）
+            if (ddir.len == 0 or !is_dir(ddir)) { // 仓库里还没有：下载（packages.bsl）
                 io.eprintln($"basalt: fetching '{dname}' from {u.string}");
                 io.blocking().make_path(self.store) catch {};
                 var why: []const u8 = "";
@@ -685,7 +703,7 @@ pub const Program = struct {
             for (entries) |e| {
                 const p = io.path.join(a, d, e.name).!;
                 if (e.is_dir) {
-                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !io.is_file(io.blocking(), io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
+                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
                 } else if (e.name.ends_with(".bsl")) {
                     out.push(a, p).!;
                 }
@@ -700,7 +718,7 @@ pub const Program = struct {
         const a = self.al();
         const d = mem.create(a, Dir).!;
         d.* = .{};
-        const entries = io.blocking().read_dir(a, if (dir.len == 0) "." else dir) catch &.{};
+        const entries = read_dir(a, if (dir.len == 0) "." else dir);
         for (entries) |e| {
             if (e.is_dir) {
                 d.dirs.push(a, e.name).!;
@@ -1024,7 +1042,7 @@ pub const Program = struct {
     fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
         const a = self.al();
         const idx = io.path.join(a, self.packages.items[pkg].dir, "index.bsl").!;
-        if (!io.is_file(io.blocking(), idx)) {
+        if (!is_file(idx)) {
             self.err_at("S004", span, fmt.alloc_print(a, $"package '{self.packages.items[pkg].name}' has no index.bsl to import from").!);
             return false;
         }
