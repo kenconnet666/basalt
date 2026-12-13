@@ -142,6 +142,10 @@ jobs:
           "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o rt-objs/*.o -o "$seed/basalt"
           cp build/macos-debug/libbasalt.dylib "$seed/"
           BASALT_HOME="$PWD" "$seed/basalt" env
+      - name: 允许调试器起进程（lldb 经系统的 debugserver 起被调试的程序要开发者工具的授权，没人点确认时一直卡着）
+        run: |
+          sudo DevToolsSecurity -enable
+          sudo dseditgroup -o edit -a "$USER" -t user _developer
       - name: 构建、测试
         run: bash build.sh debug --test
 
