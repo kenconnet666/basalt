@@ -814,7 +814,7 @@ fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targ
     }
     out.push(al, obj).!;
     // Tracy 是 C++：按 C++ 链、运行时静态链进去；它要的系统库
-    link_args.append_slice(al, &.{ "--driver-mode=g++", "-static-libstdc++", "-static-libgcc" }).!;
+    link_args.append_slice(al, cxx_link_args(t)).!;
     if (t.is_windows()) {
         link_args.append_slice(al, &.{ "-lws2_32", "-ldbghelp", "-ladvapi32", "-luser32", "-lsecur32" }).!;
     } else {
@@ -898,6 +898,12 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
     return n;
 }
 
+// 按 C++ 链：C++ 的运行时静态链进去（产物只依赖系统的 C 运行时）；macOS 的 libc++ 是系统库，照常动态链（clang 在那里不认 -static-libgcc）
+fn cxx_link_args(t: platform.Target) []const []const u8 {
+    if (t.os == .macos) return &.{"--driver-mode=g++"};
+    return &.{ "--driver-mode=g++", "-static-libstdc++", "-static-libgcc" };
+}
+
 // clang 编 C / C++ 时按目标给的参数：三元组、指令集的基线、调试信息的格式（Windows 出 CodeView）/ 位置无关（Linux）
 fn target_args(al: mem.Allocator, t: platform.Target, cpu: platform.Cpu, argv: *List([]const u8)) void {
     argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, cpu.flag, t.c_flag() }).!;
@@ -968,7 +974,12 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     } else {
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-lm" }).!;
     }
-    return run_tool(al, argv.items, "linking");
+    if (!run_tool(al, argv.items, "linking")) return false;
+    if (t.os == .macos) { // Mach-O 的链接器不拷调试信息（留在目标文件里）：dsymutil 收进旁边的 .dSYM，lldb、ASan、panic 的回溯按它找 .bsl 的行
+        const dsymutil = fmt.alloc_print(al, $"{load.dir_of(tc.clang)}dsymutil").!;
+        return run_tool(al, &.{ dsymutil, exe }, "collecting the debug info (dsymutil)");
+    }
+    return true;
 }
 
 // 包里的 C / C++（syntax.md 第 17.1 节；同 C++ 版的 c_sources）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和
@@ -1041,7 +1052,7 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
             for (m.link) |x| link_args.push(al, fmt.alloc_print(al, $"-l{x}").!).!;
         }
     }
-    if (cxx) link_args.append_slice(al, &.{ "--driver-mode=g++", "-static-libstdc++", "-static-libgcc" }).!;
+    if (cxx) link_args.append_slice(al, cxx_link_args(opts.target)).!;
     // C 头文件模块的 static inline / 字段读写的包装：写成 .c 再编
     for (p.c_wraps.items) |wr| {
         io.blocking().make_path(c_dir) catch {};

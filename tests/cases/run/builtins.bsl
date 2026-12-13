@@ -67,7 +67,7 @@ pub fn main() void {
     io.println($"bits: {#ctz(8 as u32)} {#clz(9 as u32)} {#pop_count(0xf0 as u8)} {#ctz(0 as u64)} {#clz(0x7f as u8)} {#pop_count(-1 as i8)}");
 
     io.println($"minmax: {#min(-2 as i32, 5)} {#max(y, 9)} {#min(1.5 as f64, 2.5)} {#max(m, 7)}");
-    io.println($"builtin: {builtin.arch == "x86_64" or builtin.arch == "aarch64"} {builtin.os == .windows or builtin.os == .linux}"); // 编译期常量（import builtin）
+    io.println($"builtin: {builtin.arch == "x86_64" or builtin.arch == "aarch64"} {#tag_name(builtin.os).len != 0}"); // 编译期常量（import builtin；系统的名字按 #tag_name 看：别的系统也是 true）
 
     const f: f32 = 1.5;
     const back = #bit_cast(Pair, #bit_cast(u64, Pair{ .x = 1.5, .y = 2 }));

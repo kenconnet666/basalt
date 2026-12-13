@@ -144,6 +144,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         },
         .aes_round, .aes_last_round, .aes_inv_round, .aes_inv_last_round, .aes_inv_mix, .aes_keygen_assist => {
             add_target_feature(e, "+aes");
+            if (e.opts.platform.arch == .aarch64) return .{ .a = arm_aes(e, it.op, a0.?, if (v.len > 1) v[1].a else null) };
             return .{ .a = switch (it.op) {
                 .aes_round => e.call_intrinsic("llvm.x86.aesni.aesenc", &.{}, &.{ a0, v[1].a }),
                 .aes_last_round => e.call_intrinsic("llvm.x86.aesni.aesenclast", &.{}, &.{ a0, v[1].a }),
@@ -641,4 +642,44 @@ fn column(e: *Emitter, m: *llvm.Value, rows: u32, j: u32) *llvm.Value {
     const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, rows).!;
     for (ms, 0..) |*p, i| p.* = e.i32_const(j * rows + i as u32);
     return e.api.build_shuffle_vector(e.b, m, e.api.get_poison(e.api.type_of(m)), e.api.const_vector(ms.ptr, rows), "");
+}
+
+// aarch64 上照 AES-NI 的意思拼：AESE(s, k) 是 ShiftRows(SubBytes(s ^ k))、AESMC 是 MixColumns（AESD / AESIMC 是逆的），
+// 所以 aesenc(s, k) = AESMC(AESE(s, 0)) ^ k、aesenclast = AESE(s, 0) ^ k；aeskeygenassist 没有对应的指令：
+// 四列放同一个字时 ShiftRows 不动它，AESE(dup(X), 0) 的第 0 个字就是 SubWord(X)，RotWord（右转 8 位）和轮常数另外算
+fn arm_aes(e: *Emitter, op: hir.Intr, s: *llvm.Value, k: ?*llvm.Value) *llvm.Value {
+    const api = e.api;
+    const v16 = api.vector_type(e.int_t(8), 16);
+    const v4 = api.vector_type(e.int_t(32), 4);
+    const v2 = api.vector_type(e.int_t(64), 2);
+    const zero = api.const_null(v16);
+    const bytes = api.build_bit_cast(e.b, s, v16, "");
+    switch (op) {
+        .aes_round, .aes_last_round => {
+            var r = e.call_intrinsic("llvm.aarch64.crypto.aese", &.{}, &.{ bytes, zero });
+            if (op == .aes_round) r = e.call_intrinsic("llvm.aarch64.crypto.aesmc", &.{}, &.{r});
+            return api.build_xor(e.b, api.build_bit_cast(e.b, r, v2, ""), k.?, "");
+        },
+        .aes_inv_round, .aes_inv_last_round => {
+            var r = e.call_intrinsic("llvm.aarch64.crypto.aesd", &.{}, &.{ bytes, zero });
+            if (op == .aes_inv_round) r = e.call_intrinsic("llvm.aarch64.crypto.aesimc", &.{}, &.{r});
+            return api.build_xor(e.b, api.build_bit_cast(e.b, r, v2, ""), k.?, "");
+        },
+        .aes_inv_mix => return api.build_bit_cast(e.b, e.call_intrinsic("llvm.aarch64.crypto.aesimc", &.{}, &.{bytes}), v2, ""),
+        else => { // aes_keygen_assist：[SubWord(X1), RotWord(SubWord(X1)) ^ rcon, SubWord(X3), RotWord(SubWord(X3)) ^ rcon]
+            const words = api.build_bit_cast(e.b, s, v4, "");
+            const rcon = api.build_z_ext(e.b, k.?, e.int_t(32), "");
+            var out = api.get_undef(v4);
+            for ([_]u32{ 1, 3 }, 0..) |lane, i| {
+                var mask = [_]?*llvm.Value{ e.i32_const(lane), e.i32_const(lane), e.i32_const(lane), e.i32_const(lane) };
+                const dup = api.build_shuffle_vector(e.b, words, api.get_undef(v4), api.const_vector(&mask, 4), "");
+                const sub = e.call_intrinsic("llvm.aarch64.crypto.aese", &.{}, &.{ api.build_bit_cast(e.b, dup, v16, ""), zero });
+                const sw = api.build_extract_element(e.b, api.build_bit_cast(e.b, sub, v4, ""), e.i32_const(0), "");
+                const rot = e.call_intrinsic("llvm.fshr", &.{e.int_t(32)}, &.{ sw, sw, e.i32_const(8) });
+                out = api.build_insert_element(e.b, out, sw, e.i32_const((2 * i) as u32), "");
+                out = api.build_insert_element(e.b, out, api.build_xor(e.b, rot, rcon, ""), e.i32_const((2 * i + 1) as u32), "");
+            }
+            return api.build_bit_cast(e.b, out, v2, "");
+        },
+    }
 }

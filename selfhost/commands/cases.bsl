@@ -270,14 +270,21 @@ const Spec = struct {
     skip: ?[]const u8 = null, // 这一步还不跑的（别的平台的、thread 的消毒器不在 Linux 上、交叉编译还跑不了的）
 };
 
-// // #only: 后面第一个词说的是不是这个目标：系统（windows、linux）、架构（x86_64、aarch64）或者短名字（aarch64-linux）
+// #only: 后面的一个或者几个词（逗号隔开，之后是说明）：系统（windows / linux / macos / android）、架构（x86_64 / aarch64）、
+// 目标的短名字（aarch64-linux）；有一个对上就跑
 fn on_platform(t: platform.Target, text: []const u8) bool {
-    var n: usize = 0;
-    while (n < text.len and (tag_char(text[n]) or text[n] == '-')) n += 1;
-    const w = text[0..n];
-    const os = if (t.is_windows()) "windows" else "linux";
     const arch = if (t.arch == .aarch64) "aarch64" else "x86_64";
-    return w == os or w == arch or w == t.name();
+    var rest = text;
+    while (true) {
+        rest = rest.trim_start();
+        var n: usize = 0;
+        while (n < rest.len and (tag_char(rest[n]) or rest[n] == '-')) n += 1;
+        const w = rest[0..n];
+        if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name())) return true;
+        rest = rest[n..].trim_start();
+        if (rest.len == 0 or rest[0] != ',') return false;
+        rest = rest[1..];
+    }
 }
 
 fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec {
