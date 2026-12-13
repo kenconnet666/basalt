@@ -216,6 +216,10 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
             continue;
         }
         const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) orelse iface_default(b, it, i, t);
+        if (it.name == "std.core.mem.Allocator") { // 分配器的 alloc / free（同 C++ 版）
+            if (m.name == "alloc") f.alloc_kind = .alloc;
+            if (m.name == "free") f.alloc_kind = .free;
+        }
         slots.push(b.al(), f).!;
     }
     const mi = mem.create(b.al(), hir.MakeIface).!;

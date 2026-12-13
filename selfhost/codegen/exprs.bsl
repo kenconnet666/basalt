@@ -460,7 +460,7 @@ fn vector_init(e: *Emitter, x: *hir.Expr, elems: []*hir.Expr) *llvm.Value {
     }
     if (all_const) return e.api.const_vector(xs.ptr, xs.len as u32);
     var v = e.api.get_poison(e.value_type(x.ty));
-    for (xs, 0..) |el, i| v = e.api.build_insert_element(e.b, v, el, e.i32_const(i as u32), "");
+    for (xs, 0..) |el, i| v = e.api.build_insert_element(e.b, v, el, e.i64_const(i), ""); // 下标同 C++ 版用 i64（LLVM 规范化的写法）
     return v;
 }
 
@@ -600,9 +600,11 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
 // ---------------------------------------------------------------- 调用
 
 pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
-    const info = e.declare(c.callee);
+    const info = e.declare(c.callee).*; // 拷一份：生成实参时会声明别的函数，表长了就挪地方
     if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.?.data.function, info.func, c.args, dst);
-    return call_with(e, info.ty, info.func, info.sret, c.callee.ty.?.data.function.ret, c.args, null, dst);
+    const r = call_with(e, info.ty, info.func, info.sret, c.callee.ty.?.data.function.ret, c.args, null, dst);
+    if (e.last_call) |ci| e.param_attrs(ci, true, c.callee.ty.?.data.function, info.sret, info.first); // 同 C++ 版：调用上带着函数的属性
+    return r;
 }
 
 // s.name()：从函数表里取出槽，第一个实参是接口值的上下文
@@ -624,7 +626,11 @@ fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
     }
     var sret = false;
     const fty = e.lower_fn(c.lowered.data.function, &sret, null);
-    return call_with(e, fty, v.a.?, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
+    const r = call_with(e, fty, v.a.?, sret, c.lowered.data.function.ret, c.args, if (c.closure) v.b else null, dst);
+    if (sret) { // 同 C++ 版：经值调时调用上只标 sret
+        if (e.last_call) |ci| e.api.add_call_site_attribute(ci, 1, e.type_attr("sret", e.mem_type(c.lowered.data.function.ret)));
+    }
+    return r;
 }
 
 // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）

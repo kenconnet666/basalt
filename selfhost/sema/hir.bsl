@@ -33,6 +33,8 @@ pub const Int = struct {
 // 泛型实例的绑定：参数名 → 实参（类型参数是 .ty）
 pub const Env = HashMap([]const u8, Value);
 
+pub const AllocKind = enum { none, alloc, free };
+
 pub const Function = struct {
     decl: *ast.FnDecl,
     owner: ?*Type = null, // 方法：所属的类型
@@ -80,6 +82,7 @@ pub const Function = struct {
     type_result: ?*Type = null, // 类型函数的实例：跑出来的类型（同一个实例只跑一次）
     making: bool = false, // 类型函数的实例正在跑（又要自己的结果是错）
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
+    alloc_kind: AllocKind = .none, // 放进 std.core.mem.Allocator 函数表的 alloc / free：生成时标分配函数的属性（优化器认得出分配和释放）
     site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
 };
 

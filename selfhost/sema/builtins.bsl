@@ -54,6 +54,22 @@ pub const builtin_names = [_][]const u8{
 };
 
 pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
+    const e = builtin_inner(b, n, bc, expected);
+    // LSP：出错的内建常是一个实参不对就返回了、后面的没查（占位的实例里最常见）：实参都试查一遍，里面的名字照样着色、能跳
+    const w = b.x.c.w;
+    if ((w.opts.index != null or w.opts.probe != null) and is_err(e.ty)) {
+        for (bc.args) |x| {
+            if (x.data == .enum_lit) { // .xchg、.acquire：没有期望的类型时查不出是谁的成员，照内建的名字着色
+                if (w.opts.index != null) code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }, fmt.alloc_print(b.al(), $".{x.data.enum_lit} (#{bc.name})").!, .enum_member, .{});
+            } else {
+                shadow_expr(b, x);
+            }
+        }
+    }
+    return e;
+}
+
+fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     _ = expected;
     const tt = b.tt();
     const name = bc.name;

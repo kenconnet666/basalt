@@ -1182,7 +1182,7 @@ pub const Emitter = struct {
             return self.api.const_vector(xs.ptr, n);
         }
         const vt = self.api.vector_type(self.api.type_of(x), n);
-        const one = self.api.build_insert_element(self.b, self.api.get_poison(vt), x, self.i32_const(0), "");
+        const one = self.api.build_insert_element(self.b, self.api.get_poison(vt), x, self.i64_const(0), "");
         return self.api.build_shuffle_vector(self.b, one, self.api.get_poison(vt), self.api.const_null(self.api.vector_type(self.int_t(32), n)), "");
     }
 
@@ -1209,6 +1209,17 @@ pub const Emitter = struct {
 
     pub fn br(self: *Emitter, to: *llvm.BasicBlock) void {
         _ = self.api.build_br(self.b, to);
+    }
+
+    // !prof !{"branch_weights", …}
+    pub fn branch_weights(self: *Emitter, inst: *llvm.Value, ws: []const u32) void {
+        var ops: [8]?*llvm.Metadata = undefined;
+        const tag = "branch_weights";
+        ops[0] = self.api.md_string_in_context2(self.ctx, tag.ptr, tag.len);
+        for (ws, 0..) |w, i| ops[i + 1] = self.api.value_as_metadata(self.i32_const(w));
+        const md = self.api.md_node_in_context2(self.ctx, &ops, ws.len + 1);
+        const prof = "prof";
+        self.api.set_metadata(inst, self.api.get_md_kind_id_in_context(self.ctx, prof.ptr, prof.len as u32), self.api.metadata_as_value(self.ctx, md));
     }
 
     pub fn cond_br(self: *Emitter, cond: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock) void {
@@ -1247,6 +1258,65 @@ pub const Emitter = struct {
             self.fn_attr(f, "cold");
         }
         return .{ .func = f, .ty = fty };
+    }
+
+    // basalt 之间的调用约定给优化器的保证（同 C++ 版）：sret 不和别的重叠；标量都有值（noundef）、指针不为空且指着整个值、bool 是 zext；
+    // 传地址的结构体等是调用方拷的一份——只读、不重叠、不被存起来
+    // on_call：标在调用上（同 C++ 版直接调用时带上函数的属性表；优化器有的地方只看调用上的）
+    pub fn param_attrs(self: *Emitter, subject: *llvm.Value, on_call: bool, ft: types.FnInfo, sret: bool, first: []const u32) void {
+        const put: Fn(u32, *llvm.Attribute) void = |at, attr| if (on_call) self.api.add_call_site_attribute(subject, at, attr) else self.api.add_attribute_at_index(subject, at, attr);
+        if (sret) {
+            put(1, self.type_attr("sret", self.mem_type(ft.ret)));
+            put(1, self.enum_attr("noalias"));
+            put(1, self.int_attr("align", self.align_of(ft.ret)));
+        }
+        for (ft.params, 0..) |pt, i| {
+            const at = first[i] + 1; // 属性的下标：0 是返回值，参数从 1 起
+            switch (self.cat(pt)) {
+                .scalar => {
+                    put(at, self.enum_attr("noundef"));
+                    if (pt.data == .pointer and !pt.data.pointer.many and self.cat(pt.data.pointer.elem) != .none) {
+                        const elem = pt.data.pointer.elem;
+                        put(at, self.enum_attr("nonnull"));
+                        put(at, self.int_attr("dereferenceable", self.size_of(elem)));
+                        put(at, self.int_attr("align", self.align_of(elem)));
+                    }
+                    if (pt.data == .bool_) put(at, self.enum_attr("zeroext"));
+                },
+                .pair => { // 没有值的 ?T 里的值是 0（不是 undef），所以两半都能标 noundef
+                    const parts = self.pair_parts(pt);
+                    put(at, self.enum_attr("noundef"));
+                    put(at + 1, self.enum_attr("noundef"));
+                    if (parts[0].is_bool) put(at, self.enum_attr("zeroext"));
+                    if (parts[1].is_bool) put(at + 1, self.enum_attr("zeroext"));
+                },
+                .aggregate => { // 参数不能改：调用方拷一份传地址
+                    for ([_][]const u8{ "noundef", "noalias", "readonly", "nonnull" }) |name| put(at, self.enum_attr(name));
+                    put(at, self.int_attr("captures", 0)); // captures(none)
+                    put(at, self.int_attr("dereferenceable", self.size_of(pt)));
+                    put(at, self.int_attr("align", self.align_of(pt)));
+                },
+                .none => {},
+            }
+        }
+    }
+
+    // 分配器的 alloc(self, n, align) / free(self, p, n, align)：优化器认得出分配和释放（同 C++ 版，LLVM 的 allockind / allocsize）
+    fn alloc_attrs(self: *Emitter, func: *llvm.Value, kind: hir.AllocKind, first: []const u32) void {
+        const alloc_kind_alloc: u64 = 1; // llvm::AllocFnKind
+        const alloc_kind_free: u64 = 4;
+        const alloc_kind_uninitialized: u64 = 8;
+        const alloc_kind_aligned: u64 = 32;
+        if (kind == .alloc) {
+            self.api.add_attribute_at_index(func, attribute_function_index, self.int_attr("allockind", alloc_kind_alloc | alloc_kind_uninitialized | alloc_kind_aligned));
+            // allocsize(n)：高 32 位是大小的参数，低 32 位是个数的参数（没有是 0xFFFFFFFF）
+            self.api.add_attribute_at_index(func, attribute_function_index, self.int_attr("allocsize", (first[1] as u64) << 32 | 0xFFFF_FFFF));
+            self.api.add_attribute_at_index(func, first[2] + 1, self.enum_attr("allocalign"));
+        } else {
+            self.api.add_attribute_at_index(func, attribute_function_index, self.int_attr("allockind", alloc_kind_free));
+            self.api.add_attribute_at_index(func, first[1] + 1, self.enum_attr("allocptr"));
+        }
+        self.str_attr(func, "alloc-family", "bs.Allocator");
     }
 
     pub fn call_rt(self: *Emitter, f: RtFn, args: []const ?*llvm.Value) *llvm.Value {
@@ -1300,7 +1370,8 @@ pub const Emitter = struct {
         if (self.api.get_type_kind(self.api.type_of(ok)) == .vector) ok = self.call_intrinsic("llvm.vector.reduce.and", &.{self.api.type_of(ok)}, &.{ok});
         const pass = self.new_block("check.ok");
         const bad = self.new_block("check.fail");
-        self.cond_br(ok, pass, bad);
+        const br = self.api.build_cond_br(self.b, ok, pass, bad);
+        self.branch_weights(br, &.{ (1 << 20) - 1, 1 }); // 同 C++ 版的 createLikelyBranchWeights：检查几乎总是过
         self.at_end(bad);
         fail();
         _ = self.api.build_unreachable(self.b);
@@ -1400,6 +1471,8 @@ pub const Emitter = struct {
         if (f.hot) self.fn_attr(func, "hot");
         if (f.section.len != 0) self.api.set_section(func, self.z(f.section));
         if (f.target_features.len != 0) self.str_attr(func, "target-features", f.target_features); // @target("avx512f")：已经是 +avx512f 的样子
+        if (f.alloc_kind != .none) self.alloc_attrs(func, f.alloc_kind, first.items);
+        self.param_attrs(func, false, ft, sret, first.items);
         self.fns.put(self.a, f, .{ .func, .ty = fty, .sret, .first = first.to_owned_slice(self.names.allocator()).! }).!;
         return self.fns.get_ptr(f).?;
     }

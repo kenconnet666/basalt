@@ -1801,7 +1801,10 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         const from = o orelse continue;
         for (0..total) |i| seqs[k].push(b.al(), mk(b, tt.usize_t(), f.operands[k].span, .{ .int = from + (i as i512) })).!;
     }
-    if (total == 0) mark_used_in(b, f.body); // 一遍都不转（空的 #fields）：体不查，里面的名字算用过
+    if (total == 0) { // 一遍都不转（空的 #fields、占位的类型）：体不查，里面的名字算用过；LSP 照样试查一遍要里面的名字（捕获的类型不知道）
+        mark_used_in(b, f.body);
+        shadow_loop(b, f.body, f.captures);
+    }
     const all = new_while(b); // break 的去处
     all.once = true;
     const group = new_block(b, n.span);
@@ -3006,14 +3009,19 @@ fn ct_leaves(b: *Body, e: *hir.Expr) bool {
 // 报的错、要生成和要查体的函数、登记的局部变量都去掉（同 C++ 版的 shadow_check）；按运行时的分支查（里面改不了 comptime var，
 // 不然会改掉真走的代码看到的值）
 pub fn shadow_check(b: *Body, n: *ast.Node) void {
-    shadow(b, n, true);
+    shadow(b, n, true, &.{});
 }
 
 pub fn shadow_expr(b: *Body, n: *ast.Node) void {
-    shadow(b, n, false);
+    shadow(b, n, false, &.{});
 }
 
-fn shadow(b: *Body, n: *ast.Node, is_stmt: bool) void {
+// inline for 一遍都不转时的体：捕获登记成类型是错误的局部变量
+fn shadow_loop(b: *Body, n: *ast.Node, caps: []ast.Capture) void {
+    shadow(b, n, true, caps);
+}
+
+fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
     const w = b.x.c.w;
     if (w.opts.index == null and w.opts.probe == null) return;
     const mark = w.mark();
@@ -3031,7 +3039,14 @@ fn shadow(b: *Body, n: *ast.Node, is_stmt: bool) void {
     defer b.runtime_depth -= 1;
     if (is_stmt) {
         b.push_scope();
+        for (caps) |*cap| {
+            if (!cap.destructure and cap.name != "_") _ = declare_local(b, cap.name, cap.span, b.tt().error_t, false);
+        }
+        const w0 = new_while(b); // 体里的 break / continue 有地方去
+        w0.once = true;
+        if (caps.len != 0) b.loops.push(b.al(), .{ .label = "", .w = w0, .is_block = false, .iter = w0 }).!;
         _ = branch(b, n);
+        if (caps.len != 0) _ = b.loops.pop();
         b.pop_scope();
     } else {
         _ = check(b, n, null);

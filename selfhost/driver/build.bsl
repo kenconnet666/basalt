@@ -57,6 +57,8 @@ pub const Options = struct {
     fuzz: ?[]const u8 = null, // basalt fuzz：名字里有它的那个模糊测试块按 libFuzzer 的入口编（fuzz.bsl；加 ASan，同 clang 的 -fsanitize=fuzzer,address）
     remarks: bool = false, // 收优化备注（--release --remarks、LSP）：Result.remarks；收的时候不用缓存、不做 ThinLTO（备注在模块的管线里出）
     compile_only: bool = false, // 出完目标文件就停，不链接（LSP 收备注）
+    dump_ir: bool = false, // basalt dump llvm（同 C++ 版）：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
+    o2_again: bool = false, // release 档：每个模块优化完在拷贝上再过一遍 O2，还能再省 10% 以上的函数报出来、构建失败（llvm.md 第 7 节；不用缓存、不做 ThinLTO）
 };
 
 // 查完的钩子：(ctx, 装好的程序, 查完的整个程序或者空的)
@@ -224,7 +226,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     api.dispose_target_machine(probe);
     // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
     // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-    const thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks;
+    const thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir;
     // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
     const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
     const kind = fmt.alloc_print(al, $"{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
@@ -250,7 +252,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (!compile_all(&work, &objs, al)) return .{ .ok = false };
     prune_cache(al, cache.dir);
     if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
-    if (opts.compile_only) return .{ .ok = true, .remarks = sorted_remarks(a, remarks.list.items) };
+    if (opts.compile_only or opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, remarks.list.items) };
     if (opts.patch.len != 0) {
         var pr = link_patch(a, al, tc, objs.items, opts);
         if (pr.ok) hot_info(a, &pr, &p, &w, on_reload);
@@ -473,7 +475,7 @@ fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
     const results = mem.alloc(al, ?[]const u8, n).!;
     for (results) |*r| r.* = null;
     work.results = results;
-    const want = if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16);
+    const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
     var threads: List(thread.Thread(void)) = .{};
     defer threads.deinit(al);
@@ -553,7 +555,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
     if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
-    const fresh = opts.on_module != null or work.remarks != null; // 要的是这次优化的过程：不用缓存
+    const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
     if (!opts.emit_llvm and !fresh and toolchain.exists(cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
@@ -568,6 +570,20 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         return null;
     };
     if (work.remarks_only) return "";
+    if (opts.dump_ir) {
+        const text = api.print_module_to_string(m) orelse return "";
+        defer api.dispose_message(text);
+        if (w.prog.units.items.len > 1) io.println($"; ---- module {w.prog.units.items[unit].prefix}");
+        io.print(c.span(text));
+        return "";
+    }
+    if (opts.o2_again and opts.release) {
+        const shrunk = target.o2_again(api, al, m, tm);
+        if (shrunk.len != 0) {
+            io.eprintln($"error: o2-again: a second -O2 still shrinks {w.prog.units.items[unit].prefix}:\n{shrunk}");
+            return null;
+        }
+    }
     if (opts.hot) target.expose_hot(api, m);
     if (opts.on_module) |h| {
         if (!h.f(h.ctx, unit, work.l, m)) return ""; // 这个模块不出目标文件

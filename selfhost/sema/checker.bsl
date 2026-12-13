@@ -237,6 +237,7 @@ pub const Checker = struct {
     thunks: HashMap(*hir.Function, *hir.Function) = .{}, // 具名函数交给 Fn 时的转接函数（每个模块一份）
     defaults: HashMap([]const u8, *hir.Function) = .{}, // 接口的默认实现按具体的类型展开的（键是方法的声明和类型）
     ambiguous: Set([]const u8) = .{}, // 报过歧义的名字（S003 只报一次）
+    fallback_depth: u32 = 0, // LSP：出错的调用再试查实参套了几层（exprs.bsl 的 check；限三层）
     placeholders: u32 = 0, // LSP：造过几个占位的类型（code_index.bsl 的 instantiate_unused；名字里带序号）
     placeholder_done: Set(u64) = .{}, // 造过占位实例的泛型（声明的地址；每个最多一次）
     exporting_globs: bool = false, // 正在经 pub import x.* 找（两个模块互相转出时不绕圈）

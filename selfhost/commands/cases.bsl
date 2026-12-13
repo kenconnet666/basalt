@@ -4,7 +4,8 @@ basalt test-cases [--slow] [路径里的一段…]（docs/compiler.md 第 5 节�
 run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器、--profile、覆盖率、fuzz、run --hot 的写法见 Spec）。
 期望的写法同 C++ 版（cases.cpp 的开头）；_ 开头的文件和目录是给别的用例 import 的，有 package.jsonc 的目录只有 main.bsl 是用例。
 // #slow 的不进默认的一遍（--slow 才跑）；几个用例同时跑（线程数 BASALT_TEST_JOBS，不然逻辑核数），fuzz 和 --hot 的放在最后一个个跑，
-结果按名字的顺序打。C++ 版的 --o2-again（优化完再过一遍 O2 的自查）还没搬过来：照旧用 C++ 版的 basalt 跑。
+结果按名字的顺序打。--o2-again：只把 run/ 的按 release 编、每个模块优化完再过一遍 O2 不该再变小（llvm.md 第 7 节；不跑；
+插桩的不查，// #o2-again: skip 原因 的跳过）。
 *//
 
 import builtin;
@@ -27,14 +28,14 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     defer arena.deinit();
     const al = arena.allocator();
     var slow = false;
+    var o2 = false;
     var filters: List([]const u8) = .{};
     defer filters.deinit(al);
     for (args) |x| {
         if (x == "--slow") {
             slow = true;
         } else if (x == "--o2-again") {
-            io.eprintln("error: --o2-again isn't in the self-hosted compiler yet; run it with the C++ basalt");
-            return 2;
+            o2 = true;
         } else {
             filters.push(al, x).!;
         }
@@ -52,7 +53,7 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (hit) picked.push(al, f).!;
     }
     picked.items.sort_by(|x, y| mem.less(x.*, y.*));
-    const t = run_all(a, root, picked.items, slow);
+    const t = run_all(a, root, picked.items, slow, o2);
     io.println($"test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     return if (t.failed == 0) 0 else 1;
 }
@@ -60,7 +61,8 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 pub const Tally = struct { passed: u32 = 0, failed: u32 = 0, skipped: u32 = 0 };
 
 // 用例的输出目录：两个平台在同一个工作区里跑（WSL 读 Windows 的目录），各用各的
-fn cases_out() []const u8 {
+fn cases_out(o2: bool) []const u8 {
+    if (o2) return if (builtin.os == .windows) "basalt-out/selfhost-cases-windows-o2" else "basalt-out/selfhost-cases-linux-o2";
     return if (builtin.os == .windows) "basalt-out/selfhost-cases-windows" else "basalt-out/selfhost-cases-linux";
 }
 
@@ -84,11 +86,11 @@ fn collect_cases(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) voi
 }
 
 // 一个用例的结果：要打的那几行（gpa 分配，跑它的线程上做的）
-const Kind = enum { pass, fail, skip };
+const Kind = enum { pass, fail, skip, none }; // none：这一遍不管它（--o2-again 只查 run/），不算数也不打
 const Outcome = struct { kind: Kind, text: []u8, seconds: f64 = 0 };
 
 // 跑这些用例：几个线程同时跑，结果按先后打；fuzz、--hot 的放在最后一个个跑
-pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, slow: bool) Tally {
+pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, slow: bool, o2: bool) Tally {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -105,7 +107,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, sl
     if (process.env_var(al, "BASALT_TEST_JOBS") catch null) |v| jobs = #max(1, fmt.parse_int(usize, v, 10) catch jobs);
     const results = mem.alloc(al, ?Outcome, files.len).!;
     for (results) |*r| r.* = null;
-    var pool = Pool{ .root, .files, .slow, .order = pooled.items, .results };
+    var pool = Pool{ .root, .files, .slow, .o2, .order = pooled.items, .results };
     var threads: List(?thread.Thread(void)) = .{};
     defer threads.deinit(al);
     for (1..#min(jobs, #max(pooled.items.len, 1))) |_| threads.push(al, thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null).!;
@@ -114,7 +116,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, sl
         if (t.*) |*x| x.join();
     }
     for (serial.items) |i| {
-        results[i] = one(root, files[i], slow);
+        results[i] = one(root, files[i], slow, o2);
         pool.show(results[i].?);
     }
     // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
@@ -139,6 +141,7 @@ const Pool = struct {
     root: []const u8,
     files: []const []const u8,
     slow: bool,
+    o2: bool,
     order: []const usize, // 一起跑的那些（files 的下标）
     results: []?Outcome,
     next: usize = 0, // 下一个要领的（order 的下标）
@@ -151,7 +154,7 @@ const Pool = struct {
             const k = #atomic_rmw(&self.next, .add, 1, .relaxed);
             if (k >= self.order.len) return;
             const i = self.order[k];
-            const r = one(self.root, self.files[i], self.slow);
+            const r = one(self.root, self.files[i], self.slow, self.o2);
             var g = self.mu.lock();
             defer g.deinit();
             self.results[i] = r;
@@ -164,6 +167,7 @@ const Pool = struct {
             .pass => self.tally.passed += 1,
             .fail => self.tally.failed += 1,
             .skip => self.tally.skipped += 1,
+            .none => {},
         }
         if (r.text.len != 0) io.print(r.text);
     }
@@ -183,7 +187,7 @@ fn rel_of(root: []const u8, file: []const u8) []const u8 {
 }
 
 // 一个用例（在跑它的线程上；内存都从线程安全的 gpa 来）
-fn one(root: []const u8, file: []const u8, slow: bool) Outcome {
+fn one(root: []const u8, file: []const u8, slow: bool, o2: bool) Outcome {
     const g = mem.gpa();
     var arena = mem.Arena.init(g);
     defer arena.deinit();
@@ -198,6 +202,15 @@ fn one(root: []const u8, file: []const u8, slow: bool) Outcome {
     var why: List(u8) = .{};
     defer why.deinit(al);
     var ok = true;
+    if (o2) { // 自查：run/ 的按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
+        if (category != "run" or sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.hot_edits.items.len != 0) return .{ .kind = .none, .text = &.{} }; // 查的是插桩后的程序，不做自查
+        if (sp.o2_skip) |reason| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n").! };
+        const r = build.build(g, file, .{ .release = true, .o2_again = true, .tests = sp.tests, .out_dir = case_dir(al, cases_out(true), file), .cache_dir = fmt.alloc_print(al, $"{cases_out(true)}/cache").! });
+        build.free_result(g, r);
+        const seconds = (t0.elapsed().ns as f64) / 1e9;
+        if (r.ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
+        return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n  o2-again: see the error above\n").!, .seconds };
+    }
     if (category == "lex" or category == "syntax") {
         const r = cases.syntax_case(g, file, category == "syntax") catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
         defer mem.free(g, r.why);
@@ -209,8 +222,8 @@ fn one(root: []const u8, file: []const u8, slow: bool) Outcome {
         why.append_slice(al, r.why).!;
         if (r.skipped != 0 or r.todo_fns != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations, {r.todo_fns} functions\n").!).!;
     } else if (category == "run") {
-        ok = run_case(g, al, file, &sp, false, cases_out(), &why);
-        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cases_out(), &why);
+        ok = run_case(g, al, file, &sp, false, cases_out(false), &why);
+        if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cases_out(false), &why);
     } else {
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run)\n").!).!;
@@ -234,6 +247,7 @@ const Spec = struct {
     coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
     hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
     slow: bool = false, // // #slow：原因——不进默认的一遍（长的、压测的、看时间的）
+    o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
     skip: ?[]const u8 = null, // 这一步还不跑的（thread 的消毒器不在 Linux 上时）
 };
 
@@ -250,6 +264,12 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
             sp.exit_code = fmt.parse_int(u32, d[5..].trim(), 10) catch 0;
         } else if (d == "release") {
             sp.release = true;
+        } else if (d.starts_with("o2-again:")) {
+            const rest = d["o2-again:".len..].trim();
+            if (rest.starts_with("skip")) {
+                const why = rest["skip".len..].trim();
+                sp.o2_skip = if (why.len == 0) "(no reason given)" else why;
+            }
         } else if (d.starts_with("slow")) {
             sp.slow = true;
         } else if (d == "test") {
@@ -475,7 +495,7 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     defer files.deinit(al);
     collect_cases(al, "tests/cases", &files);
     files.items.sort_by(|x, y| mem.less(x.*, y.*));
-    const t = run_all(a, "tests/cases", files.items, true);
+    const t = run_all(a, "tests/cases", files.items, true, false);
     io.println($"selfhost test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
     try #expect(t.failed == 0);
 }

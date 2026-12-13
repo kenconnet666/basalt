@@ -11,6 +11,9 @@ import std.core.c;
 import std.core.mem;
 import std.core.fmt;
 import std.core.sync;
+import std.core.io;
+import std.core.io.process;
+import std.core.collections.{List};
 import .llvm;
 
 pub const triple: [*:0]const u8 = if (builtin.os == .windows) "x86_64-w64-windows-gnu" else "x86_64-linux-gnu";
@@ -111,6 +114,58 @@ fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
         if (msg) |x| api.dispose_error_message(x);
         return error.passes_failed;
     }
+}
+
+// “优化完再过一遍 -O2”的自查（llvm.md 第 7 节，同 C++ 版的 o2_again）：在一份拷贝上再跑 O2，还能再省 10% 以上的函数列出来
+// （前后的指令数），没有时为空。变小说明生成的 IR 有 O2 一遍收拾不完的写法，要查生成器；BASALT_O2_DUMP=文件夹 时把这些函数
+// 两遍以后的 IR 写成 名字.1.ll / 名字.2.ll。从 a 分配
+pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) []u8 {
+    const twice = api.clone_module(m);
+    defer api.dispose_module(twice);
+    var report: List(u8) = .{};
+    run_pipeline(api, twice, tm, "default<O2>,globaldce") catch return report.to_owned_slice(a).!;
+    const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) orelse "";
+    var f = api.get_first_function(m);
+    while (f) |fv| : (f = api.get_next_function(fv)) {
+        if (api.is_declaration(fv) != 0) continue;
+        var len: usize = 0;
+        const raw = api.get_value_name2(fv, &len) orelse continue;
+        const name = raw[0..len];
+        // 协程拆出来的函数（ramp 和它的 .resume / .destroy / .cleanup / .noalloc）不算：第一遍的 CoroSplit 以后才看得出能把帧
+        // 放进调用方（CoroAnnotationElide），第二遍接着消——LLVM 协程管线本来的先后（clang 一样），不是我们漏了 pass
+        if (name.ends_with(".resume") or name.ends_with(".destroy") or name.ends_with(".cleanup") or name.ends_with(".noalloc")) continue;
+        const resume_z = c.dupe_z(a, fmt.alloc_print(a, $"{name}.resume").!).!;
+        if (api.get_named_function(m, resume_z.ptr) != null) continue;
+        const name_z = c.dupe_z(a, name).!;
+        const before = instructions(api, fv);
+        const g = api.get_named_function(twice, name_z.ptr);
+        const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g.?) else 0;
+        // 第二遍把它内联进了所有调用处、整个没了：第一遍推出的属性（nofree、writeonly……）让内联的代价变小，LLVM 的内联本来不保证一遍到位；
+        // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
+        if (after == 0 and api.get_first_use(fv) != null) continue;
+        // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、阶段先后的小便宜；漏了 pass 的会省一大截
+        if (after < before and (before - after) as u64 * 10 > before) {
+            report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
+            if (dump.len != 0) {
+                for ([_]?*llvm.Value{ fv, g }, 1..) |which, k| {
+                    const text = api.print_value_to_string(which orelse continue) orelse continue;
+                    defer api.dispose_message(text);
+                    io.write_file(io.blocking(), fmt.alloc_print(a, $"{dump}/{name}.{k}.ll").!, c.span(text)) catch {};
+                }
+            }
+        }
+    }
+    return report.to_owned_slice(a).!;
+}
+
+fn instructions(api: *const llvm.Api, f: *llvm.Value) u32 {
+    var n: u32 = 0;
+    var bb = api.get_first_basic_block(f);
+    while (bb) |b| : (bb = api.get_next_basic_block(b)) {
+        var i = api.get_first_instruction(b);
+        while (i) |x| : (i = api.get_next_instruction(x)) n += 1;
+    }
+    return n;
 }
 
 // 出目标文件（.o），放进 a 分配的内存

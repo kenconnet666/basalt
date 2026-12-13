@@ -44,6 +44,7 @@ fn serve() u8 {
     defer args.deinit(a);
     const what: []const u8 = if (args.list.len > 1) args.list[1] else "lsp";
     // 转储（对照 C++ 版的 basalt dump）：记号、语法树、检查器做到哪了
+    if (what == "dump" and args.list.len == 5 and args.list[2] == "llvm" and args.list[4] == "--release") return dump_llvm(a, args.list[3], true);
     if (what == "dump" and args.list.len == 4) {
         const kind = args.list[2];
         const file = args.list[3];
@@ -55,6 +56,7 @@ fn serve() u8 {
         }
         if (kind == "c-import") return build.dump_c_import(a, file);
         if (kind == "index") return analysis.dump_index(a, file); // LSP 的索引
+        if (kind == "llvm") return dump_llvm(a, file, false);
         return usage(args.list[0]);
     }
     if ((what == "build" or what == "run" or what == "bench" or what == "fuzz" or what == "debug") and args.list.len >= 3) return build_cmd(a, what, args.list[2..]);
@@ -82,6 +84,13 @@ fn serve() u8 {
     defer srv.deinit();
     srv.run(&tools as mcp.Handler) catch return 1;
     return 0;
+}
+
+// basalt dump llvm（同 C++ 版）：每个模块按 debug / release 档优化完的 IR（不做 ThinLTO），按模块的先后打
+fn dump_llvm(a: mem.Allocator, file: []const u8, release: bool) u8 {
+    const r = build.build(a, file, .{ .release, .dump_ir = true, .quiet = false });
+    defer build.free_result(a, r);
+    return if (r.ok) 0 else 1;
 }
 
 fn usage(self_name: []const u8) u8 {

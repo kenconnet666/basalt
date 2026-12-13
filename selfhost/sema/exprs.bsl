@@ -3,7 +3,7 @@
 结构体 / 联合 / 数组的字面量、可选和错误、落地（coerce）和两边统一（unify）。
 *//
 
-import .code_index.{index_expr, index_member, index_builtin, probing, probe_names, probe_module, probe_type};
+import .code_index.{index_expr, index_member, index_builtin, index_callee, probing, probe_names, probe_module, probe_type};
 import builtin;
 import std.core.mem;
 import std.core.fmt;
@@ -27,7 +27,16 @@ pub fn expr(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
 
 pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const e = check_node(b, n, expected);
-    if (b.x.c.w.opts.index != null) index_expr(b, n, e); // LSP 的索引：类型、名字 → 声明
+    const c = b.x.c;
+    if (c.w.opts.index != null) index_expr(b, n, e); // LSP 的索引：类型、名字 → 声明
+    // LSP：出错的调用常是被调的或者一个实参不对就返回了、后面的没查（占位的实例、试查里最常见）：被调的名字记进索引、
+    // 实参试查一遍。套着出错的调用每层都再查一遍，限三层，免得指数地多（同 C++ 版）
+    if ((c.w.opts.index != null or c.w.opts.probe != null) and is_err(e.ty) and n.data == .call and c.fallback_depth < 3) {
+        c.fallback_depth += 1;
+        defer c.fallback_depth -= 1;
+        index_callee(b, n.data.call.callee);
+        for (n.data.call.args) |arg| shadow_expr(b, arg);
+    }
     return e;
 }
 

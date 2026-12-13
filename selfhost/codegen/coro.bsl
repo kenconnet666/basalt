@@ -105,24 +105,12 @@ pub fn suspend(e: *Emitter, last: bool, via: ?*llvm.Value, awaiter: ?*llvm.Value
     const sw = api.build_switch(e.b, s, c.ret, 2);
     api.add_case(sw, api.const_int(e.int_t(8), 0, 0), resume);
     api.add_case(sw, api.const_int(e.int_t(8), 1, 0), destroy);
-    branch_weights(e, sw, &.{ 1, 1000, 1 });
+    e.branch_weights(sw, &.{ 1, 1000, 1 });
     if (last) return;
     e.at_end(destroy);
     stmts.run_defers(e, 0, .ok, null);
     if (!e.terminated()) e.br(c.cleanup);
     e.at_end(resume);
-}
-
-// !prof !{"branch_weights", …}
-fn branch_weights(e: *Emitter, inst: *llvm.Value, ws: []const u32) void {
-    const api = e.api;
-    var ops: [8]?*llvm.Metadata = undefined;
-    const tag = "branch_weights";
-    ops[0] = api.md_string_in_context2(e.ctx, tag.ptr, tag.len);
-    for (ws, 0..) |w, i| ops[i + 1] = api.value_as_metadata(e.i32_const(w));
-    const md = api.md_node_in_context2(e.ctx, &ops, ws.len + 1);
-    const prof = "prof";
-    api.set_metadata(inst, api.get_md_kind_id_in_context(e.ctx, prof.ptr, prof.len as u32), api.metadata_as_value(e.ctx, md));
 }
 
 // 最后一次挂起：任务转去跑等它的协程（没人等就回到 resume 它的人），生成器直接挂起。

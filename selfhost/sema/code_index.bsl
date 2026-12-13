@@ -140,21 +140,23 @@ fn fn_ref(c: *Checker, ix: *CodeIndex, at: Span, f: *hir.Function) void {
 pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthand: bool) void {
     const ix = c.w.opts.index orelse return;
     const unit = info_unit(t);
+    // 编译器造的类型（builtin.Os、#StructField）的成员没有写在源码里：只着色、悬停，没有跳过去的地方
+    const where: Fn(ast.Span) Span = |sp| if (sp.end == 0) Span{} else c.at_unit(unit, sp);
     switch (t.data) {
         .struct_ => |info| {
             const i = info.field_index(name) orelse return;
             const f = info.fields.items[i];
-            ix.ref(use, c.at_unit(unit, f.span), fmt.alloc_print(c.al(), $"field {f.name}: {tname(c, f.ty)}").!, .field, false, shorthand);
+            ix.ref(use, where (f.span), fmt.alloc_print(c.al(), $"field {f.name}: {tname(c, f.ty)}").!, .field, false, shorthand);
         },
         .enum_ => |info| {
             const i = info.member_index(name) orelse return;
-            ix.ref(use, c.at_unit(unit, info.members.items[i].span), fmt.alloc_print(c.al(), $"{t.named().?.display}.{name}").!, .enum_member, false, false);
+            ix.ref(use, where (info.members.items[i].span), fmt.alloc_print(c.al(), $"{t.named().?.display}.{name}").!, .enum_member, false, false);
         },
         .union_ => |info| {
             const i = info.variant_index(name) orelse return;
             const v = info.variants.items[i];
             const payload = if (v.payload.data == .void_) "" else fmt.alloc_print(c.al(), $": {tname(c, v.payload)}").!;
-            ix.ref(use, c.at_unit(unit, v.span), fmt.alloc_print(c.al(), $"{t.named().?.display}.{v.name}{payload}").!, .enum_member, false, false);
+            ix.ref(use, where (v.span), fmt.alloc_print(c.al(), $"{t.named().?.display}.{v.name}{payload}").!, .enum_member, false, false);
         },
         else => {},
     }
@@ -295,6 +297,37 @@ pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
 pub fn index_builtin(c: *Checker, use: Span, detail: []const u8, kind: SymbolKind, at: Span) void {
     const ix = c.w.opts.index orelse return;
     ix.ref(use, at, detail, kind, false, false);
+}
+
+// 出错的调用：被调的名字记进索引（模块里的函数、模块.函数；同 C++ 的 index_callee）。找名字时报的错丢掉
+pub fn index_callee(b: *Body, callee: *ast.Node) void {
+    const c = b.x.c;
+    const ix = c.w.opts.index orelse return;
+    const mark = c.w.mark();
+    defer c.w.rewind(mark);
+    var found: ?*Symbol = null;
+    var use = ast.Span{};
+    switch (callee.data) {
+        .ident => |name| {
+            if (b.find_local(name) == null and resolve.bound(b.ctx(), name) == null) {
+                found = resolve.lookup(c, name, c.at(callee.span));
+                use = callee.span;
+            }
+        },
+        .field => |f| {
+            if (resolve.module_named(b.ctx(), f.base)) |m| {
+                found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
+                use = f.name_span;
+            }
+        },
+        else => {},
+    }
+    var s = found orelse return;
+    if (s.kind == .alias) s = s.target orelse return;
+    if (s.kind != .fn_) return;
+    const d = s.decl orelse return;
+    if (d.data != .fn_decl) return;
+    ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}").!, .function, false, false);
 }
 
 // 接口的方法用到的地方（s.name()、Shape.name(&x)）→ 接口里的声明
