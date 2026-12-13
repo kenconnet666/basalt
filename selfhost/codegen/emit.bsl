@@ -1774,11 +1774,9 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
     if (!fresh) {
         const inc = try fmt.alloc_print(al, $"-I{rt_dir}");
-        // 运行时里的弱引用（[[gnu::weak]] 的 bs_co_after_panic：没有 std.core.co 时链接器给 null）COFF 上是弱外部符号，
-        // ORC 的 RuntimeDyld 处理不了：先放一个弱的空定义（程序里有 std.core.co 时它的强定义盖掉这个）。
         // Linux 上 panic 的栈回溯用 libbacktrace（读 exe 自己的 DWARF，JIT 出来的代码本来就不在里面）：放空的，回溯就是空的
         const stub = try fmt.alloc_print(al, $"{dir}/jit_stubs.h");
-        try io.write_file(blk, stub, if (builtin.os == .windows) jit_stubs else jit_stubs ++ jit_stubs_linux);
+        try io.write_file(blk, stub, if (builtin.os == .windows) "" else jit_stubs_linux);
         var argv: List([]const u8) = .{};
         defer argv.deinit(al);
         try argv.append_slice(al, &.{ tc.clang, try fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
@@ -1816,7 +1814,6 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     }
 }
 
-const jit_stubs = "[[gnu::weak]] void bs_co_after_panic(void) {}\n";
 const jit_stubs_linux =
     \\#define _GNU_SOURCE
     \\#include "third_party/libbacktrace/backtrace.h"
