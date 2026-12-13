@@ -22,6 +22,7 @@ KEYWORDS = set("and as async await break catch comptime const continue defer dis
                "undefined union unreachable var while yield type test".split())
 
 def snake(name):
+    name = name.replace("AArch64", "Aarch64")  # 架构名是一个词：aarch64，不是 a_arch64
     s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", name)
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
     s = s.lower()
@@ -262,12 +263,13 @@ def main():
             continue
         fns.append((name, ps, rt))
 
-    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（x86-64）手写
-    for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):
-        name = "LLVMInitializeX86" + part
-        if name not in seen:
-            seen.add(name)
-            fns.append((name, [], "void"))
+    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（selfhost/platform.bsl 的 Arch）手写
+    for arch in ("X86", "AArch64"):
+        for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):
+            name = "LLVMInitialize" + arch + part
+            if name not in seen:
+                seen.add(name)
+                fns.append((name, [], "void"))
 
     out = []
     out.append("//*\nLLVM 的 C 接口（llvm-c）的绑定，tools/gen_llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。\n"

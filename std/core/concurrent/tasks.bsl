@@ -131,7 +131,7 @@ pub const Pool = struct {
     a: mem.Allocator,
     workers: []Worker,
     threads: []thread.Thread(void),
-    inject: sync.Locked(collections.List(*Task)), // 不是池子线程的 spawn 进这里
+    inject: sync.Locked(collections.Deque(*Task)), // 不是池子线程的 spawn 进这里：先进先出（主线程先派的先跑；以前是 List 的后进先出，池子线程醒得晚时倒着跑）
     prio: [2]PrioQueue = .{ .{}, .{} }, // .high、.low 的（先进先出）；.normal 不在这里
     wake: sync.Semaphore = .{},
     sleepers: atomic.Atomic(u32) = .{},
@@ -218,7 +218,7 @@ pub const Pool = struct {
         {
             var g = self.inject.lock();
             defer g.deinit();
-            g.value.push(self.a, t) catch return false;
+            g.value.push_back(self.a, t) catch return false;
         }
         self.notify();
         return true;
@@ -250,7 +250,7 @@ pub const Pool = struct {
         {
             var g = self.inject.lock();
             defer g.deinit();
-            if (g.value.pop()) |t| return t;
+            if (g.value.pop_front()) |t| return t;
         }
         const n = self.workers.len;
         const start = self.rr.fetch_add(1, .relaxed) as usize;

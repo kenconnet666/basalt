@@ -1,6 +1,7 @@
 // 函数多版本（syntax.md 第 6.2 节）：@target(.{ "avx512f" }) 编出带 avx512f 的和默认的两个版本，第一次调时按这台机器挑；
 // #lanes(T) 在每个版本里按各自的宽度（AVX-512 是 16 个 f32，默认的 AVX2 是 8 个），贴进来的 inline fn（带尾随块调的）也按贴到的版本算；
 // 不带尾随块调的 inline fn 是内联的普通函数、照它自己的目标（syntax.md 第 6.2 节）
+// #only: x86_64（版本按 x86 的 #cpu_supports 挑）
 // #output: sum 136
 // #output: picked the version this machine supports
 // #output: inline follows the version

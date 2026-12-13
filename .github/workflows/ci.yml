@@ -48,6 +48,15 @@ jobs:
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
       - name: 构建、测试
         run: bash build.sh debug --test
+      # 交叉编译到 aarch64 Linux（--target=aarch64-linux，selfhost/platform.bsl），用例的程序经 qemu-user 的 binfmt 直接起；
+      # 目标的 glibc、crt 文件用 Debian 布局的交叉包（clang 照 /usr/lib/gcc-cross 自己找）。移植中：没过不挡 CI，结果看这一步的日志
+      - name: 交叉编译到 aarch64 Linux、qemu 里跑用例
+        continue-on-error: true
+        shell: bash # 明写 bash 时 GitHub 加 pipefail：管道里 test-cases 没过时整条失败
+        run: |
+          sudo apt-get install -y qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
+          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
+          ./build/linux-debug/basalt test-cases --target=aarch64-linux | grep -v '^ok '
 
   windows-x64:
     runs-on: windows-2025

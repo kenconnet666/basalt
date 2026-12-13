@@ -638,7 +638,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（936 个）
+// ---------------------------------------------------------------- 函数（942 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -1577,6 +1577,12 @@ pub const Api = struct {
     initialize_x86_asm_printer: *fn () void,
     initialize_x86_asm_parser: *fn () void,
     initialize_x86_disassembler: *fn () void,
+    initialize_aarch64_target_info: *fn () void,
+    initialize_aarch64_target: *fn () void,
+    initialize_aarch64_target_mc: *fn () void,
+    initialize_aarch64_asm_printer: *fn () void,
+    initialize_aarch64_asm_parser: *fn () void,
+    initialize_aarch64_disassembler: *fn () void,
 
     // 从载进来的 libLLVM 里按名字取；缺哪个给 null
     pub fn load(lib: *const c.Library) ?Api {
@@ -2517,6 +2523,12 @@ pub const Api = struct {
             .initialize_x86_asm_printer = lib.symbol(*fn () void, "LLVMInitializeX86AsmPrinter") orelse return null,
             .initialize_x86_asm_parser = lib.symbol(*fn () void, "LLVMInitializeX86AsmParser") orelse return null,
             .initialize_x86_disassembler = lib.symbol(*fn () void, "LLVMInitializeX86Disassembler") orelse return null,
+            .initialize_aarch64_target_info = lib.symbol(*fn () void, "LLVMInitializeAArch64TargetInfo") orelse return null,
+            .initialize_aarch64_target = lib.symbol(*fn () void, "LLVMInitializeAArch64Target") orelse return null,
+            .initialize_aarch64_target_mc = lib.symbol(*fn () void, "LLVMInitializeAArch64TargetMC") orelse return null,
+            .initialize_aarch64_asm_printer = lib.symbol(*fn () void, "LLVMInitializeAArch64AsmPrinter") orelse return null,
+            .initialize_aarch64_asm_parser = lib.symbol(*fn () void, "LLVMInitializeAArch64AsmParser") orelse return null,
+            .initialize_aarch64_disassembler = lib.symbol(*fn () void, "LLVMInitializeAArch64Disassembler") orelse return null,
         };
     }
 };

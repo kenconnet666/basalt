@@ -2270,6 +2270,10 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "target" and a.args.len == 1 and a.args[0].data == .anon_init) { // @target(.{ "avx512f", "avx2,fma" })：多版本
             const items = a.args[0].data.anon_init;
             var versions: List([]const []const u8) = .{};
+            if (x.c.w.opts.target.arch != .x86_64) { // 第一次调时按 #cpu_supports 挑版本：先只做了 x86（aarch64 的按 AT_HWCAP 挑，以后做）
+                report(x, "S033", a.span, $"'@target(.{{ … }})' versions are picked with x86's CPU checks, and the target is {x.c.w.opts.target.name()}");
+                continue;
+            }
             for (items) |item| {
                 if (item.name.len != 0) {
                     report(x, "S025", item.name_span, $"'@target(.{{ … }})' lists the versions' CPU features as strings: .{{ \"avx512f\", \"avx2,fma\" }}");

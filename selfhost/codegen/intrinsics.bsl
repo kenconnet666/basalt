@@ -138,8 +138,8 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .pow => return .{ .a = e.call_intrinsic("llvm.pow", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .fma => return .{ .a = e.call_intrinsic("llvm.fma", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) },
         .rotl, .rotr => return .{ .a = e.call_intrinsic(if (it.op == .rotl) "llvm.fshl" else "llvm.fshr", &.{api.type_of(a0)}, &.{ a0, a0, v[1].a }) },
-        .clmul => { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 pclmulqdq，要 +pclmul
-            if (api.get_int_type_width(api.type_of(a0)) > 64) add_target_feature(e, "+pclmul");
+        .clmul => { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 x86 的 pclmulqdq（+pclmul）、aarch64 的 pmull（+aes 里）
+            if (api.get_int_type_width(api.type_of(a0)) > 64) add_target_feature(e, if (e.opts.platform.arch == .aarch64) "+aes" else "+pclmul");
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
         .aes_round, .aes_last_round, .aes_inv_round, .aes_inv_last_round, .aes_inv_mix, .aes_keygen_assist => {
@@ -193,6 +193,11 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             const slot = e.new_slot(it.args[0].ty, "mxcsr");
             e.store(slot, it.args[0].ty, v[0]);
             _ = e.call_intrinsic("llvm.x86.sse.ldmxcsr", &.{}, &.{slot});
+            return .{};
+        },
+        .read_fpcr => return .{ .a = e.call_intrinsic("llvm.aarch64.get.fpcr", &.{}, &.{}) },
+        .write_fpcr => {
+            _ = e.call_intrinsic("llvm.aarch64.set.fpcr", &.{}, &.{a0});
             return .{};
         },
         .assume => {
@@ -306,8 +311,12 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         _ = api.build_fence(e.b, order(it.args[0]), 0, "");
         return .{};
     }
-    if (it.op == .spin_hint) {
-        _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{});
+    if (it.op == .spin_hint) { // x86 的 pause；aarch64 用 isb sy（同 Rust 的 spin_loop：yield 在很多核上什么都不做）
+        if (e.opts.platform.arch == .aarch64) {
+            _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)});
+        } else {
+            _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{});
+        }
         return .{};
     }
     const t = it.args[0].ty.data.pointer.elem;

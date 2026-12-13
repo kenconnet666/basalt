@@ -12,7 +12,8 @@
 叫醒谁、地址的缓冲）在 Op.sys 里，Op 在协程的栈上或者任务的帧里，等完才离开。
 后端：Windows 是 IOCP——文件按 FILE_FLAG_OVERLAPPED 打开、接到完成端口上，这样的句柄没有文件位置，顺序读写的位置记在循环里；
 Linux 是 io_uring——读写提交 IORING_OP_READ / WRITE（顺序读写给偏移 -1 用文件自己的位置），等待带超时用 IORING_ENTER_EXT_ARG
-（5.11 以后的内核），起不来（老内核、容器里禁了）时退回在循环的线程上直接做。没有异步接口的（stat 这些和 run_blocking 经 call、
+（5.11 以后的内核），起不来（老内核、容器里禁了、qemu-user）时要等的操作都交给常驻线程（就地做会卡住循环：inotify、管道、套接字可能一直等），
+叫醒照旧经 eventfd、循环在它上面 poll。没有异步接口的（stat 这些和 run_blocking 经 call、
 Windows 上本地套接字的连接、不支持 AcceptEx 时的本地 accept）交给几个常驻线程（第一次用时起、都忙着时再加，最多 4 个），
 做完从那个线程叫醒循环（Windows 投完成包、Linux 写一个挂在 io_uring 里的 eventfd）。
 无栈任务（spawn_task：io.Group / io.future 收 async fn 时用）：一个任务单元记着根帧、取消的标记、正在等的操作；循环恢复它停着的
@@ -367,6 +368,15 @@ pub const Evented = struct {
             }
         } else if (self.ring.fd >= 0) {
             self.ring.wait(self, timeout);
+        } else if (self.wake_fd >= 0) {
+            // 没有 io_uring（老内核、容器里禁了、qemu-user）：在 eventfd 上 poll——常驻线程做完的、别的线程请叫的都经它叫醒，等到计时器到点为止
+            var p = PollFd{ .fd = self.wake_fd, .events = 1, .revents = 0 }; // POLLIN
+            const ms: i32 = if (timeout) |t| #min((t + 999999) / 1000000, 0x7FFFFFFF) as i32 else -1;
+            if (poll(&p, 1, ms) > 0 and p.revents & 1 != 0) {
+                var count: u64 = 0;
+                _ = read(self.wake_fd, &count, 8); // 清掉计数
+                self.drain_remote();
+            }
         } else if (timeout) |t| {
             sleep_thread(.{ .ns = t });
         }
@@ -780,7 +790,7 @@ pub const Evented = struct {
             }
             return self.pending_os(e);
         } else {
-            if (self.ring.fd < 0) return self.done_here(e);
+            if (self.ring.fd < 0) return self.to_pool(e);
             self.ring.submit(#int_from_ptr(e), if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset, 0); // IORING_OP_WRITE / READ
             return self.pending_os(e);
         }
@@ -865,7 +875,7 @@ pub const Evented = struct {
             }
             return self.pending_os(e);
         } else {
-            if (self.ring.fd < 0) return self.done_here(e);
+            if (self.ring.fd < 0) return self.to_pool(e);
             self.ring.submit(#int_from_ptr(e), 13, l.handle as i32, 0, 0, 0, 0x80000); // IORING_OP_ACCEPT，accept_flags = SOCK_CLOEXEC
             return self.pending_os(e);
         }
@@ -896,7 +906,7 @@ pub const Evented = struct {
 
     // TCP 的 connect：Windows 是 ConnectEx（要先绑一个地址、接上完成端口）；Linux 是 io_uring 的 CONNECT。地址放在 scratch 里
     fn start_connect(self: *Evented, e: *EvOp, addr: Address) bool {
-        if (builtin.os != .windows and self.ring.fd < 0) return self.done_here(e);
+        if (builtin.os != .windows and self.ring.fd < 0) return self.to_pool(e);
         const s = new_socket(addr.v6) catch |err| return self.fail_sock(e, err);
         const sa = &e.scratch as *SockAddr;
         sa.* = to_sockaddr(addr);
@@ -937,7 +947,7 @@ pub const Evented = struct {
         if (builtin.os == .windows) {
             return self.to_pool(e);
         } else {
-            if (self.ring.fd < 0) return self.done_here(e);
+            if (self.ring.fd < 0) return self.to_pool(e);
             const u = &e.scratch as *UnixAddr;
             u.* = unix_sockaddr(path) catch |err| return self.fail_sock(e, err);
             const s = new_local_socket() catch |err| return self.fail_sock(e, err);
@@ -984,7 +994,7 @@ pub const Evented = struct {
             }
             return self.pending_os(e);
         } else {
-            if (self.ring.fd < 0) return self.done_here(e);
+            if (self.ring.fd < 0) return self.to_pool(e);
             self.ring.submit(#int_from_ptr(e), if (is_send) 26 else 27, s.handle as i32, addr, #min(len, 0x7FFFF000) as u32, 0, if (is_send) 0x4000 else 0); // IORING_OP_SEND / RECV
             return self.pending_os(e);
         }
@@ -1003,7 +1013,7 @@ pub const Evented = struct {
     // UDP 发：Windows 是 overlapped 的 WSASendTo；Linux 是 io_uring 的 SENDMSG（msghdr、iovec、对方的地址都在 scratch 里）
     fn start_send_to(self: *Evented, e: *EvOp, r: SendToReq) bool {
         if (builtin.os == .windows and !self.socks.contains(r.s.handle)) return self.done_here(e);
-        if (builtin.os != .windows and self.ring.fd < 0) return self.done_here(e);
+        if (builtin.os != .windows and self.ring.fd < 0) return self.to_pool(e);
         const u = &e.scratch as *UdpScratch;
         u.sa = to_sockaddr(r.to);
         if (builtin.os == .windows) {
@@ -1033,7 +1043,7 @@ pub const Evented = struct {
     // UDP 收：Windows 是 overlapped 的 WSARecvFrom；Linux 是 io_uring 的 RECVMSG（发来的地址写在 scratch 里，等到完成才离开）
     fn start_recv_from(self: *Evented, e: *EvOp, r: RecvReq) bool {
         if (builtin.os == .windows and !self.socks.contains(r.s.handle)) return self.done_here(e);
-        if (builtin.os != .windows and self.ring.fd < 0) return self.done_here(e);
+        if (builtin.os != .windows and self.ring.fd < 0) return self.to_pool(e);
         const u = &e.scratch as *UdpScratch;
         u.from = #zero([28]u8);
         if (builtin.os == .windows) {
@@ -1084,7 +1094,7 @@ pub const Evented = struct {
             if (RegisterWaitForSingleObject(&wh, #ptr_from_int(*anyopaque, c.handle as usize), process_exited, e, 0xFFFFFFFF, 0x8) == 0) return self.done_here(e); // WT_EXECUTEONLYONCE
             e.aux = #int_from_ptr(wh.?);
         } else {
-            if (self.ring.fd < 0) return self.done_here(e);
+            if (self.ring.fd < 0) return self.to_pool(e);
             const pidfd = syscall(434, c.handle as i32, 0 as u32) as i32; // pidfd_open（5.3 以后）
             if (pidfd < 0) return self.done_here(e);
             e.aux = pidfd as usize;
@@ -1110,7 +1120,7 @@ pub const Evented = struct {
 
     //*
     交给常驻线程阻塞地做（call 跑它的函数，别的照 do_blocking），等的这边让出；做完时 Windows 投完成包、Linux 写 eventfd 叫醒循环。
-    常驻线程第一次用时起，都忙着时再加，最多 pool_max 个；Linux 没有 io_uring（叫不醒循环）、一个线程都起不了时就地做
+    常驻线程第一次用时起，都忙着时再加，最多 pool_max 个；Linux 建不了 eventfd（叫不醒循环）、一个线程都起不了时就地做
     *//
     fn to_pool(self: *Evented, e: *EvOp) bool {
         if (builtin.os != .windows and !self.arm_wake()) return self.done_here(e);
@@ -1174,13 +1184,14 @@ pub const Evented = struct {
         }
     }
 
-    // Linux：建 eventfd、在环里挂上对它的 READ（user_data 是 1，完成时 wait 认得）；在 run 以后第一次用时做（要地址不再变的 wake_buf）
+    // Linux：建 eventfd、在环里挂上对它的 READ（user_data 是 1，完成时 wait 认得）；在 run 以后第一次用时做（要地址不再变的 wake_buf）。
+    // 没有 io_uring 时只建 eventfd，wait_os 在它上面 poll
     fn arm_wake(self: *Evented) bool {
-        if (self.ring.fd < 0) return false;
         if (self.wake_fd < 0) {
             self.wake_fd = eventfd(0, 0x80000); // EFD_CLOEXEC
             if (self.wake_fd < 0) return false;
         }
+        if (self.ring.fd < 0) return true;
         if (!self.wake_armed) {
             self.ring.submit(wake_mark, 22, self.wake_fd, #int_from_ptr(&self.wake_buf), 8, 0, 0); // IORING_OP_READ
             self.wake_armed = true;
@@ -1501,3 +1512,6 @@ extern fn munmap(addr: usize, len: usize) i32;
 extern fn close(fd: i32) i32;
 extern fn eventfd(initval: u32, flags: i32) i32;
 extern fn write(fd: i32, data: *const u64, n: usize) isize;
+extern fn read(fd: i32, data: *u64, n: usize) isize;
+const PollFd = struct { fd: i32, events: i16, revents: i16 };
+extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;

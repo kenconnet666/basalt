@@ -31,7 +31,9 @@ const fn_index: u32 = ~(0 as u32); // LLVMAttributeFunctionIndex
 
 fn frame_call(e: *Emitter, f: *hir.Function, args: []const ?*llvm.Value) *llvm.Value {
     const info = e.declare(f);
-    return e.api.build_call2(e.b, info.ty, info.func, #const_cast(args.ptr), args.len as u32, "");
+    const ci = e.api.build_call2(e.b, info.ty, info.func, #const_cast(args.ptr), args.len as u32, "");
+    if (info.sret) e.mark_sret(ci, f.ty.?.data.function.ret);
+    return ci;
 }
 
 fn coro_size(e: *Emitter) *llvm.Value {

@@ -4,7 +4,6 @@
 *//
 
 import .code_index.{index_expr, index_member, index_builtin, index_callee, probing, probe_names, probe_module, probe_type};
-import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -1447,8 +1446,8 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
 fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Span) *hir.Expr {
     const tt = b.tt();
     const opts = b.x.c.w.opts;
-    if (name == "arch") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = "x86_64" });
-    if (name == "os") return mk(b, tt.os_t(), span, .{ .int = if (builtin.os == .windows) 0 else 1 });
+    if (name == "arch") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.target.arch == .aarch64) "aarch64" else "x86_64" });
+    if (name == "os") return mk(b, tt.os_t(), span, .{ .int = if (opts.target.os == .windows) 0 else 1 });
     if (name == "mode") return mk(b, tt.mode_t(), span, .{ .int = if (opts.release) 1 else 0 });
     if (name == "is_test") return mk(b, tt.bool_t, span, .{ .bool_ = opts.tests });
     if (name == "sanitize") return mk(b, tt.sanitize_t(), span, .{ .int = opts.sanitize });

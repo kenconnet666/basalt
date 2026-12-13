@@ -32,6 +32,7 @@ import .debug;
 import .coro;
 import .intrinsics;
 import .coverage;
+import ..platform;
 
 const Type = types.Type;
 
@@ -188,7 +189,7 @@ pub const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.Basi
 pub const Options = struct {
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
-    target: cabi.Target = if (builtin.os == .windows) .win64 else .sysv, // C 的调用约定
+    platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式、函数的 target-cpu
     debug_info: bool = false, // 调试信息（debug.bsl）
     benches: bool = false, // 测试构建里跑的是 bench 块（basalt bench）：入口调 bs_bench_main
     sanitize: u8 = 0, // --sanitize：1 address、2 thread，函数标上 sanitize_*（消毒器的 pass 只插标了的）
@@ -218,6 +219,7 @@ pub const Emitter = struct {
     lines: HashMap(u32, doc.Lines) = .{}, // 每个模块的行表（panic 的行号）
     low_align: HashMap(*llvm.Value, u32) = .{}, // 实际的对齐比类型小的地址（@layout(.packed) 的字段）：读写按它
     unsupported: List([]const u8) = .{}, // 碰到的还没移植的写法
+    off_target: List([]const u8) = .{}, // 目标上没有的东西（aarch64 上的 f80）：报 S033，不交给 LLVM（选不了指令时整个进程中止）
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
     c_vsigs: HashMap(*Type, *cabi.Lower) = .{}, // 同上，带变参的（C 的 ...）
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
@@ -300,7 +302,7 @@ pub const Emitter = struct {
         var f = api.get_first_function(self.m);
         while (f) |func| : (f = api.get_next_function(func)) {
             if (api.is_declaration(func) != 0) continue;
-            if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, c.span(target.cpu));
+            if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, c.span(self.opts.platform.cpu()));
         }
     }
 
@@ -348,6 +350,10 @@ pub const Emitter = struct {
     // 还没移植的写法：记下来（生成照常往下走，产物不能用）
     pub fn todo(self: *Emitter, what: []const u8) void {
         if (!self.unsupported.items.contains(what)) self.unsupported.push(self.a, what).!;
+    }
+
+    pub fn not_on_target(self: *Emitter, what: []const u8) void {
+        if (!self.off_target.items.contains(what)) self.off_target.push(self.a, what).!;
     }
 
     // 以 0 结尾的一份（交给 LLVM 的名字）
@@ -421,7 +427,10 @@ pub const Emitter = struct {
                 .bf16 => self.api.b_float_type_in_context(self.ctx),
                 .f32 => self.api.float_type_in_context(self.ctx),
                 .f64 => self.api.double_type_in_context(self.ctx),
-                .f80 => self.api.x86_fp80_type_in_context(self.ctx),
+                .f80 => blk: { // x87 的 80 位：只有 x86 有（类型比较 T == f80 照常能写，碰到这个类型的值才报）
+                    if (self.opts.platform.arch != .x86_64) self.not_on_target("f80 (x87's 80-bit float) exists only on x86_64; use f64 or f128");
+                    break :blk self.api.x86_fp80_type_in_context(self.ctx);
+                },
                 .f128 => self.api.fp128_type_in_context(self.ctx),
             },
             .decimal => |k| self.int_t(k.bits()),
@@ -1050,6 +1059,7 @@ pub const Emitter = struct {
         defer args.deinit(self.a);
         for (0..api.count_params(info.func)) |k| args.push(self.a, api.get_param(info.func, k as u32)).!;
         const call = api.build_call2(self.b, info.ty, pick_fn, args.items.ptr, args.items.len as u32, "");
+        if (info.sret) self.mark_sret(call, f.ty.?.data.function.ret); // must_tail：sret 两边要一样
         api.set_tail_call_kind(call, .must_tail);
         if (api.get_type_kind(api.get_return_type(info.ty)) == .void) _ = api.build_ret_void(self.b) else _ = api.build_ret(self.b, call);
         self.func = null;
@@ -1297,6 +1307,12 @@ pub const Emitter = struct {
             self.fn_attr(f, "cold");
         }
         return .{ .func = f, .ty = fty };
+    }
+
+    // 调 basalt 的函数、结果走 sret 时：调用上也标 sret（被调的定义上标着）。AArch64 上 sret 的地址走 x8、不占参数寄存器，
+    // 只有一边标着参数就全错位了；x86-64 上它走第一个参数寄存器，碰巧对得上（2026-12-13 aarch64 上经接口调用崩溃查出来的）
+    pub fn mark_sret(self: *Emitter, call: *llvm.Value, ret: *Type) void {
+        self.api.add_call_site_attribute(call, 1, self.type_attr("sret", self.mem_type(ret)));
     }
 
     // basalt 之间的调用约定给优化器的保证（同 C++ 版）：sret 不和别的重叠；标量都有值（noundef）、指针不为空且指着整个值、bool 是 zext；
@@ -1760,7 +1776,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
         try io.write_file(blk, stub, if (builtin.os == .windows) jit_stubs else jit_stubs ++ jit_stubs_linux);
         var argv: List([]const u8) = .{};
         defer argv.deinit(al);
-        try argv.append_slice(al, &.{ tc.clang, try fmt.alloc_print(al, $"--target={c.span(target.triple)}"), "-std=gnu23", "-O2", "-w", "-march=x86-64-v3", "-femulated-tls" });
+        try argv.append_slice(al, &.{ tc.clang, try fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
         if (builtin.os != .windows) try argv.push(al, "-fPIC");
         try argv.append_slice(al, &.{ inc, "-include", stub, "-c", src, "-o", obj });
         var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
@@ -1776,7 +1792,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const jd = api.orc_lljit_get_main_jit_dylib(jit);
     if (api.orc_lljit_add_object_file(jit, jd, buf) != null) return error.not_found;
     // 静态库：问 clang 在哪（-print-libgcc-file-name 是编译器内建库，-print-file-name 按它的库目录找）
-    const target_flag = try fmt.alloc_print(al, $"--target={c.span(target.triple)}");
+    const target_flag = try fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}");
     const all = [_][]const []const u8{ &.{ tc.clang, target_flag, "--rtlib=compiler-rt", "-print-libgcc-file-name" }, &.{ tc.clang, target_flag, "-print-file-name=libmingwex.a" }, &.{ tc.clang, target_flag, "-print-file-name=libucrt.a" } };
     const libs = if (builtin.os == .windows) all[0..] else all[0..1];
     for (libs) |argv| {
@@ -1834,7 +1850,7 @@ const TestJit = struct {
         if (api.orc_create_dynamic_library_search_generator_for_process(&gen, api.orc_lljit_get_global_prefix(jit), null, null) != null) return error.not_found;
         api.orc_jit_dylib_add_generator(api.orc_lljit_get_main_jit_dylib(jit), gen);
         try attach_runtime(a, api, jit.?);
-        const tm = target.machine(api, false) catch return error.not_found;
+        const tm = target.machine(api, platform.host, false) catch return error.not_found; // JIT 在编译器的进程里跑：总是宿主
         var self = TestJit{ .l, .jit = jit.?, .tm };
         // MinGW 的目标上 LLVM 在 main 开头插 __main（跑全局构造函数，链接时 mingw 的 crt 给）：JIT 里给一个空的
         const noop: *fn () void = jit_noop;
@@ -2409,8 +2425,6 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
     return .{ name, out.to_owned_slice(a).! };
 }
 
-const AbiTriple = struct { target: cabi.Target, triple: []const u8, march: []const u8 };
-
 @tag(.serial)
 test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64）" {
     const a = testing.allocator();
@@ -2422,16 +2436,17 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
     const al = cs.arena.allocator();
     const c_path = try fmt.alloc_print(al, $"{cs.p.units.items[0].path}.c");
     try io.write_file(io.blocking(), c_path, abi_c);
-    const triples = [_]AbiTriple{
-        .{ .target = .win64, .triple = "--target=x86_64-w64-windows-gnu", .march = "-march=x86-64-v3" },
-        .{ .target = .sysv, .triple = "--target=x86_64-linux-gnu", .march = "-march=x86-64-v3" },
-        .{ .target = .aapcs64, .triple = "--target=aarch64-linux-gnu", .march = "-march=armv8-a" }, // 别的架构（只比传法，不要设备）
+    const targets = [_]platform.Target{
+        .{ .arch = .x86_64, .os = .windows },
+        .{ .arch = .x86_64, .os = .linux },
+        .{ .arch = .aarch64, .os = .linux }, // 不是宿主的也比（只比传法，不要设备）
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
-    for (triples) |t| {
+    for (targets) |t| {
         // clang 的：编成 IR，取每个 declare
-        var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, t.triple, t.march, "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
+        const triple = try fmt.alloc_print(al, $"--target={c.span(t.triple())}");
+        var res = try process.run(io.blocking(), a, .{ .argv = &.{ clang, triple, t.march(), "-S", "-emit-llvm", "-O0", "-w", "-o", "-", c_path }, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(a);
         if (res.code != 0) io.println(res.stderr);
         try #expect(res.code == 0);
@@ -2463,21 +2478,21 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         api.set_data_layout(m, lz.ptr);
         const td = api.create_target_data(lz.ptr);
         defer api.dispose_target_data(td);
-        var e = Emitter.init(api, a, &cs.w, m, td, .{ .target = t.target });
+        var e = Emitter.init(api, a, &cs.w, m, td, .{ .platform = t });
         defer e.deinit();
         for (cs.w.functions.items) |f| {
             if (f.unit != 0 or !f.is_extern) continue;
             var mine: List(u8) = .{};
             defer mine.deinit(e.names.allocator());
             const low = cabi.lower(&e, f.ty.?, f.variadic) orelse {
-                io.println($"{t.triple} {f.symbol}: no C plan");
+                io.println($"{t.name()} {f.symbol}: no C plan");
                 bad += 1;
                 continue;
             };
             render(&e, low, f.variadic, &mine);
             const want = theirs.get(f.symbol) orelse "(clang didn't declare it)";
             if (want != mine.items) {
-                io.println($"{t.triple} {f.symbol}:\n  clang: {want}\n  ours:  {mine.items}");
+                io.println($"{t.name()} {f.symbol}:\n  clang: {want}\n  ours:  {mine.items}");
                 bad += 1;
             }
         }
