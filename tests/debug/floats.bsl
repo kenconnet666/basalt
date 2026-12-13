@@ -16,5 +16,5 @@ pub fn main() void {
     const q = third(f128);
     const d: d128 = -12.50;
     const fx: #Fixed(i32, 16) = -1.25;
-    io.println($"{h} {b} {x} {q} {d} {fx}"); // 18 行断住看
+    io.println($"{h} {b} {x} {q} {d} {fx}"); // 19 行断住看
 }

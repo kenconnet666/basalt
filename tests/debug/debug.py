@@ -16,6 +16,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'build', 'debug-info', sys.platform)
 failed = 0
+# 印 lldb 的输出时控制台的编码（Windows 上是 cp1252）编不了的字符换掉，别让测试脚本自己抛异常
+sys.stdout.reconfigure(errors='replace')
 old_lldb = False  # 老的 LLDB（16 以前，比如 CLion 带的）
 
 
@@ -132,7 +134,7 @@ def main():
 
     # floats.bsl：f16 / bf16 / f80 / f128 的值（bf16 在 Windows 上靠格式化器）
     fl = build(basalt, 'tests/debug/floats.bsl')
-    t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:18', 'run', 'frame variable h b x q d fx', 'kill'])
+    t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:19', 'run', 'frame variable h b x q d fx', 'kill'])
     check('an f16 shows its value', t, r'\) h = 3\.14')
     check('a bf16 shows its value (not the half or the raw bits)', t, r'\) b = 3\.14')
     if platform.machine().lower() in ('x86_64', 'amd64'):
