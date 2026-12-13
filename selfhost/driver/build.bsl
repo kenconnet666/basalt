@@ -232,8 +232,8 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     };
 
     // 生成：每个模块一个 LLVM 模块、一个目标文件
-    var l = emit.Llvm.open(a) catch {
-        io.eprintln("error: can't load LLVM (libLLVM next to the compiler)");
+    var l = emit.Llvm.open(a) catch |err| {
+        io.eprintln($"error: can't load LLVM: {emit.failure_text(a, err)}");
         return .{ .ok = false };
     };
     defer l.deinit();
@@ -838,8 +838,8 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
         return null;
     }
     if (native_cpu) |n| return n;
-    var l = emit.Llvm.open(a) catch {
-        io.eprintln("error: can't load LLVM to ask for this machine's CPU");
+    var l = emit.Llvm.open(a) catch |err| {
+        io.eprintln($"error: can't load LLVM to ask for this machine's CPU: {emit.failure_text(a, err)}");
         return null;
     };
     defer l.deinit();

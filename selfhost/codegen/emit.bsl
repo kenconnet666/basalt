@@ -118,26 +118,35 @@ pub const Ext = struct {
 
     fn load(lib: c.Library) ?Ext {
         return .{
-            .thin_bitcode = lib.symbol(*fn (*llvm.Module) ?*llvm.MemoryBuffer, "bs_llvm_thin_bitcode") orelse return null,
-            .fuzzer_coverage = lib.symbol(*fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
-            .coverage = lib.symbol(*fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,
-            .coverage_report = lib.symbol(*fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report") orelse return null,
-            .free = lib.symbol(*fn (?[*:0]u8) void, "bs_free") orelse return null,
-            .hot_prepare = lib.symbol(*fn (*llvm.Module) void, "bs_hot_prepare") orelse return null,
-            .hot_fingerprints = lib.symbol(*fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
-            .hot_make_patch = lib.symbol(*fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch") orelse return null,
-            .remarks = lib.symbol(*fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks") orelse return null,
-            .time_trace_begin = lib.symbol(*fn (u32, [*:0]const u8) i32, "bs_time_trace_begin") orelse return null,
-            .time_trace_scope_begin = lib.symbol(*fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin") orelse return null,
-            .time_trace_scope_end = lib.symbol(*fn () void, "bs_time_trace_scope_end") orelse return null,
-            .time_trace_thread_end = lib.symbol(*fn () void, "bs_time_trace_thread_end") orelse return null,
-            .time_trace_write = lib.symbol(*fn ([*:0]const u8) i32, "bs_time_trace_write") orelse return null,
+            .thin_bitcode = llvm.need(&lib, *fn (*llvm.Module) ?*llvm.MemoryBuffer, "bs_llvm_thin_bitcode") orelse return null,
+            .fuzzer_coverage = llvm.need(&lib, *fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
+            .coverage = llvm.need(&lib, *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,
+            .coverage_report = llvm.need(&lib, *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report") orelse return null,
+            .free = llvm.need(&lib, *fn (?[*:0]u8) void, "bs_free") orelse return null,
+            .hot_prepare = llvm.need(&lib, *fn (*llvm.Module) void, "bs_hot_prepare") orelse return null,
+            .hot_fingerprints = llvm.need(&lib, *fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
+            .hot_make_patch = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch") orelse return null,
+            .remarks = llvm.need(&lib, *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks") orelse return null,
+            .time_trace_begin = llvm.need(&lib, *fn (u32, [*:0]const u8) i32, "bs_time_trace_begin") orelse return null,
+            .time_trace_scope_begin = llvm.need(&lib, *fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin") orelse return null,
+            .time_trace_scope_end = llvm.need(&lib, *fn () void, "bs_time_trace_scope_end") orelse return null,
+            .time_trace_thread_end = llvm.need(&lib, *fn () void, "bs_time_trace_thread_end") orelse return null,
+            .time_trace_write = llvm.need(&lib, *fn ([*:0]const u8) i32, "bs_time_trace_write") orelse return null,
         };
     }
 };
 
 // 优化备注的接收（user, kind：0 做了、1 没做、2 分析, pass, 文件, 行, 列, 说明；字符串只在调用里有效；几个线程同时调）
 pub const RemarkSink = *fn (?*anyopaque, i32, [*:0]const u8, [*:0]const u8, u32, u32, [*:0]const u8) void;
+
+// 载 LLVM 失败的原因（报错时打）：试过的路径和系统给的说明，或者缺的函数
+pub var load_failure: []const u8 = "";
+var load_failure_buf: [1024]u8 = undefined;
+
+pub fn failure_text(a: mem.Allocator, err: Error) []const u8 {
+    if (err == error.missing_symbol) return fmt.alloc_print(a, $"the library has no '{llvm.missing_symbol}' (built against another LLVM version?)") catch "";
+    return if (load_failure.len != 0) load_failure else "not found";
+}
 
 // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（找 basalt.dll）
 fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
@@ -150,9 +159,20 @@ fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
         const bp = base orelse continue;
         const path = sibling(a, bp, name) catch return error.out_of_memory;
         defer mem.free(a, path);
-        if (c.Library.open(path)) |lib| return lib else |_| {}
+        if (c.Library.open(path)) |lib| return lib else |_| note_failure(path);
     }
-    return c.Library.open(name) catch return error.not_found;
+    return c.Library.open(name) catch {
+        note_failure(name);
+        return error.not_found;
+    };
+}
+
+// 载不进来的那个路径和原因记进 load_failure（第一个：程序旁边的那个最有用；后面的只是按名字再找一遍）
+fn note_failure(path: []const u8) void {
+    if (load_failure.len != 0) return;
+    var buf: [64]u8 = undefined;
+    const why = c.Library.open_error(&buf);
+    load_failure = fmt.buf_print(&load_failure_buf, $"{path}: {if (why.len != 0) why else "can't load it"}") catch path;
 }
 
 // path 所在的目录里的 name
