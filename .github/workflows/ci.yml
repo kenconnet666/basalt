@@ -150,6 +150,8 @@ jobs:
         run: |
           sudo DevToolsSecurity -enable
           sudo dseditgroup -o edit -a "$USER" -t user _developer
+          # debugserver 要 task_for_pid 的授权：只开 DevToolsSecurity 时 run 还是卡在起进程上（2026-12-13 的 CI），授权直接设成 allow
+          sudo security authorizationdb write system.privilege.taskport allow
       - name: 构建、测试
         run: bash build.sh debug --test
 

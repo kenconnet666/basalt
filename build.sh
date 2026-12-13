@@ -51,6 +51,15 @@ if [ "$test" = 1 ]; then
         step "test the workspace"
         "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || failed=1 # 没过的、跳过的和汇总都留着
         step "test-cases --o2-again"
+        if [ "$(uname -s)" = Darwin ] && [ -z "${LLDB_DEBUGSERVER_PATH:-}" ]; then
+            # 官方包的 lldb 用苹果签过名的 debugserver（Xcode 命令行工具里的）：没签名的起不了被调试的程序
+            # Xcode 的在 Contents/SharedFrameworks（xcode-select -p 是 Contents/Developer），只装了命令行工具的在 PrivateFrameworks
+            dev=$(xcode-select -p)
+            for ds in "$dev/../SharedFrameworks/LLDB.framework/Versions/A/Resources/debugserver" "$dev/../SharedFrameworks/LLDB.framework/Resources/debugserver" \
+                      "$dev/Library/PrivateFrameworks/LLDB.framework/Versions/A/Resources/debugserver" "$dev/Library/PrivateFrameworks/LLDB.framework/Resources/debugserver"; do
+                if [ -x "$ds" ]; then export LLDB_DEBUGSERVER_PATH="$ds"; echo "debugserver: $ds"; break; fi
+            done
+        fi
         python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" | grep -v '^ok ' || failed=1
         step "debug info tests"
     fi

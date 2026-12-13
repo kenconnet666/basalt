@@ -8,6 +8,7 @@
 每一项打 ok / FAIL，最后一行汇总；有 FAIL 时退出码 1。lldb 的完整输出写在 build/debug-info/ 里。
 """
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -15,6 +16,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 OUT = os.path.join(ROOT, 'build', 'debug-info', sys.platform)
 failed = 0
+# 印 lldb 的输出时控制台的编码（Windows 上是 cp1252）编不了的字符换掉，别让测试脚本自己抛异常
+sys.stdout.reconfigure(errors='replace')
 old_lldb = False  # 老的 LLDB（16 以前，比如 CLion 带的）
 
 
@@ -37,14 +40,20 @@ def lldb(tool, exe, name, commands, crash=()):
         try:
             r = subprocess.run(args + [exe], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
             break
-        except subprocess.TimeoutExpired:
-            if attempt:
-                raise
+        except subprocess.TimeoutExpired as e:
+            if attempt:  # 两次都卡住：把 lldb 已经打出来的印出来（看卡在哪个命令上），算失败
+                partial = (e.stdout or b'') + (e.stderr or b'')
+                if isinstance(partial, bytes):
+                    partial = partial.decode('utf-8', 'replace')
+                sys.exit(f'lldb timed out twice on {name}; what it printed:\n{partial}')
             print(f'note: lldb timed out on {name}, retrying')
     text = r.stdout + r.stderr
     with open(os.path.join(OUT, f'lldb_{name}.txt'), 'w', encoding='utf-8') as f:
         f.write(text)
     return text
+
+
+shown = set()  # 印过输出的那几次 lldb
 
 
 def check(what, text, pattern):
@@ -54,6 +63,9 @@ def check(what, text, pattern):
     else:
         print(f'FAIL {what}  (pattern: {pattern})')
         failed += 1
+        if id(text) not in shown:  # 同一次 lldb 只印一回：看它实际打了什么（CI 上没有别的办法看）
+            shown.add(id(text))
+            print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
 def main():
@@ -122,10 +134,13 @@ def main():
 
     # floats.bsl：f16 / bf16 / f80 / f128 的值（bf16 在 Windows 上靠格式化器）
     fl = build(basalt, 'tests/debug/floats.bsl')
-    t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:18', 'run', 'frame variable h b x q d fx', 'kill'])
+    t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:19', 'run', 'frame variable h b x q d fx', 'kill'])
     check('an f16 shows its value', t, r'\) h = 3\.14')
     check('a bf16 shows its value (not the half or the raw bits)', t, r'\) b = 3\.14')
-    check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
+    if platform.machine().lower() in ('x86_64', 'amd64'):
+        check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
+    else:
+        print('skip an f80 shows all 64 bits of precision (f80 is x86 only; floats.bsl uses f64 here)')
     check('an f128 shows its value', t, r'\) q = 0\.3333333333333333333333333333333333')
     check('a decimal shows as a decimal (the formatter decodes coefficient, scale and sign)', t, r'\(d128\) d = -12\.5\s')
     check('a #Fixed shows its value (the formatter reads the fraction bits from the type name)', t, r'\(#Fixed\(i32, 16\)\) fx = -1\.25')
