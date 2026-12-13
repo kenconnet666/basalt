@@ -152,8 +152,9 @@ fn float_lit(b: *Body, n: *ast.Node, text: []const u8, expected: ?*Type) *hir.Ex
         rep(b, "L003", n.span, $"malformed float literal");
         return error_expr(b, n.span);
     };
-    const ty = if (expected != null and expected.?.is_float()) expected.? else b.tt().untyped_float_t;
-    return mk(b, ty, n.span, .{ .float = v });
+    const lit = mk(b, b.tt().untyped_float_t, n.span, .{ .float = v });
+    if (expected != null and expected.?.is_float()) return land_float(b, lit, expected.?, v);
+    return lit;
 }
 
 // 十六进制浮点数的 "1.8p3" 部分（0x 已经去掉）：尾数最多留 15 位十六进制数字（60 位，超过 f64 的 53 位），多的只记指数
@@ -671,7 +672,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         return false_;
     }
     if (t.is_untyped()) { // 两个字面量比较：落成最宽的类型再比
-        const to = if (t.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t;
+        const to = if (t.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t();
         x = coerce(b, x, to);
         y = coerce(b, y, to);
     }
@@ -1211,7 +1212,7 @@ fn opt_chain(b: *Body, n: *ast.Node, link: *ast.Node) *hir.Expr {
         pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = has, .then = st(b, n.span, .{ .expr = r }), .otherwise = null } })).!;
         return stmt_expr(b, if (is_err(r.ty)) r.ty else tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
     }
-    if (r.ty.is_untyped()) r = coerce(b, r, if (r.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.float_t(64));
+    if (r.ty.is_untyped()) r = coerce(b, r, if (r.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t());
     const rt = if (r.ty.data == .optional) r.ty else tt.optional(r.ty);
     const some = if (r.ty == rt) r else mk(b, rt, n.span, .{ .opt_wrap = r });
     const res = mk(b, rt, n.span, .{ .if_expr = .{ .cond = has, .then = some, .otherwise = mk(b, rt, n.span, .opt_none) } });
@@ -2125,11 +2126,10 @@ pub fn int_widens(from: *Type, to: *Type) bool {
     return !f.is_signed and t.is_signed and t.bits > f.bits;
 }
 
-// 整数能不能不丢精度地变成这种浮点（尾数位数）
+// 整数能不能不丢精度地变成这种浮点（有效位数）
 fn int_fits_float(from: *Type, to: *Type) bool {
-    const mant: u32 = if (to.data.float == 32) 24 else 53;
     const f = from.data.int;
-    return (if (f.is_signed) f.bits - 1 else f.bits) <= mant;
+    return (if (f.is_signed) f.bits - 1 else f.bits) <= to.data.float.precision();
 }
 
 // 没落地的常量（有符号）在不在整数类型的范围里
@@ -2141,6 +2141,21 @@ pub fn fits(v: i512, t: *const Type) bool {
         return v >= -half and v < half;
     }
     return v >= 0 and v < (1 as i512) << (i.bits as u9);
+}
+
+// 没定类型的常量落到浮点类型上：按它的精度舍入一次；有限的常量舍入成无穷（f16 最大 65504）报 S007
+fn land_float(b: *Body, e: *hir.Expr, to: *Type, v: f64) *hir.Expr {
+    const k = to.data.float;
+    const r = types.round_float(k, v);
+    if (v - v == 0 and r - r != 0) {
+        const p = k.precision() as i32;
+        const emax: i32 = (1 << ((k.exponent_bits() - 1) as u5)) - 1;
+        const largest = if (k.fits_f64()) (2.0 - types.pow2(1 - p)) * types.pow2(emax) else 0;
+        const hint = if (largest > 0) fmt.alloc_print(b.al(), $" (its largest value is {largest})").! else "";
+        b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}{hint}").!);
+        return mk_at(b, b.tt().error_t, e.span, .{ .float = v });
+    }
+    return mk_at(b, to, e.span, .{ .float = r });
 }
 
 fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
@@ -2213,20 +2228,20 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             }
             return mk_at(b, to, e.span, .{ .int = v });
         }
-        if (to.is_float()) return mk_at(b, to, e.span, .{ .float = v as f64 });
+        if (to.is_float()) return land_float(b, e, to, v as f64);
     }
     if (from.data == .untyped_float and to.is_float()) {
         if (e.data != .float) {
             mark_todo(b);
             return mk_at(b, b.tt().error_t, e.span, .undef);
         }
-        return mk_at(b, to, e.span, .{ .float = e.data.float });
+        return land_float(b, e, to, e.data.float);
     }
     if (from.is_int()) {
         if (to.is_int() and int_widens(from, to)) return cast_to(b, e, to, .int_resize);
         if (to.is_float() and int_fits_float(from, to)) return cast_to(b, e, to, .int_to_float);
     }
-    if (from.is_float() and to.is_float() and to.data.float > from.data.float) return cast_to(b, e, to, .float_resize);
+    if (from.is_float() and to.is_float() and from.data.float != to.data.float and from.data.float.widens_to(to.data.float)) return cast_to(b, e, to, .float_resize);
     switch (from.data) {
         .pointer => |fp| {
             switch (to.data) {
@@ -2309,8 +2324,15 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         if (ta.data.int.bits >= tb.data.int.bits) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
         return true;
     }
-    if (ta.is_float() and tb.is_float()) {
-        if (ta.data.float >= tb.data.float) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
+    if (ta.is_float() and tb.is_float()) { // 往不丢信息的一边变；f16 和 bf16 谁也装不下谁
+        if (tb.data.float.widens_to(ta.data.float)) {
+            y.* = coerce(b, y.*, ta);
+        } else if (ta.data.float.widens_to(tb.data.float)) {
+            x.* = coerce(b, x.*, tb);
+        } else {
+            rep(b, "S008", op_span, $"{tname(b, ta)} and {tname(b, tb)} don't mix (neither holds every value of the other); convert one side with 'as'");
+            return false;
+        }
         return true;
     }
     // 切片和指向数组的指针（word == &buf）：指针转成切片（同传参）

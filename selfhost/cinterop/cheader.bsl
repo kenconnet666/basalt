@@ -135,11 +135,13 @@ const CTypes = struct {
                 self.named.put(a, t, name).!;
                 return name;
             },
-            .float => |bits| {
-                if (bits == 32) return "float";
-                if (bits == 64) return "double";
-                why.* = fmt.alloc_print(a, $"f{bits} has no C type").!;
-                return "";
+            .float => |k| return switch (k) {
+                .f16 => "_Float16",
+                .bf16 => "__bf16",
+                .f32 => "float",
+                .f64 => "double",
+                .f80 => "long double", // x86-64 的两个平台都是 x87 的 80 位
+                .f128 => "__float128",
             },
             .enum_ => |et| { // 枚举：标签整数的 typedef
                 const tag = self.of(et.tag.?, why);

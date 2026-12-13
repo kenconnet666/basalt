@@ -4,6 +4,7 @@
 格式（{x:>8}、{avg:.2}、{n:08x}）编译期拆成 Spec。输出不看区域设置（小数点永远是 .）；NaN / 无穷写成 nan / inf。
 浮点没写精度时是最短的、读回来一样的写法（Ryu，ryu.bsl），按 JavaScript 的规矩排；写了精度的定点小数要按精确的二进制值舍入
 （2.675 其实是 2.67499…，.2 得 2.67），借运行时里 C 的 snprintf（自己定的：Ryu 的定点版要上百 KB 的表）。
+f16 / bf16 / f80 / f128 走泛型的 write_float（float_wide.bsl：Ryu 的通用版；f80 / f128 的定点自己用大整数算，C 库靠不住）。
 写成字符串的 buf_print / alloc_print 在 print.bsl，解析数的 parse_int / parse_f64 在 parse.bsl（分开放：用到才检查、才生成）。
 *//
 
@@ -12,6 +13,7 @@ import std.core.io;
 pub import .print.{buf_print, alloc_print};
 pub import .parse.{ParseError, parse_int, parse_f64, parse_f32};
 import .ryu;
+import .float_wide as wide;
 
 // 插值字符串的类型：只在编译期有（编译器认）。参数写这个类型的 inline fn 调用时贴进来
 pub const Interp = struct {};
@@ -140,14 +142,64 @@ fn to_digits128(buf: *[128]u8, v: u128, spec: Spec) []u8 {
 
 // 浮点：没写精度时是最短的、读回来一样的写法（f32 按 f32 的精度找，3.14 还是 3.14）
 pub fn write_f64(w: io.Writer, v: f64, spec: Spec) io.Error!void {
-    return write_float(w, v, 64, spec);
+    return write_float_bits(w, v, 64, spec);
 }
 
 pub fn write_f32(w: io.Writer, v: f32, spec: Spec) io.Error!void {
-    return write_float(w, v, 32, spec);
+    return write_float_bits(w, v, 32, spec);
 }
 
-fn write_float(w: io.Writer, v: f64, bits: u32, spec: Spec) io.Error!void {
+// f16 / bf16 / f80 / f128（插值按类型调这个；f32 / f64 也收）。泛型：按值的类型展开（这几个类型 C++ 版的第 0 级不认，写在泛型里它才不查）
+pub fn write_float(w: io.Writer, v: $T, spec: Spec) io.Error!void {
+    var f = wide.f128_format;
+    var bits: u128 = 0;
+    if (T == f16) {
+        if (spec.has_precision) return write_f64(w, v as f64, spec); // 精确地变成 f64，定点走 C 的那条
+        f = wide.f16_format;
+        bits = #bit_cast(u16, v);
+    } else if (T == bf16) {
+        if (spec.has_precision) return write_f64(w, v as f64, spec);
+        f = wide.bf16_format;
+        bits = #bit_cast(u16, v);
+    } else if (T == f80) {
+        f = wide.f80_format;
+        bits = #bit_cast(u80, v);
+    } else if (T == f128) {
+        bits = #bit_cast(u128, v);
+    } else if (T == f32) {
+        return write_f32(w, v, spec);
+    } else if (T == f64) {
+        return write_f64(w, v, spec);
+    } else {
+        #compile_error("fmt.write_float takes a float");
+    }
+    const sign = if (wide.negative(bits, f)) "-" else if (spec.plus) "+" else ""; // -0 也写负号
+    switch (wide.classify(bits, f)) {
+        .nan => return pad(w, "", "nan", spec, true),
+        .inf => return pad(w, sign, "inf", spec, true),
+        .zero => {
+            if (!spec.has_precision) return pad(w, sign, "0", spec, true);
+        },
+        .finite => {},
+    }
+    if (spec.has_precision) {
+        var fixed_buf: [wide.fixed_len]u8 = undefined;
+        return pad(w, sign, wide.fixed(&fixed_buf, bits, f, #min(spec.precision, 300)), spec, true);
+    }
+    const d = wide.shortest(bits, f);
+    var digits: [40]u8 = undefined; // u128 至多 39 位
+    var n: usize = 0;
+    var m = d.digits;
+    while (m > 0) {
+        digits[39 - n] = '0' + #trunc(u8, m % 10);
+        m /= 10;
+        n += 1;
+    }
+    var buf: [400]u8 = undefined;
+    return pad(w, sign, layout(&buf, digits[40 - n ..], d.exp), spec, true);
+}
+
+fn write_float_bits(w: io.Writer, v: f64, bits: u32, spec: Spec) io.Error!void {
     if (v != v) return pad(w, "", "nan", spec, true);
     const raw = #bit_cast(u64, v);
     const sign = if ((raw >> 63) != 0) "-" else if (spec.plus) "+" else ""; // -0 也写负号
@@ -177,8 +229,13 @@ fn shortest(buf: *[400]u8, v: f64, bits: u32) []u8 {
         m /= 10;
         n += 1;
     }
-    const ds = digits[20 - n ..];
-    const point = (n as i32) + d.exp; // 小数点前有几位（负的是小数点后先有几个 0）
+    return layout(buf, digits[20 - n ..], d.exp);
+}
+
+// 有效数字 ds × 10^exp 排成文字（见上）
+fn layout(buf: *[400]u8, ds: []const u8, exp: i32) []u8 {
+    const n = ds.len;
+    const point = (n as i32) + exp; // 小数点前有几位（负的是小数点后先有几个 0）
     var at: usize = 0;
     if (point > -6 and point <= 21) {
         if (point <= 0) { // 0.000ddd

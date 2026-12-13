@@ -416,7 +416,14 @@ pub const Emitter = struct {
         return switch (t.data) {
             .bool_ => self.int_t(1),
             .int, .enum_ => self.int_t(types.int_repr(t).?.data.int.bits),
-            .float => |bits| if (bits == 32) self.api.float_type_in_context(self.ctx) else self.api.double_type_in_context(self.ctx),
+            .float => |k| switch (k) {
+                .f16 => self.api.half_type_in_context(self.ctx),
+                .bf16 => self.api.b_float_type_in_context(self.ctx),
+                .f32 => self.api.float_type_in_context(self.ctx),
+                .f64 => self.api.double_type_in_context(self.ctx),
+                .f80 => self.api.x86_fp80_type_in_context(self.ctx),
+                .f128 => self.api.fp128_type_in_context(self.ctx),
+            },
             .pointer => self.ptr_t(),
             .optional => |e| if (e.data == .pointer) self.ptr_t() else self.mem_type(t),
             .struct_ => |s| if (s.backing) |bt| self.value_type(bt) else self.mem_type(t),
@@ -2680,4 +2687,50 @@ test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字�
     )) as usize);
     const want = 10 + 3 + 5 + 6 + (#size_of(HostGpu) as f32) * 100 + (#offset_of(HostGpu, "b") as f32) * 10000;
     try #expect(f(1) == want);
+}
+
+// TEMP 拆开查协程测试崩在哪
+test "生成：TEMP 帧的分配" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "fa",
+        \\import std.core.co;
+        \\
+        \\pub fn fa(n: u32) u64 {
+        \\    const p = co.frame_alloc(n);
+        \\    co.frame_free(p, n);
+        \\    return 7;
+        \\}
+        \\
+    )) as usize);
+    io.println("calling fa");
+    try #expect(f(64) == 7);
+}
+
+test "生成：TEMP 生成器" {
+    if (builtin.os != .windows) return;
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "gs",
+        \\import std.core.co;
+        \\
+        \\async fn count(n: u32) co.Gen(u32) {
+        \\    var i: u32 = 0;
+        \\    while (i < n) : (i += 1) yield i;
+        \\}
+        \\
+        \\pub fn gs(n: u32) u64 {
+        \\    var g = count(n);
+        \\    defer g.deinit();
+        \\    var s: u64 = 0;
+        \\    while (g.next()) |v| s += v;
+        \\    return s;
+        \\}
+        \\
+    )) as usize);
+    io.println("calling gs");
+    try #expect(f(5) == 10);
 }

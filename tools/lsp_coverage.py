@@ -32,7 +32,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # compiler/syntax/token.h 的 BS_KEYWORDS
 KEYWORDS = set(re.findall(r'X\(kw_\w+, "(\w+)"\)', (ROOT / 'compiler/syntax/token.h').read_text(encoding='utf-8')))
-BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'isize', 'f16', 'f32', 'f64',
+BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'isize', 'f16', 'bf16', 'f32', 'f64', 'f80', 'f128',
                  'bool', 'void', 'noreturn', 'anyopaque', 'type', 'anyerror'}
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 KINDS = ['token', 'hover', 'definition', 'doc', 'references']

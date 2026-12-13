@@ -175,6 +175,219 @@ pub const InterfaceInfo = struct {
 };
 
 pub const IntInfo = struct { bits: u32, is_signed: bool, is_size: bool };
+
+// 浮点的种类（同 LLVM 的 half / bfloat / float / double / x86_fp80 / fp128）：f16 和 bf16 同是 16 位，所以按种类、不按位宽；
+// f80 是 x87 的扩展精度（C 的 long double，存的时候占 16 字节），f128 是 IEEE 的四精度（C 的 __float128）
+pub const FloatKind = enum {
+    f16,
+    bf16,
+    f32,
+    f64,
+    f80,
+    f128,
+
+    pub fn name(self: FloatKind) []const u8 {
+        return switch (self) {
+            .f16 => "f16",
+            .bf16 => "bf16",
+            .f32 => "f32",
+            .f64 => "f64",
+            .f80 => "f80",
+            .f128 => "f128",
+        };
+    }
+
+    // 值占的位数（f80 存的时候占 16 字节，见 size）
+    pub fn bits(self: FloatKind) u32 {
+        return switch (self) {
+            .f16, .bf16 => 16,
+            .f32 => 32,
+            .f64 => 64,
+            .f80 => 80,
+            .f128 => 128,
+        };
+    }
+
+    // 内存里占的字节（也是对齐）
+    pub fn size(self: FloatKind) u64 {
+        return if (self == .f80) 16 else self.bits() / 8;
+    }
+
+    // 有效位数（含隐含的那一位；f80 的整数位是显式存的）
+    pub fn precision(self: FloatKind) u32 {
+        return switch (self) {
+            .f16 => 11,
+            .bf16 => 8,
+            .f32 => 24,
+            .f64 => 53,
+            .f80 => 64,
+            .f128 => 113,
+        };
+    }
+
+    // 指数占的位数
+    pub fn exponent_bits(self: FloatKind) u32 {
+        return switch (self) {
+            .f16 => 5,
+            .bf16, .f32 => 8,
+            .f64 => 11,
+            .f80, .f128 => 15,
+        };
+    }
+
+    // 每个值都能不丢信息地变成 to（有效位数和指数范围都不比它少）：f16 → f32，bf16 → f32，f64 → f80 → f128；f16 和 bf16 互相不行
+    pub fn widens_to(self: FloatKind, to: FloatKind) bool {
+        return self.precision() <= to.precision() and self.exponent_bits() <= to.exponent_bits();
+    }
+
+    // f64 装得下它的每个值（编译期的浮点按 f64 存，eval.bsl）
+    pub fn fits_f64(self: FloatKind) bool {
+        return self.widens_to(.f64);
+    }
+};
+
+// 编译期的浮点值（按 f64 存，eval.bsl）舍入到 k 的精度：f64 / f80 / f128 原样（f80 / f128 的值都是 f64 装得下的）
+pub fn round_float(k: FloatKind, z: f64) f64 {
+    return switch (k) {
+        .f32 => (z as f32) as f64,
+        .f16, .bf16 => round_narrow(z, k),
+        else => z,
+    };
+}
+
+// 2^n（-1022 <= n <= 1023）
+pub fn pow2(n: i32) f64 {
+    return #bit_cast(f64, ((n + 1023) as u64) << 52);
+}
+
+// x 舍入到 f16 / bf16（就近、一样近取偶；超出范围的是无穷，太小的是带符号的 0）：按这一档的 ulp 缩放、取整、再放回去（都是精确的）
+fn round_narrow(x: f64, k: FloatKind) f64 {
+    if (x != x or x == 0) return x;
+    const neg = x < 0;
+    const a = if (neg) -x else x;
+    const inf = #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64));
+    if (a == inf) return x;
+    const p = k.precision() as i32;
+    const emax: i32 = (1 << ((k.exponent_bits() - 1) as u5)) - 1;
+    const emin = 1 - emax;
+    const biased = ((#bit_cast(u64, a) >> 52) & 0x7ff) as i32;
+    if (biased == 0) return if (neg) -0.0 else 0.0; // f64 的次正规数比 f16 / bf16 的最小值还小得多
+    const e = biased - 1023;
+    if (e > emax) return if (neg) -inf else inf;
+    const q = #max(e, emin) - (p - 1); // 这一档的 ulp 是 2^q
+    const scaled = a * pow2(-q);
+    var r = #floor(scaled);
+    const frac = scaled - r;
+    if (frac > 0.5 or (frac == 0.5 and ((r as u64) & 1) == 1)) r += 1;
+    const y = r * pow2(q);
+    const max = (2.0 - pow2(1 - p)) * pow2(emax);
+    const z = if (y > max) inf else y;
+    return if (neg) -z else z;
+}
+
+// x（k 能精确表示的值）在 k 里的位模式；NaN 给安静的 NaN
+pub fn float_bits(x: f64, k: FloatKind) u128 {
+    switch (k) {
+        .f64 => return #bit_cast(u64, x),
+        .f32 => return #bit_cast(u32, x as f32),
+        .bf16 => return #bit_cast(u32, x as f32) >> 16, // bf16 就是 f32 的高 16 位
+        else => {},
+    }
+    const p = k.precision();
+    const eb = k.exponent_bits();
+    const emax: i32 = (1 << ((eb - 1) as u5)) - 1;
+    const frac_bits: u32 = if (k == .f80) 63 else p - 1; // f80 的整数位显式存在第 63 位
+    const sign: u128 = if (#bit_cast(u64, x) >> 63 != 0) (1 as u128) << ((frac_bits + (if (k == .f80) 1 else 0) + eb) as u7) else 0;
+    const exp_shift: u7 = (frac_bits + (if (k == .f80) 1 else 0)) as u7;
+    const all_ones: u128 = ((1 as u128) << (eb as u7)) - 1;
+    const int_bit: u128 = if (k == .f80) (1 as u128) << 63 else 0;
+    if (x != x) return (all_ones << exp_shift) | int_bit | ((1 as u128) << ((frac_bits - 1) as u7));
+    const a = if (x < 0) -x else x;
+    if (a == 0) return sign;
+    if (a == #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64))) return sign | (all_ones << exp_shift) | int_bit;
+    // a = m × 2^e，m 是 53 位以内的整数
+    const raw = #bit_cast(u64, a);
+    const biased = ((raw >> 52) & 0x7ff) as i32;
+    var m: u64 = raw & ((1 << 52) - 1);
+    var e: i32 = 0;
+    if (biased == 0) {
+        e = -1074;
+    } else {
+        m |= 1 << 52;
+        e = biased - 1075;
+    }
+    const top = 63 - (#clz(m) as i32); // m 的最高位
+    const ex = e + top; // a = 1.xxx × 2^ex
+    const emin = 1 - emax;
+    if (ex >= emin) { // 正规数：最高位对到整数位（f80）或隐含位
+        const mant = shifted(m, frac_bits as i32 - top);
+        const field = if (k == .f80) mant else mant & (((1 as u128) << (frac_bits as u7)) - 1);
+        return sign | (((ex + emax) as u128) << exp_shift) | field;
+    }
+    // 次正规数（只有 f16 走到这：k 能精确表示 x）：按最小的 ulp 2^(emin - frac_bits) 数
+    return sign | shifted(m, e - (emin - frac_bits as i32));
+}
+
+// m 左移 n 位（n 是负的右移；右移掉的都是 0：值是精确的）
+fn shifted(m: u64, n: i32) u128 {
+    return if (n >= 0) (m as u128) << (n as u7) else (m >> ((-n) as u6)) as u128;
+}
+
+// k 的位模式 → 值；f64 装不下时（f80 / f128）是 null
+pub fn float_from_bits(raw: u128, k: FloatKind) ?f64 {
+    switch (k) {
+        .f64 => return #bit_cast(f64, #trunc(u64, raw)),
+        .f32 => return #bit_cast(f32, #trunc(u32, raw)) as f64,
+        .bf16 => return #bit_cast(f32, #trunc(u32, raw) << 16) as f64,
+        else => {},
+    }
+    const p = k.precision();
+    const eb = k.exponent_bits();
+    const emax: i32 = (1 << ((eb - 1) as u5)) - 1;
+    const frac_bits: u32 = if (k == .f80) 63 else p - 1;
+    const exp_shift: u7 = (frac_bits + (if (k == .f80) 1 else 0)) as u7;
+    const neg = ((raw >> (exp_shift + (eb as u7))) & 1) != 0;
+    const biased = ((raw >> exp_shift) & (((1 as u128) << (eb as u7)) - 1)) as i32;
+    const frac = raw & (((1 as u128) << (frac_bits as u7)) - 1);
+    const inf = #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64));
+    if (biased == (1 << (eb as u5)) - 1) {
+        if (frac != 0) return #bit_cast(f64, (0x7ff8_0000_0000_0000 as u64));
+        return if (neg) -inf else inf;
+    }
+    // 值 = m × 2^e
+    var m: u128 = frac;
+    var e: i32 = 0;
+    if (k == .f80) {
+        m = raw & ((1 << 64) - 1);
+        if (biased != 0 and (m >> 63) == 0) return null; // 没有整数位的“非正规数”：x87 不认
+        e = (if (biased == 0) 1 else biased) - emax - 63;
+    } else if (biased == 0) {
+        e = 1 - emax - frac_bits as i32;
+    } else {
+        m |= (1 as u128) << (frac_bits as u7);
+        e = biased - emax - frac_bits as i32;
+    }
+    if (m == 0) return if (neg) -0.0 else 0.0;
+    const tz = #ctz(m) as i32;
+    m >>= tz as u7;
+    e += tz;
+    if (m >> 53 != 0) return null; // 有效位数比 f64 多
+    // 2^e 分两步乘，免得中间溢出；结果不精确时（太大、太小）不认
+    const d = m as f64;
+    var y = d;
+    var left = e;
+    while (left > 1000) {
+        y *= pow2(1000);
+        left -= 1000;
+    }
+    while (left < -1000) {
+        y *= pow2(-1000);
+        left += 1000;
+    }
+    y *= pow2(left);
+    if (y == inf or float_bits(y, k) != (raw & ~((1 as u128) << (exp_shift + (eb as u7))))) return null;
+    return if (neg) -y else y;
+}
 pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool };
 pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
@@ -188,7 +401,7 @@ pub const Data = union(enum) {
     noreturn,
     bool_,
     int: IntInfo,
-    float: u16,
+    float: FloatKind,
     pointer: PointerInfo,
     slice: SliceInfo,
     array: ArrayInfo,
@@ -267,8 +480,7 @@ pub const TypeTable = struct {
     error_t: *Type,
     meta_t: *Type,
     anyval_t: *Type,
-    f32_t: *Type,
-    f64_t: *Type,
+    floats: [6]*Type, // 按 FloatKind 的次序
     any_error_t: *Type,
     ints: HashMap(IntKey, *Type) = .{},
     pointers: HashMap(PtrKey, *Type) = .{},
@@ -308,8 +520,7 @@ pub const TypeTable = struct {
             .error_t = undefined,
             .meta_t = undefined,
             .anyval_t = undefined,
-            .f32_t = undefined,
-            .f64_t = undefined,
+            .floats = undefined,
             .any_error_t = undefined,
         };
         t.void_t = t.make(.void_);
@@ -320,8 +531,8 @@ pub const TypeTable = struct {
         t.error_t = t.make(.error_);
         t.meta_t = t.make(.meta);
         t.anyval_t = t.make(.anyval);
-        t.f32_t = t.make(.{ .float = 32 });
-        t.f64_t = t.make(.{ .float = 64 });
+        const kinds = [6]FloatKind{ .f16, .bf16, .f32, .f64, .f80, .f128 };
+        for (kinds, 0..) |k, i| t.floats[i] = t.make(.{ .float = k });
         t.any_error_t = t.make(.{ .error_set = any });
         return t;
     }
@@ -361,8 +572,23 @@ pub const TypeTable = struct {
         return self.int_t(8, false, false);
     }
 
-    pub fn float_t(self: *TypeTable, bits: u16) *Type {
-        return if (bits == 32) self.f32_t else self.f64_t;
+    pub fn float_t(self: *TypeTable, k: FloatKind) *Type {
+        return self.floats[switch (k) {
+            .f16 => 0,
+            .bf16 => 1,
+            .f32 => 2,
+            .f64 => 3,
+            .f80 => 4,
+            .f128 => 5,
+        }];
+    }
+
+    pub fn f32_t(self: *TypeTable) *Type {
+        return self.float_t(.f32);
+    }
+
+    pub fn f64_t(self: *TypeTable) *Type {
+        return self.float_t(.f64);
     }
 
     pub fn pointer(self: *TypeTable, elem: *Type, is_const: bool, many: bool, zero_end: bool) *Type {
@@ -682,8 +908,7 @@ pub const TypeTable = struct {
         if (name == "anyerror") return self.any_error_t;
         if (name == "type") return self.meta_t;
         if (name == "anyopaque") return self.anyopaque();
-        if (name == "f32") return self.f32_t;
-        if (name == "f64") return self.f64_t;
+        if (float_kind(name)) |k| return self.float_t(k);
         if (name == "usize") return self.int_t(64, false, true);
         if (name == "isize") return self.int_t(64, true, true);
         // u1 … u8388608、i2 … i8388608 任意位宽（同 C++ 的 kMaxIntBits）
@@ -702,6 +927,17 @@ pub const TypeTable = struct {
         return null;
     }
 };
+
+// f16 / bf16 / f32 / f64 / f80 / f128 这几个名字
+pub fn float_kind(name: []const u8) ?FloatKind {
+    if (name == "f16") return .f16;
+    if (name == "bf16") return .bf16;
+    if (name == "f32") return .f32;
+    if (name == "f64") return .f64;
+    if (name == "f80") return .f80;
+    if (name == "f128") return .f128;
+    return null;
+}
 
 fn put_addr(a: mem.Allocator, k: *List(u8), t: *Type) void {
     const v: u64 = #int_from_ptr(t);
@@ -764,10 +1000,7 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
             put(a, out, if (i.is_signed) "i" else "u");
             put_num(a, out, i.bits);
         },
-        .float => |bits| {
-            put(a, out, "f");
-            put_num(a, out, bits);
-        },
+        .float => |k| put(a, out, k.name()),
         .pointer => |p| {
             put(a, out, if (p.zero_end) "[*:0]" else if (p.many) "[*]" else "*");
             if (p.is_const) put(a, out, "const ");
@@ -991,7 +1224,7 @@ pub fn type_size(t: *const Type) u64 {
         .interface_ => 16,
         .bool_ => 1,
         .int => |i| round_up((i.bits + 7) / 8, int_align(i.bits)),
-        .float => |bits| bits / 8,
+        .float => |k| k.size(),
         .pointer => 8,
         .slice, .closure => 16,
         .array => |r| type_size(r.elem) * r.len,
@@ -1050,7 +1283,7 @@ pub fn type_align(t: *const Type) u64 {
     return switch (t.data) {
         .bool_ => 1,
         .int => |i| int_align(i.bits),
-        .float => |bits| bits / 8,
+        .float => |k| k.size(),
         .pointer, .slice, .closure, .interface_ => 8,
         .array => |r| type_align(r.elem),
         .vector => |v| blk: { // 向量：大小往上取 2 的幂；矩阵按分量对齐
@@ -1114,14 +1347,14 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     try #expect(f == t.function(&ib, t.void_t));
     try #expect(type_name(n, f) == "fn (i32, bool) void" and type_key(n, f) == "fn(i32,bool)void");
     try #expect(type_name(n, t.closure(f)) == "Fn(i32, bool) void");
-    try #expect(type_name(n, t.vector(t.f32_t, 4, 0)) == "#Vector(4, f32)" and type_key(n, t.vector(t.f32_t, 16, 4)) == "#Matrix(4,4,f32)");
+    try #expect(type_name(n, t.vector(t.f32_t(), 4, 0)) == "#Vector(4, f32)" and type_key(n, t.vector(t.f32_t(), 16, 4)) == "#Matrix(4,4,f32)");
     const tup = t.tuple(&ib);
     try #expect(tup == t.tuple(&ib) and type_name(n, tup) == ".{ i32, bool }" and type_key(n, tup) == "tuple(i32,bool)");
     const ii = [2]*Type{ i32_t, i32_t };
     const anon = t.anon_struct(&.{ "x", "y" }, &ii);
     try #expect(type_name(n, anon) == ".{ .x: i32, .y: i32 }" and type_key(n, anon) == "struct(x:i32,y:i32)");
-    const meters = t.make_distinct(t.f32_t, "geo.Meters", "Meters");
-    try #expect(meters != t.f32_t and type_name(n, meters) == "Meters" and type_key(n, meters) == "geo.Meters");
+    const meters = t.make_distinct(t.f32_t(), "geo.Meters", "Meters");
+    try #expect(meters != t.f32_t() and type_name(n, meters) == "Meters" and type_key(n, meters) == "geo.Meters");
     try #expect(has_error(t.slice(t.error_t, true)) and !has_error(tup));
 }
 
@@ -1140,15 +1373,27 @@ test "类型的布局：同 C++ 的（x86-64 的 DataLayout）——整数扩到
     try #expect(type_size(s) == 12 and type_align(s) == 4 and field_offset(s.data.struct_, 1) == 4 and field_offset(s.data.struct_, 2) == 8);
     try #expect(type_size(t.optional(u32_t)) == 8 and type_size(t.optional(t.pointer(u8_t, false, false, false))) == 8);
     try #expect(type_size(t.error_union(t.any_error(), t.void_t)) == 2 and type_size(t.error_union(t.any_error(), u32_t)) == 8);
-    try #expect(type_size(t.vector(t.f32_t, 3, 0)) == 16 and type_align(t.vector(t.f32_t, 3, 0)) == 16);
-    try #expect(type_size(t.vector(t.f32_t, 16, 4)) == 64 and type_align(t.vector(t.f32_t, 16, 4)) == 4);
+    try #expect(type_size(t.vector(t.f32_t(), 3, 0)) == 16 and type_align(t.vector(t.f32_t(), 3, 0)) == 16);
+    try #expect(type_size(t.vector(t.f32_t(), 16, 4)) == 64 and type_align(t.vector(t.f32_t(), 16, 4)) == 4);
     try #expect(type_size(t.slice(u8_t, true)) == 16 and type_size(t.array(u32_t, 5)) == 20);
     const tag = t.new_enum();
     tag.data.enum_.tag = u8_t;
     const un = t.new_union();
     un.data.union_.tag = tag;
-    const variants = [2]UnionVariant{ .{ .name = "x", .payload = t.f64_t }, .{ .name = "none", .payload = t.void_t } };
+    const variants = [2]UnionVariant{ .{ .name = "x", .payload = t.f64_t() }, .{ .name = "none", .payload = t.void_t } };
     try un.data.union_.variants.append_slice(t.arena.allocator(), &variants);
     try #expect(type_size(un) == 16 and type_align(un) == 8);
     try #expect(comptime_only(t.struct_field_t()) and !comptime_only(s));
+}
+
+test "浮点的种类：舍入到 f16 / bf16、位模式" {
+    const inf = #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64));
+    try #expect(round_float(.f16, 0.1) == 0.0999755859375 and round_float(.bf16, 0.1) == 0.10009765625);
+    try #expect(round_float(.f16, 65519.0) == 65504.0 and round_float(.f16, 65520.0) == inf); // 一样近取偶：65504 的尾数是奇数
+    try #expect(round_float(.f16, 1e-9) == 0.0 and round_float(.f16, pow2(-24)) == pow2(-24)); // 最小的次正规数
+    try #expect(float_bits(1.0, .f80) == 0x3fff_8000_0000_0000_0000 and float_bits(-2.5, .f128) == 0xc000_4000_0000_0000_0000_0000_0000_0000);
+    try #expect(float_bits(pow2(-24), .f16) == 1 and float_bits(round_float(.bf16, 0.1), .bf16) == 0x3dcd); // 给的值要是它能精确表示的
+    try #expect(float_from_bits(0x3fff_8000_0000_0000_0000, .f80).? == 1.0 and float_from_bits(1, .f16).? == pow2(-24));
+    try #expect(float_from_bits(0x3ffd_aaaa_aaaa_aaaa_aaab, .f80) == null); // f80 的 1/3：f64 装不下
+    try #expect(FloatKind.f16.widens_to(.f32) and !FloatKind.f16.widens_to(.bf16) and !FloatKind.bf16.widens_to(.f16) and FloatKind.f64.widens_to(.f80));
 }

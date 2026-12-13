@@ -428,7 +428,7 @@ pub fn in_expr(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
             return error_expr(b, n.span);
         }
         if (x.ty.is_untyped()) { // 都是字面量：落到最宽的类型上
-            const to = if (x.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.float_t(64);
+            const to = if (x.ty.data == .untyped_int) tt.int_t(64, true, false) else tt.f64_t();
             x = coerce(b, x, to);
             lo = coerce(b, lo, to);
             hi = coerce(b, hi, to);

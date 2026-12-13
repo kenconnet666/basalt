@@ -876,7 +876,16 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
         .int_to_float => return .{ .a = if (from.data.int.is_signed) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") },
         // 越界饱和、NaN 变 0（syntax.md 第 2.1 节；就是 llvm.fptosi.sat）
         .float_to_int => return .{ .a = e.call_intrinsic(if (to.data.int.is_signed) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) },
-        .float_resize => return .{ .a = if (to.data.float > from.data.float) api.build_fp_ext(e.b, v.a, tt, "") else api.build_fp_trunc(e.b, v.a, tt, "") },
+        .float_resize => {
+            const fb = types.scalar_of(from).data.float.bits();
+            const tb = types.scalar_of(to).data.float.bits();
+            if (fb < tb) return .{ .a = api.build_fp_ext(e.b, v.a, tt, "") };
+            if (fb > tb) return .{ .a = api.build_fp_trunc(e.b, v.a, tt, "") };
+            // f16 ↔ bf16：一样宽，fpext / fptrunc 都不收，经 f32（两步都精确地对着 f32，只在最后一步舍入）
+            const f = api.float_type_in_context(e.ctx);
+            const mid = if (api.get_type_kind(tt) == .vector) api.vector_type(f, api.get_vector_size(tt)) else f;
+            return .{ .a = api.build_fp_trunc(e.b, api.build_fp_ext(e.b, v.a, mid, ""), tt, "") };
+        },
         .bool_to_int => return .{ .a = api.build_z_ext(e.b, v.a, tt, "") },
         .array_ptr_to_slice => return .{ .a = v.a, .b = e.i64_const(from.data.pointer.elem.data.array.len) },
         .slice_to_const, .ptr_cast, .error_set, .reinterpret => return v,
@@ -1061,6 +1070,17 @@ fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
         .f64_ => {
             var v = value(e, h.a).a.?;
             debug.at(e, x.span);
+            const ft = api.type_of(v);
+            const fk = api.get_type_kind(ft);
+            if (fk == .x86_fp80 or fk == .fp128) { // 比 f64 宽：-0 换成 0，按自己的位（相等的值只有一种写法）折成 64 位
+                const z = api.const_real(ft, 0.0);
+                v = api.build_select(e.b, api.build_f_cmp(e.b, .oeq, v, z, ""), z, v, "");
+                const i128 = e.int_t(128);
+                var w = api.build_bit_cast(e.b, v, e.int_t(if (fk == .fp128) 128 else 80), "");
+                if (fk == .x86_fp80) w = api.build_z_ext(e.b, w, i128, "");
+                const hi = api.build_trunc(e.b, api.build_l_shr(e.b, w, api.const_int(i128, 64, 0), ""), i64, "");
+                return hash_u64(e, api.build_xor(e.b, api.build_trunc(e.b, w, i64, ""), hi, ""));
+            }
             const dbl = api.double_type_in_context(e.ctx);
             if (api.type_of(v) != dbl) v = api.build_fp_ext(e.b, v, dbl, "");
             const zero = api.const_real(dbl, 0.0);

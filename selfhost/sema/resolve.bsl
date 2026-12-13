@@ -854,6 +854,10 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         report(x, "S002", b.args[dims].span, $"'#{b.name}' holds {holds}, found {x.name(elem)}");
         return x.error_t();
     }
+    if (elem.data == .float and elem.data.float == .f80) {
+        report(x, "S002", b.args[dims].span, $"'#{b.name}' can't hold f80 (x87 values don't pack into vector registers); use f64 or f128");
+        return x.error_t();
+    }
     if (lens[0] * lens[1] > max_lanes) {
         report(x, "S007", n.span, $"'#Matrix' holds at most 256 elements");
         return x.error_t();

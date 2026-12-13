@@ -467,11 +467,8 @@ pub fn sema_entries(a: mem.Allocator, root: []const u8) ![][]const u8 {
     for (try io.blocking().read_dir(a, dir)) |e| {
         const full = load.path_join(a, dir, e.name);
         if (e.name[0] == '_') continue;
-        if (e.is_dir) {
-            try out.push(a, load.path_join(a, full, "main.bsl"));
-        } else if (e.name.ends_with(".bsl")) {
-            try out.push(a, full);
-        }
+        const entry = if (e.is_dir) load.path_join(a, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
+        if (!load.stage0_skips(a, entry)) try out.push(a, entry);
     }
     return out.to_owned_slice(a);
 }

@@ -2,6 +2,7 @@
 内建（syntax.md 第 11 节的表，同 C++ 的 check/meta.cpp、vectors.cpp）：常用的一组、原子和提示和类型自省、向量和矩阵。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.io;
@@ -340,9 +341,14 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
         var x = check(b, arg, ft);
         if (is_err(x.ty)) return error_expr(b, s);
         if (ft == null) {
-            if (x.ty.data == .untyped_float or x.ty.data == .untyped_int) x = coerce(b, x, b.tt().f64_t);
+            if (x.ty.data == .untyped_float or x.ty.data == .untyped_int) x = coerce(b, x, b.tt().f64_t());
             if (!types.scalar_of(x.ty).is_float()) {
                 rep(b, "S002", arg.span, $"'#{name}' takes a float, found {tname(b, x.ty)} (convert with 'as f64')");
+                return error_expr(b, s);
+            }
+            // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：glibc 有，Windows 的 C 运行时（UCRT、mingw）没有（自己定的：不模拟）
+            if (builtin.os == .windows and types.scalar_of(x.ty).data.float == .f128) {
+                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which Windows doesn't have (glibc does); compute in f80 or f64");
                 return error_expr(b, s);
             }
             ft = x.ty;
@@ -676,7 +682,7 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
         if (types.int_repr(t)) |it| {
             bits = it.data.int.bits;
         } else if (t.is_float()) {
-            bits = t.data.float;
+            bits = t.data.float.bits();
         } else if (t.data == .bool_) {
             bits = 1;
         } else {
@@ -969,7 +975,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (types.int_repr(t)) |it| {
             bits = it.data.int.bits;
         } else if (t.is_float()) {
-            bits = t.data.float;
+            bits = t.data.float.bits();
         }
         if (bits != 8 and bits != 16 and bits != 32 and bits != 64) {
             rep(b, "S002", s, $"#lanes takes an integer or float of 8, 16, 32 or 64 bits, found {tname(b, t)}");
@@ -1026,7 +1032,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         const c = ct_value(b, expr(b, args[1], a.ty));
         if (!is_constant(c) and !is_err(c.ty)) rep(b, "S019", args[1].span, $"the expected value must be known at compile time");
         if (args.len == 3) {
-            const p = ct_value(b, expr(b, args[2], tt.f64_t));
+            const p = ct_value(b, expr(b, args[2], tt.f64_t()));
             if (p.data != .float or p.data.float < 0 or p.data.float > 1) rep(b, "S019", args[2].span, $"the probability is a compile-time number between 0 and 1");
             return intrinsic(b, a.ty, s, .expect, &.{ a, c, p });
         }

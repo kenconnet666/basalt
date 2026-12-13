@@ -1233,13 +1233,37 @@ pub fn repo_entries(a: mem.Allocator, root: []const u8, every: usize) ![][]const
     for (try io.blocking().read_dir(a, cases)) |e| {
         if (e.is_dir) {
             const m = path_join(a, path_join(a, cases, e.name), "main.bsl");
-            if (is_file(m)) try entries.push(a, m);
+            if (is_file(m) and !stage0_skips(a, m)) try entries.push(a, m);
         } else if (extension(e.name) == ".bsl") {
             k += 1;
-            if (k % every == 0) try entries.push(a, path_join(a, cases, e.name));
+            const f = path_join(a, cases, e.name);
+            if (k % every == 0 and !stage0_skips(a, f)) try entries.push(a, f);
         }
     }
     return entries.to_owned_slice(a);
+}
+
+// 用例开头的注释里写了 // #stage0: skip（用了 C++ 版的第 0 级不认的写法，比如 f16）：和 C++ 版对照的测试不拿它对；
+// 写了 // #only: windows / linux 而不是这个平台的，在这里也不算（docs/build.md 第 3 节）
+pub fn stage0_skips(a: mem.Allocator, path: []const u8) bool {
+    return header_marker(a, path, "// #stage0: skip") != null or other_platform(a, path);
+}
+
+// // #only: 写的不是这个平台
+pub fn other_platform(a: mem.Allocator, path: []const u8) bool {
+    const which = header_marker(a, path, "// #only:") orelse return false;
+    return !which.trim().starts_with(if (builtin.os == .windows) "windows" else "linux");
+}
+
+// 用例开头的注释里以 marker 开头的那一行剩下的部分
+fn header_marker(a: mem.Allocator, path: []const u8, marker: []const u8) ?[]const u8 {
+    const text = io.read_file(io.blocking(), a, path) catch return null;
+    var it = text.lines();
+    while (it.next()) |line| {
+        if (!line.starts_with("//")) return null;
+        if (line.starts_with(marker)) return line[marker.len..];
+    }
+    return null;
 }
 
 // ---------------------------------------------------------------- 测试

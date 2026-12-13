@@ -1,0 +1,10 @@
+// f16 / bf16 / f80 / f128 和 C 的 _Float16 / __bf16 / long double / __float128 互相调（C 的调用约定照 clang）
+{
+  "name": "float_kinds",
+  "c": {
+    "sources": ["floats.c"],
+    "modules": {
+      "floats": { "headers": ["floats.h"], "strip_prefix": ["fk_"] }
+    }
+  }
+}

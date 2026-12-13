@@ -440,6 +440,10 @@ const Tr = struct {
             T.schar => return "i8",
             T.float => return "f32",
             T.double => return "f64",
+            T.long_double => return if (api.type_get_size_of(t) == 16) "f80" else "f64", // x86-64 是 x87 的 80 位（MSVC 那种和 double 一样）
+            T.float128 => return "f128",
+            T.float16 => return "f16",
+            T.bfloat16 => return "bf16",
             T.ushort, T.uint, T.ulong, T.ulonglong, T.uint128, T.char16, T.char32 => return fmt.alloc_print(a, $"u{api.type_get_size_of(t) * 8}").!,
             T.short, T.int, T.long, T.longlong, T.int128 => return fmt.alloc_print(a, $"i{api.type_get_size_of(t) * 8}").!,
             T.wchar => return fmt.alloc_print(a, $"{if (builtin.os == .windows) "u" else "i"}{api.type_get_size_of(t) * 8}").!,
@@ -484,6 +488,7 @@ const Tr = struct {
         }
         const cn = api.get_canonical_type(t); // 括号、typeof 这类外壳
         if (cn.kind != t.kind) return self.ty(cn, why);
+        if (t.kind == T.unexposed and self.type_spelling(t) == "__bf16") return "bf16"; // libclang 23 不给 __bf16 它自己的种类（CXType_BFloat16）
         why.* = fmt.alloc_print(a, $"C type '{self.type_spelling(t)}' has no basalt type").!;
         return null;
     }

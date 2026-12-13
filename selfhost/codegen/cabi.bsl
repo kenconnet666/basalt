@@ -54,7 +54,7 @@ pub fn c_ok(t: *Type, field: bool) bool {
         .void_, .noreturn => !field,
         .bool_, .pointer, .error_set, .slice, .interface_, .closure => true,
         .int, .enum_ => int_ok(types.int_repr(t).?.data.int.bits),
-        .float => |bits| bits == 32 or bits == 64,
+        .float => true,
         .array => |a| field and c_ok(a.elem, true),
         .vector => |v| v.rows == 0 and v.elem.data != .bool_ and c_ok(v.elem, true),
         .optional => |o| o.data == .pointer or c_ok(o, true),
@@ -180,7 +180,7 @@ fn has_data(e: *Emitter, t: *Type, off: u64, start: u64, end: u64) bool {
 
 // ---------------------------------------------------------------- SysV 的分类（clang 的 X86_64ABIInfo::classify）
 
-const Class = enum { none, integer, sse, sseup, memory };
+const Class = enum { none, integer, sse, sseup, x87, x87up, memory }; // x87 / x87up：f80（C 的 long double）
 
 const Classes = struct { lo: Class = .none, hi: Class = .none };
 
@@ -189,12 +189,14 @@ fn merge(acc: Class, field: Class) Class {
     if (field == .memory) return .memory;
     if (acc == .none) return field;
     if (acc == .integer or field == .integer) return .integer;
+    if (field == .x87 or field == .x87up or acc == .x87 or acc == .x87up) return .memory;
     return .sse;
 }
 
 // 合并完的收尾：有 memory 的整个是 memory；超过 16 字节的只有（SSE, SSEUP…）能放寄存器；SSEUP 前面不是 SSE 的当 SSE
 fn post_merge(size: u64, c: *Classes) void {
     if (c.hi == .memory) c.lo = .memory;
+    if (c.hi == .x87up and c.lo != .x87) c.lo = .memory; // ABI 0.98 起（clang 只在 Darwin 上不这么做）
     if (size > 16 and (c.lo != .sse or c.hi != .sseup)) c.lo = .memory;
     if (c.hi == .sseup and c.lo != .sse) c.hi = .sse;
 }
@@ -212,7 +214,17 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
     switch (t.data) {
         .void_, .noreturn => put(&c, off, .none),
         .bool_, .pointer, .error_set => put(&c, off, .integer),
-        .float => put(&c, off, .sse),
+        .float => |k| switch (k) {
+            .f128 => { // __float128：（SSE, SSEUP）
+                c.lo = .sse;
+                c.hi = .sseup;
+            },
+            .f80 => { // long double：（X87, X87UP）
+                c.lo = .x87;
+                c.hi = .x87up;
+            },
+            else => put(&c, off, .sse),
+        },
         .int, .enum_ => {
             if (types.int_repr(t).?.data.int.bits == 128) {
                 c.lo = .integer;
@@ -227,7 +239,7 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
                 put(&c, off, .integer);
                 if (off / 8 != (off + size - 1) / 8) c.hi = c.lo; // 跨了八字节的边界
             } else if (size == 8) {
-                if (v.elem.data == .float and v.elem.data.float == 64) return c; // gcc 把 <1 x double> 放内存里
+                if (v.elem.data == .float and v.elem.data.float == .f64) return c; // gcc 把 <1 x double> 放内存里
                 const it = types.int_repr(v.elem);
                 put(&c, off, if (it != null and it.?.data.int.bits == 64) .integer else .sse);
                 if (off != 0 and off != 8) c.hi = c.lo;
@@ -327,11 +339,20 @@ fn int_type_at(e: *Emitter, ir: *llvm.Type, ir_off: u64, src: *Type, at: u64) *l
     return e.int_t((#min(e.size_of(src) - at, 8) * 8) as u32);
 }
 
-// ir 的 ir_off 处的 float / double（结构体、数组往里找）
+fn is_fp(k: llvm.TypeKind) bool {
+    return k == .half or k == .b_float or k == .float or k == .double or k == .x86_fp80 or k == .fp128;
+}
+
+fn is_fp16(e: *Emitter, t: *llvm.Type) bool {
+    const k = e.api.get_type_kind(t);
+    return k == .half or k == .b_float;
+}
+
+// ir 的 ir_off 处的浮点（结构体、数组往里找；同 clang 的 getFPTypeAtOffset）
 fn fp_at(e: *Emitter, ir: *llvm.Type, ir_off: u64) ?*llvm.Type {
     const api = e.api;
     const kind = api.get_type_kind(ir);
-    if (ir_off == 0 and (kind == .float or kind == .double)) return ir;
+    if (ir_off == 0 and is_fp(kind)) return ir;
     if (kind == .struct_) {
         if (api.count_struct_element_types(ir) == 0 or ir_off >= e.alloc_size(ir)) return null;
         const i = api.element_at_offset(e.dl, ir, ir_off);
@@ -345,15 +366,27 @@ fn fp_at(e: *Emitter, ir: *llvm.Type, ir_off: u64) ?*llvm.Type {
     return null;
 }
 
-// 八字节按 SSE 寄存器传：一个 float、两个 float 是 <2 x float>，别的是 double
+// 八字节按 SSE 寄存器传（同 clang 的 GetSSETypeAtOffset）：一个浮点照原样，两个 float 是 <2 x float>，
+// 两个 / 四个 half（bfloat）是 <2 x half> / <4 x half>，half 和 float 混着的是 <4 x half>，别的是 double
 fn sse_type_at(e: *Emitter, ir: *llvm.Type, ir_off: u64, src: *Type, at: u64) *llvm.Type {
-    const dbl = e.api.double_type_in_context(e.ctx);
+    const api = e.api;
+    const dbl = api.double_type_in_context(e.ctx);
     const t0 = fp_at(e, ir, ir_off) orelse return dbl;
     if (t0 == dbl) return dbl;
     const rest = e.size_of(src) - at;
-    const t1 = if (rest > 4) fp_at(e, ir, ir_off + 4) else null;
-    if (t1 == null) return t0;
-    if (t1.? == t0) return e.api.vector_type(t0, 2);
+    const t0_size = e.alloc_size(t0);
+    var t1: ?*llvm.Type = if (rest > t0_size) fp_at(e, ir, ir_off + t0_size) else null;
+    if (t1 == null) {
+        if (is_fp16(e, t0) and rest > 4) t1 = fp_at(e, ir, ir_off + 4); // half 后面跟着对齐到 4 的 float
+        if (t1 == null) return t0;
+    }
+    const f1 = t1.?;
+    if (api.get_type_kind(t0) == .float and api.get_type_kind(f1) == .float) return api.vector_type(t0, 2);
+    if (is_fp16(e, t0) and is_fp16(e, f1)) {
+        const t2 = if (rest > 4) fp_at(e, ir, ir_off + 4) else null;
+        return api.vector_type(t0, if (t2 == null) 2 else 4);
+    }
+    if (is_fp16(e, t0) or is_fp16(e, f1)) return api.vector_type(api.half_type_in_context(e.ctx), 4);
     return dbl;
 }
 
@@ -361,7 +394,7 @@ fn sse_type_at(e: *Emitter, ir: *llvm.Type, ir_off: u64, src: *Type, at: u64) *l
 fn byte_vector(e: *Emitter, t: *Type) *llvm.Type {
     var ir = e.mem_type(t);
     while (e.api.get_type_kind(ir) == .struct_ and e.api.count_struct_element_types(ir) == 1) ir = e.api.struct_get_type_at_index(ir, 0);
-    if (e.api.get_type_kind(ir) == .vector) return ir;
+    if (e.api.get_type_kind(ir) == .vector or e.api.get_type_kind(ir) == .fp128) return ir; // __float128 照原样
     return e.api.vector_type(e.api.double_type_in_context(e.ctx), (e.size_of(t) / 8) as u32);
 }
 
@@ -370,7 +403,7 @@ fn pair_type(e: *Emitter, lo0: *llvm.Type, hi: *llvm.Type) *llvm.Type {
     var lo = lo0;
     const hi_align = e.api.abi_alignment_of_type(e.dl, hi);
     const start = (e.alloc_size(lo) + hi_align - 1) / hi_align * hi_align;
-    if (start != 8) lo = if (e.api.get_type_kind(lo) == .float) e.api.double_type_in_context(e.ctx) else e.int_t(64);
+    if (start != 8) lo = if (is_fp(e.api.get_type_kind(lo))) e.api.double_type_in_context(e.ctx) else e.int_t(64);
     return e.pair2(lo, hi);
 }
 
@@ -418,7 +451,7 @@ fn sysv_arg(e: *Emitter, t: *Type, free_int: u32, named: bool, need: *Needed) Ar
         .none => {
             if (c.hi == .none) return .{ .kind = .ignore };
         },
-        .memory => return indirect_arg(e, t, free_int),
+        .memory, .x87, .x87up => return indirect_arg(e, t, free_int), // long double 的参数放栈上
         .integer => {
             need.int += 1;
             if (t.data == .int and t.data.int.bits == 128) { // __int128 按 i128 整个传（clang 17 起）
@@ -478,6 +511,8 @@ fn sysv_ret(e: *Emitter, t: *Type) Arg {
             if (!aggregate(t)) return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
             return .{ .kind = .indirect, .align = e.align_of(t) };
         },
+        .x87 => lo = e.api.x86_fp80_type_in_context(e.ctx), // 返回在 x87 的 st0 里
+        .x87up => {},
         .integer => {
             if (t.data == .int and t.data.int.bits == 128) return .{ .kind = .direct, .coerce = e.int_t(128) };
             lo = int_type_at(e, ir, 0, t, 0);
@@ -518,6 +553,8 @@ fn win64(e: *Emitter, t: *Type, is_ret: bool) Arg {
         if (size == 1 or size == 2 or size == 4 or size == 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
         return .{ .kind = .indirect, .align = e.align_of(t) };
     }
+    // long double（mingw 的 80 位）、__float128：参数传地址，返回走 sret（同 mingw 的 gcc，clang 照它）
+    if (t.data == .float and (t.data.float == .f80 or t.data.float == .f128)) return .{ .kind = .indirect, .align = 16 };
     if (types.int_repr(t)) |it| {
         if (it.data.int.bits == 128) {
             if (!is_ret) return .{ .kind = .indirect, .align = 16 };
@@ -582,13 +619,13 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool) Arg {
     return .{ .kind = .indirect, .align = e.align_of(t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
 }
 
-// 同类的浮点（f32 / f64）或者 8 / 16 字节的向量组成的聚合：base 是那一种，members 数个数
+// 同类的浮点（f16 / bf16 / f32 / f64 / f128）或者 8 / 16 字节的向量组成的聚合：base 是那一种，members 数个数
 fn hfa(e: *Emitter, t: *Type, base: *?*Type, members: *u32) bool {
     switch (t.data) {
-        .float => |bits| {
-            if (bits != 32 and bits != 64) return false;
+        .float => |k| {
+            if (k == .f80) return false; // arm64 上没有
             if (base.*) |b| {
-                if (b.data != .float or b.data.float != bits) return false;
+                if (b.data != .float or b.data.float != k) return false;
             } else {
                 base.* = t;
             }

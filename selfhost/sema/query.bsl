@@ -387,7 +387,7 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     rep(b, "S002", q.select.?.span, $"'into avg' averages numbers, found {tname(b, x.ty)}");
                     return;
                 }
-                const f64t = tt.float_t(64);
+                const f64t = tt.f64_t();
                 if (acc == null) {
                     acc = agg_start(b, pre, f64t, zero_of(b, f64t, s), s);
                     cnt = agg_start(b, pre, tt.usize_t(), zero_of(b, tt.usize_t(), s), s);

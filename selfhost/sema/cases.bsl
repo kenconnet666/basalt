@@ -305,6 +305,7 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
         if (e.name[0] == '_') continue;
         const full = load.path_join(al, dir, e.name);
         const path = if (e.is_dir) load.path_join(al, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
+        if (load.other_platform(al, path)) continue; // // #only: 别的平台
         const r = try check_case(al, path, hints);
         if (!r.loaded) continue;
         t.cases += 1;

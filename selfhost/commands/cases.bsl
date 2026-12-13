@@ -248,6 +248,7 @@ const Spec = struct {
     hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
     slow: bool = false, // // #slow：原因——不进默认的一遍（长的、压测的、看时间的）
     o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
+    // // #only: windows / linux：只在这个平台上跑（行为本来就分平台的，比如 f128 的数学函数要 C 库有）
     skip: ?[]const u8 = null, // 这一步还不跑的（thread 的消毒器不在 Linux 上时）
 };
 
@@ -272,6 +273,9 @@ fn parse_spec(al: mem.Allocator, text: []const u8) Spec {
             }
         } else if (d.starts_with("slow")) {
             sp.slow = true;
+        } else if (d.starts_with("only:")) {
+            const here = if (builtin.os == .windows) "windows" else "linux";
+            if (!d[5..].trim().starts_with(here)) sp.skip = "only on another platform";
         } else if (d == "test") {
             sp.tests = true;
         } else if (d.starts_with("args:")) {

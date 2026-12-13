@@ -296,6 +296,20 @@ fn basic(e: *Emitter, name: []const u8, bits: u64, enc: u32) *Md {
     return e.api.di_builder_create_basic_type(e.dbg.?.di, name.ptr, name.len, bits, enc, 0);
 }
 
+fn bf16_codeview(e: *Emitter, t: *Type) *Md {
+    const f = file(e, 0);
+    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0);
+    var els = [1]?*Md{member(e, fwd, "bits", 16, 16, 0, basic(e, "u16", 16, dw_ate_unsigned))};
+    const md = struct_md(e, "bf16", 0, 0, t, &els);
+    e.api.metadata_replace_all_uses_with(fwd, md);
+    return md;
+}
+
+fn typedef(e: *Emitter, name: []const u8, to: *Md) *Md {
+    const f = file(e, 0);
+    return e.api.di_builder_create_typedef(e.dbg.?.di, to, name.ptr, name.len, f, 0, f, 0);
+}
+
 fn member(e: *Emitter, scope: *Md, name: []const u8, bits: u64, align: u64, off: u64, ty: *Md) ?*Md {
     const f = file(e, 0);
     return e.api.di_builder_create_member_type(e.dbg.?.di, scope, name.ptr, name.len, f, 0, bits, align as u32, off, 0, ty);
@@ -320,7 +334,16 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
     switch (t.data) {
         .bool_ => md = basic(e, "bool", 8, dw_ate_boolean),
         .int => |it| md = basic(e, name, api.get_int_type_width(e.mem_type(t)), if (it.is_signed) dw_ate_signed else dw_ate_unsigned),
-        .float => |bits| md = basic(e, name, bits, dw_ate_float),
+        .float => |k| md = switch (k) {
+            // DWARF：lldb 只按名字认 bfloat 和 x87 的格式（__bf16、long double），别的按大小当 half / float / double / f128，
+            // bf16、f80 写成指向它们的 typedef（调试器里显示的还是 basalt 的名字；__bf16 的值 lldb 只会打成十六进制，靠格式化器）。
+            // CodeView 只按字节数分浮点（没有 bfloat）：
+            // f80 记 10 个字节（Float80），bf16 记成叫 bf16 的结构体 { bits: u16 }（typedef 到简单类型的名字 lldb 读 PDB 时丢了），
+            // runtime/basalt_lldb.py 按名字解开
+            .bf16 => if (builtin.os == .windows) bf16_codeview(e, t) else typedef(e, name, basic(e, "__bf16", 16, dw_ate_float)),
+            .f80 => if (builtin.os == .windows) basic(e, name, 80, dw_ate_float) else typedef(e, name, basic(e, "long double", 128, dw_ate_float)),
+            else => basic(e, name, k.bits(), dw_ate_float),
+        },
         .pointer => |p| md = ptr_md(e, if (e.cat(p.elem) == .none) null else di_type(e, p.elem), name),
         .error_set => |es| {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字

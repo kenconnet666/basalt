@@ -318,7 +318,8 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = func, .args = out.to_owned_slice(b.al()).! } });
 }
 
-// 交给 C 的 ... 的实参：照 C 的默认提升（不到 32 位的整数和 bool 变 i32 / u32、f32 变 f64、没写类型的整数是 i32、浮点是 f64）；
+// 交给 C 的 ... 的实参：照 C 的默认提升（不到 32 位的整数和 bool 变 i32 / u32、f32 变 f64、没写类型的整数是 i32、浮点是 f64；
+// f16 / bf16 也变 f64（自己定的：C 里 _Float16 不提升，但 printf 这些只认 double，提了才对得上）、f80 / f128 照原样）；
 // 只收数和指针（结构体、切片这些经 ... 传不对，syntax.md 第 17.2 节）
 fn c_vararg(b: *Body, n: *ast.Node) *hir.Expr {
     const tt = b.tt();
@@ -326,9 +327,9 @@ fn c_vararg(b: *Body, n: *ast.Node) *hir.Expr {
     const t = e.ty;
     if (is_err(t)) return e;
     if (t.data == .untyped_int) return coerce(b, e, tt.int_t(32, true, false));
-    if (t.data == .untyped_float) return coerce(b, e, tt.float_t(64));
+    if (t.data == .untyped_float) return coerce(b, e, tt.f64_t());
     if (t.data == .bool_) return mk(b, tt.int_t(32, true, false), n.span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
-    if (t.data == .float) return if (t.data.float >= 64) e else mk(b, tt.float_t(64), n.span, .{ .cast = .{ .kind = .float_resize, .value = e } });
+    if (t.data == .float) return if (t.data.float.widens_to(.f64) and t.data.float != .f64) mk(b, tt.f64_t(), n.span, .{ .cast = .{ .kind = .float_resize, .value = e } }) else e;
     const it: ?*Type = if (t.is_int()) t else if (t.data == .enum_) t.data.enum_.tag else null;
     if (it) |x| {
         const bits = x.data.int.bits;

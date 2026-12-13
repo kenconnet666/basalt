@@ -5,7 +5,8 @@
   出错（除以 0、越界、调 extern、读运行时的变量、步数超限……）报 S028：报在求值的那段里，note 指出在哪、经过哪些调用。
   整数运算同运行时（第 2.2 节：溢出是错、+% 回绕、除以 0 是错），as 装不下是错。
 和 C++ 版不同的（自己定的）：值是一个标签联合；整数按 i512 存（编译期的整数最宽同没落地的常量：512 位有符号、511 位无符号，
-更宽的运算报算不了）；浮点按 f64 存，f32 的每一步舍入到 f32；检查器要帮的忙（调到的函数先查体、外层函数里初值是常量的 const）
+更宽的运算报算不了）；浮点按 f64 存，f16 / bf16 / f32 的每一步舍入到自己的精度，f80 / f128 只认 f64 装得下的值（字面量、转换、取反、比较，
+结果精确的加减乘除；别的报算不了，运行时照常算，同超过 512 位的整数）；检查器要帮的忙（调到的函数先查体、外层函数里初值是常量的 const）
 经 `Hooks` 给，这个文件不认识检查器；求值的格子和帧放在一个 arena 里，算完整个放掉，结果做成 HIR 放进 World 的分配器。
 *//
 
@@ -138,14 +139,41 @@ fn pattern(v: i512, bits: u32) i512 {
     return if (bits >= 512) v else v & (((1 as i512) << (bits as u9)) - 1);
 }
 
-fn is_f32(t: *Type) bool {
-    const s = types.scalar_of(t);
-    return s.data == .float and s.data.float == 32;
+fn kind_of(t: *Type) types.FloatKind {
+    return types.scalar_of(t).data.float;
 }
 
-// f32 的结果舍入到 f32（f64 原样）
+// 结果舍入到 t 的精度（f64 / f80 / f128 原样：f80 / f128 的值都是 f64 装得下的）
 fn round_to(t: *Type, z: f64) f64 {
-    return if (is_f32(t)) (z as f32) as f64 else z;
+    return types.round_float(kind_of(t), z);
+}
+
+// x op y 的精确结果就是 z（f64 装得下，f80 / f128 的运算才能在编译期算）：加减用 TwoSum、乘除用 fma 查余项；
+// NaN、无穷的规矩各种格式一样；太小（可能已经丢了位）的不认
+fn exact_in_f64(op: hir.BinOp, x: f64, y: f64, z: f64) bool {
+    if (z != z) return true;
+    const inf = #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64));
+    const ax = if (x < 0) -x else x;
+    const ay = if (y < 0) -y else y;
+    const az = if (z < 0) -z else z;
+    if (az == inf) return ax == inf or ay == inf or (op == .div and y == 0);
+    switch (op) {
+        .add, .sub => { // 加减的结果是次正规数时也精确
+            const yy = if (op == .sub) -y else y;
+            const bv = z - x;
+            const av = z - bv;
+            return (x - av) + (yy - bv) == 0;
+        },
+        .mul => {
+            if (x == 0 or y == 0) return true;
+            return az >= types.pow2(-960) and #fma(x, y, -z) == 0;
+        },
+        .div => {
+            if (x == 0 and y != 0) return true;
+            return az >= types.pow2(-960) and #fma(z, y, -x) == 0;
+        },
+        else => return false,
+    }
 }
 
 // ---------------------------------------------------------------- 解释器
@@ -825,6 +853,7 @@ const Interp = struct {
                     return .undef;
                 },
             };
+            if (!kind_of(t).fits_f64() and !exact_in_f64(op, x, y, z)) return self.wide_float(t, s);
             return .{ .float = round_to(t, z) };
         }
         if (!self.need(l == .int, l, s) or !self.need(r == .int, r, s)) return .undef;
@@ -905,6 +934,11 @@ const Interp = struct {
 
     fn wide(self: *Interp, t: *Type, s: Span) Val {
         self.failf(s, fmt.alloc_print(self.a, $"arithmetic on {self.tname(t)} (compile-time integers are at most 512 bits signed, 511 bits unsigned)").!);
+        return .undef;
+    }
+
+    fn wide_float(self: *Interp, t: *Type, s: Span) Val {
+        self.failf(s, fmt.alloc_print(self.a, $"this {self.tname(t)} value needs more precision than an f64 (compile-time floats are f64; it works at run time)").!);
         return .undef;
     }
 
@@ -1023,7 +1057,10 @@ const Interp = struct {
             },
             .int_to_float => {
                 if (!self.need(v == .int, v, s)) return .undef;
-                return .{ .float = round_to(to, fit(v.int, from) as f64) };
+                const iv = fit(v.int, from);
+                const d = iv as f64;
+                if (!kind_of(to).fits_f64() and (d - d != 0 or (d as i512) != iv)) return self.wide_float(to, s); // f64 装不下这个整数
+                return .{ .float = round_to(to, d) };
             },
             .float_to_int => { // 饱和、NaN 变 0（同 llvm.fptosi.sat）
                 if (!self.need(v == .float, v, s)) return .undef;
@@ -1234,7 +1271,9 @@ const Interp = struct {
                 for (v) |x| {
                     if (x != .float) return .undef;
                 }
-                return .{ .float = float_fn(op, v, is_f32(t0.?)) };
+                const k = kind_of(t0.?);
+                if (!k.fits_f64() and op != .floor and op != .ceil and op != .trunc and op != .round) return self.wide_float(t0.?, s); // 只有取整是精确的
+                return .{ .float = float_fn(op, v, k) };
             },
             .bit_reverse, .byte_swap => {
                 if (!self.ints(v, s)) return .undef;
@@ -1297,14 +1336,17 @@ const Interp = struct {
                 const from = t0.?;
                 var raw: i512 = 0;
                 if (v[0] == .float) {
-                    raw = if (is_f32(from)) #bit_cast(u32, v[0].float as f32) else #bit_cast(u64, v[0].float);
+                    raw = types.float_bits(v[0].float, kind_of(from)) as i512;
                 } else if (v[0] == .int and types.int_repr(from) != null) {
                     raw = pattern(v[0].int, width(from));
                 } else {
                     self.fail(s, "this builtin touches the machine (pointers, addresses, traps or a layout in memory), so it only runs at run time");
                     return .undef;
                 }
-                if (rt.is_float()) return .{ .float = if (is_f32(rt)) #bit_cast(f32, #trunc(u32, raw)) as f64 else #bit_cast(f64, #trunc(u64, raw)) };
+                if (rt.is_float()) {
+                    const f = types.float_from_bits(#trunc(u128, raw), kind_of(rt)) orelse return self.wide_float(rt, s);
+                    return .{ .float = f };
+                }
                 return .{ .int = fit(raw, rt) };
             },
             .panic, .panic_error => {
@@ -1656,11 +1698,12 @@ fn bytes_equal(a: Ref, b: Ref) bool {
     return true;
 }
 
-// 浮点的数学函数：f32 的按 f32 算（和运行时 libm 的 sinf 一样只差舍入）
-fn float_fn(op: hir.Intr, v: []Val, f32_: bool) f64 {
+// 浮点的数学函数：f32 的按 f32 算（和运行时 libm 的 sinf 一样只差舍入），f16 / bf16 的按 f64 算完舍入（运行时提到 f32 算）
+fn float_fn(op: hir.Intr, v: []Val, k: types.FloatKind) f64 {
     const a = v[0].float;
     const b = if (v.len > 1) v[1].float else 0;
-    if (f32_) {
+    if (k != .f32) return types.round_float(k, float_fn64(op, v, a, b));
+    {
         const x = a as f32;
         const y = b as f32;
         const r: f32 = switch (op) {
@@ -1686,6 +1729,9 @@ fn float_fn(op: hir.Intr, v: []Val, f32_: bool) f64 {
         };
         return r as f64;
     }
+}
+
+fn float_fn64(op: hir.Intr, v: []Val, a: f64, b: f64) f64 {
     return switch (op) {
         .sqrt => #sqrt(a),
         .floor => #floor(a),

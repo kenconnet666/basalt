@@ -525,7 +525,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         return;
     }
     if (t.data == .untyped_int) v = coerce(b, v, if (fits(v.data.int, tt.int_t(64, true, false))) tt.int_t(64, true, false) else tt.int_t(64, false, false));
-    if (t.data == .untyped_float) v = coerce(b, v, tt.f64_t);
+    if (t.data == .untyped_float) v = coerce(b, v, tt.f64_t());
     if (t.data == .meta) { // {f.type}、{#TypeOf(x)}：写类型名（编译期就知道，是一个字符串常量）
         const k = ct_known(v);
         if (k.data != .type_value) {
@@ -548,7 +548,11 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     } else if (t.is_int()) {
         name = if (t.data.int.is_signed) "write_int_wide" else "write_uint_wide"; // 泛型：按值自己的类型展开
     } else if (t.is_float()) {
-        name = if (t.data.float == 32) "write_f32" else "write_f64";
+        name = switch (t.data.float) { // f16 / bf16 / f80 / f128：泛型的 write_float（按值的类型展开；C++ 版的第 0 级不认这几个类型）
+            .f32 => "write_f32",
+            .f64 => "write_f64",
+            else => "write_float",
+        };
     } else if (t.data == .bool_) {
         name = "write_bool";
     } else if (types.is_string(t)) {

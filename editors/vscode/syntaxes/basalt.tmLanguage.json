@@ -262,7 +262,7 @@
         {
           "comment": "预先声明的名字（规格 L 4.3）",
           "name": "support.type.primitive.basalt",
-          "match": "\\b(?:[iu][0-9]+|isize|usize|f16|f32|f64|f80|f128|bool|void|noreturn|type|comptime_int|comptime_float|anyerror|anyopaque|Fn|OwnedFn)\\b"
+          "match": "\\b(?:[iu][0-9]+|isize|usize|f16|bf16|f32|f64|f80|f128|bool|void|noreturn|type|comptime_int|comptime_float|anyerror|anyopaque|Fn|OwnedFn)\\b"
         },
         {
           "comment": "大驼峰：类型、trait、组件、类型构造器",
