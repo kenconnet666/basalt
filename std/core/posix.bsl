@@ -34,6 +34,10 @@ extern fn __errno_location() *i32;
 extern fn __error() *i32;
 extern fn __errno() *i32;
 
+// mmap 的标志：私有、匿名、不预留交换（Linux 的 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE 是 0x4022；macOS 的匿名是 0x1000，
+// 没有 MAP_NORESERVE——以前写死 Linux 的数，macOS 上 mmap 失败、Gpa 什么都要不到）
+pub const map_private_anon: i32 = if (darwin) 0x1002 else 0x4022;
+
 pub const eperm: i32 = 1;
 pub const enoent: i32 = 2;
 pub const eintr: i32 = 4;
