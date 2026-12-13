@@ -12,7 +12,7 @@ import std.core.posix;
 
 pub import .buffered.{BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, FixedWriter, ListWriter};
-pub import .fs.{Io, File, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, FileCache, write_file, write_atomic, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
+pub import .fs.{Io, File, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
 pub import .fs.{Op, Req, Res, Pending, pending, sleep_op, futex_wait_op, run_blocking_op, no_offset};
 pub import .evented.{Evented, current};
 pub import .sim.{SimIo, Fault, FaultOp};
@@ -22,6 +22,7 @@ pub import .process;
 pub import .path;
 pub import .locks.{Mutex, RwLock, Condition, Semaphore, Event, Barrier, Queue, Closed};
 pub import .watch.{Watcher, Change, ChangeKind, WatchOptions};
+pub import .file_cache.{FileCache};
 pub import .process.{Command, Child, ProcessError};
 
 // write_failed / read_failed：底下的读写出错；end_of_stream：要读满时先读完了；no_space：写进固定的缓冲放不下；

@@ -265,6 +265,11 @@ pub const Checker = struct {
         return &self.w.prog.units.items[self.unit];
     }
 
+    // 这个模块在外部包里（依赖、用户程序里的 std）：它的警告最后都丢掉（World.adjust_warnings），只产警告的查不用做
+    pub fn external(self: *const Checker) bool {
+        return self.w.prog.packages.items[self.src().package].external;
+    }
+
     pub fn al(self: *const Checker) mem.Allocator {
         return self.w.a;
     }
