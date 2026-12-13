@@ -7,59 +7,13 @@
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
+import std.core.text.{LineIndex};
 import std.core.collections.{List};
 import .lexer.{Diags, block_mark, block_comment_end};
 import .ast.{Span, Node, FnDecl, FieldDecl};
 import .ast;
 import .parser;
-
-// 文件按行找：每行开头的字节位置（同 C++ 的 SourceFile）
-pub const Lines = struct {
-    text: []const u8,
-    starts: []u32,
-
-    pub fn init(a: mem.Allocator, text: []const u8) Lines {
-        var s: List(u32) = .{};
-        s.push(a, 0).!;
-        for (text, 0..) |ch, i| {
-            if (ch == '\n') s.push(a, (i + 1) as u32).!;
-        }
-        return .{ .text, .starts = s.to_owned_slice(a).! };
-    }
-
-    // 从 1 数
-    pub fn line_of(self: *const Lines, offset: u32) u32 {
-        var lo: usize = 0;
-        var hi = self.starts.len;
-        while (lo < hi) { // 第一个 > offset 的
-            const mid = lo + (hi - lo) / 2;
-            if (self.starts[mid] <= offset) lo = mid + 1 else hi = mid;
-        }
-        return lo as u32;
-    }
-
-    // 从 1 数，按码点（中文一个字一列，同 C++ 的 SourceFile::col_of）
-    pub fn col_of(self: *const Lines, offset: u32) u32 {
-        const begin = self.starts[self.line_of(offset) - 1];
-        var col: u32 = 1;
-        for (self.text[begin..#min(offset as usize, self.text.len)]) |ch| {
-            if (ch & 0xC0 != 0x80) col += 1;
-        }
-        return col;
-    }
-
-    // 不含换行
-    pub fn line_text(self: *const Lines, line: u32) []const u8 {
-        if (line == 0 or line > self.starts.len) return "";
-        const begin = self.starts[line - 1];
-        const end: u32 = if (line < self.starts.len) self.starts[line] - 1 else (self.text.len as u32);
-        return self.text[begin..end];
-    }
-
-    fn count(self: *const Lines) u32 {
-        return self.starts.len as u32;
-    }
-};
 
 pub const DocTag = struct {
     tag: []const u8, // param / return / error / example / see / deprecated，别的是拼错了的
@@ -166,24 +120,6 @@ fn section(a: mem.Allocator, out: *List(u8)) void {
 
 // ---------------------------------------------------------------- 字符串的小工具（同 LLVM 的 StringRef）
 
-fn is_space(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n' or c == 0x0b or c == 0x0c or c == '\r';
-}
-
-fn trim(s: []const u8) []const u8 {
-    var b: usize = 0;
-    var e = s.len;
-    while (b < e and is_space(s[b])) b += 1;
-    while (e > b and is_space(s[e - 1])) e -= 1;
-    return s[b..e];
-}
-
-fn ltrim(s: []const u8) []const u8 {
-    var b: usize = 0;
-    while (b < s.len and is_space(s[b])) b += 1;
-    return s[b..];
-}
-
 fn ltrim_spaces(s: []const u8) []const u8 {
     var b: usize = 0;
     while (b < s.len and s[b] == ' ') b += 1;
@@ -194,14 +130,6 @@ fn rtrim_ws(s: []const u8) []const u8 {
     var e = s.len;
     while (e > 0 and (s[e - 1] == ' ' or s[e - 1] == '\t' or s[e - 1] == '\r')) e -= 1;
     return s[0..e];
-}
-
-fn is_alpha(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z');
-}
-
-fn ident_char(c: u8) bool {
-    return is_alpha(c) or (c >= '0' and c <= '9') or c == '_';
 }
 
 // 去掉最后的换行和空格
@@ -229,7 +157,7 @@ fn dedent(a: mem.Allocator, s: []const u8) []const u8 {
     const lines = split_lines(a, s);
     var common: usize = ~(0 as usize);
     for (lines) |l| {
-        if (trim(l).len == 0) continue;
+        if (l.trim().len == 0) continue;
         common = #min(common, l.len - ltrim_spaces(l).len);
     }
     if (common == 0 or common == ~(0 as usize)) return s;
@@ -308,26 +236,26 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var fence = false; // ``` 围起来的代码块里
     for (lines) |l| {
         const t = l.text;
-        const trimmed = trim(t);
+        const trimmed = t.trim();
         if (trimmed.starts_with("```")) fence = !fence;
         // 行首的 @词：认识的是标签，像拼错了的标签也当标签；别的是正文
         var n: usize = 1;
-        const at_word = !fence and trimmed.len > 1 and trimmed[0] == '@' and is_alpha(trimmed[1]);
-        while (at_word and n < trimmed.len and ident_char(trimmed[n])) n += 1;
+        const at_word = !fence and trimmed.len > 1 and trimmed[0] == '@' and ascii.is_alpha(trimmed[1]);
+        while (at_word and n < trimmed.len and ascii.is_ident(trimmed[n])) n += 1;
         const word: []const u8 = if (at_word) trimmed[1..n] else "";
         const known = known_tag(word);
         if (at_word and (known.len > 0 or suggest_doc_tag(word).len > 0)) {
             var dt = DocTag{ .tag = if (known.len > 0) known else word, .span = l.span };
-            var rest = ltrim(trimmed[n..]);
+            var rest = trimmed[n..].trim_start();
             if (dt.tag == "param" or dt.tag == "error" or dt.tag == "see") {
                 var k: usize = 0;
-                while (k < rest.len and (ident_char(rest[k]) or rest[k] == '.')) k += 1;
+                while (k < rest.len and (ascii.is_ident(rest[k]) or rest[k] == '.')) k += 1;
                 dt.name = rest[0..k];
-                rest = ltrim(rest[k..]);
+                rest = rest[k..].trim_start();
                 if (rest.starts_with("\xe2\x80\x94")) { // —
-                    rest = ltrim(rest[3..]);
+                    rest = rest[3..].trim_start();
                 } else if (rest.starts_with("-") or rest.starts_with(":")) {
-                    rest = ltrim(rest[1..]);
+                    rest = rest[1..].trim_start();
                 }
             }
             tags.push(a, dt).!;
@@ -382,18 +310,18 @@ fn line_comment(line: []const u8) ?[]const u8 {
     return t;
 }
 
-fn make_line(f: *const Lines, line: u32, text: []const u8) DocLine {
+fn make_line(f: *const LineIndex, line: u32, text: []const u8) DocLine {
     const begin = f.starts[line - 1];
     return .{ .text, .span = .{ .begin, .end = begin + (f.line_text(line).len as u32) } };
 }
 
 // 块注释（open、close 是 //* 和 *// 那两行的行号）的正文：去掉共同的缩进，开头结尾的空行不要
-fn block_lines(a: mem.Allocator, f: *const Lines, open: u32, close: u32, out: *List(DocLine)) void {
+fn block_lines(a: mem.Allocator, f: *const LineIndex, open: u32, close: u32, out: *List(DocLine)) void {
     var common: usize = ~(0 as usize);
     var l = open + 1;
     while (l < close) : (l += 1) {
         const t = rtrim_ws(f.line_text(l));
-        if (trim(t).len > 0) common = #min(common, t.len - ltrim_spaces(t).len);
+        if (t.trim().len > 0) common = #min(common, t.len - ltrim_spaces(t).len);
     }
     var lines: List(DocLine) = .{};
     l = open + 1;
@@ -403,14 +331,14 @@ fn block_lines(a: mem.Allocator, f: *const Lines, open: u32, close: u32, out: *L
     }
     var b: usize = 0;
     var e = lines.items.len;
-    while (b < e and trim(lines.items[b].text).len == 0) b += 1;
-    while (e > b and trim(lines.items[e - 1].text).len == 0) e -= 1;
+    while (b < e and lines.items[b].text.trim().len == 0) b += 1;
+    while (e > b and lines.items[e - 1].text.trim().len == 0) e -= 1;
     out.append_slice(a, lines.items[b..e]).!;
     lines.deinit(a);
 }
 
 // 以第 close 行（*//）结尾的块从哪一行开始（嵌套的配对）
-fn block_open(f: *const Lines, close: u32) ?u32 {
+fn block_open(f: *const LineIndex, close: u32) ?u32 {
     var depth: u32 = 0;
     var l = close;
     while (l >= 1) : (l -= 1) {
@@ -426,7 +354,7 @@ fn block_open(f: *const Lines, close: u32) ?u32 {
 }
 
 // 第 line 行（不含）往上紧挨着的一段注释：整行的 // 和 //* … *// 的块，连着的都算；范围连着块的两行记号
-fn group_above(a: mem.Allocator, f: *const Lines, line: u32) ?DocComment {
+fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     var parts: List(List(DocLine)) = .{}; // 从下往上
     defer {
         for (parts.items) |*p| p.deinit(a);
@@ -466,15 +394,15 @@ fn group_above(a: mem.Allocator, f: *const Lines, line: u32) ?DocComment {
 }
 
 // 从 decl_begin 那一行往上紧挨着的一段注释（中间的属性行跳过）；没有是 null
-pub fn doc_before(a: mem.Allocator, f: *const Lines, decl_begin: u32) ?DocComment {
+pub fn doc_before(a: mem.Allocator, f: *const LineIndex, decl_begin: u32) ?DocComment {
     if (decl_begin > f.text.len) return null;
     var line = f.line_of(decl_begin);
-    while (line > 1 and trim(f.line_text(line - 1)).starts_with("@")) line -= 1; // 文档和声明之间的属性行
+    while (line > 1 and f.line_text(line - 1).trim().starts_with("@")) line -= 1; // 文档和声明之间的属性行
     return group_above(a, f, line);
 }
 
 // 模块的说明：第一行代码之前最后一段注释（紧贴着声明的不算，紧贴着 import 的算）
-pub fn module_doc(a: mem.Allocator, f: *const Lines) ?DocComment {
+pub fn module_doc(a: mem.Allocator, f: *const LineIndex) ?DocComment {
     // last / before 是最后两段的最后一行；块和 // 连着的是同一段
     const n = f.count();
     var l: u32 = 1;
@@ -501,7 +429,7 @@ pub fn module_doc(a: mem.Allocator, f: *const Lines) ?DocComment {
         }
     }
     if (last != 0 and l <= n and l == last + 1) { // 最后一段紧贴着代码：不是 import 就是那个声明的
-        const code = trim(f.line_text(l));
+        const code = f.line_text(l).trim();
         if (!code.starts_with("import ") and !code.starts_with("pub import ") and !code.starts_with("auto import ")) last = before;
     }
     if (last == 0) return null;
@@ -596,7 +524,7 @@ fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, be
     try out.append_slice(a, "\n");
 }
 
-fn field_docs(a: mem.Allocator, f: *const Lines, out: *List(u8), fs: []FieldDecl) mem.Error!void {
+fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *List(u8), fs: []FieldDecl) mem.Error!void {
     for (fs) |fd| {
         try head(a, out, "field", fd.name, fd.span.begin);
         try dump_doc(a, out, doc_before(a, f, fd.span.begin));
@@ -611,7 +539,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var diags = Diags{ .a };
     defer diags.deinit();
     const m = parser.parse(al, text, &diags);
-    const f = Lines.init(al, text);
+    const f = LineIndex.init(al, text).!;
     var out: List(u8) = .{};
     defer out.deinit(al);
     try out.append_slice(al, "module\n");
@@ -660,7 +588,7 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     defer arena.deinit();
     const a = arena.allocator();
     const text = "// 版权说明\n\n//*\n几何。\n第二行\n*//\n\nimport std.core.io;\n\n// 算面积。\n//\n// 详细的说明，\n// 跨两行。\n// ```\n// @not_a_tag\n// ```\n// @param w - 宽度（像素）\n// @param h: 高度\n//   接着上一行\n// @returns 面积\n// @error overflow 太大了\n// @example\n//     const a = area(3, 4);\n// @see Rect.area\n@inline(.always)\npub fn area(w: u32, h: u32) !u32 { return w * h; }\n    //*\n    算周长。\n      @param w 宽\n      //*\n      嵌套的块\n      *//\n    *//\nfn perimeter(w: u32) u32 { return w * 4; }\n// 隔了空行，不是文档\n\nfn plain() void {}\n";
-    const f = Lines.init(a, text);
+    const f = LineIndex.init(a, text).!;
     const d = doc_before(a, &f, find(text, "pub fn")) orelse unreachable;
     try #expect(d.summary == "算面积。");
     try #expect(d.body.index_of("跨两行") != null and d.body.index_of("@not_a_tag") != null);
@@ -675,12 +603,12 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null);
     const p = doc_before(a, &f, find(text, "fn perimeter")) orelse unreachable;
     try #expect(p.summary == "算周长。" and p.param("w").?.text.starts_with("宽"));
-    try #expect(trim(text[p.span.begin..p.span.end]).starts_with("//*"));
+    try #expect(text[p.span.begin..p.span.end].trim().starts_with("//*"));
     try #expect(doc_before(a, &f, find(text, "fn plain")) == null);
     const m = module_doc(a, &f) orelse unreachable;
     try #expect(m.summary == "几何。\n第二行");
     const g_text = "// 只是 f 的\npub fn f() void {}\n"; // 文件开头的注释紧贴着声明：是那个声明的，没有模块说明
-    const g = Lines.init(a, g_text);
+    const g = LineIndex.init(a, g_text).!;
     try #expect(module_doc(a, &g) == null and doc_before(a, &g, find(g_text, "pub fn")) != null);
 }
 
@@ -689,7 +617,7 @@ test "文档注释：行首的 @词 只有认识的和像拼错了的算标签�
     defer arena.deinit();
     const a = arena.allocator();
     const text = "// 版权\n//*\n模块说明\n*//\n\n//*\n读文件。\n@param path 路径\n*//\n// @derive 的说明，是正文\n// @parm n 拼错了\n// @Throws 别的语言的写法\nfn load(path: []const u8, n: u32) void {}\n";
-    const f = Lines.init(a, text);
+    const f = LineIndex.init(a, text).!;
     const d = doc_before(a, &f, find(text, "fn load")) orelse unreachable;
     try #expect(d.summary == "读文件。" and d.param("path") != null);
     try #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws");

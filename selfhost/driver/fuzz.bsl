@@ -18,7 +18,6 @@ import ..sema.hir;
 import ..sema.checker.{World};
 import ..codegen.emit;
 import ..codegen.toolchain;
-import ..load;
 
 // 选模糊测试块：名字里有 part 的那一个（part 空的时只能有一个）；没有或者有几个时报错、列出来
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {
@@ -45,8 +44,7 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *List([]const 
         out.push(al, "-fsanitize=fuzzer").!;
         return;
     }
-    const bin = load.dir_of(tc.clang); // <工具链>/bin/
-    const clang_dir = fmt.alloc_print(al, $"{load.dir_of(bin[0 .. ^1])}lib/clang").!;
+    const clang_dir = io.path.sibling(al, io.path.parent(tc.clang), "lib/clang").!; // <工具链>/bin/ 旁边的 lib/clang
     const versions = io.blocking().read_dir(al, clang_dir) catch &.{};
     for (versions) |v| {
         const lib = fmt.alloc_print(al, $"{clang_dir}/{v.name}/lib/windows/libclang_rt.fuzzer-x86_64.a").!;

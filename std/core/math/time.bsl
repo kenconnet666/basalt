@@ -12,6 +12,7 @@ import std.core.io.process;
 import std.core.fmt;
 import std.core.posix;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.c as clib; // 动态库（Windows 的 ICU）；c 这个名字参数在用
 import std.core.collections;
 
@@ -138,8 +139,8 @@ pub const DateTime = struct {
         if (d.hour > 23 or d.minute > 59 or d.second > 60) return error.syntax; // 60：闰秒
         if (d.second == 60) d.second = 59;
         if (p.eat('.')) {
-            if (p.done() or !is_digit(p.peek())) return error.syntax;
-            while (!p.done() and is_digit(p.peek())) p.i += 1;
+            if (p.done() or !ascii.is_digit(p.peek())) return error.syntax;
+            while (!p.done() and ascii.is_digit(p.peek())) p.i += 1;
         }
         if (p.eat('Z') or p.eat('z')) {
             d.offset = 0;
@@ -456,9 +457,9 @@ const TzParser = struct {
     }
 
     fn num(self: *TzParser) ?i32 {
-        if (!is_digit(self.peek())) return null;
+        if (!ascii.is_digit(self.peek())) return null;
         var v: i32 = 0;
-        while (is_digit(self.peek())) {
+        while (ascii.is_digit(self.peek())) {
             v = v * 10 + ((self.peek() - '0') as i32);
             self.i += 1;
             if (v > 100000) return null;
@@ -588,10 +589,6 @@ fn days_in_month(y: i32, m: u8) u8 {
     return if (m == 2 and leap) 29 else days[(m - 1) as usize];
 }
 
-fn is_digit(c: u8) bool {
-    return c >= '0' and c <= '9';
-}
-
 const DateParser = struct {
     s: []const u8,
     i: usize = 0,
@@ -618,7 +615,7 @@ const DateParser = struct {
         if (self.i + n > self.s.len) return error.syntax;
         var v: u32 = 0;
         for (self.s[self.i .. self.i + n]) |c| {
-            if (!is_digit(c)) return error.syntax;
+            if (!ascii.is_digit(c)) return error.syntax;
             v = v * 10 + (c - '0') as u32;
         }
         self.i += n;

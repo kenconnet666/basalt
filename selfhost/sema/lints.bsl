@@ -4,6 +4,7 @@
 *//
 
 import std.core.collections.{List, Set, HashMap};
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import ..syntax.ast;
 import ..syntax.doc;
@@ -93,11 +94,11 @@ fn glob_node(c: *Checker, imp: *ast.Import) ?*ast.Node {
 // 错误集写明了的（error{ … } 或者本模块里这样的常量）@error 要在里面；只有函数收 @param / @return / @error
 // （类型构造器的类型参数也收 @param）；拼错了的标签报出来
 fn warn_docs(c: *Checker) void {
-    var lines = doc.Lines.init(c.al(), c.src().text);
+    var lines = LineIndex.init(c.al(), c.src().text).!;
     for (c.src().module.decls) |d| walk_docs(c, &lines, d);
 }
 
-fn walk_docs(c: *Checker, lines: *const doc.Lines, n: *ast.Node) void {
+fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
     switch (n.data) {
         .fn_decl => |f| check_doc(c, lines, n.span.begin, f.params, true, f.ret),
         .var_decl => |v| {
@@ -119,7 +120,7 @@ fn walk_docs(c: *Checker, lines: *const doc.Lines, n: *ast.Node) void {
     }
 }
 
-fn check_doc(c: *Checker, lines: *const doc.Lines, begin: u32, params: []ast.Param, is_fn: bool, ret: ?*ast.Node) void {
+fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, is_fn: bool, ret: ?*ast.Node) void {
     const d = doc.doc_before(c.al(), lines, begin) orelse return;
     var seen: List([]const u8) = .{};
     defer seen.deinit(c.al());

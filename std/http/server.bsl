@@ -157,7 +157,7 @@ pub const Request = struct {
         lw.print($"HTTP/1.1 {status} {reason(status)}\r\nDate: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n") catch return error.out_of_memory;
         for (headers) |h| {
             try check_header(h);
-            if (text.eql_ignore_case_ascii(h.name, "content-length") or text.eql_ignore_case_ascii(h.name, "transfer-encoding") or text.eql_ignore_case_ascii(h.name, "connection")) return error.bad_header;
+            if (text.ascii.eql_ignore_case(h.name, "content-length") or text.ascii.eql_ignore_case(h.name, "transfer-encoding") or text.ascii.eql_ignore_case(h.name, "connection")) return error.bad_header;
             lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory;
         }
         switch (framing) {
@@ -227,7 +227,7 @@ fn has_token(value: []const u8, token: []const u8) bool {
     while (it.len > 0) {
         const comma = it.index_of_byte(',');
         const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
-        if (text.eql_ignore_case_ascii(one, token)) return true;
+        if (text.ascii.eql_ignore_case(one, token)) return true;
         it = if (comma) |c| it[c + 1 ..] else "";
     }
     return false;

@@ -9,7 +9,6 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
-import ..load;
 
 pub const llvm_mingw = "llvm-mingw-20261202-ucrt-x86_64"; // tools/toolchain.ps1
 pub const llvm_linux = "LLVM-23.1.7-Linux-X64"; // tools/toolchain.sh
@@ -47,7 +46,7 @@ pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
 // 编译器所在的目录：测试、selfhost 的外壳里按 BASALT_LIB（编译器的库，basalt 跑程序前设好）
 pub fn compiler_dir(a: mem.Allocator) ?[]const u8 {
     const lib = (process.env_var(a, "BASALT_LIB") catch null) orelse return null;
-    return load.dir_of(lib);
+    return io.path.parent(lib);
 }
 
 fn runtime_dir(a: mem.Allocator, start: []const u8) ?[]const u8 {

@@ -46,11 +46,7 @@ fn ported(code: []const u8) bool {
 }
 
 fn line_of(text: []const u8, offset: u32) u32 {
-    var line: u32 = 1;
-    for (text[0..#min(offset as usize, text.len)]) |ch| {
-        if (ch == '\n') line += 1;
-    }
-    return line;
+    return (text[0..#min(offset as usize, text.len)].count("\n") + 1) as u32;
 }
 
 // 用例里的期望（一行一条，写在第一个 `// #` 后面）和要不要按测试构建查
@@ -275,7 +271,7 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
-    const root = io.path.join(al, load.dir_of(#src().file), "../..").!;
+    const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
     const t = try run_cases(io.path.join(al, root, "tests/cases/sema").!, true);
     try #expect(t.bad == 0);
     try #expect(t.cases > 30);
@@ -287,7 +283,7 @@ test "自举的检查器：跑的用例（run/）查完没有意外的诊断（�
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();
-    const root = io.path.join(al, load.dir_of(#src().file), "../..").!;
+    const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
     const t = try run_cases(io.path.join(al, root, "tests/cases/run").!, false);
     try #expect(t.bad == 0);
     try #expect(t.skipped == 0);

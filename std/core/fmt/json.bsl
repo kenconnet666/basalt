@@ -23,6 +23,7 @@ json.Raw 原样留下一个值的文字（先解析外层、知道类型以后�
 *//
 
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.io;
 import std.core.fmt;
 import std.core.collections;
@@ -330,21 +331,21 @@ pub const Parser = struct {
         if (self.i >= self.s.len) return self.fail(error.unexpected_end);
         if (self.s[self.i] == '0') {
             self.i += 1;
-        } else if (is_digit(self.s[self.i])) {
-            while (self.i < self.s.len and is_digit(self.s[self.i])) self.i += 1;
+        } else if (ascii.is_digit(self.s[self.i])) {
+            while (self.i < self.s.len and ascii.is_digit(self.s[self.i])) self.i += 1;
         } else {
             return self.fail(error.wrong_type);
         }
         if (self.i < self.s.len and self.s[self.i] == '.') {
             self.i += 1;
-            if (self.i >= self.s.len or !is_digit(self.s[self.i])) return self.fail(error.invalid_number);
-            while (self.i < self.s.len and is_digit(self.s[self.i])) self.i += 1;
+            if (self.i >= self.s.len or !ascii.is_digit(self.s[self.i])) return self.fail(error.invalid_number);
+            while (self.i < self.s.len and ascii.is_digit(self.s[self.i])) self.i += 1;
         }
         if (self.i < self.s.len and (self.s[self.i] == 'e' or self.s[self.i] == 'E')) {
             self.i += 1;
             if (self.i < self.s.len and (self.s[self.i] == '+' or self.s[self.i] == '-')) self.i += 1;
-            if (self.i >= self.s.len or !is_digit(self.s[self.i])) return self.fail(error.invalid_number);
-            while (self.i < self.s.len and is_digit(self.s[self.i])) self.i += 1;
+            if (self.i >= self.s.len or !ascii.is_digit(self.s[self.i])) return self.fail(error.invalid_number);
+            while (self.i < self.s.len and ascii.is_digit(self.s[self.i])) self.i += 1;
         }
         return self.s[start..self.i];
     }
@@ -415,7 +416,7 @@ pub const Parser = struct {
         if (self.s.len - self.i < 4) return self.fail(error.unexpected_end);
         var v: u32 = 0;
         for (self.s[self.i .. self.i + 4]) |c| {
-            const d: u32 = if (is_digit(c)) (c - '0') as u32 else if (c >= 'a' and c <= 'f') (c - 'a' + 10) as u32 else if (c >= 'A' and c <= 'F') (c - 'A' + 10) as u32 else return self.fail(error.invalid_string);
+            const d = (ascii.hex_value(c) orelse return self.fail(error.invalid_string)) as u32;
             v = v * 16 + d;
         }
         self.i += 4;
@@ -560,7 +561,7 @@ fn value(T: type, p: *Parser) Error!T {
         return out;
     } else if (#type_kind(T) == .enum_) {
         p.ws();
-        if (p.i < p.s.len and (is_digit(p.s[p.i]) or p.s[p.i] == '-')) { // 写成值的（enums = .numbers）
+        if (p.i < p.s.len and (ascii.is_digit(p.s[p.i]) or p.s[p.i] == '-')) { // 写成值的（enums = .numbers）
             const tok = try p.number();
             const n = fmt.parse_int(i64, tok, 10) catch return p.fail(error.invalid_number);
             inline for (#fields(T)) |m| {
@@ -817,6 +818,15 @@ pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
     return w.write("\"");
 }
 
+// 同 write_string，写成一段新分配的文字（拼进别的 JSON 里用）
+pub fn quote(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
+    var out: collections.List(u8) = .{};
+    errdefer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    write_string(w.writer(), s) catch return error.out_of_memory;
+    return out.to_owned_slice(a);
+}
+
 // 字段名对应的 JSON 键：撞关键字加的结尾的 _ 去掉（error_ → "error"）
 fn json_key(name: []const u8) []const u8 {
     return if (name.len > 1 and name[^1] == '_') name[0..^1] else name;
@@ -867,10 +877,6 @@ fn write_camel_key(w: io.Writer, n: []const u8) io.Error!void {
 
 fn ascii_upper(c: u8) u8 {
     return if (c >= 'a' and c <= 'z') c - 32 else c;
-}
-
-fn is_digit(c: u8) bool {
-    return c >= '0' and c <= '9';
 }
 
 // 码点编成 UTF-8

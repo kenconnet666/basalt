@@ -796,7 +796,7 @@ const Parser = struct {
                 next = r.hi + 1;
             }
             if (mask & 1 != 0 and next <= max_cp) try add_merged(&self.set, next, max_cp);
-        } else if (text.eql_ignore_case_ascii(name, "any")) {
+        } else if (text.ascii.eql_ignore_case(name, "any")) {
             try self.set.push(.{ .lo = 0, .hi = max_cp });
         } else {
             const id = text.script_id(name) orelse return error.syntax;
@@ -829,7 +829,7 @@ const Parser = struct {
             self.i += 1;
             var digits: u32 = 0;
             while (self.i < self.p.len and self.p[self.i] != '}') : (self.i += 1) {
-                const d = hex_digit(self.p[self.i]) orelse return error.syntax;
+                const d = (text.ascii.hex_value(self.p[self.i]) orelse return error.syntax) as u32;
                 digits += 1;
                 if (digits > 6) return error.syntax;
                 v = v * 16 + d;
@@ -839,7 +839,7 @@ const Parser = struct {
         } else {
             for (0..2) |_| {
                 if (self.i >= self.p.len) return error.syntax;
-                const d = hex_digit(self.p[self.i]) orelse return error.syntax;
+                const d = (text.ascii.hex_value(self.p[self.i]) orelse return error.syntax) as u32;
                 v = v * 16 + d;
                 self.i += 1;
             }
@@ -971,13 +971,6 @@ fn push_complement(set: []const Range, out: *Vec(Range)) Error!void {
         next = r.hi + 1;
     }
     if (next <= max_cp) try out.push(.{ .lo = next, .hi = max_cp });
-}
-
-fn hex_digit(c: u8) ?u32 {
-    if (c >= '0' and c <= '9') return (c - '0') as u32;
-    if (c >= 'a' and c <= 'f') return (c - 'a' + 10) as u32;
-    if (c >= 'A' and c <= 'F') return (c - 'A' + 10) as u32;
-    return null;
 }
 
 // 一般类别的名字 → text.category_ranges 要的位：两个字母的是一类；一个字母的是这一大类全部（C 不含没分配的 Cn，同 RE2 / Go）

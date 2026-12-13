@@ -18,6 +18,7 @@ UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo 
 
 import builtin;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.concurrent.co;
 import std.core.collections.{List};
 import std.core.posix;
@@ -97,13 +98,6 @@ fn parse_port(s: []const u8) ?u16 {
     return v as u16;
 }
 
-fn hex(c: u8) ?u32 {
-    if (c >= '0' and c <= '9') return c - '0';
-    if (c >= 'a' and c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' and c <= 'F') return c - 'A' + 10;
-    return null;
-}
-
 // "::1"、"fe80::1:2"、"1:2:3:4:5:6:7:8"：八组 16 位，:: 补 0
 fn parse_ip6(s: []const u8, out: *[16]u8) bool {
     var groups: [8]u16 = #zero([8]u16);
@@ -118,7 +112,7 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
         var v: u32 = 0;
         var digits: u32 = 0;
         while (i < s.len and s[i] != ':') {
-            const d = hex(s[i]) orelse return false;
+            const d = (ascii.hex_value(s[i]) orelse return false) as u32;
             v = v * 16 + d;
             digits += 1;
             if (digits > 4) return false;

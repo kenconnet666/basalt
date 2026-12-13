@@ -247,8 +247,8 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             return 1;
         }
     }
-    const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {quote(al, sub)}").!;
-    const entry = fmt.alloc_print(al, $"{quote(al, dname)}: {{ \"url\": {quote(al, url)}, \"hash\": {quote(al, hash)}{subpart} }}").!;
+    const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}").!;
+    const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}").!;
     // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
     var updated: []const u8 = "";
     if (top_key_object(text, "deps")) |at| {
@@ -352,17 +352,6 @@ fn top_key_object(text: []const u8, key: []const u8) ?usize {
         i += 1;
     }
     return null;
-}
-
-fn quote(al: mem.Allocator, s: []const u8) []const u8 {
-    var out: List(u8) = .{};
-    out.push(al, '"').!;
-    for (s) |ch| {
-        if (ch == '"' or ch == '\\') out.push(al, '\\').!;
-        out.push(al, ch).!;
-    }
-    out.push(al, '"').!;
-    return out.to_owned_slice(al).!;
 }
 
 fn is_dir(p: []const u8) bool {
