@@ -15,6 +15,7 @@ import std.core.mem;
 import std.core.json;
 import std.core.fmt;
 import std.core.time;
+import std.core.text.{LineIndex};
 import std.core.collections.List;
 import std.mcp;
 import std.lsp.protocol;
@@ -132,9 +133,9 @@ pub const Tools = struct {
             while (e < o.text.len and ident(o.text[e])) e += 1;
             out.add($"{self.where(a, an, decl)}: {detail}");
             out.add($"    {trimmed_line(an, decl)}");
-            var rest = trim_end(queries.doc_of(an, a, decl, if (r) |x| x.kind else .function, o.text[b..e]));
+            var rest = queries.doc_of(an, a, decl, if (r) |x| x.kind else .function, o.text[b..e]).trim_end();
             while (rest.len > 0) { // 文档的每一行（同 C++ 版：去掉末尾的空白再按 \n 分）
-                const cut_at = index_of(rest, '\n') orelse rest.len;
+                const cut_at = rest.index_of("\n") orelse rest.len;
                 out.add($"    | {rest[0..cut_at]}");
                 rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
             }
@@ -164,7 +165,7 @@ pub const Tools = struct {
         defer o.deinit();
         const a = call.arena();
         const an = o.an;
-        const lines = line_count(o.text);
+        const lines = o.lines.count() as i64;
         if (args.line < 1 or args.line > lines) {
             out.fail($"error: 'line' is outside the file");
             return;
@@ -173,7 +174,7 @@ pub const Tools = struct {
         const line_of_off: Fn(u32) i64 = |off| (an.position(o.unit, off, .utf8).line as i64) + 1;
         var n = args.line;
         while (n <= last) : (n += 1) {
-            out.add($"{n}: {line_of(o.text, n - 1) orelse ""}");
+            out.add($"{n}: {o.lines.line_text(n as u32)}");
             var names = Joined{ .a };
             for (an.index.hints.items) |h| { // 没写类型的变量、捕获推出来的：名字接上 ": T"
                 if (h.at.unit != o.unit or line_of_off(h.at.begin) != n) continue;
@@ -320,6 +321,10 @@ pub const Tools = struct {
             out.fail($"error: can't read {self.shown(a, path)}");
             return null;
         };
+        const lines = LineIndex.init(a, text) catch {
+            out.fail($"error: out of memory");
+            return null;
+        };
         var s = analysis.Session.init(self.a);
         defer s.deinit();
         const an = s.analyze(path) catch {
@@ -331,16 +336,16 @@ pub const Tools = struct {
             out.fail($"error: can't load {self.shown(a, path)}");
             return null;
         };
-        return .{ .path, .text, .an, .unit };
+        return .{ .path, .text, .lines, .an, .unit };
     }
 
     // 第 line 行（从 1 数）上叫 name 的名字的字节偏移；不对时记下出错（同 C++ 版的说法）、给 null
     fn name_or_fail(self: *const Tools, a: mem.Allocator, out: *Lines, o: *const Opened, line: i64, name: []const u8, column: ?i64) ?u32 {
-        if (line < 1 or line > line_count(o.text) or name.len == 0) {
+        if (line < 1 or line > (o.lines.count() as i64) or name.len == 0) {
             out.fail($"error: give 'line' (1-based, inside the file) and 'name'");
             return null;
         }
-        return name_at(o.text, line, name, column) orelse {
+        return name_at(&o.lines, line as u32, name, column) orelse {
             out.fail($"error: no '{name}' on line {line} of {self.shown(a, o.path)}");
             return null;
         };
@@ -366,11 +371,8 @@ pub const Tools = struct {
 
     // 路径:行:列（行从 1 数、列按码点从 1 数）
     fn where(self: *const Tools, a: mem.Allocator, an: *const analysis.Analysis, sp: Span) []const u8 {
-        const t = an.text_of(sp.unit);
-        const line = an.position(sp.unit, sp.begin, .utf8).line;
-        const start = t.lines[line] as usize;
-        const col = code_points(t.bytes[start..#min(sp.begin as usize, t.bytes.len)]) + 1;
-        return fmt.alloc_print(a, $"{self.shown(a, an.path_of(sp.unit))}:{line + 1}:{col}") catch "";
+        const ix = an.lines_of(sp.unit);
+        return fmt.alloc_print(a, $"{self.shown(a, an.path_of(sp.unit))}:{ix.line_of(sp.begin)}:{ix.col_of(sp.begin)}") catch "";
     }
 
     // 装模块时报的：文件是显示的路径（是模块的按它的文字算行列，不是的从磁盘读）
@@ -379,32 +381,22 @@ pub const Tools = struct {
             if (u.path == file) return self.where (a, an, .{ .unit = i as u32, .begin, .end = begin });
         }
         const text = io.read_file(self.fs, a, file) catch "";
-        var line: i64 = 1;
-        var start: usize = 0;
-        for (text[0..#min(begin as usize, text.len)], 0..) |c, k| {
-            if (c == '\n') {
-                line += 1;
-                start = k + 1;
-            }
-        }
-        const col = code_points(text[start..#min(begin as usize, text.len)]) + 1;
-        return fmt.alloc_print(a, $"{self.shown(a, file)}:{line}:{col}") catch file;
+        const ix = LineIndex.init(a, text) catch return file;
+        return fmt.alloc_print(a, $"{self.shown(a, file)}:{ix.line_of(begin)}:{ix.col_of(begin)}") catch file;
     }
 };
 
 // 声明 / 用到的地方所在的那一行，去掉两头的空白
 fn trimmed_line(an: *const analysis.Analysis, sp: Span) []const u8 {
-    const t = an.text_of(sp.unit);
-    const line = an.position(sp.unit, sp.begin, .utf8).line as usize;
-    const start = t.lines[line] as usize;
-    const end = if (line + 1 < t.lines.len) t.lines[line + 1] as usize else t.bytes.len;
-    return t.bytes[start..end].trim();
+    const ix = an.lines_of(sp.unit);
+    return ix.line_text(ix.line_of(sp.begin)).trim();
 }
 
 // 一次分析：入口的路径、磁盘上的文字、分析和入口的模块
 const Opened = struct {
     path: []u8,
     text: []u8,
+    lines: LineIndex, // text 的行表
     an: *analysis.Analysis,
     unit: u32,
 
@@ -447,9 +439,9 @@ const Lines = struct {
 
     // 一段原样的输出（子进程的）：一行一行加（去掉末尾的 \r），整段末尾的空白不要
     fn raw(self: *Lines, s: []const u8) void {
-        var rest = trim_end(s);
+        var rest = s.trim_end();
         while (rest.len > 0) {
-            const cut = index_of(rest, '\n') orelse rest.len;
+            const cut = rest.index_of("\n") orelse rest.len;
             var l = rest[0..cut];
             if (l.len > 0 and l[^1] == '\r') l = l[0..^1];
             self.add($"{l}");
@@ -566,10 +558,10 @@ const tool_list = [_]mcp.protocol.Tool{
 
 // ---------------------------------------------------------------- 小工具
 
-// 文字里第 line 行（从 1 数）上叫 name 的那个名字（整个词）在 LSP 里的位置（行从 0 数、列是 UTF-16 码元）；
+// 文字里第 line 行（从 1 数）上叫 name 的那个名字（整个词）的字节偏移；
 // 给了 column（从 1 数、按码点，同 C++ 版）时挑离它最近的
-fn name_at(text: []const u8, line: i64, name: []const u8, column: ?i64) ?u32 {
-    const l = line_of(text, line - 1) orelse return null;
+fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32 {
+    const l = ix.line_text(line);
     var best: ?usize = null;
     var i: usize = 0;
     while (i + name.len <= l.len) : (i += 1) {
@@ -587,30 +579,7 @@ fn name_at(text: []const u8, line: i64, name: []const u8, column: ?i64) ?u32 {
         }
     }
     const b = best orelse return null;
-    return (#int_from_ptr(l.ptr) - #int_from_ptr(text.ptr) + b) as u32; // l 是 text 的一段
-}
-
-// 文字的第 n 行（从 0 数，不带换行）；没有这一行是 null
-fn line_of(text: []const u8, n: i64) ?[]const u8 {
-    var at: usize = 0;
-    var k: i64 = 0;
-    while (k < n) {
-        const nl = index_of(text[at..], '\n') orelse return null;
-        at += nl + 1;
-        k += 1;
-    }
-    const end = at + (index_of(text[at..], '\n') orelse text.len - at);
-    const s = text[at..end];
-    return if (s.len > 0 and s[^1] == '\r') s[0..^1] else s;
-}
-
-// 有几行（同编译器的 SourceFile：换行的个数加一）
-fn line_count(text: []const u8) i64 {
-    var n: i64 = 1;
-    for (text) |c| {
-        if (c == '\n') n += 1;
-    }
-    return n;
+    return ix.line_start(line) + (b as u32);
 }
 
 fn ident(c: u8) bool {
@@ -628,19 +597,6 @@ fn code_points(s: []const u8) i64 {
         if ((c & 0xC0) != 0x80) n += 1;
     }
     return n;
-}
-
-fn index_of(s: []const u8, c: u8) ?usize {
-    for (s, 0..) |x, i| {
-        if (x == c) return i;
-    }
-    return null;
-}
-
-fn trim_end(s: []const u8) []const u8 {
-    var e = s.len;
-    while (e > 0 and (s[e - 1] == ' ' or s[e - 1] == '\t' or s[e - 1] == '\r' or s[e - 1] == '\n')) e -= 1;
-    return s[0..e];
 }
 
 // 路径前缀一样（Windows 上不分大小写）

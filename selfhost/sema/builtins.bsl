@@ -3,6 +3,7 @@
 *//
 
 import std.core.mem;
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.io;
 import std.core.collections.{List};
@@ -1314,7 +1315,7 @@ fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
     const w = b.x.c.w;
     if (unit >= w.prog.units.items.len) return null;
     const lines = w.doc_lines.get(unit) orelse blk: {
-        const l = doc.Lines.init(w.a, w.prog.units.items[unit].text);
+        const l = LineIndex.init(w.a, w.prog.units.items[unit].text).!;
         w.doc_lines.put(w.a, unit, l).!;
         break :blk l;
     };

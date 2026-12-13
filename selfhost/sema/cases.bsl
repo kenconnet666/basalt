@@ -46,11 +46,7 @@ fn ported(code: []const u8) bool {
 }
 
 fn line_of(text: []const u8, offset: u32) u32 {
-    var line: u32 = 1;
-    for (text[0..#min(offset as usize, text.len)]) |ch| {
-        if (ch == '\n') line += 1;
-    }
-    return line;
+    return (text[0..#min(offset as usize, text.len)].count("\n") + 1) as u32;
 }
 
 // 用例里的期望（一行一条，写在第一个 `// #` 后面）和要不要按测试构建查

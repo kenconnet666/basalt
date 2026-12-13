@@ -18,13 +18,13 @@ HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写�
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import std.core.io.process;
 import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{World, Span};
-import ..syntax.doc;
 import .llvm;
 import .stmts;
 import .cabi;
@@ -228,7 +228,7 @@ pub const Emitter = struct {
     const_arrays: HashMap(*hir.Expr, *llvm.Value) = .{}, // 编译期算出来的切片的元素（同一个节点一份）
     error_codes: HashMap([]const u8, u16) = .{},
     error_list: [][]const u8 = &.{}, // 按编号排的错误名（[0] 是空的）
-    lines: HashMap(u32, doc.Lines) = .{}, // 每个模块的行表（panic 的行号）
+    lines: HashMap(u32, LineIndex) = .{}, // 每个模块的行表（panic 的行号）
     low_align: HashMap(*llvm.Value, u32) = .{}, // 实际的对齐比类型小的地址（@layout(.packed) 的字段）：读写按它
     unsupported: List([]const u8) = .{}, // 碰到的还没移植的写法
     off_target: List([]const u8) = .{}, // 目标上没有的东西（aarch64 上的 f80）：报 S033，不交给 LLVM（选不了指令时整个进程中止）
@@ -1449,7 +1449,7 @@ pub const Emitter = struct {
     pub fn line(self: *Emitter, s: Span) u32 {
         if (s.unit >= self.w.prog.units.items.len) return 0;
         if (self.lines.get_ptr(s.unit)) |ls| return ls.line_of(s.begin);
-        self.lines.put(self.a, s.unit, doc.Lines.init(self.names.allocator(), self.w.prog.units.items[s.unit].text)).!;
+        self.lines.put(self.a, s.unit, LineIndex.init(self.names.allocator(), self.w.prog.units.items[s.unit].text).!).!;
         return self.lines.get_ptr(s.unit).?.line_of(s.begin);
     }
 

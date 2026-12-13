@@ -6,6 +6,7 @@
 *//
 
 import std.core.mem;
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.collections.{List};
 import ..load;
@@ -73,7 +74,7 @@ pub fn collect_names(c: *Checker) void {
 // @allow(.种类)：按写法记下它管的范围——函数、常量 / 变量（顺带类型）、import、test、字段 / 变体 / 成员、循环，
 // 连同上面的属性和文档注释。实参不对的在查属性时报（allow_attr）
 fn collect_allows(c: *Checker) void {
-    var lines: ?doc.Lines = null;
+    var lines: ?LineIndex = null;
     var nodes: List(*ast.Node) = .{};
     defer nodes.deinit(c.al());
     for (c.src().module.decls) |d| ast.walk(c.al(), d, &nodes).!;
@@ -96,7 +97,7 @@ fn collect_allows(c: *Checker) void {
     }
 }
 
-fn add_allow(c: *Checker, lines: *?doc.Lines, attrs: []ast.Attr, decl_begin: u32, end: u32) void {
+fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32, end: u32) void {
     var kinds: u32 = 0;
     for (attrs) |a| {
         if (a.name != "allow") continue;
@@ -112,7 +113,7 @@ fn add_allow(c: *Checker, lines: *?doc.Lines, attrs: []ast.Attr, decl_begin: u32
     if (kinds == 0) return;
     var begin = decl_begin;
     for (attrs) |a| begin = #min(begin, a.span.begin);
-    if (lines.* == null) lines.* = doc.Lines.init(c.al(), c.src().text);
+    if (lines.* == null) lines.* = LineIndex.init(c.al(), c.src().text).!;
     if (doc.doc_before(c.al(), &lines.*.?, begin)) |d| begin = #min(begin, d.span.begin);
     c.w.allows[c.unit].push(c.al(), .{ .begin, .end, .kinds }).!;
 }

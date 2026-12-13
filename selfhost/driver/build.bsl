@@ -10,6 +10,7 @@ fuzz（fuzz.bsl）、run --hot 和它的补丁（hot.bsl，on_module 钩子）�
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
@@ -17,7 +18,6 @@ import std.core.collections.{List, Set};
 import std.core.sync;
 import ..load;
 import ..platform;
-import ..syntax.doc;
 import ..sema.types;
 import ..sema.checker.{World, Span, Severity, Diag, check_world};
 import std.core.json;
@@ -669,7 +669,7 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
     var bad = false;
     for (w.vectorize_required.items) |s| {
         const u = w.prog.units.items[s.unit];
-        const lines = doc.Lines.init(al, u.text);
+        const lines = LineIndex.init(al, u.text).!;
         const line = lines.line_of(s.begin);
         const col = lines.col_of(s.begin);
         var done = false;
@@ -1085,7 +1085,7 @@ pub fn find_toolchain(al: mem.Allocator) ?toolchain.Toolchain {
 const Lines = struct {
     al: mem.Allocator,
     p: *load.Program,
-    tables: List(?doc.Lines) = .{},
+    tables: List(?LineIndex) = .{},
 
     fn init(al: mem.Allocator, p: *load.Program) Lines {
         var l = Lines{ .al, .p };
@@ -1093,8 +1093,8 @@ const Lines = struct {
         return l;
     }
 
-    fn get(self: *Lines, unit: u32) *doc.Lines {
-        if (self.tables.items[unit] == null) self.tables.items[unit] = doc.Lines.init(self.al, self.p.units.items[unit].text);
+    fn get(self: *Lines, unit: u32) *LineIndex {
+        if (self.tables.items[unit] == null) self.tables.items[unit] = LineIndex.init(self.al, self.p.units.items[unit].text).!;
         return &self.tables.items[unit].?;
     }
 };
@@ -1120,7 +1120,7 @@ fn print_diag(al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8,
 }
 
 // 诊断下面的那一行源码和 ^（同 C++ 版的 Diags::render）：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
-fn snippet(al: mem.Allocator, ls: *const doc.Lines, indent: []const u8, begin: u32, end: u32) void {
+fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32) void {
     const text = ls.text;
     const line = ls.line_of(begin);
     const first = ls.starts[line - 1] as usize;
@@ -1156,7 +1156,7 @@ fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
         }
         return;
     };
-    const ls = doc.Lines.init(al, text);
+    const ls = LineIndex.init(al, text).!;
     if (json_form) {
         var out: List(u8) = .{};
         defer out.deinit(al);
@@ -1180,7 +1180,7 @@ fn json_str(al: mem.Allocator, s: []const u8) []const u8 {
 }
 
 // "file":…,"line":…,"col":…,"end_line":…,"end_col":…（行列从 1 数，列按码点）
-fn json_span(al: mem.Allocator, path: []const u8, ls: *const doc.Lines, begin: u32, end0: u32) []const u8 {
+fn json_span(al: mem.Allocator, path: []const u8, ls: *const LineIndex, begin: u32, end0: u32) []const u8 {
     const end = #max(begin, end0);
     return fmt.alloc_print(al, $"\"file\":{json_str(al, path)},\"line\":{ls.line_of(begin)},\"col\":{ls.col_of(begin)},\"end_line\":{ls.line_of(end)},\"end_col\":{ls.col_of(end)}").!;
 }

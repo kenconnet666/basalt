@@ -121,10 +121,6 @@ fn fn_named(an: *const Analysis, a: mem.Allocator, unit: u32, name: []const u8) 
     return null;
 }
 
-fn lines_of(an: *const Analysis, unit: u32) doc.Lines {
-    return .{ .text = an.text_of(unit).bytes, .starts = an.lines[unit] };
-}
-
 // 带参数名字的签名（pub fn area(w: u32, h: u32) u32）
 pub fn signature_of(an: *const Analysis, a: mem.Allocator, n: *ast.Node, params: ?*List([2]u32)) []u8 {
     return doc.fn_signature(a, an.text_of(unit_of_node(an, n)).bytes, n.data.fn_decl, params);
@@ -159,7 +155,7 @@ fn owns(decls: []*ast.Node, n: *ast.Node) bool {
 // 声明的文档：参数的在函数的 @param 里，模块的是文件开头的 //* … *//，局部变量不带
 pub fn doc_of(an: *const Analysis, a: mem.Allocator, decl: Span, kind: SymbolKind, name: []const u8) []const u8 {
     if (!an.known(decl)) return "";
-    const lines = lines_of(an, decl.unit);
+    const lines = an.lines_of(decl.unit);
     switch (kind) {
         .param => {
             const n = fn_of_param(an, a, decl) orelse return "";
@@ -306,7 +302,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     var ranges: List([2]u32) = .{};
     defer ranges.deinit(a);
     const label = doc.fn_signature(a, an.text_of(unit).bytes, fd, &ranges);
-    const lines = lines_of(an, unit);
+    const lines = an.lines_of(unit);
     const d = doc.doc_before(a, &lines, n.span.begin);
     var params: List(protocol.ParameterInformation) = .{};
     for (fd.params, 0..) |p, j| {
@@ -789,7 +785,7 @@ fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, 
     }
     const n = found orelse return;
     const fd = n.data.fn_decl;
-    const lines = lines_of(an, unit);
+    const lines = an.lines_of(unit);
     if (doc.doc_before(a, &lines, n.span.begin) != null) return;
     var at = n.span.begin;
     for (fd.attrs) |x| at = #min(at, x.span.begin); // 属性写在上一行时文档放在属性上面
@@ -912,7 +908,7 @@ fn word_used(scope: []const u8, w: []const u8) bool {
 fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag, enc: Encoding, out: *List(Action)) void {
     const k = warning_kind(d.code) orelse return;
     if ((d.severity != .warning and d.severity != .hint) or d.span.unit != unit) return;
-    const lines = lines_of(an, unit);
+    const lines = an.lines_of(unit);
     var best_at: u32 = 0;
     var best_len: u32 = 0xFFFF_FFFF;
     var nodes: List(*ast.Node) = .{};

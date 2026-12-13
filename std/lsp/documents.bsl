@@ -58,7 +58,12 @@ pub const Encoding = enum {
 // 一份文字和它每行开头的字节偏移：位置和偏移互换
 pub const Text = struct {
     bytes: []const u8,
-    lines: []const u32, // 每行开头的字节偏移，第一个是 0
+    lines: []const u32, // 每行开头的字节偏移，第一个是 0（text.line_starts）
+
+    // 行表从 a 分配；bytes 不拷
+    pub fn init(a: mem.Allocator, bytes: []const u8) mem.Error!Text {
+        return .{ .bytes, .lines = try text.line_starts(a, bytes) };
+    }
 
     // 位置 → 字节偏移
     pub fn offset_of(self: Text, pos: protocol.Position, enc: Encoding) usize {
@@ -83,12 +88,7 @@ pub const Text = struct {
     // 字节偏移 → 位置（超过末尾的当末尾）
     pub fn position_of(self: Text, offset: usize, enc: Encoding) protocol.Position {
         const off = #min(offset, self.bytes.len);
-        var lo: usize = 0; // 最后一个开头 ≤ off 的行
-        var hi = self.lines.len;
-        while (hi - lo > 1) {
-            const mid = (lo + hi) / 2;
-            if (self.lines[mid] as usize <= off) lo = mid else hi = mid;
-        }
+        const lo = (text.LineIndex{ .text = self.bytes, .starts = self.lines }).line_of(off as u32) - 1; // 从 0 数
         var i = self.lines[lo] as usize;
         var col: u32 = 0;
         while (i < off) {
@@ -120,26 +120,24 @@ const Doc = struct {
     language_id: []u8,
     version: i32,
     bytes: List(u8) = .{},
-    lines: List(u32) = .{},
+    lines: []u32 = &.{},
 
     fn deinit(self: *Doc, a: mem.Allocator) void {
         mem.free(a, self.uri);
         mem.free(a, self.language_id);
         self.bytes.deinit(a);
-        self.lines.deinit(a);
+        mem.free(a, self.lines);
     }
 
     fn view(self: *const Doc) Text {
-        return .{ .bytes = self.bytes.items, .lines = self.lines.items };
+        return .{ .bytes = self.bytes.items, .lines = self.lines };
     }
 
     // 重算每行的开头
     fn reindex(self: *Doc, a: mem.Allocator) mem.Error!void {
-        self.lines.clear();
-        try self.lines.push(a, 0);
-        for (self.bytes.items, 0..) |b, i| {
-            if (b == '\n') try self.lines.push(a, (i + 1) as u32);
-        }
+        const fresh = try text.line_starts(a, self.bytes.items);
+        mem.free(a, self.lines);
+        self.lines = fresh;
     }
 
     fn apply(self: *Doc, a: mem.Allocator, c: protocol.TextDocumentContentChangeEvent, enc: Encoding) mem.Error!void {
@@ -218,7 +216,7 @@ pub const Documents = struct {
             .uri = try mem.dupe(a, u8, d.uri),
             .language_id = try mem.dupe(a, u8, d.language_id),
             .version = d.version,
-            .text = .{ .bytes = try mem.dupe(a, u8, d.bytes.items), .lines = try mem.dupe(a, u32, d.lines.items) },
+            .text = .{ .bytes = try mem.dupe(a, u8, d.bytes.items), .lines = try mem.dupe(a, u32, d.lines) },
         };
     }
 

@@ -21,6 +21,7 @@
 *//
 
 pub import .edits.{Edits, Edit, EditsError}; // 一批改动（照 magic-string）：text.Edits
+pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
 import std.core.mem;
 import std.core.collections;
 
