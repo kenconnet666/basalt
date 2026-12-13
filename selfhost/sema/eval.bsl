@@ -96,6 +96,7 @@ fn made_named(t: *Type, m: *hir.MakeType, at: ast.Span, unit: u32) void {
 fn width(t: *Type) u32 {
     if (types.int_repr(t)) |it| return it.data.int.bits;
     if (t.data == .decimal) return t.data.decimal.bits(); // 位模式
+    if (t.data == .fixed) return t.data.fixed.int.data.int.bits; // raw
     if (t.data == .struct_) {
         if (t.data.struct_.backing) |bk| return bk.data.int.bits;
     }
@@ -105,6 +106,7 @@ fn width(t: *Type) u32 {
 fn signed(t: *Type) bool {
     if (types.int_repr(t)) |it| return it.data.int.is_signed;
     if (t.data == .decimal) return false;
+    if (t.data == .fixed) return t.data.fixed.int.data.int.is_signed;
     return t.data != .struct_;
 }
 
@@ -1222,6 +1224,36 @@ const Interp = struct {
                     return .undef;
                 }
                 return v[0];
+            },
+            .mul_fix, .div_fix, .mul_fix_sat => { // 定点：向下取整（同生成的 llvm.smul.fix / sdiv.fix）
+                if (!self.ints(v, s)) return .undef;
+                const t = t0.?;
+                const bits = width(t);
+                const sg = signed(t);
+                if (bits > 250) return self.wide(t, s); // 两倍宽还要放进 512 位
+                const a = fit(v[0].int, t);
+                const b = fit(v[1].int, t);
+                const scale: u9 = #trunc(u9, v[2].int);
+                var z: i512 = 0;
+                if (op == .div_fix) {
+                    if (b == 0) {
+                        self.fail(s, "division by zero");
+                        return .undef;
+                    }
+                    const num = a << scale;
+                    z = num / b; // 向 0 截断，再调成向下取整
+                    if (num % b != 0 and ((num < 0) != (b < 0))) z -= 1;
+                } else {
+                    z = (a * b) >> scale; // 算术右移：向下取整
+                }
+                const lo = lo_of(bits, sg);
+                const hi = hi_of(bits, sg);
+                if (op == .mul_fix_sat) return .{ .int = #max(lo, #min(hi, z)) };
+                if (z < lo or z > hi) {
+                    self.fail(s, "fixed-point overflow");
+                    return .undef;
+                }
+                return .{ .int = z };
             },
             .checked_add, .checked_sub, .checked_mul => {
                 if (!self.ints(v, s)) return .undef;

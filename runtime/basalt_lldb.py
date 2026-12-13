@@ -7,6 +7,7 @@
 #     bs_debug_error_names，它没人引用、可能被链接器当成没用到的删掉），没出错显示值；E!void 就是错误的编号
 #   带标签的联合：{ tag, payload }——显示 .变体 = 值，只展开当前那一支
 #   d64 … d512（十进制）：调试信息里是叫 d64 的 { w0, w1, … }（64 位一段），解开成系数、小数位数、符号（同 std/core/math/decimal.bsl）
+#   #Fixed(i32, 16)（二进制定点）：{ raw }，值是 raw / 2^16（小数的位数在类型名里）
 #   bf16：按 f32 的高 16 位解开——Windows 的 PDB 里没有 bfloat，记成叫 bf16 的 { bits }；Linux 的 DWARF 是指向 __bf16 的 typedef，
 #     lldb 认得类型、却只会按十六进制打（0x4049），读值的两个字节
 import lldb
@@ -288,6 +289,17 @@ def decimal_summary(valobj, _dict):
     return ("-" if neg else "") + text
 
 
+def fixed_summary(valobj, _dict):
+    import re
+    m = re.match(r"#Fixed\(([iu])(\d+), ?(\d+)\)", valobj.GetType().GetName())
+    if not m:
+        return None
+    raw_v = _raw(valobj).GetChildMemberWithName("raw")
+    raw = raw_v.GetValueAsSigned() if m.group(1) == "i" else raw_v.GetValueAsUnsigned()
+    from fractions import Fraction
+    return str(float(Fraction(raw, 1 << int(m.group(3)))))
+
+
 # 识别函数、格式化、子项，和老的 LLDB 里退回用的类型名的正则（不写反斜杠：LLDB 命令行里引号中的反斜杠各版本不一样）
 KINDS = (
     ("is_slice", "slice_summary", "SliceProvider", "^[[](:0)?[]]"),  # []T、[:0]T（数组 [3]T 不算）
@@ -319,5 +331,6 @@ def __lldb_init_module(debugger, _dict):
         run("type summary add --expand %s -F %s.%s -w %s" % (match, m, summary, CATEGORY))
         run("type synthetic add %s -l %s.%s -w %s" % (match, m, provider, CATEGORY))
     run("type summary add -v -F %s.bf16_summary -w %s bf16" % (m, CATEGORY))
-    run("type summary add -F %s.decimal_summary -w %s d64 d128 d256 d512" % (m, CATEGORY))  # 十进制  # -v：不打 lldb 自己的值（__bf16 它只会打成十六进制）
+    run("type summary add -F %s.decimal_summary -w %s d64 d128 d256 d512" % (m, CATEGORY))  # 十进制
+    run("type summary add -x -F %s.fixed_summary -w %s '^#Fixed'" % (m, CATEGORY))  # 定点  # -v：不打 lldb 自己的值（__bf16 它只会打成十六进制）
     run("type category enable %s" % CATEGORY)

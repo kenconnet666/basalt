@@ -6,16 +6,13 @@
 别的写 as：十进制 ↔ 浮点（经 f64）、十进制 → 整数（向 0 截断）、宽 → 窄（舍入，装不下停）、整数 → 十进制。
 *//
 
-import std.core.mem;
 import std.core.fmt;
 import std.core.math;
-import std.core.collections.{List};
 import ..syntax.ast;
 import .hir;
 import .types;
 import .body.{Body, mk, mk_at, rep, tname, error_expr, is_err};
-import .calls.{fn_instance};
-import .ifaces.{std_decl};
+import .ifaces.{call_std};
 import .exprs.{coerce, rat_of};
 import .checker.{Span};
 
@@ -25,31 +22,9 @@ const Type = types.Type;
 
 // std.core.decimal 里叫 name 的泛型函数，前面的类型参数是 tys（from_int(T, v) 的 T），后面的实参是 args：按类型展开、调它
 pub fn decimal_call(b: *Body, name: []const u8, tys: []const *Type, args: []const *hir.Expr, at: Span) *hir.Expr {
-    const w = b.x.c.w;
-    const s = std_decl(w, "std.core.math.decimal", name) orelse {
-        b.x.c.err("S004", at, fmt.alloc_print(b.al(), $"decimal arithmetic needs std.core.decimal.{name} (the standard library)").!);
-        return mk_at(b, b.tt().error_t, at, .undef);
-    };
-    const f = s.decl.?.data.fn_decl;
-    const np = f.params.len;
-    const al = b.al();
-    const fixed = mem.alloc(al, ?hir.Value, np).!;
-    const checked = mem.alloc(al, ?*hir.Expr, np).!;
-    const lams = mem.alloc(al, ?*ast.Node, np).!;
-    for (0..np) |k| {
-        fixed[k] = if (k < tys.len) hir.Value{ .ty = tys[k] } else null;
-        checked[k] = if (k >= tys.len and k - tys.len < args.len) args[k - tys.len] else null;
-        lams[k] = null;
-    }
-    const span = ast.Span{ .begin = at.begin, .end = at.end };
-    const inst = fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, span) orelse return mk_at(b, b.tt().error_t, at, .undef);
-    const sig = (inst.ty orelse return mk_at(b, b.tt().error_t, at, .undef)).data.function;
-    var xs: List(*hir.Expr) = .{};
-    for (args, 0..) |x, k| {
-        const pi = k; // 实例的参数里类型参数不占位置（同 fn_instance 造的签名）
-        if (pi < sig.params.len) xs.push(al, coerce(b, x, sig.params[pi])).!;
-    }
-    return mk_at(b, sig.ret, at, .{ .call = .{ .callee = inst, .args = xs.to_owned_slice(al).! } });
+    var ct: [2]hir.Value = undefined;
+    for (tys, 0..) |t, k| ct[k] = .{ .ty = t };
+    return call_std(b, "std.core.math.decimal", name, ct[0..tys.len], args, at);
 }
 
 // ---------------------------------------------------------------- 字面量

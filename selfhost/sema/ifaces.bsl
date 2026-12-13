@@ -292,6 +292,35 @@ pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
     return null;
 }
 
+// std 的模块 module 里叫 name 的泛型函数：前面的编译期参数是 ct（类型、编译期的整数），后面的实参是 args——按类型展开、调它
+// （十进制、定点的运算符换成调 std 的函数用：sema/decimals.bsl、fixed_point.bsl）
+pub fn call_std(b: *Body, module: []const u8, name: []const u8, ct: []const hir.Value, args: []const *hir.Expr, at: Span) *hir.Expr {
+    const w = b.x.c.w;
+    const s = std_decl(w, module, name) orelse {
+        b.x.c.err("S004", at, fmt.alloc_print(b.al(), $"this needs {module}.{name} (the standard library)").!);
+        return mk_at(b, b.tt().error_t, at, .undef);
+    };
+    const f = s.decl.?.data.fn_decl;
+    const np = f.params.len;
+    const al = b.al();
+    const fixed = mem.alloc(al, ?hir.Value, np).!;
+    const checked = mem.alloc(al, ?*hir.Expr, np).!;
+    const lams = mem.alloc(al, ?*ast.Node, np).!;
+    for (0..np) |k| {
+        fixed[k] = if (k < ct.len) ct[k] else null;
+        checked[k] = if (k >= ct.len and k - ct.len < args.len) args[k - ct.len] else null;
+        lams[k] = null;
+    }
+    const span = ast.Span{ .begin = at.begin, .end = at.end };
+    const inst = fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, span) orelse return mk_at(b, b.tt().error_t, at, .undef);
+    const sig = (inst.ty orelse return mk_at(b, b.tt().error_t, at, .undef)).data.function;
+    var xs: List(*hir.Expr) = .{};
+    for (args, 0..) |x, k| { // 实例的参数里编译期的不占位置（同 generic_call）
+        if (k < sig.params.len) xs.push(al, coerce(b, x, sig.params[k])).!;
+    }
+    return mk_at(b, sig.ret, at, .{ .call = .{ .callee = inst, .args = xs.to_owned_slice(al).! } });
+}
+
 // 洞的格式：[[填充]对齐][+][0][宽度][.精度][x X b o]
 const FmtSpec = struct {
     fill: u32 = ' ',
@@ -526,7 +555,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         rep(hb, "S002", at, $"{what}, this is {tname(b, t)}");
         return;
     }
-    if (!custom and ps.precision >= 0 and !t.is_float() and !t.is_decimal() and t.data != .untyped_float and !types.is_string(t)) {
+    if (!custom and ps.precision >= 0 and !t.is_float() and !t.is_decimal() and !t.is_fixed() and t.data != .untyped_float and !types.is_string(t)) {
         rep(hb, "S002", at, $"a precision ('.N') is for floats and strings, this is {tname(b, t)}");
         return;
     }
@@ -571,6 +600,11 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     }
     const spec = spec_value(hb, ps, at);
     if (is_err(spec.ty)) return;
+    if (t.is_fixed()) { // #Fixed：std.core.math.fixed.write(F, w, raw, spec)
+        const fa = fixed_write_args(hb, v);
+        chain_step(b, c, call_std(hb, "std.core.math.fixed", "write", &.{fa.frac}, &.{ chain_writer(b, c), fa.raw, spec }, hb.at(at)));
+        return;
+    }
     if (name.len != 0) {
         const fs = std_decl(b.x.c.w, module, name);
         if (fs != null and fs.?.kind == .fn_ and fs.?.generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例

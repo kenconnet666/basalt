@@ -437,6 +437,8 @@ pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_e
 pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
+// 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
+pub const FixedInfo = struct { int: *Type, frac: u32 };
 pub const ErrorUnionInfo = struct { set: *Type, payload: *Type };
 pub const FnInfo = struct { params: []*Type, ret: *Type };
 
@@ -448,6 +450,7 @@ pub const Data = union(enum) {
     int: IntInfo,
     float: FloatKind,
     decimal: DecimalKind,
+    fixed: FixedInfo,
     pointer: PointerInfo,
     slice: SliceInfo,
     array: ArrayInfo,
@@ -484,9 +487,13 @@ pub const Type = struct {
         return self.data == .decimal;
     }
 
+    pub fn is_fixed(self: *const Type) bool {
+        return self.data == .fixed;
+    }
+
     pub fn is_numeric(self: *const Type) bool {
         return switch (self.data) {
-            .int, .float, .decimal, .untyped_int, .untyped_float => true,
+            .int, .float, .decimal, .fixed, .untyped_int, .untyped_float => true,
             else => false,
         };
     }
@@ -518,6 +525,8 @@ const ArrayKey = struct { elem: *Type, len: u64 };
 @derive(.eq, .hash)
 const VecKey = struct { elem: *Type, len: u32, rows: u32 };
 @derive(.eq, .hash)
+const FixedKey = struct { int: *Type, frac: u32 };
+@derive(.eq, .hash)
 const PairKey = struct { a: *Type, b: *Type };
 
 pub const TypeTable = struct {
@@ -538,6 +547,7 @@ pub const TypeTable = struct {
     slices: HashMap(SliceKey, *Type) = .{},
     arrays: HashMap(ArrayKey, *Type) = .{},
     vectors: HashMap(VecKey, *Type) = .{},
+    fixeds: HashMap(FixedKey, *Type) = .{},
     optionals: HashMap(*Type, *Type) = .{},
     error_unions: HashMap(PairKey, *Type) = .{},
     error_literals: HashMap([]const u8, *Type) = .{},
@@ -689,6 +699,15 @@ pub const TypeTable = struct {
         if (self.vectors.get(k)) |t| return t;
         const t = self.make(.{ .vector = .{ .elem, .len, .rows } });
         self.vectors.put(self.al(), k, t).!;
+        return t;
+    }
+
+    // #Fixed(int, frac)：int 是整数类型，0 <= frac <= 位宽（调用方查）
+    pub fn fixed(self: *TypeTable, int: *Type, frac: u32) *Type {
+        const k = FixedKey{ .int, .frac };
+        if (self.fixeds.get(k)) |t| return t;
+        const t = self.make(.{ .fixed = .{ .int, .frac } });
+        self.fixeds.put(self.al(), k, t).!;
         return t;
     }
 
@@ -1004,6 +1023,7 @@ pub fn decimal_kind(name: []const u8) ?DecimalKind {
 // 位模式（生成、编译期求值看的样子）：整数、枚举的标签，十进制是同样宽的无符号整数；别的是 null
 pub fn bits_repr(tt: *TypeTable, t: *Type) ?*Type {
     if (t.data == .decimal) return tt.int_t(t.data.decimal.bits(), false, false);
+    if (t.data == .fixed) return t.data.fixed.int;
     return int_repr(t);
 }
 
@@ -1110,6 +1130,13 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
             }
             put(a, out, sep);
             write_name(a, out, v.elem, key);
+            put(a, out, ")");
+        },
+        .fixed => |f| {
+            put(a, out, "#Fixed(");
+            write_name(a, out, f.int, key);
+            put(a, out, if (key) "," else ", ");
+            put_num(a, out, f.frac);
             put(a, out, ")");
         },
         .struct_ => |s| put(a, out, if (key) s.named.name else s.named.display),
@@ -1306,6 +1333,7 @@ pub fn type_size(t: *const Type) u64 {
         .int => |i| round_up((i.bits + 7) / 8, int_align(i.bits)),
         .float => |k| k.size(),
         .decimal => |k| k.bits() / 8,
+        .fixed => |f| type_size(f.int),
         .pointer => 8,
         .slice, .closure => 16,
         .array => |r| type_size(r.elem) * r.len,
@@ -1366,6 +1394,7 @@ pub fn type_align(t: *const Type) u64 {
         .int => |i| int_align(i.bits),
         .float => |k| k.size(),
         .decimal => |k| int_align(k.bits()),
+        .fixed => |f| type_align(f.int),
         .pointer, .slice, .closure, .interface_ => 8,
         .array => |r| type_align(r.elem),
         .vector => |v| blk: { // 向量：大小往上取 2 的幂；矩阵按分量对齐

@@ -39,6 +39,39 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             const r = e.call_intrinsic(name, &.{api.type_of(a0)}, &.{ a0, v[1].a });
             return optional(e, x.ty, api.build_extract_value(e.b, r, 0, ""), api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""));
         },
+        .mul_fix, .div_fix, .mul_fix_sat => { // 定点：向下取整（同 LLVM 在 x86-64 上的展开）；debug 档用两倍宽的整数查溢出、除以 0
+            const ty = api.type_of(a0);
+            const scale: u32 = #trunc(u32, it.args[2].data.int);
+            const n = api.get_int_type_width(ty);
+            const b1 = v[1].a.?;
+            if (e.opts.checks and it.op != .mul_fix_sat) {
+                if (it.op == .div_fix) {
+                    e.require(api.build_i_cmp(e.b, .ne, b1, api.const_null(ty), "")) {
+                        e.panic("division by zero", x.span);
+                    }
+                }
+                const wt = e.int_t(2 * n + scale + 1);
+                const wa = widen(e, a0.?, wt, sg);
+                const wb = widen(e, b1, wt, sg);
+                const exact = if (it.op == .mul_fix) blk: {
+                    const p = api.build_mul(e.b, wa, wb, "");
+                    break :blk if (sg) api.build_a_shr(e.b, p, api.const_int(wt, scale, 0), "") else api.build_l_shr(e.b, p, api.const_int(wt, scale, 0), "");
+                } else blk: {
+                    const num = api.build_shl(e.b, wa, api.const_int(wt, scale, 0), "");
+                    break :blk if (sg) api.build_s_div(e.b, num, wb, "") else api.build_u_div(e.b, num, wb, ""); // 只用来查范围：取整方向不影响
+                };
+                const back = widen(e, api.build_trunc(e.b, exact, ty, ""), wt, sg);
+                e.require(api.build_i_cmp(e.b, .eq, back, exact, "")) {
+                    e.panic("fixed-point overflow", x.span);
+                }
+            }
+            const name = switch (it.op) {
+                .mul_fix => if (sg) "llvm.smul.fix" else "llvm.umul.fix",
+                .div_fix => if (sg) "llvm.sdiv.fix" else "llvm.udiv.fix",
+                else => if (sg) "llvm.smul.fix.sat" else "llvm.umul.fix.sat",
+            };
+            return .{ .a = e.call_intrinsic(name, &.{ty}, &.{ a0, b1, e.i32_const(scale) }) };
+        },
         .ctz, .clz, .pop_count => {
             const ty = api.type_of(a0);
             const r = switch (it.op) {
@@ -212,6 +245,11 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         },
         else => return .{},
     }
+}
+
+// 有符号的符号扩展、无符号的补 0
+fn widen(e: *Emitter, v: *llvm.Value, to: *llvm.Type, sg: bool) *llvm.Value {
+    return if (sg) e.api.build_s_ext(e.b, v, to, "") else e.api.build_z_ext(e.b, v, to, "");
 }
 
 fn signed_int(t: *Type) bool {

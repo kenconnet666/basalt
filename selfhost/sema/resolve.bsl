@@ -421,7 +421,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             return if (s.kind == .type) resolve_type(x, n) else null;
         },
         .field, .call => return as_type_name(x, n),
-        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix" or b.name == "Int") resolve_type(x, n) else null,
+        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed") resolve_type(x, n) else null,
         .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：编译期求值
             if (i.otherwise == null or i.capture != null or i.else_capture != null) return null;
             if (!looks_like_type(x.c, i.then) or !looks_like_type(x.c, i.otherwise)) return null; // 两支是值的（字符串、数）：是常量，不是类型
@@ -640,6 +640,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (b.args.len == 0 and b.name == "EnumField") return x.tt().enum_field_t();
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
             if (b.name == "Int") return int_type(x, n, b);
+            if (b.name == "Fixed") return fixed_type(x, n, b);
             if (x.c.w.opts.decls_only) return x.error_t(); // 只解析声明：类型的值要编译期求值，不算
             if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // #TypeOf(x)、#return_type(F)：当值查、要是一个类型
             return type_outside(x, n) orelse {
@@ -849,6 +850,43 @@ fn int_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         return x.error_t();
     }
     return x.tt().int_t(v as u32, signed, false);
+}
+
+// #Fixed(i32, 16)：二进制定点（数的类型 ④）——整数类型和小数的位数（0 … 位宽，有符号的少一位）
+fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
+    if (b.args.len != 2) {
+        report(x, "S010", n.span, $"'#Fixed' takes an integer type and the number of fraction bits: '#Fixed(i32, 16)'");
+        return x.error_t();
+    }
+    const it = resolve_type(x, b.args[0]);
+    if (is_error(it)) return it;
+    if (!it.is_int() or it.data.int.is_size) {
+        report(x, "S002", b.args[0].span, $"'#Fixed' is built on an integer type like i32 or u16, found {x.name(it)}");
+        return x.error_t();
+    }
+    var frac: ?i128 = null;
+    if (x.scope) |sb| {
+        const r = const_int_in(sb, b.args[1], x.tt().int_t(32, false, false));
+        if (r.todo) {
+            todo(x);
+            return x.error_t();
+        }
+        const got = r.v orelse {
+            if (!r.failed) report(x, "S019", b.args[1].span, $"the fraction bits of '#Fixed' must be a compile-time constant");
+            return x.error_t();
+        };
+        frac = if (got >= 0 and got <= 1 << 20) got as i128 else -1;
+    }
+    const f = frac orelse const_int(x, b.args[1], 0) orelse {
+        todo(x);
+        return x.error_t();
+    };
+    const top: i128 = it.data.int.bits - (if (it.data.int.is_signed) 1 else 0);
+    if (f < 0 or f > top) {
+        report(x, "S007", b.args[1].span, $"'#Fixed({x.name(it)}, …)' takes 0 … {top} fraction bits, not {f}");
+        return x.error_t();
+    }
+    return x.tt().fixed(it, f as u32);
 }
 
 // #Vector(8, f32) / #Matrix(4, 4, f32)

@@ -195,6 +195,7 @@ pub const MakeType = struct { make: MakeKind, list: *Expr, name: []const u8, dis
 // 要生成特别的 IR 的内建（同 C++ 的 hir::Intr，说明见那里）
 pub const Intr = enum {
     checked_add, checked_sub, checked_mul,
+    mul_fix, div_fix, mul_fix_sat, // #Fixed 的 * / *|（llvm.smul.fix / sdiv.fix / smul.fix.sat，无符号的 u…）：实参是 raw、raw、小数的位数（常量）
     ctz, clz, pop_count,
     min, max, abs,
     sqrt, floor, ceil, trunc, round, fma,

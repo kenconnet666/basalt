@@ -314,6 +314,17 @@ fn decimal_md(e: *Emitter, t: *Type) *Md {
     return md;
 }
 
+// 定点：叫 #Fixed(i32, 16) 的结构体 { raw }（类型名里有小数的位数），值由 runtime/basalt_lldb.py 写成十进制
+fn fixed_md(e: *Emitter, t: *Type, name: []const u8, int: *Type) *Md {
+    const f = file(e, 0);
+    const bits = e.size_of(t) * 8;
+    const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, name.ptr, name.len, f, f, 0, 0, bits, e.align_of(t) * 8, 0, "", 0);
+    var els = [1]?*Md{member(e, fwd, "raw", bits, e.align_of(t) * 8, 0, di_type(e, int))};
+    const md = struct_md(e, name, 0, 0, t, &els);
+    e.api.metadata_replace_all_uses_with(fwd, md);
+    return md;
+}
+
 fn bf16_codeview(e: *Emitter, t: *Type) *Md {
     const f = file(e, 0);
     const fwd = e.api.di_builder_create_replaceable_composite_type(e.dbg.?.di, dw_tag_structure_type, "bf16".ptr, 4, f, f, 0, 0, 16, 16, 0, "", 0);
@@ -363,6 +374,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
             else => basic(e, name, k.bits(), dw_ate_float),
         },
         .decimal => md = decimal_md(e, t),
+        .fixed => |fx| md = fixed_md(e, t, name, fx.int),
         .pointer => |p| md = ptr_md(e, if (e.cat(p.elem) == .none) null else di_type(e, p.elem), name),
         .error_set => |es| {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字

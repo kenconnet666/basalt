@@ -15,7 +15,7 @@ import .code_index;
 
 // ---------------------------------------------------------------- 内建（syntax.md 第 11 节的表；第一组：常用的、不碰编译期求值的）
 
-fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
+pub fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
     return mk(b, ty, span, .{ .intrinsic = .{ .op, .args = mem.dupe(b.al(), *hir.Expr, args).! } });
 }
 
@@ -49,7 +49,7 @@ pub const builtin_names = [_][]const u8{
     // 闭包和协程
     "fn_box", "fn_free", "coro_resume", "coro_destroy", "coro_done", "coro_promise",
     // 向量和矩阵
-    "Vector", "Matrix", "Int", "splat", "load", "load_aligned", "store", "store_aligned", "shuffle", "select", "reduce_add",
+    "Vector", "Matrix", "Int", "Fixed", "splat", "load", "load_aligned", "store", "store_aligned", "shuffle", "select", "reduce_add",
     "reduce_mul", "reduce_min", "reduce_max", "reduce_and", "reduce_or", "reduce_xor", "masked_load", "masked_store", "gather",
     "scatter", "transpose", "identity",
 };
@@ -123,6 +123,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         } else if (c.ty.data == .vector and floats) {
             a = broadcast(b, a, c.ty);
         }
+        if ((a.ty.is_fixed() or c.ty.is_fixed()) and floats) return fixed_minmax(b, name == "min", a, c, s); // 定点：raw 比大小
         if (a.ty.is_decimal() or c.ty.is_decimal()) { // 十进制：调 std.core.decimal 的同名函数（#checked_* 给 ?T）
             const xy = decimal_pair(b, a, c, s) orelse return error_expr(b, s);
             return decimal_call(b, name, &.{}, &.{ xy[0], xy[1] }, b.at(s));
@@ -161,6 +162,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             return error_expr(b, s);
         }
         if (a.ty.is_decimal()) return decimal_call(b, "abs", &.{}, &.{a}, b.at(s));
+        if (a.ty.is_fixed()) return fixed_abs(b, a, s);
         return intrinsic(b, a.ty, s, .abs, &.{a});
     }
     if (float_fn(name)) |ff| return float_math(b, n, name, args, ff.op, ff.arity);
@@ -690,6 +692,8 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
             bits = t.data.float.bits();
         } else if (t.is_decimal()) {
             bits = t.data.decimal.bits();
+        } else if (t.is_fixed()) {
+            bits = t.data.fixed.int.data.int.bits;
         } else if (t.data == .bool_) {
             bits = 1;
         } else {
@@ -709,7 +713,7 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
 fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
     const s = n.span;
     const tt = b.tt();
-    if (name == "Vector" or name == "Matrix" or name == "Int") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
+    if (name == "Vector" or name == "Matrix" or name == "Int" or name == "Fixed") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
     // #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造
     if (name == "Struct" or name == "Union" or name == "Enum") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
@@ -1237,6 +1241,7 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
     if (t.is_int() or t.data == .bool_ or t.data == .enum_ or t.data == .pointer or t.data == .error_set) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = x } });
     if (t.is_float()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .f64_, .a = x } });
     if (t.is_decimal()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = decimal_call(b, "normalize", &.{}, &.{x}, b.at(span)) } }); // 2.50 和 2.5 一样
+    if (t.is_fixed()) return mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = mk_at(b, t.data.fixed.int, x.span, .{ .cast = .{ .kind = .reinterpret, .value = x } }) } });
     if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
     if (t.data == .struct_ and t.data.struct_.structural()) {
         var bad: ?usize = null;

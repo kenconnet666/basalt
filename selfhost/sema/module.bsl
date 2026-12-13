@@ -192,7 +192,7 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
                 else => false,
             };
         },
-        .builtin_call => |b| return b.name == "Vector" or b.name == "Matrix" or b.name == "Int",
+        .builtin_call => |b| return b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed",
         .ident => |name| return is_pascal(name) or c.w.types.builtin(name) != null,
         .field => |f| return is_pascal(f.name),
         .if_expr => |i| return i.otherwise != null and looks_like_type(c, i.then) and looks_like_type(c, i.otherwise),
