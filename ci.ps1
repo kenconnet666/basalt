@@ -7,10 +7,13 @@
 #       克隆 ~/basalt-ci 里 fetch 它再跑（不从 /mnt/c 跑：9p 读文件慢）。主目录接着改。不写 -Platform 时两个平台同时跑
 #       （用户 2026-12-11 定：各自的工作树、同一个快照；Linux 的输出先进日志，Windows 跑完再贴出来）；只测一个平台时用 -Platform
 # 每个平台的完整输出也写进 basalt-out/ci-windows.log / ci-linux.log（后台跑时只看摘要，偶发的失败去这里查是哪个用例）
+# 两个平台都是同时跑的（用户 2026-12-13 又提了一次：不跑完一个再跑另一个）；摘要里各写一行用时，看得出是同时跑的
 param([switch]$NoLinux, [switch]$Worktree, [switch]$Snapshot, [ValidateSet('all', 'windows', 'linux')][string]$Platform = 'all')
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $Failed = @()
+$Started = Get-Date
+$Timing = @()
 $LogDir = Join-Path $PSScriptRoot 'basalt-out'
 New-Item -ItemType Directory -Force $LogDir | Out-Null
 
@@ -55,6 +58,7 @@ if ($Worktree) {
         Write-Host '==== Windows（工作树）'
         & (Join-Path $wt 'build.ps1') -Test 2>&1 | Tee-Object -FilePath (Join-Path $LogDir 'ci-windows.log')
         if ($LASTEXITCODE) { $Failed += 'windows' }
+        $Timing += "windows 在第 $([int]((Get-Date) - $Started).TotalSeconds) 秒跑完"
     }
     if ($Platform -ne 'windows') {
         Write-Host '==== Linux（WSL 的 ~/basalt-ci）'
@@ -62,6 +66,7 @@ if ($Worktree) {
             $rc = @(Receive-Job -Wait -AutoRemoveJob $linuxJob)[-1]
             Get-Content $linuxLog
             if ($rc -ne 0) { $Failed += 'linux' }
+            $Timing += "linux 在第 $([int]((Get-Item $linuxLog).LastWriteTime - $Started).TotalSeconds) 秒跑完（和 windows 同时跑）"
         } else {
             wsl -d Debian --exec bash -c $linuxScript 2>&1 | Tee-Object -FilePath $linuxLog
             if ($LASTEXITCODE) { $Failed += 'linux' }
@@ -72,16 +77,33 @@ if ($Worktree) {
     python tools/check_docs.py
     if ($LASTEXITCODE) { $Failed += 'docs' }
 
+    # Linux 放后台和 Windows 同时跑（输出先进日志，Windows 跑完再贴出来）
+    $linuxLog = Join-Path $LogDir 'ci-linux.log'
+    $linuxJob = $null
+    if (-not $NoLinux) {
+        $linuxJob = Start-Job -ScriptBlock {
+            param($dir, $log)
+            Set-Location $dir
+            & .\build.ps1 -Linux -Test *> $log
+            $LASTEXITCODE
+        } -ArgumentList $PSScriptRoot, $linuxLog
+    }
+
     Write-Host '==== Windows'
     & .\build.ps1 -Test
     if ($LASTEXITCODE) { $Failed += 'windows' }
+    $Timing += "windows 在第 $([int]((Get-Date) - $Started).TotalSeconds) 秒跑完"
 
-    if (-not $NoLinux) {
+    if ($linuxJob) {
         Write-Host '==== Linux'
-        & .\build.ps1 -Linux -Test
-        if ($LASTEXITCODE) { $Failed += 'linux' }
+        $rc = @(Receive-Job -Wait -AutoRemoveJob $linuxJob)[-1]
+        Get-Content $linuxLog
+        if ($rc -ne 0) { $Failed += 'linux' }
+        $Timing += "linux 在第 $([int]((Get-Item $linuxLog).LastWriteTime - $Started).TotalSeconds) 秒跑完（和 windows 同时跑）"
     }
 }
+
+foreach ($t in $Timing) { Write-Host "ci: $t" }
 
 if ($Failed) {
     Write-Host "ci: 失败：$($Failed -join ', ')" -ForegroundColor Red
