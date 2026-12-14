@@ -38,6 +38,12 @@ pub fn init(api: *const llvm.Api) void {
     api.initialize_aarch64_target_mc();
     api.initialize_aarch64_asm_printer();
     api.initialize_aarch64_asm_parser();
+    // riscv64（移植中）：Windows 的 llvm-mingw 的 libLLVM 没带 RISCV，有才初始化（没有时 --target=riscv64-linux 报“没有这个目标”）
+    if (api.initialize_riscv_target_info) |f| f();
+    if (api.initialize_riscv_target) |f| f();
+    if (api.initialize_riscv_target_mc) |f| f();
+    if (api.initialize_riscv_asm_printer) |f| f();
+    if (api.initialize_riscv_asm_parser) |f| f();
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
@@ -54,6 +60,8 @@ pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: boo
     const o = api.create_target_machine_options();
     defer api.dispose_target_machine_options(o);
     api.target_machine_options_set_cpu(o, cpu);
+    api.target_machine_options_set_features(o, t.features()); // riscv64：RV64GC（generic-rv64 本身不带扩展）
+    api.target_machine_options_set_abi(o, t.abi());
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else .none);
     api.target_machine_options_set_reloc_mode(o, .pic);
     return api.create_target_machine_with_options(lt, norm, o);
@@ -232,6 +240,13 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     switch (platform.host.os) {
         .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
         .macos => try #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)), // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
-        else => try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and obj[18] == (if (arm) 183 else 62)), // ELF 的 e_machine：EM_AARCH64、EM_X86_64
+        else => {
+            const e_machine: u8 = switch (platform.host.arch) {
+                .x86_64 => 62, // EM_X86_64
+                .aarch64 => 183, // EM_AARCH64
+                .riscv64 => 243, // EM_RISCV
+            };
+            try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and obj[18] == e_machine);
+        },
     }
 }

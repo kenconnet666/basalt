@@ -30,17 +30,19 @@ pub fn set_flush_denormals(on: bool) void {
     if (builtin.arch == "aarch64") {
         const r = #read_fpcr();
         #write_fpcr(if (on) r | fpcr_fz else r & ~fpcr_fz);
-    } else {
+    } else if (builtin.arch == "x86_64") {
         const m = #read_mxcsr();
         #write_mxcsr(if (on) m | ftz_daz else m & ~ftz_daz);
-    }
+    } // riscv64：fcsr 没有把非规格化数当 0 的模式，什么都不做
 }
 
 pub fn flush_denormals() bool {
     if (builtin.arch == "aarch64") {
         return #read_fpcr() & fpcr_fz != 0;
-    } else {
+    } else if (builtin.arch == "x86_64") {
         return #read_mxcsr() & ftz_daz == ftz_daz;
+    } else {
+        return false; // riscv64：一直按 IEEE 算非规格化数
     }
 }
 
