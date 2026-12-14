@@ -956,11 +956,12 @@ fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
                 else => null,
             };
         },
-        .builtin_call => |bc| { // #bits(T) / #size_of(T)：签名里按泛型实参的类型算宽度（#Int(.unsigned, 2 * #bits(T))）
-            if (bc.args.len != 1 or (bc.name != "bits" and bc.name != "size_of")) return null;
+        .builtin_call => |bc| { // #bits(T) / #size_of(T) / #align_of(T)：签名、@align 里按泛型实参的类型算（#Int(.unsigned, 2 * #bits(T))）
+            if (bc.args.len != 1 or (bc.name != "bits" and bc.name != "size_of" and bc.name != "align_of")) return null;
             const t = resolve_type(x, bc.args[0]);
             if (is_error(t)) return null;
             if (bc.name == "size_of") return types.type_size(&x.c.w.types.layout, t) as i128;
+            if (bc.name == "align_of") return types.type_align(&x.c.w.types.layout, t) as i128;
             if (types.int_repr(t)) |it| return it.data.int.bits as i128;
             if (t.is_float()) return t.data.float.bits() as i128;
             if (t.is_decimal()) return t.data.decimal.bits() as i128;
@@ -1668,12 +1669,12 @@ fn wrap(v: i128, t: *const Type) i128 {
 
 // @align(64)：2 的幂，不对时报错给 0
 pub fn attr_align(x: Ctx, a: ast.Attr) u32 {
-    if (a.args.len == 1 and a.args[0].data == .int_lit) {
-        if (parse_int(a.args[0].data.int_lit)) |v| {
+    if (a.args.len == 1) { // 字面量，或者编译期算得出的（泛型里按实参：@align(#size_of(T))，原子按大小对齐）
+        if (const_int(x, a.args[0], 0)) |v| {
             if (v >= 1 and v <= 65536 and v & (v - 1) == 0) return v as u32;
         }
     }
-    report(x, "S025", a.span, $"'@align' takes a power of two from 1 to 65536: '@align(64)'");
+    report(x, "S025", a.span, $"'@align' takes a power of two from 1 to 65536 known at compile time: '@align(64)', '@align(#size_of(T))'");
     return 0;
 }
 
