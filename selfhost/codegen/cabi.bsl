@@ -48,7 +48,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, win32 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, win32, aapcs32 }; // aapcs32：32 位 ARM 的硬浮点（AAPCS-VFP）； // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -62,6 +62,7 @@ pub fn abi_of(t: platform.Target) Target {
         .s390x => .zarch,
         .mips64el => .n64,
         .i686 => if (t.os == .windows) .win32 else .i386,
+        .armv7 => .aapcs32,
     };
 }
 
@@ -642,6 +643,52 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
         return .{ .kind = .direct, .coerce = if (rsize == al) bt else e.api.array_type2(bt, rsize / al) };
     }
     return .{ .kind = .indirect, .align = e.align_of(t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
+}
+
+// ---------------------------------------------------------------- 32 位 ARM 的 AAPCS-VFP（Linux 的 armhf；同 clang 的 ARMABIInfo）
+// 32 位以下的整数扩展；同类浮点 / 8、16 字节向量的聚合（1～4 个，HFA）照结构体本身的类型传、返回（后端放进连续的 VFP 寄存器）；
+// 变参的函数不用 VFP（vfp = false：HFA 也按普通的聚合）。别的聚合：参数超过 64 字节的按值压栈（byval，对齐夹在 4～8），
+// 不然转成 [N x i32]（按 8 对齐的转成 [N x i64]）；返回 4 字节以内的按 i8 / i16 / i32，别的经 sret
+fn aapcs32(e: *Emitter, t: *Type, is_ret: bool, vfp: bool) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const size = e.size_of(t);
+    if (t.data == .vector) {
+        if (is_ret) return if (size > 16) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
+        // 参数：分量个数是 2 的幂、大于 32 位的照原样传；别的同 clang 的 coerceIllegalVector
+        const n = t.data.vector.len;
+        if ((n & (n - 1)) == 0 and size > 4) return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (size <= 4) return .{ .kind = .direct, .coerce = e.int_t(32) };
+        if (size == 8 or size == 16) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), (size / 4) as u32) };
+        return .{ .kind = .indirect, .align = e.align_of(t) };
+    }
+    if (!aggregate(t)) return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (size == 0) return .{ .kind = .ignore };
+    var base: ?*Type = null;
+    var members: u32 = 0;
+    if (vfp and hfa(e, t, &base, &members) and members >= 1 and members <= 4) {
+        const st = e.mem_type(t); // clang 给结构体本身的 IR 类型：这里写成元素一样的字面结构体
+        var parts: List(?*llvm.Type) = .{};
+        defer parts.deinit(e.a);
+        const count = e.api.count_struct_element_types(st);
+        for (0..count) |k| parts.push(e.a, e.api.struct_get_type_at_index(st, k as u32)).!;
+        const lit = e.api.struct_type_in_context(e.ctx, parts.items.ptr, count, 0);
+        // 对齐比元素大（写了 @align）且到 8 的：栈上按 8 放（alignstack）
+        const over = e.align_of(t) > e.align_of(base.?) and e.align_of(t) >= 8;
+        return .{ .kind = .direct, .coerce = lit, .stack_align = if (over and !is_ret) 8 else 0 };
+    }
+    const al = e.align_of(t);
+    if (is_ret) {
+        if (size <= 1) return .{ .kind = .direct, .coerce = e.int_t(8) };
+        if (size <= 2) return .{ .kind = .direct, .coerce = e.int_t(16) };
+        if (size <= 4) return .{ .kind = .direct, .coerce = e.int_t(32) };
+        return .{ .kind = .indirect, .align = al };
+    }
+    if (size > 64) return .{ .kind = .indirect, .byval = true, .align = #min(#max(al, 4), 8) };
+    if (al <= 4) return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t(32), (size + 3) / 4) };
+    return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t(64), (size + 7) / 8) };
 }
 
 // 同类的浮点（f16 / bf16 / f32 / f64 / f128）或者 8 / 16 字节的向量组成的聚合：base 是那一种，members 数个数
@@ -1238,6 +1285,9 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     } else if (abi == .zarch) { // 同上
         ret = zarch(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = zarch(e, p, false);
+    } else if (abi == .aapcs32) { // 寄存器怎么分由 LLVM 的后端数（i64 从偶数号的一对起、HFA 进 VFP 的连续几个）
+        ret = aapcs32(e, ft.ret, true, !variadic);
+        for (ft.params, 0..) |p, i| args[i] = aapcs32(e, p, false, !variadic);
     } else if (abi == .i386 or abi == .win32) { // 参数都在栈上（不按寄存器数）
         const win = abi == .win32;
         ret = x86_32(e, ft.ret, true, win);

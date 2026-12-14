@@ -39,7 +39,7 @@ pub fn main() !void {
             if (ch.* == '\\') ch.* = '/';
         }
         break :w try fmt.alloc_print(a, $"{root}/System32/kernel32.dll");
-    } else if (macos) try mem.dupe(a, u8, "/usr/lib/libSystem.B.dylib") else try fmt.alloc_print(a, $"/lib/{if (builtin.arch == "i686") "i386" else builtin.arch}-linux-gnu/libc.so.6"); // Debian 的多架构布局（i686 的目录叫 i386）
+    } else if (macos) try mem.dupe(a, u8, "/usr/lib/libSystem.B.dylib") else try fmt.alloc_print(a, $"/lib/{if (builtin.arch == "i686") "i386-linux-gnu" else if (builtin.arch == "armv7") "arm-linux-gnueabihf" else builtin.arch ++ "-linux-gnu"}/libc.so.6"); // Debian 的多架构布局（i686 的目录叫 i386、armhf 的叫 arm-linux-gnueabihf）
     defer mem.free(a, full);
     // 交叉编译到 aarch64、在 qemu 里跑时（QEMU_LD_PREFIX 指着交叉包的 /usr/aarch64-linux-gnu）C 库在它的 /lib 下
     // 在 x86_64 的机器上跑 i686 的（libc6-i386）：C 库在 /lib32

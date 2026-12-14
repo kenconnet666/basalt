@@ -552,13 +552,15 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.gregs[29]; // $29 是 sp
 #elif defined(__i386__)
     return (uintptr_t)uc->uc_mcontext.gregs[REG_ESP];
+#elif defined(__arm__)
+    return (uintptr_t)uc->uc_mcontext.arm_sp;
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
 }
 
 // 出事时的 PC 和帧指针，怎么往回走（kind）：
-//   BS_FP_ABOVE：帧指针指着 { 上一个 fp, 返回地址 }（x86_64、AArch64、i386）
+//   BS_FP_ABOVE：帧指针指着 { 上一个 fp, 返回地址 }（x86_64、AArch64、i386；32 位 ARM 的 ARM 状态下 LLVM 的 r11 也是：push {r11, lr}; mov r11, sp）
 //   BS_FP_BELOW：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16）
 //   BS_BACKCHAIN：PPC64 的回链——fp 是栈顶，0(sp) 是上一帧的栈顶，函数的返回地址存在上一帧的 16(sp)；lr 是出事时的 LR
 // 别的架构不走（返回 false）
@@ -576,6 +578,9 @@ static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, 
     *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
 #elif defined(__i386__)
     *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_EIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_EBP];
+#elif defined(__arm__)
+    *pc = (uintptr_t)uc->uc_mcontext.arm_pc, *fp = (uintptr_t)uc->uc_mcontext.arm_fp;
+    *lr = (uintptr_t)uc->uc_mcontext.arm_lr;
 #elif defined(__riscv)
     *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *kind = BS_FP_BELOW; // s0
 #elif defined(__loongarch__)
@@ -1230,6 +1235,59 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     w[2] = (uint32_t)(uintptr_t)arg; // edi
     w[3] = (uint32_t)(uintptr_t)fn; // esi
     w[6] = (uint32_t)(uintptr_t)bs_ctx_start; // 返回地址：第一次切进来 ret 到跳板
+    return w;
+}
+#elif defined(__arm__) && defined(__linux__)
+// 32 位 ARM 的 AAPCS（Linux 的 armhf，ARM 状态）：被调用方保存的是 r4～r11、sp，还有 VFP 的 d8～d15（同 Boost.Context 的
+// jump_arm_aapcs_elf_gas.S：FPSCR 不存）。切换时自己的栈上从下往上：d8～d15（64 字节）、4 字节的垫子（栈按 8 对齐）、r4～r11、返回地址；
+// bs_jmp_save 的缓冲：r4～r11、sp、返回地址、d8～d15。第一次切进去 pop 到跳板 bs_ctx_start（r4 = fn，r5 = arg）。自己定的（2026-12-14）
+__asm__(".text\n"
+        ".syntax unified\n.arm\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, %function\n.p2align 2\nbs_ctx_switch:\n" // r0 = void **from，r1 = void *to
+        "  push {r4-r11, lr}\n"
+        "  sub sp, sp, #4\n"
+        "  vpush {d8-d15}\n"
+        "  str sp, [r0]\n"
+        "  mov sp, r1\n"
+        "  vpop {d8-d15}\n"
+        "  add sp, sp, #4\n"
+        "  pop {r4-r11, pc}\n"
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, %function\n.p2align 2\nbs_ctx_start:\n" // r4 = fn，r5 = arg
+        "  .fnstart\n"
+        "  .cantunwind\n" // 栈回溯到这里停
+        "  mov r0, r5\n"
+        "  blx r4\n"
+        "  udf #0\n"
+        "  .fnend\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        ".globl bs_jmp_save\n.type bs_jmp_save, %function\n.p2align 2\nbs_jmp_save:\n" // r0 = uint64_t buf[BS_JMP_WORDS]
+        "  stm r0, {r4-r11}\n"
+        "  str sp, [r0, #32]\n"
+        "  str lr, [r0, #36]\n"
+        "  add r1, r0, #40\n"
+        "  vstmia r1, {d8-d15}\n"
+        "  mov r0, #0\n"
+        "  bx lr\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, %function\n.p2align 2\nbs_jmp_restore:\n" // r0 = buf
+        "  ldm r0, {r4-r11}\n"
+        "  ldr sp, [r0, #32]\n"
+        "  ldr lr, [r0, #36]\n"
+        "  add r1, r0, #40\n"
+        "  vldmia r1, {d8-d15}\n"
+        "  mov r0, #1\n"
+        "  bx lr\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    // 切进去以后弹掉 d8～d15、垫子、r4～r11 和返回地址：sp = top（8 对齐，跳板照 AAPCS 调 fn）
+    uint32_t *w = (uint32_t *)(top - 104);
+    memset(w, 0, 104);
+    w[17] = (uint32_t)(uintptr_t)fn; // r4
+    w[18] = (uint32_t)(uintptr_t)arg; // r5
+    w[25] = (uint32_t)(uintptr_t)bs_ctx_start; // 返回地址：第一次切进来 pop 到跳板
     return w;
 }
 #elif defined(__i386__)

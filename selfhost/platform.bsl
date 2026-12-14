@@ -12,7 +12,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686 }; // riscv64 以后的：只做 Linux（i686 还有 Windows）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
+pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7 }; // riscv64 以后的：只做 Linux（i686 还有 Windows）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
 // 数据在内存里的布局里随目标变的几样（sema 自己算 #size_of、编译期常量时用；生成时以 LLVM 的 DataLayout 为准，测试里两边对拍）。
@@ -46,6 +46,7 @@ pub const Target = struct {
             .s390x => "s390x-linux-musl",
             .mips64el => "mips64el-linux-musl",
             .i686 => "i686-linux-musl",
+            .armv7 => "armv7-linux-musleabihf",
         };
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
@@ -86,6 +87,11 @@ pub const Target = struct {
                 .windows => "i686-w64-windows-gnu",
                 .android, .macos => "i686-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
+            .armv7 => switch (self.os) {
+                .linux => "armv7-linux-gnueabihf", // 硬浮点（Debian 的 armhf）
+                .android => "armv7-linux-androideabi28", // parse 还不认它
+                .windows, .macos => "armv7-unknown-eabihf", // 没有这样的系统：parse 不认，走不到这里
+            },
         };
     }
 
@@ -101,6 +107,7 @@ pub const Target = struct {
             .s390x => "z13", // 有向量扩展的第一代（自己定的：同 x86 的 AVX2、ppc 的 POWER8 按带 SIMD 的档；Ubuntu、RHEL、SLES 的基线已经更新）
             .mips64el => "mips64r2", // Debian 的 mips64el 的基线（MSA 向量扩展不算进去）
             .i686 => "pentium4", // 带 SSE2 的 i686（自己定的：同 Rust 的 i686 目标；浮点走 SSE2，不走 x87）
+            .armv7 => "generic", // 特性在 features 里（同 Rust 的 armv7-unknown-linux-gnueabihf）
         };
     }
 
@@ -114,6 +121,7 @@ pub const Target = struct {
             .s390x => "-march=z13",
             .mips64el => "-march=mips64r2",
             .i686 => "-march=pentium4",
+            .armv7 => "-march=armv7-a", // gnueabihf 的 clang 默认 vfpv3-d16、硬浮点
         };
     }
 
@@ -128,13 +136,14 @@ pub const Target = struct {
             .s390x => "", // z13 本身带全
             .mips64el => "", // mips64r2 本身带全（N64 是三元组定的）
             .i686 => "", // pentium4 本身带全
+            .armv7 => "+v7,+vfp3,-d32,+thumb2,-neon", // Debian armhf 的基线：ARMv7-A、VFPv3-D16、Thumb-2，没有 NEON（同 Rust）
         };
     }
 
     // 调用约定的名字（LLVM 的 target-abi）：riscv64、loongarch64 要写
     pub fn abi(self: Target) [*:0]const u8 {
         return switch (self.arch) {
-            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686 => "",
+            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686, .armv7 => "", // armv7 的 AAPCS-VFP 由三元组定
             .riscv64, .loongarch64 => "lp64d",
         };
     }
@@ -142,7 +151,7 @@ pub const Target = struct {
     // 16 字节的原子要 libatomic（__atomic_*_16）：基础指令集没有 128 位的比较交换（riscv64 要 Zacas、loongarch64 的 sc.q 是选配、MIPS64 没有），
     // 同 gcc 在这两个架构上自己带的 --as-needed -latomic
     pub fn needs_libatomic(self: Target) bool {
-        return self.os == .linux and (self.arch == .riscv64 or self.arch == .loongarch64 or self.arch == .mips64el or self.arch == .i686);
+        return self.os == .linux and (self.arch == .riscv64 or self.arch == .loongarch64 or self.arch == .mips64el or self.arch == .i686 or self.arch == .armv7);
     }
 
     // 经函数指针的调用能不能保证变成跳转（musttail）：ppc64le 的 ELFv2 在 POWER8（没有 PC 相对寻址）上调完要恢复调用方的 TOC（r2），
@@ -172,6 +181,7 @@ pub const Target = struct {
             .s390x => "s390x",
             .mips64el => "mips64el",
             .i686 => "i686",
+            .armv7 => "armv7",
         };
     }
 
@@ -183,7 +193,8 @@ pub const Target = struct {
     // LLVM 调 sqrtl。Windows 的 UCRT / mingw、macOS 的 libSystem 都没有（检查器对 f128 的 #sqrt 这类报错，自己定的：不模拟）
     pub fn has_quad_math(self: Target) bool {
         // musl 没有 sqrtf128 这些：只有 long double 就是四精度的架构上有（sqrtl）；x86_64 的是 x87 的 80 位、powerpc64le 的是 double
-        if (self.libc == .musl) return self.arch != .x86_64 and self.arch != .powerpc64le;
+        if (self.libc == .musl) return self.arch != .x86_64 and self.arch != .powerpc64le and self.arch != .i686 and self.arch != .armv7;
+        if (self.arch == .armv7) return false; // ARM 的 long double 就是 double，glibc 也没有 _Float128 的函数
         return self.os == .linux or self.os == .android;
     }
 
@@ -191,7 +202,8 @@ pub const Target = struct {
     // 这些目标上源码里有 f128 时装模块会读 std.core.math.soft_f128_abi（selfhost/load.bsl）
     pub fn soft_f128(self: Target) bool {
         // i686：i386 的 libgcc 有 f128 的四则运算，但没有和 128 位整数之间的转换（__floattitf 这些：i386 上 C 没有 __int128）
-        return (self.arch == .aarch64 and (self.os == .macos or self.os == .windows)) or self.arch == .i686;
+        // armv7：ARM 上 C 没有四精度，libgcc 里也没有 __addtf3 这些
+        return (self.arch == .aarch64 and (self.os == .macos or self.os == .windows)) or self.arch == .i686 or self.arch == .armv7;
     }
 
     // 给人看的系统名（报错里用）
@@ -273,6 +285,11 @@ pub const Target = struct {
                 .windows => "i686-windows",
                 .android, .macos => "i686-unknown",
             },
+            .armv7 => switch (self.os) {
+                .linux => "armv7-linux",
+                .android => "armv7-android",
+                .windows, .macos => "armv7-unknown",
+            },
         };
     }
 
@@ -291,6 +308,7 @@ pub const Target = struct {
             return .{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
         }
         if (self.arch == .s390x) return .{ .i128_align = 8, .v128_align = 8 }; // DataLayout 的 v128:64，i128 没写、按 i64
+        if (self.arch == .armv7) return .{ .ptr = 4, .i128_align = 8, .v128_align = 8 }; // AAPCS：i64、f64 按 8；DataLayout 的 v128:64:128，i128 没写、按 i64
         return .{};
     }
 
@@ -328,6 +346,8 @@ const la64 = [_][]const u8{ "64bit", "f", "d", "ual" };
 const pwr8 = [_][]const u8{ "64bit", "altivec", "vsx", "power8-vector", "power8-altivec", "crypto", "direct-move", "htm", "quadword-atomics" };
 // i686：pentium4（SSE2）
 const pentium4 = [_][]const u8{ "cmov", "cx8", "fxsr", "mmx", "sse", "sse2", "x87" };
+// armv7：Debian armhf 的基线（没有 NEON）
+const armv7a = [_][]const u8{ "v7", "vfp3", "thumb2" };
 // mips64el：MIPS64 第二版（Debian 的基线）
 const mips64r2 = [_][]const u8{"mips64r2"};
 // s390x：z13（z196、zEC12 的那些加上向量扩展）
@@ -381,6 +401,10 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
             if (name == "pentium4") return .{ .name = "pentium4", .flag = "-march=pentium4", .features = &pentium4, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &pentium4, .vector_bits = 128 };
         },
+        .armv7 => { // 没有 NEON：向量拆成 VFP 的标量算（#lanes 按 64 位的 D 寄存器）
+            if (name == "generic" or name == "armv7-a") return .{ .name = "generic", .flag = "-march=armv7-a", .features = &armv7a, .vector_bits = 64 };
+            return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &armv7a, .vector_bits = 64 };
+        },
     }
 }
 
@@ -421,12 +445,12 @@ fn span_z(p: [*:0]const u8) []const u8 {
 
 // 编译器自己跑的平台：不写 --target 时的目标
 // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
-pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else if (builtin.arch == "powerpc64le") .powerpc64le else if (builtin.arch == "s390x") .s390x else if (builtin.arch == "mips64el") .mips64el else if (builtin.arch == "i686") .i686 else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
+pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else if (builtin.arch == "powerpc64le") .powerpc64le else if (builtin.arch == "s390x") .s390x else if (builtin.arch == "mips64el") .mips64el else if (builtin.arch == "i686") .i686 else if (builtin.arch == "armv7") .armv7 else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
 
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
 // --target= 认的短名字（报错、用法说明里列；也认完整的三元组，见 parse）。别的 Linux 架构加 -musl 同样认
-pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android";
+pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android";
 
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
@@ -437,9 +461,9 @@ pub fn parse(s: []const u8) ?Target {
     }
     var parts = s.split("-");
     const first = parts.next() orelse return null;
-    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else return null;
+    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else if (first == "armv7" or first == "armv7l" or first == "armv7a" or first == "armhf" or first == "arm") .armv7 else return null;
     while (parts.next()) |p| {
-        if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686 只做 Linux（i686 的 Windows 还没做完）
+        if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（i686 的 Windows 还没做完）
         if (p == "windows") return .{ .arch, .os = .windows };
         if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl")) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };

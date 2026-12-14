@@ -199,8 +199,8 @@ pub fn wake_address(addr: *const u32, all: bool) void {
     }
 }
 
-// i686：futex_time64（422，5.1 起；超时是 64 位的 timespec，同上面的 Timespec），原来的 futex（240）收 32 位的
-const sys_futex: isize = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else if (builtin.arch == "mips64el") 5194 else if (builtin.arch == "i686") 422 else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）、i386 有自己的系统调用表
+// i686、armv7：futex_time64（422，5.1 起；超时是 64 位的 timespec，同上面的 Timespec），原来的 futex（240）收 32 位的
+const sys_futex: isize = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else if (builtin.arch == "mips64el") 5194 else if (builtin.arch == "i686" or builtin.arch == "armv7") 422 else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）、i386、32 位 ARM 有自己的系统调用表
 
 // 当前线程的系统编号（调试、日志用）：Linux / 安卓的 gettid（系统调用号 x86_64 是 186、内核通用表的是 178），
 // macOS 的 pthread_threadid_np（没有 gettid；syscall(186) 在那里是 -1）
@@ -216,7 +216,7 @@ pub fn thread_id() u64 {
     }
 }
 
-const sys_gettid: isize = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else if (builtin.arch == "mips64el") 5178 else if (builtin.arch == "i686") 224 else 178;
+const sys_gettid: isize = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else if (builtin.arch == "mips64el") 5178 else if (builtin.arch == "i686" or builtin.arch == "armv7") 224 else 178;
 extern fn pthread_threadid_np(thread: ?*anyopaque, id: *u64) i32;
 
 // ---------------------------------------------------------------- 随机数
