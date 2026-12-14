@@ -952,7 +952,7 @@ fn z_single(t: *Type) *Type {
 
 // ---------------------------------------------------------------- i386（Linux 的 SysV；win：mingw 的 Win32，同 clang 的 X86_32ABIInfo）
 // 参数都在栈上：比 32 位窄的整数扩展；字段都是 32 / 64 位的标量、没有填充、16 字节以内的结构体按字段拆开传，别的聚合按值压栈（按 4 对齐）；
-// 128 位的整数传地址。返回：Linux 上聚合都经 sret；mingw（clang 的 isStructReturnInRegABI）上 1 / 2 / 4 / 8 字节、字段都放得进寄存器的
+// 128 位的整数按值传（i386 上 C 没有 __int128：照 LLVM 调库函数的传法，栈上按 16 对齐；clang 的 _BitInt(128) 传地址，不照它），返回经 sret。返回：Linux 上聚合都经 sret；mingw（clang 的 isStructReturnInRegABI）上 1 / 2 / 4 / 8 字节、字段都放得进寄存器的
 // 放 eax:edx（只包着一个浮点 / 指针的按它）。向量：64 位的整数向量按 i64（MMX），别的直接传。
 // mingw 不算 clang 的 Win32StructABI（那是 MSVC 的：向量放 xmm、超过 4 对齐的结构体传地址），除了小结构体的返回和 Linux 一样
 fn x86_32(e: *Emitter, t: *Type, is_ret: bool, win: bool) Arg {
@@ -984,7 +984,7 @@ fn x86_32(e: *Emitter, t: *Type, is_ret: bool, win: bool) Arg {
         return .{ .kind = .indirect, .byval = true, .align = 4 };
     }
     if (types.int_repr(t)) |it| {
-        if (it.data.int.bits > 64) return if (is_ret) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .indirect, .align = e.align_of(t) };
+        if (it.data.int.bits > 64) return if (is_ret) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
     }
     return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
 }

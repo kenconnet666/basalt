@@ -2557,6 +2557,8 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         const lay = t.layout();
         for (cs.w.functions.items) |f| {
             if (f.unit != 0 or !f.is_extern) continue;
+            // i686 的 i128 参数照 LLVM 调库函数的传法按值传（C 那边没有 __int128，_BitInt(128) 传地址：不照它，cabi.bsl 的 x86_32）
+            if (t.arch == .i686 and f.symbol == "c_i128") continue;
             // sema 自己的布局（编译期的 #size_of 用）和这个目标的 DataLayout 对得上
             for (f.ty.?.data.function.params) |pt| {
                 if (types.type_size(&lay, pt) != e.size_of(pt) or types.type_align(&lay, pt) != e.align_of(pt)) {

@@ -119,10 +119,8 @@ export fn __floatditf(a: i64) f128 {
     return soft.from_int(a as i128);
 }
 
-// 128 位整数的参数按两个 u64 收：LLVM 调这几个时按值传 i128（i686 上是栈上的 4 个字，aarch64 上是一对寄存器），
-// 两个 u64 占的位置一样；写成 i128 的话 i686 的 C 调用约定照 _BitInt(128) 当地址收，对不上（i386 上 C 没有 __int128，libgcc 也没有这几个）
-export fn __floattitf(lo: u64, hi: u64) f128 {
-    return soft.from_int(#bit_cast(i128, ((hi as u128) << 64) | (lo as u128)));
+export fn __floattitf(a: i128) f128 {
+    return soft.from_int(a);
 }
 
 export fn __floatunsitf(a: u32) f128 {
@@ -133,6 +131,6 @@ export fn __floatunditf(a: u64) f128 {
     return soft.from_uint(a as u128, false);
 }
 
-export fn __floatuntitf(lo: u64, hi: u64) f128 { // 同 __floattitf
-    return soft.from_uint(((hi as u128) << 64) | (lo as u128), false);
+export fn __floatuntitf(a: u128) f128 {
+    return soft.from_uint(a, false);
 }
