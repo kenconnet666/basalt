@@ -149,15 +149,90 @@ pub const Unit = struct {
     runtime: bool = false,
 };
 
-// 一个文件夹的内容（只列一遍）
+// 一个文件夹的内容（只列一遍）。按目标挑的变体（名字.windows.bsl 这些，build.md 第 1 节）在这里就换好了：
+// files / bsl 里是逻辑名（名字.bsl），real 记着它实际是哪个文件；对不上目标的变体不在里面
 const Dir = struct {
     files: List([]const u8) = .{},
     dirs: List([]const u8) = .{},
-    bsl: List([]const u8) = .{}, // .bsl 文件，按名字排
+    bsl: List([]const u8) = .{}, // .bsl 文件（逻辑名），按名字排
+    real: HashMap([]const u8, []const u8) = .{}, // 逻辑名 → 挑中的变体的文件名（evented.bsl → evented.windows.bsl）
+    variants: List(Variants) = .{}, // 有变体的模块（接口检查：check_variants）
     folded: bool = false,
     units: List(u32) = .{},
     chain: List(u32) = .{},
 };
+
+// 一个模块的几份按目标的实现：逻辑名和全部的文件名（不带标签的那份也算）；clash 是两份一样贴切时的另一份（报错用）
+const Variants = struct {
+    logical: []const u8,
+    files: List([]const u8) = .{},
+    clash: []const u8 = "",
+};
+
+// ---------------------------------------------------------------- 按目标挑的变体（build.md 第 1 节）
+
+// 文件名 名字.标签.bsl 里的标签：系统（windows、linux、macos、android、vulkan、none；posix 是 linux / macos / android）、
+// 架构（x86_64、aarch64……，platform.Arch 的名字）或者 系统-架构（linux-aarch64）。别的（a.b.bsl）不算标签
+pub fn variant_tag(name: []const u8) ?[]const u8 {
+    if (!name.ends_with(".bsl")) return null;
+    return stem_tag(name[0..^4]);
+}
+
+// 去掉 .bsl 的文件名里的标签
+fn stem_tag(stem: []const u8) ?[]const u8 {
+    const dot = stem.last_index_of(".") orelse return null;
+    const tag = stem[dot + 1 ..];
+    if (tag == "posix" or os_named(tag) != null or arch_named(tag) != null) return tag;
+    const dash = tag.index_of("-") orelse return null;
+    return if (os_named(tag[0..dash]) != null and arch_named(tag[dash + 1 ..]) != null) tag else null;
+}
+
+// 标签对目标多贴切：对不上是 null；系统-架构 3，系统或者架构 2，posix 1（不带标签的那份算 0）
+pub fn tag_score(tag: []const u8, t: platform.Target) ?u8 {
+    if (tag == "posix") return if (t.os == .linux or t.os == .macos or t.os == .android) 1 else null;
+    if (os_named(tag)) |o| return if (t.os == o) 2 else null;
+    if (arch_named(tag)) |r| return if (t.arch == r) 2 else null;
+    const dash = tag.index_of("-") orelse return null;
+    const o = os_named(tag[0..dash]) orelse return null;
+    const r = arch_named(tag[dash + 1 ..]) orelse return null;
+    return if (t.os == o and t.arch == r) 3 else null;
+}
+
+// 照标签挑一个目标（LSP 打开 evented.linux.bsl 时按 Linux 查）：系统、架构没写的照 base
+pub fn target_of_tag(tag: []const u8, base: platform.Target) platform.Target {
+    var t = base;
+    if (tag == "posix") {
+        if (t.os == .windows or t.os == .none or t.os == .vulkan) t.os = .linux;
+    } else if (os_named(tag)) |o| {
+        t.os = o;
+    } else if (arch_named(tag)) |r| {
+        t.arch = r;
+    } else if (tag.index_of("-")) |dash| {
+        t.os = os_named(tag[0..dash]) orelse t.os;
+        t.arch = arch_named(tag[dash + 1 ..]) orelse t.arch;
+    }
+    return t;
+}
+
+fn os_named(s: []const u8) ?platform.Os {
+    inline for (#fields(platform.Os)) |f| {
+        if (s == f.name) return #field(platform.Os, f.name);
+    }
+    return null;
+}
+
+fn arch_named(s: []const u8) ?platform.Arch {
+    inline for (#fields(platform.Arch)) |f| {
+        if (s == f.name) return #field(platform.Arch, f.name);
+    }
+    return null;
+}
+
+// 文件名去掉目标标签以后的名字（evented.windows → evented）：模块名、符号名的前缀按它
+fn logical_stem(stem: []const u8) []const u8 {
+    const tag = stem_tag(stem) orelse return stem;
+    return stem[0 .. stem.len - tag.len - 1];
+}
 
 // ---------------------------------------------------------------- 路径
 
@@ -348,6 +423,7 @@ pub const Program = struct {
     frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
+    target: platform.Target = platform.host, // 按它挑 名字.标签.bsl 的变体（build.md 第 1 节）
     bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），它的 rt.bsl、builtins.bsl 总读进来
     memory: List(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
     interrupts: List([]const u8) = .{}, // 根包的 "interrupts"：芯片的外设中断按编号排的名字（向量表、@interrupt(.名字)，syntax.md 第 19.3 节）
@@ -782,14 +858,11 @@ pub const Program = struct {
         defer todo.deinit(a);
         todo.push(a, dir).!;
         while (todo.pop()) |d| {
-            const entries = io.blocking().read_dir(a, d) catch continue;
-            for (entries) |e| {
-                const p = io.path.join(a, d, e.name).!;
-                if (e.is_dir) {
-                    if (!e.name.starts_with(".") and e.name != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
-                } else if (e.name.ends_with(".bsl")) {
-                    out.push(a, p).!;
-                }
+            const here = self.list_dir(d); // 逻辑名：对不上目标的变体不在里面，module() 换成挑中的那份
+            for (here.bsl.items) |n| out.push(a, io.path.join(a, d, n).!).!;
+            for (here.dirs.items) |n| {
+                const p = io.path.join(a, d, n).!;
+                if (!n.starts_with(".") and n != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
             }
         }
         std_sort(a, out.items);
@@ -802,13 +875,52 @@ pub const Program = struct {
         const d = mem.create(a, Dir).!;
         d.* = .{};
         const entries = read_dir(a, if (dir.len == 0) "." else dir);
+        var tagged: List([]const u8) = .{};
+        defer tagged.deinit(a);
         for (entries) |e| {
             if (e.is_dir) {
                 d.dirs.push(a, e.name).!;
+            } else if (variant_tag(e.name) != null) {
+                tagged.push(a, e.name).!; // 下面按逻辑名分组挑
             } else {
                 d.files.push(a, e.name).!;
-                if (io.path.extension(e.name) == ".bsl") d.bsl.push(a, e.name).!;
             }
+        }
+        // 名字.标签.bsl：按逻辑名（名字.bsl）分组，每组留对目标最贴切的；不带标签的那份是别的目标都用的
+        for (tagged.items) |name| {
+            const tag = variant_tag(name).?;
+            const logical = fmt.alloc_print(a, $"{name[0 .. name.len - tag.len - 5]}.bsl").!;
+            var v: ?*Variants = null;
+            for (d.variants.items) |*x| {
+                if (x.logical == logical) v = x;
+            }
+            if (v == null) {
+                d.variants.push(a, .{ .logical }).!;
+                v = &d.variants.items[^1];
+                if (d.files.items.contains(logical)) v.?.files.push(a, logical).!;
+            }
+            v.?.files.push(a, name).!;
+        }
+        for (d.variants.items) |*v| {
+            var best: []const u8 = "";
+            var best_score: u8 = 0;
+            for (v.files.items) |f| {
+                const tag = variant_tag(f) orelse continue;
+                const s = tag_score(tag, self.target) orelse continue;
+                if (s > best_score) {
+                    best = f;
+                    best_score = s;
+                    v.clash = "";
+                } else if (s == best_score) {
+                    v.clash = f; // 两份一样贴切（linux 和 x86_64 都对得上）：读的时候报
+                }
+            }
+            if (best.len == 0) continue; // 没有对得上的：用不带标签的那份（没有就是这个目标上没有这个模块）
+            d.real.put(a, v.logical, best).!;
+            if (!d.files.items.contains(v.logical)) d.files.push(a, v.logical).!;
+        }
+        for (d.files.items) |f| {
+            if (io.path.extension(f) == ".bsl") d.bsl.push(a, f).!;
         }
         std_sort(a, d.bsl.items);
         self.dirs.put(a, mem.dupe(a, u8, dir).!, d).!;
@@ -885,6 +997,7 @@ pub const Program = struct {
                 _ = self.std_module("heap", "index.bsl");
             }
         }
+        self.check_variants();
         return true;
     }
 
@@ -894,7 +1007,7 @@ pub const Program = struct {
         const pk = &self.packages.items[pkg];
         if (pk.implicit and entry) return pk.prefix;
         const base = if (pk.implicit) self.entry_dir else pk.dir;
-        if (!io.path.inside(key, base) or key.len == base.len) return fmt.alloc_print(a, $"{pk.prefix}.{name_part(a, io.path.stem(key))}").!;
+        if (!io.path.inside(key, base) or key.len == base.len) return fmt.alloc_print(a, $"{pk.prefix}.{name_part(a, logical_stem(io.path.stem(key)))}").!;
         const skip = if (io.path.is_sep(base[^1])) base.len else base.len + 1;
         const rel = key[skip..];
         var parts: List([]const u8) = .{};
@@ -909,7 +1022,7 @@ pub const Program = struct {
             parts.items = parts.items[0..^1];
         } else if (parts.items.len > 0) {
             const ps = parts.items;
-            ps[^1] = io.path.stem(ps[^1]);
+            ps[^1] = logical_stem(io.path.stem(ps[^1])); // evented.windows.bsl 也是模块 evented
         }
         var out: List(u8) = .{};
         out.append_slice(a, pk.prefix).!;
@@ -928,8 +1041,9 @@ pub const Program = struct {
     }
 
     // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 no_unit
-    fn module(self: *Program, file: []const u8, from: Span, pkg: u32, entry: bool) u32 {
+    fn module(self: *Program, file0: []const u8, from: Span, pkg: u32, entry: bool) u32 {
         const a = self.al();
+        const file = self.variant_file(file0, from, entry) orelse return no_unit;
         const key = self.key_of(file);
         if (entry) self.entry_dir = io.path.parent(key);
         if (self.by_key.get(key)) |u| return u;
@@ -965,6 +1079,66 @@ pub const Program = struct {
         }).!;
         self.disk.push(a, file).!;
         return id;
+    }
+
+    // 按目标换成该读的那份（build.md 第 1 节）：逻辑名（evented.bsl）换成挑中的变体；直接点名一个对不上目标的变体、
+    // 两份一样贴切时报错、给 null
+    fn variant_file(self: *Program, file: []const u8, from: Span, entry: bool) ?[]const u8 {
+        const a = self.al();
+        const name = io.path.file_name(file);
+        const d = self.list_dir(io.path.parent(file));
+        for (d.variants.items) |v| {
+            if (v.logical == name and v.clash.len != 0) {
+                const why = fmt.alloc_print(a, $"{d.real.get(name).?} and {v.clash} both fit {self.target.name()}: give one of them a more specific target ('linux-aarch64')").!;
+                if (entry) self.failure = why else self.err_at("B006", from, why);
+                return null;
+            }
+        }
+        if (d.real.get(name)) |r| return io.path.sibling(a, file, r).!;
+        if (variant_tag(name)) |tag| {
+            if (tag_score(tag, self.target) == null) {
+                const why = fmt.alloc_print(a, $"{io.path.display(a, file).!} is the '{tag}' variant: it isn't built for {self.target.name()} (import '{logical_stem(io.path.stem(name))}', or build with a --target= it fits)").!;
+                if (entry) self.failure = why else self.err_at("B006", from, why);
+                return null;
+            }
+        }
+        return file;
+    }
+
+    // 有变体的模块：读进来的那份和别的变体的 pub 声明（名字、种类、签名的写法）要一样——在哪个平台上编都能发现
+    // 别的平台少实现了、写得不一样的（build.md 第 1 节）。别的变体只解析，不查
+    fn check_variants(self: *Program) void {
+        const a = self.al();
+        var it = self.dirs.iter();
+        while (it.next()) |e| {
+            const dir = e.key;
+            for (e.value.variants.items) |v| {
+                const chosen = e.value.real.get(v.logical) orelse v.logical;
+                const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen).!)) orelse continue; // 没读进来：不查
+                const u = &self.units.items[unit];
+                const mine = pub_sigs(a, u.module, u.text);
+                for (v.files.items) |f| {
+                    if (f == chosen) continue;
+                    const text = read_source(a, io.path.join(a, dir, f).!) catch continue;
+                    var diags = Diags{ .a };
+                    defer diags.deinit();
+                    const m = parser.parse(a, text, &diags);
+                    if (diags.list.items.len != 0) continue; // 别的变体自己有语法错：在它的平台上报
+                    const theirs = pub_sigs(a, m, text);
+                    for (mine) |s| {
+                        const at = Span{ .file = u.path, .begin = s.begin, .end = s.end };
+                        if (find_sig(theirs, s.name)) |t| {
+                            if (!(t.sig == s.sig)) self.err_at("B006", at, fmt.alloc_print(a, $"'{s.name}' is declared differently in {f}: '{s.sig}' here, '{t.sig}' there (the variants of {v.logical} are one interface)").!);
+                        } else {
+                            self.err_at("B006", at, fmt.alloc_print(a, $"'{s.name}' is missing from {f} (the variants of {v.logical} declare the same pub names)").!);
+                        }
+                    }
+                    for (theirs) |t| {
+                        if (find_sig(mine, t.name) == null) self.err_at("B006", .{ .file = u.path }, fmt.alloc_print(a, $"{f} declares pub '{t.name}' that {chosen} doesn't (the variants of {v.logical} declare the same pub names)").!);
+                    }
+                }
+            }
+        }
     }
 
     // 包里起了名字的 C 头文件模块：头文件翻成 basalt 源码（cinterop/cimport.bsl），当一个模块读进来（同一个只翻一次）；
@@ -1258,6 +1432,54 @@ pub const Program = struct {
     }
 };
 
+// 一个 pub 声明：名字、签名的写法（空白合成一个空格）、位置
+const PubSig = struct { name: []const u8, sig: []const u8, begin: u32, end: u32 };
+
+// 模块里 pub 的函数、常量、变量、类型和转出的 import（接口检查比这些）
+fn pub_sigs(a: mem.Allocator, m: ast.Module, text: []const u8) []PubSig {
+    var out: List(PubSig) = .{};
+    for (m.decls) |n| {
+        switch (n.data) {
+            .fn_decl => |f| {
+                if (!f.is_pub) continue;
+                const end = if (f.body) |b| b.span.begin else n.span.end;
+                out.push(a, .{ .name = f.name, .sig = squash(a, fmt.alloc_print(a, $"fn {f.name}{text[f.name_span.end..end]}").!), .begin = f.name_span.begin, .end = f.name_span.end }).!;
+            },
+            .var_decl => |v| {
+                if (!v.is_pub) continue;
+                const ty = if (v.ty) |t| text[t.span.begin..t.span.end] else "";
+                const kind = if (v.is_ctor) "type constructor" else if (v.is_const) "const" else "var";
+                out.push(a, .{ .name = v.name, .sig = squash(a, fmt.alloc_print(a, $"{kind} {v.name}{if (ty.len != 0) ": " else ""}{ty}").!), .begin = v.name_span.begin, .end = v.name_span.end }).!;
+            },
+            else => {},
+        }
+    }
+    return out.to_owned_slice(a).!;
+}
+
+fn find_sig(xs: []const PubSig, name: []const u8) ?PubSig {
+    for (xs) |x| {
+        if (x.name == name) return x;
+    }
+    return null;
+}
+
+// 连着的空白合成一个空格、去掉两头的（比签名时不管换行、缩进）
+fn squash(a: mem.Allocator, s: []const u8) []const u8 {
+    var out: List(u8) = .{};
+    var space = false;
+    for (s.trim()) |c| {
+        if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
+            space = true;
+            continue;
+        }
+        if (space and out.items.len != 0) out.push(a, ' ').!;
+        space = false;
+        out.push(a, c).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
 // 报错的位置：哪个文件（显示的路径）的哪段
 pub const Span = struct {
     file: []const u8 = "",
@@ -1378,4 +1600,48 @@ test "裸机的内存：数和带单位的字符串" {
     try #expect(mem_number(.{ .string = "0x2000_0000" }).? == 0x2000_0000);
     try #expect(mem_number(.{ .string = "64K" }).? == 65536 and mem_number(.{ .string = "1M" }).? == 1048576);
     try #expect(mem_number(.{ .integer = 4096 }).? == 4096 and mem_number(.{ .string = "x" }) == null);
+}
+
+import std.core.testing;
+
+test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标签的那份，模块名去掉标签；pub 声明对不上报 B006" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-variants-test");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    try io.write_file(blk, try tmp.file(al, "package.jsonc"), "{ \"name\": \"vt\" }\n");
+    try io.write_file(blk, try tmp.file(al, "main.bsl"), "import .backend;\n\npub fn main() void {\n    _ = backend.name();\n}\n");
+    try io.write_file(blk, try tmp.file(al, "backend.windows.bsl"), "pub fn name() []const u8 {\n    return \"iocp\";\n}\n");
+    try io.write_file(blk, try tmp.file(al, "backend.posix.bsl"), "pub fn name() []const u8 {\n    return \"uring\";\n}\n");
+    try io.write_file(blk, try tmp.file(al, "backend.bsl"), "pub fn name() []const u8 {\n    return \"none\";\n}\n");
+    const main = try tmp.file(al, "main.bsl");
+    const targets = [_][]const u8{ "x86_64-windows", "aarch64-linux", "aarch64-macos", "thumbv7m-none" };
+    const picked = [_][]const u8{ "backend.windows.bsl", "backend.posix.bsl", "backend.posix.bsl", "backend.bsl" };
+    for (targets, 0..) |t, i| {
+        var p = Program.init(a);
+        defer p.deinit();
+        p.target = platform.parse(t).?;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var backends: usize = 0;
+        for (p.units.items) |u| {
+            if (!io.path.file_name(u.path).starts_with("backend")) continue;
+            backends += 1;
+            try #expect(io.path.file_name(u.path) == picked[i] and u.prefix == "vt.backend");
+        }
+        try #expect(backends == 1);
+    }
+    // 别的变体的签名不一样、多一个 pub：在 Windows 上编也报出来
+    try io.write_file(blk, try tmp.file(al, "backend.posix.bsl"), "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n");
+    var p = Program.init(a);
+    defer p.deinit();
+    p.target = platform.parse("x86_64-windows").?;
+    _ = p.load(main);
+    var b006: usize = 0;
+    for (p.diags.items) |d| {
+        if (d.code == "B006") b006 += 1;
+    }
+    try #expect(b006 == 2);
 }
