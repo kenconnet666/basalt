@@ -749,7 +749,8 @@ fn lp64d(e: *Emitter, t: *Type, fixed: bool, regs: *Regs) Arg {
         return .{ .kind = .direct, .coerce = e.value_type(t) };
     }
     if (e.size_of(t) == 0) return .{ .kind = .ignore };
-    if (bits <= 64) return .{ .kind = .direct, .coerce = e.int_t(64) };
+    // 64 位以内的：RISC-V 按正好的大小（clang 的 RISCVABIInfo “Use the smallest integer type”），LoongArch 按 GRLen（i64）；寄存器里一样，IR 的签名要对得上
+    if (bits <= 64) return .{ .kind = .direct, .coerce = e.int_t(if (e.opts.platform.arch == .riscv64) bits as u32 else 64) };
     if (bits <= 128) return .{ .kind = .direct, .coerce = if (al_bits == 128) e.int_t(128) else e.api.array_type2(e.int_t(64), 2) };
     return .{ .kind = .indirect, .align = e.align_of(t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
 }
@@ -758,6 +759,7 @@ fn lp64d(e: *Emitter, t: *Type, fixed: bool, regs: *Regs) Arg {
 fn rv_extend(t: *Type, ct: *llvm.Type) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
+        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // E!void 就是错误编号
         .struct_ => |st| return if (st.backing) |bt| rv_extend(bt, ct) else null,
         .int, .enum_ => {
             const it = types.int_repr(t).?.data.int;
@@ -787,6 +789,13 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
     }
     if (!aggregate(t)) return ppc_extend(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
     if (size == 0) return .{ .kind = .ignore };
+    // 参数：只有一个浮点或者 16 字节向量的结构体（一层层包着的、长 1 的数组也算）按那个元素传（同 clang 的 computeInfo：“must be passed in a register”）
+    if (!is_ret) {
+        if (single_elem(e, t)) |x| {
+            const ok = (x.data == .float and x.data.float != .f80) or (x.data == .vector and x.data.vector.rows == 0 and x.data.vector.elem.data != .bool_ and e.size_of(x) == 16);
+            if (ok) return .{ .kind = .direct, .coerce = e.value_type(x) };
+        }
+    }
     var base: ?*Type = null;
     var members: u32 = 0;
     if (ppc_ha(e, t, &base, &members) and members >= 1 and members <= 8) return .{ .kind = .direct, .coerce = e.api.array_type2(e.value_type(base.?), members) };
@@ -809,6 +818,7 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
 fn ppc_extend(t: *Type, ct: *llvm.Type) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
+        .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // E!void 就是错误编号
         .struct_ => |st| return if (st.backing) |bt| ppc_extend(bt, ct) else null,
         .int, .enum_ => {
             const it = types.int_repr(t).?.data.int;
@@ -817,6 +827,31 @@ fn ppc_extend(t: *Type, ct: *llvm.Type) ?Arg {
         },
         else => return null,
     }
+}
+
+// 只有一个元素的结构体（同 clang 的 isSingleElementStruct）：去掉 void 字段只剩一个、长 1 的数组一层层剥开，大小和整个一样（没有尾部填充）
+fn single_elem(e: *Emitter, t: *Type) ?*Type {
+    var cur = t;
+    while (true) {
+        switch (cur.data) {
+            .struct_ => |s| {
+                if (s.backing != null) return null;
+                var found: ?*Type = null;
+                for (s.fields.items) |f| {
+                    if (f.ty.data == .void_) continue;
+                    if (found != null) return null;
+                    found = f.ty;
+                }
+                cur = found orelse return null;
+            },
+            .array => |a| {
+                if (a.len != 1) return null;
+                cur = a.elem;
+            },
+            else => break,
+        }
+    }
+    return if (cur != t and e.size_of(cur) == e.size_of(t)) cur else null;
 }
 
 // ELFv2 的同类聚合：f32 / f64 / f128 或者 16 字节的向量（f16、bf16、f80 不算）

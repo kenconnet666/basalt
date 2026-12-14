@@ -2469,7 +2469,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2495,6 +2495,9 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         if (res.code != 0) io.println(res.stderr);
         try #expect(res.code == 0);
         var theirs: HashMap([]const u8, []const u8) = .{};
+        .{ .arch = .riscv64, .os = .linux }, // clang 出 IR 不要那个后端（Windows 的 llvm-mingw 没带也能比）
+        .{ .arch = .loongarch64, .os = .linux },
+        .{ .arch = .powerpc64le, .os = .linux },
         defer theirs.deinit(al);
         var layout: []const u8 = "";
         var named: List([2][]const u8) = .{}; // %struct.X = type { … }：比之前换成字面的（我们这边按字面的结构体写）
