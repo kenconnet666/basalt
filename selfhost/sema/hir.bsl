@@ -31,12 +31,19 @@ pub const Env = HashMap([]const u8, Value);
 
 pub const AllocKind = enum { none, alloc, free };
 
+// 函数在哪个模块里生成：泛型实例可能不在它源码所在的模块（Function.home）
+pub fn emit_unit(f: *const Function) u32 {
+    return f.home orelse f.unit;
+}
+
 pub const Function = struct {
     decl: *ast.FnDecl,
     owner: ?*Type = null, // 方法：所属的类型
     display: []const u8, // 报错里的名字：Vec2.len
     symbol: []const u8, // 符号名：geo.Vec2.len（extern / export 的是写的名字）
-    unit: u32, // 在哪个模块的检查器里查
+    unit: u32, // 在哪个模块的检查器里查（源码在哪：调试信息、报错、文档注释都按它）
+    // 在哪个模块里生成（null 是 unit）：泛型实例归到类型参数所在的模块（resolve.instance_home，用户 2026-12-14 定）
+    home: ?u32 = null,
     ty: ?*Type = null, // 签名（function）；泛型类型实例的方法用到时才定
     env: ?*Env = null, // 泛型类型实例的方法：实例的绑定
     self_t: ?*Type = null, // 接口默认实现的实例：Self 是具体的类型
