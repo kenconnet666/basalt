@@ -542,6 +542,7 @@ fn callee_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     switch (n.data) {
         .ident => |name| {
             if (bound(x, name) != null) return null;
+            if (type_fn_named(x, name)) return null; // 是类型自己的函数，不是类型构造器（也不去模块里找：同目录两个同名的会报歧义）
             return lookup(x.c, name, x.c.at(n.span));
         },
         .field => |f| {
@@ -550,6 +551,27 @@ fn callee_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
         },
         else => return null,
     }
+}
+
+// 在类型里（一层层往外）直接写的 name 是不是它不带 self 的函数、泛型函数：它们先于模块里同名的
+// （calls.type_fn_call 的先后；Soft(F) 里的 normalize 调的是自己的，不是同目录 decimal.bsl 的）
+pub fn type_fn_named(x: Ctx, name: []const u8) bool {
+    var tp = x.owner;
+    while (tp) |t| {
+        const nd = t.named() orelse break;
+        if (nd.methods.get(name)) |f| {
+            if (!takes_self(f.decl)) return true;
+        }
+        if (nd.generic_fns.get(name)) |d| {
+            if (!takes_self(d)) return true;
+        }
+        tp = nd.outer;
+    }
+    return false;
+}
+
+fn takes_self(d: *const ast.FnDecl) bool {
+    return d.params.len != 0 and d.params[0].name == "self";
 }
 
 const FnAlias = struct {
