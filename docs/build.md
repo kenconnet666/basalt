@@ -57,6 +57,15 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   std 自己的包只能往下依赖，用到的 std 包写在 `deps` 里（路径依赖，依赖图查得出环；种子也认得）。别的包用 std 时它里面的警告不报、不能改名（同下载的包）；
   根包就是它时（在编辑器里改 std 的文件、`basalt doc std/core`）它的警告照报、能改名。版本：`std.core` 和工具链同一个版本号、跟着工具链走；
   别的 `std.` 包各有各的版本号（用户 2026-12-11 定），要别的版本时照普通的依赖写进 `deps`。包名可以是几段名字用 `.` 连起来（import 时按段比），`std.` 开头的留给官方。
+- **按目标挑的实现**（用户 2026-12-14 要“编译器按目标链不同的实现”，做法自己定的，同 Go 的 `_windows.go` / `_amd64.go`）：
+  同一个模块按目标写几份，文件名带标签——`名字.windows.bsl`、`名字.linux.bsl`、`名字.macos.bsl`、`名字.posix.bsl`（Linux / macOS / 安卓）、
+  `名字.x86_64.bsl`、`名字.aarch64.bsl`（架构，同 `platform.Arch` 的名字）、`名字.linux-aarch64.bsl`（系统加架构）；不带标签的 `名字.bsl` 是别的目标都用的。
+  装模块时按 `--target=` 只读最贴切的那份（系统加架构 > 系统、架构 > posix > 不带标签的；两份一样贴切是错 B006），`import .名字`、同文件夹的兄弟都当它是 `名字.bsl`，
+  模块名、符号名里不带标签（调用栈里还是 `std.io.evented`）；对不上目标的变体不解析、不检查、不生成。
+  公共的逻辑写在一个文件里、按目标不同的那几个函数放进带标签的文件（同文件夹 `pub` 的直接看得见），比在每个函数里 `if (builtin.os == …)` 清楚，
+  加一个系统、架构只是多一份文件。**几份是一个接口**：读进来的那份和别的变体的 `pub` 声明（名字、种类、签名的写法）要一样，不一样报 B006——
+  在哪个平台上编都能发现别的平台少实现了什么（别的变体只解析）。LSP 打开某个变体时按它的标签定目标（`evented.linux.bsl` 在 Windows 上也按 Linux 查）；
+  直接编一个对不上目标的变体是错（B006）。
 - `builtin` 是编译器给的模块（`import builtin;`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）：
   `builtin.os`（`.windows` / `.linux` / `.macos` / `.android`）、`builtin.arch`（字符串：`"x86_64"`、`"aarch64"`、`"riscv64"`、`"loongarch64"`、`"powerpc64le"`、`"s390x"`）、
   `builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`。

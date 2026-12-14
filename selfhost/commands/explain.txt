@@ -383,3 +383,16 @@ one version of each package: pick one in the root package's "overrides":
 @@ B005
 Two packages use the same symbol prefix, so their symbol names would collide. Give one a "prefix"
 in its package.jsonc.
+
+@@ B006
+A module written per target (name.windows.bsl, name.posix.bsl, name.x86_64.bsl, name.linux-aarch64.bsl,
+and name.bsl for the other targets) is one interface: every variant declares the same pub names with
+the same signatures. The variant that this build reads is compared with the others, so a function a
+platform forgot is reported on any platform:
+
+    // backend.windows.bsl                // backend.posix.bsl
+    pub fn wait(ms: u32) bool { … }       pub fn wait(ns: u64) bool { … }   // B006: declared differently
+
+Also B006: two variants fit the target equally well (backend.linux.bsl and backend.x86_64.bsl on
+x86_64-linux: name one linux-x86_64), and building a variant directly for a target it doesn't fit.
+Code only one platform shares goes in a module that has only that variant (win32.windows.bsl).

@@ -318,6 +318,7 @@ const Builder = struct {
         p.bench_runner = opts.benches;
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
+        p.target = opts.target; // 按它挑 名字.标签.bsl 的变体
         p.c_reader = &self.reader;
         self.tr.begin(al, "load", self.input);
         const loaded = p.load(self.input);
