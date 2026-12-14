@@ -1069,14 +1069,14 @@ pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
         const p = try z_path(path, &z);
         const d = bs_dir_open(p) orelse return posix_error(errno());
         defer bs_dir_close(d);
-        var is_dir: i32 = 0;
-        while (bs_dir_next(d, &is_dir)) |name| {
+        var dir_flag: i32 = 0;
+        while (bs_dir_next(d, &dir_flag)) |name| {
             var n: usize = 0;
             while (name[n] != 0) n += 1;
             const s = name[0..n];
             if (s == "." or s == "..") continue;
             const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-            out.push(a, .{ .name = copy, .is_dir = is_dir != 0 }) catch {
+            out.push(a, .{ .name = copy, .is_dir = dir_flag != 0 }) catch {
                 mem.free(a, copy);
                 return error.out_of_memory;
             };

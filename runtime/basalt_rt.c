@@ -557,10 +557,15 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
 #endif
 }
 
-// 出事时的 PC 和帧指针；frame_below：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16），
-// 不是的话指着 { 上一个 fp, 返回地址 }（x86_64、AArch64）。别的架构不走帧指针（返回 false）
-static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, bool *frame_below) {
-    *frame_below = false;
+// 出事时的 PC 和帧指针，怎么往回走（kind）：
+//   BS_FP_ABOVE：帧指针指着 { 上一个 fp, 返回地址 }（x86_64、AArch64、i386）
+//   BS_FP_BELOW：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16）
+//   BS_BACKCHAIN：PPC64 的回链——fp 是栈顶，0(sp) 是上一帧的栈顶，函数的返回地址存在上一帧的 16(sp)；lr 是出事时的 LR
+// 别的架构不走（返回 false）
+enum { BS_FP_ABOVE, BS_FP_BELOW, BS_BACKCHAIN };
+static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, int *kind, uintptr_t *lr) {
+    *kind = BS_FP_ABOVE;
+    *lr = 0;
 #if defined(__APPLE__) && defined(__aarch64__)
     *pc = (uintptr_t)uc->uc_mcontext->__ss.__pc, *fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
 #elif defined(__APPLE__) && defined(__x86_64__)
@@ -572,11 +577,14 @@ static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, 
 #elif defined(__i386__)
     *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_EIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_EBP];
 #elif defined(__riscv)
-    *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *frame_below = true; // s0
+    *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *kind = BS_FP_BELOW; // s0
 #elif defined(__loongarch__)
-    *pc = (uintptr_t)uc->uc_mcontext.__pc, *fp = (uintptr_t)uc->uc_mcontext.__gregs[22], *frame_below = true; // fp（r22）
+    *pc = (uintptr_t)uc->uc_mcontext.__pc, *fp = (uintptr_t)uc->uc_mcontext.__gregs[22], *kind = BS_FP_BELOW; // fp（r22）
+#elif defined(__powerpc64__)
+    *pc = (uintptr_t)uc->uc_mcontext.gp_regs[32], *fp = (uintptr_t)uc->uc_mcontext.gp_regs[1], *kind = BS_BACKCHAIN; // NIP、r1
+    *lr = (uintptr_t)uc->uc_mcontext.gp_regs[36]; // LNK
 #else
-    (void)uc, (void)pc, (void)fp;
+    (void)uc, (void)pc, (void)fp, (void)lr;
     return false;
 #endif
     return true;
@@ -585,13 +593,25 @@ static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, 
 // 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
 // 对不上就停（读到坏地址时崩溃处理再进来一次，按 bs_in_crash 直接退出，打了的那些留着）
 static uint32_t bs_walk_frames(const ucontext_t *uc, void **pcs, uint32_t max) {
-    uintptr_t pc, fp;
-    bool below;
-    if (!bs_signal_pc_fp(uc, &pc, &fp, &below)) return 0;
+    uintptr_t pc, fp, lr;
+    int kind;
+    if (!bs_signal_pc_fp(uc, &pc, &fp, &kind, &lr)) return 0;
     uint32_t n = 0;
     pcs[n++] = (void *)(pc + 1); // 同返回地址的写法（bs_symbolize 统一减一）
+    if (kind == BS_BACKCHAIN) { // 出事时常在函数入口（栈溢出：stdu 还没建好自己的帧），返回地址在 LR 里；往后沿回链
+        if (lr != 0 && n < max) pcs[n++] = (void *)lr;
+        while (n < max && fp != 0 && (fp & 15) == 0) {
+            uintptr_t next = *(const uintptr_t *)fp;
+            if (next <= fp || next - fp > ((uintptr_t)1 << 24)) break;
+            uintptr_t ra = ((const uintptr_t *)next)[2];
+            if (ra == 0) break;
+            pcs[n++] = (void *)ra;
+            fp = next;
+        }
+        return n;
+    }
     while (n < max && fp != 0 && (fp & (sizeof(uintptr_t) - 1)) == 0) {
-        const uintptr_t *f = (const uintptr_t *)(below ? fp - 16 : fp);
+        const uintptr_t *f = (const uintptr_t *)(kind == BS_FP_BELOW ? fp - 16 : fp);
         uintptr_t next = f[0], ra = f[1];
         if (ra == 0) break;
         pcs[n++] = (void *)ra;
@@ -623,9 +643,9 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 0); // 经信号帧往上走到出事的函数
     // 展开器没跨过信号帧（静态链接的 musl：sigreturn 的跳板没有展开信息）：出事的 PC 不在里面，改按帧指针从出事时的上下文走
-    uintptr_t fault_pc = 0, fault_fp = 0;
-    bool below;
-    if (bs_signal_pc_fp(uc, &fault_pc, &fault_fp, &below)) {
+    uintptr_t fault_pc = 0, fault_fp = 0, fault_lr = 0;
+    int kind;
+    if (bs_signal_pc_fp(uc, &fault_pc, &fault_fp, &kind, &fault_lr)) {
         bool crossed = false;
         for (uint32_t i = 0; i < n; i++) crossed = crossed || (uintptr_t)pcs[i] - 1 == fault_pc;
         if (!crossed) {
