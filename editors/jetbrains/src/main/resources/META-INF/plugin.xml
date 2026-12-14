@@ -18,6 +18,7 @@
 
     <depends>com.intellij.modules.platform</depends>
     <depends>com.intellij.modules.lsp</depends>
+    <depends optional="true" config-file="basalt-spellchecker.xml">com.intellij.modules.spellchecker</depends>
     <!-- 测试结果视图（BasaltTestView.kt）：平台的测试控制台 -->
     <depends>com.intellij.platform.testRunner</depends>
 
@@ -54,6 +55,17 @@
         <lang.quoteHandler language="basalt" implementationClass="basalt.intellij.BasaltQuoteHandler"/>
         <enterBetweenBracesDelegate language="basalt"
                                     implementationClass="com.intellij.codeInsight.editorActions.enter.EnterBetweenBracesAndBracketsDelegate"/>
+        <enterHandlerDelegate implementation="basalt.intellij.BasaltEnterInCommentHandler"/>
+        <lang.namesValidator language="basalt" implementationClass="basalt.intellij.BasaltNamesValidator"/>
+        <editorTabTitleProvider implementation="basalt.intellij.BasaltTabTitleProvider"/>
+        <editorNotificationProvider implementation="basalt.intellij.BasaltMissingCompilerNotification"/>
+
+        <!-- 模板：实时模板、新建文件 -->
+        <liveTemplateContext contextId="BASALT" implementation="basalt.intellij.BasaltTemplateContext"/>
+        <defaultLiveTemplates file="liveTemplates/basalt.xml"/>
+        <internalFileTemplate name="basalt File"/>
+        <internalFileTemplate name="basalt Program"/>
+        <internalFileTemplate name="basalt Test"/>
 
         <!-- 运行：运行配置、从光标处生成、行号旁的 ▶、工具窗口 -->
         <configurationType implementation="basalt.intellij.BasaltConfigurationType"/>
@@ -68,6 +80,11 @@
         <applicationConfigurable parentId="language" id="basalt.settings" displayName="basalt"
                                  instance="basalt.intellij.BasaltConfigurable"/>
     </extensions>
+    <actions>
+        <action id="basalt.NewFile" class="basalt.intellij.BasaltCreateFileAction" text="basalt File" description="Create a basalt file">
+            <add-to-group group-id="NewGroup" anchor="after" relative-to-action="NewFile"/>
+        </action>
+    </actions>
     <!-- basalt 重编了就重启服务（BasaltLsp.kt） -->
     <projectListeners>
         <listener class="basalt.intellij.BasaltRebuildWatcher" topic="com.intellij.openapi.fileEditor.FileEditorManagerListener"/>

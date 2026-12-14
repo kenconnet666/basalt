@@ -11,7 +11,9 @@ import com.intellij.lang.PsiParser
 import com.intellij.lexer.Lexer
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.fileTypes.LanguageFileType
+import com.intellij.openapi.fileEditor.impl.EditorTabTitleProvider
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.roots.impl.DirectoryIndexExcludePolicy
 import com.intellij.openapi.vfs.VfsUtilCore
 import java.nio.file.Files
@@ -88,5 +90,17 @@ class BasaltExcludePolicy(private val project: Project) : DirectoryIndexExcludeP
         }
         walk(base, 3) // 根、selfhost/、std/<包>/、tests/cases/<类>/<用例>/ 下面的
         return out.toTypedArray()
+    }
+}
+
+/**
+ * 页签上 index.bsl、package.jsonc 带上所在的文件夹（io/index.bsl、core/index.bsl）：每个包、每个文件夹都有一个，只写文件名分不出
+ * （同 intellij-rust 给 mod.rs、lib.rs 的做法）
+ */
+class BasaltTabTitleProvider : EditorTabTitleProvider {
+    override fun getEditorTabTitle(project: Project, file: VirtualFile): String? {
+        if (file.name != "index.bsl" && file.name != "package.jsonc") return null
+        val dir = file.parent?.name ?: return null
+        return "$dir/${file.name}"
     }
 }

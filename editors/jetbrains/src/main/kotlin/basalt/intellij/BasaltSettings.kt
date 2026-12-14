@@ -10,7 +10,16 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.options.BoundConfigurable
+import com.intellij.openapi.fileEditor.FileEditor
+import com.intellij.openapi.options.ShowSettingsUtil
+import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.ui.EditorNotificationPanel
+import com.intellij.ui.EditorNotificationProvider
+import com.intellij.ui.EditorNotifications
+import java.util.function.Function
+import javax.swing.JComponent
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.dsl.builder.AlignX
@@ -94,5 +103,21 @@ class BasaltConfigurable : BoundConfigurable("basalt") {
     override fun apply() {
         super.apply()
         BasaltLspIntegrationProvider.restartAll()
+    }
+}
+
+/** 找不到 basalt（没设路径、项目里没有构建输出、PATH 上也没有）：.bsl 的编辑器上方说一声、点了去设置（同 intellij-rust 缺工具链时的提示） */
+class BasaltMissingCompilerNotification : EditorNotificationProvider, DumbAware {
+    override fun collectNotificationData(project: Project, file: VirtualFile): Function<in FileEditor, out JComponent?>? {
+        if (file.fileType != BasaltFileType || BasaltSettings.getInstance().resolveExecutable(project) != null) return null
+        return Function { editor ->
+            EditorNotificationPanel(editor, EditorNotificationPanel.Status.Warning).apply {
+                text = "basalt not found: no highlighting from the compiler, navigation, completion or diagnostics"
+                createActionLabel("Set the basalt executable…") {
+                    ShowSettingsUtil.getInstance().showSettingsDialog(project, BasaltConfigurable::class.java)
+                    EditorNotifications.getInstance(project).updateAllNotifications()
+                }
+            }
+        }
     }
 }

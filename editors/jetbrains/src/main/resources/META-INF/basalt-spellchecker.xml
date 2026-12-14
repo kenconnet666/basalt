@@ -1,0 +1,7 @@
+<!-- 拼写检查（BasaltSpelling.kt）：plugin.xml 里可选地依赖 com.intellij.modules.spellchecker，有它才装 -->
+<idea-plugin>
+    <extensions defaultExtensionNs="com.intellij">
+        <spellchecker.support language="basalt" implementationClass="basalt.intellij.BasaltSpellcheckingStrategy"/>
+        <spellchecker.bundledDictionaryProvider implementation="basalt.intellij.BasaltDictionaryProvider"/>
+    </extensions>
+</idea-plugin>

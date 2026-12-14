@@ -1,0 +1,66 @@
+<templateSet group="basalt">
+  <template name="fn" value="fn $NAME$($PARAMS$) $RET$ {&#10;    $END$&#10;}" description="function" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true"/>
+    <variable name="PARAMS" expression="" defaultValue="" alwaysStopAt="true"/>
+    <variable name="RET" expression="" defaultValue="&quot;void&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="pfn" value="pub fn $NAME$($PARAMS$) $RET$ {&#10;    $END$&#10;}" description="pub function" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;name&quot;" alwaysStopAt="true"/>
+    <variable name="PARAMS" expression="" defaultValue="" alwaysStopAt="true"/>
+    <variable name="RET" expression="" defaultValue="&quot;void&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="main" value="pub fn main() void {&#10;    $END$&#10;}" description="pub fn main" toReformat="true" toShortenFQNames="false">
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="test" value="test &quot;$NAME$&quot; {&#10;    $END$&#10;}" description="test block" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;what it checks&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="st" value="const $NAME$ = struct {&#10;    $END$&#10;};" description="struct" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="en" value="const $NAME$ = enum { $END$ };" description="enum" toReformat="true" toShortenFQNames="false">
+    <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="for" value="for ($XS$) |$X$| {&#10;    $END$&#10;}" description="for over a slice" toReformat="true" toShortenFQNames="false">
+    <variable name="XS" expression="" defaultValue="&quot;xs&quot;" alwaysStopAt="true"/>
+    <variable name="X" expression="" defaultValue="&quot;x&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="fori" value="for (0..$N$) |$I$| {&#10;    $END$&#10;}" description="for over 0..n" toReformat="true" toShortenFQNames="false">
+    <variable name="N" expression="" defaultValue="&quot;n&quot;" alwaysStopAt="true"/>
+    <variable name="I" expression="" defaultValue="&quot;i&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="if" value="if ($COND$) {&#10;    $END$&#10;}" description="if" toReformat="true" toShortenFQNames="false">
+    <variable name="COND" expression="" defaultValue="" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="ife" value="if ($COND$) {&#10;    $END$&#10;} else {&#10;}" description="if / else" toReformat="true" toShortenFQNames="false">
+    <variable name="COND" expression="" defaultValue="" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="sw" value="switch ($X$) {&#10;    $END$&#10;}" description="switch" toReformat="true" toShortenFQNames="false">
+    <variable name="X" expression="" defaultValue="" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="df" value="defer $X$.deinit($A$);" description="defer x.deinit(a)" toReformat="true" toShortenFQNames="false">
+    <variable name="X" expression="" defaultValue="" alwaysStopAt="true"/>
+    <variable name="A" expression="" defaultValue="&quot;a&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="imp" value="import $PATH$;" description="import" toReformat="true" toShortenFQNames="false">
+    <variable name="PATH" expression="" defaultValue="&quot;std.io&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="pr" value="io.println($$&quot;$END$&quot;);" description="io.println with interpolation" toReformat="true" toShortenFQNames="false">
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="exp" value="try #expect($END$);" description="try #expect" toReformat="true" toShortenFQNames="false">
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+</templateSet>
