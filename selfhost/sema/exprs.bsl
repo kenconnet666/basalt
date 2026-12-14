@@ -1611,6 +1611,14 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             }
             return error_expr(b, span);
         },
+        .gpu_buffer => { // 缓冲没有字段（syntax.md 第 19.2 节）：长度 LLVM 23 的 SPIR-V 后端还取不到（不出 OpArrayLength），当参数传
+            if (name == "len") {
+                rep(b, "S012", name_span, $"a GPU buffer's length isn't available yet (LLVM's SPIR-V backend doesn't emit OpArrayLength): pass the count as a parameter");
+            } else {
+                rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'");
+            }
+            return error_expr(b, span);
+        },
         .slice, .array => {
             if (name == "len") {
                 index_builtin(b.x.c, b.at(name_span), "len: usize", .field, .{});
@@ -1645,7 +1653,7 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     const opts = b.x.c.w.opts;
     if (name == "arch") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = opts.target.arch_name() });
     if (name == "endian") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.target.big_endian()) "big" else "little" });
-    if (name == "os") return mk(b, tt.os_t(), span, .{ .int = switch (opts.target.os) { .windows => 0, .linux => 1, .macos => 2, .android => 3 } });
+    if (name == "os") return mk(b, tt.os_t(), span, .{ .int = switch (opts.target.os) { .windows => 0, .linux => 1, .macos => 2, .android => 3, .vulkan => 4 } });
     if (name == "mode") return mk(b, tt.mode_t(), span, .{ .int = if (opts.release) 1 else 0 });
     if (name == "is_test") return mk(b, tt.bool_t, span, .{ .bool_ = opts.tests });
     if (name == "sanitize") return mk(b, tt.sanitize_t(), span, .{ .int = opts.sanitize });
@@ -1714,9 +1722,10 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
         .array => |a| a.elem,
         .slice => |sl| sl.elem,
         .pointer => |pt| if (pt.many) pt.elem else null,
+        .gpu_buffer => |g| g.elem,
         else => null,
     };
-    if (t.data == .pointer) checked = false;
+    if (t.data == .pointer or t.data == .gpu_buffer) checked = false; // GPU 上不做运行时检查（syntax.md 第 19.2 节）
     const elem = elem_t orelse {
         rep(b, "S002", n.span, $"can't index {tname(b, t)} (only arrays, slices and [*]T)");
         return error_expr(b, n.span);

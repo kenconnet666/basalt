@@ -138,6 +138,32 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .byte_swap => return unary(e, "llvm.bswap", a0.?),
         .atan2 => return .{ .a = e.call_intrinsic("llvm.atan2", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .pow => return .{ .a = e.call_intrinsic("llvm.pow", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
+        .gpu_global_id, .gpu_local_id, .gpu_group_id, .gpu_num_groups => { // 三个维度各调一次，拼成 <3 x i32>（同 clang 的 HLSL）
+            if (!e.opts.platform.is_gpu()) {
+                e.not_on_target("the GPU's thread ids (#gpu_id, std.gpu) exist only in a GPU module (--target=spirv-vulkan)");
+                return .{ .a = api.get_poison(api.vector_type(e.int_t(32), 3)) };
+            }
+            const name = switch (it.op) {
+                .gpu_global_id => "llvm.spv.thread.id",
+                .gpu_local_id => "llvm.spv.thread.id.in.group",
+                .gpu_group_id => "llvm.spv.group.id",
+                else => "llvm.spv.num.workgroups",
+            };
+            var vec = api.get_poison(api.vector_type(e.int_t(32), 3));
+            for (0..3) |d| {
+                const c = e.call_intrinsic(name, &.{e.int_t(32)}, &.{e.i32_const(d as u32)});
+                vec = api.build_insert_element(e.b, vec, c, e.i32_const(d as u32), "");
+            }
+            return .{ .a = vec };
+        },
+        .gpu_barrier => {
+            if (!e.opts.platform.is_gpu()) {
+                e.not_on_target("the GPU's barrier (#gpu_barrier, std.gpu) exists only in a GPU module (--target=spirv-vulkan)");
+                return .{};
+            }
+            _ = e.call_intrinsic("llvm.spv.group.memory.barrier.with.group.sync", &.{}, &.{});
+            return .{};
+        },
         .powi => return .{ .a = e.call_intrinsic("llvm.powi", &.{ api.type_of(a0), api.type_of(v[1].a) }, &.{ a0, v[1].a }) },
         .fma => return .{ .a = e.call_intrinsic("llvm.fma", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) },
         .rotl, .rotr => return .{ .a = e.call_intrinsic(if (it.op == .rotl) "llvm.fshl" else "llvm.fshr", &.{api.type_of(a0)}, &.{ a0, a0, v[1].a }) },
@@ -145,7 +171,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
                 .x86_64, .i686 => add_target_feature(e, "+pclmul"),
                 .aarch64 => add_target_feature(e, "+aes"),
-                .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .armv7 => {}, // Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量、armv7 的 vmull.p64 要 NEON 和 crypto：LLVM 自己展开
+                .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .armv7, .spirv => {}, // Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量、armv7 的 vmull.p64 要 NEON 和 crypto：LLVM 自己展开
             };
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
@@ -344,7 +370,7 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
             .x86_64, .i686 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
             .armv7 => _ = e.call_intrinsic("llvm.arm.hint", &.{}, &.{e.i32_const(1)}), // yield（ARMv6K 起；同 Rust 的 spin_loop）
-            .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
+            .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el, .spirv => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
         }
         return .{};
     }

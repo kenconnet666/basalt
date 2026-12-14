@@ -2725,7 +2725,7 @@ IR 要点（[llvm.md](llvm.md) 第 2 节；用户 2026-12-13 定前端自己降�
 ### 19.2 GPU 的计算核（SPIR-V，用户 2026-12-14 定）
 
 用户 2026-12-14 定：没有系统的目标先做 GPU；先做 **SPIR-V 计算核**（basalt 写的计算核编成 Vulkan 的 SPIR-V，引擎的计算 pass 用；AMDGPU 暂时不管）；
-GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加载；`@kernel` 标入口、`std.gpu` 给线程号、屏障、共享内存；Windows 上的 SPIR-V 后端
+GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加载；`@kernel` 标入口、std 给线程号、屏障、共享内存（自己定的：放在包 `std.gpu`——拆包以后的一个 std 包，`import std.gpu` 不用写 deps；计算核那边只用 `std.core`，宿主那边要 `std.sys`）；Windows 上的 SPIR-V 后端
 由 CI 编带全部目标的 libLLVM（`.github/workflows/llvm-dylib.yml`）。12-11 定的“图形着色器用 Slang、basalt 用 `@layout` 对齐布局”照旧。
 下面的细节是自己定的（照 clang 把 HLSL 的计算着色器编成 Vulkan 的 SPIR-V 的做法：入口、线程号、资源、共享内存、屏障的 IR 都照它）：
 
@@ -2733,15 +2733,15 @@ GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加�
 // kernels.bsl：basalt build kernels.bsl --target=spirv-vulkan → kernels.spv
 import std.gpu;
 
-@shared var tile: [64]f32;                       // 工作组共享（Workgroup）
+@shared var tile: [64]f32 = undefined;                       // 工作组共享（Workgroup）
 
-@kernel(.workgroup = .{ 64, 1, 1 })
+@kernel(64)
 pub fn reverse_scale(out: gpu.RwBuffer(f32), src: gpu.Buffer(f32), k: f32) void {
     const i = gpu.global_id().x;
     const l = gpu.local_id().x;
     tile[l] = src[i];
     gpu.barrier();                               // 工作组里的都到这里、共享内存的写都看得见
-    if (i < out.len()) out[i] = tile[63 - l] * k;
+    out[i] = tile[63 - l] * k;
 }
 
 // 宿主（普通的 basalt 程序）
@@ -2751,13 +2751,13 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 
 | basalt | IR / SPIR-V |
 |---|---|
-| `--target=spirv-vulkan` | 三元组 `spirv-unknown-vulkan1.3-compute`（Vulkan 1.3：Radeon、Mesa 的 lavapipe 都有）；出 `.spv`，没有运行时、没有 `main` |
-| `@kernel(.workgroup = .{ x, y, z }) pub fn f(…) void` | 生成没有参数的入口 `void f()`，带 `"hlsl.shader"="compute"`、`"hlsl.numthreads"="x,y,z"`；参数在入口里造好（下面两行）再调体 |
+| `--target=spirv-vulkan` | 三元组 `spirv-unknown-vulkan1.3-compute`（Vulkan 1.3：Radeon、Mesa 的 lavapipe 都有）；出 `.spv`，没有运行时、没有 `main`。各模块照常生成（出 bitcode），最后在进程里链成一个模块：入口以外的函数改成内部的、标 `alwaysinline`，哪个档都跑 O2 再出码（存储缓冲的句柄当参数传给别的函数时 SPIR-V 的后端会崩，内联、SROA 以后才收得下，2026-12-14 试过） |
+| `@kernel(x)` / `@kernel(x, y)` / `@kernel(x, y, z)` `pub fn f(…) void` | 生成没有参数的入口 `void f()`，带 `"hlsl.shader"="compute"`、`"hlsl.numthreads"="x,y,z"`；参数在入口里造好（下面两行）再调体 |
 | 参数 `gpu.Buffer(T)` / `gpu.RwBuffer(T)` | 存储缓冲：按参数的先后是描述符集 0 的绑定 0、1、2……；值是句柄 `target("spirv.VulkanBuffer", [0 x T], 12, 0 / 1)`（`llvm.spv.resource.handlefrombinding`），能当值传给别的函数 |
 | 别的参数（数、向量、结构体） | 一个 push constant 块，字段按参数的先后、std430 的布局 |
 | `b[i]`、`b[i] = v` | `llvm.spv.resource.getpointer`（StorageBuffer，addrspace(11)）+ load / store；不能取地址（`&b[i]` 报错：Vulkan 的 SPIR-V 是逻辑寻址，指针不能存、不能乱指） |
-| `b.len()` | 运行时数组的长度（`OpArrayLength`） |
-| `@shared var x: T;`（模块里，只在 GPU 的模块） | addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址 |
+| `b.len` | 还没有：LLVM 23.1.7 的 SPIR-V 后端只定义了 `OpArrayLength`、不生成它（`getdimensions` 是给图像的，2026-12-14 试过选不出指令），个数当参数传（等 push constant）；检查时报清楚 |
+| `@shared var x: T = undefined;`（模块里，只在 GPU 的模块） | addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址 |
 | `gpu.global_id()` / `local_id()` / `group_id()` / `num_groups()` | `#Vector(3, u32)`：`llvm.spv.thread.id` / `thread.id.in.group` / `group.id` / `num.workgroups` |
 | `gpu.barrier()` | `llvm.spv.group.memory.barrier.with.group.sync`（执行和工作组内存一起） |
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |
@@ -2767,7 +2767,7 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 - 缓冲的元素：数、向量、`@layout(.std430)` / `.scalar` 的结构体（和宿主那边一个定义，布局一样）。
 - 宿主那边的 `std.gpu`（Vulkan 1.3 的计算：选设备、缓冲、按 `.spv` 建管线、描述符集和 push constant、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调。
 - 测试：用例标 `// #tags: gpu`；本机的 Radeon 经 Vulkan 跑，CI 上用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑；有 `spirv-val` 时先验一遍出码。
-- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（Linux 的 SDK 先，Windows 等新编的 libLLVM）；② 宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例；
+- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；② 宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例；
   ③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
 
 ### 19.3 嵌入式：裸机（用户 2026-12-14 定写法）

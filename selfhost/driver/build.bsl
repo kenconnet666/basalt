@@ -172,6 +172,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     const al = b.al();
     if (b.opts.objects_to.len != 0) return .{ .ok = copy_objects(al, b.objs.items, b.opts.objects_to) };
     if (b.opts.compile_only or b.opts.dump_ir) return .{ .ok = true, .remarks = sorted_remarks(a, b.remarks.list.items) };
+    if (b.opts.target.is_gpu()) return b.gpu_output();
     if (b.opts.patch.len != 0) {
         var pr = link_patch(a, al, b.tc, b.objs.items, b.opts, b.ext());
         if (pr.ok) hot_info(a, &pr, &b.p, &b.w, b.on_reload);
@@ -339,7 +340,20 @@ const Builder = struct {
             return false;
         }
         if (opts.check_only) return true;
-        if (!p.tests and w.main == null) {
+        if (opts.target.is_gpu()) { // GPU 的模块：入口是 @kernel，没有 main（syntax.md 第 19.2 节）
+            var kernels: usize = 0;
+            for (w.functions.items) |f| {
+                if (f.kernel != null) kernels += 1;
+            }
+            if (w.main != null) {
+                io.eprintln($"error: {self.input}: a GPU module's entry points are '@kernel' functions, not main");
+                return false;
+            }
+            if (kernels == 0) {
+                io.eprintln($"error: {self.input} has no '@kernel' function (a GPU module's entry point)");
+                return false;
+            }
+        } else if (!p.tests and w.main == null) {
             io.eprintln($"error: {self.input} has no 'pub fn main() void'");
             return false;
         }
@@ -362,7 +376,7 @@ const Builder = struct {
         };
         // release 档交给 lld 做 ThinLTO（同 C++ 的驱动）：每个模块只跑 pre-link 的一半、出带摘要的 bitcode，内联和后半的优化在链接时跨模块做；
         // 插桩的（消毒器）要的是每个模块优化完的样子，照旧一个模块一个目标文件
-        self.thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir;
+        self.thin = opts.release and opts.sanitize == 0 and !opts.coverage and !opts.hot and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.target.is_gpu();
         // 插桩的（消毒器、覆盖率）和不插桩的分开放（同 C++ 的驱动）
         const hot_kind = if (!opts.hot) "" else if (opts.patch.len != 0) "_patch" else "_hot";
         // 交叉编译的（目标不是宿主）目录名前面加目标的短名字：aarch64-linux-debug
@@ -397,7 +411,7 @@ const Builder = struct {
         io.blocking().make_path(rt_dir) catch {};
         self.rt = RuntimeJob{ .arena = mem.Arena.init(self.a), .tc = self.tc, .t = opts.target, .cpu = self.cpu, .dir = rt_dir, .sanitize = opts.sanitize, .hot = opts.hot };
         self.rt_ok = true;
-        const links = !opts.compile_only and !opts.dump_ir and opts.objects_to.len == 0 and opts.patch.len == 0;
+        const links = !opts.compile_only and !opts.dump_ir and opts.objects_to.len == 0 and opts.patch.len == 0 and !opts.target.is_gpu(); // GPU：没有运行时
         self.rt_thread = if (links) (thread.spawn(self.a, .{ .name = "runtime" }, RuntimeJob.run, .{&self.rt}) catch null) else null;
         return true;
     }
@@ -433,6 +447,23 @@ const Builder = struct {
         if (opts.release and self.w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return false;
         if (self.plain) save_objects(al, self.fp_path, self.fp, self.objs.items);
         return true;
+    }
+
+    // GPU：各模块的 bitcode 链成一个、出 .spv（gpu_link）；没有运行时、C、链接器
+    fn gpu_output(self: *Builder) Result {
+        const al = self.al();
+        const opts = self.opts;
+        const out_dir = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}").!;
+        const spv = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out_dir}/bin/{self.kind}/{self.p.units.items[0].prefix}{self.suffix}.spv").!;
+        if (self.llvm_lib == null) { // 目标文件是上次的（没载 LLVM）
+            self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
+                io.eprintln($"error: can't load LLVM: {emit.failure_text(self.a, err)}");
+                return .{ .ok = false };
+            };
+            target.init(&self.llvm_lib.?.api);
+        }
+        if (!gpu_link(self.a, al, &self.llvm_lib.?, opts, self.objs.items, spv)) return .{ .ok = false };
+        return .{ .ok = true, .exe = mem.dupe(self.a, u8, spv).! };
     }
 
     const Linked = enum { linked, failed, stale }; // stale：上次的目标文件被缓存清理删掉了，要从头再来
@@ -810,7 +841,8 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     target.prepare(api, m, tm);
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release, .debug_info = true, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
@@ -844,6 +876,19 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         return null;
     }
     const instrument = if (work.fuzz_target != null) work.l.ext.fuzzer_coverage else null;
+    if (gpu) { // GPU：优化、出码在最后链成一个模块以后（gpu_link）；这里存没优化的 bitcode
+        const bc = target.take_buffer(api, a, api.write_bitcode_to_memory_buffer(m)) catch {
+            io.eprintln($"error: {path}: writing bitcode failed");
+            return null;
+        };
+        defer mem.free(a, bc);
+        io.write_atomic(io.blocking(), al, cached, bc) catch {
+            if (io.exists(io.blocking(), cached)) return cached;
+            io.eprintln($"error: can't write {cached}");
+            return null;
+        };
+        return cached;
+    }
     if (work.remarks) |r| work.l.ext.remarks(m, on_remark, r);
     const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = work.thin, .sanitize = opts.sanitize, .instrument });
     if (work.remarks != null) work.l.ext.remarks(m, null, null); // 不再引用 r
@@ -886,6 +931,82 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         return null;
     };
     return cached;
+}
+
+// GPU（syntax.md 第 19.2 节）：各模块的 bitcode 在进程里链成一个模块（SPIR-V 没有链接器的说法）；入口（带 hlsl.shader 的）以外的函数、
+// 全局变量改成内部的，函数标 alwaysinline（去掉 noinline / optnone）；跑 O2——Vulkan 的逻辑寻址要句柄、指针都是 SSA，
+// 内联、SROA 以后 SPIR-V 的后端才收得下（存储缓冲的句柄当参数传给别的函数时后端会崩，2026-12-14 试过）；出 .spv
+fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options, objs: []const []const u8, spv: []const u8) bool {
+    const api = &lib.api;
+    const ctx = api.context_create();
+    defer api.context_dispose(ctx);
+    var dest: ?*llvm.Module = null;
+    defer if (dest) |m| api.dispose_module(m);
+    for (objs) |o| {
+        const bytes = io.read_file(io.blocking(), al, o) catch {
+            io.eprintln($"error: can't read {o}");
+            return false;
+        };
+        const buf = api.create_memory_buffer_with_memory_range_copy(bytes.ptr, bytes.len, "module");
+        defer api.dispose_memory_buffer(buf);
+        var m: ?*llvm.Module = null;
+        if (api.parse_bitcode_in_context2(ctx, buf, &m) != 0 or m == null) {
+            io.eprintln($"error: {o}: can't read the bitcode (a compiler bug)");
+            return false;
+        }
+        if (dest == null) {
+            dest = m;
+        } else if (api.link_modules2(dest, m) != 0) { // 链完 m 就没了
+            io.eprintln($"error: linking the GPU modules failed (a compiler bug)");
+            return false;
+        }
+    }
+    const m = dest orelse return false;
+    const inline_kind = api.get_enum_attribute_kind_for_name("alwaysinline", 12);
+    const noinline_kind = api.get_enum_attribute_kind_for_name("noinline", 8);
+    const optnone_kind = api.get_enum_attribute_kind_for_name("optnone", 7);
+    const fn_index: u32 = 0xFFFF_FFFF; // LLVMAttributeFunctionIndex
+    var f = api.get_first_function(m);
+    while (f) |fx| : (f = api.get_next_function(fx)) {
+        if (api.is_declaration(fx) != 0) continue;
+        if (api.get_string_attribute_at_index(fx, fn_index, "hlsl.shader", 11) != null) continue; // 入口
+        api.set_linkage(fx, .internal);
+        api.remove_enum_attribute_at_index(fx, fn_index, noinline_kind);
+        api.remove_enum_attribute_at_index(fx, fn_index, optnone_kind);
+        api.add_attribute_at_index(fx, fn_index, api.create_enum_attribute(ctx, inline_kind, 0));
+    }
+    var g = api.get_first_global(m);
+    while (g) |gx| : (g = api.get_next_global(gx)) {
+        if (api.is_declaration(gx) == 0) api.set_linkage(gx, .internal);
+    }
+    const tm = target.machine(api, opts.target, "", true) catch {
+        io.eprintln($"error: no {opts.target.name()} target in LLVM (Windows needs the libLLVM with every target: .github/workflows/llvm-dylib.yml)");
+        return false;
+    };
+    defer api.dispose_target_machine(tm);
+    target.optimize(api, m, tm, .{ .release = true, .thin_lto = false, .sanitize = 0, .instrument = null }) catch {
+        io.eprintln($"error: the optimizer failed on the GPU module");
+        return false;
+    };
+    var why: ?[*:0]u8 = null;
+    const bad = api.verify_module(m, .return_status, &why) != 0;
+    if (why) |x| {
+        if (bad) io.eprintln($"error: invalid GPU IR (a compiler bug): {c.span(x)}");
+        api.dispose_message(x);
+    }
+    if (bad) return false;
+    if (opts.emit_llvm) write_ll(a, api, m, spv);
+    const bytes = target.emit_object(api, a, m, tm) catch {
+        io.eprintln($"error: emitting SPIR-V failed");
+        return false;
+    };
+    defer mem.free(a, bytes);
+    io.blocking().make_path(io.path.parent(spv)) catch {};
+    io.write_atomic(io.blocking(), al, spv, bytes) catch {
+        io.eprintln($"error: can't write {spv}");
+        return false;
+    };
+    return true;
 }
 
 // @vectorize(.require)（release 档）：有这种循环的模块照“一个模块一个目标文件”的管线另外优化一遍（不出目标文件，只为收向量化的备注；

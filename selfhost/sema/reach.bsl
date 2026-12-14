@@ -299,3 +299,22 @@ pub fn report_escapes(w: *World) void {
     }
     w.escapes.items = w.escapes.items[0..0];
 }
+
+// GPU 的模块（syntax.md 第 19.2 节）：生成只要从 @kernel 走得到的函数——std 里查过体的别的函数、全局变量不生成
+// （它们用的写法 Vulkan 的 SPIR-V 不收：字符串常量、threadlocal、调运行时）
+pub fn gpu_live(w: *World) void {
+    var work: List(*hir.Function) = .{};
+    defer work.deinit(w.a);
+    const walk = Walk{ .w, .visit = |f| {
+        if (!w.gpu_live.contains(f)) {
+            _ = w.gpu_live.put(w.a, f).!;
+            work.push(w.a, f).!;
+        }
+    } };
+    for (w.functions.items) |f| {
+        if (f.kernel != null) walk.visit(f);
+    }
+    while (work.pop()) |f| {
+        if (f.body) |bd| walk_block(&walk, bd);
+    }
+}
