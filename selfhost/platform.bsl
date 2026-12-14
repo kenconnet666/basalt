@@ -15,12 +15,25 @@ import std.core.collections.{List};
 pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el }; // riscv64 以后的：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
+// Linux 上的 C 库：glibc，或者 musl（Alpine 这些；自己定的：静态链接，同 Rust、Zig 的 musl 目标，程序拷到哪台 Linux 都能跑）
+pub const Libc = enum { gnu, musl };
+
 pub const Target = struct {
     arch: Arch,
     os: Os,
+    libc: Libc = .gnu, // 只对 Linux 有意义
 
     // clang / LLVM 的三元组（Windows 只用 llvm-mingw：*-w64-windows-gnu）
     pub fn triple(self: Target) [*:0]const u8 {
+        if (self.libc == .musl) return switch (self.arch) {
+            .x86_64 => "x86_64-linux-musl",
+            .aarch64 => "aarch64-linux-musl",
+            .riscv64 => "riscv64-linux-musl",
+            .loongarch64 => "loongarch64-linux-musl",
+            .powerpc64le => "powerpc64le-linux-musl",
+            .s390x => "s390x-linux-musl",
+            .mips64el => "mips64el-linux-musl",
+        };
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
                 .windows => "x86_64-w64-windows-gnu",
@@ -147,6 +160,8 @@ pub const Target = struct {
     // C 库有四精度（f128）的数学函数：x86_64 的 glibc 有 sqrtf128 这些；aarch64 的 Linux、安卓（bionic）上 long double 就是四精度，
     // LLVM 调 sqrtl。Windows 的 UCRT / mingw、macOS 的 libSystem 都没有（检查器对 f128 的 #sqrt 这类报错，自己定的：不模拟）
     pub fn has_quad_math(self: Target) bool {
+        // musl 没有 sqrtf128 这些：只有 long double 就是四精度的架构上有（sqrtl）；x86_64 的是 x87 的 80 位、powerpc64le 的是 double
+        if (self.libc == .musl) return self.arch != .x86_64 and self.arch != .powerpc64le;
         return self.os == .linux or self.os == .android;
     }
 
@@ -195,6 +210,7 @@ pub const Target = struct {
 
     // 短名字：缓存、产物的目录用（x86_64-windows、aarch64-linux）
     pub fn name(self: Target) []const u8 {
+        if (self.libc == .musl) return span_z(self.triple()); // x86_64-linux-musl
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
                 .windows => "x86_64-windows",
@@ -233,7 +249,11 @@ pub const Target = struct {
     }
 
     pub fn eql(self: Target, o: Target) bool {
-        return self.arch == o.arch and self.os == o.os;
+        return self.arch == o.arch and self.os == o.os and self.libc == o.libc;
+    }
+
+    pub fn is_musl(self: Target) bool {
+        return self.libc == .musl;
     }
 };
 
@@ -356,6 +376,9 @@ pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if
 
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
+// --target= 认的短名字（报错、用法说明里列；也认完整的三元组，见 parse）。别的 Linux 架构加 -musl 同样认
+pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android";
+
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
         const a = s[0 .. s.index_of("-") orelse s.len];
@@ -369,7 +392,7 @@ pub fn parse(s: []const u8) ?Target {
     while (parts.next()) |p| {
         if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x 只做 Linux
         if (p == "windows") return .{ .arch, .os = .windows };
-        if (p == "linux") return .{ .arch, .os = .linux };
+        if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl")) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };
     }
     return null;
@@ -380,6 +403,10 @@ test "平台：--target 的写法" {
     try #expect(parse("aarch64-linux-gnu").?.eql(.{ .arch = .aarch64, .os = .linux }));
     try #expect(parse("arm64-linux").?.eql(.{ .arch = .aarch64, .os = .linux }));
     try #expect(parse("x86_64-linux").?.name() == "x86_64-linux");
+    try #expect(parse("x86_64-linux-musl").?.name() == "x86_64-linux-musl" and parse("aarch64-alpine-linux-musl").?.is_musl() and !parse("x86_64-linux-gnu").?.is_musl());
+    try #expect(!parse("x86_64-linux-musl").?.eql(.{ .arch = .x86_64, .os = .linux }));
+    var names = known.split(", "); // 列出来的都认得、名字照原样回来
+    while (names.next()) |n| try #expect(parse(n).?.name() == n);
     try #expect(parse("riscv64-linux-gnu").?.eql(.{ .arch = .riscv64, .os = .linux }));
     try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
     try #expect(parse("loongarch64-linux-gnu").?.name() == "loongarch64-linux");

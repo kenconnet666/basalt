@@ -1039,6 +1039,7 @@ fn target_args(al: mem.Allocator, t: platform.Target, cpu: platform.Cpu, argv: *
     // 生成的 basalt 代码一直带 uwtable
     argv.push(al, "-fasynchronous-unwind-tables").!;
     if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
+    if (toolchain.musl(t)) |m| argv.append_slice(al, &.{ "-nostdinc", "-isystem", m.include, "-isystem", m.clang_include }).!; // 只用 musl 的头文件
 }
 
 fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, hot: bool, out: *List([]const u8)) bool {
@@ -1409,6 +1410,16 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. ^4]}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
         argv.append_slice(al, &.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" }).!;
+    } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
+        const m = toolchain.musl(t) orelse {
+            io.eprintln($"error: no musl C library for {t.name()} (install musl-dev, or point BASALT_MUSL_SYSROOT at an Alpine root with musl-dev)");
+            return false;
+        };
+        argv.append_slice(al, &.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}").!, fmt.alloc_print(al, $"-B{m.lib}").! }).!;
+        if (m.unwind) |u| argv.push(al, u).!; // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
+        argv.push(al, "-lc").!;
+        if (m.builtins) |b| argv.push(al, b).!;
+        if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
     } else {
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-lm" }).!;
         if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;

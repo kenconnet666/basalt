@@ -1,5 +1,6 @@
 // 运行时载进来的动态库（std.md 第 5 节，c.Library）：按名字取出导出的函数、照 C 的调用约定调；
 // 库没有是 not_found、符号没有是 null
+// #not: musl（musl 的目标静态链接，不能 dlopen）
 // #output: abs 7, strlen 5
 // #output: missing symbol null
 // #output: missing library not_found

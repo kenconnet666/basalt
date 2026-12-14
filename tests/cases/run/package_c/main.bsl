@@ -1,5 +1,6 @@
 // export 给 C（syntax.md 第 17.6 节）：C 调 basalt 的 export fn 走按 C 约定的转接函数；basalt 调 C 按 clang 算的传法；
 // import 包里起名的 C 头文件模块（声明翻成 basalt，static inline 经 C 包装，宏成了常量）
+// #not: musl（包里有 C++ 的源码，musl 的目标没有 C++ 的标准库）
 // #output: twice 3.0 8.0
 // #output: sum 257
 // #output: geo 1.50 2.25 3 2.5 geo 5 42

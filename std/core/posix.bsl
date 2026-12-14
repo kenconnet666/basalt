@@ -79,31 +79,25 @@ pub const o_append: i32 = if (darwin or mips) 0x8 else 0x400;
 pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
 pub const at_fdcwd: i32 = if (darwin) -2 else -100;
 
-// 按偏移读写：glibc 的 64 位名字（off_t 就是 64 位的那份），macOS 的 off_t 本来就是 64 位
+// 按偏移读写：64 位的系统上 off_t 都是 64 位的，pread 就是 pread64（musl 1.2.4 起没有 pread64 这些 LFS64 的名字了）
 pub fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
-    if (darwin) {
-        return darwin_pread(fd, buf, n, off);
-    } else if (linux) {
-        return pread64(fd, buf, n, off);
+    if (darwin or linux) {
+        return c_pread(fd, buf, n, off);
     } else {
         return -1;
     }
 }
 
 pub fn pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
-    if (darwin) {
-        return darwin_pwrite(fd, data, n, off);
-    } else if (linux) {
-        return pwrite64(fd, data, n, off);
+    if (darwin or linux) {
+        return c_pwrite(fd, data, n, off);
     } else {
         return -1;
     }
 }
 
-extern fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
-extern fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
-@link_name("pread") extern fn darwin_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
-@link_name("pwrite") extern fn darwin_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
+@link_name("pread") extern fn c_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
+@link_name("pwrite") extern fn c_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
 
 // 带 CLOEXEC 的管道（子进程不继承）：Linux 的 pipe2；macOS 没有，pipe 以后两头各 fcntl(F_SETFD, FD_CLOEXEC)
 pub fn pipe_cloexec(fds: *[2]i32) i32 {

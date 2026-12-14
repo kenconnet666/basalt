@@ -553,6 +553,48 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
 #endif
 }
 
+// 出事时的 PC 和帧指针；frame_below：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16），
+// 不是的话指着 { 上一个 fp, 返回地址 }（x86_64、AArch64）。别的架构不走帧指针（返回 false）
+static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, bool *frame_below) {
+    *frame_below = false;
+#if defined(__APPLE__) && defined(__aarch64__)
+    *pc = (uintptr_t)uc->uc_mcontext->__ss.__pc, *fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
+#elif defined(__APPLE__) && defined(__x86_64__)
+    *pc = (uintptr_t)uc->uc_mcontext->__ss.__rip, *fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
+#elif defined(__aarch64__)
+    *pc = (uintptr_t)uc->uc_mcontext.pc, *fp = (uintptr_t)uc->uc_mcontext.regs[29];
+#elif defined(__x86_64__)
+    *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+#elif defined(__riscv)
+    *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *frame_below = true; // s0
+#elif defined(__loongarch__)
+    *pc = (uintptr_t)uc->uc_mcontext.__pc, *fp = (uintptr_t)uc->uc_mcontext.__gregs[22], *frame_below = true; // fp（r22）
+#else
+    (void)uc, (void)pc, (void)fp;
+    return false;
+#endif
+    return true;
+}
+
+// 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
+// 对不上就停（读到坏地址时崩溃处理再进来一次，按 bs_in_crash 直接退出，打了的那些留着）
+static uint32_t bs_walk_frames(const ucontext_t *uc, void **pcs, uint32_t max) {
+    uintptr_t pc, fp;
+    bool below;
+    if (!bs_signal_pc_fp(uc, &pc, &fp, &below)) return 0;
+    uint32_t n = 0;
+    pcs[n++] = (void *)(pc + 1); // 同返回地址的写法（bs_symbolize 统一减一）
+    while (n < max && fp != 0 && (fp & 7) == 0) {
+        const uintptr_t *f = (const uintptr_t *)(below ? fp - 16 : fp);
+        uintptr_t next = f[0], ra = f[1];
+        if (ra == 0) break;
+        pcs[n++] = (void *)ra;
+        if (next <= fp || next - fp > ((uintptr_t)1 << 24)) break;
+        fp = next;
+    }
+    return n;
+}
+
 static _Thread_local volatile sig_atomic_t bs_in_crash; // 这个线程正在报崩溃
 
 static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
@@ -574,6 +616,17 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     bs_crash_header(what, bs_current_test);
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 0); // 经信号帧往上走到出事的函数
+    // 展开器没跨过信号帧（静态链接的 musl：sigreturn 的跳板没有展开信息）：出事的 PC 不在里面，改按帧指针从出事时的上下文走
+    uintptr_t fault_pc = 0, fault_fp = 0;
+    bool below;
+    if (bs_signal_pc_fp(uc, &fault_pc, &fault_fp, &below)) {
+        bool crossed = false;
+        for (uint32_t i = 0; i < n; i++) crossed = crossed || (uintptr_t)pcs[i] - 1 == fault_pc;
+        if (!crossed) {
+            uint32_t m = bs_walk_frames(uc, pcs, 64);
+            if (m != 0) n = m;
+        }
+    }
     bs_print_frames(pcs, n, false);
     _exit(102);
 }
