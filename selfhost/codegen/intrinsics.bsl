@@ -140,7 +140,11 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .fma => return .{ .a = e.call_intrinsic("llvm.fma", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) },
         .rotl, .rotr => return .{ .a = e.call_intrinsic(if (it.op == .rotl) "llvm.fshl" else "llvm.fshr", &.{api.type_of(a0)}, &.{ a0, a0, v[1].a }) },
         .clmul => { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 x86 的 pclmulqdq（+pclmul）、aarch64 的 pmull（+aes 里）
-            if (api.get_int_type_width(api.type_of(a0)) > 64) add_target_feature(e, if (e.opts.platform.arch == .aarch64) "+aes" else "+pclmul");
+            if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
+                .x86_64 => add_target_feature(e, "+pclmul"),
+                .aarch64 => add_target_feature(e, "+aes"),
+                .riscv64 => {}, // Zbc 不在 RV64GC 里：LLVM 自己展开
+            };
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
         .aes_round, .aes_last_round, .aes_inv_round, .aes_inv_last_round, .aes_inv_mix, .aes_keygen_assist => {
@@ -315,10 +319,10 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         return .{};
     }
     if (it.op == .spin_hint) { // x86 的 pause；aarch64 用 isb sy（同 Rust 的 spin_loop：yield 在很多核上什么都不做）
-        if (e.opts.platform.arch == .aarch64) {
-            _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)});
-        } else {
-            _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{});
+        switch (e.opts.platform.arch) {
+            .x86_64 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
+            .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
+            .riscv64 => {}, // pause 是 Zihintpause，不在 RV64GC 里：什么都不发
         }
         return .{};
     }
@@ -382,6 +386,7 @@ fn from_mem(e: *Emitter, m: *llvm.Value, mt: *llvm.Type, vt: *llvm.Type) *llvm.V
 
 // #cpu_supports("avx2")：compiler-rt / libgcc 启动时填的 __cpu_model.features[0] 和 __cpu_features2[0..3]（同 clang 的 __builtin_cpu_supports）
 pub fn cpu_supports(e: *Emitter, feature: []const u8) *llvm.Value {
+    if (e.opts.platform.arch == .riscv64) return e.bool_const(false); // 还没问 riscv_hwprobe（移植中）：RV64GC 以外的当没有
     if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；runtime/basalt_rt.c 的 bs_cpu_has_arm）
         const id = arm_feature_index(feature) orelse return e.bool_const(false);
         const i32_t = e.int_t(32);

@@ -318,14 +318,28 @@ pub const Emitter = struct {
 
     // 指令集标在模块里每个定义上（同 clang 的 -march、C++ 版）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2——
     // 漏标的函数（C 的 main、测试 / 模糊测试的入口、转接函数）按 SSE 传 <16 x float> 这类参数，和按 AVX2 收的一边对不上（2026-12-12 run/math 的崩溃）
+    // riscv64 另外标 target-features（generic-rv64 本身不带扩展；RV64GC 加上 @target 的）和模块的 target-abi（lp64d）：
+    // 同 clang，ThinLTO 在 lld 里生成时只看它们，漏了就按软浮点出、lld 不链浮点 ABI 不一样的目标文件（2026-12-13 移植 riscv64）
     fn stamp_cpu(self: *Emitter) void {
         const api = self.api;
         const key = "target-cpu";
+        const fkey = "target-features";
+        const base: []const u8 = c.span(self.opts.platform.features());
         var f = api.get_first_function(self.m);
         while (f) |func| : (f = api.get_next_function(func)) {
             if (api.is_declaration(func) != 0) continue;
             if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, (self.opts.cpu orelse platform.default_cpu(self.opts.platform)).name);
+            if (base.len == 0) continue;
+            if (api.get_string_attribute_at_index(func, attribute_function_index, fkey.ptr, fkey.len as u32)) |old| {
+                var n: u32 = 0;
+                const extra = api.get_string_attribute_value(old, &n).?[0..n];
+                self.str_attr(func, fkey, fmt.alloc_print(self.names.allocator(), $"{base},{extra}").!);
+            } else {
+                self.str_attr(func, fkey, base);
+            }
         }
+        const abi: []const u8 = c.span(self.opts.platform.abi());
+        if (abi.len != 0) api.add_module_flag(self.m, .error_, "target-abi", 10, api.md_string_in_context2(self.ctx, abi.ptr, abi.len));
     }
 
     // 入口模块（0）：C 的 main（测试构建的入口表是下一步）、debug 档的调试表
@@ -2352,6 +2366,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
                 const ct = x.coerce.?;
                 const parts = if (x.flatten) e.api.count_struct_element_types(ct) else 1;
                 for (0..parts) |j| {
+                    if (x.flatten and cabi.is_padding(e, x.padded, e.api.struct_get_type_at_index(ct, j as u32))) continue;
                     if (n > 0) out.append_slice(al, ", ").!;
                     n += 1;
                     type_text(e, if (x.flatten) e.api.struct_get_type_at_index(ct, j as u32) else ct, out);

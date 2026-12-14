@@ -33,6 +33,7 @@ pub const Arg = struct {
     zext: bool = false,
     align: u32 = 0, // indirect 的对齐
     stack_align: u32 = 0, // direct 的参数放到栈上时的对齐（AAPCS64 的 HFA：alignstack）
+    padded: bool = false, // flatten 的结构体里有 [N x i8] 的填充：拆参数时跳过它们（RISC-V 的浮点结构体，同 clang 的 CoerceAndExpand）
 };
 
 // 一个签名的传法和它在 IR 里排出来的样子
@@ -45,13 +46,15 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；Windows 的 arm64 以后加
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+// lp64d：Linux 的 riscv64；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
 // 目标平台用哪套 C 的调用约定
 pub fn abi_of(t: platform.Target) Target {
     return switch (t.arch) {
         .x86_64 => if (t.os == .windows) .win64 else .sysv, // Intel 的 macOS 也是 SysV
         .aarch64 => if (t.os == .macos) .darwin_arm64 else .aapcs64,
+        .riscv64 => .lp64d,
     };
 }
 
@@ -699,6 +702,151 @@ fn only_pointers(e: *Emitter, t: *Type) bool {
     }
 }
 
+// ---------------------------------------------------------------- RISC-V 的 LP64D（Linux 的 riscv64；同 clang 的 RISCVABIInfo，XLEN = FLEN = 64）
+// 参数按 a0～a7、fa0～fa7 分（regs 记着还剩几个）：固定参数里 64 位以内的浮点有浮点寄存器就放；一两个浮点、一浮点一整数的结构体
+// 两类寄存器都够时拆开放（字段照它们在结构体里的偏移，中间的填充不传）；别的 16 字节以内的按一两个 i64（对齐 16 的按 i128）走整数寄存器，
+// 更大的调用方拷一份传地址、返回经 sret。64 位以内的整数一律扩展到 64 位，32 位的不论有无符号都是符号扩展（RV64 的规矩）。
+// 变参：浮点也走整数寄存器，对齐 16 的占一对（从偶数号起，可能空一个）
+const Regs = struct { gpr: u32, fpr: u32 };
+
+fn lp64d(e: *Emitter, t: *Type, fixed: bool, regs: *Regs) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const bits = e.size_of(t) * 8;
+    if (fixed and t.data == .float and bits <= 64 and regs.fpr > 0) {
+        regs.fpr -= 1;
+        return .{ .kind = .direct, .coerce = e.value_type(t) };
+    }
+    if (fixed and t.data == .struct_) {
+        var fp = FpPair{};
+        if (fp_pair(e, t, 0, &fp) and fp.n > 0 and !(fp.n == 1 and !fp.float[0])) {
+            var need_gpr: u32 = 0;
+            var need_fpr: u32 = 0;
+            for (0..fp.n) |k| {
+                if (fp.float[k]) need_fpr += 1 else need_gpr += 1;
+            }
+            if (need_gpr <= regs.gpr and need_fpr <= regs.fpr) {
+                regs.gpr -= need_gpr;
+                regs.fpr -= need_fpr;
+                return fp_pair_arg(e, &fp);
+            }
+        }
+    }
+    const al_bits = e.align_of(t) * 8;
+    var need: u32 = 1;
+    if (!fixed and al_bits == 128) {
+        need = 2 + regs.gpr % 2;
+    } else if (bits > 64 and bits <= 128) {
+        need = 2;
+    }
+    regs.gpr -= #min(need, regs.gpr);
+    if (!aggregate(t) and t.data != .vector) {
+        if (rv_extend(t, e.value_type(t))) |x| return x;
+        return .{ .kind = .direct, .coerce = e.value_type(t) };
+    }
+    if (e.size_of(t) == 0) return .{ .kind = .ignore };
+    if (bits <= 64) return .{ .kind = .direct, .coerce = e.int_t(64) };
+    if (bits <= 128) return .{ .kind = .direct, .coerce = if (al_bits == 128) e.int_t(128) else e.api.array_type2(e.int_t(64), 2) };
+    return .{ .kind = .indirect, .align = e.align_of(t) }; // 参数：调用方拷一份传地址（不按值压栈）；返回：sret
+}
+
+// 64 位以内的整数（bool、错误集、枚举照它们的整数）：有符号的、32 位的符号扩展，别的零扩展
+fn rv_extend(t: *Type, ct: *llvm.Type) ?Arg {
+    switch (t.data) {
+        .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
+        .struct_ => |st| return if (st.backing) |bt| rv_extend(bt, ct) else null,
+        .int, .enum_ => {
+            const it = types.int_repr(t).?.data.int;
+            if (it.bits >= 64) return null;
+            const sg = it.is_signed or it.bits == 32;
+            return .{ .kind = .extend, .coerce = ct, .sext = sg, .zext = !sg };
+        },
+        else => return null,
+    }
+}
+
+// 浮点调用约定能拆开放的结构体：最多两个叶子（整数不超过 64 位、浮点不超过 64 位，两个整数不行），记下类型、偏移、是不是浮点
+const FpPair = struct {
+    n: u32 = 0,
+    ty: [2]*llvm.Type = undefined,
+    off: [2]u64 = undefined,
+    float: [2]bool = undefined,
+};
+
+fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
+    switch (t.data) {
+        .float, .int, .enum_, .bool_ => {
+            const is_float = t.data == .float;
+            if (e.size_of(t) * 8 > 64) return false;
+            if (!is_float and fp.n == 1 and !fp.float[0]) return false; // 两个整数：不算
+            if (fp.n == 2) return false;
+            fp.ty[fp.n] = e.value_type(t);
+            fp.off[fp.n] = off;
+            fp.float[fp.n] = is_float;
+            fp.n += 1;
+            return true;
+        },
+        .array => |a| {
+            const step = e.size_of(a.elem);
+            for (0..a.len) |i| {
+                if (!fp_pair(e, a.elem, off + i * step, fp)) return false;
+            }
+            return true;
+        },
+        .struct_ => |st| {
+            if (st.backing != null) return false; // 位域的结构体：不拆
+            var fs: List(Field) = .{};
+            defer fs.deinit(e.a);
+            if (!fields(e, t, &fs)) return false;
+            for (fs.items) |f| {
+                const ft = f.ty orelse return false;
+                if (!fp_pair(e, ft, off + f.off, fp)) return false;
+            }
+            return true;
+        },
+        else => return false, // 指针、联合、切片……：不拆（clang 只认整数、浮点和它们组成的记录、数组）
+    }
+}
+
+// 拆开放的结构体的传法：按字段的偏移排成一个结构体（第一个字段前、两个字段中间的空当填 [N x i8]），拆参数时跳过填充
+fn fp_pair_arg(e: *Emitter, fp: *const FpPair) Arg {
+    var elts: List(?*llvm.Type) = .{};
+    defer elts.deinit(e.a);
+    var padded = false;
+    var packed = false;
+    if (fp.off[0] != 0) {
+        elts.push(e.a, e.api.array_type2(e.int_t(8), fp.off[0])).!;
+        padded = true;
+    }
+    elts.push(e.a, fp.ty[0]).!;
+    if (fp.n == 2) {
+        const al2 = e.api.abi_alignment_of_type(e.dl, fp.ty[1]) as u64;
+        const end1 = fp.off[0] + e.api.store_size_of_type(e.dl, fp.ty[0]);
+        const natural = (end1 + al2 - 1) / al2 * al2;
+        var pad: u64 = 0;
+        if (fp.off[1] > natural) {
+            pad = fp.off[1] - natural;
+        } else if (fp.off[1] != al2 and fp.off[1] > end1) {
+            pad = fp.off[1] - end1;
+        }
+        packed = fp.off[1] % al2 != 0;
+        if (pad != 0) {
+            elts.push(e.a, e.api.array_type2(e.int_t(8), pad)).!;
+            padded = true;
+        }
+        elts.push(e.a, fp.ty[1]).!;
+    }
+    const ct = e.api.struct_type_in_context(e.ctx, elts.items.ptr, elts.items.len as u32, if (packed or fp.off[0] != 0) 1 else 0);
+    return .{ .kind = .direct, .coerce = ct, .flatten = true, .padded };
+}
+
+// 拆参数时这个元素是不是填充（padded 的结构体里的 [N x i8]）
+pub fn is_padding(e: *Emitter, padded: bool, et: *llvm.Type) bool {
+    return padded and e.api.get_type_kind(et) == .array;
+}
+
 // ---------------------------------------------------------------- 一个签名的传法
 
 // 签名按 C 的约定排好（同一个签名只排一次）；到不了 C 的给 null
@@ -718,6 +866,17 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
         const darwin = abi == .darwin_arm64;
         ret = aapcs(e, ft.ret, true, darwin);
         for (ft.params, 0..) |p, i| args[i] = aapcs(e, p, false, darwin);
+    } else if (abi == .lp64d) {
+        var ret_regs = Regs{ .gpr = 2, .fpr = 2 }; // 返回值和参数规矩一样，放 a0 / a1、fa0 / fa1
+        ret = lp64d(e, ft.ret, true, &ret_regs);
+        // 返回值整个按结构体类型返回（不拆）：带填充的浮点结构体（第二个字段有超常的对齐）会把填充也分进寄存器，
+        // 先退回整数的传法（已知的限制：和 C 对不上，很少见；要按 clang 的 CoerceAndExpand 返回去掉填充的类型）
+        if (ret.padded) {
+            ret_regs = .{ .gpr = 2, .fpr = 0 };
+            ret = lp64d(e, ft.ret, true, &ret_regs);
+        }
+        var regs = Regs{ .gpr = if (ret.kind == .indirect) 7 else 8, .fpr = 8 }; // sret 的地址占 a0
+        for (ft.params, 0..) |p, i| args[i] = lp64d(e, p, true, &regs); // 变参的部分检查时按 C 的默认提升做好了、直接传
     } else {
         ret = sysv_ret(e, ft.ret);
         var free_int: u32 = if (ret.kind == .indirect) 5 else 6; // sret 的地址占一个整数寄存器
@@ -754,7 +913,10 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
             .direct, .extend => {
                 const ct = x.coerce.?;
                 if (x.flatten) {
-                    for (0..e.api.count_struct_element_types(ct)) |j| params.push(e.a, e.api.struct_get_type_at_index(ct, j as u32)).!;
+                    for (0..e.api.count_struct_element_types(ct)) |j| {
+                        const et = e.api.struct_get_type_at_index(ct, j as u32);
+                        if (!is_padding(e, x.padded, et)) params.push(e.a, et).!;
+                    }
                 } else {
                     params.push(e.a, ct).!;
                 }
@@ -798,7 +960,7 @@ fn add(e: *Emitter, f: *llvm.Value, call: bool, k: u32, at: *llvm.Attribute) voi
 // ---------------------------------------------------------------- 生成
 
 // 内存里的值（addr，类型 t）按 coerce 的样子取出来（同 clang 的 CreateCoercedLoad）：coerce 比它大时经一块临时内存；拆开的一个一个取
-fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, addr0: *llvm.Value, t: *Type, out: *List(?*llvm.Value)) void {
+fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm.Value, t: *Type, out: *List(?*llvm.Value)) void {
     const api = e.api;
     var addr = addr0;
     const size = e.size_of(t);
@@ -813,6 +975,7 @@ fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, addr0: *llvm.Value, t: *Ty
     if (flatten) {
         for (0..api.count_struct_element_types(ct)) |j| {
             const et = api.struct_get_type_at_index(ct, j as u32);
+            if (is_padding(e, padded, et)) continue;
             const l = api.build_load2(e.b, et, api.build_struct_gep2(e.b, ct, addr, j as u32, ""), "");
             api.set_alignment(l, common_align(al, api.offset_of_element(e.dl, ct, j as u32)));
             out.push(e.a, l).!;
@@ -825,7 +988,7 @@ fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, addr0: *llvm.Value, t: *Ty
 }
 
 // 反过来：按 coerce 传进来 / 返回来的值放进内存（addr，类型 t）
-fn c_store(e: *Emitter, ct: *llvm.Type, flatten: bool, vals: []const ?*llvm.Value, addr: *llvm.Value, t: *Type) void {
+fn c_store(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, vals: []const ?*llvm.Value, addr: *llvm.Value, t: *Type) void {
     const api = e.api;
     const size = e.size_of(t);
     const cal = api.abi_alignment_of_type(e.dl, ct);
@@ -833,9 +996,12 @@ fn c_store(e: *Emitter, ct: *llvm.Type, flatten: bool, vals: []const ?*llvm.Valu
     const dst = if (via) c_temp(e, ct) else addr;
     const al = if (via) cal else #min(e.align_of(t), cal);
     if (flatten) {
-        for (vals, 0..) |v, j| {
-            const s = api.build_store(e.b, v, api.build_struct_gep2(e.b, ct, dst, j as u32, ""));
+        var k: usize = 0; // vals 只有不是填充的那几个
+        for (0..api.count_struct_element_types(ct)) |j| {
+            if (is_padding(e, padded, api.struct_get_type_at_index(ct, j as u32))) continue;
+            const s = api.build_store(e.b, vals[k], api.build_struct_gep2(e.b, ct, dst, j as u32, ""));
             api.set_alignment(s, common_align(al, api.offset_of_element(e.dl, ct, j as u32)));
+            k += 1;
         }
     } else {
         const s = api.build_store(e.b, vals[0], dst);
@@ -851,11 +1017,13 @@ fn common_align(al: u32, off: u64) u32 {
     return a as u32;
 }
 
-// 每个参数、返回值都是直接传（或者不传）、不带符号 / 零扩展：C 和 basalt 之间的传法一样
+// 按 C 的约定调进来可以直接到 basalt 的函数：每个参数、返回值都是直接传（或者不传），返回值不要扩展。
+// 参数要符号 / 零扩展的不碍事（IR 的类型不变）：C 的调用方多给的高位 basalt 这边不看（只有 bool 标 zeroext，C 的也是）——
+// RV64 的 u32 参数都要符号扩展，不放宽的话经 *fn 的调用全走转接函数、#tail 也没法一路尾调用下去
 fn plain(l: *const Lower) bool {
     if (l.ret.kind == .indirect or l.ret.kind == .extend or l.ret.sext or l.ret.zext) return false;
     for (l.args) |x| {
-        if (x.kind == .indirect or x.kind == .extend or x.sext or x.zext or x.flatten) return false;
+        if (x.kind == .indirect or x.flatten) return false;
     }
     return true;
 }
@@ -893,7 +1061,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         switch (ca.kind) {
             .direct, .extend => {
                 vals.clear();
-                c_load(e, ca.coerce.?, ca.flatten, tmp, x.ty, &vals);
+                c_load(e, ca.coerce.?, ca.flatten, ca.padded, tmp, x.ty, &vals);
                 for (vals.items, 0..) |v, j| args.items[l.first[i] + j] = v;
             },
             .indirect => args.items[l.first[i]] = tmp, // 已经是一份拷贝：Win64 上被调的可以改它，SysV 的 byval 由后端再压栈
@@ -912,7 +1080,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     var res = sret;
     if (l.ret.kind == .direct or l.ret.kind == .extend) {
         res = if (dst != null and e.cat(ret_type) == .aggregate) dst.? else e.new_slot(ret_type, "cret");
-        c_store(e, l.ret.coerce.?, false, &.{ci}, res.?, ret_type);
+        c_store(e, l.ret.coerce.?, false, false, &.{ci}, res.?, ret_type);
     }
     const r = res orelse return .{};
     if (e.cat(ret_type) == .aggregate) {
@@ -960,7 +1128,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
             if (ca.kind != .ignore) {
                 vals.clear();
                 for (0..l.count[i]) |j| vals.push(e.a, api.get_param(cf, l.first[i] + j as u32)).!;
-                c_store(e, ca.coerce.?, ca.flatten, vals.items, slot, pt);
+                c_store(e, ca.coerce.?, ca.flatten, ca.padded, vals.items, slot, pt);
             }
         }
         switch (e.cat(pt)) {
@@ -992,7 +1160,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
             _ = api.build_ret_void(e.b);
         } else {
             vals.clear();
-            c_load(e, l.ret.coerce.?, false, ret_slot.?, rt, &vals);
+            c_load(e, l.ret.coerce.?, false, false, ret_slot.?, rt, &vals);
             _ = api.build_ret(e.b, vals.items[0]);
         }
     }
