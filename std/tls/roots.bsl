@@ -10,8 +10,6 @@ Windows 只读本机存储里现有的根：系统按需从 Windows Update 补�
 这里还没做；缺了的可以 add_pem 自己加）。
 *//
 
-import builtin;
-import std.io;
 import std.core.mem;
 import std.core.base64;
 import std.core.collections.{List};
@@ -74,54 +72,11 @@ pub const RootStore = struct {
     pub fn system(a: mem.Allocator) Error!RootStore {
         var self = RootStore.init(a);
         errdefer self.deinit();
-        if (builtin.os == .windows) {
-            try self.add_windows();
-        } else {
-            // 各发行版的 CA 包（同 Go 的 crypto/x509/root_linux.go）
-            const paths = [_][]const u8{
-                "/etc/ssl/certs/ca-certificates.crt", // Debian / Ubuntu / Gentoo / Arch
-                "/etc/pki/tls/certs/ca-bundle.crt", // Fedora / RHEL
-                "/etc/ssl/ca-bundle.pem", // OpenSUSE
-                "/etc/pki/tls/cacert.pem", // OpenELEC
-                "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // CentOS / RHEL 7
-                "/etc/ssl/cert.pem", // Alpine
-            };
-            for (paths) |p| {
-                const pem = io.read_file(io.blocking(), a, p) catch continue;
-                defer mem.free(a, pem);
-                _ = try self.add_pem(pem);
-                if (self.certs.items.len > 0) break;
-            }
-        }
+        try add_system(&self); // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
         if (self.certs.items.len == 0) return error.no_roots;
         return self;
     }
-
-    fn add_windows(self: *RootStore) mem.Error!void {
-        const name = [_]u16{ 'R', 'O', 'O', 'T', 0 };
-        const store = CertOpenSystemStoreW(0, &name) orelse return;
-        defer _ = CertCloseStore(store, 0);
-        var ctx: ?*const CertContext = null;
-        while (true) {
-            ctx = CertEnumCertificatesInStore(store, ctx);
-            const c = ctx orelse break;
-            if (c.encoding & 1 == 0) continue; // X509_ASN_ENCODING
-            _ = try self.add_der(c.encoded[0..c.len]);
-        }
-    }
 };
-
-const CertContext = struct { // CERT_CONTEXT
-    encoding: u32,
-    encoded: [*]const u8,
-    len: u32,
-    info: ?*anyopaque,
-    store: ?*anyopaque,
-};
-
-extern fn CertOpenSystemStoreW(prov: usize, name: [*]const u16) ?*anyopaque;
-extern fn CertEnumCertificatesInStore(store: *anyopaque, prev: ?*const CertContext) ?*const CertContext;
-extern fn CertCloseStore(store: *anyopaque, flags: u32) i32;
 
 import std.core.testing;
 
