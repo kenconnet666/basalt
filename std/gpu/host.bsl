@@ -13,7 +13,8 @@
     try k.dispatch(.{ out, src }, .{ n / 64, 1, 1 });   // 缓冲按计算核参数的先后绑定；下发、等完
     // out.items 里就是结果
 
-- 设备：第一个有计算队列的 GPU（Windows 的 vulkan-1.dll、Linux 的 libvulkan.so.1 运行时载；载不到是 error.no_vulkan，没有 GPU 是 error.no_gpu）。
+- 设备：第一个有计算队列的 GPU（Windows 的 vulkan-1.dll、Linux 的 libvulkan.so.1 运行时载；载不到是 error.no_vulkan，没有 GPU 是 error.no_gpu——
+  有加载器、没有驱动的也是：GitHub 的 Windows 机器就是这样）。
 - 缓冲：宿主看得见、不用刷新（HOST_VISIBLE | HOST_COHERENT）的显存，映射成 items（切片），宿主直接读写；先这样简单（独显上要
   走一次拷贝更快的，以后按需要加）。
 - 计算核：.spv 的字节（#gpu_module 给的）和入口的名字（@kernel 的函数名）；管线在第一次下发时按缓冲的个数建（描述符集 0 的
@@ -63,7 +64,9 @@ pub const Device = struct {
         var d = Device{ .a, .lib, .f };
         errdefer d.deinit();
         const app = vk.ApplicationInfo{ .application_name = "basalt", .engine_name = "basalt" };
-        try check(f.create_instance(&.{ .application_info = &app }, null, &d.instance));
+        const r = f.create_instance(&.{ .application_info = &app }, null, &d.instance);
+        if (r == vk.error_incompatible_driver or r == vk.error_initialization_failed) return error.no_gpu; // 有加载器、没有驱动
+        try check(r);
         try d.pick();
         f.get_physical_device_memory_properties(d.physical, &d.memory);
         const priority: f32 = 1;
@@ -82,7 +85,8 @@ pub const Device = struct {
     fn pick(self: *Device) Error!void {
         var n: u32 = 16;
         var devices: [16]vk.Handle = undefined;
-        try check(self.f.enumerate_physical_devices(self.instance, &n, &devices));
+        const r = self.f.enumerate_physical_devices(self.instance, &n, &devices);
+        if (r != vk.success and r != vk.incomplete) return error.vulkan; // incomplete：多于 16 个，看前 16 个
         for (devices[0..n]) |pd| {
             var qn: u32 = 32;
             var families: [32]vk.QueueFamilyProperties = undefined;

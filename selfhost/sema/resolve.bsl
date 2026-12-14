@@ -2385,10 +2385,25 @@ fn add_version(x: Ctx, func: *hir.Function, features: []const u8, tag: []const u
 }
 
 // 一个字符串参数：@section(".x")；不是的报 S025
+// 属性的一个字符串参数：字面的，或者编译期算得出的（@section(if (builtin.os == .macos) "__DATA,__mine" else ".mine")）
 fn attr_string(x: Ctx, a: ast.Attr) ?[]const u8 {
-    if (a.args.len == 1 and a.args[0].data == .string_lit) return a.args[0].data.string_lit;
-    report(x, "S025", a.span, $"'@{a.name}' takes one string: '@{a.name}(\"…\")'");
-    return null;
+    if (a.args.len != 1) {
+        report(x, "S025", a.span, $"'@{a.name}' takes one string: '@{a.name}(\"…\")'");
+        return null;
+    }
+    if (a.args[0].data == .string_lit) return a.args[0].data.string_lit;
+    var b = Body{ .x };
+    return ct_string(&b, a.args[0], fmt.alloc_print(x.al(), $"the argument of '@{a.name}'").!);
+}
+
+// @section 的名字：Mach-O 的要写成“段,节”（LLVM 遇到别的写法直接 fatal error，整个编译器就没了：先在这里报）
+fn attr_section(x: Ctx, a: ast.Attr) ?[]const u8 {
+    const s = attr_string(x, a) orelse return null;
+    if (x.c.w.opts.target.os == .macos and s.index_of(",") == null) {
+        report(x, "S025", a.span, $"a Mach-O section is written 'segment,section' ('__DATA,__mine', '__TEXT,__mine'), not '{s}': pick it by target with '@section(if (builtin.os == .macos) \"__DATA,__mine\" else \".mine\")'");
+        return null;
+    }
+    return s;
 }
 
 // 函数声明上的属性（同 C++ 的 fn_attrs）
@@ -2423,7 +2438,7 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                 func.symbol = s;
             }
         } else if (n == "section") {
-            if (attr_string(x, a)) |s| func.section = s;
+            if (attr_section(x, a)) |s| func.section = s;
         } else if (n == "naked") { // @naked（syntax.md 第 19.3 节）：没有序言、尾声；体只能是 #asm（check_body 查），参数、返回值由汇编按约定自己处理
             if (a.args.len != 0) report(x, "S025", a.span, $"'@naked' takes no arguments");
             if (f.params.len != 0) {
@@ -2543,7 +2558,7 @@ fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
         } else if (a.name == "align") {
             g.align = attr_align(x, a);
         } else if (a.name == "section") {
-            if (attr_string(x, a)) |s| g.section = s;
+            if (attr_section(x, a)) |s| g.section = s;
         } else if (a.name == "link_name") { // extern var 链接用的名字
             if (attr_string(x, a)) |s| {
                 if (!v.is_extern) report(x, "S025", a.span, $"'@link_name' names a C variable: it goes on an 'extern var'");

@@ -12,5 +12,6 @@
     "std.jsonrpc": { "path": "../std/jsonrpc" },
     "std.mcp": { "path": "../std/mcp" },
     "std.crypto": { "path": "../std/crypto" },
+    "std.gpu": { "path": "../std/gpu" }, // test-cases 看这台机器跑不跑得了 GPU 的用例（建一次设备）
   },
 }

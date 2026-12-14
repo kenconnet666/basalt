@@ -14,7 +14,7 @@ import std.heap;
 import std.core.text.ascii;
 import std.core.fmt;
 import std.io;
-import std.sys;
+import std.gpu;
 import std.io.process;
 import std.core.time;
 import std.thread;
@@ -225,8 +225,9 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     const sp = parse_spec(al, text, cfg.target);
     if (!cfg.by_tag.selects(sp.tags.items)) return .{ .kind = .skip, .text = &.{} }; // 标签没选上（slow 的默认不跑）
     if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // 别的平台的、TSan 只在 Linux 上、交叉编译还跑不了的
-    // GPU 的用例（// #tags: gpu）要 Vulkan：载不到加载器的机器上跳过（CI 的 Linux 装 Mesa 的 lavapipe；syntax.md 第 19.2 节）
-    if (has_tag(sp.tags.items, "gpu") and !cfg.no_run and !has_vulkan()) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan loader (vulkan-1.dll / libvulkan.so.1)\n").! };
+    // GPU 的用例（// #tags: gpu）要能用的 Vulkan 设备：建不起来的机器上跳过（CI 的 Linux 装 Mesa 的 lavapipe；GitHub 的 Windows 机器
+    // 有加载器、没有驱动；syntax.md 第 19.2 节）
+    if (has_tag(sp.tags.items, "gpu") and !cfg.no_run and !has_gpu()) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n").! };
     const category = rel[0 .. rel.index_of("/") orelse rel.len];
     var why: List(u8) = .{};
     defer why.deinit(al);
@@ -266,10 +267,10 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}").!, .seconds };
 }
 
-// 这台机器载得到 Vulkan 的加载器吗（GPU 的用例要它）
-fn has_vulkan() bool {
-    var lib = sys.Library.open(if (builtin.os == .windows) "vulkan-1.dll" else "libvulkan.so.1") catch return false;
-    lib.deinit();
+// 这台机器跑得了 GPU 的用例吗：照用例那样建一次设备（载得到加载器、有带计算队列的设备）
+fn has_gpu() bool {
+    var dev = gpu.Device.init(heap.gpa()) catch return false;
+    dev.deinit();
     return true;
 }
 

@@ -5,6 +5,7 @@
 // #output: packed: 3 bytes 1 7 2
 // #output: fast: 6
 // #output: align: 128 64 64 | 32 32 | 64 32 | 192 | 3 true true 7 | 1 2 | buffer true
+import builtin;
 import std.io;
 
 const Header = packed struct(u8) {
@@ -42,9 +43,10 @@ fn sum(xs: []const f32) f32 {
     return s;
 }
 
-// = undefined 的全局变量上的属性也算（以前在看初值前就返回、@align / @section / GPU 的 @shared 都丢了）
+// = undefined 的全局变量上的属性也算（以前在看初值前就返回、@align / @section / GPU 的 @shared 都丢了）；
+// 段名按目标写（Mach-O 是“段,节”）：属性的字符串参数能是编译期算得出的
 @align(64)
-@section(".bsdata")
+@section(if (builtin.os == .macos) "__DATA,__bsdata" else ".bsdata")
 var buffer: [16]u8 = undefined;
 
 // 字段的 @align（写在类型后面）：b 独占一个缓存行；整个按 64 对齐、大小补到 64 的倍数
