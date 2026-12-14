@@ -1,0 +1,8 @@
+// qemu 的 mps2-an505（Cortex-M33）：从安全的 0x1000_0000 起，RAM 用安全的 0x3800_0000
+{
+  "name": "bare_v8m",
+  "memory": {
+    "FLASH": { "origin": "0x1000_0000", "length": "4M" },
+    "RAM": { "origin": "0x3800_0000", "length": "4M" },
+  },
+}
