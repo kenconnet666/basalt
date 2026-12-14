@@ -26,9 +26,13 @@ import std.core.math.simd;
 
 pub const Error = error{ system_resources, out_of_memory };
 
+// 新线程默认的栈：8 MB（同 Linux 的默认；macOS 给新线程的只有 512 KB，编译器检查深的表达式时递归就溢出了，2026-12-14 的 CI）。
+// 只是保留的地址范围，碰到的页才占内存（Windows 上按保留传，不整块提交）
+pub const default_stack_size: usize = 8 << 20;
+
 pub const Options = struct {
     name: []const u8 = "",
-    stack_size: usize = 0, // 0：系统默认（Windows 1 MB、Linux 8 MB）
+    stack_size: usize = 0, // 0：default_stack_size（不用系统的默认：macOS 的新线程只有 512 KB）
     flush_denormals: bool = false, // 新线程里非规格化的浮点当不当 0（MXCSR 按线程；新线程总是按这个设，不看创建它的线程）
 };
 
@@ -148,9 +152,10 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#ret
     mem.copy(b.name[0..b.name_len], opts.name[0..b.name_len]);
     b.name[b.name_len] = 0;
     var handle: usize = 0;
+    const stack = if (opts.stack_size > 0) opts.stack_size else default_stack_size;
     if (builtin.os == .windows) {
         const entry: *fn (?*anyopaque) u32 = Block(F, A, #return_type(F)).win_entry;
-        const h = CreateThread(null, opts.stack_size, entry, b, 0, null);
+        const h = CreateThread(null, stack, entry, b, 0x10000, null); // STACK_SIZE_PARAM_IS_A_RESERVATION
         if (h == null) {
             mem.destroy(a, b);
             return error.system_resources;
@@ -161,7 +166,7 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#ret
         var attr: PthreadAttr = undefined;
         _ = pthread_attr_init(&attr);
         defer _ = pthread_attr_destroy(&attr);
-        if (opts.stack_size > 0) _ = pthread_attr_setstacksize(&attr, opts.stack_size);
+        _ = pthread_attr_setstacksize(&attr, stack);
         var t: u64 = 0;
         if (pthread_create(&t, &attr, entry, b) != 0) {
             mem.destroy(a, b);
