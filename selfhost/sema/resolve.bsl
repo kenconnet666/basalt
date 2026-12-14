@@ -871,7 +871,7 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     return x.tt().fixed(it, f as u32);
 }
 
-// #GpuBuffer(T, 可写)：GPU 的存储缓冲（syntax.md 第 19.2 节；std.core.gpu 的 Buffer(T) / RwBuffer(T) 写成它）
+// #GpuBuffer(T, 可写)：GPU 的存储缓冲（syntax.md 第 19.2 节；std.gpu 的 Buffer(T) / RwBuffer(T) 写成它）
 fn gpu_buffer_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     if (b.args.len != 2 or b.args[1].data != .bool_lit) {
         report(x, "S010", n.span, $"'#GpuBuffer' takes the element type and whether it's writable: '#GpuBuffer(f32, true)'");

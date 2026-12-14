@@ -140,7 +140,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .pow => return .{ .a = e.call_intrinsic("llvm.pow", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .gpu_global_id, .gpu_local_id, .gpu_group_id, .gpu_num_groups => { // 三个维度各调一次，拼成 <3 x i32>（同 clang 的 HLSL）
             if (!e.opts.platform.is_gpu()) {
-                e.not_on_target("the GPU's thread ids (#gpu_id, std.core.gpu) exist only in a GPU module (--target=spirv-vulkan)");
+                e.not_on_target("the GPU's thread ids (#gpu_id, std.gpu) exist only in a GPU module (--target=spirv-vulkan)");
                 return .{ .a = api.get_poison(api.vector_type(e.int_t(32), 3)) };
             }
             const name = switch (it.op) {
@@ -158,7 +158,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         },
         .gpu_barrier => {
             if (!e.opts.platform.is_gpu()) {
-                e.not_on_target("the GPU's barrier (#gpu_barrier, std.core.gpu) exists only in a GPU module (--target=spirv-vulkan)");
+                e.not_on_target("the GPU's barrier (#gpu_barrier, std.gpu) exists only in a GPU module (--target=spirv-vulkan)");
                 return .{};
             }
             _ = e.call_intrinsic("llvm.spv.group.memory.barrier.with.group.sync", &.{}, &.{});

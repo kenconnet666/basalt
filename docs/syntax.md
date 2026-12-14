@@ -2725,13 +2725,13 @@ IR 要点（[llvm.md](llvm.md) 第 2 节；用户 2026-12-13 定前端自己降�
 ### 19.2 GPU 的计算核（SPIR-V，用户 2026-12-14 定）
 
 用户 2026-12-14 定：没有系统的目标先做 GPU；先做 **SPIR-V 计算核**（basalt 写的计算核编成 Vulkan 的 SPIR-V，引擎的计算 pass 用；AMDGPU 暂时不管）；
-GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加载；`@kernel` 标入口、std 给线程号、屏障、共享内存（自己定的：放在 `std.core.gpu`，同 `std.core` 的别的模块不用另声明依赖）；Windows 上的 SPIR-V 后端
+GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加载；`@kernel` 标入口、std 给线程号、屏障、共享内存（自己定的：放在包 `std.gpu`——拆包以后的一个 std 包，`import std.gpu` 不用写 deps；计算核那边只用 `std.core`，宿主那边要 `std.sys`）；Windows 上的 SPIR-V 后端
 由 CI 编带全部目标的 libLLVM（`.github/workflows/llvm-dylib.yml`）。12-11 定的“图形着色器用 Slang、basalt 用 `@layout` 对齐布局”照旧。
 下面的细节是自己定的（照 clang 把 HLSL 的计算着色器编成 Vulkan 的 SPIR-V 的做法：入口、线程号、资源、共享内存、屏障的 IR 都照它）：
 
 ```zig
 // kernels.bsl：basalt build kernels.bsl --target=spirv-vulkan → kernels.spv
-import std.core.gpu;
+import std.gpu;
 
 @shared var tile: [64]f32 = undefined;                       // 工作组共享（Workgroup）
 
@@ -2763,11 +2763,11 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |
 
 - GPU 的模块里不能用的（检查时报，只查走得到的代码）：分配、IO、线程、`Fn` 值和函数指针、递归、取存储缓冲 / 共享内存的地址、`[*]T`、`threadlocal`、协程；
-  运行时检查（越界、溢出）在 GPU 上不做——没地方报（同 release 档）。std 里能用的：`std.core` 的基本类型和数学、编译期的东西、`std.core.gpu`。
+  运行时检查（越界、溢出）在 GPU 上不做——没地方报（同 release 档）。std 里能用的：`std.core` 的基本类型和数学、编译期的东西、`std.gpu`。
 - 缓冲的元素：数、向量、`@layout(.std430)` / `.scalar` 的结构体（和宿主那边一个定义，布局一样）。
-- 宿主那边的 `std.core.gpu`（Vulkan 1.3 的计算：选设备、缓冲、按 `.spv` 建管线、描述符集和 push constant、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调。
+- 宿主那边的 `std.gpu`（Vulkan 1.3 的计算：选设备、缓冲、按 `.spv` 建管线、描述符集和 push constant、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调。
 - 测试：用例标 `// #tags: gpu`；本机的 Radeon 经 Vulkan 跑，CI 上用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑；有 `spirv-val` 时先验一遍出码。
-- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（Linux 的 SDK 先，Windows 等新编的 libLLVM）；② 宿主的 `std.core.gpu`、在 lavapipe / Radeon 上跑用例；
+- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；② 宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例；
   ③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
 
 ## 20. 热重载：按函数打补丁

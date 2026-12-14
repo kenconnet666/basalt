@@ -2,7 +2,7 @@
 GPU 的计算核（syntax.md 第 19.2 节，用户 2026-12-14 定做 SPIR-V 计算核）：写在单独的模块里、--target=spirv-vulkan 编成 .spv，
 宿主经 Vulkan 加载（宿主那边的封装是下一步）。这里是计算核里用的：存储缓冲的类型、线程号、屏障。
 
-    import std.core.gpu;
+    import std.gpu;
 
     @shared var tile: [64]f32 = undefined;                       // 工作组共享（Workgroup）
 

@@ -32,8 +32,13 @@ if(WIN32)
     add_custom_command(TARGET basalt_lib PRE_LINK COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:basalt_lib> -P ${CMAKE_SOURCE_DIR}/tools/unlock_exe.cmake VERBATIM)
     # basalt.exe（自举的编译器，编到同一个目录）要的几个 DLL 拷过来：直接跑、调试器里起都找得到
     get_filename_component(BASALT_TOOLCHAIN_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
+    # libLLVM-23.dll 用 SDK 里带全部目标的那份（tools/toolchain.ps1 -Sdk 下的：出 SPIR-V 这些目标要；llvm-mingw 自带的只有几个目标）
     foreach(dll libLLVM-23.dll libc++.dll libunwind.dll)
-        add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BASALT_TOOLCHAIN_BIN}/${dll} $<TARGET_FILE_DIR:basalt_lib>)
+        set(from ${BASALT_TOOLCHAIN_BIN}/${dll})
+        if(dll STREQUAL "libLLVM-23.dll" AND EXISTS ${BASALT_LLVM_SDK}/bin/libLLVM-23.dll)
+            set(from ${BASALT_LLVM_SDK}/bin/libLLVM-23.dll)
+        endif()
+        add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${from} $<TARGET_FILE_DIR:basalt_lib>)
     endforeach()
     # LLVM 用的分配器换成 mimalloc（用户 2026-12-13 定；VTune 量过：selfhost 不用缓存时 CPU 23 s 里 ucrt 的堆分配占 3.7 s）：
     # 编 mimalloc.dll（override），旁边放它自带的 mimalloc-redirect.dll；basalt.exe 链接时把导入库放在最前面（build.ps1 的 --preload），

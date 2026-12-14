@@ -339,8 +339,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     return error_expr(b, s);
 }
 
-// GPU 的内建（syntax.md 第 19.2 节，std.core.gpu 包着它们）：#gpu_id(.global / .local / .group / .groups) 是 #Vector(3, u32)，
-// #gpu_barrier() 等工作组里的都到这里、共享内存的写都看得见。只在 GPU 的目标上能生成（生成时报 S033：std.core.gpu 的 inline 函数
+// GPU 的内建（syntax.md 第 19.2 节，std.gpu 包着它们）：#gpu_id(.global / .local / .group / .groups) 是 #Vector(3, u32)，
+// #gpu_barrier() 等工作组里的都到这里、共享内存的写都看得见。只在 GPU 的目标上能生成（生成时报 S033：std.gpu 的 inline 函数
 // 在宿主的构建里也会按自己查一遍，检查时不能报）
 fn gpu_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir.Expr {
     const s = n.span;
