@@ -10,6 +10,9 @@ import std.sys;
 pub const Result = i32; // VkResult：0 是成功，负的是错误
 
 pub const success: Result = 0;
+pub const incomplete: Result = 5; // 给的数组装不下全部（列设备时：只用前面的）
+pub const error_initialization_failed: Result = -3;
+pub const error_incompatible_driver: Result = -9; // 有加载器、没有能用的驱动（没有显卡的机器）
 pub const api_version_1_3: u32 = (1 << 22) | (3 << 12);
 pub const whole_size: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
