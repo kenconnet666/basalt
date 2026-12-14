@@ -851,6 +851,19 @@ const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
   给基本类型、别人的类型加的写成模块里的函数（`pub fn operator∪(a: []const u32, b: []const u32) []u32`），**显式 import 了才生效**
   （`import sets.{operator∪};`），作用域就是 import 的范围。查找：内建的意思（`|>`、数的 `**`）→ 左边的类型 → 右边的类型 → import 了的模块函数；都没有报错，说找过哪些。
   第 6 节那些原有的运算符（`+`、`==`……）照旧只能写在类型里。
+- **模块里的运算符**（自己定的细节）：同一个运算符按参数的类型能写几份（符号名带参数的类型，同类型里的重载）；挑的先后是普通的一模一样的 →
+  普通的能不丢信息落过去的 → 泛型的（按实参推得出、收得下的，挑中了才展开）；挑中的经过哪条 import 就记那条用过（S102 照常报没用到的）。
+  `pub import m.{operator∪}` 能转出；`import m.*`、`auto import` 不带运算符（要写明是哪个运算符，同“显式 import 了才生效”）；不是 `pub` 的只在自己的模块里用。
+  模块里写原有的运算符（`operator+`）报 S005，`operator|>` 报 S005（内建的），参数不是两个报 S010，import 不存在的报 S012。
+- **`|>` 的右边**：调用 `f(a)`、内建 `#sqrt()`、`try f()`（`x |> try parse()` 是 `try parse(x)`）、函数名或成员 `f` / `obj.m`（`x |> obj.m(a)` 就是 `obj.m(x, a)`）；
+  别的报 S002。造出调用以后照普通的查（方法、泛型、贴进来的 inline fn 和尾随块都照旧），以块结尾的（`xs |> each() |x| { … }`）后面不用分号。
+- **`**` 的细节**（自己定的）：整数的指数要无符号（字面量落成 `u32`、负的报 S007），平方乘的循环、乘法照 `*`（debug 档溢出时报在 `**` 这里），
+  编译期求值、常量折叠一样；浮点的指数是整数（字面量、32 位以内的整数）时走 `llvm.powi`（`x ** 2` 优化成 `x * x`；编译期按 `pow` 算），是浮点时走 `llvm.pow`
+  （f128 同 `#pow`，只有有四精度数学函数的 C 库上能用）；浮点的向量逐个分量；两边都是没定类型的常量时精确地算（`2 ** -1` 是有理数 0.5，指数最多 4096），
+  没定类型的整数底数配有类型的整数指数要写类型（S006，同移位）；`-x ** n` 是语法错误（写 `(-x) ** n` 或 `-(x ** n)`，同 JavaScript）。
+- **std 里的**（自己定的，等新的种子：selfhost 会 import 这些模块，种子的词法还不认新符号）：`std.core.math` 的 `⋅`（点积）、`×`（叉积）、`⊗`（外积，得 `#Matrix`）、
+  `≈`（照 Julia 的 `isapprox`：相对误差 √ε，浮点和浮点的向量），写成模块函数要 import；`IntBig` 的 `**`、`BitSet` 的 `⊆ ⊂ ⊇ ⊃`（子集，不分配）写在类型里。
+  不做的：`∪ ∩`、`<>`（结果要新分配，分配要写在明处）、`∈`（`x in xs` 已经有了）、`∘`（组合两个闭包要藏一个上下文）、`<|>` `~>` `<*>`（std 没有解析器组合子，留给库）。
 - **生成**：就是一次调用（`a ⊗ b` → `geo.Mat.operator⊗(a, b)`，IR 里的符号名照第 6 节的写法），看 C 照旧一一对应；LSP 的悬停、跳到定义指向那个函数。
 - **不做的**（用户 2026-12-14 定）：扩展函数（`x.f()` 调 import 了的自由函数；维持 2026-12-11 定的“内建类型上的方法只来自 std 的两个模块”）、
   invoke 约定 / `operator()`（维持第 6 节的结论：看不出调了什么）、具名中缀（`v dot w`，同一天先定了加、又定不加；照旧写 `dot(v, w)` 或 `v.dot(w)`）。
@@ -1495,7 +1508,7 @@ static bs_err geo_demo(bs_Allocator a) {
 - 实例名：符号就是 basalt 的写法 `std.HashMap([]const u8, u32).put`（等价的 C 里写成 `std_HashMap_bs_slice_const_u8_u32_put`），调试器里认得出来。
 - 默认类型参数（用户 2026-12-09 按建议加）：`pub const HashMap(K: type, V: type, Ctx: type = AutoContext(K)) = struct { … };`，`HashMap([]const u8, u32)` 用默认的 `Ctx`；默认值能用前面的参数。
 - `comptime n: usize` 的参数也展开：`fill(4, …)` → `geo_fill_4(…)`。
-- 推断（自己定的）：`$T` 在第一次出现的地方声明，后面的参数、返回类型、函数体里写 `T`；按位置对实参的类型（`$T`、`[]$T`、`*const $T`、`?$T`、`[N]$T`、`List($T)` 都认），
+- 推断（自己定的）：`$T` 在第一次出现的地方声明，后面的参数、返回类型、函数体里写 `T`；按位置对实参的类型（`$T`、`[]$T`、`*const $T`、`?$T`、`[N]$T`、`List($T)` 都认；`#Vector($N, $T)`、`#Matrix($R, $C, $T)` 的分量个数绑成编译期的 `usize`、元素绑成类型，2026-12-14 加的，用例 `run/generic_vectors`），
   第一个实参推不出时后面写 `T` 的实参也能推（`max(3, x)`）；参数的类型不靠推断时（`d: time.Duration`）实参照它查（`.from_ms(30)`、`.{ … }`、`null` 能落地，第七批）；只有没类型的字面量、哪个实参都推不出时报 S026（写 `3 as i32`）。`comptime` 的实参要是编译期的整数、`bool`、字符串（第 16.1 节）或者类型，可以是常量算出来的。
   类型构造器的参数（`List(T: type)`）都是编译期的；函数的参数写 `T: type`（类型只能在编译期给；以前也能写 `comptime T: type`，第十五批删了）。
   类型构造器的 `comptime` 参数（2026-12-13 放开的，自己定的：`std.core.fsm` 的转移表、`ecs.World` 的类型元组要它）同函数的：整数、`bool`、字符串，或者由它们（和类型、枚举成员）组成的结构体、元组、数组、切片；
@@ -1764,9 +1777,11 @@ static bs_err app_transfer(db_Conn *conn, uint32_t from, uint32_t to, int64_t n)
 - 不带尾随块调 `inline fn` 就是调 `static inline` 的普通函数；参数有 `fmt.Interp` 的除外（贴进来，第 15 节）。
 - `T(…){ .x = … }`（花括号里是 `.字段 =`）是结构体字面量，不是尾随块。
 - **带接收者的尾随块**（用户 2026-12-14 定，同 Kotlin 的 `T.() -> Unit`）：`inline fn` 的 `Fn` 参数第一个参数名写 `self`（`body: Fn(self: *Html) void`），
-  调用处的尾随块不写 `|x|`，块里找不到的名字按接收者的字段、方法找：`html { body { div { text("hi") } } }` 就是一层层的 `self.body(…)`、`self.div(…)`，生成的代码同写全的一样。
+  调用处的尾随块不写 `|x|`，块里找不到的名字按接收者的字段、方法找：`html(&out) { body() { div("a") { text("hi"); } } }` 就是一层层的 `self.body(…)`、`self.div(…)`，生成的代码同写全的一样（尾随块照旧跟在调用的括号后面：`body { … }` 和结构体字面量分不开）。
   查找：块里自己的局部 > 最里层接收者的成员 > 外面（调用处的局部、模块）；接收者的成员和外面的名字重名时报错（写全 `self.x`，免得悄悄换了意思）；
   嵌套的块只看最里层的接收者（同 Kotlin 的 `@DslMarker`）；块里能直接写 `self`。写了 `|x|` 的照旧是普通的块参数。
+  实现（自己定的细节）：贴的时候接收者存进块里一个叫 `self` 的局部（盖住外面方法的 `self`），块里的名字先看块里自己的、再看接收者的字段和方法，
+  找到了就当 `self.名字` 查（调用、尾随块都照旧）；接收者要是指向结构体、联合、枚举的指针（不是报 S002）；块里的 lambda 是自己的一段，不按接收者找（写 `self.x`，`self` 经上下文捕获）。用例 `run/receiver_block`。
 
 ### 13.2 括号里的 lambda：单独的函数 + 上下文
 
@@ -2070,7 +2085,7 @@ static void geo_print_fields(geo_Point p) {
 - 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
   类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
-  `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 可选的元素、错误联合的值的类型，
+  `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 向量 / 矩阵 / 可选的元素、错误联合的值的类型，
   `#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。
   反过来按位宽造整数类型写 `#Int(.unsigned, n)` / `#Int(.signed, n)`（自己定的，同 Zig 的 `@Int`；泛型里要两倍宽的中间值时 `#Int(.unsigned, 2 * #bits(T))`，十进制的实现要它）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。
 - 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。

@@ -1388,7 +1388,7 @@ fn container(t: *Type) ast.Container {
     return t.named().?.decl.?.data.container_type;
 }
 
-fn has_member(t: *Type, n: []const u8) bool {
+pub fn has_member(t: *Type, n: []const u8) bool {
     return switch (t.data) {
         .struct_ => |st| st.field_index(n) != null,
         .enum_ => |et| et.member_index(n) != null,
