@@ -285,11 +285,14 @@ pub const Checker = struct {
         return .{ .unit, .begin = s.begin, .end = s.end };
     }
 
+    // 报错、报警告都是少走的路（冷）：调它们的分支（rep 贴进来的拼文字）跟着当冷的，不带 PGO 编的编译器也把查对了的路排在一起
+    @cold
     pub fn err(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
         self.w.add(.error_, code, span, message);
     }
 
     // 警告：@allow 管着的、正在安静地查的不报（这时跟着的附注、改法也不加：没有“刚报的那条”）
+    @cold
     pub fn warn(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
         if (self.quiet_warnings or self.w.allowed(code, span)) {
             self.w.last = null;

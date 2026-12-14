@@ -1430,8 +1430,11 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     defer headers.deinit(al);
     headers.push(al, .{ fmt.alloc_print(al, $"{root_pkg}.h").!, cheader.export_header(al, w, root_pkg, |f| !in_std(f)) }).!;
     if (p.hooks) {
-        // 宏（BS_C_ASSERT、BS_ERR_TRACE、BS_ZONE）在固定的 basalt_hooks.h 里：生成的 basalt_std.h 末尾 include 它
-        var std_h = cheader.export_header(al, w, "basalt_std", in_std);
+        // 宏（BS_C_ASSERT、BS_ERR_TRACE、BS_ZONE）在固定的 basalt_hooks.h 里：生成的 basalt_std.h 末尾 include 它。
+        // 只放 std.core.hooks 的导出（std.md 第 9.1 节）：std 里别的 export（测试运行器的 bs_test_main、soft_f128_abi 的 __addtf3 这些）
+        // 是给生成的代码、运行时用的，不进给 C 的头文件（以前都进了：aarch64-windows 的 clang 不认 __float128，2026-12-13）
+        const in_hooks: Fn(*const hir.Function) bool = |f| in_std(f) and p.units.items[f.unit].prefix.starts_with("std.core.hooks");
+        var std_h = cheader.export_header(al, w, "basalt_std", in_hooks);
         if (std_h.len != 0) std_h = fmt.alloc_print(al, $"{std_h}#include \"basalt_hooks.h\"\n").!;
         headers.push(al, .{ "basalt_std.h", std_h }).!;
         const src = fmt.alloc_print(al, $"{p.packages.items[std_pkg as usize].source}/hooks").!;
