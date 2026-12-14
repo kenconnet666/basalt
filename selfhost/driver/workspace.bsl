@@ -5,6 +5,7 @@
 build 一个个来（成员有 main.bsl 就编它，没有就是测试构建）。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.io;
@@ -117,7 +118,11 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         io.println($"== {m}");
         io.print(j.out.items);
         io.eprint(j.err.items);
-        if (j.code != 0) rc = 1;
+        if (j.code != 0) {
+            rc = 1;
+            // 测试程序没打汇总就退出了（被信号杀掉、没接住的崩溃）时上面什么都没有：补一行退出码（POSIX 上 128 以上是 128 + 信号号）
+            if (j.code > 128 and builtin.os != .windows) io.eprintln($"error: {m}: exit status {j.code} (signal {j.code - 128})") else io.eprintln($"error: {m}: exit status {j.code}");
+        }
         j.out.deinit(mem.gpa());
         j.err.deinit(mem.gpa());
     }

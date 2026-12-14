@@ -338,6 +338,28 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 - `package.jsonc` 的 `"warnings"` 能按种类改：`{ "unused": "error", "naming": "off" }`（级别是 `"warn"` / `"error"` / `"off"`，种类见上表；`@allow` 消掉的不再按这里升成错误）；只管这个包自己的代码；外部包（`"url"` 依赖）里的警告不显示，本地 `"path"` 的包照报。
 - `basalt explain S106`：打出编号的说明和例子。
 
+### 4.6 按跑出来的计数优化（PGO）
+
+自己定的（2026-12-13，用户问“分支预测这些优化手段有没有、没有的话适当加上并适当使用”）：同 clang 的 `-fprofile-generate` / `-fprofile-use`（IR 层的 PGO），两步走：
+
+```
+basalt build app.bsl --release --pgo-gen               # 插计数；程序退出时写 <out-dir>/pgo/<名字>-<进程号>.profraw
+./app …                                                 # 在典型的负载上跑几次（每次一个 profraw）
+basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profraw 合并成 merged.profdata，按它排冷热
+```
+
+- 插计数和用数据都在**优化以前、同一份没优化的 IR** 上做（中间层 `bs_llvm_pgo_generate` / `bs_llvm_pgo_use`，同 clang 放在管线前面的做法）：
+  函数的名字和 CFG 的校验和两次对得上；改过的函数对不上就不用它的数据（LLVM 报警告），别的照用。
+- 用了数据的效果：分支的权重（代替 `#likely` / `#branch_hint` 的猜）、函数的冷热（冷的不内联、放进 `.text.unlikely`）、内联和展开按实际的次数；
+  ThinLTO 照常（数据跟着 IR 里的 `!prof` 进链接时的那一半）。
+- `--pgo-use=` 收 `.profdata`、一个 `.profraw` 或者放 `.profraw` 的文件夹；合并在进程里做（同 `llvm-profdata merge`，和覆盖率的报告共用 `merge_profiles`）。
+  `.profdata` 的内容进目标文件缓存的 salt：换了数据重新编，没换照旧命中。
+- 和 `--coverage` 一样是 profile 运行时的计数，两个不一起开；`--profile`（Tracy）是另一回事。
+- 文本管线的 `pgo-instr-use` 只能经全局的命令行选项给文件名，常驻进程里几个构建同时跑会串，所以中间层按文件名直接建 pass。
+- 编译器自己：`build.ps1 -Pgo` / `build.sh --pgo` 插计数编一个、在训练负载上跑（查 selfhost、sema 的用例、release 编一遍 selfhost）、按数据编正式的 basalt-core。
+  2026-12-13 量过（Windows，五次的中位数）：`check selfhost` 871 → 813 ms、sema 的用例 794 → 757 ms（时间里有起进程、载 LLVM 这些不变的部分）；
+  多花一分多钟，所以只在打发布的包、换种子以前用，日常的构建不用（自己定的）。
+
 ## 5. 工具链
 
 - 装一份 basalt 就能编（用户 2026-12-08 定的目标）；工具链都打包现成的发布版，不从源码编（用户 2026-12-09 定）：

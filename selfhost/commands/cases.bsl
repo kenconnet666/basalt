@@ -274,6 +274,7 @@ const Spec = struct {
     fuzz: bool = false, // // #fuzz：按 basalt fuzz 编、交给 libFuzzer 跑（固定的种子、至多一百万轮，语料用输出目录里空的）
     fuzz_minimize: bool = false, // // #fuzz: minimize：跑完再精简语料
     coverage: bool = false, // // #coverage：插计数跑、报告接在输出后面
+    pgo: bool = false, // // #pgo：release 档先插计数编、跑一遍，再按跑出来的计数编（build.md 第 4.6 节），跑这一遍查输出
     bench: bool = false, // // #bench：按 basalt bench 编（O2）跑两遍：--save=base 再 --baseline=base（每个 0.02 秒；时间不比，只比不变的几段）
     hot_edits: List([2][]const u8) = .{}, // // #hot: 旧 => 新：按 run --hot 跑，程序每多打一行改一处（run_hot_case）
     tags: List(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
@@ -349,6 +350,8 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
             sp.fuzz_minimize = d != "fuzz";
         } else if (d == "coverage") {
             sp.coverage = true;
+        } else if (d == "pgo") {
+            sp.pgo = true;
         } else if (d == "bench") {
             sp.bench = true;
         } else if (d.starts_with("hot:")) {
@@ -358,7 +361,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
     }
     // 交叉编译（自己定的，先这样）：消毒器、覆盖率、模糊测试要目标版的 compiler-rt，剖析（Tracy）要目标版的 libstdc++，工具链里只有宿主的；
     // 热重载、基准在编译器的进程里接着程序跑。这几样跳过，以后工具链带上目标的运行时再开
-    if (!target.eql(platform.host) and (sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.profile or sp.bench or sp.hot_edits.items.len != 0)) sp.skip = "not when cross-compiling yet";
+    if (!target.eql(platform.host) and (sp.sanitize != 0 or sp.coverage or sp.pgo or sp.fuzz or sp.profile or sp.bench or sp.hot_edits.items.len != 0)) sp.skip = "not when cross-compiling yet";
     return sp;
 }
 
@@ -367,12 +370,32 @@ fn add_tag(al: mem.Allocator, tags: *List(u8), name: []const u8) void {
     tags.append_slice(al, name).!;
 }
 
+// // #pgo：插计数编、跑一遍（计数写进 <用例的输出目录>/pgo），返回给 --pgo-use 的文件夹；不行时记下原因、返回 null
+fn pgo_train(a: mem.Allocator, al: mem.Allocator, path: []const u8, out_dir: []const u8, why: *List(u8)) ?[]const u8 {
+    const dir = case_dir(al, out_dir, path);
+    const pgo = fmt.alloc_print(al, $"{dir}/pgo").!;
+    io.blocking().delete_tree(al, pgo) catch {}; // 上一次的计数
+    const g = build.build(a, path, .{ .release = true, .pgo_gen = true, .out_dir = dir, .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
+    if (!g.ok) {
+        why.append_slice(al, "  build failed (release, --pgo-gen)\n").!;
+        return null;
+    }
+    defer build.free_result(a, g);
+    var res = process.run_with(io.blocking(), al, .{ .argv = &.{g.exe}, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+        why.append_slice(al, "  can't run the --pgo-gen build\n").!;
+        return null;
+    };
+    res.deinit(al);
+    return pgo;
+}
+
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
 fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, cfg: *const Config, out_dir: []const u8, why: *List(u8)) bool {
     const target = cfg.target;
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .fuzz = if (sp.fuzz) "" else null });
+    const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) orelse return false) else "";
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
         return false;
@@ -425,6 +448,10 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     }
     var ok = true;
     const kind = if (release) "release" else "debug";
+    if (pgo_dir.len != 0 and !io.exists(io.blocking(), fmt.alloc_print(al, $"{pgo_dir}/merged.profdata").!)) {
+        ok = false;
+        why.append_slice(al, fmt.alloc_print(al, $"  pgo: {pgo_dir}/merged.profdata wasn't written\n").!).!;
+    }
     if (code != sp.exit_code as i32) {
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n").!).!;

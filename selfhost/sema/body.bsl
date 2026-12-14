@@ -52,6 +52,7 @@ pub const Body = struct {
     ct_error_mark: ?World.Mark = null, // 报了 #compile_error：这以后这个函数里连带的错不报
     owned: List(*hir.Local) = .{}, // 有 deinit 的局部变量（S106 看它放了没有）
     hints: List(ReleaseHint) = .{}, // 声明和释放之间隔着的（S110 / S111）
+    branch_hints: List(*ast.Node) = .{}, // 认下的 #branch_hint（分支体的第一句）：查到它时不报放错了地方
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     defer_depth: u32 = 0,
     live_defers: u32 = 0, // 现在的作用域里登记了、还没跑的 defer（return #tail 不能越过它们）
@@ -439,6 +440,48 @@ pub fn block(b: *Body, n: *ast.Node, stmts: []*ast.Node) *hir.Block {
     return blk;
 }
 
+// ---------------------------------------------------------------- 分支的提示（#branch_hint，syntax.md 第 11 节）
+
+// 分支体的第一句是 #branch_hint(.likely / .unlikely / .cold / .unpredictable)：认下这句（查体时不再报放错了地方），给出提示。
+// 实参不对的在查那句时报（builtins.bsl），这里当没有
+pub fn branch_hint(b: *Body, body: ?*ast.Node) hir.Hint {
+    const n = body orelse return .none;
+    if (n.data != .block or n.data.block.stmts.len == 0) return .none;
+    const first = n.data.block.stmts[0];
+    if (first.data != .builtin_call or !(first.data.builtin_call.name == "branch_hint")) return .none;
+    b.branch_hints.push(b.al(), first).!;
+    return hint_named(first.data.builtin_call.args);
+}
+
+pub fn hint_named(args: []*ast.Node) hir.Hint {
+    if (args.len != 1 or args[0].data != .enum_lit) return .none;
+    const s = args[0].data.enum_lit;
+    if (s == "likely") return .likely;
+    if (s == "unlikely") return .unlikely;
+    if (s == "cold") return .cold;
+    if (s == "unpredictable") return .unpredictable;
+    return .none;
+}
+
+// cold 的一边走到的概率：同检查失败的分支（1 : 2^20 - 1，emit.bsl）；unlikely 是 llvm.expect 的 1 : 2000
+const cold_odds: f64 = 1.0 - 1.0 / 1048576.0;
+
+// 两边的提示换算到条件上：unpredictable 包成 #unpredictable（生成时跳转标 !unpredictable），别的是 llvm.expect（cold 带概率）
+pub fn hinted(b: *Body, cond: *hir.Expr, then_hint: hir.Hint, else_hint: hir.Hint, at: ast.Span) *hir.Expr {
+    if (then_hint == .none and else_hint == .none) return cond;
+    const tt = b.tt();
+    if (then_hint == .unpredictable or else_hint == .unpredictable) return intrinsic(b, tt.bool_t, at, .unpredictable, &.{cond});
+    const up = then_hint == .likely or else_hint == .unlikely or else_hint == .cold; // 条件多半成立
+    const down = then_hint == .unlikely or then_hint == .cold or else_hint == .likely;
+    if (up and down) {
+        rep(b, "S002", at, $"the branch hints of the two sides say opposite things");
+        return cond;
+    }
+    const want = mk(b, tt.bool_t, at, .{ .bool_ = up });
+    if (then_hint != .cold and else_hint != .cold) return intrinsic(b, tt.bool_t, at, .expect, &.{ cond, want });
+    return intrinsic(b, tt.bool_t, at, .expect, &.{ cond, want, mk(b, tt.f64_t(), at, .{ .float = cold_odds }) });
+}
+
 // if / while 的体：块，或者一条语句（放进自己的作用域）
 pub fn branch(b: *Body, n: *ast.Node) *hir.Stmt {
     if (n.data == .block and n.data.block.label.len == 0) return st(b, n.span, .{ .block = block(b, n, n.data.block.stmts) });
@@ -497,6 +540,8 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         },
         .if_expr => |i| {
             if (i.capture != null or i.else_capture != null) return if_capture(b, n, i);
+            const then_hint = branch_hint(b, i.then); // 先认下两边的 #branch_hint（编译期就知道走哪支时也要：查那支时不报）
+            const else_hint = branch_hint(b, i.otherwise);
             const cond = expr(b, i.cond, b.tt().bool_t);
             const k = ct_value(b, cond);
             if (k.data == .bool_) { // 条件编译期就知道（f.type == i32、常量）：只查走得到的那支；包在 if (true) 里，后面的语句不算走不到（S104）
@@ -515,7 +560,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             defer b.runtime_depth -= 1;
             const then = branch(b, i.then);
             const otherwise: ?*hir.Stmt = if (i.otherwise) |o| branch(b, o) else null;
-            return st(b, n.span, .{ .if_ = .{ .cond, .then, .otherwise } });
+            return st(b, n.span, .{ .if_ = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then, .otherwise } });
         },
         .while_loop => |w| return while_loop(b, n, w),
         .return_expr => |value| return return_stmt(b, n, value),
@@ -1353,6 +1398,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     var else_block: ?*hir.Block = null;
     var cases: List(hir.SwitchCase) = .{};
     var otherwise: ?*hir.Stmt = null;
+    var otherwise_hint: hir.Hint = .none;
     var seen: List(SeenRange) = .{}; // 已经处理的值（带守卫的分支只查有没有被前面盖住，不算处理过）
     defer seen.deinit(b.al());
     var seen_names: List([]const u8) = .{}; // 错误名字、字符串
@@ -1457,6 +1503,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         }
         // 分支：先绑捕获（守卫里能用），再判守卫，再是体
         const body_span = if (pr.body) |x| x.span else pr.span;
+        const prong_hint = branch_hint(b, pr.body); // 分支体第一句的 #branch_hint：整数的 switch 生成时出权重，按一串 if 比的换算到条件上
         const body = new_block(b, body_span);
         b.push_scope();
         for (pr.captures) |*c| {
@@ -1499,12 +1546,13 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             if (pr.is_else) {
                 else_block = body; // else 放到最后
             } else if (match) |m| {
-                chain_body.stmts.push(b.al(), st(b, pr.span, .{ .if_ = .{ .cond = m, .then = st(b, body_span, .{ .block = body }), .otherwise = null } })).!;
+                chain_body.stmts.push(b.al(), st(b, pr.span, .{ .if_ = .{ .cond = hinted(b, m, prong_hint, .none, pr.span), .then = st(b, body_span, .{ .block = body }), .otherwise = null } })).!;
             }
         } else if (pr.is_else) {
             otherwise = st(b, body_span, .{ .block = body });
+            otherwise_hint = prong_hint;
         } else {
-            cases.push(b.al(), .{ .values = values.to_owned_slice(b.al()).!, .errors = errors.to_owned_slice(b.al()).!, .ranges = ranges.to_owned_slice(b.al()).!, .body = st(b, body_span, .{ .block = body }) }).!;
+            cases.push(b.al(), .{ .values = values.to_owned_slice(b.al()).!, .errors = errors.to_owned_slice(b.al()).!, .ranges = ranges.to_owned_slice(b.al()).!, .body = st(b, body_span, .{ .block = body }), .hint = prong_hint }).!;
         }
         if (xp.group >= 0 and (pi + 1 == prongs.len or prongs[pi + 1].group != xp.group)) w.dedupe(group_mark);
     }
@@ -1549,7 +1597,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             rep(b, "S021", n.span, $"switch on {tname(b, sty)} needs an 'else' prong: not every value is handled");
         }
     }
-    var dispatch = st(b, n.span, .{ .switch_ = .{ .subject = key, .cases = cases.to_owned_slice(b.al()).!, .otherwise } });
+    var dispatch = st(b, n.span, .{ .switch_ = .{ .subject = key, .cases = cases.to_owned_slice(b.al()).!, .otherwise, .otherwise_hint } });
     if (chain) {
         // 没有 else 时前面的分支盖住了全部的值（检查过）：走到这里是 bug
         if (else_block) |eb| {
@@ -2902,12 +2950,14 @@ fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
     var payload: ?*hir.Expr = null;
     var err: ?*hir.Expr = null;
     const has = cond_capture(b, i.cond, i.capture, i.else_capture, outer, &payload, &err);
+    const then_hint = branch_hint(b, i.then);
+    const else_hint = branch_hint(b, i.otherwise);
     const then = if (i.capture) |cap| st(b, i.then.span, .{ .block = capture_body(b, i.then, cap, payload) }) else branch(b, i.then);
     var otherwise: ?*hir.Stmt = null;
     if (i.otherwise) |o| {
         otherwise = if (i.else_capture) |ec| st(b, o.span, .{ .block = capture_body(b, o, ec, err) }) else branch(b, o);
     }
-    const cond = has orelse mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+    const cond = if (has) |h| hinted(b, h, then_hint, else_hint, i.cond.span) else mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then, .otherwise } })).!;
     return st(b, n.span, .{ .block = outer });
 }

@@ -317,7 +317,19 @@ fn alloc_small(size: usize) ?[*]u8 {
         }
         it = pg.next;
     }
-    const pg = adopt(h, c) orelse new_page(h, c) orelse return null;
+    return alloc_from_new_page(h, c);
+}
+
+// 这档的页都满了（少走的那条路，不内联进分配的快路径）。
+// 收养没主的页：放弃时块可能全在外面（整页是满的），拿不到就接着收养、都没有再要新页（收养来的留在这档的链表里，块放回来以后照常用）。
+@cold
+@inline(.never)
+fn alloc_from_new_page(h: *Heap, c: usize) ?[*]u8 {
+    // 2026-12-13 以前收养到一页就不要新页了：满的页拿不到块，当成没内存（用例运行器里线程进出多时的 out_of_memory）
+    while (adopt(h, c)) |pg| {
+        if (take(pg)) |b| return b;
+    }
+    const pg = new_page(h, c) orelse return null;
     return take(pg);
 }
 

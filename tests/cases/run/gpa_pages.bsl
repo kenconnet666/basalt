@@ -5,6 +5,7 @@
 // #output: abandoned 4
 // #output: adopted 4
 // #output: empty pages released true
+// #output: a full abandoned page is passed over true
 import std.core.io;
 import std.core.mem;
 import std.core.thread;
@@ -23,6 +24,19 @@ fn use_class(a: mem.Allocator) !void {
 }
 
 var before_adopt: usize = 0;
+
+// 放弃的页是满的（块都还在外面）：别的线程要这一档时收养了也拿不到块，要接着要新页（以前当成了没内存）
+var full: [31][]u8 = undefined;
+
+fn fill_page(a: mem.Allocator) !void {
+    for (&full) |*p| p.* = try mem.alloc(a, u8, 2000); // 2048 那档一页正好 31 块
+}
+
+fn alloc_one(a: mem.Allocator) !void {
+    const p = try mem.alloc(a, u8, 2000);
+    io.println("a full abandoned page is passed over true");
+    mem.free(a, p);
+}
 
 pub fn main() !void {
     const a = mem.gpa();
@@ -46,4 +60,10 @@ pub fn main() !void {
     try t2.join();
     const end = mem.gpa_stats();
     io.println($"empty pages released {end.pages_abandoned == ab0}");
+
+    var t3 = try thread.spawn(a, .{}, fill_page, .{a});
+    try t3.join();
+    var t4 = try thread.spawn(a, .{}, alloc_one, .{a});
+    try t4.join();
+    for (full) |p| mem.free(a, p);
 }

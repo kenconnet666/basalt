@@ -157,6 +157,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         },
         // LLVM 23 通用的 llvm.pdep / pext（x86-64-v3 上选成 BMI2 的 pdep / pext）
         .deposit_bits, .extract_bits => return .{ .a = e.call_intrinsic(if (it.op == .deposit_bits) "llvm.pdep" else "llvm.pext", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
+        .unpredictable => return .{ .a = a0 }, // 当条件时跳转上的 !unpredictable 由 coverage.cond_br 标
         .expect => {
             if (it.args.len == 3) {
                 const p = e.api.const_real(e.api.double_type_in_context(e.ctx), it.args[2].data.float);

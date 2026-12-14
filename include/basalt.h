@@ -52,6 +52,13 @@ BASALT_API void bs_llvm_coverage(void *module, const bs_cov_function *fns, size_
    返回报告（bs_free 放）；出错时返回 null，*error 是说明（bs_free 放） */
 BASALT_API char *bs_coverage_report(const char *exe, const char *profraw, const char *const *files, size_t n, char **error);
 
+/* PGO（同 clang 的 -fprofile-generate / -fprofile-use）：生成完、优化以前调。generate 插计数、降成计数器，程序退出时写 profraw
+   （可以带 %p 进程号 / %m）；use 按 .profdata 给分支标权重、函数标冷热；merge 把几个 .profraw / .profdata 合并成 out，
+   出错时返回非 0、*error 是说明（bs_free 放） */
+BASALT_API void bs_llvm_pgo_generate(void *module, const char *profraw);
+BASALT_API void bs_llvm_pgo_use(void *module, const char *profdata);
+BASALT_API int bs_pgo_merge(const char *const *inputs, size_t n, const char *out, char **error);
+
 /* 优化备注（LSP 收、@vectorize(.require) 查没做成的）：给模块的 context 装上收备注的处理，之后优化这个模块时一条调一次 sink
    （只收对写代码的人有用的几个 pass：没做的 inline、loop-vectorize、slp-vectorizer、loop-unroll）。
    kind：0 做了、1 没做、2 分析；file 是调试信息里的路径，行列从 1 数；字符串只在调用里有效。sink 为 null 时换回默认的处理。

@@ -11,6 +11,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Instrumentation/InstrProfiling.h>
+#include <llvm/Transforms/Instrumentation/PGOInstrumentation.h>
 #include <llvm/Transforms/Instrumentation/SanitizerCoverage.h>
 
 #include <cstdlib>
@@ -123,6 +124,32 @@ BASALT_API void bs_llvm_coverage(void *module, const bs_cov_function *fns, size_
     llvm::ModulePassManager mpm;
     mpm.addPass(llvm::InstrProfilingLoweringPass(po, false));
     run_module(m, mpm);
+}
+
+// PGO（build.md 第 4.6 节）：同 clang 的 -fprofile-generate / -fprofile-use（IR 层的 PGO）。插桩和用数据都在优化以前、同一份没优化的 IR 上做，
+// 函数的名字和 CFG 的校验和对得上；插桩的计数降成计数器，程序退出时写进 profraw（compiler-rt 的写法，可以带 %p / %m）
+BASALT_API void bs_llvm_pgo_generate(void *module, const char *profraw) {
+    llvm::ModulePassManager mpm;
+    mpm.addPass(llvm::PGOInstrumentationGen());
+    llvm::InstrProfOptions po;
+    po.InstrProfileOutput = profraw;
+    mpm.addPass(llvm::InstrProfilingLoweringPass(po, false));
+    run_module(module_of(module), mpm);
+}
+
+// 按 .profdata 给分支标 !prof、函数标冷热（函数改了、对不上的跳过，LLVM 发警告的诊断）。文件名直接给 pass：
+// 文本管线的 pgo-instr-use 只能经全局的命令行选项拿文件名，常驻进程里几个构建同时跑会串
+BASALT_API void bs_llvm_pgo_use(void *module, const char *profdata) {
+    llvm::ModulePassManager mpm;
+    mpm.addPass(llvm::PGOInstrumentationUse(profdata));
+    run_module(module_of(module), mpm);
+}
+
+BASALT_API int bs_pgo_merge(const char *const *inputs, size_t n, const char *out, char **error) {
+    std::string err;
+    if (bs::merge_profiles(std::vector<std::string>(inputs, inputs + n), out, &err)) return 0;
+    if (error) *error = dup(err);
+    return 1;
 }
 
 BASALT_API char *bs_coverage_report(const char *exe, const char *profraw, const char *const *files, size_t n, char **error) {

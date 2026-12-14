@@ -199,41 +199,50 @@ std::string ranges(const std::vector<unsigned> &lines) {
 
 } // namespace
 
-bool coverage_report(const std::string &exe, const std::string &profraw, const std::vector<std::string> &files, llvm::raw_ostream &out,
-                     std::string *err) {
+bool merge_profiles(const std::vector<std::string> &inputs, const std::string &out, std::string *err, std::string *warning) {
     llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> vfs = llvm::vfs::getRealFileSystem();
-    // 合并：.profraw → 索引过的 .profdata（同 llvm-profdata merge；也留着给 llvm-cov 用）
-    auto reader = llvm::InstrProfReader::create(profraw, *vfs);
-    if (!reader) {
-        *err = "can't read the counts in " + profraw + " (did the program exit normally?): " + llvm::toString(reader.takeError());
+    llvm::InstrProfWriter writer(/*Sparse=*/true);
+    for (const std::string &in : inputs) {
+        auto reader = llvm::InstrProfReader::create(in, *vfs);
+        if (!reader) {
+            *err = "can't read the counts in " + in + " (did the program exit normally?): " + llvm::toString(reader.takeError());
+            return false;
+        }
+        if (llvm::Error e = writer.mergeProfileKind((*reader)->getProfileKind())) {
+            *err = in + ": " + llvm::toString(std::move(e));
+            return false;
+        }
+        for (llvm::NamedInstrProfRecord &r : **reader)
+            writer.addRecord(std::move(r), 1, [&](llvm::Error e) { // 计数溢出这类：照 llvm-profdata 只警告
+                std::string w = llvm::toString(std::move(e));
+                if (warning) *warning = std::move(w);
+            });
+        if ((*reader)->hasError()) {
+            *err = "bad counts in " + in + ": " + llvm::toString((*reader)->getError());
+            return false;
+        }
+    }
+    std::error_code ec;
+    llvm::raw_fd_ostream os(out, ec);
+    if (ec) {
+        *err = "can't write " + out + ": " + ec.message();
         return false;
     }
-    llvm::InstrProfWriter writer(/*Sparse=*/true);
-    if (llvm::Error e = writer.mergeProfileKind((*reader)->getProfileKind())) {
+    if (llvm::Error e = writer.write(os)) {
         *err = llvm::toString(std::move(e));
         return false;
     }
-    std::string warning;
-    for (llvm::NamedInstrProfRecord &r : **reader)
-        writer.addRecord(std::move(r), 1, [&](llvm::Error e) { warning = llvm::toString(std::move(e)); });
-    if ((*reader)->hasError()) {
-        *err = "bad counts in " + profraw + ": " + llvm::toString((*reader)->getError());
-        return false;
-    }
+    return true;
+}
+
+bool coverage_report(const std::string &exe, const std::string &profraw, const std::vector<std::string> &files, llvm::raw_ostream &out,
+                     std::string *err) {
+    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> vfs = llvm::vfs::getRealFileSystem();
+    // 合并：.profraw → 索引过的 .profdata（也留着给 llvm-cov 用）
     llvm::SmallString<256> profdata(profraw);
     llvm::sys::path::replace_extension(profdata, ".profdata");
-    {
-        std::error_code ec;
-        llvm::raw_fd_ostream os(profdata, ec);
-        if (ec) {
-            *err = "can't write " + std::string(profdata) + ": " + ec.message();
-            return false;
-        }
-        if (llvm::Error e = writer.write(os)) {
-            *err = llvm::toString(std::move(e));
-            return false;
-        }
-    }
+    std::string warning;
+    if (!merge_profiles({profraw}, profdata.str().str(), err, &warning)) return false;
     auto mapping = cov::CoverageMapping::load({exe}, profdata.str(), *vfs);
     if (!mapping) {
         *err = "can't read the coverage mapping in " + exe + ": " + llvm::toString(mapping.takeError());

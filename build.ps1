@@ -5,11 +5,13 @@
 #   .\build.ps1 release          薄层按 release 编
 #   .\build.ps1 -Test            构建后跑用例、工作区的检查和测试、调试信息测试（-Filter 子串：只跑路径里有它的用例）
 #   .\build.ps1 -Linux -Test     在 WSL 的 Debian 里构建、测试（build.sh）
+#   .\build.ps1 -Pgo             编译器本体按 PGO 编（docs/build.md 第 4.6 节）：打发布的包、换种子以前用，日常的构建不用
 param(
     [ValidateSet('debug', 'release')][string]$Config = 'debug',
     [switch]$Test,
     [string]$Filter = '',
-    [switch]$Linux
+    [switch]$Linux,
+    [switch]$Pgo
 )
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
@@ -53,7 +55,25 @@ if ($LASTEXITCODE) { throw "种子编 basalt 失败" }
 Step 'build basalt (stage 1, by the seed)'
 # basalt-core.exe 链上 mimalloc（导入表的第一个，进程一起来就换掉 ucrt 的 malloc；CMakeLists.txt 编好放在这个目录）。种子还不认 --preload：第一级不加
 $Preload = Join-Path $PSScriptRoot "build\$Preset\libmimalloc.dll.a"
-& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Core "--preload=${Preload}:mi_version"
+$UsePgo = @()
+if ($Pgo) {
+    # PGO（docs/build.md 第 4.6 节）：插计数编一个、在训练负载上跑（查 selfhost、sema 的用例、release 编一遍 selfhost），按数据编正式的。
+    # 2026-12-13 量过：check selfhost 871 → 813 ms、sema 的用例 794 → 757 ms；多花一分多钟，所以只在打包、换种子以前用
+    $Gen = Join-Path $PSScriptRoot "build\$Preset\basalt-core-pgo-gen.exe"
+    $PgoOut = Join-Path $PSScriptRoot 'basalt-out\pgo-core'
+    Remove-Item -Recurse -Force $PgoOut -ErrorAction SilentlyContinue
+    & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release --pgo-gen "--out-dir=$PgoOut" -o $Gen "--preload=${Preload}:mi_version" 2>$null | Out-Null
+    if ($LASTEXITCODE) { throw "插计数编 basalt 失败" }
+    Push-Location $PSScriptRoot
+    & $Gen check selfhost | Out-Null
+    & $Gen test-cases tests/cases/sema | Out-Null
+    & $Gen build selfhost\main.bsl --release "--out-dir=$PgoOut\train" -o "$PgoOut\train\basalt-core.exe" | Out-Null
+    Pop-Location
+    Remove-Item $Gen -ErrorAction SilentlyContinue
+    $UsePgo = @("--pgo-use=$PgoOut\pgo")
+    Step 'PGO: build with counters, train'
+}
+& $Stage1 build (Join-Path $PSScriptRoot 'selfhost\main.bsl') --release -o $Core "--preload=${Preload}:mi_version" @UsePgo
 if ($LASTEXITCODE) { throw "第一级编 basalt 失败" }
 & $Stage1 build (Join-Path $PSScriptRoot 'selfhost\daemon\client.bsl') --release -o $Exe
 if ($LASTEXITCODE) { throw "第一级编客户端失败" }

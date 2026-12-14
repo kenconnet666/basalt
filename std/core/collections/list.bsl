@@ -57,6 +57,14 @@ pub const List(T: type) = struct {
     // 至少能放 n 个（不够时按两倍长）
     pub fn ensure_capacity(self: *Self, a: mem.Allocator, n: usize) mem.Error!void {
         if (n <= self.cap) return;
+        return self.grow(a, n);
+    }
+
+    // 扩容：少走的那条路（同 Rust 的 RawVec::grow_one 标 #[cold]）。调它的分支跟着当冷的，
+    // 不内联：push 这些热的内联进调用方时不把扩容的代码一起带进去
+    @cold
+    @inline(.never)
+    fn grow(self: *Self, a: mem.Allocator, n: usize) mem.Error!void {
         var cap = if (self.cap < 8) 8 else self.cap * 2;
         if (cap < n) cap = n;
         const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
@@ -67,7 +75,7 @@ pub const List(T: type) = struct {
     // 放到最后
     pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void {
         const n = self.items.len;
-        if (n == self.cap) try self.ensure_capacity(a, n + 1);
+        if (n == self.cap) try self.grow(a, n + 1);
         self.items = self.items.ptr[0 .. n + 1];
         self.items[n] = x;
     }
