@@ -253,6 +253,8 @@ pub const Parser = struct {
         if (self.diag) |d| d.len = n;
     }
 
+    // 所有出错的路都经过这里：标冷，调它的分支跟着当冷的（解析对了的路排在一起）
+    @cold
     pub fn fail(self: *Parser, e: Error) Error {
         self.at = self.i;
         return e;

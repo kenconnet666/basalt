@@ -96,7 +96,10 @@ const CTypes = struct {
                 var ignored: []const u8 = "";
                 const e = if (no_elem) "" else self.of(pt.elem, &ignored);
                 if (e.len == 0 or e == "void") return if (pt.is_const) "const void *" else "void *";
-                return fmt.alloc_print(a, $"{if (pt.is_const) "const " else ""}{e} *").!;
+                if (!pt.is_const) return fmt.alloc_print(a, $"{e} *").!;
+                // 元素本身是指针（[*]const [*:0]const u8）：const 写在它的 * 后面（const char *const *），写在前面就成了 const const char * *
+                if (e.ends_with("*")) return fmt.alloc_print(a, $"{e}const *").!;
+                return fmt.alloc_print(a, $"const {e} *").!;
             },
             .optional => |o| {
                 if (is_ptr(o)) return self.of(o, why);

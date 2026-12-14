@@ -71,15 +71,16 @@ pub fn decode(s: []const u8) Decoded {
         cp = b0 & 0x07;
         min = 0x10000;
     } else {
+        #branch_hint(.cold); // 不合法的首字节（不合法的编码都少走；ASCII 和多字节的不分冷热：中文的文字里三字节的多）
         return bad;
     }
-    if (s.len < n) return bad;
+    if (#unlikely(s.len < n)) return bad;
     for (1..n) |i| {
         const b = s[i] as u32;
-        if (b & 0xC0 != 0x80) return bad;
+        if (#unlikely(b & 0xC0 != 0x80)) return bad;
         cp = (cp << 6) | (b & 0x3F);
     }
-    if (cp < min or cp > 0x10FFFF or (cp >= 0xD800 and cp < 0xE000)) return bad; // 过长的编码、太大、代理区
+    if (#unlikely(cp < min or cp > 0x10FFFF or (cp >= 0xD800 and cp < 0xE000))) return bad; // 过长的编码、太大、代理区
     return .{ .cp, .len = n, .ok = true };
 }
 
