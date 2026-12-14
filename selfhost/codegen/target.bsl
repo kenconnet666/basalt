@@ -64,6 +64,11 @@ pub fn init(api: *const llvm.Api) void {
     if (api.initialize_mips_target_mc) |f| f();
     if (api.initialize_mips_asm_printer) |f| f();
     if (api.initialize_mips_asm_parser) |f| f();
+    if (api.initialize_arm_target_info) |f| f(); // armv7（移植中）：同上
+    if (api.initialize_arm_target) |f| f();
+    if (api.initialize_arm_target_mc) |f| f();
+    if (api.initialize_arm_asm_printer) |f| f();
+    if (api.initialize_arm_asm_parser) |f| f();
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令

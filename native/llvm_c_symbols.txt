@@ -970,3 +970,9 @@ LLVMInitializeMipsTargetMC
 LLVMInitializeMipsAsmPrinter
 LLVMInitializeMipsAsmParser
 LLVMInitializeMipsDisassembler
+LLVMInitializeARMTargetInfo
+LLVMInitializeARMTarget
+LLVMInitializeARMTargetMC
+LLVMInitializeARMAsmPrinter
+LLVMInitializeARMAsmParser
+LLVMInitializeARMDisassembler

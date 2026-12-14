@@ -647,7 +647,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（972 个）
+// ---------------------------------------------------------------- 函数（978 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -1622,6 +1622,12 @@ pub const Api = struct {
     initialize_mips_asm_printer: ?*fn () void,
     initialize_mips_asm_parser: ?*fn () void,
     initialize_mips_disassembler: ?*fn () void,
+    initialize_arm_target_info: ?*fn () void,
+    initialize_arm_target: ?*fn () void,
+    initialize_arm_target_mc: ?*fn () void,
+    initialize_arm_asm_printer: ?*fn () void,
+    initialize_arm_asm_parser: ?*fn () void,
+    initialize_arm_disassembler: ?*fn () void,
 
     // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null
     pub fn load(lib: *const c.Library) ?Api {
@@ -2598,6 +2604,12 @@ pub const Api = struct {
             .initialize_mips_asm_printer = lib.symbol(*fn () void, "LLVMInitializeMipsAsmPrinter"),
             .initialize_mips_asm_parser = lib.symbol(*fn () void, "LLVMInitializeMipsAsmParser"),
             .initialize_mips_disassembler = lib.symbol(*fn () void, "LLVMInitializeMipsDisassembler"),
+            .initialize_arm_target_info = lib.symbol(*fn () void, "LLVMInitializeARMTargetInfo"),
+            .initialize_arm_target = lib.symbol(*fn () void, "LLVMInitializeARMTarget"),
+            .initialize_arm_target_mc = lib.symbol(*fn () void, "LLVMInitializeARMTargetMC"),
+            .initialize_arm_asm_printer = lib.symbol(*fn () void, "LLVMInitializeARMAsmPrinter"),
+            .initialize_arm_asm_parser = lib.symbol(*fn () void, "LLVMInitializeARMAsmParser"),
+            .initialize_arm_disassembler = lib.symbol(*fn () void, "LLVMInitializeARMDisassembler"),
         };
     }
 };
