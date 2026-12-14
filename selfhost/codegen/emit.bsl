@@ -1860,10 +1860,9 @@ const TestJit = struct {
         var l = try Llvm.open(a);
         errdefer l.deinit();
         const api = &l.api;
-        api.initialize_x86_target_info();
-        api.initialize_x86_target();
-        api.initialize_x86_target_mc();
-        api.initialize_x86_asm_printer();
+        // 登记全部的目标（LLJIT 要宿主那个）：以前只登记 x86，Apple Silicon 上靠同一个进程里先跑的测试调过 target.init，
+        // 并行时先跑到这里就建不出 LLJIT（macOS 的 CI，2026-12-13）
+        target.init(api);
         var jit: ?*llvm.OrcLljit = null;
         if (api.orc_create_lljit(&jit, null) != null) return error.not_found;
         // C 的库（ucrt 的 malloc、memcmp 这些）从进程里已经载入的库找
