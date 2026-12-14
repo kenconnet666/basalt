@@ -48,6 +48,11 @@ if(WIN32)
     set(MI_WIN_REDIRECT ON CACHE BOOL "" FORCE)
     set(MI_NO_LIB_SUFFIX ON CACHE BOOL "" FORCE) # debug 预设下也叫 mimalloc.dll（不加 -debug）
     set(MI_NO_DEBUG ON CACHE BOOL "" FORCE) # 不开它自己的断言：要的是快的分配器，查的是我们的代码
+    # 编出来的编译器总是 x64 的（llvm-mingw 的 clang 默认的目标）：Windows 11 ARM 的机器上 CMake 按宿主认出 ARM64，
+    # mimalloc 照它挑架构（-mcpu=armv8.1-a、链 mimalloc-redirect-arm64），和 x64 的编译、链接对不上——按目标改回 AMD64
+    if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64")
+        set(CMAKE_SYSTEM_PROCESSOR AMD64)
+    endif()
     FetchContent_Declare(mimalloc
         URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.7.2.tar.gz
         URL_HASH SHA256=17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb)

@@ -14,6 +14,9 @@ param(
     [switch]$Pgo
 )
 $ErrorActionPreference = 'Stop'
+# Windows on ARM 的机器上 x64 的 basalt 经模拟跑：mimalloc 的 redirect（换掉 ucrt 的 malloc）退出时崩溃（退出码 102，工作做完了），
+# 关掉它（mimalloc 读这个环境变量，换回 ucrt 的 malloc）；以后编出 ARM64 原生的编译器就不用了（2026-12-14，CI 的 windows-arm64 量过）
+if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { $env:MIMALLOC_DISABLE_REDIRECT = '1' }
 Set-Location $PSScriptRoot
 
 if ($Linux) {
