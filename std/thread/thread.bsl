@@ -7,7 +7,8 @@
     thread.sleep(.from_ms(5));
     const n = thread.cpu_count();
 
-做法：函数、参数、结果、状态放在分配的一块里，新线程经这一块的转接函数（按 C 的约定，交给 CreateThread / pthread_create）
+做法：函数、参数、结果、状态放在分配的一块里，新线程经这一块的转接函数（按 C 的约定，交给 CreateThread / pthread_create）；
+按系统不同的原语（起线程、join、睡、CPU 数、起名）在 thread_os.windows.bsl / thread_os.posix.bsl（build.md 第 1 节的按目标挑实现）
 *//
 // #call 函数；名字在新线程里设（SetThreadDescription / pthread_setname_np），调试器、崩溃报告里看得到。
 //*
@@ -17,13 +18,11 @@
 还没做：优先级、亲和性、park / unpark、on_exit、线程结束时还拿着锁的检查（std.md 第 2.1 节的表）。
 *//
 
-import builtin;
 import std.core.mem;
 import std.heap;
 import std.core.prof;
 import std.core.time;
 import std.sys;
-import std.sys.posix;
 import std.core.simd;
 
 pub const Error = error{ system_resources, out_of_memory };
@@ -70,13 +69,14 @@ const Block(F: type, A: type, R: type) = struct {
         }
     }
 
-    fn win_entry(p: ?*anyopaque) u32 {
+    // 新线程的入口（按 C 的约定；thread_os.*.bsl 的 os_spawn 按系统挑一个交给系统）
+    pub fn win_entry(p: ?*anyopaque) u32 {
         const self = p.? as *Self;
         self.run();
         return 0;
     }
 
-    fn posix_entry(p: ?*anyopaque) ?*anyopaque {
+    pub fn posix_entry(p: ?*anyopaque) ?*anyopaque {
         const self = p.? as *Self;
         self.run();
         return null;
@@ -100,12 +100,7 @@ pub const Thread(R: type) = struct {
     @releases
     pub fn join(self: *Self) R {
         if (self.block == null) #panic("thread: joined or detached twice");
-        if (builtin.os == .windows) {
-            _ = WaitForSingleObject(#ptr_from_int(*anyopaque, self.handle), 0xFFFFFFFF);
-            _ = CloseHandle(#ptr_from_int(*anyopaque, self.handle));
-        } else {
-            _ = pthread_join(self.handle, null);
-        }
+        os_join(self.handle);
         if (R == void) {
             self.free(self.block);
             self.block = null;
@@ -121,11 +116,7 @@ pub const Thread(R: type) = struct {
     @releases
     pub fn detach(self: *Self) void {
         if (self.block == null) #panic("thread: joined or detached twice");
-        if (builtin.os == .windows) {
-            _ = CloseHandle(#ptr_from_int(*anyopaque, self.handle));
-        } else {
-            _ = pthread_detach(self.handle);
-        }
+        os_detach(self.handle);
         // 它还在跑：标成 detach，它跑完自己放；已经跑完了：这里放
         if (#atomic_cmpxchg(self.state, running, detached, .acq_rel, .acquire) != null) self.free(self.block);
         self.block = null;
@@ -153,39 +144,17 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#ret
     b.name_len = #min(opts.name.len, b.name.len - 1);
     mem.copy(b.name[0..b.name_len], opts.name[0..b.name_len]);
     b.name[b.name_len] = 0;
-    var handle: usize = 0;
     const stack = if (opts.stack_size > 0) opts.stack_size else default_stack_size;
-    if (builtin.os == .windows) {
-        const entry: *fn (?*anyopaque) u32 = Block(F, A, #return_type(F)).win_entry;
-        const h = CreateThread(null, stack, entry, b, 0x10000, null); // STACK_SIZE_PARAM_IS_A_RESERVATION
-        if (h == null) {
-            mem.destroy(a, b);
-            return error.system_resources;
-        }
-        handle = #int_from_ptr(h.?);
-    } else {
-        const entry: *fn (?*anyopaque) ?*anyopaque = Block(F, A, #return_type(F)).posix_entry;
-        var attr: PthreadAttr = undefined;
-        _ = pthread_attr_init(&attr);
-        defer _ = pthread_attr_destroy(&attr);
-        _ = pthread_attr_setstacksize(&attr, stack);
-        var t: usize = 0;
-        if (pthread_create(&t, &attr, entry, b) != 0) {
-            mem.destroy(a, b);
-            return error.system_resources;
-        }
-        handle = t;
-    }
+    const handle = os_spawn(Block(F, A, #return_type(F)), b, stack) orelse {
+        mem.destroy(a, b);
+        return error.system_resources;
+    };
     return .{ .handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };
 }
 
 // 当前线程睡一会儿
 pub fn sleep(d: time.Duration) void {
-    if (builtin.os == .windows) {
-        Sleep(((d.ns + 999999) / 1000000) as u32);
-    } else {
-        bs_sleep_ns(d.ns); // 被信号打断时接着睡剩下的（运行时里）
-    }
+    os_sleep_ns(d.ns);
 }
 
 // 让出 CPU（让别的就绪线程先跑）
@@ -195,71 +164,21 @@ pub fn yield_now() void {
 
 // 逻辑 CPU 的个数（Windows 是全部处理器组的）
 pub fn cpu_count() usize {
-    if (builtin.os == .windows) {
-        return GetActiveProcessorCount(0xFFFF) as usize;
-    } else {
-        const n = sysconf(posix.sc_nprocessors_onln);
-        return if (n > 0) n as usize else 1;
-    }
+    return os_cpu_count();
 }
 
 // 当前线程的系统编号（调试、日志用）
 pub fn current_id() u64 {
-    if (builtin.os == .windows) {
-        return GetCurrentThreadId() as u64;
-    } else {
-        return posix.thread_id(); // 系统调用号按架构、macOS 另外问（std/core/posix.bsl）
-    }
+    return os_thread_id();
 }
 
 // 给当前线程起名（调试器、Tracy、崩溃报告里显示）；Linux 只认前 15 个字节
 pub fn set_current_name(name: []const u8) void {
     if (name.len == 0) return;
     prof.thread_name(name);
-    if (builtin.os == .windows) {
-        var wide: [64]u16 = undefined;
-        const n = MultiByteToWideChar(65001, 0, name.ptr, name.len as i32, &wide, 63);
-        if (n <= 0) return;
-        wide[n as usize] = 0;
-        _ = SetThreadDescription(GetCurrentThread(), &wide);
-    } else {
-        var buf: [16]u8 = undefined;
-        const n = #min(name.len, 15);
-        mem.copy(buf[0..n], name[0..n]);
-        buf[n] = 0;
-        if (posix.darwin) { // macOS 的只收名字、只改自己这个线程
-            _ = darwin_setname(&buf);
-        } else {
-            _ = pthread_setname_np(pthread_self(), &buf);
-        }
-    }
+    os_set_name(name);
 }
 
-// Windows
-extern fn CreateThread(attr: ?*anyopaque, stack: usize, start: *fn (?*anyopaque) u32, param: ?*anyopaque, flags: u32, id: ?*u32) ?*anyopaque;
-extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
-extern fn CloseHandle(h: ?*anyopaque) i32;
-extern fn Sleep(ms: u32) void;
-extern fn GetActiveProcessorCount(group: u16) u32;
-extern fn GetCurrentThreadId() u32;
 // 运行时（basalt_rt.c）：线程开头 / 结束前（Linux 上装 / 放处理栈溢出用的备用栈）
 extern fn bs_thread_init() void;
 extern fn bs_thread_exit() void;
-extern fn GetCurrentThread() ?*anyopaque;
-extern fn SetThreadDescription(h: ?*anyopaque, name: [*]const u16) i32;
-extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
-
-// Linux（glibc）
-const PthreadAttr = struct { _opaque: [8]u64 }; // pthread_attr_t：56 字节、8 字节对齐
-// pthread_t 是 unsigned long（32 位的系统上 4 字节；macOS 上是指针）
-extern fn pthread_create(t: *usize, attr: ?*const PthreadAttr, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque) i32;
-extern fn pthread_join(t: usize, ret: ?*?*anyopaque) i32;
-extern fn pthread_detach(t: usize) i32;
-extern fn pthread_self() usize;
-extern fn pthread_setname_np(t: usize, name: [*:0]const u8) i32;
-extern fn bs_sleep_ns(ns: u64) void;
-@link_name("pthread_setname_np") extern fn darwin_setname(name: [*:0]const u8) i32;
-extern fn pthread_attr_init(attr: *PthreadAttr) i32;
-extern fn pthread_attr_destroy(attr: *PthreadAttr) i32;
-extern fn pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
-extern fn sysconf(name: i32) isize; // long（32 位上 4 字节：写成 i64 时高半是垃圾）
