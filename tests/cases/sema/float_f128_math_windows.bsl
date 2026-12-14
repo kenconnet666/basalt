@@ -2,7 +2,7 @@
 // #only: windows
 
 fn math(q: f128, x: f80) void {
-    _ = #sqrt(q); // #error(S002): on f128 calls the C library's sqrtf128, which Windows doesn't have
+    _ = #sqrt(q); // #error(S002): on f128 calls the C library's sqrtf128, which Windows' C runtime doesn't have
     _ = #sin(q); // #error(S002): sinf128
     _ = .{ #abs(q), #sqrt(x), #sin(x) };
 }

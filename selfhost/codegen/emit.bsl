@@ -2492,7 +2492,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64、i386、Win32）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64、i386、Win32、AAPCS-VFP）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2514,6 +2514,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .mips64el, .os = .linux },
         .{ .arch = .i686, .os = .linux },
         .{ .arch = .i686, .os = .windows },
+        .{ .arch = .armv7, .os = .linux },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
@@ -2558,7 +2559,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         for (cs.w.functions.items) |f| {
             if (f.unit != 0 or !f.is_extern) continue;
             // i686 的 i128 参数照 LLVM 调库函数的传法按值传（C 那边没有 __int128，_BitInt(128) 传地址：不照它，cabi.bsl 的 x86_32）
-            if (t.arch == .i686 and f.symbol == "c_i128") continue;
+            if ((t.arch == .i686 or t.arch == .armv7) and f.symbol == "c_i128") continue; // 32 位的 C 没有 __int128
             // sema 自己的布局（编译期的 #size_of 用）和这个目标的 DataLayout 对得上
             for (f.ty.?.data.function.params) |pt| {
                 if (types.type_size(&lay, pt) != e.size_of(pt) or types.type_align(&lay, pt) != e.align_of(pt)) {

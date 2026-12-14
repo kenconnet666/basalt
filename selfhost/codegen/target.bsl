@@ -64,6 +64,11 @@ pub fn init(api: *const llvm.Api) void {
     if (api.initialize_mips_target_mc) |f| f();
     if (api.initialize_mips_asm_printer) |f| f();
     if (api.initialize_mips_asm_parser) |f| f();
+    if (api.initialize_arm_target_info) |f| f(); // armv7（移植中）：同上
+    if (api.initialize_arm_target) |f| f();
+    if (api.initialize_arm_target_mc) |f| f();
+    if (api.initialize_arm_asm_printer) |f| f();
+    if (api.initialize_arm_asm_parser) |f| f();
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
@@ -270,6 +275,7 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
                 .s390x => 22, // EM_S390
                 .mips64el => 8, // EM_MIPS
                 .i686 => 3, // EM_386
+                .armv7 => 40, // EM_ARM
             };
             const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
             const got = if (big) ((obj[18] as u16) << 8) | (obj[19] as u16) else (obj[18] as u16) | ((obj[19] as u16) << 8);

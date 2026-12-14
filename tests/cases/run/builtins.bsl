@@ -74,7 +74,7 @@ pub fn main() void {
     io.println($"bit_cast: {#bit_cast(u32, f):x} {one_bits:x} {back.y} {back.x}");
     var buf: [buf_len]u8 = undefined;
     buf[0] = 1;
-    io.println($"layout: {#size_of(Big) == comptime #size_of(Big)} {comptime #align_of(Big) == #align_of(usize)} {#size_of(U) == comptime #size_of(U)} {#size_of(Packed)} {comptime #size_of(Packed)} {buf.len}"); // 编译期和运行时一样（大小随目标）
+    io.println($"layout: {#size_of(Big) == comptime #size_of(Big)} {comptime #align_of(Big) == #align_of(u64)} {#size_of(U) == comptime #size_of(U)} {#size_of(Packed)} {comptime #size_of(Packed)} {buf.len}"); // 编译期和运行时一样（大小随目标）
     const here = where_am_i();
     io.println($"src: {here.line} {here.func} {here.file.len > 0}");
     // 浮点的数学内建：运行时和编译期算的一样

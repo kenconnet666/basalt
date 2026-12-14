@@ -43,7 +43,9 @@
 /* #undef HAVE_GETEXECNAME */
 
 /* Define if _Unwind_GetIPInfo is available. */
+#if !(defined(__arm__) && !defined(__ARM_DWARF_EH__)) /* basalt：32 位 ARM 的 EHABI 上 libgcc 没有 _Unwind_GetIPInfo（同 libbacktrace 的 configure 在那里查不到），用 _Unwind_GetIP */
 #define HAVE_GETIPINFO 1
+#endif
 
 /* Define to 1 if you have the <inttypes.h> header file. */
 #define HAVE_INTTYPES_H 1

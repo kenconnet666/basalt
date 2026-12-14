@@ -1017,11 +1017,14 @@ T 要能按位拷（没有指针指着自己的那种）、对齐不超过 8；�
     cam.store(new_cam);
 *//
 pub const SeqLock(T: type) = struct {
-    const n = (#size_of(T) + #size_of(usize) - 1) / #size_of(usize); // 按字存（32 位上一个字 4 字节）
+    // 按字存（32 位上一个字 4 字节）；T 按 8 对齐而字是 4 字节的（armv7、32 位 Windows 上带 i64 / f64 的）按 8 字节的字存：
+    // 64 位的原子读写 32 位的 ARM（ldrexd / strexd）、i386（cmpxchg8b）都有
+    const Word = if (#align_of(T) > #size_of(usize)) u64 else usize;
+    const n = (#size_of(T) + #size_of(Word) - 1) / #size_of(Word);
 
     seq: u32 = 0, // 单数：写者正在改
     lock: SpinLock = .{},
-    words: [n]usize = #zero([n]usize),
+    words: [n]Word = #zero([n]Word),
 
     pub fn init(v: T) Self {
         var s: Self = .{};
@@ -1030,14 +1033,14 @@ pub const SeqLock(T: type) = struct {
     }
 
     pub fn load(self: *const Self) T {
-        if (#align_of(T) > #align_of(usize)) #compile_error("SeqLock: T's alignment is over a word's");
+        if (#align_of(T) > #align_of(Word)) #compile_error("SeqLock: T's alignment is over 8 bytes");
         while (true) {
             const v1 = #atomic_load(&self.seq, .acquire);
             if (v1 & 1 != 0) {
                 #spin_hint();
                 continue;
             }
-            var buf: [n]usize = undefined;
+            var buf: [n]Word = undefined;
             for (0..n) |i| buf[i] = #atomic_load(&self.words[i], .relaxed);
             #fence(.acquire);
             if (#atomic_load(&self.seq, .relaxed) == v1) return (&buf as *T).*;
@@ -1047,7 +1050,7 @@ pub const SeqLock(T: type) = struct {
     pub fn store(self: *Self, v: T) void {
         var g = self.lock.lock();
         defer g.deinit();
-        var buf: [n]usize = #zero([n]usize);
+        var buf: [n]Word = #zero([n]Word);
         (&buf as *T).* = v;
         const s = #atomic_load(&self.seq, .relaxed);
         #atomic_store(&self.seq, s + 1, .relaxed);

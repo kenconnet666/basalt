@@ -376,7 +376,7 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
             const t = b.x.c.w.opts.target;
             if (!t.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
                 const instead = if (t.is_x86()) "f80 or f64" else "f64";
-                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.os_label()} doesn't have (glibc does); compute in {instead}");
+                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}");
                 return error_expr(b, s);
             }
             ft = x.ty;
@@ -818,6 +818,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .powerpc64le => "altivec, vsx, power8-vector, crypto, power9-vector, power10-vector, mma …",
                 .s390x => "vector, vector-enhancements-1, vector-enhancements-2, miscellaneous-extensions-3, nnp-assist …",
                 .mips64el => "mips64r2, mips64r6, msa, fp64, dsp, dspr2, crc, virt …",
+                .armv7 => "neon, vfp4, d32, fp16, crc, aes, sha2 …",
             };
             rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
@@ -871,6 +872,7 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .powerpc64le => ppc_features[0..].contains(name),
         .s390x => s390x_features[0..].contains(name),
         .mips64el => mips_features[0..].contains(name),
+        .armv7 => armv7_features[0..].contains(name),
     };
 }
 
@@ -883,6 +885,8 @@ pub const ppc_features = [_][]const u8{ "64bit", "altivec", "vsx", "power8-vecto
 // s390x 的特性名（LLVM 的）：z13 的检查时折成 true；更新的（z14 起）跑的时候先当没有（同 riscv64）
 pub const s390x_features = [_][]const u8{ "distinct-ops", "fp-extension", "high-word", "interlocked-access1", "load-store-on-cond", "population-count", "load-and-trap", "miscellaneous-extensions", "transactional-execution", "load-store-on-cond-2", "load-and-zero-rightmost-byte", "vector", "vector-enhancements-1", "vector-packed-decimal", "miscellaneous-extensions-2", "guarded-storage", "vector-enhancements-2", "miscellaneous-extensions-3", "deflate-conversion", "enhanced-sort", "nnp-assist", "miscellaneous-extensions-4", "vector-enhancements-3" };
 // mips64el 的特性名（LLVM 的）：mips64r2 的检查时折成 true；别的跑的时候先当没有（同 riscv64）
+// armv7 的特性名（LLVM 的）：Debian armhf 的基线（v7、vfp3、thumb2）检查时折成 true；NEON 这些跑的时候先当没有（同 riscv64，运行时还没读 HWCAP）
+pub const armv7_features = [_][]const u8{ "v7", "vfp3", "thumb2", "vfp4", "d32", "neon", "fp16", "crc", "aes", "sha2", "mp", "virtualization" };
 pub const mips_features = [_][]const u8{ "mips64r2", "mips64r5", "mips64r6", "msa", "fp64", "dsp", "dspr2", "dspr3", "crc", "virt", "ginv", "eva", "mt" };
 pub const loongarch_features = [_][]const u8{ "64bit", "f", "d", "ual", "lsx", "lasx", "lbt", "lvz", "frecipe", "lam-bh", "lamcas", "ld-seq-sa", "div32", "scq" };
 
