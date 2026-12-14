@@ -3,7 +3,7 @@
 结构体 / 联合 / 数组的字面量、可选和错误、落地（coerce）和两边统一（unify）。
 *//
 
-import .code_index.{index_expr, index_member, index_builtin, index_callee, probing, probe_names, probe_module, probe_type};
+import .code_index.{index_expr, index_member, index_builtin, index_callee, probing, probe_names, probe_module, probe_type, builtin_detail};
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
@@ -1529,7 +1529,9 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     if (is_builtin_module(b.x, f.base)) { // builtin.os
         const v = builtin_member(b, name, n.span, f.name_span);
         if (b.x.c.w.opts.index != null) {
-            index_builtin(b.x.c, b.at(f.base.span), "module builtin", .module, .{});
+            // builtin 跳到它的 import（import builtin as b 时是 b）
+            const imported = if (f.base.data == .ident) lookup(b.x.c, f.base.data.ident, b.at(f.base.span)) else null;
+            index_builtin(b.x.c, b.at(f.base.span), builtin_detail, .module, if (imported) |s| s.span else .{});
             if (!is_err(v.ty) and v.data != .type_value) index_builtin(b.x.c, b.at(f.name_span), fmt.alloc_print(b.al(), $"const builtin.{name}: {tname(b, v.ty)}").!, .constant, .{});
         }
         return v;

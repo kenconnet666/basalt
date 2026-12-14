@@ -2795,19 +2795,29 @@ test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输
     var j = try TestJit.open(a);
     defer j.deinit(a);
     j.keep_ir = true;
-    const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "asm_main",
+    // JIT 跑在宿主上：x86-64 是 AT&T 的两操作数（add 的输入绑到输出上），aarch64（macOS 的 CI）是三操作数
+    const x86 = builtin.arch == "x86_64";
+    const src = if (x86)
         \\pub fn asm_main(x: u32) u32 {
         \\    const y = #asm("mov {1}, {0}", .{ .out = .{ "=r", u32 }, .in = .{.{ "r", x }}, .pure = true });
         \\    #asm("", .{ .clobber = .{"memory"} });
         \\    return #asm("add {2}, {0}", .{ .out = .{ "=r", u32 }, .in = .{ .{ "0", y }, .{ "r", x } }, .clobber = .{"cc"} });
         \\}
         \\
-    )) as usize);
+    else
+        \\pub fn asm_main(x: u32) u32 {
+        \\    const y = #asm("mov {0}, {1}", .{ .out = .{ "=r", u32 }, .in = .{.{ "r", x }}, .pure = true });
+        \\    #asm("", .{ .clobber = .{"memory"} });
+        \\    return #asm("add {0}, {1}, {2}", .{ .out = .{ "=r", u32 }, .in = .{ .{ "r", y }, .{ "r", x } }, .clobber = .{"cc"} });
+        \\}
+        \\
+    ;
+    const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "asm_main", src)) as usize);
     try #expect(f(21) == 42);
     const ir = j.ir.?;
-    try #expect(ir.index_of("asm \"mov $1, $0\", \"=r,r\"") != null);
+    try #expect(ir.index_of(if (x86) "asm \"mov $1, $0\", \"=r,r\"" else "asm \"mov $0, $1\", \"=r,r\"") != null);
     try #expect(ir.index_of("asm sideeffect \"\", \"~{memory}\"") != null);
-    try #expect(ir.index_of("asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\"") != null);
+    try #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\"" else "asm sideeffect \"add $0, $1, $2\", \"=r,r,r,~{cc}\"") != null);
 }
 
 @tag(.serial)
@@ -3003,50 +3013,4 @@ test "生成：GPU 布局（std430 的 Vec3 后面接 f32、常量、读写字�
     )) as usize);
     const want = 10 + 3 + 5 + 6 + (#size_of(HostGpu) as f32) * 100 + (#offset_of(HostGpu, "b") as f32) * 10000;
     try #expect(f(1) == want);
-}
-
-// TEMP 拆开查协程测试崩在哪
-test "生成：TEMP 帧的分配" {
-    if (builtin.os != .windows) return;
-    const a = testing.allocator();
-    var j = try TestJit.open(a);
-    defer j.deinit(a);
-    const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "fa",
-        \\import std.heap;
-        \\
-        \\pub fn fa(n: u32) u64 {
-        \\    const p = heap.frame_alloc(n);
-        \\    heap.frame_free(p, n);
-        \\    return 7;
-        \\}
-        \\
-    )) as usize);
-    io.println("calling fa");
-    try #expect(f(64) == 7);
-}
-
-test "生成：TEMP 生成器" {
-    if (builtin.os != .windows) return;
-    const a = testing.allocator();
-    var j = try TestJit.open(a);
-    defer j.deinit(a);
-    const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "gs",
-        \\import std.core.co;
-        \\
-        \\async fn count(n: u32) co.Gen(u32) {
-        \\    var i: u32 = 0;
-        \\    while (i < n) : (i += 1) yield i;
-        \\}
-        \\
-        \\pub fn gs(n: u32) u64 {
-        \\    var g = count(n);
-        \\    defer g.deinit();
-        \\    var s: u64 = 0;
-        \\    while (g.next()) |v| s += v;
-        \\    return s;
-        \\}
-        \\
-    )) as usize);
-    io.println("calling gs");
-    try #expect(f(5) == 10);
 }

@@ -291,6 +291,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
     if (imp.dots == 0 and imp.path.len == 1 and imp.path[0] == "builtin" and !imp.glob and imp.items.len == 0) {
         // import builtin;：编译器给的编译期常量（arch、os、mode、is_test）和类型（Src、Os、Mode）
         add_symbol(c, in_auto, bound_name(imp), base.span, .{ ..base, .kind = .builtin_module, .module = "builtin", .state = .done });
+        code_index.index_builtin(c, base.span, code_index.builtin_detail, .module, base.span); // 着色、悬停
         return;
     }
     var target = load.ImportTarget{};

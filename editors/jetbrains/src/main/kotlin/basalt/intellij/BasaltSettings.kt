@@ -1,4 +1,4 @@
-// 设置：basalt 可执行文件在哪。不填时按顺序找：项目里编译器仓库的构建输出（build/<预设>/，release 和 debug 里新的那个）→ PATH。
+// 设置：basalt 可执行文件在哪、彩虹括号开不开。不填时按顺序找：项目里编译器仓库的构建输出（build/<预设>/，release 和 debug 里新的那个）→ PATH。
 // Settings | Languages & Frameworks | basalt；改了立刻重启语言服务。
 package basalt.intellij
 
@@ -14,6 +14,8 @@ import com.intellij.openapi.fileEditor.FileEditor
 import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.ui.EditorNotificationPanel
 import com.intellij.ui.EditorNotificationProvider
@@ -23,6 +25,7 @@ import javax.swing.JComponent
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.ui.DialogPanel
 import com.intellij.ui.dsl.builder.AlignX
+import com.intellij.ui.dsl.builder.bindSelected
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.panel
 import java.io.File
@@ -34,7 +37,14 @@ import java.nio.file.Path
 class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data()) {
     class Data : BaseState() {
         var executablePath by string()
+        var rainbowBrackets by property(true)
     }
+
+    var rainbowBrackets: Boolean
+        get() = state.rainbowBrackets
+        set(value) {
+            state.rainbowBrackets = value
+        }
 
     var executablePath: String
         get() = state.executablePath.orEmpty()
@@ -98,11 +108,18 @@ class BasaltConfigurable : BoundConfigurable("basalt") {
                 .align(AlignX.FILL)
                 .comment("Runs <code>basalt lsp</code>. Empty: the project's build/&lt;preset&gt;/ output (release or debug, the newer), then PATH.")
         }
+        row {
+            checkBox("Rainbow brackets")
+                .bindSelected(settings::rainbowBrackets)
+                .comment("Colors <code>( [ {</code> by nesting depth; the colors are under Editor | Color Scheme | basalt | Rainbow brackets.")
+        }
     }
 
     override fun apply() {
+        val path = settings.executablePath
         super.apply()
-        BasaltLspIntegrationProvider.restartAll()
+        if (settings.executablePath != path) BasaltLspIntegrationProvider.restartAll()
+        ProjectManager.getInstance().openProjects.forEach { DaemonCodeAnalyzer.getInstance(it).restart() } // 彩虹括号开关了：重新上色
     }
 }
 

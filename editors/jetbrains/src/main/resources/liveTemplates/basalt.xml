@@ -63,4 +63,24 @@
   <template name="exp" value="try #expect($END$);" description="try #expect" toReformat="true" toShortenFQNames="false">
     <context><option name="BASALT" value="true"/></context>
   </template>
+  <template name="B" value="{&#10;$SELECTION$&#10;}" description="surround with { }" toReformat="true" toShortenFQNames="false">
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="IF" value="if ($COND$) {&#10;$SELECTION$&#10;}" description="surround with if" toReformat="true" toShortenFQNames="false">
+    <variable name="COND" expression="" defaultValue="&quot;true&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="WH" value="while ($COND$) {&#10;$SELECTION$&#10;}" description="surround with while" toReformat="true" toShortenFQNames="false">
+    <variable name="COND" expression="" defaultValue="&quot;true&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="FOR" value="for ($XS$) |$X$| {&#10;$SELECTION$&#10;}" description="surround with for" toReformat="true" toShortenFQNames="false">
+    <variable name="XS" expression="" defaultValue="&quot;xs&quot;" alwaysStopAt="true"/>
+    <variable name="X" expression="" defaultValue="&quot;x&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
+  <template name="BLK" value="$LABEL$: {&#10;$SELECTION$&#10;}" description="surround with a labeled block (break :label value)" toReformat="true" toShortenFQNames="false">
+    <variable name="LABEL" expression="" defaultValue="&quot;blk&quot;" alwaysStopAt="true"/>
+    <context><option name="BASALT" value="true"/></context>
+  </template>
 </templateSet>

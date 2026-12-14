@@ -1,0 +1,29 @@
+<!-- 手写的（不是 tools/jetbrains_colors.py 生成的）：彩虹括号在「Default」里的颜色（蓝、绿、棕同 VS Code 浅色的括号配对着色，后两层紫、金）；
+     父方案是它的配色方案（Rider 系的这些）都继承这一份。 -->
+<list>
+  <option name="BASALT_RAINBOW_1">
+    <value>
+      <option name="FOREGROUND" value="0431FA"/>
+    </value>
+  </option>
+  <option name="BASALT_RAINBOW_2">
+    <value>
+      <option name="FOREGROUND" value="319331"/>
+    </value>
+  </option>
+  <option name="BASALT_RAINBOW_3">
+    <value>
+      <option name="FOREGROUND" value="7B3814"/>
+    </value>
+  </option>
+  <option name="BASALT_RAINBOW_4">
+    <value>
+      <option name="FOREGROUND" value="A626A4"/>
+    </value>
+  </option>
+  <option name="BASALT_RAINBOW_5">
+    <value>
+      <option name="FOREGROUND" value="B58900"/>
+    </value>
+  </option>
+</list>

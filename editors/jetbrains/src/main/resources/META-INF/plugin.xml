@@ -30,6 +30,10 @@
     <extensions defaultExtensionNs="com.intellij">
         <!-- 语言 -->
         <fileType name="basalt" language="basalt" implementationClass="basalt.intellij.BasaltFileType" fieldName="INSTANCE" extensions="bsl"/>
+        <indexPatternBuilder implementation="basalt.intellij.BasaltTodoIndexPatternBuilder"/>
+        <copyPastePreProcessor implementation="basalt.intellij.BasaltStringPasteProcessor"/>
+        <annotator language="basalt" implementationClass="basalt.intellij.BasaltRainbowAnnotator"/>
+        <todoIndexer filetype="basalt" implementationClass="basalt.intellij.BasaltTodoIndexer"/>
         <lang.parserDefinition language="basalt" implementationClass="basalt.intellij.BasaltParserDefinition"/>
 
         <!-- 高亮 -->
@@ -37,6 +41,8 @@
         <colorSettingsPage implementation="basalt.intellij.BasaltColorSettingsPage"/>
         <!-- Rider 系的配色方案（JetBrains/rider-theme-pack）：basalt 的写法和同一个方案里 C++ / C# 对应的写法一个颜色（tools/jetbrains_colors.py 生成）；
              别的配色方案跟着平台的默认配色 -->
+        <additionalTextAttributes scheme="Default" file="colorSchemes/BasaltDefault.xml"/>
+        <additionalTextAttributes scheme="Darcula" file="colorSchemes/BasaltDarcula.xml"/>
         <additionalTextAttributes scheme="ReSharper Dark" file="colorSchemes/BasaltReSharperDark.xml"/>
         <additionalTextAttributes scheme="ReSharper Light" file="colorSchemes/BasaltReSharperLight.xml"/>
         <additionalTextAttributes scheme="Rider Dark" file="colorSchemes/BasaltRiderDark.xml"/>

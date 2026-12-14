@@ -18,6 +18,7 @@ import std.thread.sync;
 import std.thread;
 import std.core.time;
 import std.core.mem;
+import std.heap;
 import std.core.json;
 import std.core.collections.{HashMap, List};
 import std.core.fmt;
@@ -28,6 +29,53 @@ import .analysis;
 import .queries;
 import .structure;
 import .completion;
+
+// 请求的记录写进的文件（lsp.Server.trace_to 的 Writer）；打不开就不记
+const TraceFile = struct {
+    file: ?io.File = null,
+
+    // 每个服务一个文件（名字是起的时刻），目录里只留最新的 8 个
+    fn open(dir: []const u8) TraceFile {
+        io.blocking().make_path(dir) catch {};
+        var arena = mem.Arena.init(heap.gpa());
+        defer arena.deinit();
+        const al = arena.allocator();
+        if (io.fs.read_dir_path(al, dir)) |entries| {
+            var old: List(io.Stat) = .{};
+            defer old.deinit(al);
+            var paths: List([]const u8) = .{};
+            defer paths.deinit(al);
+            for (entries) |e| {
+                const p = io.path.join(al, dir, e.name).!;
+                if (io.fs.stat_path(p)) |st| {
+                    old.push(al, st).!;
+                    paths.push(al, p).!;
+                } else |_| {}
+            }
+            while (paths.items.len >= 8) { // 删最旧的
+                var k: usize = 0;
+                for (old.items, 0..) |st, i| {
+                    if (st.modified_ns < old.items[k].modified_ns) k = i;
+                }
+                io.blocking().delete(paths.items[k]) catch {};
+                _ = old.swap_remove(k);
+                _ = paths.swap_remove(k);
+            }
+        } else |_| {}
+        const path = fmt.alloc_print(al, $"{dir}/{time.Instant.now().ns}.log").!;
+        const f = io.blocking().open(path, .{ .write = true, .read = false, .create = true, .truncate = true }) catch return .{};
+        return .{ .file = f };
+    }
+
+    pub fn write(self: *TraceFile, bytes: []const u8) io.Error!void {
+        if (self.file) |f| f.write_all(io.blocking(), bytes) catch return error.write_failed;
+    }
+
+    fn close(self: *TraceFile) void {
+        if (self.file) |f| f.close(io.blocking());
+        self.file = null;
+    }
+};
 
 pub const Server = struct {
     a: mem.Allocator,
@@ -54,6 +102,7 @@ pub const Server = struct {
     const Entry = struct {
         path: []u8,
         an: *analysis.Analysis,
+        version: i32 = 0, // 查的是文档的哪一版（编辑器给的版本号；磁盘上的、没打开的是 0）
         refs: u32 = 1, // 表里算一个、正在查的请求各算一个：减到 0 才放
     };
 
@@ -77,6 +126,11 @@ pub const Server = struct {
     // 跑到 exit；回来以前停掉后台的线程（它往 srv 里发诊断：srv 要比它活得长）。没做完的改动、备注不等
     pub fn serve(self: *Server, srv: *lsp.Server) jsonrpc.Error!u8 {
         defer self.stop();
+        // 每个请求、通知记一行到 basalt-out/lsp-trace/<进程号>.log（起服务的目录下：CLion、VS Code 都在项目的根上起）——查编辑器发了什么、
+        // 哪个慢；几个服务同时跑各写各的，一天以前的删掉（2026-12-14 加的：用户的 CLion 里语义着色不出来、沙箱里好好的，要看真实的请求）
+        var trace = TraceFile.open("basalt-out/lsp-trace");
+        defer trace.close();
+        if (trace.file != null) srv.trace_to(&trace as io.Writer);
         return srv.run(self as lsp.Handler);
     }
 
@@ -205,6 +259,7 @@ pub const Server = struct {
         }
         const id = req.params_or_fail(UriOnly) orelse return;
         const path = lsp.uri_to_path(a, id.text_document.uri) catch return;
+        self.wait_fresh(srv, a, id.text_document.uri, path);
         const e = self.acquire(path) orelse {
             req.reply(json.Raw{ .text = "null" }) catch {};
             return;
@@ -412,7 +467,7 @@ pub const Server = struct {
             an.destroy();
             return err;
         };
-        try self.install(path, an);
+        try self.install(path, an, doc.version);
         try self.diags.analyzed(srv, a, diags);
     }
 
@@ -424,12 +479,12 @@ pub const Server = struct {
         self.diags.remarked(srv, a, path, found) catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
     }
 
-    // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）
-    fn install(self: *Server, path: []const u8, an: *analysis.Analysis) mem.Error!void {
+    // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
+    fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) mem.Error!void {
         errdefer an.destroy();
         const e = try mem.create(self.a, Entry);
         errdefer mem.destroy(self.a, e);
-        e.* = .{ .path = try mem.dupe(self.a, u8, path), .an };
+        e.* = .{ .path = try mem.dupe(self.a, u8, path), .an, .version };
         errdefer mem.free(self.a, e.path);
         try self.replace(path, e);
     }
@@ -442,6 +497,31 @@ pub const Server = struct {
         const e = (it.next() orelse return null).value;
         _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
         return e;
+    }
+
+    // 请求先等文档的分析赶上它现在的文字：刚打开、刚改过、后台还在排队或者在查的，等到这一版的分析装上（至多 10 秒；
+    // 没有排着的、在做的就不等了：查失败的、没打开的文档）。不等的话刚打开的文档回的是空的，编辑器拿空着色、
+    // 文件不改就不再要——用户的 CLion 一启动开着 8 个文件，整个文件都没有语义着色（2026-12-14，请求记录里看到的）
+    fn wait_fresh(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8) void {
+        const doc = (srv.docs.get(a, uri) catch null) orelse return;
+        const start = time.Instant.now();
+        while (start.elapsed().ms() < 10_000) {
+            {
+                var g = self.table_lock.lock(self.fs);
+                defer g.deinit();
+                if (self.analyses.get(path)) |e| {
+                    if (e.version >= doc.version) return;
+                }
+            }
+            {
+                var g = self.queue_lock.lock(self.fs);
+                defer g.deinit();
+                var queued = #atomic_load(&self.busy, .acquire) != 0;
+                for (self.dirty.items) |u| queued = queued or u == uri;
+                if (!queued) return;
+            }
+            thread.sleep(time.Duration.from_ms(5));
+        }
     }
 
     // 拿最近一次分析来查（引用加一；用完 release）

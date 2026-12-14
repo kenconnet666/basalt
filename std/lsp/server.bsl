@@ -11,11 +11,14 @@
   别的能力照 Handler.capabilities 给的。initialize 以前的请求回 server_not_initialized（-32002）、通知丢掉；shutdown 以后的请求回 invalid_request。
 - initialize、shutdown 和 initialize 以前的请求在读的循环里按顺序处理（jsonrpc 的 in_order），别的请求一个一个任务并发跑。
 - didOpen / didChange / didClose 先改文档表（srv.docs），再交给 Handler.notification（这时表里已经是新的）。
+- trace_to(w)：每个请求、通知往 w 里记一行（从开始算的毫秒、方法、请求的编号、处理用了多久），查客户端发了什么、哪个慢。
 *//
 
 import std.io;
 import std.core.mem;
 import std.core.json;
+import std.core.fmt;
+import std.core.time;
 import std.jsonrpc;
 import .protocol;
 import .documents.{Documents, Encoding};
@@ -39,6 +42,9 @@ pub const Handler = interface {
     }
 };
 
+// 记录里只要 textDocument.uri
+const TraceUri = struct { text_document: ?protocol.TextDocumentIdentifier = null };
+
 const starting: u32 = 0;
 const running: u32 = 1;
 const shut_down: u32 = 2;
@@ -49,6 +55,8 @@ pub const Server = struct {
     info: ?protocol.ServerInfo = null, // initialize 的回复里带上
     h: ?Handler = null,
     state: u32 = starting,
+    trace: ?io.Writer = null, // 请求、通知的记录（trace_to）
+    trace_start: ?time.Instant = null,
 
     pub fn init(fs: io.Io, a: mem.Allocator, input: io.Reader, output: io.Writer) Server {
         var ep = jsonrpc.Endpoint.init(fs, a, input, output, .content_length);
@@ -66,6 +74,26 @@ pub const Server = struct {
         self.h = h;
         try self.ep.run(self as jsonrpc.Handler);
         return if (#atomic_load(&self.state, .acquire) == shut_down) 0 else 1;
+    }
+
+    // 每个请求、通知记一行到 w：`毫秒 方法 #编号 用时`；请求在各自的任务里并发跑，一行一次写完（不拆开写）
+    pub fn trace_to(self: *Server, w: io.Writer) void {
+        self.trace = w;
+        self.trace_start = time.Instant.now();
+    }
+
+    // msg：带 textDocument.uri 的记上它（编辑器给的原样：盘符的大小写、转义都看得出来）
+    fn trace_line(self: *Server, msg: *const jsonrpc.Message, id: []const u8, took: ?time.Duration) void {
+        var w = self.trace orelse return;
+        var buf: [1024]u8 = undefined;
+        const at = self.trace_start.?.elapsed().ms();
+        const uri = if (msg.params(TraceUri)) |p| (if (p.text_document) |d| d.uri else "") else |_| "";
+        const line = if (took) |d|
+            fmt.buf_print(&buf, $"{at:>8} {msg.method} #{id} {d.ns / 1000}us {uri}\n") catch return
+        else
+            fmt.buf_print(&buf, $"{at:>8} {msg.method} {uri}\n") catch return;
+        w.write(line) catch {};
+        w.flush() catch {};
     }
 
     // 往客户端发通知（textDocument/publishDiagnostics、window/logMessage……）
@@ -113,12 +141,15 @@ pub const Server = struct {
             const none: ?bool = null;
             req.reply(none) catch {};
         } else {
+            const t = time.Instant.now();
             self.h.?.request(self, req);
+            self.trace_line(&req.msg, req.id.text, t.elapsed());
         }
     }
 
     pub fn notification(self: *Server, msg: *const jsonrpc.Message) void {
         const m = msg.method;
+        self.trace_line(msg, "", null);
         if (m == "exit") {
             self.ep.stop();
             return;

@@ -231,7 +231,10 @@ pub fn index_symbol(c: *Checker, s: *Symbol) void {
         .var_decl => |v| switch (s.kind) {
             .type => if (s.ty) |t| index_decl(c, s.span, s.name, kind_of_type(t), false),
             .fn_, .alias => index_decl(c, s.span, s.name, .function, false),
-            .ctor => index_decl(c, s.span, s.name, ctor_kind(v), false),
+            .ctor => { // 类型构造器：名字和参数（List(T: type, comptime n: usize) 的 T、n）
+                index_decl(c, s.span, s.name, ctor_kind(v), false);
+                for (v.params) |p| param_self(c, c.at_unit(s.owner, p.span), p);
+            },
             else => {},
         },
         .import_decl => if (s.kind == .alias) import_alias(c, s),
@@ -267,6 +270,23 @@ pub fn index_fn(c: *Checker, f: *ast.FnDecl, is_method: bool) void {
     if (c.w.opts.index == null) return;
     index_decl(c, c.at(f.name_span), f.name, if (is_method) .method else .function, false);
     for (f.params) |p| index_decl(c, c.at(p.span), p.name, if (type_param(p)) .type_param else .param, false);
+}
+
+// 只有签名的参数（接口的方法）：声明，悬停是源码里写的 名字: 类型
+pub fn index_sig_params(c: *Checker, f: *ast.FnDecl) void {
+    if (c.w.opts.index == null) return;
+    for (f.params) |p| param_self(c, c.at(p.span), p);
+}
+
+// 一个参数的声明 + 指向自己的引用（悬停显示 名字: 类型；用到它的地方各自另记）
+fn param_self(c: *Checker, span: Span, p: ast.Param) void {
+    const ix = c.w.opts.index orelse return;
+    if (p.name.len == 0 or p.name == "_") return;
+    const at = index_name_in(c, span, p.name) orelse return;
+    const kind: SymbolKind = if (type_param(p)) .type_param else .param;
+    ix.decls.push(ix.a, .{ .name = at, .kind }).!;
+    const ty = if (p.ty) |t| c.span_text(.{ .unit = span.unit, .begin = t.span.begin, .end = t.span.end }) else "";
+    ix.ref(at, at, fmt.alloc_print(c.al(), $"{if (p.is_comptime) "comptime " else ""}{p.name}: {ty}").!, kind, false, false);
 }
 
 fn type_param(p: ast.Param) bool {
@@ -334,6 +354,16 @@ pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
 pub fn index_builtin(c: *Checker, use: Span, detail: []const u8, kind: SymbolKind, at: Span) void {
     const ix = c.w.opts.index orelse return;
     ix.ref(use, at, detail, kind, false, false);
+}
+
+// import builtin 和 builtin.x 的悬停
+pub const builtin_detail = "module builtin: the target and the build's settings, known at compile time (arch, os, endian, mode, is_test, sanitize, profile; the types Src, Os, Mode, Sanitize)";
+
+// 贴进来的调用（收 fmt.Interp 的 inline fn、带尾随块的……：calls.bsl 的 paste_call）：HIR 里留下的是贴进来的体、没有调用，
+// 被调的名字在这里记进索引 → 它的声明（着色、跳转、引用；io.println、fmt.alloc_print 这些以前没有）
+pub fn index_fn_use(c: *Checker, use: Span, f: *hir.Function) void {
+    const ix = c.w.opts.index orelse return;
+    ix.ref(use, c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}").!, if (f.owner != null) .method else .function, false, false);
 }
 
 // 出错的调用：被调的名字记进索引（模块里的函数、模块.函数；同 C++ 的 index_callee）。找名字时报的错丢掉

@@ -2,7 +2,7 @@
   "name": "basalt",
   "displayName": "basalt",
   "description": "basalt language support: highlighting, diagnostics, hover, go to definition, references, outline and formatting from basalt lsp; run, test and debug .bsl programs",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "basalt",
   "private": true,
   "license": "UNLICENSED",
@@ -42,7 +42,10 @@
       {
         "language": "basalt",
         "scopeName": "source.basalt",
-        "path": "./syntaxes/basalt.tmLanguage.json"
+        "path": "./syntaxes/basalt.tmLanguage.json",
+        "tokenTypes": {
+          "meta.interpolation.basalt": "other"
+        }
       }
     ],
     "breakpoints": [

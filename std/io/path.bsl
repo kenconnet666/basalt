@@ -100,7 +100,12 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     }
     var out: List(u8) = .{};
     errdefer out.deinit(a);
-    try out.append_slice(a, root);
+    // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
+    // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
+    if (root.len == 2) {
+        try out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]);
+        try out.push(a, ':');
+    }
     if (abs) try out.push(a, '/');
     for (parts.items, 0..) |seg, i| {
         if (i != 0) try out.push(a, '/');
@@ -196,6 +201,11 @@ test "io.path：拆、接、规整" {
     const n = try normalize(a, "a/./b/../c//d");
     defer mem.free(a, n);
     try #expect(n == "a/c/d");
+    if (windows) { // 盘符统一成大写
+        const d = try normalize(a, "c:\\x\\..\\y");
+        defer mem.free(a, d);
+        try #expect(d == "C:/y");
+    }
     const n2 = try normalize(a, "../x/../../y");
     defer mem.free(a, n2);
     try #expect(n2 == "../../y");

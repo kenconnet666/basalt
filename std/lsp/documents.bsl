@@ -284,6 +284,8 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
         }
         try out.push(a, c);
     }
+    // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
+    if (builtin.os == .windows and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
     return out.to_owned_slice(a);
 }
 
@@ -369,7 +371,8 @@ test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头
     const a = arena.allocator();
     if (builtin.os == .windows) {
         try #expect(try uri_to_path(a, "file:///C:/x/a%20b.bsl") == "C:/x/a b.bsl");
-        try #expect(try uri_to_path(a, "file:///c%3A/x/y.bsl") == "c:/x/y.bsl");
+        try #expect(try uri_to_path(a, "file:///c%3A/x/y.bsl") == "C:/x/y.bsl");
+        try #expect(try uri_to_path(a, "file:///c:/x/y.bsl") == "C:/x/y.bsl");
         try #expect(try path_to_uri(a, "C:\\x\\a b.bsl") == "file:///C:/x/a%20b.bsl");
     } else {
         try #expect(try uri_to_path(a, "file:///home/x/a%20b.bsl") == "/home/x/a b.bsl");
