@@ -2473,7 +2473,7 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
 // 参数要是缓冲（push constant 还没做，生成时报）
 fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     if (!x.c.w.opts.target.is_gpu()) {
-        report(x, "S025", a.span, $"'@kernel' is an entry point of a GPU module (build it with --target=spirv-vulkan)");
+        report(x, "S025", a.span, $"'@kernel' is an entry point of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)");
         return;
     }
     if (a.args.len == 0 or a.args.len > 3) {
@@ -2502,7 +2502,7 @@ fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
     for (v.attrs) |a| {
         if (a.name == "shared") { // @shared var tile: [64]f32;：GPU 的工作组共享内存
             if (!x.c.w.opts.target.is_gpu()) {
-                report(x, "S025", a.span, $"'@shared' is workgroup memory of a GPU module (build it with --target=spirv-vulkan)");
+                report(x, "S025", a.span, $"'@shared' is workgroup memory of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)");
             } else if (v.is_const or v.is_extern) {
                 report(x, "S025", a.span, $"'@shared' goes on a module 'var' (each workgroup has its own)");
             } else {
@@ -2588,6 +2588,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         global_attrs(x, g, v); // @link_name 这些
         return;
     }
+    global_attrs(x, g, v); // 先于初值：= undefined 的（@shared var tile: [64]f32 = undefined、@section 的缓冲区）也要它们
     const val = v.value orelse {
         report(x, "S019", v.name_span, $"a global needs an initial value (write '= undefined' to leave it zeroed)");
         g.ty = t orelse x.error_t();
@@ -2598,6 +2599,5 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         g.ty = t orelse x.error_t();
         return;
     }
-    global_attrs(x, g, v);
     global_init(x, g, v, val, t);
 }

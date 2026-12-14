@@ -4,7 +4,7 @@
 // #output: bits: 157 1 true
 // #output: packed: 3 bytes 1 7 2
 // #output: fast: 6
-// #output: align: 128 64 64 | 32 32 | 64 32 | 192 | 3 true true 7 | 1 2
+// #output: align: 128 64 64 | 32 32 | 64 32 | 192 | 3 true true 7 | 1 2 | buffer true
 import std.io;
 
 const Header = packed struct(u8) {
@@ -42,6 +42,7 @@ fn sum(xs: []const f32) f32 {
     return s;
 }
 
+// = undefined 的全局变量上的属性也算（以前在看初值前就返回、@align / @section / GPU 的 @shared 都丢了）
 @align(64)
 @section(".bsdata")
 var buffer: [16]u8 = undefined;
@@ -87,5 +88,5 @@ pub fn main() void {
     var o = Outer{ .c = 1, .blk = .{ .x = 7 } };
     const opt: ?Counters = cs[0];
     io.print($"align: {#size_of(Counters)} {#align_of(Counters)} {#offset_of(Counters, "b")} | {#size_of(Block)} {#align_of(Block)} ");
-    io.println($"| {#size_of(Outer)} {#offset_of(Outer, "blk")} | {#size_of(?Counters)} | {opt.?.b} {on_line} {#int_from_ptr(&o.blk) % 32 == 0} {o.blk.x} | {seed.a} {seed.b}");
+    io.println($"| {#size_of(Outer)} {#offset_of(Outer, "blk")} | {#size_of(?Counters)} | {opt.?.b} {on_line} {#int_from_ptr(&o.blk) % 32 == 0} {o.blk.x} | {seed.a} {seed.b} | buffer {#int_from_ptr(&buffer) % 64 == 0}");
 }

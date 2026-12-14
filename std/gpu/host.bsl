@@ -1,0 +1,251 @@
+//*
+宿主那边：经 Vulkan 1.3 在 GPU 上跑计算核（syntax.md 第 19.2 节，用户 2026-12-14 定构建时编、嵌进程序）。
+
+    var dev = try gpu.Device.init(a);
+    defer dev.deinit();
+    var src = try dev.buffer(f32, n);
+    defer src.deinit();
+    for (src.items, 0..) |*x, i| x.* = i as f32;
+    var out = try dev.buffer(f32, n);
+    defer out.deinit();
+    var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
+    defer k.deinit();
+    try k.dispatch(.{ out, src }, .{ n / 64, 1, 1 });   // 缓冲按计算核参数的先后绑定；下发、等完
+    // out.items 里就是结果
+
+- 设备：第一个有计算队列的 GPU（Windows 的 vulkan-1.dll、Linux 的 libvulkan.so.1 运行时载；载不到是 error.no_vulkan，没有 GPU 是 error.no_gpu）。
+- 缓冲：宿主看得见、不用刷新（HOST_VISIBLE | HOST_COHERENT）的显存，映射成 items（切片），宿主直接读写；先这样简单（独显上要
+  走一次拷贝更快的，以后按需要加）。
+- 计算核：.spv 的字节（#gpu_module 给的）和入口的名字（@kernel 的函数名）；管线在第一次下发时按缓冲的个数建（描述符集 0 的
+  绑定 0、1……，同计算核那边参数的先后），以后照用。下发一次等一次（录命令、交给队列、等栅栏）。
+- 下发的参数是元组（.{ out, src }，缓冲或者缓冲的指针），按计算核参数的先后；第三步的 push constant（计算核的数、向量参数）
+  也从这个元组里来（元素按类型分）。
+- 还没有的：push constant、异步下发、多个队列——第 19.2 节的第三步。
+*//
+
+import builtin;
+import std.core.mem;
+import std.core.c;
+import std.sys;
+import .vulkan as vk;
+
+pub const Error = error{ no_vulkan, no_gpu, vulkan, out_of_memory };
+
+// 一次下发最多绑几个缓冲（描述符池按它建）
+const max_bindings: u32 = 16;
+
+fn check(r: vk.Result) Error!void {
+    if (r != vk.success) return error.vulkan;
+}
+
+pub const Device = struct {
+    a: mem.Allocator,
+    lib: sys.Library,
+    f: vk.Fns,
+    instance: vk.Handle = null,
+    physical: vk.Handle = null,
+    device: vk.Handle = null,
+    queue: vk.Handle = null,
+    family: u32 = 0,
+    memory: vk.PhysicalDeviceMemoryProperties = undefined,
+    commands: u64 = 0, // 命令池
+    cmd: vk.Handle = null, // 一个命令缓冲，每次下发重新录
+    fence: u64 = 0,
+    descriptors: u64 = 0, // 描述符池：一个集、至多 max_bindings 个存储缓冲，每次下发重置
+
+    pub fn init(a: mem.Allocator) Error!Device {
+        const name = if (builtin.os == .windows) "vulkan-1.dll" else if (#tag_name(builtin.os) == "macos") "libvulkan.1.dylib" else "libvulkan.so.1";
+        var lib = sys.Library.open(name) catch return error.no_vulkan;
+        const f = vk.Fns.load(&lib) orelse {
+            lib.deinit();
+            return error.no_vulkan;
+        };
+        var d = Device{ .a, .lib, .f };
+        errdefer d.deinit();
+        const app = vk.ApplicationInfo{ .application_name = "basalt", .engine_name = "basalt" };
+        try check(f.create_instance(&.{ .application_info = &app }, null, &d.instance));
+        try d.pick();
+        f.get_physical_device_memory_properties(d.physical, &d.memory);
+        const priority: f32 = 1;
+        const queue_info = vk.DeviceQueueCreateInfo{ .queue_family_index = d.family, .queue_priorities = (&priority) as [*]const f32 };
+        try check(f.create_device(d.physical, &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo }, null, &d.device));
+        f.get_device_queue(d.device, d.family, 0, &d.queue);
+        try check(f.create_command_pool(d.device, &.{ .queue_family_index = d.family }, null, &d.commands));
+        try check(f.allocate_command_buffers(d.device, &.{ .command_pool = d.commands }, &d.cmd));
+        try check(f.create_fence(d.device, &.{}, null, &d.fence));
+        const sizes = vk.DescriptorPoolSize{ .descriptor_count = max_bindings };
+        try check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors));
+        return d;
+    }
+
+    // 第一个有计算队列的物理设备
+    fn pick(self: *Device) Error!void {
+        var n: u32 = 16;
+        var devices: [16]vk.Handle = undefined;
+        try check(self.f.enumerate_physical_devices(self.instance, &n, &devices));
+        for (devices[0..n]) |pd| {
+            var qn: u32 = 32;
+            var families: [32]vk.QueueFamilyProperties = undefined;
+            self.f.get_physical_device_queue_family_properties(pd, &qn, &families);
+            for (families[0..qn], 0..) |q, i| {
+                if (q.queue_flags & vk.queue_compute != 0) {
+                    self.physical = pd;
+                    self.family = i as u32;
+                    return;
+                }
+            }
+        }
+        return error.no_gpu;
+    }
+
+    pub fn deinit(self: *Device) void {
+        const f = &self.f;
+        if (self.device != null) {
+            if (self.descriptors != 0) f.destroy_descriptor_pool(self.device, self.descriptors, null);
+            if (self.fence != 0) f.destroy_fence(self.device, self.fence, null);
+            if (self.commands != 0) f.destroy_command_pool(self.device, self.commands, null); // 命令缓冲跟着放
+            f.destroy_device(self.device, null);
+        }
+        if (self.instance != null) f.destroy_instance(self.instance, null);
+        self.lib.deinit();
+        self.* = undefined;
+    }
+
+    // n 个 T 的存储缓冲（宿主看得见：items 直接读写；内容没初始化）
+    pub fn buffer(self: *Device, T: type, n: usize) Error!DeviceBuffer(T) {
+        const f = &self.f;
+        const size: u64 = #max(n * #size_of(T), 4) as u64;
+        var b = DeviceBuffer(T){ .dev = self, .handle = 0, .memory = 0, .items = &.{} };
+        errdefer b.deinit();
+        try check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle));
+        var req = vk.MemoryRequirements{};
+        f.get_buffer_memory_requirements(self.device, b.handle, &req);
+        const want = vk.memory_host_visible | vk.memory_host_coherent;
+        const kind = self.memory_type(req.memory_type_bits, want) orelse return error.out_of_memory;
+        try check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory));
+        try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
+        var mapped: ?*anyopaque = null;
+        try check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped));
+        b.items = (mapped.? as [*]T)[0..n];
+        return b;
+    }
+
+    fn memory_type(self: *const Device, allowed: u32, want: u32) ?u32 {
+        for (0..self.memory.memory_type_count) |i| {
+            if (allowed & ((1 as u32) << (i as u5)) != 0 and self.memory.memory_types[i].property_flags & want == want) return i as u32;
+        }
+        return null;
+    }
+
+    // 计算核：spv 是 .spv 的字节（#gpu_module 给的），entry 是 @kernel 的函数名
+    pub fn kernel(self: *Device, spv: []const u8, entry: []const u8) Error!Kernel {
+        if (spv.len == 0 or spv.len % 4 != 0) return error.vulkan;
+        // Vulkan 要按 4 字节对齐的字：嵌进程序的字节不一定对齐，拷一份
+        const words = mem.alloc(self.a, u32, spv.len / 4) catch return error.out_of_memory;
+        defer mem.free(self.a, words);
+        mem.copy((words.ptr as [*]u8)[0..spv.len], spv);
+        var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) catch return error.out_of_memory };
+        errdefer k.deinit();
+        try check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module));
+        return k;
+    }
+};
+
+// 设备上的存储缓冲（宿主那边的；计算核的参数那边是 gpu.Buffer / gpu.RwBuffer）：items 是宿主看到的内容（映射着的显存）
+pub const DeviceBuffer(T: type) = struct {
+    dev: *Device,
+    handle: u64,
+    memory: u64,
+    items: []T,
+
+    pub fn deinit(self: *Self) void {
+        const f = &self.dev.f;
+        const d = self.dev.device;
+        if (self.memory != 0) {
+            if (self.items.len != 0) f.unmap_memory(d, self.memory);
+            f.free_memory(d, self.memory, null);
+        }
+        if (self.handle != 0) f.destroy_buffer(d, self.handle, null);
+        self.* = undefined;
+    }
+};
+
+pub const Kernel = struct {
+    dev: *Device,
+    module: u64,
+    entry: [:0]u8,
+    set_layout: u64 = 0,
+    layout: u64 = 0,
+    pipeline: u64 = 0,
+    bindings: u32 = 0, // 管线是按几个缓冲建的
+
+    pub fn deinit(self: *Kernel) void {
+        self.drop_pipeline();
+        if (self.module != 0) self.dev.f.destroy_shader_module(self.dev.device, self.module, null);
+        mem.free(self.dev.a, self.entry);
+        self.* = undefined;
+    }
+
+    fn drop_pipeline(self: *Kernel) void {
+        const f = &self.dev.f;
+        const d = self.dev.device;
+        if (self.pipeline != 0) f.destroy_pipeline(d, self.pipeline, null);
+        if (self.layout != 0) f.destroy_pipeline_layout(d, self.layout, null);
+        if (self.set_layout != 0) f.destroy_descriptor_set_layout(d, self.set_layout, null);
+        self.pipeline = 0;
+        self.layout = 0;
+        self.set_layout = 0;
+    }
+
+    // 管线：描述符集 0 的 n 个存储缓冲（绑定 0、1……）、这个入口
+    fn build(self: *Kernel, n: u32) Error!void {
+        self.drop_pipeline();
+        const f = &self.dev.f;
+        const d = self.dev.device;
+        var bindings: [max_bindings]vk.DescriptorSetLayoutBinding = undefined;
+        for (0..n) |i| bindings[i] = .{ .binding = i as u32 };
+        try check(f.create_descriptor_set_layout(d, &.{ .binding_count = n, .bindings = &bindings }, null, &self.set_layout));
+        try check(f.create_pipeline_layout(d, &.{ .set_layout_count = 1, .set_layouts = (&self.set_layout) as [*]const u64 }, null, &self.layout));
+        const info = vk.ComputePipelineCreateInfo{ .stage = .{ .module = self.module, .name = self.entry.ptr }, .layout = self.layout };
+        try check(f.create_compute_pipelines(d, 0, 1, &info, null, &self.pipeline));
+        self.bindings = n;
+    }
+
+    // 下发：args 是元组（.{ out, src }：DeviceBuffer 或者它的指针），按计算核的缓冲参数的先后绑定（描述符集 0 的绑定 0、1……），
+    // groups 是三个方向的工作组数；等 GPU 跑完再返回
+    pub fn dispatch(self: *Kernel, args: $A, groups: [3]u32) Error!void {
+        comptime {
+            if (#fields(A).len > max_bindings) #compile_error("a dispatch binds at most 16 buffers");
+        }
+        var handles: [#fields(A).len]u64 = undefined;
+        inline for (args, 0..) |b, i| handles[i] = b.handle;
+        return self.submit(&handles, groups);
+    }
+
+    fn submit(self: *Kernel, buffers: []const u64, groups: [3]u32) Error!void {
+        const n = buffers.len as u32;
+        if (self.pipeline == 0 or self.bindings != n) try self.build(n);
+        const dev = self.dev;
+        const f = &dev.f;
+        const d = dev.device;
+        try check(f.reset_descriptor_pool(d, dev.descriptors, 0));
+        var set: u64 = 0;
+        try check(f.allocate_descriptor_sets(d, &.{ .descriptor_pool = dev.descriptors, .set_layouts = (&self.set_layout) as [*]const u64 }, &set));
+        var infos: [max_bindings]vk.DescriptorBufferInfo = undefined;
+        var writes: [max_bindings]vk.WriteDescriptorSet = undefined;
+        for (buffers, 0..) |b, i| {
+            infos[i] = .{ .buffer = b };
+            writes[i] = .{ .dst_set = set, .dst_binding = i as u32, .buffer_info = &infos[i] };
+        }
+        f.update_descriptor_sets(d, n, &writes, 0, null);
+        try check(f.reset_command_buffer(dev.cmd, 0));
+        try check(f.begin_command_buffer(dev.cmd, &.{}));
+        f.cmd_bind_pipeline(dev.cmd, vk.pipeline_bind_point_compute, self.pipeline);
+        f.cmd_bind_descriptor_sets(dev.cmd, vk.pipeline_bind_point_compute, self.layout, 0, 1, &set, 0, null);
+        f.cmd_dispatch(dev.cmd, groups[0], groups[1], groups[2]);
+        try check(f.end_command_buffer(dev.cmd));
+        try check(f.reset_fences(d, 1, &dev.fence));
+        try check(f.queue_submit(dev.queue, 1, &.{ .command_buffers = (&dev.cmd) as [*]const vk.Handle }, dev.fence));
+        try check(f.wait_for_fences(d, 1, &dev.fence, 1, 0xFFFF_FFFF_FFFF_FFFF));
+    }
+};

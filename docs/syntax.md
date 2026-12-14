@@ -2731,7 +2731,7 @@ GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加�
 下面的细节是自己定的（照 clang 把 HLSL 的计算着色器编成 Vulkan 的 SPIR-V 的做法：入口、线程号、资源、共享内存、屏障的 IR 都照它）：
 
 ```zig
-// kernels.bsl：basalt build kernels.bsl --target=spirv-vulkan → kernels.spv
+// kernels.bsl：宿主的 #gpu_module("kernels.bsl") 构建时把它编成 .spv、嵌进程序（单独编：basalt build kernels.bsl --target=spirv-vulkan）
 import std.gpu;
 
 @shared var tile: [64]f32 = undefined;                       // 工作组共享（Workgroup）
@@ -2746,8 +2746,8 @@ pub fn reverse_scale(out: gpu.RwBuffer(f32), src: gpu.Buffer(f32), k: f32) void 
 }
 
 // 宿主（普通的 basalt 程序）
-const kern = try gpu.Kernel.load(&dev, "kernels.spv", "reverse_scale");
-try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
+var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
+try k.dispatch(.{ out, src, 2.0 }, .{ n / 64, 1, 1 });       // 2.0 进 push constant：第三步
 ```
 
 | basalt | IR / SPIR-V |
@@ -2766,23 +2766,30 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 - GPU 的模块里不能用的（检查时报，只查走得到的代码）：分配、IO、线程、`Fn` 值和函数指针、递归、取存储缓冲 / 共享内存的地址、`[*]T`、`threadlocal`、协程；
   运行时检查（越界、溢出）在 GPU 上不做——没地方报（同 release 档）。std 里能用的：`std.core` 的基本类型和数学、编译期的东西、`std.gpu`。
 - 缓冲的元素：数、向量、`@layout(.std430)` / `.scalar` 的结构体（和宿主那边一个定义，布局一样）。
-- 计算核的模块**构建时自动编、嵌进程序**（用户 2026-12-14 定）：宿主的代码里 `const kernels = #gpu_module("kernels.bsl");`（路径相对这个文件），
+- 计算核的模块**构建时自动编、嵌进程序**（用户 2026-12-14 定）：宿主的代码里 `const kernels = #gpu_module("kernels/k.bsl");`（路径相对这个文件），
   构建宿主时编译器另把那个模块按 `spirv-vulkan` 编成 `.spv`、把字节嵌进程序（同 `#embed_file`：改了它宿主跟着重编，进构建的指纹），
-  值是 `[]const u8`；不用另跑一遍 `--target=spirv-vulkan`、不用在运行时找文件。
-- 宿主那边的 `std.gpu`（Vulkan 1.3 的计算：选设备、缓冲、按 `.spv` 建管线、描述符集和 push constant、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调
-  （`sys.Library` 运行时载，载不到时 `Device.init` 报 `error.no_vulkan`；绑定手写，只要计算用到的几十个函数）：
+  值是 `[]const u8`；不用另跑一遍 `--target=spirv-vulkan`、不用在运行时找文件。`basalt check` 宿主时它按 `spirv-vulkan` 查那个模块（不编）。
+  计算核放在自己的目录、自己一个包，`package.jsonc` 写 `"target": "spirv-vulkan"`（自己定的，build.md 第 2 节）：宿主的包 check / test 时不把它当宿主的代码查，
+  LSP 打开计算核的文件按 GPU 的目标查（`@kernel`、`@shared` 不报错）。
+- 宿主那边的 `std.gpu`（`std/gpu/host.bsl`：Vulkan 1.3 的计算——选设备、缓冲、按 `.spv` 建管线、描述符集、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调
+  （`sys.Library` 运行时载，载不到时 `Device.init` 报 `error.no_vulkan`；绑定在 `std/gpu/vulkan.bsl`，照 Khronos 的 `vulkan_core.h` 手写计算用到的四十几个函数）：
 
   ```basalt
-  var dev = try gpu.Device.init(a);
+  var dev = try gpu.Device.init(a);                       // 第一个有计算队列的 GPU
   defer dev.deinit();
-  var out = try dev.buffer(f32, n);
+  var out = try dev.buffer(f32, n);                       // gpu.DeviceBuffer(f32)：宿主看得见的显存，out.items 直接读写
   defer out.deinit();
-  const k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
-  try k.dispatch(.{ &out, &src }, .{ n / 64, 1, 1 });   // 缓冲按 @kernel 参数的先后绑定，下发、等完
+  var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
+  defer k.deinit();
+  try k.dispatch(.{ out, src }, .{ n / 64, 1, 1 });      // 元组按 @kernel 参数的先后绑定（缓冲或者它的指针）；下发、等完
   ```
-- 测试：用例标 `// #tags: gpu`；本机的 Radeon 经 Vulkan 跑，CI 上用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑；有 `spirv-val` 时先验一遍出码。
-- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；② 宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例；
-  ③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
+
+  自己定的：缓冲先只做宿主看得见、不用刷新的（`HOST_VISIBLE | HOST_COHERENT`），宿主直接读写、不另拷；管线在第一次下发时按缓冲的个数建、以后照用；
+  下发一次等一次（录命令、交给队列、等栅栏）。设备上的缓冲叫 `DeviceBuffer`，免得和计算核参数的 `gpu.Buffer` 撞名。
+- 测试：用例标 `// #tags: gpu`（`run/gpu_dispatch`：两个入口、共享内存、再下发一次），载不到 Vulkan 的机器上跳过；本机的 Radeon 经 Vulkan 跑，
+  Linux 上（WSL、GitHub CI 装 `mesa-vulkan-drivers`）用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑。
+- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；
+  ② `#gpu_module`、宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例（做了）；③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
 
 ### 19.3 嵌入式：裸机（用户 2026-12-14 定写法）
 
@@ -2830,7 +2837,7 @@ fn tick() void { … }
 - 内存写在根包的 `package.jsonc`：
   `"memory": { "FLASH": { "origin": "0x0800_0000", "length": "256K" }, "RAM": { "origin": "0x2000_0000", "length": "64K" } }`；
   编译器按它生成链接脚本（`selfhost/driver/bare.bsl`，照 cortex-m-rt 的 `link.x`：向量表在 FLASH 的开头、栈顶是 RAM 的末尾、
-  `.data` 的初值在 FLASH）。目标是 Cortex-M 时编译器总读进 `std.cortex_m` 的 `rt.bsl`：向量表、复位（开 FPU、拷 `.data`、清 `.bss`、
+  `.data` 的初值在 FLASH）。固件的包可以同时写 `"target": "thumbv7em-none"`，`basalt build` 不用每次带 `--target=`、LSP 按它查（build.md 第 2 节）。目标是 Cortex-M 时编译器总读进 `std.cortex_m` 的 `rt.bsl`：向量表、复位（开 FPU、拷 `.data`、清 `.bss`、
   调编译器生成的 `bs_main`）、默认的异常处理、panic 和错误的报告、`memcpy` 这几个；`import std.cortex_m` 是写程序用的
   （`wfi`、开关中断、`critical`、`semihosting.print`）。`@interrupt(.SysTick)` 的函数导出成 `SysTick`，代替链接脚本里默认的 `DefaultHandler`。
 - 测试：`tests/cases/bare/` 的用例是带 `package.jsonc` 的目录，`// #targets: thumbv6m-none, thumbv7em-none` 列编给哪几档，

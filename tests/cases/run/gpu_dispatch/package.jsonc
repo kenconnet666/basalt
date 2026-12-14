@@ -1,0 +1,4 @@
+// 宿主经 Vulkan 下发 #gpu_module 嵌进来的计算核（syntax.md 第 19.2 节）
+{
+  "name": "gpu_dispatch",
+}

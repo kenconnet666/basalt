@@ -1,6 +1,6 @@
 //*
 GPU 的计算核（syntax.md 第 19.2 节，用户 2026-12-14 定做 SPIR-V 计算核）：写在单独的模块里、--target=spirv-vulkan 编成 .spv，
-宿主经 Vulkan 加载（宿主那边的封装是下一步）。这里是计算核里用的：存储缓冲的类型、线程号、屏障。
+宿主构建时经 #gpu_module("k.bsl") 编好嵌进程序、经 Vulkan 下发（host.bsl 的 Device / Buffer / Kernel）。这里是计算核里用的：存储缓冲的类型、线程号、屏障。
 
     import std.gpu;
 
@@ -53,3 +53,6 @@ pub inline fn num_groups() #Vector(3, u32) {
 pub inline fn barrier() void {
     #gpu_barrier();
 }
+
+// 宿主那边（载 Vulkan、缓冲、下发）：host.bsl
+pub import .host.{Device, DeviceBuffer, Kernel, Error};
