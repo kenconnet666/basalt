@@ -182,7 +182,7 @@ pub const IntBig = struct {
     }
 
     pub fn sub(a: IntBig, b: IntBig) IntBig {
-        return a.add(b.negate());
+        return a + (-b);
     }
 
     pub fn mul(a: IntBig, b: IntBig) IntBig {
@@ -199,7 +199,7 @@ pub const IntBig = struct {
     // 向下取整的商（Python 的 //）：余数和除数同号时就是截断的那个，不然再减 1
     pub fn div_floor(a: IntBig, b: IntBig) IntBig {
         const qr = a.divmod(b);
-        if (!qr.r.is_zero() and qr.r.neg != b.neg) return qr.q.sub(IntBig.init(a.arena, 1 as i64));
+        if (!qr.r.is_zero() and qr.r.neg != b.neg) return qr.q - 1;
         return qr.q;
     }
 
@@ -208,9 +208,9 @@ pub const IntBig = struct {
         var base = self;
         var e = n;
         while (e > 0) {
-            if ((e & 1) == 1) result = result.mul(base);
+            if ((e & 1) == 1) result = result * base;
             e >>= 1;
-            if (e > 0) base = base.mul(base);
+            if (e > 0) base = base * base;
         }
         return result;
     }
@@ -626,6 +626,6 @@ test "IntBig：和整数类型互转（i128 的最小值、u256、装不下的�
     const w: u256 = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe;
     try #expect(IntBig.init(&arena, m).to(i128).? == m and IntBig.init(&arena, w).to(u256).? == w);
     try #expect(IntBig.init(&arena, w).to(u64) == null and IntBig.init(&arena, -1 as i64).to(u8) == null and IntBig.init(&arena, 255 as i64).to(u8).? == 255);
-    try #expect(IntBig.init(&arena, w).to_f64() == 0x1p256 and IntBig.init(&arena, 3 as i64).pow(200).bit_len() == 317);
+    try #expect(IntBig.init(&arena, w).to_f64() == 0x1p256 and (IntBig.init(&arena, 3 as i64) ** 200).bit_len() == 317);
     try #expect(fmt.alloc_print(arena.allocator(), $"{IntBig.init(&arena, -42 as i64):08}|{IntBig.init(&arena, 7 as i64):>4}|").! == "-0000042|   7|");
 }

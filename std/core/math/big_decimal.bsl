@@ -98,7 +98,7 @@ pub const DecimalBig = struct {
         }
         if (d == 1) {
             const s = #max(twos, fives);
-            return (DecimalBig{ .coef = r.num.mul(pow10(a, s)).divmod(r.den).q, .scale = s }).strip();
+            return (DecimalBig{ .coef = r.num * pow10(a, s) / r.den, .scale = s }).strip();
         }
         // 舍入：找 e 使 10^(digits-1) <= |r| × 10^e < 10^digits
         const n = r.num.abs();
@@ -121,7 +121,7 @@ pub const DecimalBig = struct {
     pub fn to_rat(self: DecimalBig) RatBig {
         const a = self.coef.arena;
         if (self.scale >= 0) return RatBig.from_ints(self.coef, pow10(a, self.scale));
-        return .{ .num = self.coef.mul(pow10(a, -self.scale)), .den = IntBig.init(a, 1 as i64) };
+        return .{ .num = self.coef * pow10(a, -self.scale), .den = IntBig.init(a, 1 as i64) };
     }
 
     pub fn to_f64(self: DecimalBig) f64 {
@@ -150,21 +150,21 @@ pub const DecimalBig = struct {
 
     pub fn add(a: DecimalBig, b: DecimalBig) DecimalBig {
         const s = #max(a.scale, b.scale);
-        return .{ .coef = a.at_scale(s).add(b.at_scale(s)), .scale = s };
+        return .{ .coef = a.at_scale(s) + b.at_scale(s), .scale = s };
     }
 
     pub fn sub(a: DecimalBig, b: DecimalBig) DecimalBig {
-        return a.add(b.negate());
+        return a + (-b);
     }
 
     pub fn mul(a: DecimalBig, b: DecimalBig) DecimalBig {
-        return .{ .coef = a.coef.mul(b.coef), .scale = a.scale + b.scale };
+        return .{ .coef = a.coef * b.coef, .scale = a.scale + b.scale };
     }
 
     // 有限小数时精确，不然舍入到 digits 位有效数字；除以 0 是 panic
     pub fn div_digits(a: DecimalBig, b: DecimalBig, digits: u32) DecimalBig {
         if (b.is_zero()) #panic("DecimalBig: division by zero");
-        return DecimalBig.from_rat(a.to_rat().div(b.to_rat()), digits);
+        return DecimalBig.from_rat(a.to_rat() / b.to_rat(), digits);
     }
 
     pub fn div(a: DecimalBig, b: DecimalBig) DecimalBig {
@@ -210,7 +210,7 @@ pub const DecimalBig = struct {
     // 系数按小数位数 s（不小于自己的）写出来
     fn at_scale(self: DecimalBig, s: i64) IntBig {
         if (s == self.scale) return self.coef;
-        return self.coef.mul(pow10(self.coef.arena, s - self.scale));
+        return self.coef * pow10(self.coef.arena, s - self.scale);
     }
 
     fn of(self: DecimalBig, v: i64) DecimalBig {
@@ -270,19 +270,19 @@ pub const DecimalBig = struct {
 // ---------------------------------------------------------------- 小工具
 
 fn pow10(a: *mem.Arena, k: i64) IntBig {
-    return IntBig.init(a, 10 as i64).pow(k as u64);
+    return IntBig.init(a, 10 as i64) ** (k as u64);
 }
 
 // v × 10^e（e 是负的时不乘：调用方把 10^-e 乘到另一边）
 fn scaled(v: IntBig, e: i64) IntBig {
-    return if (e > 0) v.mul(pow10(v.arena, e)) else v;
+    return if (e > 0) v * pow10(v.arena, e) else v;
 }
 
 // num / den（都不是负的），就近、一样近取偶
 fn round_div(num: IntBig, den: IntBig) IntBig {
     const qr = num.divmod(den);
     const c = qr.r.shl(1).cmp(den);
-    if (c > 0 or (c == 0 and qr.q.is_odd())) return qr.q.add(IntBig.init(num.arena, 1 as i64));
+    if (c > 0 or (c == 0 and qr.q.is_odd())) return qr.q + 1;
     return qr.q;
 }
 

@@ -1017,37 +1017,34 @@ pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32
 // ---------------------------------------------------------------- 测试
 
 import std.io;
-import std.io.process;
 import std.core.testing;
 import .analysis;
 
 // 临时目录里放几个文件、把 entry 当入口分析（用完 destroy、删目录）
 const Fixture = struct {
     arena: mem.Arena,
-    dir: []const u8,
+    tmp: io.TempDir,
     an: *Analysis,
 
     fn init(a: mem.Allocator, name: []const u8, files: []const [2][]const u8, entry: []const u8) !Fixture {
         var arena = mem.Arena.init(a);
         const al = arena.allocator();
-        const tmp = try process.temp_dir(al);
-        const dir = io.path.absolute(al, try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-{name}")).!;
-        io.blocking().delete_tree(al, dir) catch {};
-        try io.blocking().make_path(dir);
-        for (files) |f| try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dir}/{f[0]}"), f[1]);
+        var tmp = try io.TempDir.create(a, try fmt.alloc_print(al, $"basalt-{name}"));
+        errdefer tmp.deinit();
+        for (files) |f| try io.write_file(io.blocking(), try tmp.file(al, f[0]), f[1]);
         var s = analysis.Session.init(a);
         defer s.deinit();
-        return .{ .arena, .dir, .an = try s.analyze(try fmt.alloc_print(al, $"{dir}/{entry}")) };
+        return .{ .arena, .tmp, .an = try s.analyze(try tmp.file(al, entry)) };
     }
 
     fn deinit(self: *Fixture) void {
         self.an.destroy();
-        io.blocking().delete_tree(self.arena.allocator(), self.dir) catch {};
+        self.tmp.deinit();
         self.arena.deinit();
     }
 
     fn unit(self: *Fixture, file: []const u8) u32 {
-        return self.an.unit_of(self.arena.allocator(), fmt.alloc_print(self.arena.allocator(), $"{self.dir}/{file}").!).?;
+        return self.an.unit_of(self.arena.allocator(), self.tmp.file(self.arena.allocator(), file).!).?;
     }
 
     // 文件里第一次出现 s 的偏移

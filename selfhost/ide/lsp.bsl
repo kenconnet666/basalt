@@ -636,10 +636,9 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     defer arena.deinit();
     const al = arena.allocator();
     // 分析要入口在磁盘上（内容用编辑器给的那份）：临时目录里放一个旧的 main.bsl
-    const tmp = try process.temp_dir(al);
-    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test");
-    var blk = io.blocking();
-    blk.make_dir(dir) catch {}; // 已经有了也行
+    var tmp = try io.TempDir.create(a, "basalt-lsp-test");
+    defer tmp.deinit();
+    const dir = tmp.path;
     const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
     try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
     const uri = try lsp.path_to_uri(al, path);
@@ -716,10 +715,9 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = try process.temp_dir(al);
-    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test2");
-    var blk = io.blocking();
-    blk.make_dir(dir) catch {};
+    var tmp = try io.TempDir.create(a, "basalt-lsp-test2");
+    defer tmp.deinit();
+    const dir = tmp.path;
     const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
     try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
     const uri = try lsp.path_to_uri(al, path);
@@ -776,10 +774,9 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = try process.temp_dir(al);
-    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test3");
-    var blk = io.blocking();
-    blk.make_dir(dir) catch {};
+    var tmp = try io.TempDir.create(a, "basalt-lsp-test3");
+    defer tmp.deinit();
+    const dir = tmp.path;
     const main_path = try fmt.alloc_print(al, $"{dir}/main.bsl");
     const dep_path = try fmt.alloc_print(al, $"{dir}/dep.bsl");
     try io.write_file(io.blocking(), main_path, "import .dep;\n\npub fn main() void {\n    _ = dep.f();\n}\n");
@@ -846,10 +843,9 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = try process.temp_dir(al);
-    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-test4");
-    var blk = io.blocking();
-    blk.make_dir(dir) catch {};
+    var tmp = try io.TempDir.create(a, "basalt-lsp-test4");
+    defer tmp.deinit();
+    const dir = tmp.path;
     const path = try fmt.alloc_print(al, $"{dir}/vec.bsl");
     // 第 2 行的 for 会向量化（备注）；测试块里的 Two 不是 snake_case（分析的警告）：两样合在一条里发
     try io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for (xs) |*x| x.* *= k;\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for (&buf) |*b| b.* = 1;\n    scale(&buf, Two);\n    try #expect(buf[3] == 2);\n}\n");

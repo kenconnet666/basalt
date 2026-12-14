@@ -54,17 +54,17 @@ pub fn land_decimal(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr
     }
     const scale = #max(twos, fives);
     const ten = math.IntBig.init(a, 10 as i64);
-    const coef = r.num.abs().mul(ten.pow(scale)).divmod(r.den).q;
-    const max = math.IntBig.init(a, 1 as i64).shl(k.coef_bits()).sub(math.IntBig.init(a, 1 as i64));
+    const coef = r.num.abs() * ten ** scale / r.den;
+    const max = (math.IntBig.init(a, 1 as i64) << k.coef_bits()) - 1;
     if (scale > 127 or coef > max) {
         b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit exactly in {tname(b, to)} (at most {max.digits(10, false).len - 1} significant digits and 127 decimal places)").!);
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
     // 位模式：系数 | 小数位数 << (N - 8) | 符号 << (N - 1)；HIR 的整数按 512 位有符号存（u512 的上半部分回绕）
-    var bits = coef.add(math.IntBig.init(a, scale).shl(k.coef_bits()));
-    if (r.num.neg) bits = bits.add(math.IntBig.init(a, 1 as i64).shl(k.bits() - 1));
+    var bits = coef + (math.IntBig.init(a, scale) << k.coef_bits());
+    if (r.num.neg) bits = bits + (math.IntBig.init(a, 1 as i64) << (k.bits() - 1));
     const top = math.IntBig.init(a, 1 as i64).shl(511);
-    if (!(bits < top)) bits = bits.sub(top.shl(1));
+    if (!(bits < top)) bits = bits - (top << 1);
     return mk_at(b, to, e.span, .{ .int = bits.to(i512).? });
 }
 

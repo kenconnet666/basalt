@@ -1747,6 +1747,7 @@ test "llvm-c：LLJIT 把生成的函数编成机器码、直接调（生成的�
 // 测试用：一段源码写成临时目录里的 <name>.bsl、装进来、查完（查出错的打出来、返回错误）。放在堆上：World 指着它自己的 Program 和类型表
 const Case = struct {
     arena: mem.Arena,
+    tmp: io.TempDir,
     p: load.Program,
     tt: types.TypeTable,
     w: World,
@@ -1757,11 +1758,9 @@ const Case = struct {
         self.arena = mem.Arena.init(a);
         errdefer self.arena.deinit();
         const al = self.arena.allocator();
-        const tmp = try process.temp_dir(al);
-        const dir = try fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
-        var blk = io.blocking();
-        blk.make_dir(dir) catch {}; // 已经有了也行
-        const path = try fmt.alloc_print(al, $"{dir}/{name}.bsl");
+        self.tmp = try io.TempDir.create(a, "basalt-emit-test");
+        errdefer self.tmp.deinit();
+        const path = try self.tmp.file(al, try fmt.alloc_print(al, $"{name}.bsl"));
         try io.write_file(io.blocking(), path, src);
         self.p = load.Program.init(a);
         errdefer self.p.deinit();
@@ -1781,6 +1780,7 @@ const Case = struct {
     fn deinit(self: *Case, a: mem.Allocator) void {
         self.tt.deinit();
         self.p.deinit();
+        self.tmp.deinit();
         self.arena.deinit();
         mem.destroy(a, self);
     }

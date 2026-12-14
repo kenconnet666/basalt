@@ -891,13 +891,9 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tmp = try process.temp_dir(al);
-    for (tmp) |*ch| {
-        if (ch.* == '\\') ch.* = '/'; // 放进 JSON 的字符串里
-    }
-    const dir = try fmt.alloc_print(al, $"{tmp}/basalt-selfhost-mcp");
-    var blk = io.blocking();
-    blk.make_dir(dir) catch {}; // 已经有了也行
+    var tmp = try io.TempDir.create(a, "basalt-mcp-test");
+    defer tmp.deinit();
+    const dir = tmp.path; // 分隔符是 /：直接放进 JSON 的字符串里
     const file = try fmt.alloc_print(al, $"{dir}/main.bsl");
     try io.write_file(io.blocking(), file, "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n");
     const file2 = try fmt.alloc_print(al, $"{dir}/clean.bsl"); // 没有错的：types、rename 用
@@ -972,10 +968,9 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const dir = try fmt.alloc_print(al, $"{try process.temp_dir(al)}/basalt-selfhost-actions");
-    var blk = io.blocking();
-    blk.make_path(dir) catch {};
-    const file = try fmt.alloc_print(al, $"{dir}/act.bsl");
+    var tmp = try io.TempDir.create(a, "basalt-actions-test");
+    defer tmp.deinit();
+    const file = try tmp.file(al, "act.bsl");
     try io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n");
     // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
     var listed = Lines{ .a = al, .unlimited = true };

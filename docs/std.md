@@ -96,7 +96,7 @@
 | `std.io`（`fs`、`process`、`path`） | 文件系统、子进程（经 `Io`）；本进程的命令行参数、环境变量、当前目录、可执行文件的全路径、退出（`io.process.args` / `env_var` / `cwd` / `exe_path` / `temp_dir` / `exit`，第 3.3 节；`temp_dir` 同 Go 的 `os.TempDir`：Windows 的 GetTempPathW，别的看 TMPDIR、没有是 /tmp，安卓 /data/local/tmp）；路径在不在 / 是不是目录 / 是不是文件 `io.exists` / `is_dir` / `is_file`（经 `Io` 的 stat，stat 不出来的都当不在）；递归列出文件 `io.walk(io, a, root, skip)`（相对 root 的路径、按字节排好，`skip` 给 true 的不要、文件夹整个不进去；`free_walk` 放）；系统的密码学安全的随机数 `io.random_bytes`（Windows 的 RtlGenRandom，别的系统经 `std.sys.posix.random`）；路径的拆拼 `io.path`（`join` / `parent` / `file_name` / `stem` / `extension` / `normalize` / `absolute` / `sibling` / `inside` / `display`，只按文字处理，Windows 上 `/` 和 `\\` 都认、拼出来用 `/`；2026-12-13 从编译器里抽出来的）；能当文件名的 `io.path.safe_name`（Windows 不许的字符换成 `_`、去掉末尾的点和空格）；程序自己的目录 `io.path.app_dir(a, .data / .cache / .runtime, "名字")`（自己定的：Windows 在 `%LOCALAPPDATA%` 下，别的系统照 XDG，macOS 也是；2026-12-14 并了编译器里工具链、缓存、包仓库、常驻进程各写的一份） | 系统 | — |
 | `std.diag.log` | 分级、按模块、编译期过滤、带字段的结构化日志 | 自己写 | — |
 | `std.core.prof` | 性能分析：区段、帧、锁、内存、线程名；不开时编译成空 | 直接调 Tracy（`TracyC.h`） | BSD-3 |
-| `std.core.testing` | `#expect` 背后的打印、测试分配器、临时目录 | 自己写 | — |
+| `std.core.testing` | 测试分配器（查漏、查放两次；`#expect` 的打印、快照在 `std.diag.runner`，给测试用的临时文件夹是 `io.TempDir`：每次一个新的、`deinit` 删掉） | 自己写 | — |
 | `std.core.c` | C 的基本类型（`c_int`……）、C 字符串互转 | — | — |
 | `std.sys` | POSIX 的绑定（`sys.posix`）、运行时载进来的动态库（`sys.Library`：`open` / `symbol(*fn (…) R, "名字")` / `deinit`，用例 `run/dynlib`）、让出 CPU（`sys.yield_cpu`）、比日志低的包报警告（`sys.warn`） | 系统（`LoadLibraryW` / `dlopen`） | — |
 
