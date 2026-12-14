@@ -455,7 +455,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S004", args[0].span, $"cannot read '{path}'");
             return error_expr(b, s);
         }
-        const hook = b.x.c.w.opts.gpu_build orelse return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "" }); // 只检查：不编
+        const hook = b.x.c.w.opts.gpu_build orelse return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "" }); // LSP 的分析：不编（计算核的文件自己按包的 "target" 查）
         const spv = hook.f(hook.ctx, path, b.x.c.w.a) orelse {
             rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
             return error_expr(b, s);

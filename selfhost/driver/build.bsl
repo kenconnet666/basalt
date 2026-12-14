@@ -41,6 +41,7 @@ pub const version = "0.9";
 pub const Options = struct {
     release: bool = false,
     target: platform.Target = platform.host, // --target=：产物给哪个平台（selfhost/platform.bsl）；交叉编译的产物、缓存和本机的分开放
+    package_target: bool = false, // 调用的人没挑目标（命令行没写 --target=）：入口的包的 package.jsonc 写了 "target" 就按它（GPU 的计算核、固件的包）
     cpu: []const u8 = "", // --cpu=：CPU 档（x86-64-v4、apple-m1、znver4、native……；空的是目标的默认档，platform.cpu_of）
     tests: bool = false, // 测试构建：test 块、生成的 main 跑测试表
     benches: bool = false, // basalt bench：bench 块（也是测试构建），入口调 std.core.diag.bench 的 bs_bench_main
@@ -82,13 +83,15 @@ pub const Options = struct {
 
 // 查完的钩子：(ctx, 装好的程序, 查完的整个程序或者空的)
 // #gpu_module("k.bsl") 的钩子（syntax.md 第 19.2 节）：计算核的模块在这个进程里按 spirv-vulkan 另编一遍（同一个输出目录、缓存，
-// 没改的不重新生成），读回 .spv 的字节交给检查器（它当常量嵌进程序、记进指纹）。档跟着宿主（debug / release）
+// 没改的不重新生成），读回 .spv 的字节交给检查器（它当常量嵌进程序、记进指纹）。档跟着宿主（debug / release）。
+// basalt check：只按 spirv-vulkan 查一遍（查过是空的字节）
 fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const u8 {
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache").!;
-    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").?, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").?, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
     if (!r.ok) return null;
+    if (opts.check_only) return "";
     defer free_result(self.a, r);
     return io.read_file(io.blocking(), a, r.exe) catch null;
 }
@@ -177,7 +180,11 @@ fn sorted_remarks(a: mem.Allocator, list: []Remark) []Remark {
 // 一次构建按阶段走（2026-12-14 拆开，用户定的）：准备（工具链、CPU、读 C 头文件的）→ 装模块、检查 → 定输出（目录、缓存、插桩，
 // 运行时在另一个线程上编）→ 生成目标文件 → 运行时和包里的 C、链接；阶段之间的状态在 Builder 里，deinit 收尾
 pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
-    var b = Builder{ .a, .input, .opts = options, .arena = mem.Arena.init(a), .p = load.Program.init(a) };
+    var opts = options;
+    if (opts.package_target) {
+        if (load.package_target(a, input)) |t| opts.target = t;
+    }
+    var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a) };
     defer b.deinit();
     if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
@@ -327,7 +334,7 @@ const Builder = struct {
         if (p.tests) for (p.units.items) |u| self.mine.push(al, !u.lazy).!;
         self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .target = opts.target, .cpu = self.cpu } };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
-        if (!opts.check_only and !opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
+        if (!opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
         const w = &self.w;
         w.setup();
         self.tr.begin(al, "check", "");

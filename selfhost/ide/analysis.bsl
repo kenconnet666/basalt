@@ -103,12 +103,13 @@ pub const Analysis = struct {
         self.tt = types.TypeTable.init(al);
         self.index = .{ .a = al };
         self.path = mem.dupe(al, u8, path).!;
-        if (build.find_toolchain(al)) |tc| self.reader = .{ .root = tc.root, .clang_exe = tc.clang, .triple = c_str(platform.host.triple()) };
+        const target = load.package_target(al, path) orelse platform.host; // 包写了 "target" 按它（GPU 的计算核、固件）
+        if (build.find_toolchain(al)) |tc| self.reader = .{ .root = tc.root, .clang_exe = tc.clang, .triple = c_str(target.triple()) };
         const p = &self.prog;
         p.tests = true; // test / bench / fuzz 块也查
         p.overlay = overlay;
         if (self.reader) |*r| p.c_reader = r;
-        self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe } };
+        self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target } };
         self.loaded = p.load(self.path); // 装模块记着入口的写法（disk）：给它分析自己的那份
         p.overlay = null; // overlay 归 Session：之后不再读
         if (self.loaded) {

@@ -22,6 +22,7 @@ import std.io;
 import std.io.process;
 import std.core.json;
 import .driver.packages;
+import .platform;
 import std.core.collections.{List, HashMap};
 import .syntax.lexer.{Diags, Fix};
 import .syntax.ast;
@@ -237,6 +238,20 @@ pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
         if (up.len == 0 or up == dir) return "";
         dir = up;
     }
+}
+
+// entry 所在的包的 package.jsonc 里写的 "target"（syntax.md 第 19.2、19.3 节）：没写 --target= 时按它编、LSP 按它查。
+// 没有包、没写、写的认不出（读包时报 B001）都是 null。目标在装模块以前就要定（C 头文件的读取器、运行时……），所以单独先读一遍
+pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const dir = package_dir_of(al, entry);
+    if (dir.len == 0) return null;
+    const text = read_source(al, io.path.join(al, dir, "package.jsonc").!) catch return null;
+    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch return null;
+    const t = j.get("target") orelse return null;
+    return if (t == .string) platform.parse(t.string) else null;
 }
 
 // ---------------------------------------------------------------- 程序（同 C++ 的 Frontend 里装模块的那部分）
@@ -496,7 +511,7 @@ pub const Program = struct {
         }
     }
 
-    // package.jsonc：name、prefix、warnings、deps、c；根包还有 overrides
+    // package.jsonc：name、prefix、warnings、deps、c；根包还有 overrides、target、memory
     fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
         const a = self.al();
         const shown = io.path.display(a, config).!;
@@ -537,6 +552,11 @@ pub const Program = struct {
         if (j.get("c")) |c| self.c_config(id, shown, c);
         if (j.get("warnings")) |wv| self.warnings_config(id, shown, wv);
         if (root) {
+            if (j.get("target")) |t| { // 没写 --target= 时按它（package_target 先读了；这里报写错的）
+                if (!(t == .string) or platform.parse(t.string) == null) {
+                    self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"target\" is a target basalt knows, like \"spirv-vulkan\" or \"thumbv7em-none-eabihf\" (known: {platform.known})").!);
+                }
+            }
             if (j.get("memory")) |m| self.memory_config(shown, m);
             if (j.get("overrides")) |ov| {
                 if (!(ov == .object)) {

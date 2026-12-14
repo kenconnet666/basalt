@@ -320,7 +320,7 @@ const Cursor = struct {
 // build / run / test <file.bsl> [选项] [-- 给程序的参数 / 测试名字里的一段…]：test 是测试构建、跑测试运行器（--slow 交给它）
 fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     // bench：按 O2 编（同 C++ 版），跑 bench 块
-    var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .check_only = what == "check", .fuzz = if (what == "fuzz") "" else null };
+    var opts = build.Options{ .tests = what == "test", .benches = what == "bench", .release = what == "bench", .check_only = what == "check", .fuzz = if (what == "fuzz") "" else null, .package_target = true };
     var pass: List([]const u8) = .{};
     defer pass.deinit(a);
     var fuzz_args: List([]const u8) = .{}; // basalt fuzz 给 libFuzzer 的
@@ -389,6 +389,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
                 log.err($"unknown target '{x["--target=".len..]}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
                 return 2;
             };
+            opts.package_target = false; // 写明的优先于 package.jsonc 的 "target"
         } else if (x.starts_with("--out-dir=")) {
             opts.out_dir = x[10..];
         } else if (x.starts_with("--cache-dir=")) {

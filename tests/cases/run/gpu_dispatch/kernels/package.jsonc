@@ -1,0 +1,6 @@
+// 计算核自己一个包（syntax.md 第 19.2 节）：宿主的包 check / test 时不把它当宿主的代码查；
+// "target" 让 basalt check、LSP 按 GPU 的目标查它（宿主的 #gpu_module 构建时也按这个目标编）
+{
+  "name": "gpu_dispatch_kernels",
+  "target": "spirv-vulkan",
+}
