@@ -2770,6 +2770,42 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 - 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（Linux 的 SDK 先，Windows 等新编的 libLLVM）；② 宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例；
   ③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
 
+### 19.3 嵌入式：裸机（用户 2026-12-14 定写法）
+
+先 Cortex-M（`thumbv7em-none-eabihf` 这些），再 rv32imac、AVR、MSP430（plan.md“其他操作系统和 CPU 架构”一行）。没有系统：只用 `std.core`（std.md 第 0.3 节），
+没有运行时的 C、线程、堆（要分配的自己给 `mem.Allocator`：`mem.FixedBuffer`、arena）。
+
+```basalt
+import std.cortex_m;                                 // 启动代码、中断、semihosting（std 的嵌入式包）
+
+const Gpio = extern struct { data: u32, dir: u32 };
+const led: *volatile Gpio = #ptr_from_int(*volatile Gpio, 0x4002_5000);
+
+pub fn main() noreturn {                             // 复位以后 std 的启动代码拷好 .data、清好 .bss 再调它
+    led.dir = 1;
+    while (true) {
+        led.data ^= 1;                               // 经 *volatile 的每次读写都是 volatile：不合并、不删、不重排
+        cortex_m.wfi();
+    }
+}
+
+@interrupt(.SysTick)                                 // 进向量表的 SysTick 那一格
+fn tick() void { … }
+```
+
+- **volatile 是指针上的修饰**（同 Zig、C；用户定的）：`*volatile T`、`[*]volatile T`，经它的每次读写是 volatile 的读写（LLVM 的 `load volatile` / `store volatile`），
+  寄存器排成 `extern struct` 用一个指针整个指过去；`*T` 能当 `*volatile T` 用，反过来不行。等价的 C 是 `volatile T *`。
+- **内联汇编是内建 `#asm`**（用户定的，不加新的语法）：`#asm("mrs {0}, primask", .{ .out = .{ "=r", u32 } })`、`#asm("cpsid i", .{ .clobber = .{"memory"} })`；
+  模板照 LLVM 的内联汇编（约束串同 GCC / Clang），输入、输出、clobber 用匿名结构体具名给（同 Rust 的 `asm!`），有输出时结果是它的值，
+  不写 `.pure = true` 的都当有副作用（不删、不挪）。
+- **启动和中断由 std 给**（用户定的，同 Rust 的 cortex-m-rt）：std 的嵌入式包给向量表、复位处理（拷 `.data`、清 `.bss`、调 `main`）、默认的中断处理；
+  `@interrupt(.名字)` 把函数放进向量表的那一格；`main` 返回 `noreturn`。芯片的内存（FLASH、RAM 的起点和大小）写在 `package.jsonc`，
+  链接脚本由编译器按它生成（build.md）。panic 在嵌入式上停下来（调试器接着时先 `bkpt`），测试里经 semihosting 报出去再退出。
+- **测试在 qemu 里跑**（用户定的）：`qemu-system-arm` 模拟 Cortex-M3 / M4 的板子（lm3s6965evb、mps2-an386），输出和退出码经 semihosting
+  （std 给 semihosting 的 `io.Writer`），CI 和本机的 WSL 都能跑。
+- 分几步做：① `*volatile`、`#asm`；② 目标（`Os.none`、Cortex-M 的三元组和 CPU）、没有运行时的出码、链接脚本；③ std 的启动代码、中断、semihosting；
+  ④ 64 位除法、软浮点这些编译器要的内建（compiler-rt 的 builtins）；⑤ qemu 上的用例、CI；之后 rv32imac、AVR、MSP430。
+
 ## 20. 热重载：按函数打补丁
 
 用户 2026-12-09 按建议定，取代 cr.h（整个 DLL 换）。`basalt run --hot`：常驻进程看文件变化，只编改了的函数（一个函数一个小模块，约 1 ms），
