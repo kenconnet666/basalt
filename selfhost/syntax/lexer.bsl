@@ -28,6 +28,10 @@ pub const Tok = enum(u8) {
     shl, shr, shl_pipe, amp, pipe, caret, tilde, bang, eq_eq, bang_eq, lt, gt, lt_eq, gt_eq, plus_plus,
     eq, plus_eq, minus_eq, star_eq, slash_eq, percent_eq, plus_percent_eq, minus_percent_eq, star_percent_eq,
     plus_pipe_eq, minus_pipe_eq, star_pipe_eq, shl_eq, shr_eq, shl_pipe_eq, amp_eq, pipe_eq, caret_eq, question, pipe2,
+    // 自定义中缀运算符（syntax.md 第 6.4 节，用户 2026-12-14 定）：固定的一组，词法就认，不随声明变
+    pipe_gt, lt_pipe, lt_pipe_gt, lt_gt, lt_plus_gt, lt_star_gt, tilde_gt, star_star,
+    u_compose, u_otimes, u_oplus, u_odot, u_times, u_cdot, u_cup, u_cap,
+    u_in, u_notin, u_subset, u_subseteq, u_supset, u_supseteq, u_approx, u_equiv,
     kw_and, kw_as, kw_async, kw_await, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_defer, kw_distinct,
     kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import, kw_inline,
     kw_interface, kw_null, kw_opaque, kw_or, kw_orelse, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
@@ -155,6 +159,30 @@ pub fn tok_text(k: Tok) []const u8 {
         .dot_question => ".?",
         .dot_bang => ".!",
         .plus_plus => "++",
+        .pipe_gt => "|>",
+        .lt_pipe => "<|",
+        .lt_pipe_gt => "<|>",
+        .lt_gt => "<>",
+        .lt_plus_gt => "<+>",
+        .lt_star_gt => "<*>",
+        .tilde_gt => "~>",
+        .star_star => "**",
+        .u_compose => "∘",
+        .u_otimes => "⊗",
+        .u_oplus => "⊕",
+        .u_odot => "⊙",
+        .u_times => "×",
+        .u_cdot => "⋅",
+        .u_cup => "∪",
+        .u_cap => "∩",
+        .u_in => "∈",
+        .u_notin => "∉",
+        .u_subset => "⊂",
+        .u_subseteq => "⊆",
+        .u_supset => "⊃",
+        .u_supseteq => "⊇",
+        .u_approx => "≈",
+        .u_equiv => "≡",
         .question_dot => "?.",
         .dot_brace => ".{",
         .plus => "+",
@@ -616,23 +644,50 @@ const Lexer = struct {
             ',' => Op.of(1, .comma),
             ';' => Op.of(1, .semicolon),
             ':' => Op.of(1, .colon),
-            '~' => Op.of(1, .tilde),
+            '~' => if (c1 == '>') Op.of(2, .tilde_gt) else Op.of(1, .tilde),
             '.' => if (c1 == '.' and c2 == '.') Op.of(3, .dot3) else if (c1 == '.' and c2 == '=') Op.of(3, .dot2_eq) else if (c1 == '.') Op.of(2, .dot2) else if (c1 == '*') Op.of(2, .dot_star) else if (c1 == '?') Op.of(2, .dot_question) else if (c1 == '!') Op.of(2, .dot_bang) else if (c1 == '{') Op.of(2, .dot_brace) else Op.of(1, .dot),
             '?' => if (c1 == '.' and c2 != '.') Op.of(2, .question_dot) else Op.of(1, .question),
             '=' => if (c1 == '=') Op.of(2, .eq_eq) else if (c1 == '>') Op.of(2, .fat_arrow) else Op.of(1, .eq),
             '!' => if (c1 == '=') Op.of(2, .bang_eq) else Op.of(1, .bang),
-            '<' => if (c1 == '<' and c2 == '|' and c3 == '=') Op.of(4, .shl_pipe_eq) else if (c1 == '<' and c2 == '|') Op.of(3, .shl_pipe) else if (c1 == '<' and c2 == '=') Op.of(3, .shl_eq) else if (c1 == '<') Op.of(2, .shl) else if (c1 == '=') Op.of(2, .lt_eq) else Op.of(1, .lt),
+            '<' => if (c1 == '<' and c2 == '|' and c3 == '=') Op.of(4, .shl_pipe_eq) else if (c1 == '<' and c2 == '|') Op.of(3, .shl_pipe) else if (c1 == '<' and c2 == '=') Op.of(3, .shl_eq) else if (c1 == '<') Op.of(2, .shl) else if (c1 == '=') Op.of(2, .lt_eq) else if (c1 == '|' and c2 == '>') Op.of(3, .lt_pipe_gt) else if (c1 == '|') Op.of(2, .lt_pipe) else if (c1 == '>') Op.of(2, .lt_gt) else if (c1 == '+' and c2 == '>') Op.of(3, .lt_plus_gt) else if (c1 == '*' and c2 == '>') Op.of(3, .lt_star_gt) else Op.of(1, .lt),
             '>' => if (c1 == '>' and c2 == '=') Op.of(3, .shr_eq) else if (c1 == '>') Op.of(2, .shr) else if (c1 == '=') Op.of(2, .gt_eq) else Op.of(1, .gt),
             '+' => if (c1 == '+') Op.of(2, .plus_plus) else arith(c1, c2, .plus, .plus_percent, .plus_pipe, .plus_eq, .plus_percent_eq, .plus_pipe_eq),
             '-' => arith(c1, c2, .minus, .minus_percent, .minus_pipe, .minus_eq, .minus_percent_eq, .minus_pipe_eq),
-            '*' => arith(c1, c2, .star, .star_percent, .star_pipe, .star_eq, .star_percent_eq, .star_pipe_eq),
+            '*' => if (c1 == '*') Op.of(2, .star_star) else arith(c1, c2, .star, .star_percent, .star_pipe, .star_eq, .star_percent_eq, .star_pipe_eq), // **：幂；类型里的 **T 解析时拆成两层
             '/' => if (c1 == '=') Op.of(2, .slash_eq) else Op.of(1, .slash),
             '%' => if (c1 == '=') Op.of(2, .percent_eq) else Op.of(1, .percent),
             '&' => if (c1 == '=') Op.of(2, .amp_eq) else Op.of(1, .amp),
-            '|' => if (c1 == '=') Op.of(2, .pipe_eq) else if (c1 == '|') Op.of(2, .pipe2) else Op.of(1, .pipe),
+            '|' => if (c1 == '=') Op.of(2, .pipe_eq) else if (c1 == '|') Op.of(2, .pipe2) else if (c1 == '>') Op.of(2, .pipe_gt) else Op.of(1, .pipe),
             '^' => if (c1 == '=') Op.of(2, .caret_eq) else Op.of(1, .caret),
-            else => null,
+            else => self.unicode_op(),
         };
+    }
+
+    // 数学符号的中缀运算符（syntax.md 第 6.4 节）：按码点认；别的非 ASCII 字符照旧报 L001（标识符只认 ASCII，不会和它们混）
+    fn unicode_op(self: *const Lexer) ?Op {
+        if (self.peek(0) < 0x80) return null;
+        const d = decode(self.s[self.pos..]);
+        if (!d.ok) return null;
+        const k: Tok = switch (d.cp) {
+            0x2218 => .u_compose,
+            0x2297 => .u_otimes,
+            0x2295 => .u_oplus,
+            0x2299 => .u_odot,
+            0x00D7 => .u_times,
+            0x22C5 => .u_cdot,
+            0x222A => .u_cup,
+            0x2229 => .u_cap,
+            0x2208 => .u_in,
+            0x2209 => .u_notin,
+            0x2282 => .u_subset,
+            0x2286 => .u_subseteq,
+            0x2283 => .u_supset,
+            0x2287 => .u_supseteq,
+            0x2248 => .u_approx,
+            0x2261 => .u_equiv,
+            else => return null,
+        };
+        return Op.of(d.len as u32, k);
     }
 
     // 代码里（含洞里）的一个记号

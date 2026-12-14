@@ -132,17 +132,37 @@ fn is_assign_op(k: Tok) bool {
     };
 }
 
+// 二元运算的优先级，从松到紧（新符号的几级见 syntax.md 第 6.4 节）；0 不是二元运算
+const prec_pipe: i32 = 1; // |> <|
+const prec_or: i32 = 2;
+const prec_and: i32 = 3;
+const prec_cmp: i32 = 4; // 比较和 in、≈ ∈ ⊂ …：不能连写
+const prec_bit: i32 = 5;
+const prec_shift: i32 = 6;
+const prec_add: i32 = 7;
+const prec_mul: i32 = 8;
+const prec_pow: i32 = 9; // **
+const prec_compose: i32 = 10; // ∘
+
 fn binary_prec(k: Tok) i32 {
     return switch (k) {
-        .kw_or => 1,
-        .kw_and => 2,
-        .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq => 3,
-        .amp, .caret, .pipe, .kw_orelse, .kw_catch => 4,
-        .shl, .shr, .shl_pipe => 5,
-        .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe, .plus_plus => 6,
-        .star, .slash, .percent, .star_percent, .star_pipe => 7,
+        .pipe_gt, .lt_pipe => prec_pipe,
+        .kw_or => prec_or,
+        .kw_and => prec_and,
+        .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .u_approx, .u_equiv, .u_in, .u_notin, .u_subset, .u_subseteq, .u_supset, .u_supseteq => prec_cmp,
+        .amp, .caret, .pipe, .kw_orelse, .kw_catch, .lt_pipe_gt, .tilde_gt => prec_bit,
+        .shl, .shr, .shl_pipe => prec_shift,
+        .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe, .plus_plus, .lt_gt, .lt_plus_gt, .u_oplus, .u_cup => prec_add,
+        .star, .slash, .percent, .star_percent, .star_pipe, .lt_star_gt, .u_otimes, .u_odot, .u_times, .u_cdot, .u_cap => prec_mul,
+        .star_star => prec_pow,
+        .u_compose => prec_compose,
         else => 0,
     };
+}
+
+// 右结合的：a <| b <| c 是 a <| (b <| c)，2 ** 3 ** 2 是 2 ** (3 ** 2)
+fn right_assoc(k: Tok) bool {
+    return k == .lt_pipe or k == .star_star;
 }
 
 // 以块结尾的写法后面不要 ;
@@ -538,7 +558,16 @@ const Parser = struct {
                 var items: List(NameSpan) = .{};
                 while (self.cur() != .r_brace and self.cur() != .eof) {
                     var sp: Span = .{};
-                    const name = self.expect_ident(&sp);
+                    var name: []const u8 = "";
+                    if (self.is_ident("operator") and binary_prec(self.peek(1)) != 0) { // import sets.{operator∪}：模块里写的运算符（syntax.md 第 6.4 节）
+                        const s = self.pos;
+                        _ = self.advance();
+                        name = fmt.alloc_print(self.a, $"operator{self.cur_text()}").!;
+                        _ = self.advance();
+                        sp = self.since(s);
+                    } else {
+                        name = self.expect_ident(&sp);
+                    }
                     items.push(self.a, .{ .name, .span = sp }).!;
                     if (!self.accept(.comma)) break;
                 }
@@ -815,22 +844,22 @@ const Parser = struct {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
             if (ends_with_block(lhs) and self.newline_before()) return lhs;
             const k = self.cur();
-            if (k == .identifier and self.cur_text() == "in" and min_prec <= 3) {
+            if (k == .identifier and self.cur_text() == "in" and min_prec <= prec_cmp) {
                 // x in xs / x in lo..hi：和比较同一级
                 const op_span = self.cur_span();
                 _ = self.advance();
                 const rs = self.pos;
-                var set = self.binary(4, flags);
+                var set = self.binary(prec_cmp + 1, flags);
                 if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
                     const inclusive = self.cur() == .dot2_eq;
                     _ = self.advance();
                     const nk = self.cur();
                     const open = nk == .semicolon or nk == .r_paren or nk == .comma or nk == .r_bracket or nk == .r_brace;
-                    const hi: ?*Node = if (open) null else self.binary(4, flags); // lo..：检查报要两头
+                    const hi: ?*Node = if (open) null else self.binary(prec_cmp + 1, flags); // lo..：检查报要两头
                     set = self.make(self.since(rs), .{ .range = .{ .lo = set, .hi, .inclusive } });
                 }
                 lhs = self.make(self.since(start), .{ .in_expr = .{ .value = lhs, .set, .op_span } });
-                if (binary_prec(self.cur()) == 3) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
+                if (binary_prec(self.cur()) == prec_cmp) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
                 continue;
             }
             const prec = binary_prec(k);
@@ -844,10 +873,14 @@ const Parser = struct {
                 continue;
             }
             const op_span = self.cur_span();
+            // -x ** 2：数学上是 -(x²)，这里前缀先结合会成 (-x)²，两种都可能是想要的，要写括号（同 JavaScript）
+            if (k == .star_star and lhs.data == .unary and (self.t[start].kind == .minus or self.t[start].kind == .minus_percent)) {
+                self.error_at(lhs.span, "write '(-x) ** n' or '-(x ** n)': a minus sign right before '**' is ambiguous");
+            }
             _ = self.advance();
-            const rhs = self.binary(prec + 1, flags);
+            const rhs = self.binary(if (right_assoc(k)) prec else prec + 1, flags);
             lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs } });
-            if (prec == 3 and binary_prec(self.cur()) == 3) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
+            if (prec == prec_cmp and binary_prec(self.cur()) == prec_cmp) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
         }
     }
 
@@ -891,7 +924,7 @@ const Parser = struct {
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .await_expr = e });
             },
-            .star, .question => return self.type_prefix(),
+            .star, .star_star, .question => return self.type_prefix(),
             .l_bracket => return self.postfix(self.type_prefix(), flags), // [3]u8{ … }
             else => return self.postfix(self.primary(flags), flags),
         }
@@ -901,7 +934,7 @@ const Parser = struct {
     fn type_expr(self: *Parser) *Node {
         if (self.is_ident("Fn") and self.peek(1) == .l_paren) return self.fn_type(true); // Fn(A, B) R
         switch (self.cur()) {
-            .star, .l_bracket, .question, .bang, .kw_fn => return self.type_prefix(),
+            .star, .star_star, .l_bracket, .question, .bang, .kw_fn => return self.type_prefix(),
             else => {
                 const start = self.pos;
                 const t = self.postfix(self.primary(no_init), no_init);
@@ -921,6 +954,13 @@ const Parser = struct {
         _ = self.advance(); // Fn / fn
         var ps: List(*Node) = .{};
         _ = self.expect(.l_paren);
+        // Fn(self: *T) void：带接收者的块（syntax.md 第 13.1 节），块里找不到的名字按 T 的成员找
+        var receiver = false;
+        if (closure and self.is_ident("self") and self.peek(1) == .colon) {
+            self.keyword();
+            _ = self.advance();
+            receiver = true;
+        }
         while (self.cur() != .r_paren and self.cur() != .eof) {
             ps.push(self.a, self.type_expr()).!;
             if (!self.accept(.comma)) break;
@@ -928,7 +968,7 @@ const Parser = struct {
         _ = self.expect(.r_paren);
         const ptypes = ps.to_owned_slice(self.a).!;
         const ret = self.type_expr();
-        return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure } });
+        return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure, .receiver } });
     }
 
     // |a, b: i32, .{ .x, .y }| 表达式 / |x| { 语句 } / || …
@@ -965,6 +1005,14 @@ const Parser = struct {
                 const is_const = self.accept(.kw_const);
                 const elem = self.type_expr();
                 return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = false } });
+            },
+            .star_star => { // **T：词法按幂切成一个记号，在类型里是两层指针 *(*T)
+                const sp = self.cur_span();
+                _ = self.advance();
+                const is_const = self.accept(.kw_const);
+                const elem = self.type_expr();
+                const inner = self.make(.{ .begin = sp.begin + 1, .end = self.since(start).end }, .{ .ptr_type = .{ .elem, .is_const, .many = false } });
+                return self.make(self.since(start), .{ .ptr_type = .{ .elem = inner, .is_const = false, .many = false } });
             },
             .question => {
                 _ = self.advance();

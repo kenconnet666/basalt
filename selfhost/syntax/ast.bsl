@@ -150,7 +150,7 @@ pub const Unary = struct { op: Tok, operand: *Node };
 pub const AsExpr = struct { value: *Node, ty: *Node };
 pub const InExpr = struct { value: *Node, set: *Node, op_span: Span };
 pub const Lambda = struct { params: []LambdaParam = &.{}, body: ?*Node = null };
-pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool };
+pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool, receiver: bool = false }; // receiver：Fn(self: *T) R
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
 pub const Block = struct { stmts: []*Node, label: []const u8 };
 pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };

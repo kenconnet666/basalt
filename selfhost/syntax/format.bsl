@@ -359,7 +359,12 @@ const Formatter = struct {
                     if (self.kind(j) != .dot_brace) continue;
                     if (j != k + 1) self.role[j] = .import_group; // import .{a, b} 的 .{ 是相对路径的头，前面空一格
                     self.snug[j] = true; // 导入的一组括号里不留空格
-                    self.snug[self.matching(j)] = true;
+                    const close = self.matching(j);
+                    self.snug[close] = true;
+                    var m = j + 1; // operator∪：符号紧贴 operator
+                    while (m + 1 < close) : (m += 1) {
+                        if (self.kind(m) == .identifier and self.text[self.t[m].begin..self.t[m].end] == "operator") self.role[m + 1] = .name_part;
+                    }
                     break;
                 }
             },
@@ -367,7 +372,7 @@ const Formatter = struct {
             .ptr_type => {
                 const i = self.at(b);
                 if (i == npos) return;
-                if (self.kind(i) == .star) {
+                if (self.kind(i) == .star or self.kind(i) == .star_star) {
                     self.role[i] = .prefix;
                 } else if (self.kind(i) == .l_bracket) {
                     self.role[self.matching(i)] = .type_close; // [*]T
