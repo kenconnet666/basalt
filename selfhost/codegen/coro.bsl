@@ -395,7 +395,8 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
             const f = api.build_load2(e.b, e.ptr_t(), at(e, n, resume_at), "");
             var args = [_]?*llvm.Value{ n, e.i32_const(0) };
             const call = api.build_call2(e.b, resume_type(e), f, &args, 2, "");
-            api.set_tail_call_kind(call, .must_tail);
+            // ppc64le 上经指针的 musttail 做不了：只提示尾调用（同步做完的子任务一串连着转移时栈会长，同 clang 的协程在那里）
+            api.set_tail_call_kind(call, if (e.opts.platform.indirect_musttail()) .must_tail else .tail);
         }
         _ = api.build_ret_void(e.b);
         api.instruction_erase_from_parent(p.term);

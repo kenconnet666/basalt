@@ -97,6 +97,12 @@ pub const Target = struct {
         return self.os == .linux and (self.arch == .riscv64 or self.arch == .loongarch64);
     }
 
+    // 经函数指针的调用能不能保证变成跳转（musttail）：ppc64le 的 ELFv2 在 POWER8（没有 PC 相对寻址）上调完要恢复调用方的 TOC（r2），
+    // 被调的可能在别的 TOC 里，LLVM 做不了（同 clang 的 CoroSplit 在那里不加 musttail）；直接调同一个模块里的函数可以
+    pub fn indirect_musttail(self: Target) bool {
+        return self.arch != .powerpc64le;
+    }
+
     // 架构的名字（builtin.arch、用例的 #only、报错里用）
     pub fn arch_name(self: Target) []const u8 {
         return switch (self.arch) {

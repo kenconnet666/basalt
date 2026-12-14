@@ -964,6 +964,7 @@ pub const Emitter = struct {
         }
         const t = g.ty.?;
         const gv = self.api.get_named_global(self.m, self.z(g.symbol)) orelse self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
+        if (!g.is_extern and !g.is_export) self.own_symbol(gv); // 定义时改成 internal 的，LLVM 换回 default
         self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
         self.api.set_alignment(gv, #max(self.align_of(t), g.align)); // @align(64)
         if (g.is_threadlocal) self.api.set_thread_local(gv, 1);
@@ -1092,7 +1093,7 @@ pub const Emitter = struct {
         for (0..api.count_params(info.func)) |k| args.push(self.a, api.get_param(info.func, k as u32)).!;
         const call = api.build_call2(self.b, info.ty, pick_fn, args.items.ptr, args.items.len as u32, "");
         if (info.sret) self.mark_sret(call, f.ty.?.data.function.ret); // must_tail：sret 两边要一样
-        api.set_tail_call_kind(call, .must_tail);
+        api.set_tail_call_kind(call, if (self.opts.platform.indirect_musttail()) .must_tail else .tail); // ppc64le：普通的调用再返回
         if (api.get_type_kind(api.get_return_type(info.ty)) == .void) _ = api.build_ret_void(self.b) else _ = api.build_ret(self.b, call);
         self.func = null;
     }
@@ -1527,6 +1528,16 @@ pub const Emitter = struct {
     }
 
     // 外部链接：C 的（extern / export）、别的模块的（这里只声明）；其余是 internal（优化器能内联、删掉）
+    // 我们自己的、外部可见的符号（别的模块要用的，不是 C 的、不是 export 的名字）：hidden（同 -fvisibility=hidden）——LLVM 当它在这个产物里（dso_local），
+    // 调用不经 PLT、取地址不经 GOT，ppc64le 上同模块的调用才共用 TOC（#tail）；编出的动态库也不再导出它们。热重载（补丁按名字链回来）、
+    // 测试的 JIT（按名字取）照旧；Windows 不用（COFF 本来都当在本模块里）。链接改成本地的时候 LLVM 自己换回 default（本地的不能带可见性）
+    fn own_symbol(self: *Emitter, v: *llvm.Value) void {
+        if (self.opts.hot or self.opts.all_external or self.opts.platform.os == .windows) return;
+        const l = self.api.get_linkage(v);
+        if (l == .internal or l == .private) return;
+        self.api.set_visibility(v, .hidden);
+    }
+
     fn external(self: *Emitter, f: *hir.Function) bool {
         return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
     }
@@ -1557,7 +1568,7 @@ pub const Emitter = struct {
         const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl").! else f.symbol;
         const func = self.api.add_function(self.m, self.z(name), fty);
         self.common_attrs(func);
-        if (!self.external(f)) self.api.set_linkage(func, .internal);
+        if (!self.external(f)) self.api.set_linkage(func, .internal) else self.own_symbol(func);
         if (ft.ret.data == .noreturn) self.fn_attr(func, "noreturn");
         // 属性（syntax.md 第 4.1 节）
         if (f.inline_always) self.fn_attr(func, "alwaysinline");
@@ -2484,6 +2495,9 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .x86_64, .os = .linux },
         .{ .arch = .aarch64, .os = .linux }, // 不是宿主的也比（只比传法，不要设备）
         .{ .arch = .aarch64, .os = .macos },
+        .{ .arch = .riscv64, .os = .linux }, // clang 出 IR 不要那个后端（Windows 的 llvm-mingw 没带也能比）
+        .{ .arch = .loongarch64, .os = .linux },
+        .{ .arch = .powerpc64le, .os = .linux },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
@@ -2495,9 +2509,6 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         if (res.code != 0) io.println(res.stderr);
         try #expect(res.code == 0);
         var theirs: HashMap([]const u8, []const u8) = .{};
-        .{ .arch = .riscv64, .os = .linux }, // clang 出 IR 不要那个后端（Windows 的 llvm-mingw 没带也能比）
-        .{ .arch = .loongarch64, .os = .linux },
-        .{ .arch = .powerpc64le, .os = .linux },
         defer theirs.deinit(al);
         var layout: []const u8 = "";
         var named: List([2][]const u8) = .{}; // %struct.X = type { … }：比之前换成字面的（我们这边按字面的结构体写）
