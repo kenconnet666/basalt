@@ -1015,7 +1015,7 @@ fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
             if (f.ty.data != .float or f.ty.data.float != .f64) continue;
             const o = e.api.offset_of_element(e.dl, lt, e.field_slot(t, i));
             if (o % 8 != 0) continue;
-            for (0..(o - last) / 8) |_| parts.push(e.a, e.int_t(64)).!;
+            for (0 .. (o - last) / 8) |_| parts.push(e.a, e.int_t(64)).!;
             parts.push(e.a, e.api.double_type_in_context(e.ctx)).!;
             last = o + 8;
         }
@@ -1045,7 +1045,7 @@ fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) *llvm.Type {
 
 // n 个字节按 i64 一格（同 clang 的 CoerceToIntArgs），最后不满的按 iN
 fn n64_ints(e: *Emitter, n: u64, parts: *List(?*llvm.Type)) void {
-    for (0..n / 8) |_| parts.push(e.a, e.int_t(64)).!;
+    for (0 .. n / 8) |_| parts.push(e.a, e.int_t(64)).!;
     if (n % 8 != 0) parts.push(e.a, e.int_t(((n % 8) * 8) as u32)).!;
 }
 

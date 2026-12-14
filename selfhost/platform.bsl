@@ -264,7 +264,7 @@ const la64 = [_][]const u8{ "64bit", "f", "d", "ual" };
 // powerpc64le：POWER8（ppc64le 的发行版的基线）
 const pwr8 = [_][]const u8{ "64bit", "altivec", "vsx", "power8-vector", "power8-altivec", "crypto", "direct-move", "htm", "quadword-atomics" };
 // mips64el：MIPS64 第二版（Debian 的基线）
-const mips64r2 = [_][]const u8{ "mips64r2" };
+const mips64r2 = [_][]const u8{"mips64r2"};
 // s390x：z13（z196、zEC12 的那些加上向量扩展）
 const z13 = [_][]const u8{ "distinct-ops", "fp-extension", "high-word", "interlocked-access1", "load-store-on-cond", "population-count", "load-and-trap", "miscellaneous-extensions", "transactional-execution", "load-store-on-cond-2", "load-and-zero-rightmost-byte", "vector" };
 
