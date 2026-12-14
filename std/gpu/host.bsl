@@ -242,7 +242,7 @@ pub const Kernel = struct {
                 n += 1;
             } else {
                 comptime check_number(fd.type);
-                used = (used + #size_of(fd.type) - 1) / #size_of(fd.type) * #size_of(fd.type);
+                used = used.next_multiple_of(#size_of(fd.type));
                 const bytes = #bit_cast([#size_of(fd.type)]u8, #field(args, fd.name));
                 mem.copy(push[used .. used + #size_of(fd.type)], &bytes);
                 used += #size_of(fd.type);
@@ -305,7 +305,7 @@ fn buffer_count(A: type) usize {
 fn push_bytes(A: type) usize {
     var used: usize = 0;
     inline for (#fields(A)) |fd| {
-        if (!is_buffer(fd.type)) used = (used + #size_of(fd.type) - 1) / #size_of(fd.type) * #size_of(fd.type) + #size_of(fd.type);
+        if (!is_buffer(fd.type)) used = used.next_multiple_of(#size_of(fd.type)) + #size_of(fd.type);
     }
     return used;
 }

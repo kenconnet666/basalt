@@ -622,8 +622,7 @@ const Lexer = struct {
                     }
                     self.newline_before = true;
                 } else { // 到行尾（按向量找换行）
-                    const rest = self.s[self.pos..];
-                    self.pos += (rest.index_of_byte('\n') orelse rest.len) as u32;
+                    self.pos = self.s.line_end(self.pos) as u32;
                 }
             } else {
                 return;
@@ -740,7 +739,7 @@ const Lexer = struct {
             return self.prefixed(.infer, '$');
         }
         if (c == '\\' and self.peek(1) == '\\') {
-            while (self.pos < self.len() and self.s[self.pos] != '\n') self.pos += 1;
+            self.pos = self.s.line_end(self.pos) as u32;
             const end = if (self.pos > start and self.s[self.pos - 1] == '\r') self.pos - 1 else self.pos;
             return self.emit(.ml_string_line, start, end);
         }
@@ -803,8 +802,7 @@ pub const BlockMark = enum { none, open, close };
 
 // text 里从 line_begin 起那一行是不是块注释的开头 / 结尾那一行
 pub fn block_mark(text: []const u8, line_begin: u32) BlockMark {
-    var e = line_begin;
-    while (e < text.len and text[e] != '\n') e += 1;
+    var e = text.line_end(line_begin) as u32;
     var b = line_begin;
     while (b < e and (text[b] == ' ' or text[b] == '\t' or text[b] == '\r')) b += 1;
     while (e > b and (text[e - 1] == ' ' or text[e - 1] == '\t' or text[e - 1] == '\r')) e -= 1;
@@ -817,7 +815,7 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
     var depth: u32 = 0;
     var ls = open_line;
     while (ls < text.len) {
-        const le = ls + (text[ls..].index_of_byte('\n') orelse text.len - ls) as u32;
+        const le = text.line_end(ls) as u32;
         const m = block_mark(text, ls);
         if (m == .open) {
             depth += 1;

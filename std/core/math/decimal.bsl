@@ -50,8 +50,8 @@ pub fn make(U: type, neg: bool, scale: u32, coef: U) U {
     return sign | ((scale as U) << (#bits(U) - 8)) | coef;
 }
 
-// 10^k（X 要装得下）
-fn pow10(X: type, k: u32) X {
+// 10^k（X 要装得下；fixed.bsl 也用）
+pub fn pow10(X: type, k: u32) X {
     var p: X = 1;
     for (0..k) |_| p *= 10;
     return p;

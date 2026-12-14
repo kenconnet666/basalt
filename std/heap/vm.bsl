@@ -6,7 +6,7 @@ import std.sys.posix;
 pub fn vm_reserve(len: usize, page: usize) ?usize {
     const p = mmap(null, len + page, 3, posix.map_private_anon, -1, 0); // 读写、私有匿名（标志按系统，posix.bsl）
     if (p == ~(0 as usize)) return null;
-    return (p + page - 1) & ~(page - 1);
+    return mem.align_forward(p, page);
 }
 
 // 提交：映射时就能读写，什么都不用做

@@ -55,12 +55,6 @@ pub fn write(comptime F: u32, w: io.Writer, raw: $T, spec: fmt.Spec) io.Error!vo
     return fmt.write_numeric(w, sign, buf[at..], spec);
 }
 
-fn pow10(X: type, k: u32) X {
-    var p: X = 1;
-    for (0..k) |_| p *= 10;
-    return p;
-}
-
 // num / den（都不是负的），就近、一样近取偶
 fn div_round(X: type, num: X, den: X) X {
     const q = num / den;

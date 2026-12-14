@@ -935,18 +935,18 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
         const s = try json.parse(Seen, al, body, .{});
         got[s.id as usize] = s.result;
     }
-    const check = text_of(got[2].?);
-    try #expect(is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope"));
-    const def = text_of(got[3].?);
+    const check = mcp.protocol.result_text(got[2].?);
+    try #expect(mcp.protocol.result_is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope"));
+    const def = mcp.protocol.result_text(got[3].?);
     try #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32"));
-    const refs = text_of(got[4].?);
+    const refs = mcp.protocol.result_text(got[4].?);
     try #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:"));
-    const syms = text_of(got[5].?);
+    const syms = mcp.protocol.result_text(got[5].?);
     try #expect(syms.contains("1: const answer") and syms.contains("3: fn main"));
-    if (lib != null) try #expect(!is_error(got[6].?) and text_of(got[6].?).contains("Unknown name")); // basalt explain S001 的输出
-    try #expect(is_error(got[7].?) and text_of(got[7].?).contains("no 'missing' on line 4"));
-    try #expect(text_of(got[8].?).contains("4:     const y = answer + 1;") and text_of(got[8].?).contains("y: u32"));
-    try #expect(text_of(got[9].?).contains("would rename 2 place(s) to 'reply'") and text_of(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;"));
+    if (lib != null) try #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name")); // basalt explain S001 的输出
+    try #expect(mcp.protocol.result_is_error(got[7].?) and mcp.protocol.result_text(got[7].?).contains("no 'missing' on line 4"));
+    try #expect(mcp.protocol.result_text(got[8].?).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].?).contains("y: u32"));
+    try #expect(mcp.protocol.result_text(got[9].?).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;"));
 
     // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
     const done = mcp_rename_direct(&tools, al, file2);
@@ -1005,16 +1005,4 @@ fn mcp_rename_direct(tools: *Tools, al: mem.Allocator, file: []const u8) []const
     defer srv.deinit();
     srv.run(tools as mcp.Handler) catch {};
     return out.to_owned_slice(al) catch "";
-}
-
-fn text_of(v: json.Value) []const u8 {
-    const content = v.get("content") orelse return "";
-    if (content != .array or content.array.len == 0) return "";
-    const t = content.array[0].get("text") orelse return "";
-    return if (t == .string) t.string else "";
-}
-
-fn is_error(v: json.Value) bool {
-    const e = v.get("isError") orelse return false;
-    return e == .boolean and e.boolean;
 }

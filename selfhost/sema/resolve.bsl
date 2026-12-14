@@ -2550,7 +2550,7 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
             report(x, "S025", at, $"a kernel parameter is a gpu.Buffer / gpu.RwBuffer, or a 32- or 64-bit number (a push constant), not {x.name(p)}");
             continue;
         };
-        push = (push + size - 1) / size * size + size;
+        push = push.next_multiple_of(size) + size;
     }
     if (push > 128) report(x, "S025", f.name_span, $"a kernel's numbers (push constants) take at most 128 bytes (Vulkan's guaranteed minimum), these take {push}");
     if (sig.ret.data != .void_) report(x, "S025", f.name_span, $"a kernel returns void (results go into a gpu.RwBuffer)");

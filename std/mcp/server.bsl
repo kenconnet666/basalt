@@ -330,13 +330,6 @@ fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) ![10]?
     return got;
 }
 
-fn text_of(v: json.Value) []const u8 {
-    const content = v.get("content") orelse return "";
-    if (content != .array or content.array.len == 0) return "";
-    const t = content.array[0].get("text") orelse return "";
-    return if (t == .string) t.string else "";
-}
-
 test "旧版：initialize 握手（回客户端要的版本），之后不带 _meta 的请求照做；工具、资源、提示" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
@@ -359,13 +352,13 @@ test "旧版：initialize 握手（回客户端要的版本），之后不带 _m
     try #expect(init.get("capabilities").?.get("resources") != null);
     const tools = got[2].?.result.?.get("tools").?;
     try #expect(tools.array.len == 2 and tools.array[0].get("inputSchema").?.get("type").?.string == "object");
-    try #expect(text_of(got[3].?.result.?) == "hi");
-    try #expect(got[4].?.result.?.get("isError").?.boolean and text_of(got[4].?.result.?) == "it broke");
+    try #expect(protocol.result_text(got[3].?.result.?) == "hi");
+    try #expect(got[4].?.result.?.get("isError").?.boolean and protocol.result_text(got[4].?.result.?) == "it broke");
     try #expect(got[5].?.error_.?.code == jsonrpc.invalid_params);
     try #expect(got[6].?.result.?.get("contents").?.array[0].get("text").?.string == "hello");
     try #expect(got[7].?.result.?.get("messages").?.array[0].get("role").?.string == "user");
     try #expect(got[8].?.result.? == .object);
-    try #expect(got[9].?.result.?.get("isError").?.boolean and text_of(got[9].?.result.?) == "invalid arguments for 'echo': wrong_type at $.text");
+    try #expect(got[9].?.result.?.get("isError").?.boolean and protocol.result_text(got[9].?.result.?) == "invalid arguments for 'echo': wrong_type at $.text");
 }
 
 test "新版：server/discover；请求在 _meta 里带版本，不认的回 -32022 带上认的；没握手也没带版本的回 -32602" {
@@ -381,7 +374,7 @@ test "新版：server/discover；请求在 _meta 里带版本，不认的回 -32
     const d = got[1].?.result.?;
     try #expect(d.get("supportedVersions").?.array[0].string == protocol.latest);
     try #expect(d.get("capabilities").?.get("tools") != null);
-    try #expect(text_of(got[2].?.result.?) == "yo");
+    try #expect(protocol.result_text(got[2].?.result.?) == "yo");
     const e = got[3].?.error_.?;
     try #expect(e.code == protocol.unsupported_version);
     try #expect(e.data.?.get("requested").?.string == "1900-01-01");

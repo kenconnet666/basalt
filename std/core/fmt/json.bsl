@@ -271,7 +271,7 @@ pub const Parser = struct {
             if (!self.opts.jsonc or c != '/' or self.i + 1 >= self.s.len) return;
             const d = self.s[self.i + 1];
             if (d == '/') {
-                while (self.i < self.s.len and self.s[self.i] != '\n') self.i += 1;
+                self.i = self.s.line_end(self.i);
             } else if (d == '*') {
                 const end = self.s[self.i + 2 ..].index_of("*/") orelse {
                     self.i = self.s.len;

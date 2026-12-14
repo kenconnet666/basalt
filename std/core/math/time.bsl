@@ -305,8 +305,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
     var rule: ?Rule = null;
     const end = at + 44 + body;
     if (size == 8 and end < d.len and d[end] == '\n') { // 尾部：\n 规则 \n
-        var e = end + 1;
-        while (e < d.len and d[e] != '\n') e += 1;
+        const e = d.line_end(end + 1);
         if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) orelse return error.bad_data;
     }
     return .{ .a, .times, .offsets, .rule };

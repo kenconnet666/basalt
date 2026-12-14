@@ -29,7 +29,7 @@ const iv = [8]u32{ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0
 // 几个分块一起压：目标的向量宽度（#lanes(u32)）；不到 4 个（Cortex-M 这种没有 SIMD 的）不一起压，一个个分块压
 const par: usize = #lanes(u32);
 const par_on = par >= 4;
-const par_steps: usize = comptime log2(par); // 转置要几步
+const par_steps: usize = #ctz(par); // 转置要几步（par 是 2 的幂）
 // 几个分块一起压时的一个字：分量 l 是第 l 个分块的
 const Lanes = #Vector(par, u32);
 
@@ -120,12 +120,6 @@ fn swap_mask(k: usize, lower: bool) [par]u32 {
         }
     }
     return m;
-}
-
-fn log2(n: usize) usize {
-    var k: usize = 0;
-    while ((1 as usize) << k < n) k += 1;
-    return k;
 }
 
 // p 开始挨着的 par 个完整分块（编号从 counter 起，都不是根）一起压，得到它们各自的链接值

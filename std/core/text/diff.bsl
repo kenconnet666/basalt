@@ -421,7 +421,7 @@ fn trim_lines(a: []const u8, b: []const u8) LineTrim {
     while (s < n - p and a[a.len - 1 - s] == b[b.len - 1 - s]) s += 1;
     var q = a.len - s; // 公共尾巴在 a 里的起点：进到下一行的开头
     if (q > p and a[q - 1] != '\n') {
-        while (q < a.len and a[q] != '\n') q += 1;
+        q = a.line_end(q);
         if (q < a.len) q += 1;
     }
     var nl: u32 = 0;

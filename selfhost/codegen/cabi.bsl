@@ -424,7 +424,7 @@ fn byte_vector(e: *Emitter, t: *Type) *llvm.Type {
 fn pair_type(e: *Emitter, lo0: *llvm.Type, hi: *llvm.Type) *llvm.Type {
     var lo = lo0;
     const hi_align = e.api.abi_alignment_of_type(e.dl, hi);
-    const start = (e.alloc_size(lo) + hi_align - 1) / hi_align * hi_align;
+    const start = e.alloc_size(lo).next_multiple_of(hi_align as u64);
     if (start != 8) lo = if (is_fp(e.api.get_type_kind(lo))) e.api.double_type_in_context(e.ctx) else e.int_t(64);
     return e.pair2(lo, hi);
 }
@@ -639,7 +639,7 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
             return .{ .kind = .direct, .coerce = e.int_t((rounded * 8) as u32) };
         }
         const al: u64 = if (e.align_of(t) < 16) 8 else 16;
-        const rsize = (size + al - 1) / al * al;
+        const rsize = size.next_multiple_of(al);
         var bt = e.int_t((al * 8) as u32);
         if ((rsize == 8 or rsize == 16) and al == 8 and only_pointers(e, t)) bt = e.ptr_t(); // 全是指针的：按指针传（别的分析看得清）
         return .{ .kind = .direct, .coerce = if (rsize == al) bt else e.api.array_type2(bt, rsize / al) };
@@ -1061,8 +1061,8 @@ fn n64_arg(e: *Emitter, t: *Type, off: *u64) Arg {
     const size = e.size_of(t);
     const al: u64 = #min(#max(e.align_of(t) as u64, 8), 16);
     const orig = off.*;
-    const cur = (orig + al - 1) / al * al;
-    off.* = cur + (size + al - 1) / al * al;
+    const cur = orig.next_multiple_of(al);
+    off.* = cur + size.next_multiple_of(al);
     const pad: ?*llvm.Type = if (orig + 8 > cur) null else e.int_t(((cur - orig) * 8) as u32);
     if (aggregate(t) or t.data == .vector) {
         if (size == 0) return .{ .kind = .ignore };

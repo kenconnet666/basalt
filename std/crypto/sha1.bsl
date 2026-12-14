@@ -61,14 +61,10 @@ pub const Sha1 = struct {
     }
 };
 
-fn rotl(x: u32, n: u5) u32 {
-    return (x << n) | (x >> ((32 - (n as u32)) as u5));
-}
-
 fn compress(h: *[5]u32, block: []const u8) void {
     var w: [80]u32 = undefined;
     for (0..16) |i| w[i] = (block[4 * i] as u32) << 24 | (block[4 * i + 1] as u32) << 16 | (block[4 * i + 2] as u32) << 8 | (block[4 * i + 3] as u32);
-    for (16..80) |i| w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    for (16..80) |i| w[i] = #rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
     var a = h[0];
     var b = h[1];
     var c = h[2];
@@ -90,10 +86,10 @@ fn compress(h: *[5]u32, block: []const u8) void {
             f = b ^ c ^ d;
             k = 0xca62c1d6;
         }
-        const t = rotl(a, 5) +% f +% e +% k +% w[i];
+        const t = #rotl(a, 5) +% f +% e +% k +% w[i];
         e = d;
         d = c;
-        c = rotl(b, 30);
+        c = #rotl(b, 30);
         b = a;
         a = t;
     }

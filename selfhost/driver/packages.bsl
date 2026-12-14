@@ -270,7 +270,7 @@ const Jsonc = struct {
             if (ch == ' ' or ch == '\t' or ch == '\r' or ch == '\n') {
                 self.i += 1;
             } else if (ch == '/' and self.i + 1 < t.len and t[self.i + 1] == '/') {
-                while (self.i < t.len and t[self.i] != '\n') self.i += 1;
+                self.i = t.line_end(self.i);
             } else if (ch == '/' and self.i + 1 < t.len and t[self.i + 1] == '*') {
                 self.i += 2;
                 while (self.i + 1 < t.len and !(t[self.i] == '*' and t[self.i + 1] == '/')) self.i += 1;

@@ -55,7 +55,7 @@ fn c_alloc(size: usize, align: usize) ?*anyopaque {
     const total = #checked_add(size, al) orelse return null; // 对齐的指针前面至少留得下头
     const raw = heap.gpa().alloc(total, head) orelse return null;
     const base = #int_from_ptr(raw);
-    const user = (base + head + al - 1) & ~(al - 1);
+    const user = mem.align_forward(base + head, al);
     const h = #ptr_from_int(*Head, user - head);
     h.* = .{ .size = total, .offset = user - base };
     return #ptr_from_int(*anyopaque, user);

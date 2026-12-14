@@ -11,10 +11,6 @@ import .kdf.{timing_safe_eql};
 
 pub const AuthenticationError = error{authentication_failed};
 
-fn rotl(x: u32, n: u5) u32 {
-    return (x << n) | (x >> ((32 - (n as u32)) as u5));
-}
-
 fn le32(b: []const u8) u32 {
     return (b[0] as u32) | (b[1] as u32) << 8 | (b[2] as u32) << 16 | (b[3] as u32) << 24;
 }
@@ -56,13 +52,13 @@ fn chacha_block(out: *[64]u8, key: *const [32]u8, counter: u32, nonce: *const [1
 
 fn quarter(x: *[16]u32, a: usize, b: usize, c: usize, d: usize) void {
     x[a] +%= x[b];
-    x[d] = rotl(x[d] ^ x[a], 16);
+    x[d] = #rotl(x[d] ^ x[a], 16);
     x[c] +%= x[d];
-    x[b] = rotl(x[b] ^ x[c], 12);
+    x[b] = #rotl(x[b] ^ x[c], 12);
     x[a] +%= x[b];
-    x[d] = rotl(x[d] ^ x[a], 8);
+    x[d] = #rotl(x[d] ^ x[a], 8);
     x[c] +%= x[d];
-    x[b] = rotl(x[b] ^ x[c], 7);
+    x[b] = #rotl(x[b] ^ x[c], 7);
 }
 
 // out = in 异或从 counter 起的密钥流（out 和 in 可以是同一段）
