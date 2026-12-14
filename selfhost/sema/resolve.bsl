@@ -2569,6 +2569,7 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         global_attrs(x, g, v); // @link_name 这些
         return;
     }
+    global_attrs(x, g, v); // 先于初值：= undefined 的（@shared var tile: [64]f32 = undefined、@section 的缓冲区）也要它们
     const val = v.value orelse {
         report(x, "S019", v.name_span, $"a global needs an initial value (write '= undefined' to leave it zeroed)");
         g.ty = t orelse x.error_t();
@@ -2579,6 +2580,5 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
         g.ty = t orelse x.error_t();
         return;
     }
-    global_attrs(x, g, v);
     global_init(x, g, v, val, t);
 }
