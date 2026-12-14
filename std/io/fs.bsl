@@ -500,6 +500,14 @@ pub fn do_blocking(req: Req) Res {
     }
 }
 
+// 这个操作响应取消吗：等 futex、call、等子进程的不响应（事件版、模拟的调度共用，sched.bsl）
+pub fn cancelable(req: Req) bool {
+    return switch (req) {
+        .futex_wait, .call, .process_wait => false,
+        else => true,
+    };
+}
+
 // 所在的单元被取消了时这个操作给的结果（futex_wait、call、process_wait 不响应取消，不会走到这）
 pub fn canceled_res(req: Req) Res {
     return switch (req) {

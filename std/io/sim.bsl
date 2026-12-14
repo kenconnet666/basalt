@@ -19,6 +19,7 @@ run_blocking 交来的就地跑；子进程照阻塞版（它的管道是真的�
 *//
 
 import std.core.mem;
+import .sched;
 import std.core.time;
 import std.core.co;
 import std.thread.sync;
@@ -31,29 +32,11 @@ pub fn running_sim() ?*SimIo {
     return running;
 }
 
-const Timer = struct { deadline: u64, seq: u64, op: *SimOp };
-
-fn timer_less(a: *const Timer, b: *const Timer) bool {
-    if (a.deadline != b.deadline) return a.deadline < b.deadline;
-    return a.seq < b.seq;
-}
-
-const Waiter = struct { addr: *const u32, op: *SimOp };
-
-const SimReady = struct { fiber: ?*co.Fiber, frame: ?*anyopaque, task: ?*SimTask };
-
-// 交给模拟跑的一个无栈任务（同事件版的 TaskUnit：取消时连子任务一起）
-const SimTask = struct {
-    root: *anyopaque,
-    canceled: bool,
-    wait: ?*SimOp,
-    done: *fn (?*anyopaque) void,
-    ctx: ?*anyopaque,
-    parent: ?*SimTask,
-    first_child: ?*SimTask,
-    prev: ?*SimTask,
-    next: ?*SimTask,
-};
+// 计时器、等 futex 的、就绪队列的一项、无栈任务的单元：和事件版共用的调度骨架（sched.bsl）
+const Timer = sched.Timer(SimOp);
+const Waiter = sched.Waiter(SimOp);
+const SimReady = sched.Ready(SimOp);
+const SimTask = sched.Task(SimOp);
 
 // 放在 Op.sys 里的一块：谁在等、在等什么（取消时照它撤）
 const SimOp = struct {
@@ -116,7 +99,7 @@ pub const SimIo = struct {
             .rng = opts.seed,
             .now_ns = opts.start_ns,
             .ready = .{},
-            .timers = PriorityQueue(Timer).init(timer_less),
+            .timers = PriorityQueue(Timer).init(Timer.less),
             .waiters = .{},
             .dead_timers = .{},
             .faults = .{},
@@ -224,26 +207,7 @@ pub const SimIo = struct {
 
     fn run_ready(self: *SimIo, r: SimReady, main: *co.Fiber) void {
         self.steps += 1;
-        if (r.fiber) |f| {
-            f.resume();
-            if (f.is_done() and f != main) {
-                self.live -= 1;
-                f.destroy();
-            }
-            return;
-        }
-        const t = r.task.?;
-        self.cur_task = t;
-        #coro_resume(r.frame.?);
-        self.cur_task = null;
-        if (#coro_done(t.root)) {
-            self.live -= 1;
-            unlink(t);
-            const done = t.done;
-            const ctx = t.ctx;
-            mem.destroy(self.a, t);
-            done(ctx);
-        }
+        sched.run(SimOp, self.a, r, main, &self.cur_task, &self.live);
     }
 
     fn push_ready(self: *SimIo, r: SimReady) void {
@@ -570,45 +534,14 @@ pub const SimIo = struct {
 
     // 句柄是任务单元的地址加 1（同事件版）；在模拟跑的任务里起的挂在那个任务下面
     pub fn spawn_task(self: *SimIo, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
-        const t = mem.create(self.a, SimTask) catch return error.out_of_memory;
-        t.* = .{ .root = frame, .canceled = false, .wait = null, .done, .ctx, .parent = null, .first_child = null, .prev = null, .next = null };
-        if (self.on_sim()) {
-            if (self.cur_task) |p| {
-                t.parent = p;
-                t.next = p.first_child;
-                if (p.first_child) |c| c.prev = t;
-                p.first_child = t;
-                t.canceled = p.canceled;
-            }
-        }
+        const t = SimTask.create(self.a, frame, done, ctx, if (self.on_sim()) self.cur_task else null) catch return error.out_of_memory;
         self.live += 1;
-        self.push_ready(.{ .fiber = null, .frame, .task = t });
-        return #ptr_from_int(*anyopaque, #int_from_ptr(t) + 1);
+        self.push_ready(.{ .frame, .task = t });
+        return t.handle();
     }
 
     pub fn cancel(self: *SimIo, unit: *anyopaque) void {
-        const at = #int_from_ptr(unit);
-        if (at & 1 != 0) {
-            self.cancel_task(#ptr_from_int(*SimTask, at - 1));
-            return;
-        }
-        const f = unit as *co.Fiber;
-        if (f.canceled or f.is_done()) return;
-        f.canceled = true;
-        if (f.sched) |p| self.cancel_wait(p as *SimOp);
-    }
-
-    fn cancel_task(self: *SimIo, t: *SimTask) void {
-        if (!t.canceled) {
-            t.canceled = true;
-            if (t.wait) |w| self.cancel_wait(w);
-        }
-        var c = t.first_child;
-        while (c) |x| {
-            const next = x.next;
-            self.cancel_task(x);
-            c = next;
-        }
+        sched.cancel(SimOp, unit, |e| self.cancel_wait(e));
     }
 
     // 在睡的作废计时器、马上叫醒（等 futex 的不响应取消）
@@ -677,51 +610,19 @@ pub const SimIo = struct {
     pub fn submit(self: *SimIo, op: *Op) bool {
         const e = sim_op(op);
         e.* = .{ .op, .fiber = null, .frame = null, .task = null, .timer = false, .seq = 0 };
-        if (op.frame) |h| {
-            if (self.on_sim()) {
-                if (self.cur_task) |t| {
-                    if (t.canceled and cancels(op.req)) {
-                        op.res = canceled_res(op.req);
-                        return false;
-                    }
-                    e.frame = h;
-                    e.task = t;
-                    if (!self.start(e)) return false;
-                    t.wait = e;
-                    return true;
-                }
-            }
-        }
-        self.wait_here(e);
-        return false;
+        return sched.submit(SimOp, e, if (self.on_sim()) self.cur_task else null, |x| self.start(x), |x| self.wait_here(x));
     }
 
     // 在模拟的有栈协程里让出；别的线程上（不在模拟里）照阻塞版做
     fn wait_here(self: *SimIo, e: *SimOp) void {
+        if (sched.park(SimOp, e, self.me(), |x| self.start(x))) return;
         const op = e.op;
-        if (self.me()) |fib| {
-            if (fib.canceled and cancels(op.req)) {
-                op.res = canceled_res(op.req);
-                return;
-            }
-            e.fiber = fib;
-            if (!self.start(e)) return;
-            fib.sched = e;
-            co.park();
-            return;
-        }
         if (self.on_sim() and self.cur_task != null) #panic("io.SimIo: a task waited with a blocking call; await the _op version");
         op.res = do_blocking(op.req);
     }
 
     fn wake(self: *SimIo, e: *SimOp) void {
-        if (e.fiber) |f| {
-            f.sched = null;
-            self.push_ready(.{ .fiber = f, .frame = null, .task = null });
-        } else {
-            if (e.task) |t| t.wait = null;
-            self.push_ready(.{ .fiber = null, .frame = e.frame, .task = e.task });
-        }
+        self.push_ready(sched.woken(SimOp, e));
     }
 
     // 开始一个操作：要等的返回 true（到时 wake），马上有结果的填好 op.res 返回 false
@@ -831,30 +732,6 @@ fn parent(key: []const u8) []const u8 {
 
 fn is_root(key: []const u8) bool {
     return key.len == 0 or key == "/" or (key.len == 2 and key[1] == ':');
-}
-
-// 取消时给结果的（同事件版：futex、call、等子进程不响应取消）
-fn cancels(req: Req) bool {
-    return switch (req) {
-        .futex_wait, .call, .process_wait => false,
-        else => true,
-    };
-}
-
-fn unlink(t: *SimTask) void {
-    if (t.parent) |p| {
-        if (t.prev) |a| {
-            a.next = t.next;
-        } else {
-            p.first_child = t.next;
-        }
-        if (t.next) |b| b.prev = t.prev;
-    }
-    var c = t.first_child;
-    while (c) |x| {
-        x.parent = null;
-        c = x.next;
-    }
 }
 
 // run 收 async fn：主协程把它当任务起起来、等它做完

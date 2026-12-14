@@ -33,64 +33,18 @@ import std.thread.sync;
 import std.thread;
 import std.core.collections.{Deque, PriorityQueue, List, HashMap};
 import std.sys.posix;
+import .sched;
 
 pub const InitError = error{ system_resources, out_of_memory };
 
-const Timer = struct { deadline: u64, seq: u64, op: *EvOp };
-
-fn timer_less(a: *const Timer, b: *const Timer) bool {
-    if (a.deadline != b.deadline) return a.deadline < b.deadline;
-    return a.seq < b.seq;
-}
-
-const Waiter = struct { addr: *const u32, op: *EvOp };
+// 计时器、等 futex 的、就绪队列的一项、无栈任务的单元：和模拟共用的调度骨架（sched.bsl）
+const Timer = sched.Timer(EvOp);
+const Waiter = sched.Waiter(EvOp);
+const Ready = sched.Ready(EvOp);
+const TaskUnit = sched.Task(EvOp);
 
 // 在等的时候怎么撤（取消时照它）：futex、uncancelable（等子进程、等另一个线程）不响应取消
 const WaitKind = enum(u8) { timer, futex, os, uncancelable };
-
-// 就绪队列里的一项：一个有栈协程，或者一个无栈任务停着的帧（和它的任务单元）
-const Ready = struct { fiber: ?*co.Fiber, frame: ?*anyopaque, task: ?*TaskUnit };
-
-//*
-交给循环跑的一个无栈任务：根帧、取消的标记、正在等的操作（取消时照它撤）；根帧做完时调 done(ctx)。
-结构化的取消：在一个任务里起的任务挂在它下面（parent / 子任务的链表），取消它时连子任务一起取消；子任务做完时摘下来，
-父任务先做完的话子任务成了没有父任务的
-*//
-const TaskUnit = struct {
-    root: *anyopaque,
-    canceled: bool,
-    wait: ?*EvOp,
-    done: *fn (?*anyopaque) void,
-    ctx: ?*anyopaque,
-    parent: ?*TaskUnit,
-    first_child: ?*TaskUnit,
-    prev: ?*TaskUnit, // 同一个父任务的子任务链表
-    next: ?*TaskUnit,
-};
-
-// 任务做完：从父任务的子任务链表里摘下来；它自己的子任务成了没有父任务的
-fn unlink_task(t: *TaskUnit) void {
-    if (t.parent) |p| {
-        if (t.prev) |a| {
-            a.next = t.next;
-        } else {
-            p.first_child = t.next;
-        }
-        if (t.next) |b| b.prev = t.prev;
-    }
-    var c = t.first_child;
-    while (c) |x| {
-        x.parent = null;
-        c = x.next;
-    }
-}
-
-// 取消用的句柄：有栈协程是 Fiber 的地址，任务单元是它的地址加 1（都至少按 8 对齐）
-fn task_of(unit: *anyopaque) ?*TaskUnit {
-    const at = #int_from_ptr(unit);
-    if (at & 1 == 0) return null;
-    return #ptr_from_int(*TaskUnit, at - 1);
-}
 
 //*
 事件版放在 Op.sys 里的一块。OVERLAPPED 在最前面：完成包里的 OVERLAPPED 指针就是它；Linux 的 user_data 是它的地址
@@ -124,14 +78,6 @@ fn ev_op(op: *Op) *EvOp {
 // 各操作放在 EvOp.scratch 里的
 const SockScratch = struct { wb: WsaBuf, flags: u32 }; // WSARecv / WSASend
 const UdpScratch = struct { wb: WsaBuf, flags: u32, from_len: i32, from: [28]u8, sa: SockAddr, iov: Iovec, msg: MsgHdr };
-
-// 取消时的结果要不要给：futex、call、等子进程不响应取消
-fn cancelable(req: Req) bool {
-    return switch (req) {
-        .futex_wait, .call, .process_wait => false,
-        else => true,
-    };
-}
 
 // Windows：循环打开的文件（overlapped）的顺序读写位置
 const FilePos = struct { pos: u64, append: bool };
@@ -192,7 +138,7 @@ pub const Evented = struct {
             .stack_size = opts.stack_size,
             .wake_from_threads = opts.wake_from_threads,
             .ready = .{},
-            .timers = PriorityQueue(Timer).init(timer_less),
+            .timers = PriorityQueue(Timer).init(Timer.less),
             .waiters = .{},
             .files = .{},
             .socks = .{},
@@ -312,26 +258,7 @@ pub const Evented = struct {
 
     // 跑就绪队列里的一项：有栈协程恢复它（做完了收掉）；任务恢复它停着的帧，根帧做完了收掉任务单元、调它的 done
     fn run_ready(self: *Evented, r: Ready, main: *co.Fiber) void {
-        if (r.fiber) |f| {
-            f.resume();
-            if (f.is_done() and f != main) {
-                self.live -= 1;
-                f.destroy();
-            }
-            return;
-        }
-        const t = r.task.?;
-        self.cur_task = t;
-        #coro_resume(r.frame.?);
-        self.cur_task = null;
-        if (#coro_done(t.root)) {
-            self.live -= 1;
-            unlink_task(t);
-            const done = t.done;
-            const ctx = t.ctx;
-            mem.destroy(self.a, t);
-            done(ctx);
-        }
+        sched.run(EvOp, self.a, r, main, &self.cur_task, &self.live);
     }
 
     fn push_ready(self: *Evented, r: Ready) void {
@@ -422,20 +349,10 @@ pub const Evented = struct {
     // 一个任务单元（根帧放进就绪队列）；句柄是它的地址加 1（做完以前有效）。在这个循环跑的任务里起的挂在那个任务下面
     // （它被取消时一起取消；它已经取消了的话，起来的也是取消了的）
     pub fn spawn_task(self: *Evented, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
-        const t = mem.create(self.a, TaskUnit) catch return error.out_of_memory;
-        t.* = .{ .root = frame, .canceled = false, .wait = null, .done, .ctx, .parent = null, .first_child = null, .prev = null, .next = null };
-        if (self.on_loop()) {
-            if (self.cur_task) |p| {
-                t.parent = p;
-                t.next = p.first_child;
-                if (p.first_child) |c| c.prev = t;
-                p.first_child = t;
-                t.canceled = p.canceled;
-            }
-        }
+        const t = TaskUnit.create(self.a, frame, done, ctx, if (self.on_loop()) self.cur_task else null) catch return error.out_of_memory;
         self.live += 1;
-        self.push_ready(.{ .fiber = null, .frame, .task = t });
-        return #ptr_from_int(*anyopaque, #int_from_ptr(t) + 1);
+        self.push_ready(.{ .frame, .task = t });
+        return t.handle();
     }
 
     //*
@@ -444,37 +361,11 @@ pub const Evented = struct {
     等 futex（Group.wait）、等另一个线程、等子进程的不算
     *//
     pub fn cancel(self: *Evented, unit: *anyopaque) void {
-        var w: ?*EvOp = null;
-        if (task_of(unit)) |t| {
-            if (t.canceled) return;
-            self.cancel_task(t);
-            return;
-        } else {
-            const f = unit as *co.Fiber;
-            if (f.canceled or f.is_done()) return;
-            f.canceled = true;
-            if (f.sched) |p| w = p as *EvOp;
-        }
-        self.cancel_wait(w);
-    }
-
-    // 取消一个任务和它下面的子任务（一路往下）
-    fn cancel_task(self: *Evented, t: *TaskUnit) void {
-        if (!t.canceled) {
-            t.canceled = true;
-            self.cancel_wait(t.wait);
-        }
-        var c = t.first_child;
-        while (c) |x| {
-            const next = x.next; // 取消可能叫醒它，但它做完要轮到它跑才摘：先拿下一个
-            self.cancel_task(x);
-            c = next;
-        }
+        sched.cancel(EvOp, unit, |e| self.cancel_wait(e));
     }
 
     // 撤掉正在等的：在睡的作废计时器、马上叫醒；在等系统的撤掉那个操作
-    fn cancel_wait(self: *Evented, w: ?*EvOp) void {
-        const e = w orelse return;
+    fn cancel_wait(self: *Evented, e: *EvOp) void {
         if (e.kind == .timer) {
             self.dead_timers.put(self.a, e.seq, true) catch #panic("io.Evented: out of memory");
             e.op.res = .canceled;
@@ -626,39 +517,13 @@ pub const Evented = struct {
         e.frame = null;
         e.task = null;
         e.pooled = false;
-        if (op.frame) |h| {
-            if (self.on_loop()) {
-                if (self.cur_task) |t| {
-                    if (t.canceled and cancelable(op.req)) {
-                        op.res = canceled_res(op.req);
-                        return false;
-                    }
-                    e.frame = h;
-                    e.task = t;
-                    if (!self.start(e)) return false;
-                    t.wait = e;
-                    return true;
-                }
-            }
-        }
-        self.wait_here(e);
-        return false;
+        return sched.submit(EvOp, e, if (self.on_loop()) self.cur_task else null, |x| self.start(x), |x| self.wait_here(x));
     }
 
     // 在调用的地方等完：在这个循环的有栈协程里让出；在循环跑的任务里是错（会卡住整个循环）；别处阻塞地做
     fn wait_here(self: *Evented, e: *EvOp) void {
+        if (sched.park(EvOp, e, self.me(), |x| self.start(x))) return;
         const op = e.op;
-        if (self.me()) |fib| {
-            if (fib.canceled and cancelable(op.req)) {
-                op.res = canceled_res(op.req);
-                return;
-            }
-            e.fiber = fib;
-            if (!self.start(e)) return;
-            fib.sched = e;
-            co.park();
-            return;
-        }
         if (self.on_loop() and self.cur_task != null) #panic("io.Evented: a task running on the event loop waited with a blocking call (it would stall the loop); await the _op version");
         if (builtin.os == .windows) {
             const h: i64 = switch (op.req) {
@@ -678,13 +543,7 @@ pub const Evented = struct {
     }
 
     fn wake(self: *Evented, e: *EvOp) void {
-        if (e.fiber) |f| {
-            f.sched = null;
-            self.push_ready(.{ .fiber = f, .frame = null, .task = null });
-        } else {
-            if (e.task) |t| t.wait = null;
-            self.push_ready(.{ .fiber = null, .frame = e.frame, .task = e.task });
-        }
+        self.push_ready(sched.woken(EvOp, e));
     }
 
     // 等它的所在的单元被取消了没有
