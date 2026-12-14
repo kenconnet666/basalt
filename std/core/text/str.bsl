@@ -102,6 +102,11 @@ pub fn index_of_byte(s: []const u8, c: u8) ?usize {
     return slice.index_of(s, c);
 }
 
+// from 那一行的结尾：from 起第一个换行符的位置，没有是 s.len（按向量找；扫注释、按行切用）
+pub fn line_end(s: []const u8, from: usize) usize {
+    return from + (index_of_byte(s[from..], '\n') orelse s.len - from);
+}
+
 // 最后一次出现的位置（空的一段在 s.len）：同 index_of 首尾一起筛，从后往前一次看 scan 个开始的位置
 pub fn last_index_of(s: []const u8, needle: []const u8) ?usize {
     if (needle.len > s.len) return null;
@@ -327,6 +332,7 @@ test "找一段：按向量筛和逐个比一样" {
         }
     }
     try #expect(last_index_of("abc", "").? == 3);
+    try #expect(line_end("ab\ncd", 0) == 2 and line_end("ab\ncd", 3) == 5 and line_end("ab\n", 2) == 2 and line_end("", 0) == 0);
 }
 
 test "切开：按分隔符、行、切一次" {

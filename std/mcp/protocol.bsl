@@ -67,6 +67,19 @@ pub const RequestMeta = struct {
 
 // ---------------------------------------------------------------- 内容
 
+// 工具调用的结果（CallToolResult 的 JSON）：第一段内容的文字（没有是空的）、是不是出错（isError）——客户端、测试读结果用
+pub fn result_text(v: json.Value) []const u8 {
+    const content = v.get("content") orelse return "";
+    if (content != .array or content.array.len == 0) return "";
+    const t = content.array[0].get("text") orelse return "";
+    return if (t == .string) t.string else "";
+}
+
+pub fn result_is_error(v: json.Value) bool {
+    const e = v.get("isError") orelse return false;
+    return e == .boolean and e.boolean;
+}
+
 pub const TextContent = struct {
     type_: []const u8 = "text",
     text: []const u8,
