@@ -2,8 +2,8 @@
 BLAKE3：密码学的哈希，照官方的参考实现写（github.com/BLAKE3-team/BLAKE3 的 reference_impl/reference_impl.rs，
 原作者 Jack O'Connor 等，CC0-1.0 / Apache-2.0）。
 三种用法：普通的哈希（init）、带 32 字节密钥的 MAC（init_keyed）、按上下文派生密钥（init_derive_key）；输出可以任意长（final 给多长写多长）。
-后面还有数据的完整分块 8 个一起压（#Vector(8, u32) 的每个分量算一个分块，AVX2 的一条指令；同官方 C 版的 hash_many），
-剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
+后面还有数据的完整分块几个一起压（一个向量寄存器装几个 u32 就几个：SSE / NEON 4 个、AVX2 8 个、AVX-512 16 个，
+每个分量算一个分块；同官方 C 版的 hash_many），剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
 *//
 
 import std.core.mem;
@@ -26,8 +26,12 @@ const derive_key_material: u32 = 1 << 6;
 
 const iv = [8]u32{ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
 
-// 8 个分块一起压时的一个字：分量 l 是第 l 个分块的
-const Lanes = #Vector(8, u32);
+// 几个分块一起压：目标的向量宽度（#lanes(u32)）；不到 4 个（Cortex-M 这种没有 SIMD 的）不一起压，一个个分块压
+const par: usize = #lanes(u32);
+const par_on = par >= 4;
+const par_steps: usize = comptime log2(par); // 转置要几步
+// 几个分块一起压时的一个字：分量 l 是第 l 个分块的
+const Lanes = #Vector(par, u32);
 
 // 循环右移：标量、向量都用（LLVM 认得出是旋转；向量的 16 / 8 位落成字节重排）
 @inline(.always)
@@ -86,50 +90,61 @@ fn compress(cv: [8]u32, block: [16]u32, counter: u64, len: u32, flags: u32) [16]
     return s;
 }
 
-// 8×8 的字转置：第 l 行的第 j 个 → 第 j 行的第 l 个（同官方 AVX2 版的 transpose_vecs：
-// 先两两交错 32 位、再交错 64 位（都在 128 位的半边里），最后拼半边）
-fn transpose8(r: [8]Lanes) [8]Lanes {
-    const t0 = #shuffle(r[0], r[1], .{ 0, 8, 1, 9, 4, 12, 5, 13 });
-    const t1 = #shuffle(r[0], r[1], .{ 2, 10, 3, 11, 6, 14, 7, 15 });
-    const t2 = #shuffle(r[2], r[3], .{ 0, 8, 1, 9, 4, 12, 5, 13 });
-    const t3 = #shuffle(r[2], r[3], .{ 2, 10, 3, 11, 6, 14, 7, 15 });
-    const t4 = #shuffle(r[4], r[5], .{ 0, 8, 1, 9, 4, 12, 5, 13 });
-    const t5 = #shuffle(r[4], r[5], .{ 2, 10, 3, 11, 6, 14, 7, 15 });
-    const t6 = #shuffle(r[6], r[7], .{ 0, 8, 1, 9, 4, 12, 5, 13 });
-    const t7 = #shuffle(r[6], r[7], .{ 2, 10, 3, 11, 6, 14, 7, 15 });
-    const u0 = #shuffle(t0, t2, .{ 0, 1, 8, 9, 4, 5, 12, 13 });
-    const u1 = #shuffle(t0, t2, .{ 2, 3, 10, 11, 6, 7, 14, 15 });
-    const u2 = #shuffle(t1, t3, .{ 0, 1, 8, 9, 4, 5, 12, 13 });
-    const u3 = #shuffle(t1, t3, .{ 2, 3, 10, 11, 6, 7, 14, 15 });
-    const u4 = #shuffle(t4, t6, .{ 0, 1, 8, 9, 4, 5, 12, 13 });
-    const u5 = #shuffle(t4, t6, .{ 2, 3, 10, 11, 6, 7, 14, 15 });
-    const u6 = #shuffle(t5, t7, .{ 0, 1, 8, 9, 4, 5, 12, 13 });
-    const u7 = #shuffle(t5, t7, .{ 2, 3, 10, 11, 6, 7, 14, 15 });
-    return .{
-        #shuffle(u0, u4, .{ 0, 1, 2, 3, 8, 9, 10, 11 }), #shuffle(u1, u5, .{ 0, 1, 2, 3, 8, 9, 10, 11 }),
-        #shuffle(u2, u6, .{ 0, 1, 2, 3, 8, 9, 10, 11 }), #shuffle(u3, u7, .{ 0, 1, 2, 3, 8, 9, 10, 11 }),
-        #shuffle(u0, u4, .{ 4, 5, 6, 7, 12, 13, 14, 15 }), #shuffle(u1, u5, .{ 4, 5, 6, 7, 12, 13, 14, 15 }),
-        #shuffle(u2, u6, .{ 4, 5, 6, 7, 12, 13, 14, 15 }), #shuffle(u3, u7, .{ 4, 5, 6, 7, 12, 13, 14, 15 }),
-    };
+// par × par 的字转置：第 l 行的第 j 个 → 第 j 行的第 l 个。按位交换行号和列号：第 k 步把 2^k 见方的小块对角互换
+// （行 i 和 i + 2^k 配对，掩码编译期算），步数是 log2(par)；块小的先做——AVX2 / AVX-512 上前两步不跨 128 位的半边
+fn transpose(r: [par]Lanes) [par]Lanes {
+    var x = r;
+    inline for (0..par_steps) |k| {
+        const b: usize = 1 << k;
+        for (0..par) |i| {
+            if (i & b == 0) {
+                const lo = #shuffle(x[i], x[i + b], comptime swap_mask(k, false));
+                const hi = #shuffle(x[i], x[i + b], comptime swap_mask(k, true));
+                x[i] = lo;
+                x[i + b] = hi;
+            }
+        }
+    }
+    return x;
 }
 
-// p 开始挨着的 8 个完整分块（编号从 counter 起，都不是根）一起压，得到它们各自的链接值
-fn compress_chunks8(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [8][8]u32 {
+// 第 k 步的掩码（b = 2^k）：上面那行（i）列号这一位是 0 的留自己的、是 1 的换成下面那行左边 b 个；下面那行（i + b）反过来
+fn swap_mask(k: usize, lower: bool) [par]u32 {
+    const b = (1 as usize) << k;
+    var m: [par]u32 = undefined;
+    for (0..par) |c| {
+        if (!lower) {
+            m[c] = (if (c & b == 0) c else par + c - b) as u32;
+        } else {
+            m[c] = (if (c & b == 0) c + b else par + c) as u32;
+        }
+    }
+    return m;
+}
+
+fn log2(n: usize) usize {
+    var k: usize = 0;
+    while ((1 as usize) << k < n) k += 1;
+    return k;
+}
+
+// p 开始挨着的 par 个完整分块（编号从 counter 起，都不是根）一起压，得到它们各自的链接值
+fn compress_chunks(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [par][8]u32 {
     var cv: [8]Lanes = undefined;
     for (0..8) |i| cv[i] = #splat(Lanes, key[i]);
     var lo: Lanes = undefined;
     var hi: Lanes = undefined;
-    for (0..8) |l| {
+    for (0..par) |l| {
         lo[l] = #trunc(u32, counter + l);
         hi[l] = #trunc(u32, (counter + l) >> 32);
     }
     for (0..16) |b| {
         var m: [16]Lanes = undefined; // 第 b 块的字：第 l 个分块的放在分量 l
-        for (0..2) |half| { // 前 8 个字、后 8 个字：每个分块读整整一行，再转置
-            var rows: [8]Lanes = undefined;
-            for (0..8) |l| rows[l] = load_lanes(p + l * chunk_len + b * block_len + half * 32);
-            const cols = transpose8(rows);
-            for (0..8) |j| m[half * 8 + j] = cols[j];
+        for (0 .. 16 / par) |part| { // 一块 16 个字分 16 / par 段：每个分块读一段（par 个字），再转置
+            var rows: [par]Lanes = undefined;
+            for (0..par) |l| rows[l] = load_lanes(p + l * chunk_len + b * block_len + part * par * 4);
+            const cols = transpose(rows);
+            for (0..par) |j| m[part * par + j] = cols[j];
         }
         const f = flags | (if (b == 0) chunk_start else 0) | (if (b == 15) chunk_end else 0);
         var s = [16]Lanes{
@@ -140,8 +155,8 @@ fn compress_chunks8(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [8][8
         rounds(Lanes, &s, m);
         for (0..8) |i| cv[i] = s[i] ^ s[i + 8];
     }
-    var out: [8][8]u32 = undefined;
-    for (0..8) |l| {
+    var out: [par][8]u32 = undefined;
+    for (0..par) |l| {
         for (0..8) |i| out[l][i] = cv[i][l];
     }
     return out;
@@ -151,10 +166,10 @@ fn first8(w: [16]u32) [8]u32 {
     return .{ w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7] };
 }
 
-// 32 个小端的字节 → 8 个字（大端的目标上每个分量换一下字节；小端上 mem.le 什么都不做，循环删掉）
+// 4 × par 个小端的字节 → par 个字（大端的目标上每个分量换一下字节；小端上 mem.le 什么都不做，循环删掉）
 fn load_lanes(p: [*]const u8) Lanes {
-    var v = #bit_cast(Lanes, #load(#Vector(32, u8), p));
-    for (0..8) |k| v[k] = mem.le(v[k]);
+    var v = #bit_cast(Lanes, #load(#Vector(4 * par, u8), p));
+    for (0..par) |k| v[k] = mem.le(v[k]);
     return v;
 }
 
@@ -295,11 +310,12 @@ pub const Blake3 = struct {
                 self.add_chunk(cv, total);
                 self.chunk = .{ .cv = self.key, .counter = total, .flags = self.flags };
             }
-            while (self.chunk.len() == 0 and rest.len > 8 * chunk_len) { // 分块是空的、后面还有超过 8 个分块：8 个一起压
-                const cvs = compress_chunks8(self.key, rest.ptr, self.chunk.counter, self.flags);
-                for (0..8) |l| self.add_chunk(cvs[l], self.chunk.counter + l + 1);
-                self.chunk.counter += 8;
-                rest = rest[8 * chunk_len ..];
+            // 分块是空的、后面还有超过 par 个分块：par 个一起压
+            while (par_on and self.chunk.len() == 0 and rest.len > par * chunk_len) {
+                const cvs = compress_chunks(self.key, rest.ptr, self.chunk.counter, self.flags);
+                for (0..par) |l| self.add_chunk(cvs[l], self.chunk.counter + l + 1);
+                self.chunk.counter += par;
+                rest = rest[par * chunk_len ..];
             }
             const take = #min(chunk_len - self.chunk.len(), rest.len);
             self.chunk.update(rest[0..take]);
