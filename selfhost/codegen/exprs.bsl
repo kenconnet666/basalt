@@ -241,6 +241,12 @@ pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
 fn index_place(e: *Emitter, x: *hir.Expr, ix: hir.Index) *llvm.Value {
     const bt = ix.base.ty;
     switch (bt.data) {
+        .gpu_buffer => { // GPU 的缓冲：llvm.spv.resource.getpointer 给 StorageBuffer（addrspace(11)）里的地址，下标是 i32
+            const h = value(e, ix.base).a.?;
+            const i = e.api.build_int_cast2(e.b, value(e, ix.index).a.?, e.int_t(32), 0, "");
+            const p11 = e.api.pointer_type_in_context(e.ctx, 11);
+            return e.call_intrinsic("llvm.spv.resource.getpointer", &.{ p11, e.api.type_of(h), e.int_t(32) }, &.{ h, i });
+        },
         .vector => |v| {
             // 向量的一个分量：第 i 个在 i 倍分量大小的地方；底下不是变量的先放进临时的，SROA 会换成 extractelement / insertelement
             const base = place_or_temp(e, ix.base);

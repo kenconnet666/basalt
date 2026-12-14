@@ -348,12 +348,14 @@ pub const Emitter = struct {
 
     fn emit_defs(self: *Emitter, unit: u32) void {
         self.unit = unit;
+        const gpu = self.opts.platform.is_gpu(); // GPU：只生成从 @kernel 走得到的函数，全局变量用到才生成（reach.bsl 的 gpu_live）
         for (self.w.globals.items) |g| {
             // 没写类型的数常量（const page = 4096; const ratio = 0.5;）不生成变量：读到的地方直接是它的值
-            if (g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
+            if (!gpu and g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
         }
         for (self.w.functions.items) |f| {
             if (hir.emit_unit(f) != unit) continue;
+            if (gpu and !self.w.gpu_live.contains(f)) continue;
             if (f.versions.items.len != 0) { // @target(.{ … }) 的多版本：fn 本身是分派，各版本是各自的函数
                 self.dispatch(f);
                 continue;
@@ -364,10 +366,43 @@ pub const Emitter = struct {
                 continue;
             }
             self.define(f);
+            if (f.kernel != null) self.kernel_entry(f);
             if (f.is_export) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl
                 if (cabi.lower(self, f.ty.?, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
             }
         }
+    }
+
+    // @kernel 的入口（syntax.md 第 19.2 节）：没有参数的 void 名字()，带 hlsl.shader / hlsl.numthreads（SPIR-V 的后端照它出 OpEntryPoint、LocalSize，
+    // 同 clang 的 HLSL）；缓冲参数按先后在描述符集 0 的绑定 0、1……上造句柄（llvm.spv.resource.handlefrombinding），再调体（链接时内联进来）
+    fn kernel_entry(self: *Emitter, f: *hir.Function) void {
+        const api = self.api;
+        const sig = f.ty.?.data.function;
+        const saved = self.func;
+        defer self.func = saved;
+        const ef = api.add_function(self.m, self.z(f.decl.name), api.function_type(self.void_t(), null, 0, 0));
+        const k = f.kernel.?;
+        self.str_attr(ef, "hlsl.shader", "compute");
+        self.str_attr(ef, "hlsl.numthreads", fmt.alloc_print(self.names.allocator(), $"{k[0]},{k[1]},{k[2]}").!);
+        self.func = ef;
+        self.at_end(self.new_block("entry"));
+        var args: List(?*llvm.Value) = .{};
+        defer args.deinit(self.a);
+        for (sig.params, 0..) |p, i| {
+            if (p.data != .gpu_buffer) {
+                self.todo(fmt.alloc_print(self.names.allocator(), $"kernel '{f.decl.name}': a parameter that isn't a gpu.Buffer / gpu.RwBuffer (push constants come later)").!);
+                args.push(self.a, api.get_undef(self.value_type(p))).!;
+                continue;
+            }
+            const ht = self.value_type(p);
+            const pname = if (i < f.params.len) f.params[i].name else "buffer";
+            const name_ptr = api.build_global_string_ptr(self.b, self.z(pname), "");
+            const h = self.call_intrinsic("llvm.spv.resource.handlefrombinding", &.{ht}, &.{ self.i32_const(0), self.i32_const(i as u32), self.i32_const(1), self.i32_const(0), name_ptr });
+            args.push(self.a, h).!;
+        }
+        const info = self.declare(f);
+        _ = api.build_call2(self.b, info.ty, info.func, args.items.ptr, args.items.len as u32, "");
+        _ = api.build_ret_void(self.b);
     }
 
     // 还没移植的写法：记下来（生成照常往下走，产物不能用）
@@ -463,6 +498,7 @@ pub const Emitter = struct {
             .optional => |e| if (e.data == .pointer) self.ptr_t() else self.mem_type(t),
             .struct_ => |s| if (s.backing) |bt| self.value_type(bt) else self.mem_type(t),
             .vector => |v| self.api.vector_type(self.value_type(v.elem), v.len), // 矩阵也是 <R*C x T>
+            .gpu_buffer => |g| self.gpu_buffer_type(g),
             else => self.mem_type(t),
         };
     }
@@ -483,8 +519,17 @@ pub const Emitter = struct {
             .optional => |e| if (e.data == .pointer) self.ptr_t() else self.pair2(self.mem_type(e), self.int_t(8)), // { T, 有没有 }
             .error_set => self.int_t(16),
             .error_union => |u| if (u.payload.data == .void_) self.int_t(16) else self.pair2(self.mem_type(u.payload), self.int_t(16)), // { T, 错误编号 }
+            .gpu_buffer => |g| self.gpu_buffer_type(g),
             else => self.int_t(8),
         };
+    }
+
+    // GPU 的存储缓冲的句柄：target("spirv.VulkanBuffer", [0 x T], 12（StorageBuffer）, 可写)（同 clang 的 HLSL 的 RWStructuredBuffer）
+    pub fn gpu_buffer_type(self: *Emitter, g: types.GpuBufferInfo) *llvm.Type {
+        var tps = [_]?*llvm.Type{self.api.array_type2(self.mem_type(g.elem), 0)};
+        var ints = [_]u32{ 12, if (g.writable) 1 else 0 };
+        const name = "spirv.VulkanBuffer";
+        return self.api.target_ext_type_in_context(self.ctx, name.ptr, &tps, 1, &ints, 2);
     }
 
     pub fn pair2(self: *Emitter, x: *llvm.Type, y: *llvm.Type) *llvm.Type {
@@ -961,6 +1006,13 @@ pub const Emitter = struct {
             return gv;
         }
         const t = g.ty.?;
+        if (g.shared) { // GPU 的工作组共享内存：addrspace(3)，没有初值（同 clang 的 HLSL 的 groupshared）
+            const sv = self.api.add_global_in_address_space(self.m, self.mem_type(t), self.z(g.symbol), 3);
+            self.api.set_initializer(sv, self.api.get_poison(self.mem_type(t)));
+            self.api.set_linkage(sv, .internal);
+            self.globals.put(self.a, g, sv).!;
+            return sv;
+        }
         const gv = self.api.get_named_global(self.m, self.z(g.symbol)) orelse self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
         if (!g.is_extern and !g.is_export) self.own_symbol(gv); // 定义时改成 internal 的，LLVM 换回 default
         self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
@@ -1511,6 +1563,7 @@ pub const Emitter = struct {
 
     // bs_panic(消息, 文件, 行)
     pub fn panic(self: *Emitter, msg: []const u8, s: Span) void {
+        if (self.opts.platform.is_gpu()) return; // GPU：没有运行时可报（syntax.md 第 19.2 节）——失败的那一路只剩 unreachable，同 release 档的未定义行为
         debug.at(self, s);
         const p = self.ptr_t();
         const f = self.runtime("bs_panic", self.void_t(), &.{ p, p, self.int_t(32) }, true);

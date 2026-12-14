@@ -1,8 +1,11 @@
 // 语法高亮：配色键（都挂在平台的默认配色上，换主题自动跟着变；Rider 系的主题另有 colorSchemes/ 里的一份，
 // 结构体、枚举、名字空间和它们的 C# / C++ 一个颜色）、高亮器（词法 + 字符串拆分的一层）、语义着色（basalt lsp 的 semantic tokens → 配色键）、
-// 设置里 Editor | Color Scheme | basalt 的配色页。分类同 editors/tree-sitter-basalt/queries/highlights.scm。
+// 设置里 Editor | Color Scheme | basalt 的配色页、彩虹括号（BasaltRainbowAnnotator）。分类同 editors/tree-sitter-basalt/queries/highlights.scm。
 package basalt.intellij
 
+import com.intellij.lang.annotation.AnnotationHolder
+import com.intellij.lang.annotation.Annotator
+import com.intellij.lang.annotation.HighlightSeverity
 import com.intellij.lexer.LayeredLexer
 import com.intellij.lexer.Lexer
 import com.intellij.openapi.editor.DefaultLanguageHighlighterColors as D
@@ -14,9 +17,15 @@ import com.intellij.openapi.fileTypes.SyntaxHighlighterBase
 import com.intellij.openapi.options.colors.AttributesDescriptor
 import com.intellij.openapi.options.colors.ColorDescriptor
 import com.intellij.openapi.options.colors.ColorSettingsPage
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.util.TextRange
+import com.intellij.psi.PsiElement
 import com.intellij.psi.StringEscapesTokenTypes
 import com.intellij.psi.TokenType
 import com.intellij.psi.tree.IElementType
+import com.intellij.psi.tree.TokenSet
+import com.intellij.psi.util.CachedValueProvider
+import com.intellij.psi.util.CachedValuesManager
 import javax.swing.Icon
 
 object BasaltColors {
@@ -59,6 +68,8 @@ object BasaltColors {
     @JvmField val SEMICOLON = createTextAttributesKey("BASALT_SEMICOLON", D.SEMICOLON)
     @JvmField val DOT = createTextAttributesKey("BASALT_DOT", D.DOT)
     @JvmField val BAD_CHARACTER = createTextAttributesKey("BASALT_BAD_CHARACTER", HighlighterColors.BAD_CHARACTER)
+    // 彩虹括号的第 1～5 层（再往里从头轮）：颜色在 colorSchemes/BasaltDefault.xml、BasaltDarcula.xml（别的方案从这两个继承）；没配的退到花括号的颜色
+    @JvmField val RAINBOW = Array(5) { createTextAttributesKey("BASALT_RAINBOW_${it + 1}", D.BRACES) }
 }
 
 class BasaltSyntaxHighlighter : SyntaxHighlighterBase() {
@@ -119,6 +130,7 @@ class BasaltColorSettingsPage : ColorSettingsPage {
     override fun getAdditionalHighlightingTagToDescriptorMap(): Map<String, TextAttributesKey> = mapOf(
         "ns" to BasaltColors.NAMESPACE, "struct" to BasaltColors.STRUCT, "enum" to BasaltColors.ENUM, "method" to BasaltColors.METHOD,
         "param" to BasaltColors.PARAMETER, "tparam" to BasaltColors.TYPE_PARAMETER, "var" to BasaltColors.VARIABLE, "const" to BasaltColors.CONSTANT, "field" to BasaltColors.FIELD,
+        "r1" to BasaltColors.RAINBOW[0], "r2" to BasaltColors.RAINBOW[1], "r3" to BasaltColors.RAINBOW[2],
     )
     override fun getAttributeDescriptors(): Array<AttributesDescriptor> = DESCRIPTORS
     override fun getColorDescriptors(): Array<ColorDescriptor> = ColorDescriptor.EMPTY_ARRAY
@@ -154,6 +166,8 @@ class BasaltColorSettingsPage : ColorSettingsPage {
                 if (<param>item</param>.<method>is_open</method>() and <param>item</param>.<field>priority</field> != .low) <var>count</var> += 1;
             }
             const <var>todo</var> = <struct>Todo</struct>{ .title = "买菜", .priority = .high };
+            const <var>sizes</var> = <r1>[</r1>_<r1>]</r1>usize<r1>{</r1> <r2>(</r2><r3>(</r3><param>limit</param> + 1<r3>)</r3> * 2<r2>)</r2>, <const>max_items</const> <r1>}</r1>;
+            _ = <var>sizes</var>;
             _ = <var>todo</var>;
             <ns>std</ns>.<ns>io</ns>.println(${'$'}"共 {count} 项，前 {limit:>4} 条\t\q");
             const banner =
@@ -209,6 +223,94 @@ class BasaltColorSettingsPage : ColorSettingsPage {
             AttributesDescriptor("Braces and Operators//Semicolon", BasaltColors.SEMICOLON),
             AttributesDescriptor("Braces and Operators//Dot", BasaltColors.DOT),
             AttributesDescriptor("Bad character", BasaltColors.BAD_CHARACTER),
+            *Array(BasaltColors.RAINBOW.size) { AttributesDescriptor("Rainbow brackets//Level ${it + 1}", BasaltColors.RAINBOW[it]) },
         )
+    }
+}
+
+/**
+ * 彩虹括号（用户 2026-12-14 要的：插件自带、不用第三方插件）：按词法的记号配对——字符串、注释里的括号不算，插值字符串
+ * `$"…{…}…"` 洞里的代码照样配（洞的 `{ }` 算一层、颜色照插值的）；`( [ {` 一起数层数（同 VS Code 的括号配对着色），
+ * 第 n 层用第 n % 5 种颜色；配不上的（多出来的、种类不对的、没合上的）不上色，语法错误由 basalt lsp 报。
+ * 整个文件算一遍、缓存在文件上（PSI 一变就重算）；每个括号记号（和插值字符串记号里的括号）各自上色，局部重新高亮时也对。
+ * 设置里能关（Settings | Languages & Frameworks | basalt）。
+ */
+class BasaltRainbowAnnotator : Annotator, DumbAware {
+    override fun annotate(element: PsiElement, holder: AnnotationHolder) {
+        if (element.node?.elementType !in HOSTS) return
+        if (!BasaltSettings.getInstance().rainbowBrackets) return
+        val file = element.containingFile as? BasaltFile ?: return
+        val levels = CachedValuesManager.getCachedValue(file) { CachedValueProvider.Result.create(RainbowLevels.of(file.viewProvider.contents), file) }
+        val range = element.textRange
+        levels.forEachIn(range.startOffset, range.endOffset) { offset, depth ->
+            holder.newSilentAnnotation(HighlightSeverity.INFORMATION).range(TextRange(offset, offset + 1))
+                .textAttributes(BasaltColors.RAINBOW[depth % BasaltColors.RAINBOW.size]).create()
+        }
+    }
+
+    private companion object {
+        val HOSTS = TokenSet.create(
+            BasaltTokens.LPAREN, BasaltTokens.RPAREN, BasaltTokens.LBRACKET, BasaltTokens.RBRACKET, BasaltTokens.LBRACE, BasaltTokens.RBRACE,
+            BasaltTokens.ISTRING, BasaltTokens.ISTRING_LINE,
+        )
+    }
+}
+
+/** 配上了的括号：位置（升序）和层数（最外层是 0） */
+class RainbowLevels private constructor(private val offsets: IntArray, private val depths: IntArray) {
+    fun forEachIn(start: Int, end: Int, f: (offset: Int, depth: Int) -> Unit) {
+        var i = offsets.binarySearch(start).let { if (it < 0) -it - 1 else it }
+        while (i < offsets.size && offsets[i] < end) {
+            f(offsets[i], depths[i])
+            i++
+        }
+    }
+
+    private class Open(val close: Char, val offset: Int, val colored: Boolean)
+
+    companion object {
+        fun of(text: CharSequence): RainbowLevels {
+            val stack = ArrayList<Open>()
+            val found = ArrayList<Long>() // 位置 << 8 | 层数，最后按位置排
+            fun open(offset: Int, close: Char, colored: Boolean) = stack.add(Open(close, offset, colored))
+            fun close(offset: Int, ch: Char, colored: Boolean) {
+                val at = stack.indexOfLast { it.close == ch }
+                if (at < 0) return // 多出来的右括号
+                while (stack.size > at + 1) stack.removeAt(stack.size - 1) // 中间没合上的不上色
+                val o = stack.removeAt(at)
+                val depth = stack.size.toLong()
+                if (o.colored) found.add(o.offset.toLong() shl 8 or depth.coerceAtMost(255))
+                if (colored) found.add(offset.toLong() shl 8 or depth.coerceAtMost(255))
+            }
+            fun token(type: IElementType, start: Int) {
+                when (type) {
+                    BasaltTokens.LPAREN -> open(start, ')', true)
+                    BasaltTokens.LBRACKET -> open(start, ']', true)
+                    BasaltTokens.LBRACE -> open(start, '}', true)
+                    BasaltTokens.RPAREN -> close(start, ')', true)
+                    BasaltTokens.RBRACKET -> close(start, ']', true)
+                    BasaltTokens.RBRACE -> close(start, '}', true)
+                    BasaltTokens.INTERPOLATION -> if (text[start] == '{') open(start, '}', false) else close(start, '}', false)
+                }
+            }
+            val lexer = BasaltLexer()
+            lexer.start(text, 0, text.length, 0)
+            while (true) {
+                val type = lexer.tokenType ?: break
+                if (type == BasaltTokens.ISTRING || type == BasaltTokens.ISTRING_LINE) { // 插值字符串：拆开，洞里的代码照样配
+                    val parts = BasaltStringLexer()
+                    parts.start(text, lexer.tokenStart, lexer.tokenEnd, 0)
+                    while (true) {
+                        token(parts.tokenType ?: break, parts.tokenStart)
+                        parts.advance()
+                    }
+                } else {
+                    token(type, lexer.tokenStart)
+                }
+                lexer.advance()
+            }
+            found.sort()
+            return RainbowLevels(IntArray(found.size) { (found[it] shr 8).toInt() }, IntArray(found.size) { (found[it] and 0xFF).toInt() })
+        }
     }
 }

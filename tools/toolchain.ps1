@@ -19,6 +19,11 @@ $LlvmSha256 = '525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322'
 # 进程内的 lld（native/lld.cpp）要的静态库和头文件：llvm-mingw 不带，.github/workflows/lld-libs.yml 照它的选项编、发在本仓库的 release
 $LldName = "lld-$LlvmVersion-x86_64-w64-windows-gnu"
 $LldSha256 = 'd6afd4801a661e23559f3bcd0683ddcba655079ac1df2f4e7e2502b66d569b0f'
+# 带全部目标的 libLLVM-23.dll：llvm-mingw 自带的只编了它自己要的几个目标（没有 SPIR-V、AMDGPU、WebAssembly、RISC-V……），
+# .github/workflows/llvm-dylib.yml 照 llvm-mingw 的选项、LLVM_TARGETS_TO_BUILD=all 编、发在本仓库的 release（用户 2026-12-14 定）。
+# 放在 SDK 的 bin\，CMake 拷到编译器旁边（编译器载它；clang.exe、lld 照旧用 llvm-mingw 自带的）
+$DylibName = "libllvm-$LlvmVersion-all-x86_64-w64-windows-gnu"
+$DylibSha256 = 'd23b72efb1d52393af7bb1a6250e7aa158615984fb6f88a94dc3c6abb8153206'
 
 $Root = Join-Path $env:LOCALAPPDATA 'basalt\toolchain'
 $Dir = Join-Path $Root $Name
@@ -92,6 +97,16 @@ if (-not (Test-Path "$Lib\libclang-cpp.dll.a")) {
             if ($LASTEXITCODE) { throw "llvm-dlltool 失败：$n" }
         }
     } finally { Pop-Location }
+}
+if (-not (Test-Path "$SdkDir\bin\libLLVM-23.dll")) {
+    $Zip = Get-Verified "https://github.com/kenconnet666/basalt/releases/download/llvm-dylib-$LlvmVersion/$DylibName.zip" "$DylibName.zip" $DylibSha256
+    Write-Host "解出带全部目标的 libLLVM-23.dll 到 $SdkDir\bin"
+    $Tmp = Join-Path $Downloads $DylibName
+    Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
+    tar -xf $Zip -C $Downloads
+    New-Item -ItemType Directory -Force "$SdkDir\bin" | Out-Null
+    Copy-Item "$Tmp\libLLVM-23.dll" "$SdkDir\bin\"
+    Remove-Item -Recurse -Force $Tmp
 }
 if (-not (Test-Path "$Lib\liblldCOFF.a") -or -not (Test-Path "$SdkDir\include\lld\Common\Driver.h")) {
     $Zip = Get-Verified "https://github.com/kenconnet666/basalt/releases/download/lld-libs-$LlvmVersion/$LldName.zip" "$LldName.zip" $LldSha256

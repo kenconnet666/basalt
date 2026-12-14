@@ -1,8 +1,9 @@
-// 编辑器小件：注释切换（Ctrl+/）、括号配对和自动补右括号、引号自动配对、行注释里回车接着写 //、改名时的名字校验（拼写检查在 BasaltSpelling.kt）。
-// .{ 在词法里是 . 和 { 两个记号，所以 .{ … } 的配对和普通花括号一样。
-// 后两样 2026-12-14 照 intellij-rust 补的（RsEnterInLineCommentHandler、RsNamesValidator）
+// 编辑器小件：注释切换（Ctrl+/）、括号配对和自动补右括号、引号自动配对、行注释里回车接着写 //、改名时的名字校验、
+// 往字符串里粘贴时转义（拼写检查在 BasaltSpelling.kt）。.{ 在词法里是 . 和 { 两个记号，所以 .{ … } 的配对和普通花括号一样。
+// 回车和改名 2026-12-14 照 intellij-rust 补的（RsEnterInLineCommentHandler、RsNamesValidator），粘贴照 Java 的 StringLiteralCopyPasteProcessor
 package basalt.intellij
 
+import com.intellij.codeInsight.editorActions.CopyPastePreProcessor
 import com.intellij.codeInsight.editorActions.SimpleTokenSetQuoteHandler
 import com.intellij.codeInsight.editorActions.enter.EnterHandlerDelegate
 import com.intellij.codeInsight.editorActions.enter.EnterHandlerDelegateAdapter
@@ -12,6 +13,7 @@ import com.intellij.lang.PairedBraceMatcher
 import com.intellij.lang.refactoring.NamesValidator
 import com.intellij.openapi.actionSystem.DataContext
 import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.editor.RawText
 import com.intellij.openapi.editor.actionSystem.EditorActionHandler
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Ref
@@ -82,4 +84,42 @@ class BasaltNamesValidator : NamesValidator {
 
     override fun isIdentifier(name: String, project: Project?): Boolean =
         name.isNotEmpty() && !name[0].isDigit() && name.all { it == '_' || it.isLetterOrDigit() } && !isKeyword(name, project)
+}
+
+// 粘贴到 "…" 或 $"…" 的引号中间：\ " 换行 制表符写成转义，插值字符串里的 { } 写成两个（syntax.md 第 15 节）；
+// 引号外、多行字符串（\\ 开头的行）、注释里照原样
+class BasaltStringPasteProcessor : CopyPastePreProcessor {
+    override fun preprocessOnCopy(file: PsiFile, startOffsets: IntArray, endOffsets: IntArray, text: String): String? = null
+
+    override fun preprocessOnPaste(project: Project, file: PsiFile, editor: Editor, text: String, rawText: RawText?): String {
+        if (file !is BasaltFile) return text
+        PsiDocumentManager.getInstance(project).commitDocument(editor.document)
+        val offset = editor.selectionModel.selectionStart
+        val leaf = file.findElementAt(offset) ?: return text
+        val type = leaf.node.elementType
+        if (type != BasaltTokens.STRING && type != BasaltTokens.ISTRING) return text
+        val range = leaf.textRange
+        val open = range.startOffset + (if (type == BasaltTokens.ISTRING) 2 else 1) // $" 或 "
+        val closed = leaf.text.length > 1 && leaf.text.endsWith('"') && !leaf.text.endsWith("\\\"")
+        val close = if (closed) range.endOffset - 1 else range.endOffset
+        if (offset < open || offset > close) return text
+        return escape(text, type == BasaltTokens.ISTRING)
+    }
+
+    private fun escape(text: String, interpolated: Boolean): String {
+        val out = StringBuilder(text.length + 8)
+        for (ch in text) {
+            when (ch) {
+                '\\' -> out.append("\\\\")
+                '"' -> out.append("\\\"")
+                '\n' -> out.append("\\n")
+                '\r' -> {} // \r\n 只留 \n
+                '\t' -> out.append("\\t")
+                '{' -> out.append(if (interpolated) "{{" else "{")
+                '}' -> out.append(if (interpolated) "}}" else "}")
+                else -> out.append(ch)
+            }
+        }
+        return out.toString()
+    }
 }

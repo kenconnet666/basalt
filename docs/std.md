@@ -54,13 +54,14 @@
 
 | 包 | 内容 | 依赖 |
 |---|---|---|
-| `std.core` | 内建类型的方法（切片、字符串）、`mem`（`Allocator` 接口、arena、对象池、固定缓冲）、`collections`、`text`、`fmt`（格式化到 `Writer`、json、schema）、`hash`、`math`（数、SIMD、定点、十进制、大数、复数、时间的类型）、`atomic`、无栈协程的 `co`、`io`（只剩 `Writer` / `Reader` / `Error` 接口和读写内存的流）、`testing`（测试分配器由运行时给）、`prof`（不开 `--profile` 时编译期去掉）、`c`（C 的基本类型、C 字符串互转）、`gpu`（计算核用的） | 无 |
+| `std.core` | 内建类型的方法（切片、字符串）、`mem`（`Allocator` 接口、arena、对象池、固定缓冲）、`collections`、`text`、`fmt`（格式化到 `Writer`、json、schema）、`hash`、`math`（数、SIMD、定点、十进制、大数、复数、时间的类型）、`atomic`、无栈协程的 `co`、`io`（只剩 `Writer` / `Reader` / `Error` 接口和读写内存的流）、`testing`（测试分配器由运行时给）、`prof`（不开 `--profile` 时编译期去掉）、`c`（C 的基本类型、C 字符串互转） | 无 |
 | `std.sys` | `posix` / Windows 的绑定、运行时载动态库（`Library`） | core |
 | `std.heap` | 系统的通用分配器（`heap.gpa()`，以前的 `mem.gpa()`） | core、sys |
 | `std.thread` | 线程（`thread.spawn`……）、`sync`（锁）、`tasks`（任务池）、`lockfree`、`lockhooks` | core、sys、heap |
 | `std.io` | 标准输出 / 错误 / 输入、`print`、`Io`、文件、网络、进程、事件版、模拟、任务组、文件监视、路径、随机数、时区数据库；转出 `std.core.io` 的接口（用户代码只 `import std.io`，`io.println` / `io.path.join` / `io.Writer` 照旧） | core、sys、heap、thread |
 | `std.diag` | `log`、测试的运行器、基准、模糊测试、测试的标签 | core、sys、heap、thread、io |
 | `std.hooks` | 给直接调的 C / C++ 库的钩子（第 9 节） | 上面的 |
+| `std.gpu` | GPU 的计算核用的（存储缓冲、线程号、屏障，syntax.md 第 19.2 节）；以后加宿主那边（载 Vulkan、建管线、下发） | core（宿主那边 sys） |
 
 - 名字的对照：`std.core.thread` → `std.thread`，`std.core.sync` / `tasks` → `std.thread.sync` / `tasks`，`std.core.log` → `std.diag.log`，`std.core.posix` → `std.sys.posix`，
   `std.core.c.Library` → `std.sys.Library`，`mem.gpa()` → `heap.gpa()`，`std.core.hooks` → `std.hooks`；`std.core` 以外的代码 `import std.core.io` 都换成 `import std.io`。
