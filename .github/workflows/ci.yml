@@ -101,7 +101,9 @@ jobs:
         shell: pwsh
         run: |
           .\build\win-debug\basalt-core.exe test-cases --target=aarch64-windows | Where-Object { $_ -notmatch '^ok ' }
-          if ($LASTEXITCODE) { exit 1 }
+          $code = $LASTEXITCODE
+          # 用例都过了、进程却不是 0 退出时（x64 的编译器在 ARM64 上经模拟跑）看得出是什么：负的是 Windows 的异常码
+          if ($code) { 'test-cases exited with {0} (0x{0:X8})' -f $code; exit 1 }
 
   # macOS（Apple Silicon）的探路（用户 2026-12-13 定：交叉编到 macOS 不现实，开 PR 靠这里的 CI 做兼容）。
   # macOS 上还没有能编自己的 basalt：Linux 上编出 basalt，把编译器交叉编成 macOS 的目标文件（不要苹果的 SDK）交给下一个任务；
