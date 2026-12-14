@@ -507,13 +507,17 @@ const Builder = struct {
         defer link_args.deinit(al);
         if (!c_side(al, self.tc, &self.p, &self.w, opts, out, self.obj_dir, &self.objs, &link_args)) return .failed;
         self.tr.end();
+        if (opts.target.is_bare() and opts.target.arch == .thumbv6m and self.p.interrupts.items.len > 32) { // ARMv6-M 的 NVIC 至多 32 个外设中断
+            io.eprintln($"error: package.jsonc's \"interrupts\" has {self.p.interrupts.items.len} entries; {opts.target.name()} (ARMv6-M) has at most 32");
+            return .failed;
+        }
         if (opts.target.is_bare()) { // 裸机：按 package.jsonc 的 "memory" 生成链接脚本（syntax.md 第 19.3 节）
             if (self.p.memory.items.len == 0) {
                 io.eprintln($"error: {opts.target.name()} is a bare-metal target: write where FLASH and RAM are in package.jsonc's \"memory\" (docs/syntax.md 19.3)");
                 return .failed;
             }
             const script = fmt.alloc_print(al, $"{self.obj_dir}/link.ld").!;
-            io.write_file(io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items)) catch {
+            io.write_file(io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items, self.p.interrupts.items)) catch {
                 io.eprintln($"error: can't write {script}");
                 return .failed;
             };
