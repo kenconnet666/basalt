@@ -111,20 +111,20 @@ pub const FloatBig = struct {
             // 小的那个连舍入的位都碰不到：大的多留 prec + 3 位，往小的那边挪一点（后面还有 1）
             const k: u64 = prec + 3;
             var m = big.mant.abs().shl(k);
-            if (big.mant.neg != small.mant.neg) m = m.sub(IntBig.init(m.arena, 1 as i64));
+            if (big.mant.neg != small.mant.neg) m = m - 1;
             return round_to(big.mant.neg, m, big.exp - (k as i64), true, prec);
         }
         const e = #min(a.exp, b.exp);
-        const s = a.mant.shl((a.exp - e) as u64).add(b.mant.shl((b.exp - e) as u64));
+        const s = (a.mant << ((a.exp - e) as u64)) + (b.mant << ((b.exp - e) as u64));
         return round_to(s.neg, s.abs(), e, false, prec);
     }
 
     pub fn sub(a: FloatBig, b: FloatBig) FloatBig {
-        return a.add(b.negate());
+        return a + (-b);
     }
 
     pub fn mul(a: FloatBig, b: FloatBig) FloatBig {
-        const p = a.mant.mul(b.mant);
+        const p = a.mant * b.mant;
         return round_to(p.neg, p.abs(), a.exp + b.exp, false, #max(a.prec, b.prec));
     }
 
@@ -149,7 +149,7 @@ pub const FloatBig = struct {
         if (((self.exp - k) & 1) != 0) k += 1;
         const big = m.shl(k as u64);
         const r = isqrt(big);
-        return round_to(false, r, (self.exp - k) / 2, !(r.mul(r) == big), self.prec);
+        return round_to(false, r, (self.exp - k) / 2, !(r * r == big), self.prec);
     }
 
     pub fn cmp(a: FloatBig, b: FloatBig) i32 {
@@ -221,7 +221,7 @@ fn round_to(neg: bool, mag0: IntBig, exp0: i64, sticky: bool, prec: u32) FloatBi
         var q = mag.shr(drop);
         const half = mag.shr(drop - 1).is_odd();
         const rest = sticky or !(mag.shr(drop - 1).shl(drop - 1) == mag);
-        if (half and (rest or q.is_odd())) q = q.add(IntBig.init(mag.arena, 1 as i64));
+        if (half and (rest or q.is_odd())) q = q + 1;
         if (q.bit_len() > prec) { // 进位进到了下一位：一定是偶数，右移一位是精确的
             q = q.shr(1);
             drop += 1;
@@ -249,7 +249,7 @@ fn shift_cmp(n: IntBig, d: IntBig, e: i64) i32 {
 fn isqrt(n: IntBig) IntBig {
     var x = IntBig.init(n.arena, 1 as i64).shl((n.bit_len() + 1) / 2);
     while (true) {
-        const y = x.add(n.divmod(x).q).shr(1);
+        const y = (x + n / x) >> 1;
         if (!(y < x)) return x;
         x = y;
     }

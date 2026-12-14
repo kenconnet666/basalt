@@ -12,6 +12,10 @@ import com.intellij.lexer.Lexer
 import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.fileTypes.LanguageFileType
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.roots.impl.DirectoryIndexExcludePolicy
+import com.intellij.openapi.vfs.VfsUtilCore
+import java.nio.file.Files
+import java.nio.file.Path
 import com.intellij.openapi.util.IconLoader
 import com.intellij.psi.FileViewProvider
 import com.intellij.psi.PsiElement
@@ -60,5 +64,29 @@ class BasaltParserDefinition : ParserDefinition {
 
     companion object {
         @JvmField val FILE = IFileElementType(BasaltLanguage)
+    }
+}
+
+/**
+ * 构建输出不进索引：项目里各处的 basalt-out（编译器、std 的各个包、用例的输出目录）。里面链接时的临时文件一会儿有一会儿没，
+ * IDE 索引它们时报 AccessDenied / NoSuchFile、每次构建都重新索引一遍（2026-12-14 在 CLion 的日志里看到的）
+ */
+class BasaltExcludePolicy(private val project: Project) : DirectoryIndexExcludePolicy {
+    override fun getExcludeUrlsForProject(): Array<String> {
+        val base = project.basePath?.let { Path.of(it) } ?: return emptyArray()
+        val out = mutableListOf<String>()
+        fun walk(dir: Path, depth: Int) {
+            val kids = runCatching { Files.newDirectoryStream(dir).use { it.toList() } }.getOrDefault(emptyList())
+            for (k in kids) {
+                if (!Files.isDirectory(k)) continue
+                val name = k.fileName.toString()
+                when {
+                    name == "basalt-out" -> out += VfsUtilCore.pathToUrl(k.toString())
+                    depth > 0 && !name.startsWith(".") && name != "node_modules" && name != "build" -> walk(k, depth - 1)
+                }
+            }
+        }
+        walk(base, 3) // 根、selfhost/、std/<包>/、tests/cases/<类>/<用例>/ 下面的
+        return out.toTypedArray()
     }
 }

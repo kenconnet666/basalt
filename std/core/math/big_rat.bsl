@@ -126,20 +126,8 @@ pub const RatBig = struct {
         if (chunk_len > 0) mant = push_digits(arena, mant, digits[0..chunk_len], base);
         var exp: i64 = 0;
         if (i < s.len) { // 指数
-            var j = i + 1;
-            var eneg = false;
-            if (j < s.len and (s[j] == '+' or s[j] == '-')) {
-                eneg = s[j] == '-';
-                j += 1;
-            }
-            if (j >= s.len) return null;
-            while (j < s.len) : (j += 1) {
-                if (s[j] == '_') continue;
-                if (s[j] < '0' or s[j] > '9') return null;
-                exp = exp * 10 + ((s[j] - '0') as i64);
-                if (exp > 100_000) return null;
-            }
-            if (eneg) exp = -exp;
+            exp = fmt.parse_exponent(s[i + 1 ..], true) orelse return null;
+            if (exp > 100_000 or exp < -100_000) return null;
         } else if (hex and seen_point) {
             return null; // 十六进制浮点要有 p 指数（同 C）
         }
@@ -154,8 +142,8 @@ pub const RatBig = struct {
         const e10 = exp - frac;
         if (e10 > 100_000 or e10 < -100_000) return null;
         const ten = IntBig.init(arena, 10 as i64);
-        if (e10 >= 0) return .{ .num = mant.mul(ten.pow(e10 as u64)), .den = one };
-        return RatBig.from_ints(mant, ten.pow((-e10) as u64));
+        if (e10 >= 0) return .{ .num = mant * ten ** (e10 as u64), .den = one };
+        return RatBig.from_ints(mant, ten ** ((-e10) as u64));
     }
 
     // ------------------------------------------------------------ 看
@@ -193,26 +181,26 @@ pub const RatBig = struct {
     }
 
     pub fn add(a: RatBig, b: RatBig) RatBig {
-        if (a.den == b.den) return RatBig.from_ints(a.num.add(b.num), a.den);
-        return RatBig.from_ints(a.num.mul(b.den).add(b.num.mul(a.den)), a.den.mul(b.den));
+        if (a.den == b.den) return RatBig.from_ints(a.num + b.num, a.den);
+        return RatBig.from_ints(a.num * b.den + b.num * a.den, a.den * b.den);
     }
 
     pub fn sub(a: RatBig, b: RatBig) RatBig {
-        return a.add(b.negate());
+        return a + (-b);
     }
 
     pub fn mul(a: RatBig, b: RatBig) RatBig {
-        return RatBig.from_ints(a.num.mul(b.num), a.den.mul(b.den));
+        return RatBig.from_ints(a.num * b.num, a.den * b.den);
     }
 
     // 除以 0 是 panic
     pub fn div(a: RatBig, b: RatBig) RatBig {
         if (b.is_zero()) #panic("RatBig: division by zero");
-        return RatBig.from_ints(a.num.mul(b.den), a.den.mul(b.num));
+        return RatBig.from_ints(a.num * b.den, a.den * b.num);
     }
 
     pub fn cmp(a: RatBig, b: RatBig) i32 {
-        return a.num.mul(b.den).cmp(b.num.mul(a.den));
+        return (a.num * b.den).cmp(b.num * a.den);
     }
 
     fn of(self: RatBig, v: i64) RatBig {
@@ -267,7 +255,7 @@ pub const RatBig = struct {
         var m = qr.q;
         const twice = qr.r.shl(1);
         const c = twice.cmp(den);
-        if (c > 0 or (c == 0 and m.is_odd())) m = m.add(IntBig.init(n.arena, 1 as i64));
+        if (c > 0 or (c == 0 and m.is_odd())) m = m + 1;
         if (m.bit_len() as i64 > p) { // 进位进到了下一档（1.111… 舍成 10.000…）
             m = m.shr(1);
             q += 1;
@@ -317,11 +305,11 @@ pub const RatBig = struct {
     // 不是负的值写成 places 位小数（就近、一样近取偶）
     fn decimal(self: RatBig, places: u32) []const u8 {
         const a = self.num.arena;
-        const scaled = self.num.mul(IntBig.init(a, 10 as i64).pow(places));
+        const scaled = self.num * IntBig.init(a, 10 as i64) ** places;
         const qr = scaled.divmod(self.den);
         var q = qr.q;
         const c = qr.r.shl(1).cmp(self.den);
-        if (c > 0 or (c == 0 and q.is_odd())) q = q.add(IntBig.init(a, 1 as i64));
+        if (c > 0 or (c == 0 and q.is_odd())) q = q + 1;
         const ds = q.digits(10, false);
         if (places == 0) return ds;
         // 补到至少 places + 1 位，倒数第 places 位前加小数点
@@ -384,7 +372,7 @@ fn push_digits(arena: *mem.Arena, acc: IntBig, ds: []const u8, base: u64) IntBig
         v = v * base + d;
         mul *= base as i64;
     }
-    return acc.mul(IntBig.init(arena, mul)).add(IntBig.init(arena, v));
+    return acc * IntBig.init(arena, mul) + IntBig.init(arena, v);
 }
 
 // ---------------------------------------------------------------- 测试（舍入到六种格式、四则和 Python 的分数对过，见 docs/std.md 第 4 节；这里是边上的）

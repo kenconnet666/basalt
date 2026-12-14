@@ -14,6 +14,7 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 
 import builtin;
 import std.core.mem;
+import std.core.fmt;
 import std.heap;
 import std.core.time;
 import std.thread.sync;
@@ -21,6 +22,7 @@ import std.thread;
 import std.core.co;
 import std.core.collections;
 import std.sys.posix;
+import .process;
 
 pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, not_empty, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled, unsupported }; // unsupported：这个系统上还没做（macOS 的文件监视）
 
@@ -498,6 +500,14 @@ pub fn do_blocking(req: Req) Res {
     }
 }
 
+// 这个操作响应取消吗：等 futex、call、等子进程的不响应（事件版、模拟的调度共用，sched.bsl）
+pub fn cancelable(req: Req) bool {
+    return switch (req) {
+        .futex_wait, .call, .process_wait => false,
+        else => true,
+    };
+}
+
 // 所在的单元被取消了时这个操作给的结果（futex_wait、call、process_wait 不响应取消，不会走到这）
 pub fn canceled_res(req: Req) Res {
     return switch (req) {
@@ -967,6 +977,47 @@ pub fn rename_path(from: []const u8, to: []const u8) FsError!void {
         if (rename(a, b) != 0) return posix_error(errno());
     }
 }
+
+// ---------------------------------------------------------------- 临时文件夹
+
+// 一个新的、只给这次用的临时文件夹：系统的临时目录（process.temp_dir）下的 <prefix>-<16 位随机的十六进制>。
+// 测试写文件用：几个测试程序同时跑（CI 的工作树和主目录同时测）也撞不上同一个文件夹（同 Go 的 os.MkdirTemp、Rust 的 tempfile::TempDir；
+// 2026-12-14 以前各个测试写固定的名字）。deinit 连里面的一起删掉；path 的分隔符是 /（放进 JSON、URI 不用再转）
+//
+//     var tmp = try io.TempDir.create(a, "lsp-test");
+//     defer tmp.deinit();
+//     const f = try tmp.file(al, "main.bsl");
+pub const TempDir = struct {
+    a: mem.Allocator,
+    path: []u8,
+
+    pub fn create(a: mem.Allocator, prefix: []const u8) FsError!TempDir {
+        const base = process.temp_dir(a) catch return error.out_of_memory;
+        defer mem.free(a, base);
+        var bytes: [8]u8 = undefined;
+        random_bytes(&bytes);
+        var tag: u64 = 0;
+        for (bytes) |b| tag = (tag << 8) | b;
+        const path = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}") catch return error.out_of_memory;
+        errdefer mem.free(a, path);
+        for (path) |*ch| {
+            if (ch.* == '\\') ch.* = '/';
+        }
+        try make_dir_path(path);
+        return .{ .a, .path };
+    }
+
+    pub fn deinit(self: *TempDir) void {
+        var blk = blocking();
+        blk.delete_tree(self.a, self.path) catch {};
+        mem.free(self.a, self.path);
+    }
+
+    // 里面叫 name 的那个的路径（从 a 分配）
+    pub fn file(self: *const TempDir, a: mem.Allocator, name: []const u8) mem.Error![]u8 {
+        return fmt.alloc_print(a, $"{self.path}/{name}");
+    }
+};
 
 pub fn make_dir_path(path: []const u8) FsError!void {
     if (builtin.os == .windows) {

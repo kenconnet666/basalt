@@ -124,23 +124,34 @@ fn scan(s: []const u8) ?Parsed {
     }
     if (!seen) return null;
     if (i < s.len and (s[i] == 'e' or s[i] == 'E')) {
-        i += 1;
-        var negative_exp = false;
-        if (i < s.len and (s[i] == '+' or s[i] == '-')) {
-            negative_exp = s[i] == '-';
-            i += 1;
-        }
-        var exp: i64 = 0;
-        var exp_digits: usize = 0;
-        while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) {
-            if (exp < 0x10000000) exp = exp * 10 + ((s[i] - '0') as i64); // 再大也是 0 或 inf，封顶免得溢出
-            exp_digits += 1;
-        }
-        if (exp_digits == 0) return null;
-        p.q += if (negative_exp) -exp else exp;
+        p.q += parse_exponent(s[i + 1 ..], false) orelse return null; // 再大也是 0 或 inf（parse_exponent 封顶）
+        i = s.len;
     }
     if (i != s.len) return null;
     return p;
+}
+
+// 指数（e / p 后面的那段）：可以带正负号，然后是十进制的数字（underscores 时数字之间可以夹 _，同 1_000 的写法）；
+// 没有数字、有别的字符是 null。大过 2^28 的封顶（再大的浮点都是 0 或者无穷，十进制、大数各按自己的上限报）。
+// 浮点、十进制、DecimalBig、RatBig 的解析共用（以前各写一份，_ 认不认也不一样）
+pub fn parse_exponent(s: []const u8, underscores: bool) ?i64 {
+    var i: usize = 0;
+    var negative = false;
+    if (s.len > 0 and (s[0] == '+' or s[0] == '-')) {
+        negative = s[0] == '-';
+        i = 1;
+    }
+    var exp: i64 = 0;
+    var digits: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c == '_' and underscores and digits > 0) continue;
+        if (c < '0' or c > '9') return null;
+        if (exp < 0x10000000) exp = exp * 10 + ((c - '0') as i64);
+        digits += 1;
+    }
+    if (digits == 0) return null;
+    return if (negative) -exp else exp;
 }
 
 // 一种浮点的参数（fast_float 的 binary_format）
@@ -452,3 +463,12 @@ const pow5_128 = [651]u128{
     0xbaa718e68396cffdd30560258f54e6ba, 0xe950df20247c83fd47c6b82ef32a2069, 0x91d28b7416cdd27e4cdc331d57fa5441,
     0xb6472e511c81471de0133fe4adf8e952, 0xe3d8f9e563a198e558180fddd97723a6, 0x8e679c2f5e44ff8f570f09eaa7ea7648,
 };
+
+// ---------------------------------------------------------------- 测试
+
+test "指数：正负号、数字之间的 _、没有数字和别的字符不认、大的封顶" {
+    try #expect(parse_exponent("12", false).? == 12 and parse_exponent("-3", false).? == -3 and parse_exponent("+7", false).? == 7);
+    try #expect(parse_exponent("1_0", true).? == 10 and parse_exponent("1_0", false) == null);
+    try #expect(parse_exponent("", false) == null and parse_exponent("-", false) == null and parse_exponent("_1", true) == null and parse_exponent("1x", false) == null);
+    try #expect(parse_exponent("99999999999999999999", false).? >= 0x10000000);
+}

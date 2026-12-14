@@ -266,6 +266,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S004", args[0].span, $"cannot read '{path}': {#error_name(e)}");
             return error_expr(b, s);
         };
+        b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, text }).!;
         return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
     }
     if (name == "trunc" and args.len == 2) { // #trunc(T, x)：截掉高位，不查

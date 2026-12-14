@@ -147,8 +147,8 @@ pub const Client = struct {
         const resp = try self.send(url, .get, null, o);
         var acc: [28]u8 = undefined;
         const want = accept_key(&acc, key);
-        const ok = resp.head.status == 101 and has_token(resp.head.get("upgrade") orelse "", "websocket") and
-            has_token(resp.head.get("connection") orelse "", "upgrade") and (resp.head.get("sec-websocket-accept") orelse "") == want;
+        const ok = resp.head.status == 101 and resp.head.has_token("upgrade", "websocket") and
+            resp.head.has_token("connection", "upgrade") and (resp.head.get("sec-websocket-accept") orelse "") == want;
         if (!ok) {
             resp.deinit();
             return error.websocket_handshake;
@@ -347,18 +347,6 @@ pub const Pool = struct {
 
 fn release_response(p: *anyopaque) void {
     (p as *Response).deinit();
-}
-
-// 逗号分开的一串里有 token（不分大小写）
-fn has_token(value: []const u8, token: []const u8) bool {
-    var it = value;
-    while (it.len > 0) {
-        const comma = it.index_of_byte(',');
-        const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
-        if (text.ascii.eql_ignore_case(one, token)) return true;
-        it = if (comma) |c| it[c + 1 ..] else "";
-    }
-    return false;
 }
 
 fn has(headers: []const Header, name: []const u8) bool {

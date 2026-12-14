@@ -63,6 +63,7 @@
 
         <!-- 语言服务 -->
         <platform.lsp.integrationProvider implementation="basalt.intellij.BasaltLspIntegrationProvider"/>
+        <directoryIndexExcludePolicy implementation="basalt.intellij.BasaltExcludePolicy"/>
         <gotoDeclarationHandler implementation="basalt.intellij.BasaltGotoDeclarationHandler"/>
         <applicationConfigurable parentId="language" id="basalt.settings" displayName="basalt"
                                  instance="basalt.intellij.BasaltConfigurable"/>

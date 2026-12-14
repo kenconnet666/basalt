@@ -453,26 +453,15 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
 
 // 按行比，结果换成字节偏移的编辑（旧文字 → 新文字，按旧坐标排好、不重叠）；结果用完 mem.free
 pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm: Algorithm) mem.Error![]Edit {
-    const t = trim_lines(before, after);
-    const x = before[t.prefix .. before.len - t.suffix];
-    const y = after[t.prefix .. after.len - t.suffix];
-    var lx = try line_starts(a, x);
-    defer lx.deinit(a);
-    var ly = try line_starts(a, y);
-    defer ly.deinit(a);
-    var ids = try intern(a, x, y, lx.items, ly.items);
-    defer ids.a.deinit(a);
-    defer ids.b.deinit(a);
-    const hunks = try tokens(a, ids.a.items, ids.b.items, algorithm);
+    const hunks = try lines(a, before, after, algorithm);
     defer mem.free(a, hunks);
+    var lx = try line_starts(a, before); // 去掉的公共的头停在行首：两边的行号对得上整个文字的行
+    defer lx.deinit(a);
+    var ly = try line_starts(a, after);
+    defer ly.deinit(a);
     const out = try mem.alloc(a, Edit, hunks.len);
     for (hunks, 0..) |h, i| {
-        out[i] = .{
-            .old_start = t.prefix + lx.items[h.old_start],
-            .old_end = t.prefix + lx.items[h.old_end],
-            .new_start = t.prefix + ly.items[h.new_start],
-            .new_end = t.prefix + ly.items[h.new_end],
-        };
+        out[i] = .{ .old_start = lx.items[h.old_start], .old_end = lx.items[h.old_end], .new_start = ly.items[h.new_start], .new_end = ly.items[h.new_end] };
     }
     return out;
 }

@@ -86,7 +86,7 @@ pub const TriMesh = struct {
         var v: f64 = 0;
         for (0..self.triangle_count()) |t| {
             const c = self.corners(t);
-            v += c[0].dot(c[1].cross(c[2]));
+            v += c[0] ⋅ (c[1] × c[2]);
         }
         return v / 6;
     }
@@ -95,7 +95,7 @@ pub const TriMesh = struct {
         var s: f64 = 0;
         for (0..self.triangle_count()) |t| {
             const c = self.corners(t);
-            s += (c[1] - c[0]).cross(c[2] - c[0]).length() / 2;
+            s += ((c[1] - c[0]) × (c[2] - c[0])).length() / 2;
         }
         return s;
     }

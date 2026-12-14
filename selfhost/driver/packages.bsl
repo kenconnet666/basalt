@@ -256,71 +256,70 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     return 0;
 }
 
+// package.jsonc 的文字按有意义的记号走（保留注释、只插一段的改写用）：跳过空白和注释，字符串整个是一个记号
+const Token = struct { ch: u8, begin: usize, end: usize }; // ch：字符串是 '"'（[begin, end) 含引号），别的是那个字符
+
+const Jsonc = struct {
+    text: []const u8,
+    i: usize = 0,
+
+    fn next(self: *Jsonc) ?Token {
+        const t = self.text;
+        while (self.i < t.len) {
+            const ch = t[self.i];
+            if (ch == ' ' or ch == '\t' or ch == '\r' or ch == '\n') {
+                self.i += 1;
+            } else if (ch == '/' and self.i + 1 < t.len and t[self.i + 1] == '/') {
+                while (self.i < t.len and t[self.i] != '\n') self.i += 1;
+            } else if (ch == '/' and self.i + 1 < t.len and t[self.i + 1] == '*') {
+                self.i += 2;
+                while (self.i + 1 < t.len and !(t[self.i] == '*' and t[self.i + 1] == '/')) self.i += 1;
+                self.i = #min(self.i + 2, t.len);
+            } else if (ch == '"') {
+                const begin = self.i;
+                self.i += 1;
+                while (self.i < t.len and t[self.i] != '"') self.i += if (t[self.i] == '\\') 2 else 1;
+                self.i = #min(self.i + 1, t.len);
+                return .{ .ch, .begin, .end = self.i };
+            } else {
+                self.i += 1;
+                return .{ .ch, .begin = self.i - 1, .end = self.i };
+            }
+        }
+        return null;
+    }
+};
+
 // 最外层对象收尾的 } 之前最后一个有意义的字符（跳过空白和注释）的后面
 fn last_value_end(text: []const u8) usize {
+    var it = Jsonc{ .text };
     var depth: u32 = 0;
-    var i: usize = 0;
     var last: usize = 0;
-    while (i < text.len) {
-        const ch = text[i];
-        if (ch == '/' and i + 1 < text.len and text[i + 1] == '/') {
-            while (i < text.len and text[i] != '\n') i += 1;
-            continue;
-        }
-        if (ch == '/' and i + 1 < text.len and text[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < text.len and !(text[i] == '*' and text[i + 1] == '/')) i += 1;
-            i += 2;
-            continue;
-        }
-        if (ch == '"') {
-            i += 1;
-            while (i < text.len and text[i] != '"') i += if (text[i] == '\\') 2 else 1;
-            i += 1;
-            last = i;
-            continue;
-        }
-        if (ch == '}' or ch == ']') {
+    while (it.next()) |tok| {
+        if (tok.ch == '}' or tok.ch == ']') {
             depth -|= 1;
             if (depth == 0) return last;
-        } else if (ch == '{' or ch == '[') {
+        } else if (tok.ch == '{' or tok.ch == '[') {
             depth += 1;
         }
-        if (ch != ' ' and ch != '\t' and ch != '\r' and ch != '\n') last = i + 1;
-        i += 1;
+        last = tok.end;
     }
     return last;
 }
 
 // 最外层对象里 "key" 的值是对象时，它的 { 的字节位置（跳过注释和字符串）；没有是 null
 fn top_key_object(text: []const u8, key: []const u8) ?usize {
+    var it = Jsonc{ .text };
     var depth: u32 = 0;
-    var i: usize = 0;
     var last_string: []const u8 = "";
     var after_colon = false;
-    while (i < text.len) {
-        const ch = text[i];
-        if (ch == '/' and i + 1 < text.len and text[i + 1] == '/') {
-            while (i < text.len and text[i] != '\n') i += 1;
-            continue;
-        }
-        if (ch == '/' and i + 1 < text.len and text[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < text.len and !(text[i] == '*' and text[i + 1] == '/')) i += 1;
-            i += 2;
-            continue;
-        }
-        if (ch == '"') {
-            const start = i + 1;
-            i += 1;
-            while (i < text.len and text[i] != '"') i += if (text[i] == '\\') 2 else 1;
-            if (depth == 1 and !after_colon) last_string = text[start..#min(i, text.len)];
-            i += 1;
-            continue;
-        }
-        switch (ch) {
+    while (it.next()) |tok| {
+        switch (tok.ch) {
+            '"' => if (depth == 1 and !after_colon) {
+                last_string = text[tok.begin + 1 .. #max(tok.begin + 1, tok.end - 1)];
+            },
             '{', '[' => {
-                if (ch == '{' and depth == 1 and after_colon and last_string == key) return i;
+                if (tok.ch == '{' and depth == 1 and after_colon and last_string == key) return tok.begin;
                 depth += 1;
                 after_colon = false;
             },
@@ -334,7 +333,6 @@ fn top_key_object(text: []const u8, key: []const u8) ?usize {
             },
             else => {},
         }
-        i += 1;
     }
     return null;
 }
@@ -370,4 +368,16 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     try #expect((fetch(al, store, "file:///nowhere", hash, &why) orelse "") == hash); // 已经在仓库里：不下载
     const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0").!;
     try #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null);
+}
+
+test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值的后面（注释、字符串里的括号和引号不算）" {
+    const t1 = "// a { comment\n{\n  \"name\": \"x{\", /* } \" */\n  \"deps\": {\n    \"y\": { \"path\": \"../y\" },\n  },\n}\n";
+    const at = top_key_object(t1, "deps").?;
+    try #expect(t1[at] == '{' and t1[at - 8 .. at - 2] == "\"deps\"");
+    try #expect(top_key_object(t1, "name") == null); // 值是字符串
+    try #expect(top_key_object("{ \"x\": { \"deps\": {} } }", "deps") == null); // 不在最外层
+    const t2 = "{\n  \"name\": \"x\" // 收尾的 } 在注释里\n}\n";
+    try #expect(t2[0..last_value_end(t2)].ends_with("\"x\""));
+    const t3 = "{ \"a\": [1, 2] /* ] */ }";
+    try #expect(t3[0..last_value_end(t3)].ends_with("[1, 2]"));
 }

@@ -262,7 +262,6 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
 // ---------------------------------------------------------------- 测试
 
 import std.io;
-import std.io.process;
 import std.core.testing;
 
 fn labels(a: mem.Allocator, l: protocol.CompletionList) []const u8 {
@@ -279,13 +278,11 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     var arena = mem.Arena.init(ga);
     defer arena.deinit();
     const a = arena.allocator();
-    const tmp = try process.temp_dir(a);
-    const dir = try fmt.alloc_print(a, $"{tmp}/basalt-selfhost-completion");
-    try io.blocking().make_path(dir);
-    const path = try fmt.alloc_print(a, $"{dir}/app.bsl");
+    var tmp = try io.TempDir.create(ga, "basalt-completion-test");
+    defer tmp.deinit();
+    const path = try tmp.file(a, "app.bsl");
     const text = "const Point = struct {\n    x: f32,\n    y: f32,\n};\nconst Color = enum { red, green };\n\n@inl\nfn add(p: Point, q: u32) f32 {\n    const c: Color = .re;\n    _ = c;\n    _ = \"ad\";\n    // ad\n    _ = #sq;\n    return p.x + ad;\n}\n";
     try io.write_file(io.blocking(), path, text);
-    defer io.blocking().delete_tree(a, dir) catch {};
     var s = Session.init(ga);
     defer s.deinit();
     const at: Fn([]const u8, u32) u32 = |needle, delta| text.index_of(needle).? as u32 + delta;
