@@ -10,6 +10,7 @@ import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, Set};
 import std.lsp.protocol;
+import std.lsp.{Text, Encoding};
 import ..syntax.ast;
 import ..syntax.lexer;
 import ..syntax.lexer.{Diags};
@@ -142,7 +143,44 @@ fn item_kind(k: SymbolKind) protocol.CompletionItemKind {
         .type, .type_param => .type_parameter,
         .enum_member => .enum_member,
         .module => .module,
+        .operator => .operator,
     };
+}
+
+// 数学符号的输入（syntax.md 第 6.4 节的符号运算符）：光标前是 \名字 时补成符号（\otimes → ⊗、\cup → ∪，名字同 LaTeX、Julia），
+// 整段 \名字 换掉（编辑器默认只换名字那一段，所以每项带 textEdit）。字符串、注释里不补；不是这种位置给 null
+const MathSymbol = struct { name: []const u8, sym: []const u8 };
+const math_symbols = [_]MathSymbol{
+    .{ .name = "circ", .sym = "∘" },       .{ .name = "otimes", .sym = "⊗" },  .{ .name = "oplus", .sym = "⊕" },
+    .{ .name = "odot", .sym = "⊙" },       .{ .name = "times", .sym = "×" },   .{ .name = "cdot", .sym = "⋅" },
+    .{ .name = "cup", .sym = "∪" },        .{ .name = "cap", .sym = "∩" },     .{ .name = "in", .sym = "∈" },
+    .{ .name = "notin", .sym = "∉" },      .{ .name = "subset", .sym = "⊂" },  .{ .name = "subseteq", .sym = "⊆" },
+    .{ .name = "supset", .sym = "⊃" },     .{ .name = "supseteq", .sym = "⊇" }, .{ .name = "approx", .sym = "≈" },
+    .{ .name = "equiv", .sym = "≡" },
+};
+
+pub fn symbols(a: mem.Allocator, doc: Text, offset0: u32, enc: Encoding) ?protocol.CompletionList {
+    const text = doc.bytes;
+    const offset = #min(offset0 as usize, text.len) as u32;
+    var start = offset;
+    while (start > 0 and ascii.is_alpha(text[start - 1])) start -= 1;
+    if (start == 0 or text[start - 1] != '\\') return null;
+    if (start >= 2 and text[start - 2] == '\\') return null; // \\ 是多行字符串
+    if (place_of(a, text, start - 1) == .none) return null;
+    const prefix = text[start..offset];
+    const range = protocol.Range{ .start = doc.position_of(start - 1, enc), .end = doc.position_of(offset, enc) };
+    var items: List(protocol.CompletionItem) = .{};
+    for (math_symbols) |m| {
+        if (!m.name.starts_with(prefix)) continue;
+        items.push(a, .{
+            .label = fmt.alloc_print(a, $"\\{m.name}").!,
+            .kind = .operator,
+            .detail = m.sym,
+            .filter_text = fmt.alloc_print(a, $"\\{m.name}").!,
+            .text_edit = .{ .text_edit = .{ .range, .new_text = m.sym } },
+        }).!;
+    }
+    return .{ .is_incomplete = false, .items = items.to_owned_slice(a).! };
 }
 
 fn is_type_kind(k: SymbolKind) bool {
@@ -263,4 +301,18 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     try #expect(labels(a, try completion(&s, a, path, text, at("#sq", 3))) == "sqrt ");
     try #expect(labels(a, try completion(&s, a, path, text, at("\"ad\"", 3))).len == 0);
     try #expect(labels(a, try completion(&s, a, path, text, at("// ad", 5))).len == 0);
+}
+
+test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = try Text.init(a, "const m = a \\otim");
+    const l = symbols(a, doc, 17, .utf16).?;
+    try #expect(l.items.len == 1 and l.items[0].text_edit.?.text_edit.new_text == "⊗");
+    const r = l.items[0].text_edit.?.text_edit.range;
+    try #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17);
+    try #expect(symbols(a, try Text.init(a, "x \\sub"), 6, .utf16).?.items.len == 2); // subset、subseteq
+    try #expect(symbols(a, try Text.init(a, "const s = \"a\\nam\";"), 16, .utf16) == null); // 字符串里的 \\n 后面
+    try #expect(symbols(a, try Text.init(a, "const otim"), 10, .utf16) == null);
 }

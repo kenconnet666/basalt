@@ -67,6 +67,7 @@ fn kind_word(k: SymbolKind) []const u8 {
         .enum_member => "enum member",
         .module => "module",
         .type_param => "type parameter",
+        .operator => "operator",
     };
 }
 
@@ -506,6 +507,7 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
     switch (r.kind) {
         .local, .param, .type_param => return .{ .ok = .{ .decl, .kind = r.kind } },
         .module => return .{ .why = "a module's name is its file's name; rename the file" },
+        .operator => return .{ .why = "an operator's name is its symbol" },
         else => {
             if (r.kind == .method and interface_method(an, a, decl)) return .{ .why = "renaming an interface's method would leave the types that implement it behind" };
             if (pkg.implicit and top_level_pub(an, decl)) { // 散文件：分析只读了入口 import 到的，别的散文件可能 import 着它
@@ -731,6 +733,7 @@ const t_function: u32 = 9;
 const t_method: u32 = 10;
 const t_keyword: u32 = 11;
 const t_type_parameter: u32 = 12;
+const t_operator: u32 = 13;
 // constant：模块里的 const（编译期就定了的值；同 rust-analyzer 的自定义修饰）。不可变的局部变量只是 readonly——
 // 编辑器按 C++ / C# 的习惯，常量一个颜色、const 的局部变量和别的局部变量一个颜色
 const m_declaration: u32 = 1;
@@ -739,7 +742,7 @@ const m_constant: u32 = 4;
 
 pub fn semantic_legend() protocol.SemanticTokensLegend {
     return .{
-        .token_types = &.{ "namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method", "keyword", "typeParameter" },
+        .token_types = &.{ "namespace", "type", "struct", "enum", "interface", "parameter", "variable", "property", "enumMember", "function", "method", "keyword", "typeParameter", "operator" },
         .token_modifiers = &.{ "declaration", "readonly", "constant" },
     };
 }
@@ -763,6 +766,7 @@ fn token_type(k: SymbolKind) u32 {
         .enum_member => t_enum_member,
         .module => t_namespace,
         .type_param => t_type_parameter,
+        .operator => t_operator,
     };
 }
 

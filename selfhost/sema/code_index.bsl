@@ -16,7 +16,7 @@ import .checker.{Span, Checker};
 import .body.{Body};
 
 // 名字是什么（LSP 的语义着色、补全的图标；同 C++ 的 SymbolKind）
-pub const SymbolKind = enum { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface_, type, enum_member, module, type_param };
+pub const SymbolKind = enum { local, param, constant, variable, function, method, field, struct_, enum_, union_, interface_, type, enum_member, module, type_param, operator }; // operator：调了 operator 函数的运算符
 
 pub const ExprType = struct { span: Span, ty: []const u8 };
 
@@ -124,6 +124,12 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     const c = b.x.c;
     const ix = c.w.opts.index orelse return;
     if (e.ty.data != .error_) ix.types.push(ix.a, .{ .span = b.at(n.span), .ty = mem.dupe(ix.a, u8, tname(c, e.ty)).! }).!;
+    if (n.data == .binary and e.data == .call) { // 重载的运算符、符号运算符：运算符本身指到它调的 operator 函数（悬停、跳到定义、着色）
+        const f = e.data.call.callee;
+        const sig = if (f.ty) |t| tname(c, t) else "?";
+        ix.ref(b.at(n.data.binary.op_span), c.at_unit(f.unit, f.decl.name_span), fmt.alloc_print(c.al(), $"fn {f.display}: {sig}").!, .operator, false, false);
+        return;
+    }
     const callee = if (n.data == .call) n.data.call.callee else n;
     const name: ?ast.Span = switch (callee.data) {
         .ident => callee.span,

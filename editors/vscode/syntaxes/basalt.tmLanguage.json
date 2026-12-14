@@ -246,7 +246,7 @@
         { "name": "constant.language.basalt", "match": "\\b(?:null|undefined)\\b" },
         { "name": "support.type.builtin.basalt", "match": "\\bSelf\\b" },
         { "name": "keyword.other.test.basalt", "match": "\\b(?:test|bench|fuzz)\\b(?=\\s*\")|\\btest\\b(?=\\s+(?:const|var|fn|inline|noinline|threadlocal)\\b)" },
-        { "name": "keyword.operator.word.basalt", "match": "\\boperator\\b(?=\\s*(?:\\(\\)|\\[\\]|[-+*/=!<>.]))" }
+        { "name": "keyword.operator.word.basalt", "match": "\\boperator\\b(?=\\s*(?:\\(\\)|\\[\\]|[-+*/=!<>.~|∘⊗⊕⊙×⋅∪∩∈∉⊂⊆⊃⊇≈≡]))" }
       ]
     },
     "prefixed-names": {
@@ -309,6 +309,8 @@
     "operators": {
       "patterns": [
         { "name": "keyword.operator.arrow.basalt", "match": "=>" },
+        { "comment": "管道和符号运算符（syntax.md 第 6.4 节）：放在 | < * 前面，按最长的先认", "name": "keyword.operator.pipe.basalt", "match": "\\|>" },
+        { "name": "keyword.operator.symbol.basalt", "match": "<\\|>|<\\+>|<\\*>|<>|~>|<\\|(?!=)|\\*\\*|[∘⊗⊕⊙×⋅∪∩∈∉⊂⊆⊃⊇≈≡]" },
         { "name": "keyword.operator.assignment.basalt", "match": "(?:\\+%|-%|\\*%|\\+\\||-\\||\\*\\||<<\\||<<|>>|[-+*/%&|^])?=(?!=)" },
         { "name": "keyword.operator.comparison.basalt", "match": "==|!=|<=|>=|<|>" },
         { "name": "keyword.operator.range.basalt", "match": "\\.\\.\\.|\\.\\." },

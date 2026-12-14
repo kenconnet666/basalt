@@ -153,8 +153,13 @@ pub const Server = struct {
                 req.reply(json.Raw{ .text = "null" }) catch {};
                 return;
             };
+            const at = doc.text.offset_of(p.position, enc) as u32;
+            if (completion.symbols(a, doc.text, at, enc)) |list| { // \otimes → ⊗：只看文字，不用分析
+                req.reply(list) catch {};
+                return;
+            }
             var g = self.session_lock.lock(self.fs);
-            const out = completion.completion(&self.session, a, path, doc.text.bytes, doc.text.offset_of(p.position, enc) as u32);
+            const out = completion.completion(&self.session, a, path, doc.text.bytes, at);
             g.deinit();
             if (out) |list| req.reply(list) catch {} else |e| req.fail(jsonrpc.internal_error, #error_name(e)) catch {};
             return;
