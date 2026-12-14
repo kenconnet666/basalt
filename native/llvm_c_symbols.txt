@@ -815,6 +815,11 @@ LLVMWriteBitcodeToFile
 LLVMWriteBitcodeToFD
 LLVMWriteBitcodeToFileHandle
 LLVMWriteBitcodeToMemoryBuffer
+LLVMParseBitcodeInContext
+LLVMParseBitcodeInContext2
+LLVMGetBitcodeModuleInContext
+LLVMGetBitcodeModuleInContext2
+LLVMLinkModules2
 LLVMConsumeError
 LLVMCantFail
 LLVMGetErrorMessage
@@ -976,3 +981,7 @@ LLVMInitializeARMTargetMC
 LLVMInitializeARMAsmPrinter
 LLVMInitializeARMAsmParser
 LLVMInitializeARMDisassembler
+LLVMInitializeSPIRVTargetInfo
+LLVMInitializeSPIRVTarget
+LLVMInitializeSPIRVTargetMC
+LLVMInitializeSPIRVAsmPrinter

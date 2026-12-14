@@ -15,13 +15,14 @@ import os
 import re
 import sys
 
-HEADERS = ["Types.h", "Core.h", "Comdat.h", "DebugInfo.h", "Target.h", "TargetMachine.h", "Analysis.h", "BitWriter.h",
+HEADERS = ["Types.h", "Core.h", "Comdat.h", "DebugInfo.h", "Target.h", "TargetMachine.h", "Analysis.h", "BitWriter.h", "BitReader.h", "Linker.h",
            "Error.h", "Support.h", "Transforms/PassBuilder.h", "Orc.h", "LLJIT.h"]  # Orc / LLJIT：测试里直接跑生成的函数
 KEYWORDS = set("and as async await break catch comptime const continue defer distinct else enum errdefer error export extern "
                "false fn for if import inline interface null opaque or orelse pub return struct switch threadlocal true try "
                "undefined union unreachable var while yield type test".split())
 
-OPTIONAL_TARGETS = ("RISCV", "LoongArch", "PowerPC", "SystemZ", "Mips", "ARM")
+OPTIONAL_TARGETS = ("RISCV", "LoongArch", "PowerPC", "SystemZ", "Mips", "ARM", "SPIRV")
+NO_ASM_TARGETS = ("SPIRV",)  # 没有汇编解析器、反汇编器（SPIR-V 是二进制的中间格式）
 optional = set()  # 取不到也行的函数（字段是 ?*fn，load 不因为它失败）
 
 
@@ -271,6 +272,8 @@ def main():
     # 可选的目标（RISCV、LoongArch：Windows 的 llvm-mingw 的 libLLVM 只带 X86 / ARM / AArch64 / NVPTX）取不到是 null，载 LLVM 不因为它失败
     for arch in ("X86", "AArch64") + OPTIONAL_TARGETS:
         for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):
+            if arch in NO_ASM_TARGETS and part in ("AsmParser", "Disassembler"):
+                continue
             name = "LLVMInitialize" + arch + part
             if name not in seen:
                 seen.add(name)

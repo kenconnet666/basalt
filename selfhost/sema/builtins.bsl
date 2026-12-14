@@ -819,6 +819,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .s390x => "vector, vector-enhancements-1, vector-enhancements-2, miscellaneous-extensions-3, nnp-assist …",
                 .mips64el => "mips64r2, mips64r6, msa, fp64, dsp, dspr2, crc, virt …",
                 .armv7 => "neon, vfp4, d32, fp16, crc, aes, sha2 …",
+                .spirv => "none: a GPU has no CPU features",
             };
             rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
@@ -873,6 +874,7 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .s390x => s390x_features[0..].contains(name),
         .mips64el => mips_features[0..].contains(name),
         .armv7 => armv7_features[0..].contains(name),
+        .spirv => false,
     };
 }
 
