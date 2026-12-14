@@ -21,8 +21,12 @@ KEYWORDS = set("and as async await break catch comptime const continue defer dis
                "false fn for if import inline interface null opaque or orelse pub return struct switch threadlocal true try "
                "undefined union unreachable var while yield type test".split())
 
+OPTIONAL_TARGETS = ("RISCV",)
+optional = set()  # 取不到也行的函数（字段是 ?*fn，load 不因为它失败）
+
+
 def snake(name):
-    name = name.replace("AArch64", "Aarch64")  # 架构名是一个词：aarch64，不是 a_arch64
+    name = name.replace("AArch64", "Aarch64").replace("RISCV", "Riscv")  # 架构名是一个词：aarch64、riscv
     s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", name)
     s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
     s = s.lower()
@@ -263,19 +267,29 @@ def main():
             continue
         fns.append((name, ps, rt))
 
-    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（selfhost/platform.bsl 的 Arch）手写
-    for arch in ("X86", "AArch64"):
+    # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（selfhost/platform.bsl 的 Arch）手写。
+    # 可选的目标（RISCV：Windows 的 llvm-mingw 的 libLLVM 只带 X86 / ARM / AArch64 / NVPTX）取不到是 null，载 LLVM 不因为它失败
+    for arch in ("X86", "AArch64", "RISCV"):
         for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):
             name = "LLVMInitialize" + arch + part
             if name not in seen:
                 seen.add(name)
                 fns.append((name, [], "void"))
+                if arch in OPTIONAL_TARGETS:
+                    optional.add(name)
 
     out = []
     out.append("//*\nLLVM 的 C 接口（llvm-c）的绑定，tools/gen_llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。\n"
                "运行时按名字从 libLLVM 取函数（Api.load），同 emit.bsl 载 basalt.dll 的 Ext。\n"
                "LLVM 的头文件和它的许可：Apache License v2.0 with LLVM Exceptions（https://llvm.org/LICENSE.txt）。\n*//\n")
     out.append("import std.core.c;\n")
+    out.append("// 按名字取函数时第一个缺的（载 LLVM 失败时报它：库的版本不对、没露出这个符号）")
+    out.append("pub var missing_symbol: []const u8 = \"\";\n")
+    out.append("pub fn need(lib: *const c.Library, T: type, name: [:0]const u8) ?T {")
+    out.append("    const p = lib.symbol(T, name);")
+    out.append("    if (p == null and missing_symbol.len == 0) missing_symbol = name;")
+    out.append("    return p;")
+    out.append("}\n")
     ver = re.search(r"llvm-sdk-(\d+)\.", os.path.abspath(inc))
     out.append("// 生成时 SDK 的 LLVM 大版本（Windows 的库名 libLLVM-<它>.dll）")
     out.append("pub const version_major = %s;\n" % (ver.group(1) if ver else "23"))
@@ -302,13 +316,16 @@ def main():
     out.append("\n// ---------------------------------------------------------------- 函数（%d 个）\n" % len(fns))
     out.append("pub const Api = struct {")
     for n, ps, rt in fns:
-        out.append("    %s: *fn (%s) %s," % (snake(n[4:]), ", ".join(ps), rt))
+        out.append("    %s: %s*fn (%s) %s," % (snake(n[4:]), "?" if n in optional else "", ", ".join(ps), rt))
     out.append("")
-    out.append("    // 从载进来的 libLLVM 里按名字取；缺哪个给 null")
+    out.append("    // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null")
     out.append("    pub fn load(lib: *const c.Library) ?Api {")
     out.append("        return .{")
     for n, ps, rt in fns:
-        out.append("            .%s = lib.symbol(*fn (%s) %s, \"%s\") orelse return null," % (snake(n[4:]), ", ".join(ps), rt, n))
+        if n in optional:
+            out.append("            .%s = lib.symbol(*fn (%s) %s, \"%s\")," % (snake(n[4:]), ", ".join(ps), rt, n))
+        else:
+            out.append("            .%s = need(lib, *fn (%s) %s, \"%s\") orelse return null," % (snake(n[4:]), ", ".join(ps), rt, n))
     out.append("        };")
     out.append("    }")
     out.append("};")

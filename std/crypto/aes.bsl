@@ -46,8 +46,10 @@ fn broadcast(v: V2, comptime lane: u32) V4 {
 fn require_cpu() void {
     if (builtin.arch == "aarch64") { // ARMv8 的加密扩展：AESE / AESMC 和 PMULL（Apple M1 起、Neoverse 都有）
         if (!#cpu_supports("aes") or !#cpu_supports("pmull")) #panic("std.crypto: AES-GCM needs the ARMv8 AES and PMULL instructions");
-    } else {
+    } else if (builtin.arch == "x86_64") {
         if (!#cpu_supports("aes") or !#cpu_supports("pclmul")) #panic("std.crypto: AES-GCM needs the AES-NI and PCLMULQDQ instructions");
+    } else {
+        #panic("std.crypto: AES-GCM needs AES instructions (x86 AES-NI or the ARMv8 crypto extension); riscv64 has none in RV64GC"); // 软件的 AES 还没做
     }
 }
 
