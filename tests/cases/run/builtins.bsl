@@ -1,5 +1,5 @@
 // 编译器的内建和饱和运算（syntax.md 第 2.1、2.2、5.2、11 节）
-// #output: size: 8 4 16
+// #output: size: 8 4 true
 // #output: sat: 255 0 127 -128 200 2147483647 -2147483648
 // #output: checked: none 30
 // #output: hash: same diff same
@@ -30,7 +30,7 @@ fn where_am_i() builtin.Src {
 }
 
 pub fn main() void {
-    io.println($"size: {#size_of(u64)} {#align_of(f32)} {#size_of([]u8)}");
+    io.println($"size: {#size_of(u64)} {#align_of(f32)} {#size_of([]u8) == 2 * #size_of(usize)}"); // 切片是两个字
 
     var x: u8 = 250;
     x +|= 10;

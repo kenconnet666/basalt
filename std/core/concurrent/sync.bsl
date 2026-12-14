@@ -1070,11 +1070,11 @@ pub const SeqLock(T: type) = struct {
 
 // 一个登记了的读者线程：最近一次报静止点时的全局纪元
 const QsbrReader = struct {
-    epoch: u64 = 0, // 0：没登记
+    @align(8) epoch: u64 = 0, // 0：没登记（原子地读写：8 对齐，i386 上 u64 只按 4）
     next: usize = 0, // 登记表里的下一个
 };
 
-var qsbr_epoch: u64 = 1;
+@align(8) var qsbr_epoch: u64 = 1;
 var qsbr_lock: Mutex = .{};
 var qsbr_readers: usize = 0; // 登记表（单链表，拿着 qsbr_lock 改）
 threadlocal var qsbr_me: QsbrReader = .{};

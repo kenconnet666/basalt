@@ -994,7 +994,7 @@ fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
             name = "bs_expect_str";
             const l = value(e, ex.lhs.?);
             const r = value(e, ex.rhs.?);
-            ps.append_slice(e.a, &.{ p, t64, p, p, t64 }).!;
+            ps.append_slice(e.a, &.{ p, e.usize_t(), p, p, e.usize_t() }).!; // size_t 的长度
             vs.append_slice(e.a, &.{ l.a, l.b, op, r.a, r.b }).!;
         },
         .error_ => {

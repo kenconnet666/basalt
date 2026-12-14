@@ -617,10 +617,10 @@ fn masked(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     const mask = v[(if (scattered) 1 else 0) + (if (load) 1 else 2)].a.?;
     const al = e.align_of(vi.elem);
     var ptrs: ?*llvm.Value = null; // 散着的：每个分量的地址
-    var lanes: ?*llvm.Value = null; // 散着的：下标（i64）
+    var lanes: ?*llvm.Value = null; // 散着的：下标（usize：和切片的长度比）
     if (scattered) {
         const ie = it.args[1].ty.data.vector.elem.data.int;
-        lanes = api.build_int_cast2(e.b, v[1].a, api.vector_type(e.int_t(64), vi.len), if (ie.is_signed) 1 else 0, "");
+        lanes = api.build_int_cast2(e.b, v[1].a, api.vector_type(e.usize_t(), vi.len), if (ie.is_signed) 1 else 0, "");
         var idx = [_]?*llvm.Value{lanes};
         ptrs = api.build_gep2(e.b, et, p, &idx, 1, "");
     }
