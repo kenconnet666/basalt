@@ -960,7 +960,7 @@ fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
             if (bc.args.len != 1 or (bc.name != "bits" and bc.name != "size_of")) return null;
             const t = resolve_type(x, bc.args[0]);
             if (is_error(t)) return null;
-            if (bc.name == "size_of") return types.type_size(t) as i128;
+            if (bc.name == "size_of") return types.type_size(&x.c.w.types.layout, t) as i128;
             if (types.int_repr(t)) |it| return it.data.int.bits as i128;
             if (t.is_float()) return t.data.float.bits() as i128;
             if (t.is_decimal()) return t.data.decimal.bits() as i128;
@@ -1295,14 +1295,14 @@ fn gpu_why(x: Ctx, t: *Type, rule: u8, name: []const u8) ?[]const u8 {
         .vector => |v| {
             if (v.rows == 0) return if (v.len <= 4 and v.elem.data != .bool_) null else "a GPU vector has 2 to 4 number lanes";
             const g = types.gpu_slot(t, rule);
-            const here = types.type_size(t);
+            const here = types.type_size(&x.c.w.types.layout, t);
             if (g.size != here) return fmt.alloc_print(x.al(), $"the GPU pads each column of {x.name(t)} ({g.size} bytes there, {here} here): use 4 rows (#Matrix(4, …))").!;
             return null;
         },
         .array => |a| {
             if (gpu_why(x, a.elem, rule, name)) |inner| return inner;
             const stride = types.gpu_slot(t, rule).size / #max(1, a.len);
-            const here = types.type_size(a.elem);
+            const here = types.type_size(&x.c.w.types.layout, a.elem);
             if (stride != here) {
                 const hint = if (rule == 2) ": std140 pads array elements to 16 bytes, use an array of #Vector(4, …)" else "";
                 return fmt.alloc_print(x.al(), $"the GPU puts the elements of {x.name(t)} every {stride} bytes ({here} here){hint}").!;

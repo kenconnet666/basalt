@@ -321,8 +321,8 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S012", s, $"#bit_cast needs types with a known size, found {tname(b, a.ty)} → {tname(b, t)}");
             return error_expr(b, s);
         }
-        const from = types.type_size(a.ty);
-        const to = types.type_size(t);
+        const from = types.type_size(&b.tt().layout, a.ty);
+        const to = types.type_size(&b.tt().layout, t);
         if (from != to) {
             rep(b, "S012", s, $"#bit_cast needs the same size: {tname(b, a.ty)} is {from} bytes, {tname(b, t)} is {to}");
             return error_expr(b, s);
@@ -1098,7 +1098,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             rep(b, "S012", s, $"#offset_of takes a struct type and the name of one of its fields ({tname(b, t)} has no field '{nm}')");
             return error_expr(b, s);
         };
-        return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(t.data.struct_, k) as i512 });
+        return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(&b.tt().layout, t.data.struct_, k) as i512 });
     }
     if (name == "lanes") { // #lanes(T)：一个向量寄存器装几个 T（按目标的基线：AVX2 256 位、NEON 128 位；多版本的函数按各自的特性）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);

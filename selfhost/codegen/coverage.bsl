@@ -145,7 +145,7 @@ pub fn end(e: *Emitter) void {
     const items = st.regions.items;
     const digest = hash.xxh64((items.ptr as [*]const u8)[0 .. items.len * #size_of(Region)], 0) | 1; // Region 全是 u32，没有空隙
     for (st.incs.items) |call| {
-        e.api.set_operand(call, 1, e.i64_const(digest));
+        e.api.set_operand(call, 1, e.api.const_int(e.int_t(64), digest, 0)); // 哈希是 i64（和目标无关）
         e.api.set_operand(call, 2, e.i32_const(st.counters));
     }
     const a = e.names.allocator();
@@ -155,7 +155,7 @@ pub fn end(e: *Emitter) void {
 
 fn increment(e: *Emitter, st: *State, id: u32) void {
     // 计数的个数、函数的哈希生成完才知道：先写 0，end 填
-    const call = e.call_intrinsic("llvm.instrprof.increment", &.{}, &.{ st.name_var, e.i64_const(0), e.i32_const(0), e.i32_const(id) });
+    const call = e.call_intrinsic("llvm.instrprof.increment", &.{}, &.{ st.name_var, e.api.const_int(e.int_t(64), 0, 0), e.i32_const(0), e.i32_const(id) });
     st.incs.push(e.a, call).!;
 }
 

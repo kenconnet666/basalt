@@ -15,6 +15,16 @@ import std.core.collections.{List};
 pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el }; // riscv64 以后的：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
+// 数据在内存里的布局里随目标变的几样（sema 自己算 #size_of、编译期常量时用；生成时以 LLVM 的 DataLayout 为准，测试里两边对拍）。
+// 默认的就是 64 位目标的（LP64：指针 8 字节，i64、f64 按 8 对齐，x87 的 f80 占 16 按 16）
+pub const Layout = struct {
+    ptr: u64 = 8, // 指针、usize 的字节数（用户 2026-12-14 定 usize / isize 跟着指针宽度）
+    i64_align: u64 = 8, // 33～64 位的整数在结构体里的对齐（i386 的 SysV 是 4）
+    f64_align: u64 = 8, // 同上，f64（i386 的 SysV 是 4）
+    f80_size: u64 = 16, // x87 的 80 位浮点占的大小、对齐（i386 上是 12、4）
+    f80_align: u64 = 16,
+};
+
 // Linux 上的 C 库：glibc，或者 musl（Alpine 这些；自己定的：静态链接，同 Rust、Zig 的 musl 目标，程序拷到哪台 Linux 都能跑）
 pub const Libc = enum { gnu, musl };
 
@@ -254,6 +264,12 @@ pub const Target = struct {
 
     pub fn is_musl(self: Target) bool {
         return self.libc == .musl;
+    }
+
+    // 数据的布局（Layout）：现在的目标都是 64 位的
+    pub fn layout(self: Target) Layout {
+        _ = self;
+        return .{};
     }
 };
 

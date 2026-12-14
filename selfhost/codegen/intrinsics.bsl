@@ -220,13 +220,13 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .assume_aligned => { // debug 档查地址；都发 llvm.assume 的 align 绑定
             const n = #trunc(u64, it.args[1].data.int);
             if (e.opts.checks) {
-                const low = api.build_and(e.b, api.build_ptr_to_int(e.b, a0, e.usize_t(), ""), e.i64_const(n - 1), "");
-                e.require(api.build_i_cmp(e.b, .eq, low, e.i64_const(0), "")) {
+                const low = api.build_and(e.b, api.build_ptr_to_int(e.b, a0, e.usize_t(), ""), e.usize_const(n - 1), "");
+                e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), "")) {
                     e.panic("the pointer isn't aligned as '#assume_aligned' says", x.span);
                 }
             }
             // llvm.assume(true) ["align"(p, n)]（同 IRBuilder 的 CreateAlignmentAssumption）
-            var ops = [_]?*llvm.Value{ a0, e.i64_const(n) };
+            var ops = [_]?*llvm.Value{ a0, e.usize_const(n) };
             const bundle = api.create_operand_bundle("align", 5, &ops, 2);
             defer api.dispose_operand_bundle(bundle);
             const id = api.lookup_intrinsic_id("llvm.assume", 11);
@@ -539,7 +539,7 @@ fn load_store(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     const p = v[0].a.?;
     if (it.args.len > at + 1) return strided(e, x, it, vt, v, v[at + 1].a.?, load, aligned);
     if (it.args[0].ty.data == .slice and e.opts.checks) {
-        e.require(api.build_i_cmp(e.b, .uge, v[0].b, e.i64_const(vi.len), "")) {
+        e.require(api.build_i_cmp(e.b, .uge, v[0].b, e.usize_const(vi.len), "")) {
             e.panic(if (load) "#load: the slice is shorter than the vector" else "#store: the slice is shorter than the vector", x.span);
         }
     }
@@ -560,8 +560,8 @@ fn load_store(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
 fn check_aligned(e: *Emitter, p: *llvm.Value, al: u32, msg: []const u8, x: *hir.Expr) void {
     if (!e.opts.checks) return;
     const api = e.api;
-    const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), e.i64_const(al - 1), "");
-    e.require(api.build_i_cmp(e.b, .eq, low, e.i64_const(0), "")) {
+    const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), e.usize_const(al - 1), "");
+    e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), "")) {
         e.panic(msg, x.span);
     }
 }
@@ -576,11 +576,11 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
     const es = e.size_of(vi.elem);
     const p = v[0].a.?;
     if (e.opts.checks) {
-        e.require(api.build_i_cmp(e.b, .uge, stride, e.i64_const(rows), "")) {
+        e.require(api.build_i_cmp(e.b, .uge, stride, e.usize_const(rows), "")) {
             e.panic("#load / #store: the stride is shorter than a column", x.span);
         }
         if (it.args[0].ty.data == .slice) {
-            const need = api.build_add(e.b, api.build_mul(e.b, stride, e.i64_const(cols - 1), ""), e.i64_const(rows), "");
+            const need = api.build_add(e.b, api.build_mul(e.b, stride, e.usize_const(cols - 1), ""), e.usize_const(rows), "");
             e.require(api.build_i_cmp(e.b, .uge, v[0].b, need, "")) {
                 e.panic(if (load) "#load: the slice is shorter than the strided matrix" else "#store: the slice is shorter than the strided matrix", x.span);
             }
@@ -591,12 +591,12 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
     const tmp = e.new_slot(vt, "strided");
     if (!load) e.store_vector(tmp, vt, v[1].a.?, e.align_of(vt));
     for (0..cols) |j| {
-        var ci = [_]?*llvm.Value{api.build_mul(e.b, stride, e.i64_const(j), "")};
+        var ci = [_]?*llvm.Value{api.build_mul(e.b, stride, e.usize_const(j), "")};
         const col = api.build_in_bounds_gep2(e.b, et, p, &ci, 1, "");
-        var pi = [_]?*llvm.Value{e.i64_const(j * rows)};
+        var pi = [_]?*llvm.Value{e.usize_const(j * rows)};
         const contiguous = api.build_in_bounds_gep2(e.b, et, tmp, &pi, 1, "");
         if (aligned) check_aligned(e, col, col_al, "a column's address isn't aligned (#load_aligned / #store_aligned with a stride)", x);
-        const n = e.i64_const(rows * es);
+        const n = e.usize_const(rows * es);
         if (load) _ = api.build_mem_cpy(e.b, contiguous, e.align_of(vi.elem), col, col_al, n) else _ = api.build_mem_cpy(e.b, col, col_al, contiguous, e.align_of(vi.elem), n);
     }
     if (load) return .{ .a = e.load_vector(tmp, vt, e.align_of(vt)) };
@@ -654,7 +654,7 @@ fn with_align(e: *Emitter, call: *llvm.Value, k: u32, al: u32) *llvm.Value {
 // <0, 1, …, n-1>（i64）
 fn iota(e: *Emitter, n: u32) *llvm.Value {
     const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, n).!;
-    for (xs, 0..) |*p, i| p.* = e.i64_const(i);
+    for (xs, 0..) |*p, i| p.* = e.usize_const(i);
     return e.api.const_vector(xs.ptr, n);
 }
 

@@ -1265,7 +1265,7 @@ fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm
     var al = #min(e.align_of(t), cal);
     if (e.alloc_size(ct) > size) {
         const tmp = c_temp(e, ct);
-        _ = api.build_mem_cpy(e.b, tmp, cal, addr, e.align_of(t), e.i64_const(size));
+        _ = api.build_mem_cpy(e.b, tmp, cal, addr, e.align_of(t), e.usize_const(size));
         addr = tmp;
         al = cal;
     }
@@ -1304,7 +1304,7 @@ fn c_store(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, vals: []con
         const s = api.build_store(e.b, vals[0], dst);
         api.set_alignment(s, al);
     }
-    if (via) _ = api.build_mem_cpy(e.b, addr, e.align_of(t), dst, cal, e.i64_const(size));
+    if (via) _ = api.build_mem_cpy(e.b, addr, e.align_of(t), dst, cal, e.usize_const(size));
 }
 
 // al 对齐的地址加上 off 以后能保证的对齐
