@@ -1229,7 +1229,8 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     // search：开头对上的排在含着的前面
     var found = Lines{ .a = al, .unlimited = true };
     tools.search(al, .{ .file = user, .query = "area" }, &found);
-    try #expect(!found.failed and found.text().starts_with(fmt.alloc_print(al, $"{tools.shown(al, lib)}:2:8: fn area_of").!));
+    var hits = found.text().lines(); // 只比文件名：macOS 的临时目录 /var 是 /private/var 的链接，分析里记的是解开的路径
+    try #expect(!found.failed and hits.next().?.contains("shapes.bsl:2:8: fn area_of"));
     // api：签名和文档的第一句、字段；不 pub 的方法不列
     var listed = Lines{ .a = al, .unlimited = true };
     tools.api(al, .{ .module = lib }, &listed);
