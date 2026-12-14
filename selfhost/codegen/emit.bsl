@@ -819,7 +819,7 @@ pub const Emitter = struct {
         } else {
             const bad = self.new_block("error");
             const ok = self.new_block("ok");
-            self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
+            _ = self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
             self.at_end(ok);
             _ = api.build_ret(self.b, self.i32_const(0));
             self.at_end(bad);
@@ -1046,7 +1046,7 @@ pub const Emitter = struct {
         const cur = api.build_load2(self.b, p, slot, "");
         api.set_alignment(cur, 8);
         api.set_ordering(cur, .monotonic);
-        self.cond_br(api.build_is_null(self.b, cur, ""), pick, go);
+        _ = self.cond_br(api.build_is_null(self.b, cur, ""), pick, go);
         self.at_end(pick);
         const vs = f.versions.items;
         var chosen = self.declare(vs[^1]).func; // 默认的
@@ -1271,19 +1271,27 @@ pub const Emitter = struct {
         _ = self.api.build_br(self.b, to);
     }
 
-    // !prof !{"branch_weights", …}
+    // !prof !{"branch_weights", …}：每个去处一个（switch 的是默认分支在前）
     pub fn branch_weights(self: *Emitter, inst: *llvm.Value, ws: []const u32) void {
-        var ops: [8]?*llvm.Metadata = undefined;
+        var ops: List(?*llvm.Metadata) = .{};
+        defer ops.deinit(self.a);
         const tag = "branch_weights";
-        ops[0] = self.api.md_string_in_context2(self.ctx, tag.ptr, tag.len);
-        for (ws, 0..) |w, i| ops[i + 1] = self.api.value_as_metadata(self.i32_const(w));
-        const md = self.api.md_node_in_context2(self.ctx, &ops, ws.len + 1);
-        const prof = "prof";
-        self.api.set_metadata(inst, self.api.get_md_kind_id_in_context(self.ctx, prof.ptr, prof.len as u32), self.api.metadata_as_value(self.ctx, md));
+        ops.push(self.a, self.api.md_string_in_context2(self.ctx, tag.ptr, tag.len)).!;
+        for (ws) |w| ops.push(self.a, self.api.value_as_metadata(self.i32_const(w))).!;
+        self.set_md(inst, "prof", self.api.md_node_in_context2(self.ctx, ops.items.ptr, ops.items.len));
     }
 
-    pub fn cond_br(self: *Emitter, cond: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock) void {
-        _ = self.api.build_cond_br(self.b, cond, yes, no);
+    // !unpredictable !{}：走哪边猜不准（#unpredictable、#branch_hint(.unpredictable)），后端少用跳转、SimplifyCFG 倾向换成 select
+    pub fn mark_unpredictable(self: *Emitter, inst: *llvm.Value) void {
+        self.set_md(inst, "unpredictable", self.api.md_node_in_context2(self.ctx, null, 0));
+    }
+
+    fn set_md(self: *Emitter, inst: *llvm.Value, kind: []const u8, md: *llvm.Metadata) void {
+        self.api.set_metadata(inst, self.api.get_md_kind_id_in_context(self.ctx, kind.ptr, kind.len as u32), self.api.metadata_as_value(self.ctx, md));
+    }
+
+    pub fn cond_br(self: *Emitter, cond: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock) *llvm.Value {
+        return self.api.build_cond_br(self.b, cond, yes, no);
     }
 
     // 走不到的代码（return / break 后面）：开一个没有前驱的块接着生成，LLVM 会删掉
@@ -2672,6 +2680,63 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
     const ir = j.ir.?;
     try #expect(ir.index_of("misc.scale.impl") != null); // 分派存挑出来的版本的地方
     try #expect(ir.index_of("llvm.loop.unroll.count") != null);
+}
+
+test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权重、#unpredictable、try 的出错路径）" {
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "hints",
+        \\const E = error{bad};
+        \\
+        \\fn half(x: i32) E!i32 {
+        \\    if (x < 0) {
+        \\        #branch_hint(.cold);
+        \\        return error.bad;
+        \\    }
+        \\    return x / 2;
+        \\}
+        \\
+        \\fn twice(x: i32) E!i32 {
+        \\    const h = try half(x);
+        \\    return h * 2;
+        \\}
+        \\
+        \\fn kind(x: i32) i32 {
+        \\    var r: i32 = 0;
+        \\    switch (x) {
+        \\        0 => {
+        \\            #branch_hint(.likely);
+        \\            r = 1;
+        \\        },
+        \\        1 => r = 2,
+        \\        else => {
+        \\            #branch_hint(.unlikely);
+        \\            r = 3;
+        \\        },
+        \\    }
+        \\    return r;
+        \\}
+        \\
+        \\fn smaller(x: i32, y: i32) i32 {
+        \\    return if (#unpredictable(x < y)) x else y;
+        \\}
+        \\
+        \\pub fn hints(x: i32) i32 {
+        \\    const t = twice(x) catch return -1;
+        \\    return t + kind(x) * 100 + smaller(x, 3) * 1000;
+        \\}
+        \\
+    )) as usize);
+    try #expect(f(4) == 4 + 300 + 3000);
+    try #expect(f(0) == 100);
+    try #expect(f(-2) == -1);
+    const ir = j.ir.?;
+    try #expect(ir.index_of("llvm.expect.with.probability") != null); // cold 的那边
+    try #expect(ir.index_of("@llvm.expect.i1") != null); // try 出错往上交的那一路
+    try #expect(ir.index_of("!\"branch_weights\", i32 0, i32 2000, i32 1") != null); // switch：默认分支（else，unlikely）0、likely 2000、不标的 1
+    try #expect(ir.index_of("!unpredictable") != null);
 }
 
 @tag(.serial)

@@ -1361,13 +1361,30 @@ for (;;) {
 }
 ```
 
-`unreachable`、`#likely` / `#unlikely`、`#src()`：
+`unreachable`、`#likely` / `#unlikely`、`#branch_hint`、`#unpredictable`、`#src()`：
 
 ```zig
 const w: u32 = switch (k) { .small => 1, .large => 4, .none => unreachable };   // 走到就是 bug
 if (#unlikely(err_count > 0)) report();
+const n = parse(s) catch |e| {
+    #branch_hint(.cold);                       // 分支体的第一句：这边几乎不走
+    return report(e);
+};
+switch (op) {
+    .add => { #branch_hint(.likely); acc += x; },
+    else => step(op),
+}
+const m = if (#unpredictable(a < b)) a else b;  // 走哪边猜不准：后端用 cmov / select，不跳
 log.debug($"{#src().file}:{#src().line} 进了 {#src().func}");
 ```
+
+分支的提示（自己定的，2026-12-13 按用户“分支预测这些优化手段没有的话适当加上并适当使用”加的，写法照 Zig 的 `@branchHint`）：
+- 条件上的 `#likely(c)` / `#unlikely(c)` 是 `#expect(c, true / false)`；`#unpredictable(c)` 的值就是 `c`，当分支的条件时跳转标 `!unpredictable`（clang 的 `__builtin_unpredictable`）。
+- 块上的 `#branch_hint(.likely / .unlikely / .cold / .unpredictable)` 只能是 if / else、switch 的分支、`catch`、`orelse` 的块的**第一句**（别处 S002）；
+  if / else、`catch`、`orelse` 的检查时换算到条件上（likely / unlikely 是 `llvm.expect`，cold 是 `expect.with.probability`、走到的概率 1 / 2^20，同检查失败的分支；
+  两边说反了——都 likely、都 unlikely——S002），switch 的分支生成时给 switch 指令出 `!prof` 权重（照 clang：likely 2000、不标的 1、unlikely / cold 0）。
+- `try` 出错往上交的那一路自动当 unlikely（同 Zig）；panic、`.?` / `.!` 失败、越界这些走 `unreachable` 和 `cold` 的运行时函数，LLVM 本来就当冷路径；函数整个冷热用 `@cold` / `@hot`。
+- 按实际跑的情况排的（PGO）见 [build.md](build.md) 第 4 节。
 
 ```c
 case app_Kind_none: BS_UNREACHABLE();      /* debug 档 panic 打位置；release 档是 IR 的 unreachable，LLVM 据此删分支 */
@@ -1399,6 +1416,8 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 |---|---|---|
 | `#assume(c)` | 告诉优化器 `c` 成立（debug 档查，不成立就 panic） | `llvm.assume` |
 | `#expect(x, v)` / `#expect(x, v, p)` | `x` 多半是 `v`（可以给概率）；`#likely` / `#unlikely` 是它的简写 | `llvm.expect` / `expect.with.probability` |
+| `#unpredictable(c)` | `c` 走哪边猜不准：当分支的条件时后端少用跳转（第 11 节） | 跳转上的 `!unpredictable` |
+| `#branch_hint(.likely / .unlikely / .cold / .unpredictable)` | 分支体的第一句：这一支多半走 / 不太走 / 几乎不走 / 猜不准（第 11 节） | 条件上的 `llvm.expect`、switch 的 `!prof` 权重 |
 | `#is_constant(x)` | 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） | `llvm.is.constant` |
 | `#prefetch(p, .{ .rw = .read, .locality = 3 })` | 预取（只是提示；p 是指针，选项都可以不写：默认读、locality 3） | `llvm.prefetch` |
 | `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了）。也能经 `*fn`（分派表 `return #tail ops[op](vm, pc)`，第十批）：参数和返回值只能是 32 / 64 位的整数、浮点、指针、底下是这些的枚举——C 和 basalt 传法一样，普通函数当 `*fn` 时不套转接函数；`Fn` 不行（调它先传上下文，原型对不上） | `musttail`（C 保证不了） |

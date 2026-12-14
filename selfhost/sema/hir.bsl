@@ -206,6 +206,7 @@ pub const Intr = enum {
     aes_round, aes_last_round, aes_inv_round, aes_inv_last_round, aes_inv_mix, aes_keygen_assist,
     bitmask,
     expect,
+    unpredictable, // #unpredictable(c)：值就是 c；当分支的条件时跳转标 !unpredictable（同 clang 的 __builtin_unpredictable）
     int_from_ptr, ptr_from_int, bit_cast,
     assume, trap, breakpoint,
     assume_aligned,
@@ -408,15 +409,19 @@ pub const CompoundAssign = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
 pub const If = struct { cond: *Expr, then: *Stmt, otherwise: ?*Stmt };
 pub const SameLen = struct { a: *Expr, b: *Expr };
 
+// 分支体第一句的 #branch_hint(…)（syntax.md 第 11 节）：if / else、catch、orelse 的检查时换算到条件上（llvm.expect），switch 的记在分支上、生成时出权重
+pub const Hint = enum { none, likely, unlikely, cold, unpredictable };
+
 // switch：按整数（枚举、联合的标签）分支；没有 else 时覆盖了全部的值（检查过）
 pub const SwitchCase = struct {
     values: []i512 = &.{},
     errors: [][]const u8 = &.{}, // 在错误上 switch：错误的名字（编号生成时查）
     ranges: []Range = &.{}, // 闭区间 a...b
     body: ?*Stmt = null,
+    hint: Hint = .none,
 };
 pub const Range = struct { lo: i512, hi: i512 };
-pub const Switch = struct { subject: *Expr, cases: []SwitchCase, otherwise: ?*Stmt = null };
+pub const Switch = struct { subject: *Expr, cases: []SwitchCase, otherwise: ?*Stmt = null, otherwise_hint: Hint = .none };
 
 pub const StmtData = union(enum) {
     expr: *Expr,

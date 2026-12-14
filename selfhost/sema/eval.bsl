@@ -1371,7 +1371,7 @@ const Interp = struct {
                 const low = m & (((1 as i512) << ((bits - k) as u9)) - 1); // 转到高处的那几位
                 return .{ .int = fit((low << (k as u9)) | (m >> ((bits - k) as u9)), t) };
             },
-            .expect, .black_box => return v[0], // 提示不改值；编译期没有优化器可以瞒
+            .expect, .unpredictable, .black_box => return v[0], // 提示不改值；编译期没有优化器可以瞒
             .bit_cast => { // 标量之间（整数 ↔ 浮点、整数 ↔ 整数）；结构体这些要按字节排，编译期算不了
                 const from = t0.?;
                 var raw: i512 = 0;

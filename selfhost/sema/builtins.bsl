@@ -45,7 +45,7 @@ pub const builtin_names = [_][]const u8{
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
     "write_mxcsr", "read_fpcr", "write_fpcr", "black_box",
     // 控制、测试、调试
-    "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
+    "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "unpredictable", "branch_hint", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
     // 原子
     "atomic_load", "atomic_store", "atomic_rmw", "atomic_cmpxchg", "atomic_cmpxchg_weak", "fence", "spin_hint",
@@ -1124,6 +1124,17 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const a = expr(b, args[0], tt.bool_t);
         return intrinsic(b, tt.bool_t, s, .expect, &.{ a, mk(b, tt.bool_t, s, .{ .bool_ = name == "likely" }) });
+    }
+    if (name == "unpredictable") { // 当分支的条件时跳转标 !unpredictable：后端少用跳转、多用 select / cmov
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        return intrinsic(b, tt.bool_t, s, .unpredictable, &.{expr(b, args[0], tt.bool_t)});
+    }
+    if (name == "branch_hint") { // 分支体的第一句：分支的结构查体以前认下了（body.bsl 的 branch_hint），这里只查实参和位置
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        _ = member_name(b, args[0], name); // 着色
+        if (hint_named(args) == .none) rep(b, "S002", args[0].span, $"'#branch_hint' takes .likely, .unlikely, .cold or .unpredictable");
+        if (!b.branch_hints.items.contains(n)) rep(b, "S002", s, $"'#branch_hint' goes first in the block of an if / else, a switch prong, a 'catch' or an 'orelse'");
+        return mk(b, tt.void_t, s, .undef);
     }
     if (name == "expect" and args.len >= 2) { // #expect(x, v)、#expect(x, v, p)：x 多半是 v（一个参数的是测试里的 #expect）
         if (args.len > 3) return wrong_count(b, n, name, args.len, "2 or 3");
