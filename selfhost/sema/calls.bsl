@@ -9,6 +9,7 @@ import std.core.collections.{List};
 import ..syntax.ast;
 import .hir;
 import .types;
+import .code_index;
 
 // ---------------------------------------------------------------- 调用：函数、方法（经值的自动取地址）、参数的默认值
 
@@ -1371,6 +1372,11 @@ fn wants_paste(func: *hir.Function, c: ast.Call, self_n: usize) bool {
 // pre 是泛型调用里已经查过的实参（按运行时的参数排，没有的是 null）
 pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call, pre: []const ?*hir.Expr) *hir.Expr {
     const f = func.decl;
+    switch (c.callee.data) { // LSP：贴进来的没有调用的 HIR，被调的名字在这里记
+        .ident => code_index.index_fn_use(b.x.c, b.at(c.callee.span), func),
+        .field => |fl| code_index.index_fn_use(b.x.c, b.at(fl.name_span), func),
+        else => {},
+    }
     const sig = func.ty.?.data.function;
     const tt = b.tt();
     const self_n: usize = if (self_arg != null) 1 else 0;

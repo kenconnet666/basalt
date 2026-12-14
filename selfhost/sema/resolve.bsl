@@ -192,7 +192,9 @@ pub fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
         .field => |f| {
             const m = module_named(x, f.base) orelse return null;
             const s = module_member(x, m, f.base, f.name, f.name_span, true) orelse return null;
-            return if (s.kind == .module) s else null;
+            if (s.kind != .module) return null;
+            code_index.index_module_use(x.c, x.c.at(f.name_span), f.name, s); // text.ascii 的 ascii：着色、跳到它的文件
+            return s;
         },
         else => return null,
     }
@@ -2105,6 +2107,7 @@ fn new_interface(x: Ctx, node: *ast.Node, ie: ast.Interface, name: []const u8) *
     for (ie.methods) |mn| {
         const f = mn.data.fn_decl;
         add_iface_method(x, it, .{ .name = f.name, .decl = f, .owner_unit = x.c.unit }, f.name_span);
+        code_index.index_sig_params(x.c, f); // 没有体的方法的参数也着色、悬停（有体的默认实现按具体的类型展开时另记）
     }
     for (ie.assoc) |a| it.assoc.push(x.al(), a.name).!;
     return t;

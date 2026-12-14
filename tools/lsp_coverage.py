@@ -13,6 +13,11 @@
 - 跳转：textDocument/definition 有没有去处；没有但有悬停的另列（内建的 len、builtin.os、#fields 的项这样没有声明的名字）
 - 文档：跳到的声明上面紧贴着 // 注释的，悬停里要有那段注释
 - 找引用：本文件里每个声明问一次 textDocument/references，跳到它的那些用处都要在里面
+再查对不对（2026-12-14 加的：用户在 CLion 里看到着色、跳转、悬停、选区有不对的地方，光数“有没有”量不出来）：
+- 跳对：跳到的地方是不是这个名字（那一行从那一列起就是它；跳到文件开头的是模块）
+- 同色：用处的着色和它的声明一样（同一个东西各处一个颜色；只比种类，不比 declaration 这些修饰）
+- 悬停对：悬停里有这个名字（说的是它）
+- 选区：textDocument/selectionRange 一层层往外、每层都包着光标（每 5 个名字问一个）
 请求一批发出去再一起收（快）。打印每个文件每样的覆盖、最常缺的名字。
 """
 import argparse
@@ -35,7 +40,7 @@ KEYWORDS = set(re.findall(r'\.text = "(\w+)", \.kind = \.kw_', (ROOT / 'selfhost
 BUILTIN_TYPES = {'i8', 'i16', 'i32', 'i64', 'i128', 'u8', 'u16', 'u32', 'u64', 'u128', 'usize', 'isize', 'f16', 'bf16', 'f32', 'f64', 'f80', 'f128', 'd64', 'd128', 'd256', 'd512',
                  'bool', 'void', 'noreturn', 'anyopaque', 'type', 'anyerror'}
 IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
-KINDS = ['token', 'hover', 'definition', 'doc', 'references']
+KINDS = ['token', 'hover', 'definition', 'doc', 'references', 'target', 'color', 'hovername', 'select']
 
 
 def utf16(s):
@@ -78,7 +83,9 @@ def names(text):
             m = IDENT.match(s, i)
             if m:
                 w = m.group()
-                if not (w in KEYWORDS or w in BUILTIN_TYPES or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
+                int_type = re.fullmatch(r'[iu][0-9]+', w) is not None  # u5、i48：任意宽度的整数是基本类型
+                test_kw = w == 'test' and s[i + 4:].lstrip().startswith('"')  # test "名字" { … }：上下文关键字
+                if not (w in KEYWORDS or w in BUILTIN_TYPES or int_type or test_kw or w == '_' or (i > 0 and (s[i - 1].isdigit() or s[i - 1] == '\\'))):
                     out.append((ln, col, w))
                 i += len(w)
                 col += len(w)
@@ -197,6 +204,52 @@ def location(d):
 _lines = {}
 
 
+def line_of(path, line):
+    if path not in _lines:
+        try:
+            _lines[path] = pathlib.Path(path).read_text(encoding='utf-8').split('\n')
+        except OSError:
+            _lines[path] = []
+    ls = _lines[path]
+    return ls[line] if line < len(ls) else ''
+
+
+def utf16_index(s, col):
+    """UTF-16 的列 → Python 字符串的下标"""
+    n = 0
+    for i, ch in enumerate(s):
+        if n >= col:
+            return i
+        n += 2 if ord(ch) > 0xFFFF else 1
+    return len(s)
+
+
+def lands_on(path, line, col, w):
+    """跳到的地方是不是这个名字：那一行从那一列起是它，或者是文件开头（模块、包）"""
+    if (line, col) == (0, 0):
+        return True
+    s = line_of(path, line)
+    rest = s[utf16_index(s, col):]
+    return rest.startswith(w) or rest.startswith('`' + w + '`')
+
+
+def selection_ok(sr, line, col):
+    """选区一层层往外：至少两层，每层都包着光标、包着里面那层"""
+    def key(r):
+        return (r['start']['line'], r['start']['character']), (r['end']['line'], r['end']['character'])
+    layers = []
+    while sr:
+        layers.append(key(sr['range']))
+        sr = sr.get('parent')
+    if len(layers) < 2:
+        return False
+    for (a0, a1), (b0, b1) in zip(layers, layers[1:]):
+        if not (b0 <= a0 and a1 <= b1 and (b0, b1) != (a0, a1)):
+            return False
+    s0, s1 = layers[0]
+    return s0 <= (line, col) <= s1
+
+
 DECL_WORDS = {'pub', 'fn', 'const', 'var', 'inline', 'export', 'extern', 'threadlocal', 'async'}
 
 
@@ -240,6 +293,20 @@ def main():
     log_path = ROOT / 'basalt-out' / 'lsp_coverage.log'
     log_path.parent.mkdir(exist_ok=True)
     lsp = Lsp(cmd, open(log_path, 'wb'))
+    file_tokens = {}  # 声明所在文件的着色（同色要比）：路径 → {(行, 列): (种类, 修饰)}
+
+    def tokens_of(path):
+        if path not in file_tokens:
+            u = pathlib.Path(path).as_uri()
+            try:
+                t = pathlib.Path(path).read_text(encoding='utf-8')
+            except OSError:
+                file_tokens[path] = {}
+                return file_tokens[path]
+            lsp.send('textDocument/didOpen', {'textDocument': {'uri': u, 'languageId': 'basalt', 'version': 1, 'text': t}}, notify=True)
+            file_tokens[path] = tokens((lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': u}}) or {}).get('data') or [])
+            lsp.send('textDocument/didClose', {'textDocument': {'uri': u}}, notify=True)
+        return file_tokens[path]
     total = collections.Counter()
     hits = collections.Counter()
     missed = {k: collections.Counter() for k in KINDS}
@@ -254,6 +321,7 @@ def main():
             rel = f.relative_to(ROOT).as_posix()
             lsp.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
             toks = tokens((lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': uri}}) or {}).get('data') or [])
+            file_tokens[here] = toks
             ns = names(text)
             reqs = []
             for (ln, c, w) in ns:
@@ -261,6 +329,9 @@ def main():
                 reqs.append(('textDocument/hover', pos))
                 reqs.append(('textDocument/definition', pos))
             res = lsp.batch(reqs)
+            picks = list(range(0, len(ns), 5))
+            sels = lsp.batch([('textDocument/selectionRange', {'textDocument': {'uri': uri}, 'positions': [{'line': ns[k][0], 'character': ns[k][1]}]}) for k in picks])
+            sel_of = {k: (r[0] if r else None) for k, r in zip(picks, sels)}
             n = collections.Counter()
             h = collections.Counter()
             miss = collections.defaultdict(list)
@@ -274,9 +345,34 @@ def main():
                         h[kind] += 1
                     else:
                         miss[kind].append(at)
+                if hv:
+                    n['hovername'] += 1
+                    if w in hv:
+                        h['hovername'] += 1
+                    else:
+                        miss['hovername'].append(at)
+                if k in sel_of:
+                    n['select'] += 1
+                    if sel_of[k] and selection_ok(sel_of[k], ln, c):
+                        h['select'] += 1
+                    else:
+                        miss['select'].append(at)
                 if df:
                     n['definition'] += 1
                     h['definition'] += 1
+                    n['target'] += 1
+                    if lands_on(df[0], df[1], df[2], w):
+                        h['target'] += 1
+                    else:
+                        miss['target'].append(at)
+                    use_t = toks.get((ln, c))
+                    decl_t = tokens_of(df[0]).get((df[1], df[2])) if df != (here, ln, c) else use_t
+                    if use_t and decl_t:
+                        n['color'] += 1
+                        if use_t[0] == decl_t[0]:
+                            h['color'] += 1
+                        else:
+                            miss['color'].append((ln, c, '%s(%s≠%s)' % (w, use_t[0], decl_t[0])))
                     if df != (here, ln, c):
                         uses_of[df].append((ln, c))
                     # 局部变量、参数（悬停是 名字: 类型）不带文档：上面的注释只是注释，参数的说明在函数的 @param
@@ -312,7 +408,7 @@ def main():
                 cols.append('%s %5.1f%%' % (kind[:5], pct))
                 total[kind] += n[kind]
                 hits[kind] += h[kind]
-                missed[kind].update(w for _, _, w in miss[kind])
+                missed[kind].update(w.split('(')[0] for _, _, w in miss[kind])
                 if pct < a.min and rel not in low:
                     low.append(rel)
             print('  '.join(cols) + '  %4d names  %s' % (len(ns), rel), flush=True)
