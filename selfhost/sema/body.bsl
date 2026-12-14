@@ -6,7 +6,6 @@ switch、for、捕获，函数体以外的一段表达式（初值、默认值�
 *//
 
 import std.core.mem;
-import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
@@ -1249,29 +1248,12 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
             for (stmts[i + 1 .. j]) |x| {
                 early = early or skips_release(b, x, v.name);
                 other_defer = other_defer or x.data == .defer_stmt;
-                if (x.data == .var_decl and x.data.var_decl.name.len != 0) uses_between = uses_between or mentions_word(call_text, x.data.var_decl.name);
+                if (x.data == .var_decl and x.data.var_decl.name.len != 0) uses_between = uses_between or call_text.contains_word(x.data.var_decl.name);
             }
             if (early or (is_defer and j > i + 1)) b.hints.push(b.al(), .{ .local = l, .decl = v, .decl_span = s.span, .release = sj, .call, .early, .manual = !is_defer, .movable = is_defer and !other_defer and !uses_between }).!;
             break;
         }
     }
-}
-
-// text 里有没有 name 这个完整的词（前后不连着字母、数字、_）
-fn mentions_word(text: []const u8, name: []const u8) bool {
-    var from: usize = 0;
-    while (text[from..].index_of(name)) |k0| {
-        const k = from + k0;
-        const before_ok = k == 0 or !is_word_byte(text[k - 1]);
-        const after_ok = k + name.len >= text.len or !is_word_byte(text[k + name.len]);
-        if (before_ok and after_ok) return true;
-        from = k + 1;
-    }
-    return false;
-}
-
-fn is_word_byte(c: u8) bool {
-    return ascii.is_ident(c) or c >= 0x80; // UTF-8 的多字节也算名字里的
 }
 
 fn warn_release_hints(b: *Body) void {

@@ -10,25 +10,12 @@
 *//
 
 import std.core.mem;
+import std.core.text.diff;
 import std.core.{List};
 import engine.text.sum_tree.{Bias};
 
-// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)
-@derive(.eq)
-pub const Edit = struct {
-    old_start: usize = 0,
-    old_end: usize = 0,
-    new_start: usize = 0,
-    new_end: usize = 0,
-
-    pub fn old_len(self: Edit) usize {
-        return self.old_end - self.old_start;
-    }
-
-    pub fn new_len(self: Edit) usize {
-        return self.new_end - self.new_start;
-    }
-};
+// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（std 的差异给的也是它）
+pub const Edit = diff.Edit;
 
 pub const Patch = struct {
     edits: List(Edit) = .{},

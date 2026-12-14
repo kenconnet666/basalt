@@ -32,13 +32,9 @@ pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
     const name = if (builtin.os == .windows) llvm_mingw else if (#tag_name(builtin.os) == "macos") llvm_macos else llvm_linux;
     const exe = if (builtin.os == .windows) "clang.exe" else "clang";
-    var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, null, null };
-    if (builtin.os == .windows) {
-        if (process.env_var(a, "LOCALAPPDATA") catch null) |local| bases[1] = fmt.alloc_print(a, $"{local}/basalt/toolchain").!;
-    } else {
-        bases[1] = process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null;
-        if (process.env_var(a, "HOME") catch null) |home| bases[2] = fmt.alloc_print(a, $"{home}/.local/share/basalt/toolchain").!;
-    }
+    // 编译器旁边的、BASALT_TOOLCHAIN_DIR、用户的数据目录里的（tools/toolchain.ps1 / .sh 装的地方）
+    var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
+    if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain").!;
     for (bases) |b| {
         const base = b orelse continue;
         const clang = fmt.alloc_print(a, $"{base}/{name}/bin/{exe}").!;
@@ -47,21 +43,13 @@ pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     return null;
 }
 
-// 全局的缓存目录（所有项目共用的东西：运行时的 C 编出来的目标文件）：BASALT_CACHE 指定的，不然 Windows 是 %LOCALAPPDATA%\basalt\cache、
-// 别的系统是 $XDG_CACHE_HOME/basalt 或者 ~/.cache/basalt；都没有时是 null（调用方退回项目自己的缓存）
+// 全局的缓存目录（所有项目共用的东西：运行时的 C 编出来的目标文件）：BASALT_CACHE 指定的，不然是用户的缓存目录（io.path.app_dir）；
+// 都没有时是 null（调用方退回项目自己的缓存）
 pub fn cache_home(a: mem.Allocator) ?[]const u8 {
     if (process.env_var(a, "BASALT_CACHE") catch null) |d| {
         if (d.len != 0) return d;
     }
-    if (builtin.os == .windows) {
-        const local = (process.env_var(a, "LOCALAPPDATA") catch null) orelse return null;
-        return fmt.alloc_print(a, $"{local}/basalt/cache").!;
-    }
-    if (process.env_var(a, "XDG_CACHE_HOME") catch null) |x| {
-        if (x.len != 0) return fmt.alloc_print(a, $"{x}/basalt").!;
-    }
-    const home = (process.env_var(a, "HOME") catch null) orelse return null;
-    return fmt.alloc_print(a, $"{home}/.cache/basalt").!;
+    return io.path.app_dir(a, .cache, "basalt").!;
 }
 
 // 编译器所在的目录：测试、selfhost 的外壳里按 BASALT_LIB（编译器的库，basalt 跑程序前设好）

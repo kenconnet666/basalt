@@ -42,18 +42,7 @@ pub const Error = error{ not_found, missing_symbol, out_of_memory };
 // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
 pub fn corpus_of(a: mem.Allocator, prog: *const load.Program, unit: u32, name: []const u8) []const u8 {
     const dir = prog.packages.items[prog.units.items[unit].package].dir;
-    return fmt.alloc_print(a, $"{dir}/fuzz/{fuzz_dir_name(a, name)}").!;
-}
-
-// 模糊测试块的名字当文件夹名：控制字符和 Windows 不许的字符换成 _，去掉末尾的点和空格（同 C++ 的 fuzz_dir_name）
-pub fn fuzz_dir_name(a: mem.Allocator, name: []const u8) []const u8 {
-    var out = mem.dupe(a, u8, name).!;
-    for (out) |*ch| {
-        if (ch.* < 32 or ch.* == '/' or ch.* == '\\' or ch.* == ':' or ch.* == '*' or ch.* == '?' or ch.* == '"' or ch.* == '<' or ch.* == '>' or ch.* == '|') ch.* = '_';
-    }
-    var n = out.len;
-    while (n > 0 and (out[n - 1] == '.' or out[n - 1] == ' ')) n -= 1;
-    return if (n == 0) "_" else out[0..n];
+    return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name).!}").!;
 }
 
 // ---------------------------------------------------------------- 载库

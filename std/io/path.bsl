@@ -127,6 +127,50 @@ pub fn inside(key: []const u8, dir: []const u8) bool {
     return is_sep(key[dir.len]) or (dir.len > 0 and is_sep(dir[^1]));
 }
 
+// 能当文件名的一份：控制字符和 Windows 不许的字符（/ \ : * ? " < > |）换成 _，去掉末尾的点和空格（Windows 不许），空的是 "_"；
+// 中文这些照原样。测试名、用例的路径当文件夹名用（快照、模糊测试的产物、各用例的输出目录）
+pub fn safe_name(a: mem.Allocator, name: []const u8) mem.Error![]u8 {
+    var n = name.len;
+    while (n > 0 and (name[n - 1] == '.' or name[n - 1] == ' ')) n -= 1;
+    if (n == 0) return mem.dupe(a, u8, "_");
+    const out = try mem.alloc(a, u8, n);
+    for (name[0..n], 0..) |ch, i| {
+        const bad = ch < 0x20 or ch == '/' or ch == '\\' or ch == ':' or ch == '*' or ch == '?' or ch == '"' or ch == '<' or ch == '>' or ch == '|';
+        out[i] = if (bad) '_' else ch;
+    }
+    return out;
+}
+
+// 程序自己的文件放哪（自己定的：Windows 都在 %LOCALAPPDATA%\<app> 下、缓存再放进 cache；别的系统照 XDG——macOS 也是，
+// 同 git、npm 这些命令行工具，工具链脚本也装在那里）：
+//   .data     %LOCALAPPDATA%\<app>          $XDG_DATA_HOME/<app>，没设时 ~/.local/share/<app>
+//   .cache    %LOCALAPPDATA%\<app>\cache    $XDG_CACHE_HOME/<app>，没设时 ~/.cache/<app>
+//   .runtime  %LOCALAPPDATA%\<app>          $XDG_RUNTIME_DIR/<app>（只有自己进得去、登出就清），没设时同 .cache
+// 没有 LOCALAPPDATA / HOME 时是 null。不建目录；分隔符是 /，从 a 分配
+pub const AppDir = enum { data, cache, runtime };
+
+pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 {
+    if (builtin.os == .windows) {
+        const local = (process.env_var(a, "LOCALAPPDATA") catch null) orelse return null;
+        defer mem.free(a, local);
+        return if (kind == .cache) try fmt.alloc_print(a, $"{local}/{app}/cache") else try fmt.alloc_print(a, $"{local}/{app}");
+    }
+    const xdg: []const u8 = switch (kind) {
+        .data => "XDG_DATA_HOME",
+        .cache => "XDG_CACHE_HOME",
+        .runtime => "XDG_RUNTIME_DIR",
+    };
+    if (process.env_var(a, xdg) catch null) |d| {
+        defer mem.free(a, d);
+        if (d.len != 0) return try fmt.alloc_print(a, $"{d}/{app}");
+    }
+    if (kind == .runtime) return app_dir(a, .cache, app);
+    const home = (process.env_var(a, "HOME") catch null) orelse return null;
+    defer mem.free(a, home);
+    const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
+    return try fmt.alloc_print(a, $"{home}/{sub}/{app}");
+}
+
 // 显示用：分隔符统一成 /、去掉开头的 ./
 pub fn display(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     const out = try mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p);

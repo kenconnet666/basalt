@@ -1,4 +1,4 @@
-// L7：engine.diff（移植自 C++ 引擎的 src/text/buffer/diff.cpp），测试也照那边的三个搬：
+// std.core.text.diff（移植自 C++ 引擎的 src/text/buffer/diff.cpp，2026-12-14 从 engine 挪进 std），测试也照那边的三个搬：
 // 随机序列上 Myers 最短、histogram 正确；按行的改动集中在真正改了的行；重复很多、改动很多也正确
 // #test
 // #output: ok   随机序列上 Myers 最短、histogram 正确
@@ -8,7 +8,7 @@
 import std.core.mem;
 import std.core.testing;
 import std.core.{List};
-import engine.diff;
+import std.core.text.diff;
 
 // 按段把 a 改成 b，查段确实把一边变成另一边；返回改动的记号数
 fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize {

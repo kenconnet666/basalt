@@ -45,6 +45,15 @@ pub const Encoding = enum {
         return null;
     }
 
+    // 一段 UTF-8 文字是几个位置单位（列按协商的编码数）
+    pub fn count(self: Encoding, s: []const u8) u32 {
+        if (self == .utf8) return s.len as u32;
+        var n: u32 = 0;
+        var it = text.chars(s);
+        while (it.next()) |cp| n += self.units(cp, 0);
+        return n;
+    }
+
     // 一个码点占几个单位
     fn units(self: Encoding, cp: u32, bytes: usize) u32 {
         return switch (self) {

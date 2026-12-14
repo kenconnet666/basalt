@@ -2,7 +2,6 @@
 // core/ 是 src/core/ 下的 math、data 里的），
 // 转出的名字是最后一段：别的包写 import engine.diff
 
-pub import .text.diff;
 pub import .text.sum_tree;
 pub import .text.patch;
 pub import .text.rope;

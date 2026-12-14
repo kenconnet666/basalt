@@ -1,6 +1,6 @@
 //*
-差异（移植自 C++ 引擎的 src/text/buffer/diff.cpp）：两串记号（一般是行）之间最少 / 好看的改动。
-外部改了文件时缓冲区用它生成一次编辑，git 的差异视图、行号栏的改动标记也用它。
+差异（移植自 C++ 引擎的 src/text/buffer/diff.cpp；2026-12-14 从 engine 挪进 std）：两串记号（一般是行）之间最少 / 好看的改动。
+引擎的缓冲区在外部改了文件时用它生成一次编辑，git 的差异视图、行号栏的改动标记、测试运行器的快照不一样时（unified）也用它。
 - Myers：O((N+M)·D)、线性空间（中间蛇分治，Myers 1986），结果最短；改动太多时按代价上限退成近似（同 git 的 xdl_split）。
 - histogram：git 的 histogram diff，先用出现次数少的行作锚点递归，代码的差异更符合直觉也快；
   某行重复太多（> 63 次）找不到锚点时那一段退回 Myers。默认用它。
@@ -8,18 +8,34 @@
 
     const hunks = try diff.lines(a, before, after, .histogram);   // 段是行号
     defer mem.free(a, hunks);
+    const text = try diff.unified(a, before, after, 3);            // 同 diff -u 的段（不带文件头）
 *//
 
 import std.core.mem;
-import std.core.{List, HashMap};
-import engine.text.patch;
+import std.core.collections.{List, HashMap};
+import std.core.fmt;
+import std.core.testing;
 
 // 改动的一段：旧的 [old_start, old_end) 换成新的 [new_start, new_end)（记号下标）
 @derive(.eq)
 pub const Hunk = struct { old_start: u32, old_end: u32, new_start: u32, new_end: u32 };
 
-// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（字节偏移；就是补丁的 Edit，C++ 那边也是 patch.h 定的）
-pub const Edit = patch.Edit;
+// 旧文字里 [old_start, old_end) 换成了新文字里的 [new_start, new_end)（字节偏移；引擎的补丁 engine.text.patch 也用它）
+@derive(.eq)
+pub const Edit = struct {
+    old_start: usize = 0,
+    old_end: usize = 0,
+    new_start: usize = 0,
+    new_end: usize = 0,
+
+    pub fn old_len(self: Edit) usize {
+        return self.old_end - self.old_start;
+    }
+
+    pub fn new_len(self: Edit) usize {
+        return self.new_end - self.new_start;
+    }
+};
 
 pub const Algorithm = enum { histogram, myers };
 
@@ -459,4 +475,72 @@ pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
         };
     }
     return out;
+}
+
+// 按行比，写成统一格式（同 diff -u / git diff 的段，不带文件头）：每段先是 "@@ -旧的起始行,行数 +新的起始行,行数 @@"，
+// 改动前后各带 context 行没改的（行首是空格），删的行首是 -、加的是 +；隔得近（中间没改的不超过 2·context 行）的并成一段。
+// 一样时是空的；没有换行结尾的最后一行补上换行。结果从 a 分配
+pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context: usize) mem.Error![]u8 {
+    var out: List(u8) = .{};
+    errdefer out.deinit(a);
+    const hunks = try lines(a, before, after, .histogram);
+    defer mem.free(a, hunks);
+    if (hunks.len == 0) return out.to_owned_slice(a);
+    var lx = try line_starts(a, before);
+    defer lx.deinit(a);
+    var ly = try line_starts(a, after);
+    defer ly.deinit(a);
+    const old_lines = lx.items.len - 1;
+    var i: usize = 0;
+    while (i < hunks.len) {
+        var j = i;
+        while (j + 1 < hunks.len and (hunks[j + 1].old_start - hunks[j].old_end) as usize <= 2 * context) j += 1;
+        const lead = #min(hunks[i].old_start as usize, context);
+        const old_lo = hunks[i].old_start as usize - lead;
+        const new_lo = hunks[i].new_start as usize - lead;
+        const old_hi = #min(hunks[j].old_end as usize + context, old_lines);
+        const new_hi = hunks[j].new_end as usize + (old_hi - hunks[j].old_end as usize);
+        const head = try fmt_range(a, old_lo, old_hi, new_lo, new_hi);
+        defer mem.free(a, head);
+        try out.append_slice(a, head);
+        var at = old_lo;
+        for (hunks[i .. j + 1]) |h| {
+            try put_lines(a, &out, ' ', before, lx.items, at, h.old_start as usize);
+            try put_lines(a, &out, '-', before, lx.items, h.old_start as usize, h.old_end as usize);
+            try put_lines(a, &out, '+', after, ly.items, h.new_start as usize, h.new_end as usize);
+            at = h.old_end as usize;
+        }
+        try put_lines(a, &out, ' ', before, lx.items, at, old_hi);
+        i = j + 1;
+    }
+    return out.to_owned_slice(a);
+}
+
+fn fmt_range(a: mem.Allocator, old_lo: usize, old_hi: usize, new_lo: usize, new_hi: usize) mem.Error![]u8 {
+    return fmt.alloc_print(a, $"@@ -{old_lo + 1},{old_hi - old_lo} +{new_lo + 1},{new_hi - new_lo} @@\n");
+}
+
+// s 的第 from..to 行（starts 是 line_starts 给的），每行前面加 mark
+fn put_lines(a: mem.Allocator, out: *List(u8), mark: u8, s: []const u8, starts: []const usize, from: usize, to: usize) mem.Error!void {
+    for (from..to) |k| {
+        const l = s[starts[k]..starts[k + 1]];
+        try out.push(a, mark);
+        try out.append_slice(a, l);
+        if (l.len == 0 or l[^1] != '\n') try out.push(a, '\n');
+    }
+}
+
+test "统一格式：隔得近的并成一段，前后带上下文" {
+    const a = testing.allocator();
+    const before = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    const after = "a\nB\nc\nd\ne\nf\ng\nH\nz";
+    const d = try unified(a, before, after, 1);
+    defer mem.free(a, d);
+    try #expect(d == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -7,2 +7,3 @@\n g\n-h\n+H\n+z\n");
+    const same = try unified(a, before, before, 3);
+    defer mem.free(a, same);
+    try #expect(same.len == 0);
+    const one = try unified(a, before, after, 3); // 中间没改的 4 行不超过 2·3：并成一段
+    defer mem.free(a, one);
+    try #expect(one.starts_with("@@ -1,8 +1,9 @@\n a\n-b\n+B\n"));
 }

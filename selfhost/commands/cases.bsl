@@ -202,13 +202,9 @@ const Pool = struct {
     }
 };
 
-// 一个用例自己的输出目录：用例路径里的 / 换成 _
+// 一个用例自己的输出目录：用例路径里的 / 这些换成 _
 fn case_dir(al: mem.Allocator, out_dir: []const u8, file: []const u8) []const u8 {
-    const name = mem.dupe(al, u8, file).!;
-    for (name) |*ch| {
-        if (ch.* == '/' or ch.* == '\\' or ch.* == ':') ch.* = '_';
-    }
-    return fmt.alloc_print(al, $"{out_dir}/{name}").!;
+    return fmt.alloc_print(al, $"{out_dir}/{io.path.safe_name(al, file).!}").!;
 }
 
 fn rel_of(root: []const u8, file: []const u8) []const u8 {

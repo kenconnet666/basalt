@@ -22,6 +22,7 @@ import std.core.mem;
 import std.heap;
 import std.core.prof;
 import std.core.time;
+import std.sys;
 import std.sys.posix;
 import std.core.simd;
 
@@ -189,11 +190,7 @@ pub fn sleep(d: time.Duration) void {
 
 // 让出 CPU（让别的就绪线程先跑）
 pub fn yield_now() void {
-    if (builtin.os == .windows) {
-        _ = SwitchToThread();
-    } else {
-        _ = sched_yield();
-    }
+    sys.yield_cpu();
 }
 
 // 逻辑 CPU 的个数（Windows 是全部处理器组的）
@@ -243,7 +240,6 @@ extern fn CreateThread(attr: ?*anyopaque, stack: usize, start: *fn (?*anyopaque)
 extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn Sleep(ms: u32) void;
-extern fn SwitchToThread() i32;
 extern fn GetActiveProcessorCount(group: u16) u32;
 extern fn GetCurrentThreadId() u32;
 // 运行时（basalt_rt.c）：线程开头 / 结束前（Linux 上装 / 放处理栈溢出用的备用栈）
@@ -266,5 +262,4 @@ extern fn bs_sleep_ns(ns: u64) void;
 extern fn pthread_attr_init(attr: *PthreadAttr) i32;
 extern fn pthread_attr_destroy(attr: *PthreadAttr) i32;
 extern fn pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
-extern fn sched_yield() i32;
 extern fn sysconf(name: i32) isize; // long（32 位上 4 字节：写成 i64 时高半是垃圾）

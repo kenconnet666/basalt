@@ -16,7 +16,7 @@ import std.core.text.ascii;
 import std.core.json;
 import std.core.fmt;
 import std.core.time;
-import std.core.text.{LineIndex};
+import std.core.text.{LineIndex, Edits};
 import std.core.collections.List;
 import std.mcp;
 import std.lsp.protocol;
@@ -224,30 +224,14 @@ pub const Tools = struct {
         }
     }
 
-    // 一个文件的改动（字节偏移）从后往前套上、写回；读写不了是 false
+    // 一个文件的改动（字节偏移）一次套上（text.Edits）、写回；读写不了、改动重叠是 false
     fn write_edits(self: *Tools, a: mem.Allocator, path: []const u8, edits: []const queries.RenameEdit) bool {
-        const text = io.read_file(self.fs, a, path) catch return false;
-        var order: List(usize) = .{}; // 按 begin 从大到小（插入排序：改名的地方不多）
-        defer order.deinit(a);
-        for (0..edits.len) |k| {
-            order.push(a, k) catch return false;
-            var m = order.items.len - 1;
-            while (m > 0 and edits[order.items[m - 1]].at.begin < edits[order.items[m]].at.begin) : (m -= 1) {
-                const t = order.items[m];
-                order.items[m] = order.items[m - 1];
-                order.items[m - 1] = t;
-            }
-        }
-        var buf: List(u8) = .{};
-        defer buf.deinit(a);
-        buf.append_slice(a, text) catch return false;
-        for (order.items) |k| {
-            const b = edits[k].at.begin as usize;
-            const e = edits[k].at.end as usize;
-            if (b > e or e > buf.items.len) return false;
-            buf.replace_range(a, b, e - b, edits[k].text) catch return false;
-        }
-        io.write_file(self.fs, path, buf.items) catch return false;
+        const src = io.read_file(self.fs, a, path) catch return false;
+        var ed = Edits.init(src);
+        defer ed.deinit(a);
+        for (edits) |e| ed.replace(a, e.at.begin, e.at.end, e.text) catch return false;
+        const out = ed.apply(a) catch return false;
+        io.write_file(self.fs, path, out) catch return false;
         return true;
     }
 
@@ -574,7 +558,7 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
             break;
         };
         if (best) |b| {
-            if (abs_diff(code_points(l[0..i]) + 1, col) < abs_diff(code_points(l[0..b]) + 1, col)) best = i;
+            if (abs_diff(ix.col_of(ix.line_start(line) + (i as u32)), col) < abs_diff(ix.col_of(ix.line_start(line) + (b as u32)), col)) best = i;
         } else {
             best = i;
         }
@@ -583,17 +567,9 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
     return ix.line_start(line) + (b as u32);
 }
 
-fn abs_diff(x: i64, y: i64) i64 {
-    return if (x > y) x - y else y - x;
-}
-
-// UTF-8 的一段有几个码点 / 按 UTF-16 算有几个码元（四字节的算两个）
-fn code_points(s: []const u8) i64 {
-    var n: i64 = 0;
-    for (s) |c| {
-        if ((c & 0xC0) != 0x80) n += 1;
-    }
-    return n;
+fn abs_diff(x: u32, y: i64) i64 {
+    const v = x as i64;
+    return if (v > y) v - y else y - v;
 }
 
 // 路径前缀一样（Windows 上不分大小写）

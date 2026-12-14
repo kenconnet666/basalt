@@ -95,10 +95,7 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         var argv: List([]const u8) = .{};
         argv.append_slice(al, &.{ self, what, io.path.join(al, dir, m).!, fmt.alloc_print(al, $"--jobs={per}").! }).!;
         // 各用各的输出目录、共用缓存
-        const sub = mem.dupe(al, u8, m).!;
-        for (sub) |*ch| {
-            if (ch.* == '/' or ch.* == '\\') ch.* = '_';
-        }
+        const sub = io.path.safe_name(al, m).!;
         argv.push(al, fmt.alloc_print(al, $"--out-dir={opts.out_dir}/members/{sub}").!).!;
         argv.push(al, fmt.alloc_print(al, $"--cache-dir={opts.out_dir}/cache").!).!;
         for (args) |x| {

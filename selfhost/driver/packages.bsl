@@ -22,17 +22,13 @@ import ..load;
 
 const hash_prefix = "sha256-";
 
-// 外部包的仓库：BASALT_PKGS_DIR，不然 Windows 是 %LOCALAPPDATA%\basalt\pkgs、Linux 是 ~/.local/share/basalt/pkgs
+// 外部包的仓库：BASALT_PKGS_DIR，不然是用户的数据目录（io.path.app_dir）下的 pkgs
 pub fn store_dir(a: mem.Allocator) []const u8 {
     if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
         if (v.len > 0) return v;
     }
-    if (builtin.os == .windows) {
-        if (process.env_var(a, "LOCALAPPDATA") catch null) |v| return io.path.join(a, io.path.join(a, v, "basalt").!, "pkgs").!;
-    } else {
-        if (process.env_var(a, "HOME") catch null) |v| return io.path.join(a, io.path.join(a, v, ".local/share/basalt").!, "pkgs").!;
-    }
-    return "basalt-pkgs";
+    const d = io.path.app_dir(a, .data, "basalt").! orelse return "basalt-pkgs";
+    return io.path.join(a, d, "pkgs").!;
 }
 
 // 哈希 → 仓库里的目录；哈希的样子不对是空串

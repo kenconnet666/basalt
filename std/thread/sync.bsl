@@ -217,7 +217,7 @@ pub const SpinLock = struct {
         while (true) {
             if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) break;
             for (0..backoff) |_| #spin_hint();
-            if (backoff < 1024) backoff *= 2 else yield_cpu();
+            if (backoff < 1024) backoff *= 2 else sys.yield_cpu();
         }
         set_owner(&self.owner);
         return .{ .l = self };
@@ -264,7 +264,7 @@ pub const TicketLock = struct {
             spins += 1;
             if (spins >= 1024) {
                 spins = 0;
-                yield_cpu();
+                sys.yield_cpu();
             }
         }
         lockhooks.post_lock(self, 0);
@@ -595,14 +595,6 @@ pub const QueueLock = struct {
         if (#atomic_rmw(&succ.wait, .xchg, 0, .release) == 2) futex_wake(&succ.wait, false);
     }
 };
-
-fn yield_cpu() void {
-    if (builtin.os == .windows) {
-        _ = SwitchToThread();
-    } else {
-        _ = sched_yield();
-    }
-}
 
 // ---------------------------------------------------------------- RwLock
 
@@ -1515,7 +1507,5 @@ pub const RwLocked(T: type, L: type = RwLock) = struct {
 extern fn WaitOnAddress(addr: *const u32, compare: *const u32, size: usize, ms: u32) i32;
 extern fn WakeByAddressSingle(addr: *const u32) void;
 extern fn WakeByAddressAll(addr: *const u32) void;
-extern fn SwitchToThread() i32;
 
 // Linux
-extern fn sched_yield() i32;

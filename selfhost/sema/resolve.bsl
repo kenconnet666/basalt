@@ -15,6 +15,7 @@
 
 import std.core.mem;
 import std.core.fmt;
+import std.io;
 import std.core.collections.{List};
 import ..syntax.ast;
 import .hir;
@@ -114,7 +115,7 @@ fn pick_exported(c: *Checker, units: []const u32, name: []const u8, at: Span, ve
             if (!c.ambiguous.put(c.al(), name).!) {
                 const first = display_of(c.w, hit_unit);
                 const second = display_of(c.w, u);
-                const stem = path_stem(second);
+                const stem = io.path.stem(second);
                 c.err("S003", at, fmt.alloc_print(c.al(), $"'{name}' is ambiguous: both {first} and {second} {verb} it; import the one you mean (e.g. 'import .{stem}.{{{name}}};')").!);
             }
             return h;
@@ -128,20 +129,6 @@ fn pick_exported(c: *Checker, units: []const u32, name: []const u8, at: Span, ve
 fn display_of(w: *World, unit: u32) []const u8 {
     const u = &w.prog.units.items[unit];
     return if (u.path.len != 0) u.path else u.prefix;
-}
-
-// 路径的文件名去掉扩展名（a/b/geo.bsl → geo）
-fn path_stem(p: []const u8) []const u8 {
-    var b: usize = 0;
-    for (p, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') b = i + 1;
-    }
-    const file = p[b..];
-    var e = file.len;
-    for (file, 0..) |ch, i| {
-        if (ch == '.' and i > 0) e = i;
-    }
-    return file[0..e];
 }
 
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）

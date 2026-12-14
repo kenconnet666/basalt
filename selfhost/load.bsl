@@ -792,7 +792,7 @@ pub const Program = struct {
                 _ = self.std_module("diag", "fuzz.bsl");
             }
             // 源码里有 async：把 std.heap 读进来（协程的帧从它要）
-            if (!self.frames and mentions_word(self.units.items[i].text, "async")) {
+            if (!self.frames and self.units.items[i].text.contains_word("async")) {
                 self.frames = true;
                 _ = self.std_module("heap", "index.bsl");
             }
@@ -1243,31 +1243,10 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
 
 // 源码里有没有 d64 / d128 / d256 / d512 这几个名字（前后不连着字母、数字、_）
 fn mentions_decimal(text: []const u8) bool {
-    var i: usize = 0;
-    while (i + 3 <= text.len) : (i += 1) {
-        if (text[i] != 'd' or (i > 0 and word_char(text[i - 1]))) continue;
-        const rest = text[i + 1 ..];
-        for ([_][]const u8{ "64", "128", "256", "512" }) |w| {
-            if (rest.starts_with(w) and (rest.len == w.len or !word_char(rest[w.len]))) return true;
-        }
+    for ([_][]const u8{ "d64", "d128", "d256", "d512" }) |w| {
+        if (text.contains_word(w)) return true;
     }
     return false;
-}
-
-// text 里有没有单独的一个词 w（前后不是标识符的字）
-fn mentions_word(text: []const u8, w: []const u8) bool {
-    var from: usize = 0;
-    while (text[from..].index_of(w)) |k| {
-        const at = from + k;
-        const end = at + w.len;
-        if ((at == 0 or !word_char(text[at - 1])) and (end == text.len or !word_char(text[end]))) return true;
-        from = at + 1;
-    }
-    return false;
-}
-
-fn word_char(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
 }
 
 // // #only: 写的不是这个平台

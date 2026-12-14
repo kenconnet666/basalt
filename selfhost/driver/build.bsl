@@ -181,9 +181,9 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             io.eprintln("error: building for Android needs the Android NDK: set ANDROID_NDK_HOME to it");
             return .{ .ok = false };
         };
-        tc.lld = sibling_of(al, own_clang, if (builtin.os == .windows) "ld.lld.exe" else "ld.lld");
+        tc.lld = io.path.sibling(al, own_clang, if (builtin.os == .windows) "ld.lld.exe" else "ld.lld").!;
         const flags = mem.alloc(al, []const u8, 1).!;
-        flags[0] = fmt.alloc_print(al, $"--sysroot={sibling_of(al, ndk_clang, "../sysroot")}").!;
+        flags[0] = fmt.alloc_print(al, $"--sysroot={io.path.sibling(al, ndk_clang, "../sysroot").!}").!;
         reader_flags = flags;
         tc.clang = ndk_clang;
     }
@@ -1448,15 +1448,6 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         return run_tool(al, &.{ dsymutil, exe }, "collecting the debug info (dsymutil)");
     }
     return true;
-}
-
-// path（一个文件）所在的目录里的 name（name 可以带 ../）
-fn sibling_of(al: mem.Allocator, path: []const u8, name: []const u8) []const u8 {
-    var cut: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/' or ch == '\\') cut = i + 1;
-    }
-    return fmt.alloc_print(al, $"{path[0..cut]}{name}").!;
 }
 
 // 包里的 C / C++（syntax.md 第 17.1 节；同 C++ 版的 c_sources）：export 的头文件（out/include/包名.h；"hooks" 时 basalt_std.h 和

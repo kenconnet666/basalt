@@ -22,6 +22,7 @@ debug 档的检查（都 panic）：放回的指针不是块的开头、放回�
 *//
 
 import builtin;
+import std.sys;
 import std.sys.posix;
 import std.core.prof;
 import std.core.mem.{Allocator};
@@ -56,20 +57,12 @@ var free_committed: usize = 0; // 没分出去、还提交着的页
 
 fn lock() void {
     while (#atomic_rmw(&arena_lock, .xchg, 1, .acquire) != 0) {
-        while (#atomic_load(&arena_lock, .relaxed) != 0) yield_cpu();
+        while (#atomic_load(&arena_lock, .relaxed) != 0) sys.yield_cpu();
     }
 }
 
 fn unlock() void {
     #atomic_store(&arena_lock, 0, .release);
-}
-
-fn yield_cpu() void {
-    if (builtin.os == .windows) {
-        _ = SwitchToThread();
-    } else {
-        _ = sched_yield();
-    }
 }
 
 // 向系统要一个区（拿着锁调）：Windows 上保留的地址按 64 KB 对齐，Linux 上多要一页再往上取整
@@ -466,10 +459,8 @@ const page_readwrite: u32 = 0x04;
 
 extern fn VirtualAlloc(addr: ?*anyopaque, size: usize, kind: u32, protect: u32) ?*anyopaque;
 extern fn VirtualFree(addr: *anyopaque, size: usize, kind: u32) i32;
-extern fn SwitchToThread() i32;
 @link_name("bs_mmap") extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 经运行时（64 位的 off_t）；地址当整数：MAP_FAILED 是 -1
 extern fn madvise(addr: *anyopaque, len: usize, advice: i32) i32;
-extern fn sched_yield() i32;
 
 // ---------------------------------------------------------------- 协程的帧（拆包时从 std.core.co 挪过来：要 Gpa 的线程堆）
 

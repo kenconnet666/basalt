@@ -9,6 +9,7 @@ started / ok / failed 事件（编辑器的测试视图读，格式同 Rust 的 
 *//
 
 import std.core.mem;
+import std.core.text.diff;
 import std.io;
 import std.core.c;
 import std.core.fmt;
@@ -46,7 +47,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) any
     snapshots_taken += 1;
     const dir = snapshot_dir(a, key);
     defer mem.free(a, dir);
-    const name = safe_name(a, current_test);
+    const name = io.path.safe_name(a, current_test).!;
     defer mem.free(a, name);
     const path = fmt.alloc_print(a, $"{dir}/{name}-{snapshots_taken}.txt").!;
     defer mem.free(a, path);
@@ -84,31 +85,12 @@ fn snapshot_dir(a: mem.Allocator, key: []const u8) []u8 {
     return fmt.alloc_print(a, $"{key[0..cut]}__snapshots__/{stem}").!;
 }
 
-// 测试名里文件名放不下的字符换成 _（中文照原样）
-fn safe_name(a: mem.Allocator, name: []const u8) []u8 {
-    const out = mem.alloc(a, u8, name.len).!;
-    for (name, 0..) |ch, i| {
-        const bad = ch < 0x20 or ch == '/' or ch == '\\' or ch == ':' or ch == '*' or ch == '?' or ch == '"' or ch == '<' or ch == '>' or ch == '|' or ch == ' ';
-        out[i] = if (bad) '_' else ch;
-    }
-    return out;
-}
-
-// 从第一个不一样的行起，各打至多 8 行（- 是存着的、+ 是这次的）
+// 存着的（-）和这次的（+）按行的差异（统一格式，前后带 2 行；超过 40 行的只打前面的）
 fn print_diff(old: []const u8, new: []const u8) void {
-    var first: usize = 0;
-    var oi = old.lines();
-    var ni = new.lines();
-    while (true) {
-        const ol = oi.next();
-        const nl = ni.next();
-        if (ol == null and nl == null) return;
-        if (ol == null or nl == null or ol.? != nl.?) break;
-        first += 1;
-    }
-    io.println($"  first difference at line {first + 1}:");
-    print_lines("  - ", old, first, 8);
-    print_lines("  + ", new, first, 8);
+    const a = mem.c_allocator();
+    const d = diff.unified(a, old, new, 2) catch return;
+    defer mem.free(a, d);
+    print_lines("  ", d, 0, 40);
 }
 
 fn print_lines(prefix: []const u8, text: []const u8, from: usize, count: usize) void {

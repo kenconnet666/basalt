@@ -112,6 +112,23 @@ pub fn contains(s: []const u8, needle: []const u8) bool {
     return index_of(s, needle) != null;
 }
 
+// 有没有 w 这个完整的词：前后不连着名字里的字（字母、数字、_、非 ASCII 的字节）。"a d64 b".contains_word("d64") 是真，"d640" 里没有
+pub fn contains_word(s: []const u8, w: []const u8) bool {
+    if (w.len == 0) return false;
+    var from: usize = 0;
+    while (index_of(s[from..], w)) |k| {
+        const at = from + k;
+        const end = at + w.len;
+        if ((at == 0 or !word_byte(s[at - 1])) and (end == s.len or !word_byte(s[end]))) return true;
+        from = at + 1;
+    }
+    return false;
+}
+
+fn word_byte(c: u8) bool {
+    return ascii.is_ident(c) or c >= 0x80;
+}
+
 // 出现了几次（不重叠地数；空的一段不数）
 pub fn count(s: []const u8, needle: []const u8) usize {
     var n: usize = 0;

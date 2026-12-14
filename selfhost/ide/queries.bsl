@@ -311,19 +311,6 @@ pub fn references(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32,
 
 // ---------------------------------------------------------------- 参数提示
 
-// UTF-8 的一段是几个位置单位（LSP 的参数位置按协商的编码数）
-fn units_in(s: []const u8, enc: Encoding) u32 {
-    var n: u32 = 0;
-    for (s) |c| {
-        if ((c & 0xC0) == 0x80) {
-            if (enc == .utf8) n += 1;
-            continue;
-        }
-        n += if (enc == .utf16 and c >= 0xF0) 2 else 1;
-    }
-    return n;
-}
-
 // cur 是文档现在的文字（可能比分析新），offset 在它里面；analyzed 是分析里这个文档的模块
 pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur: []const u8, offset0: u32, enc: Encoding) ?protocol.SignatureHelp {
     // 光标往前找没配对的 (：同一层的逗号数就是第几个参数（字符串里的括号不管：少见，错了只是提示不准）
@@ -373,7 +360,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     const d = doc.doc_before(a, &lines, n.span.begin);
     var params: List(protocol.ParameterInformation) = .{};
     for (fd.params, 0..) |p, j| {
-        var info = protocol.ParameterInformation{ .label = .{ .value1 = .{ units_in(label[0..ranges.items[j][0]], enc), units_in(label[0..ranges.items[j][1]], enc) } } };
+        var info = protocol.ParameterInformation{ .label = .{ .value1 = .{ enc.count(label[0..ranges.items[j][0]]), enc.count(label[0..ranges.items[j][1]]) } } };
         if (d) |dc| {
             if (dc.param(p.name)) |t| info.documentation = .{ .markup_content = .{ .kind = "markdown", .value = t.text } };
         }

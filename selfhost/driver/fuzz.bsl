@@ -16,7 +16,6 @@ import std.io.process;
 import std.core.collections.{List};
 import ..sema.hir;
 import ..sema.checker.{World};
-import ..codegen.emit;
 import ..codegen.toolchain;
 
 // 选模糊测试块：名字里有 part 的那一个（part 空的时只能有一个）；没有或者有几个时报错、列出来
@@ -59,7 +58,7 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *List([]const 
 // 跑：返回 libFuzzer 的退出码（找到崩溃是 77），起不来是 -1
 pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8, extra: []const []const u8, capture: ?*List(u8)) i32 {
     var blk = io.blocking();
-    const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{emit.fuzz_dir_name(al, name)}").!;
+    const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{io.path.safe_name(al, name).!}").!;
     io.blocking().make_path(corpus) catch {};
     io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
     io.blocking().make_path(artifacts) catch {};

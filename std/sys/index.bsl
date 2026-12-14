@@ -12,6 +12,17 @@ import std.core.fmt;
 pub import .posix;
 
 extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
+extern fn SwitchToThread() i32;
+extern fn sched_yield() i32;
+
+// 让出 CPU（让别的就绪线程先跑）：自旋等不到时用（std.heap、std.thread 的锁、thread.yield_now）
+pub fn yield_cpu() void {
+    if (builtin.os == .windows) {
+        _ = SwitchToThread();
+    } else {
+        _ = sched_yield();
+    }
+}
 
 const Stderr = struct {
     pub fn write(self: *Stderr, bytes: []const u8) io.Error!void {
