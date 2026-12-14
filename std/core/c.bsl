@@ -10,12 +10,15 @@ pub const c_int = i32;
 pub const c_uint = u32;
 pub const c_longlong = i64;
 pub const c_ulonglong = u64;
-pub const c_long = CLong(true); // Windows 是 32 位、Linux 是 64 位
+pub const c_long = CLong(true); // 按数据模型：Windows（LLP64）和 32 位的目标（ILP32）是 32 位，别的 64 位 Unix（LP64）是 64 位
 pub const c_ulong = CLong(false);
 
 fn CLong(comptime signed: bool) type {
-    if (builtin.os == .windows) return if (signed) i32 else u32;
-    return if (signed) i64 else u64;
+    if (builtin.os == .windows or #size_of(usize) == 4) {
+        return if (signed) i32 else u32;
+    } else {
+        return if (signed) i64 else u64;
+    }
 }
 
 // C 的字符串 → 切片（长度不含结尾的 0，不拷贝；结果还能当 [:0]const u8 交回给 C）
@@ -36,4 +39,9 @@ pub fn dupe_z(a: mem.Allocator, s: []const u8) mem.Error![:0]u8 {
 // 放掉 dupe_z 给的（连结尾的 0）
 pub fn free_z(a: mem.Allocator, s: [:0]const u8) void {
     mem.free(a, s.ptr[0 .. s.len + 1]);
+}
+
+test "C 的 long 按数据模型：Windows、32 位的目标 4 字节，别的 64 位 Unix 8 字节" {
+    const want: usize = if (builtin.os == .windows) 4 else #size_of(usize);
+    try #expect(#size_of(c_long) == want and #size_of(c_ulong) == want);
 }
