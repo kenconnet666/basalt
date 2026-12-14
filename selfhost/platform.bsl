@@ -12,7 +12,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64 }; // riscv64：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
+pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64 }; // riscv64、loongarch64：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
 pub const Target = struct {
@@ -39,6 +39,10 @@ pub const Target = struct {
                 .android => "riscv64-linux-android35", // 安卓的 riscv64 从 API 35 起（parse 还不认它）
                 .windows, .macos => "riscv64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
+            .loongarch64 => switch (self.os) {
+                .linux => "loongarch64-linux-gnu",
+                .android, .windows, .macos => "loongarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+            },
         };
     }
 
@@ -49,6 +53,7 @@ pub const Target = struct {
             .x86_64 => if (self.os == .android) "x86-64-v2" else "x86-64-v3", // 安卓 x86_64 的 ABI 只保证到 SSE4.2、POPCNT（模拟器常没有 AVX2）
             .aarch64 => if (self.os == .macos) "apple-m1" else "generic", // Apple Silicon 最老的是 M1
             .riscv64 => "generic-rv64", // 本身不带扩展：RV64GC 的扩展在 features 里
+            .loongarch64 => "loongarch64", // LA64 的基线（64 位、非对齐访存、双精度浮点）；LSX / LASX 向量扩展不算进去
         };
     }
 
@@ -57,6 +62,7 @@ pub const Target = struct {
             .x86_64 => if (self.os == .android) "-march=x86-64-v2" else "-march=x86-64-v3",
             .aarch64 => if (self.os == .macos) "-mcpu=apple-m1" else "-march=armv8-a",
             .riscv64 => "-march=rv64gc", // clang 按它定 lp64d 的 ABI（Linux 的发行版都是这一档）
+            .loongarch64 => "-march=loongarch64", // 写明：新的 clang 默认带 LSX
         };
     }
 
@@ -66,15 +72,22 @@ pub const Target = struct {
         return switch (self.arch) {
             .x86_64, .aarch64 => "",
             .riscv64 => "+64bit,+m,+a,+f,+d,+c,+zicsr,+zifencei",
+            .loongarch64 => "+64bit,+f,+d,+ual",
         };
     }
 
-    // 调用约定的名字（LLVM 的 target-abi）：只有 riscv64 要写
+    // 调用约定的名字（LLVM 的 target-abi）：riscv64、loongarch64 要写
     pub fn abi(self: Target) [*:0]const u8 {
         return switch (self.arch) {
             .x86_64, .aarch64 => "",
-            .riscv64 => "lp64d",
+            .riscv64, .loongarch64 => "lp64d",
         };
+    }
+
+    // 16 字节的原子要 libatomic（__atomic_*_16）：基础指令集没有 128 位的比较交换（riscv64 要 Zacas、loongarch64 的 sc.q 是选配），
+    // 同 gcc 在这两个架构上自己带的 --as-needed -latomic
+    pub fn needs_libatomic(self: Target) bool {
+        return self.os == .linux and (self.arch == .riscv64 or self.arch == .loongarch64);
     }
 
     // 架构的名字（builtin.arch、用例的 #only、报错里用）
@@ -83,6 +96,7 @@ pub const Target = struct {
             .x86_64 => "x86_64",
             .aarch64 => "aarch64",
             .riscv64 => "riscv64",
+            .loongarch64 => "loongarch64",
         };
     }
 
@@ -159,6 +173,10 @@ pub const Target = struct {
                 .android => "riscv64-android",
                 .windows, .macos => "riscv64-unknown",
             },
+            .loongarch64 => switch (self.os) {
+                .linux => "loongarch64-linux",
+                .android, .windows, .macos => "loongarch64-unknown",
+            },
         };
     }
 
@@ -189,6 +207,8 @@ const arm_m1 = arm_n1 ++ [_][]const u8{ "sha3", "jscvt", "fcma" }; // Apple M1
 const arm_n2 = arm_n1 ++ [_][]const u8{ "sha3", "sve", "sve2", "bf16", "i8mm" }; // Neoverse N2（armv9）
 // riscv64：RV64GC（Linux 的发行版的基线；向量扩展 V 不算进去）
 const rv64gc = [_][]const u8{ "64bit", "m", "a", "f", "d", "c", "zicsr", "zifencei" };
+// loongarch64：LA64 的基线（向量扩展 LSX / LASX 不算进去）
+const la64 = [_][]const u8{ "64bit", "f", "d", "ual" };
 
 // 目标的默认档（不写 --cpu 时）
 pub fn default_cpu(t: Target) Cpu {
@@ -217,6 +237,10 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
         .riscv64 => {
             if (name == "generic-rv64" or name == "rv64gc") return .{ .name = "generic-rv64", .flag = "-march=rv64gc", .features = &rv64gc, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &rv64gc, .vector_bits = 128 };
+        },
+        .loongarch64 => {
+            if (name == "loongarch64") return .{ .name = "loongarch64", .flag = "-march=loongarch64", .features = &la64, .vector_bits = 128 };
+            return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &la64, .vector_bits = 128 };
         },
     }
 }
@@ -258,7 +282,7 @@ fn span_z(p: [*:0]const u8) []const u8 {
 
 // 编译器自己跑的平台：不写 --target 时的目标
 // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
-pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
+pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
 
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
@@ -271,9 +295,9 @@ pub fn parse(s: []const u8) ?Target {
     }
     var parts = s.split("-");
     const first = parts.next() orelse return null;
-    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else return null;
+    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else return null;
     while (parts.next()) |p| {
-        if (arch == .riscv64 and p != "linux") continue; // riscv64 只做 Linux
+        if ((arch == .riscv64 or arch == .loongarch64) and p != "linux") continue; // riscv64、loongarch64 只做 Linux
         if (p == "windows") return .{ .arch, .os = .windows };
         if (p == "linux") return .{ .arch, .os = .linux };
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };
@@ -288,6 +312,7 @@ test "平台：--target 的写法" {
     try #expect(parse("x86_64-linux").?.name() == "x86_64-linux");
     try #expect(parse("riscv64-linux-gnu").?.eql(.{ .arch = .riscv64, .os = .linux }));
     try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
+    try #expect(parse("loongarch64-linux-gnu").?.name() == "loongarch64-linux");
     try #expect(parse("x86_64-apple-darwin").?.eql(.{ .arch = .x86_64, .os = .macos }));
     try #expect(parse("arm64-apple-macosx13.0").?.name() == "aarch64-macos");
     try #expect(parse("x86_64-freebsd") == null);

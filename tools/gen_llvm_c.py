@@ -21,7 +21,7 @@ KEYWORDS = set("and as async await break catch comptime const continue defer dis
                "false fn for if import inline interface null opaque or orelse pub return struct switch threadlocal true try "
                "undefined union unreachable var while yield type test".split())
 
-OPTIONAL_TARGETS = ("RISCV",)
+OPTIONAL_TARGETS = ("RISCV", "LoongArch")
 optional = set()  # 取不到也行的函数（字段是 ?*fn，load 不因为它失败）
 
 
@@ -268,8 +268,8 @@ def main():
         fns.append((name, ps, rt))
 
     # Target.h 里用宏（LLVM_TARGET）生成的初始化函数：脚本看不到，照我们支持的目标（selfhost/platform.bsl 的 Arch）手写。
-    # 可选的目标（RISCV：Windows 的 llvm-mingw 的 libLLVM 只带 X86 / ARM / AArch64 / NVPTX）取不到是 null，载 LLVM 不因为它失败
-    for arch in ("X86", "AArch64", "RISCV"):
+    # 可选的目标（RISCV、LoongArch：Windows 的 llvm-mingw 的 libLLVM 只带 X86 / ARM / AArch64 / NVPTX）取不到是 null，载 LLVM 不因为它失败
+    for arch in ("X86", "AArch64") + OPTIONAL_TARGETS:
         for part in ("TargetInfo", "Target", "TargetMC", "AsmPrinter", "AsmParser", "Disassembler"):
             name = "LLVMInitialize" + arch + part
             if name not in seen:

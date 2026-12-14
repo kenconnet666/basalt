@@ -66,6 +66,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
                     e.panic("fixed-point overflow", x.span);
                 }
             }
+            if (it.op == .div_fix and e.opts.platform.arch == .loongarch64) return .{ .a = div_fix_expanded(e, a0.?, b1, scale, sg) };
             const name = switch (it.op) {
                 .mul_fix => if (sg) "llvm.smul.fix" else "llvm.umul.fix",
                 .div_fix => if (sg) "llvm.sdiv.fix" else "llvm.udiv.fix",
@@ -143,7 +144,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
                 .x86_64 => add_target_feature(e, "+pclmul"),
                 .aarch64 => add_target_feature(e, "+aes"),
-                .riscv64 => {}, // Zbc 不在 RV64GC 里：LLVM 自己展开
+                .riscv64, .loongarch64 => {}, // Zbc 不在 RV64GC 里、LoongArch 没有：LLVM 自己展开
             };
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
@@ -260,6 +261,25 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
 }
 
 // 有符号的符号扩展、无符号的补 0
+// 定点的除法自己展开（同 LLVM 的 expandFixedPointDiv：向下取整）：拓宽到两倍位宽、左移 scale 位再除，有符号的异号又除不尽时商减一，截回原宽度。
+// loongarch64 上用它：LLVM 展开 llvm.sdiv.fix 时在合法化以后造 sdivrem 节点，LoongArch 后端选不了指令（Cannot select: sdivrem，2026-12-14）；
+// 分开的 sdiv / srem 没有这个问题
+fn div_fix_expanded(e: *Emitter, a: *llvm.Value, b: *llvm.Value, scale: u32, sg: bool) *llvm.Value {
+    const api = e.api;
+    const ty = api.type_of(a);
+    const wt = e.int_t(2 * api.get_int_type_width(ty));
+    const num = api.build_shl(e.b, widen(e, a, wt, sg), api.const_int(wt, scale, 0), "");
+    const den = widen(e, b, wt, sg);
+    if (!sg) return api.build_trunc(e.b, api.build_u_div(e.b, num, den, ""), ty, "");
+    const q = api.build_s_div(e.b, num, den, "");
+    const r = api.build_s_rem(e.b, num, den, "");
+    const zero = api.const_null(wt);
+    const inexact = api.build_i_cmp(e.b, .ne, r, zero, "");
+    const opposite = api.build_xor(e.b, api.build_i_cmp(e.b, .slt, num, zero, ""), api.build_i_cmp(e.b, .slt, den, zero, ""), "");
+    const down = api.build_z_ext(e.b, api.build_and(e.b, inexact, opposite, ""), wt, "");
+    return api.build_trunc(e.b, api.build_sub(e.b, q, down, ""), ty, "");
+}
+
 fn widen(e: *Emitter, v: *llvm.Value, to: *llvm.Type, sg: bool) *llvm.Value {
     return if (sg) e.api.build_s_ext(e.b, v, to, "") else e.api.build_z_ext(e.b, v, to, "");
 }
@@ -322,7 +342,7 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         switch (e.opts.platform.arch) {
             .x86_64 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
-            .riscv64 => {}, // pause 是 Zihintpause，不在 RV64GC 里：什么都不发
+            .riscv64, .loongarch64 => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch 没有：什么都不发
         }
         return .{};
     }
@@ -386,7 +406,7 @@ fn from_mem(e: *Emitter, m: *llvm.Value, mt: *llvm.Type, vt: *llvm.Type) *llvm.V
 
 // #cpu_supports("avx2")：compiler-rt / libgcc 启动时填的 __cpu_model.features[0] 和 __cpu_features2[0..3]（同 clang 的 __builtin_cpu_supports）
 pub fn cpu_supports(e: *Emitter, feature: []const u8) *llvm.Value {
-    if (e.opts.platform.arch == .riscv64) return e.bool_const(false); // 还没问 riscv_hwprobe（移植中）：RV64GC 以外的当没有
+    if (e.opts.platform.arch == .riscv64 or e.opts.platform.arch == .loongarch64) return e.bool_const(false); // 还没问 riscv_hwprobe / LoongArch 的 HWCAP（移植中）：基线以外的当没有
     if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；runtime/basalt_rt.c 的 bs_cpu_has_arm）
         const id = arm_feature_index(feature) orelse return e.bool_const(false);
         const i32_t = e.int_t(32);
