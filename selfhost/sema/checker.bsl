@@ -153,6 +153,15 @@ pub const Options = struct {
     index: ?*code_index.CodeIndex = null, // LSP：顺手记索引（sema/code_index.bsl）
     probe: ?*code_index.Probe = null, // LSP 的补全：记下探针处能写的名字
     test_modules: []const bool = &.{}, // 测试构建里要哪些模块的 test 块（空的是全部）
+    // #gpu_module("k.bsl") 的计算核模块怎么编（syntax.md 第 19.2 节）：驱动给的钩子按 spirv-vulkan 另起一次构建、给 .spv 的字节；
+    // 没有钩子（LSP、basalt check）时不编，值是空的
+    gpu_build: ?GpuHook = null,
+};
+
+// #gpu_module 的钩子：(ctx, 计算核模块的路径, 结果的分配器) → .spv 的字节；编不过的是 null（构建自己打出诊断）
+pub const GpuHook = struct {
+    ctx: *anyopaque,
+    f: *fn (*anyopaque, []const u8, mem.Allocator) ?[]const u8,
 };
 
 // ---------------------------------------------------------------- 整个程序

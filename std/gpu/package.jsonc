@@ -1,5 +1,8 @@
-// std.gpu（docs/std.md 第 0.3 节、syntax.md 第 19.2 节）：GPU 的计算核里用的（存储缓冲、线程号、屏障），以后加宿主那边载 Vulkan、下发的；
-// 只依赖 std.core（宿主那边要 std.sys 时再加）
+// std.gpu（docs/std.md 第 0.3 节、syntax.md 第 19.2 节）：GPU 的计算核里用的（存储缓冲、线程号、屏障，index.bsl）、
+// 宿主那边经 Vulkan 下发的（host.bsl、vulkan.bsl：运行时载 Vulkan 的加载器）；依赖 std.core、std.sys（动态库）
 {
   "name": "std.gpu",
+  "deps": {
+    "std.sys": { "path": "../sys" },
+  },
 }

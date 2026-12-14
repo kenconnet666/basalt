@@ -209,7 +209,7 @@ pub const builtin_names = [_][]const u8{
     // 类型和编译期
     "TypeOf", "type_name", "type_kind", "size_of", "align_of", "offset_of", "bits", "is_signed", "elem", "fields", "field",
     "has_field", "union_init", "has_method", "has_default", "return_type", "is_constant", "zero", "tag_name", "error_name", "src",
-    "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
+    "compile_error", "compile_error_at", "eval_quota", "error_code", "embed_file", "gpu_module", "Struct", "Union", "Enum", "StructField", "EnumField", "hash",
     "attr", "attrs", "decls", "params", "doc", "Decl", "DeclKind", "Param", "parts", "hole", "Part", "write",
     // 运算和转换
     "checked_add", "checked_sub", "checked_mul", "ctz", "clz", "pop_count", "min", "max", "abs", "bit_reverse", "byte_swap",
@@ -441,6 +441,27 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         };
         b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, text }).!;
         return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = text });
+    }
+    if (name == "gpu_module") { // #gpu_module("k.bsl")：那个模块按 spirv-vulkan 编成的 .spv 的字节（syntax.md 第 19.2 节：构建时编、嵌进程序）
+        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+        const pe = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
+        if (is_err(pe.ty)) return error_expr(b, s);
+        if (pe.data != .str) {
+            rep(b, "S019", args[0].span, $"the path must be known at compile time");
+            return error_expr(b, s);
+        }
+        const path = io.path.sibling(b.al(), b.x.c.src().path, pe.data.str).!; // 相对源文件；绝对路径照用
+        if (!io.exists(io.blocking(), path)) {
+            rep(b, "S004", args[0].span, $"cannot read '{path}'");
+            return error_expr(b, s);
+        }
+        const hook = b.x.c.w.opts.gpu_build orelse return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "" }); // 只检查：不编
+        const spv = hook.f(hook.ctx, path, b.x.c.w.a) orelse {
+            rep(b, "S004", args[0].span, $"the GPU module '{pe.data.str}' doesn't build (its errors are above)");
+            return error_expr(b, s);
+        };
+        b.x.c.w.embedded.append_slice(b.x.c.w.a, &.{ path, spv }).!; // 计算核改了，宿主跟着重新生成（同 #embed_file）
+        return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = spv });
     }
     if (name == "trunc" and args.len == 2) { // #trunc(T, x)：截掉高位，不查
         const t = resolve_type(b.ctx(), args[0]);

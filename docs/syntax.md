@@ -2730,7 +2730,7 @@ GPU 的代码写在**单独的模块**里、`--target=` 编，宿主经 std 加�
 下面的细节是自己定的（照 clang 把 HLSL 的计算着色器编成 Vulkan 的 SPIR-V 的做法：入口、线程号、资源、共享内存、屏障的 IR 都照它）：
 
 ```zig
-// kernels.bsl：basalt build kernels.bsl --target=spirv-vulkan → kernels.spv
+// kernels.bsl：宿主的 #gpu_module("kernels.bsl") 构建时把它编成 .spv、嵌进程序（单独编：basalt build kernels.bsl --target=spirv-vulkan）
 import std.gpu;
 
 @shared var tile: [64]f32 = undefined;                       // 工作组共享（Workgroup）
@@ -2745,8 +2745,8 @@ pub fn reverse_scale(out: gpu.RwBuffer(f32), src: gpu.Buffer(f32), k: f32) void 
 }
 
 // 宿主（普通的 basalt 程序）
-const kern = try gpu.Kernel.load(&dev, "kernels.spv", "reverse_scale");
-try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
+var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
+try k.dispatch(.{ out, src, 2.0 }, .{ n / 64, 1, 1 });       // 2.0 进 push constant：第三步
 ```
 
 | basalt | IR / SPIR-V |
@@ -2768,20 +2768,25 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 - 计算核的模块**构建时自动编、嵌进程序**（用户 2026-12-14 定）：宿主的代码里 `const kernels = #gpu_module("kernels.bsl");`（路径相对这个文件），
   构建宿主时编译器另把那个模块按 `spirv-vulkan` 编成 `.spv`、把字节嵌进程序（同 `#embed_file`：改了它宿主跟着重编，进构建的指纹），
   值是 `[]const u8`；不用另跑一遍 `--target=spirv-vulkan`、不用在运行时找文件。
-- 宿主那边的 `std.gpu`（Vulkan 1.3 的计算：选设备、缓冲、按 `.spv` 建管线、描述符集和 push constant、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调
-  （`sys.Library` 运行时载，载不到时 `Device.init` 报 `error.no_vulkan`；绑定手写，只要计算用到的几十个函数）：
+- 宿主那边的 `std.gpu`（`std/gpu/host.bsl`：Vulkan 1.3 的计算——选设备、缓冲、按 `.spv` 建管线、描述符集、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调
+  （`sys.Library` 运行时载，载不到时 `Device.init` 报 `error.no_vulkan`；绑定在 `std/gpu/vulkan.bsl`，照 Khronos 的 `vulkan_core.h` 手写计算用到的四十几个函数）：
 
   ```basalt
-  var dev = try gpu.Device.init(a);
+  var dev = try gpu.Device.init(a);                       // 第一个有计算队列的 GPU
   defer dev.deinit();
-  var out = try dev.buffer(f32, n);
+  var out = try dev.buffer(f32, n);                       // gpu.DeviceBuffer(f32)：宿主看得见的显存，out.items 直接读写
   defer out.deinit();
-  const k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
-  try k.dispatch(.{ &out, &src }, .{ n / 64, 1, 1 });   // 缓冲按 @kernel 参数的先后绑定，下发、等完
+  var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
+  defer k.deinit();
+  try k.dispatch(.{ out, src }, .{ n / 64, 1, 1 });      // 元组按 @kernel 参数的先后绑定（缓冲或者它的指针）；下发、等完
   ```
-- 测试：用例标 `// #tags: gpu`；本机的 Radeon 经 Vulkan 跑，CI 上用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑；有 `spirv-val` 时先验一遍出码。
-- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；② 宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例；
-  ③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
+
+  自己定的：缓冲先只做宿主看得见、不用刷新的（`HOST_VISIBLE | HOST_COHERENT`），宿主直接读写、不另拷；管线在第一次下发时按缓冲的个数建、以后照用；
+  下发一次等一次（录命令、交给队列、等栅栏）。设备上的缓冲叫 `DeviceBuffer`，免得和计算核参数的 `gpu.Buffer` 撞名。
+- 测试：用例标 `// #tags: gpu`（`run/gpu_dispatch`：两个入口、共享内存、再下发一次），载不到 Vulkan 的机器上跳过；本机的 Radeon 经 Vulkan 跑，
+  Linux 上（WSL、GitHub CI 装 `mesa-vulkan-drivers`）用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑。
+- 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；
+  ② `#gpu_module`、宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例（做了）；③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
 
 ### 19.3 嵌入式：裸机（用户 2026-12-14 定写法）
 

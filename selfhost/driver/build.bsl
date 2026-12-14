@@ -80,6 +80,18 @@ pub const Options = struct {
 };
 
 // 查完的钩子：(ctx, 装好的程序, 查完的整个程序或者空的)
+// #gpu_module("k.bsl") 的钩子（syntax.md 第 19.2 节）：计算核的模块在这个进程里按 spirv-vulkan 另编一遍（同一个输出目录、缓存，
+// 没改的不重新生成），读回 .spv 的字节交给检查器（它当常量嵌进程序、记进指纹）。档跟着宿主（debug / release）
+fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const u8 {
+    const self = ctx as *Builder;
+    const opts = self.opts;
+    const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache").!;
+    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").?, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    if (!r.ok) return null;
+    defer free_result(self.a, r);
+    return io.read_file(io.blocking(), a, r.exe) catch null;
+}
+
 pub const CheckedHook = struct {
     ctx: *anyopaque,
     f: *fn (*anyopaque, *load.Program, ?*World) void,
@@ -312,6 +324,8 @@ const Builder = struct {
         // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
         if (p.tests) for (p.units.items) |u| self.mine.push(al, !u.lazy).!;
         self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .target = opts.target, .cpu = self.cpu } };
+        // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
+        if (!opts.check_only and !opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
         const w = &self.w;
         w.setup();
         self.tr.begin(al, "check", "");
