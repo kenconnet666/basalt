@@ -466,8 +466,6 @@ const pow5_128 = [651]u128{
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.testing;
-
 test "指数：正负号、数字之间的 _、没有数字和别的字符不认、大的封顶" {
     try #expect(parse_exponent("12", false).? == 12 and parse_exponent("-3", false).? == -3 and parse_exponent("+7", false).? == 7);
     try #expect(parse_exponent("1_0", true).? == 10 and parse_exponent("1_0", false) == null);
