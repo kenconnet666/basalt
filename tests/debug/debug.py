@@ -141,7 +141,11 @@ def main():
         check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
     else:
         print('skip an f80 shows all 64 bits of precision (f80 is x86 only; floats.bsl uses f64 here)')
-    check('an f128 shows its value', t, r'\) q = 0\.3333333333333333333333333333333333')
+    if platform.system() == 'Darwin' and platform.machine().lower() == 'arm64':
+        # 苹果的 lldb 在 arm64 上显示成 (void) q = <Unable to determine byte size.>：那里没有四精度的 C 类型，认不出我们写的 f128（2026-12-14）
+        print('skip an f128 shows its value (Apple lldb on arm64 has no binary128 type for it)')
+    else:
+        check('an f128 shows its value', t, r'\) q = 0\.3333333333333333333333333333333333')
     check('a decimal shows as a decimal (the formatter decodes coefficient, scale and sign)', t, r'\(d128\) d = -12\.5\s')
     check('a #Fixed shows its value (the formatter reads the fraction bits from the type name)', t, r'\(#Fixed\(i32, 16\)\) fx = -1\.25')
 
