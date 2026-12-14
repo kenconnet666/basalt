@@ -925,7 +925,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     const decl = mem.create(b.al(), ast.FnDecl).!;
     decl.* = .{ .name = fmt.alloc_print(b.al(), $"{outer_fn.display}.l{id}").!, .name_span = n.span, .body = lam.body };
     const func = mem.create(b.al(), hir.Function).!;
-    func.* = .{ .decl, .display = decl.name, .symbol = fmt.alloc_print(b.al(), $"{outer_fn.symbol}.l{id}").!, .unit = c.unit };
+    func.* = .{ .decl, .display = decl.name, .symbol = fmt.alloc_print(b.al(), $"{outer_fn.symbol}.l{id}").!, .unit = c.unit, .home = outer_fn.home }; // 跟着所在的函数生成
     var frame = Frame{ .ctx = null, .ctx_type = null };
     var params: List(*hir.Local) = .{};
     var ps: List(*Type) = .{};
@@ -1212,7 +1212,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     const tt = b.tt();
     const sig = f.ty.?.data.function;
     const fn_ = mem.create(b.al(), hir.Function).!;
-    fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn").!, .unit = c.unit, .udas = f.udas }; // 属性跟着（#attr(f, T)）
+    fn_.* = .{ .decl = f.decl, .display = f.display, .symbol = fmt.alloc_print(b.al(), $"{f.symbol}.fn").!, .unit = c.unit, .home = f.home, .udas = f.udas }; // 属性跟着（#attr(f, T)）；跟着原函数生成
     var params: List(*hir.Local) = .{};
     var ps: List(*Type) = .{};
     defer ps.deinit(b.al());

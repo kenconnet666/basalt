@@ -362,7 +362,7 @@ pub const Emitter = struct {
             if (g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
         }
         for (self.w.functions.items) |f| {
-            if (f.unit != unit) continue;
+            if (hir.emit_unit(f) != unit) continue;
             if (f.versions.items.len != 0) { // @target(.{ … }) 的多版本：fn 本身是分派，各版本是各自的函数
                 self.dispatch(f);
                 continue;
@@ -1528,7 +1528,7 @@ pub const Emitter = struct {
 
     // 外部链接：C 的（extern / export）、别的模块的（这里只声明）；其余是 internal（优化器能内联、删掉）
     fn external(self: *Emitter, f: *hir.Function) bool {
-        return f.is_extern or f.is_export or f.unit != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
+        return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
     }
 
     pub fn declare(self: *Emitter, f: *hir.Function) *FnInfo {

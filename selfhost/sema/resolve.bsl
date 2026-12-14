@@ -2053,6 +2053,50 @@ fn has_attr(attrs: []ast.Attr, name: []const u8) bool {
     return false;
 }
 
+// 泛型实例在哪个模块里生成（用户 2026-12-14 定：归到类型参数所在的模块）：实参（泛型函数的类型参数、泛型类型实例的方法的所属类型）里
+// 声明在 std.core 以外的类型，取模块编号最小的那个（装模块的顺序固定，结果也固定）；都是 std.core 的、没有类型实参的照旧在泛型自己的模块。
+// 改一个用户模块只牵动它自己的实例（json.stringify(LspMessage) 跟着 lsp 的模块），不再全堆在泛型的模块里：std.core.fmt.json 攒成过 3.5 MB，
+// release 档改入口模块要等它重跑 ThinLTO 的后端（20 s）
+fn instance_home(c: *Checker, owner: ?*Type, env: ?*hir.Env) ?u32 {
+    var best: ?u32 = null;
+    if (env) |e| {
+        var it = e.iter();
+        while (it.next()) |kv| {
+            if (kv.value == .ty) home_of_type(c, kv.value.ty, &best, 0);
+        }
+    }
+    if (owner) |t| home_of_type(c, t, &best, 0);
+    return best;
+}
+
+fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
+    if (depth > 8) return;
+    const inner: ?*Type = switch (t.data) { // 指针、切片、数组、可选这些：看元素
+        .pointer => |p| p.elem,
+        .slice => |sl| sl.elem,
+        .array => |a| a.elem,
+        .vector => |v| v.elem,
+        .optional => |o| o,
+        .error_union => |eu| eu.payload,
+        else => null,
+    };
+    if (inner) |e| {
+        home_of_type(c, e, best, depth + 1);
+        return;
+    }
+    const n = t.named() orelse return;
+    const std_pkg = c.w.prog.std_package;
+    if (n.unit < c.w.prog.units.items.len and !(std_pkg >= 0 and c.w.prog.units.items[n.unit].package == std_pkg as u32)) {
+        if (best.* == null or n.unit < best.*.?) best.* = n.unit;
+    }
+    if (n.env) |e| { // 泛型类型的实例：再看它的实参
+        var it = e.iter();
+        while (it.next()) |kv| {
+            if (kv.value == .ty) home_of_type(c, kv.value.ty, best, depth + 1);
+        }
+    }
+}
+
 pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Function {
     const c = x.c;
     const func = mem.create(c.al(), hir.Function).!;
@@ -2072,6 +2116,11 @@ pub fn new_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type, listed: bool) *hir.Fu
     if (!f.is_extern and !f.is_export and !is_operator_name(f.name)) { // 类型函数（返回 type）和类型一样用 PascalCase
         const type_fn = is_type_kw(f.ret);
         check_name(c, f.name, c.at(f.name_span), if (type_fn) "type function" else if (owner != null) "method" else "function", type_fn);
+    }
+    if ((owner != null or x.env != null) and !f.is_extern and !f.is_export) { // 泛型的实例：归到类型参数所在的模块里生成
+        if (instance_home(c, owner, x.env)) |h| {
+            if (h != c.unit) func.home = h;
+        }
     }
     if (listed) c.w.functions.push(c.w.a, func).!;
     return func;

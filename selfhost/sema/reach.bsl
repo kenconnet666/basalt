@@ -20,7 +20,7 @@ const Walk = struct {
 
 fn use_fn(k: *const Walk, f: *hir.Function) void {
     if (k.from) |u| {
-        if (f.unit != u) f.used_outside = true;
+        if (hir.emit_unit(f) != u) f.used_outside = true;
     }
     k.visit(f);
 }
@@ -48,7 +48,7 @@ pub fn reach(w: *World, f: *hir.Function) void {
     _ = w.reached.put(w.a, f).!;
     work.push(w.a, f).!;
     while (work.pop()) |g| {
-        walk.from = g.unit;
+        walk.from = hir.emit_unit(g);
         walk_block(&walk, g.body.?);
     }
 }
