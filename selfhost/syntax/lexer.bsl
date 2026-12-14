@@ -621,8 +621,9 @@ const Lexer = struct {
                         return;
                     }
                     self.newline_before = true;
-                } else {
-                    while (self.pos < self.len() and self.s[self.pos] != '\n') self.pos += 1;
+                } else { // 到行尾（按向量找换行）
+                    const rest = self.s[self.pos..];
+                    self.pos += (rest.index_of_byte('\n') orelse rest.len) as u32;
                 }
             } else {
                 return;
@@ -816,8 +817,7 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
     var depth: u32 = 0;
     var ls = open_line;
     while (ls < text.len) {
-        var le = ls;
-        while (le < text.len and text[le] != '\n') le += 1;
+        const le = ls + (text[ls..].index_of_byte('\n') orelse text.len - ls) as u32;
         const m = block_mark(text, ls);
         if (m == .open) {
             depth += 1;
