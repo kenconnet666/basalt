@@ -1074,7 +1074,10 @@ pub const Emitter = struct {
         const gv = self.api.get_named_global(self.m, self.z(g.symbol)) orelse self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
         if (!g.is_extern and !g.is_export) self.own_symbol(gv); // 定义时改成 internal 的，LLVM 换回 default
         self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
-        self.api.set_alignment(gv, #max(self.align_of(t), g.align)); // @align(64)
+        // 本模块定义的按偏好对齐放（同 C 的编译器对变量：i386 上 u64 / f64 的 ABI 对齐是 4、变量按 8，8 字节的原子才不会跨开）；
+        // extern 的是别处定义的，只按 ABI 对齐假设。@align(64) 照写的来
+        const natural = if (g.is_extern) self.align_of(t) else self.api.preferred_alignment_of_type(self.dl, self.mem_type(t));
+        self.api.set_alignment(gv, #max(natural, g.align));
         if (g.is_threadlocal) self.api.set_thread_local(gv, 1);
         self.globals.put(self.a, g, gv).!;
         if (defines) self.define_global(g, gv);

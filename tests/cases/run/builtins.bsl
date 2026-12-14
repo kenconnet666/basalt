@@ -71,7 +71,7 @@ pub fn main() void {
     // 两边都是常数：编译期算出来，结果还是没定类型的常数（能当 #Vector 的长度）
     const scan = #max(16, #min(8, 4));
     const Wide = #Vector(#max(4, #lanes(u8)), u8);
-    io.println($"minmax const: {#max(scan, 2) as u32} {#size_of(Wide) >= 16} {#min(3, 7) as u8}");
+    io.println($"minmax const: {#max(scan, 2) as u32} {#size_of(Wide) == #max(4, #lanes(u8))} {#min(3, 7) as u8}");
     io.println($"builtin: {builtin.arch.len != 0} {#tag_name(builtin.os).len != 0}"); // 编译期常量（import builtin；架构是名字、系统按 #tag_name 看：别的架构、系统也是 true）
 
     const f: f32 = 1.5;

@@ -225,8 +225,11 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     if (!cfg.by_tag.selects(sp.tags.items)) return .{ .kind = .skip, .text = &.{} }; // 标签没选上（slow 的默认不跑）
     if (sp.skip != null) return .{ .kind = .skip, .text = &.{} }; // 别的平台的、TSan 只在 Linux 上、交叉编译还跑不了的
     // GPU 的用例（// #tags: gpu）要能用的 Vulkan 设备：建不起来的机器上跳过（CI 的 Linux 装 Mesa 的 lavapipe；GitHub 的 Windows 机器
-    // 有加载器、没有驱动；syntax.md 第 19.2 节）
-    if (has_tag(sp.tags.items, "gpu") and !cfg.no_run and !has_gpu()) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n").! };
+    // 有加载器、没有驱动；syntax.md 第 19.2 节）。交叉编译的也跳过：程序在 qemu 里载的是目标架构的 libvulkan，机器上没有
+    if (has_tag(sp.tags.items, "gpu") and !cfg.no_run) {
+        if (!cfg.target.eql(platform.host)) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: cross-compiled (no Vulkan for {cfg.target.name()} here)\n").! };
+        if (!has_gpu()) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n").! };
+    }
     const category = rel[0 .. rel.index_of("/") orelse rel.len];
     var why: List(u8) = .{};
     defer why.deinit(al);

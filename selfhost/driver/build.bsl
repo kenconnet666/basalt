@@ -1306,6 +1306,9 @@ fn target_args(al: mem.Allocator, t: platform.Target, cpu: platform.Cpu, argv: *
     // 展开表（.eh_frame）写明：clang 在 loongarch64 这些目标上默认不出，panic 时抓栈走到 C 的函数就断了（调用栈是空的，2026-12-14）；
     // 生成的 basalt 代码一直带 uwtable
     argv.push(al, "-fasynchronous-unwind-tables").!;
+    // LoongArch 上 clang 编 C / C++ 默认开链接器松弛（-mrelax），basalt 自己的代码不开：松弛留下的 .Lla-relax-align 在
+    // --gc-sections 丢掉的段里时 lld 报“relocation refers to a symbol in a discarded section”（run/package_c 的 C++，2026-12-14）
+    if (t.arch == .loongarch64) argv.push(al, "-mno-relax").!;
     if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
     if (toolchain.musl(t)) |m| argv.append_slice(al, &.{ "-nostdinc", "-isystem", m.include, "-isystem", m.clang_include }).!; // 只用 musl 的头文件
 }
