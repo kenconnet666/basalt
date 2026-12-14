@@ -46,6 +46,28 @@
 | `try_x` | 失败时返回错误或 `null`，不 panic | `try_lock()`、`text.try_parse` |
 | `iter` | 给一个能 `while (it.next()) \|x\|` 的迭代器 | `map.iter()` |
 
+### 0.3 包的层次（用户 2026-12-14 定拆包，按我的推荐）
+
+`std.core` 拆成几个包，**只能往下依赖**（包之间的依赖照 build.md 第 2 节，同一层里的模块照旧互相 import）；`import std.xxx` 不写 `deps` 也直接认工具链里 std 的那个包
+（std 的包之间、selfhost 照旧写路径依赖：种子认得）。目的：没有系统的目标（GPU、嵌入式）只用 `std.core`；层次由包的依赖保证，不靠约定。参照 Rust 的 core / alloc / std
+（我们的容器都显式收分配器，不要 alloc 那一层）。
+
+| 包 | 内容 | 依赖 |
+|---|---|---|
+| `std.core` | 内建类型的方法（切片、字符串）、`mem`（`Allocator` 接口、arena、对象池、固定缓冲）、`collections`、`text`、`fmt`（格式化到 `Writer`、json、schema）、`hash`、`math`（数、SIMD、定点、十进制、大数、复数、时间的类型）、`atomic`、无栈协程的 `co`、`io`（只剩 `Writer` / `Reader` / `Error` 接口和读写内存的流）、`testing`（测试分配器由运行时给）、`prof`（不开 `--profile` 时编译期去掉）、`c`（C 的基本类型、C 字符串互转）、`gpu`（计算核用的） | 无 |
+| `std.sys` | `posix` / Windows 的绑定、运行时载动态库（`Library`） | core |
+| `std.heap` | 系统的通用分配器（`heap.gpa()`，以前的 `mem.gpa()`） | core、sys |
+| `std.thread` | 线程（`thread.spawn`……）、`sync`（锁）、`tasks`（任务池）、`lockfree`、`lockhooks` | core、sys、heap |
+| `std.io` | 标准输出 / 错误 / 输入、`print`、`Io`、文件、网络、进程、事件版、模拟、任务组、文件监视、路径、随机数、时区数据库；转出 `std.core.io` 的接口（用户代码只 `import std.io`，`io.println` / `io.path.join` / `io.Writer` 照旧） | core、sys、heap、thread |
+| `std.diag` | `log`、测试的运行器、基准、模糊测试、测试的标签 | core、sys、heap、thread、io |
+| `std.hooks` | 给直接调的 C / C++ 库的钩子（第 9 节） | 上面的 |
+
+- 名字的对照：`std.core.thread` → `std.thread`，`std.core.sync` / `tasks` → `std.thread.sync` / `tasks`，`std.core.log` → `std.diag.log`，`std.core.posix` → `std.sys.posix`，
+  `std.core.c.Library` → `std.sys.Library`，`mem.gpa()` → `heap.gpa()`，`std.core.hooks` → `std.hooks`；`std.core` 以外的代码 `import std.core.io` 都换成 `import std.io`。
+- 编译器认的模块跟着挪（自己定的）：测试的运行器、模糊测试在 `std.diag`，钩子在 `std.hooks`，无栈协程的 `std.core.co`（以前在 `concurrent/` 下）；
+  `std.core.io` 的 `Writer`、`std.core.fmt` 的 `Spec`、`std.core.mem` 的 `Allocator` 不动（种子编 selfhost 要它们）。
+- 留在 core 里、调运行时的几处（取时钟、浮点按 C 的 printf 打印、哈希按 CPU 分派）：在有系统的目标上照常；没有系统的目标用到了才报，做嵌入式时再给它们换成纯 basalt 的或者可替换的钩子。
+
 ## 1. 模块地图
 
 | 模块 | 内容 | 底层 | 许可 |
