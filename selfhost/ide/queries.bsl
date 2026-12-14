@@ -1231,6 +1231,36 @@ fn index_of_span(list: []const Span, s: ast.Span, unit: u32) ?usize {
     return null;
 }
 
+// 调试时行尾显示的值（textDocument/inlineValue，LSP 3.17；VS Code 的 debug.inlineValues 默认只在语言支持时显示）：
+// 停住的位置所在的函数里，从函数开头到停住的那一行、在 [first, last] 里的参数和局部变量（声明和用到的地方），
+// 一个名字在一行上只给一次；值由调试器按名字在当前帧里找（同 C# / Java 扩展的做法）
+pub fn inline_values(an: *const Analysis, a: mem.Allocator, unit: u32, first: u32, last: u32, stopped: u32, enc: Encoding) []protocol.InlineValue {
+    var out: List(protocol.InlineValue) = .{};
+    const f = enclosing_fn(an, a, .{ .unit, .begin = stopped, .end = stopped }) orelse return out.to_owned_slice(a).!;
+    const lines = an.lines_of(unit);
+    const stop_line = lines.line_of(stopped);
+    // 用到的地方（引用表）和声明的地方（声明表：参数、const / var）；停住那一行上的声明还没执行到，不给
+    var spans: List(Span) = .{};
+    defer spans.deinit(a);
+    const inside: Fn(Span) bool = |x| x.unit == unit and x.begin >= f.span.begin and x.end <= f.span.end and x.begin >= first and x.end <= last;
+    for (an.index.refs.items) |r| {
+        if ((r.kind == .local or r.kind == .param) and inside(r.use) and lines.line_of(r.use.begin) <= stop_line) spans.push(a, r.use).!;
+    }
+    for (an.index.decls.items) |d| {
+        if ((d.kind == .local or d.kind == .param) and inside(d.name) and lines.line_of(d.name.begin) < stop_line) spans.push(a, d.name).!;
+    }
+    spans.items.sort_by(|x, y| x.begin < y.begin);
+    var seen: Set(u64) = .{}; // 行 << 32 | 名字的哈希：一行上同一个名字只给一次
+    defer seen.deinit(a);
+    for (spans.items) |sp| {
+        const name = an.span_text(sp);
+        if (name.len == 0 or name == "_") continue;
+        if (seen.put(a, ((lines.line_of(sp.begin) as u64) << 32) | (#hash(name) & 0xFFFF_FFFF)).!) continue;
+        out.push(a, .{ .inline_value_variable_lookup = .{ .range = an.range(sp, enc), .variable_name = name, .case_sensitive_lookup = true } }).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
 // 包着 use 的最里层的函数
 fn enclosing_fn(an: *const Analysis, a: mem.Allocator, use: Span) ?*ast.Node {
     var best: ?*ast.Node = null;
@@ -1426,6 +1456,28 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
     // 内存布局（同 rust-analyzer 的悬停）：大小、对齐，字段的偏移和大小
     try #expect(hp.index_of("// 8 bytes, align 4 (") != null and hp.index_of("x: i32,  // @0, 4") != null and hp.index_of("y: i32 = 0,  // @4, 4") != null);
     try #expect(ht.index_of("// 1 byte, align 1 (") != null);
+}
+
+test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一行以前的参数和局部变量，一行上同一个名字一次" {
+    const files = [_][2][]const u8{
+        .{ "dbg.bsl", "fn add(x: u32) u32 {\n    const a: u32 = x;\n    var b = a + a;\n    b += a;\n    const c = b * 2;\n    return c;\n}\n\npub fn main() void {\n    _ = add(1);\n}\n" },
+    };
+    var f = try Fixture.init(testing.allocator(), "inline_values", files[0..], "dbg.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("dbg.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const text = f.an.text_of(u).bytes;
+    const stopped = f.pos(u, "b += a"); // 停在第 4 行
+    const got = inline_values(f.an, a, u, 0, text.len as u32, stopped, .utf16);
+    var seen: List(u8) = .{};
+    defer seen.deinit(a);
+    for (got) |v| {
+        const l = v.inline_value_variable_lookup;
+        seen.append_slice(a, fmt.alloc_print(a, $"{l.range.start.line + 1}:{l.variable_name.?} ").!).!;
+    }
+    // 第 1 行的参数 x，第 2 行 a、x，第 3 行 b、a（a 用了两次只给一次），第 4 行 b、a；第 5 行以后的 c 不给，main 里的不给
+    try #expect(seen.items == "1:x 2:a 2:x 3:b 3:a 4:b 4:a ");
 }
 
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {

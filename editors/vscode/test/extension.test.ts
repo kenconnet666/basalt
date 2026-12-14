@@ -1,5 +1,5 @@
 // 在真的 VS Code 里测：打开 .bsl → 语言是 basalt、basalt lsp 起来了，诊断、悬停、跳转、找引用、补全、改名、语义着色、格式化、大纲都通；
-// CodeLens、任务、测试面板（跑出一过一挂、覆盖率）、basalt 调试类型（lldb-dap 停在 .bsl 的断点上、看得到变量）。
+// CodeLens、任务、测试面板（跑出一过一挂、覆盖率）、basalt 调试类型（lldb-dap 停在 .bsl 的断点上、看得到变量）、调试时行尾的值（inlineValue）。
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -171,6 +171,19 @@ suite('basalt', () => {
     assert.match(text, /SF:.*tests\.bsl\n/);
     assert.ok(text.includes('DA:2,1\n') && text.includes('DA:6,0\n'), text); // 跑了的测试的行、筛掉的测试的行
     assert.match(text, /BRF:\d+\nBRH:\d+\n/); // 按分支的（条件的真、假两支）也写了，插件把它挂到行上
+  });
+
+  test('调试时行尾的值：停住那一行以前的局部变量按名字交给调试器找（inlineValue）', async () => {
+    const dbg = await vscode.workspace.openTextDocument(path.join(fixtures, 'debug.bsl'));
+    const whole = new vscode.Range(0, 0, dbg.lineCount, 0);
+    const stopped = new vscode.Range(2, 4, 2, 4); // 停在 x += 1;
+    const values = await waitFor('inline values', async () => {
+      const v = await vscode.commands.executeCommand<vscode.InlineValue[]>('vscode.executeInlineValueProvider', dbg.uri, whole, { frameId: 0, stoppedLocation: stopped });
+      return v && v.length ? v : undefined;
+    });
+    // 命令转回来的是普通对象（不是 InlineValueVariableLookup 的实例）：按字段认
+    const lookups = values.filter((v): v is vscode.InlineValueVariableLookup => 'variableName' in v);
+    assert.deepStrictEqual(lookups.map((v) => `${v.range.start.line}:${v.variableName}`), ['1:x', '2:x']);
   });
 
   test('调试：basalt 调试类型先编，停在 .bsl 的断点上，看得到局部变量', async () => {

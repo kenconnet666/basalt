@@ -171,6 +171,7 @@ pub const Server = struct {
             .type_definition_provider = .{ .boolean = true },
             .document_link_provider = .{},
             .call_hierarchy_provider = .{ .boolean = true },
+            .inline_value_provider = .{ .boolean = true }, // 调试时行尾显示局部变量的值（queries.inline_values）
         };
     }
 
@@ -298,6 +299,9 @@ pub const Server = struct {
             } else {
                 req.reply(queries.prepare_calls(an, a, unit, at, enc)) catch {};
             }
+        } else if (m == "textDocument/inlineValue") {
+            const p = req.params_or_fail(lsp.protocol.InlineValueParams) orelse return;
+            req.reply(queries.inline_values(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), an.offset(unit, p.context.stopped_location.start, enc), enc)) catch {};
         } else if (m == "textDocument/semanticTokens/full") {
             req.reply(queries.semantic_tokens(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/inlayHint") {
