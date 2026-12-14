@@ -562,7 +562,9 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     ucontext_t *uc = uctx;
     uintptr_t sp = bs_signal_sp(uc), addr = (uintptr_t)si->si_addr;
     char what[160];
-    if ((sig == SIGSEGV || sig == SIGBUS) && addr + 65536 > sp && addr < sp + 65536) snprintf(what, sizeof what, "stack overflow");
+    // 不对齐的访存（MIPS 这些不容忍的架构；qemu-user 不像内核那样代为模拟）：地址常在栈上，别报成栈溢出
+    if (sig == SIGBUS && si->si_code == BUS_ADRALN) snprintf(what, sizeof what, "misaligned memory access at address 0x%llx", (unsigned long long)addr);
+    else if ((sig == SIGSEGV || sig == SIGBUS) && addr + 65536 > sp && addr < sp + 65536) snprintf(what, sizeof what, "stack overflow");
     else if (sig == SIGSEGV) snprintf(what, sizeof what, "access violation at address 0x%llx", (unsigned long long)addr);
     else if (sig == SIGBUS) snprintf(what, sizeof what, "bus error at address 0x%llx", (unsigned long long)addr);
     else if (sig == SIGILL) snprintf(what, sizeof what, "illegal instruction");
