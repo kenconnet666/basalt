@@ -4,9 +4,16 @@
 // 插值字符串 $"…" 在这一层是一个记号；高亮时 BasaltStringLexer 再把它拆成文字、转义、洞（洞里按代码切）。
 package basalt.intellij
 
+import com.intellij.lexer.Lexer
 import com.intellij.lexer.LexerBase
+import com.intellij.psi.PsiFile
 import com.intellij.psi.StringEscapesTokenTypes
 import com.intellij.psi.TokenType
+import com.intellij.psi.impl.cache.impl.BaseFilterLexer
+import com.intellij.psi.impl.cache.impl.OccurrenceConsumer
+import com.intellij.psi.impl.cache.impl.todo.LexerBasedTodoIndexer
+import com.intellij.psi.impl.search.IndexPatternBuilder
+import com.intellij.psi.search.UsageSearchContext
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.tree.TokenSet
 
@@ -605,4 +612,30 @@ class BasaltCommentLexer(private val base: IElementType) : LexerBase() {
         val TAGS = listOf("@param", "@returns", "@return", "@error", "@example", "@see")
         val NAMED = setOf("@param", "@error", "@see") // 后面跟一个名字
     }
+}
+
+// TODO 的索引（照 intellij-community 的 TOML 插件）：注释里的 TODO / FIXME 进 TODO 工具窗口、编辑器里高亮；
+// 词法这一层就够（注释只有 // 和 //* … *// 两种记号）
+class BasaltTodoIndexPatternBuilder : IndexPatternBuilder {
+    override fun getIndexingLexer(file: PsiFile): Lexer? = if (file is BasaltFile) BasaltLexer() else null
+    override fun getCommentTokenSet(file: PsiFile): TokenSet? = if (file is BasaltFile) BasaltTokens.COMMENTS else null
+    override fun getCommentStartDelta(tokenType: IElementType?): Int = when (tokenType) {
+        BasaltTokens.LINE_COMMENT -> 2 // //
+        BasaltTokens.BLOCK_COMMENT -> 3 // //*
+        else -> 0
+    }
+    override fun getCommentEndDelta(tokenType: IElementType?): Int = if (tokenType == BasaltTokens.BLOCK_COMMENT) 3 else 0 // *//
+}
+
+class BasaltTodoIndexer : LexerBasedTodoIndexer() {
+    override fun createLexer(consumer: OccurrenceConsumer): Lexer =
+        object : BaseFilterLexer(BasaltLexer(), consumer) {
+            override fun advance() {
+                if (myDelegate.tokenType in BasaltTokens.COMMENTS) {
+                    scanWordsInToken(UsageSearchContext.IN_COMMENTS.toInt(), false, false)
+                    advanceTodoItemCountsInToken()
+                }
+                myDelegate.advance()
+            }
+        }
 }

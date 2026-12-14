@@ -300,4 +300,17 @@ class BasaltLexerTest {
         val compiler = Regex("""\.text = "(\w+)", \.kind = \.kw_\w+""").findAll(lexer).map { it.groupValues[1] }.toSortedSet()
         assertEquals(compiler, BasaltTokens.KEYWORDS.toSortedSet())
     }
+
+    private fun rainbow(text: String): String {
+        val out = ArrayList<String>()
+        RainbowLevels.of(text).forEachIn(0, text.length) { offset, depth -> out.add("${text[offset]}$depth") }
+        return out.joinToString(" ")
+    }
+
+    @Test
+    fun `彩虹括号：按记号配对，字符串和注释里的不算，插值的洞里照样配，配不上的不上色`() {
+        assertEquals("(0 [1 ]1 {1 }1 )0 (1 )1", rainbow("f(a[1], \"(\", .{ x }) // (\n${'$'}\"{g(h)}\" )"))
+        assertEquals("", rainbow("(]"))
+        assertEquals("(0 )0", rainbow("([)]"))
+    }
 }
