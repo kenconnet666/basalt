@@ -546,6 +546,8 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.gp_regs[1]; // r1 是 sp
 #elif defined(__s390x__)
     return (uintptr_t)uc->uc_mcontext.gregs[15]; // r15 是 sp
+#elif defined(__mips__)
+    return (uintptr_t)uc->uc_mcontext.gregs[29]; // $29 是 sp
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
@@ -1007,6 +1009,70 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     s[0] = (uint64_t)(uintptr_t)fn; // r6
     s[1] = (uint64_t)(uintptr_t)arg; // r7
     s[8] = (uint64_t)(uintptr_t)bs_ctx_start; // r14：第一次切进来 br 到跳板
+    return s;
+}
+#elif defined(__mips__) && defined(__mips64) && _MIPS_SIM == _ABI64
+// MIPS 的 N64：被调用方保存的是 $16～$23（s0～s7）、$28（gp）、$30（fp）、$31（ra）、$f24～$f31（FR=1，64 位的浮点寄存器）。
+// 切换的帧和 bs_jmp_save 的缓冲同一个布局（160 字节，栈按 16 对齐）：0～63 s0～s7，64 gp，72 fp，80 ra，88～151 $f24～$f31，152 sp（只有缓冲用）。
+// 第一次切进去 jr 到跳板 bs_ctx_start（s0 = fn，s1 = arg；PIC 的调用约定要 $25 = 被调的地址）。延迟槽自己填（.set noreorder）。
+// 自己定的（2026-12-14，移植中：qemu 里跑）
+#define BS_MIPS_SAVE(b) \
+    "  sd $16, 0(" b ")\n  sd $17, 8(" b ")\n  sd $18, 16(" b ")\n  sd $19, 24(" b ")\n" \
+    "  sd $20, 32(" b ")\n  sd $21, 40(" b ")\n  sd $22, 48(" b ")\n  sd $23, 56(" b ")\n" \
+    "  sd $28, 64(" b ")\n  sd $30, 72(" b ")\n  sd $31, 80(" b ")\n" \
+    "  sdc1 $f24, 88(" b ")\n  sdc1 $f25, 96(" b ")\n  sdc1 $f26, 104(" b ")\n  sdc1 $f27, 112(" b ")\n" \
+    "  sdc1 $f28, 120(" b ")\n  sdc1 $f29, 128(" b ")\n  sdc1 $f30, 136(" b ")\n  sdc1 $f31, 144(" b ")\n"
+#define BS_MIPS_LOAD(b) \
+    "  ld $16, 0(" b ")\n  ld $17, 8(" b ")\n  ld $18, 16(" b ")\n  ld $19, 24(" b ")\n" \
+    "  ld $20, 32(" b ")\n  ld $21, 40(" b ")\n  ld $22, 48(" b ")\n  ld $23, 56(" b ")\n" \
+    "  ld $28, 64(" b ")\n  ld $30, 72(" b ")\n  ld $31, 80(" b ")\n" \
+    "  ldc1 $f24, 88(" b ")\n  ldc1 $f25, 96(" b ")\n  ldc1 $f26, 104(" b ")\n  ldc1 $f27, 112(" b ")\n" \
+    "  ldc1 $f28, 120(" b ")\n  ldc1 $f29, 128(" b ")\n  ldc1 $f30, 136(" b ")\n  ldc1 $f31, 144(" b ")\n"
+__asm__(".text\n"
+        ".set push\n.set noreorder\n.set nomacro\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, @function\n.p2align 3\nbs_ctx_switch:\n" // $4 = void **from（存自己的栈顶），$5 = void *to
+        "  daddiu $sp, $sp, -160\n"
+        BS_MIPS_SAVE("$sp")
+        "  sd $sp, 0($4)\n"
+        "  move $sp, $5\n"
+        BS_MIPS_LOAD("$sp")
+        "  jr $31\n"
+        "  daddiu $sp, $sp, 160\n" // 延迟槽
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, @function\n.p2align 3\nbs_ctx_start:\n" // s0 = fn，s1 = arg
+        "  .cfi_startproc\n"
+        "  .cfi_undefined $31\n" // ra：回溯到这里停
+        "  move $25, $16\n"
+        "  jalr $25\n"
+        "  move $4, $17\n" // 延迟槽：参数
+        "  break\n" // fn 不返回
+        "  .cfi_endproc\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
+        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 3\nbs_jmp_save:\n" // $4 = uint64_t buf[BS_JMP_WORDS]
+        BS_MIPS_SAVE("$4")
+        "  sd $sp, 152($4)\n"
+        "  jr $31\n"
+        "  move $2, $0\n" // 延迟槽
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 3\nbs_jmp_restore:\n" // $4 = buf
+        BS_MIPS_LOAD("$4")
+        "  ld $sp, 152($4)\n"
+        "  jr $31\n"
+        "  li $2, 1\n" // 延迟槽
+        ".size bs_jmp_restore, .-bs_jmp_restore\n"
+        ".set pop\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    uint64_t *s = (uint64_t *)(top - 160);
+    memset(s, 0, 160);
+    s[0] = (uint64_t)(uintptr_t)fn; // s0
+    s[1] = (uint64_t)(uintptr_t)arg; // s1
+    uint64_t gp;
+    __asm__("move %0, $28" : "=r"(gp));
+    s[8] = gp; // gp：同一个程序里都一样
+    s[10] = (uint64_t)(uintptr_t)bs_ctx_start; // ra：第一次切进来 jr 到跳板
     return s;
 }
 #elif defined(_WIN32)

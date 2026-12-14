@@ -34,6 +34,8 @@ pub const Arg = struct {
     align: u32 = 0, // indirect 的对齐
     stack_align: u32 = 0, // direct 的参数放到栈上时的对齐（AAPCS64 的 HFA：alignstack）
     padded: bool = false, // flatten 的结构体里有 [N x i8] 的填充：拆参数时跳过它们（RISC-V 的浮点结构体，同 clang 的 CoerceAndExpand）
+    inreg: bool = false, // 标 inreg（MIPS N64 的聚合：小端上返回值提升成 i64、带 f128 的按 $f0 / $f1 返回）；拆开的每个都标
+    pad: ?*llvm.Type = null, // 前面先放一个这个类型的空参数（MIPS N64 按 16 对齐的参数：同 clang 的 PaddingType），调用时传 undef
 };
 
 // 一个签名的传法和它在 IR 里排出来的样子
@@ -46,7 +48,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -58,6 +60,7 @@ pub fn abi_of(t: platform.Target) Target {
         .riscv64, .loongarch64 => .lp64d,
         .powerpc64le => .elfv2,
         .s390x => .zarch,
+        .mips64el => .n64,
     };
 }
 
@@ -794,7 +797,7 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
     if (!is_ret) {
         if (single_elem(e, t)) |x| {
             const ok = (x.data == .float and x.data.float != .f80) or (x.data == .vector and x.data.vector.rows == 0 and x.data.vector.elem.data != .bool_ and e.size_of(x) == 16);
-            if (ok) return .{ .kind = .direct, .coerce = e.value_type(x) };
+            if (ok) return .{ .kind = .direct, .coerce = e.value_type(x), .inreg = true }; // clang 的 getDirectInReg
         }
     }
     var base: ?*Type = null;
@@ -946,6 +949,106 @@ fn z_single(t: *Type) *Type {
     return cur;
 }
 
+// ---------------------------------------------------------------- MIPS 的 N64（Linux 的 mips64el；同 clang 的 MipsABIInfo 的 N32 / N64）
+// 整数都扩展到 64 位（32 位的不论有无符号都符号扩展；64 位的也按符号标）；聚合、向量从不传地址：拆成一串 i64（结构体里 8 字节对齐的 double 字段按 double，
+// 最后不满 8 字节的按 iN），每个都标 inreg；参数区按 8 字节一格，按 16 对齐的参数前面要空出来的放一个空参数（pad）。
+// 返回：16 字节以内的聚合放寄存器（一两个浮点字段、第一个在开头的按那几个浮点，别的按 i64 串），再大的经 sret；32 位的整数符号扩展
+fn n64_arg(e: *Emitter, t: *Type, off: *u64) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const size = e.size_of(t);
+    const al: u64 = #min(#max(e.align_of(t) as u64, 8), 16);
+    const orig = off.*;
+    const cur = (orig + al - 1) / al * al;
+    off.* = cur + (size + al - 1) / al * al;
+    const pad: ?*llvm.Type = if (orig + 8 > cur) null else e.int_t(((cur - orig) * 8) as u32);
+    if (aggregate(t) or t.data == .vector) {
+        if (size == 0) return .{ .kind = .ignore };
+        return .{ .kind = .direct, .coerce = n64_chunks(e, t, size), .flatten = true, .inreg = true, .pad };
+    }
+    if (n64_int(t)) |signed| {
+        const sg = signed or size == 4;
+        return .{ .kind = .extend, .coerce = e.value_type(t), .sext = sg, .zext = !sg, .pad };
+    }
+    return .{ .kind = .direct, .coerce = e.value_type(t), .pad };
+}
+
+fn n64_ret(e: *Emitter, t: *Type) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const size = e.size_of(t);
+    if (size == 0) return .{ .kind = .ignore };
+    if (aggregate(t) or t.data == .vector) {
+        if (size > 16) return .{ .kind = .indirect, .align = e.align_of(t) };
+        return .{ .kind = .direct, .coerce = n64_ret_regs(e, t, size), .inreg = true };
+    }
+    if (n64_int(t)) |signed| {
+        if (size < 4) return .{ .kind = .extend, .coerce = e.value_type(t), .sext = signed, .zext = !signed };
+        if (size == 4) return .{ .kind = .extend, .coerce = e.value_type(t), .sext = true };
+    }
+    return .{ .kind = .direct, .coerce = e.value_type(t) };
+}
+
+// C 里是整数（枚举、bool、错误编号这些也算）：返回有没有符号；不是整数的是 null
+fn n64_int(t: *Type) ?bool {
+    switch (t.data) {
+        .bool_, .error_set => return false,
+        .error_union => |u| return if (u.payload.data == .void_) false else null,
+        .struct_ => |st| return if (st.backing) |bt| n64_int(bt) else null,
+        .int, .enum_ => return types.int_repr(t).?.data.int.is_signed,
+        else => return null,
+    }
+}
+
+// 聚合拆成的一串（同 clang 的 HandleAggregates）：结构体里 8 字节对齐的 double 字段按 double，其余按 i64、最后不满的按 iN
+fn n64_chunks(e: *Emitter, t: *Type, size: u64) *llvm.Type {
+    var parts: List(?*llvm.Type) = .{};
+    defer parts.deinit(e.a);
+    var last: u64 = 0;
+    if (t.data == .struct_ and t.data.struct_.backing == null) {
+        const lt = e.struct_type(t);
+        for (t.data.struct_.fields.items, 0..) |f, i| {
+            if (f.ty.data != .float or f.ty.data.float != .f64) continue;
+            const o = e.api.offset_of_element(e.dl, lt, e.field_slot(t, i));
+            if (o % 8 != 0) continue;
+            for (0..(o - last) / 8) |_| parts.push(e.a, e.int_t(64)).!;
+            parts.push(e.a, e.api.double_type_in_context(e.ctx)).!;
+            last = o + 8;
+        }
+    }
+    n64_ints(e, size - last, &parts);
+    return e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
+}
+
+// 16 字节以内的聚合返回时的样子（同 clang 的 returnAggregateInRegs）：一两个字段都是浮点、第一个在开头的按那几个浮点，别的按 i64 串
+fn n64_ret_regs(e: *Emitter, t: *Type, size: u64) *llvm.Type {
+    if (t.data == .struct_ and t.data.struct_.backing == null) {
+        var fs: List(?*llvm.Type) = .{};
+        defer fs.deinit(e.a);
+        var all = true;
+        for (t.data.struct_.fields.items) |f| {
+            if (f.ty.data == .void_) continue;
+            if (f.ty.data != .float) all = false;
+            fs.push(e.a, e.value_type(f.ty)).!;
+        }
+        if (all and fs.items.len >= 1 and fs.items.len <= 2) return e.api.struct_type_in_context(e.ctx, fs.items.ptr, fs.items.len as u32, if (t.data.struct_.byte_packed) 1 else 0);
+    }
+    var parts: List(?*llvm.Type) = .{};
+    defer parts.deinit(e.a);
+    n64_ints(e, size, &parts);
+    return e.api.struct_type_in_context(e.ctx, parts.items.ptr, parts.items.len as u32, 0);
+}
+
+// n 个字节按 i64 一格（同 clang 的 CoerceToIntArgs），最后不满的按 iN
+fn n64_ints(e: *Emitter, n: u64, parts: *List(?*llvm.Type)) void {
+    for (0..n / 8) |_| parts.push(e.a, e.int_t(64)).!;
+    if (n % 8 != 0) parts.push(e.a, e.int_t(((n % 8) * 8) as u32)).!;
+}
+
 // 浮点调用约定能拆开放的结构体：最多两个叶子（整数不超过 64 位、浮点不超过 64 位，两个整数不行），记下类型、偏移、是不是浮点
 const FpPair = struct {
     n: u32 = 0,
@@ -1051,6 +1154,10 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     } else if (abi == .zarch) { // 同上
         ret = zarch(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = zarch(e, p, false);
+    } else if (abi == .n64) {
+        ret = n64_ret(e, ft.ret);
+        var off: u64 = if (ret.kind == .indirect) 8 else 0; // 参数区里的偏移（sret 的地址占一格）
+        for (ft.params, 0..) |p, i| args[i] = n64_arg(e, p, &off);
     } else if (abi == .lp64d) {
         var ret_regs = Regs{ .gpr = 2, .fpr = 2 }; // 返回值和参数规矩一样，放 a0 / a1、fa0 / fa1
         ret = lp64d(e, ft.ret, true, &ret_regs);
@@ -1093,6 +1200,7 @@ fn layout(e: *Emitter, ft: types.FnInfo, ret: Arg, args: []Arg, variadic: bool) 
     const first = mem.alloc(a, u32, args.len).!;
     const count = mem.alloc(a, u32, args.len).!;
     for (args, 0..) |x, i| {
+        if (x.pad) |pt| params.push(e.a, pt).!; // 空参数（调用时传 undef、定义里不看）
         first[i] = params.items.len as u32;
         switch (x.kind) {
             .direct, .extend => {
@@ -1121,6 +1229,7 @@ pub fn apply_attrs(e: *Emitter, l: *const Lower, ft: types.FnInfo, f: *llvm.Valu
     const ret_index: u32 = 0;
     if (l.ret.sext) add(e, f, call, ret_index, e.enum_attr("signext"));
     if (l.ret.zext) add(e, f, call, ret_index, e.enum_attr("zeroext"));
+    if (l.ret.inreg) add(e, f, call, ret_index, e.enum_attr("inreg"));
     if (l.sret) {
         add(e, f, call, 1, e.type_attr("sret", e.mem_type(ft.ret)));
         add(e, f, call, 1, e.enum_attr("noalias"));
@@ -1130,6 +1239,9 @@ pub fn apply_attrs(e: *Emitter, l: *const Lower, ft: types.FnInfo, f: *llvm.Valu
         const k = l.first[i] + 1;
         if (x.sext) add(e, f, call, k, e.enum_attr("signext"));
         if (x.zext) add(e, f, call, k, e.enum_attr("zeroext"));
+        if (x.inreg) {
+            for (0..l.count[i]) |j| add(e, f, call, k + j as u32, e.enum_attr("inreg"));
+        }
         if (x.kind == .indirect and x.byval) {
             add(e, f, call, k, e.type_attr("byval", e.mem_type(ft.params[i])));
             add(e, f, call, k, e.int_attr("align", #max(1, x.align)));
@@ -1206,9 +1318,9 @@ fn common_align(al: u32, off: u64) u32 {
 // 参数要符号 / 零扩展的不碍事（IR 的类型不变）：C 的调用方多给的高位 basalt 这边不看（只有 bool 标 zeroext，C 的也是）——
 // RV64 的 u32 参数都要符号扩展，不放宽的话经 *fn 的调用全走转接函数、#tail 也没法一路尾调用下去
 fn plain(l: *const Lower) bool {
-    if (l.ret.kind == .indirect or l.ret.kind == .extend or l.ret.sext or l.ret.zext) return false;
+    if (l.ret.kind == .indirect or l.ret.kind == .extend or l.ret.sext or l.ret.zext or l.ret.inreg) return false;
     for (l.args) |x| {
-        if (x.kind == .indirect or x.flatten) return false;
+        if (x.kind == .indirect or x.flatten or x.pad != null or x.inreg) return false;
     }
     return true;
 }
@@ -1251,6 +1363,13 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
             },
             .indirect => args.items[l.first[i]] = tmp, // 已经是一份拷贝：Win64 上被调的可以改它，SysV 的 byval 由后端再压栈
             .ignore => {},
+        }
+    }
+    if (args.items.len > 0) { // 空参数（pad）：传 undef
+        const pts = mem.alloc(e.names.allocator(), ?*llvm.Type, api.count_param_types(l.fty)).!;
+        api.get_param_types(l.fty, &pts[0]);
+        for (pts, 0..) |pt, k| {
+            if (args.items[k] == null) args.items[k] = api.get_undef(pt);
         }
     }
     const ci = api.build_call2(e.b, l.fty, callee, args.items.ptr, args.items.len as u32, "");

@@ -144,7 +144,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
                 .x86_64 => add_target_feature(e, "+pclmul"),
                 .aarch64 => add_target_feature(e, "+aes"),
-                .riscv64, .loongarch64, .powerpc64le, .s390x => {}, // Zbc 不在 RV64GC 里、LoongArch 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量：LLVM 自己展开
+                .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el => {}, // Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量：LLVM 自己展开
             };
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
@@ -342,7 +342,7 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         switch (e.opts.platform.arch) {
             .x86_64 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
-            .riscv64, .loongarch64, .powerpc64le, .s390x => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x 不发：什么都不发
+            .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
         }
         return .{};
     }

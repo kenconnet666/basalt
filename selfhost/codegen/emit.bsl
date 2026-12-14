@@ -2377,6 +2377,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
     const al = e.names.allocator();
     if (l.ret.sext) out.append_slice(al, "signext ").!;
     if (l.ret.zext) out.append_slice(al, "zeroext ").!;
+    if (l.ret.inreg) out.append_slice(al, "inreg ").!;
     type_text(e, if (l.ret.kind == .direct or l.ret.kind == .extend) l.ret.coerce.? else e.void_t(), out);
     out.append_slice(al, " (").!;
     var n: usize = 0;
@@ -2385,6 +2386,11 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
         n += 1;
     }
     for (l.args) |x| {
+        if (x.pad) |pt| { // 空参数
+            if (n > 0) out.append_slice(al, ", ").!;
+            n += 1;
+            type_text(e, pt, out);
+        }
         switch (x.kind) {
             .direct, .extend => {
                 const ct = x.coerce.?;
@@ -2397,6 +2403,7 @@ fn render(e: *Emitter, l: *const cabi.Lower, variadic: bool, out: *List(u8)) voi
                     if (x.stack_align != 0) out.append_slice(al, fmt.alloc_print(al, $" alignstack({x.stack_align})").!).!;
                     if (x.sext) out.append_slice(al, " signext").!;
                     if (x.zext) out.append_slice(al, " zeroext").!;
+                    if (x.inreg) out.append_slice(al, " inreg").!;
                 }
             },
             .indirect => {
@@ -2477,6 +2484,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
         if (rest.index_of(" alignstack(")) |k| out.append_slice(a, fmt.alloc_print(a, $" alignstack({rest[k + 12 .. k + 12 + (rest[k + 12 ..].index_of(")") orelse 0)]})").!).!;
         if (rest.index_of(" signext") != null) out.append_slice(a, " signext").!;
         if (rest.index_of(" zeroext") != null) out.append_slice(a, " zeroext").!;
+        if (rest.index_of(" inreg") != null) out.append_slice(a, " inreg").!;
         if (rest.index_of(" sret(") != null) out.append_slice(a, " sret").!;
         if (rest.index_of(" byval(") != null) out.append_slice(a, " byval").!;
     }
@@ -2485,7 +2493,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2504,6 +2512,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .loongarch64, .os = .linux },
         .{ .arch = .powerpc64le, .os = .linux },
         .{ .arch = .s390x, .os = .linux },
+        .{ .arch = .mips64el, .os = .linux },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
