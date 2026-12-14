@@ -294,7 +294,7 @@ fn on_platform(t: platform.Target, text: []const u8) bool {
         var n: usize = 0;
         while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '-')) n += 1;
         const w = rest[0..n];
-        if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name())) return true;
+        if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name() or (w == "musl" and t.is_musl()))) return true;
         rest = rest[n..].trim_start();
         if (rest.len == 0 or rest[0] != ',') return false;
         rest = rest[1..];

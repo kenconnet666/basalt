@@ -5,11 +5,13 @@
 *//
 
 import builtin;
+import std.core.c;
 import std.core.mem;
 import std.core.fmt;
 import std.core.io;
 import std.core.io.process;
 import ..platform;
+import .llvm;
 
 pub const llvm_mingw = "llvm-mingw-20261202-ucrt-x86_64"; // tools/toolchain.ps1
 pub const llvm_linux = "LLVM-23.1.7-Linux-X64"; // tools/toolchain.sh
@@ -97,6 +99,52 @@ pub fn lldb(a: mem.Allocator, tc: Toolchain, dap: bool) []const u8 {
 // macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。
 // 编 C 的地方都要带上（构建、链接、测试的 JIT 编运行时）；问一次记下（几个构建同时跑：问两次也一样）
 var sdk_path: ?[]const u8 = null;
+
+// musl 的目标（…-linux-musl，静态链接）：C 库的头文件、库的目录，clang 自己的头文件（只用 musl 的，不混进 glibc 的 /usr/include），
+// 编译器内建的函数（musl 不带 libgcc：我们的 LLVM 的 compiler-rt，官方包只有 x86_64 的；别的架构用 C 库目录旁边 gcc 的 libgcc.a）。
+// BASALT_MUSL_SYSROOT（Alpine 的根目录那样：usr/include、usr/lib）优先；没有时用 Debian / Ubuntu 的 musl-dev（/usr/include/<架构>-linux-musl、
+// /usr/lib/<架构>-linux-musl，只有本机的架构）。找不到 libc.a 时是 null（驱动报错）
+pub const Musl = struct { include: []const u8, lib: []const u8, clang_include: []const u8, builtins: ?[]const u8 };
+var musl_found: ?Musl = null;
+
+pub fn musl(t: platform.Target) ?Musl {
+    if (!t.is_musl()) return null;
+    if (musl_found) |m| return m;
+    const g = mem.gpa();
+    var blk = io.blocking();
+    const arch = c.span(t.triple());
+    const arch_name = arch[0 .. arch.index_of("-") orelse arch.len];
+    var inc = fmt.alloc_print(g, $"/usr/include/{arch_name}-linux-musl").!;
+    var lib = fmt.alloc_print(g, $"/usr/lib/{arch_name}-linux-musl").!;
+    var sysroot: ?[]const u8 = null;
+    if (process.env_var(g, "BASALT_MUSL_SYSROOT") catch null) |r| {
+        if (r.len != 0) {
+            sysroot = r;
+            inc = fmt.alloc_print(g, $"{r}/usr/include").!;
+            lib = fmt.alloc_print(g, $"{r}/usr/lib").!;
+        }
+    }
+    _ = blk.stat(fmt.alloc_print(g, $"{lib}/libc.a").!) catch return null;
+    const tc = find(g, compiler_dir(g) orelse return null) orelse return null;
+    const res = fmt.alloc_print(g, $"{tc.root}/lib/clang/{llvm.version_major}").!;
+    var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a").!;
+    if (blk.stat(builtins.?)) |_| {} else |_| {
+        builtins = null;
+        if (sysroot) |r| { // Alpine：usr/lib/gcc/<三元组>/<版本>/libgcc.a
+            const gcc = fmt.alloc_print(g, $"{r}/usr/lib/gcc").!;
+            const triples = blk.read_dir(g, gcc) catch &.{};
+            for (triples) |td| {
+                const vers = blk.read_dir(g, fmt.alloc_print(g, $"{gcc}/{td.name}").!) catch continue;
+                for (vers) |vd| {
+                    const p = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc.a").!;
+                    if (blk.stat(p)) |_| builtins = p else |_| {}
+                }
+            }
+        }
+    }
+    musl_found = .{ .include = inc, .lib, .clang_include = fmt.alloc_print(g, $"{res}/include").!, .builtins };
+    return musl_found;
+}
 
 pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
     if (t.os != .macos) return null;

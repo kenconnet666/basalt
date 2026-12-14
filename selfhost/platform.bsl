@@ -15,12 +15,25 @@ import std.core.collections.{List};
 pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el }; // riscv64 以后的：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
+// Linux 上的 C 库：glibc，或者 musl（Alpine 这些；自己定的：静态链接，同 Rust、Zig 的 musl 目标，程序拷到哪台 Linux 都能跑）
+pub const Libc = enum { gnu, musl };
+
 pub const Target = struct {
     arch: Arch,
     os: Os,
+    libc: Libc = .gnu, // 只对 Linux 有意义
 
     // clang / LLVM 的三元组（Windows 只用 llvm-mingw：*-w64-windows-gnu）
     pub fn triple(self: Target) [*:0]const u8 {
+        if (self.libc == .musl) return switch (self.arch) {
+            .x86_64 => "x86_64-linux-musl",
+            .aarch64 => "aarch64-linux-musl",
+            .riscv64 => "riscv64-linux-musl",
+            .loongarch64 => "loongarch64-linux-musl",
+            .powerpc64le => "powerpc64le-linux-musl",
+            .s390x => "s390x-linux-musl",
+            .mips64el => "mips64el-linux-musl",
+        };
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
                 .windows => "x86_64-w64-windows-gnu",
@@ -195,6 +208,7 @@ pub const Target = struct {
 
     // 短名字：缓存、产物的目录用（x86_64-windows、aarch64-linux）
     pub fn name(self: Target) []const u8 {
+        if (self.libc == .musl) return span_z(self.triple()); // x86_64-linux-musl
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
                 .windows => "x86_64-windows",
@@ -233,7 +247,11 @@ pub const Target = struct {
     }
 
     pub fn eql(self: Target, o: Target) bool {
-        return self.arch == o.arch and self.os == o.os;
+        return self.arch == o.arch and self.os == o.os and self.libc == o.libc;
+    }
+
+    pub fn is_musl(self: Target) bool {
+        return self.libc == .musl;
     }
 };
 
@@ -369,7 +387,7 @@ pub fn parse(s: []const u8) ?Target {
     while (parts.next()) |p| {
         if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x 只做 Linux
         if (p == "windows") return .{ .arch, .os = .windows };
-        if (p == "linux") return .{ .arch, .os = .linux };
+        if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl")) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };
     }
     return null;
@@ -380,6 +398,8 @@ test "平台：--target 的写法" {
     try #expect(parse("aarch64-linux-gnu").?.eql(.{ .arch = .aarch64, .os = .linux }));
     try #expect(parse("arm64-linux").?.eql(.{ .arch = .aarch64, .os = .linux }));
     try #expect(parse("x86_64-linux").?.name() == "x86_64-linux");
+    try #expect(parse("x86_64-linux-musl").?.name() == "x86_64-linux-musl" and parse("aarch64-alpine-linux-musl").?.is_musl() and !parse("x86_64-linux-gnu").?.is_musl());
+    try #expect(!parse("x86_64-linux-musl").?.eql(.{ .arch = .x86_64, .os = .linux }));
     try #expect(parse("riscv64-linux-gnu").?.eql(.{ .arch = .riscv64, .os = .linux }));
     try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
     try #expect(parse("loongarch64-linux-gnu").?.name() == "loongarch64-linux");
