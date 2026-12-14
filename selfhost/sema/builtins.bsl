@@ -376,7 +376,7 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
             const t = b.x.c.w.opts.target;
             if (!t.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
                 const instead = if (t.is_x86()) "f80 or f64" else "f64";
-                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.os_label()} doesn't have (glibc does); compute in {instead}");
+                rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}");
                 return error_expr(b, s);
             }
             ft = x.ty;

@@ -198,6 +198,16 @@ pub const Target = struct {
         return self.os == .linux or self.os == .android;
     }
 
+    // 没有四精度数学函数的 C 库（报错里用；has_quad_math 是 false 时）
+    pub fn no_quad_math(self: Target) []const u8 {
+        if (self.libc == .musl) return "musl";
+        return switch (self.os) {
+            .windows => "Windows' C runtime",
+            .macos => "macOS's libSystem",
+            .linux, .android => "this target's C library (its long double is double)",
+        };
+    }
+
     // C 运行时没有 f128 的软件运算（__addtf3 这些）：aarch64 的 macOS、Windows 上 long double 只是 double，系统的 compiler-rt 不带。
     // 这些目标上源码里有 f128 时装模块会读 std.core.math.soft_f128_abi（selfhost/load.bsl）
     pub fn soft_f128(self: Target) bool {
