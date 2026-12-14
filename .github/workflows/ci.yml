@@ -62,6 +62,14 @@ jobs:
           sudo apt-get install -y qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
           export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
           ./build/linux-debug/basalt test-cases --target=aarch64-linux | grep -v '^ok '
+      # 交叉编译到 riscv64 Linux（RV64GC、LP64D），和上一步同一个做法；移植中：没过不挡 CI
+      - name: 交叉编译到 riscv64 Linux、qemu 里跑用例
+        continue-on-error: true
+        shell: bash
+        run: |
+          sudo apt-get install -y qemu-user-static gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-riscv64-cross
+          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/riscv64-linux-gnu
+          ./build/linux-debug/basalt test-cases --target=riscv64-linux | grep -v '^ok '
 
   windows-x64:
     runs-on: windows-2025

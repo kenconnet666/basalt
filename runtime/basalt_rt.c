@@ -520,6 +520,8 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext->__ss.__rsp;
 #elif defined(__aarch64__)
     return (uintptr_t)uc->uc_mcontext.sp;
+#elif defined(__riscv)
+    return (uintptr_t)uc->uc_mcontext.__gregs[2]; // x2 是 sp（glibc 的 REG_SP）
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
@@ -733,6 +735,63 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     s[24] = (uint64_t)(uintptr_t)lo; // DeallocationStack：展开只拿它划范围，给能用的最低地址
     s[25] = (uint64_t)(uintptr_t)tib->FiberData;
 #endif
+    return s;
+}
+#elif defined(__riscv) && __riscv_xlen == 64
+// RISC-V 的 LP64D（Linux）：被调用方保存的是 s0～s11、ra、sp 和 fs0～fs11（fcsr 的舍入方式不存：同 minicoro、boost.context）。
+// 切换的帧和 bs_jmp_save 的缓冲同一个布局，从低到高：0～95 s0～s11，96 ra，104 sp（只有缓冲用），112～207 fs0～fs11（26 个字）。
+// 第一次切进去 ret 到跳板 bs_ctx_start（s1 = fn，s2 = arg，s0 = 0：帧指针的回溯到这里停）。自己定的（2026-12-13，移植中：qemu 里跑）
+#define BS_RV_SAVE(b) \
+    "  sd s0, 0(" b ")\n  sd s1, 8(" b ")\n  sd s2, 16(" b ")\n  sd s3, 24(" b ")\n  sd s4, 32(" b ")\n  sd s5, 40(" b ")\n" \
+    "  sd s6, 48(" b ")\n  sd s7, 56(" b ")\n  sd s8, 64(" b ")\n  sd s9, 72(" b ")\n  sd s10, 80(" b ")\n  sd s11, 88(" b ")\n" \
+    "  sd ra, 96(" b ")\n" \
+    "  fsd fs0, 112(" b ")\n  fsd fs1, 120(" b ")\n  fsd fs2, 128(" b ")\n  fsd fs3, 136(" b ")\n  fsd fs4, 144(" b ")\n  fsd fs5, 152(" b ")\n" \
+    "  fsd fs6, 160(" b ")\n  fsd fs7, 168(" b ")\n  fsd fs8, 176(" b ")\n  fsd fs9, 184(" b ")\n  fsd fs10, 192(" b ")\n  fsd fs11, 200(" b ")\n"
+#define BS_RV_LOAD(b) \
+    "  ld s0, 0(" b ")\n  ld s1, 8(" b ")\n  ld s2, 16(" b ")\n  ld s3, 24(" b ")\n  ld s4, 32(" b ")\n  ld s5, 40(" b ")\n" \
+    "  ld s6, 48(" b ")\n  ld s7, 56(" b ")\n  ld s8, 64(" b ")\n  ld s9, 72(" b ")\n  ld s10, 80(" b ")\n  ld s11, 88(" b ")\n" \
+    "  ld ra, 96(" b ")\n" \
+    "  fld fs0, 112(" b ")\n  fld fs1, 120(" b ")\n  fld fs2, 128(" b ")\n  fld fs3, 136(" b ")\n  fld fs4, 144(" b ")\n  fld fs5, 152(" b ")\n" \
+    "  fld fs6, 160(" b ")\n  fld fs7, 168(" b ")\n  fld fs8, 176(" b ")\n  fld fs9, 184(" b ")\n  fld fs10, 192(" b ")\n  fld fs11, 200(" b ")\n"
+__asm__(".text\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, @function\n.p2align 2\nbs_ctx_switch:\n" // a0 = void **from（存自己的栈顶），a1 = void *to
+        "  addi sp, sp, -208\n"
+        BS_RV_SAVE("sp")
+        "  sd sp, 0(a0)\n"
+        "  mv sp, a1\n"
+        BS_RV_LOAD("sp")
+        "  addi sp, sp, 208\n"
+        "  ret\n"
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, @function\n.p2align 2\nbs_ctx_start:\n" // s1 = fn，s2 = arg
+        "  .cfi_startproc\n"
+        "  .cfi_undefined ra\n" // 回溯到这里停
+        "  mv a0, s2\n"
+        "  jalr s1\n"
+        "  unimp\n"
+        "  .cfi_endproc\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
+        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 2\nbs_jmp_save:\n" // a0 = uint64_t buf[35]
+        BS_RV_SAVE("a0")
+        "  sd sp, 104(a0)\n"
+        "  li a0, 0\n"
+        "  ret\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 2\nbs_jmp_restore:\n" // a0 = buf
+        BS_RV_LOAD("a0")
+        "  ld sp, 104(a0)\n"
+        "  li a0, 1\n"
+        "  ret\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    uint64_t *s = (uint64_t *)top - 26;
+    memset(s, 0, 26 * sizeof *s);
+    s[1] = (uint64_t)(uintptr_t)fn; // s1
+    s[2] = (uint64_t)(uintptr_t)arg; // s2
+    s[12] = (uint64_t)(uintptr_t)bs_ctx_start; // ra：第一次切进来 ret 到跳板；s0（s[0]）是 0
     return s;
 }
 #elif defined(_WIN32)

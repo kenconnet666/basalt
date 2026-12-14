@@ -211,6 +211,10 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     }
     // AES 的一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)，照 x86 的 AES-NI 的意思：
     // x86 是 AES-NI，aarch64 是 ARMv8 的加密扩展（AESE / AESMC / AESD / AESIMC 拼出同样的结果；2026-12-13 加的，都是硬件、常数时间）
+    if (name.starts_with("aes_") and b.x.c.w.opts.target.arch == .riscv64) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里：只有 x86 / aarch64 有
+        rep(b, "S033", n.span, $"'#{name}' needs AES instructions (x86 AES-NI or the ARMv8 crypto extension), and the target is {b.x.c.w.opts.target.name()}");
+        return error_expr(b, s);
+    }
     if (name.starts_with("aes_")) {
         const op: ?hir.Intr = if (name == "aes_round") .aes_round else if (name == "aes_last_round") .aes_last_round else if (name == "aes_inv_round") .aes_inv_round else if (name == "aes_inv_last_round") .aes_inv_last_round else if (name == "aes_inv_mix") .aes_inv_mix else if (name == "aes_keygen_assist") .aes_keygen_assist else null;
         if (op) |o| {
@@ -805,7 +809,11 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         }
         const arch = b.x.c.w.opts.target.arch;
         if (!cpu_feature_known(arch, a.data.str)) {
-            const names = if (arch == .aarch64) "neon, aes, sha2, crc, lse, dotprod, sve, sve2, i8mm, bf16 …" else "the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …";
+            const names = switch (arch) {
+                .x86_64 => "the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …",
+                .aarch64 => "neon, aes, sha2, crc, lse, dotprod, sve, sve2, i8mm, bf16 …",
+                .riscv64 => "m, a, f, d, c, v, zba, zbb, zbs …",
+            };
             rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
         }
@@ -830,7 +838,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
 fn arch_only(b: *Body, name: []const u8, arch: platform.Arch, at: ast.Span) bool {
     const t = b.x.c.w.opts.target;
     if (t.arch == arch) return true;
-    const want = if (arch == .aarch64) "aarch64" else "x86_64";
+    const want = (platform.Target{ .arch, .os = t.os }).arch_name();
     rep(b, "S033", at, $"'#{name}' is {want}-only, and the target is {t.name()} (put it under 'if (builtin.arch == \"{want}\")')");
     return false;
 }
@@ -853,8 +861,13 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
     return switch (arch) {
         .x86_64 => cpu_features[0..].contains(name),
         .aarch64 => arm_features[0..].contains(name),
+        .riscv64 => riscv_features[0..].contains(name),
     };
 }
+
+// riscv64 的特性名（LLVM 的扩展名）：RV64GC 的检查时就折成 true（CPU 档里有）；别的跑的时候先当没有——
+// 运行时还没问 Linux 的 riscv_hwprobe（移植中，plan.md“其他操作系统和 CPU 架构”一行记着）
+pub const riscv_features = [_][]const u8{ "64bit", "m", "a", "f", "d", "c", "zicsr", "zifencei", "v", "zba", "zbb", "zbs", "zfh", "zicond" };
 
 // aarch64 的特性在运行时的表里是第几个（runtime/basalt_rt.c 的 bs_cpu_has_arm 照同一个次序：Linux 读 AT_HWCAP、macOS 问 sysctl）
 pub fn arm_feature_index(name: []const u8) ?u32 {
