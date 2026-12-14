@@ -939,8 +939,13 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
             return .{ .a = r };
         },
         .int_to_float => return .{ .a = if (from.data.int.is_signed) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") },
-        // 越界饱和、NaN 变 0（syntax.md 第 2.1 节；就是 llvm.fptosi.sat）
-        .float_to_int => return .{ .a = e.call_intrinsic(if (to.data.int.is_signed) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) },
+        // 越界饱和、NaN 变 0（syntax.md 第 2.1 节；就是 llvm.fptosi.sat）。GPU 的模块里自己展开：SPIR-V 的后端把 .sat 出成带
+        // SaturatedConversion 的转换，那是 OpenCL（Kernel）才有的
+        .float_to_int => {
+            const sg = types.scalar_of(to).data.int.is_signed;
+            if (e.opts.platform.is_gpu()) return .{ .a = saturate_float_to_int(e, v.a.?, tt, types.scalar_of(to).data.int.bits, sg) };
+            return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) };
+        },
         .float_resize => {
             const fb = types.scalar_of(from).data.float.bits();
             const tb = types.scalar_of(to).data.float.bits();
@@ -1185,4 +1190,29 @@ fn inline_asm(e: *Emitter, x: *hir.Expr, a: hir.Asm) Val {
     const ia = api.get_inline_asm(fty, a.template.ptr, a.template.len, a.constraints.ptr, a.constraints.len, if (a.side_effects) 1 else 0, 0, .att, 0);
     const r = api.build_call2(e.b, fty, ia, vs.ptr, a.args.len as u32, "");
     return if (void_out) .{} else .{ .a = r };
+}
+
+// 浮点饱和地转成 bits 位的整数（同 llvm.fpto[su]i.sat，照 LLVM 的 expandFP_TO_INT_SAT）：先直接转，低于下界的给最小值、
+// 不低于上界（2 的幂，浮点里精确）的给最大值、NaN 给 0（经 llvm.spv.isnan：fcmp uno 在 SPIR-V 里是 OpUnordered，只有 Kernel 有；优化会把 x != x 规整成它）——在范围里的转换是有定义的，不在的那一支 select 不选
+fn saturate_float_to_int(e: *Emitter, x: *llvm.Value, it: *llvm.Type, bits: u32, signed: bool) *llvm.Value {
+    const api = e.api;
+    const ft = api.type_of(x);
+    const fs = if (api.get_type_kind(ft) == .vector) api.get_element_type(ft).? else ft;
+    const lo_f: f64 = if (signed) -pow2(bits - 1) else 0.0;
+    const hi_f = pow2(if (signed) bits - 1 else bits);
+    const min_i: u64 = if (signed) (1 as u64) << ((bits - 1) as u6) else 0;
+    const max_i: u64 = if (signed) min_i - 1 else if (bits == 64) ~(0 as u64) else ((1 as u64) << (bits as u6)) - 1;
+    const lo = e.splat_like(ft, api.const_real(fs, lo_f));
+    const hi = e.splat_like(ft, api.const_real(fs, hi_f));
+    var r = if (signed) api.build_fp_to_si(e.b, x, it, "") else api.build_fp_to_ui(e.b, x, it, "");
+    r = api.build_select(e.b, api.build_f_cmp(e.b, .olt, x, lo, ""), e.const_like(it, min_i), r, "");
+    r = api.build_select(e.b, api.build_f_cmp(e.b, .oge, x, hi, ""), e.const_like(it, max_i), r, "");
+    return api.build_select(e.b, e.call_intrinsic("llvm.spv.isnan", &.{ft}, &.{x}), api.const_null(it), r, "");
+}
+
+// 2 的 n 次方（浮点里精确）
+fn pow2(n: u32) f64 {
+    var p: f64 = 1;
+    for (0..n) |_| p *= 2;
+    return p;
 }

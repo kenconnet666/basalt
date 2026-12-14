@@ -374,7 +374,9 @@ pub const Emitter = struct {
     }
 
     // @kernel 的入口（syntax.md 第 19.2 节）：没有参数的 void 名字()，带 hlsl.shader / hlsl.numthreads（SPIR-V 的后端照它出 OpEntryPoint、LocalSize，
-    // 同 clang 的 HLSL）；缓冲参数按先后在描述符集 0 的绑定 0、1……上造句柄（llvm.spv.resource.handlefrombinding），再调体（链接时内联进来）
+    // 同 clang 的 HLSL）；缓冲参数按缓冲的先后在描述符集 0 的绑定 0、1……上造句柄（llvm.spv.resource.handlefrombinding），
+    // 数参数按数的先后是一个 push constant 块的字段（addrspace(13) 的全局变量“名字.push”，同 clang 的 [[vk::push_constant]]：
+    // 后端照数据布局出 Offset、Block），读出来再调体（链接时内联进来）
     fn kernel_entry(self: *Emitter, f: *hir.Function) void {
         const api = self.api;
         const sig = f.ty.?.data.function;
@@ -388,17 +390,37 @@ pub const Emitter = struct {
         self.at_end(self.new_block("entry"));
         var args: List(?*llvm.Value) = .{};
         defer args.deinit(self.a);
+        // 数参数：push constant 块的字段
+        var fields: List(?*llvm.Type) = .{};
+        defer fields.deinit(self.a);
+        for (sig.params) |p| {
+            if (p.data != .gpu_buffer) fields.push(self.a, self.mem_type(p)).!;
+        }
+        var block: ?*llvm.Value = null;
+        var block_t: ?*llvm.Type = null;
+        if (fields.items.len != 0) {
+            block_t = api.struct_type_in_context(self.ctx, fields.items.ptr, fields.items.len as u32, 0);
+            const g = api.add_global_in_address_space(self.m, block_t, self.z(fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.push").!), 13); // PushConstant
+            api.set_linkage(g, .external);
+            api.set_visibility(g, .hidden);
+            api.set_externally_initialized(g, 1);
+            block = g;
+        }
+        var buffers: u32 = 0;
+        var numbers: u32 = 0;
         for (sig.params, 0..) |p, i| {
+            const pname = if (i < f.params.len) f.params[i].name else "param";
             if (p.data != .gpu_buffer) {
-                self.todo(fmt.alloc_print(self.names.allocator(), $"kernel '{f.decl.name}': a parameter that isn't a gpu.Buffer / gpu.RwBuffer (push constants come later)").!);
-                args.push(self.a, api.get_undef(self.value_type(p))).!;
+                const at = api.build_struct_gep2(self.b, block_t, block, numbers, "");
+                args.push(self.a, api.build_load2(self.b, self.mem_type(p), at, self.z(pname))).!;
+                numbers += 1;
                 continue;
             }
             const ht = self.value_type(p);
-            const pname = if (i < f.params.len) f.params[i].name else "buffer";
             const name_ptr = api.build_global_string_ptr(self.b, self.z(pname), "");
-            const h = self.call_intrinsic("llvm.spv.resource.handlefrombinding", &.{ht}, &.{ self.i32_const(0), self.i32_const(i as u32), self.i32_const(1), self.i32_const(0), name_ptr });
+            const h = self.call_intrinsic("llvm.spv.resource.handlefrombinding", &.{ht}, &.{ self.i32_const(0), self.i32_const(buffers), self.i32_const(1), self.i32_const(0), name_ptr });
             args.push(self.a, h).!;
+            buffers += 1;
         }
         const info = self.declare(f);
         _ = api.build_call2(self.b, info.ty, info.func, args.items.ptr, args.items.len as u32, "");
@@ -582,17 +604,19 @@ pub const Emitter = struct {
         defer slots.deinit(self.a);
         if (st.gpu != 0) { // @layout(.std430 / .std140 / .scalar)：在算好的偏移上放字段，前面补字节
             const lay = types.gpu_layout(st, null);
-            if (lay.align > 1) fields.push(self.a, self.aligner(lay.align as u32)).!;
+            // GPU 的模块里不撑对齐：偏移由 SPIR-V 的后端按字段出（Offset 修饰），[0 x …] 在 SPIR-V 里也写不出来
+            const gpu_target = self.opts.platform.is_gpu();
+            if (lay.align > 1 and !gpu_target) fields.push(self.a, self.aligner(lay.align as u32)).!;
             var at: u64 = 0;
             for (st.fields.items, 0..) |f, i| {
                 const off = types.gpu_layout(st, i).offset;
-                if (off > at) fields.push(self.a, self.api.array_type2(self.int_t(8), off - at)).!;
+                if (off > at) fields.push(self.a, self.gpu_pad(off - at, gpu_target)).!;
                 slots.push(self.a, fields.items.len as u32).!;
                 const storage = self.gpu_storage(f.ty, st.gpu);
                 fields.push(self.a, storage).!;
                 at = off + self.alloc_size(storage);
             }
-            if (lay.size > at) fields.push(self.a, self.api.array_type2(self.int_t(8), lay.size - at)).!;
+            if (lay.size > at) fields.push(self.a, self.gpu_pad(lay.size - at, gpu_target)).!;
             self.slots.put(self.a, t, mem.dupe(self.names.allocator(), u32, slots.items).!).!;
             self.api.struct_set_body(s, fields.items.ptr, fields.items.len as u32, 0);
             return s;
@@ -619,6 +643,12 @@ pub const Emitter = struct {
             if (v.rows == 0 and v.len == 3) return self.api.array_type2(et, 3);
         }
         return self.mem_type(t);
+    }
+
+    // GPU 布局里补的 n 个空字节：宿主上是 [n x i8]；GPU 的模块里按 [n/4 x i32]（8 位的存储要 Int8 能力和设备的特性，GPU 布局的偏移都按 4 对齐）
+    fn gpu_pad(self: *Emitter, n: u64, gpu_target: bool) *llvm.Type {
+        if (gpu_target and n % 4 == 0) return self.api.array_type2(self.int_t(32), n / 4);
+        return self.api.array_type2(self.int_t(8), n);
     }
 
     fn pair0(self: *Emitter) *llvm.Type {
@@ -1350,6 +1380,12 @@ pub const Emitter = struct {
     pub fn const_like(self: *Emitter, like: *llvm.Type, n: u64) *llvm.Value {
         if (self.api.get_type_kind(like) != .vector) return self.api.const_int(like, n, 0);
         return self.splat(self.api.const_int(self.api.get_element_type(like).?, n, 0), self.api.get_vector_size(like));
+    }
+
+    // 和 like 一样形状的常量：like 是向量时每个分量都是 k（k 是标量的常量）
+    pub fn splat_like(self: *Emitter, like: *llvm.Type, k: *llvm.Value) *llvm.Value {
+        if (self.api.get_type_kind(like) != .vector) return k;
+        return self.splat(k, self.api.get_vector_size(like));
     }
 
     // 和 like 一样的形状：like 是向量时分量换成 scalar，不是就是 scalar（向量的检查、转换用）

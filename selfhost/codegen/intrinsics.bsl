@@ -358,11 +358,25 @@ fn order(x: *hir.Expr) llvm.AtomicOrdering {
     };
 }
 
+// GPU 的模块里 relaxed 的原子按更强的顺序出（读 acquire、写 release、读改写 acq_rel）：LLVM 23 的 SPIR-V 后端给 relaxed 的
+// 也带上存储类的语义位（UniformMemory），Vulkan 不认（VUID-StandaloneSpirv-MemorySemantics-10871）。顺序更强，结果照样对；
+// 临时的（plan.md 记着），后端修了就撤
+fn gpu_order(e: *Emitter, o: llvm.AtomicOrdering, strong: llvm.AtomicOrdering) llvm.AtomicOrdering {
+    return if (o == .monotonic and e.opts.platform.is_gpu()) strong else o;
+}
+
+// GPU 的模块里原子操作的范围是整个设备（syncscope("device")）：不写时是系统范围，SPIR-V 里是 CrossDevice，Vulkan 不认
+fn gpu_scope(e: *Emitter, inst: *llvm.Value) void {
+    if (!e.opts.platform.is_gpu()) return;
+    const name = "device";
+    e.api.set_atomic_sync_scope_id(inst, e.api.get_sync_scope_id(e.ctx, name.ptr, name.len));
+}
+
 // 原子：在内存里的表示上做（bool 是 i8），对齐按大小（原子操作要自然对齐）
 fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     const api = e.api;
     if (it.op == .fence) {
-        _ = api.build_fence(e.b, order(it.args[0]), 0, "");
+        gpu_scope(e, api.build_fence(e.b, order(it.args[0]), 0, ""));
         return .{};
     }
     if (it.op == .spin_hint) { // x86 的 pause；aarch64 用 isb sy（同 Rust 的 spin_loop：yield 在很多核上什么都不做）
@@ -392,13 +406,15 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         .atomic_load => {
             const l = api.build_load2(e.b, mt, p, "");
             api.set_alignment(l, al);
-            api.set_ordering(l, order(it.args[1]));
+            api.set_ordering(l, gpu_order(e, order(it.args[1]), .acquire));
+            gpu_scope(e, l);
             return .{ .a = from_mem(e, l, mt, vt) };
         },
         .atomic_store => {
             const s = api.build_store(e.b, to_mem(e, v[1].a.?, mt, sg), p);
             api.set_alignment(s, al);
-            api.set_ordering(s, order(it.args[2]));
+            api.set_ordering(s, gpu_order(e, order(it.args[2]), .release));
+            gpu_scope(e, s);
             return .{};
         },
         .atomic_rmw => {
@@ -414,14 +430,16 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
                 8 => if (fl) .f_max else if (sg) .max else .u_max,
                 else => .xchg,
             };
-            const r = api.build_atomic_rmw(e.b, op, p, to_mem(e, v[2].a.?, mt, sg), order(it.args[3]), 0);
+            const r = api.build_atomic_rmw(e.b, op, p, to_mem(e, v[2].a.?, mt, sg), gpu_order(e, order(it.args[3]), .acquire_release), 0);
             api.set_alignment(r, al);
+            gpu_scope(e, r);
             return .{ .a = from_mem(e, r, mt, vt) };
         },
         else => { // cmpxchg：?T，成功时 null、失败时是当前的值
-            const c = api.build_atomic_cmp_xchg(e.b, p, to_mem(e, v[1].a.?, mt, sg), to_mem(e, v[2].a.?, mt, sg), order(it.args[3]), order(it.args[4]), 0);
+            const c = api.build_atomic_cmp_xchg(e.b, p, to_mem(e, v[1].a.?, mt, sg), to_mem(e, v[2].a.?, mt, sg), gpu_order(e, order(it.args[3]), .acquire_release), gpu_order(e, order(it.args[4]), .acquire), 0);
             api.set_alignment(c, al);
             api.set_weak(c, if (it.args[5].data.bool_) 1 else 0);
+            gpu_scope(e, c);
             const old = from_mem(e, api.build_extract_value(e.b, c, 0, ""), mt, vt);
             const failed = api.build_not(e.b, api.build_extract_value(e.b, c, 1, ""), "");
             if (x.ty.data.optional.data == .pointer) return .{ .a = api.build_select(e.b, failed, old, api.const_null(api.type_of(old)), "") };

@@ -2517,7 +2517,7 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
 }
 
 // @kernel(x)、@kernel(x, y)、@kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）——只在 GPU 的目标、pub；
-// 参数要是缓冲（push constant 还没做，生成时报）
+// 参数是缓冲（描述符集 0 的绑定，按缓冲的先后）或者 32 / 64 位的数（push constant，按数的先后、各按自己的大小对齐，一共不过 128 字节）
 fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     if (!x.c.w.opts.target.is_gpu()) {
         report(x, "S025", a.span, $"'@kernel' is an entry point of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)");
@@ -2541,7 +2541,26 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
         sizes[i] = v as u32;
     }
     if (!f.is_pub) report(x, "S025", f.name_span, $"a kernel is pub (the host loads it by name)");
+    const sig = func.ty.?.data.function;
+    var push: u64 = 0;
+    for (sig.params, 0..) |p, i| {
+        if (p.data == .gpu_buffer) continue;
+        const at = if (i < f.params.len) f.params[i].span else f.name_span;
+        const size = push_size(p) orelse {
+            report(x, "S025", at, $"a kernel parameter is a gpu.Buffer / gpu.RwBuffer, or a 32- or 64-bit number (a push constant), not {x.name(p)}");
+            continue;
+        };
+        push = (push + size - 1) / size * size + size;
+    }
+    if (push > 128) report(x, "S025", f.name_span, $"a kernel's numbers (push constants) take at most 128 bytes (Vulkan's guaranteed minimum), these take {push}");
+    if (sig.ret.data != .void_) report(x, "S025", f.name_span, $"a kernel returns void (results go into a gpu.RwBuffer)");
     func.kernel = sizes;
+}
+
+// 计算核的数参数（push constant）一个占几个字节：32 / 64 位的整数和浮点；别的不行
+pub fn push_size(t: *Type) ?u64 {
+    const bits: u32 = if (t.is_int()) t.data.int.bits else if (t.is_float()) t.data.float.bits() else return null;
+    return if (bits == 32 or bits == 64) (bits / 8) as u64 else null;
 }
 
 // 全局变量的属性（同 C++ 的 global_attrs）

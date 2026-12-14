@@ -2748,7 +2748,7 @@ pub fn reverse_scale(out: gpu.RwBuffer(f32), src: gpu.Buffer(f32), k: f32) void 
 
 // 宿主（普通的 basalt 程序）
 var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
-try k.dispatch(.{ out, src, 2.0 }, .{ n / 64, 1, 1 });       // 2.0 进 push constant：第三步
+try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先后绑定，2.0 进 push constant
 ```
 
 | basalt | IR / SPIR-V |
@@ -2756,13 +2756,17 @@ try k.dispatch(.{ out, src, 2.0 }, .{ n / 64, 1, 1 });       // 2.0 进 push con
 | `--target=spirv-vulkan` | 三元组 `spirv-unknown-vulkan1.3-compute`（Vulkan 1.3：Radeon、Mesa 的 lavapipe 都有）；出 `.spv`，没有运行时、没有 `main`。各模块照常生成（出 bitcode），最后在进程里链成一个模块：入口以外的函数改成内部的、标 `alwaysinline`，哪个档都跑 O2 再出码（存储缓冲的句柄当参数传给别的函数时 SPIR-V 的后端会崩，内联、SROA 以后才收得下，2026-12-14 试过） |
 | `@kernel(x)` / `@kernel(x, y)` / `@kernel(x, y, z)` `pub fn f(…) void` | 生成没有参数的入口 `void f()`，带 `"hlsl.shader"="compute"`、`"hlsl.numthreads"="x,y,z"`；参数在入口里造好（下面两行）再调体 |
 | 参数 `gpu.Buffer(T)` / `gpu.RwBuffer(T)` | 存储缓冲：按参数的先后是描述符集 0 的绑定 0、1、2……；值是句柄 `target("spirv.VulkanBuffer", [0 x T], 12, 0 / 1)`（`llvm.spv.resource.handlefrombinding`），能当值传给别的函数 |
-| 别的参数（数、向量、结构体） | 一个 push constant 块，字段按参数的先后、std430 的布局 |
+| 32 / 64 位的数参数 | 一个 push constant 块：addrspace(13) 的全局变量 `名字.push`（`external hidden externally_initialized`，同 clang 的 `[[vk::push_constant]]`），字段按数参数的先后、各按自己的大小对齐（宿主排字节的规矩一样），后端出 Offset、Block；一共不过 128 字节（Vulkan 保证的最小值），别的类型、超了都是检查时报（S025）。向量、结构体的 push constant 还没有 |
 | `b[i]`、`b[i] = v` | `llvm.spv.resource.getpointer`（StorageBuffer，addrspace(11)）+ load / store；不能取地址（`&b[i]` 报错：Vulkan 的 SPIR-V 是逻辑寻址，指针不能存、不能乱指） |
-| `b.len` | 还没有：LLVM 23.1.7 的 SPIR-V 后端只定义了 `OpArrayLength`、不生成它（`getdimensions` 是给图像的，2026-12-14 试过选不出指令），个数当参数传（等 push constant）；检查时报清楚 |
+| `b.len` | 还没有：LLVM 23.1.7 的 SPIR-V 后端只定义了 `OpArrayLength`、不生成它（`getdimensions` 是给图像的，2026-12-14 试过选不出指令），个数当 push constant 传；检查时报清楚 |
+| 元素是 `@layout(.std430)` 的结构体 | 字段在算好的偏移上（宿主那边一样），GPU 的模块里补空用 `[n x i32]`、不放撑对齐的 `[0 x …]`（SPIR-V 里写不出零长数组、8 位的存储要额外的能力），偏移由后端按字段出 |
+| `#atomic_rmw(&b[i], .add, 1, .relaxed)` 这些 | `&b[i]` 直接交给原子内建；指令标 `syncscope("device")`（不写是系统范围、SPIR-V 里的 CrossDevice，Vulkan 不认）。**临时的**：LLVM 23 的后端给 relaxed 的原子也带存储类的语义位，Vulkan 不认，GPU 上 relaxed 按 acquire / release / acq_rel 出（顺序更强，结果照样对），后端修了就撤 |
+| 浮点 `as` 整数（饱和） | 不用 `llvm.fpto[su]i.sat`（后端出成带 SaturatedConversion 的，那是 OpenCL 的）：直接转，再用 select 处理低于下界、不低于上界、NaN（NaN 经 `llvm.spv.isnan`：`fcmp uno` 在 SPIR-V 里是 OpUnordered，也只有 OpenCL 有） |
 | `@shared var x: T = undefined;`（模块里，只在 GPU 的模块） | addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址 |
 | `gpu.global_id()` / `local_id()` / `group_id()` / `num_groups()` | `#Vector(3, u32)`：`llvm.spv.thread.id` / `thread.id.in.group` / `group.id` / `num.workgroups` |
 | `gpu.barrier()` | `llvm.spv.group.memory.barrier.with.group.sync`（执行和工作组内存一起） |
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |
+| 出完的 `.spv` | 每个入口的接口只留它的调用树里用到的全局变量（`selfhost/codegen/spirv.bsl`，同 spirv-opt 的 `--remove-unused-interface-variables`）：LLVM 23 的后端把所有全局变量列进每个入口，几个计算核各有 push constant 时每个入口都“有几个”，Vulkan 不许 |
 
 - GPU 的模块里不能用的（检查时报，只查走得到的代码）：分配、IO、线程、`Fn` 值和函数指针、递归、取存储缓冲 / 共享内存的地址、`[*]T`、`threadlocal`、协程；
   运行时检查（越界、溢出）在 GPU 上不做——没地方报（同 release 档）。std 里能用的：`std.core` 的基本类型和数学、编译期的东西、`std.gpu`。
@@ -2782,15 +2786,18 @@ try k.dispatch(.{ out, src, 2.0 }, .{ n / 64, 1, 1 });       // 2.0 进 push con
   defer out.deinit();
   var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
   defer k.deinit();
-  try k.dispatch(.{ out, src }, .{ n / 64, 1, 1 });      // 元组按 @kernel 参数的先后绑定（缓冲或者它的指针）；下发、等完
+  try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });  // 缓冲（或者它的指针）按先后绑定、数按先后排进 push constant；下发、等完
   ```
 
-  自己定的：缓冲先只做宿主看得见、不用刷新的（`HOST_VISIBLE | HOST_COHERENT`），宿主直接读写、不另拷；管线在第一次下发时按缓冲的个数建、以后照用；
+  自己定的：缓冲先只做宿主看得见、不用刷新的（`HOST_VISIBLE | HOST_COHERENT`），宿主直接读写、不另拷；管线在第一次下发时按缓冲的个数建、以后照用
+  （管线布局都声明 128 字节的 push constant 范围，计算核用的是前面一段）；元组里的元素编译期按类型分（缓冲 / 数），和计算核的参数对上靠先后；
   下发一次等一次（录命令、交给队列、等栅栏）。设备上的缓冲叫 `DeviceBuffer`，免得和计算核参数的 `gpu.Buffer` 撞名。
-- 测试：用例标 `// #tags: gpu`（`run/gpu_dispatch`：两个入口、共享内存、再下发一次），载不到 Vulkan 的机器上跳过；本机的 Radeon 经 Vulkan 跑，
+- 测试：用例标 `// #tags: gpu`（`run/gpu_dispatch`：几个入口、共享内存、再下发一次、push constant、结构体元素、原子加），载不到 Vulkan 的机器上跳过；
+  出的 `.spv` 过 `spirv-val --target-env vulkan1.3`；参数的检查在 `sema/gpu_kernel`（`sema/` 的用例也照包里写的 `"target"` 查）；本机的 Radeon 经 Vulkan 跑，
   Linux 上（WSL、GitHub CI 装 `mesa-vulkan-drivers`）用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑。
 - 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；
-  ② `#gpu_module`、宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例（做了）；③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
+  ② `#gpu_module`、宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例（做了）；③ push constant（数）、结构体元素、原子操作（做了，2026-12-14）；
+  以后再说的：subgroup、向量和结构体的 push constant、④ 检查时报不能用的写法、⑤ LSP、调试信息。
 
 ### 19.3 嵌入式：裸机（用户 2026-12-14 定写法）
 

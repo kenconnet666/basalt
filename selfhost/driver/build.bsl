@@ -25,6 +25,7 @@ import ..sema.checker.{World, Span, Severity, Diag, check_world};
 import std.core.json;
 import ..codegen.emit;
 import ..codegen.llvm;
+import ..codegen.spirv;
 import ..codegen.target;
 import ..codegen.toolchain;
 import std.thread;
@@ -1036,8 +1037,13 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
     }
     if (bad) return false;
     if (opts.emit_llvm) write_ll(a, api, m, spv);
-    const bytes = target.emit_object(api, a, m, tm) catch {
+    const raw = target.emit_object(api, a, m, tm) catch {
         io.eprintln($"error: emitting SPIR-V failed");
+        return false;
+    };
+    defer mem.free(a, raw);
+    const bytes = spirv.trim_interfaces(a, raw) catch { // 每个入口的接口只留用到的变量（Vulkan 一个入口至多一个 push constant 的块）
+        io.eprintln($"error: out of memory");
         return false;
     };
     defer mem.free(a, bytes);

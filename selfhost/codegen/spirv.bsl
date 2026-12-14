@@ -1,0 +1,189 @@
+//*
+SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build.bsl 的 gpu_link 调）。
+
+LLVM 23 的 SPIR-V 后端把模块里所有的全局变量列进每个入口的接口（SPIRVAsmPrinter::outputEntryPoints），Vulkan 却要求一个入口
+至多用一个 push constant 的块（VUID-StandaloneSpirv-OpVariable-06673）：一个模块里几个计算核各有各的块时，每个入口都“有几个”。
+这里照 spirv-opt 的 --remove-unused-interface-variables：每个入口的接口只留它的调用树里用到的全局变量（自己写的，没带 spirv-opt）。
+按字解析（SPIR-V 规范第 2.3 节：5 个字的头，每条指令第一个字是“字数 << 16 | 操作码”）；认不得的形状原样返回。
+*//
+
+import std.core.mem;
+import std.core.collections.{List, HashMap, Set};
+
+const magic: u32 = 0x07230203;
+const op_entry_point: u32 = 15;
+const op_function: u32 = 54;
+const op_function_end: u32 = 56;
+const op_function_call: u32 = 57;
+const op_variable: u32 = 59;
+
+// 修整过的字节（从 a 分配，调用的人放）；不像 SPIR-V 的原样拷一份
+pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
+    if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
+    const n = bytes.len / 4;
+    const words = try mem.alloc(a, u32, n);
+    defer mem.free(a, words);
+    for (0..n) |i| words[i] = mem.read(u32, bytes.ptr + 4 * i, .little);
+    if (words[0] != magic) return mem.dupe(a, u8, bytes);
+
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // 第一遍：模块级的变量、每个函数直接用到的变量和调到的函数
+    var globals: Set(u32) = .{};
+    defer globals.deinit(al);
+    var uses: HashMap(u32, *Set(u32)) = .{}; // 函数 → 用到的变量（集合在区域里，跟着它放）
+    defer uses.deinit(al);
+    var calls: HashMap(u32, *Set(u32)) = .{}; // 函数 → 调到的函数
+    defer calls.deinit(al);
+    var func: ?u32 = null;
+    var at: usize = 5;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const op = words[at] & 0xFFFF;
+        if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
+        const w = words[at .. at + count];
+        if (op == op_function and count >= 3) {
+            func = w[2];
+            try uses.put(al, w[2], try new_set(al));
+            try calls.put(al, w[2], try new_set(al));
+        } else if (op == op_function_end) {
+            func = null;
+        } else if (func) |f| {
+            if (op == op_function_call and count >= 4) _ = try calls.get(f).?.put(al, w[3]);
+            for (ids(op, w)) |id| {
+                if (globals.contains(id)) _ = try uses.get(f).?.put(al, id);
+            }
+        } else if (op == op_variable and count >= 4) {
+            _ = try globals.put(al, w[2]);
+        }
+        at += count;
+    }
+    // 第二遍：改写入口的接口，别的照拷
+    var out: List(u32) = .{};
+    defer out.deinit(a);
+    try out.append_slice(a, words[0..5]);
+    at = 5;
+    while (at < n) {
+        const count = (words[at] >> 16) as usize;
+        const w = words[at .. at + count];
+        if (words[at] & 0xFFFF != op_entry_point or count < 4) {
+            try out.append_slice(a, w);
+            at += count;
+            continue;
+        }
+        // OpEntryPoint 执行模型 入口 名字（以 0 结尾、补到整字）接口……
+        var name_end: usize = 3;
+        while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
+        name_end += 1; // 带 0 的那个字
+        if (name_end > count) {
+            try out.append_slice(a, w);
+            at += count;
+            continue;
+        }
+        var reach = try reachable_uses(al, w[2], &uses, &calls);
+        defer reach.deinit(al);
+        const start = out.items.len;
+        try out.append_slice(a, w[0..name_end]);
+        for (w[name_end..]) |id| {
+            if (!globals.contains(id) or reach.contains(id)) try out.push(a, id);
+        }
+        const len = out.items.len - start;
+        out.items[start] = ((len as u32) << 16) | op_entry_point;
+        at += count;
+    }
+    const result = try mem.alloc(a, u8, out.items.len * 4);
+    for (out.items, 0..) |x, i| mem.write(u32, result.ptr + 4 * i, x, .little);
+    return result;
+}
+
+fn new_set(al: mem.Allocator) mem.Error!*Set(u32) {
+    const s = try mem.create(al, Set(u32));
+    s.* = .{};
+    return s;
+}
+
+// 入口的调用树里用到的变量
+fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) mem.Error!Set(u32) {
+    var out: Set(u32) = .{};
+    var seen: Set(u32) = .{};
+    defer seen.deinit(al);
+    var todo: List(u32) = .{};
+    defer todo.deinit(al);
+    try todo.push(al, entry);
+    while (todo.pop()) |f| {
+        if (try seen.put(al, f)) continue;
+        if (uses.get(f)) |u| {
+            var it = u.iter();
+            while (it.next()) |id| _ = try out.put(al, id);
+        }
+        if (calls.get(f)) |cs| {
+            var it = cs.iter();
+            while (it.next()) |g| try todo.push(al, g);
+        }
+    }
+    return out;
+}
+
+// 函数体里一条指令的操作数中可能是 id 的那些字：带字面量操作数的几种只取 id 的位置（字面量可能碰巧等于某个变量的 id），
+// 别的取第一个字以后的全部（结果类型、结果的 id 不会是变量）
+fn ids(op: u32, w: []const u32) []const u32 {
+    const n = w.len;
+    return switch (op) {
+        61 => w[#min(3, n)..#min(4, n)], // OpLoad：指针（后面是内存操作数）
+        62, 63 => w[#min(1, n)..#min(3, n)], // OpStore、OpCopyMemory
+        64 => w[#min(1, n)..#min(4, n)], // OpCopyMemorySized
+        12 => w[#min(5, n)..], // OpExtInst：第 4 个字是扩展指令的编号
+        79 => w[#min(3, n)..#min(5, n)], // OpVectorShuffle：后面是分量的下标
+        81 => w[#min(3, n)..#min(4, n)], // OpCompositeExtract：后面是下标
+        82 => w[#min(3, n)..#min(5, n)], // OpCompositeInsert
+        246 => w[#min(1, n)..#min(3, n)], // OpLoopMerge
+        247 => w[#min(1, n)..#min(2, n)], // OpSelectionMerge
+        250 => w[#min(1, n)..#min(4, n)], // OpBranchConditional：后面是分支的权重
+        251 => w[#min(1, n)..#min(3, n)], // OpSwitch：后面是字面量和标签
+        8, 317 => w[0..0], // OpLine、OpNoLine
+        else => w[#min(1, n)..],
+    };
+}
+
+// ---------------------------------------------------------------- 测试
+
+import std.core.testing;
+
+// 手拼的小模块：两个入口各读一个 push constant 的变量（id 10、11），一个 Input 的变量（id 12）两个都读；
+// 入口 1 经调用（函数 3）读变量 10，入口 2 直接读 11
+test "SPIR-V：入口的接口只留调用树里用到的变量" {
+    const a = testing.allocator();
+    const words = [_]u32{
+        magic, 0x00010600, 0, 20, 0,
+        (6 << 16) | op_entry_point, 5, 1, 0x00000061, 10, 11, // GLCompute %1 "a" %10 %11（名字一个字："a\0\0\0"）
+        (7 << 16) | op_entry_point, 5, 2, 0x00000062, 10, 11, 12, // GLCompute %2 "b" %10 %11 %12
+        (4 << 16) | op_variable, 7, 10, 9, // 两个 PushConstant（9）、一个 Input（1）
+        (4 << 16) | op_variable, 7, 11, 9,
+        (4 << 16) | op_variable, 8, 12, 1,
+        (5 << 16) | op_function, 6, 3, 0, 4, // 函数 3：读 %10
+        (4 << 16) | 61, 13, 14, 10,
+        (1 << 16) | op_function_end,
+        (5 << 16) | op_function, 6, 1, 0, 4, // 入口 1：调 3、读 %12
+        (4 << 16) | op_function_call, 6, 15, 3,
+        (4 << 16) | 61, 13, 16, 12,
+        (1 << 16) | op_function_end,
+        (5 << 16) | op_function, 6, 2, 0, 4, // 入口 2：读 %11；Aligned 10 的字面量不算用了 %10
+        (6 << 16) | 61, 13, 17, 11, 2, 10,
+        (1 << 16) | op_function_end,
+    };
+    var bytes: [words.len * 4]u8 = undefined;
+    for (words, 0..) |x, i| mem.write(u32, bytes[4 * i ..].ptr, x, .little);
+    const out = try trim_interfaces(a, &bytes);
+    defer mem.free(a, out);
+    var got: [words.len]u32 = undefined;
+    for (0 .. out.len / 4) |i| got[i] = mem.read(u32, out[4 * i ..].ptr, .little);
+    // 入口 1：%10（经函数 3；它读的 %12 本来就没列，不加）；入口 2：%11（Aligned 10 不算）
+    try #expect(got[5] == ((5 << 16) | op_entry_point) and got[9] == 10);
+    try #expect(got[10] == ((5 << 16) | op_entry_point) and got[14] == 11);
+    try #expect(out.len == bytes.len - 3 * 4);
+    // 不是 SPIR-V 的原样
+    const junk = try trim_interfaces(a, "not spir-v at all");
+    defer mem.free(a, junk);
+    try #expect(junk == "not spir-v at all");
+}

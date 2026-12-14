@@ -11,6 +11,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 import ..load;
+import ..platform;
 import ..syntax.lexer;
 import ..syntax.lexer.{Diags};
 import ..syntax.parser;
@@ -108,6 +109,8 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
     var p = load.Program.init(a);
     defer p.deinit();
     p.tests = marked_test(a, path); // 按测试构建装（有模糊测试块时要读进 std.core.diag.fuzz）
+    const target = load.package_target(a, path) orelse platform.host; // 包里写了 "target"（GPU 的模块）照它查，同 build
+    p.target = target;
     if (!p.load(path)) return .{ .loaded = false, .ok = false, .why = "failed to load" };
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -119,7 +122,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
     parse_expects(al, text, &expects, &tests);
     var tt = TypeTable.init(al);
     defer tt.deinit();
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests } };
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests, .target } };
     w.setup();
     check_world(&w);
     w.adjust_warnings();

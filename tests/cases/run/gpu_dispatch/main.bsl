@@ -4,6 +4,9 @@
 // #output: scale_add ok 0
 // #output: reverse_tiles ok 0
 // #output: again ok 0
+// #output: axpy ok 0
+// #output: step ok 0
+// #output: histogram ok 0
 // #release
 import std.gpu;
 import std.io;
@@ -38,7 +41,44 @@ pub fn main() !void {
     for (src.items) |*x| x.* += 1;
     try scale.dispatch(.{ &out, &src }, groups);
     report("again", out.items, |i| (i as f32 + 1) * 2 + 1);
+
+    // 数参数经 push constant：out = 3 * src + out，只算前 200 个（后面的不动）
+    var axpy = try dev.kernel(spv, "axpy");
+    defer axpy.deinit();
+    try axpy.dispatch(.{ out, src, 3.0 as f32, 200 as u32 }, groups);
+    report("axpy", out.items, |i| if (i < 200) (i as f32 + 1) * 5 + 1 else (i as f32 + 1) * 2 + 1);
+
+    // 结构体元素：粒子按速度挪一步（宿主和计算核两边的 Particle 都是 std430）
+    var ps = try dev.buffer(Particle, n);
+    defer ps.deinit();
+    for (ps.items, 0..) |*p, i| p.* = .{ .pos = Vec2{ i as f32, 0 }, .vel = Vec2{ 1, 2 }, .mass = 1, .id = i as u32 };
+    var step = try dev.kernel(spv, "step");
+    defer step.deinit();
+    try step.dispatch(.{ ps, 0.5 as f32 }, groups);
+    var bad: usize = 0;
+    for (ps.items, 0..) |p, i| {
+        if (p.pos.x != i as f32 + 0.5 or p.pos.y != 1 or p.mass != 1 or p.id != (i + 1000) as u32) bad += 1;
+    }
+    io.println($"step {if (bad == 0) "ok" else "wrong"} {bad}");
+
+    // 原子操作：0..255 按值落进 16 个桶（src 现在是 i + 1），每个桶 16 个
+    var counts = try dev.buffer(u32, 16);
+    defer counts.deinit();
+    for (counts.items) |*c| c.* = 0;
+    var hist = try dev.kernel(spv, "histogram");
+    defer hist.deinit();
+    try hist.dispatch(.{ counts, src }, groups);
+    var wrong: usize = 0;
+    for (counts.items) |c| {
+        if (c != 16) wrong += 1;
+    }
+    io.println($"histogram {if (wrong == 0) "ok" else "wrong"} {wrong}");
 }
+
+const Vec2 = #Vector(2, f32);
+
+@layout(.std430)
+const Particle = struct { pos: Vec2, vel: Vec2, mass: f32, id: u32 };
 
 fn report(name: []const u8, got: []const f32, want: *fn (usize) f32) void {
     var bad: usize = 0;

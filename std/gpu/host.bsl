@@ -10,7 +10,7 @@
     defer out.deinit();
     var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
     defer k.deinit();
-    try k.dispatch(.{ out, src }, .{ n / 64, 1, 1 });   // 缓冲按计算核参数的先后绑定；下发、等完
+    try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先后绑定、数按先后进 push constant；下发、等完
     // out.items 里就是结果
 
 - 设备：第一个有计算队列的 GPU（Windows 的 vulkan-1.dll、Linux 的 libvulkan.so.1 运行时载；载不到是 error.no_vulkan，没有 GPU 是 error.no_gpu——
@@ -19,9 +19,9 @@
   走一次拷贝更快的，以后按需要加）。
 - 计算核：.spv 的字节（#gpu_module 给的）和入口的名字（@kernel 的函数名）；管线在第一次下发时按缓冲的个数建（描述符集 0 的
   绑定 0、1……，同计算核那边参数的先后），以后照用。下发一次等一次（录命令、交给队列、等栅栏）。
-- 下发的参数是元组（.{ out, src }，缓冲或者缓冲的指针），按计算核参数的先后；第三步的 push constant（计算核的数、向量参数）
-  也从这个元组里来（元素按类型分）。
-- 还没有的：push constant、异步下发、多个队列——第 19.2 节的第三步。
+- 下发的参数是元组，元素按类型分：缓冲（或者缓冲的指针）按先后绑定到描述符集 0 的绑定 0、1……；32 / 64 位的数按先后排进
+  push constant（各按自己的大小对齐，同计算核那边的块；一共不过 128 字节，Vulkan 保证的最小值）。和计算核的参数对上靠先后（不查）。
+- 还没有的：异步下发、多个队列、结构体和向量的 push constant。
 *//
 
 import builtin;
@@ -34,6 +34,8 @@ pub const Error = error{ no_vulkan, no_gpu, vulkan, out_of_memory };
 
 // 一次下发最多绑几个缓冲（描述符池按它建）
 const max_bindings: u32 = 16;
+// push constant 最多几个字节：Vulkan 保证的 maxPushConstantsSize 的最小值；管线布局都按它声明（计算核用到的是它的前面一段）
+const max_push: u32 = 128;
 
 fn check(r: vk.Result) Error!void {
     if (r != vk.success) return error.vulkan;
@@ -209,24 +211,47 @@ pub const Kernel = struct {
         var bindings: [max_bindings]vk.DescriptorSetLayoutBinding = undefined;
         for (0..n) |i| bindings[i] = .{ .binding = i as u32 };
         try check(f.create_descriptor_set_layout(d, &.{ .binding_count = n, .bindings = &bindings }, null, &self.set_layout));
-        try check(f.create_pipeline_layout(d, &.{ .set_layout_count = 1, .set_layouts = (&self.set_layout) as [*]const u64 }, null, &self.layout));
+        const push = vk.PushConstantRange{ .stage_flags = vk.stage_compute, .offset = 0, .size = max_push };
+        const layout_info = vk.PipelineLayoutCreateInfo{
+            .set_layout_count = 1,
+            .set_layouts = (&self.set_layout) as [*]const u64,
+            .push_constant_range_count = 1,
+            .push_constant_ranges = (&push) as [*]const vk.PushConstantRange,
+        };
+        try check(f.create_pipeline_layout(d, &layout_info, null, &self.layout));
         const info = vk.ComputePipelineCreateInfo{ .stage = .{ .module = self.module, .name = self.entry.ptr }, .layout = self.layout };
         try check(f.create_compute_pipelines(d, 0, 1, &info, null, &self.pipeline));
         self.bindings = n;
     }
 
-    // 下发：args 是元组（.{ out, src }：DeviceBuffer 或者它的指针），按计算核的缓冲参数的先后绑定（描述符集 0 的绑定 0、1……），
-    // groups 是三个方向的工作组数；等 GPU 跑完再返回
+    // 下发：args 是元组（.{ out, src, 2.0 as f32 }），缓冲（DeviceBuffer 或者它的指针）按先后绑定（描述符集 0 的绑定 0、1……），
+    // 32 / 64 位的数按先后排进 push constant；groups 是三个方向的工作组数；等 GPU 跑完再返回
     pub fn dispatch(self: *Kernel, args: $A, groups: [3]u32) Error!void {
         comptime {
-            if (#fields(A).len > max_bindings) #compile_error("a dispatch binds at most 16 buffers");
+            if (buffer_count(A) > max_bindings) #compile_error("a dispatch binds at most 16 buffers");
+            if (push_bytes(A) > max_push) #compile_error("a dispatch's numbers (push constants) take at most 128 bytes");
         }
-        var handles: [#fields(A).len]u64 = undefined;
-        inline for (args, 0..) |b, i| handles[i] = b.handle;
-        return self.submit(&handles, groups);
+        var handles: [max_bindings]u64 = undefined;
+        var n: usize = 0;
+        var words: [max_push / 8]u64 = undefined; // 按 8 字节对齐的一块
+        const push = (&words) as [*]u8;
+        var used: usize = 0;
+        inline for (#fields(A)) |fd| {
+            if (comptime is_buffer(fd.type)) {
+                handles[n] = #field(args, fd.name).handle;
+                n += 1;
+            } else {
+                comptime check_number(fd.type);
+                used = (used + #size_of(fd.type) - 1) / #size_of(fd.type) * #size_of(fd.type);
+                const bytes = #bit_cast([#size_of(fd.type)]u8, #field(args, fd.name));
+                mem.copy(push[used .. used + #size_of(fd.type)], &bytes);
+                used += #size_of(fd.type);
+            }
+        }
+        return self.submit(handles[0..n], push[0..used], groups);
     }
 
-    fn submit(self: *Kernel, buffers: []const u64, groups: [3]u32) Error!void {
+    fn submit(self: *Kernel, buffers: []const u64, push: []const u8, groups: [3]u32) Error!void {
         const n = buffers.len as u32;
         if (self.pipeline == 0 or self.bindings != n) try self.build(n);
         const dev = self.dev;
@@ -246,6 +271,7 @@ pub const Kernel = struct {
         try check(f.begin_command_buffer(dev.cmd, &.{}));
         f.cmd_bind_pipeline(dev.cmd, vk.pipeline_bind_point_compute, self.pipeline);
         f.cmd_bind_descriptor_sets(dev.cmd, vk.pipeline_bind_point_compute, self.layout, 0, 1, &set, 0, null);
+        if (push.len != 0) f.cmd_push_constants(dev.cmd, self.layout, vk.stage_compute, 0, push.len as u32, push.ptr as *const anyopaque);
         f.cmd_dispatch(dev.cmd, groups[0], groups[1], groups[2]);
         try check(f.end_command_buffer(dev.cmd));
         try check(f.reset_fences(d, 1, &dev.fence));
@@ -253,3 +279,33 @@ pub const Kernel = struct {
         try check(f.wait_for_fences(d, 1, &dev.fence, 1, 0xFFFF_FFFF_FFFF_FFFF));
     }
 };
+
+// 下发的元组里这一项是缓冲吗（DeviceBuffer 或者它的指针）：别的当 push constant 的数
+fn is_buffer(T: type) bool {
+    const U = if (#type_kind(T) == .pointer) #elem(T) else T;
+    return #type_kind(U) == .struct_ and #has_field(U, "handle") and #has_field(U, "items");
+}
+
+// push constant 的数：32 / 64 位的整数和浮点（同计算核那边认的）
+fn check_number(T: type) void {
+    const k = #type_kind(T);
+    if ((k != .int and k != .float) or (#size_of(T) != 4 and #size_of(T) != 8)) #compile_error("a dispatch takes buffers and 32- or 64-bit numbers (push constants)");
+}
+
+// 元组里有几个缓冲
+fn buffer_count(A: type) usize {
+    var n: usize = 0;
+    inline for (#fields(A)) |fd| {
+        if (is_buffer(fd.type)) n += 1;
+    }
+    return n;
+}
+
+// 元组里的数排进 push constant 一共几个字节（各按自己的大小对齐）
+fn push_bytes(A: type) usize {
+    var used: usize = 0;
+    inline for (#fields(A)) |fd| {
+        if (!is_buffer(fd.type)) used = (used + #size_of(fd.type) - 1) / #size_of(fd.type) * #size_of(fd.type) + #size_of(fd.type);
+    }
+    return used;
+}
