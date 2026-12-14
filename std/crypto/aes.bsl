@@ -49,7 +49,7 @@ fn require_cpu() void {
     } else if (builtin.arch == "x86_64") {
         if (!#cpu_supports("aes") or !#cpu_supports("pclmul")) #panic("std.crypto: AES-GCM needs the AES-NI and PCLMULQDQ instructions");
     } else {
-        #panic("std.crypto: AES-GCM needs AES instructions (x86 AES-NI or the ARMv8 crypto extension); riscv64 has none in RV64GC"); // 软件的 AES 还没做
+        #panic("std.crypto: AES-GCM needs AES instructions (x86 AES-NI or the ARMv8 crypto extension); riscv64 (RV64GC) and loongarch64 have none"); // 软件的 AES 还没做
     }
 }
 

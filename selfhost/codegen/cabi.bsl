@@ -47,14 +47,15 @@ pub const Lower = struct {
 };
 
 pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
-// lp64d：Linux 的 riscv64；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
+// lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
+// 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
 // 目标平台用哪套 C 的调用约定
 pub fn abi_of(t: platform.Target) Target {
     return switch (t.arch) {
         .x86_64 => if (t.os == .windows) .win64 else .sysv, // Intel 的 macOS 也是 SysV
         .aarch64 => if (t.os == .macos) .darwin_arm64 else .aapcs64,
-        .riscv64 => .lp64d,
+        .riscv64, .loongarch64 => .lp64d,
     };
 }
 

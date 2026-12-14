@@ -33,7 +33,7 @@ pub fn set_flush_denormals(on: bool) void {
     } else if (builtin.arch == "x86_64") {
         const m = #read_mxcsr();
         #write_mxcsr(if (on) m | ftz_daz else m & ~ftz_daz);
-    } // riscv64：fcsr 没有把非规格化数当 0 的模式，什么都不做
+    } // riscv64 的 fcsr、loongarch64 的 fcsr0 没有把非规格化数当 0 的模式，什么都不做
 }
 
 pub fn flush_denormals() bool {
@@ -42,7 +42,7 @@ pub fn flush_denormals() bool {
     } else if (builtin.arch == "x86_64") {
         return #read_mxcsr() & ftz_daz == ftz_daz;
     } else {
-        return false; // riscv64：一直按 IEEE 算非规格化数
+        return false; // riscv64、loongarch64：一直按 IEEE 算非规格化数
     }
 }
 

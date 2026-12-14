@@ -211,7 +211,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     }
     // AES 的一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)，照 x86 的 AES-NI 的意思：
     // x86 是 AES-NI，aarch64 是 ARMv8 的加密扩展（AESE / AESMC / AESD / AESIMC 拼出同样的结果；2026-12-13 加的，都是硬件、常数时间）
-    if (name.starts_with("aes_") and b.x.c.w.opts.target.arch == .riscv64) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里：只有 x86 / aarch64 有
+    if (name.starts_with("aes_") and (b.x.c.w.opts.target.arch == .riscv64 or b.x.c.w.opts.target.arch == .loongarch64)) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里、LoongArch 没有：只有 x86 / aarch64 有
         rep(b, "S033", n.span, $"'#{name}' needs AES instructions (x86 AES-NI or the ARMv8 crypto extension), and the target is {b.x.c.w.opts.target.name()}");
         return error_expr(b, s);
     }
@@ -813,6 +813,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .x86_64 => "the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …",
                 .aarch64 => "neon, aes, sha2, crc, lse, dotprod, sve, sve2, i8mm, bf16 …",
                 .riscv64 => "m, a, f, d, c, v, zba, zbb, zbs …",
+                .loongarch64 => "f, d, lsx, lasx, lbt, lvz, ual, frecipe …",
             };
             rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
@@ -862,12 +863,15 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .x86_64 => cpu_features[0..].contains(name),
         .aarch64 => arm_features[0..].contains(name),
         .riscv64 => riscv_features[0..].contains(name),
+        .loongarch64 => loongarch_features[0..].contains(name),
     };
 }
 
 // riscv64 的特性名（LLVM 的扩展名）：RV64GC 的检查时就折成 true（CPU 档里有）；别的跑的时候先当没有——
 // 运行时还没问 Linux 的 riscv_hwprobe（移植中，plan.md“其他操作系统和 CPU 架构”一行记着）
 pub const riscv_features = [_][]const u8{ "64bit", "m", "a", "f", "d", "c", "zicsr", "zifencei", "v", "zba", "zbb", "zbs", "zfh", "zicond" };
+// loongarch64 的特性名（LLVM 的）：LA64 的基线检查时折成 true；别的（LSX、LASX……）跑的时候先当没有（同 riscv64，运行时还没读 HWCAP）
+pub const loongarch_features = [_][]const u8{ "64bit", "f", "d", "ual", "lsx", "lasx", "lbt", "lvz", "frecipe", "lam-bh", "lamcas", "ld-seq-sa", "div32", "scq" };
 
 // aarch64 的特性在运行时的表里是第几个（runtime/basalt_rt.c 的 bs_cpu_has_arm 照同一个次序：Linux 读 AT_HWCAP、macOS 问 sysctl）
 pub fn arm_feature_index(name: []const u8) ?u32 {

@@ -522,6 +522,8 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.sp;
 #elif defined(__riscv)
     return (uintptr_t)uc->uc_mcontext.__gregs[2]; // x2 是 sp（glibc 的 REG_SP）
+#elif defined(__loongarch__)
+    return (uintptr_t)uc->uc_mcontext.__gregs[3]; // r3 是 sp
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
@@ -792,6 +794,63 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     s[1] = (uint64_t)(uintptr_t)fn; // s1
     s[2] = (uint64_t)(uintptr_t)arg; // s2
     s[12] = (uint64_t)(uintptr_t)bs_ctx_start; // ra：第一次切进来 ret 到跳板；s0（s[0]）是 0
+    return s;
+}
+#elif defined(__loongarch__) && __loongarch_grlen == 64
+// LoongArch 的 LP64D（Linux）：被调用方保存的是 s0～s8（r23～r31）、fp（r22）、ra、sp 和 fs0～fs7（f24～f31）。
+// 切换的帧和 bs_jmp_save 的缓冲同一个布局，从低到高：0～71 s0～s8，72 fp，80 ra，88 sp（只有缓冲用），96～159 fs0～fs7（20 个字）。
+// 第一次切进去 ret 到跳板 bs_ctx_start（s1 = fn，s2 = arg，fp = 0：帧指针的回溯到这里停）。自己定的（2026-12-14，移植中：qemu 里跑）
+#define BS_LA_SAVE(b) \
+    "  st.d $s0, " b ", 0\n  st.d $s1, " b ", 8\n  st.d $s2, " b ", 16\n  st.d $s3, " b ", 24\n  st.d $s4, " b ", 32\n" \
+    "  st.d $s5, " b ", 40\n  st.d $s6, " b ", 48\n  st.d $s7, " b ", 56\n  st.d $s8, " b ", 64\n  st.d $fp, " b ", 72\n" \
+    "  st.d $ra, " b ", 80\n" \
+    "  fst.d $fs0, " b ", 96\n  fst.d $fs1, " b ", 104\n  fst.d $fs2, " b ", 112\n  fst.d $fs3, " b ", 120\n" \
+    "  fst.d $fs4, " b ", 128\n  fst.d $fs5, " b ", 136\n  fst.d $fs6, " b ", 144\n  fst.d $fs7, " b ", 152\n"
+#define BS_LA_LOAD(b) \
+    "  ld.d $s0, " b ", 0\n  ld.d $s1, " b ", 8\n  ld.d $s2, " b ", 16\n  ld.d $s3, " b ", 24\n  ld.d $s4, " b ", 32\n" \
+    "  ld.d $s5, " b ", 40\n  ld.d $s6, " b ", 48\n  ld.d $s7, " b ", 56\n  ld.d $s8, " b ", 64\n  ld.d $fp, " b ", 72\n" \
+    "  ld.d $ra, " b ", 80\n" \
+    "  fld.d $fs0, " b ", 96\n  fld.d $fs1, " b ", 104\n  fld.d $fs2, " b ", 112\n  fld.d $fs3, " b ", 120\n" \
+    "  fld.d $fs4, " b ", 128\n  fld.d $fs5, " b ", 136\n  fld.d $fs6, " b ", 144\n  fld.d $fs7, " b ", 152\n"
+__asm__(".text\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, @function\n.p2align 2\nbs_ctx_switch:\n" // a0 = void **from（存自己的栈顶），a1 = void *to
+        "  addi.d $sp, $sp, -160\n"
+        BS_LA_SAVE("$sp")
+        "  st.d $sp, $a0, 0\n"
+        "  move $sp, $a1\n"
+        BS_LA_LOAD("$sp")
+        "  addi.d $sp, $sp, 160\n"
+        "  jr $ra\n"
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, @function\n.p2align 2\nbs_ctx_start:\n" // s1 = fn，s2 = arg
+        "  .cfi_startproc\n"
+        "  .cfi_undefined 1\n" // ra（r1）：回溯到这里停
+        "  move $a0, $s2\n"
+        "  jirl $ra, $s1, 0\n"
+        "  break 0\n"
+        "  .cfi_endproc\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
+        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 2\nbs_jmp_save:\n" // a0 = uint64_t buf[35]
+        BS_LA_SAVE("$a0")
+        "  st.d $sp, $a0, 88\n"
+        "  move $a0, $zero\n"
+        "  jr $ra\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 2\nbs_jmp_restore:\n" // a0 = buf
+        BS_LA_LOAD("$a0")
+        "  ld.d $sp, $a0, 88\n"
+        "  addi.w $a0, $zero, 1\n"
+        "  jr $ra\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    uint64_t *s = (uint64_t *)top - 20;
+    memset(s, 0, 20 * sizeof *s);
+    s[1] = (uint64_t)(uintptr_t)fn; // s1
+    s[2] = (uint64_t)(uintptr_t)arg; // s2
+    s[10] = (uint64_t)(uintptr_t)bs_ctx_start; // ra：第一次切进来 ret 到跳板；fp（s[9]）是 0
     return s;
 }
 #elif defined(_WIN32)
