@@ -2451,8 +2451,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             }
         } else if (n == "interrupt") { // @interrupt(.SysTick)（syntax.md 第 19.3 节）：导出成异常的名字，链接脚本里它代替默认的处理
             const name: []const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else "";
-            if (!platform.cortex_m_exceptions[0..].contains(name)) {
-                report(x, "S025", a.span, $"'@interrupt' takes the exception's name: .SysTick, .PendSV, .SVCall, .HardFault, .NonMaskableInt, .MemoryManagement, .BusFault, .UsageFault, .SecureFault, .DebugMonitor");
+            if (!platform.cortex_m_exceptions[0..].contains(name) and (name.len == 0 or !x.c.w.prog.interrupts.items.contains(name))) {
+                report(x, "S025", a.span, $"'@interrupt' takes the exception's name (.SysTick, .PendSV, .SVCall, .HardFault, .NonMaskableInt, .MemoryManagement, .BusFault, .UsageFault, .SecureFault, .DebugMonitor) or one of the chip's interrupts listed in package.jsonc's \"interrupts\"");
             } else if (f.params.len != 0) {
                 report(x, "S025", a.span, $"an '@interrupt' handler takes no parameters (the hardware calls it)");
             } else {

@@ -2841,6 +2841,9 @@ fn tick() void { … }
   `.data` 的初值在 FLASH）。固件的包可以同时写 `"target": "thumbv7em-none"`，`basalt build` 不用每次带 `--target=`、LSP 按它查（build.md 第 2 节）。目标是 Cortex-M 时编译器总读进 `std.cortex_m` 的 `rt.bsl`：向量表、复位（开 FPU、拷 `.data`、清 `.bss`、
   调编译器生成的 `bs_main`）、默认的异常处理、panic 和错误的报告、`memcpy` 这几个；`import std.cortex_m` 是写程序用的
   （`wfi`、开关中断、`critical`、`semihosting.print`）。`@interrupt(.SysTick)` 的函数导出成 `SysTick`，代替链接脚本里默认的 `DefaultHandler`。
+- 芯片的外设中断（IRQ）按编号把名字写在根包的 `package.jsonc`：`"interrupts": ["WWDG", "PVD", "", …]`（自己定的，同 cortex-m-rt 的 `device.x`；名字照芯片手册 / SVD，
+  空着的编号写 `""`）。编译器在 `bs_main` 旁边生成那段向量表（`__INTERRUPTS`，`.vector_table.interrupts` 段，接在内核的异常后面），链接脚本给每个名字
+  `PROVIDE(名字 = DefaultHandler)`；`@interrupt(.USART1)` 也收这些名字。ARMv6-M 至多 32 个、别的至多 480 个。用例 `bare/interrupts` 往 NVIC 的 ISPR 写一位由软件触发。
 - 测试：`tests/cases/bare/` 的用例是带 `package.jsonc` 的目录，`// #targets: thumbv6m-none, thumbv7em-none` 列编给哪几档，
   `basalt test-cases` 在 `qemu-system-arm` 上对应的板子（microbit、lm3s6965evb、mps2-an386、mps2-an505）跑、比输出和退出码；
   PATH 里没有 qemu-system-arm 时跳过（Windows 上；WSL、Linux 的 CI 里跑）。
@@ -2852,7 +2855,7 @@ fn tick() void { … }
   M0 / M3 的 f32 和除了 M33 的 f64（`std.core.math.soft_float` 的 `Soft(F)`、`soft_int`）。`__aeabi_*` 在硬浮点的 eabihf 上也按基本的约定调
   （浮点放在整数寄存器里），签名都写成位模式的整数（`fn __aeabi_dadd(a: u64, b: u64) u64`），两种浮点 ABI 都对得上；实现里不用它们自己实现的那种运算（会调回自己）。
 - 分几步做：① `*volatile`、`#asm`（做了）；② 目标、链接脚本、`std.cortex_m`、qemu 上的用例（做了）；
-  ③ `@naked`、编译器要的内建（做了，`bare/builtins` 在四档上跑）、外设中断（IRQ）的那段向量表（按芯片的中断表，还没做）；④ GitHub 的 CI 装 qemu 跑 bare/；
+  ③ `@naked`、编译器要的内建（做了，`bare/builtins` 在三档上跑）、外设中断（IRQ）的那段向量表（做了，`"interrupts"`）；④ GitHub 的 CI 装 qemu 跑 bare/；
   之后 rv32imac、AVR、MSP430。
 
 ## 20. 热重载：按函数打补丁

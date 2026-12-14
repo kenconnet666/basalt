@@ -11,7 +11,7 @@ import std.core.collections.{List};
 import ..load.{MemRegion};
 import ..platform;
 
-pub fn linker_script(al: mem.Allocator, t: platform.Target, memory: []const MemRegion) []const u8 {
+pub fn linker_script(al: mem.Allocator, t: platform.Target, memory: []const MemRegion, interrupts: []const []const u8) []const u8 {
     var s: List(u8) = .{};
     s.append_slice(al, fmt.alloc_print(al, $"/* 生成的：basalt 按 package.jsonc 的 \"memory\" 给 {t.name()} 写的（selfhost/driver/bare.bsl） */\nMEMORY\n{{\n").!).!;
     for (memory) |r| s.append_slice(al, fmt.alloc_print(al, $"  {r.name} : ORIGIN = 0x{r.origin:08x}, LENGTH = {r.length}\n").!).!;
@@ -24,6 +24,11 @@ pub fn linker_script(al: mem.Allocator, t: platform.Target, memory: []const MemR
         \\
     ).!;
     for (platform.cortex_m_exceptions) |e| s.append_slice(al, fmt.alloc_print(al, $"PROVIDE({e} = DefaultHandler);\n").!).!;
+    // 芯片的外设中断（根包的 "interrupts"）：没写处理的指到 DefaultHandler；__INTERRUPTS 是编译器生成的那段向量表
+    if (interrupts.len != 0) s.append_slice(al, "EXTERN(__INTERRUPTS);\n").!;
+    for (interrupts) |n| {
+        if (n.len != 0) s.append_slice(al, fmt.alloc_print(al, $"PROVIDE({n} = DefaultHandler);\n").!).!;
+    }
     s.append_slice(al,
         \\PROVIDE(_stack_start = ORIGIN(RAM) + LENGTH(RAM));
         \\
@@ -79,7 +84,8 @@ test "裸机的链接脚本：内存、向量表、没有处理的异常指到 D
     defer arena.deinit();
     const al = arena.allocator();
     const t = platform.parse("thumbv7em-none").?;
-    const ld = linker_script(al, t, &.{ .{ .name = "FLASH", .origin = 0, .length = 262144 }, .{ .name = "RAM", .origin = 0x2000_0000, .length = 65536 } });
+    const ld = linker_script(al, t, &.{ .{ .name = "FLASH", .origin = 0, .length = 262144 }, .{ .name = "RAM", .origin = 0x2000_0000, .length = 65536 } }, &.{ "UART0", "", "TIMER0" });
+    try #expect(ld.index_of("EXTERN(__INTERRUPTS);") != null and ld.index_of("PROVIDE(TIMER0 = DefaultHandler);") != null and ld.index_of("PROVIDE( = ") == null);
     try #expect(ld.index_of("  RAM : ORIGIN = 0x20000000, LENGTH = 65536\n") != null);
     try #expect(ld.index_of("PROVIDE(SysTick = DefaultHandler);") != null);
     try #expect(ld.index_of("KEEP(*(.vector_table.exceptions));") != null and ld.index_of("> RAM AT > FLASH") != null);

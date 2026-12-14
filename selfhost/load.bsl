@@ -426,6 +426,7 @@ pub const Program = struct {
     target: platform.Target = platform.host, // 按它挑 名字.标签.bsl 的变体（build.md 第 1 节）
     bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），它的 rt.bsl、builtins.bsl 总读进来
     memory: List(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
+    interrupts: List([]const u8) = .{}, // 根包的 "interrupts"：芯片的外设中断按编号排的名字（向量表、@interrupt(.名字)，syntax.md 第 19.3 节）
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: List(CWrap) = .{},
@@ -637,6 +638,7 @@ pub const Program = struct {
                 }
             }
             if (j.get("memory")) |m| self.memory_config(shown, m);
+            if (j.get("interrupts")) |v| self.interrupts_config(shown, v);
             if (j.get("overrides")) |ov| {
                 if (!(ov == .object)) {
                     self.err("B001", shown, 0, 0, "\"overrides\" must be an object");
@@ -656,6 +658,25 @@ pub const Program = struct {
             const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
             const d = if (ov) |spec| self.dep(id, m.key, spec, self.overrides_dir, self.overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
             if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d }).!;
+        }
+    }
+
+    // "interrupts": ["WWDG", "PVD", …]：芯片的外设中断（IRQ0、IRQ1……）按编号排的名字（照芯片手册 / SVD，同 cortex-m-rt 的 device.x）；
+    // 名字要能当符号用、不和内核的异常重名；空着的编号写 ""（向量表里那格指到 DefaultHandler）
+    fn interrupts_config(self: *Program, shown: []const u8, v: json.Value) void {
+        const a = self.al();
+        if (!(v == .array)) {
+            self.err("B001", shown, 0, 0, "\"interrupts\" lists the chip's interrupt names by number: [\"WWDG\", \"PVD\", …]");
+            return;
+        }
+        if (v.array.len > 480) self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"interrupts\" has {v.array.len} entries; the NVIC has at most 480 (ARMv6-M 32)").!); // 按架构的上限构建时查
+        for (v.array) |x| {
+            const name = if (x == .string) x.string else "?";
+            if (name.len != 0 and (!good_name(name) or platform.cortex_m_exceptions[0..].contains(name) or name == "DefaultHandler" or name == "Reset")) {
+                self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"interrupt name '{name}' must be a name usable in code and not a core exception's (\"\" leaves a number unused)").!);
+                continue;
+            }
+            self.interrupts.push(a, name).!;
         }
     }
 

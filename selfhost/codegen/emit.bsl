@@ -875,6 +875,7 @@ pub const Emitter = struct {
         const f = api.add_function(self.m, if (bare) "bs_main" else "main", fty);
         self.common_attrs(f);
         self.func = f;
+        if (bare) self.interrupt_table();
         self.at_end(self.new_block("entry"));
         debug.no_location(self);
         if (!bare) {
@@ -899,6 +900,28 @@ pub const Emitter = struct {
             _ = api.build_ret(self.b, code);
         }
         self.func = null;
+    }
+
+    // 裸机：外设中断那段向量表（syntax.md 第 19.3 节）——根包 "interrupts" 按编号排的名字，每格是那个处理函数（@interrupt(.名字) 导出的；
+    // 没写的由链接脚本 PROVIDE 到 DefaultHandler，空着的编号直接是 DefaultHandler）。放在 .vector_table.interrupts，接在内核的异常后面；
+    // 外部可见、名字 __INTERRUPTS（链接脚本 EXTERN 它，LTO 不删）
+    fn interrupt_table(self: *Emitter) void {
+        const api = self.api;
+        const names = self.w.prog.interrupts.items;
+        if (names.len == 0) return;
+        const fty = api.function_type(self.void_t(), null, 0, 0);
+        var slots = mem.alloc(self.a, ?*llvm.Value, names.len).!;
+        defer mem.free(self.a, slots);
+        for (names, 0..) |n, i| {
+            const name = if (n.len == 0) "DefaultHandler" else n;
+            slots[i] = api.get_named_function(self.m, self.z(name)) orelse api.add_function(self.m, self.z(name), fty);
+        }
+        const arr_t = api.array_type2(self.ptr_t(), names.len as u64);
+        const g = api.add_global(self.m, arr_t, "__INTERRUPTS");
+        api.set_initializer(g, api.const_array2(self.ptr_t(), slots.ptr, names.len as u64));
+        api.set_global_constant(g, 1);
+        api.set_section(g, ".vector_table.interrupts");
+        api.set_alignment(g, 4);
     }
 
     // 一个标签接到逗号分开的表后面

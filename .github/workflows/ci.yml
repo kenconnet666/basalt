@@ -45,8 +45,9 @@ jobs:
           df -h / /mnt
       - name: 装构建要的工具
         # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源；
-        # libvulkan1 + mesa-vulkan-drivers 是 Vulkan 的加载器和 Mesa 的 lavapipe（CPU 上的 Vulkan）：GPU 的用例（// #tags: gpu）靠它在没有显卡的机器上跑
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd libvulkan1 mesa-vulkan-drivers
+        # libvulkan1 + mesa-vulkan-drivers 是 Vulkan 的加载器和 Mesa 的 lavapipe（CPU 上的 Vulkan）：GPU 的用例（// #tags: gpu）靠它在没有显卡的机器上跑；
+        # qemu-system-arm：裸机的用例（tests/cases/bare/，Cortex-M 的几块板子）
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd libvulkan1 mesa-vulkan-drivers qemu-system-arm
       - name: 缓存下载好的工具链包（按 tools/toolchain.sh 里的版本）
         uses: actions/cache@v6
         with:
