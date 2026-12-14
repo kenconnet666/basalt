@@ -172,7 +172,7 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Add
     if (builtin.os == .windows) {
         wsa_init();
         var hints = #zero(WinAddrInfo);
-        hints.socktype = 1; // SOCK_STREAM：一个地址只给一次
+        hints.socktype = if (builtin.os == .windows) 1 else posix.sock_stream; // SOCK_STREAM：一个地址只给一次
         var res: ?*WinAddrInfo = null;
         const r = win_getaddrinfo(&name, null, &hints, &res);
         if (r != 0) return if (r == 11001 or r == 11004) error.address_not_available else error.net_failed; // WSAHOST_NOT_FOUND / WSANO_DATA
@@ -360,7 +360,7 @@ pub fn unix_sockaddr(path: []const u8) NetError!UnixAddr {
 
 // 建 AF_UNIX 的流套接字
 pub fn new_local_socket() NetError!Socket {
-    return new_socket_af(1, 1, 0);
+    return new_socket_af(1, if (builtin.os == .windows) 1 else posix.sock_stream, 0); // AF_UNIX、SOCK_STREAM
 }
 
 pub fn local_listen_sync(path: []const u8) NetError!Socket {
@@ -557,7 +557,7 @@ fn set_family(b: []u8, family: u16) void {
 
 // 新的 TCP 套接字（Windows 的 socket() 给的本来就能 overlapped）
 pub fn new_socket(v6: bool) NetError!Socket {
-    return new_socket_af(ip_family(v6), 1, 6); // SOCK_STREAM、IPPROTO_TCP
+    return new_socket_af(ip_family(v6), if (builtin.os == .windows) 1 else posix.sock_stream, 6); // SOCK_STREAM、IPPROTO_TCP
 }
 
 fn ip_family(v6: bool) i32 {
@@ -583,7 +583,7 @@ pub fn new_socket_af(af: i32, kind: i32, proto: i32) NetError!Socket {
 
 // 建 UDP 套接字、绑地址
 pub fn udp_bind_sync(addr: Address) NetError!Socket {
-    const s = try new_socket_af(ip_family(addr.v6), 2, 17); // SOCK_DGRAM、IPPROTO_UDP
+    const s = try new_socket_af(ip_family(addr.v6), if (builtin.os == .windows) 2 else posix.sock_dgram, 17); // SOCK_DGRAM、IPPROTO_UDP
     errdefer close_sock(s);
     try bind_sock(s, addr);
     if (builtin.os == .windows) {
@@ -648,7 +648,7 @@ pub fn tcp_listen_sync(addr: Address) NetError!Socket {
     errdefer close_sock(s);
     if (builtin.os != .windows) {
         var one: i32 = 1;
-        _ = setsockopt_any(s, 1, 2, &one, 4); // SOL_SOCKET、SO_REUSEADDR
+        _ = setsockopt_any(s, posix.sol_socket, posix.so_reuseaddr, &one, 4); // macOS 上以前按 Linux 的数设、悄悄没设上
     }
     var sa = to_sockaddr(addr);
     if (bind_any(s, &sa.bytes, sa.len) != 0) return last_error();

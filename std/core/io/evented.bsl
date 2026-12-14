@@ -1417,13 +1417,13 @@ const Uring = struct {
         const sq_size = (p.sq_off.array as usize) + (p.sq_entries as usize) * 4;
         const cq_size = (p.cq_off.cqes as usize) + (p.cq_entries as usize) * 16;
         const ring_size = #max(sq_size, cq_size);
-        const ring = mmap(null, ring_size, 3, 0x8001, fd, 0); // PROT_READ | PROT_WRITE、MAP_SHARED | MAP_POPULATE、IORING_OFF_SQ_RING
+        const ring = mmap(null, ring_size, 3, posix.map_shared_populate, fd, 0); // PROT_READ | PROT_WRITE、IORING_OFF_SQ_RING
         if (ring == 0xFFFFFFFFFFFFFFFF) { // MAP_FAILED
             _ = close(fd);
             return none();
         }
         const sqes_size = (p.sq_entries as usize) * 64;
-        const sqes = mmap(null, sqes_size, 3, 0x8001, fd, 0x10000000); // IORING_OFF_SQES
+        const sqes = mmap(null, sqes_size, 3, posix.map_shared_populate, fd, 0x10000000); // IORING_OFF_SQES
         if (sqes == 0xFFFFFFFFFFFFFFFF) {
             _ = munmap(ring, ring_size);
             _ = close(fd);
