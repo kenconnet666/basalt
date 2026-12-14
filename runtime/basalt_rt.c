@@ -1291,7 +1291,7 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     return w;
 }
 #elif defined(__i386__)
-#error "i686 Windows: the stack switch isn't written yet (SEH chain at fs:[0], TIB stack range, _-prefixed symbols)"
+#error "32-bit Windows isn't a target (docs/plan.md: user decision 2026-12-14)"
 #elif defined(_WIN32)
 __asm__(".text\n"
         ".globl bs_ctx_switch\n"
