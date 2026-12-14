@@ -138,13 +138,13 @@ const ScalarArr = struct {
 };
 
 // @target(.{ … })：版本的特性是 #cpu_supports 认的名字；至少一个版本；inline fn 不做多版本
-@target(.{ "avx9000" }) // #error(S002): isn't a CPU feature the version's check
+@target(.{"avx9000"}) // #error(S002): isn't a CPU feature the version's check
 fn bad_feature() void {}
 
 @target(.{}) // #error(S025): needs at least one version
 fn no_versions() void {}
 
-@target(.{ "avx512f" })
+@target(.{"avx512f"})
 inline fn pasted() void {} // #error(S025): makes versions of a plain function
 
 fn use_versions() void {
