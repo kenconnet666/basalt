@@ -105,10 +105,10 @@ pub const Target = struct {
         };
     }
 
-    // 16 字节的原子要 libatomic（__atomic_*_16）：基础指令集没有 128 位的比较交换（riscv64 要 Zacas、loongarch64 的 sc.q 是选配），
+    // 16 字节的原子要 libatomic（__atomic_*_16）：基础指令集没有 128 位的比较交换（riscv64 要 Zacas、loongarch64 的 sc.q 是选配、MIPS64 没有），
     // 同 gcc 在这两个架构上自己带的 --as-needed -latomic
     pub fn needs_libatomic(self: Target) bool {
-        return self.os == .linux and (self.arch == .riscv64 or self.arch == .loongarch64);
+        return self.os == .linux and (self.arch == .riscv64 or self.arch == .loongarch64 or self.arch == .mips64el);
     }
 
     // 经函数指针的调用能不能保证变成跳转（musttail）：ppc64le 的 ELFv2 在 POWER8（没有 PC 相对寻址）上调完要恢复调用方的 TOC（r2），
