@@ -85,6 +85,10 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 240
     continue-on-error: true
+    # x64 的 basalt 在这里经模拟跑：mimalloc 的 redirect（换掉 ucrt 的 malloc）退出时崩溃，退出码是崩溃处理的 102、工作其实做完了
+    # （2026-12-14 量过：关掉以后是 0）。build.ps1 在 ARM64 的宿主上自己关；后面直接跑 basalt-core 的步骤也要
+    env:
+      MIMALLOC_DISABLE_REDIRECT: '1'
     steps:
       - uses: actions/checkout@v7
       - name: 装构建要的工具
@@ -94,26 +98,10 @@ jobs:
         with:
           path: ~\AppData\Local\basalt\toolchain\downloads
           key: toolchain-windows-x64-${{ hashFiles('tools/toolchain.ps1') }}
-      # x64 的 basalt-core 在这里经模拟跑：工作做完了、退出码却不是 0（2026-12-14）。看是不是 mimalloc 的 redirect（换掉 ucrt 的 malloc）退出时出的事
-      - name: 诊断：种子的退出码（mimalloc 的 redirect 开 / 关）
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          .\tools\seed.ps1 -Download | Out-Null
-          $seed = "$env:LOCALAPPDATA\basalt\toolchain\seed\basalt.exe"
-          & $seed explain S106 | Out-Null
-          'redirect on: exit {0} (0x{0:X8})' -f $LASTEXITCODE
-          $env:MIMALLOC_DISABLE_REDIRECT = '1'
-          & $seed explain S106 | Out-Null
-          'redirect off: exit {0} (0x{0:X8})' -f $LASTEXITCODE
       - name: 构建编译器（x64）
         shell: pwsh
-        env:
-          MIMALLOC_DISABLE_REDIRECT: '1'
         run: .\build.ps1
       - name: 用例按 aarch64-windows 编、在这台机器上跑
-        env:
-          MIMALLOC_DISABLE_REDIRECT: '1'
         shell: pwsh
         run: |
           .\build\win-debug\basalt-core.exe test-cases --target=aarch64-windows | Where-Object { $_ -notmatch '^ok ' }
