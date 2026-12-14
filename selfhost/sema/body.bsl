@@ -1070,6 +1070,7 @@ pub fn is_mutable(e: *hir.Expr) bool {
         .index => |ix| switch (ix.base.ty.data) {
             .slice => |s| !s.is_const,
             .pointer => |p| !p.is_const,
+            .gpu_buffer => |g| g.writable, // gpu.Buffer(T) 只读、gpu.RwBuffer(T) 能写
             else => is_mutable(ix.base),
         },
         else => false,

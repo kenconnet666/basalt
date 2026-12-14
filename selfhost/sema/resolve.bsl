@@ -455,7 +455,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             return if (s.kind == .type) resolve_type(x, n) else null;
         },
         .field, .call => return as_type_name(x, n),
-        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed") resolve_type(x, n) else null,
+        .builtin_call => |b| return if (b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed" or b.name == "GpuBuffer") resolve_type(x, n) else null,
         .if_expr => |i| { // const Slot = if (builtin.profile) On else Off;：编译期求值
             if (i.otherwise == null or i.capture != null or i.else_capture != null) return null;
             if (!looks_like_type(x.c, i.then) or !looks_like_type(x.c, i.otherwise)) return null; // 两支是值的（字符串、数）：是常量，不是类型
@@ -670,6 +670,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             if (b.args.len == 0 and b.name == "Param") return x.tt().param_t();
             if (b.args.len == 0 and b.name == "Part") return x.tt().part_t();
             if (b.name == "Vector" or b.name == "Matrix") return vector_type(x, n, b);
+            if (b.name == "GpuBuffer") return gpu_buffer_type(x, n, b);
             if (b.name == "Int") return int_type(x, n, b);
             if (b.name == "Fixed") return fixed_type(x, n, b);
             if (x.scope) |sb| return type_of_value(sb, check(sb, n, null), n.span); // #TypeOf(x)、#return_type(F)：当值查、要是一个类型
@@ -881,6 +882,21 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         return x.error_t();
     }
     return x.tt().fixed(it, f as u32);
+}
+
+// #GpuBuffer(T, 可写)：GPU 的存储缓冲（syntax.md 第 19.2 节；std.core.gpu 的 Buffer(T) / RwBuffer(T) 写成它）
+fn gpu_buffer_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
+    if (b.args.len != 2 or b.args[1].data != .bool_lit) {
+        report(x, "S010", n.span, $"'#GpuBuffer' takes the element type and whether it's writable: '#GpuBuffer(f32, true)'");
+        return x.error_t();
+    }
+    const elem = resolve_type(x, b.args[0]);
+    if (is_error(elem)) return elem;
+    if (!elem.is_int() and !elem.is_float() and elem.data != .vector and elem.data != .struct_ and elem.data != .array) {
+        report(x, "S002", b.args[0].span, $"a GPU buffer holds numbers, vectors, arrays or structs, found {x.name(elem)}");
+        return x.error_t();
+    }
+    return x.tt().gpu_buffer(elem, b.args[1].data.bool_lit);
 }
 
 // #Vector(8, f32) / #Matrix(4, 4, f32)
@@ -2436,6 +2452,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             }
         } else if (n == "deprecated") {
             _ = deprecation(x, a); // 用到时警告 S105（lints.bsl）；这里查写法
+        } else if (n == "kernel") {
+            kernel_attr(x, func, f, a);
         } else if (user_attr(x, a, "a function")) |v| {
             udas.push(x.al(), v).!;
         }
@@ -2443,10 +2461,46 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
     func.udas = udas.to_owned_slice(x.al()).!;
 }
 
+// @kernel(x)、@kernel(x, y)、@kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）——只在 GPU 的目标、pub；
+// 参数要是缓冲（push constant 还没做，生成时报）
+fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
+    if (!x.c.w.opts.target.is_gpu()) {
+        report(x, "S025", a.span, $"'@kernel' is an entry point of a GPU module (build it with --target=spirv-vulkan)");
+        return;
+    }
+    if (a.args.len == 0 or a.args.len > 3) {
+        report(x, "S025", a.span, $"'@kernel' takes the workgroup size, one to three numbers: '@kernel(64)', '@kernel(8, 8)'");
+        return;
+    }
+    var sizes = [3]u32{ 1, 1, 1 };
+    for (a.args, 0..) |d, i| {
+        const r = const_int_of(x, d, x.tt().int_t(32, false, false));
+        const v = r.v orelse {
+            if (!r.failed) report(x, "S019", d.span, $"the workgroup size must be a compile-time constant");
+            return;
+        };
+        if (v < 1 or v > 1024) {
+            report(x, "S007", d.span, $"a workgroup dimension is from 1 to 1024");
+            return;
+        }
+        sizes[i] = v as u32;
+    }
+    if (!f.is_pub) report(x, "S025", f.name_span, $"a kernel is pub (the host loads it by name)");
+    func.kernel = sizes;
+}
+
 // 全局变量的属性（同 C++ 的 global_attrs）
 fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
     for (v.attrs) |a| {
-        if (a.name == "align") {
+        if (a.name == "shared") { // @shared var tile: [64]f32;：GPU 的工作组共享内存
+            if (!x.c.w.opts.target.is_gpu()) {
+                report(x, "S025", a.span, $"'@shared' is workgroup memory of a GPU module (build it with --target=spirv-vulkan)");
+            } else if (v.is_const or v.is_extern) {
+                report(x, "S025", a.span, $"'@shared' goes on a module 'var' (each workgroup has its own)");
+            } else {
+                g.shared = true;
+            }
+        } else if (a.name == "align") {
             g.align = attr_align(x, a);
         } else if (a.name == "section") {
             if (attr_string(x, a)) |s| g.section = s;

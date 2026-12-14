@@ -1611,6 +1611,11 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             }
             return error_expr(b, span);
         },
+        .gpu_buffer => { // b.len：元素个数（syntax.md 第 19.2 节）
+            if (name == "len") return mk(b, b.tt().usize_t(), span, .{ .len = base });
+            rep(b, "S012", name_span, $"{tname(b, t)} has only 'len'");
+            return error_expr(b, span);
+        },
         .slice, .array => {
             if (name == "len") {
                 index_builtin(b.x.c, b.at(name_span), "len: usize", .field, .{});
@@ -1714,9 +1719,10 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
         .array => |a| a.elem,
         .slice => |sl| sl.elem,
         .pointer => |pt| if (pt.many) pt.elem else null,
+        .gpu_buffer => |g| g.elem,
         else => null,
     };
-    if (t.data == .pointer) checked = false;
+    if (t.data == .pointer or t.data == .gpu_buffer) checked = false; // GPU 上不做运行时检查（syntax.md 第 19.2 节）
     const elem = elem_t orelse {
         rep(b, "S002", n.span, $"can't index {tname(b, t)} (only arrays, slices and [*]T)");
         return error_expr(b, n.span);

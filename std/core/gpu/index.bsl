@@ -1,0 +1,54 @@
+//*
+GPU 的计算核（syntax.md 第 19.2 节，用户 2026-12-14 定做 SPIR-V 计算核）：写在单独的模块里、--target=spirv-vulkan 编成 .spv，
+宿主经 Vulkan 加载（宿主那边的封装是下一步）。这里是计算核里用的：存储缓冲的类型、线程号、屏障。
+
+    import std.core.gpu;
+
+    @shared var tile: [64]f32 = undefined;                       // 工作组共享（Workgroup）
+
+    @kernel(64)
+    pub fn reverse_scale(out: gpu.RwBuffer(f32), src: gpu.Buffer(f32)) void {
+        const i = gpu.global_id().x;
+        const l = gpu.local_id().x;
+        tile[l] = src[i];
+        gpu.barrier();
+        if (i < out.len) out[i] = tile[63 - l] * 2;
+    }
+
+缓冲参数按先后是描述符集 0 的绑定 0、1、2……；b[i] 读写一个元素（不能取地址：Vulkan 的 SPIR-V 是逻辑寻址），b.len 是元素个数。
+*//
+
+// 只读的存储缓冲（描述符的类型 STORAGE_BUFFER）：元素是数、向量、数组、@layout(.std430) / .scalar 的结构体
+pub fn Buffer(T: type) type {
+    return #GpuBuffer(T, false);
+}
+
+// 能读能写的存储缓冲
+pub fn RwBuffer(T: type) type {
+    return #GpuBuffer(T, true);
+}
+
+// 这个线程在整个下发里的编号（SPIR-V 的 GlobalInvocationId）
+pub inline fn global_id() #Vector(3, u32) {
+    return #gpu_id(.global);
+}
+
+// 在工作组里的编号（LocalInvocationId）
+pub inline fn local_id() #Vector(3, u32) {
+    return #gpu_id(.local);
+}
+
+// 工作组的编号（WorkgroupId）
+pub inline fn group_id() #Vector(3, u32) {
+    return #gpu_id(.group);
+}
+
+// 一共下发了几个工作组（NumWorkgroups）
+pub inline fn num_groups() #Vector(3, u32) {
+    return #gpu_id(.groups);
+}
+
+// 工作组里的线程都到这里才往下走，之前对共享内存（@shared）的写都看得见（同 HLSL 的 GroupMemoryBarrierWithGroupSync）
+pub inline fn barrier() void {
+    #gpu_barrier();
+}

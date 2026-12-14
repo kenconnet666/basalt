@@ -443,6 +443,7 @@ pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_e
 pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
+pub const GpuBufferInfo = struct { elem: *Type, writable: bool }; // gpu.Buffer(T) / gpu.RwBuffer(T)
 // 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
 pub const FixedInfo = struct { int: *Type, frac: u32 };
 pub const ErrorUnionInfo = struct { set: *Type, payload: *Type };
@@ -470,6 +471,7 @@ pub const Data = union(enum) {
     interface_: *InterfaceInfo,
     closure: *Type, // 签名（function）
     vector: VectorInfo,
+    gpu_buffer: GpuBufferInfo, // GPU 的存储缓冲（syntax.md 第 19.2 节）：句柄，下标是元素
     meta, // type
     anyval, // #StructField 的 .default
     untyped_int,
@@ -531,6 +533,8 @@ const ArrayKey = struct { elem: *Type, len: u64 };
 @derive(.eq, .hash)
 const VecKey = struct { elem: *Type, len: u32, rows: u32 };
 @derive(.eq, .hash)
+const GpuBufferKey = struct { elem: *Type, writable: bool };
+@derive(.eq, .hash)
 const FixedKey = struct { int: *Type, frac: u32 };
 @derive(.eq, .hash)
 const PairKey = struct { a: *Type, b: *Type };
@@ -553,6 +557,7 @@ pub const TypeTable = struct {
     slices: HashMap(SliceKey, *Type) = .{},
     arrays: HashMap(ArrayKey, *Type) = .{},
     vectors: HashMap(VecKey, *Type) = .{},
+    gpu_buffers: HashMap(GpuBufferKey, *Type) = .{},
     fixeds: HashMap(FixedKey, *Type) = .{},
     optionals: HashMap(*Type, *Type) = .{},
     error_unions: HashMap(PairKey, *Type) = .{},
@@ -710,6 +715,15 @@ pub const TypeTable = struct {
         if (self.vectors.get(k)) |t| return t;
         const t = self.make(.{ .vector = .{ .elem, .len, .rows } });
         self.vectors.put(self.al(), k, t).!;
+        return t;
+    }
+
+    // GPU 的存储缓冲：gpu.Buffer(T)（只读）、gpu.RwBuffer(T)
+    pub fn gpu_buffer(self: *TypeTable, elem: *Type, writable: bool) *Type {
+        const k = GpuBufferKey{ .elem, .writable };
+        if (self.gpu_buffers.get(k)) |t| return t;
+        const t = self.make(.{ .gpu_buffer = .{ .elem, .writable } });
+        self.gpu_buffers.put(self.al(), k, t).!;
         return t;
     }
 
@@ -1178,6 +1192,11 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
             put(a, out, "]");
             write_name(a, out, x.elem, key);
         },
+        .gpu_buffer => |g| {
+            put(a, out, if (g.writable) "gpu.RwBuffer(" else "gpu.Buffer(");
+            write_name(a, out, g.elem, key);
+            put(a, out, ")");
+        },
         .vector => |v| {
             const sep = if (key) "," else ", ";
             if (v.rows > 0) {
@@ -1243,6 +1262,7 @@ pub fn has_error(t: ?*const Type) bool {
         .error_ => true,
         .pointer => |p| has_error(p.elem),
         .vector => |v| has_error(v.elem),
+        .gpu_buffer => |g| has_error(g.elem),
         .slice => |s| has_error(s.elem),
         .array => |r| has_error(r.elem),
         .optional => |e| has_error(e),
@@ -1398,7 +1418,7 @@ pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
         .float => |k| if (k == .f80) lay.f80_size else k.size(),
         .decimal => |k| k.bits() / 8,
         .fixed => |f| type_size(lay, f.int),
-        .pointer => lay.ptr,
+        .pointer, .gpu_buffer => lay.ptr, // 缓冲：句柄（不进内存，按指针算）
         .slice, .closure => 2 * lay.ptr,
         .array => |r| type_size(lay, r.elem) * r.len,
         .vector => |v| blk: { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
@@ -1459,7 +1479,7 @@ pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
         .float => |k| if (k == .f80) lay.f80_align else if (k == .f64) lay.f64_align else k.size(),
         .decimal => |k| int_align(lay, k.bits()),
         .fixed => |f| type_align(lay, f.int),
-        .pointer, .slice, .closure, .interface_ => lay.ptr,
+        .pointer, .slice, .closure, .interface_, .gpu_buffer => lay.ptr,
         .array => |r| type_align(lay, r.elem),
         .vector => |v| blk: { // 向量：大小往上取 2 的幂；矩阵按分量对齐
             if (v.rows > 0) break :blk type_align(lay, v.elem);
