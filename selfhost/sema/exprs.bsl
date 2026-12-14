@@ -220,6 +220,7 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
 
 fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (probing(b.x.c, name)) probe_names(b.ctx(), b, false); // LSP 的补全
+    if (receiver_name(b, n, name)) |member| return check(b, member, expected); // 带接收者的块里：count 是 self.count
     if (b.find_local(name)) |l| {
         l.used = true;
         if (b.ct_values.get(l)) |v| return mk(b, v.ty, n.span, v.data); // 没定类型的局部常量：值，位置换成这里

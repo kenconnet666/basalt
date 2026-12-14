@@ -38,6 +38,9 @@ const Scoped = struct {
     local: *hir.Local,
 };
 
+// 带接收者的块：接收者（块里的 self）、块开始时 names 有多长（这以后的是块里自己的名字）
+pub const Receiver = struct { local: *hir.Local, names_at: usize };
+
 // 查一段代码（函数体；以后还有全局变量的初值、默认值）时的状态
 pub const Body = struct {
     x: Ctx,
@@ -64,6 +67,7 @@ pub const Body = struct {
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
     paste: ?*Paste = null, // 贴进来的 inline fn 的体：它的帧（return 跳出、调到交过来的块时回到调用处）
+    receivers: List(Receiver) = .{}, // 正贴在这里的带接收者的块（syntax.md 第 13.1 节）：最里层的在最后
     frame: ?*Frame = null, // lambda 的体：它的上下文
 
     // 在这个函数体里解析类型（类型里的长度能写局部常量）

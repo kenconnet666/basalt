@@ -37,6 +37,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     }
     switch (c.callee.data) {
         .ident => |name| {
+            if (receiver_name(b, c.callee, name)) |callee| { // 带接收者的块里：text("hi") 是 self.text("hi")
+                var c2 = c;
+                c2.callee = callee;
+                return call(b, n, c2, expected);
+            }
             if (b.paste) |pf| { // inline fn 的体里调了交过来的块
                 if (b.find_local(name) == null) {
                     if (find_pasted(pf, name)) |pb| return paste_body(b, n, pf, pb, c.args);
@@ -1300,6 +1305,7 @@ const PastedBody = struct {
     lam: ast.Lambda,
     span: ast.Span,
     sig: *Type, // Fn 的签名
+    receiver: bool = false, // 参数写成 Fn(self: *T) R：块不写 |x| 时块里的名字按 T 的成员找（syntax.md 第 13.1 节）
 };
 
 // 正在贴的 inline fn
@@ -1311,6 +1317,32 @@ pub const Paste = struct {
     result: ?*hir.Local = null, // 结果（void / noreturn 的没有）
     exit: *hir.While, // inline fn 的 return：写结果、跳出
 };
+
+// 带接收者的块里的名字（syntax.md 第 13.1 节）：块里自己的局部 > 最里层接收者的成员（字段、方法）> 外面；
+// 接收者的成员和外面的名字（调用处的局部、模块里的）重名时报错，照成员查（写全 self.x 才不含糊）。是接收者的成员时给 self.名字 的语法树，不是给 null。
+// 块里的 lambda 是自己的一段，不按接收者找（写 self.x，self 经上下文捕获）
+pub fn receiver_name(b: *Body, n: *ast.Node, name: []const u8) ?*ast.Node {
+    const rs = b.receivers.items;
+    if (rs.len == 0 or name == "self" or name == "_") return null;
+    const r = rs[^1];
+    var i = b.names.items.len;
+    while (i > r.names_at) {
+        i -= 1;
+        if (b.names.items[i].name == name) return null; // 块里自己的
+    }
+    const t = r.local.ty.data.pointer.elem;
+    const nd = t.named().?;
+    if (!has_member(t, name) and !nd.methods.contains(name) and !nd.generic_fns.contains(name)) return null;
+    if (b.find_local(name) != null or lookup(b.x.c, name, b.at(n.span)) != null) {
+        rep(b, "S003", n.span, $"'{name}' is both a member of {tname(b, t)} (this block's receiver) and a name outside the block: write 'self.{name}', or rename one");
+    }
+    const a = b.al();
+    const self_n = mem.create(a, ast.Node).!;
+    self_n.* = .{ .span = n.span, .data = .{ .ident = "self" } };
+    const field = mem.create(a, ast.Node).!;
+    field.* = .{ .span = n.span, .data = .{ .field = .{ .base = self_n, .name, .name_span = n.span } } };
+    return field;
+}
 
 pub fn find_pasted(pf: *Paste, name: []const u8) ?*PastedBody {
     for (pf.bodies.items) |*pb| {
@@ -1421,7 +1453,9 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
                     rep(b, "S010", arg.?.span, $"a trailing block gives no value, and '{p.name}' needs {tname(b, pt.data.closure.data.function.ret)}; pass a lambda '|…| value' in the parentheses");
                     return error_expr(b, n.span);
                 }
-                pf.bodies.push(b.al(), .{ .name = p.name, .lam, .span = arg.?.span, .sig = pt.data.closure }).!;
+                const pty = if (i < f.params.len) f.params[i].ty else null;
+                const recv = pty != null and pty.?.data == .fn_type and pty.?.data.fn_type.receiver;
+                pf.bodies.push(b.al(), .{ .name = p.name, .lam, .span = arg.?.span, .sig = pt.data.closure, .receiver = recv }).!;
                 continue;
             }
         }
@@ -1502,7 +1536,8 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
         rep(b, "S010", n.span, $"this takes {sig.params.len} arguments, got {args.len}");
         return error_expr(b, n.span);
     }
-    if (pb.lam.params.len != sig.params.len) {
+    const as_receiver = pb.receiver and pb.lam.params.len == 0 and sig.params.len == 1; // 不写 |x|：块里的名字按接收者的成员找
+    if (!as_receiver and pb.lam.params.len != sig.params.len) {
         const plural = if (pb.lam.params.len == 1) "" else "s";
         pf.caller.x.c.err("S010", pf.caller.at(pb.span), fmt.alloc_print(b.al(), $"this trailing block takes {pb.lam.params.len} value{plural}, and the inline fn passes {sig.params.len}").!);
         return error_expr(b, n.span);
@@ -1529,6 +1564,24 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
         }
         bind_capture(cb, lp.pattern, vals.items[i], blk);
     }
+    if (as_receiver) { // 接收者存进块里的 self（盖住外面的 self），再记下块从哪里开始
+        const rv = vals.items[0];
+        const rt = rv.ty;
+        const named = rt.data == .pointer and !rt.data.pointer.many and rt.data.pointer.elem.named() != null;
+        if (!named) {
+            if (!is_err(rt)) cb.x.c.err("S002", cb.at(pb.span), fmt.alloc_print(cb.al(), $"a receiver block's parameter is a pointer to a struct, union or enum ('Fn(self: *T) void'), found {tname(cb, rt)}").!);
+        } else {
+            const l = hidden_local(cb, "self", rt, pb.span);
+            l.used = true;
+            blk.stmts.push(cb.al(), var_stmt(cb, pb.span, l, rv)).!;
+            cb.names.push(cb.al(), .{ .name = "self", .local = l }).!;
+            cb.receivers.push(cb.al(), .{ .local = l, .names_at = cb.names.items.len }).!;
+        }
+    }
+    const pushed_receiver = as_receiver and cb.receivers.items.len > 0 and cb.receivers.items[^1].names_at == cb.names.items.len;
+    defer if (pushed_receiver) {
+        _ = cb.receivers.pop();
+    };
     var value: ?*hir.Expr = null;
     const body = lam.body.?;
     if (body.data == .block) {
