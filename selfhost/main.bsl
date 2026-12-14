@@ -2,11 +2,11 @@
 // build / run / test / bench / fuzz / debug / check / fmt / fix / doc / add / explain / env / clean / test-cases，
 // lsp / mcp（标准输入输出上的语言服务器、MCP），daemon（常驻的编译器），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；
 // 不带命令时打用法。用户调的 basalt 是小客户端（daemon/client.bsl）：一次性的命令交给常驻的这个程序、别的直接起它
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.mem;
 import std.core.fmt;
-import std.core.log;
+import std.diag.log;
 import std.core.collections.{List};
 import std.lsp;
 import std.mcp;

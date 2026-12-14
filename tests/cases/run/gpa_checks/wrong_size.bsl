@@ -2,9 +2,10 @@
 // #exit: 101
 // #output: panic: Gpa: freeing with a size from another size class than the allocation
 import std.core.mem;
+import std.heap;
 
 pub fn main() !void {
-    const a = mem.gpa();
+    const a = heap.gpa();
     const p = try mem.alloc(a, u8, 40);
     a.free(p.ptr, 400, 1);
 }

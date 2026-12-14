@@ -8,8 +8,9 @@
 // #output: info(wire): stl 1154
 // #output: stl 1154 counted true live 0
 // #output: more 1
-import std.core.io;
+import std.io;
 import std.core.mem;
+import std.heap;
 import wire;
 
 // 数分配的分配器：包着通用分配器，记次数和还没放回的字节（wire.cpp 只在调它的线程上用）
@@ -18,20 +19,20 @@ const Counting = struct {
     live: usize = 0,
 
     pub fn alloc(self: *Counting, size: usize, align: usize) ?[*]u8 {
-        const p = mem.gpa().alloc(size, align) orelse return null;
+        const p = heap.gpa().alloc(size, align) orelse return null;
         self.allocs += 1;
         self.live += size;
         return p;
     }
 
     pub fn resize(self: *Counting, p: [*]u8, old: usize, new: usize, align: usize) bool {
-        if (!mem.gpa().resize(p, old, new, align)) return false;
+        if (!heap.gpa().resize(p, old, new, align)) return false;
         self.live = self.live - old + new;
         return true;
     }
 
     pub fn free(self: *Counting, p: [*]u8, size: usize, align: usize) void {
-        mem.gpa().free(p, size, align);
+        heap.gpa().free(p, size, align);
         self.live -= size;
     }
 };

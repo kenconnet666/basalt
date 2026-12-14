@@ -7,7 +7,7 @@
 // #output: blocking: naps 50 | echo hello task | file 9 task file | blocking 42 | future 7
 // #output: evented: naps 10000 | echo hello task | file 9 task file | blocking 42 | future 7
 // #output: canceled sleep cleanup | run 30 | in fiber 5
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.co;
 

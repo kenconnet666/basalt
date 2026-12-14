@@ -6,9 +6,9 @@
 // #output: ok   事件版
 // #output: ok   别的线程叫醒循环里的协程
 // #output: 3 passed, 0 failed
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.thread;
+import std.thread;
 import std.core.testing;
 
 const Shared = struct {

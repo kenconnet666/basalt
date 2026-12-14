@@ -2,7 +2,7 @@
 // 开了的（// #profile）编进 Tracy 的客户端，没有界面连上时也照常跑完（run/profile_on）
 // #output: sum 4950
 // #output: done
-import std.core.io;
+import std.io;
 import std.core.prof;
 
 fn work(n: u32) u32 {

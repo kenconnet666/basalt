@@ -389,7 +389,7 @@ fn push_digits(arena: *mem.Arena, acc: IntBig, ds: []const u8, base: u64) IntBig
 
 // ---------------------------------------------------------------- 测试（舍入到六种格式、四则和 Python 的分数对过，见 docs/std.md 第 4 节；这里是边上的）
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "RatBig：解析小数、十六进制浮点、分数，写法" {
     var arena = mem.Arena.init(testing.allocator());

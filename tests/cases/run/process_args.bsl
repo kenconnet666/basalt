@@ -4,7 +4,7 @@
 // #output: ok   命令行参数和当前目录
 // #output: 1 passed, 0 failed
 // #o2-again: skip 切片和字面量的 == 是 memcmp，第一遍 O2 的末尾才展开成读内存，比较的式子要第二遍才化简（同 run/strings）
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.testing;
 

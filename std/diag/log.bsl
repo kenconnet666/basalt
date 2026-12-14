@@ -14,12 +14,12 @@
 *//
 
 import builtin;
-import std.core.io;
+import std.io;
 import std.core.fmt;
-import std.core.fmt.json;
+import std.core.json;
 import std.core.mem;
-import std.core.concurrent.sync;
-import std.core.diag.prof;
+import std.thread.sync;
+import std.core.prof;
 
 pub const Level = enum(u8) { debug, info, warn, err };
 pub const Format = enum { text, json };

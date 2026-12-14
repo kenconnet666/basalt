@@ -26,12 +26,13 @@ Windows 上本地套接字的连接、不支持 AcceptEx 时的本地 accept）�
 
 import builtin;
 import std.core.mem;
-import std.core.math.time;
-import std.core.concurrent.co;
-import std.core.concurrent.sync;
-import std.core.concurrent.thread;
+import std.heap;
+import std.core.time;
+import std.core.co;
+import std.thread.sync;
+import std.thread;
 import std.core.collections.{Deque, PriorityQueue, List, HashMap};
-import std.core.posix;
+import std.sys.posix;
 
 pub const InitError = error{ system_resources, out_of_memory };
 
@@ -1137,7 +1138,7 @@ pub const Evented = struct {
             defer g.deinit();
             const n = self.pool_threads.items.len;
             if (n < pool_max and self.pool_busy + self.pool_jobs.len() >= n) { // 都忙着：再起一个
-                if (thread.spawn(mem.gpa(), .{}, pool_worker, .{self})) |t| {
+                if (thread.spawn(heap.gpa(), .{}, pool_worker, .{self})) |t| {
                     self.pool_threads.push(self.a, t) catch #panic("io.Evented: out of memory");
                 } else |_| {}
             }
@@ -1533,7 +1534,7 @@ extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 fn add_one(x: u32) u32 {
     return x + 1;

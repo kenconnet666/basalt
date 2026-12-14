@@ -5,7 +5,7 @@
 // #output: count = 2
 // #output: unit = 1
 // #release
-import std.core.io;
+import std.io;
 import ._modules.geo;
 import ._modules.shapes;
 

@@ -3,7 +3,7 @@
 // #output: dot 32 14
 // #output: cells 6 2 3
 // #output: outer 3 8 12
-import std.core.io;
+import std.io;
 
 fn lanes(v: #Vector($N, $T)) usize {
     _ = v;

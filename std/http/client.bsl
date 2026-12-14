@@ -13,10 +13,10 @@ HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头�
 https 的经 std.tls（TLS 1.3，系统的根证书）。Client 给了 pool 就复用连接（keep-alive），不给是一个请求一个连接（发 Connection: close）。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.text;
-import std.core.sync;
+import std.thread.sync;
 import std.core.collections.{List};
 import std.compress;
 import std.tls;
@@ -471,7 +471,7 @@ pub const Response = struct {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.thread;
+import std.thread;
 import std.core.fmt;
 import .server.{Server, Request};
 

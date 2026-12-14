@@ -25,9 +25,9 @@ BASALT = os.path.join(ROOT, 'build', 'win-debug' if os.name == 'nt' else 'linux-
 
 # 一行一个用例：“名字 运算 十六进制的参数……”，打出“名字 十六进制的结果”
 PROGRAM = r'''
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.io.process;
+import std.io.process;
 import std.crypto;
 
 fn unhex(a: mem.Allocator, s: []const u8) ![]u8 {

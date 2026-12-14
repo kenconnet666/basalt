@@ -1,7 +1,7 @@
 // #clmul：无进位乘（GF(2) 上的多项式乘）的低位，编译期算的和运行时的一样；u64 扩成 u128 拿全部的乘积（选成 pclmulqdq）
 // #output: clmul 5 15 true true
 // #output: wide 0x4000000000000000 0x8000000000000000
-import std.core.io;
+import std.io;
 
 const k = comptime #clmul(3 as u8, 3); // (x + 1)^2 = x^2 + 1
 

@@ -2,7 +2,7 @@
 // #exit: 101
 // #output: panic: unwrapped an empty optional ('.?')
 // #output: at tests/cases/run/unwrap_null.bsl:18
-import std.core.io;
+import std.io;
 
 fn find(xs: []const u8, want: u8) ?usize {
     for (xs, 0..) |x, i| {

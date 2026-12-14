@@ -2182,8 +2182,7 @@ fn home_of_type(c: *Checker, t: *Type, best: *?u32, depth: u32) void {
         return;
     }
     const n = t.named() orelse return;
-    const std_pkg = c.w.prog.std_package;
-    if (n.unit < c.w.prog.units.items.len and !(std_pkg >= 0 and c.w.prog.units.items[n.unit].package == std_pkg as u32)) {
+    if (n.unit < c.w.prog.units.items.len and !c.w.prog.is_std(c.w.prog.units.items[n.unit].package)) {
         if (best.* == null or n.unit < best.*.?) best.* = n.unit;
     }
     if (n.env) |e| { // 泛型类型的实例：再看它的实参

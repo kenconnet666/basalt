@@ -8,7 +8,7 @@
 // #output: ok   环境变量、程序自己的路径
 // #output: 4 passed, 0 failed
 import builtin;
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.testing;
 import std.core.time;

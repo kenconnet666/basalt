@@ -2,7 +2,7 @@
 // #cpu: x86-64
 // #only: x86_64（x86 的档和特性名）
 // #output: sse2 true const true | avx2 const false | lanes 4
-import std.core.io;
+import std.io;
 import std.core.simd;
 
 pub fn main() void {

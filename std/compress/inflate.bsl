@@ -11,7 +11,7 @@
 （匹配不会拆开，不用记解到一半的状态），匹配按 16 / 8 字节一拷（距离够远时），超出的几个字节落在窗口的余量里。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List};

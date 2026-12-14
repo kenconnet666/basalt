@@ -1,7 +1,7 @@
 // 函数的别名（syntax.md 第 4 节，同 Zig）：const 的值是一个函数时，这个名字就是那个函数——本模块的、别的模块的（私有的也能经它转出）、
 // 类型构造器实例里的（Math(f32).dot）、泛型的（照样按实参展开）；要函数指针的变量写类型
 // #output: local 15 module 21 method 14 6 generic 7 2.5 pointer 15
-import std.core.io;
+import std.io;
 import ._modules.geo;
 
 fn triple(x: i32) i32 {

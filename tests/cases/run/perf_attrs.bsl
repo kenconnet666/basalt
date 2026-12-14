@@ -2,7 +2,7 @@
 // 结果和不写一样（这些只影响生成的代码：release 档的优化备注里循环向量化了）
 // #output: sum 36, scattered 2 4 6 8 10 12 14 16, copied 1 8, streamed 7 7
 // #release
-import std.core.io;
+import std.io;
 
 const F8 = #Vector(8, f32);
 

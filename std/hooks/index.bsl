@@ -18,19 +18,20 @@ BS_ERR_TRACE_BEGIN() / BS_ERR_TRACE()、BS_ZONE("名字")。
 *//
 import builtin;
 import std.core.c;
-import std.core.posix;
-import std.core.io;
-import std.core.diag.log;
+import std.sys.posix;
+import std.io;
+import std.diag.log;
 import std.core.mem;
-import std.core.concurrent.sync;
-import std.core.concurrent.tasks;
-import std.core.concurrent.thread;
+import std.heap;
+import std.thread.sync;
+import std.thread.tasks;
+import std.thread;
 
 // ---------------------------------------------------------------- 分配
 
-// 进程的通用分配器（mem.gpa()）
+// 进程的通用分配器（heap.gpa()）
 export fn bs_gpa() mem.Allocator {
-    return mem.gpa();
+    return heap.gpa();
 }
 
 export fn bs_alloc(a: mem.Allocator, size: usize, align: usize) ?[*]u8 {
@@ -53,7 +54,7 @@ fn c_alloc(size: usize, align: usize) ?*anyopaque {
     if (align > 4096 or (align & (align - 1)) != 0) return null;
     const al = #max(align, head);
     const total = #checked_add(size, al) orelse return null; // 对齐的指针前面至少留得下头
-    const raw = mem.gpa().alloc(total, head) orelse return null;
+    const raw = heap.gpa().alloc(total, head) orelse return null;
     const base = #int_from_ptr(raw);
     const user = (base + head + al - 1) & ~(al - 1);
     const h = #ptr_from_int(*Head, user - head);
@@ -79,7 +80,7 @@ export fn bs_c_calloc(n: usize, size: usize) ?*anyopaque {
 export fn bs_c_free(p: ?*anyopaque) void {
     const u = p orelse return;
     const h = c_head(u);
-    mem.gpa().free(#ptr_from_int([*]u8, #int_from_ptr(u) - h.offset), h.size, head);
+    heap.gpa().free(#ptr_from_int([*]u8, #int_from_ptr(u) - h.offset), h.size, head);
 }
 
 // realloc(p, n)：放得下就原地（变小也原地），不然另要一块、拷过去；n 为 0 时放掉、给 null（同 glibc）
@@ -172,7 +173,7 @@ fn call_c(f: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 
 // 起一个线程跑 f(ctx)（name 可以是 null）；给的句柄交给 bs_thread_join，起不来给 null
 export fn bs_thread_spawn(name: ?[*:0]const u8, f: *fn (?*anyopaque) void, ctx: ?*anyopaque) ?*anyopaque {
-    const a = mem.gpa();
+    const a = heap.gpa();
     const t = mem.create(a, thread.Thread(void)) catch return null;
     const n: []const u8 = if (name) |z| c.span(z) else "";
     if (thread.spawn(a, .{ .name = n }, call_c, .{ f, ctx })) |th| {
@@ -188,7 +189,7 @@ export fn bs_thread_spawn(name: ?[*:0]const u8, f: *fn (?*anyopaque) void, ctx: 
 export fn bs_thread_join(h: *anyopaque) void {
     const t = h as *thread.Thread(void);
     t.join();
-    mem.destroy(mem.gpa(), t);
+    mem.destroy(heap.gpa(), t);
 }
 
 // C 库自己开的线程第一次进 basalt 时调（name 可以是 null）：装上 std.core.thread 的线程开头有的东西
@@ -200,7 +201,7 @@ export fn bs_thread_attach(name: ?[*:0]const u8) void {
 
 // 那样的线程结束前调：放掉 attach 装的，通用分配器里这个线程的页交出去
 export fn bs_thread_leave() void {
-    mem.gpa_thread_exit();
+    heap.gpa_thread_exit();
     bs_thread_exit();
 }
 
@@ -283,10 +284,10 @@ var pool_once = sync.Once{};
 export fn bs_tasks_default() *anyopaque {
     pool_once.call(|| {
         const n = thread.cpu_count();
-        if (tasks.Pool.init(mem.gpa(), .{ .threads = if (n > 1) n - 1 else 0 })) |p| {
+        if (tasks.Pool.init(heap.gpa(), .{ .threads = if (n > 1) n - 1 else 0 })) |p| {
             default_pool = p;
         } else |_| {
-            if (tasks.Pool.init(mem.gpa(), .{})) |p| default_pool = p else |_| {}
+            if (tasks.Pool.init(heap.gpa(), .{})) |p| default_pool = p else |_| {}
         }
     });
     return default_pool orelse #panic("hooks: can't create the task pool");
@@ -302,7 +303,7 @@ const CTask = struct { g: tasks.Group };
 
 // 把 f(ctx) 投进池子；给的句柄交给 bs_tasks_wait（每个句柄等一次）。分配不到时就地跑完、照样给句柄
 export fn bs_tasks_spawn(pool: *anyopaque, f: *fn (?*anyopaque) void, ctx: ?*anyopaque) ?*anyopaque {
-    if (mem.create(mem.gpa(), CTask)) |t| {
+    if (mem.create(heap.gpa(), CTask)) |t| {
         t.* = .{ .g = .{ .pool = pool as *tasks.Pool } };
         if (t.g.spawn(call_c, .{ f, ctx })) |_| {} else |_| f(ctx);
         return t;
@@ -317,7 +318,7 @@ export fn bs_tasks_wait(h: ?*anyopaque) void {
     const p = h orelse return;
     const t = p as *CTask;
     t.g.wait();
-    mem.destroy(mem.gpa(), t);
+    mem.destroy(heap.gpa(), t);
 }
 
 // 把 [0, n) 切成至少 grain 个一块并行跑 f(ctx, start, end)；全部做完才返回

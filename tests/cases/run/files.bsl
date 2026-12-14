@@ -13,8 +13,8 @@
 // #output: dots true
 // #output: walk 3 x/.hidden/skip.txt x/y/z/deep.txt 2 true true false false
 // #output: tree true not_found ok
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.fmt;
 import std.core.mem;
 import std.core.sort;

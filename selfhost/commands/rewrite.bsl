@@ -12,7 +12,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
+import std.io;
 import std.core.collections.{List};
 import ..syntax.format;
 import ..load;
@@ -237,7 +237,7 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const before =
-        \\import std.core.io;
+        \\import std.io;
         \\import std.core.{List, mem};
         \\
         \\fn one() u32 {

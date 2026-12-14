@@ -9,8 +9,8 @@ tools/list 生成的），输出也一样（对照过：同样的调用两边回
 文件相对服务器的当前目录也行；显示时在当前目录下面的写成相对的。一次调用分析一次（以磁盘上的为准）；调用并发地来，各分析各的。
 *//
 
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.json;

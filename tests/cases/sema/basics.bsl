@@ -1,7 +1,7 @@
 // 第一批的检查：名字和 import、结构体和方法、赋值、控制流、调用
-import std.core.io;
+import std.io;
 import std.core.fs; // #error(S012): has no 'fs'
-import std.http; // #error(S004): unknown standard package 'std.http' (std.core comes with the toolchain
+import std.no_such_pkg; // #error(S004): unknown standard package 'std.no_such_pkg': not a package of the toolchain's std
 
 const P = struct {
     x: i32,

@@ -6,7 +6,7 @@
 // #output: 0 false 0 0 red 0 0/0 []
 // #output: ok   带类型的输入[empty]
 // #output: 2 passed, 0 failed
-import std.core.io;
+import std.io;
 
 const Point = struct { x: i8, y: i8 };
 const Color = enum { red, green, blue };

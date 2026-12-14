@@ -3,6 +3,8 @@
 {
   "name": "std.http",
   "deps": {
+    "std.thread": { "path": "../thread" },
+    "std.io": { "path": "../io" },
     "std.compress": { "path": "../compress" },
     "std.tls": { "path": "../tls" },
     "std.crypto": { "path": "../crypto" },

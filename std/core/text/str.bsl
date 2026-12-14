@@ -220,7 +220,7 @@ pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) mem.Error![]u8 {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "去空白、前后缀" {
     try #expect(trim("  a b \r\n") == "a b");

@@ -44,7 +44,7 @@ fn find(code: []const u8) ?[]const u8 {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.io;
+import std.io;
 
 test "basalt explain：selfhost 的源码里出现的每个报错编号都有说明" {
     const a = testing.allocator();

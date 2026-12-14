@@ -21,8 +21,9 @@
 // #output: named errors syntax syntax syntax syntax
 // #output: static named HÉLLO
 // #release
-import std.core.io;
+import std.io;
 import std.core.mem;
+import std.heap;
 import std.core.regex;
 
 fn show(m: ?regex.Match, s: []const u8) []const u8 {
@@ -31,13 +32,13 @@ fn show(m: ?regex.Match, s: []const u8) []const u8 {
 }
 
 fn err_name(p: []const u8) []const u8 {
-    var re = regex.compile(mem.gpa(), p) catch |e| return #error_name(e);
+    var re = regex.compile(heap.gpa(), p) catch |e| return #error_name(e);
     re.deinit();
     return "ok";
 }
 
 pub fn main() !void {
-    const a = mem.gpa();
+    const a = heap.gpa();
 
     var one = try regex.compile(a, "^.$");
     defer one.deinit();

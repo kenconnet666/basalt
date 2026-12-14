@@ -3,8 +3,8 @@
 // #output: exclusive held: other exclusive false shared false
 // #output: released: other exclusive true
 // #output: shared twice true true, exclusive while shared false
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.mem;
 import std.core.fmt;
 

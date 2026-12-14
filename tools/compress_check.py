@@ -24,12 +24,12 @@ WBITS = {'raw': -15, 'zlib': 15, 'gzip': 31}
 # 对照程序：清单里每行“名字 容器 级别”；解 名字.z（打出长度和 CRC32 或者错误名），按级别和容器压 名字.in 写到 名字.mine；
 # 最后一行 bench：在 bench.in 上量解压、压缩（6 级、raw）各跑几遍的时间
 PROGRAM = r'''
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.time;
 import std.core.fmt;
-import std.core.io.process;
+import std.io.process;
 import std.compress;
 
 fn container_of(s: []const u8) compress.Container {

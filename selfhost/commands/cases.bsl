@@ -10,15 +10,16 @@ run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器
 
 import builtin;
 import std.core.mem;
+import std.heap;
 import std.core.text.ascii;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.time;
-import std.core.thread;
-import std.core.sync;
+import std.thread;
+import std.thread.sync;
 import std.core.collections.{List};
-import std.core.test_tags.{TagFilter};
+import std.diag.test_tags.{TagFilter};
 import ..platform;
 import ..driver.build;
 import ..driver.fuzz;
@@ -160,7 +161,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
             io.println($"slow {tenths / 10}.{tenths % 10} s  {rel_of(root, files[t.i])}");
         }
     }
-    for (results) |r| mem.free(mem.gpa(), r.?.text);
+    for (results) |r| mem.free(heap.gpa(), r.?.text);
     return pool.tally;
 }
 
@@ -216,7 +217,7 @@ fn rel_of(root: []const u8, file: []const u8) []const u8 {
 
 // 一个用例（在跑它的线程上；内存都从线程安全的 gpa 来）
 fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
-    const g = mem.gpa();
+    const g = heap.gpa();
     var arena = mem.Arena.init(g);
     defer arena.deinit();
     const al = arena.allocator();

@@ -5,10 +5,10 @@
 // #output: mpsc 40000 sum 799980000
 // #output: stack 1000 nodes, bumps 80000
 // #release
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.sync;
-import std.core.thread;
+import std.thread.sync;
+import std.thread;
 
 // ---- MpmcQueue
 var mpmc: sync.MpmcQueue(u64) = undefined;

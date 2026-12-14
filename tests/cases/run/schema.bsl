@@ -5,7 +5,7 @@
 // #output: parse: bob 41 null / invalid age too large
 // #output: of: 0 2 title too long / pages too small
 // #output: of parse: dune 412 tags=2 / invalid author.name too short
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.json;
 import std.core.schema;

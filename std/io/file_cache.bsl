@@ -21,9 +21,10 @@ Windows 上 stat 一个文件要 0.3～0.4 ms、开一个读一个 0.6～0.7 ms�
 
 import builtin;
 import std.core.mem;
+import std.heap;
 import std.core.fmt;
-import std.core.math.time;
-import std.core.concurrent.thread;
+import std.core.time;
+import std.thread;
 import std.core.collections.{List, HashMap};
 
 pub const FileCache = struct {
@@ -248,7 +249,7 @@ fn under(path: []const u8, dir: []const u8) bool {
 }
 
 test "文件缓存：没变给同一份；改了重读（监视着的目录等通知，没监视的 stat 看到）；不存在也记下，建出来以后看得到" {
-    const a = mem.gpa(); // 监视的线程跟着进程、拿着它的 Root：不用查泄漏的测试分配器
+    const a = heap.gpa(); // 监视的线程跟着进程、拿着它的 Root：不用查泄漏的测试分配器
     const fs = blocking();
     const tmp = try temp_dir(a);
     defer mem.free(a, tmp);

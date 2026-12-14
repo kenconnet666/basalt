@@ -30,8 +30,8 @@ Future：一个并发跑的函数和它的返回值（含错误）。select 等�
 *//
 
 import std.core.mem;
-import std.core.math.time;
-import std.core.concurrent.co;
+import std.core.time;
+import std.core.co;
 import std.core.collections.{List};
 
 const no_slot: usize = ~(0 as usize);

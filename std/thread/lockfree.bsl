@@ -15,6 +15,7 @@
 *//
 
 import std.core.mem;
+import std.core.atomic.{CachePadded};
 
 // ---------------------------------------------------------------- MpmcQueue
 

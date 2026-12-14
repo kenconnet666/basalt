@@ -501,7 +501,7 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
     if (u.is_c) return .{ .why = "the declaration isn't in a basalt file of this program" };
     const pkg = an.prog.packages.items[u.package];
     if (pkg.external) { // std 不是根包时也算 external；在 std 里写代码时能改名
-        const where = if (u.package as i32 == an.prog.std_package) "the standard library" else "a downloaded package";
+        const where = if (an.prog.is_std(u.package)) "the standard library" else "a downloaded package";
         return .{ .why = fmt.alloc_print(a, $"'{an.span_text(decl)}' is declared in {where}").! };
     }
     switch (r.kind) {
@@ -1024,8 +1024,8 @@ pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.testing;
 import .analysis;
 

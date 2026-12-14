@@ -1,7 +1,7 @@
 // 带标签的 switch（syntax.md 第 7 节，同 Zig 0.14）：分支里 continue :sw 值 再分派一次——状态机、解释器的分派这样写
 // #output: words 3, digits 2
 // #output: steps 7
-import std.core.io;
+import std.io;
 
 const State = enum { start, word, digit, space, done };
 

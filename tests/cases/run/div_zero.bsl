@@ -3,7 +3,7 @@
 // #output: panic: division by zero
 // #output: at tests/cases/run/div_zero.bsl:9
 // #release
-import std.core.io;
+import std.io;
 
 fn div(a: i32, b: i32) i32 {
     return a / b;

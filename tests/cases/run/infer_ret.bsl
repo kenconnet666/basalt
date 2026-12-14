@@ -1,7 +1,7 @@
 // Fn(T) $R：结果类型从 lambda 推（syntax.md 第 13 节）——别的参数推出来以后，lambda 的体在调用处试着查一遍得到它的类型
 // #output: 42 2 true 11 12
 // #output: typeof: 7 0 bool
-import std.core.io;
+import std.io;
 
 fn apply(x: $T, f: Fn(T) $R) R {
     return f(x);

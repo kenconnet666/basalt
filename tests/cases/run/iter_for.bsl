@@ -3,7 +3,7 @@
 // #output: countdown 4 3 2 1 0 | after 0
 // #output: deque 10 20 30 | bits 1 5 9
 // #output: early 1 2 3 deinit 1 | returned 4 deinit 2
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.collections;
 

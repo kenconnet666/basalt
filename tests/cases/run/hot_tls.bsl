@@ -6,8 +6,8 @@
 // #output: hot: patched 1 function
 // #output: hot_tls.greeting
 // #output: patched (calls kept counting: true)
-import std.core.io;
-import std.core.thread;
+import std.io;
+import std.thread;
 import std.core.time;
 
 threadlocal var calls: u32 = 0;

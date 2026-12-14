@@ -9,18 +9,18 @@ started / ok / failed 事件（编辑器的测试视图读，格式同 Rust 的 
 *//
 
 import std.core.mem;
-import std.core.io;
+import std.io;
 import std.core.c;
 import std.core.fmt;
-import std.core.fmt.json;
-import std.core.io.fs;
-import std.core.concurrent.thread;
-import std.core.concurrent.sync;
-import std.core.math.time;
-import std.core.io.process;
+import std.core.json;
+import std.io.fs;
+import std.thread;
+import std.thread.sync;
+import std.core.time;
+import std.io.process;
 import std.core.collections.{List};
-import std.core.collections.sort;
-import std.core.diag.test_tags.{TagFilter, has};
+import std.core.sort;
+import std.diag.test_tags.{TagFilter, has};
 
 // #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {

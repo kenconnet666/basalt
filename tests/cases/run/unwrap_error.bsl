@@ -4,7 +4,7 @@
 // #output: panic: '.!' got error.missing
 // #output: at tests/cases/run/unwrap_error.bsl:22
 // #release
-import std.core.io;
+import std.io;
 
 fn find(ok: bool) error{missing}!u32 {
     if (!ok) return error.missing;

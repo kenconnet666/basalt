@@ -4,7 +4,7 @@
 // #output: z 3 3 abc [*:0]u8 [:0]const u8
 // #output: back 3 xyz
 // #output: pass 4 4
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.c;
 

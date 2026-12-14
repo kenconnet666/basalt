@@ -1,0 +1,11 @@
+// std.hooks（docs/std.md 第 0.3 节）：给直接调的 C / C++ 库的钩子；只能往下依赖
+{
+  "name": "std.hooks",
+  "deps": {
+    "std.sys": { "path": "../sys" },
+    "std.heap": { "path": "../heap" },
+    "std.thread": { "path": "../thread" },
+    "std.io": { "path": "../io" },
+    "std.diag": { "path": "../diag" },
+  },
+}

@@ -7,8 +7,9 @@
 // #output: big 1267650600228229401496703205376
 // #output: subset true false true true false
 // #output: generic 3 4 6
-import std.core.io;
+import std.io;
 import std.core.mem;
+import std.heap;
 import std.core.math;
 import std.core.math.{operator⋅, operator×, operator⊗, operator≈, IntBig};
 import std.core.collections.{BitSet};
@@ -37,12 +38,12 @@ pub fn main() void {
     const s: f32 = 1.0;
     io.println($"approx {x + y ≈ 0.3} {s ≈ 1.0001} {s ≈ 1.01} {u ≈ u * #splat(#Vector(3, f32), 1.0000001)} {math.nan ≈ math.nan} {math.inf ≈ math.inf}");
 
-    var arena = mem.Arena.init(mem.gpa());
+    var arena = mem.Arena.init(heap.gpa());
     defer arena.deinit();
     const two = IntBig.init(&arena, 2 as i64);
     io.println($"big {two ** 100}");
 
-    const a = mem.gpa();
+    const a = heap.gpa();
     var small = BitSet.init(a, 10) catch unreachable;
     defer small.deinit(a);
     var big = BitSet.init(a, 100) catch unreachable;

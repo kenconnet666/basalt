@@ -8,7 +8,7 @@
 // #output: opt colour color 7
 // #output: errors syntax syntax syntax
 // #output: linear true
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.regex;
 

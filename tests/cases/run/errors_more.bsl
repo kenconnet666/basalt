@@ -10,7 +10,7 @@
 // #output: kinds known other
 // #output: value 3 -2
 // #release
-import std.core.io;
+import std.io;
 
 const ParseError = error{ empty, too_long };
 const IoError = error{closed};

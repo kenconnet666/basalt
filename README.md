@@ -4,7 +4,7 @@ basalt 是一门贴近 LLVM IR 的现代高性能编程语言。每个写法对�
 同时写起来简洁，泛型、接口、编译期求值、协程、SIMD 都是语言本身的一部分，一个常驻进程包办编译、测试、格式化和编辑器支持。
 
 ```zig
-import std.core.io;
+import std.io;
 import std.core.co;
 
 const Shape = union(enum) {

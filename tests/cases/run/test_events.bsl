@@ -9,7 +9,7 @@
 // #output: #expect(1 + 1 == 3) failed: left 2, right 3 (==)
 // #output: {"type":"test","event":"failed","name":"fails","file":
 // #output: {"type":"suite","event":"finished","passed":1,"failed":1,"skipped":0}
-import std.core.io;
+import std.io;
 
 test "passes \"quoted\"" {
     io.print("inside the test\n");

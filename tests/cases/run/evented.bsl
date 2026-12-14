@@ -5,7 +5,7 @@
 // #output: blocking: woke 1 2 3 | file 12 hello evented
 // #output: evented: woke 1 3 2 | file 12 hello evented
 // #output: many: 1000 | result 7
-import std.core.io;
+import std.io;
 import std.core.mem;
 
 const Log = struct {

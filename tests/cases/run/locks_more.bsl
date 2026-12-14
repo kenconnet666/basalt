@@ -7,10 +7,10 @@
 // #output: bit 40000 low bits 12345 try true false
 // #output: queue true 40000 try true false
 // #release
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.sync;
-import std.core.thread;
+import std.thread.sync;
+import std.thread;
 import std.core.time;
 
 var ticket: sync.TicketLock = .{};

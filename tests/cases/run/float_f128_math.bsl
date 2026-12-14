@@ -3,7 +3,7 @@
 // #not: x86_64-linux-musl, armv7（x86_64 上 musl 没有四精度的数学函数，只有 glibc 有 sqrtf128 这些；ARM 的 long double 就是 double）
 // #output: sqrt 1.414213562373095048801688724209698 floor 2 fma 6
 // #output: sin true
-import std.core.io;
+import std.io;
 
 pub fn main() void {
     var q: f128 = 2.0;

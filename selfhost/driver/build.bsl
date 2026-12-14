@@ -10,13 +10,14 @@ fuzz（fuzz.bsl）、run --hot 和它的补丁（hot.bsl，on_module 钩子）�
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.heap;
 import std.core.text.{LineIndex};
 import std.core.text.ascii;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.collections.{List, Set};
-import std.core.sync;
+import std.thread.sync;
 import ..load;
 import ..platform;
 import ..sema.types;
@@ -26,7 +27,7 @@ import ..codegen.emit;
 import ..codegen.llvm;
 import ..codegen.target;
 import ..codegen.toolchain;
-import std.core.thread;
+import std.thread;
 import std.core.hash;
 import std.core.time;
 import ..cinterop.cheader;
@@ -159,7 +160,7 @@ fn sorted_remarks(a: mem.Allocator, list: []Remark) []Remark {
     return out.to_owned_slice(a).!;
 }
 
-// a 要线程安全（生成的几个线程同时从它分配：mem.gpa() 这样的，不能是 Arena）；Result 里的从它分配，用完 free_result
+// a 要线程安全（生成的几个线程同时从它分配：heap.gpa() 这样的，不能是 Arena）；Result 里的从它分配，用完 free_result
 pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var opts = options;
     const fuzzing = opts.fuzz != null;
@@ -1021,7 +1022,7 @@ pub fn resolve_cpu(a: mem.Allocator, opts: Options) ?platform.Cpu {
     defer l.api.dispose_message(name);
     const feats = l.api.get_host_cpu_features().?;
     defer l.api.dispose_message(feats);
-    const n = platform.host_cpu(opts.target, mem.dupe(mem.gpa(), u8, c.span(name)).!, mem.dupe(mem.gpa(), u8, c.span(feats)).!);
+    const n = platform.host_cpu(opts.target, mem.dupe(heap.gpa(), u8, c.span(name)).!, mem.dupe(heap.gpa(), u8, c.span(feats)).!);
     native_cpu = n;
     return n;
 }
@@ -1465,20 +1466,20 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     const inc = fmt.alloc_print(al, $"{out}/include").!;
     io.blocking().make_path(inc) catch {};
     const std_pkg = p.std_package;
-    const in_std: Fn(*const hir.Function) bool = |f| std_pkg >= 0 and p.units.items[f.unit].package == std_pkg as u32;
+    const in_std: Fn(*const hir.Function) bool = |f| p.is_std(p.units.items[f.unit].package);
     const root_pkg = p.packages.items[p.units.items[0].package].prefix;
     var headers: List([2][]const u8) = .{};
     defer headers.deinit(al);
     headers.push(al, .{ fmt.alloc_print(al, $"{root_pkg}.h").!, cheader.export_header(al, w, root_pkg, |f| !in_std(f)) }).!;
     if (p.hooks) {
         // 宏（BS_C_ASSERT、BS_ERR_TRACE、BS_ZONE）在固定的 basalt_hooks.h 里：生成的 basalt_std.h 末尾 include 它。
-        // 只放 std.core.hooks 的导出（std.md 第 9.1 节）：std 里别的 export（测试运行器的 bs_test_main、soft_f128_abi 的 __addtf3 这些）
+        // 只放 std.hooks 的导出（std.md 第 9.1 节）：std 里别的 export（测试运行器的 bs_test_main、soft_f128_abi 的 __addtf3 这些）
         // 是给生成的代码、运行时用的，不进给 C 的头文件（以前都进了：aarch64-windows 的 clang 不认 __float128，2026-12-13）
-        const in_hooks: Fn(*const hir.Function) bool = |f| in_std(f) and p.units.items[f.unit].prefix.starts_with("std.core.hooks");
+        const in_hooks: Fn(*const hir.Function) bool = |f| in_std(f) and p.units.items[f.unit].prefix.starts_with("std.hooks");
         var std_h = cheader.export_header(al, w, "basalt_std", in_hooks);
         if (std_h.len != 0) std_h = fmt.alloc_print(al, $"{std_h}#include \"basalt_hooks.h\"\n").!;
         headers.push(al, .{ "basalt_std.h", std_h }).!;
-        const src = fmt.alloc_print(al, $"{p.packages.items[std_pkg as usize].source}/hooks").!;
+        const src = io.path.join(al, io.path.parent(p.packages.items[std_pkg as usize].source), "hooks").!; // std/hooks（std.md 第 0.3 节）
         for ([_][]const u8{ "basalt_hooks.h", "basalt_std.hpp", "basalt_new_delete.hpp" }) |f| {
             const text = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{src}/{f}").!) catch {
                 io.eprintln($"error: can't read {src}/{f} (the std hooks)");
@@ -1497,7 +1498,7 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     var base: List([]const u8) = .{};
     defer base.deinit(al);
     base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" }).!;
-    target_args(al, opts.target, resolve_cpu(mem.gpa(), opts) orelse platform.default_cpu(opts.target), &base);
+    target_args(al, opts.target, resolve_cpu(heap.gpa(), opts) orelse platform.default_cpu(opts.target), &base);
     if (san_flag(opts.sanitize)) |f| base.push(al, f).!; // 消毒时包里的 C 也插桩
     if (opts.profile) base.push(al, "-DBS_PROFILE=1").!; // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
     const c_dir = fmt.alloc_print(al, $"{obj_dir}/c").!;

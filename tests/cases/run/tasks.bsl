@@ -9,11 +9,11 @@
 // #output: cancel outer 0 nested 0
 // #output: priority hhnnl
 // #output: main-thread 10 on main 10 in order true from worker true run_main 3
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.tasks;
+import std.thread.tasks;
 import std.core.atomic;
-import std.core.sync;
+import std.thread.sync;
 
 fn sum_to(n: u64) u64 {
     var s: u64 = 0;

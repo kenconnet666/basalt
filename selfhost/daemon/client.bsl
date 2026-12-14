@@ -9,9 +9,9 @@ basalt 命令（小客户端；docs/daemon.md 第 1.3 节）：build / run / tes
 import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
-import std.core.thread;
+import std.io;
+import std.io.process;
+import std.thread;
 import std.core.time;
 import std.core.collections.{List};
 import .protocol;

@@ -2,6 +2,7 @@
 {
   "name": "std.mcp",
   "deps": {
+    "std.io": { "path": "../io" },
     "std.jsonrpc": { "path": "../jsonrpc" },
   },
 }

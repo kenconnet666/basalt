@@ -12,8 +12,8 @@
 import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.time;
 import std.core.collections.{List};
 import std.core.json;

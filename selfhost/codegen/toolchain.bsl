@@ -7,9 +7,10 @@
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.heap;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import ..platform;
 import .llvm;
 
@@ -110,7 +111,7 @@ var musl_found: ?Musl = null;
 pub fn musl(t: platform.Target) ?Musl {
     if (!t.is_musl()) return null;
     if (musl_found) |m| return m;
-    const g = mem.gpa();
+    const g = heap.gpa();
     var blk = io.blocking();
     const arch = c.span(t.triple());
     const arch_name = arch[0 .. arch.index_of("-") orelse arch.len];
@@ -156,7 +157,7 @@ pub fn musl(t: platform.Target) ?Musl {
 pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
     if (t.os != .macos) return null;
     if (sdk_path) |p| return p;
-    const g = mem.gpa();
+    const g = heap.gpa();
     if (process.env_var(g, "SDKROOT") catch null) |v| {
         if (v.len != 0) {
             sdk_path = v;

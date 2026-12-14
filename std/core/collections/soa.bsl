@@ -105,7 +105,7 @@ pub const SoA(T: type) = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 const Particle = struct { x: f32, y: f32, vx: f32, alive: bool };
 

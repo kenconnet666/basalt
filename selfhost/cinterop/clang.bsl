@@ -9,6 +9,7 @@ C 的枚举翻成整数和常量（libclang 会给出这里没列的值）。
 import builtin;
 import ..codegen.toolchain;
 import std.core.c;
+import std.sys;
 import std.core.mem;
 import std.core.fmt;
 
@@ -184,7 +185,7 @@ pub const Api = struct {
     equal_cursors: *fn (Cursor, Cursor) u32,
     get_inclusions: *fn (?*TranslationUnit, *fn (?*anyopaque, ?*SourceLocation, u32, ?*anyopaque) void, ?*anyopaque) void,
 
-    pub fn load(lib: *const c.Library) ?Api {
+    pub fn load(lib: *const sys.Library) ?Api {
         return .{
             .create_index = lib.symbol(*fn (i32, i32) ?*anyopaque, "clang_createIndex") orelse return null,
             .dispose_index = lib.symbol(*fn (?*anyopaque) void, "clang_disposeIndex") orelse return null,
@@ -263,7 +264,7 @@ pub const Api = struct {
 
 // 载进来的 libclang
 pub const Clang = struct {
-    lib: c.Library,
+    lib: sys.Library,
     api: Api,
 
     // toolchain_root：工具链的目录（%LOCALAPPDATA%/basalt/toolchain、~/.local/share/basalt/toolchain）
@@ -276,7 +277,7 @@ pub const Clang = struct {
         else
             fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so").!;
         defer mem.free(a, path);
-        var lib = c.Library.open(path) catch return null;
+        var lib = sys.Library.open(path) catch return null;
         const api = Api.load(&lib) orelse {
             lib.deinit();
             return null;

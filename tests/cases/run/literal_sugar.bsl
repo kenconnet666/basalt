@@ -9,7 +9,7 @@
 // #output: field from end 10 11
 // #output: self 5, payload 7, optional 3, seed 42, line 92
 import builtin;
-import std.core.io;
+import std.io;
 
 const Box = struct { items: []u32 };
 

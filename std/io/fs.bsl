@@ -14,12 +14,13 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 
 import builtin;
 import std.core.mem;
-import std.core.math.time;
-import std.core.concurrent.sync;
-import std.core.concurrent.thread;
-import std.core.concurrent.co;
+import std.heap;
+import std.core.time;
+import std.thread.sync;
+import std.thread;
+import std.core.co;
 import std.core.collections;
-import std.core.posix;
+import std.sys.posix;
 
 pub const FsError = error{ not_found, access_denied, already_exists, is_dir, not_dir, not_empty, no_space, invalid_path, read_failed, write_failed, out_of_memory, canceled, unsupported }; // unsupported：这个系统上还没做（macOS 的文件监视）
 
@@ -684,7 +685,7 @@ pub const Blocking = struct {
     // 一个新线程（跑完自己收拾）；没有取消用的句柄
     pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
-        var t = try thread.spawn(mem.gpa(), .{}, call_start, .{ start, ctx });
+        var t = try thread.spawn(heap.gpa(), .{}, call_start, .{ start, ctx });
         t.detach();
         return null;
     }
@@ -692,7 +693,7 @@ pub const Blocking = struct {
     // 一个新线程把任务跑完：阻塞版里 await 一个操作就地做完、不挂起，一次恢复就跑到底
     pub fn spawn_task(self: *Blocking, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
-        var t = try thread.spawn(mem.gpa(), .{}, run_task, .{ frame, done, ctx });
+        var t = try thread.spawn(heap.gpa(), .{}, run_task, .{ frame, done, ctx });
         t.detach();
         return null;
     }

@@ -6,7 +6,7 @@
 // #output: checked true 37.5 min 3.000 max 37.5 same-hash true
 // #output: wide 123456789012345678901234567890.123456789 0.0000000000000000000000000000000000000000000000000001
 // #output: comptime 25.0 rem -1.5 keys 1 2
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.collections.{HashMap};
 

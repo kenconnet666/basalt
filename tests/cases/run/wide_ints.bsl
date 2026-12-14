@@ -13,9 +13,9 @@
 // #output: bits: 1020 / i700: -2630067950774186753620494941440064332775169901411586929749140451534366077148540411056833268138794225613491484428089108856509716125091901931563907385325940424977611835564222299095831878942161358635646625867878343
 // #output: wide map: 2 / 1
 // #release
-import std.core.io;
+import std.io;
 import std.core.collections.{HashMap};
-import std.core.mem;
+import std.heap;
 
 fn factorial(n: u32) u512 {
     var r: u512 = 1;
@@ -58,9 +58,9 @@ pub fn main() void {
 
     // 当键：按 64 位一段混起来哈希
     var m: HashMap(u256, u32) = .{};
-    defer m.deinit(mem.gpa());
-    m.put(mem.gpa(), c, 1).!;
-    m.put(mem.gpa(), c + 1, 2).!;
+    defer m.deinit(heap.gpa());
+    m.put(heap.gpa(), c, 1).!;
+    m.put(heap.gpa(), c + 1, 2).!;
     io.print($"map: {m.get(c + 1).?}\n");
 
     // 超过 512 位：一样是 LLVM 的整数
@@ -76,8 +76,8 @@ pub fn main() void {
     s700 += 12345;
     io.print($"bits: {gb} / i700: {s700}\n");
     var wm: HashMap(u1024, u32) = .{}; // 超过 512 位的键按字节哈希
-    defer wm.deinit(mem.gpa());
-    wm.put(mem.gpa(), g, 1).!;
-    wm.put(mem.gpa(), g + 1, 2).!;
+    defer wm.deinit(heap.gpa());
+    wm.put(heap.gpa(), g, 1).!;
+    wm.put(heap.gpa(), g + 1, 2).!;
     io.print($"wide map: {wm.get(g + 1).?} / {wm.get(g).?}\n");
 }

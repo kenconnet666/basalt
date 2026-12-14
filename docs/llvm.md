@@ -88,7 +88,7 @@
 | 能力 | LLVM 提供的 | 运行时（Windows / Linux） | basalt 怎么用 | 建议 |
 |---|---|---|---|---|
 | 源码覆盖率 | 前端写覆盖映射（`ProfileData/Coverage/CoverageMappingWriter`）+ InstrProfiling | `profile` / `profile` | `basalt run / test --coverage`：按 `.bsl` 的行和分支（条件的真、假，映射里的分支区域）出报告、写 lcov（LSP 标没跑到的行，VS Code 看分支） | 做了（第八批；按分支的第十二批，syntax.md 第 18 节） |
-| 地址消毒：越界、用后释放、泄漏 | AddressSanitizer（函数标 `sanitize_address`） | `asan`（动态库版）/ `asan` | `--sanitize=address`；`mem.Gpa` 消毒时全都找系统（改了做法：不手工标空闲的块） | 做了（第八批） |
+| 地址消毒：越界、用后释放、泄漏 | AddressSanitizer（函数标 `sanitize_address`） | `asan`（动态库版）/ `asan` | `--sanitize=address`；`heap.Gpa` 消毒时全都找系统（改了做法：不手工标空闲的块） | 做了（第八批） |
 | 数据竞争 | ThreadSanitizer | 没有 / `tsan` | `--sanitize=thread`（只在 Linux） | 做了（第八批） |
 | 实时消毒：标了实时的函数里分配、加锁就报 | RealtimeSanitizer | 没有 / `rtsan` | 查游戏帧循环、音频回调的卡顿来源 | 以后 |
 | 模糊测试 | SanitizerCoverage + libFuzzer | `fuzzer` / `fuzzer` | `fuzz "名字" \|data\| { … }` 测试块，`basalt fuzz` | 做了（第八批） |
@@ -109,7 +109,7 @@
 - `mustprogress`（C++ 的前进保证）：不加，basalt 里不做事的死循环是合法的。
 - TBAA：第 0 节第 2 条。
 - `swifterror`（Swift 把错误放在专用的寄存器）：`E!T` 用两个寄存器返回已经够。
-- OpenMP 的 IRBuilder：并行走 `std.core.tasks`。
+- OpenMP 的 IRBuilder：并行走 `std.thread.tasks`。
 - UBSan：检查我们自己插（第 1 节）。
 - CFI、SafeStack、ShadowCallStack：安全加固，不追求。
 - VP（按长度预测的向量运算）：给 RISC-V、SVE 用的，x86 用不上。
@@ -149,7 +149,7 @@
 
 | 钩子 | 怎么标 | 实测 |
 |---|---|---|
-| 分配、释放（`Allocator` 的 `alloc` / `free`；`resize` 是原地改、不标） | **放进 `Allocator` 函数表的函数本身**标 `allockind("alloc,uninitialized,aligned")` + `allocsize(1)` + 对齐参数 `allocalign` + `"alloc-family"="bs.Allocator"`；释放标 `allockind("free")`、指针参数 `allocptr`；不收窄 `memory(...)`。2026-12-11 实现时改了（自己定的）：原来打算标在经函数表的间接调用上，LLVM 23.1.7 的 InstCombine 碰到“间接调用的分配结果和 null 比”（`orelse` 都这样）会解引用空的被调函数（`isAllocSiteRemovable` 里的 `TLI.getLibFunc(*CB->getCalledFunction())`，上游 11-30 的 main 也还是这样），偶发崩；标在函数上时间接调用什么都不带，函数表是常量（内联 / ThinLTO 以后）换成直接调，属性从被调函数上读到 | 没用上的分配连同释放整个删掉：直接调、函数表是常量的都删（`mem.gpa()` 拿来的、ThinLTO 以后 main 里一条 `Gpa.alloc` / `free` 都不剩；不标的对照组两个调用都在）；块逃出去的留着，还多推出了 `dereferenceable_or_null(64)`。经参数传进来的、没内联的接口值调不删了（标在间接调用上能删，但会撞上面的崩） |
+| 分配、释放（`Allocator` 的 `alloc` / `free`；`resize` 是原地改、不标） | **放进 `Allocator` 函数表的函数本身**标 `allockind("alloc,uninitialized,aligned")` + `allocsize(1)` + 对齐参数 `allocalign` + `"alloc-family"="bs.Allocator"`；释放标 `allockind("free")`、指针参数 `allocptr`；不收窄 `memory(...)`。2026-12-11 实现时改了（自己定的）：原来打算标在经函数表的间接调用上，LLVM 23.1.7 的 InstCombine 碰到“间接调用的分配结果和 null 比”（`orelse` 都这样）会解引用空的被调函数（`isAllocSiteRemovable` 里的 `TLI.getLibFunc(*CB->getCalledFunction())`，上游 11-30 的 main 也还是这样），偶发崩；标在函数上时间接调用什么都不带，函数表是常量（内联 / ThinLTO 以后）换成直接调，属性从被调函数上读到 | 没用上的分配连同释放整个删掉：直接调、函数表是常量的都删（`heap.gpa()` 拿来的、ThinLTO 以后 main 里一条 `Gpa.alloc` / `free` 都不剩；不标的对照组两个调用都在）；块逃出去的留着，还多推出了 `dereferenceable_or_null(64)`。经参数传进来的、没内联的接口值调不删了（标在间接调用上能删，但会撞上面的崩） |
 | 接口的函数表 | 读槽的 load 标 `!invariant.load`（表是常量、建好不改） | 循环里经接口值调：标了读槽提到循环外，不标每次都重读 |
 | 锁、条件变量、等任务 | **什么都不标**（默认的内存效果）：不能标 `memory(...)`、`readonly`、`nosync` | 锁的调用标了 `memory(argmem: readwrite, inaccessiblemem: readwrite)` 以后，LLVM 把加锁前、加锁后两次读共享变量合成一次（`shl %a, 1`）——锁就白加了；默认的两次都读 |
 | 日志、性能分析区段、panic | 出错、断言失败的路径上的调用标 `cold`，panic 标 `noreturn` | — |
@@ -186,7 +186,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 用 `poison` 不用 `undef`；参数加 `noundef` | 所有参数 `noundef`（把 `undefined` 的值传进函数是非法行为，同 C）；`undefined` 的局部变量在 release 档就是不写初值 |
 | 标函数的内存效果，尤其外部函数 | C 库的声明拿 clang 标好的；basalt 自己的函数交给 LLVM 推；钩子按第 6 节（带同步的不标） |
 | 用 `lifetime.*`、`invariant.*`、`!invariant.load` | 块里的局部变量标 lifetime；接口函数表的槽标 `!invariant.load`（第 6 节实测） |
-| 别原样用 -O2 的管线，它是给 C / C++ 调的；检查多的语言加 LoopUnswitch / LICM，有范围检查的加 IRCE；优化完再过一遍 -O2 看还能不能变好 | 先用标准的 O2（release 档没有检查，和 C 差不多）；"再过一遍 O2"的自查做了（`basalt test-cases --o2-again`：run/ 的用例按 release 编，在拷贝上再跑 O2，有函数再省 10% 以上就失败（第二遍把它内联进了所有调用处、整个没了的不算：第一遍推出的参数属性让内联的代价变小，LLVM 的内联本来不保证一遍到位；第一遍以后没人用却还留着的照报；自己定的门槛：std 接成包以后用例里有了真代码，循环展开后剩下的一串 gep 这类 LLVM 管线先后的小便宜常见，比如 `std.core.hash.crc32` 再省 6%；漏了 pass 会省一大截）；`ci.ps1` 两个平台都跑；查原因时设 `BASALT_O2_DUMP=文件夹`，变小的函数两遍以后的 IR 写成 `名字.1.ll` / `名字.2.ll`；变小的原因不在生成器、在 LLVM 管线的先后时，先看能不能把写法改直白（比如 `mem.Gpa` 新建的区原来扫位图找空页，第二遍才折成第 1 页，改成直接拿第 1 页），改不了的用例写 `// #o2-again: skip 原因` 跳过，现在只有 `run/strings.bsl`：短的 `memcmp` 在 O2 末尾才展开，栈上的数组要第二遍才折掉，clang 一样）；以后要是加"优化 + 保留检查"的档（同 Zig 的 ReleaseSafe），再加 IRCE 和多一遍 LoopUnswitch / LICM |
+| 别原样用 -O2 的管线，它是给 C / C++ 调的；检查多的语言加 LoopUnswitch / LICM，有范围检查的加 IRCE；优化完再过一遍 -O2 看还能不能变好 | 先用标准的 O2（release 档没有检查，和 C 差不多）；"再过一遍 O2"的自查做了（`basalt test-cases --o2-again`：run/ 的用例按 release 编，在拷贝上再跑 O2，有函数再省 10% 以上就失败（第二遍把它内联进了所有调用处、整个没了的不算：第一遍推出的参数属性让内联的代价变小，LLVM 的内联本来不保证一遍到位；第一遍以后没人用却还留着的照报；自己定的门槛：std 接成包以后用例里有了真代码，循环展开后剩下的一串 gep 这类 LLVM 管线先后的小便宜常见，比如 `std.core.hash.crc32` 再省 6%；漏了 pass 会省一大截）；`ci.ps1` 两个平台都跑；查原因时设 `BASALT_O2_DUMP=文件夹`，变小的函数两遍以后的 IR 写成 `名字.1.ll` / `名字.2.ll`；变小的原因不在生成器、在 LLVM 管线的先后时，先看能不能把写法改直白（比如 `heap.Gpa` 新建的区原来扫位图找空页，第二遍才折成第 1 页，改成直接拿第 1 页），改不了的用例写 `// #o2-again: skip 原因` 跳过，现在只有 `run/strings.bsl`：短的 `memcmp` 在 O2 末尾才展开，栈上的数组要第二遍才折掉，clang 一样）；以后要是加"优化 + 保留检查"的档（同 Zig 的 ReleaseSafe），再加 IRCE 和多一遍 LoopUnswitch / LICM |
 | 别太深的循环嵌套；循环头别太早结束；与常量比较用一致的形式 | 生成循环时照做（`while` / `for` 的条件放在循环头，比较统一写 `icmp` + 常量在右） |
 | 算好的异常 `invoke` | 不适用：语言没有异常，也不调会抛的 C++（在 C++ 那边接住） |
 

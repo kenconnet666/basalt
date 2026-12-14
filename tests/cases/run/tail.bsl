@@ -5,7 +5,7 @@
 // #output: vm 55
 // #output: table 10000000
 // #output: prefetch 3
-import std.core.io;
+import std.io;
 
 fn is_even(n: u64) bool {
     if (n == 0) return true;

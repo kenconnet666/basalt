@@ -13,7 +13,7 @@ import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import std.core.io.process;
+import std.io.process;
 
 const windows = builtin.os == .windows;
 
@@ -136,7 +136,7 @@ pub fn display(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     return out;
 }
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "io.path：拆、接、规整" {
     const a = testing.allocator();

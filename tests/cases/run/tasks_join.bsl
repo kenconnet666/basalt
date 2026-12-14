@@ -6,7 +6,7 @@
 // #output: blocking: all 7 hi | failed boom | any 1 20
 // #output: evented: all 7 hi | failed boom canceled | any 1 20 canceled
 // #output: nested canceled
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.co;
 

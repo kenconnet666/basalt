@@ -6,7 +6,7 @@
 // #output: #0 index_oob.main
 // #output: index_oob.bsl:14
 // #output: #1 main
-import std.core.io;
+import std.io;
 
 pub fn main() void {
     const xs: [3]i32 = .{ 1, 2, 3 };

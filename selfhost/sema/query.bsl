@@ -328,7 +328,7 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     body.stmts.push(b.al(), st(&inner, s, .{ .while_ = all })).!;
     inner.pop_scope();
     const item = yt orelse return error_expr(b, s);
-    const gen = std_instance(b, "std.core.concurrent.co", "Gen", &.{item}, s) orelse return error_expr(b, s);
+    const gen = std_instance(b, "std.core.co", "Gen", &.{item}, s) orelse return error_expr(b, s);
     need_frames(b, s);
     func.yields = item;
     func.ty = tt.function(&.{ctx_t}, gen);

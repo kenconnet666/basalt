@@ -3,9 +3,9 @@
 // #output: sum 166666833333 same true
 // #output: collect 3334 first 0 last 9999 ordered true
 // #output: solo 4950
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.tasks;
+import std.thread.tasks;
 import std.core.collections.{List};
 
 pub fn main() !void {

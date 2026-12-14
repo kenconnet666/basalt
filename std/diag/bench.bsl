@@ -12,15 +12,15 @@ basalt bench 的运行器（docs/build.md 第 3 节）：生成的 main 调这�
 *//
 
 import std.core.mem;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.c;
 import std.core.fmt;
-import std.core.fmt.json;
+import std.core.json;
 import std.core.collections.{List};
-import std.core.collections.sort;
-import std.core.diag.runner.{Test, selected};
-import std.core.diag.test_tags.{TagFilter};
+import std.core.sort;
+import std.diag.runner.{Test, selected};
+import std.diag.test_tags.{TagFilter};
 
 extern fn bs_now_ns() u64;
 

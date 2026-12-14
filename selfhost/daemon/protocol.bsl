@@ -11,10 +11,10 @@
 import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.hash;
-import std.core.sync;
+import std.thread.sync;
 
 pub const version = "1"; // 协议改了就加一：套接字的名字里带着它，两头不会对错版本
 

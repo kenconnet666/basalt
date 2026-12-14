@@ -19,8 +19,9 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 
 import builtin;
 import std.core.mem;
-import std.core.math.time;
-import std.core.posix;
+import std.heap;
+import std.core.time;
+import std.sys.posix;
 import std.core.collections.{List};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
@@ -139,7 +140,7 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     var timed_out = false;
     // 两个管道同时读（阻塞版里 stderr 在另一个线程上）：读的时候用线程安全的 gpa，读完在这个线程上拷进 a——
     // a 可以是 Arena 这类不能几个线程同时用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 被 stderr 盖掉）
-    const scratch = mem.gpa();
+    const scratch = heap.gpa();
     var err_buf: List(u8) = .{};
     defer err_buf.deinit(scratch);
     var err_failed = false;
@@ -307,7 +308,7 @@ var pipe_serial: u32 = 0;
 const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
 
 fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
-    const a = mem.gpa();
+    const a = heap.gpa();
     var line: List(u16) = .{};
     defer line.deinit(a);
     try command_line(a, cmd.argv, &line);
@@ -540,7 +541,7 @@ extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst
 extern fn bs_environ() ?[*]?[*:0]const u8; // C 的 environ（Windows 上是 null）
 
 fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
-    const a = mem.gpa();
+    const a = heap.gpa();
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
     var strings: List(u8) = .{};
     defer strings.deinit(a);
@@ -818,7 +819,7 @@ pub fn cwd(a: mem.Allocator) mem.Error![]u8 {
 
 // 换这个进程的当前目录（整个进程的：别的线程同时按相对路径开文件时不安全，同 C 的 chdir）；不是文件夹、没有都是 not_found
 pub fn set_cwd(path: []const u8) ProcessError!void {
-    const a = mem.gpa();
+    const a = heap.gpa();
     if (builtin.os == .windows) {
         var w: List(u16) = .{};
         defer w.deinit(a);
@@ -924,7 +925,7 @@ pub fn env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
 
 // 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
 pub fn set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
-    const a = mem.gpa();
+    const a = heap.gpa();
     if (builtin.os == .windows) {
         var wname: List(u16) = .{};
         defer wname.deinit(a);

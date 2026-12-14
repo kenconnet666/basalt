@@ -10,10 +10,10 @@
 // #output: lazy 42 made 1
 // #output: locked 7 fair try true false true
 // #release
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.sync;
-import std.core.thread;
+import std.thread.sync;
+import std.thread;
 
 const Harness(L: type) = struct {
     lock: L = .{},

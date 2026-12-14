@@ -24,7 +24,7 @@ TLS 1.2 只做 ECDHE + AEAD 的套件（ECDHE_ECDSA / ECDHE_RSA × AES-128-GCM�
 1.2 的会话 ID 和票据）、客户端证书（客户端：服务器要时回一个空的；服务器：不要）、1.2 的重协商。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{List};
@@ -1896,7 +1896,7 @@ test "TLS 1.2 的 ServerHello：认 ECDHE_ECDSA 的套件；随机数里有降�
 }
 
 // 本机的 TCP 上我们的客户端连我们的服务器（自签的证书当根）：四种服务器私钥、ALPN、来回一条消息、关闭；服务器关了 1.3 就是走 1.2
-import std.core.thread;
+import std.thread;
 import std.core.testing;
 
 fn echo_server(l: io.TcpListener, cert: []const u8, key_pem: []const u8, tls13: bool) void {

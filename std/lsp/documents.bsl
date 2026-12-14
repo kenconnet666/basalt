@@ -16,7 +16,7 @@
 *//
 
 import builtin;
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.text;
 import std.core.collections.{List, HashMap};

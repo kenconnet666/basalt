@@ -27,11 +27,11 @@ debug 档一个任务跑了很久不让出（Options.slow_task_ms，默认 1 秒
 
 import builtin;
 import std.core.mem;
-import std.core.math.time;
-import std.core.diag.log;
-import std.core.concurrent.thread;
-import std.core.concurrent.atomic;
-import std.core.concurrent.sync;
+import std.core.time;
+import std.sys; // sys.warn：std.diag.log 在上面一层
+import std.thread.thread;
+import std.core.atomic;
+import std.thread.sync;
 import std.core.collections;
 
 pub const Error = error{ out_of_memory, system_resources };
@@ -277,7 +277,7 @@ pub const Pool = struct {
             t.run(data);
             const took = t0.elapsed().ms();
             if (took >= self.slow_task_ms and !self.warned_slow.swap(true, .relaxed))
-                log.warn($"tasks: a task ran {took} ms without yielding (blocking on IO in a task holds a pool thread: use Io, or a thread of its own)");
+                sys.warn($"tasks: a task ran {took} ms without yielding (blocking on IO in a task holds a pool thread: use Io, or a thread of its own)");
         } else {
             t.run(data);
         }

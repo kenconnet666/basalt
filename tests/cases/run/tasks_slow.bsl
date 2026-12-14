@@ -1,12 +1,12 @@
 // 任务跑了很久不让出（多半是在任务里阻塞地等 IO）：debug 档警告一次（Options.slow_task_ms；这里设成 1 毫秒，任务睡 20 毫秒）
 // #output: warn: tasks: a task ran
 // #output: done 2
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.log;
+import std.diag.log;
 import std.core.time;
-import std.core.tasks;
-import std.core.thread;
+import std.thread.tasks;
+import std.thread;
 
 fn slow() u32 {
     thread.sleep(time.Duration.from_ms(20));

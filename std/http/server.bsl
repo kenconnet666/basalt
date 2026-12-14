@@ -15,7 +15,7 @@ HEAD 只回头；客户端带了 Expect: 100-continue 的，第一次读正文�
 没回响应的回 500。分帧的头（Content-Length、Transfer-Encoding、Connection）由这里写，调用方给了是 bad_header。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.time;
 import std.core.text;

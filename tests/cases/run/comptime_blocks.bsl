@@ -1,6 +1,6 @@
 // comptime var、comptime { … }（syntax.md 第 16 节）：只在编译期有的变量，块里的循环在编译期跑；运行时读到的是常量
 // #output: 9 49 2 140 ab3
-import std.core.io;
+import std.io;
 
 const Point = struct { x: i32, y: i64, z: i32 };
 

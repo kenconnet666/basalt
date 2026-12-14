@@ -3,7 +3,7 @@
 const A = struct { x: i32 };
 
 @derive(.format)
-const B = struct { x: i32 }; // #error(S004): needs std.core.fmt: import std.core.io
+const B = struct { x: i32 }; // #error(S004): needs std.core.fmt: import std.io
 
 @derive(.eq)
 const C = enum { a, b }; // #error(S025): applies to structs

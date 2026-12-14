@@ -4,7 +4,7 @@
 // #output: kinds: nil boolean integer float string array object
 // #output: back: [null,true,-12,2.5,"a\"b",[1],{"k":"v"}]
 // #output: get k = v
-import std.core.io;
+import std.io;
 import std.core.json;
 import std.core.mem;
 

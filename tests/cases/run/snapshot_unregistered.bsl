@@ -2,7 +2,7 @@
 // #exit: 101
 // #output: panic: Snapshot.load: this thread isn't registered (call sync.register_reader() first)
 import std.core.mem;
-import std.core.sync;
+import std.thread.sync;
 
 var snap: sync.Snapshot(u32) = .{};
 

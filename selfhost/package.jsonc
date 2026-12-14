@@ -3,6 +3,11 @@
 {
   "name": "basalt_selfhost",
   "deps": {
+    "std.sys": { "path": "../std/sys" },
+    "std.heap": { "path": "../std/heap" },
+    "std.thread": { "path": "../std/thread" },
+    "std.io": { "path": "../std/io" },
+    "std.diag": { "path": "../std/diag" },
     "std.lsp": { "path": "../std/lsp" },
     "std.jsonrpc": { "path": "../std/jsonrpc" },
     "std.mcp": { "path": "../std/mcp" },

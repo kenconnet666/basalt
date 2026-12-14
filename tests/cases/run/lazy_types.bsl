@@ -2,7 +2,7 @@
 // 等外面的声明解析完再解析字段——别名写在前面（const Env = HashMap(…, Value)）也不误报 S015（plan.md “指针指向的类型按需解析”）。
 // 泛型函数前面显式给的类型参数，后面参数的类型能用（mem.dupe(a, []const u8, &.{ … })：&.{ … } 照 []const []const u8 查）
 // #output: expr 7 true 3 | scope 1 | dupe 2 x y
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.collections.{HashMap, List};
 

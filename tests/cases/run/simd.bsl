@@ -10,7 +10,7 @@
 // #output: t 4 2 77 | id 1 0 0 1 | m[1,2] 6 -> 60 | at 8
 // #output: zero 0 0 0 0 | min 1.0 2.0 2.0 0.5 | sqrt 2.0 5.0 | fma 3.0
 // #output: size 16 16 36 4 | ones 4.0
-import std.core.io;
+import std.io;
 
 const F4 = #Vector(4, f32);
 const F8 = #Vector(8, f32);

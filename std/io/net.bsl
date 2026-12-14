@@ -19,9 +19,9 @@ UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo 
 import builtin;
 import std.core.mem;
 import std.core.text.ascii;
-import std.core.concurrent.co;
+import std.core.co;
 import std.core.collections.{List};
-import std.core.posix;
+import std.sys.posix;
 
 pub const NetError = error{ connection_refused, connection_reset, address_in_use, address_not_available, network_unreachable, timed_out, system_resources, net_failed, canceled };
 

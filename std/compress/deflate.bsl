@@ -13,7 +13,7 @@
 级别 0 只出不压缩的块。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List};

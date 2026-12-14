@@ -5,7 +5,7 @@
 // #output: mat 23 34 31 46 tr 34 col 4 6 row 3 7
 // #output: array 7 same true
 // #release
-import std.core.io;
+import std.io;
 
 const F4 = #Vector(4, f32);
 const M2 = #Matrix(2, 2, i32);

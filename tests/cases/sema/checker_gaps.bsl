@@ -1,5 +1,5 @@
 // 以前自举的检查器“还没移植”、现在报正经错误的写法
-import std.core.io;
+import std.io;
 
 fn takes(p: *const u32) u32 {
     return p.*;

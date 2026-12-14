@@ -9,7 +9,7 @@
 // #output: steps 1 3 5 sum 9
 // #output: limit 10 0
 // #release
-import std.core.io;
+import std.io;
 
 const Address = struct { city: []const u8, zip: ?u32 };
 const User = struct { address: ?*Address };

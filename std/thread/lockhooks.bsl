@@ -13,7 +13,7 @@
 *//
 
 import builtin;
-import std.core.diag.prof;
+import std.core.prof;
 
 pub const read: u32 = 1 << 3; // __tsan_mutex_read_lock
 pub const try_: u32 = 1 << 4; // __tsan_mutex_try_lock

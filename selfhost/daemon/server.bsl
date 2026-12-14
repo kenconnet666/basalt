@@ -8,9 +8,9 @@ LLVM 载一次留着（之后每个构建的 emit.Llvm.open 只加引用计数�
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
-import std.core.thread;
+import std.io;
+import std.io.process;
+import std.thread;
 import std.core.time;
 import std.core.collections.{List};
 import .protocol;

@@ -6,9 +6,10 @@
 // #output: adopted 4
 // #output: empty pages released true
 // #output: a full abandoned page is passed over true
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.thread;
+import std.heap;
+import std.thread;
 
 var shared: [100][]u8 = undefined;
 
@@ -19,7 +20,7 @@ fn fill(a: mem.Allocator) !void {
 fn use_class(a: mem.Allocator) !void {
     var mine: [124][]u8 = undefined;
     for (&mine) |*p| p.* = try mem.alloc(a, u8, 2000); // 4 页 × 31 块：先把没主的 4 页都收养了
-    io.println($"adopted {before_adopt - mem.gpa_stats().pages_abandoned}");
+    io.println($"adopted {before_adopt - heap.gpa_stats().pages_abandoned}");
     for (mine) |p| mem.free(a, p);
 }
 
@@ -39,26 +40,26 @@ fn alloc_one(a: mem.Allocator) !void {
 }
 
 pub fn main() !void {
-    const a = mem.gpa();
-    const base = mem.gpa_stats().pages_used;
+    const a = heap.gpa();
+    const base = heap.gpa_stats().pages_used;
     const big = try mem.alloc(a, []u8, 4000);
     defer mem.free(a, big);
     for (big) |*p| p.* = try mem.alloc(a, u8, 1000); // 1024 那档：一页 63 块，约 64 页
-    const peak = mem.gpa_stats().pages_used;
+    const peak = heap.gpa_stats().pages_used;
     for (big) |p| mem.free(a, p);
-    const after = mem.gpa_stats();
+    const after = heap.gpa_stats();
     io.println($"pages back {peak - base >= 60 and after.pages_used <= base + 2}");
     io.println($"cached at most 64 {after.pages_cached <= 64}");
 
-    const ab0 = mem.gpa_stats().pages_abandoned;
+    const ab0 = heap.gpa_stats().pages_abandoned;
     var t1 = try thread.spawn(a, .{}, fill, .{a});
     try t1.join();
-    before_adopt = mem.gpa_stats().pages_abandoned;
+    before_adopt = heap.gpa_stats().pages_abandoned;
     io.println($"abandoned {before_adopt - ab0}");
     for (shared) |p| mem.free(a, p); // 放回没主的页：挂在它们的 thread_free 上
     var t2 = try thread.spawn(a, .{}, use_class, .{a});
     try t2.join();
-    const end = mem.gpa_stats();
+    const end = heap.gpa_stats();
     io.println($"empty pages released {end.pages_abandoned == ab0}");
 
     var t3 = try thread.spawn(a, .{}, fill_page, .{a});

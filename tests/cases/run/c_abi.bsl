@@ -4,7 +4,7 @@
 // #output: lldiv 33333333333 1
 // #output: fmt 7 2.5 -3 hi x
 // #output: abs 5 len 3
-import std.core.io;
+import std.io;
 
 const Div = struct { quot: i32, rem: i32 };
 const LongDiv = struct { quot: i64, rem: i64 };

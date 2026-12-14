@@ -8,7 +8,7 @@
 // #output: reversed 3 2 1 | count of l 3
 // #output: regex true false true at 4 | joined a, b, c
 // #output: num 10 7 -1 1 0.625 true
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.regex;
 

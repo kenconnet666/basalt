@@ -2,7 +2,7 @@
 // select 先到的那个每次一样、取消正在睡的、按种子打乱的先后同一个种子每次一样、注入故障、内存里的文件系统（不碰磁盘）
 // #test
 // #output: 7 passed, 0 failed
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.testing;
 import std.core.time;

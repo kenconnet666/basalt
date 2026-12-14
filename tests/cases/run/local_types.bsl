@@ -5,7 +5,7 @@
 // #output: comptime 6 not -6 255
 // #output: ptr 15 none 12
 // #output: switch ten one other
-import std.core.io;
+import std.io;
 
 const ten: u32 = 10;
 const Kind = enum(u8) { one = 1, two = 2 };

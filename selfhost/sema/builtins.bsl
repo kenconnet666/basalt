@@ -5,7 +5,7 @@
 import std.core.mem;
 import std.core.text.{LineIndex};
 import std.core.fmt;
-import std.core.io;
+import std.io;
 import std.core.collections.{List};
 import ..syntax.ast;
 import ..syntax.lexer.{tok_text};
@@ -1531,7 +1531,7 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     // power assert：条件里能打出来的子表达式按算的先后存进隐藏变量，失败时一个个打出值（运行器的 expect_note；只在测试构建里有）
     var parts: List(Part) = .{};
     defer parts.deinit(b.al());
-    const notes = std_decl(b.x.c.w, "std.core.diag.runner", "expect_note") != null;
+    const notes = std_decl(b.x.c.w, "std.diag.runner", "expect_note") != null;
     if (c.data == .compare and expect_kind(c.data.compare.lhs.ty) != .plain) {
         const cmp = &c.data.compare;
         x.kind = expect_kind(cmp.lhs.ty);
@@ -1553,7 +1553,7 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         const notes_blk = new_block(b, s);
         for (parts.items) |pt| {
             const text = mk(b, b.tt().slice(b.tt().u8_t(), true), s, .{ .str = pt.text });
-            notes_blk.stmts.push(b.al(), st(b, s, .{ .expr = call_std(b, "std.core.diag.runner", "expect_note", &.{}, &.{ text, pt.value }, b.at(s)) })).!;
+            notes_blk.stmts.push(b.al(), st(b, s, .{ .expr = call_std(b, "std.diag.runner", "expect_note", &.{}, &.{ text, pt.value }, b.at(s)) })).!;
         }
         const failed = mk(b, b.tt().bool_t, s, .{ .unary = .{ .op = .not, .operand = ok } });
         pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = failed, .then = st(b, s, .{ .block = notes_blk }), .otherwise = null } })).!;
@@ -1637,7 +1637,7 @@ fn expect_snapshot(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const s = n.span;
     const tt = b.tt();
     if (!takes(b, n, "expect_snapshot", args.len, 1)) return error_expr(b, s);
-    if (std_decl(b.x.c.w, "std.core.diag.runner", "expect_snapshot") == null) {
+    if (std_decl(b.x.c.w, "std.diag.runner", "expect_snapshot") == null) {
         b.x.c.err("S004", b.at(s), "#expect_snapshot only works in tests (basalt test)");
         return error_expr(b, s);
     }
@@ -1654,7 +1654,7 @@ fn expect_snapshot(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const key = mk(b, str, s, .{ .str = u.key });
     const shown = mk(b, str, s, .{ .str = u.path });
     const ln = mk(b, tt.int_t(32, false, false), s, .{ .int = line as i512 });
-    return call_std(b, "std.core.diag.runner", "expect_snapshot", &.{}, &.{ key, shown, ln, v }, b.at(s));
+    return call_std(b, "std.diag.runner", "expect_snapshot", &.{}, &.{ key, shown, ln, v }, b.at(s));
 }
 
 // #expect_error(error.x, e)：e 要是错误 x（没出错、是别的错误都算失败，打出拿到的）

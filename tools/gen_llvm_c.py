@@ -282,10 +282,10 @@ def main():
     out.append("//*\nLLVM 的 C 接口（llvm-c）的绑定，tools/gen_llvm_c.py 照工具链里 LLVM SDK 的头文件生成的，别手改。\n"
                "运行时按名字从 libLLVM 取函数（Api.load），同 emit.bsl 载 basalt.dll 的 Ext。\n"
                "LLVM 的头文件和它的许可：Apache License v2.0 with LLVM Exceptions（https://llvm.org/LICENSE.txt）。\n*//\n")
-    out.append("import std.core.c;\n")
+    out.append("import std.sys;\n")
     out.append("// 按名字取函数时第一个缺的（载 LLVM 失败时报它：库的版本不对、没露出这个符号）")
     out.append("pub var missing_symbol: []const u8 = \"\";\n")
-    out.append("pub fn need(lib: *const c.Library, T: type, name: [:0]const u8) ?T {")
+    out.append("pub fn need(lib: *const sys.Library, T: type, name: [:0]const u8) ?T {")
     out.append("    const p = lib.symbol(T, name);")
     out.append("    if (p == null and missing_symbol.len == 0) missing_symbol = name;")
     out.append("    return p;")
@@ -319,7 +319,7 @@ def main():
         out.append("    %s: %s*fn (%s) %s," % (snake(n[4:]), "?" if n in optional else "", ", ".join(ps), rt))
     out.append("")
     out.append("    // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null")
-    out.append("    pub fn load(lib: *const c.Library) ?Api {")
+    out.append("    pub fn load(lib: *const sys.Library) ?Api {")
     out.append("        return .{")
     for n, ps, rt in fns:
         if n in optional:

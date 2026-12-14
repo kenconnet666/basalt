@@ -1,5 +1,5 @@
 // 整数的规则（syntax.md 第 2.2 节）：字面量落地和装不下、混符号、移位、常量里的除以 0 和溢出、取负、as
-import std.core.io;
+import std.io;
 
 const Huge = enum(u256) { a, b }; // #error(S007): an enum's tag is at most 128 bits, found u256
 

@@ -11,8 +11,8 @@ basalt fuzz（同 C++ 版的 run_fuzz / minimize_corpus）：一个模糊测试�
 import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.collections.{List};
 import ..sema.hir;
 import ..sema.checker.{World};

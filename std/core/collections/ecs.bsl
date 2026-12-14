@@ -282,7 +282,7 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
     }
 };
 
-import std.core.diag.testing;
+import std.core.testing;
 
 const Position = struct { x: f32 };
 const Velocity = struct { dx: f32 };

@@ -5,8 +5,9 @@
 // #output: walk 1 2 3 total 6
 // #output: generic 7 cap 4
 // #output: in 3 1
-import std.core.io;
+import std.io;
 import std.core.mem;
+import std.heap;
 
 const Stack = struct {
     top: ?*Cell = null, // Cell 在后面才声明
@@ -100,7 +101,7 @@ fn fill(b: *Box) u32 {
 }
 
 pub fn main() !void {
-    const a = mem.gpa();
+    const a = heap.gpa();
     var s = Stack{};
     defer s.deinit(a);
     try s.push(a, 1);

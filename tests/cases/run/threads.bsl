@@ -6,11 +6,11 @@
 // #output: cond 10 sem max<=2 true
 // #output: wg 8 once 1 barrier 3 latch ok event ok
 // #output: timeout true true
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.thread;
+import std.thread;
 import std.core.atomic;
-import std.core.sync;
+import std.thread.sync;
 import std.core.time;
 
 const Shared = struct {

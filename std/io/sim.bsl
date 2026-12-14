@@ -19,9 +19,9 @@ run_blocking 交来的就地跑；子进程照阻塞版（它的管道是真的�
 *//
 
 import std.core.mem;
-import std.core.math.time;
-import std.core.concurrent.co;
-import std.core.concurrent.sync;
+import std.core.time;
+import std.core.co;
+import std.thread.sync;
 import std.core.collections.{List, PriorityQueue, HashMap};
 
 // 在这个线程上跑着的模拟（io.current() 给它）

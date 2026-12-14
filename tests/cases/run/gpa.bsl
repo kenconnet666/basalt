@@ -1,13 +1,14 @@
-// 通用分配器 mem.Gpa（std.md 第 5 节，自己写）：每种大小都对（1..9000，跨过分档和直接找系统的边界）、写满不串；
+// 通用分配器 heap.Gpa（std.md 第 5 节，自己写）：每种大小都对（1..9000，跨过分档和直接找系统的边界）、写满不串；
 // 几个线程一起分配放回；一个线程分配、另一个放回，收回来再用；同一档里原地改大小
 // #output: sizes 9000 ok
 // #output: threads 3 ok
 // #output: cross 1000 ok
 // #output: resize true false
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.thread;
-import std.core.sync;
+import std.heap;
+import std.thread;
+import std.thread.sync;
 
 fn churn(a: mem.Allocator, seed: u32, done: *sync.Locked(u32)) !void {
     var s = seed;
@@ -34,7 +35,7 @@ fn release_all(a: mem.Allocator, xs: [][]u32) void {
 }
 
 pub fn main() !void {
-    const a = mem.gpa();
+    const a = heap.gpa();
     // 每种大小：同时拿着全部，写满以后再查（块大小算小了就会串）
     const all = try mem.alloc(a, []u8, 9000);
     defer mem.free(a, all);

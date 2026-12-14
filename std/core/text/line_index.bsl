@@ -78,7 +78,7 @@ pub const LineIndex = struct {
     }
 };
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "text.LineIndex：偏移和行列互换" {
     const a = testing.allocator();

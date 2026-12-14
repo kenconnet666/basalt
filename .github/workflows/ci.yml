@@ -16,7 +16,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# 一个测试跑 10 分钟还没完就整个测试程序失败、打出它的名字（std.core.diag.runner 的看门狗；macOS 上 http 的测试卡死过，白等了一个多小时）
+# 一个测试跑 10 分钟还没完就整个测试程序失败、打出它的名字（std.diag.runner 的看门狗；macOS 上 http 的测试卡死过，白等了一个多小时）
 env:
   BASALT_TEST_TIMEOUT: "600"
 

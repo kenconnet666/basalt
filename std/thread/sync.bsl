@@ -25,11 +25,12 @@ debug 档的持有者检查（Mutex、SpinLock、RwLock 的写锁；同 Zig 的 
 *//
 
 import builtin;
-import std.core.math.time;
-import std.core.posix;
+import std.core.time;
+import std.sys.posix;
 import std.core.mem;
-import std.core.diag.log; // Snapshot 的警告（log 也用这里的锁：互相 import 没事）
-import std.core.diag.lockhooks; // 加锁、放锁前后：TSan 的注解、Tracy
+import std.core.atomic.{CachePadded};
+import std.sys; // sys.warn：std.diag.log 在上面一层
+import std.thread.lockhooks; // 加锁、放锁前后：TSan 的注解、Tracy
 
 // 无锁结构在 lockfree.bsl（不拿锁、不睡，和这里不共用东西），从这里转出去：sync.MpmcQueue 这些
 pub import .lockfree.{MpmcQueue, SpscRing, MpscQueue, AtomicStack};
@@ -1210,7 +1211,7 @@ pub const Snapshot(T: type) = struct {
         self.retired = keep;
         if (builtin.mode == .debug and self.pending >= 8 and !self.warned) {
             self.warned = true;
-            log.warn($"sync.Snapshot: {self.pending} old versions can't be freed: a registered reader thread isn't calling sync.quiescent()");
+            sys.warn($"sync.Snapshot: {self.pending} old versions can't be freed: a registered reader thread isn't calling sync.quiescent()");
         }
     }
 

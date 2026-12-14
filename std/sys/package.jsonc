@@ -1,0 +1,4 @@
+// std.sys（docs/std.md 第 0.3 节）：和系统打交道的底层：POSIX 的绑定、动态库；只能往下依赖
+{
+  "name": "std.sys",
+}

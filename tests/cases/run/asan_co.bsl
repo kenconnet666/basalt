@@ -5,7 +5,7 @@
 // #output: depth 30 sum 465 rounds 31
 // #output: AddressSanitizer: stack-buffer-overflow
 // #output: asan_co.bsl:32
-import std.core.io;
+import std.io;
 import std.core.co;
 
 // 每层一块栈上的数组，往下递归、回来的路上每层让出一次

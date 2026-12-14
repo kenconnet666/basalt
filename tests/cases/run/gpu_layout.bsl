@@ -6,7 +6,7 @@
 // #output: read 1 2 3 0.5 | set 9 0.25 | const 4 5 6 7
 // #output: scalar 36 align 4: v 4, c 20, d 32 | read 2 3 4 5 / 6 7 8 / 9
 // #release
-import std.core.io;
+import std.io;
 
 const Vec2 = #Vector(2, f32);
 const Vec3 = #Vector(3, f32);

@@ -157,7 +157,7 @@ pub const List(T: type) = struct {
     }
 };
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "replace_range：变长、变短、一样长、在末尾" {
     const a = testing.allocator();

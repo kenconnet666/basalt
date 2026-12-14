@@ -4,12 +4,12 @@ LLVM 的 C 接口（llvm-c）的绑定，tools/gen_llvm_c.py 照工具链里 LLV
 LLVM 的头文件和它的许可：Apache License v2.0 with LLVM Exceptions（https://llvm.org/LICENSE.txt）。
 *//
 
-import std.core.c;
+import std.sys;
 
 // 按名字取函数时第一个缺的（载 LLVM 失败时报它：库的版本不对、没露出这个符号）
 pub var missing_symbol: []const u8 = "";
 
-pub fn need(lib: *const c.Library, T: type, name: [:0]const u8) ?T {
+pub fn need(lib: *const sys.Library, T: type, name: [:0]const u8) ?T {
     const p = lib.symbol(T, name);
     if (p == null and missing_symbol.len == 0) missing_symbol = name;
     return p;
@@ -1630,7 +1630,7 @@ pub const Api = struct {
     initialize_arm_disassembler: ?*fn () void,
 
     // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null
-    pub fn load(lib: *const c.Library) ?Api {
+    pub fn load(lib: *const sys.Library) ?Api {
         return .{
             .shutdown = need(lib, *fn () void, "LLVMShutdown") orelse return null,
             .get_version = need(lib, *fn (?*u32, ?*u32, ?*u32) void, "LLVMGetVersion") orelse return null,

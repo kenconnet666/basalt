@@ -3,7 +3,7 @@
 // #output: <html><body><div class="a">hi 0</div><p>x</p></body></html>
 // #output: depth 0 count 2
 // #output: plain 7
-import std.core.io;
+import std.io;
 
 const Html = struct {
     buf: [256]u8 = undefined,

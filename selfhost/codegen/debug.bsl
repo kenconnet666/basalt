@@ -10,7 +10,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
-import std.core.io.process;
+import std.io.process;
 import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{Span};

@@ -1,0 +1,9 @@
+// std.io（docs/std.md 第 0.3 节）：标准输出、Io、文件、网络、进程、事件版、路径；只能往下依赖
+{
+  "name": "std.io",
+  "deps": {
+    "std.sys": { "path": "../sys" },
+    "std.heap": { "path": "../heap" },
+    "std.thread": { "path": "../thread" },
+  },
+}

@@ -5,7 +5,7 @@
 // #output: cmp true false true true
 // #output: conv 1.25 -3 100000000000000000000 7 255 -123456789012345678901234567
 // #output: powi 1024 0.0625
-import std.core.io;
+import std.io;
 
 fn third(x: f128) f128 {
     return x / 3;

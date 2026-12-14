@@ -8,7 +8,7 @@
 // #output: generic: true false
 // #output: format: Named{ .name = "home", .at = Point{ .x = 1, .y = 2 }, .ok = true } Tag{ .c = .red, .n = 9 } Pair(u32){ .a = 1, .b = 2 }
 // #output: arrays: true false true
-import std.core.io;
+import std.io;
 
 @derive(.eq, .hash, .order, .format)
 const Point = struct { x: i32, y: i32 };

@@ -19,10 +19,11 @@
 
 import builtin;
 import std.core.mem;
-import std.core.diag.prof;
-import std.core.math.time;
-import std.core.posix;
-import std.core.math.simd;
+import std.heap;
+import std.core.prof;
+import std.core.time;
+import std.sys.posix;
+import std.core.simd;
 
 pub const Error = error{ system_resources, out_of_memory };
 
@@ -60,7 +61,7 @@ const Block(F: type, A: type, R: type) = struct {
         } else {
             self.result = #call(self.f, self.args);
         }
-        mem.gpa_thread_exit(); // 这个线程的页交出去（全空的还给区，还有块在外面的等别的线程收养）
+        heap.gpa_thread_exit(); // 这个线程的页交出去（全空的还给区，还有块在外面的等别的线程收养）
         bs_thread_exit();
         // 跑完：要是已经 detach 了，没人会来 join，自己放
         if (#atomic_cmpxchg(&self.state, running, finished, .acq_rel, .acquire)) |now| {

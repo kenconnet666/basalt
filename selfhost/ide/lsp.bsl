@@ -12,10 +12,10 @@
   分析的时候请求照样查旧的那份；旧的按引用计数放（换下来时还有请求在查的，最后一个查完的放）
 *//
 
-import std.core.io;
-import std.core.log;
-import std.core.sync;
-import std.core.thread;
+import std.io;
+import std.diag.log;
+import std.thread.sync;
+import std.thread;
 import std.core.time;
 import std.core.mem;
 import std.core.json;
@@ -615,7 +615,7 @@ const Publish = struct {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.io.process;
+import std.io.process;
 import std.jsonrpc.framing;
 
 const Seen = struct {
