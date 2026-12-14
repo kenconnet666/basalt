@@ -12,7 +12,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7 }; // riscv64 以后的：只做 Linux（i686 还有 Windows）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
+pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7 }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
 // 数据在内存里的布局里随目标变的几样（sema 自己算 #size_of、编译期常量时用；生成时以 LLVM 的 DataLayout 为准，测试里两边对拍）。
@@ -84,8 +84,7 @@ pub const Target = struct {
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux-gnu",
-                .windows => "i686-w64-windows-gnu",
-                .android, .macos => "i686-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                .windows, .android, .macos => "i686-unknown-elf", // 不做的系统：parse 不认，走不到这里
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux-gnueabihf", // 硬浮点（Debian 的 armhf）
@@ -292,8 +291,7 @@ pub const Target = struct {
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux",
-                .windows => "i686-windows",
-                .android, .macos => "i686-unknown",
+                .windows, .android, .macos => "i686-unknown",
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux",
@@ -311,12 +309,9 @@ pub const Target = struct {
         return self.libc == .musl;
     }
 
-    // 数据的布局（Layout）：i686 的 Linux 照 i386 的 SysV（i64、f64 在结构体里按 4 对齐，long double 占 12），Windows 照 MSVC（按 8）
+    // 数据的布局（Layout）：i686 的 Linux 照 i386 的 SysV（i64、f64 在结构体里按 4 对齐，long double 占 12）
     pub fn layout(self: Target) Layout {
-        if (self.arch == .i686) {
-            if (self.os == .windows) return .{ .ptr = 4, .i64_align = 8, .f64_align = 8, .f80_size = 12, .f80_align = 4 };
-            return .{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
-        }
+        if (self.arch == .i686) return .{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
         if (self.arch == .s390x) return .{ .i128_align = 8, .v128_align = 8 }; // DataLayout 的 v128:64，i128 没写、按 i64
         if (self.arch == .armv7) return .{ .ptr = 4, .i128_align = 8, .v128_align = 8 }; // AAPCS：i64、f64 按 8；DataLayout 的 v128:64:128，i128 没写、按 i64
         return .{};
@@ -473,7 +468,7 @@ pub fn parse(s: []const u8) ?Target {
     const first = parts.next() orelse return null;
     const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else if (first == "armv7" or first == "armv7l" or first == "armv7a" or first == "armhf" or first == "arm") .armv7 else return null;
     while (parts.next()) |p| {
-        if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（i686 的 Windows 还没做完）
+        if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（32 位的 Windows 不做）
         if (p == "windows") return .{ .arch, .os = .windows };
         if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl")) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };
