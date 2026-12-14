@@ -276,6 +276,7 @@ pub const IntBig = struct {
     pub fn operator<(a: IntBig, b: IntBig) bool => a.cmp(b) < 0;
     pub fn operator<(a: IntBig, b: i64) bool => a.cmp(a.of(b)) < 0;
     pub fn operator<(a: i64, b: IntBig) bool => b.of(a).cmp(b) < 0;
+    pub fn operator**(a: IntBig, n: u64) IntBig => a.pow(n); // syntax.md 第 6.4 节的符号运算符
 
     // ------------------------------------------------------------ 写
 
