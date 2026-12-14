@@ -64,6 +64,7 @@ pub const Function = struct {
     inline_never: bool = false,
     cold: bool = false,
     hot: bool = false,
+    kernel: ?[3]u32 = null, // @kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）
     section: []const u8 = "",
     target_features: []const u8 = "",
     fast_math: ?bool = null,
@@ -103,6 +104,7 @@ pub const Global = struct {
     init: ?*Expr = null, // 常量（没落地的常量不生成变量，读到的地方直接是它的值）；为空是全 0
     is_mut: bool = false,
     is_threadlocal: bool = false,
+    shared: bool = false, // @shared：GPU 的工作组共享内存（Workgroup，addrspace(3)）
     is_extern: bool = false,
     is_export: bool = false, // @export("名字")：给 C 用
     used_outside: bool = false, // 别的模块读写、取地址：生成时外部链接
@@ -220,6 +222,7 @@ pub const Intr = enum {
     sqrt, floor, ceil, trunc, round, fma,
     sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
     powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
+    gpu_global_id, gpu_local_id, gpu_group_id, gpu_num_groups, gpu_barrier, // GPU 的线程号、屏障（syntax.md 第 19.2 节）
     cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
     black_box,
     atomic_load, atomic_store, atomic_rmw,

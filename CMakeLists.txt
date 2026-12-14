@@ -32,8 +32,14 @@ if(WIN32)
     add_custom_command(TARGET basalt_lib PRE_LINK COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:basalt_lib> -P ${CMAKE_SOURCE_DIR}/tools/unlock_exe.cmake VERBATIM)
     # basalt.exe（自举的编译器，编到同一个目录）要的几个 DLL 拷过来：直接跑、调试器里起都找得到
     get_filename_component(BASALT_TOOLCHAIN_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
+    # libLLVM-23.dll 用 SDK 里带全部目标的那份（tools/toolchain.ps1 -Sdk 下的：出 SPIR-V 这些目标要；llvm-mingw 自带的只有几个目标）
     foreach(dll libLLVM-23.dll libc++.dll libunwind.dll)
-        add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${BASALT_TOOLCHAIN_BIN}/${dll} $<TARGET_FILE_DIR:basalt_lib>)
+        set(from ${BASALT_TOOLCHAIN_BIN}/${dll})
+        if(dll STREQUAL "libLLVM-23.dll" AND EXISTS ${BASALT_LLVM_SDK}/bin/libLLVM-23.dll)
+            set(from ${BASALT_LLVM_SDK}/bin/libLLVM-23.dll)
+        endif()
+        # 经 unlock_exe.cmake 拷：常驻进程、编辑器的 basalt lsp 载着旧的 DLL 时直接写不进去（换成带全部目标的 libLLVM 时撞上过）
+        add_custom_command(TARGET basalt_lib POST_BUILD COMMAND ${CMAKE_COMMAND} -DSRC=${from} -DEXE=$<TARGET_FILE_DIR:basalt_lib>/${dll} -P ${CMAKE_SOURCE_DIR}/tools/unlock_exe.cmake VERBATIM)
     endforeach()
     # LLVM 用的分配器换成 mimalloc（用户 2026-12-13 定；VTune 量过：selfhost 不用缓存时 CPU 23 s 里 ucrt 的堆分配占 3.7 s）：
     # 编 mimalloc.dll（override），旁边放它自带的 mimalloc-redirect.dll；basalt.exe 链接时把导入库放在最前面（build.ps1 的 --preload），
@@ -72,7 +78,7 @@ elseif(APPLE)
     # LLVM 官方的 macOS 包同 Linux 的：静态链 LLVM 的库（libbasalt.dylib）；ld64 没有版本脚本，用 -u 把绑定用到的 LLVM C 接口链进来
     # （C 的符号在 Mach-O 里前面多一个下划线），符号照默认的都露出（自举的编译器按名字取）
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
-    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch PowerPC SystemZ Mips ARM passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
+    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch PowerPC SystemZ Mips ARM SPIRV passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
                                     asmparser frontendopenmp symbolize debuginfodwarf debuginfopdb orcjit)
     target_link_libraries(basalt_lib PRIVATE ${BASALT_LLVM_LIBS})
     file(STRINGS ${CMAKE_SOURCE_DIR}/native/llvm_c_symbols.txt BASALT_LLVM_C)
@@ -81,7 +87,7 @@ elseif(APPLE)
 else()
     # LLVM 官方的 Linux 包（tools/toolchain.sh）没有 libLLVM.so：静态链 LLVM 的库；用包里的 CMake 包算依赖
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
-    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch PowerPC SystemZ Mips ARM passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
+    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch PowerPC SystemZ Mips ARM SPIRV passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
                                     asmparser frontendopenmp symbolize debuginfodwarf debuginfopdb orcjit)
     target_link_libraries(basalt_lib PRIVATE ${BASALT_LLVM_LIBS})
     target_link_options(basalt_lib PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多

@@ -13,8 +13,8 @@ import std.heap;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7 }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
-pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
+pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, spirv }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan
+pub const Os = enum { windows, linux, macos, android, vulkan }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic；vulkan：没有系统的 GPU 目标（Vulkan 的计算，syntax.md 第 19.2 节）
 
 // 数据在内存里的布局里随目标变的几样（sema 自己算 #size_of、编译期常量时用；生成时以 LLVM 的 DataLayout 为准，测试里两边对拍）。
 // 默认的就是 64 位目标的（LP64：指针 8 字节，i64、f64 按 8 对齐，x87 的 f80 占 16 按 16）
@@ -48,6 +48,7 @@ pub const Target = struct {
             .mips64el => "mips64el-linux-musl",
             .i686 => "i686-linux-musl",
             .armv7 => "armv7-linux-musleabihf",
+            .spirv => "spirv-unknown-vulkan1.3-compute", // 没有 musl 的说法：parse 不认，走不到这里
         };
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
@@ -55,43 +56,46 @@ pub const Target = struct {
                 .linux => "x86_64-linux-gnu",
                 .macos => "x86_64-apple-macosx13.0", // 最低 macOS 13
                 .android => "x86_64-linux-android28", // 最低 API 28（Android 9：posix_spawn、getrandom 从这一版起有）
+                .vulkan => "x86_64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .aarch64 => switch (self.os) {
                 .windows => "aarch64-w64-windows-gnu",
                 .linux => "aarch64-linux-gnu",
                 .macos => "arm64-apple-macosx13.0",
                 .android => "aarch64-linux-android28",
+                .vulkan => "aarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .riscv64 => switch (self.os) {
                 .linux => "riscv64-linux-gnu",
                 .android => "riscv64-linux-android35", // 安卓的 riscv64 从 API 35 起（parse 还不认它）
-                .windows, .macos => "riscv64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                .windows, .macos, .vulkan => "riscv64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .loongarch64 => switch (self.os) {
                 .linux => "loongarch64-linux-gnu",
-                .android, .windows, .macos => "loongarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                .android, .windows, .macos, .vulkan => "loongarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .powerpc64le => switch (self.os) {
                 .linux => "powerpc64le-linux-gnu",
-                .android, .windows, .macos => "powerpc64le-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                .android, .windows, .macos, .vulkan => "powerpc64le-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .s390x => switch (self.os) {
                 .linux => "s390x-linux-gnu",
-                .android, .windows, .macos => "s390x-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                .android, .windows, .macos, .vulkan => "s390x-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .mips64el => switch (self.os) {
                 .linux => "mips64el-linux-gnuabi64", // Debian 的写法：N64 的 ABI
-                .android, .windows, .macos => "mips64el-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                .android, .windows, .macos, .vulkan => "mips64el-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux-gnu",
-                .windows, .android, .macos => "i686-unknown-elf", // 不做的系统：parse 不认，走不到这里
+                .windows, .android, .macos, .vulkan => "i686-unknown-elf", // 不做的系统：parse 不认，走不到这里
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux-gnueabihf", // 硬浮点（Debian 的 armhf）
                 .android => "armv7-linux-androideabi28", // parse 还不认它
-                .windows, .macos => "armv7-unknown-eabihf", // 没有这样的系统：parse 不认，走不到这里
+                .windows, .macos, .vulkan => "armv7-unknown-eabihf", // 没有这样的系统：parse 不认，走不到这里
             },
+            .spirv => "spirv-unknown-vulkan1.3-compute", // Vulkan 1.3 的计算（Radeon、Mesa 的 lavapipe 都有）
         };
     }
 
@@ -108,6 +112,7 @@ pub const Target = struct {
             .mips64el => "mips64r2", // Debian 的 mips64el 的基线（MSA 向量扩展不算进去）
             .i686 => "pentium4", // 带 SSE2 的 i686（自己定的：同 Rust 的 i686 目标；浮点走 SSE2，不走 x87）
             .armv7 => "generic", // 特性在 features 里（同 Rust 的 armv7-unknown-linux-gnueabihf）
+            .spirv => "", // SPIR-V 没有 CPU 的说法
         };
     }
 
@@ -122,6 +127,7 @@ pub const Target = struct {
             .mips64el => "-march=mips64r2",
             .i686 => "-march=pentium4",
             .armv7 => "-mfpu=vfpv3-d16", // 三元组定了 ARMv7-A；clang 的 armv7-a 默认带 NEON（向量的传法跟着变），按 Debian armhf 的基线关掉
+            .spirv => "", // GPU 的模块里没有 C
         };
     }
 
@@ -137,13 +143,14 @@ pub const Target = struct {
             .mips64el => "", // mips64r2 本身带全（N64 是三元组定的）
             .i686 => "", // pentium4 本身带全
             .armv7 => "+v7,+vfp3,-d32,+thumb2,-neon", // Debian armhf 的基线：ARMv7-A、VFPv3-D16、Thumb-2，没有 NEON（同 Rust）
+            .spirv => "",
         };
     }
 
     // 调用约定的名字（LLVM 的 target-abi）：riscv64、loongarch64 要写
     pub fn abi(self: Target) [*:0]const u8 {
         return switch (self.arch) {
-            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686, .armv7 => "", // armv7 的 AAPCS-VFP 由三元组定
+            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686, .armv7, .spirv => "", // armv7 的 AAPCS-VFP 由三元组定
             .riscv64, .loongarch64 => "lp64d",
         };
     }
@@ -162,7 +169,12 @@ pub const Target = struct {
 
     // 能不能保证尾调用（musttail）：LLVM 的 MIPS 后端默认不做尾调用（-mips-tail-calls 默认关，musttail 在生成时整个崩掉）
     pub fn musttail(self: Target) bool {
-        return self.arch != .mips64el;
+        return self.arch != .mips64el and self.arch != .spirv; // SPIR-V 没有尾调用（GPU 上函数都内联）
+    }
+
+    // 没有系统的 GPU 目标（syntax.md 第 19.2 节）：没有运行时、没有 main，出 .spv；函数都内联、哪个档都先跑 O2 的 IR 优化
+    pub fn is_gpu(self: Target) bool {
+        return self.os == .vulkan;
     }
 
     // 大端的目标（builtin.endian；#bitmask 的分量照小端的位次排）
@@ -182,6 +194,7 @@ pub const Target = struct {
             .mips64el => "mips64el",
             .i686 => "i686",
             .armv7 => "armv7",
+            .spirv => "spirv",
         };
     }
 
@@ -205,6 +218,7 @@ pub const Target = struct {
             .windows => "Windows' C runtime",
             .macos => "macOS's libSystem",
             .linux, .android => "this target's C library (its long double is double)",
+            .vulkan => "a GPU",
         };
     }
 
@@ -223,11 +237,12 @@ pub const Target = struct {
             .linux => "Linux",
             .macos => "macOS",
             .android => "Android",
+            .vulkan => "Vulkan",
         };
     }
 
     pub fn exe_suffix(self: Target) []const u8 {
-        return if (self.os == .windows) ".exe" else "";
+        return if (self.os == .windows) ".exe" else if (self.os == .vulkan) ".spv" else "";
     }
 
     pub fn dll_suffix(self: Target) []const u8 {
@@ -235,6 +250,7 @@ pub const Target = struct {
             .windows => ".dll",
             .linux, .android => ".so",
             .macos => ".dylib",
+            .vulkan => ".spv", // GPU 的模块只出 .spv
         };
     }
 
@@ -243,7 +259,7 @@ pub const Target = struct {
     pub fn basalt_lib(self: Target) []const u8 {
         return switch (self.os) {
             .windows => "basalt.dll",
-            .linux, .android => "libbasalt.so",
+            .linux, .android, .vulkan => "libbasalt.so", // 编译器不跑在 GPU 上：走不到 vulkan
             .macos => "libbasalt.dylib",
         };
     }
@@ -262,43 +278,46 @@ pub const Target = struct {
                 .linux => "x86_64-linux",
                 .macos => "x86_64-macos",
                 .android => "x86_64-android",
+                .vulkan => "x86_64-unknown", // 没有这样的系统：parse 不认，走不到这里
             },
             .aarch64 => switch (self.os) {
                 .windows => "aarch64-windows",
                 .linux => "aarch64-linux",
                 .macos => "aarch64-macos",
                 .android => "aarch64-android",
+                .vulkan => "aarch64-unknown", // 没有这样的系统：parse 不认，走不到这里
             },
             .riscv64 => switch (self.os) {
                 .linux => "riscv64-linux",
                 .android => "riscv64-android",
-                .windows, .macos => "riscv64-unknown",
+                .windows, .macos, .vulkan => "riscv64-unknown",
             },
             .loongarch64 => switch (self.os) {
                 .linux => "loongarch64-linux",
-                .android, .windows, .macos => "loongarch64-unknown",
+                .android, .windows, .macos, .vulkan => "loongarch64-unknown",
             },
             .powerpc64le => switch (self.os) {
                 .linux => "powerpc64le-linux",
-                .android, .windows, .macos => "powerpc64le-unknown",
+                .android, .windows, .macos, .vulkan => "powerpc64le-unknown",
             },
             .s390x => switch (self.os) {
                 .linux => "s390x-linux",
-                .android, .windows, .macos => "s390x-unknown",
+                .android, .windows, .macos, .vulkan => "s390x-unknown",
             },
             .mips64el => switch (self.os) {
                 .linux => "mips64el-linux",
-                .android, .windows, .macos => "mips64el-unknown",
+                .android, .windows, .macos, .vulkan => "mips64el-unknown",
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux",
-                .windows, .android, .macos => "i686-unknown",
+                .windows, .android, .macos, .vulkan => "i686-unknown",
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux",
                 .android => "armv7-android",
-                .windows, .macos => "armv7-unknown",
+                .windows, .macos, .vulkan => "armv7-unknown",
             },
+            .spirv => "spirv-vulkan",
         };
     }
 
@@ -352,6 +371,8 @@ const la64 = [_][]const u8{ "64bit", "f", "d", "ual" };
 const pwr8 = [_][]const u8{ "64bit", "altivec", "vsx", "power8-vector", "power8-altivec", "crypto", "direct-move", "htm", "quadword-atomics" };
 // i686：pentium4（SSE2）
 const pentium4 = [_][]const u8{ "cmov", "cx8", "fxsr", "mmx", "sse", "sse2", "x87" };
+// spirv：没有 CPU 档
+const spirv_none = [_][]const u8{};
 // armv7：Debian armhf 的基线（没有 NEON）
 const armv7a = [_][]const u8{ "v7", "vfp3", "thumb2" };
 // mips64el：MIPS64 第二版（Debian 的基线）
@@ -407,6 +428,7 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
             if (name == "pentium4") return .{ .name = "pentium4", .flag = "-march=pentium4", .features = &pentium4, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &pentium4, .vector_bits = 128 };
         },
+        .spirv => return .{ .name = "", .flag = "", .features = &spirv_none, .vector_bits = 128 }, // GPU：向量到 4 个 32 位
         .armv7 => { // 没有 NEON：向量拆成 VFP 的标量算（#lanes 按 64 位的 D 寄存器）
             if (name == "generic" or name == "armv7-a") return .{ .name = "generic", .flag = "-mfpu=vfpv3-d16", .features = &armv7a, .vector_bits = 64 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &armv7a, .vector_bits = 64 };
@@ -456,7 +478,7 @@ pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
 // --target= 认的短名字（报错、用法说明里列；也认完整的三元组，见 parse）。别的 Linux 架构加 -musl 同样认
-pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android";
+pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, spirv-vulkan, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android";
 
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
@@ -465,6 +487,7 @@ pub fn parse(s: []const u8) ?Target {
         if (a == "aarch64" or a == "arm64") return .{ .arch = .aarch64, .os = .android };
         return null;
     }
+    if (s == "spirv-vulkan" or s.starts_with("spirv-unknown-vulkan")) return .{ .arch = .spirv, .os = .vulkan }; // GPU 的计算核（syntax.md 第 19.2 节）
     var parts = s.split("-");
     const first = parts.next() orelse return null;
     const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else if (first == "armv7" or first == "armv7l" or first == "armv7a" or first == "armhf" or first == "arm") .armv7 else return null;
@@ -495,6 +518,7 @@ test "平台：--target 的写法" {
     try #expect(parse("x86_64-apple-darwin").?.eql(.{ .arch = .x86_64, .os = .macos }));
     try #expect(parse("arm64-apple-macosx13.0").?.name() == "aarch64-macos");
     try #expect(parse("x86_64-freebsd") == null);
+    try #expect(parse("spirv-vulkan").?.is_gpu() and parse("spirv-unknown-vulkan1.3-compute").?.name() == "spirv-vulkan");
     try #expect(parse("aarch64-linux-android28").?.eql(.{ .arch = .aarch64, .os = .android }));
     try #expect(parse("x86_64-android").?.name() == "x86_64-android");
     try #expect(parse(host.name()).?.eql(host));

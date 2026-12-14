@@ -216,7 +216,7 @@ pub const builtin_names = [_][]const u8{
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
     "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
-    "write_mxcsr", "read_fpcr", "write_fpcr", "black_box", "asm",
+    "write_mxcsr", "read_fpcr", "write_fpcr", "black_box", "asm", "GpuBuffer", "gpu_id", "gpu_barrier",
     // 控制、测试、调试
     "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "unpredictable", "branch_hint", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
@@ -511,6 +511,22 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     if (vector_builtin(b, n, name, args)) |v| return v; // #splat / #load / #shuffle / #reduce_* ……
     rep(b, "S001", s, $"unknown builtin '#{name}' (the builtins are listed in syntax.md section 11)");
     return error_expr(b, s);
+}
+
+// GPU 的内建（syntax.md 第 19.2 节，std.gpu 包着它们）：#gpu_id(.global / .local / .group / .groups) 是 #Vector(3, u32)，
+// #gpu_barrier() 等工作组里的都到这里、共享内存的写都看得见。只在 GPU 的目标上能生成（生成时报 S033：std.gpu 的 inline 函数
+// 在宿主的构建里也会按自己查一遍，检查时不能报）
+fn gpu_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    if (name == "gpu_barrier") return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .gpu_barrier, &.{}) else error_expr(b, s);
+    if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
+    const which: []const u8 = if (args[0].data == .enum_lit) args[0].data.enum_lit else "";
+    const op: hir.Intr = if (which == "global") .gpu_global_id else if (which == "local") .gpu_local_id else if (which == "group") .gpu_group_id else if (which == "groups") .gpu_num_groups else {
+        rep(b, "S002", args[0].span, $"'#gpu_id' takes .global, .local, .group or .groups");
+        return error_expr(b, s);
+    };
+    return intrinsic(b, tt.vector(tt.int_t(32, false, false), 3, 0), s, op, &.{});
 }
 
 // 浮点的数学函数：名字 → 内建、几个参数
@@ -900,7 +916,7 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
 fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
     const s = n.span;
     const tt = b.tt();
-    if (name == "Vector" or name == "Matrix" or name == "Int" or name == "Fixed") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
+    if (name == "Vector" or name == "Matrix" or name == "Int" or name == "Fixed" or name == "GpuBuffer") return type_value(b, resolve_type(b.ctx(), n), s); // const F8 = #Vector(8, f32);、const U = #Int(.unsigned, 2 * #bits(T));
     // #Struct / #Union / #Enum(列表)：只在类型函数里；列表是 #StructField / #EnumField 的切片（或者指向数组的指针），解释器跑到时造
     if (name == "Struct" or name == "Union" or name == "Enum") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
@@ -993,6 +1009,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .s390x => "vector, vector-enhancements-1, vector-enhancements-2, miscellaneous-extensions-3, nnp-assist …",
                 .mips64el => "mips64r2, mips64r6, msa, fp64, dsp, dspr2, crc, virt …",
                 .armv7 => "neon, vfp4, d32, fp16, crc, aes, sha2 …",
+                .spirv => "none: a GPU has no CPU features",
             };
             rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
@@ -1047,6 +1064,7 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .s390x => s390x_features[0..].contains(name),
         .mips64el => mips_features[0..].contains(name),
         .armv7 => armv7_features[0..].contains(name),
+        .spirv => false,
     };
 }
 
@@ -1115,6 +1133,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     const s = n.span;
     const tt = b.tt();
     if (name.starts_with("atomic_") or name == "fence" or name == "spin_hint") return atomic_builtin(b, n, name, args);
+    if (name == "gpu_id" or name == "gpu_barrier") return gpu_builtin(b, n, name, args); // GPU 的线程号、屏障（syntax.md 第 19.2 节）
     if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "return_type") { // 类型自省：编译期常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);

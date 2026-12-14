@@ -622,6 +622,11 @@ pub const VerifierFailureAction = enum(i32) {
     return_status = 2,
 };
 
+pub const LinkerMode = enum(i32) {
+    destroy_source = 0,
+    preserve_source_removed = 1,
+};
+
 pub const jit_symbol_generic_flags_none: i32 = 0;
 pub const jit_symbol_generic_flags_exported: i32 = 1;
 pub const jit_symbol_generic_flags_weak: i32 = 2;
@@ -647,7 +652,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（978 个）
+// ---------------------------------------------------------------- 函数（987 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -1467,6 +1472,11 @@ pub const Api = struct {
     write_bitcode_to_fd: *fn (?*Module, i32, i32, i32) i32,
     write_bitcode_to_file_handle: *fn (?*Module, i32) i32,
     write_bitcode_to_memory_buffer: *fn (?*Module) *MemoryBuffer,
+    parse_bitcode_in_context: *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32,
+    parse_bitcode_in_context2: *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32,
+    get_bitcode_module_in_context: *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32,
+    get_bitcode_module_in_context2: *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32,
+    link_modules2: *fn (?*Module, ?*Module) i32,
     consume_error: *fn (?*Error) void,
     cant_fail: *fn (?*Error) void,
     get_error_message: *fn (?*Error) ?[*:0]u8,
@@ -1628,6 +1638,10 @@ pub const Api = struct {
     initialize_arm_asm_printer: ?*fn () void,
     initialize_arm_asm_parser: ?*fn () void,
     initialize_arm_disassembler: ?*fn () void,
+    initialize_spirv_target_info: ?*fn () void,
+    initialize_spirv_target: ?*fn () void,
+    initialize_spirv_target_mc: ?*fn () void,
+    initialize_spirv_asm_printer: ?*fn () void,
 
     // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null
     pub fn load(lib: *const sys.Library) ?Api {
@@ -2449,6 +2463,11 @@ pub const Api = struct {
             .write_bitcode_to_fd = need(lib, *fn (?*Module, i32, i32, i32) i32, "LLVMWriteBitcodeToFD") orelse return null,
             .write_bitcode_to_file_handle = need(lib, *fn (?*Module, i32) i32, "LLVMWriteBitcodeToFileHandle") orelse return null,
             .write_bitcode_to_memory_buffer = need(lib, *fn (?*Module) *MemoryBuffer, "LLVMWriteBitcodeToMemoryBuffer") orelse return null,
+            .parse_bitcode_in_context = need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMParseBitcodeInContext") orelse return null,
+            .parse_bitcode_in_context2 = need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMParseBitcodeInContext2") orelse return null,
+            .get_bitcode_module_in_context = need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module, ?*?[*:0]u8) i32, "LLVMGetBitcodeModuleInContext") orelse return null,
+            .get_bitcode_module_in_context2 = need(lib, *fn (?*Context, ?*MemoryBuffer, ?*?*Module) i32, "LLVMGetBitcodeModuleInContext2") orelse return null,
+            .link_modules2 = need(lib, *fn (?*Module, ?*Module) i32, "LLVMLinkModules2") orelse return null,
             .consume_error = need(lib, *fn (?*Error) void, "LLVMConsumeError") orelse return null,
             .cant_fail = need(lib, *fn (?*Error) void, "LLVMCantFail") orelse return null,
             .get_error_message = need(lib, *fn (?*Error) ?[*:0]u8, "LLVMGetErrorMessage") orelse return null,
@@ -2610,6 +2629,10 @@ pub const Api = struct {
             .initialize_arm_asm_printer = lib.symbol(*fn () void, "LLVMInitializeARMAsmPrinter"),
             .initialize_arm_asm_parser = lib.symbol(*fn () void, "LLVMInitializeARMAsmParser"),
             .initialize_arm_disassembler = lib.symbol(*fn () void, "LLVMInitializeARMDisassembler"),
+            .initialize_spirv_target_info = lib.symbol(*fn () void, "LLVMInitializeSPIRVTargetInfo"),
+            .initialize_spirv_target = lib.symbol(*fn () void, "LLVMInitializeSPIRVTarget"),
+            .initialize_spirv_target_mc = lib.symbol(*fn () void, "LLVMInitializeSPIRVTargetMC"),
+            .initialize_spirv_asm_printer = lib.symbol(*fn () void, "LLVMInitializeSPIRVAsmPrinter"),
         };
     }
 };

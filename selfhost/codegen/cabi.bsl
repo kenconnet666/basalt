@@ -63,6 +63,7 @@ pub fn abi_of(t: platform.Target) Target {
         .mips64el => .n64,
         .i686 => .i386,
         .armv7 => .aapcs32,
+        .spirv => .sysv, // GPU 的模块里没有 C 的函数（检查时报），走不到
     };
 }
 
