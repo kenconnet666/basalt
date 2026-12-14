@@ -439,7 +439,8 @@ pub fn float_from_bits(raw: u128, k: FloatKind) ?f64 {
     if (y == inf or float_bits(y, k) != (raw & ~((1 as u128) << (exp_shift + (eb as u7))))) return null;
     return if (neg) -y else y;
 }
-pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool };
+// is_volatile：*volatile T，经它的读写是 volatile 的（syntax.md 第 19.3 节）
+pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool, is_volatile: bool = false };
 pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
@@ -525,7 +526,7 @@ pub const Type = struct {
 @derive(.eq, .hash)
 const IntKey = struct { bits: u32, is_signed: bool, is_size: bool };
 @derive(.eq, .hash)
-const PtrKey = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool };
+const PtrKey = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool, is_volatile: bool };
 @derive(.eq, .hash)
 const SliceKey = struct { elem: *Type, is_const: bool, zero_end: bool };
 @derive(.eq, .hash)
@@ -681,10 +682,14 @@ pub const TypeTable = struct {
     }
 
     pub fn pointer(self: *TypeTable, elem: *Type, is_const: bool, many: bool, zero_end: bool) *Type {
-        const z = zero_end and many; // 只有 [*]T 能带结束符
-        const k = PtrKey{ .elem, .is_const, .many, .zero_end = z };
+        return self.pointer_of(.{ .elem, .is_const, .many, .zero_end });
+    }
+
+    pub fn pointer_of(self: *TypeTable, p: PointerInfo) *Type {
+        const z = p.zero_end and p.many; // 只有 [*]T 能带结束符
+        const k = PtrKey{ .elem = p.elem, .is_const = p.is_const, .many = p.many, .zero_end = z, .is_volatile = p.is_volatile };
         if (self.pointers.get(k)) |t| return t;
-        const t = self.make(.{ .pointer = .{ .elem, .is_const, .many, .zero_end = z } });
+        const t = self.make(.{ .pointer = .{ .elem = p.elem, .is_const = p.is_const, .many = p.many, .zero_end = z, .is_volatile = p.is_volatile } });
         self.pointers.put(self.al(), k, t).!;
         return t;
     }
@@ -1179,6 +1184,7 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
         .pointer => |p| {
             put(a, out, if (p.zero_end) "[*:0]" else if (p.many) "[*]" else "*");
             if (p.is_const) put(a, out, "const ");
+            if (p.is_volatile) put(a, out, "volatile ");
             write_name(a, out, p.elem, key);
         },
         .slice => |s| {
@@ -1530,6 +1536,8 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     try #expect(type_name(n, t.pointer(t.array(i32_t, 4), false, false, false)) == "*[4]i32");
     try #expect(is_string(t.slice(t.u8_t(), false)));
     try #expect(type_name(n, t.pointer(t.u8_t(), true, true, true)) == "[*:0]const u8");
+    try #expect(type_name(n, t.pointer_of(.{ .elem = t.u8_t(), .is_const = true, .many = true, .zero_end = false, .is_volatile = true })) == "[*]const volatile u8");
+    try #expect(t.pointer_of(.{ .elem = t.u8_t(), .is_const = false, .many = false, .zero_end = false, .is_volatile = true }) != t.pointer(t.u8_t(), false, false, false));
     try #expect(t.pointer(t.u8_t(), false, false, true) == t.pointer(t.u8_t(), false, false, false)); // 只有 [*]T 能带结束符
     try #expect(type_name(n, t.optional(t.usize_t())) == "?usize");
     const e = t.new_error_set(&.{ "b", "a", "b" }, "MyError");

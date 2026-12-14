@@ -123,7 +123,16 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
         .undef => {}, // 不写：内存里是什么就是什么
         .intrinsic => |it| e.store(dst, x.ty, intrinsic(e, x, it)), // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
         // 剩下的都是位置一类（变量、字段、下标、载荷、可选的值）：place() 自己会把不是位置的左边算进临时的
-        else => e.store(dst, x.ty, .{ .a = place(e, x) }),
+        else => {
+            const src = place(e, x);
+            if (hir.is_volatile(x)) { // 读经 *volatile 的结构体、数组：volatile 的 memcpy
+                e.vol = true;
+                defer e.vol = false;
+                e.copy(dst, src, x.ty);
+            } else {
+                e.store(dst, x.ty, .{ .a = src });
+            }
+        },
     }
 }
 
@@ -319,7 +328,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             }
             return e.load(place(e, x), x.ty);
         },
-        .local, .field, .index, .deref, .payload => return e.load(place(e, x), x.ty),
+        .local, .field, .index, .deref, .payload => return e.load_as(place(e, x), x.ty, hir.is_volatile(x)),
         .tag_of => |b| {
             const base = place_or_temp(e, b);
             return e.load(e.api.build_struct_gep2(e.b, e.union_type(b.ty), base, 0, ""), b.ty.data.union_.tag.?);
@@ -373,7 +382,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
                     }
                     return .{ .a = v.a };
                 },
-                else => return e.load(place(e, x), x.ty),
+                else => return e.load_as(place(e, x), x.ty, hir.is_volatile(x)),
             }
         },
         .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
@@ -394,7 +403,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .err_code => |eu| return .{ .a = err_code_of(e, eu) },
         .err_value => |eu| {
             if (e.cat(eu.ty) == .pair) return .{ .a = value(e, eu).a };
-            return e.load(place(e, x), x.ty);
+            return e.load_as(place(e, x), x.ty, hir.is_volatile(x));
         },
         .addr_of => |p| return .{ .a = place(e, p) },
         .len => |b| {
@@ -451,6 +460,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         },
         .enum_name => |v| return enum_name(e, v),
         .intrinsic => |it| return intrinsic(e, x, it),
+        .asm => |a| return inline_asm(e, x, a),
         .expect => |ex| return .{ .a = expect(e, x, ex) },
         .hash => |h| return .{ .a = hash(e, x, h) },
         .error_name => |code| { // 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）
@@ -1158,4 +1168,21 @@ fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
 
 fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     return intrinsics.intrinsic(e, x, it);
+}
+
+// #asm（syntax.md 第 19.3 节）：输入按值的类型传，输出是返回值；模板、约束串检查时已经转成 LLVM 的写法
+fn inline_asm(e: *Emitter, x: *hir.Expr, a: hir.Asm) Val {
+    const api = e.api;
+    const al = e.names.allocator();
+    const ps = mem.alloc(al, ?*llvm.Type, a.args.len).!;
+    const vs = mem.alloc(al, ?*llvm.Value, a.args.len).!;
+    for (a.args, 0..) |arg, i| {
+        vs[i] = value(e, arg).a.?;
+        ps[i] = e.value_type(arg.ty);
+    }
+    const void_out = x.ty.data == .void_;
+    const fty = api.function_type(if (void_out) e.void_t() else e.value_type(x.ty), ps.ptr, a.args.len as u32, 0);
+    const ia = api.get_inline_asm(fty, a.template.ptr, a.template.len, a.constraints.ptr, a.constraints.len, if (a.side_effects) 1 else 0, 0, .att, 0);
+    const r = api.build_call2(e.b, fty, ia, vs.ptr, a.args.len as u32, "");
+    return if (void_out) .{} else .{ .a = r };
 }

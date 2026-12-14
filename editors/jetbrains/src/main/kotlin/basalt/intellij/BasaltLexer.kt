@@ -65,7 +65,7 @@ object BasaltTokens {
         "and", "as", "async", "await", "break", "catch", "comptime", "const", "continue", "defer", "distinct", "else", "enum",
         "errdefer", "error", "export", "extern", "false", "fn", "for", "if", "import", "inline", "interface", "null", "opaque",
         "or", "orelse", "pub", "return", "Self", "struct", "switch", "threadlocal", "true", "try", "undefined", "union",
-        "unreachable", "var", "while", "yield",
+        "unreachable", "var", "volatile", "while", "yield",
     )
 
     /** 只在修饰的位置出现的上下文关键字（noalias 参数、noinline fn、asm、switch 分支的守卫 where）：同名的普通名字很少，照关键字着色 */

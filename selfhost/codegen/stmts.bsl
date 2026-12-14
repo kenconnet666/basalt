@@ -105,16 +105,17 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
                 // 右边可能读左边（v = .{ .x = v.y, .y = v.x }）：先算进临时的，再拷过去
                 const tmp = e.new_slot(x.lhs.ty, "tmp");
                 exprs.emit_into(e, x.rhs, tmp);
-                e.store(dst, x.lhs.ty, .{ .a = tmp });
+                e.store_as(dst, x.lhs.ty, .{ .a = tmp }, hir.is_volatile(x.lhs));
             } else {
-                e.store(dst, x.lhs.ty, exprs.emit(e, x.rhs));
+                e.store_as(dst, x.lhs.ty, exprs.emit(e, x.rhs), hir.is_volatile(x.lhs));
             }
         },
-        .compound_assign => |x| {
+        .compound_assign => |x| { // 经 *volatile 的：一次 volatile 的读、一次 volatile 的写（同 C 的 v |= m）
             const dst = exprs.place(e, x.lhs);
-            const cur = e.load(dst, x.lhs.ty);
+            const vol = hir.is_volatile(x.lhs);
+            const cur = e.load_as(dst, x.lhs.ty, vol);
             const rhs = exprs.emit(e, x.rhs);
-            e.store(dst, x.lhs.ty, .{ .a = exprs.binop(e, x.op, x.lhs.ty, cur.a.?, rhs.a.?, x.rhs.ty, s.span) });
+            e.store_as(dst, x.lhs.ty, .{ .a = exprs.binop(e, x.op, x.lhs.ty, cur.a.?, rhs.a.?, x.rhs.ty, s.span) }, vol);
         },
         .block => |blk| block(e, blk),
         .if_ => |x| {

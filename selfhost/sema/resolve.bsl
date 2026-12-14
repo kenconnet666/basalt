@@ -673,7 +673,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         },
         .ptr_type => |p| {
             if (p.elem.data == .fn_type and !p.elem.data.fn_type.closure) return x.tt().pointer(fn_sig(x, p.elem.data.fn_type), false, false, false); // *fn (A) R：C 的函数指针
-            return x.tt().pointer(resolve_type(x, p.elem), p.is_const, p.many, p.zero_end);
+            return x.tt().pointer_of(.{ .elem = resolve_type(x, p.elem), .is_const = p.is_const, .many = p.many, .zero_end = p.zero_end, .is_volatile = p.is_volatile });
         },
         .fn_type => |ft| {
             if (!ft.closure) {

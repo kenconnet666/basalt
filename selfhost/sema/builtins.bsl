@@ -17,6 +17,179 @@ import ..platform;
 
 // ---------------------------------------------------------------- 内建（syntax.md 第 11 节的表；第一组：常用的、不碰编译期求值的）
 
+// #asm("模板", .{ .out = .{ "=r", T }, .in = .{ .{ "r", x }, … }, .clobber = .{ "memory", … }, .pure = true })（syntax.md 第 19.3 节）：
+// 约束串照 LLVM（同 GCC / Clang）；模板里 {0}、{1:w} 是第几个操作数（先输出、后输入，同 LLVM 的编号），{{ }} 是花括号本身，$ 照写；
+// 不写 .pure = true 的都有副作用（优化器不删、不挪），pure 的要有输出
+fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
+    const s = n.span;
+    const tt = b.tt();
+    const usage = "'#asm' takes the template and '.{ .out = .{ \"=r\", T }, .in = .{ .{ \"r\", x }, … }, .clobber = .{ \"memory\" }, .pure = true }'";
+    if (args.len == 0 or args.len > 2) {
+        rep(b, "S010", s, $"{usage}");
+        return error_expr(b, s);
+    }
+    const t = ct_known(expr(b, args[0], tt.slice(tt.u8_t(), true)));
+    if (t.data != .str) {
+        if (!is_err(t.ty)) rep(b, "S019", args[0].span, $"'#asm' takes the template as a string known at compile time");
+        return error_expr(b, s);
+    }
+    var out: *Type = tt.void_t;
+    var cons = List([]const u8){};
+    defer cons.deinit(b.al());
+    var ins = List(*hir.Expr){};
+    var clobbers = List([]const u8){};
+    defer clobbers.deinit(b.al());
+    var no_effects = false;
+    if (args.len == 2) {
+        if (args[1].data != .anon_init) {
+            rep(b, "S010", args[1].span, $"{usage}");
+            return error_expr(b, s);
+        }
+        for (args[1].data.anon_init) |it| {
+            const v = it.value;
+            if (it.name == "out") { // .{ "=r", u32 }
+                const pair = asm_pair(b, v, usage) orelse return error_expr(b, s);
+                if (!pair.c.starts_with("=")) {
+                    rep(b, "S010", pair.c_span, $"an output's constraint starts with '=': '=r', '={{r0}}'");
+                    return error_expr(b, s);
+                }
+                out = resolve_type(b.ctx(), pair.v);
+                if (is_err(out)) return error_expr(b, s);
+                if (!asm_operand_ok(out)) {
+                    rep(b, "S002", pair.v.span, $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, out)}");
+                    return error_expr(b, s);
+                }
+                cons.insert(b.al(), 0, pair.c).!;
+            } else if (it.name == "in") { // .{ .{ "r", x }, … }
+                if (v.data != .anon_init) {
+                    rep(b, "S010", v.span, $"{usage}");
+                    return error_expr(b, s);
+                }
+                for (v.data.anon_init) |x| {
+                    const pair = asm_pair(b, x.value, usage) orelse return error_expr(b, s);
+                    const a = check(b, pair.v, null);
+                    if (is_err(a.ty)) return error_expr(b, s);
+                    if (a.ty.is_untyped()) {
+                        rep(b, "S026", pair.v.span, $"an '#asm' input needs a typed value: write '3 as u32'");
+                        return error_expr(b, s);
+                    }
+                    if (!asm_operand_ok(a.ty)) {
+                        rep(b, "S002", pair.v.span, $"an '#asm' operand is an integer, a float, a pointer or a vector, found {tname(b, a.ty)}");
+                        return error_expr(b, s);
+                    }
+                    cons.push(b.al(), pair.c).!;
+                    ins.push(b.al(), a).!;
+                }
+            } else if (it.name == "clobber") { // .{ "memory", "cc", "r0" }
+                if (v.data != .anon_init) {
+                    rep(b, "S010", v.span, $"{usage}");
+                    return error_expr(b, s);
+                }
+                for (v.data.anon_init) |x| {
+                    const c = ct_known(expr(b, x.value, tt.slice(tt.u8_t(), true)));
+                    if (c.data != .str) {
+                        if (!is_err(c.ty)) rep(b, "S019", x.value.span, $"a clobber is a string known at compile time: \"memory\", \"cc\", \"r0\"");
+                        return error_expr(b, s);
+                    }
+                    clobbers.push(b.al(), fmt.alloc_print(b.al(), $"~{{{c.data.str}}}").!).!;
+                }
+            } else if (it.name == "pure") {
+                const p = ct_known(expr(b, v, tt.bool_t));
+                if (p.data != .bool_) {
+                    if (!is_err(p.ty)) rep(b, "S019", v.span, $"'.pure' is true or false known at compile time");
+                    return error_expr(b, s);
+                }
+                no_effects = p.data.bool_;
+            } else {
+                rep(b, "S010", v.span, $"{usage}");
+                return error_expr(b, s);
+            }
+        }
+    }
+    if (no_effects and out.data == .void_) {
+        rep(b, "S010", s, $"a pure '#asm' needs an output ('.out'): one without an output would be removed");
+        return error_expr(b, s);
+    }
+    const operands = ins.items.len + (if (out.data == .void_) 0 else 1);
+    const template = asm_template(b, t.data.str, operands, args[0].span) orelse return error_expr(b, s);
+    for (clobbers.items) |c| cons.push(b.al(), c).!;
+    const constraints = cons.items.join(b.al(), ",").!;
+    return mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()).!, .side_effects = !no_effects } });
+}
+
+const AsmPair = struct { c: []const u8, c_span: ast.Span, v: *ast.Node };
+
+// .{ "约束", 值或类型 }
+fn asm_pair(b: *Body, n: *ast.Node, usage: []const u8) ?AsmPair {
+    if (n.data != .anon_init or n.data.anon_init.len != 2) {
+        rep(b, "S010", n.span, $"{usage}");
+        return null;
+    }
+    const its = n.data.anon_init;
+    const c = ct_known(expr(b, its[0].value, b.tt().slice(b.tt().u8_t(), true)));
+    if (c.data != .str) {
+        if (!is_err(c.ty)) rep(b, "S019", its[0].value.span, $"an '#asm' constraint is a string known at compile time: \"r\", \"=r\", \"{{r0}}\"");
+        return null;
+    }
+    return .{ .c = c.data.str, .c_span = its[0].value.span, .v = its[1].value };
+}
+
+fn asm_operand_ok(t: *Type) bool {
+    return t.is_int() or t.is_float() or t.data == .pointer or t.data == .vector;
+}
+
+// {0}、{1:w} → $0、${1:w}；{{ }} → { }；$ → $$（LLVM 的内联汇编里 $ 起头的是操作数）
+fn asm_template(b: *Body, src: []const u8, operands: usize, span: ast.Span) ?[]const u8 {
+    var out = List(u8){};
+    var i: usize = 0;
+    while (i < src.len) {
+        const ch = src[i];
+        if (ch == '$') {
+            out.append_slice(b.al(), "$$").!;
+            i += 1;
+        } else if (ch == '{' and i + 1 < src.len and src[i + 1] == '{') {
+            out.push(b.al(), '{').!;
+            i += 2;
+        } else if (ch == '}' and i + 1 < src.len and src[i + 1] == '}') {
+            out.push(b.al(), '}').!;
+            i += 2;
+        } else if (ch == '{') {
+            const rel = src[i..].index_of_byte('}') orelse {
+                rep(b, "S010", span, $"'#asm': '{{' without '}}' in the template (write '{{{{' for a brace)");
+                return null;
+            };
+            const close = i + rel;
+            const inside = src[i + 1 .. close];
+            const colon = inside.index_of_byte(':');
+            const num = if (colon) |k| inside[0..k] else inside;
+            const k = fmt.parse_int(usize, num, 10) catch {
+                rep(b, "S010", span, $"'#asm': '{{{inside}}}' in the template isn't an operand: '{{0}}', '{{1:w}}'");
+                return null;
+            };
+            if (k >= operands) {
+                rep(b, "S010", span, $"'#asm': the template uses operand {k}, there are {operands} (outputs first, then inputs)");
+                return null;
+            }
+            if (colon != null) {
+                out.append_slice(b.al(), "${").!;
+                out.append_slice(b.al(), inside).!;
+                out.push(b.al(), '}').!;
+            } else {
+                out.push(b.al(), '$').!;
+                out.append_slice(b.al(), num).!;
+            }
+            i = close + 1;
+        } else if (ch == '}') {
+            rep(b, "S010", span, $"'#asm': '}}' without '{{' in the template (write '}}}}' for a brace)");
+            return null;
+        } else {
+            out.push(b.al(), ch).!;
+            i += 1;
+        }
+    }
+    return out.to_owned_slice(b.al()).!;
+}
+
 pub fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
     return mk(b, ty, span, .{ .intrinsic = .{ .op, .args = mem.dupe(b.al(), *hir.Expr, args).! } });
 }
@@ -43,7 +216,7 @@ pub const builtin_names = [_][]const u8{
     "rotl", "rotr", "deposit_bits", "extract_bits", "clmul", "aes_round", "aes_last_round", "aes_inv_round", "aes_inv_last_round", "aes_inv_mix",
     "aes_keygen_assist", "bitmask", "trunc", "bit_cast", "int_from_ptr", "ptr_from_int", "const_cast", "sqrt", "floor", "ceil", "round", "fma",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "cpu_supports", "lanes", "read_mxcsr",
-    "write_mxcsr", "read_fpcr", "write_fpcr", "black_box", "GpuBuffer", "gpu_id", "gpu_barrier",
+    "write_mxcsr", "read_fpcr", "write_fpcr", "black_box", "asm", "GpuBuffer", "gpu_id", "gpu_barrier",
     // 控制、测试、调试
     "expect", "expect_error", "expect_snapshot", "likely", "unlikely", "unpredictable", "branch_hint", "assume", "assume_aligned", "trap", "breakpoint", "panic", "tail", "prefetch", "where",
     "return_address", "frame_address", "call", "write",
@@ -1156,7 +1329,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         const a = check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
         switch (a.ty.data) {
-            .pointer => |p| return mk(b, tt.pointer(p.elem, false, p.many, p.zero_end), s, .{ .cast = .{ .kind = .ptr_cast, .value = a } }),
+            .pointer => |p| return mk(b, tt.pointer_of(.{ .elem = p.elem, .is_const = false, .many = p.many, .zero_end = p.zero_end, .is_volatile = p.is_volatile }), s, .{ .cast = .{ .kind = .ptr_cast, .value = a } }),
             .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{ .kind = .ptr_cast, .value = a } }),
             else => {
                 rep(b, "S002", args[0].span, $"'#const_cast' takes a pointer or a slice, found {tname(b, a.ty)}");
@@ -1164,6 +1337,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             },
         }
     }
+    if (name == "asm") return inline_asm(b, n, args);
     if (name == "black_box") { // 值原样给回，但优化器不知道它是什么
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const a = check(b, args[0], null);

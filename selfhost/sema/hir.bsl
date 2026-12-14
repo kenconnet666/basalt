@@ -140,6 +140,23 @@ pub const Expr = struct {
     data: ExprData,
 };
 
+// 位置经过 *volatile 吗（syntax.md 第 19.3 节）：读写这里的是 volatile 的读写，取它的地址得 *volatile T；走法同 body.is_mutable
+pub fn is_volatile(e: *const Expr) bool {
+    return switch (e.data) {
+        .deref => |p| p.ty.data.pointer.is_volatile,
+        .field => |f| if (f.base.ty.data == .pointer) f.base.ty.data.pointer.is_volatile else is_volatile(f.base),
+        .payload => |p| is_volatile(p.base),
+        .opt_value => |o| is_volatile(o.opt),
+        .err_value => |eu| is_volatile(eu),
+        .index => |ix| switch (ix.base.ty.data) {
+            .pointer => |p| p.is_volatile,
+            .slice => false,
+            else => is_volatile(ix.base),
+        },
+        else => false,
+    };
+}
+
 pub const BinOp = enum { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat, shl_sat, pow }; // pow：整数的 **（指数是无符号整数，类型可以和底数不一样）
 pub const UnOp = enum { neg, neg_wrap, not, bnot };
 pub const CmpOp = enum { eq, ne, lt, le, gt, ge };
@@ -238,6 +255,9 @@ pub const Intr = enum {
 };
 pub const Intrinsic = struct { op: Intr, args: []*Expr };
 
+// #asm（syntax.md 第 19.3 节）：模板、约束串已经是 LLVM 的写法（$0、${1:w}；"=r,r,~{memory}"）；args 是输入，输出（有的话）是这个表达式的值
+pub const Asm = struct { template: []const u8, constraints: []const u8, args: []*Expr, side_effects: bool };
+
 // await：见 C++ 的 hir::Await
 pub const Await = struct { task: *Expr, promise: ?*Type, resume_only: bool = false, suspend: ?*Function = null };
 
@@ -293,6 +313,7 @@ pub const ExprData = union(enum) {
     type_value: *Type,
     make_type: *MakeType,
     intrinsic: Intrinsic,
+    asm: Asm,
     await_: *Await,
     const_slice: *Expr,
     enum_name: *Expr,
@@ -365,6 +386,9 @@ pub inline fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         },
         .make_type => |x| f(x.list),
         .intrinsic => |x| {
+            for (x.args) |a| f(a);
+        },
+        .asm => |x| {
             for (x.args) |a| f(a);
         },
         .await_ => |x| f(x.task),

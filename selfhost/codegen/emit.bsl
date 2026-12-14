@@ -255,6 +255,7 @@ pub const Emitter = struct {
     fast: bool = false, // 浮点运算标 fast（@float_mode(.fast)：函数上的，循环上的只管循环里）
     last_call: ?*llvm.Value = null, // 刚生成的调用（return #tail 要给它标 musttail）
     materializing: ?*hir.Expr = null, // place() 正把哪个不是位置的值算进临时的（查互相递归）
+    vol: bool = false, // load_as / store_as 读写经 *volatile 的位置的那一段：这一段出的 load、store、memcpy 都标 volatile（syntax.md 第 19.3 节）
 
     pub fn init(api: *const llvm.Api, a: mem.Allocator, w: *World, m: *llvm.Module, dl: *llvm.TargetData, opts: Options) Emitter {
         const ctx = api.get_module_context(m);
@@ -1193,15 +1194,24 @@ pub const Emitter = struct {
         return p;
     }
 
+    // 内存的读写都经这两个：对齐、volatile 一处给
+    fn ld(self: *Emitter, t: *llvm.Type, addr: *llvm.Value, al: u32) *llvm.Value {
+        const l = self.api.build_load2(self.b, t, addr, "");
+        self.api.set_alignment(l, al);
+        if (self.vol) self.api.set_volatile(l, 1);
+        return l;
+    }
+
+    fn st(self: *Emitter, x: *llvm.Value, addr: *llvm.Value, al: u32) void {
+        const s = self.api.build_store(self.b, x, addr);
+        self.api.set_alignment(s, al);
+        if (self.vol) self.api.set_volatile(s, 1);
+    }
+
     pub fn load_part(self: *Emitter, addr: *llvm.Value, p: Part) *llvm.Value {
         // 矩阵：内存里是 [N x T]、值是 <N x T>，布局一样，直接按向量读（?Mat4 这样的可选、错误联合里的）
-        if (self.api.get_type_kind(p.mem) == .array and self.api.get_type_kind(p.val) == .vector) {
-            const v = self.api.build_load2(self.b, p.val, addr, "");
-            self.api.set_alignment(v, self.api.abi_alignment_of_type(self.dl, p.mem));
-            return v;
-        }
-        const l = self.api.build_load2(self.b, p.mem, addr, "");
-        self.api.set_alignment(l, self.api.abi_alignment_of_type(self.dl, p.mem));
+        if (self.api.get_type_kind(p.mem) == .array and self.api.get_type_kind(p.val) == .vector) return self.ld(p.val, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
+        const l = self.ld(p.mem, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
         if (p.mem == p.val) return l;
         return self.api.build_trunc(self.b, l, p.val, "");
     }
@@ -1209,23 +1219,28 @@ pub const Emitter = struct {
     pub fn store_part(self: *Emitter, addr: *llvm.Value, p: Part, x0: *llvm.Value) void {
         var x = x0;
         if (self.api.get_type_kind(p.mem) == .array and self.api.get_type_kind(self.api.type_of(x)) == .vector) { // 矩阵：按向量写进数组的地方
-            const s = self.api.build_store(self.b, x, addr);
-            self.api.set_alignment(s, self.api.abi_alignment_of_type(self.dl, p.mem));
+            self.st(x, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
             return;
         }
         if (self.api.type_of(x) != p.mem) x = if (p.sext) self.api.build_s_ext(self.b, x, p.mem, "") else self.api.build_z_ext(self.b, x, p.mem, "");
-        const s = self.api.build_store(self.b, x, addr);
-        self.api.set_alignment(s, self.api.abi_alignment_of_type(self.dl, p.mem));
+        self.st(x, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
     }
 
     pub fn load(self: *Emitter, addr: *llvm.Value, t: *Type) Val {
+        return self.load_as(addr, t, false);
+    }
+
+    // vol：读经 *volatile 的位置（hir.is_volatile）；结构体、数组用 volatile 的 memcpy 整个拷进临时的
+    pub fn load_as(self: *Emitter, addr: *llvm.Value, t: *Type, vol: bool) Val {
+        const outer = self.vol;
+        self.vol = vol;
+        defer self.vol = outer;
         switch (self.cat(t)) {
             .scalar => {
                 if (t.data == .vector) return .{ .a = self.load_vector(addr, t, self.align_at(addr, t)) };
                 const mt = self.mem_type(t);
                 const vt = self.value_type(t);
-                const l = self.api.build_load2(self.b, mt, addr, "");
-                self.api.set_alignment(l, self.align_at(addr, t));
+                const l = self.ld(mt, addr, self.align_at(addr, t));
                 if (mt == vt) return .{ .a = l };
                 return .{ .a = self.api.build_trunc(self.b, l, vt, "") };
             },
@@ -1235,12 +1250,25 @@ pub const Emitter = struct {
                 const x = self.load_part(self.api.build_struct_gep2(self.b, st, addr, 0, ""), ps[0]);
                 return .{ .a = x, .b = self.load_part(self.api.build_struct_gep2(self.b, st, addr, 1, ""), ps[1]) };
             },
-            .aggregate => return .{ .a = addr },
+            .aggregate => {
+                if (!vol) return .{ .a = addr };
+                const tmp = self.new_slot(t, "tmp");
+                self.copy(tmp, addr, t);
+                return .{ .a = tmp };
+            },
             .none => return .{},
         }
     }
 
     pub fn store(self: *Emitter, addr: *llvm.Value, t: *Type, v: Val) void {
+        self.store_as(addr, t, v, false);
+    }
+
+    // vol：写经 *volatile 的位置
+    pub fn store_as(self: *Emitter, addr: *llvm.Value, t: *Type, v: Val, vol: bool) void {
+        const outer = self.vol;
+        self.vol = vol;
+        defer self.vol = outer;
         switch (self.cat(t)) {
             .scalar => {
                 if (t.data == .vector) {
@@ -1253,8 +1281,7 @@ pub const Emitter = struct {
                     const it = types.int_repr(t);
                     x = if (it != null and it.?.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
                 }
-                const s = self.api.build_store(self.b, x, addr);
-                self.api.set_alignment(s, self.align_at(addr, t));
+                self.st(x, addr, self.align_at(addr, t));
             },
             .pair => {
                 const ps = self.pair_parts(t);
@@ -1276,8 +1303,7 @@ pub const Emitter = struct {
     }
 
     pub fn load_vector(self: *Emitter, addr: *llvm.Value, t: *Type, al: u32) *llvm.Value {
-        const l = self.api.build_load2(self.b, self.access_type(t), addr, "");
-        self.api.set_alignment(l, al);
+        const l = self.ld(self.access_type(t), addr, al);
         const vt = self.value_type(t);
         return if (self.api.type_of(l) == vt) l else self.api.build_trunc(self.b, l, vt, "");
     }
@@ -1289,8 +1315,7 @@ pub const Emitter = struct {
             const it = types.int_repr(t.data.vector.elem);
             x = if (it != null and it.?.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
         }
-        const s = self.api.build_store(self.b, x, addr);
-        self.api.set_alignment(s, al);
+        self.st(x, addr, al);
     }
 
     // 和 like 一样形状的整数常量 n：like 是向量时每个分量都是 n
@@ -1318,7 +1343,8 @@ pub const Emitter = struct {
     }
 
     pub fn copy(self: *Emitter, dst: *llvm.Value, src: *llvm.Value, t: *Type) void {
-        _ = self.api.build_mem_cpy(self.b, dst, self.align_at(dst, t), src, self.align_at(src, t), self.usize_const(self.size_of(t)));
+        const call = self.api.build_mem_cpy(self.b, dst, self.align_at(dst, t), src, self.align_at(src, t), self.usize_const(self.size_of(t)));
+        if (self.vol) self.api.set_operand(call, 3, self.bool_const(true)); // llvm.memcpy 的第 4 个参数 isvolatile
     }
 
     pub fn fill(self: *Emitter, dst: *llvm.Value, byte: u8, t: *Type) void {
@@ -2722,6 +2748,71 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 defer�
         \\
     )) as usize);
     try #expect(f(5) == 10 + 300 + 1000 + 30 * 10000); // 0+1+2+3+4；down 的第一个是 3；放掉跑了 defer；0+1+4+9+16
+}
+
+@tag(.serial)
+test "生成：经 *volatile 的读写是 volatile 的（字段、复合赋值、取地址、整个结构体的拷贝），照样能跑" {
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "vol_main",
+        \\const Regs = struct { data: u32, dir: u32, buf: [4]u8 };
+        \\
+        \\fn poke(r: *volatile Regs, n: u32) u32 {
+        \\    r.dir = 1;
+        \\    r.data |= n;
+        \\    const p = &r.data;
+        \\    p.* += 1;
+        \\    var copy = r.*;
+        \\    copy.dir += 1;
+        \\    r.* = copy;
+        \\    return r.data + r.dir;
+        \\}
+        \\
+        \\pub fn vol_main(n: u32) u32 {
+        \\    var regs = Regs{ .data = 0, .dir = 0, .buf = .{ 0, 0, 0, 0 } };
+        \\    return poke(&regs, n);
+        \\}
+        \\
+    )) as usize);
+    try #expect(f(4) == 7);
+    const ir = j.ir.?;
+    try #expect(ir.index_of("store volatile i32 1") != null);
+    try #expect(ir.index_of("load volatile i32") != null);
+    const whole = ir.index_of("i64 12, i1 true)") orelse return error.not_found; // 整个结构体：volatile 的 memcpy
+    try #expect(ir[whole + 1 ..].index_of("i64 12, i1 true)") != null); // 整个读一次、整个写一次
+}
+
+@tag(.serial)
+test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输出的屏障），照样能跑" {
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    // JIT 跑在宿主上：x86-64 是 AT&T 的两操作数（add 的输入绑到输出上），aarch64（macOS 的 CI）是三操作数
+    const x86 = builtin.arch == "x86_64";
+    const src = if (x86)
+        \\pub fn asm_main(x: u32) u32 {
+        \\    const y = #asm("mov {1}, {0}", .{ .out = .{ "=r", u32 }, .in = .{.{ "r", x }}, .pure = true });
+        \\    #asm("", .{ .clobber = .{"memory"} });
+        \\    return #asm("add {2}, {0}", .{ .out = .{ "=r", u32 }, .in = .{ .{ "0", y }, .{ "r", x } }, .clobber = .{"cc"} });
+        \\}
+        \\
+    else
+        \\pub fn asm_main(x: u32) u32 {
+        \\    const y = #asm("mov {0}, {1}", .{ .out = .{ "=r", u32 }, .in = .{.{ "r", x }}, .pure = true });
+        \\    #asm("", .{ .clobber = .{"memory"} });
+        \\    return #asm("add {0}, {1}, {2}", .{ .out = .{ "=r", u32 }, .in = .{ .{ "r", y }, .{ "r", x } }, .clobber = .{"cc"} });
+        \\}
+        \\
+    ;
+    const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "asm_main", src)) as usize);
+    try #expect(f(21) == 42);
+    const ir = j.ir.?;
+    try #expect(ir.index_of(if (x86) "asm \"mov $1, $0\", \"=r,r\"" else "asm \"mov $0, $1\", \"=r,r\"") != null);
+    try #expect(ir.index_of("asm sideeffect \"\", \"~{memory}\"") != null);
+    try #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\"" else "asm sideeffect \"add $0, $1, $2\", \"=r,r,r,~{cc}\"") != null);
 }
 
 @tag(.serial)

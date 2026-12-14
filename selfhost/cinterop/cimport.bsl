@@ -438,7 +438,8 @@ const Tr = struct {
             T.wchar => return fmt.alloc_print(a, $"{if (self.s.triple.index_of("windows") != null) "u" else "i"}{api.type_get_size_of(t) * 8}").!,
             T.pointer => {
                 const pe = api.get_pointee_type(t);
-                const cq = if (api.is_const_qualified_type(pe) != 0) "const " else "";
+                const vq = api.is_volatile_qualified_type(pe) != 0; // volatile T * → *volatile T（syntax.md 第 19.3 节）
+                const cq = if (api.is_const_qualified_type(pe) != 0) (if (vq) "const volatile " else "const ") else if (vq) "volatile " else "";
                 const pc = api.get_canonical_type(pe);
                 if (pc.kind == T.void_) return fmt.alloc_print(a, $"?*{cq}anyopaque").!;
                 if (pc.kind == T.char_s or pc.kind == T.char_u or pc.kind == T.schar or pc.kind == T.uchar) {
