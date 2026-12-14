@@ -420,6 +420,23 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - C++ 库（用户 2026-12-09 定）：用它们自己留的钩子（Jolt 的 `JPH::Allocate` / `JobSystem`、VMA 的分配和锁宏……）接上 `basalt_std.h` / `basalt_std.hpp`，
   共用进程的线程池、内存、锁。和 basalt 只经 C 接口互通，不生成 C++ 转接层；C++ 的源文件进程内用 clang++ 编、链 libc++（第五批）。
 
+### 5.2 目标平台和交叉编译（`--target=`）
+
+- 默认编给这台机器；`build` / `test` / `test-cases` 带 `--target=` 交叉编译（`run` 、`--hot` 只认本机）。认的短名字在 `selfhost/platform.bsl` 的 `known`：
+  x86_64 / aarch64 / riscv64 / loongarch64 / powerpc64le / s390x / mips64el 的 Linux（`x86_64-linux`……）、它们加 `-musl` 的 musl 版，
+  `x86_64-windows`、`aarch64-windows`、`aarch64-macos`、`x86_64-android`、`aarch64-android`；也认完整的三元组（`aarch64-linux-gnu`、`mips64el-linux-gnuabi64`、`x86_64-alpine-linux-musl`……）。
+  输出放在 `<out-dir>/bin/<目标>-<档>/`。
+- 各要什么：
+  - **Linux 的别的架构**：目标的 C 库（Debian / Ubuntu 的 `libc6-dev-<架构>-cross`、`libgcc-14-dev-<架构>-cross`，clang 按三元组自己找）；
+    在 x86_64 上跑用 qemu-user（`qemu-user-static` 装的 binfmt，设 `QEMU_LD_PREFIX=/usr/<三元组>`）。
+  - **musl**（自己定的：静态链接，同 Rust、Zig 的 musl 目标，编出来的程序拷到哪台 Linux 都能跑）：Debian / Ubuntu 的 `musl-dev`（只有本机的架构），
+    或者 `BASALT_MUSL_SYSROOT` 指向装了 musl-dev 和 gcc 的 Alpine 根目录（别的架构；编译器内建的函数、展开器用它的 libgcc）。静态链接的程序不能 `dlopen`，
+    也没有 C++ 的标准库；x86_64 上没有四精度的数学函数。
+  - **Windows ARM64**：llvm-mingw 自带 sysroot，哪里都能编。
+  - **macOS**：要苹果的 SDK（`xcrun` 或者 `SDKROOT`），在 Mac 上编（不从别的系统交叉编译）。
+  - **安卓**：NDK（`ANDROID_NDK_HOME`）；程序经 `test-cases --runner=…` 推到设备上跑。
+- 各平台的差别（C 的调用约定、`#tail`、f128 的数学函数、`#cpu_supports`、协程的蹦床……）和进度在 plan.md 的“其他操作系统和 CPU 架构”一行。
+
 ## 6. 明确不做的（用户 2026-12-09 定）
 
 - 测试结果缓存（"代码没变、上次通过了就不跑"）；测试的多进程分片并行；接住真崩溃（Windows SEH、Linux 信号）。

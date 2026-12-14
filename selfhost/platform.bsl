@@ -376,6 +376,9 @@ pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if
 
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
+// --target= 认的短名字（报错、用法说明里列；也认完整的三元组，见 parse）。别的 Linux 架构加 -musl 同样认
+pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android";
+
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
         const a = s[0 .. s.index_of("-") orelse s.len];
@@ -402,6 +405,8 @@ test "平台：--target 的写法" {
     try #expect(parse("x86_64-linux").?.name() == "x86_64-linux");
     try #expect(parse("x86_64-linux-musl").?.name() == "x86_64-linux-musl" and parse("aarch64-alpine-linux-musl").?.is_musl() and !parse("x86_64-linux-gnu").?.is_musl());
     try #expect(!parse("x86_64-linux-musl").?.eql(.{ .arch = .x86_64, .os = .linux }));
+    var names = known.split(", "); // 列出来的都认得、名字照原样回来
+    while (names.next()) |n| try #expect(parse(n).?.name() == n);
     try #expect(parse("riscv64-linux-gnu").?.eql(.{ .arch = .riscv64, .os = .linux }));
     try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
     try #expect(parse("loongarch64-linux-gnu").?.name() == "loongarch64-linux");
