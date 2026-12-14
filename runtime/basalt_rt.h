@@ -110,6 +110,30 @@ char **bs_environ(void); // std.core.io.process：给 posix_spawnp 的环境变�
 void *bs_environ(void);
 #endif
 
+// ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（std.core.io、math.time、concurrent.thread、mem.gpa）
+// struct stat / dirent / timespec、off_t、time_t 的样子随系统、架构、C 库变（32 位的 glibc 上默认还是 32 位的 off_t / time_t）：
+// std 经这几个调，用 C 库自己的头文件（运行时按 64 位的 off_t / time_t 编），std 那边只看规整好的字段。Windows 上没有（std 走 Win32）
+#ifndef _WIN32
+typedef struct BsStat {
+    uint64_t size;
+    int64_t mtime_ns; // 最后改的时间（1970 年起的纳秒）
+    uint32_t mode; // st_mode
+    uint32_t reserved;
+} BsStat;
+int bs_stat_path(const char *path, BsStat *out); // 0 成功，失败 -1（看 errno）
+int bs_touch_path(const char *path); // 改成现在的时间
+void *bs_dir_open(const char *path); // 失败 null
+const char *bs_dir_next(void *dir, int32_t *is_dir); // 下一项的名字（含 . 和 ..），完了是 null
+void bs_dir_close(void *dir);
+uint64_t bs_monotonic_ns(void); // CLOCK_MONOTONIC
+int64_t bs_unix_time(void); // time()
+int32_t bs_local_offset(int64_t t); // 本地时区在时刻 t 比 UTC 早几秒
+void bs_sleep_ns(uint64_t ns); // 被信号打断时接着睡剩下的
+void *bs_mmap(void *addr, size_t len, int32_t prot, int32_t flags, int32_t fd, int64_t off); // 失败是 MAP_FAILED（-1）
+ptrdiff_t bs_pread(int32_t fd, void *buf, size_t n, int64_t off);
+ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off);
+#endif
+
 // ---------------------------------------------------------------- 哈希（#hash、@derive(.hash)、std 的容器；syntax.md 第 5.2 节）
 // 定长的值的哈希直接生成在 IR 里（乘法折叠，codegen/emit_ir.cpp 的 hash）；这里是种子和按内容的那个。
 // 种子每个进程随机（防碰撞攻击，std.md 第 5 节），测试里固定（bs_test_init）

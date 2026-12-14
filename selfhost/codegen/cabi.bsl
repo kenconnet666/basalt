@@ -48,7 +48,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, win32 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -61,6 +61,7 @@ pub fn abi_of(t: platform.Target) Target {
         .powerpc64le => .elfv2,
         .s390x => .zarch,
         .mips64el => .n64,
+        .i686 => if (t.os == .windows) .win32 else .i386,
     };
 }
 
@@ -949,6 +950,89 @@ fn z_single(t: *Type) *Type {
     return cur;
 }
 
+// ---------------------------------------------------------------- i386（Linux 的 SysV；win：mingw 的 Win32，同 clang 的 X86_32ABIInfo）
+// 参数都在栈上：比 32 位窄的整数扩展；字段都是 32 / 64 位的标量、没有填充、16 字节以内的结构体按字段拆开传，别的聚合按值压栈（按 4 对齐）；
+// 128 位的整数按值传（i386 上 C 没有 __int128：照 LLVM 调库函数的传法，栈上按 16 对齐；clang 的 _BitInt(128) 传地址，不照它），返回经 sret。返回：Linux 上聚合都经 sret；mingw（clang 的 isStructReturnInRegABI）上 1 / 2 / 4 / 8 字节、字段都放得进寄存器的
+// 放 eax:edx（只包着一个浮点 / 指针的按它）。向量：64 位的整数向量按 i64（MMX），别的直接传。
+// mingw 不算 clang 的 Win32StructABI（那是 MSVC 的：向量放 xmm、超过 4 对齐的结构体传地址），除了小结构体的返回和 Linux 一样
+fn x86_32(e: *Emitter, t: *Type, is_ret: bool, win: bool) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const size = e.size_of(t);
+    if (t.data == .vector) {
+        if (is_ret) return .{ .kind = .direct, .coerce = e.value_type(t) };
+        const el = t.data.vector.elem;
+        if (size == 8 and el.data != .float and t.data.vector.len > 1) return .{ .kind = .direct, .coerce = e.int_t(64) }; // MMX 的类型
+        return .{ .kind = .direct, .coerce = e.value_type(t) };
+    }
+    if (aggregate(t)) {
+        if (size == 0) return .{ .kind = .ignore };
+        if (is_ret) {
+            if (win and (size == 1 or size == 2 or size == 4 or size == 8) and win_reg_ret(e, e.mem_type(t))) {
+                if (single_elem(e, t)) |x| {
+                    if (x.data == .pointer or (x.data == .float and x.data.float != .f80)) return .{ .kind = .direct, .coerce = e.value_type(x) };
+                }
+                return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
+            }
+            return .{ .kind = .indirect, .align = e.align_of(t) };
+        }
+        if (size <= 16) {
+            if (x86_fields(e, t)) |st| return .{ .kind = .direct, .coerce = st, .flatten = true };
+        }
+        return .{ .kind = .indirect, .byval = true, .align = 4 };
+    }
+    if (types.int_repr(t)) |it| {
+        if (it.data.int.bits > 64) return if (is_ret) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
+    }
+    return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+}
+
+// 能按字段拆开传的结构体（同 clang 的 canExpandIndirectArgument）：IR 里的每个元素都是 32 / 64 位的整数、浮点或者指针，加起来就是整个的大小（没有填充）；
+// 返回拆成的字面结构体
+fn x86_fields(e: *Emitter, t: *Type) ?*llvm.Type {
+    if (!is_record(t)) return null;
+    const api = e.api;
+    const st = e.mem_type(t);
+    if (api.get_type_kind(st) != .struct_) return null;
+    const n = api.count_struct_element_types(st);
+    var sum: u64 = 0;
+    for (0..n) |k| {
+        const et = api.struct_get_type_at_index(st, k as u32);
+        const kind = api.get_type_kind(et);
+        const bits = e.alloc_size(et) * 8;
+        const basic = kind == .pointer or kind == .float or kind == .double or (kind == .integer and (api.get_int_type_width(et) == 32 or api.get_int_type_width(et) == 64));
+        if (!basic or (bits != 32 and bits != 64)) return null;
+        sum += bits / 8;
+    }
+    return if (n > 0 and sum == e.size_of(t)) st else null;
+}
+
+// Win32 上放得进寄存器返回的（同 clang 的 shouldReturnTypeInRegister）：每个叶子都是 8 / 16 / 32 / 64 位的标量，64 / 128 位的向量不行
+fn win_reg_ret(e: *Emitter, lt: *llvm.Type) bool {
+    const api = e.api;
+    switch (api.get_type_kind(lt)) {
+        .struct_ => {
+            for (0..api.count_struct_element_types(lt)) |k| {
+                const et = api.struct_get_type_at_index(lt, k as u32);
+                if (e.alloc_size(et) == 0) continue;
+                if (!win_reg_ret(e, et)) return false;
+            }
+            return true;
+        },
+        .array => return win_reg_ret(e, api.get_element_type(lt).?),
+        .vector => {
+            const bits = e.alloc_size(lt) * 8;
+            return bits != 64 and bits != 128 and (bits == 8 or bits == 16 or bits == 32);
+        },
+        else => {
+            const bits = e.alloc_size(lt) * 8;
+            return bits == 8 or bits == 16 or bits == 32 or bits == 64;
+        },
+    }
+}
+
 // ---------------------------------------------------------------- MIPS 的 N64（Linux 的 mips64el；同 clang 的 MipsABIInfo 的 N32 / N64）
 // 整数都扩展到 64 位（32 位的不论有无符号都符号扩展；64 位的也按符号标）；聚合、向量从不传地址：拆成一串 i64（结构体里 8 字节对齐的 double 字段按 double，
 // 最后不满 8 字节的按 iN），每个都标 inreg；参数区按 8 字节一格，按 16 对齐的参数前面要空出来的放一个空参数（pad）。
@@ -1154,6 +1238,10 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     } else if (abi == .zarch) { // 同上
         ret = zarch(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = zarch(e, p, false);
+    } else if (abi == .i386 or abi == .win32) { // 参数都在栈上（不按寄存器数）
+        const win = abi == .win32;
+        ret = x86_32(e, ft.ret, true, win);
+        for (ft.params, 0..) |p, i| args[i] = x86_32(e, p, false, win);
     } else if (abi == .n64) {
         ret = n64_ret(e, ft.ret);
         var off: u64 = if (ret.kind == .indirect) 8 else 0; // 参数区里的偏移（sret 的地址占一格）
@@ -1265,7 +1353,7 @@ fn c_load(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, addr0: *llvm
     var al = #min(e.align_of(t), cal);
     if (e.alloc_size(ct) > size) {
         const tmp = c_temp(e, ct);
-        _ = api.build_mem_cpy(e.b, tmp, cal, addr, e.align_of(t), e.i64_const(size));
+        _ = api.build_mem_cpy(e.b, tmp, cal, addr, e.align_of(t), e.usize_const(size));
         addr = tmp;
         al = cal;
     }
@@ -1304,7 +1392,7 @@ fn c_store(e: *Emitter, ct: *llvm.Type, flatten: bool, padded: bool, vals: []con
         const s = api.build_store(e.b, vals[0], dst);
         api.set_alignment(s, al);
     }
-    if (via) _ = api.build_mem_cpy(e.b, addr, e.align_of(t), dst, cal, e.i64_const(size));
+    if (via) _ = api.build_mem_cpy(e.b, addr, e.align_of(t), dst, cal, e.usize_const(size));
 }
 
 // al 对齐的地址加上 off 以后能保证的对齐

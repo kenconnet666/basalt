@@ -153,7 +153,7 @@ pub fn place_or_temp(e: *Emitter, x: *hir.Expr) *llvm.Value {
 }
 
 fn gep2(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: u64, j: u64) *llvm.Value {
-    var idx = [_]?*llvm.Value{ e.i64_const(i), e.i64_const(j) };
+    var idx = [_]?*llvm.Value{ e.usize_const(i), e.usize_const(j) };
     return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 2, "");
 }
 
@@ -240,7 +240,7 @@ fn index_place(e: *Emitter, x: *hir.Expr, ix: hir.Index) *llvm.Value {
         .array => |a| {
             const base = place_or_temp(e, ix.base);
             const i = value(e, ix.index).a.?;
-            if (ix.checked and e.opts.checks) bounds(e, i, e.i64_const(a.len), x.span);
+            if (ix.checked and e.opts.checks) bounds(e, i, e.usize_const(a.len), x.span);
             const p = gep2_v(e, e.mem_type(bt), base, i);
             if (e.low_align.get(base)) |low| e.low_align.put(e.a, p, low).!; // 没对齐的数组：元素也没对齐
             return p;
@@ -259,7 +259,7 @@ fn index_place(e: *Emitter, x: *hir.Expr, ix: hir.Index) *llvm.Value {
 }
 
 fn gep2_v(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: *llvm.Value) *llvm.Value {
-    var idx = [_]?*llvm.Value{ e.i64_const(0), i };
+    var idx = [_]?*llvm.Value{ e.usize_const(0), i };
     return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 2, "");
 }
 
@@ -300,8 +300,8 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .float_bits => |v| return .{ .a = e.const_float_bits(e.value_type(x.ty), v) },
         .rat => |r| return .{ .a = e.api.const_real(e.value_type(x.ty), r.to_f64()) },
         .bool_ => |v| return .{ .a = e.bool_const(v) },
-        .str => |s| return .{ .a = e.string_global(s), .b = e.i64_const(s.len) },
-        .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.i64_const(arr.ty.data.array.len) },
+        .str => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
+        .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
         .undef => return poison(e, x.ty),
         .global => |g| {
             // 标量的常量（整数、浮点、bool、枚举）直接用值：别的模块里定义的在这里只是外部声明，load 了 LLVM 折不掉
@@ -394,7 +394,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .len => |b| {
             if (b.ty.data == .array) {
                 if (!is_place(b)) _ = emit(e, b); // 有副作用的照算
-                return .{ .a = e.i64_const(b.ty.data.array.len) };
+                return .{ .a = e.usize_const(b.ty.data.array.len) };
             }
             return .{ .b = null, .a = value(e, b).b };
         },
@@ -435,8 +435,8 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         },
         .make_iface => |m| return make_iface(e, m),
         .size_of => |s| {
-            if (e.cat(s.of) == .none) return .{ .a = e.i64_const(0) };
-            return .{ .a = e.i64_const(if (s.align) e.align_of(s.of) else e.size_of(s.of)) };
+            if (e.cat(s.of) == .none) return .{ .a = e.usize_const(0) };
+            return .{ .a = e.usize_const(if (s.align) e.align_of(s.of) else e.size_of(s.of)) };
         },
         .if_expr => |i| return if_value(e, x, i),
         .array_init => |elems| {
@@ -468,7 +468,7 @@ fn vector_init(e: *Emitter, x: *hir.Expr, elems: []*hir.Expr) *llvm.Value {
     }
     if (all_const) return e.api.const_vector(xs.ptr, xs.len as u32);
     var v = e.api.get_poison(e.value_type(x.ty));
-    for (xs, 0..) |el, i| v = e.api.build_insert_element(e.b, v, el, e.i64_const(i), ""); // 下标同 C++ 版用 i64（LLVM 规范化的写法）
+    for (xs, 0..) |el, i| v = e.api.build_insert_element(e.b, v, el, e.usize_const(i), ""); // 下标同 C++ 版用 i64（LLVM 规范化的写法）
     return v;
 }
 
@@ -538,13 +538,13 @@ fn enum_name(e: *Emitter, x: *hir.Expr) Val {
         e.api.add_case(sw, e.int_const(vt, m.value), bb);
         e.at_end(bb);
         ptrs.push(e.a, e.string_global(m.name)).!;
-        lens.push(e.a, e.i64_const(m.name.len)).!;
+        lens.push(e.a, e.usize_const(m.name.len)).!;
         from.push(e.a, bb).!;
         e.br(end);
     }
     e.at_end(other);
     ptrs.push(e.a, e.string_global("?")).!;
-    lens.push(e.a, e.i64_const(1)).!;
+    lens.push(e.a, e.usize_const(1)).!;
     from.push(e.a, other).!;
     e.br(end);
     e.at_end(end);
@@ -579,7 +579,7 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
     switch (s.base.ty.data) {
         .array => |a| {
             ptr = place(e, s.base);
-            len = e.i64_const(a.len);
+            len = e.usize_const(a.len);
             elem = e.mem_type(a.elem);
         },
         .pointer => |p| { // [*]T：长度不知道，只查 lo <= hi
@@ -621,7 +621,7 @@ fn iface_call(e: *Emitter, c: *hir.IfaceCall, dst: ?*llvm.Value) Val {
     const v = value(e, c.iface);
     var sret = false;
     const fty = e.lower_fn(c.sig.data.function, &sret, null);
-    const slot = gep1(e, e.ptr_t(), v.b.?, e.i64_const(c.slot));
+    const slot = gep1(e, e.ptr_t(), v.b.?, e.usize_const(c.slot));
     const fp = e.api.build_load2(e.b, e.ptr_t(), slot, "");
     e.api.set_alignment(fp, 8);
     return call_with(e, fty, fp, sret, c.sig.data.function.ret, c.args, v.a, dst);
@@ -893,7 +893,7 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
             return .{ .a = api.build_fp_trunc(e.b, api.build_fp_ext(e.b, v.a, mid, ""), tt, "") };
         },
         .bool_to_int => return .{ .a = api.build_z_ext(e.b, v.a, tt, "") },
-        .array_ptr_to_slice => return .{ .a = v.a, .b = e.i64_const(from.data.pointer.elem.data.array.len) },
+        .array_ptr_to_slice => return .{ .a = v.a, .b = e.usize_const(from.data.pointer.elem.data.array.len) },
         .slice_to_const, .ptr_cast, .error_set, .reinterpret => return v,
         .slice_ptr => return .{ .a = v.a },
         .closure_ctx => return .{ .a = v.b },
@@ -994,7 +994,7 @@ fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
             name = "bs_expect_str";
             const l = value(e, ex.lhs.?);
             const r = value(e, ex.rhs.?);
-            ps.append_slice(e.a, &.{ p, t64, p, p, t64 }).!;
+            ps.append_slice(e.a, &.{ p, e.usize_t(), p, p, e.usize_t() }).!; // size_t 的长度
             vs.append_slice(e.a, &.{ l.a, l.b, op, r.a, r.b }).!;
         },
         .error_ => {
@@ -1043,7 +1043,7 @@ fn hash_u64(e: *Emitter, x: *llvm.Value) *llvm.Value {
 }
 
 fn hash_bytes(e: *Emitter, p: *llvm.Value, n: *llvm.Value) *llvm.Value {
-    const f = e.runtime("bs_hash_bytes", e.int_t(64), &.{ e.ptr_t(), e.int_t(64) }, false);
+    const f = e.runtime("bs_hash_bytes", e.int_t(64), &.{ e.ptr_t(), e.usize_t() }, false); // size_t n
     return e.call_rt(f, &.{ p, n });
 }
 
@@ -1061,7 +1061,7 @@ fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
                 const wt = e.int_t(w);
                 const slot = e.new_slot_of(wt, "hash");
                 _ = api.build_store(e.b, api.build_z_ext(e.b, v, wt, ""), slot);
-                return hash_bytes(e, slot, e.i64_const(w / 8));
+                return hash_bytes(e, slot, e.usize_const(w / 8));
             }
             if (bits > 64) { // u65 … u512：每 64 位一段异或起来
                 var acc = api.build_trunc(e.b, v, i64, "");

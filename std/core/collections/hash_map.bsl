@@ -141,7 +141,7 @@ pub const HashMap(K: type, V: type) = struct {
         if (self.slots.len == 0) return null;
         const mask = self.ctrl.len - 1;
         const h2 = #trunc(u8, h & 0x7f);
-        var g = ((h >> 7) as usize) & mask;
+        var g = #trunc(usize, h >> 7) & mask; // 32 位的目标上截掉高位（as 会查放不放得下）
         var step: usize = 0;
         while (true) {
             const group = self.ctrl[g];
@@ -168,7 +168,7 @@ pub const HashMap(K: type, V: type) = struct {
     // 探查路上第一个空着或删过的格子（总有：最多装到 7/8）
     fn free_slot(self: *const Self, h: u64) usize {
         const mask = self.ctrl.len - 1;
-        var g = ((h >> 7) as usize) & mask;
+        var g = #trunc(usize, h >> 7) & mask; // 32 位的目标上截掉高位（as 会查放不放得下）
         var step: usize = 0;
         while (true) {
             const m = match_free(self.ctrl[g]);

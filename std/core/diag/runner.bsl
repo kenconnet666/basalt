@@ -157,7 +157,7 @@ const Job = struct {
     data: []u8 = &.{}, // 语料的内容
     unreadable: []u8 = &.{}, // 语料的文件读不了：这个文件的路径（不跑，算失败）
     serial: bool = false,
-    started: u64 = 0, // 开始的时刻（纳秒，原子地写；看门狗读）
+    @align(8) started: u64 = 0, // 开始的时刻（纳秒，原子地写；看门狗读；8 字节的原子要 8 对齐，i386 上 u64 只按 4）
     noted: bool = false, // 看门狗说过它跑得久了
     // 跑完填
     done: bool = false,

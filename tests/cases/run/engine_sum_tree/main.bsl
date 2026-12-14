@@ -123,7 +123,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
             const ok = tree.replace_in_leaf(a, |s| s.count > lo, |before, items| {
                 if (before.count > lo or lo - before.count + n > items.len) return null;
                 const i = lo - before.count;
-                return IntTree.LeafEdit{ .begin = i, .end = i + n, .with };
+                return IntTree.LeafEdit{ .begin = i as usize, .end = (i + n) as usize, .with };
             });
             if (ok) replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
         } else if (snaps.len() < 20) { // 拍快照（以后查它没被改）

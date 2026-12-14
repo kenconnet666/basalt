@@ -36,7 +36,7 @@ const arena_size: usize = 256 * 1024 * 1024;
 const arena_words: usize = arena_size / page_size / 64; // 位图的字数
 const keep_committed: usize = 64; // 还回来的页最多留这么多提交着的（4 MB），再多的把物理内存还给系统
 const freed_byte: u8 = 0xDD; // debug 档放回的块填的
-const check_key: usize = 0x5EED_F2EE_B10C_CAFE; // debug 档放回的块第二个字写 地址 ^ 它（再放一次就认得出）
+const check_key: usize = #trunc(usize, 0x5EED_F2EE_B10C_CAFE); // debug 档放回的块第二个字写 地址 ^ 它（再放一次就认得出）
 
 // ---------------------------------------------------------------- 区（一大段地址，切成页）
 
@@ -466,6 +466,6 @@ const page_readwrite: u32 = 0x04;
 extern fn VirtualAlloc(addr: ?*anyopaque, size: usize, kind: u32, protect: u32) ?*anyopaque;
 extern fn VirtualFree(addr: *anyopaque, size: usize, kind: u32) i32;
 extern fn SwitchToThread() i32;
-extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 地址当整数：MAP_FAILED 是 -1
+@link_name("bs_mmap") extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 经运行时（64 位的 off_t）；地址当整数：MAP_FAILED 是 -1
 extern fn madvise(addr: *anyopaque, len: usize, advice: i32) i32;
 extern fn sched_yield() i32;

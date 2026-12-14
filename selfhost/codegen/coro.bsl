@@ -27,7 +27,7 @@ import .coverage;
 
 const Type = types.Type;
 
-// 帧的头：恢复函数、销毁函数、状态号；promise 从 num.next_multiple_of(header_size, 对齐) 起
+// 帧的头：恢复函数、销毁函数、状态号；promise 从 num.next_multiple_of(header_size, 对齐) 起。8 字节一格（32 位的目标上指针后面空 4 个字节）
 const resume_at: u64 = 0;
 const destroy_at: u64 = 8;
 const state_at: u64 = 16;
@@ -293,11 +293,12 @@ fn noop_frame(e: *Emitter) *llvm.Value {
     e.at_end(api.append_basic_block_in_context(e.ctx, fnv, "entry"));
     ret_none(e);
     if (here) |h| e.at_end(h);
-    var fields = [_]?*llvm.Type{ e.ptr_t(), e.ptr_t(), e.int_t(64) };
-    const ty = api.struct_type_in_context(e.ctx, &fields, 3, 0);
+    const pad = api.array_type2(e.int_t(8), 8 - api.pointer_size(e.dl)); // 64 位上是 [0 x i8]
+    var fields = [_]?*llvm.Type{ e.ptr_t(), pad, e.ptr_t(), pad, e.int_t(64) };
+    const ty = api.struct_type_in_context(e.ctx, &fields, 5, 0);
     const g = api.add_global(e.m, ty, "bs.coro.noop");
-    var vals = [_]?*llvm.Value{ fnv, fnv, api.const_int(e.int_t(64), 0, 0) };
-    api.set_initializer(g, api.const_struct_in_context(e.ctx, &vals, 3, 0));
+    var vals = [_]?*llvm.Value{ fnv, api.const_null(pad), fnv, api.const_null(pad), api.const_int(e.int_t(64), 0, 0) };
+    api.set_initializer(g, api.const_struct_in_context(e.ctx, &vals, 5, 0));
     api.set_linkage(g, .internal);
     return g;
 }

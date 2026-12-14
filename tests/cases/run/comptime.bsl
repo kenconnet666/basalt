@@ -7,7 +7,7 @@
 // #output: parse: 42 bad none 7
 // #output: words: 3 sorted 1 2 5 9
 // #output: flow: 10 tail ran 2
-// #output: chosen: 8 0 4 true
+// #output: chosen: true 0 4 true
 import builtin;
 import std.core.io;
 
@@ -169,5 +169,5 @@ pub fn main() void {
     io.println($"flow: {comptime with_defer()} tail ran {comptime steps()}");
     tail_ran += 1;
     const g: Guarded = .{};
-    io.println($"chosen: {#size_of(Word)} {#size_of(Slot)} {#size_of(Small)} {#size_of(Guarded) == #size_of(u32) and g.n == 0}");
+    io.println($"chosen: {#size_of(Word) == #size_of(usize)} {#size_of(Slot)} {#size_of(Small)} {#size_of(Guarded) == #size_of(u32) and g.n == 0}"); // Word 按指针宽度挑
 }

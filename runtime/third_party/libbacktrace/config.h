@@ -3,7 +3,11 @@
 /* config.h.in.  Generated from configure.ac by autoheader.  */
 
 /* ELF size: 32 or 64 */
+#if __SIZEOF_POINTER__ == 4 /* basalt：32 位的目标读 ELF32 */
+#define BACKTRACE_ELF_SIZE 32
+#else
 #define BACKTRACE_ELF_SIZE 64
+#endif
 
 /* XCOFF size: 32 or 64 */
 #define BACKTRACE_XCOFF_SIZE unused

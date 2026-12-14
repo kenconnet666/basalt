@@ -759,8 +759,7 @@ pub fn sleep_thread(d: time.Duration) void {
     if (builtin.os == .windows) {
         Sleep(((d.ns + 999999) / 1000000) as u32);
     } else {
-        var ts = Timespec{ .sec = (d.ns / 1000000000) as i64, .nsec = (d.ns % 1000000000) as i64 };
-        while (nanosleep(&ts, &ts) != 0) {}
+        bs_sleep_ns(d.ns);
     }
 }
 
@@ -905,9 +904,9 @@ pub fn stat_path(path: []const u8) FsError!Stat {
     } else {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
-        var st: StatBuf = undefined;
-        if (fstatat(posix.at_fdcwd, p, &st, 0) != 0) return posix_error(errno());
-        return Stat{ .size = st.size as u64, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_sec * 1000000000 + st.mtime_nsec };
+        var st: BsStat = undefined;
+        if (bs_stat_path(p, &st) != 0) return posix_error(errno());
+        return Stat{ .size = st.size, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_ns };
     }
 }
 
@@ -925,7 +924,7 @@ pub fn touch_path(path: []const u8) FsError!void {
     } else {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
-        if (utimensat(posix.at_fdcwd, p, null, 0) != 0) return posix_error(errno()); // 时间给空是现在
+        if (bs_touch_path(p) != 0) return posix_error(errno());
     }
 }
 
@@ -1068,15 +1067,16 @@ pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     } else {
         var z: ZPath = undefined;
         const p = try z_path(path, &z);
-        const d = opendir(p) orelse return posix_error(errno());
-        defer _ = closedir(d);
-        while (readdir(d)) |e| {
+        const d = bs_dir_open(p) orelse return posix_error(errno());
+        defer bs_dir_close(d);
+        var dir_flag: i32 = 0;
+        while (bs_dir_next(d, &dir_flag)) |name| {
             var n: usize = 0;
-            while (e.name[n] != 0) n += 1;
-            const s = e.name[0..n];
+            while (name[n] != 0) n += 1;
+            const s = name[0..n];
             if (s == "." or s == "..") continue;
             const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-            out.push(a, .{ .name = copy, .is_dir = e.kind == 4 }) catch { // DT_DIR
+            out.push(a, .{ .name = copy, .is_dir = dir_flag != 0 }) catch {
                 mem.free(a, copy);
                 return error.out_of_memory;
             };
@@ -1239,139 +1239,22 @@ extern fn Sleep(ms: u32) void;
 extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: *u32, ov: ?*Overlapped, routine: ?*anyopaque) i32;
 
 // Linux（glibc）
-const Timespec = struct { sec: i64, nsec: i64 };
-// struct stat：x86_64 有自己的布局（nlink 在 mode 前面、144 字节）；aarch64 这些新架构用内核通用的（asm-generic/stat.h，128 字节）
-const StatBuf = if (posix.darwin) StatDarwin else if (builtin.arch == "x86_64" or builtin.arch == "powerpc64le") StatX86 else if (builtin.arch == "s390x") StatS390 else if (builtin.arch == "mips64el") StatMips64 else StatGeneric; // ppc64 的 struct stat 和 x86_64 的一样
-// macOS 的 struct stat（64 位的 inode，arm64 上只有这一种，144 字节）：时间在大小前面，还有建立时间
-const StatDarwin = struct {
-    dev: i32,
-    mode: u16,
-    nlink: u16,
-    ino: u64,
-    uid: u32,
-    gid: u32,
-    rdev: i32,
-    pad0: i32,
-    atime_sec: i64,
-    atime_nsec: i64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-    birthtime_sec: i64,
-    birthtime_nsec: i64,
-    size: i64,
-    blocks: i64,
-    blksize: i32,
-    flags: u32,
-    gen: u32,
-    lspare: i32,
-    qspare: [2]i64,
-};
-// s390x 的 struct stat：同 x86_64 的开头，但三个时间在 blksize、blocks 前面
-const StatS390 = struct {
-    dev: u64,
-    ino: u64,
-    nlink: u64,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    pad0: u32,
-    rdev: u64,
-    size: i64,
-    atime_sec: i64,
-    atime_nsec: i64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-    blksize: i64,
-    blocks: i64,
-    reserved: [3]i64,
-};
-// mips64（N64）的 glibc 的 struct stat（216 字节；照 qemu 里跑 C 打出来的偏移，头文件里的几支对不上）
-const StatMips64 = struct {
-    dev: u64,
-    pad1: [2]u64,
-    ino: u64,
-    mode: u32,
-    pad_mode: u32,
-    nlink: u64,
-    uid: u32,
-    gid: u32,
-    rdev: u64,
-    pad2: u64,
-    size: i64,
-    pad3: u64,
-    atime_sec: i64,
-    atime_nsec: i64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-    blksize: i64,
-    pad4: i64,
-    blocks: i64,
-    pad5: [7]i64,
-};
-const StatGeneric = struct {
-    dev: u64,
-    ino: u64,
-    mode: u32,
-    nlink: u32,
-    uid: u32,
-    gid: u32,
-    rdev: u64,
-    pad1: u64,
-    size: i64,
-    blksize: i32,
-    pad2: i32,
-    blocks: i64,
-    atime_sec: i64,
-    atime_nsec: i64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-    reserved: [2]u32,
-};
-const StatX86 = struct {
-    dev: u64,
-    ino: u64,
-    nlink: u64,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    pad0: u32,
-    rdev: u64,
-    size: i64,
-    blksize: i64,
-    blocks: i64,
-    atime_sec: i64,
-    atime_nsec: i64,
-    mtime_sec: i64,
-    mtime_nsec: i64,
-    ctime_sec: i64,
-    ctime_nsec: i64,
-    reserved: [3]i64,
-};
-const Dirent = if (posix.darwin) DirentDarwin else DirentLinux;
-const DirentLinux = struct { ino: u64, off: i64, reclen: u16, kind: u8, name: [256]u8 }; // struct dirent（= dirent64）
-const DirentDarwin = struct { ino: u64, seekoff: u64, reclen: u16, namlen: u16, kind: u8, name: [1024]u8 }; // macOS 的（64 位的 inode）
-const Dir = struct {};
+// stat / 目录 / 睡眠经运行时（basalt_rt.h 的 bs_stat_path 这些）：struct stat、dirent、timespec 的样子随系统、架构、C 库变，
+// 运行时用 C 库自己的头文件（按 64 位的 off_t / time_t 编），这边只看规整好的字段
+const BsStat = struct { size: u64, mtime_ns: i64, mode: u32, reserved: u32 };
+extern fn bs_stat_path(path: [*:0]const u8, out: *BsStat) i32;
+extern fn bs_touch_path(path: [*:0]const u8) i32;
+extern fn bs_dir_open(path: [*:0]const u8) ?*anyopaque;
+extern fn bs_dir_next(d: *anyopaque, is_dir: *i32) ?[*:0]const u8;
+extern fn bs_dir_close(d: *anyopaque) void;
+extern fn bs_sleep_ns(ns: u64) void;
 extern fn open(path: [*:0]const u8, flags: i32, ...) i32;
 extern fn close(fd: i32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn write(fd: i32, data: [*]const u8, n: usize) isize;
-extern fn fstatat(dirfd: i32, path: [*:0]const u8, out: *StatBuf, flags: i32) i32;
 extern fn unlink(path: [*:0]const u8) i32;
-extern fn utimensat(dirfd: i32, path: [*:0]const u8, times: ?*const anyopaque, flags: i32) i32;
 extern fn rmdir(path: [*:0]const u8) i32;
 extern fn rename(from: [*:0]const u8, to: [*:0]const u8) i32;
 extern fn mkdir(path: [*:0]const u8, mode: u32) i32;
-extern fn opendir(path: [*:0]const u8) ?*Dir;
-extern fn readdir(d: *Dir) ?*Dirent;
-extern fn closedir(d: *Dir) i32;
-extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) i32;
 extern fn inotify_init1(flags: i32) i32;
 extern fn inotify_add_watch(fd: i32, path: [*:0]const u8, mask: u32) i32;

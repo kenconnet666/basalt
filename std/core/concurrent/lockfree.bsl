@@ -192,13 +192,19 @@ pub const AtomicStack(T: type) = struct {
         value: T,
     };
 
-    @align(16) top: u128 = 0, // 16 字节的比较交换要 16 对齐（s390x 上 u128 照 C 只按 8 对齐）
+    // 栈顶两个字：低半是节点的地址、高半是版本号（64 位上 u128，32 位上 u64：不用 libatomic）。
+    // 两个字的比较交换要按大小对齐（s390x 上 u128 照 C 只按 8 对齐、i386 上 u64 只按 4）
+    @align(16) top: Word = 0,
+
+    const Word = #Int(.unsigned, 2 * #bits(usize));
+    const half = #bits(usize);
+    const low: Word = (1 << half) - 1;
 
     pub fn push(self: *Self, n: *Node) void {
         var old = #atomic_load(&self.top, .relaxed);
         while (true) {
-            #atomic_store(&n.next, (old & 0xFFFFFFFFFFFFFFFF) as usize, .relaxed);
-            const new = (old & ~(0xFFFFFFFFFFFFFFFF as u128)) | (#int_from_ptr(n) as u128);
+            #atomic_store(&n.next, (old & low) as usize, .relaxed);
+            const new = (old & ~low) | (#int_from_ptr(n) as Word);
             old = #atomic_cmpxchg_weak(&self.top, old, new, .release, .relaxed) orelse return;
         }
     }
@@ -206,10 +212,10 @@ pub const AtomicStack(T: type) = struct {
     pub fn pop(self: *Self) ?*Node {
         var old = #atomic_load(&self.top, .acquire);
         while (true) {
-            const p = (old & 0xFFFFFFFFFFFFFFFF) as usize;
+            const p = (old & low) as usize;
             if (p == 0) return null;
             const next = #atomic_load(&#ptr_from_int(*Node, p).next, .relaxed);
-            const new = ((old >> 64) +% 1) << 64 | (next as u128);
+            const new = ((old >> half) +% 1) << half | (next as Word);
             old = #atomic_cmpxchg_weak(&self.top, old, new, .acquire, .acquire) orelse return #ptr_from_int(*Node, p);
         }
     }

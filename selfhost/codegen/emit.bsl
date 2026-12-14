@@ -429,8 +429,9 @@ pub const Emitter = struct {
         return self.api.pointer_type_in_context(self.ctx, 0);
     }
 
+    // usize：按目标的指针宽度（用户 2026-12-14 定 usize 跟着指针宽度；32 位目标上是 i32）
     pub fn usize_t(self: *Emitter) *llvm.Type {
-        return self.api.int64_type_in_context(self.ctx);
+        return self.api.int_type_in_context(self.ctx, self.api.pointer_size(self.dl) * 8);
     }
 
     pub fn int_t(self: *Emitter, bits: u32) *llvm.Type {
@@ -460,7 +461,7 @@ pub const Emitter = struct {
                 .f32 => self.api.float_type_in_context(self.ctx),
                 .f64 => self.api.double_type_in_context(self.ctx),
                 .f80 => blk: { // x87 的 80 位：只有 x86 有（类型比较 T == f80 照常能写，碰到这个类型的值才报）
-                    if (self.opts.platform.arch != .x86_64) self.not_on_target("f80 (x87's 80-bit float) exists only on x86_64; use f64 or f128");
+                    if (!self.opts.platform.is_x86()) self.not_on_target("f80 (x87's 80-bit float) exists only on x86_64; use f64 or f128");
                     break :blk self.api.x86_fp80_type_in_context(self.ctx);
                 },
                 .f128 => self.api.fp128_type_in_context(self.ctx),
@@ -665,7 +666,8 @@ pub const Emitter = struct {
         return self.api.const_int_of_arbitrary_precision(ty, n, words.ptr);
     }
 
-    pub fn i64_const(self: *Emitter, v: u64) *llvm.Value {
+    // usize 的常量（长度、大小、下标）
+    pub fn usize_const(self: *Emitter, v: u64) *llvm.Value {
         return self.api.const_int(self.usize_t(), v, 0);
     }
 
@@ -733,11 +735,11 @@ pub const Emitter = struct {
             .rat => |r| return self.api.const_real(self.mem_type(t), r.to_f64()),
             .bool_ => |v| return self.api.const_int(self.int_t(8), if (v) 1 else 0, 0),
             .str => |s| {
-                var xs = [_]?*llvm.Value{ self.string_global(s), self.i64_const(s.len) };
+                var xs = [_]?*llvm.Value{ self.string_global(s), self.usize_const(s.len) };
                 return self.const_struct(&xs);
             },
             .const_slice => |arr| {
-                var xs = [_]?*llvm.Value{ self.const_array(arr), self.i64_const(arr.ty.data.array.len) };
+                var xs = [_]?*llvm.Value{ self.const_array(arr), self.usize_const(arr.ty.data.array.len) };
                 return self.const_struct(&xs);
             },
             .error_const => |name| return self.api.const_int(self.int_t(16), self.error_code(name), 0),
@@ -798,7 +800,7 @@ pub const Emitter = struct {
         if (self.api.get_named_global(self.m, "bs.error_slices")) |g| return g;
         const rows = mem.alloc(self.names.allocator(), ?*llvm.Value, self.error_list.len).!;
         for (self.error_list, 0..) |n, i| {
-            var xs = [_]?*llvm.Value{ self.string_global(n), self.i64_const(n.len) };
+            var xs = [_]?*llvm.Value{ self.string_global(n), self.usize_const(n.len) };
             rows[i] = self.const_struct(&xs);
         }
         const st = self.pair2(self.ptr_t(), self.usize_t());
@@ -1269,16 +1271,16 @@ pub const Emitter = struct {
             return self.api.const_vector(xs.ptr, n);
         }
         const vt = self.api.vector_type(self.api.type_of(x), n);
-        const one = self.api.build_insert_element(self.b, self.api.get_poison(vt), x, self.i64_const(0), "");
+        const one = self.api.build_insert_element(self.b, self.api.get_poison(vt), x, self.usize_const(0), "");
         return self.api.build_shuffle_vector(self.b, one, self.api.get_poison(vt), self.api.const_null(self.api.vector_type(self.int_t(32), n)), "");
     }
 
     pub fn copy(self: *Emitter, dst: *llvm.Value, src: *llvm.Value, t: *Type) void {
-        _ = self.api.build_mem_cpy(self.b, dst, self.align_at(dst, t), src, self.align_at(src, t), self.i64_const(self.size_of(t)));
+        _ = self.api.build_mem_cpy(self.b, dst, self.align_at(dst, t), src, self.align_at(src, t), self.usize_const(self.size_of(t)));
     }
 
     pub fn fill(self: *Emitter, dst: *llvm.Value, byte: u8, t: *Type) void {
-        _ = self.api.build_mem_set(self.b, dst, self.api.const_int(self.int_t(8), byte, 0), self.i64_const(self.size_of(t)), self.align_of(t));
+        _ = self.api.build_mem_set(self.b, dst, self.api.const_int(self.int_t(8), byte, 0), self.usize_const(self.size_of(t)), self.align_of(t));
     }
 
     pub fn terminated(self: *Emitter) bool {
@@ -2310,14 +2312,19 @@ const abi_c =
     \\struct Arr { float a[3]; };
     \\struct Ptrs { void *p; void *q; };
     \\struct Pk { unsigned char a; int b; } __attribute__((packed));
-    \\struct Slice { void *ptr; unsigned long long len; };
+    \\struct Slice { void *ptr; __SIZE_TYPE__ len; }; // 切片的长度是 usize（size_t）
     \\struct Value { unsigned char tag; union { long long v0; struct Slice v1; } payload; };
     \\struct Small { unsigned char tag; union { int v0; float v1; } payload; };
     \\struct BE { _Bool a; unsigned char b; unsigned short c; };
     \\struct Opt { int value; unsigned char has; };
     \\struct EU { int value; unsigned short err; };
     \\unsigned char c_ints(_Bool a, signed char b, unsigned short c, short d, unsigned int e, long long f);
-    \\__int128 c_i128(__int128 a, unsigned __int128 b);
+    \\#ifdef __SIZEOF_INT128__
+    \\typedef __int128 i128; typedef unsigned __int128 u128;
+    \\#else
+    \\typedef _BitInt(128) i128; typedef unsigned _BitInt(128) u128; // 32 位的目标没有 __int128：basalt 的 i128 照 _BitInt(128) 的传法
+    \\#endif
+    \\i128 c_i128(i128 a, u128 b);
     \\float c_floats(float a, double b);
     \\struct S1 c_s1(struct S1 a);
     \\struct S3 c_s3(struct S3 a);
@@ -2485,7 +2492,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64、i386、Win32）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2505,6 +2512,8 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .powerpc64le, .os = .linux },
         .{ .arch = .s390x, .os = .linux },
         .{ .arch = .mips64el, .os = .linux },
+        .{ .arch = .i686, .os = .linux },
+        .{ .arch = .i686, .os = .windows },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
@@ -2545,8 +2554,18 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         defer api.dispose_target_data(td);
         var e = Emitter.init(api, a, &cs.w, m, td, .{ .platform = t });
         defer e.deinit();
+        const lay = t.layout();
         for (cs.w.functions.items) |f| {
             if (f.unit != 0 or !f.is_extern) continue;
+            // i686 的 i128 参数照 LLVM 调库函数的传法按值传（C 那边没有 __int128，_BitInt(128) 传地址：不照它，cabi.bsl 的 x86_32）
+            if (t.arch == .i686 and f.symbol == "c_i128") continue;
+            // sema 自己的布局（编译期的 #size_of 用）和这个目标的 DataLayout 对得上
+            for (f.ty.?.data.function.params) |pt| {
+                if (types.type_size(&lay, pt) != e.size_of(pt) or types.type_align(&lay, pt) != e.align_of(pt)) {
+                    io.println($"{t.name()} {f.symbol}: {types.type_key(e.names.allocator(), pt)} is {types.type_size(&lay, pt)} / {types.type_align(&lay, pt)} in sema, {e.size_of(pt)} / {e.align_of(pt)} in LLVM");
+                    bad += 1;
+                }
+            }
             var mine: List(u8) = .{};
             defer mine.deinit(e.names.allocator());
             const low = cabi.lower(&e, f.ty.?, f.variadic) orelse {

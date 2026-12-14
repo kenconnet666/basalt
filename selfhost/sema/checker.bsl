@@ -414,6 +414,7 @@ pub const World = struct {
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
     pub fn setup(self: *World) void {
+        self.types.layout = self.opts.target.layout(); // usize 的宽度、#size_of 按目标
         self.consts = mem.Arena.init(self.a);
         const n = self.prog.units.items.len;
         self.allows = mem.alloc(self.a, List(Allow), n).!;

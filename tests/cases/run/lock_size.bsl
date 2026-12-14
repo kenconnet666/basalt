@@ -1,4 +1,4 @@
-// 锁的持有者字段 release 档是 void、不占地方：Mutex 还是 4 字节（debug 档多一个持有者）；全 0 就能用
+// 锁的持有者字段 release 档是 void、不占地方：Mutex 还是 4 字节（debug 档多一个 usize 的持有者）；全 0 就能用
 // #output: sizes ok
 // #release
 import std.core.io;
@@ -6,7 +6,7 @@ import std.core.sync;
 import builtin;
 
 pub fn main() void {
-    const want: usize = if (builtin.mode == .debug) 16 else 4;
+    const want: usize = if (builtin.mode == .debug) 2 * #size_of(usize) else 4;
     var m: sync.Mutex = .{};
     var g = m.lock();
     g.deinit();

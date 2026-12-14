@@ -627,7 +627,7 @@ const Interp = struct {
                 return v.agg[0];
             },
             .current_error => return self.frame().cur_err,
-            .size_of => |s| return .{ .int = (if (s.align) types.type_align(s.of) else types.type_size(s.of)) as i512 },
+            .size_of => |s| return .{ .int = (if (s.align) types.type_align(&self.w.types.layout, s.of) else types.type_size(&self.w.types.layout, s.of)) as i512 },
             .error_name => |code| {
                 const v = self.eval(code);
                 if (self.stop() or !self.need(v == .err, v, e.span)) return .undef;

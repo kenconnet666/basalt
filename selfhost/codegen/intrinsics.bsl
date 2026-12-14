@@ -142,7 +142,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .rotl, .rotr => return .{ .a = e.call_intrinsic(if (it.op == .rotl) "llvm.fshl" else "llvm.fshr", &.{api.type_of(a0)}, &.{ a0, a0, v[1].a }) },
         .clmul => { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 x86 的 pclmulqdq（+pclmul）、aarch64 的 pmull（+aes 里）
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
-                .x86_64 => add_target_feature(e, "+pclmul"),
+                .x86_64, .i686 => add_target_feature(e, "+pclmul"),
                 .aarch64 => add_target_feature(e, "+aes"),
                 .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el => {}, // Zbc 不在 RV64GC 里、LoongArch / MIPS 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量：LLVM 自己展开
             };
@@ -220,13 +220,13 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .assume_aligned => { // debug 档查地址；都发 llvm.assume 的 align 绑定
             const n = #trunc(u64, it.args[1].data.int);
             if (e.opts.checks) {
-                const low = api.build_and(e.b, api.build_ptr_to_int(e.b, a0, e.usize_t(), ""), e.i64_const(n - 1), "");
-                e.require(api.build_i_cmp(e.b, .eq, low, e.i64_const(0), "")) {
+                const low = api.build_and(e.b, api.build_ptr_to_int(e.b, a0, e.usize_t(), ""), e.usize_const(n - 1), "");
+                e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), "")) {
                     e.panic("the pointer isn't aligned as '#assume_aligned' says", x.span);
                 }
             }
             // llvm.assume(true) ["align"(p, n)]（同 IRBuilder 的 CreateAlignmentAssumption）
-            var ops = [_]?*llvm.Value{ a0, e.i64_const(n) };
+            var ops = [_]?*llvm.Value{ a0, e.usize_const(n) };
             const bundle = api.create_operand_bundle("align", 5, &ops, 2);
             defer api.dispose_operand_bundle(bundle);
             const id = api.lookup_intrinsic_id("llvm.assume", 11);
@@ -340,7 +340,7 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     }
     if (it.op == .spin_hint) { // x86 的 pause；aarch64 用 isb sy（同 Rust 的 spin_loop：yield 在很多核上什么都不做）
         switch (e.opts.platform.arch) {
-            .x86_64 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
+            .x86_64, .i686 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
             .riscv64, .loongarch64, .powerpc64le, .s390x, .mips64el => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x、MIPS 不发：什么都不发
         }
@@ -413,7 +413,7 @@ fn from_mem(e: *Emitter, m: *llvm.Value, mt: *llvm.Type, vt: *llvm.Type) *llvm.V
 
 // #cpu_supports("avx2")：compiler-rt / libgcc 启动时填的 __cpu_model.features[0] 和 __cpu_features2[0..3]（同 clang 的 __builtin_cpu_supports）
 pub fn cpu_supports(e: *Emitter, feature: []const u8) *llvm.Value {
-    if (e.opts.platform.arch != .x86_64 and e.opts.platform.arch != .aarch64) return e.bool_const(false); // 还没问 riscv_hwprobe / LoongArch 的 HWCAP（移植中）：基线以外的当没有
+    if (!e.opts.platform.is_x86() and e.opts.platform.arch != .aarch64) return e.bool_const(false); // 还没问 riscv_hwprobe / LoongArch 的 HWCAP（移植中）：基线以外的当没有
     if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；runtime/basalt_rt.c 的 bs_cpu_has_arm）
         const id = arm_feature_index(feature) orelse return e.bool_const(false);
         const i32_t = e.int_t(32);
@@ -539,7 +539,7 @@ fn load_store(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     const p = v[0].a.?;
     if (it.args.len > at + 1) return strided(e, x, it, vt, v, v[at + 1].a.?, load, aligned);
     if (it.args[0].ty.data == .slice and e.opts.checks) {
-        e.require(api.build_i_cmp(e.b, .uge, v[0].b, e.i64_const(vi.len), "")) {
+        e.require(api.build_i_cmp(e.b, .uge, v[0].b, e.usize_const(vi.len), "")) {
             e.panic(if (load) "#load: the slice is shorter than the vector" else "#store: the slice is shorter than the vector", x.span);
         }
     }
@@ -560,8 +560,8 @@ fn load_store(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
 fn check_aligned(e: *Emitter, p: *llvm.Value, al: u32, msg: []const u8, x: *hir.Expr) void {
     if (!e.opts.checks) return;
     const api = e.api;
-    const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), e.i64_const(al - 1), "");
-    e.require(api.build_i_cmp(e.b, .eq, low, e.i64_const(0), "")) {
+    const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), e.usize_const(al - 1), "");
+    e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), "")) {
         e.panic(msg, x.span);
     }
 }
@@ -576,11 +576,11 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
     const es = e.size_of(vi.elem);
     const p = v[0].a.?;
     if (e.opts.checks) {
-        e.require(api.build_i_cmp(e.b, .uge, stride, e.i64_const(rows), "")) {
+        e.require(api.build_i_cmp(e.b, .uge, stride, e.usize_const(rows), "")) {
             e.panic("#load / #store: the stride is shorter than a column", x.span);
         }
         if (it.args[0].ty.data == .slice) {
-            const need = api.build_add(e.b, api.build_mul(e.b, stride, e.i64_const(cols - 1), ""), e.i64_const(rows), "");
+            const need = api.build_add(e.b, api.build_mul(e.b, stride, e.usize_const(cols - 1), ""), e.usize_const(rows), "");
             e.require(api.build_i_cmp(e.b, .uge, v[0].b, need, "")) {
                 e.panic(if (load) "#load: the slice is shorter than the strided matrix" else "#store: the slice is shorter than the strided matrix", x.span);
             }
@@ -591,12 +591,12 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
     const tmp = e.new_slot(vt, "strided");
     if (!load) e.store_vector(tmp, vt, v[1].a.?, e.align_of(vt));
     for (0..cols) |j| {
-        var ci = [_]?*llvm.Value{api.build_mul(e.b, stride, e.i64_const(j), "")};
+        var ci = [_]?*llvm.Value{api.build_mul(e.b, stride, e.usize_const(j), "")};
         const col = api.build_in_bounds_gep2(e.b, et, p, &ci, 1, "");
-        var pi = [_]?*llvm.Value{e.i64_const(j * rows)};
+        var pi = [_]?*llvm.Value{e.usize_const(j * rows)};
         const contiguous = api.build_in_bounds_gep2(e.b, et, tmp, &pi, 1, "");
         if (aligned) check_aligned(e, col, col_al, "a column's address isn't aligned (#load_aligned / #store_aligned with a stride)", x);
-        const n = e.i64_const(rows * es);
+        const n = e.usize_const(rows * es);
         if (load) _ = api.build_mem_cpy(e.b, contiguous, e.align_of(vi.elem), col, col_al, n) else _ = api.build_mem_cpy(e.b, col, col_al, contiguous, e.align_of(vi.elem), n);
     }
     if (load) return .{ .a = e.load_vector(tmp, vt, e.align_of(vt)) };
@@ -617,10 +617,10 @@ fn masked(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     const mask = v[(if (scattered) 1 else 0) + (if (load) 1 else 2)].a.?;
     const al = e.align_of(vi.elem);
     var ptrs: ?*llvm.Value = null; // 散着的：每个分量的地址
-    var lanes: ?*llvm.Value = null; // 散着的：下标（i64）
+    var lanes: ?*llvm.Value = null; // 散着的：下标（usize：和切片的长度比）
     if (scattered) {
         const ie = it.args[1].ty.data.vector.elem.data.int;
-        lanes = api.build_int_cast2(e.b, v[1].a, api.vector_type(e.int_t(64), vi.len), if (ie.is_signed) 1 else 0, "");
+        lanes = api.build_int_cast2(e.b, v[1].a, api.vector_type(e.usize_t(), vi.len), if (ie.is_signed) 1 else 0, "");
         var idx = [_]?*llvm.Value{lanes};
         ptrs = api.build_gep2(e.b, et, p, &idx, 1, "");
     }
@@ -654,7 +654,7 @@ fn with_align(e: *Emitter, call: *llvm.Value, k: u32, al: u32) *llvm.Value {
 // <0, 1, …, n-1>（i64）
 fn iota(e: *Emitter, n: u32) *llvm.Value {
     const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, n).!;
-    for (xs, 0..) |*p, i| p.* = e.i64_const(i);
+    for (xs, 0..) |*p, i| p.* = e.usize_const(i);
     return e.api.const_vector(xs.ptr, n);
 }
 

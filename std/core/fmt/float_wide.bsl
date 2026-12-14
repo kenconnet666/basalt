@@ -267,14 +267,14 @@ const Big = struct {
     }
 
     fn bit(self: *const Big, i: u64) bool {
-        const w = i / 32;
+        const w = (i / 32) as usize; // 位位置是 u64，字的下标是 usize
         if (w >= self.n) return false;
         return ((self.d[w] >> ((i % 32) as u5)) & 1) != 0;
     }
 
     // 第 i 位以下（不含）有没有 1
     fn any_below(self: *const Big, i: u64) bool {
-        const w = i / 32;
+        const w = (i / 32) as usize; // 位位置是 u64，字的下标是 usize
         for (0..#min(w, self.n)) |k| {
             if (self.d[k] != 0) return true;
         }
@@ -284,7 +284,7 @@ const Big = struct {
 
     fn shl(self: *Big, s: u64) void {
         if (self.n == 0 or s == 0) return;
-        const words = s / 32;
+        const words = (s / 32) as usize;
         const bits: u5 = (s % 32) as u5;
         var top = self.n + words;
         self.d[top] = 0;
@@ -306,7 +306,7 @@ const Big = struct {
         if (s == 0 or self.n == 0) return;
         const half = self.bit(s - 1);
         const sticky = self.any_below(s - 1);
-        const words = s / 32;
+        const words = (s / 32) as usize;
         if (words >= self.n) {
             self.n = 0;
         } else {
