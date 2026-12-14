@@ -10,6 +10,9 @@ fn f() void {}
 @inline(.sometimes) // #error(S025): takes .always or .never
 fn g() void {}
 
+@section(7) // #error(S002): the argument of '@section' is a string
+var placed: u32 = 0;
+
 @align(3) // #error(S025): a power of two
 var v: u32 = 0;
 
