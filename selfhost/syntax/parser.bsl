@@ -1004,15 +1004,17 @@ const Parser = struct {
             .star => {
                 _ = self.advance();
                 const is_const = self.accept(.kw_const);
+                const is_volatile = self.accept(.kw_volatile); // *const volatile T：照 Zig 的顺序
                 const elem = self.type_expr();
-                return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = false } });
+                return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = false, .is_volatile } });
             },
             .star_star => { // **T：词法按幂切成一个记号，在类型里是两层指针 *(*T)
                 const sp = self.cur_span();
                 _ = self.advance();
                 const is_const = self.accept(.kw_const);
+                const is_volatile = self.accept(.kw_volatile);
                 const elem = self.type_expr();
-                const inner = self.make(.{ .begin = sp.begin + 1, .end = self.since(start).end }, .{ .ptr_type = .{ .elem, .is_const, .many = false } });
+                const inner = self.make(.{ .begin = sp.begin + 1, .end = self.since(start).end }, .{ .ptr_type = .{ .elem, .is_const, .many = false, .is_volatile } });
                 return self.make(self.since(start), .{ .ptr_type = .{ .elem = inner, .is_const = false, .many = false } });
             },
             .question => {
@@ -1032,8 +1034,9 @@ const Parser = struct {
                     const zero_end = self.zero_terminator();
                     _ = self.expect(.r_bracket);
                     const is_const = self.accept(.kw_const);
+                    const is_volatile = self.accept(.kw_volatile);
                     const elem = self.type_expr();
-                    return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = true, .zero_end } });
+                    return self.make(self.since(start), .{ .ptr_type = .{ .elem, .is_const, .many = true, .zero_end, .is_volatile } });
                 }
                 if (self.cur() == .colon or self.cur() == .r_bracket) { // []T、[:0]T
                     const zero_end = self.zero_terminator();

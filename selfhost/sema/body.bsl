@@ -1828,7 +1828,7 @@ const ForSource = struct {
 
 pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
     if (e.data == .local) e.data.local.used = true;
-    return mk(b, b.tt().pointer(e.ty, !is_mutable(e), false, false), span, .{ .addr_of = e });
+    return mk(b, b.tt().pointer_of(.{ .elem = e.ty, .is_const = !is_mutable(e), .many = false, .zero_end = false, .is_volatile = hir.is_volatile(e) }), span, .{ .addr_of = e });
 }
 
 // inline for（syntax.md 第 16 节）：序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；

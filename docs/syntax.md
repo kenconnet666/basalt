@@ -2778,7 +2778,7 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 ```basalt
 import std.cortex_m;                                 // 启动代码、中断、semihosting（std 的嵌入式包）
 
-const Gpio = extern struct { data: u32, dir: u32 };
+const Gpio = struct { data: u32, dir: u32 };                 // 布局同 C
 const led: *volatile Gpio = #ptr_from_int(*volatile Gpio, 0x4002_5000);
 
 pub fn main() noreturn {                             // 复位以后 std 的启动代码拷好 .data、清好 .bss 再调它
@@ -2794,10 +2794,17 @@ fn tick() void { … }
 ```
 
 - **volatile 是指针上的修饰**（同 Zig、C；用户定的）：`*volatile T`、`[*]volatile T`，经它的每次读写是 volatile 的读写（LLVM 的 `load volatile` / `store volatile`），
-  寄存器排成 `extern struct` 用一个指针整个指过去；`*T` 能当 `*volatile T` 用，反过来不行。等价的 C 是 `volatile T *`。
+  寄存器排成结构体（布局同 C）用一个指针整个指过去；`*T` 能当 `*volatile T` 用，反过来不行（`as` 也不行）。等价的 C 是 `volatile T *`。
+  经它的字段、下标还是 volatile 的位置，取地址得 `*volatile`（`&regs.data` 是 `*volatile u32`）；`v |= m` 是一次 volatile 的读、一次 volatile 的写；
+  整个结构体的读写是 volatile 的 `memcpy`；切片不带 volatile，所以不让切（要一段就下标 `[*]volatile T`）。C 头文件里的 `volatile T *` 导入成 `*volatile T`；
+  CMSIS 那种字段上的 volatile（`__IO uint32_t CTRL`）还没带过来，指向它的指针自己写成 `*volatile`。
 - **内联汇编是内建 `#asm`**（用户定的，不加新的语法）：`#asm("mrs {0}, primask", .{ .out = .{ "=r", u32 } })`、`#asm("cpsid i", .{ .clobber = .{"memory"} })`；
   模板照 LLVM 的内联汇编（约束串同 GCC / Clang），输入、输出、clobber 用匿名结构体具名给（同 Rust 的 `asm!`），有输出时结果是它的值，
-  不写 `.pure = true` 的都当有副作用（不删、不挪）。
+  不写 `.pure = true` 的都当有副作用（不删、不挪）。写全了是
+  `#asm("add {0}, {1}, {2}", .{ .out = .{ "=r", u32 }, .in = .{ .{ "r", a }, .{ "r", b } }, .clobber = .{"cc"}, .pure = true })`：
+  模板里 `{0}`、`{1:w}`（带修饰）是第几个操作数（先输出、后输入，同 LLVM 的编号），`{{`、`}}` 是花括号本身，`$` 照写；
+  约束、clobber、模板都是编译期的字符串；操作数是整数、浮点、指针、向量，输入要有类型（`3 as u32`）；`.pure` 的要有输出；
+  输出先只有一个（要多个的以后按结构体返回做）；x86 上是 AT&T 的写法（LLVM 的默认）。
 - **启动和中断由 std 给**（用户定的，同 Rust 的 cortex-m-rt）：std 的嵌入式包给向量表、复位处理（拷 `.data`、清 `.bss`、调 `main`）、默认的中断处理；
   `@interrupt(.名字)` 把函数放进向量表的那一格；`main` 返回 `noreturn`。芯片的内存（FLASH、RAM 的起点和大小）写在 `package.jsonc`，
   链接脚本由编译器按它生成（build.md）。panic 在嵌入式上停下来（调试器接着时先 `bkpt`），测试里经 semihosting 报出去再退出。

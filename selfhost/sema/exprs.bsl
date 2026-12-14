@@ -1106,7 +1106,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             if (e.data == .local) e.data.local.used = true;
-            return mk(b, tt.pointer(e.ty, !is_mutable(e), false, false), n.span, .{ .addr_of = e });
+            return mk(b, tt.pointer_of(.{ .elem = e.ty, .is_const = !is_mutable(e), .many = false, .zero_end = false, .is_volatile = hir.is_volatile(e) }), n.span, .{ .addr_of = e });
         },
         .caret => { // ^n 只在下标、切片的一头
             rep(b, "S002", n.span, $"'^n' counts from the end: it only goes in an index or a slice bound ('xs[^1]', 'xs[1..^1]')");
@@ -1258,6 +1258,10 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     if (from.data == .pointer and to.data == .pointer) {
         if (from.data.pointer.is_const and !to.data.pointer.is_const) {
             rep(b, "S002", n.span, $"'as' can't drop const from a pointer");
+            return error_expr(b, n.span);
+        }
+        if (from.data.pointer.is_volatile and !to.data.pointer.is_volatile) {
+            rep(b, "S002", n.span, $"'as' can't drop volatile from a pointer");
             return error_expr(b, n.span);
         }
         return mk(b, to, n.span, .{ .cast = .{ .kind = .ptr_cast, .value = e } });
@@ -1756,6 +1760,7 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
                 rep(b, "S016", se.base.span, $"can't slice an array value; store it in a variable first");
                 return error_expr(b, n.span);
             }
+            if (hir.is_volatile(base)) return volatile_slice(b, n);
             break :blk tt.slice(a.elem, !is_mutable(base));
         },
         .slice => t,
@@ -1768,6 +1773,7 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
                 rep(b, "S002", n.span, $"slicing a [*]T needs the end: 'p[lo..hi]' (its length isn't known)");
                 return error_expr(b, n.span);
             }
+            if (pt.is_volatile) return volatile_slice(b, n);
             break :blk tt.slice(pt.elem, pt.is_const);
         },
         else => {
@@ -1777,6 +1783,12 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     };
     if (is_err(lo.ty) or (hi != null and is_err(hi.?.ty))) return error_expr(b, n.span);
     return with_pre(b, pre, mk(b, result, n.span, .{ .slice = .{ .base, .lo, .hi } }), n.span);
+}
+
+// 切片不带 volatile（syntax.md 第 19.3 节）：切出来就丢了，不让切
+fn volatile_slice(b: *Body, n: *ast.Node) *hir.Expr {
+    rep(b, "S002", n.span, $"can't slice volatile memory (a slice isn't volatile); index the '[*]volatile T' instead");
+    return error_expr(b, n.span);
 }
 
 // 下标：usize（有符号的要写 as）
@@ -2361,7 +2373,7 @@ fn block_value(b: *Body, n: *ast.Node, blk: ast.Block, expected: ?*Type) *hir.Ex
 // ---------------------------------------------------------------- 落地和统一
 
 fn ptr_ok(from: types.PointerInfo, to: types.PointerInfo) bool {
-    return from.elem == to.elem and from.many == to.many and (to.is_const or !from.is_const) and (from.zero_end or !to.zero_end);
+    return from.elem == to.elem and from.many == to.many and (to.is_const or !from.is_const) and (to.is_volatile or !from.is_volatile) and (from.zero_end or !to.zero_end);
 }
 
 fn slice_ok(from: types.SliceInfo, to: types.SliceInfo) bool {
@@ -2536,12 +2548,12 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         .pointer => |fp| {
             switch (to.data) {
                 .pointer => |tp| {
-                    if (tp.many and !fp.many and fp.elem.data == .array and fp.elem.data.array.elem == tp.elem and (tp.is_const or !fp.is_const)) return cast_to(b, e, to, .ptr_cast);
+                    if (tp.many and !fp.many and fp.elem.data == .array and fp.elem.data.array.elem == tp.elem and (tp.is_const or !fp.is_const) and (tp.is_volatile or !fp.is_volatile)) return cast_to(b, e, to, .ptr_cast);
                     if (ptr_ok(fp, tp)) return cast_to(b, e, to, .slice_to_const);
-                    if (!tp.many and !fp.many and tp.elem == b.tt().anyopaque() and (tp.is_const or !fp.is_const) and fp.elem.data != .function) return cast_to(b, e, to, .ptr_cast);
+                    if (!tp.many and !fp.many and tp.elem == b.tt().anyopaque() and (tp.is_const or !fp.is_const) and (tp.is_volatile or !fp.is_volatile) and fp.elem.data != .function) return cast_to(b, e, to, .ptr_cast);
                 },
                 .slice => |ts| {
-                    if (!fp.many and fp.elem.data == .array and fp.elem.data.array.elem == ts.elem and (ts.is_const or !fp.is_const)) return cast_to(b, e, to, .array_ptr_to_slice);
+                    if (!fp.many and !fp.is_volatile and fp.elem.data == .array and fp.elem.data.array.elem == ts.elem and (ts.is_const or !fp.is_const)) return cast_to(b, e, to, .array_ptr_to_slice);
                 },
                 else => {},
             }

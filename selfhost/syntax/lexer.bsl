@@ -35,7 +35,7 @@ pub const Tok = enum(u8) {
     kw_and, kw_as, kw_async, kw_await, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_defer, kw_distinct,
     kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import, kw_inline,
     kw_interface, kw_null, kw_opaque, kw_or, kw_orelse, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
-    kw_threadlocal, kw_true, kw_try, kw_undefined, kw_union, kw_unreachable, kw_var, kw_while, kw_yield,
+    kw_threadlocal, kw_true, kw_try, kw_undefined, kw_union, kw_unreachable, kw_var, kw_volatile, kw_while, kw_yield,
 };
 
 pub const Token = struct {
@@ -115,7 +115,8 @@ pub const keywords = [_]Keyword{
     .{ .text = "true", .kind = .kw_true },           .{ .text = "try", .kind = .kw_try },
     .{ .text = "undefined", .kind = .kw_undefined }, .{ .text = "union", .kind = .kw_union },
     .{ .text = "unreachable", .kind = .kw_unreachable }, .{ .text = "var", .kind = .kw_var },
-    .{ .text = "while", .kind = .kw_while },         .{ .text = "yield", .kind = .kw_yield },
+    .{ .text = "volatile", .kind = .kw_volatile },   .{ .text = "while", .kind = .kw_while },
+    .{ .text = "yield", .kind = .kw_yield },
 };
 
 // 记号的显示文字（报错里用）：同 C++ 的 tok_text（"("、"identifier"、"fn"）

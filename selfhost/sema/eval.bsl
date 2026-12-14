@@ -653,6 +653,10 @@ const Interp = struct {
                 self.fail(e.span, "tasks only run at run time");
                 return .undef;
             },
+            .asm => {
+                self.fail(e.span, "'#asm' only runs at run time");
+                return .undef;
+            },
             .expect => {
                 self.fail(e.span, "'#expect' only runs in tests");
                 return .undef;

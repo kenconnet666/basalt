@@ -160,7 +160,7 @@ pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 =
 pub const Continue = struct { label: []const u8, value: ?*Node = null }; // continue :sw 值（带标签的 switch）
 pub const Pair = struct { lo: *Node, hi: *Node };
 pub const Break = struct { label: []const u8, value: ?*Node };
-pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false };
+pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false, is_volatile: bool = false }; // *volatile T：syntax.md 第 19.3 节
 pub const SliceType = struct { elem: *Node, is_const: bool, zero_end: bool = false };
 pub const ArrayType = struct { len: *Node, elem: *Node };
 pub const ErrorUnion = struct { set: ?*Node, payload: *Node };
@@ -935,6 +935,7 @@ const Dumper = struct {
             .ptr_type => |x| {
                 // 旗标之间一个空格，第一个前面也是一个（同 C++ 的 flags(…).substr(1) 再接在空格后面）
                 try self.flag(x.is_const, "const");
+                try self.flag(x.is_volatile, "volatile");
                 try self.flag(x.many, "many");
                 try self.flag(x.zero_end, "zero_end");
                 try self.end();

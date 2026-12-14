@@ -57,6 +57,7 @@ struct
 structs
 subslice
 threadlocal
+volatile
 tls
 tz
 usize
