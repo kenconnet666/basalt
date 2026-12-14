@@ -272,7 +272,7 @@ fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
 const WinPollFd = struct { fd: u64, events: i16, revents: i16 }; // WSAPOLLFD（SOCKET 是 64 位）
 const PollFd = struct { fd: i32, events: i16, revents: i16 }; // struct pollfd
 extern fn WSAPoll(fds: *WinPollFd, n: u32, timeout: i32) i32;
-extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
+extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
 
 // ---------------------------------------------------------------- 任务（进程只有一个任务池）
 

@@ -664,7 +664,7 @@ extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn close(fd: i32) i32;
 extern fn syscall(n: isize, ...) isize; // long syscall(long, ...)
-extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
+extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
 
 // ---------------------------------------------------------------- 本进程
 

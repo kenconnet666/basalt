@@ -266,4 +266,4 @@ extern fn pthread_attr_init(attr: *PthreadAttr) i32;
 extern fn pthread_attr_destroy(attr: *PthreadAttr) i32;
 extern fn pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
 extern fn sched_yield() i32;
-extern fn sysconf(name: i32) i64;
+extern fn sysconf(name: i32) isize; // long（32 位上 4 字节：写成 i64 时高半是垃圾）

@@ -5,7 +5,7 @@
 // #output: raw true false
 // #output: byte 1 80000 per-object 40000 try true false timeout true
 // #output: bit 40000 low bits 12345 try true false
-// #output: queue 8 40000 try true false
+// #output: queue true 40000 try true false
 // #release
 import std.core.io;
 import std.core.mem;
@@ -170,5 +170,5 @@ fn small_locks(a: mem.Allocator) !void {
     var qheld = queue.lock(&n1);
     const q_busy = queue.try_lock(&n2) == null;
     qheld.deinit();
-    io.println($"queue {#size_of(sync.QueueLock)} {queue_count} try {q_free} {!q_busy}");
+    io.println($"queue {#size_of(sync.QueueLock) == #size_of(usize)} {queue_count} try {q_free} {!q_busy}"); // 一个指针
 }

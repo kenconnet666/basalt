@@ -1529,7 +1529,7 @@ extern fn eventfd(initval: u32, flags: i32) i32;
 extern fn write(fd: i32, data: *const u64, n: usize) isize;
 extern fn read(fd: i32, data: *u64, n: usize) isize;
 const PollFd = struct { fd: i32, events: i16, revents: i16 };
-extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
+extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
 
 // ---------------------------------------------------------------- 测试
 

@@ -1017,7 +1017,7 @@ T 要能按位拷（没有指针指着自己的那种）、对齐不超过 8；�
     cam.store(new_cam);
 *//
 pub const SeqLock(T: type) = struct {
-    const n = (#size_of(T) + 7) / 8;
+    const n = (#size_of(T) + #size_of(usize) - 1) / #size_of(usize); // 按字存（32 位上一个字 4 字节）
 
     seq: u32 = 0, // 单数：写者正在改
     lock: SpinLock = .{},
@@ -1030,7 +1030,7 @@ pub const SeqLock(T: type) = struct {
     }
 
     pub fn load(self: *const Self) T {
-        if (#align_of(T) > 8) #compile_error("SeqLock: T's alignment is over 8");
+        if (#align_of(T) > #align_of(usize)) #compile_error("SeqLock: T's alignment is over a word's");
         while (true) {
             const v1 = #atomic_load(&self.seq, .acquire);
             if (v1 & 1 != 0) {
