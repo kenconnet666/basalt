@@ -356,6 +356,9 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
   `.profdata` 的内容进目标文件缓存的 salt：换了数据重新编，没换照旧命中。
 - 和 `--coverage` 一样是 profile 运行时的计数，两个不一起开；`--profile`（Tracy）是另一回事。
 - 文本管线的 `pgo-instr-use` 只能经全局的命令行选项给文件名，常驻进程里几个构建同时跑会串，所以中间层按文件名直接建 pass。
+- 编译器自己：`build.ps1 -Pgo` / `build.sh --pgo` 插计数编一个、在训练负载上跑（查 selfhost、sema 的用例、release 编一遍 selfhost）、按数据编正式的 basalt-core。
+  2026-12-13 量过（Windows，五次的中位数）：`check selfhost` 871 → 813 ms、sema 的用例 794 → 757 ms（时间里有起进程、载 LLVM 这些不变的部分）；
+  多花一分多钟，所以只在打发布的包、换种子以前用，日常的构建不用（自己定的）。
 
 ## 5. 工具链
 
