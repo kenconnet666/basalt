@@ -23,7 +23,7 @@ import std.io.process;
 import std.core.json;
 import .driver.packages;
 import .platform;
-import std.core.collections.{List, HashMap};
+import std.core.collections.{List, HashMap, Set};
 import .syntax.lexer.{Diags, Fix};
 import .syntax.ast;
 import .syntax.parser;
@@ -1109,12 +1109,15 @@ pub const Program = struct {
     // 别的平台少实现了、写得不一样的（build.md 第 1 节）。别的变体只解析，不查
     fn check_variants(self: *Program) void {
         const a = self.al();
+        var seen: Set(u32) = .{}; // 同一个目录可能按不同的写法列过几次：一个模块只查一遍
+        defer seen.deinit(a);
         var it = self.dirs.iter();
         while (it.next()) |e| {
             const dir = e.key;
             for (e.value.variants.items) |v| {
                 const chosen = e.value.real.get(v.logical) orelse v.logical;
                 const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen).!)) orelse continue; // 没读进来：不查
+                if (seen.put(a, unit).!) continue; // 查过了
                 const u = &self.units.items[unit];
                 const mine = pub_sigs(a, u.module, u.text);
                 for (v.files.items) |f| {

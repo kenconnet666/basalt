@@ -13,8 +13,6 @@ SIMD 的辅助（std.md 第 4 节）：运行时查 CPU 特性、非规格化浮
   ys 那边改了的写回去，xs 只读。语言为它加了“每次贴时按实参定类型”的块参数（Fn($X, $Y) void，syntax.md 第 13.1 节）
 *//
 
-import builtin;
-
 // 这台机器有没有 feature（名字编译期查）：x86 是 clang 的 __builtin_cpu_supports 认的（sse4.2、avx2、bmi2、avx512f、x86-64-v4……），
 // aarch64 是 LLVM 函数多版本的叫法（neon、dotprod、sve2、i8mm……）。--cpu 的档一定有的检查时就是 true（判断和另一支都消掉），
 // 基线以上的才运行时查（x86 读 __cpu_model，aarch64 问运行时：AT_HWCAP / sysctl）
@@ -22,28 +20,14 @@ pub inline fn has(comptime feature: []const u8) bool {
     return #cpu_supports(feature);
 }
 
-const ftz_daz: u32 = 0x8040; // x86 的 MXCSR 的 FTZ（第 15 位）、DAZ（第 6 位）
-const fpcr_fz: u64 = 1 << 24; // aarch64 的 FPCR 的 FZ（输入、输出的非规格化都当 0）
-
-// 这个线程里非规格化的浮点当 0（算得快；结果在 0 附近不再精确）
+// 这个线程里非规格化的浮点当 0（算得快；结果在 0 附近不再精确）。按架构：fp_env.x86_64.bsl（MXCSR）、fp_env.aarch64.bsl（FPCR）、
+// fp_env.bsl（riscv64、loongarch64 这些没有这种模式：什么都不做）
 pub fn set_flush_denormals(on: bool) void {
-    if (builtin.arch == "aarch64") {
-        const r = #read_fpcr();
-        #write_fpcr(if (on) r | fpcr_fz else r & ~fpcr_fz);
-    } else if (builtin.arch == "x86_64") {
-        const m = #read_mxcsr();
-        #write_mxcsr(if (on) m | ftz_daz else m & ~ftz_daz);
-    } // riscv64 的 fcsr、loongarch64 的 fcsr0 没有把非规格化数当 0 的模式，什么都不做
+    fp_set_flush(on);
 }
 
 pub fn flush_denormals() bool {
-    if (builtin.arch == "aarch64") {
-        return #read_fpcr() & fpcr_fz != 0;
-    } else if (builtin.arch == "x86_64") {
-        return #read_mxcsr() & ftz_daz == ftz_daz;
-    } else {
-        return false; // riscv64、loongarch64：一直按 IEEE 算非规格化数
-    }
+    return fp_flush();
 }
 
 // 目标的默认向量宽度（x86-64-v3 的 AVX2 是 256 位、aarch64 的 NEON 是 128 位）上一个向量放几个 T
