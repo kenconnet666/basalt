@@ -126,7 +126,8 @@ pub fn musl(t: platform.Target) ?Musl {
     }
     _ = blk.stat(fmt.alloc_print(g, $"{lib}/libc.a").!) catch return null;
     const tc = find(g, compiler_dir(g) orelse return null) orelse return null;
-    const res = fmt.alloc_print(g, $"{tc.root}/lib/clang/{llvm.version_major}").!;
+    const bin = io.path.parent(tc.clang); // clang 的资源目录：bin/../lib/clang/<主版本>
+    const res = fmt.alloc_print(g, $"{bin}/../lib/clang/{llvm.version_major}").!;
     var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a").!;
     if (blk.stat(builtins.?)) |_| {} else |_| {
         builtins = null;
