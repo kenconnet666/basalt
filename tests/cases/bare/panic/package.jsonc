@@ -1,0 +1,8 @@
+// qemu 的 microbit（M0）、lm3s6965evb（M3）、mps2-an386（M4）都放得下的布局（用例按三块里最小的写）
+{
+  "name": "bare_panic",
+  "memory": {
+    "FLASH": { "origin": 0, "length": "256K" },
+    "RAM": { "origin": "0x2000_0000", "length": "16K" },
+  },
+}

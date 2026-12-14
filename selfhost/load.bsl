@@ -94,6 +94,9 @@ pub const CWrap = struct {
     flags: [][]const u8,
 };
 
+// 裸机的内存（package.jsonc 的 "memory"，syntax.md 第 19.3 节）：一段的名字、起点、大小；链接脚本按它生成（driver/bare.bsl）
+pub const MemRegion = struct { name: []const u8, origin: u64, length: u64 };
+
 pub const Package = struct {
     name: []const u8,
     prefix: []const u8,
@@ -327,6 +330,8 @@ pub const Program = struct {
     frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
+    bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），总读进来
+    memory: List(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: List(CWrap) = .{},
@@ -532,6 +537,7 @@ pub const Program = struct {
         if (j.get("c")) |c| self.c_config(id, shown, c);
         if (j.get("warnings")) |wv| self.warnings_config(id, shown, wv);
         if (root) {
+            if (j.get("memory")) |m| self.memory_config(shown, m);
             if (j.get("overrides")) |ov| {
                 if (!(ov == .object)) {
                     self.err("B001", shown, 0, 0, "\"overrides\" must be an object");
@@ -552,6 +558,33 @@ pub const Program = struct {
             const d = if (ov) |spec| self.dep(id, m.key, spec, self.overrides_dir, self.overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
             if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d }).!;
         }
+    }
+
+    // "memory": { "FLASH": { "origin": "0x0800_0000", "length": "256K" }, "RAM": { … } }（syntax.md 第 19.3 节）：起点、大小是数或者字符串
+    // （0x 开头的十六进制、可以带 _、大小可以带 K / M）；要有 FLASH（代码、常量、.data 的初值）和 RAM（.data、.bss、栈）
+    fn memory_config(self: *Program, shown: []const u8, m: json.Value) void {
+        const a = self.al();
+        const usage = "\"memory\" is { \"FLASH\": { \"origin\": \"0x0\", \"length\": \"256K\" }, \"RAM\": { \"origin\": \"0x2000_0000\", \"length\": \"64K\" } }";
+        if (!(m == .object)) {
+            self.err("B001", shown, 0, 0, usage);
+            return;
+        }
+        for (m.object) |r| {
+            const origin = if (r.value == .object) (if (r.value.get("origin")) |v| mem_number(v) else null) else null;
+            const length = if (r.value == .object) (if (r.value.get("length")) |v| mem_number(v) else null) else null;
+            if (!good_name(r.key) or origin == null or length == null) {
+                self.err("B001", shown, 0, 0, usage);
+                return;
+            }
+            self.memory.push(a, .{ .name = r.key, .origin = origin.?, .length = length.? }).!;
+        }
+        var flash = false;
+        var ram = false;
+        for (self.memory.items) |r| {
+            flash = flash or r.name == "FLASH";
+            ram = ram or r.name == "RAM";
+        }
+        if (!flash or !ram) self.err("B001", shown, 0, 0, "\"memory\" needs a \"FLASH\" region (code, constants) and a \"RAM\" region (variables, the stack)");
     }
 
     // "c": { "sources": […], "include": […], "defines": { … }, "libs": […], "lib_dirs": […], "hooks": true, "modules": { … } }
@@ -750,6 +783,10 @@ pub const Program = struct {
         var any_hooks = false;
         for (self.packages.items) |p| any_hooks = any_hooks or p.hooks;
         if (any_hooks) self.hooks = self.std_module("hooks", "index.bsl") != no_unit;
+        if (self.bare_runtime.len != 0 and self.std_module(self.bare_runtime, "rt.bsl") == no_unit) {
+            self.failure = fmt.alloc_print(a, $"can't read std.{self.bare_runtime} (the startup code of this bare-metal target)").!;
+            return false;
+        }
         if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
             self.failure = "can't read std's test runner (std.diag.runner)";
             return false;
@@ -1267,3 +1304,27 @@ fn header_marker(a: mem.Allocator, path: []const u8, marker: []const u8) ?[]cons
 }
 
 // ---------------------------------------------------------------- 测试
+
+// "memory" 里的数：JSON 的数，或者字符串 "0x2000_0000"、"64K"、"1M"、"4096"
+fn mem_number(v: json.Value) ?u64 {
+    if (v == .integer) return if (v.integer >= 0) v.integer as u64 else null;
+    if (!(v == .string)) return null;
+    var t = v.string;
+    var unit: u64 = 1;
+    if (t.ends_with("K") or t.ends_with("k")) {
+        unit = 1024;
+        t = t[0 .. ^1];
+    } else if (t.ends_with("M") or t.ends_with("m")) {
+        unit = 1024 * 1024;
+        t = t[0 .. ^1];
+    }
+    const hex = t.starts_with("0x") or t.starts_with("0X");
+    const n = fmt.parse_int(u64, if (hex) t[2..] else t, if (hex) 16 else 10) catch return null;
+    return n * unit;
+}
+
+test "裸机的内存：数和带单位的字符串" {
+    try #expect(mem_number(.{ .string = "0x2000_0000" }).? == 0x2000_0000);
+    try #expect(mem_number(.{ .string = "64K" }).? == 65536 and mem_number(.{ .string = "1M" }).? == 1048576);
+    try #expect(mem_number(.{ .integer = 4096 }).? == 4096 and mem_number(.{ .string = "x" }) == null);
+}

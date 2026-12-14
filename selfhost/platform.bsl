@@ -13,8 +13,12 @@ import std.heap;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, spirv }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan
-pub const Os = enum { windows, linux, macos, android, vulkan }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic；vulkan：没有系统的 GPU 目标（Vulkan 的计算，syntax.md 第 19.2 节）
+pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, spirv, thumbv6m, thumbv7m, thumbv7em, thumbv8m }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan；thumb*：Cortex-M 的几档（同 Rust 的 thumbv6m / v7m / v7em / v8m.main 目标），系统只有 none
+pub const Os = enum { windows, linux, macos, android, vulkan, none }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic；vulkan：没有系统的 GPU 目标（Vulkan 的计算，syntax.md 第 19.2 节）；none：裸机（syntax.md 第 19.3 节）
+
+// Cortex-M 的异常（向量表第 2～15 格里有名字的，名字同 Rust 的 cortex-m-rt）：@interrupt(.名字) 认这些；裸机的链接脚本把没写处理的
+// 指到 DefaultHandler（selfhost/driver/bare.bsl），std.cortex_m 的 rt.bsl 按格放它们
+pub const cortex_m_exceptions = [_][]const u8{ "NonMaskableInt", "HardFault", "MemoryManagement", "BusFault", "UsageFault", "SecureFault", "SVCall", "DebugMonitor", "PendSV", "SysTick" };
 
 // 数据在内存里的布局里随目标变的几样（sema 自己算 #size_of、编译期常量时用；生成时以 LLVM 的 DataLayout 为准，测试里两边对拍）。
 // 默认的就是 64 位目标的（LP64：指针 8 字节，i64、f64 按 8 对齐，x87 的 f80 占 16 按 16）
@@ -38,6 +42,13 @@ pub const Target = struct {
 
     // clang / LLVM 的三元组（Windows 只用 llvm-mingw：*-w64-windows-gnu）
     pub fn triple(self: Target) [*:0]const u8 {
+        if (self.os == .none) return switch (self.arch) { // 裸机（syntax.md 第 19.3 节）：同 Rust 的这几个目标
+            .thumbv6m => "thumbv6m-none-eabi", // Cortex-M0、M0+、M1：没有浮点、没有比较交换
+            .thumbv7m => "thumbv7m-none-eabi", // Cortex-M3：没有浮点
+            .thumbv7em => "thumbv7em-none-eabihf", // Cortex-M4F、M7F：硬浮点的调用约定
+            .thumbv8m => "thumbv8m.main-none-eabihf", // Cortex-M33、M55
+            else => "unknown-none-elf", // 没有这样的组合：parse 不认，走不到这里
+        };
         if (self.libc == .musl) return switch (self.arch) {
             .x86_64 => "x86_64-linux-musl",
             .aarch64 => "aarch64-linux-musl",
@@ -48,7 +59,7 @@ pub const Target = struct {
             .mips64el => "mips64el-linux-musl",
             .i686 => "i686-linux-musl",
             .armv7 => "armv7-linux-musleabihf",
-            .spirv => "spirv-unknown-vulkan1.3-compute", // 没有 musl 的说法：parse 不认，走不到这里
+            else => "unknown-linux-musl", // 没有 musl 的说法：parse 不认，走不到这里
         };
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
@@ -56,46 +67,47 @@ pub const Target = struct {
                 .linux => "x86_64-linux-gnu",
                 .macos => "x86_64-apple-macosx13.0", // 最低 macOS 13
                 .android => "x86_64-linux-android28", // 最低 API 28（Android 9：posix_spawn、getrandom 从这一版起有）
-                .vulkan => "x86_64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                else => "x86_64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .aarch64 => switch (self.os) {
                 .windows => "aarch64-w64-windows-gnu",
                 .linux => "aarch64-linux-gnu",
                 .macos => "arm64-apple-macosx13.0",
                 .android => "aarch64-linux-android28",
-                .vulkan => "aarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                else => "aarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .riscv64 => switch (self.os) {
                 .linux => "riscv64-linux-gnu",
                 .android => "riscv64-linux-android35", // 安卓的 riscv64 从 API 35 起（parse 还不认它）
-                .windows, .macos, .vulkan => "riscv64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                else => "riscv64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .loongarch64 => switch (self.os) {
                 .linux => "loongarch64-linux-gnu",
-                .android, .windows, .macos, .vulkan => "loongarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                else => "loongarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .powerpc64le => switch (self.os) {
                 .linux => "powerpc64le-linux-gnu",
-                .android, .windows, .macos, .vulkan => "powerpc64le-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                else => "powerpc64le-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .s390x => switch (self.os) {
                 .linux => "s390x-linux-gnu",
-                .android, .windows, .macos, .vulkan => "s390x-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                else => "s390x-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .mips64el => switch (self.os) {
                 .linux => "mips64el-linux-gnuabi64", // Debian 的写法：N64 的 ABI
-                .android, .windows, .macos, .vulkan => "mips64el-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                else => "mips64el-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux-gnu",
-                .windows, .android, .macos, .vulkan => "i686-unknown-elf", // 不做的系统：parse 不认，走不到这里
+                else => "i686-unknown-elf", // 不做的系统：parse 不认，走不到这里
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux-gnueabihf", // 硬浮点（Debian 的 armhf）
                 .android => "armv7-linux-androideabi28", // parse 还不认它
-                .windows, .macos, .vulkan => "armv7-unknown-eabihf", // 没有这样的系统：parse 不认，走不到这里
+                else => "armv7-unknown-eabihf", // 没有这样的系统：parse 不认，走不到这里
             },
             .spirv => "spirv-unknown-vulkan1.3-compute", // Vulkan 1.3 的计算（Radeon、Mesa 的 lavapipe 都有）
+            .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "thumb-none-eabi", // 只有裸机：上面返回了
         };
     }
 
@@ -113,6 +125,11 @@ pub const Target = struct {
             .i686 => "pentium4", // 带 SSE2 的 i686（自己定的：同 Rust 的 i686 目标；浮点走 SSE2，不走 x87）
             .armv7 => "generic", // 特性在 features 里（同 Rust 的 armv7-unknown-linux-gnueabihf）
             .spirv => "", // SPIR-V 没有 CPU 的说法
+            // Cortex-M：每档最常见的核（浮点、DSP 跟着核定：cortex-m4 带 FPv4-SP-D16）；M7、M55 这些用 --cpu= 选
+            .thumbv6m => "cortex-m0plus",
+            .thumbv7m => "cortex-m3",
+            .thumbv7em => "cortex-m4",
+            .thumbv8m => "cortex-m33",
         };
     }
 
@@ -128,6 +145,10 @@ pub const Target = struct {
             .i686 => "-march=pentium4",
             .armv7 => "-mfpu=vfpv3-d16", // 三元组定了 ARMv7-A；clang 的 armv7-a 默认带 NEON（向量的传法跟着变），按 Debian armhf 的基线关掉
             .spirv => "", // GPU 的模块里没有 C
+            .thumbv6m => "-mcpu=cortex-m0plus",
+            .thumbv7m => "-mcpu=cortex-m3",
+            .thumbv7em => "-mcpu=cortex-m4", // 三元组的 eabihf 定了硬浮点，FPU 跟着核
+            .thumbv8m => "-mcpu=cortex-m33",
         };
     }
 
@@ -143,14 +164,15 @@ pub const Target = struct {
             .mips64el => "", // mips64r2 本身带全（N64 是三元组定的）
             .i686 => "", // pentium4 本身带全
             .armv7 => "+v7,+vfp3,-d32,+thumb2,-neon", // Debian armhf 的基线：ARMv7-A、VFPv3-D16、Thumb-2，没有 NEON（同 Rust）
-            .spirv => "",
+            .spirv, .thumbv7m, .thumbv7em, .thumbv8m => "", // Cortex-M：核本身带全
+            .thumbv6m => "+strict-align", // ARMv6-M 不能非对齐地读写（同 Rust 的 thumbv6m）
         };
     }
 
     // 调用约定的名字（LLVM 的 target-abi）：riscv64、loongarch64 要写
     pub fn abi(self: Target) [*:0]const u8 {
         return switch (self.arch) {
-            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686, .armv7, .spirv => "", // armv7 的 AAPCS-VFP 由三元组定
+            .x86_64, .aarch64, .powerpc64le, .s390x, .mips64el, .i686, .armv7, .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "", // 32 位 ARM 的 AAPCS / AAPCS-VFP 由三元组定
             .riscv64, .loongarch64 => "lp64d",
         };
     }
@@ -169,12 +191,37 @@ pub const Target = struct {
 
     // 能不能保证尾调用（musttail）：LLVM 的 MIPS 后端默认不做尾调用（-mips-tail-calls 默认关，musttail 在生成时整个崩掉）
     pub fn musttail(self: Target) bool {
-        return self.arch != .mips64el and self.arch != .spirv; // SPIR-V 没有尾调用（GPU 上函数都内联）
+        // SPIR-V 没有尾调用（GPU 上函数都内联）；Thumb-1（ARMv6-M）的尾调用 LLVM 只在参数都进寄存器时做
+        return self.arch != .mips64el and self.arch != .spirv and self.arch != .thumbv6m;
     }
 
     // 没有系统的 GPU 目标（syntax.md 第 19.2 节）：没有运行时、没有 main，出 .spv；函数都内联、哪个档都先跑 O2 的 IR 优化
     pub fn is_gpu(self: Target) bool {
         return self.os == .vulkan;
+    }
+
+    // 裸机（syntax.md 第 19.3 节）：没有 C 的运行时、没有系统；入口、panic、错误报告由 std 的嵌入式包给（bare_runtime），
+    // 链接脚本按 package.jsonc 的 "memory" 生成，产物是 ELF
+    pub fn is_bare(self: Target) bool {
+        return self.os == .none;
+    }
+
+    // 裸机上代替 C 运行时的 std 包（装模块时总读进来）
+    pub fn bare_runtime(self: Target) []const u8 {
+        return switch (self.arch) {
+            .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "cortex_m",
+            else => "",
+        };
+    }
+
+    // Cortex-M（ARM 的 M 系列，只有 Thumb 指令）
+    pub fn is_cortex_m(self: Target) bool {
+        return self.bare_runtime() == "cortex_m";
+    }
+
+    // 有没有硬件的浮点（调用约定的浮点进不进 VFP 寄存器：AAPCS-VFP 还是 AAPCS）
+    pub fn hard_float(self: Target) bool {
+        return self.arch != .thumbv6m and self.arch != .thumbv7m;
     }
 
     // 大端的目标（builtin.endian；#bitmask 的分量照小端的位次排）
@@ -195,6 +242,10 @@ pub const Target = struct {
             .i686 => "i686",
             .armv7 => "armv7",
             .spirv => "spirv",
+            .thumbv6m => "thumbv6m",
+            .thumbv7m => "thumbv7m",
+            .thumbv7em => "thumbv7em",
+            .thumbv8m => "thumbv8m.main",
         };
     }
 
@@ -207,7 +258,7 @@ pub const Target = struct {
     pub fn has_quad_math(self: Target) bool {
         // musl 没有 sqrtf128 这些：只有 long double 就是四精度的架构上有（sqrtl）；x86_64 的是 x87 的 80 位、powerpc64le 的是 double
         if (self.libc == .musl) return self.arch != .x86_64 and self.arch != .powerpc64le and self.arch != .i686 and self.arch != .armv7;
-        if (self.arch == .armv7) return false; // ARM 的 long double 就是 double，glibc 也没有 _Float128 的函数
+        if (self.arch == .armv7 or self.is_bare()) return false; // ARM 的 long double 就是 double，glibc 也没有 _Float128 的函数；裸机没有 C 库
         return self.os == .linux or self.os == .android;
     }
 
@@ -219,6 +270,7 @@ pub const Target = struct {
             .macos => "macOS's libSystem",
             .linux, .android => "this target's C library (its long double is double)",
             .vulkan => "a GPU",
+            .none => "a bare-metal target",
         };
     }
 
@@ -227,7 +279,7 @@ pub const Target = struct {
     pub fn soft_f128(self: Target) bool {
         // i686：i386 的 libgcc 有 f128 的四则运算，但没有和 128 位整数之间的转换（__floattitf 这些：i386 上 C 没有 __int128）
         // armv7：ARM 上 C 没有四精度，libgcc 里也没有 __addtf3 这些
-        return (self.arch == .aarch64 and (self.os == .macos or self.os == .windows)) or self.arch == .i686 or self.arch == .armv7;
+        return (self.arch == .aarch64 and (self.os == .macos or self.os == .windows)) or self.arch == .i686 or self.arch == .armv7 or self.is_bare();
     }
 
     // 给人看的系统名（报错里用）
@@ -238,11 +290,17 @@ pub const Target = struct {
             .macos => "macOS",
             .android => "Android",
             .vulkan => "Vulkan",
+            .none => "bare metal",
         };
     }
 
     pub fn exe_suffix(self: Target) []const u8 {
-        return if (self.os == .windows) ".exe" else if (self.os == .vulkan) ".spv" else "";
+        return switch (self.os) {
+            .windows => ".exe",
+            .vulkan => ".spv",
+            .none => ".elf", // 交给 qemu、烧录工具、调试器的 ELF（objcopy 成 .bin / .hex 另做）
+            .linux, .macos, .android => "",
+        };
     }
 
     pub fn dll_suffix(self: Target) []const u8 {
@@ -251,6 +309,7 @@ pub const Target = struct {
             .linux, .android => ".so",
             .macos => ".dylib",
             .vulkan => ".spv", // GPU 的模块只出 .spv
+            .none => ".elf", // 裸机没有动态库：走不到这里
         };
     }
 
@@ -259,65 +318,73 @@ pub const Target = struct {
     pub fn basalt_lib(self: Target) []const u8 {
         return switch (self.os) {
             .windows => "basalt.dll",
-            .linux, .android, .vulkan => "libbasalt.so", // 编译器不跑在 GPU 上：走不到 vulkan
+            .linux, .android, .vulkan, .none => "libbasalt.so", // 编译器不跑在 GPU、裸机上：走不到 vulkan、none
             .macos => "libbasalt.dylib",
         };
     }
 
     // 目标文件带的调试信息 / 位置无关的开关（clang 编运行时这些 C 时用）：Windows 出 CodeView、Linux 出 PIC
     pub fn c_flag(self: Target) []const u8 {
-        return if (self.os == .windows) "-gcodeview" else "-fPIC";
+        return if (self.os == .windows) "-gcodeview" else if (self.os == .none) "-ffreestanding" else "-fPIC";
     }
 
     // 短名字：缓存、产物的目录用（x86_64-windows、aarch64-linux）
     pub fn name(self: Target) []const u8 {
         if (self.libc == .musl) return span_z(self.triple()); // x86_64-linux-musl
+        if (self.os == .none) return switch (self.arch) { // thumbv7em-none
+            .thumbv6m => "thumbv6m-none",
+            .thumbv7m => "thumbv7m-none",
+            .thumbv7em => "thumbv7em-none",
+            .thumbv8m => "thumbv8m.main-none",
+            else => "unknown-none",
+        };
         return switch (self.arch) {
             .x86_64 => switch (self.os) {
                 .windows => "x86_64-windows",
                 .linux => "x86_64-linux",
                 .macos => "x86_64-macos",
                 .android => "x86_64-android",
-                .vulkan => "x86_64-unknown", // 没有这样的系统：parse 不认，走不到这里
+                else => "x86_64-unknown", // 没有这样的系统：parse 不认，走不到这里
             },
             .aarch64 => switch (self.os) {
                 .windows => "aarch64-windows",
                 .linux => "aarch64-linux",
                 .macos => "aarch64-macos",
                 .android => "aarch64-android",
-                .vulkan => "aarch64-unknown", // 没有这样的系统：parse 不认，走不到这里
+                else => "aarch64-unknown", // 没有这样的系统：parse 不认，走不到这里
             },
             .riscv64 => switch (self.os) {
                 .linux => "riscv64-linux",
                 .android => "riscv64-android",
-                .windows, .macos, .vulkan => "riscv64-unknown",
+                else => "riscv64-unknown",
             },
             .loongarch64 => switch (self.os) {
                 .linux => "loongarch64-linux",
-                .android, .windows, .macos, .vulkan => "loongarch64-unknown",
+                else => "loongarch64-unknown",
             },
             .powerpc64le => switch (self.os) {
                 .linux => "powerpc64le-linux",
-                .android, .windows, .macos, .vulkan => "powerpc64le-unknown",
+                else => "powerpc64le-unknown",
             },
             .s390x => switch (self.os) {
                 .linux => "s390x-linux",
-                .android, .windows, .macos, .vulkan => "s390x-unknown",
+                else => "s390x-unknown",
             },
             .mips64el => switch (self.os) {
                 .linux => "mips64el-linux",
-                .android, .windows, .macos, .vulkan => "mips64el-unknown",
+                else => "mips64el-unknown",
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux",
-                .windows, .android, .macos, .vulkan => "i686-unknown",
+                else => "i686-unknown",
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux",
                 .android => "armv7-android",
-                .windows, .macos, .vulkan => "armv7-unknown",
+                else => "armv7-unknown",
             },
             .spirv => "spirv-vulkan",
+            .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "thumb-none", // 只有裸机：上面返回了
         };
     }
 
@@ -333,7 +400,7 @@ pub const Target = struct {
     pub fn layout(self: Target) Layout {
         if (self.arch == .i686) return .{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
         if (self.arch == .s390x) return .{ .i128_align = 8, .v128_align = 8 }; // DataLayout 的 v128:64，i128 没写、按 i64
-        if (self.arch == .armv7) return .{ .ptr = 4, .i128_align = 8, .v128_align = 8 }; // AAPCS：i64、f64 按 8；DataLayout 的 v128:64:128，i128 没写、按 i64
+        if (self.arch == .armv7 or self.is_cortex_m()) return .{ .ptr = 4, .i128_align = 8, .v128_align = 8 }; // AAPCS：i64、f64 按 8；DataLayout 的 v128:64:128，i128 没写、按 i64
         return .{};
     }
 
@@ -375,6 +442,11 @@ const pentium4 = [_][]const u8{ "cmov", "cx8", "fxsr", "mmx", "sse", "sse2", "x8
 const spirv_none = [_][]const u8{};
 // armv7：Debian armhf 的基线（没有 NEON）
 const armv7a = [_][]const u8{ "v7", "vfp3", "thumb2" };
+// Cortex-M 的几档：每档最常见的核一定有的（名字照 armv7 的叫法）
+const cortex_m0 = [_][]const u8{};
+const cortex_m3 = [_][]const u8{"thumb2"};
+const cortex_m4 = cortex_m3 ++ [_][]const u8{ "dsp", "vfp4" };
+const cortex_m33 = cortex_m3 ++ [_][]const u8{ "v8m", "dsp", "fp-armv8" };
 // mips64el：MIPS64 第二版（Debian 的基线）
 const mips64r2 = [_][]const u8{"mips64r2"};
 // s390x：z13（z196、zEC12 的那些加上向量扩展）
@@ -429,6 +501,11 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &pentium4, .vector_bits = 128 };
         },
         .spirv => return .{ .name = "", .flag = "", .features = &spirv_none, .vector_bits = 128 }, // GPU：向量到 4 个 32 位
+        // Cortex-M：没有向量寄存器（M4 的 DSP 是 32 位寄存器里的 SIMD，M55 的 Helium 以后再说）
+        .thumbv6m => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m0, .vector_bits = 32 },
+        .thumbv7m => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m3, .vector_bits = 32 },
+        .thumbv7em => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m4, .vector_bits = 32 },
+        .thumbv8m => return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &cortex_m33, .vector_bits = 32 },
         .armv7 => { // 没有 NEON：向量拆成 VFP 的标量算（#lanes 按 64 位的 D 寄存器）
             if (name == "generic" or name == "armv7-a") return .{ .name = "generic", .flag = "-mfpu=vfpv3-d16", .features = &armv7a, .vector_bits = 64 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &armv7a, .vector_bits = 64 };
@@ -478,7 +555,7 @@ pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
 // --target= 认的短名字（报错、用法说明里列；也认完整的三元组，见 parse）。别的 Linux 架构加 -musl 同样认
-pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, spirv-vulkan, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android";
+pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux, powerpc64le-linux, s390x-linux, mips64el-linux, i686-linux, armv7-linux, spirv-vulkan, x86_64-linux-musl, x86_64-windows, aarch64-windows, aarch64-macos, x86_64-android, aarch64-android, thumbv6m-none, thumbv7m-none, thumbv7em-none, thumbv8m.main-none";
 
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
@@ -488,6 +565,11 @@ pub fn parse(s: []const u8) ?Target {
         return null;
     }
     if (s == "spirv-vulkan" or s.starts_with("spirv-unknown-vulkan")) return .{ .arch = .spirv, .os = .vulkan }; // GPU 的计算核（syntax.md 第 19.2 节）
+    if (s.index_of("-none") != null) { // 裸机（syntax.md 第 19.3 节）：thumbv7em-none-eabihf / thumbv7em-none
+        const a = s[0 .. s.index_of("-") orelse s.len];
+        const arch: Arch = if (a == "thumbv6m") .thumbv6m else if (a == "thumbv7m") .thumbv7m else if (a == "thumbv7em") .thumbv7em else if (a == "thumbv8m.main") .thumbv8m else return null;
+        return .{ .arch, .os = .none };
+    }
     var parts = s.split("-");
     const first = parts.next() orelse return null;
     const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else if (first == "armv7" or first == "armv7l" or first == "armv7a" or first == "armhf" or first == "arm") .armv7 else return null;
@@ -521,6 +603,9 @@ test "平台：--target 的写法" {
     try #expect(parse("spirv-vulkan").?.is_gpu() and parse("spirv-unknown-vulkan1.3-compute").?.name() == "spirv-vulkan");
     try #expect(parse("aarch64-linux-android28").?.eql(.{ .arch = .aarch64, .os = .android }));
     try #expect(parse("x86_64-android").?.name() == "x86_64-android");
+    try #expect(parse("thumbv7em-none-eabihf").?.eql(.{ .arch = .thumbv7em, .os = .none }) and parse("thumbv7em-none").?.is_bare());
+    try #expect(c.span(parse("thumbv8m.main-none").?.triple()) == "thumbv8m.main-none-eabihf" and !parse("thumbv6m-none-eabi").?.hard_float());
+    try #expect(parse("thumbv7em-linux") == null and parse("armv7-none") == null);
     try #expect(parse(host.name()).?.eql(host));
 }
 

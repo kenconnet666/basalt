@@ -1010,6 +1010,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .mips64el => "mips64r2, mips64r6, msa, fp64, dsp, dspr2, crc, virt …",
                 .armv7 => "neon, vfp4, d32, fp16, crc, aes, sha2 …",
                 .spirv => "none: a GPU has no CPU features",
+                .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => "thumb2, dsp, vfp4, fp-armv8, v8m, mve …",
             };
             rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
@@ -1065,6 +1066,7 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .mips64el => mips_features[0..].contains(name),
         .armv7 => armv7_features[0..].contains(name),
         .spirv => false,
+        .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => cortex_m_features[0..].contains(name),
     };
 }
 
@@ -1079,6 +1081,8 @@ pub const s390x_features = [_][]const u8{ "distinct-ops", "fp-extension", "high-
 // mips64el 的特性名（LLVM 的）：mips64r2 的检查时折成 true；别的跑的时候先当没有（同 riscv64）
 // armv7 的特性名（LLVM 的）：Debian armhf 的基线（v7、vfp3、thumb2）检查时折成 true；NEON 这些跑的时候先当没有（同 riscv64，运行时还没读 HWCAP）
 pub const armv7_features = [_][]const u8{ "v7", "vfp3", "thumb2", "vfp4", "d32", "neon", "fp16", "crc", "aes", "sha2", "mp", "virtualization" };
+// Cortex-M：Thumb-2、DSP、浮点、ARMv8-M、Helium（M55 的 MVE）
+const cortex_m_features = [_][]const u8{ "thumb2", "dsp", "vfp4", "fp-armv8", "v8m", "mve", "mve.fp" };
 pub const mips_features = [_][]const u8{ "mips64r2", "mips64r5", "mips64r6", "msa", "fp64", "dsp", "dspr2", "dspr3", "crc", "virt", "ginv", "eva", "mt" };
 pub const loongarch_features = [_][]const u8{ "64bit", "f", "d", "ual", "lsx", "lasx", "lbt", "lvz", "frecipe", "lam-bh", "lamcas", "ld-seq-sa", "div32", "scq" };
 

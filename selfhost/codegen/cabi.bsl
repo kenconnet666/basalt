@@ -48,7 +48,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, aapcs32 }; // aapcs32：32 位 ARM 的硬浮点（AAPCS-VFP）； // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, aapcs32, aapcs32_soft }; // aapcs32：32 位 ARM 的硬浮点（AAPCS-VFP）；aapcs32_soft：没有 FPU 的（Cortex-M0、M3：浮点、HFA 都按整数传）； // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -63,6 +63,7 @@ pub fn abi_of(t: platform.Target) Target {
         .mips64el => .n64,
         .i686 => .i386,
         .armv7 => .aapcs32,
+        .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => if (t.hard_float()) .aapcs32 else .aapcs32_soft,
         .spirv => .sysv, // GPU 的模块里没有 C 的函数（检查时报），走不到
     };
 }
@@ -1253,9 +1254,10 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     } else if (abi == .zarch) { // 同上
         ret = zarch(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = zarch(e, p, false);
-    } else if (abi == .aapcs32) { // 寄存器怎么分由 LLVM 的后端数（i64 从偶数号的一对起、HFA 进 VFP 的连续几个）
-        ret = aapcs32(e, ft.ret, true, !variadic);
-        for (ft.params, 0..) |p, i| args[i] = aapcs32(e, p, false, !variadic);
+    } else if (abi == .aapcs32 or abi == .aapcs32_soft) { // 寄存器怎么分由 LLVM 的后端数（i64 从偶数号的一对起、HFA 进 VFP 的连续几个）
+        const vfp = abi == .aapcs32 and !variadic;
+        ret = aapcs32(e, ft.ret, true, vfp);
+        for (ft.params, 0..) |p, i| args[i] = aapcs32(e, p, false, vfp);
     } else if (abi == .i386) { // 参数都在栈上（不按寄存器数）
         ret = x86_32(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = x86_32(e, p, false);
@@ -1507,7 +1509,10 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     const api = e.api;
     const ft = f.ty.?.data.function;
     const impl = e.declare(f).*;
-    const cf = api.add_function(e.m, e.z(name), l.fty);
+    // 同一个模块里先按外部的声明过同名的（std 的嵌入式包导出 bs_panic，同一个模块里的检查也调它，emit.Emitter.runtime 先声明了）：
+    // 原型一样就在那个声明上定义，不另加一个（LLVM 会改名成 bs_panic.1，声明的那个就链不上了）
+    const old = api.get_named_function(e.m, e.z(name));
+    const cf = if (old != null and api.is_declaration(old) != 0 and api.global_get_value_type(old) == l.fty) old.? else api.add_function(e.m, e.z(name), l.fty);
     e.common_attrs(cf);
     if (internal) api.set_linkage(cf, .internal);
     apply_attrs(e, l, ft, cf, false);

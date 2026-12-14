@@ -250,9 +250,12 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     } else if (category == "run") {
         ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
         if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
+    } else if (category == "bare") {
+        if (!cfg.no_run and !on_path(al, "qemu-system-arm")) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n").! };
+        ok = bare_case(g, al, file, &sp, cfg, out_dir, &why);
     } else {
         ok = false;
-        why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run)\n").!).!;
+        why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run, bare)\n").!).!;
     }
     const seconds = (t0.elapsed().ns as f64) / 1e9;
     if (ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
@@ -277,6 +280,7 @@ const Spec = struct {
     tags: List(u8) = .{}, // // #tags: slow：原因, net——每项开头的名字（长的、压测的、看时间的标 slow，默认不跑）；逗号分开
     o2_skip: ?[]const u8 = null, // // #o2-again: skip 原因——--o2-again 的自查跳过它
     cpu: []const u8 = "", // // #cpu: x86-64——按这个 CPU 档编（build 的 --cpu=）
+    targets: List([]const u8) = .{}, // // #targets: thumbv6m-none, thumbv7em-none——bare/ 的用例编给哪几个裸机目标（逗号分开）
     // // #only: windows / linux / x86_64 / aarch64 / aarch64-linux……：只在这个平台上跑（行为本来就分平台的，比如 f128 的数学函数要 C 库有、x87 的 f80）
     skip: ?[]const u8 = null, // 这一步还不跑的（别的平台的、thread 的消毒器不在 Linux 上、交叉编译还跑不了的）
 };
@@ -327,6 +331,11 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
             }
         } else if (d.starts_with("cpu:")) {
             sp.cpu = d[4..].trim();
+        } else if (d.starts_with("targets:")) {
+            var it = d["targets:".len..].split(",");
+            while (it.next()) |x| {
+                if (x.trim().len != 0) sp.targets.push(al, x.trim()).!;
+            }
         } else if (d.starts_with("only:")) {
             if (!on_platform(target, d[5..].trim())) sp.skip = "only on another platform";
         } else if (d.starts_with("not:")) { // // #not: 同 #only 的写法，对上的平台上不跑（之后写原因）
@@ -445,12 +454,17 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
             text = fmt.alloc_print(al, $"{text}{report}").!;
         }
     }
-    var ok = true;
     const kind = if (release) "release" else "debug";
     if (pgo_dir.len != 0 and !io.exists(io.blocking(), fmt.alloc_print(al, $"{pgo_dir}/merged.profdata").!)) {
-        ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  pgo: {pgo_dir}/merged.profdata wasn't written\n").!).!;
+        return false;
     }
+    return expect_output(al, sp, kind, text, code, why);
+}
+
+// 退出码、输出（标准输出 + 标准错误）里有每一段期望；kind 是报错里的档（debug、release、thumbv6m-none debug）
+fn expect_output(al: mem.Allocator, sp: *const Spec, kind: []const u8, text: []const u8, code: i32, why: *List(u8)) bool {
+    var ok = true;
     if (code != sp.exit_code as i32) {
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n").!).!;
@@ -463,6 +477,71 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     }
     if (!ok) why.append_slice(al, fmt.alloc_print(al, $"  --- output ---\n{text}  --------------\n").!).!;
     return ok;
+}
+
+// bare/ 的用例（syntax.md 第 19.3 节）：有 package.jsonc（写 "memory"）的目录，// #targets: 列的每个裸机目标各编一遍，
+// 在 qemu-system-arm 上那个目标的板子上跑：输出、退出码经 semihosting 出来，比法同 run/（#output、#exit、#release）
+fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, cfg: *const Config, out_dir: []const u8, why: *List(u8)) bool {
+    if (sp.targets.items.len == 0) {
+        why.append_slice(al, "  a bare case lists its targets: // #targets: thumbv7em-none, thumbv6m-none\n").!;
+        return false;
+    }
+    var ok = true;
+    for (sp.targets.items) |name| {
+        const t = platform.parse(name) orelse {
+            why.append_slice(al, fmt.alloc_print(al, $"  unknown target '{name}'\n").!).!;
+            ok = false;
+            continue;
+        };
+        const board = qemu_board(t) orelse {
+            why.append_slice(al, fmt.alloc_print(al, $"  no qemu board for {name}\n").!).!;
+            ok = false;
+            continue;
+        };
+        for ([_]bool{ false, true }) |release| {
+            if (release and !sp.release) continue;
+            const kind = fmt.alloc_print(al, $"{name} {if (release) "release" else "debug"}").!;
+            const r = build.build(a, path, .{ .release, .target = t, .out_dir = case_dir(al, fmt.alloc_print(al, $"{out_dir}/{t.name()}").!, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
+            if (!r.ok) {
+                why.append_slice(al, fmt.alloc_print(al, $"  build failed ({kind})\n").!).!;
+                ok = false;
+                continue;
+            }
+            defer build.free_result(a, r);
+            if (cfg.no_run) continue;
+            const argv = [_][]const u8{ "qemu-system-arm", "-machine", board, "-nographic", "-semihosting-config", "enable=on,target=native", "-kernel", r.exe };
+            var res = process.run_with(io.blocking(), al, .{ .argv = &argv, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(30) }) catch {
+                why.append_slice(al, fmt.alloc_print(al, $"  can't run qemu-system-arm ({kind})\n").!).!;
+                ok = false;
+                continue;
+            };
+            defer res.deinit(al);
+            if (!expect_output(al, sp, kind, fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!, res.code as i32, why)) ok = false;
+        }
+    }
+    return ok;
+}
+
+// 裸机的目标在 qemu 上用哪块板子（每档一块：内存的布局见 tests/cases/bare/ 的 package.jsonc）
+fn qemu_board(t: platform.Target) ?[]const u8 {
+    return switch (t.arch) {
+        .thumbv6m => "microbit", // nRF51：Cortex-M0
+        .thumbv7m => "lm3s6965evb", // Stellaris：Cortex-M3
+        .thumbv7em => "mps2-an386", // ARM 的 MPS2：Cortex-M4F
+        .thumbv8m => "mps2-an505", // ARM 的 MPS2：Cortex-M33（代码在 0x1000_0000、RAM 在 0x3800_0000）
+        else => null,
+    };
+}
+
+// PATH 里有没有这个程序（Windows 上找 名字.exe）
+fn on_path(al: mem.Allocator, name: []const u8) bool {
+    const path = (process.env_var(al, "PATH") catch null) orelse return false;
+    var dirs = path.split(if (builtin.os == .windows) ";" else ":");
+    while (dirs.next()) |d| {
+        if (d.len == 0) continue;
+        if (io.exists(io.blocking(), fmt.alloc_print(al, $"{d}/{name}{if (builtin.os == .windows) ".exe" else ""}").!)) return true;
+    }
+    return false;
 }
 
 // // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
