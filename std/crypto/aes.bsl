@@ -9,7 +9,6 @@ x86-64-v3 的机器（Haswell / Zen 起）、Apple M1 起和 Neoverse 都有，�
     try Aes128Gcm.decrypt(pt, ct, tag, ad, nonce, key);    // 标签不对是 error.authentication_failed
 *//
 
-import builtin;
 import .kdf.{timing_safe_eql};
 import .chacha.{AuthenticationError};
 
@@ -43,14 +42,10 @@ fn broadcast(v: V2, comptime lane: u32) V4 {
     return #shuffle(x, .{ lane, lane, lane, lane });
 }
 
+// 按架构查有没有 AES 的指令：aes_cpu.x86_64.bsl（AES-NI、PCLMULQDQ）、aes_cpu.aarch64.bsl（ARMv8 的加密扩展）、
+// aes_cpu.bsl（别的架构：还没有软件的 AES）
 fn require_cpu() void {
-    if (builtin.arch == "aarch64") { // ARMv8 的加密扩展：AESE / AESMC 和 PMULL（Apple M1 起、Neoverse 都有）
-        if (!#cpu_supports("aes") or !#cpu_supports("pmull")) #panic("std.crypto: AES-GCM needs the ARMv8 AES and PMULL instructions");
-    } else if (builtin.arch == "x86_64") {
-        if (!#cpu_supports("aes") or !#cpu_supports("pclmul")) #panic("std.crypto: AES-GCM needs the AES-NI and PCLMULQDQ instructions");
-    } else {
-        #panic("std.crypto: AES-GCM needs AES instructions (x86 AES-NI or the ARMv8 crypto extension); riscv64 (RV64GC) and loongarch64 have none"); // 软件的 AES 还没做
-    }
+    aes_require_cpu();
 }
 
 // 加密的轮密钥：AES-128 11 个、AES-256 15 个
