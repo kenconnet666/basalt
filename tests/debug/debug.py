@@ -132,6 +132,16 @@ def main():
         check('a tagged union shows the active variant', t, r'\) shape = \.circle = 2\.5.*\) empty = \.none')
     check('a null ?*T shows null (?*T is a { ptr } in the debug info: pointer types are not matched by name)', t, r'\) p = null\s')
 
+    # containers.bsl：std 的容器（同 CodeLLDB、rust-analyzer 给 Vec / VecDeque / HashMap 的格式化器）
+    ct = build(basalt, 'tests/debug/containers.bsl')
+    t = lldb(tool, ct, 'containers', [f'command script import "{script}"', 'b containers.bsl:30', 'run', 'frame variable xs text m q s n', 'kill'])
+    check('a List shows its items', t, r'\) xs = len=2 \{\s*\[0\] = 4\s*\[1\] = 5')
+    check('a List(u8) shows as a string', t, r'\) text = "hey"')
+    check('a HashMap shows [key] = value for the full slots only', t, r'\) m = len=2 \{\s*\[(7|9)\] = (70|90)\s*\[(7|9)\] = (70|90)\s*\}')
+    check('a Deque shows its elements front to back (not the ring buffer)', t, r'\) q = len=2 \{\s*\[0\] = 2\s*\[1\] = 1\s*\}')
+    check('a Set shows its keys', t, r'\) s = len=1 \{\s*\[0\] = 3\s*\}')
+    check('an Atomic shows its value', t, r'\) n = 5\s')
+
     # floats.bsl：f16 / bf16 / f80 / f128 的值（bf16 在 Windows 上靠格式化器）
     fl = build(basalt, 'tests/debug/floats.bsl')
     t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:19', 'run', 'frame variable h b x q d fx', 'kill'])

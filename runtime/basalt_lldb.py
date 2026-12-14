@@ -300,6 +300,149 @@ def fixed_summary(valobj, _dict):
     return str(float(Fraction(raw, 1 << int(m.group(3)))))
 
 
+# ---------------------------------------------------------------- std 的容器（同 CodeLLDB、rust-analyzer 给 Vec / VecDeque / HashMap 的）
+# 类型名是全名（std.core.collections.list.List(i32)）：按名字的正则认，老的 LLDB 也行。子项按逻辑上的样子给：
+# List 是 items 里装着的那些（List(u8) 摘要是字符串），Deque 从头到尾按顺序（不是缓冲区里的样子），HashMap 只列有东西的格子
+# （[键] = 值），Set 列键；Atomic 显示里面的值
+
+
+def _slice_parts(s):
+    ptr = s.GetChildMemberWithName("ptr")
+    return ptr, ptr.GetType().GetPointeeType(), s.GetChildMemberWithName("len").GetValueAsUnsigned(0)
+
+
+def list_summary(valobj, _dict):
+    items = _raw(valobj).GetChildMemberWithName("items")
+    return slice_summary(items, _dict)
+
+
+class ListProvider:
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        self.inner = SliceProvider(_raw(self.valobj).GetChildMemberWithName("items"), None)
+        return False
+
+    def num_children(self):
+        return self.inner.num_children()
+
+    def has_children(self):
+        return self.inner.has_children()
+
+    def get_child_index(self, name):
+        return self.inner.get_child_index(name)
+
+    def get_child_at_index(self, i):
+        return self.inner.get_child_at_index(i)
+
+
+def deque_summary(valobj, _dict):
+    return "len=%d" % _raw(valobj).GetChildMemberWithName("count").GetValueAsUnsigned(0)
+
+
+class DequeProvider:
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        v = _raw(self.valobj)
+        self.ptr, self.elem, self.cap = _slice_parts(v.GetChildMemberWithName("buf"))
+        self.size = max(self.elem.GetByteSize(), 1)
+        self.head = v.GetChildMemberWithName("head").GetValueAsUnsigned(0)
+        self.len = min(v.GetChildMemberWithName("count").GetValueAsUnsigned(0), MAX_CHILDREN) if self.cap else 0
+        return False
+
+    def num_children(self):
+        return self.len
+
+    def has_children(self):
+        return self.len > 0
+
+    def get_child_index(self, name):
+        try:
+            return int(name.lstrip("[").rstrip("]"))
+        except ValueError:
+            return -1
+
+    def get_child_at_index(self, i):
+        if i < 0 or i >= self.len:
+            return None
+        at = (self.head + i) & (self.cap - 1)  # 容量是 2 的幂，下标按位与回绕（同 deque.bsl）
+        return self.ptr.CreateChildAtOffset("[%d]" % i, at * self.size, self.elem)
+
+
+def _map_of(valobj):
+    v = _raw(valobj)
+    inner = v.GetChildMemberWithName("map")  # Set(K) 包着一个 HashMap(K, Nothing)
+    return inner if inner.IsValid() else v
+
+
+def map_summary(valobj, _dict):
+    return "len=%d" % _map_of(valobj).GetChildMemberWithName("count").GetValueAsUnsigned(0)
+
+
+class MapProvider:
+    """有东西的格子：控制字节的最高位是 0（空 0x80、删过 0xfe；hash_map.bsl）。HashMap 的子项名是键、值是值，Set 的是键"""
+
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        m = _map_of(self.valobj)
+        self.is_set = m.GetID() != _raw(self.valobj).GetID()
+        ctrl_ptr, _, groups = _slice_parts(m.GetChildMemberWithName("ctrl"))
+        self.slots, self.entry, n = _slice_parts(m.GetChildMemberWithName("slots"))
+        self.size = max(self.entry.GetByteSize(), 1)
+        self.full = []
+        err = lldb.SBError()
+        data = m.GetProcess().ReadMemory(ctrl_ptr.GetValueAsUnsigned(0), groups * 8, err) if groups else b""
+        if err.Success() or not groups:
+            for i, b in enumerate(bytearray(data[:n])):
+                if b & 0x80 == 0:
+                    self.full.append(i)
+                    if len(self.full) >= MAX_CHILDREN:
+                        break
+        return False
+
+    def num_children(self):
+        return len(self.full)
+
+    def has_children(self):
+        return bool(self.full)
+
+    def get_child_index(self, _name):
+        return -1
+
+    def get_child_at_index(self, i):
+        if i < 0 or i >= len(self.full):
+            return None
+        e = self.slots.CreateChildAtOffset("e", self.full[i] * self.size, self.entry)
+        key = e.GetChildMemberWithName("key")
+        shown = key.GetSummary() or key.GetValue() or "?"
+        if self.is_set:
+            return key.CreateValueFromData("[%d]" % i, key.GetData(), key.GetType())
+        value = e.GetChildMemberWithName("value")
+        return value.CreateValueFromData("[%s]" % shown, value.GetData(), value.GetType())
+
+
+def atomic_summary(valobj, _dict):
+    raw = _raw(valobj).GetChildMemberWithName("raw")
+    return raw.GetSummary() or raw.GetValue() or ""
+
+
+# 名字的正则（不写反斜杠：. 写成 [.]、( 写成 [(]）→ 摘要、子项
+CONTAINERS = (
+    ("^std[.]core[.]collections[.]list[.]List[(]", "list_summary", "ListProvider"),
+    ("^std[.]core[.]collections[.]deque[.]Deque[(]", "deque_summary", "DequeProvider"),
+    ("^std[.]core[.]collections[.]hash_map[.](HashMap|Set)[(]", "map_summary", "MapProvider"),
+    ("^std[.]core[.]atomic[.]Atomic[(]", "atomic_summary", None),
+)
+
+
 # 识别函数、格式化、子项，和老的 LLDB 里退回用的类型名的正则（不写反斜杠：LLDB 命令行里引号中的反斜杠各版本不一样）
 KINDS = (
     ("is_slice", "slice_summary", "SliceProvider", "^[[](:0)?[]]"),  # []T、[:0]T（数组 [3]T 不算）
@@ -333,4 +476,8 @@ def __lldb_init_module(debugger, _dict):
     run("type summary add -v -F %s.bf16_summary -w %s bf16" % (m, CATEGORY))
     run("type summary add -F %s.decimal_summary -w %s d64 d128 d256 d512" % (m, CATEGORY))  # 十进制
     run("type summary add -x -F %s.fixed_summary -w %s '^#Fixed'" % (m, CATEGORY))  # 定点  # -v：不打 lldb 自己的值（__bf16 它只会打成十六进制）
+    for regex, summary, provider in CONTAINERS:  # 有子项的展开着显示；Atomic 只显示里面的值
+        run("type summary add %s-x '%s' -F %s.%s -w %s" % ("--expand " if provider else "", regex, m, summary, CATEGORY))
+        if provider:
+            run("type synthetic add -x '%s' -l %s.%s -w %s" % (regex, m, provider, CATEGORY))
     run("type category enable %s" % CATEGORY)
