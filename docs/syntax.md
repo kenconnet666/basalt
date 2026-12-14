@@ -2765,7 +2765,20 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 - GPU 的模块里不能用的（检查时报，只查走得到的代码）：分配、IO、线程、`Fn` 值和函数指针、递归、取存储缓冲 / 共享内存的地址、`[*]T`、`threadlocal`、协程；
   运行时检查（越界、溢出）在 GPU 上不做——没地方报（同 release 档）。std 里能用的：`std.core` 的基本类型和数学、编译期的东西、`std.gpu`。
 - 缓冲的元素：数、向量、`@layout(.std430)` / `.scalar` 的结构体（和宿主那边一个定义，布局一样）。
-- 宿主那边的 `std.gpu`（Vulkan 1.3 的计算：选设备、缓冲、按 `.spv` 建管线、描述符集和 push constant、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调。
+- 计算核的模块**构建时自动编、嵌进程序**（用户 2026-12-14 定）：宿主的代码里 `const kernels = #gpu_module("kernels.bsl");`（路径相对这个文件），
+  构建宿主时编译器另把那个模块按 `spirv-vulkan` 编成 `.spv`、把字节嵌进程序（同 `#embed_file`：改了它宿主跟着重编，进构建的指纹），
+  值是 `[]const u8`；不用另跑一遍 `--target=spirv-vulkan`、不用在运行时找文件。
+- 宿主那边的 `std.gpu`（Vulkan 1.3 的计算：选设备、缓冲、按 `.spv` 建管线、描述符集和 push constant、下发、等完）经 `vulkan-1.dll` / `libvulkan.so.1` 调
+  （`sys.Library` 运行时载，载不到时 `Device.init` 报 `error.no_vulkan`；绑定手写，只要计算用到的几十个函数）：
+
+  ```basalt
+  var dev = try gpu.Device.init(a);
+  defer dev.deinit();
+  var out = try dev.buffer(f32, n);
+  defer out.deinit();
+  const k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
+  try k.dispatch(.{ &out, &src }, .{ n / 64, 1, 1 });   // 缓冲按 @kernel 参数的先后绑定，下发、等完
+  ```
 - 测试：用例标 `// #tags: gpu`；本机的 Radeon 经 Vulkan 跑，CI 上用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑；有 `spirv-val` 时先验一遍出码。
 - 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain.ps1` 下的带全部目标的 libLLVM）；② 宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例；
   ③ push constant、结构体元素、原子操作、subgroup；④ 检查时报不能用的写法；⑤ LSP、调试信息。
