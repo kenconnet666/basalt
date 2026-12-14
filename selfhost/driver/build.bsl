@@ -1035,6 +1035,9 @@ fn cxx_link_args(t: platform.Target) []const []const u8 {
 // clang 编 C / C++ 时按目标给的参数：三元组、指令集的基线、调试信息的格式（Windows 出 CodeView）/ 位置无关（Linux）
 fn target_args(al: mem.Allocator, t: platform.Target, cpu: platform.Cpu, argv: *List([]const u8)) void {
     argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, cpu.flag, t.c_flag() }).!;
+    // 展开表（.eh_frame）写明：clang 在 loongarch64 这些目标上默认不出，panic 时抓栈走到 C 的函数就断了（调用栈是空的，2026-12-14）；
+    // 生成的 basalt 代码一直带 uwtable
+    argv.push(al, "-fasynchronous-unwind-tables").!;
     if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
 }
 
@@ -1047,25 +1050,48 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         for ([_][]const u8{ "atomic", "backtrace", "dwarf", format, "fileline", "mmap", "mmapio", "posix", "print", "simple", "sort", "state" }) |n| sources.push(al, fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c").!).!;
     }
     var blk = io.blocking();
+    // 编出来的目标文件放在全局的缓存里（toolchain.cache_home 的 rt），所有项目共用：新项目第一次编不用再编一遍运行时
+    // （2026-12-14 量过：Windows 上 basalt_rt.c 一个就是 1.0 s，小程序第一次编的一半）。没有全局的目录时退回项目自己的 dir。
+    // 文件名带上键：完整的编译命令（clang、选项）、clang 的大小和修改时间、源码和运行时的头文件的内容——选项、编译器、
+    // 源码哪个变了都换一个文件（以前只比源码的修改时间：换了选项、编译器都不重编）
+    const cache = if (toolchain.cache_home(al)) |h| fmt.alloc_print(al, $"{h}/rt").! else dir;
+    blk.make_path(cache) catch {};
+    var headers = hash.Blake3.init();
+    for ([_][]const u8{ "basalt_rt.h", "third_party/libbacktrace/backtrace.h", "third_party/libbacktrace/backtrace-supported.h", "third_party/libbacktrace/config.h", "third_party/libbacktrace/filenames.h", "third_party/libbacktrace/internal.h" }) |hname| {
+        headers.update(io.read_file(blk, al, fmt.alloc_print(al, $"{tc.runtime}/{hname}").!) catch "");
+    }
+    const cst = blk.stat(tc.clang) catch {
+        io.eprintln($"error: can't find {tc.clang}");
+        return false;
+    };
     for (sources.items) |s| {
         const src = fmt.alloc_print(al, $"{tc.runtime}/{s}").!;
-        const obj = fmt.alloc_print(al, $"{dir}/{load.name_part(al, s)}.o").!;
-        const src_t = (blk.stat(src) catch {
+        const text = io.read_file(blk, al, src) catch {
             io.eprintln($"error: can't read {src}");
             return false;
-        }).modified_ns;
-        const fresh = if (blk.stat(obj)) |st| st.modified_ns >= src_t else |_| false;
-        if (!fresh) {
-            var argv: List([]const u8) = .{};
-            defer argv.deinit(al);
-            argv.append_slice(al, &.{ tc.clang, "-std=gnu23", "-O2", "-g", "-w", "-ffunction-sections", "-fdata-sections" }).!;
-            target_args(al, t, cpu, &argv);
-            argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}").!).!;
-            argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace").!).!;
-            if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
-            if (hot) argv.push(al, "-DBS_HOT=1").!; // 热重载的线程
-            if (!compile_into(al, &argv, src, obj, "compiling the runtime")) return false;
+        };
+        var argv: List([]const u8) = .{};
+        defer argv.deinit(al);
+        argv.append_slice(al, &.{ tc.clang, "-std=gnu23", "-O2", "-g", "-w", "-ffunction-sections", "-fdata-sections" }).!;
+        target_args(al, t, cpu, &argv);
+        argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}").!).!;
+        argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace").!).!;
+        if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
+        if (hot) argv.push(al, "-DBS_HOT=1").!; // 热重载的线程
+        var h = headers;
+        for (argv.items) |x| {
+            h.update(x);
+            h.update("\x00");
         }
+        h.update(fmt.alloc_print(al, $"{cst.size}:{cst.modified_ns}").!);
+        h.update(text);
+        var d: [12]u8 = undefined;
+        h.final(&d);
+        var key: List(u8) = .{};
+        defer key.deinit(al);
+        for (d) |byte| key.append_slice(al, fmt.alloc_print(al, $"{byte:02x}").!).!;
+        const obj = fmt.alloc_print(al, $"{cache}/{load.name_part(al, s)}-{key.items}.o").!;
+        if (!io.exists(blk, obj) and !compile_into(al, &argv, src, obj, "compiling the runtime")) return false;
         out.push(al, obj).!;
     }
     return true;
