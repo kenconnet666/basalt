@@ -1771,8 +1771,15 @@ fn attr_type(x: Ctx, a: ast.Attr) ?*Type {
     var parts = a.name.split(".");
     const first = parts.next() orelse return null;
     if (lookup(x.c, first, x.c.at(a.span)) == null and member_here(x, first) == null) return null;
-    var n = node_at(x, a.span, .{ .ident = first });
-    while (parts.next()) |p| n = node_at(x, a.span, .{ .field = .{ .base = n, .name = p, .name_span = a.span } });
+    // 每段是它自己的位置（@ 后面一个字起）：LSP 的引用按段记，@ui.Label 的 Label 跳到结构体、ui 跳到模块（以前都用整个 @ui.Label）
+    var at = a.span.begin + 1;
+    var n = node_at(x, .{ .begin = at, .end = at + first.len as u32 }, .{ .ident = first });
+    at += first.len as u32;
+    while (parts.next()) |p| {
+        const ps = ast.Span{ .begin = at + 1, .end = at + 1 + p.len as u32 };
+        n = node_at(x, .{ .begin = a.span.begin + 1, .end = ps.end }, .{ .field = .{ .base = n, .name = p, .name_span = ps } });
+        at = ps.end;
+    }
     return resolve_type(x, n);
 }
 

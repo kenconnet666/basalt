@@ -3,7 +3,7 @@
 # 2. 不能有退格符、制表符这类控制字符——Bash 的 heredoc 会把 Python 字符串里的 "\b"、"\t" 吞成控制字符（2026-12-09 踩过三次）；
 # 3. 同一个文件里不能有一模一样的两行表格——脚本改文档时整张表重复插了一遍（2026-12-09 plan.md 踩过）。
 # 用法：python tools/check_docs.py（在仓库根目录跑）；有问题时退出码是 1。
-import glob, io, re, sys
+import glob, io, pathlib, re, subprocess, sys
 
 SPLIT = re.compile(r'(?<!\\)\|')
 SEP = re.compile(r'^\|[\s:|-]+\|\s*$')
@@ -39,6 +39,11 @@ for path in files:
             i = j
         else:
             i += 1
+
+# 编译器自带的属性、内建的说明（selfhost/ide/lang_docs.bsl）是从 docs/syntax.md 生成的：文档改了要重新生成（tools/gen_lang_docs.py）
+gen = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('gen_lang_docs.py')), '--check'], capture_output=True, text=True, encoding='utf-8')
+if gen.returncode != 0:
+    problems.append(gen.stdout.strip() or 'gen_lang_docs.py --check failed')
 
 for p in problems:
     print(p)

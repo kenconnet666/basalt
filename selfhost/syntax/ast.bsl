@@ -320,6 +320,7 @@ pub const Node = struct {
 pub const Module = struct {
     decls: []*Node,
     keywords: []Span, // 当关键字用的上下文关键字的位置（LSP 的语义着色）
+    attr_args: []Span = &.{}, // 属性的 .名字 实参（@inline(.always)、@derive(.eq, .hash)）的名字的位置（LSP 当枚举成员着色）
 };
 
 // ---------------------------------------------------------------- 遍历
