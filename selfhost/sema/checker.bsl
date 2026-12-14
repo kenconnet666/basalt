@@ -202,6 +202,7 @@ pub fn check_world(w: *World) void {
     }
     for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
     if (w.mods.len != 0) find_main(&w.mods[0]);
+    if (w.opts.target.is_gpu()) gpu_live(w);
 }
 
 // 入口模块的 main：pub fn main() void / !void（测试构建的 main 是生成的，用户的 main 只是一个普通的函数）
@@ -396,6 +397,7 @@ pub const World = struct {
     main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）
     frame_free: ?*hir.Function = null,
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
+    gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
     attr_sets: List([]*hir.Expr) = .{},
     doc_lines: HashMap(u32, LineIndex) = .{}, // #doc / #decls / #params 读文档注释：模块的行表（用到才建）

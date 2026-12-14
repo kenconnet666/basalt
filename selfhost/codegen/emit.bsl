@@ -357,12 +357,14 @@ pub const Emitter = struct {
 
     fn emit_defs(self: *Emitter, unit: u32) void {
         self.unit = unit;
+        const gpu = self.opts.platform.is_gpu(); // GPU：只生成从 @kernel 走得到的函数，全局变量用到才生成（reach.bsl 的 gpu_live）
         for (self.w.globals.items) |g| {
             // 没写类型的数常量（const page = 4096; const ratio = 0.5;）不生成变量：读到的地方直接是它的值
-            if (g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
+            if (!gpu and g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
         }
         for (self.w.functions.items) |f| {
             if (hir.emit_unit(f) != unit) continue;
+            if (gpu and !self.w.gpu_live.contains(f)) continue;
             if (f.versions.items.len != 0) { // @target(.{ … }) 的多版本：fn 本身是分派，各版本是各自的函数
                 self.dispatch(f);
                 continue;
