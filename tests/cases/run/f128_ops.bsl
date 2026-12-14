@@ -1,5 +1,5 @@
 // f128 的四则运算、比较、和别的浮点 / 整数互转、整数次幂：每个平台都要能编能跑（aarch64 的 macOS、Windows 的 C 运行时没有
-// __addtf3 这些，用 std.core.math.soft_f128 的实现，装模块时读进来；别的平台用自带的）
+// __addtf3 这些，用 std.core.math.soft_float 的 Soft(f128)，装模块时读进来；别的平台用自带的）
 // #output: add 4.25 sub -1.75 mul 3.75 div 0.6
 // #output: third 0.3333333333333333333333333333333333
 // #output: cmp true false true true

@@ -144,6 +144,9 @@ pub const Unit = struct {
     // 有人要它：import 到的、装模块时点名读的（入口、测试 / 基准的运行器、钩子……）。只是作为同文件夹的兄弟读进来的不算：
     // 依赖包里这样的模块的 export fn 不当根、用到了才生成（不然 std.core.diag 的运行器会编进每个程序，resolve.bsl）
     requested: bool = false,
+    // 运行时的模块（裸机的 rt.bsl / builtins.bsl、f128 的 soft_f128_abi.bsl：LLVM 要调的函数在这里定义）：生成的函数带 "no-builtins"，
+    // LLVM 不把里面的循环换成调 memcpy / strlen（换了就调回自己；同 Zig 的 compiler_rt 按 -fno-builtin 编）
+    runtime: bool = false,
 };
 
 // 一个文件夹的内容（只列一遍）
@@ -345,7 +348,7 @@ pub const Program = struct {
     frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
-    bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），总读进来
+    bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），它的 rt.bsl、builtins.bsl 总读进来
     memory: List(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
@@ -803,9 +806,15 @@ pub const Program = struct {
         var any_hooks = false;
         for (self.packages.items) |p| any_hooks = any_hooks or p.hooks;
         if (any_hooks) self.hooks = self.std_module("hooks", "index.bsl") != no_unit;
-        if (self.bare_runtime.len != 0 and self.std_module(self.bare_runtime, "rt.bsl") == no_unit) {
-            self.failure = fmt.alloc_print(a, $"can't read std.{self.bare_runtime} (the startup code of this bare-metal target)").!;
-            return false;
+        if (self.bare_runtime.len != 0) { // 裸机：启动代码（rt.bsl）和 LLVM 要调的运行时函数（builtins.bsl：除法、软浮点、memcpy）
+            for ([_][]const u8{ "rt.bsl", "builtins.bsl" }) |f| {
+                const u = self.std_module(self.bare_runtime, f);
+                if (u == no_unit) {
+                    self.failure = fmt.alloc_print(a, $"can't read std.{self.bare_runtime}'s {f} (the runtime of this bare-metal target)").!;
+                    return false;
+                }
+                self.units.items[u].runtime = true;
+            }
         }
         if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
             self.failure = "can't read std's test runner (std.diag.runner)";
@@ -841,7 +850,8 @@ pub const Program = struct {
             if (self.soft_f128 and !self.soft_f128_read and self.std_package >= 0 and self.units.items[i].text.index_of("f128") != null) {
                 self.soft_f128_read = true;
                 const sp = &self.packages.items[self.std_package as usize];
-                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "soft_f128_abi.bsl").!, self.std_package as u32);
+                const u = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "soft_f128_abi.bsl").!, self.std_package as u32);
+                if (u != no_unit) self.units.items[u].runtime = true;
             }
             // 测试构建里有模糊测试块：把 std.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
             if (self.tests and !self.fuzz_input and self.units.items[i].text.index_of("fuzz \"") != null) {

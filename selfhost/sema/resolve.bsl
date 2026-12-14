@@ -542,6 +542,7 @@ fn callee_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     switch (n.data) {
         .ident => |name| {
             if (bound(x, name) != null) return null;
+            if (type_fn_named(x, name)) return null; // 是类型自己的函数，不是类型构造器（也不去模块里找：同目录两个同名的会报歧义）
             return lookup(x.c, name, x.c.at(n.span));
         },
         .field => |f| {
@@ -550,6 +551,27 @@ fn callee_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
         },
         else => return null,
     }
+}
+
+// 在类型里（一层层往外）直接写的 name 是不是它不带 self 的函数、泛型函数：它们先于模块里同名的
+// （calls.type_fn_call 的先后；Soft(F) 里的 normalize 调的是自己的，不是同目录 decimal.bsl 的）
+pub fn type_fn_named(x: Ctx, name: []const u8) bool {
+    var tp = x.owner;
+    while (tp) |t| {
+        const nd = t.named() orelse break;
+        if (nd.methods.get(name)) |f| {
+            if (!takes_self(f.decl)) return true;
+        }
+        if (nd.generic_fns.get(name)) |d| {
+            if (!takes_self(d)) return true;
+        }
+        tp = nd.outer;
+    }
+    return false;
+}
+
+fn takes_self(d: *const ast.FnDecl) bool {
+    return d.params.len != 0 and d.params[0].name == "self";
 }
 
 const FnAlias = struct {
@@ -2417,6 +2439,16 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             }
         } else if (n == "section") {
             if (attr_section(x, a)) |s| func.section = s;
+        } else if (n == "naked") { // @naked（syntax.md 第 19.3 节）：没有序言、尾声；体只能是 #asm（check_body 查），参数、返回值由汇编按约定自己处理
+            if (a.args.len != 0) report(x, "S025", a.span, $"'@naked' takes no arguments");
+            if (f.params.len != 0) {
+                report(x, "S025", a.span, $"a '@naked' function takes no parameters: its '#asm' reads the registers the calling convention put them in");
+            } else if (f.is_inline) {
+                report(x, "S025", a.span, $"a '@naked' function isn't 'inline' (pasted into another function it would no longer be naked)");
+            } else {
+                func.naked = true;
+                func.inline_never = true; // 贴进别处就没有“裸”了（同 clang：naked 带 noinline）
+            }
         } else if (n == "interrupt") { // @interrupt(.SysTick)（syntax.md 第 19.3 节）：导出成异常的名字，链接脚本里它代替默认的处理
             const name: []const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else "";
             if (!platform.cortex_m_exceptions[0..].contains(name)) {

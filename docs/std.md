@@ -650,8 +650,10 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 `arg` / `norm` / `exp` / `sqrt`（主值）/ `from_polar`；除法用 Smith 的算法；乘法照公式（自己定的：不做 C99 附录 G 对无穷、NaN 的修正）；写出来是 `3+4i`。
 二进制定点 `#Fixed` 是语言内建的（syntax.md 第 2 节），`std/core/math/fixed.bsl` 只管写出来（最短的、读回来一样的十进制）。
 
-f128 的软件实现（`std/core/math/soft_f128.bsl`，2026-12-13）：加减乘除、比较、和 f16 / bf16 / f32 / f64 / 整数互转、整数次幂，照 compiler-rt 的
-`fp_*_impl` 按位算（除法用逐位的长除法），向最近的偶数舍入；在 x86_64 上和 C 运行时自带的逐位对拍。`soft_f128_abi.bsl` 用它导出 LLVM 调的
+浮点的软件实现（`std/core/math/soft_float.bsl` 的 `Soft(F)`：f16 / f32 / f64 / f128 一套，2026-12-13 先做 f128、12-14 泛化）：加减乘除、比较、
+格式之间、和整数互转、整数次幂，照 compiler-rt 的 `fp_*_impl` 按位算（除法用逐位的长除法），向最近的偶数舍入，进出都是位模式；
+f32 / f64 在宿主上和硬件逐位对拍，f128 在 x86_64 的 Linux 上和 C 运行时自带的对拍。整数那份是 `soft_int.bsl`（除法、clz / ctz / popcount、
+M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。Cortex-M 的 `__aeabi_*` 由 `std.cortex_m` 的 `builtins.bsl` 用它们导出（syntax.md 第 19.3 节）。`soft_f128_abi.bsl` 用它导出 LLVM 调的
 `__addtf3` 这些：只在 C 运行时不带的目标（aarch64 的 macOS、Windows）上、源码里有 f128 时由装模块读进来（同十进制读 decimal.bsl），
 别的目标上用自带的。f128 的数学函数（`#sqrt` 这类）照旧只在有四精度 libm 的 Linux、安卓上有（`Target.has_quad_math`）。
 

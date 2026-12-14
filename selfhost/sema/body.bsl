@@ -341,6 +341,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     const blk = new_block(&b, body.span);
     const ret = func.ty.?.data.function.ret;
     if (f.is_async) async_fn(&b, func);
+    if (func.naked) naked_body(&b, func, body);
     if (f.is_arrow) {
         const v = expr(&b, body, if (ret.data == .void_) null else ret);
         blk.stmts.push(c.al(), if (ret.data == .void_) st(&b, body.span, .{ .expr = v }) else make_return(&b, body.span, v)).!;
@@ -362,6 +363,19 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     func.has_errors = c.w.errors > errors;
 }
 
+// @naked 的函数（syntax.md 第 19.3 节）：没有栈帧，体里只能是 #asm 的语句（局部变量、调用、return 的值都要栈或者约定好的寄存器）；
+// 返回 void 或者 noreturn（返回值由汇编放进寄存器）；走到末尾是 unreachable（汇编自己 bx lr / 跳走）
+fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
+    const ret = func.ty.?.data.function.ret;
+    if (ret.data != .void_ and ret.data != .noreturn) rep(b, "S025", func.decl.name_span, $"a '@naked' function returns void or noreturn: its '#asm' puts the result in the registers itself");
+    const stmts: []*ast.Node = if (body.data == .block) body.data.block.stmts else &.{body};
+    for (stmts) |s| {
+        if (s.data == .builtin_call and s.data.builtin_call.name == "asm") continue;
+        rep(b, "S025", s.span, $"a '@naked' function's body is only '#asm(…)' statements (it has no stack frame for locals, calls or a return value)");
+        return;
+    }
+}
+
 // 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
 pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u32) void {
     const blk = func.body.?;
@@ -373,7 +387,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         blk.stmts.push(b.al(), st(b, end, .{ .return_ = .{ .value = mk(b, ret, end, .{ .err_wrap_ok = null }) } })).!;
     }
     const reaches = !terminates(&whole);
-    if (func.yields == null and ret.data != .void_ and !is_err(ret) and !void_err and reaches) { // 生成器走到末尾就是结束
+    if (func.yields == null and !func.naked and ret.data != .void_ and !is_err(ret) and !void_err and reaches) { // 生成器走到末尾就是结束；裸函数由汇编返回
         if (ret.data == .noreturn) {
             rep(b, "S014", end, $"a noreturn function must not reach its end");
         } else {
