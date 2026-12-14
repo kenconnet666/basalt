@@ -250,7 +250,11 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             if (f.kernel != null) kernels += 1;
         }
         if (w.main != null or kernels == 0) {
-            io.eprintln(if (w.main != null) $"error: {input}: a GPU module's entry points are '@kernel' functions, not main" else $"error: {input} has no '@kernel' function (a GPU module's entry point)");
+            if (w.main != null) {
+                io.eprintln($"error: {input}: a GPU module's entry points are '@kernel' functions, not main");
+            } else {
+                io.eprintln($"error: {input} has no '@kernel' function (a GPU module's entry point)");
+            }
             return .{ .ok = false };
         }
     } else if (!p.tests and w.main == null) {
