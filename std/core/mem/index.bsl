@@ -114,12 +114,12 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
 // 字节序（builtin.endian）：小端 ↔ 本机——大端的目标上换一下字节，小端上什么都不做（编译期定）。
 // 按小端读几个字节：mem.le(#bit_cast(u64, #load(#Vector(8, u8), p)))；写之前同样换一下
 pub inline fn le(x: $T) T {
-    return if (big_endian) #byte_swap(x) else x;
+    return if (big_endian and #bits(T) > 8) #byte_swap(x) else x;
 }
 
 // 大端 ↔ 本机（网络字节序这些）
 pub inline fn be(x: $T) T {
-    return if (big_endian) x else #byte_swap(x);
+    return if (!big_endian and #bits(T) > 8) #byte_swap(x) else x;
 }
 
 // 换成 builtin.endian == "big" 要等下一版种子（现在的种子不认 builtin.endian，编不了 std）

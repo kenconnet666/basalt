@@ -192,7 +192,7 @@ pub const AtomicStack(T: type) = struct {
         value: T,
     };
 
-    top: u128 = 0,
+    @align(16) top: u128 = 0, // 16 字节的比较交换要 16 对齐（s390x 上 u128 照 C 只按 8 对齐）
 
     pub fn push(self: *Self, n: *Node) void {
         var old = #atomic_load(&self.top, .relaxed);

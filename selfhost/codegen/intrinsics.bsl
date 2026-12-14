@@ -351,6 +351,13 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     const vt = e.value_type(t);
     const al = e.size_of(t) as u32;
     const p = v[0].a;
+    // 比类型本身的对齐大的（s390x 上的 u128 照 C 按 8 对齐，CDSG 要 16）：地址不对齐时 CPU 报的是非法指令，debug 档先查、说清楚
+    if (e.opts.checks and e.align_of(t) < al) {
+        const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), api.const_int(e.usize_t(), al - 1, 0), "");
+        e.require(api.build_i_cmp(e.b, .eq, low, api.const_int(e.usize_t(), 0, 0), "")) {
+            e.panic(fmt.alloc_print(e.names.allocator(), $"atomic operation on a {al}-byte value at an address that isn't {al}-byte aligned (put the field under @align({al}))").!, x.span);
+        }
+    }
     const ir = types.int_repr(t);
     const sg = ir != null and ir.?.data.int.is_signed;
     switch (it.op) {
