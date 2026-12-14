@@ -262,7 +262,10 @@ bench "解析一万个数" {
   selfhost 没改再 `build` 3.0 s → 0.95 s、不用缓存 5.6 s → 3.8 s。剩下的大头：起进程、读和检查（小程序约 0.35 s）——常驻进程做（daemon.md 第 1.3 节），
   链接本身约 0.5 s，其中起 lld 进程、再载一遍 LLVM 的部分进程内的 lld 省掉了（小程序改一行 0.85 s → 0.70 s，daemon.md 第 1.1 节；
   编译器这次没载 LLVM（整个程序没变）时本来就不链；`BASALT_LLD_PROCESS=1` 退回起 lld 进程）。
-- 运行时和包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
+- 运行时的 C（`basalt_rt.c`、libbacktrace）：编出来的目标文件放在**全局的缓存**（`%LOCALAPPDATA%\basalt\cache\rt`、`$XDG_CACHE_HOME/basalt/rt` 或 `~/.cache/basalt/rt`，
+  `BASALT_CACHE` 可以改），所有项目共用；文件名带键：完整的编译命令、clang 的大小和修改时间、源码和运行时头文件的内容（2026-12-14 起；以前每个项目一份、
+  只比源码的修改时间，换了选项、编译器都不重编）。量过：新项目第一次编（打印一行的小程序，debug）2.09 s → 1.05 s。
+- 包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
 - 读 C 头文件的结果（翻好的 basalt 源码、`static inline` 的包装；第十二批做了）：同上按 clang 实际读到的头文件缓存（`cinterop/clang.cpp` 的 `cache_lookup` / `cache_store`，
   和编 C 源文件共用一份），键是编译器自己、clang、目标、参数、头文件名和 `strip_prefix`，放 `cache/c-import/`（LSP、MCP 没有输出目录，用根包下的 `basalt-out/cache`）。
   `windows.h` 这样的大头文件 clang 读一遍要一秒，每次构建、LSP 每次重新分析都要；缓存以后读 windows.h 的小程序 debug 版的编译器构建一次 1.34 s → 0.97 s（剩下的是链接）。
