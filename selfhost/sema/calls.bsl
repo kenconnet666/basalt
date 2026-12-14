@@ -403,6 +403,9 @@ pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void
         .call => |c| {
             for (c.args) |x| infer_vars(x, out, a);
         },
+        .builtin_call => |c| {
+            for (c.args) |x| infer_vars(x, out, a);
+        },
         .fn_type => |ft| {
             for (ft.params) |x| infer_vars(x, out, a);
             infer_vars(ft.ret, out, a);
@@ -411,7 +414,7 @@ pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void
     }
 }
 
-// 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、List($T)、Fn(A) $R）对上实参的类型，绑还没绑的推断变量
+// 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、List($T)、Fn(A) $R、#Vector($N, $T)、#Matrix($R, $C, $T)）对上实参的类型，绑还没绑的推断变量
 pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) void {
     const pat = pat0 orelse return;
     if (is_err(t) or t.is_untyped()) return;
@@ -446,6 +449,22 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
                 if (i < sig.params.len) infer(b, p, sig.params[i], env, vars);
             }
             infer(b, ft.ret, sig.ret, env, vars);
+        },
+        .builtin_call => |c| { // #Vector($N, $T)、#Matrix($R, $C, $T)：分量的个数绑成编译期的 usize，元素绑成类型
+            if (t.data != .vector) return;
+            const v = t.data.vector;
+            const matrix = c.name == "Matrix";
+            if ((c.name != "Vector" and !matrix) or matrix != (v.rows > 0)) return;
+            const dims: usize = if (matrix) 2 else 1;
+            if (c.args.len != dims + 1) return;
+            const lens = if (matrix) [2]u32{ v.rows, v.len / v.rows } else [2]u32{ v.len, 1 };
+            for (0..dims) |i| {
+                const arg = c.args[i];
+                if (arg.data != .infer_type) continue; // 写的是常量、已经绑了的名字：造实例时照常查
+                const name = arg.data.infer_type;
+                if (vars.contains(name) and !env.contains(name)) env.put(b.al(), name, .{ .int = .{ .v = lens[i] as i128, .ty = b.tt().usize_t() } }).!;
+            }
+            infer(b, c.args[dims], v.elem, env, vars);
         },
         .call => |c| { // List($T)：实参是同一个构造器的实例，按位置对它的绑定
             const nd = t.named() orelse return;

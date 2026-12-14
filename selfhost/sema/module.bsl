@@ -254,6 +254,12 @@ pub fn has_infer(n0: ?*ast.Node) bool {
             }
             return false;
         },
+        .builtin_call => |x| { // #Vector($N, $T)
+            for (x.args) |a| {
+                if (has_infer(a)) return true;
+            }
+            return false;
+        },
         .fn_type => |ft| {
             if (has_infer(ft.ret)) return true;
             for (ft.params) |a| {

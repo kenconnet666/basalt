@@ -897,12 +897,24 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     }
     var lens = [2]u32{ 1, 1 };
     for (0..dims) |i| {
-        // 长度能写常量的名字（函数体里也能写局部常量：const n = #lanes(f32); #Vector(n, f32)），同数组的长度：usize
-        const r = type_int(x, b.args[i], x.tt().usize_t());
-        const got = r.v orelse {
-            if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
-            return x.error_t();
-        };
+        // 长度能写常量的名字（函数体里也能写局部常量：const n = #lanes(f32); #Vector(n, f32)），同数组的长度：usize；
+        // 泛型函数的参数里写 $N：按实参推出来的（calls.bsl 的 infer）
+        var got: i512 = 0;
+        if (b.args[i].data == .infer_type) {
+            const name = b.args[i].data.infer_type;
+            const bv = bound(x, name);
+            if (bv == null or bv.?.* != .int) {
+                report(x, "S026", b.args[i].span, $"'${name}' only goes in a generic function's parameter types");
+                return x.error_t();
+            }
+            got = bv.?.int.v;
+        } else {
+            const r = type_int(x, b.args[i], x.tt().usize_t());
+            got = r.v orelse {
+                if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
+                return x.error_t();
+            };
+        }
         const v: i128 = if (got > 0 and got <= max_lanes) got as i128 else 0; // 越界的照下面报
         if (v <= 0 or v > max_lanes) {
             const what = if (!matrix) "length" else if (i == 0) "row count" else "column count";
