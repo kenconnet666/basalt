@@ -121,6 +121,7 @@ pub const Symbol = struct {
     generic: bool = false, // fn：泛型函数的模板（用到时按实参展开，自己不生成）
     owner: u32 = no_unit, // 哪个模块的
     is_auto: bool = false, // index.bsl 的 auto import 绑的（这个文件夹和子文件夹的文件不写 import 就有）
+    op: bool = false, // 模块里写的运算符函数、import 进来的运算符（syntax.md 第 6.4 节）：不进名字表，登记在 Checker.ops
     // 解析出的（resolve.bsl）：类型 / 类型的别名给 ty，函数给 func，全局变量给 global，import 的别名给 target（指不到的是 null）
     ty: ?*types.Type = null,
     func: ?*hir.Function = null,
@@ -245,6 +246,7 @@ pub const Checker = struct {
     syms: HashMap([]const u8, u32) = .{}, // 这个模块的声明和 import → symbols 的下标
     auto_syms: HashMap([]const u8, u32) = .{}, // index.bsl 的 auto import → symbols 的下标
     globs: List(Glob) = .{},
+    ops: HashMap([]const u8, List(u32)) = .{}, // 模块里写的、import 进来的运算符（operator∪ → symbols 的下标；同一个运算符能有几份，几个模块的能一起 import）
     ct_decls: List(*ast.Node) = .{}, // 顶层的 comptime { … }
     test_decls: List(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
     quiet_warnings: bool = false,

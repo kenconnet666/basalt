@@ -264,6 +264,7 @@ pub fn member_here(x: Ctx, name: []const u8) ?*Symbol {
 // 这个模块的全部声明（三步的第二步：所有模块都收完名字以后）
 pub fn resolve_decls(c: *Checker) void {
     for (c.symbols.items) |*s| resolve(c, s);
+    name_module_ops(c);
 }
 
 // 别的模块的符号在它自己的检查器里解析
@@ -302,7 +303,14 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         .type => type_decl(x, s, s.decl.?.data.var_decl), // 类型上的属性在 apply_type_attrs 里
         .fn_ => {
             const f = s.decl.?.data.fn_decl;
-            if (is_operator_name(f.name)) report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left)");
+            if (is_operator_name(f.name) and !s.op) {
+                if (f.name[8..] == "|>") {
+                    report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be defined");
+                } else {
+                    report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left; only the symbol operators such as '⊗' '∪' '**' can be module functions)");
+                }
+            }
+            if (s.op and f.params.len != 2) report(x, "S010", f.name_span, $"'{f.name}' takes 2 parameters");
             if (!s.generic and f.where.len != 0)
                 report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
             if (s.generic) return; // 模板：用到时按实参展开
@@ -338,6 +346,10 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         },
         // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
         .alias => {
+            if (s.op) {
+                op_import(x, s);
+                return;
+            }
             if (s.unit != no_unit) s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
         },
         .ctor, .module, .builtin_module => {},
@@ -885,12 +897,24 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     }
     var lens = [2]u32{ 1, 1 };
     for (0..dims) |i| {
-        // 长度能写常量的名字（函数体里也能写局部常量：const n = #lanes(f32); #Vector(n, f32)），同数组的长度：usize
-        const r = type_int(x, b.args[i], x.tt().usize_t());
-        const got = r.v orelse {
-            if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
-            return x.error_t();
-        };
+        // 长度能写常量的名字（函数体里也能写局部常量：const n = #lanes(f32); #Vector(n, f32)），同数组的长度：usize；
+        // 泛型函数的参数里写 $N：按实参推出来的（calls.bsl 的 infer）
+        var got: i512 = 0;
+        if (b.args[i].data == .infer_type) {
+            const name = b.args[i].data.infer_type;
+            const bv = bound(x, name);
+            if (bv == null or bv.?.* != .int) {
+                report(x, "S026", b.args[i].span, $"'${name}' only goes in a generic function's parameter types");
+                return x.error_t();
+            }
+            got = bv.?.int.v;
+        } else {
+            const r = type_int(x, b.args[i], x.tt().usize_t());
+            got = r.v orelse {
+                if (!r.failed) report(x, "S019", b.args[i].span, $"the length of '#{b.name}' must be a compile-time constant");
+                return x.error_t();
+            };
+        }
         const v: i128 = if (got > 0 and got <= max_lanes) got as i128 else 0; // 越界的照下面报
         if (v <= 0 or v > max_lanes) {
             const what = if (!matrix) "length" else if (i == 0) "row count" else "column count";
@@ -1893,6 +1917,52 @@ pub fn compile_time_param(p: ast.Param) bool {
 
 // ---------------------------------------------------------------- 运算符（syntax.md 第 9 节）
 
+// import m.{operator∪}：m 里要有 pub 的（自己写的，或者 pub import 转出的）；target 指到第一份（LSP 的跳转）
+fn op_import(x: Ctx, s: *Symbol) void {
+    const c = x.c;
+    if (s.unit == no_unit) return; // 路径没找到，报过了
+    s.target = op_target(c.w, &c.w.mods[s.unit], s.member, 0);
+    if (s.target == null) c.err("S012", s.span, fmt.alloc_print(c.al(), $"module '{c.w.prog.units.items[s.unit].prefix}' has no pub '{s.member}'").!);
+}
+
+fn op_target(w: *World, m: *Checker, name: []const u8, depth: u32) ?*Symbol {
+    const list = m.ops.get_ptr(name) orelse return null;
+    for (list.items) |i| {
+        const s = &m.symbols.items[i];
+        if (!s.is_pub) continue;
+        if (s.kind == .fn_) return s;
+        if (s.kind == .alias and s.unit != no_unit and depth < 8) {
+            if (op_target(w, &w.mods[s.unit], s.member, depth + 1)) |t| return t;
+        }
+    }
+    return null;
+}
+
+// 模块里同一个运算符写了几份时符号名带参数的类型（同 name_overloads；只有一份的不带）
+fn name_module_ops(c: *Checker) void {
+    var it = c.ops.iter();
+    while (it.next()) |e| {
+        var n: usize = 0;
+        for (e.value.items) |i| {
+            const s = &c.symbols.items[i];
+            if (s.kind == .fn_ and s.func != null) n += 1;
+        }
+        if (n < 2) continue;
+        for (e.value.items) |i| {
+            const s = &c.symbols.items[i];
+            if (s.kind != .fn_) continue;
+            const func = s.func orelse continue;
+            var k: List(u8) = .{};
+            defer k.deinit(c.al());
+            for (func.ty.?.data.function.params, 0..) |p, j| {
+                if (j != 0) k.push(c.al(), ',').!;
+                k.append_slice(c.al(), types.type_key(c.al(), p)).!;
+            }
+            func.symbol = fmt.alloc_print(c.al(), $"{func.symbol}({k.items})").!;
+        }
+    }
+}
+
 pub fn is_operator_name(name: []const u8) bool {
     if (name.len <= 8 or !name.starts_with("operator")) return false;
     const ch = name[8];
@@ -1912,10 +1982,32 @@ const op_words = [_]OpWord{
     .{ .op = "^=", .word = "bxor_assign" }, .{ .op = "<<=", .word = "shl_assign" }, .{ .op = ">>=", .word = "shr_assign" },
 };
 
+// 符号运算符（syntax.md 第 6.4 节）：没有内建的意思（** 只对数有），写在类型里，也能写成模块函数、import 了才生效
+const symbol_ops = [_]OpWord{
+    .{ .op = "**", .word = "pow" },       .{ .op = "<|", .word = "pipe_left" }, .{ .op = "<|>", .word = "alt" },
+    .{ .op = "~>", .word = "seq" },       .{ .op = "<>", .word = "combine" },   .{ .op = "<+>", .word = "plus" },
+    .{ .op = "<*>", .word = "apply" },    .{ .op = "∘", .word = "compose" },    .{ .op = "⊗", .word = "otimes" },
+    .{ .op = "⊕", .word = "oplus" },      .{ .op = "⊙", .word = "odot" },       .{ .op = "×", .word = "times" },
+    .{ .op = "⋅", .word = "cdot" },       .{ .op = "∪", .word = "union" },      .{ .op = "∩", .word = "intersect" },
+    .{ .op = "∈", .word = "elem" },       .{ .op = "∉", .word = "not_elem" },   .{ .op = "⊂", .word = "subset" },
+    .{ .op = "⊆", .word = "subset_eq" },  .{ .op = "⊃", .word = "superset" },   .{ .op = "⊇", .word = "superset_eq" },
+    .{ .op = "≈", .word = "approx" },     .{ .op = "≡", .word = "equiv" },
+};
+
+pub fn symbol_op(op: []const u8) bool {
+    for (symbol_ops) |e| {
+        if (e.op == op) return true;
+    }
+    return false;
+}
+
 // operator 后面的写法 → 它是哪种运算（复合赋值的以 _assign 结尾）；不能重载的给 null
 fn op_word(op: []const u8, nparams: usize) ?[]const u8 {
     if (op == "-" and nparams == 1) return "neg";
     for (op_words) |e| {
+        if (e.op == op) return e.word;
+    }
+    for (symbol_ops) |e| {
         if (e.op == op) return e.word;
     }
     return null;
@@ -1927,7 +2019,11 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
     const op = f.name[8..];
     const np = f.params.len;
     const word = op_word(op, np) orelse {
-        report(x, "S005", f.name_span, $"'{f.name}' can't be overloaded (only arithmetic, bitwise, comparison, '[]', '[..]' and compound assignment operators); write a method");
+        if (op == "|>") {
+            report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be overloaded");
+        } else {
+            report(x, "S005", f.name_span, $"'{f.name}' can't be overloaded (only arithmetic, bitwise, comparison, '[]', '[..]', compound assignment and the symbol operators such as '⊗' '∪' '**'); write a method");
+        }
         return;
     };
     const want: usize = if (op == "~") 1 else if (op == "[..]") 3 else 2;

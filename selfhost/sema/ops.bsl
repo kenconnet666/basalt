@@ -44,19 +44,116 @@ fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.
     const fs = t.named().?.ops.get_ptr(name) orelse return null;
     for (0..2) |pass| {
         for (fs.items) |f| {
-            const sig = f.ty orelse continue;
-            const ps = sig.data.function.params;
-            if (ps.len != args.len) continue;
-            var ok = true;
-            for (args, 0..) |a, i| {
-                if (!ok) break;
-                const exact = ps[i] == a.ty or ptr_to(ps[i], a.ty);
-                ok = exact or (pass == 1 and converts(b, a, ps[i]));
-            }
-            if (ok) return f;
+            if (takes(b, f, args, pass)) return f;
         }
     }
     return null;
+}
+
+// f 收得下这些实参：第 0 遍要一模一样，第 1 遍能不丢信息落过去也行
+fn takes(b: *Body, f: *hir.Function, args: []const *hir.Expr, pass: usize) bool {
+    const sig = f.ty orelse return false;
+    const ps = sig.data.function.params;
+    if (ps.len != args.len) return false;
+    for (args, 0..) |a, i| {
+        const exact = ps[i] == a.ty or ptr_to(ps[i], a.ty);
+        if (!exact and !(pass == 1 and converts(b, a, ps[i]))) return false;
+    }
+    return true;
+}
+
+// 模块里写的、import 进来的运算符（syntax.md 第 6.4 节）：在这个模块的 ops 里按实参挑——先找普通的（一模一样、再能落过去的），
+// 再找泛型的（按实参推得出、收得下的，挑中了才展开：展开有副作用，不能试了再退回去）。挑中的经过哪条 import 就记那条用过
+fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
+    const c = b.x.c;
+    const list = c.ops.get_ptr(name) orelse return null;
+    var cands: List(OpCand) = .{};
+    defer cands.deinit(b.al());
+    for (list.items) |i| gather_ops(c.w, c, i, null, &cands, 0);
+    for (0..3) |pass| {
+        for (cands.items) |cd| {
+            const s = cd.sym;
+            if ((pass == 2) != s.generic) continue;
+            var f: ?*hir.Function = null;
+            if (s.generic) {
+                if (!generic_fits(b, s, args)) continue;
+                f = instantiate(b, s, args, at);
+            } else {
+                resolve(c, s);
+                if (s.func != null and takes(b, s.func.?, args, pass)) f = s.func;
+            }
+            if (f == null) continue;
+            if (cd.via) |v| v.used = true;
+            return f;
+        }
+    }
+    return null;
+}
+
+const OpCand = struct { sym: *Symbol, via: ?*Symbol };
+
+// 自己模块的都算；import 进来的是那个模块 pub 的（再经它的 pub import 转出的也算）
+fn gather_ops(w: *World, m: *Checker, i: u32, via: ?*Symbol, out: *List(OpCand), depth: u32) void {
+    const s = &m.symbols.items[i];
+    if (via != null and !s.is_pub) return;
+    switch (s.kind) {
+        .fn_ => out.push(w.a, .{ .sym = s, .via }).!,
+        .alias => {
+            if (s.unit == no_unit or depth >= 8) return;
+            const t = &w.mods[s.unit];
+            const l = t.ops.get_ptr(s.member) orelse return;
+            for (l.items) |j| gather_ops(w, t, j, via orelse s, out, depth + 1);
+        },
+        else => {},
+    }
+}
+
+// 泛型的候选收不收得下这些实参：按实参推出类型变量（都要推得出），参数的类型照它们定下来、实参能落过去；不造实例
+fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
+    const w = b.x.c.w;
+    const f = s.decl.?.data.fn_decl;
+    if (f.params.len != args.len) return false;
+    const a = b.al();
+    var vars: List([]const u8) = .{};
+    defer vars.deinit(a);
+    for (f.params) |p| {
+        if (compile_time_param(p)) return false; // 编译期的参数没法从运算符的两边得到
+        infer_vars(p.ty, &vars, a);
+    }
+    const env = mem.create(a, hir.Env).!;
+    env.* = .{};
+    for (f.params, 0..) |p, i| infer(b, p.ty, args[i].ty, env, vars.items);
+    for (vars.items) |v| {
+        if (!env.contains(v)) return false;
+    }
+    const tpl = Ctx{ .c = &w.mods[s.owner], .env };
+    const m = w.mark();
+    var ok = true;
+    for (f.params, 0..) |p, i| {
+        if (!ok) break;
+        const pt = resolve_type(tpl, p.ty);
+        ok = !is_err(pt) and (pt == args[i].ty or ptr_to(pt, args[i].ty) or converts(b, args[i], pt));
+    }
+    ok = ok and w.errors == m.errors;
+    w.rewind(m);
+    return ok;
+}
+
+// 挑中的泛型候选按实参展开（同调泛型函数：签名、体里的错照常报，指到这里）
+fn instantiate(b: *Body, s: *Symbol, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
+    const w = b.x.c.w;
+    const f = s.decl.?.data.fn_decl;
+    const np = f.params.len;
+    const al = b.al();
+    const fixed = mem.alloc(al, ?hir.Value, np).!;
+    const checked = mem.alloc(al, ?*hir.Expr, np).!;
+    const lams = mem.alloc(al, ?*ast.Node, np).!;
+    for (0..np) |k| {
+        fixed[k] = null;
+        checked[k] = args[k];
+        lams[k] = null;
+    }
+    return fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, at);
 }
 
 // 只有一份 n 个参数的重载时它第 i 个参数的类型（.{ … }、.名字 这种要类型的实参按它查）
@@ -126,6 +223,11 @@ pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: 
             const p1 = f.ty.?.data.function.params[1];
             if (p1 == t or ptr_to(p1, t)) return call_op(b, f, &.{ x, y }, span);
         }
+    }
+    if (free_op(b, name, &.{ x, y }, op_span)) |f| return call_op(b, f, &.{ x, y }, span);
+    if (symbol_op(name[8..])) {
+        rep(b, "S012", op_span, $"no '{name}' takes {tname(b, x.ty)} and {tname(b, y.ty)}: write one in either type, or import a module's ('import m.{{{name}}}')");
+        return error_expr(b, span);
     }
     if (lt == null and rt == null) {
         rep(b, "S002", op_span, $"can't use '{name[8..]}' on {tname(b, x.ty)} and {tname(b, y.ty)}");

@@ -496,6 +496,7 @@ fn fold_untyped(b: *Body, op: hir.BinOp, x: i512, y: i512, span: ast.Span) *hir.
         .bxor => x ^ y,
         .shl, .shl_sat => if (y < 0 or y >= 511) null else shl_checked(x, y as u9),
         .shr => if (y >= 511) (if (x < 0) -1 else 0) else x >> (y as u9),
+        .pow => pow_checked(x, y),
     };
     const v = r orelse {
         rep(b, "S007", span, $"the constant expression overflows");
@@ -505,6 +506,170 @@ fn fold_untyped(b: *Body, op: hir.BinOp, x: i512, y: i512, span: ast.Span) *hir.
 }
 
 const i512_min: i512 = -(1 << 510) * 2;
+
+// x ** y（y >= 0）：平方乘，溢出 512 位给 null
+fn pow_checked(x: i512, y: i512) ?i512 {
+    if (y < 0) return null;
+    if (x == 0) return if (y == 0) 1 else 0;
+    if (x == 1) return 1;
+    if (x == -1) return if (y & 1 == 0) 1 else -1;
+    if (y > 511) return null;
+    var r: i512 = 1;
+    var p = x;
+    var k = y;
+    while (true) {
+        if (k & 1 != 0) r = #checked_mul(r, p) orelse return null;
+        k >>= 1;
+        if (k == 0) return r;
+        p = #checked_mul(p, p) orelse return null;
+    }
+}
+
+// 新符号的运算符（∪、⊗、<>……，syntax.md 第 6.4 节）：没有内建的意思——按左边、右边的类型找 operator，再找模块里写的、import 进来的
+fn symbol_binary(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
+    const name = fmt.alloc_print(b.al(), $"operator{tok_text(bin.op)}").!;
+    const x = check(b, bin.lhs, null);
+    if (is_err(x.ty)) {
+        mark_used_in(b, bin.rhs);
+        return error_expr(b, n.span);
+    }
+    return op_binary(b, name, x, bin.rhs, null, n.span, bin.op_span);
+}
+
+// x |> f(a) 就是 f(x, a)、x |> f 就是 f(x)（syntax.md 第 6.4 节）：造出那个调用照普通的查（方法、泛型、尾随块、try 都照旧）
+fn pipe(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
+    const call = piped(b.al(), bin.lhs, bin.rhs, n.span) orelse {
+        rep(b, "S002", bin.rhs.span, $"'|>' puts the left side in as the first argument of a call: write 'x |> f(a)' (that's 'f(x, a)') or 'x |> f'");
+        mark_used_in(b, bin.lhs);
+        mark_used_in(b, bin.rhs);
+        return error_expr(b, n.span);
+    };
+    return check(b, call, expected);
+}
+
+fn piped(a: mem.Allocator, lhs: *ast.Node, rhs: *ast.Node, span: ast.Span) ?*ast.Node {
+    const node = mem.create(a, ast.Node).!;
+    switch (rhs.data) {
+        .call => |c| node.* = .{ .span, .data = .{ .call = .{ .callee = c.callee, .args = with_first(a, lhs, c.args), .trailing = c.trailing } } },
+        .builtin_call => |c| node.* = .{ .span, .data = .{ .builtin_call = .{ .name = c.name, .args = with_first(a, lhs, c.args), .keep = c.keep, .has_keep = c.has_keep } } },
+        .try_expr => |v| node.* = .{ .span, .data = .{ .try_expr = piped(a, lhs, v, span) orelse return null } }, // x |> try f()：try f(x)
+        .ident, .field => node.* = .{ .span, .data = .{ .call = .{ .callee = rhs, .args = with_first(a, lhs, &.{}), .trailing = null } } },
+        else => return null,
+    }
+    return node;
+}
+
+fn with_first(a: mem.Allocator, first: *ast.Node, rest: []*ast.Node) []*ast.Node {
+    const out = mem.alloc(a, *ast.Node, rest.len + 1).!;
+    out[0] = first;
+    for (rest, 0..) |r, i| out[i + 1] = r;
+    return out;
+}
+
+// 能做内建的 ** 的：整数、浮点、没定类型的数、浮点的向量
+fn pow_operand(t: *Type) bool {
+    return t.is_int() or t.is_float() or t.data == .untyped_int or t.data == .untyped_float or (t.data == .vector and types.scalar_of(t).is_float());
+}
+
+// 浮点的 ** 的整数指数：最多 32 位（llvm.powi 的指数是 i32）
+fn powi_exponent(t: *Type) bool {
+    return t.is_int() and (t.data.int.bits < 32 or (t.data.int.bits == 32 and t.data.int.is_signed));
+}
+
+// a ** b（syntax.md 第 6.4 节）：整数（指数是无符号整数，平方乘，溢出同 *）、浮点（指数是浮点走 llvm.pow，是整数走 llvm.powi）、
+// 浮点的向量（逐个分量）；两边都是没定类型的常量时精确地算；别的按类型里写的、模块里的 operator** 找
+fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
+    const tt = b.tt();
+    const name = "operator**";
+    const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or (t.data == .vector and types.scalar_of(t).is_float())) t else null) else null;
+    var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
+    if (is_err(x.ty)) {
+        mark_used_in(b, bin.rhs);
+        return error_expr(b, n.span);
+    }
+    if (!pow_operand(x.ty)) return op_binary(b, name, x, bin.rhs, null, n.span, bin.op_span);
+    var y = check(b, bin.rhs, null);
+    if (is_err(y.ty)) return error_expr(b, n.span);
+    if (!pow_operand(y.ty)) return op_binary(b, name, x, null, y, n.span, bin.op_span); // 2 ** m：右边的类型里的
+    if (x.ty.is_untyped()) {
+        if (x.ty.data == .untyped_int and y.ty.data == .untyped_int and y.data == .int and y.data.int >= 0) {
+            return fold_untyped(b, .pow, x.data.int, y.data.int, n.span);
+        }
+        if (y.ty.data == .untyped_int and y.data == .int) return rat_power(b, x, y.data.int, n.span); // 2 ** -1 是 0.5、0.1 ** 2 是 0.01（精确）
+        // 底数落地：要的类型，不然跟着浮点的指数，小数的底数、指数当 f64；整数的底数配有类型的整数指数要写类型（同移位）
+        const by_y: ?*Type = if (y.ty.is_float() or y.ty.data == .vector) y.ty else if (x.ty.data == .untyped_float or y.ty.data == .untyped_float) tt.f64_t() else null;
+        const lands = hint orelse by_y;
+        const t = lands orelse {
+            rep(b, "S006", bin.lhs.span, $"the base needs a type: write '({n_text(b, bin.lhs.span)} as u64) ** n'");
+            return error_expr(b, n.span);
+        };
+        x = if (t.data == .vector) broadcast(b, x, t) else coerce(b, x, t);
+        if (is_err(x.ty)) return error_expr(b, n.span);
+    }
+    if (types.scalar_of(x.ty).is_int()) {
+        if (y.ty.data == .untyped_int) {
+            if (y.data == .int and y.data.int < 0) {
+                rep(b, "S007", bin.rhs.span, $"a negative power of an integer isn't an integer: compute in floats ('x as f64')");
+                return error_expr(b, n.span);
+            }
+            y = coerce(b, y, tt.int_t(32, false, false));
+        } else if (!y.ty.is_int() or y.ty.data.int.is_signed) {
+            if (y.ty.is_int()) {
+                rep(b, "S002", bin.rhs.span, $"the exponent of an integer power is an unsigned integer, found {tname(b, y.ty)}");
+            } else {
+                rep(b, "S002", bin.rhs.span, $"an integer to a float power: convert the base ('x as f64')");
+            }
+            return error_expr(b, n.span);
+        }
+        if (is_err(y.ty)) return error_expr(b, n.span);
+        return mk(b, x.ty, n.span, .{ .binary = .{ .op = .pow, .lhs = x, .rhs = y } });
+    }
+    if (y.ty.data == .untyped_int or powi_exponent(y.ty)) { // 浮点的整数次幂：llvm.powi（x ** 2 优化成 x * x）
+        y = coerce(b, y, tt.int_t(32, true, false));
+        if (is_err(y.ty)) return error_expr(b, n.span);
+        return intrinsic(b, x.ty, n.span, .powi, &.{ x, y });
+    }
+    if (y.ty.is_int()) {
+        rep(b, "S002", bin.rhs.span, $"the exponent of a float power is a float or an integer of up to 32 bits: write 'n as i32' or 'n as f64'");
+        return error_expr(b, n.span);
+    }
+    // f128 的 pow 调 C 库的 powf128：只有 glibc 有（同 #pow）
+    const target = b.x.c.w.opts.target;
+    if (!target.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
+        const instead = if (target.arch == .x86_64) "f80 or f64" else "f64";
+        rep(b, "S002", bin.op_span, $"'**' on f128 calls the C library's powf128, which {target.os_label()} doesn't have (glibc does); compute in {instead}, or use an integer exponent");
+        return error_expr(b, n.span);
+    }
+    y = if (x.ty.data == .vector) broadcast(b, y, x.ty) else coerce(b, y, x.ty);
+    if (is_err(y.ty)) return error_expr(b, n.span);
+    return intrinsic(b, x.ty, n.span, .pow, &.{ x, y });
+}
+
+// 没定类型的常量的整数次幂：精确的有理数（指数太大的要写类型）
+fn rat_power(b: *Body, x: *hir.Expr, e: i512, span: ast.Span) *hir.Expr {
+    if (e > 4096 or e < -4096) {
+        rep(b, "S007", span, $"the exponent is too large for an exact constant: give the base a type ('(x as f64) ** n')");
+        return error_expr(b, span);
+    }
+    const a = &b.x.c.w.consts;
+    const one = math.RatBig{ .num = math.IntBig.init(a, 1 as i64), .den = math.IntBig.init(a, 1 as i64) };
+    var r = one;
+    var p = rat_of(b, x);
+    var k = if (e < 0) -e else e;
+    while (k > 0) {
+        if (k & 1 != 0) r = r.mul(p);
+        k >>= 1;
+        if (k > 0) p = p.mul(p);
+    }
+    if (e < 0) {
+        if (r.is_zero()) {
+            rep(b, "S007", span, $"division by zero (zero to a negative power)");
+            return error_expr(b, span);
+        }
+        r = one.div(r);
+    }
+    return rat_expr(b, b.at(span), r);
+}
 
 fn shl_checked(x: i512, n: u9) ?i512 {
     const r = x << n;
@@ -574,7 +739,9 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         return mk(b, x.ty, n.span, .{ .binary = .{ .op = sop, .lhs = x, .rhs = shift_amount(b, y, x.ty, sop == .shl_sat) } });
     }
     if (k == .plus_plus) return concat(b, n, bin);
-    const op = arith_op(k).?; // 比较、逻辑、移位、++、orelse 上面都处理了，剩下的都是算术
+    if (k == .pipe_gt) return pipe(b, n, bin, expected);
+    if (k == .star_star) return power(b, n, bin, expected);
+    const op = arith_op(k) orelse return symbol_binary(b, n, bin); // 比较、逻辑、移位、++、orelse 上面都处理了，剩下的是算术和新符号
     const hint: ?*Type = if (expected) |t| (if (t.is_int() or t.is_float() or flags_enum(t)) t else null) else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
@@ -647,7 +814,7 @@ fn literal_tree(n: *ast.Node) bool {
     return switch (n.data) {
         .int_lit, .float_lit => true,
         .unary => |u| u.op == .minus and literal_tree(u.operand),
-        .binary => |x| (x.op == .plus or x.op == .minus or x.op == .star or x.op == .slash) and literal_tree(x.lhs) and literal_tree(x.rhs),
+        .binary => |x| (x.op == .plus or x.op == .minus or x.op == .star or x.op == .slash or x.op == .star_star) and literal_tree(x.lhs) and literal_tree(x.rhs),
         else => false,
     };
 }

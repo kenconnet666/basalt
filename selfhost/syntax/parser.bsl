@@ -174,6 +174,7 @@ fn ends_with_block(n: *const Node) bool {
         .call => |c| c.trailing != null, // window("t") { … }
         .builtin_call => |b| b.name == "where" and b.args.len > 0 and b.args[^1].data == .block, // #where (m) { … } else { … }
         .try_expr => |v| ends_with_block(v), // try transaction(c) |tx| { … }
+        .binary => |x| x.op == .pipe_gt and ends_with_block(x.rhs), // xs |> each() |x| { … }
         else => false,
     };
 }

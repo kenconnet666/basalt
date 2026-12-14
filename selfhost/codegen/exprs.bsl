@@ -688,6 +688,48 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
 // ---------------------------------------------------------------- 运算
 
 // 整数运算（debug 档查溢出，release 档标 nsw / nuw）、浮点运算；向量按分量的类型做（LLVM 的指令逐个分量）
+// 整数的 a ** n（n 是无符号整数，类型可以和 a 不一样）：平方乘的循环，乘法照 *（debug 档查溢出、报在 ** 这里）；
+// 平方只在后面还有位时做，不会白报溢出
+fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *llvm.Value {
+    const api = e.api;
+    const at = api.type_of(a);
+    const nt = api.type_of(n0);
+    const entry = api.get_insert_block(e.b).?;
+    const head = e.new_block("pow.head");
+    const odd = e.new_block("pow.odd");
+    const next = e.new_block("pow.next");
+    const square = e.new_block("pow.square");
+    const done = e.new_block("pow.done");
+    e.br(head);
+    e.at_end(head);
+    const r = api.build_phi(e.b, at, "");
+    const p = api.build_phi(e.b, at, "");
+    const k = api.build_phi(e.b, nt, "");
+    const bit = api.build_i_cmp(e.b, .ne, api.build_and(e.b, k, e.const_like(nt, 1), ""), api.const_null(nt), "");
+    _ = e.cond_br(bit, odd, next);
+    e.at_end(odd);
+    const r1 = binop(e, .mul, vt, r, p, vt, s);
+    const odd_end = api.get_insert_block(e.b).?;
+    e.br(next);
+    e.at_end(next);
+    const r2 = e.phi(at, &.{ r, r1 }, &.{ head, odd_end });
+    const k1 = api.build_l_shr(e.b, k, e.const_like(nt, 1), "");
+    _ = e.cond_br(api.build_i_cmp(e.b, .ne, k1, api.const_null(nt), ""), square, done);
+    e.at_end(square);
+    const p1 = binop(e, .mul, vt, p, p, vt, s);
+    const square_end = api.get_insert_block(e.b).?;
+    e.br(head);
+    var rs = [_]?*llvm.Value{ e.const_like(at, 1), r2 };
+    var ps = [_]?*llvm.Value{ a, p1 };
+    var ks = [_]?*llvm.Value{ n0, k1 };
+    var from = [_]?*llvm.BasicBlock{ entry, square_end };
+    api.add_incoming(r, &rs, &from, 2);
+    api.add_incoming(p, &ps, &from, 2);
+    api.add_incoming(k, &ks, &from, 2);
+    e.at_end(done);
+    return r2;
+}
+
 pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Value, rhs_t: *Type, s: Span) *llvm.Value {
     const t = types.scalar_of(vt);
     const api = e.api;
@@ -757,6 +799,7 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
             if (op == .shl) return api.build_shl(e.b, a, n, "");
             return if (sg) api.build_a_shr(e.b, a, n, "") else api.build_l_shr(e.b, a, n, "");
         },
+        .pow => return int_pow(e, vt, a, c, s),
         // 饱和运算：LLVM 现成的内建（乘法是比例为 0 的定点饱和乘）
         .add_sat => return e.call_intrinsic(if (sg) "llvm.sadd.sat" else "llvm.uadd.sat", &.{at}, &.{ a, c }),
         .sub_sat => return e.call_intrinsic(if (sg) "llvm.ssub.sat" else "llvm.usub.sat", &.{at}, &.{ a, c }),

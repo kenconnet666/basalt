@@ -677,10 +677,11 @@ fn type_query(b: *Body, name: []const u8, t: *Type, s: ast.Span) *hir.Expr {
             .array => |x| x.elem,
             .optional => |x| x,
             .error_union => |x| x.payload,
+            .vector => |x| x.elem, // 向量、矩阵的分量
             else => null,
         };
         if (e == null) {
-            rep(b, "S002", s, $"#elem takes a pointer, slice, array, optional or error union, found {tname(b, t)}");
+            rep(b, "S002", s, $"#elem takes a pointer, slice, array, vector, matrix, optional or error union, found {tname(b, t)}");
             return error_expr(b, s);
         }
         return type_value(b, e, s);
@@ -1841,7 +1842,7 @@ fn splat_value(b: *Body, x: *hir.Expr, vt: *Type, s: ast.Span) *hir.Expr {
 }
 
 // 和向量一起算的另一边：同样的向量照旧，标量（含没写类型的字面量）落到分量的类型上再广播
-fn broadcast(b: *Body, x: *hir.Expr, vt: *Type) *hir.Expr {
+pub fn broadcast(b: *Body, x: *hir.Expr, vt: *Type) *hir.Expr {
     if (x.ty == vt or is_err(x.ty)) return x;
     if (x.ty.data == .vector) {
         const ns = tname_pair(b, vt, x.ty);
