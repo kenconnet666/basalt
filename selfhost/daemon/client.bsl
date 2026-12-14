@@ -55,7 +55,8 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
     if (argv.len < 2) return false;
     const what = argv[1];
     const mine = what == "build" or what == "run" or what == "test" or what == "check" or what == "bench" or what == "fmt" or
-        what == "fix" or what == "doc" or what == "explain" or what == "env" or what == "clean";
+        what == "fix" or what == "doc" or what == "explain" or what == "env" or what == "clean" or
+        what == "def" or what == "refs" or what == "types" or what == "symbols" or what == "rename" or what == "actions" or what == "complete";
     if (!mine) return false;
     for (argv[2..]) |x| {
         if (x == "--") break;

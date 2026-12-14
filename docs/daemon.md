@@ -76,11 +76,17 @@
   崩了重起：编辑器的 LSP 客户端自己重起崩掉的服务（vscode-languageclient 默认 3 分钟内重起 5 次，JetBrains 的平台 LSP 同样），状态都在编辑器那边，重起不丢东西。
 - `basalt mcp`（`selfhost/ide/mcp.bsl`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
   工具：check（一行一个诊断，带提示和机器改法）、types（一段行里每个名字的类型、没写类型的变量推出来的）、definition / references（**按名字和行**，代理不用数列）、
-  symbols、rename（直接改文件，或者只列出）、build / run / test（输出和退出码，30 秒超时）、explain、format、fix。结果是紧凑的文字、`文件:行:列`，
+  symbols、rename（直接改文件，或者只列出）、actions（一段上的快速修复和重构，同编辑器的灯泡：加文档、抽成常量、诊断带的改法、允许这条警告；
+  列出每处改动，给编号就套上写回）、complete（光标处的补全）、build / run / test（输出和退出码，120 秒超时）、explain、format、fix。结果是紧凑的文字、`文件:行:列`，
   工作目录下面的路径写成相对的，超过 200 行 / 24 KB 只说还有多少、怎么收窄。分析和查询和 LSP 共用（`queries.cpp`），每次调用从头查一遍
   （自己定的：代理调用之间文件在磁盘上变，查一遍在几十毫秒，缓存的话要看文件改没改，等有了增量检查再一起做）。
+- **同样的工具也是命令行**（用户 2026-12-14 要的：编辑、重构、类型、LSP 这些给代理直接调）：`basalt def | refs FILE:LINE[:COL] NAME`、`basalt types FILE:LINE[-LINE]`、
+  `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`；
+  和 MCP 是同一套实现（类型化的实参进、一行一行的文字出，输出一样；命令行不限行数），出错的退出码是 1，交给常驻进程跑。位置的写法自己定的：
+  同编译器报错的 `文件:行:列`，一段是 `-行[:列]` 接在后面（文件名里的 `:`、`-` 从后往前认）。LSP 的代码操作也改成先出字节偏移的改动（`queries.changes`），
+  编辑器那边再换成协议的写法，三处共用。
 - **命令行连常驻进程**（用户 2026-12-13 定，取代 12-10 的“推迟”）：`basalt` 是约 0.3 MB 的小客户端（`selfhost/daemon/client.bsl`），
-  编译器本体叫 `basalt-core`；一次性的命令（build / run / test / check / bench / fmt / fix / doc / explain / env / clean）交给常驻的 `basalt-core daemon`，
+  编译器本体叫 `basalt-core`；一次性的命令（build / run / test / check / bench / fmt / fix / doc / explain / env / clean，给代理的 def / refs / types / symbols / rename / actions / complete）交给常驻的 `basalt-core daemon`，
   没在跑就自己起一个（后台进程，`process.spawn_detached`），闲 10 分钟自己退；`BASALT_DAEMON=0` 或 CI 环境（`CI` 有值）不用它、直接起 `basalt-core`，
   交互的、要终端的、跑很久的（lsp、mcp、debug、fuzz、`run --hot`、test-cases）也直接起。
   - 为什么拆成小客户端：Windows 上建进程时对 exe 的检查和文件大小成正比（同一个程序 0.3 MB 起来 56 ms、尾部垫到 5.3 MB 要 177 ms，

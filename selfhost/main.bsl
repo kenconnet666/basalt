@@ -1,5 +1,6 @@
 // basalt-core：编译器本体（编译器、测试、构建、格式化、语言服务器都在这个程序里；C++ 只留 native/ 的薄层）：
 // build / run / test / bench / fuzz / debug / check / fmt / fix / doc / add / explain / env / clean / test-cases，
+// def / refs / types / symbols / rename / actions / complete（给代理的，同 MCP 的工具：ide/mcp.bsl），
 // lsp / mcp（标准输入输出上的语言服务器、MCP），daemon（常驻的编译器），dump tokens|ast|check|c-import|index|llvm（查编译器自己用）；
 // 不带命令时打用法。用户调的 basalt 是小客户端（daemon/client.bsl）：一次性的命令交给常驻的这个程序、别的直接起它
 import std.io;
@@ -72,6 +73,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "add") return packages.add_cmd(a, argv[2..]);
     if (what == "test-cases") return test_cases.test_cases_cmd(a, argv[2..]);
     if (what == "daemon") return daemon_cmd(a, argv[2..]);
+    if (mcp_server.is_command(what)) return mcp_server.cli(a, what, argv[2..]); // 给代理的：同 MCP 的工具
     if (what != "lsp" and what != "mcp") return usage(argv[0]);
     if (what == "lsp") {
         var server = lsp_server.Server.init(io.blocking(), a);
@@ -142,6 +144,9 @@ fn usage(self_name: []const u8) u8 {
         \\  test-cases [--slow] [--target=t] [path-part…] run tests/cases (lex, syntax, sema, run) and check their expectations
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
+        \\  def | refs | types | symbols | rename | actions | complete FILE:LINE[:COL] …   for agents: the MCP tools on the command line
+        \\                                              (where a name is declared, its uses, types per line, declarations, rename,
+        \\                                              quick fixes and refactorings, completion; run one without arguments for its usage)
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
         \\         --pgo-gen (count branches and calls; the program writes <out-dir>/pgo/*.profraw when it exits)
         \\         --pgo-use=file.profdata|file.profraw|dir (lay out hot and cold code from those counts; a dir's .profraw are merged)
