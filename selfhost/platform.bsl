@@ -160,6 +160,8 @@ pub const Target = struct {
     // C 库有四精度（f128）的数学函数：x86_64 的 glibc 有 sqrtf128 这些；aarch64 的 Linux、安卓（bionic）上 long double 就是四精度，
     // LLVM 调 sqrtl。Windows 的 UCRT / mingw、macOS 的 libSystem 都没有（检查器对 f128 的 #sqrt 这类报错，自己定的：不模拟）
     pub fn has_quad_math(self: Target) bool {
+        // musl 没有 sqrtf128 这些：只有 long double 就是四精度的架构上有（sqrtl）；x86_64 的是 x87 的 80 位、powerpc64le 的是 double
+        if (self.libc == .musl) return self.arch != .x86_64 and self.arch != .powerpc64le;
         return self.os == .linux or self.os == .android;
     }
 

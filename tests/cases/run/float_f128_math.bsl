@@ -1,5 +1,6 @@
 // f128 的数学函数（调 glibc 的 sqrtf128 / sinf128 这类，Windows 上编译时报错：sema/float_f128_math_windows）
 // #only: linux
+// #not: x86_64-linux-musl（x86_64 上 musl 没有四精度的数学函数，只有 glibc 有 sqrtf128 这些）
 // #output: sqrt 1.414213562373095048801688724209698 floor 2 fma 6
 // #output: sin true
 import std.core.io;
