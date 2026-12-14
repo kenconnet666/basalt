@@ -1547,6 +1547,7 @@ pub const Emitter = struct {
 
     // bs_panic(消息, 文件, 行)
     pub fn panic(self: *Emitter, msg: []const u8, s: Span) void {
+        if (self.opts.platform.is_gpu()) return; // GPU：没有运行时可报（syntax.md 第 19.2 节）——失败的那一路只剩 unreachable，同 release 档的未定义行为
         debug.at(self, s);
         const p = self.ptr_t();
         const f = self.runtime("bs_panic", self.void_t(), &.{ p, p, self.int_t(32) }, true);

@@ -400,7 +400,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .len => |b| {
             if (b.ty.data == .gpu_buffer) { // 缓冲的元素个数（OpArrayLength）
                 const h = value(e, b).a.?;
-                const n = e.call_intrinsic("llvm.spv.resource.getdimensions.x", &.{ e.int_t(32), e.api.type_of(h) }, &.{h});
+                const n = e.call_intrinsic("llvm.spv.resource.getdimensions.x", &.{e.api.type_of(h)}, &.{h}); // 只按句柄的类型重载
                 return .{ .a = e.api.build_z_ext(e.b, n, e.usize_t(), "") };
             }
             if (b.ty.data == .array) {
