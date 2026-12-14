@@ -1415,7 +1415,9 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
             io.eprintln($"error: no musl C library for {t.name()} (install musl-dev, or point BASALT_MUSL_SYSROOT at an Alpine root with musl-dev)");
             return false;
         };
-        argv.append_slice(al, &.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}").!, fmt.alloc_print(al, $"-B{m.lib}").!, "-lc" }).!;
+        argv.append_slice(al, &.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}").!, fmt.alloc_print(al, $"-B{m.lib}").! }).!;
+        if (m.unwind) |u| argv.push(al, u).!; // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
+        argv.push(al, "-lc").!;
         if (m.builtins) |b| argv.push(al, b).!;
         if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
     } else {

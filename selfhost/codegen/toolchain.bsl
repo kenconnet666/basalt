@@ -101,10 +101,10 @@ pub fn lldb(a: mem.Allocator, tc: Toolchain, dap: bool) []const u8 {
 var sdk_path: ?[]const u8 = null;
 
 // musl 的目标（…-linux-musl，静态链接）：C 库的头文件、库的目录，clang 自己的头文件（只用 musl 的，不混进 glibc 的 /usr/include），
-// 编译器内建的函数（musl 不带 libgcc：我们的 LLVM 的 compiler-rt，官方包只有 x86_64 的；别的架构用 C 库目录旁边 gcc 的 libgcc.a）。
+// 编译器内建的函数和展开器（musl 不带 libgcc：我们的 LLVM 的 compiler-rt、libunwind，官方包只有 x86_64 的；别的架构用 sysroot 里 gcc 的 libgcc.a、libgcc_eh.a）。
 // BASALT_MUSL_SYSROOT（Alpine 的根目录那样：usr/include、usr/lib）优先；没有时用 Debian / Ubuntu 的 musl-dev（/usr/include/<架构>-linux-musl、
 // /usr/lib/<架构>-linux-musl，只有本机的架构）。找不到 libc.a 时是 null（驱动报错）
-pub const Musl = struct { include: []const u8, lib: []const u8, clang_include: []const u8, builtins: ?[]const u8 };
+pub const Musl = struct { include: []const u8, lib: []const u8, clang_include: []const u8, builtins: ?[]const u8, unwind: ?[]const u8 };
 var musl_found: ?Musl = null;
 
 pub fn musl(t: platform.Target) ?Musl {
@@ -129,6 +129,8 @@ pub fn musl(t: platform.Target) ?Musl {
     const bin = io.path.parent(tc.clang); // clang 的资源目录：bin/../lib/clang/<主版本>
     const res = fmt.alloc_print(g, $"{bin}/../lib/clang/{llvm.version_major}").!;
     var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a").!;
+    var unwind: ?[]const u8 = fmt.alloc_print(g, $"{bin}/../lib/{arch_name}-unknown-linux-gnu/libunwind.a").!;
+    if (blk.stat(unwind.?)) |_| {} else |_| unwind = null;
     if (blk.stat(builtins.?)) |_| {} else |_| {
         builtins = null;
         if (sysroot) |r| { // Alpine：usr/lib/gcc/<三元组>/<版本>/libgcc.a
@@ -139,11 +141,15 @@ pub fn musl(t: platform.Target) ?Musl {
                 for (vers) |vd| {
                     const p = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc.a").!;
                     if (blk.stat(p)) |_| builtins = p else |_| {}
+                    const eh = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc_eh.a").!;
+                    if (unwind == null) {
+                        if (blk.stat(eh)) |_| unwind = eh else |_| {}
+                    }
                 }
             }
         }
     }
-    musl_found = .{ .include = inc, .lib, .clang_include = fmt.alloc_print(g, $"{res}/include").!, .builtins };
+    musl_found = .{ .include = inc, .lib, .clang_include = fmt.alloc_print(g, $"{res}/include").!, .builtins, .unwind };
     return musl_found;
 }
 
