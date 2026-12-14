@@ -1289,19 +1289,20 @@ const StatS390 = struct {
     blocks: i64,
     reserved: [3]i64,
 };
-// mips64（N64）的 glibc 的 struct stat：设备号后面、大小前后各有几个填充的字
+// mips64（N64）的 glibc 的 struct stat（216 字节；照 qemu 里跑 C 打出来的偏移，头文件里的几支对不上）
 const StatMips64 = struct {
     dev: u64,
-    pad1: [3]i64,
+    pad1: [2]u64,
     ino: u64,
     mode: u32,
-    nlink: u32,
+    pad_mode: u32,
+    nlink: u64,
     uid: u32,
     gid: u32,
     rdev: u64,
-    pad2: [2]i64,
+    pad2: u64,
     size: i64,
-    pad3: i64,
+    pad3: u64,
     atime_sec: i64,
     atime_nsec: i64,
     mtime_sec: i64,
@@ -1309,8 +1310,9 @@ const StatMips64 = struct {
     ctime_sec: i64,
     ctime_nsec: i64,
     blksize: i64,
+    pad4: i64,
     blocks: i64,
-    pad5: [14]i64,
+    pad5: [7]i64,
 };
 const StatGeneric = struct {
     dev: u64,
