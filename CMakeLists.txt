@@ -72,7 +72,7 @@ elseif(APPLE)
     # LLVM 官方的 macOS 包同 Linux 的：静态链 LLVM 的库（libbasalt.dylib）；ld64 没有版本脚本，用 -u 把绑定用到的 LLVM C 接口链进来
     # （C 的符号在 Mach-O 里前面多一个下划线），符号照默认的都露出（自举的编译器按名字取）
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
-    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
+    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch PowerPC passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
                                     asmparser frontendopenmp symbolize debuginfodwarf debuginfopdb orcjit)
     target_link_libraries(basalt_lib PRIVATE ${BASALT_LLVM_LIBS})
     file(STRINGS ${CMAKE_SOURCE_DIR}/native/llvm_c_symbols.txt BASALT_LLVM_C)
@@ -81,7 +81,7 @@ elseif(APPLE)
 else()
     # LLVM 官方的 Linux 包（tools/toolchain.sh）没有 libLLVM.so：静态链 LLVM 的库；用包里的 CMake 包算依赖
     find_package(LLVM REQUIRED CONFIG PATHS ${BASALT_LLVM_SDK}/lib/cmake/llvm NO_DEFAULT_PATH)
-    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
+    llvm_map_components_to_libnames(BASALT_LLVM_LIBS X86 AArch64 RISCV LoongArch PowerPC passes coroutines instrumentation ipo coverage profiledata bitwriter irreader
                                     asmparser frontendopenmp symbolize debuginfodwarf debuginfopdb orcjit)
     target_link_libraries(basalt_lib PRIVATE ${BASALT_LLVM_LIBS})
     target_link_options(basalt_lib PRIVATE -fuse-ld=lld) # 包里的 lld：静态链几百个 .a，GNU ld 慢得多

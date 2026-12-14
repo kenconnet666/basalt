@@ -1241,7 +1241,7 @@ extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i
 // Linux（glibc）
 const Timespec = struct { sec: i64, nsec: i64 };
 // struct stat：x86_64 有自己的布局（nlink 在 mode 前面、144 字节）；aarch64 这些新架构用内核通用的（asm-generic/stat.h，128 字节）
-const StatBuf = if (posix.darwin) StatDarwin else if (builtin.arch == "x86_64") StatX86 else StatGeneric;
+const StatBuf = if (posix.darwin) StatDarwin else if (builtin.arch == "x86_64" or builtin.arch == "powerpc64le") StatX86 else StatGeneric; // ppc64 的 struct stat 和 x86_64 的一样
 // macOS 的 struct stat（64 位的 inode，arm64 上只有这一种，144 字节）：时间在大小前面，还有建立时间
 const StatDarwin = struct {
     dev: i32,

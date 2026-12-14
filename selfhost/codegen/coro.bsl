@@ -8,6 +8,8 @@
 帧的头和 LLVM 的 switch 降级一样（#coro_resume / #coro_done / #coro_promise / #coro_destroy 只认它，std.core.co、io 不用改）：
   0：恢复函数（做完了是 null）  8：销毁用的函数（同一个，模式 1）  16：状态号（u32）  promise 在 num.next_multiple_of(24, T 的对齐)，后面是参数和局部变量。
 await 是对称转移：挂起以后 musttail 调子任务的恢复函数，子任务做完同样转回来（两个小函数 co.await.* / co.final.*）。
+经指针的 musttail 做不了的目标（Target.indirect_musttail 是 false：ppc64le 的 ELFv2 调完要恢复 TOC）上改成蹦床：恢复函数返回接下来要跑的帧
+（没有是 null），#coro_resume 循环着跑到没有为止——一长串同步做完的 await 照样不长栈（同 clang 在这样的目标上不加 musttail，但它会长栈）。
 *//
 
 import std.core.fmt;
@@ -58,10 +60,20 @@ pub const Coro = struct {
     final_bb: ?*llvm.BasicBlock = null, // 唯一的最后一次让出点所在的块
 };
 
-// 恢复函数的类型：void (ptr 帧, i32 模式)
+// 恢复函数的类型：void (ptr 帧, i32 模式)；蹦床的目标上返回接下来要跑的帧（ptr，没有是 null）
 fn resume_type(e: *Emitter) *llvm.Type {
     var ps = [_]?*llvm.Type{ e.ptr_t(), e.int_t(32) };
-    return e.api.function_type(e.void_t(), &ps, 2, 0);
+    return e.api.function_type(if (trampoline(e)) e.ptr_t() else e.void_t(), &ps, 2, 0);
+}
+
+// 对称转移做不成跳转、改用蹦床的目标（见文件开头）
+fn trampoline(e: *Emitter) bool {
+    return !e.opts.platform.indirect_musttail();
+}
+
+// 恢复函数返回、没有接下来要跑的
+fn ret_none(e: *Emitter) void {
+    if (trampoline(e)) _ = e.api.build_ret(e.b, e.null_ptr()) else _ = e.api.build_ret_void(e.b);
 }
 
 fn frame_call(e: *Emitter, f: *hir.Function, args: []const ?*llvm.Value) *llvm.Value {
@@ -102,9 +114,9 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     const c = &e.coro.?;
     e.at_end(c.cleanup); // 还帧（带着大小，同 clang 的 operator delete(p, size)）
     _ = frame_call(e, e.w.frame_free.?, &.{ frame, api.build_load2(e.b, e.usize_t(), size, "") });
-    _ = api.build_ret_void(e.b);
+    ret_none(e);
     e.at_end(c.placeholder);
-    _ = api.build_ret_void(e.b);
+    ret_none(e);
     e.at_end(api.get_entry_basic_block(rf).?);
     e.fast = f.fast_math orelse false;
     // 参数：栈槽（拆完在帧里），入口往那里写；体里和局部变量一样用
@@ -259,7 +271,11 @@ fn wrapper(e: *Emitter, pt: *Type, is_final: bool) Callee {
         _ = api.build_ret(e.b, child);
     } else {
         const waiter = api.build_load2(e.b, e.ptr_t(), api.build_struct_gep2(e.b, lt, at(e, api.get_param(f, 1), off), e.field_slot(pt, 1), ""), "");
-        _ = api.build_ret(e.b, api.build_select(e.b, api.build_is_not_null(e.b, waiter, ""), waiter, noop_frame(e), ""));
+        if (trampoline(e)) { // 蹦床：没人等就返回 null（循环停下）
+            _ = api.build_ret(e.b, waiter);
+        } else {
+            _ = api.build_ret(e.b, api.build_select(e.b, api.build_is_not_null(e.b, waiter, ""), waiter, noop_frame(e), ""));
+        }
     }
     if (here) |h| e.at_end(h);
     if (loc != null) api.set_current_debug_location2(e.b, loc);
@@ -275,7 +291,7 @@ fn noop_frame(e: *Emitter) *llvm.Value {
     e.common_attrs(fnv);
     const here = api.get_insert_block(e.b);
     e.at_end(api.append_basic_block_in_context(e.ctx, fnv, "entry"));
-    _ = api.build_ret_void(e.b);
+    ret_none(e);
     if (here) |h| e.at_end(h);
     var fields = [_]?*llvm.Type{ e.ptr_t(), e.ptr_t(), e.int_t(64) };
     const ty = api.struct_type_in_context(e.ctx, &fields, 3, 0);
@@ -336,9 +352,29 @@ pub fn promise_of(e: *Emitter, h: *llvm.Value, t: *Type) *llvm.Value {
 }
 
 fn call_slot(e: *Emitter, h: *llvm.Value, off: u64, mode: u32) void {
-    const f = e.api.build_load2(e.b, e.ptr_t(), at(e, h, off), "");
+    const api = e.api;
+    const f = api.build_load2(e.b, e.ptr_t(), at(e, h, off), "");
     var args = [_]?*llvm.Value{ h, e.i32_const(mode) };
-    _ = e.api.build_call2(e.b, resume_type(e), f, &args, 2, "");
+    const r = api.build_call2(e.b, resume_type(e), f, &args, 2, "");
+    if (!trampoline(e) or mode != 0) return; // 销毁不转移
+    // 蹦床：恢复函数返回了接下来要跑的帧就接着跑它，直到返回 null
+    const from = api.get_insert_block(e.b).?;
+    const check = e.new_block("coro.next");
+    const again = e.new_block("coro.run");
+    const done = e.new_block("coro.ran");
+    e.br(check);
+    e.at_end(check);
+    const n = api.build_phi(e.b, e.ptr_t(), "");
+    _ = e.cond_br(api.build_is_not_null(e.b, n, ""), again, done);
+    e.at_end(again);
+    const g = api.build_load2(e.b, e.ptr_t(), at(e, n, resume_at), "");
+    var args2 = [_]?*llvm.Value{ n, e.i32_const(0) };
+    const r2 = api.build_call2(e.b, resume_type(e), g, &args2, 2, "");
+    e.br(check);
+    var vals = [_]?*llvm.Value{ r, r2 };
+    var blocks = [_]?*llvm.BasicBlock{ from, again };
+    api.add_incoming(n, &vals, &blocks, 2);
+    e.at_end(done);
 }
 
 // 协程里的 return：值写进 promise 的第 0 个字段（任务、流）；生成器没有返回值
@@ -388,16 +424,22 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
         api.instruction_erase_from_parent(slot);
         offsets.put(e.a, slot, off).!;
     }
-    // 占位的 switch：记过状态号了，返回（对称转移的先 musttail 调下一个的恢复函数）
+    // 占位的 switch：记过状态号了，返回（对称转移的先 musttail 调下一个的恢复函数；蹦床的目标上把它返回给 #coro_resume 的循环）
     for (c.points.items) |p| {
         api.position_builder_before(e.b, p.term);
         if (p.next) |n| {
-            const f = api.build_load2(e.b, e.ptr_t(), at(e, n, resume_at), "");
-            var args = [_]?*llvm.Value{ n, e.i32_const(0) };
-            const call = api.build_call2(e.b, resume_type(e), f, &args, 2, "");
-            api.set_tail_call_kind(call, .must_tail);
+            if (trampoline(e)) {
+                _ = api.build_ret(e.b, n);
+            } else {
+                const f = api.build_load2(e.b, e.ptr_t(), at(e, n, resume_at), "");
+                var args = [_]?*llvm.Value{ n, e.i32_const(0) };
+                const call = api.build_call2(e.b, resume_type(e), f, &args, 2, "");
+                api.set_tail_call_kind(call, .must_tail);
+                _ = api.build_ret_void(e.b);
+            }
+        } else {
+            ret_none(e);
         }
-        _ = api.build_ret_void(e.b);
         api.instruction_erase_from_parent(p.term);
     }
     api.delete_basic_block(c.placeholder);

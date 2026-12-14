@@ -778,6 +778,15 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     const is_cv = e.data == .call_value;
     if (is_cv and e.data.call_value.closure) return tail_fail(b, bn, span, "can't go through an 'Fn' value: calling it passes its context first, so it never matches this function's parameters (use a '*fn', e.g. a dispatch table of '*fn')");
     if ((!is_call and !is_cv) or (is_call and e.data.call.callee.is_extern)) return tail_fail(b, bn, span, "calls a basalt function directly or through a '*fn' (not a C function or an interface method)");
+    // powerpc64le（ELFv2）：只有共用一个 TOC 的直接调用（同一个模块里的函数）变得成跳转——经 *fn 的、别的模块里的，调完要恢复调用方的 TOC（r2），
+    // LLVM 做不了 musttail 会在生成时整个崩掉；在这里就报（2026-12-14）
+    if (b.x.c.w.opts.target.arch == .powerpc64le) {
+        const why: ?[]const u8 = if (is_cv and !b.x.c.w.opts.target.indirect_musttail()) "through a '*fn'" else if (is_call and hir.emit_unit(e.data.call.callee) != hir.emit_unit(func)) "to a function in another module" else null;
+        if (why) |w| {
+            rep(b, "S033", bn.span, $"'#tail' {w} isn't possible on powerpc64le: the caller has to restore its TOC (r2) after such a call, so it can't become a jump");
+            return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
+        }
+    }
     const it_t = if (is_call) e.data.call.callee.ty.? else e.data.call_value.lowered;
     const it = it_t.data.function;
     var same = it.ret == me.ret and it.params.len == me.params.len;

@@ -74,6 +74,8 @@
 - 帧的头同 LLVM 的 switch 降级（0：恢复函数，做完了是 null；8：销毁函数；16：状态号；promise 在 `align_up(24, 对齐)`），
   `#coro_resume` / `#coro_done` / `#coro_promise` / `#coro_destroy` 只认它，`std.core.co`、`io` 的代码没改。
 - 对称转移照旧：恢复函数的签名都是 `void (ptr, i32)`，`musttail` 一个接一个，await 链多深栈都不变深。
+  经指针的 `musttail` 做不了的目标（`Target.indirect_musttail`：ppc64le 的 ELFv2 在 POWER8 上调完要恢复 TOC）改成蹦床（自己定的，2026-12-14）：
+  恢复函数是 `ptr (ptr, i32)`、返回接下来要跑的帧（没有是 null），`#coro_resume` 循环着跑到 null——同样不长栈（clang 在这样的目标上只是不加 musttail，会长栈）。
 - 先做简单的：所有栈槽都进帧（不做活跃变量分析），帧比 CoroSplit 排的大一些；比 16 大的对齐按 16 排（`frame_alloc` 给的）。
 - 丢了的两个优化（以后补，plan.md 记着）：生成器当场消费时 CoroElide 把帧的分配消掉、整个内联进循环；紧跟着调用就 `await` 的子任务，
   帧放进父任务的帧（`coro_elide_safe`，以前每次 0 个分配）。现在每个协程从 `frame_alloc` 要一块（线程自己的堆，按大小分档）。

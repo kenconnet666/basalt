@@ -542,6 +542,8 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.__gregs[2]; // x2 是 sp（glibc 的 REG_SP）
 #elif defined(__loongarch__)
     return (uintptr_t)uc->uc_mcontext.__gregs[3]; // r3 是 sp
+#elif defined(__powerpc64__)
+    return (uintptr_t)uc->uc_mcontext.gp_regs[1]; // r1 是 sp
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
@@ -874,6 +876,80 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     s[1] = (uint64_t)(uintptr_t)fn; // s1
     s[2] = (uint64_t)(uintptr_t)arg; // s2
     s[10] = (uint64_t)(uintptr_t)bs_ctx_start; // ra：第一次切进来 ret 到跳板；fp（s[9]）是 0
+    return s;
+}
+#elif defined(__powerpc64__) && defined(_CALL_ELF) && _CALL_ELF == 2
+// PPC64 的 ELFv2（Linux 的 ppc64le）：被调用方保存的是 r14～r31、f14～f31、v20～v31、cr2～cr4、LR 和 r2（TOC）。
+// 切换的帧和 bs_jmp_save 的缓冲同一个布局（544 字节，16 对齐：stvx / lvx 按 16 字节截地址），从低到高：
+// 0～31 ELFv2 的帧头（0 是回链），32～175 r14～r31，176～319 f14～f31，320 LR，328 CR，336 TOC，344 sp（只有缓冲用），352～543 v20～v31。
+// 第一次切进去 blr 到跳板 bs_ctx_start（r14 = fn，r15 = arg；ELFv2 间接调用时 r12 要是被调的地址）。自己定的（2026-12-14，移植中：qemu 里跑）
+#define BS_PPC_SAVE(b) \
+    "  mflr 0\n  std 0, 320(" b ")\n  mfcr 0\n  std 0, 328(" b ")\n  std 2, 336(" b ")\n" \
+    "  std 14, 32(" b ")\n  std 15, 40(" b ")\n  std 16, 48(" b ")\n  std 17, 56(" b ")\n  std 18, 64(" b ")\n  std 19, 72(" b ")\n" \
+    "  std 20, 80(" b ")\n  std 21, 88(" b ")\n  std 22, 96(" b ")\n  std 23, 104(" b ")\n  std 24, 112(" b ")\n  std 25, 120(" b ")\n" \
+    "  std 26, 128(" b ")\n  std 27, 136(" b ")\n  std 28, 144(" b ")\n  std 29, 152(" b ")\n  std 30, 160(" b ")\n  std 31, 168(" b ")\n" \
+    "  stfd 14, 176(" b ")\n  stfd 15, 184(" b ")\n  stfd 16, 192(" b ")\n  stfd 17, 200(" b ")\n  stfd 18, 208(" b ")\n  stfd 19, 216(" b ")\n" \
+    "  stfd 20, 224(" b ")\n  stfd 21, 232(" b ")\n  stfd 22, 240(" b ")\n  stfd 23, 248(" b ")\n  stfd 24, 256(" b ")\n  stfd 25, 264(" b ")\n" \
+    "  stfd 26, 272(" b ")\n  stfd 27, 280(" b ")\n  stfd 28, 288(" b ")\n  stfd 29, 296(" b ")\n  stfd 30, 304(" b ")\n  stfd 31, 312(" b ")\n" \
+    "  li 0, 352\n  stvx 20, " b ", 0\n  li 0, 368\n  stvx 21, " b ", 0\n  li 0, 384\n  stvx 22, " b ", 0\n  li 0, 400\n  stvx 23, " b ", 0\n" \
+    "  li 0, 416\n  stvx 24, " b ", 0\n  li 0, 432\n  stvx 25, " b ", 0\n  li 0, 448\n  stvx 26, " b ", 0\n  li 0, 464\n  stvx 27, " b ", 0\n" \
+    "  li 0, 480\n  stvx 28, " b ", 0\n  li 0, 496\n  stvx 29, " b ", 0\n  li 0, 512\n  stvx 30, " b ", 0\n  li 0, 528\n  stvx 31, " b ", 0\n"
+#define BS_PPC_LOAD(b) \
+    "  ld 0, 320(" b ")\n  mtlr 0\n  ld 0, 328(" b ")\n  mtcrf 0x38, 0\n  ld 2, 336(" b ")\n" \
+    "  ld 14, 32(" b ")\n  ld 15, 40(" b ")\n  ld 16, 48(" b ")\n  ld 17, 56(" b ")\n  ld 18, 64(" b ")\n  ld 19, 72(" b ")\n" \
+    "  ld 20, 80(" b ")\n  ld 21, 88(" b ")\n  ld 22, 96(" b ")\n  ld 23, 104(" b ")\n  ld 24, 112(" b ")\n  ld 25, 120(" b ")\n" \
+    "  ld 26, 128(" b ")\n  ld 27, 136(" b ")\n  ld 28, 144(" b ")\n  ld 29, 152(" b ")\n  ld 30, 160(" b ")\n  ld 31, 168(" b ")\n" \
+    "  lfd 14, 176(" b ")\n  lfd 15, 184(" b ")\n  lfd 16, 192(" b ")\n  lfd 17, 200(" b ")\n  lfd 18, 208(" b ")\n  lfd 19, 216(" b ")\n" \
+    "  lfd 20, 224(" b ")\n  lfd 21, 232(" b ")\n  lfd 22, 240(" b ")\n  lfd 23, 248(" b ")\n  lfd 24, 256(" b ")\n  lfd 25, 264(" b ")\n" \
+    "  lfd 26, 272(" b ")\n  lfd 27, 280(" b ")\n  lfd 28, 288(" b ")\n  lfd 29, 296(" b ")\n  lfd 30, 304(" b ")\n  lfd 31, 312(" b ")\n" \
+    "  li 0, 352\n  lvx 20, " b ", 0\n  li 0, 368\n  lvx 21, " b ", 0\n  li 0, 384\n  lvx 22, " b ", 0\n  li 0, 400\n  lvx 23, " b ", 0\n" \
+    "  li 0, 416\n  lvx 24, " b ", 0\n  li 0, 432\n  lvx 25, " b ", 0\n  li 0, 448\n  lvx 26, " b ", 0\n  li 0, 464\n  lvx 27, " b ", 0\n" \
+    "  li 0, 480\n  lvx 28, " b ", 0\n  li 0, 496\n  lvx 29, " b ", 0\n  li 0, 512\n  lvx 30, " b ", 0\n  li 0, 528\n  lvx 31, " b ", 0\n"
+__asm__(".text\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, @function\n.p2align 4\nbs_ctx_switch:\n" // r3 = void **from（存自己的栈顶），r4 = void *to
+        "  stdu 1, -544(1)\n"
+        BS_PPC_SAVE("1")
+        "  std 1, 0(3)\n"
+        "  mr 1, 4\n"
+        BS_PPC_LOAD("1")
+        "  addi 1, 1, 544\n"
+        "  blr\n"
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, @function\n.p2align 4\nbs_ctx_start:\n" // r14 = fn，r15 = arg
+        "  .cfi_startproc\n"
+        "  .cfi_undefined 65\n" // LR：回溯到这里停
+        "  mr 3, 15\n"
+        "  mr 12, 14\n"
+        "  mtctr 12\n"
+        "  bctrl\n"
+        "  trap\n"
+        "  .cfi_endproc\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
+        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 4\nbs_jmp_save:\n" // r3 = 16 对齐的 uint64_t buf[BS_JMP_WORDS]
+        BS_PPC_SAVE("3")
+        "  std 1, 344(3)\n"
+        "  li 3, 0\n"
+        "  blr\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 4\nbs_jmp_restore:\n" // r3 = buf
+        BS_PPC_LOAD("3")
+        "  ld 1, 344(3)\n"
+        "  li 3, 1\n"
+        "  blr\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    // 切进去以后 r1 = top - 64：跳板的帧头（被调的往里存 LR）在它上面；回链是 0（回溯到这里停）
+    uint64_t *s = (uint64_t *)(top - 64 - 544);
+    memset(s, 0, 64 + 544);
+    s[32 / 8] = (uint64_t)(uintptr_t)fn; // r14
+    s[40 / 8] = (uint64_t)(uintptr_t)arg; // r15
+    s[320 / 8] = (uint64_t)(uintptr_t)bs_ctx_start; // LR：第一次切进来 blr 到跳板
+    uint64_t toc;
+    __asm__("mr %0, 2" : "=r"(toc));
+    s[336 / 8] = toc;
     return s;
 }
 #elif defined(_WIN32)
@@ -1317,9 +1393,14 @@ void bs_test_free(void *state, uint8_t *p, size_t size, size_t align) { bs_debug
 // panic 时跳回 bs_test_call：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
 // panic 可能发生在有栈协程的栈上：mingw 的 longjmp 会从协程的栈往主栈展开、查出栈不对（0xC0000028），
 // __builtin_longjmp 又不恢复 rbx / rsi 这些；Windows 上连 TEB 里的栈范围一起换回主栈的（切进协程时换过）
-[[gnu::returns_twice]] int bs_jmp_save(uint64_t buf[35]);
-[[noreturn]] void bs_jmp_restore(uint64_t buf[35]);
-static _Thread_local uint64_t bs_test_jmp[35];
+#if defined(__powerpc64__)
+#define BS_JMP_WORDS 68 // 544 字节：带 v20～v31
+#else
+#define BS_JMP_WORDS 35
+#endif
+[[gnu::returns_twice]] int bs_jmp_save(uint64_t buf[BS_JMP_WORDS]);
+[[noreturn]] void bs_jmp_restore(uint64_t buf[BS_JMP_WORDS]);
+static _Thread_local _Alignas(16) uint64_t bs_test_jmp[BS_JMP_WORDS];
 static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试：panic 时跳回 bs_test_call，这个测试算失败、别的照跑
 
 // ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台退出码是 1（用例照它查）。不开 ASan 时没人读它

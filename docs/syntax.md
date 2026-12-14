@@ -1420,7 +1420,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#branch_hint(.likely / .unlikely / .cold / .unpredictable)` | 分支体的第一句：这一支多半走 / 不太走 / 几乎不走 / 猜不准（第 11 节） | 条件上的 `llvm.expect`、switch 的 `!prof` 权重 |
 | `#is_constant(x)` | 优化以后 `x` 是不是常量（是就走快路径；两条路结果要一样） | `llvm.is.constant` |
 | `#prefetch(p, .{ .rw = .read, .locality = 3 })` | 预取（只是提示；p 是指针，选项都可以不写：默认读、locality 3） | `llvm.prefetch` |
-| `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了）。也能经 `*fn`（分派表 `return #tail ops[op](vm, pc)`，第十批）：参数和返回值只能是 32 / 64 位的整数、浮点、指针、底下是这些的枚举——C 和 basalt 传法一样，普通函数当 `*fn` 时不套转接函数；`Fn` 不行（调它先传上下文，原型对不上） | `musttail`（C 保证不了） |
+| `return #tail f(x);` | 保证尾调用，debug 档也不长栈；解释器的分派、状态机用。要求（对不上是编译错误 S011）：直接调 basalt 的函数、参数和返回类型和调用方的一样、不按地址传（结构体、数组传指针）、这时没有要跑的 defer；实参里不要传局部变量的地址（被调的跑时调用方的栈帧已经没了）。也能经 `*fn`（分派表 `return #tail ops[op](vm, pc)`，第十批）：参数和返回值只能是 32 / 64 位的整数、浮点、指针、底下是这些的枚举——C 和 basalt 传法一样，普通函数当 `*fn` 时不套转接函数；`Fn` 不行（调它先传上下文，原型对不上）。powerpc64le 上只能直接调同一个模块里的函数（经 `*fn` 的、调别的模块里的报 S033：ELFv2 调完要恢复 TOC） | `musttail`（C 保证不了） |
 | `#return_address()` / `#frame_address()` | 返回地址 / 帧地址 | `llvm.returnaddress` / `frameaddress` |
 | `#trap()` / `#breakpoint()` | 立刻终止 / 停在调试器里 | `llvm.trap` / `llvm.debugtrap` |
 | `#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` | 位操作 | `llvm.bitreverse` / `bswap` / `fshl` / `fshr` |
@@ -2676,7 +2676,7 @@ IR 要点（[llvm.md](llvm.md) 第 2 节；用户 2026-12-13 定前端自己降�
 - 一个协程生成两个函数：恢复函数 `f.resume(帧, 模式)`（体照常生成，生成完拆：跨块的值和 phi 降成栈槽、栈槽挪进帧、让出点换成“记下状态号、返回”、
   入口按 状态号 × 2 + 模式 分派）和入口 `f(参数)`（按常量大小要帧、填头和参数、句柄写进返回值，不跑体）。`-O0` / `-O2` 拆的样子一样。
 - 帧的头：恢复函数（做完了是 null）、销毁函数、状态号，promise 在 `align_up(24, 对齐)`，后面是参数和局部变量；帧的大小编译时就定了（入口按常量分配）。
-- `await` 用对称转移：挂起以后 `musttail` 调子任务的恢复函数，子任务做完同样转回来，一个接一个恢复时栈不会越来越深。
+- `await` 用对称转移：挂起以后 `musttail` 调子任务的恢复函数，子任务做完同样转回来，一个接一个恢复时栈不会越来越深（powerpc64le 上是蹦床：恢复函数返回下一个、`#coro_resume` 循环着跑，llvm.md 第 2 节）。
 - 调试器里协程体照常按 `.bsl` 的行断点，局部变量的调试信息跟着挪进帧（`#dbg_declare` 指着帧上的地址）。
 - 跨让出访问 `threadlocal` 经 `llvm.threadlocal.address`（第 3 节）。
 

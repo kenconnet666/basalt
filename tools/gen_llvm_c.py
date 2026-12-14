@@ -21,7 +21,7 @@ KEYWORDS = set("and as async await break catch comptime const continue defer dis
                "false fn for if import inline interface null opaque or orelse pub return struct switch threadlocal true try "
                "undefined union unreachable var while yield type test".split())
 
-OPTIONAL_TARGETS = ("RISCV", "LoongArch")
+OPTIONAL_TARGETS = ("RISCV", "LoongArch", "PowerPC")
 optional = set()  # 取不到也行的函数（字段是 ?*fn，load 不因为它失败）
 
 

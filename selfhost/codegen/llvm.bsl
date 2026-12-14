@@ -647,7 +647,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（954 个）
+// ---------------------------------------------------------------- 函数（960 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -1604,6 +1604,12 @@ pub const Api = struct {
     initialize_loong_arch_asm_printer: ?*fn () void,
     initialize_loong_arch_asm_parser: ?*fn () void,
     initialize_loong_arch_disassembler: ?*fn () void,
+    initialize_power_pc_target_info: ?*fn () void,
+    initialize_power_pc_target: ?*fn () void,
+    initialize_power_pc_target_mc: ?*fn () void,
+    initialize_power_pc_asm_printer: ?*fn () void,
+    initialize_power_pc_asm_parser: ?*fn () void,
+    initialize_power_pc_disassembler: ?*fn () void,
 
     // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null
     pub fn load(lib: *const c.Library) ?Api {
@@ -2562,6 +2568,12 @@ pub const Api = struct {
             .initialize_loong_arch_asm_printer = lib.symbol(*fn () void, "LLVMInitializeLoongArchAsmPrinter"),
             .initialize_loong_arch_asm_parser = lib.symbol(*fn () void, "LLVMInitializeLoongArchAsmParser"),
             .initialize_loong_arch_disassembler = lib.symbol(*fn () void, "LLVMInitializeLoongArchDisassembler"),
+            .initialize_power_pc_target_info = lib.symbol(*fn () void, "LLVMInitializePowerPCTargetInfo"),
+            .initialize_power_pc_target = lib.symbol(*fn () void, "LLVMInitializePowerPCTarget"),
+            .initialize_power_pc_target_mc = lib.symbol(*fn () void, "LLVMInitializePowerPCTargetMC"),
+            .initialize_power_pc_asm_printer = lib.symbol(*fn () void, "LLVMInitializePowerPCAsmPrinter"),
+            .initialize_power_pc_asm_parser = lib.symbol(*fn () void, "LLVMInitializePowerPCAsmParser"),
+            .initialize_power_pc_disassembler = lib.symbol(*fn () void, "LLVMInitializePowerPCDisassembler"),
         };
     }
 };
