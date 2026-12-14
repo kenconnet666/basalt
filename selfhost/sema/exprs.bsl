@@ -637,7 +637,7 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const target = b.x.c.w.opts.target;
     if (!target.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
         const instead = if (target.arch == .x86_64) "f80 or f64" else "f64";
-        rep(b, "S002", bin.op_span, $"'**' on f128 calls the C library's powf128, which {target.os_label()} doesn't have (glibc does); compute in {instead}, or use an integer exponent");
+        rep(b, "S002", bin.op_span, $"'**' on f128 calls the C library's powf128, which {target.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}, or use an integer exponent");
         return error_expr(b, n.span);
     }
     y = if (x.ty.data == .vector) broadcast(b, y, x.ty) else coerce(b, y, x.ty);
