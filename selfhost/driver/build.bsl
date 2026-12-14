@@ -244,7 +244,16 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
         return .{ .ok = false };
     }
     if (opts.check_only) return .{ .ok = true };
-    if (!p.tests and w.main == null) {
+    if (opts.target.is_gpu()) { // GPU 的模块：入口是 @kernel，没有 main（syntax.md 第 19.2 节）
+        var kernels: usize = 0;
+        for (w.functions.items) |f| {
+            if (f.kernel != null) kernels += 1;
+        }
+        if (w.main != null or kernels == 0) {
+            io.eprintln(if (w.main != null) $"error: {input}: a GPU module's entry points are '@kernel' functions, not main" else $"error: {input} has no '@kernel' function (a GPU module's entry point)");
+            return .{ .ok = false };
+        }
+    } else if (!p.tests and w.main == null) {
         io.eprintln($"error: {input} has no 'pub fn main() void'");
         return .{ .ok = false };
     }
