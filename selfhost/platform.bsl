@@ -121,7 +121,7 @@ pub const Target = struct {
             .s390x => "-march=z13",
             .mips64el => "-march=mips64r2",
             .i686 => "-march=pentium4",
-            .armv7 => "-march=armv7-a", // gnueabihf 的 clang 默认 vfpv3-d16、硬浮点
+            .armv7 => "-mfpu=vfpv3-d16", // 三元组定了 ARMv7-A；clang 的 armv7-a 默认带 NEON（向量的传法跟着变），按 Debian armhf 的基线关掉
         };
     }
 
@@ -412,7 +412,7 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &pentium4, .vector_bits = 128 };
         },
         .armv7 => { // 没有 NEON：向量拆成 VFP 的标量算（#lanes 按 64 位的 D 寄存器）
-            if (name == "generic" or name == "armv7-a") return .{ .name = "generic", .flag = "-march=armv7-a", .features = &armv7a, .vector_bits = 64 };
+            if (name == "generic" or name == "armv7-a") return .{ .name = "generic", .flag = "-mfpu=vfpv3-d16", .features = &armv7a, .vector_bits = 64 };
             return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &armv7a, .vector_bits = 64 };
         },
     }
