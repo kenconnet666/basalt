@@ -16,9 +16,8 @@
 BS_ERR_TRACE_BEGIN() / BS_ERR_TRACE()、BS_ZONE("名字")。
 还没做：printf 式的 C 日志宏（C 这边先自己格式化好再调 bs_log；C++ 的 bs::log 带格式化）。
 *//
-import builtin;
 import std.core.c;
-import std.sys.posix;
+import std.sys;
 import std.io;
 import std.diag.log;
 import std.core.mem;
@@ -251,29 +250,8 @@ export fn bs_io_sleep(fs: io.Io, ns: u64) i64 {
 事件版交给常驻线程用系统的 poll / WSAPoll 等（等的协程让出，不卡循环）；libcurl 的 multi socket、c-ares、libpq 的异步接口接它
 *//
 export fn bs_io_poll(fs: io.Io, fd: i64, events: i16, timeout_ms: i32) i32 {
-    return io.run_blocking(fs, poll_one, .{ fd, events, timeout_ms });
+    return io.run_blocking(fs, sys.poll_one, .{ fd, events, timeout_ms });
 }
-
-fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
-    if (builtin.os == .windows) {
-        var p = WinPollFd{ .fd = fd as u64, .events, .revents = 0 };
-        const r = WSAPoll(&p, 1, timeout_ms);
-        if (r < 0) return -1;
-        return if (r == 0) 0 else p.revents as i32;
-    } else {
-        var p = PollFd{ .fd = fd as i32, .events, .revents = 0 };
-        while (true) {
-            const r = poll(&p, 1, timeout_ms);
-            if (r >= 0) return if (r == 0) 0 else p.revents as i32;
-            if (posix.errno() != posix.eintr) return -1; // EINTR：再等
-        }
-    }
-}
-
-const WinPollFd = struct { fd: u64, events: i16, revents: i16 }; // WSAPOLLFD（SOCKET 是 64 位）
-const PollFd = struct { fd: i32, events: i16, revents: i16 }; // struct pollfd
-extern fn WSAPoll(fds: *WinPollFd, n: u32, timeout: i32) i32;
-extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
 
 // ---------------------------------------------------------------- 任务（进程只有一个任务池）
 

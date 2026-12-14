@@ -19,7 +19,7 @@ Windows 上 stat 一个文件要 0.3～0.4 ms、开一个读一个 0.6～0.7 ms�
 - 不加锁：查询只给一个线程用（监视的线程只动代数）；监视的线程跟着进程（deinit 不停它们，常驻的服务一直用到退出）
 *//
 
-import builtin;
+import .path.{case_insensitive};
 import std.core.mem;
 import std.heap;
 import std.core.fmt;
@@ -229,7 +229,7 @@ fn comparable(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     const out = try mem.dupe(a, u8, p);
     for (out) |*c| {
         if (c.* == '\\') c.* = '/';
-        if (builtin.os == .windows and c.* >= 'A' and c.* <= 'Z') c.* += 'a' - 'A';
+        if (case_insensitive and c.* >= 'A' and c.* <= 'Z') c.* += 'a' - 'A';
     }
     var n = out.len;
     while (n > 1 and out[n - 1] == '/') n -= 1;
@@ -242,7 +242,7 @@ fn under(path: []const u8, dir: []const u8) bool {
     for (dir, 0..) |d, i| {
         var c = path[i];
         if (c == '\\') c = '/';
-        if (builtin.os == .windows and c >= 'A' and c <= 'Z') c += 'a' - 'A';
+        if (case_insensitive and c >= 'A' and c <= 'Z') c += 'a' - 'A';
         if (c != d) return false;
     }
     return path.len == dir.len or path[dir.len] == '/' or path[dir.len] == '\\';

@@ -15,7 +15,6 @@
   改动不会改到正在用的那份（自己定的：比引用计数、不可变的绳子简单，文档一般几十 KB，拷一份很快）。
 *//
 
-import builtin;
 import std.io;
 import std.core.mem;
 import std.core.text;
@@ -267,7 +266,7 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
     var rest = uri;
     if (rest.len >= 7 and rest[0..7] == "file://") rest = rest[7..];
     // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
-    if (builtin.os == .windows and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and rest[2..5] == "%3A"))) rest = rest[1..];
+    if (io.path.drive_letters and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and rest[2..5] == "%3A"))) rest = rest[1..];
     var out: List(u8) = .{};
     errdefer out.deinit(a);
     var i: usize = 0;
@@ -285,7 +284,7 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
         try out.push(a, c);
     }
     // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
-    if (builtin.os == .windows and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
+    if (io.path.drive_letters and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
     return out.to_owned_slice(a);
 }
 
@@ -369,7 +368,7 @@ test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
-    if (builtin.os == .windows) {
+    if (io.path.drive_letters) {
         try #expect(try uri_to_path(a, "file:///C:/x/a%20b.bsl") == "C:/x/a b.bsl");
         try #expect(try uri_to_path(a, "file:///c%3A/x/y.bsl") == "C:/x/y.bsl");
         try #expect(try uri_to_path(a, "file:///c:/x/y.bsl") == "C:/x/y.bsl");

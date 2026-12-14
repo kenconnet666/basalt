@@ -22,6 +22,10 @@ const windows = builtin.os == .windows;
 pub const exe_suffix: []const u8 = if (windows) ".exe" else "";
 pub const dll_suffix: []const u8 = if (windows) ".dll" else if (builtin.os == .macos) ".dylib" else ".so";
 pub const list_sep: []const u8 = if (windows) ";" else ":";
+// 路径的语义：文件系统按不分大小写比（Windows；macOS 的 APFS 默认也不分，但可以建分大小写的卷，按字节比更稳——自己定的）、
+// 绝对路径开头有盘符（C:/…）
+pub const case_insensitive = windows;
+pub const drive_letters = windows;
 
 pub fn is_sep(c: u8) bool {
     return c == '/' or (windows and c == '\\');

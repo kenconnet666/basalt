@@ -1,10 +1,27 @@
 // std.sys 的系统部分（index.bsl 用）：Linux、macOS、安卓（Windows 的在 sys_os.windows.bsl）
 
 import std.core.c;
+import .posix;
 
 pub fn os_yield() void {
     _ = sched_yield();
 }
+
+// 拿 n 个随机字节：拿到的个数（被信号打断时是 0），失败是负的
+pub fn os_random(buf: [*]u8, n: usize) isize {
+    return posix.random(buf, n);
+}
+
+pub fn os_poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
+    var p = PollFd{ .fd = fd as i32, .events, .revents = 0 };
+    while (true) {
+        const r = poll(&p, 1, timeout_ms);
+        if (r >= 0) return if (r == 0) 0 else p.revents as i32;
+        if (posix.errno() != posix.eintr) return -1; // EINTR：再等
+    }
+}
+
+const PollFd = struct { fd: i32, events: i16, revents: i16 }; // struct pollfd
 
 // dlopen 带 RTLD_NOW：缺符号这时就报（依赖照 RUNPATH / LD_LIBRARY_PATH 找）
 pub fn os_lib_open(path: []const u8) LibraryError!*anyopaque {
@@ -30,6 +47,7 @@ pub fn os_lib_close(h: *anyopaque) void {
 }
 
 extern fn sched_yield() i32;
+extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
 extern fn dlopen(name: [*]const u8, flags: i32) ?*anyopaque;
 extern fn dlsym(h: *anyopaque, name: [*:0]const u8) ?*anyopaque;
 extern fn dlclose(h: *anyopaque) i32;

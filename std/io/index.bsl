@@ -5,9 +5,8 @@ Io 接口、阻塞版和文件在 fs.bsl，网络在 net.bsl，子进程在 proc
 系统的密码学安全的随机数是 io.random_bytes（std.crypto 的 random_bytes 就是它）。
 *//
 
-import builtin;
 import std.core.fmt;
-import std.sys.posix;
+import std.sys;
 
 pub import std.core.io.{Error, Writer, Reader, BufferedWriter, BufferedReader, BytesReader, FixedWriter, ListWriter};
 pub import .fs.{Io, File, TempDir, LockKind, Stat, DirEntry, OpenOptions, FsError, SpawnError, Canceled, Blocking, blocking, read_file, write_file, write_atomic, exists, is_dir, is_file, walk, free_walk, WalkEntry, free_dir, run_blocking};
@@ -77,24 +76,10 @@ pub fn stdin() Reader {
     return &stdin_state as Reader;
 }
 
-// 操作系统的密码学安全的随机数填满 buf：Windows 的 RtlGenRandom，别的系统经 std.sys.posix.random（Linux / 安卓的 getrandom、
-// macOS 的 getentropy）。拿不到就停：没有随机数什么都不安全（2026-12-13 移植 macOS 时从 std.crypto 挪过来的）
+// 操作系统的密码学安全的随机数填满 buf（同 std.sys.random_bytes：按系统的实现在那里）。拿不到就停：没有随机数什么都不安全
 pub fn random_bytes(buf: []u8) void {
-    var done: usize = 0;
-    while (done < buf.len) {
-        const n = #min(buf.len - done, 1 << 20);
-        if (builtin.os == .windows) {
-            if (RtlGenRandom(buf.ptr + done, n as u32) == 0) #panic("io.random_bytes: RtlGenRandom failed");
-            done += n;
-        } else {
-            const got = posix.random(buf.ptr + done, n);
-            if (got < 0) #panic("io.random_bytes: the system's random numbers failed");
-            done += got as usize; // 被信号打断时是 0：再来
-        }
-    }
+    sys.random_bytes(buf);
 }
-
-@link_name("SystemFunction036") extern fn RtlGenRandom(buf: [*]u8, len: u32) u8;
 
 // 打到标准输出，不换行：io.print($"共 {n} 项\n")、io.print("abc")；写不进去时不往上交（同 Zig 的 std.debug.print）
 pub inline fn print(s: fmt.Interp) void {

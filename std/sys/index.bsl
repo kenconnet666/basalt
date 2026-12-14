@@ -16,6 +16,24 @@ pub fn yield_cpu() void {
     os_yield();
 }
 
+// 操作系统的密码学安全的随机数填满 buf：Windows 的 RtlGenRandom，别的系统经 posix.random（Linux / 安卓的 getrandom、
+// macOS 的 getentropy）。拿不到就停：没有随机数什么都不安全
+pub fn random_bytes(buf: []u8) void {
+    var done: usize = 0;
+    while (done < buf.len) {
+        const n = #min(buf.len - done, 1 << 20);
+        const got = os_random(buf.ptr + done, n);
+        if (got < 0) #panic("sys.random_bytes: the system's random numbers failed");
+        done += got as usize; // 被信号打断时是 0：再来
+    }
+}
+
+// 等一个套接字 / fd 可读可写（events 同 poll 的 POLLIN / POLLOUT 这些，超时 timeout_ms，-1 一直等），返回发生了的 events
+// （0 是超时，负的是出错）；被信号打断时接着等。阻塞调用的线程：协程里经 io.run_blocking 交给常驻线程
+pub fn poll_one(fd: i64, events: i16, timeout_ms: i32) i32 {
+    return os_poll_one(fd, events, timeout_ms);
+}
+
 const Stderr = struct {
     pub fn write(self: *Stderr, bytes: []const u8) io.Error!void {
         _ = self;
