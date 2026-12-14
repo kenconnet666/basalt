@@ -16,6 +16,7 @@ import ..syntax.doc;
 import ..syntax.lexer;
 import ..sema.checker.{Span, Diag, warning_kind, warning_kinds};
 import ..sema.code_index.{Ref, Decl, SymbolKind};
+import ..sema.types;
 import .analysis.{Analysis, diagnostic};
 import .lang_docs;
 
@@ -221,6 +222,27 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a).! } }, .range = an.range(at, enc) };
 }
 
+// 一个类型的内存布局（悬停时写在轮廓里）：头一行“大小、对齐（按哪个目标）”，结构体的字段各一句“偏移、大小”（按源码里字段的先后）；
+// 同 #size_of / #offset_of 按分析的目标算。泛型的模板（没有具体的类型）、按位紧排的字段不写
+const TypeLayout = struct { head: []const u8, fields: []const []const u8 };
+
+fn layout_of(an: *const Analysis, a: mem.Allocator, decl: Span) ?TypeLayout {
+    if (decl.unit >= an.w.mods.len) return null;
+    const m = &an.w.mods[decl.unit];
+    const i = m.syms.get(an.span_text(decl)) orelse return null;
+    const t = m.symbols.items[i].ty orelse return null;
+    const lay = &an.tt.layout;
+    const size = types.type_size(lay, t);
+    const head = fmt.alloc_print(a, $"{size} byte{if (size == 1) "" else "s"}, align {types.type_align(lay, t)} ({an.w.opts.target.name()})").!;
+    if (t.data != .struct_) return .{ .head, .fields = &.{} };
+    const st = t.data.struct_;
+    const notes = mem.alloc(a, []const u8, st.fields.items.len).!;
+    for (st.fields.items, 0..) |f, k| {
+        notes[k] = if (st.backing != null) fmt.alloc_print(a, $"bits {st.bit_offset.items[k]}…").! else fmt.alloc_print(a, $"@{types.field_offset(lay, st, k)}, {types.type_size(lay, f.ty)}").!;
+    }
+    return .{ .head, .fields = notes };
+}
+
 fn is_type_kind(k: SymbolKind) bool {
     return k == .struct_ or k == .enum_ or k == .union_ or k == .interface_;
 }
@@ -253,8 +275,13 @@ fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     }
     const max = 40;
     var out: List(u8) = .{};
+    const lay = layout_of(an, a, decl); // 大小、对齐、字段的偏移（同 rust-analyzer 的悬停）
+    if (lay) |l| out.append_slice(a, fmt.alloc_print(a, $"// {l.head}\n").!).!;
     out.append_slice(a, text[node.span.begin .. value.span.begin + brace + 1]).!; // pub const Color = enum(u8) {
-    for (lines.items[0..#min(lines.items.len, max)]) |l| out.append_slice(a, fmt.alloc_print(a, $"\n    {l}").!).!;
+    for (lines.items[0..#min(lines.items.len, max)], 0..) |l, i| {
+        const note: []const u8 = if (lay != null and i < lay.?.fields.len and lay.?.fields[i].len != 0) fmt.alloc_print(a, $"  // {lay.?.fields[i]}").! else "";
+        out.append_slice(a, fmt.alloc_print(a, $"\n    {l}{note}").!).!;
+    }
     if (lines.items.len > max) out.append_slice(a, fmt.alloc_print(a, $"\n    // … {lines.items.len - max} more").!).!;
     out.append_slice(a, "\n}").!;
     return out.to_owned_slice(a).!;
@@ -1380,7 +1407,7 @@ test "LSP 的查询：改名——类型、字段（解构和结构体字面量�
     try #expect(f.edits(m, f.pos(m, "len2"), "has space") == "error: 'has space' isn't a name");
 }
 
-test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值上另起一块是它的类型的轮廓）" {
+test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值上另起一块是它的类型的轮廓）、内存布局" {
     const files = [_][2][]const u8{
         .{ "app.bsl", "pub const Color = enum(u8) {\n    red,\n    green = 3,\n\n    pub fn warm(self: Color) bool {\n        return self == .red;\n    }\n};\n\nconst Point = struct { x: i32, y: i32 = 0 };\n\npub fn main() void {\n    const c: Color = .green;\n    const p = Point{ .x = 1 };\n    _ = c.warm();\n    _ = p.x;\n}\n" },
     };
@@ -1396,6 +1423,9 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
     try #expect(hv.index_of("c: Color") != null and hv.index_of("    green = 3,") != null);
     const hp = to_json(a, hover(f.an, a, u, f.pos(u, "p.x;"), .utf16));
     try #expect(hp.index_of("const Point = struct {") != null and hp.index_of("    y: i32 = 0,") != null);
+    // 内存布局（同 rust-analyzer 的悬停）：大小、对齐，字段的偏移和大小
+    try #expect(hp.index_of("// 8 bytes, align 4 (") != null and hp.index_of("x: i32,  // @0, 4") != null and hp.index_of("y: i32 = 0,  // @4, 4") != null);
+    try #expect(ht.index_of("// 1 byte, align 1 (") != null);
 }
 
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {
