@@ -210,7 +210,7 @@ fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
 
 // sockaddr_in / sockaddr_in6 的字节 → Address（带它的端口；别的地址族是 null）
 pub fn sockaddr_address(b: *const [28]u8) ?Address {
-    const family = if (posix.darwin) (b[1] as u16) else (b[0] as u16) | ((b[1] as u16) << 8); // BSD：第一个字节是长度
+    const family = if (posix.darwin) (b[1] as u16) else mem.le((b[0] as u16) | ((b[1] as u16) << 8)); // BSD：第一个字节是长度
     const port = ((b[2] as u16) << 8) | (b[3] as u16);
     var ip = #zero([16]u8);
     if (family == 2) {
@@ -349,7 +349,7 @@ pub fn unix_sockaddr(path: []const u8) NetError!UnixAddr {
         u.bytes[0] = u.len as u8;
         u.bytes[1] = 1;
     } else {
-        u.bytes[0] = 1; // AF_UNIX（小端的 u16）
+        set_family(u.bytes[0..], 1); // AF_UNIX
     }
     for (path, 0..) |c, i| {
         if (c == 0) return error.address_not_available;
@@ -525,7 +525,7 @@ pub fn stream(s: $S, io: Io) Stream(S) {
 
 // ---------------------------------------------------------------- 两个版本共用的同步实现（事件版建套接字、绑地址也用它们）
 
-// sockaddr_in / sockaddr_in6 的字节（端口按网络字节序）：Windows、Linux 开头是小端的 u16 地址族；
+// sockaddr_in / sockaddr_in6 的字节（端口按网络字节序）：Windows、Linux 开头是本机字节序的 u16 地址族；
 // macOS（BSD）开头是一字节的长度（sin_len）、一字节的地址族（2026-12-13 修的：以前照 Linux 填，macOS 上绑、连、查端口都不对）
 pub const SockAddr = struct { bytes: [28]u8, len: i32 };
 
@@ -536,8 +536,7 @@ pub fn to_sockaddr(a: Address) SockAddr {
         s.bytes[0] = s.len as u8;
         s.bytes[1] = family as u8;
     } else {
-        s.bytes[0] = (family & 0xFF) as u8;
-        s.bytes[1] = (family >> 8) as u8;
+        set_family(s.bytes[0..], family);
     }
     s.bytes[2] = (a.port >> 8) as u8;
     s.bytes[3] = (a.port & 0xFF) as u8;
@@ -547,6 +546,13 @@ pub fn to_sockaddr(a: Address) SockAddr {
         for (0..4) |k| s.bytes[4 + k] = a.ip[k];
     }
     return s;
+}
+
+// Windows、Linux 的 sockaddr 开头的地址族：本机字节序的 u16（大端的目标上高字节在前）
+fn set_family(b: []u8, family: u16) void {
+    const v = mem.le(family);
+    b[0] = (v & 0xFF) as u8;
+    b[1] = (v >> 8) as u8;
 }
 
 // 新的 TCP 套接字（Windows 的 socket() 给的本来就能 overlapped）

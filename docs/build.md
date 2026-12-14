@@ -50,7 +50,9 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 - std 也照这个规矩：别的包（你的程序）只看得见 `std/core/index.bsl` 导出的，`import std.core.io` 的 `io` 就是那里 `pub import .io;` 转出的。
   文件按用途放在文件夹里（`concurrent/` 放 atomic / co / sync / tasks / thread，`diag/` 放 log / prof / testing，`collections/` 里有 seq / sort，`text/` 里有 regex，`fmt/` 里有 json；2026-12-11 用户要收纳文件夹，分法自己定的），转出的名字是最后一段（`pub import .concurrent.thread;` 转出 `thread`）：别的包照旧写 `import std.core.thread`，挪文件不改对外的路径；std 自己里面按文件找，写 `import std.core.concurrent.thread`。
 - std 在哪（自己定的）：环境变量 `BASALT_STD`；不然从编译器的可执行文件往上找有 `std/core/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。每个包都能 `import std.…`，不用写进 `deps`；别的包用 std 时它里面的警告不报、不能改名（同下载的包）。std 的核心是一个包 `std.core`（`std/core/`，`package.jsonc` 里 `"name": "std.core"`，只能叫这个），import 写 `import std.core.io;`（用户 2026-12-11 定：std 是一个命名空间，核心包叫 `std.core`，`std.http`、`std.tls` 这些别的官方库是 `std.` 开头的包）；照普通的包读：根包就是它时（在编辑器里改 std 的文件、`basalt doc std/core`）它的警告照报、能改名。版本：只有 `std.core` 和工具链同一个版本号、跟着工具链走、不用写进 `deps`；别的 `std.` 包依赖 `std.core`、各有各的版本号，照普通的依赖写进 `deps`（用户同一天定）。包名可以是几段名字用 `.` 连起来（import 时按段比），`std.` 开头的留给官方。
-- `builtin` 是编译器生成的模块（`import builtin;`）：`builtin.os`（`.windows` / `.linux`）、`builtin.arch`（`.x86_64`）、`builtin.mode`（`.debug` / `.release`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）；C 里是模块 `builtin` 的常量 `builtin_mode`。
+- `builtin` 是编译器给的模块（`import builtin;`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）：
+  `builtin.os`（`.windows` / `.linux` / `.macos` / `.android`）、`builtin.arch`（字符串：`"x86_64"`、`"aarch64"`、`"riscv64"`、`"loongarch64"`、`"powerpc64le"`、`"s390x"`）、
+  `builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`。
 
 ### 1.1 落到 C 上
 

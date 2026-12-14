@@ -49,8 +49,18 @@ fn path(buf: *[256]u8, dir: []const u8, name: []const u8) ![]const u8 {
     return fmt.buf_print(buf, $"{dir}/{name}");
 }
 
+// 收拾临时目录（开始前也收拾一遍：上次被杀掉时留下的 sub 会让写的一方建不了它、一直等）
+fn clean(fs: io.Io, dir: []const u8) void {
+    var buf: [256]u8 = undefined;
+    for ([_][]const u8{ "sub/c.txt", "sub", "a.txt", "b.txt", "done.txt" }) |name| {
+        fs.delete(path(&buf, dir, name) catch return) catch {};
+    }
+    fs.delete(dir) catch {};
+}
+
 fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) !void {
     fs.make_dir("basalt-out") catch {}; // 临时目录放在 basalt-out 下面（已经被 git 忽略）
+    clean(fs, dir);
     fs.make_dir(dir) catch {};
     var w = try io.Watcher.init(fs, a, dir, .{ .recursive = true });
     defer w.deinit(fs);
@@ -74,12 +84,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) !void {
     g.wait();
     try #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b);
     try #expect(seen.created_sub and seen.created_c and seen.deleted_b);
-    // 收拾
-    var buf: [256]u8 = undefined;
-    fs.delete(try path(&buf, dir, "sub/c.txt")) catch {};
-    fs.delete(try path(&buf, dir, "sub")) catch {};
-    fs.delete(try path(&buf, dir, "done.txt")) catch {};
-    fs.delete(dir) catch {};
+    clean(fs, dir);
 }
 
 test "阻塞版" {

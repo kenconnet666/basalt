@@ -72,7 +72,7 @@ const RevBits = struct {
         var r = RevBits{ .s, .ptr = 0, .bits = 0, .used = 0 };
         if (s.len >= 8) {
             r.ptr = s.len - 8;
-            r.bits = #bit_cast(u64, #load(#Vector(8, u8), s.ptr + r.ptr));
+            r.bits = mem.le(#bit_cast(u64, #load(#Vector(8, u8), s.ptr + r.ptr)));
         } else {
             for (s, 0..) |b, i| r.bits |= (b as u64) << ((8 * i) as u6);
             r.used = ((8 - s.len) * 8) as u32; // 不够 8 个字节：当前面补了 0 的字节
@@ -106,7 +106,7 @@ const RevBits = struct {
         const back = #min((self.used >> 3) as usize, self.ptr);
         self.ptr -= back;
         self.used -= (back << 3) as u32;
-        self.bits = #bit_cast(u64, #load(#Vector(8, u8), self.s.ptr + self.ptr));
+        self.bits = mem.le(#bit_cast(u64, #load(#Vector(8, u8), self.s.ptr + self.ptr)));
     }
 
     // 还剩几位（读过头了是 0）

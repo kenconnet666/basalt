@@ -588,9 +588,14 @@ pub const Emitter = struct {
         return self.api.struct_type_in_context(self.ctx, null, 0, 0);
     }
 
-    // 大小是 0、对齐是 n 的元素
+    // 大小是 0、对齐是 n 的元素：[0 x <n x i8>]。目标的 datalayout 给 n 字节的向量写了别的对齐时（s390x 的 128 位向量按 8 对齐），
+    // 换成没写明的长度 <3n/4 x i8>（没写明的按自然对齐：存放大小向上取到 2 的幂，正好是 n）
     fn aligner(self: *Emitter, n: u32) *llvm.Type {
-        return self.api.array_type2(self.api.vector_type(self.int_t(8), n), 0);
+        const api = self.api;
+        var v = api.vector_type(self.int_t(8), n);
+        if (api.abi_alignment_of_type(self.dl, v) != n and n >= 4) v = api.vector_type(self.int_t(8), n / 4 * 3);
+        if (api.abi_alignment_of_type(self.dl, v) != n) self.todo(fmt.alloc_print(self.names.allocator(), $"an alignment of {n} on {self.opts.platform.name()}").!);
+        return api.array_type2(v, 0);
     }
 
     // 结构体 t 的第 i 个字段在 IR 里是第几个元素
@@ -2472,7 +2477,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2490,6 +2495,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .riscv64, .os = .linux }, // clang 出 IR 不要那个后端（Windows 的 llvm-mingw 没带也能比）
         .{ .arch = .loongarch64, .os = .linux },
         .{ .arch = .powerpc64le, .os = .linux },
+        .{ .arch = .s390x, .os = .linux },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;

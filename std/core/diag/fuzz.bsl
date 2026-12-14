@@ -93,7 +93,7 @@ fn int(T: type) T {
     const n = (#bits(T) + 7) / 8;
     var bytes: [n]u8 = undefined;
     for (&bytes) |*b| b.* = byte();
-    const all = #bit_cast(#Int(.unsigned, n * 8), bytes);
+    const all = mem.le(#bit_cast(#Int(.unsigned, n * 8), bytes));
     return #bit_cast(T, #trunc(#Int(.unsigned, #bits(T)), all));
 }
 

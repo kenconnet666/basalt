@@ -231,6 +231,7 @@ pub const Watcher = struct {
     }
 };
 
+// 本机字节序的 u32（inotify_event、FILE_NOTIFY_INFORMATION 都是本机的；地址不一定对齐，按字节拼）
 fn read_u32(p: [*]const u8, off: usize) u32 {
-    return (p[off] as u32) | ((p[off + 1] as u32) << 8) | ((p[off + 2] as u32) << 16) | ((p[off + 3] as u32) << 24);
+    return mem.le((p[off] as u32) | ((p[off + 1] as u32) << 8) | ((p[off + 2] as u32) << 16) | ((p[off + 3] as u32) << 24));
 }

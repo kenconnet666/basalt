@@ -6,6 +6,8 @@ BLAKE3：密码学的哈希，照官方的参考实现写（github.com/BLAKE3-te
 剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
 *//
 
+import std.core.mem;
+
 // 默认的输出长度、密钥的长度（字节）
 pub const out_len: usize = 32;
 pub const key_len: usize = 32;
@@ -125,7 +127,7 @@ fn compress_chunks8(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [8][8
         var m: [16]Lanes = undefined; // 第 b 块的字：第 l 个分块的放在分量 l
         for (0..2) |half| { // 前 8 个字、后 8 个字：每个分块读整整一行，再转置
             var rows: [8]Lanes = undefined;
-            for (0..8) |l| rows[l] = #bit_cast(Lanes, #load(#Vector(32, u8), p + l * chunk_len + b * block_len + half * 32));
+            for (0..8) |l| rows[l] = load_lanes(p + l * chunk_len + b * block_len + half * 32);
             const cols = transpose8(rows);
             for (0..8) |j| m[half * 8 + j] = cols[j];
         }
@@ -147,6 +149,13 @@ fn compress_chunks8(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [8][8
 
 fn first8(w: [16]u32) [8]u32 {
     return .{ w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7] };
+}
+
+// 32 个小端的字节 → 8 个字（大端的目标上每个分量换一下字节；小端上 mem.le 什么都不做，循环删掉）
+fn load_lanes(p: [*]const u8) Lanes {
+    var v = #bit_cast(Lanes, #load(#Vector(32, u8), p));
+    for (0..8) |k| v[k] = mem.le(v[k]);
+    return v;
 }
 
 // 小端的字节 → 字（n 个字，b 里至少有 4n 个字节）

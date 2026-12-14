@@ -1476,6 +1476,7 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     const tt = b.tt();
     const opts = b.x.c.w.opts;
     if (name == "arch") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = opts.target.arch_name() });
+    if (name == "endian") return mk(b, tt.slice(tt.u8_t(), true), span, .{ .str = if (opts.target.big_endian()) "big" else "little" });
     if (name == "os") return mk(b, tt.os_t(), span, .{ .int = switch (opts.target.os) { .windows => 0, .linux => 1, .macos => 2, .android => 3 } });
     if (name == "mode") return mk(b, tt.mode_t(), span, .{ .int = if (opts.release) 1 else 0 });
     if (name == "is_test") return mk(b, tt.bool_t, span, .{ .bool_ = opts.tests });
@@ -1485,7 +1486,7 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     if (name == "Os") return type_value(b, tt.os_t(), span);
     if (name == "Mode") return type_value(b, tt.mode_t(), span);
     if (name == "Sanitize") return type_value(b, tt.sanitize_t(), span);
-    rep(b, "S012", name_span, $"builtin has no '{name}' (it has arch, os, mode, is_test, sanitize, profile and the types Src, Os, Mode, Sanitize)");
+    rep(b, "S012", name_span, $"builtin has no '{name}' (it has arch, endian, os, mode, is_test, sanitize, profile and the types Src, Os, Mode, Sanitize)");
     return error_expr(b, span);
 }
 
