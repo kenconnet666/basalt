@@ -49,6 +49,11 @@ pub fn init(api: *const llvm.Api) void {
     if (api.initialize_loong_arch_target_mc) |f| f();
     if (api.initialize_loong_arch_asm_printer) |f| f();
     if (api.initialize_loong_arch_asm_parser) |f| f();
+    if (api.initialize_power_pc_target_info) |f| f(); // powerpc64le（移植中）：同上
+    if (api.initialize_power_pc_target) |f| f();
+    if (api.initialize_power_pc_target_mc) |f| f();
+    if (api.initialize_power_pc_asm_printer) |f| f();
+    if (api.initialize_power_pc_asm_parser) |f| f();
 }
 
 // 目标机器：按 CPU 档（cpu 是 LLVM 的 target-cpu，空的是目标的默认档）、PIC；release 档按 O2 选指令
@@ -251,6 +256,7 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
                 .aarch64 => 183, // EM_AARCH64
                 .riscv64 => 243, // EM_RISCV
                 .loongarch64 => 258, // EM_LOONGARCH：两个字节（小端）
+                .powerpc64le => 21, // EM_PPC64
             };
             try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and (obj[18] as u16) | ((obj[19] as u16) << 8) == e_machine);
         },

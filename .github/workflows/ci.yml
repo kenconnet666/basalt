@@ -79,6 +79,15 @@ jobs:
           sudo apt-get install -y libgcc-14-dev-loong64-cross libstdc++-14-dev-loong64-cross || sudo apt-get install -y libgcc-13-dev-loong64-cross libstdc++-13-dev-loong64-cross # 用例里有 C++（包的 C 源码、钩子）
           export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/loongarch64-linux-gnu
           ./build/linux-debug/basalt test-cases --target=loongarch64-linux | grep -v '^ok '
+      # 交叉编译到 powerpc64le Linux（POWER8、ELFv2），同上；移植中：没过不挡 CI
+      - name: 交叉编译到 powerpc64le Linux、qemu 里跑用例
+        continue-on-error: true
+        shell: bash
+        run: |
+          sudo apt-get install -y qemu-user-static libc6-dev-ppc64el-cross
+          sudo apt-get install -y libgcc-14-dev-ppc64el-cross libstdc++-14-dev-ppc64el-cross || sudo apt-get install -y libgcc-13-dev-ppc64el-cross libstdc++-13-dev-ppc64el-cross
+          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/powerpc64le-linux-gnu
+          ./build/linux-debug/basalt test-cases --target=powerpc64le-linux | grep -v '^ok '
 
   windows-x64:
     runs-on: windows-2025

@@ -46,7 +46,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -56,6 +56,7 @@ pub fn abi_of(t: platform.Target) Target {
         .x86_64 => if (t.os == .windows) .win64 else .sysv, // Intel 的 macOS 也是 SysV
         .aarch64 => if (t.os == .macos) .darwin_arm64 else .aapcs64,
         .riscv64, .loongarch64 => .lp64d,
+        .powerpc64le => .elfv2,
     };
 }
 
@@ -768,6 +769,99 @@ fn rv_extend(t: *Type, ct: *llvm.Type) ?Arg {
     }
 }
 
+// ---------------------------------------------------------------- PPC64 的 ELFv2（Linux 的 ppc64le；同 clang 的 PPC64_SVR4_ABIInfo 的 ELFv2）
+// 比 64 位小的整数（i32 / u32 也算）按符号扩展到 64 位；同类的浮点（f32 / f64 / f128）或者 16 字节的向量组成的聚合（占不超过 8 个寄存器）
+// 按 [N x 它] 传、返回；别的聚合：参数 64 字节以内按整数块（8 字节以内是 iN，再大是 [n x i64]，16 字节对齐的是 [n x i128]），再大的按值压栈（byval）；
+// 返回 16 字节以内的是 iN / {i64, i64}，再大的经 sret。向量：比 16 字节小的按整数，大的传地址。寄存器的分配 LLVM 的后端按这些类型自己做
+fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const size = e.size_of(t);
+    if (t.data == .vector) {
+        const bits = size * 8;
+        if (bits > 128) return .{ .kind = .indirect, .align = e.align_of(t) };
+        if (bits < 128) return .{ .kind = .direct, .coerce = e.int_t(bits as u32) };
+        return .{ .kind = .direct, .coerce = e.value_type(t) };
+    }
+    if (!aggregate(t)) return ppc_extend(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (size == 0) return .{ .kind = .ignore };
+    var base: ?*Type = null;
+    var members: u32 = 0;
+    if (ppc_ha(e, t, &base, &members) and members >= 1 and members <= 8) return .{ .kind = .direct, .coerce = e.api.array_type2(e.value_type(base.?), members) };
+    if (is_ret) {
+        if (size > 16) return .{ .kind = .indirect, .align = e.align_of(t) };
+        if (size <= 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
+        var two = [_]?*llvm.Type{ e.int_t(64), e.int_t(64) };
+        return .{ .kind = .direct, .coerce = e.api.struct_type_in_context(e.ctx, &two, 2, 0) };
+    }
+    const abi_align: u64 = if (e.align_of(t) >= 16) 16 else 8;
+    if (size <= 64) {
+        if (size <= 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
+        const regs = (size + abi_align - 1) / abi_align;
+        return .{ .kind = .direct, .coerce = e.api.array_type2(e.int_t((abi_align * 8) as u32), regs) };
+    }
+    return .{ .kind = .indirect, .byval = true, .align = abi_align as u32 };
+}
+
+// 比 64 位小的整数扩展到 64 位（同 clang 的 isPromotableTypeForABI：i32 / u32 也扩展，按自己的符号）；bool、错误编号零扩展
+fn ppc_extend(t: *Type, ct: *llvm.Type) ?Arg {
+    switch (t.data) {
+        .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
+        .struct_ => |st| return if (st.backing) |bt| ppc_extend(bt, ct) else null,
+        .int, .enum_ => {
+            const it = types.int_repr(t).?.data.int;
+            if (it.bits >= 64) return null;
+            return .{ .kind = .extend, .coerce = ct, .sext = it.is_signed, .zext = !it.is_signed };
+        },
+        else => return null,
+    }
+}
+
+// ELFv2 的同类聚合：f32 / f64 / f128 或者 16 字节的向量（f16、bf16、f80 不算）
+fn ppc_ha(e: *Emitter, t: *Type, base: *?*Type, members: *u32) bool {
+    switch (t.data) {
+        .float => |k| {
+            if (k != .f32 and k != .f64 and k != .f128) return false;
+            if (base.*) |b| {
+                if (b.data != .float or b.data.float != k) return false;
+            } else {
+                base.* = t;
+            }
+            members.* += 1;
+            return true;
+        },
+        .vector => |v| {
+            if (v.rows > 0 or v.elem.data == .bool_ or e.size_of(t) != 16) return false;
+            if (base.*) |b| {
+                if (b.data != .vector) return false;
+            } else {
+                base.* = t;
+            }
+            members.* += 1;
+            return true;
+        },
+        .array => |a| {
+            for (0..a.len) |_| {
+                if (!ppc_ha(e, a.elem, base, members)) return false;
+            }
+            return a.len != 0;
+        },
+        .struct_ => |s| {
+            if (s.backing != null) return false;
+            var any = false;
+            for (s.fields.items) |f| {
+                if (f.ty.data == .void_) continue;
+                if (!ppc_ha(e, f.ty, base, members)) return false;
+                any = true;
+            }
+            return any;
+        },
+        else => return false,
+    }
+}
+
 // 浮点调用约定能拆开放的结构体：最多两个叶子（整数不超过 64 位、浮点不超过 64 位，两个整数不行），记下类型、偏移、是不是浮点
 const FpPair = struct {
     n: u32 = 0,
@@ -867,6 +961,9 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
         const darwin = abi == .darwin_arm64;
         ret = aapcs(e, ft.ret, true, darwin);
         for (ft.params, 0..) |p, i| args[i] = aapcs(e, p, false, darwin);
+    } else if (abi == .elfv2) { // 寄存器怎么分由 LLVM 的后端数：这里只定转成什么类型
+        ret = elfv2(e, ft.ret, true);
+        for (ft.params, 0..) |p, i| args[i] = elfv2(e, p, false);
     } else if (abi == .lp64d) {
         var ret_regs = Regs{ .gpr = 2, .fpr = 2 }; // 返回值和参数规矩一样，放 a0 / a1、fa0 / fa1
         ret = lp64d(e, ft.ret, true, &ret_regs);

@@ -12,7 +12,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64 }; // riscv64、loongarch64：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
+pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le }; // riscv64、loongarch64、powerpc64le：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）
 pub const Os = enum { windows, linux, macos, android }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic
 
 pub const Target = struct {
@@ -43,6 +43,10 @@ pub const Target = struct {
                 .linux => "loongarch64-linux-gnu",
                 .android, .windows, .macos => "loongarch64-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
             },
+            .powerpc64le => switch (self.os) {
+                .linux => "powerpc64le-linux-gnu",
+                .android, .windows, .macos => "powerpc64le-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+            },
         };
     }
 
@@ -54,6 +58,7 @@ pub const Target = struct {
             .aarch64 => if (self.os == .macos) "apple-m1" else "generic", // Apple Silicon 最老的是 M1
             .riscv64 => "generic-rv64", // 本身不带扩展：RV64GC 的扩展在 features 里
             .loongarch64 => "loongarch64", // LA64 的基线（64 位、非对齐访存、双精度浮点）；LSX / LASX 向量扩展不算进去
+            .powerpc64le => "pwr8", // ppc64le 的发行版的基线是 POWER8（VSX、ELFv2）
         };
     }
 
@@ -63,6 +68,7 @@ pub const Target = struct {
             .aarch64 => if (self.os == .macos) "-mcpu=apple-m1" else "-march=armv8-a",
             .riscv64 => "-march=rv64gc", // clang 按它定 lp64d 的 ABI（Linux 的发行版都是这一档）
             .loongarch64 => "-march=loongarch64", // 写明：新的 clang 默认带 LSX
+            .powerpc64le => "-mcpu=power8",
         };
     }
 
@@ -73,13 +79,14 @@ pub const Target = struct {
             .x86_64, .aarch64 => "",
             .riscv64 => "+64bit,+m,+a,+f,+d,+c,+zicsr,+zifencei",
             .loongarch64 => "+64bit,+f,+d,+ual",
+            .powerpc64le => "", // pwr8 本身带全（ELFv2 是 ppc64le 默认的 ABI）
         };
     }
 
     // 调用约定的名字（LLVM 的 target-abi）：riscv64、loongarch64 要写
     pub fn abi(self: Target) [*:0]const u8 {
         return switch (self.arch) {
-            .x86_64, .aarch64 => "",
+            .x86_64, .aarch64, .powerpc64le => "",
             .riscv64, .loongarch64 => "lp64d",
         };
     }
@@ -97,6 +104,7 @@ pub const Target = struct {
             .aarch64 => "aarch64",
             .riscv64 => "riscv64",
             .loongarch64 => "loongarch64",
+            .powerpc64le => "powerpc64le",
         };
     }
 
@@ -177,6 +185,10 @@ pub const Target = struct {
                 .linux => "loongarch64-linux",
                 .android, .windows, .macos => "loongarch64-unknown",
             },
+            .powerpc64le => switch (self.os) {
+                .linux => "powerpc64le-linux",
+                .android, .windows, .macos => "powerpc64le-unknown",
+            },
         };
     }
 
@@ -209,6 +221,8 @@ const arm_n2 = arm_n1 ++ [_][]const u8{ "sha3", "sve", "sve2", "bf16", "i8mm" };
 const rv64gc = [_][]const u8{ "64bit", "m", "a", "f", "d", "c", "zicsr", "zifencei" };
 // loongarch64：LA64 的基线（向量扩展 LSX / LASX 不算进去）
 const la64 = [_][]const u8{ "64bit", "f", "d", "ual" };
+// powerpc64le：POWER8（ppc64le 的发行版的基线）
+const pwr8 = [_][]const u8{ "64bit", "altivec", "vsx", "power8-vector", "power8-altivec", "crypto", "direct-move", "htm", "quadword-atomics" };
 
 // 目标的默认档（不写 --cpu 时）
 pub fn default_cpu(t: Target) Cpu {
@@ -241,6 +255,10 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
         .loongarch64 => {
             if (name == "loongarch64") return .{ .name = "loongarch64", .flag = "-march=loongarch64", .features = &la64, .vector_bits = 128 };
             return .{ .name = dupe_z(name), .flag = flag_of("-march=", name), .features = &la64, .vector_bits = 128 };
+        },
+        .powerpc64le => {
+            if (name == "pwr8" or name == "power8") return .{ .name = "pwr8", .flag = "-mcpu=power8", .features = &pwr8, .vector_bits = 128 };
+            return .{ .name = dupe_z(name), .flag = flag_of("-mcpu=", name), .features = &pwr8, .vector_bits = 128 };
         },
     }
 }
@@ -282,7 +300,7 @@ fn span_z(p: [*:0]const u8) []const u8 {
 
 // 编译器自己跑的平台：不写 --target 时的目标
 // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
-pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
+pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else if (builtin.arch == "powerpc64le") .powerpc64le else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
 
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null
@@ -295,9 +313,9 @@ pub fn parse(s: []const u8) ?Target {
     }
     var parts = s.split("-");
     const first = parts.next() orelse return null;
-    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else return null;
+    const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else return null;
     while (parts.next()) |p| {
-        if ((arch == .riscv64 or arch == .loongarch64) and p != "linux") continue; // riscv64、loongarch64 只做 Linux
+        if ((arch == .riscv64 or arch == .loongarch64 or arch == .powerpc64le) and p != "linux") continue; // riscv64、loongarch64、powerpc64le 只做 Linux
         if (p == "windows") return .{ .arch, .os = .windows };
         if (p == "linux") return .{ .arch, .os = .linux };
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };
@@ -313,6 +331,7 @@ test "平台：--target 的写法" {
     try #expect(parse("riscv64-linux-gnu").?.eql(.{ .arch = .riscv64, .os = .linux }));
     try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
     try #expect(parse("loongarch64-linux-gnu").?.name() == "loongarch64-linux");
+    try #expect(parse("ppc64el-linux").?.name() == "powerpc64le-linux" and parse("powerpc64le-linux-gnu").?.arch == .powerpc64le);
     try #expect(parse("x86_64-apple-darwin").?.eql(.{ .arch = .x86_64, .os = .macos }));
     try #expect(parse("arm64-apple-macosx13.0").?.name() == "aarch64-macos");
     try #expect(parse("x86_64-freebsd") == null);
