@@ -11,7 +11,6 @@ run --hot（syntax.md 第 20 节；同 C++ 版的 HotSession）：按函数打�
 说明打在标准错误（"hot: …"），程序的输出照常。
 *//
 
-import builtin;
 import std.core.c;
 import std.core.mem;
 import std.core.fmt;
@@ -129,7 +128,7 @@ const Session = struct {
         self.patches += 1;
         const no = self.patches;
         var opts = self.opts;
-        opts.patch = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}{if (builtin.os == .windows) ".dll" else ".so"}").!;
+        opts.patch = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}{io.path.dll_suffix}").!;
         opts.base_exe = self.exe;
         opts.on_module = .{ .ctx = self, .f = patch_module };
         const r = build.build(self.a, self.input, opts);

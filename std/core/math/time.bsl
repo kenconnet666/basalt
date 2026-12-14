@@ -269,7 +269,7 @@ pub const Resolved = struct {
 };
 
 fn be32(d: []const u8, at: usize) u32 {
-    return ((d[at] as u32) << 24) | ((d[at + 1] as u32) << 16) | ((d[at + 2] as u32) << 8) | (d[at + 3] as u32);
+    return mem.read(u32, d[at .. at + 4].ptr, .big);
 }
 
 // 解析 TZif：第 2 版起跳过 32 位的那段、读 64 位的，再读尾部的 POSIX TZ 规则

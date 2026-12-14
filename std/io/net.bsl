@@ -210,8 +210,8 @@ fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
 
 // sockaddr_in / sockaddr_in6 的字节 → Address（带它的端口；别的地址族是 null）
 pub fn sockaddr_address(b: *const [28]u8) ?Address {
-    const family = if (posix.darwin) (b[1] as u16) else mem.le((b[0] as u16) | ((b[1] as u16) << 8)); // BSD：第一个字节是长度
-    const port = ((b[2] as u16) << 8) | (b[3] as u16);
+    const family = if (posix.darwin) (b[1] as u16) else mem.read(u16, b, mem.native); // BSD：第一个字节是长度
+    const port = mem.read(u16, b[2..].ptr, .big);
     var ip = #zero([16]u8);
     if (family == 2) {
         for (0..4) |k| ip[k] = b[4 + k];
@@ -735,7 +735,7 @@ pub fn local_port(s: Socket) NetError!u16 {
         var ulen: u32 = 28;
         if (posix_getsockname(s.handle as i32, &b, &ulen) != 0) return last_error();
     }
-    return ((b[2] as u16) << 8) | (b[3] as u16);
+    return mem.read(u16, b[2..].ptr, .big);
 }
 
 // 系统的错误号 → NetError（Windows 是 WSA 的错误号，Linux 是 errno）

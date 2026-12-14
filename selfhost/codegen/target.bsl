@@ -297,7 +297,8 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
                 .spirv, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m => 0, // 编译器不跑在 GPU、Cortex-M 上
             };
             const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
-            const got = if (big) ((obj[18] as u16) << 8) | (obj[19] as u16) else (obj[18] as u16) | ((obj[19] as u16) << 8);
+            const at = obj[18..20].ptr;
+            const got = if (big) mem.read(u16, at, .big) else mem.read(u16, at, .little);
             try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine);
         },
     }

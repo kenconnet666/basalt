@@ -29,15 +29,13 @@ pub const Toolchain = struct {
 pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     const dir = io.path.normalize(a, dir0).!;
     const runtime = runtime_dir(a, dir) orelse return null;
-    // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
-    const name = if (builtin.os == .windows) llvm_mingw else if (#tag_name(builtin.os) == "macos") llvm_macos else llvm_linux;
-    const exe = if (builtin.os == .windows) "clang.exe" else "clang";
+    const name = if (builtin.os == .windows) llvm_mingw else if (builtin.os == .macos) llvm_macos else llvm_linux;
     // 编译器旁边的、BASALT_TOOLCHAIN_DIR、用户的数据目录里的（tools/toolchain.ps1 / .sh 装的地方）
     var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
     if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain").!;
     for (bases) |b| {
         const base = b orelse continue;
-        const clang = fmt.alloc_print(a, $"{base}/{name}/bin/{exe}").!;
+        const clang = fmt.alloc_print(a, $"{base}/{name}/bin/clang{io.path.exe_suffix}").!;
         if (io.exists(io.blocking(), clang)) return .{ .clang, .runtime, .root = base };
     }
     return null;
@@ -77,12 +75,12 @@ fn runtime_dir(a: mem.Allocator, start: []const u8) ?[]const u8 {
 // basalt 的格式化器（runtime/basalt_lldb.py）载不进去；它的 debugserver 也没签名（2026-12-13 的 CI）。别的系统、找不到时用工具链里的。从 a 分配
 pub fn lldb(a: mem.Allocator, tc: Toolchain, dap: bool) []const u8 {
     const name = if (dap) "lldb-dap" else "lldb";
-    if (#tag_name(builtin.os) == "macos") { // 系统按名字比：种子的 builtin.Os 还没有 macos
+    if (builtin.os == .macos) {
         if (process.run(io.blocking(), a, .{ .argv = &.{ "xcrun", "-f", name }, .stdout = .pipe, .stderr = .pipe })) |res| {
             if (res.code == 0 and res.stdout.trim().len != 0) return res.stdout.trim();
         } else |_| {}
     }
-    return fmt.alloc_print(a, $"{io.path.parent(tc.clang)}/{name}{if (builtin.os == .windows) ".exe" else ""}").!;
+    return fmt.alloc_print(a, $"{io.path.parent(tc.clang)}/{name}{io.path.exe_suffix}").!;
 }
 
 // macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。

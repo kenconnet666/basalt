@@ -17,6 +17,12 @@ import std.io.process;
 
 const windows = builtin.os == .windows;
 
+// 可执行文件、动态库的后缀，PATH 这类路径列表的分隔符（按 builtin.os，编译期定）：
+// $"{dir}/clang{path.exe_suffix}"、$"patch{path.dll_suffix}"、env.split(path.list_sep)
+pub const exe_suffix: []const u8 = if (windows) ".exe" else "";
+pub const dll_suffix: []const u8 = if (windows) ".dll" else if (builtin.os == .macos) ".dylib" else ".so";
+pub const list_sep: []const u8 = if (windows) ";" else ":";
+
 pub fn is_sep(c: u8) bool {
     return c == '/' or (windows and c == '\\');
 }

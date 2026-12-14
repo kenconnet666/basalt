@@ -154,7 +154,7 @@ const script_table_bin = #embed_file("script.bin");
 const script_names = #embed_file("script_names.bin");
 
 fn u32_at(b: []const u8, i: usize) u32 {
-    return (b[i] as u32) | ((b[i + 1] as u32) << 8) | ((b[i + 2] as u32) << 16) | ((b[i + 3] as u32) << 24);
+    return mem.read(u32, b[i .. i + 4].ptr, .little);
 }
 
 // 区间表：每条 8 字节（lo、hi | 值 << 21），按 lo 排好；没列的是 0

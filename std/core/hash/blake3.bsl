@@ -161,7 +161,7 @@ fn load_lanes(p: [*]const u8) Lanes {
 // 小端的字节 → 字（n 个字，b 里至少有 4n 个字节）
 fn load_words(comptime n: usize, b: [*]const u8) [n]u32 {
     var w: [n]u32 = undefined;
-    for (0..n) |i| w[i] = (b[4 * i] as u32) | ((b[4 * i + 1] as u32) << 8) | ((b[4 * i + 2] as u32) << 16) | ((b[4 * i + 3] as u32) << 24);
+    for (0..n) |i| w[i] = mem.read(u32, b + 4 * i, .little);
     return w;
 }
 

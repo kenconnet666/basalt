@@ -293,7 +293,7 @@ const Builder = struct {
                 io.eprintln("error: building for Android needs the Android NDK: set ANDROID_NDK_HOME to it");
                 return false;
             };
-            self.tc.lld = io.path.sibling(al, own_clang, if (builtin.os == .windows) "ld.lld.exe" else "ld.lld").!;
+            self.tc.lld = io.path.sibling(al, own_clang, fmt.alloc_print(al, $"ld.lld{io.path.exe_suffix}").!).!;
             const flags = mem.alloc(al, []const u8, 1).!;
             flags[0] = fmt.alloc_print(al, $"--sysroot={io.path.sibling(al, ndk_clang, "../sysroot").!}").!;
             reader_flags = flags;
@@ -1249,11 +1249,11 @@ fn copy_objects(al: mem.Allocator, objs: []const []const u8, dir: []const u8) bo
 // 安卓：编 C、链接用 NDK 自带的 clang（它带 Bionic 的 sysroot 和安卓版的 compiler-rt，我们的 LLVM 包里没有）。
 // NDK 照 ANDROID_NDK_HOME、ANDROID_NDK_LATEST_HOME（GitHub 的 Linux 机器上预装的那份）、ANDROID_NDK_ROOT 找
 fn android_clang(al: mem.Allocator) ?[]const u8 {
-    const host = if (builtin.os == .windows) "windows-x86_64" else if (#tag_name(builtin.os) == "macos") "darwin-x86_64" else "linux-x86_64";
+    const host = if (builtin.os == .windows) "windows-x86_64" else if (builtin.os == .macos) "darwin-x86_64" else "linux-x86_64";
     for ([_][]const u8{ "ANDROID_NDK_HOME", "ANDROID_NDK_LATEST_HOME", "ANDROID_NDK_ROOT" }) |v| {
         const ndk = (process.env_var(al, v) catch null) orelse continue;
         if (ndk.len == 0) continue;
-        const exe = fmt.alloc_print(al, $"{ndk}/toolchains/llvm/prebuilt/{host}/bin/clang{if (builtin.os == .windows) ".exe" else ""}").!;
+        const exe = fmt.alloc_print(al, $"{ndk}/toolchains/llvm/prebuilt/{host}/bin/clang{io.path.exe_suffix}").!;
         if (io.exists(io.blocking(), exe)) return exe;
     }
     return null;
@@ -1861,13 +1861,12 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
     if (io.exists(io.blocking(), lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
     const tc = find_toolchain(al) orelse return;
     const bin = io.path.parent(tc.clang);
-    const sep: []const u8 = if (builtin.os == .windows) ";" else ":";
     const cur = (process.env_var(al, "PATH") catch null) orelse "";
-    var it = cur.split(sep);
+    var it = cur.split(io.path.list_sep);
     while (it.next()) |part| {
         if (io.path.normalize(al, part).! == io.path.normalize(al, bin).!) return; // 已经在里面
     }
-    const next = if (cur.len == 0) bin else fmt.alloc_print(al, $"{cur}{sep}{bin}").!;
+    const next = if (cur.len == 0) bin else fmt.alloc_print(al, $"{cur}{io.path.list_sep}{bin}").!;
     process.set_env("PATH", next) catch {};
 }
 

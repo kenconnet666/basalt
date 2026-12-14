@@ -10,9 +10,9 @@ import builtin;
 
 // 临时写法（种子的两步规则）：发布的种子的 builtin.Os 还没有 macos，写 builtin.os == .macos 它编 std 时报错；按名字比它也认（它上面就是 false）。
 // 带 macos 的种子发出来以后改回 builtin.os == .macos（docs/plan.md 记着）
-pub const darwin = #tag_name(builtin.os) == "macos";
+pub const darwin = builtin.os == .macos;
 // 安卓：Linux 内核（系统调用、布局同 Linux）+ Bionic 的 C 库（errno 是 __errno()）；同上按名字比
-pub const bionic = #tag_name(builtin.os) == "android";
+pub const bionic = builtin.os == .android;
 // Linux 的内核（含安卓）：系统调用、布局照 Linux
 const linux = builtin.os == .linux or bionic;
 
