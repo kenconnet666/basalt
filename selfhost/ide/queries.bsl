@@ -17,6 +17,7 @@ import ..syntax.lexer;
 import ..sema.checker.{Span, Diag, warning_kind, warning_kinds};
 import ..sema.code_index.{Ref, Decl, SymbolKind};
 import .analysis.{Analysis, diagnostic};
+import .lang_docs;
 
 import std.lsp.protocol;
 
@@ -173,6 +174,10 @@ pub fn doc_of(an: *const Analysis, a: mem.Allocator, decl: Span, kind: SymbolKin
 // ---------------------------------------------------------------- 悬停、跳转、找引用
 
 pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) ?protocol.Hover {
+    if (lang_name_at(an, unit, offset)) |ln| { // 编译器自带的 @属性、#内建：文档里那一行
+        const shown = fmt.alloc_print(a, $"```basalt\n{if (ln.attr) "@" else "#"}{ln.doc.name}\n```\n---\n{ln.doc.text}\n\n（docs/syntax.md 第 {ln.doc.line} 行）").!;
+        return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = shown } }, .range = an.range(ln.span, enc) };
+    }
     var text: []const u8 = "";
     var docs: []const u8 = "";
     var at = Span{};
@@ -279,8 +284,36 @@ pub fn decl_at(an: *const Analysis, unit: u32, offset: u32) ?Span {
 }
 
 pub fn definition(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) ?protocol.Location {
+    if (lang_name_at(an, unit, offset)) |ln| return lang_location(an, a, ln.doc);
     const d = decl_at(an, unit, offset) orelse return null;
     return an.location(a, d, enc).!;
+}
+
+// 光标所在的编译器自带的 @属性 / #内建（lang_docs 里有出处的；库定义的属性不算，走索引）
+const LangName = struct { attr: bool, doc: lang_docs.Doc, span: Span };
+
+fn lang_name_at(an: *const Analysis, unit: u32, offset: u32) ?LangName {
+    const t = an.prog.units.items[unit].text;
+    var at = #min(offset as usize, t.len);
+    if (at < t.len and (t[at] == '@' or t[at] == '#')) at += 1; // 光标在 @ / # 上
+    var b = at;
+    while (b > 0 and ascii.is_ident(t[b - 1])) b -= 1;
+    var e = at;
+    while (e < t.len and ascii.is_ident(t[e])) e += 1;
+    if (b == 0 or e == b or (t[b - 1] != '@' and t[b - 1] != '#')) return null;
+    const attr = t[b - 1] == '@';
+    if (attr and e < t.len and t[e] == '.') return null; // @orm.column：库定义的属性
+    const d = lang_docs.find(if (attr) lang_docs.attributes[0..] else lang_docs.builtins[0..], t[b..e]) orelse return null;
+    return .{ .attr, .doc = d, .span = .{ .unit, .begin = (b - 1) as u32, .end = e as u32 } };
+}
+
+// 文档里那一行：工具链的 std 的上一级的 docs/syntax.md（编译器的仓库里是；发布的包里没有文档时不跳）
+fn lang_location(an: *const Analysis, a: mem.Allocator, d: lang_docs.Doc) ?protocol.Location {
+    if (an.prog.std_root.len == 0) return null;
+    const path = fmt.alloc_print(a, $"{io.path.parent(an.prog.std_root)}/docs/syntax.md").!;
+    if (!io.exists(io.blocking(), path)) return null;
+    const pos = protocol.Position{ .line = d.line - 1, .character = 0 };
+    return .{ .uri = lsp.path_to_uri(a, path).!, .range = .{ .start = pos, .end = pos } };
 }
 
 // 用到 decl 的地方（去重），include_decl 时声明在最前
@@ -777,6 +810,7 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
     }
     // 当关键字用的上下文关键字（解析器记下的；test、where、from … select）：TextMate 的语法分不清它们和同名的变量
     for (an.prog.units.items[unit].module.keywords) |k| toks.push(a, .{ .begin = k.begin, .end = k.end, .ty = t_keyword, .mods = 0, .seq = toks.items.len as u32 }).!;
+    for (an.prog.units.items[unit].module.attr_args) |k| toks.push(a, .{ .begin = k.begin, .end = k.end, .ty = t_enum_member, .mods = 0, .seq = toks.items.len as u32 }).!; // @inline(.always) 的 always
     toks.items.sort_by(tk_less);
     var data: List(u32) = .{};
     var line: u32 = 0;

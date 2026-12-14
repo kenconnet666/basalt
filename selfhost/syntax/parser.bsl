@@ -195,6 +195,7 @@ const Parser = struct {
     pos: usize = 0,
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
     keywords: List(Span) = .{},
+    attr_args: List(Span) = .{},
 
     fn run(self: *Parser) Module {
         var decls: List(*Node) = .{};
@@ -206,6 +207,7 @@ const Parser = struct {
         return .{
             .decls = decls.to_owned_slice(self.a).!,
             .keywords = self.keywords.to_owned_slice(self.a).!,
+            .attr_args = self.attr_args.to_owned_slice(self.a).!,
         };
     }
 
@@ -406,6 +408,9 @@ const Parser = struct {
             const sp = self.since(start);
             var at = Attr{ .name = self.src[sp.begin + 1 .. sp.end], .span = sp };
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
+            for (at.args) |x| { // .always、.eq：名字的位置记下来（着色）
+                if (x.data == .enum_lit) self.attr_args.push(self.a, .{ .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }).!;
+            }
             out.push(self.a, at).!;
         }
         return out.to_owned_slice(self.a).!;

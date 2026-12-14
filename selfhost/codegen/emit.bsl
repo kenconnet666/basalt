@@ -863,19 +863,24 @@ pub const Emitter = struct {
 
     // ------------------------------------------------------------ 入口
 
-    // C 的 main：初始化运行时，调 basalt 的 main；main 返回了错误：打出错误名和错误返回追踪，退出码 1（运行时的 bs_report_error）
+    // C 的 main：初始化运行时，调 basalt 的 main；main 返回了错误：打出错误名和错误返回追踪，退出码 1（运行时的 bs_report_error）。
+    // 裸机（syntax.md 第 19.3 节）是 int bs_main(void)：没有命令行、没有 C 的运行时，std 的嵌入式包的复位处理拷好 .data、清好 .bss 以后调它，
+    // bs_report_error 也是那个包给的
     fn main_wrapper(self: *Emitter, main: *hir.Function) void {
         const api = self.api;
         const i32_t = self.int_t(32);
+        const bare = self.opts.platform.is_bare();
         var ps = [_]?*llvm.Type{ i32_t, self.ptr_t() };
-        const fty = api.function_type(i32_t, &ps, 2, 0);
-        const f = api.add_function(self.m, "main", fty);
+        const fty = api.function_type(i32_t, &ps, if (bare) 0 else 2, 0);
+        const f = api.add_function(self.m, if (bare) "bs_main" else "main", fty);
         self.common_attrs(f);
         self.func = f;
         self.at_end(self.new_block("entry"));
         debug.no_location(self);
-        const init = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, self.ptr_t() }, false);
-        _ = self.call_rt(init, &.{ api.get_param(f, 0), api.get_param(f, 1) });
+        if (!bare) {
+            const init = self.runtime("bs_rt_init", self.void_t(), &.{ i32_t, self.ptr_t() }, false);
+            _ = self.call_rt(init, &.{ api.get_param(f, 0), api.get_param(f, 1) });
+        }
         const info = self.declare(main);
         const r = api.build_call2(self.b, info.ty, info.func, null, 0, "");
         if (main.ty.?.data.function.ret.data != .error_union) {

@@ -21,6 +21,7 @@ import ..syntax.ast;
 import .hir;
 import .types;
 import .code_index;
+import ..platform;
 
 // 解析时在哪
 pub const Ctx = struct {
@@ -1771,8 +1772,15 @@ fn attr_type(x: Ctx, a: ast.Attr) ?*Type {
     var parts = a.name.split(".");
     const first = parts.next() orelse return null;
     if (lookup(x.c, first, x.c.at(a.span)) == null and member_here(x, first) == null) return null;
-    var n = node_at(x, a.span, .{ .ident = first });
-    while (parts.next()) |p| n = node_at(x, a.span, .{ .field = .{ .base = n, .name = p, .name_span = a.span } });
+    // 每段是它自己的位置（@ 后面一个字起）：LSP 的引用按段记，@ui.Label 的 Label 跳到结构体、ui 跳到模块（以前都用整个 @ui.Label）
+    var at = a.span.begin + 1;
+    var n = node_at(x, .{ .begin = at, .end = at + first.len as u32 }, .{ .ident = first });
+    at += first.len as u32;
+    while (parts.next()) |p| {
+        const ps = ast.Span{ .begin = at + 1, .end = at + 1 + p.len as u32 };
+        n = node_at(x, .{ .begin = a.span.begin + 1, .end = ps.end }, .{ .field = .{ .base = n, .name = p, .name_span = ps } });
+        at = ps.end;
+    }
     return resolve_type(x, n);
 }
 
@@ -2294,7 +2302,8 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     } else if (func.version_checks.len != 0) {
         make_versions(x, func);
     } else {
-        const root = f.is_export and x.c.src().requested; // 有人要的模块的 export fn：C 那边会调，当根（load.bsl 的 Unit.requested）
+        // 有人要的模块的 export fn、@export / @interrupt 的函数：C 那边、硬件会调，当根（load.bsl 的 Unit.requested）
+        const root = func.is_export and x.c.src().requested;
         if (x.c.src().lazy and !root and func.env == null and func.self_t == null) {
             func.body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
         } else {
@@ -2393,6 +2402,16 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             }
         } else if (n == "section") {
             if (attr_string(x, a)) |s| func.section = s;
+        } else if (n == "interrupt") { // @interrupt(.SysTick)（syntax.md 第 19.3 节）：导出成异常的名字，链接脚本里它代替默认的处理
+            const name: []const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else "";
+            if (!platform.cortex_m_exceptions[0..].contains(name)) {
+                report(x, "S025", a.span, $"'@interrupt' takes the exception's name: .SysTick, .PendSV, .SVCall, .HardFault, .NonMaskableInt, .MemoryManagement, .BusFault, .UsageFault, .SecureFault, .DebugMonitor");
+            } else if (f.params.len != 0) {
+                report(x, "S025", a.span, $"an '@interrupt' handler takes no parameters (the hardware calls it)");
+            } else {
+                func.is_export = true;
+                func.symbol = name;
+            }
         } else if (n == "target" and a.args.len == 1 and a.args[0].data == .anon_init) { // @target(.{ "avx512f", "avx2,fma" })：多版本
             const items = a.args[0].data.anon_init;
             var versions: List([]const []const u8) = .{};

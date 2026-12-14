@@ -1,0 +1,6 @@
+// std.cortex_m（docs/std.md 第 0.3 节、syntax.md 第 19.3 节）：Cortex-M 的裸机目标上代替 C 运行时的（向量表、复位、默认的异常处理、
+// panic、LLVM 要的内存函数）和常用的指令、semihosting；目标是 thumbv6m / v7m / v7em / v8m.main-none 时编译器总读进它的 rt.bsl。
+// 只依赖 std.core
+{
+  "name": "std.cortex_m",
+}

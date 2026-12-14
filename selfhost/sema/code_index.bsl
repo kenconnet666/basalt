@@ -304,6 +304,7 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
     defer parts.deinit(c.al());
     var i: usize = 0;
     while (i < text.len) {
+        if (text[i] == '{') break; // .{ List, HashMap }：后面是导入的名字，不是路径（以前当成一段，各段的模块错开一位）
         if (text[i] == '.' or text[i] == ' ' or text[i] == '\t' or text[i] == '\n' or text[i] == '\r') {
             i += 1;
             continue;
@@ -343,7 +344,10 @@ pub fn index_type_use(c: *Checker, use: Span, s: *Symbol) void {
     switch (s.kind) {
         .type => {
             const t = s.ty orelse return;
-            ix.ref(use, s.span, fmt.alloc_print(c.al(), $"type {tname(c, t)}").!, kind_of_type(t), false, false);
+            const shown = tname(c, t);
+            // 别名（const Md = llvm.Metadata;、const Selector = []Filter;）：悬停写出它自己的名字和指到的类型
+            const detail = if (s.name.len != 0 and s.name != shown) fmt.alloc_print(c.al(), $"type {s.name} = {shown}").! else fmt.alloc_print(c.al(), $"type {shown}").!;
+            ix.ref(use, s.span, detail, kind_of_type(t), false, false);
         },
         .ctor => ix.ref(use, s.span, fmt.alloc_print(c.al(), $"type {c.span_text(s.span)}(…)").!, .type, false, false),
         else => {},
@@ -633,6 +637,30 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
 import std.core.collections.{HashMap, Set};
 import .checker;
 import .resolve;
+
+// ---------------------------------------------------------------- 没人用到的类型成员
+
+// 类型里的 const / var 用到才解析（resolve.bsl 的 register_member_vars）：没人用的（pub const Params = InitializeParams;、
+// pub const field_decl: i32 = 6;）声明处没有着色、悬停。LSP 时打开的包的模块里的类型（连套着的）都解析一遍，报的错丢掉
+pub fn resolve_unused_members(m: *Checker) void {
+    if (m.src().lazy) return; // 依赖包里的不管（只看打开的这个包）
+    for (m.symbols.items) |*s| {
+        if (s.kind != .type) continue;
+        if (s.ty) |t| members_of(m, t, 0);
+    }
+}
+
+fn members_of(m: *Checker, t: *Type, depth: u32) void {
+    if (depth > 8) return;
+    const nd = t.named() orelse return;
+    for (nd.members.items) |*ms| {
+        if (ms.owner != m.unit) continue;
+        if (ms.state == .unresolved) resolve.resolve(m, ms);
+        if (ms.kind == .type) {
+            if (ms.ty) |inner| members_of(m, inner, depth + 1);
+        }
+    }
+}
 
 // ---------------------------------------------------------------- 没人实例化的泛型
 

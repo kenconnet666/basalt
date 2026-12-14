@@ -376,6 +376,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@cold` / `@hot` | 很少走 / 很热的函数 | `cold` / `hot`（调它的分支跟着标权重） |
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
+| `@interrupt(.SysTick)` | 函数（没有参数） | Cortex-M 的异常处理（第 19.3 节）：导出成那个名字（`SysTick`、`PendSV`、`HardFault`……，同 cortex-m-rt），链接脚本里它代替默认的 `DefaultHandler` |
 | `@deprecated("改用 xxx")` | 任何声明 | 用到时编译器警告 |
 | `@allow(.unused, .naming)` | 任何声明、import、test、字段、局部变量、循环 | 它管的那一段不报这几种警告（种类同 `package.jsonc` 的 `"warnings"`，[build.md](build.md) 第 4.5 节）；不生成东西 |
 | `@align(64)` | 结构体、字段（写在类型后面：`b: u32 @align(64)`）、变量 | 变量是 `align 64`；字段、结构体同 C 的 `alignas`（前面补到对齐、整个按它对齐、大小补到它的倍数），IR 里在那个字段（或结构体的最前面）放一个零长的 `[0 x <64 x i8>]`——大小 0、对齐 64，LLVM 自己的布局就对上了（第六批，自己定的；目标的 DataLayout 给那个长度的向量写了别的对齐时换成没写明的 `<3n/4 x i8>`：s390x 的 128 位向量按 8）；参数是编译期算得出的 2 的幂，泛型里可以按实参写（`@align(#size_of(T))`：8 字节的原子要 8 对齐，i386 上 u64 照 C 只按 4）；和 packed struct、`@layout(.packed)` 不混 |
@@ -2828,8 +2829,22 @@ fn tick() void { … }
   链接脚本由编译器按它生成（build.md）。panic 在嵌入式上停下来（调试器接着时先 `bkpt`），测试里经 semihosting 报出去再退出。
 - **测试在 qemu 里跑**（用户定的）：`qemu-system-arm` 模拟 Cortex-M3 / M4 的板子（lm3s6965evb、mps2-an386），输出和退出码经 semihosting
   （std 给 semihosting 的 `io.Writer`），CI 和本机的 WSL 都能跑。
-- 分几步做：① `*volatile`、`#asm`；② 目标（`Os.none`、Cortex-M 的三元组和 CPU）、没有运行时的出码、链接脚本；③ std 的启动代码、中断、semihosting；
-  ④ 64 位除法、软浮点这些编译器要的内建（compiler-rt 的 builtins）；⑤ qemu 上的用例、CI；之后 rv32imac、AVR、MSP430。
+- 目标（自己定的：同 Rust 的这几个）：`--target=thumbv6m-none`（Cortex-M0、M0+）、`thumbv7m-none`（M3）、`thumbv7em-none`（M4F、M7F，
+  硬浮点）、`thumbv8m.main-none`（M33、M55）；CPU 默认是每档最常见的核（cortex-m0plus / m3 / m4 / m33），别的用 `--cpu=cortex-m7` 选。
+  产物是 `.elf`（qemu、烧录工具、调试器都认；要 `.bin` / `.hex` 另做）。`builtin.os` 是 `.none`。
+- 内存写在根包的 `package.jsonc`：
+  `"memory": { "FLASH": { "origin": "0x0800_0000", "length": "256K" }, "RAM": { "origin": "0x2000_0000", "length": "64K" } }`；
+  编译器按它生成链接脚本（`selfhost/driver/bare.bsl`，照 cortex-m-rt 的 `link.x`：向量表在 FLASH 的开头、栈顶是 RAM 的末尾、
+  `.data` 的初值在 FLASH）。目标是 Cortex-M 时编译器总读进 `std.cortex_m` 的 `rt.bsl`：向量表、复位（开 FPU、拷 `.data`、清 `.bss`、
+  调编译器生成的 `bs_main`）、默认的异常处理、panic 和错误的报告、`memcpy` 这几个；`import std.cortex_m` 是写程序用的
+  （`wfi`、开关中断、`critical`、`semihosting.print`）。`@interrupt(.SysTick)` 的函数导出成 `SysTick`，代替链接脚本里默认的 `DefaultHandler`。
+- 测试：`tests/cases/bare/` 的用例是带 `package.jsonc` 的目录，`// #targets: thumbv6m-none, thumbv7em-none` 列编给哪几档，
+  `basalt test-cases` 在 `qemu-system-arm` 上对应的板子（microbit、lm3s6965evb、mps2-an386、mps2-an505）跑、比输出和退出码；
+  PATH 里没有 qemu-system-arm 时跳过（Windows 上；WSL、Linux 的 CI 里跑）。
+- 分几步做：① `*volatile`、`#asm`（做了）；② 目标、链接脚本、`std.cortex_m`、qemu 上的用例（做了）；
+  ③ 64 位除法、软浮点这些编译器要的内建（compiler-rt 的 builtins，用 basalt 写，同 Zig 的 compiler_rt：M0、M3 上的浮点、
+  64 位的除法要它们）、外设中断（IRQ）的那段向量表（按芯片的中断表）；④ GitHub 的 CI 装 qemu 跑 bare/；
+  之后 rv32imac、AVR、MSP430。
 
 ## 20. 热重载：按函数打补丁
 

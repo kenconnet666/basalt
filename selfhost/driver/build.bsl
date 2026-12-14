@@ -33,6 +33,7 @@ import std.core.time;
 import ..cinterop.cheader;
 import ..sema.hir;
 import .fuzz;
+import .bare;
 
 // 编译器的版本（同 C++ 版 build/driver.h 的 kVersion；语言服务器、MCP 报给客户端）
 pub const version = "0.9";
@@ -309,6 +310,7 @@ const Builder = struct {
         p.test_runner = opts.tests;
         p.bench_runner = opts.benches;
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
+        p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.c_reader = &self.reader;
         self.tr.begin(al, "load", self.input);
         const loaded = p.load(self.input);
@@ -498,6 +500,18 @@ const Builder = struct {
         defer link_args.deinit(al);
         if (!c_side(al, self.tc, &self.p, &self.w, opts, out, self.obj_dir, &self.objs, &link_args)) return .failed;
         self.tr.end();
+        if (opts.target.is_bare()) { // 裸机：按 package.jsonc 的 "memory" 生成链接脚本（syntax.md 第 19.3 节）
+            if (self.p.memory.items.len == 0) {
+                io.eprintln($"error: {opts.target.name()} is a bare-metal target: write where FLASH and RAM are in package.jsonc's \"memory\" (docs/syntax.md 19.3)");
+                return .failed;
+            }
+            const script = fmt.alloc_print(al, $"{self.obj_dir}/link.ld").!;
+            io.write_file(io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items)) catch {
+                io.eprintln($"error: can't write {script}");
+                return .failed;
+            };
+            bare.link_flags(al, script, self.cpu.flag, &link_args);
+        }
         if (san_flag(opts.sanitize)) |f| link_args.push(al, f).!; // clang 驱动链上消毒器的运行时
         if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, self.rt.dir, &self.objs, &link_args)) return .failed; // Tracy 的客户端
         if (self.fuzzing) fuzz.link_args(al, self.tc, &link_args); // ……和 libFuzzer（它带 main）
@@ -1615,6 +1629,7 @@ const RuntimeJob = struct {
     objs: List([]const u8) = .{},
 
     fn run(self: *RuntimeJob) bool {
+        if (self.t.is_bare()) return true; // 裸机没有 C 的运行时：std 的嵌入式包代替（rt.bsl）
         return runtime_objects(self.arena.allocator(), self.tc, self.t, self.cpu, self.dir, self.sanitize, self.hot, &self.objs);
     }
 };
@@ -1650,6 +1665,9 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. ^4]}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
         argv.append_slice(al, &.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" }).!;
+    } else if (t.is_bare()) { // 裸机：不要 C 库、启动文件（std 的嵌入式包代替），链接脚本在 extra 里（driver/bare.bsl）
+        argv.append_slice(al, &.{ "-fuse-ld=lld", "-nostdlib" }).!;
+        if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
     } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
         const m = toolchain.musl(t) orelse {
             io.eprintln($"error: no musl C library for {t.name()} (install musl-dev, or point BASALT_MUSL_SYSROOT at an Alpine root with musl-dev)");

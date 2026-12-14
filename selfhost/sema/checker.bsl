@@ -89,7 +89,7 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 // 编译器认的属性（同 C++ 的 attribute_names）
 pub const attribute_names = [_][]const u8{
     "allow",  "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
-    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag", "kernel", "shared",
+    "releases", "target", "float_mode", "unroll", "vectorize", "derive", "delegate", "flags", "tag", "kernel", "shared", "interrupt",
 };
 
 // 警告的种类的名字（@allow(.unused)）→ 下标；不是种类是 null
@@ -199,6 +199,8 @@ pub fn check_world(w: *World) void {
     // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
     if (w.opts.index != null or w.opts.probe != null) {
         const mark = w.mark();
+        for (w.mods) |*m| code_index.resolve_unused_members(m); // 类型里没人用到的 const / var 也解析（声明处着色、悬停）
+        drain(w);
         var made = true;
         while (made) {
             made = false;
