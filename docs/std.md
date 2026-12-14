@@ -420,7 +420,10 @@ c.resume();                                          // 跑到下一次让出或
 事件版交给常驻线程，`io.SimIo` 换掉），加了 `lock_file(f, kind, wait)` / `unlock_file(f)`；`File.try_lock` / `unlock` 跟着收 `io`（`f.try_lock(io, .shared)`、`f.unlock(io)`）。
 `FsError` 加了 `not_empty`（删不空的目录：以前 Windows 给 `access_denied`、Linux 给 `is_dir`，现在两边一样）。
 
-第七批做了的（`std/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）：
+第七批做了的（`std/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：
+核心（调度、计时器、futex 的等待表、常驻线程、别的线程叫醒）在 `evented.bsl`，系统给的异步 IO 在 `evented_os.windows.bsl`（IOCP）/
+`evented_os.posix.bsl`（Linux 的 io_uring；别的 POSIX 系统和起不来时交给常驻线程），经一组 `ev_` 开头的包内函数接上
+（开始一个操作返回 `Start`：交给系统了 / 马上有结果 / 就地做 / 交给常驻线程；做完的经 `ev_next` 交回），以后 macOS 的 kqueue 加成 `.macos` 一份：
 
 - 接口加了并发的两个原语（自己定的，照 Zig 0.17 的 `std.Io`）：`spawn(start, ctx)` 起一个并发单元（阻塞版一个线程、事件版一个协程）、`futex_wait` / `futex_wake`（阻塞版睡线程、事件版让出协程）；
   `io.Group`（`spawn(f, args)` / `wait()`）搭在它们上面，同一段代码两边都跑；以后的 `io.Mutex` / `Semaphore` / `Queue` 也搭在 futex 上。
