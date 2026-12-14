@@ -367,7 +367,7 @@ pub const Emitter = struct {
             }
             self.define(f);
             if (f.kernel != null) self.kernel_entry(f);
-            if (f.is_export) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl
+            if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
                 if (cabi.lower(self, f.ty.?, false)) |l| _ = cabi.c_thunk(self, f, l, f.symbol, false) else self.todo("export fn 的签名 C 里写不出来");
             }
         }
@@ -1646,7 +1646,7 @@ pub const Emitter = struct {
         var first: List(u32) = .{};
         const fty = self.lower_fn(ft, &sret, &first);
         // export 的函数：体按 basalt 之间的约定叫 名字.impl，导出的名字给按 C 约定的转接函数（emit_unit 里造）
-        const name = if (f.is_export) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl").! else f.symbol;
+        const name = if (f.is_export and !f.naked) fmt.alloc_print(self.names.allocator(), $"{f.symbol}.impl").! else f.symbol;
         const func = self.api.add_function(self.m, self.z(name), fty);
         self.common_attrs(func);
         if (!self.external(f)) self.api.set_linkage(func, .internal) else self.own_symbol(func);
@@ -1656,6 +1656,8 @@ pub const Emitter = struct {
         if (f.inline_never) self.fn_attr(func, "noinline");
         if (f.cold) self.fn_attr(func, "cold");
         if (f.hot) self.fn_attr(func, "hot");
+        if (f.naked) self.fn_attr(func, "naked");
+        if (self.w.prog.units.items[f.unit].runtime) self.str_attr(func, "no-builtins", ""); // 运行时的模块：循环不换成调库函数（load.Unit.runtime）
         if (f.section.len != 0) self.api.set_section(func, self.z(f.section));
         if (f.target_features.len != 0) self.str_attr(func, "target-features", f.target_features); // @target("avx512f")：已经是 +avx512f 的样子
         if (f.alloc_kind != .none) self.alloc_attrs(func, f.alloc_kind, first.items);
@@ -1672,7 +1674,7 @@ pub const Emitter = struct {
         const info = self.declare(f).*;
         self.func = info.func;
         self.cur = f;
-        if (self.opts.hot) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），运行时的 bs_hot_jump 改
+        if (self.opts.hot and !f.naked) { // 热重载的补丁位：入口前 16 字节（绝对跳转）、入口 2 字节（短跳转到前面），运行时的 bs_hot_jump 改
             self.str_attr(info.func, "patchable-function-prefix", "16");
             self.str_attr(info.func, "patchable-function-entry", "2");
             self.str_attr(info.func, "basalt-hot", ""); // 优化完留下来的改成外部可见（target.expose_hot）
@@ -1706,7 +1708,7 @@ pub const Emitter = struct {
         stmts.block(self, f.body.?);
         if (!self.terminated()) {
             const ret = f.ty.?.data.function.ret;
-            if (self.cat(ret) == .none and ret.data != .noreturn) {
+            if (self.cat(ret) == .none and ret.data != .noreturn and !f.naked) { // 裸函数：汇编自己返回，末尾是 unreachable（同 clang）
                 _ = self.api.build_ret_void(self.b);
             } else {
                 _ = self.api.build_unreachable(self.b);
@@ -2818,6 +2820,36 @@ test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输
     try #expect(ir.index_of(if (x86) "asm \"mov $1, $0\", \"=r,r\"" else "asm \"mov $0, $1\", \"=r,r\"") != null);
     try #expect(ir.index_of("asm sideeffect \"\", \"~{memory}\"") != null);
     try #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\"" else "asm sideeffect \"add $0, $1, $2\", \"=r,r,r,~{cc}\"") != null);
+}
+
+@tag(.serial)
+test "生成：@naked（没有序言尾声、导出的名字就是它自己、末尾 unreachable），按约定从寄存器返回照样能跑" {
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    // 汇编自己把结果放进返回值的寄存器、自己返回（x86-64：eax、ret；aarch64：w0、ret）
+    const src = if (builtin.arch == "x86_64")
+        \\@naked
+        \\export fn naked_answer() void {
+        \\    #asm("movl $42, %eax");
+        \\    #asm("ret");
+        \\}
+        \\
+    else
+        \\@naked
+        \\export fn naked_answer() void {
+        \\    #asm("mov w0, #42");
+        \\    #asm("ret");
+        \\}
+        \\
+    ;
+    const f = #ptr_from_int(*fn () u32, (try j.compile(a, "naked_answer", src)) as usize);
+    try #expect(f() == 42);
+    const ir = j.ir.?;
+    try #expect(ir.index_of("@naked_answer()") != null and ir.index_of("naked_answer.impl") == null); // 没有 .impl 和转接函数
+    try #expect(ir.index_of(" naked ") != null and ir.index_of(" noinline ") != null);
+    try #expect(ir.index_of("unreachable") != null);
 }
 
 @tag(.serial)

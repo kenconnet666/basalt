@@ -67,8 +67,10 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                 }
                 for (v.data.anon_init) |x| {
                     const pair = asm_pair(b, x.value, usage) orelse return error_expr(b, s);
-                    const a = check(b, pair.v, null);
+                    var a = check(b, pair.v, null);
                     if (is_err(a.ty)) return error_expr(b, s);
+                    // 函数当输入（"X"：模板里 bl {0}）：按 C 的函数指针 *fn 给，同普通函数能直接给 *fn（@naked 的汇编调别的函数，LTO 看得见这个引用）
+                    if (a.ty.data == .closure) a = expr(b, pair.v, tt.pointer(a.ty.data.closure, false, false, false));
                     if (a.ty.is_untyped()) {
                         rep(b, "S026", pair.v.span, $"an '#asm' input needs a typed value: write '3 as u32'");
                         return error_expr(b, s);
@@ -1365,10 +1367,11 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     if (name == "asm") return inline_asm(b, n, args);
     if (name == "black_box") { // 值原样给回，但优化器不知道它是什么
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const a = check(b, args[0], null);
+        // 要的类型知道时字面量按它定（const n: u32 = #black_box(97)）；不知道时要自己有类型
+        const a = if (expected) |t| (if (t.is_untyped()) check(b, args[0], null) else expr(b, args[0], t)) else check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
         if (a.ty.is_untyped()) {
-            rep(b, "S026", args[0].span, $"'#black_box' needs a typed value: write '3 as i32'");
+            rep(b, "S026", args[0].span, $"'#black_box' needs a typed value: write '3 as i32', or give the result a type ('const n: u32 = #black_box(3)')");
             return error_expr(b, s);
         }
         return intrinsic(b, a.ty, s, .black_box, &.{a});

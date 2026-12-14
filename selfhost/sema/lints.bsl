@@ -259,7 +259,7 @@ pub fn catch_noreturn_style(b: *Body, c: ast.Catch) void {
     const call = c.rhs.data.call;
     if (call.args.len != 0 or call.trailing != null or call.callee.data != .ident) return;
     const name = call.callee.data.ident;
-    if (b.find_local(name) != null) return;
+    if (b.find_local(name) != null or type_fn_named(b.x, name)) return; // 类型自己的函数：不去模块里找
     const s = lookup(b.x.c, name, b.at(call.callee.span)) orelse return;
     if (s.kind != .fn_ or s.generic) return;
     resolve(b.x.c, s);

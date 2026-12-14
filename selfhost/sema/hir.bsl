@@ -65,6 +65,7 @@ pub const Function = struct {
     cold: bool = false,
     hot: bool = false,
     kernel: ?[3]u32 = null, // @kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）
+    naked: bool = false, // @naked：没有序言、尾声，体里只有 #asm（syntax.md 第 19.3 节：异常的跳板、按特殊约定返回的运行时函数）
     section: []const u8 = "",
     target_features: []const u8 = "",
     fast_math: ?bool = null,

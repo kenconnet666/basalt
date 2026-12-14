@@ -1,0 +1,8 @@
+// qemu 的四块板子都放得下的布局（同 bare/basics）
+{
+  "name": "bare_builtins",
+  "memory": {
+    "FLASH": { "origin": 0, "length": "256K" },
+    "RAM": { "origin": "0x2000_0000", "length": "16K" },
+  },
+}
