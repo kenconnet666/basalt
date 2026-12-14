@@ -18,7 +18,7 @@ json.Raw 原样留下一个值的文字（先解析外层、知道类型以后�
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) json.Error!T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) io.Error!void
 时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
 出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。jsonc = true 时认 // 和 /* */ 注释、数组和对象最后多一个逗号
-（package.jsonc、VS Code 的设置这种；C++ 引擎的 core/data/jsonc 移植过来的就是这一块，按类型读、出错的路径和行列本来就有）。读字符串时普通的字节一次看 32 个（#Vector + #bitmask 找引号、反斜杠、
+（package.jsonc、VS Code 的设置这种；C++ 引擎的 core/data/jsonc 移植过来的就是这一块，按类型读、出错的路径和行列本来就有）。读字符串时普通的字节一次看一个向量寄存器（#lanes(u8) 个，至少 16；#Vector + #bitmask 找引号、反斜杠、
 控制字符）、整段拷（13 MB 都是字符串的数组 43 ms → 13 ms）。
 *//
 
