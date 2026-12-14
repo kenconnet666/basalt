@@ -1230,6 +1230,22 @@ static bool bs_debugger_attached(void) {
     __asm__ volatile("");
 }
 
+// 覆盖率的数据：profile 运行时（-fprofile-instr-generate）的强定义盖掉这个空的。它平时在 atexit 里写，panic 不跑 atexit，自己写
+[[gnu::weak]] int __llvm_profile_write_file(void) { return 0; }
+
+// panic 以后退出（退出码 101）：写出 C 的流、覆盖率的数据，再 _exit——不跑 atexit 和 C++ 的静态析构：别的线程这时还在跑，
+// 析构它们正用着的东西会卡住或者崩（2026-12-13：用例运行器里编运行时的线程 panic，exit 析构 LLVM 的线程池、join 它的工作线程，
+// 另一个线程正在进程内的 lld 里等这个池，整个进程卡了五个多小时）。同 Zig 的 panic（abort）、Rust 的 panic=abort 不跑析构；
+// 用 _exit 不用 _Exit：TSan 拦 _exit（报过竞争时退出码改成 66）。Windows 同崩溃处理用 TerminateProcess（DLL 的卸载也不跑）
+[[noreturn]] static void bs_exit_after_panic(int code) {
+    fflush(nullptr);
+    __llvm_profile_write_file();
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+#endif
+    _exit(code);
+}
+
 void bs_panic(const char *msg, const char *file, int line) {
     bs_fflush(stdout);
     bs_fprintf(stderr, "panic: %s\n    at %s:%d\n", msg, file, line);
@@ -1238,7 +1254,7 @@ void bs_panic(const char *msg, const char *file, int line) {
     bs_stop_in_debugger();
     if (bs_test_active) bs_jmp_restore(bs_test_jmp);
     bs_out_dump();
-    exit(101);
+    bs_exit_after_panic(101);
 }
 
 void bs_panic_index(size_t i, size_t len, const char *file, int line) {
