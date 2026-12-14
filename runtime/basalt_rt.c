@@ -548,6 +548,8 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.gregs[15]; // r15 是 sp
 #elif defined(__mips__)
     return (uintptr_t)uc->uc_mcontext.gregs[29]; // $29 是 sp
+#elif defined(__i386__)
+    return (uintptr_t)uc->uc_mcontext.gregs[REG_ESP];
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
@@ -565,6 +567,8 @@ static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, 
     *pc = (uintptr_t)uc->uc_mcontext.pc, *fp = (uintptr_t)uc->uc_mcontext.regs[29];
 #elif defined(__x86_64__)
     *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+#elif defined(__i386__)
+    *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_EIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_EBP];
 #elif defined(__riscv)
     *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *frame_below = true; // s0
 #elif defined(__loongarch__)
@@ -584,7 +588,7 @@ static uint32_t bs_walk_frames(const ucontext_t *uc, void **pcs, uint32_t max) {
     if (!bs_signal_pc_fp(uc, &pc, &fp, &below)) return 0;
     uint32_t n = 0;
     pcs[n++] = (void *)(pc + 1); // 同返回地址的写法（bs_symbolize 统一减一）
-    while (n < max && fp != 0 && (fp & 7) == 0) {
+    while (n < max && fp != 0 && (fp & (sizeof(uintptr_t) - 1)) == 0) {
         const uintptr_t *f = (const uintptr_t *)(below ? fp - 16 : fp);
         uintptr_t next = f[0], ra = f[1];
         if (ra == 0) break;
@@ -1131,6 +1135,83 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     s[10] = (uint64_t)(uintptr_t)bs_ctx_start; // ra：第一次切进来 jr 到跳板
     return s;
 }
+#elif defined(__i386__) && !defined(_WIN32)
+// i386 的 SysV（Linux）：参数在栈上；被调用方保存的是 ebx、esi、edi、ebp，还有 MXCSR、x87 控制字。
+// 切换时自己的栈上从下往上：MXCSR、x87 控制字、edi、esi、ebx、ebp、返回地址；bs_jmp_save 的缓冲：ebx esi edi ebp、sp、返回地址、MXCSR、x87 控制字。
+// 第一次切进去 ret 到跳板 bs_ctx_start（esi = fn，edi = arg），压了参数以后 call 时栈按 16 对齐。自己定的（2026-12-14）
+__asm__(".text\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, @function\n.p2align 4\nbs_ctx_switch:\n" // [esp+4] = void **from，[esp+8] = void *to
+        "  movl 4(%esp), %eax\n"
+        "  movl 8(%esp), %edx\n"
+        "  pushl %ebp\n"
+        "  pushl %ebx\n"
+        "  pushl %esi\n"
+        "  pushl %edi\n"
+        "  subl $8, %esp\n"
+        "  stmxcsr (%esp)\n"
+        "  fnstcw 4(%esp)\n"
+        "  movl %esp, (%eax)\n"
+        "  movl %edx, %esp\n"
+        "  ldmxcsr (%esp)\n"
+        "  fldcw 4(%esp)\n"
+        "  addl $8, %esp\n"
+        "  popl %edi\n"
+        "  popl %esi\n"
+        "  popl %ebx\n"
+        "  popl %ebp\n"
+        "  ret\n"
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, @function\n.p2align 4\nbs_ctx_start:\n" // esi = fn，edi = arg
+        "  .cfi_startproc\n"
+        "  .cfi_undefined eip\n"
+        "  pushl %edi\n"
+        "  call *%esi\n"
+        "  ud2\n"
+        "  .cfi_endproc\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 4\nbs_jmp_save:\n" // [esp+4] = uint64_t buf[BS_JMP_WORDS]
+        "  movl 4(%esp), %eax\n"
+        "  movl %ebx, 0(%eax)\n"
+        "  movl %esi, 4(%eax)\n"
+        "  movl %edi, 8(%eax)\n"
+        "  movl %ebp, 12(%eax)\n"
+        "  leal 4(%esp), %ecx\n"
+        "  movl %ecx, 16(%eax)\n"
+        "  movl (%esp), %ecx\n"
+        "  movl %ecx, 20(%eax)\n"
+        "  stmxcsr 24(%eax)\n"
+        "  fnstcw 28(%eax)\n"
+        "  xorl %eax, %eax\n"
+        "  ret\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 4\nbs_jmp_restore:\n" // [esp+4] = buf
+        "  movl 4(%esp), %eax\n"
+        "  ldmxcsr 24(%eax)\n"
+        "  fldcw 28(%eax)\n"
+        "  movl 0(%eax), %ebx\n"
+        "  movl 4(%eax), %esi\n"
+        "  movl 8(%eax), %edi\n"
+        "  movl 12(%eax), %ebp\n"
+        "  movl 16(%eax), %esp\n"
+        "  movl 20(%eax), %ecx\n"
+        "  movl $1, %eax\n"
+        "  jmp *%ecx\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    // 切进去以后：弹掉 24 字节、ret 弹掉返回地址，跳板压参数后 esp = top - 16（call 时 16 对齐）
+    uint32_t *w = (uint32_t *)(top - 40);
+    memset(w, 0, 40);
+    w[0] = 0x1F80; // MXCSR 的默认值
+    w[1] = 0x037F; // x87 控制字的默认值（Linux）
+    w[2] = (uint32_t)(uintptr_t)arg; // edi
+    w[3] = (uint32_t)(uintptr_t)fn; // esi
+    w[6] = (uint32_t)(uintptr_t)bs_ctx_start; // 返回地址：第一次切进来 ret 到跳板
+    return w;
+}
+#elif defined(__i386__)
+#error "i686 Windows: the stack switch isn't written yet (SEH chain at fs:[0], TIB stack range, _-prefixed symbols)"
 #elif defined(_WIN32)
 __asm__(".text\n"
         ".globl bs_ctx_switch\n"
