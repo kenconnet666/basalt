@@ -90,7 +90,7 @@
 | 数据竞争 | ThreadSanitizer | 没有 / `tsan` | `--sanitize=thread`（只在 Linux） | 做了（第八批） |
 | 实时消毒：标了实时的函数里分配、加锁就报 | RealtimeSanitizer | 没有 / `rtsan` | 查游戏帧循环、音频回调的卡顿来源 | 以后 |
 | 模糊测试 | SanitizerCoverage + libFuzzer | `fuzzer` / `fuzzer` | `fuzz "名字" \|data\| { … }` 测试块，`basalt fuzz` | 做了（第八批） |
-| PGO | PGOInstrumentation、InstrProfiling、SampleProfile | `profile` / `profile` | `basalt build --release --pgo` 两步走 | 以后 |
+| PGO | PGOInstrumentation、InstrProfiling、SampleProfile | `profile` / `profile` | `--pgo-gen` / `--pgo-use=` 两步走（build.md 第 4.6 节）；SampleProfile（perf 采样）不做 | ✅ 2026-12-13 |
 | release 档按热度去掉检查 | `llvm.allow.runtime.check` + LowerAllowCheckPass | — | 要在 release 档留下标检查时，热的地方按 profile 去掉 | 以后 |
 | 优化备注 | OptimizationRemarkEmitter（LLVMContext 的 DiagnosticHandler 收） | — | 每条带 `.bsl` 的位置（"这个循环没向量化，因为……"、"没内联，因为……"）：`basalt build --release --remarks` 打出来，LSP 存盘后在后台收、当 Hint 显示；只要内联（没做的，去掉“定义在别的模块”和 `@inline(.never)`）、循环向量化、SLP、循环展开 | 第九批做了 |
 | 全程序优化 | ThinLTO（pre-link 管线 + 带摘要和模块哈希的 bitcode，链接时 lld 做） | — | release 档的普通构建（第九批做了）：每个模块跑 ThinLTO 的 pre-link 管线、出 bitcode（还是走目标文件缓存），lld 跨模块内联和优化、用 `--thinlto-cache-dir` 缓存；指令集标在每个函数上（`target-cpu`）。自己定的：交给 lld 而不是自己调 `lto::LTO`——和 C 目标文件一起的符号决议 lld 本来就做对了，同 clang 的 `-flto=thin`。插桩的（消毒器、覆盖率、模糊测试）、热重载、备注、“再过一遍 O2”的自查照旧一个模块一个目标文件。WholeProgramDevirt、FunctionSpecialization 以后看需要 | 做了（ThinLTO） |
