@@ -34,9 +34,14 @@ extern fn __errno_location() *i32;
 extern fn __error() *i32;
 extern fn __errno() *i32;
 
+// MIPS 的 Linux：很多常量照 IRIX 的数（errno 的后一半、open 的标志、mmap 的标志、套接字的类型和选项、几个信号），和别的架构的不一样
+pub const mips = builtin.arch == "mips64el";
+
 // mmap 的标志：私有、匿名、不预留交换（Linux 的 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE 是 0x4022；macOS 的匿名是 0x1000，
-// 没有 MAP_NORESERVE——以前写死 Linux 的数，macOS 上 mmap 失败、Gpa 什么都要不到）
-pub const map_private_anon: i32 = if (darwin) 0x1002 else 0x4022;
+// 没有 MAP_NORESERVE——以前写死 Linux 的数，macOS 上 mmap 失败、Gpa 什么都要不到；MIPS 的匿名是 0x800、不预留是 0x400）
+pub const map_private_anon: i32 = if (darwin) 0x1002 else if (mips) 0xC02 else 0x4022;
+// MAP_SHARED | MAP_POPULATE（io_uring 的环，只有 Linux）
+pub const map_shared_populate: i32 = if (mips) 0x10001 else 0x8001;
 
 pub const eperm: i32 = 1;
 pub const enoent: i32 = 2;
@@ -52,25 +57,25 @@ pub const emfile: i32 = 24;
 pub const enospc: i32 = 28;
 pub const epipe: i32 = 32;
 pub const eagain: i32 = if (darwin) 35 else 11;
-pub const enametoolong: i32 = if (darwin) 63 else 36;
-pub const enotempty: i32 = if (darwin) 66 else 39;
-pub const eaddrinuse: i32 = if (darwin) 48 else 98;
-pub const eaddrnotavail: i32 = if (darwin) 49 else 99;
-pub const enetunreach: i32 = if (darwin) 51 else 101;
-pub const econnaborted: i32 = if (darwin) 53 else 103;
-pub const econnreset: i32 = if (darwin) 54 else 104;
-pub const enobufs: i32 = if (darwin) 55 else 105;
-pub const etimedout: i32 = if (darwin) 60 else 110;
-pub const econnrefused: i32 = if (darwin) 61 else 111;
-pub const ehostunreach: i32 = if (darwin) 65 else 113;
-pub const einprogress: i32 = if (darwin) 36 else 115;
+pub const enametoolong: i32 = if (darwin) 63 else if (mips) 78 else 36;
+pub const enotempty: i32 = if (darwin) 66 else if (mips) 93 else 39;
+pub const eaddrinuse: i32 = if (darwin) 48 else if (mips) 125 else 98;
+pub const eaddrnotavail: i32 = if (darwin) 49 else if (mips) 126 else 99;
+pub const enetunreach: i32 = if (darwin) 51 else if (mips) 128 else 101;
+pub const econnaborted: i32 = if (darwin) 53 else if (mips) 130 else 103;
+pub const econnreset: i32 = if (darwin) 54 else if (mips) 131 else 104;
+pub const enobufs: i32 = if (darwin) 55 else if (mips) 132 else 105;
+pub const etimedout: i32 = if (darwin) 60 else if (mips) 145 else 110;
+pub const econnrefused: i32 = if (darwin) 61 else if (mips) 146 else 111;
+pub const ehostunreach: i32 = if (darwin) 65 else if (mips) 148 else 113;
+pub const einprogress: i32 = if (darwin) 36 else if (mips) 150 else 115;
 
 // ---------------------------------------------------------------- 文件
 
-pub const o_creat: i32 = if (darwin) 0x200 else 0x40;
-pub const o_excl: i32 = if (darwin) 0x800 else 0x80;
+pub const o_creat: i32 = if (darwin) 0x200 else if (mips) 0x100 else 0x40;
+pub const o_excl: i32 = if (darwin) 0x800 else if (mips) 0x400 else 0x80;
 pub const o_trunc: i32 = if (darwin) 0x400 else 0x200;
-pub const o_append: i32 = if (darwin) 0x8 else 0x400;
+pub const o_append: i32 = if (darwin or mips) 0x8 else 0x400;
 pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
 pub const at_fdcwd: i32 = if (darwin) -2 else -100;
 
@@ -124,6 +129,12 @@ extern fn pipe(fds: *[2]i32) i32;
 extern fn fcntl(fd: i32, cmd: i32, ...) i32;
 
 // ---------------------------------------------------------------- 套接字
+
+// 套接字的类型（MIPS 上两个反过来）、SOL_SOCKET 和 SO_REUSEADDR（macOS、MIPS 的是 BSD 的数；Windows 的 SOCK_* 同 Linux 的）
+pub const sock_stream: i32 = if (mips) 2 else 1;
+pub const sock_dgram: i32 = if (mips) 1 else 2;
+pub const sol_socket: i32 = if (darwin or mips) 0xFFFF else 1;
+pub const so_reuseaddr: i32 = if (darwin or mips) 4 else 2;
 
 // socket 的类型上带 CLOEXEC：Linux 的 SOCK_CLOEXEC；macOS 没有（类型照原样、建完 after_socket 补）
 pub const sock_cloexec: i32 = if (darwin) 0 else 0x80000;
@@ -196,7 +207,7 @@ pub fn wake_address(addr: *const u32, all: bool) void {
     }
 }
 
-const sys_futex: i64 = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else 98; // PowerPC、s390x 有自己的系统调用表
+const sys_futex: i64 = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else if (builtin.arch == "mips64el") 5194 else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）有自己的系统调用表
 
 // 当前线程的系统编号（调试、日志用）：Linux / 安卓的 gettid（系统调用号 x86_64 是 186、内核通用表的是 178），
 // macOS 的 pthread_threadid_np（没有 gettid；syscall(186) 在那里是 -1）
@@ -212,7 +223,7 @@ pub fn thread_id() u64 {
     }
 }
 
-const sys_gettid: i64 = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else 178;
+const sys_gettid: i64 = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else if (builtin.arch == "mips64el") 5178 else 178;
 extern fn pthread_threadid_np(thread: ?*anyopaque, id: *u64) i32;
 
 // ---------------------------------------------------------------- 随机数

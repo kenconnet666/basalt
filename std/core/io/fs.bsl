@@ -1241,7 +1241,7 @@ extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i
 // Linux（glibc）
 const Timespec = struct { sec: i64, nsec: i64 };
 // struct stat：x86_64 有自己的布局（nlink 在 mode 前面、144 字节）；aarch64 这些新架构用内核通用的（asm-generic/stat.h，128 字节）
-const StatBuf = if (posix.darwin) StatDarwin else if (builtin.arch == "x86_64" or builtin.arch == "powerpc64le") StatX86 else if (builtin.arch == "s390x") StatS390 else StatGeneric; // ppc64 的 struct stat 和 x86_64 的一样
+const StatBuf = if (posix.darwin) StatDarwin else if (builtin.arch == "x86_64" or builtin.arch == "powerpc64le") StatX86 else if (builtin.arch == "s390x") StatS390 else if (builtin.arch == "mips64el") StatMips64 else StatGeneric; // ppc64 的 struct stat 和 x86_64 的一样
 // macOS 的 struct stat（64 位的 inode，arm64 上只有这一种，144 字节）：时间在大小前面，还有建立时间
 const StatDarwin = struct {
     dev: i32,
@@ -1288,6 +1288,31 @@ const StatS390 = struct {
     blksize: i64,
     blocks: i64,
     reserved: [3]i64,
+};
+// mips64（N64）的 glibc 的 struct stat（216 字节；照 qemu 里跑 C 打出来的偏移，头文件里的几支对不上）
+const StatMips64 = struct {
+    dev: u64,
+    pad1: [2]u64,
+    ino: u64,
+    mode: u32,
+    pad_mode: u32,
+    nlink: u64,
+    uid: u32,
+    gid: u32,
+    rdev: u64,
+    pad2: u64,
+    size: i64,
+    pad3: u64,
+    atime_sec: i64,
+    atime_nsec: i64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+    blksize: i64,
+    pad4: i64,
+    blocks: i64,
+    pad5: [7]i64,
 };
 const StatGeneric = struct {
     dev: u64,

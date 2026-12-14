@@ -48,7 +48,13 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
     }
     switch (x.data) {
         .struct_init => |fields| {
-            for (fields, 0..) |f, i| emit_into(e, f, e.field_addr(x.ty, dst, i));
+            const decl = x.ty.data.struct_.fields.items;
+            for (fields, 0..) |f, i| {
+                // anyval 的字段（#StructField 的 .default）运行时只占一个字节的位置：不存（以前按值自己的类型存，u32 的默认值写出了界、
+                // 在 MIPS 上是不对齐的存储，qemu 里 SIGBUS）
+                if (decl[i].ty.data == .anyval) continue;
+                emit_into(e, f, e.field_addr(x.ty, dst, i));
+            }
         },
         .array_init => |elems| {
             const lt = e.mem_type(x.ty);

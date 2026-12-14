@@ -780,6 +780,10 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     if ((!is_call and !is_cv) or (is_call and e.data.call.callee.is_extern)) return tail_fail(b, bn, span, "calls a basalt function directly or through a '*fn' (not a C function or an interface method)");
     // powerpc64le（ELFv2）：只有共用一个 TOC 的直接调用（同一个模块里的函数）变得成跳转——经 *fn 的、别的模块里的，调完要恢复调用方的 TOC（r2），
     // LLVM 做不了 musttail 会在生成时整个崩掉；在这里就报（2026-12-14）
+    if (!b.x.c.w.opts.target.musttail()) {
+        rep(b, "S033", bn.span, $"'#tail' isn't possible on {b.x.c.w.opts.target.arch_name()}: LLVM doesn't do guaranteed tail calls there");
+        return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
+    }
     if (b.x.c.w.opts.target.arch == .powerpc64le) {
         const why: ?[]const u8 = if (is_cv and !b.x.c.w.opts.target.indirect_musttail()) "through a '*fn'" else if (is_call and hir.emit_unit(e.data.call.callee) != hir.emit_unit(func)) "to a function in another module" else null;
         if (why) |w| {
