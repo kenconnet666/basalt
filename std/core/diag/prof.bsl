@@ -83,7 +83,7 @@ pub fn fiber_leave() void {
 // 一个新的纤程名字："co 1"、"co 2"……：放在 4096 个轮着用的静态缓冲里（一直有效；过了 4096 个才重名）
 pub fn fiber_name() [*:0]const u8 {
     const n = #atomic_rmw(&fiber_count, .add, 1, .relaxed) + 1;
-    const slot = &fiber_names[n & (fiber_slots - 1)];
+    const slot = &fiber_names[(n & (fiber_slots - 1)) as usize];
     var at: usize = 0;
     for ("co ") |c| {
         slot[at] = c;
@@ -171,7 +171,7 @@ var lock_src = SrcLoc{ .name = null, .function = "lock", .file = "std/core/concu
 // 地址对应的 Tracy 锁（没有就登记）；表满了是 null
 fn lockable(addr: *anyopaque, name: []const u8, shared: bool) ?*anyopaque {
     const key = #int_from_ptr(addr);
-    var i = (key >> 4) *% 0x9E3779B97F4A7C15 >> 52; // 高 12 位（4096 个槽）
+    var i = (((key as u64) >> 4) *% 0x9E3779B97F4A7C15 >> 52) as usize; // 高 12 位（4096 个槽；按 64 位算，32 位的目标上也一样）
     var probes: usize = 0;
     while (probes < lock_slots) : (probes += 1) {
         const k = #atomic_load(&lock_keys[i], .acquire);

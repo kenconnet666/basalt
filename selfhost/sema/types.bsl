@@ -16,6 +16,7 @@ import std.core.math;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
+import ..platform;
 import .hir;
 
 // distinct 类型：和底下的类型一样表示、另一个类型对象
@@ -574,6 +575,7 @@ pub const TypeTable = struct {
     type_kind: ?*Type = null,
     anyopaque_t: ?*Type = null,
     per_paste_t: ?*Type = null,
+    layout: platform.Layout = .{}, // 目标的数据布局（World.setup 按 opts.target 设）：usize 的宽度、type_size 这些
 
     pub fn init(a: mem.Allocator) TypeTable {
         var arena = mem.Arena.init(a);
@@ -638,7 +640,7 @@ pub const TypeTable = struct {
     }
 
     pub fn usize_t(self: *TypeTable) *Type {
-        return self.int_t(64, false, true);
+        return self.int_t((self.layout.ptr * 8) as u32, false, true);
     }
 
     pub fn u8_t(self: *TypeTable) *Type {
@@ -1051,8 +1053,8 @@ pub const TypeTable = struct {
         if (name == "anyopaque") return self.anyopaque();
         if (float_kind(name)) |k| return self.float_t(k);
         if (decimal_kind(name)) |k| return self.decimal_t(k);
-        if (name == "usize") return self.int_t(64, false, true);
-        if (name == "isize") return self.int_t(64, true, true);
+        if (name == "usize") return self.int_t((self.layout.ptr * 8) as u32, false, true);
+        if (name == "isize") return self.int_t((self.layout.ptr * 8) as u32, true, true);
         // u1 … u8388608、i2 … i8388608 任意位宽（同 C++ 的 kMaxIntBits）
         if (name.len >= 2 and (name[0] == 'u' or name[0] == 'i')) {
             if (name[1] == '0') return null;
@@ -1317,13 +1319,16 @@ pub fn comptime_only(t: *const Type) bool {
 
 // ---------------------------------------------------------------- 布局（同 C++ 的：照生成时的 LLVM 类型和 x86-64 的 DataLayout）
 
-// 整数在内存里：扩到整字节，LLVM 按不小于它的 2 的幂对齐（最多 16），大小取到对齐的倍数
-fn int_align(bits: u64) u64 {
+// 整数在内存里：扩到整字节，LLVM 按不小于它的 2 的幂对齐（最多 16），大小取到对齐的倍数；33～64 位的按目标（i386 的 SysV 上 4）
+fn int_align(lay: *const platform.Layout, bits: u64) u64 {
     const bytes = (bits + 7) / 8;
     var al: u64 = 1;
     while (al < bytes and al < 16) al *= 2;
-    return al;
+    return if (al == 8) lay.i64_align else if (al == 16) lay.i128_align else al;
 }
+
+// GPU 缓冲按 GLSL 的规则排，和宿主的目标无关：标量照自然对齐（64 位目标的那一套）
+const natural = platform.Layout{};
 
 fn round_up(v: u64, al: u64) u64 {
     return if (al > 0) num.next_multiple_of(v, al) else v; // 没有对齐（0）的原样
@@ -1335,7 +1340,7 @@ pub const GpuSlot = struct { size: u64, align: u64 };
 pub fn gpu_slot(t: *const Type, rule: u8) GpuSlot {
     switch (t.data) {
         .vector => |v| {
-            const s = type_size(v.elem);
+            const s = type_size(&natural, v.elem);
             if (v.rows == 0) return gpu_vec(v.len, s, rule);
             const col = gpu_vec(v.rows, s, rule);
             const stride = up16(round_up(col.size, col.align), rule);
@@ -1354,7 +1359,7 @@ pub fn gpu_slot(t: *const Type, rule: u8) GpuSlot {
         },
         else => {},
     }
-    return .{ .size = type_size(t), .align = type_align(t) };
+    return .{ .size = type_size(&natural, t), .align = type_align(&natural, t) };
 }
 
 fn gpu_vec(n: u64, s: u64, rule: u8) GpuSlot {
@@ -1384,102 +1389,102 @@ pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
     return .{ .size = round_up(off, al), .align = al, .offset = at };
 }
 
-pub fn type_size(t: *const Type) u64 {
+pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
     return switch (t.data) {
         .void_, .noreturn, .error_, .untyped_int, .untyped_float, .function, .meta, .anyval => 0,
-        .interface_ => 16,
+        .interface_ => 2 * lay.ptr,
         .bool_ => 1,
-        .int => |i| round_up((i.bits + 7) / 8, int_align(i.bits)),
-        .float => |k| k.size(),
+        .int => |i| round_up((i.bits + 7) / 8, int_align(lay, i.bits)),
+        .float => |k| if (k == .f80) lay.f80_size else k.size(),
         .decimal => |k| k.bits() / 8,
-        .fixed => |f| type_size(f.int),
-        .pointer => 8,
-        .slice, .closure => 16,
-        .array => |r| type_size(r.elem) * r.len,
+        .fixed => |f| type_size(lay, f.int),
+        .pointer => lay.ptr,
+        .slice, .closure => 2 * lay.ptr,
+        .array => |r| type_size(lay, r.elem) * r.len,
         .vector => |v| blk: { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
-            const raw = type_size(v.elem) * v.len;
-            break :blk if (v.rows > 0) raw else round_up(raw, type_align(t));
+            const raw = type_size(lay, v.elem) * v.len;
+            break :blk if (v.rows > 0) raw else round_up(raw, type_align(lay, t));
         },
-        .enum_ => |e| type_size(e.tag.?),
+        .enum_ => |e| type_size(lay, e.tag.?),
         .error_set => 2,
         .struct_ => |s| blk: {
-            if (s.backing) |b| break :blk type_size(b);
+            if (s.backing) |b| break :blk type_size(lay, b);
             if (s.gpu != 0) break :blk gpu_layout(s, null).size;
             var off: u64 = 0;
-            for (s.fields.items, 0..) |f, i| off = round_up(off, field_align(s, i)) + type_size(f.ty);
-            break :blk round_up(off, type_align(t));
+            for (s.fields.items, 0..) |f, i| off = round_up(off, field_align(lay, s, i)) + type_size(lay, f.ty);
+            break :blk round_up(off, type_align(lay, t));
         },
         .union_ => |u| blk: {
             var payload: u64 = 0;
             var pa: u64 = 1;
             for (u.variants.items) |v| {
-                payload = #max(payload, type_size(v.payload));
-                pa = #max(pa, type_align(v.payload));
+                payload = #max(payload, type_size(lay, v.payload));
+                pa = #max(pa, type_align(lay, v.payload));
             }
-            const tag = type_size(u.tag.?);
-            const al = #max(type_align(u.tag.?), pa);
+            const tag = type_size(lay, u.tag.?);
+            const al = #max(type_align(lay, u.tag.?), pa);
             break :blk round_up(round_up(tag, pa) + payload, al);
         },
-        .optional => |e| if (e.data == .pointer) 8 else round_up(type_size(e) + 1, type_align(e)), // { T, i8 }
+        .optional => |e| if (e.data == .pointer) lay.ptr else round_up(type_size(lay, e) + 1, type_align(lay, e)), // { T, i8 }
         .error_union => |eu| blk: {
             if (eu.payload.data == .void_) break :blk 2;
-            const al = #max(type_align(eu.payload), 2);
-            break :blk round_up(round_up(type_size(eu.payload), 2) + 2, al);
+            const al = #max(type_align(lay, eu.payload), 2);
+            break :blk round_up(round_up(type_size(lay, eu.payload), 2) + 2, al);
         },
     };
 }
 
 // 字段实际的对齐（类型的和 @align 取大的；@layout(.packed) 是 1）
-pub fn field_align(s: *const StructInfo, index: usize) u64 {
+pub fn field_align(lay: *const platform.Layout, s: *const StructInfo, index: usize) u64 {
     if (s.byte_packed) return 1;
     if (s.gpu != 0) return gpu_slot(s.fields.items[index].ty, s.gpu).align;
-    return #max(type_align(s.fields.items[index].ty), s.fields.items[index].align as u64);
+    return #max(type_align(lay, s.fields.items[index].ty), s.fields.items[index].align as u64);
 }
 
-pub fn field_offset(s: *const StructInfo, index: usize) u64 {
+pub fn field_offset(lay: *const platform.Layout, s: *const StructInfo, index: usize) u64 {
     if (s.gpu != 0) return gpu_layout(s, index).offset;
     var off: u64 = 0;
     for (s.fields.items, 0..) |f, i| {
-        off = round_up(off, field_align(s, i));
+        off = round_up(off, field_align(lay, s, i));
         if (i == index) return off;
-        off += type_size(f.ty);
+        off += type_size(lay, f.ty);
     }
     return off;
 }
 
-pub fn type_align(t: *const Type) u64 {
+pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
     return switch (t.data) {
         .bool_ => 1,
-        .int => |i| int_align(i.bits),
-        .float => |k| k.size(),
-        .decimal => |k| int_align(k.bits()),
-        .fixed => |f| type_align(f.int),
-        .pointer, .slice, .closure, .interface_ => 8,
-        .array => |r| type_align(r.elem),
+        .int => |i| int_align(lay, i.bits),
+        .float => |k| if (k == .f80) lay.f80_align else if (k == .f64) lay.f64_align else k.size(),
+        .decimal => |k| int_align(lay, k.bits()),
+        .fixed => |f| type_align(lay, f.int),
+        .pointer, .slice, .closure, .interface_ => lay.ptr,
+        .array => |r| type_align(lay, r.elem),
         .vector => |v| blk: { // 向量：大小往上取 2 的幂；矩阵按分量对齐
-            if (v.rows > 0) break :blk type_align(v.elem);
-            const raw = type_size(v.elem) * v.len;
+            if (v.rows > 0) break :blk type_align(lay, v.elem);
+            const raw = type_size(lay, v.elem) * v.len;
             var al: u64 = 1;
             while (al < raw) al *= 2;
-            break :blk al;
+            break :blk if (raw == 16) lay.v128_align else al; // 正好 128 位的按目标（s390x 的 v128:64）；<3 x f32> 这类按自然对齐
         },
-        .enum_ => |e| type_align(e.tag.?),
+        .enum_ => |e| type_align(lay, e.tag.?),
         .error_set => 2,
         .struct_ => |s| blk: {
-            if (s.backing) |b| break :blk type_align(b);
+            if (s.backing) |b| break :blk type_align(lay, b);
             if (s.byte_packed) break :blk 1;
             if (s.gpu != 0) break :blk gpu_layout(s, null).align;
             var al: u64 = #max(1, s.align as u64);
-            for (0..s.fields.items.len) |i| al = #max(al, field_align(s, i));
+            for (0..s.fields.items.len) |i| al = #max(al, field_align(lay, s, i));
             break :blk al;
         },
         .union_ => |u| blk: {
-            var al = type_align(u.tag.?);
-            for (u.variants.items) |v| al = #max(al, type_align(v.payload));
+            var al = type_align(lay, u.tag.?);
+            for (u.variants.items) |v| al = #max(al, type_align(lay, v.payload));
             break :blk al;
         },
-        .optional => |e| if (e.data == .pointer) 8 else type_align(e),
-        .error_union => |eu| if (eu.payload.data == .void_) 2 else #max(type_align(eu.payload), 2),
+        .optional => |e| if (e.data == .pointer) lay.ptr else type_align(lay, e),
+        .error_union => |eu| if (eu.payload.data == .void_) 2 else #max(type_align(lay, eu.payload), 2),
         else => 1,
     };
 }
@@ -1532,28 +1537,36 @@ test "类型的布局：同 C++ 的（x86-64 的 DataLayout）——整数扩到
     const a = testing.allocator();
     var t = TypeTable.init(a);
     defer t.deinit();
+    const lay = &t.layout; // 默认的：64 位目标的
     const u8_t = t.u8_t();
     const u32_t = t.int_t(32, false, false);
     const u24 = t.int_t(24, false, false);
-    try #expect(type_size(u24) == 4 and type_align(u24) == 4);
-    try #expect(type_size(t.int_t(128, true, false)) == 16 and type_align(t.int_t(128, true, false)) == 16);
+    try #expect(type_size(lay, u24) == 4 and type_align(lay, u24) == 4);
+    try #expect(type_size(lay, t.int_t(128, true, false)) == 16 and type_align(lay, t.int_t(128, true, false)) == 16);
     const s = t.new_struct();
     const fields = [3]StructField{ .{ .name = "a", .ty = u8_t }, .{ .name = "b", .ty = u32_t }, .{ .name = "c", .ty = u8_t } };
     try s.data.struct_.fields.append_slice(t.arena.allocator(), &fields);
-    try #expect(type_size(s) == 12 and type_align(s) == 4 and field_offset(s.data.struct_, 1) == 4 and field_offset(s.data.struct_, 2) == 8);
-    try #expect(type_size(t.optional(u32_t)) == 8 and type_size(t.optional(t.pointer(u8_t, false, false, false))) == 8);
-    try #expect(type_size(t.error_union(t.any_error(), t.void_t)) == 2 and type_size(t.error_union(t.any_error(), u32_t)) == 8);
-    try #expect(type_size(t.vector(t.f32_t(), 3, 0)) == 16 and type_align(t.vector(t.f32_t(), 3, 0)) == 16);
-    try #expect(type_size(t.vector(t.f32_t(), 16, 4)) == 64 and type_align(t.vector(t.f32_t(), 16, 4)) == 4);
-    try #expect(type_size(t.slice(u8_t, true)) == 16 and type_size(t.array(u32_t, 5)) == 20);
+    try #expect(type_size(lay, s) == 12 and type_align(lay, s) == 4 and field_offset(lay, s.data.struct_, 1) == 4 and field_offset(lay, s.data.struct_, 2) == 8);
+    try #expect(type_size(lay, t.optional(u32_t)) == 8 and type_size(lay, t.optional(t.pointer(u8_t, false, false, false))) == 8);
+    try #expect(type_size(lay, t.error_union(t.any_error(), t.void_t)) == 2 and type_size(lay, t.error_union(t.any_error(), u32_t)) == 8);
+    try #expect(type_size(lay, t.vector(t.f32_t(), 3, 0)) == 16 and type_align(lay, t.vector(t.f32_t(), 3, 0)) == 16);
+    try #expect(type_size(lay, t.vector(t.f32_t(), 16, 4)) == 64 and type_align(lay, t.vector(t.f32_t(), 16, 4)) == 4);
+    try #expect(type_size(lay, t.slice(u8_t, true)) == 16 and type_size(lay, t.array(u32_t, 5)) == 20);
     const tag = t.new_enum();
     tag.data.enum_.tag = u8_t;
     const un = t.new_union();
     un.data.union_.tag = tag;
     const variants = [2]UnionVariant{ .{ .name = "x", .payload = t.f64_t() }, .{ .name = "none", .payload = t.void_t } };
     try un.data.union_.variants.append_slice(t.arena.allocator(), &variants);
-    try #expect(type_size(un) == 16 and type_align(un) == 8);
+    try #expect(type_size(lay, un) == 16 and type_align(lay, un) == 8);
     try #expect(comptime_only(t.struct_field_t()) and !comptime_only(s));
+    // 32 位的 i386 SysV：指针 4、i64 / f64 在结构体里按 4、f80 占 12；切片两个字
+    const x86 = platform.Layout{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
+    const di = t.new_struct();
+    const dfields = [2]StructField{ .{ .name = "c", .ty = u8_t }, .{ .name = "d", .ty = t.f64_t() } };
+    try di.data.struct_.fields.append_slice(t.arena.allocator(), &dfields);
+    try #expect(type_size(&x86, di) == 12 and field_offset(&x86, di.data.struct_, 1) == 4 and type_size(lay, di) == 16);
+    try #expect(type_size(&x86, t.slice(u8_t, true)) == 8 and type_align(&x86, t.int_t(64, false, false)) == 4 and type_size(&x86, t.float_t(.f80)) == 12);
 }
 
 test "浮点的种类：舍入到 f16 / bf16、位模式" {

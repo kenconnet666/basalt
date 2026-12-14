@@ -269,6 +269,7 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
                 .powerpc64le => 21, // EM_PPC64
                 .s390x => 22, // EM_S390
                 .mips64el => 8, // EM_MIPS
+                .i686 => 3, // EM_386
             };
             const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
             const got = if (big) ((obj[18] as u16) << 8) | (obj[19] as u16) else (obj[18] as u16) | ((obj[19] as u16) << 8);

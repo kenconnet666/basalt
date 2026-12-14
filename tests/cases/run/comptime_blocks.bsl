@@ -5,7 +5,7 @@ import std.core.io;
 const Point = struct { x: i32, y: i64, z: i32 };
 
 comptime { // 顶层的：断言布局
-    if (#size_of(Point) != 24) #compile_error("Point is no longer 24 bytes");
+    if (#size_of(Point) != (if (#align_of(i64) == 8) 24 else 16)) #compile_error("Point's layout changed"); // i386 的 SysV 上 i64 按 4 对齐
     var total: usize = 0;
     for (0..4) |i| total += i;
     if (total != 6) #compile_error("never");

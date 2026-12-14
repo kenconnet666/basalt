@@ -10,7 +10,6 @@ import builtin;
 import std.core.io;
 import std.core.io.process;
 import std.core.fmt;
-import std.core.posix;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.c as clib; // 动态库（Windows 的 ICU）；c 这个名字参数在用
@@ -73,12 +72,12 @@ pub const DateTime = struct {
     offset: i32 = 0, // 比 UTC 早几秒（东八区是 28800）；上面几个是这个偏移下的
 
     pub fn now_utc() DateTime {
-        return DateTime.from_unix(time(null));
+        return DateTime.from_unix(unix_now());
     }
 
     // 现在的本地时间（偏移按系统的时区设置，含夏令时）
     pub fn now_local() DateTime {
-        const t = time(null);
+        const t = unix_now();
         return DateTime.from_unix(t).in_offset(local_offset(t));
     }
 
@@ -176,8 +175,7 @@ pub fn local_offset(t: i64) i32 {
         if (_localtime64_s(&tm, &t) != 0) return 0;
         return (_mkgmtime64(&tm) - t) as i32;
     } else {
-        if (localtime_r(&t, &tm) == null) return 0;
-        return (timegm(&tm) - t) as i32;
+        return bs_local_offset(t); // 运行时里按 64 位的 time_t 调 localtime_r / timegm
     }
 }
 
@@ -637,8 +635,7 @@ const Tm = struct {
     gmtoff: i64 = 0,
     zone: ?*const u8 = null,
 };
-extern fn localtime_r(t: *const i64, tm: *Tm) ?*Tm;
-extern fn timegm(tm: *Tm) i64;
+extern fn bs_local_offset(t: i64) i32;
 extern fn _localtime64_s(tm: *Tm, t: *const i64) i32; // UCRT 导出的（localtime_s 是头文件里的内联包装）
 extern fn _mkgmtime64(tm: *Tm) i64;
 
@@ -657,14 +654,16 @@ fn mono_ns() u64 {
         const fu = f as u64;
         return (cu / fu) * 1000000000 + (cu % fu) * 1000000000 / fu; // 拆成整秒和余下的，乘不溢出
     } else {
-        var ts: Timespec = .{ .sec = 0, .nsec = 0 };
-        _ = clock_gettime(posix.clock_monotonic, &ts);
-        return (ts.sec as u64) * 1000000000 + (ts.nsec as u64);
+        return bs_monotonic_ns();
     }
 }
 
-const Timespec = struct { sec: i64, nsec: i64 };
+// 墙上时间（1970 年起的秒）：Windows 是 UCRT 的 time（64 位），别的经运行时（32 位的 glibc 上 time_t 默认还是 32 位）
+fn unix_now() i64 {
+    return if (builtin.os == .windows) time(null) else bs_unix_time();
+}
 extern fn QueryPerformanceCounter(c: *i64) i32;
 extern fn QueryPerformanceFrequency(f: *i64) i32;
-extern fn clock_gettime(id: i32, ts: *Timespec) i32;
 extern fn time(t: ?*i64) i64;
+extern fn bs_monotonic_ns() u64;
+extern fn bs_unix_time() i64;

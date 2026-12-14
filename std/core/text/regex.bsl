@@ -25,7 +25,7 @@ import std.core.text;
 
 pub const Error = error{ syntax, too_big, out_of_memory };
 
-const none: usize = 0xFFFFFFFFFFFFFFFF;
+const none: usize = ~(0 as usize);
 const nil: u32 = 0xFFFFFFFF;
 const inf: u32 = 0xFFFFFFFF; // 重复次数不限
 const max_cp: u32 = 0x10FFFF;
@@ -1497,7 +1497,7 @@ const Dfa = struct {
         var h: u64 = 0xcbf29ce484222325 ^ (flags as u64);
         for (list) |x| h = (h ^ (x as u64)) *% 0x100000001b3;
         const mask = self.table.len - 1;
-        var i = (h as usize) & mask;
+        var i = #trunc(usize, h) & mask;
         while (self.table[i] != 0) : (i = (i + 1) & mask) {
             const si = self.table[i] - 1;
             if (self.same(si, list, flags)) return si;
@@ -1527,7 +1527,7 @@ const Dfa = struct {
         for (self.states.items, 0..) |st, si| { // 重新插一遍
             var h: u64 = 0xcbf29ce484222325 ^ (st.flags as u64);
             for (self.pcs.items[st.start as usize .. (st.start + st.len) as usize]) |x| h = (h ^ (x as u64)) *% 0x100000001b3;
-            var i = (h as usize) & (n - 1);
+            var i = #trunc(usize, h) & (n - 1);
             while (t[i] != 0) i = (i + 1) & (n - 1);
             t[i] = si as u32 + 1;
         }

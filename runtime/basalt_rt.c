@@ -3,6 +3,8 @@
 // panic 时打出调用栈：Windows 用 DbgHelp 读 PDB、Linux 用 libbacktrace 读 DWARF。
 #ifndef _WIN32
 #define _GNU_SOURCE // 崩溃处理要 ucontext 的 REG_RSP（要在所有系统头文件之前）
+#define _FILE_OFFSET_BITS 64 // 32 位的 glibc 上也是 64 位的 off_t、time_t（bs_stat_path 这些；64 位的系统、musl 上本来就是）
+#define _TIME_BITS 64
 #ifdef __APPLE__
 #define _XOPEN_SOURCE 700 // macOS 只在定义了它时给 ucontext 的声明
 #define _DARWIN_C_SOURCE  // 其余的 BSD / Darwin 接口照常有
@@ -548,15 +550,22 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.gregs[15]; // r15 是 sp
 #elif defined(__mips__)
     return (uintptr_t)uc->uc_mcontext.gregs[29]; // $29 是 sp
+#elif defined(__i386__)
+    return (uintptr_t)uc->uc_mcontext.gregs[REG_ESP];
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
 }
 
-// 出事时的 PC 和帧指针；frame_below：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16），
-// 不是的话指着 { 上一个 fp, 返回地址 }（x86_64、AArch64）。别的架构不走帧指针（返回 false）
-static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, bool *frame_below) {
-    *frame_below = false;
+// 出事时的 PC 和帧指针，怎么往回走（kind）：
+//   BS_FP_ABOVE：帧指针指着 { 上一个 fp, 返回地址 }（x86_64、AArch64、i386）
+//   BS_FP_BELOW：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16）
+//   BS_BACKCHAIN：PPC64 的回链——fp 是栈顶，0(sp) 是上一帧的栈顶，函数的返回地址存在上一帧的 16(sp)；lr 是出事时的 LR
+// 别的架构不走（返回 false）
+enum { BS_FP_ABOVE, BS_FP_BELOW, BS_BACKCHAIN };
+static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, int *kind, uintptr_t *lr) {
+    *kind = BS_FP_ABOVE;
+    *lr = 0;
 #if defined(__APPLE__) && defined(__aarch64__)
     *pc = (uintptr_t)uc->uc_mcontext->__ss.__pc, *fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
 #elif defined(__APPLE__) && defined(__x86_64__)
@@ -565,12 +574,17 @@ static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, 
     *pc = (uintptr_t)uc->uc_mcontext.pc, *fp = (uintptr_t)uc->uc_mcontext.regs[29];
 #elif defined(__x86_64__)
     *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+#elif defined(__i386__)
+    *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_EIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_EBP];
 #elif defined(__riscv)
-    *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *frame_below = true; // s0
+    *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *kind = BS_FP_BELOW; // s0
 #elif defined(__loongarch__)
-    *pc = (uintptr_t)uc->uc_mcontext.__pc, *fp = (uintptr_t)uc->uc_mcontext.__gregs[22], *frame_below = true; // fp（r22）
+    *pc = (uintptr_t)uc->uc_mcontext.__pc, *fp = (uintptr_t)uc->uc_mcontext.__gregs[22], *kind = BS_FP_BELOW; // fp（r22）
+#elif defined(__powerpc64__)
+    *pc = (uintptr_t)uc->uc_mcontext.gp_regs[32], *fp = (uintptr_t)uc->uc_mcontext.gp_regs[1], *kind = BS_BACKCHAIN; // NIP、r1
+    *lr = (uintptr_t)uc->uc_mcontext.gp_regs[36]; // LNK
 #else
-    (void)uc, (void)pc, (void)fp;
+    (void)uc, (void)pc, (void)fp, (void)lr;
     return false;
 #endif
     return true;
@@ -579,13 +593,25 @@ static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, 
 // 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
 // 对不上就停（读到坏地址时崩溃处理再进来一次，按 bs_in_crash 直接退出，打了的那些留着）
 static uint32_t bs_walk_frames(const ucontext_t *uc, void **pcs, uint32_t max) {
-    uintptr_t pc, fp;
-    bool below;
-    if (!bs_signal_pc_fp(uc, &pc, &fp, &below)) return 0;
+    uintptr_t pc, fp, lr;
+    int kind;
+    if (!bs_signal_pc_fp(uc, &pc, &fp, &kind, &lr)) return 0;
     uint32_t n = 0;
     pcs[n++] = (void *)(pc + 1); // 同返回地址的写法（bs_symbolize 统一减一）
-    while (n < max && fp != 0 && (fp & 7) == 0) {
-        const uintptr_t *f = (const uintptr_t *)(below ? fp - 16 : fp);
+    if (kind == BS_BACKCHAIN) { // 出事时常在函数入口（栈溢出：stdu 还没建好自己的帧），返回地址在 LR 里；往后沿回链
+        if (lr != 0 && n < max) pcs[n++] = (void *)lr;
+        while (n < max && fp != 0 && (fp & 15) == 0) {
+            uintptr_t next = *(const uintptr_t *)fp;
+            if (next <= fp || next - fp > ((uintptr_t)1 << 24)) break;
+            uintptr_t ra = ((const uintptr_t *)next)[2];
+            if (ra == 0) break;
+            pcs[n++] = (void *)ra;
+            fp = next;
+        }
+        return n;
+    }
+    while (n < max && fp != 0 && (fp & (sizeof(uintptr_t) - 1)) == 0) {
+        const uintptr_t *f = (const uintptr_t *)(kind == BS_FP_BELOW ? fp - 16 : fp);
         uintptr_t next = f[0], ra = f[1];
         if (ra == 0) break;
         pcs[n++] = (void *)ra;
@@ -617,9 +643,9 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 0); // 经信号帧往上走到出事的函数
     // 展开器没跨过信号帧（静态链接的 musl：sigreturn 的跳板没有展开信息）：出事的 PC 不在里面，改按帧指针从出事时的上下文走
-    uintptr_t fault_pc = 0, fault_fp = 0;
-    bool below;
-    if (bs_signal_pc_fp(uc, &fault_pc, &fault_fp, &below)) {
+    uintptr_t fault_pc = 0, fault_fp = 0, fault_lr = 0;
+    int kind;
+    if (bs_signal_pc_fp(uc, &fault_pc, &fault_fp, &kind, &fault_lr)) {
         bool crossed = false;
         for (uint32_t i = 0; i < n; i++) crossed = crossed || (uintptr_t)pcs[i] - 1 == fault_pc;
         if (!crossed) {
@@ -1131,6 +1157,83 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     s[10] = (uint64_t)(uintptr_t)bs_ctx_start; // ra：第一次切进来 jr 到跳板
     return s;
 }
+#elif defined(__i386__) && !defined(_WIN32)
+// i386 的 SysV（Linux）：参数在栈上；被调用方保存的是 ebx、esi、edi、ebp，还有 MXCSR、x87 控制字。
+// 切换时自己的栈上从下往上：MXCSR、x87 控制字、edi、esi、ebx、ebp、返回地址；bs_jmp_save 的缓冲：ebx esi edi ebp、sp、返回地址、MXCSR、x87 控制字。
+// 第一次切进去 ret 到跳板 bs_ctx_start（esi = fn，edi = arg），压了参数以后 call 时栈按 16 对齐。自己定的（2026-12-14）
+__asm__(".text\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, @function\n.p2align 4\nbs_ctx_switch:\n" // [esp+4] = void **from，[esp+8] = void *to
+        "  movl 4(%esp), %eax\n"
+        "  movl 8(%esp), %edx\n"
+        "  pushl %ebp\n"
+        "  pushl %ebx\n"
+        "  pushl %esi\n"
+        "  pushl %edi\n"
+        "  subl $8, %esp\n"
+        "  stmxcsr (%esp)\n"
+        "  fnstcw 4(%esp)\n"
+        "  movl %esp, (%eax)\n"
+        "  movl %edx, %esp\n"
+        "  ldmxcsr (%esp)\n"
+        "  fldcw 4(%esp)\n"
+        "  addl $8, %esp\n"
+        "  popl %edi\n"
+        "  popl %esi\n"
+        "  popl %ebx\n"
+        "  popl %ebp\n"
+        "  ret\n"
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, @function\n.p2align 4\nbs_ctx_start:\n" // esi = fn，edi = arg
+        "  .cfi_startproc\n"
+        "  .cfi_undefined eip\n"
+        "  pushl %edi\n"
+        "  call *%esi\n"
+        "  ud2\n"
+        "  .cfi_endproc\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 4\nbs_jmp_save:\n" // [esp+4] = uint64_t buf[BS_JMP_WORDS]
+        "  movl 4(%esp), %eax\n"
+        "  movl %ebx, 0(%eax)\n"
+        "  movl %esi, 4(%eax)\n"
+        "  movl %edi, 8(%eax)\n"
+        "  movl %ebp, 12(%eax)\n"
+        "  leal 4(%esp), %ecx\n"
+        "  movl %ecx, 16(%eax)\n"
+        "  movl (%esp), %ecx\n"
+        "  movl %ecx, 20(%eax)\n"
+        "  stmxcsr 24(%eax)\n"
+        "  fnstcw 28(%eax)\n"
+        "  xorl %eax, %eax\n"
+        "  ret\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 4\nbs_jmp_restore:\n" // [esp+4] = buf
+        "  movl 4(%esp), %eax\n"
+        "  ldmxcsr 24(%eax)\n"
+        "  fldcw 28(%eax)\n"
+        "  movl 0(%eax), %ebx\n"
+        "  movl 4(%eax), %esi\n"
+        "  movl 8(%eax), %edi\n"
+        "  movl 12(%eax), %ebp\n"
+        "  movl 16(%eax), %esp\n"
+        "  movl 20(%eax), %ecx\n"
+        "  movl $1, %eax\n"
+        "  jmp *%ecx\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    // 切进去以后：弹掉 24 字节、ret 弹掉返回地址，跳板压参数后 esp = top - 16（call 时 16 对齐）
+    uint32_t *w = (uint32_t *)(top - 40);
+    memset(w, 0, 40);
+    w[0] = 0x1F80; // MXCSR 的默认值
+    w[1] = 0x037F; // x87 控制字的默认值（Linux）
+    w[2] = (uint32_t)(uintptr_t)arg; // edi
+    w[3] = (uint32_t)(uintptr_t)fn; // esi
+    w[6] = (uint32_t)(uintptr_t)bs_ctx_start; // 返回地址：第一次切进来 ret 到跳板
+    return w;
+}
+#elif defined(__i386__)
+#error "i686 Windows: the stack switch isn't written yet (SEH chain at fs:[0], TIB stack range, _-prefixed symbols)"
 #elif defined(_WIN32)
 __asm__(".text\n"
         ".globl bs_ctx_switch\n"
@@ -1674,6 +1777,77 @@ void bs_panic_same_len(size_t a, size_t b, const char *file, int line) {
     snprintf(msg, sizeof msg, "the sequences of the loop have different lengths (%zu and %zu)", a, b);
     bs_panic(msg, file, line);
 }
+
+// ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（basalt_rt.h）
+#ifndef _WIN32
+#include <fcntl.h> // AT_FDCWD
+
+int bs_stat_path(const char *path, BsStat *out) {
+    struct stat st;
+    if (fstatat(AT_FDCWD, path, &st, 0) != 0) return -1;
+#ifdef __APPLE__
+    int64_t sec = (int64_t)st.st_mtimespec.tv_sec, nsec = (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    int64_t sec = (int64_t)st.st_mtim.tv_sec, nsec = (int64_t)st.st_mtim.tv_nsec;
+#endif
+    *out = (BsStat){ .size = (uint64_t)st.st_size, .mtime_ns = sec * 1000000000 + nsec, .mode = (uint32_t)st.st_mode };
+    return 0;
+}
+
+int bs_touch_path(const char *path) {
+    return utimensat(AT_FDCWD, path, nullptr, 0); // 时间给空是现在
+}
+
+void *bs_dir_open(const char *path) {
+    return opendir(path);
+}
+
+const char *bs_dir_next(void *dir, int32_t *is_dir) {
+    struct dirent *e = readdir((DIR *)dir);
+    if (!e) return nullptr;
+    *is_dir = e->d_type == DT_DIR;
+    return e->d_name;
+}
+
+void bs_dir_close(void *dir) {
+    closedir((DIR *)dir);
+}
+
+uint64_t bs_monotonic_ns(void) {
+    struct timespec ts = {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
+}
+
+int64_t bs_unix_time(void) {
+    return (int64_t)time(nullptr);
+}
+
+// localtime 拆成本地的年月日时分秒，再当 UTC 拼回去，差就是偏移（不用 glibc 才有的 tm_gmtoff）
+int32_t bs_local_offset(int64_t t) {
+    time_t tt = (time_t)t;
+    struct tm tm;
+    if (!localtime_r(&tt, &tm)) return 0;
+    return (int32_t)((int64_t)timegm(&tm) - t);
+}
+
+void bs_sleep_ns(uint64_t ns) {
+    struct timespec ts = { .tv_sec = (time_t)(ns / 1000000000), .tv_nsec = (long)(ns % 1000000000) };
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+}
+
+void *bs_mmap(void *addr, size_t len, int32_t prot, int32_t flags, int32_t fd, int64_t off) {
+    return mmap(addr, len, prot, flags, fd, (off_t)off);
+}
+
+ptrdiff_t bs_pread(int32_t fd, void *buf, size_t n, int64_t off) {
+    return pread(fd, buf, n, (off_t)off);
+}
+
+ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off) {
+    return pwrite(fd, buf, n, (off_t)off);
+}
+#endif
 
 // ---------------------------------------------------------------- 哈希（basalt_rt.h）
 

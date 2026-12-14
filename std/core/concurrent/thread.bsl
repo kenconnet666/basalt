@@ -102,7 +102,7 @@ pub const Thread(R: type) = struct {
             _ = WaitForSingleObject(#ptr_from_int(*anyopaque, self.handle), 0xFFFFFFFF);
             _ = CloseHandle(#ptr_from_int(*anyopaque, self.handle));
         } else {
-            _ = pthread_join(self.handle as u64, null);
+            _ = pthread_join(self.handle, null);
         }
         if (R == void) {
             self.free(self.block);
@@ -122,7 +122,7 @@ pub const Thread(R: type) = struct {
         if (builtin.os == .windows) {
             _ = CloseHandle(#ptr_from_int(*anyopaque, self.handle));
         } else {
-            _ = pthread_detach(self.handle as u64);
+            _ = pthread_detach(self.handle);
         }
         // 它还在跑：标成 detach，它跑完自己放；已经跑完了：这里放
         if (#atomic_cmpxchg(self.state, running, detached, .acq_rel, .acquire) != null) self.free(self.block);
@@ -167,12 +167,12 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, args: $A) Error!Thread(#ret
         _ = pthread_attr_init(&attr);
         defer _ = pthread_attr_destroy(&attr);
         _ = pthread_attr_setstacksize(&attr, stack);
-        var t: u64 = 0;
+        var t: usize = 0;
         if (pthread_create(&t, &attr, entry, b) != 0) {
             mem.destroy(a, b);
             return error.system_resources;
         }
-        handle = t as usize;
+        handle = t;
     }
     return .{ .handle, .block = b, .result = &b.result, .state = &b.state, .free = Block(F, A, #return_type(F)).destroy };
 }
@@ -182,8 +182,7 @@ pub fn sleep(d: time.Duration) void {
     if (builtin.os == .windows) {
         Sleep(((d.ns + 999999) / 1000000) as u32);
     } else {
-        var ts = Timespec{ .sec = (d.ns / 1000000000) as i64, .nsec = (d.ns % 1000000000) as i64 };
-        while (nanosleep(&ts, &ts) != 0) {} // 被信号打断时接着睡剩下的
+        bs_sleep_ns(d.ns); // 被信号打断时接着睡剩下的（运行时里）
     }
 }
 
@@ -255,16 +254,16 @@ extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst
 
 // Linux（glibc）
 const PthreadAttr = struct { _opaque: [8]u64 }; // pthread_attr_t：56 字节、8 字节对齐
-const Timespec = struct { sec: i64, nsec: i64 };
-extern fn pthread_create(t: *u64, attr: ?*const PthreadAttr, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque) i32;
-extern fn pthread_join(t: u64, ret: ?*?*anyopaque) i32;
-extern fn pthread_detach(t: u64) i32;
-extern fn pthread_self() u64;
-extern fn pthread_setname_np(t: u64, name: [*:0]const u8) i32;
+// pthread_t 是 unsigned long（32 位的系统上 4 字节；macOS 上是指针）
+extern fn pthread_create(t: *usize, attr: ?*const PthreadAttr, start: *fn (?*anyopaque) ?*anyopaque, arg: ?*anyopaque) i32;
+extern fn pthread_join(t: usize, ret: ?*?*anyopaque) i32;
+extern fn pthread_detach(t: usize) i32;
+extern fn pthread_self() usize;
+extern fn pthread_setname_np(t: usize, name: [*:0]const u8) i32;
+extern fn bs_sleep_ns(ns: u64) void;
 @link_name("pthread_setname_np") extern fn darwin_setname(name: [*:0]const u8) i32;
 extern fn pthread_attr_init(attr: *PthreadAttr) i32;
 extern fn pthread_attr_destroy(attr: *PthreadAttr) i32;
 extern fn pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
-extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) i32;
 extern fn sched_yield() i32;
-extern fn sysconf(name: i32) i64;
+extern fn sysconf(name: i32) isize; // long（32 位上 4 字节：写成 i64 时高半是垃圾）

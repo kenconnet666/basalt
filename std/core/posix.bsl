@@ -77,12 +77,11 @@ pub const o_excl: i32 = if (darwin) 0x800 else if (mips) 0x400 else 0x80;
 pub const o_trunc: i32 = if (darwin) 0x400 else 0x200;
 pub const o_append: i32 = if (darwin or mips) 0x8 else 0x400;
 pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
-pub const at_fdcwd: i32 = if (darwin) -2 else -100;
 
-// 按偏移读写：64 位的系统上 off_t 都是 64 位的，pread 就是 pread64（musl 1.2.4 起没有 pread64 这些 LFS64 的名字了）
+// 按偏移读写：经运行时（按 64 位的 off_t 编：32 位的 glibc 上是 pread64，musl 1.2.4 起没有 pread64 这些 LFS64 的名字了）
 pub fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
     if (darwin or linux) {
-        return c_pread(fd, buf, n, off);
+        return bs_pread(fd, buf, n, off);
     } else {
         return -1;
     }
@@ -90,14 +89,14 @@ pub fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
 
 pub fn pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
     if (darwin or linux) {
-        return c_pwrite(fd, data, n, off);
+        return bs_pwrite(fd, data, n, off);
     } else {
         return -1;
     }
 }
 
-@link_name("pread") extern fn c_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
-@link_name("pwrite") extern fn c_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
+extern fn bs_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
+extern fn bs_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
 
 // 带 CLOEXEC 的管道（子进程不继承）：Linux 的 pipe2；macOS 没有，pipe 以后两头各 fcntl(F_SETFD, FD_CLOEXEC)
 pub fn pipe_cloexec(fds: *[2]i32) i32 {
@@ -163,7 +162,6 @@ extern fn accept4(fd: i32, addr: ?*[28]u8, len: ?*u32, flags: i32) i32;
 
 // ---------------------------------------------------------------- 时钟、sysconf
 
-pub const clock_monotonic: i32 = if (darwin) 6 else 1;
 pub const sc_nprocessors_onln: i32 = if (darwin) 58 else 84;
 
 // ---------------------------------------------------------------- 等一个地址
@@ -201,7 +199,8 @@ pub fn wake_address(addr: *const u32, all: bool) void {
     }
 }
 
-const sys_futex: i64 = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else if (builtin.arch == "mips64el") 5194 else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）有自己的系统调用表
+// i686：futex_time64（422，5.1 起；超时是 64 位的 timespec，同上面的 Timespec），原来的 futex（240）收 32 位的
+const sys_futex: isize = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else if (builtin.arch == "mips64el") 5194 else if (builtin.arch == "i686") 422 else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）、i386 有自己的系统调用表
 
 // 当前线程的系统编号（调试、日志用）：Linux / 安卓的 gettid（系统调用号 x86_64 是 186、内核通用表的是 178），
 // macOS 的 pthread_threadid_np（没有 gettid；syscall(186) 在那里是 -1）
@@ -217,7 +216,7 @@ pub fn thread_id() u64 {
     }
 }
 
-const sys_gettid: i64 = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else if (builtin.arch == "mips64el") 5178 else 178;
+const sys_gettid: isize = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else if (builtin.arch == "mips64el") 5178 else if (builtin.arch == "i686") 224 else 178;
 extern fn pthread_threadid_np(thread: ?*anyopaque, id: *u64) i32;
 
 // ---------------------------------------------------------------- 随机数
@@ -239,6 +238,6 @@ pub fn random(p: [*]u8, n: usize) isize {
 extern fn getentropy(buf: [*]u8, len: usize) i32;
 extern fn getrandom(buf: [*]u8, len: usize, flags: u32) isize;
 
-extern fn syscall(n: i64, ...) i64;
+extern fn syscall(n: isize, ...) isize; // long syscall(long, ...)：32 位的系统上 4 字节
 extern fn __ulock_wait(op: u32, addr: *const u32, value: u64, timeout_us: u32) i32;
 extern fn __ulock_wake(op: u32, addr: *const u32, wake_value: u64) i32;

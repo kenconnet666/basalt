@@ -1,5 +1,5 @@
 // 编译器的内建和饱和运算（syntax.md 第 2.1、2.2、5.2、11 节）
-// #output: size: 8 4 16
+// #output: size: 8 4 true
 // #output: sat: 255 0 127 -128 200 2147483647 -2147483648
 // #output: checked: none 30
 // #output: hash: same diff same
@@ -8,7 +8,7 @@
 // #output: minmax: -2 9 1.5 200
 // #output: builtin: true true
 // #output: bit_cast: 3fc00000 3f800000 2 1.5
-// #output: layout: 56 56 8 16 16 5 5 32
+// #output: layout: true true true 5 5 32
 // #output: src: 29 where_am_i true
 // #output: math: 1.4142 3 -3 -2 3 7.00 1.5 2.0 -2 2.5
 import std.core.io;
@@ -30,7 +30,7 @@ fn where_am_i() builtin.Src {
 }
 
 pub fn main() void {
-    io.println($"size: {#size_of(u64)} {#align_of(f32)} {#size_of([]u8)}");
+    io.println($"size: {#size_of(u64)} {#align_of(f32)} {#size_of([]u8) == 2 * #size_of(usize)}"); // 切片是两个字
 
     var x: u8 = 250;
     x +|= 10;
@@ -74,7 +74,7 @@ pub fn main() void {
     io.println($"bit_cast: {#bit_cast(u32, f):x} {one_bits:x} {back.y} {back.x}");
     var buf: [buf_len]u8 = undefined;
     buf[0] = 1;
-    io.println($"layout: {#size_of(Big)} {comptime #size_of(Big)} {comptime #align_of(Big)} {#size_of(U)} {comptime #size_of(U)} {#size_of(Packed)} {comptime #size_of(Packed)} {buf.len}");
+    io.println($"layout: {#size_of(Big) == comptime #size_of(Big)} {comptime #align_of(Big) == #align_of(usize)} {#size_of(U) == comptime #size_of(U)} {#size_of(Packed)} {comptime #size_of(Packed)} {buf.len}"); // 编译期和运行时一样（大小随目标）
     const here = where_am_i();
     io.println($"src: {here.line} {here.func} {here.file.len > 0}");
     // 浮点的数学内建：运行时和编译期算的一样

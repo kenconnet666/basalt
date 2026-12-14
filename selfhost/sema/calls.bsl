@@ -1083,8 +1083,8 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const alloc_slot = it.method_index("alloc") orelse return error_expr(b, s);
     const alloc_sig = iface_sig(w, it, it.methods.items[alloc_slot], tt.u8_t());
     const eut = tt.error_union(err.?, fn_t);
-    const size = types.type_size(ctx_t);
-    const align = #max(types.type_align(ctx_t), 16);
+    const size = types.type_size(&tt.layout, ctx_t);
+    const align = #max(types.type_align(&tt.layout, ctx_t), 16);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
     const pre = new_block(b, s);
     const av = hoist(b, a, pre, "__alloc");

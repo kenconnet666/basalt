@@ -106,6 +106,15 @@ jobs:
           sudo apt-get install -y libgcc-14-dev-mips64el-cross libstdc++-14-dev-mips64el-cross || sudo apt-get install -y libgcc-13-dev-mips64el-cross libstdc++-13-dev-mips64el-cross
           export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/mips64el-linux-gnuabi64
           ./build/linux-debug/basalt test-cases --target=mips64el-linux | grep -v '^ok '
+      # i686 Linux（32 位）：x86_64 的机器上直接跑 32 位的程序（libc6-i386 带着加载器）；移植中：没过不挡 CI
+      - name: 交叉编译到 i686 Linux、本机跑用例
+        continue-on-error: true
+        shell: bash
+        run: |
+          sudo apt-get install -y libc6-dev-i386-cross libc6-i386
+          sudo apt-get install -y libgcc-14-dev-i386-cross libstdc++-14-dev-i386-cross || sudo apt-get install -y libgcc-13-dev-i386-cross libstdc++-13-dev-i386-cross
+          export BASALT_HOME="$PWD"
+          ./build/linux-debug/basalt test-cases --target=i686-linux | grep -v '^ok '
       # musl（Alpine 这些）：x86_64 上按 musl 静态链接、本机直接跑；移植中：没过不挡 CI
       - name: 按 musl 编、跑用例
         continue-on-error: true

@@ -13,7 +13,13 @@ cmpxchg 有强弱两种（弱的可能无故失败，放循环里用），成功
 pub const Order = enum { relaxed, acquire, release, acq_rel, seq_cst };
 
 pub const Atomic(T: type) = struct {
+    // 原子操作要按大小对齐：8 字节的在 i386 上照 C 只按 4 对齐（cmpxchg8b、movq 在那样的地址上不保证原子），
+    // 零长的 #Vector(2, u32) 把整个提到 8 对齐（64 位上和 u64 一样，布局不变）。
+    // 换成 @align(#size_of(T)) 要等 @align 收编译期的表达式、换下一版种子（plan 第 117 行）
+    _align: [0]Wide = .{},
     raw: T = #zero(T),
+
+    const Wide = if (#size_of(T) == 8) #Vector(2, u32) else u8;
 
     pub fn init(v: T) Self {
         return .{ .raw = v };

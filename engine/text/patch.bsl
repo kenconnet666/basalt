@@ -76,7 +76,7 @@ pub const Patch = struct {
         var j: usize = 0;
         var dx: i64 = 0; // self / next 已经扫过的段带来的长度变化
         var dy: i64 = 0;
-        const none: usize = 0xFFFFFFFFFFFFFFFF;
+        const none: usize = ~(0 as usize);
         while (i < xs.len or j < ys.len) {
             const sx = if (i < xs.len) xs[i].new_start else none;
             const sy = if (j < ys.len) ys[j].old_start else none;
