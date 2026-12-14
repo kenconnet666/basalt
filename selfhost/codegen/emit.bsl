@@ -362,7 +362,7 @@ pub const Emitter = struct {
             if (g.unit == unit and g.ty != null and !g.ty.?.is_untyped()) _ = self.global(g);
         }
         for (self.w.functions.items) |f| {
-            if (f.unit != unit) continue;
+            if (hir.emit_unit(f) != unit) continue;
             if (f.versions.items.len != 0) { // @target(.{ … }) 的多版本：fn 本身是分派，各版本是各自的函数
                 self.dispatch(f);
                 continue;
@@ -1528,7 +1528,7 @@ pub const Emitter = struct {
 
     // 外部链接：C 的（extern / export）、别的模块的（这里只声明）；其余是 internal（优化器能内联、删掉）
     fn external(self: *Emitter, f: *hir.Function) bool {
-        return f.is_extern or f.is_export or f.unit != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
+        return f.is_extern or f.is_export or hir.emit_unit(f) != self.unit or f.used_outside or f.test_decl != null or self.opts.all_external;
     }
 
     pub fn declare(self: *Emitter, f: *hir.Function) *FnInfo {
@@ -1674,6 +1674,7 @@ fn contains_union(t: *Type) bool {
 }
 
 import std.core.testing;
+import std.core.sync;
 import std.core.io;
 import ..load;
 import ..sema.checker;
@@ -1861,6 +1862,10 @@ fn jit_noop() void {}
 
 // 测试用：LLVM 和一个 LLJIT（X86 的目标先初始化）。用它的测试都标 @serial：编好的运行时的目标文件在临时目录里共用、
 // LLVM 登记目标不是线程安全的，测试运行器并行跑时会互相踩；compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
+// JIT 的测试排队用 JIT（open 拿、deinit 放）：Apple Silicon 上并行跑 selfhost 的测试时偶发 SIGILL（macOS 的 CI，2026-12-14；单线程全过），
+// 怀疑是几个测试同时 JIT 时的指令缓存 / W^X。别的测试照旧并行；排了队还出现就不是 JIT 的事
+var jit_lock: sync.Mutex = .{};
+
 const TestJit = struct {
     l: Llvm,
     jit: *llvm.OrcLljit,
@@ -1871,6 +1876,8 @@ const TestJit = struct {
     ir: ?[]u8 = null,
 
     fn open(a: mem.Allocator) !TestJit {
+        jit_lock.lock_raw();
+        errdefer jit_lock.unlock();
         var l = try Llvm.open(a);
         errdefer l.deinit();
         const api = &l.api;
@@ -1897,6 +1904,7 @@ const TestJit = struct {
         self.l.api.dispose_target_machine(self.tm);
         _ = self.l.api.orc_dispose_lljit(self.jit);
         self.l.deinit();
+        jit_lock.unlock();
     }
 
     // 宿主进程里的函数交给 JIT：生成的代码里 extern 的 name 指到 addr

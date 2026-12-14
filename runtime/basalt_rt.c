@@ -160,7 +160,7 @@ void bs_capture_free(uint8_t *p) { free(p); }
 // 开了消毒器时崩溃处理让给它，也不用
 #if !defined(_WIN32) && (!defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer)))
 #include <signal.h>
-#define BS_ALT_STACK (1 << 16)
+#define BS_ALT_STACK (1 << 18) // 256 KB：处理里要抓栈、按 DWARF 符号化（libbacktrace），64 KB 在 loongarch64 上不够（2026-12-14）；按线程 malloc，没碰到的页不占内存
 static _Thread_local void *bs_alt_stack;
 #endif
 
@@ -395,9 +395,23 @@ static void bs_symbolize(void *pc, BsFrameInfo *out) {
     bs_symbolize_locked(pc, out);
     bs_sym_release();
 }
+#ifdef _WIN32
+static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max);
+#endif
+
 [[gnu::noinline]] static void bs_print_stack(void) {
     void *pcs[64];
+#ifdef _WIN32
+    // 同崩溃处理按上下文走（StackWalk64）：Windows ARM64 上 CaptureStackBackTrace 跨过了生成的函数的帧（2026-12-13 CI 的 run/index_oob，
+    // 只剩运行时和 CRT 的帧；崩溃的那条路一直是对的）。从这里开始走，运行时自己的帧下面按名字去掉
+    CONTEXT ctx;
+    RtlCaptureContext(&ctx);
+    bs_sym_acquire();
+    uint32_t n = bs_walk_context(ctx, GetCurrentThread(), pcs, 64);
+    bs_sym_release();
+#else
     uint32_t n = bs_capture_stack(pcs, 64, 1);
+#endif
     bs_fprintf(stderr, "stack trace:\n");
     unsigned shown = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -469,28 +483,32 @@ static DWORD WINAPI bs_crash_report(void *arg) {
     }
     bs_crash_header(what, c->test);
     void *pcs[64];
-    uint32_t n = 0;
     bs_sym_acquire();
-    if (bs_symbols_ready()) {
-        CONTEXT ctx = *c->info->ContextRecord;
-        STACKFRAME64 sf = {};
-#if defined(_M_ARM64) || defined(__aarch64__)
-        const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
-        sf.AddrPC.Offset = ctx.Pc, sf.AddrFrame.Offset = ctx.Fp, sf.AddrStack.Offset = ctx.Sp;
-#else
-        const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
-        sf.AddrPC.Offset = ctx.Rip, sf.AddrFrame.Offset = ctx.Rbp, sf.AddrStack.Offset = ctx.Rsp;
-#endif
-        sf.AddrPC.Mode = sf.AddrFrame.Mode = sf.AddrStack.Mode = AddrModeFlat;
-        HANDLE proc = GetCurrentProcess();
-        while (n < 64 && StackWalk64(machine, proc, c->thread, &sf, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)) {
-            if (!sf.AddrPC.Offset) break;
-            pcs[n++] = (void *)(uintptr_t)sf.AddrPC.Offset;
-        }
-    }
+    uint32_t n = bs_walk_context(*c->info->ContextRecord, c->thread, pcs, 64);
     bs_sym_release();
     bs_print_frames(pcs, n, true);
     return 0;
+}
+
+// 按寄存器的上下文走栈（DbgHelp 的 StackWalk64，按机器类型）：崩溃时是出事时的、panic 时是当前的。拿着符号的锁调
+static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max) {
+    if (!bs_symbols_ready()) return 0;
+    STACKFRAME64 sf = {};
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
+    sf.AddrPC.Offset = ctx.Pc, sf.AddrFrame.Offset = ctx.Fp, sf.AddrStack.Offset = ctx.Sp;
+#else
+    const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
+    sf.AddrPC.Offset = ctx.Rip, sf.AddrFrame.Offset = ctx.Rbp, sf.AddrStack.Offset = ctx.Rsp;
+#endif
+    sf.AddrPC.Mode = sf.AddrFrame.Mode = sf.AddrStack.Mode = AddrModeFlat;
+    HANDLE proc = GetCurrentProcess();
+    uint32_t n = 0;
+    while (n < max && StackWalk64(machine, proc, thread, &sf, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)) {
+        if (!sf.AddrPC.Offset) break;
+        pcs[n++] = (void *)(uintptr_t)sf.AddrPC.Offset;
+    }
+    return n;
 }
 
 static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
@@ -527,7 +545,12 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
 #endif
 }
 
+static _Thread_local volatile sig_atomic_t bs_in_crash; // 这个线程正在报崩溃
+
 static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
+    // 报的时候又出事（栈不够、读调试信息出错）：SA_NODEFER 让它再进来，直接按崩溃退出——打了的那部分留着，退出码还是 102（不然内核杀掉是 139）
+    if (bs_in_crash) _exit(102);
+    bs_in_crash = 1;
     ucontext_t *uc = uctx;
     uintptr_t sp = bs_signal_sp(uc), addr = (uintptr_t)si->si_addr;
     char what[160];
@@ -548,7 +571,7 @@ static void bs_install_crash_handler(void) {
     bs_thread_init(); // 主线程的备用栈：栈溢出时在另一块栈上处理
     struct sigaction sa = {};
     sa.sa_sigaction = bs_crash_signal;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     sigemptyset(&sa.sa_mask);
     int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
     for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, nullptr);

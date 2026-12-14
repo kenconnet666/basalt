@@ -44,6 +44,23 @@ pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
     return null;
 }
 
+// 全局的缓存目录（所有项目共用的东西：运行时的 C 编出来的目标文件）：BASALT_CACHE 指定的，不然 Windows 是 %LOCALAPPDATA%\basalt\cache、
+// 别的系统是 $XDG_CACHE_HOME/basalt 或者 ~/.cache/basalt；都没有时是 null（调用方退回项目自己的缓存）
+pub fn cache_home(a: mem.Allocator) ?[]const u8 {
+    if (process.env_var(a, "BASALT_CACHE") catch null) |d| {
+        if (d.len != 0) return d;
+    }
+    if (builtin.os == .windows) {
+        const local = (process.env_var(a, "LOCALAPPDATA") catch null) orelse return null;
+        return fmt.alloc_print(a, $"{local}/basalt/cache").!;
+    }
+    if (process.env_var(a, "XDG_CACHE_HOME") catch null) |x| {
+        if (x.len != 0) return fmt.alloc_print(a, $"{x}/basalt").!;
+    }
+    const home = (process.env_var(a, "HOME") catch null) orelse return null;
+    return fmt.alloc_print(a, $"{home}/.cache/basalt").!;
+}
+
 // 编译器所在的目录：测试、selfhost 的外壳里按 BASALT_LIB（编译器的库，basalt 跑程序前设好）
 pub fn compiler_dir(a: mem.Allocator) ?[]const u8 {
     const lib = (process.env_var(a, "BASALT_LIB") catch null) orelse return null;
