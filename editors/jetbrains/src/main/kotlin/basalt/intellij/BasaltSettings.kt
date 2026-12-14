@@ -34,17 +34,45 @@ class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data(
         }
 
     fun resolveExecutable(project: Project): Path? {
-        val name = if (SystemInfo.isWindows) "basalt.exe" else "basalt"
+        val name = exe("basalt")
         if (executablePath.isNotEmpty()) return Path.of(executablePath).takeIf { Files.isRegularFile(it) }
-        // 编译器仓库的构建输出：release 和 debug 都有时用新的那个（另一个可能很久没编、缺新命令）
-        project.basePath?.let { base ->
-            val os = if (SystemInfo.isWindows) "win" else "linux"
-            listOf("release", "debug").map { Path.of(base, "build", "$os-$it", name) }.filter { Files.isRegularFile(it) }
-                .maxByOrNull { Files.getLastModifiedTime(it) }?.let { return it }
-        }
+        // 编译器仓库的构建输出：release 和 debug 都有时用新的那个（另一个可能很久没编、缺新命令）；新旧按编译器本体 basalt-core 算
+        buildDirs(project).filter { Files.isRegularFile(it.resolve(name)) }.maxByOrNull { stamp(it) }?.let { return it.resolve(name) }
         val path = System.getenv("PATH") ?: return null
         return path.split(File.pathSeparatorChar).filter { it.isNotBlank() }.map { Path.of(it, name) }.firstOrNull { Files.isRegularFile(it) }
     }
+
+    /**
+     * 项目里的 basalt 正在重编：build/<预设>/ 里的 basalt / basalt-core 刚被 tools/unlock_exe.cmake 改名、还没链好（只剩 basalt.dll），
+     * 或者刚写完不到 3 秒、旁边还有刚改名的旧文件。这时不起、不重启服务——不然会退到另一个预设里很久没编的 basalt（2026-12-14 撞上过：
+     * debug 正在链，起了三天前的 release，它不认得拆包以后的 std，整个文件没了语义着色）
+     */
+    fun rebuilding(project: Project): Boolean {
+        if (executablePath.isNotEmpty()) return false
+        val now = System.currentTimeMillis()
+        return buildDirs(project).any { dir ->
+            val names = listOf(exe("basalt"), exe("basalt-core"))
+            val half = Files.isRegularFile(dir.resolve(if (SystemInfo.isWindows) "basalt.dll" else "libbasalt.so")) && names.any { !Files.isRegularFile(dir.resolve(it)) }
+            val fresh = names.any { n -> modified(dir.resolve(n))?.let { now - it < 3_000 } ?: false }
+            val renamed = runCatching {
+                Files.newDirectoryStream(dir, "basalt*.old-*").use { s -> s.any { now - (modified(it) ?: 0) < 60_000 } }
+            }.getOrDefault(false)
+            half || fresh || renamed
+        }
+    }
+
+    private fun exe(base: String) = if (SystemInfo.isWindows) "$base.exe" else base
+
+    private fun buildDirs(project: Project): List<Path> {
+        val base = project.basePath ?: return emptyList()
+        val os = if (SystemInfo.isWindows) "win" else "linux"
+        return listOf("release", "debug").map { Path.of(base, "build", "$os-$it") }.filter { Files.isDirectory(it) }
+    }
+
+    // 一个预设新不新：编译器本体 basalt-core 的修改时间（没有它的旧版本按 basalt）
+    private fun stamp(dir: Path): Long = listOf(exe("basalt-core"), exe("basalt")).mapNotNull { modified(dir.resolve(it)) }.maxOrNull() ?: 0
+
+    private fun modified(p: Path): Long? = runCatching { Files.getLastModifiedTime(p).toMillis() }.getOrNull()
 
     companion object {
         fun getInstance(): BasaltSettings = service()

@@ -6,10 +6,15 @@
 // - 语义着色：要主动请求（平台默认只给纯文本、TextMate 的文件要），种类和修饰映射到 basalt 自己的配色键
 //   （BasaltColors，挂在平台默认配色上，Rider 系主题另有颜色）；
 // - basalt 重编了（可执行文件的修改时间变了）：切到 / 打开 .bsl 的编辑器页、IDE 窗口重新拿到焦点时重启服务，不一直用旧进程
-//   （平台只在还没有服务管这个文件时才调 fileOpened，服务开着时靠 BasaltRebuildWatcher）。
+//   （平台只在还没有服务管这个文件时才调 fileOpened，服务开着时靠 BasaltRebuildWatcher）；正在重编时等编完（过几秒再看），
+//   重启以后让开着的编辑器重新着色（不然语义着色要等改了文件才回来）。
 package basalt.intellij
 
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
 import com.intellij.codeInsight.navigation.actions.GotoDeclarationHandler
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.util.concurrency.AppExecutorUtil
+import java.util.concurrent.TimeUnit
 import com.intellij.execution.ExecutionException
 import com.intellij.execution.configurations.GeneralCommandLine
 import com.intellij.openapi.application.ApplicationActivationListener
@@ -63,10 +68,14 @@ class BasaltLspIntegrationProvider : LspIntegrationProvider {
             BasaltSettings.getInstance().resolveExecutable(project)?.let { "$it@${runCatching { Files.getLastModifiedTime(it).toMillis() }.getOrDefault(0)}" }
 
         fun restartIfRebuilt(project: Project) {
+            if (BasaltSettings.getInstance().rebuilding(project)) { // 正在链：过一会儿再看
+                AppExecutorUtil.getAppScheduledExecutorService().schedule({ if (!project.isDisposed) restartIfRebuilt(project) }, 5, TimeUnit.SECONDS)
+                return
+            }
             val now = stamp(project) ?: return
             val before = project.getUserData(STARTED_WITH)
             project.putUserData(STARTED_WITH, now)
-            if (before != null && before != now) LspClientManager.getInstance(project).stopAndRestartClientsIfNeeded(BasaltLspIntegrationProvider::class.java)
+            if (before != null && before != now) restart(project)
         }
 
         /** 换了 basalt 的路径后重启所有项目里的服务 */
@@ -74,7 +83,17 @@ class BasaltLspIntegrationProvider : LspIntegrationProvider {
             for (project in ProjectManager.getInstance().openProjects) {
                 if (project.isDisposed) continue
                 project.putUserData(STARTED_WITH, stamp(project))
-                LspClientManager.getInstance(project).stopAndRestartClientsIfNeeded(BasaltLspIntegrationProvider::class.java)
+                restart(project)
+            }
+        }
+
+        // 重启服务；新的服务起来以后开着的编辑器重新着色（语义着色、诊断是高亮那一遍问服务要的，文件没改时不会再要）
+        private fun restart(project: Project) {
+            LspClientManager.getInstance(project).stopAndRestartClientsIfNeeded(BasaltLspIntegrationProvider::class.java)
+            for (seconds in longArrayOf(2, 6)) {
+                AppExecutorUtil.getAppScheduledExecutorService().schedule({
+                    ApplicationManager.getApplication().invokeLater({ DaemonCodeAnalyzer.getInstance(project).restart() }, project.disposed)
+                }, seconds, TimeUnit.SECONDS)
             }
         }
 
