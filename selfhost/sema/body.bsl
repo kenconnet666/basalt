@@ -971,7 +971,10 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             b.owned.push(b.al(), l).!; // S106 要看它释放了没有
         }
     }
-    if (v.is_const and init != null and is_constant(init.?)) b.const_inits.put(b.al(), l, init.?).!; // const plan = comptime …：编译期也能读
+    if (v.is_const and init != null) { // const plan = comptime …、const b = 1 << k（k 是 inline for 的下标）：编译期也能读
+        const k = ct_value(b, init.?); // 常量和由它们不调函数算出来的折成常量；算不了的原样（运行时才知道）
+        if (is_constant(k)) b.const_inits.put(b.al(), l, k).!;
+    }
     if (init) |e| l.points_to = escaping_local(e); // const p = &x; return p;（S031）
     return st(b, n.span, .{ .var_ = .{ .local = l, .init } });
 }
