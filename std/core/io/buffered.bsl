@@ -26,7 +26,7 @@ pub const BufferedWriter = struct {
 
     // 先放进缓冲，放不下时先把缓冲写出去；比整个缓冲还大的直接写给里面的
     pub fn write(self: *BufferedWriter, bytes: []const u8) Error!void {
-        if (self.len + bytes.len > self.buf.len) try self.flush();
+        if (#unlikely(self.len + bytes.len > self.buf.len)) try self.flush();
         if (bytes.len >= self.buf.len) return self.inner.write(bytes);
         mem.copy(self.buf[self.len..], bytes);
         self.len += bytes.len;

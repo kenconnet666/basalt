@@ -72,7 +72,13 @@ pub const Arena = struct {
                 return (chunk as [*]u8) + start;
             }
         }
-        // 新的一块：放得下这次的（连头、对齐），至少是上一块的两倍
+        return self.alloc_chunk(size, align);
+    }
+
+    // 新的一块：放得下这次的（连头、对齐），至少是上一块的两倍（少走的那条路，不内联进 alloc）
+    @cold
+    @inline(.never)
+    fn alloc_chunk(self: *Arena, size: usize, align: usize) ?[*]u8 {
         var want = #size_of(Chunk) + size + align;
         if (self.chunks) |chunk| {
             if (want < chunk.size * 2) want = chunk.size * 2;
