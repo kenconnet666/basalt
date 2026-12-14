@@ -26,6 +26,7 @@ import std.lsp;
 import ..syntax.format as formatter;
 import .analysis;
 import .queries;
+import .structure;
 import .completion;
 
 pub const Server = struct {
@@ -99,7 +100,7 @@ pub const Server = struct {
         return .{
             .semantic_tokens_provider = .{ .semantic_tokens_options = .{ .legend, .full = .{ .boolean = true } } },
             .signature_help_provider = .{ .trigger_characters = &.{ "(", "," }, .retrigger_characters = &.{","} },
-            .code_action_provider = .{ .code_action_options = .{ .code_action_kinds = &.{ "quickfix", "refactor.extract", "refactor.rewrite" } } },
+            .code_action_provider = .{ .code_action_options = .{ .code_action_kinds = &.{ "quickfix", "refactor.extract", "refactor.rewrite", "source.organizeImports" } } },
             .rename_provider = .{ .rename_options = .{ .prepare_provider = true } },
             .inlay_hint_provider = .{ .boolean = true },
             .hover_provider = .{ .boolean = true },
@@ -108,6 +109,14 @@ pub const Server = struct {
             .document_symbol_provider = .{ .boolean = true },
             .document_formatting_provider = .{ .boolean = true },
             .completion_provider = .{},
+            // 2026-12-14 对照成熟的语言插件补的（structure.bsl、queries.bsl）
+            .folding_range_provider = .{ .boolean = true },
+            .selection_range_provider = .{ .boolean = true },
+            .document_highlight_provider = .{ .boolean = true },
+            .workspace_symbol_provider = .{ .boolean = true },
+            .type_definition_provider = .{ .boolean = true },
+            .document_link_provider = .{},
+            .call_hierarchy_provider = .{ .boolean = true },
         };
     }
 
@@ -169,6 +178,31 @@ pub const Server = struct {
             format_document(srv, req, p.text_document.uri);
             return;
         }
+        if (m == "workspace/symbol") { // 没有文档：用开着的哪个的分析都行（读进来的是整个包和它 import 的）
+            const p = req.params_or_fail(lsp.protocol.WorkspaceSymbolParams) orelse return;
+            const e = self.any_analysis() orelse {
+                req.reply(json.Raw{ .text = "[]" }) catch {};
+                return;
+            };
+            defer self.release(e);
+            req.reply(queries.workspace_symbols(e.an, a, p.query, enc)) catch {};
+            return;
+        }
+        if (m == "callHierarchy/incomingCalls" or m == "callHierarchy/outgoingCalls") { // 参数是上一步给的那一项：按它的文件和名字的位置找回来
+            const p = req.params_or_fail(CallParams) orelse return;
+            const e = self.acquire(lsp.uri_to_path(a, p.item.uri) catch return) orelse {
+                req.reply(json.Raw{ .text = "[]" }) catch {};
+                return;
+            };
+            defer self.release(e);
+            const unit = e.an.unit_of(a, lsp.uri_to_path(a, p.item.uri) catch return) orelse {
+                req.reply(json.Raw{ .text = "[]" }) catch {};
+                return;
+            };
+            const at = e.an.offset(unit, p.item.selection_range.start, enc);
+            if (m == "callHierarchy/incomingCalls") req.reply(queries.incoming_calls(e.an, a, unit, at, enc)) catch {} else req.reply(queries.outgoing_calls(e.an, a, unit, at, enc)) catch {};
+            return;
+        }
         const id = req.params_or_fail(UriOnly) orelse return;
         const path = lsp.uri_to_path(a, id.text_document.uri) catch return;
         const e = self.acquire(path) orelse {
@@ -190,6 +224,25 @@ pub const Server = struct {
             req.reply(queries.references(an, a, unit, an.offset(unit, p.position, enc), p.context.include_declaration, enc)) catch {};
         } else if (m == "textDocument/documentSymbol") {
             req.reply(queries.document_symbols(an, a, unit, enc)) catch {};
+        } else if (m == "textDocument/foldingRange") {
+            req.reply(structure.folding_ranges(an, a, unit)) catch {};
+        } else if (m == "textDocument/selectionRange") {
+            const p = req.params_or_fail(lsp.protocol.SelectionRangeParams) orelse return;
+            const offs = mem.alloc(a, u32, p.positions.len).!;
+            for (p.positions, 0..) |pos, i| offs[i] = an.offset(unit, pos, enc);
+            req.reply(structure.selection_ranges(an, a, unit, offs, enc)) catch {};
+        } else if (m == "textDocument/documentLink") {
+            req.reply(structure.document_links(an, a, unit, enc)) catch {};
+        } else if (m == "textDocument/documentHighlight" or m == "textDocument/typeDefinition" or m == "textDocument/prepareCallHierarchy") {
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) orelse return;
+            const at = an.offset(unit, p.position, enc);
+            if (m == "textDocument/documentHighlight") {
+                req.reply(queries.highlights(an, a, unit, at, enc)) catch {};
+            } else if (m == "textDocument/typeDefinition") {
+                req.reply(queries.type_definition(an, a, unit, at, enc)) catch {};
+            } else {
+                req.reply(queries.prepare_calls(an, a, unit, at, enc)) catch {};
+            }
         } else if (m == "textDocument/semanticTokens/full") {
             req.reply(queries.semantic_tokens(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/inlayHint") {
@@ -381,6 +434,16 @@ pub const Server = struct {
         try self.replace(path, e);
     }
 
+    // 随便哪个开着的文档的分析（按名字找符号用；引用加一，用完 release）
+    fn any_analysis(self: *Server) ?*Entry {
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        var it = self.analyses.iter();
+        const e = (it.next() orelse return null).value;
+        _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
+        return e;
+    }
+
     // 拿最近一次分析来查（引用加一；用完 release）
     fn acquire(self: *Server, path: []const u8) ?*Entry {
         var g = self.table_lock.lock(self.fs);
@@ -433,6 +496,9 @@ fn format_document(srv: *lsp.Server, req: *jsonrpc.Request, uri: []const u8) voi
 }
 
 // 读通知 / 请求的参数时只要 textDocument.uri
+// callHierarchy/incomingCalls、outgoingCalls 的参数：上一步 prepareCallHierarchy 给的那一项
+const CallParams = struct { item: lsp.protocol.CallHierarchyItem };
+
 const UriOnly = struct {
     text_document: lsp.protocol.TextDocumentIdentifier,
 };

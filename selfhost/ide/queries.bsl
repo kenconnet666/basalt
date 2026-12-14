@@ -987,6 +987,17 @@ pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
         }
         allow_action(an, a, unit, d, &out); // 正经的改法在前面（isPreferred）
     }
+    // 整理 import（JetBrains 的 Optimize Imports、VS Code 的 Organize Imports 要 source.organizeImports）：这个文件里没用到的 import 都去掉
+    var unused: List(RenameEdit) = .{};
+    for (an.w.diags.items) |*d| {
+        if (d.span.unit != unit or !(d.code == "S102")) continue;
+        for (d.fixes.items) |fix| {
+            for (fix.edits) |e| {
+                if (an.known(e.span)) unused.push(a, .{ .at = e.span, .text = e.text }).!;
+            }
+        }
+    }
+    if (unused.items.len != 0) out.push(a, .{ .title = "Remove unused imports", .kind = "source.organizeImports", .edits = unused.to_owned_slice(a).! }).!;
     // 语法报的带改法（缺的 ';'）
     const shown = an.prog.units.items[unit].path;
     for (an.prog.diags.items) |d| {
@@ -1014,11 +1025,184 @@ pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32
     return out;
 }
 
+// ---------------------------------------------------------------- 用处高亮、按名字找符号、类型的定义、调用层次（2026-12-14 补的）
+
+// 光标处的名字在这个文件里的声明和用处（documentHighlight）：声明和赋值的左边算写，别的算读
+pub fn highlights(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.DocumentHighlight {
+    const decl = decl_at(an, unit, offset) orelse return &.{};
+    const text = an.text_of(unit).bytes;
+    var out: List(protocol.DocumentHighlight) = .{};
+    for (uses_of(an, a, decl, true)) |s| {
+        if (s.unit != unit) continue;
+        const write = (s.unit == decl.unit and s.begin == decl.begin) or assigned(text, s.end);
+        out.push(a, .{ .range = an.range(s, enc), .kind = if (write) .write else .read }).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+// 名字后面紧跟着赋值（=、+=、<<= 这些；== 不算）
+fn assigned(text: []const u8, end: u32) bool {
+    var i = end as usize;
+    while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
+    if (i >= text.len) return false;
+    const rest = text[i..];
+    if (rest[0] == '=') return rest.len < 2 or rest[1] != '=';
+    for ([_][]const u8{ "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "+%=", "-%=", "*%=", "+|=", "-|=" }) |op| {
+        if (rest.starts_with(op)) return true;
+    }
+    return false;
+}
+
+// 按名字找符号（workspace/symbol：JetBrains 的 Go to Symbol、VS Code 的 Ctrl+T）：分析里读进来的模块里的函数、方法、类型、
+// 常量、全局变量、字段、枚举成员；名字按顺序含着 query 的字（不分大小写，同编辑器的模糊匹配）；最多 1000 个
+pub fn workspace_symbols(an: *const Analysis, a: mem.Allocator, query: []const u8, enc: Encoding) []protocol.WorkspaceSymbol {
+    var out: List(protocol.WorkspaceSymbol) = .{};
+    for (an.index.decls.items) |d| {
+        const kind = proto_kind(d.kind) orelse continue;
+        if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
+        const name = an.span_text(d.name);
+        if (name.len == 0 or name == "_" or !fuzzy(name, query)) continue;
+        out.push(a, .{ .name, .kind, .container_name = an.prog.units.items[d.name.unit].prefix, .location = .{ .location = an.location(a, d.name, enc).! } }).!;
+        if (out.items.len >= 1000) break;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+// 名字按顺序含着 q 的每个字（不分 ASCII 大小写）；q 空的都算
+fn fuzzy(name: []const u8, q: []const u8) bool {
+    var i: usize = 0;
+    for (q) |c| {
+        while (i < name.len and ascii.to_lower(name[i]) != ascii.to_lower(c)) i += 1;
+        if (i == name.len) return false;
+        i += 1;
+    }
+    return true;
+}
+
+// 索引里的种类 → 协议的；局部、参数、类型参数、模块、运算符不进按名字找
+fn proto_kind(k: SymbolKind) ?protocol.SymbolKind {
+    return switch (k) {
+        .function => .function,
+        .method => .method,
+        .struct_, .union_ => .struct_,
+        .enum_ => .enum_,
+        .interface_ => .interface_,
+        .type => .class,
+        .constant => .constant,
+        .variable => .variable,
+        .field => .field,
+        .enum_member => .enum_member,
+        else => null,
+    };
+}
+
+// 跳到类型的定义：名字（变量、参数、字段）的类型是结构体 / 枚举 / 联合时它的声明（剥掉指针、可选）
+pub fn type_definition(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) ?protocol.Location {
+    const decl = decl_at(an, unit, offset) orelse return null;
+    for (an.index.refs.items) |r| { // 光标在用处上、在声明上都行：找指着这个声明、知道类型的那条
+        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin and an.known(r.of_type)) return an.location(a, r.of_type, enc).!;
+    }
+    return null;
+}
+
+// 调用层次（callHierarchy）：光标处的函数 / 方法；它被谁调（incoming：每个调它的函数和调的地方）、它调了谁（outgoing）
+pub fn prepare_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyItem {
+    const decl = decl_at(an, unit, offset) orelse return &.{};
+    const item = call_item(an, a, decl, enc) orelse return &.{};
+    const out = mem.alloc(a, protocol.CallHierarchyItem, 1).!;
+    out[0] = item;
+    return out;
+}
+
+pub fn incoming_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyIncomingCall {
+    const decl = decl_at(an, unit, offset) orelse return &.{};
+    var callers: List(Span) = .{}; // 调它的函数（名字）
+    defer callers.deinit(a);
+    var ranges: List(List(protocol.Range)) = .{};
+    defer ranges.deinit(a);
+    for (an.index.refs.items) |r| {
+        if (r.decl.unit != decl.unit or r.decl.begin != decl.begin or (r.use.unit == decl.unit and r.use.begin == decl.begin)) continue;
+        const caller = enclosing_fn(an, a, r.use) orelse continue;
+        const k = index_of_span(callers.items, caller.data.fn_decl.name_span, r.use.unit) orelse blk: {
+            callers.push(a, .{ .unit = r.use.unit, .begin = caller.data.fn_decl.name_span.begin, .end = caller.data.fn_decl.name_span.end }).!;
+            ranges.push(a, .{}).!;
+            break :blk callers.items.len - 1;
+        };
+        ranges.items[k].push(a, an.range(r.use, enc)).!;
+    }
+    var out: List(protocol.CallHierarchyIncomingCall) = .{};
+    for (callers.items, 0..) |c, k| {
+        const item = call_item(an, a, c, enc) orelse continue;
+        out.push(a, .{ .from = item, .from_ranges = ranges.items[k].to_owned_slice(a).! }).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+pub fn outgoing_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyOutgoingCall {
+    const decl = decl_at(an, unit, offset) orelse return &.{};
+    const f = fn_named_at(an, a, decl) orelse return &.{};
+    var callees: List(Span) = .{};
+    defer callees.deinit(a);
+    var ranges: List(List(protocol.Range)) = .{};
+    defer ranges.deinit(a);
+    for (an.index.refs.items) |r| {
+        if (r.use.unit != decl.unit or r.use.begin < f.span.begin or r.use.end > f.span.end or r.use.begin == decl.begin) continue;
+        if (r.kind != .function and r.kind != .method) continue;
+        const k = index_of_span(callees.items, .{ .begin = r.decl.begin, .end = r.decl.end }, r.decl.unit) orelse blk: {
+            callees.push(a, r.decl).!;
+            ranges.push(a, .{}).!;
+            break :blk callees.items.len - 1;
+        };
+        ranges.items[k].push(a, an.range(r.use, enc)).!;
+    }
+    var out: List(protocol.CallHierarchyOutgoingCall) = .{};
+    for (callees.items, 0..) |c, k| {
+        const item = call_item(an, a, c, enc) orelse continue;
+        out.push(a, .{ .to = item, .from_ranges = ranges.items[k].to_owned_slice(a).! }).!;
+    }
+    return out.to_owned_slice(a).!;
+}
+
+fn index_of_span(list: []const Span, s: ast.Span, unit: u32) ?usize {
+    for (list, 0..) |x, i| {
+        if (x.unit == unit and x.begin == s.begin) return i;
+    }
+    return null;
+}
+
+// 包着 use 的最里层的函数
+fn enclosing_fn(an: *const Analysis, a: mem.Allocator, use: Span) ?*ast.Node {
+    var best: ?*ast.Node = null;
+    for (fn_nodes(an, a, use.unit)) |n| {
+        if (n.span.begin <= use.begin and use.end <= n.span.end) {
+            if (best == null or n.span.end - n.span.begin < best.?.span.end - best.?.span.begin) best = n;
+        }
+    }
+    return best;
+}
+
+// 名字在 decl 的函数 / 方法当调用层次的一项（不是函数的给 null）
+fn call_item(an: *const Analysis, a: mem.Allocator, decl: Span, enc: Encoding) ?protocol.CallHierarchyItem {
+    if (!an.known(decl)) return null;
+    const n = fn_named_at(an, a, decl) orelse return null;
+    const f = n.data.fn_decl;
+    const whole = Span{ .unit = decl.unit, .begin = n.span.begin, .end = n.span.end };
+    return .{
+        .name = f.name,
+        .kind = if (f.params.len > 0 and f.params[0].name == "self") .method else .function,
+        .detail = an.prog.units.items[decl.unit].prefix,
+        .uri = lsp.path_to_uri(a, an.path_of(decl.unit)).!,
+        .range = an.range(whole, enc),
+        .selection_range = an.range(decl, enc),
+    };
+}
+
 // ---------------------------------------------------------------- 测试
 
 import std.io;
 import std.core.testing;
 import .analysis;
+import .structure;
 
 // 临时目录里放几个文件、把 entry 当入口分析（用完 destroy、删目录）
 const Fixture = struct {
@@ -1081,6 +1265,64 @@ fn to_json(a: mem.Allocator, v: $T) []const u8 {
     var w = io.ListWriter{ .list = &out, .a };
     json.write_with(w.writer(), v, lsp.json_options) catch {};
     return out.to_owned_slice(a).!;
+}
+
+test "LSP 的查询：用处高亮（读写）、按名字找符号、类型的定义、调用层次、整理 import；折叠、选区扩大、import 的链接" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" },
+        .{ "geo.bsl", "pub const Vec2 = struct {\n    x: f32,\n    y: f32,\n};\n\npub fn len2(v: Vec2) f32 {\n    return v.x * v.x + v.y * v.y;\n}\n" },
+        .{ "main.bsl", "import .geo.{Vec2};\nimport .geo;\nimport std.core.mem;\n\n// 两行的\n// 注释\npub fn main() void {\n    var p = Vec2{ .x = 1, .y = 2 };\n    p.x = 3;\n    _ = geo.len2(p);\n    _ = twice(p);\n}\n\nfn twice(v: Vec2) f32 {\n    return geo.len2(v) * 2;\n}\n" },
+    };
+    var f = try Fixture.init(testing.allocator(), "navigation", files[0..], "main.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const m = f.unit("main.bsl");
+    const g = f.unit("geo.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    // 用处高亮：p 的声明算写，p.x = 3 里的 p、两次传参算读；字段 x 在初始化和 p.x = 3 里都是写
+    const hp = highlights(f.an, a, m, f.pos(m, "p = Vec2"), .utf16);
+    try #expect(hp.len == 4 and hp[0].kind.? == .write and hp[1].kind.? == .read);
+    const hx = highlights(f.an, a, m, f.pos(m, "x = 3"), .utf16);
+    try #expect(hx.len == 2 and hx[0].kind.? == .write and hx[1].kind.? == .write);
+    // 按名字找符号：模糊匹配（v2 找到 Vec2）
+    var found_len = false;
+    for (workspace_symbols(f.an, a, "len", .utf16)) |w| found_len = found_len or (w.name == "len2" and w.kind == .function);
+    var found_vec = false;
+    for (workspace_symbols(f.an, a, "v2", .utf16)) |w| found_vec = found_vec or (w.name == "Vec2" and w.kind == .struct_);
+    try #expect(found_len and found_vec);
+    // 类型的定义：p 的类型 Vec2 在 geo.bsl 的第一行
+    const td = type_definition(f.an, a, m, f.pos(m, "p = Vec2"), .utf16).?;
+    try #expect(td.uri.ends_with("geo.bsl") and td.range.start.line == 0);
+    // 调用层次：len2 被 main 和 twice 调；twice 调了 len2
+    try #expect(prepare_calls(f.an, a, g, f.pos(g, "len2"), .utf16).len == 1);
+    try #expect(incoming_calls(f.an, a, g, f.pos(g, "len2"), .utf16).len == 2);
+    const out = outgoing_calls(f.an, a, m, f.pos(m, "twice(v"), .utf16);
+    try #expect(out.len == 1 and out[0].to.name == "len2" and out[0].from_ranges.len == 1);
+    // 整理 import：没用到的 std.core.mem 去掉
+    var organize = false;
+    for (changes(f.an, a, m, 0, 0)) |c| organize = organize or (c.kind == "source.organizeImports" and c.edits.len == 1);
+    try #expect(organize);
+    // 折叠：三个 import、两行的注释、main 和 twice 的体（折到 } 的上一行）
+    const folds = structure.folding_ranges(f.an, a, m);
+    var imports = false;
+    var comment = false;
+    var main_body = false;
+    for (folds) |r| {
+        imports = imports or (r.start_line == 0 and r.end_line == 2 and r.kind.? == "imports");
+        comment = comment or (r.start_line == 4 and r.end_line == 5 and r.kind.? == "comment");
+        main_body = main_body or (r.start_line == 6 and r.end_line == 10);
+    }
+    try #expect(imports and comment and main_body);
+    // 选区扩大：p.x = 3 的 x → p.x → 这条语句 → …… → 整个文件
+    const sel = structure.selection_ranges(f.an, a, m, &.{f.pos(m, "x = 3")}, .utf16);
+    try #expect(sel.len == 1 and sel[0].range.start.character == 6 and sel[0].range.end.character == 7);
+    var depth: u32 = 0;
+    var r: ?*const protocol.SelectionRange = &sel[0];
+    while (r) |x| : (r = x.parent) depth += 1;
+    try #expect(depth >= 5);
+    // import 的链接：三个，std.core.mem 指到 std/core/mem/index.bsl
+    const links = structure.document_links(f.an, a, m, .utf16);
+    try #expect(links.len == 3 and links[0].target.?.ends_with("geo.bsl") and links[2].target.?.ends_with("mem/index.bsl"));
 }
 
 test "LSP 的查询：改名——类型、字段（解构和结构体字面量的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改" {
