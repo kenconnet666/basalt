@@ -1685,7 +1685,6 @@ fn contains_union(t: *Type) bool {
 }
 
 import std.core.testing;
-import std.core.sync;
 import std.core.io;
 import ..load;
 import ..sema.checker;
@@ -1873,10 +1872,6 @@ fn jit_noop() void {}
 
 // 测试用：LLVM 和一个 LLJIT（X86 的目标先初始化）。用它的测试都标 @serial：编好的运行时的目标文件在临时目录里共用、
 // LLVM 登记目标不是线程安全的，测试运行器并行跑时会互相踩；compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
-// JIT 的测试排队用 JIT（open 拿、deinit 放）：Apple Silicon 上并行跑 selfhost 的测试时偶发 SIGILL（macOS 的 CI，2026-12-14；单线程全过），
-// 怀疑是几个测试同时 JIT 时的指令缓存 / W^X。别的测试照旧并行；排了队还出现就不是 JIT 的事
-var jit_lock: sync.Mutex = .{};
-
 const TestJit = struct {
     l: Llvm,
     jit: *llvm.OrcLljit,
@@ -1887,8 +1882,6 @@ const TestJit = struct {
     ir: ?[]u8 = null,
 
     fn open(a: mem.Allocator) !TestJit {
-        jit_lock.lock_raw();
-        errdefer jit_lock.unlock();
         var l = try Llvm.open(a);
         errdefer l.deinit();
         const api = &l.api;
@@ -1915,7 +1908,6 @@ const TestJit = struct {
         self.l.api.dispose_target_machine(self.tm);
         _ = self.l.api.orc_dispose_lljit(self.jit);
         self.l.deinit();
-        jit_lock.unlock();
     }
 
     // 宿主进程里的函数交给 JIT：生成的代码里 extern 的 name 指到 addr
