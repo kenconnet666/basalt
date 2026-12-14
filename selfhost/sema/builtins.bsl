@@ -556,7 +556,6 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
     const tt = b.tt();
     const u8_t = tt.u8_t();
     if (name == "spin_hint") return if (takes(b, n, name, args.len, 0)) intrinsic(b, tt.void_t, s, .spin_hint, &.{}) else error_expr(b, s);
-    if (name == "gpu_id" or name == "gpu_barrier") return gpu_builtin(b, n, name, args);
     if (name == "fence") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const o = order_of(b, args[0], name) orelse return error_expr(b, s);
@@ -960,6 +959,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
     const s = n.span;
     const tt = b.tt();
     if (name.starts_with("atomic_") or name == "fence" or name == "spin_hint") return atomic_builtin(b, n, name, args);
+    if (name == "gpu_id" or name == "gpu_barrier") return gpu_builtin(b, n, name, args); // GPU 的线程号、屏障（syntax.md 第 19.2 节）
     if (name == "type_kind" or name == "elem" or name == "bits" or name == "is_signed" or name == "return_type") { // 类型自省：编译期常量
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         const t = resolve_type(b.ctx(), args[0]);
