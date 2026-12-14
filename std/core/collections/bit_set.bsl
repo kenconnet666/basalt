@@ -78,6 +78,32 @@ pub const BitSet = struct {
         return .{ .set = self, .current = if (self.words.len > 0) self.words[0] else 0 };
     }
 
+    // 子集（syntax.md 第 6.4 节的符号运算符；位数可以不一样，多出来的位当 0）：a ⊆ b 是 a 设了的位 b 都设了，
+    // a ⊂ b 还要 b 多设了别的（真子集）；⊇ ⊃ 反过来
+    pub fn operator⊆(a: BitSet, b: BitSet) bool {
+        return subset(a, b);
+    }
+
+    pub fn operator⊂(a: BitSet, b: BitSet) bool {
+        return subset(a, b) and !subset(b, a);
+    }
+
+    pub fn operator⊇(a: BitSet, b: BitSet) bool {
+        return subset(b, a);
+    }
+
+    pub fn operator⊃(a: BitSet, b: BitSet) bool {
+        return subset(b, a) and !subset(a, b);
+    }
+
+    fn subset(a: BitSet, b: BitSet) bool {
+        for (a.words, 0..) |w, i| {
+            const other: u64 = if (i < b.words.len) b.words[i] else 0;
+            if (w & ~other != 0) return false;
+        }
+        return true;
+    }
+
     // i 在第几个 word；i < 位数在 debug 档查（word 的下标查不到同一个 word 里多出来的位）
     fn index(self: *const BitSet, i: usize) usize {
         if (builtin.mode == .debug) {
