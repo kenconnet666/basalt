@@ -102,6 +102,10 @@ pub const Ext = struct {
     // --coverage：写覆盖映射、计数降成计数器（模块, 函数, 个数, 文件表, 个数, profraw）；跑完的报告（exe, profraw, 文件, 个数, 出错的说明）
     coverage: *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void,
     coverage_report: *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8,
+    // PGO（build.md 第 4.6 节）：插计数（模块, profraw 的路径）、按 .profdata 标权重（模块, 路径）、合并（输入, 个数, 输出, 出错的说明 → 0 是好了）
+    pgo_generate: *fn (*llvm.Module, [*:0]const u8) void,
+    pgo_use: *fn (*llvm.Module, [*:0]const u8) void,
+    pgo_merge: *fn ([*]const [*:0]const u8, usize, [*:0]const u8, *?[*:0]u8) i32,
     free: *fn (?[*:0]u8) void, // bs_free：库返回的字符串
     // run --hot：优化完先 prepare；每个外部可见函数的指纹和模块的样子（一行一个）；模块改成补丁（留下的函数一行一个）
     hot_prepare: *fn (*llvm.Module) void,
@@ -124,6 +128,9 @@ pub const Ext = struct {
             .fuzzer_coverage = llvm.need(&lib, *fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
             .coverage = llvm.need(&lib, *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,
             .coverage_report = llvm.need(&lib, *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report") orelse return null,
+            .pgo_generate = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_generate") orelse return null,
+            .pgo_use = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_use") orelse return null,
+            .pgo_merge = llvm.need(&lib, *fn ([*]const [*:0]const u8, usize, [*:0]const u8, *?[*:0]u8) i32, "bs_pgo_merge") orelse return null,
             .free = llvm.need(&lib, *fn (?[*:0]u8) void, "bs_free") orelse return null,
             .hot_prepare = llvm.need(&lib, *fn (*llvm.Module) void, "bs_hot_prepare") orelse return null,
             .hot_fingerprints = llvm.need(&lib, *fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
@@ -833,7 +840,7 @@ pub const Emitter = struct {
         } else {
             const bad = self.new_block("error");
             const ok = self.new_block("ok");
-            self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
+            _ = self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
             self.at_end(ok);
             _ = api.build_ret(self.b, self.i32_const(0));
             self.at_end(bad);
@@ -1060,7 +1067,7 @@ pub const Emitter = struct {
         const cur = api.build_load2(self.b, p, slot, "");
         api.set_alignment(cur, 8);
         api.set_ordering(cur, .monotonic);
-        self.cond_br(api.build_is_null(self.b, cur, ""), pick, go);
+        _ = self.cond_br(api.build_is_null(self.b, cur, ""), pick, go);
         self.at_end(pick);
         const vs = f.versions.items;
         var chosen = self.declare(vs[^1]).func; // 默认的
@@ -1285,19 +1292,27 @@ pub const Emitter = struct {
         _ = self.api.build_br(self.b, to);
     }
 
-    // !prof !{"branch_weights", …}
+    // !prof !{"branch_weights", …}：每个去处一个（switch 的是默认分支在前）
     pub fn branch_weights(self: *Emitter, inst: *llvm.Value, ws: []const u32) void {
-        var ops: [8]?*llvm.Metadata = undefined;
+        var ops: List(?*llvm.Metadata) = .{};
+        defer ops.deinit(self.a);
         const tag = "branch_weights";
-        ops[0] = self.api.md_string_in_context2(self.ctx, tag.ptr, tag.len);
-        for (ws, 0..) |w, i| ops[i + 1] = self.api.value_as_metadata(self.i32_const(w));
-        const md = self.api.md_node_in_context2(self.ctx, &ops, ws.len + 1);
-        const prof = "prof";
-        self.api.set_metadata(inst, self.api.get_md_kind_id_in_context(self.ctx, prof.ptr, prof.len as u32), self.api.metadata_as_value(self.ctx, md));
+        ops.push(self.a, self.api.md_string_in_context2(self.ctx, tag.ptr, tag.len)).!;
+        for (ws) |w| ops.push(self.a, self.api.value_as_metadata(self.i32_const(w))).!;
+        self.set_md(inst, "prof", self.api.md_node_in_context2(self.ctx, ops.items.ptr, ops.items.len));
     }
 
-    pub fn cond_br(self: *Emitter, cond: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock) void {
-        _ = self.api.build_cond_br(self.b, cond, yes, no);
+    // !unpredictable !{}：走哪边猜不准（#unpredictable、#branch_hint(.unpredictable)），后端少用跳转、SimplifyCFG 倾向换成 select
+    pub fn mark_unpredictable(self: *Emitter, inst: *llvm.Value) void {
+        self.set_md(inst, "unpredictable", self.api.md_node_in_context2(self.ctx, null, 0));
+    }
+
+    fn set_md(self: *Emitter, inst: *llvm.Value, kind: []const u8, md: *llvm.Metadata) void {
+        self.api.set_metadata(inst, self.api.get_md_kind_id_in_context(self.ctx, kind.ptr, kind.len as u32), self.api.metadata_as_value(self.ctx, md));
+    }
+
+    pub fn cond_br(self: *Emitter, cond: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.BasicBlock) *llvm.Value {
+        return self.api.build_cond_br(self.b, cond, yes, no);
     }
 
     // 走不到的代码（return / break 后面）：开一个没有前驱的块接着生成，LLVM 会删掉
@@ -1859,10 +1874,9 @@ const TestJit = struct {
         var l = try Llvm.open(a);
         errdefer l.deinit();
         const api = &l.api;
-        api.initialize_x86_target_info();
-        api.initialize_x86_target();
-        api.initialize_x86_target_mc();
-        api.initialize_x86_asm_printer();
+        // 登记全部的目标（LLJIT 要宿主那个）：以前只登记 x86，Apple Silicon 上靠同一个进程里先跑的测试调过 target.init，
+        // 并行时先跑到这里就建不出 LLJIT（macOS 的 CI，2026-12-13）
+        target.init(api);
         var jit: ?*llvm.OrcLljit = null;
         if (api.orc_create_lljit(&jit, null) != null) return error.not_found;
         // C 的库（ucrt 的 malloc、memcmp 这些）从进程里已经载入的库找
@@ -2687,6 +2701,63 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
     const ir = j.ir.?;
     try #expect(ir.index_of("misc.scale.impl") != null); // 分派存挑出来的版本的地方
     try #expect(ir.index_of("llvm.loop.unroll.count") != null);
+}
+
+test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权重、#unpredictable、try 的出错路径）" {
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    j.keep_ir = true;
+    const f = #ptr_from_int(*fn (i32) i32, (try j.compile(a, "hints",
+        \\const E = error{bad};
+        \\
+        \\fn half(x: i32) E!i32 {
+        \\    if (x < 0) {
+        \\        #branch_hint(.cold);
+        \\        return error.bad;
+        \\    }
+        \\    return x / 2;
+        \\}
+        \\
+        \\fn twice(x: i32) E!i32 {
+        \\    const h = try half(x);
+        \\    return h * 2;
+        \\}
+        \\
+        \\fn kind(x: i32) i32 {
+        \\    var r: i32 = 0;
+        \\    switch (x) {
+        \\        0 => {
+        \\            #branch_hint(.likely);
+        \\            r = 1;
+        \\        },
+        \\        1 => r = 2,
+        \\        else => {
+        \\            #branch_hint(.unlikely);
+        \\            r = 3;
+        \\        },
+        \\    }
+        \\    return r;
+        \\}
+        \\
+        \\fn smaller(x: i32, y: i32) i32 {
+        \\    return if (#unpredictable(x < y)) x else y;
+        \\}
+        \\
+        \\pub fn hints(x: i32) i32 {
+        \\    const t = twice(x) catch return -1;
+        \\    return t + kind(x) * 100 + smaller(x, 3) * 1000;
+        \\}
+        \\
+    )) as usize);
+    try #expect(f(4) == 4 + 300 + 3000);
+    try #expect(f(0) == 100);
+    try #expect(f(-2) == -1);
+    const ir = j.ir.?;
+    try #expect(ir.index_of("llvm.expect.with.probability") != null); // cold 的那边
+    try #expect(ir.index_of("@llvm.expect.i1") != null); // try 出错往上交的那一路
+    try #expect(ir.index_of("!\"branch_weights\", i32 0, i32 2000, i32 1") != null); // switch：默认分支（else，unlikely）0、likely 2000、不标的 1
+    try #expect(ir.index_of("!unpredictable") != null);
 }
 
 @tag(.serial)

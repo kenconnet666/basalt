@@ -830,7 +830,7 @@ fn str_equal(e: *Emitter, c: hir.Compare) *llvm.Value {
     const from = e.api.get_insert_block(e.b);
     const bytes = e.new_block("str.bytes");
     const end = e.new_block("str.end");
-    e.cond_br(e.api.build_i_cmp(e.b, .eq, a.b, d.b, ""), bytes, end);
+    _ = e.cond_br(e.api.build_i_cmp(e.b, .eq, a.b, d.b, ""), bytes, end);
     e.at_end(bytes);
     const p = e.ptr_t();
     const memcmp = e.runtime("memcmp", e.int_t(32), &.{ p, p, e.usize_t() }, false);

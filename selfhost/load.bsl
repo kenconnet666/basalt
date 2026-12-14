@@ -323,6 +323,8 @@ pub const Program = struct {
     bench_runner: bool = false, // 再读 std 的基准运行器 std.core.diag.bench（导出 bs_bench_main）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.core.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
+    soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
+    soft_f128_read: bool = false,
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
     overlay: ?*const HashMap([]const u8, []u8) = null, // 编辑器里没存盘的文件（file_key → 文字）：有的不读磁盘（LSP）
     c_wraps: List(CWrap) = .{},
@@ -784,6 +786,12 @@ pub const Program = struct {
                 self.decimals = true;
                 const sp = &self.packages.items[self.std_package as usize];
                 _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "decimal.bsl").!, self.std_package as u32);
+            }
+            // 目标要 f128 的软件运算、源码里有 f128：把 std.core.math.soft_f128_abi 读进来（导出 __addtf3 这些，LLVM 生成的调用找它）
+            if (self.soft_f128 and !self.soft_f128_read and self.std_package >= 0 and self.units.items[i].text.index_of("f128") != null) {
+                self.soft_f128_read = true;
+                const sp = &self.packages.items[self.std_package as usize];
+                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "soft_f128_abi.bsl").!, self.std_package as u32);
             }
             // 测试构建里有模糊测试块：把 std.core.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
             if (self.tests and !self.fuzz_input and self.std_package >= 0 and self.units.items[i].text.index_of("fuzz \"") != null) {

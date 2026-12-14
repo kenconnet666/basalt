@@ -188,7 +188,9 @@ pub const HashMap(K: type, V: type) = struct {
         self.ctrl[i >> 3] = g | ((b as u64) << shift);
     }
 
-    // 满了：删过的多（东西不到一半）就原样大小重排，不然容量翻倍
+    // 满了：删过的多（东西不到一半）就原样大小重排，不然容量翻倍（少走的那条路，同 List.grow）
+    @cold
+    @inline(.never)
     fn grow(self: *Self, a: mem.Allocator) mem.Error!void {
         const cap = self.slots.len;
         var want: usize = 8;

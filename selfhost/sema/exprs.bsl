@@ -773,6 +773,8 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         return error_expr(b, n.span);
     };
     const pre = new_block(b, n.span);
+    const then_hint = branch_hint(b, i.then); // 两边是块时第一句的 #branch_hint
+    const else_hint = branch_hint(b, other);
     var cond: *hir.Expr = undefined;
     var payload: ?*hir.Expr = null;
     var err: ?*hir.Expr = null;
@@ -817,7 +819,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     }
     if (tb.stmts.items.len != 0) x = stmt_expr(b, x.ty, i.then.span, tb, x);
     if (ebk.stmts.items.len != 0) y = stmt_expr(b, y.ty, other.span, ebk, y);
-    const res = mk(b, ty, n.span, .{ .if_expr = .{ .cond, .then = x, .otherwise = y } });
+    const res = mk(b, ty, n.span, .{ .if_expr = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then = x, .otherwise = y } });
     return with_pre(b, pre, res, n.span);
 }
 
@@ -2047,7 +2049,8 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
         } else {
             up.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = mk(b, ret, n.span, .{ .err_wrap_err = code }), .path = .err } })).!;
         }
-        const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, value.span) });
+        // 出错往上交的那一路标成不太会走（同 Zig 的 try）：热的代码排在一起、不跳
+        const is_e = hinted(b, mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, value.span) }), .unlikely, .none, n.span);
         pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = is_e, .then = st(b, n.span, .{ .block = up }), .otherwise = null } })).!;
     }
     const v = if (eu.payload.data == .void_) mk(b, tt.void_t, n.span, .undef) else mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, value.span) });
@@ -2080,9 +2083,10 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     pre.stmts.push(b.al(), var_stmt(b, c.lhs.span, tmp, a)).!;
     const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, c.lhs.span) });
     const code = mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, c.lhs.span) });
+    const hint = branch_hint(b, c.rhs); // catch 的块第一句的 #branch_hint：出错那边
     if (eu.payload.data == .void_) {
         const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, code) }) else branch(b, c.rhs);
-        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = is_e, .then = eb, .otherwise = null } })).!;
+        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = hinted(b, is_e, hint, .none, c.op_span), .then = eb, .otherwise = null } })).!;
         return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
     }
     b.push_scope();
@@ -2097,7 +2101,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     b.pop_scope();
     if (eb.stmts.items.len != 0) r = mk_at(b, r.ty, r.span, .{ .stmt_expr = .{ .body = eb, .value = r } });
     const val = coerce(b, mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, c.lhs.span) }), res_t);
-    const res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = is_e, .then = r, .otherwise = val } });
+    const res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = hinted(b, is_e, hint, .none, c.op_span), .then = r, .otherwise = val } });
     return stmt_expr(b, res_t, n.span, pre, res);
 }
 
@@ -2115,8 +2119,9 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const tmp = hidden_local(b, "__opt", ot, bin.lhs.span);
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, a)).!;
+    const hint = branch_hint(b, bin.rhs); // orelse 的块第一句的 #branch_hint：没有值那边
     var y = check(b, bin.rhs, ot.data.optional);
-    const has = mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, bin.lhs.span) });
+    const has = hinted(b, mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, bin.lhs.span) }), .none, hint, bin.op_span);
     var res: *hir.Expr = undefined;
     if (y.ty == ot) {
         res = mk(b, ot, n.span, .{ .if_expr = .{ .cond = has, .then = local_ref(b, tmp, bin.lhs.span), .otherwise = y } });

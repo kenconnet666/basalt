@@ -56,6 +56,10 @@ pub const Options = struct {
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
     coverage: bool = false, // --coverage：用户自己的包里的文件插计数（codegen/coverage.bsl），跑完按行报告
+    // PGO（build.md 第 4.6 节）：--pgo-gen 插计数，程序退出时写进 <out>/pgo/<名字>-<进程号>.profraw；
+    // --pgo-use=<.profdata、.profraw 或者放它们的文件夹> 按跑出来的计数排冷热（分支的权重、函数的冷热、内联）
+    pgo_gen: bool = false,
+    pgo_use: []const u8 = "",
     hot: bool = false, // run --hot 的开发档（hot.bsl）：函数入口留补丁位、符号都导出、运行时编进热重载的线程
     patch: []const u8 = "", // 热重载的补丁：这次改了的函数链成 DLL / .so 放在这；没改的、全局变量、运行时用 base_exe 里的
     base_exe: []const u8 = "",
@@ -195,6 +199,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     p.tests = opts.tests or opts.benches or fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
     p.test_runner = opts.tests;
     p.bench_runner = opts.benches;
+    p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
     p.c_reader = &reader;
     tr.begin(al, "load", input);
     const loaded = p.load(input);
@@ -262,7 +267,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     // 选了 --cpu 的再加上档的名字：x86-64-v4-release
     const plat_t = if (opts.target.eql(platform.host)) "" else fmt.alloc_print(al, $"{opts.target.name()}-").!;
     const plat = if (opts.cpu.len == 0) plat_t else fmt.alloc_print(al, $"{plat_t}{cpu.name}-").!;
-    const kind = fmt.alloc_print(al, $"{plat}{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
+    const kind = fmt.alloc_print(al, $"{plat}{if (opts.release) "release" else "debug"}{san_suffix(opts.sanitize)}{if (opts.coverage) "_cov" else ""}{if (opts.pgo_gen) "_pgo" else ""}{if (opts.profile) "_prof" else ""}{hot_kind}").!;
     const suffix = if (opts.benches) "_bench" else if (opts.tests) "_test" else if (fuzzing) "_fuzz" else "";
     // --coverage：插计数的是用户自己的包里的模块（不是 std、下载的包、C 头文件翻成的）；计数写进 <out>/coverage/<名字>.profraw
     var cov = Coverage{};
@@ -272,7 +277,14 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var objs: List([]const u8) = .{};
     defer objs.deinit(al);
     const cache_root = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(al, $"{opts.out_dir}/cache").!;
-    const cache = Cache{ .dir = fmt.alloc_print(al, $"{cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}").! };
+    // PGO：插桩的 profraw 写在 <out>/pgo；--pgo-use 先合并成一份 .profdata，它的内容进缓存的 salt（整个程序复用的那条快路也看它；
+    // 每个模块的键按用过数据的 IR 算，本来就跟着变）
+    const pgo = Pgo{
+        .raw = if (opts.pgo_gen) c.dupe_z(al, cov_path(al, fmt.alloc_print(al, $"{opts.out_dir}/pgo/{p.units.items[0].prefix}{suffix}-%p.profraw").!)).!.ptr else "",
+        .data = if (opts.pgo_use.len != 0) (pgo_profile(a, al, opts.pgo_use) orelse return .{ .ok = false }) else "",
+    };
+    const pgo_salt = if (c.span(pgo.data).len == 0) "" else fmt.alloc_print(al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(pgo.data)) catch "", 0)}").!;
+    const cache = Cache{ .dir = fmt.alloc_print(al, $"{cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{kind}{suffix}{if (thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}").! };
     io.blocking().make_path(cache.dir) catch {};
     // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
     var remarks = RemarkList{ .a = al };
@@ -316,7 +328,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
             return .{ .ok = false };
         };
         api.dispose_target_machine(probe);
-        var work = Work{ .a, .l, .w = &w, .opts, .cpu, .thin, .fuzz_target, .cov = &cov, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null, .tr };
+        var work = Work{ .a, .l, .w = &w, .opts, .cpu, .thin, .fuzz_target, .cov = &cov, .pgo, .obj_dir, .cache, .remarks = if (opts.remarks) &remarks else null, .tr };
         if (!compile_all(&work, &objs, al)) return .{ .ok = false };
         prune_cache(al, cache.dir);
         if (opts.release and w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return .{ .ok = false };
@@ -347,6 +359,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.profile and !profiler_objects(al, tc, opts.target, cpu, rt_dir, &objs, &link_args)) return .{ .ok = false }; // Tracy 的客户端
     if (fuzzing) fuzz.link_args(al, tc, &link_args); // ……和 libFuzzer（它带 main）
     if (opts.coverage) link_args.push(al, "-fprofile-instr-generate").!; // ……和覆盖率的 profile 运行时
+    if (opts.pgo_gen) link_args.push(al, "-fprofile-generate").!; // PGO 的计数也是 profile 运行时写
     const exe_path = if (opts.output.len != 0) opts.output else fmt.alloc_print(al, $"{out}/bin/{kind}/{name}{suffix}{opts.target.exe_suffix()}").!;
     if (opts.hot) { // 热重载：符号都导出（补丁按名字链到这里、热重载的线程按名字找入口）；Windows 另出导入库给补丁链
         if (opts.target.is_windows()) {
@@ -526,6 +539,53 @@ fn cov_path(al: mem.Allocator, path: []const u8) []const u8 {
     return io.path.normalize(al, fmt.alloc_print(al, $"{process.cwd(al) catch "."}/{path}").!).!;
 }
 
+// PGO 的两头：插计数的 profraw 写到哪、用的 .profdata（都是以 0 结尾的绝对路径；空的是没开）
+const Pgo = struct { raw: [*:0]const u8 = "", data: [*:0]const u8 = "" };
+
+// --pgo-use 给的路径 → 用的 .profdata：.profdata 直接用；.profraw、放 .profraw 的文件夹（--pgo-gen 的 <out>/pgo）先合并成
+// 旁边的 .profdata / 文件夹里的 merged.profdata（同 llvm-profdata merge，在进程里做）。报错时返回 null
+fn pgo_profile(a: mem.Allocator, al: mem.Allocator, path: []const u8) ?[*:0]const u8 {
+    var blk = io.blocking();
+    const abs = cov_path(al, path);
+    var inputs: List([*:0]const u8) = .{};
+    defer inputs.deinit(al);
+    var out = abs;
+    if (io.is_dir(blk, abs)) {
+        const entries = blk.read_dir(al, abs) catch &.{};
+        for (entries) |e| {
+            if (!e.is_dir and e.name.ends_with(".profraw")) inputs.push(al, c.dupe_z(al, fmt.alloc_print(al, $"{abs}/{e.name}").!).!.ptr).!;
+        }
+        out = fmt.alloc_print(al, $"{abs}/merged.profdata").!;
+        if (inputs.items.len == 0) {
+            if (io.exists(blk, out)) return c.dupe_z(al, out).!.ptr;
+            io.eprintln($"error: --pgo-use: no .profraw in {abs} (run the program built with --pgo-gen first)");
+            return null;
+        }
+    } else if (abs.ends_with(".profraw")) {
+        inputs.push(al, c.dupe_z(al, abs).!.ptr).!;
+        out = fmt.alloc_print(al, $"{abs[0 .. abs.len - ".profraw".len]}.profdata").!;
+    } else {
+        if (!io.exists(blk, abs)) {
+            io.eprintln($"error: --pgo-use: no {abs}");
+            return null;
+        }
+        return c.dupe_z(al, abs).!.ptr;
+    }
+    var l = emit.Llvm.open(a) catch |err| {
+        io.eprintln($"error: --pgo-use: can't load LLVM: {emit.failure_text(a, err)}");
+        return null;
+    };
+    defer l.deinit();
+    const out_z = c.dupe_z(al, out).!;
+    var why: ?[*:0]u8 = null;
+    if (l.ext.pgo_merge(inputs.items.ptr, inputs.items.len, out_z.ptr, &why) != 0) {
+        io.eprintln($"error: --pgo-use: {if (why) |w| c.span(w) else "merging the counts failed"}");
+        l.ext.free(why);
+        return null;
+    }
+    return out_z.ptr;
+}
+
 // 跑完插了计数的程序：合并计数、读回 exe 里的映射，按行报告（中间层；同 C++ 的 coverage_report）；出错时报告里写一行
 pub fn coverage_report(a: mem.Allocator, r: Result) []u8 {
     var l = emit.Llvm.open(a) catch return mem.dupe(a, u8, "coverage report failed: can't load the compiler's library\n").!;
@@ -568,6 +628,7 @@ const Work = struct {
     thin: bool, // 出 ThinLTO 的 bitcode（release 档、不插桩）
     fuzz_target: ?*hir.Function, // basalt fuzz 的模糊测试块
     cov: *const Coverage, // --coverage
+    pgo: Pgo = .{},
     obj_dir: []const u8,
     cache: Cache,
     remarks: ?*RemarkList = null, // 收优化备注：不用缓存，优化时装上收备注的处理
@@ -660,6 +721,9 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     }
     // --coverage：插了计数的函数写成覆盖映射、计数降成计数器（中间层；同 C++ 版在管线开头做）
     if (opts.coverage) work.l.ext.coverage(m, e.cov_fns.items.ptr, e.cov_fns.items.len, work.cov.files.ptr, work.cov.files.len, work.cov.profraw);
+    // PGO：插计数、按数据标权重都在优化以前、同一份没优化的 IR 上（函数的 CFG 校验和两次对得上）；缓存的键在这以后算
+    if (opts.pgo_gen) work.l.ext.pgo_generate(m, work.pgo.raw);
+    if (c.span(work.pgo.data).len != 0) work.l.ext.pgo_use(m, work.pgo.data);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;

@@ -96,6 +96,12 @@ pub const Target = struct {
         return self.os == .linux or self.os == .android;
     }
 
+    // C 运行时没有 f128 的软件运算（__addtf3 这些）：aarch64 的 macOS、Windows 上 long double 只是 double，系统的 compiler-rt 不带。
+    // 这些目标上源码里有 f128 时装模块会读 std.core.math.soft_f128_abi（selfhost/load.bsl）
+    pub fn soft_f128(self: Target) bool {
+        return self.arch == .aarch64 and (self.os == .macos or self.os == .windows);
+    }
+
     // 给人看的系统名（报错里用）
     pub fn os_label(self: Target) []const u8 {
         return switch (self.os) {

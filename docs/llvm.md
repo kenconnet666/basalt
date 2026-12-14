@@ -42,6 +42,7 @@
 | `unreachable`、穷举过的 `switch` 的默认分支 | release：`unreachable` 指令；debug：panic | LLVM 据此删分支 |
 | `#assume(c)`（加） | `llvm.assume` | |
 | `#likely`、`#expect(x, v, p)`（加） | `llvm.expect` / `expect.with.probability`，`!prof` 分支权重 | |
+| `#branch_hint(…)`、`#unpredictable(c)`（加，2026-12-13） | 条件上的 `llvm.expect`、switch 的 `!prof`、跳转的 `!unpredictable` | 写法和换算在 syntax.md 第 11 节 |
 | `@cold` / `@hot` | `cold` / `hot` 函数属性 | |
 | `#is_constant(x)`（加） | `llvm.is.constant` | 优化后是常量就走快路径（clang 的 `__builtin_constant_p`），std 的 `fmt`、`mem` 用 |
 | `#prefetch(p, …)`（加） | `llvm.prefetch` | |
@@ -89,7 +90,7 @@
 | 数据竞争 | ThreadSanitizer | 没有 / `tsan` | `--sanitize=thread`（只在 Linux） | 做了（第八批） |
 | 实时消毒：标了实时的函数里分配、加锁就报 | RealtimeSanitizer | 没有 / `rtsan` | 查游戏帧循环、音频回调的卡顿来源 | 以后 |
 | 模糊测试 | SanitizerCoverage + libFuzzer | `fuzzer` / `fuzzer` | `fuzz "名字" \|data\| { … }` 测试块，`basalt fuzz` | 做了（第八批） |
-| PGO | PGOInstrumentation、InstrProfiling、SampleProfile | `profile` / `profile` | `basalt build --release --pgo` 两步走 | 以后 |
+| PGO | PGOInstrumentation、InstrProfiling、SampleProfile | `profile` / `profile` | `--pgo-gen` / `--pgo-use=` 两步走（build.md 第 4.6 节）；SampleProfile（perf 采样）不做 | ✅ 2026-12-13 |
 | release 档按热度去掉检查 | `llvm.allow.runtime.check` + LowerAllowCheckPass | — | 要在 release 档留下标检查时，热的地方按 profile 去掉 | 以后 |
 | 优化备注 | OptimizationRemarkEmitter（LLVMContext 的 DiagnosticHandler 收） | — | 每条带 `.bsl` 的位置（"这个循环没向量化，因为……"、"没内联，因为……"）：`basalt build --release --remarks` 打出来，LSP 存盘后在后台收、当 Hint 显示；只要内联（没做的，去掉“定义在别的模块”和 `@inline(.never)`）、循环向量化、SLP、循环展开 | 第九批做了 |
 | 全程序优化 | ThinLTO（pre-link 管线 + 带摘要和模块哈希的 bitcode，链接时 lld 做） | — | release 档的普通构建（第九批做了）：每个模块跑 ThinLTO 的 pre-link 管线、出 bitcode（还是走目标文件缓存），lld 跨模块内联和优化、用 `--thinlto-cache-dir` 缓存；指令集标在每个函数上（`target-cpu`）。自己定的：交给 lld 而不是自己调 `lto::LTO`——和 C 目标文件一起的符号决议 lld 本来就做对了，同 clang 的 `-flto=thin`。插桩的（消毒器、覆盖率、模糊测试）、热重载、备注、“再过一遍 O2”的自查照旧一个模块一个目标文件。WholeProgramDevirt、FunctionSpecialization 以后看需要 | 做了（ThinLTO） |
@@ -173,7 +174,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 对齐都写上；原子操作必须写 | 每个 load / store 带类型的对齐 |
 | 别用特别宽的整数 | 任意位宽到 64 位为止（另有 `i128`） |
 | 少用 `ptrtoint` / `inttoptr` | 只在用户写了指针和整数互转时生成 |
-| 用分支权重标冷路径 | 出错路径、检查失败、`@cold`、`#unlikely`、协程让出点的 switch（第 2 节踩过） |
+| 用分支权重标冷路径 | 检查失败（1 : 2^20 − 1）、`try` 出错往上交的那一路（`llvm.expect`）、`@cold`、`#unlikely` / `#branch_hint`、协程让出点的 switch（第 2 节踩过）；panic、越界走 `unreachable` 和 `cold` 的运行时函数，BranchProbabilityInfo 本来就当冷的 |
 | 少直接发算术内建（含溢出内建），除非语言要求 | release 档溢出就是 `add nsw`（不发内建）；debug 档的溢出检查用 `with.overflow`（不优化的档）；`#checked_add`、`+\|` 是语言要求的语义（InstCombine 自己也会把比较 + 选择合成 `.sat`） |
 | 少用 `llvm.assume` | 编译器自己不发 `assume`：能用属性 / 元数据说的（`nonnull`、`dereferenceable`、`range`、`align`）都用属性；`#assume` 只是给用户的口子，文档里写"少用" |
 | 加 `nsw` / `nuw`；合法时加 fast-math | 溢出是非法行为 → `nsw` / `nuw`；fast-math 只在 `@float_mode(.fast)` 里 |
