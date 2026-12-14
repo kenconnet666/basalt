@@ -59,19 +59,8 @@ pub const DecimalBig = struct {
         if (!any) return null;
         var exp: i64 = 0;
         if (i < s.len) {
-            var j = i + 1;
-            var eneg = false;
-            if (j < s.len and (s[j] == '+' or s[j] == '-')) {
-                eneg = s[j] == '-';
-                j += 1;
-            }
-            if (j >= s.len) return null;
-            while (j < s.len) : (j += 1) {
-                if (s[j] < '0' or s[j] > '9') return null;
-                exp = exp * 10 + ((s[j] - '0') as i64);
-                if (exp > 1_000_000_000) return null;
-            }
-            if (eneg) exp = -exp;
+            exp = fmt.parse_exponent(s[i + 1 ..], true) orelse return null;
+            if (exp > 1_000_000_000 or exp < -1_000_000_000) return null;
         }
         const c = IntBig.parse(arena, digits_buf.items()).?;
         return .{ .coef = if (neg) c.negate() else c, .scale = frac - exp };

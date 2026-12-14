@@ -426,19 +426,9 @@ pub fn parse_bits(U: type, text: []const u8) ?U {
     }
     var exp: i32 = 0;
     if (i < s.len) {
-        var j = i + 1;
-        var eneg = false;
-        if (j < s.len and (s[j] == '+' or s[j] == '-')) {
-            eneg = s[j] == '-';
-            j += 1;
-        }
-        if (j >= s.len) return null;
-        while (j < s.len) : (j += 1) {
-            if (s[j] < '0' or s[j] > '9') return null;
-            exp = exp * 10 + ((s[j] - '0') as i32);
-            if (exp > 1000) return null;
-        }
-        if (eneg) exp = -exp;
+        const e = fmt.parse_exponent(s[i + 1 ..], true) orelse return null;
+        if (e > 1000 or e < -1000) return null;
+        exp = e as i32;
     }
     var scale = frac - exp - extra;
     if (scale < 0) { // 整数部分有 10^-scale：乘上去（太大的放不下）

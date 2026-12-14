@@ -11,7 +11,7 @@ f16 / bf16 / f80 / f128 走泛型的 write_float（float_wide.bsl：Ryu 的通�
 import std.core.io;
 
 pub import .print.{buf_print, alloc_print};
-pub import .parse.{ParseError, parse_int, parse_f64, parse_f32};
+pub import .parse.{ParseError, parse_int, parse_f64, parse_f32, parse_exponent};
 import .ryu;
 import .float_wide as wide;
 

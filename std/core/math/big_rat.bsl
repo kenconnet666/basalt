@@ -126,20 +126,8 @@ pub const RatBig = struct {
         if (chunk_len > 0) mant = push_digits(arena, mant, digits[0..chunk_len], base);
         var exp: i64 = 0;
         if (i < s.len) { // 指数
-            var j = i + 1;
-            var eneg = false;
-            if (j < s.len and (s[j] == '+' or s[j] == '-')) {
-                eneg = s[j] == '-';
-                j += 1;
-            }
-            if (j >= s.len) return null;
-            while (j < s.len) : (j += 1) {
-                if (s[j] == '_') continue;
-                if (s[j] < '0' or s[j] > '9') return null;
-                exp = exp * 10 + ((s[j] - '0') as i64);
-                if (exp > 100_000) return null;
-            }
-            if (eneg) exp = -exp;
+            exp = fmt.parse_exponent(s[i + 1 ..], true) orelse return null;
+            if (exp > 100_000 or exp < -100_000) return null;
         } else if (hex and seen_point) {
             return null; // 十六进制浮点要有 p 指数（同 C）
         }
