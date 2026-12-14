@@ -12,7 +12,6 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 （WTF-8）、符号链接的 .no_follow；write_atomic 在 Windows 上用 MoveFileExW（不是 ReplaceFileW）。
 *//
 
-import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.heap;
@@ -45,27 +44,8 @@ pub const LockKind = enum { shared, exclusive };
 
 // 加文件锁（系统的）；wait 是 false 时拿不到马上给 false
 fn lock_os(f: File, kind: LockKind, wait: bool) bool {
-    if (builtin.os == .windows) {
-        const h = #ptr_from_int(*anyopaque, f.handle as usize);
-        var ov: Overlapped = #zero(Overlapped);
-        const flags: u32 = (if (kind == .exclusive) 2 else 0) | (if (wait) 0 else 1); // LOCKFILE_EXCLUSIVE_LOCK / LOCKFILE_FAIL_IMMEDIATELY
-        if (LockFileEx(h, flags, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov) != 0) return true;
-        if (GetLastError() != 997) return false; // ERROR_IO_PENDING：事件版打开的文件是 overlapped 的，等它做完
-        var n: u32 = 0;
-        return GetOverlappedResult(h, &ov, &n, 1) != 0;
-    } else {
-        const op: i32 = (if (kind == .exclusive) 2 else 1) | (if (wait) 0 else 4); // LOCK_EX / LOCK_SH | LOCK_NB
-        while (true) {
-            if (flock(f.handle as i32, op) == 0) return true;
-            if (errno() != 4) return false; // EINTR 再来
-        }
-    }
+    return os_lock_os(f, kind, wait);
 }
-
-extern fn LockFileEx(h: ?*anyopaque, flags: u32, reserved: u32, low: u32, high: u32, ov: *Overlapped) i32;
-extern fn UnlockFileEx(h: ?*anyopaque, reserved: u32, low: u32, high: u32, ov: *Overlapped) i32;
-extern fn GetOverlappedResult(h: ?*anyopaque, ov: *Overlapped, n: *u32, wait: i32) i32;
-extern fn flock(fd: i32, op: i32) i32;
 
 // 打开的文件：Windows 的 HANDLE、Linux 的 fd
 pub const File = struct {
@@ -230,12 +210,7 @@ pub const Io = interface {
 
     fn unlock_file(self: *Self, f: File) void {
         _ = self;
-        if (builtin.os == .windows) {
-            var ov: Overlapped = #zero(Overlapped);
-            _ = UnlockFileEx(#ptr_from_int(*anyopaque, f.handle as usize), 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov);
-        } else {
-            _ = flock(f.handle as i32, 8); // LOCK_UN
-        }
+        os_unlock_file(f);
     }
 
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
@@ -767,11 +742,7 @@ fn call_start(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 
 // 让当前线程睡 d（阻塞版的 sleep；事件版在协程外面时也用）
 pub fn sleep_thread(d: time.Duration) void {
-    if (builtin.os == .windows) {
-        Sleep(((d.ns + 999999) / 1000000) as u32);
-    } else {
-        bs_sleep_ns(d.ns);
-    }
+    os_sleep_thread(d);
 }
 
 var blocking_state: Blocking = .{};
@@ -782,200 +753,47 @@ pub fn blocking() Io {
 }
 
 // ---------------------------------------------------------------- 两个版本共用的同步实现（事件版在循环外、交给常驻线程时也用）
+// 按系统的实现在 fs_os.windows.bsl / fs_os.posix.bsl（os_ 开头的，build.md 第 1 节的按目标挑实现）
 
 pub fn close_file(f: File) void {
-    if (builtin.os == .windows) {
-        _ = CloseHandle(#ptr_from_int(*anyopaque, f.handle as usize));
-    } else {
-        _ = close(f.handle as i32);
-    }
+    os_close_file(f);
 }
 
 pub fn read_sync(f: File, buf: []u8) FsError!usize {
-    if (builtin.os == .windows) {
-        var got: u32 = 0;
-        const n = #min(buf.len, 0x40000000) as u32;
-        if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, null) == 0) {
-            if (GetLastError() == 109) return 0; // ERROR_BROKEN_PIPE：管道的另一头关了，算读完
-            return error.read_failed;
-        }
-        return got as usize;
-    } else {
-        while (true) {
-            const n = read(f.handle as i32, buf.ptr, buf.len);
-            if (n >= 0) return n as usize;
-            if (errno() != 4) return error.read_failed;
-        }
-    }
+    return os_read_sync(f, buf);
 }
 
 pub fn write_sync(f: File, data: []const u8) FsError!usize {
-    if (builtin.os == .windows) {
-        var put: u32 = 0;
-        const n = #min(data.len, 0x40000000) as u32;
-        if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, null) == 0) return win_write_error();
-        return put as usize;
-    } else {
-        while (true) {
-            const n = write(f.handle as i32, data.ptr, data.len);
-            if (n >= 0) return n as usize;
-            const e = errno();
-            if (e == 28) return error.no_space;
-            if (e != 4) return error.write_failed;
-        }
-    }
+    return os_write_sync(f, data);
 }
 
 pub fn read_at_sync(f: File, buf: []u8, offset: u64) FsError!usize {
-    if (builtin.os == .windows) {
-        var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
-        var got: u32 = 0;
-        const n = #min(buf.len, 0x40000000) as u32;
-        if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, &ov) == 0) {
-            if (GetLastError() == 38) return 0; // ERROR_HANDLE_EOF
-            return error.read_failed;
-        }
-        return got as usize;
-    } else {
-        while (true) {
-            const n = posix.pread(f.handle as i32, buf.ptr, buf.len, offset as i64);
-            if (n >= 0) return n as usize;
-            if (errno() != 4) return error.read_failed;
-        }
-    }
+    return os_read_at_sync(f, buf, offset);
 }
 
 pub fn write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
-    if (builtin.os == .windows) {
-        var ov = Overlapped{ .internal = 0, .internal_high = 0, .offset = offset as u32, .offset_high = (offset >> 32) as u32, .event = null };
-        var put: u32 = 0;
-        const n = #min(data.len, 0x40000000) as u32;
-        if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, &ov) == 0) return win_write_error();
-        return put as usize;
-    } else {
-        while (true) {
-            const n = posix.pwrite(f.handle as i32, data.ptr, data.len, offset as i64);
-            if (n >= 0) return n as usize;
-            const e = errno();
-            if (e == 28) return error.no_space;
-            if (e != 4) return error.write_failed;
-        }
-    }
+    return os_write_at_sync(f, data, offset);
 }
 
 // 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
 pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
-    if (builtin.os == .windows) {
-        var wide: WidePath = undefined;
-        const w = try wide_path(path, &wide);
-        var access: u32 = 0;
-        if (opts.read) access |= 0x80000000; // GENERIC_READ
-        if (opts.append) access |= 0x0004 else if (opts.write) access |= 0x40000000; // FILE_APPEND_DATA / GENERIC_WRITE
-        var disposition: u32 = 3; // OPEN_EXISTING
-        if (opts.create and opts.exclusive) {
-            disposition = 1; // CREATE_NEW
-        } else if (opts.create and opts.truncate) {
-            disposition = 2; // CREATE_ALWAYS
-        } else if (opts.create) {
-            disposition = 4; // OPEN_ALWAYS
-        } else if (opts.truncate) {
-            disposition = 5; // TRUNCATE_EXISTING
-        }
-        var flags: u32 = 0x80 | 0x02000000; // NORMAL | BACKUP_SEMANTICS（目录也能开）
-        if (overlapped) flags |= 0x40000000; // FILE_FLAG_OVERLAPPED
-        const h = CreateFileW(w, access, 7, null, disposition, flags, null) orelse return win_error(); // 共享读写删
-        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error(); // INVALID_HANDLE_VALUE
-        return File{ .handle = #int_from_ptr(h) as i64 };
-    } else {
-        var z: ZPath = undefined;
-        const p = try z_path(path, &z);
-        var flags: i32 = posix.o_cloexec;
-        if (opts.read and (opts.write or opts.append)) flags |= 2 else if (opts.write or opts.append) flags |= 1; // O_RDWR / O_WRONLY（两边一样）
-        if (opts.create) flags |= posix.o_creat;
-        if (opts.exclusive) flags |= posix.o_excl;
-        if (opts.truncate) flags |= posix.o_trunc;
-        if (opts.append) flags |= posix.o_append;
-        while (true) {
-            const fd = open(p, flags, 0o666 as u32);
-            if (fd >= 0) return File{ .handle = fd as i64 };
-            const e = errno();
-            if (e != 4) return posix_error(e); // EINTR：重试
-        }
-    }
+    return os_open_file(path, opts, overlapped);
 }
 
 pub fn stat_path(path: []const u8) FsError!Stat {
-    if (builtin.os == .windows) {
-        var wide: WidePath = undefined;
-        const w = try wide_path(path, &wide);
-        var d: FileAttributeData = undefined;
-        if (GetFileAttributesExW(w, 0, &d) == 0) return win_error();
-        const ft = ((d.write_high as u64) << 32) | (d.write_low as u64); // 1601 年起的 100 纳秒
-        return Stat{ .size = ((d.size_high as u64) << 32) | (d.size_low as u64), .is_dir = d.attributes & 0x10 != 0, .modified_ns = ((ft as i64) - 116444736000000000) * 100 };
-    } else {
-        var z: ZPath = undefined;
-        const p = try z_path(path, &z);
-        var st: BsStat = undefined;
-        if (bs_stat_path(p, &st) != 0) return posix_error(errno());
-        return Stat{ .size = st.size, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_ns };
-    }
+    return os_stat_path(path);
 }
 
 pub fn touch_path(path: []const u8) FsError!void {
-    if (builtin.os == .windows) {
-        var wide: WidePath = undefined;
-        const w = try wide_path(path, &wide);
-        // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
-        const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) orelse return win_error();
-        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
-        defer _ = CloseHandle(h);
-        var now: u64 = 0;
-        GetSystemTimeAsFileTime(&now);
-        if (SetFileTime(h, null, null, &now) == 0) return win_error();
-    } else {
-        var z: ZPath = undefined;
-        const p = try z_path(path, &z);
-        if (bs_touch_path(p) != 0) return posix_error(errno());
-    }
+    return os_touch_path(path);
 }
 
 pub fn delete_path(path: []const u8) FsError!void {
-    if (builtin.os == .windows) {
-        var wide: WidePath = undefined;
-        const w = try wide_path(path, &wide);
-        if (DeleteFileW(w) != 0) return;
-        const e = GetLastError();
-        if (e != 5) return win_error_code(e);
-        if (RemoveDirectoryW(w) != 0) return; // 目录：DeleteFileW 给 ACCESS_DENIED
-        const d = GetLastError();
-        return win_error_code(if (d == 267) e else d); // 不是目录（真的没权限）报原来的；目录不空报 not_empty
-    } else {
-        var z: ZPath = undefined;
-        const p = try z_path(path, &z);
-        if (unlink(p) == 0) return;
-        const e = errno();
-        // 是目录：Linux 给 EISDIR，macOS 给 EPERM（POSIX 允许）——EPERM 时试一下 rmdir，不是目录（真的没权限）报原来的
-        if (e != posix.eisdir and e != posix.eperm) return posix_error(e);
-        if (rmdir(p) == 0) return;
-        const d = errno();
-        return posix_error(if (e == posix.eperm and d == posix.enotdir) e else d); // 目录不空报 not_empty
-    }
+    return os_delete_path(path);
 }
 
 pub fn rename_path(from: []const u8, to: []const u8) FsError!void {
-    if (builtin.os == .windows) {
-        var wf: WidePath = undefined;
-        var wt: WidePath = undefined;
-        const a = try wide_path(from, &wf);
-        const b = try wide_path(to, &wt);
-        if (MoveFileExW(a, b, 1 | 8) == 0) return win_error(); // REPLACE_EXISTING | WRITE_THROUGH
-    } else {
-        var zf: ZPath = undefined;
-        var zt: ZPath = undefined;
-        const a = try z_path(from, &zf);
-        const b = try z_path(to, &zt);
-        if (rename(a, b) != 0) return posix_error(errno());
-    }
+    return os_rename_path(from, to);
 }
 
 // ---------------------------------------------------------------- 临时文件夹
@@ -1020,293 +838,34 @@ pub const TempDir = struct {
 };
 
 pub fn make_dir_path(path: []const u8) FsError!void {
-    if (builtin.os == .windows) {
-        var wide: WidePath = undefined;
-        const w = try wide_path(path, &wide);
-        if (CreateDirectoryW(w, null) == 0) return win_error();
-    } else {
-        var z: ZPath = undefined;
-        const p = try z_path(path, &z);
-        if (mkdir(p, 0o777) != 0) return posix_error(errno());
-    }
+    return os_make_dir_path(path);
 }
 
 // 文件监视（watch.bsl）的句柄：Windows 是目录（overlapped：事件版接完成端口），Linux 是 inotify 的 fd
 pub fn watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
-    if (builtin.os == .windows) {
-        var wide: WidePath = undefined;
-        const w = try wide_path(path, &wide);
-        var flags: u32 = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS：打开目录
-        if (overlapped) flags |= 0x40000000;
-        const h = CreateFileW(w, 1, 7, null, 3, flags, null) orelse return win_error(); // FILE_LIST_DIRECTORY，共享读写删，OPEN_EXISTING
-        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
-        return #int_from_ptr(h) as i64;
-    } else if (posix.darwin) {
-        return error.unsupported; // macOS 的文件监视（kqueue / FSEvents）还没做
-    } else {
-        const fd = inotify_init1(0x80000); // IN_CLOEXEC
-        if (fd < 0) return posix_error(errno());
-        return fd as i64;
-    }
+    return os_watch_open_path(path, overlapped);
 }
 
 // Linux：给 inotify 加一个目录的监视（新建、删除、改名、修改、目录自己被删），返回监视号
 pub fn watch_add_path(fd: i64, path: []const u8) FsError!i32 {
-    if (builtin.os == .windows) {
-        return error.invalid_path;
-    } else if (posix.darwin) {
-        return error.unsupported;
-    } else {
-        var z: ZPath = undefined;
-        const p = try z_path(path, &z);
-        const wd = inotify_add_watch(fd as i32, p, 0x2 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x01000000); // … | IN_ONLYDIR
-        if (wd < 0) return posix_error(errno());
-        return wd;
-    }
+    return os_watch_add_path(fd, path);
 }
 
 // 阻塞地读一批原始的变化；0：系统的缓冲满了（Windows）
 pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
-    if (builtin.os == .windows) {
-        var got: u32 = 0;
-        if (ReadDirectoryChangesW(#ptr_from_int(*anyopaque, h as usize), buf.ptr, #min(buf.len, 0x10000) as u32, if (recursive) 1 else 0, watch_filter, &got, null, null) == 0) return win_error();
-        return got as usize;
-    } else {
-        while (true) {
-            const n = read(h as i32, buf.ptr, buf.len);
-            if (n >= 0) return n as usize;
-            if (errno() != 4) return error.read_failed;
-        }
-    }
+    return os_watch_read_sync(h, buf, recursive);
 }
 
 // Windows 要收的变化：文件名、目录名、大小、最后写的时间、新建
 pub const watch_filter: u32 = 0x1 | 0x2 | 0x8 | 0x10 | 0x40;
 
 pub fn read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
-    var out: collections.List(DirEntry) = .{};
-    errdefer {
-        for (out.items) |e| mem.free(a, e.name);
-        out.deinit(a);
-    }
-    if (builtin.os == .windows) {
-        var pat: [4096]u8 = undefined; // path\*
-        if (path.len + 2 > pat.len) return error.invalid_path;
-        mem.copy(pat[0..path.len], path);
-        pat[path.len] = '\\';
-        pat[path.len + 1] = '*';
-        var wide: WidePath = undefined;
-        const w = try wide_path(pat[0 .. path.len + 2], &wide);
-        var fd: FindData = undefined;
-        const h = FindFirstFileW(w, &fd) orelse return win_error();
-        if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
-        defer _ = FindClose(h);
-        while (true) {
-            var name: [1040]u8 = undefined;
-            const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
-            if (n > 1) {
-                const s = name[0 .. (n - 1) as usize];
-                if (s != "." and s != "..") {
-                    const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-                    out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
-                        mem.free(a, copy);
-                        return error.out_of_memory;
-                    };
-                }
-            }
-            if (FindNextFileW(h, &fd) == 0) break;
-        }
-    } else {
-        var z: ZPath = undefined;
-        const p = try z_path(path, &z);
-        const d = bs_dir_open(p) orelse return posix_error(errno());
-        defer bs_dir_close(d);
-        var dir_flag: i32 = 0;
-        while (bs_dir_next(d, &dir_flag)) |name| {
-            var n: usize = 0;
-            while (name[n] != 0) n += 1;
-            const s = name[0..n];
-            if (s == "." or s == "..") continue;
-            const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-            out.push(a, .{ .name = copy, .is_dir = dir_flag != 0 }) catch {
-                mem.free(a, copy);
-                return error.out_of_memory;
-            };
-        }
-    }
-    return out.to_owned_slice(a) catch return error.out_of_memory;
+    return os_read_dir_path(a, path);
 }
 
-// ---------------------------------------------------------------- 路径和错误
+// ---------------------------------------------------------------- 错误
 
-const WidePath = [4096]u16;
-const ZPath = [4096]u8;
-
-// UTF-8 → 以 0 结尾的 UTF-16（Windows）；绝对路径（C:\…）加 \\?\，斜杠换成反斜杠、去掉 . 和 .. 这样的段
-// （\\?\ 下 Windows 不再规范化路径：不认 /，. 和 .. 当成名字；同 Rust 的 GetFullPathNameW、Zig 的 wToPrefixedFileW）
-fn wide_path(path: []const u8, buf: *WidePath) FsError![*]const u16 {
-    var start: usize = 0;
-    const absolute = (path.len >= 3 and path[1] == ':' and (path[2] == '\\' or path[2] == '/'));
-    if (absolute) {
-        buf[0] = '\\';
-        buf[1] = '\\';
-        buf[2] = '?';
-        buf[3] = '\\';
-        start = 4;
-    }
-    if (path.len == 0) return error.invalid_path;
-    const n = MultiByteToWideChar(65001, 8, path.ptr, path.len as i32, buf[start..].ptr, (buf.len - start - 1) as i32); // MB_ERR_INVALID_CHARS
-    if (n <= 0) return error.invalid_path;
-    var end = start + (n as usize);
-    if (absolute) end = start + drop_dot_segments(buf[start..end]);
-    buf[end] = 0;
-    return buf[0..].ptr;
-}
-
-// p 是 C:… 这样的绝对路径（UTF-16）：分隔符都换成 \、连着的并成一个，去掉 . 段，.. 退掉前一段（退不过盘符），原地改；新长度
-fn drop_dot_segments(p: []u16) usize {
-    var w: usize = 2; // 盘符 C: 留着
-    var i: usize = 2;
-    while (i < p.len) {
-        while (i < p.len and (p[i] == '\\' or p[i] == '/')) i += 1;
-        const s = i;
-        while (i < p.len and p[i] != '\\' and p[i] != '/') i += 1;
-        const len = i - s;
-        if (len == 0 or (len == 1 and p[s] == '.')) continue;
-        if (len == 2 and p[s] == '.' and p[s + 1] == '.') {
-            while (w > 2 and p[w - 1] != '\\') w -= 1;
-            if (w > 2) w -= 1;
-            continue;
-        }
-        p[w] = '\\';
-        w += 1;
-        for (s..i) |k| { // w 不超过 s：往前挪不会盖掉还没读的
-            p[w] = p[k];
-            w += 1;
-        }
-    }
-    if (w == 2) { // 只剩盘符：C:\
-        p[2] = '\\';
-        w = 3;
-    }
-    return w;
-}
-
-// 以 0 结尾的副本（Linux 的系统调用要）
-fn z_path(path: []const u8, buf: *ZPath) FsError![*:0]const u8 {
-    if (path.len == 0 or path.len >= buf.len) return error.invalid_path;
-    mem.copy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    for (path) |c| if (c == 0) return error.invalid_path;
-    return buf[0..].ptr as [*:0]const u8;
-}
-
-fn win_error() FsError {
-    return win_error_code(GetLastError());
-}
-
-fn win_error_code(e: u32) FsError {
-    if (e == 2 or e == 3) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND
-    if (e == 5 or e == 32) return error.access_denied; // ACCESS_DENIED / SHARING_VIOLATION
-    if (e == 80 or e == 183) return error.already_exists; // FILE_EXISTS / ALREADY_EXISTS
-    if (e == 112) return error.no_space; // DISK_FULL
-    if (e == 123 or e == 161) return error.invalid_path; // INVALID_NAME / BAD_PATHNAME
-    if (e == 267) return error.not_dir; // DIRECTORY
-    if (e == 145) return error.not_empty; // DIR_NOT_EMPTY
-    return error.read_failed;
-}
-
-fn win_write_error() FsError {
-    const e = GetLastError();
-    if (e == 112) return error.no_space;
-    return error.write_failed;
-}
-
+// C 的 errno（POSIX 那份的系统调用失败以后读；Windows 上不调）
 pub fn errno() i32 {
-    if (builtin.os == .windows) {
-        return 0; // 只在 POSIX 的分支里用
-    } else {
-        return posix.errno();
-    }
+    return posix.errno();
 }
-
-fn posix_error(e: i32) FsError {
-    if (e == posix.enoent) return error.not_found;
-    if (e == posix.eperm or e == posix.eacces) return error.access_denied;
-    if (e == posix.enotempty) return error.not_empty;
-    if (e == posix.eexist) return error.already_exists;
-    if (e == posix.eisdir) return error.is_dir;
-    if (e == posix.enotdir) return error.not_dir;
-    if (e == posix.enospc) return error.no_space;
-    if (e == posix.enametoolong or e == posix.einval) return error.invalid_path;
-    return error.read_failed;
-}
-
-// Windows
-const Overlapped = struct { internal: u64, internal_high: u64, offset: u32, offset_high: u32, event: ?*anyopaque };
-const FileAttributeData = struct {
-    attributes: u32,
-    create_low: u32,
-    create_high: u32,
-    access_low: u32,
-    access_high: u32,
-    write_low: u32,
-    write_high: u32,
-    size_high: u32,
-    size_low: u32,
-};
-const FindData = struct { // WIN32_FIND_DATAW
-    attributes: u32,
-    create_low: u32,
-    create_high: u32,
-    access_low: u32,
-    access_high: u32,
-    write_low: u32,
-    write_high: u32,
-    size_high: u32,
-    size_low: u32,
-    reserved0: u32,
-    reserved1: u32,
-    name: [260]u16,
-    alt_name: [14]u16,
-};
-extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque) ?*anyopaque;
-extern fn CloseHandle(h: ?*anyopaque) i32;
-extern fn GetSystemTimeAsFileTime(out: *u64) void;
-extern fn SetFileTime(h: ?*anyopaque, created: ?*const u64, accessed: ?*const u64, written: ?*const u64) i32;
-extern fn ReadFile(h: ?*anyopaque, buf: [*]u8, n: u32, got: *u32, ov: ?*Overlapped) i32;
-extern fn WriteFile(h: ?*anyopaque, data: [*]const u8, n: u32, put: *u32, ov: ?*Overlapped) i32;
-extern fn GetLastError() u32;
-extern fn GetFileAttributesExW(name: [*]const u16, level: i32, out: *FileAttributeData) i32;
-extern fn DeleteFileW(name: [*]const u16) i32;
-extern fn RemoveDirectoryW(name: [*]const u16) i32;
-extern fn MoveFileExW(from: [*]const u16, to: [*]const u16, flags: u32) i32;
-extern fn CreateDirectoryW(name: [*]const u16, sa: ?*anyopaque) i32;
-extern fn FindFirstFileW(pattern: [*]const u16, out: *FindData) ?*anyopaque;
-extern fn FindNextFileW(h: ?*anyopaque, out: *FindData) i32;
-extern fn FindClose(h: ?*anyopaque) i32;
-extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
-extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
-extern fn Sleep(ms: u32) void;
-extern fn ReadDirectoryChangesW(h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: *u32, ov: ?*Overlapped, routine: ?*anyopaque) i32;
-
-// Linux（glibc）
-// stat / 目录 / 睡眠经运行时（basalt_rt.h 的 bs_stat_path 这些）：struct stat、dirent、timespec 的样子随系统、架构、C 库变，
-// 运行时用 C 库自己的头文件（按 64 位的 off_t / time_t 编），这边只看规整好的字段
-const BsStat = struct { size: u64, mtime_ns: i64, mode: u32, reserved: u32 };
-extern fn bs_stat_path(path: [*:0]const u8, out: *BsStat) i32;
-extern fn bs_touch_path(path: [*:0]const u8) i32;
-extern fn bs_dir_open(path: [*:0]const u8) ?*anyopaque;
-extern fn bs_dir_next(d: *anyopaque, is_dir: *i32) ?[*:0]const u8;
-extern fn bs_dir_close(d: *anyopaque) void;
-extern fn bs_sleep_ns(ns: u64) void;
-extern fn open(path: [*:0]const u8, flags: i32, ...) i32;
-extern fn close(fd: i32) i32;
-extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
-extern fn write(fd: i32, data: [*]const u8, n: usize) isize;
-extern fn unlink(path: [*:0]const u8) i32;
-extern fn rmdir(path: [*:0]const u8) i32;
-extern fn rename(from: [*:0]const u8, to: [*:0]const u8) i32;
-extern fn mkdir(path: [*:0]const u8, mode: u32) i32;
-extern fn inotify_init1(flags: i32) i32;
-extern fn inotify_add_watch(fd: i32, path: [*:0]const u8, mask: u32) i32;
