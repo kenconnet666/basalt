@@ -284,8 +284,8 @@ const Spec = struct {
     skip: ?[]const u8 = null, // 这一步还不跑的（别的平台的、thread 的消毒器不在 Linux 上、交叉编译还跑不了的）
 };
 
-// #only: 后面的一个或者几个词（逗号隔开，之后是说明）：系统（windows / linux / macos / android）、架构（x86_64 / aarch64）、
-// 目标的短名字（aarch64-linux）；有一个对上就跑
+// #only: / #not: 后面的一个或者几个词（逗号隔开，之后是说明）：系统（windows / linux / macos / android）、架构（x86_64 / aarch64……）、
+// 目标的短名字（aarch64-linux）；有一个对上就算对上（#only 对上才跑，#not 对上就不跑）
 fn on_platform(t: platform.Target, text: []const u8) bool {
     const arch = t.arch_name();
     var rest = text;
@@ -332,6 +332,8 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
             sp.cpu = d[4..].trim();
         } else if (d.starts_with("only:")) {
             if (!on_platform(target, d[5..].trim())) sp.skip = "only on another platform";
+        } else if (d.starts_with("not:")) { // // #not: 同 #only 的写法，对上的平台上不跑（之后写原因）
+            if (on_platform(target, d[4..].trim())) sp.skip = "not on this platform";
         } else if (d == "test") {
             sp.tests = true;
         } else if (d.starts_with("args:")) {

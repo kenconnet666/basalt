@@ -318,7 +318,7 @@ pub const Emitter = struct {
 
     // 指令集标在模块里每个定义上（同 clang 的 -march、C++ 版）：ThinLTO 的后端在 lld 里，它的 TargetMachine 是默认的 CPU，靠这个属性出 AVX2——
     // 漏标的函数（C 的 main、测试 / 模糊测试的入口、转接函数）按 SSE 传 <16 x float> 这类参数，和按 AVX2 收的一边对不上（2026-12-12 run/math 的崩溃）
-    // riscv64 另外标 target-features（generic-rv64 本身不带扩展；RV64GC 加上 @target 的）和模块的 target-abi（lp64d）：
+    // riscv64、loongarch64 另外标 target-features（CPU 本身不带全：RV64GC / LA64 加上 @target 的）和模块的 target-abi（lp64d）：
     // 同 clang，ThinLTO 在 lld 里生成时只看它们，漏了就按软浮点出、lld 不链浮点 ABI 不一样的目标文件（2026-12-13 移植 riscv64）
     fn stamp_cpu(self: *Emitter) void {
         const api = self.api;

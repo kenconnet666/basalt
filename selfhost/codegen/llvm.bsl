@@ -647,7 +647,7 @@ pub const ByteOrdering = enum(i32) {
     little = 1,
 };
 
-// ---------------------------------------------------------------- 函数（948 个）
+// ---------------------------------------------------------------- 函数（954 个）
 
 pub const Api = struct {
     shutdown: *fn () void,
@@ -1598,6 +1598,12 @@ pub const Api = struct {
     initialize_riscv_asm_printer: ?*fn () void,
     initialize_riscv_asm_parser: ?*fn () void,
     initialize_riscv_disassembler: ?*fn () void,
+    initialize_loong_arch_target_info: ?*fn () void,
+    initialize_loong_arch_target: ?*fn () void,
+    initialize_loong_arch_target_mc: ?*fn () void,
+    initialize_loong_arch_asm_printer: ?*fn () void,
+    initialize_loong_arch_asm_parser: ?*fn () void,
+    initialize_loong_arch_disassembler: ?*fn () void,
 
     // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null
     pub fn load(lib: *const c.Library) ?Api {
@@ -2550,6 +2556,12 @@ pub const Api = struct {
             .initialize_riscv_asm_printer = lib.symbol(*fn () void, "LLVMInitializeRISCVAsmPrinter"),
             .initialize_riscv_asm_parser = lib.symbol(*fn () void, "LLVMInitializeRISCVAsmParser"),
             .initialize_riscv_disassembler = lib.symbol(*fn () void, "LLVMInitializeRISCVDisassembler"),
+            .initialize_loong_arch_target_info = lib.symbol(*fn () void, "LLVMInitializeLoongArchTargetInfo"),
+            .initialize_loong_arch_target = lib.symbol(*fn () void, "LLVMInitializeLoongArchTarget"),
+            .initialize_loong_arch_target_mc = lib.symbol(*fn () void, "LLVMInitializeLoongArchTargetMC"),
+            .initialize_loong_arch_asm_printer = lib.symbol(*fn () void, "LLVMInitializeLoongArchAsmPrinter"),
+            .initialize_loong_arch_asm_parser = lib.symbol(*fn () void, "LLVMInitializeLoongArchAsmParser"),
+            .initialize_loong_arch_disassembler = lib.symbol(*fn () void, "LLVMInitializeLoongArchDisassembler"),
         };
     }
 };
