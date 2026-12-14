@@ -3,6 +3,8 @@
 // panic 时打出调用栈：Windows 用 DbgHelp 读 PDB、Linux 用 libbacktrace 读 DWARF。
 #ifndef _WIN32
 #define _GNU_SOURCE // 崩溃处理要 ucontext 的 REG_RSP（要在所有系统头文件之前）
+#define _FILE_OFFSET_BITS 64 // 32 位的 glibc 上也是 64 位的 off_t、time_t（bs_stat_path 这些；64 位的系统、musl 上本来就是）
+#define _TIME_BITS 64
 #ifdef __APPLE__
 #define _XOPEN_SOURCE 700 // macOS 只在定义了它时给 ucontext 的声明
 #define _DARWIN_C_SOURCE  // 其余的 BSD / Darwin 接口照常有
@@ -1755,6 +1757,77 @@ void bs_panic_same_len(size_t a, size_t b, const char *file, int line) {
     snprintf(msg, sizeof msg, "the sequences of the loop have different lengths (%zu and %zu)", a, b);
     bs_panic(msg, file, line);
 }
+
+// ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（basalt_rt.h）
+#ifndef _WIN32
+#include <fcntl.h> // AT_FDCWD
+
+int bs_stat_path(const char *path, BsStat *out) {
+    struct stat st;
+    if (fstatat(AT_FDCWD, path, &st, 0) != 0) return -1;
+#ifdef __APPLE__
+    int64_t sec = (int64_t)st.st_mtimespec.tv_sec, nsec = (int64_t)st.st_mtimespec.tv_nsec;
+#else
+    int64_t sec = (int64_t)st.st_mtim.tv_sec, nsec = (int64_t)st.st_mtim.tv_nsec;
+#endif
+    *out = (BsStat){ .size = (uint64_t)st.st_size, .mtime_ns = sec * 1000000000 + nsec, .mode = (uint32_t)st.st_mode };
+    return 0;
+}
+
+int bs_touch_path(const char *path) {
+    return utimensat(AT_FDCWD, path, nullptr, 0); // 时间给空是现在
+}
+
+void *bs_dir_open(const char *path) {
+    return opendir(path);
+}
+
+const char *bs_dir_next(void *dir, int32_t *is_dir) {
+    struct dirent *e = readdir((DIR *)dir);
+    if (!e) return nullptr;
+    *is_dir = e->d_type == DT_DIR;
+    return e->d_name;
+}
+
+void bs_dir_close(void *dir) {
+    closedir((DIR *)dir);
+}
+
+uint64_t bs_monotonic_ns(void) {
+    struct timespec ts = {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
+}
+
+int64_t bs_unix_time(void) {
+    return (int64_t)time(nullptr);
+}
+
+// localtime 拆成本地的年月日时分秒，再当 UTC 拼回去，差就是偏移（不用 glibc 才有的 tm_gmtoff）
+int32_t bs_local_offset(int64_t t) {
+    time_t tt = (time_t)t;
+    struct tm tm;
+    if (!localtime_r(&tt, &tm)) return 0;
+    return (int32_t)((int64_t)timegm(&tm) - t);
+}
+
+void bs_sleep_ns(uint64_t ns) {
+    struct timespec ts = { .tv_sec = (time_t)(ns / 1000000000), .tv_nsec = (long)(ns % 1000000000) };
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
+}
+
+void *bs_mmap(void *addr, size_t len, int32_t prot, int32_t flags, int32_t fd, int64_t off) {
+    return mmap(addr, len, prot, flags, fd, (off_t)off);
+}
+
+ptrdiff_t bs_pread(int32_t fd, void *buf, size_t n, int64_t off) {
+    return pread(fd, buf, n, (off_t)off);
+}
+
+ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off) {
+    return pwrite(fd, buf, n, (off_t)off);
+}
+#endif
 
 // ---------------------------------------------------------------- 哈希（basalt_rt.h）
 

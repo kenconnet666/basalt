@@ -25,7 +25,7 @@ import std.core.text;
 
 pub const Error = error{ syntax, too_big, out_of_memory };
 
-const none: usize = 0xFFFFFFFFFFFFFFFF;
+const none: usize = ~(0 as usize);
 const nil: u32 = 0xFFFFFFFF;
 const inf: u32 = 0xFFFFFFFF; // 重复次数不限
 const max_cp: u32 = 0x10FFFF;

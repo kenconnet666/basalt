@@ -392,7 +392,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
 // 空的、INVALID_HANDLE_VALUE 都算没有
 fn no_handle(h: ?*anyopaque) bool {
     const p = h orelse return true;
-    return #int_from_ptr(p) == 0xFFFFFFFFFFFFFFFF;
+    return #int_from_ptr(p) == ~(0 as usize);
 }
 
 // 第 which 个标准流（0 是 stdin）给子进程的那头：跟着父进程的复制一份可继承的，不要的开 NUL，管道建一对
@@ -663,7 +663,7 @@ extern fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn close(fd: i32) i32;
-extern fn syscall(n: i64, ...) i64;
+extern fn syscall(n: isize, ...) isize; // long syscall(long, ...)
 extern fn poll(fds: *PollFd, n: u64, timeout: i32) i32;
 
 // ---------------------------------------------------------------- 本进程

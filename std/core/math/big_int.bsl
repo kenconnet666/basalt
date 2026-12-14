@@ -297,7 +297,7 @@ pub const IntBig = struct {
             big_base *= base;
             k += 1;
         }
-        const max_digits = self.bit_len() + 20; // 至多一位二进制一位数字
+        const max_digits = (self.bit_len() + 20) as usize; // 至多一位二进制一位数字
         const out = mem.alloc(self.arena.allocator(), u8, max_digits).!;
         var at = out.len;
         var cur = Nat.copy(self.arena, self.mag);
@@ -346,7 +346,7 @@ fn nat_is_pow2(m: []const u64) bool {
 
 // 从第 at 位起的 64 位
 fn nat_bits_at(m: []const u64, at: u64) u64 {
-    const w = at / 64;
+    const w = (at / 64) as usize; // 位位置是 u64，字的下标是 usize
     const s: u6 = #trunc(u6, at % 64);
     var v: u64 = if (w < m.len) m[w] >> s else 0;
     if (s != 0 and w + 1 < m.len) v |= m[w + 1] << ((64 - (s as u32)) as u6);
@@ -355,7 +355,7 @@ fn nat_bits_at(m: []const u64, at: u64) u64 {
 
 // 第 at 位以下（不含）有没有 1
 fn nat_any_below(m: []const u64, at: u64) bool {
-    const w = at / 64;
+    const w = (at / 64) as usize; // 位位置是 u64，字的下标是 usize
     for (0..#min(w, m.len)) |i| {
         if (m[i] != 0) return true;
     }
@@ -419,7 +419,7 @@ fn nat_mul(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
 
 fn nat_shl(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
     if (a.len == 0) return &.{};
-    const words = s / 64;
+    const words = (s / 64) as usize;
     const bits: u6 = #trunc(u6, s % 64);
     const out = mem.alloc(arena.allocator(), u64, a.len + words + 1).!;
     for (out) |*x| x.* = 0;
@@ -431,7 +431,7 @@ fn nat_shl(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
 }
 
 fn nat_shr(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
-    const words = s / 64;
+    const words = (s / 64) as usize;
     if (words >= a.len) return &.{};
     const bits: u6 = #trunc(u6, s % 64);
     const out = mem.alloc(arena.allocator(), u64, a.len - words).!;

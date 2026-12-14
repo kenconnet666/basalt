@@ -34,7 +34,7 @@ import std.core.math.time;
 import std.core.concurrent.co;
 import std.core.collections.{List};
 
-const no_slot: usize = 0xFFFFFFFFFFFFFFFF;
+const no_slot: usize = ~(0 as usize);
 
 pub const Group = struct {
     io: Io,
@@ -385,7 +385,7 @@ pub fn FirstOf(Ts: type) type {
     return First(co.TaskOutput(fs[0].type));
 }
 
-const no_index: usize = 0xFFFFFFFFFFFFFFFF;
+const no_index: usize = ~(0 as usize);
 
 // 一起等的几个任务的一项：属于哪次、第几个、它的帧、它的单元（取消用，做完清空）
 const JoinSlot = struct { join: *JoinState, index: usize, frame: *anyopaque, unit: ?*anyopaque };

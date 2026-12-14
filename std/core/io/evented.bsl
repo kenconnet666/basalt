@@ -1418,13 +1418,13 @@ const Uring = struct {
         const cq_size = (p.cq_off.cqes as usize) + (p.cq_entries as usize) * 16;
         const ring_size = #max(sq_size, cq_size);
         const ring = mmap(null, ring_size, 3, posix.map_shared_populate, fd, 0); // PROT_READ | PROT_WRITE、IORING_OFF_SQ_RING
-        if (ring == 0xFFFFFFFFFFFFFFFF) { // MAP_FAILED
+        if (ring == ~(0 as usize)) { // MAP_FAILED
             _ = close(fd);
             return none();
         }
         const sqes_size = (p.sq_entries as usize) * 64;
         const sqes = mmap(null, sqes_size, 3, posix.map_shared_populate, fd, 0x10000000); // IORING_OFF_SQES
-        if (sqes == 0xFFFFFFFFFFFFFFFF) {
+        if (sqes == ~(0 as usize)) {
             _ = munmap(ring, ring_size);
             _ = close(fd);
             return none();
@@ -1521,8 +1521,8 @@ const Uring = struct {
     }
 };
 
-extern fn syscall(n: i64, ...) i64;
-extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 地址当整数：MAP_FAILED 是 -1
+extern fn syscall(n: isize, ...) isize; // long syscall(long, ...)
+@link_name("bs_mmap") extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 经运行时（64 位的 off_t）；地址当整数：MAP_FAILED 是 -1
 extern fn munmap(addr: usize, len: usize) i32;
 extern fn close(fd: i32) i32;
 extern fn eventfd(initval: u32, flags: i32) i32;
