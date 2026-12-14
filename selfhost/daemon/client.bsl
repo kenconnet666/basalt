@@ -6,7 +6,6 @@ basalt 命令（小客户端；docs/daemon.md 第 1.3 节）：build / run / tes
 只用 std 的几样、不碰编译器的模块：exe 越小起得越快（Windows 上约 22 ms/MB，2026-12-13 量的）。
 *//
 
-import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.io;
@@ -47,7 +46,7 @@ fn core_path(a: mem.Allocator) ?[]u8 {
     defer mem.free(a, self);
     const dir = io.path.parent(self);
     if (dir.len == 0) return null;
-    return fmt.alloc_print(a, $"{dir}/basalt-core{if (builtin.os == .windows) ".exe" else ""}") catch null;
+    return fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}") catch null;
 }
 
 // 交给常驻进程的命令：一次性的、输出是文字的（交互的、要终端的、跑很久的直接起 basalt-core）

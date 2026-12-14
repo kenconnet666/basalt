@@ -55,7 +55,7 @@ pub const Device = struct {
     descriptors: u64 = 0, // 描述符池：一个集、至多 max_bindings 个存储缓冲，每次下发重置
 
     pub fn init(a: mem.Allocator) Error!Device {
-        const name = if (builtin.os == .windows) "vulkan-1.dll" else if (#tag_name(builtin.os) == "macos") "libvulkan.1.dylib" else "libvulkan.so.1";
+        const name = if (builtin.os == .windows) "vulkan-1.dll" else if (builtin.os == .macos) "libvulkan.1.dylib" else "libvulkan.so.1";
         var lib = sys.Library.open(name) catch return error.no_vulkan;
         const f = vk.Fns.load(&lib) orelse {
             lib.deinit();

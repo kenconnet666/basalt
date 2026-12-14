@@ -885,7 +885,9 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     defer if (lib) |x| mem.free(a, x);
     if (lib) |x| {
         mem.free(a, tools.exe);
-        tools.exe = try io.path.sibling(a, x, if (builtin.os == .windows) "basalt.exe" else "basalt"); // 归 tools（deinit 放）
+        const name = try fmt.alloc_print(a, $"basalt{io.path.exe_suffix}");
+        defer mem.free(a, name);
+        tools.exe = try io.path.sibling(a, x, name); // 归 tools（deinit 放）
     }
 
     var arena = mem.Arena.init(a);

@@ -549,8 +549,7 @@ fn span_z(p: [*:0]const u8) []const u8 {
 }
 
 // 编译器自己跑的平台：不写 --target 时的目标
-// 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl 的临时写法）
-pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else if (builtin.arch == "powerpc64le") .powerpc64le else if (builtin.arch == "s390x") .s390x else if (builtin.arch == "mips64el") .mips64el else if (builtin.arch == "i686") .i686 else if (builtin.arch == "armv7") .armv7 else .x86_64, .os = if (builtin.os == .windows) .windows else if (#tag_name(builtin.os) == "macos") .macos else .linux };
+pub const host = Target{ .arch = if (builtin.arch == "aarch64") .aarch64 else if (builtin.arch == "riscv64") .riscv64 else if (builtin.arch == "loongarch64") .loongarch64 else if (builtin.arch == "powerpc64le") .powerpc64le else if (builtin.arch == "s390x") .s390x else if (builtin.arch == "mips64el") .mips64el else if (builtin.arch == "i686") .i686 else if (builtin.arch == "armv7") .armv7 else .x86_64, .os = if (builtin.os == .windows) .windows else if (builtin.os == .macos) .macos else .linux };
 
 // --target= 的写法：三元组（x86_64-w64-windows-gnu、aarch64-linux-gnu……）或者短名字（aarch64-linux）；
 // 第一段是架构（arm64 / amd64 也认），后面哪段是 windows / linux / macos（darwin、macosx13.0、apple 也认）就是那个系统。不认的返回 null

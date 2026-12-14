@@ -271,10 +271,10 @@ pub const Clang = struct {
 
     // toolchain_root：工具链的目录（%LOCALAPPDATA%/basalt/toolchain、~/.local/share/basalt/toolchain）
     pub fn open(a: mem.Allocator, toolchain_root: []const u8) ?Clang {
-        // 包的目录名跟 codegen/toolchain.bsl 的一样（macOS 的包是 23.1.5：23.1.7 没出 macOS 的）；系统按名字比，同 std/core/posix.bsl 的临时写法
+        // 包的目录名跟 codegen/toolchain.bsl 的一样（macOS 的包是 23.1.5：23.1.7 没出 macOS 的）
         const path = if (builtin.os == .windows)
             fmt.alloc_print(a, $"{toolchain_root}/llvm-sdk-{version}/bin/libclang.dll").!
-        else if (#tag_name(builtin.os) == "macos")
+        else if (builtin.os == .macos)
             fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_macos}/lib/libclang.dylib").!
         else
             fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so").!;

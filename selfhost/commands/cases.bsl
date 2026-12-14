@@ -8,7 +8,6 @@ run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器
 插桩的不查，// #o2-again: skip 原因 的跳过）。
 *//
 
-import builtin;
 import std.core.mem;
 import std.heap;
 import std.core.text.ascii;
@@ -545,21 +544,15 @@ fn qemu_board(t: platform.Target) ?[]const u8 {
     };
 }
 
-// PATH 里有没有这个程序（Windows 上找 名字.exe）
+// PATH 里有没有这个程序
 fn on_path(al: mem.Allocator, name: []const u8) bool {
-    const path = (process.env_var(al, "PATH") catch null) orelse return false;
-    var dirs = path.split(if (builtin.os == .windows) ";" else ":");
-    while (dirs.next()) |d| {
-        if (d.len == 0) continue;
-        if (io.exists(io.blocking(), fmt.alloc_print(al, $"{d}/{name}{if (builtin.os == .windows) ".exe" else ""}").!)) return true;
-    }
-    return false;
+    return (process.find_program(io.blocking(), al, name) catch null) != null;
 }
 
 // // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
 // 等它结束（至多 2 分钟）。起的是编译器所在目录的 basalt（build.ps1 / build.sh 编的）：没有时跳过
 fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
-    const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt{if (builtin.os == .windows) ".exe" else ""}").!;
+    const self_exe = fmt.alloc_print(al, $"{toolchain.compiler_dir(al) orelse ""}basalt{io.path.exe_suffix}").!;
     if (!io.exists(io.blocking(), self_exe)) {
         io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
         return true;

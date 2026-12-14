@@ -19,6 +19,7 @@ Linux 用 pidfd + io_uring 的 POLL_ADD（pidfd 开不了时退回 waitpid）。
 
 import builtin;
 import std.core.mem;
+import std.core.fmt;
 import std.heap;
 import std.core.time;
 import std.sys.posix;
@@ -857,6 +858,20 @@ pub fn temp_dir(a: mem.Allocator) mem.Error![]u8 {
 }
 
 // 正在跑的这个程序的可执行文件的全路径（新分配的一份，用完 mem.free；同 Zig 的 selfExePath）：Windows 的 GetModuleFileNameW、
+// 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
+pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
+    const all = (try env_var(a, "PATH")) orelse return null;
+    defer mem.free(a, all);
+    var dirs = all.split(list_sep);
+    while (dirs.next()) |d| {
+        if (d.len == 0) continue;
+        const full = try fmt.alloc_print(a, $"{d}/{name}{exe_suffix}");
+        if (exists(io, full)) return full;
+        mem.free(a, full);
+    }
+    return null;
+}
+
 // Linux 读 /proc/self/exe 这个链接。找放在程序旁边的文件（库、配置）用；拿不到是 null
 pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
     if (builtin.os == .windows) {
@@ -867,7 +882,7 @@ pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
         const out = try mem.alloc(a, u8, len as usize);
         _ = WideCharToMultiByte(65001, 0, &w, n as i32, out.ptr, len, null, null);
         return out;
-    } else if (#tag_name(builtin.os) == "macos") { // 系统按名字比：种子的 builtin.Os 还没有 macos（同 std/core/posix.bsl）
+    } else if (builtin.os == .macos) {
         // 没有 /proc：dyld 给的路径（可能经符号链接、带 ..），realpath 理成真的全路径
         var raw: [4096]u8 = undefined;
         var size: u32 = raw.len as u32;
