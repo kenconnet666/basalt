@@ -110,19 +110,33 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
     return out;
 }
 
-// 字节序（builtin.endian）：小端 ↔ 本机——大端的目标上换一下字节，小端上什么都不做（编译期定）。
-// 按小端读几个字节：mem.le(#bit_cast(u64, #load(#Vector(8, u8), p)))；写之前同样换一下
+// 字节序
+pub const Endian = enum { little, big };
+
+pub const native: Endian = if (builtin.endian == "big") .big else .little;
+
+// 小端 ↔ 本机：大端的目标上换一下字节，小端上什么都不做（编译期定）
 pub inline fn le(x: $T) T {
-    return if (big_endian and #bits(T) > 8) #byte_swap(x) else x;
+    return if (native == .big and #bits(T) > 8) #byte_swap(x) else x;
 }
 
 // 大端 ↔ 本机（网络字节序这些）
 pub inline fn be(x: $T) T {
-    return if (!big_endian and #bits(T) > 8) #byte_swap(x) else x;
+    return if (native == .little and #bits(T) > 8) #byte_swap(x) else x;
 }
 
-// 换成 builtin.endian == "big" 要等下一版种子（现在的种子不认 builtin.endian，编不了 std）
-const big_endian = builtin.arch == "s390x";
+// 从 p 起的 #bits(T) / 8 个字节按 order 读一个整数（地址不用对齐）：一条不对齐的读、要时换一下字节，
+// 不许不对齐的目标（Cortex-M0）上 LLVM 自己拆成按字节读——一份代码各平台都是最快的写法。不查越界：从切片读写 'mem.read(u32, s[i .. i + 4].ptr, .big)'
+pub inline fn read(T: type, p: [*]const u8, comptime order: Endian) T {
+    const v = #bit_cast(T, #load(#Vector(#bits(T) / 8, u8), p));
+    return if (order == .little) le(v) else be(v);
+}
+
+// x 按 order 写到 p 起的 #bits(T) / 8 个字节（地址不用对齐）
+pub inline fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
+    const v = if (order == .little) le(x) else be(x);
+    #store(p, #bit_cast(#Vector(#bits(T) / 8, u8), v));
+}
 
 // 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）
 pub fn copy(dest: []u8, src: []const u8) void {
@@ -171,4 +185,18 @@ pub fn set(dest: []u8, value: u8) void {
 // 把 n 往上取到 align 的整数倍（align 是 2 的幂）
 pub fn align_forward(n: usize, align: usize) usize {
     return (n + align - 1) & ~(align - 1);
+}
+
+// ---------------------------------------------------------------- 测试
+
+test "mem.read / mem.write：不对齐的地址、小端和大端、有符号的" {
+    var buf = [_]u8{ 0xAA, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xBB };
+    const p: [*]u8 = &buf;
+    try #expect(read(u32, p + 1, .little) == 0x0403_0201 and read(u32, p + 1, .big) == 0x0102_0304);
+    try #expect(read(u64, p + 1, .little) == 0x0807_0605_0403_0201 and read(u16, p + 7, .big) == 0x0708);
+    try #expect(read(u32, p + 1, native) == (if (native == .little) 0x0403_0201 else 0x0102_0304));
+    write(u32, p + 3, 0xDEAD_BEEF, .big);
+    try #expect(buf[3] == 0xDE and buf[6] == 0xEF and buf[2] == 0x02 and buf[7] == 0x07);
+    write(i16, p + 8, -2, .little);
+    try #expect(buf[8] == 0xFE and buf[9] == 0xFF and read(i16, p + 8, .little) == -2);
 }
