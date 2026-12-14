@@ -1415,9 +1415,9 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         // 16 字节的原子在 libatomic 里（platform.Target.needs_libatomic：riscv64、loongarch64，同 gcc 在这两个架构上自己带的 --as-needed -latomic）
         if (t.needs_libatomic()) argv.push(al, "-Wl,--push-state,--as-needed,-latomic,--pop-state").!;
         // mips64el：glibc 的 crt 文件把栈标成可执行的（MIPS 以前做浮点模拟要它），lld 要明说才链（GNU ld 默默给出可执行的栈，结果一样）；
-        // libgcc.a 里 128 位除法的 .eh_frame 用绝对地址，lld 在 PIE 里不链：-z notext 让它像 GNU ld 那样加动态重定位
-        // （不链成非 PIE 的：那样 lld 里的 ThinLTO 按静态模型出不走 abicalls 的代码，调按 PIC 编的 C 运行时时 $t9 / $gp 对不上，release 档一起来就乱了）
-        if (t.arch == .mips64el) argv.append_slice(al, &.{ "-Wl,-z,execstack", "-Wl,-z,notext" }).!;
+        // libgcc.a 里 128 位除法的 .eh_frame 用绝对地址，lld 在 PIE 里不链：链成非 PIE 的（-z notext 加文本重定位也不行：MIPS 的 glibc 加载器
+        // 处理它时崩）；lld 里的 ThinLTO 默认跟着按静态模型出不走 abicalls 的代码，调按 PIC 编的 C 运行时 $t9 / $gp 对不上，明说照旧按 PIC 出
+        if (t.arch == .mips64el) argv.append_slice(al, &.{ "-Wl,-z,execstack", "-no-pie", "-Wl,-mllvm,-relocation-model=pic" }).!;
         // 目标机器另要特性的（riscv64 的 RV64GC、loongarch64 的 LA64）：clang 只给 LTO 传 mcpu，lld 里建的目标机器不带 D 扩展、
         // 报“Hard-float 'd' ABI can't be used”，这里把特性传过去（带逗号，用 -Xlinker 不用 -Wl）
         if (c.span(t.features()).len != 0) argv.append_slice(al, &.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}").! }).!;
