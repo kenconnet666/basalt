@@ -5,6 +5,8 @@ Allocator 是接口，C 里就是运行时的 bs_Allocator（{ ctx, vt }，synta
 系统的（c_allocator）、测试的在运行时里。
 *//
 
+import builtin;
+
 pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
 pub import .pool.{Pool};
@@ -108,6 +110,20 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
     free(a, s);
     return out;
 }
+
+// 字节序（builtin.endian）：小端 ↔ 本机——大端的目标上换一下字节，小端上什么都不做（编译期定）。
+// 按小端读几个字节：mem.le(#bit_cast(u64, #load(#Vector(8, u8), p)))；写之前同样换一下
+pub inline fn le(x: $T) T {
+    return if (big_endian) #byte_swap(x) else x;
+}
+
+// 大端 ↔ 本机（网络字节序这些）
+pub inline fn be(x: $T) T {
+    return if (big_endian) x else #byte_swap(x);
+}
+
+// 换成 builtin.endian == "big" 要等下一版种子（现在的种子不认 builtin.endian，编不了 std）
+const big_endian = builtin.arch == "s390x";
 
 // 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）
 pub fn copy(dest: []u8, src: []const u8) void {

@@ -2480,7 +2480,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2498,6 +2498,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .riscv64, .os = .linux }, // clang 出 IR 不要那个后端（Windows 的 llvm-mingw 没带也能比）
         .{ .arch = .loongarch64, .os = .linux },
         .{ .arch = .powerpc64le, .os = .linux },
+        .{ .arch = .s390x, .os = .linux },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;

@@ -144,7 +144,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
                 .x86_64 => add_target_feature(e, "+pclmul"),
                 .aarch64 => add_target_feature(e, "+aes"),
-                .riscv64, .loongarch64, .powerpc64le => {}, // Zbc 不在 RV64GC 里、LoongArch 没有、POWER8 的 vpmsumd 要向量：LLVM 自己展开
+                .riscv64, .loongarch64, .powerpc64le, .s390x => {}, // Zbc 不在 RV64GC 里、LoongArch 没有、POWER8 的 vpmsumd 要向量、z13 的 vgfm 要向量：LLVM 自己展开
             };
             return .{ .a = e.call_intrinsic("llvm.clmul", &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
         },
@@ -342,7 +342,7 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         switch (e.opts.platform.arch) {
             .x86_64 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
-            .riscv64, .loongarch64, .powerpc64le => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC 不发：什么都不发
+            .riscv64, .loongarch64, .powerpc64le, .s390x => {}, // pause 是 Zihintpause，不在 RV64GC 里；LoongArch、PowerPC、s390x 不发：什么都不发
         }
         return .{};
     }
@@ -406,7 +406,7 @@ fn from_mem(e: *Emitter, m: *llvm.Value, mt: *llvm.Type, vt: *llvm.Type) *llvm.V
 
 // #cpu_supports("avx2")：compiler-rt / libgcc 启动时填的 __cpu_model.features[0] 和 __cpu_features2[0..3]（同 clang 的 __builtin_cpu_supports）
 pub fn cpu_supports(e: *Emitter, feature: []const u8) *llvm.Value {
-    if (e.opts.platform.arch == .riscv64 or e.opts.platform.arch == .loongarch64 or e.opts.platform.arch == .powerpc64le) return e.bool_const(false); // 还没问 riscv_hwprobe / LoongArch 的 HWCAP（移植中）：基线以外的当没有
+    if (e.opts.platform.arch != .x86_64 and e.opts.platform.arch != .aarch64) return e.bool_const(false); // 还没问 riscv_hwprobe / LoongArch 的 HWCAP（移植中）：基线以外的当没有
     if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；runtime/basalt_rt.c 的 bs_cpu_has_arm）
         const id = arm_feature_index(feature) orelse return e.bool_const(false);
         const i32_t = e.int_t(32);
@@ -456,7 +456,16 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
             return .{ .a = api.build_shuffle_vector(e.b, a, b, api.const_vector(ms.ptr, ms.len as u32), "") };
         },
         .select => return .{ .a = api.build_select(e.b, v[0].a, v[1].a, v[2].a, "") },
-        .bitmask => return .{ .a = api.build_bit_cast(e.b, v[0].a, e.int_t(it.args[0].ty.data.vector.len), "") }, // <N x i1> 直接 bitcast 成 iN（x86 上选成 movemsk）
+        .bitmask => { // <N x i1> 直接 bitcast 成 iN（x86 上选成 movemsk）；大端上 bitcast 把第 0 个分量放在最高位：先倒过来，第 i 个分量总是第 i 位
+            const n = it.args[0].ty.data.vector.len;
+            var m = v[0].a.?;
+            if (e.opts.platform.big_endian()) {
+                const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, n).!;
+                for (0..n) |k| ms[k] = e.i32_const((n - 1 - k) as u32);
+                m = api.build_shuffle_vector(e.b, m, api.get_undef(api.type_of(m)), api.const_vector(ms.ptr, n as u32), "");
+            }
+            return .{ .a = api.build_bit_cast(e.b, m, e.int_t(n), "") };
+        },
         .transpose => {
             // R × C → C × R：结果的第 r * C + c 个（按列主序是第 c 行第 r 列）取原来的第 c * R + r 个
             const mt = it.args[0].ty.data.vector;

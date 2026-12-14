@@ -233,7 +233,7 @@ pub const Compressor = struct {
     }
 
     fn hash_at(self: *const Compressor, p: usize) usize {
-        const w = #bit_cast(u32, #load(#Vector(4, u8), self.win.ptr + p)) & 0xffffff;
+        const w = mem.le(#bit_cast(u32, #load(#Vector(4, u8), self.win.ptr + p))) & 0xffffff; // 前 3 个字节
         return ((w *% 0x9e3779b1) >> (32 - hash_bits)) as usize;
     }
 
@@ -262,7 +262,7 @@ pub const Compressor = struct {
             if (w[cur + best] == w[s + best] and w[cur] == w[s] and w[cur + 1] == w[s + 1]) {
                 var len: u32 = 0;
                 while (len < most) {
-                    const x = #bit_cast(u64, #load(#Vector(8, u8), w + cur + len)) ^ #bit_cast(u64, #load(#Vector(8, u8), w + s + len));
+                    const x = mem.le(#bit_cast(u64, #load(#Vector(8, u8), w + cur + len)) ^ #bit_cast(u64, #load(#Vector(8, u8), w + s + len))); // 按小端：第一个不同的字节在低位
                     if (x != 0) {
                         len += (#ctz(x) / 8) as u32;
                         break;

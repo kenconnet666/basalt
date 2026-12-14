@@ -46,7 +46,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2 }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch }; // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -57,6 +57,7 @@ pub fn abi_of(t: platform.Target) Target {
         .aarch64 => if (t.os == .macos) .darwin_arm64 else .aapcs64,
         .riscv64, .loongarch64 => .lp64d,
         .powerpc64le => .elfv2,
+        .s390x => .zarch,
     };
 }
 
@@ -787,7 +788,7 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
         if (bits < 128) return .{ .kind = .direct, .coerce = e.int_t(bits as u32) };
         return .{ .kind = .direct, .coerce = e.value_type(t) };
     }
-    if (!aggregate(t)) return ppc_extend(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (!aggregate(t)) return widen64(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
     if (size == 0) return .{ .kind = .ignore };
     // 参数：只有一个浮点或者 16 字节向量的结构体（一层层包着的、长 1 的数组也算）按那个元素传（同 clang 的 computeInfo：“must be passed in a register”）
     if (!is_ret) {
@@ -814,12 +815,12 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
     return .{ .kind = .indirect, .byval = true, .align = abi_align as u32 };
 }
 
-// 比 64 位小的整数扩展到 64 位（同 clang 的 isPromotableTypeForABI：i32 / u32 也扩展，按自己的符号）；bool、错误编号零扩展
-fn ppc_extend(t: *Type, ct: *llvm.Type) ?Arg {
+// 比 64 位小的整数扩展到 64 位（PPC64、SystemZ 的 isPromotableTypeForABI：i32 / u32 也扩展，按自己的符号）；bool、错误编号零扩展
+fn widen64(t: *Type, ct: *llvm.Type) ?Arg {
     switch (t.data) {
         .bool_, .error_set => return .{ .kind = .extend, .coerce = ct, .zext = true },
         .error_union => |u| return if (u.payload.data == .void_) .{ .kind = .extend, .coerce = ct, .zext = true } else null, // E!void 就是错误编号
-        .struct_ => |st| return if (st.backing) |bt| ppc_extend(bt, ct) else null,
+        .struct_ => |st| return if (st.backing) |bt| widen64(bt, ct) else null,
         .int, .enum_ => {
             const it = types.int_repr(t).?.data.int;
             if (it.bits >= 64) return null;
@@ -895,6 +896,54 @@ fn ppc_ha(e: *Emitter, t: *Type, base: *?*Type, members: *u32) bool {
         },
         else => return false,
     }
+}
+
+// ---------------------------------------------------------------- s390x 的 ELF ABI（Linux 的 z/Architecture；同 clang 的 SystemZABIInfo，带向量扩展：基线 z13）
+// 比 64 位小的整数扩展到 64 位；16 字节以内的向量（或者只包着一个这样的向量、大小一样的结构体）按向量传、返回；
+// 参数：1、2、4、8 字节的结构体按整数（只包着一个浮点的按那个浮点：f16 / f32 / f64，8 字节对齐的 f32 按 f64），别的大小、别的聚合
+// 调用方拷一份传地址（不按值压栈：i128、f128 也是）；返回：聚合、超过 8 字节的都经 sret
+fn zarch(e: *Emitter, t: *Type, is_ret: bool) Arg {
+    switch (t.data) {
+        .void_, .noreturn => return .{ .kind = .ignore },
+        else => {},
+    }
+    const size = e.size_of(t);
+    const al = e.align_of(t);
+    if (is_ret) {
+        if (t.data == .vector and size <= 16) return .{ .kind = .direct, .coerce = e.value_type(t) };
+        if (aggregate(t) or t.data == .vector or size > 8) return .{ .kind = .indirect, .align = al };
+        return widen64(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    }
+    if (widen64(t, e.value_type(t))) |x| return x;
+    const one = z_single(t);
+    if (one.data == .vector and e.size_of(one) <= 16 and e.size_of(one) == size) return .{ .kind = .direct, .coerce = e.value_type(one) };
+    if (size != 1 and size != 2 and size != 4 and size != 8) return .{ .kind = .indirect, .align = al };
+    if (is_record(t)) {
+        if (one.data == .float) {
+            const k = one.data.float;
+            if (k == .f16 and size == 2) return .{ .kind = .direct, .coerce = e.value_type(one) };
+            if ((k == .f16 or k == .f32) and size == 4) return .{ .kind = .direct, .coerce = e.api.float_type_in_context(e.ctx) };
+            if (k == .f16 or k == .f32 or k == .f64) return .{ .kind = .direct, .coerce = e.api.double_type_in_context(e.ctx) };
+        }
+        return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) }; // 不扩展
+    }
+    if (aggregate(t) or t.data == .vector) return .{ .kind = .indirect, .align = al };
+    return .{ .kind = .direct, .coerce = e.value_type(t) };
+}
+
+// 只包着一个字段的结构体剥到底（同 clang 的 SystemZABIInfo::getSingleElementType：数组不剥、允许尾部填充）；不是的返回它自己
+fn z_single(t: *Type) *Type {
+    var cur = t;
+    while (cur.data == .struct_ and cur.data.struct_.backing == null) {
+        var found: ?*Type = null;
+        for (cur.data.struct_.fields.items) |f| {
+            if (f.ty.data == .void_) continue;
+            if (found != null) return cur;
+            found = f.ty;
+        }
+        cur = found orelse return cur;
+    }
+    return cur;
 }
 
 // 浮点调用约定能拆开放的结构体：最多两个叶子（整数不超过 64 位、浮点不超过 64 位，两个整数不行），记下类型、偏移、是不是浮点
@@ -999,6 +1048,9 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     } else if (abi == .elfv2) { // 寄存器怎么分由 LLVM 的后端数：这里只定转成什么类型
         ret = elfv2(e, ft.ret, true);
         for (ft.params, 0..) |p, i| args[i] = elfv2(e, p, false);
+    } else if (abi == .zarch) { // 同上
+        ret = zarch(e, ft.ret, true);
+        for (ft.params, 0..) |p, i| args[i] = zarch(e, p, false);
     } else if (abi == .lp64d) {
         var ret_regs = Regs{ .gpr = 2, .fpr = 2 }; // 返回值和参数规矩一样，放 a0 / a1、fa0 / fa1
         ret = lp64d(e, ft.ret, true, &ret_regs);

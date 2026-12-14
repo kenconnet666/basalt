@@ -196,7 +196,7 @@ pub fn wake_address(addr: *const u32, all: bool) void {
     }
 }
 
-const sys_futex: i64 = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else 98; // PowerPC 有自己的系统调用表
+const sys_futex: i64 = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else 98; // PowerPC、s390x 有自己的系统调用表
 
 // 当前线程的系统编号（调试、日志用）：Linux / 安卓的 gettid（系统调用号 x86_64 是 186、内核通用表的是 178），
 // macOS 的 pthread_threadid_np（没有 gettid；syscall(186) 在那里是 -1）
@@ -212,7 +212,7 @@ pub fn thread_id() u64 {
     }
 }
 
-const sys_gettid: i64 = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else 178;
+const sys_gettid: i64 = if (builtin.arch == "x86_64") 186 else if (builtin.arch == "powerpc64le") 207 else if (builtin.arch == "s390x") 236 else 178;
 extern fn pthread_threadid_np(thread: ?*anyopaque, id: *u64) i32;
 
 // ---------------------------------------------------------------- 随机数

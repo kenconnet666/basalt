@@ -574,7 +574,7 @@ pub const Decompressor = struct {
                 continue;
             }
             // 位缓冲补到至少 56 位：一个符号连额外位、距离连额外位最多 48 位
-            bb |= #bit_cast(u64, #load(#Vector(8, u8), inp + in_pos)) << (bl as u6);
+            bb |= mem.le(#bit_cast(u64, #load(#Vector(8, u8), inp + in_pos))) << (bl as u6);
             in_pos += ((63 - bl) >> 3) as usize;
             bl |= 56;
             var e = lit[(bb & 0x7ff) as usize];

@@ -211,7 +211,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     }
     // AES 的一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)，照 x86 的 AES-NI 的意思：
     // x86 是 AES-NI，aarch64 是 ARMv8 的加密扩展（AESE / AESMC / AESD / AESIMC 拼出同样的结果；2026-12-13 加的，都是硬件、常数时间）
-    if (name.starts_with("aes_") and (b.x.c.w.opts.target.arch == .riscv64 or b.x.c.w.opts.target.arch == .loongarch64 or b.x.c.w.opts.target.arch == .powerpc64le)) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里、LoongArch 没有：只有 x86 / aarch64 有
+    if (name.starts_with("aes_") and b.x.c.w.opts.target.arch != .x86_64 and b.x.c.w.opts.target.arch != .aarch64) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里、LoongArch 没有：只有 x86 / aarch64 有
         rep(b, "S033", n.span, $"'#{name}' needs AES instructions (x86 AES-NI or the ARMv8 crypto extension), and the target is {b.x.c.w.opts.target.name()}");
         return error_expr(b, s);
     }
@@ -815,6 +815,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 .riscv64 => "m, a, f, d, c, v, zba, zbb, zbs …",
                 .loongarch64 => "f, d, lsx, lasx, lbt, lvz, ual, frecipe …",
                 .powerpc64le => "altivec, vsx, power8-vector, crypto, power9-vector, power10-vector, mma …",
+                .s390x => "vector, vector-enhancements-1, vector-enhancements-2, miscellaneous-extensions-3, nnp-assist …",
             };
             rep(b, "S002", args[0].span, $"'{a.data.str}' isn't a CPU feature '#cpu_supports' knows on {b.x.c.w.opts.target.name()} ({names})");
             return error_expr(b, s);
@@ -866,6 +867,7 @@ pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
         .riscv64 => riscv_features[0..].contains(name),
         .loongarch64 => loongarch_features[0..].contains(name),
         .powerpc64le => ppc_features[0..].contains(name),
+        .s390x => s390x_features[0..].contains(name),
     };
 }
 
@@ -875,6 +877,8 @@ pub const riscv_features = [_][]const u8{ "64bit", "m", "a", "f", "d", "c", "zic
 // loongarch64 的特性名（LLVM 的）：LA64 的基线检查时折成 true；别的（LSX、LASX……）跑的时候先当没有（同 riscv64，运行时还没读 HWCAP）
 // powerpc64le 的特性名（LLVM 的）：POWER8 的检查时折成 true；更新的（POWER9 / 10）跑的时候先当没有（同 riscv64）
 pub const ppc_features = [_][]const u8{ "64bit", "altivec", "vsx", "power8-vector", "power8-altivec", "crypto", "direct-move", "htm", "quadword-atomics", "power9-vector", "power9-altivec", "power10-vector", "mma", "paired-vector-memops" };
+// s390x 的特性名（LLVM 的）：z13 的检查时折成 true；更新的（z14 起）跑的时候先当没有（同 riscv64）
+pub const s390x_features = [_][]const u8{ "distinct-ops", "fp-extension", "high-word", "interlocked-access1", "load-store-on-cond", "population-count", "load-and-trap", "miscellaneous-extensions", "transactional-execution", "load-store-on-cond-2", "load-and-zero-rightmost-byte", "vector", "vector-enhancements-1", "vector-packed-decimal", "miscellaneous-extensions-2", "guarded-storage", "vector-enhancements-2", "miscellaneous-extensions-3", "deflate-conversion", "enhanced-sort", "nnp-assist", "miscellaneous-extensions-4", "vector-enhancements-3" };
 pub const loongarch_features = [_][]const u8{ "64bit", "f", "d", "ual", "lsx", "lasx", "lbt", "lvz", "frecipe", "lam-bh", "lamcas", "ld-seq-sa", "div32", "scq" };
 
 // aarch64 的特性在运行时的表里是第几个（runtime/basalt_rt.c 的 bs_cpu_has_arm 照同一个次序：Linux 读 AT_HWCAP、macOS 问 sysctl）

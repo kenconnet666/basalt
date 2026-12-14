@@ -544,6 +544,8 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.__gregs[3]; // r3 是 sp
 #elif defined(__powerpc64__)
     return (uintptr_t)uc->uc_mcontext.gp_regs[1]; // r1 是 sp
+#elif defined(__s390x__)
+    return (uintptr_t)uc->uc_mcontext.gregs[15]; // r15 是 sp
 #else
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
 #endif
@@ -950,6 +952,61 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
     uint64_t toc;
     __asm__("mr %0, 2" : "=r"(toc));
     s[336 / 8] = toc;
+    return s;
+}
+#elif defined(__s390x__)
+// s390x 的 ELF ABI：被调用方保存的是 r6～r15（r14 是返回地址、r15 是 sp）、f8～f15；访问寄存器 a0 / a1 是线程指针，不换（协程换线程时跟着线程走）。
+// 切换的帧和 bs_jmp_save 的缓冲同一个布局（144 字节）：0～71 r6～r14，72～135 f8～f15，136 sp（只有缓冲用）。
+// 调用方要在 sp 上给被调的留 160 字节的寄存器保存区：第一次切进去时 sp = 栈顶 - 160，br 到跳板 bs_ctx_start（r6 = fn，r7 = arg）。
+// 自己定的（2026-12-14，移植中：qemu 里跑）
+#define BS_Z_SAVE(b) \
+    "  stmg %r6, %r14, 0(" b ")\n" \
+    "  std %f8, 72(" b ")\n  std %f9, 80(" b ")\n  std %f10, 88(" b ")\n  std %f11, 96(" b ")\n" \
+    "  std %f12, 104(" b ")\n  std %f13, 112(" b ")\n  std %f14, 120(" b ")\n  std %f15, 128(" b ")\n"
+#define BS_Z_LOAD(b) \
+    "  lmg %r6, %r14, 0(" b ")\n" \
+    "  ld %f8, 72(" b ")\n  ld %f9, 80(" b ")\n  ld %f10, 88(" b ")\n  ld %f11, 96(" b ")\n" \
+    "  ld %f12, 104(" b ")\n  ld %f13, 112(" b ")\n  ld %f14, 120(" b ")\n  ld %f15, 128(" b ")\n"
+__asm__(".text\n"
+        ".globl bs_ctx_switch\n.type bs_ctx_switch, @function\n.p2align 4\nbs_ctx_switch:\n" // r2 = void **from（存自己的栈顶），r3 = void *to
+        "  aghi %r15, -144\n"
+        BS_Z_SAVE("%r15")
+        "  stg %r15, 0(%r2)\n"
+        "  lgr %r15, %r3\n"
+        BS_Z_LOAD("%r15")
+        "  aghi %r15, 144\n"
+        "  br %r14\n"
+        ".size bs_ctx_switch, .-bs_ctx_switch\n"
+        ".globl bs_ctx_start\n.type bs_ctx_start, @function\n.p2align 4\nbs_ctx_start:\n" // r6 = fn，r7 = arg
+        "  .cfi_startproc\n"
+        "  .cfi_undefined %r14\n" // 返回地址：回溯到这里停
+        "  lgr %r2, %r7\n"
+        "  basr %r14, %r6\n"
+        "  .word 0\n" // fn 不返回：0 是非法指令
+        "  .cfi_endproc\n"
+        ".size bs_ctx_start, .-bs_ctx_start\n"
+        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
+        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 4\nbs_jmp_save:\n" // r2 = uint64_t buf[BS_JMP_WORDS]
+        BS_Z_SAVE("%r2")
+        "  stg %r15, 136(%r2)\n"
+        "  lghi %r2, 0\n"
+        "  br %r14\n"
+        ".size bs_jmp_save, .-bs_jmp_save\n"
+        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 4\nbs_jmp_restore:\n" // r2 = buf
+        BS_Z_LOAD("%r2")
+        "  lg %r15, 136(%r2)\n"
+        "  lghi %r2, 1\n"
+        "  br %r14\n"
+        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+
+void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
+    uintptr_t top = ((uintptr_t)lo + size) & ~(uintptr_t)15;
+    // 切进去以后 sp = top - 160：给跳板调的 fn 留的寄存器保存区（回链是 0：回溯到这里停）
+    uint64_t *s = (uint64_t *)(top - 160 - 144);
+    memset(s, 0, 160 + 144);
+    s[0] = (uint64_t)(uintptr_t)fn; // r6
+    s[1] = (uint64_t)(uintptr_t)arg; // r7
+    s[8] = (uint64_t)(uintptr_t)bs_ctx_start; // r14：第一次切进来 br 到跳板
     return s;
 }
 #elif defined(_WIN32)
