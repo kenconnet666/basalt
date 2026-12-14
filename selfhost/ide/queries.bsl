@@ -52,7 +52,7 @@ fn decl_entry_at(an: *const Analysis, unit: u32, offset: u32) ?*const Decl {
     return best;
 }
 
-fn kind_word(k: SymbolKind) []const u8 {
+pub fn kind_word(k: SymbolKind) []const u8 {
     return switch (k) {
         .local => "local",
         .param => "param",

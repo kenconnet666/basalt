@@ -101,6 +101,67 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
     return out.to_owned_slice(al).!;
 }
 
+// 一个模块对外的接口，给代理看的轮廓（MCP 的 api、basalt api；同 gopls 的 go_package_api）：第一行是模块名、路径、说明的第一句；
+// 下面一项一行——pub import 转出的、函数的签名、类型（字段 / 成员 / 变体和 pub 的方法、常量缩进在下面）、常量和全局变量，
+// 有文档的接上第一句。比 basalt doc 的 Markdown 紧：一屏看得完一个模块
+pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
+    const text = u.text;
+    const lines = LineIndex.init(al, text).!;
+    var out: List(u8) = .{};
+    const m = one_line(al, doc.module_doc(al, &lines));
+    out.append_slice(al, fmt.alloc_print(al, $"module {u.prefix} ({u.path}){dash(al, m)}\n").!).!;
+    for (u.module.decls) |d| {
+        switch (d.data) {
+            .import_decl => |im| {
+                if (im.is_pub) out.append_slice(al, fmt.alloc_print(al, $"{collapsed(al, text[d.span.begin..d.span.end])}\n").!).!;
+            },
+            .fn_decl => |fd| {
+                if (!fd.is_pub or fd.is_test) continue;
+                out.append_slice(al, fmt.alloc_print(al, $"{doc.fn_signature(al, text, fd, null)}{dash(al, one_line(al, doc.doc_before(al, &lines, d.span.begin)))}\n").!).!;
+            },
+            .var_decl => |v| {
+                if (!v.is_pub or v.is_test or v.name.len == 0) continue;
+                out.append_slice(al, fmt.alloc_print(al, $"{var_head(al, text, v)} ({kind_of(v)}){dash(al, one_line(al, doc.doc_before(al, &lines, d.span.begin)))}\n").!).!;
+                const value = v.value orelse continue;
+                switch (value.data) {
+                    .container_type => |c| {
+                        for (c.fields) |f| {
+                            const last = f.value orelse f.ty;
+                            const shown = collapsed(al, text[f.span.begin..if (last) |l| l.span.end else f.span.end]);
+                            out.append_slice(al, fmt.alloc_print(al, $"    {shown}{dash(al, one_line(al, doc.doc_before(al, &lines, f.span.begin)))}\n").!).!;
+                        }
+                        for (c.decls) |dn| member_line(al, &out, text, &lines, dn, false);
+                    },
+                    .interface_type => |i| {
+                        for (i.methods) |mn| member_line(al, &out, text, &lines, mn, true);
+                    },
+                    else => {},
+                }
+            },
+            else => {},
+        }
+    }
+    return out.to_owned_slice(al).!;
+}
+
+// 类型里 pub 的方法、常量（接口的方法都算：every）：缩进一层
+fn member_line(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const LineIndex, dn: *const ast.Node, every: bool) void {
+    const head: []const u8 = switch (dn.data) {
+        .fn_decl => |fd| if (fd.is_test or !(fd.is_pub or every)) return else doc.fn_signature(al, text, fd, null),
+        .var_decl => |cv| if (!cv.is_pub) return else var_head(al, text, cv),
+        else => return,
+    };
+    out.append_slice(al, fmt.alloc_print(al, $"    {head}{dash(al, one_line(al, doc.doc_before(al, lines, dn.span.begin)))}\n").!).!;
+}
+
+// 说明接在后面：“ — 说明”（没有的不接；长的截到 160 个字节以内的字边界）
+fn dash(al: mem.Allocator, s: []const u8) []const u8 {
+    if (s.len == 0) return "";
+    var n = #min(s.len, 160);
+    while (n < s.len and n > 0 and (s[n] & 0xC0) == 0x80) n -= 1; // 不切开 UTF-8 的字
+    return fmt.alloc_print(al, $" — {s[0..n]}{if (n < s.len) "…" else ""}").!;
+}
+
 fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const LineIndex, v: *const ast.VarDecl, c: *const ast.Container) void {
     const what = switch (c.kind) {
         .struct_ => "Fields",

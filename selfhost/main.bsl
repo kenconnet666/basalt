@@ -87,6 +87,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     defer tools.deinit();
     var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = build.version });
     defer srv.deinit();
+    srv.instructions = mcp_server.instructions; // 读代码、改代码各按什么顺序用哪些工具（同 gopls 的 MCP）
     srv.run(&tools as mcp.Handler) catch return 1;
     return 0;
 }

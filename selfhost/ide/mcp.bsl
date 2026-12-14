@@ -19,10 +19,13 @@ import std.core.json;
 import std.core.fmt;
 import std.core.time;
 import std.core.text.{LineIndex, Edits};
-import std.core.collections.List;
+import std.core.collections.{List, Set};
 import std.mcp;
 import std.lsp.protocol;
 import ..sema.checker.{Span};
+import ..sema.code_index;
+import ..load;
+import ..commands.docgen;
 import .analysis;
 import .queries;
 import .completion;
@@ -78,6 +81,12 @@ pub const Tools = struct {
             if (parse_args(ActionArgs, a, name, raw, out)) |x| self.actions(a, x, out);
         } else if (name == "complete") {
             if (parse_args(PlaceArgs, a, name, raw, out)) |x| self.complete(a, x, out);
+        } else if (name == "search") {
+            if (parse_args(SearchArgs, a, name, raw, out)) |x| self.search(a, x, out);
+        } else if (name == "context") {
+            if (parse_args(ContextArgs, a, name, raw, out)) |x| self.context(a, x, out);
+        } else if (name == "api") {
+            if (parse_args(ApiArgs, a, name, raw, out)) |x| self.api(a, x, out);
         } else {
             if (parse_args(RunArgs, a, name, raw, out)) |x| self.delegate(a, name, x, out);
         }
@@ -158,6 +167,115 @@ pub const Tools = struct {
             for (uses) |x| out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}");
             if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
         }
+    }
+
+    // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
+    // 枚举成员；一样的排前面，再是开头对上的、含着的、按字的先后对上的（不分大小写），最多 100 个
+    fn search(self: *Tools, a: mem.Allocator, args: SearchArgs, out: *Lines) void {
+        var o = self.open(a, out, args.file) orelse return;
+        defer o.deinit();
+        const an = o.an;
+        if (args.query.len == 0) {
+            out.fail($"error: give 'query' (a name or part of one)");
+            return;
+        }
+        var hits: List(Hit) = .{};
+        defer hits.deinit(a);
+        var seen: Set(u64) = .{};
+        defer seen.deinit(a);
+        for (an.index.decls.items) |d| {
+            if (d.kind == .local or d.kind == .param or d.kind == .type_param or d.kind == .module or d.kind == .operator) continue;
+            if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
+            if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin).!) continue; // 同一个声明（泛型的实例）只列一次
+            const name = an.span_text(d.name);
+            const rank = match_rank(name, args.query) orelse continue;
+            hits.push(a, .{ .rank, .len = name.len, .d }).!;
+        }
+        hits.items.sort_by(Hit.less);
+        for (hits.items[0..#min(hits.items.len, 100)]) |h| {
+            out.add($"{self.where(a, an, h.d.name)}: {queries.kind_word(h.d.kind)} {an.span_text(h.d.name)}  | {trimmed_line(an, h.d.name)}");
+        }
+        if (hits.items.len > 100) out.add($"(… {hits.items.len - 100} more; narrow the query)");
+        if (hits.items.len == 0) out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
+    }
+
+    // 这个文件用到的、声明在别的模块里的名字（同 gopls 的 go_file_context）：按声明所在的文件分组，写出那是怎么看得见的——
+    // import 的、同文件夹（basalt 里同文件夹别的文件 pub 的不用 import，光看这个文件看不出来）、auto import 的；每个名字一行
+    // （声明的那一行）。默认只列同一个包里的（别的包、std 看 api）；all 连它们一起列
+    fn context(self: *Tools, a: mem.Allocator, args: ContextArgs, out: *Lines) void {
+        var o = self.open(a, out, args.file) orelse return;
+        defer o.deinit();
+        const an = o.an;
+        const me = &an.prog.units.items[o.unit];
+        var seen: Set(u64) = .{};
+        defer seen.deinit(a);
+        var by_unit: List(List(Span)) = .{}; // 下标是模块
+        defer by_unit.deinit(a);
+        for (0..an.prog.units.items.len) |_| by_unit.push(a, .{}).!;
+        for (an.index.refs.items) |r| {
+            if (r.use.unit != o.unit or r.decl.unit == o.unit or !an.known(r.decl)) continue;
+            if (r.kind == .field or r.kind == .method or r.kind == .enum_member or r.kind == .local or r.kind == .param or r.kind == .module) continue; // 成员跟着类型
+            const u = &an.prog.units.items[r.decl.unit];
+            if (u.is_c or (!args.all and u.package != me.package)) continue;
+            if (seen.put(a, (r.decl.unit as u64) << 32 | r.decl.begin).!) continue;
+            by_unit.items[r.decl.unit].push(a, r.decl).!;
+        }
+        var groups: usize = 0;
+        for (by_unit.items, 0..) |decls, unit| {
+            if (decls.items.len == 0) continue;
+            groups += 1;
+            const u = &an.prog.units.items[unit];
+            out.add($"== {self.shown(a, an.path_of(unit as u32))} ({how_visible(me, unit as u32, u)})");
+            decls.items.sort_by(|x, y| x.begin < y.begin);
+            for (decls.items) |d| out.add($"  {an.lines_of(d.unit).line_of(d.begin)}: {trimmed_line(an, d)}");
+        }
+        for (by_unit.items) |*l| l.deinit(a);
+        if (groups == 0) out.add($"{self.shown(a, o.path)} uses nothing declared in other modules of its package{if (args.all) "" else " (all: true lists other packages and std too)"}");
+    }
+
+    // 一个模块对外的接口（同 gopls 的 go_package_api）：std 的模块名（std.io、std.core.collections.list）或者 .bsl 文件 / 文件夹的路径；
+    // 一项一行：pub import 转出的、函数的签名、类型和它的字段 / pub 的方法，带文档的第一句（selfhost/commands/docgen.bsl 的 module_outline）
+    fn api(self: *Tools, a: mem.Allocator, args: ApiArgs, out: *Lines) void {
+        const path = self.module_path(a, args.module) orelse {
+            out.fail($"error: can't find module '{args.module}' (give a std module name like std.io or std.core.collections.list, or the path of a .bsl file or a folder)");
+            return;
+        };
+        var p = load.Program.init(a);
+        defer p.deinit();
+        if (!p.load(path) or p.units.items.len == 0) {
+            out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}").! else ""}");
+            return;
+        }
+        var rest = docgen.module_outline(a, &p.units.items[0]).trim_end();
+        while (rest.len > 0) {
+            const cut_at = rest.index_of_byte('\n') orelse rest.len;
+            out.add($"{rest[0..cut_at]}");
+            rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
+        }
+    }
+
+    // 模块名 / 路径 → 文件：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 在 std 的根下找 a/b.bsl，没有再找 a/b/index.bsl
+    fn module_path(self: *const Tools, a: mem.Allocator, m: []const u8) ?[]const u8 {
+        const blk = io.blocking();
+        if (m.ends_with(".bsl")) return self.absolute(a, m) catch null;
+        if (m == "std" or m.starts_with("std.")) {
+            const root = io.path.parent(load.std_dir(a)); // std.core 的上一级
+            if (root.len == 0) return null;
+            const sub = mem.dupe(a, u8, m[#min(m.len, 4)..]).!; // std.io.fs → io/fs
+            for (sub) |*ch| {
+                if (ch.* == '.') ch.* = '/';
+            }
+            const rel = fmt.alloc_print(a, $"{root}/{sub}").!;
+            const file = fmt.alloc_print(a, $"{rel}.bsl").!;
+            if (blk.stat(file)) |_| return file else |_| {}
+            const index = fmt.alloc_print(a, $"{rel}/index.bsl").!;
+            if (blk.stat(index)) |_| return index else |_| {}
+            return null;
+        }
+        const dir = self.absolute(a, m) catch return null;
+        const index = fmt.alloc_print(a, $"{dir}/index.bsl").!;
+        if (blk.stat(index)) |_| return index else |_| {}
+        return null;
     }
 
     fn symbols(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
@@ -534,6 +652,26 @@ const Joined = struct {
     }
 };
 
+// 给代理的说明（MCP 的 initialize 回的 instructions；同 gopls 的 MCP 服务的那份：读代码、改代码各按什么顺序用哪些工具）
+pub const instructions =
+    \\basalt: a systems language (.bsl files) close to C, with a self-hosted compiler. Lines and columns count from 1.
+    \\Things that differ from other languages: names declared `pub` in other files of the SAME FOLDER are visible without an import;
+    \\a folder's index.bsl may `auto import` names for the whole folder; `name.windows.bsl` / `name.posix.bsl` / `name.x86_64.bsl` are
+    \\per-target implementations of one module (the build picks one; their pub declarations must match).
+    \\
+    \\Read workflow:
+    \\1. `symbols` on a file for its outline; `context` right after reading a file the first time (where its names come from).
+    \\2. `search` to find a declaration by (part of) its name; `definition` / `references` for a name on a given line.
+    \\3. `api` for what a module offers (std.io, std.core.collections.list, or a path) instead of reading its whole source.
+    \\4. `types` for the inferred type of every name on some lines.
+    \\
+    \\Edit workflow:
+    \\1. Before changing a declaration, `references` to find every use; `rename` renames a name and its uses across the package.
+    \\2. After every edit, `check` the edited files; `explain` an error code you don't know; `fix` applies the machine fixes;
+    \\   `actions` lists quick fixes and refactorings at a place (apply one by number).
+    \\3. `format` before finishing; `test` runs a file's test blocks, `run` / `build` a program with pub fn main.
+;
+
 // ---------------------------------------------------------------- 工具的参数和列表
 
 const FileArgs = struct {
@@ -546,6 +684,58 @@ const NameArgs = struct {
     name: []const u8,
     column: ?i64 = null,
 };
+
+const SearchArgs = struct {
+    file: []const u8,
+    query: []const u8,
+};
+
+const ContextArgs = struct {
+    file: []const u8,
+    all: bool = false,
+};
+
+const ApiArgs = struct {
+    module: []const u8,
+};
+
+// search 的一项：名字对上的程度（0 一样、1 开头、2 含着、3 按字的先后），同一档名字短的先
+const Hit = struct {
+    rank: u8,
+    len: usize,
+    d: code_index.Decl,
+
+    fn less(x: *const Hit, y: *const Hit) bool {
+        return if (x.rank != y.rank) x.rank < y.rank else x.len < y.len;
+    }
+};
+
+fn match_rank(name: []const u8, q: []const u8) ?u8 {
+    if (ascii.eql_ignore_case(name, q)) return 0;
+    if (name.len >= q.len and ascii.eql_ignore_case(name[0..q.len], q)) return 1;
+    var i: usize = 0;
+    while (i + q.len <= name.len) : (i += 1) {
+        if (ascii.eql_ignore_case(name[i .. i + q.len], q)) return 2;
+    }
+    var at: usize = 0; // 按字的先后
+    for (q) |c| {
+        while (at < name.len and ascii.to_lower(name[at]) != ascii.to_lower(c)) at += 1;
+        if (at == name.len) return null;
+        at += 1;
+    }
+    return 3;
+}
+
+// 别的模块里的声明在 me 里是怎么看得见的
+fn how_visible(me: *const load.Unit, unit: u32, u: *const load.Unit) []const u8 {
+    for (me.imports.items) |im| {
+        if (im.target.unit == unit) return "imported";
+    }
+    for (me.siblings.items) |x| {
+        if (x == unit) return if (u.is_index) "the folder's index.bsl" else "same folder: no import needed";
+    }
+    return "through an import or an auto import";
+}
 
 const TypesArgs = struct {
     file: []const u8,
@@ -601,6 +791,15 @@ const RunArgs = struct {
 
 // 照 C++ 版的 tools/list 生成（描述、JSON Schema 一字不差；run 的描述照这里的实际）
 const tool_list = [_]mcp.protocol.Tool{
+    .{ .name = "search", .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.", .input_schema = .{ .text =
+        \\{"properties":{"file":{"description":"A .bsl file to start from (its package and imports are searched)","type":"string"},"query":{"description":"A name or part of one (case-insensitive; 'rdfl' finds read_file)","type":"string"}},"required":["file","query"],"type":"object"}
+    } },
+    .{ .name = "context", .description = "The names a file uses that are declared in other modules of its package, grouped by the file that declares them, with how each is visible (imported; same folder, which needs no import in basalt; the folder's index.bsl). Use it right after reading a file for the first time.", .input_schema = .{ .text =
+        \\{"properties":{"all":{"description":"Also list names from other packages and std (default: only this package)","type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
+    } },
+    .{ .name = "api", .description = "The public API of a module: re-exports (pub import), function signatures, types with their fields and pub methods, constants, each with the first sentence of its doc comment. Takes a std module name (std.io, std.core.collections.list) or the path of a .bsl file or a package folder.", .input_schema = .{ .text =
+        \\{"properties":{"module":{"description":"A std module name like std.io or std.core.text.str, or a path to a .bsl file or a folder with index.bsl","type":"string"}},"required":["module"],"type":"object"}
+    } },
     .{ .name = "check", .description = "Check a basalt file and what it imports: one line per diagnostic, file:line:col: error[CODE]: message (notes and machine fixes under it).", .input_schema = .{ .text =
         \\{"properties":{"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
     } },
@@ -754,7 +953,7 @@ fn short(a: mem.Allocator, s: []const u8) []const u8 {
 
 // basalt 的这几个命令由 cli 做（main.bsl 按它分派；客户端交给常驻进程）
 pub fn is_command(what: []const u8) bool {
-    for ([_][]const u8{ "def", "refs", "types", "symbols", "rename", "actions", "complete" }) |c| {
+    for ([_][]const u8{ "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api" }) |c| {
         if (c == what) return true;
     }
     return false;
@@ -769,6 +968,9 @@ const cli_usage =
     \\  basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]   rename it and every use in its package, writing the files
     \\  basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]   quick fixes and refactorings there; --apply=N makes the edits of number N
     \\  basalt complete FILE:LINE:COL             what can be written at that position
+    \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
+    \\  basalt context FILE [--all]               names FILE uses from other modules of its package, and how they're visible
+    \\  basalt api MODULE                         the public API of a module (std.io, std.core.text.str, a .bsl file or a folder)
     \\
 ;
 
@@ -819,10 +1021,13 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     var pos: List([]const u8) = .{};
     defer pos.deinit(al);
     var dry_run = false;
+    var all = false;
     var apply: ?i64 = null;
     for (argv) |x| {
         if (x == "--dry-run") {
             dry_run = true;
+        } else if (x == "--all") {
+            all = true;
         } else if (x.starts_with("--apply=")) {
             apply = number(x["--apply=".len..]) orelse {
                 io.eprint(cli_usage);
@@ -832,7 +1037,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             pos.push(al, x).!;
         }
     }
-    const want: usize = if (cmd == "def" or cmd == "refs") 2 else if (cmd == "rename") 3 else 1;
+    const want: usize = if (cmd == "def" or cmd == "refs" or cmd == "search") 2 else if (cmd == "rename") 3 else 1;
     if (pos.items.len != want) {
         io.eprint(cli_usage);
         return 2;
@@ -840,6 +1045,12 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     var out = Lines{ .a = al, .unlimited = true };
     if (cmd == "symbols") {
         tools.symbols(al, .{ .file = pos.items[0] }, &out);
+    } else if (cmd == "search") {
+        tools.search(al, .{ .file = pos.items[0], .query = pos.items[1] }, &out);
+    } else if (cmd == "context") {
+        tools.context(al, .{ .file = pos.items[0], .all }, &out);
+    } else if (cmd == "api") {
+        tools.api(al, .{ .module = pos.items[0] }, &out);
     } else {
         const p = parse_place(pos.items[0]) orelse {
             io.eprintln($"error: write the place as FILE:LINE[:COLUMN] (got '{pos.items[0]}')");
@@ -993,6 +1204,43 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
     var it = done.text().lines();
     while (it.next()) |l| found = found or l.starts_with("x  ");
     try #expect(found);
+}
+
+test "给代理的命令行：search 按名字找、context 列出同文件夹不用 import 的名字、api 列出模块的接口（同 gopls 的 MCP）" {
+    const a = testing.allocator();
+    var tools = try Tools.init(io.blocking(), a);
+    defer tools.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-context-test");
+    defer tmp.deinit();
+    try io.write_file(io.blocking(), try tmp.file(al, "package.jsonc"), "{ \"name\": \"ctx\" }\n");
+    const lib = try tmp.file(al, "shapes.bsl");
+    try io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n");
+    const user = try tmp.file(al, "main.bsl");
+    try io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n");
+    // context：两个都来自同文件夹的 shapes.bsl，不用 import；字段不单列
+    var ctx = Lines{ .a = al, .unlimited = true };
+    tools.context(al, .{ .file = user }, &ctx);
+    const c = ctx.text();
+    try #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {"));
+    try #expect(!c.contains(" w: u32"));
+    // search：开头对上的排在含着的前面
+    var found = Lines{ .a = al, .unlimited = true };
+    tools.search(al, .{ .file = user, .query = "area" }, &found);
+    try #expect(!found.failed and found.text().starts_with(fmt.alloc_print(al, $"{tools.shown(al, lib)}:2:8: fn area_of").!));
+    // api：签名和文档的第一句、字段；不 pub 的方法不列
+    var listed = Lines{ .a = al, .unlimited = true };
+    tools.api(al, .{ .module = lib }, &listed);
+    const l = listed.text();
+    try #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden"));
+    var std_api = Lines{ .a = al, .unlimited = true };
+    tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
+    try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void"));
+    var missing = Lines{ .a = al };
+    tools.api(al, .{ .module = "std.nope" }, &missing);
+    try #expect(missing.failed);
 }
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息

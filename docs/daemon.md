@@ -77,11 +77,16 @@
 - `basalt mcp`（`selfhost/ide/mcp.bsl`）：给 AI 代理的 MCP，标准输入输出上一行一条 JSON-RPC（`claude mcp add basalt -- basalt mcp` 这类登记）。
   工具：check（一行一个诊断，带提示和机器改法）、types（一段行里每个名字的类型、没写类型的变量推出来的）、definition / references（**按名字和行**，代理不用数列）、
   symbols、rename（直接改文件，或者只列出）、actions（一段上的快速修复和重构，同编辑器的灯泡：加文档、抽成常量、诊断带的改法、允许这条警告；
-  列出每处改动，给编号就套上写回）、complete（光标处的补全）、build / run / test（输出和退出码，120 秒超时）、explain、format、fix。结果是紧凑的文字、`文件:行:列`，
+  列出每处改动，给编号就套上写回）、complete（光标处的补全）、build / run / test（输出和退出码，120 秒超时）、explain、format、fix；
+  2026-12-14（用户要参考成熟语言的代理工具，照 gopls 的 MCP 加的）：search（按名字找声明，一样的、开头对上的、含着的、模糊的依次排）、
+  context（这个文件用到的、在同一个包别的模块里声明的名字，按文件分组、写明怎么看得见的——同文件夹的 pub 不用 import，光看这个文件看不出来）、
+  api（一个模块对外的接口：pub import 转出的、签名、字段和 pub 的方法，带文档的第一句；收 std 的模块名或者路径，`commands/docgen.bsl` 的 module_outline），
+  initialize 回一段 instructions（读代码、改代码各按什么顺序用哪些工具，同 gopls 的那份）。结果是紧凑的文字、`文件:行:列`，
   工作目录下面的路径写成相对的，超过 200 行 / 24 KB 只说还有多少、怎么收窄。分析和查询和 LSP 共用（`queries.cpp`），每次调用从头查一遍
   （自己定的：代理调用之间文件在磁盘上变，查一遍在几十毫秒，缓存的话要看文件改没改，等有了增量检查再一起做）。
 - **同样的工具也是命令行**（用户 2026-12-14 要的：编辑、重构、类型、LSP 这些给代理直接调）：`basalt def | refs FILE:LINE[:COL] NAME`、`basalt types FILE:LINE[-LINE]`、
-  `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`；
+  `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`、
+  `basalt search FILE QUERY`、`basalt context FILE [--all]`、`basalt api MODULE`；
   和 MCP 是同一套实现（类型化的实参进、一行一行的文字出，输出一样；命令行不限行数），出错的退出码是 1，交给常驻进程跑。位置的写法自己定的：
   同编译器报错的 `文件:行:列`，一段是 `-行[:列]` 接在后面（文件名里的 `:`、`-` 从后往前认）。LSP 的代码操作也改成先出字节偏移的改动（`queries.changes`），
   编辑器那边再换成协议的写法，三处共用。
