@@ -3,9 +3,9 @@
 // #sanitize: thread
 // #exit: 66
 // #output: ThreadSanitizer: lock-order-inversion (potential deadlock)
-import std.core.thread;
+import std.thread;
 import std.core.mem;
-import std.core.sync;
+import std.thread.sync;
 
 var a: sync.Mutex = .{};
 var b: sync.Mutex = .{};

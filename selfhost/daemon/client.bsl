@@ -9,9 +9,9 @@ basalt 命令（小客户端；docs/daemon.md 第 1.3 节）：build / run / tes
 import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
-import std.core.thread;
+import std.io;
+import std.io.process;
+import std.thread;
 import std.core.time;
 import std.core.collections.{List};
 import .protocol;
@@ -55,7 +55,8 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
     if (argv.len < 2) return false;
     const what = argv[1];
     const mine = what == "build" or what == "run" or what == "test" or what == "check" or what == "bench" or what == "fmt" or
-        what == "fix" or what == "doc" or what == "explain" or what == "env" or what == "clean";
+        what == "fix" or what == "doc" or what == "explain" or what == "env" or what == "clean" or
+        what == "def" or what == "refs" or what == "types" or what == "symbols" or what == "rename" or what == "actions" or what == "complete";
     if (!mine) return false;
     for (argv[2..]) |x| {
         if (x == "--") break;

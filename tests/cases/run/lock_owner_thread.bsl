@@ -2,8 +2,8 @@
 // #exit: 101
 // #output: panic: Mutex.unlock: this thread doesn't hold it
 import std.core.mem;
-import std.core.sync;
-import std.core.thread;
+import std.thread.sync;
+import std.thread;
 
 fn steal(m: *sync.Mutex) void {
     m.unlock();

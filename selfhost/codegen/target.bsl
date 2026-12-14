@@ -9,9 +9,9 @@ llvm-c 没有的（TargetOptions 的 FunctionSections / DataSections / UseInitAr
 import std.core.c;
 import std.core.mem;
 import std.core.fmt;
-import std.core.sync;
-import std.core.io;
-import std.core.io.process;
+import std.thread.sync;
+import std.io;
+import std.io.process;
 import std.core.collections.{List};
 import .llvm;
 import ..platform.{Target};
@@ -186,6 +186,9 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         // 剩下的调用点才都传同一个常量——IPSCCP 排在内联前面，是 LLVM 管线本来的先后（clang 一样），不是生成的写法收拾不完。
         // 内联的代价按目标算：aarch64 上日期解析的 DateParser.digits 就是这样（2026-12-13 macOS 的 CI）
         if (after != 0 and api.count_params(g) != api.count_params(fv)) continue;
+        // 第二遍给参数推出了取值范围（range）、按它删了分支：同上，内联以后剩下的调用点才都传那个范围里的值（IPSCCP 在内联前面）。
+        // 测试运行器调 io.fs.free_dir 的地方都先判过空，第二遍推出 len ≥ 1、删掉了空切片的那支（2026-12-14 拆包以后）
+        if (after != 0 and new_param_range(api, fv, g.?)) continue;
         // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、阶段先后的小便宜；漏了 pass 的会省一大截
         if (after < before and (before - after) as u64 * 10 > before) {
             report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
@@ -199,6 +202,17 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         }
     }
     return report.to_owned_slice(a).!;
+}
+
+// g（第二遍以后的）有参数带 range 属性、第一遍以后的 f 那个参数没有
+fn new_param_range(api: *const llvm.Api, f: *llvm.Value, g: *llvm.Value) bool {
+    const kind = api.get_enum_attribute_kind_for_name("range".ptr, 5);
+    if (kind == 0) return false;
+    for (0..api.count_params(f)) |i| {
+        const at = (i + 1) as u32; // 属性的下标：0 是返回值、1 起是参数
+        if (api.get_enum_attribute_at_index(g, at, kind) != null and api.get_enum_attribute_at_index(f, at, kind) == null) return true;
+    }
+    return false;
 }
 
 fn instructions(api: *const llvm.Api, f: *llvm.Value) u32 {

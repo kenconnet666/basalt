@@ -11,7 +11,7 @@
 // #output: quat 0 1 | -1 0 | 0 1 | 0.707 0.707
 // #output: f64 1e-15 true 0.707106781187 inverse ok
 // #release
-import std.core.io;
+import std.io;
 import std.core.math;
 
 const D = math.F64; // f64 的那份

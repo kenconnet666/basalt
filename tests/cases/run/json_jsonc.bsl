@@ -4,7 +4,7 @@
 // #output: value: 3 members, items has 2
 // #output: plain json: wrong_type at $ (2:5)
 // #output: unclosed comment: unexpected_end at $ (1:26)
-import std.core.io;
+import std.io;
 import std.core.json;
 import std.core.mem;
 

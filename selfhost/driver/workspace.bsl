@@ -7,10 +7,11 @@ build 一个个来（成员有 main.bsl 就编它，没有就是测试构建）�
 
 import builtin;
 import std.core.mem;
+import std.heap;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
-import std.core.thread;
+import std.io;
+import std.io.process;
+import std.thread;
 import std.core.json;
 import std.core.collections.{List};
 import .build;
@@ -94,10 +95,7 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         var argv: List([]const u8) = .{};
         argv.append_slice(al, &.{ self, what, io.path.join(al, dir, m).!, fmt.alloc_print(al, $"--jobs={per}").! }).!;
         // 各用各的输出目录、共用缓存
-        const sub = mem.dupe(al, u8, m).!;
-        for (sub) |*ch| {
-            if (ch.* == '/' or ch.* == '\\') ch.* = '_';
-        }
+        const sub = io.path.safe_name(al, m).!;
         argv.push(al, fmt.alloc_print(al, $"--out-dir={opts.out_dir}/members/{sub}").!).!;
         argv.push(al, fmt.alloc_print(al, $"--cache-dir={opts.out_dir}/cache").!).!;
         for (args) |x| {
@@ -123,8 +121,8 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
             // 测试程序没打汇总就退出了（被信号杀掉、没接住的崩溃）时上面什么都没有：补一行退出码（POSIX 上 128 以上是 128 + 信号号）
             if (j.code > 128 and builtin.os != .windows) io.eprintln($"error: {m}: exit status {j.code} (signal {j.code - 128})") else io.eprintln($"error: {m}: exit status {j.code}");
         }
-        j.out.deinit(mem.gpa());
-        j.err.deinit(mem.gpa());
+        j.out.deinit(heap.gpa());
+        j.err.deinit(heap.gpa());
     }
     return rc;
 }
@@ -137,7 +135,7 @@ const Member = struct {
     code: u32 = 0,
 
     fn go(self: *Member) void {
-        const g = mem.gpa();
+        const g = heap.gpa();
         var res = process.run(io.blocking(), g, .{ .argv = self.argv }) catch {
             self.err.append_slice(g, "error: running the member failed\n").!;
             self.code = 1;

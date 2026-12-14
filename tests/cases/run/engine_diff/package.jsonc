@@ -1,7 +1,0 @@
-// L7：用 basalt 重写的引擎模块（仓库根下的 engine/ 包）的测试
-{
-  "name": "engine_tests",
-  "deps": {
-    "engine": { "path": "../../../../engine" },
-  },
-}

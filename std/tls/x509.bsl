@@ -6,7 +6,7 @@ X.509 证书（RFC 5280）：DER 的解析、签名的验证（RSA PKCS#1 v1.5 /
     try x509.verify_chain(chain, &roots, "example.com", now);
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.crypto;
 

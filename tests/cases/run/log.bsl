@@ -6,11 +6,11 @@
 // #output: {"level":"warn","msg":"tab\tend"}
 // #output: debug(net): handshake
 // #output: lines 400 ok
-import std.core.io;
-import std.core.log;
+import std.io;
+import std.diag.log;
 import std.core.mem;
 import std.core.collections.List;
-import std.core.thread;
+import std.thread;
 
 pub fn main() void {
     run() catch |e| io.println($"error {#error_name(e)}");

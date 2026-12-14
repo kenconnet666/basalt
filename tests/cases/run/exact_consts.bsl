@@ -3,7 +3,7 @@
 // #output: land 0.1 0.1 0.1 third 0.33333333333333333334 0.3333333333333333333333333333333333
 // #output: exact true 10 1000000000000000000000000000000 true true
 // #output: once 1.001 0.1 -1e-37
-import std.core.io;
+import std.io;
 
 const third = 1.0 / 3.0; // 没定类型：精确的 1/3
 const huge = 1e400; // f64 装不下也行，落地时装得下就好

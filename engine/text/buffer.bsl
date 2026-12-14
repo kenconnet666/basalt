@@ -21,7 +21,7 @@ import engine.text.sum_tree.{Bias};
 import engine.text.patch.{Patch, Edit, map_edits};
 import engine.text.rope.{Rope};
 import engine.text.selection.{Selection, SelectionSet};
-import engine.text.diff;
+import std.core.text.diff;
 
 // 存盘时的行尾。读入时 "\r\n"（和单独的 '\r'）一律换成 '\n'，多数是哪种就记哪种
 pub const LineEnding = enum(u8) { lf, crlf };

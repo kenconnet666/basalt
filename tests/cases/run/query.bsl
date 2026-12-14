@@ -15,7 +15,7 @@
 // #output: join: ada:tea ada:pen cy:map
 // #output: group: london 2 ada cy / paris 1 bob
 // #output: agg: 2 118 12 70 true ada cy true false 39.3 2
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.collections;
 

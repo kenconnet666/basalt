@@ -15,7 +15,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.{decode};
 import std.core.fmt;
-import std.core.io;
+import std.io;
 import std.core.collections.{List};
 
 // 记号的种类：名字同 C++ 版的 tok_id（转储、对照用 #tag_name）

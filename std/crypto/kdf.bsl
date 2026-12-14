@@ -8,7 +8,7 @@ HMAC（RFC 2104）和 HKDF（RFC 5869），对哪个哈希都行（要有 digest
     Hkdf(Sha256).expand(okm[0..], info, prk);
 *//
 
-import std.core.io;
+import std.io;
 
 pub const Hmac(H: type) = struct {
     pub const mac_len: usize = H.digest_len;

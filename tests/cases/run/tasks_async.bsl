@@ -5,7 +5,7 @@
 // #output: deep 200000
 // #output: never 0 | void ran 1
 // #output: point (3,4)
-import std.core.io;
+import std.io;
 import std.core.co;
 
 async fn leaf(x: u32) co.Task(u32) {

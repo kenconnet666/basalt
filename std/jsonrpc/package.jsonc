@@ -1,4 +1,7 @@
 // std.jsonrpc（docs/std.md 第 6 节，第十三批）：JSON-RPC 2.0 的分帧、分发、取消；只依赖 std.core，不认识 TCP / UDP，只收字节流
 {
   "name": "std.jsonrpc",
+  "deps": {
+    "std.io": { "path": "../io" },
+  },
 }

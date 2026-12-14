@@ -8,13 +8,12 @@
   常驻进程 → 客户端：stdout / stderr 输出、run 请客户端跑程序（后面跟 arg、env、go；客户端跑完回一帧 exit）、exit 退出码（完了）
 *//
 
-import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.hash;
-import std.core.sync;
+import std.thread.sync;
 
 pub const version = "1"; // 协议改了就加一：套接字的名字里带着它，两头不会对错版本
 
@@ -28,7 +27,8 @@ pub const run: u8 = 'R';
 pub const exit: u8 = 'X';
 
 // 常驻进程的套接字：按编译器本体（basalt-core）的路径、大小、修改时间和协议的版本起名——编译器重编了就连另一个常驻进程（旧的闲了自己退）。
-// Windows 放 %LOCALAPPDATA%\basalt\daemon，别的系统放 $XDG_RUNTIME_DIR/basalt，没有时 ~/.cache/basalt/daemon（都是只有自己进得去的目录）。
+// 放用户的运行时目录（io.path.app_dir 的 .runtime）下的 daemon：Windows 是 %LOCALAPPDATA%\basalt\daemon，别的系统 $XDG_RUNTIME_DIR/basalt/daemon，
+// 没有时 ~/.cache/basalt/daemon（都是只有自己进得去的目录）。
 // core 不在、找不到目录、路径太长（AF_UNIX 的路径限 104 / 108 字节）时是 null。从 a 分配
 pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
     var blk = io.blocking();
@@ -42,15 +42,8 @@ pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
 }
 
 fn daemon_dir(a: mem.Allocator) ?[]u8 {
-    if (builtin.os == .windows) {
-        const base = (process.env_var(a, "LOCALAPPDATA") catch null) orelse return null;
-        return fmt.alloc_print(a, $"{base}/basalt/daemon") catch null;
-    }
-    if (process.env_var(a, "XDG_RUNTIME_DIR") catch null) |run_dir| {
-        if (run_dir.len != 0) return fmt.alloc_print(a, $"{run_dir}/basalt") catch null;
-    }
-    const home = (process.env_var(a, "HOME") catch null) orelse return null;
-    return fmt.alloc_print(a, $"{home}/.cache/basalt/daemon") catch null;
+    const base = (io.path.app_dir(a, .runtime, "basalt") catch return null) orelse return null;
+    return fmt.alloc_print(a, $"{base}/daemon") catch null;
 }
 
 // 写一帧（几个线程同时写时由调用方加锁）；对方关了是 false

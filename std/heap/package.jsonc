@@ -1,0 +1,7 @@
+// std.heap（docs/std.md 第 0.3 节）：系统的通用分配器（heap.gpa()）；只能往下依赖
+{
+  "name": "std.heap",
+  "deps": {
+    "std.sys": { "path": "../sys" },
+  },
+}

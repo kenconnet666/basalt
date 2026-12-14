@@ -9,7 +9,7 @@
 // #output: fields 7 1 9 719 12 2 1.5
 // #output: cxx 7012 -1
 // #output: vectors 2.0 32.0 36 5.0
-import std.core.io;
+import std.io;
 import geo; // package.jsonc 里起名的 C 头文件模块：strip_prefix 去掉了 geo_ / GEO_
 
 fn triple(x: i32) i32 {

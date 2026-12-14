@@ -1,0 +1,8 @@
+// std.thread（docs/std.md 第 0.3 节）：线程、锁、任务池、无锁结构；只能往下依赖
+{
+  "name": "std.thread",
+  "deps": {
+    "std.sys": { "path": "../sys" },
+    "std.heap": { "path": "../heap" },
+  },
+}

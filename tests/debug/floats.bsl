@@ -1,7 +1,7 @@
 // 调试信息测试用（tests/debug/debug.py）：f16 / bf16 / f80 / f128、十进制、定点在调试器里显示对的值
 // （DWARF 的 bf16、f80 是指向 __bf16 / long double 的 typedef；PDB 的 f80 是 10 字节的 Float80，bf16 靠 runtime/basalt_lldb.py）
 import builtin;
-import std.core.io;
+import std.io;
 
 fn third(T: type) T {
     const one: T = 1.0;

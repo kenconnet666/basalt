@@ -7,7 +7,7 @@ Decompressor 包在一个 io.Reader 外面、自己也是 io.Reader：一次解�
     const data = try zstd.decompress(a, bytes);
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List};

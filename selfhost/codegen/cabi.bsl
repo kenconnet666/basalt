@@ -48,7 +48,7 @@ pub const Lower = struct {
     count: []u32, // 占几个
 };
 
-pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, win32, aapcs32 }; // aapcs32：32 位 ARM 的硬浮点（AAPCS-VFP）； // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
+pub const Target = enum { win64, sysv, aapcs64, darwin_arm64, lp64d, elfv2, zarch, n64, i386, aapcs32 }; // aapcs32：32 位 ARM 的硬浮点（AAPCS-VFP）； // aapcs64：Linux 的 arm64；darwin_arm64：macOS 的（小整数由调用方扩展）；
 // lp64d：Linux 的 riscv64、loongarch64（clang 的 LoongArchABIInfo 和 RISCVABIInfo 的规矩一样：浮点进浮点寄存器、一两个浮点字段的结构体拆开、
 // 64 位上 u32 也符号扩展、变参里 16 字节对齐的占对齐的一对）；Windows 的 arm64 照 aapcs64（标量的变参 LLVM 的后端按 Windows 的规矩放，别的差别以后按 CI 补）
 
@@ -61,7 +61,7 @@ pub fn abi_of(t: platform.Target) Target {
         .powerpc64le => .elfv2,
         .s390x => .zarch,
         .mips64el => .n64,
-        .i686 => if (t.os == .windows) .win32 else .i386,
+        .i686 => .i386,
         .armv7 => .aapcs32,
         .spirv => .sysv, // GPU 的模块里没有 C 的函数（检查时报），走不到
     };
@@ -998,12 +998,11 @@ fn z_single(t: *Type) *Type {
     return cur;
 }
 
-// ---------------------------------------------------------------- i386（Linux 的 SysV；win：mingw 的 Win32，同 clang 的 X86_32ABIInfo）
+// ---------------------------------------------------------------- i386（Linux 的 SysV，同 clang 的 X86_32ABIInfo；32 位的 Windows 不做）
 // 参数都在栈上：比 32 位窄的整数扩展；字段都是 32 / 64 位的标量、没有填充、16 字节以内的结构体按字段拆开传，别的聚合按值压栈（按 4 对齐）；
-// 128 位的整数按值传（i386 上 C 没有 __int128：照 LLVM 调库函数的传法，栈上按 16 对齐；clang 的 _BitInt(128) 传地址，不照它），返回经 sret。返回：Linux 上聚合都经 sret；mingw（clang 的 isStructReturnInRegABI）上 1 / 2 / 4 / 8 字节、字段都放得进寄存器的
-// 放 eax:edx（只包着一个浮点 / 指针的按它）。向量：64 位的整数向量按 i64（MMX），别的直接传。
-// mingw 不算 clang 的 Win32StructABI（那是 MSVC 的：向量放 xmm、超过 4 对齐的结构体传地址），除了小结构体的返回和 Linux 一样
-fn x86_32(e: *Emitter, t: *Type, is_ret: bool, win: bool) Arg {
+// 128 位的整数按值传（i386 上 C 没有 __int128：照 LLVM 调库函数的传法，栈上按 16 对齐；clang 的 _BitInt(128) 传地址，不照它），返回经 sret。返回：聚合都经 sret。
+// 向量：64 位的整数向量按 i64（MMX），别的直接传
+fn x86_32(e: *Emitter, t: *Type, is_ret: bool) Arg {
     switch (t.data) {
         .void_, .noreturn => return .{ .kind = .ignore },
         else => {},
@@ -1017,15 +1016,7 @@ fn x86_32(e: *Emitter, t: *Type, is_ret: bool, win: bool) Arg {
     }
     if (aggregate(t)) {
         if (size == 0) return .{ .kind = .ignore };
-        if (is_ret) {
-            if (win and (size == 1 or size == 2 or size == 4 or size == 8) and win_reg_ret(e, e.mem_type(t))) {
-                if (single_elem(e, t)) |x| {
-                    if (x.data == .pointer or (x.data == .float and x.data.float != .f80)) return .{ .kind = .direct, .coerce = e.value_type(x) };
-                }
-                return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
-            }
-            return .{ .kind = .indirect, .align = e.align_of(t) };
-        }
+        if (is_ret) return .{ .kind = .indirect, .align = e.align_of(t) };
         if (size <= 16) {
             if (x86_fields(e, t)) |st| return .{ .kind = .direct, .coerce = st, .flatten = true };
         }
@@ -1055,30 +1046,6 @@ fn x86_fields(e: *Emitter, t: *Type) ?*llvm.Type {
         sum += bits / 8;
     }
     return if (n > 0 and sum == e.size_of(t)) st else null;
-}
-
-// Win32 上放得进寄存器返回的（同 clang 的 shouldReturnTypeInRegister）：每个叶子都是 8 / 16 / 32 / 64 位的标量，64 / 128 位的向量不行
-fn win_reg_ret(e: *Emitter, lt: *llvm.Type) bool {
-    const api = e.api;
-    switch (api.get_type_kind(lt)) {
-        .struct_ => {
-            for (0..api.count_struct_element_types(lt)) |k| {
-                const et = api.struct_get_type_at_index(lt, k as u32);
-                if (e.alloc_size(et) == 0) continue;
-                if (!win_reg_ret(e, et)) return false;
-            }
-            return true;
-        },
-        .array => return win_reg_ret(e, api.get_element_type(lt).?),
-        .vector => {
-            const bits = e.alloc_size(lt) * 8;
-            return bits != 64 and bits != 128 and (bits == 8 or bits == 16 or bits == 32);
-        },
-        else => {
-            const bits = e.alloc_size(lt) * 8;
-            return bits == 8 or bits == 16 or bits == 32 or bits == 64;
-        },
-    }
 }
 
 // ---------------------------------------------------------------- MIPS 的 N64（Linux 的 mips64el；同 clang 的 MipsABIInfo 的 N32 / N64）
@@ -1289,10 +1256,9 @@ pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
     } else if (abi == .aapcs32) { // 寄存器怎么分由 LLVM 的后端数（i64 从偶数号的一对起、HFA 进 VFP 的连续几个）
         ret = aapcs32(e, ft.ret, true, !variadic);
         for (ft.params, 0..) |p, i| args[i] = aapcs32(e, p, false, !variadic);
-    } else if (abi == .i386 or abi == .win32) { // 参数都在栈上（不按寄存器数）
-        const win = abi == .win32;
-        ret = x86_32(e, ft.ret, true, win);
-        for (ft.params, 0..) |p, i| args[i] = x86_32(e, p, false, win);
+    } else if (abi == .i386) { // 参数都在栈上（不按寄存器数）
+        ret = x86_32(e, ft.ret, true);
+        for (ft.params, 0..) |p, i| args[i] = x86_32(e, p, false);
     } else if (abi == .n64) {
         ret = n64_ret(e, ft.ret);
         var off: u64 = if (ret.kind == .indirect) 8 else 0; // 参数区里的偏移（sret 的地址占一格）

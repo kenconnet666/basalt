@@ -14,8 +14,9 @@
 *//
 
 import std.core.mem;
+import std.heap;
 import std.core.fmt;
-import std.core.io;
+import std.io;
 import std.core.collections.{List, HashMap};
 import std.core.text.{LineIndex, line_starts};
 import std.lsp;
@@ -261,7 +262,7 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 // 用户自己的包里的优化备注（做了的、没做的内联、向量化、展开）按文件分好，位置在 .bsl（同 C++ 版的 remark_diagnostics）
 pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []FileDiagnostics {
     const tmp = process.temp_dir(a) catch "/tmp";
-    const gpa = mem.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
+    const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
     const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp").! });
     defer build.free_result(gpa, r);
     if (!r.ok) return &.{};
@@ -293,7 +294,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
     return files.to_owned_slice(a).!;
 }
 
-import std.core.io.process;
+import std.io.process;
 
 // ---------------------------------------------------------------- 转储（basalt dump index）
 

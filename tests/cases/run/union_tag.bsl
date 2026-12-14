@@ -2,7 +2,7 @@
 // #exit: 101
 // #output: panic: read a union variant that isn't the active one
 // #output: at tests/cases/run/union_tag.bsl:13
-import std.core.io;
+import std.io;
 
 const Shape = union(enum) {
     circle: f32,

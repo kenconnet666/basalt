@@ -606,7 +606,7 @@ const Nat = struct {
 
 // ---------------------------------------------------------------- 测试（随机的大数和 Python 的整数对过，见 docs/std.md 第 4 节；这里是边上的）
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "IntBig：四则、截断的除法、移位、比较、写法" {
     var arena = mem.Arena.init(testing.allocator());

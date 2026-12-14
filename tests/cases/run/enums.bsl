@@ -6,7 +6,7 @@
 // #output: grade A F C
 // #output: names red green blue
 // #release
-import std.core.io;
+import std.io;
 
 const Color = enum(u8) { red, green = 5, blue };
 

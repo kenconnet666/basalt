@@ -10,8 +10,8 @@
 // #output: hot.greeting
 // #output: (reverted 1)
 // #output: back to hello after
-import std.core.io;
-import std.core.thread;
+import std.io;
+import std.thread;
 import std.core.time;
 
 var count: u32 = 0;

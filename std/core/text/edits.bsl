@@ -111,7 +111,7 @@ fn before(x: *const Edit, y: *const Edit) bool {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "改动：替换、插入、删除一次应用，位置都按原文" {
     const a = testing.allocator();

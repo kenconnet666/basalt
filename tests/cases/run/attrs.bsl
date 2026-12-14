@@ -5,7 +5,7 @@
 // #output: packed: 3 bytes 1 7 2
 // #output: fast: 6
 // #output: align: 128 64 64 | 32 32 | 64 32 | 192 | 3 true true 7 | 1 2
-import std.core.io;
+import std.io;
 
 const Header = packed struct(u8) {
     kind: u3,

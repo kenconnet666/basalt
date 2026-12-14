@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 下载、校验、解开固定版本的 LLVM 官方发布包（Linux 的工具链，docs/build.md 第 5 节；Windows 是 tools/toolchain.ps1）：
-#   bash tools/toolchain.sh          装到 ~/.local/share/basalt/toolchain/（BASALT_TOOLCHAIN_DIR 能改）；已经装好就什么都不做
+#   bash tools/toolchain.sh          装到 ~/.local/share/basalt/toolchain/（设了 XDG_DATA_HOME 时在它下面；BASALT_TOOLCHAIN_DIR 能改）；已经装好就什么都不做
 #   bash tools/toolchain.sh --print  打出装好的 LLVM 目录
 # 官方包带 clang、lld、lldb / lldb-dap、compiler-rt（消毒器、libFuzzer、覆盖率），还有编 basalt 编译器要的头文件、
 # 静态库和 CMake 包（编译器静态链 LLVM / clang）。官方的 lldb 按构建机上的 Python 3.14 编的、包里没带 libpython：
@@ -26,7 +26,7 @@ py_build=20261210
 py_file=cpython-$py_version+$py_build-x86_64-unknown-linux-gnu-install_only.tar.gz
 py_sha256=0b9ef755f65422bcdeb65c026727c0ef06aa13106620799ba007358fd5097efb
 
-root=${BASALT_TOOLCHAIN_DIR:-$HOME/.local/share/basalt/toolchain}
+root=${BASALT_TOOLCHAIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/basalt/toolchain}
 dir=$root/$llvm_name
 py_dir=$root/python-$py_version
 downloads=$root/downloads

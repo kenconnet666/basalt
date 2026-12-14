@@ -7,7 +7,7 @@
 *//
 
 import std.core.mem;
-import std.core.tasks;
+import std.thread.tasks;
 import std.core.{List, HashMap};
 import engine.core.math.{RVec3, Aabbd};
 

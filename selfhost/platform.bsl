@@ -9,10 +9,11 @@ GitHub CI 的 macOS 机器上探路（苹果的 SDK 不能随工具链分发，�
 import builtin;
 import std.core.c;
 import std.core.mem;
+import std.heap;
 import std.core.fmt;
 import std.core.collections.{List};
 
-pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, spirv }; // riscv64 以后的：只做 Linux（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan
+pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, spirv }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan
 pub const Os = enum { windows, linux, macos, android, vulkan }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic；vulkan：没有系统的 GPU 目标（Vulkan 的计算，syntax.md 第 19.2 节）
 
 // 数据在内存里的布局里随目标变的几样（sema 自己算 #size_of、编译期常量时用；生成时以 LLVM 的 DataLayout 为准，测试里两边对拍）。
@@ -87,8 +88,7 @@ pub const Target = struct {
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux-gnu",
-                .windows => "i686-w64-windows-gnu",
-                .android, .macos, .vulkan => "i686-unknown-elf", // 没有这样的系统：parse 不认，走不到这里
+                .windows, .android, .macos, .vulkan => "i686-unknown-elf", // 不做的系统：parse 不认，走不到这里
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux-gnueabihf", // 硬浮点（Debian 的 armhf）
@@ -310,8 +310,7 @@ pub const Target = struct {
             },
             .i686 => switch (self.os) {
                 .linux => "i686-linux",
-                .windows => "i686-windows",
-                .android, .macos, .vulkan => "i686-unknown",
+                .windows, .android, .macos, .vulkan => "i686-unknown",
             },
             .armv7 => switch (self.os) {
                 .linux => "armv7-linux",
@@ -330,12 +329,9 @@ pub const Target = struct {
         return self.libc == .musl;
     }
 
-    // 数据的布局（Layout）：i686 的 Linux 照 i386 的 SysV（i64、f64 在结构体里按 4 对齐，long double 占 12），Windows 照 MSVC（按 8）
+    // 数据的布局（Layout）：i686 的 Linux 照 i386 的 SysV（i64、f64 在结构体里按 4 对齐，long double 占 12）
     pub fn layout(self: Target) Layout {
-        if (self.arch == .i686) {
-            if (self.os == .windows) return .{ .ptr = 4, .i64_align = 8, .f64_align = 8, .f80_size = 12, .f80_align = 4 };
-            return .{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
-        }
+        if (self.arch == .i686) return .{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
         if (self.arch == .s390x) return .{ .i128_align = 8, .v128_align = 8 }; // DataLayout 的 v128:64，i128 没写、按 i64
         if (self.arch == .armv7) return .{ .ptr = 4, .i128_align = 8, .v128_align = 8 }; // AAPCS：i64、f64 按 8；DataLayout 的 v128:64:128，i128 没写、按 i64
         return .{};
@@ -444,15 +440,15 @@ pub fn cpu_of(t: Target, name0: []const u8) ?Cpu {
 pub fn host_cpu(t: Target, llvm_name: []const u8, llvm_features: []const u8) Cpu {
     var feats: List([]const u8) = .{};
     const base = cpu_of(t, llvm_name).?;
-    feats.append_slice(mem.gpa(), base.features).!;
+    feats.append_slice(heap.gpa(), base.features).!;
     var it = llvm_features.split(",");
     while (it.next()) |f| {
         if (f.len < 2 or f[0] != '+') continue;
         const n = renamed(f[1..]);
-        if (!feats.items.contains(n)) feats.push(mem.gpa(), mem.dupe(mem.gpa(), u8, n).!).!;
+        if (!feats.items.contains(n)) feats.push(heap.gpa(), mem.dupe(heap.gpa(), u8, n).!).!;
     }
     const wide: u32 = if (t.arch == .x86_64 and feats.items.contains("avx512f")) 512 else if (t.arch == .x86_64 and feats.items.contains("avx2")) 256 else 128;
-    return .{ .name = base.name, .flag = if (t.arch == .x86_64) "-march=native" else "-mcpu=native", .features = feats.to_owned_slice(mem.gpa()).!, .vector_bits = wide };
+    return .{ .name = base.name, .flag = if (t.arch == .x86_64) "-march=native" else "-mcpu=native", .features = feats.to_owned_slice(heap.gpa()).!, .vector_bits = wide };
 }
 
 // LLVM 的特性名和 #cpu_supports 的叫法不同的几个
@@ -464,11 +460,11 @@ fn renamed(f: []const u8) []const u8 {
 }
 
 fn flag_of(prefix: []const u8, name: []const u8) []const u8 {
-    return fmt.alloc_print(mem.gpa(), $"{prefix}{name}").!;
+    return fmt.alloc_print(heap.gpa(), $"{prefix}{name}").!;
 }
 
 fn dupe_z(s: []const u8) [:0]const u8 {
-    return c.dupe_z(mem.gpa(), s).!;
+    return c.dupe_z(heap.gpa(), s).!;
 }
 
 fn span_z(p: [*:0]const u8) []const u8 {
@@ -496,7 +492,7 @@ pub fn parse(s: []const u8) ?Target {
     const first = parts.next() orelse return null;
     const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else if (first == "armv7" or first == "armv7l" or first == "armv7a" or first == "armhf" or first == "arm") .armv7 else return null;
     while (parts.next()) |p| {
-        if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（i686 的 Windows 还没做完）
+        if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（32 位的 Windows 不做）
         if (p == "windows") return .{ .arch, .os = .windows };
         if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl")) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };

@@ -7,7 +7,7 @@
 // #output: result: 42 | deep: 5050
 // #output: unstarted: false | floats: 1.5 2.5
 // #output: many: 100000
-import std.core.io;
+import std.io;
 import std.core.co;
 
 var log_buf: [256]u8 = undefined;

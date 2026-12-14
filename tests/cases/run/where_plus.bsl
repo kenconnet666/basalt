@@ -1,6 +1,6 @@
 // 组合约束（第十六批，syntax.md 第 12.1 节）：where T: Named + Sized——同一个参数的几个接口，T 没有的方法用各自接口的默认实现
 // #output: box 6 big 3 small
-import std.core.io;
+import std.io;
 
 const Named = interface {
     fn name(self: *const Self) []const u8;

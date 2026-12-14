@@ -11,7 +11,7 @@ pub 的常量、全局变量；类型构造器；接口的方法。不等检查�
 import std.core.mem;
 import std.core.text.{LineIndex};
 import std.core.fmt;
-import std.core.io;
+import std.io;
 import std.core.collections.{List};
 import ..load;
 import ..syntax.ast;

@@ -4,7 +4,7 @@
 // #output: 3
 // #output: 2 1 true
 // #output: 44 -5
-import std.core.io;
+import std.io;
 
 pub const Meters = distinct f32;
 const UserId = distinct u32;

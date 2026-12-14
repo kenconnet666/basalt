@@ -4,7 +4,7 @@
 // #output: put 0 100 101 102 0 103 104 105 0 106
 // #output: runtime 16 17 1
 // #release
-import std.core.io;
+import std.io;
 
 const M3 = #Matrix(3, 3, i32);
 const M2 = #Matrix(2, 2, i32);

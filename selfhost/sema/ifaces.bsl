@@ -498,7 +498,7 @@ pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
     const ws = std_decl(b.x.c.w, "std.core.io", "Writer");
     const wi = if (ws != null and ws.?.kind == .type) ws.?.ty else null;
     if (wi == null or wi.?.data != .interface_) {
-        rep(b, "S004", c.at, $"formatting holes needs std.core.io.Writer (import std.core.io)");
+        rep(b, "S004", c.at, $"formatting holes needs std.core.io.Writer (import std.io)");
         c.writer = error_expr(b, c.at);
         return c.writer.?;
     }

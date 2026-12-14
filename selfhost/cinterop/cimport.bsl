@@ -946,7 +946,7 @@ fn non_neg(n: i32) usize {
     return if (n < 0) 0 else n as usize;
 }
 
-import std.core.io;
+import std.io;
 import std.core.testing;
 import ..codegen.toolchain;
 import ..platform;

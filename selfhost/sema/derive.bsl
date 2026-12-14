@@ -322,7 +322,7 @@ fn derive_format(b: *Body, t: *Type) void {
     const spec = if (ss != null and ss.?.kind == .type) ss.?.ty else null;
     const err = if (es != null and es.?.kind == .type) es.?.ty else null;
     if (wi == null or spec == null or err == null or wi.?.data != .interface_ or err.?.data != .error_set) {
-        rep(b, "S004", nd.span, $"@derive(.format) needs std.core.fmt: import std.core.io (or std.core.fmt)");
+        rep(b, "S004", nd.span, $"@derive(.format) needs std.core.fmt: import std.io (or std.core.fmt)");
         return;
     }
     const tt = b.tt();

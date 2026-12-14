@@ -51,7 +51,7 @@ pub const List(T: type) = struct {
     // 最后一个；空的是 null
     pub fn last(self: *const Self) ?T {
         if (self.items.len == 0) return null;
-        return self.items[self.items.len - 1];
+        return self.items[^1];
     }
 
     // 至少能放 n 个（不够时按两倍长）
@@ -157,7 +157,7 @@ pub const List(T: type) = struct {
     }
 };
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "replace_range：变长、变短、一样长、在末尾" {
     const a = testing.allocator();

@@ -1,4 +1,4 @@
-// 运行时载进来的动态库（std.md 第 5 节，c.Library）：按名字取出导出的函数、照 C 的调用约定调；
+// 运行时载进来的动态库（std.md 第 5 节，sys.Library）：按名字取出导出的函数、照 C 的调用约定调；
 // 库没有是 not_found、符号没有是 null
 // #not: musl（musl 的目标静态链接，不能 dlopen）
 // #output: abs 7, strlen 5
@@ -6,9 +6,9 @@
 // #output: missing library not_found
 // #output: full path ok
 import builtin;
-import std.core.io;
-import std.core.io.process;
-import std.core.c;
+import std.io;
+import std.io.process;
+import std.sys;
 import std.core.mem;
 import std.core.fmt;
 
@@ -16,14 +16,14 @@ pub fn main() !void {
     // macOS 的 C 库在 libSystem 里（文件在 dyld 的共享缓存里、盘上没有，dlopen 照样找得到）；系统按名字比（种子的 builtin.Os 还没有 macos）
     const macos = #tag_name(builtin.os) == "macos";
     const libc: []const u8 = if (builtin.os == .windows) "msvcrt.dll" else if (macos) "libSystem.dylib" else "libc.so.6";
-    var lib = try c.Library.open(libc);
+    var lib = try sys.Library.open(libc);
     defer lib.deinit();
     const abs = lib.symbol(*fn (i32) i32, "abs") orelse return error.no_abs;
     const strlen = lib.symbol(*fn ([*:0]const u8) usize, "strlen") orelse return error.no_strlen;
     io.println($"abs {abs(-7)}, strlen {strlen("hello")}");
     const none = lib.symbol(*fn () void, "basalt_no_such_symbol");
     io.println($"missing symbol {if (none == null) "null" else "found"}");
-    if (c.Library.open("basalt-no-such-library-42")) |l| {
+    if (sys.Library.open("basalt-no-such-library-42")) |l| {
         var l2 = l;
         l2.deinit();
         io.println("missing library opened?");
@@ -43,7 +43,7 @@ pub fn main() !void {
     defer mem.free(a, full);
     // 交叉编译到 aarch64、在 qemu 里跑时（QEMU_LD_PREFIX 指着交叉包的 /usr/aarch64-linux-gnu）C 库在它的 /lib 下
     // 在 x86_64 的机器上跑 i686 的（libc6-i386）：C 库在 /lib32
-    var whole = c.Library.open(full) catch if (builtin.os == .linux) (c.Library.open("/lib/libc.so.6") catch try c.Library.open("/lib32/libc.so.6")) else return error.not_found;
+    var whole = sys.Library.open(full) catch if (builtin.os == .linux) (sys.Library.open("/lib/libc.so.6") catch try sys.Library.open("/lib32/libc.so.6")) else return error.not_found;
     whole.deinit();
     io.println("full path ok");
 }

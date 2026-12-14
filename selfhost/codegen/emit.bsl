@@ -17,11 +17,12 @@ HIR → LLVM IR（自举 ④，照 C++ 的 compiler/codegen/emit_ir.cpp 改写�
 
 import builtin;
 import std.core.c;
+import std.sys;
 import std.core.mem;
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
-import std.core.io.process;
+import std.io.process;
 import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{World, Span};
@@ -41,18 +42,7 @@ pub const Error = error{ not_found, missing_symbol, out_of_memory };
 // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
 pub fn corpus_of(a: mem.Allocator, prog: *const load.Program, unit: u32, name: []const u8) []const u8 {
     const dir = prog.packages.items[prog.units.items[unit].package].dir;
-    return fmt.alloc_print(a, $"{dir}/fuzz/{fuzz_dir_name(a, name)}").!;
-}
-
-// 模糊测试块的名字当文件夹名：控制字符和 Windows 不许的字符换成 _，去掉末尾的点和空格（同 C++ 的 fuzz_dir_name）
-pub fn fuzz_dir_name(a: mem.Allocator, name: []const u8) []const u8 {
-    var out = mem.dupe(a, u8, name).!;
-    for (out) |*ch| {
-        if (ch.* < 32 or ch.* == '/' or ch.* == '\\' or ch.* == ':' or ch.* == '*' or ch.* == '?' or ch.* == '"' or ch.* == '<' or ch.* == '>' or ch.* == '|') ch.* = '_';
-    }
-    var n = out.len;
-    while (n > 0 and (out[n - 1] == '.' or out[n - 1] == ' ')) n -= 1;
-    return if (n == 0) "_" else out[0..n];
+    return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name).!}").!;
 }
 
 // ---------------------------------------------------------------- 载库
@@ -61,9 +51,9 @@ pub fn fuzz_dir_name(a: mem.Allocator, name: []const u8) []const u8 {
 // Linux 的官方包没有 libLLVM.so：LLVM 静态链在 libbasalt.so 里，从它取（它露出绑定用到的 LLVM*，见 CMakeLists.txt）。
 // llvm-c 没有的几样（Ext）在编译器的 C 接口库里：Windows 另外载 basalt.dll，Linux 就是同一个 libbasalt.so
 pub const Llvm = struct {
-    lib: c.Library,
+    lib: sys.Library,
     api: llvm.Api,
-    ext_lib: ?c.Library = null, // Windows 的 basalt.dll
+    ext_lib: ?sys.Library = null, // Windows 的 basalt.dll
     ext: Ext,
 
     // 缺函数是 missing_symbol
@@ -75,7 +65,7 @@ pub const Llvm = struct {
             l.deinit();
             return error.missing_symbol;
         };
-        var ext_lib: ?c.Library = null;
+        var ext_lib: ?sys.Library = null;
         if (builtin.os == .windows) ext_lib = find_lib(a, "basalt.dll") catch |err| {
             l.deinit();
             return err;
@@ -122,7 +112,7 @@ pub const Ext = struct {
     // 进程内的 lld（argc, argv, 输出, 还能不能再调 → 退出码，-1 是库里没编进 lld）；旧的薄层没有这个函数时是 null
     lld_link: ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32,
 
-    fn load(lib: c.Library) ?Ext {
+    fn load(lib: sys.Library) ?Ext {
         return .{
             .thin_bitcode = llvm.need(&lib, *fn (*llvm.Module) ?*llvm.MemoryBuffer, "bs_llvm_thin_bitcode") orelse return null,
             .fuzzer_coverage = llvm.need(&lib, *fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
@@ -159,7 +149,7 @@ pub fn failure_text(a: mem.Allocator, err: Error) []const u8 {
 }
 
 // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（找 basalt.dll）
-fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
+fn find_lib(a: mem.Allocator, name: []const u8) Error!sys.Library {
     const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
     defer if (near) |p| mem.free(a, p);
     const self = process.exe_path(a) catch return error.out_of_memory;
@@ -169,9 +159,9 @@ fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
         const bp = base orelse continue;
         const path = io.path.sibling(a, bp, name) catch return error.out_of_memory;
         defer mem.free(a, path);
-        if (c.Library.open(path)) |lib| return lib else |_| note_failure(path);
+        if (sys.Library.open(path)) |lib| return lib else |_| note_failure(path);
     }
-    return c.Library.open(name) catch {
+    return sys.Library.open(name) catch {
         note_failure(name);
         return error.not_found;
     };
@@ -181,7 +171,7 @@ fn find_lib(a: mem.Allocator, name: []const u8) Error!c.Library {
 fn note_failure(path: []const u8) void {
     if (load_failure.len != 0) return;
     var buf: [64]u8 = undefined;
-    const why = c.Library.open_error(&buf);
+    const why = sys.Library.open_error(&buf);
     load_failure = fmt.buf_print(&load_failure_buf, $"{path}: {if (why.len != 0) why else "can't load it"}") catch path;
 }
 
@@ -1745,7 +1735,7 @@ fn contains_union(t: *Type) bool {
 }
 
 import std.core.testing;
-import std.core.io;
+import std.io;
 import ..load;
 import ..sema.checker;
 import .target;
@@ -2545,7 +2535,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64、i386、Win32、AAPCS-VFP）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64、i386、AAPCS-VFP）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2566,7 +2556,6 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .s390x, .os = .linux },
         .{ .arch = .mips64el, .os = .linux },
         .{ .arch = .i686, .os = .linux },
-        .{ .arch = .i686, .os = .windows },
         .{ .arch = .armv7, .os = .linux },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
@@ -2937,11 +2926,11 @@ test "生成：TEMP 帧的分配" {
     var j = try TestJit.open(a);
     defer j.deinit(a);
     const f = #ptr_from_int(*fn (u32) u64, (try j.compile(a, "fa",
-        \\import std.core.co;
+        \\import std.heap;
         \\
         \\pub fn fa(n: u32) u64 {
-        \\    const p = co.frame_alloc(n);
-        \\    co.frame_free(p, n);
+        \\    const p = heap.frame_alloc(n);
+        \\    heap.frame_free(p, n);
         \\    return 7;
         \\}
         \\

@@ -4,7 +4,7 @@
 // #output: 3 - 5 = 254
 // #output: 16 * 20 = 64
 // #output: i8: 127 + 1 = -128
-import std.core.io;
+import std.io;
 
 pub fn main() void {
     const a: u8 = 250;

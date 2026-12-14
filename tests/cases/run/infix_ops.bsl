@@ -14,7 +14,7 @@
 // #output: vec 4 9
 // #output: const 256 0.5 0.01 9 512
 // #output: prec 13 true 7
-import std.core.io;
+import std.io;
 import ._modules.sets;
 import ._modules.sets.{operator∪, operator∩, operator⋅, operator≈};
 

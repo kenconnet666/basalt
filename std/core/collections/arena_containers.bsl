@@ -97,7 +97,7 @@ pub const ArenaMap(K: type, V: type) = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放掉时一起没了（测试分配器查泄漏）" {
     var arena = mem.Arena.init(testing.allocator());

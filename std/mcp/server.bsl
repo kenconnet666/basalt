@@ -14,7 +14,7 @@ MCP 服务器：工具 / 资源 / 提示的列出和分发，跑在 jsonrpc 上�
 - 列表不分页（一次给全，规格允许）；资源订阅、列表变了的通知、日志这次不做（自己定的：先满足只读的工具服务器）。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.json;
 import std.core.fmt;

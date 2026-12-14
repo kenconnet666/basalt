@@ -6,7 +6,7 @@
 // #output: hash: same diff
 // #output: generic: 7 seven
 // #output: nested: 1 2 ok
-import std.core.io;
+import std.io;
 
 fn first(t: $T) T {
     return t;

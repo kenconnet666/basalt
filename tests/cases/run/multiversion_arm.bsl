@@ -2,7 +2,7 @@
 // （Linux 读 AT_HWCAP、macOS 问 sysctl）；两个版本算出来一样
 // #only: aarch64
 // #output: sum 136 has neon true
-import std.core.io;
+import std.io;
 import std.core.simd;
 
 @target(.{"dotprod"})

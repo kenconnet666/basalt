@@ -12,7 +12,7 @@ WebSocket（RFC 6455）：握手以后的帧（文字 / 二进制的消息、分
     }
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.text;
 import std.core.base64;

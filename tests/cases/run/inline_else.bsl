@@ -2,7 +2,7 @@
 // 载荷类型不一样也能用同一个方法名
 // #output: circle 12, square 16, tri 6, none 0
 // #output: kinds circle square
-import std.core.io;
+import std.io;
 
 const Circle = struct {
     r: u32,

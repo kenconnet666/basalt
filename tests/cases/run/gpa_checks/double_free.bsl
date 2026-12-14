@@ -2,9 +2,10 @@
 // #exit: 101
 // #output: panic: Gpa: block freed twice
 import std.core.mem;
+import std.heap;
 
 pub fn main() !void {
-    const a = mem.gpa();
+    const a = heap.gpa();
     const p = try mem.alloc(a, u8, 40);
     mem.free(a, p);
     mem.free(a, p);

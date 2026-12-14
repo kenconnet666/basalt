@@ -21,12 +21,12 @@ ROOT = os.path.normpath(os.path.join(HERE, '..'))
 BASALT = os.path.join(ROOT, 'build', 'win-debug' if os.name == 'nt' else 'linux-debug', 'basalt' + ('.exe' if os.name == 'nt' else ''))
 
 PROGRAM = r'''
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.hash;
 import std.core.time;
 import std.core.fmt;
-import std.core.io.process;
+import std.io.process;
 import std.compress;
 
 pub fn main() !void {

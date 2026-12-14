@@ -5,7 +5,7 @@ HTTP/1.1 的头（RFC 9110 / 9112）：请求行、状态行、头字段的解�
 几个 Content-Length 不一样——这些都当坏的请求（走私攻击靠的就是两边分帧不一致）。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.text;
 

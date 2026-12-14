@@ -16,7 +16,7 @@
 *//
 
 import builtin;
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.text;
 import std.core.collections.{List, HashMap};
@@ -43,6 +43,15 @@ pub const Encoding = enum {
         if (s == protocol.PositionEncodingKind.utf16) return .utf16;
         if (s == protocol.PositionEncodingKind.utf32) return .utf32;
         return null;
+    }
+
+    // 一段 UTF-8 文字是几个位置单位（列按协商的编码数）
+    pub fn count(self: Encoding, s: []const u8) u32 {
+        if (self == .utf8) return s.len as u32;
+        var n: u32 = 0;
+        var it = text.chars(s);
+        while (it.next()) |cp| n += self.units(cp, 0);
+        return n;
     }
 
     // 一个码点占几个单位

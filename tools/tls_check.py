@@ -28,10 +28,10 @@ BASALT = os.path.join(ROOT, 'build', 'win-debug' if os.name == 'nt' else 'linux-
 
 # 对照程序：tls_probe 端口 主机名 根证书的 PEM（"system" 是系统的）→ 发一行、读回的打出来；出错打出错误名和证书的原因
 PROGRAM = r'''
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io.process;
+import std.io.process;
 import std.tls;
 
 pub fn main() !void {

@@ -7,7 +7,7 @@
 // #output: fn reset: 重置 true
 // #output: medium: 中
 // #output: labels 2
-import std.core.io;
+import std.io;
 import .ui;
 
 @ui.Label(.{ .text = "设置" })

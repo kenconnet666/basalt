@@ -5,7 +5,7 @@
 // #output: mask 0x9 14 0x8001 bytes 0x20000004
 // #output: comptime 0x80a 0xd 0x9 true
 // #release
-import std.core.io;
+import std.io;
 
 // m 里第 n 个（从 0 数）置位的位置；不够时 64
 fn nth_set(m: u64, n: u32) u32 {

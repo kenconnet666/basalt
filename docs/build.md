@@ -28,7 +28,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 - **哪些不用手写 import**（用户 2026-12-09 定，取代"同文件夹 `index.bsl` 导出的免写"）：
   1. **同一个文件夹里，别的文件 `pub` 的声明直接用名字**（`render/draw.bsl` 里直接写 `Mesh`，它是 `render/mesh.bsl` 的 `pub const Mesh`）；`index.bsl` 也是这个文件夹的一个文件；
   2. **`index.bsl` 里写的自动导入**：和导出是两部分——`pub …` / `pub import …` 是**导出**（别的文件夹、别的包看得见的）；`auto import …;` 是**这个文件夹的自动导入**
-     （这个文件夹的每个文件不写 import 就有这些名字，写法同 `import`：`auto import std.core.io;`、`auto import std.core.{List, HashMap};`；`auto import` 这个写法是自己定的）；
+     （这个文件夹的每个文件不写 import 就有这些名字，写法同 `import`：`auto import std.io;`、`auto import std.core.{List, HashMap};`；`auto import` 这个写法是自己定的）；
   3. **父目录的自动导入对子文件夹也生效**：一个文件能用的自动导入 = 它所在文件夹往上一直到包根，每一层 `index.bsl` 的 `auto import`；
   4. 别的都要写 import：子文件夹里的、父目录里的普通文件、别的包。编辑器补全时自动加 import。
   - 冲突：近的盖远的——这个文件自己的声明、import、局部变量 > 同文件夹别的文件的 `pub` > 本文件夹的 `auto import` > 父目录的 `auto import`；
@@ -47,9 +47,16 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 - 自己定的实现细节：`auto import` 写在别的文件里、写成 `pub auto import` 都是错误 S023；`..` 只往上一层（更远的用包名开头从包根找：`import app.util.text;`）；
   包里读进来的模块要解析它同文件夹的全部文件和往上各层的 `index.bsl`，现在读进来的都检查（按用到的查跟常驻进程的增量检查）。
 - 包内的模块可以互相 import；包之间单向依赖，有环报错。
-- std 也照这个规矩：别的包（你的程序）只看得见 `std/core/index.bsl` 导出的，`import std.core.io` 的 `io` 就是那里 `pub import .io;` 转出的。
-  文件按用途放在文件夹里（`concurrent/` 放 atomic / co / sync / tasks / thread，`diag/` 放 log / prof / testing，`collections/` 里有 seq / sort，`text/` 里有 regex，`fmt/` 里有 json；2026-12-11 用户要收纳文件夹，分法自己定的），转出的名字是最后一段（`pub import .concurrent.thread;` 转出 `thread`）：别的包照旧写 `import std.core.thread`，挪文件不改对外的路径；std 自己里面按文件找，写 `import std.core.concurrent.thread`。
-- std 在哪（自己定的）：环境变量 `BASALT_STD`；不然从编译器的可执行文件往上找有 `std/core/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。每个包都能 `import std.…`，不用写进 `deps`；别的包用 std 时它里面的警告不报、不能改名（同下载的包）。std 的核心是一个包 `std.core`（`std/core/`，`package.jsonc` 里 `"name": "std.core"`，只能叫这个），import 写 `import std.core.io;`（用户 2026-12-11 定：std 是一个命名空间，核心包叫 `std.core`，`std.http`、`std.tls` 这些别的官方库是 `std.` 开头的包）；照普通的包读：根包就是它时（在编辑器里改 std 的文件、`basalt doc std/core`）它的警告照报、能改名。版本：只有 `std.core` 和工具链同一个版本号、跟着工具链走、不用写进 `deps`；别的 `std.` 包依赖 `std.core`、各有各的版本号，照普通的依赖写进 `deps`（用户同一天定）。包名可以是几段名字用 `.` 连起来（import 时按段比），`std.` 开头的留给官方。
+- std 也照这个规矩：别的包（你的程序）只看得见各个 std 包的 `index.bsl` 导出的，`import std.core.time` 的 `time` 就是 `std/core/index.bsl` 里 `pub import .math.time;` 转出的。
+  文件按用途放在文件夹里（`collections/` 里有 seq / sort，`text/` 里有 regex，`fmt/` 里有 json，`math/` 里有 time / simd；2026-12-11 用户要收纳文件夹，分法自己定的），转出的名字是最后一段：
+  挪文件不改对外的路径；std 的包自己里面按文件找（`std/core` 里写 `import std.core.math.time`）。
+- std 在哪（自己定的）：环境变量 `BASALT_STD` 指向 `std.core` 的文件夹；不然从编译器的可执行文件往上找有 `std/core/index.bsl` 的那层（装好的工具链是它根下的 `std/`，开发时是仓库的 `std/`）。
+  `std/` 下一个子目录一个包：底下几层 `std.core`、`std.sys`、`std.heap`、`std.thread`、`std.io`、`std.diag`、`std.hooks`（std.md 第 0.3 节），上面 `std.http`、`std.tls` 这些官方库
+  （用户 2026-12-11 定：std 是一个命名空间，核心包叫 `std.core`，别的官方库是 `std.` 开头的包；2026-12-14 定拆包）。
+  **用户的包 `import std.xxx` 不写 `deps` 也认**（工具链里 `std/xxx` 那个包，用到时才读；自己定的，同 Rust 的 `std`、Go 的标准库不用写依赖）；
+  std 自己的包只能往下依赖，用到的 std 包写在 `deps` 里（路径依赖，依赖图查得出环；种子也认得）。别的包用 std 时它里面的警告不报、不能改名（同下载的包）；
+  根包就是它时（在编辑器里改 std 的文件、`basalt doc std/core`）它的警告照报、能改名。版本：`std.core` 和工具链同一个版本号、跟着工具链走；
+  别的 `std.` 包各有各的版本号（用户 2026-12-11 定），要别的版本时照普通的依赖写进 `deps`。包名可以是几段名字用 `.` 连起来（import 时按段比），`std.` 开头的留给官方。
 - `builtin` 是编译器给的模块（`import builtin;`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）：
   `builtin.os`（`.windows` / `.linux` / `.macos` / `.android`）、`builtin.arch`（字符串：`"x86_64"`、`"aarch64"`、`"riscv64"`、`"loongarch64"`、`"powerpc64le"`、`"s390x"`）、
   `builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`。
@@ -157,7 +164,7 @@ bench "解析一万个数" {
   （工作区里同时跑几个成员时 `basalt test` 按分到的线程数转过去），有调试器挂着时一个个在主线程上跑（断点、单步）。每个测试的输出
   （`io.print`、`#expect` 和 panic 的说明、泄漏的报告）攒着，跑完按测试的先后打，几个同时跑也不交错；panic 只算那个测试失败；
   测试分配器每个测试一份（测试里起的线程拿的 `testing.allocator()` 也算在这个测试上）。改全局状态的（环境变量、当前目录、固定的
-  文件名或端口）打 `serial` 标签（`@tag(.serial)`），等并行的都跑完再一个个在主线程上跑。运行器是 basalt 写的（`std.core.diag.runner` 导出的 `bs_test_main`，
+  文件名或端口）打 `serial` 标签（`@tag(.serial)`），等并行的都跑完再一个个在主线程上跑。运行器是 basalt 写的（`std.diag.runner` 导出的 `bs_test_main`，
   测试构建自动读进来）；运行时（`basalt_rt.c`）只留在一个线程上跑一个测试并接住 panic（`bs_test_call`）、按线程攒输出（`bs_capture_*`）、
   按测试分开的调试分配器。用例 `run/test_parallel`。
   工作区（`basalt test` / `check` 在带 `basalt.workspace.jsonc` 的目录）：每个成员起一个子进程同时跑，输出攒好按成员的先后打，
@@ -167,7 +174,7 @@ bench "解析一万个数" {
   （每项开头的名字是标签，后面可以接说明：`// #tags: slow：看时间`）。`basalt test --tags=ci,net,!slow,!blocking`、`basalt test-cases --tags=…` 按它选
   （做法自己定的：可以写几个 `--tags=`；不带 `!` 的取并集，有其中一个才跑，一个都没写就是全部；带 `!` 的去掉）；名字片段照旧再筛一遍。
   运行器认的两个：**slow**——没写 `--tags=` 时默认去掉（`--slow` 连它们一起跑），结果的最后一行写跳过了几个；**serial**——等并行的都跑完再一个个跑。
-  选法在 `std.core.test_tags`（`TagFilter`），测试的运行器和 `basalt test-cases` 共用。用例 `run/test_tags`、`sema/test_tags`。
+  选法在 `std.diag.test_tags`（`TagFilter`），测试的运行器和 `basalt test-cases` 共用。用例 `run/test_tags`、`sema/test_tags`。
 - **不进 CI 的测试**（用户 2026-12-08、12-11 定：长的、压测的、看时间的、别的不适合每次跑的不放进 CI）：打 slow 标签；CI（`ci.ps1`）只跑默认的那一遍，改到它们管的东西时手动跑。
   算“慢”的：跑一次要好几秒以上的（全仓库的对照、大语料）、压测和模糊测试（成千上万轮）、断言里比时间的（谁先到、等超时、用了多久）、等外部的（热重载装补丁、网络）。
   现在标了的：自举的装模块对照（半分钟）；用例 `run/futures`、`cancel`、`process`、`net`（看时间）、`hot`、`hot_tls`（热重载）、`fuzz_find`、`fuzz_minimize`（libFuzzer 跑一百万轮）。
@@ -189,7 +196,7 @@ bench "解析一万个数" {
 - 每个测试有自己的测试分配器：结束时没释放的报泄漏（打出分配处的 `.bsl` 行）。
 - `panic`（越界、`.?` 没值、`#expect` 以外的断言……）用 `longjmp` 跳回测试表，这个测试算失败、后面的照跑；
   真崩溃（访问违例、栈溢出）不接：先打出正在跑的测试名、退出，用 `basalt test --debug 名字` 在调试器里单跑那一个（看的是 `.bsl`）。
-- `basalt bench [--time=秒] [--save=名字] [--baseline=名字] [--tags=…] [-- 名字片段…]`：`-O2` 编，运行器是 basalt 写的（`std.core.diag.bench` 导出的
+- `basalt bench [--time=秒] [--save=名字] [--baseline=名字] [--tags=…] [-- 名字片段…]`：`-O2` 编，运行器是 basalt 写的（`std.diag.bench` 导出的
   `bs_bench_main`，第十五批；做法自己定的，思路同 Criterion、Google Benchmark）。每个 `bench` 块先跑一遍预热（返回了错误算失败、别的照跑），
   再一批批加倍估出一次多久，按它定每个样本跑几次（一个样本约占预算的 1/50），采样到用完预算（默认 0.5 s；至少 10 个、至多 100 个样本）：
   ```
@@ -392,12 +399,12 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 | 原来要 fork 的 | 现在 | 理由 |
 |---|---|---|
 | minicoro | 自己写 `std.core.co` 的有栈协程，切栈的几十行汇编放运行时（参考 minicoro、boost.context） | 小；主力是无栈协程（LLVM 的协程 pass），有栈的只是在 C 回调、阻塞的 C 库里挂起的兜底 |
-| enkiTS | 自己写 `std.core.tasks`（工作窃取，参考 enkiTS、Zig、Rayon） | 任务池的核心：等待时帮着跑、和无栈任务 / `Io` 配合、取消、锁检查都要贴着我们的设计 |
+| enkiTS | 自己写 `std.thread.tasks`（工作窃取，参考 enkiTS、Zig、Rayon） | 任务池的核心：等待时帮着跑、和无栈任务 / `Io` 配合、取消、锁检查都要贴着我们的设计 |
 | libuv | 自己写事件版 `Io` 的后端：Windows IOCP、Linux io_uring（老内核退回 epoll）；Windows 的管道、子进程、控制台、文件监视照 libuv 的代码来 | 它的回调模型、自带线程池和“等 IO 就让出协程 + 结构化取消”不合；只要两个平台；Zig 的 `std.Io` 也是自己做的 |
 | yyjson | 自己写 `std.core.json`（编译期反射直接解析成结构体；速度参考 yyjson、simdjson，SIMD 第六批） | 不经 DOM；显式分配器、错误带路径、接 `schema.parse` |
 | PCRE2 | 自己写 RE2 那样的 `std.core.regex`（自动机、线性时间，编译期编成状态表；不做反向引用和环视）；要 PCRE 特性的另做直接调的官方包 | PCRE2 太大；编译期编正则是我们的长处 |
 | utf8proc | 自己写 `std.core.text`，Unicode 的表用脚本从 UCD 生成 | 表 + 几个算法 |
-| mimalloc | 自己写 `std.core.mem.Gpa`（线程本地的堆、按大小分页、跨线程的释放延后归还，参考 mimalloc） | 用户 2026-12-10 定；std 的根基 |
+| mimalloc | 自己写 `std.core.heap.Gpa`（线程本地的堆、按大小分页、跨线程的释放延后归还，参考 mimalloc） | 用户 2026-12-10 定；std 的根基 |
 | Ryu、rapidhash、CRC32、BLAKE3 | 自己写 | 小 |
 | Tracy | 直接调 `TracyC.h`：v0.15 的客户端原样放在 `runtime/third_party/tracy`（跟工具链走），`--profile` 时进程内编、按内容缓存、按 C++ 链；`std.core.prof` 包一层 | 大；协议跟着 Tracy 界面的版本走，重写就得一直追上游 |
 | VMA、HarfBuzz（C++ 引擎在用） | 直接调它们的 C 接口，经分配回调、锁宏、`hb_malloc_impl` 这些钩子接上 | 大；细节多（驱动的坑、文字整形） |

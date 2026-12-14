@@ -4,7 +4,7 @@
 // #output: prefix false
 // #release
 // #o2-again: skip memcmp 在第一遍 O2 的末尾才展开成读内存，栈上的数组要第二遍才折成常量（LLVM 管线的先后，clang 编同样的 C 一样）
-import std.core.io;
+import std.io;
 
 fn starts(s: []const u8, p: []const u8) bool {
     return s.len >= p.len and s[0..p.len] == p;

@@ -12,7 +12,7 @@
 // #output: tailor あッ|た / あ|ッ|た | 안|녕 |세|계 / 안녕 |세계
 // #output: lines2 a!|b |$(12.35) |2,1234 |中|文|字。|「引」|x|——|y
 // #output: words2 étude|中|文|カタカナ|🇨🇳|🇺🇸|a_b
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.text;
 

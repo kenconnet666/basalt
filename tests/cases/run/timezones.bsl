@@ -9,26 +9,26 @@
 // #output: plain unique 2024-05-05T10:00:00+08:00
 // #output: missing not_found not_found
 // #output: posix -18000 -14400 | 34200 37800 | 12600
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.time;
 
 pub fn main() !void {
     const a = mem.c_allocator();
-    var sh = try time.zone(a, "Asia/Shanghai");
+    var sh = try io.time_zone(a, "Asia/Shanghai");
     defer sh.deinit();
     io.println($"shanghai {sh.at(1704067200)}");
 
-    var ny = try time.zone(a, "America/New_York");
+    var ny = try io.time_zone(a, "America/New_York");
     defer ny.deinit();
     io.println($"new_york {ny.offset_at(1705320000)} {ny.offset_at(1719835200)} 2100 {ny.offset_at(4118126400)}");
     io.println($"switch {ny.offset_at(1710054000 - 1)} {ny.offset_at(1710054000)} at {ny.at(1710054000)}");
 
-    var syd = try time.zone(a, "Australia/Sydney");
+    var syd = try io.time_zone(a, "Australia/Sydney");
     defer syd.deinit();
-    var lon = try time.zone(a, "Europe/London");
+    var lon = try io.time_zone(a, "Europe/London");
     defer lon.deinit();
-    var utc = try time.zone(a, "UTC");
+    var utc = try io.time_zone(a, "UTC");
     defer utc.deinit();
     io.println($"sydney {syd.offset_at(1705320000)} {syd.offset_at(1719835200)} london {lon.offset_at(1717200000)} utc {utc.offset_at(1717200000)}");
 
@@ -40,12 +40,12 @@ pub fn main() !void {
     const plain = sh.resolve(.{ .year = 2024, .month = 5, .day = 5, .hour = 10, .minute = 0, .second = 0 });
     io.println($"plain {plain.kind} {plain.first}");
 
-    const m1: []const u8 = if (time.zone(a, "Nowhere/Nope")) |z| blk: {
+    const m1: []const u8 = if (io.time_zone(a, "Nowhere/Nope")) |z| blk: {
         var zz = z;
         zz.deinit();
         break :blk "found";
     } else |e| #error_name(e);
-    const m2: []const u8 = if (time.zone(a, "../etc/passwd")) |z| blk: {
+    const m2: []const u8 = if (io.time_zone(a, "../etc/passwd")) |z| blk: {
         var zz = z;
         zz.deinit();
         break :blk "found";

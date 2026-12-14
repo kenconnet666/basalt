@@ -4,7 +4,7 @@
 // #tags: slow：超时和先做完比快慢（看时间），不进 CI
 // #output: sleep canceled cleanup | accept canceled | again canceled
 // #output: timeout: slow timed_out | fast ok 1
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.time;
 

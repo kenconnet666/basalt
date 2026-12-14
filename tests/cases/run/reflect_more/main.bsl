@@ -6,7 +6,7 @@
 // #output: doc Settings: 界面的设置 | volume: 音量（0..100） | fast: 快一点
 // #output: module: Cmd:type:pub hello:function:pub add:function:pub
 // #output: run hello 5 add 7
-import std.core.io;
+import std.io;
 import .cmds;
 
 // 界面的设置

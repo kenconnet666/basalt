@@ -11,7 +11,7 @@
 // #output: layout: true true true 5 5 32
 // #output: src: 29 where_am_i true
 // #output: math: 1.4142 3 -3 -2 3 7.00 1.5 2.0 -2 2.5
-import std.core.io;
+import std.io;
 import builtin;
 
 // #size_of 在 C 里是 sizeof；编译期（comptime、数组的长度）按 C 的布局算，两边要一样

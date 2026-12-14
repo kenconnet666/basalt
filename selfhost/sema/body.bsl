@@ -6,7 +6,6 @@ switch、for、捕获，函数体以外的一段表达式（初值、默认值�
 *//
 
 import std.core.mem;
-import std.core.text.ascii;
 import std.core.fmt;
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
@@ -273,14 +272,14 @@ fn fuzz_inputs(b: *Body, func: *hir.Function, t: *ast.TestDecl, body: *hir.Block
     const a = b.al();
     const s = t.name_span;
     const data = local_ref(b, func.params[0], s);
-    body.stmts.push(a, st(b, s, .{ .expr = call_std(b, "std.core.diag.fuzz", "begin", &.{}, &.{data}, b.at(s)) })).!;
+    body.stmts.push(a, st(b, s, .{ .expr = call_std(b, "std.diag.fuzz", "begin", &.{}, &.{data}, b.at(s)) })).!;
     for (t.fuzz, 0..) |p, k| {
         const tn = p.ty orelse continue; // 报过了
         const ty = resolve_type(b.ctx(), tn);
         if (is_err(ty)) continue;
         const cap = p.pattern;
         const last = hir.Value{ .bool_ = k + 1 == t.fuzz.len };
-        const v = call_std(b, "std.core.diag.fuzz", "take", &.{ .{ .ty = ty }, last }, &.{}, b.at(cap.span));
+        const v = call_std(b, "std.diag.fuzz", "take", &.{ .{ .ty = ty }, last }, &.{}, b.at(cap.span));
         const l = mem.create(a, hir.Local).!;
         l.* = .{ .name = cap.name, .ty, .span = b.at(cap.span) };
         body.stmts.push(a, var_stmt(b, cap.span, l, v)).!;
@@ -1250,29 +1249,12 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
             for (stmts[i + 1 .. j]) |x| {
                 early = early or skips_release(b, x, v.name);
                 other_defer = other_defer or x.data == .defer_stmt;
-                if (x.data == .var_decl and x.data.var_decl.name.len != 0) uses_between = uses_between or mentions_word(call_text, x.data.var_decl.name);
+                if (x.data == .var_decl and x.data.var_decl.name.len != 0) uses_between = uses_between or call_text.contains_word(x.data.var_decl.name);
             }
             if (early or (is_defer and j > i + 1)) b.hints.push(b.al(), .{ .local = l, .decl = v, .decl_span = s.span, .release = sj, .call, .early, .manual = !is_defer, .movable = is_defer and !other_defer and !uses_between }).!;
             break;
         }
     }
-}
-
-// text 里有没有 name 这个完整的词（前后不连着字母、数字、_）
-fn mentions_word(text: []const u8, name: []const u8) bool {
-    var from: usize = 0;
-    while (text[from..].index_of(name)) |k0| {
-        const k = from + k0;
-        const before_ok = k == 0 or !is_word_byte(text[k - 1]);
-        const after_ok = k + name.len >= text.len or !is_word_byte(text[k + name.len]);
-        if (before_ok and after_ok) return true;
-        from = k + 1;
-    }
-    return false;
-}
-
-fn is_word_byte(c: u8) bool {
-    return ascii.is_ident(c) or c >= 0x80; // UTF-8 的多字节也算名字里的
 }
 
 fn warn_release_hints(b: *Body) void {
@@ -2327,15 +2309,15 @@ fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr, at: ast.Span) void {
 
 // ---------------------------------------------------------------- 协程（syntax.md 第 19.1 节）：async fn、yield、await、for await
 
-// 协程的帧从 std.core.co 的 frame_alloc / frame_free 来：第一次碰到协程时找（找不到是 S004）
+// 协程的帧从 std.heap 的 frame_alloc / frame_free 来（源码里有 async 时加载器读进来）：第一次碰到协程时找（找不到是 S004）
 pub fn need_frames(b: *Body, at: ast.Span) void {
     const w = b.x.c.w;
     if (w.frames_ok) return;
-    const a = std_decl(w, "std.core.concurrent.co", "frame_alloc");
-    const f = std_decl(w, "std.core.concurrent.co", "frame_free");
+    const a = std_decl(w, "std.heap", "frame_alloc");
+    const f = std_decl(w, "std.heap", "frame_free");
     const ok = a != null and f != null and a.?.kind == .fn_ and f.?.kind == .fn_ and a.?.func != null and f.?.func != null;
     if (!ok) {
-        rep(b, "S004", at, $"coroutines need std.core.co (import std.core.co)");
+        rep(b, "S004", at, $"coroutines need std.heap's frame_alloc (the toolchain's std)");
         return;
     }
     w.frames_ok = true;

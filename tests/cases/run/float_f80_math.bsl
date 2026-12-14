@@ -3,7 +3,7 @@
 // #output: sqrt 1.414 1.414 1.4142135623730950488
 // #output: floor 2 2 sin 0.909 0.9092974268256816954 fma 6
 // #output: minmax 1 3 2 2 hash true
-import std.core.io;
+import std.io;
 
 pub fn main() void {
     var h: f16 = 2.0;

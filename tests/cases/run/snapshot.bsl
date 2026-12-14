@@ -2,10 +2,10 @@
 // 读到的总是完整的一份（a + b == 0、数据和 a 对得上）；读者都走了以后旧版本全放掉
 // #output: snapshot torn 0 published 2000 last 2000 pending 0
 // #release
-import std.core.io;
+import std.io;
 import std.core.mem;
-import std.core.sync;
-import std.core.thread;
+import std.thread.sync;
+import std.thread;
 
 const Table = struct {
     a: i64,

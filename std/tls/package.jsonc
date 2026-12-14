@@ -2,6 +2,8 @@
 {
   "name": "std.tls",
   "deps": {
+    "std.thread": { "path": "../thread" },
+    "std.io": { "path": "../io" },
     "std.crypto": { "path": "../crypto" },
   },
 }

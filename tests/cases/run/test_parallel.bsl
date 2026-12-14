@@ -12,7 +12,7 @@
 // #output: ok   别的测试照跑[1]
 // #output: ok   @serial 的单独跑
 // #output: 6 passed, 2 failed
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.time;
 import std.core.testing;

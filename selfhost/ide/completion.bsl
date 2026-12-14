@@ -261,8 +261,8 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.testing;
 
 fn labels(a: mem.Allocator, l: protocol.CompletionList) []const u8 {

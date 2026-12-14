@@ -3,7 +3,7 @@
 // #output: n=1 line 17 | m=2 line 19
 // #output: x x x | y y
 import builtin;
-import std.core.io;
+import std.io;
 
 inline fn tagged(x: u32, label: []const u8 = "n", at: builtin.Src = #src()) void {
     io.print($"{label}={x} line {at.line}");

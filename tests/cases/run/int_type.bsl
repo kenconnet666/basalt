@@ -1,6 +1,6 @@
 // #Int(.unsigned, n) / #Int(.signed, n)：按位宽造整数类型（syntax.md 第 16 节）；泛型里要两倍宽的中间值、局部的类型别名
 // #output: 340282366920938463426481119284349108225 128 16777214 24 true -64
-import std.core.io;
+import std.io;
 
 // 平方不溢出：结果的类型按实参的宽度算（签名里也行）
 fn square(x: $T) #Int(.unsigned, 2 * #bits(T)) {

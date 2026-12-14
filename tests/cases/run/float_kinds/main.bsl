@@ -15,7 +15,7 @@
 // #output:   pair 4 2.5 sum 28
 // #output: callback 8.5 0.5 0.6666666666666666667
 // #output:   4 3 2 1
-import std.core.io;
+import std.io;
 import floats;
 
 fn third(T: type) T {

@@ -6,8 +6,8 @@
 // #output: stack trace:
 // #output: stack_overflow_thread.deeper
 // #output: stack_overflow_thread.bsl:14
-import std.core.mem;
-import std.core.thread;
+import std.heap;
+import std.thread;
 
 fn deeper(n: u64) u64 {
     var pad: [64]u64 = undefined;
@@ -20,6 +20,6 @@ fn work() void {
 }
 
 pub fn main() void {
-    var t = thread.spawn(mem.gpa(), .{ .name = "deep" }, work, .{}) catch return;
+    var t = thread.spawn(heap.gpa(), .{ .name = "deep" }, work, .{}) catch return;
     t.join();
 }

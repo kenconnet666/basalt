@@ -317,7 +317,7 @@ const List8 = struct {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 fn dec(a: *mem.Arena, s: []const u8) DecimalBig {
     return DecimalBig.parse(a, s).?;

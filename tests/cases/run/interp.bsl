@@ -15,7 +15,7 @@
 // #output: [note] k+1 = 8
 // #output: [note] k+1 = 8
 // #output: [note] just text
-import std.core.io;
+import std.io;
 import std.core.fmt;
 
 const Color = enum { red, green };

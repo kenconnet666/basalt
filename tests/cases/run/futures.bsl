@@ -5,7 +5,7 @@
 // #output: ok   阻塞版
 // #output: ok   事件版
 // #output: 2 passed, 0 failed
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.testing;
 

@@ -1,7 +1,7 @@
 // 十进制溢出：debug、release 两档都停（syntax.md 第 2 节）
 // #exit: 101
 // #output: decimal overflow
-import std.core.io;
+import std.io;
 
 pub fn main() void {
     var x: d64 = 9999999999999999;

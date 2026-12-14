@@ -4,7 +4,7 @@
 // #output: break: 1 11 21 [done] = 33
 // #output: nested: 2 22 [done] = 24
 // #output: sync: 1 11 [done] | for 1 11 21 31 [done]
-import std.core.io;
+import std.io;
 import std.core.co;
 
 async fn value(x: u32) co.Task(u32) {

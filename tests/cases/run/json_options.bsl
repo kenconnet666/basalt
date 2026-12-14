@@ -14,7 +14,7 @@
 // #output: wrong_type at $.items[2] (1:15)
 // #output: missing_field at $.textDocument.uri (1:19)
 // #output: syntax at $ (1:75)
-import std.core.io;
+import std.io;
 import std.core.json;
 import std.core.mem;
 import std.core.collections.{List};

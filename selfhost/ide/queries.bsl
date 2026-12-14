@@ -311,19 +311,6 @@ pub fn references(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32,
 
 // ---------------------------------------------------------------- 参数提示
 
-// UTF-8 的一段是几个位置单位（LSP 的参数位置按协商的编码数）
-fn units_in(s: []const u8, enc: Encoding) u32 {
-    var n: u32 = 0;
-    for (s) |c| {
-        if ((c & 0xC0) == 0x80) {
-            if (enc == .utf8) n += 1;
-            continue;
-        }
-        n += if (enc == .utf16 and c >= 0xF0) 2 else 1;
-    }
-    return n;
-}
-
 // cur 是文档现在的文字（可能比分析新），offset 在它里面；analyzed 是分析里这个文档的模块
 pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur: []const u8, offset0: u32, enc: Encoding) ?protocol.SignatureHelp {
     // 光标往前找没配对的 (：同一层的逗号数就是第几个参数（字符串里的括号不管：少见，错了只是提示不准）
@@ -373,7 +360,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     const d = doc.doc_before(a, &lines, n.span.begin);
     var params: List(protocol.ParameterInformation) = .{};
     for (fd.params, 0..) |p, j| {
-        var info = protocol.ParameterInformation{ .label = .{ .value1 = .{ units_in(label[0..ranges.items[j][0]], enc), units_in(label[0..ranges.items[j][1]], enc) } } };
+        var info = protocol.ParameterInformation{ .label = .{ .value1 = .{ enc.count(label[0..ranges.items[j][0]]), enc.count(label[0..ranges.items[j][1]]) } } };
         if (d) |dc| {
             if (dc.param(p.name)) |t| info.documentation = .{ .markup_content = .{ .kind = "markdown", .value = t.text } };
         }
@@ -501,7 +488,7 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
     if (u.is_c) return .{ .why = "the declaration isn't in a basalt file of this program" };
     const pkg = an.prog.packages.items[u.package];
     if (pkg.external) { // std 不是根包时也算 external；在 std 里写代码时能改名
-        const where = if (u.package as i32 == an.prog.std_package) "the standard library" else "a downloaded package";
+        const where = if (an.prog.is_std(u.package)) "the standard library" else "a downloaded package";
         return .{ .why = fmt.alloc_print(a, $"'{an.span_text(decl)}' is declared in {where}").! };
     }
     switch (r.kind) {
@@ -812,10 +799,14 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
 
 pub const Action = protocol.CodeAction;
 
-fn one_file_edit(an: *const Analysis, a: mem.Allocator, unit: u32, edits: []const RenameEdit, enc: Encoding) protocol.WorkspaceEdit {
-    _ = unit;
-    return workspace_edit(an, a, edits, enc);
-}
+// 一个快速修复 / 重构：字节偏移的改动（LSP 的 codeAction 换成 WorkspaceEdit；给代理的 actions 直接套上）
+pub const Change = struct {
+    title: []const u8,
+    kind: []const u8, // quickfix、refactor.rewrite、refactor.extract
+    preferred: bool = false, // 诊断自己带的改法
+    diag: ?*const Diag = null, // 修的是哪条（检查器的）诊断
+    edits: []const RenameEdit,
+};
 
 // 位置所在行的开头；从行首到 at 是缩进（只有空白）时给出它
 const LineIndent = struct { bol: u32, indent: []const u8 };
@@ -832,7 +823,7 @@ fn line_indent(text: []const u8, at: u32) ?LineIndent {
 
 // 加文档注释（syntax.md 第 1.2 节）：光标在没有文档的函数的 fn 那行上时，上面加一段骨架——
 // 概要一行、每个参数一行 @param（self 和 _ 不写）、有返回值时 @return
-fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, enc: Encoding, out: *List(Action)) void {
+fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, out: *List(Change)) void {
     var found: ?*ast.Node = null;
     for (fn_nodes(an, a, unit)) |n| {
         if (n.span.begin <= begin and begin <= n.data.fn_decl.name_span.end) found = n;
@@ -858,7 +849,7 @@ fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, 
         if (!nothing) text.append_slice(a, fmt.alloc_print(a, $"{li.indent}// @return \n").!).!;
     }
     const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = li.bol, .end = li.bol }, .text = text.to_owned_slice(a).! }};
-    out.push(a, .{ .title = "Add a doc comment", .kind = "refactor.rewrite", .edit = one_file_edit(an, a, unit, edits[0..], enc) }).!;
+    out.push(a, .{ .title = "Add a doc comment", .kind = "refactor.rewrite", .edits = mem.dupe(a, RenameEdit, &edits).! }).!;
 }
 
 // 能当一个值抽出去的表达式
@@ -889,7 +880,7 @@ fn find_path(a: mem.Allocator, n: *ast.Node, begin: u32, end: u32, path: *List(*
 // 抽成常量：选中的正好是一个表达式时，在它所在的语句前面加 const value = …;，原处换成 value。抽出去就是提前算一次，
 // 会改变行为的不抽：循环的条件 / 序列、短路的右边（and / or / orelse / catch）、if / switch 表达式的分支、表达式体的 lambda、
 // 查询里（每个元素算一次）、defer 里（离开时才算）、赋值的左边和取地址的操作数（抽出去就是另一个地方了）
-fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32, end0: u32, enc: Encoding, out: *List(Action)) void {
+fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32, end0: u32, out: *List(Change)) void {
     const text = an.text_of(unit).bytes;
     var begin = begin0;
     var end = #min(end0 as usize, text.len) as u32;
@@ -930,32 +921,21 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
     const scope = text[nodes[0].span.begin..nodes[0].span.end];
     var name: []const u8 = "value";
     var n: u32 = 2;
-    while (word_used(scope, name)) : (n += 1) name = fmt.alloc_print(a, $"value{n}").!;
+    while (scope.contains_word(name)) : (n += 1) name = fmt.alloc_print(a, $"value{n}").!;
     const expr_text = text[begin..end];
     var edits: List(RenameEdit) = .{};
-    defer edits.deinit(a);
     if (line_indent(text, s.span.begin)) |li| {
         edits.push(a, .{ .at = .{ .unit, .begin = li.bol, .end = li.bol }, .text = fmt.alloc_print(a, $"{li.indent}const {name} = {expr_text};\n").! }).!;
     } else { // 语句前面同一行还有别的
         edits.push(a, .{ .at = .{ .unit, .begin = s.span.begin, .end = s.span.begin }, .text = fmt.alloc_print(a, $"const {name} = {expr_text}; ").! }).!;
     }
     edits.push(a, .{ .at = .{ .unit, .begin, .end }, .text = name }).!;
-    out.push(a, .{ .title = fmt.alloc_print(a, $"Extract into a constant '{name}'").!, .kind = "refactor.extract", .edit = one_file_edit(an, a, unit, edits.items, enc) }).!;
-}
-
-fn word_used(scope: []const u8, w: []const u8) bool {
-    var at: usize = 0;
-    while (scope[at..].index_of(w)) |i| {
-        const s = at + i;
-        if ((s == 0 or !ascii.is_ident(scope[s - 1])) and (s + w.len >= scope.len or !ascii.is_ident(scope[s + w.len]))) return true;
-        at = s + 1;
-    }
-    return false;
+    out.push(a, .{ .title = fmt.alloc_print(a, $"Extract into a constant '{name}'").!, .kind = "refactor.extract", .edits = edits.to_owned_slice(a).! }).!;
 }
 
 // 警告的快速修复：在管它的最里面那个声明 / import / test / 局部变量 / 循环上加 @allow(.种类)（build.md 第 4.5 节）；
 // 范围同检查器的 collect_allows：连同上面的属性和文档注释（S108 报在文档注释里）
-fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag, enc: Encoding, out: *List(Action)) void {
+fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag, out: *List(Change)) void {
     const k = warning_kind(d.code) orelse return;
     if ((d.severity != .warning and d.severity != .hint) or d.span.unit != unit) return;
     const lines = an.lines_of(unit);
@@ -987,29 +967,25 @@ fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag
     const attr = fmt.alloc_print(a, $"@allow(.{warning_kinds[k]})").!;
     var edit = RenameEdit{ .at = .{ .unit, .begin = best_at, .end = best_at }, .text = fmt.alloc_print(a, $"{attr} ").! }; // 前面同一行还有别的：就写在它前面
     if (line_indent(an.text_of(unit).bytes, best_at)) |li| edit = .{ .at = .{ .unit, .begin = li.bol, .end = li.bol }, .text = fmt.alloc_print(a, $"{li.indent}{attr}\n").! };
-    const diags = mem.alloc(a, protocol.Diagnostic, 1).!;
-    diags[0] = diagnostic(an, a, d, enc).!;
     const edits = [_]RenameEdit{edit};
-    out.push(a, .{ .title = fmt.alloc_print(a, $"Allow this warning here: {attr}").!, .kind = "quickfix", .diagnostics = diags, .edit = one_file_edit(an, a, unit, edits[0..], enc) }).!;
+    out.push(a, .{ .title = fmt.alloc_print(a, $"Allow this warning here: {attr}").!, .kind = "quickfix", .diag = d, .edits = mem.dupe(a, RenameEdit, &edits).! }).!;
 }
 
-pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding) []Action {
-    var out: List(Action) = .{};
-    add_doc_action(an, a, unit, begin, enc, &out);
-    extract_action(an, a, unit, begin, end, enc, &out);
+// [begin, end) 上能做的快速修复和重构（字节偏移的改动）：加文档、抽成常量、诊断带的改法、允许这条警告、语法报的改法
+pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32) []Change {
+    var out: List(Change) = .{};
+    add_doc_action(an, a, unit, begin, &out);
+    extract_action(an, a, unit, begin, end, &out);
     for (an.w.diags.items) |*d| {
         if (d.span.unit != unit or d.span.end < begin or d.span.begin > end) continue;
         for (d.fixes.items) |fix| {
             var edits: List(RenameEdit) = .{};
-            defer edits.deinit(a);
             for (fix.edits) |e| {
                 if (an.known(e.span)) edits.push(a, .{ .at = e.span, .text = e.text }).!;
             }
-            const diags = mem.alloc(a, protocol.Diagnostic, 1).!;
-            diags[0] = diagnostic(an, a, d, enc).!;
-            out.push(a, .{ .title = fix.title, .kind = "quickfix", .is_preferred = true, .diagnostics = diags, .edit = workspace_edit(an, a, edits.items, enc) }).!;
+            out.push(a, .{ .title = fix.title, .kind = "quickfix", .preferred = true, .diag = d, .edits = edits.to_owned_slice(a).! }).!;
         }
-        allow_action(an, a, unit, d, enc, &out); // 正经的改法在前面（isPreferred）
+        allow_action(an, a, unit, d, &out); // 正经的改法在前面（isPreferred）
     }
     // 语法报的带改法（缺的 ';'）
     const shown = an.prog.units.items[unit].path;
@@ -1017,15 +993,31 @@ pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32
         const fix = d.fix orelse continue;
         if (d.file != shown or d.end < begin or d.begin > end) continue;
         const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = fix.begin, .end = fix.end }, .text = fix.text }};
-        out.push(a, .{ .title = fix.title, .kind = "quickfix", .is_preferred = true, .edit = workspace_edit(an, a, edits[0..], enc) }).!;
+        out.push(a, .{ .title = fix.title, .kind = "quickfix", .preferred = true, .edits = mem.dupe(a, RenameEdit, &edits).! }).!;
     }
     return out.to_owned_slice(a).!;
 }
 
+// LSP 的 textDocument/codeAction：changes 换成协议的写法
+pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding) []Action {
+    const list = changes(an, a, unit, begin, end);
+    const out = mem.alloc(a, Action, list.len).!;
+    for (list, 0..) |c, i| {
+        var diags: ?[]protocol.Diagnostic = null;
+        if (c.diag) |d| {
+            const ds = mem.alloc(a, protocol.Diagnostic, 1).!;
+            ds[0] = diagnostic(an, a, d, enc).!;
+            diags = ds;
+        }
+        out[i] = .{ .title = c.title, .kind = c.kind, .is_preferred = if (c.preferred) true else null, .diagnostics = diags, .edit = workspace_edit(an, a, c.edits, enc) };
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------- 测试
 
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.testing;
 import .analysis;
 

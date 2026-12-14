@@ -18,8 +18,8 @@ import builtin;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.fmt;
-import std.core.io;
-import std.core.io.process;
+import std.io;
+import std.io.process;
 import std.core.json;
 import .driver.packages;
 import std.core.collections.{List, HashMap};
@@ -316,13 +316,15 @@ pub const Program = struct {
     units: List(Unit) = .{},
     diags: List(Diag) = .{},
     std_package: i32 = -1,
+    std_root: []const u8 = "", // 工具链里 std 的文件夹（std.core 的上一级）：下面一个子目录一个 std. 包（std.md 第 0.3 节）
     hooks: bool = false,
     // 装之前由调用方设
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
-    test_runner: bool = false, // 再读 std 的测试运行器 std.core.diag.runner（导出 bs_test_main）
-    bench_runner: bool = false, // 再读 std 的基准运行器 std.core.diag.bench（导出 bs_bench_main）
+    test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
+    bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
-    fuzz_input: bool = false, // 读过 std.core.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
+    fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
+    frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
     c_reader: ?*CReader = null, // 读 C 头文件模块；没有时 import 它报 C001
@@ -413,6 +415,8 @@ pub const Program = struct {
     fn load_packages(self: *Program, entry: []const u8) void {
         const a = self.al();
         self.store = packages.store_dir(a);
+        const sd = std_dir(a);
+        if (sd.len > 0) self.std_root = io.path.parent(io.path.absolute(a, sd).!);
         const dir = package_dir_of(a, entry);
         if (dir.len > 0) {
             _ = self.load_package(dir, true, .{});
@@ -420,7 +424,6 @@ pub const Program = struct {
             const n = name_part(a, io.path.stem(entry));
             self.packages.push(a, .{ .name = n, .prefix = n, .dir = io.path.parent(io.path.absolute(a, entry).!), .implicit = true }).!;
         }
-        const sd = std_dir(a);
         if (sd.len > 0) {
             const id = self.load_package(io.path.absolute(a, sd).!, false, .{});
             if (id != no_unit) {
@@ -453,6 +456,7 @@ pub const Program = struct {
         const n = name_part(a, io.path.file_name(dir)); // package.jsonc 读坏时用目录名
         self.packages.push(a, .{ .name = n, .prefix = n, .dir, .source = dir, .state = 1 }).!;
         const id = (self.packages.items.len - 1) as u32;
+        if (id != 0 and self.in_std(dir)) self.packages.items[id].external = true; // 工具链的 std 不是根包时同下载的包
         self.read_config(id, config, root);
         self.packages.items[id].state = 2;
         return id;
@@ -655,7 +659,7 @@ pub const Program = struct {
         for (self.packages.items) |q| {
             for (q.deps.items) |qd| {
                 const d = &self.packages.items[qd.index];
-                const same_one = if (url != null) (d.external and d.source == source) else (!d.external and d.dir == ddir);
+                const same_one = if (url != null) (d.external and d.source == source) else d.dir == ddir;
                 if (!(qd.name == dname) or same_one) continue;
                 const want = if (url != null) source else io.path.display(a, ddir).!;
                 self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {io.path.display(a, d.source).!}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\"").!);
@@ -742,28 +746,17 @@ pub const Program = struct {
         if (self.tests and !self.packages.items[0].implicit) {
             for (self.package_files(self.packages.items[0].dir)) |f| _ = self.module(f, .{}, 0, false);
         }
-        // 有包写了 "c": { "hooks": true }：把 std.core.hooks 读进来
-        if (self.std_package >= 0) {
-            var any = false;
-            for (self.packages.items) |p| any = any or p.hooks;
-            if (any) {
-                const sp = &self.packages.items[self.std_package as usize];
-                self.hooks = self.wanted(io.path.join(a, io.path.join(a, sp.source, "hooks").!, "index.bsl").!, self.std_package as u32) != no_unit;
-            }
+        // 有包写了 "c": { "hooks": true }：把 std.hooks 读进来
+        var any_hooks = false;
+        for (self.packages.items) |p| any_hooks = any_hooks or p.hooks;
+        if (any_hooks) self.hooks = self.std_module("hooks", "index.bsl") != no_unit;
+        if (self.test_runner and self.std_module("diag", "runner.bsl") == no_unit) {
+            self.failure = "can't read std's test runner (std.diag.runner)";
+            return false;
         }
-        if (self.test_runner and self.std_package >= 0) {
-            const sp = &self.packages.items[self.std_package as usize];
-            if (self.wanted(io.path.join(a, io.path.join(a, sp.source, "diag").!, "runner.bsl").!, self.std_package as u32) == no_unit) {
-                self.failure = "can't read std's test runner (std.core.diag.runner)";
-                return false;
-            }
-        }
-        if (self.bench_runner and self.std_package >= 0) {
-            const sp = &self.packages.items[self.std_package as usize];
-            if (self.wanted(io.path.join(a, io.path.join(a, sp.source, "diag").!, "bench.bsl").!, self.std_package as u32) == no_unit) {
-                self.failure = "can't read std's bench runner (std.core.diag.bench)";
-                return false;
-            }
+        if (self.bench_runner and self.std_module("diag", "bench.bsl") == no_unit) {
+            self.failure = "can't read std's bench runner (std.diag.bench)";
+            return false;
         }
         // 一层层往下读：units 会变长，按下标走
         var i: usize = 0;
@@ -793,11 +786,15 @@ pub const Program = struct {
                 const sp = &self.packages.items[self.std_package as usize];
                 _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "soft_f128_abi.bsl").!, self.std_package as u32);
             }
-            // 测试构建里有模糊测试块：把 std.core.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
-            if (self.tests and !self.fuzz_input and self.std_package >= 0 and self.units.items[i].text.index_of("fuzz \"") != null) {
+            // 测试构建里有模糊测试块：把 std.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
+            if (self.tests and !self.fuzz_input and self.units.items[i].text.index_of("fuzz \"") != null) {
                 self.fuzz_input = true;
-                const sp = &self.packages.items[self.std_package as usize];
-                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "diag").!, "fuzz.bsl").!, self.std_package as u32);
+                _ = self.std_module("diag", "fuzz.bsl");
+            }
+            // 源码里有 async：把 std.heap 读进来（协程的帧从它要）
+            if (!self.frames and self.units.items[i].text.contains_word("async")) {
+                self.frames = true;
+                _ = self.std_module("heap", "index.bsl");
             }
         }
         return true;
@@ -1002,7 +999,7 @@ pub const Program = struct {
                 if (self.std_package < 0) {
                     self.err_at("S004", span, "can't find the standard library: set BASALT_STD to the folder of std.core (the one with index.bsl)");
                 } else if (imp.path.len < 3 and imp.items.len == 0 and !imp.glob) {
-                    self.err_at("S004", span, "import a module of std.core, e.g. 'import std.core.io;'");
+                    self.err_at("S004", span, "import a module of std.core, e.g. 'import std.io;'");
                 } else {
                     _ = self.exports(self.std_package as u32, imp.path[2..], span, &t);
                 }
@@ -1025,8 +1022,16 @@ pub const Program = struct {
                 }
             }
             if (head == "std") {
+                // 工具链里 std 的包不写 deps 也认（std.md 第 0.3 节）；std 自己的包只能往下依赖，要写在 deps 里（依赖图查得出环）
                 const second = if (imp.path.len > 1) imp.path[1] else "";
-                self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}' (std.core comes with the toolchain; the other std. packages go in \"deps\" of package.jsonc)").!);
+                const own_std = self.in_std(pk.dir);
+                const d = if (own_std) no_unit else self.std_package_of(second, span);
+                if (d != no_unit) {
+                    _ = self.exports(d, imp.path[2..], span, &t);
+                    return t;
+                }
+                const why: []const u8 = if (own_std) "a std package lists the std packages it uses in \"deps\" of package.jsonc, and only lower ones (docs/std.md 0.3)" else "not a package of the toolchain's std";
+                self.err_at("S004", span, fmt.alloc_print(a, $"unknown standard package 'std.{second}': {why}").!);
                 return t;
             }
             self.err_at("S004", span, fmt.alloc_print(a, $"unknown package '{head}' (a module next to this file is 'import .{head};'; other packages go in \"deps\" of package.jsonc)").!);
@@ -1044,6 +1049,37 @@ pub const Program = struct {
         }
         _ = self.walk(dir, imp.path, span, pkg, &t);
         return t;
+    }
+
+    // 包 pkg 是工具链的 std 里的（std.core、std.io……；std.md 第 0.3 节）
+    pub fn is_std(self: *const Program, pkg: u32) bool {
+        return (self.std_package >= 0 and pkg == self.std_package as u32) or self.in_std(self.packages.items[pkg].dir);
+    }
+
+    // dir 在工具链的 std 里（std/ 下的包）
+    fn in_std(self: *const Program, dir: []const u8) bool {
+        return self.std_root.len > 0 and io.path.inside(dir, self.std_root) and dir.len > self.std_root.len;
+    }
+
+    // 工具链里 std 的包 std.<name>（std/<name>，没读过就读）；没有是 no_unit
+    fn std_package_of(self: *Program, name: []const u8, from: Span) u32 {
+        if (self.std_root.len == 0 or !good_name(name)) return no_unit;
+        const a = self.al();
+        const dir = io.path.join(a, self.std_root, name).!;
+        if (!is_file(io.path.join(a, dir, "package.jsonc").!)) return no_unit;
+        const id = self.load_package(dir, false, from);
+        if (id != no_unit and !(self.packages.items[id].name == fmt.alloc_print(a, $"std.{name}").!)) {
+            self.err_at("B001", from, fmt.alloc_print(a, $"{io.path.display(a, dir).!}/package.jsonc must have \"name\": \"std.{name}\"").!);
+            return no_unit;
+        }
+        return id;
+    }
+
+    // 编译器自己要的 std 的模块（测试的运行器、钩子、协程的帧……）：std.<pkg> 包里的 file；读不到是 no_unit
+    fn std_module(self: *Program, pkg: []const u8, file: []const u8) u32 {
+        const id = if (pkg == "core") (if (self.std_package >= 0) self.std_package as u32 else no_unit) else self.std_package_of(pkg, .{});
+        if (id == no_unit) return no_unit;
+        return self.wanted(io.path.join(self.al(), self.packages.items[id].source, file).!, id);
     }
 
     // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
@@ -1207,19 +1243,10 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
 
 // 源码里有没有 d64 / d128 / d256 / d512 这几个名字（前后不连着字母、数字、_）
 fn mentions_decimal(text: []const u8) bool {
-    var i: usize = 0;
-    while (i + 3 <= text.len) : (i += 1) {
-        if (text[i] != 'd' or (i > 0 and word_char(text[i - 1]))) continue;
-        const rest = text[i + 1 ..];
-        for ([_][]const u8{ "64", "128", "256", "512" }) |w| {
-            if (rest.starts_with(w) and (rest.len == w.len or !word_char(rest[w.len]))) return true;
-        }
+    for ([_][]const u8{ "d64", "d128", "d256", "d512" }) |w| {
+        if (text.contains_word(w)) return true;
     }
     return false;
-}
-
-fn word_char(c: u8) bool {
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
 }
 
 // // #only: 写的不是这个平台

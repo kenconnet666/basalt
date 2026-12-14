@@ -274,7 +274,7 @@ fn sift(T: type, C: type, xs: []T, c: C, root0: usize, n: usize) void {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 fn by_desc(x: *const i32, y: *const i32) bool {
     return x.* > y.*;

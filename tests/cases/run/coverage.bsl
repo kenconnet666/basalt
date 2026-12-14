@@ -5,7 +5,7 @@
 // #output: coverage: tests/cases/run/coverage.bsl:
 // #output: not run: 23-25, 28-29, 41-42, 48; branches 14 of 18, one side never taken: 19, 40, 47, 52
 // #output: coverage: tests/cases/run/_modules/blocks.bsl: 5 of 6 lines (83.3%); not run: 8
-import std.core.io;
+import std.io;
 import ._modules.blocks;
 
 fn classify(x: i32) i32 {

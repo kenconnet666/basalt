@@ -2,9 +2,10 @@
 // #exit: 101
 // #output: panic: Gpa: freeing a pointer that isn't the start of a block it handed out
 import std.core.mem;
+import std.heap;
 
 pub fn main() !void {
-    const a = mem.gpa();
+    const a = heap.gpa();
     const p = try mem.alloc(a, u8, 40);
     a.free(p.ptr + 8, 32, 1);
 }

@@ -15,7 +15,7 @@
 // #output: picked red green
 // #output: caught 42 null 7 9
 // #release
-import std.core.io;
+import std.io;
 
 fn find(xs: []const i32, want: i32) ?usize {
     for (xs, 0..) |x, i| {

@@ -2,7 +2,7 @@
 // #exit: 101
 // #output: panic: tasks.Future used after its group ended (a Future belongs to its group: wait for it inside the group)
 import std.core.mem;
-import std.core.tasks;
+import std.thread.tasks;
 
 fn forty_two() u32 {
     return 42;

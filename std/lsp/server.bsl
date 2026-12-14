@@ -13,7 +13,7 @@
 - didOpen / didChange / didClose 先改文档表（srv.docs），再交给 Handler.notification（这时表里已经是新的）。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.json;
 import std.jsonrpc;

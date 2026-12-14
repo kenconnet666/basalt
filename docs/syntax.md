@@ -1441,7 +1441,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#union_init(T, 名字, 载荷)` / `#union_init(T, 名字)` | 按编译期的名字造带标签的联合的一个变体（同 Zig 的 `@unionInit`；没有载荷的不写第三个；第十三批加的，json 读联合用） | 就是 `.{ .名字 = 载荷 }` |
 | `#call(f, args)` | 拿元组里的字段按顺序当实参调 `f`（`Fn` / `*fn` 的值，同 Zig 的 `@call`；`thread.spawn`、`tasks` 的“函数 + 参数元组”靠它） | 元组放进一个局部变量、各字段当实参的一次调用（第六批） |
 | `#return_type(F)` | 函数类型（`Fn(…) R`、`*fn (…) R`）的 `R` | 编译期的类型（第六批） |
-| `#zero(T)` | 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组，`void` 就是它唯一的值（泛型的字段默认值用；非空的指针、切片、联合、函数报错） | 常量（第六批）；`void` 的字段不占地方（IR 里是空结构体，导出 C 时不写）：按编译档选成 `void` 的字段（`std.core.sync` 的锁的持有者）release 档不占内存 |
+| `#zero(T)` | 全 0 的值：整数 / 浮点的 0、`false`、`null`、有 0 这个成员的枚举、它们组成的结构体 / 数组，`void` 就是它唯一的值（泛型的字段默认值用；非空的指针、切片、联合、函数报错） | 常量（第六批）；`void` 的字段不占地方（IR 里是空结构体，导出 C 时不写）：按编译档选成 `void` 的字段（`std.thread.sync` 的锁的持有者）release 档不占内存 |
 | `#atomic_load(p, 序)` / `#atomic_store(p, v, 序)` / `#atomic_rmw(p, .add, v, 序)` / `#atomic_cmpxchg(p, 期望, 新, 成功的序, 失败的序)`（和 `_weak`）/ `#fence(序)` / `#spin_hint()` | 原子操作（第 19 节） | `load atomic` / `store atomic` / `atomicrmw` / `cmpxchg` / `fence` / `pause` |
 | `#size_of(T)` / `#align_of(T)` | C 里的大小、对齐（`usize`）；编译期（`comptime`、数组的长度）按 x86_64 上 clang 的布局算 | `sizeof(T)` / `alignof(T)` |
 | `#src()` | 写它的地方：`builtin.Src{ .file, .line, .func }`（类型在 `import builtin` 里，不 import 也能用） | 见上 |
@@ -2555,7 +2555,7 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
 
   （第八批做了）`data` 是 `[]const u8`，体和测试块一样（`try`、`#expect`、`testing.allocator()`）。
   带类型的输入（第十五批，做法自己定的，同 Go 的 `f.Fuzz(func(t, a int, s string))`、Rust 的 arbitrary）：`fuzz "…" |n: u16, p: Point, s: []const u8| { … }`，
-  参数写了类型（写了一个就都要写）时，输入的字节按类型切成值（`std.core.diag.fuzz`，测试构建里有模糊测试块时自动读进来）：
+  参数写了类型（写了一个就都要写）时，输入的字节按类型切成值（`std.diag.fuzz`，测试构建里有模糊测试块时自动读进来）：
   定长的（bool、整数、浮点、枚举、数组、结构体）从前面取、不够补 0，切片先取一个 u32 定长度（按剩下的字节收窄），最后一个参数是切片时拿走剩下的全部，
   可选的、联合先取字节定是哪种，指针指着新分配的一个；切片、指针从这个线程的一个 Arena 分配，下一轮整个放掉（不算泄漏）。
   同样的字节切出同样的值：语料、`basalt test`、`basalt fuzz` 照旧（块收的还是字节，开头切）。别的类型（函数、接口……）是编译错误。语料放在它所在的包的 `fuzz/<名字>/`
@@ -2591,7 +2591,7 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
 - 消毒器（第八批做了）：`basalt build / run / test --sanitize=address`（两个平台）/ `--sanitize=thread`（Linux；Windows 上报错）。
   定义的函数标 `sanitize_address` / `sanitize_thread`、优化管线最后加 LLVM 的插桩 pass（同 clang），运行时和包里的 C 也带 `-fsanitize` 编，链接交给 clang 驱动；
   Windows 的 ASan 是动态库，连同它用的 libc++ / libunwind 拷到 exe 旁边。`builtin.sanitize`（`.none` / `.address` / `.thread`）让 std 换做法：
-  改了做法（自己定的）：`mem.Gpa` 在消毒时不自己切页、全都找系统（消毒器拦 malloc 这一族，每块的边界都准），不再手工给 ASan 标空闲的块；
+  改了做法（自己定的）：`heap.Gpa` 在消毒时不自己切页、全都找系统（消毒器拦 malloc 这一族，每块的边界都准），不再手工给 ASan 标空闲的块；
   运行时让出自己的崩溃处理、标准输出不缓冲（消毒器报了错直接中止进程）。用例写 `// #sanitize: address`（`run/asan`、`run/tsan`）。
   还没做：有栈协程切栈时告诉 ASan（`__sanitizer_start_switch_fiber`，现在可能误报）、UBSan（basalt 自己的 debug 档检查已经盖了大半）。
 
@@ -2639,7 +2639,7 @@ static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv
     if (t2) return t2;
     return 0;
 }
-/* std.core.co 的有栈协程是运行时里的切栈 + basalt 写的调度；std.core.tasks 是 basalt 写的工作窃取（std.md 第 3 节） */
+/* std.core.co 的有栈协程是运行时里的切栈 + basalt 写的调度；std.thread.tasks 是 basalt 写的工作窃取（std.md 第 3 节） */
 ```
 
 - 原子（第六批做了）：`#atomic_load` / `#atomic_store` / `#atomic_rmw` / `#atomic_cmpxchg`（和 `_weak`）/ `#fence` / `#spin_hint` 收 `*T`，
@@ -2696,7 +2696,7 @@ async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
   提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer`。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
   返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
   `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
-  帧的内存从 `std.core.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `mem.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
+  帧的内存从 `std.core.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `heap.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
   还的时候带着帧的大小（常量，同 clang 的 `operator delete(p, size)`）；检查时第一次碰到协程就找到这两个函数。量过（Windows、release）：帧逃出调用方、消不掉分配时，
   一个生成器从建到放 88 ns → 25 ns（以前直接走系统分配）。
 - **任务（第七批做了）**：`co.Task(T)` 一开始挂起；`await t` 用对称转移去跑它、做完转回来，取结果、放掉它的帧；不在 async fn 里用 `t.run()` 跑完。

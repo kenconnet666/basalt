@@ -12,7 +12,7 @@
 // #output: find 6 none | first 1 | last 9 | min -4 | max 7 | empty none
 // #output: map keys 3 | range 15
 // #output: each 42 6 34 3 14 | gen 30 | dropped 3
-import std.core.io;
+import std.io;
 import std.core.co;
 import std.core.seq;
 import std.core.mem;

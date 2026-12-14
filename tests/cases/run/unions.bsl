@@ -6,7 +6,7 @@
 // #output: next green blue red
 // #output: sign -1 0 1
 // #release
-import std.core.io;
+import std.io;
 
 const Kind = enum { num, text, empty };
 

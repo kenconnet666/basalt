@@ -4,7 +4,7 @@ BodyReader 按 Content-Length / 分块 / 读到连接关为止读正文（自己
 分块的扩展忽略、尾部的头字段读掉不要（同 Go 和 Zig 的默认）。
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.collections.{List};

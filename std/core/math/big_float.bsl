@@ -257,7 +257,7 @@ fn isqrt(n: IntBig) IntBig {
 
 // ---------------------------------------------------------------- 测试
 
-import std.core.diag.testing;
+import std.core.testing;
 
 fn same(x: FloatBig, spec: fmt.Spec, want: []const u8) bool {
     var buf: [400]u8 = undefined;

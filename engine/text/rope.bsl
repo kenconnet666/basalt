@@ -15,7 +15,7 @@ rope：持久化的文本（移植自 C++ 引擎的 src/text/buffer/rope.h / rop
 *//
 
 import std.core.mem;
-import std.core.tasks;
+import std.thread.tasks;
 import std.core.{List};
 import engine.text.sum_tree.{SumTree, Bias};
 

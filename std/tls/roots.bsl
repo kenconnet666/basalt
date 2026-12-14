@@ -11,7 +11,7 @@ Windows 只读本机存储里现有的根：系统按需从 Windows Update 补�
 *//
 
 import builtin;
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.base64;
 import std.core.collections.{List};

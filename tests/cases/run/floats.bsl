@@ -8,7 +8,7 @@
 // #output: ok   解析：最近的那个、一样近取偶数、f32 直接舍入
 // #output: 5 passed, 0 failed
 import std.core.fmt;
-import std.core.io;
+import std.io;
 
 fn f64_bits(b: u64) f64 {
     return #bit_cast(f64, b);

@@ -16,7 +16,7 @@
 - ep.stop()：处理完这一条就不再读（LSP 的 exit），run 照样等还在跑的请求做完
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.fmt;
 import std.core.json;

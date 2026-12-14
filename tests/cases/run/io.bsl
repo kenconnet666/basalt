@@ -8,7 +8,7 @@
 // #output: ok   parse_int
 // #output: ok   parse_f64
 // #output: 6 passed
-import std.core.io;
+import std.io;
 import std.core.fmt;
 import std.core.mem;
 import std.core.testing;

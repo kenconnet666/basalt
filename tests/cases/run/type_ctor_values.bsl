@@ -3,7 +3,7 @@
 // 类型里的 error{ … } 别名能当返回类型（以前报 unknown type）
 // #output: clamp 3 0 | same true | Clamp(.{…})
 // #output: table 6 | tagged 10 7 true
-import std.core.io;
+import std.io;
 
 const Range = struct { lo: u32, hi: u32 };
 

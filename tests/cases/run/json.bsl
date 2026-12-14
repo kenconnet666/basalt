@@ -3,7 +3,7 @@
 // #output: text café 😀 "q"
 // #output: out {"name":"ada","age":36,"admin":true,"tags":["rust","c"],"note":null,"level":"high","score":9.5,"nums":[1,2,3],"retries":3}
 // #output: errors missing_field overflow syntax unknown_field
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.json;
 

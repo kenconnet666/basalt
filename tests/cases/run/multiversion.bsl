@@ -6,7 +6,7 @@
 // #output: picked the version this machine supports
 // #output: inline follows the version
 // #release
-import std.core.io;
+import std.io;
 
 @target(.{ "avx512f" })
 fn lanes_here() usize {

@@ -9,7 +9,7 @@
     try framing.write(w, .content_length, body);
 *//
 
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};

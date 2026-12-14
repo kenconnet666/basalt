@@ -3,7 +3,7 @@
 // #output: y 1 4 3 8
 // #output: z 1 3 1 50
 // #release
-import std.core.io;
+import std.io;
 
 const F4 = #Vector(4, f32);
 

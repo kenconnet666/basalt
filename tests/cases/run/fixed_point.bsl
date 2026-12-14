@@ -4,7 +4,7 @@
 // #output: precise 0.100006 2 7 2.5 0.5 -2 1.5 32
 // #output: u8 15.94 15.94 0.15001 -0.0625
 // #output: complex -6+24i 5 3-4i true
-import std.core.io;
+import std.io;
 import std.core.math;
 
 const Q16 = #Fixed(i32, 16);

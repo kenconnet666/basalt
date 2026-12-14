@@ -14,7 +14,7 @@ import ..load;
 import ..syntax.lexer;
 import ..syntax.lexer.{Diags};
 import ..syntax.parser;
-import std.core.io;
+import std.io;
 
 // 用例里的一条期望
 const Expect = struct {
@@ -237,7 +237,7 @@ fn match(expects: []Expect, line: u32, code: []const u8, message: []const u8) bo
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import std.core.log;
+import std.diag.log;
 
 const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0 };
 

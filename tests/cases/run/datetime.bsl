@@ -11,7 +11,7 @@
 // #output: bad syntax syntax syntax syntax syntax syntax
 // #output: leap 2024-02-29T00:00:00Z 2023 bad
 // #output: local ok
-import std.core.io;
+import std.io;
 import std.core.time;
 
 pub fn main() void {

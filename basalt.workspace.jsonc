@@ -4,6 +4,12 @@
 {
   "members": [
     "std/core",
+    "std/sys",
+    "std/heap",
+    "std/thread",
+    "std/io",
+    "std/diag",
+    "std/hooks",
     "std/jsonrpc",
     "std/lsp",
     "std/mcp",

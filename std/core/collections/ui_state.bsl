@@ -139,7 +139,7 @@ pub const Store = struct {
     }
 };
 
-import std.core.diag.testing;
+import std.core.testing;
 
 fn checkbox(ui: *Store, a: mem.Allocator, click: bool) !bool {
     const on = try ui.state(a, bool, false);

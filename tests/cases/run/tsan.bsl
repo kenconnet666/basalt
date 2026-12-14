@@ -4,7 +4,7 @@
 // #exit: 66
 // #output: ThreadSanitizer: data race
 // #output: tsan.bsl:13
-import std.core.thread;
+import std.thread;
 import std.core.mem;
 
 var counter: u32 = 0;

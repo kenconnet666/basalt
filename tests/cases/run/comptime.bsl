@@ -9,7 +9,7 @@
 // #output: flow: 10 tail ran 2
 // #output: chosen: true 0 4 true
 import builtin;
-import std.core.io;
+import std.io;
 
 // 编译期 if 选类型（同 Zig）：条件编译期就知道，只看选中的那支（另一支可以是别的平台才有的类型）；
 // 没开 --profile 时 Slot 是空的结构体，放在别的结构体里不占地方

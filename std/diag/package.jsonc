@@ -1,0 +1,10 @@
+// std.diag（docs/std.md 第 0.3 节）：日志、测试的运行器、基准、模糊测试；只能往下依赖
+{
+  "name": "std.diag",
+  "deps": {
+    "std.sys": { "path": "../sys" },
+    "std.heap": { "path": "../heap" },
+    "std.thread": { "path": "../thread" },
+    "std.io": { "path": "../io" },
+  },
+}

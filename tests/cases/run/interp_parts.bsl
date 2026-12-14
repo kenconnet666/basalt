@@ -5,7 +5,7 @@
 // #output: plain: 1 text | runtime: 1 hole basalt
 // #output: once: 1 2 calls 2
 // #output: pass: <a [b] c>
-import std.core.io;
+import std.io;
 import std.core.fmt;
 import std.core.mem;
 

@@ -9,10 +9,10 @@
 // #output: nan true true 1 -0
 // #output: each 2 5 8 32 35 | 0 1 4 9 100 | sum 55 batches 2 tail 3
 // #release
-import std.core.io;
+import std.io;
 import std.core.simd;
 import std.core.mem;
-import std.core.thread;
+import std.thread;
 import std.core.math;
 
 fn ftz_now() bool {

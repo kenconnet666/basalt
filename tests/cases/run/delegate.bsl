@@ -5,7 +5,7 @@
 // #output: tint: 7
 // #output: rect via iface: 10 24
 // #output: area via default: 240
-import std.core.io;
+import std.io;
 
 const Rect = struct { w: f32, h: f32 };
 

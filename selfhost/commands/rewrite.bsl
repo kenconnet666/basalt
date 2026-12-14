@@ -11,8 +11,9 @@
 *//
 
 import std.core.mem;
+import std.core.text.{Edits};
 import std.core.fmt;
-import std.core.io;
+import std.io;
 import std.core.collections.{List};
 import ..syntax.format;
 import ..load;
@@ -117,13 +118,10 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             keep.push(al, e).!;
         }
         if (keep.items.len == 0) continue;
-        var text: []const u8 = f.text;
-        var i = keep.items.len;
-        while (i > 0) {
-            i -= 1;
-            const e = keep.items[i];
-            text = fmt.alloc_print(al, $"{text[0..e.begin]}{e.text}{text[e.end..]}").!;
-        }
+        var ed = Edits.init(f.text); // 一次套上（排好、不重叠的）
+        defer ed.deinit(al);
+        for (keep.items) |e| ed.replace(al, e.begin, e.end, e.text).!;
+        const text = ed.apply(al).!;
         files += 1;
         applied += keep.items.len;
         const shown = io.path.display(al, f.path).!;
@@ -237,7 +235,7 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const before =
-        \\import std.core.io;
+        \\import std.io;
         \\import std.core.{List, mem};
         \\
         \\fn one() u32 {

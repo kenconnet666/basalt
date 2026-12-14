@@ -6,7 +6,7 @@
 // #output: write {"kind":"circle","r":2} {"kind":"empty"} 7
 // #output: errors missing_field wrong_type
 // #output: union_init square 9
-import std.core.io;
+import std.io;
 import std.core.mem;
 import std.core.json;
 import std.core.collections.List;

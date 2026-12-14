@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 种子：编 selfhost/ 用的上一版 basalt（同 tools/seed.ps1；docs/compiler.md 第 3 节）。
-# 放在工具链的目录里：$BASALT_TOOLCHAIN_DIR/seed，没设时 ~/.local/share/basalt/toolchain/seed（basalt 和旁边的 libbasalt.so）；
+# 放在工具链的目录里：$BASALT_TOOLCHAIN_DIR/seed，没设时 ${XDG_DATA_HOME:-~/.local/share}/basalt/toolchain/seed（basalt 和旁边的 libbasalt.so）；
 # 发布的种子在 GitHub Releases，版本和 SHA-256 记在 tools/seed.txt，build.sh 没有种子时按它下载。
 #   tools/seed.sh --print                打出种子的目录
 #   tools/seed.sh --download             按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上
@@ -9,7 +9,7 @@
 # 种子里的 basalt 是编译器本体（有 basalt-core 时拷它）：只拿来编第一级，不要小客户端和常驻进程
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-dir="${BASALT_TOOLCHAIN_DIR:-$HOME/.local/share/basalt/toolchain}/seed"
+dir="${BASALT_TOOLCHAIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/basalt/toolchain}/seed"
 repo=kenconnet666/basalt
 
 install_seed() { # $1：放好了的目录，换成种子
