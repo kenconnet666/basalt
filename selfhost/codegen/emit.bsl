@@ -461,7 +461,7 @@ pub const Emitter = struct {
                 .f32 => self.api.float_type_in_context(self.ctx),
                 .f64 => self.api.double_type_in_context(self.ctx),
                 .f80 => blk: { // x87 的 80 位：只有 x86 有（类型比较 T == f80 照常能写，碰到这个类型的值才报）
-                    if (self.opts.platform.arch != .x86_64) self.not_on_target("f80 (x87's 80-bit float) exists only on x86_64; use f64 or f128");
+                    if (!self.opts.platform.is_x86()) self.not_on_target("f80 (x87's 80-bit float) exists only on x86_64; use f64 or f128");
                     break :blk self.api.x86_fp80_type_in_context(self.ctx);
                 },
                 .f128 => self.api.fp128_type_in_context(self.ctx),
@@ -2312,14 +2312,19 @@ const abi_c =
     \\struct Arr { float a[3]; };
     \\struct Ptrs { void *p; void *q; };
     \\struct Pk { unsigned char a; int b; } __attribute__((packed));
-    \\struct Slice { void *ptr; unsigned long long len; };
+    \\struct Slice { void *ptr; __SIZE_TYPE__ len; }; // 切片的长度是 usize（size_t）
     \\struct Value { unsigned char tag; union { long long v0; struct Slice v1; } payload; };
     \\struct Small { unsigned char tag; union { int v0; float v1; } payload; };
     \\struct BE { _Bool a; unsigned char b; unsigned short c; };
     \\struct Opt { int value; unsigned char has; };
     \\struct EU { int value; unsigned short err; };
     \\unsigned char c_ints(_Bool a, signed char b, unsigned short c, short d, unsigned int e, long long f);
-    \\__int128 c_i128(__int128 a, unsigned __int128 b);
+    \\#ifdef __SIZEOF_INT128__
+    \\typedef __int128 i128; typedef unsigned __int128 u128;
+    \\#else
+    \\typedef _BitInt(128) i128; typedef unsigned _BitInt(128) u128; // 32 位的目标没有 __int128：basalt 的 i128 照 _BitInt(128) 的传法
+    \\#endif
+    \\i128 c_i128(i128 a, u128 b);
     \\float c_floats(float a, double b);
     \\struct S1 c_s1(struct S1 a);
     \\struct S3 c_s3(struct S3 a);
@@ -2487,7 +2492,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64、i386、Win32）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2507,6 +2512,8 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         .{ .arch = .powerpc64le, .os = .linux },
         .{ .arch = .s390x, .os = .linux },
         .{ .arch = .mips64el, .os = .linux },
+        .{ .arch = .i686, .os = .linux },
+        .{ .arch = .i686, .os = .windows },
     };
     const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
     var bad: usize = 0;
@@ -2547,8 +2554,16 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
         defer api.dispose_target_data(td);
         var e = Emitter.init(api, a, &cs.w, m, td, .{ .platform = t });
         defer e.deinit();
+        const lay = t.layout();
         for (cs.w.functions.items) |f| {
             if (f.unit != 0 or !f.is_extern) continue;
+            // sema 自己的布局（编译期的 #size_of 用）和这个目标的 DataLayout 对得上
+            for (f.ty.?.data.function.params) |pt| {
+                if (types.type_size(&lay, pt) != e.size_of(pt) or types.type_align(&lay, pt) != e.align_of(pt)) {
+                    io.println($"{t.name()} {f.symbol}: {types.type_key(e.names.allocator(), pt)} is {types.type_size(&lay, pt)} / {types.type_align(&lay, pt)} in sema, {e.size_of(pt)} / {e.align_of(pt)} in LLVM");
+                    bad += 1;
+                }
+            }
             var mine: List(u8) = .{};
             defer mine.deinit(e.names.allocator());
             const low = cabi.lower(&e, f.ty.?, f.variadic) orelse {

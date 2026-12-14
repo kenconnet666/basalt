@@ -211,7 +211,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
     }
     // AES 的一轮加密 / 最后一轮 / 解密的 / 逆 MixColumns / 密钥扩展的辅助，都是 #Vector(2, u64)，照 x86 的 AES-NI 的意思：
     // x86 是 AES-NI，aarch64 是 ARMv8 的加密扩展（AESE / AESMC / AESD / AESIMC 拼出同样的结果；2026-12-13 加的，都是硬件、常数时间）
-    if (name.starts_with("aes_") and b.x.c.w.opts.target.arch != .x86_64 and b.x.c.w.opts.target.arch != .aarch64) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里、LoongArch 没有：只有 x86 / aarch64 有
+    if (name.starts_with("aes_") and !b.x.c.w.opts.target.is_x86() and b.x.c.w.opts.target.arch != .aarch64) { // riscv64 的标量加密扩展（Zkn）不在 RV64GC 里、LoongArch 没有：只有 x86 / aarch64 有
         rep(b, "S033", n.span, $"'#{name}' needs AES instructions (x86 AES-NI or the ARMv8 crypto extension), and the target is {b.x.c.w.opts.target.name()}");
         return error_expr(b, s);
     }
@@ -375,7 +375,7 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
             // f128 的这些都是调 C 库的 sqrtf128 / sinf128 这类（LLVM 不自己展开）：只有 glibc 有（platform.Target.has_quad_math）
             const t = b.x.c.w.opts.target;
             if (!t.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
-                const instead = if (t.arch == .x86_64) "f80 or f64" else "f64";
+                const instead = if (t.is_x86()) "f80 or f64" else "f64";
                 rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.os_label()} doesn't have (glibc does); compute in {instead}");
                 return error_expr(b, s);
             }
@@ -810,7 +810,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
         const arch = b.x.c.w.opts.target.arch;
         if (!cpu_feature_known(arch, a.data.str)) {
             const names = switch (arch) {
-                .x86_64 => "the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …",
+                .x86_64, .i686 => "the names of clang's __builtin_cpu_supports: sse4.2, avx2, bmi2, avx512f, x86-64-v4 …",
                 .aarch64 => "neon, aes, sha2, crc, lse, dotprod, sve, sve2, i8mm, bf16 …",
                 .riscv64 => "m, a, f, d, c, v, zba, zbb, zbs …",
                 .loongarch64 => "f, d, lsx, lasx, lbt, lvz, ual, frecipe …",
@@ -841,7 +841,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
 // 不交给 LLVM（选不了指令时 LLVM 会中止整个进程）。分平台的代码写在 if (builtin.arch == "…") 里：编译期就定，另一支不查
 fn arch_only(b: *Body, name: []const u8, arch: platform.Arch, at: ast.Span) bool {
     const t = b.x.c.w.opts.target;
-    if (t.arch == arch) return true;
+    if (t.arch == arch or (arch == .x86_64 and t.is_x86())) return true; // x86 的内建 i686 上也有
     const want = (platform.Target{ .arch, .os = t.os }).arch_name();
     rep(b, "S033", at, $"'#{name}' is {want}-only, and the target is {t.name()} (put it under 'if (builtin.arch == \"{want}\")')");
     return false;
@@ -863,7 +863,7 @@ pub fn cpu_level(b: *Body) platform.Cpu {
 // #cpu_supports、@target(.{ … }) 认的特性名：按架构
 pub fn cpu_feature_known(arch: platform.Arch, name: []const u8) bool {
     return switch (arch) {
-        .x86_64 => cpu_features[0..].contains(name),
+        .x86_64, .i686 => cpu_features[0..].contains(name),
         .aarch64 => arm_features[0..].contains(name),
         .riscv64 => riscv_features[0..].contains(name),
         .loongarch64 => loongarch_features[0..].contains(name),

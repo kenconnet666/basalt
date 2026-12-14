@@ -1324,7 +1324,7 @@ fn int_align(lay: *const platform.Layout, bits: u64) u64 {
     const bytes = (bits + 7) / 8;
     var al: u64 = 1;
     while (al < bytes and al < 16) al *= 2;
-    return if (al == 8) lay.i64_align else al;
+    return if (al == 8) lay.i64_align else if (al == 16) lay.i128_align else al;
 }
 
 // GPU 缓冲按 GLSL 的规则排，和宿主的目标无关：标量照自然对齐（64 位目标的那一套）
@@ -1466,7 +1466,7 @@ pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
             const raw = type_size(lay, v.elem) * v.len;
             var al: u64 = 1;
             while (al < raw) al *= 2;
-            break :blk al;
+            break :blk if (raw == 16) lay.v128_align else al; // 正好 128 位的按目标（s390x 的 v128:64）；<3 x f32> 这类按自然对齐
         },
         .enum_ => |e| type_align(lay, e.tag.?),
         .error_set => 2,
