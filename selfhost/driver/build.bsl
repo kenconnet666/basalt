@@ -199,6 +199,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     p.tests = opts.tests or opts.benches or fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
     p.test_runner = opts.tests;
     p.bench_runner = opts.benches;
+    p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
     p.c_reader = &reader;
     tr.begin(al, "load", input);
     const loaded = p.load(input);

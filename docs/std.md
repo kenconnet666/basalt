@@ -626,6 +626,11 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 `arg` / `norm` / `exp` / `sqrt`（主值）/ `from_polar`；除法用 Smith 的算法；乘法照公式（自己定的：不做 C99 附录 G 对无穷、NaN 的修正）；写出来是 `3+4i`。
 二进制定点 `#Fixed` 是语言内建的（syntax.md 第 2 节），`std/core/math/fixed.bsl` 只管写出来（最短的、读回来一样的十进制）。
 
+f128 的软件实现（`std/core/math/soft_f128.bsl`，2026-12-13）：加减乘除、比较、和 f16 / bf16 / f32 / f64 / 整数互转、整数次幂，照 compiler-rt 的
+`fp_*_impl` 按位算（除法用逐位的长除法），向最近的偶数舍入；在 x86_64 上和 C 运行时自带的逐位对拍。`soft_f128_abi.bsl` 用它导出 LLVM 调的
+`__addtf3` 这些：只在 C 运行时不带的目标（aarch64 的 macOS、Windows）上、源码里有 f128 时由装模块读进来（同十进制读 decimal.bsl），
+别的目标上用自带的。f128 的数学函数（`#sqrt` 这类）照旧只在有四精度 libm 的 Linux、安卓上有（`Target.has_quad_math`）。
+
 `std.core.decimal`（数的类型 ③，`std/core/math/decimal.bsl`）：内建十进制 `d64` / `d128` / `d256` / `d512` 的实现（syntax.md 第 2 节）。样子和运算的规矩写在文件头（自己定的：
 系数 + 7 位小数位数 + 符号，规矩照 C# 的 decimal——加减取大的小数位数、乘法精确、除法精确时取最短不然占满有效数字，装不下从末尾去掉最少的几位、只舍入一次）。
 全是泛型：`*_bits(U, …)` 按位模式算（`U` 是同样宽的 `uN`），`add(a, b)` 这些按类型的把值 `#bit_cast` 过去再拿回来；`f64` → 十进制取 `f64` 读回来一样的最短写法
