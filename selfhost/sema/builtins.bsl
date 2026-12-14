@@ -319,6 +319,15 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         }
         if (!unify(b, &a, &c, s)) return error_expr(b, s);
         if (a.ty.is_untyped()) {
+            // 两边都是常数的整数（#max(16, #lanes(u8))）：编译期算出来，结果还是没定类型的常数（同 Zig 的 @max 对 comptime_int）
+            if (floats and a.ty.data == .untyped_int and c.ty.data == .untyped_int) {
+                if (const_int(ct_known(a))) |x| {
+                    if (const_int(ct_known(c))) |y| {
+                        const v = if (name == "min") #min(x, y) else #max(x, y);
+                        return mk(b, tt.untyped_int_t, s, .{ .int = v });
+                    }
+                }
+            }
             rep(b, "S006", s, $"give one of the literals a type before '#{name}': '{n_text(b, args[0].span)} as i32'");
             return error_expr(b, s);
         }

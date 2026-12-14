@@ -778,7 +778,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `#where (x < z) { y = -x; } else { y = x * 2; }` | 向量掩码上的分支（用户 2026-12-11 定，同 Fortran 的 `WHERE`）：两个块都跑，块里给向量的赋值只写掩码是 true（`else` 块里是 false）的分量——就是 `y = #select(m, 新的, y)`，复合赋值一样；套着的 `#where` 和外层的掩码与起来。块里只收给向量的赋值、局部常量和套着的 `#where`（每个分量都在跑，`return` / `break` 会把一部分分量甩下，S002）。等价的 C 是一串 `select` |
 | `#bitmask(m)` | bool 向量（比较的结果）→ `uN`，第 i 个分量是第 i 位（`bitcast <N x i1>`，x86 上选成 `vpmovmskb` 这类；大端的目标上 bitcast 把第 0 个分量放在最高位，先把分量倒过来；同 Zig 把 `@Vector(N, bool)` `@bitCast` 成 `uN`；第十一批移植 rope 时加的） |
 | `#reduce_add` / `_mul` / `_min` / `_max` / `_and` / `_or` / `_xor` | `llvm.vector.reduce.*`；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 `#min`；and / or / xor 接整数和 bool |
-| 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播 |
+| 整数的 `#min` / `#max` / `#abs`、`+\|` / `-\|` | `llvm.smin` / `smax` / `abs` / `sadd.sat` / `ssub.sat`（无符号的是 `u` 开头那组）；向量逐个分量，另一边是标量时广播。两边都是没定类型的常数时（`#max(16, #lanes(u8))`）编译期算出来、还是没定类型的常数，能当数组、向量的长度 |
 | 浮点的 `#min` / `#max` | `llvm.minimumnum` / `maximumnum`（有 NaN 时取不是 NaN 的那个） |
 | `#sqrt(v)`、`#fma(a, b, c)`、`#floor(v)`、`#ceil(v)`、`#trunc(v)`、`#round(v)` | `llvm.sqrt` / `fma` / `floor` / `ceil` / `trunc` / `round`（远离 0）；标量的第五批做了（没写类型的字面量是 `f64`，整数要先 `as`；两个参数的 `#trunc(T, x)` 是整数截断） |
 | `#sin` `#cos` `#tan` `#asin` `#acos` `#atan` `#exp` `#exp2` `#log` `#log2` `#log10`（一个参数）、`#atan2(y, x)`、`#pow(x, y)` | `llvm.sin` 这些（第十三批，自己定的：同上面几个当内建，标量和向量一样写；底下是 libm，Linux 链 `-lm`、Windows 是 UCRT 的）；类型规矩同 `#sqrt`；编译期按 C++ 的 `<cmath>` 算 |

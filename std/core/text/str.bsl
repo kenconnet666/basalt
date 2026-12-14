@@ -17,6 +17,7 @@
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.regex;
+import std.core.collections.slice;
 
 // 去掉两头的 ASCII 空白
 pub fn trim(s: []const u8) []const u8 {
@@ -76,11 +77,10 @@ pub fn index_of(s: []const u8, needle: []const u8) ?usize {
 }
 
 // 一个字节第一次出现的位置（字符字面量 '=' 是没定类型的整数，单独一个函数：同 Go 的 IndexByte）
+// 按向量比（std.core.collections.slice 的 index_of）。写全名：字节切片的方法先找这个模块（s.index_of 是找一段），会找到别的函数
+@allow(.style)
 pub fn index_of_byte(s: []const u8, c: u8) ?usize {
-    for (s, 0..) |b, i| {
-        if (b == c) return i;
-    }
-    return null;
+    return slice.index_of(s, c);
 }
 
 // 最后一次出现的位置

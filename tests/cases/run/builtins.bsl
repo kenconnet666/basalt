@@ -6,10 +6,11 @@
 // #output: trunc: 52 ptr ok likely
 // #output: bits: 3 28 4 64 1 8
 // #output: minmax: -2 9 1.5 200
+// #output: minmax const: 16 true 3
 // #output: builtin: true true
 // #output: bit_cast: 3fc00000 3f800000 2 1.5
 // #output: layout: true true true 5 5 32
-// #output: src: 29 where_am_i true
+// #output: src: 30 where_am_i true
 // #output: math: 1.4142 3 -3 -2 3 7.00 1.5 2.0 -2 2.5
 import std.io;
 import builtin;
@@ -67,6 +68,10 @@ pub fn main() void {
     io.println($"bits: {#ctz(8 as u32)} {#clz(9 as u32)} {#pop_count(0xf0 as u8)} {#ctz(0 as u64)} {#clz(0x7f as u8)} {#pop_count(-1 as i8)}");
 
     io.println($"minmax: {#min(-2 as i32, 5)} {#max(y, 9)} {#min(1.5 as f64, 2.5)} {#max(m, 7)}");
+    // 两边都是常数：编译期算出来，结果还是没定类型的常数（能当 #Vector 的长度）
+    const scan = #max(16, #min(8, 4));
+    const Wide = #Vector(#max(4, #lanes(u8)), u8);
+    io.println($"minmax const: {#max(scan, 2) as u32} {#size_of(Wide) >= 16} {#min(3, 7) as u8}");
     io.println($"builtin: {builtin.arch.len != 0} {#tag_name(builtin.os).len != 0}"); // 编译期常量（import builtin；架构是名字、系统按 #tag_name 看：别的架构、系统也是 true）
 
     const f: f32 = 1.5;

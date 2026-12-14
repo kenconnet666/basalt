@@ -352,6 +352,10 @@ pub const Parser = struct {
         return self.s[start..self.i];
     }
 
+    // 扫字符串时一段几个字节：目标的向量宽度，至少 16
+    const scan: usize = if (#lanes(u8) > 16) #lanes(u8) else 16;
+    const ScanV = #Vector(scan, u8);
+
     // 一个字符串（去掉引号、转义展开），从 a 分配
     fn string(self: *Parser) Error![]u8 {
         if (self.peek() != '"') return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.wrong_type);
@@ -359,19 +363,20 @@ pub const Parser = struct {
         var out: collections.List(u8) = .{};
         errdefer out.deinit(self.a);
         while (true) {
-            // 普通的字节成段地找、整段拷：一次看 32 个（引号、反斜杠、控制字符是要停的），剩下不到 32 个的一个个看
+            // 普通的字节成段地找、整段拷：一次看一个向量寄存器（scan 个：SSE / NEON 16、AVX2 32、AVX-512 64；没有 SIMD 的目标也按 16
+            // 一段，LLVM 拆成几个字比），引号、反斜杠、控制字符是要停的；剩下不到一段的一个个看
             const start = self.i;
             var j = self.i;
             var found = false;
-            while (!found and j + 32 <= self.s.len) {
-                const v = #load(#Vector(32, u8), self.s[j..]);
-                const stop = (v == #splat(#Vector(32, u8), '"')) | (v == #splat(#Vector(32, u8), '\\')) | (v < #splat(#Vector(32, u8), 0x20));
+            while (!found and j + scan <= self.s.len) {
+                const v = #load(ScanV, self.s[j..]);
+                const stop = (v == #splat(ScanV, '"')) | (v == #splat(ScanV, '\\')) | (v < #splat(ScanV, 0x20));
                 const m = #bitmask(stop);
                 if (m != 0) {
                     j += #ctz(m) as usize;
                     found = true;
                 } else {
-                    j += 32;
+                    j += scan;
                 }
             }
             if (!found) {
