@@ -1313,10 +1313,10 @@ fn mem_number(v: json.Value) ?u64 {
     var unit: u64 = 1;
     if (t.ends_with("K") or t.ends_with("k")) {
         unit = 1024;
-        t = t[0 .. ^1];
+        t = t[0..^1];
     } else if (t.ends_with("M") or t.ends_with("m")) {
         unit = 1024 * 1024;
-        t = t[0 .. ^1];
+        t = t[0..^1];
     }
     const hex = t.starts_with("0x") or t.starts_with("0X");
     const n = fmt.parse_int(u64, if (hex) t[2..] else t, if (hex) 16 else 10) catch return null;
