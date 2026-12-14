@@ -12,10 +12,11 @@ GPU 的计算核（syntax.md 第 19.2 节，用户 2026-12-14 定做 SPIR-V 计�
         const l = gpu.local_id().x;
         tile[l] = src[i];
         gpu.barrier();
-        if (i < out.len) out[i] = tile[63 - l] * 2;
+        out[i] = tile[63 - l] * 2;
     }
 
-缓冲参数按先后是描述符集 0 的绑定 0、1、2……；b[i] 读写一个元素（不能取地址：Vulkan 的 SPIR-V 是逻辑寻址），b.len 是元素个数。
+缓冲参数按先后是描述符集 0 的绑定 0、1、2……；b[i] 读写一个元素（不能取地址：Vulkan 的 SPIR-V 是逻辑寻址）。
+缓冲的长度还取不到（LLVM 23 的 SPIR-V 后端不出 OpArrayLength），下发的大小正好是元素个数的倍数，或者把个数当参数传。
 *//
 
 // 只读的存储缓冲（描述符的类型 STORAGE_BUFFER）：元素是数、向量、数组、@layout(.std430) / .scalar 的结构体

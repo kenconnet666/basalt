@@ -2741,7 +2741,7 @@ pub fn reverse_scale(out: gpu.RwBuffer(f32), src: gpu.Buffer(f32), k: f32) void 
     const l = gpu.local_id().x;
     tile[l] = src[i];
     gpu.barrier();                               // 工作组里的都到这里、共享内存的写都看得见
-    if (i < out.len) out[i] = tile[63 - l] * k;
+    out[i] = tile[63 - l] * k;
 }
 
 // 宿主（普通的 basalt 程序）
@@ -2756,7 +2756,7 @@ try kern.dispatch(n / 64, .{ out_buf, src_buf, 2.0 });
 | 参数 `gpu.Buffer(T)` / `gpu.RwBuffer(T)` | 存储缓冲：按参数的先后是描述符集 0 的绑定 0、1、2……；值是句柄 `target("spirv.VulkanBuffer", [0 x T], 12, 0 / 1)`（`llvm.spv.resource.handlefrombinding`），能当值传给别的函数 |
 | 别的参数（数、向量、结构体） | 一个 push constant 块，字段按参数的先后、std430 的布局 |
 | `b[i]`、`b[i] = v` | `llvm.spv.resource.getpointer`（StorageBuffer，addrspace(11)）+ load / store；不能取地址（`&b[i]` 报错：Vulkan 的 SPIR-V 是逻辑寻址，指针不能存、不能乱指） |
-| `b.len` | 元素个数（`llvm.spv.resource.getdimensions.x`，即 `OpArrayLength`；同切片写成字段） |
+| `b.len` | 还没有：LLVM 23.1.7 的 SPIR-V 后端只定义了 `OpArrayLength`、不生成它（`getdimensions` 是给图像的，2026-12-14 试过选不出指令），个数当参数传（等 push constant）；检查时报清楚 |
 | `@shared var x: T = undefined;`（模块里，只在 GPU 的模块） | addrspace(3)（Workgroup）的全局变量；下标照常，同样不能取地址 |
 | `gpu.global_id()` / `local_id()` / `group_id()` / `num_groups()` | `#Vector(3, u32)`：`llvm.spv.thread.id` / `thread.id.in.group` / `group.id` / `num.workgroups` |
 | `gpu.barrier()` | `llvm.spv.group.memory.barrier.with.group.sync`（执行和工作组内存一起） |

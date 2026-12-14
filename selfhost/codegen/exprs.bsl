@@ -398,11 +398,6 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         },
         .addr_of => |p| return .{ .a = place(e, p) },
         .len => |b| {
-            if (b.ty.data == .gpu_buffer) { // 缓冲的元素个数（OpArrayLength）
-                const h = value(e, b).a.?;
-                const n = e.call_intrinsic("llvm.spv.resource.getdimensions.x", &.{e.api.type_of(h)}, &.{h}); // 只按句柄的类型重载
-                return .{ .a = e.api.build_z_ext(e.b, n, e.usize_t(), "") };
-            }
             if (b.ty.data == .array) {
                 if (!is_place(b)) _ = emit(e, b); // 有副作用的照算
                 return .{ .a = e.usize_const(b.ty.data.array.len) };

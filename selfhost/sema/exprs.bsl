@@ -1611,9 +1611,12 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             }
             return error_expr(b, span);
         },
-        .gpu_buffer => { // b.len：元素个数（syntax.md 第 19.2 节）
-            if (name == "len") return mk(b, b.tt().usize_t(), span, .{ .len = base });
-            rep(b, "S012", name_span, $"{tname(b, t)} has only 'len'");
+        .gpu_buffer => { // 缓冲没有字段（syntax.md 第 19.2 节）：长度 LLVM 23 的 SPIR-V 后端还取不到（不出 OpArrayLength），当参数传
+            if (name == "len") {
+                rep(b, "S012", name_span, $"a GPU buffer's length isn't available yet (LLVM's SPIR-V backend doesn't emit OpArrayLength): pass the count as a parameter");
+            } else {
+                rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'");
+            }
             return error_expr(b, span);
         },
         .slice, .array => {
