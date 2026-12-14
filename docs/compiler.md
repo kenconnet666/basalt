@@ -88,7 +88,9 @@ editors/       VS Code 和 JetBrains 插件（第九批）
   能用 llvm-c 的不往这里加；入口都是 `include/basalt.h` 里的 C 函数（返回的字符串用 `bs_free` 放）。
 - **生成的 IR 先过 `verifyModule`**：生成器的 bug 变成一条报错，不带进后端里崩（daemon.md 第 2.2 节）。
 - **一个模块一个 LLVM 模块、一个目标文件**，线程并行生成（各自的 `LLVMContext` 和 `TargetMachine`，检查完的 World 只读）。链接：只有别的模块用到的（检查时标 `used_outside`）、
-  `extern` / `export` 的是外部链接，其余 internal，优化器能内联、删掉没用到的；跨模块的内联靠 release 档的 ThinLTO。依赖包里的 `export fn` 只在它的模块有人要时当根（build.md 第 4 节）。
+  `extern` / `export` 的是外部链接，其余 internal，优化器能内联、删掉没用到的；跨模块的内联靠 release 档的 ThinLTO。
+  外部链接里我们自己的（不是 `extern` 的 C 名字、不是 `export` 导出的名字）标 hidden（同 `-fvisibility=hidden`；LLVM 当它在这个产物里，调用不经 PLT、取地址不经 GOT，
+  ppc64le 上同模块的调用共用 TOC，编出的动态库也不导出它们；热重载、测试的 JIT 要按名字找，照旧；Windows 的 COFF 不用。自己定的，2026-12-14）。依赖包里的 `export fn` 只在它的模块有人要时当根（build.md 第 4 节）。
 - **类型在 IR 里的样子和 basalt 之间的调用约定**：整数 `iN`（内存里扩到整字节）、`bool` 是 `i1`（内存里 `i8`）、枚举就是它的标签整数、切片 `{ ptr, i64 }`、
   结构体 / 数组是命名的结构体 / 数组；带标签的联合是 `{ 标签, 载荷 }`，载荷放对齐要求最高的变体的类型、再补到最大的载荷（同 clang 放 C 的 union），
   读写载荷在第 1 个字段的地址上按变体自己的类型；含联合的常量按 DataLayout 拼成 packed 的结构体。
