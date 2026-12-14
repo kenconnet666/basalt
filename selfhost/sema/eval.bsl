@@ -873,6 +873,24 @@ const Interp = struct {
         const x = wrap(l.int, bits, sg);
         const lo = lo_of(bits, sg);
         const hi = hi_of(bits, sg);
+        // 整数的 **：指数是另一个类型（无符号），按它的数值算；平方只在后面还有位时做，溢出同 *
+        if (op == .pow) {
+            var acc: i512 = 1;
+            var p = x;
+            var k = r.int;
+            while (true) {
+                if (k & 1 != 0) {
+                    const v = #checked_mul(acc, p);
+                    if (v == null or v.? < lo or v.? > hi) return self.overflow(t, s);
+                    acc = v.?;
+                }
+                k >>= 1;
+                if (k == 0) return .{ .int = acc };
+                const q = #checked_mul(p, p);
+                if (q == null or q.? < lo or q.? > hi) return self.overflow(t, s);
+                p = q.?;
+            }
+        }
         // 移位的位数是另一个类型：按它的数值算
         if (op == .shl or op == .shr or op == .shl_sat) {
             const n = r.int;
@@ -935,11 +953,13 @@ const Interp = struct {
             .bxor => z = x ^ y,
             else => {},
         }
-        if (ov) {
-            self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}").!);
-            return .undef;
-        }
+        if (ov) return self.overflow(t, s);
         return .{ .int = z };
+    }
+
+    fn overflow(self: *Interp, t: *Type, s: Span) Val {
+        self.failf(s, fmt.alloc_print(self.a, $"integer overflow in {self.tname(t)}").!);
+        return .undef;
     }
 
     fn wide(self: *Interp, t: *Type, s: Span) Val {
@@ -1306,6 +1326,13 @@ const Interp = struct {
                 const x = fit(v[0].int, t);
                 if (x >= 0 or x == i512_min) return .{ .int = x };
                 return .{ .int = fit(-x, t) }; // 最小的负数回绕成它自己（同 llvm.abs）
+            },
+            .powi => { // x ** n：按 pow 算（运行时的 llvm.powi 是连乘，可能差最后一位）
+                if (v[0] != .float or v[1] != .int) return .undef;
+                const k = kind_of(t0.?);
+                if (!k.fits_f64()) return self.wide_float(t0.?, s);
+                var pv = [_]Val{ v[0], .{ .float = (#trunc(i32, v[1].int)) as f64 } };
+                return .{ .float = float_fn(.pow, &pv, k) };
             },
             .sqrt, .floor, .ceil, .trunc, .round, .fma, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10, .atan2, .pow => {
                 for (v) |x| {

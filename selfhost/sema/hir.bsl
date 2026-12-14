@@ -138,7 +138,7 @@ pub const Expr = struct {
     data: ExprData,
 };
 
-pub const BinOp = enum { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat, shl_sat };
+pub const BinOp = enum { add, sub, mul, div, rem, add_wrap, sub_wrap, mul_wrap, band, bor, bxor, shl, shr, add_sat, sub_sat, mul_sat, shl_sat, pow }; // pow：整数的 **（指数是无符号整数，类型可以和底数不一样）
 pub const UnOp = enum { neg, neg_wrap, not, bnot };
 pub const CmpOp = enum { eq, ne, lt, le, gt, ge };
 
@@ -202,6 +202,7 @@ pub const Intr = enum {
     min, max, abs,
     sqrt, floor, ceil, trunc, round, fma,
     sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
+    powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
     cpu_supports, read_mxcsr, write_mxcsr, read_fpcr, write_fpcr,
     black_box,
     atomic_load, atomic_store, atomic_rmw,

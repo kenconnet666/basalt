@@ -125,7 +125,12 @@ fn collect(c: *Checker) void {
             },
             .fn_decl => |f| {
                 if (f.is_test and !opts.tests) continue;
-                add_symbol(c, false, f.name, c.at(f.name_span), .{ .name = f.name, .kind = .fn_, .decl = n, .is_pub = f.is_pub, .generic = is_generic_fn(f) });
+                const sym = Symbol{ .name = f.name, .kind = .fn_, .decl = n, .is_pub = f.is_pub, .generic = is_generic_fn(f) };
+                if (is_operator_name(f.name) and symbol_op(f.name[8..])) {
+                    add_op(c, .{ ..sym, .span = c.at(f.name_span) });
+                } else {
+                    add_symbol(c, false, f.name, c.at(f.name_span), sym);
+                }
             },
             .import_decl => |imp| import_one(c, n, imp),
             .comptime_expr => c.ct_decls.push(c.al(), n).!,
@@ -303,6 +308,14 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
         }
         for (imp.items) |item| {
             const at = c.at(item.span);
+            if (is_operator_name(item.name)) { // import sets.{operator∪}：用到 ∪ 时也到那个模块的运算符里挑
+                if (in_auto) {
+                    c.err("S023", at, "operators are imported by each file ('auto import' doesn't bring them in)");
+                    continue;
+                }
+                add_op(c, .{ ..base, .name = item.name, .kind = .alias, .unit = target.unit, .member = item.name, .span = at });
+                continue;
+            }
             add_symbol(c, in_auto, item.name, at, .{ ..base, .kind = .alias, .unit = target.unit, .member = item.name, .span = at });
         }
         return;
@@ -318,6 +331,16 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
 pub fn bound_name(imp: *const ast.Import) []const u8 {
     if (imp.alias.len != 0) return imp.alias;
     return if (imp.path.len == 0) "" else imp.path[^1];
+}
+
+// 模块里写的运算符函数、import 进来的运算符：不进名字表（同一个运算符按参数的类型能写几份、几个模块的能一起 import），登记在 ops
+fn add_op(c: *Checker, given: Symbol) void {
+    var s = given;
+    s.owner = c.unit;
+    s.op = true;
+    if (c.ops.get_ptr(s.name) == null) c.ops.put(c.al(), s.name, .{}).!;
+    c.ops.get_ptr(s.name).?.push(c.al(), c.symbols.items.len as u32).!;
+    c.symbols.push(c.al(), s).!;
 }
 
 // 登记一个名字（in_auto：index.bsl 的 auto import 那一份）；重名报 S003，附注指到先登记的那个
