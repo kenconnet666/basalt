@@ -212,6 +212,10 @@ jobs:
           sudo security authorizationdb write system.privilege.taskport allow
       - name: 构建、测试
         run: bash build.sh debug --test
+      # 被信号杀掉、自己没来得及打调用栈的（selfhost 的测试偶发 SIGILL）：打出系统的崩溃报告
+      - name: 崩溃报告（失败时）
+        if: failure()
+        run: python3 tools/mac_crash.py 120
 
   # 安卓的探路（用户 2026-12-13 定）：Linux 内核 + Bionic；编 C、链接用 GitHub 的 Linux 机器上预装的 NDK（ANDROID_NDK_LATEST_HOME）。
   # aarch64 的用例只编、只链；x86_64 的在模拟器里跑（KVM，tools/android_run.sh 经 adb 推上去）。移植中：不挡 CI

@@ -2687,43 +2687,52 @@ test "生成：@target 的分派、循环的属性、含联合的常量、#hash"
     var j = try TestJit.open(a);
     defer j.deinit(a);
     j.keep_ir = true;
-    const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "misc",
-        \\const Shape = union(enum) { dot, square: i32, rect: struct { w: i32, h: i32 } };
-        \\
-        \\const shapes = [_]Shape{ .{ .square = 3 }, .dot, .{ .rect = .{ .w = 2, .h = 5 } } };
-        \\var picked: ?Shape = .{ .square = 4 };
-        \\
-        \\@target(.{ "avx512f", "avx2" })
-        \\fn scale(x: i32) i32 {
-        \\    return x * 3;
-        \\}
-        \\
-        \\fn area(s: Shape) i32 {
-        \\    return switch (s) {
-        \\        .dot => 0,
-        \\        .square => |n| n * n,
-        \\        .rect => |r| r.w * r.h,
-        \\    };
-        \\}
-        \\
-        \\pub fn misc(k: i32) i64 {
-        \\    var t: i64 = scale(k); // 分派挑哪个版本结果都一样
-        \\    @unroll(4)
-        \\    for (shapes) |sh| t += area(sh) * 10;
-        \\    if (picked) |p| t += area(p) * 1000;
-        \\    const h1 = #hash(k as u64);
-        \\    const h2 = #hash(k as u64);
-        \\    const h3 = #hash((k + 1) as u64);
-        \\    if (h1 == h2 and h1 != h3 and #hash("abc") == #hash("abc")) t += 100000;
-        \\    return t;
-        \\}
-        \\
-    )) as usize);
+    // @target 的特性按宿主的架构写（另一个架构的检查器报 S002）
+    const feats = if (builtin.arch == "aarch64") "@target(.{ \"sve2\", \"dotprod\" })" else "@target(.{ \"avx512f\", \"avx2\" })";
+    const src = try fmt.alloc_print(a, $"{misc_head}{feats}\n{misc_tail}");
+    defer mem.free(a, src);
+    const f = #ptr_from_int(*fn (i32) i64, (try j.compile(a, "misc", src)) as usize);
     try #expect(f(7) == 21 + (9 + 0 + 10) * 10 + 16 * 1000 + 100000);
     const ir = j.ir.?;
     try #expect(ir.index_of("misc.scale.impl") != null); // 分派存挑出来的版本的地方
     try #expect(ir.index_of("llvm.loop.unroll.count") != null);
 }
+
+const misc_head =
+    \\const Shape = union(enum) { dot, square: i32, rect: struct { w: i32, h: i32 } };
+    \\
+    \\const shapes = [_]Shape{ .{ .square = 3 }, .dot, .{ .rect = .{ .w = 2, .h = 5 } } };
+    \\var picked: ?Shape = .{ .square = 4 };
+    \\
+    \\
+;
+
+const misc_tail =
+    \\fn scale(x: i32) i32 {
+    \\    return x * 3;
+    \\}
+    \\
+    \\fn area(s: Shape) i32 {
+    \\    return switch (s) {
+    \\        .dot => 0,
+    \\        .square => |n| n * n,
+    \\        .rect => |r| r.w * r.h,
+    \\    };
+    \\}
+    \\
+    \\pub fn misc(k: i32) i64 {
+    \\    var t: i64 = scale(k); // 分派挑哪个版本结果都一样
+    \\    @unroll(4)
+    \\    for (shapes) |sh| t += area(sh) * 10;
+    \\    if (picked) |p| t += area(p) * 1000;
+    \\    const h1 = #hash(k as u64);
+    \\    const h2 = #hash(k as u64);
+    \\    const h3 = #hash((k + 1) as u64);
+    \\    if (h1 == h2 and h1 != h3 and #hash("abc") == #hash("abc")) t += 100000;
+    \\    return t;
+    \\}
+    \\
+;
 
 test "生成：分支的提示（#branch_hint 换算到条件上、switch 的权重、#unpredictable、try 的出错路径）" {
     const a = testing.allocator();

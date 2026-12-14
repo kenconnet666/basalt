@@ -53,18 +53,26 @@ fi
 step "build basalt (stage 2, by itself)"
 if [ "$test" = 1 ]; then
     failed=0
+    # 一步没过：记下，打出管道里各段的退出码（前一段被信号杀掉时 bash 不报、日志里什么都没有；超过 128 的是 128 + 信号号）
+    fail() { failed=1; echo "^^ $1: exit status $2"; }
     if [ -n "$filter" ]; then
-        "./build/$preset/basalt" test-cases "$filter" | grep -v '^ok ' || failed=1
+        "./build/$preset/basalt" test-cases "$filter" | grep -v '^ok ' || fail test-cases "${PIPESTATUS[*]}"
     else
-        "./build/$preset/basalt" test-cases | grep -v '^ok ' || failed=1 # 通过的不打（pipefail：没过时整条是失败）
+        "./build/$preset/basalt" test-cases | grep -v '^ok ' || fail test-cases "${PIPESTATUS[*]}" # 通过的不打（pipefail：没过时整条是失败）
         step "test-cases"
-        "./build/$preset/basalt" check --deny-warnings || failed=1 # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
+        "./build/$preset/basalt" check --deny-warnings || fail check $? # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         step "check the workspace"
-        "./build/$preset/basalt" fmt --check || failed=1 # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
+        "./build/$preset/basalt" fmt --check || fail "fmt --check" $? # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
         step "fmt --check"
-        "./build/$preset/basalt" test | grep -v '^ok ' || failed=1 # pipefail：测试没过时整条是失败
+        if ! "./build/$preset/basalt" test | grep -v '^ok '; then # pipefail：测试没过时整条是失败
+            fail test "${PIPESTATUS[*]}"
+            if [ "$(uname -s)" = Darwin ]; then # 移植中：selfhost 的测试在 macOS 上没打汇总就退出了——按表的先后一个个再跑，最后一个 ok 的下一个是出事的
+                "./build/$preset/basalt" test selfhost -- --test-threads=1 2>&1 | tail -n 6
+                echo "^^ serial selfhost tests: exit status ${PIPESTATUS[0]}"
+            fi
+        fi
         step "test the workspace"
-        "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || failed=1 # 没过的、跳过的和汇总都留着
+        "./build/$preset/basalt" test-cases --o2-again | grep -v '^ok ' || fail "test-cases --o2-again" "${PIPESTATUS[*]}" # 没过的、跳过的和汇总都留着
         step "test-cases --o2-again"
         if [ "$(uname -s)" = Darwin ] && [ -z "${LLDB_DEBUGSERVER_PATH:-}" ]; then
             # 官方包的 lldb 用苹果签过名的 debugserver（Xcode 命令行工具里的）：没签名的起不了被调试的程序
@@ -75,7 +83,10 @@ if [ "$test" = 1 ]; then
                 if [ -x "$ds" ]; then export LLDB_DEBUGSERVER_PATH="$ds"; echo "debugserver: $ds"; break; fi
             done
         fi
-        python3 tests/debug/debug.py "./build/$preset/basalt" "$llvm/bin/lldb" | grep -v '^ok ' || failed=1
+        lldb_tool="$llvm/bin/lldb"
+        # macOS：官方包的 lldb 没带 Python（basalt 的格式化器载不进去），用 Xcode 命令行工具里苹果的（同 basalt debug）
+        if [ "$(uname -s)" = Darwin ] && xcrun -f lldb >/dev/null 2>&1; then lldb_tool=$(xcrun -f lldb); fi
+        python3 tests/debug/debug.py "./build/$preset/basalt" "$lldb_tool" | grep -v '^ok ' || fail "debug info tests" "${PIPESTATUS[*]}"
         step "debug info tests"
     fi
     exit $failed
