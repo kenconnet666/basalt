@@ -1657,6 +1657,7 @@ pub const Emitter = struct {
         if (f.cold) self.fn_attr(func, "cold");
         if (f.hot) self.fn_attr(func, "hot");
         if (f.naked) self.fn_attr(func, "naked");
+        if (self.w.prog.units.items[f.unit].runtime) self.str_attr(func, "no-builtins", ""); // 运行时的模块：循环不换成调库函数（load.Unit.runtime）
         if (f.section.len != 0) self.api.set_section(func, self.z(f.section));
         if (f.target_features.len != 0) self.str_attr(func, "target-features", f.target_features); // @target("avx512f")：已经是 +avx512f 的样子
         if (f.alloc_kind != .none) self.alloc_attrs(func, f.alloc_kind, first.items);

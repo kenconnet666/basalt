@@ -1,11 +1,11 @@
 //*
 Cortex-M 上代替 C 运行时的（syntax.md 第 19.3 节）：目标是 Cortex-M 时编译器总把这个文件读进来（selfhost/load.bsl 的 bare_runtime），
 不用 import。有向量表、复位处理（开 FPU、拷 .data、清 .bss、调编译器生成的 bs_main，返回了经 semihosting 退出）、默认的异常处理，
-生成的代码要调的 panic 和错误报告（经 semihosting 打到宿主的标准错误），LLVM 要调的 memcpy、memset 这几个。
+生成的代码要调的 panic 和错误报告（经 semihosting 打到宿主的标准错误）。LLVM 要调的 memcpy、除法、软浮点这些在 builtins.bsl。
 
 链接脚本由编译器按 package.jsonc 的 "memory" 生成（selfhost/driver/bare.bsl，照 cortex-m-rt 的 link.x）：向量表的第 0 格（栈顶，RAM 的末尾）
 在那里写，没写处理的异常都指到 DefaultHandler（PROVIDE），@interrupt(.SysTick) 的函数导出成 SysTick、代替它。
-还没有的（plan.md 的“嵌入式”一行）：外设中断（IRQ）的那段向量表、64 位除法和软件浮点这些编译器要的内建（compiler-rt 的 builtins）。
+还没有的（plan.md 的“嵌入式”一行）：外设中断（IRQ）的那段向量表。
 *//
 
 import builtin;
@@ -163,87 +163,4 @@ export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]c
     _ = file;
     _ = line;
     _ = func;
-}
-
-// ---------------------------------------------------------------- LLVM 要调的内存函数（结构体的拷贝、清零；ARM 的 EABI 先叫 __aeabi_* 这些）
-// 函数名是 memcpy / memset / memmove 时 LLVM 不把里面的循环认成对它们自己的调用
-
-export fn memcpy(dst: [*]u8, src: [*]const u8, n: usize) [*]u8 {
-    for (0..n) |i| dst[i] = src[i];
-    return dst;
-}
-
-export fn memmove(dst: [*]u8, src: [*]const u8, n: usize) [*]u8 {
-    if (#int_from_ptr(dst) <= #int_from_ptr(src)) {
-        for (0..n) |i| dst[i] = src[i];
-    } else {
-        var i = n;
-        while (i > 0) {
-            i -= 1;
-            dst[i] = src[i];
-        }
-    }
-    return dst;
-}
-
-export fn memset(dst: [*]u8, byte: i32, n: usize) [*]u8 {
-    const b = #trunc(u8, byte);
-    for (0..n) |i| dst[i] = b;
-    return dst;
-}
-
-export fn memcmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
-    for (0..n) |i| {
-        if (a[i] != b[i]) return a[i] as i32 - b[i] as i32;
-    }
-    return 0;
-}
-
-// ARM 的运行时 ABI（RTABI 第 4.3.4 节）：memset 的参数次序不一样（dest, n, c），memclr 是清零
-export fn __aeabi_memcpy(dst: [*]u8, src: [*]const u8, n: usize) void {
-    _ = memcpy(dst, src, n);
-}
-
-export fn __aeabi_memcpy4(dst: [*]u8, src: [*]const u8, n: usize) void {
-    _ = memcpy(dst, src, n);
-}
-
-export fn __aeabi_memcpy8(dst: [*]u8, src: [*]const u8, n: usize) void {
-    _ = memcpy(dst, src, n);
-}
-
-export fn __aeabi_memmove(dst: [*]u8, src: [*]const u8, n: usize) void {
-    _ = memmove(dst, src, n);
-}
-
-export fn __aeabi_memmove4(dst: [*]u8, src: [*]const u8, n: usize) void {
-    _ = memmove(dst, src, n);
-}
-
-export fn __aeabi_memmove8(dst: [*]u8, src: [*]const u8, n: usize) void {
-    _ = memmove(dst, src, n);
-}
-
-export fn __aeabi_memset(dst: [*]u8, n: usize, byte: i32) void {
-    _ = memset(dst, byte, n);
-}
-
-export fn __aeabi_memset4(dst: [*]u8, n: usize, byte: i32) void {
-    _ = memset(dst, byte, n);
-}
-
-export fn __aeabi_memset8(dst: [*]u8, n: usize, byte: i32) void {
-    _ = memset(dst, byte, n);
-}
-
-export fn __aeabi_memclr(dst: [*]u8, n: usize) void {
-    _ = memset(dst, 0, n);
-}
-
-export fn __aeabi_memclr4(dst: [*]u8, n: usize) void {
-    _ = memset(dst, 0, n);
-}
-
-export fn __aeabi_memclr8(dst: [*]u8, n: usize) void {
-    _ = memset(dst, 0, n);
 }

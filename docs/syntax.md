@@ -2847,9 +2847,12 @@ fn tick() void { … }
 - `@naked`（自己定的，同 Zig 的 `callconv(.naked)`）：没有栈帧的函数，体只能是 `#asm`——HardFault 的跳板（先看用的是 MSP 还是 PSP 再跳进处理函数）、
   按特殊约定返回的运行时函数（`__aeabi_uldivmod` 的商在 r0:r1、余数在 r2:r3）。汇编里要调别的函数时把它当 `"X"` 的输入（`.in = .{.{ "X", f }}`，模板里 `bl {0}`），
   LTO 看得见这个引用、不会把它删掉。没有参数（汇编自己读寄存器）、返回 `void` 或 `noreturn`，走到末尾是 `unreachable`。
+- LLVM 在 Cortex-M 上要调的运行时函数（compiler-rt 的 builtins 那一份）用 basalt 写在 `std/cortex_m/builtins.bsl`（自己定的，同 Zig 的 compiler_rt），
+  和 `rt.bsl` 一起总读进来、没用到的链接时删掉：`memcpy` 这几个、M0 的 32 位除法和 clz、64 位的除法（`@naked` 的 `__aeabi_uldivmod`）、M0 上 64 位的乘和移位、
+  M0 / M3 的 f32 和除了 M33 的 f64（`std.core.math.soft_float` 的 `Soft(F)`、`soft_int`）。`__aeabi_*` 在硬浮点的 eabihf 上也按基本的约定调
+  （浮点放在整数寄存器里），签名都写成位模式的整数（`fn __aeabi_dadd(a: u64, b: u64) u64`），两种浮点 ABI 都对得上；实现里不用它们自己实现的那种运算（会调回自己）。
 - 分几步做：① `*volatile`、`#asm`（做了）；② 目标、链接脚本、`std.cortex_m`、qemu 上的用例（做了）；
-  ③ 64 位除法、软浮点这些编译器要的内建（compiler-rt 的 builtins，用 basalt 写，同 Zig 的 compiler_rt：M0、M3 上的浮点、
-  64 位的除法要它们）、外设中断（IRQ）的那段向量表（按芯片的中断表）；④ GitHub 的 CI 装 qemu 跑 bare/；
+  ③ `@naked`、编译器要的内建（做了，`bare/builtins` 在四档上跑）、外设中断（IRQ）的那段向量表（按芯片的中断表，还没做）；④ GitHub 的 CI 装 qemu 跑 bare/；
   之后 rv32imac、AVR、MSP430。
 
 ## 20. 热重载：按函数打补丁
