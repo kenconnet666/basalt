@@ -96,6 +96,36 @@ jobs:
         shell: pwsh
         run: .\build.ps1 -Test
 
+  # Windows ARM64（plan.md “其他操作系统和 CPU 架构”一行）：编译器和工具链照旧是 x64 的（Windows 11 ARM 上靠模拟跑），
+  # 用例按 aarch64-windows 交叉编（llvm-mingw 带着 aarch64 的 sysroot）、在这台机器上原生地跑。移植中：不挡 CI
+  windows-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    continue-on-error: true
+    # x64 的 basalt 在这里经模拟跑：mimalloc 的 redirect（换掉 ucrt 的 malloc）退出时崩溃，退出码是崩溃处理的 102、工作其实做完了
+    # （2026-12-14 量过：关掉以后是 0）。build.ps1 在 ARM64 的宿主上自己关；后面直接跑 basalt-core 的步骤也要
+    env:
+      MIMALLOC_DISABLE_REDIRECT: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - name: 装构建要的工具
+        run: choco install ninja -y --no-progress
+      - name: 缓存下载好的工具链包（按 tools/toolchain.ps1 里的版本）
+        uses: actions/cache@v6
+        with:
+          path: ~\AppData\Local\basalt\toolchain\downloads
+          key: toolchain-windows-x64-${{ hashFiles('tools/toolchain.ps1') }}
+      - name: 构建编译器（x64）
+        shell: pwsh
+        run: .\build.ps1
+      - name: 用例按 aarch64-windows 编、在这台机器上跑
+        shell: pwsh
+        run: |
+          .\build\win-debug\basalt-core.exe test-cases --target=aarch64-windows | Where-Object { $_ -notmatch '^ok ' }
+          $code = $LASTEXITCODE
+          # 用例都过了、进程却不是 0 退出时（x64 的编译器在 ARM64 上经模拟跑）看得出是什么：负的是 Windows 的异常码
+          if ($code) { 'test-cases exited with {0} (0x{0:X8})' -f $code; exit 1 }
+
   # macOS（Apple Silicon）的探路（用户 2026-12-13 定：交叉编到 macOS 不现实，开 PR 靠这里的 CI 做兼容）。
   # macOS 上还没有能编自己的 basalt：Linux 上编出 basalt，把编译器交叉编成 macOS 的目标文件（不要苹果的 SDK）交给下一个任务；
   # macOS 上用 Xcode 命令行工具的 SDK 编运行时、和它们链成种子，再照常种子 → 第一级 → 自己编自己、跑测试。移植中：不挡 CI
