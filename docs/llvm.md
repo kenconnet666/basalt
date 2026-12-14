@@ -42,6 +42,7 @@
 | `unreachable`、穷举过的 `switch` 的默认分支 | release：`unreachable` 指令；debug：panic | LLVM 据此删分支 |
 | `#assume(c)`（加） | `llvm.assume` | |
 | `#likely`、`#expect(x, v, p)`（加） | `llvm.expect` / `expect.with.probability`，`!prof` 分支权重 | |
+| `#branch_hint(…)`、`#unpredictable(c)`（加，2026-12-13） | 条件上的 `llvm.expect`、switch 的 `!prof`、跳转的 `!unpredictable` | 写法和换算在 syntax.md 第 11 节 |
 | `@cold` / `@hot` | `cold` / `hot` 函数属性 | |
 | `#is_constant(x)`（加） | `llvm.is.constant` | 优化后是常量就走快路径（clang 的 `__builtin_constant_p`），std 的 `fmt`、`mem` 用 |
 | `#prefetch(p, …)`（加） | `llvm.prefetch` | |
@@ -173,7 +174,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 对齐都写上；原子操作必须写 | 每个 load / store 带类型的对齐 |
 | 别用特别宽的整数 | 任意位宽到 64 位为止（另有 `i128`） |
 | 少用 `ptrtoint` / `inttoptr` | 只在用户写了指针和整数互转时生成 |
-| 用分支权重标冷路径 | 出错路径、检查失败、`@cold`、`#unlikely`、协程让出点的 switch（第 2 节踩过） |
+| 用分支权重标冷路径 | 检查失败（1 : 2^20 − 1）、`try` 出错往上交的那一路（`llvm.expect`）、`@cold`、`#unlikely` / `#branch_hint`、协程让出点的 switch（第 2 节踩过）；panic、越界走 `unreachable` 和 `cold` 的运行时函数，BranchProbabilityInfo 本来就当冷的 |
 | 少直接发算术内建（含溢出内建），除非语言要求 | release 档溢出就是 `add nsw`（不发内建）；debug 档的溢出检查用 `with.overflow`（不优化的档）；`#checked_add`、`+\|` 是语言要求的语义（InstCombine 自己也会把比较 + 选择合成 `.sat`） |
 | 少用 `llvm.assume` | 编译器自己不发 `assume`：能用属性 / 元数据说的（`nonnull`、`dereferenceable`、`range`、`align`）都用属性；`#assume` 只是给用户的口子，文档里写"少用" |
 | 加 `nsw` / `nuw`；合法时加 fast-math | 溢出是非法行为 → `nsw` / `nuw`；fast-math 只在 `@float_mode(.fast)` 里 |

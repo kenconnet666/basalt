@@ -96,7 +96,7 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
     const st = if (e.cov) |*s| s else null;
     const span = if (cond) |x| x.span else Span{};
     if (st == null or !on(e, span.unit)) {
-        e.cond_br(c, yes, no);
+        hint(e, e.cond_br(c, yes, no), cond);
         const bb = e.api.get_insert_block(e.b).?;
         return .{ bb, bb };
     }
@@ -107,7 +107,7 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
     st.?.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
     const bt = e.new_block("cov.true");
     const bf = e.new_block("cov.false");
-    e.cond_br(c, bt, bf);
+    hint(e, e.cond_br(c, bt, bf), cond);
     e.at_end(bt);
     increment(e, st.?, tc);
     e.br(yes);
@@ -115,6 +115,12 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
     increment(e, st.?, tc + 1);
     e.br(no);
     return .{ bt, bf };
+}
+
+// 条件是 #unpredictable(c)（或者分支体里 #branch_hint(.unpredictable) 换算来的）：跳转标 !unpredictable
+fn hint(e: *Emitter, br: *llvm.Value, cond: ?*hir.Expr) void {
+    const x = cond orelse return;
+    if (x.data == .intrinsic and x.data.intrinsic.op == .unpredictable) e.mark_unpredictable(br);
 }
 
 // return / break / continue / yield / unreachable：块里这条以后剩下的另算一个计数

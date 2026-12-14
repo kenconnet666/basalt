@@ -73,7 +73,7 @@ pub fn run_defers(e: *Emitter, from: usize, path: hir.ErrPath, code: ?*llvm.Valu
         if (d.on_error and path == .unknown) {
             const run = e.new_block("errdefer");
             const after = e.new_block("errdefer.end");
-            e.cond_br(e.api.build_i_cmp(e.b, .ne, code, e.api.const_int(e.int_t(16), 0, 0), ""), run, after);
+            _ = e.cond_br(e.api.build_i_cmp(e.b, .ne, code, e.api.const_int(e.int_t(16), 0, 0), ""), run, after);
             e.at_end(run);
             coverage.count_at(e, d.body, d.body.span); // 每个出口抄一份，用同一个计数
             stmt(e, d.body);
@@ -348,7 +348,16 @@ fn tail_return(e: *Emitter, x: *hir.Expr) void {
 }
 
 // switch 的大区间：在默认分支里按顺序比
-const BigRange = struct { bb: *llvm.BasicBlock, r: hir.Range };
+const BigRange = struct { bb: *llvm.BasicBlock, r: hir.Range, hint: hir.Hint };
+
+// 分支的 #branch_hint 换成 switch 的权重：同 clang 的 getLikelihoodWeights（likely 2000、不标的 1、unlikely / cold 0）
+fn hint_weight(h: hir.Hint) u32 {
+    return switch (h) {
+        .likely => 2000,
+        .none, .unpredictable => 1,
+        .unlikely, .cold => 0,
+    };
+}
 
 // switch：LLVM 的 switch 指令；区间小的展开成一个个值，大的在默认分支里按顺序比；
 // 没有 else 时穷尽过，默认分支是 unreachable（debug 档先 panic：枚举 / 联合里放了不是成员的值）
@@ -362,17 +371,36 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
     const inst = e.api.build_switch(e.b, key, dflt, sw.cases.len as u32);
     var big: List(BigRange) = .{};
     defer big.deinit(e.a);
+    // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
+    var hinted = sw.otherwise_hint != .none;
+    for (sw.cases) |cs| hinted = hinted or cs.hint != .none;
+    var unpredictable = sw.otherwise_hint == .unpredictable;
+    const dflt_w: u32 = if (sw.otherwise != null) hint_weight(sw.otherwise_hint) else 0;
+    var weights: List(u32) = .{};
+    defer weights.deinit(e.a);
+    weights.push(e.a, dflt_w).!;
     for (sw.cases) |cs| {
         const bb = e.new_block("switch.case");
-        for (cs.values) |v| e.api.add_case(inst, e.int_const(kt, v), bb);
-        for (cs.errors) |name| e.api.add_case(inst, e.api.const_int(kt, e.error_code(name), 0), bb);
+        const w = hint_weight(cs.hint);
+        if (cs.hint == .unpredictable) unpredictable = true;
+        for (cs.values) |v| {
+            e.api.add_case(inst, e.int_const(kt, v), bb);
+            weights.push(e.a, w).!;
+        }
+        for (cs.errors) |name| {
+            e.api.add_case(inst, e.api.const_int(kt, e.error_code(name), 0), bb);
+            weights.push(e.a, w).!;
+        }
         for (cs.ranges) |r| {
             if (r.hi - r.lo >= 64) {
-                big.push(e.a, .{ .bb, .r }).!;
+                big.push(e.a, .{ .bb, .r, .hint = cs.hint }).!;
                 continue;
             }
             var v = r.lo;
-            while (v <= r.hi) : (v += 1) e.api.add_case(inst, e.int_const(kt, v), bb);
+            while (v <= r.hi) : (v += 1) {
+                e.api.add_case(inst, e.int_const(kt, v), bb);
+                weights.push(e.a, w).!;
+            }
         }
         e.at_end(bb);
         if (cs.body) |b| {
@@ -381,12 +409,15 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
         }
         if (!e.terminated()) e.br(end);
     }
+    if (hinted) e.branch_weights(inst, weights.items);
+    if (unpredictable) e.mark_unpredictable(inst);
     e.at_end(dflt);
     for (big.items) |x| {
         const lo = e.api.build_i_cmp(e.b, if (sg) .sge else .uge, key, e.int_const(kt, x.r.lo), "");
         const hi = e.api.build_i_cmp(e.b, if (sg) .sle else .ule, key, e.int_const(kt, x.r.hi), "");
         const next = e.new_block("switch.range");
-        e.cond_br(e.api.build_and(e.b, lo, hi, ""), x.bb, next);
+        const br = e.cond_br(e.api.build_and(e.b, lo, hi, ""), x.bb, next);
+        if (hinted) e.branch_weights(br, &.{ hint_weight(x.hint), dflt_w });
         e.at_end(next);
     }
     if (sw.otherwise) |o| {

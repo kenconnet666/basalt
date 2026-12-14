@@ -197,7 +197,7 @@ pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may
         const r = api.build_call2(e.b, w.ty, w.func, &args, 2, "");
         if (may_skip) {
             const real = e.new_block("coro.suspend");
-            e.cond_br(r, real, resume.?);
+            _ = e.cond_br(r, real, resume.?);
             e.at_end(real);
         } else {
             next = r;
