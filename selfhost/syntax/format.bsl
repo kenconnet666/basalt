@@ -446,7 +446,7 @@ const Formatter = struct {
 
     fn is_prefix(self: *const Formatter, i: usize) bool {
         return switch (self.kind(i)) {
-            .minus, .minus_percent, .bang, .tilde, .amp, .star, .question, .caret => {
+            .minus, .minus_percent, .bang, .tilde, .amp, .star, .star_star, .question, .caret => { // **：类型里的两层指针
                 if (self.role[i] == .prefix) return true;
                 if (self.role[i] == .tight) return false;
                 return i == 0 or !self.operand_end(i - 1); // 语法树没标到的（模式里的 *x）：前面不是操作数就是前缀
@@ -709,6 +709,8 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
         .{ "fn f() void {\n  if (a) {\n        call(\n   1,\n   2,\n );\n  }\n  const total = a +\n      b;\n}\n", "fn f() void {\n    if (a) {\n        call(\n            1,\n            2,\n        );\n    }\n    const total = a +\n        b;\n}\n" },
         .{ "\n\n// 头\nconst a = 1;    // 行尾\n\n\n\nfn f() void {\n\n      // 说明\n  g();\n\n  // 最后\n\n}\n\n", "// 头\nconst a = 1;    // 行尾\n\nfn f() void {\n    // 说明\n    g();\n\n    // 最后\n}\n" },
         .{ "fn where(a:u32)void{}", "fn where(a: u32) void {}\n" }, // 上下文关键字当函数名：不当 switch 分支的守卫
+        .{ "fn f(p:**u8,q:?**const T)u32{return 2**3+x|>g()+a∪b;}", "fn f(p: **u8, q: ?**const T) u32 { return 2 ** 3 + x |> g() + a ∪ b; }\n" }, // 类型里的 ** 是前缀，运算符的两边空格
+        .{ "import m.{operator∪,  f};", "import m.{operator∪, f};\n" },
         .{ "", "" },
         .{ "const x = ;", "<format failed>" },
     };

@@ -1789,7 +1789,7 @@ pub fn usize_index(b: *Body, n: *ast.Node) *hir.Expr {
 }
 
 // 下标、切片的一头；^n 从末尾数：长度 - n（切片有副作用的先存进 pre 里的隐藏变量，只算一次）
-fn index_bound(b: *Body, n: *ast.Node, base: ** hir.Expr, pre: *hir.Block) *hir.Expr {
+fn index_bound(b: *Body, n: *ast.Node, base: **hir.Expr, pre: *hir.Block) *hir.Expr {
     if (n.data != .unary or n.data.unary.op != .caret) return usize_index(b, n);
     const k = usize_index(b, n.data.unary.operand);
     const t = base.*.ty;
@@ -2561,7 +2561,7 @@ fn array_ptr_of(p: *Type, s: *Type) bool {
     return e.data == .array and e.data.array.elem == s.data.slice.elem;
 }
 
-pub fn unify(b: *Body, x: ** hir.Expr, y: ** hir.Expr, op_span: ast.Span) bool {
+pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     const ta = x.*.ty;
     const tb = y.*.ty;
     if (is_err(ta) or is_err(tb)) return false;
