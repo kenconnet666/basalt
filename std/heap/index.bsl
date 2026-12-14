@@ -23,7 +23,6 @@ debug 档的检查（都 panic）：放回的指针不是块的开头、放回�
 
 import builtin;
 import std.sys;
-import std.sys.posix;
 import std.core.prof;
 import std.core.mem.{Allocator};
 
@@ -65,18 +64,10 @@ fn unlock() void {
     #atomic_store(&arena_lock, 0, .release);
 }
 
-// 向系统要一个区（拿着锁调）：Windows 上保留的地址按 64 KB 对齐，Linux 上多要一页再往上取整
+// 向系统要一个区（拿着锁调）：保留 arena_size 的地址、按页对齐，第 0 页（这个记录）提交上（按系统：vm.windows.bsl、vm.bsl）
 fn new_arena() ?*Arena {
-    var base: usize = 0;
-    if (builtin.os == .windows) {
-        const p = VirtualAlloc(null, arena_size, mem_reserve, page_noaccess) orelse return null;
-        base = #int_from_ptr(p);
-        if (VirtualAlloc(p, #size_of(Arena), mem_commit, page_readwrite) == null) return null;
-    } else {
-        const p = mmap(null, arena_size + page_size, 3, posix.map_private_anon, -1, 0); // 读写、私有匿名（标志按系统，posix.bsl）
-        if (p == ~(0 as usize)) return null;
-        base = (p + page_size - 1) & ~(page_size - 1);
-    }
+    const base = vm_reserve(arena_size, page_size) orelse return null;
+    if (!vm_commit(base, #size_of(Arena))) return null;
     const ar = #ptr_from_int(*Arena, base);
     ar.* = .{ .base, .used = #zero([arena_words]u64), .committed = #zero([arena_words]u64), .next = arenas };
     ar.used[0] = 1; // 第 0 页是这个记录
@@ -151,19 +142,11 @@ fn page_release(pg: *Page) void {
 }
 
 fn commit(addr: usize) bool {
-    if (builtin.os == .windows) {
-        return VirtualAlloc(#ptr_from_int(*anyopaque, addr), page_size, mem_commit, page_readwrite) != null;
-    } else {
-        return true; // Linux：映射时就能读写，碰到才占物理内存
-    }
+    return vm_commit(addr, page_size);
 }
 
 fn decommit(addr: usize) void {
-    if (builtin.os == .windows) {
-        _ = VirtualFree(#ptr_from_int(*anyopaque, addr), page_size, mem_decommit);
-    } else {
-        _ = madvise(#ptr_from_int(*anyopaque, addr), page_size, 4); // MADV_DONTNEED：物理内存还掉，再碰是全 0 的
-    }
+    vm_decommit(addr, page_size);
 }
 
 // ---------------------------------------------------------------- 页和堆
@@ -450,17 +433,6 @@ pub fn gpa_stats() GpaStats {
     defer unlock();
     return .{ .reserved, .pages_used, .pages_cached = free_committed, .pages_abandoned = abandoned_count };
 }
-
-const mem_reserve: u32 = 0x2000;
-const mem_commit: u32 = 0x1000;
-const mem_decommit: u32 = 0x4000;
-const page_noaccess: u32 = 0x01;
-const page_readwrite: u32 = 0x04;
-
-extern fn VirtualAlloc(addr: ?*anyopaque, size: usize, kind: u32, protect: u32) ?*anyopaque;
-extern fn VirtualFree(addr: *anyopaque, size: usize, kind: u32) i32;
-@link_name("bs_mmap") extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 经运行时（64 位的 off_t）；地址当整数：MAP_FAILED 是 -1
-extern fn madvise(addr: *anyopaque, len: usize, advice: i32) i32;
 
 // ---------------------------------------------------------------- 协程的帧（拆包时从 std.core.co 挪过来：要 Gpa 的线程堆）
 

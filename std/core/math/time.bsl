@@ -6,7 +6,6 @@
 边界：Duration 相加、乘溢出时饱和到最大值；早的减晚的给 0。
 *//
 
-import builtin;
 import std.core.io;
 import std.core.fmt;
 import std.core.mem;
@@ -167,13 +166,7 @@ pub const ParseError = error{syntax};
 // 本地时区在时刻 t 的偏移（秒，东边是正的）：C 的 localtime 拆成本地的年月日时分秒，再当 UTC 拼回去，差就是偏移
 // （不用 glibc 才有的 tm_gmtoff；Windows 是 UCRT 的 _localtime64_s / _mkgmtime64）
 pub fn local_offset(t: i64) i32 {
-    var tm = Tm{};
-    if (builtin.os == .windows) {
-        if (_localtime64_s(&tm, &t) != 0) return 0;
-        return (_mkgmtime64(&tm) - t) as i32;
-    } else {
-        return bs_local_offset(t); // 运行时里按 64 位的 time_t 调 localtime_r / timegm
-    }
+    return clock_local_offset(t); // 按系统：clock.windows.bsl、clock.bsl
 }
 
 // ---------------------------------------------------------------- 按名字的时区
@@ -542,49 +535,16 @@ const DateParser = struct {
     }
 };
 
-// C 的 struct tm：前 9 个 int 两边一样；glibc 后面还有 tm_gmtoff、tm_zone（留着位置，不用）
-const Tm = struct {
-    sec: i32 = 0,
-    min: i32 = 0,
-    hour: i32 = 0,
-    mday: i32 = 0,
-    mon: i32 = 0,
-    year: i32 = 0,
-    wday: i32 = 0,
-    yday: i32 = 0,
-    isdst: i32 = 0,
-    gmtoff: i64 = 0,
-    zone: ?*const u8 = null,
-};
-extern fn bs_local_offset(t: i64) i32;
-extern fn _localtime64_s(tm: *Tm, t: *const i64) i32; // UCRT 导出的（localtime_s 是头文件里的内联包装）
-extern fn _mkgmtime64(tm: *Tm) i64;
-
 fn floor_div(a: i64, b: i64) i64 {
     const q = a / b;
     return if (a % b != 0 and (a < 0) != (b < 0)) q - 1 else q;
 }
 
 fn mono_ns() u64 {
-    if (builtin.os == .windows) {
-        var c: i64 = 0;
-        var f: i64 = 0;
-        _ = QueryPerformanceCounter(&c);
-        _ = QueryPerformanceFrequency(&f);
-        const cu = c as u64;
-        const fu = f as u64;
-        return (cu / fu) * 1000000000 + (cu % fu) * 1000000000 / fu; // 拆成整秒和余下的，乘不溢出
-    } else {
-        return bs_monotonic_ns();
-    }
+    return clock_monotonic_ns(); // 按系统：clock.windows.bsl、clock.bsl
 }
 
-// 墙上时间（1970 年起的秒）：Windows 是 UCRT 的 time（64 位），别的经运行时（32 位的 glibc 上 time_t 默认还是 32 位）
+// 墙上时间（1970 年起的秒）
 fn unix_now() i64 {
-    return if (builtin.os == .windows) time(null) else bs_unix_time();
+    return clock_unix_seconds();
 }
-extern fn QueryPerformanceCounter(c: *i64) i32;
-extern fn QueryPerformanceFrequency(f: *i64) i32;
-extern fn time(t: ?*i64) i64;
-extern fn bs_monotonic_ns() u64;
-extern fn bs_unix_time() i64;

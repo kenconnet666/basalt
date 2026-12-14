@@ -26,7 +26,6 @@ debug 档的持有者检查（Mutex、SpinLock、RwLock 的写锁；同 Zig 的 
 
 import builtin;
 import std.core.time;
-import std.sys.posix;
 import std.core.mem;
 import std.core.atomic.{CachePadded};
 import std.sys; // sys.warn：std.diag.log 在上面一层
@@ -72,24 +71,14 @@ inline fn release_owner(owner: *Owner, what: []const u8) void {
 // ---------------------------------------------------------------- 等地址（WaitOnAddress / futex）
 
 // 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false（阻塞版的 Io 也用）
+// 按系统：wait_address.windows.bsl（WaitOnAddress）、wait_address.posix.bsl（Linux 的 futex、macOS 的 __ulock）
 pub fn futex_wait(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
-    if (builtin.os == .windows) {
-        var e = expect;
-        var ms: u32 = 0xFFFFFFFF; // INFINITE
-        if (timeout_ns) |t| ms = #min((t + 999999) / 1000000, 0xFFFFFFFE) as u32;
-        return WaitOnAddress(addr, &e, 4, ms) != 0;
-    } else {
-        return posix.wait_address(addr, expect, timeout_ns); // Linux 的 futex、macOS 的 __ulock
-    }
+    return os_wait_address(addr, expect, timeout_ns);
 }
 
 // 叫醒等 addr 的：n 个（1 或者全部）
 pub fn futex_wake(addr: *const u32, all: bool) void {
-    if (builtin.os == .windows) {
-        if (all) WakeByAddressAll(addr) else WakeByAddressSingle(addr);
-    } else {
-        posix.wake_address(addr, all);
-    }
+    os_wake_address(addr, all);
 }
 
 // 截止时间（单调时钟）还剩多少纳秒；过了是 0
@@ -1504,8 +1493,5 @@ pub const RwLocked(T: type, L: type = RwLock) = struct {
 };
 
 // Windows（WaitOnAddress 在 synchronization 库里，链接时带上）
-extern fn WaitOnAddress(addr: *const u32, compare: *const u32, size: usize, ms: u32) i32;
-extern fn WakeByAddressSingle(addr: *const u32) void;
-extern fn WakeByAddressAll(addr: *const u32) void;
 
 // Linux
