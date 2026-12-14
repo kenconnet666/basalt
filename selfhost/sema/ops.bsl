@@ -42,27 +42,36 @@ fn converts(b: *Body, e: *hir.Expr, to: *Type) bool {
 // 在 t 的重载里按实参挑：先找每个实参的类型都一模一样的（参数是 *T、实参是 T 也算，自动取地址），再找都能不丢信息落过去的
 fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.Function {
     const fs = t.named().?.ops.get_ptr(name) orelse return null;
-    for (0..2) |pass| {
-        for (fs.items) |f| {
-            if (takes(b, f, args, pass)) return f;
+    var best: ?*hir.Function = null;
+    var best_score: usize = 0;
+    for (fs.items) |f| {
+        const sc = match_score(b, f, args) orelse continue;
+        if (best == null or sc > best_score) {
+            best = f;
+            best_score = sc;
         }
     }
-    return null;
+    return best;
 }
 
-// f 收得下这些实参：第 0 遍要一模一样，第 1 遍能不丢信息落过去也行
-fn takes(b: *Body, f: *hir.Function, args: []const *hir.Expr, pass: usize) bool {
-    const sig = f.ty orelse return false;
+// f 收得下这些实参时，一模一样的有几个（参数是 *T、实参是 T 也算一模一样，自动取地址）；别的都要能不丢信息落过去，不然是 null。
+// 挑重载按它从大到小，一样多的按写的先后（同 C++ 的重载决议按转换的好坏排）
+fn match_score(b: *Body, f: *hir.Function, args: []const *hir.Expr) ?usize {
+    const sig = f.ty orelse return null;
     const ps = sig.data.function.params;
-    if (ps.len != args.len) return false;
+    if (ps.len != args.len) return null;
+    var n: usize = 0;
     for (args, 0..) |a, i| {
-        const exact = ps[i] == a.ty or ptr_to(ps[i], a.ty);
-        if (!exact and !(pass == 1 and converts(b, a, ps[i]))) return false;
+        if (ps[i] == a.ty or ptr_to(ps[i], a.ty)) {
+            n += 1;
+        } else if (!converts(b, a, ps[i])) {
+            return null;
+        }
     }
-    return true;
+    return n;
 }
 
-// 模块里写的、import 进来的运算符（syntax.md 第 6.4 节）：在这个模块的 ops 里按实参挑——先找普通的（一模一样、再能落过去的），
+// 模块里写的、import 进来的运算符（syntax.md 第 6.4 节）：在这个模块的 ops 里按实参挑——先找普通的（都要能落过去，一模一样的实参多的先），
 // 再找泛型的（按实参推得出、收得下的，挑中了才展开：展开有副作用，不能试了再退回去）。挑中的经过哪条 import 就记那条用过
 fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
     const c = b.x.c;
@@ -70,22 +79,27 @@ fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*
     var cands: List(OpCand) = .{};
     defer cands.deinit(b.al());
     for (list.items) |i| gather_ops(c.w, c, i, null, &cands, 0);
-    for (0..3) |pass| {
-        for (cands.items) |cd| {
-            const s = cd.sym;
-            if ((pass == 2) != s.generic) continue;
-            var f: ?*hir.Function = null;
-            if (s.generic) {
-                if (!generic_fits(b, s, args)) continue;
-                f = instantiate(b, s, args, at);
-            } else {
-                resolve(c, s);
-                if (s.func != null and takes(b, s.func.?, args, pass)) f = s.func;
-            }
-            if (f == null) continue;
-            if (cd.via) |v| v.used = true;
-            return f;
+    var best: ?OpCand = null;
+    var best_score: usize = 0;
+    for (cands.items) |cd| { // 普通的：一模一样的实参多的先
+        const s = cd.sym;
+        if (s.generic) continue;
+        resolve(c, s);
+        const sc = match_score(b, s.func orelse continue, args) orelse continue;
+        if (best == null or sc > best_score) {
+            best = cd;
+            best_score = sc;
         }
+    }
+    if (best) |cd| {
+        if (cd.via) |v| v.used = true;
+        return cd.sym.func;
+    }
+    for (cands.items) |cd| { // 再找泛型的
+        if (!cd.sym.generic or !generic_fits(b, cd.sym, args)) continue;
+        const f = instantiate(b, cd.sym, args, at) orelse continue;
+        if (cd.via) |v| v.used = true;
+        return f;
     }
     return null;
 }
