@@ -173,7 +173,7 @@ pub const Request = struct {
     // 是 WebSocket 的握手（GET、Upgrade: websocket、Connection 里有 upgrade）
     pub fn is_websocket(self: *const Request) bool {
         const h = self.head;
-        return h.method == .get and has_token(h.get("upgrade") orelse "", "websocket") and has_token(h.get("connection") orelse "", "upgrade");
+        return h.method == .get and h.has_token("upgrade", "websocket") and h.has_token("connection", "upgrade");
     }
 
     // 升级成 WebSocket（RFC 6455 第 4.2 节）：查握手、回 101（protocol 是选中的子协议）；之后这个连接归 WebSocket，next 给 null。
@@ -220,18 +220,6 @@ pub const Request = struct {
         if (self.keep_alive and !self.body.drain(self.srv.opts.drain_limit)) self.keep_alive = false;
     }
 };
-
-// 逗号分开的一串里有 token（不分大小写）
-fn has_token(value: []const u8, token: []const u8) bool {
-    var it = value;
-    while (it.len > 0) {
-        const comma = it.index_of_byte(',');
-        const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
-        if (text.ascii.eql_ignore_case(one, token)) return true;
-        it = if (comma) |c| it[c + 1 ..] else "";
-    }
-    return false;
-}
 
 // ---------------------------------------------------------------- 测试
 

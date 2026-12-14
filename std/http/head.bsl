@@ -72,6 +72,18 @@ pub const Head = struct {
         return null;
     }
 
+    // 叫 name 的头字段（逗号分开的一串，Connection: keep-alive, Upgrade）里有 token（都不分大小写）
+    pub fn has_token(self: *const Head, name: []const u8, token: []const u8) bool {
+        var it = self.get(name) orelse return false;
+        while (it.len > 0) {
+            const comma = it.index_of_byte(',');
+            const one = (if (comma) |c| it[0..c] else it).trim_chars(" \t");
+            if (text.ascii.eql_ignore_case(one, token)) return true;
+            it = if (comma) |c| it[c + 1 ..] else "";
+        }
+        return false;
+    }
+
     pub fn all(self: *const Head) []const Header {
         return self.headers[0..self.nheaders];
     }
