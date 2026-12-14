@@ -1,0 +1,9 @@
+// 芯片的外设中断按编号写名字（syntax.md 第 19.3 节）：编译器生成那段向量表；空的编号写 ""
+{
+  "name": "bare_interrupts",
+  "memory": {
+    "FLASH": { "origin": 0, "length": "256K" },
+    "RAM": { "origin": "0x2000_0000", "length": "16K" },
+  },
+  "interrupts": ["UART0", "", "TIMER0"],
+}
