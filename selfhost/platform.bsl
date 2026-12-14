@@ -280,7 +280,8 @@ test "平台：--target 的写法" {
     try #expect(parse("aarch64-linux-gnu").?.eql(.{ .arch = .aarch64, .os = .linux }));
     try #expect(parse("arm64-linux").?.eql(.{ .arch = .aarch64, .os = .linux }));
     try #expect(parse("x86_64-linux").?.name() == "x86_64-linux");
-    try #expect(parse("riscv64-linux-gnu") == null);
+    try #expect(parse("riscv64-linux-gnu").?.eql(.{ .arch = .riscv64, .os = .linux }));
+    try #expect(parse("riscv64-windows") == null); // riscv64 只做 Linux
     try #expect(parse("x86_64-apple-darwin").?.eql(.{ .arch = .x86_64, .os = .macos }));
     try #expect(parse("arm64-apple-macosx13.0").?.name() == "aarch64-macos");
     try #expect(parse("x86_64-freebsd") == null);
