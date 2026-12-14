@@ -411,7 +411,7 @@ const Builder = struct {
         self.plain = !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
             opts.patch.len == 0 and opts.objects_to.len == 0 and !(opts.release and self.w.vectorize_required.items.len != 0);
         self.fp_path = fmt.alloc_print(al, $"{self.obj_dir}/objects.fp").!;
-        self.fp = program_fingerprint(al, &self.p, self.cache.salt, self.cpu.name, opts.fuzz orelse "");
+        self.fp = program_fingerprint(al, &self.p, &self.w, self.cache.salt, self.cpu.name, opts.fuzz orelse "");
         self.reused = self.plain and reuse_objects(al, self.fp_path, self.fp, &self.objs);
         if (self.reused) return true;
         self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
@@ -1344,8 +1344,8 @@ fn rsp_arg(al: mem.Allocator, out: *List(u8), x: []const u8) void {
     out.append_slice(al, "\"\n").!;
 }
 
-// 整个程序的指纹：缓存的盐（档、目标、编译器）、CPU 档、模糊测试块，每个模块的路径和文字，每个包的 package.jsonc（大小、修改时间）
-fn program_fingerprint(al: mem.Allocator, p: *const load.Program, salt: []const u8, cpu: []const u8, fuzz_part: []const u8) []const u8 {
+// 整个程序的指纹：缓存的盐（档、目标、编译器）、CPU 档、模糊测试块，每个模块的路径和文字，#embed_file 读进来的文件，每个包的 package.jsonc（大小、修改时间）
+fn program_fingerprint(al: mem.Allocator, p: *const load.Program, w: *const World, salt: []const u8, cpu: []const u8, fuzz_part: []const u8) []const u8 {
     var h = hash.Blake3.init();
     for ([_][]const u8{ salt, cpu, fuzz_part }) |x| {
         h.update(x);
@@ -1355,6 +1355,10 @@ fn program_fingerprint(al: mem.Allocator, p: *const load.Program, salt: []const 
         h.update(u.key);
         h.update("\x00");
         h.update(u.text);
+        h.update("\x00");
+    }
+    for (w.embedded.items) |x| { // #embed_file 读进来的文件：模块的文字没变、它变了也要重新生成
+        h.update(x);
         h.update("\x00");
     }
     var blk = io.blocking();
@@ -1884,4 +1888,27 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
     try #expect(res.code == 0);
     try #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null);
+}
+
+test "构建：#embed_file 读进来的文件改了，不再走“整个程序没变、用上次的目标文件”那条快路" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (toolchain.compiler_dir(al) == null) return; // 不经 basalt 跑时没有工具链
+    var tmp = try io.TempDir.create(a, "basalt-embed-test");
+    defer tmp.deinit();
+    const main_path = try tmp.file(al, "main.bsl");
+    const msg = try tmp.file(al, "msg.txt");
+    try io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n");
+    const opts = Options{ .out_dir = try tmp.file(al, "out"), .quiet = true };
+    for ([_][]const u8{ "one", "two" }) |text| {
+        try io.write_file(io.blocking(), msg, text);
+        const r = build(a, main_path, opts);
+        defer free_result(a, r);
+        try #expect(r.ok);
+        var res = try process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe });
+        defer res.deinit(al);
+        try #expect(res.stdout == text);
+    }
 }
