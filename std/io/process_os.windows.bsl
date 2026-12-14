@@ -1,0 +1,421 @@
+// 子进程和本进程的系统部分（process.bsl 用）：Windows（别的系统的在 process_os.posix.bsl）
+
+import std.core.mem;
+import std.heap;
+import std.core.collections.{List};
+
+// ---------------------------------------------------------------- 接口：起、等、结束
+
+// 起子进程；overlapped：父进程这头的管道是 overlapped 的（事件版接完成端口）；detached：后台的服务（不进作业、自己一个控制台）
+pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
+    return spawn_windows(cmd, overlapped, detached);
+}
+
+// 后台进程起好以后：句柄当场放掉
+pub fn os_release(c: Child) void {
+    _ = CloseHandle(#ptr_from_int(*anyopaque, c.handle as usize));
+}
+
+pub fn os_try_wait(c: *Child) ?u32 {
+    if (WaitForSingleObject(#ptr_from_int(*anyopaque, c.handle as usize), 0) != 0) return null;
+    return finish_windows(c);
+}
+
+pub fn os_wait(c: *Child) u32 {
+    _ = WaitForSingleObject(#ptr_from_int(*anyopaque, c.handle as usize), 0xFFFFFFFF);
+    return finish_windows(c);
+}
+
+// 整个作业（它起的进程一起）
+pub fn os_kill(c: *Child) void {
+    _ = TerminateJobObject(#ptr_from_int(*anyopaque, c.job as usize), 1);
+}
+
+// 不收掉子进程、限时等它结束：等进程句柄
+pub const ExitWatch = struct {
+    pidfd: i32 = -1,
+
+    pub fn open(c: *const Child) ExitWatch {
+        _ = c;
+        return .{};
+    }
+
+    pub fn deinit(self: *ExitWatch) void {
+        _ = self;
+    }
+
+    // 在 ms 毫秒里结束了是 true
+    pub fn exited_within(self: *const ExitWatch, c: *const Child, ms: u32) bool {
+        _ = self;
+        return WaitForSingleObject(#ptr_from_int(*anyopaque, c.handle as usize), ms) == 0;
+    }
+};
+
+// ---------------------------------------------------------------- 接口：本进程
+
+// GetCommandLineW 按 MSVC 运行时的规矩分开（和 spawn 拼的正好反过来；不用 CommandLineToArgvW：它在 shell32 里，链接了每个程序启动时都要载）
+pub fn os_args(a: mem.Allocator) mem.Error!Args {
+    const w = GetCommandLineW();
+    var n: usize = 0;
+    while (w[n] != 0) n += 1;
+    const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
+    const line = try mem.alloc(a, u8, len as usize);
+    defer mem.free(a, line);
+    _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
+    return split_command_line(a, line);
+}
+
+pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
+    var w: [32768]u16 = undefined;
+    const n = GetCurrentDirectoryW(w.len as u32, &w);
+    if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
+    return utf8_of(a, w[0..n]);
+}
+
+pub fn os_set_cwd(path: []const u8) ProcessError!void {
+    const a = heap.gpa();
+    var w: List(u16) = .{};
+    defer w.deinit(a);
+    try append_wide(a, path, &w, true);
+    if (SetCurrentDirectoryW(w.items.ptr) == 0) return error.not_found;
+}
+
+// GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后），去掉结尾的 \
+pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
+    var w: [261]u16 = undefined;
+    var n = GetTempPathW(w.len as u32, &w);
+    if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
+    if (n > 1 and (w[n - 1] == '\\' or w[n - 1] == '/')) n -= 1;
+    return utf8_of(a, w[0..n]);
+}
+
+pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
+    var w: [32768]u16 = undefined;
+    const n = GetModuleFileNameW(null, &w, w.len as u32);
+    if (n == 0 or n >= w.len) return null;
+    return try utf8_of(a, w[0..n]);
+}
+
+// ---------------------------------------------------------------- 接口：环境变量
+
+pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
+    var wname: [256]u16 = undefined;
+    const n = MultiByteToWideChar(65001, 0, name.ptr, name.len as i32, &wname, 255);
+    if (n <= 0) return null;
+    wname[n as usize] = 0;
+    var wval: [32768]u16 = undefined; // 环境变量最长 32767 个 UTF-16 码元
+    const len = GetEnvironmentVariableW(&wname, &wval, wval.len as u32);
+    if (len == 0 or len >= wval.len) return null;
+    return try utf8_of(a, wval[0..len]);
+}
+
+pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
+    const a = heap.gpa();
+    var wname: List(u16) = .{};
+    defer wname.deinit(a);
+    try append_wide(a, name, &wname, true);
+    var wval: List(u16) = .{};
+    defer wval.deinit(a);
+    if (value) |v| try append_wide(a, v, &wval, true);
+    _ = SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null);
+}
+
+// 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)；"=C:" 这类记各个盘的当前目录的隐藏项不算
+pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Error!void {
+    const block = GetEnvironmentStringsW() orelse return;
+    defer _ = FreeEnvironmentStringsW(block);
+    var i: usize = 0;
+    while (block[i] != 0) {
+        var n: usize = 0;
+        while (block[i + n] != 0) n += 1;
+        if (block[i] != '=') {
+            const len = WideCharToMultiByte(65001, 0, block + i, n as i32, null, 0, null, null);
+            const start = bytes.items.len;
+            try bytes.ensure_capacity(a, start + len as usize);
+            _ = WideCharToMultiByte(65001, 0, block + i, n as i32, bytes.items.ptr + start, len, null, null);
+            bytes.items = bytes.items.ptr[0 .. start + len as usize];
+            try ends.push(a, start);
+            try ends.push(a, bytes.items.len);
+        }
+        i += n + 1;
+    }
+}
+
+// UTF-16 → 新分配的 UTF-8
+fn utf8_of(a: mem.Allocator, w: []const u16) mem.Error![]u8 {
+    const len = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, null, 0, null, null);
+    const out = try mem.alloc(a, u8, len as usize);
+    _ = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, out.ptr, len, null, null);
+    return out;
+}
+
+// ---------------------------------------------------------------- 起进程（CreateProcessW、作业、管道）
+
+const StartupInfo = struct { // STARTUPINFOEXW
+    cb: u32,
+    reserved: ?*anyopaque,
+    desktop: ?*anyopaque,
+    title: ?*anyopaque,
+    x: u32,
+    y: u32,
+    x_size: u32,
+    y_size: u32,
+    x_chars: u32,
+    y_chars: u32,
+    fill: u32,
+    flags: u32,
+    show_window: u16,
+    reserved2_len: u16,
+    reserved2: ?*anyopaque,
+    std_input: ?*anyopaque,
+    std_output: ?*anyopaque,
+    std_error: ?*anyopaque,
+    attributes: ?[*]u8, // lpAttributeList
+};
+
+const ProcessInfo = struct { process: ?*anyopaque, thread: ?*anyopaque, pid: u32, tid: u32 };
+const SecurityAttributes = struct { len: u32, descriptor: ?*anyopaque, inherit: i32 };
+
+var pipe_serial: u32 = 0;
+
+// 一个标准流的两头：child 给子进程（可继承），parent 是父进程这头（管道才有）
+const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
+
+fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
+    const a = heap.gpa();
+    var line: List(u16) = .{};
+    defer line.deinit(a);
+    try command_line(a, cmd.argv, &line);
+    var dir_w: List(u16) = .{};
+    defer dir_w.deinit(a);
+    if (cmd.cwd) |d| try append_wide(a, d, &dir_w, true);
+    var app_w: List(u16) = .{};
+    defer app_w.deinit(a);
+    if (cmd.program) |p| try append_wide(a, p, &app_w, true);
+    var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
+    defer for (0..3) |i| {
+        if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
+    };
+    errdefer for (0..3) |i| {
+        if (ends[i].parent) |h| _ = CloseHandle(h);
+    };
+    const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
+    for (0..3) |i| ends[i] = try std_end(modes[i], i, overlapped);
+    // 只让子进程继承这几个句柄
+    var handles: [3]?*anyopaque = .{ null, null, null };
+    var count: usize = 0;
+    for (0..3) |i| {
+        if (ends[i].child) |h| {
+            handles[count] = h;
+            count += 1;
+        }
+    }
+    var attr_size: usize = 0;
+    _ = InitializeProcThreadAttributeList(null, 1, 0, &attr_size);
+    const attrs = mem.alloc(a, u8, attr_size) catch return error.out_of_memory;
+    defer mem.free(a, attrs);
+    if (InitializeProcThreadAttributeList(attrs.ptr, 1, 0, &attr_size) == 0) return error.system_resources;
+    defer DeleteProcThreadAttributeList(attrs.ptr);
+    if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+    var si = #zero(StartupInfo);
+    si.cb = #size_of(StartupInfo) as u32;
+    si.flags = 0x100; // STARTF_USESTDHANDLES
+    si.std_input = ends[0].child;
+    si.std_output = ends[1].child;
+    si.std_error = ends[2].child;
+    si.attributes = attrs.ptr;
+    var pi = #zero(ProcessInfo);
+    // 先挂起：放进作业以后再跑（不然它起的进程可能来不及进作业）。后台进程不进作业：CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，
+    // 加 CREATE_BREAKAWAY_FROM_JOB 脱离父进程所在的作业（作业不许时拒绝访问：不脱离再起一次）
+    const base: u32 = 0x80000 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+    var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base | 0x4; // 后一个加 CREATE_SUSPENDED
+    const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
+    const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
+    var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+    if (ok == 0 and detached and GetLastError() == 5) {
+        flags &= ~(0x01000000 as u32);
+        ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+    }
+    if (ok == 0) {
+        const e = GetLastError();
+        if (e == 2 or e == 3 or e == 267) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND / DIRECTORY
+        if (e == 5) return error.access_denied;
+        if (e == 87 or e == 193) return error.invalid_argument; // INVALID_PARAMETER / BAD_EXE_FORMAT
+        return error.system_resources;
+    }
+    if (detached) {
+        _ = CloseHandle(pi.thread);
+        return Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = -1 };
+    }
+    const job = CreateJobObjectW(null, null);
+    if (job == null or AssignProcessToJobObject(job, pi.process) == 0) {
+        _ = TerminateProcess(pi.process, 1);
+        _ = CloseHandle(pi.thread);
+        _ = CloseHandle(pi.process);
+        if (job) |j| _ = CloseHandle(j);
+        return error.system_resources;
+    }
+    _ = ResumeThread(pi.thread);
+    _ = CloseHandle(pi.thread);
+    var c = Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = #int_from_ptr(job.?) as i64 };
+    if (ends[0].parent) |h| c.stdin = File{ .handle = #int_from_ptr(h) as i64 };
+    if (ends[1].parent) |h| c.stdout = File{ .handle = #int_from_ptr(h) as i64 };
+    if (ends[2].parent) |h| c.stderr = File{ .handle = #int_from_ptr(h) as i64 };
+    return c;
+}
+
+// 空的、INVALID_HANDLE_VALUE 都算没有
+fn no_handle(h: ?*anyopaque) bool {
+    const p = h orelse return true;
+    return #int_from_ptr(p) == ~(0 as usize);
+}
+
+// 第 which 个标准流（0 是 stdin）给子进程的那头：跟着父进程的复制一份可继承的，不要的开 NUL，管道建一对
+fn std_end(mode: Stdio, which: usize, overlapped: bool) ProcessError!Ends {
+    var sa = SecurityAttributes{ .len = #size_of(SecurityAttributes) as u32, .descriptor = null, .inherit = 1 };
+    const input = which == 0;
+    switch (mode) {
+        .inherit => {
+            const mine = GetStdHandle(if (which == 0) 0xFFFFFFF6 else if (which == 1) 0xFFFFFFF5 else 0xFFFFFFF4); // STD_INPUT / OUTPUT / ERROR_HANDLE
+            if (no_handle(mine)) return .{ .child = null, .parent = null };
+            var dup: ?*anyopaque = null;
+            const me = GetCurrentProcess();
+            if (DuplicateHandle(me, mine, me, &dup, 0, 1, 2) == 0) return .{ .child = null, .parent = null }; // DUPLICATE_SAME_ACCESS；复制不了（不是真句柄）就不给
+            return .{ .child = dup, .parent = null };
+        },
+        .ignore => {
+            const nul = [_]u16{ 'N', 'U', 'L', 0 };
+            const h = CreateFileW(&nul, if (input) 0x80000000 else 0x40000000, 3, &sa, 3, 0, null); // GENERIC_READ / WRITE，共享读写，OPEN_EXISTING
+            if (no_handle(h)) return error.system_resources;
+            return .{ .child = h, .parent = null };
+        },
+        .pipe => {
+            // \\.\pipe\basalt-<pid>-<序号>：父进程这头建命名管道，子进程那头按名字打开
+            var name: [64]u16 = undefined;
+            pipe_name(&name);
+            var open_mode: u32 = if (input) 0x2 else 0x1; // 父进程写给子进程的 stdin：PIPE_ACCESS_OUTBOUND；读子进程的输出：INBOUND
+            open_mode |= 0x80000; // FILE_FLAG_FIRST_PIPE_INSTANCE
+            if (overlapped) open_mode |= 0x40000000; // FILE_FLAG_OVERLAPPED
+            const parent = CreateNamedPipeW(&name, open_mode, 0, 1, 65536, 65536, 0, null); // PIPE_TYPE_BYTE | PIPE_WAIT
+            if (no_handle(parent)) return error.system_resources;
+            const child = CreateFileW(&name, if (input) 0x80000000 else 0x40000000, 0, &sa, 3, 0, null);
+            if (no_handle(child)) {
+                _ = CloseHandle(parent);
+                return error.system_resources;
+            }
+            return .{ .child, .parent };
+        },
+    }
+}
+
+// \\.\pipe\basalt-<pid>-<序号>，以 0 结尾
+fn pipe_name(buf: *[64]u16) void {
+    const prefix = "\\\\.\\pipe\\basalt-";
+    var n: usize = 0;
+    for (prefix) |ch| {
+        buf[n] = ch;
+        n += 1;
+    }
+    n = put_number(buf, n, GetCurrentProcessId() as u64);
+    buf[n] = '-';
+    n += 1;
+    n = put_number(buf, n, #atomic_rmw(&pipe_serial, .add, 1, .relaxed) as u64);
+    buf[n] = 0;
+}
+
+fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
+    var digits: [20]u16 = undefined;
+    var k: usize = 0;
+    var x = v;
+    while (true) {
+        digits[k] = '0' + #trunc(u16, x % 10);
+        k += 1;
+        x /= 10;
+        if (x == 0) break;
+    }
+    var n = at;
+    while (k > 0) {
+        k -= 1;
+        buf[n] = digits[k];
+        n += 1;
+    }
+    return n;
+}
+
+// argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
+// 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
+fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) ProcessError!void {
+    var arg8: List(u8) = .{};
+    defer arg8.deinit(a);
+    for (argv, 0..) |arg, i| {
+        for (arg) |ch| if (ch == 0) return error.invalid_argument;
+        if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
+        var plain = arg.len > 0;
+        for (arg) |ch| {
+            if (ch == ' ' or ch == '\t' or ch == '\n' or ch == 0x0b or ch == '"') plain = false;
+        }
+        if (plain) {
+            arg8.append_slice(a, arg) catch return error.out_of_memory;
+            continue;
+        }
+        arg8.push(a, '"') catch return error.out_of_memory;
+        var slashes: usize = 0;
+        for (arg) |ch| {
+            if (ch == '\\') {
+                slashes += 1;
+                continue;
+            }
+            const times = if (ch == '"') slashes * 2 + 1 else slashes;
+            for (0..times) |_| arg8.push(a, '\\') catch return error.out_of_memory;
+            slashes = 0;
+            arg8.push(a, ch) catch return error.out_of_memory;
+        }
+        for (0 .. slashes * 2) |_| arg8.push(a, '\\') catch return error.out_of_memory;
+        arg8.push(a, '"') catch return error.out_of_memory;
+    }
+    try append_wide(a, arg8.items, out, true);
+}
+
+// UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）
+fn append_wide(a: mem.Allocator, s: []const u8, out: *List(u16), zero: bool) ProcessError!void {
+    if (s.len > 0) {
+        const n = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, null, 0);
+        if (n <= 0) return error.invalid_argument;
+        const tmp = mem.alloc(a, u16, n as usize) catch return error.out_of_memory;
+        defer mem.free(a, tmp);
+        _ = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, tmp.ptr, n);
+        out.append_slice(a, tmp) catch return error.out_of_memory;
+    }
+    if (zero) out.push(a, 0) catch return error.out_of_memory;
+}
+
+extern fn CreateProcessW(app: ?[*]const u16, line: [*]u16, psa: ?*anyopaque, tsa: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, cwd: ?[*]const u16, si: *StartupInfo, pi: *ProcessInfo) i32;
+extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32, size: *usize) i32;
+extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *[3]?*anyopaque, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
+extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
+extern fn CreateJobObjectW(sa: ?*anyopaque, name: ?[*]const u16) ?*anyopaque;
+extern fn AssignProcessToJobObject(job: ?*anyopaque, process: ?*anyopaque) i32;
+extern fn TerminateJobObject(job: ?*anyopaque, code: u32) i32;
+extern fn TerminateProcess(process: ?*anyopaque, code: u32) i32;
+extern fn ResumeThread(thread: ?*anyopaque) u32;
+extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
+extern fn GetExitCodeProcess(h: ?*anyopaque, code: *u32) i32;
+extern fn GetStdHandle(which: u32) ?*anyopaque;
+extern fn GetCurrentProcess() ?*anyopaque;
+extern fn GetCurrentProcessId() u32;
+extern fn DuplicateHandle(src_process: ?*anyopaque, src: ?*anyopaque, dst_process: ?*anyopaque, dst: *?*anyopaque, access: u32, inherit: i32, options: u32) i32;
+extern fn CreateNamedPipeW(name: [*]const u16, open_mode: u32, pipe_mode: u32, instances: u32, out_size: u32, in_size: u32, timeout: u32, sa: ?*SecurityAttributes) ?*anyopaque;
+extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*SecurityAttributes, disposition: u32, flags: u32, template: ?*anyopaque) ?*anyopaque;
+extern fn CloseHandle(h: ?*anyopaque) i32;
+extern fn GetLastError() u32;
+extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: ?[*]u16, cap: i32) i32;
+extern fn SetCurrentDirectoryW(path: [*]const u16) i32;
+extern fn GetEnvironmentStringsW() ?[*]u16;
+extern fn FreeEnvironmentStringsW(block: [*]u16) i32;
+extern fn SetEnvironmentVariableW(name: [*]const u16, value: ?[*]const u16) i32;
+extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
+extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: ?[*]u8, cap: i32, def: ?*anyopaque, used: ?*i32) i32;
+extern fn GetCommandLineW() [*]const u16;
+extern fn GetCurrentDirectoryW(size: u32, buf: [*]u16) u32;
+extern fn GetTempPathW(size: u32, buf: [*]u16) u32;
+extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;
