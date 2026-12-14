@@ -160,7 +160,7 @@ void bs_capture_free(uint8_t *p) { free(p); }
 // 开了消毒器时崩溃处理让给它，也不用
 #if !defined(_WIN32) && (!defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer)))
 #include <signal.h>
-#define BS_ALT_STACK (1 << 16)
+#define BS_ALT_STACK (1 << 18) // 256 KB：处理里要抓栈、按 DWARF 符号化（libbacktrace），64 KB 在 loongarch64 上不够（2026-12-14）；按线程 malloc，没碰到的页不占内存
 static _Thread_local void *bs_alt_stack;
 #endif
 
@@ -527,7 +527,12 @@ static uintptr_t bs_signal_sp(const ucontext_t *uc) {
 #endif
 }
 
+static _Thread_local volatile sig_atomic_t bs_in_crash; // 这个线程正在报崩溃
+
 static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
+    // 报的时候又出事（栈不够、读调试信息出错）：SA_NODEFER 让它再进来，直接按崩溃退出——打了的那部分留着，退出码还是 102（不然内核杀掉是 139）
+    if (bs_in_crash) _exit(102);
+    bs_in_crash = 1;
     ucontext_t *uc = uctx;
     uintptr_t sp = bs_signal_sp(uc), addr = (uintptr_t)si->si_addr;
     char what[160];
@@ -548,7 +553,7 @@ static void bs_install_crash_handler(void) {
     bs_thread_init(); // 主线程的备用栈：栈溢出时在另一块栈上处理
     struct sigaction sa = {};
     sa.sa_sigaction = bs_crash_signal;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     sigemptyset(&sa.sa_mask);
     int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
     for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, nullptr);
