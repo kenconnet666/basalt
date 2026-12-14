@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 在 Linux（WSL 的 Debian 13）里构建 basalt、跑测试（同 build.ps1；docs/compiler.md 第 3 节）：
-#   bash build.sh [debug|release] [--test] [过滤的子串]   --test：用例、工作区的检查和测试；没有过滤时还跑调试信息测试
+#   bash build.sh [debug|release] [--test] [--pgo] [过滤的子串]   --test：用例、工作区的检查和测试；没有过滤时还跑调试信息测试；
+#   --pgo：编译器本体按 PGO 编（docs/build.md 第 4.6 节），打发布的包、换种子以前用
 # 先编 C++ 的薄层（native/ → build/<预设>/libbasalt.so），再拿种子（tools/seed.sh，上一次编好的 basalt）编 selfhost/ 出第一级，
 # 第一级再编自己出 build/<预设>/basalt-core（编得出来、能编自己才算数）和小客户端 build/<预设>/basalt。
 # 工具链是 tools/toolchain.sh 装的 LLVM 官方包（没装时先装）；另外要 cmake、ninja、python3、curl、zstd。
@@ -8,11 +9,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 config=debug
 test=0
+pgo=0
 filter=""
 for a in "$@"; do
     case "$a" in
         debug|release) config=$a ;;
         --test) test=1 ;;
+        --pgo) pgo=1 ;;
         *) filter=$a ;;
     esac
 done
@@ -33,7 +36,19 @@ export BASALT_HOME="$PWD" BASALT_STD="$PWD/std/core"
 "$seed" build selfhost/main.bsl --release -o "build/$preset/basalt-stage1"
 step "build basalt (stage 1, by the seed)"
 # 编译器本体 basalt-core 和小客户端 basalt（一次性的命令交给常驻的 basalt-core，docs/daemon.md 第 1.3 节）
-"./build/$preset/basalt-stage1" build selfhost/main.bsl --release -o "build/$preset/basalt-core"
+use_pgo=()
+if [ "$pgo" = 1 ]; then # 插计数编一个、在训练负载上跑、按数据编正式的（同 build.ps1 -Pgo）
+    out="$PWD/basalt-out/pgo-core"
+    rm -rf "$out"
+    "./build/$preset/basalt-stage1" build selfhost/main.bsl --release --pgo-gen "--out-dir=$out" -o "build/$preset/basalt-core-pgo-gen" >/dev/null 2>&1
+    "./build/$preset/basalt-core-pgo-gen" check selfhost >/dev/null
+    "./build/$preset/basalt-core-pgo-gen" test-cases tests/cases/sema >/dev/null
+    "./build/$preset/basalt-core-pgo-gen" build selfhost/main.bsl --release "--out-dir=$out/train" -o "$out/train/basalt-core" >/dev/null
+    rm -f "build/$preset/basalt-core-pgo-gen"
+    use_pgo=("--pgo-use=$out/pgo")
+    step "PGO: build with counters, train"
+fi
+"./build/$preset/basalt-stage1" build selfhost/main.bsl --release -o "build/$preset/basalt-core" ${use_pgo[@]+"${use_pgo[@]}"}
 "./build/$preset/basalt-stage1" build selfhost/daemon/client.bsl --release -o "build/$preset/basalt"
 step "build basalt (stage 2, by itself)"
 if [ "$test" = 1 ]; then

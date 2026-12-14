@@ -102,6 +102,10 @@ pub const Ext = struct {
     // --coverage：写覆盖映射、计数降成计数器（模块, 函数, 个数, 文件表, 个数, profraw）；跑完的报告（exe, profraw, 文件, 个数, 出错的说明）
     coverage: *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void,
     coverage_report: *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8,
+    // PGO（build.md 第 4.6 节）：插计数（模块, profraw 的路径）、按 .profdata 标权重（模块, 路径）、合并（输入, 个数, 输出, 出错的说明 → 0 是好了）
+    pgo_generate: *fn (*llvm.Module, [*:0]const u8) void,
+    pgo_use: *fn (*llvm.Module, [*:0]const u8) void,
+    pgo_merge: *fn ([*]const [*:0]const u8, usize, [*:0]const u8, *?[*:0]u8) i32,
     free: *fn (?[*:0]u8) void, // bs_free：库返回的字符串
     // run --hot：优化完先 prepare；每个外部可见函数的指纹和模块的样子（一行一个）；模块改成补丁（留下的函数一行一个）
     hot_prepare: *fn (*llvm.Module) void,
@@ -124,6 +128,9 @@ pub const Ext = struct {
             .fuzzer_coverage = llvm.need(&lib, *fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
             .coverage = llvm.need(&lib, *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,
             .coverage_report = llvm.need(&lib, *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report") orelse return null,
+            .pgo_generate = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_generate") orelse return null,
+            .pgo_use = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_use") orelse return null,
+            .pgo_merge = llvm.need(&lib, *fn ([*]const [*:0]const u8, usize, [*:0]const u8, *?[*:0]u8) i32, "bs_pgo_merge") orelse return null,
             .free = llvm.need(&lib, *fn (?[*:0]u8) void, "bs_free") orelse return null,
             .hot_prepare = llvm.need(&lib, *fn (*llvm.Module) void, "bs_hot_prepare") orelse return null,
             .hot_fingerprints = llvm.need(&lib, *fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
@@ -1853,10 +1860,9 @@ const TestJit = struct {
         var l = try Llvm.open(a);
         errdefer l.deinit();
         const api = &l.api;
-        api.initialize_x86_target_info();
-        api.initialize_x86_target();
-        api.initialize_x86_target_mc();
-        api.initialize_x86_asm_printer();
+        // 登记全部的目标（LLJIT 要宿主那个）：以前只登记 x86，Apple Silicon 上靠同一个进程里先跑的测试调过 target.init，
+        // 并行时先跑到这里就建不出 LLJIT（macOS 的 CI，2026-12-13）
+        target.init(api);
         var jit: ?*llvm.OrcLljit = null;
         if (api.orc_create_lljit(&jit, null) != null) return error.not_found;
         // C 的库（ucrt 的 malloc、memcmp 这些）从进程里已经载入的库找

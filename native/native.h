@@ -64,6 +64,8 @@ struct CoverageFunction {
 std::string coverage_path(llvm::StringRef p);
 // 一个模块里插了计数的函数写成 LLVM 的覆盖映射（__llvm_covfun / __llvm_covmap）；path_of：区域里的文件编号 → 源文件的路径
 void emit_coverage_map(llvm::Module &m, const std::vector<CoverageFunction> &fns, llvm::function_ref<std::string(u32)> path_of);
+// 几个 .profraw / .profdata 合并成一个索引过的 .profdata（同 llvm-profdata merge）：覆盖率的报告、PGO 用
+bool merge_profiles(const std::vector<std::string> &inputs, const std::string &out, std::string *err, std::string *warning = nullptr);
 // 跑完插了计数的程序：合并 profraw（旁边留 .profdata）、读 exe 里的映射，按行打印 files（coverage_path）的覆盖、
 // 没跑到的行，旁边写 .lcov（编辑器、LSP 标没跑到的行）
 bool coverage_report(const std::string &exe, const std::string &profraw, const std::vector<std::string> &files, llvm::raw_ostream &out,

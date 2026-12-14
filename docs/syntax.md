@@ -1384,7 +1384,7 @@ log.debug($"{#src().file}:{#src().line} 进了 {#src().func}");
   if / else、`catch`、`orelse` 的检查时换算到条件上（likely / unlikely 是 `llvm.expect`，cold 是 `expect.with.probability`、走到的概率 1 / 2^20，同检查失败的分支；
   两边说反了——都 likely、都 unlikely——S002），switch 的分支生成时给 switch 指令出 `!prof` 权重（照 clang：likely 2000、不标的 1、unlikely / cold 0）。
 - `try` 出错往上交的那一路自动当 unlikely（同 Zig）；panic、`.?` / `.!` 失败、越界这些走 `unreachable` 和 `cold` 的运行时函数，LLVM 本来就当冷路径；函数整个冷热用 `@cold` / `@hot`。
-- 按实际跑的情况排的（PGO）见 [build.md](build.md) 第 4 节。
+- 按实际跑出来的计数排冷热（PGO：`--pgo-gen` / `--pgo-use=`）见 [build.md](build.md) 第 4.6 节。
 
 ```c
 case app_Kind_none: BS_UNREACHABLE();      /* debug 档 panic 打位置；release 档是 IR 的 unreachable，LLVM 据此删分支 */

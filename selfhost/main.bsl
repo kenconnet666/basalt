@@ -143,6 +143,8 @@ fn usage(self_name: []const u8) u8 {
         \\  check [path] [--deny-warnings]              check without generating code (a folder: the whole package)
         \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
+        \\         --pgo-gen (count branches and calls; the program writes <out-dir>/pgo/*.profraw when it exits)
+        \\         --pgo-use=file.profdata|file.profraw|dir (lay out hot and cold code from those counts; a dir's .profraw are merged)
         \\         --target=x86_64-windows|x86_64-linux|aarch64-linux|aarch64-macos (or a triple; default: this machine)
         \\         --objects=dir (build: stop after the object files and copy them to dir, unlinked)
         \\         --preload=lib:symbol (link lib first so the loader loads it before the rest, e.g. an allocator like mimalloc)
@@ -369,6 +371,10 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             opts.profile = true;
         } else if (x == "--coverage" and what != "fuzz") {
             opts.coverage = true;
+        } else if (x == "--pgo-gen") {
+            opts.pgo_gen = true;
+        } else if (x.starts_with("--pgo-use=")) {
+            opts.pgo_use = x["--pgo-use=".len..];
         } else if (x == "--hot" and what == "run") {
             opts.hot = true;
         } else if (x.starts_with("--cpu=")) { // CPU 档（x86-64-v4、apple-m1、znver4、native……）
@@ -416,6 +422,10 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
     }
     if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
+    if (opts.pgo_gen and (opts.coverage or opts.pgo_use.len != 0)) { // 都是 profile 运行时的计数，一次只插一种
+        log.err("--pgo-gen counts for PGO; it doesn't go with --coverage or --pgo-use");
+        return 1;
+    }
     if (opts.remarks and !opts.release) { // 优化备注来自 -O2 的 pass：要写明 release（显式，不悄悄换档）
         log.err("--remarks shows what the optimizer did and didn't do; it needs --release");
         return 1;
@@ -426,6 +436,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     if (what == "check") return 0;
     if (what == "build") {
         for (r.remarks) |x| io.eprintln($"{io.path.display(a, x.file).!}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}");
+        if (opts.pgo_gen) io.eprintln($"note: run it on typical work; it writes its counts into {opts.out_dir}/pgo, then build with --pgo-use={opts.out_dir}/pgo");
         io.println(r.exe);
         return 0;
     }
