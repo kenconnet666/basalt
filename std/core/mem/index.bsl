@@ -2,7 +2,7 @@
 内存（docs/std.md 第 5 节）：分配器接口、按类型的分配、按字节的操作。
 Allocator 是接口，C 里就是运行时的 bs_Allocator（{ ctx, vt }，syntax.md 第 12.1、17.7 节，编译器认），C 库的 *_bs 入口直接收它。
 分配器：Arena（arena.bsl）、FixedBuffer（fixed_buffer.bsl）；按类型的对象池 Pool(T)（pool.bsl）；
-系统的（c_allocator）、测试的在运行时里。
+系统分配器（c_allocator）直接调用目标平台的分配接口。测试分配器见 std.core.testing。
 *//
 
 import builtin;
@@ -26,10 +26,46 @@ pub const Allocator = interface {
     fn free(self: *Self, p: [*]u8, size: usize, align: usize) void;
 };
 
-extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
-extern fn bs_sys_free(p: [*]u8, size: usize, align: usize) void;
+// 系统分配器也是测试分配器的底层，保留 basalt_rt.h 的两个链接名。裸机和 GPU 不链接 C 库。
+const hosted = builtin.os == .windows or builtin.os == .linux or builtin.os == .macos or builtin.os == .android;
+const malloc_align = 2 * #size_of(usize);
 
-// 系统的分配器：调运行时的 bs_sys_*（原地改不了大小：_aligned_realloc 会挪地方）
+export fn bs_sys_alloc(size: usize, align: usize) ?[*]u8 {
+    if (hosted) {
+        // 指针差必须装得进 isize。对齐接口接受任意大小，不把 size 向上取整。
+        const max = ~(0 as usize) >> 1;
+        if (size > max or align > max or align == 0 or (align & (align - 1)) != 0) return null;
+        const n = #max(size, 1);
+        if (align <= malloc_align) return malloc(n);
+        if (builtin.os == .windows) {
+            return _aligned_malloc(n, align);
+        } else {
+            var ptr: ?[*]u8 = null;
+            if (posix_memalign(&ptr, align, n) != 0) return null;
+            return ptr;
+        }
+    }
+    return null;
+}
+
+export fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void {
+    _ = size;
+    if (hosted) {
+        if (builtin.os == .windows and align > malloc_align) {
+            _aligned_free(p);
+        } else {
+            native_free(p);
+        }
+    }
+}
+
+extern fn malloc(size: usize) ?[*]u8;
+@link_name("free") extern fn native_free(p: ?[*]u8) void;
+extern fn posix_memalign(out: *?[*]u8, align: usize, size: usize) i32;
+extern fn _aligned_malloc(size: usize, align: usize) ?[*]u8;
+extern fn _aligned_free(p: ?[*]u8) void;
+
+// 只能原地缩小，_aligned_realloc 可能挪动指针。
 const CAllocator = struct {
     pub fn alloc(self: *CAllocator, size: usize, align: usize) ?[*]u8 {
         _ = self;
@@ -49,7 +85,7 @@ const CAllocator = struct {
 
 var c_state: CAllocator = .{};
 
-// 系统的分配器（以后换成 mimalloc，线程安全）
+// 系统的分配器（线程安全，使用进程选定的 C 分配器）
 pub fn c_allocator() Allocator {
     return &c_state as Allocator;
 }

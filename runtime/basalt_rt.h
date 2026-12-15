@@ -13,7 +13,7 @@ typedef uint16_t bs_err;
 
 // ---------------------------------------------------------------- 分配、有栈协程
 
-// 分配：std.core.mem 的 c_allocator / mem.Gpa（系统分配）、std.core.testing.allocator（调试分配器：每个测试查泄漏、重复释放、大小对不上）调的，
+// 系统分配由 std.core.mem 实现，供 std.heap 和测试分配器共用。测试分配器检查泄漏、重复释放、大小与对齐。
 // 参数都是标量（std 里用接口包起来）。给 C / C++ 库的分配器钩子在 std.core.hooks 生成的 basalt_std.h 里（std.md 第 9 节）
 uint8_t *bs_sys_alloc(size_t size, size_t align);
 void bs_sys_free(uint8_t *p, size_t size, size_t align);

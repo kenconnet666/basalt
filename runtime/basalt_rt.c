@@ -810,31 +810,6 @@ int32_t bs_cpu_has_arm(int32_t id) {
 }
 #endif
 
-uint8_t *bs_sys_alloc(size_t size, size_t align) {
-    if (align <= 16) return malloc(size ? size : 1);
-    size = (size + align - 1) / align * align;
-#ifdef _WIN32
-    return _aligned_malloc(size ? size : align, align);
-#elif defined(__ANDROID__)
-    void *p = nullptr; // Bionic 的 aligned_alloc 要 API 28；posix_memalign 一直都有（同样用 free 放）
-    return posix_memalign(&p, align, size ? size : align) == 0 ? (uint8_t *)p : nullptr;
-#else
-    return aligned_alloc(align, size ? size : align);
-#endif
-}
-
-void bs_sys_free(uint8_t *p, size_t size, size_t align) {
-    (void)size;
-#ifdef _WIN32
-    if (align > 16) {
-        _aligned_free(p);
-        return;
-    }
-#else
-    (void)align;
-#endif
-    free(p);
-}
 
 // ---------------------------------------------------------------- 有栈协程的栈和切换（std.co.Coroutine，std.md 第 3.2 节）
 // 自己写，参考 minicoro、boost.context：切换把被调用方保存的寄存器压在当前的栈上、只换 rsp（Win64 另外存 xmm6～15、

@@ -24,10 +24,7 @@ debug 档的检查（都 panic）：放回的指针不是块的开头、放回�
 import builtin;
 import std.sys;
 import std.core.prof;
-import std.core.mem.{Allocator};
-
-extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8; // 运行时的系统分配（按 align 对齐）
-extern fn bs_sys_free(p: [*]u8, size: usize, align: usize) void;
+import std.core.mem.{Allocator, c_allocator};
 
 const page_size: usize = 64 * 1024;
 const small_max: usize = 8192; // 再大的直接找系统
@@ -195,7 +192,7 @@ fn class_of(size: usize) usize {
 
 fn heap() ?*Heap {
     if (local_heap) |h| return h;
-    const raw = bs_sys_alloc(#size_of(Heap), 64) orelse return null;
+    const raw = c_allocator().alloc(#size_of(Heap), 64) orelse return null;
     const h = raw as *Heap;
     h.pages = #zero([classes]?*Page);
     local_heap = h;
@@ -366,7 +363,7 @@ fn small(size: usize, align: usize) bool {
 pub const Gpa = struct {
     pub fn alloc(self: *Gpa, size: usize, align: usize) ?[*]u8 {
         _ = self;
-        const p = if (small(size, align)) alloc_small(size) else bs_sys_alloc(size, align);
+        const p = if (small(size, align)) alloc_small(size) else c_allocator().alloc(size, align);
         if (builtin.profile) { // --profile：分配报给 Tracy
             if (p) |q| prof.alloc(q, size);
         }
@@ -385,7 +382,7 @@ pub const Gpa = struct {
     pub fn free(self: *Gpa, p: [*]u8, size: usize, align: usize) void {
         _ = self;
         if (builtin.profile) prof.free(p);
-        if (small(size, align)) free_small(p, size) else bs_sys_free(p, size, align);
+        if (small(size, align)) free_small(p, size) else c_allocator().free(p, size, align);
     }
 };
 
@@ -419,7 +416,7 @@ pub fn gpa_thread_exit() void {
             unlock();
         }
     }
-    bs_sys_free(h as [*]u8, #size_of(Heap), 64);
+    c_allocator().free(h as [*]u8, #size_of(Heap), 64);
 }
 
 // 通用分配器现在的样子（gpa_stats 给的）
