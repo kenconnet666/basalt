@@ -1,0 +1,24 @@
+lld 的 COFF 端去掉“先试建一次输出文件”的探测（tryCreateFile）。
+
+为什么：探测是建一个临时的 FileOutputBuffer（临时文件 + 映射）再丢掉，Windows 上每次链接多 33 ms（2026-12-14 量的）；
+探测不到的情况链接时照样报错（写输出时）。上游 ELF 端已经去掉了同样的探测（llvm/llvm-project#222831，MaskRay，2026-09-14 合进主干），
+COFF 端主干上还在。
+
+diff --git a/lld/COFF/Driver.cpp b/lld/COFF/Driver.cpp
+index 6583e43..4230263 100644
+--- a/lld/COFF/Driver.cpp
++++ b/lld/COFF/Driver.cpp
+@@ -2573,13 +2573,6 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+         config->dll, config->driver);
+   }
+ 
+-  // Fail early if an output file is not writable.
+-  if (auto e = tryCreateFile(config->outputFile)) {
+-    Err(ctx) << "cannot open output file " << config->outputFile << ": "
+-             << e.message();
+-    return;
+-  }
+-
+   config->lldmapFile = getMapFile(args, OPT_lldmap, OPT_lldmap_file);
+   config->mapFile = getMapFile(args, OPT_map, OPT_map_file);
+ 

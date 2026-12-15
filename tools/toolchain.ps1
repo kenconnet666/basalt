@@ -14,6 +14,7 @@ $Version = '20261202'                     # llvm-mingw 20261202，LLVM 23.1.7
 $Name = "llvm-mingw-$Version-ucrt-x86_64"
 $Sha256 = '89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158'
 $LlvmVersion = '23.1.7'                   # 和 llvm-mingw 里的 LLVM 一样
+$LlvmPatch = 'p1'                         # tools/llvm-patches/ 的版本（.github/workflows/llvm-libs.yml 读它，编出的资产名字带着）：改了补丁就换一个
 $LlvmName = "clang+llvm-$LlvmVersion-x86_64-pc-windows-msvc"
 $LlvmSha256 = '525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322'
 # 进程内的 lld（native/lld.cpp）要的静态库和头文件：llvm-mingw 不带，.github/workflows/lld-libs.yml 照它的选项编、发在本仓库的 release
