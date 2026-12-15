@@ -23,6 +23,9 @@ const F = struct {
 const E = struct { x: i32 }; // #error(S025): '@flags' applies to enums
 
 fn use(d: D) bool {
+    // 注释、同名标识符和字符串不能悄悄引入哈希模块及其 fmt 依赖，B 仍须报 S004。
+    const hash = "#hash(x) @derive(.hash)";
+    _ = hash;
     _ = A{ .x = 1 };
     _ = B{ .x = 1 };
     _ = C.a;

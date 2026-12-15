@@ -12,11 +12,16 @@ import std.core.fmt;
 import std.core.mem;
 import std.core.testing;
 
+@derive(.hash)
+const TextKey = struct { text: []const u8 };
+
 test "rapidhash 和 crc32" {
     try #expect(hash.crc32("123456789") == 0xcbf43926);
     try #expect(hash.crc32_update(hash.crc32("1234"), "56789") == 0xcbf43926);
     try #expect(hash.rapidhash("abc", 0) == 0xcb475beafa9c0da2);
     const key: []const u8 = "abc";
+    const wrapped = TextKey{ .text = key };
+    try #expect(wrapped.hash() == #hash(key));
     try #expect(#hash(key) == hash.rapidhash(key, 0x2d358dccaa6c78a5));
     try #expect(hash.rapidhash("abc", 0) != hash.rapidhash("abc", 1));
 }

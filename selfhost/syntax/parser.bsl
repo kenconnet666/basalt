@@ -196,6 +196,7 @@ const Parser = struct {
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
     keywords: List(Span) = .{},
     attr_args: List(Span) = .{},
+    uses_hash: bool = false,
 
     fn run(self: *Parser) Module {
         var decls: List(*Node) = .{};
@@ -206,6 +207,7 @@ const Parser = struct {
         }
         return .{
             .decls = decls.to_owned_slice(self.a).!,
+            .uses_hash = self.uses_hash,
             .keywords = self.keywords.to_owned_slice(self.a).!,
             .attr_args = self.attr_args.to_owned_slice(self.a).!,
         };
@@ -409,7 +411,9 @@ const Parser = struct {
             var at = Attr{ .name = self.src[sp.begin + 1 .. sp.end], .span = sp };
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
             for (at.args) |x| { // .always、.eq：名字的位置记下来（着色）
-                if (x.data == .enum_lit) self.attr_args.push(self.a, .{ .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }).!;
+                if (x.data != .enum_lit) continue;
+                if (at.name == "derive" and x.data.enum_lit == "hash") self.uses_hash = true;
+                self.attr_args.push(self.a, .{ .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }).!;
             }
             out.push(self.a, at).!;
         }
@@ -1655,6 +1659,7 @@ const Parser = struct {
             .builtin => {
                 const name = self.cur_text()[1..];
                 _ = self.advance();
+                if (name == "hash") self.uses_hash = true;
                 if (name == "fn_box" and self.cur() == .l_paren) return self.fn_box_call(start, name);
                 if (name == "tail" and self.cur() != .l_paren) { // return #tail f(x);
                     const one = mem.alloc(self.a, *Node, 1).!;

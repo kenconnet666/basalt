@@ -1014,7 +1014,7 @@ pub const Program = struct {
             const pkg = self.units.items[i].package;
             if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
             // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出。
-            if (!hash_loaded and self.units.items[i].text.contains_word("hash")) {
+            if (!hash_loaded and self.units.items[i].module.uses_hash) {
                 hash_loaded = true;
                 if (self.std_module("core", "hash/rapid.bsl") == no_unit) {
                     self.failure = "can't read std's byte hash (std.core.hash.rapid)";
