@@ -316,6 +316,27 @@ jobs:
           sudo dseditgroup -o edit -a "$USER" -t user _developer
           # debugserver 要 task_for_pid 的授权：只开 DevToolsSecurity 时 run 还是卡在起进程上（2026-12-13 的 CI），授权直接设成 allow
           sudo security authorizationdb write system.privilege.taskport allow
+      # 探路（用户 2026-12-15 要在 macOS 上做自己的调试器）：Mach 接口的调试器要 task_for_pid；CI 机器上普通用户拿不到（kr=5），
+      # 这里分别试 sudo 和“临时签名带 com.apple.security.cs.debugger”，看哪种能拿到，结果看这一步的日志。不挡后面的步骤
+      - name: 探路：task_for_pid 在什么权限下给
+        continue-on-error: true
+        run: |
+          llvm=$(bash tools/toolchain.sh --print)
+          "$llvm/bin/clang" -O1 -o /tmp/tfp tools/mac_taskport_probe.c
+          echo "== 普通用户"; /tmp/tfp || true
+          echo "== sudo（root）"; sudo /tmp/tfp || true
+          cat > /tmp/ent.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>com.apple.security.cs.debugger</key><true/>
+            <key>com.apple.security.get-task-allow</key><true/>
+          </dict></plist>
+          PLIST
+          cp /tmp/tfp /tmp/tfp_signed
+          codesign --force -s - --entitlements /tmp/ent.plist /tmp/tfp_signed
+          echo "== 临时签名 + 调试 entitlement（普通用户）"; /tmp/tfp_signed || true
+          echo "== 同上 + sudo"; sudo /tmp/tfp_signed || true
       - name: 构建、测试
         run: bash build.sh debug --test
       # 被信号杀掉、自己没来得及打调用栈的（selfhost 的测试偶发 SIGILL）：打出系统的崩溃报告
