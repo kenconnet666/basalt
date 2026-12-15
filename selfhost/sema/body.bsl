@@ -1764,7 +1764,8 @@ fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result
         const body = prongs[cp.pi].prong.body orelse continue;
         if ((chosen != null and chosen.? == body) or skipped.items.contains(body)) continue;
         skipped.push(b.al(), body).!;
-        skip_node(b, body);
+        mark_used_in(b, body);
+        shadow(b, body, true, prongs[cp.pi].prong.captures); // 捕获也登记上（LSP 的着色、跳转）
     }
     const t = taken orelse return null;
     const pr = &prongs[cps[t].pi].prong;

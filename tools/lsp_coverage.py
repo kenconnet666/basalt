@@ -318,7 +318,7 @@ def main():
             text = f.read_text(encoding='utf-8')
             uri = f.as_uri()
             here = str(f.resolve()).lower()
-            rel = f.relative_to(ROOT).as_posix()
+            rel = f.relative_to(ROOT).as_posix() if f.is_relative_to(ROOT) else f.as_posix()  # 仓库外的（临时写的小文件）显示全路径
             lsp.send('textDocument/didOpen', {'textDocument': {'uri': uri, 'languageId': 'basalt', 'version': 1, 'text': text}}, notify=True)
             toks = tokens((lsp.call('textDocument/semanticTokens/full', {'textDocument': {'uri': uri}}) or {}).get('data') or [])
             file_tokens[here] = toks

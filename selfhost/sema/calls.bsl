@@ -601,7 +601,10 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         rt += 1;
     }
     if (args.items.len == 0) {
-        if (constant_inline(b, inst)) |k| return k;
+        if (constant_inline(b, inst)) |k| {
+            index_callee(b, c, inst); // 折成常量：没有调用的 HIR
+            return k;
+        }
     }
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } });
 }
@@ -1403,15 +1406,20 @@ fn wants_paste(func: *hir.Function, c: ast.Call, self_n: usize) bool {
     return false;
 }
 
-// inline fn 的调用贴进来：交给 Fn 参数的尾随块和表达式 lambda 记下来、等体里调到时贴；别的实参在这里算好。
-// pre 是泛型调用里已经查过的实参（按运行时的参数排，没有的是 null）
-pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call, pre: []const ?*hir.Expr) *hir.Expr {
-    const f = func.decl;
-    switch (c.callee.data) { // LSP：贴进来的没有调用的 HIR，被调的名字在这里记
+// LSP：没有留下调用的 HIR 的调用（贴进来的、折成常量的），被调的名字在这里记（着色、跳转、找引用）
+fn index_callee(b: *Body, c: ast.Call, func: *hir.Function) void {
+    switch (c.callee.data) {
         .ident => code_index.index_fn_use(b.x.c, b.at(c.callee.span), func),
         .field => |fl| code_index.index_fn_use(b.x.c, b.at(fl.name_span), func),
         else => {},
     }
+}
+
+// inline fn 的调用贴进来：交给 Fn 参数的尾随块和表达式 lambda 记下来、等体里调到时贴；别的实参在这里算好。
+// pre 是泛型调用里已经查过的实参（按运行时的参数排，没有的是 null）
+pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call, pre: []const ?*hir.Expr) *hir.Expr {
+    const f = func.decl;
+    index_callee(b, c, func); // 贴进来的没有调用的 HIR
     const sig = func.ty.?.data.function;
     const tt = b.tt();
     const self_n: usize = if (self_arg != null) 1 else 0;
