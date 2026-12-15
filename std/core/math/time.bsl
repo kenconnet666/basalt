@@ -163,8 +163,7 @@ pub const DateTime = struct {
 
 pub const ParseError = error{syntax};
 
-// 本地时区在时刻 t 的偏移（秒，东边是正的）：C 的 localtime 拆成本地的年月日时分秒，再当 UTC 拼回去，差就是偏移
-// （不用 glibc 才有的 tm_gmtoff；Windows 是 UCRT 的 _localtime64_s / _mkgmtime64）
+// 本地时区在时刻 t 的偏移（秒，东边是正的）。POSIX 读 tm_gmtoff，Windows 用 UCRT 的 _localtime64_s / _mkgmtime64。
 pub fn local_offset(t: i64) i32 {
     return clock_local_offset(t); // 按系统：clock.windows.bsl、clock.bsl
 }

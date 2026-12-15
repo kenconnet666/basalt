@@ -23,9 +23,9 @@ pub fn os_detach(handle: usize) void {
     _ = pthread_detach(handle);
 }
 
-// 被信号打断时接着睡剩下的（运行时里）
+// 被信号打断时接着睡剩下的（和阻塞文件 IO 共用系统实现）
 pub fn os_sleep_ns(ns: u64) void {
-    bs_sleep_ns(ns);
+    posix.sleep_ns(ns);
 }
 
 pub fn os_cpu_count() usize {
@@ -62,5 +62,4 @@ extern fn pthread_setname_np(t: usize, name: [*:0]const u8) i32;
 extern fn pthread_attr_init(attr: *PthreadAttr) i32;
 extern fn pthread_attr_destroy(attr: *PthreadAttr) i32;
 extern fn pthread_attr_setstacksize(attr: *PthreadAttr, size: usize) i32;
-extern fn bs_sleep_ns(ns: u64) void;
 extern fn sysconf(name: i32) isize; // long（32 位上 4 字节：写成 i64 时高半是垃圾）

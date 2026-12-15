@@ -125,11 +125,12 @@ int bs_touch_path(const char *path); // 改成现在的时间
 void *bs_dir_open(const char *path); // 失败 null
 const char *bs_dir_next(void *dir, int32_t *is_dir); // 下一项的名字（含 . 和 ..），完了是 null
 void bs_dir_close(void *dir);
+// std.core.time 的 POSIX 实现保留原来的时钟入口。
 uint64_t bs_monotonic_ns(void); // CLOCK_MONOTONIC
 int64_t bs_unix_time(void); // time()
 int32_t bs_local_offset(int64_t t); // 本地时区在时刻 t 比 UTC 早几秒
-void bs_sleep_ns(uint64_t ns); // 被信号打断时接着睡剩下的
 // std.sys.posix 提供的兼容入口，按目标选择系统符号。
+void bs_sleep_ns(uint64_t ns); // 被信号打断时接着睡剩下的
 void *bs_mmap(void *addr, size_t len, int32_t prot, int32_t flags, int32_t fd, int64_t off); // 失败是 MAP_FAILED（-1）
 ptrdiff_t bs_pread(int32_t fd, void *buf, size_t n, int64_t off);
 ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off);

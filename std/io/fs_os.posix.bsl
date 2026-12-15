@@ -14,7 +14,7 @@ pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
 }
 
 pub fn os_sleep_thread(d: time.Duration) void {
-    bs_sleep_ns(d.ns);
+    posix.sleep_ns(d.ns);
 }
 
 pub fn os_close_file(f: File) void {
@@ -202,7 +202,7 @@ fn posix_error(e: i32) FsError {
     return error.read_failed;
 }
 
-// stat / 目录 / 睡眠经运行时（basalt_rt.h 的 bs_stat_path 这些）：struct stat、dirent、timespec 的样子随系统、架构、C 库变，
+// stat 和目录经运行时（basalt_rt.h 的 bs_stat_path 这些）：struct stat、dirent 的样子随系统、架构、C 库变，
 // 运行时用 C 库自己的头文件（按 64 位的 off_t / time_t 编），这边只看规整好的字段
 const BsStat = struct { size: u64, mtime_ns: i64, mode: u32, reserved: u32 };
 extern fn flock(fd: i32, op: i32) i32;
@@ -211,7 +211,6 @@ extern fn bs_touch_path(path: [*:0]const u8) i32;
 extern fn bs_dir_open(path: [*:0]const u8) ?*anyopaque;
 extern fn bs_dir_next(d: *anyopaque, is_dir: *i32) ?[*:0]const u8;
 extern fn bs_dir_close(d: *anyopaque) void;
-extern fn bs_sleep_ns(ns: u64) void;
 extern fn close(fd: i32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn write(fd: i32, data: [*]const u8, n: usize) isize;

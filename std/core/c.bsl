@@ -13,6 +13,11 @@ pub const c_ulonglong = u64;
 pub const c_long = CLong(true); // 按数据模型：Windows（LLP64）和 32 位的目标（ILP32）是 32 位，别的 64 位 Unix（LP64）是 64 位
 pub const c_ulong = CLong(false);
 
+// POSIX time64 的 timespec。i686 和 ARMv7 是小端，tv_nsec 为 32 位 long，后面有四字节补齐。
+const Timespec32 = struct { sec: i64 = 0, nsec: i32 = 0, reserved: u32 = 0 };
+const Timespec64 = struct { sec: i64 = 0, nsec: i64 = 0 };
+pub const Timespec = if (#size_of(usize) == 4) Timespec32 else Timespec64;
+
 fn CLong(comptime signed: bool) type {
     if (builtin.os == .windows or #size_of(usize) == 4) {
         return if (signed) i32 else u32;

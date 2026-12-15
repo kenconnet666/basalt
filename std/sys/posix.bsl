@@ -7,6 +7,7 @@ POSIX 系统（Linux、macOS）上两边不一样的那几样收在一处（2026
 *//
 
 import builtin;
+import std.core.c;
 
 pub const darwin = builtin.os == .macos;
 // 安卓：Linux 内核（系统调用、布局同 Linux）+ Bionic 的 C 库（errno 是 __errno()）
@@ -79,11 +80,11 @@ pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
 // 标准库的文件偏移一律 64 位。32 位 glibc 要用同一组大文件接口（尤其是打开时要有 O_LARGEFILE）。
 // 64 位和 musl 的默认 off_t 已是 64 位，musl 不保证还导出带 64 后缀的符号。
 // 先按指针宽度裁剪，发布的 64 位种子还不认识 builtin.libc。
-const lfs64 = if (#size_of(usize) == 4 and builtin.os == .linux) builtin.libc == "glibc" else false;
+const glibc32 = if (#size_of(usize) == 4 and builtin.os == .linux) builtin.libc == "glibc" else false;
 
 pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
     if (darwin or linux) {
-        if (lfs64) return open64(path, flags, mode);
+        if (glibc32) return open64(path, flags, mode);
         return native_open(path, flags, mode);
     }
     return -1;
@@ -91,7 +92,7 @@ pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
 
 pub fn lseek(fd: i32, off: i64, whence: i32) i64 {
     if (darwin or linux) {
-        if (lfs64) return lseek64(fd, off, whence);
+        if (glibc32) return lseek64(fd, off, whence);
         return native_lseek(fd, off, whence);
     }
     return -1;
@@ -103,7 +104,7 @@ pub const pwrite = bs_pwrite;
 
 export fn bs_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
     if (darwin or linux) {
-        if (lfs64) return pread64(fd, buf, n, off);
+        if (glibc32) return pread64(fd, buf, n, off);
         return native_pread(fd, buf, n, off);
     }
     return -1;
@@ -111,7 +112,7 @@ export fn bs_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize {
 
 export fn bs_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
     if (darwin or linux) {
-        if (lfs64) return pwrite64(fd, data, n, off);
+        if (glibc32) return pwrite64(fd, data, n, off);
         return native_pwrite(fd, data, n, off);
     }
     return -1;
@@ -124,7 +125,7 @@ pub fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: 
 
 export fn bs_mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) ?*anyopaque {
     if (darwin or linux) {
-        if (lfs64) return mmap64(addr, len, prot, flags, fd, off);
+        if (glibc32) return mmap64(addr, len, prot, flags, fd, off);
         return native_mmap(addr, len, prot, flags, fd, off);
     }
     return #ptr_from_int(*anyopaque, ~(0 as usize));
@@ -212,6 +213,27 @@ extern fn accept4(fd: i32, addr: ?*[28]u8, len: ?*u32, flags: i32) i32;
 // ---------------------------------------------------------------- 时钟、sysconf
 
 pub const sc_nprocessors_onln: i32 = if (darwin) 58 else 84;
+
+// 普通睡眠的 tv_nsec 是 C long，内核 futex_time64 的两个字段都是 i64。两种布局分开写。
+pub const sleep_ns = bs_sleep_ns;
+
+export fn bs_sleep_ns(ns: u64) void {
+    if (darwin or linux) {
+        var request = c.Timespec{ .sec = (ns / 1000000000) as i64, .nsec = (ns % 1000000000) as isize };
+        while (true) {
+            var remaining: c.Timespec = .{};
+            const rc = if (#size_of(usize) == 8) nanosleep(&request, &remaining) else if (glibc32) __nanosleep64(&request, &remaining) else __nanosleep_time64(&request, &remaining);
+            if (rc == 0 or errno() != eintr) return;
+            request = remaining;
+        }
+    } else {
+        _ = ns;
+    }
+}
+
+extern fn nanosleep(req: *const c.Timespec, rem: *c.Timespec) i32;
+extern fn __nanosleep64(req: *const c.Timespec, rem: *c.Timespec) i32;
+extern fn __nanosleep_time64(req: *const c.Timespec, rem: *c.Timespec) i32;
 
 // ---------------------------------------------------------------- 等一个地址
 

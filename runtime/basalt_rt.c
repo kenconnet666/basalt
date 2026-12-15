@@ -1926,28 +1926,6 @@ void bs_dir_close(void *dir) {
     closedir((DIR *)dir);
 }
 
-uint64_t bs_monotonic_ns(void) {
-    struct timespec ts = {};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
-}
-
-int64_t bs_unix_time(void) {
-    return (int64_t)time(nullptr);
-}
-
-// localtime 拆成本地的年月日时分秒，再当 UTC 拼回去，差就是偏移（不用 glibc 才有的 tm_gmtoff）
-int32_t bs_local_offset(int64_t t) {
-    time_t tt = (time_t)t;
-    struct tm tm;
-    if (!localtime_r(&tt, &tm)) return 0;
-    return (int32_t)((int64_t)timegm(&tm) - t);
-}
-
-void bs_sleep_ns(uint64_t ns) {
-    struct timespec ts = { .tv_sec = (time_t)(ns / 1000000000), .tv_nsec = (long)(ns % 1000000000) };
-    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
-}
 #endif
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
