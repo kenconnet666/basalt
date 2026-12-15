@@ -583,6 +583,22 @@ pub const Dwarf = struct {
         var st = LineState{ .is_stmt = h.default_is_stmt };
         var prev: ?Row = null; // 上一行（地址已定，等下一行的地址来确定范围）
         var prev_addr: u64 = 0;
+        while (next_row(h, &c, &st)) |e| {
+            if (prev) |r| {
+                if (prev_addr <= addr and addr < e.address) return r; // 上一行管到这一行的地址
+            }
+            if (e.end_seq) {
+                prev = null;
+            } else {
+                prev = Row{ .file = e.file, .line = if (e.line > 0) e.line as u32 else 0 };
+                prev_addr = e.address;
+            }
+        }
+        return null;
+    }
+
+    // 行号程序的下一行（记了一行或者序列结束）；程序读完了是 null。序列结束以后状态回到初始
+    fn next_row(h: LineHeader, c: *Cursor, st: *LineState) ?RowEvent {
         while (!c.eof() and !c.bad) {
             const op = c.u8_();
             var emit = false;
@@ -625,20 +641,72 @@ pub const Dwarf = struct {
                 }
             }
             if (!emit) continue;
-            if (prev) |r| {
-                if (prev_addr <= addr and addr < st.address) return r; // 上一行管到这一行的地址
-            }
-            if (end_seq) {
-                prev = null;
-                st = LineState{ .is_stmt = h.default_is_stmt };
-            } else {
-                prev = Row{ .file = st.file, .line = if (st.line > 0) st.line as u32 else 0 };
-                prev_addr = st.address;
-            }
+            const e = RowEvent{ .address = st.address, .file = st.file, .line = st.line, .end_seq, .is_stmt = st.is_stmt };
+            if (end_seq) st.* = LineState{ .is_stmt = h.default_is_stmt };
+            return e;
         }
         return null;
     }
+
+    // 反向：函数名（全名，或最后一段）→ 入口地址（映像里的，没加载偏移）；找不到是 null
+    pub fn find_function(self: *const Dwarf, name: []const u8) Error!?u64 {
+        var best: ?u64 = null;
+        for (self.units) |*u| {
+            var cur = Cursor{ .b = self.s.info, .at = u.die_start };
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (d.tag != tag_subprogram or !d.has_low) continue;
+                const nm = self.name_of(u, d, 0);
+                if (nm == name) return d.low_pc;
+                if (best == null and nm.len > name.len and nm.ends_with(name) and nm[nm.len - name.len - 1] == '.') best = d.low_pc;
+            }
+        }
+        return best;
+    }
+
+    // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）
+    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32) Error!?u64 {
+        var best: ?u64 = null;
+        var best_line: u32 = 0xffffffff;
+        for (self.units) |*u| {
+            const h = (try self.line_header(out, u)) orelse continue;
+            var c = Cursor{ .b = h.prog };
+            var st = LineState{ .is_stmt = h.default_is_stmt };
+            var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
+            defer matches.deinit(out);
+            while (next_row(h, &c, &st)) |e| {
+                if (e.end_seq or !e.is_stmt or e.line <= 0) continue;
+                const ln = e.line as u32;
+                if (ln < line or ln > best_line) continue;
+                while (matches.items.len <= e.file as usize) matches.push(out, null) catch return error.out_of_memory;
+                if (matches.items[e.file as usize] == null) {
+                    const path = try h.path(out, u, e.file);
+                    matches.items[e.file as usize] = path_ends_with(path, file_suffix);
+                }
+                if (!matches.items[e.file as usize].?) continue;
+                if (ln < best_line or (best != null and e.address < best.?)) {
+                    best_line = ln;
+                    best = e.address;
+                }
+            }
+        }
+        return best;
+    }
 };
+
+fn path_ends_with(path: []const u8, suffix: []const u8) bool {
+    if (path.len < suffix.len) return false;
+    const tail = path[path.len - suffix.len ..];
+    for (tail, 0..) |c, i| {
+        const x = if (c == '\\') '/' else c;
+        const y = if (suffix[i] == '\\') '/' else suffix[i];
+        if (x != y) return false;
+    }
+    return true;
+}
+
+const RowEvent = struct { address: u64, file: u64, line: i64, end_seq: bool, is_stmt: bool };
 
 const LineState = struct {
     address: u64 = 0,

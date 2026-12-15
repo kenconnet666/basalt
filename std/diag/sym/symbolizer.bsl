@@ -158,3 +158,31 @@ test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器
     const g = (try db.lookup(a, back.isect, back.off)).?;
     try #expect(g.line == f.line);
 }
+
+test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器下断点用）" {
+    if (builtin.os == .windows) return;
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const exe = os_read_exe(a).?;
+    const img = try elf.parse(exe);
+    var dw = try Dwarf.open(a, try img.dwarf_sections());
+    defer dw.deinit();
+    const fp: *fn () u32 = marker;
+    const bias = os_main_base().?;
+    const want = #int_from_ptr(fp) - bias;
+    const at = (try dw.find_function("symbolizer.marker")).?;
+    try #expect(at == want);
+    try #expect((try dw.find_function("marker")).? == want);
+    try #expect((try dw.find_function("no_such_function_here")) == null);
+    // 地址 → 行 → 地址
+    var frames: List(Frame) = .{};
+    defer frames.deinit(a);
+    try #expect(try dw.lookup(a, at + 1, &frames));
+    const line = frames.items[0].line;
+    const back = (try dw.find_line(a, "sym/symbolizer.bsl", line)).?;
+    try #expect(back <= at + 1);
+    frames.clear();
+    try #expect(try dw.lookup(a, back, &frames));
+    try #expect(frames.items[0].line == line);
+}
