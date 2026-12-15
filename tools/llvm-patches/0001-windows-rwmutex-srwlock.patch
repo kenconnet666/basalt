@@ -4,6 +4,8 @@ Windows 上 LLVM 的读写锁（sys::SmartRWMutex）用 SRWLOCK，读和读不�
 llvm-mingw 的 libc++ 里它是互斥锁 + 条件变量拼的（libcxx/src/shared_mutex.cpp），lock_shared / unlock_shared 各要独占一下内部的互斥锁。
 各模块并行搭代码生成的管线时每加一个 pass 都查一次全局的 PassRegistry（拿它的读锁）：99 个模块、36 个线程阻塞 1.2 万次、合计 3.7 s。
 做法同苹果平台：打开 LLVM_USE_RW_MUTEX_IMPL，RWMutexImpl 在 Windows 上用 SRWLOCK（一个指针大，就放在 data_ 里）。
+效果：阻塞没了（VTune 里这把锁不再出现），但整体时间省得不多（99 个模块的冷构建约 50 ms）：只拿读锁的微基准里 SRWLOCK 也受
+缓存行争用（36 个线程各 20 万次：libc++ 的 shared_mutex 1838 ms、SRWLOCK 1036 ms）；剩下的大头是并行写目标文件（docs/daemon.md）。
 注意：SmartRWMutex 的布局变了，编译器的薄层要用打过补丁的 RWMutex.h（llvm-libs 工作流随 libLLVM 一起发，tools/toolchain.ps1 换进 SDK）。
 上游：llvm/llvm-project 的 RWMutex.h 主干上还是只有 __APPLE__ 走 RWMutexImpl（2026-12-14 看的）。
 

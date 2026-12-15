@@ -1,19 +1,23 @@
-Windows 上 lld 写 exe、LLVM 写 PDB（MSF）时在内存里组好、提交时一次写出（FileOutputBuffer::F_mmap，同 ELF 的 --mmap-output-file）。
+Windows 上 lld 写 exe、LLVM 写 PDB（MSF）时在内存里组好、提交时直接写目标文件（FileOutputBuffer::F_mmap，同 ELF 的 --mmap-output-file）；
+目标文件打不开时退回写临时文件再改名（同默认的写法）。
 
-为什么：默认是建临时文件、映射、写、解除映射、改名，Windows 上这几步每个文件几十毫秒（2026-12-14 量的：写 exe 78 → 16 ms、
-PDB 40 → 10 ms）。代价是输出大小的内存（小程序几百 KB 到几 MB）。COFF 端没有 ELF 那样的开关，这里只在 Windows 上默认打开。
+为什么：默认是建临时文件、映射、写、解除映射、改名。2026-12-14 在用户的机器上量的（Windows 11，杀毒软件的过滤驱动在）：
+lld 的 time-trace 里写 exe 78 → 16 ms、PDB 40 → 10 ms；只量 FileOutputBuffer（44 KB 的 exe / 800 KB 的 PDB，各 30 次的中位数）：
+默认 16.6 / 17.4 ms，内存里组好直接写 1.2 / 1.9 ms，内存里组好、写临时文件再改名 11.4 / 12.2 ms（贵的是临时文件 + 改名那套）。
+代价：输出大小的内存（小程序几百 KB 到几 MB）；直接写不是原子的替换（写到一半时别的进程读到的是半个文件）。
+COFF 端没有 ELF 那样的开关，这里只在 Windows 上默认打开。
+退回的那条（FileOutputBuffer.cpp，各平台都生效）：目标文件被别的程序以“允许删除、不允许写”的方式开着（调试器读 PDB、杀毒软件扫描）时
+直接写打不开，默认的写法靠改名能替换掉（LLVM 改名时把占用中的文件挪开），所以打不开、目标又是普通文件时照默认的写法走一遍。
+2026-12-14 核对过：这样开着 exe / PDB 时，没有这条的 F_mmap 报 Permission denied，有这条的和没打补丁的 lld 都链得上。
 
 diff --git a/lld/COFF/Writer.cpp b/lld/COFF/Writer.cpp
-index 3cab426..5d7314f 100644
+index 48da017..dda88de 100644
 --- a/lld/COFF/Writer.cpp
 +++ b/lld/COFF/Writer.cpp
-@@ -2056,9 +2056,15 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
+@@ -2058,8 +2058,15 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
  }
  
  void Writer::openFile(StringRef path) {
--  buffer = CHECK(
--      FileOutputBuffer::create(path, fileSize, FileOutputBuffer::F_executable),
--      "failed to open " + path);
 +  unsigned flags = FileOutputBuffer::F_executable;
 +#ifdef _WIN32
 +  // Build the image in memory and write it out once on commit (as ELF's
@@ -21,11 +25,12 @@ index 3cab426..5d7314f 100644
 +  // file costs more on Windows.
 +  flags |= FileOutputBuffer::F_mmap;
 +#endif
-+  buffer = CHECK(FileOutputBuffer::create(path, fileSize, flags),
-+                 "failed to open " + path);
- }
- 
- void Writer::createSEHTable() {
+   Expected<std::unique_ptr<FileOutputBuffer>> bufferOrErr =
+-      FileOutputBuffer::create(path, fileSize, FileOutputBuffer::F_executable);
++      FileOutputBuffer::create(path, fileSize, flags);
+   if (!bufferOrErr) {
+     Err(ctx) << "failed to open " << path << ": "
+              << toString(bufferOrErr.takeError());
 diff --git a/llvm/lib/DebugInfo/MSF/MSFBuilder.cpp b/llvm/lib/DebugInfo/MSF/MSFBuilder.cpp
 index 7890bcc..cbf63ba 100644
 --- a/llvm/lib/DebugInfo/MSF/MSFBuilder.cpp
@@ -45,3 +50,52 @@ index 7890bcc..cbf63ba 100644
    if (auto EC = OutFileOrError.takeError())
      return std::move(EC);
  
+diff --git a/llvm/lib/Support/FileOutputBuffer.cpp b/llvm/lib/Support/FileOutputBuffer.cpp
+index c8b0359..7ea245d 100644
+--- a/llvm/lib/Support/FileOutputBuffer.cpp
++++ b/llvm/lib/Support/FileOutputBuffer.cpp
+@@ -97,16 +97,42 @@ public:
+ 
+     using namespace sys::fs;
+     int FD;
+-    std::error_code EC;
+     if (auto EC =
+-            openFileForWrite(FinalPath, FD, CD_CreateAlways, OF_Delete, Mode))
++            openFileForWrite(FinalPath, FD, CD_CreateAlways, OF_Delete, Mode)) {
++      // The output may be in use (e.g. a running executable on Windows, or a
++      // PDB opened by a debugger) so that it cannot be opened for writing, but
++      // it can still be replaced by a rename, as OnDiskBuffer does.
++      if (is_regular_file(FinalPath))
++        return commitViaTempFile();
+       return errorCodeToError(EC);
++    }
+     raw_fd_ostream OS(FD, /*shouldClose=*/true, /*unbuffered=*/true);
+     OS << StringRef((const char *)Buffer.base(), BufferSize);
+     return Error::success();
+   }
+ 
+ private:
++  // Write the buffer to a temporary file and rename it over the output
++  // (TempFile::keep moves a destination that is in use out of the way on
++  // Windows).
++  Error commitViaTempFile() {
++    Expected<fs::TempFile> FileOrErr =
++        fs::TempFile::create(FinalPath + ".tmp%%%%%%%", Mode);
++    if (!FileOrErr)
++      return FileOrErr.takeError();
++    fs::TempFile File = std::move(*FileOrErr);
++    {
++      raw_fd_ostream OS(File.FD, /*shouldClose=*/false, /*unbuffered=*/true);
++      OS << StringRef((const char *)Buffer.base(), BufferSize);
++      if (std::error_code EC = OS.error()) {
++        OS.clear_error();
++        consumeError(File.discard());
++        return errorCodeToError(EC);
++      }
++    }
++    return File.keep(FinalPath);
++  }
++
+   // Buffer may actually contain a larger memory block than BufferSize
+   OwningMemoryBlock Buffer;
+   size_t BufferSize;

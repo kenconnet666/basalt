@@ -1029,7 +1029,7 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
         if (api.is_declaration(gx) == 0) api.set_linkage(gx, .internal);
     }
     const tm = target.machine(api, opts.target, "", true) catch {
-        io.eprintln($"error: no {opts.target.name()} target in LLVM (Windows needs the libLLVM with every target: .github/workflows/llvm-dylib.yml)");
+        io.eprintln($"error: no {opts.target.name()} target in LLVM (Windows needs the libLLVM with every target: .github/workflows/llvm-libs.yml)");
         return false;
     };
     defer api.dispose_target_machine(tm);

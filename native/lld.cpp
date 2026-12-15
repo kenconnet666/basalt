@@ -1,8 +1,8 @@
 // 进程内的 lld（docs/daemon.md 第 1.1 节；用户 2026-12-13 定工具链必要时可以重编、做进程内链接）：
 // 编译器已经载着 LLVM 时链接不再起 ld.lld 进程（起进程、再载一遍 LLVM 约 0.19 s，2026-12-13 量的）。lld::lldMain 本来就给当库用、能在一个进程里反复调
-// （崩了由 CrashRecoveryContext 接住，canRunAgain 说还能不能再调）；它有全局状态：同时只能有一个在链，调的人加锁。
+// （致命错误、崩溃由 CrashRecoveryContext 接住，canRunAgain 说还能不能再调）；它有全局状态：同时只能有一个在链，调的人加锁。
 // 只编宿主的驱动（工具链只带宿主的 sysroot，别的风格本来链不了）：Windows 是 MinGW（经它的 COFF），Linux 是 ELF，macOS 是 Mach-O；
-// 别的风格返回 -1，调的人照旧起进程。lld 的库：Linux / macOS 用官方包里的；Windows 的 llvm-mingw 没带，.github/workflows/lld-libs.yml 编
+// 别的风格返回 -1，调的人照旧起进程。lld 的库：Linux / macOS 用官方包里的；Windows 的 llvm-mingw 没带，.github/workflows/llvm-libs.yml 编
 // （CMakeLists.txt 找得到时定义 BASALT_HAS_LLD）
 #include "basalt.h"
 
@@ -13,6 +13,7 @@
 #if defined(BASALT_HAS_LLD)
 #include <lld/Common/Driver.h>
 #include <llvm/ADT/StringRef.h>
+#include <llvm/Support/CrashRecoveryContext.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -66,7 +67,13 @@ extern "C" BASALT_API int bs_lld_link(int argc, const char *const *argv, char **
     if (argc > 0 && have_driver(argc, argv)) {
         std::string text;
         llvm::raw_string_ostream os(text);
+        // lld 的致命错误（fatal、CHECK：写不了输出、坏的目标文件……）在库用法下要靠 CrashRecoveryContext 跳回 lldMain（lld 自己的 lld.cpp
+        // 在一个进程里反复链接时也是先 Enable）；没开时 lld 当自己是独立的进程，直接 _exit，把整个常驻进程带走（2026-12-14 碰到的）。
+        // 只在链接期间开着：开着时进程的崩溃处理换成 LLVM 的（Linux 上它的信号处理不在备用栈上跑，栈溢出报不出来），链完换回运行时自己的
+        // （libclang 的 clang_createIndex 也会开它，下次建索引时自己再开）
+        llvm::CrashRecoveryContext::Enable();
         lld::Result r = lld::lldMain(llvm::ArrayRef<const char *>(argv, static_cast<size_t>(argc)), os, os, drivers);
+        llvm::CrashRecoveryContext::Disable();
         os.flush();
         *output = dup_string(text);
         *can_run_again = r.canRunAgain ? 1 : 0;

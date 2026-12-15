@@ -101,7 +101,7 @@ endif()
 
 # 进程内的 lld（native/lld.cpp）：只链宿主的驱动（Windows 是 MinGW + COFF，Linux 是 ELF，macOS 是 Mach-O）。
 # Linux / macOS 用官方包里的 lld 库（它的 CMake 包带着依赖；Linux 不链 lldCOFF：它经 LLVMWindowsManifest 要系统的 libxml2，不是 PIC 的）；
-# Windows 的 llvm-mingw 没带，用 .github/workflows/lld-libs.yml 编的（tools/toolchain.ps1 -Sdk 放进 SDK 目录）。找不到时 bs_lld_link 返回 -1，编译器照旧起 lld 进程
+# Windows 的 llvm-mingw 没带，用 .github/workflows/llvm-libs.yml 编的（tools/toolchain.ps1 -Sdk 放进 SDK 目录）。找不到时 bs_lld_link 返回 -1，编译器照旧起 lld 进程
 if(WIN32)
     set(BASALT_LLD_LIBS lldMinGW lldCOFF lldCommon)
 elseif(APPLE)
