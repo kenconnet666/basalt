@@ -287,7 +287,14 @@ pub const Cli = struct {
     }
 
     fn cmd_reg(self: *Cli, t: mem.Allocator, arg: []const u8) void {
-        const r: Reg = if (arg == "rax") .rax else if (arg == "rbx") .rbx else if (arg == "rcx") .rcx else if (arg == "rdx") .rdx else if (arg == "rsi") .rsi else if (arg == "rdi") .rdi else if (arg == "rbp") .rbp else if (arg == "rsp") .rsp else if (arg == "rip") .rip else if (arg == "eflags") .eflags else {
+        const r: Reg = if (posix.darwin) arm: {
+            if (arg == "pc") break :arm .rip;
+            if (arg == "sp") break :arm .rsp;
+            if (arg == "fp") break :arm .rbp;
+            if (arg == "cpsr") break :arm .eflags;
+            self.putf("error: reg pc sp fp cpsr");
+            return;
+        } else if (arg == "rax") .rax else if (arg == "rbx") .rbx else if (arg == "rcx") .rcx else if (arg == "rdx") .rdx else if (arg == "rsi") .rsi else if (arg == "rdi") .rdi else if (arg == "rbp") .rbp else if (arg == "rsp") .rsp else if (arg == "rip") .rip else if (arg == "eflags") .eflags else {
             self.putf("error: reg rax rbx rcx rdx rsi rdi rbp rsp rip eflags");
             return;
         };

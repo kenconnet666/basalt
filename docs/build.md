@@ -233,7 +233,7 @@ bench "解析一万个数" {
 | `basalt run [x.bsl] [-- 参数]` | 编完就跑；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
-| `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。`--exe` 直接打开已有的带符号程序。 |
+| `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。`--exe` 直接打开已有的带符号程序。 |
 | `basalt add <链接> [--dir=子目录]` | 加外部依赖 |
 | `basalt check [路径]` | 只查（读、检查、C 的传法），不生成不链接；test 块也查（第十三批） |
 | `basalt doc [路径] [--out=目录]` | 把入口所在的包里各模块 pub 的声明和文档注释（syntax.md 第 1.2 节）生成 Markdown（`compiler/build/doc.cpp`）：一个模块一个文件（模块说明、函数的签名和文档、类型的字段 / 成员 / 变体和 pub 的方法、常量），再加 `index.md`；默认写到 `basalt-out/doc`，不等检查通过。自己定的：出 Markdown 不出 HTML（编辑器、代码托管都能直接看，要 HTML 时交给现成的工具） |
@@ -244,7 +244,7 @@ bench "解析一万个数" {
 | `--time-trace`（build / run / test …） | 构建各阶段的时间写进 `basalt-out/time-trace.json`（同 clang 的 `-ftime-trace`，LLVM 的 TimeProfiler）：读包、解析、检查、每个模块的生成和每个 pass、链接；在 Perfetto 或 `chrome://tracing` 里看 |
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试（daemon.md 第 1.3 节） |
-| `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
+| `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64、macOS ARM64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
 | `basalt env` | 自研适配器可用时 `dap` 是编译器本体的路径，传入 `dap` 子命令启动。工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |
 
 命令行连常驻进程（用户 2026-12-09 定，[daemon.md](daemon.md)），由它来编、跑测试、打包；它没在跑时命令行在自己的进程里一次性跑同一套流程（CI、干净构建走这条），结果一样。流程：
@@ -265,7 +265,9 @@ bench "解析一万个数" {
 命令行 `p`、断点条件和编辑器监视支持字段路径、整数、括号、`+ - * / %` 和一次比较，例如 `p (name.len + 2) * 3`、`cond 1 b % 2 == 0`。
 算术按有溢出检查的 i64 计算，不调用目标函数，不执行赋值。设置条件时检查语法，命中时读不到变量或计算失败会停下供检查。
 
-调试动态库时先停在加载完成后的调用点，再用 `b 函数名` 或 `b 源文件:行` 下断点。Windows 会核对 PDB 的签名和版本，
+macOS ARM64 需要 Xcode 的 `debugserver` 和配套的 `.dSYM`，进程控制通过本地套接字完成。寄存器命令用 `reg pc`、`reg sp`、`reg fp` 或 `reg cpsr`，需要 LLDB 时加 `--lldb`。
+
+Windows / Linux 调试动态库时先停在加载完成后的调用点，再用 `b 函数名` 或 `b 源文件:行` 下断点。Windows 会核对 PDB 的签名和版本，
 Linux 读取已映射的 ELF 和 DWARF。栈顶的通用寄存器标量可读，不能对它下内存观察点。
 
 `--batch` 从标准输入读同一套命令，不打提示符，遇到命令错误返回 1。交互时输错后可以接着调试。

@@ -228,6 +228,18 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
     try #expect(stop.starts_with("T") or stop.starts_with("S"));
     const ids = try s.request(a, "qfThreadInfo");
     try #expect(ids.starts_with("m") and ids.len > 1);
+    // 读调试服务返回的 PC 和指向的指令。区分寄存器编号，不能假定协议的字节串就是十六进制整数。
+    if (builtin.arch == "x86_64" or builtin.arch == "aarch64") {
+        const pc_index: u32 = if (builtin.arch == "aarch64") 32 else 16;
+        const descriptor = try s.request(a, try fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}"));
+        try #expect(field(descriptor, "generic").? == "pc");
+        var buf: [8]u8 = undefined;
+        try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+        const pc = mem.read(u64, &buf, .little);
+        try #expect(pc != 0);
+        const memory = try s.request(a, try fmt.alloc_print(a, $"m{pc:x},4"));
+        try decode(memory, buf[0..4]);
+    }
     const end = try s.request(a, "c");
     try #expect(end.starts_with("W00"));
 }

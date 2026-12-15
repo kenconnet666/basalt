@@ -316,29 +316,6 @@ jobs:
           sudo dseditgroup -o edit -a "$USER" -t user _developer
           # debugserver 要 task_for_pid 的授权：只开 DevToolsSecurity 时 run 还是卡在起进程上（2026-12-13 的 CI），授权直接设成 allow
           sudo security authorizationdb write system.privilege.taskport allow
-      # 只探测本次构建的测试子进程。没有调试权限是有效结果，探测本身编不过或起不来要让任务报错。
-      - name: 探路：task_for_pid 在什么权限下给
-        id: taskport
-        continue-on-error: true
-        run: |
-          llvm=$(bash tools/toolchain.sh --print)
-          sdk=$(xcrun --sdk macosx --show-sdk-path)
-          cd "$RUNNER_TEMP"
-          "$llvm/bin/clang" --target=arm64-apple-macosx13.0 -isysroot "$sdk" -O1 -o tfp "$GITHUB_WORKSPACE/tools/mac_taskport_probe.c"
-          echo "== 普通用户"; ./tfp
-          echo "== sudo（root）"; sudo ./tfp
-          cat > ent.plist <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>com.apple.security.cs.debugger</key><true/>
-            <key>com.apple.security.get-task-allow</key><true/>
-          </dict></plist>
-          PLIST
-          cp tfp tfp_signed
-          codesign --force -s - --entitlements ent.plist tfp_signed
-          echo "== 临时签名 + 调试 entitlement（普通用户）"; ./tfp_signed
-          echo "== 同上 + sudo"; sudo ./tfp_signed
       - name: 构建、测试
         run: bash build.sh debug --test
       - name: 自研调试器通过系统 debugserver 在 ARM64 断住并读取形参
@@ -351,9 +328,6 @@ jobs:
           grep -F 'param b: i32 = 2' "$RUNNER_TEMP/basalt-debug.log"
           grep -F 'hello.bsl:12' "$RUNNER_TEMP/basalt-debug.log"
           grep -F 'exited with code 0' "$RUNNER_TEMP/basalt-debug.log"
-      - name: 检查调试探测是否正常执行
-        if: steps.taskport.outcome == 'failure'
-        run: exit 1
       # 被信号杀掉、自己没来得及打调用栈的（selfhost 的测试偶发 SIGILL）：打出系统的崩溃报告
       - name: 崩溃报告（失败时）
         if: failure()
