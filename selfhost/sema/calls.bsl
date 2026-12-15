@@ -198,7 +198,7 @@ pub fn call_builtin_method(b: *Body, n: *ast.Node, c: ast.Call, base: *hir.Expr,
 }
 
 // 内建类型的方法的接收者：切片原样；指向数组的指针、能取地址的数组变成整个数组的切片；别的不是
-fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
+pub fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
     const tt = b.tt();
     switch (base.ty.data) {
         .slice => return base,
@@ -219,7 +219,7 @@ fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
 
 // 内建类型的方法（syntax.md 第 8 节：s.trim()、xs.contains(x)、x.clamp(lo, hi)；只来自 std 固定的模块，用户不能加）：
 // 字节的切片先找 std.core.text.str（按字符串的意思）、再找 std.core.collections.slice，别的切片只找后者；整数、浮点找 std.core.math.num；要是 pub 的函数
-fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
+pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
     const flags = flags_enum(recv);
     if (flags and name != "has_all" and name != "has_any") return null;
     if (flags or recv.data == .int or recv.data == .float) {

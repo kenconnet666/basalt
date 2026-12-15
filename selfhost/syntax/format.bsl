@@ -341,7 +341,7 @@ const Formatter = struct {
                     }
                 }
             },
-            .in_expr => |x| self.set(self.at(x.op_span.end - 2), .membership),
+            .in_expr => |x| self.set(self.lower_bound(x.op_span.end) - 1, .membership),
             .range => |r| {
                 if (!infix(r.lo) and !infix(r.hi)) return;
                 self.set(self.next_is(r.lo.span.end, if (r.inclusive) .dot2_eq else .dot2), .spaced_range);

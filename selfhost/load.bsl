@@ -455,6 +455,7 @@ pub const Program = struct {
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
+    math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
     frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
@@ -996,6 +997,7 @@ pub const Program = struct {
             self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
             return false;
         }
+        var contains_loaded = self.std_package < 0;
         var hash_loaded = self.std_package < 0 or self.target.is_gpu() or self.target.is_bare();
         // 一层层往下读：units 会变长，按下标走
         var i: usize = 0;
@@ -1013,6 +1015,14 @@ pub const Program = struct {
             }
             const pkg = self.units.items[i].package;
             if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice。
+            if (!contains_loaded and self.units.items[i].module.uses_contains) {
+                contains_loaded = true;
+                _ = self.std_module("core", "text/str.bsl");
+            }
+            if (self.math_ops == no_unit and self.std_package >= 0 and self.units.items[i].module.uses_math_ops) {
+                self.math_ops = self.std_module("core", "math/operators.bsl");
+            }
             // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出。
             if (!hash_loaded and self.units.items[i].module.uses_hash) {
                 hash_loaded = true;

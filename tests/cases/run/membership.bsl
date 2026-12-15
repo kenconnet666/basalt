@@ -55,5 +55,9 @@ pub fn main() void {
     if (!(x in slice and 42 not in (slice) and 8 in xs)) #panic("precedence");
     const text: []const u8 = "abc123";
     if ("bc" not in text or "ac" in text or "" not in text) #panic("substring");
+    if (x ∉ slice or 8 ∉ xs or "bc" ∉ text or "z" ∈ text) #panic("symbol membership");
+    calls = 0;
+    value = 5;
+    if (value ∉ changed() or calls != 2) #panic("symbol order");
     io.println("ok");
 }

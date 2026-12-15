@@ -75,6 +75,13 @@ fn match_score(b: *Body, f: *hir.Function, args: []const *hir.Expr) ?usize {
 // 再找泛型的（按实参推得出、收得下的，挑中了才展开：展开有副作用，不能试了再退回去）。挑中的经过哪条 import 就记那条用过
 fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
     const c = b.x.c;
+    if (find_free_op(b, c, name, args, at)) |f| return f;
+    const unit = c.w.prog.math_ops;
+    if (unit == no_unit or unit == c.unit) return null;
+    return find_free_op(b, &c.w.mods[unit], name, args, at);
+}
+
+fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
     const list = c.ops.get_ptr(name) orelse return null;
     var cands: List(OpCand) = .{};
     defer cands.deinit(b.al());
@@ -222,12 +229,9 @@ fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) 
     return error_expr(b, at);
 }
 
-// a op b 的重载：先在左边的类型里找；左边是基本类型（或者左边的类型没有收这两个的）时到右边的类型里找（2 * v，不自动交换两边）。
-// y 为空时按左边的重载查右边
-pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
+// 先查两边的类型和显式导入，保留原有 DSL 对数学符号的定义。
+fn overloaded_binary(b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) ?*hir.Expr {
     const lt = op_type(x.ty, &.{name});
-    const y = y0 orelse (if (lt) |t| op_operand(b, rhs.?, t, name, 2, 1) else check(b, rhs.?, null));
-    if (is_err(y.ty)) return error_expr(b, span);
     if (lt) |t| {
         if (pick_op(b, t, name, &.{ x, y })) |f| return call_op(b, f, &.{ x, y }, span);
     }
@@ -239,15 +243,32 @@ pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: 
         }
     }
     if (free_op(b, name, &.{ x, y }, op_span)) |f| return call_op(b, f, &.{ x, y }, span);
+    return null;
+}
+
+// a op b 的重载：先在左边的类型里找；左边是基本类型（或者左边的类型没有收这两个的）时到右边的类型里找（2 * v，不自动交换两边）。
+// y 为空时按左边的重载查右边
+pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
+    const lt = op_type(x.ty, &.{name});
+    const y = y0 orelse (if (lt) |t| op_operand(b, rhs.?, t, name, 2, 1) else check(b, rhs.?, null));
+    if (is_err(y.ty)) return error_expr(b, span);
+    if (overloaded_binary(b, name, x, y, span, op_span)) |result| return result;
+    if (flags_enum(x.ty) and x.ty == y.ty) {
+        const op: ?hir.BinOp = if (name == "operator∪") .bor else if (name == "operator∩") .band else if (name == "operator⊕") .bxor else null;
+        if (op) |k| return mk(b, x.ty, span, .{ .binary = .{ .op = k, .lhs = x, .rhs = y } });
+    }
+    if (name == "operator∈" or name == "operator∉") {
+        return symbol_membership(b, x, y, name == "operator∉", span, op_span);
+    }
     if (symbol_op(name[8..])) {
         rep(b, "S012", op_span, $"no '{name}' takes {tname(b, x.ty)} and {tname(b, y.ty)}: write one in either type, or import a module's ('import m.{{{name}}}')");
         return error_expr(b, span);
     }
-    if (lt == null and rt == null) {
+    if (lt == null and op_type(y.ty, &.{name}) == null) {
         rep(b, "S002", op_span, $"can't use '{name[8..]}' on {tname(b, x.ty)} and {tname(b, y.ty)}");
         return error_expr(b, span);
     }
-    return no_op(b, lt orelse rt.?, name, op_span, if (lt != null) y else x);
+    return no_op(b, lt orelse y.ty, name, op_span, if (lt != null) y else x);
 }
 
 // 只写了返回 bool 的 == / < 时推出别的比较：!= 是 !(==)，> 是 < 两边换，<= 是 !(两边换的 <)，>= 是 !(<)。
@@ -525,10 +546,13 @@ pub fn fields_lt(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span,
 
 // x in lo..hi → lo <= x and x < hi（x 只算一次）；x in xs → xs.contains(x)
 pub fn in_expr(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
-    const value = membership(b, n, ie);
-    if (!ie.negated or is_err(value.ty)) return value;
+    return membership_result(b, membership(b, n, ie), ie.negated, n.span);
+}
+
+fn membership_result(b: *Body, value: *hir.Expr, negated: bool, span: ast.Span) *hir.Expr {
+    if (!negated or is_err(value.ty)) return value;
     const ty = b.tt().bool_t;
-    return mk(b, ty, n.span, .{ .unary = .{ .op = .not, .operand = coerce(b, value, ty) } });
+    return mk(b, ty, span, .{ .unary = .{ .op = .not, .operand = coerce(b, value, ty) } });
 }
 
 fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
@@ -585,17 +609,50 @@ fn membership_value(b: *Body, pre: *hir.Block, x: *hir.Expr, span: ast.Span) *hi
 
 fn contains_call(b: *Body, n: *ast.Node, ie: ast.InExpr, set: *hir.Expr, c: ast.Call) *hir.Expr {
     if (call_builtin_method(b, n, c, set, ie.set.span, "contains")) |result| return result;
+    const func = contains_method(b, set, ie.op_span) orelse return error_expr(b, n.span);
+    const self = self_value(b, set, func.ty.?.data.function.params[0], func.owner.?, ie.set.span, func.display) orelse return error_expr(b, n.span);
+    return call_direct(b, n, func, self, c);
+}
+
+fn contains_method(b: *Body, set: *hir.Expr, op_span: ast.Span) ?*hir.Function {
     var st_t = set.ty;
     if (st_t.data == .pointer and !st_t.data.pointer.many) st_t = st_t.data.pointer.elem;
     const func = (if (st_t.named() != null) method_of(b.x.c.w, st_t, "contains") else null) orelse {
-        rep(b, "S012", ie.op_span, $"'in' calls 'contains', and {tname(b, set.ty)} has no method 'contains'");
-        return error_expr(b, n.span);
+        rep(b, "S012", op_span, $"'in' calls 'contains', and {tname(b, set.ty)} has no method 'contains'");
+        return null;
     };
-    const sig = func.ty orelse return error_expr(b, n.span);
+    const sig = func.ty orelse return null;
     if (sig.data.function.params.len != 2) {
-        rep(b, "S012", ie.op_span, $"'{func.display}' should take self and the value for 'in'");
-        return error_expr(b, n.span);
+        rep(b, "S012", op_span, $"'{func.display}' should take self and the value for 'in'");
+        return null;
     }
-    const self = self_value(b, set, sig.data.function.params[0], st_t, ie.set.span, func.display) orelse return error_expr(b, n.span);
-    return call_direct(b, n, func, self, c);
+    if (func.unit != b.x.c.unit and !func.decl.is_pub) {
+        rep(b, "S017", op_span, $"'{func.display}' is not pub");
+        return null;
+    }
+    return func;
+}
+
+// 数学符号的实参已经为重载检查过，不能再查一遍。没有单独定义 ∉ 时优先复用 ∈。
+fn symbol_membership(b: *Body, x: *hir.Expr, set: *hir.Expr, negated: bool, span: ast.Span, op_span: ast.Span) *hir.Expr {
+    if (negated) {
+        if (overloaded_binary(b, "operator∈", x, set, span, op_span)) |v| return membership_result(b, v, true, span);
+    }
+    const pre = new_block(b, span);
+    const at = n_span(b, set);
+    var result: *hir.Expr = undefined;
+    if (builtin_receiver(b, set, at)) |recv| {
+        const sym = builtin_method(b, recv.ty, "contains") orelse {
+            rep(b, "S012", op_span, $"{tname(b, set.ty)} has no method 'contains'");
+            return error_expr(b, span);
+        };
+        const f = (if (sym.generic) instantiate(b, sym, &.{ recv, x }, op_span) else sym.func) orelse return error_expr(b, span);
+        result = call_op(b, f, &.{ recv, x }, span);
+    } else {
+        const f = contains_method(b, set, op_span) orelse return error_expr(b, span);
+        result = call_op(b, f, &.{ set, x }, span);
+    }
+    if (result.data != .call) return result;
+    result.data.call.args[1] = membership_value(b, pre, result.data.call.args[1], n_span(b, x));
+    return with_pre(b, pre, membership_result(b, result, negated, span), span);
 }

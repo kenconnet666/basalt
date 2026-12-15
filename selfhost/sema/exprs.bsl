@@ -534,13 +534,18 @@ fn pow_checked(x: i512, y: i512) ?i512 {
     }
 }
 
-// 新符号的运算符（∪、⊗、<>……，syntax.md 第 6.4 节）：没有内建的意思——按左边、右边的类型找 operator，再找模块里写的、import 进来的
+// 符号先查用户重载，再用有明确类型约束的全局含义（syntax.md 第 6.4 节）。
 fn symbol_binary(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const name = fmt.alloc_print(b.al(), $"operator{tok_text(bin.op)}").!;
     const x = check(b, bin.lhs, null);
     if (is_err(x.ty)) {
         mark_used_in(b, bin.rhs);
         return error_expr(b, n.span);
+    }
+    if (flags_enum(x.ty) and (bin.rhs.data == .enum_lit or bin.rhs.data == .anon_init) and (bin.op == .u_cup or bin.op == .u_cap or bin.op == .u_oplus)) {
+        const y = expr(b, bin.rhs, x.ty);
+        if (is_err(y.ty)) return error_expr(b, n.span);
+        return op_binary(b, name, x, null, y, n.span, bin.op_span);
     }
     return op_binary(b, name, x, bin.rhs, null, n.span, bin.op_span);
 }

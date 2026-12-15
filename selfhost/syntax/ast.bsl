@@ -319,6 +319,8 @@ pub const Node = struct {
 // 一个文件
 pub const Module = struct {
     decls: []*Node,
+    uses_math_ops: bool = false,
+    uses_contains: bool = false,
     uses_hash: bool = false, // 出现 #hash 或 @derive(.hash)，加载器据此引入字节哈希实现
     keywords: []Span, // 当关键字用的上下文关键字的位置（LSP 的语义着色）
     attr_args: []Span = &.{}, // 属性的 .名字 实参（@inline(.always)、@derive(.eq, .hash)）的名字的位置（LSP 当枚举成员着色）

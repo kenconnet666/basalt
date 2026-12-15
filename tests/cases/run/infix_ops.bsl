@@ -82,6 +82,7 @@ pub fn main() void {
     const m = Mat2{ .a = 1, .b = 2, .c = 3, .d = 4 } ⊗ Mat2{ .a = 5, .b = 6, .c = 7, .d = 8 };
     io.println($"mat {m.a} {m.b} {m.c} {m.d}");
     const bits = Bits{ .v = 0b101 };
+    if ((2 as u6) ∉ bits or !((1 as u6) ∉ bits)) #panic("derived membership");
     io.println($"in {(2 as u6) ∈ bits} {(1 as u6) ∈ bits}");
     const p = Path{ .parts = .{ 0, 0, 0 }, .n = 0 } <> 1 <> 2 <> 3;
     io.println($"concat {p.parts[0]} {p.parts[1]} {p.parts[2]}");

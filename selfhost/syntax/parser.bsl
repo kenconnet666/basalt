@@ -197,6 +197,8 @@ const Parser = struct {
     keywords: List(Span) = .{},
     attr_args: List(Span) = .{},
     uses_hash: bool = false,
+    uses_math_ops: bool = false,
+    uses_contains: bool = false,
 
     fn run(self: *Parser) Module {
         var decls: List(*Node) = .{};
@@ -208,6 +210,8 @@ const Parser = struct {
         return .{
             .decls = decls.to_owned_slice(self.a).!,
             .uses_hash = self.uses_hash,
+            .uses_math_ops = self.uses_math_ops,
+            .uses_contains = self.uses_contains,
             .keywords = self.keywords.to_owned_slice(self.a).!,
             .attr_args = self.attr_args.to_owned_slice(self.a).!,
         };
@@ -865,11 +869,16 @@ const Parser = struct {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
             if (ends_with_block(lhs) and self.newline_before()) return lhs;
             const k = self.cur();
-            if (min_prec <= prec_cmp and self.at_membership()) {
+            const symbolic = k == .u_in or k == .u_notin;
+            if (min_prec <= prec_cmp and (symbolic or self.at_membership())) {
                 const op_start = self.pos;
-                const negated = self.is_ident("not");
-                if (negated) self.keyword();
-                self.keyword();
+                const negated = k == .u_notin or self.is_ident("not");
+                if (symbolic) {
+                    _ = self.advance();
+                } else {
+                    if (negated) self.keyword();
+                    self.keyword();
+                }
                 const op_span = self.since(op_start);
                 const rs = self.pos;
                 var set = self.binary(prec_cmp + 1, flags);
@@ -881,12 +890,19 @@ const Parser = struct {
                     const hi: ?*Node = if (open) null else self.binary(prec_cmp + 1, flags); // lo..：检查报要两头
                     set = self.make(self.since(rs), .{ .range = .{ .lo = set, .hi, .inclusive } });
                 }
-                lhs = self.make(self.since(start), .{ .in_expr = .{ .value = lhs, .set, .op_span, .negated } });
+                if (set.data != .range) self.uses_contains = true;
+                if (symbolic and set.data != .range) {
+                    // 既有类型和模块仍可重载数学符号。区间不是普通值，直接走成员判断。
+                    lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs = set } });
+                } else {
+                    lhs = self.make(self.since(start), .{ .in_expr = .{ .value = lhs, .set, .op_span, .negated } });
+                }
                 self.reject_chained_comparison();
                 continue;
             }
             const prec = binary_prec(k);
             if (prec == 0 or prec < min_prec) return lhs;
+            if (k == .u_otimes or k == .u_times or k == .u_cdot or k == .u_approx) self.uses_math_ops = true;
             if (k == .kw_catch) { // e catch b / e catch |err| b
                 const op_span = self.cur_span();
                 _ = self.advance();

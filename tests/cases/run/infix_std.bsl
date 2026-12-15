@@ -1,4 +1,4 @@
-// std 里的符号运算符（syntax.md 第 6.4 节）：math 的 ⋅ × ⊗ ≈（import 了才有）、IntBig 的 **、BitSet 的 ⊆ ⊂ ⊇ ⊃；
+// std 里的符号运算符（syntax.md 第 6.4 节）：math 的 ⋅ × ⊗ ≈（保留显式导入）、IntBig 的 **、BitSet 的 ⊆ ⊂ ⊇ ⊃；
 // 泛型按 #Vector($N, $T)、#Matrix($R, $C, $T) 推断
 // #output: dot 32 14
 // #output: cross 0 0 1
@@ -51,6 +51,7 @@ pub fn main() void {
     small.set(3);
     big.set(3);
     big.set(70);
+    if (70 ∉ big or 70 ∈ small or 3 ∉ small or 100 ∈ big) #panic("membership");
     io.println($"subset {small ⊆ big} {big ⊆ small} {small ⊂ big} {big ⊇ small} {small ⊃ small}");
     io.println($"generic {lanes(u)} {lanes(iv)} {cells(o)}");
 }
