@@ -1013,6 +1013,7 @@ pub const Program = struct {
                 self.failure = "can't read std's startup support (std.sys.startup)";
                 return false;
             }
+            self.units.items[startup_unit].runtime = true; // 启动代码的 TLS 随 LLJIT 的运行时一起处理
             const u = self.std_module("diag", "runtime/index.bsl");
             if (u == no_unit) {
                 self.failure = "can't read std's runtime diagnostics (std.diag.runtime)";

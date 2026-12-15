@@ -95,39 +95,6 @@ static void bs_out_dump(void) {
     fflush(stdout);
 }
 
-// 每个线程一块处理栈溢出用的备用栈（Linux 的 sigaltstack 按线程算；Windows 的崩溃过滤器是整个进程的，在别的线程上报，不用）。
-// 开了消毒器时崩溃处理让给它，也不用
-#if !defined(_WIN32) && (!defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer)))
-#include <signal.h>
-#define BS_ALT_STACK (1 << 18) // 256 KB：处理里要抓栈、按 DWARF 符号化（libbacktrace），64 KB 在 loongarch64 上不够（2026-12-14）；按线程 malloc，没碰到的页不占内存
-static _Thread_local void *bs_alt_stack;
-#endif
-
-void bs_thread_init(void) {
-#ifdef _WIN32
-    // 栈溢出时崩溃处理在出事的线程上起头（bs_crash_filter 要调几个系统函数、起报告的线程）：给它留出 64 KB，
-    // 不然剩的栈不够时处理本身又出一次访问违例，报不出“stack overflow”（GitHub 的 Windows 机器上偶发过）
-    ULONG guarantee = 64 * 1024;
-    SetThreadStackGuarantee(&guarantee);
-#endif
-#ifdef BS_ALT_STACK
-    if (bs_alt_stack) return;
-    bs_alt_stack = malloc(BS_ALT_STACK);
-    if (!bs_alt_stack) return;
-    stack_t ss = { .ss_sp = bs_alt_stack, .ss_size = BS_ALT_STACK };
-    sigaltstack(&ss, nullptr);
-#endif
-}
-
-void bs_thread_exit(void) {
-#ifdef BS_ALT_STACK
-    if (!bs_alt_stack) return;
-    stack_t ss = { .ss_flags = SS_DISABLE };
-    sigaltstack(&ss, nullptr);
-    free(bs_alt_stack);
-    bs_alt_stack = nullptr;
-#endif
-}
 #if BS_HOT
 static void bs_hot_start(void);
 #endif

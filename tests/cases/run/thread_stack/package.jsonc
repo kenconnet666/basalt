@@ -1,0 +1,4 @@
+{
+  "name": "thread_stack",
+  "c": { "sources": ["reference.c"] }
+}

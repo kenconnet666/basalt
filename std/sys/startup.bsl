@@ -33,6 +33,65 @@ export fn bs_test_init() void {
 
 extern fn bs_platform_init() void;
 
+// 线程的栈溢出处理。Darwin 和 MIPS 把栈大小放在标志之前，其余 Linux 目标次序相反。
+const size_first = builtin.os == .macos or builtin.arch == "mips64el";
+const StackSizeFirst = struct { sp: ?[*]u8 = null, size: usize = 0, flags: i32 = 0 };
+const StackFlagsFirst = struct { sp: ?[*]u8 = null, flags: i32 = 0, size: usize = 0 };
+const SignalStack = if (size_first) StackSizeFirst else StackFlagsFirst;
+const disabled: i32 = if (builtin.os == .macos) 4 else 2;
+const alternate = hosted and builtin.os != .windows and builtin.sanitize == .none;
+const stack_bytes: usize = 256 * 1024; // 崩溃时还要读 DWARF，LoongArch 上 64 KiB 不够。
+threadlocal var owned_stack: ?[*]u8 = null;
+threadlocal var previous_stack: SignalStack = .{ .flags = disabled };
+
+export fn bs_thread_init() void {
+    if (builtin.os == .windows) {
+        // 崩溃过滤器还要在原线程上创建报告线程。
+        var guarantee: u32 = 64 * 1024;
+        _ = SetThreadStackGuarantee(&guarantee);
+    } else if (alternate) {
+        const word = #size_of(usize);
+        if (#size_of(SignalStack) != 3 * word or #offset_of(SignalStack, "size") != (if (size_first) 1 else 2) * word or #offset_of(SignalStack, "flags") != (if (size_first) 2 else 1) * word) {
+            #compile_error("unexpected sigaltstack layout");
+        }
+        if (owned_stack != null) return;
+        var current: SignalStack = .{};
+        if (sigaltstack(null, &current) != 0) return;
+        const enabled = (current.flags & disabled) == 0 and current.sp != null;
+        // 尊重现有的大栈。Bionic 等宿主已有的小栈只在注册期间借位，不能在其上执行时更换。
+        if (enabled and (current.size >= stack_bytes or (current.flags & 1) != 0)) return;
+        const p = bs_sys_alloc(stack_bytes, 16) orelse return;
+        const next = SignalStack{ .sp = p, .size = stack_bytes };
+        if (sigaltstack(&next, null) != 0) {
+            bs_sys_free(p, stack_bytes, 16);
+            return;
+        }
+        previous_stack = if (enabled) current else SignalStack{ .flags = disabled };
+        owned_stack = p;
+    }
+}
+
+export fn bs_thread_exit() void {
+    if (alternate) {
+        const p = owned_stack orelse return;
+        var current: SignalStack = .{};
+        if (sigaltstack(null, &current) != 0) return;
+        // 外部库可能已经换过栈。只撤销自己登记的那一块，撤销失败时不能释放仍在使用的内存。
+        if (current.sp == p and (current.flags & disabled) == 0) {
+            if (sigaltstack(&previous_stack, null) != 0) return;
+        }
+        previous_stack = .{ .flags = disabled };
+        owned_stack = null;
+        bs_sys_free(p, stack_bytes, 16);
+    }
+}
+
+extern fn SetThreadStackGuarantee(size: *u32) i32;
+extern fn sigaltstack(next: ?*const SignalStack, previous: ?*SignalStack) i32;
+// 直接经独立分配模块的 ABI 要内存，避免为备用栈加载整个通用堆。
+extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
+extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
+
 // 进程修改环境变量后，C 库可能已换掉整个表。枚举和启动子进程时都要重新取。
 const Environment = ?[*]?[*:0]const u8;
 extern var environ: Environment;
