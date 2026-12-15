@@ -40,50 +40,14 @@
 
 static void bs_install_crash_handler(void);
 
-// ---------------------------------------------------------------- 输出（测试并行跑时按线程攒起来）
-// 运行时往标准输出 / 标准错误写的都经下面这几个：这个线程在攒（bs_capture_begin，测试运行器给每个测试开）时写进它的缓冲，
-// 跑完由运行器按测试的先后打出去（几个测试同时跑也不交错，标准输出和标准错误按写的先后在一起）；没在攒时照旧写 C 的 stdio。
-// std 的 io.print 经 bs_write_stdout，一样攒；C 库自己直接写 stdout 的不经这里（不攒）
-typedef struct BsOutBuf {
-    char *buf;
-    size_t len, cap;
-} BsOutBuf;
-static _Thread_local BsOutBuf *bs_out_buf;
-
-static void bs_out_append(const void *p, size_t n) {
-    BsOutBuf *b = bs_out_buf;
-    if (b->len + n > b->cap) {
-        size_t cap = b->cap ? b->cap * 2 : 4096;
-        while (cap < b->len + n) cap *= 2;
-        char *grown = realloc(b->buf, cap);
-        if (!grown) return; // 攒不下就丢掉这段（是测试的输出，不影响结果）
-        b->buf = grown, b->cap = cap;
-    }
-    memcpy(b->buf + b->len, p, n);
-    b->len += n;
-}
-
-// 整个进程的输出口（std 的 io.redirect_output；常驻的编译器把一次请求的输出转给命令行那头）：装上以后，没在按线程攒的线程
-// 写标准输出 / 标准错误都交给它（fd 是 1 / 2，不带缓冲），几个线程同时写时由它自己加锁；C 库自己直接写 stdout 的不经这里
-typedef void (*BsOutSink)(void *ctx, int32_t fd, const uint8_t *p, size_t n);
-static _Atomic(BsOutSink) bs_out_sink;
-static void *_Atomic bs_out_sink_ctx;
-
-void bs_set_output_sink(BsOutSink sink, void *ctx) {
-    fflush(stdout); // 装上 / 拿掉以前的先写出去
-    atomic_store(&bs_out_sink_ctx, ctx);
-    atomic_store(&bs_out_sink, sink);
-}
-
+// C 侧剩余的格式化诊断。普通输出走 libc 的 vfprintf；测试捕获和进程重定向由 std.diag.runtime.streams 共用。
 static void bs_fwrite(const void *p, size_t n, FILE *f) {
-    BsOutSink sink;
-    if (bs_out_buf) bs_out_append(p, n);
-    else if ((sink = atomic_load(&bs_out_sink))) sink(atomic_load(&bs_out_sink_ctx), f == stderr ? 2 : 1, p, n);
-    else fwrite(p, 1, n, f);
+    if (f == stderr) bs_write_stderr(p, n);
+    else bs_write_stdout(p, n);
 }
 
 static int bs_vfprintf(FILE *f, const char *fmt, va_list ap) {
-    if (!bs_out_buf && !atomic_load(&bs_out_sink)) return vfprintf(f, fmt, ap);
+    if (!bs_output_redirected()) return vfprintf(f, fmt, ap);
     char small[512];
     va_list again;
     va_copy(again, ap);
@@ -118,37 +82,22 @@ static int bs_vfprintf(FILE *f, const char *fmt, va_list ap) {
     return n;
 }
 
-static void bs_fputs(const char *s, FILE *f) { bs_fwrite(s, strlen(s), f); }
 // 不内联：panic 的第一句就是它，调试器在 bs_panic 上停时第 0 帧要是 bs_panic（不是内联进来的这个；调试信息测试查这个）
 [[gnu::noinline]] static void bs_fflush(FILE *f) {
-    if (!bs_out_buf && !atomic_load(&bs_out_sink)) fflush(f);
+    if (f == stderr) bs_flush_stderr();
+    else bs_flush_stdout();
 }
 
 // 攒着的直接写出去、不再攒（攒着的线程要结束进程了：崩溃、测试外的 panic）
 static void bs_out_dump(void) {
-    BsOutBuf *b = bs_out_buf;
-    if (!b) return;
-    bs_out_buf = nullptr;
+    size_t len;
+    uint8_t *bytes = bs_capture_end(&len);
+    if (!bytes) return;
+    // 仅在即将终止进程时执行。绕开回调，不在崩溃上下文里释放堆内存。
     fflush(stdout);
-    if (b->len) fwrite(b->buf, 1, b->len, stdout);
+    if (len) fwrite(bytes, 1, len, stdout);
     fflush(stdout);
 }
-
-void bs_capture_begin(void) {
-    bs_out_buf = calloc(1, sizeof(BsOutBuf)); // 要不到内存就不攒（照旧直接写）
-}
-
-uint8_t *bs_capture_end(size_t *len) {
-    BsOutBuf *b = bs_out_buf;
-    bs_out_buf = nullptr;
-    *len = b ? b->len : 0;
-    if (!b) return nullptr;
-    uint8_t *p = (uint8_t *)b->buf;
-    free(b);
-    return p;
-}
-
-void bs_capture_free(uint8_t *p) { free(p); }
 
 // 每个线程一块处理栈溢出用的备用栈（Linux 的 sigaltstack 按线程算；Windows 的崩溃过滤器是整个进程的，在别的线程上报，不用）。
 // 开了消毒器时崩溃处理让给它，也不用
@@ -1960,20 +1909,6 @@ int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size
     return 0;
 }
 
-// ---------------------------------------------------------------- 标准输入输出
-
-void bs_write_stdout(const uint8_t *ptr, size_t len) {
-    bs_fwrite(ptr, len, stdout);
-}
-
-void bs_flush_stdout(void) { bs_fflush(stdout); }
-void bs_flush_stderr(void) { bs_fflush(stderr); }
-
-void bs_write_stderr(const uint8_t *ptr, size_t len) {
-    bs_fflush(stdout); // 和标准输出交替着写时保持先后（标准输出带缓冲）
-    bs_fwrite(ptr, len, stderr);
-}
-
 // ---------------------------------------------------------------- 热重载（basalt run --hot，syntax.md 第 20 节；BS_HOT 时才编进来）
 // 程序里一个线程等编译器送来的补丁（自己定的：不从外面注入——Windows 的远程线程、Linux 的 ptrace 都不要，两个平台一样）。
 // 环境变量 BASALT_HOT 是放补丁的文件夹；编译器链好 patch-N.dll / .so 以后写 patch-N.txt（先写临时文件再改名，看得见就是写完了）：
@@ -2092,7 +2027,7 @@ static void bs_hot_write(const char *path, const char *text) {
     FILE *f = fopen(tmp, "wb");
 #endif
     if (!f) return;
-    bs_fputs(text, f);
+    fputs(text, f); // 补丁应答写到文件，不经过控制台重定向
     fclose(f);
 #ifdef _WIN32
     MoveFileExW(wt, wp, MOVEFILE_REPLACE_EXISTING);

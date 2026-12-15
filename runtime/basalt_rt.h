@@ -98,7 +98,9 @@ bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, con
 // #expect_error(error.x, e)：got 是 e 的错误编号（0 是没出错），want 是 x 的
 bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_err want, const char *const *names, const char *file, int line);
 
-// ---------------------------------------------------------------- 标准输入输出（std.core.io）
+// ---------------------------------------------------------------- 标准输入输出（std.io 和 std.diag.runtime.streams）
+
+bool bs_output_redirected(void); // 测试捕获或进程回调生效，C 的格式化输出也要走标准库
 
 void bs_write_stdout(const uint8_t *ptr, size_t len); // 经 C 的 stdio：接到管道、文件时整块缓冲，要马上出去 bs_flush_stdout
 void bs_flush_stdout(void);

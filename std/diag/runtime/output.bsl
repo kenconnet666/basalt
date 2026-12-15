@@ -1,7 +1,6 @@
 // 宿主运行时的诊断文本。错误返回和 panic 也会发生在内存不足时，这里只用栈上的缓冲，
 // 不依赖分配器、插值、错误联合或日志。普通文本满了就分段写；panic 消息由调用方限制长度。
-extern fn bs_write_stdout(ptr: [*]const u8, len: usize) void;
-extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
+import .streams;
 
 pub const Buffer = struct {
     bytes: [512]u8 = undefined,
@@ -10,7 +9,7 @@ pub const Buffer = struct {
 
     pub fn flush(self: *Buffer) void {
         if (self.len == 0) return;
-        if (self.stdout) bs_write_stdout(&self.bytes, self.len) else bs_write_stderr(&self.bytes, self.len);
+        if (self.stdout) streams.write_stdout(&self.bytes, self.len) else streams.write_stderr(&self.bytes, self.len);
         self.len = 0;
     }
 

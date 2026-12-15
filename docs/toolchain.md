@@ -137,8 +137,9 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 反向查询 | `bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | D/D | D/D | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试边界 | `bs_test_init`、`bs_test_call`、`bs_debugger_present` | U/U | U/U | `diag.runner` → C，固定测试种子、捕获 panic、调试器存在时串行执行 |
-| 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | U/U | U/U | `diag.runner`、`io` → C，线程局部捕获优先于进程接收器，释放返回的缓冲 |
-| 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | U/U | U/U | `io`、`diag.runtime` → C，错误输出先刷新标准输出 |
+| 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | D/D | D/D | `diag.runner`、`io` → `diag.runtime.streams`，线程局部捕获优先于进程接收器，释放返回的缓冲 |
+| 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | D/D | D/D | `io`、诊断 → `diag.runtime.streams`，错误输出先刷新标准输出 |
+| 输出状态 | `bs_output_redirected` | D/D | D/D | C 的可变参数诊断 → `diag.runtime.streams`，没有捕获和回调时直接走系统 stdio |
 | 标准输入 | `bs_read_stdin` | D/D | D/D | `io`，Windows 通过 `_read` 按二进制读，POSIX 复用 `read_retry` 处理信号中断 |
 | 目标能力 | `bs_cpu_has_arm` | —/— | —/— | ARM 特性内建 → C，x86_64 自举不能覆盖 ARM 目标的分派 |
 | 模糊测试 | `bs_fuzz_init`、`bs_fuzz_one` | —/— | —/— | 生成的模糊测试入口 → C，逐份输入重置错误状态、检查泄漏 |
