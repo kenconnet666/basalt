@@ -118,6 +118,8 @@ const Contrib = struct { isect: u16, off: u32, size: u32, imod: u16 };
 // 段号:偏移
 pub const Spot = struct { isect: u16, off: u32 };
 
+const CachedStream = struct { index: usize, data: []u8 };
+
 pub const Pdb = struct {
     a: mem.Allocator,
     msf: Msf,
@@ -128,6 +130,7 @@ pub const Pdb = struct {
     age: u32,
     sym_stream: u16, // 符号记录流（里面有 S_PUB32 公共符号）
     syms: ?[]u8 = null, // 它的内容（第一次要用才读）
+    streams: List(CachedStream) = .{}, // 读过的模块流（按流号）：一次回溯要对每一帧查符号，不要每次都把整条流再拷一遍
     tpi: ?[]u8 = null, // 类型流（流 2）：第一次要用才读
     tpi_index: ?[]u32 = null, // 类型号 - tpi_begin → 记录在 tpi 里的偏移
     tpi_begin: u32 = 0x1000,
@@ -196,8 +199,24 @@ pub const Pdb = struct {
         mem.free(self.a, self.names);
         if (self.syms) |s| mem.free(self.a, s);
         if (self.tpi) |s| mem.free(self.a, s);
+        for (self.streams.items) |s| mem.free(self.a, s.data);
+        self.streams.deinit(self.a);
         if (self.tpi_index) |s| mem.free(self.a, s);
         self.msf.deinit(self.a);
+    }
+
+    // 一条流的内容，读过的缓存着（借用：不要放它，Pdb.deinit 一起放）
+    fn cached_stream(self: *const Pdb, i: usize) Error![]const u8 {
+        const me: *Pdb = #const_cast(self);
+        for (me.streams.items) |s| {
+            if (s.index == i) return s.data;
+        }
+        const data = try self.msf.stream(self.a, i);
+        me.streams.push(self.a, .{ .index = i, .data }) catch {
+            mem.free(self.a, data);
+            return error.out_of_memory;
+        };
+        return data;
     }
 
     // 段号:偏移 → 函数、文件、行；字符串拷进 out（arena 用完一起放）。找不到模块的是 null
@@ -220,8 +239,7 @@ pub const Pdb = struct {
 
     // 模块的符号流：函数名（S_GPROC32 / S_LPROC32）和行号
     fn in_module(self: *const Pdb, out: mem.Allocator, m: Module, isect: u16, off: u32, f: *Frame) Error!void {
-        const ms = try self.msf.stream(self.a, m.stream);
-        defer mem.free(self.a, ms);
+        const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return error.bad_pdb;
         // 符号记录：2 字节长度（不含自己）、2 字节种类、内容
         var at: usize = 4;
@@ -286,8 +304,7 @@ pub const Pdb = struct {
         const mi = imod orelse return null;
         if (mi >= self.modules.len or self.modules[mi].stream == 0xffff) return null;
         const m = self.modules[mi];
-        const ms = try self.msf.stream(self.a, m.stream);
-        defer mem.free(self.a, ms);
+        const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
         var items: List(Local) = .{};
         defer items.deinit(out);
@@ -477,8 +494,7 @@ pub const Pdb = struct {
         var exact = false;
         for (self.modules) |m| {
             if (m.stream == 0xffff) continue;
-            const ms = try self.msf.stream(self.a, m.stream);
-            defer mem.free(self.a, ms);
+            const ms = try self.cached_stream(m.stream);
             if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
             var at: usize = 4;
             const sym_end = m.sym_bytes as usize;
@@ -507,8 +523,7 @@ pub const Pdb = struct {
         var best_line: u32 = 0xffffffff;
         for (self.modules) |m| {
             if (m.stream == 0xffff or m.c13_bytes == 0) continue;
-            const ms = try self.msf.stream(self.a, m.stream);
-            defer mem.free(self.a, ms);
+            const ms = try self.cached_stream(m.stream);
             const base = m.sym_bytes as usize + m.c11_bytes as usize;
             const end = #min(base + m.c13_bytes as usize, ms.len);
             if (base >= end) continue;
@@ -570,8 +585,7 @@ pub const Pdb = struct {
         const mi = imod orelse return null;
         if (mi >= self.modules.len or self.modules[mi].stream == 0xffff) return null;
         const m = self.modules[mi];
-        const ms = try self.msf.stream(self.a, m.stream);
-        defer mem.free(self.a, ms);
+        const ms = try self.cached_stream(m.stream);
         const base = m.sym_bytes as usize + m.c11_bytes as usize;
         const end = #min(base + m.c13_bytes as usize, ms.len);
         var best: ?u32 = null;
