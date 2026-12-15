@@ -228,7 +228,12 @@ fn put(c: *Classes, off: u64, cls: Class) void {
     if (off < 8) c.lo = cls else c.hi = cls;
 }
 
-const avx_bytes: u64 = 32; // x86-64-v3：256 位的向量放寄存器
+// SysV 上多宽的向量放寄存器：按 CPU 的档（同 clang 的 X86_64ABIInfo 按 AVX 的档：没有 AVX 16 字节、AVX 32、AVX-512 64）。
+// 包里的 C 也按这一档的 -march 编，两边对得上；安卓的 x86_64 基线是 x86-64-v2（没有 AVX），256 位的向量走内存
+fn avx_bytes(e: *const Emitter) u64 {
+    const cpu = e.opts.cpu orelse platform.default_cpu(e.opts.platform);
+    return #max(cpu.vector_bits / 8, 16) as u64;
+}
 
 fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
     var c = Classes{};
@@ -265,7 +270,7 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
                 const it = types.int_repr(v.elem);
                 put(&c, off, if (it != null and it.?.data.int.bits == 64) .integer else .sse);
                 if (off != 0 and off != 8) c.hi = c.lo;
-            } else if (size == 16 or (named and size <= avx_bytes)) {
+            } else if (size == 16 or (named and size <= avx_bytes(e))) {
                 c.lo = .sse;
                 c.hi = .sseup;
             }
@@ -273,7 +278,7 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
         .array => |a| {
             const size = e.size_of(t);
             const es = e.size_of(a.elem);
-            if (size > 16 and (size != es or size > avx_bytes)) return c;
+            if (size > 16 and (size != es or size > avx_bytes(e))) return c;
             put(&c, off, .none);
             for (0..a.len) |i| {
                 const f = classify(e, a.elem, off + i * es, named);
@@ -316,7 +321,7 @@ fn classify_record(e: *Emitter, t: *Type, off: u64, named: bool, c: *Classes) vo
     for (fs.items) |f| {
         const at = off + f.off;
         // 超过 16 字节的只有只装着一个 256 位向量的能放寄存器；没对齐的字段（@layout(.packed)）整个放内存
-        if ((size > 16 and (size != field_size(e, f) or size > avx_bytes)) or at % field_align(e, f) != 0) {
+        if ((size > 16 and (size != field_size(e, f) or size > avx_bytes(e))) or at % field_align(e, f) != 0) {
             c.lo = .memory;
             post_merge(size, c);
             return;
@@ -455,7 +460,7 @@ fn aggregate(t: *Type) bool {
 
 // 寄存器不够或者分到 memory 的参数：标量照常直接传（压栈），聚合按值压栈（8 字节对齐以上）；整数寄存器用完时 8 字节以内的按 iN
 fn indirect_arg(e: *Emitter, t: *Type, free_int: u32) Arg {
-    const illegal_vector = t.data == .vector and e.size_of(t) > avx_bytes;
+    const illegal_vector = t.data == .vector and e.size_of(t) > avx_bytes(e);
     if (!aggregate(t) and !illegal_vector) return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
     const al = #max(e.align_of(t), 8);
     if (free_int == 0 and al == 8 and e.size_of(t) <= 8) return .{ .kind = .direct, .coerce = e.int_t((e.size_of(t) * 8) as u32) };

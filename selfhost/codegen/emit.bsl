@@ -2630,7 +2630,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
 }
 
 @tag(.serial)
-test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64、LP64D、ELFv2、s390x、N64、i386、AAPCS-VFP）" {
+test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没有 AVX、AAPCS64、LP64D、ELFv2、s390x、N64、i386、AAPCS-VFP）" {
     const a = testing.allocator();
     var l = try Llvm.open(a);
     defer l.deinit();
@@ -2643,6 +2643,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、AAPCS64�
     const targets = [_]platform.Target{
         .{ .arch = .x86_64, .os = .windows },
         .{ .arch = .x86_64, .os = .linux },
+        .{ .arch = .x86_64, .os = .android }, // 基线是 x86-64-v2（没有 AVX）：256 位的向量走内存
         .{ .arch = .aarch64, .os = .linux }, // 不是宿主的也比（只比传法，不要设备）
         .{ .arch = .aarch64, .os = .macos },
         .{ .arch = .riscv64, .os = .linux }, // clang 出 IR 不要那个后端（Windows 的 llvm-mingw 没带也能比）

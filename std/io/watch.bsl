@@ -59,17 +59,22 @@ pub const Watcher = struct {
             .root,
             .dirs = .{},
         };
-        watch_start(&w) catch |e| { // 按系统：watch_events.*.bsl（Linux 给目录加 inotify 的监视）
-            w.deinit(io);
+        watch_start(&w) catch |e| { // 按系统：watch_events.*.bsl（Linux、安卓给目录加 inotify 的监视）
+            w.release(io); // buf、root 上面的 errdefer 放
             return e;
         };
         return w;
     }
 
     pub fn deinit(self: *Watcher, io: Io) void {
-        io.close(File{ .handle = self.handle });
         mem.free(self.a, self.buf);
         mem.free(self.a, self.root);
+        self.release(io);
+    }
+
+    // 关掉句柄、放掉 buf 和 root 以外的（init 出错时 buf、root 归 errdefer 放）
+    fn release(self: *Watcher, io: Io) void {
+        io.close(File{ .handle = self.handle });
         self.path.deinit(self.a);
         self.last_path.deinit(self.a);
         var it = self.dirs.iter();

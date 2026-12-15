@@ -3096,7 +3096,9 @@ read_lnct (struct backtrace_state *state, struct dwarf_data *ddata,
       return 0;
     }
 
-  if (dir == NULL)
+  /* basalt：文件名已经是全路径时不再拼目录（同上面 DWARF 4 的 read_line_header 的判断；LLVM 给的就是全路径加目录号 0，
+     不判断时调用栈里是 /编译目录//全路径，2026-12-14 查的）。上游 libbacktrace 还没有这个判断。  */
+  if (dir == NULL || IS_ABSOLUTE_PATH (path))
     *string = path;
   else
     {
