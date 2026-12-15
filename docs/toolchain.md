@@ -135,7 +135,8 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 线程 | `bs_thread_init`、`bs_thread_exit` | D/D | D/D | 主线程、`thread` 和 C 钩子 → `sys.startup`，线程注册与备用栈释放 |
 | 环境 | `bs_environ` | D/D | D/D | `sys.startup`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
 | 诊断 | `bs_print_async_stack`、`bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程、异步帧和重新进入的输出回调 |
-| 符号化 | `bs_capture_stack`、`bs_symbolize` | U/U | U/U | 异步帧及泄漏位置 → C，与 `BsFrameInfo` 共用布局 |
+| 抓栈 | `bs_capture_stack` | D/D | D/D | `diag.runtime.frames` 直接调用 Windows 的 `RtlCaptureStackBackTrace` 或平台展开器，ARMv7 用 EHABI，采集不初始化符号库 |
+| 符号化 | `bs_symbolize` | U/U | U/U | 异步帧及泄漏位置 → C，与 `BsFrameInfo` 共用布局 |
 | 反向查询 | `bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | D/D | D/D | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试调度 | `bs_test_call` | D/D | D/D | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |

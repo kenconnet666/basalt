@@ -1310,7 +1310,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
     sources.push(al, "basalt_rt.c").!;
     if (!t.is_windows()) { // Linux、macOS 上 panic 的栈回溯读 DWARF 用 libbacktrace（Windows 用系统的 DbgHelp）；可执行文件的格式各用各的那份
         const format = if (t.os == .macos) "macho" else "elf";
-        for ([_][]const u8{ "atomic", "backtrace", "dwarf", format, "fileline", "mmap", "mmapio", "posix", "print", "simple", "sort", "state" }) |n| sources.push(al, fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c").!).!;
+        for ([_][]const u8{ "atomic", "dwarf", format, "fileline", "mmap", "mmapio", "posix", "sort", "state" }) |n| sources.push(al, fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c").!).!;
     }
     var blk = io.blocking();
     // 编出来的目标文件放在全局的缓存里（toolchain.cache_home 的 rt），所有项目共用：新项目第一次编不用再编一遍运行时

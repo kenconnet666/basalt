@@ -113,7 +113,7 @@ void bs_platform_init(void) {
 // panic：打出消息和位置（带 #line 时是 .bsl 的行），退出码 101
 // ---------------------------------------------------------------- 栈回溯（panic 时打出调用栈、分配器记分配处，std.md 第 7 节）
 // 帧的位置带 #line，就是 .bsl 的文件和行；运行时自己的帧（bs_ 开头）不打，到 C 的 main 为止。
-// Windows 用系统的 DbgHelp 读 PDB，Linux 用 libbacktrace（runtime/third_party/libbacktrace）读 DWARF
+// 符号化优先走 Basalt 自研读取器，平台后备使用 DbgHelp 或 libbacktrace。
 
 static_assert(offsetof(BsFrameInfo, file) == 256 && offsetof(BsFrameInfo, line) == 768 && sizeof(BsFrameInfo) == 772, "BsFrameInfo must match std.diag.runtime.frames");
 
@@ -132,11 +132,6 @@ static void bs_sym_release(void) { pthread_mutex_unlock(&bs_sym_lock); }
 
 #ifdef _WIN32
 #include <dbghelp.h>
-
-// 返回地址（skip：再跳过调用者往上的几层）
-[[gnu::noinline]] uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip) {
-    return CaptureStackBackTrace(skip + 1, max, pcs, nullptr);
-}
 
 static bool bs_symbols_ready(void) {
     static int state; // 0 没初始化、1 好了、2 不能用
@@ -182,26 +177,6 @@ static struct backtrace_state *bs_bt_state(void) {
     static struct backtrace_state *state;
     if (!state) state = backtrace_create_state(nullptr, 1, bs_bt_error, nullptr);
     return state;
-}
-
-typedef struct BsCapture {
-    void **pcs;
-    uint32_t max, n;
-} BsCapture;
-
-static int bs_capture_one(void *data, uintptr_t pc) {
-    BsCapture *c = data;
-    if (c->n == c->max) return 1;
-    c->pcs[c->n++] = (void *)(pc + 1); // libbacktrace 给的已经是调用那一处：加一跟 Windows 的返回地址对齐（bs_symbolize 统一减一）
-    return 0;
-}
-
-[[gnu::noinline]] uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip) {
-    struct backtrace_state *s = bs_bt_state();
-    if (!s) return 0;
-    BsCapture c = { pcs, max, 0 };
-    backtrace_simple(s, (int)skip + 1, bs_capture_one, bs_bt_error, &c);
-    return c.n;
 }
 
 static int bs_symbolize_one(void *data, uintptr_t pc, const char *file, int line, const char *func) {

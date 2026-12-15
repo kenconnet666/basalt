@@ -52,7 +52,7 @@ typedef struct BsFrameInfo {
     char file[512];
     int line; // 0 = 没有行号
 } BsFrameInfo;
-uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip);
+uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip); // std.diag.runtime.frames 实现，skip 从调用者算起
 void bs_symbolize(void *pc, BsFrameInfo *out);
 void bs_print_async_stack(const void *cur); // std.diag.runtime：帧头布局在 CoroHeader
 // 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1

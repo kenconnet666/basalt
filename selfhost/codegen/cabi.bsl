@@ -1519,6 +1519,8 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     const old = api.get_named_function(e.m, e.z(name));
     const cf = if (old != null and api.is_declaration(old) != 0 and api.global_get_value_type(old) == l.fty) old.? else api.add_function(e.m, e.z(name), l.fty);
     e.common_attrs(cf);
+    // @inline(.never) 的 C 入口也要保留。跨模块优化不能消去转接帧，否则 debug 和 release 的调用栈深度不同。
+    if (!internal and f.inline_never) e.fn_attr(cf, "noinline");
     if (internal) api.set_linkage(cf, .internal);
     apply_attrs(e, l, ft, cf, false);
     const outer_block = api.get_insert_block(e.b);
@@ -1562,6 +1564,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
         }
     }
     const call = api.build_call2(e.b, impl.ty, impl.func, args.items.ptr, args.items.len as u32, "");
+    if (!internal and f.inline_never) api.set_tail_call_kind(call, .no_tail);
     if (impl.sret) e.mark_sret(call, rt);
     if (rt.data == .noreturn) {
         _ = api.build_unreachable(e.b);
