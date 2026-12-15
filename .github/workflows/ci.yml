@@ -1,6 +1,8 @@
 # GitHub 上的 CI（用户 2026-12-12 定：其他操作系统和 CPU 架构、要模拟的放这里验证，不挡本地两个平台的主线；本地的 CI 是 ci.ps1）。
 # 一个平台一个 job：每个 job 一台 GitHub 的机器，几个平台并行跑。现在是当前的两个平台：x86_64 Linux（同本地的 `bash build.sh debug --test`）、
-# x86_64 Windows（同 `.\build.ps1 -Test`）。编译器是 basalt 写的：构建脚本没有种子时按 tools/seed.txt 从 GitHub Releases 下载（docs/compiler.md 第 3 节）。
+# x86_64 Windows（同 `.\build.ps1 -Test`）。交叉编译的目标（qemu 用户态模拟的 aarch64 / riscv64 / loongarch64 / ppc64le / s390x / mips64el / armv7，
+# 本机跑的 i686、musl）、Cortex-M 的裸机（qemu-system-arm）各是一个并行的 job（用户 2026-12-14 要拆开并行）：编译器在 linux-build 里编一次、
+# 打成制品，它们下载来用，不各自重编；安卓、macOS 的种子也用它。编译器是 basalt 写的：构建脚本没有种子时按 tools/seed.txt 从 GitHub Releases 下载（docs/compiler.md 第 3 节）。
 # 自举版的后端加了别的三元组以后在这里各加一个 job：Linux arm64（ubuntu-24.04-arm）、Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）；
 # 公开仓库不收钱。在那之前 portability 这个 job 在这几台机器上用它们自带的 clang 编运行时，看还有哪些只认 x86-64 的地方
 # （不挡 CI：continue-on-error，结果在 job 的日志里）。只在 basalt 这边做（C++ 只留 native/ 的薄层，用户同一天定）。
@@ -46,8 +48,8 @@ jobs:
       - name: 装构建要的工具
         # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源；
         # libvulkan1 + mesa-vulkan-drivers 是 Vulkan 的加载器和 Mesa 的 lavapipe（CPU 上的 Vulkan）：GPU 的用例（// #tags: gpu）靠它在没有显卡的机器上跑；
-        # qemu-system-arm：裸机的用例（tests/cases/bare/，Cortex-M 的几块板子）
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd libvulkan1 mesa-vulkan-drivers qemu-system-arm
+        # 不装 qemu-system-arm：裸机的用例在 bare 那个 job 里跑（这里没有它时用例自己跳过）
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd libvulkan1 mesa-vulkan-drivers
       - name: 缓存下载好的工具链包（按 tools/toolchain.sh 里的版本）
         uses: actions/cache@v6
         with:
@@ -55,87 +57,135 @@ jobs:
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
       - name: 构建、测试
         run: bash build.sh debug --test
-      # 交叉编译到 aarch64 Linux（--target=aarch64-linux，selfhost/platform.bsl），用例的程序经 qemu-user 的 binfmt 直接起；
-      # 目标的 glibc、crt 文件用 Debian 布局的交叉包（clang 照 /usr/lib/gcc-cross 自己找）。移植中：没过不挡 CI，结果看这一步的日志
-      - name: 交叉编译到 aarch64 Linux、qemu 里跑用例
-        continue-on-error: true
+
+  # 编译器编一次（同 linux-x64 的构建，不跑测试），打成制品给交叉的、裸机的、安卓、macOS 种子的 job 用
+  linux-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: 腾出磁盘、准备工具链目录
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 装构建要的工具
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+      - name: 缓存下载好的工具链包
+        uses: actions/cache@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+      - name: 编出 basalt
+        run: bash build.sh debug
+      # 客户端 basalt、编译器 basalt-core、带着 LLVM 的 libbasalt.so（clang、lld 各 job 从工具链里来；std、运行时照 BASALT_HOME 读仓库里的）
+      - name: 打包编译器
+        run: tar -C build/linux-debug -cf - basalt basalt-core libbasalt.so | zstd -T0 -3 -o basalt-linux-x64.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: basalt-linux-x64
+          path: basalt-linux-x64.tar.zst
+          retention-days: 3
+
+  # 交叉编译到别的架构、别的 C 库（selfhost/platform.bsl 的 --target=）：一个目标一个 job、并行跑。
+  # 目标的 glibc、crt 文件、libgcc / libstdc++ 用 Debian 布局的交叉包（clang 照 /usr/lib/gcc-cross 自己找），程序经 qemu-user 的 binfmt 直接起
+  # （QEMU_LD_PREFIX 指着交叉包的根）；i686 在 x86_64 上直接跑（libc6-i386 带着加载器），musl 静态链接、直接跑。
+  # 移植中：没过不挡 CI（job 标成失败，整个 CI 照样过；结果看 job 的日志）
+  cross:
+    needs: linux-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-linux, apt: "qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross", prefix: /usr/aarch64-linux-gnu }
+          - { target: riscv64-linux, apt: "qemu-user-static gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-riscv64-cross", prefix: /usr/riscv64-linux-gnu }
+          # GCC 14 编的 LoongArch 目标文件里对齐重定位指向 COMDAT 段里的 .Lla-relax-align，段去重丢掉以后 lld 报错（GNU ld 忽略）：用 GCC 13 的（docs/plan.md）
+          - { target: loongarch64-linux, apt: "qemu-user-static libc6-dev-loong64-cross", libs: loong64-cross, gcc: "13", prefix: /usr/loongarch64-linux-gnu }
+          - { target: powerpc64le-linux, apt: "qemu-user-static libc6-dev-ppc64el-cross", libs: ppc64el-cross, prefix: /usr/powerpc64le-linux-gnu }
+          - { target: s390x-linux, apt: "qemu-user-static libc6-dev-s390x-cross", libs: s390x-cross, prefix: /usr/s390x-linux-gnu }
+          - { target: mips64el-linux, apt: "qemu-user-static libc6-dev-mips64el-cross", libs: mips64el-cross, prefix: /usr/mips64el-linux-gnuabi64 }
+          - { target: armv7-linux, apt: "qemu-user-static libc6-dev-armhf-cross", libs: armhf-cross, prefix: /usr/arm-linux-gnueabihf }
+          - { target: i686-linux, apt: "libc6-dev-i386-cross libc6-i386", libs: i386-cross }
+          - { target: x86_64-linux-musl, apt: "musl-dev" }
+    name: cross (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
+      - name: 腾出磁盘、准备工具链目录
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 缓存下载好的工具链包
+        uses: actions/cache/restore@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+      - name: 装目标的 C 库和 qemu
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update
+          sudo apt-get install -y zstd ${{ matrix.apt }}
+          # 用例里有 C++（包的 C 源码、钩子）：目标的 libgcc / libstdc++，照偏好的 GCC 版本装第一个有的
+          if [ -n "${{ matrix.libs }}" ]; then
+            for v in ${{ matrix.gcc || '14 13' }}; do
+              sudo apt-get install -y libgcc-$v-dev-${{ matrix.libs }} libstdc++-$v-dev-${{ matrix.libs }} && break
+            done
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: basalt-linux-x64
+      - name: 解开工具链和编好的编译器
+        run: |
+          bash tools/toolchain.sh
+          mkdir -p build/linux-debug
+          zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
+      - name: 用例按 ${{ matrix.target }} 编、跑
         shell: bash # 明写 bash 时 GitHub 加 pipefail：管道里 test-cases 没过时整条失败
         run: |
-          sudo apt-get install -y qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
-          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
-          ./build/linux-debug/basalt test-cases --target=aarch64-linux | grep -v '^ok '
-      # 交叉编译到 riscv64 Linux（RV64GC、LP64D），和上一步同一个做法；移植中：没过不挡 CI
-      - name: 交叉编译到 riscv64 Linux、qemu 里跑用例
-        continue-on-error: true
-        shell: bash
-        run: |
-          sudo apt-get install -y qemu-user-static gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-riscv64-cross
-          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/riscv64-linux-gnu
-          ./build/linux-debug/basalt test-cases --target=riscv64-linux | grep -v '^ok '
-      # 交叉编译到 loongarch64 Linux（LA64、LP64D），同上；移植中：没过不挡 CI
-      - name: 交叉编译到 loongarch64 Linux、qemu 里跑用例
-        continue-on-error: true
-        shell: bash
-        run: |
-          sudo apt-get install -y qemu-user-static libc6-dev-loong64-cross
-          # 用例里有 C++（包的 C 源码、钩子）。用 GCC 13 的：GCC 14 编的 LoongArch 目标文件里对齐重定位都指向 .Lla-relax-align，
-          # 它所在的 COMDAT 段去重丢掉以后 lld 报“refers to a symbol in a discarded section”（GNU ld 忽略它；docs/plan.md 记着）
-          sudo apt-get install -y libgcc-13-dev-loong64-cross libstdc++-13-dev-loong64-cross
-          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/loongarch64-linux-gnu
-          ./build/linux-debug/basalt test-cases --target=loongarch64-linux | grep -v '^ok '
-      # 交叉编译到 powerpc64le Linux（POWER8、ELFv2），同上；移植中：没过不挡 CI
-      - name: 交叉编译到 powerpc64le Linux、qemu 里跑用例
-        continue-on-error: true
-        shell: bash
-        run: |
-          sudo apt-get install -y qemu-user-static libc6-dev-ppc64el-cross
-          sudo apt-get install -y libgcc-14-dev-ppc64el-cross libstdc++-14-dev-ppc64el-cross || sudo apt-get install -y libgcc-13-dev-ppc64el-cross libstdc++-13-dev-ppc64el-cross
-          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/powerpc64le-linux-gnu
-          ./build/linux-debug/basalt test-cases --target=powerpc64le-linux | grep -v '^ok '
-      # 交叉编译到 s390x Linux（z13、大端），同上；移植中：没过不挡 CI
-      - name: 交叉编译到 s390x Linux、qemu 里跑用例
-        continue-on-error: true
-        shell: bash
-        run: |
-          sudo apt-get install -y qemu-user-static libc6-dev-s390x-cross
-          sudo apt-get install -y libgcc-14-dev-s390x-cross libstdc++-14-dev-s390x-cross || sudo apt-get install -y libgcc-13-dev-s390x-cross libstdc++-13-dev-s390x-cross
-          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/s390x-linux-gnu
-          ./build/linux-debug/basalt test-cases --target=s390x-linux | grep -v '^ok '
-      # 交叉编译到 mips64el Linux（MIPS64r2、N64），同上；移植中：没过不挡 CI
-      - name: 交叉编译到 mips64el Linux、qemu 里跑用例
-        continue-on-error: true
-        shell: bash
-        run: |
-          sudo apt-get install -y qemu-user-static libc6-dev-mips64el-cross
-          sudo apt-get install -y libgcc-14-dev-mips64el-cross libstdc++-14-dev-mips64el-cross || sudo apt-get install -y libgcc-13-dev-mips64el-cross libstdc++-13-dev-mips64el-cross
-          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/mips64el-linux-gnuabi64
-          ./build/linux-debug/basalt test-cases --target=mips64el-linux | grep -v '^ok '
-      # i686 Linux（32 位）：x86_64 的机器上直接跑 32 位的程序（libc6-i386 带着加载器）；移植中：没过不挡 CI
-      - name: 交叉编译到 i686 Linux、本机跑用例
-        continue-on-error: true
-        shell: bash
-        run: |
-          sudo apt-get install -y libc6-dev-i386-cross libc6-i386
-          sudo apt-get install -y libgcc-14-dev-i386-cross libstdc++-14-dev-i386-cross || sudo apt-get install -y libgcc-13-dev-i386-cross libstdc++-13-dev-i386-cross
           export BASALT_HOME="$PWD"
-          ./build/linux-debug/basalt test-cases --target=i686-linux | grep -v '^ok '
-      # 交叉编译到 armv7 Linux（32 位 ARM 硬浮点，Debian 的 armhf），qemu 里跑；移植中：没过不挡 CI
-      - name: 交叉编译到 armv7 Linux、qemu 里跑用例
-        continue-on-error: true
-        shell: bash
+          if [ -n "${{ matrix.prefix }}" ]; then export QEMU_LD_PREFIX="${{ matrix.prefix }}"; fi
+          ./build/linux-debug/basalt test-cases --target=${{ matrix.target }} | grep -v '^ok '
+
+  # Cortex-M 的裸机（syntax.md 第 19.3 节）：tests/cases/bare/ 在 qemu-system-arm 的几块板子上跑（M0、M3、M4F、M33）
+  bare:
+    needs: linux-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
+      - name: 腾出磁盘、准备工具链目录
         run: |
-          sudo apt-get install -y qemu-user-static libc6-dev-armhf-cross
-          sudo apt-get install -y libgcc-14-dev-armhf-cross libstdc++-14-dev-armhf-cross || sudo apt-get install -y libgcc-13-dev-armhf-cross libstdc++-13-dev-armhf-cross
-          export BASALT_HOME="$PWD" QEMU_LD_PREFIX=/usr/arm-linux-gnueabihf
-          ./build/linux-debug/basalt test-cases --target=armv7-linux | grep -v '^ok '
-      # musl（Alpine 这些）：x86_64 上按 musl 静态链接、本机直接跑；移植中：没过不挡 CI
-      - name: 按 musl 编、跑用例
-        continue-on-error: true
-        shell: bash
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/basalt-toolchain
+          sudo chown "$USER" /mnt/basalt-toolchain
+          mkdir -p ~/.local/share/basalt
+          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+      - name: 缓存下载好的工具链包
+        uses: actions/cache/restore@v6
+        with:
+          path: /mnt/basalt-toolchain/downloads
+          key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
+      - name: 装 qemu-system-arm
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd qemu-system-arm
+      - uses: actions/download-artifact@v4
+        with:
+          name: basalt-linux-x64
+      - name: 解开工具链和编好的编译器
         run: |
-          sudo apt-get install -y musl-dev
-          export BASALT_HOME="$PWD"
-          ./build/linux-debug/basalt test-cases --target=x86_64-linux-musl | grep -v '^ok '
+          bash tools/toolchain.sh
+          mkdir -p build/linux-debug
+          zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
+      - name: 裸机的用例
+        shell: bash
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases bare | grep -v '^ok '
 
   windows-x64:
     runs-on: windows-2025
@@ -187,27 +237,35 @@ jobs:
   # macOS 上还没有能编自己的 basalt：Linux 上编出 basalt，把编译器交叉编成 macOS 的目标文件（不要苹果的 SDK）交给下一个任务；
   # macOS 上用 Xcode 命令行工具的 SDK 编运行时、和它们链成种子，再照常种子 → 第一级 → 自己编自己、跑测试。移植中：不挡 CI
   mac-seed:
+    needs: linux-build
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
       - name: 腾出磁盘、准备工具链目录
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo mkdir -p /mnt/basalt-toolchain
           sudo chown "$USER" /mnt/basalt-toolchain
           mkdir -p ~/.local/share/basalt
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
-      - name: 装构建要的工具
-        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
       - name: 缓存下载好的工具链包
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
-      - name: 编出 basalt
-        run: bash build.sh debug
+      - name: 装构建要的工具
+        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: basalt-linux-x64
+      - name: 解开工具链和编好的编译器
+        run: |
+          bash tools/toolchain.sh
+          mkdir -p build/linux-debug
+          zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 编译器交叉编成 macOS 的目标文件
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt build selfhost/main.bsl --target=aarch64-macos --objects=mac-seed-objs --out-dir=basalt-out/mac-seed
       - uses: actions/upload-artifact@v4
@@ -268,11 +326,13 @@ jobs:
   # 安卓的探路（用户 2026-12-13 定）：Linux 内核 + Bionic；编 C、链接用 GitHub 的 Linux 机器上预装的 NDK（ANDROID_NDK_LATEST_HOME）。
   # aarch64 的用例只编、只链；x86_64 的在模拟器里跑（KVM，tools/android_run.sh 经 adb 推上去）。移植中：不挡 CI
   android:
+    needs: linux-build
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     continue-on-error: true
     steps:
       - uses: actions/checkout@v7
+      # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
       - name: 腾出磁盘、准备工具链目录
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -280,16 +340,22 @@ jobs:
           sudo chown "$USER" /mnt/basalt-toolchain
           mkdir -p ~/.local/share/basalt
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
-      - name: 装构建要的工具
-        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
       - name: 缓存下载好的工具链包
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
-      - name: 编出 basalt
-        run: bash build.sh debug
+      - name: 装构建要的工具
+        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
+        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: basalt-linux-x64
+      - name: 解开工具链和编好的编译器
+        run: |
+          bash tools/toolchain.sh
+          mkdir -p build/linux-debug
+          zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: aarch64 安卓：用例只编、只链
         shell: bash
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=aarch64-android --no-run | grep -v '^ok '
