@@ -89,7 +89,8 @@ def check(core, root):
 
     # 加回 LLVM 后可以生成目标文件，不需要 clang 可执行文件和 C 运行时源码。
     if windows:
-        libs = ["libLLVM-23.dll", "libclang-cpp.dll", "libc++.dll", "libunwind.dll", "basalt.dll"]
+        # 和 CMakeLists.txt 的部署清单一致。读头的 libclang.dll 单独从 SDK 载入。
+        libs = ["libLLVM-23.dll", "libc++.dll", "libunwind.dll", "basalt.dll"]
     else:
         libs = ["libbasalt.dylib" if sys.platform == "darwin" else "libbasalt.so"]
     for name in libs:
