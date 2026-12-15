@@ -4,7 +4,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 import std.sys.posix;
-import .sym.frame.{Frame};
+import .sym.frame.{Frame, TypeInfo, Field};
 import .sym.unwind;
 import .sym.elf;
 import .sym.dwarf.{Dwarf};
@@ -415,10 +415,34 @@ pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
+pub fn os_type_info(d: *Debugger, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    return d.dwarf.?.type_info(out, ti) catch return error.no_symbols;
+}
+
+pub fn os_fields(d: *Debugger, out: mem.Allocator, ti: u32) DebugError![]Field {
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    return d.dwarf.?.fields(out, ti) catch return error.no_symbols;
+}
+
+// 局部变量：DWARF 的变量 DIE，位置是 DW_OP_fbreg N，函数的帧基址在我们的编译器里是 DW_OP_reg6（rbp），所以地址是 rbp + N
 pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
-    _ = d;
-    _ = out;
-    return error.unsupported; // 下一步：DWARF 的变量和类型
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    const pc_now = try d.pc();
+    if (pc_now < d.elf_base) return error.not_found;
+    const vars = d.dwarf.?.locals_at(out, pc_now - d.elf_base) catch return error.no_symbols;
+    const rbp = try d.reg(.rbp);
+    var vals: List(LocalValue) = .{};
+    for (vars) |v| {
+        const addr = rbp +% #bit_cast(u64, v.fbreg);
+        const ti = os_type_info(d, out, v.type_ref) catch continue;
+        const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
+        vals.push(out, .{ .name = v.name, .type_name = ti.name, .is_param = v.is_param, .address = addr, .text = format_value(d, out, ti, v.type_ref, bytes, 0) }) catch return error.out_of_memory;
+    }
+    return vals.to_owned_slice(out) catch return error.out_of_memory;
 }
 
 pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {

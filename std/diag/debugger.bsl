@@ -15,7 +15,7 @@ Linux 上 launch 返回 error.unsupported。
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import .sym.frame.{Frame};
+import .sym.frame.{Frame, TypeInfo};
 import .sym.pe;
 import .sym.pdb.{Pdb};
 import .sym.dwarf.{Dwarf};
@@ -180,7 +180,7 @@ fn le_u64(b: []const u8) u64 {
     return v;
 }
 
-pub fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
+pub fn format_value(d: *Debugger, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
     const empty = "?";
     switch (ti.kind) {
@@ -211,14 +211,14 @@ pub fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, type_ind
                 }
                 return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}") catch empty;
             }
-            if (ti.kind == .aggregate and depth < 3 and d.pdb != null) {
-                const fs = d.pdb.?.fields(out, type_index) catch &.{};
+            if (ti.kind == .aggregate and depth < 3) {
+                const fs = os_fields(d, out, type_index) catch &.{};
                 if (fs.len != 0) {
                     var txt: List(u8) = .{};
                     defer txt.deinit(out);
                     txt.append_slice(out, "{ ") catch return empty;
                     for (fs, 0..) |f, i| {
-                        const fti = d.pdb.?.type_info(out, f.type_index) catch continue;
+                        const fti = os_type_info(d, out, f.type_index) catch continue;
                         const lo = f.offset as usize;
                         const hi = #min(lo + fti.size as usize, b.len);
                         const shown = if (lo <= hi) format_value(d, out, fti, f.type_index, b[lo..hi], depth + 1) else "?";
@@ -276,8 +276,14 @@ fn debuggee_marker(x: u32) u32 {
     return z;
 }
 
+@inline(.never)
+fn debuggee_two(x: u32) u32 {
+    return x + 3;
+}
+
 test "目标程序里的函数" {
     try #expect(debuggee_marker(1) == 4);
+    try #expect(debuggee_two(2) == 5);
 }
 
 test "调试器：函数断点、行断点、单步、退出码（Windows、Linux）" {
@@ -315,38 +321,41 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     _ = try d.step_line(a);
     const l2 = d.location(a).?.line;
     try #expect(l2 > l1);
-    if (builtin.os == .windows) { // Linux 的局部变量（DWARF 的变量和类型）还没做
-        // 局部变量：停在 const y = x + 1 之后（单步两次后），x 是 1、y 是 2
-        const vars = try d.locals(a);
-        var found_x = false;
-        var found_y = false;
-        for (vars) |v| {
-            if (v.name == "x") {
-                found_x = true;
-                try #expect(v.is_param);
-                try #expect(v.text == "1");
-                try #expect(v.type_name == "u32");
-            }
-            if (v.name == "y") {
-                found_y = true;
-                try #expect(v.text == "2");
-            }
+    // 局部变量：停在 const y = x + 1 之后（单步两次后），x 是 1、y 是 2
+    const vars = try d.locals(a);
+    var found_x = false;
+    var found_y = false;
+    for (vars) |v| {
+        if (v.name == "x") {
+            found_x = true;
+            try #expect(v.is_param);
+            try #expect(v.text == "1");
+            try #expect(v.type_name == "u32");
         }
-        try #expect(found_x and found_y);
-        for (vars) |v| {
-            if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
-            if (v.name == "half") try #expect(v.text == "2.5");
-            if (v.name == "pair") try #expect(v.text == "{ a = 7, b = true }");
+        if (v.name == "y") {
+            found_y = true;
+            try #expect(v.text == "2");
         }
     }
-    // 行断点：落在 return z 那一行（比 l2 还靠后的行）
-    const rid = try d.break_line("debugger.bsl", l2 + 1);
-    _ = rid;
+    try #expect(found_x and found_y);
+    for (vars) |v| {
+        if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
+        if (v.name == "half") try #expect(v.text == "2.5");
+        if (v.name == "pair") try #expect(v.text == "{ a = 7, b = true }");
+    }
+    // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
+    const rid = try d.break_line("debugger.bsl", l2);
+    try #expect(d.locate(a, d.break_addr(rid).?).?.line == l2);
+    d.clear_break(rid);
+    // 继续：先拿掉第一个断点（已经过了），再停在第二个函数开头
+    d.clear_break(id);
+    const id2 = try d.break_function("debuggee_two");
     const ev2 = try d.resume();
     try #expect(ev2 == .breakpoint);
-    try #expect(d.location(a).?.line >= l2 + 1);
+    try #expect(ev2.breakpoint == id2);
+    try #expect(d.location(a).?.func.contains("debuggee_two"));
+    d.clear_break(id2);
     // 跑到结束：退出码 0（测试通过）
-    d.clear_break(id);
     const ev3 = try d.resume();
     try #expect(ev3 == .exited);
     try #expect(ev3.exited == 0);

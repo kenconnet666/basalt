@@ -6,6 +6,7 @@
 
 import std.core.mem;
 import std.core.collections.{List};
+import .frame;
 import .frame.{Frame};
 
 pub const Error = error{ bad_pdb, out_of_memory };
@@ -347,8 +348,8 @@ pub const Pdb = struct {
     }
 
     // ---- 类型流（TPI）：类型的名字和大小
-    pub const TypeInfo = struct { name: []const u8, size: u32, kind: TypeKind, target: u32 = 0 };
-    pub const TypeKind = enum { signed, unsigned, float, boolean, pointer, aggregate, array, enumeration, other };
+    pub const TypeInfo = frame.TypeInfo;
+    pub const TypeKind = frame.TypeKind;
 
     fn load_tpi(self: *Pdb) Error!void {
         if (self.tpi != null) return;
@@ -426,7 +427,7 @@ pub const Pdb = struct {
         }
     }
 
-    pub const Field = struct { name: []const u8, type_index: u32, offset: u32 };
+    pub const Field = frame.Field;
 
     // 结构体类型（LF_STRUCTURE / LF_CLASS）的字段：LF_FIELDLIST 里的 LF_MEMBER（属性、类型、偏移、名字），LF_INDEX 接着读后续的字段表。名字拷进 out
     pub fn fields(self: *Pdb, out: mem.Allocator, ti: u32) Error![]Field {

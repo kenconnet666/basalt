@@ -1,7 +1,7 @@
 // 调试器的系统部分：Windows（x64）。Win32 的调试 API；读写别的进程的内存用 ReadProcessMemory / WriteProcessMemory
 
 import std.core.mem;
-import .sym.frame.{Frame};
+import .sym.frame.{Frame, TypeInfo, Field};
 import std.core.collections.{List};
 import .sym.unwind;
 import .sym.pe;
@@ -420,4 +420,14 @@ pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
         vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(d, out, ti, l.type_index, bytes, 0) }) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
+}
+
+pub fn os_type_info(d: *Debugger, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
+    if (d.pdb == null) return error.no_symbols;
+    return d.pdb.?.type_info(out, ti) catch return error.no_symbols;
+}
+
+pub fn os_fields(d: *Debugger, out: mem.Allocator, ti: u32) DebugError![]Field {
+    if (d.pdb == null) return error.no_symbols;
+    return d.pdb.?.fields(out, ti) catch return error.no_symbols;
 }

@@ -6,6 +6,7 @@
 
 import std.core.mem;
 import std.core.collections.{List};
+import .frame;
 import .frame.{Frame};
 
 pub const Error = error{ bad_dwarf, unsupported, out_of_memory };
@@ -152,6 +153,8 @@ fn cstr_at(b: []const u8, off: usize) []const u8 {
 
 // ---------------------------------------------------------------- 常量（DWARF 5 的编号）
 
+const tag_formal_parameter: u64 = 0x05;
+const tag_variable: u64 = 0x34;
 const tag_lexical_block: u64 = 0x0b;
 const tag_compile_unit: u64 = 0x11;
 const tag_inlined_subroutine: u64 = 0x1d;
@@ -159,6 +162,11 @@ const tag_subprogram: u64 = 0x2e;
 
 const at_sibling: u64 = 0x01;
 const at_name: u64 = 0x03;
+const at_location: u64 = 0x02;
+const at_byte_size: u64 = 0x0b;
+const at_type: u64 = 0x49;
+const at_encoding: u64 = 0x3e;
+const at_data_member_location: u64 = 0x38;
 const at_stmt_list: u64 = 0x10;
 const at_low_pc: u64 = 0x11;
 const at_high_pc: u64 = 0x12;
@@ -232,6 +240,11 @@ const Die = struct {
     origin: ?usize = null, // abstract_origin / specification：.debug_info 里的绝对偏移
     call_file: u64 = 0,
     call_line: u64 = 0,
+    loc: []const u8 = "", // DW_AT_location 的表达式字节（exprloc）
+    type_ref: ?usize = null, // DW_AT_type：.debug_info 里的绝对偏移
+    byte_size: u64 = 0,
+    encoding: u64 = 0,
+    member_off: u64 = 0,
 };
 
 pub const Dwarf = struct {
@@ -404,6 +417,11 @@ pub const Dwarf = struct {
                 at_abstract_origin, at_specification => d.origin = v.num as usize,
                 at_call_file => d.call_file = v.num,
                 at_call_line => d.call_line = v.num,
+                at_location => d.loc = v.str,
+                at_type => d.type_ref = v.num as usize,
+                at_byte_size => d.byte_size = v.num,
+                at_encoding => d.encoding = v.num,
+                at_data_member_location => d.member_off = v.num,
                 else => {},
             }
         }
@@ -648,6 +666,140 @@ pub const Dwarf = struct {
         return null;
     }
 
+    pub const Var = struct { name: []const u8, type_ref: u32, is_param: bool, fbreg: i64 };
+
+    // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（位置是 DW_OP_fbreg N 的：函数的帧基址 + N；别的位置写法这一版不认）
+    pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64) Error![]Var {
+        var vars: List(Var) = .{};
+        errdefer vars.deinit(out);
+        for (self.units) |*u| {
+            if (!self.unit_contains(u, addr)) continue;
+            var scopes: List(u32) = .{}; // 进过的、盖着 addr 的函数 / 词法块的深度
+            defer scopes.deinit(out);
+            var cur = Cursor{ .b = self.s.info, .at = u.die_start };
+            var depth: u32 = 0;
+            var skip_depth: ?u32 = null;
+            var first = true;
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (d.tag == 0) {
+                    if (depth == 0) break;
+                    depth -= 1;
+                    if (skip_depth) |sd| {
+                        if (depth <= sd) skip_depth = null;
+                    }
+                    while (scopes.items.len != 0 and scopes.items[^1] >= depth) _ = scopes.pop();
+                    continue;
+                }
+                if (first) {
+                    first = false;
+                    if (d.children) depth += 1 else break;
+                    continue;
+                }
+                if (skip_depth != null) {
+                    if (d.children) depth += 1;
+                    continue;
+                }
+                if (d.tag == tag_subprogram or d.tag == tag_lexical_block) {
+                    if (!self.die_contains(u, &d, addr)) {
+                        if (d.children) {
+                            skip_depth = depth;
+                            depth += 1;
+                        }
+                        continue;
+                    }
+                    scopes.push(out, depth) catch return error.out_of_memory;
+                    if (d.children) depth += 1;
+                } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1] + 1 == depth) {
+                    if (d.loc.len >= 2 and d.loc[0] == 0x91 and d.type_ref != null) { // DW_OP_fbreg
+                        var c = Cursor{ .b = d.loc, .at = 1 };
+                        const off = c.sleb();
+                        vars.push(out, .{ .name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory, .type_ref = d.type_ref.? as u32, .is_param = d.tag == tag_formal_parameter, .fbreg = off }) catch return error.out_of_memory;
+                    }
+                    if (d.children) depth += 1;
+                } else if (d.children) {
+                    depth += 1;
+                }
+            }
+            return vars.to_owned_slice(out) catch return error.out_of_memory;
+        }
+        return vars.to_owned_slice(out) catch return error.out_of_memory;
+    }
+
+    // 类型 DIE（.debug_info 里的绝对偏移）→ 名字、大小、种类；typedef / const / volatile 跟到底下的类型
+    pub fn type_info(self: *const Dwarf, out: mem.Allocator, off: u32) Error!frame.TypeInfo {
+        var at = off as usize;
+        var hops: u32 = 0;
+        while (hops < 16) : (hops += 1) {
+            const u = self.unit_of(at) orelse break;
+            var cur = Cursor{ .b = self.s.info, .at };
+            const d = self.read_die(u, &cur);
+            if (cur.bad) return error.bad_dwarf;
+            switch (d.tag) {
+                0x16, 0x26, 0x35 => { // typedef、const、volatile
+                    at = d.type_ref orelse return .{ .name = "void", .size = 0, .kind = .other };
+                    continue;
+                },
+                0x24 => { // base_type：DW_ATE_*
+                    const kind: frame.TypeKind = switch (d.encoding) {
+                        2 => .boolean,
+                        4 => .float,
+                        5, 6 => .signed,
+                        7, 8 => .unsigned,
+                        else => .other,
+                    };
+                    return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind };
+                },
+                0x0f => { // pointer_type
+                    const sz: u32 = if (d.byte_size != 0) #trunc(u32, d.byte_size) else 8;
+                    return .{ .name = "*", .size = sz, .kind = .pointer, .target = if (d.type_ref) |t| t as u32 else 0 };
+                },
+                0x13, 0x02, 0x17 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .aggregate }, // structure、class、union
+                0x04 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .enumeration }, // enumeration_type
+                0x01 => return .{ .name = "array", .size = #trunc(u32, d.byte_size), .kind = .array },
+                else => break,
+            }
+        }
+        return .{ .name = "?", .size = 0, .kind = .other };
+    }
+
+    // 结构体类型 DIE 的数据成员：名字、类型、偏移
+    pub fn fields(self: *const Dwarf, out: mem.Allocator, off: u32) Error![]frame.Field {
+        var list: List(frame.Field) = .{};
+        errdefer list.deinit(out);
+        var at = off as usize;
+        var hops: u32 = 0;
+        // 先跟 typedef / const 到结构体本身
+        while (hops < 16) : (hops += 1) {
+            const u = self.unit_of(at) orelse break;
+            var cur = Cursor{ .b = self.s.info, .at };
+            const d = self.read_die(u, &cur);
+            if (cur.bad) return error.bad_dwarf;
+            if (d.tag == 0x16 or d.tag == 0x26 or d.tag == 0x35) {
+                at = d.type_ref orelse break;
+                continue;
+            }
+            if (d.tag != 0x13 and d.tag != 0x02 and d.tag != 0x17) break;
+            if (!d.children) break;
+            var depth: u32 = 1;
+            while (cur.at < u.end and !cur.bad and depth != 0) {
+                const m = self.read_die(u, &cur);
+                if (cur.bad) return error.bad_dwarf;
+                if (m.tag == 0) {
+                    depth -= 1;
+                    continue;
+                }
+                if (m.tag == 0x0d and depth == 1 and m.type_ref != null) { // DW_TAG_member
+                    list.push(out, .{ .name = mem.dupe(out, u8, m.name) catch return error.out_of_memory, .type_index = m.type_ref.? as u32, .offset = #trunc(u32, m.member_off) }) catch return error.out_of_memory;
+                }
+                if (m.children) depth += 1;
+            }
+            break;
+        }
+        return list.to_owned_slice(out) catch return error.out_of_memory;
+    }
+
     // 反向：函数名（全名，或最后一段）→ 入口地址（映像里的，没加载偏移）；找不到是 null
     pub fn find_function(self: *const Dwarf, name: []const u8) Error!?u64 {
         var best: ?u64 = null;
@@ -834,14 +986,14 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
     var v = Value{ .form };
     switch (form) {
         0x01 => v.num = cur.uint(u.addr_size as usize), // addr
-        0x03 => cur.skip(cur.u16_() as usize), // block2
-        0x04 => cur.skip(cur.u32_() as usize), // block4
+        0x03 => v.str = block(cur, cur.u16_() as usize), // block2
+        0x04 => v.str = block(cur, cur.u32_() as usize), // block4
         0x05 => v.num = cur.u16_(), // data2
         0x06 => v.num = cur.u32_(), // data4
         0x07 => v.num = cur.u64_(), // data8
         0x08 => v.str = cur.cstr(), // string
-        0x09, 0x18 => cur.skip(cur.uleb() as usize), // block / exprloc
-        0x0a => cur.skip(cur.u8_() as usize), // block1
+        0x09, 0x18 => v.str = block(cur, cur.uleb() as usize), // block / exprloc
+        0x0a => v.str = block(cur, cur.u8_() as usize), // block1
         0x0b => v.num = cur.u8_(), // data1
         0x0c => v.num = cur.u8_(), // flag
         0x0d => v.num = #bit_cast(u64, cur.sleb()), // sdata
@@ -873,6 +1025,14 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
         else => cur.bad = true,
     }
     return v;
+}
+
+// 取 n 字节的块（表达式）：切片指回段里
+fn block(cur: *Cursor, n: usize) []const u8 {
+    const at = cur.at;
+    cur.skip(n);
+    if (cur.bad or at + n > cur.b.len) return "";
+    return cur.b[at .. at + n];
 }
 
 fn strx(u: *const Unit, s: Sections, idx: u64) []const u8 {
