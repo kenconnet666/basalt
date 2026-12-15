@@ -55,8 +55,11 @@ class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data(
     fun resolveExecutable(project: Project): Path? {
         val name = exe("basalt")
         if (executablePath.isNotEmpty()) return Path.of(executablePath).takeIf { Files.isRegularFile(it) }
-        // 编译器仓库的构建输出：release 和 debug 都有时用新的那个（另一个可能很久没编、缺新命令）；新旧按编译器本体 basalt-core 算
-        buildDirs(project).filter { Files.isRegularFile(it.resolve(name)) }.maxByOrNull { stamp(it) }?.let { return it.resolve(name) }
+        // 编译器仓库的构建输出：release 和 debug 都有时用新的那个（另一个可能很久没编、缺新命令），新旧按编译器本体 basalt-core 算。
+        // 只认 basalt 和 basalt-core 都在的：只有 basalt 的是自举以前的布局（12-12 以前），不认得现在的 std；
+        // 正在重编的那个一时缺文件，也不退到另一个（调的人先看 rebuilding，等它编完）。2026-12-14 撞上过：debug 正在链时服务被重启，
+        // 退到了 12-11 的 build/win-release/basalt.exe，整个文件报了几十个错
+        buildDirs(project).filter { complete(it) }.maxByOrNull { stamp(it) }?.let { return it.resolve(name) }
         val path = System.getenv("PATH") ?: return null
         return path.split(File.pathSeparatorChar).filter { it.isNotBlank() }.map { Path.of(it, name) }.firstOrNull { Files.isRegularFile(it) }
     }
@@ -88,8 +91,11 @@ class BasaltSettings : SimplePersistentStateComponent<BasaltSettings.Data>(Data(
         return listOf("release", "debug").map { Path.of(base, "build", "$os-$it") }.filter { Files.isDirectory(it) }
     }
 
-    // 一个预设新不新：编译器本体 basalt-core 的修改时间（没有它的旧版本按 basalt）
-    private fun stamp(dir: Path): Long = listOf(exe("basalt-core"), exe("basalt")).mapNotNull { modified(dir.resolve(it)) }.maxOrNull() ?: 0
+    // 一个预设的客户端和编译器本体都在
+    private fun complete(dir: Path): Boolean = Files.isRegularFile(dir.resolve(exe("basalt"))) && Files.isRegularFile(dir.resolve(exe("basalt-core")))
+
+    // 一个预设新不新：编译器本体 basalt-core 的修改时间
+    private fun stamp(dir: Path): Long = modified(dir.resolve(exe("basalt-core"))) ?: 0
 
     private fun modified(p: Path): Long? = runCatching { Files.getLastModifiedTime(p).toMillis() }.getOrNull()
 

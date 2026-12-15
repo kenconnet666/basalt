@@ -111,11 +111,23 @@ class BasaltLspClientDescriptor(project: Project) : ProjectWideLspClientDescript
 
     override fun createCommandLine(): GeneralCommandLine {
         val settings = BasaltSettings.getInstance()
+        // 正在重编（服务进程没了、平台马上重起的时候常撞上）：等编完再起，不然 resolveExecutable 只能退到别的预设或 PATH 里的旧版本。
+        // 在界面线程上不等：先失败，编完以后 restartIfRebuilt（切编辑器、窗口拿到焦点时）再起
+        if (settings.rebuilding(project)) {
+            if (ApplicationManager.getApplication().isDispatchThread) throw ExecutionException("basalt is being rebuilt; the language server starts when the build is done")
+            val until = System.currentTimeMillis() + REBUILD_WAIT_MS
+            while (settings.rebuilding(project) && System.currentTimeMillis() < until) Thread.sleep(500)
+        }
         val basalt = settings.resolveExecutable(project)
             ?: throw ExecutionException("basalt executable not found: set it in Settings | Languages & Frameworks | basalt, or put basalt on PATH")
         return GeneralCommandLine(basalt.toString(), "lsp")
             .withCharset(StandardCharsets.UTF_8)
             .withWorkingDirectory(project.basePath?.let { Path.of(it) })
+    }
+
+    private companion object {
+        /** 重编 basalt（第二级编自己约一分钟）时起服务最多等多久 */
+        const val REBUILD_WAIT_MS = 180_000L
     }
 
     override val lspCustomization: LspCustomization = object : LspCustomization() {
