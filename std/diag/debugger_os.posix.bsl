@@ -22,11 +22,8 @@ extern fn _exit(code: i32) void;
 extern fn setpgid(pid: i32, pgid: i32) i32;
 extern fn ptrace(req: i32, ...) i64;
 extern fn personality(p: u64) i32;
-extern fn open(path: [*:0]const u8, flags: i32, mode: u32) i32;
 extern fn close(fd: i32) i32;
-extern fn lseek(fd: i32, off: i64, whence: i32) i64;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
-extern fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 
 const pt_traceme: i32 = 0;
 const pt_peek: i32 = 1;
@@ -61,12 +58,12 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     defer mem.free(a, z);
     for (path, 0..) |c, i| z[i] = c;
     z[path.len] = 0;
-    const fd = open(z.ptr as [*:0]const u8, 0, 0);
+    const fd = posix.open(z.ptr as [*:0]const u8, 0, 0);
     if (fd < 0) return null;
     defer _ = close(fd);
-    const size = lseek(fd, 0, 2); // SEEK_END：普通文件一次分配、直接读进去；/proc 下问不出大小的按块追加
+    const size = posix.lseek(fd, 0, 2); // SEEK_END：普通文件一次分配、直接读进去；/proc 下问不出大小的按块追加
     if (size > 0 and size < (1 << 31)) {
-        _ = lseek(fd, 0, 0);
+        _ = posix.lseek(fd, 0, 0);
         const total = size as usize;
         const out = mem.alloc(a, u8, total) catch return null;
         var at: usize = 0;
@@ -78,7 +75,7 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
         if (at == total) return out;
         mem.free(a, out);
     }
-    _ = lseek(fd, 0, 0);
+    _ = posix.lseek(fd, 0, 0);
     var out: List(u8) = .{};
     const buf = mem.alloc(a, u8, 65536) catch return null;
     defer mem.free(a, buf);
@@ -133,7 +130,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     if (pid < 0) return error.launch_failed;
     if (pid == 0) { // 子进程：只调异步信号安全的函数
         if (d.capture) {
-            const nul = open("/dev/null", 0, 0);
+            const nul = posix.open("/dev/null", 0, 0);
             if (nul < 0 or dup2(nul, 0) < 0 or dup2(fds[1], 1) < 0 or dup2(fds[1], 2) < 0) _exit(127);
             _ = close(nul);
         }
@@ -152,8 +149,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     d.tids.push(a, d.pid) catch return error.out_of_memory;
     // /proc/<pid>/mem 读内存
     const mp = mem_path(a, d.pid) orelse return error.out_of_memory;
-    d.mem_fd = open(mp, 2, 0); // O_RDWR
-    if (d.mem_fd < 0) d.mem_fd = open(mp, 0, 0);
+    d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
+    if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
     if (d.mem_fd < 0) return error.launch_failed;
     d.primary.base = if (d.primary.elf_dyn) (try main_map_base(a, d.pid, exe)) else 0;
 }
@@ -252,7 +249,7 @@ pub fn os_close(d: *Debugger) void {
 // 读 / 写进程内存
 pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
     if (posix.darwin) return false;
-    const n = pread(d.mem_fd, buf.ptr, buf.len, #bit_cast(i64, addr));
+    const n = posix.pread(d.mem_fd, buf.ptr, buf.len, #bit_cast(i64, addr));
     return n == buf.len as isize;
 }
 

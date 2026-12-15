@@ -7,12 +7,10 @@ import std.core.collections.{List};
 const DlInfo = struct { addr: usize, name: [*]const u8 };
 
 extern fn dl_iterate_phdr(cb: *fn (*DlInfo, usize, *usize) i32, data: *usize) i32;
-extern fn open(path: [*:0]const u8, flags: i32, mode: u32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn close(fd: i32) i32;
 extern fn _NSGetExecutablePath(buf: [*]u8, size: *u32) i32;
 extern fn _dyld_get_image_vmaddr_slide(index: u32) isize;
-extern fn lseek(fd: i32, off: i64, whence: i32) i64;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 
 fn first(info: *DlInfo, size: usize, data: *usize) i32 {
@@ -32,9 +30,9 @@ pub fn os_main_base() ?u64 {
 // 整个文件读进来：能问出大小（普通文件）就一次分配好、直接读进去；问不出的（/proc 下的）按块追加。
 // 以前一律按 64 KB 追加进 List，realloc + 拷贝是读调试信息那段的大头（Windows 上 VTune 量的 77% 的 CPU），Linux 上同样的写法
 fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
-    const size = lseek(fd, 0, 2); // SEEK_END
+    const size = posix.lseek(fd, 0, 2); // SEEK_END
     if (size > 0 and size < (1 << 31)) {
-        _ = lseek(fd, 0, 0);
+        _ = posix.lseek(fd, 0, 0);
         const total = size as usize;
         const out = mem.alloc(a, u8, total) catch return null;
         var at: usize = 0;
@@ -45,9 +43,9 @@ fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
         }
         if (at == total) return out;
         mem.free(a, out);
-        _ = lseek(fd, 0, 0);
+        _ = posix.lseek(fd, 0, 0);
     } else if (size == 0) {
-        _ = lseek(fd, 0, 0);
+        _ = posix.lseek(fd, 0, 0);
     }
     var out: List(u8) = .{};
     const buf = mem.alloc(a, u8, 65536) catch return null; // 堆上：panic 可能发生在小栈的协程里
@@ -69,7 +67,7 @@ fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
 
 // 一个文件（路径以 0 结束）的全部字节
 fn read_z(a: mem.Allocator, z: [*:0]const u8) ?[]u8 {
-    const fd = open(z, 0, 0);
+    const fd = posix.open(z, 0, 0);
     if (fd < 0) return null;
     defer _ = close(fd);
     return read_fd(a, fd);

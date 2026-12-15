@@ -112,8 +112,7 @@ void *bs_environ(void);
 #endif
 
 // ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（std.core.io、math.time、concurrent.thread、mem.gpa）
-// struct stat / dirent / timespec、off_t、time_t 的样子随系统、架构、C 库变（32 位的 glibc 上默认还是 32 位的 off_t / time_t）：
-// std 经这几个调，用 C 库自己的头文件（运行时按 64 位的 off_t / time_t 编），std 那边只看规整好的字段。Windows 上没有（std 走 Win32）
+// stat / dirent 经 C 头文件按 64 位文件偏移、时间编译。偏移读写和映射的兼容入口由 std.sys.posix 导出。Windows 上走 Win32。
 #ifndef _WIN32
 typedef struct BsStat {
     uint64_t size;
@@ -130,6 +129,7 @@ uint64_t bs_monotonic_ns(void); // CLOCK_MONOTONIC
 int64_t bs_unix_time(void); // time()
 int32_t bs_local_offset(int64_t t); // 本地时区在时刻 t 比 UTC 早几秒
 void bs_sleep_ns(uint64_t ns); // 被信号打断时接着睡剩下的
+// std.sys.posix 提供的兼容入口，按目标选择系统符号。
 void *bs_mmap(void *addr, size_t len, int32_t prot, int32_t flags, int32_t fd, int64_t off); // 失败是 MAP_FAILED（-1）
 ptrdiff_t bs_pread(int32_t fd, void *buf, size_t n, int64_t off);
 ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off);

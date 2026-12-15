@@ -498,6 +498,7 @@ c.resume();                                          // 跑到下一次让出或
 
 能做的：
 
+- **POSIX 文件偏移**由 `std.sys.posix` 统一使用 `i64`，文件、堆映射、io_uring、调试器和符号读取共用绑定。32 位 glibc 同时选 `open64`、`pread64`、`pwrite64`、`lseek64`、`mmap64`，避免只放宽读写参数却在打开时限制大文件。musl 和 64 位系统走默认符号。`mmap` 失败值仍是全 1。
 - **文件**：打开、读写（含按偏移）、`stat`、改名、删除、遍历目录、建目录、文件锁、原子替换、**监视文件变化**（`ReadDirectoryChangesW` / inotify：热重载、资源热加载用）；
 - **网络**：`TcpListener` / `TcpStream`、`UdpSocket`、DNS 解析、本地管道（Windows 命名管道、Unix 域套接字）；
 - **进程**：起子进程（带管道）、等待、结束整棵进程树；

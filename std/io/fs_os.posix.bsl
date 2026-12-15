@@ -68,7 +68,7 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsErr
     if (opts.truncate) flags |= posix.o_trunc;
     if (opts.append) flags |= posix.o_append;
     while (true) {
-        const fd = open(p, flags, 0o666 as u32);
+        const fd = posix.open(p, flags, 0o666);
         if (fd >= 0) return File{ .handle = fd as i64 };
         const e = errno();
         if (e != 4) return posix_error(e); // EINTR：重试
@@ -212,7 +212,6 @@ extern fn bs_dir_open(path: [*:0]const u8) ?*anyopaque;
 extern fn bs_dir_next(d: *anyopaque, is_dir: *i32) ?[*:0]const u8;
 extern fn bs_dir_close(d: *anyopaque) void;
 extern fn bs_sleep_ns(ns: u64) void;
-extern fn open(path: [*:0]const u8, flags: i32, ...) i32;
 extern fn close(fd: i32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn write(fd: i32, data: [*]const u8, n: usize) isize;

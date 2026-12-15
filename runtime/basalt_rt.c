@@ -1948,18 +1948,6 @@ void bs_sleep_ns(uint64_t ns) {
     struct timespec ts = { .tv_sec = (time_t)(ns / 1000000000), .tv_nsec = (long)(ns % 1000000000) };
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
 }
-
-void *bs_mmap(void *addr, size_t len, int32_t prot, int32_t flags, int32_t fd, int64_t off) {
-    return mmap(addr, len, prot, flags, fd, (off_t)off);
-}
-
-ptrdiff_t bs_pread(int32_t fd, void *buf, size_t n, int64_t off) {
-    return pread(fd, buf, n, (off_t)off);
-}
-
-ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off) {
-    return pwrite(fd, buf, n, (off_t)off);
-}
 #endif
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）

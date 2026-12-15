@@ -5,7 +5,7 @@ import std.sys.posix;
 
 // 保留 len 字节的地址（按 page 对齐：多映射一页再往上取整）；映射时就能读写，碰到才占物理内存
 pub fn vm_reserve(len: usize, page: usize) ?usize {
-    const p = mmap(null, len + page, 3, posix.map_private_anon, -1, 0); // 读写、私有匿名（标志按系统，posix.bsl）
+    const p = posix.mmap(null, len + page, 3, posix.map_private_anon, -1, 0); // 读写、私有匿名（标志按系统，posix.bsl）
     if (p == ~(0 as usize)) return null;
     return mem.align_forward(p, page);
 }
@@ -22,5 +22,4 @@ pub fn vm_decommit(addr: usize, len: usize) void {
     _ = madvise(#ptr_from_int(*anyopaque, addr), len, 4);
 }
 
-@link_name("bs_mmap") extern fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize; // 经运行时（64 位的 off_t）；地址当整数：MAP_FAILED 是 -1
 extern fn madvise(addr: *anyopaque, len: usize, advice: i32) i32;
