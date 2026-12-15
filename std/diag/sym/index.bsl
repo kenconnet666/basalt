@@ -2,3 +2,5 @@
 
 pub import .pe;
 pub import .pdb;
+pub import .dwarf;
+pub import .elf;

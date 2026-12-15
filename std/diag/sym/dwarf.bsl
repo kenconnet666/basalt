@@ -1,0 +1,877 @@
+// DWARF 读取（版本 2–5）：地址 → 函数名、源文件、行，内联的函数展开成好几层帧（最里面的在前）。
+// 只读符号化要的：.debug_info 里的 compile_unit / subprogram / inlined_subroutine / lexical_block，.debug_line 的行号程序，
+// ranges / rnglists。不读类型、变量、位置表（调试器要的那些）。段的字节从 ELF（elf.bsl）或别的容器里取出来传进来。
+//
+// 读取器对坏数据不 panic：游标越界就记下 bad、之后的读都返回 0，一次查询结束时报 error.bad_dwarf。
+
+import std.core.mem;
+import std.core.collections.{List};
+
+pub const Error = error{ bad_dwarf, unsupported, out_of_memory };
+
+pub const Sections = struct {
+    info: []const u8 = "",
+    abbrev: []const u8 = "",
+    str: []const u8 = "",
+    line: []const u8 = "",
+    line_str: []const u8 = "",
+    ranges: []const u8 = "",
+    rnglists: []const u8 = "",
+    addr: []const u8 = "",
+    str_offsets: []const u8 = "",
+};
+
+// 一层帧（调用栈里的一行）
+pub const Frame = struct {
+    func: []const u8 = "",
+    file: []const u8 = "",
+    line: u32 = 0, // 0 = 没有行号
+    inlined: bool = false, // 这一层是内联进去的函数
+};
+
+// ---------------------------------------------------------------- 游标（越界不 panic）
+
+const Cursor = struct {
+    b: []const u8,
+    at: usize = 0,
+    bad: bool = false,
+
+    fn eof(self: *const Cursor) bool {
+        return self.at >= self.b.len;
+    }
+
+    fn u8_(self: *Cursor) u8 {
+        if (self.at + 1 > self.b.len) {
+            self.bad = true;
+            return 0;
+        }
+        const v = self.b[self.at];
+        self.at += 1;
+        return v;
+    }
+
+    fn u16_(self: *Cursor) u16 {
+        if (self.at + 2 > self.b.len) {
+            self.bad = true;
+            return 0;
+        }
+        const v = mem.read(u16, self.b[self.at..].ptr, .little);
+        self.at += 2;
+        return v;
+    }
+
+    fn u32_(self: *Cursor) u32 {
+        if (self.at + 4 > self.b.len) {
+            self.bad = true;
+            return 0;
+        }
+        const v = mem.read(u32, self.b[self.at..].ptr, .little);
+        self.at += 4;
+        return v;
+    }
+
+    fn u64_(self: *Cursor) u64 {
+        if (self.at + 8 > self.b.len) {
+            self.bad = true;
+            return 0;
+        }
+        const v = mem.read(u64, self.b[self.at..].ptr, .little);
+        self.at += 8;
+        return v;
+    }
+
+    // n 字节的无符号小端整数（1、2、3、4、8）
+    fn uint(self: *Cursor, n: usize) u64 {
+        return switch (n) {
+            1 => self.u8_(),
+            2 => self.u16_(),
+            3 => self.u16_() as u64 | (self.u8_() as u64) << 16,
+            4 => self.u32_(),
+            8 => self.u64_(),
+            else => blk: {
+                self.bad = true;
+                break :blk 0;
+            },
+        };
+    }
+
+    // 偏移（32 位 DWARF 是 4 字节，64 位是 8）
+    fn offset(self: *Cursor, size: u8) u64 {
+        return if (size == 8) self.u64_() else self.u32_();
+    }
+
+    fn uleb(self: *Cursor) u64 {
+        var v: u64 = 0;
+        var shift: u32 = 0;
+        while (true) {
+            const x = self.u8_();
+            if (self.bad) return 0;
+            if (shift < 64) v |= (x & 0x7f) as u64 << (shift as u6);
+            shift += 7;
+            if (x & 0x80 == 0) break;
+        }
+        return v;
+    }
+
+    fn sleb(self: *Cursor) i64 {
+        var v: i64 = 0;
+        var shift: u32 = 0;
+        var x: u8 = 0;
+        while (true) {
+            x = self.u8_();
+            if (self.bad) return 0;
+            if (shift < 64) v |= (x & 0x7f) as i64 << (shift as u6);
+            shift += 7;
+            if (x & 0x80 == 0) break;
+        }
+        if (shift < 64 and x & 0x40 != 0) v |= -1 << (shift as u6);
+        return v;
+    }
+
+    fn cstr(self: *Cursor) []const u8 {
+        const start = self.at;
+        while (self.at < self.b.len and self.b[self.at] != 0) self.at += 1;
+        if (self.at >= self.b.len) {
+            self.bad = true;
+            return "";
+        }
+        const s = self.b[start..self.at];
+        self.at += 1;
+        return s;
+    }
+
+    fn skip(self: *Cursor, n: usize) void {
+        if (self.at + n > self.b.len) {
+            self.bad = true;
+            self.at = self.b.len;
+        } else {
+            self.at += n;
+        }
+    }
+};
+
+fn cstr_at(b: []const u8, off: usize) []const u8 {
+    if (off >= b.len) return "";
+    var e = off;
+    while (e < b.len and b[e] != 0) e += 1;
+    return b[off..e];
+}
+
+// ---------------------------------------------------------------- 常量（DWARF 5 的编号）
+
+const tag_lexical_block: u64 = 0x0b;
+const tag_compile_unit: u64 = 0x11;
+const tag_inlined_subroutine: u64 = 0x1d;
+const tag_subprogram: u64 = 0x2e;
+
+const at_sibling: u64 = 0x01;
+const at_name: u64 = 0x03;
+const at_stmt_list: u64 = 0x10;
+const at_low_pc: u64 = 0x11;
+const at_high_pc: u64 = 0x12;
+const at_comp_dir: u64 = 0x1b;
+const at_abstract_origin: u64 = 0x31;
+const at_call_column: u64 = 0x57;
+const at_call_file: u64 = 0x58;
+const at_call_line: u64 = 0x59;
+const at_linkage_name: u64 = 0x6e;
+const at_specification: u64 = 0x47;
+const at_ranges: u64 = 0x55;
+const at_str_offsets_base: u64 = 0x72;
+const at_addr_base: u64 = 0x73;
+const at_rnglists_base: u64 = 0x74;
+const at_mips_linkage_name: u64 = 0x2007;
+
+// 一个属性的值：数、字符串或一段字节，以及它是哪一类（高 pc 是长度还是地址、ranges 是偏移还是下标要看 form）
+const Value = struct {
+    form: u64 = 0,
+    num: u64 = 0,
+    str: []const u8 = "",
+};
+
+const Abbrev = struct {
+    tag: u64,
+    children: bool,
+    attrs: []AbbrevAttr,
+};
+
+const AbbrevAttr = struct { name: u64, form: u64, implicit: i64 };
+
+// 一个编译单元：头里的版本、地址宽度，根 DIE 的几个属性
+const Unit = struct {
+    off: usize, // 单元在 .debug_info 里的开头
+    end: usize,
+    version: u16,
+    addr_size: u8,
+    offset_size: u8,
+    die_start: usize,
+    abbrevs: []Abbrev,
+    // 根 DIE
+    low_pc: u64 = 0,
+    has_ranges: bool = false,
+    ranges_form: u64 = 0,
+    ranges_val: u64 = 0,
+    high_pc: u64 = 0,
+    has_high: bool = false,
+    stmt_list: ?u64 = null,
+    comp_dir: []const u8 = "",
+    name: []const u8 = "",
+    str_offsets_base: u64 = 8,
+    addr_base: u64 = 8,
+    rnglists_base: u64 = 12,
+};
+
+// 一个 DIE 里符号化要的属性
+const Die = struct {
+    off: usize = 0,
+    tag: u64 = 0,
+    children: bool = false,
+    name: []const u8 = "",
+    linkage: []const u8 = "",
+    low_pc: u64 = 0,
+    has_low: bool = false,
+    high_pc: u64 = 0,
+    high_is_len: bool = false,
+    has_high: bool = false,
+    has_ranges: bool = false,
+    ranges_form: u64 = 0,
+    ranges_val: u64 = 0,
+    origin: ?usize = null, // abstract_origin / specification：.debug_info 里的绝对偏移
+    call_file: u64 = 0,
+    call_line: u64 = 0,
+};
+
+pub const Dwarf = struct {
+    a: mem.Allocator,
+    s: Sections,
+    units: []Unit,
+
+    pub fn open(a: mem.Allocator, s: Sections) Error!Dwarf {
+        var units: List(Unit) = .{};
+        errdefer {
+            for (units.items) |u| free_abbrevs(a, u.abbrevs);
+            units.deinit(a);
+        }
+        var cur = Cursor{ .b = s.info };
+        while (!cur.eof()) {
+            const off = cur.at;
+            var len: u64 = cur.u32_();
+            var osz: u8 = 4;
+            if (len == 0xffffffff) {
+                len = cur.u64_();
+                osz = 8;
+            }
+            if (cur.bad) return error.bad_dwarf;
+            const body = cur.at;
+            const end = body + len as usize;
+            if (end > s.info.len or len < 4) return error.bad_dwarf;
+            const version = cur.u16_();
+            var asz: u8 = 0;
+            var abbrev_off: u64 = 0;
+            if (version >= 5) {
+                const unit_type = cur.u8_();
+                asz = cur.u8_();
+                abbrev_off = cur.offset(osz);
+                if (unit_type == 4 or unit_type == 5) cur.skip(8); // skeleton / split_compile：dwo_id
+                if (unit_type == 2 or unit_type == 6) cur.skip(8 + osz as usize); // type / split_type：签名、类型偏移
+            } else {
+                abbrev_off = cur.offset(osz);
+                asz = cur.u8_();
+            }
+            if (cur.bad or version < 2 or version > 5) return error.bad_dwarf;
+            var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = try parse_abbrevs(a, s.abbrev, abbrev_off as usize) };
+            errdefer free_abbrevs(a, u.abbrevs);
+            read_root(&u, s);
+            units.push(a, u) catch return error.out_of_memory;
+            cur.at = end;
+        }
+        return .{ .a, .s, .units = units.to_owned_slice(a) catch return error.out_of_memory };
+    }
+
+    pub fn deinit(self: *Dwarf) void {
+        for (self.units) |u| free_abbrevs(self.a, u.abbrevs);
+        mem.free(self.a, self.units);
+    }
+
+    // 地址 → 帧（最里面的在前；内联的每层一帧）。没有这个地址的信息是 false。字符串拷进 out
+    pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *List(Frame)) Error!bool {
+        for (self.units) |*u| {
+            if (!self.unit_contains(u, addr)) continue;
+            if (try self.lookup_unit(out, u, addr, frames)) return true;
+        }
+        return false;
+    }
+
+    fn unit_contains(self: *const Dwarf, u: *const Unit, addr: u64) bool {
+        if (u.has_ranges) return self.in_ranges(u, u.ranges_form, u.ranges_val, u.low_pc, addr);
+        return u.has_high and addr >= u.low_pc and addr < u.high_pc;
+    }
+
+    // ranges（版本 5 的 rnglists 或版本 ≤4 的 ranges）里有没有 addr；base 是单元的 low_pc
+    fn in_ranges(self: *const Dwarf, u: *const Unit, form: u64, val: u64, base0: u64, addr: u64) bool {
+        const s = self.s;
+        var base = base0;
+        const asz = u.addr_size as usize;
+        if (u.version < 5) {
+            var c = Cursor{ .b = s.ranges, .at = val as usize };
+            const all_ones: u64 = if (asz == 8) 0xffffffffffffffff else 0xffffffff;
+            while (!c.bad and !c.eof()) {
+                const b = c.uint(asz);
+                const e = c.uint(asz);
+                if (b == 0 and e == 0) break;
+                if (b == all_ones) {
+                    base = e;
+                    continue;
+                }
+                if (addr >= base + b and addr < base + e) return true;
+            }
+            return false;
+        }
+        var at = val as usize;
+        if (form == 0x23) { // rnglistx：下标 → 偏移表（相对 rnglists_base）
+            const osz = u.offset_size as usize;
+            const slot = u.rnglists_base as usize + val as usize * osz;
+            if (slot + osz > s.rnglists.len) return false;
+            var c = Cursor{ .b = s.rnglists, .at = slot };
+            at = u.rnglists_base as usize + c.offset(u.offset_size) as usize;
+        }
+        var c = Cursor{ .b = s.rnglists, .at };
+        while (!c.bad and !c.eof()) {
+            const k = c.u8_();
+            switch (k) {
+                0 => return false, // end_of_list
+                1 => base = addrx(u, s, c.uleb()), // base_addressx
+                2 => { // startx_endx
+                    const b = addrx(u, s, c.uleb());
+                    const e = addrx(u, s, c.uleb());
+                    if (addr >= b and addr < e) return true;
+                },
+                3 => { // startx_length
+                    const b = addrx(u, s, c.uleb());
+                    const l = c.uleb();
+                    if (addr >= b and addr < b + l) return true;
+                },
+                4 => { // offset_pair
+                    const b = c.uleb();
+                    const e = c.uleb();
+                    if (addr >= base + b and addr < base + e) return true;
+                },
+                5 => base = c.uint(asz), // base_address
+                6 => { // start_end
+                    const b = c.uint(asz);
+                    const e = c.uint(asz);
+                    if (addr >= b and addr < e) return true;
+                },
+                7 => { // start_length
+                    const b = c.uint(asz);
+                    const l = c.uleb();
+                    if (addr >= b and addr < b + l) return true;
+                },
+                else => return false,
+            }
+        }
+        return false;
+    }
+
+    fn die_contains(self: *const Dwarf, u: *const Unit, d: *const Die, addr: u64) bool {
+        if (d.has_ranges) return self.in_ranges(u, d.ranges_form, d.ranges_val, u.low_pc, addr);
+        if (!d.has_low or !d.has_high) return false;
+        const high = if (d.high_is_len) d.low_pc + d.high_pc else d.high_pc;
+        return addr >= d.low_pc and addr < high;
+    }
+
+    // 一个 DIE 的属性（游标停在它后面）；code 是 0 的（子节点列表的结尾）tag 也是 0
+    fn read_die(self: *const Dwarf, u: *const Unit, cur: *Cursor) Die {
+        var d = Die{ .off = cur.at };
+        const code = cur.uleb();
+        if (code == 0 or code as usize > u.abbrevs.len) return d;
+        const ab = u.abbrevs[code as usize - 1];
+        d.tag = ab.tag;
+        d.children = ab.children;
+        for (ab.attrs) |at| {
+            const v = read_form(cur, u, self.s, at.form, at.implicit);
+            if (cur.bad) return d;
+            switch (at.name) {
+                at_name => d.name = v.str,
+                at_linkage_name, at_mips_linkage_name => d.linkage = v.str,
+                at_low_pc => {
+                    d.low_pc = addr_value(u, self.s, v);
+                    d.has_low = true;
+                },
+                at_high_pc => {
+                    d.has_high = true;
+                    d.high_is_len = !is_addr_form(v.form);
+                    d.high_pc = if (d.high_is_len) v.num else addr_value(u, self.s, v);
+                },
+                at_ranges => {
+                    d.has_ranges = true;
+                    d.ranges_form = v.form;
+                    d.ranges_val = v.num;
+                },
+                at_abstract_origin, at_specification => d.origin = v.num as usize,
+                at_call_file => d.call_file = v.num,
+                at_call_line => d.call_line = v.num,
+                else => {},
+            }
+        }
+        return d;
+    }
+
+    fn unit_of(self: *const Dwarf, off: usize) ?*const Unit {
+        for (self.units) |*u| {
+            if (off >= u.off and off < u.end) return u;
+        }
+        return null;
+    }
+
+    // 函数的名字：自己的，没有就顺着 abstract_origin / specification 找（内联的函数、类里声明的方法）；链接名优先
+    fn name_of(self: *const Dwarf, u: *const Unit, d: Die, depth: u32) []const u8 {
+        if (d.linkage.len != 0) return d.linkage;
+        if (d.name.len != 0) return d.name;
+        const o = d.origin orelse return "";
+        if (depth >= 4) return "";
+        const ou = self.unit_of(o) orelse return "";
+        var c = Cursor{ .b = self.s.info, .at = o };
+        const od = self.read_die(ou, &c);
+        _ = u;
+        return self.name_of(ou, od, depth + 1);
+    }
+
+    fn lookup_unit(self: *const Dwarf, out: mem.Allocator, u: *const Unit, addr: u64, frames: *List(Frame)) Error!bool {
+        const Match = struct { die: Die, depth: u32 };
+        var stack: List(Match) = .{};
+        defer stack.deinit(out);
+        var best: List(Match) = .{}; // 走到过的最深的一串（走完整棵子树以后栈已经空了）
+        defer best.deinit(out);
+        var cur = Cursor{ .b = self.s.info, .at = u.die_start };
+        var depth: u32 = 0;
+        var skip_depth: ?u32 = null; // 在跳过的子树里：子树根的深度
+        var first = true;
+        while (cur.at < u.end and !cur.bad) {
+            const d = self.read_die(u, &cur);
+            if (cur.bad) return error.bad_dwarf;
+            if (d.tag == 0) { // 子节点列表的结尾（或者读到编号 0）
+                if (depth == 0) break;
+                depth -= 1;
+                if (skip_depth) |sd| {
+                    if (depth <= sd) skip_depth = null;
+                }
+                while (stack.items.len != 0 and stack.items[^1].depth >= depth) _ = stack.pop();
+                continue;
+            }
+            if (first) { // 根 DIE（compile_unit）：往里走
+                first = false;
+                if (d.children) depth += 1 else break;
+                continue;
+            }
+            if (skip_depth != null) {
+                if (d.children) depth += 1;
+                continue;
+            }
+            if (d.tag == tag_subprogram or d.tag == tag_inlined_subroutine or d.tag == tag_lexical_block) {
+                if (!self.die_contains(u, &d, addr)) {
+                    if (d.children) {
+                        skip_depth = depth;
+                        depth += 1;
+                    }
+                    continue;
+                }
+                stack.push(out, .{ .die = d, .depth }) catch return error.out_of_memory;
+                best.clear();
+                best.append_slice(out, stack.items) catch return error.out_of_memory;
+                if (d.children) depth += 1;
+            } else if (d.children) {
+                // 别的带子节点的 DIE（类型、命名空间…）：函数可能写在里面（C++ 的类、命名空间），进去找
+                depth += 1;
+            }
+        }
+        if (best.items.len == 0) return false;
+        // best 里：最外面的 subprogram、中间的 lexical_block 和 inlined_subroutine；每个内联进来的函数是一帧
+        var funcs: List(Match) = .{};
+        defer funcs.deinit(out);
+        for (best.items) |m| {
+            if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch return error.out_of_memory;
+        }
+        if (funcs.items.len == 0) return false;
+        const lh = try self.line_header(out, u);
+        var loc_file: []const u8 = "";
+        var loc_line: u32 = 0;
+        if (lh) |h| {
+            if (try self.line_row(h, addr)) |r| {
+                loc_file = try h.path(out, u, r.file);
+                loc_line = r.line;
+            }
+        }
+        // 从里往外：最里面一帧的位置是行号表里的，往外一帧的位置是里面那个内联调用写的 call_file / call_line
+        var k = funcs.items.len;
+        while (k > 0) {
+            k -= 1;
+            const m = funcs.items[k];
+            frames.push(out, .{
+                .func = mem.dupe(out, u8, self.name_of(u, m.die, 0)) catch return error.out_of_memory,
+                .file = loc_file,
+                .line = loc_line,
+                .inlined = m.die.tag == tag_inlined_subroutine,
+            }) catch return error.out_of_memory;
+            if (m.die.tag == tag_inlined_subroutine) {
+                loc_file = if (lh) |h| try h.path(out, u, m.die.call_file) else "";
+                loc_line = m.die.call_line as u32;
+            }
+        }
+        return true;
+    }
+
+    // 单元的行号程序头：版本、各个常数、目录和文件表（字符串指回段里；表是从 out 分配的）
+    fn line_header(self: *const Dwarf, out: mem.Allocator, u: *const Unit) Error!?LineHeader {
+        const off = u.stmt_list orelse return null;
+        const sec = self.s.line;
+        if (off as usize >= sec.len) return null;
+        var c = Cursor{ .b = sec, .at = off as usize };
+        var len: u64 = c.u32_();
+        var osz: u8 = 4;
+        if (len == 0xffffffff) {
+            len = c.u64_();
+            osz = 8;
+        }
+        const end = c.at + len as usize;
+        if (c.bad or end > sec.len) return error.bad_dwarf;
+        const version = c.u16_();
+        if (version < 2 or version > 5) return error.unsupported;
+        var addr_size = u.addr_size;
+        if (version >= 5) {
+            addr_size = c.u8_();
+            _ = c.u8_(); // segment_selector_size
+        }
+        const hlen = c.offset(osz);
+        const prog = c.at + hlen as usize;
+        var h = LineHeader{ .version, .addr_size, .prog = if (prog <= end) sec[prog..end] else "" };
+        h.min_inst = c.u8_();
+        if (version >= 4) _ = c.u8_(); // maximum_operations_per_instruction（VLIW 才用，不支持）
+        h.default_is_stmt = c.u8_() != 0;
+        h.line_base = #bit_cast(i8, c.u8_());
+        h.line_range = c.u8_();
+        h.opcode_base = c.u8_();
+        if (c.bad or h.opcode_base == 0 or h.line_range == 0) return error.bad_dwarf;
+        h.std_lengths = sec[c.at .. #min(c.at + h.opcode_base as usize - 1, sec.len)];
+        c.skip(h.opcode_base as usize - 1);
+        var dirs: List([]const u8) = .{};
+        var files: List(LineFile) = .{};
+        if (version >= 5) {
+            try entries(out, &c, u, self.s, &dirs, null);
+            try entries(out, &c, u, self.s, null, &files);
+        } else {
+            while (true) {
+                const d = c.cstr();
+                if (c.bad or d.len == 0) break;
+                dirs.push(out, d) catch return error.out_of_memory;
+            }
+            while (true) {
+                const n = c.cstr();
+                if (c.bad or n.len == 0) break;
+                const dir = c.uleb();
+                _ = c.uleb(); // 修改时间
+                _ = c.uleb(); // 长度
+                files.push(out, .{ .name = n, .dir }) catch return error.out_of_memory;
+            }
+        }
+        if (c.bad) return error.bad_dwarf;
+        h.dirs = dirs.to_owned_slice(out) catch return error.out_of_memory;
+        h.files = files.to_owned_slice(out) catch return error.out_of_memory;
+        return h;
+    }
+
+    // 跑行号程序：addr 落在哪一行（取地址不超过 addr、下一行比 addr 大的那行）
+    fn line_row(self: *const Dwarf, h: LineHeader, addr: u64) Error!?Row {
+        _ = self;
+        var c = Cursor{ .b = h.prog };
+        var st = LineState{ .is_stmt = h.default_is_stmt };
+        var prev: ?Row = null; // 上一行（地址已定，等下一行的地址来确定范围）
+        var prev_addr: u64 = 0;
+        while (!c.eof() and !c.bad) {
+            const op = c.u8_();
+            var emit = false;
+            var end_seq = false;
+            if (op >= h.opcode_base) { // 特殊操作码：同时推地址和行
+                const adj = (op - h.opcode_base) as u64;
+                st.address += adj / h.line_range as u64 * h.min_inst as u64;
+                st.line += h.line_base as i64 + (adj % h.line_range as u64) as i64;
+                emit = true;
+            } else if (op == 0) { // 扩展操作码
+                const len = c.uleb() as usize;
+                const next = c.at + len;
+                if (len == 0) continue;
+                const sub = c.u8_();
+                switch (sub) {
+                    1 => { // end_sequence
+                        emit = true;
+                        end_seq = true;
+                    },
+                    2 => st.address = c.uint(h.addr_size as usize), // set_address
+                    else => {}, // define_file、set_discriminator 等：跳过
+                }
+                if (!c.bad) c.at = next;
+            } else {
+                switch (op) {
+                    1 => emit = true, // copy
+                    2 => st.address += c.uleb() * h.min_inst as u64, // advance_pc
+                    3 => st.line += c.sleb(), // advance_line
+                    4 => st.file = c.uleb(), // set_file
+                    5 => _ = c.uleb(), // set_column
+                    6 => st.is_stmt = !st.is_stmt,
+                    7, 10, 11 => {}, // basic_block、prologue_end、epilogue_begin
+                    8 => st.address += (255 - h.opcode_base) as u64 / h.line_range as u64 * h.min_inst as u64, // const_add_pc
+                    9 => st.address += c.u16_(), // fixed_advance_pc
+                    12 => _ = c.uleb(), // set_isa
+                    else => { // 不认识的标准操作码：按头里写的参数个数跳过
+                        const n = if (op as usize - 1 < h.std_lengths.len) h.std_lengths[op as usize - 1] else 0;
+                        for (0..n) |_| _ = c.uleb();
+                    },
+                }
+            }
+            if (!emit) continue;
+            if (prev) |r| {
+                if (prev_addr <= addr and addr < st.address) return r; // 上一行管到这一行的地址
+            }
+            if (end_seq) {
+                prev = null;
+                st = LineState{ .is_stmt = h.default_is_stmt };
+            } else {
+                prev = Row{ .file = st.file, .line = if (st.line > 0) st.line as u32 else 0 };
+                prev_addr = st.address;
+            }
+        }
+        return null;
+    }
+};
+
+const LineState = struct {
+    address: u64 = 0,
+    file: u64 = 1,
+    line: i64 = 1,
+    is_stmt: bool,
+};
+
+const Row = struct { file: u64, line: u32 };
+
+const LineFile = struct { name: []const u8, dir: u64 };
+
+const LineHeader = struct {
+    version: u16,
+    addr_size: u8,
+    prog: []const u8,
+    min_inst: u8 = 1,
+    default_is_stmt: bool = true,
+    line_base: i8 = 0,
+    line_range: u8 = 1,
+    opcode_base: u8 = 1,
+    std_lengths: []const u8 = "",
+    dirs: []const []const u8 = &.{},
+    files: []const LineFile = &.{},
+
+    fn is_abs(p: []const u8) bool {
+        return p.len != 0 and (p[0] == '/' or p[0] == '\\' or (p.len > 2 and p[1] == ':'));
+    }
+
+    // 文件号 → 完整路径（相对的拼上目录和单元的 comp_dir；从 out 分配）
+    fn path(self: *const LineHeader, out: mem.Allocator, u: *const Unit, idx: u64) Error![]const u8 {
+        var name: []const u8 = "";
+        var dir: []const u8 = "";
+        if (self.version >= 5) {
+            if (idx as usize >= self.files.len) return "";
+            const f = self.files[idx as usize];
+            name = f.name;
+            if (f.dir as usize < self.dirs.len) dir = self.dirs[f.dir as usize];
+        } else if (idx == 0) {
+            name = u.name;
+        } else {
+            if (idx as usize - 1 >= self.files.len) return "";
+            const f = self.files[idx as usize - 1];
+            name = f.name;
+            if (f.dir != 0 and f.dir as usize - 1 < self.dirs.len) dir = self.dirs[f.dir as usize - 1];
+        }
+        if (is_abs(name)) return mem.dupe(out, u8, name) catch return error.out_of_memory;
+        var b: List(u8) = .{};
+        if (dir.len != 0 and is_abs(dir)) {
+            b.append_slice(out, dir) catch return error.out_of_memory;
+        } else {
+            if (u.comp_dir.len != 0) b.append_slice(out, u.comp_dir) catch return error.out_of_memory;
+            if (dir.len != 0) {
+                if (b.items.len != 0) b.push(out, '/') catch return error.out_of_memory;
+                b.append_slice(out, dir) catch return error.out_of_memory;
+            }
+        }
+        if (b.items.len != 0) b.push(out, '/') catch return error.out_of_memory;
+        b.append_slice(out, name) catch return error.out_of_memory;
+        return b.to_owned_slice(out) catch return error.out_of_memory;
+    }
+};
+
+// 版本 5 的目录 / 文件表：先是格式（内容类型 + form 的几对），再是个数和各项
+fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*List([]const u8), files: ?*List(LineFile)) Error!void {
+    const nfmt = c.u8_() as usize;
+    var fmts: [8]AbbrevAttr = undefined;
+    if (nfmt > 8) return error.unsupported;
+    for (0..nfmt) |i| {
+        fmts[i] = .{ .name = c.uleb(), .form = c.uleb(), .implicit = 0 };
+    }
+    const n = c.uleb();
+    for (0..n) |_| {
+        var name: []const u8 = "";
+        var dir: u64 = 0;
+        for (0..nfmt) |i| {
+            const v = read_form(c, u, s, fmts[i].form, 0);
+            if (c.bad) return error.bad_dwarf;
+            if (fmts[i].name == 1) name = v.str; // DW_LNCT_path
+            if (fmts[i].name == 2) dir = v.num; // DW_LNCT_directory_index
+        }
+        if (dirs) |d| d.push(out, name) catch return error.out_of_memory;
+        if (files) |f| f.push(out, .{ .name, .dir }) catch return error.out_of_memory;
+    }
+}
+
+fn free_abbrevs(a: mem.Allocator, abbrevs: []Abbrev) void {
+    for (abbrevs) |ab| mem.free(a, ab.attrs);
+    mem.free(a, abbrevs);
+}
+
+// 缩写表：编号一般是 1、2、3… 连着的；不连着的不支持
+fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) Error![]Abbrev {
+    var out: List(Abbrev) = .{};
+    errdefer {
+        for (out.items) |ab| mem.free(a, ab.attrs);
+        out.deinit(a);
+    }
+    var cur = Cursor{ .b = sec, .at = off };
+    while (true) {
+        const code = cur.uleb();
+        if (cur.bad) return error.bad_dwarf;
+        if (code == 0) break;
+        if (code != out.items.len as u64 + 1) return error.unsupported;
+        const tag = cur.uleb();
+        const children = cur.u8_() != 0;
+        var attrs: List(AbbrevAttr) = .{};
+        errdefer attrs.deinit(a);
+        while (true) {
+            const name = cur.uleb();
+            const form = cur.uleb();
+            var implicit: i64 = 0;
+            if (form == 0x21) implicit = cur.sleb();
+            if (cur.bad) return error.bad_dwarf;
+            if (name == 0 and form == 0) break;
+            attrs.push(a, .{ .name, .form, .implicit }) catch return error.out_of_memory;
+        }
+        out.push(a, .{ .tag, .children, .attrs = attrs.to_owned_slice(a) catch return error.out_of_memory }) catch return error.out_of_memory;
+    }
+    return out.to_owned_slice(a) catch return error.out_of_memory;
+}
+
+// 一个属性值按 form 读出来（游标走到下一个）
+fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64) Value {
+    var v = Value{ .form };
+    switch (form) {
+        0x01 => v.num = cur.uint(u.addr_size as usize), // addr
+        0x03 => cur.skip(cur.u16_() as usize), // block2
+        0x04 => cur.skip(cur.u32_() as usize), // block4
+        0x05 => v.num = cur.u16_(), // data2
+        0x06 => v.num = cur.u32_(), // data4
+        0x07 => v.num = cur.u64_(), // data8
+        0x08 => v.str = cur.cstr(), // string
+        0x09, 0x18 => cur.skip(cur.uleb() as usize), // block / exprloc
+        0x0a => cur.skip(cur.u8_() as usize), // block1
+        0x0b => v.num = cur.u8_(), // data1
+        0x0c => v.num = cur.u8_(), // flag
+        0x0d => v.num = #bit_cast(u64, cur.sleb()), // sdata
+        0x0e => v.str = cstr_at(s.str, cur.offset(u.offset_size) as usize), // strp
+        0x0f => v.num = cur.uleb(), // udata
+        0x10 => v.num = cur.offset(u.offset_size), // ref_addr
+        0x11 => v.num = cur.u8_() as u64 + u.off as u64, // ref1：单元内的偏移，换成 .debug_info 里的绝对偏移
+        0x12 => v.num = cur.u16_() as u64 + u.off as u64,
+        0x13 => v.num = cur.u32_() as u64 + u.off as u64,
+        0x14 => v.num = cur.u64_() + u.off as u64,
+        0x15 => v.num = cur.uleb() + u.off as u64,
+        0x16 => return read_form(cur, u, s, cur.uleb(), 0), // indirect
+        0x17 => v.num = cur.offset(u.offset_size), // sec_offset
+        0x19 => v.num = 1, // flag_present
+        0x1a, 0x25, 0x26, 0x27, 0x28 => { // strx
+            const idx = if (form == 0x1a) cur.uleb() else cur.uint((form - 0x24) as usize);
+            v.num = idx;
+            v.str = strx(u, s, idx);
+        },
+        0x1b, 0x29, 0x2a, 0x2b, 0x2c => v.num = if (form == 0x1b) cur.uleb() else cur.uint((form - 0x28) as usize), // addrx：下标，用的时候查 .debug_addr
+        0x1c => cur.skip(4), // ref_sup4
+        0x1d => cur.skip(u.offset_size as usize), // strp_sup
+        0x1e => cur.skip(16), // data16
+        0x1f => v.str = cstr_at(s.line_str, cur.offset(u.offset_size) as usize), // line_strp
+        0x20 => cur.skip(8), // ref_sig8
+        0x21 => v.num = #bit_cast(u64, implicit), // implicit_const
+        0x22, 0x23 => v.num = cur.uleb(), // loclistx / rnglistx
+        0x24 => cur.skip(8), // ref_sup8
+        else => cur.bad = true,
+    }
+    return v;
+}
+
+fn strx(u: *const Unit, s: Sections, idx: u64) []const u8 {
+    const osz = u.offset_size as usize;
+    const at = u.str_offsets_base as usize + idx as usize * osz;
+    if (at + osz > s.str_offsets.len) return "";
+    const off = if (osz == 8) mem.read(u64, s.str_offsets[at..].ptr, .little) else mem.read(u32, s.str_offsets[at..].ptr, .little) as u64;
+    return cstr_at(s.str, off as usize);
+}
+
+fn addrx(u: *const Unit, s: Sections, idx: u64) u64 {
+    const asz = u.addr_size as usize;
+    const at = u.addr_base as usize + idx as usize * asz;
+    if (at + asz > s.addr.len or asz > 8) return 0;
+    var c = Cursor{ .b = s.addr, .at };
+    return c.uint(asz);
+}
+
+fn is_addr_form(form: u64) bool {
+    return form == 0x01 or form == 0x1b or (form >= 0x29 and form <= 0x2c);
+}
+
+// 地址类的值（addr 或 addrx）
+fn addr_value(u: *const Unit, s: Sections, v: Value) u64 {
+    return if (v.form == 0x01) v.num else if (is_addr_form(v.form)) addrx(u, s, v.num) else v.num;
+}
+
+// 根 DIE（compile_unit）：名字、目录、地址范围、行号程序的位置，以及各个 _base
+fn read_root(u: *Unit, s: Sections) void {
+    var cur = Cursor{ .b = s.info, .at = u.die_start };
+    const code = cur.uleb();
+    if (code == 0 or code as usize > u.abbrevs.len) return;
+    const ab = u.abbrevs[code as usize - 1];
+    if (ab.tag != tag_compile_unit and ab.tag != 0x41 and ab.tag != 0x4a) return; // compile_unit / type_unit / skeleton_unit
+    // 先把 base 找出来（strx、addrx 要用），再读别的
+    var pass: u32 = 0;
+    while (pass < 2) : (pass += 1) {
+        var c = Cursor{ .b = s.info, .at = cur.at };
+        for (ab.attrs) |at| {
+            const v = read_form(&c, u, s, at.form, at.implicit);
+            if (c.bad) return;
+            if (pass == 0) {
+                if (at.name == at_str_offsets_base) u.str_offsets_base = v.num;
+                if (at.name == at_addr_base) u.addr_base = v.num;
+                if (at.name == at_rnglists_base) u.rnglists_base = v.num;
+            } else {
+                switch (at.name) {
+                    at_name => u.name = v.str,
+                    at_comp_dir => u.comp_dir = v.str,
+                    at_stmt_list => u.stmt_list = v.num,
+                    at_low_pc => u.low_pc = addr_value(u, s, v),
+                    at_high_pc => {
+                        u.has_high = true;
+                        u.high_pc = if (is_addr_form(v.form)) addr_value(u, s, v) else v.num + u.low_pc;
+                    },
+                    at_ranges => {
+                        u.has_ranges = true;
+                        u.ranges_form = v.form;
+                        u.ranges_val = v.num;
+                    },
+                    else => {},
+                }
+            }
+        }
+    }
+}
