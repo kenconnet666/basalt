@@ -90,6 +90,22 @@ def native(basalt, hello):
     print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
 
 
+    # 与应用分开编译，刻意保留优化后的寄存器形参。PDB 用 ECX，DWARF 用 RDI。
+    clang = json.loads(subprocess.check_output([basalt, 'env'], cwd=ROOT))['clang']
+    windows = sys.platform == 'win32'
+    lib = os.path.join(OUT, 'bridge.dll' if windows else 'bridge.so')
+    flags = ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.join(OUT, 'bridge-lib.pdb')] if windows else ['-fPIC', '-gdwarf-5']
+    subprocess.run([clang, '-shared', '-g', '-O1', '-fno-omit-frame-pointer', *flags, 'tests/debug/bridge.c', '-o', lib],
+                   cwd=ROOT, check=True, timeout=60)
+    bridge = build(basalt, 'tests/debug/bridge.bsl')
+    args = ['--batch', '--exe', bridge, '--', lib]
+    out = session(args, 'b before_call\nc\nb bridge_add\nc\np value\nbt\nframe 1\np value\nframe 0\nfinish\nc\n')
+    check('跨动态库断点、寄存器形参、切帧和返回', out,
+          r'breakpoint 2, bridge_add .*bridge\.c:9.*param value: (i32|int) = 40.*#1 .*before_call .*bridge\.bsl:8.*param value: i32 = 40.*before_call .*bridge\.bsl:8.*exited with code 0')
+    out = session(args, 'b before_call\nc\nb bridge.c:10\nc\np increment\nc\n')
+    check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
+
+
 def dap(basalt, hello, interrupt=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)

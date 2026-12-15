@@ -22,7 +22,7 @@ import .sym.eh_frame;
 pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
 
 // 一个映像的地址范围和它的 .eh_frame
-pub const EhMod = struct { lo: u64, hi: u64, section: eh_frame.Section };
+pub const EhMod = struct { lo: u64, hi: u64, path: []u8, bytes: []u8, live: bool = true, section: ?eh_frame.Section = null };
 
 // 观察点：用硬件调试寄存器（DR0～3），最多 4 个；kind：写、读写
 pub const WatchKind = enum { write, read_write };
@@ -65,6 +65,27 @@ pub const StackFrame = struct {
 
 pub const ThreadStop = struct { tid: u32, status: i32 };
 
+// 每个映像有自己的地址偏移和类型编号空间。跨帧查看变量时也必须使用声明该变量的映像。
+pub const Symbols = struct {
+    a: mem.Allocator,
+    lo: u64 = 0,
+    hi: u64 = 0,
+    base: u64 = 0, // 映像的加载地址
+    image: ?pe.Pe = null,
+    pdb: ?Pdb = null,
+    dwarf: ?Dwarf = null, // Linux：可执行文件的 DWARF
+    elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
+    files: List([]u8) = .{},
+
+    pub fn deinit(self: *Symbols) void {
+        if (self.pdb) |*p| p.deinit();
+        if (self.dwarf) |*w| w.deinit();
+        if (self.image) |*i| i.deinit(self.a);
+        for (self.files.items) |f| mem.free(self.a, f);
+        self.files.deinit(self.a);
+    }
+};
+
 pub const Debugger = struct {
     a: mem.Allocator,
     // 平台的句柄（os 文件里填）
@@ -83,18 +104,12 @@ pub const Debugger = struct {
     stop_sent: List(u32) = .{}, // 发出暂停后，先撞上真实事件的线程还会再收到一次 SIGSTOP
     thandles: List(isize) = .{}, // Windows：和 tids 一一对应的线程句柄
     loader_pending: bool = true, // 系统在程序入口前给的第一个断点还没遇到
-    base: u64 = 0, // 主映像的加载地址
-    // 符号
-    image: ?pe.Pe = null,
-    pdb: ?Pdb = null,
-    dwarf: ?Dwarf = null, // Linux：可执行文件的 DWARF
-    elf_base: u64 = 0, // Linux：主映像的加载偏移（没有 PIE 是 0）
-    elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
+    primary: Symbols,
+    libraries: List(*Symbols) = .{},
     mem_fd: i32 = -1, // Linux：/proc/<pid>/mem
     eh_mods: List(EhMod) = .{}, // Linux：进程里各个映像的 .eh_frame（第一次展开栈时按 /proc/<pid>/maps 读）
     eh_loaded: bool = false,
     pending_sig: u32 = 0, // Linux：上次停在这个信号上，继续时交还
-    files: List([]u8) = .{}, // 读进来的文件内容（Pdb 要它们活着）
     // 状态
     bps: List(Breakpoint) = .{},
     watches: List(Watch) = .{},
@@ -110,11 +125,12 @@ pub const Debugger = struct {
     pub fn deinit(self: *Debugger) void {
         os_close(self);
         if (self.output) |f| f.close(io.blocking());
-        if (self.pdb) |*p| p.deinit();
-        if (self.dwarf) |*w| w.deinit();
-        if (self.image) |*i| i.deinit(self.a);
-        for (self.files.items) |f| mem.free(self.a, f);
-        self.files.deinit(self.a);
+        self.primary.deinit();
+        for (self.libraries.items) |lib| {
+            lib.deinit();
+            mem.destroy(lib.a, lib);
+        }
+        self.libraries.deinit(self.a);
         for (self.bps.items) |b| {
             if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
         }
@@ -126,26 +142,56 @@ pub const Debugger = struct {
         self.parked.deinit(self.a);
         self.delayed.deinit(self.a);
         self.stop_sent.deinit(self.a);
+        for (self.eh_mods.items) |mod| {
+            mem.free(mem.c_allocator(), mod.bytes);
+            mem.free(mem.c_allocator(), mod.path);
+        }
         self.eh_mods.deinit(self.a);
         for (self.mods.items) |*m| m.deinit(self.a);
         self.mods.deinit(self.a);
         self.module_bases.deinit(self.a);
     }
 
+    fn symbols(self: *Debugger, pc_now: u64) *Symbols {
+        for (self.libraries.items) |lib| {
+            if (lib.lo <= pc_now and pc_now < lib.hi) return lib;
+        }
+        return &self.primary;
+    }
+
+    fn find(self: *Debugger, name: []const u8, line: ?u32) DebugError!u64 {
+        if (try lookup_name(&self.primary, name, line)) |addr| return addr;
+        os_refresh(self);
+        for (self.libraries.items) |lib| {
+            if (lookup_name(lib, name, line) catch null) |addr| return addr;
+        }
+        return error.not_found;
+    }
+
+    fn lookup_name(s: *Symbols, name: []const u8, line: ?u32) DebugError!?u64 {
+        if (line) |n| return os_find_line(s, name, n);
+        return os_find_function(s, name);
+    }
+
     // 地址（进程里的）→ 符号
     pub fn locate(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
-        return os_locate(self, out, addr);
+        if (os_locate(self.symbols(addr), out, addr)) |frame| return frame;
+        if (!self.eh_loaded) {
+            os_refresh(self);
+            return os_locate(self.symbols(addr), out, addr);
+        }
+        return null;
     }
 
     // 在函数上下断点（名字或名字最后一段）；断点打在函数的第一条指令上
     pub fn break_function(self: *Debugger, name: []const u8) DebugError!u32 {
-        return self.add_break((try os_find_function(self, name)) orelse return error.not_found);
+        return self.add_break(try self.find(name, null));
     }
 
     // 在函数体开头（跳过序言，帧指针、形参都建好了：局部变量和形参的值这时才读得对）下断点；条件断点用这个
     pub fn break_function_body(self: *Debugger, name: []const u8) DebugError!u32 {
-        const entry = (try os_find_function(self, name)) orelse return error.not_found;
-        return self.add_break((try os_body_addr(self, entry)) orelse entry);
+        const entry = try self.find(name, null);
+        return self.add_break((try os_body_addr(self.symbols(entry), entry)) orelse entry);
     }
 
     // 给断点加条件：`name == 5`、`n >= 10`、`x != 0`（局部变量或形参，和整数比；布尔当 0 / 1）；条件不成立时 resume 自动继续
@@ -247,7 +293,7 @@ pub const Debugger = struct {
 
     // 在源文件（路径结尾对得上）的某一行上下断点；这一行没有代码时落在后面最近有代码的行
     pub fn break_line(self: *Debugger, file: []const u8, line: u32) DebugError!u32 {
-        return self.add_break((try os_find_line(self, file, line)) orelse return error.not_found);
+        return self.add_break(try self.find(file, line));
     }
 
     fn add_break(self: *Debugger, addr: u64) DebugError!u32 {
@@ -258,6 +304,18 @@ pub const Debugger = struct {
         try os_insert(self, &bp);
         self.bps.push(self.a, bp) catch return error.out_of_memory;
         return id;
+    }
+
+    // 映像已被卸载，原地址可能重用；丢掉断点时不能再向原地址写保存的指令。
+    pub fn forget_range(self: *Debugger, lo: u64, hi: u64) void {
+        var i: usize = 0;
+        while (i < self.bps.items.len) {
+            const b = &self.bps.items[i];
+            if (b.addr >= lo and b.addr < hi) {
+                b.inserted = false;
+                self.clear_break(b.id);
+            } else i += 1;
+        }
     }
 
     pub fn clear_break(self: *Debugger, id: u32) void {
@@ -325,6 +383,7 @@ pub const Debugger = struct {
         if (single and self.tid != self.event_tid) return error.bad_state;
         self.tid = self.event_tid;
         const ev = try os_resume(self, single);
+        if (!single and builtin.os == .linux) self.eh_loaded = false;
         self.event_tid = self.tid;
         return ev;
     }
@@ -391,7 +450,7 @@ pub const Debugger = struct {
                 if (!over) {
                     if (self.locate(t, pc_after)) |entry| {
                         if (entry.file.len != 0) {
-                            const body = (try os_body_addr(self, pc_after)) orelse return ev;
+                            const body = (try os_body_addr(self.symbols(pc_after), pc_after)) orelse return ev;
                             const loc = self.locate(t, body) orelse return ev;
                             if (body <= pc_after or loc.func != entry.func) return ev;
                             return self.run_to(body);
@@ -436,24 +495,24 @@ pub const Debugger = struct {
     // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
         const regs = try os_regs(self);
-        return os_locals(self, out, regs.rip, regs.r[4], regs.r[5]);
+        return os_locals(self, self.symbols(regs.rip), out, regs.rip, regs.r[4], regs.r[5], true);
     }
 
     pub fn locals_at(self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize) DebugError![]LocalValue {
-        return os_locals(self, out, frame.source_pc(index), frame.rsp, frame.rbp);
+        return os_locals(self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0);
     }
 
     // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
     pub fn children(self: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError![]LocalValue {
-        const fields = try os_fields(self, out, parent.type_index);
+        const fields = try os_fields(parent.symbols, out, parent.type_index);
         var values: List(LocalValue) = .{};
         defer values.deinit(out);
         for (fields) |field| {
-            const ti = os_type_info(self, out, field.type_index) catch continue;
+            const ti = os_type_info(parent.symbols, out, field.type_index) catch continue;
             if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
             const addr = parent.address +% field.offset;
             if (addr < parent.address) continue;
-            values.push(out, read_value(self, out, field.name, false, addr, ti, field.type_index)) catch return error.out_of_memory;
+            values.push(out, read_value(self, parent.symbols, out, field.name, false, addr, ti, field.type_index)) catch return error.out_of_memory;
         }
         return values.to_owned_slice(out) catch return error.out_of_memory;
     }
@@ -489,7 +548,7 @@ pub const Debugger = struct {
 };
 
 // 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
-pub const ValueRef = struct { address: u64, type_index: u32, size: u32 };
+pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32 };
 pub const LocalValue = struct {
     name: []const u8,
     type_name: []const u8,
@@ -498,12 +557,23 @@ pub const LocalValue = struct {
     text: []const u8,
     ref: ValueRef,
     expandable: bool,
+    in_register: bool = false,
 };
 
-pub fn read_value(d: *Debugger, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo, index: u32) LocalValue {
+// 只使用通用寄存器里有完整表示的标量。没有可观察的内存地址。
+pub fn register_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, ti: TypeInfo, index: u32, bits: u64) ?LocalValue {
+    if (ti.size == 0 or ti.size > 8 or ti.kind == .aggregate or ti.kind == .array) return null;
+    var storage: [8]u8 = undefined;
+    mem.write(u64, &storage, bits, .little);
+    return .{ .name, .type_name = ti.name, .is_param = param, .address = 0, .in_register = true,
+        .text = format_value(d, symbols, out, ti, index, storage[0..ti.size], 0), .expandable = false,
+        .ref = .{ .symbols, .address = 0, .type_index = index, .size = ti.size } };
+}
+
+pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo, index: u32) LocalValue {
     const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
-    return .{ .name, .type_name = ti.name, .is_param = param, .address = addr, .text = format_value(d, out, ti, index, bytes, 0),
-        .ref = .{ .address = addr, .type_index = index, .size = ti.size }, .expandable = ti.kind == .aggregate };
+    return .{ .name, .type_name = ti.name, .is_param = param, .address = addr, .text = format_value(d, symbols, out, ti, index, bytes, 0),
+        .ref = .{ .symbols, .address = addr, .type_index = index, .size = ti.size }, .expandable = ti.kind == .aggregate };
 }
 
 fn le_u64(b: []const u8) u64 {
@@ -515,7 +585,7 @@ fn le_u64(b: []const u8) u64 {
     return v;
 }
 
-pub fn format_value(d: *Debugger, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
+fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
     const empty = "?";
     switch (ti.kind) {
@@ -547,16 +617,16 @@ pub fn format_value(d: *Debugger, out: mem.Allocator, ti: TypeInfo, type_index: 
                 return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}") catch empty;
             }
             if (ti.kind == .aggregate and depth < 3) {
-                const fs = os_fields(d, out, type_index) catch &.{};
+                const fs = os_fields(symbols, out, type_index) catch &.{};
                 if (fs.len != 0) {
                     var txt: List(u8) = .{};
                     defer txt.deinit(out);
                     txt.append_slice(out, "{ ") catch return empty;
                     for (fs, 0..) |f, i| {
-                        const fti = os_type_info(d, out, f.type_index) catch continue;
+                        const fti = os_type_info(symbols, out, f.type_index) catch continue;
                         const lo = f.offset as usize;
                         const hi = #min(lo + fti.size as usize, b.len);
-                        const shown = if (lo <= hi) format_value(d, out, fti, f.type_index, b[lo..hi], depth + 1) else "?";
+                        const shown = if (lo <= hi) format_value(d, symbols, out, fti, f.type_index, b[lo..hi], depth + 1) else "?";
                         if (i != 0) txt.append_slice(out, ", ") catch return empty;
                         txt.append_slice(out, f.name) catch return empty;
                         txt.append_slice(out, " = ") catch return empty;
@@ -605,9 +675,9 @@ pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!De
 }
 
 fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: bool) DebugError!Debugger {
-    var d = Debugger{ .a, .capture };
+    var d = Debugger{ .a, .primary = .{ .a }, .capture };
     errdefer d.deinit();
-    try os_load_symbols(&d, exe);
+    try os_load_symbols(&d.primary, exe);
     try os_launch(&d, exe, args);
     d.event_tid = d.tid;
     return d;

@@ -269,6 +269,10 @@ pub const Cli = struct {
             self.putf("error: no such local or field");
             return;
         };
+        if (v.in_register) {
+            self.putf("error: a register value has no memory address to watch");
+            return;
+        }
         const len = v.ref.size;
         if (len != 1 and len != 2 and len != 4 and len != 8) {
             self.putf("error: select a 1, 2, 4 or 8 byte value");

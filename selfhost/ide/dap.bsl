@@ -305,6 +305,9 @@ const Session = struct {
             w.reply(req, .{ .scopes = &.{.{ .name = "Locals", .variables_reference = id }} });
             return;
         }
+        const previous = d.tid;
+        defer d.tid = previous;
+        if (frame) |f| d.tid = f.tid;
         const locals = (if (frame) |f| d.locals_at(t, f.state, f.index) else d.locals(t)) catch {
             w.fail(req, "cannot read locals here");
             return;
@@ -323,7 +326,7 @@ const Session = struct {
     fn reference(self: *Session, v: debugger.LocalValue) u32 {
         if (!v.expandable) return 0;
         for (self.values.items, 0..) |saved, i| {
-            if (saved.address == v.address and saved.type_index == v.ref.type_index) return self.value_base + #trunc(u32, i);
+            if (saved.symbols == v.ref.symbols and saved.address == v.address and saved.type_index == v.ref.type_index) return self.value_base + #trunc(u32, i);
         }
         const id = self.value_base + #trunc(u32, self.values.items.len);
         self.values.push(self.a, v.ref).!;

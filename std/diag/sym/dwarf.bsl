@@ -1,6 +1,6 @@
 // DWARF 读取（版本 2–5）：地址 → 函数名、源文件、行，内联的函数展开成好几层帧（最里面的在前）。
 // 只读符号化要的：.debug_info 里的 compile_unit / subprogram / inlined_subroutine / lexical_block，.debug_line 的行号程序，
-// ranges / rnglists。不读类型、变量、位置表（调试器要的那些）。段的字节从 ELF（elf.bsl）或别的容器里取出来传进来。
+// ranges / rnglists、类型和变量位置。段的字节从 ELF（elf.bsl）或别的容器里取出来传进来。
 //
 // 读取器对坏数据不 panic：游标越界就记下 bad、之后的读都返回 0，一次查询结束时报 error.bad_dwarf。
 
@@ -666,9 +666,9 @@ pub const Dwarf = struct {
         return null;
     }
 
-    pub const Var = struct { name: []const u8, type_ref: u32, is_param: bool, fbreg: i64 };
+    pub const Var = struct { name: []const u8, type_ref: u32, is_param: bool, fbreg: i64 = 0, reg: ?u8 = null };
 
-    // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（位置是 DW_OP_fbreg N 的：函数的帧基址 + N；别的位置写法这一版不认）
+    // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（DW_OP_fbreg 或单个通用寄存器）
     pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64) Error![]Var {
         var vars: List(Var) = .{};
         errdefer vars.deinit(out);
@@ -712,10 +712,21 @@ pub const Dwarf = struct {
                     scopes.push(out, depth) catch return error.out_of_memory;
                     if (d.children) depth += 1;
                 } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1] + 1 == depth) {
-                    if (d.loc.len >= 2 and d.loc[0] == 0x91 and d.type_ref != null) { // DW_OP_fbreg
-                        var c = Cursor{ .b = d.loc, .at = 1 };
-                        const off = c.sleb();
-                        vars.push(out, .{ .name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory, .type_ref = d.type_ref.? as u32, .is_param = d.tag == tag_formal_parameter, .fbreg = off }) catch return error.out_of_memory;
+                    if (d.type_ref) |type_index| {
+                        var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
+                        var known = false;
+                        if (d.loc.len >= 2 and d.loc[0] == 0x91) { // DW_OP_fbreg
+                            var c = Cursor{ .b = d.loc, .at = 1 };
+                            v.fbreg = c.sleb();
+                            known = !c.bad and c.eof();
+                        } else if (d.loc.len == 1 and d.loc[0] >= 0x50 and d.loc[0] <= 0x5f) { // DW_OP_reg0..15
+                            v.reg = d.loc[0] - 0x50;
+                            known = true;
+                        }
+                        if (known) {
+                            v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory;
+                            vars.push(out, v) catch return error.out_of_memory;
+                        }
                     }
                     if (d.children) depth += 1;
                 } else if (d.children) {
