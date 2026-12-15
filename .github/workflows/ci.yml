@@ -21,6 +21,7 @@ concurrency:
 # 一个测试跑 10 分钟还没完就整个测试程序失败、打出它的名字（std.diag.runner 的看门狗；macOS 上 http 的测试卡死过，白等了一个多小时）
 env:
   BASALT_TEST_TIMEOUT: "600"
+  QEMU_MIN_VERSION: '11.1.3'
 
 jobs:
   docs:
@@ -90,7 +91,7 @@ jobs:
           retention-days: 3
 
   # 交叉编译到别的架构、别的 C 库（selfhost/platform.bsl 的 --target=）：一个目标一个 job、并行跑。
-  # 目标的 glibc、crt 文件、libgcc / libstdc++ 用 Debian 布局的交叉包（clang 照 /usr/lib/gcc-cross 自己找），程序经 qemu-user 的 binfmt 直接起
+  # 目标的 glibc、crt 文件、libgcc / libstdc++ 用 Debian 布局的交叉包（clang 照 /usr/lib/gcc-cross 自己找），--runner 指定对应的静态 qemu-user
   # （QEMU_LD_PREFIX 指着交叉包的根）；i686 在 x86_64 上直接跑（libc6-i386 带着加载器），musl 静态链接、直接跑。
   # 移植中：没过不挡 CI（job 标成失败，整个 CI 照样过；结果看 job 的日志）
   cross:
@@ -99,14 +100,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: aarch64-linux, apt: "qemu-user-static gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross", prefix: /usr/aarch64-linux-gnu }
-          - { target: riscv64-linux, apt: "qemu-user-static gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-riscv64-cross", prefix: /usr/riscv64-linux-gnu }
+          - { target: aarch64-linux, qemu: aarch64, apt: "gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross", prefix: /usr/aarch64-linux-gnu }
+          - { target: riscv64-linux, qemu: riscv64, apt: "gcc-riscv64-linux-gnu g++-riscv64-linux-gnu libc6-dev-riscv64-cross", prefix: /usr/riscv64-linux-gnu }
           # GCC 14 编的 LoongArch 目标文件里对齐重定位指向 COMDAT 段里的 .Lla-relax-align，段去重丢掉以后 lld 报错（GNU ld 忽略）：用 GCC 13 的（docs/plan.md）
-          - { target: loongarch64-linux, apt: "qemu-user-static libc6-dev-loong64-cross", libs: loong64-cross, gcc: "13", prefix: /usr/loongarch64-linux-gnu }
-          - { target: powerpc64le-linux, apt: "qemu-user-static libc6-dev-ppc64el-cross", libs: ppc64el-cross, prefix: /usr/powerpc64le-linux-gnu }
-          - { target: s390x-linux, apt: "qemu-user-static libc6-dev-s390x-cross", libs: s390x-cross, prefix: /usr/s390x-linux-gnu }
-          - { target: mips64el-linux, apt: "qemu-user-static libc6-dev-mips64el-cross", libs: mips64el-cross, prefix: /usr/mips64el-linux-gnuabi64 }
-          - { target: armv7-linux, apt: "qemu-user-static libc6-dev-armhf-cross", libs: armhf-cross, prefix: /usr/arm-linux-gnueabihf }
+          - { target: loongarch64-linux, qemu: loongarch64, apt: "libc6-dev-loong64-cross", libs: loong64-cross, gcc: "13", prefix: /usr/loongarch64-linux-gnu }
+          - { target: powerpc64le-linux, qemu: ppc64le, apt: "libc6-dev-ppc64el-cross", libs: ppc64el-cross, prefix: /usr/powerpc64le-linux-gnu }
+          - { target: s390x-linux, qemu: s390x, apt: "libc6-dev-s390x-cross", libs: s390x-cross, prefix: /usr/s390x-linux-gnu }
+          - { target: mips64el-linux, qemu: mips64el, apt: "libc6-dev-mips64el-cross", libs: mips64el-cross, prefix: /usr/mips64el-linux-gnuabi64 }
+          - { target: armv7-linux, qemu: arm, apt: "libc6-dev-armhf-cross", libs: armhf-cross, prefix: /usr/arm-linux-gnueabihf }
           - { target: i686-linux, apt: "libc6-dev-i386-cross libc6-i386", libs: i386-cross }
           - { target: x86_64-linux-musl, apt: "musl-dev" }
     name: cross (${{ matrix.target }})
@@ -128,7 +129,7 @@ jobs:
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
-      - name: 装目标的 C 库和 qemu
+      - name: 装目标的 C 库
         run: |
           sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update
           sudo apt-get install -y zstd ${{ matrix.apt }}
@@ -150,31 +151,54 @@ jobs:
         shell: bash # 明写 bash 时 GitHub 加 pipefail：管道里 test-cases 没过时整条失败
         run: |
           export BASALT_HOME="$PWD"
-          if [ -n "${{ matrix.prefix }}" ]; then export QEMU_LD_PREFIX="${{ matrix.prefix }}"; fi
-          ./build/linux-debug/basalt test-cases --target=${{ matrix.target }} | grep -v '^ok '
+          # 目标库留在 24.04，特别是新版 Ubuntu 缺少的 MIPS64EL 交叉包。
+          # Debian 的 qemu-user 是静态程序。用参数指定模拟器，避免误用运行器预装的 binfmt。
+          args=()
+          if [ -n "${{ matrix.qemu }}" ]; then
+            export QEMU_LD_PREFIX="${{ matrix.prefix }}"
+            pkg="$RUNNER_TEMP/qemu-user.deb"
+            # Debian 仓库会移除被替换的版本，归档地址仍核对同一份 SHA-256。
+            curl -fsSL --retry 3 --retry-all-errors "https://deb.debian.org/debian/pool/main/q/qemu/qemu-user_11.1.3+ds-2~bpo13+1_amd64.deb" -o "$pkg" ||
+              curl -fsSL --retry 3 --retry-all-errors "https://snapshot.debian.org/file/007752e5ceba68792e0ac05ad067e613fafb97d3" -o "$pkg"
+            echo "8ecfbda5a10061564458a33842f4526ac4186600a0809b2adc36784c6db8081e  $pkg" | sha256sum -c -
+            dpkg-deb -x "$pkg" "$RUNNER_TEMP/qemu"
+            runner="$RUNNER_TEMP/qemu/usr/bin/qemu-${{ matrix.qemu }}"
+            "$runner" --version
+            dpkg --compare-versions "$("$runner" --version | awk 'NR == 1 {print $3}')" ge "$QEMU_MIN_VERSION"
+            args+=("--runner=$runner")
+          fi
+          ./build/linux-debug/basalt test-cases --target=${{ matrix.target }} "${args[@]}" | grep -v '^ok '
 
   # Cortex-M 的裸机（syntax.md 第 19.3 节）：tests/cases/bare/ 在 qemu-system-arm 的几块板子上跑（M0、M3、M4F、M33）
   bare:
     needs: linux-build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    # qemu-system-arm 动态链接，用 Debian 13 的同套系统库和签过名的 backports 包。
+    container:
+      image: debian:13-slim
+      volumes:
+        - /mnt:/mnt
+    env:
+      BASALT_TOOLCHAIN_DIR: /mnt/basalt-toolchain
     steps:
-      - uses: actions/checkout@v7
-      # LLVM 的官方包解开十来 GB：放在空间大的 /mnt，默认的位置链过去（同 linux-x64）
-      - name: 腾出磁盘、准备工具链目录
+      - name: 安装并核对 Cortex-M 模拟器
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo mkdir -p /mnt/basalt-toolchain
-          sudo chown "$USER" /mnt/basalt-toolchain
-          mkdir -p ~/.local/share/basalt
-          ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
+          echo 'deb http://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/qemu.list
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -t trixie-backports git ca-certificates curl zstd libstdc++6 zlib1g qemu-system-arm
+          qemu-system-arm --version
+          dpkg --compare-versions "$(qemu-system-arm --version | awk 'NR == 1 {print $4}')" ge "$QEMU_MIN_VERSION"
+          mkdir -p "$BASALT_TOOLCHAIN_DIR"
+      - uses: actions/checkout@v7
       - name: 缓存下载好的工具链包
         uses: actions/cache/restore@v6
         with:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
-      - name: 装 qemu-system-arm
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd qemu-system-arm
       - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64

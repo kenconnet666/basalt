@@ -468,7 +468,9 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
   输出放在 `<out-dir>/bin/<目标>-<档>/`。
 - 各要什么：
   - **Linux 的别的架构**：目标的 C 库（Debian / Ubuntu 的 `libc6-dev-<架构>-cross`、`libgcc-14-dev-<架构>-cross`，clang 按三元组自己找）；
-    在 x86_64 上跑用 qemu-user（`qemu-user-static` 装的 binfmt，设 `QEMU_LD_PREFIX=/usr/<三元组>`）。
+    在 x86_64 上用 qemu-user，例如 `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu basalt test-cases --target=aarch64-linux --runner=/usr/bin/qemu-aarch64`。
+    CI 在 Ubuntu 24.04 保留交叉 C 库和 GCC 版本，单独校验、解包并显式调用 Debian 的静态 QEMU 11.1.3。i686 和本机 musl 直接运行。
+    Cortex-M 在 Debian 13 容器安装 backports 的 `qemu-system-arm`。两条路径都在运行前打印版本并检查 `QEMU_MIN_VERSION`；升级时同步改工作流里的版本、用户态包 URL、快照地址和 SHA-256。
   - **musl**（自己定的：静态链接，同 Rust、Zig 的 musl 目标，编出来的程序拷到哪台 Linux 都能跑）：Debian / Ubuntu 的 `musl-dev`（只有本机的架构），
     或者 `BASALT_MUSL_SYSROOT` 指向装了 musl-dev 和 gcc 的 Alpine 根目录（别的架构；编译器内建的函数、展开器用它的 libgcc）。静态链接的程序不能 `dlopen`，
     也没有 C++ 的标准库；x86_64 上没有四精度的数学函数。
