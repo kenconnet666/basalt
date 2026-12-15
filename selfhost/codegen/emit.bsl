@@ -1577,7 +1577,12 @@ pub const Emitter = struct {
     pub fn common_attrs(self: *Emitter, f: *llvm.Value) void {
         self.fn_attr(f, "nounwind");
         self.api.add_attribute_at_index(f, attribute_function_index, self.int_attr("uwtable", 2)); // UWTableKind::Async
-        if (self.opts.checks) self.str_attr(f, "frame-pointer", "all");
+        if (self.opts.checks) {
+            self.str_attr(f, "frame-pointer", "all");
+        } else if (self.opts.platform.os == .windows and self.opts.platform.arch == .aarch64) {
+            // Windows ARM64 的快速抓栈要沿 x29 读上一对 fp/lr，只有 .pdata 仍会漏掉调用者。
+            self.str_attr(f, "frame-pointer", "non-leaf");
+        }
         if (self.opts.sanitize == 1) self.fn_attr(f, "sanitize_address");
         if (self.opts.sanitize == 2) self.fn_attr(f, "sanitize_thread");
     }
