@@ -272,7 +272,6 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
 }
 
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool) DebugError![]LocalValue {
-    _ = rsp;
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const vars = s.dwarf.?.locals_at(out, pc_now - s.base) catch return error.no_symbols;
     var vals: List(LocalValue) = .{};
@@ -285,7 +284,17 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
             const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, bits) orelse continue;
             vals.push(out, value) catch return error.out_of_memory;
         } else {
-            const addr = rbp +% #bit_cast(u64, v.fbreg);
+            // 栈回溯保存每层的 fp 和 sp，其余通用寄存器只有当前帧可读。
+            var base = rbp;
+            if (v.base_reg) |reg| {
+                if (reg == 31) {
+                    base = rsp;
+                } else if (reg != 29) {
+                    if (!current) continue;
+                    base = read_reg(d, reg) catch continue;
+                }
+            }
+            const addr = v.address(base) orelse continue;
             vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch return error.out_of_memory;
         }
     }

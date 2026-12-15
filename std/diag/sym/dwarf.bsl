@@ -666,9 +666,49 @@ pub const Dwarf = struct {
         return null;
     }
 
-    pub const Var = struct { name: []const u8, type_ref: u32, is_param: bool, fbreg: i64 = 0, reg: ?u8 = null };
+    pub const Var = struct {
+        name: []const u8,
+        type_ref: u32,
+        is_param: bool,
+        fbreg: i64 = 0, // 内存位置的有符号偏移，未指定 base_reg 时相对帧基址
+        reg: ?u8 = null, // DW_OP_reg：寄存器里就是值
+        base_reg: ?u8 = null, // DW_OP_breg：寄存器里是基址，偏移后还要读内存
 
-    // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（DW_OP_fbreg 或单个通用寄存器）
+        pub fn address(self: *const Var, base: u64) ?u64 {
+            if (self.fbreg < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, self.fbreg));
+            return #checked_add(base, self.fbreg as u64);
+        }
+
+        // 只接受单条位置指令。截断、超长或带尾随操作的表达式都不能当成一个地址。
+        fn decode(self: *Var, loc: []const u8) bool {
+            if (loc.len == 0) return false;
+            var c = Cursor{ .b = loc, .at = 1 };
+            const op = loc[0];
+            var reg: ?u8 = null;
+            if (op >= 0x50 and op <= 0x8f) {
+                reg = (op - 0x50) % 32; // DW_OP_reg0..31、DW_OP_breg0..31
+            } else if (op == 0x90 or op == 0x92) { // DW_OP_regx、DW_OP_bregx
+                const index = c.uleb();
+                if (c.bad or c.at > 11 or index > 31 or (c.at == 11 and loc[10] != 0)) return false;
+                reg = index as u8;
+            } else if (op != 0x91) return false; // DW_OP_fbreg
+            const value = op <= 0x6f or op == 0x90;
+            var offset: i64 = 0;
+            if (!value) {
+                const start = c.at;
+                offset = c.sleb();
+                if (c.bad or c.at - start > 10) return false;
+                if (c.at - start == 10 and loc[c.at - 1] != 0 and loc[c.at - 1] != 0x7f) return false;
+            }
+            if (!c.eof()) return false;
+            self.reg = if (value) reg else null;
+            self.base_reg = if (value) null else reg;
+            self.fbreg = offset;
+            return true;
+        }
+    };
+
+    // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（帧相对、寄存器相对或寄存器内的值）
     pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64) Error![]Var {
         var vars: List(Var) = .{};
         errdefer vars.deinit(out);
@@ -714,16 +754,7 @@ pub const Dwarf = struct {
                 } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1] + 1 == depth) {
                     if (d.type_ref) |type_index| {
                         var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
-                        var known = false;
-                        if (d.loc.len >= 2 and d.loc[0] == 0x91) { // DW_OP_fbreg
-                            var c = Cursor{ .b = d.loc, .at = 1 };
-                            v.fbreg = c.sleb();
-                            known = !c.bad and c.eof();
-                        } else if (d.loc.len == 1 and d.loc[0] >= 0x50 and d.loc[0] <= 0x5f) { // DW_OP_reg0..15
-                            v.reg = d.loc[0] - 0x50;
-                            known = true;
-                        }
-                        if (known) {
+                        if (v.decode(d.loc)) {
                             v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory;
                             vars.push(out, v) catch return error.out_of_memory;
                         }
@@ -1125,4 +1156,17 @@ fn read_root(u: *Unit, s: Sections) void {
             }
         }
     }
+}
+
+test "DWARF：区分寄存器值、帧偏移和寄存器相对地址" {
+    var v = Dwarf.Var{ .name = "b", .type_ref = 1, .is_param = true };
+    // Apple arm64 的 hello.add：a 在 fp - 4，b 在 sp + 8。
+    try #expect(v.decode(&.{ 0x91, 0x7c }) and v.reg == null and v.base_reg == null and v.address(0x1010).? == 0x100c);
+    try #expect(v.decode(&.{ 0x8f, 8 }) and v.reg == null and v.base_reg.? == 31 and v.address(0x1000).? == 0x1008);
+    try #expect(v.decode(&.{0x6d}) and v.reg.? == 29 and v.base_reg == null);
+    try #expect(v.decode(&.{ 0x92, 29, 0xff, 0x7e }) and v.base_reg.? == 29 and v.fbreg == -129);
+    try #expect(v.address(128) == null);
+    try #expect(v.decode(&.{ 0x77, 1 }) and v.address(0xffffffffffffffff) == null);
+    try #expect(!v.decode(&.{0x8f}) and !v.decode(&.{ 0x8f, 0x80 }) and !v.decode(&.{ 0x8f, 8, 0x9f }));
+    try #expect(!v.decode(&.{ 0x90, 32 }) and !v.decode(&.{ 0x8f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 }));
 }
