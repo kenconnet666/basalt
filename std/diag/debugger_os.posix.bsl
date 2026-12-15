@@ -1,104 +1,432 @@
-// 调试器的系统部分：Linux、macOS 上还没做（要 ptrace / Mach 的调试接口）
+// 调试器的系统部分：Linux（x86_64，ptrace）。macOS 上返回 unsupported（Mach 的调试接口没做）
+// 符号读 ELF 的 DWARF（sym/dwarf.bsl）；起程序用 fork + PTRACE_TRACEME + execv（关掉地址随机化）；断点是 int3；寄存器 PTRACE_GETREGS；内存读 /proc/<pid>/mem
 
 import std.core.mem;
+import std.core.collections.{List};
+import std.sys.posix;
 import .sym.frame.{Frame};
 import .sym.unwind;
+import .sym.elf;
+import .sym.dwarf.{Dwarf};
+
+extern fn fork() i32;
+extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
+extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
+extern fn kill(pid: i32, sig: i32) i32;
+extern fn _exit(code: i32) void;
+extern fn ptrace(req: i32, ...) i64;
+extern fn personality(p: u64) i32;
+extern fn open(path: [*:0]const u8, flags: i32, mode: u32) i32;
+extern fn close(fd: i32) i32;
+extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
+extern fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
+
+const pt_traceme: i32 = 0;
+const pt_peek: i32 = 1;
+const pt_poke: i32 = 4;
+const pt_cont: i32 = 7;
+const pt_kill: i32 = 8;
+const pt_singlestep: i32 = 9;
+const pt_getregs: i32 = 12;
+const pt_setregs: i32 = 13;
+const pt_setoptions: i32 = 0x4200;
+const sigtrap: u32 = 5;
+
+// user_regs_struct 里的下标（8 字节一个）
+const r_rbp = 4;
+const r_rbx = 5;
+const r_rax = 10;
+const r_rcx = 11;
+const r_rdx = 12;
+const r_rsi = 13;
+const r_rdi = 14;
+const r_rip = 16;
+const r_eflags = 18;
+const r_rsp = 19;
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    _ = a;
-    _ = path;
-    return null;
-}
-
-pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
-    _ = d;
-    _ = exe;
-    _ = args;
-    return error.unsupported;
-}
-
-pub fn os_close(d: *Debugger) void {
-    _ = d;
-}
-
-pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
-    _ = d;
-    _ = bp;
-    return error.unsupported;
-}
-
-pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
-    _ = d;
-    _ = bp;
-}
-
-pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
-    _ = d;
-    _ = single;
-    return error.unsupported;
-}
-
-pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
-    _ = d;
-    _ = r;
-    return error.unsupported;
-}
-
-pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
-    _ = d;
-    _ = a;
-    _ = addr;
-    _ = n;
-    return error.unsupported;
-}
-
-pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
-    _ = d;
-    _ = addr;
-    _ = buf;
-    return false;
-}
-
-pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
-    _ = d;
-    return error.unsupported;
+    if (posix.darwin) return null;
+    const z = mem.alloc(a, u8, path.len + 1) catch return null;
+    defer mem.free(a, z);
+    for (path, 0..) |c, i| z[i] = c;
+    z[path.len] = 0;
+    const fd = open(z.ptr as [*:0]const u8, 0, 0);
+    if (fd < 0) return null;
+    defer _ = close(fd);
+    var out: List(u8) = .{};
+    const buf = mem.alloc(a, u8, 65536) catch return null;
+    defer mem.free(a, buf);
+    while (true) {
+        const n = read(fd, buf.ptr, 65536);
+        if (n < 0) {
+            out.deinit(a);
+            return null;
+        }
+        if (n == 0) break;
+        out.append_slice(a, buf[0 .. n as usize]) catch {
+            out.deinit(a);
+            return null;
+        };
+    }
+    return out.to_owned_slice(a) catch null;
 }
 
 pub fn os_load_symbols(d: *Debugger, exe: []const u8) DebugError!void {
-    _ = d;
-    _ = exe;
-    return error.unsupported;
+    if (posix.darwin) return error.unsupported;
+    const bytes = os_read_file(d.a, exe) orelse return error.launch_failed;
+    d.files.push(d.a, bytes) catch return error.out_of_memory;
+    const img = elf.parse(bytes) catch return error.launch_failed;
+    const secs = img.dwarf_sections() catch return error.no_symbols;
+    d.dwarf = Dwarf.open(d.a, secs) catch return error.no_symbols;
+    d.elf_dyn = bytes.len > 17 and bytes[16] == 3; // ET_DYN（PIE）：加载偏移要看进程的映射
 }
 
-pub fn os_locate(d: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
-    _ = d;
-    _ = out;
-    _ = addr;
+// 起程序：fork 出的子进程声明被跟踪、关地址随机化、execv；它在 exec 后收到 SIGTRAP 停下，父进程等到这一停
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
+    if (posix.darwin) return error.unsupported;
+    const a = d.a;
+    // argv：程序路径 + 按空格切开的参数（没有引号的处理）
+    var strs: List([*:0]const u8) = .{};
+    defer strs.deinit(a);
+    const path_z = dup_z(a, exe) orelse return error.out_of_memory;
+    strs.push(a, path_z) catch return error.out_of_memory;
+    var i: usize = 0;
+    while (i < args.len) {
+        while (i < args.len and args[i] == ' ') i += 1;
+        const start = i;
+        while (i < args.len and args[i] != ' ') i += 1;
+        if (i > start) strs.push(a, dup_z(a, args[start..i]) orelse return error.out_of_memory) catch return error.out_of_memory;
+    }
+    const argv = mem.alloc(a, ?[*:0]const u8, strs.items.len + 1) catch return error.out_of_memory;
+    for (strs.items, 0..) |s, k| argv[k] = s;
+    argv[strs.items.len] = null;
+    const pid = fork();
+    if (pid < 0) return error.launch_failed;
+    if (pid == 0) { // 子进程：只调异步信号安全的函数
+        _ = ptrace(pt_traceme, 0, 0, 0);
+        _ = personality(0x0040000); // ADDR_NO_RANDOMIZE
+        _ = execv(path_z, argv.ptr);
+        _exit(127);
+    }
+    d.pid = pid as u32;
+    d.tid = d.pid;
+    d.main_tid = d.pid;
+    var status: i32 = 0;
+    if (waitpid(pid, &status, 0) != pid or (status & 0xff) != 0x7f) return error.launch_failed; // 要停在 exec 后
+    _ = ptrace(pt_setoptions, pid, 0, 0x100000); // PTRACE_O_EXITKILL：调试器没了子进程跟着死
+    // /proc/<pid>/mem 读内存
+    const mp = mem_path(a, d.pid) orelse return error.out_of_memory;
+    d.mem_fd = open(mp, 2, 0); // O_RDWR
+    if (d.mem_fd < 0) d.mem_fd = open(mp, 0, 0);
+    if (d.mem_fd < 0) return error.launch_failed;
+    d.elf_base = if (d.elf_dyn) (try main_map_base(a, d.pid, exe)) else 0;
+}
+
+fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
+    const z = mem.alloc(a, u8, s.len + 1) catch return null;
+    for (s, 0..) |c, i| z[i] = c;
+    z[s.len] = 0;
+    return z.ptr as [*:0]const u8;
+}
+
+fn mem_path(a: mem.Allocator, pid: u32) ?[*:0]const u8 {
+    var buf: List(u8) = .{};
+    defer buf.deinit(a);
+    buf.append_slice(a, "/proc/") catch return null;
+    push_num(&buf, a, pid) catch return null;
+    buf.append_slice(a, "/mem") catch return null;
+    return dup_z(a, buf.items);
+}
+
+fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) !void {
+    var tmp: [10]u8 = undefined;
+    var n: usize = 0;
+    var x = v;
+    if (x == 0) {
+        tmp[0] = '0';
+        n = 1;
+    }
+    while (x != 0) : (x /= 10) {
+        tmp[n] = #trunc(u8, '0' + x % 10);
+        n += 1;
+    }
+    while (n > 0) {
+        n -= 1;
+        buf.push(a, tmp[n]) catch return error.out_of_memory;
+    }
+}
+
+// PIE 的加载地址：/proc/<pid>/maps 里这个可执行文件偏移 0 的那一行的起始地址（取最小的）
+fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) DebugError!u64 {
+    var p: List(u8) = .{};
+    defer p.deinit(a);
+    p.append_slice(a, "/proc/") catch return error.out_of_memory;
+    push_num(&p, a, pid) catch return error.out_of_memory;
+    p.append_slice(a, "/maps") catch return error.out_of_memory;
+    const maps = os_read_file(a, p.items) orelse return error.launch_failed;
+    defer mem.free(a, maps);
+    var best: ?u64 = null;
+    var it: usize = 0;
+    while (it < maps.len) {
+        var e = it;
+        while (e < maps.len and maps[e] != '\n') e += 1;
+        const line = maps[it..e];
+        it = e + 1;
+        if (!line.ends_with(exe_tail(exe))) continue;
+        var dash: usize = 0;
+        while (dash < line.len and line[dash] != '-') dash += 1;
+        var v: u64 = 0;
+        for (line[0..dash]) |c| v = v * 16 + hex_val(c);
+        if (best == null or v < best.?) best = v;
+    }
+    return best orelse return error.launch_failed;
+}
+
+fn exe_tail(exe: []const u8) []const u8 {
+    var i = exe.len;
+    while (i > 0 and exe[i - 1] != '/') i -= 1;
+    return exe[i..];
+}
+
+fn hex_val(c: u8) u64 {
+    if (c >= '0' and c <= '9') return (c - '0') as u64;
+    if (c >= 'a' and c <= 'f') return (c - 'a' + 10) as u64;
+    return 0;
+}
+
+pub fn os_close(d: *Debugger) void {
+    if (posix.darwin) return;
+    if (d.mem_fd >= 0) _ = close(d.mem_fd);
+    d.mem_fd = -1;
+    if (d.pid != 0 and !d.done) {
+        _ = kill(d.pid as i32, 9);
+        var status: i32 = 0;
+        _ = waitpid(d.pid as i32, &status, 0);
+    }
+    d.pid = 0;
+}
+
+// 读 / 写进程内存
+pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
+    if (posix.darwin) return false;
+    const n = pread(d.mem_fd, buf.ptr, buf.len, #bit_cast(i64, addr));
+    return n == buf.len as isize;
+}
+
+fn mem_poke(d: *Debugger, addr: u64, byte: u8) bool {
+    const word = ptrace(pt_peek, d.pid as i32, addr, 0);
+    const w: u64 = #bit_cast(u64, word);
+    const nw = (w & ~(0xff as u64)) | byte as u64;
+    return ptrace(pt_poke, d.pid as i32, addr, nw) == 0;
+}
+
+pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
+    if (posix.darwin) return error.unsupported;
+    var one: [1]u8 = undefined;
+    if (!os_mem_read(d, bp.addr, &one)) return error.system_error;
+    bp.saved = one[0];
+    if (!mem_poke(d, bp.addr, 0xcc)) return error.system_error;
+    bp.inserted = true;
+}
+
+pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
+    if (posix.darwin) return;
+    if (!bp.inserted) return;
+    _ = mem_poke(d, bp.addr, bp.saved);
+    bp.inserted = false;
+}
+
+fn get_regs(d: *Debugger, regs: *[27]u64) DebugError!void {
+    if (ptrace(pt_getregs, d.pid as i32, 0, #int_from_ptr(regs)) != 0) return error.system_error;
+}
+
+fn set_rip(d: *Debugger, rip: u64) DebugError!void {
+    var regs: [27]u64 = undefined;
+    try get_regs(d, &regs);
+    regs[r_rip] = rip;
+    if (ptrace(pt_setregs, d.pid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
+}
+
+pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
+    if (posix.darwin) return error.unsupported;
+    var regs: [27]u64 = undefined;
+    try get_regs(d, &regs);
+    return switch (r) {
+        .rax => regs[r_rax],
+        .rbx => regs[r_rbx],
+        .rcx => regs[r_rcx],
+        .rdx => regs[r_rdx],
+        .rsi => regs[r_rsi],
+        .rdi => regs[r_rdi],
+        .rbp => regs[r_rbp],
+        .rsp => regs[r_rsp],
+        .rip => regs[r_rip],
+        .eflags => regs[r_eflags],
+    };
+}
+
+pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
+    const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
+    if (!os_mem_read(d, addr, buf)) {
+        mem.free(a, buf);
+        return error.system_error;
+    }
+    return buf;
+}
+
+fn bp_at(d: *Debugger, addr: u64) ?usize {
+    for (d.bps.items, 0..) |b, i| if (b.addr == addr) return i;
     return null;
 }
 
+// 等子进程的下一次停下，翻成事件。single：这是单步请求之后
+fn wait_event(d: *Debugger, single: bool) DebugError!Event {
+    var status: i32 = 0;
+    if (waitpid(d.pid as i32, &status, 0) != d.pid as i32) return error.system_error;
+    const low = status & 0x7f;
+    if (low == 0) { // 正常退出
+        d.done = true;
+        return .{ .exited = #trunc(u32, (status >> 8) & 0xff) };
+    }
+    if ((status & 0xff) != 0x7f) { // 被信号杀死
+        d.done = true;
+        return .{ .exited = 128 + #trunc(u32, low) };
+    }
+    const sig = #trunc(u32, (status >> 8) & 0xff);
+    var regs: [27]u64 = undefined;
+    try get_regs(d, &regs);
+    const rip = regs[r_rip];
+    if (sig == sigtrap) {
+        if (bp_at(d, rip - 1)) |i| { // 执行了断点的 int3：rip 退回它的地址、拿掉 int3
+            const bp = &d.bps.items[i];
+            if (bp.inserted) {
+                os_remove(d, bp);
+                try set_rip(d, bp.addr);
+                d.at_bp = bp.id;
+                return .{ .breakpoint = bp.id };
+            }
+        }
+        if (single) return .stepped;
+        return .{ .exception = .{ .code = sig, .address = rip, .first_chance = true } };
+    }
+    d.pending_exception = true;
+    d.pending_sig = sig;
+    return .{ .exception = .{ .code = sig, .address = rip, .first_chance = true } };
+}
+
+pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
+    if (posix.darwin) return error.unsupported;
+    if (d.done) return error.bad_state;
+    var sig: u64 = 0;
+    if (d.pending_exception) sig = d.pending_sig as u64;
+    d.pending_exception = false;
+    var cur: ?usize = null; // 停着的断点：先拿掉 int3 单步越过它，再插回去
+    if (d.at_bp) |id| {
+        for (d.bps.items, 0..) |b, i| {
+            if (b.id == id) cur = i;
+        }
+    }
+    d.at_bp = null;
+    if (cur) |idx| {
+        const id = d.bps.items[idx].id;
+        os_remove(d, &d.bps.items[idx]); // 已经拿掉了（命中时），再拿一次无害
+        if (ptrace(pt_singlestep, d.pid as i32, 0, sig) != 0) return error.system_error;
+        sig = 0;
+        const ev = try wait_event(d, true);
+        if (!d.done) {
+            for (d.bps.items) |*b| {
+                if (b.id == id) try os_insert(d, b);
+            }
+        }
+        if (single) return ev;
+        switch (ev) {
+            .stepped => {},
+            else => return ev,
+        }
+    } else if (single) {
+        if (ptrace(pt_singlestep, d.pid as i32, 0, sig) != 0) return error.system_error;
+        return try wait_event(d, true);
+    }
+    if (ptrace(pt_cont, d.pid as i32, 0, sig) != 0) return error.system_error;
+    return try wait_event(d, false);
+}
+
+// ---------------------------------------------------------------- 符号（DWARF）和栈
+
+pub fn os_locate(d: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
+    if (posix.darwin) return null;
+    if (d.dwarf == null or addr < d.elf_base) return null;
+    var frames: List(Frame) = .{};
+    defer frames.deinit(out);
+    const ok = d.dwarf.?.lookup(out, addr - d.elf_base, &frames) catch return null;
+    if (!ok or frames.items.len == 0) return null;
+    return frames.items[0];
+}
+
 pub fn os_find_function(d: *Debugger, name: []const u8) DebugError!?u64 {
-    _ = d;
-    _ = name;
-    return error.unsupported;
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    const at = (d.dwarf.?.find_function(name) catch return error.no_symbols) orelse return null;
+    return at + d.elf_base;
 }
 
 pub fn os_find_line(d: *Debugger, file: []const u8, line: u32) DebugError!?u64 {
-    _ = d;
-    _ = file;
-    _ = line;
-    return error.unsupported;
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const at = (d.dwarf.?.find_line(arena.allocator(), file, line) catch return error.no_symbols) orelse return null;
+    return at + d.elf_base;
 }
 
+// 帧指针链：函数入口（push rbp 之前）、push rbp 之后（mov rbp, rsp 之前）、ret 上，返回地址在栈上的位置不同；其余按 rbp 链走
 pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
-    _ = d;
-    _ = a;
-    _ = max;
-    return error.unsupported;
+    if (posix.darwin) return error.unsupported;
+    var regs: [27]u64 = undefined;
+    try get_regs(d, &regs);
+    var out: List(u64) = .{};
+    errdefer out.deinit(a);
+    const pc_now = regs[r_rip];
+    out.push(a, pc_now) catch return error.out_of_memory;
+    var code: [3]u8 = undefined;
+    var rbp = regs[r_rbp];
+    var ra_at: u64 = 0;
+    if (os_mem_read(d, pc_now, &code)) {
+        if (code[0] == 0x55 or code[0] == 0xc3) ra_at = regs[r_rsp] // push rbp / ret：返回地址在栈顶
+        else if (code[0] == 0x48 and code[1] == 0x89 and code[2] == 0xe5) ra_at = regs[r_rsp] + 8; // mov rbp, rsp：栈顶是旧的 rbp
+    }
+    if (ra_at != 0) {
+        var w: [8]u8 = undefined;
+        if (!os_mem_read(d, ra_at, &w)) return out.to_owned_slice(a) catch return error.out_of_memory;
+        out.push(a, mem.read(u64, &w, .little)) catch return error.out_of_memory;
+        if (ra_at == regs[r_rsp] + 8) {} // rbp 还是调用者的（push 过，值没变）
+    }
+    var guard: usize = 0;
+    while (out.items.len < max and rbp != 0 and guard < 4096) : (guard += 1) {
+        var pair: [16]u8 = undefined;
+        if (!os_mem_read(d, rbp, &pair)) break;
+        const next_rbp = mem.read(u64, pair[0..8].ptr, .little);
+        const ra = mem.read(u64, pair[8..16].ptr, .little);
+        if (ra == 0) break;
+        out.push(a, ra) catch return error.out_of_memory;
+        if (next_rbp <= rbp) break;
+        rbp = next_rbp;
+    }
+    return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
 pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
     _ = d;
     _ = out;
-    return error.unsupported;
+    return error.unsupported; // 下一步：DWARF 的变量和类型
+}
+
+pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
+    var regs: [27]u64 = undefined;
+    try get_regs(d, &regs);
+    var r = unwind.Regs.init();
+    r.rip = regs[r_rip];
+    r.r[4] = regs[r_rsp];
+    r.r[5] = regs[r_rbp];
+    return r;
 }

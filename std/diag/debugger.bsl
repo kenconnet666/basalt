@@ -48,6 +48,9 @@ pub const Debugger = struct {
     pdb: ?Pdb = null,
     dwarf: ?Dwarf = null, // Linux：可执行文件的 DWARF
     elf_base: u64 = 0, // Linux：主映像的加载偏移（没有 PIE 是 0）
+    elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
+    mem_fd: i32 = -1, // Linux：/proc/<pid>/mem
+    pending_sig: u32 = 0, // Linux：上次停在这个信号上，继续时交还
     files: List([]u8) = .{}, // 读进来的文件内容（Pdb 要它们活着）
     // 状态
     bps: List(Breakpoint) = .{},
@@ -277,8 +280,7 @@ test "目标程序里的函数" {
     try #expect(debuggee_marker(1) == 4);
 }
 
-test "调试器：函数断点、行断点、单步、退出码（Windows）" {
-    if (builtin.os != .windows) return;
+test "调试器：函数断点、行断点、单步、退出码（Windows、Linux）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -295,13 +297,13 @@ test "调试器：函数断点、行断点、单步、退出码（Windows）" {
     try #expect(here.file.ends_with("debugger.bsl"));
     const l0 = here.line;
     // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
-    try #expect((try d.reg(.rcx)) == 1);
+    try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
     // 调用栈：第 0 帧是目标函数，往上是调用它的测试，一直到线程的启动函数（穿过系统的 kernel32 / ntdll）
     const bt = try d.backtrace(a, 32);
-    try #expect(bt.len >= 4);
+    try #expect(bt.len >= 3); // Windows 能一直走到线程启动函数；Linux 按帧指针链走，到没有帧指针的 libc 就停
     try #expect(d.locate(a, bt[0]).?.func.contains("debuggee_marker"));
     try #expect(d.locate(a, bt[1] - 1).?.func.contains("debugger.test"));
-    try #expect(d.locate(a, bt[^1]) == null); // 最外层是 ntdll 的线程启动，不在主映像里
+    if (builtin.os == .windows) try #expect(d.locate(a, bt[^1]) == null); // 最外层是 ntdll 的线程启动，不在主映像里
     // 单步到行变了，再变一次：行号往下走
     _ = try d.step_line(a);
     const l1 = d.location(a).?.line;
@@ -313,27 +315,29 @@ test "调试器：函数断点、行断点、单步、退出码（Windows）" {
     _ = try d.step_line(a);
     const l2 = d.location(a).?.line;
     try #expect(l2 > l1);
-    // 局部变量：停在 const y = x + 1 之后（单步两次后），x 是 1、y 是 2
-    const vars = try d.locals(a);
-    var found_x = false;
-    var found_y = false;
-    for (vars) |v| {
-        if (v.name == "x") {
-            found_x = true;
-            try #expect(v.is_param);
-            try #expect(v.text == "1");
-            try #expect(v.type_name == "u32");
+    if (builtin.os == .windows) { // Linux 的局部变量（DWARF 的变量和类型）还没做
+        // 局部变量：停在 const y = x + 1 之后（单步两次后），x 是 1、y 是 2
+        const vars = try d.locals(a);
+        var found_x = false;
+        var found_y = false;
+        for (vars) |v| {
+            if (v.name == "x") {
+                found_x = true;
+                try #expect(v.is_param);
+                try #expect(v.text == "1");
+                try #expect(v.type_name == "u32");
+            }
+            if (v.name == "y") {
+                found_y = true;
+                try #expect(v.text == "2");
+            }
         }
-        if (v.name == "y") {
-            found_y = true;
-            try #expect(v.text == "2");
+        try #expect(found_x and found_y);
+        for (vars) |v| {
+            if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
+            if (v.name == "half") try #expect(v.text == "2.5");
+            if (v.name == "pair") try #expect(v.text == "{ a = 7, b = true }");
         }
-    }
-    try #expect(found_x and found_y);
-    for (vars) |v| {
-        if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
-        if (v.name == "half") try #expect(v.text == "2.5");
-        if (v.name == "pair") try #expect(v.text == "{ a = 7, b = true }");
     }
     // 行断点：落在 return z 那一行（比 l2 还靠后的行）
     const rid = try d.break_line("debugger.bsl", l2 + 1);
