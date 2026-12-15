@@ -136,7 +136,11 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         },
         .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_set_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
         .container_type, .distinct_type, .interface_type => { // 类型函数里造的类型（return struct { … };）：名字是实例的名字（同 #Struct）
-            const f = b.func orelse return error_expr(b, n.span);
+            const f = b.func orelse {
+                // 模块级 if 选类型时没有函数上下文。只返回错误占位类型会让布局计算把它当成零字节。
+                rep(b, "S005", n.span, $"declare the type before using it in an expression: 'const Name = struct {{ … }};'");
+                return error_expr(b, n.span);
+            };
             if (!in_type_fn(b)) {
                 rep(b, "S005", n.span, $"a type written in a function is declared: 'const Name = struct {{ … }};' (or returned from a type function)");
                 return error_expr(b, n.span);

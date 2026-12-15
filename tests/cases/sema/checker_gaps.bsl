@@ -1,6 +1,9 @@
 // 以前自举的检查器“还没移植”、现在报正经错误的写法
 import std.io;
 
+// 匿名类型不能在模块级条件表达式里静默变成大小为 0 的错误占位类型。
+const BadLayout = if (#size_of(usize) == 4) struct { x: i32 } else struct { y: i64 }; // #error(S005): declare the type before using it
+
 fn takes(p: *const u32) u32 {
     return p.*;
 }
