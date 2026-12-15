@@ -40,6 +40,10 @@ const StackFlagsFirst = struct { sp: ?[*]u8 = null, flags: i32 = 0, size: usize 
 const SignalStack = if (size_first) StackSizeFirst else StackFlagsFirst;
 const disabled: i32 = if (builtin.os == .macos) 4 else 2;
 const alternate = hosted and builtin.os != .windows and builtin.sanitize == .none;
+// 发布种子不能在 #compile_error 的条件里折叠局部常量。
+const stack_word = #size_of(usize);
+const size_offset = if (size_first) stack_word else 2 * stack_word;
+const flags_offset = if (size_first) 2 * stack_word else stack_word;
 const stack_bytes: usize = 256 * 1024; // 崩溃时还要读 DWARF，LoongArch 上 64 KiB 不够。
 threadlocal var owned_stack: ?[*]u8 = null;
 threadlocal var previous_stack: SignalStack = .{ .flags = disabled };
@@ -50,8 +54,7 @@ export fn bs_thread_init() void {
         var guarantee: u32 = 64 * 1024;
         _ = SetThreadStackGuarantee(&guarantee);
     } else if (alternate) {
-        const word = #size_of(usize);
-        if (#size_of(SignalStack) != 3 * word or #offset_of(SignalStack, "size") != (if (size_first) 1 else 2) * word or #offset_of(SignalStack, "flags") != (if (size_first) 2 else 1) * word) {
+        if (#size_of(SignalStack) != 3 * stack_word or #offset_of(SignalStack, "size") != size_offset or #offset_of(SignalStack, "flags") != flags_offset) {
             #compile_error("unexpected sigaltstack layout");
         }
         if (owned_stack != null) return;

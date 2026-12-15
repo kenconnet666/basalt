@@ -70,7 +70,7 @@
   `std.core.c.Library` → `std.sys.Library`，`mem.gpa()` → `heap.gpa()`，`std.core.hooks` → `std.hooks`；`std.core` 以外的代码 `import std.core.io` 都换成 `import std.io`。
 - 编译器认的模块跟着挪（自己定的）：测试的运行器、模糊测试在 `std.diag`，钩子在 `std.hooks`，无栈协程的 `std.core.co`（以前在 `concurrent/` 下）；
   `std.core.io` 的 `Writer`、`std.core.fmt` 的 `Spec`、`std.core.mem` 的 `Allocator` 不动（种子编 selfhost 要它们）。
-- 留在 core 里、调运行时的几处（例如取时钟、读取进程的哈希种子）：在有系统的目标上照常；没有系统的目标用到了才报，做嵌入式时再给它们换成纯 basalt 的或者可替换的钩子。
+- `core` 里少数接口需要运行时支持。宿主时钟通过 `core.time` 调平台接口，进程哈希种子由 `sys.startup` 提供。裸机目标使用自己的运行时，不隐式装入宿主启动模块。
 
 ## 1. 模块地图
 
