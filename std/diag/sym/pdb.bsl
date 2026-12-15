@@ -127,6 +127,9 @@ pub const Pdb = struct {
     age: u32,
     sym_stream: u16, // 符号记录流（里面有 S_PUB32 公共符号）
     syms: ?[]u8 = null, // 它的内容（第一次要用才读）
+    tpi: ?[]u8 = null, // 类型流（流 2）：第一次要用才读
+    tpi_index: ?[]u32 = null, // 类型号 - tpi_begin → 记录在 tpi 里的偏移
+    tpi_begin: u32 = 0x1000,
 
     // data 是整个 .pdb 的字节（要活得比 Pdb 久）
     pub fn open(a: mem.Allocator, data: []const u8) Error!Pdb {
@@ -191,6 +194,8 @@ pub const Pdb = struct {
         mem.free(self.a, self.contribs);
         mem.free(self.a, self.names);
         if (self.syms) |s| mem.free(self.a, s);
+        if (self.tpi) |s| mem.free(self.a, s);
+        if (self.tpi_index) |s| mem.free(self.a, s);
         self.msf.deinit(self.a);
     }
 
@@ -261,6 +266,167 @@ pub const Pdb = struct {
             at += 2 + len;
         }
         if (best.len != 0) f.func = mem.dupe(out, u8, best) catch return error.out_of_memory;
+    }
+
+    // 一个局部变量 / 形参：名字、类型号、相对帧指针的偏移、有效的地址范围（[lo, hi) 段内偏移）
+    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32 };
+    // 函数的帧：局部变量相对哪个寄存器（CodeView 编号：x64 的 RSP = 1、RBP = 2、R13 = 3 是 S_FRAMEPROC 里的编码）
+    pub const Locals = struct { items: []Local, local_base: u8, param_base: u8 };
+
+    // 段号:偏移 所在函数的、这个地址上有效的局部变量和形参（S_LOCAL + S_DEFRANGE_FRAMEPOINTER_REL / S_DEFRANGE_REGISTER_REL 里相对 RBP / RSP 的）
+    pub fn locals_at(self: *const Pdb, out: mem.Allocator, isect: u16, off: u32) Error!?Locals {
+        var imod: ?usize = null;
+        for (self.contribs) |c| {
+            if (c.isect == isect and off >= c.off and off - c.off < c.size) {
+                imod = c.imod;
+                break;
+            }
+        }
+        const mi = imod orelse return null;
+        if (mi >= self.modules.len or self.modules[mi].stream == 0xffff) return null;
+        const m = self.modules[mi];
+        const ms = try self.msf.stream(self.a, m.stream);
+        defer mem.free(self.a, ms);
+        if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
+        var items: List(Local) = .{};
+        var in_proc = false;
+        var local_base: u8 = 0;
+        var param_base: u8 = 0;
+        var cur: ?usize = null; // 最近一个 S_LOCAL 在 items 里的位置（后面的范围记录属于它）
+        var cur_ok = false;
+        var at: usize = 4;
+        const sym_end = m.sym_bytes as usize;
+        while (at + 4 <= sym_end) {
+            const len = try u16_at(ms, at) as usize;
+            const kind = try u16_at(ms, at + 2);
+            if (len < 2 or at + 2 + len > sym_end) break;
+            const d = ms[at + 4 .. at + 2 + len];
+            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                if (in_proc) break; // 下一个函数了
+                if (d.len >= 35) {
+                    const code_size = try u32_at(d, 12);
+                    const code_off = try u32_at(d, 28);
+                    const seg = try u16_at(d, 32);
+                    in_proc = seg == isect and off >= code_off and off - code_off < code_size;
+                }
+            } else if (in_proc) {
+                if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
+                    const flags = try u32_at(d, 22);
+                    local_base = #trunc(u8, (flags >> 14) & 3);
+                    param_base = #trunc(u8, (flags >> 16) & 3);
+                } else if (kind == 0x113e and d.len >= 7) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
+                    const flags = try u16_at(d, 4);
+                    items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)) catch return error.out_of_memory, .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 }) catch return error.out_of_memory;
+                    cur = items.items.len - 1;
+                    cur_ok = false;
+                } else if (kind == 0x1142 and d.len >= 12 and cur != null and !cur_ok) { // S_DEFRANGE_FRAMEPOINTER_REL：偏移、范围
+                    const lo = try u32_at(d, 4);
+                    const rseg = try u16_at(d, 8);
+                    const rlen = try u16_at(d, 10) as u32;
+                    if (rseg == isect and off >= lo and off < lo + rlen) {
+                        const l = &items.items[cur.?];
+                        l.offset = #bit_cast(i32, try u32_at(d, 0));
+                        l.lo = lo;
+                        l.hi = lo + rlen;
+                        cur_ok = true;
+                    }
+                } else if (kind == 0x6) { // S_END：函数完了
+                    break;
+                }
+            }
+            at += 2 + len;
+        }
+        if (!in_proc) {
+            items.deinit(out);
+            return null;
+        }
+        // 只留有有效范围的（没有范围记录的是在寄存器里的、或者这个地址上已经死了的）
+        var keep: List(Local) = .{};
+        for (items.items) |l| {
+            if (l.hi != 0) keep.push(out, l) catch return error.out_of_memory;
+        }
+        items.deinit(out);
+        return .{ .items = keep.to_owned_slice(out) catch return error.out_of_memory, .local_base, .param_base };
+    }
+
+    // ---- 类型流（TPI）：类型的名字和大小
+    pub const TypeInfo = struct { name: []const u8, size: u32, kind: TypeKind, target: u32 = 0 };
+    pub const TypeKind = enum { signed, unsigned, float, boolean, pointer, aggregate, array, enumeration, other };
+
+    fn load_tpi(self: *Pdb) Error!void {
+        if (self.tpi != null) return;
+        const s = try self.msf.stream(self.a, 2);
+        errdefer mem.free(self.a, s);
+        if (s.len < 56) return error.bad_pdb;
+        const header = try u32_at(s, 4) as usize;
+        const begin = try u32_at(s, 8);
+        const end = try u32_at(s, 12);
+        const bytes = try u32_at(s, 16) as usize;
+        if (end < begin or header + bytes > s.len) return error.bad_pdb;
+        const idx = mem.alloc(self.a, u32, (end - begin) as usize) catch return error.out_of_memory;
+        var at = header;
+        var i: usize = 0;
+        while (i < idx.len and at + 4 <= header + bytes) : (i += 1) {
+            idx[i] = at as u32;
+            at += 2 + try u16_at(s, at) as usize;
+        }
+        self.tpi = s;
+        self.tpi_index = idx;
+        self.tpi_begin = begin;
+    }
+
+    // 数值叶子（LF_NUMERIC）：小于 0x8000 的就是值本身，否则是 0x8000+ 的类型码后跟值；返回（值，占的字节）
+    fn numeric(b: []const u8, at: usize) Error![2]u64 {
+        const v = try u16_at(b, at);
+        if (v < 0x8000) return .{ v as u64, 2 };
+        return switch (v) {
+            0x8000 => .{ b[at + 2] as u64, 3 },
+            0x8001 => .{ try u16_at(b, at + 2) as u64, 4 },
+            0x8002 => .{ try u16_at(b, at + 2) as u64, 4 },
+            0x8003 => .{ try u32_at(b, at + 2) as u64, 6 },
+            0x8004 => .{ try u32_at(b, at + 2) as u64, 6 },
+            0x8009 => .{ mem.read(u64, b[at + 2 ..].ptr, .little), 10 },
+            0x800a => .{ mem.read(u64, b[at + 2 ..].ptr, .little), 10 },
+            else => .{ 0, 2 },
+        };
+    }
+
+    // 类型号 → 名字、大小、种类（简单类型 < 0x1000 按编码算；记录从 TPI 读）。名字拷进 out
+    pub fn type_info(self: *Pdb, out: mem.Allocator, ti: u32) Error!TypeInfo {
+        if (ti < 0x1000) return simple_type(ti);
+        try self.load_tpi();
+        const s = self.tpi.?;
+        const idx = self.tpi_index.?;
+        if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return .{ .name = "?", .size = 0, .kind = .other };
+        const at = idx[(ti - self.tpi_begin) as usize] as usize;
+        const len = try u16_at(s, at) as usize;
+        const kind = try u16_at(s, at + 2);
+        const d = s[at + 4 .. at + 2 + len];
+        switch (kind) {
+            0x1001 => { // LF_MODIFIER：const / volatile 包着的类型
+                return self.type_info(out, try u32_at(d, 0));
+            },
+            0x1002 => { // LF_POINTER：目标类型、属性（大小在 13～18 位）
+                const attrs = try u32_at(d, 4);
+                const sz = (attrs >> 13) & 0x3f;
+                const target = try self.type_info(out, try u32_at(d, 0));
+                const nm = std_concat(out, "*", target.name) orelse return error.out_of_memory;
+                return .{ .name = nm, .size = if (sz == 0) 8 else sz, .kind = .pointer, .target = try u32_at(d, 0) };
+            },
+            0x1504, 0x1505 => { // LF_CLASS / LF_STRUCTURE：个数、属性、字段表、派生、虚表、大小、名字
+                const nv = try numeric(d, 16);
+                return .{ .name = mem.dupe(out, u8, cstr_at(d, 16 + nv[1] as usize)) catch return error.out_of_memory, .size = #trunc(u32, nv[0]), .kind = .aggregate };
+            },
+            0x1503 => { // LF_ARRAY：元素类型、下标类型、总字节数、名字
+                const nv = try numeric(d, 8);
+                return .{ .name = mem.dupe(out, u8, cstr_at(d, 8 + nv[1] as usize)) catch return error.out_of_memory, .size = #trunc(u32, nv[0]), .kind = .array, .target = try u32_at(d, 0) };
+            },
+            0x1507 => { // LF_ENUM：个数、属性、底层类型、字段表、名字
+                const under = try self.type_info(out, try u32_at(d, 4));
+                return .{ .name = mem.dupe(out, u8, cstr_at(d, 12)) catch return error.out_of_memory, .size = under.size, .kind = .enumeration, .target = try u32_at(d, 4) };
+            },
+            else => return .{ .name = "?", .size = 0, .kind = .other },
+        }
     }
 
     // 反向：函数名 → 地址（调试器下断点用）。name 要么和符号名一样，要么是符号名最后一段（"main" 对 "app.main"）；找不到是 null
@@ -432,6 +598,40 @@ pub const Pdb = struct {
         }
     }
 };
+
+fn std_concat(a: mem.Allocator, x: []const u8, y: []const u8) ?[]u8 {
+    const r = mem.alloc(a, u8, x.len + y.len) catch return null;
+    for (x, 0..) |c, i| r[i] = c;
+    for (y, 0..) |c, i| r[x.len + i] = c;
+    return r;
+}
+
+// 简单类型（类型号 < 0x1000）：低 8 位是种类、第 8～11 位是指针模式
+fn simple_type(ti: u32) Pdb.TypeInfo {
+    const mode = (ti >> 8) & 0xf;
+    if (mode != 0) return .{ .name = "*", .size = if (mode >= 6) 8 else 4, .kind = .pointer };
+    return switch (ti & 0xff) {
+        0x03 => .{ .name = "void", .size = 0, .kind = .other },
+        0x10, 0x68 => .{ .name = "i8", .size = 1, .kind = .signed },
+        0x20, 0x69 => .{ .name = "u8", .size = 1, .kind = .unsigned },
+        0x70 => .{ .name = "char", .size = 1, .kind = .unsigned },
+        0x11, 0x72 => .{ .name = "i16", .size = 2, .kind = .signed },
+        0x21, 0x73 => .{ .name = "u16", .size = 2, .kind = .unsigned },
+        0x12, 0x74 => .{ .name = "i32", .size = 4, .kind = .signed },
+        0x22, 0x75 => .{ .name = "u32", .size = 4, .kind = .unsigned },
+        0x13, 0x76 => .{ .name = "i64", .size = 8, .kind = .signed },
+        0x23, 0x77 => .{ .name = "u64", .size = 8, .kind = .unsigned },
+        0x40 => .{ .name = "f32", .size = 4, .kind = .float },
+        0x41 => .{ .name = "f64", .size = 8, .kind = .float },
+        0x30 => .{ .name = "bool", .size = 1, .kind = .boolean },
+        0x31 => .{ .name = "bool16", .size = 2, .kind = .boolean },
+        0x32 => .{ .name = "bool32", .size = 4, .kind = .boolean },
+        0x71 => .{ .name = "wchar", .size = 2, .kind = .unsigned },
+        0x7a => .{ .name = "u16", .size = 2, .kind = .unsigned },
+        0x7b => .{ .name = "u32", .size = 4, .kind = .unsigned },
+        else => .{ .name = "?", .size = 0, .kind = .other },
+    };
+}
 
 // info 流（流 1）里的命名流表：名字 → 流号（"/names" 是文件名的字符串表）
 fn named_stream(info: []const u8, name: []const u8) Error!?usize {

@@ -13,6 +13,7 @@ Linux 上 launch 返回 error.unsupported。
 *//
 
 import std.core.mem;
+import std.core.fmt;
 import std.core.collections.{List};
 import .sym.frame.{Frame};
 import .sym.pe;
@@ -182,6 +183,31 @@ pub const Debugger = struct {
         return out.to_owned_slice(a) catch return error.out_of_memory;
     }
 
+    // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、别的聚合类型给长度和前几个字节）
+    pub fn locals(self: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
+        if (self.image == null or self.pdb == null) return error.no_symbols;
+        const pc_now = try self.pc();
+        if (pc_now < self.base) return error.not_found;
+        const spot = self.image.?.locate(#trunc(u32, pc_now - self.base)) orelse return error.not_found;
+        const db = &self.pdb.?;
+        const found = (db.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
+        var vals: List(LocalValue) = .{};
+        for (found.items) |l| {
+            const base_kind = if (l.is_param) found.param_base else found.local_base;
+            const base_reg: Reg = switch (base_kind) {
+                1 => .rsp,
+                2 => .rbp,
+                else => return error.not_found, // 帧寄存器是 R13 或者没有：这一版不认
+            };
+            const base = try self.reg(base_reg);
+            const addr = base +% #bit_cast(u64, l.offset as i64);
+            const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
+            const bytes = os_read(self, out, addr, #min(ti.size, 4096) as usize) catch "";
+            vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(self, out, ti, bytes) }) catch return error.out_of_memory;
+        }
+        return vals.to_owned_slice(out) catch return error.out_of_memory;
+    }
+
     // 现在停在哪（函数、文件、行）
     pub fn location(self: *Debugger, out: mem.Allocator) ?Frame {
         return self.locate(out, self.pc() catch return null);
@@ -191,6 +217,61 @@ pub const Debugger = struct {
 fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.?));
     return os_mem_read(d, addr, buf);
+}
+
+pub const LocalValue = struct { name: []const u8, type_name: []const u8, is_param: bool, address: u64, text: []const u8 };
+
+fn le_u64(b: []const u8) u64 {
+    var v: u64 = 0;
+    for (b, 0..) |x, i| {
+        if (i >= 8) break;
+        v |= (x as u64) << #trunc(u6, i * 8);
+    }
+    return v;
+}
+
+fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, b: []const u8) []const u8 {
+    if (b.len == 0 and ti.size != 0) return "<unreadable>";
+    const empty = "?";
+    switch (ti.kind) {
+        .signed => {
+            const bits: u7 = #trunc(u7, b.len * 8);
+            var v = le_u64(b);
+            if (bits < 64 and bits > 0 and (v >> #trunc(u6, bits - 1)) & 1 == 1) v |= ~((1 as u64 << #trunc(u6, bits)) - 1);
+            return fmt.alloc_print(out, $"{#bit_cast(i64, v)}") catch empty;
+        },
+        .unsigned, .enumeration => return fmt.alloc_print(out, $"{le_u64(b)}") catch empty,
+        .boolean => return if (le_u64(b) != 0) "true" else "false",
+        .float => {
+            if (b.len == 4) return fmt.alloc_print(out, $"{#bit_cast(f32, #trunc(u32, le_u64(b)))}") catch empty;
+            if (b.len == 8) return fmt.alloc_print(out, $"{#bit_cast(f64, le_u64(b))}") catch empty;
+            return empty;
+        },
+        .pointer => return fmt.alloc_print(out, $"0x{le_u64(b):x}") catch empty,
+        .aggregate, .array, .other => {
+            // 切片 []T：{ ptr, len }。[]u8 当字符串读出来
+            if (ti.name.starts_with("[") and b.len == 16) {
+                const p = le_u64(b[0..8]);
+                const n = le_u64(b[8..16]);
+                if (ti.name.ends_with("]u8") or ti.name.ends_with("]const u8")) {
+                    const want = #min(n, 64) as usize;
+                    const more = if (n > 64) "..." else "";
+                    const s = os_read(d, out, p, want) catch "";
+                    if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"\"{s}\"{more} len={n}") catch empty;
+                }
+                return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}") catch empty;
+            }
+            var hex: List(u8) = .{};
+            const shown = #min(b.len, 16);
+            for (b[0..shown]) |x| {
+                const digits = "0123456789abcdef";
+                hex.push(out, digits[x >> 4]) catch return empty;
+                hex.push(out, digits[x & 15]) catch return empty;
+            }
+            const dots = if (b.len > 16) "..." else "";
+            return fmt.alloc_print(out, $"{b.len} bytes: {hex.items}{dots}") catch empty;
+        },
+    }
 }
 
 pub const Reg = enum { rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, rip, eflags };
@@ -220,8 +301,11 @@ import std.io;
 // 被调试的目标：下面的调试测试起这个测试程序自己、只跑这一个测试（名字片段 “目标程序里的函数”）
 @inline(.never)
 fn debuggee_marker(x: u32) u32 {
+    const tag: []const u8 = "dbg-tag";
+    const half: f64 = 2.5;
     const y = x + 1;
     const z = y * 2;
+    if (tag.len == 0 or half < 0) return 0;
     return z;
 }
 
@@ -258,9 +342,33 @@ test "调试器：函数断点、行断点、单步、退出码（Windows）" {
     _ = try d.step_line(a);
     const l1 = d.location(a).?.line;
     try #expect(l1 != l0);
+    // 再走三行：tag、half、y 都赋好了，停在 const z 那一行
+    _ = try d.step_line(a);
+    _ = try d.step_line(a);
     _ = try d.step_line(a);
     const l2 = d.location(a).?.line;
-    try #expect(l2 != l1);
+    try #expect(l2 > l1);
+    // 局部变量：停在 const y = x + 1 之后（单步两次后），x 是 1、y 是 2
+    const vars = try d.locals(a);
+    var found_x = false;
+    var found_y = false;
+    for (vars) |v| {
+        if (v.name == "x") {
+            found_x = true;
+            try #expect(v.is_param);
+            try #expect(v.text == "1");
+            try #expect(v.type_name == "u32");
+        }
+        if (v.name == "y") {
+            found_y = true;
+            try #expect(v.text == "2");
+        }
+    }
+    try #expect(found_x and found_y);
+    for (vars) |v| {
+        if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
+        if (v.name == "half") try #expect(v.text == "2.5");
+    }
     // 行断点：落在 return z 那一行（比 l2 还靠后的行）
     const rid = try d.break_line("debugger.bsl", l2 + 1);
     _ = rid;
