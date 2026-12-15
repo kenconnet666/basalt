@@ -40,10 +40,18 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugProcessStarter
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebuggerManager
-import com.jetbrains.cidr.ArchitectureType
-import com.jetbrains.cidr.execution.debugger.backend.DebuggerDriver
-import com.jetbrains.cidr.execution.debugger.backend.dap.DapDriverConfiguration
-import com.jetbrains.cidr.execution.debugger.backend.dap.DapRequestType
+import com.intellij.execution.ExecutionResult
+import com.intellij.openapi.util.Key
+import com.intellij.platform.dap.DapBreakpointsDescription
+import com.intellij.platform.dap.DapProcessStarter
+import com.intellij.platform.dap.DapStartRequest
+import com.intellij.platform.dap.DebugAdapterDescriptor
+import com.intellij.platform.dap.DebugAdapterId
+import com.intellij.platform.dap.DebugAdapterSupportProvider
+import com.intellij.platform.dap.connection.CommandLineDebugAdapterHandle
+import com.intellij.platform.dap.connection.DebugAdapterHandle
+import com.jetbrains.cidr.execution.debugger.breakpoints.CidrExceptionBreakpointType
+import com.jetbrains.cidr.execution.debugger.breakpoints.CidrLineBreakpointType
 import com.jetbrains.cidr.execution.Installer
 import com.jetbrains.cidr.execution.RunParameters
 import com.jetbrains.cidr.execution.TrivialInstaller
@@ -149,8 +157,16 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
             BasaltCommand.TEST -> if (config.testFilter.isNotEmpty()) cl.addParameter(config.testFilter) // 测试程序的参数是名字片段
             else -> if (config.programArgs.isNotBlank()) cl.addParameters(ParametersListUtil.parse(config.programArgs))
         }
-        val driver = tools?.adapter?.let { BasaltDapDriver(project, it) } ?: BasaltLLDBDriverConfiguration()
-        val parameters = BasaltDebugRunParameters(cl, driver, tools?.formatters?.takeIf { driver is BasaltLLDBDriverConfiguration })
+        if (tools?.adapter != null) {
+            environment.putUserData(adapterPath, tools.adapter)
+            // 程序由适配器在 launch 时启动。原来的 CommandLineState 会另起一个不受调试的进程。
+            val starter = DapProcessStarter(
+                environment, environment.executor, RunProfileState { _, _ -> null },
+                BasaltAdapterId, DapStartRequest.Launch, launchArguments(cl),
+            )
+            return XDebuggerManager.getInstance(project).newSessionBuilder(starter).environment(environment).startSession().runContentDescriptor
+        }
+        val parameters = BasaltDebugRunParameters(cl, tools?.formatters)
         val consoleBuilder = TextConsoleBuilderFactory.getInstance().createBuilder(project).apply { addFilter(BasaltLocationFilter(project)) }
         val starter = object : XDebugProcessStarter() {
             override fun start(session: XDebugSession): XDebugProcess =
@@ -165,28 +181,43 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
 
 // ---------------------------------------------------------------- CIDR 的调试进程
 
-/** 适配器命令和被调程序分开。参数保持数组形式，空参数和路径里的空白不会丢。 */
-class BasaltDapDriver(project: Project, private val adapter: String) :
-    DapDriverConfiguration(project, "basalt", false, false, DapRequestType.LAUNCH, false, false) {
-    override fun getDriverName() = "basalt"
-    override fun createDriverCommandLine(driver: DebuggerDriver, architecture: ArchitectureType) =
-        GeneralCommandLine(adapter, "dap").withCharset(StandardCharsets.UTF_8)
+// 平台公开的 DAP 扩展点。CIDR 的断点类型沿用现有的 .bsl 断点，适配器路径跟着每个启动会话走。
+private val adapterPath = Key.create<String>("basalt.dap.executable")
 
-    override fun getDapLaunchOptions(inferiorCmd: GeneralCommandLine): Map<String, Any> = buildMap {
-        put("program", inferiorCmd.exePath)
-        put("args", inferiorCmd.parametersList.list)
-        inferiorCmd.workDirectory?.let { put("cwd", it.absolutePath) }
-        if (inferiorCmd.environment.isNotEmpty()) put("env", inferiorCmd.environment)
-    }
+object BasaltAdapterId : DebugAdapterId("basalt", "basalt")
 
-    override fun isAttachSupported() = false
-    override fun getDapAttachOptions(pid: Int): Map<String, Any> = throw ExecutionException("basalt does not support attach")
-    override fun getDapAttachOptions(inferiorCmd: GeneralCommandLine): Map<String, Any> = throw ExecutionException("basalt does not support attach")
+class BasaltAdapterProvider : DebugAdapterSupportProvider<BasaltAdapterId> {
+    override val adapterId = BasaltAdapterId
+    override fun createDebugAdapterDescriptor(project: Project) = BasaltAdapter()
 }
 
-class BasaltDebugRunParameters(private val command: GeneralCommandLine, private val driver: DebuggerDriverConfiguration, val formatters: String?) : RunParameters() {
+class BasaltAdapter : DebugAdapterDescriptor<BasaltAdapterId>() {
+    override val id = BasaltAdapterId
+    override val breakpointsDescription = DapBreakpointsDescription(
+        CidrLineBreakpointType::class.java, CidrExceptionBreakpointType::class.java,
+    )
+
+    override suspend fun launchDebugAdapter(
+        environment: ExecutionEnvironment,
+        executionResult: ExecutionResult?,
+        sessionId: String,
+    ): DebugAdapterHandle {
+        val exe = environment.getUserData(adapterPath) ?: throw ExecutionException("basalt debug adapter not found")
+        return CommandLineDebugAdapterHandle(GeneralCommandLine(exe, "dap").withCharset(StandardCharsets.UTF_8))
+    }
+}
+
+// 参数保持数组形式，空参数和路径里的空白不会丢。
+internal fun launchArguments(inferiorCmd: GeneralCommandLine): Map<String, Any> = buildMap {
+    put("program", inferiorCmd.exePath)
+    put("args", inferiorCmd.parametersList.list)
+    inferiorCmd.workDirectory?.let { put("cwd", it.absolutePath) }
+    if (inferiorCmd.environment.isNotEmpty()) put("env", inferiorCmd.environment)
+}
+
+class BasaltDebugRunParameters(private val command: GeneralCommandLine, val formatters: String?) : RunParameters() {
     override fun getInstaller(): Installer = TrivialInstaller(command)
-    override fun getDebuggerDriverConfiguration(): DebuggerDriverConfiguration = driver
+    override fun getDebuggerDriverConfiguration(): DebuggerDriverConfiguration = BasaltLLDBDriverConfiguration()
     override fun getArchitectureId(): String? = null
 }
 

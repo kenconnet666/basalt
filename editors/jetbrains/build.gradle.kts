@@ -32,6 +32,7 @@ dependencies {
         bundledModule("intellij.spellchecker")
         // 原生调试器（CLion 自带的 Native Debugging Support）：调试的内容模块 basalt.debug 用（debug/BasaltDebug.kt）
         bundledModule("intellij.platform.debugger")
+        bundledModule("intellij.platform.dap")
         bundledPlugin("com.intellij.nativeDebug")
         // 测试结果视图（BasaltTestView.kt）：平台的测试控制台是单独的插件，事件用 TeamCity 的 service message 类
         bundledPlugin("com.intellij.platform.testRunner")

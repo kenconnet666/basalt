@@ -4,9 +4,10 @@
     <dependencies>
         <module name="intellij.platform.debugger"/>
         <module name="intellij.cidr.debugger.core"/>
-        <module name="intellij.cidr.debugger.dap"/>
+        <module name="intellij.platform.dap"/>
     </dependencies>
     <extensions defaultExtensionNs="com.intellij">
+        <platform.dap.debugAdapterSupportProvider implementation="basalt.intellij.debug.BasaltAdapterProvider"/>
         <programRunner id="BasaltDebugRunner" implementation="basalt.intellij.debug.BasaltDebugRunner"/>
     </extensions>
     <extensions defaultExtensionNs="cidr.debugger">
