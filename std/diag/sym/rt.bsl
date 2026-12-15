@@ -20,11 +20,11 @@ fn put(dst: [*]u8, cap: usize, s: []const u8) void {
 }
 
 // 调用方持有符号锁，帧表和字符串都只活到本次查询的 arena 释放。
-fn lookup(a: mem.Allocator, pc: usize) []const Frame {
+fn lookup(a: mem.Allocator, pc: usize) List(Frame) {
     if (global == null) global = Symbolizer.init(mem.c_allocator());
     var frames: List(Frame) = .{};
-    if (!global.?.lookup(a, pc, &frames)) return &.{};
-    return frames.items;
+    if (!global.?.lookup(a, pc, &frames)) frames.clear();
+    return frames;
 }
 
 // 一次读取该地址的全部内联层，最内层在前。返回实际写入数，零表示需要平台后备。
@@ -32,7 +32,9 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
     if (max == 0) return 0;
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
-    const frames = lookup(arena.allocator(), pc);
+    var found = lookup(arena.allocator(), pc);
+    defer found.deinit(arena.allocator());
+    const frames = found.items;
     const n = #min(frames.len, max as usize);
     for (frames[0..n], 0..) |f, i| {
         const dst = &out[i];
@@ -52,7 +54,9 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
 export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32) u32 {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
-    const frames = lookup(arena.allocator(), pc);
+    var found = lookup(arena.allocator(), pc);
+    defer found.deinit(arena.allocator());
+    const frames = found.items;
     if (frames.len == 0) return 0;
     const n = frames.len as u32;
     const f = frames[#min(idx, n - 1)];

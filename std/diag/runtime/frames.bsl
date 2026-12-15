@@ -72,7 +72,7 @@ pub const FrameInfo = struct {
 
     // 无 import 的宿主程序也能打栈，不能依赖 std.core 的字符串扩展方法。
     pub fn runtime(self: *const FrameInfo) bool {
-        return self.func[0..3] == "bs_";
+        return self.func[0] == 'b' and self.func[1] == 's' and self.func[2] == '_';
     }
 
     pub fn path(self: *const FrameInfo) []const u8 {
