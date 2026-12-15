@@ -386,6 +386,8 @@ static uint32_t bs_sym_bsl(void *pc, uint32_t idx, BsFrameInfo *out) {
 }
 #endif
 
+static void bs_trim_cwd(BsFrameInfo *out);
+
 static void bs_symbolize_locked(void *pc, BsFrameInfo *out) {
 #ifdef BS_SYM_BSL
     *out = (BsFrameInfo){ .func = "?" };
@@ -393,6 +395,10 @@ static void bs_symbolize_locked(void *pc, BsFrameInfo *out) {
 #else
     bs_symbolize_raw(pc, out);
 #endif
+    bs_trim_cwd(out);
+}
+
+static void bs_trim_cwd(BsFrameInfo *out) {
     static char cwd[512];
     static size_t cwd_len;
     if (!cwd_len) {
@@ -418,6 +424,23 @@ static void bs_symbolize(void *pc, BsFrameInfo *out) {
     bs_symbolize_locked(pc, out);
     bs_sym_release();
 }
+
+// 一个返回地址展开成几层帧（内联进来的函数各一层，最里面的在前）；没有内联信息的是一层。返回层数（最多 max）
+static uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
+    bs_sym_acquire();
+    bs_symbolize_locked(pc, &out[0]);
+    uint32_t n = 1;
+#ifdef BS_SYM_BSL
+    uint32_t total = bs_sym_bsl(pc, 0, &(BsFrameInfo){ 0 });
+    for (; n < total && n < max; n++) {
+        out[n] = (BsFrameInfo){ .func = "?" };
+        if (!bs_sym_bsl(pc, n, &out[n])) break;
+        bs_trim_cwd(&out[n]);
+    }
+#endif
+    bs_sym_release();
+    return n;
+}
 #ifdef _WIN32
 static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max);
 #endif
@@ -442,14 +465,21 @@ static _Thread_local bool bs_in_stack_trace;
 #endif
     bs_fprintf(stderr, "stack trace:\n");
     unsigned shown = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        BsFrameInfo f;
-        bs_symbolize(pcs[i], &f);
-        if (strncmp(f.func, "bs_", 3) == 0) continue;
-        if (f.line) bs_fprintf(stderr, "  #%u %s  %s:%d\n", shown, f.func, f.file, f.line);
-        else bs_fprintf(stderr, "  #%u %s\n", shown, f.func);
-        shown++;
-        if (strcmp(f.func, "main") == 0) break;
+    bool done = false;
+    for (uint32_t i = 0; i < n && !done; i++) {
+        BsFrameInfo fs[16];
+        uint32_t nf = bs_symbolize_frames(pcs[i], fs, 16);
+        for (uint32_t k = 0; k < nf; k++) {
+            BsFrameInfo *f = &fs[k];
+            if (strncmp(f->func, "bs_", 3) == 0) continue;
+            if (f->line) bs_fprintf(stderr, "  #%u %s  %s:%d\n", shown, f->func, f->file, f->line);
+            else bs_fprintf(stderr, "  #%u %s\n", shown, f->func);
+            shown++;
+            if (strcmp(f->func, "main") == 0) {
+                done = true;
+                break;
+            }
+        }
     }
     bs_in_stack_trace = false;
 }

@@ -21,10 +21,12 @@ fn read_all(a: mem.Allocator, wpath: [*]const u16) ?[]u8 {
     if (h == -1) return null;
     defer _ = CloseHandle(h);
     var out: List(u8) = .{};
-    var buf: [65536]u8 = undefined;
+    // 缓冲区放堆上：panic 可能发生在小栈的协程里（栈上放不下大数组）
+    const buf = mem.alloc(a, u8, 65536) catch return null;
+    defer mem.free(a, buf);
     while (true) {
         var got: u32 = 0;
-        if (ReadFile(h, &buf, buf.len as u32, &got, null) == 0) {
+        if (ReadFile(h, buf.ptr, 65536, &got, null) == 0) {
             out.deinit(a);
             return null;
         }
@@ -39,18 +41,20 @@ fn read_all(a: mem.Allocator, wpath: [*]const u16) ?[]u8 {
 
 // 正在跑的这个程序的映像文件的全部字节
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
-    var w: [32768]u16 = undefined;
-    const n = GetModuleFileNameW(null, &w, w.len as u32);
-    if (n == 0 or n >= w.len) return null;
+    const w = mem.alloc(a, u16, 32768) catch return null;
+    defer mem.free(a, w);
+    const n = GetModuleFileNameW(null, w.ptr, 32768);
+    if (n == 0 or n >= 32768) return null;
     w[n as usize] = 0;
-    return read_all(a, &w);
+    return read_all(a, w.ptr);
 }
 
 // 一个文件（UTF-8 的路径）的全部字节
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    var w: [32768]u16 = undefined;
-    const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, &w, (w.len - 1) as i32);
+    const w = mem.alloc(a, u16, 32768) catch return null;
+    defer mem.free(a, w);
+    const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, w.ptr, 32767);
     if (n <= 0) return null;
     w[n as usize] = 0;
-    return read_all(a, &w);
+    return read_all(a, w.ptr);
 }

@@ -26,9 +26,10 @@ pub fn os_main_base() ?u64 {
 
 fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
     var out: List(u8) = .{};
-    var buf: [65536]u8 = undefined;
+    const buf = mem.alloc(a, u8, 65536) catch return null; // 堆上：panic 可能发生在小栈的协程里
+    defer mem.free(a, buf);
     while (true) {
-        const n = read(fd, &buf, buf.len);
+        const n = read(fd, buf.ptr, 65536);
         if (n < 0) {
             out.deinit(a);
             return null;
@@ -51,17 +52,18 @@ fn read_z(a: mem.Allocator, z: [*:0]const u8) ?[]u8 {
 }
 
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
-    var path: [4096]u8 = undefined;
-    const n = readlink("/proc/self/exe", &path, path.len - 1);
+    const path = mem.alloc(a, u8, 4096) catch return null;
+    defer mem.free(a, path);
+    const n = readlink("/proc/self/exe", path.ptr, 4095);
     if (n <= 0) return null;
     path[n as usize] = 0;
-    return read_z(a, &path);
+    return read_z(a, path.ptr as [*:0]const u8);
 }
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
-    var z: [4096]u8 = undefined;
-    if (path.len >= z.len) return null;
+    const z = mem.alloc(a, u8, path.len + 1) catch return null;
+    defer mem.free(a, z);
     for (path, 0..) |c, i| z[i] = c;
     z[path.len] = 0;
-    return read_z(a, &z);
+    return read_z(a, z.ptr as [*:0]const u8);
 }
