@@ -37,7 +37,7 @@
 2. **macOS 的调试器**：Mach 接口（`task_for_pid`、`mach_vm_read_overwrite` / `mach_vm_write`、`thread_get_state` / `thread_set_state`、异常端口接断点），权限见第 1 节的探路；符号侧已通。做的时候在 PR #25 这个分支上推一次让 macOS 机器验证一次。
 3. **CodeView / PDB 写出**（“C 层”的另一半）：只有 DWARF 写出。参考 `C:\code\refs\llvm-project\llvm\lib\DebugInfo\PDB\Native`（`PDBFileBuilder`、`DbiStreamBuilder`、`TpiStreamBuilder`）、`raddebugger/src/linker`、`microsoft-pdb`；对拍工具 `llvm-pdbutil dump`。
 4. **DWARF 写出接进编译器**：还缺联合、函数类型、内联、词法块、`.debug_aranges`、重定位（链接后才知道地址）。接进去的前提是第 5 节的“后端接口”，否则只能和 DIBuilder 并存。
-5. 调试器的小缺口：寄存器里的变量（现在只认相对 RBP / RSP）、Linux 的全线程暂停（现在事件的线程停着，别的线程接着跑；对运行中的线程改调试寄存器会失败）、表达式求值、ARM64、`.eh_frame` 里用表达式的帧（PLT）和 `.eh_frame_hdr` 二分查找。
+5. 调试器的小缺口：寄存器里的变量（现在只认相对 RBP / RSP）、表达式求值、ARM64、`.eh_frame` 里用表达式的帧（PLT）和 `.eh_frame_hdr` 二分查找。
 6. 符号化的缺口：只符号化主映像（不认 DLL / .so）、没有 PDB 的 `S_INLINESITE`、没有 ELF 的 `.symtab` 兜底、Mach-O 的通用二进制（fat）不认；Linux 的栈抓取仍用 libbacktrace（只有符号化是自己的）。
 7. natvis：展开元素没验证（minidump 只带栈，堆上的内容不在里面）。
 

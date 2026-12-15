@@ -361,7 +361,7 @@ const Session = struct {
         };
         if (ctrl.adjust and ev == .paused) return;
         ctrl.adjust = false;
-        var stop = Body{ .thread_id = d.event_tid, .all_threads_stopped = false };
+        var stop = Body{ .thread_id = d.event_tid, .all_threads_stopped = true };
         switch (ev) {
             .exited => |code| {
                 self.close();

@@ -16,6 +16,7 @@ extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;
 extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
+extern fn tgkill(group: i32, tid: i32, sig: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn _exit(code: i32) void;
 extern fn setpgid(pid: i32, pgid: i32) i32;
@@ -326,12 +327,86 @@ pub fn os_interrupt(d: *Debugger) bool {
     return kill(d.pid as i32, 19) == 0;
 }
 
+fn remove_tid(ids: *List(u32), tid: u32) bool {
+    for (ids.items, 0..) |id, i| {
+        if (id == tid) {
+            _ = ids.swap_remove(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+fn wait_thread(tid: i32, status: *i32) i32 {
+    while (true) {
+        const got = waitpid(tid, status, wall);
+        if (got >= 0 or posix.errno() != 4) return got;
+    }
+}
+
+// 和 Delve 一样，给每个其他线程单独发 SIGSTOP，在信号交给目标以前截住。
+// 先收齐再撤 int3，否则工作线程会穿过临时还原的断点。撞上真实事件时保存现场，不能吞掉它。
+fn park_peers(d: *Debugger) DebugError!void {
+    var i: usize = 0;
+    while (i < d.tids.items.len) {
+        const id = d.tids.items[i];
+        var held = id == d.tid;
+        for (d.parked.items) |t| held = held or t == id;
+        for (d.delayed.items) |s| held = held or s.tid == id;
+        if (held) {
+            i += 1;
+            continue;
+        }
+        var fresh = false;
+        for (d.fresh_tids.items) |t| fresh = fresh or t == id;
+        var sent = false;
+        for (d.stop_sent.items) |t| sent = sent or t == id;
+        if (!fresh and !sent) {
+            if (tgkill(d.pid as i32, id as i32, 19) == 0) {
+                d.stop_sent.push(d.a, id) catch return error.out_of_memory;
+            } else if (posix.errno() != 3) return error.system_error;
+        }
+        var status: i32 = 0;
+        const got = wait_thread(id as i32, &status);
+        if (got < 0 and posix.errno() != 10) return error.system_error;
+        if (got < 0 or (status & 0xff) != 0x7f) {
+            _ = remove_tid(&d.fresh_tids, id);
+            _ = remove_tid(&d.stop_sent, id);
+            _ = d.tids.swap_remove(i);
+            continue;
+        }
+        if ((status >> 8) & 0xff == 19) {
+            _ = remove_tid(&d.stop_sent, id);
+            if (remove_tid(&d.fresh_tids, id)) {
+                for (d.watches.items) |w| try set_watch_thread(id as i32, w, true);
+            }
+            d.parked.push(d.a, id) catch return error.out_of_memory;
+        } else {
+            d.delayed.push(d.a, .{ .tid = id, .status }) catch return error.out_of_memory;
+        }
+        i += 1;
+    }
+}
+
+fn release_peers(d: *Debugger) DebugError!void {
+    while (d.parked.pop()) |id| {
+        if (ptrace(pt_cont, id as i32, 0, 0) != 0 and posix.errno() != 3) return error.system_error;
+    }
+}
+
 // 等子进程的下一次停下，翻成事件。single：这是单步请求之后
 fn wait_event(d: *Debugger, single: bool) DebugError!Event {
     var status: i32 = 0;
     var tid: i32 = 0;
     wait: while (true) {
-        tid = waitpid(0 - (d.pid as i32), &status, wall);
+        if (!single and d.delayed.items.len != 0) {
+            const saved = d.delayed.remove(0);
+            tid = saved.tid as i32;
+            status = saved.status;
+        } else {
+            // 越过 int3 时只等当前线程。新线程的初始停顿可能先于父线程的 clone 事件到，不能提前放它跑过断点。
+            tid = wait_thread(if (single) d.tid as i32 else 0 - (d.pid as i32), &status);
+        }
         if (tid < 0) return error.system_error;
         const low = status & 0x7f;
         if (low == 0 or (status & 0xff) != 0x7f) { // 有线程退出了
@@ -340,12 +415,9 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
                 if (low == 0) return .{ .exited = #trunc(u32, (status >> 8) & 0xff) };
                 return .{ .exited = 128 + #trunc(u32, low) };
             }
-            for (d.tids.items, 0..) |t, i| {
-                if (t == tid as u32) {
-                    _ = d.tids.swap_remove(i);
-                    break;
-                }
-            }
+            _ = remove_tid(&d.tids, tid as u32);
+            _ = remove_tid(&d.stop_sent, tid as u32);
+            _ = remove_tid(&d.fresh_tids, tid as u32);
             continue;
         }
         const sig_here = #trunc(u32, (status >> 8) & 0xff);
@@ -360,6 +432,11 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
                 d.tids.push(d.a, nt) catch return error.out_of_memory;
                 d.fresh_tids.push(d.a, nt) catch return error.out_of_memory; // 它的初始 SIGSTOP 还没到
                 for (d.watches.items) |w| set_watch_thread(nt as i32, w, true) catch {};
+            }
+            if (single) {
+                d.tid = tid as u32;
+                try park_peers(d);
+                return .stepped;
             }
             _ = ptrace(pt_cont, tid, 0, 0);
             continue;
@@ -376,12 +453,18 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             for (d.fresh_tids.items, 0..) |t, i| {
                 if (t == tid as u32) {
                     _ = d.fresh_tids.swap_remove(i);
+                    for (d.watches.items) |w| try set_watch_thread(tid, w, true);
                     _ = ptrace(pt_cont, tid, 0, 0);
                     continue :wait;
                 }
             }
         }
-        d.tid = tid as u32; // 事件属于这个线程：之后读寄存器、继续都对着它
+        if (sig_here == 19 and remove_tid(&d.stop_sent, tid as u32)) {
+            if (ptrace(if (single) pt_singlestep else pt_cont, tid, 0, 0) != 0) return error.system_error;
+            continue;
+        }
+        d.tid = tid as u32;
+        try park_peers(d);
         if (sig_here == 19 and #atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
         const sig = sig_here;
         var regs: [27]u64 = undefined;
@@ -440,6 +523,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
         return try wait_event(d, true);
     }
+    try release_peers(d);
     if (ptrace(pt_cont, d.tid as i32, 0, sig) != 0) return error.system_error;
     return try wait_event(d, false);
 }
@@ -647,8 +731,8 @@ const dr_base: u64 = 848;
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
     if (posix.darwin) return error.unsupported;
     try set_watch_thread(d.tid as i32, w, on); // 停着的这个线程必须成功
-    for (d.tids.items) |t| { // 别的线程多半在跑（ptrace 要求被跟踪的线程停着才能改调试寄存器）：能设的设，设不了的就只盯这一个线程
-        if (t != d.tid) set_watch_thread(t as i32, w, on) catch {};
+    for (d.tids.items) |t| {
+        if (t != d.tid) try set_watch_thread(t as i32, w, on);
     }
 }
 

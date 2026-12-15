@@ -63,6 +63,8 @@ pub const StackFrame = struct {
     }
 };
 
+pub const ThreadStop = struct { tid: u32, status: i32 };
+
 pub const Debugger = struct {
     a: mem.Allocator,
     // 平台的句柄（os 文件里填）
@@ -76,6 +78,9 @@ pub const Debugger = struct {
     main_tid: u32 = 0,
     tids: List(u32) = .{}, // 进程里现在的线程
     fresh_tids: List(u32) = .{}, // Linux：clone 事件到了、初始的 SIGSTOP 还没到的新线程
+    parked: List(u32) = .{}, // 其他暂停的线程（Linux 停下检查时、Windows 临时移除断点时）
+    delayed: List(ThreadStop) = .{}, // 收其他线程时遇到的真实断点、信号和线程事件
+    stop_sent: List(u32) = .{}, // 发出暂停后，先撞上真实事件的线程还会再收到一次 SIGSTOP
     thandles: List(isize) = .{}, // Windows：和 tids 一一对应的线程句柄
     loader_pending: bool = true, // 系统在程序入口前给的第一个断点还没遇到
     base: u64 = 0, // 主映像的加载地址
@@ -118,6 +123,9 @@ pub const Debugger = struct {
         self.tids.deinit(self.a);
         self.thandles.deinit(self.a);
         self.fresh_tids.deinit(self.a);
+        self.parked.deinit(self.a);
+        self.delayed.deinit(self.a);
+        self.stop_sent.deinit(self.a);
         self.eh_mods.deinit(self.a);
         for (self.mods.items) |*m| m.deinit(self.a);
         self.mods.deinit(self.a);
@@ -653,6 +661,47 @@ fn run_in_thread() !void {
     try #expect(r == 13);
 }
 
+fn repeat_marker(seed: u32) u32 {
+    var sum: u32 = 0;
+    for (0..6) |i| sum += debuggee_thread(seed + i as u32);
+    return sum;
+}
+
+test "并发断点目标 parallel marker fixture" {
+    var first = try thread.spawn(testing.allocator(), .{}, repeat_marker, .{1 as u32});
+    defer first.deinit();
+    var second = try thread.spawn(testing.allocator(), .{}, repeat_marker, .{11 as u32});
+    defer second.deinit();
+    try #expect(first.join() == 69);
+    try #expect(second.join() == 249);
+}
+
+test "调试器：两个线程重复经过同一断点不漏报" {
+    if (posix.darwin) return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).?;
+    var d = try launch(a, me, "parallel marker fixture");
+    defer d.deinit();
+    const id = try d.break_function_body("debuggee_thread");
+    var seen: u32 = 0;
+    for (0..12) |_| {
+        const ev = try d.resume();
+        try #expect(ev == .breakpoint and ev.breakpoint == id);
+        for (try d.locals(a)) |v| {
+            if (v.name == "x") {
+                const x = try fmt.parse_int(u32, v.text, 10);
+                try #expect(x <= 16);
+                seen |= (1 as u32) << #trunc(u5, x);
+            }
+        }
+    }
+    try #expect(seen == 0x1f87e);
+    const end = try d.resume();
+    try #expect(end == .exited and end.exited == 0);
+}
+
 test "debuggee target functions" {
     try run_in_thread();
     try #expect(debuggee_three(5) == 16);
@@ -858,6 +907,9 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
     const worker = d.current_thread();
     try d.select_thread(d.main_tid);
     try #expect(d.current_thread() == d.main_tid);
+    // 主线程在等工作线程。即使在 Linux 上也必须能读它，而非只有线程号。
+    try #expect((try d.pc()) != 0);
+    try #expect((try d.backtrace(a, 8)).len != 0);
     try d.select_thread(worker);
     try #expect(d.current_thread() == worker);
     d.clear_break(id);

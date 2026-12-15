@@ -13,6 +13,9 @@ extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32
 extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *isize, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
 extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
+extern fn GetLastError() u32;
+extern fn SuspendThread(h: isize) u32;
+extern fn ResumeThread(h: isize) u32;
 extern fn DebugBreakProcess(h: isize) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
 extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
@@ -300,6 +303,26 @@ pub fn os_interrupt(d: *Debugger) bool {
     return DebugBreakProcess(d.process) != 0;
 }
 
+// ContinueDebugEvent 会放行进程里所有线程。越过 int3 时，其他线程必须等到恢复断点后才能继续。
+fn park_thread(d: *Debugger, id: u32, h: isize) DebugError!void {
+    d.parked.push(d.a, id) catch return error.out_of_memory;
+    if (SuspendThread(h) == 0xffffffff) {
+        const last = GetLastError();
+        _ = d.parked.pop();
+        // 调试事件给的句柄自带挂起权限。线程已进入退出流程、EXIT_THREAD 还在排队时系统也会报拒绝访问。
+        if (last == 5) return;
+        return error.system_error;
+    }
+}
+
+fn release_peers(d: *Debugger) void {
+    while (d.parked.pop()) |id| {
+        for (d.tids.items, 0..) |t, i| {
+            if (id == t) _ = ResumeThread(d.thandles.items[i]);
+        }
+    }
+}
+
 // 继续（single 为真时只走一条指令）直到有要告诉调用方的事件
 pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.done) return error.bad_state;
@@ -318,7 +341,13 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         os_remove(d, bp);
         try set_rip(d, thread_handle(d), bp.addr, true);
         d.stepping_over = bp.id;
-        const ev = try wait_for(d, status);
+        const ev = block: {
+            defer release_peers(d);
+            for (d.tids.items, 0..) |t, i| {
+                if (t != d.tid) try park_thread(d, t, d.thandles.items[i]);
+            }
+            break :block try wait_for(d, status);
+        };
         status = dbg_continue;
         if (d.stepping_over) |_| {} // wait_for 里处理了单步异常、重新插回
         if (single) return ev;
@@ -351,6 +380,11 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 return .{ .exited = rd32(&ev, 16) };
             },
             ev_exception => {
+                // 另一线程在挂起前也可能已经撞上同一断点。先完成当前线程的单步，恢复后系统会重发这个事件。
+                if (d.stepping_over != null and d.tid != d.event_tid) {
+                    status = 0x40010001; // DBG_REPLY_LATER
+                    continue;
+                }
                 const code = rd32(&ev, 16);
                 const addr = rd64(&ev, 16 + 16);
                 const first_chance = rd32(&ev, 16 + 152) != 0;
@@ -372,14 +406,13 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     return .{ .exception = .{ .code, .address = addr, .first_chance } };
                 }
                 if (code == exc_single_step) {
-                    if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
                     if (d.stepping_over) |id| { // 越过断点：插回去
                         d.stepping_over = null;
                         for (d.bps.items) |*b| {
                             if (b.id == id) try os_insert(d, b);
                         }
-                        return .stepped;
                     }
+                    if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
                     return .stepped;
                 }
                 d.pending_exception = true;
@@ -389,6 +422,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 const tid = rd32(&ev, 8);
                 d.tids.push(d.a, tid) catch return error.out_of_memory;
                 d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16))) catch return error.out_of_memory;
+                if (d.stepping_over != null) try park_thread(d, tid, d.thandles.items[^1]);
                 const was = d.tid;
                 d.tid = tid;
                 for (d.watches.items) |w| set_watch_thread(d, w, true, d.thandles.items[^1]) catch {}; // 新线程也要盯着
