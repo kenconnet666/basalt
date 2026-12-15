@@ -2156,21 +2156,7 @@ int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size
     return 0;
 }
 
-// ---------------------------------------------------------------- 计时（测试和基准的运行器用：std.core.diag.runner / bench）
-
-uint64_t bs_now_ns(void) {
-#ifdef _WIN32
-    static LARGE_INTEGER freq;
-    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return (uint64_t)((double)t.QuadPart * 1e9 / (double)freq.QuadPart);
-#else
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
-#endif
-}
+// ---------------------------------------------------------------- 测试断言
 
 static bs_err bs_expect_failed(bs_err code, const char *file, int line, const char *text, const char *left, const char *op, const char *right) {
     if (left) bs_printf("%s:%d: #expect(%s) failed: left %s, right %s (%s)\n", file, line, text, left, right, op);

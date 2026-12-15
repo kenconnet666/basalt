@@ -124,7 +124,6 @@ const panicked_bit: u32 = 1;
 extern fn bs_test_init() void;
 extern fn bs_test_call(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) u32;
 extern fn bs_debugger_present() bool;
-extern fn bs_now_ns() u64;
 extern fn bs_capture_begin() void;
 extern fn bs_capture_end(len: *usize) ?[*]u8;
 extern fn bs_capture_free(p: ?[*]u8) void;
@@ -190,11 +189,12 @@ const Runner = struct {
         bs_capture_begin();
         current_test = j.name[0..j.name.len];
         snapshots_taken = 0;
-        const t0 = bs_now_ns();
+        // 运行器和看门狗共用真实时钟，测试内的 SimIo 可能临时接管 Instant.now()。
+        const t0 = time.monotonic_ns();
         #atomic_store(&j.started, t0, .release);
         var err: u16 = 0;
         const status = bs_test_call(j.t, j.name.ptr, j.which, if (j.data.len > 0) j.data.ptr else null, j.data.len, &err);
-        j.ms = ((bs_now_ns() - t0) as f64) / 1e6;
+        j.ms = ((time.monotonic_ns() - t0) as f64) / 1e6;
         j.out = Captured.take();
         j.ok = status == 0 and err == 0;
         // 返回了错误：打错误名和错误返回追踪（追踪是按线程的，要在这个线程上打）；#expect 失败已经打过了
@@ -247,7 +247,7 @@ const Runner = struct {
             var naps: u32 = 0; // 每 20 ms 看一下要不要停（测试都跑完时不多等），每 500 ms 扫一遍
             while (naps < 25 and !#atomic_load(&self.stop, .acquire)) : (naps += 1) thread.sleep(time.Duration.from_ms(20));
             if (naps < 25) return;
-            const now = bs_now_ns();
+            const now = time.monotonic_ns();
             var g = self.mu.lock();
             defer g.deinit();
             for (self.jobs) |*j| {

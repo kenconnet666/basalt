@@ -12,6 +12,7 @@ basalt bench 的运行器（docs/build.md 第 3 节）：生成的 main 调这�
 *//
 
 import std.core.mem;
+import std.core.time.{monotonic_ns};
 import std.io;
 import std.io.process;
 import std.core.c;
@@ -21,8 +22,6 @@ import std.core.collections.{List};
 import std.core.sort;
 import std.diag.runner.{Test, selected};
 import std.diag.test_tags.{TagFilter};
-
-extern fn bs_now_ns() u64;
 
 // 一个基准的结果（也是基线文件里的一项）；时间都是一次多少纳秒
 pub const Result = struct {
@@ -129,10 +128,10 @@ fn measure(al: mem.Allocator, name: []const u8, f: Bench, budget: u64) Result {
 
 // 连着跑 n 次的纳秒数（返回的错误不管：预热时查过了）
 fn time(f: Bench, n: u64) u64 {
-    const t0 = bs_now_ns();
+    const t0 = monotonic_ns();
     var k: u64 = 0;
     while (k < n) : (k += 1) f() catch {};
-    return bs_now_ns() - t0;
+    return monotonic_ns() - t0;
 }
 
 fn stats(al: mem.Allocator, name: []const u8, xs: []f64, each: u64) Result {

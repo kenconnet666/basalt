@@ -46,7 +46,7 @@ pub const Instant = struct {
 
     pub fn now() Instant {
         if (virtual_clock) |c| return .{ .ns = c.* };
-        return .{ .ns = mono_ns() };
+        return .{ .ns = monotonic_ns() };
     }
     // 从 earlier 到 self 过了多久（earlier 更晚时是 0）
     pub fn since(self: Instant, earlier: Instant) Duration {
@@ -560,13 +560,23 @@ fn floor_div(a: i64, b: i64) i64 {
     return if (a % b != 0 and (a < 0) != (b < 0)) q - 1 else q;
 }
 
-fn mono_ns() u64 {
+// 系统单调时钟，始终取实际耗时。一般代码用 Instant.now()，让模拟测试可以控制时间。
+pub fn monotonic_ns() u64 {
     return clock_monotonic_ns(); // 按系统：clock.windows.bsl、clock.bsl
 }
 
 // 墙上时间（1970 年起的秒）
 fn unix_now() i64 {
     return clock_unix_seconds();
+}
+
+test "模拟时间只影响 Instant，运行器仍能读取系统时钟" {
+    const saved = virtual_clock;
+    defer virtual_clock = saved;
+    const fake: u64 = 0xffffffffffffffff;
+    virtual_clock = &fake;
+    try #expect(Instant.now().ns == fake);
+    try #expect(monotonic_ns() != fake);
 }
 
 test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不对的是 null" {
