@@ -114,3 +114,47 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 在 [总计划](plan.md) 对应行记明变更、测试平台、基准条件、剩余限制及决定来源。跨平台工作按 [编译器约定](compiler.md) 在独立工作树做。
 本地先跑针对性检查，阶段结束用 `ci.ps1 -Worktree` 验证提交；有未提交改动时用 `-Snapshot`，提交前比较树。同步分支时先合入主线，本地能力范围内验证后再合回，真机 CI 结果另记，排队不阻塞其他工作。
 后端参考源码和可复现的对照实验见 [编译器实现参考](backend-references.md)。
+
+## 6. 宿主运行时的链接清单
+
+以 `selfhost/main.bsl` 为输入，分别用 [发布种子](../tools/seed.txt)（`seed-2026-12-14c`）和本仓库生成的编译器编译同一份源码、同一份 std。只读链接前的目标文件。这样能区分编译器直接生成的定义、从 std 带入的定义和仍要由 C 补齐的符号。旧种子列描述它编出第一级时的需求，不代表种子程序本身的导入表。
+
+每格左侧是 Windows x64，右侧是 Linux x86_64 glibc。D 表示目标文件中有定义，U 表示只有未解析的外部引用，— 表示这次自举没有出现。表中模块名省略 `std.` 前缀。Windows 上也可能发出 POSIX 兼容入口的空实现。调试器、测试、模糊测试、无标准库和其他目标要另测；单有链接名不能证明调用约定、布局和运行行为。
+
+| 用途 | 链接名 | 发布种子 | 当前编译器 | 调用方、目标和异常上下文 |
+|---|---|---|---|---|
+| 系统块 | `bs_sys_alloc`、`bs_sys_free` | D/D | D/D | `core.mem.system`，通用堆、测试分配和 C ABI。分配失败返回空指针，高对齐释放要配对 |
+| 测试块 | `bs_test_alloc_state`、`bs_test_alloc`、`bs_test_resize`、`bs_test_free` | U/U | U/U | `core.testing` → C，每个测试的线程局部状态，泄漏、错误释放、panic 回收 |
+| 协程栈 | `bs_stack_alloc`、`bs_stack_free`、`bs_ctx_make`、`bs_ctx_switch` | U/U | U/U | `core.co` → C，保护页和 ABI 寄存器，切换过程不分配 |
+| 栈恢复 | `bs_co_after_panic` | D/D | D/D | C → `core.co`，没有协程时由 C 的弱定义兜底，测试接住 panic 后清理协程状态 |
+| panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
+| 终止 | `bs_panic` | U/U | U/U | 诊断或生成的代码 → C，允许测试恢复，普通程序不返回 |
+| 启动 | `bs_rt_init`、`bs_thread_init`、`bs_thread_exit` | U/U | U/U | 入口或线程边界 → C，主线程和工作线程各自初始化、退出 |
+| 环境 | `bs_rt_args`、`bs_environ` | —/U | —/U | `io.process` → C，POSIX 宿主的进程参数和环境表，Windows 走系统接口 |
+| 诊断 | `bs_print_async_stack`、`bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程、异步帧和重新进入的输出回调 |
+| 符号化 | `bs_symbolize` | U/U | U/U | 异步帧及泄漏位置 → C，与 `BsFrameInfo` 共用布局 |
+| 反向查询 | `bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，C 运行时按编译开关调用，崩溃时不可递归展开 |
+| 测试入口 | `bs_test_main` | D/D | D/D | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
+| 测试边界 | `bs_test_init`、`bs_test_call`、`bs_debugger_present` | U/U | U/U | `diag.runner` → C，固定测试种子、捕获 panic、调试器存在时串行执行 |
+| 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | U/U | U/U | `diag.runner`、`io` → C，线程局部捕获优先于进程接收器，释放返回的缓冲 |
+| 标准流 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr`、`bs_read_stdin` | U/U | U/U | `io`、`diag.runtime` → C，错误输出先刷新标准输出，读入要处理中断 |
+| 目标能力 | `bs_cpu_has_arm` | —/— | —/— | ARM 特性内建 → C，x86_64 自举不能覆盖 ARM 目标的分派 |
+| 模糊测试 | `bs_fuzz_init`、`bs_fuzz_one` | —/— | —/— | 生成的模糊测试入口 → C，逐份输入重置错误状态、检查泄漏 |
+| 断言停点 | `bs_stop_in_debugger` | —/— | U/U | `diag.expect` → C，断言失败时停下，当前编译器额外引用 |
+| 断言 | `bs_expect`、`bs_expect_i64`、`bs_expect_u64`、`bs_expect_f64`、`bs_expect_bool`、`bs_expect_str`、`bs_expect_ptr`、`bs_expect_error_cmp`、`bs_expect_error` | —/— | D/D | 生成的断言 → `diag.expect`，当前编译器额外定义，输出和错误号共用同一 ABI |
+| POSIX 文件 | `bs_stat_path`、`bs_touch_path`、`bs_dir_open`、`bs_dir_next`、`bs_dir_close`、`bs_mmap`、`bs_pread`、`bs_pwrite` | D/D | D/D | `sys.posix`，文件元数据、目录流、映射和偏移读写，保留 errno |
+| 睡眠 | `bs_sleep_ns` | D/D | D/D | `thread`、`io` → `sys.posix`，按剩余时长重试 |
+| 时钟 | `bs_monotonic_ns`、`bs_unix_time` | —/D | —/D | `core.time` 的 POSIX 实现，单调时钟与墙上时间分离 |
+| 本地时差 | `bs_local_offset` | —/— | —/— | `core.time` 的 POSIX 实现，time64 和夏令时由 `run/time64` 单验 |
+| 字节哈希 | `bs_hash_bytes` | D/D | D/D | 哈希内建 → `core.hash.rapid`，读取当前进程的种子 |
+| 哈希种子 | `bs_hash_seed` | U/U | U/U | `core.hash.rapid` → C 全局量，进程随机初始化，测试与模糊测试固定 |
+| 错误名 | `bs_debug_error_names` | D/D | D/D | 代码生成器给调试器的全局数据，平台的符号节类别可以不同 |
+
+对照方法见 [检查脚本](../tools/check_runtime_abi.py)。在仓库根目录将 `BASALT_HOME` 指到当前目录、`BASALT_STD` 指到 `std/core`，两次分别运行 `<编译器> build selfhost/main.bsl --objects=<空目录>`，不加发布或测试选项。再按宿主把两份目录传给脚本。只有名称覆盖检查时不传参数。
+
+```text
+python tools/check_runtime_abi.py --target windows --seed build/runtime-abi/win-seed --current build/runtime-abi/win-local
+python3 tools/check_runtime_abi.py --target linux --seed build/runtime-abi/linux-seed --current build/runtime-abi/linux-local
+```
+
+当前编译器会为普通辅助函数里的断言引入 `diag.expect`，例如 `selfhost/commands/rewrite.bsl` 的 `run_fix`。由语法标记触发，发生在删除未调用的函数之前。测试块仍按测试构建过滤。不同阶段的定义差异由上表逐项保留，替换运行时入口要同时复核两列。
