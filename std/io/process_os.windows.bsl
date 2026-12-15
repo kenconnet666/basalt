@@ -98,7 +98,7 @@ pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
     if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
     var long: [1024]u16 = undefined;
     var p = long_form(w[0..n], &long);
-    if (p.len > 1 and (p[^1] == '\\' or p[^1] == '/')) p = p[0 .. p.len - 1];
+    if (p.len > 1 and (p[^1] == '\\' or p[^1] == '/')) p = p[0..^1];
     return utf8_of(a, p);
 }
 
