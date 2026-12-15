@@ -125,7 +125,8 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 |---|---|---|---|---|
 | 系统块 | `bs_sys_alloc`、`bs_sys_free` | D/D | D/D | `core.mem.system`，通用堆、测试分配和 C ABI。分配失败返回空指针，高对齐释放要配对 |
 | 测试块 | `bs_test_alloc_state`、`bs_test_alloc`、`bs_test_resize`、`bs_test_free` | U/U | U/U | `core.testing` → C，每个测试的线程局部状态，泄漏、错误释放、panic 回收 |
-| 协程栈 | `bs_stack_alloc`、`bs_stack_free`、`bs_ctx_make`、`bs_ctx_switch` | U/U | U/U | `core.co` → C，保护页和 ABI 寄存器，切换过程不分配 |
+| 栈分配 | `bs_stack_alloc`、`bs_stack_free` | D/D | D/D | `core.co`、`sys.startup` → `sys.pages`，分配前检查大小并准备保护页 |
+| 上下文切换 | `bs_ctx_make`、`bs_ctx_switch` | U/U | U/U | `core.co` → C 和汇编，布局按 ABI，切换过程不分配 |
 | 栈恢复 | `bs_co_after_panic` | D/D | D/D | C → `core.co`，没有协程时由 C 的弱定义兜底，测试接住 panic 后清理协程状态 |
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic` | U/U | U/U | 诊断或生成的代码 → C，允许测试恢复，普通程序不返回 |
@@ -146,7 +147,7 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 模糊测试 | `bs_fuzz_init`、`bs_fuzz_one` | —/— | —/— | 生成的模糊测试入口 → C，逐份输入重置错误状态、检查泄漏 |
 | 断言停点 | `bs_stop_in_debugger` | —/— | U/U | `diag.expect` → C，断言失败时停下，当前编译器额外引用 |
 | 断言 | `bs_expect`、`bs_expect_i64`、`bs_expect_u64`、`bs_expect_f64`、`bs_expect_bool`、`bs_expect_str`、`bs_expect_ptr`、`bs_expect_error_cmp`、`bs_expect_error` | —/— | D/D | 生成的断言 → `diag.expect`，当前编译器额外定义，输出和错误号共用同一 ABI |
-| POSIX 文件 | `bs_stat_path`、`bs_touch_path`、`bs_dir_open`、`bs_dir_next`、`bs_dir_close`、`bs_mmap`、`bs_pread`、`bs_pwrite` | D/D | D/D | `sys.posix`，文件元数据、目录流、映射和偏移读写，保留 errno |
+| POSIX 文件 | `bs_stat_path`、`bs_touch_path`、`bs_dir_open`、`bs_dir_next`、`bs_dir_close`、`bs_mmap`、`bs_pread`、`bs_pwrite` | D/D | D/D | `sys.posix`、`sys.pages`，文件元数据、目录流、映射和偏移读写，保留 errno |
 | 睡眠 | `bs_sleep_ns` | D/D | D/D | `thread`、`io` → `sys.posix`，按剩余时长重试 |
 | 时钟 | `bs_monotonic_ns`、`bs_unix_time` | —/D | —/D | `core.time` 的 POSIX 实现，单调时钟与墙上时间分离 |
 | 本地时差 | `bs_local_offset` | —/— | —/— | `core.time` 的 POSIX 实现，time64 和夏令时由 `run/time64` 单验 |

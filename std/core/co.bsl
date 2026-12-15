@@ -354,7 +354,8 @@ pub const Coroutine(R: type) = struct {
 // 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
 pub fn spawn(opts: Options, f: $F, args: $A) mem.Error!Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
-    var size = opts.stack_size + block_size + 64;
+    const overhead = #checked_add(block_size, 64) orelse return error.out_of_memory;
+    var size = #checked_add(opts.stack_size, overhead) orelse return error.out_of_memory;
     const lo = bs_stack_alloc(&size) orelse return error.out_of_memory;
     // 交接的一块放在最上面（按 64 对齐），下面是栈
     const at = (#int_from_ptr(lo) + size - block_size) & ~(63 as usize);

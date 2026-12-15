@@ -1467,49 +1467,6 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
 }
 #endif
 
-static size_t bs_page_size(void) {
-    static size_t page;
-    if (!page) {
-#ifdef _WIN32
-        SYSTEM_INFO si;
-        GetSystemInfo(&si);
-        page = si.dwPageSize;
-#else
-        page = (size_t)sysconf(_SC_PAGESIZE);
-#endif
-    }
-    return page;
-}
-
-// 按页向系统要栈：*size 向上取整到页（写回去），最下面另外一页是保护页（溢出就是访问违例）；返回能用的最低地址，要不到是空。
-// Windows 一次提交全部（不靠系统的保护页慢慢长）；Linux 的匿名映射用到才占物理内存
-uint8_t *bs_stack_alloc(size_t *size) {
-    size_t page = bs_page_size(), n = (*size + page - 1) / page * page;
-    *size = n;
-#ifdef _WIN32
-    uint8_t *base = VirtualAlloc(nullptr, n + page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!base) return nullptr;
-    DWORD old;
-    VirtualProtect(base, page, PAGE_NOACCESS, &old);
-#else
-    uint8_t *base = mmap(nullptr, n + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED) return nullptr;
-    mprotect(base, page, PROT_NONE);
-#endif
-    return base + page;
-}
-
-// size 是 bs_stack_alloc 写回来的
-void bs_stack_free(uint8_t *lo, size_t size) {
-    size_t page = bs_page_size();
-#ifdef _WIN32
-    (void)size;
-    VirtualFree(lo - page, 0, MEM_RELEASE);
-#else
-    munmap(lo - page, size + page);
-#endif
-}
-
 // 调试分配器（测试里用）：记下每块的大小和分配处（几层返回地址），查泄漏、重复释放、大小对不上
 #define BS_DEBUG_PCS 8
 

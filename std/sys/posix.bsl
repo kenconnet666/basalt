@@ -8,6 +8,7 @@ POSIX 系统（Linux、macOS）上两边不一样的那几样收在一处（2026
 
 import builtin;
 import .startup;
+import .pages;
 import std.core.c;
 
 pub const darwin = builtin.os == .macos;
@@ -38,7 +39,7 @@ pub const mips = builtin.arch == "mips64el";
 
 // mmap 的标志：私有、匿名、不预留交换（Linux 的 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE 是 0x4022；macOS 的匿名是 0x1000，
 // 没有 MAP_NORESERVE——以前写死 Linux 的数，macOS 上 mmap 失败、Gpa 什么都要不到；MIPS 的匿名是 0x800、不预留是 0x400）
-pub const map_private_anon: i32 = if (darwin) 0x1002 else if (mips) 0xC02 else 0x4022;
+pub const map_private_anon = pages.no_reserve;
 // MAP_SHARED | MAP_POPULATE（io_uring 的环，只有 Linux）
 pub const map_shared_populate: i32 = if (mips) 0x10001 else 0x8001;
 
@@ -80,7 +81,7 @@ pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
 // 标准库的文件偏移一律 64 位。32 位 glibc 要用同一组大文件接口（尤其是打开时要有 O_LARGEFILE）。
 // 64 位和 musl 的默认 off_t 已是 64 位，musl 不保证还导出带 64 后缀的符号。
 // 先按指针宽度裁剪，发布的 64 位种子还不认识 builtin.libc。
-const glibc32 = if (#size_of(usize) == 4 and builtin.os == .linux) builtin.libc == "glibc" else false;
+const glibc32 = pages.glibc32;
 
 const at_fdcwd: i32 = if (darwin) -2 else -100;
 const darwin_inode64 = darwin and builtin.arch == "x86_64";
@@ -260,36 +261,17 @@ export fn bs_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
     }
     return -1;
 }
+pub const mmap = pages.mmap;
+pub const munmap = pages.munmap;
 
-// MAP_FAILED 是全 1，不能拿 null 表示失败。
-pub fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize {
-    return #int_from_ptr(bs_mmap(addr, len, prot, flags, fd, off) orelse return 0);
-}
-
-export fn bs_mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) ?*anyopaque {
-    if (darwin or linux) {
-        if (glibc32) return mmap64(addr, len, prot, flags, fd, off);
-        return native_mmap(addr, len, prot, flags, fd, off);
-    }
-    return #ptr_from_int(*anyopaque, ~(0 as usize));
-}
-
-pub fn munmap(addr: usize, len: usize) i32 {
-    if (darwin or linux) return native_munmap(addr, len);
-    return -1;
-}
-
-@link_name("munmap") extern fn native_munmap(addr: usize, len: usize) i32;
 @link_name("open") extern fn native_open(path: [*:0]const u8, flags: i32, ...) i32;
 @link_name("lseek") extern fn native_lseek(fd: i32, off: i64, whence: i32) i64;
 @link_name("pread") extern fn native_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 @link_name("pwrite") extern fn native_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
-@link_name("mmap") extern fn native_mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) ?*anyopaque;
 extern fn open64(path: [*:0]const u8, flags: i32, ...) i32;
 extern fn lseek64(fd: i32, off: i64, whence: i32) i64;
 extern fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 extern fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
-extern fn mmap64(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) ?*anyopaque;
 
 // 带 CLOEXEC 的管道（子进程不继承）：Linux 的 pipe2；macOS 没有，pipe 以后两头各 fcntl(F_SETFD, FD_CLOEXEC)
 pub fn pipe_cloexec(fds: *[2]i32) i32 {

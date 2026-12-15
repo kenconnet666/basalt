@@ -148,6 +148,7 @@ pub const Unit = struct {
     // 有人要它：import 到的、装模块时点名读的（入口、测试 / 基准的运行器、钩子……）。只是作为同文件夹的兄弟读进来的不算：
     // 依赖包里这样的模块的 export fn 不当根、用到了才生成（不然 std.core.diag 的运行器会编进每个程序，resolve.bsl）
     requested: bool = false,
+    standalone: bool = false, // 宿主运行时的独立模块：只解析显式依赖，不引入同目录和上层 index
     // 运行时的模块（裸机的 rt.bsl / builtins.bsl、f128 的 soft_f128_abi.bsl：LLVM 要调的函数在这里定义）：生成的函数带 "no-builtins"，
     // LLVM 不把里面的循环换成调 memcpy / strlen（换了就调回自己；同 Zig 的 compiler_rt 按 -fno-builtin 编）
     runtime: bool = false,
@@ -999,21 +1000,9 @@ pub const Program = struct {
             self.failure = "can't read std's bench runner (std.diag.bench)";
             return false;
         }
-        var allocator_unit = no_unit;
-        var startup_unit = no_unit;
         if (self.hosted_runtime) {
-            // runtime 的测试分配器也引用这两个入口。不能假设链接器一定会丢弃未用段（s390x、LLJIT）。
-            allocator_unit = self.std_module("core", "mem/system.bsl");
-            if (allocator_unit == no_unit) {
-                self.failure = "can't read std's system allocation support (std.core.mem.system)";
-                return false;
-            }
-            startup_unit = self.std_module("sys", "startup.bsl");
-            if (startup_unit == no_unit) {
-                self.failure = "can't read std's startup support (std.sys.startup)";
-                return false;
-            }
-            self.units.items[startup_unit].runtime = true; // 启动代码的 TLS 随 LLJIT 的运行时一起处理
+            // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
+            if (!self.runtime_leaf("core", "mem/system.bsl") or !self.runtime_leaf("sys", "pages.bsl") or !self.runtime_leaf("sys", "startup.bsl")) return false;
             const u = self.std_module("diag", "runtime/index.bsl");
             if (u == no_unit) {
                 self.failure = "can't read std's runtime diagnostics (std.diag.runtime)";
@@ -1043,8 +1032,7 @@ pub const Program = struct {
                 }
             }
             const pkg = self.units.items[i].package;
-            // 分配和启动各自只依赖 builtin。空程序不用整层 mem、sys 或上级 index。
-            if (i != allocator_unit and i != startup_unit and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            if (!self.units.items[i].standalone and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
             const needs = self.units.items[i].module.needs;
             const test_assertions = self.tests and !self.units.items[i].lazy and needs.test_assertions;
             if (!assertions_loaded and (test_assertions or needs.assertions)) {
@@ -1439,6 +1427,17 @@ pub const Program = struct {
         return id;
     }
 
+    fn runtime_leaf(self: *Program, pkg: []const u8, file: []const u8) bool {
+        const id = self.std_module(pkg, file);
+        if (id == no_unit) {
+            self.failure = fmt.alloc_print(self.al(), $"can't read hosted runtime module std/{pkg}/{file}").!;
+            return false;
+        }
+        self.units.items[id].standalone = true;
+        self.units.items[id].runtime = true;
+        return true;
+    }
+
     // 编译器自己要的 std 的模块（测试的运行器、钩子、协程的帧……）：std.<pkg> 包里的 file；读不到是 no_unit
     fn std_module(self: *Program, pkg: []const u8, file: []const u8) u32 {
         const id = if (pkg == "core") (if (self.std_package >= 0) self.std_package as u32 else no_unit) else self.std_package_of(pkg, .{});
@@ -1718,14 +1717,16 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     try #expect(!p.frames and !p.fuzz_input);
     var allocators: usize = 0;
     var startups: usize = 0;
+    var mapping: usize = 0;
     for (p.units.items) |u| {
         if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
         if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
+        if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
         try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
         try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
         try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
     }
-    try #expect(allocators == 1 and startups == 1);
+    try #expect(allocators == 1 and startups == 1 and mapping == 1);
 }
 
 test "断言运行时只由有效的单参数断言和错误断言引入" {

@@ -376,7 +376,7 @@ c.resume();                                          // 跑到下一次让出或
 - 第七批做了（自己定的细节）：当前协程按线程记，让出的函数不用收 `*Coroutine`（`co.yield_now()` / `co.wait_frames(n)`，事件版 `Io` 在普通函数里等 IO 时就是这样让的）；
   协程里可以再 resume 别的协程（它让出时回到 resume 它的地方）；`co.Coroutine(R)` 的 R 是函数的返回值。
 - 栈大小可配（`.stack_size`，默认 56 KB，同 minicoro 的默认）。改了做法（自己定的）：栈不从分配器拿，按页向系统要（`VirtualAlloc` / `mmap`），
-  最下面一页是保护页（两个档都有，只占地址空间；保护页要按页的内存），函数、参数、结果放在栈的最上面，一个协程一次系统调用；调试器里每个协程是一段独立的栈。
+  函数、参数和结果放在栈的最上面，最低的一页不可访问。`std.sys.pages` 为 Windows 栈保留地址后只提交可用部分，POSIX 先映射再保护最低页。栈大小加交接块、向上取整或预留保护页时溢出，或者保护设置失败，都返回 `out_of_memory`。调试器里每个协程是一段独立的栈。
 - 切栈是运行时里的一小段汇编（`bs_ctx_switch`，Win64 和 SysV 各一份）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
   Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）和 FiberData 一起换（C++ 异常、SEH 展开看它们）；
   入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。别的都是 basalt。
