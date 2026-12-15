@@ -960,7 +960,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     work.tr.begin(al, "emit object", "");
     defer work.tr.end();
-    const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else emit_object(work.l, a, m, tm)) catch {
+    const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         return null;
     };
@@ -972,14 +972,6 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         return null;
     };
     return cached;
-}
-
-// 各模块并行出目标文件：经 C++ 的薄层（Windows 上搭代码生成的管线串起来，不然 PassRegistry 的读锁争用：native/ext.cpp 的 bs_llvm_emit_object）
-fn emit_object(l: *const emit.Llvm, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) target.Error![]u8 {
-    var why: ?[*:0]u8 = null;
-    const buf = l.ext.emit_object(tm, m, &why);
-    if (why) |w| l.ext.free(w);
-    return target.take_buffer(&l.api, a, buf);
 }
 
 // GPU（syntax.md 第 19.2 节）：各模块的 bitcode 在进程里链成一个模块（SPIR-V 没有链接器的说法）；入口（带 hlsl.shader 的）以外的函数、

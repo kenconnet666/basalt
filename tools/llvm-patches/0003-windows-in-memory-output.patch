@@ -9,6 +9,7 @@ COFF 端没有 ELF 那样的开关，这里只在 Windows 上默认打开。
 退回的那条（FileOutputBuffer.cpp，各平台都生效）：目标文件被别的程序以“允许删除、不允许写”的方式开着（调试器读 PDB、杀毒软件扫描）时
 直接写打不开，默认的写法靠改名能替换掉（LLVM 改名时把占用中的文件挪开），所以打不开、目标又是普通文件时照默认的写法走一遍。
 2026-12-14 核对过：这样开着 exe / PDB 时，没有这条的 F_mmap 报 Permission denied，有这条的和没打补丁的 lld 都链得上。
+上游：问维护者要不要加开关、改默认的 issue llvm/llvm-project#252595（主干上这个标志改名叫 F_in_memory 了）。
 
 diff --git a/lld/COFF/Writer.cpp b/lld/COFF/Writer.cpp
 index 48da017..dda88de 100644

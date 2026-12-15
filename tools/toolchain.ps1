@@ -5,8 +5,8 @@
 #     llvm-mingw 不带开发用的头文件和导入库，缓存在 %LOCALAPPDATA%\basalt\toolchain\llvm-sdk-<版本>：
 #     头文件：同版本官方包里的 include\llvm、llvm-c、clang、clang-c，llvm-config.h 改成 mingw 的三元组；
 #     导入库：gendef + llvm-dlltool 从 libLLVM-23.dll、libclang-cpp.dll 的导出表生成；
-#     lld 的静态库和头文件（进程内链接）：.github/workflows/lld-libs.yml 编的 release 资产。
-# 换版本：改下面的版本、文件名、SHA-256（SHA-256 照 GitHub 发布页上资产的 digest）；LLVM 的版本变了先跑一遍 lld-libs 工作流。
+#     带全部目标的 libLLVM-23.dll、lld 的静态库和头文件：.github/workflows/llvm-libs.yml 编的 release 资产（套了 tools/llvm-patches/ 的补丁）。
+# 换版本：改下面的版本、SHA-256（SHA-256 照 GitHub 发布页上资产的 digest）；LLVM 的版本、补丁变了先跑一遍 llvm-libs 工作流。
 param([switch]$Print, [switch]$Sdk)
 $ErrorActionPreference = 'Stop'
 
@@ -17,14 +17,16 @@ $LlvmVersion = '23.1.7'                   # 和 llvm-mingw 里的 LLVM 一样
 $LlvmPatch = 'p1'                         # tools/llvm-patches/ 的版本（.github/workflows/llvm-libs.yml 读它，编出的资产名字带着）：改了补丁就换一个
 $LlvmName = "clang+llvm-$LlvmVersion-x86_64-pc-windows-msvc"
 $LlvmSha256 = '525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322'
-# 进程内的 lld（native/lld.cpp）要的静态库和头文件：llvm-mingw 不带，.github/workflows/lld-libs.yml 照它的选项编、发在本仓库的 release
-$LldName = "lld-$LlvmVersion-x86_64-w64-windows-gnu"
-$LldSha256 = 'd6afd4801a661e23559f3bcd0683ddcba655079ac1df2f4e7e2502b66d569b0f'
-# 带全部目标的 libLLVM-23.dll：llvm-mingw 自带的只编了它自己要的几个目标（没有 SPIR-V、AMDGPU、WebAssembly、RISC-V……），
-# .github/workflows/llvm-dylib.yml 照 llvm-mingw 的选项、LLVM_TARGETS_TO_BUILD=all 编、发在本仓库的 release（用户 2026-12-14 定）。
-# 放在 SDK 的 bin\，CMake 拷到编译器旁边（编译器载它；clang.exe、lld 照旧用 llvm-mingw 自带的）
-$DylibName = "libllvm-$LlvmVersion-all-x86_64-w64-windows-gnu"
-$DylibSha256 = 'd23b72efb1d52393af7bb1a6250e7aa158615984fb6f88a94dc3c6abb8153206'
+# .github/workflows/llvm-libs.yml 照 llvm-mingw 的选项编、套上 tools/llvm-patches/ 的补丁、发在本仓库的 release（标签 llvm-libs-<版本>-<补丁的版本>）：
+# - 带全部目标的 libLLVM-23.dll（用户 2026-12-14 定）：llvm-mingw 自带的只编了它自己要的几个目标（没有 SPIR-V、AMDGPU、WebAssembly、RISC-V……）。
+#   放在 SDK 的 bin\，CMake 拷到编译器旁边（编译器载它；clang.exe、lld 照旧用 llvm-mingw 自带的）；补丁改到的公开头文件随它发、换进 SDK 的 include\
+#   （头文件要和 dll 配套：RWMutex.h 改了 SmartRWMutex 的布局），导入库按它生成（比 llvm-mingw 那个多导出补丁加的函数）
+# - 进程内的 lld（native/lld.cpp）要的静态库和头文件：llvm-mingw 不带
+$LlvmLibsTag = "llvm-libs-$LlvmVersion-$LlvmPatch"
+$DylibName = "libllvm-$LlvmVersion-$LlvmPatch-all-x86_64-w64-windows-gnu"
+$DylibSha256 = 'f090cc7593899feb4f05cab305321fb25e7170919d6ad926007f7027e2602a05'
+$LldName = "lld-$LlvmVersion-$LlvmPatch-x86_64-w64-windows-gnu"
+$LldSha256 = '7094ea3174a228c4609005c673bbc2b0f0ccbd0859ff1e2c844ac9b4f24ade8f'
 
 $Root = Join-Path $env:LOCALAPPDATA 'basalt\toolchain'
 $Dir = Join-Path $Root $Name
@@ -66,6 +68,7 @@ if (-not (Test-Path "$SdkDir\include\clang\Frontend\CompilerInstance.h")) {
     }
     Write-Host "解出 LLVM / clang 的头文件到 $SdkDir（整个包要从头读一遍，两三分钟）"
     New-Item -ItemType Directory -Force $SdkDir | Out-Null
+    Remove-Item (Join-Path $SdkDir 'llvm-libs.txt') -ErrorAction SilentlyContinue # 配套的头文件要重新换上
     & $Zstd -d --long=31 -c $Archive | tar -xf - -C $SdkDir --strip-components 1 `
         "$LlvmName/include/llvm" "$LlvmName/include/llvm-c" "$LlvmName/include/clang" "$LlvmName/include/clang-c"
     # 官方包是按 MSVC 目标编的：三元组改成 mingw，DIA SDK（只有 MSVC 有）关掉；
@@ -92,31 +95,37 @@ if (-not (Test-Path "$Lib\libclang-cpp.dll.a")) {
     New-Item -ItemType Directory -Force $Lib | Out-Null
     Push-Location $Lib
     try {
-        foreach ($n in 'libLLVM-23', 'libclang-cpp') {
-            & "$Bin\gendef.exe" "$Bin\$n.dll" *> $null # 写到当前目录的 $n.def
-            & "$Bin\llvm-dlltool.exe" -m i386:x86-64 -d "$n.def" -l "$n.dll.a" -D "$n.dll"
-            if ($LASTEXITCODE) { throw "llvm-dlltool 失败：$n" }
-        }
+        & "$Bin\gendef.exe" "$Bin\libclang-cpp.dll" *> $null # 写到当前目录的 libclang-cpp.def（libLLVM-23 的在下面，按我们编的 dll）
+        & "$Bin\llvm-dlltool.exe" -m i386:x86-64 -d libclang-cpp.def -l libclang-cpp.dll.a -D libclang-cpp.dll
+        if ($LASTEXITCODE) { throw 'llvm-dlltool 失败：libclang-cpp' }
     } finally { Pop-Location }
 }
-if (-not (Test-Path "$SdkDir\bin\libLLVM-23.dll")) {
-    $Zip = Get-Verified "https://github.com/kenconnet666/basalt/releases/download/llvm-dylib-$LlvmVersion/$DylibName.zip" "$DylibName.zip" $DylibSha256
-    Write-Host "解出带全部目标的 libLLVM-23.dll 到 $SdkDir\bin"
+# 装着的 llvm-libs 资产（标签）记在 llvm-libs.txt：对不上（新装、换了补丁）就重装 libLLVM、配套的头文件、导入库、lld 的库
+$Stamp = Join-Path $SdkDir 'llvm-libs.txt'
+if (-not (Test-Path $Stamp) -or (Get-Content $Stamp -Raw).Trim() -ne $LlvmLibsTag) {
+    $Zip = Get-Verified "https://github.com/kenconnet666/basalt/releases/download/$LlvmLibsTag/$DylibName.zip" "$DylibName.zip" $DylibSha256
+    Write-Host "解出 libLLVM-23.dll 和配套的头文件（$LlvmLibsTag）到 $SdkDir"
     $Tmp = Join-Path $Downloads $DylibName
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
     tar -xf $Zip -C $Downloads
     New-Item -ItemType Directory -Force "$SdkDir\bin" | Out-Null
-    Copy-Item "$Tmp\libLLVM-23.dll" "$SdkDir\bin\"
+    Copy-Item "$Tmp\libLLVM-23.dll" "$SdkDir\bin\" -Force
+    if (Test-Path "$Tmp\include") { Copy-Item -Recurse -Force "$Tmp\include\*" "$SdkDir\include\" }
     Remove-Item -Recurse -Force $Tmp
-}
-if (-not (Test-Path "$Lib\liblldCOFF.a") -or -not (Test-Path "$SdkDir\include\lld\Common\Driver.h")) {
-    $Zip = Get-Verified "https://github.com/kenconnet666/basalt/releases/download/lld-libs-$LlvmVersion/$LldName.zip" "$LldName.zip" $LldSha256
+    Push-Location $Lib
+    try {
+        & "$Bin\gendef.exe" "$SdkDir\bin\libLLVM-23.dll" *> $null # 写到当前目录的 libLLVM-23.def
+        & "$Bin\llvm-dlltool.exe" -m i386:x86-64 -d libLLVM-23.def -l libLLVM-23.dll.a -D libLLVM-23.dll
+        if ($LASTEXITCODE) { throw 'llvm-dlltool 失败：libLLVM-23' }
+    } finally { Pop-Location }
+    $Zip = Get-Verified "https://github.com/kenconnet666/basalt/releases/download/$LlvmLibsTag/$LldName.zip" "$LldName.zip" $LldSha256
     Write-Host "解出 lld 的静态库到 $Lib"
     $Tmp = Join-Path $Downloads $LldName
     Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
     tar -xf $Zip -C $Downloads
-    Copy-Item "$Tmp\lib\*.a" $Lib
+    Copy-Item "$Tmp\lib\*.a" $Lib -Force
     Copy-Item -Recurse -Force "$Tmp\include\lld" "$SdkDir\include\"
     Remove-Item -Recurse -Force $Tmp
+    Set-Content $Stamp $LlvmLibsTag
 }
 $SdkDir

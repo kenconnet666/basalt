@@ -27,9 +27,10 @@
   - lld 没有真正的增量链接（`/incremental` 只是兼容开关）：热重载不重链 exe，只出补丁。
   - Windows 上补丁访问 exe 的线程局部变量要跨模块的 SECREL，lld 做不了：用存档的补丁专用链接器，或者开发档用 `-femulated-tls`。
 - **lld 在进程内跑**（用户 2026-12-13 定工具链必要时可以重编、fork 留钩子）：薄层的 `bs_lld_link`（`native/lld.cpp`）调 `lld::lldMain`，
-  编译器已经载着 LLVM 时不再起 lld 进程（起进程、再载一遍 LLVM 约 0.19 s）。lld 有全局状态：同时只链一个（锁），崩了由 `CrashRecoveryContext` 接住、
-  `canRunAgain` 是假时这个进程以后都起 lld 进程。lld 的库：Linux 用官方包里的；Windows 的 llvm-mingw 把 lld 静态链在 `ld.lld.exe` 里、不带库，
-  `.github/workflows/lld-libs.yml` 照 llvm-mingw 的选项编同一版的 lld 静态库（链 llvm-mingw 的 `libLLVM-23.dll`），`tools/toolchain.ps1 -Sdk` 下载。
+  编译器已经载着 LLVM 时不再起 lld 进程（起进程、再载一遍 LLVM 约 0.19 s）。lld 有全局状态：同时只链一个（锁），致命错误、崩溃由 `CrashRecoveryContext` 接住
+  （只在链接期间开着；没开时 lld 的致命错误直接 `_exit`，常驻进程跟着退出，2026-12-14 碰到的）、`canRunAgain` 是假时这个进程以后都起 lld 进程。
+  写不进输出（最常见的是旧的 exe 还在跑：Windows 上不能覆盖、也挪不开，哪个 lld 都链不上）自己编的 lld 报普通的错误（`tools/llvm-patches/0002`），进程内的 lld 接着用。lld 的库：Linux 用官方包里的；Windows 的 llvm-mingw 把 lld 静态链在 `ld.lld.exe` 里、不带库，
+  `.github/workflows/llvm-libs.yml` 照 llvm-mingw 的选项编同一版的 lld 静态库（和带全部目标的 `libLLVM-23.dll` 一棵构建树、同一套补丁，`tools/llvm-patches/`），`tools/toolchain.ps1 -Sdk` 下载。
   库里没编进 lld 时照旧起进程。热补丁以后可以换存档的补丁专用链接器（`patchlink_win32.c`、`patchlink_linux.c`、`pdb_win32.c`，链一个补丁约 10 ms）。
 
 ### 1.2 分层：平时改代码不重编工具链
@@ -118,15 +119,19 @@
     没改再 run 0.39 → 0.16 s，改一行再 run 0.74 → 0.47 s；常驻时没改的 build 里客户端来回 70 ms（起 cmd 也要 63 ms）、读包 72 → 3 ms、检查 48 → 35 ms。
     Windows 上 stat 一个文件 0.3～0.4 ms、读一个 0.6～0.7 ms（杀毒软件的文件过滤；正常是十几微秒），读包的时间大半花在这上面；
     Linux 上读包也要 54 ms（大头是解析，语法树缓存省掉）。还没做：整个程序没变时跳过检查（检查之后的导出头文件、包里的 C 都要用检查的结果，要一起记下）。
-    2026-12-14 再量（这台 36 核的机器，打印一行的 hello 和 38 行读 JSON 的小程序差不多）：改一行再 run Windows 约 0.39 s、Linux 约 0.08 s；
-    常驻进程起着、输出目录是新的 build Windows 0.80 → 0.54 s（下面两处）、Linux 约 0.31 s。拆开看（`--time-trace`、VTune 的 threading 分析）：
-    ① 各模块并行出目标文件时 Windows 卡在 `PassRegistry` 的读锁上（搭代码生成的管线每加一个 pass 查一次；libc++ 的 `shared_mutex` 读也要独占内部的互斥锁，
-    36 个线程阻塞 1.2 万次），搭管线这一步改成串行（`native/ext.cpp` 的 `bs_llvm_emit_object`），每个模块出目标文件的中位数 36 → 7 ms；
-    Linux 的 LLVM 是 libstdc++ 编的（`pthread_rwlock`，读和读不互斥），不串。② 新的输出目录第一次链接要起一次 `clang -###` 算 lld 的命令
+    2026-12-14 再量（这台 36 核的机器，打印一行的 hello 和 38 行读 JSON 的小程序差不多）：Windows 改一行再编 0.35 → 0.24 s、
+    常驻进程起着、输出目录是新的 build 0.80 → 0.47 s；Linux 改一行再编约 0.08 s、新输出目录约 0.31 s。拆开看（`--time-trace`、VTune 的 threading 分析）的三处：
+    ① 各模块并行出目标文件时 Windows 卡在 `PassRegistry` 的读锁上（搭代码生成的管线每加一个 pass 查一次）：LLVM 的 `SmartRWMutex` 是 `std::shared_mutex`，
+    llvm-mingw 的 libc++ 里读也要独占内部的互斥锁，36 个线程阻塞 1.2 万次。自己编的 libLLVM 打补丁改用 SRWLOCK（`tools/llvm-patches/0001`）：阻塞没了，整体只省约 50 ms；
+    Linux（libstdc++ 的 `pthread_rwlock`）、macOS（LLVM 自己用 `pthread_rwlock`）本来就不争。② 新的输出目录第一次链接要起一次 `clang -###` 算 lld 的命令
     （Windows 0.19 s、Linux 0.3 s；以前键里有 exe 的路径，`test-cases` 每个用例都要算一次）：算的时候 exe 用替身，命令缓存在用户的缓存目录、所有项目共用。
-    剩下的大头是链接：Windows 的 lld 约 0.2 s（为了先报“写不了”试建一次输出 33 ms、按内存映射写 exe 和 PDB 再改名约 65 ms、读输入约 90 ms），
-    Linux 约 50 ms；要省得 fork lld（只 Windows，`lld-libs` 工作流已经是自己编的），等定。产物：hello 的 exe Windows 41 KB（调试信息在旁边的 pdb）、
-    Linux 约 510 KB（调试信息在里面，strip 后 116 KB），都只依赖系统的库。
+    ③ Windows 的 lld 慢在文件操作：先试建一次输出探测能不能写（33 ms）、按内存映射写 exe 和 PDB 再改名（约 65 ms）。自己编的 lld 打补丁去掉探测
+    （同上游 ELF 端的 llvm/llvm-project#222831）、Windows 上在内存里组好一次写出（`0002`、`0003`），链接 0.23～0.4 → 0.12 s
+    （只量写文件：44 KB 的 exe 默认的写法 16.6 ms、直接写 1.2 ms，贵的是临时文件 + 改名那套）。目标文件被别的程序以“允许删除、不允许写”开着
+    （调试器读 PDB、杀毒软件扫描）时直接写打不开，退回临时文件 + 改名（和默认的写法一样能替换掉）。
+    还剩的：Windows 上各模块出目标文件每个三十来毫秒，代码生成本身只占一两毫秒（VTune：整个构建 1.3 s CPU，工作线程各几十毫秒），其余是并行写进缓存时
+    在内核里排队——这台机器建一个 40 KB 的文件 1.5 ms、写临时文件再改名 3.4 ms，99 个 36 个线程同时写也要 0.26 s（8 个线程 0.18 s；装着火绒的文件过滤驱动）。
+    `--jobs=8` 比 36 个线程快约 50 ms；写缓存的办法（少建文件、不改名）和默认的线程数还没定。产物：hello 的 exe Windows 41 KB（调试信息在旁边的 pdb）、Linux 约 510 KB（调试信息在里面，strip 后 116 KB），都只依赖系统的库。
   - 种子只放编译器本体（`tools/seed.ps1` / `seed.sh` 把 `basalt-core` 拷成种子的 `basalt`）：种子只拿来编第一级。
 - 还没做：增量检查（现在每次整个程序重新查，LSP 里的大程序会需要）、读 C 头文件的结果缓存和预编译开头（用到 `windows.h` 这样的大头文件的包才要）。
 

@@ -2,7 +2,9 @@ lld 的 COFF 端去掉“先试建一次输出文件”的探测（tryCreateFile
 
 为什么：探测是建一个临时的 FileOutputBuffer（临时文件 + 映射）再丢掉，Windows 上每次链接多 33 ms（2026-12-14 量的）；
 探测不到的情况链接时照样报错（写输出时）。上游 ELF 端已经去掉了同样的探测（llvm/llvm-project#222831，MaskRay，2026-09-14 合进主干），
-COFF 端主干上还在。测试同 ELF 那边改：写不了的输出在写输出时报（lld-link /out:/ 报 failed to open /: Is a directory，本地编 lld-link 核对过）。
+COFF 端主干上还在。测试同 ELF 那边改：写不了的输出在写输出时报 failed to open /；/out:/ 那一行补上入口和导入库（同 hello32.test），
+不然链接先报未定义符号、走不到写输出（本地编的 lld-link 核对过：只报一条 failed to open /: Is a directory）。
+上游：用户 2026-12-14 让提的 llvm/llvm-project#252594（同这个补丁）。
 不致命：Writer::openFile 的 CHECK、提交时的 Fatal 改成 Err（ELF 的 Writer 就是这样）。致命错误在库用法下 lldMain 返回 canRunAgain = false，
 常驻进程从此只能起 lld 进程；最常见的是旧的 exe 还在跑、写不进（Windows 上正在跑的 exe 不能覆盖、也挪不开，没打补丁的 lld 一样失败，
 2026-12-14 核对过），不该为这个丢掉进程内的 lld。探测原来报的也是普通的错误（Err 后返回）。
@@ -68,14 +70,17 @@ index 3cab426..48da017 100644
  
  void Writer::createSEHTable() {
 diff --git a/lld/test/COFF/driver.test b/lld/test/COFF/driver.test
-index 1c265bf..2225fa6 100644
+index 1c265bf..39314b5 100644
 --- a/lld/test/COFF/driver.test
 +++ b/lld/test/COFF/driver.test
-@@ -22,7 +22,7 @@ LINKBAD: ignoring /link, did you pass it multiple times?
+@@ -21,8 +21,9 @@ LIBBAD: ignoring /lib since it's not the first argument
+ LINKBAD: ignoring /link, did you pass it multiple times?
  
  # RUN: yaml2obj %p/Inputs/hello32.yaml -o %t.obj
- # RUN: not lld-link /out:/ %t.obj 2>&1 | FileCheck -check-prefix=DIR %s
+-# RUN: not lld-link /out:/ %t.obj 2>&1 | FileCheck -check-prefix=DIR %s
 -DIR: cannot open output file
++# RUN: not lld-link -safeseh:no %t.obj %p/Inputs/std32.lib /subsystem:console \
++# RUN:   /entry:main@0 /out:/ 2>&1 | FileCheck -check-prefix=DIR %s
 +DIR: failed to open /
  
  # RUN: env LLD_IN_TEST=1 not lld-link -version 2>&1 | FileCheck -check-prefix=SPELLVERSION %s
