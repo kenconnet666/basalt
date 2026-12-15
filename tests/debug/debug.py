@@ -167,6 +167,11 @@ def dap(basalt, hello, interrupt=False):
         assert any(v['name'] == 'total' and v['value'] == '0' for v in variables), variables
         request('evaluate', ok=False, expression='missing', frameId=top['id'])
         assert request('evaluate', expression='total', frameId=top['id'])['result'] == '0'
+        string = request('evaluate', expression='name', frameId=top['id'])
+        assert string['variablesReference'] > 0, string
+        fields = request('variables', variablesReference=string['variablesReference'])['variables']
+        assert any(v['name'] == 'len' and v['value'] == '6' for v in fields), fields
+        assert request('evaluate', expression='name.len', frameId=top['id'])['result'] == '6'
         request('setBreakpoints', source=src, breakpoints=[])
         for command, line in [('stepIn', 5), ('stepOut', 12), ('next', 11), ('next', 12), ('next', 11)]:
             request(command, threadId=tid)

@@ -301,19 +301,16 @@ pub const Debugger = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const vars = self.locals(arena.allocator()) catch return true; // 读不到变量：停下，让人看
-        for (vars) |v| {
-            if (v.name != bp.cond_name) continue;
-            const val: i64 = if (v.text == "true") 1 else if (v.text == "false") 0 else fmt.parse_int(i64, v.text, 10) catch return true;
-            return switch (bp.cond_op) {
-                .eq => val == bp.cond_value,
-                .ne => val != bp.cond_value,
-                .lt => val < bp.cond_value,
-                .le => val <= bp.cond_value,
-                .gt => val > bp.cond_value,
-                .ge => val >= bp.cond_value,
-            };
-        }
-        return true; // 没有这个变量：停下
+        const v = self.evaluate(arena.allocator(), vars, bp.cond_name) catch return true;
+        const val: i64 = if (v.text == "true") 1 else if (v.text == "false") 0 else fmt.parse_int(i64, v.text, 10) catch return true;
+        return switch (bp.cond_op) {
+            .eq => val == bp.cond_value,
+            .ne => val != bp.cond_value,
+            .lt => val < bp.cond_value,
+            .le => val <= bp.cond_value,
+            .gt => val > bp.cond_value,
+            .ge => val >= bp.cond_value,
+        };
     }
 
     fn advance(self: *Debugger, single: bool) DebugError!Event {
@@ -438,13 +435,68 @@ pub const Debugger = struct {
         return os_locals(self, out, frame.source_pc(index), frame.rsp, frame.rbp);
     }
 
+    // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
+    pub fn children(self: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError![]LocalValue {
+        const fields = try os_fields(self, out, parent.type_index);
+        var values: List(LocalValue) = .{};
+        defer values.deinit(out);
+        for (fields) |field| {
+            const ti = os_type_info(self, out, field.type_index) catch continue;
+            if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
+            const addr = parent.address +% field.offset;
+            if (addr < parent.address) continue;
+            values.push(out, read_value(self, out, field.name, false, addr, ti, field.type_index)) catch return error.out_of_memory;
+        }
+        return values.to_owned_slice(out) catch return error.out_of_memory;
+    }
+
+    // 命令行、条件断点和 DAP 共用只读求值。每层只认一个局部变量或具名字段，不执行被调试程序的代码。
+    pub fn evaluate(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, expression: []const u8) DebugError!LocalValue {
+        var scope = vars;
+        var rest = std_trim(expression);
+        for (0..64) |_| {
+            const end = rest.index_of_byte('.') orelse rest.len;
+            if (end == 0) return error.not_found;
+            const name = std_trim(rest[0..end]);
+            var hit: ?LocalValue = null;
+            for (scope) |v| {
+                if (v.name == name) {
+                    hit = v;
+                    break;
+                }
+            }
+            const value = hit orelse return error.not_found;
+            if (end == rest.len) return value;
+            if (!value.expandable) return error.not_found;
+            scope = try self.children(out, value.ref);
+            rest = std_trim(rest[end + 1 ..]);
+        }
+        return error.bad_state;
+    }
+
     // 现在停在哪（函数、文件、行）
     pub fn location(self: *Debugger, out: mem.Allocator) ?Frame {
         return self.locate(out, self.pc() catch return null);
     }
 };
 
-pub const LocalValue = struct { name: []const u8, type_name: []const u8, is_param: bool, address: u64, text: []const u8 };
+// 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
+pub const ValueRef = struct { address: u64, type_index: u32, size: u32 };
+pub const LocalValue = struct {
+    name: []const u8,
+    type_name: []const u8,
+    is_param: bool,
+    address: u64,
+    text: []const u8,
+    ref: ValueRef,
+    expandable: bool,
+};
+
+pub fn read_value(d: *Debugger, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo, index: u32) LocalValue {
+    const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
+    return .{ .name, .type_name = ti.name, .is_param = param, .address = addr, .text = format_value(d, out, ti, index, bytes, 0),
+        .ref = .{ .address = addr, .type_index = index, .size = ti.size }, .expandable = ti.kind == .aggregate };
+}
 
 fn le_u64(b: []const u8) u64 {
     var v: u64 = 0;
@@ -664,7 +716,11 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     for (vars) |v| {
         if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
         if (v.name == "half") try #expect(v.text == "2.5");
-        if (v.name == "pair") try #expect(v.text == "{ a = 7, b = true }");
+        if (v.name == "pair") {
+            try #expect(v.text == "{ a = 7, b = true }");
+            try #expect((try d.evaluate(a, vars, "pair.a")).text == "7");
+            try #expect((try d.evaluate(a, vars, "pair.b")).text == "true");
+        }
     }
     // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
     const rid = try d.break_line("debugger.bsl", l2);

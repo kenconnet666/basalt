@@ -215,12 +215,20 @@ pub const Cli = struct {
             self.putf("error: no locals here");
             return;
         };
+        if (name.len != 0) {
+            const v = self.d.evaluate(t, vars, name) catch {
+                self.putf("error: no such local or field");
+                return;
+            };
+            const kind = if (v.is_param) "param" else "local";
+            self.putf(fmt.alloc_print(t, $"{kind} {name}: {v.type_name} = {v.text}") catch "");
+            return;
+        }
         for (vars) |v| {
-            if (name.len != 0 and v.name != name) continue;
             const kind = if (v.is_param) "param" else "local";
             self.putf(fmt.alloc_print(t, $"{kind} {v.name}: {v.type_name} = {v.text}") catch "");
         }
-        if (self.out.items.len == 0) self.putf(if (name.len != 0) "error: no such local" else "no locals here");
+        if (self.out.items.len == 0) self.putf("no locals here");
     }
 
     fn selected_locals(self: *Cli, t: mem.Allocator) DebugError![]LocalValue {
@@ -251,23 +259,26 @@ pub const Cli = struct {
         self.putf(fmt.alloc_print(t, $"{arg} = 0x{v:x} ({v})") catch "");
     }
 
-    // 盯住一个局部变量（按名字找它此刻的地址）：4 字节或 8 字节，按它的类型的大小
+    // 硬件观察点的长度取调试信息中的真实大小，拒绝截断大结构体。
     fn cmd_watch(self: *Cli, t: mem.Allocator, arg: []const u8) void {
         const vars = self.selected_locals(t) catch {
             self.putf("error: no locals here");
             return;
         };
-        for (vars) |v| {
-            if (v.name != arg) continue;
-            const len: u8 = if (v.type_name == "u8" or v.type_name == "i8" or v.type_name == "bool") 1 else if (v.type_name == "u16" or v.type_name == "i16") 2 else if (v.type_name == "u64" or v.type_name == "i64" or v.type_name == "f64") 8 else 4;
-            if (self.d.watch(v.address, len, .write)) |id| {
-                self.putf(fmt.alloc_print(t, $"watchpoint {id} on {v.name} ({len} bytes)") catch "");
-            } else |_| {
-                self.putf("error: can't set the watchpoint (4 at most, aligned)");
-            }
+        const v = self.d.evaluate(t, vars, arg) catch {
+            self.putf("error: no such local or field");
+            return;
+        };
+        const len = v.ref.size;
+        if (len != 1 and len != 2 and len != 4 and len != 8) {
+            self.putf("error: select a 1, 2, 4 or 8 byte value");
             return;
         }
-        self.putf("error: no such local");
+        if (self.d.watch(v.address, #trunc(u8, len), .write)) |id| {
+            self.putf(fmt.alloc_print(t, $"watchpoint {id} on {arg} ({len} bytes)") catch "");
+        } else |_| {
+            self.putf("error: can't set the watchpoint (4 at most, aligned)");
+        }
     }
 };
 

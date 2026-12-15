@@ -494,8 +494,7 @@ pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u
         };
         const addr = base +% #bit_cast(u64, l.offset as i64);
         const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
-        const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
-        vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(d, out, ti, l.type_index, bytes, 0) }) catch return error.out_of_memory;
+        vals.push(out, read_value(d, out, l.name, l.is_param, addr, ti, l.type_index)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }

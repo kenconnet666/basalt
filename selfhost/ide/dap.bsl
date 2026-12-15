@@ -151,6 +151,8 @@ const Session = struct {
     control: *Control,
     stopped: bool = false,
     frame_base: u32 = 1,
+    value_base: u32 = 0x40000000, // 结构体的子字段和栈帧使用不同的编号区间
+    values: List(debugger.ValueRef) = .{},
     saved_frames: List(SavedFrame) = .{},
 
     fn close(self: *Session) void {
@@ -160,6 +162,7 @@ const Session = struct {
         self.reader = null;
         self.bindings.deinit(self.a);
         self.saved_frames.deinit(self.a);
+        self.values.deinit(self.a);
     }
 
     fn launch(self: *Session, req: Request, args: Arguments) void {
@@ -277,6 +280,19 @@ const Session = struct {
     fn inspect(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const id = if (req.command == "variables") args.variables_reference else args.frame_id orelse 0;
+        if (req.command == "variables" and id >= self.value_base) {
+            const index = (id - self.value_base) as usize;
+            if (index >= self.values.items.len) {
+                w.fail(req, "invalid variable reference");
+                return;
+            }
+            const fields = d.children(t, self.values.items[index]) catch {
+                w.fail(req, "cannot read fields");
+                return;
+            };
+            self.variables(t, req, fields);
+            return;
+        }
         var frame: ?SavedFrame = null;
         if (id != 0 or req.command != "evaluate") {
             if (id < self.frame_base or (id - self.frame_base) as usize >= self.saved_frames.items.len) {
@@ -293,22 +309,41 @@ const Session = struct {
             w.fail(req, "cannot read locals here");
             return;
         };
+        if (req.command == "evaluate") {
+            const v = d.evaluate(t, locals, args.expression) catch {
+                w.fail(req, "no such local or field");
+                return;
+            };
+            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = self.reference(v) });
+            return;
+        }
+        self.variables(t, req, locals);
+    }
+
+    fn reference(self: *Session, v: debugger.LocalValue) u32 {
+        if (!v.expandable) return 0;
+        for (self.values.items, 0..) |saved, i| {
+            if (saved.address == v.address and saved.type_index == v.ref.type_index) return self.value_base + #trunc(u32, i);
+        }
+        const id = self.value_base + #trunc(u32, self.values.items.len);
+        self.values.push(self.a, v.ref).!;
+        return id;
+    }
+
+    fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
         const vars = mem.alloc(t, Variable, locals.len).!;
         for (locals, 0..) |v, i| {
-            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name };
-            if (req.command == "evaluate" and v.name == args.expression) {
-                w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = 0 });
-                return;
-            }
+            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v) };
         }
-        if (req.command == "evaluate") { w.fail(req, "no such local"); return; }
-        w.reply(req, .{ .variables = vars });
+        self.wire.reply(req, .{ .variables = vars });
     }
 
     fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
         const w = &self.wire;
         self.frame_base += #trunc(u32, self.saved_frames.items.len);
         self.saved_frames.clear();
+        self.value_base += #trunc(u32, self.values.items.len);
+        self.values.clear();
         self.stopped = false;
         const ctrl = self.control;
         if (ctrl.closing) return;

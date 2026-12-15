@@ -615,8 +615,7 @@ pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u
     for (vars) |v| {
         const addr = rbp +% #bit_cast(u64, v.fbreg);
         const ti = os_type_info(d, out, v.type_ref) catch continue;
-        const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
-        vals.push(out, .{ .name = v.name, .type_name = ti.name, .is_param = v.is_param, .address = addr, .text = format_value(d, out, ti, v.type_ref, bytes, 0) }) catch return error.out_of_memory;
+        vals.push(out, read_value(d, out, v.name, v.is_param, addr, ti, v.type_ref)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }
