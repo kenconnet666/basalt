@@ -31,10 +31,17 @@ pub const MachO = struct {
         for (self.sections) |s| {
             if (cstr(&s.segment) != segment or cstr(&s.name) != name) continue;
             const off = s.offset as usize;
-            if (off + s.size as usize > self.data.len) return "";
+            if (off > self.data.len or s.size > (self.data.len - off) as u64) return "";
             return self.data[off .. off + s.size as usize];
         }
         return "";
+    }
+
+    // dSYM 和可执行文件必须来自同一次链接。
+    pub fn matches(self: *const MachO, other: *const MachO) bool {
+        if (!self.has_uuid or !other.has_uuid) return false;
+        for (0..16) |i| if (self.uuid[i] != other.uuid[i]) return false;
+        return true;
     }
 
     pub fn dwarf_sections(self: *const MachO) dwarf.Sections {
@@ -75,6 +82,8 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
     if (magic == 0xbebafeca or magic == 0xcafebabe) return error.unsupported; // 通用二进制
     if (magic != 0xfeedfacf) return error.bad_macho; // 只认 64 位小端
     const ncmds = try u32_at(data, 16);
+    const command_end = 32 + (try u32_at(data, 20) as usize);
+    if (command_end > data.len) return error.bad_macho;
     var secs: List(Section) = .{};
     errdefer secs.deinit(a);
     var out = MachO{ .data, .text_vmaddr = 0, .sections = &.{} };
@@ -83,8 +92,9 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
     while (i < ncmds) : (i += 1) {
         const cmd = try u32_at(data, at);
         const size = try u32_at(data, at + 4) as usize;
-        if (size < 8 or at + size > data.len) return error.bad_macho;
+        if (size < 8 or at + size > command_end) return error.bad_macho;
         if (cmd == 0x19) { // LC_SEGMENT_64
+            if (size < 72) return error.bad_macho;
             var seg: [16]u8 = undefined;
             for (0..16) |k| seg[k] = data[at + 8 + k];
             const vmaddr = try u64_at(data, at + 24);
@@ -198,6 +208,11 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     try #expect(m.text_vmaddr == 0x100000000);
     try #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf);
     try #expect(m.sections.len == 2);
+    var other = try parse(a, f.items);
+    defer other.deinit(a);
+    try #expect(m.matches(&other));
+    other.uuid[4] ^= 1;
+    try #expect(!m.matches(&other));
     try #expect(m.section("__DWARF", "__debug_info") == "ABCD");
     try #expect(m.section("__DWARF", "__debug_line").len == 0);
     try #expect(m.dwarf_sections().info == "ABCD");
