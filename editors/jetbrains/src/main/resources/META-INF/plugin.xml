@@ -8,7 +8,7 @@
     <ul>
       <li>Syntax highlighting with escapes and string interpolation, semantic highlighting from <code>basalt lsp</code>, doc comment tags (<code>@param</code>, <code>@return</code>), color settings page</li>
       <li>Line commenter, brace matching, quote pairing</li>
-      <li>Diagnostics, hover with signatures and doc comments, go to definition, completion with auto-import, signature help, quick fixes, find references, highlight, rename and structure view from <code>basalt lsp</code></li>
+      <li>Diagnostics, hover with signatures and doc comments (names in the signature link to their declarations), go to definition, completion with auto-import, signature help, quick fixes, find references, highlight, rename and structure view from <code>basalt lsp</code></li>
       <li>Run configurations (build, run, test, bench, dump), gutter run icons on <code>pub fn main</code> and <code>test</code> blocks, clickable locations in the output</li>
       <li>Test results in the test runner tree (each <code>test</code> block, its output, jump to the block)</li>
       <li>Debugging <code>run</code> and <code>test</code> configurations in the native debugger (CLion): line breakpoints in <code>.bsl</code>, basalt's LLDB formatters</li>
@@ -83,6 +83,10 @@
         <platform.lsp.integrationProvider implementation="basalt.intellij.BasaltLspIntegrationProvider"/>
         <directoryIndexExcludePolicy implementation="basalt.intellij.BasaltExcludePolicy"/>
         <gotoDeclarationHandler implementation="basalt.intellij.BasaltGotoDeclarationHandler"/>
+        <!-- 悬停自己做：签名里的名字能点（BasaltDocumentation.kt）；order="first"：别的提供者排在后面 -->
+        <platform.backend.documentation.targetProvider id="BasaltDocumentationTargetProvider" order="first"
+                                                       implementation="basalt.intellij.BasaltDocumentationTargetProvider"/>
+        <platform.backend.documentation.linkHandler implementation="basalt.intellij.BasaltDocumentationLinkHandler"/>
         <applicationConfigurable parentId="language" id="basalt.settings" displayName="basalt"
                                  instance="basalt.intellij.BasaltConfigurable"/>
     </extensions>

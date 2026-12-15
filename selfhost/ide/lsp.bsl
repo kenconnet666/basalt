@@ -261,7 +261,7 @@ pub const Server = struct {
         const id = req.params_or_fail(UriOnly) orelse return;
         const path = lsp.uri_to_path(a, id.text_document.uri) catch return;
         self.wait_fresh(srv, a, id.text_document.uri, path);
-        const e = self.acquire(path) orelse {
+        const e = self.acquire(path) orelse self.acquire_including(a, path) orelse {
             req.reply(json.Raw{ .text = "null" }) catch {};
             return;
         };
@@ -537,6 +537,20 @@ pub const Server = struct {
         return e;
     }
 
+    // path 没打开（没有自己的分析）时借一个把它当模块查过的：悬停里点开 std 的类型，插件按那个文件问悬停，这个文件多半没打开
+    fn acquire_including(self: *Server, a: mem.Allocator, path: []const u8) ?*Entry {
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        var it = self.analyses.iter();
+        while (it.next()) |kv| {
+            const e = kv.value;
+            if (e.an.unit_of(a, path) == null) continue;
+            _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
+            return e;
+        }
+        return null;
+    }
+
     fn release(self: *Server, e: *Entry) void {
         if (#atomic_rmw(&e.refs, .sub, 1, .acq_rel) == 1) self.free_entry(e); // 表里已经换掉了：最后一个查完的放
     }
@@ -792,7 +806,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
     try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
     const uri = try lsp.path_to_uri(al, path);
-    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
+    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\nconst Pair = struct {\\n    x: u32,\\n};\\n\\nfn mk(p: Pair) Pair {\\n    return p;\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
@@ -808,6 +822,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}"),
         "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
@@ -850,6 +865,8 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect(failures[11] != null and failures[11].?.contains("-32803")); // 名字不合法：RequestFailed
     try #expect(results[12].?.contains("["));
     try #expect(results[2].?.contains("u32")); // 悬停在 answer 上
+    try #expect(results[2].?.contains("[basalt.declaration]: file:") and results[2].?.contains("#L1,7")); // 它的声明：插件的“去源码”
+    try #expect(results[14].?.contains("fn mk(p: Pair) Pair") and results[14].?.contains("[Pair]: file:") and results[14].?.contains("#L11,7")); // 签名里的类型名：插件做成链接
     try #expect(results[3].?.contains("\"line\":0")); // 跳到第 0 行的声明
     try #expect(results[4].?.contains("answer") and results[4].?.contains("main"));
     try #expect(results[5].?.contains("pub fn main()")); // 格式化：两个空格并成一个

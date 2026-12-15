@@ -183,27 +183,47 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var docs: []const u8 = "";
     var at = Span{};
     var expanded: []const u8 = ""; // 值的类型的轮廓（同 TS 悬停时的展开）：枚举的成员、结构体的字段、方法
+    var self = Span{}; // 悬停的这个名字的声明
+    var of_type = Span{}; // 值的类型的声明
+    var regions: List(Span) = .{}; // 悬停的文字照着的源码（链接从里面用到的名字来）
+    defer regions.deinit(a);
     if (ref_at(an, unit, offset)) |r| {
         text = r.detail;
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
+        self = r.decl;
+        of_type = r.of_type;
         if (r.kind == .function or r.kind == .method) {
-            if (fn_named_at(an, a, r.decl)) |n| text = doc.fn_signature(a, an.text_of(r.decl.unit).bytes, n.data.fn_decl, null);
+            if (fn_named_at(an, a, r.decl)) |n| {
+                text = doc.fn_signature(a, an.text_of(r.decl.unit).bytes, n.data.fn_decl, null);
+                regions.push(a, fn_header(n, r.decl.unit)).!;
+            }
         }
         if (is_type_kind(r.kind)) {
-            if (type_outline(an, a, r.decl)) |o| text = o;
+            if (type_outline(an, a, r.decl)) |o| {
+                text = o;
+                regions.push(a, type_span(an, r.decl)).!;
+            }
         } else if (r.of_type.end > r.of_type.begin) {
             expanded = type_outline(an, a, r.of_type) orelse "";
+            if (expanded.len != 0) regions.push(a, type_span(an, r.of_type)).!;
         }
         docs = doc_of(an, a, r.decl, r.kind, an.span_text(at));
     } else if (decl_entry_at(an, unit, offset)) |d| { // 没人用到的声明
         const name = an.span_text(d.name);
         text = fmt.alloc_print(a, $"{kind_word(d.kind)} {name}").!;
         at = d.name;
+        self = d.name;
         if (d.kind == .function or d.kind == .method) {
-            if (fn_named_at(an, a, d.name)) |n| text = doc.fn_signature(a, an.text_of(d.name.unit).bytes, n.data.fn_decl, null);
+            if (fn_named_at(an, a, d.name)) |n| {
+                text = doc.fn_signature(a, an.text_of(d.name.unit).bytes, n.data.fn_decl, null);
+                regions.push(a, fn_header(n, d.name.unit)).!;
+            }
         }
         if (is_type_kind(d.kind)) {
-            if (type_outline(an, a, d.name)) |o| text = o;
+            if (type_outline(an, a, d.name)) |o| {
+                text = o;
+                regions.push(a, type_span(an, d.name)).!;
+            }
         }
         docs = doc_of(an, a, d.name, d.kind, name);
     } else { // 别的表达式：最里面的那个的类型
@@ -219,7 +239,80 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```").!).!;
     if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}").!).!;
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```").!).!;
+    hover_links(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}").!, regions.items, of_type, self, enc);
     return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a).! } }, .range = an.range(at, enc) };
+}
+
+// 悬停的文字里写到的名字跳到哪：Markdown 的链接引用定义（[名字]: file:///…#L行,列，从 1 数；渲染时不显示，VS Code 照旧）。
+// JetBrains 的插件读出来，把签名、轮廓里同名的词做成链接（同 TS 的悬停：点了看它的文档、去源码，用户 2026-12-14 要的）。
+// 名字从 regions（函数的签名、类型的声明）里用到的全局的名字（类型、函数、常量）和值的类型（of_type）来，只要 shown 里写着的；
+// 同一个名字指两处的不给（猜不准哪个是哪个）。[basalt.declaration] 记悬停的这个名字自己的声明（插件的“去源码”、底下写的位置）
+fn hover_links(an: *const Analysis, a: mem.Allocator, md: *List(u8), shown: []const u8, regions: []const Span, of_type: Span, self: Span, enc: Encoding) void {
+    var links: List(HoverLink) = .{};
+    defer links.deinit(a);
+    for (an.index.refs.items) |r| {
+        const kind_ok = r.kind == .struct_ or r.kind == .enum_ or r.kind == .union_ or r.kind == .interface_ or r.kind == .type or r.kind == .function or r.kind == .constant;
+        if (!kind_ok) continue;
+        for (regions) |g| {
+            if (r.use.unit == g.unit and g.begin <= r.use.begin and r.use.end <= g.end) {
+                add_link(an, a, &links, shown, an.span_text(r.use), r.decl, self);
+                break;
+            }
+        }
+    }
+    if (of_type.end > of_type.begin) add_link(an, a, &links, shown, an.span_text(of_type), of_type, self);
+    var first = true;
+    if (an.known(self) and self.end > self.begin) emit_link(an, a, md, &first, "basalt.declaration", self, enc);
+    for (links.items) |l| {
+        if (!l.ambiguous) emit_link(an, a, md, &first, l.name, l.decl, enc);
+    }
+}
+
+const HoverLink = struct { name: []const u8, decl: Span, ambiguous: bool = false };
+
+fn add_link(an: *const Analysis, a: mem.Allocator, out: *List(HoverLink), shown: []const u8, name: []const u8, decl: Span, self: Span) void {
+    if (!an.known(decl) or decl.end <= decl.begin or (decl.unit == self.unit and decl.begin == self.begin) or !has_word(shown, name)) return;
+    for (out.items) |*l| {
+        if (l.name != name) continue;
+        if (l.decl.unit != decl.unit or l.decl.begin != decl.begin) l.ambiguous = true;
+        return;
+    }
+    out.push(a, .{ .name, .decl }).!;
+}
+
+fn emit_link(an: *const Analysis, a: mem.Allocator, md: *List(u8), first: *bool, label: []const u8, decl: Span, enc: Encoding) void {
+    const uri = lsp.path_to_uri(a, an.path_of(decl.unit)) catch return;
+    const p = an.position(decl.unit, decl.begin, enc);
+    md.append_slice(a, if (first.*) "\n\n" else "\n").!;
+    first.* = false;
+    md.append_slice(a, fmt.alloc_print(a, $"[{label}]: {uri}#L{p.line + 1},{p.character + 1}").!).!;
+}
+
+// text 里有没有单独的一个词 name（前后不是名字里的字符）
+fn has_word(text: []const u8, name: []const u8) bool {
+    if (name.len == 0) return false;
+    var from: usize = 0;
+    while (from + name.len <= text.len) {
+        const i = from + (text[from..].index_of(name) orelse return false);
+        const before_ok = i == 0 or !ascii.is_ident(text[i - 1]);
+        const after_ok = i + name.len == text.len or !ascii.is_ident(text[i + name.len]);
+        if (before_ok and after_ok) return true;
+        from = i + 1;
+    }
+    return false;
+}
+
+// 函数的签名在源码里的范围（到函数体前）
+fn fn_header(n: *const ast.Node, unit: u32) Span {
+    const end = if (n.data.fn_decl.body) |b| b.span.begin else n.span.end;
+    return .{ .unit, .begin = n.span.begin, .end };
+}
+
+// 类型声明（名字在 decl）整个在源码里的范围；找不到是空的
+fn type_span(an: *const Analysis, decl: Span) Span {
+    if (!an.known(decl)) return .{};
+    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) orelse return .{};
+    return .{ .unit = decl.unit, .begin = node.span.begin, .end = node.span.end };
 }
 
 // 一个类型的内存布局（悬停时写在轮廓里）：头一行“大小、对齐（按哪个目标）”，结构体的字段各一句“偏移、大小”（按源码里字段的先后）；
@@ -243,8 +336,9 @@ fn layout_of(an: *const Analysis, a: mem.Allocator, decl: Span) ?TypeLayout {
     return .{ .head, .fields = notes };
 }
 
+// 悬停时出轮廓的：.type 是类型构造器（const Hmac(H: type) = struct { … }）和别名，别名没有容器体、type_outline 给 null，照旧显示原来的文字
 fn is_type_kind(k: SymbolKind) bool {
-    return k == .struct_ or k == .enum_ or k == .union_ or k == .interface_;
+    return k == .struct_ or k == .enum_ or k == .union_ or k == .interface_ or k == .type;
 }
 
 // 一个类型展开成的轮廓（悬停用）：声明头照源码，字段 / 枚举的成员 / 联合的变体照源码（名字到值或者类型的结尾），

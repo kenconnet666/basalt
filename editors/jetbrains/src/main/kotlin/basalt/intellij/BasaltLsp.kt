@@ -1,6 +1,6 @@
 // 接 basalt lsp（平台自己的 LSP 客户端，2025.3 起所有 IDE 都有）：打开 .bsl 时按项目起一个服务进程，
 // 诊断、悬停、补全、找引用、高亮、改名、文档符号（结构视图）都由平台按服务声明的能力接上。做法照 JetBrains 的 Prisma 插件。
-// 自己补的三样：
+// 悬停自己做（BasaltDocumentation.kt：签名里的名字能点）。自己补的三样：
 // - 跳到定义：平台的那条路只在动作 ID 恰好是 GotoDeclaration 时才问服务（CLion 2026.3 实测跳不过去），
 //   这里注册 gotoDeclarationHandler 直接发 textDocument/definition，不管动作从哪儿来；
 // - 语义着色：要主动请求（平台默认只给纯文本、TextMate 的文件要），种类和修饰映射到 basalt 自己的配色键
@@ -35,6 +35,8 @@ import com.intellij.platform.lsp.api.LspClientManager
 import com.intellij.platform.lsp.api.LspIntegrationProvider
 import com.intellij.platform.lsp.api.ProjectWideLspClientDescriptor
 import com.intellij.platform.lsp.api.customization.LspCustomization
+import com.intellij.platform.lsp.api.customization.LspHoverCustomizer
+import com.intellij.platform.lsp.api.customization.LspHoverDisabled
 import com.intellij.platform.lsp.api.customization.LspSemanticTokensCustomizer
 import com.intellij.platform.lsp.api.customization.LspSemanticTokensSupport
 import com.intellij.platform.lsp.api.lsWidget.LspClientWidgetItem
@@ -118,6 +120,8 @@ class BasaltLspClientDescriptor(project: Project) : ProjectWideLspClientDescript
 
     override val lspCustomization: LspCustomization = object : LspCustomization() {
         override val semanticTokensCustomizer: LspSemanticTokensCustomizer = BasaltSemanticTokens
+        // 悬停由 BasaltDocumentation.kt 自己做（签名里的名字能点）：平台的关掉，不然弹两份
+        override val hoverCustomizer: LspHoverCustomizer = LspHoverDisabled
     }
 }
 
