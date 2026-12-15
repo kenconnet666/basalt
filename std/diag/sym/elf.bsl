@@ -6,6 +6,7 @@ import std.core.mem;
 import std.io;
 import std.core.collections.{List};
 import .dwarf;
+import .frame.{Frame};
 
 pub const Error = error{ bad_elf, unsupported, out_of_memory };
 
@@ -164,7 +165,7 @@ test "ELF / DWARF：自己的一个函数按地址查出函数名、源文件和
     defer dw.deinit();
     const bias = try elf.load_bias(try ehdr_address(a, exe_path));
     const fp: *fn () u32 = marker;
-    var frames: List(dwarf.Frame) = .{};
+    var frames: List(Frame) = .{};
     defer frames.deinit(a);
     try #expect(try dw.lookup(a, #int_from_ptr(fp) - bias, &frames));
     try #expect(frames.items.len >= 1);

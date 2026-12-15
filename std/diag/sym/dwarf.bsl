@@ -6,6 +6,7 @@
 
 import std.core.mem;
 import std.core.collections.{List};
+import .frame.{Frame};
 
 pub const Error = error{ bad_dwarf, unsupported, out_of_memory };
 
@@ -19,14 +20,6 @@ pub const Sections = struct {
     rnglists: []const u8 = "",
     addr: []const u8 = "",
     str_offsets: []const u8 = "",
-};
-
-// 一层帧（调用栈里的一行）
-pub const Frame = struct {
-    func: []const u8 = "",
-    file: []const u8 = "",
-    line: u32 = 0, // 0 = 没有行号
-    inlined: bool = false, // 这一层是内联进去的函数
 };
 
 // ---------------------------------------------------------------- 游标（越界不 panic）
@@ -552,7 +545,7 @@ pub const Dwarf = struct {
         h.line_range = c.u8_();
         h.opcode_base = c.u8_();
         if (c.bad or h.opcode_base == 0 or h.line_range == 0) return error.bad_dwarf;
-        h.std_lengths = sec[c.at .. #min(c.at + h.opcode_base as usize - 1, sec.len)];
+        h.std_lengths = sec[c.at..#min(c.at + h.opcode_base as usize - 1, sec.len)];
         c.skip(h.opcode_base as usize - 1);
         var dirs: List([]const u8) = .{};
         var files: List(LineFile) = .{};

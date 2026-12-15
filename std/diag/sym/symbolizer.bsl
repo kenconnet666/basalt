@@ -1,0 +1,112 @@
+// 符号化：运行中的程序里的一个地址 → 帧（函数、文件、行，内联的展开成几帧）。
+// 读程序自己的映像文件和它的调试信息：Windows 读 PE + PDB，Linux / 安卓读 ELF + DWARF；全是 basalt 写的（pe / pdb / elf / dwarf.bsl），
+// 不用 DbgHelp、libbacktrace。第一次查才把文件读进来（整个读进内存；panic 的调用栈用，不求快）；
+// 目前只认主程序的映像（动态库里的帧不符号化）。
+//
+// 查询给的是返回地址：内部减一，落在调用的那一行。
+
+import builtin;
+import std.core.mem;
+import std.core.collections.{List};
+import std.io;
+import .frame.{Frame};
+import .pe;
+import .pdb.{Pdb};
+import .elf;
+import .dwarf.{Dwarf};
+
+pub const Error = error{ no_image, no_debug_info, out_of_memory, failed };
+
+const WinImage = struct { base: u64, image: pe.Pe, pdb: Pdb };
+const ElfImage = struct { bias: u64, dw: Dwarf };
+
+pub const Symbolizer = struct {
+    a: mem.Allocator, // 读进来的文件（映像、PDB）放在这里，Symbolizer 活着就在
+    win: ?WinImage = null,
+    elf_img: ?ElfImage = null,
+    loaded: bool = false,
+    failed: bool = false,
+    files: List([]u8) = .{}, // 读进来的文件字节（Pdb / Dwarf 指着它们）
+
+    pub fn init(a: mem.Allocator) Symbolizer {
+        return .{ .a };
+    }
+
+    pub fn deinit(self: *Symbolizer) void {
+        if (self.win) |*w| {
+            w.pdb.deinit();
+            w.image.deinit(self.a);
+        }
+        if (self.elf_img) |*e| e.dw.deinit();
+        for (self.files.items) |f| mem.free(self.a, f);
+        self.files.deinit(self.a);
+    }
+
+    // 地址 pc（返回地址）的帧追加进 frames（最里面的在前），字符串从 out 分配。查得到是 true
+    pub fn lookup(self: *Symbolizer, out: mem.Allocator, pc: usize, frames: *List(Frame)) bool {
+        if (!self.loaded and !self.failed) {
+            self.load() catch {
+                self.failed = true;
+            };
+            self.loaded = !self.failed;
+        }
+        if (self.failed) return false;
+        const at = (pc as u64) -% 1;
+        if (builtin.os == .windows) {
+            const w = &self.win.?;
+            if (at < w.base) return false;
+            const rva = (at - w.base) as u32;
+            const spot = w.image.locate(rva) orelse return false;
+            const f = (w.pdb.lookup(out, spot.isect, spot.off) catch return false) orelse return false;
+            frames.push(out, f) catch return false;
+            return true;
+        }
+        const e = &self.elf_img.?;
+        return e.dw.lookup(out, at -% e.bias, frames) catch false;
+    }
+
+    fn load(self: *Symbolizer) Error!void {
+        const exe_path = (io.process.exe_path(self.a) catch return error.out_of_memory) orelse return error.no_image;
+        defer mem.free(self.a, exe_path);
+        const exe = io.read_file(io.blocking(), self.a, exe_path) catch return error.no_image;
+        self.files.push(self.a, exe) catch return error.out_of_memory;
+        if (builtin.os == .windows) {
+            var image = pe.parse(self.a, exe) catch return error.no_image;
+            errdefer image.deinit(self.a);
+            if (!image.has_pdb) return error.no_debug_info;
+            const bytes = io.read_file(io.blocking(), self.a, image.pdb_path) catch return error.no_debug_info;
+            self.files.push(self.a, bytes) catch return error.out_of_memory;
+            const db = Pdb.open(self.a, bytes) catch return error.no_debug_info;
+            self.win = .{ .base = os_main_base() orelse return error.no_image, .image, .pdb = db };
+        } else {
+            const img = elf.parse(exe) catch return error.no_image;
+            const secs = img.dwarf_sections() catch return error.no_debug_info;
+            const dw = Dwarf.open(self.a, secs) catch return error.no_debug_info;
+            self.elf_img = .{ .bias = os_main_base() orelse return error.no_image, .dw };
+        }
+    }
+};
+
+// ---------------------------------------------------------------- 测试
+
+@inline(.never)
+fn marker() u32 {
+    return 7;
+}
+
+test "符号化：自己的一个函数的地址查出函数名、源文件和行（两个平台同一份）" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sym = Symbolizer.init(mem.c_allocator());
+    defer sym.deinit();
+    var frames: List(Frame) = .{};
+    defer frames.deinit(a);
+    const fp: *fn () u32 = marker;
+    // 给的是返回地址：函数开头 + 1 落在这个函数里
+    try #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames));
+    try #expect(frames.items.len >= 1);
+    try #expect(frames.items[0].func.contains("marker"));
+    try #expect(frames.items[0].file.ends_with("symbolizer.bsl"));
+    try #expect(frames.items[0].line != 0);
+}

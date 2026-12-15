@@ -9,6 +9,7 @@ import std.core.mem;
 import std.io;
 import std.core.collections.{List};
 import .pe;
+import .frame.{Frame};
 
 pub const Error = error{ bad_pdb, out_of_memory };
 
@@ -115,12 +116,6 @@ const Module = struct {
 
 // 一个模块贡献的一段代码：段号:偏移 起 size 字节
 const Contrib = struct { isect: u16, off: u32, size: u32, imod: u16 };
-
-pub const Frame = struct {
-    func: []const u8 = "",
-    file: []const u8 = "",
-    line: u32 = 0, // 0 = 没有行号
-};
 
 pub const Pdb = struct {
     a: mem.Allocator,
@@ -319,7 +314,7 @@ fn named_stream(info: []const u8, name: []const u8) Error!?usize {
     const deleted_words = try u32_at(info, at) as usize;
     at += 4 + deleted_words * 4;
     var left = size;
-    for (0..present_words * 32) |bit| {
+    for (0 .. present_words * 32) |bit| {
         if (left == 0) break;
         const w = try u32_at(info, present + (bit / 32) * 4);
         if ((w >> ((bit % 32) as u5)) & 1 == 0) continue;
