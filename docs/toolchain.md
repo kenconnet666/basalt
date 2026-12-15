@@ -131,7 +131,7 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic` | U/U | U/U | 诊断或生成的代码 → C，允许测试恢复，普通程序不返回 |
 | 宿主入口 | `bs_rt_init`、`bs_rt_args` | D/D | D/D | 生成的 main → `sys.startup`，保存参数并初始化哈希种子。Windows 的参数另读宽字符命令行 |
-| 平台启动 | `bs_platform_init` | U/U | U/U | `sys.startup` → C，安装崩溃处理、设置标准流、按构建开关启动热重载 |
+| 平台启动 | `bs_platform_init` | U/U | U/U | `sys.startup` 准备 Windows 标准流，C 安装崩溃处理、按构建开关设置缓冲和启动热重载 |
 | 线程 | `bs_thread_init`、`bs_thread_exit` | D/D | D/D | 主线程、`thread` 和 C 钩子 → `sys.startup`，线程注册与备用栈释放 |
 | 环境 | `bs_environ` | D/D | D/D | `sys.startup`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
 | 诊断 | `bs_print_async_stack`、`bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程、异步帧和重新进入的输出回调 |

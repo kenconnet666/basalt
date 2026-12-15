@@ -26,8 +26,6 @@
 #endif
 #ifdef _WIN32
 #include <direct.h>
-#include <fcntl.h>
-#include <io.h>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -90,19 +88,12 @@ static void bs_out_dump(void) {
 static void bs_hot_start(void);
 #endif
 
-// 参数、哈希种子和测试初始化由 std.sys.startup 管理。这里只处理平台启动和编译开关。
+// std.sys.startup 已准备好参数、哈希种子和标准流。这里只处理崩溃接管和编译开关。
 void bs_platform_init(void) {
 #if !defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
     bs_install_crash_handler(); // 访问违例、栈溢出时打出调用栈（下面）；开了消毒器时让给它的处理（报告更全）
 #else
     setvbuf(stdout, nullptr, _IONBF, 0); // 消毒器报了错直接中止进程，不刷 stdio 的缓冲：不缓冲，中止前写的都在
-#endif
-#ifdef _WIN32
-    // 输出按字节原样写（\n 不变成 \r\n，测试的输出两个平台一样）；控制台按 UTF-8 显示
-    _setmode(_fileno(stdout), _O_BINARY);
-    _setmode(_fileno(stderr), _O_BINARY);
-    _setmode(0, _O_BINARY); // 标准输入按字节读（不把 \r\n 换成 \n）
-    SetConsoleOutputCP(CP_UTF8);
 #endif
 #if BS_HOT
     setvbuf(stdout, nullptr, _IONBF, 0); // 一边跑一边看：输出重定向到文件时也马上写出去

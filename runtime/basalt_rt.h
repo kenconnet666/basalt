@@ -39,7 +39,7 @@ void bs_ctx_switch(void **from, void *to);
 [[noreturn]] void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
 void bs_rt_init(int argc, char **argv); // std.sys.startup 保存参数、设置哈希种子
-void bs_platform_init(void); // 安装崩溃处理，准备标准流和可选的热重载
+void bs_platform_init(void); // 安装崩溃处理，按编译开关调整缓冲并启动热重载
 char **bs_rt_args(int *argc); // main 拿到的命令行参数（std 的 process.args 在 Linux 上读它）
 // 每个线程开头 / 结束前调（std.thread 起的线程；C 库自己开的线程经钩子 bs_thread_attach / bs_thread_leave）：
 // POSIX 上安装 / 释放备用栈；Windows 上预留栈溢出处理空间

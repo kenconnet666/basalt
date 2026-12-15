@@ -23,6 +23,7 @@ export fn bs_rt_init(argc: i32, argv: ?Argv) void {
     arguments = argv;
     if (hosted) {
         hash_seed = process_seed();
+        if (builtin.os == .windows) prepare_stdio();
         bs_platform_init();
     }
 }
@@ -38,6 +39,20 @@ export fn bs_test_init() void {
 }
 
 extern fn bs_platform_init() void;
+extern fn __acrt_iob_func(index: u32) *anyopaque;
+extern fn _fileno(file: *anyopaque) i32;
+extern fn _setmode(fd: i32, mode: i32) i32;
+extern fn SetConsoleOutputCP(codepage: u32) i32;
+
+// UCRT 文本模式会把输入中的 Ctrl-Z 当 EOF、折叠 CRLF，也会在输出的 LF 前插入 CR。
+// 没有控制台或只重定向部分标准流时，_fileno 可能返回负值。
+fn prepare_stdio() void {
+    for (0..3) |index| {
+        const fd = _fileno(__acrt_iob_func(index as u32));
+        if (fd >= 0) _ = _setmode(fd, 0x8000); // _O_BINARY
+    }
+    _ = SetConsoleOutputCP(65001); // CP_UTF8
+}
 
 // 线程的栈溢出处理。Darwin 和 MIPS 把栈大小放在标志之前，其余 Linux 目标次序相反。
 const size_first = builtin.os == .macos or builtin.arch == "mips64el";
