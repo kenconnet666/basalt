@@ -81,13 +81,96 @@ pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
 // 先按指针宽度裁剪，发布的 64 位种子还不认识 builtin.libc。
 const glibc32 = if (#size_of(usize) == 4 and builtin.os == .linux) builtin.libc == "glibc" else false;
 
-// 目录流由 C 库缓冲，名字借用到下次读取或关闭。保留运行时原来的四个链接名。
+const at_fdcwd: i32 = if (darwin) -2 else -100;
+const darwin_inode64 = darwin and builtin.arch == "x86_64";
+// MIPS n64 的 glibc 虽然 off_t 已经是 64 位，但 fstatat / fstatat64 的 st_size 分别在 72 / 80。
+const mips_stat64 = if (mips and linux) builtin.libc == "glibc" else false;
+
+// 对外沿用 basalt_rt.h 的 BsStat。fstatat 由系统库按内核版本选择入口，兼容没有 statx 的内核。
+pub const Stat = struct { size: u64, mtime_ns: i64, mode: u32, reserved: u32 = 0 };
+pub const stat_path = bs_stat_path;
+
+// 系统 stat 只给用到的字段命名。参数依次是 mode、size、mtime 的偏移和总字节数。
+// Linux 的 time64 结构在 i686 按 4 对齐，在 ARMv7 按 8 对齐，musl 在旧时间字段之后追加新字段。
+const LinuxStat(comptime mode_at: usize, comptime size_at: usize, comptime time_at: usize, comptime bytes: usize) = struct {
+    prefix: [mode_at]u8,
+    mode: u32,
+    ids: [size_at - mode_at - 4]u8,
+    size: u64,
+    blocks: [time_at - size_at - 8]u8,
+    mtime: c.Timespec,
+    rest: [bytes - time_at - 16]u8,
+};
+
+const DarwinStat = struct {
+    dev: u32,
+    mode: u16,
+    ids: [42]u8,
+    mtime: c.Timespec,
+    other_times: [32]u8,
+    size: u64,
+    rest: [40]u8,
+};
+
+fn StatType() type {
+    if (darwin) return DarwinStat;
+    if (!linux) return anyopaque;
+    if (builtin.arch == "i686") return if (glibc32) LinuxStat(16, 40, 76, 108) else LinuxStat(16, 44, 112, 144);
+    if (builtin.arch == "armv7") return if (glibc32) LinuxStat(16, 40, 80, 112) else LinuxStat(16, 48, 120, 152);
+    if (mips) return if (mips_stat64) LinuxStat(32, 80, 104, 216) else LinuxStat(32, 64, 96, 208);
+    if (builtin.arch == "s390x") return LinuxStat(24, 48, 72, 144);
+    if (builtin.arch == "x86_64" or builtin.arch == "powerpc64le") return LinuxStat(24, 48, 88, 144);
+    if (builtin.arch == "aarch64" or builtin.arch == "riscv64" or builtin.arch == "loongarch64") return LinuxStat(16, 48, 88, 128);
+    #compile_error("missing POSIX stat layout");
+}
+
+const NativeStat = StatType();
+
+export fn bs_stat_path(path: [*:0]const u8, out: *Stat) i32 {
+    if (darwin or linux) {
+        var st: NativeStat = undefined;
+        const rc = if (darwin_inode64) fstatat_inode64(at_fdcwd, path, &st, 0)
+            else if (mips_stat64) fstatat64(at_fdcwd, path, &st, 0)
+            else if (glibc32) __fstatat64_time64(at_fdcwd, path, &st, 0)
+            else if (#size_of(usize) == 4) __fstatat_time64(at_fdcwd, path, &st, 0)
+            else fstatat(at_fdcwd, path, &st, 0);
+        if (rc != 0) return -1;
+        out.* = .{ .size = st.size, .mtime_ns = timestamp_ns(st.mtime), .mode = st.mode };
+        return 0;
+    }
+    return -1;
+}
+
+// 秒数范围比 i64 纳秒大，先完整计算再限制到边界，避免最早那一秒乘法溢出。
+fn timestamp_ns(t: c.Timespec) i64 {
+    const ns = (t.sec as i128) * 1000000000 + (t.nsec as i128);
+    const limit: i128 = 1 << 63;
+    return #max(-limit, #min(ns, limit - 1)) as i64;
+}
+
+test "文件修改时间在纳秒边界饱和，最早一秒里的有效部分保留精度" {
+    const hi: i64 = 9223372036854775807;
+    const lo: i64 = -9223372036854775808;
+    try #expect(timestamp_ns(.{ .sec = 9223372036, .nsec = 854775806 }) == hi - 1);
+    try #expect(timestamp_ns(.{ .sec = 9223372036, .nsec = 854775808 }) == hi);
+    try #expect(timestamp_ns(.{ .sec = -9223372037, .nsec = 145224193 }) == lo + 1);
+    try #expect(timestamp_ns(.{ .sec = -9223372037, .nsec = 145224191 }) == lo);
+}
+
+extern fn fstatat(fd: i32, path: [*:0]const u8, st: *NativeStat, flags: i32) i32;
+@link_name("fstatat$INODE64") extern fn fstatat_inode64(fd: i32, path: [*:0]const u8, st: *NativeStat, flags: i32) i32;
+extern fn fstatat64(fd: i32, path: [*:0]const u8, st: *NativeStat, flags: i32) i32;
+extern fn __fstatat64_time64(fd: i32, path: [*:0]const u8, st: *NativeStat, flags: i32) i32;
+extern fn __fstatat_time64(fd: i32, path: [*:0]const u8, st: *NativeStat, flags: i32) i32;
+
+// 目录流由 C 库缓冲，名字借用到下次读取或关闭。
 pub const dir_open = bs_dir_open;
 pub const dir_next = bs_dir_next;
 pub const dir_close = bs_dir_close;
 pub const touch_path = bs_touch_path;
 
 export fn bs_dir_open(path: [*:0]const u8) ?*anyopaque {
+    if (darwin_inode64) return opendir_inode64(path);
     if (darwin or linux) return opendir(path);
     return null;
 }
@@ -96,7 +179,7 @@ export fn bs_dir_next(dir: *anyopaque, is_dir: *i32) ?[*:0]const u8 {
     if (darwin or linux) {
         // readdir 在正常结束时不改 errno。上次调用之后的分配、文件操作可能留有错误。
         errno_ptr().* = 0;
-        const entry = (if (glibc32) readdir64(dir) else readdir(dir)) orelse return null;
+        const entry = (if (darwin_inode64) readdir_inode64(dir) else if (glibc32) readdir64(dir) else readdir(dir)) orelse return null;
         // 64 位 inode、偏移和 16 位记录长度之后，Darwin 还有 16 位的名字长度。
         // d_type 后紧跟零结尾的 d_name；不把目录记录当成固定大小的数组。
         const kind: usize = if (darwin) 20 else 18;
@@ -112,7 +195,6 @@ export fn bs_dir_close(dir: *anyopaque) void {
 
 export fn bs_touch_path(path: [*:0]const u8) i32 {
     if (darwin or linux) {
-        const at_fdcwd: i32 = if (darwin) -2 else -100;
         if (#size_of(usize) == 8) return utimensat(at_fdcwd, path, null, 0);
         if (glibc32) return __utimensat64(at_fdcwd, path, null, 0);
         return __utimensat_time64(at_fdcwd, path, null, 0);
@@ -120,6 +202,8 @@ export fn bs_touch_path(path: [*:0]const u8) i32 {
     return -1;
 }
 
+@link_name("opendir$INODE64") extern fn opendir_inode64(path: [*:0]const u8) ?*anyopaque;
+@link_name("readdir$INODE64") extern fn readdir_inode64(dir: *anyopaque) ?[*]const u8;
 extern fn opendir(path: [*:0]const u8) ?*anyopaque;
 extern fn readdir(dir: *anyopaque) ?[*]const u8;
 extern fn readdir64(dir: *anyopaque) ?[*]const u8;

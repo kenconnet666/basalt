@@ -112,7 +112,7 @@ void *bs_environ(void);
 #endif
 
 // ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（std.core.io、math.time、concurrent.thread、mem.gpa）
-// stat 经 C 头文件按 64 位文件偏移、时间编译。目录、touch、偏移读写和映射的兼容入口由 std.sys.posix 导出。Windows 上走 Win32。
+// stat、目录、touch、偏移读写和映射的兼容入口由 std.sys.posix 导出。Windows 上走 Win32。
 #ifndef _WIN32
 typedef struct BsStat {
     uint64_t size;

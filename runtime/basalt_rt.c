@@ -3,7 +3,7 @@
 // panic 时打出调用栈：Windows 用 DbgHelp 读 PDB、Linux 用 libbacktrace 读 DWARF。
 #ifndef _WIN32
 #define _GNU_SOURCE // 崩溃处理要 ucontext 的 REG_RSP（要在所有系统头文件之前）
-#define _FILE_OFFSET_BITS 64 // 32 位的 glibc 上也是 64 位的 off_t、time_t（bs_stat_path 这些；64 位的系统、musl 上本来就是）
+#define _FILE_OFFSET_BITS 64 // 32 位的 glibc 上也是 64 位的 off_t、time_t（64 位系统和 musl 默认如此）
 #define _TIME_BITS 64
 #ifdef __APPLE__
 #define _XOPEN_SOURCE 700 // macOS 只在定义了它时给 ucontext 的声明
@@ -27,7 +27,6 @@
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/random.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifdef _WIN32
@@ -1889,24 +1888,6 @@ void bs_panic(const char *msg, const char *file, int line) {
     bs_out_dump();
     bs_exit_after_panic(101);
 }
-
-// ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（basalt_rt.h）
-#ifndef _WIN32
-#include <fcntl.h> // AT_FDCWD
-
-int bs_stat_path(const char *path, BsStat *out) {
-    struct stat st;
-    if (fstatat(AT_FDCWD, path, &st, 0) != 0) return -1;
-#ifdef __APPLE__
-    int64_t sec = (int64_t)st.st_mtimespec.tv_sec, nsec = (int64_t)st.st_mtimespec.tv_nsec;
-#else
-    int64_t sec = (int64_t)st.st_mtim.tv_sec, nsec = (int64_t)st.st_mtim.tv_nsec;
-#endif
-    *out = (BsStat){ .size = (uint64_t)st.st_size, .mtime_ns = sec * 1000000000 + nsec, .mode = (uint32_t)st.st_mode };
-    return 0;
-}
-
-#endif
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
 // 运行器用 basalt 写在 std.core.diag.runner（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；

@@ -79,8 +79,8 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsErr
 pub fn os_stat_path(path: []const u8) FsError!Stat {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
-    var st: BsStat = undefined;
-    if (bs_stat_path(p, &st) != 0) return posix_error(errno());
+    var st: posix.Stat = undefined;
+    if (posix.stat_path(p, &st) != 0) return posix_error(errno());
     return Stat{ .size = st.size, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_ns };
 }
 
@@ -203,11 +203,7 @@ fn posix_error(e: i32) FsError {
     return error.read_failed;
 }
 
-// stat 经运行时（basalt_rt.h 的 bs_stat_path）：struct stat 的样子随系统、架构、C 库变，
-// 运行时用 C 库自己的头文件（按 64 位的 off_t / time_t 编），这边只看规整好的字段
-const BsStat = struct { size: u64, mtime_ns: i64, mode: u32, reserved: u32 };
 extern fn flock(fd: i32, op: i32) i32;
-extern fn bs_stat_path(path: [*:0]const u8, out: *BsStat) i32;
 extern fn close(fd: i32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn write(fd: i32, data: [*]const u8, n: usize) isize;

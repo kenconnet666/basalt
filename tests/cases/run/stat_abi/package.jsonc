@@ -1,0 +1,4 @@
+{
+  "name": "stat_abi",
+  "c": { "sources": ["reference.c"] }
+}

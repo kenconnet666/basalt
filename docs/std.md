@@ -421,6 +421,7 @@ c.resume();                                          // 跑到下一次让出或
 
 接口跟着改了（2026-12-12）：`stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` 从接口上直接调系统的普通函数改成**接口的方法**（默认实现照旧：阻塞版就地做、
 事件版交给常驻线程，`io.SimIo` 换掉），加了 `lock_file(f, kind, wait)` / `unlock_file(f)`；`File.try_lock` / `unlock` 跟着收 `io`（`f.try_lock(io, .shared)`、`f.unlock(io)`）。
+POSIX 的 `stat` 跟随符号链接，`modified_ns` 在 `i64` 纳秒边界饱和。自己定的，直接从 Basalt 调系统 `fstatat`，保留系统库对旧内核的兼容，不另加一套 `statx` 回退。Linux 按目标架构和 C 库选 time64 布局；MIPS n64 glibc 的 `fstatat64` 与 `fstatat` 即使文件偏移同宽，大小字段也在不同位置。
 POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时释放已经复制的名字并返回相应的 `FsError`，不跟随目录项中的符号链接。
 `FsError` 加了 `not_empty`（删不空的目录：以前 Windows 给 `access_denied`、Linux 给 `is_dir`，现在两边一样）。
 
