@@ -12,7 +12,7 @@
 命令（括号里是短名）：
   break FUNC | FILE:LINE（b）  在函数体开头 / 源文件的某一行下断点        cond ID x >= 2   给断点加条件        ignore ID N   前 N 次命中不停
   delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
-  continue（c）  step（s）单条指令  next（n）按源码行
+  continue（c）  step（s）单条指令  into（i）步入  next（n）步过  finish（f）跳出
   bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）
   quit（q）
 *//
@@ -60,7 +60,7 @@ pub const Cli = struct {
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
-            self.putf("continue (c)   step (s, instruction)   next (n, source line)   quit (q)");
+            self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   locals (l)   print NAME (p)   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
             for (self.d.bps.items) |b| self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
@@ -90,12 +90,16 @@ pub const Cli = struct {
             self.putf(if (before == self.d.bps.items.len + self.d.watches.items.len) "error: no such breakpoint or watchpoint" else "ok");
         } else if (cmd == "continue" or cmd == "c") {
             self.report(t, self.d.resume());
-        } else if ((cmd == "step" or cmd == "s" or cmd == "next" or cmd == "n") and self.d.tid != self.d.event_tid) {
+        } else if ((cmd == "step" or cmd == "s" or cmd == "next" or cmd == "n" or cmd == "i" or cmd == "into" or cmd == "f" or cmd == "finish") and self.d.tid != self.d.event_tid) {
             self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})") catch "error: wrong thread");
         } else if (cmd == "step" or cmd == "s") {
             self.report(t, self.d.step());
         } else if (cmd == "next" or cmd == "n") {
+            self.report(t, self.d.next_line(t));
+        } else if (cmd == "into" or cmd == "i") {
             self.report(t, self.d.step_line(t));
+        } else if (cmd == "finish" or cmd == "f") {
+            self.report(t, self.d.step_out(t));
         } else if (cmd == "bt" or cmd == "where") {
             self.cmd_bt(t);
         } else if (cmd == "locals" or cmd == "l") {

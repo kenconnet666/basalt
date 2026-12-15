@@ -288,7 +288,7 @@ const Session = struct {
     fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
         const w = &self.wire;
         self.stopped = false;
-        const ev = (if (cmd == "continue" or cmd == "configurationDone") d.resume() else if (args.granularity == "instruction") d.step() else d.step_line(t)) catch |e| {
+        const ev = (if (cmd == "continue" or cmd == "configurationDone") d.resume() else if (cmd == "stepOut") d.step_out(t) else if (args.granularity == "instruction") d.step() else if (cmd == "next") d.next_line(t) else d.step_line(t)) catch |e| {
             w.event("output", .{ .category = "stderr", .output = fmt.alloc_print(t, $"debugger: {#error_name(e)}\n").! });
             self.close();
             w.event("terminated", .{});
@@ -363,7 +363,7 @@ const Session = struct {
         if (!self.stopped) { w.fail(req, "program is not stopped"); return; }
         if (cmd == "stackTrace") { self.stack_trace(t, d, req, args); return; }
         if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
-        if (cmd == "continue" or cmd == "next" or cmd == "stepIn") {
+        if (cmd == "continue" or cmd == "next" or cmd == "stepIn" or cmd == "stepOut") {
             if (cmd != "continue" and args.thread_id != d.event_tid) { w.fail(req, "select the stopped thread"); return; }
             if (cmd == "continue") w.reply(req, .{ .all_threads_continued = true }) else w.reply(req, .{});
             self.run_until_stop(t, d, cmd, args);

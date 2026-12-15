@@ -148,6 +148,13 @@ def dap(basalt, hello):
         request('evaluate', ok=False, expression='missing', frameId=top['id'])
         assert request('evaluate', expression='total', frameId=top['id'])['result'] == '0'
         request('setBreakpoints', source=src, breakpoints=[])
+        for command, line in [('stepIn', 5), ('stepOut', 12), ('next', 11), ('next', 12), ('next', 11)]:
+            request(command, threadId=tid)
+            assert event('stopped')['reason'] == 'step'
+            at = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+            assert at['line'] == line, (command, at)
+            if command == 'stepIn':
+                assert request('evaluate', expression='b')['result'] == '0'
         request('setFunctionBreakpoints', breakpoints=[{'name': 'add', 'condition': 'b >= 2'}])
         request('continue', threadId=tid)
         assert event('stopped')['reason'] == 'breakpoint'

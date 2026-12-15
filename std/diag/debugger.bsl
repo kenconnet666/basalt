@@ -307,19 +307,76 @@ pub const Debugger = struct {
         return self.advance(true);
     }
 
-    // 按源码行单步：一直单步到行号或者函数变了（走进别的函数也算；上限 100 万条指令防死循环）
+    // 临时断点只由这次单步持有，途中碰到用户断点、观察点或异常时原样报告。
+    fn run_to(self: *Debugger, addr: u64) DebugError!Event {
+        for (self.bps.items) |b| if (b.addr == addr) return self.resume();
+        const id = try self.add_break(addr);
+        defer self.clear_break(id);
+        const tid = self.event_tid;
+        while (true) {
+            const ev = try self.resume();
+            if (ev != .breakpoint or ev.breakpoint != id) return ev;
+            if (self.event_tid == tid) return .stepped;
+        }
+    }
+
+    pub fn step_out(self: *Debugger, out: mem.Allocator) DebugError!Event {
+        if (self.tid != self.event_tid) return error.bad_state;
+        const frames = try self.backtrace(out, 2);
+        defer mem.free(out, frames);
+        if (frames.len < 2 or frames[1] == 0) return error.not_found;
+        return self.run_to(frames[1]);
+    }
+
     pub fn step_line(self: *Debugger, out: mem.Allocator) DebugError!Event {
+        return self.source_step(out, false);
+    }
+
+    pub fn next_line(self: *Debugger, out: mem.Allocator) DebugError!Event {
+        return self.source_step(out, true);
+    }
+
+    // x86_64 的近调用把返回地址压栈。单步后从栈顶核对返回地址，直接、间接调用都不需要自己解码指令长度。
+    fn call_return(self: *Debugger, pc_before: u64, sp_before: u64, pc_after: u64) ?u64 {
+        const sp = self.reg(.rsp) catch return null;
+        if (sp +% 8 != sp_before) return null;
+        var buf: [8]u8 = undefined;
+        if (!os_mem_read(self, sp, &buf)) return null;
+        const ret = mem.read(u64, &buf, .little);
+        if (ret <= pc_before or ret - pc_before > 15 or ret == pc_after) return null;
+        return ret;
+    }
+
+    fn source_step(self: *Debugger, out: mem.Allocator, over: bool) DebugError!Event {
         const start = self.locate(out, try self.pc());
-        var n: u32 = 0;
-        while (n < 1000000) : (n += 1) {
+        var scratch = mem.Arena.init(mem.c_allocator());
+        defer scratch.deinit();
+        const t = scratch.allocator();
+        for (0..1000000) |_| {
+            scratch.reset();
+            const before = try self.pc();
+            const sp = try self.reg(.rsp);
             const ev = try self.step();
-            switch (ev) {
-                .stepped => {},
-                else => return ev,
+            if (ev != .stepped) return ev;
+            const pc_after = try self.pc();
+            if (self.call_return(before, sp, pc_after)) |ret| {
+                // 步过和无符号的调用跑到返回地址；步入停在序言之后，参数已经可读。
+                if (!over) {
+                    if (self.locate(t, pc_after)) |entry| {
+                        if (entry.file.len != 0) {
+                            const body = (try os_body_addr(self, pc_after)) orelse return ev;
+                            const loc = self.locate(t, body) orelse return ev;
+                            if (body <= pc_after or loc.func != entry.func) return ev;
+                            return self.run_to(body);
+                        }
+                    }
+                }
+                const back = try self.run_to(ret);
+                if (back != .stepped) return back;
             }
-            const now = self.locate(out, try self.pc()) orelse continue; // 没有行号的代码（系统库）接着走
+            const now = self.locate(t, try self.pc()) orelse continue;
             if (now.line == 0) continue;
-            if (start == null or now.line != start.?.line or now.func != start.?.func) return ev;
+            if (start == null or now.line != start.?.line or now.func != start.?.func or now.file != start.?.file) return ev;
         }
         return error.bad_state;
     }
