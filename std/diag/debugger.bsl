@@ -17,6 +17,7 @@ import std.core.collections.{List};
 import .sym.frame.{Frame};
 import .sym.pe;
 import .sym.pdb.{Pdb};
+import .sym.unwind;
 
 pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
 
@@ -51,6 +52,8 @@ pub const Debugger = struct {
     pending_exception: bool = false, // 上一次停在程序的异常上：继续时交还给程序
     stepping_over: ?u32 = null, // 单步越过断点，越过后重新插回
     done: bool = false,
+    module_bases: List(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
+    mods: List(unwind.Module) = .{}, // module_bases 里读过异常表的
 
     pub fn deinit(self: *Debugger) void {
         os_close(self);
@@ -59,6 +62,9 @@ pub const Debugger = struct {
         for (self.files.items) |f| mem.free(self.a, f);
         self.files.deinit(self.a);
         self.bps.deinit(self.a);
+        for (self.mods.items) |*m| m.deinit(self.a);
+        self.mods.deinit(self.a);
+        self.module_bases.deinit(self.a);
     }
 
     // 地址（进程里的）→ 符号
@@ -156,11 +162,36 @@ pub const Debugger = struct {
         return os_read(self, a, addr, n);
     }
 
+    // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）；按 .pdata 的展开信息走，穿过系统库
+    pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
+        // 读新出现的模块的异常表
+        while (self.mods.items.len < self.module_bases.items.len) {
+            const base = self.module_bases.items[self.mods.items.len];
+            const m = unwind.Mem{ .ctx = self, .read = mem_callback };
+            const loaded = unwind.load_module(self.a, m, base) orelse unwind.Module{ .base, .size = 0, .pdata = &.{} };
+            self.mods.push(self.a, loaded) catch return error.out_of_memory;
+        }
+        var regs = try os_regs(self);
+        const m = unwind.Mem{ .ctx = self, .read = mem_callback };
+        var out: List(u64) = .{};
+        errdefer out.deinit(a);
+        while (out.items.len < max) {
+            out.push(a, regs.rip) catch return error.out_of_memory;
+            if (!unwind.step(self.mods.items, m, &regs)) break;
+        }
+        return out.to_owned_slice(a) catch return error.out_of_memory;
+    }
+
     // 现在停在哪（函数、文件、行）
     pub fn location(self: *Debugger, out: mem.Allocator) ?Frame {
         return self.locate(out, self.pc() catch return null);
     }
 };
+
+fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
+    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.?));
+    return os_mem_read(d, addr, buf);
+}
 
 pub const Reg = enum { rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, rip, eflags };
 
@@ -176,6 +207,7 @@ pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!De
     d.files.push(a, pdb_bytes) catch return error.out_of_memory;
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
     try os_launch(&d, exe, args);
+    d.module_bases.push(a, d.base) catch return error.out_of_memory;
     return d;
 }
 
@@ -216,6 +248,12 @@ test "调试器：函数断点、行断点、单步、退出码（Windows）" {
     const l0 = here.line;
     // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
     try #expect((try d.reg(.rcx)) == 1);
+    // 调用栈：第 0 帧是目标函数，往上是调用它的测试，一直到线程的启动函数（穿过系统的 kernel32 / ntdll）
+    const bt = try d.backtrace(a, 32);
+    try #expect(bt.len >= 4);
+    try #expect(d.locate(a, bt[0]).?.func.contains("debuggee_marker"));
+    try #expect(d.locate(a, bt[1] - 1).?.func.contains("debugger.test"));
+    try #expect(d.locate(a, bt[^1]) == null); // 最外层是 ntdll 的线程启动，不在主映像里
     // 单步到行变了，再变一次：行号往下走
     _ = try d.step_line(a);
     const l1 = d.location(a).?.line;

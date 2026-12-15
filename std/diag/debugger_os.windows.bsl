@@ -2,6 +2,7 @@
 
 import std.core.mem;
 import std.core.collections.{List};
+import .sym.unwind;
 
 extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
@@ -196,6 +197,23 @@ pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
     };
 }
 
+pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
+    return mem_read(d, addr, buf);
+}
+
+// 当前线程的寄存器（展开栈的起点）
+pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    try get_ctx(d, thread_handle(d), ctx);
+    var r = unwind.Regs.init();
+    r.rip = rd64(ctx, 0xf8);
+    // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
+    for (0..16) |i| r.r[i] = rd64(ctx, 0x78 + i * 8);
+    return r;
+}
+
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
     const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
     if (!mem_read(d, addr, buf)) {
@@ -306,6 +324,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 d.pending_exception = true;
                 return .{ .exception = .{ .code, .address = addr, .first_chance } };
             },
+            6 => d.module_bases.push(d.a, rd64(&ev, 16 + 8)) catch return error.out_of_memory, // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
             else => {},
         }
     }

@@ -1,6 +1,7 @@
 // 调试器的系统部分：Linux、macOS 上还没做（要 ptrace / Mach 的调试接口）
 
 import std.core.mem;
+import .sym.unwind;
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     _ = a;
@@ -47,5 +48,17 @@ pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![
     _ = a;
     _ = addr;
     _ = n;
+    return error.unsupported;
+}
+
+pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
+    _ = d;
+    _ = addr;
+    _ = buf;
+    return false;
+}
+
+pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
+    _ = d;
     return error.unsupported;
 }
