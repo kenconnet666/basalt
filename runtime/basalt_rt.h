@@ -38,10 +38,11 @@ void bs_ctx_switch(void **from, void *to);
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line);
 [[noreturn]] void bs_panic_same_len(size_t a, size_t b, const char *file, int line);
-void bs_rt_init(int argc, char **argv);
+void bs_rt_init(int argc, char **argv); // std.sys.startup 保存参数、设置哈希种子
+void bs_platform_init(void); // 安装崩溃处理，准备标准流和可选的热重载
 char **bs_rt_args(int *argc); // main 拿到的命令行参数（std 的 process.args 在 Linux 上读它）
 // 每个线程开头 / 结束前调（std.thread 起的线程；C 库自己开的线程经钩子 bs_thread_attach / bs_thread_leave）：
-// Linux 上装 / 放这个线程处理栈溢出用的备用栈；Windows 上什么都不做
+// POSIX 上安装 / 释放备用栈；Windows 上预留栈溢出处理空间
 void bs_thread_init(void);
 void bs_thread_exit(void);
 
@@ -106,7 +107,7 @@ void bs_write_stdout(const uint8_t *ptr, size_t len); // 经 C 的 stdio：接�
 void bs_flush_stdout(void);
 void bs_flush_stderr(void);
 void bs_write_stderr(const uint8_t *ptr, size_t len); // 先 flush 标准输出（交替着写保持先后）
-// 标准输入由 std.io 提供，环境表入口由 std.sys.posix 提供。
+// 标准输入由 std.io 提供，环境表入口由 std.sys.startup 提供。
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
 #ifndef _WIN32
 char **bs_environ(void); // std.core.io.process：给 posix_spawnp 的环境变量表

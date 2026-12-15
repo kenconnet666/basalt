@@ -129,14 +129,15 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 栈恢复 | `bs_co_after_panic` | D/D | D/D | C → `core.co`，没有协程时由 C 的弱定义兜底，测试接住 panic 后清理协程状态 |
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic` | U/U | U/U | 诊断或生成的代码 → C，允许测试恢复，普通程序不返回 |
-| 启动 | `bs_rt_init`、`bs_thread_init`、`bs_thread_exit` | U/U | U/U | 入口或线程边界 → C，主线程和工作线程各自初始化、退出 |
-| 启动参数 | `bs_rt_args` | —/U | —/U | `io.process` → C，POSIX 主线程启动时的参数，Windows 用宽字符命令行 |
-| 环境 | `bs_environ` | D/D | D/D | `sys.posix`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
+| 宿主入口 | `bs_rt_init`、`bs_rt_args` | D/D | D/D | 生成的 main → `sys.startup`，保存参数并初始化哈希种子。Windows 的参数另读宽字符命令行 |
+| 平台启动 | `bs_platform_init` | U/U | U/U | `sys.startup` → C，安装崩溃处理、设置标准流、按构建开关启动热重载 |
+| 线程 | `bs_thread_init`、`bs_thread_exit` | U/U | U/U | 入口或线程边界 → C，主线程和工作线程各自初始化、退出 |
+| 环境 | `bs_environ` | D/D | D/D | `sys.startup`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
 | 诊断 | `bs_print_async_stack`、`bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程、异步帧和重新进入的输出回调 |
 | 符号化 | `bs_symbolize` | U/U | U/U | 异步帧及泄漏位置 → C，与 `BsFrameInfo` 共用布局 |
 | 反向查询 | `bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | D/D | D/D | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
-| 测试边界 | `bs_test_init`、`bs_test_call`、`bs_debugger_present` | U/U | U/U | `diag.runner` → C，固定测试种子、捕获 panic、调试器存在时串行执行 |
+| 测试边界 | `bs_test_call`、`bs_debugger_present` | U/U | U/U | `diag.runner` → C，捕获 panic、调试器存在时串行执行 |
 | 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | D/D | D/D | `diag.runner`、`io` → `diag.runtime.streams`，线程局部捕获优先于进程接收器，释放返回的缓冲 |
 | 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | D/D | D/D | `io`、诊断 → `diag.runtime.streams`，错误输出先刷新标准输出 |
 | 输出状态 | `bs_output_redirected` | D/D | D/D | C 的可变参数诊断 → `diag.runtime.streams`，没有捕获和回调时直接走系统 stdio |
@@ -150,7 +151,7 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 时钟 | `bs_monotonic_ns`、`bs_unix_time` | —/D | —/D | `core.time` 的 POSIX 实现，单调时钟与墙上时间分离 |
 | 本地时差 | `bs_local_offset` | —/— | —/— | `core.time` 的 POSIX 实现，time64 和夏令时由 `run/time64` 单验 |
 | 字节哈希 | `bs_hash_bytes` | D/D | D/D | 哈希内建 → `core.hash.rapid`，读取当前进程的种子 |
-| 哈希种子 | `bs_hash_seed` | U/U | U/U | `core.hash.rapid` → C 全局量，进程随机初始化，测试与模糊测试固定 |
+| 哈希种子 | `bs_hash_seed`、`bs_test_init` | D/D | D/D | `core.hash.rapid` 和整数内建读取 `sys.startup` 的全局量，测试与模糊测试共用固定种子 |
 | 错误名 | `bs_debug_error_names` | D/D | D/D | 代码生成器给调试器的全局数据，平台的符号节类别可以不同 |
 
 对照方法见 [检查脚本](../tools/check_runtime_abi.py)。在仓库根目录将 `BASALT_HOME` 指到当前目录、`BASALT_STD` 指到 `std/core`，两次分别运行 `<编译器> build selfhost/main.bsl --objects=<空目录>`，不加发布或测试选项。再按宿主把两份目录传给脚本。只有名称覆盖检查时不传参数。

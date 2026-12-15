@@ -1,0 +1,103 @@
+// 宿主入口和 LLJIT 各自运行这份模块，保存当前映像的参数和哈希种子。
+// 这里在分配器和错误报告准备好之前执行，只依赖 builtin 和平台 ABI。
+import builtin;
+
+const fixed_seed: u64 = 0x2d358dccaa6c78a5;
+const step: u64 = 0x9e3779b97f4a7c15;
+const hosted = builtin.os == .windows or builtin.os == .linux or builtin.os == .macos or builtin.os == .android;
+const Argv = [*][*:0]const u8;
+
+var count: i32 = 0;
+var arguments: ?Argv = null;
+@export("bs_hash_seed")
+var hash_seed: u64 = fixed_seed;
+
+export fn bs_rt_init(argc: i32, argv: ?Argv) void {
+    count = if (argv == null) 0 else #max(0, argc);
+    arguments = argv;
+    if (hosted) {
+        hash_seed = process_seed();
+        bs_platform_init();
+    }
+}
+
+export fn bs_rt_args(argc: *i32) ?Argv {
+    argc.* = count;
+    return arguments;
+}
+
+// 测试运行器和模糊测试初始化时固定种子，保证同一输入的哈希顺序可以复现。
+export fn bs_test_init() void {
+    hash_seed = fixed_seed;
+}
+
+extern fn bs_platform_init() void;
+
+// 进程修改环境变量后，C 库可能已换掉整个表。枚举和启动子进程时都要重新取。
+const Environment = ?[*]?[*:0]const u8;
+extern var environ: Environment;
+extern fn _NSGetEnviron() *Environment;
+
+pub const environment = bs_environ;
+
+export fn bs_environ() Environment {
+    if (builtin.os == .macos) return _NSGetEnviron().*;
+    if (builtin.os == .linux or builtin.os == .android) return environ;
+    return null;
+}
+
+// Linux 和 Android 用 getrandom，Darwin 的 getentropy 单次至多 256 字节。
+// 保留系统错误给上层：标准库随机源遇到 EINTR 会重试，进程哈希允许退回时间和地址。
+pub fn random_read(p: [*]u8, n: usize) isize {
+    if (builtin.os == .macos) {
+        const k = #min(n, 256);
+        return if (getentropy(p, k) == 0) k as isize else -1;
+    } else if (builtin.os == .linux or builtin.os == .android) {
+        return getrandom(p, n, 0);
+    }
+    return -1;
+}
+
+// SplitMix64。Windows 启动时不用会额外加载 DLL 的 rand_s。这里只生成哈希种子，不能用作密码学随机数。
+fn mix(x: u64) u64 {
+    var z = x +% step;
+    z = (z ^ (z >> 30)) *% 0xbf58476d1ce4e5b9;
+    z = (z ^ (z >> 27)) *% 0x94d049bb133111eb;
+    return z ^ (z >> 31);
+}
+
+fn process_seed() u64 {
+    var s: u64 = 0;
+    if (builtin.os == .windows) {
+        var counter: u64 = 0;
+        var ft: u64 = 0;
+        _ = QueryPerformanceCounter(&counter);
+        GetSystemTimePreciseAsFileTime(&ft);
+        const ids = (GetCurrentProcessId() as u64) << 32 | (GetCurrentThreadId() as u64);
+        s = mix(counter) ^ mix(ft) ^ mix(ids) ^ mix(#int_from_ptr(&s)) ^ mix(GetModuleHandleW(null));
+    } else if (builtin.os == .android) {
+        arc4random_buf(&s, 8);
+    } else {
+        if (random_read(&s as [*]u8, 8) != 8) s = 0;
+    }
+    if (s != 0) return s;
+    const seconds = if (builtin.os == .windows) _time64(null) else if (#size_of(usize) == 4) __time64(null) else time(null);
+    return (#bit_cast(u64, seconds) *% step) ^ (#int_from_ptr(&s) as u64);
+}
+
+extern fn getentropy(buf: [*]u8, len: usize) i32;
+extern fn getrandom(buf: [*]u8, len: usize, flags: u32) isize;
+extern fn arc4random_buf(buf: *u64, len: usize) void;
+extern fn QueryPerformanceCounter(value: *u64) i32;
+extern fn GetSystemTimePreciseAsFileTime(value: *u64) void;
+extern fn GetCurrentProcessId() u32;
+extern fn GetCurrentThreadId() u32;
+extern fn GetModuleHandleW(name: ?[*:0]const u16) usize;
+extern fn time(out: ?*i64) i64;
+extern fn _time64(out: ?*i64) i64;
+extern fn __time64(out: ?*i64) i64;
+
+test "进程哈希用的 SplitMix64 固定向量" {
+    try #expect(mix(0) == 0xe220a8397b1dcdaf);
+    try #expect(mix(step) == 0x6e789e6aa1b965f4);
+}

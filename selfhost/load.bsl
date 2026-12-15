@@ -1000,11 +1000,17 @@ pub const Program = struct {
             return false;
         }
         var allocator_unit = no_unit;
+        var startup_unit = no_unit;
         if (self.hosted_runtime) {
             // runtime 的测试分配器也引用这两个入口。不能假设链接器一定会丢弃未用段（s390x、LLJIT）。
             allocator_unit = self.std_module("core", "mem/system.bsl");
             if (allocator_unit == no_unit) {
                 self.failure = "can't read std's system allocation support (std.core.mem.system)";
+                return false;
+            }
+            startup_unit = self.std_module("sys", "startup.bsl");
+            if (startup_unit == no_unit) {
+                self.failure = "can't read std's startup support (std.sys.startup)";
                 return false;
             }
             const u = self.std_module("diag", "runtime/index.bsl");
@@ -1036,8 +1042,8 @@ pub const Program = struct {
                 }
             }
             const pkg = self.units.items[i].package;
-            // 独立的系统分配模块只使用 builtin，别让一个空程序把整个 mem 和上层 index 都加载进来。
-            if (i != allocator_unit and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            // 分配和启动各自只依赖 builtin。空程序不用整层 mem、sys 或上级 index。
+            if (i != allocator_unit and i != startup_unit and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
             const needs = self.units.items[i].module.needs;
             const test_assertions = self.tests and !self.units.items[i].lazy and needs.test_assertions;
             if (!assertions_loaded and (test_assertions or needs.assertions)) {
@@ -1710,12 +1716,15 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     try #expect(p.load(main) and p.diags.items.len == 0);
     try #expect(!p.frames and !p.fuzz_input);
     var allocators: usize = 0;
+    var startups: usize = 0;
     for (p.units.items) |u| {
         if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
+        if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
+        try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
         try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
         try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
     }
-    try #expect(allocators == 1);
+    try #expect(allocators == 1 and startups == 1);
 }
 
 test "断言运行时只由有效的单参数断言和错误断言引入" {

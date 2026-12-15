@@ -83,7 +83,7 @@ fn exit_code(status: i32) u32 {
 // main 拿到的 argv（运行时记下的）
 pub fn os_args(a: mem.Allocator) mem.Error!Args {
     var argc: i32 = 0;
-    const argv = bs_rt_args(&argc);
+    const argv = bs_rt_args(&argc) orelse return .{ .list = &.{}, .bytes = &.{} };
     var total: usize = 0;
     for (0 .. argc as usize) |i| total += span(argv[i]).len;
     const bytes = try mem.alloc(a, u8, total);
@@ -310,4 +310,4 @@ extern fn unsetenv(name: [*:0]const u8) i32;
 extern fn getenv(name: [*]const u8) ?[*:0]const u8;
 extern fn getcwd(buf: [*]u8, size: usize) ?[*:0]const u8;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
-extern fn bs_rt_args(argc: *i32) [*][*:0]const u8;
+extern fn bs_rt_args(argc: *i32) ?[*][*:0]const u8;

@@ -7,6 +7,7 @@ POSIX 系统（Linux、macOS）上两边不一样的那几样收在一处（2026
 *//
 
 import builtin;
+import .startup;
 import std.core.c;
 
 pub const darwin = builtin.os == .macos;
@@ -222,18 +223,7 @@ pub fn read_retry(fd: i32, buf: [*]u8, len: usize) isize {
 
 extern fn read(fd: i32, buf: [*]u8, len: usize) isize;
 
-// 进程修改环境变量后，C 库可能已换掉整个表。枚举和启动子进程时都要重新取。
-const Environment = ?[*]?[*:0]const u8;
-extern var environ: Environment;
-extern fn _NSGetEnviron() *Environment;
-
-pub const environment = bs_environ;
-
-export fn bs_environ() Environment {
-    if (darwin) return _NSGetEnviron().*;
-    if (linux) return environ;
-    return null;
-}
+pub const environment = startup.environment;
 
 pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
     if (darwin or linux) {
@@ -453,22 +443,12 @@ extern fn pthread_threadid_np(thread: ?*anyopaque, id: *u64) i32;
 
 // ---------------------------------------------------------------- 随机数
 
-// 系统的密码学安全的随机数写进 p，最多 n 个字节：返回写了几个；被信号打断的是 0（再调一次），拿不到是 -1。
-// Linux 和安卓（API 28 起）的 getrandom；macOS 的 getentropy（一次最多 256 字节，没有 getrandom）
+// random_read 保留 errno。被信号打断时返回 0，交给标准库重试。
 pub fn random(p: [*]u8, n: usize) isize {
-    if (darwin) {
-        const k = #min(n, 256);
-        return if (getentropy(p, k) == 0) k as isize else -1;
-    } else if (linux) {
-        const got = getrandom(p, n, 0);
-        return if (got < 0 and errno() == eintr) 0 else got;
-    } else {
-        return -1;
-    }
+    const got = startup.random_read(p, n);
+    if (linux and got < 0 and errno() == eintr) return 0;
+    return got;
 }
-
-extern fn getentropy(buf: [*]u8, len: usize) i32;
-extern fn getrandom(buf: [*]u8, len: usize, flags: u32) isize;
 
 extern fn syscall(n: isize, ...) isize; // long syscall(long, ...)：32 位的系统上 4 字节
 extern fn __ulock_wait(op: u32, addr: *const u32, value: u64, timeout_us: u32) i32;

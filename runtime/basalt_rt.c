@@ -9,8 +9,6 @@
 #define _XOPEN_SOURCE 700 // macOS 只在定义了它时给 ucontext 的声明
 #define _DARWIN_C_SOURCE  // 其余的 BSD / Darwin 接口照常有
 #endif
-#else
-#define _CRT_RAND_S // rand_s：哈希的随机种子（要在 stdlib.h 之前）
 #endif
 #include "basalt_rt.h"
 
@@ -21,12 +19,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #ifndef _WIN32
 #include <sched.h>
 #include <sys/mman.h>
-#include <sys/random.h>
 #include <unistd.h>
 #endif
 #ifdef _WIN32
@@ -136,58 +132,8 @@ void bs_thread_exit(void) {
 static void bs_hot_start(void);
 #endif
 
-#define BS_FIXED_HASH_SEED 0x2d358dccaa6c78a5ull
-uint64_t bs_hash_seed = BS_FIXED_HASH_SEED;
-
-#ifdef _WIN32
-static uint64_t bs_mix64(uint64_t x) { // splitmix64 的终结函数
-    x += 0x9e3779b97f4a7c15ull;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
-    return x ^ (x >> 31);
-}
-#endif
-
-// 哈希的种子：从操作系统要随机数（拿不到就用时间和地址凑）；Windows 上不碰会加载 DLL 的 rand_s（下面）
-static uint64_t random_seed(void) {
-    uint64_t s = 0;
-#ifdef _WIN32
-    // 不用 rand_s：ucrt 第一次调它要动态加载 advapi32 和加密库，每个 DLL 都要过一遍杀毒软件的文件过滤，空程序的启动多 3～7 ms（2026-12-15 量的，占 main 之前多出时间的三分之一以上）。
-    // 种子只用来防哈希碰撞攻击、让遍历顺序每次不同，不是密码学用途：把性能计数器、精确的系统时间、进程号 / 线程号、
-    // ASLR 之后的栈地址和映像基址各过一遍 splitmix64 混在一起，攻击者要同时猜中进程起来时的微秒计数和这些地址
-    LARGE_INTEGER q;
-    FILETIME ft;
-    QueryPerformanceCounter(&q);
-    GetSystemTimePreciseAsFileTime(&ft);
-    s = bs_mix64((uint64_t)q.QuadPart);
-    s ^= bs_mix64((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime);
-    s ^= bs_mix64((uint64_t)GetCurrentProcessId() << 32 | GetCurrentThreadId());
-    s ^= bs_mix64((uint64_t)(uintptr_t)&s);
-    s ^= bs_mix64((uint64_t)(uintptr_t)GetModuleHandleW(nullptr));
-#elif defined(__APPLE__)
-    if (getentropy(&s, sizeof s) != 0) s = 0;
-#elif defined(__ANDROID__)
-    arc4random_buf(&s, sizeof s); // Bionic 一直都有（getrandom / getentropy 要 API 28）
-#else
-    if (getrandom(&s, sizeof s, 0) != (ssize_t)sizeof s) s = 0;
-#endif
-    if (!s) s = (uint64_t)time(nullptr) * 0x9e3779b97f4a7c15ull ^ (uint64_t)(uintptr_t)&s;
-    return s;
-}
-
-// main 拿到的命令行参数（std 的 process.args 在 Linux 上读它；Windows 的是 ANSI 代码页，std 自己分 GetCommandLineW）
-static int bs_argc;
-static char **bs_argv;
-
-char **bs_rt_args(int *argc) {
-    *argc = bs_argc;
-    return bs_argv;
-}
-
-void bs_rt_init(int argc, char **argv) {
-    bs_argc = argc;
-    bs_argv = argv;
-    bs_hash_seed = random_seed();
+// 参数、哈希种子和测试初始化由 std.sys.startup 管理。这里只处理平台启动和编译开关。
+void bs_platform_init(void) {
 #if !defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
     bs_install_crash_handler(); // 访问违例、栈溢出时打出调用栈（下面）；开了消毒器时让给它的处理（报告更全）
 #else
@@ -1833,10 +1779,6 @@ void bs_panic(const char *msg, const char *file, int line) {
 // 运行器用 basalt 写在 std.core.diag.runner（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；
 // 这里只留它调的：在这个线程上跑一个测试并接住 panic、每个测试一份的测试分配器、攒输出（上面）
 
-void bs_test_init(void) {
-    bs_hash_seed = BS_FIXED_HASH_SEED; // 测试里哈希表的顺序每次一样
-}
-
 bool bs_debugger_present(void) { return bs_debugger_attached(); }
 
 // 在这个线程上跑一个测试（表测试的一组、语料里的一个输入）：panic 时跳回来，跑完查测试分配器的泄漏（报告写进输出）。
@@ -1892,7 +1834,7 @@ static uint8_t *bs_read_file(const char *path, size_t *size) {
 
 int bs_fuzz_init(int *argc, char **argv[]) {
     bs_rt_init(*argc, *argv);
-    bs_hash_seed = BS_FIXED_HASH_SEED; // 同一个输入每次走一样的路（哈希表的顺序不随机）
+    bs_test_init(); // 测试和模糊测试共用固定种子
     return 0;
 }
 
