@@ -62,6 +62,9 @@ pub const Debugger = struct {
     pid: u32 = 0,
     tid: u32 = 0, // 最近一次事件的线程
     main_tid: u32 = 0,
+    tids: List(u32) = .{}, // 进程里现在的线程
+    fresh_tids: List(u32) = .{}, // Linux：clone 事件到了、初始的 SIGSTOP 还没到的新线程
+    thandles: List(isize) = .{}, // Windows：和 tids 一一对应的线程句柄
     loader_pending: bool = true, // 系统在程序入口前给的第一个断点还没遇到
     base: u64 = 0, // 主映像的加载地址
     // 符号
@@ -98,6 +101,9 @@ pub const Debugger = struct {
         }
         self.bps.deinit(self.a);
         self.watches.deinit(self.a);
+        self.tids.deinit(self.a);
+        self.thandles.deinit(self.a);
+        self.fresh_tids.deinit(self.a);
         self.eh_mods.deinit(self.a);
         for (self.mods.items) |*m| m.deinit(self.a);
         self.mods.deinit(self.a);
@@ -185,6 +191,26 @@ pub const Debugger = struct {
             _ = self.watches.swap_remove(i);
             return;
         }
+    }
+
+    // 进程里现在的线程（线程号）；停下的那个（最近一次事件的线程）是 current_thread
+    pub fn threads(self: *Debugger, a: mem.Allocator) DebugError![]u32 {
+        return mem.dupe(a, u32, self.tids.items) catch return error.out_of_memory;
+    }
+
+    pub fn current_thread(self: *const Debugger) u32 {
+        return self.tid;
+    }
+
+    // 切到另一个线程：之后读寄存器、局部变量、调用栈、单步都对着它
+    pub fn select_thread(self: *Debugger, tid: u32) DebugError!void {
+        for (self.tids.items) |t| {
+            if (t == tid) {
+                self.tid = tid;
+                return;
+            }
+        }
+        return error.not_found;
     }
 
     // 前 n 次命中不停
@@ -405,6 +431,7 @@ pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!De
 import builtin;
 import std.core.testing;
 import std.io;
+import std.thread;
 
 // 被调试的目标：下面的调试测试起这个测试程序自己、只跑这一个测试（名字片段 “目标程序里的函数”）
 const Pair = struct { a: u32, b: bool };
@@ -433,7 +460,21 @@ fn debuggee_three(x: u32) u32 {
     return acc;
 }
 
+// 在另一个线程里跑的函数（多线程调试的测试用）
+@inline(.never)
+fn debuggee_thread(x: u32) u32 {
+    const y = x * 3;
+    return y + 1;
+}
+
+fn run_in_thread() !void {
+    var t = try thread.spawn(testing.allocator(), .{ .name = "debuggee" }, debuggee_thread, .{4 as u32});
+    const r = t.join();
+    try #expect(r == 13);
+}
+
 test "目标程序里的函数" {
+    try run_in_thread();
     try #expect(debuggee_three(5) == 16);
     try #expect(debuggee_marker(1) == 4);
     try #expect(debuggee_two(2) == 5);
@@ -595,4 +636,43 @@ test "调试器：观察点（Windows、Linux）" {
     const ev4 = try d.resume();
     try #expect(ev4 == .exited);
     try #expect(ev4.exited == 0);
+}
+
+test "调试器：别的线程里命中断点、切线程、局部变量和调用栈（Windows、Linux）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).?;
+    var d = try launch(a, me, "目标程序里的函数");
+    defer d.deinit();
+    const id = try d.break_function_body("debuggee_thread");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint);
+    try #expect(ev.breakpoint == id);
+    // 停下的是新起的那个线程，不是主线程
+    try #expect(d.current_thread() != d.main_tid);
+    const here = d.location(a).?;
+    try #expect(here.func.contains("debuggee_thread"));
+    var found = false;
+    for (try d.locals(a)) |v| {
+        if (v.name == "x") {
+            found = true;
+            try #expect(v.text == "4");
+        }
+    }
+    try #expect(found);
+    const bt = try d.backtrace(a, 16);
+    try #expect(bt.len >= 2);
+    try #expect(d.locate(a, bt[0]).?.func.contains("debuggee_thread"));
+    // 线程列表里有主线程和这个线程；切回主线程，再切回来
+    const tids = try d.threads(a);
+    try #expect(tids.len >= 2);
+    const worker = d.current_thread();
+    try d.select_thread(d.main_tid);
+    try #expect(d.current_thread() == d.main_tid);
+    try d.select_thread(worker);
+    d.clear_break(id);
+    const ev2 = try d.resume();
+    try #expect(ev2 == .exited);
+    try #expect(ev2.exited == 0);
 }

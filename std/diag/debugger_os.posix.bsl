@@ -15,6 +15,7 @@ extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn _exit(code: i32) void;
+extern fn setpgid(pid: i32, pgid: i32) i32;
 extern fn ptrace(req: i32, ...) i64;
 extern fn personality(p: u64) i32;
 extern fn open(path: [*:0]const u8, flags: i32, mode: u32) i32;
@@ -33,6 +34,8 @@ const pt_pokeuser: i32 = 6;
 const pt_getregs: i32 = 12;
 const pt_setregs: i32 = 13;
 const pt_setoptions: i32 = 0x4200;
+const pt_geteventmsg: i32 = 0x4201;
+const wall: i32 = 0x40000000; // __WALL：等所有线程（克隆出来的也算）
 const sigtrap: u32 = 5;
 
 // user_regs_struct 里的下标（8 字节一个）
@@ -106,6 +109,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     const pid = fork();
     if (pid < 0) return error.launch_failed;
     if (pid == 0) { // 子进程：只调异步信号安全的函数
+        _ = setpgid(0, 0); // 自己一个进程组：之后按组等（waitpid(-组号)）只收这个被调试程序的各个线程的事件，不会和同一个进程里别的调试器抢
         _ = ptrace(pt_traceme, 0, 0, 0);
         _ = personality(0x0040000); // ADDR_NO_RANDOMIZE
         _ = execv(path_z, argv.ptr);
@@ -116,7 +120,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     d.main_tid = d.pid;
     var status: i32 = 0;
     if (waitpid(pid, &status, 0) != pid or (status & 0xff) != 0x7f) return error.launch_failed; // 要停在 exec 后
-    _ = ptrace(pt_setoptions, pid, 0, 0x100000); // PTRACE_O_EXITKILL：调试器没了子进程跟着死
+    _ = ptrace(pt_setoptions, pid, 0, 0x100000 | 0x8); // PTRACE_O_EXITKILL：调试器没了子进程跟着死；PTRACE_O_TRACECLONE：新线程也被跟踪
+    d.tids.push(a, d.pid) catch return error.out_of_memory;
     // /proc/<pid>/mem 读内存
     const mp = mem_path(a, d.pid) orelse return error.out_of_memory;
     d.mem_fd = open(mp, 2, 0); // O_RDWR
@@ -203,8 +208,15 @@ pub fn os_close(d: *Debugger) void {
     d.mem_fd = -1;
     if (d.pid != 0 and !d.done) {
         _ = kill(d.pid as i32, 9);
+        // 被跟踪的线程退出后都要由我们 wait 掉，线程组长的退出才会报告：一直等到组长（或者没有子进程了）
         var status: i32 = 0;
-        _ = waitpid(d.pid as i32, &status, 0);
+        var n: u32 = 0;
+        while (n < 100000) : (n += 1) {
+            const got = waitpid(0 - (d.pid as i32), &status, wall);
+            if (got < 0 or got == d.pid as i32) {
+                if (got < 0 or (status & 0x7f) == 0 or (status & 0xff) != 0x7f) break;
+            }
+        }
     }
     d.pid = 0;
 }
@@ -217,10 +229,10 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 }
 
 fn mem_poke(d: *Debugger, addr: u64, byte: u8) bool {
-    const word = ptrace(pt_peek, d.pid as i32, addr, 0);
+    const word = ptrace(pt_peek, d.tid as i32, addr, 0);
     const w: u64 = #bit_cast(u64, word);
     const nw = (w & ~(0xff as u64)) | byte as u64;
-    return ptrace(pt_poke, d.pid as i32, addr, nw) == 0;
+    return ptrace(pt_poke, d.tid as i32, addr, nw) == 0;
 }
 
 pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
@@ -240,14 +252,14 @@ pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
 }
 
 fn get_regs(d: *Debugger, regs: *[27]u64) DebugError!void {
-    if (ptrace(pt_getregs, d.pid as i32, 0, #int_from_ptr(regs)) != 0) return error.system_error;
+    if (ptrace(pt_getregs, d.tid as i32, 0, #int_from_ptr(regs)) != 0) return error.system_error;
 }
 
 fn set_rip(d: *Debugger, rip: u64) DebugError!void {
     var regs: [27]u64 = undefined;
     try get_regs(d, &regs);
     regs[r_rip] = rip;
-    if (ptrace(pt_setregs, d.pid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
+    if (ptrace(pt_setregs, d.tid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
 }
 
 pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
@@ -285,37 +297,81 @@ fn bp_at(d: *Debugger, addr: u64) ?usize {
 // 等子进程的下一次停下，翻成事件。single：这是单步请求之后
 fn wait_event(d: *Debugger, single: bool) DebugError!Event {
     var status: i32 = 0;
-    if (waitpid(d.pid as i32, &status, 0) != d.pid as i32) return error.system_error;
-    const low = status & 0x7f;
-    if (low == 0) { // 正常退出
-        d.done = true;
-        return .{ .exited = #trunc(u32, (status >> 8) & 0xff) };
-    }
-    if ((status & 0xff) != 0x7f) { // 被信号杀死
-        d.done = true;
-        return .{ .exited = 128 + #trunc(u32, low) };
-    }
-    const sig = #trunc(u32, (status >> 8) & 0xff);
-    var regs: [27]u64 = undefined;
-    try get_regs(d, &regs);
-    const rip = regs[r_rip];
-    if (sig == sigtrap) {
-        if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
-        if (bp_at(d, rip - 1)) |i| { // 执行了断点的 int3：rip 退回它的地址、拿掉 int3
-            const bp = &d.bps.items[i];
-            if (bp.inserted) {
-                os_remove(d, bp);
-                try set_rip(d, bp.addr);
-                d.at_bp = bp.id;
-                return .{ .breakpoint = bp.id };
+    var tid: i32 = 0;
+    wait: while (true) {
+        tid = waitpid(0 - (d.pid as i32), &status, wall);
+        if (tid < 0) return error.system_error;
+        const low = status & 0x7f;
+        if (low == 0 or (status & 0xff) != 0x7f) { // 有线程退出了
+            if (tid as u32 == d.pid) { // 主线程（线程组长）退出：整个进程结束
+                d.done = true;
+                if (low == 0) return .{ .exited = #trunc(u32, (status >> 8) & 0xff) };
+                return .{ .exited = 128 + #trunc(u32, low) };
+            }
+            for (d.tids.items, 0..) |t, i| {
+                if (t == tid as u32) {
+                    _ = d.tids.swap_remove(i);
+                    break;
+                }
+            }
+            continue;
+        }
+        const sig_here = #trunc(u32, (status >> 8) & 0xff);
+        const event = #trunc(u32, (status >> 16) & 0xff);
+        if (sig_here == sigtrap and event == 3) { // PTRACE_EVENT_CLONE：新线程。它自己的第一个 SIGSTOP 随后到，两个都放行
+            var msg: u64 = 0;
+            _ = ptrace(pt_geteventmsg, tid, 0, #int_from_ptr(&msg));
+            const nt = #trunc(u32, msg);
+            var known = false;
+            for (d.tids.items) |t| known = known or t == nt;
+            if (!known) {
+                d.tids.push(d.a, nt) catch return error.out_of_memory;
+                d.fresh_tids.push(d.a, nt) catch return error.out_of_memory; // 它的初始 SIGSTOP 还没到
+                for (d.watches.items) |w| set_watch_thread(nt as i32, w, true) catch {};
+            }
+            _ = ptrace(pt_cont, tid, 0, 0);
+            continue;
+        }
+        var is_new = true; // 新线程初始的 SIGSTOP（有可能比 clone 事件先到）
+        for (d.tids.items) |t| is_new = is_new and t != tid as u32;
+        if (sig_here == 19 and is_new) { // SIGSTOP
+            d.tids.push(d.a, tid as u32) catch return error.out_of_memory;
+            for (d.watches.items) |w| set_watch_thread(tid, w, true) catch {};
+            _ = ptrace(pt_cont, tid, 0, 0);
+            continue;
+        }
+        if (sig_here == 19) { // clone 事件先到过的新线程，它初始的 SIGSTOP 现在才到：放行
+            for (d.fresh_tids.items, 0..) |t, i| {
+                if (t == tid as u32) {
+                    _ = d.fresh_tids.swap_remove(i);
+                    _ = ptrace(pt_cont, tid, 0, 0);
+                    continue :wait;
+                }
             }
         }
-        if (single) return .stepped;
+        d.tid = tid as u32; // 事件属于这个线程：之后读寄存器、继续都对着它
+        const sig = sig_here;
+        var regs: [27]u64 = undefined;
+        try get_regs(d, &regs);
+        const rip = regs[r_rip];
+        if (sig == sigtrap) {
+            if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
+            if (bp_at(d, rip - 1)) |i| { // 执行了断点的 int3：rip 退回它的地址、拿掉 int3
+                const bp = &d.bps.items[i];
+                if (bp.inserted) {
+                    os_remove(d, bp);
+                    try set_rip(d, bp.addr);
+                    d.at_bp = bp.id;
+                    return .{ .breakpoint = bp.id };
+                }
+            }
+            if (single) return .stepped;
+            return .{ .exception = .{ .code = sig, .address = rip, .first_chance = true } };
+        }
+        d.pending_exception = true;
+        d.pending_sig = sig;
         return .{ .exception = .{ .code = sig, .address = rip, .first_chance = true } };
     }
-    d.pending_exception = true;
-    d.pending_sig = sig;
-    return .{ .exception = .{ .code = sig, .address = rip, .first_chance = true } };
 }
 
 pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
@@ -334,7 +390,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (cur) |idx| {
         const id = d.bps.items[idx].id;
         os_remove(d, &d.bps.items[idx]); // 已经拿掉了（命中时），再拿一次无害
-        if (ptrace(pt_singlestep, d.pid as i32, 0, sig) != 0) return error.system_error;
+        if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
         sig = 0;
         const ev = try wait_event(d, true);
         if (!d.done) {
@@ -348,10 +404,10 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
             else => return ev,
         }
     } else if (single) {
-        if (ptrace(pt_singlestep, d.pid as i32, 0, sig) != 0) return error.system_error;
+        if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
         return try wait_event(d, true);
     }
-    if (ptrace(pt_cont, d.pid as i32, 0, sig) != 0) return error.system_error;
+    if (ptrace(pt_cont, d.tid as i32, 0, sig) != 0) return error.system_error;
     return try wait_event(d, false);
 }
 
@@ -558,7 +614,13 @@ const dr_base: u64 = 848;
 
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
     if (posix.darwin) return error.unsupported;
-    const pid = d.pid as i32;
+    try set_watch_thread(d.tid as i32, w, on); // 停着的这个线程必须成功
+    for (d.tids.items) |t| { // 别的线程多半在跑（ptrace 要求被跟踪的线程停着才能改调试寄存器）：能设的设，设不了的就只盯这一个线程
+        if (t != d.tid) set_watch_thread(t as i32, w, on) catch {};
+    }
+}
+
+fn set_watch_thread(pid: i32, w: Watch, on: bool) DebugError!void {
     const cur = #bit_cast(u64, ptrace(pt_peekuser, pid, dr_base + 7 * 8, 0));
     var dr7 = cur;
     const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);
@@ -583,7 +645,7 @@ pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
 
 fn watch_hit(d: *Debugger) ?u32 {
     if (d.watches.items.len == 0) return null;
-    const pid = d.pid as i32;
+    const pid = d.tid as i32;
     const dr6 = #bit_cast(u64, ptrace(pt_peekuser, pid, dr_base + 6 * 8, 0));
     var found: ?u32 = null;
     for (d.watches.items) |w| {

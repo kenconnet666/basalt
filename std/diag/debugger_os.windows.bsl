@@ -105,6 +105,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     d.pid = rd32(&pi, 16);
     d.tid = rd32(&pi, 20);
     d.main_tid = d.tid;
+    d.tids.push(d.a, d.tid) catch return error.out_of_memory;
+    d.thandles.push(d.a, d.thread) catch return error.out_of_memory;
     // 第一个事件是进程建好（CREATE_PROCESS_DEBUG_INFO）：拿到映像的加载地址
     var ev: [176]u8 = undefined;
     while (true) {
@@ -177,8 +179,10 @@ fn get_ctx(d: *Debugger, h: isize, ctx: []u8) DebugError!void {
 
 // 停下的线程的句柄（主线程用建进程时的，别的线程现开）
 fn thread_handle(d: *Debugger) isize {
-    if (d.tid == d.main_tid) return d.thread;
-    return OpenThread(0x1fffff, 0, d.tid);
+    for (d.tids.items, 0..) |t, i| {
+        if (t == d.tid) return d.thandles.items[i];
+    }
+    return d.thread;
 }
 
 pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
@@ -329,6 +333,25 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 d.pending_exception = true;
                 return .{ .exception = .{ .code, .address = addr, .first_chance } };
             },
+            2 => { // CREATE_THREAD_DEBUG_INFO：hThread 在 16
+                const tid = rd32(&ev, 8);
+                d.tids.push(d.a, tid) catch return error.out_of_memory;
+                d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16))) catch return error.out_of_memory;
+                const was = d.tid;
+                d.tid = tid;
+                for (d.watches.items) |w| set_watch_thread(d, w, true, d.thandles.items[^1]) catch {}; // 新线程也要盯着
+                d.tid = was;
+            },
+            4 => { // EXIT_THREAD
+                const tid = rd32(&ev, 8);
+                for (d.tids.items, 0..) |t, i| {
+                    if (t == tid) {
+                        _ = d.tids.swap_remove(i);
+                        _ = d.thandles.swap_remove(i);
+                        break;
+                    }
+                }
+            },
             6 => d.module_bases.push(d.a, rd64(&ev, 16 + 8)) catch return error.out_of_memory, // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
             else => {},
         }
@@ -444,16 +467,18 @@ pub fn os_body_addr(d: *Debugger, entry: u64) DebugError!?u64 {
 
 // 观察点：DR0～3 放地址，DR7 开这一个槽（本地启用位 2*slot、条件和长度在 16 + 4*slot 起的四位）
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
+    for (d.thandles.items) |h| try set_watch_thread(d, w, on, h);
+}
+
+fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) DebugError!void {
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
     const ctx = try ctx_buf(arena.allocator());
-    const h = thread_handle(d);
     try get_ctx(d, h, ctx);
     const dr_at: usize = 0x48 + (if (w.slot < 4) w.slot as usize * 8 else 0); // Dr0..Dr3 在 0x48、0x50、0x58、0x60
     var dr7 = rd64(ctx, 0x70);
     const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);
-    const clear_mask = ~((0xf as u64) << shift);
-    dr7 &= clear_mask;
+    dr7 &= ~((0xf as u64) << shift);
     dr7 &= ~((3 as u64) << #trunc(u6, 2 * w.slot as u32));
     if (on) {
         wr64(ctx, dr_at, w.addr);
