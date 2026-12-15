@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 生成的：python tools/gen_natvis.py（不要手改）；类型名来自 runtime/basalt_lldb.py 的 KINDS / CONTAINERS -->
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="[]u8">
+    <DisplayString>{ptr,[len]s8}</DisplayString>
+    <StringView>ptr,[len]s8</StringView>
+  </Type>
+  <Type Name="[:0]u8">
+    <DisplayString>{ptr,[len]s8}</DisplayString>
+    <StringView>ptr,[len]s8</StringView>
+  </Type>
+  <Type Name="[]*">
+    <DisplayString>len={len}</DisplayString>
+    <Expand>
+      <Item Name="[len]">len</Item>
+      <ArrayItems><Size>len</Size><ValuePointer>ptr</ValuePointer></ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="[:0]*">
+    <DisplayString>len={len}</DisplayString>
+    <Expand>
+      <Item Name="[len]">len</Item>
+      <ArrayItems><Size>len</Size><ValuePointer>ptr</ValuePointer></ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="?*">
+    <!-- ?T 是 { value, has }；?*T 是 { ptr }：按有没有 has 这个成员分开（对没有的成员求值出错，那条 DisplayString 就跳过） -->
+    <DisplayString Condition="has == 0">null</DisplayString>
+    <DisplayString Condition="has != 0">{value}</DisplayString>
+    <DisplayString Condition="ptr == 0">null</DisplayString>
+    <DisplayString>{*ptr}</DisplayString>
+    <Expand>
+      <Item Name="value" Condition="has != 0">value</Item>
+      <Item Name="*ptr" Condition="ptr != 0">*ptr</Item>
+    </Expand>
+  </Type>
+  <Type Name="*!*">
+    <DisplayString Condition="err != 0">error #{err}</DisplayString>
+    <DisplayString>{value}</DisplayString>
+    <Expand>
+      <Item Name="value" Condition="err == 0">value</Item>
+      <Item Name="err" Condition="err != 0">err</Item>
+    </Expand>
+  </Type>
+  <!-- union_summary：按名字认不出来（用户起的名字），natvis 不写 -->
+  <Type Name="std.core.collections.list.List(*)">
+    <DisplayString>len={items.len}</DisplayString>
+    <Expand>
+      <Item Name="[len]">items.len</Item>
+      <ArrayItems><Size>items.len</Size><ValuePointer>items.ptr</ValuePointer></ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="std.core.collections.deque.Deque(*)">
+    <DisplayString>len={count}</DisplayString>
+    <Expand>
+      <Item Name="[len]">count</Item>
+      <IndexListItems>
+        <Size>count</Size>
+        <ValueNode>buf.ptr[(head + $i) % buf.len]</ValueNode>
+      </IndexListItems>
+    </Expand>
+  </Type>
+  <Type Name="std.core.collections.hash_map.HashMap(*)">
+    <!-- HashMap / Set：槽位按控制字节（最高位是 0 的才有条目）排，natvis 里不好表达，只给个数；LLDB 里能展开 -->
+    <DisplayString>hash map</DisplayString>
+  </Type>
+  <Type Name="std.core.collections.hash_map.Set(*)">
+    <!-- HashMap / Set：槽位按控制字节（最高位是 0 的才有条目）排，natvis 里不好表达，只给个数；LLDB 里能展开 -->
+    <DisplayString>hash map</DisplayString>
+  </Type>
+  <Type Name="std.core.atomic.Atomic(*)">
+    <DisplayString>{raw}</DisplayString>
+  </Type>
+  <Type Name="bf16">
+    <DisplayString>bf16 bits=0x{bits,x}</DisplayString>
+  </Type>
+  <Type Name="d64">
+    <DisplayString>d64 {w0}</DisplayString>
+  </Type>
+  <Type Name="d128">
+    <DisplayString>d128 {w0} {w1}</DisplayString>
+  </Type>
+  <Type Name="d256">
+    <DisplayString>d256 {w0} {w1} {w2} {w3}</DisplayString>
+  </Type>
+  <Type Name="d512">
+    <DisplayString>d512 {w0} {w1} {w2} {w3} {w4} {w5} {w6} {w7}</DisplayString>
+  </Type>
+  <Type Name="#Fixed(*)">
+    <DisplayString>{raw} (fixed point raw)</DisplayString>
+  </Type>
+</AutoVisualizer>

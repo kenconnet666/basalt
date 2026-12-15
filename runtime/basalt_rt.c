@@ -448,6 +448,37 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
 // 打调用栈的时候（符号化本身出了 panic）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
 static _Thread_local bool bs_in_stack_trace;
 
+// 当前线程正在跑的协程的帧（编译器生成的恢复函数进来时记、回到调用方时清，codegen/coro.bsl 的 set_current）
+_Thread_local void *bs_coro_current;
+
+// 异步的调用栈：协程的帧头是 { 恢复函数, 销毁函数, 状态号 u32, 等待者在帧里的偏移 u32 }，任务（co.Task）的 promise 里有等它的协程的句柄（生成器的偏移是 0）。
+// 从正在跑的协程沿等待者一路往上，每个协程的名字取它的恢复函数（做完了的恢复函数是 null，取销毁函数——同一个）。读的是活着的帧：只在出事的线程上、帧还没放掉时调
+static void bs_print_async_stack(void *cur) {
+    if (!cur) return;
+    bool any = false;
+    unsigned shown = 0;
+    for (int depth = 0; cur && depth < 32; depth++) {
+        void *const *head = cur;
+        void *fn = head[0] ? head[0] : head[1];
+        BsFrameInfo f;
+        if (fn) bs_symbolize((void *)((uintptr_t)fn + 1), &f);
+        else f = (BsFrameInfo){ .func = "?" };
+        if (!any) bs_fprintf(stderr, "async stack (the tasks awaiting this one):\n"), any = true;
+        const char *name = f.func;
+        size_t n = strlen(name);
+        if (n > 7 && strcmp(name + n - 7, ".resume") == 0) n -= 7; // 恢复函数叫 名字.resume
+        if (f.line) bs_fprintf(stderr, "  #%u %.*s  %s:%d\n", shown, (int)n, name, f.file, f.line);
+        else bs_fprintf(stderr, "  #%u %.*s\n", shown, (int)n, name);
+        shown++;
+        uint32_t off;
+        memcpy(&off, (const char *)cur + 20, sizeof off);
+        if (off == 0) break;
+        void *w;
+        memcpy(&w, (const char *)cur + off, sizeof w);
+        cur = w;
+    }
+}
+
 [[gnu::noinline]] static void bs_print_stack(void) {
     if (bs_in_stack_trace) return;
     bs_in_stack_trace = true;
@@ -481,6 +512,7 @@ static _Thread_local bool bs_in_stack_trace;
             }
         }
     }
+    bs_print_async_stack(bs_coro_current);
     bs_in_stack_trace = false;
 }
 
@@ -495,7 +527,7 @@ static void bs_crash_header(const char *what, const char *test) {
     if (test) bs_fprintf(stderr, "    in test \"%s\"\n", test);
 }
 
-static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault) {
+static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault, void *coro) {
     if (bs_in_stack_trace) return;
     bs_in_stack_trace = true;
     bs_fprintf(stderr, "stack trace:\n");
@@ -519,6 +551,7 @@ static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault) {
     }
     if (repeats) bs_fprintf(stderr, "  … the same frame %u more times\n", repeats);
     bs_fflush(stderr);
+    bs_print_async_stack(coro);
     bs_in_stack_trace = false;
 }
 
@@ -527,6 +560,7 @@ typedef struct BsCrash {
     EXCEPTION_POINTERS *info;
     HANDLE thread;
     const char *test; // 出事的线程上正在跑的测试（测试名是按线程的）
+    void *coro; // 出事的线程上正在跑的协程（线程局部的，报告在别的线程里写，要先取出来）
 } BsCrash;
 
 // 在另一个线程里报（栈溢出时出事的线程没有栈可用了）：按出事时的寄存器走栈
@@ -548,7 +582,7 @@ static DWORD WINAPI bs_crash_report(void *arg) {
     bs_sym_acquire();
     uint32_t n = bs_walk_context(*c->info->ContextRecord, c->thread, pcs, 64);
     bs_sym_release();
-    bs_print_frames(pcs, n, true);
+    bs_print_frames(pcs, n, true, c->coro);
     return 0;
 }
 
@@ -575,7 +609,7 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
 
 static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
     bs_out_dump(); // 这个测试到出事为止的输出
-    BsCrash c = { info, nullptr, bs_current_test };
+    BsCrash c = { info, nullptr, bs_current_test, bs_coro_current };
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &c.thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     HANDLE t = CreateThread(nullptr, 1 << 20, bs_crash_report, &c, 0, nullptr);
     if (t) WaitForSingleObject(t, 10000);
@@ -718,7 +752,7 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
             if (m != 0) n = m;
         }
     }
-    bs_print_frames(pcs, n, false);
+    bs_print_frames(pcs, n, false, bs_coro_current);
     _exit(102);
 }
 

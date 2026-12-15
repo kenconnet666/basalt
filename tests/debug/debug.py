@@ -72,6 +72,11 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     basalt, tool = os.path.abspath(sys.argv[1]), sys.argv[2]
+    # natvis 是从 basalt_lldb.py 的类型表生成的（tools/gen_natvis.py）：改了那边忘了重新生成就在这里报
+    gen = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools', 'gen_natvis.py')
+    r = subprocess.run([sys.executable, '-I', gen, '--check'], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(r.stderr or r.stdout)
     os.makedirs(OUT, exist_ok=True)
     global old_lldb
     version = re.search(r'version (\d+)', subprocess.run([tool, '--version'], capture_output=True, text=True).stdout)

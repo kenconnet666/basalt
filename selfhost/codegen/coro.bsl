@@ -31,6 +31,7 @@ const Type = types.Type;
 const resume_at: u64 = 0;
 const destroy_at: u64 = 8;
 const state_at: u64 = 16;
+const waiter_at_at: u64 = 20; // u32：等这个任务的协程的句柄在帧里的偏移（0 是没有这一项：生成器）。运行时打“异步的调用栈”沿它往上走（basalt_rt.c 的 bs_print_async_stack）
 const header_size: u64 = 24;
 const frame_align: u32 = 16; // frame_alloc 给的对齐；比它大的栈槽按它排（自己定的：@align(64) 的局部变量在协程里只到 16）
 
@@ -72,7 +73,24 @@ fn trampoline(e: *Emitter) bool {
 }
 
 // 恢复函数返回、没有接下来要跑的
+// 当前线程正在跑的协程的帧（运行时的 bs_coro_current，线程局部）：每次进恢复函数记下、回到调用方（ret_none）清掉；
+// panic / 崩溃时运行时从它沿等待者的链往上，打出“异步的调用栈”。裸机和 GPU 没有线程局部的变量，不记
+fn current_slot(e: *Emitter) ?*llvm.Value {
+    if (e.opts.platform.is_bare() or e.opts.platform.is_gpu()) return null;
+    const api = e.api;
+    if (api.get_named_global(e.m, "bs_coro_current")) |g| return g;
+    const g = api.add_global(e.m, e.ptr_t(), "bs_coro_current");
+    api.set_thread_local(g, 1);
+    return g;
+}
+
+fn set_current(e: *Emitter, frame: ?*llvm.Value) void {
+    const g = current_slot(e) orelse return;
+    _ = e.api.build_store(e.b, frame orelse e.null_ptr(), g);
+}
+
 fn ret_none(e: *Emitter) void {
+    set_current(e, null);
     if (trampoline(e)) _ = e.api.build_ret(e.b, e.null_ptr()) else _ = e.api.build_ret_void(e.b);
 }
 
@@ -172,6 +190,9 @@ fn ramp(e: *Emitter, f: *hir.Function, info: FnInfo, rf: *llvm.Value, pt: *Type,
     _ = api.build_store(e.b, rf, at(e, frame, resume_at));
     _ = api.build_store(e.b, rf, at(e, frame, destroy_at));
     _ = api.build_store(e.b, e.i32_const(0), at(e, frame, state_at));
+    var waiter_off: u64 = 0;
+    if (f.promise) |t| waiter_off = promise_offset(e, pt) + api.offset_of_element(e.dl, e.struct_type(t), e.field_slot(t, 1));
+    _ = api.build_store(e.b, e.i32_const(#trunc(u32, waiter_off)), at(e, frame, waiter_at_at));
     if (f.promise) |t| _ = api.build_store(e.b, e.null_ptr(), api.build_struct_gep2(e.b, e.struct_type(t), at(e, frame, promise_offset(e, pt)), e.field_slot(t, 1), "")); // 还没人等它
     for (f.params, 0..) |p, i| {
         const off = slots[i] orelse continue;
@@ -447,6 +468,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     // 入口的分派：状态号 × 2 + 模式（0 恢复、1 销毁）；状态 0 是还没开始
     const br = api.get_basic_block_terminator(entry).?;
     api.position_builder_before(e.b, br);
+    set_current(e, c.frame);
     const st = api.build_load2(e.b, e.int_t(32), at(e, c.frame, state_at), "state");
     const idx = api.build_or(e.b, api.build_shl(e.b, st, e.i32_const(1), ""), api.get_param(rf, 1), "");
     const bad = e.new_block("coro.bad");
