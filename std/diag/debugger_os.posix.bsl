@@ -741,29 +741,38 @@ pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
     return d.dwarf.?.fields(out, ti) catch return error.no_symbols;
 }
 
-// 局部变量：DWARF 的变量 DIE，位置是 DW_OP_fbreg N，函数的帧基址在我们的编译器里是 DW_OP_reg6（rbp），所以地址是 rbp + N
+// 局部变量：帧基址用 rbp，DW_OP_bregN 的基址按 AMD64 psABI 的 DWARF 编号取。
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool) DebugError![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
     const vars = s.dwarf.?.locals_at(out, pc_now - s.base) catch return error.no_symbols;
-    _ = rsp;
     var vals: List(LocalValue) = .{};
     var raw: [27]u64 = undefined;
     var loaded = false;
+    const indices = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
     for (vars) |v| {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
-        if (v.reg) |code| {
-            if (!current) continue;
-            // AMD64 psABI 的 DWARF 编号 → Linux user_regs_struct 的下标。
-            const indices = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
-            if (!loaded) try get_regs(d, &raw);
-            loaded = true;
-            const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, raw[indices[code]]) orelse continue;
-            vals.push(out, value) catch return error.out_of_memory;
-            continue;
+        var base = rbp;
+        if (v.reg orelse v.base_reg) |code| {
+            if (code >= indices.len) continue;
+            if (code == 6) {
+                base = rbp;
+            } else if (code == 7) {
+                base = rsp;
+            } else {
+                if (!current) continue;
+                if (!loaded) try get_regs(d, &raw);
+                loaded = true;
+                base = raw[indices[code]];
+            }
+            if (v.reg != null) {
+                const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base) orelse continue;
+                vals.push(out, value) catch return error.out_of_memory;
+                continue;
+            }
         }
-        const addr = rbp +% #bit_cast(u64, v.fbreg);
+        const addr = v.address(base) orelse continue;
         vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
