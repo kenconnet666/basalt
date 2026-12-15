@@ -70,7 +70,7 @@ def check(what, text, pattern):
             print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
-def native(basalt, hello):
+def native(basalt, hello, clang):
     def session(args, script, expected=0):
         r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
                            text=True, encoding='utf-8', errors='replace', timeout=60)
@@ -92,7 +92,6 @@ def native(basalt, hello):
 
 
     # 与应用分开编译，刻意保留优化后的寄存器形参。PDB 用 ECX，DWARF 用 RDI。
-    clang = json.loads(subprocess.check_output([basalt, 'env'], cwd=ROOT))['clang']
     windows = sys.platform == 'win32'
     lib = os.path.join(OUT, 'bridge.dll' if windows else 'bridge.so')
     flags = ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.join(OUT, 'bridge-lib.pdb')] if windows else ['-fPIC', '-gdwarf-5']
@@ -238,10 +237,16 @@ def main():
 
     # hello.bsl：12 行在循环里调 add；5 行是 add 的体
     hello = build(basalt, 'tests/debug/hello.bsl')
-    if platform.system() in ('Linux', 'Windows') and platform.machine().lower() in ('x86_64', 'amd64'):
-        native(basalt, hello)
+    # 用实际编译器的目标判断。部分 Windows 运行环境的 Python 取不到机器名，不能因此跳过整套自研测试。
+    env = json.loads(subprocess.check_output([basalt, 'env'], cwd=ROOT))
+    x64 = env['target'].startswith('x86_64-')
+    if sys.platform in ('linux', 'win32') and x64:
+        if not env.get('dap'):
+            sys.exit('native debugger missing from basalt env')
+        native(basalt, hello, env['clang'])
         dap(basalt, hello)
         dap(basalt, build(basalt, 'tests/debug/arguments.bsl'), interrupt=True)
+        print(f"native debugger: {env['target']} CLI, DAP and shared library tests passed")
     t = lldb(tool, hello, 'hello', [
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',
@@ -310,7 +315,7 @@ def main():
     t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:19', 'run', 'frame variable h b x q d fx', 'kill'])
     check('an f16 shows its value', t, r'\) h = 3\.14')
     check('a bf16 shows its value (not the half or the raw bits)', t, r'\) b = 3\.14')
-    if platform.machine().lower() in ('x86_64', 'amd64'):
+    if x64:
         check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
     else:
         print('skip an f80 shows all 64 bits of precision (f80 is x86 only; floats.bsl uses f64 here)')
