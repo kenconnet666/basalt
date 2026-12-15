@@ -1,0 +1,535 @@
+// 调试适配器协议。和 LSP 共用分帧，DAP 的请求、响应和事件有自己的信封。
+// 一个进程服务一次 launch；所有操作系统调试事件都由启动调试目标的线程应答。
+import std.core.fmt;
+import std.core.json;
+import std.core.mem;
+import std.core.text;
+import std.core.collections.{List};
+import std.diag.debugger;
+import std.io;
+import std.io.process;
+import std.jsonrpc.framing;
+import std.thread;
+import std.thread.sync;
+
+const Request = struct { seq: u32, type_: []const u8, command: []const u8, arguments: ?json.Raw = null };
+const Source = struct { path: []const u8, name: []const u8 = "" };
+const Spec = struct { line: u32 = 0, name: []const u8 = "", condition: ?[]const u8 = null, hit_condition: ?[]const u8 = null };
+const Arguments = struct {
+    program: []const u8 = "",
+    cwd: []const u8 = "",
+    args: []const []const u8 = &.{},
+    env: ?json.Value = null,
+    stop_on_entry: bool = false,
+    source: ?Source = null,
+    breakpoints: []const Spec = &.{},
+    thread_id: u32 = 0,
+    frame_id: ?u32 = null,
+    start_frame: usize = 0,
+    levels: usize = 0,
+    variables_reference: u32 = 0,
+    expression: []const u8 = "",
+    granularity: []const u8 = "",
+};
+
+const Break = struct { verified: bool = false, id: ?u32 = null, line: ?u32 = null, message: ?[]const u8 = null };
+const Thread = struct { id: u32, name: []const u8 };
+const Frame = struct { id: u32, name: []const u8, source: ?Source = null, line: u32 = 0, column: u32 = 0, instruction_pointer_reference: []const u8 };
+const Scope = struct { name: []const u8, variables_reference: u32, expensive: bool = false };
+const Variable = struct { name: []const u8, value: []const u8, type_: []const u8, variables_reference: u32 = 0 };
+const Body = struct {
+    supports_configuration_done_request: ?bool = null,
+    supports_function_breakpoints: ?bool = null,
+    supports_conditional_breakpoints: ?bool = null,
+    supports_hit_conditional_breakpoints: ?bool = null,
+    supports_evaluate_for_hovers: ?bool = null,
+    supports_terminate_request: ?bool = null,
+    breakpoints: ?[]const Break = null,
+    threads: ?[]const Thread = null,
+    stack_frames: ?[]const Frame = null,
+    total_frames: ?usize = null,
+    scopes: ?[]const Scope = null,
+    variables: ?[]const Variable = null,
+    variables_reference: ?u32 = null,
+    result: ?[]const u8 = null,
+    type_: ?[]const u8 = null,
+    category: ?[]const u8 = null,
+    output: ?[]const u8 = null,
+    thread_id: ?u32 = null,
+    reason: ?[]const u8 = null,
+    description: ?[]const u8 = null,
+    hit_breakpoint_ids: ?[]const u32 = null,
+    all_threads_stopped: ?bool = null,
+    all_threads_continued: ?bool = null,
+    exit_code: ?u32 = null,
+};
+// 只有 body 的字段转驼峰，外层的 request_seq 按协议保留下划线。
+const Payload = struct {
+    body: Body,
+    pub fn json_write(self: Payload, w: io.Writer, opts: json.Options) io.Error!void {
+        _ = opts;
+        try json.write_with(w, self.body, .{ .case = .camel, .omit_null = true });
+    }
+};
+
+const Message = struct {
+    seq: u32 = 0,
+    type_: []const u8,
+    request_seq: ?u32 = null,
+    command: ?[]const u8 = null,
+    success: ?bool = null,
+    message: ?[]const u8 = null,
+    event: ?[]const u8 = null,
+    body: ?Payload = null,
+};
+
+// 标准输出上只写完整的协议帧。被调程序的输出可和请求响应同时到，序号和写帧一起上锁。
+const Wire = struct {
+    lock: sync.Mutex = .{},
+    seq: u32 = 0,
+
+    fn send(self: *Wire, message: Message) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        self.seq += 1;
+        var m = message;
+        m.seq = self.seq;
+        const a = mem.c_allocator();
+        var data: List(u8) = .{};
+        defer data.deinit(a);
+        var w = io.ListWriter{ .list = &data, .a };
+        json.write_with(w.writer(), m, .{ .omit_null = true }) catch return;
+        framing.write(io.stdout(), .content_length, data.items) catch {};
+    }
+
+    fn reply(self: *Wire, req: Request, body: Body) void {
+        self.send(.{ .type_ = "response", .request_seq = req.seq, .command = req.command, .success = true, .body = .{ .body } });
+    }
+
+    fn fail(self: *Wire, req: Request, msg: []const u8) void {
+        self.send(.{ .type_ = "response", .request_seq = req.seq, .command = req.command, .success = false, .message = msg });
+    }
+
+    fn event(self: *Wire, name: []const u8, body: Body) void {
+        self.send(.{ .type_ = "event", .event = name, .body = .{ .body } });
+    }
+
+    fn drain(self: *Wire, file: io.File) void {
+        defer file.close(io.blocking());
+        var buf: [8192]u8 = undefined;
+        var keep: usize = 0;
+        while (true) {
+            const n = file.read(io.blocking(), buf[keep..]) catch 0;
+            const end = keep + n;
+            var i: usize = 0;
+            // 末尾可能只有半个 UTF-8 字符，留到下次；不合法的字节不能破坏 JSON。
+            while (i < end) {
+                const ch = text.decode(buf[i..end]);
+                if (!ch.ok and n != 0 and end - i < 4 and buf[i] >= 0xc2 and buf[i] <= 0xf4) break;
+                if (!ch.ok) buf[i] = '?';
+                i += ch.len;
+            }
+            if (i != 0) self.event("output", .{ .category = "stdout", .output = buf[0..i] });
+            if (n == 0) return;
+            keep = end - i;
+            for (0..keep) |j| buf[j] = buf[i + j];
+        }
+    }
+};
+
+const SavedFrame = struct { tid: u32, index: usize, state: debugger.StackFrame };
+const Binding = struct { file: []const u8, id: u32 };
+
+const Session = struct {
+    a: mem.Allocator,
+    wire: Wire = .{},
+    target: ?debugger.Debugger = null,
+    reader: ?thread.Thread(void) = null,
+    bindings: List(Binding) = .{},
+    entry: ?u32 = null,
+    started: bool = false,
+    control: *Control,
+    stopped: bool = false,
+    frame_base: u32 = 1,
+    value_base: u32 = 0x40000000, // 结构体的子字段和栈帧使用不同的编号区间
+    values: List(debugger.ValueRef) = .{},
+    saved_frames: List(SavedFrame) = .{},
+
+    fn close(self: *Session) void {
+        if (self.target) |*d| d.deinit();
+        self.target = null;
+        if (self.reader) |*t| t.join();
+        self.reader = null;
+        self.bindings.deinit(self.a);
+        self.saved_frames.deinit(self.a);
+        self.values.deinit(self.a);
+    }
+
+    fn launch(self: *Session, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        if (self.target != null or args.program.len == 0) { w.fail(req, "expected one launch with a program"); return; }
+        if (args.cwd.len != 0) process.set_cwd(args.cwd) catch { w.fail(req, "invalid working directory"); return; };
+        if (args.env) |env| {
+            if (env != .object) { w.fail(req, "env must be an object"); return; }
+            for (env.object) |pair| {
+                if (pair.value != .string and pair.value != .nil) { w.fail(req, "expected a string or null in env"); return; }
+                process.set_env(pair.key, if (pair.value == .string) pair.value.string else null) catch { w.fail(req, "invalid environment"); return; };
+            }
+        }
+        self.target = debugger.launch_captured(self.a, args.program, args.args) catch |e| { w.fail(req, #error_name(e)); return; };
+        const d = &self.target.?;
+        self.reader = thread.spawn(mem.c_allocator(), .{ .name = "debug output" }, Wire.drain, .{ w, d.output.? }) catch {
+            d.deinit();
+            self.target = null;
+            w.fail(req, "cannot start output reader");
+            return;
+        };
+        d.output = null; // 读端由 drain 接管
+        if (args.stop_on_entry) self.entry = d.break_function_body("main") catch null;
+        w.reply(req, .{});
+        w.event("initialized", .{});
+    }
+
+    // 一次请求替换这个文件的全部断点；函数断点用空文件名，其他文件的断点保留。
+    fn install(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const funcs = req.command == "setFunctionBreakpoints";
+        if (!funcs and args.source == null) { self.wire.fail(req, "missing source"); return; }
+        const file = if (funcs) "" else args.source.?.path;
+        if (!funcs and file.len == 0) { self.wire.fail(req, "missing source path"); return; }
+        var i: usize = 0;
+        while (i < self.bindings.items.len) {
+            if (self.bindings.items[i].file != file) {
+                i += 1;
+                continue;
+            }
+            const old = self.bindings.swap_remove(i);
+            if ((self.entry orelse 0) != old.id) d.clear_break(old.id);
+        }
+        const result = mem.alloc(t, Break, args.breakpoints.len).!;
+        const key = mem.dupe(self.a, u8, file).!;
+        for (args.breakpoints, 0..) |bp, j| {
+            result[j] = .{ .message = "no executable code found" };
+            if ((funcs and bp.name.len == 0) or (!funcs and bp.line == 0)) continue;
+            const id = (if (funcs) d.break_function_body(bp.name) else d.break_line(file, bp.line)) catch continue;
+            var duplicate = false;
+            for (self.bindings.items) |other| duplicate = duplicate or other.id == id;
+            if (duplicate) {
+                result[j].message = "this instruction already has a breakpoint";
+                continue;
+            }
+            if (bp.condition) |cond| {
+                if (cond.len != 0) d.set_condition(id, cond) catch {
+                    result[j].message = "expected a local compared to an integer";
+                    if ((self.entry orelse 0) != id) d.clear_break(id);
+                    continue;
+                };
+            }
+            if (bp.hit_condition) |hit| {
+                const n = fmt.parse_int(u32, hit, 10) catch 0;
+                if (n == 0) {
+                    result[j].message = "expected a positive hit count";
+                    if ((self.entry orelse 0) != id) d.clear_break(id);
+                    continue;
+                }
+                d.set_ignore(id, n - 1);
+            }
+            self.bindings.push(self.a, .{ .file = key, .id }).!;
+            result[j] = .{ .id, .verified = true };
+            if (d.locate(t, d.break_addr(id).?)) |loc| {
+                if (loc.line > 0) result[j].line = loc.line;
+            }
+        }
+        self.wire.reply(req, .{ .breakpoints = result });
+    }
+
+    // 同一次暂停里翻页、刷新调用栈都用同一个编号。继续后丢掉快照，旧编号不能指到新变量。
+    fn save_frame(self: *Session, tid: u32, index: usize, state: debugger.StackFrame) u32 {
+        for (self.saved_frames.items, 0..) |f, i| {
+            if (f.tid == tid and f.index == index) return self.frame_base + #trunc(u32, i);
+        }
+        const id = self.frame_base + #trunc(u32, self.saved_frames.items.len);
+        self.saved_frames.push(self.a, .{ .tid, .index, .state }).!;
+        return id;
+    }
+
+    fn stack_trace(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const saved = d.tid;
+        defer d.tid = saved;
+        d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); return; };
+        const pcs = d.stack(t, 128) catch { w.fail(req, "cannot read this thread"); return; };
+        const start = #min(args.start_frame, pcs.len);
+        const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
+        const frames = mem.alloc(t, Frame, count).!;
+        for (frames, start..) |*f, i| {
+            const pc = pcs[i].pc;
+            const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
+            f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
+            if (d.locate(t, pcs[i].source_pc(i))) |loc| {
+                if (loc.func.len > 0) f.name = loc.func;
+                if (loc.file.len != 0 and loc.line > 0) {
+                    f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
+                    f.line = loc.line;
+                    f.column = 1;
+                }
+            }
+        }
+        w.reply(req, .{ .stack_frames = frames, .total_frames = pcs.len });
+    }
+
+    fn inspect(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        const id = if (req.command == "variables") args.variables_reference else args.frame_id orelse 0;
+        if (req.command == "variables" and id >= self.value_base) {
+            const index = (id - self.value_base) as usize;
+            if (index >= self.values.items.len) {
+                w.fail(req, "invalid variable reference");
+                return;
+            }
+            const fields = d.children(t, self.values.items[index]) catch {
+                w.fail(req, "cannot read fields");
+                return;
+            };
+            self.variables(t, req, fields);
+            return;
+        }
+        var frame: ?SavedFrame = null;
+        if (id != 0 or req.command != "evaluate") {
+            if (id < self.frame_base or (id - self.frame_base) as usize >= self.saved_frames.items.len) {
+                w.fail(req, "invalid or expired stack frame");
+                return;
+            }
+            frame = self.saved_frames.items[(id - self.frame_base) as usize];
+        }
+        if (req.command == "scopes") {
+            w.reply(req, .{ .scopes = &.{.{ .name = "Locals", .variables_reference = id }} });
+            return;
+        }
+        const locals = (if (frame) |f| d.locals_at(t, f.state, f.index) else d.locals(t)) catch {
+            w.fail(req, "cannot read locals here");
+            return;
+        };
+        if (req.command == "evaluate") {
+            const v = d.evaluate(t, locals, args.expression) catch {
+                w.fail(req, "no such local or field");
+                return;
+            };
+            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = self.reference(v) });
+            return;
+        }
+        self.variables(t, req, locals);
+    }
+
+    fn reference(self: *Session, v: debugger.LocalValue) u32 {
+        if (!v.expandable) return 0;
+        for (self.values.items, 0..) |saved, i| {
+            if (saved.address == v.address and saved.type_index == v.ref.type_index) return self.value_base + #trunc(u32, i);
+        }
+        const id = self.value_base + #trunc(u32, self.values.items.len);
+        self.values.push(self.a, v.ref).!;
+        return id;
+    }
+
+    fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
+        const vars = mem.alloc(t, Variable, locals.len).!;
+        for (locals, 0..) |v, i| {
+            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v) };
+        }
+        self.wire.reply(req, .{ .variables = vars });
+    }
+
+    fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
+        const w = &self.wire;
+        self.frame_base += #trunc(u32, self.saved_frames.items.len);
+        self.saved_frames.clear();
+        self.value_base += #trunc(u32, self.values.items.len);
+        self.values.clear();
+        self.stopped = false;
+        const ctrl = self.control;
+        if (ctrl.closing) return;
+        ctrl.running = true;
+        ctrl.gate.unlock();
+        const result = (if (cmd == "continue" or cmd == "configurationDone") d.resume() else if (cmd == "stepOut") d.step_out(t) else if (args.granularity == "instruction") d.step() else if (cmd == "next") d.next_line(t) else d.step_line(t));
+        ctrl.gate.lock_raw();
+        ctrl.running = false;
+        if (ctrl.closing) return;
+        const ev = result catch |e| {
+            w.event("output", .{ .category = "stderr", .output = fmt.alloc_print(t, $"debugger: {#error_name(e)}\n").! });
+            self.close();
+            w.event("terminated", .{});
+            return;
+        };
+        if (ctrl.adjust and ev == .paused) return;
+        ctrl.adjust = false;
+        var stop = Body{ .thread_id = d.event_tid, .all_threads_stopped = false };
+        switch (ev) {
+            .exited => |code| {
+                self.close();
+                w.event("exited", .{ .exit_code = code });
+                w.event("terminated", .{});
+                return;
+            },
+            .breakpoint => |id| {
+                if ((self.entry orelse 0) == id) {
+                    self.entry = null;
+                    var keep = false;
+                    for (self.bindings.items) |b| keep = keep or b.id == id;
+                    if (!keep) d.clear_break(id);
+                    stop.reason = "entry";
+                } else {
+                    stop.reason = "breakpoint";
+                    stop.hit_breakpoint_ids = &.{id};
+                }
+            },
+            .watchpoint => stop.reason = "data breakpoint",
+            .stepped => stop.reason = "step",
+            .paused => stop.reason = "pause",
+            .exception => |ex| {
+                stop.reason = "exception";
+                stop.description = fmt.alloc_print(t, $"exception 0x{ex.code:x} at 0x{ex.address:x}").!;
+            },
+        }
+        self.stopped = true;
+        w.event("stopped", stop);
+    }
+
+    fn dispatch(self: *Session, t: mem.Allocator, req: Request) void {
+        const w = &self.wire;
+        const cmd = req.command;
+        if (cmd == "initialize") {
+            w.reply(req, .{ .supports_configuration_done_request = true, .supports_function_breakpoints = true, .supports_conditional_breakpoints = true,
+                .supports_hit_conditional_breakpoints = true, .supports_evaluate_for_hovers = true, .supports_terminate_request = true });
+            return;
+        }
+        if (cmd == "disconnect" or cmd == "terminate") {
+            const live = self.target != null;
+            self.close();
+            w.reply(req, .{});
+            if (live) w.event("terminated", .{});
+            return;
+        }
+        const args = if (req.arguments) |raw| json.parse(Arguments, t, raw.text, .{ .case = .camel }) catch { w.fail(req, "invalid arguments"); return; } else Arguments{};
+        if (cmd == "launch") { self.launch(req, args); return; }
+        if (self.target == null) { w.fail(req, "launch a program first"); return; }
+        const d = &self.target.?;
+        if (cmd == "setBreakpoints" or cmd == "setFunctionBreakpoints") { self.install(t, d, req, args); return; }
+        if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
+        if (cmd == "threads") {
+            const threads = mem.alloc(t, Thread, d.tids.items.len).!;
+            for (d.tids.items, 0..) |id, i| threads[i] = .{ .id, .name = fmt.alloc_print(t, $"Thread {id}").! };
+            w.reply(req, .{ .threads });
+            return;
+        }
+        if (cmd == "configurationDone") {
+            if (self.started) { w.fail(req, "already configured"); return; }
+            self.started = true;
+            w.reply(req, .{});
+            self.run_until_stop(t, d, cmd, args);
+            return;
+        }
+        if (!self.stopped) { w.fail(req, "program is not stopped"); return; }
+        if (cmd == "stackTrace") { self.stack_trace(t, d, req, args); return; }
+        if (cmd == "scopes" or cmd == "variables" or cmd == "evaluate") { self.inspect(t, d, req, args); return; }
+        if (cmd == "continue" or cmd == "next" or cmd == "stepIn" or cmd == "stepOut") {
+            if (cmd != "continue" and args.thread_id != d.event_tid) { w.fail(req, "select the stopped thread"); return; }
+            if (cmd == "continue") w.reply(req, .{ .all_threads_continued = true }) else w.reply(req, .{});
+            self.run_until_stop(t, d, cmd, args);
+            return;
+        }
+        w.fail(req, "unsupported debug request");
+    }
+};
+
+// 操作系统要求创建进程、等事件和继续必须在同一线程。调试线程取走整帧后独占会话，
+// 只在阻塞等事件时放锁，输入线程仍能响应 pause、terminate、disconnect 和 EOF。
+const Control = struct {
+    gate: sync.Mutex = .{},
+    ready: sync.Condition = .{},
+    pending: ?[]u8 = null,
+    running: bool = false,
+    closing: bool = false,
+    adjust: bool = false,
+
+    fn submit(self: *Control, session: *Session, req: Request, body: []const u8) bool {
+        var g = self.gate.lock();
+        defer g.deinit();
+        while (self.pending != null) self.ready.wait(&g);
+        const stop = req.command == "disconnect" or req.command == "terminate";
+        if (self.running) {
+            const d = &session.target.?;
+            if (req.command == "threads") {
+                session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
+                return true;
+            }
+            const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
+            if (!stop and !adjust and req.command != "pause") {
+                session.wire.fail(req, "program is running");
+                return true;
+            }
+            d.interrupt() catch {
+                session.wire.fail(req, "cannot interrupt the program");
+                return true;
+            };
+            if (req.command == "pause") {
+                session.wire.reply(req, .{});
+                return true;
+            }
+            self.adjust = adjust;
+        }
+        self.closing = stop;
+        self.pending = mem.dupe(mem.c_allocator(), u8, body).!;
+        self.ready.signal();
+        return !stop;
+    }
+
+    fn shutdown(self: *Control, session: *Session) void {
+        var g = self.gate.lock();
+        defer g.deinit();
+        if (self.closing) return;
+        self.closing = true;
+        if (self.running) session.target.?.interrupt() catch {};
+        self.ready.signal();
+    }
+
+    fn serve(self: *Control, session: *Session) void {
+        var g = self.gate.lock();
+        defer g.deinit();
+        defer session.close();
+        while (true) {
+            while (self.pending == null and !self.closing) self.ready.wait(&g);
+            const body = self.pending orelse return;
+            self.pending = null;
+            self.ready.signal();
+            defer mem.free(mem.c_allocator(), body);
+            var scratch = mem.Arena.init(mem.c_allocator());
+            defer scratch.deinit();
+            const t = scratch.allocator();
+            const req = json.parse(Request, t, body, .{}).!;
+            const restart = self.adjust;
+            self.adjust = false;
+            session.dispatch(t, req);
+            if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.?, "continue", .{});
+            if (self.closing and self.pending == null) return;
+        }
+    }
+};
+
+pub fn run(a: mem.Allocator) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var control = Control{};
+    var session = Session{ .a = arena.allocator(), .control = &control };
+    var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch return 1;
+    defer owner.join();
+    defer control.shutdown(&session);
+    var input = framing.Reader{ .r = io.stdin() };
+    defer input.deinit(a);
+    while (true) {
+        var scratch = mem.Arena.init(a);
+        defer scratch.deinit();
+        const body = (input.next(a, .content_length) catch return 1) orelse break;
+        const req = json.parse(Request, scratch.allocator(), body, .{}) catch return 1;
+        if (req.type_ == "request" and !control.submit(&session, req, body)) break;
+    }
+    return 0;
+}

@@ -211,6 +211,37 @@ pub fn args(a: mem.Allocator) mem.Error!Args {
     return os_args(a);
 }
 
+// argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
+// 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
+pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *List(u8)) ProcessError!void {
+    for (argv, 0..) |arg, i| {
+        for (arg) |ch| if (ch == 0) return error.invalid_argument;
+        if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
+        var plain = arg.len > 0;
+        for (arg) |ch| {
+            if (ch == ' ' or ch == '\t' or ch == '\n' or ch == 0x0b or ch == '"') plain = false;
+        }
+        if (plain) {
+            arg8.append_slice(a, arg) catch return error.out_of_memory;
+            continue;
+        }
+        arg8.push(a, '"') catch return error.out_of_memory;
+        var slashes: usize = 0;
+        for (arg) |ch| {
+            if (ch == '\\') {
+                slashes += 1;
+                continue;
+            }
+            const times = if (ch == '"') slashes * 2 + 1 else slashes;
+            for (0..times) |_| arg8.push(a, '\\') catch return error.out_of_memory;
+            slashes = 0;
+            arg8.push(a, ch) catch return error.out_of_memory;
+        }
+        for (0 .. slashes * 2) |_| arg8.push(a, '\\') catch return error.out_of_memory;
+        arg8.push(a, '"') catch return error.out_of_memory;
+    }
+}
+
 // 按 MSVC 运行时的规矩把一行分成参数：空格 / 制表符分隔；引号里的空白算参数的；2n 个反斜杠加引号是 n 个反斜杠、引号换进出，
 // 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
 pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {

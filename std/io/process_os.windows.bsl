@@ -223,13 +223,19 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
             count += 1;
         }
     }
+    // 创建进程时直接进作业。先挂起再分配的话，父进程中途被停会留下一个永远挂起、占着 exe 的子进程。
+    const job = if (detached) null else CreateJobObjectW(null, null) orelse return error.system_resources;
+    errdefer if (job) |j| _ = CloseHandle(j);
+    const attr_count: u32 = if (detached) 1 else 2;
     var attr_size: usize = 0;
-    _ = InitializeProcThreadAttributeList(null, 1, 0, &attr_size);
+    _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
     const attrs = mem.alloc(a, u8, attr_size) catch return error.out_of_memory;
     defer mem.free(a, attrs);
-    if (InitializeProcThreadAttributeList(attrs.ptr, 1, 0, &attr_size) == 0) return error.system_resources;
+    if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) return error.system_resources;
     defer DeleteProcThreadAttributeList(attrs.ptr);
     if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+    const jobs = [1]?*anyopaque{job};
+    if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
     var si = #zero(StartupInfo);
     si.cb = #size_of(StartupInfo) as u32;
     si.flags = 0x100; // STARTF_USESTDHANDLES
@@ -238,10 +244,10 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
     si.std_error = ends[2].child;
     si.attributes = attrs.ptr;
     var pi = #zero(ProcessInfo);
-    // 先挂起：放进作业以后再跑（不然它起的进程可能来不及进作业）。后台进程不进作业：CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，
+    // 后台进程不进作业：CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，
     // 加 CREATE_BREAKAWAY_FROM_JOB 脱离父进程所在的作业（作业不许时拒绝访问：不脱离再起一次）
     const base: u32 = 0x80000 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
-    var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base | 0x4; // 后一个加 CREATE_SUSPENDED
+    var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base;
     const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
     const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
     var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
@@ -260,15 +266,6 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
         _ = CloseHandle(pi.thread);
         return Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = -1 };
     }
-    const job = CreateJobObjectW(null, null);
-    if (job == null or AssignProcessToJobObject(job, pi.process) == 0) {
-        _ = TerminateProcess(pi.process, 1);
-        _ = CloseHandle(pi.thread);
-        _ = CloseHandle(pi.process);
-        if (job) |j| _ = CloseHandle(j);
-        return error.system_resources;
-    }
-    _ = ResumeThread(pi.thread);
     _ = CloseHandle(pi.thread);
     var c = Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = #int_from_ptr(job.?) as i64 };
     if (ends[0].parent) |h| c.stdin = File{ .handle = #int_from_ptr(h) as i64 };
@@ -355,38 +352,11 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
     return n;
 }
 
-// argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
-// 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
 fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) ProcessError!void {
-    var arg8: List(u8) = .{};
-    defer arg8.deinit(a);
-    for (argv, 0..) |arg, i| {
-        for (arg) |ch| if (ch == 0) return error.invalid_argument;
-        if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
-        var plain = arg.len > 0;
-        for (arg) |ch| {
-            if (ch == ' ' or ch == '\t' or ch == '\n' or ch == 0x0b or ch == '"') plain = false;
-        }
-        if (plain) {
-            arg8.append_slice(a, arg) catch return error.out_of_memory;
-            continue;
-        }
-        arg8.push(a, '"') catch return error.out_of_memory;
-        var slashes: usize = 0;
-        for (arg) |ch| {
-            if (ch == '\\') {
-                slashes += 1;
-                continue;
-            }
-            const times = if (ch == '"') slashes * 2 + 1 else slashes;
-            for (0..times) |_| arg8.push(a, '\\') catch return error.out_of_memory;
-            slashes = 0;
-            arg8.push(a, ch) catch return error.out_of_memory;
-        }
-        for (0 .. slashes * 2) |_| arg8.push(a, '\\') catch return error.out_of_memory;
-        arg8.push(a, '"') catch return error.out_of_memory;
-    }
-    try append_wide(a, arg8.items, out, true);
+    var line: List(u8) = .{};
+    defer line.deinit(a);
+    try append_command_line(a, argv, &line);
+    try append_wide(a, line.items, out, true);
 }
 
 // UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）
@@ -404,13 +374,10 @@ fn append_wide(a: mem.Allocator, s: []const u8, out: *List(u16), zero: bool) Pro
 
 extern fn CreateProcessW(app: ?[*]const u16, line: [*]u16, psa: ?*anyopaque, tsa: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, cwd: ?[*]const u16, si: *StartupInfo, pi: *ProcessInfo) i32;
 extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32, size: *usize) i32;
-extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *[3]?*anyopaque, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
+extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *const anyopaque, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
 extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateJobObjectW(sa: ?*anyopaque, name: ?[*]const u16) ?*anyopaque;
-extern fn AssignProcessToJobObject(job: ?*anyopaque, process: ?*anyopaque) i32;
 extern fn TerminateJobObject(job: ?*anyopaque, code: u32) i32;
-extern fn TerminateProcess(process: ?*anyopaque, code: u32) i32;
-extern fn ResumeThread(thread: ?*anyopaque) u32;
 extern fn WaitForSingleObject(h: ?*anyopaque, ms: u32) u32;
 extern fn GetExitCodeProcess(h: ?*anyopaque, code: *u32) i32;
 extern fn GetStdHandle(which: u32) ?*anyopaque;

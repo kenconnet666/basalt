@@ -7,7 +7,13 @@ import .sym.unwind;
 import .sym.pe;
 import .sym.pdb.{Pdb};
 
+extern fn CreatePipe(reader: *isize, writer: *isize, sa: ?*anyopaque, size: u32) i32;
+extern fn SetHandleInformation(h: isize, mask: u32, flags: u32) i32;
+extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32, size: *usize) i32;
+extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *isize, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
+extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
+extern fn DebugBreakProcess(h: isize) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
 extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
 extern fn OpenThread(access: u32, inherit: i32, tid: u32) isize;
@@ -95,11 +101,41 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     }
     const wcmd = wide(a, cmd.items) orelse return error.launch_failed;
     defer mem.free(a, wcmd);
-    var si: [104]u8 = undefined; // STARTUPINFOW
+    var si: [112]u8 = undefined; // STARTUPINFOEXW
     for (&si) |*x| x.* = 0;
     wr32(&si, 0, 104);
     var pi: [24]u8 = undefined; // PROCESS_INFORMATION
-    if (CreateProcessW(null, wcmd.ptr, null, null, 0, 0x2, null, null, &si, &pi) == 0) return error.launch_failed; // DEBUG_ONLY_THIS_PROCESS
+    var writer: isize = 0;
+    defer if (writer != 0) _ = CloseHandle(writer);
+    var attrs: ?[]u8 = null;
+    defer if (attrs) |v| {
+        DeleteProcThreadAttributeList(v.ptr);
+        mem.free(a, v);
+    };
+    var flags: u32 = 0x2; // DEBUG_ONLY_THIS_PROCESS
+    if (d.capture) {
+        var reader: isize = 0;
+        if (CreatePipe(&reader, &writer, null, 0) == 0) return error.launch_failed;
+        d.output = .{ .handle = reader as i64 };
+        // 只许继承写端，子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
+        if (SetHandleInformation(writer, 1, 1) == 0) return error.launch_failed;
+        var size: usize = 0;
+        _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
+        const list = mem.alloc(a, u8, size) catch return error.out_of_memory;
+        if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
+            mem.free(a, list);
+            return error.launch_failed;
+        }
+        attrs = list;
+        if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &writer, 8, null, null) == 0) return error.launch_failed;
+        wr32(&si, 0, 112);
+        wr32(&si, 60, 0x100);
+        wr64(&si, 88, #bit_cast(u64, writer));
+        wr64(&si, 96, #bit_cast(u64, writer));
+        wr64(&si, 104, #int_from_ptr(list.ptr));
+        flags |= 0x80000;
+    }
+    if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0) return error.launch_failed;
     d.process = #bit_cast(isize, rd64(&pi, 0));
     d.thread = #bit_cast(isize, rd64(&pi, 8));
     d.pid = rd32(&pi, 16);
@@ -113,6 +149,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         if (WaitForDebugEvent(&ev, 10000) == 0) return error.launch_failed;
         const code = rd32(&ev, 0);
         if (code == ev_create_process) {
+            close_event_file(&ev);
             d.base = rd64(&ev, 16 + 24); // lpBaseOfImage
             d.module_bases.push(a, d.base) catch return error.out_of_memory;
             return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
@@ -121,18 +158,27 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     }
 }
 
+// CREATE_PROCESS 和 LOAD_DLL 里的文件句柄归调试器，继续事件不会自动关掉它们。
+fn close_event_file(ev: []const u8) void {
+    const file = #bit_cast(isize, rd64(ev, 16));
+    if (file != 0 and file != -1) _ = CloseHandle(file);
+}
+
 pub fn os_close(d: *Debugger) void {
     if (d.process == 0) return;
     if (!d.done) {
         _ = TerminateProcess(d.process, 1);
+        _ = ContinueDebugEvent(d.pid, d.event_tid, dbg_continue);
         // 把剩下的事件收掉（进程退出的事件）
         var ev: [176]u8 = undefined;
         while (WaitForDebugEvent(&ev, 2000) != 0) {
             const code = rd32(&ev, 0);
+            if (code == 6 or code == ev_create_process) close_event_file(&ev);
             _ = ContinueDebugEvent(rd32(&ev, 4), rd32(&ev, 8), dbg_continue);
             if (code == ev_exit_process) break;
         }
     }
+    _ = CloseHandle(d.thread);
     _ = CloseHandle(d.process);
     d.process = 0;
 }
@@ -250,6 +296,10 @@ fn bp_at(d: *Debugger, addr: u64) ?usize {
     return null;
 }
 
+pub fn os_interrupt(d: *Debugger) bool {
+    return DebugBreakProcess(d.process) != 0;
+}
+
 // 继续（single 为真时只走一条指令）直到有要告诉调用方的事件
 pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.done) return error.bad_state;
@@ -292,11 +342,12 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
     while (true) {
         if (ContinueDebugEvent(d.pid, d.tid, status) == 0) return error.system_error;
         status = dbg_continue;
-        if (WaitForDebugEvent(&ev, 60000) == 0) return error.system_error;
+        if (WaitForDebugEvent(&ev, 0xffffffff) == 0) return error.system_error;
         d.tid = rd32(&ev, 8);
         switch (rd32(&ev, 0)) {
             ev_exit_process => {
                 d.done = true;
+                _ = ContinueDebugEvent(d.pid, d.tid, dbg_continue);
                 return .{ .exited = rd32(&ev, 16) };
             },
             ev_exception => {
@@ -316,6 +367,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                         d.at_bp = bp.id;
                         return .{ .breakpoint = bp.id };
                     }
+                    if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
                     d.pending_exception = true;
                     return .{ .exception = .{ .code, .address = addr, .first_chance } };
                 }
@@ -352,7 +404,10 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     }
                 }
             },
-            6 => d.module_bases.push(d.a, rd64(&ev, 16 + 8)) catch return error.out_of_memory, // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
+            6 => { // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
+                close_event_file(&ev);
+                d.module_bases.push(d.a, rd64(&ev, 16 + 8)) catch return error.out_of_memory;
+            },
             else => {},
         }
     }
@@ -403,7 +458,7 @@ fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     return mem_read(d, addr, buf);
 }
 
-pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
     // 读新出现的模块的异常表
     while (d.mods.items.len < d.module_bases.items.len) {
         const base = d.module_bases.items[d.mods.items.len];
@@ -413,18 +468,18 @@ pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64
     }
     var regs = try os_regs(d);
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
-    var out: List(u64) = .{};
+    var out: List(StackFrame) = .{};
     errdefer out.deinit(a);
     while (out.items.len < max) {
-        out.push(a, regs.rip) catch return error.out_of_memory;
+        out.push(a, .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] }) catch return error.out_of_memory;
+        if (out.items.len == max) break;
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
-pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64) DebugError![]LocalValue {
     if (d.image == null or d.pdb == null) return error.no_symbols;
-    const pc_now = try d.pc();
     if (pc_now < d.base) return error.not_found;
     const spot = d.image.?.locate(#trunc(u32, pc_now - d.base)) orelse return error.not_found;
     const db = &d.pdb.?;
@@ -432,16 +487,14 @@ pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
     var vals: List(LocalValue) = .{};
     for (found.items) |l| {
         const base_kind = if (l.is_param) found.param_base else found.local_base;
-        const base_reg: Reg = switch (base_kind) {
-            1 => .rsp,
-            2 => .rbp,
+        const base = switch (base_kind) {
+            1 => rsp,
+            2 => rbp,
             else => return error.not_found, // 帧寄存器是 R13 或者没有：这一版不认
         };
-        const base = try d.reg(base_reg);
         const addr = base +% #bit_cast(u64, l.offset as i64);
         const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
-        const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
-        vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(d, out, ti, l.type_index, bytes, 0) }) catch return error.out_of_memory;
+        vals.push(out, read_value(d, out, l.name, l.is_param, addr, ti, l.type_index)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }

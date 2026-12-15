@@ -42,6 +42,7 @@ export interface BasaltEnv {
   lldb_formatters?: string;
   clang?: string;
   lldb?: string;
+  dap?: string;
   lldb_dap?: string;
   error?: string;
 }

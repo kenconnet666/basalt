@@ -233,7 +233,7 @@ bench "解析一万个数" {
 | `basalt run [x.bsl] [-- 参数]` | 编完就跑；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
-| `basalt debug [x.bsl] [-- 参数]` | 编 debug 档、在工具链的 lldb 里起，装好 basalt 的格式化器（`runtime/basalt_lldb.py`：字符串、切片、可选、错误联合、带标签的联合按 basalt 的样子显示） |
+| `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。`--exe` 直接打开已有的带符号程序。 |
 | `basalt add <链接> [--dir=子目录]` | 加外部依赖 |
 | `basalt check [路径]` | 只查（读、检查、C 的传法），不生成不链接；test 块也查（第十三批） |
 | `basalt doc [路径] [--out=目录]` | 把入口所在的包里各模块 pub 的声明和文档注释（syntax.md 第 1.2 节）生成 Markdown（`compiler/build/doc.cpp`）：一个模块一个文件（模块说明、函数的签名和文档、类型的字段 / 成员 / 变体和 pub 的方法、常量），再加 `index.md`；默认写到 `basalt-out/doc`，不等检查通过。自己定的：出 Markdown 不出 HTML（编辑器、代码托管都能直接看，要 HTML 时交给现成的工具） |
@@ -244,7 +244,8 @@ bench "解析一万个数" {
 | `--time-trace`（build / run / test …） | 构建各阶段的时间写进 `basalt-out/time-trace.json`（同 clang 的 `-ftime-trace`，LLVM 的 TimeProfiler）：读包、解析、检查、每个模块的生成和每个 pass、链接；在 Perfetto 或 `chrome://tracing` 里看 |
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试（daemon.md 第 1.3 节） |
-| `basalt env` | 工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |
+| `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
+| `basalt env` | 自研适配器可用时 `dap` 是编译器本体的路径，传入 `dap` 子命令启动。工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |
 
 命令行连常驻进程（用户 2026-12-09 定，[daemon.md](daemon.md)），由它来编、跑测试、打包；它没在跑时命令行在自己的进程里一次性跑同一套流程（CI、干净构建走这条），结果一样。流程：
 
@@ -253,6 +254,16 @@ bench "解析一万个数" {
 3. 每个模块直接生成 LLVM IR、过校验、优化、出目标文件（一个模块一个，线程并行；内容是确定的：顺序、名字稳定，不带时间戳），要看 IR 用 `basalt dump llvm`；
 4. 包里的 C / C++ 源文件和运行时在进程里的 clang 编（按第 4.3 节的键查缓存，命中的不编）；
 5. lld 链接，出 `basalt-out/bin/`。
+
+#### 自研调试器
+
+运行 `basalt debug tests/debug/hello.bsl`，依次输入 `b add`、`cond 1 b >= 2`、`c`、`p b`、`bt`、`delete 1`、`c`。
+会在第五行停下，形参 b 为 2，调用者在第十二行。断点也可以写成 `b hello.bsl:12`。用 `help` 列命令，`breaks` 看断点和命中数，
+`bt` 看调用栈，`frame 1` 切到调用者（`frame 0` 回到当前帧），`locals` 看选中帧的局部变量，`p 对象.字段` 看字段值，`watch 对象.字段` 观察写入，`threads` 和 `thread 线程号` 切换查看，`s` 单步一条指令，`i` 步入、`n` 步过、`f` 跳出当前函数。
+`q` 或输入结束会关闭调试会话并收掉未结束的程序。程序自己退出时打印退出码，命令返回该码（大于 255 时返回 1）。
+
+`--batch` 从标准输入读同一套命令，不打提示符，遇到命令错误返回 1。交互时输错后可以接着调试。
+例如在 PowerShell 里运行 `@('b add', 'c', 'bt', 'q') | basalt debug --batch tests/debug/hello.bsl`。
 
 ### 4.2 编译档
 

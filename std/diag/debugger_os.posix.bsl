@@ -2,6 +2,8 @@
 // 符号读 ELF 的 DWARF（sym/dwarf.bsl）；起程序用 fork + PTRACE_TRACEME + execv（关掉地址随机化）；断点是 int3；寄存器 PTRACE_GETREGS；内存读 /proc/<pid>/mem
 
 import std.core.mem;
+import std.core.fmt;
+import std.io;
 import std.core.collections.{List};
 import std.sys.posix;
 import .sym.frame.{Frame, TypeInfo, Field};
@@ -10,6 +12,7 @@ import .sym.elf;
 import .sym.eh_frame;
 import .sym.dwarf.{Dwarf};
 
+extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;
 extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
@@ -107,24 +110,32 @@ pub fn os_load_symbols(d: *Debugger, exe: []const u8) DebugError!void {
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
     if (posix.darwin) return error.unsupported;
     const a = d.a;
-    // argv：程序路径 + 按空格切开的参数（没有引号的处理）
-    var strs: List([*:0]const u8) = .{};
-    defer strs.deinit(a);
-    const path_z = dup_z(a, exe) orelse return error.out_of_memory;
-    strs.push(a, path_z) catch return error.out_of_memory;
-    var i: usize = 0;
-    while (i < args.len) {
-        while (i < args.len and args[i] == ' ') i += 1;
-        const start = i;
-        while (i < args.len and args[i] != ' ') i += 1;
-        if (i > start) strs.push(a, dup_z(a, args[start..i]) orelse return error.out_of_memory) catch return error.out_of_memory;
+    // launch 的字符串参数和 Windows 共用同一套引号规则；占位的程序名不参与普通参数的转义。
+    var scratch = mem.Arena.init(a);
+    defer scratch.deinit();
+    const t = scratch.allocator();
+    const line = fmt.alloc_print(t, $"_ {args}") catch return error.out_of_memory;
+    var parsed = io.process.split_command_line(t, line) catch return error.out_of_memory;
+    defer parsed.deinit(t);
+    const path_z = dup_z(t, exe) orelse return error.out_of_memory;
+    const argv = mem.alloc(t, ?[*:0]const u8, parsed.list.len + 1) catch return error.out_of_memory;
+    argv[0] = path_z;
+    for (parsed.list[1..], 1..) |arg, k| argv[k] = dup_z(t, arg) orelse return error.out_of_memory;
+    argv[parsed.list.len] = null;
+    var fds: [2]i32 = .{ -1, -1 };
+    if (d.capture) {
+        if (posix.pipe_cloexec(&fds) != 0) return error.launch_failed;
+        d.output = .{ .handle = fds[0] as i64 };
     }
-    const argv = mem.alloc(a, ?[*:0]const u8, strs.items.len + 1) catch return error.out_of_memory;
-    for (strs.items, 0..) |s, k| argv[k] = s;
-    argv[strs.items.len] = null;
+    defer if (fds[1] >= 0) _ = close(fds[1]);
     const pid = fork();
     if (pid < 0) return error.launch_failed;
     if (pid == 0) { // 子进程：只调异步信号安全的函数
+        if (d.capture) {
+            const nul = open("/dev/null", 0, 0);
+            if (nul < 0 or dup2(nul, 0) < 0 or dup2(fds[1], 1) < 0 or dup2(fds[1], 2) < 0) _exit(127);
+            _ = close(nul);
+        }
         _ = setpgid(0, 0); // 自己一个进程组：之后按组等（waitpid(-组号)）只收这个被调试程序的各个线程的事件，不会和同一个进程里别的调试器抢
         _ = ptrace(pt_traceme, 0, 0, 0);
         _ = personality(0x0040000); // ADDR_NO_RANDOMIZE
@@ -310,6 +321,11 @@ fn bp_at(d: *Debugger, addr: u64) ?usize {
     return null;
 }
 
+pub fn os_interrupt(d: *Debugger) bool {
+    if (posix.darwin) return false;
+    return kill(d.pid as i32, 19) == 0;
+}
+
 // 等子进程的下一次停下，翻成事件。single：这是单步请求之后
 fn wait_event(d: *Debugger, single: bool) DebugError!Event {
     var status: i32 = 0;
@@ -366,6 +382,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             }
         }
         d.tid = tid as u32; // 事件属于这个线程：之后读寄存器、继续都对着它
+        if (sig_here == 19 and #atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
         const sig = sig_here;
         var regs: [27]u64 = undefined;
         try get_regs(d, &regs);
@@ -523,18 +540,19 @@ fn load_eh(d: *Debugger) void {
 }
 
 // 调用栈：先按 .eh_frame 的 CFI 展开（穿过没有帧指针的 libc）；某一层没有 CFI 的退回帧指针链（第一层还处理函数入口、push rbp 之后、ret 这几个帧指针还没建好的位置）
-pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
     if (posix.darwin) return error.unsupported;
     if (!d.eh_loaded) load_eh(d);
     var raw: [27]u64 = undefined;
     try get_regs(d, &raw);
     var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
-    var out: List(u64) = .{};
+    var out: List(StackFrame) = .{};
     errdefer out.deinit(a);
     var first = true;
     while (out.items.len < max) {
-        out.push(a, regs.rip) catch return error.out_of_memory;
+        out.push(a, .{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp }) catch return error.out_of_memory;
+        if (out.items.len == max) break;
         var ok = false;
         const probe = if (first) regs.rip else regs.rip - 1;
         for (d.eh_mods.items) |em| {
@@ -587,19 +605,17 @@ pub fn os_fields(d: *Debugger, out: mem.Allocator, ti: u32) DebugError![]Field {
 }
 
 // 局部变量：DWARF 的变量 DIE，位置是 DW_OP_fbreg N，函数的帧基址在我们的编译器里是 DW_OP_reg6（rbp），所以地址是 rbp + N
-pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64) DebugError![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    const pc_now = try d.pc();
     if (pc_now < d.elf_base) return error.not_found;
     const vars = d.dwarf.?.locals_at(out, pc_now - d.elf_base) catch return error.no_symbols;
-    const rbp = try d.reg(.rbp);
+    _ = rsp;
     var vals: List(LocalValue) = .{};
     for (vars) |v| {
         const addr = rbp +% #bit_cast(u64, v.fbreg);
         const ti = os_type_info(d, out, v.type_ref) catch continue;
-        const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
-        vals.push(out, .{ .name = v.name, .type_name = ti.name, .is_param = v.is_param, .address = addr, .text = format_value(d, out, ti, v.type_ref, bytes, 0) }) catch return error.out_of_memory;
+        vals.push(out, read_value(d, out, v.name, v.is_param, addr, ti, v.type_ref)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }

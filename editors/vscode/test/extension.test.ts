@@ -1,5 +1,5 @@
 // 在真的 VS Code 里测：打开 .bsl → 语言是 basalt、basalt lsp 起来了，诊断、悬停、跳转、找引用、补全、改名、语义着色、格式化、大纲都通；
-// CodeLens、任务、测试面板（跑出一过一挂、覆盖率）、basalt 调试类型（lldb-dap 停在 .bsl 的断点上、看得到变量）、调试时行尾的值（inlineValue）。
+// CodeLens、任务、测试面板（跑出一过一挂、覆盖率）、basalt 调试类型（调试适配器停在 .bsl 的断点上、看得到变量）、调试时行尾的值（inlineValue）。
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -204,6 +204,9 @@ suite('basalt', () => {
       });
       assert.ok(await vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: 'basalt', request: 'launch', name: 'basalt: debug.bsl', program: file }));
       const { session, threadId } = await Promise.race([stopped, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the program did not stop at the breakpoint')), 60000))]);
+      if (process.arch === 'x64' && ['win32', 'linux'].includes(process.platform)) {
+        assert.strictEqual(session.configuration['basaltNative'], true);
+      }
       const trace = await session.customRequest('stackTrace', { threadId });
       const top = trace.stackFrames[0];
       assert.strictEqual(path.basename(top.source.path), 'debug.bsl');

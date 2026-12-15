@@ -89,6 +89,12 @@
                 "description": "Build and debug the test blocks of the file (basalt test) instead of main.",
                 "default": false
               },
+              "debugger": {
+                "type": "string",
+                "enum": ["auto", "lldb"],
+                "description": "Use the built-in Basalt debugger when available, or choose LLDB explicitly.",
+                "default": "auto"
+              },
               "stopOnEntry": {
                 "type": "boolean",
                 "description": "Stop at the program's entry point.",
@@ -108,7 +114,7 @@
         "configurationSnippets": [
           {
             "label": "basalt: Launch",
-            "description": "Build a .bsl file and debug it with lldb-dap",
+            "description": "Build and debug a .bsl file",
             "body": {
               "type": "basalt",
               "request": "launch",

@@ -1,15 +1,12 @@
 //*
-自己写的调试器本体（用户 2026-12-15 定的“调试工具换成 basalt”里的 D 层，第一版：Windows，x86_64）。
-用系统的调试 API（CreateProcess 的 DEBUG_ONLY_THIS_PROCESS、WaitForDebugEvent……）起一个程序、在它的函数 / 源文件行上下断点、
-运行到断点、单步一条指令、按源码行单步（stepping 到行号变了）、读寄存器和内存；符号都走 sym/ 里 basalt 写的 PDB 读取（函数名 ↔ 地址、源文件行 ↔ 地址）。
-没做：局部变量的值（要把 dwarf_write 那样的类型和位置信息读出来：CodeView 的 S_LOCAL / S_DEFRANGE）、调用栈（要按 .pdata 的展开信息走）、条件断点、观察点、多线程的切换、Linux（ptrace）。
-Linux 上 launch 返回 error.unsupported。
+Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、寄存器、内存和栈展开；符号来自 PDB 或 DWARF。
+通过事件驱动命令行和编辑器。切换线程只改变查看的位置，继续运行时总是应答上一次事件。
 
     var d = try debugger.launch(a, "app.exe", "");
     defer d.deinit();
     _ = try d.break_function("main");
     const ev = try d.resume();   // .breakpoint：停在 main 的开头
-    const here = d.location().?; // 函数、源文件、行
+    const here = d.location(a).?; // 函数、源文件、行
 *//
 
 import std.core.mem;
@@ -50,17 +47,32 @@ pub const Event = union(enum) {
     breakpoint: u32, // 断点的编号
     watchpoint: u32, // 观察点的编号（被盯的内存刚被写 / 读了，停在那条指令之后）
     stepped,
+    paused, // 调试器主动中断了运行
     exception: struct { code: u32, address: u64, first_chance: bool }, // 程序里的异常（访问违例……）
     exited: u32, // 退出码
+};
+
+// 栈展开时保留下定位变量需要的寄存器。上层帧的返回地址指向调用之后，查行号和变量作用域时退一字节。
+pub const StackFrame = struct {
+    pc: u64,
+    rsp: u64,
+    rbp: u64,
+
+    pub fn source_pc(self: StackFrame, index: usize) u64 {
+        return if (index == 0 or self.pc == 0) self.pc else self.pc - 1;
+    }
 };
 
 pub const Debugger = struct {
     a: mem.Allocator,
     // 平台的句柄（os 文件里填）
+    capture: bool = false, // 编辑器独占标准输入输出，子进程输出经管道送给调试适配器
+    output: ?io.File = null,
     process: isize = 0,
     thread: isize = 0, // 主线程
     pid: u32 = 0,
-    tid: u32 = 0, // 最近一次事件的线程
+    tid: u32 = 0, // 查看寄存器、变量和调用栈的线程
+    event_tid: u32 = 0, // 继续时必须应答原来停下的线程，不能用后来选中的线程
     main_tid: u32 = 0,
     tids: List(u32) = .{}, // 进程里现在的线程
     fresh_tids: List(u32) = .{}, // Linux：clone 事件到了、初始的 SIGSTOP 还没到的新线程
@@ -86,11 +98,13 @@ pub const Debugger = struct {
     pending_exception: bool = false, // 上一次停在程序的异常上：继续时交还给程序
     stepping_over: ?u32 = null, // 单步越过断点，越过后重新插回
     done: bool = false,
+    interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
     module_bases: List(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
     mods: List(unwind.Module) = .{}, // module_bases 里读过异常表的
 
     pub fn deinit(self: *Debugger) void {
         os_close(self);
+        if (self.output) |f| f.close(io.blocking());
         if (self.pdb) |*p| p.deinit();
         if (self.dwarf) |*w| w.deinit();
         if (self.image) |*i| i.deinit(self.a);
@@ -157,7 +171,10 @@ pub const Debugger = struct {
         const value = fmt.parse_int(i64, std_trim(text[it..]), 10) catch return error.bad_state;
         for (self.bps.items) |*b| {
             if (b.id != id) continue;
-            b.cond_name = mem.dupe(self.a, u8, name) catch return error.out_of_memory;
+            if (name.len == 0) return error.bad_state;
+            const copy = mem.dupe(self.a, u8, name) catch return error.out_of_memory;
+            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
+            b.cond_name = copy;
             b.cond_op = op;
             b.cond_value = value;
             return;
@@ -202,7 +219,7 @@ pub const Debugger = struct {
         return self.tid;
     }
 
-    // 切到另一个线程：之后读寄存器、局部变量、调用栈、单步都对着它
+    // 切换查看的线程；继续和单步仍须应答原来的事件
     pub fn select_thread(self: *Debugger, tid: u32) DebugError!void {
         for (self.tids.items) |t| {
             if (t == tid) {
@@ -239,6 +256,7 @@ pub const Debugger = struct {
         for (self.bps.items, 0..) |*b, i| {
             if (b.id != id) continue;
             os_remove(self, b);
+            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
             _ = self.bps.swap_remove(i);
             return;
         }
@@ -249,10 +267,19 @@ pub const Debugger = struct {
         return null;
     }
 
+    // 唯一允许在等待事件时由另一个线程调用的操作，调用者在返回前要保证进程句柄有效。
+    pub fn interrupt(self: *Debugger) DebugError!void {
+        if (#atomic_cmpxchg(&self.interrupt_pending, 0, 1, .acq_rel, .acquire) != null) return;
+        if (!os_interrupt(self)) {
+            #atomic_store(&self.interrupt_pending, 0, .release);
+            return error.system_error;
+        }
+    }
+
     // 运行到下一个断点、异常或者退出
     pub fn resume(self: *Debugger) DebugError!Event {
         while (true) {
-            const ev = try os_resume(self, false);
+            const ev = try self.advance(false);
             switch (ev) {
                 .breakpoint => |id| if (!(try self.should_stop(id))) continue,
                 .watchpoint => {}, // 条件不成立 / 还在忽略的次数里：接着跑（os_resume 会先越过这个断点）
@@ -274,39 +301,101 @@ pub const Debugger = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const vars = self.locals(arena.allocator()) catch return true; // 读不到变量：停下，让人看
-        for (vars) |v| {
-            if (v.name != bp.cond_name) continue;
-            const val: i64 = if (v.text == "true") 1 else if (v.text == "false") 0 else fmt.parse_int(i64, v.text, 10) catch return true;
-            return switch (bp.cond_op) {
-                .eq => val == bp.cond_value,
-                .ne => val != bp.cond_value,
-                .lt => val < bp.cond_value,
-                .le => val <= bp.cond_value,
-                .gt => val > bp.cond_value,
-                .ge => val >= bp.cond_value,
-            };
-        }
-        return true; // 没有这个变量：停下
+        const v = self.evaluate(arena.allocator(), vars, bp.cond_name) catch return true;
+        const val: i64 = if (v.text == "true") 1 else if (v.text == "false") 0 else fmt.parse_int(i64, v.text, 10) catch return true;
+        return switch (bp.cond_op) {
+            .eq => val == bp.cond_value,
+            .ne => val != bp.cond_value,
+            .lt => val < bp.cond_value,
+            .le => val <= bp.cond_value,
+            .gt => val > bp.cond_value,
+            .ge => val >= bp.cond_value,
+        };
+    }
+
+    fn advance(self: *Debugger, single: bool) DebugError!Event {
+        if (single and self.tid != self.event_tid) return error.bad_state;
+        self.tid = self.event_tid;
+        const ev = try os_resume(self, single);
+        self.event_tid = self.tid;
+        return ev;
     }
 
     // 执行一条指令
     pub fn step(self: *Debugger) DebugError!Event {
-        return os_resume(self, true);
+        return self.advance(true);
     }
 
-    // 按源码行单步：一直单步到行号或者函数变了（走进别的函数也算；上限 100 万条指令防死循环）
+    // 临时断点只由这次单步持有，途中碰到用户断点、观察点或异常时原样报告。
+    fn run_to(self: *Debugger, addr: u64) DebugError!Event {
+        for (self.bps.items) |b| if (b.addr == addr) return self.resume();
+        const id = try self.add_break(addr);
+        defer self.clear_break(id);
+        const tid = self.event_tid;
+        while (true) {
+            const ev = try self.resume();
+            if (ev != .breakpoint or ev.breakpoint != id) return ev;
+            if (self.event_tid == tid) return .stepped;
+        }
+    }
+
+    pub fn step_out(self: *Debugger, out: mem.Allocator) DebugError!Event {
+        if (self.tid != self.event_tid) return error.bad_state;
+        const frames = try self.backtrace(out, 2);
+        defer mem.free(out, frames);
+        if (frames.len < 2 or frames[1] == 0) return error.not_found;
+        return self.run_to(frames[1]);
+    }
+
     pub fn step_line(self: *Debugger, out: mem.Allocator) DebugError!Event {
+        return self.source_step(out, false);
+    }
+
+    pub fn next_line(self: *Debugger, out: mem.Allocator) DebugError!Event {
+        return self.source_step(out, true);
+    }
+
+    // x86_64 的近调用把返回地址压栈。单步后从栈顶核对返回地址，直接、间接调用都不需要自己解码指令长度。
+    fn call_return(self: *Debugger, pc_before: u64, sp_before: u64, pc_after: u64) ?u64 {
+        const sp = self.reg(.rsp) catch return null;
+        if (sp +% 8 != sp_before) return null;
+        var buf: [8]u8 = undefined;
+        if (!os_mem_read(self, sp, &buf)) return null;
+        const ret = mem.read(u64, &buf, .little);
+        if (ret <= pc_before or ret - pc_before > 15 or ret == pc_after) return null;
+        return ret;
+    }
+
+    fn source_step(self: *Debugger, out: mem.Allocator, over: bool) DebugError!Event {
         const start = self.locate(out, try self.pc());
-        var n: u32 = 0;
-        while (n < 1000000) : (n += 1) {
+        var scratch = mem.Arena.init(mem.c_allocator());
+        defer scratch.deinit();
+        const t = scratch.allocator();
+        for (0..1000000) |_| {
+            scratch.reset();
+            const before = try self.pc();
+            const sp = try self.reg(.rsp);
             const ev = try self.step();
-            switch (ev) {
-                .stepped => {},
-                else => return ev,
+            if (ev != .stepped) return ev;
+            const pc_after = try self.pc();
+            if (self.call_return(before, sp, pc_after)) |ret| {
+                // 步过和无符号的调用跑到返回地址；步入停在序言之后，参数已经可读。
+                if (!over) {
+                    if (self.locate(t, pc_after)) |entry| {
+                        if (entry.file.len != 0) {
+                            const body = (try os_body_addr(self, pc_after)) orelse return ev;
+                            const loc = self.locate(t, body) orelse return ev;
+                            if (body <= pc_after or loc.func != entry.func) return ev;
+                            return self.run_to(body);
+                        }
+                    }
+                }
+                const back = try self.run_to(ret);
+                if (back != .stepped) return back;
             }
-            const now = self.locate(out, try self.pc()) orelse continue; // 没有行号的代码（系统库）接着走
+            const now = self.locate(t, try self.pc()) orelse continue;
             if (now.line == 0) continue;
-            if (start == null or now.line != start.?.line or now.func != start.?.func) return ev;
+            if (start == null or now.line != start.?.line or now.func != start.?.func or now.file != start.?.file) return ev;
         }
         return error.bad_state;
     }
@@ -325,12 +414,64 @@ pub const Debugger = struct {
 
     // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）。Windows 按 .pdata 的展开信息走（穿过系统库）；Linux 按帧指针链走
     pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
-        return os_backtrace(self, a, max);
+        const frames = try self.stack(a, max);
+        defer mem.free(a, frames);
+        const pcs = mem.alloc(a, u64, frames.len) catch return error.out_of_memory;
+        for (frames, 0..) |f, i| pcs[i] = f.pc;
+        return pcs;
+    }
+
+    pub fn stack(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
+        return os_stack(self, a, max);
     }
 
     // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
-        return os_locals(self, out);
+        const regs = try os_regs(self);
+        return os_locals(self, out, regs.rip, regs.r[4], regs.r[5]);
+    }
+
+    pub fn locals_at(self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize) DebugError![]LocalValue {
+        return os_locals(self, out, frame.source_pc(index), frame.rsp, frame.rbp);
+    }
+
+    // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
+    pub fn children(self: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError![]LocalValue {
+        const fields = try os_fields(self, out, parent.type_index);
+        var values: List(LocalValue) = .{};
+        defer values.deinit(out);
+        for (fields) |field| {
+            const ti = os_type_info(self, out, field.type_index) catch continue;
+            if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
+            const addr = parent.address +% field.offset;
+            if (addr < parent.address) continue;
+            values.push(out, read_value(self, out, field.name, false, addr, ti, field.type_index)) catch return error.out_of_memory;
+        }
+        return values.to_owned_slice(out) catch return error.out_of_memory;
+    }
+
+    // 命令行、条件断点和 DAP 共用只读求值。每层只认一个局部变量或具名字段，不执行被调试程序的代码。
+    pub fn evaluate(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, expression: []const u8) DebugError!LocalValue {
+        var scope = vars;
+        var rest = std_trim(expression);
+        for (0..64) |_| {
+            const end = rest.index_of_byte('.') orelse rest.len;
+            if (end == 0) return error.not_found;
+            const name = std_trim(rest[0..end]);
+            var hit: ?LocalValue = null;
+            for (scope) |v| {
+                if (v.name == name) {
+                    hit = v;
+                    break;
+                }
+            }
+            const value = hit orelse return error.not_found;
+            if (end == rest.len) return value;
+            if (!value.expandable) return error.not_found;
+            scope = try self.children(out, value.ref);
+            rest = std_trim(rest[end + 1 ..]);
+        }
+        return error.bad_state;
     }
 
     // 现在停在哪（函数、文件、行）
@@ -339,7 +480,23 @@ pub const Debugger = struct {
     }
 };
 
-pub const LocalValue = struct { name: []const u8, type_name: []const u8, is_param: bool, address: u64, text: []const u8 };
+// 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
+pub const ValueRef = struct { address: u64, type_index: u32, size: u32 };
+pub const LocalValue = struct {
+    name: []const u8,
+    type_name: []const u8,
+    is_param: bool,
+    address: u64,
+    text: []const u8,
+    ref: ValueRef,
+    expandable: bool,
+};
+
+pub fn read_value(d: *Debugger, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo, index: u32) LocalValue {
+    const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
+    return .{ .name, .type_name = ti.name, .is_param = param, .address = addr, .text = format_value(d, out, ti, index, bytes, 0),
+        .ref = .{ .address = addr, .type_index = index, .size = ti.size }, .expandable = ti.kind == .aggregate };
+}
 
 fn le_u64(b: []const u8) u64 {
     var v: u64 = 0;
@@ -417,12 +574,34 @@ pub fn format_value(d: *Debugger, out: mem.Allocator, ti: TypeInfo, type_index: 
 
 pub const Reg = enum { rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, rip, eflags };
 
+// 命令行和编辑器传入的是已经分开的参数。沿用进程库的引号规则，保留空参数、空格、引号和末尾反斜杠。
+pub fn launch_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8) DebugError!Debugger {
+    return start_argv(a, exe, args, false);
+}
+
+// 调用者在继续之前要读走 output 管道的数据；管道随调试器一起关。
+pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const u8) DebugError!Debugger {
+    return start_argv(a, exe, args, true);
+}
+
+fn start_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8, capture: bool) DebugError!Debugger {
+    var line: List(u8) = .{};
+    defer line.deinit(a);
+    io.process.append_command_line(a, args, &line) catch return error.launch_failed;
+    return start_session(a, exe, line.items, capture);
+}
+
 // 起一个程序，停在它第一次事件（进程建好）之后、还没跑到 main：符号已经读好，可以下断点
 pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!Debugger {
-    var d = Debugger{ .a };
+    return start_session(a, exe, args, false);
+}
+
+fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: bool) DebugError!Debugger {
+    var d = Debugger{ .a, .capture };
     errdefer d.deinit();
     try os_load_symbols(&d, exe);
     try os_launch(&d, exe, args);
+    d.event_tid = d.tid;
     return d;
 }
 
@@ -537,7 +716,11 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     for (vars) |v| {
         if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
         if (v.name == "half") try #expect(v.text == "2.5");
-        if (v.name == "pair") try #expect(v.text == "{ a = 7, b = true }");
+        if (v.name == "pair") {
+            try #expect(v.text == "{ a = 7, b = true }");
+            try #expect((try d.evaluate(a, vars, "pair.a")).text == "7");
+            try #expect((try d.evaluate(a, vars, "pair.b")).text == "true");
+        }
     }
     // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
     const rid = try d.break_line("debugger.bsl", l2);
@@ -676,7 +859,9 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
     try d.select_thread(d.main_tid);
     try #expect(d.current_thread() == d.main_tid);
     try d.select_thread(worker);
+    try #expect(d.current_thread() == worker);
     d.clear_break(id);
+    try d.select_thread(d.main_tid); // 不切回去也能继续原来的事件
     const ev2 = try d.resume();
     try #expect(ev2 == .exited);
     try #expect(ev2.exited == 0);

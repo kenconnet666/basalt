@@ -8,6 +8,8 @@
 每一项打 ok / FAIL，最后一行汇总；有 FAIL 时退出码 1。lldb 的完整输出写在 build/debug-info/ 里。
 """
 import os
+import json
+import threading
 import platform
 import re
 import subprocess
@@ -68,6 +70,142 @@ def check(what, text, pattern):
             print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
+def native(basalt, hello):
+    def session(args, script, expected=0):
+        r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
+                           text=True, encoding='utf-8', errors='replace', timeout=60)
+        if r.returncode != expected:
+            sys.exit(f'FAIL debug {args}: exit {r.returncode}, want {expected}\n{r.stdout}{r.stderr}')
+        return r.stdout
+
+    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nbt\nframe 1\np total\nframe 0\np b\ndelete 1\nc')
+    check('自研调试器的条件断点、形参和调用栈', out,
+          r'breakpoint 1, .*hello\.bsl:5.*param b: i32 = 2.*#1 .*hello\.bsl:12.*exited with code 0')
+    check('命令行切回调用者并恢复当前帧', out, r'#1 .*hello\.bsl:12.*total: i32 = 1.*#0 .*hello\.bsl:5.*param b: i32 = 2')
+    out = session(['--exe', hello], 'bad\nb hello.bsl:12\nc\nlocals\nq\n')
+    check('交互时错误可恢复，行断点停在循环里', out, r'unknown command.*hello\.bsl:12.*total: i32 = 0')
+    session(['--exe', hello], '')
+    session(['--exe', hello, '--batch'], 'b no_such_function\nc\n', 1)
+    session(['tests/debug/arguments.bsl', '--batch', '--', '', 'a b', 'x"y', 'end \\', '中文'], 'c\n', 37)
+    print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
+
+
+def dap(basalt, hello, interrupt=False):
+    # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
+    p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    watchdog = threading.Timer(45, p.kill)
+    watchdog.start()
+    seq = 0
+    received = 0
+    output = []
+
+    def read(include_output=False):
+        nonlocal received
+        while True:
+            header = p.stdout.readline()
+            assert header.startswith(b'Content-Length:'), header
+            size = int(header.split(b':')[1])
+            assert p.stdout.readline() == b'\r\n'
+            data = json.loads(p.stdout.read(size))
+            received += 1
+            assert data['seq'] == received, data
+            if include_output or data.get('event') != 'output':
+                return data
+            output.append(data['body']['output'])
+
+    def request(command, ok=True, **args):
+        nonlocal seq
+        seq += 1
+        raw = json.dumps(dict(type='request', seq=seq, command=command, arguments=args)).encode()
+        p.stdin.write(b'Content-Length: %d\r\n\r\n' % len(raw) + raw)
+        p.stdin.flush()
+        msg = read()
+        assert msg['type'] == 'response' and msg['request_seq'] == seq and msg['command'] == command, msg
+        assert msg['success'] == ok, msg
+        return msg.get('body', {})
+
+    def event(name):
+        msg = read()
+        assert msg.get('event') == name, msg
+        return msg.get('body', {})
+
+    try:
+        assert request('initialize', adapterID='basalt')['supportsConfigurationDoneRequest']
+        if interrupt:
+            request('launch', program=hello, cwd=ROOT, args=['wait'])
+            event('initialized')
+            request('configurationDone')
+            while 'ready' not in ''.join(output):
+                packet = read(True)
+                assert packet['event'] == 'output', packet
+                output.append(packet['body']['output'])
+            tid = request('threads')['threads'][0]['id']
+            request('setFunctionBreakpoints', breakpoints=[])
+            request('pause', threadId=tid)
+            stop = event('stopped')
+            assert stop['reason'] == 'pause', stop
+            request('continue', threadId=stop['threadId'])
+            request('disconnect')
+            event('terminated')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 在程序运行中改断点、暂停、继续和终止')
+            return
+        request('launch', program=hello, cwd=ROOT)
+        event('initialized')
+        src = {'path': os.path.join(ROOT, 'tests', 'debug', 'hello.bsl')}
+        bp = request('setBreakpoints', source=src, breakpoints=[{'line': 12}])['breakpoints'][0]
+        assert bp['verified'] and bp['line'] == 12, bp
+        request('configurationDone')
+        stop = event('stopped')
+        tid = stop['threadId']
+        assert stop['reason'] == 'breakpoint' and stop['hitBreakpointIds'] == [bp['id']]
+        assert tid in [t['id'] for t in request('threads')['threads']]
+        top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+        assert top['line'] == 12 and top['source']['name'] == 'hello.bsl', top
+        ref = request('scopes', frameId=top['id'])['scopes'][0]['variablesReference']
+        variables = request('variables', variablesReference=ref)['variables']
+        assert any(v['name'] == 'total' and v['value'] == '0' for v in variables), variables
+        request('evaluate', ok=False, expression='missing', frameId=top['id'])
+        assert request('evaluate', expression='total', frameId=top['id'])['result'] == '0'
+        string = request('evaluate', expression='name', frameId=top['id'])
+        assert string['variablesReference'] > 0, string
+        fields = request('variables', variablesReference=string['variablesReference'])['variables']
+        assert any(v['name'] == 'len' and v['value'] == '6' for v in fields), fields
+        assert request('evaluate', expression='name.len', frameId=top['id'])['result'] == '6'
+        request('setBreakpoints', source=src, breakpoints=[])
+        for command, line in [('stepIn', 5), ('stepOut', 12), ('next', 11), ('next', 12), ('next', 11)]:
+            request(command, threadId=tid)
+            assert event('stopped')['reason'] == 'step'
+            at = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+            assert at['line'] == line, (command, at)
+            if command == 'stepIn':
+                assert request('evaluate', expression='b')['result'] == '0'
+        request('setFunctionBreakpoints', breakpoints=[{'name': 'add', 'condition': 'b >= 2'}])
+        request('continue', threadId=tid)
+        assert event('stopped')['reason'] == 'breakpoint'
+        assert request('evaluate', expression='b')['result'] == '2'
+        request('variables', ok=False, variablesReference=ref)
+        parent = request('stackTrace', threadId=tid, startFrame=1, levels=1)['stackFrames'][0]
+        assert parent['line'] == 12
+        assert request('evaluate', frameId=parent['id'], expression='total')['result'] == '1'
+        assert request('evaluate', frameId=parent['id'], expression='i')['result'] == '2'
+        request('setFunctionBreakpoints', breakpoints=[])
+        request('continue', threadId=tid)
+        assert event('exited')['exitCode'] == 0
+        assert 'hello, basalt: 10' in ''.join(output), output
+        event('terminated')
+        request('disconnect')
+        assert p.wait(timeout=5) == 0
+        print('ok   自研 DAP 的断点、线程、栈、变量、求值、标准输出和退出')
+    finally:
+        watchdog.cancel()
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+        p.stdin.close()
+        p.stdout.close()
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -79,6 +217,10 @@ def main():
 
     # hello.bsl：12 行在循环里调 add；5 行是 add 的体
     hello = build(basalt, 'tests/debug/hello.bsl')
+    if platform.system() in ('Linux', 'Windows') and platform.machine().lower() in ('x86_64', 'amd64'):
+        native(basalt, hello)
+        dap(basalt, hello)
+        dap(basalt, build(basalt, 'tests/debug/arguments.bsl'), interrupt=True)
     t = lldb(tool, hello, 'hello', [
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',
