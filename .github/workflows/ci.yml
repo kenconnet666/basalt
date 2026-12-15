@@ -169,10 +169,10 @@ jobs:
             args+=("--runner=$runner")
             emulator=("$runner")
           fi
-          # 让 32 位编译器亲自检查自身代码，覆盖链接和启动。检查不需要目标平台的 LLVM。
+          # 让 32 位和 musl 编译器亲自检查自身代码，覆盖链接和启动。检查不需要目标平台的 LLVM。
           case "${{ matrix.target }}" in
-            i686-linux|armv7-linux)
-              host="$RUNNER_TEMP/basalt-32"
+            i686-linux|armv7-linux|x86_64-linux-musl)
+              host="$RUNNER_TEMP/basalt-selfhost"
               ./build/linux-debug/basalt build selfhost/main.bsl --target=${{ matrix.target }} -o "$host"
               BASALT_DAEMON=0 "${emulator[@]}" "$host" check selfhost --deny-warnings
               ;;
