@@ -14,6 +14,7 @@ import .pe;
 import .pdb.{Pdb};
 import .elf;
 import .dwarf.{Dwarf};
+import .macho;
 
 pub const Error = error{ no_image, no_debug_info, out_of_memory, failed };
 
@@ -66,6 +67,7 @@ pub const Symbolizer = struct {
     }
 
     fn load(self: *Symbolizer) Error!void {
+        if (posix.darwin) return self.load_macho(); // macOS：Mach-O，调试信息在 dsymutil 收进的 .dSYM 里
         const exe = os_read_exe(self.a) orelse return error.no_image;
         self.files.push(self.a, exe) catch return error.out_of_memory;
         if (builtin.os == .windows) {
@@ -83,6 +85,36 @@ pub const Symbolizer = struct {
             self.elf_img = .{ .bias = os_main_base() orelse return error.no_image, .dw };
         }
     }
+
+    // macOS：可执行文件旁边的 <名字>.dSYM/Contents/Resources/DWARF/<名字>（Mach-O，DWARF 在 __DWARF 段里）；地址是链接时的，运行时加 dyld 给的 slide
+    fn load_macho(self: *Symbolizer) Error!void {
+        if (!posix.darwin) return error.no_image;
+        const path = os_exe_path(self.a) orelse return error.no_image;
+        self.files.push(self.a, path) catch return error.out_of_memory;
+        var base: usize = path.len;
+        while (base > 0 and path[base - 1] != '/') base -= 1;
+        const dsym = mem.alloc(self.a, u8, path.len + 32 + (path.len - base)) catch return error.out_of_memory;
+        defer mem.free(self.a, dsym);
+        var n: usize = 0;
+        for (path) |c| {
+            dsym[n] = c;
+            n += 1;
+        }
+        for (".dSYM/Contents/Resources/DWARF/") |c| {
+            dsym[n] = c;
+            n += 1;
+        }
+        for (path[base..]) |c| {
+            dsym[n] = c;
+            n += 1;
+        }
+        const bytes = os_read_file(self.a, dsym[0..n]) orelse return error.no_debug_info;
+        self.files.push(self.a, bytes) catch return error.out_of_memory;
+        var img = macho.parse(self.a, bytes) catch return error.no_debug_info;
+        defer img.deinit(self.a);
+        const dw = Dwarf.open(self.a, img.dwarf_sections()) catch return error.no_debug_info;
+        self.elf_img = .{ .bias = os_main_base() orelse return error.no_image, .dw }; // bias 在 macOS 上是 slide
+    }
 };
 
 // ---------------------------------------------------------------- 测试
@@ -93,7 +125,6 @@ fn marker() u32 {
 }
 
 test "符号化：自己的一个函数的地址查出函数名、源文件和行（两个平台同一份）" {
-    if (posix.darwin) return; // macOS 是 Mach-O，这里的读取只认 PE 和 ELF
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -111,7 +142,6 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
 }
 
 test "符号化：整个映像里取样的地址都能查（坏地址不 panic）" {
-    if (posix.darwin) return;
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -119,7 +149,11 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     defer sym.deinit();
     var frames: List(Frame) = .{};
     defer frames.deinit(a);
-    const base = os_main_base().?;
+    var base = os_main_base().?;
+    if (posix.darwin) { // macOS 的 os_main_base 是 slide，映像的开头是 0x100000000 + slide（arm64 / x86_64 的可执行文件的默认地址）
+        const fp: *fn () u32 = marker;
+        base = (#int_from_ptr(fp) & ~(0xfff as u64)) - 0x80000;
+    }
     var found: usize = 0;
     var i: u64 = 0;
     while (i < 3 * 1024 * 1024) : (i += 4093) {
@@ -128,7 +162,7 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     }
     try #expect(found > 10);
     // 映像外面的、边界上的地址
-    for ([_]u64{ 0, 1, base - 1, base + 0xffffffff, base + 0x100000000, base + 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
+    for ([_]u64{ 0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
         frames.clear();
         _ = sym.lookup(a, x as usize, &frames);
     }

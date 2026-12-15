@@ -10,6 +10,8 @@ extern fn dl_iterate_phdr(cb: *fn (*DlInfo, usize, *usize) i32, data: *usize) i3
 extern fn open(path: [*:0]const u8, flags: i32, mode: u32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn close(fd: i32) i32;
+extern fn _NSGetExecutablePath(buf: [*]u8, size: *u32) i32;
+extern fn _dyld_get_image_vmaddr_slide(index: u32) isize;
 extern fn lseek(fd: i32, off: i64, whence: i32) i64;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 
@@ -21,7 +23,7 @@ fn first(info: *DlInfo, size: usize, data: *usize) i32 {
 
 // 主程序的加载偏移（不是 PIE 的是 0）；和 Windows 的 os_main_base 一样是“地址减它得到文件里的地址”
 pub fn os_main_base() ?u64 {
-    if (posix.darwin) return null; // macOS 没有 dl_iterate_phdr（映像是 Mach-O，这里的读取只认 ELF；编译器也不在 macOS 上用它）
+    if (posix.darwin) return #bit_cast(u64, _dyld_get_image_vmaddr_slide(0) as i64); // macOS：主映像（第 0 个）的 slide，运行时地址减它是链接时的地址
     var bias: usize = 0;
     if (dl_iterate_phdr(first, &bias) == 0) return null;
     return bias as u64;
@@ -88,4 +90,26 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     for (path, 0..) |c, i| z[i] = c;
     z[path.len] = 0;
     return read_z(a, z.ptr as [*:0]const u8);
+}
+
+// 可执行文件的路径（UTF-8）：macOS 用 _NSGetExecutablePath；Linux 读 /proc/self/exe
+pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
+    if (posix.darwin) {
+        var size: u32 = 4096;
+        const buf = mem.alloc(a, u8, 4096) catch return null;
+        if (_NSGetExecutablePath(buf.ptr, &size) != 0) {
+            mem.free(a, buf);
+            return null;
+        }
+        var n: usize = 0;
+        while (n < buf.len and buf[n] != 0) n += 1;
+        return buf[0..n];
+    }
+    const path = mem.alloc(a, u8, 4096) catch return null;
+    const n = readlink("/proc/self/exe", path.ptr, 4095);
+    if (n <= 0) {
+        mem.free(a, path);
+        return null;
+    }
+    return path[0 .. n as usize];
 }

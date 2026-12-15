@@ -1,0 +1,245 @@
+// 本机调试子进程用的 LLDB 远程协议。macOS 走 Xcode 的 debugserver；Linux 测试用 LLVM 的 lldb-server gdbserver。
+// 只给自己起的进程传一个已连接的本地套接字。没有监听端口、外部连接和附加到其他进程的入口。
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List};
+import std.io;
+import std.io.process;
+import std.sys.posix;
+import builtin;
+
+extern fn socketpair(domain: i32, kind: i32, protocol: i32, pair: *[2]i32) i32;
+
+pub const ProtocolError = error{ out_of_memory, launch_failed, disconnected, protocol, unsupported };
+
+pub fn field(data: []const u8, key: []const u8) ?[]const u8 {
+    var rest = data;
+    while (rest.len != 0) {
+        const end = rest.index_of_byte(';') orelse rest.len;
+        const item = rest[0..end];
+        if (item.len > key.len and item[key.len] == ':' and item.starts_with(key)) return item[key.len + 1 ..];
+        if (end == rest.len) break;
+        rest = rest[end + 1 ..];
+    }
+    return null;
+}
+
+fn digit(ch: u8) ProtocolError!u8 {
+    if (ch >= '0' and ch <= '9') return ch - '0';
+    const low = ch | 32;
+    if (low >= 'a' and low <= 'f') return low - 'a' + 10;
+    return error.protocol;
+}
+
+fn byte(hi: u8, lo: u8) ProtocolError!u8 {
+    return (try digit(hi)) * 16 + (try digit(lo));
+}
+
+pub fn decode(data: []const u8, dst: []u8) ProtocolError!void {
+    if (data.len != dst.len * 2) return error.protocol;
+    for (dst, 0..) |*v, i| v.* = try byte(data[2 * i], data[2 * i + 1]);
+}
+
+pub fn number(data: []const u8) ProtocolError!u64 {
+    return fmt.parse_int(u64, data, 16) catch return error.protocol;
+}
+
+fn encode(a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
+    const hex = "0123456789abcdef";
+    var buf: List(u8) = .{};
+    defer buf.deinit(a);
+    try buf.push(a, '$');
+    var sum: u8 = 0;
+    for (body) |ch| {
+        const escape = ch == '$' or ch == '#' or ch == '}' or ch == '*';
+        if (escape) {
+            try buf.push(a, '}');
+            sum +%= '}';
+        }
+        const b = if (escape) ch ^ 32 else ch;
+        try buf.push(a, b);
+        sum +%= b;
+    }
+    try buf.push(a, '#');
+    try buf.push(a, hex[sum >> 4]);
+    try buf.push(a, hex[sum & 15]);
+    return buf.to_owned_slice(a);
+}
+
+pub const Session = struct {
+    socket: io.LocalStream,
+    child: io.Child,
+    input: [4096]u8 = undefined,
+    at: usize = 0,
+    end: usize = 0,
+    output: ?io.File = null, // DAP 独占标准输出，目标的输出交给它的读线程
+    exited: bool = false,
+
+    pub fn launch(a: mem.Allocator, server: []const u8, exe: []const u8, args: []const []const u8) ProtocolError!Session {
+        if (builtin.os != .linux and !posix.darwin) return error.unsupported;
+        var fds: [2]i32 = undefined;
+        if (socketpair(1, posix.sock_stream, 0, &fds) != 0) return error.launch_failed;
+        const local = io.LocalStream{ .sock = .{ .handle = fds[0] as i64 } };
+        const peer = io.LocalStream{ .sock = .{ .handle = fds[1] as i64 } };
+        posix.set_cloexec(fds[0]);
+        posix.after_socket(fds[0]);
+        errdefer local.close(io.blocking());
+        defer peer.close(io.blocking());
+        var argv: List([]const u8) = .{};
+        defer argv.deinit(a);
+        const fd = try fmt.alloc_print(a, $"{fds[1]}");
+        defer mem.free(a, fd);
+        try argv.push(a, server);
+        if (!posix.darwin) try argv.push(a, "gdbserver");
+        try argv.append_slice(a, &.{ "--fd", fd, "--", exe });
+        try argv.append_slice(a, args);
+        var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch return error.launch_failed;
+        errdefer {
+            child.kill(io.blocking());
+            _ = child.wait(io.blocking());
+        }
+        local.write_all(io.blocking(), "+") catch return error.disconnected; // LLDB 连上时的第一个确认字节
+        return .{ .socket = local, .child };
+    }
+
+    pub fn deinit(self: *Session) void {
+        const fs = io.blocking();
+        if (self.output) |f| f.close(fs);
+        self.socket.close(fs);
+        if (self.child.try_wait() == null) {
+            self.child.kill(fs);
+            _ = self.child.wait(fs);
+        }
+    }
+
+    pub fn interrupt(self: *Session) bool {
+        self.socket.write_all(io.blocking(), "\x03") catch return false;
+        return true;
+    }
+
+    fn get(self: *Session) ProtocolError!u8 {
+        if (self.at == self.end) {
+            self.at = 0;
+            self.end = self.socket.read(io.blocking(), &self.input) catch return error.disconnected;
+            if (self.end == 0) return error.disconnected;
+        }
+        self.at += 1;
+        return self.input[self.at - 1];
+    }
+
+    // 校验按传输的字节算，解转义和游程压缩之后再交给上层。
+    fn packet(self: *Session, a: mem.Allocator, buf: *List(u8)) ProtocolError!void {
+        buf.clear();
+        var sum: u8 = 0;
+        while (true) {
+            if (buf.items.len > 16 * 1024 * 1024) return error.protocol;
+            const ch = try self.get();
+            if (ch == '#') break;
+            sum +%= ch;
+            if (ch == '}') {
+                const escaped = try self.get();
+                sum +%= escaped;
+                try buf.push(a, escaped ^ 32);
+            } else if (ch == '*') {
+                const n = try self.get();
+                sum +%= n;
+                if (n < 32 or n > 126 or buf.items.len == 0) return error.protocol;
+                const last = buf.items[^1];
+                for (0 .. n - 29) |_| try buf.push(a, last);
+            } else try buf.push(a, ch);
+        }
+        const first = try self.get();
+        const expected = try byte(first, try self.get());
+        if (sum != expected) return error.protocol;
+        self.socket.write_all(io.blocking(), "+") catch return error.disconnected;
+    }
+
+    pub fn request(self: *Session, a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
+        const frame = try encode(a, body);
+        defer mem.free(a, frame);
+        self.socket.write_all(io.blocking(), frame) catch return error.disconnected;
+        var reply: List(u8) = .{};
+        defer reply.deinit(a);
+        var retries: usize = 0;
+        while (true) {
+            const ch = try self.get();
+            if (ch == '+') continue;
+            if (ch == '-' and retries < 2) {
+                retries += 1;
+                self.socket.write_all(io.blocking(), frame) catch return error.disconnected;
+                continue;
+            }
+            if (ch != '$') return error.protocol;
+            try self.packet(a, &reply);
+            const msg = reply.items;
+            if (msg.len > 0 and msg[0] == 'O' and msg != "OK") {
+                const n = (msg.len - 1) / 2;
+                try decode(msg[1..], msg[0..n]);
+                if (self.output) |f| {
+                    f.write_all(io.blocking(), msg[0..n]) catch return error.disconnected;
+                } else {
+                    io.print(msg[0..n]);
+                    io.stdout().flush() catch return error.disconnected;
+                }
+                continue;
+            }
+            if (msg.len >= 3 and (msg[0] == 'W' or msg[0] == 'X')) self.exited = true;
+            return reply.to_owned_slice(a);
+        }
+    }
+
+    pub fn ok(self: *Session, a: mem.Allocator, body: []const u8) ProtocolError!void {
+        const reply = try self.request(a, body);
+        defer mem.free(a, reply);
+        if (reply != "OK") return error.unsupported;
+    }
+};
+
+import std.core.testing;
+
+test "调试协议：特殊字节转义和十六进制字段" {
+    const a = testing.allocator();
+    const packet = try encode(a, "qSupported:");
+    defer mem.free(a, packet);
+    try #expect(packet == "$qSupported:#71");
+    const escaped = try encode(a, "}$#*");
+    defer mem.free(a, escaped);
+    try #expect(escaped.len == 12);
+    try #expect(try number(field("pid:2a;ppid:1;", "pid").?) == 42);
+}
+
+test "调试服务子程序 rsp_fixture" {
+    try #expect(7 * 6 == 42);
+}
+
+test "调试协议：与真实的调试服务握手、读取线程、继续并收退出码" {
+    if (builtin.os != .linux and !posix.darwin) return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const server = (try process.env_var(a, "BASALT_TEST_DEBUGSERVER")) orelse return;
+    const path = (try process.exe_path(a)).?;
+    var s = try Session.launch(a, server, path, &.{"rsp_fixture"});
+    defer s.deinit();
+    _ = try s.request(a, "qSupported:");
+    const info = try s.request(a, "qProcessInfo");
+    try #expect(try number(field(info, "pid").?) > 0);
+    const stop = try s.request(a, "?");
+    try #expect(stop.starts_with("T") or stop.starts_with("S"));
+    const ids = try s.request(a, "qfThreadInfo");
+    try #expect(ids.starts_with("m") and ids.len > 1);
+    // 读调试服务返回的 PC 和指向的指令。区分寄存器编号，不能假定协议的字节串就是十六进制整数。
+    if (builtin.arch == "x86_64" or builtin.arch == "aarch64") {
+        const pc_index: u32 = if (builtin.arch == "aarch64") 32 else 16;
+        const descriptor = try s.request(a, try fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}"));
+        try #expect(field(descriptor, "generic").? == "pc");
+        var buf: [8]u8 = undefined;
+        try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+        const pc = mem.read(u64, &buf, .little);
+        try #expect(pc != 0);
+        const memory = try s.request(a, try fmt.alloc_print(a, $"m{pc:x},4"));
+        try decode(memory, buf[0..4]);
+    }
+    const end = try s.request(a, "c");
+    try #expect(end.starts_with("W00"));
+}

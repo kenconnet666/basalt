@@ -421,7 +421,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     }
     if (what == "debug") {
         if (debug_opts.lldb and debug_opts.batch) {
-            log.err("--batch requires the native debugger (Windows or Linux x86_64)");
+            log.err("--batch requires the native debugger");
             return 2;
         }
         if (debug_opts.existing) return debugger.run(a, file, pass.items, debug_opts);

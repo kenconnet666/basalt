@@ -318,6 +318,16 @@ jobs:
           sudo security authorizationdb write system.privilege.taskport allow
       - name: 构建、测试
         run: bash build.sh debug --test
+      - name: 自研调试器通过系统 debugserver 在 ARM64 断住并读取形参
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          export BASALT_HOME="$PWD"
+          printf 'b add\ncond 1 b >= 2\nc\np b\nbt\ndelete 1\nc\n' |
+            ./build/macos-debug/basalt debug --batch tests/debug/hello.bsl | tee "$RUNNER_TEMP/basalt-debug.log"
+          grep -F 'param b: i32 = 2' "$RUNNER_TEMP/basalt-debug.log"
+          grep -F 'hello.bsl:12' "$RUNNER_TEMP/basalt-debug.log"
+          grep -F 'exited with code 0' "$RUNNER_TEMP/basalt-debug.log"
       # 被信号杀掉、自己没来得及打调用栈的（selfhost 的测试偶发 SIGILL）：打出系统的崩溃报告
       - name: 崩溃报告（失败时）
         if: failure()

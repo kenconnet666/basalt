@@ -18,6 +18,7 @@ import .sym.pdb.{Pdb};
 import .sym.dwarf.{Dwarf};
 import .sym.unwind;
 import .sym.eh_frame;
+import .debugserver;
 
 pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
 
@@ -173,6 +174,7 @@ pub const Symbols = struct {
 pub const Debugger = struct {
     a: mem.Allocator,
     // 平台的句柄（os 文件里填）
+    remote: ?*debugserver.Session = null, // macOS 的系统调试服务
     capture: bool = false, // 编辑器独占标准输入输出，子进程输出经管道送给调试适配器
     output: ?io.File = null,
     process: isize = 0,
@@ -485,6 +487,14 @@ pub const Debugger = struct {
 
     // x86_64 的近调用把返回地址压栈。单步后从栈顶核对返回地址，直接、间接调用都不需要自己解码指令长度。
     fn call_return(self: *Debugger, pc_before: u64, sp_before: u64, pc_after: u64) ?u64 {
+        if (builtin.arch == "aarch64") {
+            // BL / BLR 把下一条指令的地址放进 x30，不在栈上压返回地址。
+            var instruction: [4]u8 = undefined;
+            if (!os_mem_read(self, pc_before, &instruction)) return null;
+            const word = mem.read(u32, &instruction, .little);
+            if ((word & 0xfc000000) == 0x94000000 or (word & 0xfffffc1f) == 0xd63f0000) return pc_before +% 4;
+            return null;
+        }
         const sp = self.reg(.rsp) catch return null;
         if (sp +% 8 != sp_before) return null;
         var buf: [8]u8 = undefined;
