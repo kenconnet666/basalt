@@ -3,7 +3,7 @@
 交给收它的 inline fn（io.print、w.print）贴进来，#write(w, s) 展开成一串写入：字面的一段 w.write(…)，洞按类型调这里的 write_*，
 格式（{x:>8}、{avg:.2}、{n:08x}）编译期拆成 Spec。输出不看区域设置（小数点永远是 .）；NaN / 无穷写成 nan / inf。
 浮点没写精度时是最短的、读回来一样的写法（Ryu，ryu.bsl），按 JavaScript 的规矩排；写了精度的定点小数要按精确的二进制值舍入
-（2.675 其实是 2.67499…，.2 得 2.67），借运行时里 C 的 snprintf（自己定的：Ryu 的定点版要上百 KB 的表）。
+（2.675 其实是 2.67499…，.2 得 2.67），所有位宽共用 float_wide.bsl 的精确整数算法。
 f16 / bf16 / f80 / f128 走泛型的 write_float（float_wide.bsl：Ryu 的通用版；f80 / f128 的定点自己用大整数算，C 库靠不住）。
 写成字符串的 buf_print / alloc_print 在 print.bsl，解析数的 parse_int / parse_f64 在 parse.bsl（分开放：用到才检查、才生成）。
 *//
@@ -30,8 +30,6 @@ pub const Spec = struct {
     plus: bool = false, // 正数也写 +
     zero: bool = false, // 数的前面补 0（在正负号后面）
 };
-
-extern fn bs_format_fixed(buf: [*]u8, cap: usize, v: f64, precision: i32) usize;
 
 // 字符串；精度是最多写几个字节。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
 pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
@@ -154,7 +152,7 @@ pub fn write_float(w: io.Writer, v: $T, spec: Spec) io.Error!void {
     var f = wide.f128_format;
     var bits: u128 = 0;
     if (T == f16) {
-        if (spec.has_precision) return write_f64(w, v as f64, spec); // 精确地变成 f64，定点走 C 的那条
+        if (spec.has_precision) return write_f64(w, v as f64, spec);
         f = wide.f16_format;
         bits = #bit_cast(u16, v);
     } else if (T == bf16) {
@@ -204,12 +202,12 @@ fn write_float_bits(w: io.Writer, v: f64, bits: u32, spec: Spec) io.Error!void {
     const raw = #bit_cast(u64, v);
     const sign = if ((raw >> 63) != 0) "-" else if (spec.plus) "+" else ""; // -0 也写负号
     if (((raw >> 52) & 0x7ff) == 0x7ff) return pad(w, sign, "inf", spec, true);
+    if (spec.has_precision) {
+        var fixed_buf: [wide.fixed64_len]u8 = undefined;
+        return pad(w, sign, wide.fixed64(&fixed_buf, raw, #min(spec.precision, 300)), spec, true);
+    }
     const magnitude = if (v < 0) -v else v;
     var buf: [400]u8 = undefined;
-    if (spec.has_precision) {
-        const n = bs_format_fixed(&buf, buf.len, magnitude, #min(spec.precision, 300) as i32);
-        return pad(w, sign, buf[0..n], spec, true);
-    }
     return pad(w, sign, shortest(&buf, magnitude, bits), spec, true);
 }
 

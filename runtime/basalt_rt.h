@@ -96,14 +96,12 @@ bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, con
 // #expect_error(error.x, e)：got 是 e 的错误编号（0 是没出错），want 是 x 的
 bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_err want, const char *const *names, const char *file, int line);
 
-// ---------------------------------------------------------------- 标准输入输出、浮点（std.core.io、std.core.fmt）
+// ---------------------------------------------------------------- 标准输入输出（std.core.io）
 
 void bs_write_stdout(const uint8_t *ptr, size_t len); // 经 C 的 stdio：接到管道、文件时整块缓冲，要马上出去 bs_flush_stdout
 void bs_flush_stdout(void);
 void bs_write_stderr(const uint8_t *ptr, size_t len); // 先 flush 标准输出（交替着写保持先后）
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
-size_t bs_format_fixed(uint8_t *buf, size_t cap, double v, int32_t precision); // std.core.fmt 的 {v:.N}
-double bs_parse_float_slow(const uint8_t *s, size_t len, uint32_t bits); // std.core.fmt 解析浮点的慢路
 #ifndef _WIN32
 char **bs_environ(void); // std.core.io.process：给 posix_spawnp 的环境变量表
 #else

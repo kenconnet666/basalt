@@ -2,11 +2,10 @@
 解析数（docs/std.md 第 5 节）：parse_int 自己写；浮点照 fast_float 的算法写（Daniel Lemire 等，github.com/fastfloat/fast_float，
 Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效数字），能用一次精确的乘除（Clinger）就用，
 不然 Eisel-Lemire（w 乘 5^q 的 128 位近似；19 位以内一定算得准，Mushtak 和 Lemire 证过）。f32 和 f64 各自直接舍入（不经 f64 再转）。
-有效数字超过 19 位被截断、w 和 w + 1 算出来不一样时（要拿全部数字比，fast_float 用大数），交给运行时里 C 的 strtod / strtof
-（自己定的：极少碰到，C 库的是精确的，不值得写大数）。不看区域设置，小数点永远是 .。
+有效数字截断后两端舍入结果不同时，借 float_wide 的定长整数精确比较中点。小数点永远是 .，不看区域设置。
 *//
 
-extern fn bs_parse_float_slow(s: [*]const u8, len: usize, bits: u32) f64;
+import .float_wide as wide;
 
 // invalid_number：不是这个写法；overflow：装不下
 pub const ParseError = error{ invalid_number, overflow };
@@ -56,8 +55,7 @@ pub fn parse_f64(s: []const u8) ParseError!f64 {
         const v = if (d.q < 0) w / pow10_f64[(-d.q) as usize] else w * pow10_f64[d.q as usize];
         return if (d.negative) -v else v;
     }
-    const a = eisel_lemire(64, d);
-    if (a.power2 < 0) return bs_parse_float_slow(s.ptr, s.len, 64);
+    const a = eisel_lemire(64, d, s);
     return #bit_cast(f64, pack(64, a, d.negative));
 }
 
@@ -70,8 +68,7 @@ pub fn parse_f32(s: []const u8) ParseError!f32 {
         const v = if (d.q < 0) w / pow10_f32[(-d.q) as usize] else w * pow10_f32[d.q as usize];
         return if (d.negative) -v else v;
     }
-    const a = eisel_lemire(32, d);
-    if (a.power2 < 0) return bs_parse_float_slow(s.ptr, s.len, 32) as f32;
+    const a = eisel_lemire(32, d, s);
     return #bit_cast(f32, #trunc(u32, pack(32, a, d.negative)));
 }
 
@@ -173,15 +170,20 @@ fn format(comptime bits: u32) Format {
     return if (bits == 64) f64_format else f32_format;
 }
 
-// 尾数（不带隐含的 1）和指数字段；power2 是负的表示算不准
+// 尾数（不带隐含的 1）和指数字段
 const Adjusted = struct { mantissa: u64, power2: i32 };
 
-fn eisel_lemire(comptime bits: u32, d: Parsed) Adjusted {
+// 只有截断才需要试上端。此时 w 恰有 19 位，区间相对宽度至多 10^-18，比 f64 相邻值的相对间距小，
+// 两端若舍到不同的值就必然相邻。直接用下端的尾数和间距构造中点，零、非规格化数、最大有限值都一样处理。
+fn eisel_lemire(comptime bits: u32, d: Parsed, s: []const u8) Adjusted {
     const a = compute_float(bits, d.q, d.w);
     if (!d.truncated) return a;
-    const b = compute_float(bits, d.q, d.w + 1); // 截掉的部分在 (0, 1) 之间：两头算出来一样就是它
-    if (a.mantissa != b.mantissa or a.power2 != b.power2) return .{ .mantissa = 0, .power2 = -1 };
-    return a;
+    const b = compute_float(bits, d.q, d.w + 1);
+    if (a.mantissa == b.mantissa and a.power2 == b.power2) return a;
+    const f = format(bits);
+    const m = if (a.power2 == 0) a.mantissa else a.mantissa | (one << f.mantissa_bits);
+    const e = #max(a.power2, 1) + f.min_exp - (f.mantissa_bits as i32);
+    return if (wide.above_midpoint(s, d.q + 19, 2 * m + 1, e - 1, (m & 1) != 0)) b else a;
 }
 
 // floor(log2(5^q)) + q + 63（q 在 -342..308；先加一个偏置让右移的数不是负的）

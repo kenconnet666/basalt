@@ -131,11 +131,28 @@ test "解析：最近的那个、一样近取偶数、f32 直接舍入" {
     try #expect(try bits64("1.7976931348623159e308") == 0x7ff0000000000000); // 过了最大值和无穷的中点
     try #expect(try bits64("1e-400") == 0 and try bits64("-1e999999999999") == 0xfff0000000000000);
     try #expect(try bits64("0.1000000000000000055511151231257827021181583404541015625") == 0x3fb999999999999a); // 很多位
-    try #expect(try bits64("9007199254740993.0000000000000000001") == 0x4340000000000001); // 截断以后拿不准：走 C 的 strtod
+    try #expect(try bits64("9007199254740993.0000000000000000001") == 0x4340000000000001); // 第 19 位后还有非零，精确值大于中点
     try #expect(try bits64(".5") == 0x3fe0000000000000 and try bits64("5.") == 0x4014000000000000 and try bits64("+1E+2") == 0x4059000000000000);
     try #expect(try bits32("3.14") == 0x4048f5c3);
     try #expect(try bits32("1.0000000596046448") == 0x3f800001); // 先到 f64 再转 f32 会二次舍入成 1.0
-    try #expect(try bits32("1.00000005960464477550") == 0x3f800001); // 截断以后拿不准：走 C 的 strtof
+    try #expect(try bits32("1.00000005960464477550") == 0x3f800001); // 和 f32 的中点直接比较
+    // 1 和下一个数的中点、尾数为奇数时向上舍入、指数写法和前导零。
+    try #expect(try bits32("1.000000059604644775390625") == 0x3f800000);
+    try #expect(try bits32("-0001000000178813934326171875e-24") == 0xbf800002);
+    try #expect(try bits64("1.00000000000000011102230246251565404236316680908203125") == 0x3ff0000000000000);
+    try #expect(try bits64("1.00000000000000033306690738754696212708950042724609375") == 0x3ff0000000000002);
+    // 2^-1075 两侧、f32 最大有限值与溢出的分界（2^128 - 2^103）。
+    try #expect(try bits64("-2.47032822920623272088284396434110686182529e-324") == 0x8000000000000000);
+    try #expect(try bits64("+2.47032822920623272088284396434110686182530e-324") == 1);
+    try #expect(try bits32("340282356779733661637539395458142568447") == 0x7f7fffff);
+    try #expect(try bits32("340282356779733661637539395458142568448") == 0x7f800000);
+    // 一个很远的非零位也会改变恰好一半的结果。
+    var long: [2048]u8 = undefined;
+    const prefix = "1.000000059604644775390625";
+    for (0..long.len) |i| long[i] = if (i < prefix.len) prefix[i] else '0';
+    try #expect(try bits32(&long) == 0x3f800000);
+    long[^1] = '1';
+    try #expect(try bits32(&long) == 0x3f800001);
     try #expect(try bits32("3.4028235677973366e38") == 0x7f7fffff and try bits32("3.4028236e38") == 0x7f800000);
     try #expect(try bits32("1.4e-45") == 1 and try bits32("7e-46") == 0);
     try #expect_error(error.invalid_number, fmt.parse_f64(""));
@@ -151,6 +168,14 @@ test "定点小数按精确的二进制值舍入" {
     try expect_text(try fmt.buf_print(&buf, $"{a:.2}"), "2.67");
     const b: f64 = -0.5;
     try expect_text(try fmt.buf_print(&buf, $"{b:.0}|{b:+.3}|{1.5:+.1}"), "-0|-0.500|+1.5");
+    const neg_zero = f64_bits(0x8000000000000000);
+    try expect_text(try fmt.buf_print(&buf, $"{neg_zero:.2}|{neg_zero:+.0}|{2.5:.0}|{3.5:.0}"), "-0.00|-0|2|4");
+    var large: [610]u8 = undefined;
+    const max_finite = f64_bits(0x7fefffffffffffff);
+    const text = try fmt.buf_print(&large, $"{max_finite:.300}");
+    try #expect(text.len == large.len and text[309] == '.');
+    try #expect(try bits64(text) == 0x7fefffffffffffff);
+    for (text[310..]) |digit| try #expect(digit == '0');
     const c: f64 = 1e300;
     try expect_text(try fmt.buf_print(&buf, $"{c / c:.1} {-c * c:.2} {c * c:>6}"), "1.0 -inf    inf");
 }

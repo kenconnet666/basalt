@@ -2,7 +2,7 @@
 浮点的最短写法：Ryu（Ulf Adams 2018，github.com/ulfjack/ryu 的 d2s.c / f2s.c，Apache-2.0 或 Boost-1.0）。
 给出读回来还是同一个值的、位数最少的十进制数（digits × 10^exp；一样少时取离原值最近的）。
 f32 按 f32 的精度找（3.14 的 f32 还是 3.14），用 f64 的表的高 64 位（同 Ryu 的默认做法）。
-怎么排成文字（小数还是科学计数法）在 fmt/index.bsl；定点小数（{v:.2}）不在这：要按精确的二进制值舍入，还是 C 的 printf。
+怎么排成文字（小数还是科学计数法）在 fmt/index.bsl；定点小数（{v:.2}）在 float_wide.bsl 按精确的二进制值舍入。
 *//
 
 // digits × 10^exp

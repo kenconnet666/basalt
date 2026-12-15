@@ -2285,26 +2285,6 @@ char **bs_environ(void) { return environ; }
 void *bs_environ(void) { return nullptr; }
 #endif
 
-// std.fmt 的 parse_f64 / parse_f32 的慢路：有效数字超过 19 位、截断以后 Eisel-Lemire 拿不准时（极少）来这，
-// 写法 std 里查过了（[+-]数字[.数字][e[+-]数字]）；strtod / strtof 是精确的（最近的那个，一样近取偶数），bits 是 32 时直接舍入到 float
-double bs_parse_float_slow(const uint8_t *s, size_t len, uint32_t bits) {
-    char small[512];
-    char *buf = len < sizeof small ? small : (char *)malloc(len + 1);
-    if (!buf) bs_panic("out of memory parsing a float", "?", 0);
-    memcpy(buf, s, len);
-    buf[len] = 0;
-    double v = bits == 32 ? (double)strtof(buf, nullptr) : strtod(buf, nullptr);
-    if (buf != small) free(buf);
-    return v;
-}
-
-// std.fmt 的 {v:.N}：定点小数，按精确的二进制值舍入（glibc 和 UCRT 的 printf 都是精确的）；v 是有限的、不是负的（符号、nan、inf 在 std.fmt 里处理）。
-// 没写精度的最短写法在 std/fmt/ryu.bsl。不看区域设置：运行时不调 setlocale，C 的区域设置一直是 "C"
-size_t bs_format_fixed(uint8_t *buf, size_t cap, double v, int32_t precision) {
-    int n = snprintf((char *)buf, cap, "%.*f", (int)precision, v);
-    return n < 0 ? 0 : (size_t)n < cap ? (size_t)n : cap - 1;
-}
-
 // ---------------------------------------------------------------- 热重载（basalt run --hot，syntax.md 第 20 节；BS_HOT 时才编进来）
 // 程序里一个线程等编译器送来的补丁（自己定的：不从外面注入——Windows 的远程线程、Linux 的 ptrace 都不要，两个平台一样）。
 // 环境变量 BASALT_HOT 是放补丁的文件夹；编译器链好 patch-N.dll / .so 以后写 patch-N.txt（先写临时文件再改名，看得见就是写完了）：

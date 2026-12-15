@@ -2,8 +2,7 @@
 f16 / bf16 / f80 / f128 的写法（fmt/index.bsl 的 write_float 用；f32 / f64 在 ryu.bsl，专门的版本更快）。
 最短的、读回来一样的十进制：Ryu 的通用版（Ulf Adams 的 ryu/generic_128.c，Apache-2.0 或 Boost-1.0；照 Zig 的 lib/std/fmt/float.zig
 的移植，MIT），128 位的尾数，表里存 5 的幂的高 249 位、每 56 个存一个，中间的乘一个小的 5 的幂插出来再按表修正；四种格式都走它。
-定点小数（{v:.N}）：按精确的二进制值舍入（同 C 的 printf）；f80 / f128 两个平台的 C 库都靠不住（UCRT 把 long double 当 double、
-都没有 __float128 的 printf），用这里的大整数（32 位的格子）精确地算；f16 / bf16 精确地变成 f64 走 C 的那条（index.bsl）。
+定点小数（{v:.N}）和十进制解析的中点判断共用精确整数运算，按各自的输入范围分配栈上缓冲。
 *//
 
 // 一种二进制浮点的格式：存的尾数位数（f80 含显式存的整数位）、指数位数
@@ -211,11 +210,9 @@ pub fn shortest(bits: u128, f: Format) Decimal {
 // 定点写法最长：f128 最大的值有 4933 位整数，加小数点和至多 300 位小数
 pub const fixed_len = 5300;
 
-const limb_count = 560; // 17920 位：最大的值（< 2^16384）乘 10^300（< 2^997）还装得下
-
 // 不是负的大整数：低位在前的 32 位格子
 const Big = struct {
-    d: [limb_count]u32 = undefined,
+    d: []u32,
     n: usize = 0, // 用到的格子（最高的那个不是 0）
 
     fn set(self: *Big, v: u128) void {
@@ -325,10 +322,61 @@ const Big = struct {
         }
         if (half and (sticky or self.bit(0))) self.add_one();
     }
+
+    // 5^13 是能放进 u32 的最大整次幂。乘 10^n 的 2^n 部分合并到移位里。
+    fn mul_pow5(self: *Big, n: u32) void {
+        var left = n;
+        while (left >= 13) {
+            self.mul_small(1_220_703_125);
+            left -= 13;
+        }
+        if (left == 0) return;
+        var k: u32 = 1;
+        for (0..left) |_| k *= 5;
+        self.mul_small(k);
+    }
+
+    // 会消耗整数，返回第一位的下标。
+    fn digits(self: *Big, out: []u8, min_digits: usize) usize {
+        // 十进制从后往前写进 out 的末尾，至少 min_digits 位
+        var at: usize = out.len;
+        var count: usize = 0;
+        while (self.n > 0) {
+            var chunk = self.div_small(1_000_000_000);
+            const last = self.n == 0;
+            var k: u32 = 0;
+            while (k < 9 and (!last or chunk != 0)) {
+                at -= 1;
+                out[at] = '0' + #trunc(u8, chunk % 10);
+                chunk /= 10;
+                count += 1;
+                k += 1;
+            }
+        }
+        while (count < min_digits) {
+            at -= 1;
+            out[at] = '0';
+            count += 1;
+        }
+        return at;
+    }
 };
 
 // 有限的值（符号不管）写成定点小数，小数点后 precision 位，按精确的值舍入（就近、一样近取偶）
 pub fn fixed(out: *[fixed_len]u8, bits: u128, f: Format, precision: u32) []u8 {
+    var words: [560]u32 = undefined; // 2^16384 × 10^300 以内
+    return fixed_into(out, &words, bits, f, precision);
+}
+
+// f64 最多 309 位整数。只按 f64 的上限留栈空间，f32 / f16 / bf16 扩到 f64 时没有舍入。
+pub const fixed64_len = 309 + 1 + 300;
+
+pub fn fixed64(out: *[fixed64_len]u8, bits: u64, precision: u32) []u8 {
+    var words: [65]u32 = undefined; // 2^1024 × 10^300 以内，左移临时多用一格
+    return fixed_into(out, &words, bits, f64_format, precision);
+}
+
+fn fixed_into(out: []u8, words: []u32, bits: u128, f: Format, precision: u32) []u8 {
     // 值 = m × 2^e
     const bias: i32 = (1 << ((f.exponent_bits - 1) as u5)) - 1;
     const mb = f.mantissa_bits as i32;
@@ -343,44 +391,47 @@ pub fn fixed(out: *[fixed_len]u8, bits: u128, f: Format, precision: u32) []u8 {
         m |= one << (f.mantissa_bits as u7);
         e = (ef as i32) - bias - mb;
     }
-    // x = m × 10^precision × 2^e，舍入成整数
-    var x: Big = .{};
+    // m × 2^e × 10^precision，只在最后一步右移时舍入。
+    var x = Big{ .d = words };
     x.set(m);
-    var left = precision;
-    while (left >= 9) {
-        x.mul_small(1_000_000_000);
-        left -= 9;
-    }
-    var p10: u32 = 1;
-    for (0..left) |_| p10 *= 10;
-    x.mul_small(p10);
+    x.mul_pow5(precision);
+    e += precision as i32;
     if (e >= 0) x.shl(e as u64) else x.shr_round((-e) as u64);
-    // 十进制从后往前写进 out 的末尾，至少 precision + 1 位
-    var at: usize = fixed_len;
-    var count: usize = 0;
-    while (x.n > 0) {
-        var chunk = x.div_small(1_000_000_000);
-        const last = x.n == 0;
-        var k: u32 = 0;
-        while (k < 9 and (!last or chunk != 0)) {
-            at -= 1;
-            out[at] = '0' + #trunc(u8, chunk % 10);
-            chunk /= 10;
-            count += 1;
-            k += 1;
-        }
-    }
-    while (count < (precision as usize) + 1) {
-        at -= 1;
-        out[at] = '0';
-        count += 1;
-    }
+    const at = x.digits(out, (precision as usize) + 1);
+    const count = out.len - at;
     if (precision == 0) return out[at..];
     // 小数点插在倒数第 precision 位前：前面的整数部分往前挪一格
     const int_len = count - precision;
     for (0..int_len) |k| out[at - 1 + k] = out[at + k];
     out[at - 1 + int_len] = '.';
     return out[at - 1 ..];
+}
+
+// 解析的两个候选相邻时，和正中间的 m × 2^e 精确比较。s 已通过语法检查，point 为去掉前导零后的小数点位置。
+// f64 最小的中点为 2^-1075，m 不到 2^54，所以 m × 5^1075 最多 2551 位二进制、768 位十进制。
+// 只展开中点，不复制输入。即使两者前几千位都相等，后面有一个非零也能区分。
+pub fn above_midpoint(s: []const u8, point: i64, m: u64, e: i32, lower_odd: bool) bool {
+    var words: [80]u32 = undefined;
+    var x = Big{ .d = &words };
+    x.set(m);
+    if (e < 0) x.mul_pow5((-e) as u32) else x.shl(e as u64);
+    var buf: [768]u8 = undefined;
+    const start = x.digits(&buf, 1);
+    const digits = buf[start..];
+    const mid_point = (digits.len as i64) + #min(e, 0);
+    if (point != mid_point) return point > mid_point;
+    var i: usize = 0;
+    for (s) |c| {
+        if (c == 'e' or c == 'E') break;
+        if (c == '.' or c == '+' or c == '-' or (i == 0 and c == '0')) continue;
+        const digit: u8 = if (i < digits.len) digits[i] else '0';
+        if (c != digit) return c > digit;
+        i += 1;
+    }
+    while (i < digits.len) : (i += 1) {
+        if (digits[i] != '0') return false;
+    }
+    return lower_odd; // 恰好一半，取偶数
 }
 
 // ---------------------------------------------------------------- 表（Ryu 的 generic_128 算出来的，照 Zig 的 float.zig 拷过来）

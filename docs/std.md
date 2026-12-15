@@ -70,7 +70,7 @@
   `std.core.c.Library` → `std.sys.Library`，`mem.gpa()` → `heap.gpa()`，`std.core.hooks` → `std.hooks`；`std.core` 以外的代码 `import std.core.io` 都换成 `import std.io`。
 - 编译器认的模块跟着挪（自己定的）：测试的运行器、模糊测试在 `std.diag`，钩子在 `std.hooks`，无栈协程的 `std.core.co`（以前在 `concurrent/` 下）；
   `std.core.io` 的 `Writer`、`std.core.fmt` 的 `Spec`、`std.core.mem` 的 `Allocator` 不动（种子编 selfhost 要它们）。
-- 留在 core 里、调运行时的几处（取时钟、浮点按 C 的 printf 打印、哈希按 CPU 分派）：在有系统的目标上照常；没有系统的目标用到了才报，做嵌入式时再给它们换成纯 basalt 的或者可替换的钩子。
+- 留在 core 里、调运行时的几处（例如取时钟、读取进程的哈希种子）：在有系统的目标上照常；没有系统的目标用到了才报，做嵌入式时再给它们换成纯 basalt 的或者可替换的钩子。
 
 ## 1. 模块地图
 
@@ -92,7 +92,7 @@
 | `std.core.ecs` | 实体组件系统：`ecs.World(.{ Position, Velocity })`，每种组件一个稀疏集合、实体是下标加代数，`for (w.query(.{ *Position, Velocity })) \|.{ p, v }\|` 编译期展开（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 EnTT 的稀疏集合、Bevy 的查询写法） | — |
 | `std.core.ui_state` | 立即模式界面的状态和记忆化：`ui.state(a, T, init)`、`ui.memo(a, deps, \|\| f(x))`、`ui.push_id(a, i)` / `ui.id(a, i) \|\| { … }`，按“调用处 + id 栈”存，这一帧没用到的在 `end` 时放掉（第 5 节；第十六批） | 自己写（照 egui 的 id 栈） | — |
 | `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素 / 词切、换行的位置、一般类别和文字；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；`text.diff`（按行 / 按记号的差异：histogram（默认，同 git）和 Myers，`unified` 写成 `diff -u` 的段——测试运行器的快照不一样时打它；2026-12-14 从引擎挪来）；切片的 `s.contains_word(w)`（完整的词，前后不连着名字里的字）；`text.LineIndex` / `line_starts`（行表：偏移和行、列互换，行列从 1 数、列按码点；不带 deinit 的看的东西，`std.lsp.Text` 也用它；2026-12-13 从编译器里抽出来的）；`text.ascii`（单个字节的分类和大小写：`is_digit` / `is_hex` / `is_alpha` / `is_alnum` / `is_ident` / `is_space` / `to_upper` / `to_lower` / `hex_value`，和 `eql_ignore_case`；照 Zig 的 `std.ascii`，2026-12-13 把编译器和 std 里十几处自己写的收拢来）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
-| `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；`f32` / `f64` 的定点小数借 C 的 printf，`f80` / `f128` 的自己用大整数算） | — |
+| `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数与浮点解析共用精确整数运算） | — |
 | `std.core.hash` | rapidhash（默认）、CRC32（一次 8 个字节查 8 张表，表在编译期算好）、Adler-32（zlib 流的校验）、XXH64（zstd 帧的校验；一次算完或者接着算）、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（`rapid.bsl` 实现 V3，`#hash` 与显式种子共用，可在编译期计算） | — |
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
@@ -692,13 +692,13 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   土耳其语 / 阿塞拜疆语的 `to_lower_turkic` / `to_upper_turkic`，立陶宛语的没做）、规范化（`.nfc` / `.nfd` / `.nfkc` / `.nfkd`；兼容分解的表只留和规范分解不一样的 3849 条）。
   - 边界：不合法的 UTF-8：遍历时给 U+FFFD 并标出位置，要严格的用 `text.validate` 拿错误；开头的 BOM 读文件时去掉；大小写转换不看系统的区域设置（结果和机器无关）。
 - **`std.core.fmt`**：插值字符串的实现；整数自己写、浮点的最短写法自己写（照 Ryu 的算法：最短、往返不丢，按 JavaScript 的规矩排：第一位在 10^-7 和 10^21 之间写小数，别的写 `1e-7`、`1.5e+21`），
-  定点的 `{v:.N}` 借 C 的 printf（按精确的二进制值舍入，`2.675` 按 `.2` 是 `2.67`；自己定的：Ryu 的定点版要上百 KB 的表）；
+  定点的 `{v:.N}` 按精确的二进制值就近舍入，一样近取偶数，`2.675` 按 `.2` 是 `2.67`。精度上限 300，符号单独写，保留负零；
   `f16` / `bf16` / `f80` / `f128` 走泛型的 `write_float`（`fmt/float_wide.bsl`）：最短的写法是 Ryu 的通用版（128 位，Zig 的移植），改了一处 generic_128.c 的错
   （判断“去掉的数字全是 0”用了 q − 1，恰好在一半上的值舍错了，比如 `bf16` 的 962560 写成 962000；全部的 `f16` / `bf16` 和几千个随机的 `f80` / `f128` 和精确算的对过）；
-  定点的：`f16` / `bf16` 精确地变成 `f64` 借 C 的那条，`f80` / `f128` 两个平台的 C 库都靠不住（UCRT 把 `long double` 当 `double`、都没有 `__float128` 的 printf），
-  用 32 位格子的大整数精确地算（就近、一样近取偶）；解析整数 `fmt.parse_int(T, s, base)`（base 给 0 时按前缀 `0x` / `0o` / `0b`，同 Zig 的 parseInt）；解析浮点自己按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`：f32 / f64 各自直接舍入；有效数字超过 19 位、截断以后拿不准的极少数
-  交给 C 的 strtod / strtof，自己定的：不值得为它写大数）。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
-  - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；解析时溢出返回 `error.overflow`，不偷偷截断。
+  定点格式化先把尾数乘以 5 的精度次幂，再合并二进制指数做一次移位和舍入。`f16` / `bf16` / `f32` 精确扩展到 `f64`，常规位宽和宽浮点分别按最大输出长度留栈空间。
+  解析整数用 `fmt.parse_int(T, s, base)`（base 为 0 时按前缀 `0x` / `0o` / `0b`）。浮点按 Eisel-Lemire 写（fast_float 的算法，`fmt/parse.bsl`），f32 / f64 各自直接舍入。
+  超过 19 位有效数字且截断区间两端落在不同候选时，用同一套 32 位格子的整数运算精确展开相邻值的中点，与原文逐位比较。栈空间有固定上界，输入再长也不用复制。写成字符串：`buf_print(&buf, $"…")`（调用方的缓冲）、`alloc_print(a, $"…")`（新分配的）。
+  - 边界：输出不看区域设置（小数点永远是 `.`）；NaN / 无穷打印成 `nan` / `inf`；整数解析溢出返回 `error.overflow`，浮点溢出为带符号的无穷，下溢按就近取偶舍入到次正规数或带符号的零。
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
   联合（第十三批）：默认不带标签——写只写载荷，读按声明的先后挨个试、第一个读得成的（同 serde 的 untagged）；类型写了 `pub fn json_tag() []const u8` 时带标签（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。读字符串有 SIMD 的快速路径（一次看一个向量寄存器的字节：AVX2 32 个、SSE / NEON 16 个，13 MB 都是字符串的数组 43 ms → 13 ms）。
   `jsonc = true` 时认 `//` 和 `/* */` 注释、数组和对象最后多一个逗号（package.jsonc、VS Code 的设置这种；C++ 引擎的 `core/data/jsonc` 移植过来要的就是这一块——
