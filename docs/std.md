@@ -421,6 +421,7 @@ c.resume();                                          // 跑到下一次让出或
 
 接口跟着改了（2026-12-12）：`stat` / `delete` / `touch` / `rename` / `make_dir` / `read_dir` 从接口上直接调系统的普通函数改成**接口的方法**（默认实现照旧：阻塞版就地做、
 事件版交给常驻线程，`io.SimIo` 换掉），加了 `lock_file(f, kind, wait)` / `unlock_file(f)`；`File.try_lock` / `unlock` 跟着收 `io`（`f.try_lock(io, .shared)`、`f.unlock(io)`）。
+POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时释放已经复制的名字并返回相应的 `FsError`，不跟随目录项中的符号链接。
 `FsError` 加了 `not_empty`（删不空的目录：以前 Windows 给 `access_denied`、Linux 给 `is_dir`，现在两边一样）。
 
 第七批做了的（`std/io/fs.bsl`、`evented.bsl`、`group.bsl`，用例 `run/evented`）。事件版的后端按目标挑实现（2026-12-14 拆的）：

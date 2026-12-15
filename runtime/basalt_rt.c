@@ -24,7 +24,6 @@
 #include <time.h>
 
 #ifndef _WIN32
-#include <dirent.h>
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/random.h>
@@ -1905,25 +1904,6 @@ int bs_stat_path(const char *path, BsStat *out) {
 #endif
     *out = (BsStat){ .size = (uint64_t)st.st_size, .mtime_ns = sec * 1000000000 + nsec, .mode = (uint32_t)st.st_mode };
     return 0;
-}
-
-int bs_touch_path(const char *path) {
-    return utimensat(AT_FDCWD, path, nullptr, 0); // 时间给空是现在
-}
-
-void *bs_dir_open(const char *path) {
-    return opendir(path);
-}
-
-const char *bs_dir_next(void *dir, int32_t *is_dir) {
-    struct dirent *e = readdir((DIR *)dir);
-    if (!e) return nullptr;
-    *is_dir = e->d_type == DT_DIR;
-    return e->d_name;
-}
-
-void bs_dir_close(void *dir) {
-    closedir((DIR *)dir);
 }
 
 #endif

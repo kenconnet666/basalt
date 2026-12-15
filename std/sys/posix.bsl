@@ -17,16 +17,15 @@ const linux = builtin.os == .linux or bionic;
 
 // ---------------------------------------------------------------- errno
 
+fn errno_ptr() *i32 {
+    if (darwin) return __error();
+    if (bionic) return __errno();
+    return __errno_location();
+}
+
 pub fn errno() i32 {
-    if (darwin) {
-        return __error().*;
-    } else if (bionic) {
-        return __errno().*;
-    } else if (linux) {
-        return __errno_location().*;
-    } else {
-        return 0;
-    }
+    if (darwin or linux) return errno_ptr().*;
+    return 0;
 }
 
 extern fn __errno_location() *i32;
@@ -81,6 +80,53 @@ pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
 // 64 位和 musl 的默认 off_t 已是 64 位，musl 不保证还导出带 64 后缀的符号。
 // 先按指针宽度裁剪，发布的 64 位种子还不认识 builtin.libc。
 const glibc32 = if (#size_of(usize) == 4 and builtin.os == .linux) builtin.libc == "glibc" else false;
+
+// 目录流由 C 库缓冲，名字借用到下次读取或关闭。保留运行时原来的四个链接名。
+pub const dir_open = bs_dir_open;
+pub const dir_next = bs_dir_next;
+pub const dir_close = bs_dir_close;
+pub const touch_path = bs_touch_path;
+
+export fn bs_dir_open(path: [*:0]const u8) ?*anyopaque {
+    if (darwin or linux) return opendir(path);
+    return null;
+}
+
+export fn bs_dir_next(dir: *anyopaque, is_dir: *i32) ?[*:0]const u8 {
+    if (darwin or linux) {
+        // readdir 在正常结束时不改 errno。上次调用之后的分配、文件操作可能留有错误。
+        errno_ptr().* = 0;
+        const entry = (if (glibc32) readdir64(dir) else readdir(dir)) orelse return null;
+        // 64 位 inode、偏移和 16 位记录长度之后，Darwin 还有 16 位的名字长度。
+        // d_type 后紧跟零结尾的 d_name；不把目录记录当成固定大小的数组。
+        const kind: usize = if (darwin) 20 else 18;
+        is_dir.* = if (entry[kind] == 4) 1 else 0; // DT_DIR，不跟随符号链接
+        return (entry + kind + 1) as [*:0]const u8;
+    }
+    return null;
+}
+
+export fn bs_dir_close(dir: *anyopaque) void {
+    if (darwin or linux) _ = closedir(dir);
+}
+
+export fn bs_touch_path(path: [*:0]const u8) i32 {
+    if (darwin or linux) {
+        const at_fdcwd: i32 = if (darwin) -2 else -100;
+        if (#size_of(usize) == 8) return utimensat(at_fdcwd, path, null, 0);
+        if (glibc32) return __utimensat64(at_fdcwd, path, null, 0);
+        return __utimensat_time64(at_fdcwd, path, null, 0);
+    }
+    return -1;
+}
+
+extern fn opendir(path: [*:0]const u8) ?*anyopaque;
+extern fn readdir(dir: *anyopaque) ?[*]const u8;
+extern fn readdir64(dir: *anyopaque) ?[*]const u8;
+extern fn closedir(dir: *anyopaque) i32;
+extern fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
+extern fn __utimensat64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
+extern fn __utimensat_time64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
 
 pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
     if (darwin or linux) {

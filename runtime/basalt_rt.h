@@ -112,7 +112,7 @@ void *bs_environ(void);
 #endif
 
 // ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（std.core.io、math.time、concurrent.thread、mem.gpa）
-// stat / dirent 经 C 头文件按 64 位文件偏移、时间编译。偏移读写和映射的兼容入口由 std.sys.posix 导出。Windows 上走 Win32。
+// stat 经 C 头文件按 64 位文件偏移、时间编译。目录、touch、偏移读写和映射的兼容入口由 std.sys.posix 导出。Windows 上走 Win32。
 #ifndef _WIN32
 typedef struct BsStat {
     uint64_t size;
@@ -123,7 +123,7 @@ typedef struct BsStat {
 int bs_stat_path(const char *path, BsStat *out); // 0 成功，失败 -1（看 errno）
 int bs_touch_path(const char *path); // 改成现在的时间
 void *bs_dir_open(const char *path); // 失败 null
-const char *bs_dir_next(void *dir, int32_t *is_dir); // 下一项的名字（含 . 和 ..），完了是 null
+const char *bs_dir_next(void *dir, int32_t *is_dir); // 下一项的名字（含 . 和 ..），null 时 errno 为 0 表示读完，否则出错
 void bs_dir_close(void *dir);
 // std.core.time 的 POSIX 实现保留原来的时钟入口。
 uint64_t bs_monotonic_ns(void); // CLOCK_MONOTONIC

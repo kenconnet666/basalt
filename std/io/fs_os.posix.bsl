@@ -1,5 +1,6 @@
 // 文件系统的系统部分（fs.bsl 用）：Linux、macOS、安卓（Windows 的在 fs_os.windows.bsl）
 
+import std.core.c.{span};
 import std.core.mem;
 import std.core.time;
 import std.core.collections;
@@ -86,7 +87,7 @@ pub fn os_stat_path(path: []const u8) FsError!Stat {
 pub fn os_touch_path(path: []const u8) FsError!void {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
-    if (bs_touch_path(p) != 0) return posix_error(errno());
+    if (posix.touch_path(p) != 0) return posix_error(errno());
 }
 
 pub fn os_delete_path(path: []const u8) FsError!void {
@@ -156,13 +157,11 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     }
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
-    const d = bs_dir_open(p) orelse return posix_error(errno());
-    defer bs_dir_close(d);
+    const d = posix.dir_open(p) orelse return posix_error(errno());
+    defer posix.dir_close(d);
     var dir_flag: i32 = 0;
-    while (bs_dir_next(d, &dir_flag)) |name| {
-        var n: usize = 0;
-        while (name[n] != 0) n += 1;
-        const s = name[0..n];
+    while (posix.dir_next(d, &dir_flag)) |name| {
+        const s = span(name);
         if (s == "." or s == "..") continue;
         const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
         out.push(a, .{ .name = copy, .is_dir = dir_flag != 0 }) catch {
@@ -170,6 +169,8 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
             return error.out_of_memory;
         };
     }
+    const e = errno();
+    if (e != 0) return posix_error(e);
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
@@ -202,15 +203,11 @@ fn posix_error(e: i32) FsError {
     return error.read_failed;
 }
 
-// stat 和目录经运行时（basalt_rt.h 的 bs_stat_path 这些）：struct stat、dirent 的样子随系统、架构、C 库变，
+// stat 经运行时（basalt_rt.h 的 bs_stat_path）：struct stat 的样子随系统、架构、C 库变，
 // 运行时用 C 库自己的头文件（按 64 位的 off_t / time_t 编），这边只看规整好的字段
 const BsStat = struct { size: u64, mtime_ns: i64, mode: u32, reserved: u32 };
 extern fn flock(fd: i32, op: i32) i32;
 extern fn bs_stat_path(path: [*:0]const u8, out: *BsStat) i32;
-extern fn bs_touch_path(path: [*:0]const u8) i32;
-extern fn bs_dir_open(path: [*:0]const u8) ?*anyopaque;
-extern fn bs_dir_next(d: *anyopaque, is_dir: *i32) ?[*:0]const u8;
-extern fn bs_dir_close(d: *anyopaque) void;
 extern fn close(fd: i32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn write(fd: i32, data: [*]const u8, n: usize) isize;
