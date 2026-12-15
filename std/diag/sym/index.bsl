@@ -1,0 +1,4 @@
+// 符号读取（调用栈符号化、崩溃转储用）：PE 头、PDB、ELF / DWARF；全是 basalt 写的，不依赖 DbgHelp / libbacktrace
+
+pub import .pe;
+pub import .pdb;

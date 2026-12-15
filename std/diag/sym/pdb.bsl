@@ -1,0 +1,365 @@
+// PDB 读取（微软的调试信息文件）：MSF 容器 → 流；DBI 流里的模块表和节贡献 → 地址对应哪个模块；
+// 模块流里的符号记录（函数的名字和范围）和 C13 行号子节 → 文件、行。格式照 LLVM 的文档 / 实现（llvm/docs/PDB、DebugInfo/PDB/Native），
+// 只读符号化要的那几样：函数名、源文件、行；类型流、全局符号流这些要用到时再加。
+//
+// 一次查询只解开一个模块的流（地址 → 节贡献 → 模块），大程序里的 panic 调用栈不用解析整个 PDB。
+
+import builtin;
+import std.core.mem;
+import std.io;
+import std.core.collections.{List};
+import .pe;
+
+pub const Error = error{ bad_pdb, out_of_memory };
+
+const msf_magic = "Microsoft C/C++ MSF 7.00\r\n\x1a" ++ "DS\x00\x00\x00";
+
+fn u16_at(b: []const u8, off: usize) Error!u16 {
+    if (off + 2 > b.len) return error.bad_pdb;
+    return mem.read(u16, b[off..].ptr, .little);
+}
+
+fn u32_at(b: []const u8, off: usize) Error!u32 {
+    if (off + 4 > b.len) return error.bad_pdb;
+    return mem.read(u32, b[off..].ptr, .little);
+}
+
+// 从 off 起到 0 结束的字符串（没有 0 就到末尾）
+fn cstr_at(b: []const u8, off: usize) []const u8 {
+    if (off >= b.len) return "";
+    var e = off;
+    while (e < b.len and b[e] != 0) e += 1;
+    return b[off..e];
+}
+
+// ---------------------------------------------------------------- MSF 容器：一堆流，每个流是散在文件里的几个块
+
+pub const Msf = struct {
+    data: []const u8,
+    block_size: u32,
+    sizes: []u32, // 每个流的字节数（没有的流记成 0）
+    starts: []u32, // 每个流的块表在 blocks 里的开头
+    blocks: []u32,
+
+    pub fn open(a: mem.Allocator, data: []const u8) Error!Msf {
+        if (data.len < 56 or !(data[0..32] == msf_magic)) return error.bad_pdb;
+        const bs = try u32_at(data, 32);
+        const dir_bytes = try u32_at(data, 44) as usize;
+        const map_block = try u32_at(data, 52) as usize;
+        if (bs < 512 or bs > 65536 or bs & (bs - 1) != 0) return error.bad_pdb;
+        const ndir = (dir_bytes + bs - 1) / bs;
+        // 目录自己也散在几个块里，块号写在块表那一块里
+        const dir = mem.alloc(a, u8, ndir * bs) catch return error.out_of_memory;
+        defer mem.free(a, dir);
+        for (0..ndir) |i| {
+            const blk = try u32_at(data, map_block * bs + i * 4) as usize;
+            if ((blk + 1) * bs > data.len) return error.bad_pdb;
+            mem.copy(dir[i * bs .. (i + 1) * bs], data[blk * bs .. (blk + 1) * bs]);
+        }
+        const n = try u32_at(dir, 0) as usize;
+        if (4 + n * 4 > dir_bytes) return error.bad_pdb;
+        const sizes = mem.alloc(a, u32, n) catch return error.out_of_memory;
+        errdefer mem.free(a, sizes);
+        const starts = mem.alloc(a, u32, n + 1) catch return error.out_of_memory;
+        errdefer mem.free(a, starts);
+        var total: usize = 0;
+        for (0..n) |i| {
+            var sz = try u32_at(dir, 4 + i * 4);
+            if (sz == 0xffffffff) sz = 0; // 删掉的流
+            sizes[i] = sz;
+            starts[i] = total as u32;
+            total += (sz as usize + bs - 1) / bs;
+        }
+        starts[n] = total as u32;
+        if (4 + n * 4 + total * 4 > dir_bytes) return error.bad_pdb;
+        const blocks = mem.alloc(a, u32, total) catch return error.out_of_memory;
+        errdefer mem.free(a, blocks);
+        for (0..total) |i| blocks[i] = try u32_at(dir, 4 + n * 4 + i * 4);
+        return .{ .data, .block_size = bs, .sizes, .starts, .blocks };
+    }
+
+    pub fn deinit(self: *Msf, a: mem.Allocator) void {
+        mem.free(a, self.sizes);
+        mem.free(a, self.starts);
+        mem.free(a, self.blocks);
+    }
+
+    // 流的全部字节（拼成连续的一块，从 a 分配）；没有这个流是空的
+    pub fn stream(self: *const Msf, a: mem.Allocator, i: usize) Error![]u8 {
+        if (i >= self.sizes.len) return error.bad_pdb;
+        const size = self.sizes[i] as usize;
+        const out = mem.alloc(a, u8, size) catch return error.out_of_memory;
+        errdefer mem.free(a, out);
+        const bs = self.block_size as usize;
+        var done: usize = 0;
+        var k = self.starts[i] as usize;
+        while (done < size) : (k += 1) {
+            const blk = self.blocks[k] as usize;
+            if ((blk + 1) * bs > self.data.len) return error.bad_pdb;
+            const n = #min(bs, size - done);
+            mem.copy(out[done .. done + n], self.data[blk * bs .. blk * bs + n]);
+            done += n;
+        }
+        return out;
+    }
+};
+
+// ---------------------------------------------------------------- DBI：模块表、节贡献
+
+const Module = struct {
+    stream: u16, // 模块的调试流；没有是 0xffff
+    sym_bytes: u32, // 流里符号记录的字节数（含开头 4 字节签名）
+    c11_bytes: u32,
+    c13_bytes: u32,
+};
+
+// 一个模块贡献的一段代码：段号:偏移 起 size 字节
+const Contrib = struct { isect: u16, off: u32, size: u32, imod: u16 };
+
+pub const Frame = struct {
+    func: []const u8 = "",
+    file: []const u8 = "",
+    line: u32 = 0, // 0 = 没有行号
+};
+
+pub const Pdb = struct {
+    a: mem.Allocator,
+    msf: Msf,
+    modules: []Module,
+    contribs: []Contrib,
+    names: []u8, // /names 流：文件名的字符串表（头 12 字节：签名、哈希版本、字节数；字符串的偏移从头后面起算）
+    guid: [16]u8,
+    age: u32,
+
+    // data 是整个 .pdb 的字节（要活得比 Pdb 久）
+    pub fn open(a: mem.Allocator, data: []const u8) Error!Pdb {
+        var msf = try Msf.open(a, data);
+        errdefer msf.deinit(a);
+        const info = try msf.stream(a, 1);
+        defer mem.free(a, info);
+        var guid: [16]u8 = undefined;
+        if (info.len < 28) return error.bad_pdb;
+        for (0..16) |i| guid[i] = info[12 + i];
+        const age = try u32_at(info, 8);
+        const names_idx = try named_stream(info, "/names");
+        const names = if (names_idx) |ni| try msf.stream(a, ni) else mem.alloc(a, u8, 0) catch return error.out_of_memory;
+        errdefer mem.free(a, names);
+
+        const dbi = try msf.stream(a, 3);
+        defer mem.free(a, dbi);
+        if (dbi.len < 64) return error.bad_pdb;
+        const modi_size = try u32_at(dbi, 24) as usize;
+        const contr_size = try u32_at(dbi, 28) as usize;
+        if (64 + modi_size + contr_size > dbi.len) return error.bad_pdb;
+
+        // 模块表：每项 64 字节的头、模块名、对象文件名（各以 0 结束），整体对齐到 4
+        var mods: List(Module) = .{};
+        errdefer mods.deinit(a);
+        var at: usize = 64;
+        while (at + 64 <= 64 + modi_size) {
+            mods.push(a, .{
+                .stream = try u16_at(dbi, at + 34),
+                .sym_bytes = try u32_at(dbi, at + 36),
+                .c11_bytes = try u32_at(dbi, at + 40),
+                .c13_bytes = try u32_at(dbi, at + 44),
+            }) catch return error.out_of_memory;
+            var e = at + 64;
+            e += cstr_at(dbi, e).len + 1;
+            e += cstr_at(dbi, e).len + 1;
+            at = (e + 3) & ~(3 as usize);
+        }
+
+        // 节贡献：版本号（Ver60 一项 28 字节，V2 一项 32 字节）+ 一串；按段号:偏移找到哪个模块的代码
+        var cs: List(Contrib) = .{};
+        errdefer cs.deinit(a);
+        const cb = 64 + modi_size;
+        if (contr_size >= 4) {
+            const ver = try u32_at(dbi, cb);
+            const stride: usize = if (ver == 0xf13151e4) 32 else 28;
+            var c = cb + 4;
+            while (c + stride <= cb + contr_size) : (c += stride) {
+                cs.push(a, .{
+                    .isect = try u16_at(dbi, c),
+                    .off = try u32_at(dbi, c + 4),
+                    .size = try u32_at(dbi, c + 8),
+                    .imod = try u16_at(dbi, c + 16),
+                }) catch return error.out_of_memory;
+            }
+        }
+        return .{ .a, .msf, .modules = mods.to_owned_slice(a) catch return error.out_of_memory, .contribs = cs.to_owned_slice(a) catch return error.out_of_memory, .names, .guid, .age };
+    }
+
+    pub fn deinit(self: *Pdb) void {
+        mem.free(self.a, self.modules);
+        mem.free(self.a, self.contribs);
+        mem.free(self.a, self.names);
+        self.msf.deinit(self.a);
+    }
+
+    // 段号:偏移 → 函数、文件、行；字符串拷进 out（arena 用完一起放）。找不到模块的是 null
+    pub fn lookup(self: *const Pdb, out: mem.Allocator, isect: u16, off: u32) Error!?Frame {
+        var imod: ?usize = null;
+        for (self.contribs) |c| {
+            if (c.isect == isect and off >= c.off and off - c.off < c.size) {
+                imod = c.imod;
+                break;
+            }
+        }
+        const mi = imod orelse return null;
+        if (mi >= self.modules.len) return null;
+        const m = self.modules[mi];
+        if (m.stream == 0xffff) return null;
+        const ms = try self.msf.stream(self.a, m.stream);
+        defer mem.free(self.a, ms);
+        if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return error.bad_pdb;
+        var f = Frame{};
+        // 符号记录：2 字节长度（不含自己）、2 字节种类、内容
+        var at: usize = 4;
+        const sym_end = m.sym_bytes as usize;
+        while (at + 4 <= sym_end) {
+            const len = try u16_at(ms, at) as usize;
+            const kind = try u16_at(ms, at + 2);
+            if (len < 2 or at + 2 + len > sym_end) break;
+            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) { // S_GPROC32 / LPROC32（带 _ID 的是新写法）
+                const code_size = try u32_at(ms, at + 4 + 12);
+                const code_off = try u32_at(ms, at + 4 + 28);
+                const seg = try u16_at(ms, at + 4 + 32);
+                if (seg == isect and off >= code_off and off - code_off < code_size) {
+                    f.func = mem.dupe(out, u8, cstr_at(ms[0 .. at + 2 + len], at + 4 + 35)) catch return error.out_of_memory;
+                    break;
+                }
+            }
+            at += 2 + len;
+        }
+        try self.lines(out, ms, m, isect, off, &f);
+        return f;
+    }
+
+    // C13 行号：文件校验和子节（文件名在 /names 里）+ 行号子节
+    fn lines(self: *const Pdb, out: mem.Allocator, ms: []const u8, m: Module, isect: u16, off: u32, f: *Frame) Error!void {
+        const base = m.sym_bytes as usize + m.c11_bytes as usize;
+        const end = #min(base + m.c13_bytes as usize, ms.len);
+        if (base >= end) return;
+        var sums: []const u8 = "";
+        var at = base;
+        while (at + 8 <= end) { // 先找校验和子节（行号块里的文件号是它里面的偏移）
+            const kind = try u32_at(ms, at);
+            const len = try u32_at(ms, at + 4) as usize;
+            if (at + 8 + len > end) break;
+            if (kind == 0xf4) sums = ms[at + 8 .. at + 8 + len];
+            at = (at + 8 + len + 3) & ~(3 as usize);
+        }
+        at = base;
+        var best_line: u32 = 0;
+        var best_off: u32 = 0;
+        var best_file: u32 = 0;
+        var found = false;
+        while (at + 8 <= end) {
+            const kind = try u32_at(ms, at);
+            const len = try u32_at(ms, at + 4) as usize;
+            if (at + 8 + len > end) break;
+            if (kind == 0xf2 and len >= 12) {
+                const d = ms[at + 8 .. at + 8 + len];
+                const reloc_off = try u32_at(d, 0);
+                const reloc_seg = try u16_at(d, 4);
+                const flags = try u16_at(d, 6);
+                const code_size = try u32_at(d, 8);
+                if (reloc_seg == isect and off >= reloc_off and off - reloc_off < code_size) {
+                    var p: usize = 12;
+                    while (p + 12 <= d.len) { // 块：文件号、行数、块字节数；行 8 字节（偏移、行号 24 位 + 末行差 7 位 + 语句标志 1 位）、有列时再跟每行 4 字节
+                        const file_id = try u32_at(d, p);
+                        const n = try u32_at(d, p + 4) as usize;
+                        const bsz = try u32_at(d, p + 8) as usize;
+                        if (bsz < 12 or p + bsz > d.len) break;
+                        var q = p + 12;
+                        for (0..n) |_| {
+                            if (q + 8 > p + bsz) break;
+                            const lo = reloc_off + try u32_at(d, q);
+                            const word = try u32_at(d, q + 4);
+                            if (lo <= off and (!found or lo >= best_off)) {
+                                found = true;
+                                best_off = lo;
+                                best_line = word & 0xffffff;
+                                best_file = file_id;
+                            }
+                            q += 8;
+                        }
+                        _ = flags;
+                        p += bsz;
+                    }
+                }
+            }
+            at = (at + 8 + len + 3) & ~(3 as usize);
+        }
+        if (!found) return;
+        f.line = best_line;
+        if (best_file as usize + 4 <= sums.len) {
+            const name_off = try u32_at(sums, best_file as usize);
+            if (self.names.len >= 12 and 12 + name_off as usize < self.names.len) {
+                f.file = mem.dupe(out, u8, cstr_at(self.names, 12 + name_off as usize)) catch return error.out_of_memory;
+            }
+        }
+    }
+};
+
+// info 流（流 1）里的命名流表：名字 → 流号（"/names" 是文件名的字符串表）
+fn named_stream(info: []const u8, name: []const u8) Error!?usize {
+    var at: usize = 28;
+    const buf_size = try u32_at(info, at) as usize;
+    at += 4;
+    if (at + buf_size > info.len) return error.bad_pdb;
+    const strs = info[at .. at + buf_size];
+    at += buf_size;
+    const size = try u32_at(info, at) as usize;
+    at += 8; // 个数、容量
+    const present_words = try u32_at(info, at) as usize;
+    at += 4;
+    const present = at;
+    at += present_words * 4;
+    const deleted_words = try u32_at(info, at) as usize;
+    at += 4 + deleted_words * 4;
+    var left = size;
+    for (0..present_words * 32) |bit| {
+        if (left == 0) break;
+        const w = try u32_at(info, present + (bit / 32) * 4);
+        if ((w >> ((bit % 32) as u5)) & 1 == 0) continue;
+        const key = try u32_at(info, at);
+        const val = try u32_at(info, at + 4);
+        at += 8;
+        left -= 1;
+        if (cstr_at(strs, key as usize) == name) return val as usize;
+    }
+    return null;
+}
+
+// ---------------------------------------------------------------- 测试：查自己这个测试程序里一个函数的位置
+
+extern fn GetModuleHandleW(name: ?*anyopaque) ?*anyopaque;
+
+@inline(.never)
+fn marker() u32 {
+    return 7;
+}
+
+test "PDB：自己的一个函数按地址查出函数名、源文件和行（Windows）" {
+    if (builtin.os != .windows) return;
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const exe_path = (try io.process.exe_path(a)) orelse return;
+    const exe = try io.read_file(io.blocking(), a, exe_path);
+    var image = try pe.parse(a, exe);
+    defer image.deinit(a);
+    try #expect(image.has_pdb);
+    const bytes = try io.read_file(io.blocking(), a, image.pdb_path);
+    var pdb = try Pdb.open(a, bytes);
+    defer pdb.deinit();
+    const base = #int_from_ptr(GetModuleHandleW(null).?);
+    const fp: *fn () u32 = marker;
+    const rva = (#int_from_ptr(fp) - base) as u32;
+    const spot = image.locate(rva) orelse return error.not_found;
+    const f = (try pdb.lookup(a, spot.isect, spot.off)) orelse return error.not_found;
+    try #expect(f.func.contains("marker"));
+    try #expect(f.file.ends_with("pdb.bsl"));
+    try #expect(f.line != 0);
+}
