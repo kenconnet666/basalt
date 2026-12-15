@@ -538,3 +538,14 @@ pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     r.r[5] = regs[r_rbp];
     return r;
 }
+
+// 函数体的开头：函数入口之后的第一条行记录（跳过序言）
+pub fn os_body_addr(d: *Debugger, entry: u64) DebugError!?u64 {
+    if (posix.darwin) return error.unsupported;
+    if (d.dwarf == null) return error.no_symbols;
+    if (entry < d.elf_base) return null;
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const at = (d.dwarf.?.next_row_after(arena.allocator(), entry - d.elf_base) catch return error.no_symbols) orelse return null;
+    return at + d.elf_base;
+}

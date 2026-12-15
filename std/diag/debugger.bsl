@@ -24,11 +24,23 @@ import .sym.eh_frame;
 
 pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
 
-// 一个断点：地址、被换成 int3 的那个字节
 // 一个映像的地址范围和它的 .eh_frame
 pub const EhMod = struct { lo: u64, hi: u64, section: eh_frame.Section };
 
-pub const Breakpoint = struct { id: u32, addr: u64, saved: u8, inserted: bool };
+pub const CondOp = enum { eq, ne, lt, le, gt, ge };
+
+// 一个断点：地址、被换成 int3 的那个字节；条件（局部变量 op 整数）和忽略前几次命中
+pub const Breakpoint = struct {
+    id: u32,
+    addr: u64,
+    saved: u8,
+    inserted: bool,
+    cond_name: []const u8 = "",
+    cond_op: CondOp = .eq,
+    cond_value: i64 = 0,
+    ignore: u32 = 0,
+    hits: u32 = 0,
+};
 
 pub const Event = union(enum) {
     breakpoint: u32, // 断点的编号
@@ -75,6 +87,9 @@ pub const Debugger = struct {
         if (self.image) |*i| i.deinit(self.a);
         for (self.files.items) |f| mem.free(self.a, f);
         self.files.deinit(self.a);
+        for (self.bps.items) |b| {
+            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
+        }
         self.bps.deinit(self.a);
         self.eh_mods.deinit(self.a);
         for (self.mods.items) |*m| m.deinit(self.a);
@@ -90,6 +105,58 @@ pub const Debugger = struct {
     // 在函数上下断点（名字或名字最后一段）；断点打在函数的第一条指令上
     pub fn break_function(self: *Debugger, name: []const u8) DebugError!u32 {
         return self.add_break((try os_find_function(self, name)) orelse return error.not_found);
+    }
+
+    // 在函数体开头（跳过序言，帧指针、形参都建好了：局部变量和形参的值这时才读得对）下断点；条件断点用这个
+    pub fn break_function_body(self: *Debugger, name: []const u8) DebugError!u32 {
+        const entry = (try os_find_function(self, name)) orelse return error.not_found;
+        return self.add_break((try os_body_addr(self, entry)) orelse entry);
+    }
+
+    // 给断点加条件：`name == 5`、`n >= 10`、`x != 0`（局部变量或形参，和整数比；布尔当 0 / 1）；条件不成立时 resume 自动继续
+    pub fn set_condition(self: *Debugger, id: u32, text: []const u8) DebugError!void {
+        var it: usize = 0;
+        while (it < text.len and text[it] == ' ') it += 1;
+        const ns = it;
+        while (it < text.len and text[it] != ' ' and text[it] != '=' and text[it] != '!' and text[it] != '<' and text[it] != '>') it += 1;
+        const name = text[ns..it];
+        while (it < text.len and text[it] == ' ') it += 1;
+        var op: CondOp = .eq;
+        if (text[it..].starts_with("==")) {
+            op = .eq;
+            it += 2;
+        } else if (text[it..].starts_with("!=")) {
+            op = .ne;
+            it += 2;
+        } else if (text[it..].starts_with("<=")) {
+            op = .le;
+            it += 2;
+        } else if (text[it..].starts_with(">=")) {
+            op = .ge;
+            it += 2;
+        } else if (text[it..].starts_with("<")) {
+            op = .lt;
+            it += 1;
+        } else if (text[it..].starts_with(">")) {
+            op = .gt;
+            it += 1;
+        } else return error.bad_state;
+        const value = fmt.parse_int(i64, std_trim(text[it..]), 10) catch return error.bad_state;
+        for (self.bps.items) |*b| {
+            if (b.id != id) continue;
+            b.cond_name = mem.dupe(self.a, u8, name) catch return error.out_of_memory;
+            b.cond_op = op;
+            b.cond_value = value;
+            return;
+        }
+        return error.not_found;
+    }
+
+    // 前 n 次命中不停
+    pub fn set_ignore(self: *Debugger, id: u32, n: u32) void {
+        for (self.bps.items) |*b| {
+            if (b.id == id) b.ignore = n;
+        }
     }
 
     // 在源文件（路径结尾对得上）的某一行上下断点；这一行没有代码时落在后面最近有代码的行
@@ -123,7 +190,41 @@ pub const Debugger = struct {
 
     // 运行到下一个断点、异常或者退出
     pub fn resume(self: *Debugger) DebugError!Event {
-        return os_resume(self, false);
+        while (true) {
+            const ev = try os_resume(self, false);
+            switch (ev) {
+                .breakpoint => |id| if (!(try self.should_stop(id))) continue, // 条件不成立 / 还在忽略的次数里：接着跑（os_resume 会先越过这个断点）
+                else => {},
+            }
+            return ev;
+        }
+    }
+
+    fn should_stop(self: *Debugger, id: u32) DebugError!bool {
+        var idx: ?usize = null;
+        for (self.bps.items, 0..) |b, i| {
+            if (b.id == id) idx = i;
+        }
+        const bp = &self.bps.items[idx orelse return true];
+        bp.hits += 1;
+        if (bp.hits <= bp.ignore) return false;
+        if (bp.cond_name.len == 0) return true;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const vars = self.locals(arena.allocator()) catch return true; // 读不到变量：停下，让人看
+        for (vars) |v| {
+            if (v.name != bp.cond_name) continue;
+            const val: i64 = if (v.text == "true") 1 else if (v.text == "false") 0 else fmt.parse_int(i64, v.text, 10) catch return true;
+            return switch (bp.cond_op) {
+                .eq => val == bp.cond_value,
+                .ne => val != bp.cond_value,
+                .lt => val < bp.cond_value,
+                .le => val <= bp.cond_value,
+                .gt => val > bp.cond_value,
+                .ge => val >= bp.cond_value,
+            };
+        }
+        return true; // 没有这个变量：停下
     }
 
     // 执行一条指令
@@ -366,4 +467,56 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     const ev3 = try d.resume();
     try #expect(ev3 == .exited);
     try #expect(ev3.exited == 0);
+}
+
+fn std_trim(s: []const u8) []const u8 {
+    var a: usize = 0;
+    var b = s.len;
+    while (a < b and s[a] == ' ') a += 1;
+    while (b > a and s[b - 1] == ' ') b -= 1;
+    return s[a..b];
+}
+
+test "调试器：条件断点和忽略次数（Windows、Linux）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).?;
+    // 条件不成立：一路跑到退出
+    {
+        var d = try launch(a, me, "目标程序里的函数");
+        defer d.deinit();
+        const id = try d.break_function_body("debuggee_two");
+        try d.set_condition(id, "x == 99");
+        const ev = try d.resume();
+        try #expect(ev == .exited);
+        try #expect(ev.exited == 0);
+    }
+    // 条件成立：停下，形参 x 就是 2
+    {
+        var d = try launch(a, me, "目标程序里的函数");
+        defer d.deinit();
+        const id = try d.break_function_body("debuggee_two");
+        try d.set_condition(id, "x >= 2");
+        const ev = try d.resume();
+        try #expect(ev == .breakpoint);
+        const vars = try d.locals(a);
+        var got = false;
+        for (vars) |v| {
+            if (v.name == "x") {
+                got = true;
+                try #expect(v.text == "2");
+            }
+        }
+        try #expect(got);
+    }
+    // 忽略第一次命中：这个函数只调一次，所以不会停
+    {
+        var d = try launch(a, me, "目标程序里的函数");
+        defer d.deinit();
+        const id = try d.break_function_body("debuggee_two");
+        d.set_ignore(id, 1);
+        const ev = try d.resume();
+        try #expect(ev == .exited);
+    }
 }

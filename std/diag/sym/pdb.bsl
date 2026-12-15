@@ -558,6 +558,54 @@ pub const Pdb = struct {
         return best;
     }
 
+    // 函数 / 行表里，比（段号:偏移）靠后的最近一条行记录的偏移（跳过函数的序言：第二条行记录就是函数体的开头）；同一个模块的、同一个段内
+    pub fn next_row_after(self: *const Pdb, isect: u16, off: u32) Error!?u32 {
+        var imod: ?usize = null;
+        for (self.contribs) |c| {
+            if (c.isect == isect and off >= c.off and off - c.off < c.size) {
+                imod = c.imod;
+                break;
+            }
+        }
+        const mi = imod orelse return null;
+        if (mi >= self.modules.len or self.modules[mi].stream == 0xffff) return null;
+        const m = self.modules[mi];
+        const ms = try self.msf.stream(self.a, m.stream);
+        defer mem.free(self.a, ms);
+        const base = m.sym_bytes as usize + m.c11_bytes as usize;
+        const end = #min(base + m.c13_bytes as usize, ms.len);
+        var best: ?u32 = null;
+        var at = base;
+        while (at + 8 <= end) {
+            const kind = try u32_at(ms, at);
+            const len = try u32_at(ms, at + 4) as usize;
+            if (at + 8 + len > end) break;
+            if (kind == 0xf2 and len >= 12) {
+                const d = ms[at + 8 .. at + 8 + len];
+                const reloc_off = try u32_at(d, 0);
+                const reloc_seg = try u16_at(d, 4);
+                if (reloc_seg == isect) {
+                    var p: usize = 12;
+                    while (p + 12 <= d.len) {
+                        const n = try u32_at(d, p + 4) as usize;
+                        const bsz = try u32_at(d, p + 8) as usize;
+                        if (bsz < 12 or p + bsz > d.len) break;
+                        var q = p + 12;
+                        for (0..n) |_| {
+                            if (q + 8 > p + bsz) break;
+                            const lo = reloc_off + try u32_at(d, q);
+                            if (lo > off and (best == null or lo < best.?)) best = lo;
+                            q += 8;
+                        }
+                        p += bsz;
+                    }
+                }
+            }
+            at = (at + 8 + len + 3) & ~(3 as usize);
+        }
+        return best;
+    }
+
     // 校验和子节里 file_id 对应的文件名，结尾（斜杠统一后）是不是 suffix
     fn file_matches(self: *const Pdb, sums: []const u8, file_id: u32, suffix: []const u8) bool {
         if (file_id as usize + 4 > sums.len) return false;

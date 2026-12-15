@@ -431,3 +431,12 @@ pub fn os_fields(d: *Debugger, out: mem.Allocator, ti: u32) DebugError![]Field {
     if (d.pdb == null) return error.no_symbols;
     return d.pdb.?.fields(out, ti) catch return error.no_symbols;
 }
+
+// 函数体的开头：函数入口之后的第一条行记录（跳过序言）
+pub fn os_body_addr(d: *Debugger, entry: u64) DebugError!?u64 {
+    if (d.pdb == null or d.image == null) return error.no_symbols;
+    if (entry < d.base) return null;
+    const spot = d.image.?.locate(#trunc(u32, entry - d.base)) orelse return null;
+    const off = (d.pdb.?.next_row_after(spot.isect, spot.off) catch return error.no_symbols) orelse return null;
+    return addr_of(d, spot.isect, off);
+}

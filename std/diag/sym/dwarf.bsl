@@ -800,6 +800,22 @@ pub const Dwarf = struct {
         return list.to_owned_slice(out) catch return error.out_of_memory;
     }
 
+    // 行表里比 addr 大的最近一条（is_stmt）记录的地址：函数开头之后的第一条，就是函数体的开头（跳过序言）
+    pub fn next_row_after(self: *const Dwarf, out: mem.Allocator, addr: u64) Error!?u64 {
+        var best: ?u64 = null;
+        for (self.units) |*u| {
+            if (!self.unit_contains(u, addr)) continue;
+            const h = (try self.line_header(out, u)) orelse continue;
+            var c = Cursor{ .b = h.prog };
+            var st = LineState{ .is_stmt = h.default_is_stmt };
+            while (next_row(h, &c, &st)) |e| {
+                if (e.end_seq or !e.is_stmt or e.line <= 0 or e.address <= addr) continue;
+                if (best == null or e.address < best.?) best = e.address;
+            }
+        }
+        return best;
+    }
+
     // 反向：函数名（全名，或最后一段）→ 入口地址（映像里的，没加载偏移）；找不到是 null
     pub fn find_function(self: *const Dwarf, name: []const u8) Error!?u64 {
         var best: ?u64 = null;
