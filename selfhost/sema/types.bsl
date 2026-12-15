@@ -424,7 +424,8 @@ pub fn float_from_bits(raw: u128, k: FloatKind) ?f64 {
     e += tz;
     if (m >> 53 != 0) return null; // 有效位数比 f64 多
     // 2^e 分两步乘，免得中间溢出；结果不精确时（太大、太小）不认
-    const d = m as f64;
+    // 上面已限制到 53 位。经 u64 转换可避免 32 位宿主依赖缺失的 __floatuntidf。
+    const d = (m as u64) as f64;
     var y = d;
     var left = e;
     while (left > 1000) {
@@ -1605,6 +1606,10 @@ test "浮点的种类：舍入到 f16 / bf16、位模式" {
     try #expect(float_bits(1.0, .f80) == 0x3fff_8000_0000_0000_0000 and float_bits(-2.5, .f128) == 0xc000_4000_0000_0000_0000_0000_0000_0000);
     try #expect(float_bits(pow2(-24), .f16) == 1 and float_bits(round_float(.bf16, 0.1), .bf16) == 0x3dcd); // 给的值要是它能精确表示的
     try #expect(float_from_bits(0x3fff_8000_0000_0000_0000, .f80).? == 1.0 and float_from_bits(1, .f16).? == pow2(-24));
+    // f128 的 1 + (1 - 2^-52) 恰好需要 53 个有效位，再多一位就不能精确转到 f64。
+    const exact: u128 = 0x3fff_ffff_ffff_ffff_f000_0000_0000_0000;
+    try #expect(float_from_bits(exact, .f128).? == #bit_cast(f64, (0x3fff_ffff_ffff_ffff as u64)));
+    try #expect(float_from_bits(exact | ((1 as u128) << 59), .f128) == null);
     try #expect(float_from_bits(0x3ffd_aaaa_aaaa_aaaa_aaab, .f80) == null); // f80 的 1/3：f64 装不下
     try #expect(FloatKind.f16.widens_to(.f32) and !FloatKind.f16.widens_to(.bf16) and !FloatKind.bf16.widens_to(.f16) and FloatKind.f64.widens_to(.f80));
 }
