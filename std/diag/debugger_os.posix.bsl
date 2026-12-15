@@ -2,6 +2,8 @@
 // 符号读 ELF 的 DWARF（sym/dwarf.bsl）；起程序用 fork + PTRACE_TRACEME + execv（关掉地址随机化）；断点是 int3；寄存器 PTRACE_GETREGS；内存读 /proc/<pid>/mem
 
 import std.core.mem;
+import std.core.fmt;
+import std.io;
 import std.core.collections.{List};
 import std.sys.posix;
 import .sym.frame.{Frame, TypeInfo, Field};
@@ -107,21 +109,18 @@ pub fn os_load_symbols(d: *Debugger, exe: []const u8) DebugError!void {
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
     if (posix.darwin) return error.unsupported;
     const a = d.a;
-    // argv：程序路径 + 按空格切开的参数（没有引号的处理）
-    var strs: List([*:0]const u8) = .{};
-    defer strs.deinit(a);
-    const path_z = dup_z(a, exe) orelse return error.out_of_memory;
-    strs.push(a, path_z) catch return error.out_of_memory;
-    var i: usize = 0;
-    while (i < args.len) {
-        while (i < args.len and args[i] == ' ') i += 1;
-        const start = i;
-        while (i < args.len and args[i] != ' ') i += 1;
-        if (i > start) strs.push(a, dup_z(a, args[start..i]) orelse return error.out_of_memory) catch return error.out_of_memory;
-    }
-    const argv = mem.alloc(a, ?[*:0]const u8, strs.items.len + 1) catch return error.out_of_memory;
-    for (strs.items, 0..) |s, k| argv[k] = s;
-    argv[strs.items.len] = null;
+    // launch 的字符串参数和 Windows 共用同一套引号规则；占位的程序名不参与普通参数的转义。
+    var scratch = mem.Arena.init(a);
+    defer scratch.deinit();
+    const t = scratch.allocator();
+    const line = fmt.alloc_print(t, $"_ {args}") catch return error.out_of_memory;
+    var parsed = io.process.split_command_line(t, line) catch return error.out_of_memory;
+    defer parsed.deinit(t);
+    const path_z = dup_z(t, exe) orelse return error.out_of_memory;
+    const argv = mem.alloc(t, ?[*:0]const u8, parsed.list.len + 1) catch return error.out_of_memory;
+    argv[0] = path_z;
+    for (parsed.list[1..], 1..) |arg, k| argv[k] = dup_z(t, arg) orelse return error.out_of_memory;
+    argv[parsed.list.len] = null;
     const pid = fork();
     if (pid < 0) return error.launch_failed;
     if (pid == 0) { // 子进程：只调异步信号安全的函数

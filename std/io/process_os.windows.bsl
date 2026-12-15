@@ -355,38 +355,11 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
     return n;
 }
 
-// argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
-// 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
 fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) ProcessError!void {
-    var arg8: List(u8) = .{};
-    defer arg8.deinit(a);
-    for (argv, 0..) |arg, i| {
-        for (arg) |ch| if (ch == 0) return error.invalid_argument;
-        if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
-        var plain = arg.len > 0;
-        for (arg) |ch| {
-            if (ch == ' ' or ch == '\t' or ch == '\n' or ch == 0x0b or ch == '"') plain = false;
-        }
-        if (plain) {
-            arg8.append_slice(a, arg) catch return error.out_of_memory;
-            continue;
-        }
-        arg8.push(a, '"') catch return error.out_of_memory;
-        var slashes: usize = 0;
-        for (arg) |ch| {
-            if (ch == '\\') {
-                slashes += 1;
-                continue;
-            }
-            const times = if (ch == '"') slashes * 2 + 1 else slashes;
-            for (0..times) |_| arg8.push(a, '\\') catch return error.out_of_memory;
-            slashes = 0;
-            arg8.push(a, ch) catch return error.out_of_memory;
-        }
-        for (0 .. slashes * 2) |_| arg8.push(a, '\\') catch return error.out_of_memory;
-        arg8.push(a, '"') catch return error.out_of_memory;
-    }
-    try append_wide(a, arg8.items, out, true);
+    var line: List(u8) = .{};
+    defer line.deinit(a);
+    try append_command_line(a, argv, &line);
+    try append_wide(a, line.items, out, true);
 }
 
 // UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）

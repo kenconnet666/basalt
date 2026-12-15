@@ -113,6 +113,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         if (WaitForDebugEvent(&ev, 10000) == 0) return error.launch_failed;
         const code = rd32(&ev, 0);
         if (code == ev_create_process) {
+            close_event_file(&ev);
             d.base = rd64(&ev, 16 + 24); // lpBaseOfImage
             d.module_bases.push(a, d.base) catch return error.out_of_memory;
             return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
@@ -121,18 +122,27 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     }
 }
 
+// CREATE_PROCESS 和 LOAD_DLL 里的文件句柄归调试器，继续事件不会自动关掉它们。
+fn close_event_file(ev: []const u8) void {
+    const file = #bit_cast(isize, rd64(ev, 16));
+    if (file != 0 and file != -1) _ = CloseHandle(file);
+}
+
 pub fn os_close(d: *Debugger) void {
     if (d.process == 0) return;
     if (!d.done) {
         _ = TerminateProcess(d.process, 1);
+        _ = ContinueDebugEvent(d.pid, d.event_tid, dbg_continue);
         // 把剩下的事件收掉（进程退出的事件）
         var ev: [176]u8 = undefined;
         while (WaitForDebugEvent(&ev, 2000) != 0) {
             const code = rd32(&ev, 0);
+            if (code == 6 or code == ev_create_process) close_event_file(&ev);
             _ = ContinueDebugEvent(rd32(&ev, 4), rd32(&ev, 8), dbg_continue);
             if (code == ev_exit_process) break;
         }
     }
+    _ = CloseHandle(d.thread);
     _ = CloseHandle(d.process);
     d.process = 0;
 }
@@ -297,6 +307,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
         switch (rd32(&ev, 0)) {
             ev_exit_process => {
                 d.done = true;
+                _ = ContinueDebugEvent(d.pid, d.tid, dbg_continue);
                 return .{ .exited = rd32(&ev, 16) };
             },
             ev_exception => {
@@ -352,7 +363,10 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     }
                 }
             },
-            6 => d.module_bases.push(d.a, rd64(&ev, 16 + 8)) catch return error.out_of_memory, // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
+            6 => { // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
+                close_event_file(&ev);
+                d.module_bases.push(d.a, rd64(&ev, 16 + 8)) catch return error.out_of_memory;
+            },
             else => {},
         }
     }

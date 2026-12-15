@@ -1,15 +1,12 @@
 //*
-自己写的调试器本体（用户 2026-12-15 定的“调试工具换成 basalt”里的 D 层，第一版：Windows，x86_64）。
-用系统的调试 API（CreateProcess 的 DEBUG_ONLY_THIS_PROCESS、WaitForDebugEvent……）起一个程序、在它的函数 / 源文件行上下断点、
-运行到断点、单步一条指令、按源码行单步（stepping 到行号变了）、读寄存器和内存；符号都走 sym/ 里 basalt 写的 PDB 读取（函数名 ↔ 地址、源文件行 ↔ 地址）。
-没做：局部变量的值（要把 dwarf_write 那样的类型和位置信息读出来：CodeView 的 S_LOCAL / S_DEFRANGE）、调用栈（要按 .pdata 的展开信息走）、条件断点、观察点、多线程的切换、Linux（ptrace）。
-Linux 上 launch 返回 error.unsupported。
+Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、寄存器、内存和栈展开；符号来自 PDB 或 DWARF。
+通过事件驱动命令行和编辑器。切换线程只改变查看的位置，继续运行时总是应答上一次事件。
 
     var d = try debugger.launch(a, "app.exe", "");
     defer d.deinit();
     _ = try d.break_function("main");
     const ev = try d.resume();   // .breakpoint：停在 main 的开头
-    const here = d.location().?; // 函数、源文件、行
+    const here = d.location(a).?; // 函数、源文件、行
 *//
 
 import std.core.mem;
@@ -60,7 +57,8 @@ pub const Debugger = struct {
     process: isize = 0,
     thread: isize = 0, // 主线程
     pid: u32 = 0,
-    tid: u32 = 0, // 最近一次事件的线程
+    tid: u32 = 0, // 查看寄存器、变量和调用栈的线程
+    event_tid: u32 = 0, // 继续时必须应答原来停下的线程，不能用后来选中的线程
     main_tid: u32 = 0,
     tids: List(u32) = .{}, // 进程里现在的线程
     fresh_tids: List(u32) = .{}, // Linux：clone 事件到了、初始的 SIGSTOP 还没到的新线程
@@ -157,7 +155,10 @@ pub const Debugger = struct {
         const value = fmt.parse_int(i64, std_trim(text[it..]), 10) catch return error.bad_state;
         for (self.bps.items) |*b| {
             if (b.id != id) continue;
-            b.cond_name = mem.dupe(self.a, u8, name) catch return error.out_of_memory;
+            if (name.len == 0) return error.bad_state;
+            const copy = mem.dupe(self.a, u8, name) catch return error.out_of_memory;
+            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
+            b.cond_name = copy;
             b.cond_op = op;
             b.cond_value = value;
             return;
@@ -202,7 +203,7 @@ pub const Debugger = struct {
         return self.tid;
     }
 
-    // 切到另一个线程：之后读寄存器、局部变量、调用栈、单步都对着它
+    // 切换查看的线程；继续和单步仍须应答原来的事件
     pub fn select_thread(self: *Debugger, tid: u32) DebugError!void {
         for (self.tids.items) |t| {
             if (t == tid) {
@@ -239,6 +240,7 @@ pub const Debugger = struct {
         for (self.bps.items, 0..) |*b, i| {
             if (b.id != id) continue;
             os_remove(self, b);
+            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
             _ = self.bps.swap_remove(i);
             return;
         }
@@ -252,7 +254,7 @@ pub const Debugger = struct {
     // 运行到下一个断点、异常或者退出
     pub fn resume(self: *Debugger) DebugError!Event {
         while (true) {
-            const ev = try os_resume(self, false);
+            const ev = try self.advance(false);
             switch (ev) {
                 .breakpoint => |id| if (!(try self.should_stop(id))) continue,
                 .watchpoint => {}, // 条件不成立 / 还在忽略的次数里：接着跑（os_resume 会先越过这个断点）
@@ -289,9 +291,17 @@ pub const Debugger = struct {
         return true; // 没有这个变量：停下
     }
 
+    fn advance(self: *Debugger, single: bool) DebugError!Event {
+        if (single and self.tid != self.event_tid) return error.bad_state;
+        self.tid = self.event_tid;
+        const ev = try os_resume(self, single);
+        self.event_tid = self.tid;
+        return ev;
+    }
+
     // 执行一条指令
     pub fn step(self: *Debugger) DebugError!Event {
-        return os_resume(self, true);
+        return self.advance(true);
     }
 
     // 按源码行单步：一直单步到行号或者函数变了（走进别的函数也算；上限 100 万条指令防死循环）
@@ -417,12 +427,21 @@ pub fn format_value(d: *Debugger, out: mem.Allocator, ti: TypeInfo, type_index: 
 
 pub const Reg = enum { rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, rip, eflags };
 
+// 命令行和编辑器传入的是已经分开的参数。沿用进程库的引号规则，保留空参数、空格、引号和末尾反斜杠。
+pub fn launch_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8) DebugError!Debugger {
+    var line: List(u8) = .{};
+    defer line.deinit(a);
+    io.process.append_command_line(a, args, &line) catch return error.launch_failed;
+    return launch(a, exe, line.items);
+}
+
 // 起一个程序，停在它第一次事件（进程建好）之后、还没跑到 main：符号已经读好，可以下断点
 pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!Debugger {
     var d = Debugger{ .a };
     errdefer d.deinit();
     try os_load_symbols(&d, exe);
     try os_launch(&d, exe, args);
+    d.event_tid = d.tid;
     return d;
 }
 
@@ -676,7 +695,9 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
     try d.select_thread(d.main_tid);
     try #expect(d.current_thread() == d.main_tid);
     try d.select_thread(worker);
+    try #expect(d.current_thread() == worker);
     d.clear_break(id);
+    try d.select_thread(d.main_tid); // 不切回去也能继续原来的事件
     const ev2 = try d.resume();
     try #expect(ev2 == .exited);
     try #expect(ev2.exited == 0);

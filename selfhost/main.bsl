@@ -22,6 +22,7 @@ import .driver.build;
 import .driver.fuzz;
 import .driver.hot;
 import .commands.explain;
+import .commands.debug as debugger;
 import .commands.rewrite;
 import .commands.docgen;
 import .commands.cases as test_cases;
@@ -133,7 +134,8 @@ fn usage(self_name: []const u8) u8 {
         \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
         \\  test <file.bsl> [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks
         \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
-        \\  debug <file.bsl> [-- args…]                 build the debug build and start it in lldb (with basalt's formatters)
+        \\  debug <file.bsl> [--batch] [-- args…]       build and debug (type help for commands, --batch reads a script from stdin)
+        \\  debug --exe <program> [-- args…]            debug an existing executable with symbols (--lldb to use LLDB)
         \\  fuzz <file.bsl> [--time=seconds] [--minimize] [-- name-part]   run a fuzz block under libFuzzer
         \\  explain <code>                              what an error code means (S021, L004, …)
         \\  env                                         the toolchain's paths (JSON)
@@ -171,27 +173,6 @@ fn explain_cmd(a: mem.Allocator, code: []const u8) u8 {
     defer mem.free(a, text);
     io.print(text);
     return 0;
-}
-
-// basalt debug：编 debug 档，用工具链里的 lldb 起（装好 basalt 的格式化器 runtime/basalt_lldb.py）；-- 后面是给程序的参数
-fn debug(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
-    var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    const tc = build.find_toolchain(al) orelse {
-        log.err("can't find the toolchain (lldb)");
-        return 1;
-    };
-    const lldb = toolchain.lldb(al, tc, false);
-    var argv: List([]const u8) = .{};
-    defer argv.deinit(al);
-    argv.append_slice(al, &.{ lldb, "-o", fmt.alloc_print(al, $"command script import \"{tc.runtime}/basalt_lldb.py\"").!, "--", exe }).!;
-    argv.append_slice(al, args).!;
-    var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
-        log.err($"running {lldb} failed");
-        return 1;
-    };
-    return #trunc(u8, child.wait(io.blocking()));
 }
 
 // 工具链的各个路径（JSON，同 C++ 版的 basalt env、zig env；编辑器插件读它找 lldb 和格式化器）；路径用本机的分隔符
@@ -326,6 +307,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     defer pass.deinit(a);
     var fuzz_args: List([]const u8) = .{}; // basalt fuzz 给 libFuzzer 的
     defer fuzz_args.deinit(a);
+    var debug_opts: debugger.Options = .{};
     var minimize = false;
     var input: ?[]const u8 = null; // 文件和选项的先后随便（同 C++ 版）
     var i: usize = 0;
@@ -341,6 +323,12 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
                 return 2;
             }
             input = x;
+        } else if (what == "debug" and x == "--lldb") {
+            debug_opts.lldb = true;
+        } else if (what == "debug" and x == "--batch") {
+            debug_opts.batch = true;
+        } else if (what == "debug" and x == "--exe") {
+            debug_opts.existing = true;
         } else if (x == "--deny-warnings") {
             opts.deny_warnings = true;
         } else if (x == "-o" and what == "build" and i + 1 < rest.len) {
@@ -428,6 +416,13 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         defer arena.deinit();
         build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
     }
+    if (what == "debug") {
+        if (debug_opts.lldb and debug_opts.batch) {
+            log.err("--batch requires the native debugger (Windows or Linux x86_64)");
+            return 2;
+        }
+        if (debug_opts.existing) return debugger.run(a, file, pass.items, debug_opts);
+    }
     if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
     if (opts.pgo_gen and (opts.coverage or opts.pgo_use.len != 0)) { // 都是 profile 运行时的计数，一次只插一种
         log.err("--pgo-gen counts for PGO; it doesn't go with --coverage or --pgo-use");
@@ -447,7 +442,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         io.println(r.exe);
         return 0;
     }
-    if (what == "debug") return debug(a, r.exe, pass.items);
+    if (what == "debug") return debugger.run(a, r.exe, pass.items, debug_opts);
     if (what == "fuzz") {
         var arena = mem.Arena.init(a);
         defer arena.deinit();

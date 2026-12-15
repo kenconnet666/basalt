@@ -68,6 +68,25 @@ def check(what, text, pattern):
             print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
+def native(basalt, hello):
+    def session(args, script, expected=0):
+        r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
+                           text=True, encoding='utf-8', errors='replace', timeout=60)
+        if r.returncode != expected:
+            sys.exit(f'FAIL debug {args}: exit {r.returncode}, want {expected}\n{r.stdout}{r.stderr}')
+        return r.stdout
+
+    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nbt\ndelete 1\nc')
+    check('自研调试器的条件断点、形参和调用栈', out,
+          r'breakpoint 1, .*hello\.bsl:5.*param b: i32 = 2.*#1 .*hello\.bsl:12.*exited with code 0')
+    out = session(['--exe', hello], 'bad\nb hello.bsl:12\nc\nlocals\nq\n')
+    check('交互时错误可恢复，行断点停在循环里', out, r'unknown command.*hello\.bsl:12.*total: i32 = 0')
+    session(['--exe', hello], '')
+    session(['--exe', hello, '--batch'], 'b no_such_function\nc\n', 1)
+    session(['tests/debug/arguments.bsl', '--batch', '--', '', 'a b', 'x"y', 'end \\', '中文'], 'c\n', 37)
+    print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
+
+
 def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -79,6 +98,8 @@ def main():
 
     # hello.bsl：12 行在循环里调 add；5 行是 add 的体
     hello = build(basalt, 'tests/debug/hello.bsl')
+    if platform.system() in ('Linux', 'Windows') and platform.machine().lower() in ('x86_64', 'amd64'):
+        native(basalt, hello)
     t = lldb(tool, hello, 'hello', [
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',

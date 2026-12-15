@@ -27,6 +27,7 @@ pub const Result = struct { text: []const u8, quit: bool = false };
 pub const Cli = struct {
     a: mem.Allocator,
     d: *Debugger,
+    exit_code: ?u32 = null,
     out: List(u8) = .{}, // 最近一条命令的输出（下一条命令开头清掉）
 
     pub fn init(a: mem.Allocator, d: *Debugger) Cli {
@@ -57,7 +58,15 @@ pub const Cli = struct {
         const t = arena.allocator();
         if (cmd.len == 0) return .{ .text = "" };
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
-        if (cmd == "break" or cmd == "b") {
+        if (cmd == "help" or cmd == "h" or cmd == "?") {
+            self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
+            self.putf("continue (c)   step (s, instruction)   next (n, source line)   quit (q)");
+            self.putf("bt (where)   locals (l)   print NAME (p)   watch NAME   threads   thread TID   reg NAME");
+        } else if (cmd == "breaks") {
+            for (self.d.bps.items) |b| self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
+            for (self.d.watches.items) |w| self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch "");
+            if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
+        } else if (cmd == "break" or cmd == "b") {
             self.cmd_break(t, arg);
         } else if (cmd == "cond") {
             var p: usize = 0;
@@ -66,16 +75,23 @@ pub const Cli = struct {
         } else if (cmd == "ignore") {
             var p: usize = 0;
             const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
-            const n = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
-            self.d.set_ignore(id, n);
-            self.putf("ok");
+            const n = fmt.parse_int(u32, rest(arg, p), 10) catch null;
+            if (n == null or self.d.break_addr(id) == null) {
+                self.putf("error: ignore ID COUNT requires an existing breakpoint and a non-negative count");
+            } else {
+                self.d.set_ignore(id, n.?);
+                self.putf("ok");
+            }
         } else if (cmd == "delete" or cmd == "d") {
             const id = fmt.parse_int(u32, arg, 10) catch 0;
+            const before = self.d.bps.items.len + self.d.watches.items.len;
             self.d.clear_break(id);
             self.d.clear_watch(id);
-            self.putf("ok");
+            self.putf(if (before == self.d.bps.items.len + self.d.watches.items.len) "error: no such breakpoint or watchpoint" else "ok");
         } else if (cmd == "continue" or cmd == "c") {
             self.report(t, self.d.resume());
+        } else if ((cmd == "step" or cmd == "s" or cmd == "next" or cmd == "n") and self.d.tid != self.d.event_tid) {
+            self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})") catch "error: wrong thread");
         } else if (cmd == "step" or cmd == "s") {
             self.report(t, self.d.step());
         } else if (cmd == "next" or cmd == "n") {
@@ -83,7 +99,9 @@ pub const Cli = struct {
         } else if (cmd == "bt" or cmd == "where") {
             self.cmd_bt(t);
         } else if (cmd == "locals" or cmd == "l") {
-            self.cmd_locals(t);
+            self.cmd_locals(t, "");
+        } else if (cmd == "print" or cmd == "p") {
+            if (arg.len == 0) self.putf("error: print NAME") else self.cmd_locals(t, arg);
         } else if (cmd == "threads") {
             self.cmd_threads(t);
         } else if (cmd == "thread") {
@@ -96,7 +114,7 @@ pub const Cli = struct {
         } else {
             self.put("error: unknown command '");
             self.put(cmd);
-            self.putf("' (break cond ignore delete continue step next bt locals threads thread reg watch quit)");
+            self.putf("' (try help)");
         }
         return .{ .text = self.out.items };
     }
@@ -139,6 +157,7 @@ pub const Cli = struct {
                 self.put(fmt.alloc_print(t, $"exception 0x{x.code:x} at 0x{x.address:x}, ") catch "");
             },
             .exited => |code| {
+                self.exit_code = code;
                 self.putf(fmt.alloc_print(t, $"exited with code {code}") catch "exited");
                 return;
             },
@@ -173,15 +192,17 @@ pub const Cli = struct {
         }
     }
 
-    fn cmd_locals(self: *Cli, t: mem.Allocator) void {
+    fn cmd_locals(self: *Cli, t: mem.Allocator, name: []const u8) void {
         const vars = self.d.locals(t) catch {
             self.putf("error: no locals here");
             return;
         };
         for (vars) |v| {
+            if (name.len != 0 and v.name != name) continue;
             const kind = if (v.is_param) "param" else "local";
             self.putf(fmt.alloc_print(t, $"{kind} {v.name}: {v.type_name} = {v.text}") catch "");
         }
+        if (self.out.items.len == 0) self.putf(if (name.len != 0) "error: no such local" else "no locals here");
     }
 
     fn cmd_threads(self: *Cli, t: mem.Allocator) void {
@@ -263,6 +284,9 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     defer d.deinit();
     var cli = Cli.init(a, &d);
     defer cli.deinit();
+    try #expect(contains((try cli.execute("help")).text, "break FUNC"));
+    try #expect(contains((try cli.execute("delete 42")).text, "error:"));
+    try #expect(contains((try cli.execute("ignore 1 abc")).text, "error:"));
     // 错的命令不结束会话
     try #expect(contains((try cli.execute("nonsense")).text, "unknown command"));
     try #expect(contains((try cli.execute("break no_such_function_here")).text, "not found"));
@@ -275,6 +299,8 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     try #expect(contains(stop, "debugger.bsl:"));
     // 形参、调用栈、线程
     try #expect(contains((try cli.execute("locals")).text, "param x: u32 = 2"));
+    try #expect(contains((try cli.execute("p x")).text, "param x: u32 = 2"));
+    try #expect(contains((try cli.execute("breaks")).text, "hits 1"));
     const bt = (try cli.execute("bt")).text;
     try #expect(contains(bt, "#0 "));
     try #expect(contains(bt, "debuggee_two"));
