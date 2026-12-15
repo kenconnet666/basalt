@@ -1451,28 +1451,6 @@ static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试�
 // 弱定义而不是弱引用：Mach-O 的链接器不收没定义的弱引用（ELF、COFF 也都认弱定义）
 [[gnu::weak]] void bs_co_after_panic(void) {}
 
-// 有调试器挂着（basalt test --debug、编辑器里调试）：panic 和 #expect 失败时停在那里，调用栈就是出事的地方
-static bool bs_debugger_attached(void) {
-#ifdef _WIN32
-    return IsDebuggerPresent();
-#else
-    FILE *f = fopen("/proc/self/status", "r");
-    if (!f) return false;
-    char line[256];
-    int tracer = 0;
-    while (fgets(line, sizeof line, f))
-        if (sscanf(line, "TracerPid: %d", &tracer) == 1) break;
-    fclose(f);
-    return tracer != 0;
-#endif
-}
-
-// 不内联：停下时第 0 帧就是它（一看就知道是 basalt 停的），往上一帧是 panic / #expect，再往上是出事的 .bsl 行
-[[gnu::noinline]] void bs_stop_in_debugger(void) {
-    if (bs_debugger_attached()) __builtin_debugtrap();
-    __asm__ volatile("");
-}
-
 // 覆盖率的数据：profile 运行时（-fprofile-instr-generate）的强定义盖掉这个空的。它平时在 atexit 里写，panic 不跑 atexit，自己写
 [[gnu::weak]] int __llvm_profile_write_file(void) { return 0; }
 
@@ -1503,9 +1481,7 @@ void bs_panic(const char *msg, const char *file, int line) {
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
 // std.diag.runner 导出 bs_test_main，负责筛选、并行调度、按先后报告结果、JSON 事件和语料。
-// 测试分配和输出捕获由 std.diag.runtime 管理。这里只保留调试器检测和非局部返回边界。
-
-bool bs_debugger_present(void) { return bs_debugger_attached(); }
+// 测试分配和输出捕获由 std.diag.runtime 管理，调试器检测归 std.sys。这里只保留非局部返回边界。
 
 // 只有保存跳转点的这层能接住 panic。正常返回的错误写进 *err。
 bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err) {

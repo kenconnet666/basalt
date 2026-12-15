@@ -4,6 +4,14 @@ import .output.{Buffer};
 import .trace;
 import .coro;
 
+extern fn bs_debugger_present() bool;
+
+// 断点留在有名字的独立函数内，调用栈可以回到 panic 或断言失败的位置。
+@inline(.never)
+export fn bs_stop_in_debugger() void {
+    if (bs_debugger_present()) #breakpoint();
+}
+
 extern fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn;
 
 pub fn report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {

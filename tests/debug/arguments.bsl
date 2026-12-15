@@ -4,10 +4,19 @@ import std.thread;
 import std.io;
 import std.core.mem;
 
+extern fn bs_debugger_present() bool;
+extern fn bs_stop_in_debugger() void;
+
 pub fn main() !void {
     const a = mem.c_allocator();
     var args = try process.args(a);
     defer args.deinit(a);
+    if (args.list.len == 2 and args.list[1] == "debugging") {
+        const present = bs_debugger_present();
+        bs_stop_in_debugger();
+        if (present) process.exit(42);
+        return;
+    }
     if (args.list.len == 2 and args.list[1] == "wait") {
         io.println("ready");
         try io.stdout().flush();

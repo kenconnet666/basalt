@@ -2,6 +2,11 @@
 // 这里在分配器和错误报告准备好之前执行，只依赖 builtin 和平台 ABI。
 import builtin;
 import .pages;
+import .debugging;
+
+export fn bs_debugger_present() bool {
+    return debugging.attached();
+}
 
 const fixed_seed: u64 = 0x2d358dccaa6c78a5;
 const step: u64 = 0x9e3779b97f4a7c15;

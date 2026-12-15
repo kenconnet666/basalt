@@ -140,14 +140,14 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 反向查询 | `bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | —/— | —/— | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试调度 | `bs_test_call` | —/— | —/— | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |
-| 测试边界 | `bs_test_invoke`、`bs_debugger_present` | —/— | —/— | `diag.runner` → C，捕获 panic、调试器存在时串行执行 |
+| 测试边界 | `bs_test_invoke` | —/— | —/— | `diag.runner` → C，捕获 panic |
 | 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | D/D | D/D | `diag.runner`、`io` → `diag.runtime.streams`，线程局部捕获优先于进程接收器，释放返回的缓冲 |
 | 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | D/D | D/D | `io`、诊断 → `diag.runtime.streams`，错误输出先刷新标准输出 |
 | 输出状态 | `bs_output_redirected` | D/D | D/D | C 的可变参数诊断 → `diag.runtime.streams`，没有捕获和回调时直接走系统 stdio |
 | 标准输入 | `bs_read_stdin` | D/D | D/D | `io`，Windows 通过 `_read` 按二进制读，POSIX 复用 `read_retry` 处理信号中断 |
 | 目标能力 | `bs_cpu_has_arm` | —/— | —/— | ARM 特性内建 → C，x86_64 自举不能覆盖 ARM 目标的分派 |
 | 模糊测试 | `bs_fuzz_init`、`bs_fuzz_one` | —/— | —/— | C 初始化进程并把 panic 交给 libFuzzer，`diag.fuzz` 逐份输入重置错误状态、检查泄漏 |
-| 断言停点 | `bs_stop_in_debugger` | —/— | U/U | `diag.expect` → C，断言失败时停下，当前编译器额外引用 |
+| 调试会话 | `bs_debugger_present`、`bs_stop_in_debugger` | D/D | D/D | `diag.runner`、`diag.expect` 和 C panic → `sys.debugging` 与 `diag.runtime`，调试时串行执行测试，断言或 panic 触发停点 |
 | 断言 | `bs_expect`、`bs_expect_i64`、`bs_expect_u64`、`bs_expect_f64`、`bs_expect_bool`、`bs_expect_str`、`bs_expect_ptr`、`bs_expect_error_cmp`、`bs_expect_error` | —/— | D/D | 生成的断言 → `diag.expect`，当前编译器额外定义，输出和错误号共用同一 ABI |
 | POSIX 文件 | `bs_stat_path`、`bs_touch_path`、`bs_dir_open`、`bs_dir_next`、`bs_dir_close`、`bs_mmap`、`bs_pread`、`bs_pwrite` | D/D | D/D | `sys.posix`、`sys.pages`，文件元数据、目录流、映射和偏移读写，保留 errno |
 | 睡眠 | `bs_sleep_ns` | D/D | D/D | `thread`、`io` → `sys.posix`，按剩余时长重试 |

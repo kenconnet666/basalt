@@ -70,7 +70,7 @@ def check(what, text, pattern):
             print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
-def native(basalt, hello, clang):
+def native(basalt, hello, clang, probe):
     def session(args, script, expected=0):
         r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
                            text=True, encoding='utf-8', errors='replace', timeout=60)
@@ -89,6 +89,10 @@ def native(basalt, hello, clang):
     session(['--exe', hello, '--batch'], 'b no_such_function\nc\n', 1)
     session(['tests/debug/arguments.bsl', '--batch', '--', '', 'a b', 'x"y', 'end \\', '中文'], 'c\n', 37)
     print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
+    subprocess.run([probe, 'debugging'], cwd=ROOT, check=True, timeout=15)
+    out = session(['--batch', '--exe', probe, '--', 'debugging'], 'c\nbt\nc\n', 42)
+    check('独立运行时跳过停点，调试时停在运行时、显示调用者并能继续', out,
+          r'#0 .*bs_stop_in_debugger.*arguments\.bsl:.*exited with code 42')
 
     # 优化后的 C 参数用寄存器传递。Apple 的叶函数也保留帧记录，供跨库回溯。
     common = [clang, '-g', '-O1', '-fno-omit-frame-pointer']
@@ -255,9 +259,10 @@ def main():
         if not env.get('dap'):
             sys.exit('native debugger missing from basalt env')
         before = failed
-        native(basalt, hello, env['clang'])
+        probe = build(basalt, 'tests/debug/arguments.bsl')
+        native(basalt, hello, env['clang'], probe)
         dap(basalt, hello)
-        dap(basalt, build(basalt, 'tests/debug/arguments.bsl'), interrupt=True)
+        dap(basalt, probe, interrupt=True)
         suite = 'CLI, DAP and shared library'
         status = 'passed' if failed == before else 'failed'
         print(f"native debugger: {env['target']} {suite} tests {status}")

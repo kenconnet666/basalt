@@ -404,7 +404,10 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                         return .{ .breakpoint = bp.id };
                     }
                     if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
-                    d.pending_exception = true;
+                    // 程序自己的 int3（#breakpoint、断言、panic）已停过，继续时由调试器确认。
+                    // 同一异常码也能由 RaiseException 发出，不能吞掉程序自己的异常处理。
+                    var op: [1]u8 = undefined;
+                    d.pending_exception = !(first_chance and mem_read(d, addr, &op) and op[0] == 0xcc);
                     return .{ .exception = .{ .code, .address = addr, .first_chance } };
                 }
                 if (code == exc_single_step) {
