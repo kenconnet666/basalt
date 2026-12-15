@@ -69,7 +69,18 @@ pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
     var w: [32768]u16 = undefined;
     const n = GetCurrentDirectoryW(w.len as u32, &w);
     if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
-    return utf8_of(a, w[0..n]);
+    var long: [1024]u16 = undefined;
+    return utf8_of(a, long_form(w[0..n], &long));
+}
+
+// 8.3 的短名字（C:\Users\LIONHE~1\…：用户名长过 8 个字符时 TEMP 默认就是这样，GitHub 的 Windows 机器也是）换成长名字：
+// 装了文件过滤驱动（杀毒软件）时短名字的每次文件操作都要逐级展开（2026-12-14 量的：一次多 2.5～3.5 ms），之后拼出来的路径都跟着吃亏。
+// 没有 ~ 的原样（不多一次系统调用），展开不了也原样。w 后面要有 0（GetCurrentDirectoryW / GetTempPathW 写好的）
+fn long_form(w: []u16, out: *[1024]u16) []const u16 {
+    if (!w.contains('~')) return w;
+    const n = GetLongPathNameW(w.ptr, out, out.len as u32);
+    if (n == 0 or n >= out.len) return w;
+    return out[0..n];
 }
 
 pub fn os_set_cwd(path: []const u8) ProcessError!void {
@@ -80,13 +91,15 @@ pub fn os_set_cwd(path: []const u8) ProcessError!void {
     if (SetCurrentDirectoryW(w.items.ptr) == 0) return error.not_found;
 }
 
-// GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后），去掉结尾的 \
+// GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后），短名字换成长名字（long_form），去掉结尾的 \
 pub fn os_temp_dir(a: mem.Allocator) mem.Error![]u8 {
     var w: [261]u16 = undefined;
-    var n = GetTempPathW(w.len as u32, &w);
+    const n = GetTempPathW(w.len as u32, &w);
     if (n == 0 or n >= w.len) return mem.dupe(a, u8, ".");
-    if (n > 1 and (w[n - 1] == '\\' or w[n - 1] == '/')) n -= 1;
-    return utf8_of(a, w[0..n]);
+    var long: [1024]u16 = undefined;
+    var p = long_form(w[0..n], &long);
+    if (p.len > 1 and (p[^1] == '\\' or p[^1] == '/')) p = p[0 .. p.len - 1];
+    return utf8_of(a, p);
 }
 
 pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
@@ -418,4 +431,5 @@ extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, ds
 extern fn GetCommandLineW() [*]const u16;
 extern fn GetCurrentDirectoryW(size: u32, buf: [*]u16) u32;
 extern fn GetTempPathW(size: u32, buf: [*]u16) u32;
+extern fn GetLongPathNameW(short: [*]const u16, long: [*]u16, len: u32) u32;
 extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;

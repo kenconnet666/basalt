@@ -118,7 +118,9 @@ pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
     var wt: WidePath = undefined;
     const a = try wide_path(from, &wf);
     const b = try wide_path(to, &wt);
-    if (MoveFileExW(a, b, 1 | 8) == 0) return win_error(); // REPLACE_EXISTING | WRITE_THROUGH
+    // REPLACE_EXISTING（同 Rust 的 fs::rename、C 版的 os_rename）。不加 WRITE_THROUGH：它等改名落到磁盘才返回，一次几十毫秒
+    // （2026-12-14 量的：编译器把每个模块的目标文件换进缓存时一个多 40 ms）；POSIX 的 rename 也不刷盘，要落盘的另外 sync
+    if (MoveFileExW(a, b, 1) == 0) return win_error();
 }
 
 pub fn os_make_dir_path(path: []const u8) FsError!void {
