@@ -2,6 +2,7 @@
 // #output: diagnostics ok
 // 用同一条调用指令的返回地址验证 panic 保留各帧、崩溃报告合并重复帧。
 // 回调内再次查符号，写出帧时若仍持有符号锁，这里会死锁。
+import builtin;
 import std.core.mem;
 import std.io;
 
@@ -11,6 +12,7 @@ extern fn bs_print_frames(pcs: [*]const usize, count: u32, expand_inline: bool) 
 extern fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32;
 const FrameInfo = struct { func: [256]u8, file: [512]u8, line: i32 };
 extern fn bs_symbolize(pc: *const anyopaque, out: *FrameInfo) void;
+extern fn bs_symbolize_frames(pc: *const anyopaque, out: [*]FrameInfo, max: u32) u32;
 
 var bytes: [8192]u8 = undefined;
 var used: usize = 0;
@@ -28,6 +30,37 @@ fn sink(context: ?*anyopaque, fd: i32, p: [*]const u8, n: usize) void {
     }
     mem.copy(bytes[used .. used + n], p[0..n]);
     used += n;
+}
+
+inline fn inner() usize {
+    var pc: [1]usize = undefined;
+    if (bs_capture_stack(&pc, 1, 0) == 0) return 0;
+    return pc[0];
+}
+
+inline fn middle() usize {
+    return inner();
+}
+
+@inline(.never)
+fn verify_inline() !void {
+    const addr = middle();
+    if (addr == 0) return error.no_frame;
+    const pc = #ptr_from_int(*const anyopaque, addr);
+    var frames = #zero([4]FrameInfo);
+    for (0..4) |cap| {
+        frames[cap].line = -1;
+        const n = bs_symbolize_frames(pc, &frames, cap as u32);
+        if (n > cap or frames[cap].line != -1 or (cap > 0 and n == 0)) return error.frame_limit;
+        // Linux x64 的自研 DWARF 读取器能区分三层。平台后备只保证返回一层。
+        if (builtin.os == .linux and builtin.arch == "x86_64" and builtin.libc == "glibc") {
+            if (n != cap) return error.inline_count;
+            const names = [_][]const u8{ ".inner", ".middle", ".verify_inline" };
+            for (0..n) |i| {
+                if (frames[i].line <= 0 or !frames[i].func[0..].contains(names[i])) return error.inline_order;
+            }
+        }
+    }
 }
 
 @inline(.never)
@@ -59,6 +92,7 @@ fn verify() !void {
 }
 
 pub fn main() !void {
+    try verify_inline();
     try verify();
     io.println("diagnostics ok");
 }

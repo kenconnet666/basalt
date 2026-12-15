@@ -154,22 +154,6 @@ static void bs_symbolize_raw(void *pc, BsFrameInfo *out) {
 #endif
 
 // 调试信息里的路径是绝对的（CodeView 拼上了目录）：在当前目录下面的显示成相对的，同 panic 报的位置（编译时怎么写就怎么显示）
-// 一个返回地址 → 函数、文件、行（文件在当前目录下的写成相对的）；拿着符号化的锁
-#ifdef BS_SYM_BSL
-// basalt 写的符号化（std.diag.sym.rt；编译器在 PE + PDB、ELF + DWARF 的目标上读进来并带 -DBS_SYM_BSL=1）：idx 是内联展开的第几层（0 最里面），
-// 返回有几层、0 是没查到
-extern uint32_t bs_sym_lookup(uintptr_t pc, uint32_t idx, char *func, size_t func_cap, char *file, size_t file_cap, int32_t *line);
-
-static uint32_t bs_sym_bsl(void *pc, uint32_t idx, BsFrameInfo *out) {
-    int32_t line = 0;
-    uint32_t n = bs_sym_lookup((uintptr_t)pc, idx, out->func, sizeof out->func, out->file, sizeof out->file, &line);
-    if (!n) return 0;
-    out->line = line;
-    for (char *c = out->file; *c; c++) // 斜杠统一成 /：两个平台打出来一样
-        if (*c == '\\') *c = '/';
-    return n;
-}
-#endif
 
 static void bs_trim_cwd(BsFrameInfo *out) {
     static char cwd[512];
@@ -192,22 +176,18 @@ static void bs_trim_cwd(BsFrameInfo *out) {
     if (same && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
 
-// 内联层按从内到外的顺序填入，第一层查询同时返回总数。调用方在释放锁后才写日志。
+// 自研读取器一次填好所有内联层。平台后备只给第一层，调用方解锁后再写日志。
 uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
     if (!max) return 0;
     bs_sym_acquire();
-    uint32_t n = 1;
+    uint32_t n = 0;
 #ifdef BS_SYM_BSL
-    out[0] = (BsFrameInfo){ .func = "?" };
-    uint32_t total = bs_sym_bsl(pc, 0, out);
-    if (!total) bs_symbolize_raw(pc, out);
-    for (; n < total && n < max; n++) {
-        out[n] = (BsFrameInfo){ .func = "?" };
-        if (!bs_sym_bsl(pc, n, &out[n])) break;
-    }
-#else
-    bs_symbolize_raw(pc, out);
+    n = bs_sym_lookup_frames((uintptr_t)pc, out, max);
 #endif
+    if (!n) {
+        bs_symbolize_raw(pc, out);
+        n = 1;
+    }
     for (uint32_t i = 0; i < n; i++) bs_trim_cwd(&out[i]);
     bs_sym_release();
     return n;

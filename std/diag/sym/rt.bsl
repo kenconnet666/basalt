@@ -1,11 +1,12 @@
 // 给 C 运行时（runtime/basalt_rt.c）调的符号化入口：panic 的调用栈、崩溃报告、分配器泄漏的位置。
 // 编译器在能符号化的目标上（Windows 的 PE + PDB、Linux / 安卓的 ELF + DWARF）总把这个模块读进来；
-// 运行时那边把它当可选的（弱引用）：没有它、或者查不到，退回运行时自带的 DbgHelp / libbacktrace。
+// 运行时用 BS_SYM_BSL 选择自研查询；没有它或查不到时退回 DbgHelp / libbacktrace。
 // 调用方自己加锁（运行时的 bs_sym_lock）：这里的全局状态不是线程安全的。
 
 import std.core.mem;
 import std.core.collections.{List};
 import .frame.{Frame};
+import std.diag.runtime.frames.{FrameInfo};
 import .symbolizer.{Symbolizer};
 
 var global: ?Symbolizer = null;
@@ -18,17 +19,43 @@ fn put(dst: [*]u8, cap: usize, s: []const u8) void {
     dst[n] = 0;
 }
 
-// 返回地址 pc 对应几层帧（内联的函数每层一帧，最里面的是 0）；idx 那一层的函数、文件、行拷进缓冲区。查不到是 0
-export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32) u32 {
+// 调用方持有符号锁，帧表和字符串都只活到本次查询的 arena 释放。
+fn lookup(a: mem.Allocator, pc: usize) []const Frame {
     if (global == null) global = Symbolizer.init(mem.c_allocator());
+    var frames: List(Frame) = .{};
+    if (!global.?.lookup(a, pc, &frames)) return &.{};
+    return frames.items;
+}
+
+// 一次读取该地址的全部内联层，最内层在前。返回实际写入数，零表示需要平台后备。
+export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
+    if (max == 0) return 0;
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
-    const a = arena.allocator();
-    var frames: List(Frame) = .{};
-    defer frames.deinit(a);
-    if (!global.?.lookup(a, pc, &frames) or frames.items.len == 0) return 0;
-    const n = frames.items.len as u32;
-    const f = frames.items[#min(idx, n - 1)];
+    const frames = lookup(arena.allocator(), pc);
+    const n = #min(frames.len, max as usize);
+    for (frames[0..n], 0..) |f, i| {
+        const dst = &out[i];
+        dst.* = #zero(FrameInfo);
+        put(&dst.func, dst.func.len, f.func);
+        put(&dst.file, dst.file.len, f.file);
+        for (dst.file[0..]) |*ch| {
+            if (ch.* == 0) break;
+            if (ch.* == '\\') ch.* = '/';
+        }
+        dst.line = f.line as i32;
+    }
+    return n as u32;
+}
+
+// 旧的按层查询入口保留原始路径和总层数。idx 超过末尾时取最外层。
+export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32) u32 {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const frames = lookup(arena.allocator(), pc);
+    if (frames.len == 0) return 0;
+    const n = frames.len as u32;
+    const f = frames[#min(idx, n - 1)];
     put(func, func_cap, f.func);
     put(file, file_cap, f.file);
     line.* = f.line as i32;

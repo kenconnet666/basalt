@@ -54,6 +54,9 @@ typedef struct BsFrameInfo {
 } BsFrameInfo;
 uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip); // std.diag.runtime.frames 实现，skip 从调用者算起
 void bs_symbolize(void *pc, BsFrameInfo *out);
+#ifdef BS_SYM_BSL
+uint32_t bs_sym_lookup_frames(uintptr_t pc, BsFrameInfo *out, uint32_t max); // 调用者持有符号锁
+#endif
 uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max); // 最多 max 层，最内层在前
 void bs_panic_header(const char *msg, const char *file, int line);
 void bs_crash_header(const char *what, const char *test);
