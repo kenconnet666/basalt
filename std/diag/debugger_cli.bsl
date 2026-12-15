@@ -20,7 +20,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import .debugger.{Debugger, DebugError, Event, Reg};
+import .debugger.{Debugger, DebugError, Event, Reg, LocalValue};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 
@@ -28,6 +28,7 @@ pub const Cli = struct {
     a: mem.Allocator,
     d: *Debugger,
     exit_code: ?u32 = null,
+    frame: usize = 0,
     out: List(u8) = .{}, // 最近一条命令的输出（下一条命令开头清掉）
 
     pub fn init(a: mem.Allocator, d: *Debugger) Cli {
@@ -61,7 +62,7 @@ pub const Cli = struct {
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
-            self.putf("bt (where)   locals (l)   print NAME (p)   watch NAME   threads   thread TID   reg NAME");
+            self.putf("bt (where)   frame N   locals (l)   print NAME (p)   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
             for (self.d.bps.items) |b| self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
             for (self.d.watches.items) |w| self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch "");
@@ -102,6 +103,15 @@ pub const Cli = struct {
             self.report(t, self.d.step_out(t));
         } else if (cmd == "bt" or cmd == "where") {
             self.cmd_bt(t);
+        } else if (cmd == "frame") {
+            const n = fmt.parse_int(usize, arg, 10) catch 128;
+            const frames = self.d.stack(t, 128) catch &.{};
+            if (n >= frames.len) {
+                self.putf("error: no such frame (use bt)");
+            } else {
+                self.frame = n;
+                self.show_frame(t, n, frames[n].source_pc(n));
+            }
         } else if (cmd == "locals" or cmd == "l") {
             self.cmd_locals(t, "");
         } else if (cmd == "print" or cmd == "p") {
@@ -110,7 +120,10 @@ pub const Cli = struct {
             self.cmd_threads(t);
         } else if (cmd == "thread") {
             const tid = fmt.parse_int(u32, arg, 10) catch 0;
-            if (self.d.select_thread(tid)) |_| self.putf("ok") else |_| self.putf("error: no such thread");
+            if (self.d.select_thread(tid)) |_| {
+                self.frame = 0;
+                self.putf("ok");
+            } else |_| self.putf("error: no such thread");
         } else if (cmd == "reg") {
             self.cmd_reg(t, arg);
         } else if (cmd == "watch") {
@@ -153,6 +166,7 @@ pub const Cli = struct {
             self.putf("error: the program can't continue");
             return;
         };
+        self.frame = 0;
         switch (ev) {
             .breakpoint => |id| self.put(fmt.alloc_print(t, $"breakpoint {id}, ") catch ""),
             .watchpoint => |id| self.put(fmt.alloc_print(t, $"watchpoint {id}, ") catch ""),
@@ -181,23 +195,23 @@ pub const Cli = struct {
     }
 
     fn cmd_bt(self: *Cli, t: mem.Allocator) void {
-        const frames = self.d.backtrace(t, 32) catch {
+        const frames = self.d.stack(t, 128) catch {
             self.putf("error: can't unwind the stack");
             return;
         };
-        for (frames, 0..) |pc, i| {
-            // 第 0 帧是现在的位置，往上是返回地址：往前一个字节查才落在调用的那一行
-            const f = self.d.locate(t, if (i == 0) pc else pc - 1);
-            if (f) |fr| {
-                self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}") catch "");
-            } else {
-                self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}") catch "");
-            }
+        for (frames, 0..) |f, i| self.show_frame(t, i, f.source_pc(i));
+    }
+
+    fn show_frame(self: *Cli, t: mem.Allocator, i: usize, pc: u64) void {
+        if (self.d.locate(t, pc)) |fr| {
+            self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}") catch "");
+        } else {
+            self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}") catch "");
         }
     }
 
     fn cmd_locals(self: *Cli, t: mem.Allocator, name: []const u8) void {
-        const vars = self.d.locals(t) catch {
+        const vars = self.selected_locals(t) catch {
             self.putf("error: no locals here");
             return;
         };
@@ -207,6 +221,13 @@ pub const Cli = struct {
             self.putf(fmt.alloc_print(t, $"{kind} {v.name}: {v.type_name} = {v.text}") catch "");
         }
         if (self.out.items.len == 0) self.putf(if (name.len != 0) "error: no such local" else "no locals here");
+    }
+
+    fn selected_locals(self: *Cli, t: mem.Allocator) DebugError![]LocalValue {
+        if (self.frame == 0) return self.d.locals(t);
+        const frames = try self.d.stack(t, self.frame + 1);
+        if (self.frame >= frames.len) return error.not_found;
+        return self.d.locals_at(t, frames[self.frame], self.frame);
     }
 
     fn cmd_threads(self: *Cli, t: mem.Allocator) void {
@@ -232,7 +253,7 @@ pub const Cli = struct {
 
     // 盯住一个局部变量（按名字找它此刻的地址）：4 字节或 8 字节，按它的类型的大小
     fn cmd_watch(self: *Cli, t: mem.Allocator, arg: []const u8) void {
-        const vars = self.d.locals(t) catch {
+        const vars = self.selected_locals(t) catch {
             self.putf("error: no locals here");
             return;
         };

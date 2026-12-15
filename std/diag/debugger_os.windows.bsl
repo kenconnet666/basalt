@@ -458,7 +458,7 @@ fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
     return mem_read(d, addr, buf);
 }
 
-pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
     // 读新出现的模块的异常表
     while (d.mods.items.len < d.module_bases.items.len) {
         const base = d.module_bases.items[d.mods.items.len];
@@ -468,18 +468,18 @@ pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64
     }
     var regs = try os_regs(d);
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
-    var out: List(u64) = .{};
+    var out: List(StackFrame) = .{};
     errdefer out.deinit(a);
     while (out.items.len < max) {
-        out.push(a, regs.rip) catch return error.out_of_memory;
+        out.push(a, .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] }) catch return error.out_of_memory;
+        if (out.items.len == max) break;
         if (!unwind.step(d.mods.items, m, &regs)) break;
     }
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
-pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64) DebugError![]LocalValue {
     if (d.image == null or d.pdb == null) return error.no_symbols;
-    const pc_now = try d.pc();
     if (pc_now < d.base) return error.not_found;
     const spot = d.image.?.locate(#trunc(u32, pc_now - d.base)) orelse return error.not_found;
     const db = &d.pdb.?;
@@ -487,12 +487,11 @@ pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
     var vals: List(LocalValue) = .{};
     for (found.items) |l| {
         const base_kind = if (l.is_param) found.param_base else found.local_base;
-        const base_reg: Reg = switch (base_kind) {
-            1 => .rsp,
-            2 => .rbp,
+        const base = switch (base_kind) {
+            1 => rsp,
+            2 => rbp,
             else => return error.not_found, // 帧寄存器是 R13 或者没有：这一版不认
         };
-        const base = try d.reg(base_reg);
         const addr = base +% #bit_cast(u64, l.offset as i64);
         const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
         const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";

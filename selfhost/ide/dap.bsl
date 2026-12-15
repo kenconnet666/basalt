@@ -137,6 +137,7 @@ const Wire = struct {
     }
 };
 
+const SavedFrame = struct { tid: u32, index: usize, state: debugger.StackFrame };
 const Binding = struct { file: []const u8, id: u32 };
 
 const Session = struct {
@@ -150,6 +151,7 @@ const Session = struct {
     control: *Control,
     stopped: bool = false,
     frame_base: u32 = 1,
+    saved_frames: List(SavedFrame) = .{},
 
     fn close(self: *Session) void {
         if (self.target) |*d| d.deinit();
@@ -157,6 +159,7 @@ const Session = struct {
         if (self.reader) |*t| t.join();
         self.reader = null;
         self.bindings.deinit(self.a);
+        self.saved_frames.deinit(self.a);
     }
 
     fn launch(self: *Session, req: Request, args: Arguments) void {
@@ -236,20 +239,30 @@ const Session = struct {
         self.wire.reply(req, .{ .breakpoints = result });
     }
 
+    // 同一次暂停里翻页、刷新调用栈都用同一个编号。继续后丢掉快照，旧编号不能指到新变量。
+    fn save_frame(self: *Session, tid: u32, index: usize, state: debugger.StackFrame) u32 {
+        for (self.saved_frames.items, 0..) |f, i| {
+            if (f.tid == tid and f.index == index) return self.frame_base + #trunc(u32, i);
+        }
+        const id = self.frame_base + #trunc(u32, self.saved_frames.items.len);
+        self.saved_frames.push(self.a, .{ .tid, .index, .state }).!;
+        return id;
+    }
+
     fn stack_trace(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const saved = d.tid;
         defer d.tid = saved;
         d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); return; };
-        const pcs = d.backtrace(t, 128) catch { w.fail(req, "cannot read this thread"); return; };
+        const pcs = d.stack(t, 128) catch { w.fail(req, "cannot read this thread"); return; };
         const start = #min(args.start_frame, pcs.len);
         const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
         const frames = mem.alloc(t, Frame, count).!;
         for (frames, start..) |*f, i| {
-            const pc = pcs[i];
+            const pc = pcs[i].pc;
             const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
-            f.* = .{ .id = if (i == 0) args.thread_id else self.frame_base + #trunc(u32, i), .name = addr, .instruction_pointer_reference = addr };
-            if (d.locate(t, if (i == 0 or pc == 0) pc else pc - 1)) |loc| {
+            f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
+            if (d.locate(t, pcs[i].source_pc(i))) |loc| {
                 if (loc.func.len > 0) f.name = loc.func;
                 if (loc.file.len != 0 and loc.line > 0) {
                     f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
@@ -263,16 +276,23 @@ const Session = struct {
 
     fn inspect(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
-        const id = if (req.command == "variables") args.variables_reference else args.frame_id orelse d.event_tid;
-        const saved = d.tid;
-        defer d.tid = saved;
-        d.select_thread(id) catch {
-            if (req.command == "scopes") { w.reply(req, .{ .scopes = &.{} }); return; }
-            w.fail(req, "locals are only available in the top frame");
+        const id = if (req.command == "variables") args.variables_reference else args.frame_id orelse 0;
+        var frame: ?SavedFrame = null;
+        if (id != 0 or req.command != "evaluate") {
+            if (id < self.frame_base or (id - self.frame_base) as usize >= self.saved_frames.items.len) {
+                w.fail(req, "invalid or expired stack frame");
+                return;
+            }
+            frame = self.saved_frames.items[(id - self.frame_base) as usize];
+        }
+        if (req.command == "scopes") {
+            w.reply(req, .{ .scopes = &.{.{ .name = "Locals", .variables_reference = id }} });
+            return;
+        }
+        const locals = (if (frame) |f| d.locals_at(t, f.state, f.index) else d.locals(t)) catch {
+            w.fail(req, "cannot read locals here");
             return;
         };
-        if (req.command == "scopes") { w.reply(req, .{ .scopes = &.{.{ .name = "Locals", .variables_reference = id }} }); return; }
-        const locals = d.locals(t) catch { w.fail(req, "cannot read locals here"); return; };
         const vars = mem.alloc(t, Variable, locals.len).!;
         for (locals, 0..) |v, i| {
             vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name };
@@ -287,6 +307,8 @@ const Session = struct {
 
     fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
         const w = &self.wire;
+        self.frame_base += #trunc(u32, self.saved_frames.items.len);
+        self.saved_frames.clear();
         self.stopped = false;
         const ctrl = self.control;
         if (ctrl.closing) return;
@@ -461,7 +483,7 @@ pub fn run(a: mem.Allocator) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     var control = Control{};
-    var session = Session{ .a = arena.allocator(), .control = &control, .frame_base = 0x40000000 };
+    var session = Session{ .a = arena.allocator(), .control = &control };
     var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch return 1;
     defer owner.join();
     defer control.shutdown(&session);

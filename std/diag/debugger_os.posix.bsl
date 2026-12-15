@@ -540,18 +540,19 @@ fn load_eh(d: *Debugger) void {
 }
 
 // 调用栈：先按 .eh_frame 的 CFI 展开（穿过没有帧指针的 libc）；某一层没有 CFI 的退回帧指针链（第一层还处理函数入口、push rbp 之后、ret 这几个帧指针还没建好的位置）
-pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
+pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
     if (posix.darwin) return error.unsupported;
     if (!d.eh_loaded) load_eh(d);
     var raw: [27]u64 = undefined;
     try get_regs(d, &raw);
     var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
-    var out: List(u64) = .{};
+    var out: List(StackFrame) = .{};
     errdefer out.deinit(a);
     var first = true;
     while (out.items.len < max) {
-        out.push(a, regs.rip) catch return error.out_of_memory;
+        out.push(a, .{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp }) catch return error.out_of_memory;
+        if (out.items.len == max) break;
         var ok = false;
         const probe = if (first) regs.rip else regs.rip - 1;
         for (d.eh_mods.items) |em| {
@@ -604,13 +605,12 @@ pub fn os_fields(d: *Debugger, out: mem.Allocator, ti: u32) DebugError![]Field {
 }
 
 // 局部变量：DWARF 的变量 DIE，位置是 DW_OP_fbreg N，函数的帧基址在我们的编译器里是 DW_OP_reg6（rbp），所以地址是 rbp + N
-pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64) DebugError![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    const pc_now = try d.pc();
     if (pc_now < d.elf_base) return error.not_found;
     const vars = d.dwarf.?.locals_at(out, pc_now - d.elf_base) catch return error.no_symbols;
-    const rbp = try d.reg(.rbp);
+    _ = rsp;
     var vals: List(LocalValue) = .{};
     for (vars) |v| {
         const addr = rbp +% #bit_cast(u64, v.fbreg);

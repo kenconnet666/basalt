@@ -78,9 +78,10 @@ def native(basalt, hello):
             sys.exit(f'FAIL debug {args}: exit {r.returncode}, want {expected}\n{r.stdout}{r.stderr}')
         return r.stdout
 
-    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nbt\ndelete 1\nc')
+    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nbt\nframe 1\np total\nframe 0\np b\ndelete 1\nc')
     check('自研调试器的条件断点、形参和调用栈', out,
           r'breakpoint 1, .*hello\.bsl:5.*param b: i32 = 2.*#1 .*hello\.bsl:12.*exited with code 0')
+    check('命令行切回调用者并恢复当前帧', out, r'#1 .*hello\.bsl:12.*total: i32 = 1.*#0 .*hello\.bsl:5.*param b: i32 = 2')
     out = session(['--exe', hello], 'bad\nb hello.bsl:12\nc\nlocals\nq\n')
     check('交互时错误可恢复，行断点停在循环里', out, r'unknown command.*hello\.bsl:12.*total: i32 = 0')
     session(['--exe', hello], '')
@@ -178,6 +179,11 @@ def dap(basalt, hello, interrupt=False):
         request('continue', threadId=tid)
         assert event('stopped')['reason'] == 'breakpoint'
         assert request('evaluate', expression='b')['result'] == '2'
+        request('variables', ok=False, variablesReference=ref)
+        parent = request('stackTrace', threadId=tid, startFrame=1, levels=1)['stackFrames'][0]
+        assert parent['line'] == 12
+        assert request('evaluate', frameId=parent['id'], expression='total')['result'] == '1'
+        assert request('evaluate', frameId=parent['id'], expression='i')['result'] == '2'
         request('setFunctionBreakpoints', breakpoints=[])
         request('continue', threadId=tid)
         assert event('exited')['exitCode'] == 0

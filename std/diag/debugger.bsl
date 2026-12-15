@@ -52,6 +52,17 @@ pub const Event = union(enum) {
     exited: u32, // 退出码
 };
 
+// 栈展开时保留下定位变量需要的寄存器。上层帧的返回地址指向调用之后，查行号和变量作用域时退一字节。
+pub const StackFrame = struct {
+    pc: u64,
+    rsp: u64,
+    rbp: u64,
+
+    pub fn source_pc(self: StackFrame, index: usize) u64 {
+        return if (index == 0 or self.pc == 0) self.pc else self.pc - 1;
+    }
+};
+
 pub const Debugger = struct {
     a: mem.Allocator,
     // 平台的句柄（os 文件里填）
@@ -406,12 +417,25 @@ pub const Debugger = struct {
 
     // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）。Windows 按 .pdata 的展开信息走（穿过系统库）；Linux 按帧指针链走
     pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
-        return os_backtrace(self, a, max);
+        const frames = try self.stack(a, max);
+        defer mem.free(a, frames);
+        const pcs = mem.alloc(a, u64, frames.len) catch return error.out_of_memory;
+        for (frames, 0..) |f, i| pcs[i] = f.pc;
+        return pcs;
+    }
+
+    pub fn stack(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
+        return os_stack(self, a, max);
     }
 
     // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
-        return os_locals(self, out);
+        const regs = try os_regs(self);
+        return os_locals(self, out, regs.rip, regs.r[4], regs.r[5]);
+    }
+
+    pub fn locals_at(self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize) DebugError![]LocalValue {
+        return os_locals(self, out, frame.source_pc(index), frame.rsp, frame.rbp);
     }
 
     // 现在停在哪（函数、文件、行）
