@@ -1060,7 +1060,7 @@ pub const Program = struct {
                 self.fuzz_input = true;
                 _ = self.std_module("diag", "fuzz.bsl");
             }
-            // 解析到 async fn：把 std.heap 读进来（协程的帧从它要）
+            // async fn 和作为值的惰性查询：把 std.heap 读进来（协程的帧从它要）
             if (!self.frames and needs.frames) {
                 self.frames = true;
                 _ = self.std_module("heap", "index.bsl");
@@ -1690,6 +1690,26 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     try #expect(!p.frames and !p.fuzz_input);
     for (p.units.items) |u| {
         try #expect(!u.prefix.starts_with("std.heap") and u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
+    }
+}
+
+test "只有作为值的惰性查询才隐式引入协程帧" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-query-frames");
+    defer tmp.deinit();
+    const main = try tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    const sources = [_][]const u8{
+        "fn f(xs: []u32) void { for (from x in xs select x) |v| _ = v; }",
+        "fn f(xs: []u32) void { _ = from x in xs select x into count; }",
+        "fn f(xs: []u32) void { var g = from x in xs select x; g.deinit(); }",
+    };
+    for (sources, 0..) |src, i| {
+        try io.write_file(io.blocking(), main, src);
+        var p = Program.init(a);
+        defer p.deinit();
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        try #expect(p.frames == (i == 2));
     }
 }
 

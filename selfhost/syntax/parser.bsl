@@ -1611,7 +1611,12 @@ const Parser = struct {
                     self.keyword();
                     return self.container_type(.struct_, true);
                 }
-                if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) return self.query(start);
+                if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) {
+                    const result = self.query(start);
+                    // 只有作为值且没有 into 的查询会生成 co.Gen。for 直接遍历，不分配帧。
+                    if (result.data.query.into == .none) self.needs.frames = true;
+                    return result;
+                }
                 var name = self.cur_text();
                 _ = self.advance();
                 if (name.len >= 2 and name[0] == '`') name = name[1..^1];

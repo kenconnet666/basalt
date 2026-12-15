@@ -321,7 +321,7 @@ pub const ModuleNeeds = struct {
     math_ops: bool = false,
     contains: bool = false,
     hash: bool = false, // #hash 或 @derive(.hash)
-    frames: bool = false, // async fn
+    frames: bool = false, // async fn 和作为值的惰性查询
     fuzz_input: bool = false, // fuzz 块
 };
 
