@@ -89,7 +89,7 @@ def native(basalt, hello):
     print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
 
 
-def dap(basalt, hello):
+def dap(basalt, hello, interrupt=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -98,7 +98,7 @@ def dap(basalt, hello):
     received = 0
     output = []
 
-    def read():
+    def read(include_output=False):
         nonlocal received
         while True:
             header = p.stdout.readline()
@@ -108,7 +108,7 @@ def dap(basalt, hello):
             data = json.loads(p.stdout.read(size))
             received += 1
             assert data['seq'] == received, data
-            if data.get('event') != 'output':
+            if include_output or data.get('event') != 'output':
                 return data
             output.append(data['body']['output'])
 
@@ -130,6 +130,25 @@ def dap(basalt, hello):
 
     try:
         assert request('initialize', adapterID='basalt')['supportsConfigurationDoneRequest']
+        if interrupt:
+            request('launch', program=hello, cwd=ROOT, args=['wait'])
+            event('initialized')
+            request('configurationDone')
+            while 'ready' not in ''.join(output):
+                packet = read(True)
+                assert packet['event'] == 'output', packet
+                output.append(packet['body']['output'])
+            tid = request('threads')['threads'][0]['id']
+            request('setFunctionBreakpoints', breakpoints=[])
+            request('pause', threadId=tid)
+            stop = event('stopped')
+            assert stop['reason'] == 'pause', stop
+            request('continue', threadId=stop['threadId'])
+            request('disconnect')
+            event('terminated')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 在程序运行中改断点、暂停、继续和终止')
+            return
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
         src = {'path': os.path.join(ROOT, 'tests', 'debug', 'hello.bsl')}
@@ -190,6 +209,7 @@ def main():
     if platform.system() in ('Linux', 'Windows') and platform.machine().lower() in ('x86_64', 'amd64'):
         native(basalt, hello)
         dap(basalt, hello)
+        dap(basalt, build(basalt, 'tests/debug/arguments.bsl'), interrupt=True)
     t = lldb(tool, hello, 'hello', [
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',

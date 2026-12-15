@@ -156,7 +156,7 @@ pub const Cli = struct {
         switch (ev) {
             .breakpoint => |id| self.put(fmt.alloc_print(t, $"breakpoint {id}, ") catch ""),
             .watchpoint => |id| self.put(fmt.alloc_print(t, $"watchpoint {id}, ") catch ""),
-            .stepped => {},
+            .stepped, .paused => {},
             .exception => |x| {
                 self.put(fmt.alloc_print(t, $"exception 0x{x.code:x} at 0x{x.address:x}, ") catch "");
             },

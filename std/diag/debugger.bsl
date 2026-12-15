@@ -47,6 +47,7 @@ pub const Event = union(enum) {
     breakpoint: u32, // 断点的编号
     watchpoint: u32, // 观察点的编号（被盯的内存刚被写 / 读了，停在那条指令之后）
     stepped,
+    paused, // 调试器主动中断了运行
     exception: struct { code: u32, address: u64, first_chance: bool }, // 程序里的异常（访问违例……）
     exited: u32, // 退出码
 };
@@ -86,6 +87,7 @@ pub const Debugger = struct {
     pending_exception: bool = false, // 上一次停在程序的异常上：继续时交还给程序
     stepping_over: ?u32 = null, // 单步越过断点，越过后重新插回
     done: bool = false,
+    interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
     module_bases: List(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
     mods: List(unwind.Module) = .{}, // module_bases 里读过异常表的
 
@@ -252,6 +254,15 @@ pub const Debugger = struct {
     pub fn break_addr(self: *const Debugger, id: u32) ?u64 {
         for (self.bps.items) |b| if (b.id == id) return b.addr;
         return null;
+    }
+
+    // 唯一允许在等待事件时由另一个线程调用的操作，调用者在返回前要保证进程句柄有效。
+    pub fn interrupt(self: *Debugger) DebugError!void {
+        if (#atomic_cmpxchg(&self.interrupt_pending, 0, 1, .acq_rel, .acquire) != null) return;
+        if (!os_interrupt(self)) {
+            #atomic_store(&self.interrupt_pending, 0, .release);
+            return error.system_error;
+        }
     }
 
     // 运行到下一个断点、异常或者退出

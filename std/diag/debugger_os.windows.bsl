@@ -13,6 +13,7 @@ extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32
 extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *isize, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
 extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
+extern fn DebugBreakProcess(h: isize) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
 extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
 extern fn OpenThread(access: u32, inherit: i32, tid: u32) isize;
@@ -295,6 +296,10 @@ fn bp_at(d: *Debugger, addr: u64) ?usize {
     return null;
 }
 
+pub fn os_interrupt(d: *Debugger) bool {
+    return DebugBreakProcess(d.process) != 0;
+}
+
 // 继续（single 为真时只走一条指令）直到有要告诉调用方的事件
 pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.done) return error.bad_state;
@@ -337,7 +342,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
     while (true) {
         if (ContinueDebugEvent(d.pid, d.tid, status) == 0) return error.system_error;
         status = dbg_continue;
-        if (WaitForDebugEvent(&ev, 60000) == 0) return error.system_error;
+        if (WaitForDebugEvent(&ev, 0xffffffff) == 0) return error.system_error;
         d.tid = rd32(&ev, 8);
         switch (rd32(&ev, 0)) {
             ev_exit_process => {
@@ -362,6 +367,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                         d.at_bp = bp.id;
                         return .{ .breakpoint = bp.id };
                     }
+                    if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
                     d.pending_exception = true;
                     return .{ .exception = .{ .code, .address = addr, .first_chance } };
                 }

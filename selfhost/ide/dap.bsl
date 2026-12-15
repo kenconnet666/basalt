@@ -147,7 +147,7 @@ const Session = struct {
     bindings: List(Binding) = .{},
     entry: ?u32 = null,
     started: bool = false,
-    finished: bool = false,
+    control: *Control,
     stopped: bool = false,
     frame_base: u32 = 1,
 
@@ -288,12 +288,22 @@ const Session = struct {
     fn run_until_stop(self: *Session, t: mem.Allocator, d: *debugger.Debugger, cmd: []const u8, args: Arguments) void {
         const w = &self.wire;
         self.stopped = false;
-        const ev = (if (cmd == "continue" or cmd == "configurationDone") d.resume() else if (cmd == "stepOut") d.step_out(t) else if (args.granularity == "instruction") d.step() else if (cmd == "next") d.next_line(t) else d.step_line(t)) catch |e| {
+        const ctrl = self.control;
+        if (ctrl.closing) return;
+        ctrl.running = true;
+        ctrl.gate.unlock();
+        const result = (if (cmd == "continue" or cmd == "configurationDone") d.resume() else if (cmd == "stepOut") d.step_out(t) else if (args.granularity == "instruction") d.step() else if (cmd == "next") d.next_line(t) else d.step_line(t));
+        ctrl.gate.lock_raw();
+        ctrl.running = false;
+        if (ctrl.closing) return;
+        const ev = result catch |e| {
             w.event("output", .{ .category = "stderr", .output = fmt.alloc_print(t, $"debugger: {#error_name(e)}\n").! });
             self.close();
             w.event("terminated", .{});
             return;
         };
+        if (ctrl.adjust and ev == .paused) return;
+        ctrl.adjust = false;
         var stop = Body{ .thread_id = d.event_tid, .all_threads_stopped = false };
         switch (ev) {
             .exited => |code| {
@@ -316,6 +326,7 @@ const Session = struct {
             },
             .watchpoint => stop.reason = "data breakpoint",
             .stepped => stop.reason = "step",
+            .paused => stop.reason = "pause",
             .exception => |ex| {
                 stop.reason = "exception";
                 stop.description = fmt.alloc_print(t, $"exception 0x{ex.code:x} at 0x{ex.address:x}").!;
@@ -338,7 +349,6 @@ const Session = struct {
             self.close();
             w.reply(req, .{});
             if (live) w.event("terminated", .{});
-            self.finished = true;
             return;
         }
         const args = if (req.arguments) |raw| json.parse(Arguments, t, raw.text, .{ .case = .camel }) catch { w.fail(req, "invalid arguments"); return; } else Arguments{};
@@ -373,20 +383,96 @@ const Session = struct {
     }
 };
 
+// 操作系统要求创建进程、等事件和继续必须在同一线程。调试线程取走整帧后独占会话，
+// 只在阻塞等事件时放锁，输入线程仍能响应 pause、terminate、disconnect 和 EOF。
+const Control = struct {
+    gate: sync.Mutex = .{},
+    ready: sync.Condition = .{},
+    pending: ?[]u8 = null,
+    running: bool = false,
+    closing: bool = false,
+    adjust: bool = false,
+
+    fn submit(self: *Control, session: *Session, req: Request, body: []const u8) bool {
+        var g = self.gate.lock();
+        defer g.deinit();
+        while (self.pending != null) self.ready.wait(&g);
+        const stop = req.command == "disconnect" or req.command == "terminate";
+        if (self.running) {
+            const d = &session.target.?;
+            if (req.command == "threads") {
+                session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
+                return true;
+            }
+            const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
+            if (!stop and !adjust and req.command != "pause") {
+                session.wire.fail(req, "program is running");
+                return true;
+            }
+            d.interrupt() catch {
+                session.wire.fail(req, "cannot interrupt the program");
+                return true;
+            };
+            if (req.command == "pause") {
+                session.wire.reply(req, .{});
+                return true;
+            }
+            self.adjust = adjust;
+        }
+        self.closing = stop;
+        self.pending = mem.dupe(mem.c_allocator(), u8, body).!;
+        self.ready.signal();
+        return !stop;
+    }
+
+    fn shutdown(self: *Control, session: *Session) void {
+        var g = self.gate.lock();
+        defer g.deinit();
+        if (self.closing) return;
+        self.closing = true;
+        if (self.running) session.target.?.interrupt() catch {};
+        self.ready.signal();
+    }
+
+    fn serve(self: *Control, session: *Session) void {
+        var g = self.gate.lock();
+        defer g.deinit();
+        defer session.close();
+        while (true) {
+            while (self.pending == null and !self.closing) self.ready.wait(&g);
+            const body = self.pending orelse return;
+            self.pending = null;
+            self.ready.signal();
+            defer mem.free(mem.c_allocator(), body);
+            var scratch = mem.Arena.init(mem.c_allocator());
+            defer scratch.deinit();
+            const t = scratch.allocator();
+            const req = json.parse(Request, t, body, .{}).!;
+            const restart = self.adjust;
+            self.adjust = false;
+            session.dispatch(t, req);
+            if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.?, "continue", .{});
+            if (self.closing and self.pending == null) return;
+        }
+    }
+};
+
 pub fn run(a: mem.Allocator) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    var session = Session{ .a = arena.allocator(), .frame_base = 0x40000000 };
-    defer session.close();
+    var control = Control{};
+    var session = Session{ .a = arena.allocator(), .control = &control, .frame_base = 0x40000000 };
+    var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch return 1;
+    defer owner.join();
+    defer control.shutdown(&session);
     var input = framing.Reader{ .r = io.stdin() };
     defer input.deinit(a);
-    while (!session.finished) {
+    while (true) {
         var scratch = mem.Arena.init(a);
         defer scratch.deinit();
-        const t = scratch.allocator();
         const body = (input.next(a, .content_length) catch return 1) orelse break;
-        const req = json.parse(Request, t, body, .{}) catch return 1;
-        if (req.type_ == "request") session.dispatch(t, req);
+        const req = json.parse(Request, scratch.allocator(), body, .{}) catch return 1;
+        if (req.type_ == "request" and !control.submit(&session, req, body)) break;
     }
     return 0;
 }

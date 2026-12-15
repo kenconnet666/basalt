@@ -321,6 +321,11 @@ fn bp_at(d: *Debugger, addr: u64) ?usize {
     return null;
 }
 
+pub fn os_interrupt(d: *Debugger) bool {
+    if (posix.darwin) return false;
+    return kill(d.pid as i32, 19) == 0;
+}
+
 // 等子进程的下一次停下，翻成事件。single：这是单步请求之后
 fn wait_event(d: *Debugger, single: bool) DebugError!Event {
     var status: i32 = 0;
@@ -377,6 +382,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             }
         }
         d.tid = tid as u32; // 事件属于这个线程：之后读寄存器、继续都对着它
+        if (sig_here == 19 and #atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
         const sig = sig_here;
         var regs: [27]u64 = undefined;
         try get_regs(d, &regs);
