@@ -289,6 +289,7 @@ pub const Pdb = struct {
         defer mem.free(self.a, ms);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
         var items: List(Local) = .{};
+        defer items.deinit(out);
         var in_proc = false;
         var local_base: u8 = 0;
         var param_base: u8 = 0;
@@ -336,16 +337,12 @@ pub const Pdb = struct {
             }
             at += 2 + len;
         }
-        if (!in_proc) {
-            items.deinit(out);
-            return null;
-        }
+        if (!in_proc) return null;
         // 只留有有效范围的（没有范围记录的是在寄存器里的、或者这个地址上已经死了的）
         var keep: List(Local) = .{};
         for (items.items) |l| {
             if (l.hi != 0) keep.push(out, l) catch return error.out_of_memory;
         }
-        items.deinit(out);
         return .{ .items = keep.to_owned_slice(out) catch return error.out_of_memory, .local_base, .param_base };
     }
 

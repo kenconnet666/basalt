@@ -262,6 +262,7 @@ fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, b: []const u
                 return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}") catch empty;
             }
             var hex: List(u8) = .{};
+            defer hex.deinit(out);
             const shown = #min(b.len, 16);
             for (b[0..shown]) |x| {
                 const digits = "0123456789abcdef";
