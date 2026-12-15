@@ -28,17 +28,101 @@ pub const EhMod = struct { lo: u64, hi: u64, path: []u8, bytes: []u8, live: bool
 pub const WatchKind = enum { write, read_write };
 pub const Watch = struct { id: u32, slot: u8, addr: u64, len: u8, kind: WatchKind };
 
-pub const CondOp = enum { eq, ne, lt, le, gt, ge };
+// 调试表达式只读，整数用带溢出检查的 i64。设置断点时先验语法，停下时才按当前帧查变量。
+pub const Evaluation = struct { text: []const u8, type_name: []const u8, local: ?LocalValue = null };
 
-// 一个断点：地址、被换成 int3 的那个字节；条件（局部变量 op 整数）和忽略前几次命中
+const Expression = struct {
+    d: *Debugger,
+    a: mem.Allocator,
+    vars: ?[]const LocalValue,
+    rest: []const u8,
+
+    fn take(self: *Expression, token: []const u8) bool {
+        self.rest = std_trim(self.rest);
+        if (!self.rest.starts_with(token)) return false;
+        self.rest = self.rest[token.len..];
+        return true;
+    }
+
+    fn atom(self: *Expression, depth: u32) DebugError!i64 {
+        if (depth >= 48) return error.bad_state;
+        if (self.take("(")) {
+            const n = try self.sum(depth + 1);
+            if (!self.take(")")) return error.bad_state;
+            return n;
+        }
+        if (self.take("-")) return #checked_sub(0 as i64, try self.atom(depth + 1)) orelse return error.bad_state;
+        if (self.take("+")) return self.atom(depth + 1);
+        var i: usize = 0;
+        for (self.rest) |ch| {
+            if (!(ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch == '.' or ch >= 128)) break;
+            i += 1;
+        }
+        if (i == 0) return error.bad_state;
+        const word = self.rest[0..i];
+        self.rest = self.rest[i..];
+        if (word[0] >= '0' and word[0] <= '9') return fmt.parse_int(i64, word, 0) catch return error.bad_state;
+        if (word == "true") return 1;
+        if (word == "false") return 0;
+        if (word[0] == '.' or word[^1] == '.' or word.contains("..")) return error.bad_state;
+        const vars = self.vars orelse return 0;
+        const local = try self.d.evaluate(self.a, vars, word);
+        if (local.text == "true") return 1;
+        if (local.text == "false") return 0;
+        return fmt.parse_int(i64, local.text, 0) catch return error.bad_state;
+    }
+
+    fn product(self: *Expression, depth: u32) DebugError!i64 {
+        var x = try self.atom(depth);
+        while (true) {
+            if (self.take("*")) {
+                const y = try self.atom(depth);
+                if (self.vars != null) x = #checked_mul(x, y) orelse return error.bad_state;
+            } else {
+                const div = self.take("/");
+                if (!div and !self.take("%")) return x;
+                const y = try self.atom(depth);
+                if (self.vars == null) continue;
+                if (y == 0 or (x == -9223372036854775808 and y == -1)) return error.bad_state;
+                x = if (div) x / y else x % y;
+            }
+        }
+    }
+
+    fn sum(self: *Expression, depth: u32) DebugError!i64 {
+        var x = try self.product(depth);
+        while (true) {
+            const add = self.take("+");
+            if (!add and !self.take("-")) return x;
+            const y = try self.product(depth);
+            if (self.vars != null) x = (if (add) #checked_add(x, y) else #checked_sub(x, y)) orelse return error.bad_state;
+        }
+    }
+
+    fn comparison(self: *Expression, left: i64) DebugError!?bool {
+        const op = if (self.take("==")) CondOp.eq else if (self.take("!=")) CondOp.ne else if (self.take("<=")) CondOp.le else if (self.take(">=")) CondOp.ge else if (self.take("<")) CondOp.lt else if (self.take(">")) CondOp.gt else return null;
+        const right = try self.sum(0);
+        if (std_trim(self.rest).len != 0) return error.bad_state;
+        return switch (op) {
+            .eq => left == right,
+            .ne => left != right,
+            .lt => left < right,
+            .le => left <= right,
+            .gt => left > right,
+            .ge => left >= right,
+        };
+    }
+};
+
+const CondOp = enum { eq, ne, lt, le, gt, ge };
+
+// 一个断点：地址、被换成 int3 的那个字节、比较表达式和忽略命中次数
 pub const Breakpoint = struct {
     id: u32,
     addr: u64,
     saved: u8,
     inserted: bool,
-    cond_name: []const u8 = "",
-    cond_op: CondOp = .eq,
-    cond_value: i64 = 0,
+    condition: []const u8 = "",
     ignore: u32 = 0,
     hits: u32 = 0,
 };
@@ -132,7 +216,7 @@ pub const Debugger = struct {
         }
         self.libraries.deinit(self.a);
         for (self.bps.items) |b| {
-            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
+            if (b.condition.len != 0) mem.free(self.a, b.condition);
         }
         self.bps.deinit(self.a);
         self.watches.deinit(self.a);
@@ -196,47 +280,20 @@ pub const Debugger = struct {
 
     // 给断点加条件：`name == 5`、`n >= 10`、`x != 0`（局部变量或形参，和整数比；布尔当 0 / 1）；条件不成立时 resume 自动继续
     pub fn set_condition(self: *Debugger, id: u32, text: []const u8) DebugError!void {
-        var it: usize = 0;
-        while (it < text.len and text[it] == ' ') it += 1;
-        const ns = it;
-        while (it < text.len and text[it] != ' ' and text[it] != '=' and text[it] != '!' and text[it] != '<' and text[it] != '>') it += 1;
-        const name = text[ns..it];
-        while (it < text.len and text[it] == ' ') it += 1;
-        var op: CondOp = .eq;
-        if (text[it..].starts_with("==")) {
-            op = .eq;
-            it += 2;
-        } else if (text[it..].starts_with("!=")) {
-            op = .ne;
-            it += 2;
-        } else if (text[it..].starts_with("<=")) {
-            op = .le;
-            it += 2;
-        } else if (text[it..].starts_with(">=")) {
-            op = .ge;
-            it += 2;
-        } else if (text[it..].starts_with("<")) {
-            op = .lt;
-            it += 1;
-        } else if (text[it..].starts_with(">")) {
-            op = .gt;
-            it += 1;
-        } else return error.bad_state;
-        const value = fmt.parse_int(i64, std_trim(text[it..]), 10) catch return error.bad_state;
+        var expr = Expression{ .d = self, .a = self.a, .vars = null, .rest = text };
+        const left = try expr.sum(0);
+        if ((try expr.comparison(left)) == null) return error.bad_state;
         for (self.bps.items) |*b| {
             if (b.id != id) continue;
-            if (name.len == 0) return error.bad_state;
-            const copy = mem.dupe(self.a, u8, name) catch return error.out_of_memory;
-            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
-            b.cond_name = copy;
-            b.cond_op = op;
-            b.cond_value = value;
+            const copy = mem.dupe(self.a, u8, text) catch return error.out_of_memory;
+            if (b.condition.len != 0) mem.free(self.a, b.condition);
+            b.condition = copy;
             return;
         }
         return error.not_found;
     }
 
-    // 观察点：盯住 addr 起 len（1、2、4、8）字节，被写（或读写）以后停在那条指令后面；硬件调试寄存器，最多 4 个，只对主线程
+    // 观察点：盯住 addr 起 len（1、2、4、8）字节，被写（或读写）以后停在那条指令后面；硬件调试寄存器，最多 4 个，作用于进程中的线程
     pub fn watch(self: *Debugger, addr: u64, len: u8, kind: WatchKind) DebugError!u32 {
         if (len != 1 and len != 2 and len != 4 and len != 8) return error.bad_state;
         if (addr % len != 0) return error.bad_state; // 硬件要求对齐
@@ -322,7 +379,7 @@ pub const Debugger = struct {
         for (self.bps.items, 0..) |*b, i| {
             if (b.id != id) continue;
             os_remove(self, b);
-            if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
+            if (b.condition.len != 0) mem.free(self.a, b.condition);
             _ = self.bps.swap_remove(i);
             return;
         }
@@ -363,20 +420,24 @@ pub const Debugger = struct {
         const bp = &self.bps.items[idx orelse return true];
         bp.hits += 1;
         if (bp.hits <= bp.ignore) return false;
-        if (bp.cond_name.len == 0) return true;
+        if (bp.condition.len == 0) return true;
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         const vars = self.locals(arena.allocator()) catch return true; // 读不到变量：停下，让人看
-        const v = self.evaluate(arena.allocator(), vars, bp.cond_name) catch return true;
-        const val: i64 = if (v.text == "true") 1 else if (v.text == "false") 0 else fmt.parse_int(i64, v.text, 10) catch return true;
-        return switch (bp.cond_op) {
-            .eq => val == bp.cond_value,
-            .ne => val != bp.cond_value,
-            .lt => val < bp.cond_value,
-            .le => val <= bp.cond_value,
-            .gt => val > bp.cond_value,
-            .ge => val >= bp.cond_value,
-        };
+        var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
+        const left = expr.sum(0) catch return true;
+        return (expr.comparison(left) catch return true) orelse true;
+    }
+
+    pub fn expression(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) DebugError!Evaluation {
+        if (self.evaluate(out, vars, input)) |v| {
+            return .{ .text = v.text, .type_name = v.type_name, .local = v };
+        } else |_| {}
+        var expr = Expression{ .d = self, .a = out, .vars, .rest = input };
+        const n = try expr.sum(0);
+        if (try expr.comparison(n)) |yes| return .{ .text = if (yes) "true" else "false", .type_name = "bool" };
+        if (std_trim(expr.rest).len != 0) return error.bad_state;
+        return .{ .text = fmt.alloc_print(out, $"{n}") catch return error.out_of_memory, .type_name = "i64" };
     }
 
     fn advance(self: *Debugger, single: bool) DebugError!Event {

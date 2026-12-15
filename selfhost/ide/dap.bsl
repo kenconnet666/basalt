@@ -219,7 +219,7 @@ const Session = struct {
             }
             if (bp.condition) |cond| {
                 if (cond.len != 0) d.set_condition(id, cond) catch {
-                    result[j].message = "expected a local compared to an integer";
+                    result[j].message = "expected a comparison between integer expressions";
                     if ((self.entry orelse 0) != id) d.clear_break(id);
                     continue;
                 };
@@ -313,11 +313,11 @@ const Session = struct {
             return;
         };
         if (req.command == "evaluate") {
-            const v = d.evaluate(t, locals, args.expression) catch {
-                w.fail(req, "no such local or field");
+            const v = d.expression(t, locals, args.expression) catch {
+                w.fail(req, "unknown value or invalid expression");
                 return;
             };
-            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = self.reference(v) });
+            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0 });
             return;
         }
         self.variables(t, req, locals);

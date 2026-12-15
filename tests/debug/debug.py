@@ -78,9 +78,10 @@ def native(basalt, hello):
             sys.exit(f'FAIL debug {args}: exit {r.returncode}, want {expected}\n{r.stdout}{r.stderr}')
         return r.stdout
 
-    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nbt\nframe 1\np total\nframe 0\np b\ndelete 1\nc')
+    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nlist\nbt\nframe 1\np total\nframe 0\np b\ndelete 1\nc')
     check('自研调试器的条件断点、形参和调用栈', out,
           r'breakpoint 1, .*hello\.bsl:5.*param b: i32 = 2.*#1 .*hello\.bsl:12.*exited with code 0')
+    check('命令行显示停下的源码行', out, r'-> 5  +return a \+ b;')
     check('命令行切回调用者并恢复当前帧', out, r'#1 .*hello\.bsl:12.*total: i32 = 1.*#0 .*hello\.bsl:5.*param b: i32 = 2')
     out = session(['--exe', hello], 'bad\nb hello.bsl:12\nc\nlocals\nq\n')
     check('交互时错误可恢复，行断点停在循环里', out, r'unknown command.*hello\.bsl:12.*total: i32 = 0')
@@ -188,6 +189,10 @@ def dap(basalt, hello, interrupt=False):
         fields = request('variables', variablesReference=string['variablesReference'])['variables']
         assert any(v['name'] == 'len' and v['value'] == '6' for v in fields), fields
         assert request('evaluate', expression='name.len', frameId=top['id'])['result'] == '6'
+        assert request('evaluate', expression='(name.len + 0x2) * 3 - 10 / 2')['result'] == '19'
+        assert request('evaluate', expression='total % 2 == 0')['result'] == 'true'
+        for bad in ('name.len / 0', '9223372036854775807 + 1', 'f()', 'i = 1', '3 +', '(' * 80):
+            request('evaluate', ok=False, expression=bad)
         request('setBreakpoints', source=src, breakpoints=[])
         for command, line in [('stepIn', 5), ('stepOut', 12), ('next', 11), ('next', 12), ('next', 11)]:
             request(command, threadId=tid)
@@ -196,7 +201,7 @@ def dap(basalt, hello, interrupt=False):
             assert at['line'] == line, (command, at)
             if command == 'stepIn':
                 assert request('evaluate', expression='b')['result'] == '0'
-        request('setFunctionBreakpoints', breakpoints=[{'name': 'add', 'condition': 'b >= 2'}])
+        request('setFunctionBreakpoints', breakpoints=[{'name': 'add', 'condition': '(b + 1) * 2 >= 6'}])
         request('continue', threadId=tid)
         assert event('stopped')['reason'] == 'breakpoint'
         assert request('evaluate', expression='b')['result'] == '2'
