@@ -4,9 +4,12 @@
 
 #include "native.h"
 
+#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/SmallVectorMemoryBuffer.h>
+#include <llvm/Target/TargetMachine.h>
 #include <llvm/Support/TimeProfiler.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/TargetParser/Triple.h>
@@ -16,6 +19,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 namespace {
 
@@ -49,6 +53,38 @@ char *dup(const std::string &s) {
 extern "C" {
 
 BASALT_API void bs_free(char *p) { std::free(p); }
+
+// 出目标文件，同 llvm-c 的 LLVMTargetMachineEmitToMemoryBuffer（设数据布局、搭代码生成的管线、跑），只是搭管线这一步在 LLVM 的读写锁是
+// libc++ 的 shared_mutex 时（Windows 上我们用 llvm-mingw 编的 LLVM）串起来：
+// 搭管线（addPassesToEmitFile）每加一个 pass 都要查全局的 PassRegistry，每查一次拿一次它的读锁（sys::SmartRWMutex，就是 std::shared_mutex）。
+// llvm-mingw 的 libc++ 里 shared_mutex 是互斥锁 + 条件变量拼的（libcxx/src/shared_mutex.cpp），lock_shared / unlock_shared 各要独占一下内部的互斥锁：
+// 几十个线程同时搭管线就排着队（2026-12-14 VTune 量的：99 个模块、36 个线程，这把锁上阻塞 1.2 万次、合计 3.7 s，98% 在搭管线里；
+// 每个模块出目标文件的中位数从 4 个线程时的 7 ms 变成 36 ms）。整个搭管线拿一把锁，里面的读锁就没人抢（没人抢时很便宜），跑还是并行。
+// 读写锁读和读不互斥的不串（串了反而慢：每个模块搭管线约 1 ms，一百个模块排成一队）：Linux 的 LLVM 是 libstdc++ 编的（shared_mutex 是
+// pthread_rwlock，2026-12-14 查过 libbasalt.so 的依赖；36 个线程时每个模块出目标文件 1.2 ms），macOS 上 LLVM 自己不用 shared_mutex
+// （RWMutex.h 在 __APPLE__ 上打开 LLVM_USE_RW_MUTEX_IMPL，直接用 pthread_rwlock）
+BASALT_API void *bs_llvm_emit_object(void *target_machine, void *module, char **error) {
+    auto *tm = reinterpret_cast<llvm::TargetMachine *>(target_machine);
+    llvm::Module &m = module_of(module);
+    m.setDataLayout(tm->createDataLayout());
+    llvm::SmallVector<char, 0> out;
+    llvm::raw_svector_ostream os(out);
+    llvm::legacy::PassManager pm;
+    bool unsupported;
+    {
+#if defined(_LIBCPP_VERSION) && !defined(__APPLE__)
+        static std::mutex building;
+        std::lock_guard<std::mutex> g(building);
+#endif
+        unsupported = tm->addPassesToEmitFile(pm, os, nullptr, llvm::CodeGenFileType::ObjectFile);
+    }
+    if (unsupported) {
+        if (error) *error = dup("TargetMachine can't emit a file of this type");
+        return nullptr;
+    }
+    pm.run(m);
+    return llvm::wrap(std::make_unique<llvm::SmallVectorMemoryBuffer>(std::move(out), "object", false).release());
+}
 
 BASALT_API void *bs_llvm_thin_bitcode(void *module) {
     llvm::SmallVector<char, 0> out;

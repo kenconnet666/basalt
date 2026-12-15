@@ -26,6 +26,9 @@ BASALT_API void bs_free(char *p);
    module 是 LLVMModuleRef，返回的 void * 是 LLVMMemoryBufferRef（用 LLVMDisposeMemoryBuffer 放）；进程里的 LLVM 和库链的是同一份
    （Windows 上 libLLVM-<版本>.dll，Linux 上静态链在 libbasalt.so 里） */
 
+/* 目标文件（同 LLVMTargetMachineEmitToMemoryBuffer，target_machine 是 LLVMTargetMachineRef）；LLVM 的读写锁是 libc++ 的 shared_mutex 时
+   （Windows）搭代码生成的管线这一步串起来（PassRegistry 的读锁争用，native/ext.cpp）。出错返回 null，*error 是说明（bs_free 放） */
+BASALT_API void *bs_llvm_emit_object(void *target_machine, void *module, char **error);
 /* ThinLTO 的“目标文件”：带模块摘要（和模块哈希）的 bitcode，同 clang -flto=thin -c；模块先跑过 thinlto-pre-link 的管线 */
 BASALT_API void *bs_llvm_thin_bitcode(void *module);
 /* basalt fuzz：给模块加 libFuzzer 要的 SanitizerCoverage（边的 8 位计数、PC 表、间接调用、比较的两边，Linux 上记栈深；同 clang 的 -fsanitize=fuzzer）；

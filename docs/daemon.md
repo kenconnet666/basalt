@@ -114,6 +114,15 @@
     没改再 run 0.39 → 0.16 s，改一行再 run 0.74 → 0.47 s；常驻时没改的 build 里客户端来回 70 ms（起 cmd 也要 63 ms）、读包 72 → 3 ms、检查 48 → 35 ms。
     Windows 上 stat 一个文件 0.3～0.4 ms、读一个 0.6～0.7 ms（杀毒软件的文件过滤；正常是十几微秒），读包的时间大半花在这上面；
     Linux 上读包也要 54 ms（大头是解析，语法树缓存省掉）。还没做：整个程序没变时跳过检查（检查之后的导出头文件、包里的 C 都要用检查的结果，要一起记下）。
+    2026-12-14 再量（这台 36 核的机器，打印一行的 hello 和 38 行读 JSON 的小程序差不多）：改一行再 run Windows 约 0.39 s、Linux 约 0.08 s；
+    常驻进程起着、输出目录是新的 build Windows 0.80 → 0.54 s（下面两处）、Linux 约 0.31 s。拆开看（`--time-trace`、VTune 的 threading 分析）：
+    ① 各模块并行出目标文件时 Windows 卡在 `PassRegistry` 的读锁上（搭代码生成的管线每加一个 pass 查一次；libc++ 的 `shared_mutex` 读也要独占内部的互斥锁，
+    36 个线程阻塞 1.2 万次），搭管线这一步改成串行（`native/ext.cpp` 的 `bs_llvm_emit_object`），每个模块出目标文件的中位数 36 → 7 ms；
+    Linux 的 LLVM 是 libstdc++ 编的（`pthread_rwlock`，读和读不互斥），不串。② 新的输出目录第一次链接要起一次 `clang -###` 算 lld 的命令
+    （Windows 0.19 s、Linux 0.3 s；以前键里有 exe 的路径，`test-cases` 每个用例都要算一次）：算的时候 exe 用替身，命令缓存在用户的缓存目录、所有项目共用。
+    剩下的大头是链接：Windows 的 lld 约 0.2 s（为了先报“写不了”试建一次输出 33 ms、按内存映射写 exe 和 PDB 再改名约 65 ms、读输入约 90 ms），
+    Linux 约 50 ms；要省得 fork lld（只 Windows，`lld-libs` 工作流已经是自己编的），等定。产物：hello 的 exe Windows 41 KB（调试信息在旁边的 pdb）、
+    Linux 约 510 KB（调试信息在里面，strip 后 116 KB），都只依赖系统的库。
   - 种子只放编译器本体（`tools/seed.ps1` / `seed.sh` 把 `basalt-core` 拷成种子的 `basalt`）：种子只拿来编第一级。
 - 还没做：增量检查（现在每次整个程序重新查，LSP 里的大程序会需要）、读 C 头文件的结果缓存和预编译开头（用到 `windows.h` 这样的大头文件的包才要）。
 

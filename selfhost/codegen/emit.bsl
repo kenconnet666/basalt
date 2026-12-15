@@ -87,6 +87,8 @@ pub const Llvm = struct {
 
 // C++ 的薄层（include/basalt.h 的“LLVM 的补充”，native/）：llvm-c 没有的几样
 pub const Ext = struct {
+    // 目标文件（同 LLVMTargetMachineEmitToMemoryBuffer；Windows 上搭代码生成的管线串起来，native/ext.cpp）：null 是出错，说明在第三个参数
+    emit_object: *fn (*llvm.TargetMachine, *llvm.Module, *?[*:0]u8) ?*llvm.MemoryBuffer,
     thin_bitcode: *fn (*llvm.Module) ?*llvm.MemoryBuffer, // ThinLTO 的“目标文件”：带摘要的 bitcode
     fuzzer_coverage: *fn (*llvm.Module) void, // libFuzzer 要的 SanitizerCoverage
     // --coverage：写覆盖映射、计数降成计数器（模块, 函数, 个数, 文件表, 个数, profraw）；跑完的报告（exe, profraw, 文件, 个数, 出错的说明）
@@ -114,6 +116,7 @@ pub const Ext = struct {
 
     fn load(lib: sys.Library) ?Ext {
         return .{
+            .emit_object = llvm.need(&lib, *fn (*llvm.TargetMachine, *llvm.Module, *?[*:0]u8) ?*llvm.MemoryBuffer, "bs_llvm_emit_object") orelse return null,
             .thin_bitcode = llvm.need(&lib, *fn (*llvm.Module) ?*llvm.MemoryBuffer, "bs_llvm_thin_bitcode") orelse return null,
             .fuzzer_coverage = llvm.need(&lib, *fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
             .coverage = llvm.need(&lib, *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,

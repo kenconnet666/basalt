@@ -960,7 +960,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     work.tr.begin(al, "emit object", "");
     defer work.tr.end();
-    const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else target.emit_object(api, a, m, tm)) catch {
+    const bytes = (if (work.thin) target.take_buffer(api, a, work.l.ext.thin_bitcode(m)) else emit_object(work.l, a, m, tm)) catch {
         io.eprintln($"error: {path}: emitting the object file failed");
         return null;
     };
@@ -972,6 +972,14 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         return null;
     };
     return cached;
+}
+
+// 各模块并行出目标文件：经 C++ 的薄层（Windows 上搭代码生成的管线串起来，不然 PassRegistry 的读锁争用：native/ext.cpp 的 bs_llvm_emit_object）
+fn emit_object(l: *const emit.Llvm, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) target.Error![]u8 {
+    var why: ?[*:0]u8 = null;
+    const buf = l.ext.emit_object(tm, m, &why);
+    if (why) |w| l.ext.free(w);
+    return target.take_buffer(&l.api, a, buf);
 }
 
 // GPU（syntax.md 第 19.2 节）：各模块的 bitcode 在进程里链成一个模块（SPIR-V 没有链接器的说法）；入口（带 hlsl.shader 的）以外的函数、
@@ -1369,6 +1377,13 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
     return true;
 }
 
+// 命令行里 exe 的替身换回真的路径（拼在别的参数里的也换：--pdb=、--out-implib=、-pdb:）
+fn restore(al: mem.Allocator, args: []const []const u8, stand_in: []const u8, real_stem: []const u8) []const []const u8 {
+    var out: List([]const u8) = .{};
+    for (args) |x| out.push(al, if (x.contains(stand_in)) x.replace(al, stand_in, real_stem).! else x).!;
+    return out.to_owned_slice(al).!;
+}
+
 // clang 驱动会起的 lld 命令（第一个是 lld 自己）：缓存里有就用，没有就跑一次 clang -### 算出来、存下；键是驱动的命令行（目标文件是占位的）
 // 和 clang 自己（大小、修改时间）。算不出来（驱动不起 lld、输出看不懂）给 null
 fn lld_command(al: mem.Allocator, driver: []const []const u8, cmd_dir: []const u8, placeholder: []const u8) ?[]const []const u8 {
@@ -1670,20 +1685,30 @@ fn compile_into(al: mem.Allocator, argv: *List([]const u8), src: []const u8, obj
 
 // 链接（同 C++ 的 link_exe）：clang 当驱动起 lld；Windows 上调试信息全在 PDB 里。
 // 交叉编译到 Linux 时目标的 C 库、crt 文件 clang 照 Debian 的布局自己找（装 gcc-<三元组> 那套交叉的包，/usr/lib/gcc-cross）
-// 驱动的命令行照旧拼，目标文件先用一个占位的：clang 算出的 lld 命令（crt 文件、库的绝对路径）按它缓存在 <缓存>/link，
-// 以后直接起 lld（2026-12-13 量过：clang 驱动光探测文件、再起 lld 就要 0.25～0.6 s）；拿不到 lld 的命令时照旧经驱动
-fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext) bool {
-    const cmd_dir = fmt.alloc_print(al, $"{cache_root}/link").!;
+// 驱动的命令行照旧拼，目标文件先用一个占位的：clang 算出的 lld 命令（crt 文件、库的绝对路径）按它缓存，
+// 以后直接起 lld（2026-12-13 量过：clang 驱动光探测文件、再起 lld 就要 0.25～0.6 s）；拿不到 lld 的命令时照旧经驱动。
+// 算的时候 exe 也用替身（缓存目录里的 program）、命令缓存在用户的缓存目录（io.path.app_dir 的 .cache）：不同的项目、输出目录、
+// test-cases 的每个用例共用一份（以前键里有 exe 的路径，换一个输出就要再跑一遍 clang -###；2026-12-14 量的：Windows 上 0.19 s、Linux 上 0.3 s），
+// 起 lld 以前替身换回真的路径
+fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, extra_args: []const []const u8, exe: []const u8, cache_root: []const u8, ext: ?*const emit.Ext) bool {
+    const shared = io.path.app_dir(al, .cache, "basalt") catch null;
+    const cmd_dir = if (shared) |d| fmt.alloc_print(al, $"{d}/link").! else fmt.alloc_print(al, $"{cache_root}/link").!;
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o").!;
+    const sfx = if (exe.ends_with(t.exe_suffix())) t.exe_suffix() else ""; // -o 给的可能不带 .exe
+    const real_stem = exe[0 .. exe.len - sfx.len];
+    const stand_in = fmt.alloc_print(al, $"{cmd_dir}/program").!; // 去掉后缀的：PDB、热重载的导入库都按它起名
+    var extra: List([]const u8) = .{};
+    defer extra.deinit(al);
+    for (extra_args) |x| extra.push(al, x.replace(al, real_stem, stand_in).!).!;
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
-    argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, "-g", "-o", exe, placeholder }).!;
-    argv.append_slice(al, extra).!;
+    argv.append_slice(al, &.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, "-g", "-o", fmt.alloc_print(al, $"{stand_in}{sfx}").!, placeholder }).!;
+    argv.append_slice(al, extra.items).!;
     if (t.os == .macos) { // 我们的 ld64.lld（Xcode 的 ld 经它自己的 libLTO 读 bitcode，版本比我们的 LLVM 旧）、SDK 里的 libSystem
         argv.push(al, "-fuse-ld=lld").!;
         if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
     } else if (t.is_windows()) {
-        argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={exe[0 .. ^4]}.pdb").!).!;
+        argv.push(al, fmt.alloc_print(al, $"-Wl,--pdb={stand_in}.pdb").!).!;
         // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
         argv.append_slice(al, &.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" }).!;
     } else if (t.is_bare()) { // 裸机：不要 C 库、启动文件（std 的嵌入式包代替），链接脚本在 extra 里（driver/bare.bsl）
@@ -1712,10 +1737,11 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         // 报“Hard-float 'd' ABI can't be used”，这里把特性传过去（带逗号，用 -Xlinker 不用 -Wl）
         if (c.span(t.features()).len != 0) argv.append_slice(al, &.{ "-Xlinker", fmt.alloc_print(al, $"-plugin-opt=-mattr={c.span(t.features())}").! }).!;
     }
-    const ok = if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| run_lld(al, cmd, placeholder, objs, exe, ext) else blk: {
+    // 替身换回真的：占位的目标文件换成各个目标文件（run_lld 里），exe 的路径（含 PDB、导入库这些拼出来的）换回去
+    const ok = if (lld_command(al, argv.items, cmd_dir, placeholder)) |cmd| run_lld(al, restore(al, cmd, stand_in, real_stem), placeholder, objs, exe, ext) else blk: {
         var whole: List([]const u8) = .{};
         defer whole.deinit(al);
-        for (argv.items) |x| {
+        for (restore(al, argv.items, stand_in, real_stem)) |x| {
             if (x == placeholder) whole.append_slice(al, objs).! else whole.push(al, x).!;
         }
         break :blk run_tool(al, whole.items, "linking");
