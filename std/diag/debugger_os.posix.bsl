@@ -20,6 +20,7 @@ extern fn ptrace(req: i32, ...) i64;
 extern fn personality(p: u64) i32;
 extern fn open(path: [*:0]const u8, flags: i32, mode: u32) i32;
 extern fn close(fd: i32) i32;
+extern fn lseek(fd: i32, off: i64, whence: i32) i64;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 
@@ -59,6 +60,21 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const fd = open(z.ptr as [*:0]const u8, 0, 0);
     if (fd < 0) return null;
     defer _ = close(fd);
+    const size = lseek(fd, 0, 2); // SEEK_END：普通文件一次分配、直接读进去；/proc 下问不出大小的按块追加
+    if (size > 0 and size < (1 << 31)) {
+        _ = lseek(fd, 0, 0);
+        const total = size as usize;
+        const out = mem.alloc(a, u8, total) catch return null;
+        var at: usize = 0;
+        while (at < total) {
+            const n = read(fd, out[at..].ptr, total - at);
+            if (n <= 0) break;
+            at += n as usize;
+        }
+        if (at == total) return out;
+        mem.free(a, out);
+    }
+    _ = lseek(fd, 0, 0);
     var out: List(u8) = .{};
     const buf = mem.alloc(a, u8, 65536) catch return null;
     defer mem.free(a, buf);

@@ -10,6 +10,7 @@ extern fn dl_iterate_phdr(cb: *fn (*DlInfo, usize, *usize) i32, data: *usize) i3
 extern fn open(path: [*:0]const u8, flags: i32, mode: u32) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn close(fd: i32) i32;
+extern fn lseek(fd: i32, off: i64, whence: i32) i64;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 
 fn first(info: *DlInfo, size: usize, data: *usize) i32 {
@@ -26,7 +27,26 @@ pub fn os_main_base() ?u64 {
     return bias as u64;
 }
 
+// 整个文件读进来：能问出大小（普通文件）就一次分配好、直接读进去；问不出的（/proc 下的）按块追加。
+// 以前一律按 64 KB 追加进 List，realloc + 拷贝是读调试信息那段的大头（Windows 上 VTune 量的 77% 的 CPU），Linux 上同样的写法
 fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
+    const size = lseek(fd, 0, 2); // SEEK_END
+    if (size > 0 and size < (1 << 31)) {
+        _ = lseek(fd, 0, 0);
+        const total = size as usize;
+        const out = mem.alloc(a, u8, total) catch return null;
+        var at: usize = 0;
+        while (at < total) {
+            const n = read(fd, out[at..].ptr, total - at);
+            if (n <= 0) break;
+            at += n as usize;
+        }
+        if (at == total) return out;
+        mem.free(a, out);
+        _ = lseek(fd, 0, 0);
+    } else if (size == 0) {
+        _ = lseek(fd, 0, 0);
+    }
     var out: List(u8) = .{};
     const buf = mem.alloc(a, u8, 65536) catch return null; // 堆上：panic 可能发生在小栈的协程里
     defer mem.free(a, buf);

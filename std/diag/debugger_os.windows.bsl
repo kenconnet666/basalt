@@ -18,6 +18,7 @@ extern fn WriteProcessMemory(proc: isize, addr: *u8, buf: [*]const u8, n: usize,
 extern fn FlushInstructionCache(proc: isize, addr: ?*const u8, n: usize) i32;
 extern fn TerminateProcess(h: isize, code: u32) i32;
 extern fn CloseHandle(h: isize) i32;
+extern fn GetFileSizeEx(h: isize, size: *i64) i32;
 extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
 extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
@@ -63,22 +64,21 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
     if (h == -1) return null;
     defer _ = CloseHandle(h);
-    var out: List(u8) = .{};
-    const buf = mem.alloc(a, u8, 65536) catch return null;
-    defer mem.free(a, buf);
-    while (true) {
+    var size: i64 = 0;
+    if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
+    const total = size as usize;
+    const out = mem.alloc(a, u8, total) catch return null;
+    var at: usize = 0;
+    while (at < total) {
         var got: u32 = 0;
-        if (ReadFile(h, buf.ptr, 65536, &got, null) == 0) {
-            out.deinit(a);
+        const want = #min(total - at, 1 << 30) as u32;
+        if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
+            mem.free(a, out);
             return null;
         }
-        if (got == 0) break;
-        out.append_slice(a, buf[0..got]) catch {
-            out.deinit(a);
-            return null;
-        };
+        at += got as usize;
     }
-    return out.to_owned_slice(a) catch null;
+    return out;
 }
 
 // 命令行：带引号的程序路径 + 空格 + 参数
