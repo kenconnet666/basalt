@@ -606,17 +606,52 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     return mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } });
 }
 
-// 没有运行时实参的 inline fn 实例、体就是 return 一个常量（simd.has("sse2") 在 --cpu 的档里）：调用处直接是这个常量，
-// #is_constant、编译期就知道条件的 if 都认（不然要等 LLVM 内联完才折掉）。实例的体这时查（只查这种小的）
+// 没有运行时实参的 inline fn 实例、体走下去就是 return 一个常量（simd.has("sse2") 在 --cpu 的档里）：调用处直接是这个常量，
+// #is_constant、编译期就知道条件的 if / switch（包括提前 return 的写法）都认（不然要等 LLVM 内联完才折掉）。
+// 实例的体这时查（只查这种小的：几句以内）
 fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
     if (!inst.inline_always or inst.decl.body == null) return null;
     const fb = inst.decl.body.?;
-    if (fb.data != .block or fb.data.block.stmts.len != 1) return null;
+    if (fb.data != .block or fb.data.block.stmts.len > 4) return null;
     if (!ensure_body(b.x.c.w, inst)) return null;
     const body = inst.body orelse return null;
-    if (body.stmts.items.len != 1 or body.stmts.items[0].data != .return_) return null;
-    const v = body.stmts.items[0].data.return_.value orelse return null;
+    const v = sole_return(body.stmts.items) orelse return null;
     return if (is_constant(v)) v else null;
+}
+
+// 体走下去只有一句 return：它的值。编译期就知道条件的 if / switch（查的时候换成了 if (true) { 走到的那支 }）照走进去，
+// 空的跳过；有别的语句是 null
+fn sole_return(stmts: []*hir.Stmt) ?*hir.Expr {
+    for (stmts) |s| {
+        if (empty_stmt(s)) continue;
+        return returned(s);
+    }
+    return null;
+}
+
+fn returned(s: *hir.Stmt) ?*hir.Expr {
+    switch (s.data) {
+        .return_ => |r| return r.value,
+        .block => |blk| return sole_return(blk.stmts.items),
+        .if_ => |i| {
+            if (i.otherwise != null or !(i.cond.data == .bool_ and i.cond.data.bool_)) return null;
+            return returned(i.then);
+        },
+        else => return null,
+    }
+}
+
+fn empty_stmt(s: *const hir.Stmt) bool {
+    switch (s.data) {
+        .block => |blk| {
+            for (blk.stmts.items) |x| {
+                if (!empty_stmt(x)) return false;
+            }
+            return true;
+        },
+        .if_ => |i| return i.otherwise == null and i.cond.data == .bool_ and i.cond.data.bool_ and empty_stmt(i.then),
+        else => return false,
+    }
 }
 
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：报的错、顺带造的 lambda 都不留

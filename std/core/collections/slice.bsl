@@ -38,7 +38,7 @@ pub fn index_of(xs: []const $T, x: T) ?usize {
 }
 
 // 按向量比时一次几个：数按目标的向量宽度，别的类型（结构体、指针……）、太窄的是 1（一个个比）
-// （写成 if / else 的链：泛型的实例里编译期知道的条件只检查走到的那一支，提前 return 后面的还会检查）
+// （写成 if / else 的链：种子还不认编译期的 if 提前 return 以后不查后面的写法，换种子以后可以改，plan.md）
 fn simd_width(T: type) usize {
     if (#type_kind(T) != .int and #type_kind(T) != .float) {
         return 1;

@@ -933,6 +933,7 @@ static float geo_area(geo_Shape s) {
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
 - 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（常量的 `continue` 经 LLVM 的跳转穿透直接接到那个分支）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
 - `inline else` / `inline .a, .b`（用户 2026-12-11 同意，同 Zig）：联合的每个变体展开成一个分支，体按那个变体的载荷各查一遍、各生成一份——载荷的类型不一样也能写一个体（`inline else => |*d| d.reader()`，每个解码器都有 `reader`）。`inline else` 管的是别的分支没写的变体；没有载荷的变体带了捕获照样报错；同一个错每份都报的只留一条（同 `inline for`）；只用在联合上（S002）。等价的 C 就是每个变体一个 `case`、体抄一份。
+- 被分的值编译期就知道（`switch (builtin.os)`、`switch (#type_kind(T))`、常量、联合的常量）时只查走到的那个分支，等价的 C 就是那个分支的体（第 16 节，用户 2026-12-14 要的）。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|` 同样）。
 - 字面量 `.red` 按期望的类型找：`geo_Color_red`；期望 `?Color` 时落到 `Color` 再包成可选（`return .red;`，同 Zig），期望 `E!Color` 时同样落到 `Color` 再包（`return if (warm) .red else .green;`，第十三批补的）；造带载荷的：`Shape{ .circle = 2 }` → `(geo_Shape){ .tag = geo_Shape_circle, .circle = 2 }`。
@@ -2083,7 +2084,12 @@ static void geo_print_fields(geo_Point p) {
 - 全局常量的初值是别的常量算出来的（`const m: usize = n * 2;`）编译期直接算；要调函数的得写 `comptime`（自己定的：显式，看代码就知道哪里在编译时跑）。数组的长度可以是常量（`[m]u8`）。
 - 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
 - `inline for (xs) |x|`、`inline for (xs, 0..) |x, i|`：序列编译期就知道（数组、位置元组、字符串、`#fields(T)`、`lo..hi`），每个元素把体查一遍、按顺序排开；常量的元素捕获是编译期的常量（用到的地方直接是它），长度知道的数组 / 元组的变量也能走，捕获是取那个元素。同一个错每遍都报的只留一条。`break` 跳出整个、`continue` 到下一个元素（用到时才包一个只转一圈的循环）。
-- `if` 的条件编译期就知道时（`f.type == i32`、常量）只查走得到的那支，另一支不进 C（同 Zig，自己定的：`inline for` 里按字段的类型分开写要它）。
+- `if` 的条件、`switch` 的被分的值编译期就知道时（`f.type == i32`、`#type_kind(T)`、`builtin.os`、常量）只查走得到的那支 / 那个分支，别的不查也不生成
+  （同 Zig；`if` 的自己定的，`inline for` 里按字段的类型分开写要它；`switch` 的用户 2026-12-14 要的，分支的项照常查重复、穷尽，带标签的、有守卫的、按元组分的照常在运行时分派）。
+  走到的那支走不下去（`return`、`break`、`continue`、`unreachable`、调 `noreturn` 的）时，同一块里后面的语句在这个实例 / 平台上也不查、不生成
+  （用户 2026-12-14 要的，同 Zig）：`if (#type_kind(T) != .int) return 1;` 后面直接写只对整数成立的代码，和写成 `if` / `else` 链一样；
+  别的实例、平台上它们走得到，所以不报走不到（S104），里面用到的参数、import 算用过。只有这种 `if` / `switch` 和 `return` 的小 `inline fn`
+  （`if (#type_kind(T) == .int) return true; return false;`）实例是常量时，调用处在检查时就是那个常量（第 6.2 节的 `simd.has` 一样）。
 - 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
   类型自省（自己定的，第五批：按类型分开写的泛型代码要它们，`std.core.json`、`schema.of(T)`）：`#type_kind(T)` 是 `#TypeKind` 的成员（`.int`、`.float`、`.bool`、`.pointer`、`.slice`、`.array`、
