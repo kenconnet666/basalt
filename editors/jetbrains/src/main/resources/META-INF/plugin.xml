@@ -11,7 +11,7 @@
       <li>Diagnostics, hover with signatures and doc comments (names in the signature link to their declarations), go to definition, completion with auto-import, signature help, quick fixes, find references, highlight, rename and structure view from <code>basalt lsp</code></li>
       <li>Run configurations (build, run, test, bench, dump), gutter run icons on <code>pub fn main</code> and <code>test</code> blocks, clickable locations in the output</li>
       <li>Test results in the test runner tree (each <code>test</code> block, its output, jump to the block)</li>
-      <li>Debugging <code>run</code> and <code>test</code> configurations in the native debugger (CLion): line breakpoints in <code>.bsl</code>, basalt's LLDB formatters</li>
+      <li>Debugging <code>run</code> and <code>test</code> configurations in the native debugger (CLion): the built-in basalt debug adapter when available, otherwise LLDB with basalt formatters</li>
       <li>A basalt tool window listing the project's programs and tests, with build / run / test / dump buttons</li>
     </ul>
     ]]></description>

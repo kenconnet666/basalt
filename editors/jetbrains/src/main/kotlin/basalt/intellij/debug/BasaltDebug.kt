@@ -1,9 +1,6 @@
-// 调试：basalt 的运行配置（run、test）在 CLion 的原生调试器里调（Native Debugging Support 插件，CLion 自带）。
-// 先 basalt build [--tests] 编出程序（失败时编译器的输出在一个控制台里、位置能点开），再交给 CIDR 的调试进程、用 CLion 带的 LLDB 跑：
-// .bsl 里能下行断点；调试一开始 command script import 工具链里的格式化器（runtime/basalt_lldb.py，basalt env 给路径：切片、可选、错误联合……）。
-// 做法照 Rust 插件（intellij-rust 的 debugger 模块：RsDebugRunParameters 的 TrivialInstaller、RsLocalDebugProcess、
-// RsDebugProcessConfigurator 用 postCommand 跑 LLDB 命令装格式化器）。总用 LLDB：Windows 上的程序带 CodeView / PDB，GDB 读不了。
-// 这个文件夹是插件的一个内容模块（resources/basalt.debug.xml），只在有原生调试器的 IDE 里装上。
+// 调试：run / test 共用 CIDR 的原生调试面板、行断点和启动配置。
+// 先后台编译并查询 basalt env，有自研适配器就走 DAP，否则沿用 CLion 的 LLDB 和格式化器。
+// 只有装了 Native Debugging Support 的 IDE 才加载这个内容模块（resources/basalt.debug.xml）。
 package basalt.intellij.debug
 
 import basalt.intellij.BasaltCommand
@@ -43,6 +40,10 @@ import com.intellij.xdebugger.XDebugProcess
 import com.intellij.xdebugger.XDebugProcessStarter
 import com.intellij.xdebugger.XDebugSession
 import com.intellij.xdebugger.XDebuggerManager
+import com.jetbrains.cidr.ArchitectureType
+import com.jetbrains.cidr.execution.debugger.backend.DebuggerDriver
+import com.jetbrains.cidr.execution.debugger.backend.dap.DapDriverConfiguration
+import com.jetbrains.cidr.execution.debugger.backend.dap.DapRequestType
 import com.jetbrains.cidr.execution.Installer
 import com.jetbrains.cidr.execution.RunParameters
 import com.jetbrains.cidr.execution.TrivialInstaller
@@ -79,12 +80,12 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Building ${Path.of(config.file).fileName} for debugging", true) {
             override fun run(indicator: ProgressIndicator) {
                 val build = build(basalt, config, project)
-                val formatters = if (build.exe != null) formatters(basalt, project) else null
+                val tools = if (build.exe != null) tools(basalt, project) else null
                 ApplicationManager.getApplication().invokeLater({
                     try {
                         result.setResult(
                             if (build.exe == null) showBuildFailure(environment, build.output)
-                            else startSession(environment, config, build.exe, formatters)
+                            else startSession(environment, config, build.exe, tools)
                         )
                     } catch (e: Throwable) {
                         result.setError(e)
@@ -114,12 +115,15 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
         return Build(exe?.takeIf { Files.isRegularFile(it) }, out.stderr + out.stdout)
     }
 
-    /** 格式化器（runtime/basalt_lldb.py）的路径：basalt env 的 lldb_formatters；找不到就不装 */
-    private fun formatters(basalt: Path, project: Project): String? = try {
+    private class Tools(val adapter: String?, val formatters: String?)
+
+    private fun tools(basalt: Path, project: Project): Tools? = try {
         val cl = GeneralCommandLine(basalt.toString(), "env").withCharset(StandardCharsets.UTF_8)
         project.basePath?.let { cl.withWorkingDirectory(Path.of(it)) }
         val out = CapturingProcessHandler(cl).runProcess(10_000)
-        JsonParser.parseString(out.stdout).asJsonObject.get("lldb_formatters")?.asString?.takeIf { Files.isRegularFile(Path.of(it)) }
+        val env = JsonParser.parseString(out.stdout).asJsonObject
+        fun file(key: String) = env.get(key)?.asString?.takeIf { Files.isRegularFile(Path.of(it)) }
+        Tools(file("dap"), file("lldb_formatters"))
     } catch (_: Exception) {
         null
     }
@@ -137,7 +141,7 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
         return RunContentBuilder(DefaultExecutionResult(console, handler), environment).showRunContent(environment.contentToReuse)
     }
 
-    private fun startSession(environment: ExecutionEnvironment, config: BasaltRunConfiguration, exe: Path, formatters: String?): RunContentDescriptor? {
+    private fun startSession(environment: ExecutionEnvironment, config: BasaltRunConfiguration, exe: Path, tools: Tools?): RunContentDescriptor? {
         val project = environment.project
         val cl = GeneralCommandLine(exe.toString()).withCharset(StandardCharsets.UTF_8)
         project.basePath?.let { cl.withWorkingDirectory(Path.of(it)) }
@@ -145,7 +149,8 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
             BasaltCommand.TEST -> if (config.testFilter.isNotEmpty()) cl.addParameter(config.testFilter) // 测试程序的参数是名字片段
             else -> if (config.programArgs.isNotBlank()) cl.addParameters(ParametersListUtil.parse(config.programArgs))
         }
-        val parameters = BasaltDebugRunParameters(cl, formatters)
+        val driver = tools?.adapter?.let { BasaltDapDriver(project, it) } ?: BasaltLLDBDriverConfiguration()
+        val parameters = BasaltDebugRunParameters(cl, driver, tools?.formatters?.takeIf { driver is BasaltLLDBDriverConfiguration })
         val consoleBuilder = TextConsoleBuilderFactory.getInstance().createBuilder(project).apply { addFilter(BasaltLocationFilter(project)) }
         val starter = object : XDebugProcessStarter() {
             override fun start(session: XDebugSession): XDebugProcess =
@@ -160,10 +165,28 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
 
 // ---------------------------------------------------------------- CIDR 的调试进程
 
-/** 要调的程序（TrivialInstaller：已经编好了，原样起）和用哪个调试器：CLion 带的 LLDB */
-class BasaltDebugRunParameters(private val command: GeneralCommandLine, val formatters: String?) : RunParameters() {
+/** 适配器命令和被调程序分开。参数保持数组形式，空参数和路径里的空白不会丢。 */
+class BasaltDapDriver(project: Project, private val adapter: String) :
+    DapDriverConfiguration(project, "basalt", false, false, DapRequestType.LAUNCH, false, false) {
+    override fun getDriverName() = "basalt"
+    override fun createDriverCommandLine(driver: DebuggerDriver, architecture: ArchitectureType) =
+        GeneralCommandLine(adapter, "dap").withCharset(StandardCharsets.UTF_8)
+
+    override fun getDapLaunchOptions(inferiorCmd: GeneralCommandLine): Map<String, Any> = buildMap {
+        put("program", inferiorCmd.exePath)
+        put("args", inferiorCmd.parametersList.list)
+        inferiorCmd.workDirectory?.let { put("cwd", it.absolutePath) }
+        if (inferiorCmd.environment.isNotEmpty()) put("env", inferiorCmd.environment)
+    }
+
+    override fun isAttachSupported() = false
+    override fun getDapAttachOptions(pid: Int): Map<String, Any> = throw ExecutionException("basalt does not support attach")
+    override fun getDapAttachOptions(inferiorCmd: GeneralCommandLine): Map<String, Any> = throw ExecutionException("basalt does not support attach")
+}
+
+class BasaltDebugRunParameters(private val command: GeneralCommandLine, private val driver: DebuggerDriverConfiguration, val formatters: String?) : RunParameters() {
     override fun getInstaller(): Installer = TrivialInstaller(command)
-    override fun getDebuggerDriverConfiguration(): DebuggerDriverConfiguration = BasaltLLDBDriverConfiguration()
+    override fun getDebuggerDriverConfiguration(): DebuggerDriverConfiguration = driver
     override fun getArchitectureId(): String? = null
 }
 
