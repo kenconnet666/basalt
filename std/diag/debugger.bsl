@@ -866,28 +866,3 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
     try #expect(ev2 == .exited);
     try #expect(ev2.exited == 0);
 }
-
-// ---------------------------------------------------------------- macOS 探路（Mach 接口的调试器做之前，先看 CI 的机器上给不给 task_for_pid）
-
-extern var mach_task_self_: u32;
-extern fn task_for_pid(host: u32, pid: i32, task: *u32) i32;
-extern fn posix_spawn(pid: *i32, path: [*:0]const u8, fa: ?*anyopaque, attr: ?*anyopaque, argv: [*]const ?[*:0]const u8, envp: [*]const ?[*:0]const u8) i32;
-extern fn getuid() u32;
-extern fn kill(pid: i32, sig: i32) i32;
-extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
-
-test "macOS 探路：起一个子进程、task_for_pid 给不给（只打印结果，不判对错）" {
-    if (!posix.darwin) return;
-    var pid: i32 = 0;
-    const argv = [_]?[*:0]const u8{ "/bin/sleep", "5", null };
-    const envp = [_]?[*:0]const u8{null};
-    const rc = posix_spawn(&pid, "/bin/sleep", null, null, &argv, &envp);
-    io.eprintln($"PROBE uid={getuid()} posix_spawn rc={rc} pid={pid}");
-    if (rc != 0) return;
-    var task: u32 = 0;
-    const kr = task_for_pid(mach_task_self_, pid, &task);
-    io.eprintln($"PROBE task_for_pid kr={kr} task={task} (0 是成功；5 是 KERN_FAILURE：没有权限)");
-    _ = kill(pid, 9);
-    var st: i32 = 0;
-    _ = waitpid(pid, &st, 0);
-}
