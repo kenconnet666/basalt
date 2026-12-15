@@ -28,6 +28,8 @@ const pt_poke: i32 = 4;
 const pt_cont: i32 = 7;
 const pt_kill: i32 = 8;
 const pt_singlestep: i32 = 9;
+const pt_peekuser: i32 = 3;
+const pt_pokeuser: i32 = 6;
 const pt_getregs: i32 = 12;
 const pt_setregs: i32 = 13;
 const pt_setoptions: i32 = 0x4200;
@@ -298,6 +300,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
     try get_regs(d, &regs);
     const rip = regs[r_rip];
     if (sig == sigtrap) {
+        if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
         if (bp_at(d, rip - 1)) |i| { // 执行了断点的 int3：rip 退回它的地址、拿掉 int3
             const bp = &d.bps.items[i];
             if (bp.inserted) {
@@ -548,4 +551,44 @@ pub fn os_body_addr(d: *Debugger, entry: u64) DebugError!?u64 {
     defer arena.deinit();
     const at = (d.dwarf.?.next_row_after(arena.allocator(), entry - d.elf_base) catch return error.no_symbols) orelse return null;
     return at + d.elf_base;
+}
+
+// 观察点：struct user 里 u_debugreg 在偏移 848，PTRACE_POKEUSER 写 DR0～3、DR7
+const dr_base: u64 = 848;
+
+pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
+    if (posix.darwin) return error.unsupported;
+    const pid = d.pid as i32;
+    const cur = #bit_cast(u64, ptrace(pt_peekuser, pid, dr_base + 7 * 8, 0));
+    var dr7 = cur;
+    const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);
+    dr7 &= ~((0xf as u64) << shift);
+    dr7 &= ~((3 as u64) << #trunc(u6, 2 * w.slot as u32));
+    if (!on) {
+        if (ptrace(pt_pokeuser, pid, dr_base + 7 * 8, dr7) != 0) return error.system_error;
+        return;
+    }
+    if (ptrace(pt_pokeuser, pid, dr_base + w.slot as u64 * 8, w.addr) != 0) return error.system_error;
+    const rw: u64 = if (w.kind == .write) 1 else 3;
+    const len: u64 = switch (w.len) {
+        1 => 0,
+        2 => 1,
+        4 => 3,
+        else => 2,
+    };
+    dr7 |= (rw | (len << 2)) << shift;
+    dr7 |= (1 as u64) << #trunc(u6, 2 * w.slot as u32);
+    if (ptrace(pt_pokeuser, pid, dr_base + 7 * 8, dr7) != 0) return error.system_error;
+}
+
+fn watch_hit(d: *Debugger) ?u32 {
+    if (d.watches.items.len == 0) return null;
+    const pid = d.pid as i32;
+    const dr6 = #bit_cast(u64, ptrace(pt_peekuser, pid, dr_base + 6 * 8, 0));
+    var found: ?u32 = null;
+    for (d.watches.items) |w| {
+        if ((dr6 >> w.slot) & 1 == 1) found = w.id;
+    }
+    if (found != null) _ = ptrace(pt_pokeuser, pid, dr_base + 6 * 8, 0);
+    return found;
 }

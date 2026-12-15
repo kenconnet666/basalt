@@ -27,6 +27,10 @@ pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symb
 // 一个映像的地址范围和它的 .eh_frame
 pub const EhMod = struct { lo: u64, hi: u64, section: eh_frame.Section };
 
+// 观察点：用硬件调试寄存器（DR0～3），最多 4 个；kind：写、读写
+pub const WatchKind = enum { write, read_write };
+pub const Watch = struct { id: u32, slot: u8, addr: u64, len: u8, kind: WatchKind };
+
 pub const CondOp = enum { eq, ne, lt, le, gt, ge };
 
 // 一个断点：地址、被换成 int3 的那个字节；条件（局部变量 op 整数）和忽略前几次命中
@@ -44,6 +48,7 @@ pub const Breakpoint = struct {
 
 pub const Event = union(enum) {
     breakpoint: u32, // 断点的编号
+    watchpoint: u32, // 观察点的编号（被盯的内存刚被写 / 读了，停在那条指令之后）
     stepped,
     exception: struct { code: u32, address: u64, first_chance: bool }, // 程序里的异常（访问违例……）
     exited: u32, // 退出码
@@ -72,6 +77,7 @@ pub const Debugger = struct {
     files: List([]u8) = .{}, // 读进来的文件内容（Pdb 要它们活着）
     // 状态
     bps: List(Breakpoint) = .{},
+    watches: List(Watch) = .{},
     next_id: u32 = 1,
     at_bp: ?u32 = null, // 现在停在这个断点的地址上（继续前要先越过它）
     pending_exception: bool = false, // 上一次停在程序的异常上：继续时交还给程序
@@ -91,6 +97,7 @@ pub const Debugger = struct {
             if (b.cond_name.len != 0) mem.free(self.a, b.cond_name);
         }
         self.bps.deinit(self.a);
+        self.watches.deinit(self.a);
         self.eh_mods.deinit(self.a);
         for (self.mods.items) |*m| m.deinit(self.a);
         self.mods.deinit(self.a);
@@ -152,6 +159,34 @@ pub const Debugger = struct {
         return error.not_found;
     }
 
+    // 观察点：盯住 addr 起 len（1、2、4、8）字节，被写（或读写）以后停在那条指令后面；硬件调试寄存器，最多 4 个，只对主线程
+    pub fn watch(self: *Debugger, addr: u64, len: u8, kind: WatchKind) DebugError!u32 {
+        if (len != 1 and len != 2 and len != 4 and len != 8) return error.bad_state;
+        if (addr % len != 0) return error.bad_state; // 硬件要求对齐
+        var slot: u8 = 0;
+        while (slot < 4) : (slot += 1) {
+            var used = false;
+            for (self.watches.items) |w| used = used or w.slot == slot;
+            if (!used) break;
+        }
+        if (slot == 4) return error.bad_state;
+        const id = self.next_id;
+        self.next_id += 1;
+        const w = Watch{ .id, .slot, .addr, .len, .kind };
+        try os_set_watch(self, w, true);
+        self.watches.push(self.a, w) catch return error.out_of_memory;
+        return id;
+    }
+
+    pub fn clear_watch(self: *Debugger, id: u32) void {
+        for (self.watches.items, 0..) |w, i| {
+            if (w.id != id) continue;
+            os_set_watch(self, w, false) catch {};
+            _ = self.watches.swap_remove(i);
+            return;
+        }
+    }
+
     // 前 n 次命中不停
     pub fn set_ignore(self: *Debugger, id: u32, n: u32) void {
         for (self.bps.items) |*b| {
@@ -193,7 +228,8 @@ pub const Debugger = struct {
         while (true) {
             const ev = try os_resume(self, false);
             switch (ev) {
-                .breakpoint => |id| if (!(try self.should_stop(id))) continue, // 条件不成立 / 还在忽略的次数里：接着跑（os_resume 会先越过这个断点）
+                .breakpoint => |id| if (!(try self.should_stop(id))) continue,
+                .watchpoint => {}, // 条件不成立 / 还在忽略的次数里：接着跑（os_resume 会先越过这个断点）
                 else => {},
             }
             return ev;
@@ -389,7 +425,16 @@ fn debuggee_two(x: u32) u32 {
     return x + 3;
 }
 
+@inline(.never)
+fn debuggee_three(x: u32) u32 {
+    var acc: u32 = 0;
+    acc = x + 10;
+    acc = acc + 1;
+    return acc;
+}
+
 test "目标程序里的函数" {
+    try #expect(debuggee_three(5) == 16);
     try #expect(debuggee_marker(1) == 4);
     try #expect(debuggee_two(2) == 5);
 }
@@ -519,4 +564,35 @@ test "调试器：条件断点和忽略次数（Windows、Linux）" {
         const ev = try d.resume();
         try #expect(ev == .exited);
     }
+}
+
+test "调试器：观察点（Windows、Linux）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).?;
+    var d = try launch(a, me, "目标程序里的函数");
+    defer d.deinit();
+    _ = try d.break_function_body("debuggee_three");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint);
+    // 找局部变量 acc 的地址，盯住它的写
+    var addr: u64 = 0;
+    for (try d.locals(a)) |v| {
+        if (v.name == "acc") addr = v.address;
+    }
+    try #expect(addr != 0);
+    const wid = try d.watch(addr, 4, .write);
+    // 断点在函数体开头（var acc = 0 之前）：之后 acc 被写三次：0、x + 10（15）、acc + 1（16）
+    for ([_]u8{ 0, 15, 16 }) |want| {
+        const evw = try d.resume();
+        try #expect(evw == .watchpoint);
+        try #expect(evw.watchpoint == wid);
+        const cur = try d.read(a, addr, 4);
+        try #expect(cur[0] == want);
+    }
+    d.clear_watch(wid);
+    const ev4 = try d.resume();
+    try #expect(ev4 == .exited);
+    try #expect(ev4.exited == 0);
 }

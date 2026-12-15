@@ -316,6 +316,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     return .{ .exception = .{ .code, .address = addr, .first_chance } };
                 }
                 if (code == exc_single_step) {
+                    if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
                     if (d.stepping_over) |id| { // 越过断点：插回去
                         d.stepping_over = null;
                         for (d.bps.items) |*b| {
@@ -439,4 +440,53 @@ pub fn os_body_addr(d: *Debugger, entry: u64) DebugError!?u64 {
     const spot = d.image.?.locate(#trunc(u32, entry - d.base)) orelse return null;
     const off = (d.pdb.?.next_row_after(spot.isect, spot.off) catch return error.no_symbols) orelse return null;
     return addr_of(d, spot.isect, off);
+}
+
+// 观察点：DR0～3 放地址，DR7 开这一个槽（本地启用位 2*slot、条件和长度在 16 + 4*slot 起的四位）
+pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    const h = thread_handle(d);
+    try get_ctx(d, h, ctx);
+    const dr_at: usize = 0x48 + (if (w.slot < 4) w.slot as usize * 8 else 0); // Dr0..Dr3 在 0x48、0x50、0x58、0x60
+    var dr7 = rd64(ctx, 0x70);
+    const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);
+    const clear_mask = ~((0xf as u64) << shift);
+    dr7 &= clear_mask;
+    dr7 &= ~((3 as u64) << #trunc(u6, 2 * w.slot as u32));
+    if (on) {
+        wr64(ctx, dr_at, w.addr);
+        const rw: u64 = if (w.kind == .write) 1 else 3;
+        const len: u64 = switch (w.len) {
+            1 => 0,
+            2 => 1,
+            4 => 3,
+            else => 2,
+        };
+        dr7 |= (rw | (len << 2)) << shift;
+        dr7 |= (1 as u64) << #trunc(u6, 2 * w.slot as u32);
+    }
+    wr64(ctx, 0x70, dr7);
+    if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
+}
+
+// 单步异常：看 DR6 的低 4 位是不是某个观察点触发的；是的话清掉返回它的编号
+fn watch_hit(d: *Debugger) ?u32 {
+    if (d.watches.items.len == 0) return null;
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = ctx_buf(arena.allocator()) catch return null;
+    const h = thread_handle(d);
+    get_ctx(d, h, ctx) catch return null;
+    const dr6 = rd64(ctx, 0x68);
+    var found: ?u32 = null;
+    for (d.watches.items) |w| {
+        if ((dr6 >> w.slot) & 1 == 1) found = w.id;
+    }
+    if (found != null) {
+        wr64(ctx, 0x68, 0);
+        _ = SetThreadContext(h, ctx.ptr);
+    }
+    return found;
 }
