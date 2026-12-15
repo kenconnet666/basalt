@@ -867,6 +867,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect(results[2].?.contains("u32")); // 悬停在 answer 上
     try #expect(results[2].?.contains("[basalt.declaration]: file:") and results[2].?.contains("#L1,7")); // 它的声明：插件的“去源码”
     try #expect(results[14].?.contains("fn mk(p: Pair) Pair") and results[14].?.contains("[Pair]: file:") and results[14].?.contains("#L11,7")); // 签名里的类型名：插件做成链接
+    try #expect(results[14].?.contains("[p]: file:") and results[14].?.contains("parameter declaration")); // 参数也记着种类：插件照编辑器的语义着色上色
     try #expect(results[3].?.contains("\"line\":0")); // 跳到第 0 行的声明
     try #expect(results[4].?.contains("answer") and results[4].?.contains("main"));
     try #expect(results[5].?.contains("pub fn main()")); // 格式化：两个空格并成一个

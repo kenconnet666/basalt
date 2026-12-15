@@ -1,18 +1,23 @@
-// 悬停 / 快速文档自己做，不用平台的 LSP 悬停（用户 2026-12-14 要的：同 TS 的悬停，签名里的类型能点）。
-// 平台把服务回的 Markdown 开头的代码块按语言着色当签名，但签名里不会有链接（lsp-impl 的 LspDocumentationData）。
-// basalt lsp 在悬停的 Markdown 末尾附上链接引用定义（[名字]: file:///…#L行,列，Markdown 里不显示，selfhost/ide/queries.bsl 的 hover_links），
-// 这里读出来：
-// - 代码块（签名、值的类型的轮廓）按 basalt 的词法着色，写到的名字做成链接：点了在弹窗里看它的文档（同 TS，带前进后退）；
+// 悬停 / 快速文档自己做，不用平台的 LSP 悬停（用户 2026-12-14 要的：同 TS 的悬停，签名里的名字能点；
+// 着色、跳转的规则和编辑器里一样，不是悬停自己一套）。平台把服务回的 Markdown 开头的代码块按语言着色当签名，
+// 但只有词法的颜色、没有链接（lsp-impl 的 LspDocumentationData）。basalt lsp 在悬停的 Markdown 末尾附上链接引用定义
+// （[名字]: 声明的位置 "语义着色的种类 修饰…"，Markdown 里不显示，selfhost/ide/queries.bsl 的 hover_names），这里读出来：
+// - 代码块（签名、值的类型的轮廓）先按词法着色，名字再按它的种类、修饰取编辑器语义着色的同一个映射（BasaltSemanticTokens）；
+// - 有去处的名字（编辑器里 Ctrl+单击能跳的：类型、函数、参数、字段、枚举成员、模块……）做成链接：点了在弹窗里看它的文档
+//   （同 TS，带前进后退），笔形按钮跳到它的声明；指两处的名字、悬停的名字自己不做链接；
 // - [basalt.declaration] 是悬停的名字自己的声明：弹窗底下写它在哪个文件、笔形按钮（编辑源码，F4）跳过去。
 // 平台自己的 LSP 悬停关掉（BasaltLspClientDescriptor 的 hoverCustomizer），不然弹两份；Ctrl+悬停的简短提示用签名。
 package basalt.intellij
 
 import com.intellij.lang.documentation.DocumentationMarkup
 import com.intellij.lang.documentation.QuickDocHighlightingHelper
-import com.intellij.lang.documentation.QuickDocHighlightingHelper.appendStyledLinkFragment
 import com.intellij.lang.documentation.QuickDocHighlightingHelper.appendStyledSignatureFragment
 import com.intellij.markdown.utils.doc.DocMarkdownToHtmlConverter
 import com.intellij.model.Pointer
+import com.intellij.openapi.editor.colors.EditorColorsManager
+import com.intellij.openapi.editor.colors.EditorColorsScheme
+import com.intellij.openapi.editor.colors.TextAttributesKey
+import com.intellij.openapi.editor.markup.TextAttributes
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
@@ -101,7 +106,7 @@ class BasaltDocumentationTarget(
 ) : DocumentationTarget {
     private val doc: BasaltHoverDoc? by lazy { doc ?: at?.let { hoverAt(project, it) } }
 
-    fun link(name: String): BasaltLocation? = doc?.links?.get(name)
+    fun link(name: String): BasaltLocation? = doc?.link(name)
 
     override fun createPointer(): Pointer<out DocumentationTarget> = Pointer.hardPointer(this)
 
@@ -155,22 +160,34 @@ data class BasaltLocation(val uri: String, val line: Int, val column: Int) {
     }
 }
 
-/** 服务回的悬停：正文（Markdown）和末尾的链接引用定义（名字 → 声明的位置；[basalt.declaration] 是悬停的名字自己的） */
-class BasaltHoverDoc(val body: String, val links: Map<String, BasaltLocation>, val declaration: BasaltLocation?) {
+/** 悬停里的一个名字：声明在哪（null：指两处的），语义着色的种类和修饰（同编辑器的语义着色） */
+class BasaltHoverName(val location: BasaltLocation?, val type: String?, val modifiers: List<String>)
+
+/** 服务回的悬停：正文（Markdown）和末尾的链接引用定义（名字 → 去处、种类；[basalt.declaration] 是悬停的名字自己的声明） */
+class BasaltHoverDoc(val body: String, val names: Map<String, BasaltHoverName>, val declaration: BasaltLocation?) {
+    /** 点得了的：有去处（同编辑器里 Ctrl+单击能跳的）、不是悬停的名字自己 */
+    fun link(name: String): BasaltLocation? = names[name]?.location?.takeIf { it != declaration }
+
     companion object {
-        private val DEFINITION = Regex("""^\[([^\]\n]+)]:[ \t]*(\S+)[ \t]*$""", RegexOption.MULTILINE)
+        private val DEFINITION = Regex("""^\[([^\]\n]+)]:[ \t]*(\S+)(?:[ \t]+"([^"\n]*)")?[ \t]*$""", RegexOption.MULTILINE)
 
         fun of(hover: Hover): BasaltHoverDoc? {
             val contents = hover.contents ?: return null
             val markdown = if (contents.isRight) contents.right.value else contents.left.joinToString("\n\n") { if (it.isLeft) it.left else "```${it.right.language}\n${it.right.value}\n```" }
             if (markdown.isBlank()) return null
-            val links = LinkedHashMap<String, BasaltLocation>()
+            val names = LinkedHashMap<String, BasaltHoverName>()
             var declaration: BasaltLocation? = null
             for (m in DEFINITION.findAll(markdown)) {
-                val loc = BasaltLocation.parse(m.groupValues[2]) ?: continue
-                if (m.groupValues[1] == DECLARATION) declaration = loc else links[m.groupValues[1]] = loc
+                val (label, dest, title) = m.destructured
+                val loc = BasaltLocation.parse(dest) // <> 是没有去处
+                if (label == DECLARATION) {
+                    declaration = loc
+                    continue
+                }
+                val words = title.split(' ').filter { it.isNotEmpty() }
+                names[label] = BasaltHoverName(loc, words.firstOrNull(), words.drop(1))
             }
-            return BasaltHoverDoc(DEFINITION.replace(markdown, "").trimEnd(), links, declaration)
+            return BasaltHoverDoc(DEFINITION.replace(markdown, "").trimEnd(), names, declaration)
         }
 
         private const val DECLARATION = "basalt.declaration"
@@ -210,9 +227,11 @@ object BasaltDocRenderer {
     private fun markdown(project: Project, text: String): String =
         if (text.isBlank()) "" else DocMarkdownToHtmlConverter.convert(project, text, BasaltLanguage)
 
-    // 一段 basalt 的代码按词法着色（同编辑器里没有语义着色时的颜色），名字有链接的做成 <a>；文字自己转义（着色的辅助函数原样插入）
+    // 一段 basalt 的代码：同编辑器先按词法着色，服务说了种类的名字再按语义着色的同一个映射取颜色；能跳的名字做成 <a>。
+    // 文字自己转义（着色的辅助函数原样插入）
     private fun code(text: String, doc: BasaltHoverDoc): String {
         val out = StringBuilder()
+        val scheme = EditorColorsManager.getInstance().globalScheme
         val highlighter = BasaltSyntaxHighlighter()
         val lexer = highlighter.highlightingLexer
         lexer.start(text)
@@ -220,23 +239,41 @@ object BasaltDocRenderer {
             val type = lexer.tokenType ?: break
             val token = text.substring(lexer.tokenStart, lexer.tokenEnd)
             val escaped = StringUtil.escapeXmlEntities(token)
-            val key = highlighter.getTokenHighlights(type).lastOrNull()
-            val linked = type in NAMES && token in doc.links
-            when {
-                linked -> {
-                    out.append("<a href=\"").append(LINK_SCHEME).append(token).append("\">")
-                    out.appendStyledLinkFragment(escaped, key ?: BasaltColors.IDENTIFIER)
-                    out.append("</a>")
-                }
-                key != null -> out.appendStyledSignatureFragment(escaped, key)
-                else -> out.append(escaped)
+            if (token.isBlank()) { // 空白原样写：包进带样式的片段里换行就没了（轮廓挤成一行，2026-12-14 沙箱里看到的）
+                out.append(escaped)
+                lexer.advance()
+                continue
             }
+            // .red、.x = 这样的记号带着点、等号：名字是里面的词
+            val name = if (type in NAMES) token.trimStart('.').takeWhile { it.isLetterOrDigit() || it == '_' } else ""
+            val info = doc.names[name]
+            val semantic = info?.type?.let { BasaltSemanticTokens.getTextAttributesKey(it, info.modifiers) }
+            val attrs = attributes(scheme, highlighter.getTokenHighlights(type), semantic)
+            // 链接里放带颜色的片段（行内的颜色盖过链接色）：同编辑器，名字照常着色、点了能跳。
+            // 平台的 appendStyledLinkFragment 在默认设置下（链接不做语义着色）一律用链接色，2026-12-14 沙箱里看到整行都是蓝的
+            val linked = name.isNotEmpty() && doc.link(name) != null
+            if (linked) out.append("<a href=\"").append(LINK_SCHEME).append(name).append("\">")
+            out.appendStyledSignatureFragment(escaped, attrs)
+            if (linked) out.append("</a>")
             lexer.advance()
         }
         return out.toString()
     }
 
-    private val NAMES = setOf(BasaltTokens.IDENTIFIER, BasaltTokens.TYPE_NAME, BasaltTokens.FUNCTION_CALL, BasaltTokens.FUNCTION_DECLARATION)
+    // 同编辑器：词法给的几个键按顺序叠起来，语义着色的键叠在上面；还没有前景色的用编辑器的默认文字色。
+    // 不补的话这些字在文档弹窗里用它定义区自己的默认色（2026-12-14 沙箱里：枚举成员在编辑器里是白的、悬停里是金的）
+    private fun attributes(scheme: EditorColorsScheme, lexical: Array<TextAttributesKey>, semantic: TextAttributesKey?): TextAttributes {
+        var attrs = TextAttributes()
+        for (key in lexical) scheme.getAttributes(key)?.let { attrs = TextAttributes.merge(attrs, it) }
+        semantic?.let { key -> scheme.getAttributes(key)?.let { attrs = TextAttributes.merge(attrs, it) } }
+        if (attrs.foregroundColor == null) attrs = attrs.clone().apply { foregroundColor = scheme.defaultForeground }
+        return attrs
+    }
+
+    private val NAMES = setOf(
+        BasaltTokens.IDENTIFIER, BasaltTokens.TYPE_NAME, BasaltTokens.FUNCTION_CALL, BasaltTokens.FUNCTION_DECLARATION,
+        BasaltTokens.ENUM_LITERAL, BasaltTokens.FIELD_INIT,
+    )
 }
 
 private const val LINK_SCHEME = "basalt-link:"

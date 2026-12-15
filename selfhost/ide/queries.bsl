@@ -183,14 +183,14 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var docs: []const u8 = "";
     var at = Span{};
     var expanded: []const u8 = ""; // 值的类型的轮廓（同 TS 悬停时的展开）：枚举的成员、结构体的字段、方法
-    var self = Span{}; // 悬停的这个名字的声明
+    var self = HoverSelf{}; // 悬停的这个名字的声明
     var of_type = Span{}; // 值的类型的声明
-    var regions: List(Span) = .{}; // 悬停的文字照着的源码（链接从里面用到的名字来）
+    var regions: List(Span) = .{}; // 悬停的文字照着的源码（名字的种类、去处从里面来）
     defer regions.deinit(a);
     if (ref_at(an, unit, offset)) |r| {
         text = r.detail;
         at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
-        self = r.decl;
+        self = .{ .decl = r.decl, .kind = r.kind, .is_mut = r.is_mut };
         of_type = r.of_type;
         if (r.kind == .function or r.kind == .method) {
             if (fn_named_at(an, a, r.decl)) |n| {
@@ -201,18 +201,18 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         if (is_type_kind(r.kind)) {
             if (type_outline(an, a, r.decl)) |o| {
                 text = o;
-                regions.push(a, type_span(an, r.decl)).!;
+                outline_regions(an, a, r.decl, &regions);
             }
         } else if (r.of_type.end > r.of_type.begin) {
             expanded = type_outline(an, a, r.of_type) orelse "";
-            if (expanded.len != 0) regions.push(a, type_span(an, r.of_type)).!;
+            if (expanded.len != 0) outline_regions(an, a, r.of_type, &regions);
         }
         docs = doc_of(an, a, r.decl, r.kind, an.span_text(at));
     } else if (decl_entry_at(an, unit, offset)) |d| { // 没人用到的声明
         const name = an.span_text(d.name);
         text = fmt.alloc_print(a, $"{kind_word(d.kind)} {name}").!;
         at = d.name;
-        self = d.name;
+        self = .{ .decl = d.name, .kind = d.kind, .is_mut = d.is_mut };
         if (d.kind == .function or d.kind == .method) {
             if (fn_named_at(an, a, d.name)) |n| {
                 text = doc.fn_signature(a, an.text_of(d.name.unit).bytes, n.data.fn_decl, null);
@@ -222,7 +222,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         if (is_type_kind(d.kind)) {
             if (type_outline(an, a, d.name)) |o| {
                 text = o;
-                regions.push(a, type_span(an, d.name)).!;
+                outline_regions(an, a, d.name, &regions);
             }
         }
         docs = doc_of(an, a, d.name, d.kind, name);
@@ -239,53 +239,101 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```").!).!;
     if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}").!).!;
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```").!).!;
-    hover_links(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}").!, regions.items, of_type, self, enc);
+    hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}").!, regions.items, of_type, self, enc);
     return .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a).! } }, .range = an.range(at, enc) };
 }
 
-// 悬停的文字里写到的名字跳到哪：Markdown 的链接引用定义（[名字]: file:///…#L行,列，从 1 数；渲染时不显示，VS Code 照旧）。
-// JetBrains 的插件读出来，把签名、轮廓里同名的词做成链接（同 TS 的悬停：点了看它的文档、去源码，用户 2026-12-14 要的）。
-// 名字从 regions（函数的签名、类型的声明）里用到的全局的名字（类型、函数、常量）和值的类型（of_type）来，只要 shown 里写着的；
-// 同一个名字指两处的不给（猜不准哪个是哪个）。[basalt.declaration] 记悬停的这个名字自己的声明（插件的“去源码”、底下写的位置）
-fn hover_links(an: *const Analysis, a: mem.Allocator, md: *List(u8), shown: []const u8, regions: []const Span, of_type: Span, self: Span, enc: Encoding) void {
-    var links: List(HoverLink) = .{};
-    defer links.deinit(a);
+// 悬停的文字里写到的名字：Markdown 的链接引用定义（渲染时不显示，VS Code 照旧），[名字]: 去处 "种类 修饰…"。
+// 种类、修饰同语义着色（semantic_legend；同 semantic_tokens 按用到的地方、声明的地方记），去处是声明：file:///…#L行,列（从 1 数），
+// 同一个名字指两处的写 <>。JetBrains 的插件读出来，签名、轮廓按编辑器的语义着色上色、名字照编辑器里 Ctrl+单击的规则做成链接
+// （用户 2026-12-14 要的：悬停的着色、跳转和编辑器里一样，同 TS 的悬停）；种类对不上的同名的不写（分不清是哪个）。
+// 名字从 regions 里用到的、声明的来，加上值的类型（of_type）和悬停的名字自己（带 declaration）；
+// [basalt.declaration] 是悬停的名字自己的声明（插件的“去源码”、弹窗底下写的位置）
+fn hover_names(an: *const Analysis, a: mem.Allocator, md: *List(u8), shown: []const u8, regions: []const Span, of_type: Span, self: HoverSelf, enc: Encoding) void {
+    var names: List(HoverName) = .{};
+    defer names.deinit(a);
+    const has_self = an.known(self.decl) and self.decl.end > self.decl.begin;
+    if (has_self) add_name(a, &names, shown, an.span_text(self.decl), self.decl, token_type(self.kind), token_mods(self.kind, self.is_mut) | m_declaration);
     for (an.index.refs.items) |r| {
-        const kind_ok = r.kind == .struct_ or r.kind == .enum_ or r.kind == .union_ or r.kind == .interface_ or r.kind == .type or r.kind == .function or r.kind == .constant;
-        if (!kind_ok) continue;
-        for (regions) |g| {
-            if (r.use.unit == g.unit and g.begin <= r.use.begin and r.use.end <= g.end) {
-                add_link(an, a, &links, shown, an.span_text(r.use), r.decl, self);
-                break;
+        const mods = token_mods(r.kind, r.is_mut);
+        if (in_regions(regions, r.use)) add_name(a, &names, shown, an.span_text(r.use), r.decl, token_type(r.kind), mods);
+        if (r.decl.end > r.decl.begin and in_regions(regions, r.decl)) add_name(a, &names, shown, an.span_text(r.decl), r.decl, token_type(r.kind), mods | m_declaration);
+    }
+    for (an.index.decls.items) |d| {
+        if (in_regions(regions, d.name)) add_name(a, &names, shown, an.span_text(d.name), d.name, token_type(d.kind), token_mods(d.kind, d.is_mut) | m_declaration);
+    }
+    if (an.known(of_type) and of_type.end > of_type.begin) {
+        const k = kind_of_decl(an, of_type);
+        add_name(a, &names, shown, an.span_text(of_type), of_type, token_type(k), token_mods(k, false));
+    }
+    var first = true;
+    if (has_self) emit_name(an, a, md, &first, "basalt.declaration", self.decl, true, "", enc);
+    const legend = semantic_legend();
+    const bits = [_]u32{ m_declaration, m_readonly, m_constant }; // 同 token_modifiers 的顺序
+    for (names.items) |n| {
+        if (n.many_kinds) continue;
+        var title: List(u8) = .{};
+        defer title.deinit(a);
+        title.append_slice(a, legend.token_types[n.ty]).!;
+        for (legend.token_modifiers, 0..) |m, i| {
+            if (n.mods & bits[i] != 0) {
+                title.push(a, ' ').!;
+                title.append_slice(a, m).!;
             }
         }
-    }
-    if (of_type.end > of_type.begin) add_link(an, a, &links, shown, an.span_text(of_type), of_type, self);
-    var first = true;
-    if (an.known(self) and self.end > self.begin) emit_link(an, a, md, &first, "basalt.declaration", self, enc);
-    for (links.items) |l| {
-        if (!l.ambiguous) emit_link(an, a, md, &first, l.name, l.decl, enc);
+        emit_name(an, a, md, &first, n.name, n.decl, !n.many_decls and an.known(n.decl), title.items, enc);
     }
 }
 
-const HoverLink = struct { name: []const u8, decl: Span, ambiguous: bool = false };
+const HoverSelf = struct { decl: Span = .{}, kind: SymbolKind = .local, is_mut: bool = false };
 
-fn add_link(an: *const Analysis, a: mem.Allocator, out: *List(HoverLink), shown: []const u8, name: []const u8, decl: Span, self: Span) void {
-    if (!an.known(decl) or decl.end <= decl.begin or (decl.unit == self.unit and decl.begin == self.begin) or !has_word(shown, name)) return;
-    for (out.items) |*l| {
-        if (l.name != name) continue;
-        if (l.decl.unit != decl.unit or l.decl.begin != decl.begin) l.ambiguous = true;
+const HoverName = struct { name: []const u8, decl: Span, ty: u32, mods: u32, many_decls: bool = false, many_kinds: bool = false };
+
+// 记一个名字（shown 里写着的才记）；同名的先记的为准，种类、去处对不上的记下来
+fn add_name(a: mem.Allocator, out: *List(HoverName), shown: []const u8, name: []const u8, decl: Span, ty: u32, mods: u32) void {
+    if (!has_word(shown, name)) return;
+    for (out.items) |*n| {
+        if (n.name != name) continue;
+        if (n.ty != ty) n.many_kinds = true;
+        if (n.decl.unit != decl.unit or n.decl.begin != decl.begin) n.many_decls = true;
         return;
     }
-    out.push(a, .{ .name, .decl }).!;
+    out.push(a, .{ .name, .decl, .ty, .mods }).!;
 }
 
-fn emit_link(an: *const Analysis, a: mem.Allocator, md: *List(u8), first: *bool, label: []const u8, decl: Span, enc: Encoding) void {
-    const uri = lsp.path_to_uri(a, an.path_of(decl.unit)) catch return;
-    const p = an.position(decl.unit, decl.begin, enc);
+fn emit_name(an: *const Analysis, a: mem.Allocator, md: *List(u8), first: *bool, label: []const u8, decl: Span, located: bool, title: []const u8, enc: Encoding) void {
+    var dest: []const u8 = "<>";
+    if (located) {
+        if (lsp.path_to_uri(a, an.path_of(decl.unit))) |uri| {
+            const p = an.position(decl.unit, decl.begin, enc);
+            dest = fmt.alloc_print(a, $"{uri}#L{p.line + 1},{p.character + 1}").!;
+        } else |_| {}
+    }
     md.append_slice(a, if (first.*) "\n\n" else "\n").!;
     first.* = false;
-    md.append_slice(a, fmt.alloc_print(a, $"[{label}]: {uri}#L{p.line + 1},{p.character + 1}").!).!;
+    if (title.len == 0) {
+        md.append_slice(a, fmt.alloc_print(a, $"[{label}]: {dest}").!).!;
+    } else {
+        md.append_slice(a, fmt.alloc_print(a, $"[{label}]: {dest} \"{title}\"").!).!;
+    }
+}
+
+fn in_regions(regions: []const Span, s: Span) bool {
+    for (regions) |g| {
+        if (s.unit == g.unit and g.begin <= s.begin and s.end <= g.end) return true;
+    }
+    return false;
+}
+
+// 声明 decl 的种类（值的类型的声明：指到它的引用、没人用的声明里找；找不到当类型）
+fn kind_of_decl(an: *const Analysis, decl: Span) SymbolKind {
+    for (an.index.refs.items) |r| {
+        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) return r.kind;
+    }
+    for (an.index.decls.items) |d| {
+        if (d.name.unit == decl.unit and d.name.begin == decl.begin) return d.kind;
+    }
+    return .type;
 }
 
 // text 里有没有单独的一个词 name（前后不是名字里的字符）
@@ -308,11 +356,29 @@ fn fn_header(n: *const ast.Node, unit: u32) Span {
     return .{ .unit, .begin = n.span.begin, .end };
 }
 
-// 类型声明（名字在 decl）整个在源码里的范围；找不到是空的
-fn type_span(an: *const Analysis, decl: Span) Span {
-    if (!an.known(decl)) return .{};
-    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) orelse return .{};
-    return .{ .unit = decl.unit, .begin = node.span.begin, .end = node.span.end };
+// 类型的轮廓（type_outline）照着的源码：声明头（到 { 为止）、字段、方法的签名（不含方法体：方法体里同名的局部变量不算）
+fn outline_regions(an: *const Analysis, a: mem.Allocator, decl: Span, out: *List(Span)) void {
+    if (!an.known(decl)) return;
+    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) orelse return;
+    const value = node.data.var_decl.value orelse return;
+    const text = an.text_of(decl.unit).bytes;
+    const brace = text[value.span.begin..value.span.end].index_of("{") orelse return;
+    out.push(a, .{ .unit = decl.unit, .begin = node.span.begin, .end = (value.span.begin + brace + 1) as u32 }).!;
+    switch (value.data) {
+        .container_type => |ct| {
+            for (ct.fields) |f| {
+                const end = if (f.value) |v| v.span.end else if (f.ty) |t| t.span.end else f.span.end;
+                out.push(a, .{ .unit = decl.unit, .begin = f.span.begin, .end }).!;
+            }
+            for (ct.decls) |d| {
+                if (d.data == .fn_decl) out.push(a, fn_header(d, decl.unit)).!;
+            }
+        },
+        .interface_type => |it| {
+            for (it.methods) |m| out.push(a, fn_header(m, decl.unit)).!;
+        },
+        else => {},
+    }
 }
 
 // 一个类型的内存布局（悬停时写在轮廓里）：头一行“大小、对齐（按哪个目标）”，结构体的字段各一句“偏移、大小”（按源码里字段的先后）；
