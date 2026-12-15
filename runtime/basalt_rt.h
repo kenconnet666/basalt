@@ -54,6 +54,10 @@ typedef struct BsFrameInfo {
 } BsFrameInfo;
 uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip); // std.diag.runtime.frames 实现，skip 从调用者算起
 void bs_symbolize(void *pc, BsFrameInfo *out);
+uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max); // 最多 max 层，最内层在前
+void bs_panic_header(const char *msg, const char *file, int line);
+void bs_crash_header(const char *what, const char *test);
+void bs_print_frames(void *const *pcs, uint32_t n, bool expand_inline);
 void bs_print_async_stack(const void *cur); // std.diag.runtime：帧头布局在 CoroHeader
 // 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1
 void bs_trace_reset(void); // std.diag.runtime.trace：复用测试线程前清掉上个测试的记录

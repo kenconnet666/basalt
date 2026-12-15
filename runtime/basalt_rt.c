@@ -14,7 +14,6 @@
 
 #include <errno.h>
 #include <math.h>
-#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,46 +31,6 @@
 #endif
 
 static void bs_install_crash_handler(void);
-
-// C 侧剩余的格式化诊断。普通输出走 libc 的 vfprintf；测试捕获和进程重定向由 std.diag.runtime.streams 共用。
-static void bs_fwrite(const void *p, size_t n, FILE *f) {
-    if (f == stderr) bs_write_stderr(p, n);
-    else bs_write_stdout(p, n);
-}
-
-static int bs_vfprintf(FILE *f, const char *fmt, va_list ap) {
-    if (!bs_output_redirected()) return vfprintf(f, fmt, ap);
-    char small[512];
-    va_list again;
-    va_copy(again, ap);
-    int n = vsnprintf(small, sizeof small, fmt, ap);
-    if (n >= 0 && (size_t)n < sizeof small) {
-        bs_fwrite(small, (size_t)n, f);
-    } else if (n >= 0) {
-        char *big = malloc((size_t)n + 1);
-        if (big) {
-            vsnprintf(big, (size_t)n + 1, fmt, again);
-            bs_fwrite(big, (size_t)n, f);
-            free(big);
-        }
-    }
-    va_end(again);
-    return n;
-}
-
-[[gnu::format(printf, 2, 3)]] static int bs_fprintf(FILE *f, const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    int n = bs_vfprintf(f, fmt, ap);
-    va_end(ap);
-    return n;
-}
-
-// 不内联：panic 的第一句就是它，调试器在 bs_panic 上停时第 0 帧要是 bs_panic（不是内联进来的这个；调试信息测试查这个）
-[[gnu::noinline]] static void bs_fflush(FILE *f) {
-    if (f == stderr) bs_flush_stderr();
-    else bs_flush_stdout();
-}
 
 // 攒着的直接写出去、不再攒（攒着的线程要结束进程了：崩溃、测试外的 panic）
 static void bs_out_dump(void) {
@@ -212,18 +171,6 @@ static uint32_t bs_sym_bsl(void *pc, uint32_t idx, BsFrameInfo *out) {
 }
 #endif
 
-static void bs_trim_cwd(BsFrameInfo *out);
-
-static void bs_symbolize_locked(void *pc, BsFrameInfo *out) {
-#ifdef BS_SYM_BSL
-    *out = (BsFrameInfo){ .func = "?" };
-    if (!bs_sym_bsl(pc, 0, out)) bs_symbolize_raw(pc, out); // 查不到（没有调试信息、格式不认）：退回自带的 DbgHelp / libbacktrace
-#else
-    bs_symbolize_raw(pc, out);
-#endif
-    bs_trim_cwd(out);
-}
-
 static void bs_trim_cwd(BsFrameInfo *out) {
     static char cwd[512];
     static size_t cwd_len;
@@ -245,29 +192,27 @@ static void bs_trim_cwd(BsFrameInfo *out) {
     if (same && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
 
-// std.diag.runtime.frames 通过此入口使用相同的符号化和互斥规则。
-void bs_symbolize(void *pc, BsFrameInfo *out) {
+// 内联层按从内到外的顺序填入，第一层查询同时返回总数。调用方在释放锁后才写日志。
+uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
+    if (!max) return 0;
     bs_sym_acquire();
-    bs_symbolize_locked(pc, out);
-    bs_sym_release();
-}
-
-// 一个返回地址展开成几层帧（内联进来的函数各一层，最里面的在前）；没有内联信息的是一层。返回层数（最多 max）
-static uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
-    bs_sym_acquire();
-    bs_symbolize_locked(pc, &out[0]);
     uint32_t n = 1;
 #ifdef BS_SYM_BSL
-    uint32_t total = bs_sym_bsl(pc, 0, &(BsFrameInfo){ 0 });
+    out[0] = (BsFrameInfo){ .func = "?" };
+    uint32_t total = bs_sym_bsl(pc, 0, out);
+    if (!total) bs_symbolize_raw(pc, out);
     for (; n < total && n < max; n++) {
         out[n] = (BsFrameInfo){ .func = "?" };
         if (!bs_sym_bsl(pc, n, &out[n])) break;
-        bs_trim_cwd(&out[n]);
     }
+#else
+    bs_symbolize_raw(pc, out);
 #endif
+    for (uint32_t i = 0; i < n; i++) bs_trim_cwd(&out[i]);
     bs_sym_release();
     return n;
 }
+
 #ifdef _WIN32
 static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max);
 #endif
@@ -293,24 +238,7 @@ _Thread_local void *bs_coro_current;
 #else
     uint32_t n = bs_capture_stack(pcs, 64, 1);
 #endif
-    bs_fprintf(stderr, "stack trace:\n");
-    unsigned shown = 0;
-    bool done = false;
-    for (uint32_t i = 0; i < n && !done; i++) {
-        BsFrameInfo fs[16];
-        uint32_t nf = bs_symbolize_frames(pcs[i], fs, 16);
-        for (uint32_t k = 0; k < nf; k++) {
-            BsFrameInfo *f = &fs[k];
-            if (strncmp(f->func, "bs_", 3) == 0) continue;
-            if (f->line) bs_fprintf(stderr, "  #%u %s  %s:%d\n", shown, f->func, f->file, f->line);
-            else bs_fprintf(stderr, "  #%u %s\n", shown, f->func);
-            shown++;
-            if (strcmp(f->func, "main") == 0) {
-                done = true;
-                break;
-            }
-        }
-    }
+    bs_print_frames(pcs, n, true);
     bs_print_async_stack(bs_coro_current);
     bs_in_stack_trace = false;
 }
@@ -320,36 +248,10 @@ _Thread_local void *bs_coro_current;
 
 static _Thread_local const char *bs_current_test; // 这个线程上正在跑的测试的名字（bs_test_call 设）
 
-static void bs_crash_header(const char *what, const char *test) {
-    bs_fflush(stdout);
-    bs_fprintf(stderr, "crash: %s\n", what);
-    if (test) bs_fprintf(stderr, "    in test \"%s\"\n", test);
-}
-
-static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault, void *coro) {
+static void bs_crash_frames(void **pcs, uint32_t n, void *coro) {
     if (bs_in_stack_trace) return;
     bs_in_stack_trace = true;
-    bs_fprintf(stderr, "stack trace:\n");
-    unsigned shown = 0, repeats = 0;
-    BsFrameInfo prev = {};
-    for (uint32_t i = 0; i < n; i++) {
-        BsFrameInfo f;
-        bs_symbolize(first_is_fault && i == 0 ? (void *)((uintptr_t)pcs[i] + 1) : pcs[i], &f); // 出事的那条指令本身不是返回地址
-        if (strncmp(f.func, "bs_", 3) == 0) continue;
-        if (!shown && !f.line && f.func[0] == '?') continue; // 信号的跳板（Linux 的 __restore_rt，没有名字）
-        if (shown && f.line == prev.line && strcmp(f.func, prev.func) == 0 && strcmp(f.file, prev.file) == 0) { // 递归：同一帧只打一次
-            repeats++;
-            continue;
-        }
-        if (repeats) bs_fprintf(stderr, "  … the same frame %u more times\n", repeats), repeats = 0;
-        if (f.line) bs_fprintf(stderr, "  #%u %s  %s:%d\n", shown, f.func, f.file, f.line);
-        else bs_fprintf(stderr, "  #%u %s\n", shown, f.func);
-        shown++;
-        prev = f;
-        if (strcmp(f.func, "main") == 0) break;
-    }
-    if (repeats) bs_fprintf(stderr, "  … the same frame %u more times\n", repeats);
-    bs_fflush(stderr);
+    bs_print_frames(pcs, n, false);
     bs_print_async_stack(coro);
     bs_in_stack_trace = false;
 }
@@ -381,7 +283,9 @@ static DWORD WINAPI bs_crash_report(void *arg) {
     bs_sym_acquire();
     uint32_t n = bs_walk_context(*c->info->ContextRecord, c->thread, pcs, 64);
     bs_sym_release();
-    bs_print_frames(pcs, n, true, c->coro);
+    // 异常位置指向出错的指令，符号化入口按返回地址减一。
+    if (n) pcs[0] = (void *)((uintptr_t)pcs[0] + 1);
+    bs_crash_frames(pcs, n, c->coro);
     return 0;
 }
 
@@ -560,7 +464,7 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
             if (m != 0) n = m;
         }
     }
-    bs_print_frames(pcs, n, false, bs_coro_current);
+    bs_crash_frames(pcs, n, bs_coro_current);
     _exit(102);
 }
 
@@ -1459,10 +1363,9 @@ static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试�
 }
 
 void bs_panic(const char *msg, const char *file, int line) {
-    bs_fflush(stdout);
-    bs_fprintf(stderr, "panic: %s\n    at %s:%d\n", msg, file, line);
+    bs_panic_header(msg, file, line);
     bs_print_stack();
-    bs_fflush(stderr);
+    bs_flush_stderr();
     bs_stop_in_debugger();
     if (bs_test_active) bs_jmp_restore(bs_test_jmp);
     bs_out_dump();

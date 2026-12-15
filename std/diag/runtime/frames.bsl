@@ -1,4 +1,6 @@
 import builtin;
+import .output.{Buffer};
+import .streams;
 
 // Windows 由系统抓返回地址。其他目标直接使用平台展开器，采集阶段不初始化符号库。
 // C ABI 的转接层与 .impl 都禁止内联和相互尾调，跳过这两帧后才是调用者。
@@ -68,6 +70,11 @@ pub const FrameInfo = struct {
         return terminated(&self.func);
     }
 
+    // 无 import 的宿主程序也能打栈，不能依赖 std.core 的字符串扩展方法。
+    pub fn runtime(self: *const FrameInfo) bool {
+        return self.func[0..3] == "bs_";
+    }
+
     pub fn path(self: *const FrameInfo) []const u8 {
         return terminated(&self.file);
     }
@@ -80,4 +87,87 @@ fn terminated(bytes: []const u8) []const u8 {
     return bytes;
 }
 
-extern fn bs_symbolize(pc: *const anyopaque, out: *FrameInfo) void;
+extern fn bs_symbolize_frames(pc: *const anyopaque, out: *FrameInfo, max: u32) u32;
+
+export fn bs_symbolize(pc: *const anyopaque, out: *FrameInfo) void {
+    _ = bs_symbolize_frames(pc, out, 1);
+}
+
+const Trace = struct {
+    out: Buffer = .{},
+    shown: u32 = 0,
+
+    fn write(self: *Trace, frame: *const FrameInfo) void {
+        self.out.text("  #");
+        self.out.number(self.shown);
+        self.out.byte(' ');
+        self.out.text(frame.function());
+        if (frame.line != 0) {
+            self.out.text("  ");
+            self.out.text(frame.path());
+            self.out.byte(':');
+            self.out.signed_number(frame.line);
+        }
+        self.out.byte('\n');
+        self.out.flush();
+        self.shown += 1;
+    }
+
+    fn repeat(self: *Trace, n: u32) void {
+        if (n == 0) return;
+        self.out.text("  … the same frame ");
+        self.out.number(n);
+        self.out.text(" more times\n");
+        self.out.flush();
+    }
+
+    // 只给 panic 预留内联展开区。崩溃时可能只有一小段备用栈。
+    @inline(.never)
+    fn panic_frames(self: *Trace, pcs: []const usize) void {
+        var entries: [16]FrameInfo = undefined;
+        for (pcs) |pc| {
+            const n = bs_symbolize_frames(#ptr_from_int(*const anyopaque, pc), &entries[0], 16);
+            for (entries[0..n]) |*frame| {
+                const name = frame.function();
+                if (frame.runtime()) continue;
+                self.write(frame);
+                if (name == "main") return;
+            }
+        }
+    }
+
+    fn crash_frames(self: *Trace, pcs: []const usize) void {
+        var prev: FrameInfo = undefined;
+        var repeats: u32 = 0;
+        for (pcs) |pc| {
+            var frame: FrameInfo = undefined;
+            frame.resolve(pc);
+            const name = frame.function();
+            if (frame.runtime()) continue;
+            // Linux 信号跳板可能既没有名字也没有行号。
+            if (self.shown == 0 and frame.line == 0 and name.len != 0 and name[0] == '?') continue;
+            if (self.shown != 0 and frame.line == prev.line and name == prev.function() and frame.path() == prev.path()) {
+                repeats += 1;
+                continue;
+            }
+            self.repeat(repeats);
+            repeats = 0;
+            self.write(&frame);
+            if (name == "main") return;
+            prev = frame;
+        }
+        self.repeat(repeats);
+    }
+};
+
+export fn bs_print_frames(pcs: [*]const usize, n: u32, expand_inline: bool) void {
+    var trace: Trace = .{};
+    trace.out.text("stack trace:\n");
+    trace.out.flush();
+    if (expand_inline) {
+        trace.panic_frames(pcs[0..n]);
+    } else {
+        trace.crash_frames(pcs[0..n]);
+        streams.flush_stderr();
+    }
+}

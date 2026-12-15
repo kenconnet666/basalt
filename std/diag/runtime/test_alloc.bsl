@@ -51,7 +51,7 @@ const Block = struct {
             if (pc == 0) continue;
             frame.resolve(pc);
             name = frame.function();
-            if (!name.starts_with("bs_") and !name.starts_with("std.")) break;
+            if (!frame.runtime() and (name.len < 4 or name[0..4] != "std.")) break;
         }
         out.text("  ");
         out.number(self.size);

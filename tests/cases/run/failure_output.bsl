@@ -1,0 +1,64 @@
+// #release
+// #output: diagnostics ok
+// 用同一条调用指令的返回地址验证 panic 保留各帧、崩溃报告合并重复帧。
+// 回调内再次查符号，写出帧时若仍持有符号锁，这里会死锁。
+import std.core.mem;
+import std.io;
+
+extern fn bs_panic_header(msg: [*:0]const u8, file: [*:0]const u8, line: i32) void;
+extern fn bs_crash_header(what: [*:0]const u8, test_name: ?[*:0]const u8) void;
+extern fn bs_print_frames(pcs: [*]const usize, count: u32, expand_inline: bool) void;
+extern fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32;
+const FrameInfo = struct { func: [256]u8, file: [512]u8, line: i32 };
+extern fn bs_symbolize(pc: *const anyopaque, out: *FrameInfo) void;
+
+var bytes: [8192]u8 = undefined;
+var used: usize = 0;
+var address: usize = 0;
+var queried = false;
+
+fn sink(context: ?*anyopaque, fd: i32, p: [*]const u8, n: usize) void {
+    _ = context;
+    if (fd != 2 or n > bytes.len - used) unreachable;
+    if (n >= 3 and p[0..3] == "  #" and !queried) {
+        queried = true;
+        var info: FrameInfo = undefined;
+        bs_symbolize(#ptr_from_int(*const anyopaque, address), &info);
+        if (info.func[0] == 0) unreachable;
+    }
+    mem.copy(bytes[used .. used + n], p[0..n]);
+    used += n;
+}
+
+@inline(.never)
+fn verify() !void {
+    var pcs: [3]usize = undefined;
+    if (bs_capture_stack(&pcs, 1, 0) != 1) return error.no_frame;
+    address = pcs[0];
+    pcs[1] = address;
+    pcs[2] = address;
+    io.redirect_output(sink, null);
+    defer io.redirect_output(null, null);
+    var path: [3073]u8 = undefined;
+    mem.set(path[0..3072], 'x');
+    path[3072] = 0;
+    bs_panic_header("bad", &path as [*]u8 as [*:0]u8, -2147483648);
+    const prefix = "panic: bad\n    at ";
+    if (!bytes[0..used].starts_with(prefix) or bytes[prefix.len .. prefix.len + 3072] != path[0..3072] or bytes[prefix.len + 3072 .. used] != ":-2147483648\n") return error.long_path;
+    used = 0;
+    bs_crash_header("failure", "示例");
+    bs_crash_header("again", null);
+    bs_print_frames(&pcs, 0, false);
+    if (bytes[0..used] != "crash: failure\n    in test \"示例\"\ncrash: again\nstack trace:\n") return error.header;
+    used = 0;
+    bs_print_frames(&pcs, 3, false);
+    if (!queried or !bytes[0..used].starts_with("stack trace:\n  #0 ") or !bytes[0..used].ends_with("  … the same frame 2 more times\n")) return error.repeated;
+    used = 0;
+    bs_print_frames(&pcs, 3, true);
+    if (!bytes[0..used].contains("  #2 ") or bytes[0..used].contains("the same frame")) return error.panic_frames;
+}
+
+pub fn main() !void {
+    try verify();
+    io.println("diagnostics ok");
+}
