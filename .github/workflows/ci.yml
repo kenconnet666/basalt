@@ -83,7 +83,7 @@ jobs:
       # 客户端 basalt、编译器 basalt-core、带着 LLVM 的 libbasalt.so（clang、lld 各 job 从工具链里来；std、运行时照 BASALT_HOME 读仓库里的）
       - name: 打包编译器
         run: tar -C build/linux-debug -cf - basalt basalt-core libbasalt.so | zstd -T0 -3 -o basalt-linux-x64.tar.zst
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: basalt-linux-x64
           path: basalt-linux-x64.tar.zst
@@ -138,7 +138,7 @@ jobs:
               sudo apt-get install -y libgcc-$v-dev-${{ matrix.libs }} libstdc++-$v-dev-${{ matrix.libs }} && break
             done
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
@@ -175,7 +175,7 @@ jobs:
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain.sh') }}
       - name: 装 qemu-system-arm
         run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd qemu-system-arm
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
@@ -258,7 +258,7 @@ jobs:
       - name: 装构建要的工具
         # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
         run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
@@ -268,7 +268,7 @@ jobs:
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
       - name: 编译器交叉编成 macOS 的目标文件
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt build selfhost/main.bsl --target=aarch64-macos --objects=mac-seed-objs --out-dir=basalt-out/mac-seed
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mac-seed-objs
           path: mac-seed-objs/
@@ -292,7 +292,7 @@ jobs:
           bash tools/toolchain.sh
           cmake --preset macos-debug
           cmake --build --preset macos-debug
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: mac-seed-objs
           path: mac-seed-objs
@@ -348,7 +348,7 @@ jobs:
       - name: 装构建要的工具
         # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
         run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64
       - name: 解开工具链和编好的编译器
