@@ -2,6 +2,7 @@
 // 测试中的非局部退出与进程终止；不在信号处理器或栈溢出处理器里构造这些消息。
 import .output.{Buffer};
 import .trace;
+import .coro;
 
 extern fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn;
 
@@ -12,6 +13,11 @@ pub fn report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
 
 export fn bs_report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
     return report_error(e, names);
+}
+
+// 崩溃处理只在帧还活着时传入指针，热重载和没有挂起任务的线程传 null。
+export fn bs_print_async_stack(cur: ?[*]const u8) void {
+    if (cur) |frame| coro.print(frame);
 }
 
 export fn bs_panic_index(i: usize, len: usize, file: [*:0]const u8, line: i32) noreturn {

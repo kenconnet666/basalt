@@ -274,6 +274,7 @@ typedef struct BsFrameInfo {
     char file[512];
     int line; // 0 = 没有行号
 } BsFrameInfo;
+static_assert(offsetof(BsFrameInfo, file) == 256 && offsetof(BsFrameInfo, line) == 768 && sizeof(BsFrameInfo) == 772, "BsFrameInfo must match std.diag.runtime.coro");
 
 // 符号化整个进程一把锁：DbgHelp 的函数都只能一个线程用（微软的文档：调用方要自己同步），libbacktrace 的状态、
 // 当前目录也是第一次用时才建。测试并行跑时一个测试 panic 打调用栈、别的测试报泄漏会同时进来
@@ -437,7 +438,8 @@ static void bs_trim_cwd(BsFrameInfo *out) {
     if (same && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
 
-static void bs_symbolize(void *pc, BsFrameInfo *out) {
+// std.diag.runtime.coro 也通过此入口使用相同的符号化和互斥规则。
+void bs_symbolize(void *pc, BsFrameInfo *out) {
     bs_sym_acquire();
     bs_symbolize_locked(pc, out);
     bs_sym_release();
@@ -468,34 +470,6 @@ static _Thread_local bool bs_in_stack_trace;
 
 // 当前线程正在跑的协程的帧（编译器生成的恢复函数进来时记、回到调用方时清，codegen/coro.bsl 的 set_current）
 _Thread_local void *bs_coro_current;
-
-// 异步的调用栈：协程的帧头是 { 恢复函数, 销毁函数, 状态号 u32, 等待者在帧里的偏移 u32 }，任务（co.Task）的 promise 里有等它的协程的句柄（生成器的偏移是 0）。
-// 从正在跑的协程沿等待者一路往上，每个协程的名字取它的恢复函数（做完了的恢复函数是 null，取销毁函数——同一个）。读的是活着的帧：只在出事的线程上、帧还没放掉时调
-static void bs_print_async_stack(void *cur) {
-    if (!cur) return;
-    bool any = false;
-    unsigned shown = 0;
-    for (int depth = 0; cur && depth < 32; depth++) {
-        void *const *head = cur;
-        void *fn = head[0] ? head[0] : head[1];
-        BsFrameInfo f;
-        if (fn) bs_symbolize((void *)((uintptr_t)fn + 1), &f);
-        else f = (BsFrameInfo){ .func = "?" };
-        if (!any) bs_fprintf(stderr, "async stack (the tasks awaiting this one):\n"), any = true;
-        const char *name = f.func;
-        size_t n = strlen(name);
-        if (n > 7 && strcmp(name + n - 7, ".resume") == 0) n -= 7; // 恢复函数叫 名字.resume
-        if (f.line) bs_fprintf(stderr, "  #%u %.*s  %s:%d\n", shown, (int)n, name, f.file, f.line);
-        else bs_fprintf(stderr, "  #%u %.*s\n", shown, (int)n, name);
-        shown++;
-        uint32_t off;
-        memcpy(&off, (const char *)cur + 20, sizeof off);
-        if (off == 0) break;
-        void *w;
-        memcpy(&w, (const char *)cur + off, sizeof w);
-        cur = w;
-    }
-}
 
 [[gnu::noinline]] static void bs_print_stack(void) {
     if (bs_in_stack_trace) return;

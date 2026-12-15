@@ -1,5 +1,5 @@
-// basalt 的运行时（docs/syntax.md 第 21 节）：实现在 basalt_rt.c，进程内编好、和程序一起链。
-// 这里是它对外的全部接口：编译器生成的 IR 按名字调（声明照这里的签名，codegen/emit_ir.cpp 的 rt()），
+// 宿主运行时的 C ABI（docs/syntax.md 第 21 节）。std.diag.runtime、std.core.hash 与 basalt_rt.c 共同提供。
+// 编译器生成的 IR 按这里的签名调用（selfhost/codegen/emit.bsl 的 runtime），
 // std 经 extern fn 调分配、有栈协程的切栈、标准输入输出（标量参数，不按 C 的规矩传结构体）。
 // 下标、移位、as 装不下这些检查和整数运算直接生成在 IR 里，不经运行时。
 #pragma once
@@ -46,6 +46,7 @@ void bs_thread_init(void);
 void bs_thread_exit(void);
 
 // 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1
+void bs_print_async_stack(const void *cur); // std.diag.runtime：帧头布局在 CoroHeader
 void bs_trace_reset(void); // std.diag.runtime.trace：复用测试线程前清掉上个测试的记录
 void bs_err_trace(bool begin, const char *file, int line, const char *func);
 int bs_report_error(bs_err e, const char *const *names);

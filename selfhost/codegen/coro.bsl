@@ -15,6 +15,7 @@ await 是对称转移：挂起以后 musttail 调子任务的恢复函数，子�
 import std.core.fmt;
 import std.core.mem;
 import std.core.num;
+import std.diag.{CoroHeader};
 import std.core.collections.{List, HashMap};
 import ..sema.hir;
 import ..sema.types;
@@ -27,12 +28,12 @@ import .coverage;
 
 const Type = types.Type;
 
-// 帧的头：恢复函数、销毁函数、状态号；promise 从 num.next_multiple_of(header_size, 对齐) 起。8 字节一格（32 位的目标上指针后面空 4 个字节）
-const resume_at: u64 = 0;
-const destroy_at: u64 = 8;
-const state_at: u64 = 16;
-const waiter_at_at: u64 = 20; // u32：等这个任务的协程的句柄在帧里的偏移（0 是没有这一项：生成器）。运行时打“异步的调用栈”沿它往上走（basalt_rt.c 的 bs_print_async_stack）
-const header_size: u64 = 24;
+// 和运行时共用定宽帧头。32 位目标的函数地址也占 8 字节槽，交叉编译时布局不随宿主变化。
+const resume_at: u64 = #offset_of(CoroHeader, "resume");
+const destroy_at: u64 = #offset_of(CoroHeader, "destroy");
+const state_at: u64 = #offset_of(CoroHeader, "state");
+const waiter_at_at: u64 = #offset_of(CoroHeader, "waiter_at");
+const header_size: u64 = #size_of(CoroHeader);
 const frame_align: u32 = 16; // frame_alloc 给的对齐；比它大的栈槽按它排（自己定的：@align(64) 的局部变量在协程里只到 16）
 
 // promise 在帧里的偏移（#coro_promise(h, T) 也按它算）
