@@ -14,6 +14,7 @@ import .pe;
 import .pdb.{Pdb};
 import .elf;
 import .dwarf.{Dwarf};
+import .macho;
 
 pub const Error = error{ no_image, no_debug_info, out_of_memory, failed };
 
@@ -66,6 +67,7 @@ pub const Symbolizer = struct {
     }
 
     fn load(self: *Symbolizer) Error!void {
+        if (posix.darwin) return self.load_macho(); // macOS：Mach-O，调试信息在 dsymutil 收进的 .dSYM 里
         const exe = os_read_exe(self.a) orelse return error.no_image;
         self.files.push(self.a, exe) catch return error.out_of_memory;
         if (builtin.os == .windows) {
@@ -82,6 +84,36 @@ pub const Symbolizer = struct {
             const dw = Dwarf.open(self.a, secs) catch return error.no_debug_info;
             self.elf_img = .{ .bias = os_main_base() orelse return error.no_image, .dw };
         }
+    }
+
+    // macOS：可执行文件旁边的 <名字>.dSYM/Contents/Resources/DWARF/<名字>（Mach-O，DWARF 在 __DWARF 段里）；地址是链接时的，运行时加 dyld 给的 slide
+    fn load_macho(self: *Symbolizer) Error!void {
+        if (!posix.darwin) return error.no_image;
+        const path = os_exe_path(self.a) orelse return error.no_image;
+        self.files.push(self.a, path) catch return error.out_of_memory;
+        var base: usize = path.len;
+        while (base > 0 and path[base - 1] != '/') base -= 1;
+        const dsym = mem.alloc(self.a, u8, path.len + 32 + (path.len - base)) catch return error.out_of_memory;
+        defer mem.free(self.a, dsym);
+        var n: usize = 0;
+        for (path) |c| {
+            dsym[n] = c;
+            n += 1;
+        }
+        for (".dSYM/Contents/Resources/DWARF/") |c| {
+            dsym[n] = c;
+            n += 1;
+        }
+        for (path[base..]) |c| {
+            dsym[n] = c;
+            n += 1;
+        }
+        const bytes = os_read_file(self.a, dsym[0..n]) orelse return error.no_debug_info;
+        self.files.push(self.a, bytes) catch return error.out_of_memory;
+        var img = macho.parse(self.a, bytes) catch return error.no_debug_info;
+        defer img.deinit(self.a);
+        const dw = Dwarf.open(self.a, img.dwarf_sections()) catch return error.no_debug_info;
+        self.elf_img = .{ .bias = os_main_base() orelse return error.no_image, .dw }; // bias 在 macOS 上是 slide
     }
 };
 

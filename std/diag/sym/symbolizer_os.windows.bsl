@@ -58,3 +58,9 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     w[n as usize] = 0;
     return read_all(a, w.ptr);
 }
+
+// 可执行文件的路径（UTF-8）：只有 macOS 的符号化要它（找 .dSYM）；Windows 上用不到
+pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
+    _ = a;
+    return null;
+}

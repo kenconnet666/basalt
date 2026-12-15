@@ -10,3 +10,4 @@ pub import .rt;
 pub import .dwarf_write;
 pub import .unwind;
 pub import .eh_frame;
+pub import .macho;
