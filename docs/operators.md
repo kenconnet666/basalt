@@ -1,6 +1,6 @@
-# 运算符盘点与简写提案
+# 关键字与运算符提案：让行为一眼可见
 
-2026-12-15 用户要求研究能简化代码的运算符，冲突时可以考虑带字母的关键字。**第 2 节起为候选方案，尚未纳入语法**。
+2026-12-15 用户定：**可选值和提前返回保留当前显式行为。写得长可以接受，优先保证语义清晰。** 以下为自己提出的评审方案。建议本轮不新增全局保留字和运算符，先解决已有写法中读者容易判断错的行为。第 1 节盘点现状，第 2 节沿用现有语法，第 3 节起的改进尚未实施。
 现有规则看 [syntax.md 第 6、8、9、10、24 节](syntax.md)，实现入口为 [词法](../selfhost/syntax/lexer.bsl)、[优先级](../selfhost/syntax/parser.bsl)、[类型运算符](../selfhost/sema/resolve.bsl) 和 [成员判断](../selfhost/sema/ops.bsl)。
 
 ## 1. 当前语法
@@ -38,66 +38,81 @@
 - **修饰语义**。算术后的 `%` 指回绕，`|` 指饱和；检查失败返回可选值的写法已有 `#checked_add`、`#checked_sub`、`#checked_mul`。`x &~ y` 今天就能解析成 `x & (~y)`，不需要专门的记号。
 - **重载边界**。类型内可定义普通算术、比较、位运算、普通移位及其普通复合赋值、一元负号与位反、`[]`、`[..]`。`|>`、短路逻辑和普通赋值不可重载。不能把任意英文方法自动当中缀函数。`∈` 和 `∉` 是扩展符号，没有内建成员语义。点积、叉积、外积和近似相等要显式导入相应的 std 运算符。
 
-## 2. 哪些代码值得简化
+## 2. 读代码时需要看见哪些行为
 
-在调研时的 `selfhost`、`std`、`engine` 工作区源码中初筛，排除生成的 `lang_docs.bsl` 和新增的 `rapid.bsl`。下表按正则匹配计数，包括测试片段，不是经过类型检查的可自动改写数量；一次长链也可能有多个匹配。
-
-| 形态 | 匹配数 | 例子 |
-|---|---:|---|
-| 同一名字或字段连续与标签相等，`or` 连接 | 217 | `selfhost/codegen/cabi.bsl` 判断浮点类别 |
-| 同一名字或字段连续与标签不等，`and` 连接 | 36 | `selfhost/ide/dap.bsl` 判断 JSON 值种类 |
-| 同一值与多个字符比较 | 64 | `engine/core/svg_path.bsl` 识别空白 |
-| `orelse return null;` | 227 | `engine/core/svg_path.bsl` 连读坐标 |
-| `orelse return;` | 172 | `engine/text/sum_tree.bsl` 缺节点时结束 |
-| `!容器.contains(值)` | 48 | `selfhost/cinterop/cimport.bsl` 去重 |
-| `if (x == null) x = …` | 15 | `selfhost/ide/queries.bsl` 查找后备节点 |
-| 向上整除的 `(n + d - 1) / d` 形态 | 9 | `engine/text/sum_tree.bsl` 算叶节点数 |
-
-## 3. 建议先做成员判断
+### 退出和清理
 
 ```zig
-// 现写法
-return k == .half or k == .b_float or k == .float or k == .double;
-if (pair.value != .string and pair.value != .nil) { … }
-
-// 候选
-return k in .{ .half, .b_float, .float, .double };
-if (pair.value not in .{ .string, .nil }) { … }
-if (offset not in start..end) return null;
+const item = read_item() orelse return null;
+const count = read_count() orelse 0;
+const file = try open_file();
+defer file.close();
 ```
 
-1. **先补齐现有 `in`。** 实测 `[]const u32` 的 `xs.contains(x)` 可以检查，`x in xs` 报 S012。原因是 `in_expr` 只在有名字的类型上找 `contains`，普通方法还会找内建类型的 std 方法。复用同一套解析和类型检查，数组按只读切片看待。`[]const u8` 上子串与单字节查找分开验证，避免把字符串搜索意外改成逐字节比较。
-2. **`x in .{…}`**。建议先只收编译期常量的整数、字符、枚举及联合标签，用左操作数的类型推导每一项。只读一次左操作数，不分配容器，按短路比较或 switch 降低。禁止空组，重复项定位到第二处；动态元素、带副作用的重载和需要绑定载荷的模式留给显式判断或 switch。`.{…}` 在其他位置仍是原来的字面量。
-3. **`x not in y`**。建议 `not` 只在完整左操作数之后且下一个词为 `in` 时作为上下文关键字，不能跨语句换行。复用成员判断再取反，优先级和链式比较限制相同。现有 `!(x in y)` 继续可写。避免 `!in` 与现有 `E!T` 抢解析位置，也不抢占用户定义的 `∉`。
+- `orelse return null` 写出退出点和返回值。需要退出无返回值的函数就写 `orelse return;`。需要后备值就写 `orelse value`，右侧只在空值时执行。
+- `try` 只传播错误。函数返回 `E!?T` 时，`try` 之后仍是 `?T`。需要两步控制流时可以分成两句，分别写 `const maybe = try lookup();` 和 `const item = maybe orelse return null;`。空值返回会执行 `defer`，不会触发只在错误时运行的 `errdefer`。
+- `if (node == null) node = find();` 保留条件、调用和写入位置。复杂的可写位置需要只求值一次时，先显式绑定地址。维持现有 `.?` 和 `.!` 的失败行为，不把它们改为提前返回。
 
-先把 `in` 与比较运算连写的诊断做成双向一致的测试。当前 `a < b in 0..5` 会落入类型检查才报错。还应验证左值、上下界和容器表达式各自的求值顺序，尤其是调用会修改左边变量的情形。自动改写只处理静态证明等价且没有副作用的表达式。
-
-## 4. 第二批候选
+### 条件和分类
 
 ```zig
-// 候选，read() 返回 ?T，外围函数返回 ?U
-const x = try read();        // 现写法为 const x = read() orelse return null;
-node orelse= find();         // 现写法为 if (node == null) node = find();
-const n = count.div_ceil(leaf_cap); // 建议进 std
+if (!(offset in start..end)) return null;
+
+return switch (kind) {
+    .half, .b_float, .float, .double => true,
+    else => false,
+};
 ```
 
-- **可选值向上传递**。优先比较 `const x = try read();` 和 `const x = read() or_return;`。建议先评估复用 `try`：操作数为 `?T` 且函数返回 `?U` 时，空值等价于 `return null`，`defer` 正常执行，不能触发错误专用的 `errdefer`。已有 `try E!T` 只传播错误，`E!?T` 只解一层。暂不把空值隐式转成错误或 void。若要求读者看代码就区分两种传播，可改选后缀 `or_return`，不同时引入两种。现阶段 `try ?T` 不是可选值传播写法。
-- **仅为空时赋值**。`node orelse= find();` 与 `node ??= find();` 二选一。前者和现有 `orelse` 一致，后者便于熟悉 C# 的人辨认。只允许可写的可选位置，位置只算一次，非空不执行右侧，语句无返回值。需要验证右侧是同类型可选值或载荷、下标副作用和 volatile 读写。出现量较低，先留作备选。
-- **能用标准库表达的先做方法**。`count.div_ceil(leaf_cap)` 可用无符号商与余数实现，避免 `count + leaf_cap - 1` 的中间溢出；零除沿用现有规则。有符号数的向上、向下、截断语义要分开。限制范围已经有 `x.clamp(lo, hi)`，位标志已经支持 `m.ctrl`。需要比较多个标志时，`has_any` 与 `has_all` 比单独的 `has` 清楚。
+- 区间包含关系用 `in`，右开写 `start..end`，含上界写 `start..=end`。否定时括号标明作用范围。优先写正向条件，避免双重否定。
+- 多个分支共享一个结果时用 `switch`。新增枚举成员必须逐个审查的场景，写全分支并省略 `else`。需要联合载荷时沿用分支捕获和 `where` 守卫。
+- 少数简单条件保留 `and` / `or`。带副作用的调用不能从多次比较自动改成只求值一次的 `switch`。需要只读一次时先绑定 `const`。
 
-## 5. 不建议现在增加
+### 查找和算术
 
-- `+? -? *?`。`*?T` 已是常见指针类型组合，初筛匹配 86 处。保留 `#checked_*`；若仍嫌长，先考虑整数方法。`//` 已用于行注释。
-- `if (value is .some) |payload|`。只有同时解包时才有明显收益。先保留 `switch` 的捕获和守卫，避免为单纯的标签比较增添第二套写法。
-- `a < b < c`。常见区间判断已有 `b in lo..hi`；比较重载可能返回 DSL 表达式，连写会引入额外的组合语义。
-- 任意名字作中缀、动态定义优先级、隐式分配的运行时拼接、`operator()` 和 `operator=`。仍沿用 [现有决定](syntax.md)，需要改变时单独讨论。
+| 想表达的意思 | 建议写法 | 读者能看出的区别 |
+|---|---|---|
+| 在一组数中查一个值 | `xs.contains(x)` | 查一个元素 |
+| 在文本中找连续片段 | `text.contains(needle)` | 查子串，参数是字节切片 |
+| 在源码里找独立的词 | `text.contains_word(word)` | 还要检查单词边界 |
+| 运算可能溢出 | `#checked_add(a, b)`，显式处理返回值 | 溢出返回空值，调用者决定怎么办 |
+| 明确需要回绕或饱和 | `a +% b`、`a +| b` | 两种溢出策略保持可区分 |
 
-## 6. 实现前的验收清单
+对应实现见 [切片](../std/core/collections/slice.bsl) 和 [文本](../std/core/text/str.bsl)。`[]const u8` 既能装文本也能装原始字节，查单个字节时优先用明确以字节为单位的接口，不把它解释成 Unicode 字符。
 
-用同一批正反例校验解析、类型检查、编译期求值、Debug / Release、诊断位置、格式化幂等性、LSP、VS Code 和 JetBrains 高亮。比较新旧编译器对已有源码的语法树。先让种子支持新写法，再在自举编译器和 std 里使用。获批后在语法手册登记正写法与冲突边界。
+## 3. 建议优先修正的三处行为
 
-### 参考
+### 先明确 `in` 的求值顺序
 
-- [Kotlin 的成员判断和区间](https://kotlinlang.org/docs/ranges.html)、[中缀调用](https://kotlinlang.org/docs/functions.html#infix-notation)用于比较关键字和优先级；Basalt 仍保持固定优先级。
-- [Rust 的传播运算](https://doc.rust-lang.org/reference/expressions/operator-expr.html#the-try-propagation-operator)和 [Odin 的 or_return](https://odin-lang.org/docs/overview/#or_return-operator)用于比较空值提前返回；不照搬多返回值或隐式转换。
-- [C# 的空值合并赋值](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/null-coalescing-operator)用于核对左值与延迟求值；[Python 比较语义](https://docs.python.org/3/reference/expressions.html#comparisons)用于比较连写时的求值次数。
+本机 Windows 上的 Debug 和 Release 都复现了下面的差异。设全局变量 `x` 初始为 5，`lower()` 把它写成 20 并返回 0。
+
+```zig
+const inside = x in lower()..10;
+```
+
+现有结果为 `false`。[语义检查器](../selfhost/sema/ops.bsl)为复杂表达式保存左侧的值，但直接引用局部变量或全局变量时可能在计算边界后再读取。建议遵循源码顺序，先读取左操作数并保留值 5，再算下界，满足下界后才算上界，这样结果为 `true`。容器形式也先取左操作数再求容器。这个修正会改变依赖副作用的旧程序，实施前单独确认。当前需要固定值就显式写 `const before = x;`，再判断 `before in lower()..10`。
+
+### 让诊断直接说明哪里不清楚
+
+`a < b in 0..5` 现在会报 S002，提示期望布尔值却得到了整数。建议解析阶段对两个方向的混合连写都指向第二个比较符。若本意是两个条件，写 `a < b and b in 0..5`。有副作用的中间项先绑定，编辑器不自动复制表达式。对单纯比较布尔结果的需求，用括号标明分组。
+
+### 补齐切片的方法查找
+
+本机验证 `[]const u32` 上 `xs.contains(x)` 通过，`x in xs` 报 S012。建议沿用普通方法的查找、参数检查和诊断，再单独保留 `in` 的左侧优先求值规则。对 `[]const u8` 分别验证子串、单字节和错误参数，避免静默切换查找单位。若普通调用本身有歧义，提示显式写出具体方法。暂不附加数组转换或新的字面量规则。
+
+## 4. 新语法的取舍
+
+| 候选 | 本轮建议 | 理由 |
+|---|---|---|
+| `try ?T`、`or_return`、后缀 `?` 传播 | 排除 | 空值时的返回点和返回值应直接写出来 |
+| `orelse=`、`??=` | 排除 | 保留 `if`，把条件、延迟调用与写入放在一起 |
+| `x in .{ ... }` | 暂缓 | `.{ ... }` 已有上下文推导，常量组、容器和匹配分支的边界需要额外规则。优先用 `switch` |
+| `x not in xs` | 保留为独立备选 | 可以直读为“不属于”，但与 `!(x in xs)` 重复。若以后采纳，`not` 仅在完整的 `not in` 组合中生效，不占全局名称 |
+| `is` 兼做匹配和捕获、链式比较 | 暂缓 | 现有分支已经能表达绑定范围和求值顺序 |
+| `+? -? *?`、任意名字作中缀 | 排除 | 保留具名的检查运算，避免 `*?T` 指针类型冲突和不明确的优先级 |
+
+标准库优先考虑明确命名的操作。无符号向上整除可评估 `div_ceil`，用商和余数避免 `n + d - 1` 中间溢出。位标志可评估 `has_any` 和 `has_all`，分别表达命中至少一位和包含全部位。两者均需先核对实际调用点、空掩码以及边界测试，再决定是否增加公共方法。
+
+## 5. 验收
+
+先写独立的正反例，检查同一输入在编译期、Debug 和 Release 下的结果与调用次数。覆盖左侧变量被右侧修改、下界失败跳过上界、容器求值一次、普通方法与 `in` 的一致性、查询里的 `from … in` 和混合比较的错误位置。保留可选值、错误传播和清理测试。语言手册只登记已确定的行为。
