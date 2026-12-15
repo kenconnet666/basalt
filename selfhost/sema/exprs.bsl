@@ -2274,6 +2274,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}");
+        shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳
         return error_expr(b, n.span);
     }
     const eu = a.ty.data.error_union;
@@ -2312,6 +2313,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const a = check(b, bin.lhs, null);
     if (a.ty.data != .optional) {
         if (!is_err(a.ty)) rep(b, "S002", bin.op_span, $"'orelse' needs an optional on the left, found {tname(b, a.ty)}");
+        shadow_expr(b, bin.rhs);
         return error_expr(b, n.span);
     }
     const ot = a.ty;

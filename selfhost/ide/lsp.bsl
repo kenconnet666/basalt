@@ -806,7 +806,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
     try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
     const uri = try lsp.path_to_uri(al, path);
-    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\nconst Pair = struct {\\n    x: u32,\\n};\\n\\nfn mk(p: Pair) Pair {\\n    return p;\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
+    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\nconst Pair = struct {\\n    x: u32,\\n};\\n\\nfn mk(p: Pair) Pair {\\n    return p;\\n}\\n\\nfn each(T: type, k: u32, v: T) void {\\n    for (v) |x| _ = add(k, 1);\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
@@ -823,6 +823,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}"),
+        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}"),
         "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
@@ -868,6 +869,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     try #expect(results[2].?.contains("[basalt.declaration]: file:") and results[2].?.contains("#L1,7")); // 它的声明：插件的“去源码”
     try #expect(results[14].?.contains("fn mk(p: Pair) Pair") and results[14].?.contains("[Pair]: file:") and results[14].?.contains("#L11,7")); // 签名里的类型名：插件做成链接
     try #expect(results[14].?.contains("[p]: file:") and results[14].?.contains("parameter declaration")); // 参数也记着种类：插件照编辑器的语义着色上色
+    try #expect(results[15].?.contains("\"p:\"") and results[15].?.contains("\"q:\"")); // 没人实例化的泛型里，序列是占位类型的 for 体照样标参数名（体要试查）
     try #expect(results[3].?.contains("\"line\":0")); // 跳到第 0 行的声明
     try #expect(results[4].?.contains("answer") and results[4].?.contains("main"));
     try #expect(results[5].?.contains("pub fn main()")); // 格式化：两个空格并成一个

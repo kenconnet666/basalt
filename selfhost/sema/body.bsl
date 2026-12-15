@@ -2049,7 +2049,10 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         rep(b, "S002", n.span, $"an unbounded range (lo..) needs a sequence beside it for the length");
         ok = false;
     }
-    if (!ok) return st(b, n.span, .{ .block = outer });
+    if (!ok) {
+        shadow_loop(b, f.body, f.captures);
+        return st(b, n.span, .{ .block = outer });
+    }
     const total = count.?;
     for (open, 0..) |o, k| {
         const from = o orelse continue;
@@ -2300,6 +2303,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         }
         if (lens.items.len == 0) {
             if (!broken) rep(b, "S002", n.span, $"an unbounded range (lo..) needs a slice or array beside it for the length");
+            shadow_loop(b, f.body, f.captures); // LSP：序列不对（占位的类型）也试查体，里面的名字要着色、能跳
             return null;
         }
         for (srcs.items) |*s| {
@@ -2358,7 +2362,10 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
     const done = st(b, s, .{ .block = outer });
     if (!base.named().?.methods.contains("next")) {
         if (!is_place(src) and src.ty.data != .pointer) src = hoist(b, src, outer, "__src");
-        src = method_call(b, src, "iter", &.{}, s) orelse return done;
+        src = method_call(b, src, "iter", &.{}, s) orelse {
+            shadow_loop(b, f.body, f.captures);
+            return done;
+        };
     }
     var recv = src; // 调 next 的接收者
     if (src.ty.data != .pointer) {
@@ -2375,9 +2382,13 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
             }
         }
     }
-    const nx = method_call(b, recv, "next", &.{}, s) orelse return done;
+    const nx = method_call(b, recv, "next", &.{}, s) orelse {
+        shadow_loop(b, f.body, f.captures);
+        return done;
+    };
     if (nx.ty.data != .optional) {
         if (!is_err(nx.ty)) rep(b, "S002", s, $"'next' gives {tname(b, nx.ty)}; a for loop needs an iterator whose next() gives ?T");
+        shadow_loop(b, f.body, f.captures);
         return done;
     }
     const loop = new_while(b);
