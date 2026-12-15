@@ -13,6 +13,9 @@ extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32
 extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *isize, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
 extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
+extern fn GetLastError() u32;
+extern fn SuspendThread(h: isize) u32;
+extern fn ResumeThread(h: isize) u32;
 extern fn DebugBreakProcess(h: isize) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
 extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
@@ -24,6 +27,8 @@ extern fn WriteProcessMemory(proc: isize, addr: *u8, buf: [*]const u8, n: usize,
 extern fn FlushInstructionCache(proc: isize, addr: ?*const u8, n: usize) i32;
 extern fn TerminateProcess(h: isize, code: u32) i32;
 extern fn CloseHandle(h: isize) i32;
+extern fn GetFinalPathNameByHandleW(h: isize, out: [*]u16, n: u32, flags: u32) u32;
+extern fn WideCharToMultiByte(cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*anyopaque) i32;
 extern fn GetFileSizeEx(h: isize, size: *i64) i32;
 extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
@@ -150,8 +155,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         const code = rd32(&ev, 0);
         if (code == ev_create_process) {
             close_event_file(&ev);
-            d.base = rd64(&ev, 16 + 24); // lpBaseOfImage
-            d.module_bases.push(a, d.base) catch return error.out_of_memory;
+            d.primary.base = rd64(&ev, 16 + 24); // lpBaseOfImage
+            d.module_bases.push(a, d.primary.base) catch return error.out_of_memory;
             return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
         }
         _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
@@ -300,6 +305,26 @@ pub fn os_interrupt(d: *Debugger) bool {
     return DebugBreakProcess(d.process) != 0;
 }
 
+// ContinueDebugEvent 会放行进程里所有线程。越过 int3 时，其他线程必须等到恢复断点后才能继续。
+fn park_thread(d: *Debugger, id: u32, h: isize) DebugError!void {
+    d.parked.push(d.a, id) catch return error.out_of_memory;
+    if (SuspendThread(h) == 0xffffffff) {
+        const last = GetLastError();
+        _ = d.parked.pop();
+        // 调试事件给的句柄自带挂起权限。线程已进入退出流程、EXIT_THREAD 还在排队时系统也会报拒绝访问。
+        if (last == 5) return;
+        return error.system_error;
+    }
+}
+
+fn release_peers(d: *Debugger) void {
+    while (d.parked.pop()) |id| {
+        for (d.tids.items, 0..) |t, i| {
+            if (id == t) _ = ResumeThread(d.thandles.items[i]);
+        }
+    }
+}
+
 // 继续（single 为真时只走一条指令）直到有要告诉调用方的事件
 pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.done) return error.bad_state;
@@ -318,7 +343,13 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         os_remove(d, bp);
         try set_rip(d, thread_handle(d), bp.addr, true);
         d.stepping_over = bp.id;
-        const ev = try wait_for(d, status);
+        const ev = block: {
+            defer release_peers(d);
+            for (d.tids.items, 0..) |t, i| {
+                if (t != d.tid) try park_thread(d, t, d.thandles.items[i]);
+            }
+            break :block try wait_for(d, status);
+        };
         status = dbg_continue;
         if (d.stepping_over) |_| {} // wait_for 里处理了单步异常、重新插回
         if (single) return ev;
@@ -351,6 +382,11 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 return .{ .exited = rd32(&ev, 16) };
             },
             ev_exception => {
+                // 另一线程在挂起前也可能已经撞上同一断点。先完成当前线程的单步，恢复后系统会重发这个事件。
+                if (d.stepping_over != null and d.tid != d.event_tid) {
+                    status = 0x40010001; // DBG_REPLY_LATER
+                    continue;
+                }
                 const code = rd32(&ev, 16);
                 const addr = rd64(&ev, 16 + 16);
                 const first_chance = rd32(&ev, 16 + 152) != 0;
@@ -372,14 +408,13 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     return .{ .exception = .{ .code, .address = addr, .first_chance } };
                 }
                 if (code == exc_single_step) {
-                    if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
                     if (d.stepping_over) |id| { // 越过断点：插回去
                         d.stepping_over = null;
                         for (d.bps.items) |*b| {
                             if (b.id == id) try os_insert(d, b);
                         }
-                        return .stepped;
                     }
+                    if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
                     return .stepped;
                 }
                 d.pending_exception = true;
@@ -389,6 +424,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 const tid = rd32(&ev, 8);
                 d.tids.push(d.a, tid) catch return error.out_of_memory;
                 d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16))) catch return error.out_of_memory;
+                if (d.stepping_over != null) try park_thread(d, tid, d.thandles.items[^1]);
                 const was = d.tid;
                 d.tid = tid;
                 for (d.watches.items) |w| set_watch_thread(d, w, true, d.thandles.items[^1]) catch {}; // 新线程也要盯着
@@ -405,17 +441,68 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 }
             },
             6 => { // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
-                close_event_file(&ev);
-                d.module_bases.push(d.a, rd64(&ev, 16 + 8)) catch return error.out_of_memory;
+                defer close_event_file(&ev);
+                const base = rd64(&ev, 24);
+                d.module_bases.push(d.a, base) catch return error.out_of_memory;
+                load_dll(d, #bit_cast(isize, rd64(&ev, 16)), base);
             },
+            7 => unload_dll(d, rd64(&ev, 16)),
             else => {},
         }
     }
 }
 
+// DLL 的调试事件给了实际映射文件的句柄。没有配套符号的系统库仍由 .pdata 展开调用栈。
+pub fn os_refresh(d: *Debugger) void {
+    d.eh_loaded = true;
+}
+
+fn load_dll(d: *Debugger, file: isize, base: u64) void {
+    if (file == 0 or file == -1) return;
+    var buf: [4096]u16 = undefined;
+    const n = GetFinalPathNameByHandleW(file, &buf, 4096, 0);
+    if (n == 0 or n >= 4096) return;
+    var path: [16384]u8 = undefined;
+    const size = WideCharToMultiByte(65001, 0, &buf, n as i32, &path, 16384, null, null);
+    if (size <= 0) return;
+    const a = mem.c_allocator();
+    const lib = mem.create(a, Symbols) catch return;
+    lib.* = .{ .a, .base, .lo = base, .hi = base };
+    var keep = false;
+    defer if (!keep) {
+        lib.deinit();
+        mem.destroy(a, lib);
+    };
+    os_load_symbols(lib, path[0 .. size as usize]) catch return;
+    for (lib.image.?.sections) |s| lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size));
+    d.libraries.push(d.a, lib) catch return;
+    keep = true;
+}
+
+fn unload_dll(d: *Debugger, base: u64) void {
+    for (d.module_bases.items, 0..) |b, i| {
+        if (b != base) continue;
+        _ = d.module_bases.remove(i);
+        if (i < d.mods.items.len) {
+            var m = d.mods.remove(i);
+            m.deinit(d.a);
+        }
+        break;
+    }
+    for (d.libraries.items, 0..) |lib, i| {
+        if (lib.base != base) continue;
+        d.forget_range(lib.lo, lib.hi);
+        _ = d.libraries.swap_remove(i);
+        const a = lib.a;
+        lib.deinit();
+        mem.destroy(a, lib);
+        break;
+    }
+}
+
 // ---------------------------------------------------------------- 符号（PDB）和栈
 
-pub fn os_load_symbols(d: *Debugger, exe: []const u8) DebugError!void {
+pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
     const a = d.a;
     const bytes = os_read_file(a, exe) orelse return error.launch_failed;
     d.files.push(a, bytes) catch return error.out_of_memory;
@@ -424,9 +511,12 @@ pub fn os_load_symbols(d: *Debugger, exe: []const u8) DebugError!void {
     const pdb_bytes = os_read_file(a, d.image.?.pdb_path) orelse return error.no_symbols;
     d.files.push(a, pdb_bytes) catch return error.out_of_memory;
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
+    // 同名的旧 PDB 会给出另一次构建的地址，绝不能据此改写断点。
+    if (d.pdb.?.age != d.image.?.age) return error.no_symbols;
+    for (0..16) |i| if (d.pdb.?.guid[i] != d.image.?.guid[i]) return error.no_symbols;
 }
 
-pub fn os_locate(d: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
+pub fn os_locate(d: *Symbols, out: mem.Allocator, addr: u64) ?Frame {
     if (d.image == null or d.pdb == null) return null;
     const img = &d.image.?;
     const db = &d.pdb.?;
@@ -435,19 +525,19 @@ pub fn os_locate(d: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
     return db.lookup(out, spot.isect, spot.off) catch null;
 }
 
-fn addr_of(d: *Debugger, isect: u16, off: u32) ?u64 {
+fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
     if (d.image == null) return null;
     const rva = d.image.?.rva_of(isect, off) orelse return null;
     return d.base + rva;
 }
 
-pub fn os_find_function(d: *Debugger, name: []const u8) DebugError!?u64 {
+pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
     if (d.pdb == null) return error.no_symbols;
     const spot = (d.pdb.?.find_function(name) catch return error.no_symbols) orelse return null;
     return addr_of(d, spot.isect, spot.off);
 }
 
-pub fn os_find_line(d: *Debugger, file: []const u8, line: u32) DebugError!?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32) DebugError!?u64 {
     if (d.pdb == null) return error.no_symbols;
     const spot = (d.pdb.?.find_line(file, line) catch return error.no_symbols) orelse return null;
     return addr_of(d, spot.isect, spot.off);
@@ -478,14 +568,34 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
 
-pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64) DebugError![]LocalValue {
-    if (d.image == null or d.pdb == null) return error.no_symbols;
-    if (pc_now < d.base) return error.not_found;
-    const spot = d.image.?.locate(#trunc(u32, pc_now - d.base)) orelse return error.not_found;
-    const db = &d.pdb.?;
+// CodeView 编号转成 CONTEXT 里从 RAX 开始的通用寄存器下标；子寄存器读取低位。
+fn cv_register(code: u16) ?usize {
+    if (code >= 1 and code <= 4) return code - 1;
+    if (code >= 9 and code <= 24) return (code - 9) % 8;
+    const legacy = [_]usize{ 6, 7, 5, 4, 0, 3, 1, 2, 6, 7, 5, 4 };
+    if (code >= 324 and code < 336) return legacy[code - 324];
+    if (code >= 336 and code < 368) return 8 + (code - 336) % 8;
+    return null;
+}
+
+pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool) DebugError![]LocalValue {
+    if (s.image == null or s.pdb == null) return error.no_symbols;
+    if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
+    const spot = s.image.?.locate(#trunc(u32, pc_now - s.base)) orelse return error.not_found;
+    const db = &s.pdb.?;
     const found = (db.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
     var vals: List(LocalValue) = .{};
+    var regs: ?unwind.Regs = null;
     for (found.items) |l| {
+        const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
+        if (l.reg) |code| {
+            if (!current) continue; // 外层帧里易失寄存器的旧值不可恢复
+            const ri = cv_register(code) orelse continue;
+            if (regs == null) regs = try os_regs(d);
+            const value = register_value(d, s, out, l.name, l.is_param, ti, l.type_index, regs.?.r[ri]) orelse continue;
+            vals.push(out, value) catch return error.out_of_memory;
+            continue;
+        }
         const base_kind = if (l.is_param) found.param_base else found.local_base;
         const base = switch (base_kind) {
             1 => rsp,
@@ -493,24 +603,23 @@ pub fn os_locals(d: *Debugger, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u
             else => return error.not_found, // 帧寄存器是 R13 或者没有：这一版不认
         };
         const addr = base +% #bit_cast(u64, l.offset as i64);
-        const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
-        vals.push(out, read_value(d, out, l.name, l.is_param, addr, ti, l.type_index)) catch return error.out_of_memory;
+        vals.push(out, read_value(d, s, out, l.name, l.is_param, addr, ti, l.type_index)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }
 
-pub fn os_type_info(d: *Debugger, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
+pub fn os_type_info(d: *Symbols, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
     if (d.pdb == null) return error.no_symbols;
     return d.pdb.?.type_info(out, ti) catch return error.no_symbols;
 }
 
-pub fn os_fields(d: *Debugger, out: mem.Allocator, ti: u32) DebugError![]Field {
+pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
     if (d.pdb == null) return error.no_symbols;
     return d.pdb.?.fields(out, ti) catch return error.no_symbols;
 }
 
 // 函数体的开头：函数入口之后的第一条行记录（跳过序言）
-pub fn os_body_addr(d: *Debugger, entry: u64) DebugError!?u64 {
+pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
     if (d.pdb == null or d.image == null) return error.no_symbols;
     if (entry < d.base) return null;
     const spot = d.image.?.locate(#trunc(u32, entry - d.base)) orelse return null;

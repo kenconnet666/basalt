@@ -288,7 +288,7 @@ pub const Pdb = struct {
     }
 
     // 一个局部变量 / 形参：名字、类型号、相对帧指针的偏移、有效的地址范围（[lo, hi) 段内偏移）
-    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32 };
+    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32, reg: ?u16 = null };
     // 函数的帧：局部变量相对哪个寄存器（CodeView 编号：x64 的 RSP = 1、RBP = 2、R13 = 3 是 S_FRAMEPROC 里的编码）
     pub const Locals = struct { items: []Local, local_base: u8, param_base: u8 };
 
@@ -338,15 +338,23 @@ pub const Pdb = struct {
                     items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)) catch return error.out_of_memory, .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 }) catch return error.out_of_memory;
                     cur = items.items.len - 1;
                     cur_ok = false;
-                } else if (kind == 0x1142 and d.len >= 12 and cur != null and !cur_ok) { // S_DEFRANGE_FRAMEPOINTER_REL：偏移、范围
+                } else if ((kind == 0x1142 or kind == 0x1141) and d.len >= 12 and cur != null and !cur_ok) {
+                    // S_DEFRANGE_FRAMEPOINTER_REL 和 S_DEFRANGE_REGISTER 的地址区间相同；扣掉中间失效的空洞。
                     const lo = try u32_at(d, 4);
                     const rseg = try u16_at(d, 8);
                     const rlen = try u16_at(d, 10) as u32;
-                    if (rseg == isect and off >= lo and off < lo + rlen) {
+                    var valid = rseg == isect and off >= lo and off - lo < rlen;
+                    var gap: usize = 12;
+                    while (valid and gap + 4 <= d.len) : (gap += 4) {
+                        const start = try u16_at(d, gap) as u32;
+                        const size = try u16_at(d, gap + 2) as u32;
+                        if (off - lo >= start and off - lo < start + size) valid = false;
+                    }
+                    if (valid) {
                         const l = &items.items[cur.?];
-                        l.offset = #bit_cast(i32, try u32_at(d, 0));
+                        if (kind == 0x1141) l.reg = try u16_at(d, 0) else l.offset = #bit_cast(i32, try u32_at(d, 0));
                         l.lo = lo;
-                        l.hi = lo + rlen;
+                        l.hi = lo +% rlen;
                         cur_ok = true;
                     }
                 } else if (kind == 0x6) { // S_END：函数完了
@@ -356,7 +364,7 @@ pub const Pdb = struct {
             at += 2 + len;
         }
         if (!in_proc) return null;
-        // 只留有有效范围的（没有范围记录的是在寄存器里的、或者这个地址上已经死了的）
+        // 只留有有效范围的（不支持的位置或这个地址上已经死了的变量不显示）
         var keep: List(Local) = .{};
         for (items.items) |l| {
             if (l.hi != 0) keep.push(out, l) catch return error.out_of_memory;

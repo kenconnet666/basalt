@@ -98,7 +98,7 @@ class BasaltDebugRunner : AsyncProgramRunner<RunnerSettings>() {
                     } catch (e: Throwable) {
                         result.setError(e)
                     }
-                }, ModalityState.any())
+                }, ModalityState.nonModal()) // DAP 启动前平台会保存文档，需要允许写操作的上下文
             }
 
             override fun onThrowable(error: Throwable) {

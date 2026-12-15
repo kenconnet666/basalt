@@ -62,7 +62,7 @@ pub const Cli = struct {
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
-            self.putf("bt (where)   frame N   locals (l)   print NAME (p)   watch NAME   threads   thread TID   reg NAME");
+            self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
             for (self.d.bps.items) |b| self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
             for (self.d.watches.items) |w| self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch "");
@@ -103,6 +103,8 @@ pub const Cli = struct {
             self.report(t, self.d.step_out(t));
         } else if (cmd == "bt" or cmd == "where") {
             self.cmd_bt(t);
+        } else if (cmd == "list") {
+            self.source(t);
         } else if (cmd == "frame") {
             const n = fmt.parse_int(usize, arg, 10) catch 128;
             const frames = self.d.stack(t, 128) catch &.{};
@@ -115,7 +117,7 @@ pub const Cli = struct {
         } else if (cmd == "locals" or cmd == "l") {
             self.cmd_locals(t, "");
         } else if (cmd == "print" or cmd == "p") {
-            if (arg.len == 0) self.putf("error: print NAME") else self.cmd_locals(t, arg);
+            if (arg.len == 0) self.putf("error: print EXPR") else self.cmd_locals(t, arg);
         } else if (cmd == "threads") {
             self.cmd_threads(t);
         } else if (cmd == "thread") {
@@ -210,17 +212,54 @@ pub const Cli = struct {
         }
     }
 
+    // 按选中的帧显示前后各两行，源码已移动时给出原路径。
+    fn source(self: *Cli, t: mem.Allocator) void {
+        const frames = self.d.stack(t, self.frame + 1) catch &.{};
+        if (frames.len <= self.frame) {
+            self.putf("error: cannot read the stack frame");
+            return;
+        }
+        const pc = frames[self.frame].source_pc(self.frame);
+        const loc = self.d.locate(t, pc) orelse {
+            self.putf("error: no source location");
+            return;
+        };
+        if (loc.line == 0 or loc.file.len == 0) {
+            self.putf("error: no source location");
+            return;
+        }
+        const bytes = io.read_file(io.blocking(), t, loc.file) catch {
+            self.put("error: cannot read ");
+            self.putf(loc.file);
+            return;
+        };
+        const focus = loc.line as usize;
+        var start: usize = 0;
+        var line: usize = 1;
+        while (start < bytes.len and line <= focus + 2) : (line += 1) {
+            const end = start + (bytes[start..].index_of_byte('\n') orelse (bytes.len - start));
+            if (line + 2 >= focus) {
+                const stop = if (end > start and bytes[end - 1] == '\r') end - 1 else end;
+                self.put(if (line == focus) "-> " else "   ");
+                self.put(fmt.alloc_print(t, $"{line}  ") catch "");
+                self.putf(bytes[start..stop]);
+            }
+            start = end + 1;
+        }
+        if (line <= focus) self.putf("error: source has changed since the build");
+    }
+
     fn cmd_locals(self: *Cli, t: mem.Allocator, name: []const u8) void {
         const vars = self.selected_locals(t) catch {
             self.putf("error: no locals here");
             return;
         };
         if (name.len != 0) {
-            const v = self.d.evaluate(t, vars, name) catch {
-                self.putf("error: no such local or field");
+            const v = self.d.expression(t, vars, name) catch {
+                self.putf("error: unknown value or invalid expression");
                 return;
             };
-            const kind = if (v.is_param) "param" else "local";
+            const kind = if (v.local) |local| (if (local.is_param) "param" else "local") else "value";
             self.putf(fmt.alloc_print(t, $"{kind} {name}: {v.type_name} = {v.text}") catch "");
             return;
         }
@@ -269,6 +308,10 @@ pub const Cli = struct {
             self.putf("error: no such local or field");
             return;
         };
+        if (v.in_register) {
+            self.putf("error: a register value has no memory address to watch");
+            return;
+        }
         const len = v.ref.size;
         if (len != 1 and len != 2 and len != 4 and len != 8) {
             self.putf("error: select a 1, 2, 4 or 8 byte value");
@@ -337,6 +380,9 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     try #expect(contains((try cli.execute("locals")).text, "param x: u32 = 2"));
     try #expect(contains((try cli.execute("p x")).text, "param x: u32 = 2"));
     try #expect(contains((try cli.execute("breaks")).text, "hits 1"));
+    try #expect(contains((try cli.execute("p (x + 2) * 3")).text, "i64 = 12"));
+    try #expect(contains((try cli.execute("p x % 2 == 0")).text, "bool = true"));
+    try #expect(contains((try cli.execute("p x / 0")).text, "error:"));
     const bt = (try cli.execute("bt")).text;
     try #expect(contains(bt, "#0 "));
     try #expect(contains(bt, "debuggee_two"));

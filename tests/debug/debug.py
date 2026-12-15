@@ -70,7 +70,7 @@ def check(what, text, pattern):
             print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
-def native(basalt, hello):
+def native(basalt, hello, clang):
     def session(args, script, expected=0):
         r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
                            text=True, encoding='utf-8', errors='replace', timeout=60)
@@ -78,9 +78,10 @@ def native(basalt, hello):
             sys.exit(f'FAIL debug {args}: exit {r.returncode}, want {expected}\n{r.stdout}{r.stderr}')
         return r.stdout
 
-    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nbt\nframe 1\np total\nframe 0\np b\ndelete 1\nc')
+    out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nlist\nbt\nframe 1\np total\nframe 0\np b\ndelete 1\nc')
     check('自研调试器的条件断点、形参和调用栈', out,
           r'breakpoint 1, .*hello\.bsl:5.*param b: i32 = 2.*#1 .*hello\.bsl:12.*exited with code 0')
+    check('命令行显示停下的源码行', out, r'-> 5  +return a \+ b;')
     check('命令行切回调用者并恢复当前帧', out, r'#1 .*hello\.bsl:12.*total: i32 = 1.*#0 .*hello\.bsl:5.*param b: i32 = 2')
     out = session(['--exe', hello], 'bad\nb hello.bsl:12\nc\nlocals\nq\n')
     check('交互时错误可恢复，行断点停在循环里', out, r'unknown command.*hello\.bsl:12.*total: i32 = 0')
@@ -88,6 +89,21 @@ def native(basalt, hello):
     session(['--exe', hello, '--batch'], 'b no_such_function\nc\n', 1)
     session(['tests/debug/arguments.bsl', '--batch', '--', '', 'a b', 'x"y', 'end \\', '中文'], 'c\n', 37)
     print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
+
+
+    # 与应用分开编译，刻意保留优化后的寄存器形参。PDB 用 ECX，DWARF 用 RDI。
+    windows = sys.platform == 'win32'
+    lib = os.path.join(OUT, 'bridge.dll' if windows else 'bridge.so')
+    flags = ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.join(OUT, 'bridge-lib.pdb')] if windows else ['-fPIC', '-gdwarf-5']
+    subprocess.run([clang, '-shared', '-g', '-O1', '-fno-omit-frame-pointer', *flags, 'tests/debug/bridge.c', '-o', lib],
+                   cwd=ROOT, check=True, timeout=60)
+    bridge = build(basalt, 'tests/debug/bridge.bsl')
+    args = ['--batch', '--exe', bridge, '--', lib]
+    out = session(args, 'b before_call\nc\nb bridge_add\nc\np value\nbt\nframe 1\np value\nframe 0\nfinish\nc\n')
+    check('跨动态库断点、寄存器形参、切帧和返回', out,
+          r'breakpoint 2, bridge_add .*bridge\.c:9.*param value: (i32|int) = 40.*#1 .*before_call .*bridge\.bsl:8.*param value: i32 = 40.*before_call .*bridge\.bsl:8.*exited with code 0')
+    out = session(args, 'b before_call\nc\nb bridge.c:10\nc\np increment\nc\n')
+    check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
 def dap(basalt, hello, interrupt=False):
@@ -172,6 +188,10 @@ def dap(basalt, hello, interrupt=False):
         fields = request('variables', variablesReference=string['variablesReference'])['variables']
         assert any(v['name'] == 'len' and v['value'] == '6' for v in fields), fields
         assert request('evaluate', expression='name.len', frameId=top['id'])['result'] == '6'
+        assert request('evaluate', expression='(name.len + 0x2) * 3 - 10 / 2')['result'] == '19'
+        assert request('evaluate', expression='total % 2 == 0')['result'] == 'true'
+        for bad in ('name.len / 0', '9223372036854775807 + 1', 'f()', 'i = 1', '3 +', '(' * 80):
+            request('evaluate', ok=False, expression=bad)
         request('setBreakpoints', source=src, breakpoints=[])
         for command, line in [('stepIn', 5), ('stepOut', 12), ('next', 11), ('next', 12), ('next', 11)]:
             request(command, threadId=tid)
@@ -180,7 +200,7 @@ def dap(basalt, hello, interrupt=False):
             assert at['line'] == line, (command, at)
             if command == 'stepIn':
                 assert request('evaluate', expression='b')['result'] == '0'
-        request('setFunctionBreakpoints', breakpoints=[{'name': 'add', 'condition': 'b >= 2'}])
+        request('setFunctionBreakpoints', breakpoints=[{'name': 'add', 'condition': '(b + 1) * 2 >= 6'}])
         request('continue', threadId=tid)
         assert event('stopped')['reason'] == 'breakpoint'
         assert request('evaluate', expression='b')['result'] == '2'
@@ -217,10 +237,16 @@ def main():
 
     # hello.bsl：12 行在循环里调 add；5 行是 add 的体
     hello = build(basalt, 'tests/debug/hello.bsl')
-    if platform.system() in ('Linux', 'Windows') and platform.machine().lower() in ('x86_64', 'amd64'):
-        native(basalt, hello)
+    # 用实际编译器的目标判断。部分 Windows 运行环境的 Python 取不到机器名，不能因此跳过整套自研测试。
+    env = json.loads(subprocess.check_output([basalt, 'env'], cwd=ROOT))
+    x64 = env['target'].startswith('x86_64-')
+    if sys.platform in ('linux', 'win32') and x64:
+        if not env.get('dap'):
+            sys.exit('native debugger missing from basalt env')
+        native(basalt, hello, env['clang'])
         dap(basalt, hello)
         dap(basalt, build(basalt, 'tests/debug/arguments.bsl'), interrupt=True)
+        print(f"native debugger: {env['target']} CLI, DAP and shared library tests passed")
     t = lldb(tool, hello, 'hello', [
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',
@@ -289,7 +315,7 @@ def main():
     t = lldb(tool, fl, 'floats', [f'command script import "{script}"', 'b floats.bsl:19', 'run', 'frame variable h b x q d fx', 'kill'])
     check('an f16 shows its value', t, r'\) h = 3\.14')
     check('a bf16 shows its value (not the half or the raw bits)', t, r'\) b = 3\.14')
-    if platform.machine().lower() in ('x86_64', 'amd64'):
+    if x64:
         check('an f80 shows all 64 bits of precision (x87, not a 128-bit float)', t, r'\) x = 0\.33333333333333333334')
     else:
         print('skip an f80 shows all 64 bits of precision (f80 is x86 only; floats.bsl uses f64 here)')
