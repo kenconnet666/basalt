@@ -1,5 +1,5 @@
 """调试信息测试（docs/compiler.md 第 5 节）：lldb 脚本化地在 .bsl 的行上下断点、单步、看局部变量和调用栈。
-两个平台共用这一份：Windows 读 PDB（llvm-mingw 的 lldb），Linux 读 DWARF（LLVM 官方包的 lldb，tools/toolchain.sh）。
+Windows 读 PDB，Linux 和 macOS 读 DWARF。自研 CLI 和 DAP 共用断点、切帧、变量和进程控制测试，macOS ARM64 使用系统 debugserver。
 也能拿 CLion 带的 LLDB（JetBrains 改的 LLDB 9）跑，查 JetBrains 插件里调试看到的对不对：老的 LLDB 显示的样子不一样
 （函数名带签名 hello.main()、一行断在几处时报 N locations），这些都认；它不支持按类型的样子认格式化器，带标签的联合那项跳过。
 
@@ -90,6 +90,9 @@ def native(basalt, hello, clang):
     session(['tests/debug/arguments.bsl', '--batch', '--', '', 'a b', 'x"y', 'end \\', '中文'], 'c\n', 37)
     print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
 
+    if sys.platform == 'darwin':
+        # Apple 后端当前只枚举主映像。DLL / SO 用例需要动态库的符号加载和刷新。
+        return
 
     # 与应用分开编译，刻意保留优化后的寄存器形参。PDB 用 ECX，DWARF 用 RDI。
     windows = sys.platform == 'win32'
@@ -240,13 +243,17 @@ def main():
     # 用实际编译器的目标判断。部分 Windows 运行环境的 Python 取不到机器名，不能因此跳过整套自研测试。
     env = json.loads(subprocess.check_output([basalt, 'env'], cwd=ROOT))
     x64 = env['target'].startswith('x86_64-')
-    if sys.platform in ('linux', 'win32') and x64:
+    apple = sys.platform == 'darwin' and env['target'].startswith(('arm64-apple-', 'aarch64-apple-'))
+    if (sys.platform in ('linux', 'win32') and x64) or apple:
         if not env.get('dap'):
             sys.exit('native debugger missing from basalt env')
+        before = failed
         native(basalt, hello, env['clang'])
         dap(basalt, hello)
         dap(basalt, build(basalt, 'tests/debug/arguments.bsl'), interrupt=True)
-        print(f"native debugger: {env['target']} CLI, DAP and shared library tests passed")
+        suite = 'CLI and DAP' if apple else 'CLI, DAP and shared library'
+        status = 'passed' if failed == before else 'failed'
+        print(f"native debugger: {env['target']} {suite} tests {status}")
     t = lldb(tool, hello, 'hello', [
         # 断住以后关掉断点：Windows 的 lldb 在 next 正好停在断点的地址上时，下一次继续会当成又撞上了这个断点
         'b hello.bsl:12', 'run', 'frame variable', 'breakpoint disable 1', 'next', 'next', 'frame variable total i',
