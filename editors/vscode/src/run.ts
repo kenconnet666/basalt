@@ -1,6 +1,6 @@
 // 运行、测试、调试：basalt 的任务（build / run / test / bench / dump，"运行任务"里也有）、诊断进"问题"面板（问题匹配器 $basalt）、
 // pub fn main 上方的 CodeLens、编辑器右上角的运行按钮、测试面板（test / fuzz 块：运行、调试、覆盖率三种跑法），
-// 和 basalt 调试类型：先 basalt build，适配器是工具链里的 lldb-dap（basalt env 给路径），装好 basalt_lldb.py 的格式化器。
+// 调试先 basalt build。优先用 basalt dap，也能显式选 LLDB。
 // 做法参考 vscode-zig 的任务和测试提供者、vscode-clangd 的结构。
 import { spawn } from 'child_process';
 import * as fs from 'fs';
@@ -301,8 +301,8 @@ export class BasaltRunner implements vscode.Disposable {
       vscode.debug.registerDebugAdapterDescriptorFactory('basalt', {
         createDebugAdapterDescriptor: async (session) => {
           const dap = session.configuration['basaltDap'] as string | undefined;
-          if (!dap) throw new Error('basalt: lldb-dap not found in the toolchain (see `basalt env`)');
-          return new vscode.DebugAdapterExecutable(dap);
+          if (!dap) throw new Error('basalt: missing debug adapter (see `basalt env`)');
+          return new vscode.DebugAdapterExecutable(dap, session.configuration['basaltNative'] ? ['dap'] : []);
         },
       }),
       this.lensesChanged,
@@ -333,7 +333,7 @@ export class BasaltRunner implements vscode.Disposable {
 
   // ---------------------------------------------------------------- 调试
 
-  /** program 是 .bsl 时先编（basalt build [--tests]，产物的路径是输出的最后一行），换成产物；适配器用工具链里的 lldb-dap */
+  /** program 是 .bsl 时先编（basalt build [--tests]，产物的路径是输出的最后一行），换成产物；适配器由 basalt env 报告 */
   async prepareLaunch(config: vscode.DebugConfiguration): Promise<vscode.DebugConfiguration | undefined> {
     const exe = findExecutable();
     if (!exe) {
@@ -341,7 +341,8 @@ export class BasaltRunner implements vscode.Disposable {
       return undefined;
     }
     const env = await basaltEnv(exe);
-    if (!env.lldb_dap || !fs.existsSync(env.lldb_dap)) {
+    const native = config['debugger'] !== 'lldb' && env.dap && fs.existsSync(env.dap);
+    if (!native && (!env.lldb_dap || !fs.existsSync(env.lldb_dap))) {
       void vscode.window.showErrorMessage(`basalt: lldb-dap not found${env.error ? `: ${env.error}` : env.lldb_dap ? ` at ${env.lldb_dap}` : ''}`);
       return undefined;
     }
@@ -363,9 +364,10 @@ export class BasaltRunner implements vscode.Disposable {
       }
       built = path.resolve(cwd, output.trim().split(/\r?\n/).pop()!.trim()); // 打出来的路径相对 cwd；lldb-dap 不按 cwd 解析 program
     }
+    if (native) return { ...config, program: built, cwd, basaltDap: env.dap, basaltNative: true };
     const formatters = env.lldb_formatters && fs.existsSync(env.lldb_formatters) ? [`command script import "${env.lldb_formatters}"`] : [];
     const { tests: _tests, ...rest } = config;
-    return { ...rest, program: built, cwd, initCommands: [...formatters, ...((config['initCommands'] as string[] | undefined) ?? [])], basaltDap: env.lldb_dap };
+    return { ...rest, program: built, cwd, initCommands: [...formatters, ...((config['initCommands'] as string[] | undefined) ?? [])], basaltDap: env.lldb_dap, basaltNative: false };
   }
 
   // ---------------------------------------------------------------- 测试面板
