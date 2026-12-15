@@ -587,7 +587,16 @@ static DWORD WINAPI bs_crash_report(void *arg) {
 }
 
 // 按寄存器的上下文走栈（DbgHelp 的 StackWalk64，按机器类型）：崩溃时是出事时的、panic 时是当前的。拿着符号的锁调
+#if defined(BS_SYM_UNWIND)
+// basalt 写的 x64 栈展开（std.diag.sym.unwind：.pdata + UNWIND_INFO），代替 DbgHelp 的 StackWalk64；展开不了（返回 0）再退回 DbgHelp
+extern uint32_t bs_sym_unwind(const void *ctx, uintptr_t *pcs, uint32_t max);
+#endif
+
 static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max) {
+#if defined(BS_SYM_UNWIND)
+    uint32_t own = bs_sym_unwind(&ctx, (uintptr_t *)pcs, max);
+    if (own) return own;
+#endif
     if (!bs_symbols_ready()) return 0;
     STACKFRAME64 sf = {};
 #if defined(_M_ARM64) || defined(__aarch64__)
