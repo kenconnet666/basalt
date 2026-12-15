@@ -33,7 +33,7 @@
 ## 3. 没做完的（按接手顺序）
 
 **调试工具**
-1. **没有用户界面**：调试器现在是库（`std.diag.debugger`），没有命令行前端（REPL）也没有 DAP 服务端，IDE 用不上。要接 VS Code / JetBrains 的话先做 DAP（`std.jsonrpc` 已经有）。
+1. **用户界面只做了一半**：命令解释器做好了（`std/diag/debugger_cli.bsl`：`break FUNC|FILE:LINE`、`cond`、`ignore`、`delete`、`continue`、`step`、`next`、`bt`、`locals`、`threads`、`thread`、`reg`、`watch`、`quit`，一行一条、结果写进缓冲区，Windows 和 Linux 同一份脚本化的测试）。**还没接成命令**（`basalt debug 程序`：读标准输入一行行 `execute`，要接进 `selfhost/commands/`）和 **DAP 服务端**（套在解释器外面，`std.jsonrpc` 已经有）；IDE 用不上它们之前都只能当库用。
 2. **macOS 的调试器**：Mach 接口（`task_for_pid`、`mach_vm_read_overwrite` / `mach_vm_write`、`thread_get_state` / `thread_set_state`、异常端口接断点），权限见第 1 节的探路；符号侧已通。做的时候在 PR #25 这个分支上推一次让 macOS 机器验证一次。
 3. **CodeView / PDB 写出**（“C 层”的另一半）：只有 DWARF 写出。参考 `C:\code\refs\llvm-project\llvm\lib\DebugInfo\PDB\Native`（`PDBFileBuilder`、`DbiStreamBuilder`、`TpiStreamBuilder`）、`raddebugger/src/linker`、`microsoft-pdb`；对拍工具 `llvm-pdbutil dump`。
 4. **DWARF 写出接进编译器**：还缺联合、函数类型、内联、词法块、`.debug_aranges`、重定位（链接后才知道地址）。接进去的前提是第 5 节的“后端接口”，否则只能和 DIBuilder 并存。

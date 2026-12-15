@@ -6,3 +6,4 @@ pub import .test_tags;
 pub import .sym;
 pub import .minidump;
 pub import .debugger;
+pub import .debugger_cli;

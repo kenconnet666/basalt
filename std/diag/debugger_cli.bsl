@@ -1,0 +1,291 @@
+//*
+调试器的命令行前端（命令解释器）：一行一条命令，结果写进一个缓冲区；交互的 REPL、脚本、将来的 DAP 服务端都能套在它外面。
+和 std.diag.debugger 一起：Windows 和 Linux x86_64 同一套命令（macOS 等 Mach 接口的调试器做完）。
+
+    var d = try debugger.launch(a, "app", "");
+    var cli = Cli.init(a, &d);
+    defer cli.deinit();
+    const r = try cli.execute("break main");   // r.text 是要打给人看的、r.quit 为真时结束
+    _ = try cli.execute("continue");
+    _ = try cli.execute("locals");
+
+命令（括号里是短名）：
+  break FUNC | FILE:LINE（b）  在函数体开头 / 源文件的某一行下断点        cond ID x >= 2   给断点加条件        ignore ID N   前 N 次命中不停
+  delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
+  continue（c）  step（s）单条指令  next（n）按源码行
+  bt（where）  locals（l）  threads  thread TID  reg 名字（rax rbx rcx rdx rsi rdi rbp rsp rip eflags）
+  quit（q）
+*//
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List};
+import .debugger.{Debugger, DebugError, Event, Reg};
+
+pub const Result = struct { text: []const u8, quit: bool = false };
+
+pub const Cli = struct {
+    a: mem.Allocator,
+    d: *Debugger,
+    out: List(u8) = .{}, // 最近一条命令的输出（下一条命令开头清掉）
+
+    pub fn init(a: mem.Allocator, d: *Debugger) Cli {
+        return .{ .a, .d };
+    }
+
+    pub fn deinit(self: *Cli) void {
+        self.out.deinit(self.a);
+    }
+
+    fn put(self: *Cli, s: []const u8) void {
+        self.out.append_slice(self.a, s) catch {};
+    }
+
+    fn putf(self: *Cli, s: []const u8) void {
+        self.put(s);
+        self.put("\n");
+    }
+
+    // 执行一条命令；出错的命令把原因写进文本、不返回错误（命令行里敲错一条不该结束会话）
+    pub fn execute(self: *Cli, line: []const u8) DebugError!Result {
+        self.out.clear();
+        var pos: usize = 0;
+        const cmd = next_word(line, &pos);
+        const arg = rest(line, pos);
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const t = arena.allocator();
+        if (cmd.len == 0) return .{ .text = "" };
+        if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
+        if (cmd == "break" or cmd == "b") {
+            self.cmd_break(t, arg);
+        } else if (cmd == "cond") {
+            var p: usize = 0;
+            const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
+            if (self.d.set_condition(id, rest(arg, p))) |_| self.putf("ok") else |_| self.putf("error: no such breakpoint or bad condition (write: cond ID name >= 5)");
+        } else if (cmd == "ignore") {
+            var p: usize = 0;
+            const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
+            const n = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
+            self.d.set_ignore(id, n);
+            self.putf("ok");
+        } else if (cmd == "delete" or cmd == "d") {
+            const id = fmt.parse_int(u32, arg, 10) catch 0;
+            self.d.clear_break(id);
+            self.d.clear_watch(id);
+            self.putf("ok");
+        } else if (cmd == "continue" or cmd == "c") {
+            self.report(t, self.d.resume());
+        } else if (cmd == "step" or cmd == "s") {
+            self.report(t, self.d.step());
+        } else if (cmd == "next" or cmd == "n") {
+            self.report(t, self.d.step_line(t));
+        } else if (cmd == "bt" or cmd == "where") {
+            self.cmd_bt(t);
+        } else if (cmd == "locals" or cmd == "l") {
+            self.cmd_locals(t);
+        } else if (cmd == "threads") {
+            self.cmd_threads(t);
+        } else if (cmd == "thread") {
+            const tid = fmt.parse_int(u32, arg, 10) catch 0;
+            if (self.d.select_thread(tid)) |_| self.putf("ok") else |_| self.putf("error: no such thread");
+        } else if (cmd == "reg") {
+            self.cmd_reg(t, arg);
+        } else if (cmd == "watch") {
+            self.cmd_watch(t, arg);
+        } else {
+            self.put("error: unknown command '");
+            self.put(cmd);
+            self.putf("' (break cond ignore delete continue step next bt locals threads thread reg watch quit)");
+        }
+        return .{ .text = self.out.items };
+    }
+
+    fn cmd_break(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        if (arg.len == 0) {
+            self.putf("error: break FUNC or break FILE:LINE");
+            return;
+        }
+        var colon: ?usize = null;
+        for (arg, 0..) |c, i| {
+            if (c == ':' and i > 1) colon = i; // 跳过 C:\ 这样的盘符
+        }
+        const id = if (colon) |ci| blk: {
+            const line = fmt.parse_int(u32, arg[ci + 1 ..], 10) catch {
+                self.putf("error: bad line number");
+                return;
+            };
+            break :blk self.d.break_line(arg[0..ci], line);
+        } else self.d.break_function_body(arg);
+        if (id) |n| {
+            self.put(fmt.alloc_print(t, $"breakpoint {n} at 0x") catch "");
+            self.putf(fmt.alloc_print(t, $"{self.d.break_addr(n).?:x}") catch "");
+        } else |_| {
+            self.putf("error: not found (is the program built with debug info?)");
+        }
+    }
+
+    // 停下以后打印：为什么停、停在哪
+    fn report(self: *Cli, t: mem.Allocator, r: DebugError!Event) void {
+        const ev = r catch {
+            self.putf("error: the program can't continue");
+            return;
+        };
+        switch (ev) {
+            .breakpoint => |id| self.put(fmt.alloc_print(t, $"breakpoint {id}, ") catch ""),
+            .watchpoint => |id| self.put(fmt.alloc_print(t, $"watchpoint {id}, ") catch ""),
+            .stepped => {},
+            .exception => |x| {
+                self.put(fmt.alloc_print(t, $"exception 0x{x.code:x} at 0x{x.address:x}, ") catch "");
+            },
+            .exited => |code| {
+                self.putf(fmt.alloc_print(t, $"exited with code {code}") catch "exited");
+                return;
+            },
+        }
+        self.put_location(t);
+    }
+
+    fn put_location(self: *Cli, t: mem.Allocator) void {
+        if (self.d.location(t)) |f| {
+            self.put(f.func);
+            if (f.line != 0) self.put(fmt.alloc_print(t, $" {f.file}:{f.line}") catch "");
+            self.put("\n");
+        } else {
+            const pc = self.d.pc() catch 0;
+            self.putf(fmt.alloc_print(t, $"at 0x{pc:x} (no symbols)") catch "");
+        }
+    }
+
+    fn cmd_bt(self: *Cli, t: mem.Allocator) void {
+        const frames = self.d.backtrace(t, 32) catch {
+            self.putf("error: can't unwind the stack");
+            return;
+        };
+        for (frames, 0..) |pc, i| {
+            // 第 0 帧是现在的位置，往上是返回地址：往前一个字节查才落在调用的那一行
+            const f = self.d.locate(t, if (i == 0) pc else pc - 1);
+            if (f) |fr| {
+                self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}") catch "");
+            } else {
+                self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}") catch "");
+            }
+        }
+    }
+
+    fn cmd_locals(self: *Cli, t: mem.Allocator) void {
+        const vars = self.d.locals(t) catch {
+            self.putf("error: no locals here");
+            return;
+        };
+        for (vars) |v| {
+            const kind = if (v.is_param) "param" else "local";
+            self.putf(fmt.alloc_print(t, $"{kind} {v.name}: {v.type_name} = {v.text}") catch "");
+        }
+    }
+
+    fn cmd_threads(self: *Cli, t: mem.Allocator) void {
+        const ids = self.d.threads(t) catch return;
+        const cur = self.d.current_thread();
+        for (ids) |id| {
+            const mark = if (id == cur) "*" else " ";
+            self.putf(fmt.alloc_print(t, $"{mark} {id}") catch "");
+        }
+    }
+
+    fn cmd_reg(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const r: Reg = if (arg == "rax") .rax else if (arg == "rbx") .rbx else if (arg == "rcx") .rcx else if (arg == "rdx") .rdx else if (arg == "rsi") .rsi else if (arg == "rdi") .rdi else if (arg == "rbp") .rbp else if (arg == "rsp") .rsp else if (arg == "rip") .rip else if (arg == "eflags") .eflags else {
+            self.putf("error: reg rax rbx rcx rdx rsi rdi rbp rsp rip eflags");
+            return;
+        };
+        const v = self.d.reg(r) catch {
+            self.putf("error: can't read the register");
+            return;
+        };
+        self.putf(fmt.alloc_print(t, $"{arg} = 0x{v:x} ({v})") catch "");
+    }
+
+    // 盯住一个局部变量（按名字找它此刻的地址）：4 字节或 8 字节，按它的类型的大小
+    fn cmd_watch(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const vars = self.d.locals(t) catch {
+            self.putf("error: no locals here");
+            return;
+        };
+        for (vars) |v| {
+            if (v.name != arg) continue;
+            const len: u8 = if (v.type_name == "u8" or v.type_name == "i8" or v.type_name == "bool") 1 else if (v.type_name == "u16" or v.type_name == "i16") 2 else if (v.type_name == "u64" or v.type_name == "i64" or v.type_name == "f64") 8 else 4;
+            if (self.d.watch(v.address, len, .write)) |id| {
+                self.putf(fmt.alloc_print(t, $"watchpoint {id} on {v.name} ({len} bytes)") catch "");
+            } else |_| {
+                self.putf("error: can't set the watchpoint (4 at most, aligned)");
+            }
+            return;
+        }
+        self.putf("error: no such local");
+    }
+};
+
+fn next_word(s: []const u8, pos: *usize) []const u8 {
+    var i = pos.*;
+    while (i < s.len and s[i] == ' ') i += 1;
+    const start = i;
+    while (i < s.len and s[i] != ' ') i += 1;
+    pos.* = i;
+    return s[start..i];
+}
+
+fn rest(s: []const u8, pos: usize) []const u8 {
+    var i = pos;
+    while (i < s.len and s[i] == ' ') i += 1;
+    var e = s.len;
+    while (e > i and s[e - 1] == ' ') e -= 1;
+    return s[i..e];
+}
+
+// ---------------------------------------------------------------- 测试：脚本化的会话，被调试的目标是 debugger.bsl 里的测试（名字片段 debuggee target）
+
+import std.core.testing;
+import std.io;
+import std.sys.posix;
+import .debugger.{launch};
+
+fn contains(text: []const u8, want: []const u8) bool {
+    return text.contains(want);
+}
+
+test "调试器命令行：下断点、运行、局部变量、调用栈、按行单步、条件、退出（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没做
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).?;
+    var d = try launch(a, me, "debuggee target");
+    defer d.deinit();
+    var cli = Cli.init(a, &d);
+    defer cli.deinit();
+    // 错的命令不结束会话
+    try #expect(contains((try cli.execute("nonsense")).text, "unknown command"));
+    try #expect(contains((try cli.execute("break no_such_function_here")).text, "not found"));
+    // 在 debuggee_two 的函数体开头下断点，加条件，运行：停在那里
+    try #expect(contains((try cli.execute("b debuggee_two")).text, "breakpoint 1 at 0x"));
+    try #expect(contains((try cli.execute("cond 1 x >= 2")).text, "ok"));
+    const stop = (try cli.execute("continue")).text;
+    try #expect(contains(stop, "breakpoint 1, "));
+    try #expect(contains(stop, "debuggee_two"));
+    try #expect(contains(stop, "debugger.bsl:"));
+    // 形参、调用栈、线程
+    try #expect(contains((try cli.execute("locals")).text, "param x: u32 = 2"));
+    const bt = (try cli.execute("bt")).text;
+    try #expect(contains(bt, "#0 "));
+    try #expect(contains(bt, "debuggee_two"));
+    try #expect(contains((try cli.execute("threads")).text, "* "));
+    try #expect(contains((try cli.execute("reg rip")).text, "rip = 0x"));
+    // 按行单步：还在这个函数里
+    const nx = (try cli.execute("next")).text;
+    try #expect(contains(nx, "debugger.bsl:"));
+    // 跑到结束
+    _ = try cli.execute("delete 1");
+    const end = (try cli.execute("c")).text;
+    try #expect(contains(end, "exited with code 0"));
+    try #expect((try cli.execute("quit")).quit);
+}
