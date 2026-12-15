@@ -368,7 +368,6 @@ const UringParams = struct {
     cq_off: CqOffsets,
 };
 const GetEventsArg = struct { sigmask: u64, sigmask_sz: u32, pad: u32, ts: u64 };
-const KTimespec = struct { sec: i64, nsec: i64 };
 const Iovec = struct { base: usize, len: usize };
 const MsgHdr = struct { name: usize, namelen: u32, iov: usize, iovlen: usize, control: usize, controllen: usize, flags: i32 }; // struct msghdr（56 字节）
 
@@ -483,11 +482,10 @@ const Uring = struct {
 
     // 交上攒着的 SQE、等至少一个完成（最多 timeout 纳秒）
     fn enter(self: *Uring, timeout: ?u64) void {
-        var ts = KTimespec{ .sec = 0, .nsec = 0 };
+        var ts: posix.KernelTimespec = undefined;
         var arg = GetEventsArg{ .sigmask = 0, .sigmask_sz = 8, .pad = 0, .ts = 0 };
         if (timeout) |t| {
-            ts.sec = (t / 1000000000) as i64;
-            ts.nsec = (t % 1000000000) as i64;
+            ts = posix.KernelTimespec.from_ns(t);
             arg.ts = #int_from_ptr(&ts) as u64;
         }
         const r = syscall(426, self.fd, self.unsubmitted, 1 as u32, (1 | 8) as u32, &arg, 24 as usize); // GETEVENTS | EXT_ARG

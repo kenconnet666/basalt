@@ -237,7 +237,15 @@ extern fn __nanosleep_time64(req: *const c.Timespec, rem: *c.Timespec) i32;
 
 // ---------------------------------------------------------------- 等一个地址
 
-const Timespec = struct { sec: i64, nsec: i64 };
+// Linux 的 futex_time64 和 io_uring_enter 都接收 __kernel_timespec。
+pub const KernelTimespec = struct {
+    sec: i64,
+    nsec: i64,
+
+    pub fn from_ns(ns: u64) KernelTimespec {
+        return .{ .sec = (ns / 1000000000) as i64, .nsec = (ns % 1000000000) as i64 };
+    }
+};
 
 // 等 *addr 不是 expect 了（或者被叫醒、超时；可能假醒，调用方要再查）；timeout_ns 是 null 时一直等。超时返回 false。
 // Linux 的 futex（FUTEX_WAIT_PRIVATE；系统调用号 x86_64 是 202、aarch64 这些用内核通用表的是 98）；
@@ -250,7 +258,7 @@ pub fn wait_address(addr: *const u32, expect: u32, timeout_ns: ?u64) bool {
         return !(r < 0 and errno() == etimedout);
     } else if (linux) {
         if (timeout_ns) |t| {
-            var ts = Timespec{ .sec = (t / 1000000000) as i64, .nsec = (t % 1000000000) as i64 };
+            var ts = KernelTimespec.from_ns(t);
             return syscall(sys_futex, addr, 128, expect, &ts, 0, 0) == 0; // 超时是 -1（ETIMEDOUT）
         }
         _ = syscall(sys_futex, addr, 128, expect, 0, 0, 0);
@@ -270,7 +278,7 @@ pub fn wake_address(addr: *const u32, all: bool) void {
     }
 }
 
-// i686、armv7：futex_time64（422，5.1 起；超时是 64 位的 timespec，同上面的 Timespec），原来的 futex（240）收 32 位的
+// i686、armv7：futex_time64（422，5.1 起；超时是 64 位的 timespec，同上面的 KernelTimespec），原来的 futex（240）收 32 位的
 const sys_futex: isize = if (builtin.arch == "x86_64") 202 else if (builtin.arch == "powerpc64le") 221 else if (builtin.arch == "s390x") 238 else if (builtin.arch == "mips64el") 5194 else if (builtin.arch == "i686" or builtin.arch == "armv7") 422 else 98; // PowerPC、s390x、MIPS（N64 从 5000 起）、i386、32 位 ARM 有自己的系统调用表
 
 // 当前线程的系统编号（调试、日志用）：Linux / 安卓的 gettid（系统调用号 x86_64 是 186、内核通用表的是 178），
