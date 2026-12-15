@@ -1576,11 +1576,16 @@ pub const Emitter = struct {
     // Windows 上没有它 .pdata 里没有这个函数，栈走到这里就断了）；debug 档留帧指针（同 clang -O0）
     pub fn common_attrs(self: *Emitter, f: *llvm.Value) void {
         self.fn_attr(f, "nounwind");
-        self.api.add_attribute_at_index(f, attribute_function_index, self.int_attr("uwtable", 2)); // UWTableKind::Async
+        // Apple ARM64 优化档与 clang 一样用同步展开表。异步表会让转接函数退回 DWARF，
+        // ThinLTO 后 ld64.lld 丢掉其 FDE，最终的 compact unwind 编码为 0。
+        const arm64 = self.opts.platform.arch == .aarch64;
+        const apple = self.opts.platform.os == .macos;
+        const compact = !self.opts.checks and arm64 and apple;
+        self.api.add_attribute_at_index(f, attribute_function_index, self.int_attr("uwtable", if (compact) 1 else 2));
         if (self.opts.checks) {
             self.str_attr(f, "frame-pointer", "all");
-        } else if (self.opts.platform.os == .windows and self.opts.platform.arch == .aarch64) {
-            // Windows ARM64 的快速抓栈要沿 x29 读上一对 fp/lr，只有 .pdata 仍会漏掉调用者。
+        } else if (arm64 and (self.opts.platform.os == .windows or apple)) {
+            // Windows 的快速抓栈与 Apple 的帧式展开都沿 x29 读上一对 fp/lr。
             self.str_attr(f, "frame-pointer", "non-leaf");
         }
         if (self.opts.sanitize == 1) self.fn_attr(f, "sanitize_address");
