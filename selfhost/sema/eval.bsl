@@ -840,9 +840,10 @@ const Interp = struct {
             self.failf(span, fmt.alloc_print(self.a, $"the slice [{lo.int}..{hi.int}] is out of bounds (length {len})").!);
             return .undef;
         }
+        // 长度按目标值保存，只有访问解释器的实际数组时才用宿主的指针宽度。
         const a = lo.int as u64;
         const b = hi.int as u64;
-        return .{ .slice = .{ .at = if (base) |p| p + a else null, .len = b - a, .room = room - a, .before = before + a } };
+        return .{ .slice = .{ .at = if (base) |p| p + (a as usize) else null, .len = b - a, .room = room - a, .before = before + a } };
     }
 
     fn binop(self: *Interp, op: hir.BinOp, t: *Type, l: Val, r: Val, s: Span) Val {
@@ -866,11 +867,11 @@ const Interp = struct {
             }
             const n = r.int as u64;
             if (op == .add) {
-                ref.at = ref.at.? + n;
+                ref.at = ref.at.? + (n as usize);
                 ref.room -= n;
                 ref.before += n;
             } else {
-                ref.at = ref.at.? - n;
+                ref.at = ref.at.? - (n as usize);
                 ref.room += n;
                 ref.before -= n;
             }
