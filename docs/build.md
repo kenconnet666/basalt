@@ -177,10 +177,9 @@ bench "解析一万个数" {
   **一个测试程序里几个线程同时跑**（用户 2026-12-11 定，“现在就改”；同 Rust 的测试框架默认并行）：线程数默认逻辑核数，`--test-threads=n` 改
   （工作区里同时跑几个成员时 `basalt test` 按分到的线程数转过去），有调试器挂着时一个个在主线程上跑（断点、单步）。每个测试的输出
   （`io.print`、`#expect` 和 panic 的说明、泄漏的报告）攒着，跑完按测试的先后打，几个同时跑也不交错；panic 只算那个测试失败；
-  测试分配器每个测试一份（测试里起的线程拿的 `testing.allocator()` 也算在这个测试上）。改全局状态的（环境变量、当前目录、固定的
+  测试分配器每个测试一份。将本测试的 `testing.allocator()` 显式传给子线程，子线程的分配也记在本测试上。子线程自行调用 `testing.allocator()` 取到的是进程的公共状态。改全局状态的（环境变量、当前目录、固定的
   文件名或端口）打 `serial` 标签（`@tag(.serial)`），等并行的都跑完再一个个在主线程上跑。运行器是 basalt 写的（`std.diag.runner` 导出的 `bs_test_main`，
-  测试构建自动读进来）；运行时（`basalt_rt.c`）只留在一个线程上跑一个测试并接住 panic（`bs_test_call`）、按线程攒输出（`bs_capture_*`）、
-  按测试分开的调试分配器。用例 `run/test_parallel`。
+  测试构建自动读进来）。`bs_test_call` 管理分配器状态，C 的 `bs_test_invoke` 保留非局部返回点。按线程捕获输出和泄漏检查在 `std.diag.runtime`。用例 `run/test_parallel`、`run/test_allocator` 和 `run/test_context`。
   工作区（`basalt test` / `check` 在带 `basalt.workspace.jsonc` 的目录）：每个成员起一个子进程同时跑，输出攒好按成员的先后打，
   每个子进程的构建分到“逻辑核数 / 成员数”个线程（`--threads=n`：一个构建里同时编几个模块）；用户 2026-12-11 要 CI 的测试能并行就并行。
 - **测试的标签**（用户 2026-12-12 定：测试打一个或几个标签，跑的时候按标签选、可以多选、可以去掉一些，比如 ci 里去掉慢的、阻塞的；

@@ -679,6 +679,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   `Debug`（查泄漏、打分配处的 `.bsl` 行、释放后隔离一段时间查"用了已释放的"、查重复释放和"用错分配器释放"）；测试里默认用 `Debug`。
   - `Allocator` 是接口，三个槽：`alloc(size, align) ?[*]u8`、`resize(p, old, new, align) bool`、`free(p, size, align)`（按字节、释放时给回大小）；平常用按类型的 `mem.alloc(a, T, n)` / `free(a, s)` / `create(a, T)` / `destroy(a, p)` / `dupe(a, T, s)` / `realloc(a, s, n)`；
     `Arena` / `FixedBuffer` 的 `allocator()` 给出接口值（借着它自己）。`Arena` 和 `FixedBuffer` 的单个 `free` / `resize` 只对最后一块起作用。
+  - `testing.allocator()` 首次使用时取当前测试的状态，按 64 个一组分配稳定地址，交给子线程的接口仍指回原测试。结束时释放所有块和记录表，仅保留已关闭的状态地址到进程退出，旧接口再分配会失败。应在测试结束前等待其他使用者退出，已释放的块不能再用。模糊测试在每份输入后清空公共记录表。
   - `mem.c_allocator()` 的普通块经 `malloc` / `free`，高对齐块在 Windows 用 `_aligned_malloc` / `_aligned_free`，POSIX 用 `posix_memalign` / `free`。原始入口保留零大小请求，拒绝非二次幂对齐和超出 `isize` 的请求，不对大小做可能回绕的取整。测试分配器记录原始对齐，正常释放和异常清理走相同的系统接口。
   - `heap.gpa()` 在 8192 字节以内且对齐不超过 16 时用分档的小块，其他请求交给系统。原地调整大小不能跨分配方式，也不能跨页内的大小档；`mem.realloc` 在这些情况下申请新块并复制。开消毒器时全部走系统。
   - 从字段里拿走资源：`mem.replace(&self.queue, .{})` 换成新值、返回原来的（同 Rust 的 `mem::replace`；直接按值复制字段是 S112，

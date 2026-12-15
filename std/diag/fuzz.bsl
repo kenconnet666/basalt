@@ -7,6 +7,31 @@
 *//
 
 import std.core.mem;
+import std.core.c;
+import .runtime;
+import .runtime.test_alloc;
+import .runtime.streams;
+
+extern fn bs_trace_reset() void;
+extern fn abort() noreturn;
+
+// libFuzzer 每轮输入共用一个进程。清掉上一轮错误，检查全局测试分配器后再通知它保存输入。
+export fn bs_fuzz_one(run: *fn ([*]const u8, usize) u16, data: [*]const u8, size: usize, names: ?[*]const [*:0]const u8) i32 {
+    bs_trace_reset();
+    const err = run(data, size);
+    const leaked = test_alloc.finish_input();
+    if (err != 0) {
+        if (names) |table| {
+            if (c.span(table[err]) != "expect_failed") _ = runtime.report_error(err, table);
+        }
+    }
+    if (err != 0 or leaked) {
+        streams.flush_stdout();
+        streams.flush_stderr();
+        abort();
+    }
+    return 0;
+}
 
 threadlocal var input: []const u8 = "";
 threadlocal var arena: ?mem.Arena = null;

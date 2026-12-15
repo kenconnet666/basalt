@@ -2013,7 +2013,6 @@ const jit_stubs_linux =
     \\#define _GNU_SOURCE
     \\#include "third_party/libbacktrace/backtrace.h"
     \\struct backtrace_state *backtrace_create_state(const char *f, int t, backtrace_error_callback e, void *d) { return nullptr; }
-    \\int backtrace_simple(struct backtrace_state *s, int skip, backtrace_simple_callback cb, backtrace_error_callback e, void *d) { return 0; }
     \\int backtrace_pcinfo(struct backtrace_state *s, uintptr_t pc, backtrace_full_callback cb, backtrace_error_callback e, void *d) { return 0; }
     \\int backtrace_syminfo(struct backtrace_state *s, uintptr_t pc, backtrace_syminfo_callback cb, backtrace_error_callback e, void *d) { return 0; }
     \\
