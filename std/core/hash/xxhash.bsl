@@ -1,23 +1,13 @@
 // XXH64（xxHash 的 64 位版，Yann Collet）：快、不是密码学的；zstd 的帧校验用它的低 32 位。
 // 一次算完 xxh64(data, seed)，或者 Xxh64.init(seed) / update / final 接着算。
 
+import std.core.mem;
+
 const p1: u64 = 0x9e3779b185ebca87;
 const p2: u64 = 0xc2b2ae3d27d4eb4f;
 const p3: u64 = 0x165667b19e3779f9;
 const p4: u64 = 0x85ebca77c2b2ae63;
 const p5: u64 = 0x27d4eb2f165667c5;
-
-fn read64(b: []const u8) u64 {
-    var x: u64 = 0;
-    for (0..8) |i| x |= (b[i] as u64) << ((8 * i) as u6);
-    return x;
-}
-
-fn read32(b: []const u8) u64 {
-    var x: u64 = 0;
-    for (0..4) |i| x |= (b[i] as u64) << ((8 * i) as u6);
-    return x;
-}
 
 fn round(acc: u64, lane: u64) u64 {
     return #rotl(acc +% lane *% p2, 31) *% p1;
@@ -39,7 +29,7 @@ pub const Xxh64 = struct {
     }
 
     fn stripe(self: *Xxh64, b: []const u8) void {
-        for (0..4) |i| self.v[i] = round(self.v[i], read64(b[8 * i .. 8 * i + 8]));
+        for (0..4) |i| self.v[i] = round(self.v[i], mem.read(u64, b[8 * i .. 8 * i + 8].ptr, .little));
     }
 
     pub fn update(self: *Xxh64, data: []const u8) void {
@@ -74,12 +64,12 @@ pub const Xxh64 = struct {
         h +%= self.total;
         var p = self.buf[0..self.buf_len];
         while (p.len >= 8) {
-            h ^= round(0, read64(p[0..8]));
+            h ^= round(0, mem.read(u64, p.ptr, .little));
             h = #rotl(h, 27) *% p1 +% p4;
             p = p[8..];
         }
         if (p.len >= 4) {
-            h ^= read32(p[0..4]) *% p1;
+            h ^= (mem.read(u32, p.ptr, .little) as u64) *% p1;
             h = #rotl(h, 23) *% p2 +% p3;
             p = p[4..];
         }
