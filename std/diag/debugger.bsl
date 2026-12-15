@@ -432,8 +432,9 @@ import builtin;
 import std.core.testing;
 import std.io;
 import std.thread;
+import std.sys.posix;
 
-// 被调试的目标：下面的调试测试起这个测试程序自己、只跑这一个测试（名字片段 “目标程序里的函数”）
+// 被调试的目标：下面的调试测试起这个测试程序自己、只跑这一个测试（名字片段 “debuggee target”；用 ASCII：Windows 上命令行参数按系统的代码页解码，GitHub 的机器上中文的名字片段对不上、一个测试也没选中，2026-12-15 踩过）
 const Pair = struct { a: u32, b: bool };
 
 @inline(.never)
@@ -473,7 +474,7 @@ fn run_in_thread() !void {
     try #expect(r == 13);
 }
 
-test "目标程序里的函数" {
+test "debuggee target functions" {
     try run_in_thread();
     try #expect(debuggee_three(5) == 16);
     try #expect(debuggee_marker(1) == 4);
@@ -481,11 +482,12 @@ test "目标程序里的函数" {
 }
 
 test "调试器：函数断点、行断点、单步、退出码（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
     const me = (try io.process.exe_path(a)).?;
-    var d = try launch(a, me, "目标程序里的函数");
+    var d = try launch(a, me, "debuggee target");
     defer d.deinit();
     const id = try d.break_function("debuggee_marker");
     // 运行到函数开头
@@ -564,13 +566,14 @@ fn std_trim(s: []const u8) []const u8 {
 }
 
 test "调试器：条件断点和忽略次数（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
     const me = (try io.process.exe_path(a)).?;
     // 条件不成立：一路跑到退出
     {
-        var d = try launch(a, me, "目标程序里的函数");
+        var d = try launch(a, me, "debuggee target");
         defer d.deinit();
         const id = try d.break_function_body("debuggee_two");
         try d.set_condition(id, "x == 99");
@@ -580,7 +583,7 @@ test "调试器：条件断点和忽略次数（Windows、Linux）" {
     }
     // 条件成立：停下，形参 x 就是 2
     {
-        var d = try launch(a, me, "目标程序里的函数");
+        var d = try launch(a, me, "debuggee target");
         defer d.deinit();
         const id = try d.break_function_body("debuggee_two");
         try d.set_condition(id, "x >= 2");
@@ -598,7 +601,7 @@ test "调试器：条件断点和忽略次数（Windows、Linux）" {
     }
     // 忽略第一次命中：这个函数只调一次，所以不会停
     {
-        var d = try launch(a, me, "目标程序里的函数");
+        var d = try launch(a, me, "debuggee target");
         defer d.deinit();
         const id = try d.break_function_body("debuggee_two");
         d.set_ignore(id, 1);
@@ -608,11 +611,12 @@ test "调试器：条件断点和忽略次数（Windows、Linux）" {
 }
 
 test "调试器：观察点（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
     const me = (try io.process.exe_path(a)).?;
-    var d = try launch(a, me, "目标程序里的函数");
+    var d = try launch(a, me, "debuggee target");
     defer d.deinit();
     _ = try d.break_function_body("debuggee_three");
     const ev = try d.resume();
@@ -639,11 +643,12 @@ test "调试器：观察点（Windows、Linux）" {
 }
 
 test "调试器：别的线程里命中断点、切线程、局部变量和调用栈（Windows、Linux）" {
+    if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
     const me = (try io.process.exe_path(a)).?;
-    var d = try launch(a, me, "目标程序里的函数");
+    var d = try launch(a, me, "debuggee target");
     defer d.deinit();
     const id = try d.break_function_body("debuggee_thread");
     const ev = try d.resume();

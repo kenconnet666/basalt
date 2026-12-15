@@ -6,6 +6,7 @@
 // 查询给的是返回地址：内部减一，落在调用的那一行。
 
 import builtin;
+import std.sys.posix;
 import std.core.mem;
 import std.core.collections.{List};
 import .frame.{Frame};
@@ -92,6 +93,7 @@ fn marker() u32 {
 }
 
 test "符号化：自己的一个函数的地址查出函数名、源文件和行（两个平台同一份）" {
+    if (posix.darwin) return; // macOS 是 Mach-O，这里的读取只认 PE 和 ELF
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -109,6 +111,7 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
 }
 
 test "符号化：整个映像里取样的地址都能查（坏地址不 panic）" {
+    if (posix.darwin) return;
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -160,7 +163,7 @@ test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器
 }
 
 test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器下断点用）" {
-    if (builtin.os == .windows) return;
+    if (builtin.os == .windows or posix.darwin) return;
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
