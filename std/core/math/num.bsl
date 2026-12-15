@@ -67,6 +67,98 @@ pub fn next_multiple_of(x: $T, m: T) T {
     return if (r == 0) x else x + (m - r);
 }
 
+// 整除取整方向显式，按商和余数调整，避免 x + d - 1 溢出。除零、最小值除 -1 同 / 和 %。
+pub fn div_ceil(x: $T, d: T) T {
+    integer(T);
+    const q = x / d;
+    if (x % d == 0) return q;
+    if (#is_signed(T) and ((x < 0) != (d < 0))) return q;
+    return q + 1;
+}
+
+pub fn div_floor(x: $T, d: T) T {
+    integer(T);
+    const q = x / d;
+    if (#is_signed(T) and ((x < 0) != (d < 0)) and x % d != 0) return q - 1;
+    return q;
+}
+
+pub fn div_trunc(x: $T, d: T) T {
+    integer(T);
+    return x / d;
+}
+
+// 无精确可表示的商时返回 null，包含除以零和有符号最小值除以 -1。
+pub fn div_exact(x: $T, d: T) ?T {
+    integer(T);
+    if (d == 0 or x % d != 0) return null;
+    const q = x / d;
+    if (#is_signed(T) and d == -1 and x < 0 and q < 0) return null;
+    return q;
+}
+
+pub fn is_multiple_of(x: $T, d: T) bool {
+    integer(T);
+    return x % d == 0;
+}
+
+// 标志和整数位掩码。空集与任何集合都无交集，且为任何集合的子集。
+pub fn has_any(x: $T, mask: T) bool {
+    if (#type_kind(T) == .enum_) {
+        const empty: T = .{};
+        return (x & mask) != empty;
+    }
+    return (x & mask) != 0;
+}
+
+pub fn has_all(x: $T, mask: T) bool {
+    return (x & mask) == mask;
+}
+
+pub fn checked_add(x: $T, y: T) ?T {
+    return #checked_add(x, y);
+}
+
+pub fn checked_sub(x: $T, y: T) ?T {
+    return #checked_sub(x, y);
+}
+
+pub fn checked_mul(x: $T, y: T) ?T {
+    return #checked_mul(x, y);
+}
+
+pub fn rotate_left(x: $T, n: u32) T {
+    return #rotl(x, n);
+}
+
+pub fn rotate_right(x: $T, n: u32) T {
+    return #rotr(x, n);
+}
+
+pub fn count_ones(x: $T) u32 {
+    return #pop_count(x);
+}
+
+pub fn leading_zeros(x: $T) u32 {
+    return #clz(x);
+}
+
+pub fn trailing_zeros(x: $T) u32 {
+    return #ctz(x);
+}
+
+pub fn reverse_bits(x: $T) T {
+    return #bit_reverse(x);
+}
+
+pub fn swap_bytes(x: $T) T {
+    return #byte_swap(x);
+}
+
+fn integer(T: type) void {
+    if (#type_kind(T) != .int) #compile_error("this method takes an integer");
+}
+
 fn numeric(T: type) void {
     if (#type_kind(T) != .int and #type_kind(T) != .float) #compile_error("number methods take an integer or a float");
 }
@@ -77,6 +169,28 @@ fn unsigned(T: type) void {
 
 fn float(T: type) void {
     if (#type_kind(T) != .float) #compile_error("this method takes a float");
+}
+
+test "整除方向、精确商和边界" {
+    const x: i32 = -7;
+    try #expect(x.div_floor(3) == -3 and x.div_ceil(3) == -2 and x.div_trunc(3) == -2);
+    try #expect(x.div_ceil(-3) == 3 and x.div_floor(-3) == 2 and (7 as i32).div_floor(-3) == -3);
+    try #expect(x.div_exact(3) == null and x.div_exact(0) == null and x.div_exact(-1).? == 7);
+    const low: i8 = -128;
+    try #expect(low.div_exact(-1) == null and low.div_exact(2).? == -64);
+    const top: u64 = 0xffffffffffffffff;
+    try #expect(top.div_ceil(2) == 0x8000000000000000 and top.div_floor(2) == top / 2);
+    try #expect(top.is_multiple_of(3) and !top.is_multiple_of(2) and top.div_ceil(top) == 1);
+}
+
+test "数的方法：掩码、检查算术、旋转和位计数" {
+    const x: u8 = 0x81;
+    try #expect(x.has_all(0) and !x.has_any(0) and x.has_all(0x81) and x.has_any(3) and !x.has_all(3));
+    try #expect(x.checked_add(127) == null and x.checked_sub(130) == null and x.checked_mul(2) == null);
+    try #expect(x.checked_add(1).? == 130 and x.checked_sub(1).? == 128 and x.checked_mul(1).? == x);
+    try #expect(x.rotate_left(9) == 3 and x.rotate_right(1) == 0xc0 and x.count_ones() == 2);
+    try #expect((0 as u8).leading_zeros() == 8 and (8 as u16).trailing_zeros() == 3);
+    try #expect((1 as u8).reverse_bits() == 128 and (0xff00 as u16).swap_bytes() == 255);
 }
 
 test "数的方法：next_multiple_of" {

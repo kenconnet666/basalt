@@ -31,7 +31,7 @@ pub const BitSet = struct {
 
     // 改成 n 位：多出来的是 0，少了就去掉后面的
     pub fn resize(self: *BitSet, a: mem.Allocator, n: usize) mem.Error!void {
-        const want = (n + 63) / 64;
+        const want = n.div_ceil(64);
         if (want != self.words.len) {
             const old = self.words.len;
             self.words = try mem.realloc(a, self.words, want);
@@ -43,6 +43,11 @@ pub const BitSet = struct {
 
     pub fn len(self: *const BitSet) usize {
         return self.bits;
+    }
+
+    // 成员判断允许查询域外的值，is_set 仍检查下标。
+    pub fn contains(self: *const BitSet, i: usize) bool {
+        return i < self.bits and self.is_set(i);
     }
 
     pub fn is_set(self: *const BitSet, i: usize) bool {

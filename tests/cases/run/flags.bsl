@@ -39,6 +39,7 @@ fn press(m: *Mods, which: bool) void {
 
 pub fn main() void {
     const m: Mods = .{ .shift, .alt };
+    if (!m.has_all(.{ .shift, .alt }) or !m.has_any(.{ .ctrl, .alt }) or m.has_any(.{}) or !m.has_all(.{})) #panic("flags");
     io.print("read:");
     yes(m.shift);
     yes(m.ctrl);
