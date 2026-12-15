@@ -17,6 +17,7 @@ pub const Sections = struct {
     str: []const u8 = "",
     line: []const u8 = "",
     line_str: []const u8 = "",
+    loc: []const u8 = "",
     ranges: []const u8 = "",
     rnglists: []const u8 = "",
     addr: []const u8 = "",
@@ -241,6 +242,7 @@ const Die = struct {
     call_file: u64 = 0,
     call_line: u64 = 0,
     loc: []const u8 = "", // DW_AT_location 的表达式字节（exprloc）
+    loc_offset: ?u64 = null, // DWARF 4 的 .debug_loc 列表
     type_ref: ?usize = null, // DW_AT_type：.debug_info 里的绝对偏移
     byte_size: u64 = 0,
     encoding: u64 = 0,
@@ -417,7 +419,9 @@ pub const Dwarf = struct {
                 at_abstract_origin, at_specification => d.origin = v.num as usize,
                 at_call_file => d.call_file = v.num,
                 at_call_line => d.call_line = v.num,
-                at_location => d.loc = v.str,
+                at_location => {
+                    if (u.version == 4 and v.form == 0x17) d.loc_offset = v.num else d.loc = v.str;
+                },
                 at_type => d.type_ref = v.num as usize,
                 at_byte_size => d.byte_size = v.num,
                 at_encoding => d.encoding = v.num,
@@ -754,7 +758,8 @@ pub const Dwarf = struct {
                 } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1] + 1 == depth) {
                     if (d.type_ref) |type_index| {
                         var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
-                        if (v.decode(d.loc)) {
+                        const expr = if (d.loc_offset) |off| location_at(self.s.loc, off, u.addr_size, u.low_pc, addr) else d.loc;
+                        if (v.decode(expr)) {
                             v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory;
                             vars.push(out, v) catch return error.out_of_memory;
                         }
@@ -1085,6 +1090,29 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
     return v;
 }
 
+// DWARF 4 §2.6.2。范围相对编译单元的 low_pc 或最近一次基址选择，结束地址不包含在内。
+// 不完整的记录和空洞不提供变量，不能沿用上一区间的寄存器。
+fn location_at(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64) []const u8 {
+    if (offset >= data.len or (width != 4 and width != 8)) return "";
+    var cur = Cursor{ .b = data, .at = offset as usize };
+    const marker: u64 = if (width == 8) 0xffffffffffffffff else 0xffffffff;
+    var base = initial;
+    while (!cur.eof()) {
+        const lo = cur.uint(width);
+        const hi = cur.uint(width);
+        if (cur.bad or (lo == 0 and hi == 0)) break;
+        if (lo == marker) {
+            base = hi;
+            continue;
+        }
+        const n = cur.u16_();
+        const expr = block(&cur, n);
+        if (cur.bad or hi < lo or hi > marker - base) return "";
+        if (pc >= base and pc - base >= lo and pc - base < hi) return expr;
+    }
+    return "";
+}
+
 // 取 n 字节的块（表达式）：切片指回段里
 fn block(cur: *Cursor, n: usize) []const u8 {
     const at = cur.at;
@@ -1156,6 +1184,21 @@ fn read_root(u: *Unit, s: Sections) void {
             }
         }
     }
+}
+
+test "DWARF：按指令地址选取变量位置，识别基址切换、缺口和截断" {
+    const list = [_]u8{
+        0, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0x50,
+        255, 255, 255, 255, 0, 0x20, 0, 0,
+        4, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0x91, 0x7c,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    };
+    try #expect(location_at(&list, 0, 4, 0x1000, 0x1000)[0] == 0x50);
+    try #expect(location_at(&list, 0, 4, 0x1000, 0x1004).len == 0);
+    try #expect(location_at(&list, 0, 4, 0x1000, 0x2007)[0] == 0x91);
+    try #expect(location_at(&list, 0, 4, 0x1000, 0x2008).len == 0);
+    try #expect(location_at(list[0..30], 0, 4, 0x1000, 0x2007).len == 0);
+    try #expect(location_at(&list, 0xffffffffffffffff, 8, 0, 1).len == 0);
 }
 
 test "DWARF：区分寄存器值、帧偏移和寄存器相对地址" {

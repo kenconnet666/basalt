@@ -2,6 +2,7 @@
 // 只给自己起的进程传一个已连接的本地套接字。没有监听端口、外部连接和附加到其他进程的入口。
 import std.core.mem;
 import std.core.fmt;
+import std.core.json;
 import std.core.collections.{List};
 import std.io;
 import std.io.process;
@@ -38,6 +39,53 @@ fn byte(hi: u8, lo: u8) ProtocolError!u8 {
 pub fn decode(data: []const u8, dst: []u8) ProtocolError!void {
     if (data.len != dst.len * 2) return error.protocol;
     for (dst, 0..) |*v, i| v.* = try byte(data[2 * i], data[2 * i + 1]);
+}
+
+// debugserver 的 jGetLoadedDynamicLibrariesInfos。主程序、动态库和 bundle 不依赖返回顺序。
+const Header = struct { filetype: u32 };
+pub const LoadedImage = struct {
+    load_address: u64,
+    mach_header: ?Header = null,
+    pathname: []const u8 = "",
+    uuid: []const u8 = "",
+
+    pub fn library(self: *const LoadedImage) bool {
+        const h = self.mach_header orelse return false;
+        return (h.filetype == 6 or h.filetype == 8) and self.pathname.starts_with("/") and self.load_address != 0;
+    }
+
+    // Darwin 以 8-4-4-4-12 的十六进制串报告 UUID。映像与符号文件的 LC_UUID 都必须相同。
+    pub fn matches(self: *const LoadedImage, id: *const [16]u8) bool {
+        if (self.uuid.len != 36) return false;
+        var at: usize = 0;
+        for (0..16) |i| {
+            if (i == 4 or i == 6 or i == 8 or i == 10) {
+                if (self.uuid[at] != '-') return false;
+                at += 1;
+            }
+            const value = byte(self.uuid[at], self.uuid[at + 1]) catch return false;
+            if (value != id[i]) return false;
+            at += 2;
+        }
+        return true;
+    }
+};
+
+const ImageList = struct { images: []const LoadedImage };
+
+// 返回值借用本次停顿的临时分配器。
+pub fn images(a: mem.Allocator, raw: []const u8) ProtocolError![]const LoadedImage {
+    const result = json.parse(ImageList, a, raw, .{}) catch return error.protocol;
+    return result.images;
+}
+
+pub fn executable(loaded: []const LoadedImage) ?*const LoadedImage {
+    for (loaded) |*image| {
+        if (image.mach_header) |h| {
+            if (h.filetype == 2) return image;
+        }
+    }
+    return null;
 }
 
 pub fn number(data: []const u8) ProtocolError!u64 {
@@ -221,6 +269,7 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
     const path = (try process.exe_path(a)).?;
     var s = try Session.launch(a, server, path, &.{"rsp_fixture"});
     defer s.deinit();
+    if (posix.darwin) try s.ok(a, "qLaunchSuccess");
     _ = try s.request(a, "qSupported:");
     const info = try s.request(a, "qProcessInfo");
     try #expect(try number(field(info, "pid").?) > 0);

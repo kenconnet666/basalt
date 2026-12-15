@@ -90,16 +90,23 @@ def native(basalt, hello, clang):
     session(['tests/debug/arguments.bsl', '--batch', '--', '', 'a b', 'x"y', 'end \\', '中文'], 'c\n', 37)
     print('ok   自研调试器的参数传递、退出码、脚本报错和输入结束')
 
+    # 优化后的 C 参数用寄存器传递。Apple 的叶函数也保留帧记录，供跨库回溯。
+    common = [clang, '-g', '-O1', '-fno-omit-frame-pointer']
     if sys.platform == 'darwin':
-        # Apple 后端当前只枚举主映像。DLL / SO 用例需要动态库的符号加载和刷新。
-        return
-
-    # 与应用分开编译，刻意保留优化后的寄存器形参。PDB 用 ECX，DWARF 用 RDI。
-    windows = sys.platform == 'win32'
-    lib = os.path.join(OUT, 'bridge.dll' if windows else 'bridge.so')
-    flags = ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.join(OUT, 'bridge-lib.pdb')] if windows else ['-fPIC', '-gdwarf-5']
-    subprocess.run([clang, '-shared', '-g', '-O1', '-fno-omit-frame-pointer', *flags, 'tests/debug/bridge.c', '-o', lib],
-                   cwd=ROOT, check=True, timeout=60)
+        lib = os.path.join(OUT, 'bridge.dylib')
+        obj = os.path.join(OUT, 'bridge.o')
+        sdk = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True, timeout=30).strip()
+        apple_flags = ['--target=arm64-apple-macosx13.0', '-isysroot', sdk]
+        subprocess.run([*common, *apple_flags, '-gdwarf-4', '-mno-omit-leaf-frame-pointer',
+                        '-c', 'tests/debug/bridge.c', '-o', obj], cwd=ROOT, check=True, timeout=60)
+        subprocess.run([clang, *apple_flags, '-dynamiclib', obj, '-o', lib], cwd=ROOT, check=True, timeout=60)
+        subprocess.run(['xcrun', 'dsymutil', lib], cwd=ROOT, check=True, timeout=60)
+    else:
+        windows = sys.platform == 'win32'
+        lib = os.path.join(OUT, 'bridge.dll' if windows else 'bridge.so')
+        flags = ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.join(OUT, 'bridge-lib.pdb')] if windows else ['-fPIC', '-gdwarf-5']
+        subprocess.run([*common, '-shared', *flags, 'tests/debug/bridge.c', '-o', lib],
+                       cwd=ROOT, check=True, timeout=60)
     bridge = build(basalt, 'tests/debug/bridge.bsl')
     args = ['--batch', '--exe', bridge, '--', lib]
     out = session(args, 'b before_call\nc\nb bridge_add\nc\np value\nbt\nframe 1\np value\nframe 0\nfinish\nc\n')
@@ -251,7 +258,7 @@ def main():
         native(basalt, hello, env['clang'])
         dap(basalt, hello)
         dap(basalt, build(basalt, 'tests/debug/arguments.bsl'), interrupt=True)
-        suite = 'CLI and DAP' if apple else 'CLI, DAP and shared library'
+        suite = 'CLI, DAP and shared library'
         status = 'passed' if failed == before else 'failed'
         print(f"native debugger: {env['target']} {suite} tests {status}")
     t = lldb(tool, hello, 'hello', [
