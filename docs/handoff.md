@@ -33,7 +33,7 @@
 ## 3. 没做完的（按接手顺序）
 
 **调试工具**
-1. **命令行已接入**（[build.md](build.md) 第 4.1 节），自研 DAP 和编辑器接入还没做。
+1. **命令行已接入**（[build.md](build.md) 第 4.1 节），自研 DAP 已接入（`selfhost/ide/dap.bsl`），进展看 plan.md 调试工具链一行。
 2. **macOS 的调试器**：Mach 接口（`task_for_pid`、`mach_vm_read_overwrite` / `mach_vm_write`、`thread_get_state` / `thread_set_state`、异常端口接断点），权限见第 1 节的探路；符号侧已通。做的时候在 PR #25 这个分支上推一次让 macOS 机器验证一次。
 3. **CodeView / PDB 写出**（“C 层”的另一半）：只有 DWARF 写出。参考 `C:\code\refs\llvm-project\llvm\lib\DebugInfo\PDB\Native`（`PDBFileBuilder`、`DbiStreamBuilder`、`TpiStreamBuilder`）、`raddebugger/src/linker`、`microsoft-pdb`；对拍工具 `llvm-pdbutil dump`。
 4. **DWARF 写出接进编译器**：还缺联合、函数类型、内联、词法块、`.debug_aranges`、重定位（链接后才知道地址）。接进去的前提是第 5 节的“后端接口”，否则只能和 DIBuilder 并存。

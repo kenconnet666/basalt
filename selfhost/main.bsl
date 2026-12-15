@@ -13,6 +13,7 @@ import std.lsp;
 import std.mcp;
 import .ide.lsp as lsp_server;
 import .ide.analysis;
+import .ide.dap;
 import .ide.mcp as mcp_server;
 import .syntax.lexer;
 import .syntax.ast;
@@ -66,6 +67,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if ((what == "build" or what == "run" or what == "bench" or what == "fuzz" or what == "debug") and argv.len >= 3) return build_cmd(a, what, argv[2..]);
     if (what == "test" or what == "check") return build_cmd(a, what, argv[2..]); // 不给路径是当前文件夹
     if (what == "explain" and argv.len == 3) return explain_cmd(a, argv[2]);
+    if (what == "dap" and argv.len == 2 and debugger.supported) return dap.run(a);
     if (what == "env" and argv.len == 2) return env_cmd(a);
     if (what == "clean") return clean_cmd(a, argv[2..]);
     if (what == "fmt") return rewrite.fmt_cmd(a, argv[2..]);
@@ -127,7 +129,7 @@ fn dump_llvm(a: mem.Allocator, file: []const u8, release: bool) u8 {
 fn usage(self_name: []const u8) u8 {
     io.eprintln($"usage: {self_name} <command> …");
     io.eprint(
-        \\  lsp | mcp                                   language server / MCP on stdin and stdout
+        \\  lsp | mcp | dap                             language server / MCP / debug adapter on stdin and stdout
         \\  daemon --socket=path [--idle=seconds]       the resident compiler the basalt command talks to (it starts one itself;
         \\                                              BASALT_DAEMON=0 or CI: run each command in a fresh basalt-core)
         \\  build <file.bsl> [options]                  build; prints the program's path
@@ -185,6 +187,7 @@ fn env_cmd(a: mem.Allocator) u8 {
     defer out.deinit(al);
     out.append_slice(al, "{\n").!;
     json_field(al, &out, "exe", exe, false);
+    if (debugger.supported) json_field(al, &out, "dap", exe, false);
     json_field(al, &out, "target", c.span(platform.host.triple()), false);
     const tc = build.find_toolchain(al);
     if (tc) |t| {

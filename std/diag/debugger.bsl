@@ -54,6 +54,8 @@ pub const Event = union(enum) {
 pub const Debugger = struct {
     a: mem.Allocator,
     // 平台的句柄（os 文件里填）
+    capture: bool = false, // 编辑器独占标准输入输出，子进程输出经管道送给调试适配器
+    output: ?io.File = null,
     process: isize = 0,
     thread: isize = 0, // 主线程
     pid: u32 = 0,
@@ -89,6 +91,7 @@ pub const Debugger = struct {
 
     pub fn deinit(self: *Debugger) void {
         os_close(self);
+        if (self.output) |f| f.close(io.blocking());
         if (self.pdb) |*p| p.deinit();
         if (self.dwarf) |*w| w.deinit();
         if (self.image) |*i| i.deinit(self.a);
@@ -429,15 +432,28 @@ pub const Reg = enum { rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, rip, eflags };
 
 // 命令行和编辑器传入的是已经分开的参数。沿用进程库的引号规则，保留空参数、空格、引号和末尾反斜杠。
 pub fn launch_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8) DebugError!Debugger {
+    return start_argv(a, exe, args, false);
+}
+
+// 调用者在继续之前要读走 output 管道的数据；管道随调试器一起关。
+pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const u8) DebugError!Debugger {
+    return start_argv(a, exe, args, true);
+}
+
+fn start_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8, capture: bool) DebugError!Debugger {
     var line: List(u8) = .{};
     defer line.deinit(a);
     io.process.append_command_line(a, args, &line) catch return error.launch_failed;
-    return launch(a, exe, line.items);
+    return start_session(a, exe, line.items, capture);
 }
 
 // 起一个程序，停在它第一次事件（进程建好）之后、还没跑到 main：符号已经读好，可以下断点
 pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!Debugger {
-    var d = Debugger{ .a };
+    return start_session(a, exe, args, false);
+}
+
+fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: bool) DebugError!Debugger {
+    var d = Debugger{ .a, .capture };
     errdefer d.deinit();
     try os_load_symbols(&d, exe);
     try os_launch(&d, exe, args);

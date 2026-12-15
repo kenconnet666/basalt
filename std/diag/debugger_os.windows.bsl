@@ -7,6 +7,11 @@ import .sym.unwind;
 import .sym.pe;
 import .sym.pdb.{Pdb};
 
+extern fn CreatePipe(reader: *isize, writer: *isize, sa: ?*anyopaque, size: u32) i32;
+extern fn SetHandleInformation(h: isize, mask: u32, flags: u32) i32;
+extern fn InitializeProcThreadAttributeList(list: ?[*]u8, count: u32, flags: u32, size: *usize) i32;
+extern fn UpdateProcThreadAttribute(list: [*]u8, flags: u32, attr: usize, value: *isize, size: usize, prev: ?*anyopaque, ret: ?*anyopaque) i32;
+extern fn DeleteProcThreadAttributeList(list: [*]u8) void;
 extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
 extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
@@ -95,11 +100,41 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     }
     const wcmd = wide(a, cmd.items) orelse return error.launch_failed;
     defer mem.free(a, wcmd);
-    var si: [104]u8 = undefined; // STARTUPINFOW
+    var si: [112]u8 = undefined; // STARTUPINFOEXW
     for (&si) |*x| x.* = 0;
     wr32(&si, 0, 104);
     var pi: [24]u8 = undefined; // PROCESS_INFORMATION
-    if (CreateProcessW(null, wcmd.ptr, null, null, 0, 0x2, null, null, &si, &pi) == 0) return error.launch_failed; // DEBUG_ONLY_THIS_PROCESS
+    var writer: isize = 0;
+    defer if (writer != 0) _ = CloseHandle(writer);
+    var attrs: ?[]u8 = null;
+    defer if (attrs) |v| {
+        DeleteProcThreadAttributeList(v.ptr);
+        mem.free(a, v);
+    };
+    var flags: u32 = 0x2; // DEBUG_ONLY_THIS_PROCESS
+    if (d.capture) {
+        var reader: isize = 0;
+        if (CreatePipe(&reader, &writer, null, 0) == 0) return error.launch_failed;
+        d.output = .{ .handle = reader as i64 };
+        // 只许继承写端，子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
+        if (SetHandleInformation(writer, 1, 1) == 0) return error.launch_failed;
+        var size: usize = 0;
+        _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
+        const list = mem.alloc(a, u8, size) catch return error.out_of_memory;
+        if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
+            mem.free(a, list);
+            return error.launch_failed;
+        }
+        attrs = list;
+        if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &writer, 8, null, null) == 0) return error.launch_failed;
+        wr32(&si, 0, 112);
+        wr32(&si, 60, 0x100);
+        wr64(&si, 88, #bit_cast(u64, writer));
+        wr64(&si, 96, #bit_cast(u64, writer));
+        wr64(&si, 104, #int_from_ptr(list.ptr));
+        flags |= 0x80000;
+    }
+    if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0) return error.launch_failed;
     d.process = #bit_cast(isize, rd64(&pi, 0));
     d.thread = #bit_cast(isize, rd64(&pi, 8));
     d.pid = rd32(&pi, 16);

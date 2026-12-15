@@ -12,6 +12,7 @@ import .sym.elf;
 import .sym.eh_frame;
 import .sym.dwarf.{Dwarf};
 
+extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;
 extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
@@ -121,9 +122,20 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     argv[0] = path_z;
     for (parsed.list[1..], 1..) |arg, k| argv[k] = dup_z(t, arg) orelse return error.out_of_memory;
     argv[parsed.list.len] = null;
+    var fds: [2]i32 = .{ -1, -1 };
+    if (d.capture) {
+        if (posix.pipe_cloexec(&fds) != 0) return error.launch_failed;
+        d.output = .{ .handle = fds[0] as i64 };
+    }
+    defer if (fds[1] >= 0) _ = close(fds[1]);
     const pid = fork();
     if (pid < 0) return error.launch_failed;
     if (pid == 0) { // 子进程：只调异步信号安全的函数
+        if (d.capture) {
+            const nul = open("/dev/null", 0, 0);
+            if (nul < 0 or dup2(nul, 0) < 0 or dup2(fds[1], 1) < 0 or dup2(fds[1], 2) < 0) _exit(127);
+            _ = close(nul);
+        }
         _ = setpgid(0, 0); // 自己一个进程组：之后按组等（waitpid(-组号)）只收这个被调试程序的各个线程的事件，不会和同一个进程里别的调试器抢
         _ = ptrace(pt_traceme, 0, 0, 0);
         _ = personality(0x0040000); // ADDR_NO_RANDOMIZE
