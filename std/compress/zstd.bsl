@@ -218,7 +218,7 @@ fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize
     }
     if (remaining != 1 or s > max_symbol + 1) return error.corrupt;
     try build_fse(t, counts[0..s], log);
-    return (b.pos + 7) / 8;
+    return b.pos.div_ceil(8);
 }
 
 // RLE 模式：只有一个符号，状态一直是 0、不读位
@@ -289,7 +289,7 @@ fn read_huffman(h: *Huffman, src: []const u8) Error!usize {
     var n: usize = 0;
     if (header >= 128) {
         n = header - 127;
-        const bytes = (n + 1) / 2;
+        const bytes = n.div_ceil(2);
         if (src.len < 1 + bytes) return error.corrupt;
         for (0..n) |i| {
             const b = src[1 + i / 2];
@@ -654,7 +654,7 @@ pub const Decompressor = struct {
                     const s2 = (data[2] as usize) | (data[3] as usize) << 8;
                     const s3 = (data[4] as usize) | (data[5] as usize) << 8;
                     if (6 + s1 + s2 + s3 > data.len) return error.corrupt;
-                    const part = (regen + 3) / 4;
+                    const part = regen.div_ceil(4);
                     if (part * 3 > regen) return error.corrupt;
                     var p: usize = 6;
                     const sizes = [4]usize{ s1, s2, s3, data.len - 6 - s1 - s2 - s3 };

@@ -416,7 +416,7 @@ pub const Compressor = struct {
         const fixed_bits = 3 + self.data_bits(fixed_lit[0..286], &fixed_dist);
         const can_store = self.block_start >= 0;
         // 不压缩：每 65535 个字节一块，每块 3 位的头、对齐（最多 7 位）、LEN 和 NLEN
-        const nstored = if (stored_len == 0) 1 else (stored_len + 65534) / 65535;
+        const nstored = if (stored_len == 0) 1 else stored_len.div_ceil(65535);
         const stored_bits = (stored_len as u64) * 8 + (nstored as u64) * (3 + 7 + 32);
         if (can_store and stored_bits <= #min(dyn_bits, fixed_bits)) {
             try self.emit_stored(last);

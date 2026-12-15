@@ -100,7 +100,7 @@ fn compute_pow5(i: u32) u256 {
 
 // 1 / 5^i 的高 249 位
 fn compute_inv_pow5(i: u32) u256 {
-    const base = (i + 55) / 56;
+    const base = i.div_ceil(56);
     const base2 = base * 56;
     const mul = pow5_inv_split[base];
     if (i == base2) return mul + 1;

@@ -14,7 +14,7 @@ const url_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 
 // 编码后的长度（补 = 的）
 pub fn encoded_len(n: usize) usize {
-    return (n + 2) / 3 * 4;
+    return n.div_ceil(3) * 4;
 }
 
 // 解码后最多的长度

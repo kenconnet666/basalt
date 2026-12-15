@@ -46,7 +46,8 @@ pub const Msf = struct {
         const dir_bytes = try u32_at(data, 44) as usize;
         const map_block = try u32_at(data, 52) as usize;
         if (bs < 512 or bs > 65536 or bs & (bs - 1) != 0) return error.bad_pdb;
-        const ndir = (dir_bytes + bs - 1) / bs;
+        if (dir_bytes > data.len) return error.bad_pdb;
+        const ndir = dir_bytes.div_ceil(bs);
         // 目录自己也散在几个块里，块号写在块表那一块里
         const dir = mem.alloc(a, u8, ndir * bs) catch return error.out_of_memory;
         defer mem.free(a, dir);

@@ -540,12 +540,12 @@ const Chunk = struct {
 // body 写在括号里的 lambda（要交给别的线程，不能是贴进来的尾随块）：它的上下文在调用方的栈上，这里等全部做完才返回，没问题
 pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) void) void {
     const threads = pool.workers.len + 1;
-    const step = #max(opts.min_range, (n + threads * 4 - 1) / (threads * 4)); // 每个线程大约四块，偷起来均匀
+    const step = #max(opts.min_range, n.div_ceil(threads * 4)); // 每个线程大约四块，偷起来均匀
     if (n <= step or pool.workers.len == 0) {
         body(.{ .start = 0, .end = n });
         return;
     }
-    const chunks = (n + step - 1) / step;
+    const chunks = n.div_ceil(step);
     const got = mem.alloc(pool.a, Chunk, chunks);
     if (got) |_| {} else |_| {
         body(.{ .start = 0, .end = n }); // 分配不到：就在这里整段跑
@@ -576,12 +576,12 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
 pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: Fn(Range, *R) void, merge: Fn(*R, R) void) R {
     var out = init;
     const threads = pool.workers.len + 1;
-    const step = #max(opts.min_range, (n + threads * 4 - 1) / (threads * 4));
+    const step = #max(opts.min_range, n.div_ceil(threads * 4));
     if (n <= step or pool.workers.len == 0) {
         body(.{ .start = 0, .end = n }, &out);
         return out;
     }
-    const chunks = (n + step - 1) / step;
+    const chunks = n.div_ceil(step);
     const parts = mem.alloc(pool.a, R, chunks) catch { // 分配不到：就在这里整段跑
         body(.{ .start = 0, .end = n }, &out);
         return out;
