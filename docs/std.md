@@ -678,6 +678,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   `Debug`（查泄漏、打分配处的 `.bsl` 行、释放后隔离一段时间查"用了已释放的"、查重复释放和"用错分配器释放"）；测试里默认用 `Debug`。
   - `Allocator` 是接口，三个槽：`alloc(size, align) ?[*]u8`、`resize(p, old, new, align) bool`、`free(p, size, align)`（按字节、释放时给回大小）；平常用按类型的 `mem.alloc(a, T, n)` / `free(a, s)` / `create(a, T)` / `destroy(a, p)` / `dupe(a, T, s)` / `realloc(a, s, n)`；
     `Arena` / `FixedBuffer` 的 `allocator()` 给出接口值（借着它自己）。`Arena` 和 `FixedBuffer` 的单个 `free` / `resize` 只对最后一块起作用。
+  - `heap.gpa()` 在 8192 字节以内且对齐不超过 16 时用分档的小块，其他请求交给系统。原地调整大小不能跨分配方式，也不能跨页内的大小档；`mem.realloc` 在这些情况下申请新块并复制。开消毒器时全部走系统。
   - 从字段里拿走资源：`mem.replace(&self.queue, .{})` 换成新值、返回原来的（同 Rust 的 `mem::replace`；直接按值复制字段是 S112，
     `const x = self.queue; self.queue = .{};` 这样写会报）。
   - 按元素拷：`mem.copy_forwards(dest, src)` / `copy_backwards`（泛型、能重叠：同一个数组里往前挪用前者、往后挪用后者，同 Zig 的 copyForwards / copyBackwards；第十一批移植 sum_tree 时加的）。

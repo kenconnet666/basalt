@@ -376,7 +376,9 @@ pub const Gpa = struct {
     pub fn resize(self: *Gpa, p: [*]u8, old: usize, new: usize, align: usize) bool {
         _ = self;
         _ = p;
-        if (small(old, align)) return small(new, align) and class_of(new) == class_of(old); // 同一档：原地就行
+        // free 只看到新大小。大块缩到页内分配时必须让 realloc 迁移，不能把系统指针交给 free_small。
+        if (new == 0 or small(old, align) != small(new, align)) return false;
+        if (small(old, align)) return class_of(new) == class_of(old);
         return new <= old;
     }
 

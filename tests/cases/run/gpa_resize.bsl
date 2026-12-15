@@ -1,0 +1,28 @@
+// #release
+// #output: resize ok
+// 跨过小块上限后，释放时要按新大小找到正确的分配器。
+import builtin;
+import std.core.mem;
+import std.heap;
+import std.io;
+
+pub fn main() !void {
+    const a = heap.gpa();
+    const limit: usize = 8192;
+    const p = a.alloc(limit + 1, 1) orelse return error.out_of_memory;
+    const shrunk = a.resize(p, limit + 1, limit, 1);
+    if (shrunk and builtin.sanitize == .none) #panic("system block became a page block");
+    a.free(p, if (shrunk) limit else limit + 1, 1);
+
+    var data = try mem.alloc(a, u8, limit + 1);
+    defer mem.free(a, data);
+    data[0] = 11;
+    data[limit - 1] = 22;
+    data = try mem.realloc(a, data, limit);
+    try #expect(data[0] == 11 and data[limit - 1] == 22);
+    data = try mem.realloc(a, data, limit + 1);
+    try #expect(data[0] == 11 and data[limit - 1] == 22);
+    data = try mem.realloc(a, data, 1);
+    try #expect(data[0] == 11);
+    io.println("resize ok");
+}
