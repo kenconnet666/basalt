@@ -103,9 +103,10 @@ pub const Analysis = struct {
         self.tt = types.TypeTable.init(al);
         self.index = .{ .a = al };
         self.path = mem.dupe(al, u8, path).!;
-        // 包写了 "target" 按它（GPU 的计算核、固件）；打开的是某个平台的变体（evented.linux.bsl）时按它的标签
+        // 包写了 "target" 按它（GPU 的计算核、固件）；打开的是某个平台的变体（evented.linux.bsl）时按它的标签，
+        // 是在这个目标上被变体盖住的默认那份（Windows 上的 roots_system.bsl）时换一个用它的目标
         const base = load.package_target(al, path) orelse platform.host;
-        const target = if (load.variant_tag(io.path.file_name(path))) |tag| load.target_of_tag(tag, base) else base;
+        const target = load.target_of_file(al, path, base);
         if (build.find_toolchain(al)) |tc| self.reader = .{ .root = tc.root, .clang_exe = tc.clang, .triple = c_str(target.triple()) };
         const p = &self.prog;
         p.tests = true; // test / bench / fuzz 块也查

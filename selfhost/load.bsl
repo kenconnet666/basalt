@@ -214,6 +214,40 @@ pub fn target_of_tag(tag: []const u8, base: platform.Target) platform.Target {
     return t;
 }
 
+// LSP 打开的文件该按哪个目标查：带标签的变体（evented.linux.bsl）照标签；不带标签、在 base 上被同名的变体盖住的那份
+// （Windows 上的 roots_system.bsl：读进来的是 roots_system.windows.bsl，打开的这份没人查，没有语义着色、悬停）
+// 换一个用它的目标：platform.known 里第一个哪个同名变体都对不上的（GPU 的目标只在包本来就是时算：别的都盖住了时是裸机）
+pub fn target_of_file(a: mem.Allocator, path: []const u8, base: platform.Target) platform.Target {
+    const name = io.path.file_name(path);
+    if (variant_tag(name)) |tag| return target_of_tag(tag, base);
+    if (!name.ends_with(".bsl")) return base;
+    const prefix = name[0..^3]; // 名字.
+    var tags: List([]const u8) = .{};
+    defer tags.deinit(a);
+    const dir = io.path.parent(path);
+    for (read_dir(a, if (dir.len == 0) "." else dir)) |e| {
+        if (e.is_dir or !e.name.starts_with(prefix)) continue;
+        const tag = variant_tag(e.name) orelse continue;
+        if (e.name.len == prefix.len + tag.len + 4) tags.push(a, tag).!; // 名字.标签.bsl（不是 名字.别的.标签.bsl）
+    }
+    if (uses_untagged(tags.items, base)) return base;
+    var names = platform.known.split(", ");
+    while (names.next()) |n| {
+        const t = platform.parse(n) orelse continue;
+        if (t.os == .vulkan and base.os != .vulkan) continue;
+        if (uses_untagged(tags.items, t)) return t;
+    }
+    return base;
+}
+
+// 目标 t 上不带标签的那份生效：哪个变体的标签都对不上它
+fn uses_untagged(tags: []const []const u8, t: platform.Target) bool {
+    for (tags) |tag| {
+        if (tag_score(tag, t) != null) return false;
+    }
+    return true;
+}
+
 fn os_named(s: []const u8) ?platform.Os {
     inline for (#fields(platform.Os)) |f| {
         if (s == f.name) return #field(platform.Os, f.name);
@@ -1636,6 +1670,18 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
         }
         try #expect(backends == 1);
     }
+    // LSP 打开的文件按哪个目标查：变体照标签；被变体盖住的默认那份换一个用它的目标（只有 .windows 时是 Linux，.windows、.posix 都有时是裸机）
+    try io.write_file(blk, try tmp.file(al, "roots.bsl"), "pub const n: u32 = 1;\n");
+    try io.write_file(blk, try tmp.file(al, "roots.windows.bsl"), "pub const n: u32 = 2;\n");
+    const win = platform.parse("x86_64-windows").?;
+    const lin = platform.parse("x86_64-linux").?;
+    const roots = target_of_file(al, try tmp.file(al, "roots.bsl"), win);
+    try #expect(roots.os == .linux and roots.arch == .x86_64);
+    try #expect(target_of_file(al, try tmp.file(al, "roots.bsl"), lin).os == .linux);
+    try #expect(target_of_file(al, try tmp.file(al, "backend.bsl"), win).os == .none);
+    try #expect(target_of_file(al, try tmp.file(al, "backend.posix.bsl"), win).os == .linux);
+    try #expect(target_of_file(al, try tmp.file(al, "roots.windows.bsl"), lin).os == .windows);
+    try #expect(target_of_file(al, main, win).os == .windows);
     // 别的变体的签名不一样、多一个 pub：在 Windows 上编也报出来
     try io.write_file(blk, try tmp.file(al, "backend.posix.bsl"), "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n");
     var p = Program.init(a);
