@@ -1640,6 +1640,27 @@ test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一�
     try #expect(seen.items == "1:x 2:a 2:x 3:b 3:a 4:b 4:a ");
 }
 
+test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是标识符" {
+    const source = "fn inside(not: i32, in: i32) bool { return not not in 0..in and in in 1..5; }";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "membership", files[0..], "app.bsl");
+    defer f.deinit();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const data = semantic_tokens(f.an, f.arena.allocator(), u, .utf16).data;
+    var col: u32 = 0;
+    var count: usize = 0;
+    var i: usize = 0;
+    while (i < data.len) : (i += 5) {
+        col += data[i + 1];
+        if (data[i + 3] != t_keyword) continue;
+        const word = source[col .. col + data[i + 2]];
+        try #expect(word == (if (count == 0) "not" else "in"));
+        count += 1;
+    }
+    try #expect(count == 3);
+}
+
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {
     const files = [_][2][]const u8{
         .{ "app.bsl", "// 答案\nconst answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + 1;\n    _ = add(x, 2);\n}\n\n// 加起来\n// @param p 左边\nfn add(p: u32, q: u32) u32 {\n    return p + q;\n}\n" },

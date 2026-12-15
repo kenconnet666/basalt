@@ -28,6 +28,7 @@ const Role = enum(u8) {
     index, // 下标、切片的 [：前面不留空格
     cond_close, // if / while / for / switch 条件的 )：后面是新的表达式
     name_part, // fn operator==( 里名字的一部分：紧贴前面
+    membership, // in 后即使跟 (、[ 或 .名字也要空格
     spaced_range, // 两边留空格的 ..：界是中缀表达式时（xs[at .. at + n]）
     import_group, // import std.core.{ … } 的 .{：紧贴前面的路径
     import_rel, // import .helper / ..x 的第一个点：前面空一格
@@ -340,6 +341,7 @@ const Formatter = struct {
                     }
                 }
             },
+            .in_expr => |x| self.set(self.at(x.op_span.end - 2), .membership),
             .range => |r| {
                 if (!infix(r.lo) and !infix(r.hi)) return;
                 self.set(self.next_is(r.lo.span.end, if (r.inclusive) .dot2_eq else .dot2), .spaced_range);
@@ -466,7 +468,7 @@ const Formatter = struct {
         const pr = self.role[i - 1];
         const r = self.role[i];
         if (self.is_prefix(i - 1) or pr == .tight or r == .tight or r == .name_part or r == .import_group) return 0;
-        if (r == .import_rel) return 1;
+        if (r == .import_rel or pr == .membership) return 1;
         if (k == .comma or k == .semicolon) return 0;
         // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）；break :outer; 照旧不空
         if (i >= 3 and p == .identifier and self.kind(i - 2) == .colon and (self.kind(i - 3) == .kw_break or self.kind(i - 3) == .kw_continue)) return 1;

@@ -1,6 +1,6 @@
-# 关键字与运算符提案：让行为一眼可见
+# 关键字与运算符的语义
 
-2026-12-15 用户定：**可选值和提前返回保留当前显式行为。写得长可以接受，优先保证语义清晰。** 以下为自己提出的评审方案。建议本轮不新增全局保留字和运算符，先解决已有写法中读者容易判断错的行为。第 1 节盘点现状，第 2 节沿用现有语法，第 3 节起的改进尚未实施。
+2026-12-15 用户定：**可选值和提前返回保留当前显式行为。写得长可以接受，优先保证语义清晰。** 同日确认增加 `not in`，其余优先完善原有语义与 std。后面的取舍说明哪些候选没有采用。
 现有规则看 [syntax.md 第 6、8、9、10、24 节](syntax.md)，实现入口为 [词法](../selfhost/syntax/lexer.bsl)、[优先级](../selfhost/syntax/parser.bsl)、[类型运算符](../selfhost/sema/resolve.bsl) 和 [成员判断](../selfhost/sema/ops.bsl)。
 
 ## 1. 当前语法
@@ -15,7 +15,7 @@
 | 条件、转换、失败处理和清理 | `and or as try catch orelse defer errdefer` |
 | 编译期与异步 | `comptime async await yield` |
 
-还有按语法位置识别的词，如 `in`、`where`、`from`、`select`、`operator`、`test`、`bench`、`fuzz`。首批建议沿用这种做法，避免影响已有的函数名、字段名和 C 导入名。
+还有按语法位置识别的词，如 `in`、`where`、`from`、`select`、`operator`、`test`、`bench`、`fuzz`。`not` 只在 `not in` 组合中有特殊含义，不占用全局名称。
 
 二元运算从松到紧如下。除 `<|` 和 `**` 右结合外，一般按左结合处理；比较不支持连写。`in` 由解析器在表达式位置单独识别。下表最后一列必须有类型定义或显式导入才有语义。
 
@@ -24,7 +24,7 @@
 | 管道 | `\|>` | `<\|` |
 | 逻辑或 | `or` | — |
 | 逻辑与 | `and` | — |
-| 比较和成员 | `== != < <= > >= in` | `≈ ≡ ∈ ∉ ⊂ ⊆ ⊃ ⊇` |
+| 比较和成员 | `== != < <= > >= in`、`not in` | `≈ ≡ ∈ ∉ ⊂ ⊆ ⊃ ⊇` |
 | 位运算、缺省、错误处理 | `& ^ \| orelse catch` | `<\|> ~>` |
 | 移位 | `<< >> <<\|` | — |
 | 加减和拼接 | `+ - +% -% +\| -\| ++` | `<> <+> ⊕ ∪` |
@@ -56,7 +56,7 @@ defer file.close();
 ### 条件和分类
 
 ```zig
-if (!(offset in start..end)) return null;
+if (offset not in start..end) return null;
 
 return switch (kind) {
     .half, .b_float, .float, .double => true,
@@ -64,7 +64,7 @@ return switch (kind) {
 };
 ```
 
-- 区间包含关系用 `in`，右开写 `start..end`，含上界写 `start..=end`。否定时括号标明作用范围。优先写正向条件，避免双重否定。
+- 区间包含关系用 `in`，右开写 `start..end`，含上界写 `start..=end`。否定时用 `not in`。优先写正向条件，避免双重否定。
 - 多个分支共享一个结果时用 `switch`。新增枚举成员必须逐个审查的场景，写全分支并省略 `else`。需要联合载荷时沿用分支捕获和 `where` 守卫。
 - 少数简单条件保留 `and` / `or`。带副作用的调用不能从多次比较自动改成只求值一次的 `switch`。需要只读一次时先绑定 `const`。
 
@@ -80,25 +80,28 @@ return switch (kind) {
 
 对应实现见 [切片](../std/core/collections/slice.bsl) 和 [文本](../std/core/text/str.bsl)。`[]const u8` 既能装文本也能装原始字节，查单个字节时优先用明确以字节为单位的接口，不把它解释成 Unicode 字符。
 
-## 3. 建议优先修正的三处行为
-
-### 先明确 `in` 的求值顺序
-
-本机 Windows 上的 Debug 和 Release 都复现了下面的差异。设全局变量 `x` 初始为 5，`lower()` 把它写成 20 并返回 0。
+## 3. 成员判断的语义
 
 ```zig
-const inside = x in lower()..10;
+if (offset not in start..end) return null;
+if (id not in allowed_ids) return error.denied;
+if ("name" in text) use(text);
 ```
 
-现有结果为 `false`。[语义检查器](../selfhost/sema/ops.bsl)为复杂表达式保存左侧的值，但直接引用局部变量或全局变量时可能在计算边界后再读取。建议遵循源码顺序，先读取左操作数并保留值 5，再算下界，满足下界后才算上界，这样结果为 `true`。容器形式也先取左操作数再求容器。这个修正会改变依赖副作用的旧程序，实施前单独确认。当前需要固定值就显式写 `const before = x;`，再判断 `before in lower()..10`。
+- `x not in xs` 和 `!(x in xs)` 一样。先取一次左操作数的值，再计算容器。区间先算下界，满足下界后才算上界。例如 `x` 是 5，`lower()` 把它改成 20 并返回 0，`x in lower()..10` 仍用 5 比较，得到 `true`。
+- `x in xs` 沿用 `xs.contains(x)` 的方法选择和参数检查。普通切片查元素，字节切片优先查子串。不要把查找子串写成查单个字节。
+- 不连写比较和成员判断。要表达两个条件就写 `a < b and b in 0..5`。有副作用的中间项先绑定。查询里的 `from … in` 保持原有语法。
 
-### 让诊断直接说明哪里不清楚
+### 与 Zig 0.17.1 的对照
 
-`a < b in 0..5` 现在会报 S002，提示期望布尔值却得到了整数。建议解析阶段对两个方向的混合连写都指向第二个比较符。若本意是两个条件，写 `a < b and b in 0..5`。有副作用的中间项先绑定，编辑器不自动复制表达式。对单纯比较布尔结果的需求，用括号标明分组。
+对照本机 Zig 0.17.1 的 `doc/langref.html.in` 和[官方语言参考](https://ziglang.org/documentation/master/#Errors)。两门语言都可用 `E!?T` 表达三种结果。成功且有值、成功但为空都不会触发 `errdefer`。出现错误时，`try` 传播它，`catch` 允许就地处理。Zig 的 `try` 不接受单独的 `?T`。
 
-### 补齐切片的方法查找
+```zig
+const maybe = try find_user(id);
+const user = maybe orelse return error.user_not_found;
+```
 
-本机验证 `[]const u32` 上 `xs.contains(x)` 通过，`x in xs` 报 S012。建议沿用普通方法的查找、参数检查和诊断，再单独保留 `in` 的左侧优先求值规则。对 `[]const u8` 分别验证子串、单字节和错误参数，避免静默切换查找单位。若普通调用本身有歧义，提示显式写出具体方法。暂不附加数组转换或新的字面量规则。
+这里把空值变成错误是调用者明确选择的策略，换成 `orelse return null` 就表示正常返回空值。Zig 的 `.?` 相当于 `orelse unreachable`。对错误联合可以写 `catch unreachable`，关闭安全检查时不能依赖它诊断失败。Basalt 保留可选链 `?.` 和各档都检查的 `.!`，不把强制解包和错误传播混为一谈。
 
 ## 4. 新语法的取舍
 
@@ -107,7 +110,6 @@ const inside = x in lower()..10;
 | `try ?T`、`or_return`、后缀 `?` 传播 | 排除 | 空值时的返回点和返回值应直接写出来 |
 | `orelse=`、`??=` | 排除 | 保留 `if`，把条件、延迟调用与写入放在一起 |
 | `x in .{ ... }` | 暂缓 | `.{ ... }` 已有上下文推导，常量组、容器和匹配分支的边界需要额外规则。优先用 `switch` |
-| `x not in xs` | 保留为独立备选 | 可以直读为“不属于”，但与 `!(x in xs)` 重复。若以后采纳，`not` 仅在完整的 `not in` 组合中生效，不占全局名称 |
 | `is` 兼做匹配和捕获、链式比较 | 暂缓 | 现有分支已经能表达绑定范围和求值顺序 |
 | `+? -? *?`、任意名字作中缀 | 排除 | 保留具名的检查运算，避免 `*?T` 指针类型冲突和不明确的优先级 |
 

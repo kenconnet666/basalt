@@ -842,6 +842,17 @@ const Parser = struct {
         return self.binary(1, flags);
     }
 
+    // not 只在同一行的 not in 里当关键字。查询的 from … in 仍由 query 处理。
+    fn at_membership(self: *const Parser) bool {
+        return self.is_ident("in") or (self.is_ident("not") and !self.newline_before() and self.is_ident_at(1, "in") and !self.t[self.pos + 1].newline_before);
+    }
+
+    fn reject_chained_comparison(self: *Parser) void {
+        if (binary_prec(self.cur()) == prec_cmp or self.at_membership()) {
+            self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
+        }
+    }
+
     fn binary(self: *Parser, min_prec: i32, flags: u32) *Node {
         const start = self.pos;
         var lhs = self.as_expr(flags);
@@ -854,10 +865,12 @@ const Parser = struct {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
             if (ends_with_block(lhs) and self.newline_before()) return lhs;
             const k = self.cur();
-            if (k == .identifier and self.cur_text() == "in" and min_prec <= prec_cmp) {
-                // x in xs / x in lo..hi：和比较同一级
-                const op_span = self.cur_span();
-                _ = self.advance();
+            if (min_prec <= prec_cmp and self.at_membership()) {
+                const op_start = self.pos;
+                const negated = self.is_ident("not");
+                if (negated) self.keyword();
+                self.keyword();
+                const op_span = self.since(op_start);
                 const rs = self.pos;
                 var set = self.binary(prec_cmp + 1, flags);
                 if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
@@ -868,8 +881,8 @@ const Parser = struct {
                     const hi: ?*Node = if (open) null else self.binary(prec_cmp + 1, flags); // lo..：检查报要两头
                     set = self.make(self.since(rs), .{ .range = .{ .lo = set, .hi, .inclusive } });
                 }
-                lhs = self.make(self.since(start), .{ .in_expr = .{ .value = lhs, .set, .op_span } });
-                if (binary_prec(self.cur()) == prec_cmp) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
+                lhs = self.make(self.since(start), .{ .in_expr = .{ .value = lhs, .set, .op_span, .negated } });
+                self.reject_chained_comparison();
                 continue;
             }
             const prec = binary_prec(k);
@@ -890,7 +903,7 @@ const Parser = struct {
             _ = self.advance();
             const rhs = self.binary(if (right_assoc(k)) prec else prec + 1, flags);
             lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs } });
-            if (prec == prec_cmp and binary_prec(self.cur()) == prec_cmp) self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
+            if (prec == prec_cmp) self.reject_chained_comparison();
         }
     }
 

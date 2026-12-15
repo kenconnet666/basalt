@@ -140,15 +140,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
             if (found == null) found = default_for(b, t, f.name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
             if (found == null and nd0 == null) { // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参
-                if (builtin_receiver(b, base, f.base.span)) |recv| {
-                    if (builtin_method(b, recv.ty, f.name)) |s| {
-                        if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, recv);
-                        const sf = s.func orelse return call_failed(b, n, c);
-                        const ssig = sf.ty orelse return call_failed(b, n, c);
-                        if (ssig.data.function.params.len == 0) return call_failed(b, n, c);
-                        return call_direct(b, n, sf, coerce(b, recv, ssig.data.function.params[0]), c);
-                    }
-                }
+                if (call_builtin_method(b, n, c, base, f.base.span, f.name)) |result| return result;
             }
             const func = found orelse {
                 if (t.data == .struct_ and t.data.struct_.field_index(f.name) != null) return call_value(b, n, field(b, c.callee, f, null), c.args); // 字段是 Fn / *fn
@@ -192,6 +184,17 @@ fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self
         tp = nd.outer;
     }
     return null;
+}
+
+// 普通方法调用与成员判断共用接收者转换、字符串优先级和泛型实参推断。
+pub fn call_builtin_method(b: *Body, n: *ast.Node, c: ast.Call, base: *hir.Expr, span: ast.Span, name: []const u8) ?*hir.Expr {
+    const recv = builtin_receiver(b, base, span) orelse return null;
+    const s = builtin_method(b, recv.ty, name) orelse return null;
+    if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, recv);
+    const sf = s.func orelse return call_failed(b, n, c);
+    const ssig = sf.ty orelse return call_failed(b, n, c);
+    if (ssig.data.function.params.len == 0) return call_failed(b, n, c);
+    return call_direct(b, n, sf, coerce(b, recv, ssig.data.function.params[0]), c);
 }
 
 // 内建类型的方法的接收者：切片原样；指向数组的指针、能取地址的数组变成整个数组的切片；别的不是

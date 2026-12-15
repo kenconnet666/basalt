@@ -12,6 +12,10 @@ const c = 3
 fn d() void {} // #error(P001): expected ';'
 
 const e = x < y < z; // #error(P001): cannot be chained
+const a1 = x < y in 0..5; // #error(P001): cannot be chained
+const a2 = x not in xs == y; // #error(P001): cannot be chained
+const a3 = x in xs not in ys; // #error(P001): cannot be chained
+const a4 = x > y not in xs; // #error(P001): cannot be chained
 
 const f = t.0.1; // #error(P001): write '(t.0).1'
 const Z = [*:1]u8; // #error(P001): only 0 can end a pointer or slice

@@ -148,7 +148,7 @@ pub const BuiltinCall = struct { name: []const u8, args: []*Node, keep: []NameSp
 pub const Binary = struct { op: Tok, op_span: Span, lhs: *Node, rhs: *Node };
 pub const Unary = struct { op: Tok, operand: *Node };
 pub const AsExpr = struct { value: *Node, ty: *Node };
-pub const InExpr = struct { value: *Node, set: *Node, op_span: Span };
+pub const InExpr = struct { value: *Node, set: *Node, op_span: Span, negated: bool };
 pub const Lambda = struct { params: []LambdaParam = &.{}, body: ?*Node = null };
 pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool, receiver: bool = false }; // receiver：Fn(self: *T) R
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
@@ -805,7 +805,7 @@ const Dumper = struct {
                 try self.node(c, "type", x.ty);
             },
             .in_expr => |x| {
-                try self.put(" ");
+                try self.put(if (x.negated) " not " else " ");
                 try self.span(x.op_span);
                 try self.end();
                 try self.node(c, "value", x.value);
