@@ -457,7 +457,7 @@ pub const Program = struct {
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
     bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
-    hosted_diags: bool = false, // 宿主运行时的错误返回追踪和 panic 消息，裸机由各包实现
+    hosted_runtime: bool = false, // 宿主运行时的系统分配、错误返回追踪和 panic 消息；裸机由各包实现
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
@@ -999,7 +999,14 @@ pub const Program = struct {
             self.failure = "can't read std's bench runner (std.diag.bench)";
             return false;
         }
-        if (self.hosted_diags) {
+        var allocator_unit = no_unit;
+        if (self.hosted_runtime) {
+            // runtime 的测试分配器也引用这两个入口。不能假设链接器一定会丢弃未用段（s390x、LLJIT）。
+            allocator_unit = self.std_module("core", "mem/system.bsl");
+            if (allocator_unit == no_unit) {
+                self.failure = "can't read std's system allocation support (std.core.mem.system)";
+                return false;
+            }
             const u = self.std_module("diag", "runtime/index.bsl");
             if (u == no_unit) {
                 self.failure = "can't read std's runtime diagnostics (std.diag.runtime)";
@@ -1011,7 +1018,7 @@ pub const Program = struct {
             self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
             return false;
         }
-        var assertions_loaded = !self.hosted_diags;
+        var assertions_loaded = !self.hosted_runtime;
         var contains_loaded = self.std_package < 0;
         var hash_loaded = self.std_package < 0 or self.target.is_gpu() or self.target.is_bare();
         // 一层层往下读：units 会变长，按下标走
@@ -1029,7 +1036,8 @@ pub const Program = struct {
                 }
             }
             const pkg = self.units.items[i].package;
-            if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            // 独立的系统分配模块只使用 builtin，别让一个空程序把整个 mem 和上层 index 都加载进来。
+            if (i != allocator_unit and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
             const needs = self.units.items[i].module.needs;
             const test_assertions = self.tests and !self.units.items[i].lazy and needs.test_assertions;
             if (!assertions_loaded and (test_assertions or needs.assertions)) {
@@ -1698,12 +1706,16 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     var p = Program.init(a);
     defer p.deinit();
     p.tests = true;
-    p.hosted_diags = true;
+    p.hosted_runtime = true;
     try #expect(p.load(main) and p.diags.items.len == 0);
     try #expect(!p.frames and !p.fuzz_input);
+    var allocators: usize = 0;
     for (p.units.items) |u| {
-        try #expect(!u.prefix.starts_with("std.heap") and u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
+        if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
+        try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
+        try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
     }
+    try #expect(allocators == 1);
 }
 
 test "断言运行时只由有效的单参数断言和错误断言引入" {
@@ -1723,7 +1735,7 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
         try io.write_file(io.blocking(), main, src);
         var p = Program.init(a);
         defer p.deinit();
-        p.hosted_diags = true;
+        p.hosted_runtime = true;
         p.tests = i == 2;
         try #expect(p.load(main) and p.diags.items.len == 0);
         var requested = false;

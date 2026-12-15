@@ -6,6 +6,7 @@ Allocator 是接口，C 里就是运行时的 bs_Allocator（{ ctx, vt }，synta
 *//
 
 import builtin;
+import .system as system_memory;
 
 pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
@@ -26,50 +27,11 @@ pub const Allocator = interface {
     fn free(self: *Self, p: [*]u8, size: usize, align: usize) void;
 };
 
-// 系统分配器也是测试分配器的底层，保留 basalt_rt.h 的两个链接名。裸机和 GPU 不链接 C 库。
-const hosted = builtin.os == .windows or builtin.os == .linux or builtin.os == .macos or builtin.os == .android;
-const malloc_align = 2 * #size_of(usize);
-
-export fn bs_sys_alloc(size: usize, align: usize) ?[*]u8 {
-    if (hosted) {
-        // 指针差必须装得进 isize。对齐接口接受任意大小，不把 size 向上取整。
-        const max = ~(0 as usize) >> 1;
-        if (size > max or align > max or align == 0 or (align & (align - 1)) != 0) return null;
-        const n = #max(size, 1);
-        if (align <= malloc_align) return malloc(n);
-        if (builtin.os == .windows) {
-            return _aligned_malloc(n, align);
-        } else {
-            var ptr: ?[*]u8 = null;
-            if (posix_memalign(&ptr, align, n) != 0) return null;
-            return ptr;
-        }
-    }
-    return null;
-}
-
-export fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void {
-    _ = size;
-    if (hosted) {
-        if (builtin.os == .windows and align > malloc_align) {
-            _aligned_free(p);
-        } else {
-            native_free(p);
-        }
-    }
-}
-
-extern fn malloc(size: usize) ?[*]u8;
-@link_name("free") extern fn native_free(p: ?[*]u8) void;
-extern fn posix_memalign(out: *?[*]u8, align: usize, size: usize) i32;
-extern fn _aligned_malloc(size: usize, align: usize) ?[*]u8;
-extern fn _aligned_free(p: ?[*]u8) void;
-
 // 只能原地缩小，_aligned_realloc 可能挪动指针。
 const CAllocator = struct {
     pub fn alloc(self: *CAllocator, size: usize, align: usize) ?[*]u8 {
         _ = self;
-        return bs_sys_alloc(size, align);
+        return system_memory.system_alloc(size, align);
     }
     pub fn resize(self: *CAllocator, p: [*]u8, old: usize, new: usize, align: usize) bool {
         _ = self;
@@ -79,7 +41,7 @@ const CAllocator = struct {
     }
     pub fn free(self: *CAllocator, p: [*]u8, size: usize, align: usize) void {
         _ = self;
-        bs_sys_free(p, size, align);
+        system_memory.system_free(p, size, align);
     }
 };
 

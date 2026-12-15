@@ -1915,7 +1915,7 @@ const Case = struct {
         try io.write_file(io.blocking(), path, src);
         self.p = load.Program.init(a);
         self.p.tests = tests;
-        self.p.hosted_diags = true; // LLJIT 的运行时与普通程序共用 Basalt 诊断入口
+        self.p.hosted_runtime = true; // LLJIT 和普通程序共用同一组 Basalt 运行时入口
         errdefer self.p.deinit();
         if (!self.p.load(path)) return error.not_found;
         self.tt = types.TypeTable.init(al);
@@ -2021,11 +2021,6 @@ const jit_stubs_linux =
 
 fn jit_noop() void {}
 
-// LLJIT 整体装入运行时目标文件，里面的测试分配器引用这两个入口。
-// 没有用 std.core.mem 的片段直接复用宿主的实现，不额外加载整套标准库。
-extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
-extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
-
 // 测试用：LLVM 和一个 LLJIT（X86 的目标先初始化）。用它的测试都标 @serial：编好的运行时的目标文件在临时目录里共用、
 // LLVM 登记目标不是线程安全的，测试运行器并行跑时会互相踩；compile 把一段源码查完、生成、交给 LLJIT，按名字取函数的地址
 const TestJit = struct {
@@ -2074,14 +2069,6 @@ const TestJit = struct {
         if (api.orc_jit_dylib_define(api.orc_lljit_get_main_jit_dylib(self.jit), api.orc_absolute_symbols(&pairs, 1)) != null) return error.not_found;
     }
 
-    fn define_fallback(self: *TestJit, m: *llvm.Module, name: [*:0]const u8, addr: usize) !void {
-        const api = &self.l.api;
-        if (api.get_named_function(m, name)) |f| {
-            if (api.is_declaration(f) == 0) return;
-        }
-        try self.define(name, addr);
-    }
-
     // 编译临时源码和依赖，交给 LLJIT，返回入口函数地址。
     // 查出错、碰到还没移植的写法、IR 校验不过的，打出原因、返回错误
     fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) !u64 {
@@ -2102,10 +2089,6 @@ const TestJit = struct {
         var e = Emitter.init(api, a, w, m, td, .{ .checks = false, .all_external = true, .debug_info = self.debug_info });
         defer e.deinit();
         e.emit_all();
-        const alloc: *fn (usize, usize) ?[*]u8 = bs_sys_alloc;
-        const free: *fn (?[*]u8, usize, usize) void = bs_sys_free;
-        try self.define_fallback(m, "bs_sys_alloc", #int_from_ptr(alloc));
-        try self.define_fallback(m, "bs_sys_free", #int_from_ptr(free));
         for (e.unsupported.items) |u| io.println($"unsupported: {u}");
         var why: ?[*:0]u8 = null;
         const bad = api.verify_module(m, .return_status, &why) != 0;
@@ -2143,7 +2126,7 @@ const TestJit = struct {
 };
 
 @tag(.serial)
-test "生成：LLJIT 缺少系统分配时绑定宿主，片段自己导入时优先用片段的实现" {
+test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一份系统分配入口" {
     const a = testing.allocator();
     const body =
         \\pub fn alloc_check(n: usize) usize {

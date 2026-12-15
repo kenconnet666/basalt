@@ -298,7 +298,7 @@ const Builder = struct {
         p.test_runner = opts.tests;
         p.bench_runner = opts.benches;
         // 能自己符号化的目标（PE + PDB、ELF + DWARF）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的），不用 DbgHelp / libbacktrace
-        p.hosted_diags = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
+        p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
