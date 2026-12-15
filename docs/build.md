@@ -70,7 +70,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   一份的组不做接口检查，别的平台上这个模块不存在——不让平台私有的东西混进几份共同的接口（自己定的）。
 - `builtin` 是编译器给的模块（`import builtin;`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）：
   `builtin.os`（`.windows` / `.linux` / `.macos` / `.android`）、`builtin.arch`（字符串：`"x86_64"`、`"aarch64"`、`"riscv64"`、`"loongarch64"`、`"powerpc64le"`、`"s390x"`）、
-  `builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`。
+  `builtin.libc`（目标 C 库名，`"glibc"`、`"musl"`、`"ucrt"`、`"libSystem"`、`"bionic"`，裸机和 GPU 为 `"none"`）、`builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`。
 
 ### 1.1 落到 C 上
 

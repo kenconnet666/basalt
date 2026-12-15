@@ -361,7 +361,7 @@ pub fn index_builtin(c: *Checker, use: Span, detail: []const u8, kind: SymbolKin
 }
 
 // import builtin 和 builtin.x 的悬停
-pub const builtin_detail = "module builtin: the target and the build's settings, known at compile time (arch, os, endian, mode, is_test, sanitize, profile; the types Src, Os, Mode, Sanitize)";
+pub const builtin_detail = "module builtin: the target and the build's settings, known at compile time (arch, libc, os, endian, mode, is_test, sanitize, profile; the types Src, Os, Mode, Sanitize)";
 
 // 贴进来的调用（收 fmt.Interp 的 inline fn、带尾随块的……：calls.bsl 的 paste_call）：HIR 里留下的是贴进来的体、没有调用，
 // 被调的名字在这里记进索引 → 它的声明（着色、跳转、引用；io.println、fmt.alloc_print 这些以前没有）

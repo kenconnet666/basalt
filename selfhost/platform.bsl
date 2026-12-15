@@ -40,6 +40,17 @@ pub const Target = struct {
     os: Os,
     libc: Libc = .gnu, // 只对 Linux 有意义
 
+    // 目标的 C 库决定公开符号和结构布局。三元组里的 gnu 不能直接当成 glibc（例如 llvm-mingw）。
+    pub fn libc_name(self: Target) []const u8 {
+        return switch (self.os) {
+            .linux => if (self.libc == .musl) "musl" else "glibc",
+            .windows => "ucrt",
+            .macos => "libSystem",
+            .android => "bionic",
+            .vulkan, .none => "none",
+        };
+    }
+
     // clang / LLVM 的三元组（Windows 只用 llvm-mingw：*-w64-windows-gnu）
     pub fn triple(self: Target) [*:0]const u8 {
         if (self.os == .none) return switch (self.arch) { // 裸机（syntax.md 第 19.3 节）：同 Rust 的这几个目标
@@ -592,7 +603,7 @@ pub fn parse(s: []const u8) ?Target {
     while (parts.next()) |p| {
         if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（32 位的 Windows 不做）
         if (p == "windows") return .{ .arch, .os = .windows };
-        if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl")) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
+        if (p == "linux") return .{ .arch, .os = .linux, .libc = if (s.ends_with("-musl") or (arch == .armv7 and s.ends_with("-musleabihf"))) .musl else .gnu }; // x86_64-linux-musl、x86_64-alpine-linux-musl
         if (p == "macos" or p == "darwin" or p == "apple" or p.starts_with("macosx")) return .{ .arch, .os = .macos };
     }
     return null;
@@ -623,6 +634,16 @@ test "平台：--target 的写法" {
     try #expect(c.span(parse("thumbv8m.main-none").?.triple()) == "thumbv8m.main-none-eabihf" and !parse("thumbv6m-none-eabi").?.hard_float());
     try #expect(parse("thumbv7em-linux") == null and parse("armv7-none") == null);
     try #expect(parse(host.name()).?.eql(host));
+}
+
+test "平台：C 库按目标选择，同一架构的 glibc 和 musl 有各自的 ABI" {
+    try #expect(parse("i686-linux").?.libc_name() == "glibc");
+    try #expect(parse("i686-linux-musl").?.libc_name() == "musl");
+    try #expect(parse("armv7-linux-musleabihf").?.libc_name() == "musl");
+    try #expect(parse("x86_64-w64-windows-gnu").?.libc_name() == "ucrt");
+    try #expect(parse("aarch64-macos").?.libc_name() == "libSystem");
+    try #expect(parse("aarch64-android").?.libc_name() == "bionic");
+    try #expect(parse("thumbv7m-none").?.libc_name() == "none" and parse("spirv-vulkan").?.libc_name() == "none");
 }
 
 test "平台：--cpu 的档" {
