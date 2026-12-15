@@ -634,8 +634,12 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         rep(b, "S002", bin.rhs.span, $"the exponent of a float power is a float or an integer of up to 32 bits: write 'n as i32' or 'n as f64'");
         return error_expr(b, n.span);
     }
-    // f128 的 pow 调 C 库的 powf128：只有 glibc 有（同 #pow）
+    // f128 的 pow 调 C 库的 powf128：只有 glibc 有（同 #pow）；f80 的调 powl，long double 不是 x87 的目标上算错
     const target = b.x.c.w.opts.target;
+    if (target.is_x86() and !target.x87_long_double() and types.scalar_of(x.ty).data.float == .f80) {
+        rep(b, "S002", bin.op_span, $"'**' on f80 calls the C library's powl, whose long double on {target.name()} is binary128, not x87's 80 bits; compute in f64 or f128");
+        return error_expr(b, n.span);
+    }
     if (!target.has_quad_math() and types.scalar_of(x.ty).data.float == .f128) {
         const instead = if (target.arch == .x86_64) "f80 or f64" else "f64";
         rep(b, "S002", bin.op_span, $"'**' on f128 calls the C library's powf128, which {target.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}, or use an integer exponent");
@@ -1253,7 +1257,10 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     if (from.is_int() and to.is_int()) return mk(b, to, n.span, .{ .cast = .{ .kind = .int_resize, .value = e, .checked = !int_widens(from, to) } });
     if (from.is_int() and to.is_float()) return mk(b, to, n.span, .{ .cast = .{ .kind = .int_to_float, .value = e } });
     if (from.is_float() and to.is_int()) return mk(b, to, n.span, .{ .cast = .{ .kind = .float_to_int, .value = e } });
-    if (from.is_float() and to.is_float()) return mk(b, to, n.span, .{ .cast = .{ .kind = .float_resize, .value = e } });
+    if (from.is_float() and to.is_float()) {
+        if (!float_resize_ok(b, from, to, b.at(n.span))) return error_expr(b, n.span);
+        return mk(b, to, n.span, .{ .cast = .{ .kind = .float_resize, .value = e } });
+    }
     if (from.data == .bool_ and to.is_int()) return mk(b, to, n.span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
     if (from.data == .pointer and to.data == .pointer) {
         if (from.data.pointer.is_const and !to.data.pointer.is_const) {
@@ -2478,6 +2485,17 @@ fn cast_to(b: *Body, e: *hir.Expr, to: *Type, kind: hir.CastKind) *hir.Expr {
 }
 
 // 隐式的转换（syntax.md 第 2.2 节）：不丢信息的才行；不行时报 S002 / S007
+// f80 和 f128 互转调 compiler-rt 的 __extendxftf2 / __trunctfxf2：long double 不是 x87 的目标（安卓 x86_64，NDK 的 compiler-rt）没有，报错
+fn float_resize_ok(b: *Body, from: *Type, to: *Type, at: Span) bool {
+    const t = b.x.c.w.opts.target;
+    if (!t.is_x86() or t.x87_long_double()) return true;
+    const f = types.scalar_of(from).data.float;
+    const g = types.scalar_of(to).data.float;
+    if (!((f == .f80 and g == .f128) or (f == .f128 and g == .f80))) return true;
+    b.x.c.err("S002", at, fmt.alloc_print(b.al(), $"converting between f80 and f128 calls compiler-rt's __extendxftf2 / __trunctfxf2, which {t.name()} doesn't have (its long double is binary128, not x87's); convert through f64").!);
+    return false;
+}
+
 pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const to = to0 orelse return e;
     const from = e.ty;
@@ -2554,7 +2572,10 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         if (to.is_int() and int_widens(from, to)) return cast_to(b, e, to, .int_resize);
         if (to.is_float() and int_fits_float(from, to)) return cast_to(b, e, to, .int_to_float);
     }
-    if (from.is_float() and to.is_float() and from.data.float != to.data.float and from.data.float.widens_to(to.data.float)) return cast_to(b, e, to, .float_resize);
+    if (from.is_float() and to.is_float() and from.data.float != to.data.float and from.data.float.widens_to(to.data.float)) {
+        if (!float_resize_ok(b, from, to, e.span)) return mk_at(b, b.tt().error_t, e.span, .undef);
+        return cast_to(b, e, to, .float_resize);
+    }
     switch (from.data) {
         .pointer => |fp| {
             switch (to.data) {

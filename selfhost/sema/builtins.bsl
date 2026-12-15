@@ -601,6 +601,11 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
                 rep(b, "S002", arg.span, $"'#{name}' on f128 calls the C library's {name}f128, which {t.no_quad_math()} doesn't have (x86_64's glibc does); compute in {instead}");
                 return error_expr(b, s);
             }
+            // f80 的（x87 自己有的 sqrt 以外）调 C 库的 floorl / sinl 这类：long double 不是 x87 的目标上（安卓 x86_64）算错
+            if (t.is_x86() and !t.x87_long_double() and types.scalar_of(x.ty).data.float == .f80 and name != "sqrt") {
+                rep(b, "S002", arg.span, $"'#{name}' on f80 calls the C library's {name}l, whose long double on {t.name()} is binary128, not x87's 80 bits; compute in f64 or f128");
+                return error_expr(b, s);
+            }
             ft = x.ty;
         }
         x = if (ft.?.data == .vector) broadcast(b, x, ft.?) else coerce(b, x, ft.?); // 向量：逐个分量，标量广播

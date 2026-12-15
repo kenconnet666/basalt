@@ -265,6 +265,27 @@ fn be32(d: []const u8, at: usize) u32 {
     return mem.read(u32, d[at .. at + 4].ptr, .big);
 }
 
+// 安卓的 tzdata（bionic 的打包格式，/apex/com.android.tzdata/etc/tz/tzdata）里一个区的 TZif：头是 12 字节的版本（"tzdata2024a"）
+// 和三个大端的偏移（索引、数据、尾部），索引一项 52 字节——40 字节的名字（补 0）、大端的起点（从数据开头数）、长度、不用的一个字。
+// 没有这个区、格式不对是 null（照 bionic 的 libc/tzcode/bionic.cpp）
+pub fn android_tzdata_entry(d: []const u8, name: []const u8) ?[]const u8 {
+    if (d.len < 24 or d[0..6] != "tzdata" or name.len >= 40) return null;
+    const index = be32(d, 12) as usize;
+    const data = be32(d, 16) as usize;
+    if (index > data or data > d.len) return null;
+    var at = index;
+    while (at + 52 <= data) : (at += 52) {
+        const raw = d[at .. at + 40];
+        const n = raw.index_of_byte(0) orelse 40;
+        if (raw[0..n] != name) continue;
+        const start = data + be32(d, at + 40) as usize;
+        const len = be32(d, at + 44) as usize;
+        if (start + len > d.len) return null;
+        return d[start .. start + len];
+    }
+    return null;
+}
+
 // 解析 TZif：第 2 版起跳过 32 位的那段、读 64 位的，再读尾部的 POSIX TZ 规则
 pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
     if (d.len < 44 or d[0..4] != "TZif") return error.bad_data;
@@ -546,4 +567,23 @@ fn mono_ns() u64 {
 // 墙上时间（1970 年起的秒）
 fn unix_now() i64 {
     return clock_unix_seconds();
+}
+
+test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不对的是 null" {
+    var d: [12 + 12 + 2 * 52 + 8]u8 = #zero([12 + 12 + 2 * 52 + 8]u8);
+    mem.copy(d[0..11], "tzdata2024a");
+    const index: u32 = 24;
+    const data: u32 = 24 + 2 * 52;
+    mem.write(u32, d[12..].ptr, index, .big);
+    mem.write(u32, d[16..].ptr, data, .big);
+    mem.write(u32, d[20..].ptr, data + 8, .big);
+    mem.copy(d[24..37], "Asia/Shanghai");
+    mem.write(u32, d[64..].ptr, 0, .big); // 起点 0、长度 4
+    mem.write(u32, d[68..].ptr, 4, .big);
+    mem.copy(d[76..92], "America/New_York");
+    mem.write(u32, d[116..].ptr, 4, .big); // 起点 4、长度 4
+    mem.write(u32, d[120..].ptr, 4, .big);
+    mem.copy(d[data .. data + 8], "TZifTZif");
+    try #expect(android_tzdata_entry(&d, "Asia/Shanghai").? == "TZif" and android_tzdata_entry(&d, "America/New_York").? == "TZif");
+    try #expect(android_tzdata_entry(&d, "Europe/Paris") == null and android_tzdata_entry("not tzdata at all, not tzdata", "UTC") == null);
 }

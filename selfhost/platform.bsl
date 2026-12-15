@@ -408,6 +408,12 @@ pub const Target = struct {
     pub fn is_x86(self: Target) bool {
         return self.arch == .x86_64 or self.arch == .i686;
     }
+
+    // C 的 long double 是 x87 的 80 位（f80 的 floorl / sinl 这些、和 f128 互转的 __extendxftf2 / __trunctfxf2 才有）：
+    // x86 上除了安卓——安卓 x86_64 的 long double 是四精度，NDK 的 compiler-rt 也没有那两个转换（2026-12-14 CI 上查出来的）
+    pub fn x87_long_double(self: Target) bool {
+        return self.is_x86() and self.os != .android;
+    }
 };
 
 // ---------------------------------------------------------------- CPU 档（--cpu=，用户 2026-12-13 定照推荐做）
