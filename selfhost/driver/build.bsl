@@ -1198,7 +1198,7 @@ fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targ
         var argv: List([]const u8) = .{};
         defer argv.deinit(al);
         argv.append_slice(al, &.{ tc.clang, "-std=gnu++20", "-O2", "-g", "-w", "-DTRACY_ENABLE", "-DTRACY_TIMER_FALLBACK", "-DTRACY_FIBERS" }).!;
-        target_args(al, t, cpu, &argv);
+        target_args(al, tc, t, cpu, &argv);
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/tracy").!).!;
         if (!compile_into(al, &argv, src, obj, "compiling Tracy's client")) return false;
     }
@@ -1286,7 +1286,7 @@ fn cxx_link_args(t: platform.Target) []const []const u8 {
 }
 
 // clang 编 C / C++ 时按目标给的参数：三元组、指令集的基线、调试信息的格式（Windows 出 CodeView）/ 位置无关（Linux）
-fn target_args(al: mem.Allocator, t: platform.Target, cpu: platform.Cpu, argv: *List([]const u8)) void {
+fn target_args(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, argv: *List([]const u8)) void {
     argv.append_slice(al, &.{ fmt.alloc_print(al, $"--target={c.span(t.triple())}").!, cpu.flag, t.c_flag() }).!;
     // 展开表（.eh_frame）写明：clang 在 loongarch64 这些目标上默认不出，panic 时抓栈走到 C 的函数就断了（调用栈是空的，2026-12-14）；
     // 生成的 basalt 代码一直带 uwtable
@@ -1295,7 +1295,7 @@ fn target_args(al: mem.Allocator, t: platform.Target, cpu: platform.Cpu, argv: *
     // --gc-sections 丢掉的段里时 lld 报“relocation refers to a symbol in a discarded section”（run/package_c 的 C++，2026-12-14）
     if (t.arch == .loongarch64) argv.push(al, "-mno-relax").!;
     if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk }).!;
-    if (toolchain.musl(t)) |m| argv.append_slice(al, &.{ "-nostdinc", "-isystem", m.include, "-isystem", m.clang_include }).!; // 只用 musl 的头文件
+    if (tc.musl) |m| argv.append_slice(al, &.{ "-nostdinc", "-isystem", m.include, "-isystem", m.clang_include }).!; // 只用 musl 的头文件
 }
 
 fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, hot: bool, out: *List([]const u8)) bool {
@@ -1330,7 +1330,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         var argv: List([]const u8) = .{};
         defer argv.deinit(al);
         argv.append_slice(al, &.{ tc.clang, "-std=gnu23", "-O2", "-g", "-w", "-ffunction-sections", "-fdata-sections" }).!;
-        target_args(al, t, cpu, &argv);
+        target_args(al, tc, t, cpu, &argv);
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}").!).!;
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace").!).!;
         if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
@@ -1626,7 +1626,7 @@ fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, 
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
     argv.append_slice(al, &.{ tc.clang, "-O0", "-w" }).!;
-    target_args(al, t, cpu, &argv);
+    target_args(al, tc, t, cpu, &argv);
     if (!compile_into(al, &argv, src, obj, "compiling the --preload reference")) return null;
     return obj;
 }
@@ -1694,10 +1694,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-nostdlib" }).!;
         if (tc.lld) |p| argv.push(al, fmt.alloc_print(al, $"--ld-path={p}").!).!;
     } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
-        const m = toolchain.musl(t) orelse {
-            io.eprintln($"error: no musl C library for {t.name()} (install musl-dev, or point BASALT_MUSL_SYSROOT at an Alpine root with musl-dev)");
-            return false;
-        };
+        const m = tc.musl.?;
         argv.append_slice(al, &.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}").!, fmt.alloc_print(al, $"-B{m.lib}").! }).!;
         if (m.unwind) |u| argv.push(al, u).!; // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
         argv.push(al, "-lc").!;
@@ -1772,7 +1769,7 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     var base: List([]const u8) = .{};
     defer base.deinit(al);
     base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" }).!;
-    target_args(al, opts.target, resolve_cpu(heap.gpa(), opts) orelse platform.default_cpu(opts.target), &base);
+    target_args(al, tc, opts.target, resolve_cpu(heap.gpa(), opts) orelse platform.default_cpu(opts.target), &base);
     if (san_flag(opts.sanitize)) |f| base.push(al, f).!; // 消毒时包里的 C 也插桩
     if (opts.profile) base.push(al, "-DBS_PROFILE=1").!; // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
     const c_dir = fmt.alloc_print(al, $"{obj_dir}/c").!;
@@ -1910,6 +1907,12 @@ fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
         return null;
     };
     var tc = toolchain.Toolchain{ .clang = cc.path, .root = cc.root, .runtime = "" };
+    if (opts.target.is_musl()) {
+        tc.musl = toolchain.musl(al, opts.target, cc.path) orelse {
+            io.eprintln($"error: no musl C library for {opts.target.name()} (install musl-dev, or point BASALT_MUSL_SYSROOT at an Alpine root with musl-dev)");
+            return null;
+        };
+    }
     if ((!opts.target.is_bare() and opts.patch.len == 0) or opts.profile) {
         tc.runtime = toolchain.runtime_dir(al, dir, "basalt_rt.c") orelse {
             io.eprintln("error: linking a hosted program needs runtime/basalt_rt.c (set BASALT_HOME)");

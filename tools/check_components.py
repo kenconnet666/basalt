@@ -100,6 +100,11 @@ def check(core, root):
     if not any((root / "objects").glob("*.o")):
         raise RuntimeError("missing objects")
     run("dump", "c-import", "cheader/main.bsl", contains="from_header", changes=with_clang)
+    if sys.platform == "linux" and Path("/usr/lib/x86_64-linux-musl/libc.a").is_file():
+        # 直接 build 没有 run / test 子进程的 BASALT_LIB，仍应使用这次构建选定的 clang。
+        run("build", "simple.bsl", "--target=x86_64-linux-musl", "-o", "simple-musl",
+            changes={**with_clang, **with_runtime})
+        subprocess.run([root / "simple-musl"], env=env, cwd=root, check=True, timeout=10)
     print("components: isolated check, symbols, C imports and object generation passed")
 
 

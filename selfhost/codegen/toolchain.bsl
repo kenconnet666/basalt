@@ -22,6 +22,7 @@ pub const Toolchain = struct {
     clang: []const u8,
     runtime: []const u8, // runtime/ 目录
     root: []const u8, // 工具链的目录（llvm-mingw / LLVM 官方包、libclang 在它下面）
+    musl: ?Musl = null, // 跟随本次构建的目标和 clang，不能跨目标共用
     lld: ?[]const u8 = null, // 链接时换成这个 ld.lld（安卓：NDK 的 clang 当驱动，链接器用我们的——release 档的目标文件是新版 LLVM 的位码）
 };
 
@@ -110,12 +111,8 @@ var sdk_path: ?[]const u8 = null;
 // BASALT_MUSL_SYSROOT（Alpine 的根目录那样：usr/include、usr/lib）优先；没有时用 Debian / Ubuntu 的 musl-dev（/usr/include/<架构>-linux-musl、
 // /usr/lib/<架构>-linux-musl，只有本机的架构）。找不到 libc.a 时是 null（驱动报错）
 pub const Musl = struct { include: []const u8, lib: []const u8, clang_include: []const u8, builtins: ?[]const u8, unwind: ?[]const u8 };
-var musl_found: ?Musl = null;
 
-pub fn musl(t: platform.Target) ?Musl {
-    if (!t.is_musl()) return null;
-    if (musl_found) |m| return m;
-    const g = heap.gpa();
+pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
     var blk = io.blocking();
     const arch = c.span(t.triple());
     const arch_name = arch[0 .. arch.index_of("-") orelse arch.len];
@@ -130,8 +127,7 @@ pub fn musl(t: platform.Target) ?Musl {
         }
     }
     _ = blk.stat(fmt.alloc_print(g, $"{lib}/libc.a").!) catch return null;
-    const tc = find(g, compiler_dir(g) orelse return null) orelse return null;
-    const bin = io.path.parent(tc.clang); // clang 的资源目录：bin/../lib/clang/<主版本>
+    const bin = io.path.parent(clang); // clang 的资源目录：bin/../lib/clang/<主版本>
     const res = fmt.alloc_print(g, $"{bin}/../lib/clang/{llvm.version_major}").!;
     var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a").!;
     var unwind: ?[]const u8 = fmt.alloc_print(g, $"{bin}/../lib/{arch_name}-unknown-linux-gnu/libunwind.a").!;
@@ -154,8 +150,7 @@ pub fn musl(t: platform.Target) ?Musl {
             }
         }
     }
-    musl_found = .{ .include = inc, .lib, .clang_include = fmt.alloc_print(g, $"{res}/include").!, .builtins, .unwind };
-    return musl_found;
+    return .{ .include = inc, .lib, .clang_include = fmt.alloc_print(g, $"{res}/include").!, .builtins, .unwind };
 }
 
 pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
