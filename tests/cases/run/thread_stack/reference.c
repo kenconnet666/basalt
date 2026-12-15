@@ -24,7 +24,8 @@ int check_stack(void) {
 
 static int check_owner(void *memory) {
     stack_t foreign = {.ss_sp = memory, .ss_size = 262144};
-    stack_t off = {.ss_flags = SS_DISABLE};
+    // macOS 即使在撤销时也可能校验 ss_size，保留有效长度。
+    stack_t off = {.ss_flags = SS_DISABLE, .ss_size = foreign.ss_size};
     stack_t current;
     if (sigaltstack(&foreign, NULL) != 0) return 2;
     bs_thread_init();
