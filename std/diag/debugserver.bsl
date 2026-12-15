@@ -236,6 +236,14 @@ pub const Session = struct {
         }
     }
 
+    // x86_64 和 Apple ARM64 都用小端。寄存器编号按整数写，值按目标内存字节顺序写。
+    pub fn write_pc(self: *Session, a: mem.Allocator, index: u32, pc: u64) ProtocolError!void {
+        const le = #byte_swap(pc);
+        const packet = try fmt.alloc_print(a, $"P{index:x}={le:016x}");
+        defer mem.free(a, packet);
+        try self.ok(a, packet);
+    }
+
     pub fn ok(self: *Session, a: mem.Allocator, body: []const u8) ProtocolError!void {
         const reply = try self.request(a, body);
         defer mem.free(a, reply);
@@ -286,6 +294,10 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
         try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
         const pc = mem.read(u64, &buf, .little);
         try #expect(pc != 0);
+        // 写回原值后再读一次，确认编号、字节序和前导零。子程序仍需正常运行至退出。
+        try s.write_pc(a, pc_index, pc);
+        try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+        try #expect(mem.read(u64, &buf, .little) == pc);
         const memory = try s.request(a, try fmt.alloc_print(a, $"m{pc:x},4"));
         try decode(memory, buf[0..4]);
     }
