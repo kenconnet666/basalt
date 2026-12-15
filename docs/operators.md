@@ -76,7 +76,7 @@ return switch (kind) {
 | 在文本中找连续片段 | `text.contains(needle)` | 查子串，参数是字节切片 |
 | 在源码里找独立的词 | `text.contains_word(word)` | 还要检查单词边界 |
 | 运算可能溢出 | `#checked_add(a, b)`，显式处理返回值 | 溢出返回空值，调用者决定怎么办 |
-| 明确需要回绕或饱和 | `a +% b`、`a +| b` | 两种溢出策略保持可区分 |
+| 明确需要回绕或饱和 | `a +% b`、`a +\| b` | 两种溢出策略保持可区分 |
 
 对应实现见 [切片](../std/core/collections/slice.bsl) 和 [文本](../std/core/text/str.bsl)。`[]const u8` 既能装文本也能装原始字节，查单个字节时优先用明确以字节为单位的接口，不把它解释成 Unicode 字符。
 
