@@ -82,6 +82,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 ## 4. 编码约定
 
+- 选择系统 API 时按 [标准库原则](std.md) 比较层级；更底层接口综合更优时优先使用。每批改动审查可复用的方法和库，按[自主工具链路线](toolchain.md)归入合适的 std 模块，保持包的依赖方向。
+
 - **basalt 的代码**（`selfhost/`、`std/`、`engine/`）：照 syntax.md 的写法；命名约定由检查器查（类型 `PascalCase`，函数、变量、常量、文件 `snake_case`）；
   格式由 `basalt fmt` 定（CI 查 `fmt --check`）；工作区 `check --deny-warnings` 不许有警告；注释、测试名、文档用中文，标识符、文件名、运行时的报错和日志用英文（AGENTS.md）。
   编译器里大块的、按模块的数据放 arena（文件改了整块扔：LSP、热重载、增量编译都按这个粒度）；用户代码的错误走诊断（build.md 第 4.5 节：编号、片段、改法、JSON）。
