@@ -81,6 +81,9 @@ fn current_slot(e: *Emitter) ?*llvm.Value {
     if (api.get_named_global(e.m, "bs_coro_current")) |g| return g;
     const g = api.add_global(e.m, e.ptr_t(), "bs_coro_current");
     api.set_thread_local(g, 1);
+    // 弱定义：运行时（basalt_rt.c）里有同名的强定义，链接时用它；没带运行时那份的目标（安卓的 CI 上链接报 undefined symbol）也有定义
+    api.set_initializer(g, e.null_ptr());
+    api.set_linkage(g, .weak_any);
     return g;
 }
 
