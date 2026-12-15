@@ -1,0 +1,50 @@
+// 宿主诊断和普通文件共用的 POSIX 入口。启动和 panic 期间只依赖平台布局与 libc。
+import builtin;
+import .pages;
+
+pub const darwin = builtin.os == .macos;
+// 安卓：Linux 内核（系统调用、布局同 Linux）+ Bionic 的 C 库（errno 是 __errno()）
+pub const bionic = builtin.os == .android;
+// Linux 的内核（含安卓）：系统调用、布局照 Linux
+pub const linux = builtin.os == .linux or bionic;
+
+// ---------------------------------------------------------------- errno
+
+pub fn errno_ptr() *i32 {
+    if (darwin) return __error();
+    if (bionic) return __errno();
+    return __errno_location();
+}
+
+pub fn errno() i32 {
+    if (darwin or linux) return errno_ptr().*;
+    return 0;
+}
+
+extern fn __errno_location() *i32;
+extern fn __error() *i32;
+extern fn __errno() *i32;
+
+pub const eintr: i32 = 4;
+pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
+
+pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
+    if (darwin or linux) {
+        if (pages.glibc32) return open64(path, flags, mode);
+        return native_open(path, flags, mode);
+    }
+    return -1;
+}
+
+@link_name("open") extern fn native_open(path: [*:0]const u8, flags: i32, ...) i32;
+extern fn open64(path: [*:0]const u8, flags: i32, ...) i32;
+
+// 只在没有读到字节且被信号打断时重试。短读直接交给调用方，不额外等待下一块。
+pub fn read_retry(fd: i32, buf: [*]u8, len: usize) isize {
+    while (true) {
+        const n = read(fd, buf, len);
+        if (n >= 0 or errno() != eintr) return n;
+    }
+}
+
+extern fn read(fd: i32, buf: [*]u8, len: usize) isize;

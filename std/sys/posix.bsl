@@ -9,30 +9,13 @@ POSIX 系统（Linux、macOS）上两边不一样的那几样收在一处（2026
 import builtin;
 import .startup;
 import .pages;
+import .descriptors;
 import std.core.c;
 
-pub const darwin = builtin.os == .macos;
-// 安卓：Linux 内核（系统调用、布局同 Linux）+ Bionic 的 C 库（errno 是 __errno()）
-pub const bionic = builtin.os == .android;
-// Linux 的内核（含安卓）：系统调用、布局照 Linux
-const linux = builtin.os == .linux or bionic;
-
-// ---------------------------------------------------------------- errno
-
-fn errno_ptr() *i32 {
-    if (darwin) return __error();
-    if (bionic) return __errno();
-    return __errno_location();
-}
-
-pub fn errno() i32 {
-    if (darwin or linux) return errno_ptr().*;
-    return 0;
-}
-
-extern fn __errno_location() *i32;
-extern fn __error() *i32;
-extern fn __errno() *i32;
+pub const darwin = descriptors.darwin;
+pub const bionic = descriptors.bionic;
+const linux = descriptors.linux;
+pub const errno = descriptors.errno;
 
 // MIPS 的 Linux：很多常量照 IRIX 的数（errno 的后一半、open 的标志、mmap 的标志、套接字的类型和选项、几个信号），和别的架构的不一样
 pub const mips = builtin.arch == "mips64el";
@@ -45,7 +28,7 @@ pub const map_shared_populate: i32 = if (mips) 0x10001 else 0x8001;
 
 pub const eperm: i32 = 1;
 pub const enoent: i32 = 2;
-pub const eintr: i32 = 4;
+pub const eintr = descriptors.eintr;
 pub const enomem: i32 = 12;
 pub const eacces: i32 = 13;
 pub const eexist: i32 = 17;
@@ -76,7 +59,7 @@ pub const o_creat: i32 = if (darwin) 0x200 else if (mips) 0x100 else 0x40;
 pub const o_excl: i32 = if (darwin) 0x800 else if (mips) 0x400 else 0x80;
 pub const o_trunc: i32 = if (darwin) 0x400 else 0x200;
 pub const o_append: i32 = if (darwin or mips) 0x8 else 0x400;
-pub const o_cloexec: i32 = if (darwin) 0x1000000 else 0x80000;
+pub const o_cloexec = descriptors.o_cloexec;
 
 // 标准库的文件偏移一律 64 位。32 位 glibc 要用同一组大文件接口（尤其是打开时要有 O_LARGEFILE）。
 // 64 位和 musl 的默认 off_t 已是 64 位，musl 不保证还导出带 64 后缀的符号。
@@ -180,7 +163,7 @@ export fn bs_dir_open(path: [*:0]const u8) ?*anyopaque {
 export fn bs_dir_next(dir: *anyopaque, is_dir: *i32) ?[*:0]const u8 {
     if (darwin or linux) {
         // readdir 在正常结束时不改 errno。上次调用之后的分配、文件操作可能留有错误。
-        errno_ptr().* = 0;
+        descriptors.errno_ptr().* = 0;
         const entry = (if (darwin_inode64) readdir_inode64(dir) else if (glibc32) readdir64(dir) else readdir(dir)) orelse return null;
         // 64 位 inode、偏移和 16 位记录长度之后，Darwin 还有 16 位的名字长度。
         // d_type 后紧跟零结尾的 d_name；不把目录记录当成固定大小的数组。
@@ -214,25 +197,9 @@ extern fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, 
 extern fn __utimensat64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
 extern fn __utimensat_time64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
 
-// 只在没有读到字节且被信号打断时重试。短读直接交给调用方，不额外等待下一块。
-pub fn read_retry(fd: i32, buf: [*]u8, len: usize) isize {
-    while (true) {
-        const n = read(fd, buf, len);
-        if (n >= 0 or errno() != eintr) return n;
-    }
-}
-
-extern fn read(fd: i32, buf: [*]u8, len: usize) isize;
-
+pub const read_retry = descriptors.read_retry;
+pub const open = descriptors.open;
 pub const environment = startup.environment;
-
-pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
-    if (darwin or linux) {
-        if (glibc32) return open64(path, flags, mode);
-        return native_open(path, flags, mode);
-    }
-    return -1;
-}
 
 pub fn lseek(fd: i32, off: i64, whence: i32) i64 {
     if (darwin or linux) {
@@ -264,11 +231,9 @@ export fn bs_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize {
 pub const mmap = pages.mmap;
 pub const munmap = pages.munmap;
 
-@link_name("open") extern fn native_open(path: [*:0]const u8, flags: i32, ...) i32;
 @link_name("lseek") extern fn native_lseek(fd: i32, off: i64, whence: i32) i64;
 @link_name("pread") extern fn native_pread(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 @link_name("pwrite") extern fn native_pwrite(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
-extern fn open64(path: [*:0]const u8, flags: i32, ...) i32;
 extern fn lseek64(fd: i32, off: i64, whence: i32) i64;
 extern fn pread64(fd: i32, buf: [*]u8, n: usize, off: i64) isize;
 extern fn pwrite64(fd: i32, data: [*]const u8, n: usize, off: i64) isize;
