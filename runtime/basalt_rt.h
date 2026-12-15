@@ -46,15 +46,16 @@ char **bs_rt_args(int *argc); // main 拿到的命令行参数（std 的 process
 void bs_thread_init(void);
 void bs_thread_exit(void);
 
-// 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1
 // 异步帧和测试分配器共用的符号化结果，固定容量，调试信息不全时返回已有字段。
 typedef struct BsFrameInfo {
     char func[256];
     char file[512];
     int line; // 0 = 没有行号
 } BsFrameInfo;
+uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip);
 void bs_symbolize(void *pc, BsFrameInfo *out);
 void bs_print_async_stack(const void *cur); // std.diag.runtime：帧头布局在 CoroHeader
+// 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1
 void bs_trace_reset(void); // std.diag.runtime.trace：复用测试线程前清掉上个测试的记录
 void bs_err_trace(bool begin, const char *file, int line, const char *func);
 int bs_report_error(bs_err e, const char *const *names);
@@ -78,6 +79,7 @@ typedef struct BsTest {
 #define BS_TEST_PANICKED 1u
 #define BS_TEST_LEAKED 2u
 void bs_test_init(void); // 测试里哈希的种子固定
+bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
 uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
 
 // aarch64：这台机器有没有第 id 个特性（#cpu_supports；编号同 selfhost/sema/builtins.bsl 的 arm_features）

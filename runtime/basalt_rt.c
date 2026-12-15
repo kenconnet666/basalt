@@ -21,7 +21,6 @@
 #include <string.h>
 
 #ifndef _WIN32
-#include <sched.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -66,14 +65,6 @@ static int bs_vfprintf(FILE *f, const char *fmt, va_list ap) {
     va_list ap;
     va_start(ap, fmt);
     int n = bs_vfprintf(f, fmt, ap);
-    va_end(ap);
-    return n;
-}
-
-[[gnu::format(printf, 1, 2)]] static int bs_printf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    int n = bs_vfprintf(stdout, fmt, ap);
     va_end(ap);
     return n;
 }
@@ -143,7 +134,7 @@ static void bs_sym_release(void) { pthread_mutex_unlock(&bs_sym_lock); }
 #include <dbghelp.h>
 
 // 返回地址（skip：再跳过调用者往上的几层）
-[[gnu::noinline]] static uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip) {
+[[gnu::noinline]] uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip) {
     return CaptureStackBackTrace(skip + 1, max, pcs, nullptr);
 }
 
@@ -205,7 +196,7 @@ static int bs_capture_one(void *data, uintptr_t pc) {
     return 0;
 }
 
-[[gnu::noinline]] static uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip) {
+[[gnu::noinline]] uint32_t bs_capture_stack(void **pcs, uint32_t max, uint32_t skip) {
     struct backtrace_state *s = bs_bt_state();
     if (!s) return 0;
     BsCapture c = { pcs, max, 0 };
@@ -1462,168 +1453,7 @@ void *bs_ctx_make(uint8_t *lo, size_t size, void (*fn)(void *), void *arg) {
 }
 #endif
 
-// 调试分配器（测试里用）：记下每块的大小和分配处（几层返回地址），查泄漏、重复释放、大小对不上
-#define BS_DEBUG_PCS 8
-
-typedef struct BsDebugBlock {
-    uint8_t *ptr;
-    size_t size, align;
-    void *pcs[BS_DEBUG_PCS];
-    uint32_t pc_count;
-} BsDebugBlock;
-
-// 调试分配器的锁：测试里起的线程（阻塞版的任务组、std.tasks）也从它分配。临界区只是记一块 / 找一块，自旋一会儿再让出线程
-typedef struct BsSpinLock {
-    uint32_t held;
-} BsSpinLock;
-
-// 自旋等的时候提示 CPU（省电、让同一个核上的另一个线程先跑）：按架构选指令
-static inline void bs_spin_hint(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#elif defined(__aarch64__) || defined(__arm__)
-    __asm__ __volatile__("yield");
-#endif
-}
-
-static void bs_spin_lock(BsSpinLock *l) {
-    unsigned spins = 0;
-    while (__atomic_exchange_n(&l->held, 1, __ATOMIC_ACQUIRE)) {
-        while (__atomic_load_n(&l->held, __ATOMIC_RELAXED)) {
-            if (++spins < 64) {
-                bs_spin_hint();
-            } else {
-#ifdef _WIN32
-                SwitchToThread();
-#else
-                sched_yield();
-#endif
-            }
-        }
-    }
-}
-
-static void bs_spin_unlock(BsSpinLock *l) { __atomic_store_n(&l->held, 0, __ATOMIC_RELEASE); }
-
-typedef struct BsDebugAlloc {
-    BsSpinLock lock;
-    BsDebugBlock *blocks;
-    uint32_t count, cap;
-    size_t bytes; // 现在还没放的字节数
-} BsDebugAlloc;
-
-static uint8_t *bs_debug_alloc(BsDebugAlloc *d, size_t size, size_t align) {
-    uint8_t *p = bs_sys_alloc(size, align);
-    if (!p) return nullptr;
-    void *pcs[BS_DEBUG_PCS];
-    uint32_t pc_count = bs_capture_stack(pcs, BS_DEBUG_PCS, 1); // 在锁外面抓调用栈
-    bs_spin_lock(&d->lock);
-    if (d->count == d->cap) {
-        uint32_t cap = d->cap ? d->cap * 2 : 64;
-        size_t bytes;
-        BsDebugBlock *grown = cap > d->cap && !__builtin_mul_overflow(cap, sizeof *grown, &bytes)
-            ? realloc(d->blocks, bytes) : nullptr;
-        if (!grown) { // 没有记录的块在释放时会被当成外来的指针，直接回滚本次分配。
-            bs_spin_unlock(&d->lock);
-            bs_sys_free(p, size, align);
-            return nullptr;
-        }
-        d->blocks = grown, d->cap = cap;
-    }
-    BsDebugBlock *b = &d->blocks[d->count++];
-    b->ptr = p, b->size = size, b->align = align;
-    memcpy(b->pcs, pcs, sizeof pcs);
-    b->pc_count = pc_count;
-    d->bytes += size;
-    bs_spin_unlock(&d->lock);
-    return p;
-}
-
-static void bs_debug_free(BsDebugAlloc *d, uint8_t *p, size_t size, size_t align) {
-    bs_spin_lock(&d->lock);
-    for (uint32_t i = d->count; i > 0; i--) {
-        BsDebugBlock *b = &d->blocks[i - 1];
-        if (b->ptr != p) continue;
-        if (b->size != size) {
-            size_t had = b->size;
-            bs_spin_unlock(&d->lock);
-            char msg[128];
-            snprintf(msg, sizeof msg, "freeing %zu bytes, but the block has %zu (free with the size it was allocated with)", size, had);
-            bs_panic(msg, "?", 0);
-        }
-        if (b->align != align) {
-            size_t had = b->align;
-            bs_spin_unlock(&d->lock);
-            char msg[128];
-            snprintf(msg, sizeof msg, "freeing with alignment %zu, but the block requires %zu", align, had);
-            bs_panic(msg, "?", 0);
-        }
-        d->bytes -= b->size;
-        *b = d->blocks[--d->count];
-        bs_spin_unlock(&d->lock);
-        bs_sys_free(p, size, align);
-        return;
-    }
-    bs_spin_unlock(&d->lock);
-    bs_panic("freeing memory this allocator doesn't own (freed twice, or allocated by another allocator)", "?", 0);
-}
-
-// 一块的分配处：跳过运行时和 std 的帧，第一个用户的帧
-static void bs_debug_where(const BsDebugBlock *b, BsFrameInfo *out) {
-    *out = (BsFrameInfo){ .func = "?" };
-    for (uint32_t i = 0; i < b->pc_count; i++) {
-        bs_symbolize(b->pcs[i], out);
-        if (strncmp(out->func, "bs_", 3) != 0 && strncmp(out->func, "std.", 4) != 0) return; // std 的符号名是 std.模块.名字
-    }
-}
-
-// 打出没放的块（最多 10 块），都放掉；返回有没有泄漏。quiet：panic 跳出来的测试（defer 没跑，没放的是当然的）只放掉不打
-static bool bs_debug_report_leaks(BsDebugAlloc *d, bool quiet) {
-    // 测试派生的线程可能还握着状态。锁里摘下这一批记录，符号化和释放都在锁外做。
-    bs_spin_lock(&d->lock);
-    BsDebugBlock *blocks = d->blocks;
-    uint32_t count = d->count;
-    size_t bytes = d->bytes;
-    d->blocks = nullptr, d->count = 0, d->cap = 0, d->bytes = 0;
-    bs_spin_unlock(&d->lock);
-
-    bool report = count && !quiet;
-    if (report) {
-        bs_fflush(stdout);
-        bs_printf("leak: %u block%s (%zu bytes) not freed\n", count, count == 1 ? "" : "s", bytes);
-    }
-    for (uint32_t i = 0; i < count; i++) {
-        BsDebugBlock *b = &blocks[i];
-        if (report && i < 10) {
-            BsFrameInfo f;
-            bs_debug_where(b, &f);
-            if (f.line) bs_printf("  %zu bytes allocated at %s:%d (%s)\n", b->size, f.file, f.line, f.func);
-            else bs_printf("  %zu bytes allocated in %s\n", b->size, f.func);
-        }
-        bs_sys_free(b->ptr, b->size, b->align);
-    }
-    free(blocks);
-    if (report && count > 10) bs_printf("  … and %u more\n", count - 10);
-    if (report) bs_fflush(stdout);
-    return report;
-}
-
-// 测试分配器的状态：每个测试一份（bs_test_call 开、跑完查泄漏）；不在测试里时（模糊测试、测试外起的线程）用全局的那份。
-// std 的 testing.allocator() 拿的时候记下当时的那份：测试里起的线程拿着它分配，也算在这个测试上（几个测试并行时各算各的）
-static BsDebugAlloc bs_test_alloc_global;
-static _Thread_local BsDebugAlloc *bs_test_alloc_cur;
-
-void *bs_test_alloc_state(void) { return bs_test_alloc_cur ? bs_test_alloc_cur : &bs_test_alloc_global; }
-
-// std.testing.allocator 调的（同上：标量的参数）；原地改大小做不到（_aligned_realloc 会挪地方），调用方自己拷
-uint8_t *bs_test_alloc(void *state, size_t size, size_t align) { return bs_debug_alloc(state, size, align); }
-bool bs_test_resize(void *state, uint8_t *p, size_t old_size, size_t new_size, size_t align) {
-    (void)state, (void)p, (void)old_size, (void)new_size, (void)align;
-    return false;
-}
-void bs_test_free(void *state, uint8_t *p, size_t size, size_t align) { bs_debug_free(state, p, size, align); }
-
-// panic 时跳回 bs_test_call：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
+// panic 时跳回 bs_test_invoke：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
 // panic 可能发生在有栈协程的栈上：mingw 的 longjmp 会从协程的栈往主栈展开、查出栈不对（0xC0000028），
 // __builtin_longjmp 又不恢复 rbx / rsi 这些；Windows 上连 TEB 里的栈范围一起换回主栈的（切进协程时换过）
 #if defined(__powerpc64__)
@@ -1635,7 +1465,7 @@ void bs_test_free(void *state, uint8_t *p, size_t size, size_t align) { bs_debug
 [[noreturn]] void bs_jmp_restore(uint64_t buf[BS_JMP_WORDS]);
 static _Thread_local _Alignas(16) uint64_t bs_test_jmp[BS_JMP_WORDS];
 static bool bs_fuzzing; // libFuzzer 接管 abort，记录触发 panic 的输入
-static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试：panic 时跳回 bs_test_call，这个测试算失败、别的照跑
+static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试：panic 时跳回 bs_test_invoke，这个测试算失败、别的照跑
 
 // ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台退出码是 1（用例照它查）。不开 ASan 时没人读它
 #if defined(__APPLE__)
@@ -1697,17 +1527,13 @@ void bs_panic(const char *msg, const char *file, int line) {
 }
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
-// 运行器用 basalt 写在 std.core.diag.runner（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；
-// 这里只留它调的：在这个线程上跑一个测试并接住 panic、每个测试一份的测试分配器、攒输出（上面）
+// std.diag.runner 导出 bs_test_main，负责筛选、并行调度、按先后报告结果、JSON 事件和语料。
+// 测试分配和输出捕获由 std.diag.runtime 管理。这里只保留调试器检测和非局部返回边界。
 
 bool bs_debugger_present(void) { return bs_debugger_attached(); }
 
-// 在这个线程上跑一个测试（表测试的一组、语料里的一个输入）：panic 时跳回来，跑完查测试分配器的泄漏（报告写进输出）。
-// 返回 BS_TEST_PANICKED / BS_TEST_LEAKED 位，*err 是测试返回的错误（0 是没有）
-uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err) {
-    BsDebugAlloc *state = calloc(1, sizeof(BsDebugAlloc)); // 不放：测试起的线程可能在测试结束后还拿着它
-    if (!state) state = &bs_test_alloc_global;
-    bs_test_alloc_cur = state;
+// 只有保存跳转点的这层能接住 panic。正常返回的错误写进 *err。
+bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err) {
     bs_trace_reset();
     volatile bs_err e = 0;
     volatile bool panicked = false;
@@ -1721,10 +1547,8 @@ uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uin
     }
     bs_test_active = false;
     bs_current_test = nullptr;
-    bs_test_alloc_cur = nullptr;
-    bool leaked = bs_debug_report_leaks(state, panicked); // 测试分配器里没放的：这个测试算失败
     *err = e;
-    return (panicked ? BS_TEST_PANICKED : 0u) | (leaked ? BS_TEST_LEAKED : 0u);
+    return panicked;
 }
 
 // 整个文件读进来（malloc 的，至少 1 字节）；读不了是空指针
@@ -1757,19 +1581,6 @@ int bs_fuzz_init(int *argc, char **argv[]) {
     bs_fuzzing = true;
     bs_rt_init(*argc, *argv);
     bs_test_init(); // 测试和模糊测试共用固定种子
-    return 0;
-}
-
-int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size_t size, const char *const *error_names) {
-    bs_trace_reset();
-    bs_err e = fn(data, size);
-    bool leaked = bs_debug_report_leaks(&bs_test_alloc_global, false);
-    if (e && error_names && strcmp(error_names[e], "expect_failed") != 0) bs_report_error(e, error_names); // #expect 已经打过了
-    if (e || leaked) {
-        bs_fflush(stdout);
-        bs_fflush(stderr);
-        abort();
-    }
     return 0;
 }
 

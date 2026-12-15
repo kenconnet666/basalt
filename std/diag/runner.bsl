@@ -5,7 +5,7 @@
 每个测试的输出（io.print、#expect 和 panic 的说明、泄漏的报告）攒着，跑完按测试的先后打出来；serial 标签的等并行的跑完
 一个个跑（改全局状态的：环境变量、当前目录、固定的端口）；slow 标签的默认不跑；`--format=json` 时每个测试打
 started / ok / failed 事件（编辑器的测试视图读，格式同 Rust 的 libtest）。
-在一个线程上跑一个测试、接住 panic、查泄漏、攒输出是运行时做的（basalt_rt.c 的 bs_test_call、bs_capture_*）。
+每个测试独立捕获输出、核对分配记录。bs_test_invoke 负责接住 panic，正常返回和异常返回共用清理路径。
 *//
 
 import std.core.mem;
@@ -23,6 +23,7 @@ import std.core.collections.{List};
 import std.core.sort;
 import std.diag.test_tags.{TagFilter, has};
 import .runtime;
+import .runtime.test_alloc;
 
 // #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {
@@ -123,7 +124,15 @@ pub const Test = struct {
 const panicked_bit: u32 = 1;
 
 extern fn bs_test_init() void;
-extern fn bs_test_call(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) u32;
+extern fn bs_test_invoke(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) bool;
+
+// 保留 BsTest 的 ABI 和两个状态位。异常跨过了测试体的 defer，回收剩余块但不再报泄漏。
+export fn bs_test_call(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) u32 {
+    test_alloc.begin();
+    const panicked = bs_test_invoke(t, name, which, data, size, err);
+    const leaked = test_alloc.finish_test(panicked);
+    return (if (panicked) panicked_bit else 0) | (if (leaked) 2 else 0);
+}
 extern fn bs_debugger_present() bool;
 extern fn bs_capture_begin() void;
 extern fn bs_capture_end(len: *usize) ?[*]u8;

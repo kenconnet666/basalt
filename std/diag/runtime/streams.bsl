@@ -116,6 +116,7 @@ fn write(fd: u32, ptr: [*]const u8, len: usize) void {
 
 pub const write_stdout = bs_write_stdout;
 pub const write_stderr = bs_write_stderr;
+pub const flush_stdout = bs_flush_stdout;
 pub const flush_stderr = bs_flush_stderr;
 
 export fn bs_write_stdout(ptr: [*]const u8, len: usize) void {

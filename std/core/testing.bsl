@@ -1,4 +1,4 @@
-// 测试用的（docs/build.md 第 3 节）：测试分配器。#expect 的打印在运行时里；测试程序的运行器在 std.core.diag.runner
+// 测试用的（docs/build.md 第 3 节）：测试分配器的状态由 std.diag.runtime.test_alloc 管理，运行器在 std.diag.runner
 // （测试构建自动读进来）。别的模块在文件末尾给测试用的 import 它：这里只 import mem，不带出别的
 
 import std.core.mem;
