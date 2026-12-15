@@ -9,9 +9,7 @@ pub const CoroHeader = struct {
     waiter_at: u32, // promise 里等待者相对帧开头的字节偏移，生成器为 0
 };
 
-// 与 runtime/basalt_rt.c 的 BsFrameInfo 一致。符号化负责锁、平台后备和路径裁剪。
-const FrameInfo = struct { func: [256]u8, file: [512]u8, line: i32 };
-extern fn bs_symbolize(pc: *const anyopaque, out: *FrameInfo) void;
+import .frames.{FrameInfo};
 
 // 等待者的地址从 promise 读，不假设对齐。逐字节拷入本机宽度的值，大小端均按目标布局。
 fn address(p: [*]const u8) usize {
@@ -25,18 +23,8 @@ fn function_address(h: *const CoroHeader) usize {
     return if (resume != 0) resume else address(&h.destroy);
 }
 
-fn terminated(bytes: []const u8) []const u8 {
-    for (bytes, 0..) |c, i| {
-        if (c == 0) return bytes[0..i];
-    }
-    return bytes;
-}
-
 // 只读仍然存活的帧。最多显示 32 层，出错时不分配链表，也不递归。
 pub fn print(cur: [*]const u8) void {
-    if (#offset_of(FrameInfo, "file") != 256 or #offset_of(FrameInfo, "line") != 768 or #size_of(FrameInfo) != 772) {
-        #compile_error("FrameInfo must match BsFrameInfo in basalt_rt.c");
-    }
     var out: Buffer = .{};
     out.text("async stack (the tasks awaiting this one):\n");
     out.flush();
@@ -52,8 +40,8 @@ pub fn print(cur: [*]const u8) void {
         } else {
             var entry: FrameInfo = undefined;
             // 符号化按返回地址查前一字节，函数入口加 1 后交给它。
-            bs_symbolize(#ptr_from_int(*const anyopaque, pc + 1), &entry);
-            const name = terminated(&entry.func);
+            entry.resolve(pc + 1);
+            const name = entry.function();
             const suffix = ".resume";
             if (name.len > suffix.len and name[name.len - suffix.len ..] == suffix) {
                 out.text(name[0 .. name.len - suffix.len]);
@@ -62,7 +50,7 @@ pub fn print(cur: [*]const u8) void {
             }
             if (entry.line > 0) {
                 out.text("  ");
-                out.text(terminated(&entry.file));
+                out.text(entry.path());
                 out.text(":");
                 out.number(entry.line as u32);
             }

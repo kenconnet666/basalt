@@ -124,12 +124,7 @@ void bs_platform_init(void) {
 // 帧的位置带 #line，就是 .bsl 的文件和行；运行时自己的帧（bs_ 开头）不打，到 C 的 main 为止。
 // Windows 用系统的 DbgHelp 读 PDB，Linux 用 libbacktrace（runtime/third_party/libbacktrace）读 DWARF
 
-typedef struct BsFrameInfo {
-    char func[256];
-    char file[512];
-    int line; // 0 = 没有行号
-} BsFrameInfo;
-static_assert(offsetof(BsFrameInfo, file) == 256 && offsetof(BsFrameInfo, line) == 768 && sizeof(BsFrameInfo) == 772, "BsFrameInfo must match std.diag.runtime.coro");
+static_assert(offsetof(BsFrameInfo, file) == 256 && offsetof(BsFrameInfo, line) == 768 && sizeof(BsFrameInfo) == 772, "BsFrameInfo must match std.diag.runtime.frames");
 
 // 符号化整个进程一把锁：DbgHelp 的函数都只能一个线程用（微软的文档：调用方要自己同步），libbacktrace 的状态、
 // 当前目录也是第一次用时才建。测试并行跑时一个测试 panic 打调用栈、别的测试报泄漏会同时进来
@@ -293,7 +288,7 @@ static void bs_trim_cwd(BsFrameInfo *out) {
     if (same && out->file[cwd_len] == '/') memmove(out->file, out->file + cwd_len + 1, strlen(out->file + cwd_len + 1) + 1);
 }
 
-// std.diag.runtime.coro 也通过此入口使用相同的符号化和互斥规则。
+// std.diag.runtime.frames 通过此入口使用相同的符号化和互斥规则。
 void bs_symbolize(void *pc, BsFrameInfo *out) {
     bs_sym_acquire();
     bs_symbolize_locked(pc, out);

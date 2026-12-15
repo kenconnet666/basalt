@@ -47,6 +47,13 @@ void bs_thread_init(void);
 void bs_thread_exit(void);
 
 // 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1
+// 异步帧和测试分配器共用的符号化结果，固定容量，调试信息不全时返回已有字段。
+typedef struct BsFrameInfo {
+    char func[256];
+    char file[512];
+    int line; // 0 = 没有行号
+} BsFrameInfo;
+void bs_symbolize(void *pc, BsFrameInfo *out);
 void bs_print_async_stack(const void *cur); // std.diag.runtime：帧头布局在 CoroHeader
 void bs_trace_reset(void); // std.diag.runtime.trace：复用测试线程前清掉上个测试的记录
 void bs_err_trace(bool begin, const char *file, int line, const char *func);
