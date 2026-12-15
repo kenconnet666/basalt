@@ -20,10 +20,14 @@ import .sym.pe;
 import .sym.pdb.{Pdb};
 import .sym.dwarf.{Dwarf};
 import .sym.unwind;
+import .sym.eh_frame;
 
 pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
 
 // 一个断点：地址、被换成 int3 的那个字节
+// 一个映像的地址范围和它的 .eh_frame
+pub const EhMod = struct { lo: u64, hi: u64, section: eh_frame.Section };
+
 pub const Breakpoint = struct { id: u32, addr: u64, saved: u8, inserted: bool };
 
 pub const Event = union(enum) {
@@ -50,6 +54,8 @@ pub const Debugger = struct {
     elf_base: u64 = 0, // Linux：主映像的加载偏移（没有 PIE 是 0）
     elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
     mem_fd: i32 = -1, // Linux：/proc/<pid>/mem
+    eh_mods: List(EhMod) = .{}, // Linux：进程里各个映像的 .eh_frame（第一次展开栈时按 /proc/<pid>/maps 读）
+    eh_loaded: bool = false,
     pending_sig: u32 = 0, // Linux：上次停在这个信号上，继续时交还
     files: List([]u8) = .{}, // 读进来的文件内容（Pdb 要它们活着）
     // 状态
@@ -70,6 +76,7 @@ pub const Debugger = struct {
         for (self.files.items) |f| mem.free(self.a, f);
         self.files.deinit(self.a);
         self.bps.deinit(self.a);
+        self.eh_mods.deinit(self.a);
         for (self.mods.items) |*m| m.deinit(self.a);
         self.mods.deinit(self.a);
         self.module_bases.deinit(self.a);
@@ -306,7 +313,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     try #expect((try d.reg(if (builtin.os == .windows) .rcx else .rdi)) == 1);
     // 调用栈：第 0 帧是目标函数，往上是调用它的测试，一直到线程的启动函数（穿过系统的 kernel32 / ntdll）
     const bt = try d.backtrace(a, 32);
-    try #expect(bt.len >= 3); // Windows 能一直走到线程启动函数；Linux 按帧指针链走，到没有帧指针的 libc 就停
+    try #expect(bt.len >= if (builtin.os == .windows) 4 else 5); // 两个平台都走过系统库：Windows 到线程启动函数，Linux 穿过 libc 的 .eh_frame 到 _start
     try #expect(d.locate(a, bt[0]).?.func.contains("debuggee_marker"));
     try #expect(d.locate(a, bt[1] - 1).?.func.contains("debugger.test"));
     if (builtin.os == .windows) try #expect(d.locate(a, bt[^1]) == null); // 最外层是 ntdll 的线程启动，不在主映像里

@@ -34,6 +34,17 @@ pub const Elf = struct {
         return "";
     }
 
+    // 节在运行时的地址（sh_addr，没加载偏移）；没有这个节是 null
+    pub fn section_addr(self: *const Elf, name: []const u8) Error!?u64 {
+        for (0..self.shnum) |i| {
+            const at = self.shoff + i * self.shentsize;
+            const name_off = try self.u32_at(at);
+            if (cstr(self.data, self.shstr + name_off as usize) != name) continue;
+            return if (self.is64) try self.u64_at(at + 16) else try self.u32_at(at + 12) as u64;
+        }
+        return null;
+    }
+
     pub fn dwarf_sections(self: *const Elf) Error!dwarf.Sections {
         return .{
             .info = try self.section(".debug_info"),

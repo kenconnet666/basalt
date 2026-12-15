@@ -7,6 +7,7 @@ import std.sys.posix;
 import .sym.frame.{Frame, TypeInfo, Field};
 import .sym.unwind;
 import .sym.elf;
+import .sym.eh_frame;
 import .sym.dwarf.{Dwarf};
 
 extern fn fork() i32;
@@ -379,40 +380,123 @@ pub fn os_find_line(d: *Debugger, file: []const u8, line: u32) DebugError!?u64 {
     return at + d.elf_base;
 }
 
-// 帧指针链：函数入口（push rbp 之前）、push rbp 之后（mov rbp, rsp 之前）、ret 上，返回地址在栈上的位置不同；其余按 rbp 链走
+fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
+    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.?));
+    return os_mem_read(d, addr, buf);
+}
+
+// 按 /proc/<pid>/maps 把每个文件映射的映像（主程序、libc、ld.so……）的 .eh_frame 读进来
+fn load_eh(d: *Debugger) void {
+    d.eh_loaded = true;
+    const a = d.a;
+    var p: List(u8) = .{};
+    defer p.deinit(a);
+    p.append_slice(a, "/proc/") catch return;
+    push_num(&p, a, d.pid) catch return;
+    p.append_slice(a, "/maps") catch return;
+    const maps = os_read_file(a, p.items) orelse return;
+    defer mem.free(a, maps);
+    var seen: List([]const u8) = .{}; // 已经处理过的路径（切片指回 maps）
+    defer seen.deinit(a);
+    var it: usize = 0;
+    while (it < maps.len) {
+        var e = it;
+        while (e < maps.len and maps[e] != '\n') e += 1;
+        const line = maps[it..e];
+        it = e + 1;
+        // 格式：start-end perms offset dev inode        path
+        var slash: usize = 0;
+        while (slash < line.len and line[slash] != '/') slash += 1;
+        if (slash >= line.len) continue; // [stack]、[vdso]、匿名映射
+        const path = line[slash..];
+        var dup = false;
+        for (seen.items) |sp| {
+            if (sp == path) dup = true;
+        }
+        if (dup) continue;
+        seen.push(a, path) catch return;
+        // 这个路径的所有映射：最低的起始地址、最高的结束地址
+        var lo: u64 = 0xffffffffffffffff;
+        var hi: u64 = 0;
+        var k: usize = 0;
+        while (k < maps.len) {
+            var ke = k;
+            while (ke < maps.len and maps[ke] != '\n') ke += 1;
+            const l2 = maps[k..ke];
+            k = ke + 1;
+            if (!l2.ends_with(path)) continue;
+            var dash: usize = 0;
+            while (dash < l2.len and l2[dash] != '-') dash += 1;
+            var sp: usize = dash;
+            while (sp < l2.len and l2[sp] != ' ') sp += 1;
+            var s0: u64 = 0;
+            for (l2[0..dash]) |c| s0 = s0 * 16 + hex_val(c);
+            var e0: u64 = 0;
+            for (l2[dash + 1 .. sp]) |c| e0 = e0 * 16 + hex_val(c);
+            if (s0 < lo) lo = s0;
+            if (e0 > hi) hi = e0;
+        }
+        const bytes = os_read_file(a, path) orelse continue;
+        d.files.push(a, bytes) catch return;
+        const img = elf.parse(bytes) catch continue;
+        const data = img.section(".eh_frame") catch continue;
+        if (data.len == 0) continue;
+        const addr = (img.section_addr(".eh_frame") catch continue) orelse continue;
+        const bias = img.load_bias(lo) catch continue;
+        d.eh_mods.push(a, .{ .lo, .hi, .section = .{ .data, .addr, .bias } }) catch return;
+    }
+}
+
+// 调用栈：先按 .eh_frame 的 CFI 展开（穿过没有帧指针的 libc）；某一层没有 CFI 的退回帧指针链（第一层还处理函数入口、push rbp 之后、ret 这几个帧指针还没建好的位置）
 pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
     if (posix.darwin) return error.unsupported;
-    var regs: [27]u64 = undefined;
-    try get_regs(d, &regs);
+    if (!d.eh_loaded) load_eh(d);
+    var raw: [27]u64 = undefined;
+    try get_regs(d, &raw);
+    var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
+    const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out: List(u64) = .{};
     errdefer out.deinit(a);
-    const pc_now = regs[r_rip];
-    out.push(a, pc_now) catch return error.out_of_memory;
-    var code: [3]u8 = undefined;
-    var rbp = regs[r_rbp];
-    var ra_at: u64 = 0;
-    if (os_mem_read(d, pc_now, &code)) {
-        if (code[0] == 0x55 or code[0] == 0xc3) ra_at = regs[r_rsp] // push rbp / ret：返回地址在栈顶
-        else if (code[0] == 0x48 and code[1] == 0x89 and code[2] == 0xe5) ra_at = regs[r_rsp] + 8; // mov rbp, rsp：栈顶是旧的 rbp
-    }
-    if (ra_at != 0) {
-        var w: [8]u8 = undefined;
-        if (!os_mem_read(d, ra_at, &w)) return out.to_owned_slice(a) catch return error.out_of_memory;
-        out.push(a, mem.read(u64, &w, .little)) catch return error.out_of_memory;
-        if (ra_at == regs[r_rsp] + 8) {} // rbp 还是调用者的（push 过，值没变）
-    }
-    var guard: usize = 0;
-    while (out.items.len < max and rbp != 0 and guard < 4096) : (guard += 1) {
-        var pair: [16]u8 = undefined;
-        if (!os_mem_read(d, rbp, &pair)) break;
-        const next_rbp = mem.read(u64, pair[0..8].ptr, .little);
-        const ra = mem.read(u64, pair[8..16].ptr, .little);
-        if (ra == 0) break;
-        out.push(a, ra) catch return error.out_of_memory;
-        if (next_rbp <= rbp) break;
-        rbp = next_rbp;
+    var first = true;
+    while (out.items.len < max) {
+        out.push(a, regs.rip) catch return error.out_of_memory;
+        var ok = false;
+        const probe = if (first) regs.rip else regs.rip - 1;
+        for (d.eh_mods.items) |em| {
+            if (probe >= em.lo and probe < em.hi) {
+                ok = eh_frame.step(em.section, m, &regs, !first);
+                break;
+            }
+        }
+        if (!ok) ok = frame_chain_step(d, m, &regs, first); // 没有 CFI：帧指针链
+        first = false;
+        if (!ok or regs.rip == 0) break;
     }
     return out.to_owned_slice(a) catch return error.out_of_memory;
+}
+
+// 帧指针链的一步：函数入口 / push rbp / ret 上返回地址在栈上的位置不同（只有第一层会碰到）；其余 [rbp] 是上一层的 rbp、[rbp+8] 是返回地址
+fn frame_chain_step(d: *Debugger, m: unwind.Mem, regs: *eh_frame.Regs, first: bool) bool {
+    var w: [16]u8 = undefined;
+    if (first) {
+        var code: [3]u8 = undefined;
+        if (os_mem_read(d, regs.rip, &code)) {
+            var ra_at: u64 = 0;
+            if (code[0] == 0x55 or code[0] == 0xc3) ra_at = regs.rsp else if (code[0] == 0x48 and code[1] == 0x89 and code[2] == 0xe5) ra_at = regs.rsp + 8;
+            if (ra_at != 0) {
+                if (!m.read(m.ctx, ra_at, w[0..8])) return false;
+                regs.rip = mem.read(u64, w[0..8].ptr, .little);
+                regs.rsp = ra_at + 8;
+                return regs.rip != 0;
+            }
+        }
+    }
+    if (regs.rbp == 0 or !m.read(m.ctx, regs.rbp, &w)) return false;
+    const next_rbp = mem.read(u64, w[0..8].ptr, .little);
+    regs.rip = mem.read(u64, w[8..16].ptr, .little);
+    regs.rsp = regs.rbp + 16;
+    if (next_rbp <= regs.rbp) regs.rbp = 0 else regs.rbp = next_rbp;
+    return regs.rip != 0;
 }
 
 pub fn os_type_info(d: *Debugger, out: mem.Allocator, ti: u32) DebugError!TypeInfo {
