@@ -4,6 +4,8 @@
 目标不是死的：做的时候发现写法不合适、换了做法、要改目标、不做了、要加新的，都改这张表（备注里写清楚为什么、谁定的），和用户商量着来。
 写法在 [syntax.md](syntax.md)，贴着 LLVM 的取舍在 [llvm.md](llvm.md)，常驻进程在 [daemon.md](daemon.md)，模块 / 包 / 测试 / 构建在 [build.md](build.md)，标准库在 [std.md](std.md)，工程约定在 [compiler.md](compiler.md)。
 
+**接手先读 [handoff.md](handoff.md)**（2026-12-15 的交接：现在的状态、没做完的、踩过的坑、工作流程、下一阶段“减少 LLVM / clang、自己的 IR 后端”的规划建议，规划待用户定）。
+
 **2026-12-09 重新开始**（用户定）：编译器用 C++ 从头写、直接出 LLVM IR、常驻进程里带着 clang / LLVM；仓库重新 `git init`。
 生成 C 的那版在 `C:\code\basalt-c`（标签 `c-final`，那时做到第四批的大半：前端、语义、生成 C、std 的 io / fmt / mem / collections，两个平台 CI 全过），
 逻辑照着搬（compiler.md 第 6 节），所以每批会比第一次快。
