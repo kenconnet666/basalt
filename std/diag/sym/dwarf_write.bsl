@@ -13,10 +13,11 @@ pub const Error = error{out_of_memory};
 
 pub const File = struct { dir: u32 = 0, name: []const u8 };
 pub const Row = struct { addr: u64, file: u32 = 0, line: u32, end_sequence: bool = false };
-pub const Kind = enum { base, pointer, structure, array };
+pub const Kind = enum { base, pointer, structure, array, enumeration };
+pub const Enumerator = struct { name: []const u8, value: i64 };
 pub const Member = struct { name: []const u8, type_index: u32, offset: u32 };
 // 类型：基本类型（name、size、encoding）、指针（target）、结构体（name、size、members）、数组（target 是元素、count 个）；target / type_index 是 Unit.types 的下标
-pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 = 0, encoding: u8 = enc_unsigned, target: u32 = 0, members: []const Member = &.{}, count: u64 = 0 };
+pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 = 0, encoding: u8 = enc_unsigned, target: u32 = 0, members: []const Member = &.{}, count: u64 = 0, enumerators: []const Enumerator = &.{} };
 pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
 pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false };
@@ -49,6 +50,8 @@ const tag_structure_type: u8 = 0x13;
 const tag_member: u8 = 0x0d;
 const tag_array_type: u8 = 0x01;
 const tag_subrange_type: u8 = 0x21;
+const tag_enumeration_type: u8 = 0x04;
+const tag_enumerator: u8 = 0x28;
 const tag_formal_parameter: u8 = 0x05;
 const tag_variable: u8 = 0x34;
 const at_name: u8 = 0x03;
@@ -59,6 +62,7 @@ const at_location: u8 = 0x02;
 const at_frame_base: u8 = 0x40;
 const at_data_member_location: u8 = 0x38;
 const at_count: u8 = 0x37;
+const at_const_value: u8 = 0x1c;
 const at_stmt_list: u8 = 0x10;
 const at_low_pc: u8 = 0x11;
 const at_high_pc: u8 = 0x12;
@@ -72,6 +76,7 @@ const form_data2: u8 = 0x05;
 const form_data8: u8 = 0x07;
 const form_string: u8 = 0x08;
 const form_udata: u8 = 0x0f;
+const form_sdata: u8 = 0x0d;
 const form_sec_offset: u8 = 0x17;
 const form_ref4: u8 = 0x13;
 const form_exprloc: u8 = 0x18;
@@ -217,6 +222,19 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     try b(&abbrev, a, 0);
     try attr(&abbrev, a, at_count, form_udata);
     try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 12); // 枚举（有子项：枚举值）
+    try uleb(&abbrev, a, tag_enumeration_type);
+    try b(&abbrev, a, 1);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_byte_size, form_udata);
+    try attr(&abbrev, a, at_type, form_ref4);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 13); // 枚举值
+    try uleb(&abbrev, a, tag_enumerator);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_const_value, form_sdata);
+    try attr(&abbrev, a, 0, 0);
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -318,6 +336,18 @@ fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error
                 try cstr(o, a, m.name);
                 try u32le(o, a, type_ref(refs, m.type_index));
                 try uleb(o, a, m.offset);
+            }
+            try b(o, a, 0);
+        },
+        .enumeration => {
+            try uleb(o, a, 12);
+            try cstr(o, a, ty.name);
+            try uleb(o, a, ty.size);
+            try u32le(o, a, type_ref(refs, ty.target)); // 底层整数类型
+            for (ty.enumerators) |e| {
+                try uleb(o, a, 13);
+                try cstr(o, a, e.name);
+                try sleb(o, a, e.value);
             }
             try b(o, a, 0);
         },
@@ -479,12 +509,14 @@ const sample_vars = [_]Var{
     .{ .name = "grid", .type_index = 4, .frame_offset = -56 },
 };
 const sample_members = [_]Member{ .{ .name = "x", .type_index = 0, .offset = 0 }, .{ .name = "next", .type_index = 3, .offset = 8 } };
+const sample_colors = [_]Enumerator{ .{ .name = "red", .value = 0 }, .{ .name = "green", .value = 1 }, .{ .name = "blue", .value = -2 } };
 const sample_types = [_]Type{
     .{ .name = "i32", .size = 4, .encoding = enc_signed },
     .{ .name = "f64", .size = 8, .encoding = enc_float },
     .{ .kind = .structure, .name = "Node", .size = 16, .members = &sample_members },
     .{ .kind = .pointer, .target = 2 }, // *Node：结构体里的 next 指向它（向后的引用）
     .{ .kind = .array, .target = 0, .count = 4 }, // [4]i32
+    .{ .kind = .enumeration, .name = "Color", .size = 4, .target = 0, .enumerators = &sample_colors },
 };
 
 fn sample() Unit {
