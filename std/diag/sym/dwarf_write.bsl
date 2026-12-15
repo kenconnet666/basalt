@@ -13,7 +13,16 @@ pub const Error = error{out_of_memory};
 
 pub const File = struct { dir: u32 = 0, name: []const u8 };
 pub const Row = struct { addr: u64, file: u32 = 0, line: u32, end_sequence: bool = false };
-pub const Func = struct { name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0 };
+pub const BaseType = struct { name: []const u8, size: u32, encoding: u8 = enc_unsigned };
+// 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
+pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false };
+pub const Func = struct { name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, vars: []const Var = &.{} };
+
+// DW_ATE_*
+pub const enc_boolean: u8 = 2;
+pub const enc_float: u8 = 4;
+pub const enc_signed: u8 = 5;
+pub const enc_unsigned: u8 = 7;
 
 pub const Unit = struct {
     producer: []const u8 = "basalt",
@@ -21,6 +30,7 @@ pub const Unit = struct {
     comp_dir: []const u8 = "",
     dirs: []const []const u8 = &.{}, // 目录表（0 号是编译目录）
     files: []const File = &.{}, // 文件表（DWARF 5：0 号是主源文件）
+    types: []const BaseType = &.{}, // 基本类型（变量的类型指到这里）
     funcs: []const Func = &.{},
     rows: []const Row = &.{}, // 按地址排好；一段连续的代码以 end_sequence 结尾
 };
@@ -29,7 +39,15 @@ pub const Sections = struct { abbrev: []u8, info: []u8, line: []u8 };
 
 const tag_compile_unit: u8 = 0x11;
 const tag_subprogram: u8 = 0x2e;
+const tag_base_type: u8 = 0x24;
+const tag_formal_parameter: u8 = 0x05;
+const tag_variable: u8 = 0x34;
 const at_name: u8 = 0x03;
+const at_byte_size: u8 = 0x0b;
+const at_encoding: u8 = 0x3e;
+const at_type: u8 = 0x49;
+const at_location: u8 = 0x02;
+const at_frame_base: u8 = 0x40;
 const at_stmt_list: u8 = 0x10;
 const at_low_pc: u8 = 0x11;
 const at_high_pc: u8 = 0x12;
@@ -44,6 +62,8 @@ const form_data8: u8 = 0x07;
 const form_string: u8 = 0x08;
 const form_udata: u8 = 0x0f;
 const form_sec_offset: u8 = 0x17;
+const form_ref4: u8 = 0x13;
+const form_exprloc: u8 = 0x18;
 
 fn b(o: *List(u8), a: mem.Allocator, v: u8) Error!void {
     o.push(a, v) catch return error.out_of_memory;
@@ -126,6 +146,37 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     try attr(&abbrev, a, at_low_pc, form_addr);
     try attr(&abbrev, a, at_high_pc, form_data8);
     try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 3); // 基本类型
+    try uleb(&abbrev, a, tag_base_type);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_byte_size, form_udata);
+    try attr(&abbrev, a, at_encoding, form_udata);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 4); // 有形参 / 变量的函数（有子项，带帧基址）
+    try uleb(&abbrev, a, tag_subprogram);
+    try b(&abbrev, a, 1);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_decl_file, form_udata);
+    try attr(&abbrev, a, at_decl_line, form_udata);
+    try attr(&abbrev, a, at_low_pc, form_addr);
+    try attr(&abbrev, a, at_high_pc, form_data8);
+    try attr(&abbrev, a, at_frame_base, form_exprloc);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 5); // 形参
+    try uleb(&abbrev, a, tag_formal_parameter);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_type, form_ref4);
+    try attr(&abbrev, a, at_location, form_exprloc);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 6); // 局部变量
+    try uleb(&abbrev, a, tag_variable);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_type, form_ref4);
+    try attr(&abbrev, a, at_location, form_exprloc);
+    try attr(&abbrev, a, 0, 0);
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -152,13 +203,38 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     try u32le(&info, a, 0); // 行号表在 .debug_line 的开头
     try u64le(&info, a, lo);
     try u64le(&info, a, hi - lo);
+    // 基本类型放在最前面：变量的类型引用是从单元开头算的偏移（info 缓冲区从单元头开始，位置就是偏移）
+    var type_at: List(u32) = .{};
+    defer type_at.deinit(a);
+    for (u.types) |ty| {
+        type_at.push(a, info.items.len as u32) catch return error.out_of_memory;
+        try uleb(&info, a, 3);
+        try cstr(&info, a, ty.name);
+        try uleb(&info, a, ty.size);
+        try uleb(&info, a, ty.encoding);
+    }
     for (u.funcs) |f| {
-        try uleb(&info, a, 2);
+        try uleb(&info, a, if (f.vars.len == 0) 2 else 4);
         try cstr(&info, a, f.name);
         try uleb(&info, a, f.file);
         try uleb(&info, a, f.line);
         try u64le(&info, a, f.low);
         try u64le(&info, a, f.size);
+        if (f.vars.len == 0) continue;
+        try uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
+        try b(&info, a, 0x9c);
+        for (f.vars) |v| {
+            try uleb(&info, a, if (v.is_param) 5 else 6);
+            try cstr(&info, a, v.name);
+            try u32le(&info, a, if (v.type_index < type_at.items.len) type_at.items[v.type_index] else 0);
+            var loc: List(u8) = .{}; // DW_OP_fbreg 偏移
+            defer loc.deinit(a);
+            try b(&loc, a, 0x91);
+            try sleb(&loc, a, v.frame_offset);
+            try uleb(&info, a, loc.items.len);
+            info.append_slice(a, loc.items) catch return error.out_of_memory;
+        }
+        try b(&info, a, 0); // 函数的子项结束
     }
     try b(&info, a, 0); // 编译单元的子项结束
     patch32(info.items, 0, (info.items.len - 4) as u32);
@@ -309,12 +385,19 @@ import std.core.testing;
 import .dwarf.{Dwarf};
 import .frame.{Frame};
 
+// 样例的形参、局部变量和基本类型
+const sample_vars = [_]Var{
+    .{ .name = "argc", .type_index = 0, .frame_offset = -20, .is_param = true },
+    .{ .name = "total", .type_index = 1, .frame_offset = -32 },
+};
+const sample_types = [_]BaseType{ .{ .name = "i32", .size = 4, .encoding = enc_signed }, .{ .name = "f64", .size = 8, .encoding = enc_float } };
+
 fn sample() Unit {
     const F = struct {
         const dirs = [_][]const u8{"/proj"};
         const files = [_]File{ .{ .dir = 0, .name = "main.bsl" }, .{ .dir = 0, .name = "main.bsl" }, .{ .dir = 0, .name = "util.bsl" } };
         const funcs = [_]Func{
-            .{ .name = "app.main", .low = 0x1000, .size = 0x40, .file = 1, .line = 10 },
+            .{ .name = "app.main", .low = 0x1000, .size = 0x40, .file = 1, .line = 10, .vars = &sample_vars },
             .{ .name = "app.util.helper", .low = 0x1040, .size = 0x30, .file = 2, .line = 3 },
         };
         const rows = [_]Row{
@@ -326,7 +409,7 @@ fn sample() Unit {
             .{ .addr = 0x1070, .file = 2, .line = 0, .end_sequence = true },
         };
     };
-    return .{ .name = "main.bsl", .comp_dir = "/proj", .dirs = &F.dirs, .files = &F.files, .funcs = &F.funcs, .rows = &F.rows };
+    return .{ .name = "main.bsl", .comp_dir = "/proj", .dirs = &F.dirs, .files = &F.files, .types = &sample_types, .funcs = &F.funcs, .rows = &F.rows };
 }
 
 fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) !void {
@@ -346,7 +429,7 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     const u = sample();
     const s = try encode(a, &u);
     var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line });
-    defer d.deinit(a);
+    defer d.deinit();
     try expect_frame(a, &d, 0x1000, "app.main", "/proj/main.bsl", 10);
     try expect_frame(a, &d, 0x1012, "app.main", "/proj/main.bsl", 11);
     try expect_frame(a, &d, 0x103f, "app.main", "/proj/main.bsl", 9);
