@@ -996,6 +996,7 @@ pub const Program = struct {
             self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
             return false;
         }
+        var hash_loaded = self.std_package < 0 or self.target.is_gpu() or self.target.is_bare();
         // 一层层往下读：units 会变长，按下标走
         var i: usize = 0;
         while (i < self.units.items.len) : (i += 1) {
@@ -1012,6 +1013,14 @@ pub const Program = struct {
             }
             const pkg = self.units.items[i].package;
             if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出。
+            if (!hash_loaded and self.units.items[i].text.contains_word("hash")) {
+                hash_loaded = true;
+                if (self.std_module("core", "hash/rapid.bsl") == no_unit) {
+                    self.failure = "can't read std's byte hash (std.core.hash.rapid)";
+                    return false;
+                }
+            }
             // 源码里有 d64 … d512：把 std.core.decimal 读进来（十进制的运算符换成调它，sema/decimals.bsl；没 import std 的也要）
             if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
                 self.decimals = true;

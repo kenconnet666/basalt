@@ -138,4 +138,4 @@ ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off);
 // 定长的值的哈希直接生成在 IR 里（乘法折叠，codegen/emit_ir.cpp 的 hash）；这里是种子和按内容的那个。
 // 种子每个进程随机（防碰撞攻击，std.md 第 5 节），测试里固定（bs_test_init）
 extern uint64_t bs_hash_seed;
-uint64_t bs_hash_bytes(const void *p, size_t n); // []const u8 的 #hash：rapidhash
+uint64_t bs_hash_bytes(const void *p, size_t n); // []const u8 的 #hash：std/core/hash/rapid.bsl 导出

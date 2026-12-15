@@ -13,7 +13,6 @@
 #define _CRT_RAND_S // rand_s：哈希的随机种子（要在 stdlib.h 之前）
 #endif
 #include "basalt_rt.h"
-#include "third_party/rapidhash/rapidhash.h"
 
 #include <errno.h>
 #include <math.h>
@@ -2028,18 +2027,6 @@ ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off) {
     return pwrite(fd, buf, n, (off_t)off);
 }
 #endif
-
-// ---------------------------------------------------------------- 哈希（basalt_rt.h）
-
-// 按内容：rapidhash（third_party/rapidhash）；定长的值的哈希生成在 IR 里，和这里共用 bs_hash_seed
-uint64_t bs_hash_bytes(const void *p, size_t n) {
-    return rapidhash_withSeed(p, n, bs_hash_seed);
-}
-
-// std.hash.rapidhash
-uint64_t bs_rapidhash(const uint8_t *p, size_t n, uint64_t seed) {
-    return rapidhash_withSeed(p, n, seed);
-}
 
 // ---------------------------------------------------------------- 错误返回追踪（每个线程一个环形缓冲，记最近 32 处）
 

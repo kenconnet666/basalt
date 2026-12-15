@@ -93,7 +93,7 @@
 | `std.core.ui_state` | 立即模式界面的状态和记忆化：`ui.state(a, T, init)`、`ui.memo(a, deps, \|\| f(x))`、`ui.push_id(a, i)` / `ui.id(a, i) \|\| { … }`，按“调用处 + id 栈”存，这一帧没用到的在 `end` 时放掉（第 5 节；第十六批） | 自己写（照 egui 的 id 栈） | — |
 | `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素 / 词切、换行的位置、一般类别和文字；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；`text.diff`（按行 / 按记号的差异：histogram（默认，同 git）和 Myers，`unified` 写成 `diff -u` 的段——测试运行器的快照不一样时打它；2026-12-14 从引擎挪来）；切片的 `s.contains_word(w)`（完整的词，前后不连着名字里的字）；`text.LineIndex` / `line_starts`（行表：偏移和行、列互换，行列从 1 数、列按码点；不带 deinit 的看的东西，`std.lsp.Text` 也用它；2026-12-13 从编译器里抽出来的）；`text.ascii`（单个字节的分类和大小写：`is_digit` / `is_hex` / `is_alpha` / `is_alnum` / `is_ident` / `is_space` / `to_upper` / `to_lower` / `hex_value`，和 `eql_ignore_case`；照 Zig 的 `std.ascii`，2026-12-13 把编译器和 std 里十几处自己写的收拢来）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；`f32` / `f64` 的定点小数借 C 的 printf，`f80` / `f128` 的自己用大整数算） | — |
-| `std.core.hash` | rapidhash（默认）、CRC32（一次 8 个字节查 8 张表，表在编译期算好）、Adler-32（zlib 流的校验）、XXH64（zstd 帧的校验；一次算完或者接着算）、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（rapidhash 是运行时带的 C：`#hash` 也调它） | — |
+| `std.core.hash` | rapidhash（默认）、CRC32（一次 8 个字节查 8 张表，表在编译期算好）、Adler-32（zlib 流的校验）、XXH64（zstd 帧的校验；一次算完或者接着算）、BLAKE3（普通、带密钥、派生密钥，输出任意长；8 个分块一起压） | 自己写（`rapid.bsl` 实现 V3，`#hash` 与显式种子共用，可在编译期计算） | — |
 | `std.core.regex` | 正则（按 UTF-8 的码点、`\p{…}`、`(?i)`（一对一的大小写折叠）、命名的分组；懒 DFA + Pike VM，线性时间，不做反向引用和环视；`compile_static` 编译期编好、写法错是编译错误） | 自己写的自动机（参考 RE2、Rust 的 regex） | — |
 | `std.core.json` | 解析、生成；靠编译期反射直接对上结构体 | 自己写（参考 yyjson、simdjson） | — |
 | `std.core.time` | 单调时钟的 `Instant` / `Duration`、日历时间 `DateTime`、时区 | 系统 | — |
