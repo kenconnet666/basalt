@@ -104,6 +104,7 @@ void bs_write_stdout(const uint8_t *ptr, size_t len); // 经 C 的 stdio：接�
 void bs_flush_stdout(void);
 void bs_flush_stderr(void);
 void bs_write_stderr(const uint8_t *ptr, size_t len); // 先 flush 标准输出（交替着写保持先后）
+// 标准输入由 std.io 提供，环境表入口由 std.sys.posix 提供。
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
 #ifndef _WIN32
 char **bs_environ(void); // std.core.io.process：给 posix_spawnp 的环境变量表

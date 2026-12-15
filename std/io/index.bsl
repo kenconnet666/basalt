@@ -5,6 +5,7 @@ Io 接口、阻塞版和文件在 fs.bsl，网络在 net.bsl，子进程在 proc
 系统的密码学安全的随机数是 io.random_bytes（std.crypto 的 random_bytes 就是它）。
 *//
 
+import builtin;
 import std.core.fmt;
 import std.sys;
 
@@ -27,7 +28,14 @@ pub import .tz.{time_zone};
 extern fn bs_write_stdout(ptr: [*]const u8, len: usize) void;
 extern fn bs_flush_stdout() void;
 extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
-extern fn bs_read_stdin(ptr: [*]u8, len: usize) isize;
+
+// 启动时 Windows 已将 0 号描述符设为二进制。直接读入，避免 stdio 预读下一条协议消息。
+extern fn _read(fd: i32, ptr: [*]u8, len: u32) i32;
+
+export fn bs_read_stdin(ptr: [*]u8, len: usize) isize {
+    if (builtin.os == .windows) return _read(0, ptr, #min(len, 0x40000000) as u32) as isize;
+    return sys.posix.read_retry(0, ptr, len);
+}
 
 const Stdout = struct {
     pub fn write(self: *Stdout, bytes: []const u8) Error!void {

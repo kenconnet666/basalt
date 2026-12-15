@@ -372,12 +372,20 @@ pub fn exit(code: u8) noreturn {
 
 // 环境变量 name 的值（新分配的一份，用完 mem.free）；没有这个变量是 null
 pub fn env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
-    if (name.len == 0 or name.len >= 256) return null;
+    if (!valid_env_name(name)) return null;
     return os_env_var(a, name);
+}
+
+fn valid_env_name(name: []const u8) bool {
+    return name.len != 0 and name.index_of_byte(0) == null and name.index_of_byte('=') == null;
 }
 
 // 设这个进程的环境变量，之后起的子进程继承；value 是 null 时删掉。改的是整个进程的：别的线程同时读环境变量时不安全（同 C 的 setenv）
 pub fn set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
+    if (!valid_env_name(name)) return error.invalid_argument;
+    if (value) |v| {
+        if (v.index_of_byte(0) != null) return error.invalid_argument;
+    }
     return os_set_env(name, value);
 }
 
@@ -389,6 +397,7 @@ pub fn environ(a: mem.Allocator) mem.Error!Args {
     defer ends.deinit(a);
     try os_environ(a, &bytes, &ends);
     const all = try bytes.to_owned_slice(a);
+    errdefer mem.free(a, all);
     const list = try mem.alloc(a, []const u8, ends.items.len / 2);
     for (0..list.len) |k| list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]];
     return .{ .list, .bytes = all };

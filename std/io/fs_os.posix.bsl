@@ -23,11 +23,9 @@ pub fn os_close_file(f: File) void {
 }
 
 pub fn os_read_sync(f: File, buf: []u8) FsError!usize {
-    while (true) {
-        const n = read(f.handle as i32, buf.ptr, buf.len);
-        if (n >= 0) return n as usize;
-        if (errno() != 4) return error.read_failed;
-    }
+    const n = posix.read_retry(f.handle as i32, buf.ptr, buf.len);
+    if (n < 0) return error.read_failed;
+    return n as usize;
 }
 
 pub fn os_write_sync(f: File, data: []const u8) FsError!usize {
@@ -142,11 +140,7 @@ pub fn os_watch_add_path(fd: i64, path: []const u8) FsError!i32 {
 
 pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
     _ = recursive;
-    while (true) {
-        const n = read(h as i32, buf.ptr, buf.len);
-        if (n >= 0) return n as usize;
-        if (errno() != 4) return error.read_failed;
-    }
+    return os_read_sync(.{ .handle = h }, buf);
 }
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
@@ -205,7 +199,6 @@ fn posix_error(e: i32) FsError {
 
 extern fn flock(fd: i32, op: i32) i32;
 extern fn close(fd: i32) i32;
-extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn write(fd: i32, data: [*]const u8, n: usize) isize;
 extern fn unlink(path: [*:0]const u8) i32;
 extern fn rmdir(path: [*:0]const u8) i32;

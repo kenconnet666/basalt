@@ -130,14 +130,16 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic` | U/U | U/U | 诊断或生成的代码 → C，允许测试恢复，普通程序不返回 |
 | 启动 | `bs_rt_init`、`bs_thread_init`、`bs_thread_exit` | U/U | U/U | 入口或线程边界 → C，主线程和工作线程各自初始化、退出 |
-| 环境 | `bs_rt_args`、`bs_environ` | —/U | —/U | `io.process` → C，POSIX 宿主的进程参数和环境表，Windows 走系统接口 |
+| 启动参数 | `bs_rt_args` | —/U | —/U | `io.process` → C，POSIX 主线程启动时的参数，Windows 用宽字符命令行 |
+| 环境 | `bs_environ` | D/D | D/D | `sys.posix`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
 | 诊断 | `bs_print_async_stack`、`bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程、异步帧和重新进入的输出回调 |
 | 符号化 | `bs_symbolize` | U/U | U/U | 异步帧及泄漏位置 → C，与 `BsFrameInfo` 共用布局 |
 | 反向查询 | `bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | D/D | D/D | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试边界 | `bs_test_init`、`bs_test_call`、`bs_debugger_present` | U/U | U/U | `diag.runner` → C，固定测试种子、捕获 panic、调试器存在时串行执行 |
 | 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | U/U | U/U | `diag.runner`、`io` → C，线程局部捕获优先于进程接收器，释放返回的缓冲 |
-| 标准流 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr`、`bs_read_stdin` | U/U | U/U | `io`、`diag.runtime` → C，错误输出先刷新标准输出，读入要处理中断 |
+| 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | U/U | U/U | `io`、`diag.runtime` → C，错误输出先刷新标准输出 |
+| 标准输入 | `bs_read_stdin` | D/D | D/D | `io`，Windows 通过 `_read` 按二进制读，POSIX 复用 `read_retry` 处理信号中断 |
 | 目标能力 | `bs_cpu_has_arm` | —/— | —/— | ARM 特性内建 → C，x86_64 自举不能覆盖 ARM 目标的分派 |
 | 模糊测试 | `bs_fuzz_init`、`bs_fuzz_one` | —/— | —/— | 生成的模糊测试入口 → C，逐份输入重置错误状态、检查泄漏 |
 | 断言停点 | `bs_stop_in_debugger` | —/— | U/U | `diag.expect` → C，断言失败时停下，当前编译器额外引用 |

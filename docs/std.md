@@ -450,7 +450,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
-  读环境变量：`io.process.env_var(a, "NAME")` 给新分配的一份或 `null`（Windows 经 `GetEnvironmentVariableW` 转成 UTF-8，Linux 是 `getenv`）。
+  `io.process.env_var(a, "NAME")` 读环境变量并返回副本，空值给空切片，名称无效或变量不存在给 `null`。`set_env(name, null)` 删除变量，空名称、含等号的名称和内嵌零字节返回 `invalid_argument`。`environ(a)` 给独立快照。改动环境和读环境不要并发执行。
   命令行参数：`var args = try io.process.args(a); defer args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。

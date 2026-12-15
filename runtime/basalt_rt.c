@@ -1974,26 +1974,6 @@ void bs_write_stderr(const uint8_t *ptr, size_t len) {
     bs_fwrite(ptr, len, stderr);
 }
 
-// std.io 的标准输入：有多少给多少（终端是一行），0 是读完了，-1 是出错；不经 C 的 stdio（不多一层缓冲）
-ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len) {
-#ifdef _WIN32
-    return _read(0, ptr, len > 0x40000000u ? 0x40000000u : (unsigned)len);
-#else
-    ssize_t n;
-    do n = read(0, ptr, len);
-    while (n < 0 && errno == EINTR);
-    return n;
-#endif
-}
-
-// std.io.process（Linux）：posix_spawnp 要的环境变量表（子进程跟着父进程的）
-#ifndef _WIN32
-extern char **environ;
-char **bs_environ(void) { return environ; }
-#else
-void *bs_environ(void) { return nullptr; }
-#endif
-
 // ---------------------------------------------------------------- 热重载（basalt run --hot，syntax.md 第 20 节；BS_HOT 时才编进来）
 // 程序里一个线程等编译器送来的补丁（自己定的：不从外面注入——Windows 的远程线程、Linux 的 ptrace 都不要，两个平台一样）。
 // 环境变量 BASALT_HOT 是放补丁的文件夹；编译器链好 patch-N.dll / .so 以后写 patch-N.txt（先写临时文件再改名，看得见就是写完了）：

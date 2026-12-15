@@ -212,6 +212,29 @@ extern fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, 
 extern fn __utimensat64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
 extern fn __utimensat_time64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
 
+// 只在没有读到字节且被信号打断时重试。短读直接交给调用方，不额外等待下一块。
+pub fn read_retry(fd: i32, buf: [*]u8, len: usize) isize {
+    while (true) {
+        const n = read(fd, buf, len);
+        if (n >= 0 or errno() != eintr) return n;
+    }
+}
+
+extern fn read(fd: i32, buf: [*]u8, len: usize) isize;
+
+// 进程修改环境变量后，C 库可能已换掉整个表。枚举和启动子进程时都要重新取。
+const Environment = ?[*]?[*:0]const u8;
+extern var environ: Environment;
+extern fn _NSGetEnviron() *Environment;
+
+pub const environment = bs_environ;
+
+export fn bs_environ() Environment {
+    if (darwin) return _NSGetEnviron().*;
+    if (linux) return environ;
+    return null;
+}
+
 pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
     if (darwin or linux) {
         if (glibc32) return open64(path, flags, mode);

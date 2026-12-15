@@ -112,13 +112,22 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 // ---------------------------------------------------------------- 接口：环境变量
 
 pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
-    var wname: [256]u16 = undefined;
-    const n = MultiByteToWideChar(65001, 0, name.ptr, name.len as i32, &wname, 255);
+    if (name.len > 32767 * 3) return null; // UTF-16 的一个码元至多占三个 UTF-8 字节
+    var local: [256]u16 = undefined;
+    const wname = if (name.len < local.len) local[0..] else try mem.alloc(a, u16, name.len + 1);
+    defer if (name.len >= local.len) mem.free(a, wname);
+    const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
     if (n <= 0) return null;
     wname[n as usize] = 0;
-    var wval: [32768]u16 = undefined; // 环境变量最长 32767 个 UTF-16 码元
-    const len = GetEnvironmentVariableW(&wname, &wval, wval.len as u32);
-    if (len == 0 or len >= wval.len) return null;
+    var wval: [32768]u16 = undefined;
+    // 空值与变量不存在都返回 0。前者要给空切片，后者才是 null。
+    SetLastError(0);
+    const len = GetEnvironmentVariableW(wname.ptr, &wval, wval.len as u32);
+    if (len == 0) {
+        if (GetLastError() != 0) return null;
+        return try mem.alloc(a, u8, 0);
+    }
+    if (len >= wval.len) return null;
     return try utf8_of(a, wval[0..len]);
 }
 
@@ -130,7 +139,13 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
     var wval: List(u16) = .{};
     defer wval.deinit(a);
     if (value) |v| try append_wide(a, v, &wval, true);
-    _ = SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null);
+    if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
+        const e = GetLastError();
+        if (e == 203 and value == null) return; // 已经不存在，与 unsetenv 一致
+        if (e == 8 or e == 14) return error.out_of_memory;
+        if (e == 87) return error.invalid_argument;
+        return error.system_resources;
+    }
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)；"=C:" 这类记各个盘的当前目录的隐藏项不算
@@ -388,6 +403,7 @@ extern fn CreateNamedPipeW(name: [*]const u16, open_mode: u32, pipe_mode: u32, i
 extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*SecurityAttributes, disposition: u32, flags: u32, template: ?*anyopaque) ?*anyopaque;
 extern fn CloseHandle(h: ?*anyopaque) i32;
 extern fn GetLastError() u32;
+extern fn SetLastError(code: u32) void;
 extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: ?[*]u16, cap: i32) i32;
 extern fn SetCurrentDirectoryW(path: [*]const u16) i32;
 extern fn GetEnvironmentStringsW() ?[*]u16;
