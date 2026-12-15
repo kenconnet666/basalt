@@ -13,7 +13,11 @@ pub const Error = error{out_of_memory};
 
 pub const File = struct { dir: u32 = 0, name: []const u8 };
 pub const Row = struct { addr: u64, file: u32 = 0, line: u32, end_sequence: bool = false };
-pub const BaseType = struct { name: []const u8, size: u32, encoding: u8 = enc_unsigned };
+pub const Kind = enum { base, pointer, structure, array };
+pub const Member = struct { name: []const u8, type_index: u32, offset: u32 };
+// 类型：基本类型（name、size、encoding）、指针（target）、结构体（name、size、members）、数组（target 是元素、count 个）；target / type_index 是 Unit.types 的下标
+pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 = 0, encoding: u8 = enc_unsigned, target: u32 = 0, members: []const Member = &.{}, count: u64 = 0 };
+pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
 pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false };
 pub const Func = struct { name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, vars: []const Var = &.{} };
@@ -40,6 +44,11 @@ pub const Sections = struct { abbrev: []u8, info: []u8, line: []u8 };
 const tag_compile_unit: u8 = 0x11;
 const tag_subprogram: u8 = 0x2e;
 const tag_base_type: u8 = 0x24;
+const tag_pointer_type: u8 = 0x0f;
+const tag_structure_type: u8 = 0x13;
+const tag_member: u8 = 0x0d;
+const tag_array_type: u8 = 0x01;
+const tag_subrange_type: u8 = 0x21;
 const tag_formal_parameter: u8 = 0x05;
 const tag_variable: u8 = 0x34;
 const at_name: u8 = 0x03;
@@ -48,6 +57,8 @@ const at_encoding: u8 = 0x3e;
 const at_type: u8 = 0x49;
 const at_location: u8 = 0x02;
 const at_frame_base: u8 = 0x40;
+const at_data_member_location: u8 = 0x38;
+const at_count: u8 = 0x37;
 const at_stmt_list: u8 = 0x10;
 const at_low_pc: u8 = 0x11;
 const at_high_pc: u8 = 0x12;
@@ -177,6 +188,35 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     try attr(&abbrev, a, at_type, form_ref4);
     try attr(&abbrev, a, at_location, form_exprloc);
     try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 7); // 指针
+    try uleb(&abbrev, a, tag_pointer_type);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_byte_size, form_udata);
+    try attr(&abbrev, a, at_type, form_ref4);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 8); // 结构体（有子项：成员）
+    try uleb(&abbrev, a, tag_structure_type);
+    try b(&abbrev, a, 1);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_byte_size, form_udata);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 9); // 成员
+    try uleb(&abbrev, a, tag_member);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_type, form_ref4);
+    try attr(&abbrev, a, at_data_member_location, form_udata);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 10); // 数组（有子项：范围）
+    try uleb(&abbrev, a, tag_array_type);
+    try b(&abbrev, a, 1);
+    try attr(&abbrev, a, at_type, form_ref4);
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 11); // 数组的范围
+    try uleb(&abbrev, a, tag_subrange_type);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_count, form_udata);
+    try attr(&abbrev, a, 0, 0);
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -204,15 +244,22 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     try u64le(&info, a, lo);
     try u64le(&info, a, hi - lo);
     // 基本类型放在最前面：变量的类型引用是从单元开头算的偏移（info 缓冲区从单元头开始，位置就是偏移）
+    // 类型之间会互相引用（指针指着后面的类型、结构体里有指向自己的指针）：先量一遍每个类型占多少字节（引用都是固定的 4 字节）得到偏移，再真的写
+    const unit_head = info.items.len as u32;
     var type_at: List(u32) = .{};
     defer type_at.deinit(a);
-    for (u.types) |ty| {
-        type_at.push(a, info.items.len as u32) catch return error.out_of_memory;
-        try uleb(&info, a, 3);
-        try cstr(&info, a, ty.name);
-        try uleb(&info, a, ty.size);
-        try uleb(&info, a, ty.encoding);
+    for (0..u.types.len) |_| type_at.push(a, 0) catch return error.out_of_memory;
+    var tb: List(u8) = .{};
+    defer tb.deinit(a);
+    var pass: u32 = 0;
+    while (pass < 2) : (pass += 1) {
+        tb.clear();
+        for (u.types, 0..) |ty, i| {
+            type_at.items[i] = unit_head + (tb.items.len as u32);
+            try write_type(&tb, a, ty, type_at.items);
+        }
     }
+    info.append_slice(a, tb.items) catch return error.out_of_memory;
     for (u.funcs) |f| {
         try uleb(&info, a, if (f.vars.len == 0) 2 else 4);
         try cstr(&info, a, f.name);
@@ -243,6 +290,45 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     errdefer line.deinit(a);
     try line_program(&line, a, u);
     return .{ .abbrev = abbrev.to_owned_slice(a) catch return error.out_of_memory, .info = info.to_owned_slice(a) catch return error.out_of_memory, .line = line.to_owned_slice(a) catch return error.out_of_memory };
+}
+
+fn type_ref(refs: []const u32, i: u32) u32 {
+    return if (i < refs.len) refs[i] else 0;
+}
+
+fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error!void {
+    switch (ty.kind) {
+        .base => {
+            try uleb(o, a, 3);
+            try cstr(o, a, ty.name);
+            try uleb(o, a, ty.size);
+            try uleb(o, a, ty.encoding);
+        },
+        .pointer => {
+            try uleb(o, a, 7);
+            try uleb(o, a, 8);
+            try u32le(o, a, type_ref(refs, ty.target));
+        },
+        .structure => {
+            try uleb(o, a, 8);
+            try cstr(o, a, ty.name);
+            try uleb(o, a, ty.size);
+            for (ty.members) |m| {
+                try uleb(o, a, 9);
+                try cstr(o, a, m.name);
+                try u32le(o, a, type_ref(refs, m.type_index));
+                try uleb(o, a, m.offset);
+            }
+            try b(o, a, 0);
+        },
+        .array => {
+            try uleb(o, a, 10);
+            try u32le(o, a, type_ref(refs, ty.target));
+            try uleb(o, a, 11);
+            try uleb(o, a, ty.count);
+            try b(o, a, 0);
+        },
+    }
 }
 
 fn patch32(buf: []u8, at: usize, v: u32) void {
@@ -389,8 +475,17 @@ import .frame.{Frame};
 const sample_vars = [_]Var{
     .{ .name = "argc", .type_index = 0, .frame_offset = -20, .is_param = true },
     .{ .name = "total", .type_index = 1, .frame_offset = -32 },
+    .{ .name = "head", .type_index = 3, .frame_offset = -40 },
+    .{ .name = "grid", .type_index = 4, .frame_offset = -56 },
 };
-const sample_types = [_]BaseType{ .{ .name = "i32", .size = 4, .encoding = enc_signed }, .{ .name = "f64", .size = 8, .encoding = enc_float } };
+const sample_members = [_]Member{ .{ .name = "x", .type_index = 0, .offset = 0 }, .{ .name = "next", .type_index = 3, .offset = 8 } };
+const sample_types = [_]Type{
+    .{ .name = "i32", .size = 4, .encoding = enc_signed },
+    .{ .name = "f64", .size = 8, .encoding = enc_float },
+    .{ .kind = .structure, .name = "Node", .size = 16, .members = &sample_members },
+    .{ .kind = .pointer, .target = 2 }, // *Node：结构体里的 next 指向它（向后的引用）
+    .{ .kind = .array, .target = 0, .count = 4 }, // [4]i32
+};
 
 fn sample() Unit {
     const F = struct {
