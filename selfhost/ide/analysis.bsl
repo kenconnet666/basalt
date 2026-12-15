@@ -91,7 +91,7 @@ pub const Analysis = struct {
     tt: types.TypeTable,
     w: World,
     index: CodeIndex,
-    reader: ?load.CReader = null,
+    reader: load.CReader = undefined,
     path: []const u8, // 入口（调用的人给的写法）
     loaded: bool = false,
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
@@ -107,12 +107,12 @@ pub const Analysis = struct {
         // 是在这个目标上被变体盖住的默认那份（Windows 上的 roots_system.bsl）时换一个用它的目标
         const base = load.package_target(al, path) orelse platform.host;
         const target = load.target_of_file(al, path, base);
-        if (build.find_toolchain(al)) |tc| self.reader = .{ .root = tc.root, .clang_exe = tc.clang, .triple = c_str(target.triple()) };
+        self.reader = build.c_reader(target);
         const p = &self.prog;
         p.tests = true; // test / bench / fuzz 块也查
         p.target = target;
         p.overlay = overlay;
-        if (self.reader) |*r| p.c_reader = r;
+        p.c_reader = &self.reader;
         self.w = .{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = true, .index = if (probe == null) &self.index else null, .probe, .target } };
         self.loaded = p.load(self.path); // 装模块记着入口的写法（disk）：给它分析自己的那份
         p.overlay = null; // overlay 归 Session：之后不再读
@@ -128,7 +128,7 @@ pub const Analysis = struct {
 
     pub fn destroy(self: *Analysis) void {
         const gpa = self.gpa;
-        if (self.reader) |*r| r.deinit();
+        self.reader.deinit();
         self.tt.deinit();
         self.prog.deinit();
         self.arena.deinit();
@@ -188,12 +188,6 @@ pub const Analysis = struct {
         return s.unit < self.prog.units.items.len;
     }
 };
-
-fn c_str(p: [*:0]const u8) []const u8 {
-    var n: usize = 0;
-    while (p[n] != 0) n += 1;
-    return p[0..n];
-}
 
 // ---------------------------------------------------------------- 诊断
 

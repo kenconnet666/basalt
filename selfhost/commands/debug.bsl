@@ -8,7 +8,6 @@ import std.core.collections.{List};
 import std.diag.log;
 import std.diag.debugger;
 import std.diag.debugger_cli.{Cli};
-import ..driver.build;
 import ..codegen.toolchain;
 
 pub const supported = (builtin.arch == "x86_64" and (builtin.os == .windows or builtin.os == .linux)) or (builtin.os == .macos and builtin.arch == "aarch64");
@@ -53,14 +52,18 @@ fn lldb_run(a: mem.Allocator, exe: []const u8, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tc = build.find_toolchain(al) orelse {
-        log.err("can't find the toolchain (lldb)");
+    const dir = toolchain.install_dir(al);
+    const lldb = toolchain.lldb(al, dir, false) orelse {
+        log.err("can't find lldb in the toolchain");
         return 1;
     };
-    const lldb = toolchain.lldb(al, tc, false);
     var argv: List([]const u8) = .{};
     defer argv.deinit(al);
-    argv.append_slice(al, &.{ lldb, "-o", fmt.alloc_print(al, $"command script import \"{tc.runtime}/basalt_lldb.py\"").!, "--", exe }).!;
+    argv.push(al, lldb).!;
+    if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| {
+        argv.append_slice(al, &.{ "-o", fmt.alloc_print(al, $"command script import \"{rt}/basalt_lldb.py\"").! }).!;
+    }
+    argv.append_slice(al, &.{ "--", exe }).!;
     argv.append_slice(al, args).!;
     var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
         log.err($"running {lldb} failed");

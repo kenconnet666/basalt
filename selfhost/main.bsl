@@ -188,20 +188,16 @@ fn env_cmd(a: mem.Allocator) u8 {
     out.append_slice(al, "{\n").!;
     json_field(al, &out, "exe", exe, false);
     if (debugger.supported) json_field(al, &out, "dap", exe, false);
-    json_field(al, &out, "target", c.span(platform.host.triple()), false);
-    const tc = build.find_toolchain(al);
-    if (tc) |t| {
-        json_field(al, &out, "runtime", t.runtime, false);
-        json_field(al, &out, "lldb_formatters", fmt.alloc_print(al, $"{t.runtime}/basalt_lldb.py").!, false);
-        json_field(al, &out, "clang", t.clang, false);
-        json_field(al, &out, "lldb", toolchain.lldb(al, t, false), false);
-        json_field(al, &out, "lldb_dap", toolchain.lldb(al, t, true), true);
-    } else {
-        json_field(al, &out, "error", "can't find the toolchain (clang) or runtime/basalt_rt.c", true);
-    }
+    const dir = toolchain.install_dir(al);
+    if (toolchain.runtime_dir(al, dir, "basalt_rt.c")) |rt| json_field(al, &out, "runtime", rt, false);
+    if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| json_field(al, &out, "lldb_formatters", io.path.join(al, rt, "basalt_lldb.py").!, false);
+    if (toolchain.binary(al, dir, "clang")) |cc| json_field(al, &out, "clang", cc.path, false);
+    if (toolchain.lldb(al, dir, false)) |path| json_field(al, &out, "lldb", path, false);
+    if (toolchain.lldb(al, dir, true)) |path| json_field(al, &out, "lldb_dap", path, false);
+    json_field(al, &out, "target", c.span(platform.host.triple()), true);
     out.append_slice(al, "}\n").!;
     io.print(out.items);
-    return if (tc != null) 0 else 1;
+    return 0;
 }
 
 // "名字": "路径"（本机的分隔符、按 JSON 转义）
@@ -414,17 +410,17 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             return workspace.run(a, what, file, ms, rest, opts);
         }
     }
-    {
-        var arena = mem.Arena.init(a);
-        defer arena.deinit();
-        build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
-    }
     if (what == "debug") {
         if (debug_opts.lldb and debug_opts.batch) {
             log.err("--batch requires the native debugger");
             return 2;
         }
         if (debug_opts.existing) return debugger.run(a, file, pass.items, debug_opts);
+    }
+    if (what != "check" and what != "build") {
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        build.add_toolchain_to_path(arena.allocator()); // 跑起来的程序找得到 llvm-symbolizer、编译器的库
     }
     if (opts.hot) return hot.run(a, file, opts, pass.items); // 按函数打补丁的热重载会话
     if (opts.pgo_gen and (opts.coverage or opts.pgo_use.len != 0)) { // 都是 profile 运行时的计数，一次只插一种

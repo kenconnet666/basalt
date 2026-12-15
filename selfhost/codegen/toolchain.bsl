@@ -25,20 +25,35 @@ pub const Toolchain = struct {
     lld: ?[]const u8 = null, // 链接时换成这个 ld.lld（安卓：NDK 的 clang 当驱动，链接器用我们的——release 档的目标文件是新版 LLVM 的位码）
 };
 
-// dir：编译器（或者它的库）所在的目录。都从 a 分配（用 arena）
-pub fn find(a: mem.Allocator, dir0: []const u8) ?Toolchain {
+// 只发现调用方实际需要的程序。缺少 C 运行时源码不能挡住读头、检查和调试已有程序。
+pub const Tool = struct { path: []const u8, root: []const u8 };
+
+pub fn install_dir(a: mem.Allocator) []const u8 {
+    if (compiler_dir(a)) |d| return d;
+    const exe = (process.exe_path(a) catch null) orelse return "";
+    return io.path.parent(exe);
+}
+
+pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
     const dir = io.path.normalize(a, dir0).!;
-    const runtime = runtime_dir(a, dir) orelse return null;
     const name = if (builtin.os == .windows) llvm_mingw else if (builtin.os == .macos) llvm_macos else llvm_linux;
     // 编译器旁边的、BASALT_TOOLCHAIN_DIR、用户的数据目录里的（tools/toolchain.ps1 / .sh 装的地方）
     var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
     if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain").!;
     for (bases) |b| {
         const base = b orelse continue;
-        const clang = fmt.alloc_print(a, $"{base}/{name}/bin/clang{io.path.exe_suffix}").!;
-        if (io.exists(io.blocking(), clang)) return .{ .clang, .runtime, .root = base };
+        if (base.len == 0) continue;
+        const path = fmt.alloc_print(a, $"{base}/{name}/bin/{tool}{io.path.exe_suffix}").!;
+        if (io.exists(io.blocking(), path)) return .{ .path, .root = base };
     }
     return null;
+}
+
+// JIT 运行时和完整工具链测试需要两部分。
+pub fn find(a: mem.Allocator, dir: []const u8) ?Toolchain {
+    const cc = binary(a, dir, "clang") orelse return null;
+    const runtime = runtime_dir(a, dir, "basalt_rt.c") orelse return null;
+    return .{ .clang = cc.path, .root = cc.root, .runtime };
 }
 
 // 全局的缓存目录（所有项目共用的东西：运行时的 C 编出来的目标文件）：BASALT_CACHE 指定的，不然是用户的缓存目录（io.path.app_dir）；
@@ -56,31 +71,34 @@ pub fn compiler_dir(a: mem.Allocator) ?[]const u8 {
     return io.path.parent(lib);
 }
 
-fn runtime_dir(a: mem.Allocator, start: []const u8) ?[]const u8 {
+pub fn runtime_dir(a: mem.Allocator, start: []const u8, marker: []const u8) ?[]const u8 {
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
         const d = fmt.alloc_print(a, $"{home}/runtime").!;
-        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/basalt_rt.c").!)) return d;
+        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/{marker}").!)) return d;
     }
-    var dir = start;
+    var dir: []const u8 = io.path.normalize(a, start).!;
     var hops: u32 = 0;
     while (hops < 16) : (hops += 1) {
         const d = fmt.alloc_print(a, $"{dir}/runtime").!;
-        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/basalt_rt.c").!)) return d;
-        dir = io.path.normalize(a, fmt.alloc_print(a, $"{dir}/..").!).!;
+        if (io.exists(io.blocking(), fmt.alloc_print(a, $"{d}/{marker}").!)) return d;
+        const up = io.path.parent(dir);
+        if (up.len == 0 or up == dir) break;
+        dir = up;
     }
     return null;
 }
 
 // 调试器（dap：lldb-dap）：macOS 上用 Xcode 命令行工具里苹果的（xcrun -f）——LLVM 官方包的 lldb 没带 Python，
 // basalt 的格式化器（runtime/basalt_lldb.py）载不进去；它的 debugserver 也没签名（2026-12-13 的 CI）。别的系统、找不到时用工具链里的。从 a 分配
-pub fn lldb(a: mem.Allocator, tc: Toolchain, dap: bool) []const u8 {
+pub fn lldb(a: mem.Allocator, dir: []const u8, dap: bool) ?[]const u8 {
     const name = if (dap) "lldb-dap" else "lldb";
     if (builtin.os == .macos) {
         if (process.run(io.blocking(), a, .{ .argv = &.{ "xcrun", "-f", name }, .stdout = .pipe, .stderr = .pipe })) |res| {
             if (res.code == 0 and res.stdout.trim().len != 0) return res.stdout.trim();
         } else |_| {}
     }
-    return fmt.alloc_print(a, $"{io.path.parent(tc.clang)}/{name}{io.path.exe_suffix}").!;
+    const found = binary(a, dir, name) orelse return null;
+    return found.path;
 }
 
 // macOS 的 SDK（系统的头文件、libSystem 的 .tbd）：苹果不许随我们的工具链分发，用 Xcode 命令行工具装的（SDKROOT，不然问 xcrun）。

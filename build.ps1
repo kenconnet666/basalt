@@ -92,6 +92,9 @@ if ($Test) {
         & $Exe check --deny-warnings
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'check the workspace'
+        python (Join-Path $PSScriptRoot 'tools\check_components.py') $Core
+        if ($LASTEXITCODE) { $Failed = 1 }
+        Step 'check isolated components'
         & $Exe fmt --check # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'fmt --check'

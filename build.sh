@@ -62,6 +62,8 @@ if [ "$test" = 1 ]; then
         step "test-cases"
         "./build/$preset/basalt" check --deny-warnings || fail check $? # 工作区的成员（std/ 下的官方包、selfhost）都查一遍、不许有警告，再跑它们自己的测试
         step "check the workspace"
+        python3 tools/check_components.py "./build/$preset/basalt-core" || fail "check isolated components" $?
+        step "check isolated components"
         "./build/$preset/basalt" fmt --check || fail "fmt --check" $? # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
         step "fmt --check"
         if ! "./build/$preset/basalt" test | grep -v '^ok '; then # pipefail：测试没过时整条是失败

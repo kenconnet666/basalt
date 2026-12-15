@@ -185,7 +185,7 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.package_target) {
         if (load.package_target(a, input)) |t| opts.target = t;
     }
-    var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a) };
+    var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = c_reader(opts.target) };
     defer b.deinit();
     if (!b.prepare() or !b.load_and_check()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
@@ -217,8 +217,7 @@ const Builder = struct {
     fuzzing: bool = false,
     tc: toolchain.Toolchain = undefined,
     cpu: platform.Cpu = undefined,
-    reader: load.CReader = undefined,
-    reader_ok: bool = false,
+    reader: load.CReader,
     trace_lib: ?emit.Llvm = null, // --time-trace：记时间的是 LLVM（不放：同以前，载了就留着）
     tr: Trace = .{},
     // load_and_check
@@ -272,38 +271,19 @@ const Builder = struct {
         if (self.tt_ok) self.tt.deinit();
         self.p.deinit();
         if (self.tr.ext) |x| write_trace(self.al(), x, self.opts.out_dir);
-        if (self.reader_ok) self.reader.deinit();
+        self.reader.deinit();
         self.arena.deinit();
     }
 
-    // 工具链（安卓换成 NDK 的 clang）、--cpu 的档、读 C 头文件的；--time-trace 先载 LLVM、这个线程开始记
+    // 先准备目标和延迟初始化的 C 头读取器。显式的 --time-trace 才在这里开始 LLVM 计时。
     fn prepare(self: *Builder) bool {
-        const al = self.al();
         self.fuzzing = self.opts.fuzz != null;
         if (self.fuzzing) self.opts.sanitize = 1; // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）
-        self.tc = find_toolchain(al) orelse {
-            io.eprintln("error: can't find the toolchain (clang) or runtime/basalt_rt.c; run tools/toolchain.ps1 (Windows) or tools/toolchain.sh (Linux)");
+        self.cpu = resolve_cpu(self.a, self.opts) orelse return false;
+        if (self.opts.time_trace) self.trace_lib = emit.Llvm.open(self.a) catch |err| {
+            io.eprintln($"error: --time-trace needs LLVM: {emit.failure_text(self.a, err)}");
             return false;
         };
-        var reader_flags: []const []const u8 = &.{};
-        const own_clang = self.tc.clang;
-        if (self.opts.target.os == .android) {
-            // 编 C、链接的驱动换成 NDK 的 clang（Bionic 的 sysroot、安卓版的 compiler-rt 在它那里），链接器照旧用我们的 ld.lld
-            // （NDK 的 lld 版本旧，读不了我们 release 档出的位码）；读 C 头文件照旧用我们的 libclang（内建的头文件和它是一套），系统头文件从 NDK 的 sysroot 拿
-            const ndk_clang = android_clang(al) orelse {
-                io.eprintln("error: building for Android needs the Android NDK: set ANDROID_NDK_HOME to it");
-                return false;
-            };
-            self.tc.lld = io.path.sibling(al, own_clang, fmt.alloc_print(al, $"ld.lld{io.path.exe_suffix}").!).!;
-            const flags = mem.alloc(al, []const u8, 1).!;
-            flags[0] = fmt.alloc_print(al, $"--sysroot={io.path.sibling(al, ndk_clang, "../sysroot").!}").!;
-            reader_flags = flags;
-            self.tc.clang = ndk_clang;
-        }
-        self.cpu = resolve_cpu(self.a, self.opts) orelse return false;
-        self.reader = load.CReader{ .root = self.tc.root, .clang_exe = own_clang, .triple = c.span(self.opts.target.triple()), .flags = reader_flags };
-        self.reader_ok = true;
-        if (self.opts.time_trace) self.trace_lib = emit.Llvm.open(self.a) catch null;
         self.tr = .{ .ext = if (self.trace_lib) |*x| &x.ext else null };
         if (self.tr.ext) |x| _ = x.time_trace_begin(500, "basalt"); // 只记超过 0.5 ms 的段
         return true;
@@ -434,13 +414,15 @@ const Builder = struct {
                 if (!p.packages.items[u.package].external and !u.is_c) _ = self.remarks.keep.put(al, u.key).!;
             }
         }
+        if (opts.compile_only or opts.dump_ir or opts.objects_to.len != 0 or opts.target.is_gpu()) return true;
+        self.tc = link_toolchain(al, opts) orelse return false;
+        if (opts.patch.len != 0) return true;
         // 运行时的 C 源文件在另一个线程上和各模块同时编（要链接的构建才要）
         const rt_dir = fmt.alloc_print(al, $"{self.cache_root}/{self.plat}rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
         io.blocking().make_path(rt_dir) catch {};
         self.rt = RuntimeJob{ .arena = mem.Arena.init(self.a), .tc = self.tc, .t = opts.target, .cpu = self.cpu, .dir = rt_dir, .sanitize = opts.sanitize, .hot = opts.hot };
         self.rt_ok = true;
-        const links = !opts.compile_only and !opts.dump_ir and opts.objects_to.len == 0 and opts.patch.len == 0 and !opts.target.is_gpu(); // GPU：没有运行时
-        self.rt_thread = if (links) (thread.spawn(self.a, .{ .name = "runtime" }, RuntimeJob.run, .{&self.rt}) catch null) else null;
+        if (!opts.target.is_bare()) self.rt_thread = thread.spawn(self.a, .{ .name = "runtime" }, RuntimeJob.run, .{&self.rt}) catch null;
         return true;
     }
 
@@ -1863,18 +1845,14 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const tc = find_toolchain(al) orelse {
-        io.eprintln("error: can't find the toolchain (clang)");
-        return 1;
-    };
-    var reader = load.CReader{ .root = tc.root, .clang_exe = tc.clang, .triple = c.span(platform.host.triple()) };
+    var reader = c_reader(platform.host);
     defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();
     p.c_reader = &reader;
     const loaded = p.load(input);
     for (p.diags.items) |d| print_load_diag(al, d, false);
-    if (!loaded) {
+    if (!loaded or p.diags.items.len != 0) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
         return 1;
     }
@@ -1895,8 +1873,8 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
     const exe = (process.exe_path(al) catch null) orelse "";
     const lib = io.path.sibling(al, exe, platform.host.basalt_lib()).!;
     if (io.exists(io.blocking(), lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
-    const tc = find_toolchain(al) orelse return;
-    const bin = io.path.parent(tc.clang);
+    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") orelse return;
+    const bin = io.path.parent(cc.path);
     const cur = (process.env_var(al, "PATH") catch null) orelse "";
     var it = cur.split(io.path.list_sep);
     while (it.next()) |part| {
@@ -1906,10 +1884,47 @@ pub fn add_toolchain_to_path(al: mem.Allocator) void {
     process.set_env("PATH", next) catch {};
 }
 
-// 工具链：先按 BASALT_LIB（编译器的库）所在的地方找，再按这个程序所在的地方找
-pub fn find_toolchain(al: mem.Allocator) ?toolchain.Toolchain {
-    const exe = (process.exe_path(al) catch null) orelse "";
-    return toolchain.find(al, toolchain.compiler_dir(al) orelse io.path.parent(exe));
+// 纯 Basalt 检查和编辑器分析只保存目标。遇到第一个实际的 C 模块时才找 clang 和 sysroot。
+pub fn c_reader(t: platform.Target) load.CReader {
+    return .{ .triple = c.span(t.triple()), .target = t, .configure = configure_headers };
+}
+
+fn configure_headers(r: *load.CReader, al: mem.Allocator) ?[]const u8 {
+    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") orelse return "reading C headers needs the clang toolchain (set BASALT_TOOLCHAIN_DIR)";
+    r.root = cc.root;
+    r.clang_exe = cc.path;
+    if (r.target.os == .android) {
+        const ndk = android_clang(al) orelse return "reading Android C headers needs the Android NDK (set ANDROID_NDK_HOME)";
+        const flags = mem.alloc(al, []const u8, 1).!;
+        flags[0] = fmt.alloc_print(al, $"--sysroot={io.path.sibling(al, ndk, "../sysroot").!}").!;
+        r.flags = flags;
+    }
+    return null;
+}
+
+// 链接才需要驱动。裸机有自己的运行时，热补丁复用已运行程序的符号。
+fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
+    const dir = toolchain.install_dir(al);
+    const cc = toolchain.binary(al, dir, "clang") orelse {
+        io.eprintln("error: linking needs the clang toolchain (set BASALT_TOOLCHAIN_DIR or run tools/toolchain.ps1 or tools/toolchain.sh)");
+        return null;
+    };
+    var tc = toolchain.Toolchain{ .clang = cc.path, .root = cc.root, .runtime = "" };
+    if ((!opts.target.is_bare() and opts.patch.len == 0) or opts.profile) {
+        tc.runtime = toolchain.runtime_dir(al, dir, "basalt_rt.c") orelse {
+            io.eprintln("error: linking a hosted program needs runtime/basalt_rt.c (set BASALT_HOME)");
+            return null;
+        };
+    }
+    if (opts.target.os == .android) {
+        // NDK 的 clang 提供 Bionic 的 sysroot 和 compiler-rt，位码仍用配套的 ld.lld 链。
+        tc.clang = android_clang(al) orelse {
+            io.eprintln("error: linking for Android needs the Android NDK (set ANDROID_NDK_HOME)");
+            return null;
+        };
+        tc.lld = io.path.sibling(al, cc.path, fmt.alloc_print(al, $"ld.lld{io.path.exe_suffix}").!).!;
+    }
+    return tc;
 }
 
 // ---------------------------------------------------------------- 诊断

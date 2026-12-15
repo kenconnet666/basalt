@@ -246,7 +246,7 @@ bench "解析一万个数" {
 | `basalt lsp` | 语言服务器（常驻进程的一部分，daemon.md 第 1.3 节） |
 | `basalt mcp` | 给 AI 代理的 MCP：检查、按行看类型、按名字和行找声明 / 引用、改名、编译 / 运行 / 测试（daemon.md 第 1.3 节） |
 | `basalt dap` | 在标准输入输出上提供自研调试适配器（Windows / Linux x86_64、macOS ARM64）。`launch.program` 指向已有的可执行文件，VS Code 和 CLion 的 basalt 插件会先编译 `.bsl`。程序输出经 `output` 事件返回，程序不能从协议管道读输入。 |
-| `basalt env` | 自研适配器可用时 `dap` 是编译器本体的路径，传入 `dap` 子命令启动。工具链的各个路径（JSON，同 `zig env`）：clang、lldb、lldb-dap、运行时目录、lldb 的格式化器；编辑器插件从这里拿调试器 |
+| `basalt env` | 自研适配器可用时 `dap` 是编译器本体的路径，传入 `dap` 子命令启动。输出 JSON，clang、lldb、lldb-dap、运行时目录和 LLDB 格式化器各自探测，缺的字段省略。组件不全时仍返回可用的路径和宿主目标 |
 
 命令行连常驻进程（用户 2026-12-09 定，[daemon.md](daemon.md)），由它来编、跑测试、打包；它没在跑时命令行在自己的进程里一次性跑同一套流程（CI、干净构建走这条），结果一样。流程：
 
@@ -407,6 +407,18 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
   多花一分多钟，所以只在打发布的包、换种子以前用，日常的构建不用（自己定的）。
 
 ## 5. 工具链
+
+各命令按实际工作选择组件。默认的 `check`、格式化和编辑器语义分析能在只有编译器和所用标准库的目录中运行。系统动态库和 Windows 启动时预载的 mimalloc 仍随程序提供。
+
+| 操作 | 何时需要额外组件 |
+|---|---|
+| 纯 Basalt 检查、手写 `extern fn` / `export fn` | 不要求 clang、LLVM 或 C 运行时源码。指定 `--cpu=native` 或 `--time-trace` 时需 LLVM |
+| 导入 C 头模块 | 首次真实导入时查找配套 clang 与 libclang，Android 同时需要 NDK 的 sysroot。缺组件报 C001 |
+| `build --objects`、`dump llvm` | 目标文件和 IR 需要 LLVM 与适配库，无需链接驱动或 `basalt_rt.c` |
+| 链接程序 | 需 clang 驱动。宿主程序还要运行时源码，裸机用目标自己的启动代码，热补丁复用主程序符号 |
+| `debug --exe` | 自研调试器直接读取已有程序的符号，macOS 还用 Xcode debugserver。显式 `--lldb` 单独找 LLDB，有格式化脚本时才导入 |
+
+`tools/check_components.py` 在独立目录和空缓存中逐步提供这些组件，随完整本地 CI 执行。
 
 - 装一份 basalt 就能编（用户 2026-12-08 定的目标）；工具链都打包现成的发布版，不从源码编（用户 2026-12-09 定）：
   - **Windows 只用 llvm-mingw**（用户 2026-12-09 定，唯一的目标，不做 MSVC 目标）：clang、lld、libc++、mingw-w64 的头文件和 UCRT 的导入库，全部能再分发；

@@ -67,8 +67,11 @@ pub const CConfig = struct {
 
 // 读 C 头文件要的（驱动给：工具链、目标）。libclang 第一次用到时才载（几十 MB，不读 C 头文件的程序不付这个代价）
 pub const CReader = struct {
-    root: []const u8, // 工具链的目录（libclang 在它下面）
-    clang_exe: []const u8,
+    target: platform.Target,
+    configure: *fn (*CReader, mem.Allocator) ?[]const u8,
+    failure: ?[]const u8 = null,
+    root: []const u8 = "", // 工具链的目录（libclang 在它下面）
+    clang_exe: []const u8 = "",
     triple: []const u8,
     flags: []const []const u8 = &.{}, // 每次读头文件都加的（安卓：--sysroot= NDK 的 sysroot）
     lib: ?clang.Clang = null,
@@ -77,7 +80,8 @@ pub const CReader = struct {
     pub fn api(self: *CReader, a: mem.Allocator) ?*const clang.Api {
         if (!self.tried) {
             self.tried = true;
-            self.lib = clang.Clang.open(a, self.root);
+            self.failure = self.configure(self, a);
+            if (self.failure == null) self.lib = clang.Clang.open(a, self.root);
         }
         if (self.lib) |*l| return &l.api;
         return null;
@@ -1234,7 +1238,7 @@ pub const Program = struct {
             return no_unit;
         };
         const lib_api = r.api(a) orelse {
-            self.err_at("C001", span, "reading C headers needs libclang from the toolchain (tools/toolchain.ps1 -Sdk on Windows, tools/toolchain.sh on Linux)");
+            self.err_at("C001", span, r.failure orelse "reading C headers needs libclang from the toolchain (tools/toolchain.ps1 -Sdk on Windows, tools/toolchain.sh on Linux)");
             return no_unit;
         };
         var flags: List([]const u8) = .{};
