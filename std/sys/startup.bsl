@@ -71,7 +71,9 @@ export fn bs_thread_init() void {
             pages.release_stack(p, bytes);
             return;
         }
-        previous_stack = if (enabled) current else SignalStack{ .flags = disabled };
+        // Darwin 的 UNIX2003 接口在 SS_DISABLE 时也会检查最小长度，沿用刚安装的栈大小。
+        // 有原栈时必须恢复它本身的地址与大小。
+        previous_stack = if (enabled) current else SignalStack{ .flags = disabled, .size = bytes };
         owned_stack = next;
     }
 }
