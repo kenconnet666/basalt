@@ -941,6 +941,12 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.on_module) |h| {
         if (!h.f(h.ctx, unit, work.l, m)) return ""; // 这个模块不出目标文件
     }
+    if (!work.thin and (opts.target.os == .linux or opts.target.os == .android)) {
+        target.elf_init_arrays(api, m) catch {
+            io.eprintln($"error: {path}: emitting ELF initialization arrays failed");
+            return null;
+        };
+    }
     if (opts.emit_llvm) write_ll(a, api, m, obj);
     // ThinLTO：“目标文件”是带摘要的 bitcode，后端在链接时（lld）
     work.tr.begin(al, "emit object", "");

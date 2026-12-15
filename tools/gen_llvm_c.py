@@ -229,7 +229,7 @@ def main():
         # 找东西、走链表的（LLVMGetNamedFunction、LLVMGetNextInstruction、LLVMIsAInstruction、LLVMGetBasicBlockTerminator……）可能给空：
         # 返回可空的；别的（LLVMGetParam、LLVMGetPoison、LLVMBuildAdd……）不会给空
         maybe_null = re.match(r"LLVM(Orc\w*?)?(IsA|Lookup|GetFirst|GetLast|GetNext|GetPrevious|GetNamed|GetBasicBlockTerminator|GetInsertBlock"
-                              r"|GetMetadata|GetInitializer|GetSubprogram|GetCurrentDebugLocation|GetPersonalityFn|GetEntryBasicBlock"
+                              r"|GetMetadata|GetInitializer|GetComdat|GetSubprogram|GetCurrentDebugLocation|GetPersonalityFn|GetEntryBasicBlock"
                               r"|GetBasicBlockParent|GetInstructionParent|GetNormalDest|GetUnwindDest|GetParentCatchSwitch|GetElementType"
                               r"|GetErrorTypeId|GetStringAttributeAtIndex|GetEnumAttributeAtIndex|GetCallSiteStringAttribute|GetCallSiteEnumAttribute|GetSourceFileName|GetTarget\b|GetTargetFromName|GetDefaultTargetTriple|GetHostCPU)", name) is not None
         rt = ctype(ret, True, nullable=maybe_null)

@@ -2,8 +2,7 @@
 目标机器、优化管线、出目标文件（照 C++ 的 compiler/codegen/target.cpp；做法和数字见 docs/daemon.md 第 2.2 节）。
 目标按 selfhost/platform.bsl 的 Target（三元组、CPU 的基线）：默认是宿主，`--target=` 交叉编译。
 管线经 llvm-c 的 LLVMRunPasses 按文字给：debug 档也跑 O0 的管线（AlwaysInliner、协程的 pass 在里面），最后再去一次没人用的内部函数。
-llvm-c 没有的（TargetOptions 的 FunctionSections / DataSections / UseInitArray、优化备注的位置、消毒器、覆盖率的降级）归 C++ 的薄层，
-做到链接、驱动那一步再补（docs/plan.md 的自举一行）。
+ELF 的启动和退出记录在出目标文件前由 Basalt 降级。插桩、优化备注和覆盖率中 llvm-c 缺少的接口仍经 native。
 *//
 
 import std.core.c;
@@ -225,6 +224,39 @@ fn instructions(api: *const llvm.Api, f: *llvm.Value) u32 {
     return n;
 }
 
+// LLVM C 接口没有 UseInitArray，默认生成的 .ctors / .dtors 在当前 ELF 启动链里不会执行。
+// 优化和插桩结束后、直接出目标文件之前，按系统 ABI 发出注册表。保留优先级和关联的 COMDAT，
+// 同一插桩函数在多个编译单元里的记录必须一起去重。ThinLTO 的位码留给链接器处理。
+pub fn elf_init_arrays(api: *const llvm.Api, m: *llvm.Module) Error!void {
+    try init_array(api, m, "llvm.global_ctors", ".init_array");
+    try init_array(api, m, "llvm.global_dtors", ".fini_array");
+}
+
+fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, section: []const u8) Error!void {
+    const table = api.get_named_global(m, name) orelse return;
+    const entries = api.get_initializer(table) orelse return;
+    const count = api.get_num_operands(entries);
+    for (0 .. count as usize) |i| {
+        const row = api.get_operand(entries, i as u32);
+        const priority = api.const_int_get_z_ext_value(api.get_operand(row, 0));
+        const func = api.get_operand(row, 1);
+        if (api.is_null(func) != 0) continue;
+        const record = api.add_global(m, api.type_of(func), "basalt.init");
+        api.set_initializer(record, func);
+        api.set_linkage(record, .internal);
+        var buf: [48]u8 = undefined;
+        const label = fmt.buf_print(&buf, $"{section}.{priority}\x00") catch return error.emit_failed;
+        api.set_section(record, label.ptr as [*:0]const u8);
+        const key = api.get_operand(row, 2);
+        if (api.is_null(key) == 0) {
+            const kind = api.get_value_kind(key);
+            if (kind != .function and kind != .global_variable) return error.emit_failed;
+            api.set_comdat(record, api.get_comdat(key));
+        }
+    }
+    api.delete_global(table);
+}
+
 // 出目标文件（.o），放进 a 分配的内存
 pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) Error![]u8 {
     var why: ?[*:0]u8 = null;
@@ -248,6 +280,46 @@ pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuf
 import std.core.testing;
 import .emit;
 import ..platform;
+
+import std.diag.sym.elf;
+
+@tag(.serial)
+test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保留去重分组" {
+    const a = testing.allocator();
+    var l = try emit.Llvm.open(a);
+    defer l.deinit();
+    const api = &l.api;
+    init(api);
+    const t = Target{ .arch = .x86_64, .os = .linux };
+    const tm = try machine(api, t, t.cpu(), false);
+    defer api.dispose_target_machine(tm);
+    const ctx = api.context_create();
+    defer api.context_dispose(ctx);
+    const m = api.module_create_with_name_in_context("arrays", ctx);
+    defer api.dispose_module(m);
+    prepare(api, m, tm);
+    // ASan 有全局对象要注销时才生成清理函数。
+    const word = api.int32_type_in_context(ctx);
+    const g = api.add_global(m, word, "data");
+    api.set_initializer(g, api.const_null(word));
+    const f = api.add_function(m, "probe", api.function_type(api.void_type_in_context(ctx), null, 0, 0));
+    const builder = api.create_builder_in_context(ctx);
+    defer api.dispose_builder(builder);
+    api.position_builder_at_end(builder, api.append_basic_block_in_context(ctx, f, "entry"));
+    _ = api.build_ret_void(builder);
+    try optimize(api, m, tm, .{ .release = false, .sanitize = 1, .instrument = l.ext.fuzzer_coverage });
+    try elf_init_arrays(api, m);
+    const ir = api.print_module_to_string(m).?;
+    defer api.dispose_message(ir);
+    try #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null);
+    const obj = try emit_object(api, a, m, tm);
+    defer mem.free(a, obj);
+    const img = try elf.parse(obj);
+    try #expect((try img.section(".init_array.1")).len == 8);
+    try #expect((try img.section(".init_array.2")).len == 8);
+    try #expect((try img.section(".fini_array.1")).len == 8);
+    try #expect((try img.section(".ctors.65533")).len == 0);
+}
 
 @tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：宿主的目标机器、O2 的管线、出目标文件" {

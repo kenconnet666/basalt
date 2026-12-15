@@ -1634,6 +1634,7 @@ void bs_test_free(void *state, uint8_t *p, size_t size, size_t align) { bs_debug
 [[gnu::returns_twice]] int bs_jmp_save(uint64_t buf[BS_JMP_WORDS]);
 [[noreturn]] void bs_jmp_restore(uint64_t buf[BS_JMP_WORDS]);
 static _Thread_local _Alignas(16) uint64_t bs_test_jmp[BS_JMP_WORDS];
+static bool bs_fuzzing; // libFuzzer 接管 abort，记录触发 panic 的输入
 static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试：panic 时跳回 bs_test_call，这个测试算失败、别的照跑
 
 // ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台退出码是 1（用例照它查）。不开 ASan 时没人读它
@@ -1691,6 +1692,7 @@ void bs_panic(const char *msg, const char *file, int line) {
     bs_stop_in_debugger();
     if (bs_test_active) bs_jmp_restore(bs_test_jmp);
     bs_out_dump();
+    if (bs_fuzzing) abort();
     bs_exit_after_panic(101);
 }
 
@@ -1752,6 +1754,7 @@ static uint8_t *bs_read_file(const char *path, size_t *size) {
 // ---------------------------------------------------------------- basalt fuzz（syntax.md 第 18 节）
 
 int bs_fuzz_init(int *argc, char **argv[]) {
+    bs_fuzzing = true;
     bs_rt_init(*argc, *argv);
     bs_test_init(); // 测试和模糊测试共用固定种子
     return 0;
