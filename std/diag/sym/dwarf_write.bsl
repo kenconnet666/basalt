@@ -1,9 +1,7 @@
 //*
-自己写的 DWARF 5 写出（用户 2026-12-15 定“C 层开第一步”：以后用它代替 LLVM 的 DIBuilder，先做成独立的、能验证的库）。
-这一步：一个编译单元（函数的名字、范围、声明位置）+ 行号表 → `.debug_abbrev` / `.debug_info` / `.debug_line` 三个段的字节
-（名字、路径都内联写成 DW_FORM_string，不用 `.debug_str` / `.debug_line_str`，所以没有重定位）；`to_elf` 再把它们包成只有调试段的 ELF 目标文件，
-llvm-dwarfdump --verify、llvm-symbolizer、lldb 都能读。验证：和 dwarf.bsl 的读取互相对（编出来再读回来）、llvm-dwarfdump --verify（见测试和 docs/plan.md）。
-没做（接进编译器以前要补）：类型、变量、形参、内联、词法块、`.debug_aranges`、重定位（接进编译器时地址是链接后才知道的）、32 位目标、DWARF 64。
+DWARF 5 写出。一个编译单元生成 .debug_abbrev、.debug_info 和 .debug_line。
+encode 用已知地址写出，to_elf 可单独封装调试段。encode_relocatable 另外记录需要链接器修正的字段，
+调用方负责目标文件格式、符号和重定位。DWARF 32，地址宽度 8；变量按相对 CFA 的固定偏移描述。
 *//
 
 import std.core.mem;
@@ -138,7 +136,22 @@ fn attr(o: *List(u8), a: mem.Allocator, at: u8, form: u8) Error!void {
 }
 
 // 三个段（调用方用 a 释放每一个）
+// 跨节引用不能只写零。链接多个对象时每个单元的缩写表和行表都会有各自的新起点。
+pub const Fixup = struct {
+    pub const Section = enum { info, line };
+    pub const Target = enum { text, abbrev, line };
+    section: Section,
+    offset: usize,
+    target: Target,
+    addend: u64 = 0,
+};
+
 pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
+    return encode_relocatable(a, u, null);
+}
+
+// fixups 非空时写入 RELA 所用的零占位，把实际节内偏移作为加数交给调用者。
+pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) Error!Sections {
     // 缩写表：1 编译单元（有子项）、2 函数
     var abbrev: List(u8) = .{};
     errdefer abbrev.deinit(a);
@@ -252,14 +265,16 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     try u16le(&info, a, 5); // 版本
     try b(&info, a, 1); // DW_UT_compile
     try b(&info, a, 8); // 地址宽度
+    if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .abbrev }) catch return error.out_of_memory;
     try u32le(&info, a, 0); // 缩写表的偏移
     try uleb(&info, a, 1);
     try cstr(&info, a, u.producer);
     try u16le(&info, a, 0x1d); // DW_LANG_C11：DWARF 5 里还没有 basalt 的编号，借 C 的（调试器不挑）
     try cstr(&info, a, u.name);
     try cstr(&info, a, u.comp_dir);
+    if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .line }) catch return error.out_of_memory;
     try u32le(&info, a, 0); // 行号表在 .debug_line 的开头
-    try u64le(&info, a, lo);
+    try address(&info, a, fixups, .info, lo);
     try u64le(&info, a, hi - lo);
     // 基本类型放在最前面：变量的类型引用是从单元开头算的偏移（info 缓冲区从单元头开始，位置就是偏移）
     // 类型之间会互相引用（指针指着后面的类型、结构体里有指向自己的指针）：先量一遍每个类型占多少字节（引用都是固定的 4 字节）得到偏移，再真的写
@@ -283,7 +298,7 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
         try cstr(&info, a, f.name);
         try uleb(&info, a, f.file);
         try uleb(&info, a, f.line);
-        try u64le(&info, a, f.low);
+        try address(&info, a, fixups, .info, f.low);
         try u64le(&info, a, f.size);
         if (f.vars.len == 0) continue;
         try uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
@@ -306,7 +321,7 @@ pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
 
     var line: List(u8) = .{};
     errdefer line.deinit(a);
-    try line_program(&line, a, u);
+    try line_program(&line, a, u, fixups);
     return .{ .abbrev = abbrev.to_owned_slice(a) catch return error.out_of_memory, .info = info.to_owned_slice(a) catch return error.out_of_memory, .line = line.to_owned_slice(a) catch return error.out_of_memory };
 }
 
@@ -368,8 +383,15 @@ fn patch32(buf: []u8, at: usize, v: u32) void {
     buf[at + 3] = #trunc(u8, v >> 24);
 }
 
-// 行号程序（DWARF 5）：头 + 每个序列：设地址、逐行（前进地址、前进行号、设文件、记一行）、序列结束
-fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit) Error!void {
+fn address(o: *List(u8), a: mem.Allocator, fixups: ?*List(Fixup), section: Fixup.Section, value: u64) Error!void {
+    if (fixups) |list| {
+        list.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value }) catch return error.out_of_memory;
+        try u64le(o, a, 0);
+    } else try u64le(o, a, value);
+}
+
+// 行号程序（DWARF 5）：每个序列设一次地址，后续行和序列结束只记录增量。
+fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) Error!void {
     try u32le(o, a, 0); // 单元长度（回填）
     try u16le(o, a, 5);
     try b(o, a, 8); // 地址宽度
@@ -413,7 +435,7 @@ fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit) Error!void {
             try b(o, a, 0);
             try uleb(o, a, 9);
             try b(o, a, 2); // DW_LNE_set_address
-            try u64le(o, a, r.addr);
+            try address(o, a, fixups, .line, r.addr);
             cur_addr = r.addr;
             in_seq = true;
         } else if (r.addr != cur_addr) {
@@ -555,6 +577,19 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     const a = arena.allocator();
     const u = sample();
     const s = try encode(a, &u);
+    // 把 .text、缩写表、行表都放在偏移零，应用重定位后应该与直接编码逐字节一致。
+    var fixups: List(Fixup) = .{};
+    defer fixups.deinit(a);
+    const obj = try encode_relocatable(a, &u, &fixups);
+    try #expect(fixups.items.len == 6);
+    for (fixups.items) |rel| {
+        const dest = if (rel.section == .line) obj.line else obj.info;
+        if (rel.target == .text) {
+            try #expect(mem.read(u64, dest[rel.offset..].ptr, .little) == 0);
+            mem.write(u64, dest[rel.offset..].ptr, rel.addend, .little);
+        }
+    }
+    try #expect(s.info == obj.info and s.line == obj.line and s.abbrev == obj.abbrev);
     var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line });
     defer d.deinit();
     try expect_frame(a, &d, 0x1000, "app.main", "/proj/main.bsl", 10);
