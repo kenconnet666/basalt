@@ -21,7 +21,7 @@ const TestAllocator = struct {
     }
 };
 
-// 测试分配器：这个测试结束时查有没有没放的（打出分配处的 .bsl 行，这个测试算失败）、重复释放、释放的大小对不上。
+// 测试分配器：这个测试结束时查有没有没放的（打出分配处的 .bsl 行，这个测试算失败）、重复释放、释放的大小或对齐与分配时不符。
 // 拿的时候记下当时正在跑的测试：交给测试里起的线程用，也算在这个测试上
 pub fn allocator() mem.Allocator {
     const state = bs_test_alloc_state() as *TestAllocator;

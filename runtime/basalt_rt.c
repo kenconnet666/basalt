@@ -1678,7 +1678,7 @@ void bs_stack_free(uint8_t *lo, size_t size) {
 
 typedef struct BsDebugBlock {
     uint8_t *ptr;
-    size_t size;
+    size_t size, align;
     void *pcs[BS_DEBUG_PCS];
     uint32_t pc_count;
 } BsDebugBlock;
@@ -1731,15 +1731,18 @@ static uint8_t *bs_debug_alloc(BsDebugAlloc *d, size_t size, size_t align) {
     bs_spin_lock(&d->lock);
     if (d->count == d->cap) {
         uint32_t cap = d->cap ? d->cap * 2 : 64;
-        BsDebugBlock *grown = realloc(d->blocks, cap * sizeof *grown);
-        if (!grown) { // 记不下也照样给（只是查不了这一块）
+        size_t bytes;
+        BsDebugBlock *grown = cap > d->cap && !__builtin_mul_overflow(cap, sizeof *grown, &bytes)
+            ? realloc(d->blocks, bytes) : nullptr;
+        if (!grown) { // 没有记录的块在释放时会被当成外来的指针，直接回滚本次分配。
             bs_spin_unlock(&d->lock);
-            return p;
+            bs_sys_free(p, size, align);
+            return nullptr;
         }
         d->blocks = grown, d->cap = cap;
     }
     BsDebugBlock *b = &d->blocks[d->count++];
-    b->ptr = p, b->size = size;
+    b->ptr = p, b->size = size, b->align = align;
     memcpy(b->pcs, pcs, sizeof pcs);
     b->pc_count = pc_count;
     d->bytes += size;
@@ -1757,6 +1760,13 @@ static void bs_debug_free(BsDebugAlloc *d, uint8_t *p, size_t size, size_t align
             bs_spin_unlock(&d->lock);
             char msg[128];
             snprintf(msg, sizeof msg, "freeing %zu bytes, but the block has %zu (free with the size it was allocated with)", size, had);
+            bs_panic(msg, "?", 0);
+        }
+        if (b->align != align) {
+            size_t had = b->align;
+            bs_spin_unlock(&d->lock);
+            char msg[128];
+            snprintf(msg, sizeof msg, "freeing with alignment %zu, but the block requires %zu", align, had);
             bs_panic(msg, "?", 0);
         }
         d->bytes -= b->size;
@@ -1780,27 +1790,33 @@ static void bs_debug_where(const BsDebugBlock *b, BsFrameInfo *out) {
 
 // 打出没放的块（最多 10 块），都放掉；返回有没有泄漏。quiet：panic 跳出来的测试（defer 没跑，没放的是当然的）只放掉不打
 static bool bs_debug_report_leaks(BsDebugAlloc *d, bool quiet) {
-    if (!d->count) return false;
-    if (quiet) {
-        for (uint32_t i = 0; i < d->count; i++) bs_sys_free(d->blocks[i].ptr, d->blocks[i].size, 16);
-        d->count = 0, d->bytes = 0;
-        return false;
+    // 测试派生的线程可能还握着状态。锁里摘下这一批记录，符号化和释放都在锁外做。
+    bs_spin_lock(&d->lock);
+    BsDebugBlock *blocks = d->blocks;
+    uint32_t count = d->count;
+    size_t bytes = d->bytes;
+    d->blocks = nullptr, d->count = 0, d->cap = 0, d->bytes = 0;
+    bs_spin_unlock(&d->lock);
+
+    bool report = count && !quiet;
+    if (report) {
+        bs_fflush(stdout);
+        bs_printf("leak: %u block%s (%zu bytes) not freed\n", count, count == 1 ? "" : "s", bytes);
     }
-    bs_fflush(stdout);
-    bs_printf("leak: %u block%s (%zu bytes) not freed\n", d->count, d->count == 1 ? "" : "s", d->bytes);
-    for (uint32_t i = 0; i < d->count; i++) {
-        if (i < 10) {
+    for (uint32_t i = 0; i < count; i++) {
+        BsDebugBlock *b = &blocks[i];
+        if (report && i < 10) {
             BsFrameInfo f;
-            bs_debug_where(&d->blocks[i], &f);
-            if (f.line) bs_printf("  %zu bytes allocated at %s:%d (%s)\n", d->blocks[i].size, f.file, f.line, f.func);
-            else bs_printf("  %zu bytes allocated in %s\n", d->blocks[i].size, f.func);
+            bs_debug_where(b, &f);
+            if (f.line) bs_printf("  %zu bytes allocated at %s:%d (%s)\n", b->size, f.file, f.line, f.func);
+            else bs_printf("  %zu bytes allocated in %s\n", b->size, f.func);
         }
-        bs_sys_free(d->blocks[i].ptr, d->blocks[i].size, 16);
+        bs_sys_free(b->ptr, b->size, b->align);
     }
-    if (d->count > 10) bs_printf("  … and %u more\n", d->count - 10);
-    bs_fflush(stdout);
-    d->count = 0, d->bytes = 0;
-    return true;
+    free(blocks);
+    if (report && count > 10) bs_printf("  … and %u more\n", count - 10);
+    if (report) bs_fflush(stdout);
+    return report;
 }
 
 // 测试分配器的状态：每个测试一份（bs_test_call 开、跑完查泄漏）；不在测试里时（模糊测试、测试外起的线程）用全局的那份。
