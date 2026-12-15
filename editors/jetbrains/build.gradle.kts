@@ -35,6 +35,8 @@ dependencies {
         // 测试结果视图（BasaltTestView.kt）：平台的测试控制台是单独的插件，事件用 TeamCity 的 service message 类
         bundledPlugin("com.intellij.platform.testRunner")
         bundledModule("intellij.libraries.teamcity.service.messages")
+        // 插件校验器（verifyPlugin：兼容性、能不能不重启装卸——动态插件）
+        pluginVerifier()
         // 不加 testFramework(Platform)：它要按本机 IDE 的构建号找发布的测试框架，CLion 的构建号没有发布、会一直在仓库里列版本；
         // 词法测试是普通的 JUnit，平台的类本来就在类路径上
     }
@@ -47,6 +49,14 @@ intellijPlatform {
         }
     }
     buildSearchableOptions = false
+    // verifyPlugin 对本机装的那个 IDE 校验（不另外下载）
+    pluginVerification {
+        ides {
+            local(file(ideDir))
+        }
+        // 插件 ID basalt.intellij 带着 intellij（Marketplace 2024 起不许）：改 ID 的话装着的旧版会当成另一个插件、更新不上，本地用先不改
+        freeArgs = listOf("-mute", "TemplateWordInPluginId")
+    }
 }
 
 // 本地插件仓库：buildPlugin 之后在 build/distributions 写 updatePlugins.xml。IDE 的 Settings | Plugins | ⚙ | Manage Plugin Repositories
