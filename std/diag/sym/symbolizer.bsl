@@ -125,7 +125,6 @@ fn marker() u32 {
 }
 
 test "符号化：自己的一个函数的地址查出函数名、源文件和行（两个平台同一份）" {
-    if (posix.darwin) return; // macOS 是 Mach-O，这里的读取只认 PE 和 ELF
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -143,7 +142,6 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
 }
 
 test "符号化：整个映像里取样的地址都能查（坏地址不 panic）" {
-    if (posix.darwin) return;
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
@@ -151,7 +149,11 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     defer sym.deinit();
     var frames: List(Frame) = .{};
     defer frames.deinit(a);
-    const base = os_main_base().?;
+    var base = os_main_base().?;
+    if (posix.darwin) { // macOS 的 os_main_base 是 slide，映像的开头是 0x100000000 + slide（arm64 / x86_64 的可执行文件的默认地址）
+        const fp: *fn () u32 = marker;
+        base = (#int_from_ptr(fp) & ~(0xfff as u64)) - 0x80000;
+    }
     var found: usize = 0;
     var i: u64 = 0;
     while (i < 3 * 1024 * 1024) : (i += 4093) {
@@ -160,7 +162,7 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     }
     try #expect(found > 10);
     // 映像外面的、边界上的地址
-    for ([_]u64{ 0, 1, base - 1, base + 0xffffffff, base + 0x100000000, base + 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
+    for ([_]u64{ 0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
         frames.clear();
         _ = sym.lookup(a, x as usize, &frames);
     }
