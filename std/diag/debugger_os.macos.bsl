@@ -256,12 +256,23 @@ fn advance_remote(d: *Debugger, single: bool) DebugError!Event {
             }
         }
         if (single) return .stepped;
+        // LLVM 的 debugtrap 是 brk #0xf000，ARM64 的异常 PC 还在这条指令上。
+        // 只越过这一种，不能跳过普通断点、单步目标或 trap 生成的其他 brk。
+        var insn: [4]u8 = undefined;
+        d.pending_exception = os_mem_read(d, pc, &insn) and mem.read(u32, &insn, .little) == 0xd43e0000;
     }
     return .{ .exception = .{ .code, .address = pc, .first_chance = true } };
 }
 
 pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.done) return error.bad_state;
+    if (d.pending_exception) {
+        // 等继续时再改 PC，检查堆栈时仍能看到真正的停点。read_reg 选择事件线程。
+        const pc = try read_reg(d, 32);
+        const next = #checked_add(pc, 4) orelse return error.bad_state;
+        d.remote.?.write_pc(d.a, 32, next) catch return error.system_error;
+        d.pending_exception = false;
+    }
     if (d.at_bp) |id| {
         d.at_bp = null;
         if (d.break_addr(id) != null) {
