@@ -1,8 +1,11 @@
 // 调试器的系统部分：Windows（x64）。Win32 的调试 API；读写别的进程的内存用 ReadProcessMemory / WriteProcessMemory
 
 import std.core.mem;
+import .sym.frame.{Frame};
 import std.core.collections.{List};
 import .sym.unwind;
+import .sym.pe;
+import .sym.pdb.{Pdb};
 
 extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
@@ -109,6 +112,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         const code = rd32(&ev, 0);
         if (code == ev_create_process) {
             d.base = rd64(&ev, 16 + 24); // lpBaseOfImage
+            d.module_bases.push(a, d.base) catch return error.out_of_memory;
             return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
         }
         _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
@@ -328,4 +332,92 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
             else => {},
         }
     }
+}
+
+// ---------------------------------------------------------------- 符号（PDB）和栈
+
+pub fn os_load_symbols(d: *Debugger, exe: []const u8) DebugError!void {
+    const a = d.a;
+    const bytes = os_read_file(a, exe) orelse return error.launch_failed;
+    d.files.push(a, bytes) catch return error.out_of_memory;
+    d.image = pe.parse(a, bytes) catch return error.launch_failed;
+    if (!d.image.?.has_pdb) return error.no_symbols;
+    const pdb_bytes = os_read_file(a, d.image.?.pdb_path) orelse return error.no_symbols;
+    d.files.push(a, pdb_bytes) catch return error.out_of_memory;
+    d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
+}
+
+pub fn os_locate(d: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
+    if (d.image == null or d.pdb == null) return null;
+    const img = &d.image.?;
+    const db = &d.pdb.?;
+    if (addr < d.base or addr - d.base > 0xffffffff) return null;
+    const spot = img.locate(#trunc(u32, addr - d.base)) orelse return null;
+    return db.lookup(out, spot.isect, spot.off) catch null;
+}
+
+fn addr_of(d: *Debugger, isect: u16, off: u32) ?u64 {
+    if (d.image == null) return null;
+    const rva = d.image.?.rva_of(isect, off) orelse return null;
+    return d.base + rva;
+}
+
+pub fn os_find_function(d: *Debugger, name: []const u8) DebugError!?u64 {
+    if (d.pdb == null) return error.no_symbols;
+    const spot = (d.pdb.?.find_function(name) catch return error.no_symbols) orelse return null;
+    return addr_of(d, spot.isect, spot.off);
+}
+
+pub fn os_find_line(d: *Debugger, file: []const u8, line: u32) DebugError!?u64 {
+    if (d.pdb == null) return error.no_symbols;
+    const spot = (d.pdb.?.find_line(file, line) catch return error.no_symbols) orelse return null;
+    return addr_of(d, spot.isect, spot.off);
+}
+
+fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
+    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.?));
+    return mem_read(d, addr, buf);
+}
+
+pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
+    // 读新出现的模块的异常表
+    while (d.mods.items.len < d.module_bases.items.len) {
+        const base = d.module_bases.items[d.mods.items.len];
+        const m = unwind.Mem{ .ctx = d, .read = mem_callback };
+        const loaded = unwind.load_module(d.a, m, base) orelse unwind.Module{ .base, .size = 0, .pdata = &.{} };
+        d.mods.push(d.a, loaded) catch return error.out_of_memory;
+    }
+    var regs = try os_regs(d);
+    const m = unwind.Mem{ .ctx = d, .read = mem_callback };
+    var out: List(u64) = .{};
+    errdefer out.deinit(a);
+    while (out.items.len < max) {
+        out.push(a, regs.rip) catch return error.out_of_memory;
+        if (!unwind.step(d.mods.items, m, &regs)) break;
+    }
+    return out.to_owned_slice(a) catch return error.out_of_memory;
+}
+
+pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
+    if (d.image == null or d.pdb == null) return error.no_symbols;
+    const pc_now = try d.pc();
+    if (pc_now < d.base) return error.not_found;
+    const spot = d.image.?.locate(#trunc(u32, pc_now - d.base)) orelse return error.not_found;
+    const db = &d.pdb.?;
+    const found = (db.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
+    var vals: List(LocalValue) = .{};
+    for (found.items) |l| {
+        const base_kind = if (l.is_param) found.param_base else found.local_base;
+        const base_reg: Reg = switch (base_kind) {
+            1 => .rsp,
+            2 => .rbp,
+            else => return error.not_found, // 帧寄存器是 R13 或者没有：这一版不认
+        };
+        const base = try d.reg(base_reg);
+        const addr = base +% #bit_cast(u64, l.offset as i64);
+        const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
+        const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
+        vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(d, out, ti, l.type_index, bytes, 0) }) catch return error.out_of_memory;
+    }
+    return vals.to_owned_slice(out) catch return error.out_of_memory;
 }

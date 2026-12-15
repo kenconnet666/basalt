@@ -18,6 +18,7 @@ import std.core.collections.{List};
 import .sym.frame.{Frame};
 import .sym.pe;
 import .sym.pdb.{Pdb};
+import .sym.dwarf.{Dwarf};
 import .sym.unwind;
 
 pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
@@ -45,6 +46,8 @@ pub const Debugger = struct {
     // 符号
     image: ?pe.Pe = null,
     pdb: ?Pdb = null,
+    dwarf: ?Dwarf = null, // Linux：可执行文件的 DWARF
+    elf_base: u64 = 0, // Linux：主映像的加载偏移（没有 PIE 是 0）
     files: List([]u8) = .{}, // 读进来的文件内容（Pdb 要它们活着）
     // 状态
     bps: List(Breakpoint) = .{},
@@ -59,6 +62,7 @@ pub const Debugger = struct {
     pub fn deinit(self: *Debugger) void {
         os_close(self);
         if (self.pdb) |*p| p.deinit();
+        if (self.dwarf) |*w| w.deinit();
         if (self.image) |*i| i.deinit(self.a);
         for (self.files.items) |f| mem.free(self.a, f);
         self.files.deinit(self.a);
@@ -70,34 +74,17 @@ pub const Debugger = struct {
 
     // 地址（进程里的）→ 符号
     pub fn locate(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
-        if (self.image == null or self.pdb == null) return null;
-        const img = &self.image.?;
-        const db = &self.pdb.?;
-        if (addr < self.base or addr - self.base > 0xffffffff) return null;
-        const spot = img.locate(#trunc(u32, addr - self.base)) orelse return null;
-        return db.lookup(out, spot.isect, spot.off) catch null;
-    }
-
-    fn addr_of(self: *Debugger, isect: u16, off: u32) ?u64 {
-        if (self.image == null) return null;
-        const rva = self.image.?.rva_of(isect, off) orelse return null;
-        return self.base + rva;
+        return os_locate(self, out, addr);
     }
 
     // 在函数上下断点（名字或名字最后一段）；断点打在函数的第一条指令上
     pub fn break_function(self: *Debugger, name: []const u8) DebugError!u32 {
-        if (self.pdb == null) return error.no_symbols;
-        const db = &self.pdb.?;
-        const spot = (db.find_function(name) catch return error.no_symbols) orelse return error.not_found;
-        return self.add_break(self.addr_of(spot.isect, spot.off) orelse return error.not_found);
+        return self.add_break((try os_find_function(self, name)) orelse return error.not_found);
     }
 
     // 在源文件（路径结尾对得上）的某一行上下断点；这一行没有代码时落在后面最近有代码的行
     pub fn break_line(self: *Debugger, file: []const u8, line: u32) DebugError!u32 {
-        if (self.pdb == null) return error.no_symbols;
-        const db = &self.pdb.?;
-        const spot = (db.find_line(file, line) catch return error.no_symbols) orelse return error.not_found;
-        return self.add_break(self.addr_of(spot.isect, spot.off) orelse return error.not_found);
+        return self.add_break((try os_find_line(self, file, line)) orelse return error.not_found);
     }
 
     fn add_break(self: *Debugger, addr: u64) DebugError!u32 {
@@ -163,49 +150,14 @@ pub const Debugger = struct {
         return os_read(self, a, addr, n);
     }
 
-    // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）；按 .pdata 的展开信息走，穿过系统库
+    // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）。Windows 按 .pdata 的展开信息走（穿过系统库）；Linux 按帧指针链走
     pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
-        // 读新出现的模块的异常表
-        while (self.mods.items.len < self.module_bases.items.len) {
-            const base = self.module_bases.items[self.mods.items.len];
-            const m = unwind.Mem{ .ctx = self, .read = mem_callback };
-            const loaded = unwind.load_module(self.a, m, base) orelse unwind.Module{ .base, .size = 0, .pdata = &.{} };
-            self.mods.push(self.a, loaded) catch return error.out_of_memory;
-        }
-        var regs = try os_regs(self);
-        const m = unwind.Mem{ .ctx = self, .read = mem_callback };
-        var out: List(u64) = .{};
-        errdefer out.deinit(a);
-        while (out.items.len < max) {
-            out.push(a, regs.rip) catch return error.out_of_memory;
-            if (!unwind.step(self.mods.items, m, &regs)) break;
-        }
-        return out.to_owned_slice(a) catch return error.out_of_memory;
+        return os_backtrace(self, a, max);
     }
 
-    // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、别的聚合类型给长度和前几个字节）
+    // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
-        if (self.image == null or self.pdb == null) return error.no_symbols;
-        const pc_now = try self.pc();
-        if (pc_now < self.base) return error.not_found;
-        const spot = self.image.?.locate(#trunc(u32, pc_now - self.base)) orelse return error.not_found;
-        const db = &self.pdb.?;
-        const found = (db.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
-        var vals: List(LocalValue) = .{};
-        for (found.items) |l| {
-            const base_kind = if (l.is_param) found.param_base else found.local_base;
-            const base_reg: Reg = switch (base_kind) {
-                1 => .rsp,
-                2 => .rbp,
-                else => return error.not_found, // 帧寄存器是 R13 或者没有：这一版不认
-            };
-            const base = try self.reg(base_reg);
-            const addr = base +% #bit_cast(u64, l.offset as i64);
-            const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
-            const bytes = os_read(self, out, addr, #min(ti.size, 4096) as usize) catch "";
-            vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(self, out, ti, l.type_index, bytes, 0) }) catch return error.out_of_memory;
-        }
-        return vals.to_owned_slice(out) catch return error.out_of_memory;
+        return os_locals(self, out);
     }
 
     // 现在停在哪（函数、文件、行）
@@ -213,11 +165,6 @@ pub const Debugger = struct {
         return self.locate(out, self.pc() catch return null);
     }
 };
-
-fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
-    const d: *Debugger = #ptr_from_int(*Debugger, #int_from_ptr(ctx.?));
-    return os_mem_read(d, addr, buf);
-}
 
 pub const LocalValue = struct { name: []const u8, type_name: []const u8, is_param: bool, address: u64, text: []const u8 };
 
@@ -230,7 +177,7 @@ fn le_u64(b: []const u8) u64 {
     return v;
 }
 
-fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
+pub fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
     const empty = "?";
     switch (ti.kind) {
@@ -301,15 +248,8 @@ pub const Reg = enum { rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp, rip, eflags };
 pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!Debugger {
     var d = Debugger{ .a };
     errdefer d.deinit();
-    const bytes = os_read_file(a, exe) orelse return error.launch_failed;
-    d.files.push(a, bytes) catch return error.out_of_memory;
-    d.image = pe.parse(a, bytes) catch return error.launch_failed;
-    if (!d.image.?.has_pdb) return error.no_symbols;
-    const pdb_bytes = os_read_file(a, d.image.?.pdb_path) orelse return error.no_symbols;
-    d.files.push(a, pdb_bytes) catch return error.out_of_memory;
-    d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
+    try os_load_symbols(&d, exe);
     try os_launch(&d, exe, args);
-    d.module_bases.push(a, d.base) catch return error.out_of_memory;
     return d;
 }
 

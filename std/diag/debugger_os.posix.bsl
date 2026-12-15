@@ -1,6 +1,7 @@
 // 调试器的系统部分：Linux、macOS 上还没做（要 ptrace / Mach 的调试接口）
 
 import std.core.mem;
+import .sym.frame.{Frame};
 import .sym.unwind;
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
@@ -60,5 +61,44 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 
 pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     _ = d;
+    return error.unsupported;
+}
+
+pub fn os_load_symbols(d: *Debugger, exe: []const u8) DebugError!void {
+    _ = d;
+    _ = exe;
+    return error.unsupported;
+}
+
+pub fn os_locate(d: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
+    _ = d;
+    _ = out;
+    _ = addr;
+    return null;
+}
+
+pub fn os_find_function(d: *Debugger, name: []const u8) DebugError!?u64 {
+    _ = d;
+    _ = name;
+    return error.unsupported;
+}
+
+pub fn os_find_line(d: *Debugger, file: []const u8, line: u32) DebugError!?u64 {
+    _ = d;
+    _ = file;
+    _ = line;
+    return error.unsupported;
+}
+
+pub fn os_backtrace(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
+    _ = d;
+    _ = a;
+    _ = max;
+    return error.unsupported;
+}
+
+pub fn os_locals(d: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
+    _ = d;
+    _ = out;
     return error.unsupported;
 }
