@@ -198,12 +198,31 @@ static void bs_hot_start(void);
 #define BS_FIXED_HASH_SEED 0x2d358dccaa6c78a5ull
 uint64_t bs_hash_seed = BS_FIXED_HASH_SEED;
 
-// 哈希的种子：从操作系统要随机数（拿不到就用时间和地址凑）
+#ifdef _WIN32
+static uint64_t bs_mix64(uint64_t x) { // splitmix64 的终结函数
+    x += 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+}
+#endif
+
+// 哈希的种子：从操作系统要随机数（拿不到就用时间和地址凑）；Windows 上不碰会加载 DLL 的 rand_s（下面）
 static uint64_t random_seed(void) {
     uint64_t s = 0;
 #ifdef _WIN32
-    unsigned lo = 0, hi = 0;
-    if (rand_s(&lo) == 0 && rand_s(&hi) == 0) s = (uint64_t)hi << 32 | lo;
+    // 不用 rand_s：ucrt 第一次调它要动态加载 advapi32 和加密库，每个 DLL 都要过一遍杀毒软件的文件过滤，空程序的启动多 3～7 ms（2026-12-15 量的，占 main 之前多出时间的三分之一以上）。
+    // 种子只用来防哈希碰撞攻击、让遍历顺序每次不同，不是密码学用途：把性能计数器、精确的系统时间、进程号 / 线程号、
+    // ASLR 之后的栈地址和映像基址各过一遍 splitmix64 混在一起，攻击者要同时猜中进程起来时的微秒计数和这些地址
+    LARGE_INTEGER q;
+    FILETIME ft;
+    QueryPerformanceCounter(&q);
+    GetSystemTimePreciseAsFileTime(&ft);
+    s = bs_mix64((uint64_t)q.QuadPart);
+    s ^= bs_mix64((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime);
+    s ^= bs_mix64((uint64_t)GetCurrentProcessId() << 32 | GetCurrentThreadId());
+    s ^= bs_mix64((uint64_t)(uintptr_t)&s);
+    s ^= bs_mix64((uint64_t)(uintptr_t)GetModuleHandleW(nullptr));
 #elif defined(__APPLE__)
     if (getentropy(&s, sizeof s) != 0) s = 0;
 #elif defined(__ANDROID__)
