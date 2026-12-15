@@ -478,14 +478,12 @@ pub const Dwarf = struct {
                 depth += 1;
             }
         }
-        if (best.items.len == 0) return false;
         // best 里：最外面的 subprogram、中间的 lexical_block 和 inlined_subroutine；每个内联进来的函数是一帧
         var funcs: List(Match) = .{};
         defer funcs.deinit(out);
         for (best.items) |m| {
             if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch return error.out_of_memory;
         }
-        if (funcs.items.len == 0) return false;
         const lh = try self.line_header(out, u);
         var loc_file: []const u8 = "";
         var loc_line: u32 = 0;
@@ -494,6 +492,11 @@ pub const Dwarf = struct {
                 loc_file = try h.path(out, u, r.file);
                 loc_line = r.line;
             }
+        }
+        if (funcs.items.len == 0) { // 没有函数的 DIE 盖着它（没带调试信息的函数名的代码）：行号表里有就给一个没有名字的帧，有行号总比没有好（对拍 llvm-symbolizer 时看到的）
+            if (loc_line == 0) return false;
+            frames.push(out, .{ .file = loc_file, .line = loc_line }) catch return error.out_of_memory;
+            return true;
         }
         // 从里往外：最里面一帧的位置是行号表里的，往外一帧的位置是里面那个内联调用写的 call_file / call_line
         var k = funcs.items.len;
