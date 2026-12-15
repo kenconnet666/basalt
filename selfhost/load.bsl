@@ -1025,16 +1025,17 @@ pub const Program = struct {
             }
             const pkg = self.units.items[i].package;
             if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
+            const needs = self.units.items[i].module.needs;
             // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice。
-            if (!contains_loaded and self.units.items[i].module.uses_contains) {
+            if (!contains_loaded and needs.contains) {
                 contains_loaded = true;
                 _ = self.std_module("core", "text/str.bsl");
             }
-            if (self.math_ops == no_unit and self.std_package >= 0 and self.units.items[i].module.uses_math_ops) {
+            if (self.math_ops == no_unit and self.std_package >= 0 and needs.math_ops) {
                 self.math_ops = self.std_module("core", "math/operators.bsl");
             }
             // #hash 和 @derive(.hash) 都可能调用 bs_hash_bytes。散文件没有显式 import 也要找到标准库的导出。
-            if (!hash_loaded and self.units.items[i].module.uses_hash) {
+            if (!hash_loaded and needs.hash) {
                 hash_loaded = true;
                 if (self.std_module("core", "hash/rapid.bsl") == no_unit) {
                     self.failure = "can't read std's byte hash (std.core.hash.rapid)";
@@ -1055,12 +1056,12 @@ pub const Program = struct {
                 if (u != no_unit) self.units.items[u].runtime = true;
             }
             // 测试构建里有模糊测试块：把 std.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
-            if (self.tests and !self.fuzz_input and self.units.items[i].text.index_of("fuzz \"") != null) {
+            if (self.tests and !self.fuzz_input and needs.fuzz_input) {
                 self.fuzz_input = true;
                 _ = self.std_module("diag", "fuzz.bsl");
             }
-            // 源码里有 async：把 std.heap 读进来（协程的帧从它要）
-            if (!self.frames and self.units.items[i].text.contains_word("async")) {
+            // 解析到 async fn：把 std.heap 读进来（协程的帧从它要）
+            if (!self.frames and needs.frames) {
                 self.frames = true;
                 _ = self.std_module("heap", "index.bsl");
             }
@@ -1667,6 +1668,29 @@ fn mem_number(v: json.Value) ?u64 {
     const hex = t.starts_with("0x") or t.starts_with("0X");
     const n = fmt.parse_int(u64, if (hex) t[2..] else t, if (hex) 16 else 10) catch return null;
     return n * unit;
+}
+
+test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模块" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tmp = try io.TempDir.create(a, "basalt-needs");
+    defer tmp.deinit();
+    const main = try tmp.file(arena.allocator(), "main.bsl");
+    try io.write_file(io.blocking(), main,
+        \\// async fn f() void, fuzz "text", #hash(data)
+        \\pub fn main() void { _ = "async stack"; }
+        \\
+    );
+    var p = Program.init(a);
+    defer p.deinit();
+    p.tests = true;
+    p.hosted_diags = true;
+    try #expect(p.load(main) and p.diags.items.len == 0);
+    try #expect(!p.frames and !p.fuzz_input);
+    for (p.units.items) |u| {
+        try #expect(!u.prefix.starts_with("std.heap") and u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
+    }
 }
 
 test "裸机的内存：数和带单位的字符串" {

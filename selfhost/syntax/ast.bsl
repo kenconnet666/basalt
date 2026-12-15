@@ -316,12 +316,19 @@ pub const Node = struct {
     data: Data,
 };
 
+// 解析时见到的隐式依赖随语法树缓存。注释、字符串和同名的普通标识符都不引入模块。
+pub const ModuleNeeds = struct {
+    math_ops: bool = false,
+    contains: bool = false,
+    hash: bool = false, // #hash 或 @derive(.hash)
+    frames: bool = false, // async fn
+    fuzz_input: bool = false, // fuzz 块
+};
+
 // 一个文件
 pub const Module = struct {
     decls: []*Node,
-    uses_math_ops: bool = false,
-    uses_contains: bool = false,
-    uses_hash: bool = false, // 出现 #hash 或 @derive(.hash)，加载器据此引入字节哈希实现
+    needs: ModuleNeeds = .{},
     keywords: []Span, // 当关键字用的上下文关键字的位置（LSP 的语义着色）
     attr_args: []Span = &.{}, // 属性的 .名字 实参（@inline(.always)、@derive(.eq, .hash)）的名字的位置（LSP 当枚举成员着色）
 };

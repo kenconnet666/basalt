@@ -196,9 +196,7 @@ const Parser = struct {
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
     keywords: List(Span) = .{},
     attr_args: List(Span) = .{},
-    uses_hash: bool = false,
-    uses_math_ops: bool = false,
-    uses_contains: bool = false,
+    needs: ast.ModuleNeeds = .{},
 
     fn run(self: *Parser) Module {
         var decls: List(*Node) = .{};
@@ -209,9 +207,7 @@ const Parser = struct {
         }
         return .{
             .decls = decls.to_owned_slice(self.a).!,
-            .uses_hash = self.uses_hash,
-            .uses_math_ops = self.uses_math_ops,
-            .uses_contains = self.uses_contains,
+            .needs = self.needs,
             .keywords = self.keywords.to_owned_slice(self.a).!,
             .attr_args = self.attr_args.to_owned_slice(self.a).!,
         };
@@ -416,7 +412,7 @@ const Parser = struct {
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
             for (at.args) |x| { // .always、.eq：名字的位置记下来（着色）
                 if (x.data != .enum_lit) continue;
-                if (at.name == "derive" and x.data.enum_lit == "hash") self.uses_hash = true;
+                if (at.name == "derive" and x.data.enum_lit == "hash") self.needs.hash = true;
                 self.attr_args.push(self.a, .{ .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }).!;
             }
             out.push(self.a, at).!;
@@ -512,6 +508,7 @@ const Parser = struct {
     fn test_decl(self: *Parser, start: usize) ?*Node {
         const is_bench = self.is_ident("bench");
         const is_fuzz = self.is_ident("fuzz");
+        if (is_fuzz) self.needs.fuzz_input = true;
         self.keyword(); // test / bench / fuzz
         const ns = self.pos;
         _ = self.advance();
@@ -678,6 +675,7 @@ const Parser = struct {
                 is_inline = true;
             } else if (self.accept(.kw_async)) {
                 is_async = true;
+                self.needs.frames = true;
             } else {
                 break;
             }
@@ -890,7 +888,7 @@ const Parser = struct {
                     const hi: ?*Node = if (open) null else self.binary(prec_cmp + 1, flags); // lo..：检查报要两头
                     set = self.make(self.since(rs), .{ .range = .{ .lo = set, .hi, .inclusive } });
                 }
-                if (set.data != .range) self.uses_contains = true;
+                if (set.data != .range) self.needs.contains = true;
                 if (symbolic and set.data != .range) {
                     // 既有类型和模块仍可重载数学符号。区间不是普通值，直接走成员判断。
                     lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs = set } });
@@ -902,7 +900,7 @@ const Parser = struct {
             }
             const prec = binary_prec(k);
             if (prec == 0 or prec < min_prec) return lhs;
-            if (k == .u_otimes or k == .u_times or k == .u_cdot or k == .u_approx) self.uses_math_ops = true;
+            if (k == .u_otimes or k == .u_times or k == .u_cdot or k == .u_approx) self.needs.math_ops = true;
             if (k == .kw_catch) { // e catch b / e catch |err| b
                 const op_span = self.cur_span();
                 _ = self.advance();
@@ -1688,7 +1686,7 @@ const Parser = struct {
             .builtin => {
                 const name = self.cur_text()[1..];
                 _ = self.advance();
-                if (name == "hash") self.uses_hash = true;
+                if (name == "hash") self.needs.hash = true;
                 if (name == "fn_box" and self.cur() == .l_paren) return self.fn_box_call(start, name);
                 if (name == "tail" and self.cur() != .l_paren) { // return #tail f(x);
                     const one = mem.alloc(self.a, *Node, 1).!;
