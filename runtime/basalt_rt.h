@@ -46,6 +46,7 @@ void bs_thread_init(void);
 void bs_thread_exit(void);
 
 // 错误返回追踪（第 10.2 节）：出错离开时记下位置（begin：error.x 的起点，重新记）；main 返回了错误时打出错误名和整条路径，返回退出码 1
+void bs_trace_reset(void); // std.diag.runtime.trace：复用测试线程前清掉上个测试的记录
 void bs_err_trace(bool begin, const char *file, int line, const char *func);
 int bs_report_error(bs_err e, const char *const *names);
 
@@ -99,6 +100,7 @@ bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_er
 
 void bs_write_stdout(const uint8_t *ptr, size_t len); // 经 C 的 stdio：接到管道、文件时整块缓冲，要马上出去 bs_flush_stdout
 void bs_flush_stdout(void);
+void bs_flush_stderr(void);
 void bs_write_stderr(const uint8_t *ptr, size_t len); // 先 flush 标准输出（交替着写保持先后）
 ptrdiff_t bs_read_stdin(uint8_t *ptr, size_t len);
 #ifndef _WIN32

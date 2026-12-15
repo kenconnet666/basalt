@@ -158,6 +158,7 @@ const Dir = struct {
     real: HashMap([]const u8, []const u8) = .{}, // 逻辑名 → 挑中的变体的文件名（evented.bsl → evented.windows.bsl）
     variants: List(Variants) = .{}, // 有变体的模块（接口检查：check_variants）
     folded: bool = false,
+    runtime_root: bool = false, // 独立的宿主运行时目录只查本层，不沿 index 链把整个诊断包拉进来
     units: List(u32) = .{},
     chain: List(u32) = .{},
 };
@@ -452,6 +453,7 @@ pub const Program = struct {
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
     bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
+    hosted_diags: bool = false, // 宿主运行时的错误返回追踪和 panic 消息，裸机由各包实现
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
@@ -993,6 +995,14 @@ pub const Program = struct {
             self.failure = "can't read std's bench runner (std.diag.bench)";
             return false;
         }
+        if (self.hosted_diags) {
+            const u = self.std_module("diag", "runtime/index.bsl");
+            if (u == no_unit) {
+                self.failure = "can't read std's runtime diagnostics (std.diag.runtime)";
+                return false;
+            }
+            self.list_dir(io.path.parent(self.disk.items[u])).runtime_root = true;
+        }
         if (self.symbolizer and self.std_module("diag", "sym/rt.bsl") == no_unit) {
             self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
             return false;
@@ -1261,7 +1271,9 @@ pub const Program = struct {
             const names = mem.dupe(a, []const u8, here.bsl.items).!; // module() 里可能再列别的文件夹
             for (names) |n| {
                 const u = self.module(io.path.join(a, dir, n).!, .{}, pkg, false);
-                if (u != no_unit) units.push(a, u).!;
+                if (u == no_unit) continue;
+                if (here.runtime_root) self.units.items[u].runtime = true;
+                units.push(a, u).!;
             }
             var d = dir;
             while (true) {
@@ -1270,7 +1282,7 @@ pub const Program = struct {
                     if (u != no_unit) chain.push(a, u).!;
                 }
                 const key = self.key_of(if (d.len == 0) "." else d);
-                if (key == pkg_dir or !io.path.inside(key, pkg_dir)) break;
+                if (here.runtime_root or key == pkg_dir or !io.path.inside(key, pkg_dir)) break;
                 const up = io.path.parent(d);
                 d = if (up.len == 0) io.path.parent(key) else up;
             }

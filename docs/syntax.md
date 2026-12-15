@@ -1290,7 +1290,7 @@ static bs_res_usize app_unique_count(bs_Allocator a, bs_slice_const_bs_slice_con
 
 ### 10.2 错误返回追踪
 
-debug 档里 `try` 往上交错误时记下位置（同 Zig 的 error return trace）；错误最后没人接（`main` 返回了错误）、或者 panic 时打出整条路径：
+debug 档里 `try` 往上交错误时记下位置（同 Zig 的 error return trace）。`main` 返回错误、测试报告未处理的错误或者 `.!` 解包失败时打印路径。
 
 ```zig
 fn load(a: mem.Allocator, path: []const u8) !Config {
@@ -1312,7 +1312,7 @@ error.bad_digit
   main.bsl:8     main
 ```
 
-- 每个线程一个环形缓冲（默认记 32 处）；错误被 `catch` 接住时清掉；`#error_trace()` 能在任何地方把当前的路径打出来（日志用）。
+- 宿主端的 `std/diag/runtime/trace.bsl` 每个线程保留最近 32 处，超过时报告省略数量。`return error.x` 从头记录，`try` 往上追加。`catch` 自身不修改记录。每个测试、每次模糊测试输入前重置。输出回调中嵌套的错误报告不会覆盖正在打印的路径。
 
 ## 11. 控制流
 
@@ -2907,19 +2907,19 @@ pub fn on_reload() void { … }          // 可选：每次打完补丁调（重
 
 ## 21. 运行时
 
-运行时是一个小的 C 库（`runtime/`，常驻进程进程内编；release 档和 basalt 的 IR 一起优化），只放生成的代码要调、又不值得每处展开的东西：
+运行时由 Basalt 标准库和 `runtime/` 下的 C 适配代码共同提供。生成的代码经固定 ABI 调用，下列声明节选自 `runtime/basalt_rt.h`。
 
 ```c
 [[noreturn]] void bs_panic(const char *msg, const char *file, int line);          /* 打消息和栈回溯（Windows 读 PDB、Linux 读 DWARF，libbacktrace） */
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);   /* debug 档的检查失败：下标、切片、溢出、除以 0、读错变体…… */
 uint64_t bs_hash_bytes(const void *p, size_t n);                                    /* rapidhash */
-bool bs_str_eq(const uint8_t *a, size_t an, const uint8_t *b, size_t bn);
-void bs_sort(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *));
+void bs_err_trace(bool begin, const char *file, int line, const char *func);
+int bs_report_error(bs_err e, const char *const *names);
 ```
 
 - 切片、可选、错误联合这些在 IR 里就是 LLVM 的结构体类型，不是运行时的 C 类型；给 C / C++ 用的头文件（`bs_slice_*`、`bs_res_*`……）由编译器按 `export` 的声明生成（第 17 节）。
-- 检查是内联的分支，失败的那路调 `bs_panic_*`（`cold`、`noreturn`），调试信息指到 `.bsl` 出事的那一行；release 档没有。
-- 错误返回追踪（第 10.2 节）的环形缓冲、测试的运行器、崩溃处理也在这里。
+- 检查是内联分支，失败时调 `bs_panic_*`（`cold`、`noreturn`），调试信息指到 `.bsl` 出事的那一行。是否在 release 保留按各项语义决定，例如 `.!` 和除零检查始终保留。
+- `std.diag.runtime` 负责宿主端的错误返回追踪、越界和解包等 panic 消息。`std.diag.runner` 负责测试调度和结果，C 层处理调用栈、崩溃上下文、测试中接住 panic 和退出。裸机使用各目标的运行时。
 
 ### 21.1 生成 IR 的通用规矩（自己定的，为了转得对、调得顺）
 

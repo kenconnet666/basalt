@@ -1922,41 +1922,6 @@ void bs_panic(const char *msg, const char *file, int line) {
     bs_exit_after_panic(101);
 }
 
-void bs_panic_index(size_t i, size_t len, const char *file, int line) {
-    char msg[96];
-    snprintf(msg, sizeof msg, "index %zu is out of bounds for length %zu", i, len);
-    bs_panic(msg, file, line);
-}
-
-void bs_panic_slice(size_t lo, size_t hi, size_t len, const char *file, int line) {
-    char msg[128];
-    snprintf(msg, sizeof msg, "slice [%zu..%zu] is out of bounds for length %zu", lo, hi, len);
-    bs_panic(msg, file, line);
-}
-
-void bs_panic_bytes(const uint8_t *ptr, size_t len, const char *file, int line) {
-    char buf[512];
-    snprintf(buf, sizeof buf, "%.*s", (int)(len < sizeof buf ? len : sizeof buf - 1), (const char *)ptr);
-    bs_panic(buf, file, line);
-}
-
-static void bs_print_trace(void);
-
-// x.! 出错：先打错误返回追踪（错误是从哪里一路交上来的），再照 panic 打消息和调用栈
-void bs_panic_unwrap(const uint8_t *name, size_t len, const char *file, int line) {
-    char buf[256];
-    snprintf(buf, sizeof buf, "'.!' got error.%.*s", (int)(len < 200 ? len : 200), (const char *)name);
-    bs_fflush(stdout);
-    bs_print_trace();
-    bs_panic(buf, file, line);
-}
-
-void bs_panic_same_len(size_t a, size_t b, const char *file, int line) {
-    char msg[128];
-    snprintf(msg, sizeof msg, "the sequences of the loop have different lengths (%zu and %zu)", a, b);
-    bs_panic(msg, file, line);
-}
-
 // ---------------------------------------------------------------- 系统接口里和 C 库的布局有关的（basalt_rt.h）
 #ifndef _WIN32
 #include <fcntl.h> // AT_FDCWD
@@ -2028,57 +1993,9 @@ ptrdiff_t bs_pwrite(int32_t fd, const void *buf, size_t n, int64_t off) {
 }
 #endif
 
-// ---------------------------------------------------------------- 错误返回追踪（每个线程一个环形缓冲，记最近 32 处）
-
-#define BS_TRACE_MAX 32
-
-typedef struct BsTraceEntry {
-    const char *file;
-    int line;
-    const char *func;
-} BsTraceEntry;
-
-static _Thread_local BsTraceEntry bs_trace[BS_TRACE_MAX];
-static _Thread_local uint32_t bs_trace_len;
-
-void bs_err_trace(bool begin, const char *file, int line, const char *func) {
-    if (begin) bs_trace_len = 0;
-    bs_trace[bs_trace_len % BS_TRACE_MAX] = (BsTraceEntry){ file, line, func };
-    bs_trace_len++;
-}
-
-// 错误返回追踪：最近记下的几处，一行一处
-static void bs_print_trace(void) {
-    uint32_t n = bs_trace_len < BS_TRACE_MAX ? bs_trace_len : BS_TRACE_MAX;
-    if (bs_trace_len > BS_TRACE_MAX) bs_fprintf(stderr, "  … (%u earlier)\n", (unsigned)(bs_trace_len - BS_TRACE_MAX));
-    for (uint32_t i = bs_trace_len - n; i < bs_trace_len; i++) {
-        const BsTraceEntry *t = &bs_trace[i % BS_TRACE_MAX];
-        bs_fprintf(stderr, "  %s:%d  %s\n", t->file, t->line, t->func);
-    }
-    bs_fflush(stderr);
-}
-
-int bs_report_error(bs_err e, const char *const *names) {
-    bs_fflush(stdout);
-    if (names) bs_fprintf(stderr, "error.%s\n", names[e]);
-    else bs_fprintf(stderr, "error #%u\n", (unsigned)e);
-    uint32_t n = bs_trace_len < BS_TRACE_MAX ? bs_trace_len : BS_TRACE_MAX;
-    if (bs_trace_len > BS_TRACE_MAX) bs_fprintf(stderr, "  … (%u earlier)\n", (unsigned)(bs_trace_len - BS_TRACE_MAX));
-    for (uint32_t i = bs_trace_len - n; i < bs_trace_len; i++) {
-        const BsTraceEntry *t = &bs_trace[i % BS_TRACE_MAX];
-        bs_fprintf(stderr, "  %s:%d  %s\n", t->file, t->line, t->func);
-    }
-    bs_fflush(stderr);
-    return 1;
-}
-
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
 // 运行器用 basalt 写在 std.core.diag.runner（导出 bs_test_main：筛选、几个线程并行跑、按先后打结果、JSON 事件、语料）；
 // 这里只留它调的：在这个线程上跑一个测试并接住 panic、每个测试一份的测试分配器、攒输出（上面）
-
-static void bs_trace_reset(void) {
-    bs_trace_len = 0;
-}
 
 void bs_test_init(void) {
     bs_hash_seed = BS_FIXED_HASH_SEED; // 测试里哈希表的顺序每次一样
@@ -2245,6 +2162,7 @@ void bs_write_stdout(const uint8_t *ptr, size_t len) {
 }
 
 void bs_flush_stdout(void) { bs_fflush(stdout); }
+void bs_flush_stderr(void) { bs_fflush(stderr); }
 
 void bs_write_stderr(const uint8_t *ptr, size_t len) {
     bs_fflush(stdout); // 和标准输出交替着写时保持先后（标准输出带缓冲）

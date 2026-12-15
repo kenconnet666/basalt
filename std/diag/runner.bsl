@@ -22,6 +22,7 @@ import std.io.process;
 import std.core.collections.{List};
 import std.core.sort;
 import std.diag.test_tags.{TagFilter, has};
+import .runtime;
 
 // #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {
@@ -127,7 +128,6 @@ extern fn bs_debugger_present() bool;
 extern fn bs_capture_begin() void;
 extern fn bs_capture_end(len: *usize) ?[*]u8;
 extern fn bs_capture_free(p: ?[*]u8) void;
-extern fn bs_report_error(e: u16, names: [*]const [*:0]const u8) i32;
 extern fn bs_flush_stdout() void;
 
 // 要跑的一个：一个测试、表测试的一组、语料里的一个输入
@@ -200,7 +200,7 @@ const Runner = struct {
         // 返回了错误：打错误名和错误返回追踪（追踪是按线程的，要在这个线程上打）；#expect 失败已经打过了
         if (err != 0 and (status & panicked_bit) == 0 and c.span(self.error_names[err]) != "expect_failed") {
             bs_capture_begin();
-            _ = bs_report_error(err, self.error_names);
+            _ = runtime.report_error(err, self.error_names);
             j.report = Captured.take();
         }
     }

@@ -1097,7 +1097,10 @@ pub const Emitter = struct {
         }
         if (!g.is_export and !g.used_outside and !self.opts.all_external and !self.opts.hot) self.api.set_linkage(gv, .internal);
         if (g.section.len != 0) self.api.set_section(gv, self.z(g.section));
-        debug.global(self, g, gv);
+        // Windows LLJIT 用模拟 TLS，CodeView 的全局变量记录仍会引用原来的 TLS 符号。
+        // 只排除这条路径上运行时内部的 TLS 记录，用户源码、AOT 的调试信息照旧。
+        const runtime_tls = self.opts.all_external and self.opts.platform.os == .windows and g.is_threadlocal and self.w.prog.units.items[g.unit].runtime;
+        if (!runtime_tls) debug.global(self, g, gv);
     }
 
     fn retype_global(self: *Emitter, g: *hir.Global, old: *llvm.Value, t: *llvm.Type) *llvm.Value {
@@ -1911,11 +1914,13 @@ const Case = struct {
         const path = try self.tmp.file(al, try fmt.alloc_print(al, $"{name}.bsl"));
         try io.write_file(io.blocking(), path, src);
         self.p = load.Program.init(a);
+        self.p.hosted_diags = true; // LLJIT 的运行时与普通程序共用 Basalt 诊断入口
         errdefer self.p.deinit();
         if (!self.p.load(path)) return error.not_found;
         self.tt = types.TypeTable.init(al);
         errdefer self.tt.deinit();
-        self.w = World{ .a = al, .prog = &self.p, .types = &self.tt, .opts = .{ .tests } };
+        // 这里用例只有一个入口文件，和驱动一致，依赖模块的测试不属于被测程序。
+        self.w = World{ .a = al, .prog = &self.p, .types = &self.tt, .opts = .{ .tests, .test_modules = &.{true} } };
         self.w.setup();
         checker.check_world(&self.w);
         for (self.w.diags.items) |d| {

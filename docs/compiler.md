@@ -25,7 +25,7 @@ selfhost/      编译器（basalt）：main（basalt-core 的命令行）、load
 native/        C++ 的薄层：ext（C 入口，头文件 include/basalt.h）、passes（优化备注、libFuzzer 的插桩、ThinLTO 的 bitcode）、coverage（覆盖映射和报告）、
                hot（热重载的补丁）；Linux 上露出的符号（basalt_lib.map 的版本脚本、tools/gen_llvm_c.py 写的 llvm_c_symbols.txt）
 include/       basalt.h（薄层的 C 接口）、basalt_std.h / .hpp（给直接调的 C / C++ 库的钩子，std.md 第 9 节）
-runtime/       运行时（C，构建时用工具链的 clang 编；panic、栈回溯、哈希种子、测试和协程的底层）和它带的第三方库（libbacktrace、Tracy）
+runtime/       运行时适配（C，构建时用工具链的 clang 编；panic 退出、栈回溯、哈希种子、测试和协程的底层）和它带的第三方库（libbacktrace、Tracy）
 std/           标准库（.bsl）：一个子目录一个包——底下几层 core、sys、heap、thread、io、diag、hooks（只能往下依赖，std.md 第 0.3 节），
                上面 jsonrpc、lsp、mcp、compress、http、crypto、tls（std.md 第 6 节）；用户代码 import std.xxx 不写 deps 也认
 engine/        用 basalt 重写的引擎模块（第十一批：diff、patch、rope / sum_tree）

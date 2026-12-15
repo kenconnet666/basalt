@@ -1,0 +1,68 @@
+// 直接走运行时 ABI。和编译器插入的追踪分开测，确保跨线程、环回和长路径不丢字节。
+// #release
+// #output: trace ok
+import std.core.mem;
+import std.io;
+import std.thread;
+
+extern fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]const u8) void;
+extern fn bs_report_error(e: u16, names: ?[*]const [*:0]const u8) i32;
+
+var buf: [8192]u8 = undefined;
+var used: usize = 0;
+var reenter = false;
+
+fn sink(ctx: ?*anyopaque, fd: i32, data: [*]const u8, len: usize) void {
+    _ = ctx;
+    if (reenter) {
+        reenter = false;
+        bs_err_trace(true, "nested.bsl", 7, "sink");
+        _ = bs_report_error(13, null);
+    }
+    if (fd != 2 or len > buf.len - used) unreachable;
+    mem.copy(buf[used .. used + len], data[0..len]);
+    used += len;
+}
+
+fn worker() void {
+    bs_err_trace(false, "worker.bsl", 17, "worker");
+    _ = bs_report_error(42, null);
+}
+
+pub fn main() !void {
+    const names = [_][*:0]const u8{ "", "missing" };
+    io.redirect_output(sink, null);
+    bs_err_trace(true, "outer.bsl", 3, "outer");
+    var t = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
+    t.join();
+    const code = bs_report_error(1, &names);
+    io.redirect_output(null, null);
+    if (code != 1 or buf[0..used] != "error #42\n  worker.bsl:17  worker\nerror.missing\n  outer.bsl:3  outer\n") #panic("trace isolation");
+
+    used = 0;
+    io.redirect_output(sink, null);
+    for (0..37) |i| bs_err_trace(i == 0, "x", i as i32, "f");
+    _ = bs_report_error(65535, null);
+    io.redirect_output(null, null);
+    if (!buf[0..used].starts_with("error #65535\n  … (5 earlier)\n  x:5  f\n  x:6  f\n") or !buf[0..used].ends_with("  x:36  f\n")) #panic("trace ring");
+
+    var path: [3073]u8 = undefined;
+    mem.set(path[0..3072], 'x');
+    path[3072] = 0;
+    used = 0;
+    io.redirect_output(sink, null);
+    bs_err_trace(true, &path as [*]u8 as [*:0]u8, 2147483647, "end");
+    _ = bs_report_error(1, &names);
+    io.redirect_output(null, null);
+    const prefix = "error.missing\n  ";
+    if (buf[prefix.len .. prefix.len + 3072] != path[0..3072] or !buf[0..used].ends_with(":2147483647  end\n")) #panic("trace path");
+    used = 0;
+    reenter = true;
+    io.redirect_output(sink, null);
+    bs_err_trace(true, "one.bsl", 1, "first");
+    bs_err_trace(false, "two.bsl", 2, "second");
+    _ = bs_report_error(1, &names);
+    io.redirect_output(null, null);
+    if (reenter or buf[0..used] != "error.missing\n  one.bsl:1  first\n  two.bsl:2  second\n") #panic("recursive error sink");
+    io.println("trace ok");
+}
