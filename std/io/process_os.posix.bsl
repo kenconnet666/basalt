@@ -1,6 +1,7 @@
 // 子进程和本进程的系统部分（process.bsl 用）：Linux、macOS、安卓（Windows 的在 process_os.windows.bsl）
 
 import std.core.mem;
+import std.core.c.{span, dupe_z, free_z};
 import std.heap;
 import std.sys.posix;
 import std.core.collections.{List};
@@ -84,17 +85,17 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     var argc: i32 = 0;
     const argv = bs_rt_args(&argc);
     var total: usize = 0;
-    for (0 .. argc as usize) |i| total += c_len(argv[i]);
+    for (0 .. argc as usize) |i| total += span(argv[i]).len;
     const bytes = try mem.alloc(a, u8, total);
     errdefer mem.free(a, bytes);
     const list = try mem.alloc(a, []const u8, argc as usize);
     var at: usize = 0;
     for (0 .. argc as usize) |i| {
-        const s = argv[i];
-        const len = c_len(s);
-        for (0..len) |k| bytes[at + k] = s[k];
-        list[i] = bytes[at .. at + len];
-        at += len;
+        const s = span(argv[i]);
+        const dest = bytes[at .. at + s.len];
+        mem.copy(dest, s);
+        list[i] = dest;
+        at += s.len;
     }
     return .{ .list, .bytes };
 }
@@ -102,14 +103,14 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
 pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
     var buf: [4096]u8 = undefined;
     const p = getcwd(&buf, buf.len) orelse return mem.dupe(a, u8, ".");
-    return mem.dupe(a, u8, p[0..c_len(p)]);
+    return mem.dupe(a, u8, span(p));
 }
 
 pub fn os_set_cwd(path: []const u8) ProcessError!void {
     const a = heap.gpa();
-    const z = try c_string(a, path);
-    defer mem.free(a, z);
-    if (chdir(z.ptr as [*:0]const u8) != 0) return error.not_found;
+    const z = try dupe_z(a, path);
+    defer free_z(a, z);
+    if (chdir(z.ptr) != 0) return error.not_found;
 }
 
 // TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
@@ -129,7 +130,7 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
         if (_NSGetExecutablePath(&raw, &size) != 0) return null;
         var real: [4096]u8 = undefined;
         const p: [*:0]const u8 = realpath(&raw, &real) orelse (&raw as [*:0]const u8); // 理不了（不大可能）就用 dyld 给的
-        return try mem.dupe(a, u8, p[0..c_len(p)]);
+        return try mem.dupe(a, u8, span(p));
     }
     var buf: [4096]u8 = undefined;
     const n = readlink("/proc/self/exe", &buf, buf.len);
@@ -146,19 +147,19 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     mem.copy(z[0..name.len], name);
     z[name.len] = 0;
     const v = getenv(z.ptr) orelse return null;
-    return try mem.dupe(a, u8, v[0..c_len(v)]);
+    return try mem.dupe(a, u8, span(v));
 }
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
     const a = heap.gpa();
-    const zname = try c_string(a, name);
-    defer mem.free(a, zname);
+    const zname = try dupe_z(a, name);
+    defer free_z(a, zname);
     if (value) |v| {
-        const zval = try c_string(a, v);
-        defer mem.free(a, zval);
-        if (setenv(zname.ptr as [*:0]const u8, zval.ptr as [*:0]const u8, 1) != 0) return if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument;
+        const zval = try dupe_z(a, v);
+        defer free_z(a, zval);
+        if (setenv(zname.ptr, zval.ptr, 1) != 0) return if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument;
     } else {
-        if (unsetenv(zname.ptr as [*:0]const u8) != 0) return error.invalid_argument;
+        if (unsetenv(zname.ptr) != 0) return error.invalid_argument;
     }
 }
 
@@ -167,24 +168,10 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Er
     const env = posix.environment() orelse return;
     var k: usize = 0;
     while (env[k]) |s| : (k += 1) {
-        const n = c_len(s);
         try ends.push(a, bytes.items.len);
-        try bytes.append_slice(a, s[0..n]);
+        try bytes.append_slice(a, span(s));
         try ends.push(a, bytes.items.len);
     }
-}
-
-fn c_len(s: [*]const u8) usize {
-    var n: usize = 0;
-    while (s[n] != 0) n += 1;
-    return n;
-}
-
-fn c_string(a: mem.Allocator, s: []const u8) ProcessError![]u8 {
-    const z = try mem.alloc(a, u8, s.len + 1);
-    for (s, 0..) |b, i| z[i] = b;
-    z[s.len] = 0;
-    return z;
 }
 
 // ---------------------------------------------------------------- 起进程（posix_spawn）
@@ -320,7 +307,7 @@ extern fn _NSGetExecutablePath(buf: [*]u8, size: *u32) i32;
 extern fn realpath(path: [*]const u8, resolved: [*]u8) ?[*:0]const u8;
 extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: i32) i32;
 extern fn unsetenv(name: [*:0]const u8) i32;
-extern fn getenv(name: [*]const u8) ?[*]const u8;
-extern fn getcwd(buf: [*]u8, size: usize) ?[*]const u8;
+extern fn getenv(name: [*]const u8) ?[*:0]const u8;
+extern fn getcwd(buf: [*]u8, size: usize) ?[*:0]const u8;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
-extern fn bs_rt_args(argc: *i32) [*][*]const u8;
+extern fn bs_rt_args(argc: *i32) [*][*:0]const u8;
