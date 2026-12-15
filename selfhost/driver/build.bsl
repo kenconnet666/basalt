@@ -1689,7 +1689,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     const shared = io.path.app_dir(al, .cache, "basalt") catch null;
     const cmd_dir = if (shared) |d| fmt.alloc_print(al, $"{d}/link").! else fmt.alloc_print(al, $"{cache_root}/link").!;
     const placeholder = fmt.alloc_print(al, $"{cmd_dir}/objects.o").!;
-    const sfx = if (exe.ends_with(t.exe_suffix())) t.exe_suffix() else ""; // -o 给的可能不带 .exe
+    const sfx = if (exe.ends_with(t.exe_suffix())) t.exe_suffix() else if (exe.ends_with(io.path.dll_suffix)) io.path.dll_suffix else ""; // -o 给的可能不带 .exe；热重载的补丁是 .dll（不带后缀给 clang 它会补 .exe：补丁装不上，装补丁报 126）
     const real_stem = exe[0 .. exe.len - sfx.len];
     const stand_in = fmt.alloc_print(al, $"{cmd_dir}/program").!; // 去掉后缀的：PDB、热重载的导入库都按它起名
     var extra: List([]const u8) = .{};

@@ -74,9 +74,9 @@ fn trampoline(e: *Emitter) bool {
 
 // 恢复函数返回、没有接下来要跑的
 // 当前线程正在跑的协程的帧（运行时的 bs_coro_current，线程局部）：每次进恢复函数记下、回到调用方（ret_none）清掉；
-// panic / 崩溃时运行时从它沿等待者的链往上，打出“异步的调用栈”。裸机和 GPU 没有线程局部的变量，不记
+// panic / 崩溃时运行时从它沿等待者的链往上，打出“异步的调用栈”。裸机和 GPU 没有线程局部的变量，不记；热重载（run --hot）的构建也不记：补丁是 DLL，DLL 不能引用 exe 的线程局部变量（装补丁报 126，同 hot_tls 的做法要另配取地址函数，这里不值得）
 fn current_slot(e: *Emitter) ?*llvm.Value {
-    if (e.opts.platform.is_bare() or e.opts.platform.is_gpu()) return null;
+    if (e.opts.platform.is_bare() or e.opts.platform.is_gpu() or e.opts.hot) return null;
     const api = e.api;
     if (api.get_named_global(e.m, "bs_coro_current")) |g| return g;
     const g = api.add_global(e.m, e.ptr_t(), "bs_coro_current");
