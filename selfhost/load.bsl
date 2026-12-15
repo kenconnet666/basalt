@@ -1002,7 +1002,11 @@ pub const Program = struct {
         }
         if (self.hosted_runtime) {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
-            if (!self.runtime_leaf("core", "mem/system.bsl") or !self.runtime_leaf("sys", "pages.bsl") or !self.runtime_leaf("sys", "startup.bsl")) return false;
+            if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
+            // startup 的相对依赖也要独立加载，否则沿 std.sys 的目录索引引入整个堆和测试运行器。
+            for ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl" }) |file| {
+                if (!self.runtime_leaf("sys", file)) return false;
+            }
             const u = self.std_module("diag", "runtime/index.bsl");
             if (u == no_unit) {
                 self.failure = "can't read std's runtime diagnostics (std.diag.runtime)";
@@ -1722,6 +1726,9 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
         if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
         if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
         if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
+        if (u.prefix == "std.sys.debugging" or u.prefix == "std.sys.descriptors") {
+            try #expect(u.requested and u.standalone and u.runtime);
+        }
         try #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix");
         try #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap"));
         try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
