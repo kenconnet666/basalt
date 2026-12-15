@@ -341,8 +341,11 @@ jobs:
           # debugserver 要 task_for_pid 的授权：只开 DevToolsSecurity 时 run 还是卡在起进程上（2026-12-13 的 CI），授权直接设成 allow
           sudo security authorizationdb write system.privilege.taskport allow
       - name: 构建、测试
+        id: mac_test
         run: bash build.sh debug --test
       - name: 自研调试器通过系统 debugserver 在 ARM64 断住并读取形参
+        # --exe 或 DAP 失败时仍保留从源码启动的独立证据，不掩盖前一步的失败。
+        if: ${{ !cancelled() && steps.mac_test.outcome != 'skipped' && hashFiles('build/macos-debug/basalt-core') != '' }}
         timeout-minutes: 3
         shell: bash
         run: |

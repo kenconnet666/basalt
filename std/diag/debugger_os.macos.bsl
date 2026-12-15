@@ -2,72 +2,81 @@
 // .bsl 的断点、行号、类型和变量仍由调试器自己从 Mach-O 与 dSYM 解出。
 import std.core.mem;
 import std.core.fmt;
-import std.core.json;
 import std.core.collections.{List};
 import std.io;
 import std.io.process;
 import std.sys.posix;
 import .debugserver as remote_protocol;
-import .sym.macho;
 import .sym.frame.{Frame, TypeInfo, Field};
 import .sym.unwind;
-import .sym.dwarf.{Dwarf};
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     return io.read_file(io.blocking(), a, path) catch null;
 }
 
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
-    const a = d.a;
-    const bytes = os_read_file(a, exe) orelse return error.launch_failed;
-    defer mem.free(a, bytes);
-    var img = macho.parse(a, bytes) catch return error.launch_failed;
-    defer img.deinit(a);
-    const path = fmt.alloc_print(a, $"{exe}.dSYM/Contents/Resources/DWARF/{io.path.file_name(exe)}") catch return error.out_of_memory;
-    defer mem.free(a, path);
-    const symbols = os_read_file(a, path) orelse return error.no_symbols;
-    d.files.push(a, symbols) catch return error.out_of_memory;
-    var dsym = macho.parse(a, symbols) catch return error.no_symbols;
-    defer dsym.deinit(a);
-    if (!img.matches(&dsym)) return error.no_symbols;
-    d.dwarf = Dwarf.open(a, dsym.dwarf_sections()) catch return error.no_symbols;
-    d.lo = img.text_vmaddr; // 启动后由链接地址换成加载地址
+    load_macho(d, exe, null) catch |e| {
+        io.eprintln($"error: reading Mach-O and dSYM for {exe}: {#error_name(e)}");
+        return e;
+    };
 }
 
-const Header = struct { filetype: u32 };
-const Loaded = struct { load_address: u64, mach_header: ?Header = null };
-const Images = struct { images: []const Loaded };
-
-// 让 dyld 报告当前的主程序地址，按 MH_EXECUTE 识别，不依赖列表中的顺序。
-fn main_address(s: *remote_protocol.Session, a: mem.Allocator) DebugError!u64 {
+fn loaded_images(s: *remote_protocol.Session, a: mem.Allocator) DebugError![]const remote_protocol.LoadedImage {
     const raw = s.request(a, "jGetLoadedDynamicLibrariesInfos:{\"fetch_all_solibs\":true}") catch return error.system_error;
-    const loaded = json.parse(Images, a, raw, .{}) catch return error.no_symbols;
-    for (loaded.images) |image| {
-        if (image.mach_header) |h| {
-            if (h.filetype == 2) return image.load_address;
-        }
+    return remote_protocol.images(a, raw) catch return error.no_symbols;
+}
+
+// 与 Xcode 的 LLDB 和 build.sh 使用同一个系统签名的服务，兼容只安装命令行工具的机器。
+fn server_path(a: mem.Allocator) DebugError![]const u8 {
+    const fs = io.blocking();
+    if (process.env_var(a, "LLDB_DEBUGSERVER_PATH") catch null) |path| {
+        if (path.starts_with("/") and io.exists(fs, path)) return path;
     }
-    return error.no_symbols;
+    if (process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcrun", "--find", "debugserver" }, .stdout = .pipe, .stderr = .pipe })) |found| {
+        var server = found;
+        defer server.deinit(a);
+        const path = server.stdout.trim();
+        if (server.code == 0 and path.len != 0 and io.exists(fs, path)) return mem.dupe(a, u8, path) catch return error.out_of_memory;
+    } else |_| {}
+    var sdk = process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcode-select", "-p" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
+    defer sdk.deinit(a);
+    if (sdk.code != 0) return error.unsupported;
+    for ([_][]const u8{
+        "../SharedFrameworks/LLDB.framework/Versions/A/Resources/debugserver",
+        "../SharedFrameworks/LLDB.framework/Resources/debugserver",
+        "Library/PrivateFrameworks/LLDB.framework/Resources/debugserver",
+        "usr/libexec/debugserver",
+    }) |rel| {
+        const path = fmt.alloc_print(a, $"{sdk.stdout.trim()}/{rel}") catch return error.out_of_memory;
+        if (io.exists(fs, path)) return path;
+    }
+    io.eprintln("error: cannot find Xcode debugserver (set LLDB_DEBUGSERVER_PATH)");
+    return error.unsupported;
+}
+
+fn handshake(s: *remote_protocol.Session, a: mem.Allocator, packet: []const u8) DebugError![]const u8 {
+    const reply = s.request(a, packet) catch |e| {
+        io.eprintln($"error: debugserver {packet}: {#error_name(e)}");
+        return error.launch_failed;
+    };
+    if (reply.starts_with("E")) {
+        io.eprintln($"error: debugserver {packet}: {reply}");
+        return error.launch_failed;
+    }
+    return reply;
 }
 
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
     var scratch = mem.Arena.init(mem.c_allocator());
     defer scratch.deinit();
     const a = scratch.allocator();
-    var server = process.run(io.blocking(), a, .{ .argv = &.{ "/usr/bin/xcrun", "--find", "debugserver" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
-    defer server.deinit(a);
-    var tool = server.stdout.trim();
-    if (server.code != 0 or tool.len == 0) {
-        var sdk = process.run(io.blocking(), a, .{ .argv = &.{ "/usr/bin/xcode-select", "-p" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
-        defer sdk.deinit(a);
-        if (sdk.code != 0) return error.unsupported;
-        tool = fmt.alloc_print(a, $"{sdk.stdout.trim()}/usr/libexec/debugserver") catch return error.out_of_memory;
-    }
+    const tool = try server_path(a);
     const line = fmt.alloc_print(a, $"_ {args}") catch return error.out_of_memory;
     var parsed = process.split_command_line(a, line) catch return error.out_of_memory;
     defer parsed.deinit(a);
     const s = mem.create(d.a, remote_protocol.Session) catch return error.out_of_memory;
-    s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..]) catch {
+    s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..]) catch |e| {
+        io.eprintln($"error: starting {tool}: {#error_name(e)}");
         mem.destroy(d.a, s);
         return error.launch_failed;
     };
@@ -78,17 +87,26 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         d.output = .{ .handle = fds[0] as i64 };
         s.output = .{ .handle = fds[1] as i64 };
     }
-    _ = s.request(a, "qSupported:") catch return error.launch_failed;
-    const info = s.request(a, "qProcessInfo") catch return error.launch_failed;
-    d.pid = fmt.parse_int(u32, remote_protocol.field(info, "pid") orelse return error.launch_failed, 16) catch return error.launch_failed;
-    const stop = s.request(a, "?") catch return error.launch_failed;
+    // 已连接的 fd 上，debugserver 启动目标后的第一个请求应为 qLaunchSuccess。
+    // 先读启动错误，避免把后续的断开连接误报为查不到进程号。
+    _ = try handshake(s, a, "qLaunchSuccess");
+    _ = try handshake(s, a, "qSupported:");
+    const info = try handshake(s, a, "qProcessInfo");
+    const pid = remote_protocol.field(info, "pid") orelse {
+        io.eprintln("error: debugserver qProcessInfo returned no process id");
+        return error.launch_failed;
+    };
+    d.pid = fmt.parse_int(u32, pid, 16) catch {
+        io.eprintln("error: debugserver qProcessInfo returned an invalid process id");
+        return error.launch_failed;
+    };
+    const stop = try handshake(s, a, "?");
     try threads_at_stop(d, a, stop);
     d.main_tid = d.tid;
-    const addr = try main_address(s, a);
-    if (addr < d.primary.lo) return error.no_symbols;
-    d.primary.base = addr - d.primary.lo;
-    d.primary.lo = addr;
-    d.eh_loaded = true;
+    const loaded = try loaded_images(s, a);
+    const exe_image = remote_protocol.executable(loaded) orelse return error.no_symbols;
+    try relocate_macho(&d.primary, exe_image);
+    refresh_macho(d, loaded);
 }
 
 pub fn os_close(d: *Debugger) void {
@@ -100,7 +118,12 @@ pub fn os_close(d: *Debugger) void {
 }
 
 pub fn os_refresh(d: *Debugger) void {
-    d.eh_loaded = true;
+    if (d.done or d.eh_loaded) return;
+    const s = d.remote orelse return;
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const loaded = loaded_images(s, arena.allocator()) catch return;
+    refresh_macho(d, loaded);
 }
 
 fn threads_at_stop(d: *Debugger, a: mem.Allocator, reply: []const u8) DebugError!void {

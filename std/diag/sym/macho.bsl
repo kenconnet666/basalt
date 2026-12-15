@@ -18,6 +18,7 @@ pub const Section = struct {
 pub const MachO = struct {
     data: []const u8,
     text_vmaddr: u64, // __TEXT 段链接时的地址：运行时的加载地址减它就是 slide
+    text_size: u64 = 0,
     uuid: [16]u8 = undefined,
     has_uuid: bool = false,
     sections: []Section,
@@ -51,6 +52,7 @@ pub const MachO = struct {
             .str = self.section("__DWARF", "__debug_str"),
             .line = self.section("__DWARF", "__debug_line"),
             .line_str = self.section("__DWARF", "__debug_line_str"),
+            .loc = self.section("__DWARF", "__debug_loc"),
             .ranges = self.section("__DWARF", "__debug_ranges"),
             .rnglists = self.section("__DWARF", "__debug_rnglists"),
             .addr = self.section("__DWARF", "__debug_addr"),
@@ -99,7 +101,10 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
             for (0..16) |k| seg[k] = data[at + 8 + k];
             const vmaddr = try u64_at(data, at + 24);
             const nsects = try u32_at(data, at + 64) as usize;
-            if (cstr(&seg) == "__TEXT") out.text_vmaddr = vmaddr;
+            if (cstr(&seg) == "__TEXT") {
+                out.text_vmaddr = vmaddr;
+                out.text_size = try u64_at(data, at + 32);
+            }
             var s = at + 72;
             for (0..nsects) |_| {
                 if (s + 80 > at + size) return error.bad_macho;
@@ -205,7 +210,7 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     for ("ABCD") |c| f.push(a, c) catch {};
     var m = try parse(a, f.items);
     defer m.deinit(a);
-    try #expect(m.text_vmaddr == 0x100000000);
+    try #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000);
     try #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf);
     try #expect(m.sections.len == 2);
     var other = try parse(a, f.items);

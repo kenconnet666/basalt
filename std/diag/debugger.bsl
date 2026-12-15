@@ -158,7 +158,8 @@ pub const Symbols = struct {
     base: u64 = 0, // 映像的加载地址
     image: ?pe.Pe = null,
     pdb: ?Pdb = null,
-    dwarf: ?Dwarf = null, // Linux：可执行文件的 DWARF
+    dwarf: ?Dwarf = null, // ELF 或 Mach-O 的调试信息
+    macho_uuid: [16]u8 = undefined, // 只在已匹配 dSYM 的符号上读取
     elf_dyn: bool = false, // Linux：可执行文件是 ET_DYN（PIE）
     files: List([]u8) = .{},
 
@@ -239,6 +240,7 @@ pub const Debugger = struct {
     }
 
     fn symbols(self: *Debugger, pc_now: u64) *Symbols {
+        if (builtin.os == .macos and !self.eh_loaded and (pc_now < self.primary.lo or pc_now >= self.primary.hi)) os_refresh(self);
         for (self.libraries.items) |lib| {
             if (lib.lo <= pc_now and pc_now < lib.hi) return lib;
         }
@@ -446,7 +448,7 @@ pub const Debugger = struct {
         if (single and self.tid != self.event_tid) return error.bad_state;
         self.tid = self.event_tid;
         const ev = try os_resume(self, single);
-        if (!single and builtin.os == .linux) self.eh_loaded = false;
+        if (!single and (builtin.os == .linux or builtin.os == .macos)) self.eh_loaded = false;
         self.event_tid = self.tid;
         return ev;
     }

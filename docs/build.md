@@ -266,10 +266,10 @@ bench "解析一万个数" {
 命令行 `p`、断点条件和编辑器监视支持字段路径、整数、括号、`+ - * / %` 和一次比较，例如 `p (name.len + 2) * 3`、`cond 1 b % 2 == 0`。
 算术按有溢出检查的 i64 计算，不调用目标函数，不执行赋值。设置条件时检查语法，命中时读不到变量或计算失败会停下供检查。
 
-macOS ARM64 需要 Xcode 的 `debugserver` 和配套的 `.dSYM`，进程控制通过本地套接字完成。寄存器命令用 `reg pc`、`reg sp`、`reg fp` 或 `reg cpsr`，需要 LLDB 时加 `--lldb`。
+macOS ARM64 需要 Xcode 的 `debugserver` 和配套的 `.dSYM`，进程控制通过本地套接字完成。可用 `LLDB_DEBUGSERVER_PATH` 指定系统服务的绝对路径，否则通过 `xcrun` 和 `xcode-select` 查找。寄存器命令用 `reg pc`、`reg sp`、`reg fp` 或 `reg cpsr`，需要 LLDB 时加 `--lldb`。
 
-Windows / Linux 调试动态库时先停在加载完成后的调用点，再用 `b 函数名` 或 `b 源文件:行` 下断点。Windows 会核对 PDB 的签名和版本，
-Linux 读取已映射的 ELF 和 DWARF。栈顶的通用寄存器标量可读，不能对它下内存观察点。
+调试动态库时先停在加载完成后的调用点，再用 `b 函数名` 或 `b 源文件:行` 下断点。Windows 会核对 PDB 的签名和版本，
+Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名>.dSYM`，核对 dyld 报告的 UUID、Mach-O 和符号文件；卸载或同一地址换库后清除旧符号及断点。DWARF 4 的 `.debug_loc` 按当前指令地址选择变量位置，位置不可用时不沿用之前的寄存器。栈顶的通用寄存器标量可读，不能对它下内存观察点。
 
 `--batch` 从标准输入读同一套命令，不打提示符，遇到命令错误返回 1。交互时输错后可以接着调试。
 例如在 PowerShell 里运行 `@('b add', 'c', 'bt', 'q') | basalt debug --batch tests/debug/hello.bsl`。
