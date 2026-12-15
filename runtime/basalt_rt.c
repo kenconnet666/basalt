@@ -370,8 +370,29 @@ static void bs_symbolize_raw(void *pc, BsFrameInfo *out) {
 
 // 调试信息里的路径是绝对的（CodeView 拼上了目录）：在当前目录下面的显示成相对的，同 panic 报的位置（编译时怎么写就怎么显示）
 // 一个返回地址 → 函数、文件、行（文件在当前目录下的写成相对的）；拿着符号化的锁
+#ifdef BS_SYM_BSL
+// basalt 写的符号化（std.diag.sym.rt；编译器在 PE + PDB、ELF + DWARF 的目标上读进来并带 -DBS_SYM_BSL=1）：idx 是内联展开的第几层（0 最里面），
+// 返回有几层、0 是没查到
+extern uint32_t bs_sym_lookup(uintptr_t pc, uint32_t idx, char *func, size_t func_cap, char *file, size_t file_cap, int32_t *line);
+
+static uint32_t bs_sym_bsl(void *pc, uint32_t idx, BsFrameInfo *out) {
+    int32_t line = 0;
+    uint32_t n = bs_sym_lookup((uintptr_t)pc, idx, out->func, sizeof out->func, out->file, sizeof out->file, &line);
+    if (!n) return 0;
+    out->line = line;
+    for (char *c = out->file; *c; c++) // 斜杠统一成 /：两个平台打出来一样
+        if (*c == '\\') *c = '/';
+    return n;
+}
+#endif
+
 static void bs_symbolize_locked(void *pc, BsFrameInfo *out) {
+#ifdef BS_SYM_BSL
+    *out = (BsFrameInfo){ .func = "?" };
+    if (!bs_sym_bsl(pc, 0, out)) bs_symbolize_raw(pc, out); // 查不到（没有调试信息、格式不认）：退回自带的 DbgHelp / libbacktrace
+#else
     bs_symbolize_raw(pc, out);
+#endif
     static char cwd[512];
     static size_t cwd_len;
     if (!cwd_len) {
@@ -401,7 +422,12 @@ static void bs_symbolize(void *pc, BsFrameInfo *out) {
 static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max);
 #endif
 
+// 打调用栈的时候（符号化本身出了 panic）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
+static _Thread_local bool bs_in_stack_trace;
+
 [[gnu::noinline]] static void bs_print_stack(void) {
+    if (bs_in_stack_trace) return;
+    bs_in_stack_trace = true;
     void *pcs[64];
 #ifdef _WIN32
     // 同崩溃处理按上下文走（StackWalk64）：Windows ARM64 上 CaptureStackBackTrace 跨过了生成的函数的帧（2026-12-13 CI 的 run/index_oob，
@@ -425,6 +451,7 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
         shown++;
         if (strcmp(f.func, "main") == 0) break;
     }
+    bs_in_stack_trace = false;
 }
 
 // ---------------------------------------------------------------- 崩溃处理（std.md 第 0.1 节）：访问违例、栈溢出……
@@ -439,6 +466,8 @@ static void bs_crash_header(const char *what, const char *test) {
 }
 
 static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault) {
+    if (bs_in_stack_trace) return;
+    bs_in_stack_trace = true;
     bs_fprintf(stderr, "stack trace:\n");
     unsigned shown = 0, repeats = 0;
     BsFrameInfo prev = {};
@@ -460,6 +489,7 @@ static void bs_print_frames(void *const *pcs, uint32_t n, bool first_is_fault) {
     }
     if (repeats) bs_fprintf(stderr, "  … the same frame %u more times\n", repeats);
     bs_fflush(stderr);
+    bs_in_stack_trace = false;
 }
 
 #ifdef _WIN32

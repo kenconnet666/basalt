@@ -8,7 +8,6 @@
 import builtin;
 import std.core.mem;
 import std.core.collections.{List};
-import std.io;
 import .frame.{Frame};
 import .pe;
 import .pdb.{Pdb};
@@ -54,8 +53,8 @@ pub const Symbolizer = struct {
         const at = (pc as u64) -% 1;
         if (builtin.os == .windows) {
             const w = &self.win.?;
-            if (at < w.base) return false;
-            const rva = (at - w.base) as u32;
+            if (at < w.base or at - w.base > 0xffffffff) return false; // 映像外面的地址（系统库、栈、堆）
+            const rva = #trunc(u32, at - w.base);
             const spot = w.image.locate(rva) orelse return false;
             const f = (w.pdb.lookup(out, spot.isect, spot.off) catch return false) orelse return false;
             frames.push(out, f) catch return false;
@@ -66,15 +65,13 @@ pub const Symbolizer = struct {
     }
 
     fn load(self: *Symbolizer) Error!void {
-        const exe_path = (io.process.exe_path(self.a) catch return error.out_of_memory) orelse return error.no_image;
-        defer mem.free(self.a, exe_path);
-        const exe = io.read_file(io.blocking(), self.a, exe_path) catch return error.no_image;
+        const exe = os_read_exe(self.a) orelse return error.no_image;
         self.files.push(self.a, exe) catch return error.out_of_memory;
         if (builtin.os == .windows) {
             var image = pe.parse(self.a, exe) catch return error.no_image;
             errdefer image.deinit(self.a);
             if (!image.has_pdb) return error.no_debug_info;
-            const bytes = io.read_file(io.blocking(), self.a, image.pdb_path) catch return error.no_debug_info;
+            const bytes = os_read_file(self.a, image.pdb_path) orelse return error.no_debug_info;
             self.files.push(self.a, bytes) catch return error.out_of_memory;
             const db = Pdb.open(self.a, bytes) catch return error.no_debug_info;
             self.win = .{ .base = os_main_base() orelse return error.no_image, .image, .pdb = db };
@@ -109,4 +106,27 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
     try #expect(frames.items[0].func.contains("marker"));
     try #expect(frames.items[0].file.ends_with("symbolizer.bsl"));
     try #expect(frames.items[0].line != 0);
+}
+
+test "符号化：整个映像里取样的地址都能查（坏地址不 panic）" {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sym = Symbolizer.init(mem.c_allocator());
+    defer sym.deinit();
+    var frames: List(Frame) = .{};
+    defer frames.deinit(a);
+    const base = os_main_base().?;
+    var found: usize = 0;
+    var i: u64 = 0;
+    while (i < 3 * 1024 * 1024) : (i += 4093) {
+        frames.clear();
+        if (sym.lookup(a, (base + i) as usize, &frames)) found += 1;
+    }
+    try #expect(found > 10);
+    // 映像外面的、边界上的地址
+    for ([_]u64{ 0, 1, base - 1, base + 0xffffffff, base + 0x100000000, base + 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
+        frames.clear();
+        _ = sym.lookup(a, x as usize, &frames);
+    }
 }

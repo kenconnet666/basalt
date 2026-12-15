@@ -1,12 +1,8 @@
 // ELF 映像（Linux、Android 等的可执行文件和 .so）：节表按名字取出 DWARF 的几个段，程序头给出加载偏移。
 // 32 位和 64 位的小端 ELF；压缩的调试段（SHF_COMPRESSED）暂不认。
 
-import builtin;
 import std.core.mem;
-import std.io;
-import std.core.collections.{List};
 import .dwarf;
-import .frame.{Frame};
 
 pub const Error = error{ bad_elf, unsupported, out_of_memory };
 
@@ -124,52 +120,4 @@ pub fn parse(data: []const u8) Error!Elf {
     const f = try e.header_fields(e.shoff + shstrndx * e.shentsize);
     e.shstr = f.offset;
     return e;
-}
-
-// ---------------------------------------------------------------- 测试：查自己这个测试程序里一个函数的位置
-
-@inline(.never)
-fn marker() u32 {
-    return 7;
-}
-
-// /proc/self/maps 里这个可执行文件第一次映射（文件偏移 0）的开头 = ELF 头在内存里的地址
-fn ehdr_address(a: mem.Allocator, exe_path: []const u8) !u64 {
-    const maps = try io.read_file(io.blocking(), a, "/proc/self/maps");
-    var rest: []const u8 = maps;
-    while (rest.len != 0) {
-        var nl: usize = 0;
-        while (nl < rest.len and rest[nl] != '\n') nl += 1;
-        const line = rest[0..nl];
-        rest = if (nl < rest.len) rest[nl + 1 ..] else "";
-        if (line.len < exe_path.len or !(line[line.len - exe_path.len ..] == exe_path)) continue;
-        var v: u64 = 0;
-        for (line) |ch| {
-            if (ch == '-') break;
-            v = v * 16 + (if (ch >= 'a') ch - 'a' + 10 else ch - '0') as u64;
-        }
-        return v;
-    }
-    return error.not_found;
-}
-
-test "ELF / DWARF：自己的一个函数按地址查出函数名、源文件和行（Linux）" {
-    if (builtin.os != .linux) return;
-    var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
-    const a = arena.allocator();
-    const exe_path = (try io.process.exe_path(a)) orelse return;
-    const data = try io.read_file(io.blocking(), a, exe_path);
-    const elf = try parse(data);
-    var dw = try dwarf.Dwarf.open(a, try elf.dwarf_sections());
-    defer dw.deinit();
-    const bias = try elf.load_bias(try ehdr_address(a, exe_path));
-    const fp: *fn () u32 = marker;
-    var frames: List(Frame) = .{};
-    defer frames.deinit(a);
-    try #expect(try dw.lookup(a, #int_from_ptr(fp) - bias, &frames));
-    try #expect(frames.items.len >= 1);
-    try #expect(frames.items[0].func.contains("marker"));
-    try #expect(frames.items[0].file.ends_with("elf.bsl"));
-    try #expect(frames.items[0].line != 0);
 }

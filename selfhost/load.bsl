@@ -452,6 +452,7 @@ pub const Program = struct {
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
     bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
+    symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
@@ -989,6 +990,10 @@ pub const Program = struct {
         }
         if (self.bench_runner and self.std_module("diag", "bench.bsl") == no_unit) {
             self.failure = "can't read std's bench runner (std.diag.bench)";
+            return false;
+        }
+        if (self.symbolizer and self.std_module("diag", "sym/rt.bsl") == no_unit) {
+            self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
             return false;
         }
         // 一层层往下读：units 会变长，按下标走

@@ -6,3 +6,4 @@ pub import .pdb;
 pub import .dwarf;
 pub import .elf;
 pub import .symbolizer;
+pub import .rt;

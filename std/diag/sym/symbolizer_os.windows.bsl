@@ -1,9 +1,56 @@
-// 符号化的系统部分（symbolizer.bsl 用）：Windows
+// 符号化的系统部分（symbolizer.bsl 用）：Windows。只用 kernel32，不靠 std.io（panic 的路径上越少依赖越好）
+
+import std.core.mem;
+import std.core.collections.{List};
 
 extern fn GetModuleHandleW(name: ?*anyopaque) ?*anyopaque;
+extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;
+extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
+extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
+extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
+extern fn CloseHandle(h: isize) i32;
 
 // 主程序映像在内存里的基址
 pub fn os_main_base() ?u64 {
     const h = GetModuleHandleW(null) orelse return null;
     return #int_from_ptr(h) as u64;
+}
+
+fn read_all(a: mem.Allocator, wpath: [*]const u16) ?[]u8 {
+    const h = CreateFileW(wpath, 0x80000000, 7, null, 3, 0x80, null); // GENERIC_READ、共享读写删除、OPEN_EXISTING、NORMAL
+    if (h == -1) return null;
+    defer _ = CloseHandle(h);
+    var out: List(u8) = .{};
+    var buf: [65536]u8 = undefined;
+    while (true) {
+        var got: u32 = 0;
+        if (ReadFile(h, &buf, buf.len as u32, &got, null) == 0) {
+            out.deinit(a);
+            return null;
+        }
+        if (got == 0) break;
+        out.append_slice(a, buf[0..got]) catch {
+            out.deinit(a);
+            return null;
+        };
+    }
+    return out.to_owned_slice(a) catch null;
+}
+
+// 正在跑的这个程序的映像文件的全部字节
+pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
+    var w: [32768]u16 = undefined;
+    const n = GetModuleFileNameW(null, &w, w.len as u32);
+    if (n == 0 or n >= w.len) return null;
+    w[n as usize] = 0;
+    return read_all(a, &w);
+}
+
+// 一个文件（UTF-8 的路径）的全部字节
+pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
+    var w: [32768]u16 = undefined;
+    const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, &w, (w.len - 1) as i32);
+    if (n <= 0) return null;
+    w[n as usize] = 0;
+    return read_all(a, &w);
 }

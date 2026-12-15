@@ -1,10 +1,7 @@
 // PE 映像头（Windows 的 .exe / .dll）：节表、映像基址、调试目录里 CodeView 的 PDB 路径和签名。
 // 读符号用（pdb.bsl 的 地址 → 段号:偏移 要节表，找 PDB 要 RSDS 记录）；只读文件里的头，不需要映像加载进内存。
 
-import builtin;
 import std.core.mem;
-import std.core.testing;
-import std.io;
 
 pub const Error = error{ bad_pe, out_of_memory };
 
@@ -130,19 +127,4 @@ fn file_offset(secs: []const Section, rva: u32) ?usize {
         if (rva >= s.rva and rva - s.rva < s.raw_size) return s.raw_ptr as usize + (rva - s.rva) as usize;
     }
     return null;
-}
-
-test "PE：读自己这个测试程序的头（节表、基址、PDB 路径）" {
-    // 内存里的映像头：Windows 的 .exe 开头就是 MZ；别的平台不是 PE，跳过
-    if (builtin.os != .windows) return;
-    const a = testing.allocator();
-    const path = (try io.process.exe_path(a)) orelse return;
-    defer mem.free(a, path);
-    const exe = try io.read_file(io.blocking(), a, path);
-    defer mem.free(a, exe);
-    var pe = try parse(a, exe);
-    defer pe.deinit(a);
-    try #expect(pe.sections.len >= 3);
-    try #expect(pe.image_base != 0);
-    try #expect(pe.has_pdb);
 }

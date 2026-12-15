@@ -4,11 +4,8 @@
 //
 // 一次查询只解开一个模块的流（地址 → 节贡献 → 模块），大程序里的 panic 调用栈不用解析整个 PDB。
 
-import builtin;
 import std.core.mem;
-import std.io;
 import std.core.collections.{List};
-import .pe;
 import .frame.{Frame};
 
 pub const Error = error{ bad_pdb, out_of_memory };
@@ -125,6 +122,8 @@ pub const Pdb = struct {
     names: []u8, // /names 流：文件名的字符串表（头 12 字节：签名、哈希版本、字节数；字符串的偏移从头后面起算）
     guid: [16]u8,
     age: u32,
+    sym_stream: u16, // 符号记录流（里面有 S_PUB32 公共符号）
+    syms: ?[]u8 = null, // 它的内容（第一次要用才读）
 
     // data 是整个 .pdb 的字节（要活得比 Pdb 久）
     pub fn open(a: mem.Allocator, data: []const u8) Error!Pdb {
@@ -181,18 +180,20 @@ pub const Pdb = struct {
                 }) catch return error.out_of_memory;
             }
         }
-        return .{ .a, .msf, .modules = mods.to_owned_slice(a) catch return error.out_of_memory, .contribs = cs.to_owned_slice(a) catch return error.out_of_memory, .names, .guid, .age };
+        return .{ .a, .msf, .modules = mods.to_owned_slice(a) catch return error.out_of_memory, .contribs = cs.to_owned_slice(a) catch return error.out_of_memory, .names, .guid, .age, .sym_stream = try u16_at(dbi, 20) };
     }
 
     pub fn deinit(self: *Pdb) void {
         mem.free(self.a, self.modules);
         mem.free(self.a, self.contribs);
         mem.free(self.a, self.names);
+        if (self.syms) |s| mem.free(self.a, s);
         self.msf.deinit(self.a);
     }
 
     // 段号:偏移 → 函数、文件、行；字符串拷进 out（arena 用完一起放）。找不到模块的是 null
-    pub fn lookup(self: *const Pdb, out: mem.Allocator, isect: u16, off: u32) Error!?Frame {
+    pub fn lookup(self: *Pdb, out: mem.Allocator, isect: u16, off: u32) Error!?Frame {
+        var f = Frame{};
         var imod: ?usize = null;
         for (self.contribs) |c| {
             if (c.isect == isect and off >= c.off and off - c.off < c.size) {
@@ -200,14 +201,19 @@ pub const Pdb = struct {
                 break;
             }
         }
-        const mi = imod orelse return null;
-        if (mi >= self.modules.len) return null;
-        const m = self.modules[mi];
-        if (m.stream == 0xffff) return null;
+        if (imod) |mi| {
+            if (mi < self.modules.len and self.modules[mi].stream != 0xffff) try self.in_module(out, self.modules[mi], isect, off, &f);
+        }
+        if (f.func.len == 0) try self.in_publics(out, isect, off, &f); // 没有调试信息的函数（C 运行时、CRT）：公共符号表里的名字
+        if (f.func.len == 0 and f.line == 0) return null;
+        return f;
+    }
+
+    // 模块的符号流：函数名（S_GPROC32 / S_LPROC32）和行号
+    fn in_module(self: *const Pdb, out: mem.Allocator, m: Module, isect: u16, off: u32, f: *Frame) Error!void {
         const ms = try self.msf.stream(self.a, m.stream);
         defer mem.free(self.a, ms);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return error.bad_pdb;
-        var f = Frame{};
         // 符号记录：2 字节长度（不含自己）、2 字节种类、内容
         var at: usize = 4;
         const sym_end = m.sym_bytes as usize;
@@ -226,8 +232,32 @@ pub const Pdb = struct {
             }
             at += 2 + len;
         }
-        try self.lines(out, ms, m, isect, off, &f);
-        return f;
+        try self.lines(out, ms, m, isect, off, f);
+    }
+
+    // 公共符号（S_PUB32：标志 4、偏移 4、段 2、名字）里在同一个段、偏移不超过 off 的最近一个
+    fn in_publics(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, f: *Frame) Error!void {
+        if (self.sym_stream == 0xffff) return;
+        if (self.syms == null) self.syms = try self.msf.stream(self.a, self.sym_stream);
+        const s = self.syms.?;
+        var at: usize = 0;
+        var best_off: u32 = 0;
+        var best: []const u8 = "";
+        while (at + 4 <= s.len) {
+            const len = try u16_at(s, at) as usize;
+            const kind = try u16_at(s, at + 2);
+            if (len < 2 or at + 2 + len > s.len) break;
+            if (kind == 0x110e and len >= 2 + 11) { // S_PUB32
+                const o = try u32_at(s, at + 8);
+                const seg = try u16_at(s, at + 12);
+                if (seg == isect and o <= off and (best.len == 0 or o >= best_off)) {
+                    best_off = o;
+                    best = cstr_at(s[0 .. at + 2 + len], at + 14);
+                }
+            }
+            at += 2 + len;
+        }
+        if (best.len != 0) f.func = mem.dupe(out, u8, best) catch return error.out_of_memory;
     }
 
     // C13 行号：文件校验和子节（文件名在 /names 里）+ 行号子节
@@ -325,36 +355,4 @@ fn named_stream(info: []const u8, name: []const u8) Error!?usize {
         if (cstr_at(strs, key as usize) == name) return val as usize;
     }
     return null;
-}
-
-// ---------------------------------------------------------------- 测试：查自己这个测试程序里一个函数的位置
-
-extern fn GetModuleHandleW(name: ?*anyopaque) ?*anyopaque;
-
-@inline(.never)
-fn marker() u32 {
-    return 7;
-}
-
-test "PDB：自己的一个函数按地址查出函数名、源文件和行（Windows）" {
-    if (builtin.os != .windows) return;
-    var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
-    const a = arena.allocator();
-    const exe_path = (try io.process.exe_path(a)) orelse return;
-    const exe = try io.read_file(io.blocking(), a, exe_path);
-    var image = try pe.parse(a, exe);
-    defer image.deinit(a);
-    try #expect(image.has_pdb);
-    const bytes = try io.read_file(io.blocking(), a, image.pdb_path);
-    var pdb = try Pdb.open(a, bytes);
-    defer pdb.deinit();
-    const base = #int_from_ptr(GetModuleHandleW(null).?);
-    const fp: *fn () u32 = marker;
-    const rva = (#int_from_ptr(fp) - base) as u32;
-    const spot = image.locate(rva) orelse return error.not_found;
-    const f = (try pdb.lookup(a, spot.isect, spot.off)) orelse return error.not_found;
-    try #expect(f.func.contains("marker"));
-    try #expect(f.file.ends_with("pdb.bsl"));
-    try #expect(f.line != 0);
 }

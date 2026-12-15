@@ -317,6 +317,8 @@ const Builder = struct {
         p.tests = opts.tests or opts.benches or self.fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
         p.test_runner = opts.tests;
         p.bench_runner = opts.benches;
+        // 能自己符号化的目标（PE + PDB、ELF + DWARF）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的），不用 DbgHelp / libbacktrace
+        p.symbolizer = !opts.check_only and opts.target.symbolizable();
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体
@@ -1350,6 +1352,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace").!).!;
         if (san_flag(sanitize)) |f| argv.push(al, f).!; // 消毒时运行时也插桩
         if (hot) argv.push(al, "-DBS_HOT=1").!; // 热重载的线程
+        if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1").!; // panic 的调用栈先走 std.diag.sym（basalt 写的符号化，build.bsl 的 load_and_check 读进来）
         var h = headers;
         for (argv.items) |x| {
             h.update(x);
