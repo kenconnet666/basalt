@@ -41,9 +41,12 @@ for path in files:
             i += 1
 
 # 编译器自带的属性、内建的说明（selfhost/ide/lang_docs.bsl）是从 docs/syntax.md 生成的：文档改了要重新生成（tools/gen_lang_docs.py）
-gen = subprocess.run([sys.executable, str(pathlib.Path(__file__).with_name('gen_lang_docs.py')), '--check'], capture_output=True, text=True, encoding='utf-8')
-if gen.returncode != 0:
-    problems.append(gen.stdout.strip() or 'gen_lang_docs.py --check failed')
+# 运行时清单的名称直接核对头文件。目标文件的对拍另按 docs/toolchain.md 第 6 节执行。
+for script, args in [('gen_lang_docs.py', ['--check']), ('check_runtime_abi.py', [])]:
+    command = [sys.executable, str(pathlib.Path(__file__).with_name(script)), *args]
+    result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8')
+    if result.returncode != 0:
+        problems.append(result.stderr.strip() or result.stdout.strip() or f'{script} failed')
 
 for p in problems:
     print(p)
