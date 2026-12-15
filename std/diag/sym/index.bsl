@@ -7,3 +7,4 @@ pub import .dwarf;
 pub import .elf;
 pub import .symbolizer;
 pub import .rt;
+pub import .dwarf_write;
