@@ -1,6 +1,7 @@
-// 调试器的系统部分：Linux（x86_64，ptrace）。macOS 上返回 unsupported（Mach 的调试接口没做）
+// Linux x86_64 的 ptrace 后端。Apple ARM64 选用 debugger_os.macos.bsl。
 // 符号读 ELF 的 DWARF（sym/dwarf.bsl）；起程序用 fork + PTRACE_TRACEME + execv（关掉地址随机化）；断点是 int3；寄存器 PTRACE_GETREGS；内存读 /proc/<pid>/mem
 
+import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.io;
@@ -16,7 +17,10 @@ extern fn dup2(fd: i32, target: i32) i32;
 extern fn fork() i32;
 extern fn execv(path: [*:0]const u8, argv: [*]const ?[*:0]const u8) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
-extern fn tgkill(group: i32, tid: i32, sig: i32) i32;
+// musl 没有独立的 tgkill 包装。系统调用号来自 x86_64 的 asm/unistd_64.h。
+const supported_host = builtin.os == .linux and builtin.arch == "x86_64";
+const sys_tgkill: isize = 234;
+extern fn syscall(n: isize, ...) isize;
 extern fn kill(pid: i32, sig: i32) i32;
 extern fn _exit(code: i32) void;
 extern fn setpgid(pid: i32, pgid: i32) i32;
@@ -106,7 +110,7 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
 
 // 起程序：fork 出的子进程声明被跟踪、关地址随机化、execv；它在 exec 后收到 SIGTRAP 停下，父进程等到这一停
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
-    if (posix.darwin) return error.unsupported;
+    if (!supported_host) return error.unsupported;
     const a = d.a;
     // launch 的字符串参数和 Windows 共用同一套引号规则；占位的程序名不参与普通参数的转义。
     var scratch = mem.Arena.init(a);
@@ -344,6 +348,7 @@ fn wait_thread(tid: i32, status: *i32) i32 {
 // 和 Delve 一样，给每个其他线程单独发 SIGSTOP，在信号交给目标以前截住。
 // 先收齐再撤 int3，否则工作线程会穿过临时还原的断点。撞上真实事件时保存现场，不能吞掉它。
 fn park_peers(d: *Debugger) DebugError!void {
+    if (!supported_host) return error.unsupported;
     var i: usize = 0;
     while (i < d.tids.items.len) {
         const id = d.tids.items[i];
@@ -359,7 +364,7 @@ fn park_peers(d: *Debugger) DebugError!void {
         var sent = false;
         for (d.stop_sent.items) |t| sent = sent or t == id;
         if (!fresh and !sent) {
-            if (tgkill(d.pid as i32, id as i32, 19) == 0) {
+            if (syscall(sys_tgkill, d.pid as isize, id as isize, 19 as isize) == 0) {
                 d.stop_sent.push(d.a, id) catch return error.out_of_memory;
             } else if (posix.errno() != 3) return error.system_error;
         }
