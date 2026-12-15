@@ -147,6 +147,9 @@ jobs:
           bash tools/toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
+      - name: 检查编译器自身的 32 位指针和长度
+        if: matrix.target == 'i686-linux' || matrix.target == 'armv7-linux'
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt check selfhost --target=${{ matrix.target }} --deny-warnings
       - name: 用例按 ${{ matrix.target }} 编、跑
         shell: bash # 明写 bash 时 GitHub 加 pipefail：管道里 test-cases 没过时整条失败
         run: |

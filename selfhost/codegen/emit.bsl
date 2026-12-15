@@ -835,7 +835,7 @@ pub const Emitter = struct {
                     // GPU 布局里按 [3 x T] 放的向量：常量也拆成数组
                     if (self.api.get_type_kind(at) == .array and self.api.get_type_kind(self.api.type_of(c1)) == .vector) {
                         const lanes_n = self.api.get_array_length2(at);
-                        const lanes = mem.alloc(self.names.allocator(), ?*llvm.Value, lanes_n).!;
+                        const lanes = mem.alloc(self.names.allocator(), ?*llvm.Value, lanes_n as usize).!;
                         for (lanes, 0..) |*l, k| l.* = self.api.get_aggregate_element(c1, k as u32);
                         c1 = self.api.const_array2(self.api.get_element_type(at).?, lanes.ptr, lanes_n);
                     }
