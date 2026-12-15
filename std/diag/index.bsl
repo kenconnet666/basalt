@@ -4,3 +4,4 @@
 pub import .log;
 pub import .test_tags;
 pub import .sym;
+pub import .minidump;

@@ -1,0 +1,285 @@
+// minidump 的系统部分：Windows（x64）。收集线程、模块、栈，写文件，装崩溃时的处理
+// 全部是 kernel32 / ntdll 的调用；读别的线程的内存用 ReadProcessMemory（读不到返回失败、不会引发新的异常）
+
+import std.core.mem;
+import std.core.fmt;
+import std.core.collections.{List};
+
+extern fn GetCurrentProcess() isize;
+extern fn GetCurrentProcessId() u32;
+extern fn GetCurrentThreadId() u32;
+extern fn CreateToolhelp32Snapshot(flags: u32, pid: u32) isize;
+extern fn Thread32First(snap: isize, e: [*]u8) i32;
+extern fn Thread32Next(snap: isize, e: [*]u8) i32;
+extern fn Module32FirstW(snap: isize, e: [*]u8) i32;
+extern fn Module32NextW(snap: isize, e: [*]u8) i32;
+extern fn OpenThread(access: u32, inherit: i32, tid: u32) isize;
+extern fn SuspendThread(h: isize) u32;
+extern fn ResumeThread(h: isize) u32;
+extern fn GetThreadContext(h: isize, ctx: [*]u8) i32;
+extern fn RtlCaptureContext(ctx: [*]u8) void;
+extern fn ReadProcessMemory(proc: isize, addr: *const u8, buf: [*]u8, n: usize, got: *usize) i32;
+extern fn GetModuleHandleW(name: [*]const u16) ?*anyopaque;
+extern fn GetProcAddress(m: *anyopaque, name: [*:0]const u8) ?*anyopaque;
+
+// ntdll 的两个函数：mingw 默认不链 ntdll，按名字取
+const ntdll_name = [_]u16{ 'n', 't', 'd', 'l', 'l', 0 };
+const QueryThread = *fn (isize, u32, [*]u8, u32, ?*u32) i32;
+const GetVersion = *fn ([*]u8) i32;
+
+fn ntdll_fn(name: [*:0]const u8) ?*anyopaque {
+    const m = GetModuleHandleW(&ntdll_name) orelse return null;
+    return GetProcAddress(m, name);
+}
+
+fn thread_teb(h: isize) u64 {
+    const p = ntdll_fn("NtQueryInformationThread") orelse return 0;
+    const f: QueryThread = #bit_cast(QueryThread, p);
+    var info: [48]u8 = undefined;
+    if (f(h, 0, &info, 48, null) != 0) return 0;
+    return rd64(&info, 8); // ThreadBasicInformation.TebBaseAddress
+}
+extern fn GetSystemInfo(si: [*]u8) void;
+extern fn GetSystemTimeAsFileTime(ft: *u64) void;
+extern fn CloseHandle(h: isize) i32;
+extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
+extern fn WriteFile(h: isize, buf: [*]const u8, n: u32, written: *u32, ov: ?*anyopaque) i32;
+extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
+extern fn CreateThread(attr: ?*anyopaque, stack: usize, start: *fn (?*anyopaque) u32, param: ?*anyopaque, flags: u32, id: ?*u32) isize;
+extern fn WaitForSingleObject(h: isize, ms: u32) u32;
+extern fn SetUnhandledExceptionFilter(f: *fn (usize) i32) ?*fn (usize) i32;
+
+const context_size: usize = 1232; // x64 的 CONTEXT
+const max_stack: usize = 1 << 20; // 每个线程的栈最多写 1 MB（从栈指针往上）
+
+// 读进程里 addr 起的 n 字节，读到多少给多少（读不到是空）
+fn read_mem(a: mem.Allocator, addr: u64, n: usize) ?[]u8 {
+    const buf = mem.alloc(a, u8, n) catch return null;
+    var got: usize = 0;
+    _ = ReadProcessMemory(GetCurrentProcess(), #ptr_from_int(*const u8, addr as usize), buf.ptr, n, &got);
+    if (got == 0) return null;
+    return buf[0..got];
+}
+
+fn rd32(b: []const u8, at: usize) u32 {
+    if (at + 4 > b.len) return 0;
+    return mem.read(u32, b[at..].ptr, .little);
+}
+
+fn rd64(b: []const u8, at: usize) u64 {
+    if (at + 8 > b.len) return 0;
+    return mem.read(u64, b[at..].ptr, .little);
+}
+
+// 内存里的映像：头里的时间戳、校验和，调试目录里的 CodeView 记录
+fn image_info(a: mem.Allocator, m: *Module) void {
+    const head = read_mem(a, m.base, 0x1000) orelse return;
+    const nt = rd32(head, 0x3c) as usize;
+    if (nt + 24 + 128 > head.len or rd32(head, nt) != 0x4550) return;
+    m.timestamp = rd32(head, nt + 8);
+    const opt = nt + 24;
+    m.checksum = rd32(head, opt + 64);
+    const dbg_rva = rd32(head, opt + 112 + 6 * 8);
+    const dbg_size = rd32(head, opt + 112 + 6 * 8 + 4);
+    if (dbg_rva == 0 or dbg_size < 28 or dbg_size > 28 * 32) return;
+    const dir = read_mem(a, m.base + dbg_rva, dbg_size) orelse return;
+    var at: usize = 0;
+    while (at + 28 <= dir.len) : (at += 28) {
+        if (rd32(dir, at + 12) != 2) continue; // IMAGE_DEBUG_TYPE_CODEVIEW
+        const size = rd32(dir, at + 16) as usize;
+        const rva = rd32(dir, at + 20) as u64;
+        if (size == 0 or size > 4096) continue;
+        if (read_mem(a, m.base + rva, size)) |cv| m.cv = cv;
+        return;
+    }
+}
+
+fn collect_modules(a: mem.Allocator) Error![]Module {
+    var mods: List(Module) = .{};
+    const snap = CreateToolhelp32Snapshot(0x8 | 0x10, GetCurrentProcessId()); // TH32CS_SNAPMODULE | SNAPMODULE32
+    if (snap == -1) return error.system_error;
+    defer _ = CloseHandle(snap);
+    const e = mem.alloc(a, u8, 0x438) catch return error.out_of_memory; // MODULEENTRY32W
+    var ok = (rd_set32(e, 0x438) and Module32FirstW(snap, e.ptr) != 0);
+    while (ok) : (ok = (rd_set32(e, 0x438) and Module32NextW(snap, e.ptr) != 0)) {
+        var m = Module{ .base = rd64(e, 24), .size = rd32(e, 32), .name = &.{} };
+        // 路径是 e[560..] 的 UTF-16（到 0 为止）
+        const path = e[560..1080];
+        var n: usize = 0;
+        while (n + 1 < path.len and (path[n] != 0 or path[n + 1] != 0)) n += 2;
+        const name = mem.alloc(a, u16, n / 2) catch return error.out_of_memory;
+        for (0 .. n / 2) |k| name[k] = (path[2 * k] as u16) | ((path[2 * k + 1] as u16) << 8);
+        m.name = name;
+        image_info(a, &m);
+        mods.push(a, m) catch return error.out_of_memory;
+    }
+    return mods.to_owned_slice(a) catch return error.out_of_memory;
+}
+
+fn rd_set32(b: []u8, v: u32) bool {
+    b[0] = #trunc(u8, v);
+    b[1] = #trunc(u8, v >> 8);
+    b[2] = #trunc(u8, v >> 16);
+    b[3] = #trunc(u8, v >> 24);
+    return true;
+}
+
+// 一个线程：上下文、TEB、从栈指针到栈顶的内容
+fn add_thread(a: mem.Allocator, t: *Thread, ctx: []const u8) void {
+    t.context = ctx;
+    const sp = rd64(ctx, 0x98) & ~(15 as u64); // CONTEXT.Rsp
+    var top: u64 = 0;
+    if (t.teb != 0) {
+        if (read_mem(a, t.teb + 8, 8)) |b| top = rd64(b, 0); // NT_TIB.StackBase
+    }
+    if (sp == 0 or top <= sp) return;
+    const n = #min((top - sp) as usize, max_stack);
+    if (read_mem(a, sp, n)) |s| {
+        t.stack_base = sp;
+        t.stack = s;
+    }
+}
+
+fn aligned_context(a: mem.Allocator) Error![]u8 {
+    const raw = mem.alloc(a, u8, context_size + 16) catch return error.out_of_memory;
+    const off = (16 - (#int_from_ptr(raw.ptr) & 15)) & 15;
+    return raw[off .. off + context_size];
+}
+
+// fault_tid：出事的线程（它的上下文用异常带的）；跳过 skip_tid（正在写转储的这个线程）
+pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
+    var d = Dump{ .pid = GetCurrentProcessId() };
+    var ft: u64 = 0;
+    GetSystemTimeAsFileTime(&ft);
+    d.time = #trunc(u32, ft / 10000000 - 11644473600);
+    const si = mem.alloc(a, u8, 64) catch return error.out_of_memory;
+    GetSystemInfo(si.ptr);
+    d.system.arch = #trunc(u16, rd32(si, 0)); // wProcessorArchitecture
+    d.system.cpus = #trunc(u8, rd32(si, 32)); // dwNumberOfProcessors
+    const vi = mem.alloc(a, u8, 276) catch return error.out_of_memory;
+    _ = rd_set32(vi, 276);
+    const gv = ntdll_fn("RtlGetVersion");
+    if (gv != null and (#bit_cast(GetVersion, gv.?))(vi.ptr) == 0) {
+        d.system.major = rd32(vi, 4);
+        d.system.minor = rd32(vi, 8);
+        d.system.build = rd32(vi, 12);
+    }
+    d.modules = try collect_modules(a);
+    // 异常：EXCEPTION_POINTERS { EXCEPTION_RECORD *, CONTEXT * }
+    var fault_tid: u32 = 0;
+    var fault_ctx: []const u8 = "";
+    if (ex != 0) {
+        const ptrs = read_mem(a, ex as u64, 16) orelse return error.system_error;
+        const rec = read_mem(a, rd64(ptrs, 0), 152) orelse return error.system_error;
+        const ctx = read_mem(a, rd64(ptrs, 8), context_size) orelse return error.system_error;
+        fault_tid = GetCurrentThreadId(); // 出事的线程在这个过滤函数里；从别的线程写时由 os_install 的 fault_thread 给
+        if (fault_thread != 0) fault_tid = fault_thread;
+        fault_ctx = ctx;
+        const np = #min(rd32(rec, 24), 15) as usize;
+        const params = mem.alloc(a, u64, np) catch return error.out_of_memory;
+        for (0..np) |k| params[k] = rd64(rec, 32 + 8 * k);
+        d.exception = .{ .thread_id = fault_tid, .code = rd32(rec, 0), .flags = rd32(rec, 4), .record = rd64(rec, 8), .address = rd64(rec, 16), .params, .context = ctx };
+    }
+    // 线程
+    const snap = CreateToolhelp32Snapshot(0x4, 0); // TH32CS_SNAPTHREAD
+    if (snap == -1) return error.system_error;
+    defer _ = CloseHandle(snap);
+    const e = mem.alloc(a, u8, 28) catch return error.out_of_memory; // THREADENTRY32
+    var threads: List(Thread) = .{};
+    var regions: List(Region) = .{};
+    const pid = GetCurrentProcessId();
+    const me = GetCurrentThreadId();
+    var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
+    while (ok) : (ok = (rd_set32(e, 28) and Thread32Next(snap, e.ptr) != 0)) {
+        if (rd32(e, 12) != pid) continue;
+        const tid = rd32(e, 8);
+        if (tid == skip_tid) continue;
+        var t = Thread{ .id = tid };
+        const h = OpenThread(0x1fffff, 0, tid);
+        if (h == 0) continue;
+        defer _ = CloseHandle(h);
+        t.teb = thread_teb(h);
+        if (tid == fault_tid and fault_ctx.len != 0) {
+            add_thread(a, &t, fault_ctx);
+        } else if (tid == me) {
+            const ctx = try aligned_context(a);
+            RtlCaptureContext(ctx.ptr);
+            add_thread(a, &t, ctx);
+        } else {
+            const ctx = try aligned_context(a);
+            const was = SuspendThread(h);
+            if (was != 0xffffffff) {
+                _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）
+                if (GetThreadContext(h, ctx.ptr) != 0) add_thread(a, &t, ctx);
+                _ = ResumeThread(h);
+            }
+        }
+        if (t.context.len == 0) continue; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
+        if (t.teb != 0) {
+            if (read_mem(a, t.teb, 0x2000)) |b| regions.push(a, .{ .base = t.teb, .data = b }) catch return error.out_of_memory;
+        }
+        threads.push(a, t) catch return error.out_of_memory;
+    }
+    d.threads = threads.to_owned_slice(a) catch return error.out_of_memory;
+    d.regions = regions.to_owned_slice(a) catch return error.out_of_memory;
+    return d;
+}
+
+pub fn os_write_file(path: []const u8, bytes: []const u8) Error!void {
+    var w: [1024]u16 = undefined; // 路径不长；崩溃的路径上也不分配
+    const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, &w, 1023);
+    if (n <= 0) return error.system_error;
+    w[n as usize] = 0;
+    const h = CreateFileW(&w, 0x40000000, 0, null, 2, 0x80, null); // GENERIC_WRITE、CREATE_ALWAYS
+    if (h == -1) return error.system_error;
+    defer _ = CloseHandle(h);
+    var at: usize = 0;
+    while (at < bytes.len) {
+        var wrote: u32 = 0;
+        const chunk = #min(bytes.len - at, 1 << 20) as u32;
+        if (WriteFile(h, bytes[at..].ptr, chunk, &wrote, null) == 0 or wrote == 0) return error.system_error;
+        at += wrote as usize;
+    }
+}
+
+// ---------------------------------------------------------------- 崩溃时写
+
+var install_alloc: ?mem.Allocator = null;
+var install_dir: []const u8 = "";
+var previous: ?*fn (usize) i32 = null;
+var fault_thread: u32 = 0;
+var fault_ex: usize = 0;
+
+fn write_in_thread(arg: ?*anyopaque) u32 {
+    _ = arg;
+    const a = install_alloc orelse return 1;
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const d = os_collect(aa, fault_ex, GetCurrentThreadId()) catch return 1;
+    const bytes = encode(aa, &d) catch return 1;
+    var ft: u64 = 0;
+    GetSystemTimeAsFileTime(&ft);
+    const name = fmt.alloc_print(aa, $"{install_dir}/basalt-{GetCurrentProcessId()}-{ft / 10000000 - 11644473600}.dmp") catch return 1;
+    os_write_file(name, bytes) catch return 1;
+    return 0;
+}
+
+// 过滤函数：出事的线程可能没有栈可用了（栈溢出）：在新线程里写，这个线程等着
+fn on_crash(ex: usize) i32 {
+    fault_thread = GetCurrentThreadId();
+    fault_ex = ex;
+    const t = CreateThread(null, 1 << 20, write_in_thread, null, 0, null);
+    if (t != 0) {
+        _ = WaitForSingleObject(t, 20000);
+        _ = CloseHandle(t);
+    }
+    if (previous) |p| return p(ex);
+    return 0; // EXCEPTION_CONTINUE_SEARCH
+}
+
+pub fn os_install(a: mem.Allocator, dir: []const u8) Error!void {
+    install_alloc = a;
+    install_dir = mem.dupe(a, u8, dir) catch return error.out_of_memory;
+    previous = SetUnhandledExceptionFilter(on_crash);
+}
