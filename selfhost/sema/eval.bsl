@@ -44,7 +44,8 @@ pub const Val = union(enum) {
 };
 
 // 指着的第一个格子、切片的长度、从 at 到底子（数组的格子）结尾还有几个（[*]T 的下标、再切片时查界用）
-pub const Ref = struct { at: ?[*]Val = null, len: u64 = 0, room: u64 = no_room };
+// before 和 room 分别记录底层分配在当前位置之前和之后的格子数；len 只限制切片视图。
+pub const Ref = struct { at: ?[*]Val = null, len: u64 = 0, room: u64 = no_room, before: u64 = 0 };
 
 // 求值时要检查器帮忙的
 pub const Hooks = struct {
@@ -796,6 +797,7 @@ const Interp = struct {
     fn slice_of(self: *Interp, s: hir.SliceOf, span: Span) Val {
         var base: ?[*]Val = null;
         var len: u64 = 0; // 能切到哪（hi 的上限）
+        var before: u64 = 0;
         var room: u64 = 0; // 底子从 base 起还有几个
         if (s.base.ty.data == .array) {
             const b = self.place(s.base) orelse return .undef;
@@ -809,6 +811,7 @@ const Interp = struct {
             const many = s.base.ty.data == .pointer and s.base.ty.data.pointer.many;
             if (v == .slice) {
                 base = v.slice.at;
+                before = v.slice.before;
                 len = v.slice.len;
                 room = if (v.slice.room == no_room) len else v.slice.room;
             } else if (v == .ptr and many) { // [*]T：切多少由 room 定（s.ptr[0..n] 在底子的范围里就行）
@@ -817,6 +820,7 @@ const Interp = struct {
                     return .undef;
                 }
                 base = v.ptr.at;
+                before = v.ptr.before;
                 len = v.ptr.room;
                 room = len;
             } else if (v == .ptr and v.ptr.at != null and v.ptr.at.?[0] == .agg) { // *[N]T
@@ -838,13 +842,39 @@ const Interp = struct {
         }
         const a = lo.int as u64;
         const b = hi.int as u64;
-        return .{ .slice = .{ .at = if (base) |p| p + a else null, .len = b - a, .room = room - a } };
+        return .{ .slice = .{ .at = if (base) |p| p + a else null, .len = b - a, .room = room - a, .before = before + a } };
     }
 
     fn binop(self: *Interp, op: hir.BinOp, t: *Type, l: Val, r: Val, s: Span) Val {
         if (l == .undef or r == .undef) {
             self.fail(s, "it uses a value that was never set ('undefined')");
             return .undef;
+        }
+        if (t.data == .pointer and t.data.pointer.many and (op == .add or op == .sub)) {
+            if (!self.need(l == .ptr, l, s) or !self.need(r == .int, r, s)) return .undef;
+            var ref = l.ptr;
+            if (r.int == 0) return l;
+            if (ref.room == no_room or ref.at == null) {
+                self.fail(s, "the bounds of this pointer are unknown at compile time");
+                return .undef;
+            }
+            // 允许形成末尾后一位指针；取元素仍按剩余长度检查，不能解引用这一位。
+            const limit = if (op == .add) ref.room else ref.before;
+            if (r.int < 0 or r.int > limit as i512) {
+                self.fail(s, "pointer arithmetic leaves the original allocation");
+                return .undef;
+            }
+            const n = r.int as u64;
+            if (op == .add) {
+                ref.at = ref.at.? + n;
+                ref.room -= n;
+                ref.before += n;
+            } else {
+                ref.at = ref.at.? - n;
+                ref.room += n;
+                ref.before -= n;
+            }
+            return .{ .ptr = ref };
         }
         if (l == .bool_ and r == .bool_) { // bool 向量的 & | ^
             switch (op) {

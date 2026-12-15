@@ -462,6 +462,14 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
     return false;
 }
 
+// 普通和复合加减对 [*]T 都按元素计数。只允许能无损落到 usize 的无符号量。
+pub fn pointer_offset(b: *Body, node: *ast.Node) *hir.Expr {
+    const amount = check(b, node, null);
+    if (amount.ty.is_untyped() or (amount.ty.is_int() and !amount.ty.data.int.is_signed)) return coerce(b, amount, b.tt().usize_t());
+    if (!is_err(amount.ty)) rep(b, "S002", node.span, $"a [*]T moves by an unsigned integer (usize), found {tname(b, amount.ty)}");
+    return error_expr(b, node.span);
+}
+
 // 移位的位数：无符号整数（字面量落成 u32）；常量的不能超过位宽（饱和的不查）
 pub fn shift_amount(b: *Body, e0: *hir.Expr, lhs: *Type, saturating: bool) *hir.Expr {
     var e = e0;
@@ -762,12 +770,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }
     if (x.ty.data == .pointer and x.ty.data.pointer.many and (op == .add or op == .sub)) { // [*]T + n / [*]T - n：按元素挪（不查越界，同 C）
-        var y = check(b, bin.rhs, null);
-        if (y.ty.is_untyped() or (y.ty.is_int() and !y.ty.data.int.is_signed)) {
-            y = coerce(b, y, tt.usize_t());
-        } else if (!is_err(y.ty)) {
-            rep(b, "S002", bin.rhs.span, $"a [*]T moves by an unsigned integer (usize), found {tname(b, y.ty)}");
-        }
+        const y = pointer_offset(b, bin.rhs);
         if (is_err(y.ty)) return error_expr(b, n.span);
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }

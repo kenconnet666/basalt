@@ -19,6 +19,19 @@ fn oob() u8 {
     return a[i];
 }
 
+fn offset_outside(n: usize, back: bool) u8 {
+    const data: []const u8 = "abc";
+    const end = data.ptr + n;
+    return if (back) (end - 4)[0] else end[0];
+}
+
+fn signed_offset(p: [*]const u8, n: i32) void {
+    var q = p;
+    q += n; // #error(S002): moves by an unsigned integer
+    q -= n; // #error(S002): moves by an unsigned integer
+    _ = q;
+}
+
 fn deep(x: u32) u32 {
     return deep(x + 1);
 }
@@ -31,6 +44,9 @@ var counter: u32 = 0;
 const from_call: u32 = make(); // #error(S019): to run a function then, write 'comptime f(…)'
 
 fn uses(rt: u32) void {
+    _ = comptime offset_outside(4, false); // #error(S028): pointer arithmetic leaves the original allocation
+    _ = comptime offset_outside(3, true); // #error(S028): pointer arithmetic leaves the original allocation
+    _ = comptime offset_outside(3, false); // #error(S028): index 0 is out of bounds (length 0)
     const a = comptime div(10, 0); // #error(S028): division by zero
     const b = comptime rt + 1; // #error(S028): 'rt' is only known at run time
     const c = comptime forever(); // #error(S028): takes more than

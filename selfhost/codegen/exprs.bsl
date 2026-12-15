@@ -421,11 +421,6 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .binary => |bi| {
             const a = value(e, bi.lhs).a.?;
             const c = value(e, bi.rhs).a.?;
-            if (x.ty.data == .pointer) { // [*]T ± n：按元素挪
-                const n = if (bi.op == .sub) e.api.build_neg(e.b, c, "") else c;
-                var idx = [_]?*llvm.Value{n};
-                return .{ .a = e.api.build_gep2(e.b, e.mem_type(x.ty.data.pointer.elem), a, &idx, 1, "") };
-            }
             return .{ .a = binop(e, bi.op, x.ty, a, c, bi.rhs.ty, x.span) };
         },
         .unary => |u| return .{ .a = unop(e, x, u) },
@@ -749,6 +744,11 @@ fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *ll
 pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Value, rhs_t: *Type, s: Span) *llvm.Value {
     const t = types.scalar_of(vt);
     const api = e.api;
+    if (vt.data == .pointer) { // [*]T 的普通加减和复合赋值都按元素偏移
+        const n = if (op == .sub) api.build_neg(e.b, c, "") else c;
+        var idx = [_]?*llvm.Value{n};
+        return api.build_gep2(e.b, e.mem_type(vt.data.pointer.elem), a, &idx, 1, "");
+    }
     if (t.data == .float) {
         return e.fp(switch (op) {
             .add => api.build_f_add(e.b, a, c, ""),

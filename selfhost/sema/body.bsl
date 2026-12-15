@@ -1074,7 +1074,9 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         return st(b, n.span, .{ .compound_assign = .{ .op, .lhs, .rhs = expr(b, a.rhs, lhs.ty) } });
     }
     var rhs: *hir.Expr = undefined;
-    if (op == .shl or op == .shr or op == .shl_sat) {
+    if (lhs.ty.data == .pointer and lhs.ty.data.pointer.many and (op == .add or op == .sub)) {
+        rhs = pointer_offset(b, a.rhs);
+    } else if (op == .shl or op == .shr or op == .shl_sat) {
         rhs = shift_amount(b, check(b, a.rhs, null), lhs.ty, op == .shl_sat);
     } else {
         rhs = expr(b, a.rhs, lhs.ty);
