@@ -407,17 +407,56 @@ fn fixed_into(out: []u8, words: []u32, bits: u128, f: Format, precision: u32) []
     return out[at - 1 ..];
 }
 
-// 解析的两个候选相邻时，和正中间的 m × 2^e 精确比较。s 已通过语法检查，point 为去掉前导零后的小数点位置。
-// f64 最小的中点为 2^-1075，m 不到 2^54，所以 m × 5^1075 最多 2551 位二进制、768 位十进制。
-// 只展开中点，不复制输入。即使两者前几千位都相等，后面有一个非零也能区分。
-pub fn above_midpoint(s: []const u8, point: i64, m: u64, e: i32, lower_odd: bool) bool {
+// m × 2^e 的十进制有效数字，十进制指数为 min(e, 0)。调用方只传 f64 及其舍入中点。
+fn exact_digits(buf: *[768]u8, m: u64, e: i32) []u8 {
     var words: [80]u32 = undefined;
     var x = Big{ .d = &words };
     x.set(m);
     if (e < 0) x.mul_pow5((-e) as u32) else x.shl(e as u64);
+    const start = x.digits(buf, 1);
+    return buf[start..];
+}
+
+// 断言对照两边的值时显示 17 位有效数字（原来的 %.17g）。按精确值一次舍入，
+// 不能从最短的十进制表示补零：0.1 的二进制值在 17 位时要显示成 0.10000000000000001。
+pub fn significant17(raw: u64) Decimal {
+    const ef = #trunc(u32, (raw >> 52) & 0x7ff);
+    var m = raw & 0xfffffffffffff;
+    if (ef != 0) m |= (1 as u64) << 52;
+    if (m == 0) return .{ .digits = 0, .exp = 0 };
+    const e = (#max(ef, 1) as i32) - 1075;
     var buf: [768]u8 = undefined;
-    const start = x.digits(&buf, 1);
-    const digits = buf[start..];
+    const ds = exact_digits(&buf, m, e);
+    const keep = #min(ds.len, 17);
+    var v: u64 = 0;
+    for (ds[0..keep]) |c| v = v * 10 + (c - '0');
+    if (ds.len > keep) {
+        var up = ds[keep] > '5';
+        if (ds[keep] == '5') {
+            up = (v & 1) != 0;
+            for (ds[keep + 1 ..]) |c| {
+                if (c != '0') {
+                    up = true;
+                    break;
+                }
+            }
+        }
+        if (up) v += 1;
+    }
+    var exp = #min(e, 0) + ((ds.len - keep) as i32);
+    while (v % 10 == 0) {
+        v /= 10;
+        exp += 1;
+    }
+    return .{ .digits = v, .exp };
+}
+
+// 解析的两个候选相邻时，和正中间的 m × 2^e 精确比较。s 已通过语法检查，point 为去掉前导零后的小数点位置。
+// f64 最小的中点为 2^-1075，m 不到 2^54，所以 m × 5^1075 最多 2551 位二进制、768 位十进制。
+// 只展开中点，不复制输入。即使两者前几千位都相等，后面有一个非零也能区分。
+pub fn above_midpoint(s: []const u8, point: i64, m: u64, e: i32, lower_odd: bool) bool {
+    var buf: [768]u8 = undefined;
+    const digits = exact_digits(&buf, m, e);
     const mid_point = (digits.len as i64) + #min(e, 0);
     if (point != mid_point) return point > mid_point;
     var i: usize = 0;

@@ -85,7 +85,8 @@ void bs_set_output_sink(void (*sink)(void *ctx, int32_t fd, const uint8_t *p, si
 // libFuzzer 存下这个输入）；panic 照常退出，libFuzzer 也当崩溃
 int bs_fuzz_init(int *argc, char ***argv);
 int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size_t size, const char *const *error_names);
-// #expect：失败时打出原文（和两边的值），返回 code（error.expect_failed）。编译器直接调：切片拆成指针和长度，错误按名字表打名字
+void bs_stop_in_debugger(void); // panic 和断言失败共用的调试器停点
+// std.diag.expect 的 #expect：失败时打出原文（和两边的值），返回 code（error.expect_failed）。编译器直接调：切片拆成指针和长度，错误按名字表打名字
 bs_err bs_expect(bool ok, bs_err code, const char *text, const char *file, int line);
 bs_err bs_expect_i64(bool ok, bs_err code, const char *text, int64_t l, const char *op, int64_t r, const char *file, int line);
 bs_err bs_expect_u64(bool ok, bs_err code, const char *text, uint64_t l, const char *op, uint64_t r, const char *file, int line);

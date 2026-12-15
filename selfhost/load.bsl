@@ -1007,6 +1007,7 @@ pub const Program = struct {
             self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
             return false;
         }
+        var assertions_loaded = !self.hosted_diags;
         var contains_loaded = self.std_package < 0;
         var hash_loaded = self.std_package < 0 or self.target.is_gpu() or self.target.is_bare();
         // 一层层往下读：units 会变长，按下标走
@@ -1026,6 +1027,14 @@ pub const Program = struct {
             const pkg = self.units.items[i].package;
             if (!self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
             const needs = self.units.items[i].module.needs;
+            const test_assertions = self.tests and !self.units.items[i].lazy and needs.test_assertions;
+            if (!assertions_loaded and (test_assertions or needs.assertions)) {
+                assertions_loaded = true;
+                if (self.std_module("diag", "expect.bsl") == no_unit) {
+                    self.failure = "can't read std's assertion runtime (std.diag.expect)";
+                    return false;
+                }
+            }
             // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice。
             if (!contains_loaded and needs.contains) {
                 contains_loaded = true;
@@ -1690,6 +1699,34 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     try #expect(!p.frames and !p.fuzz_input);
     for (p.units.items) |u| {
         try #expect(!u.prefix.starts_with("std.heap") and u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
+    }
+}
+
+test "断言运行时只由有效的单参数断言和错误断言引入" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-assertion-import");
+    defer tmp.deinit();
+    const main = try tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    const sources = [_][]const u8{
+        "fn hint(x: bool) bool { return #expect(x, true); }",
+        "test \"case\" { try #expect(true); }",
+        "test \"case\" { try #expect(true); }",
+        "fn f() !void { try #expect(true); }",
+        "fn f() !void { try #expect_error(error.bad, g()); }",
+    };
+    for (sources, 0..) |src, i| {
+        try io.write_file(io.blocking(), main, src);
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_diags = true;
+        p.tests = i == 2;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var requested = false;
+        for (p.units.items) |u| {
+            if (u.prefix == "std.diag.expect") requested = u.requested;
+        }
+        try #expect(requested == (i >= 2));
     }
 }
 

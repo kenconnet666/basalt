@@ -121,11 +121,6 @@ static int bs_vfprintf(FILE *f, const char *fmt, va_list ap) {
 }
 
 static void bs_fputs(const char *s, FILE *f) { bs_fwrite(s, strlen(s), f); }
-static void bs_puts(const char *s) {
-    bs_fputs(s, stdout);
-    bs_fwrite("\n", 1, stdout);
-}
-static void bs_putchar(char c) { bs_fwrite(&c, 1, stdout); }
 // 不内联：panic 的第一句就是它，调试器在 bs_panic 上停时第 0 帧要是 bs_panic（不是内联进来的这个；调试信息测试查这个）
 [[gnu::noinline]] static void bs_fflush(FILE *f) {
     if (!bs_out_buf && !atomic_load(&bs_out_sink)) fflush(f);
@@ -1864,7 +1859,7 @@ static bool bs_debugger_attached(void) {
 }
 
 // 不内联：停下时第 0 帧就是它（一看就知道是 basalt 停的），往上一帧是 panic / #expect，再往上是出事的 .bsl 行
-[[gnu::noinline]] static void bs_stop_in_debugger(void) {
+[[gnu::noinline]] void bs_stop_in_debugger(void) {
     if (bs_debugger_attached()) __builtin_debugtrap();
     __asm__ volatile("");
 }
@@ -2047,89 +2042,7 @@ int bs_fuzz_one(bs_err (*fn)(const uint8_t *, size_t), const uint8_t *data, size
     return 0;
 }
 
-// ---------------------------------------------------------------- 测试断言
-
-static bs_err bs_expect_failed(bs_err code, const char *file, int line, const char *text, const char *left, const char *op, const char *right) {
-    if (left) bs_printf("%s:%d: #expect(%s) failed: left %s, right %s (%s)\n", file, line, text, left, right, op);
-    else bs_printf("%s:%d: #expect(%s) failed\n", file, line, text);
-    bs_fflush(stdout);
-    bs_stop_in_debugger();
-    bs_err_trace(true, file, line, "#expect");
-    return code;
-}
-
-bs_err bs_expect(bool ok, bs_err code, const char *text, const char *file, int line) {
-    return ok ? 0 : bs_expect_failed(code, file, line, text, nullptr, nullptr, nullptr);
-}
-
-#define BS_EXPECT_FMT_(name, T, fmt, conv)                                                                                             \
-    bs_err bs_expect_##name(bool ok, bs_err code, const char *text, T l, const char *op, T r, const char *file, int line) {           \
-        if (ok) return 0;                                                                                                             \
-        char a[64], b[64];                                                                                                            \
-        snprintf(a, sizeof a, fmt, conv(l));                                                                                          \
-        snprintf(b, sizeof b, fmt, conv(r));                                                                                          \
-        return bs_expect_failed(code, file, line, text, a, op, b);                                                                    \
-    }
-#define BS_SAME_(x) (x)
-#define BS_BOOL_TEXT_(x) ((x) ? "true" : "false")
-BS_EXPECT_FMT_(i64, int64_t, "%lld", (long long))
-BS_EXPECT_FMT_(u64, uint64_t, "%llu", (unsigned long long))
-BS_EXPECT_FMT_(f64, double, "%.17g", BS_SAME_)
-BS_EXPECT_FMT_(bool, bool, "%s", BS_BOOL_TEXT_)
-BS_EXPECT_FMT_(ptr, const void *, "%p", BS_SAME_)
-#undef BS_EXPECT_FMT_
-
-// p[from..from+width) 加引号写进 out：控制字符写成 \r \n \t \xNN（HTTP 这类带 CRLF 的看得清），前后截掉的写 …
-static void bs_quote_window(char *out, size_t cap, const uint8_t *p, size_t n, size_t from, size_t width) {
-    size_t o = 0;
-    size_t to = from + width < n ? from + width : n;
-#define BS_PUT(...) (o += (size_t)snprintf(out + o, o < cap ? cap - o : 0, __VA_ARGS__))
-    BS_PUT("%s\"", from > 0 ? "…" : "");
-    for (size_t i = from; i < to && o + 8 < cap; i++) {
-        uint8_t c = p[i];
-        if (c == '\r') BS_PUT("\\r");
-        else if (c == '\n') BS_PUT("\\n");
-        else if (c == '\t') BS_PUT("\\t");
-        else if (c == '"' || c == '\\') BS_PUT("\\%c", c);
-        else if (c < 0x20 || c == 0x7f) BS_PUT("\\x%02x", c);
-        else BS_PUT("%c", c);
-    }
-    BS_PUT("\"%s", to < n ? "…" : "");
-#undef BS_PUT
-}
-
-bs_err bs_expect_str(bool ok, bs_err code, const char *text, const uint8_t *lp, size_t ll, const char *op, const uint8_t *rp, size_t rl, const char *file, int line) {
-    if (ok) return 0;
-    // 从第一个不一样的字节前面一点开始显示（长的字符串只看开头常常看不出差在哪）
-    size_t diff = 0;
-    while (diff < ll && diff < rl && lp[diff] == rp[diff]) diff++;
-    size_t from = diff > 40 ? diff - 40 : 0;
-    char a[1200], b[1200];
-    bs_quote_window(a, sizeof a, lp, ll, from, 120);
-    bs_quote_window(b, sizeof b, rp, rl, from, 120);
-    bs_err e = bs_expect_failed(code, file, line, text, a, op, b);
-    if (ll > 120 || rl > 120 || from > 0) bs_printf("  (lengths %zu and %zu, first difference at byte %zu)\n", ll, rl, diff);
-    bs_fflush(stdout);
-    return e;
-}
-
-bs_err bs_expect_error_cmp(bool ok, bs_err code, const char *text, bs_err l, const char *op, bs_err r, const char *const *names, const char *file, int line) {
-    if (ok) return 0;
-    char a[96], b[96];
-    snprintf(a, sizeof a, "error.%s", names[l]);
-    snprintf(b, sizeof b, "error.%s", names[r]);
-    return bs_expect_failed(code, file, line, text, a, op, b);
-}
-
-bs_err bs_expect_error(bool ok, bs_err code, const char *text, bs_err got, bs_err want, const char *const *names, const char *file, int line) {
-    if (ok) return 0;
-    if (got) bs_printf("%s:%d: #expect_error(%s) failed: got error.%s, want error.%s\n", file, line, text, names[got], names[want]);
-    else bs_printf("%s:%d: #expect_error(%s) failed: got no error, want error.%s\n", file, line, text, names[want]);
-    bs_fflush(stdout);
-    bs_stop_in_debugger();
-    bs_err_trace(true, file, line, "#expect_error");
-    return code;
-}
+// ---------------------------------------------------------------- 标准输入输出
 
 void bs_write_stdout(const uint8_t *ptr, size_t len) {
     bs_fwrite(ptr, len, stdout);

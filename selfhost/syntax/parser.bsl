@@ -197,6 +197,7 @@ const Parser = struct {
     keywords: List(Span) = .{},
     attr_args: List(Span) = .{},
     needs: ast.ModuleNeeds = .{},
+    test_context: bool = false,
 
     fn run(self: *Parser) Module {
         var decls: List(*Node) = .{};
@@ -430,6 +431,8 @@ const Parser = struct {
         const start = self.pos;
         const at = self.attrs();
         if (self.test_only_ahead()) {
+            self.test_context = true;
+            defer self.test_context = false;
             _ = self.advance(); // test
             if (self.cur() == .kw_pub) {
                 self.error_at(self.cur_span(), "a 'test' declaration is only for the tests in this file: it can't be 'pub'");
@@ -505,7 +508,14 @@ const Parser = struct {
         return n;
     }
 
+    // 区分普通函数中的断言和只在根包的测试构建中使用的断言。
+    fn note_assertion(self: *Parser) void {
+        if (self.test_context) self.needs.test_assertions = true else self.needs.assertions = true;
+    }
+
     fn test_decl(self: *Parser, start: usize) ?*Node {
+        self.test_context = true;
+        defer self.test_context = false;
         const is_bench = self.is_ident("bench");
         const is_fuzz = self.is_ident("fuzz");
         if (is_fuzz) self.needs.fuzz_input = true;
@@ -701,6 +711,7 @@ const Parser = struct {
         } else {
             name = self.expect_ident(&name_span);
         }
+        if (is_extern and (name == "bs_expect" or name.starts_with("bs_expect_"))) self.note_assertion();
         const f = mem.create(self.a, FnDecl).!;
         f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .is_inline, .is_async, .attrs = at };
         var variadic = false;
@@ -1699,6 +1710,7 @@ const Parser = struct {
                     return self.make(self.since(start), .{ .builtin_call = .{ .name, .args = one } });
                 }
                 const bargs: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
+                if ((name == "expect" and bargs.len == 1) or name == "expect_error") self.note_assertion();
                 if (name == "where" and self.cur() == .l_brace and !self.newline_before()) {
                     // #where (m) { … } else { … }：向量掩码上的分支，两个块接在实参后面
                     var all: List(*Node) = .{};

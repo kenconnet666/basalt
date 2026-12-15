@@ -1914,6 +1914,7 @@ const Case = struct {
         const path = try self.tmp.file(al, try fmt.alloc_print(al, $"{name}.bsl"));
         try io.write_file(io.blocking(), path, src);
         self.p = load.Program.init(a);
+        self.p.tests = tests;
         self.p.hosted_diags = true; // LLJIT 的运行时与普通程序共用 Basalt 诊断入口
         errdefer self.p.deinit();
         if (!self.p.load(path)) return error.not_found;

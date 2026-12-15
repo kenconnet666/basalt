@@ -62,7 +62,7 @@
 | `std.heap` | 系统的通用分配器（`heap.gpa()`，以前的 `mem.gpa()`） | core、sys |
 | `std.thread` | 线程（`thread.spawn`……）、`sync`（锁）、`tasks`（任务池）、`lockfree`、`lockhooks` | core、sys、heap |
 | `std.io` | 标准输出 / 错误 / 输入、`print`、`Io`、文件、网络、进程、事件版、模拟、任务组、文件监视、路径、随机数、时区数据库；转出 `std.core.io` 的接口（用户代码只 `import std.io`，`io.println` / `io.path.join` / `io.Writer` 照旧） | core、sys、heap、thread |
-| `std.diag` | `log`、宿主错误追踪、异步调用栈与 panic 消息、测试的运行器、基准、模糊测试、测试的标签 | core、sys、heap、thread、io |
+| `std.diag` | `log`、宿主错误追踪、异步调用栈、panic 和断言输出、测试的运行器、基准、模糊测试、测试的标签 | core、sys、heap、thread、io |
 | `std.hooks` | 给直接调的 C / C++ 库的钩子（第 9 节） | 上面的 |
 | `std.gpu` | GPU 的计算核用的（存储缓冲、线程号、屏障，syntax.md 第 19.2 节）；以后加宿主那边（载 Vulkan、建管线、下发） | core（宿主那边 sys） |
 

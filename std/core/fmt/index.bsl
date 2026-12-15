@@ -8,6 +8,7 @@ f16 / bf16 / f80 / f128 走泛型的 write_float（float_wide.bsl：Ryu 的通�
 写成字符串的 buf_print / alloc_print 在 print.bsl，解析数的 parse_int / parse_f64 在 parse.bsl（分开放：用到才检查、才生成）。
 *//
 
+import builtin;
 import std.core.io;
 
 pub import .print.{buf_print, alloc_print};
@@ -230,12 +231,38 @@ fn shortest(buf: *[400]u8, v: f64, bits: u32) []u8 {
     return layout(buf, digits[20 - n ..], d.exp);
 }
 
+// 断言里显示的 f64。保留原诊断的 17 位精度、至少两位的指数和 Windows 的 NaN 分类。
+pub fn diagnostic_f64(buf: *[32]u8, v: f64) []const u8 {
+    const raw = #bit_cast(u64, v);
+    const start: usize = if (raw >> 63 != 0) 1 else 0;
+    if (start != 0) buf[0] = '-';
+    if ((raw >> 52) & 0x7ff == 0x7ff) {
+        const frac = raw & 0xfffffffffffff;
+        var label: []const u8 = if (frac == 0) "inf" else "nan";
+        if (builtin.os == .windows and frac != 0) {
+            if (frac < 0x8000000000000) label = "nan(snan)";
+            if (raw == 0xfff8000000000000) label = "nan(ind)";
+        }
+        const end = put(buf, start, label);
+        return buf[0..end];
+    }
+    const d = wide.significant17(raw);
+    var ds: [64]u8 = undefined;
+    const number = layout_digits(buf[start..], to_digits(&ds, #trunc(u64, d.digits), .{}), d.exp, true);
+    return buf[0 .. start + number.len];
+}
+
 // 有效数字 ds × 10^exp 排成文字（见上）
 fn layout(buf: *[400]u8, ds: []const u8, exp: i32) []u8 {
+    return layout_digits(buf, ds, exp, false);
+}
+
+fn layout_digits(buf: []u8, ds: []const u8, exp: i32, comptime diagnostic: bool) []u8 {
     const n = ds.len;
     const point = (n as i32) + exp; // 小数点前有几位（负的是小数点后先有几个 0）
     var at: usize = 0;
-    if (point > -6 and point <= 21) {
+    const fixed = if (diagnostic) point > -4 and point <= 17 else point > -6 and point <= 21;
+    if (fixed) {
         if (point <= 0) { // 0.000ddd
             at = put(buf, at, "0.");
             for (0 .. (-point) as usize) |_| at = put(buf, at, "0");
@@ -258,13 +285,14 @@ fn layout(buf: *[400]u8, ds: []const u8, exp: i32) []u8 {
     const e = point - 1;
     at = put(buf, at, if (e < 0) "e-" else "e+");
     const e_abs = if (e < 0) -e else e;
+    if (diagnostic and e_abs < 10) at = put(buf, at, "0");
     var ebuf: [64]u8 = undefined;
     at = put(buf, at, to_digits(&ebuf, e_abs as u64, .{}));
     return buf[0..at];
 }
 
 // 数的文字最多几十个字节：不向量化（aarch64 上向量化出 32 字节一轮的主循环，长度的上界第二遍 O2 才看出来、再删掉它，--o2-again 报）
-fn put(buf: *[400]u8, at: usize, s: []const u8) usize {
+fn put(buf: []u8, at: usize, s: []const u8) usize {
     @vectorize(false)
     for (0..s.len) |i| buf[at + i] = s[i];
     return at + s.len;

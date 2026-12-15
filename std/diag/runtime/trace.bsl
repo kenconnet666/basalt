@@ -57,9 +57,7 @@ pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
         out.text("  ");
         out.string(entry.file);
         out.text(":");
-        const line = entry.line as i64;
-        if (line < 0) out.text("-");
-        out.number(#abs(line) as u64);
+        out.signed_number(entry.line);
         out.text("  ");
         out.string(entry.func);
         out.text("\n");
