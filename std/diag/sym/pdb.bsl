@@ -426,6 +426,50 @@ pub const Pdb = struct {
         }
     }
 
+    pub const Field = struct { name: []const u8, type_index: u32, offset: u32 };
+
+    // 结构体类型（LF_STRUCTURE / LF_CLASS）的字段：LF_FIELDLIST 里的 LF_MEMBER（属性、类型、偏移、名字），LF_INDEX 接着读后续的字段表。名字拷进 out
+    pub fn fields(self: *Pdb, out: mem.Allocator, ti: u32) Error![]Field {
+        try self.load_tpi();
+        const s = self.tpi.?;
+        const idx = self.tpi_index.?;
+        var list: List(Field) = .{};
+        defer list.deinit(out);
+        if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return mem.alloc(out, Field, 0) catch return error.out_of_memory;
+        var at = idx[(ti - self.tpi_begin) as usize] as usize;
+        const kind = try u16_at(s, at + 2);
+        if (kind != 0x1504 and kind != 0x1505) return mem.alloc(out, Field, 0) catch return error.out_of_memory;
+        var fl = try u32_at(s, at + 4 + 4); // 字段表的类型号
+        var rounds: u32 = 0;
+        while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 16) : (rounds += 1) {
+            at = idx[(fl - self.tpi_begin) as usize] as usize;
+            const len = try u16_at(s, at) as usize;
+            if (try u16_at(s, at + 2) != 0x1203) break;
+            const end = at + 2 + len;
+            var p = at + 4;
+            var next: u32 = 0;
+            while (p + 2 <= end) {
+                const lk = try u16_at(s, p);
+                if (lk == 0x150d) { // LF_MEMBER：属性 u16、类型 u32、偏移（数值）、名字
+                    const typ = try u32_at(s, p + 4);
+                    const nv = try numeric(s, p + 8);
+                    const nm = cstr_at(s[0..end], p + 8 + nv[1] as usize);
+                    list.push(out, .{ .name = mem.dupe(out, u8, nm) catch return error.out_of_memory, .type_index = typ, .offset = #trunc(u32, nv[0]) }) catch return error.out_of_memory;
+                    p += 8 + nv[1] as usize + nm.len + 1;
+                } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
+                    next = try u32_at(s, p + 4);
+                    p += 8;
+                } else {
+                    break; // 别的成员（静态、方法、嵌套类型）：这一版只要数据成员
+                }
+                while (p < end and s[p] >= 0xf0) p += (s[p] & 0xf) as usize; // 填充字节（LF_PAD0..15）
+            }
+            if (next == 0) break;
+            fl = next;
+        }
+        return list.to_owned_slice(out) catch return error.out_of_memory;
+    }
+
     // 反向：函数名 → 地址（调试器下断点用）。name 要么和符号名一样，要么是符号名最后一段（"main" 对 "app.main"）；找不到是 null
     pub fn find_function(self: *const Pdb, name: []const u8) Error!?Spot {
         var best: ?Spot = null;

@@ -203,7 +203,7 @@ pub const Debugger = struct {
             const addr = base +% #bit_cast(u64, l.offset as i64);
             const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
             const bytes = os_read(self, out, addr, #min(ti.size, 4096) as usize) catch "";
-            vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(self, out, ti, bytes) }) catch return error.out_of_memory;
+            vals.push(out, .{ .name = l.name, .type_name = ti.name, .is_param = l.is_param, .address = addr, .text = format_value(self, out, ti, l.type_index, bytes, 0) }) catch return error.out_of_memory;
         }
         return vals.to_owned_slice(out) catch return error.out_of_memory;
     }
@@ -230,7 +230,7 @@ fn le_u64(b: []const u8) u64 {
     return v;
 }
 
-fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, b: []const u8) []const u8 {
+fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, type_index: u32, b: []const u8, depth: u32) []const u8 {
     if (b.len == 0 and ti.size != 0) return "<unreadable>";
     const empty = "?";
     switch (ti.kind) {
@@ -260,6 +260,26 @@ fn format_value(d: *Debugger, out: mem.Allocator, ti: Pdb.TypeInfo, b: []const u
                     if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"\"{s}\"{more} len={n}") catch empty;
                 }
                 return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}") catch empty;
+            }
+            if (ti.kind == .aggregate and depth < 3 and d.pdb != null) {
+                const fs = d.pdb.?.fields(out, type_index) catch &.{};
+                if (fs.len != 0) {
+                    var txt: List(u8) = .{};
+                    defer txt.deinit(out);
+                    txt.append_slice(out, "{ ") catch return empty;
+                    for (fs, 0..) |f, i| {
+                        const fti = d.pdb.?.type_info(out, f.type_index) catch continue;
+                        const lo = f.offset as usize;
+                        const hi = #min(lo + fti.size as usize, b.len);
+                        const shown = if (lo <= hi) format_value(d, out, fti, f.type_index, b[lo..hi], depth + 1) else "?";
+                        if (i != 0) txt.append_slice(out, ", ") catch return empty;
+                        txt.append_slice(out, f.name) catch return empty;
+                        txt.append_slice(out, " = ") catch return empty;
+                        txt.append_slice(out, shown) catch return empty;
+                    }
+                    txt.append_slice(out, " }") catch return empty;
+                    return fmt.alloc_print(out, $"{txt.items}") catch empty;
+                }
             }
             var hex: List(u8) = .{};
             defer hex.deinit(out);
@@ -300,13 +320,16 @@ import std.core.testing;
 import std.io;
 
 // 被调试的目标：下面的调试测试起这个测试程序自己、只跑这一个测试（名字片段 “目标程序里的函数”）
+const Pair = struct { a: u32, b: bool };
+
 @inline(.never)
 fn debuggee_marker(x: u32) u32 {
     const tag: []const u8 = "dbg-tag";
     const half: f64 = 2.5;
+    const pair = Pair{ .a = 7, .b = true };
     const y = x + 1;
     const z = y * 2;
-    if (tag.len == 0 or half < 0) return 0;
+    if (tag.len == 0 or half < 0 or !pair.b) return 0;
     return z;
 }
 
@@ -343,7 +366,8 @@ test "调试器：函数断点、行断点、单步、退出码（Windows）" {
     _ = try d.step_line(a);
     const l1 = d.location(a).?.line;
     try #expect(l1 != l0);
-    // 再走三行：tag、half、y 都赋好了，停在 const z 那一行
+    // 再走四行：tag、half、pair、y 都赋好了，停在 const z 那一行
+    _ = try d.step_line(a);
     _ = try d.step_line(a);
     _ = try d.step_line(a);
     _ = try d.step_line(a);
@@ -369,6 +393,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows）" {
     for (vars) |v| {
         if (v.name == "tag") try #expect(v.text.contains("dbg-tag") and v.text.contains("len=7"));
         if (v.name == "half") try #expect(v.text == "2.5");
+        if (v.name == "pair") try #expect(v.text == "{ a = 7, b = true }");
     }
     // 行断点：落在 return z 那一行（比 l2 还靠后的行）
     const rid = try d.break_line("debugger.bsl", l2 + 1);
