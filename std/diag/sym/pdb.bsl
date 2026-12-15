@@ -114,6 +114,9 @@ const Module = struct {
 // 一个模块贡献的一段代码：段号:偏移 起 size 字节
 const Contrib = struct { isect: u16, off: u32, size: u32, imod: u16 };
 
+// 段号:偏移
+pub const Spot = struct { isect: u16, off: u32 };
+
 pub const Pdb = struct {
     a: mem.Allocator,
     msf: Msf,
@@ -258,6 +261,109 @@ pub const Pdb = struct {
             at += 2 + len;
         }
         if (best.len != 0) f.func = mem.dupe(out, u8, best) catch return error.out_of_memory;
+    }
+
+    // 反向：函数名 → 地址（调试器下断点用）。name 要么和符号名一样，要么是符号名最后一段（"main" 对 "app.main"）；找不到是 null
+    pub fn find_function(self: *const Pdb, name: []const u8) Error!?Spot {
+        var best: ?Spot = null;
+        var exact = false;
+        for (self.modules) |m| {
+            if (m.stream == 0xffff) continue;
+            const ms = try self.msf.stream(self.a, m.stream);
+            defer mem.free(self.a, ms);
+            if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
+            var at: usize = 4;
+            const sym_end = m.sym_bytes as usize;
+            while (at + 4 <= sym_end) {
+                const len = try u16_at(ms, at) as usize;
+                const kind = try u16_at(ms, at + 2);
+                if (len < 2 or at + 2 + len > sym_end) break;
+                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                    const nm = cstr_at(ms[0 .. at + 2 + len], at + 4 + 35);
+                    const is_exact = nm == name;
+                    if (is_exact or (!exact and nm.ends_with(name) and nm.len > name.len and nm[nm.len - name.len - 1] == '.')) {
+                        const spot = Spot{ .isect = try u16_at(ms, at + 4 + 32), .off = try u32_at(ms, at + 4 + 28) };
+                        if (is_exact) return spot;
+                        if (best == null) best = spot;
+                    }
+                }
+                at += 2 + len;
+            }
+        }
+        return best;
+    }
+
+    // 反向：源文件（路径结尾对得上 file_suffix）的第 line 行 → 地址。没有恰好这一行时取后面最近的有代码的行；同一行取最低地址
+    pub fn find_line(self: *const Pdb, file_suffix: []const u8, line: u32) Error!?Spot {
+        var best: ?Spot = null;
+        var best_line: u32 = 0xffffffff;
+        for (self.modules) |m| {
+            if (m.stream == 0xffff or m.c13_bytes == 0) continue;
+            const ms = try self.msf.stream(self.a, m.stream);
+            defer mem.free(self.a, ms);
+            const base = m.sym_bytes as usize + m.c11_bytes as usize;
+            const end = #min(base + m.c13_bytes as usize, ms.len);
+            if (base >= end) continue;
+            var sums: []const u8 = "";
+            var at = base;
+            while (at + 8 <= end) {
+                const kind = try u32_at(ms, at);
+                const len = try u32_at(ms, at + 4) as usize;
+                if (at + 8 + len > end) break;
+                if (kind == 0xf4) sums = ms[at + 8 .. at + 8 + len];
+                at = (at + 8 + len + 3) & ~(3 as usize);
+            }
+            at = base;
+            while (at + 8 <= end) {
+                const kind = try u32_at(ms, at);
+                const len = try u32_at(ms, at + 4) as usize;
+                if (at + 8 + len > end) break;
+                if (kind == 0xf2 and len >= 12) {
+                    const d = ms[at + 8 .. at + 8 + len];
+                    const reloc_off = try u32_at(d, 0);
+                    const reloc_seg = try u16_at(d, 4);
+                    var p: usize = 12;
+                    while (p + 12 <= d.len) {
+                        const file_id = try u32_at(d, p);
+                        const n = try u32_at(d, p + 4) as usize;
+                        const bsz = try u32_at(d, p + 8) as usize;
+                        if (bsz < 12 or p + bsz > d.len) break;
+                        if (self.file_matches(sums, file_id, file_suffix)) {
+                            var q = p + 12;
+                            for (0..n) |_| {
+                                if (q + 8 > p + bsz) break;
+                                const lo = reloc_off + try u32_at(d, q);
+                                const ln = (try u32_at(d, q + 4)) & 0xffffff;
+                                if (ln >= line and (ln < best_line or (ln == best_line and best != null and reloc_seg == best.?.isect and lo < best.?.off))) {
+                                    best_line = ln;
+                                    best = .{ .isect = reloc_seg, .off = lo };
+                                }
+                                q += 8;
+                            }
+                        }
+                        p += bsz;
+                    }
+                }
+                at = (at + 8 + len + 3) & ~(3 as usize);
+            }
+        }
+        return best;
+    }
+
+    // 校验和子节里 file_id 对应的文件名，结尾（斜杠统一后）是不是 suffix
+    fn file_matches(self: *const Pdb, sums: []const u8, file_id: u32, suffix: []const u8) bool {
+        if (file_id as usize + 4 > sums.len) return false;
+        const name_off = u32_at(sums, file_id as usize) catch return false;
+        if (self.names.len < 12 or 12 + name_off as usize >= self.names.len) return false;
+        const nm = cstr_at(self.names, 12 + name_off as usize);
+        if (nm.len < suffix.len) return false;
+        const tail = nm[nm.len - suffix.len ..];
+        for (tail, 0..) |c, i| {
+            const x = if (c == '\\') '/' else c;
+            const y = if (suffix[i] == '\\') '/' else suffix[i];
+            if (x != y) return false;
+        }
+        return true;
     }
 
     // C13 行号：文件校验和子节（文件名在 /names 里）+ 行号子节

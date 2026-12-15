@@ -1,0 +1,51 @@
+// 调试器的系统部分：Linux、macOS 上还没做（要 ptrace / Mach 的调试接口）
+
+import std.core.mem;
+
+pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
+    _ = a;
+    _ = path;
+    return null;
+}
+
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
+    _ = d;
+    _ = exe;
+    _ = args;
+    return error.unsupported;
+}
+
+pub fn os_close(d: *Debugger) void {
+    _ = d;
+}
+
+pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
+    _ = d;
+    _ = bp;
+    return error.unsupported;
+}
+
+pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
+    _ = d;
+    _ = bp;
+}
+
+pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
+    _ = d;
+    _ = single;
+    return error.unsupported;
+}
+
+pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
+    _ = d;
+    _ = r;
+    return error.unsupported;
+}
+
+pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
+    _ = d;
+    _ = a;
+    _ = addr;
+    _ = n;
+    return error.unsupported;
+}

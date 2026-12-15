@@ -1,0 +1,312 @@
+// 调试器的系统部分：Windows（x64）。Win32 的调试 API；读写别的进程的内存用 ReadProcessMemory / WriteProcessMemory
+
+import std.core.mem;
+import std.core.collections.{List};
+
+extern fn CreateProcessW(app: ?[*]const u16, cmd: [*]u16, pa: ?*anyopaque, ta: ?*anyopaque, inherit: i32, flags: u32, env: ?*anyopaque, dir: ?[*]const u16, si: [*]u8, pi: [*]u8) i32;
+extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
+extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
+extern fn OpenThread(access: u32, inherit: i32, tid: u32) isize;
+extern fn GetThreadContext(h: isize, ctx: [*]u8) i32;
+extern fn SetThreadContext(h: isize, ctx: [*]const u8) i32;
+extern fn ReadProcessMemory(proc: isize, addr: *const u8, buf: [*]u8, n: usize, got: *usize) i32;
+extern fn WriteProcessMemory(proc: isize, addr: *u8, buf: [*]const u8, n: usize, wrote: *usize) i32;
+extern fn FlushInstructionCache(proc: isize, addr: ?*const u8, n: usize) i32;
+extern fn TerminateProcess(h: isize, code: u32) i32;
+extern fn CloseHandle(h: isize) i32;
+extern fn MultiByteToWideChar(cp: u32, flags: u32, src: [*]const u8, n: i32, dst: [*]u16, cap: i32) i32;
+extern fn CreateFileW(name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disp: u32, flags: u32, tmpl: ?*anyopaque) isize;
+extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32;
+extern fn DebugActiveProcessStop(pid: u32) i32;
+
+const ev_exception: u32 = 1;
+const ev_create_process: u32 = 3;
+const ev_exit_process: u32 = 5;
+const exc_breakpoint: u32 = 0x80000003;
+const exc_single_step: u32 = 0x80000004;
+const dbg_continue: u32 = 0x00010002;
+const dbg_not_handled: u32 = 0x80010001;
+const ctx_all: u32 = 0x10001f; // CONTEXT_ALL（AMD64）
+const context_size: usize = 1232;
+
+fn rd32(b: []const u8, at: usize) u32 {
+    return mem.read(u32, b[at..].ptr, .little);
+}
+
+fn rd64(b: []const u8, at: usize) u64 {
+    return mem.read(u64, b[at..].ptr, .little);
+}
+
+fn wr32(b: []u8, at: usize, v: u32) void {
+    for (0..4) |i| b[at + i] = #trunc(u8, v >> #trunc(u5, i * 8));
+}
+
+fn wr64(b: []u8, at: usize, v: u64) void {
+    for (0..8) |i| b[at + i] = #trunc(u8, v >> #trunc(u6, i * 8));
+}
+
+fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
+    const w = mem.alloc(a, u16, s.len + 1) catch return null;
+    const n = MultiByteToWideChar(65001, 0, s.ptr, s.len as i32, w.ptr, (s.len) as i32);
+    if (n < 0) return null;
+    w[n as usize] = 0;
+    return w[0 .. (n as usize) + 1];
+}
+
+pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
+    const w = wide(a, path) orelse return null;
+    defer mem.free(a, w);
+    const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
+    if (h == -1) return null;
+    defer _ = CloseHandle(h);
+    var out: List(u8) = .{};
+    const buf = mem.alloc(a, u8, 65536) catch return null;
+    defer mem.free(a, buf);
+    while (true) {
+        var got: u32 = 0;
+        if (ReadFile(h, buf.ptr, 65536, &got, null) == 0) {
+            out.deinit(a);
+            return null;
+        }
+        if (got == 0) break;
+        out.append_slice(a, buf[0..got]) catch {
+            out.deinit(a);
+            return null;
+        };
+    }
+    return out.to_owned_slice(a) catch null;
+}
+
+// 命令行：带引号的程序路径 + 空格 + 参数
+pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
+    const a = d.a;
+    var cmd: List(u8) = .{};
+    defer cmd.deinit(a);
+    cmd.push(a, '"') catch return error.out_of_memory;
+    cmd.append_slice(a, exe) catch return error.out_of_memory;
+    cmd.push(a, '"') catch return error.out_of_memory;
+    if (args.len != 0) {
+        cmd.push(a, ' ') catch return error.out_of_memory;
+        cmd.append_slice(a, args) catch return error.out_of_memory;
+    }
+    const wcmd = wide(a, cmd.items) orelse return error.launch_failed;
+    defer mem.free(a, wcmd);
+    var si: [104]u8 = undefined; // STARTUPINFOW
+    for (&si) |*x| x.* = 0;
+    wr32(&si, 0, 104);
+    var pi: [24]u8 = undefined; // PROCESS_INFORMATION
+    if (CreateProcessW(null, wcmd.ptr, null, null, 0, 0x2, null, null, &si, &pi) == 0) return error.launch_failed; // DEBUG_ONLY_THIS_PROCESS
+    d.process = #bit_cast(isize, rd64(&pi, 0));
+    d.thread = #bit_cast(isize, rd64(&pi, 8));
+    d.pid = rd32(&pi, 16);
+    d.tid = rd32(&pi, 20);
+    d.main_tid = d.tid;
+    // 第一个事件是进程建好（CREATE_PROCESS_DEBUG_INFO）：拿到映像的加载地址
+    var ev: [176]u8 = undefined;
+    while (true) {
+        if (WaitForDebugEvent(&ev, 10000) == 0) return error.launch_failed;
+        const code = rd32(&ev, 0);
+        if (code == ev_create_process) {
+            d.base = rd64(&ev, 16 + 24); // lpBaseOfImage
+            return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
+        }
+        _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
+    }
+}
+
+pub fn os_close(d: *Debugger) void {
+    if (d.process == 0) return;
+    if (!d.done) {
+        _ = TerminateProcess(d.process, 1);
+        // 把剩下的事件收掉（进程退出的事件）
+        var ev: [176]u8 = undefined;
+        while (WaitForDebugEvent(&ev, 2000) != 0) {
+            const code = rd32(&ev, 0);
+            _ = ContinueDebugEvent(rd32(&ev, 4), rd32(&ev, 8), dbg_continue);
+            if (code == ev_exit_process) break;
+        }
+    }
+    _ = CloseHandle(d.process);
+    d.process = 0;
+}
+
+fn mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
+    var got: usize = 0;
+    return ReadProcessMemory(d.process, #ptr_from_int(*const u8, addr as usize), buf.ptr, buf.len, &got) != 0 and got == buf.len;
+}
+
+fn mem_write(d: *Debugger, addr: u64, buf: []const u8) bool {
+    var wrote: usize = 0;
+    const ok = WriteProcessMemory(d.process, #ptr_from_int(*u8, addr as usize), buf.ptr, buf.len, &wrote) != 0 and wrote == buf.len;
+    _ = FlushInstructionCache(d.process, #ptr_from_int(*const u8, addr as usize), buf.len);
+    return ok;
+}
+
+pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
+    var one: [1]u8 = undefined;
+    if (!mem_read(d, bp.addr, &one)) return error.system_error;
+    bp.saved = one[0];
+    const int3 = [_]u8{0xcc};
+    if (!mem_write(d, bp.addr, &int3)) return error.system_error;
+    bp.inserted = true;
+}
+
+pub fn os_remove(d: *Debugger, bp: *Breakpoint) void {
+    if (!bp.inserted) return;
+    const one = [_]u8{bp.saved};
+    _ = mem_write(d, bp.addr, &one);
+    bp.inserted = false;
+}
+
+fn ctx_buf(a: mem.Allocator) DebugError![]u8 {
+    const raw = mem.alloc(a, u8, context_size + 16) catch return error.out_of_memory;
+    const off = (16 - (#int_from_ptr(raw.ptr) & 15)) & 15;
+    return raw[off .. off + context_size];
+}
+
+fn get_ctx(d: *Debugger, h: isize, ctx: []u8) DebugError!void {
+    _ = d;
+    wr32(ctx, 0x30, ctx_all);
+    if (GetThreadContext(h, ctx.ptr) == 0) return error.system_error;
+}
+
+// 停下的线程的句柄（主线程用建进程时的，别的线程现开）
+fn thread_handle(d: *Debugger) isize {
+    if (d.tid == d.main_tid) return d.thread;
+    return OpenThread(0x1fffff, 0, d.tid);
+}
+
+pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    const h = thread_handle(d);
+    try get_ctx(d, h, ctx);
+    return switch (r) {
+        .rax => rd64(ctx, 0x78),
+        .rcx => rd64(ctx, 0x80),
+        .rdx => rd64(ctx, 0x88),
+        .rbx => rd64(ctx, 0x90),
+        .rsp => rd64(ctx, 0x98),
+        .rbp => rd64(ctx, 0xa0),
+        .rsi => rd64(ctx, 0xa8),
+        .rdi => rd64(ctx, 0xb0),
+        .rip => rd64(ctx, 0xf8),
+        .eflags => rd32(ctx, 0x44) as u64,
+    };
+}
+
+pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
+    const buf = mem.alloc(a, u8, n) catch return error.out_of_memory;
+    if (!mem_read(d, addr, buf)) {
+        mem.free(a, buf);
+        return error.system_error;
+    }
+    return buf;
+}
+
+// 改线程的 RIP 和 EFlags 的单步位
+fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) DebugError!void {
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    try get_ctx(d, h, ctx);
+    wr64(ctx, 0xf8, rip);
+    if (trap) |t| {
+        const fl = rd32(ctx, 0x44);
+        wr32(ctx, 0x44, if (t) fl | 0x100 else fl & ~(0x100 as u32));
+    }
+    if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
+}
+
+fn bp_at(d: *Debugger, addr: u64) ?usize {
+    for (d.bps.items, 0..) |b, i| if (b.addr == addr) return i;
+    return null;
+}
+
+// 继续（single 为真时只走一条指令）直到有要告诉调用方的事件
+pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
+    if (d.done) return error.bad_state;
+    var status: u32 = if (d.pending_exception) dbg_not_handled else dbg_continue;
+    d.pending_exception = false;
+    // 停在断点的地址上：先拿掉 int3 单步越过它，再插回去，然后才是真正的继续
+    var cur: ?usize = null; // 停着的断点现在在 bps 里的位置（中间可能删过别的断点、下标变了：按编号找）
+    if (d.at_bp) |id| {
+        for (d.bps.items, 0..) |b, i| {
+            if (b.id == id) cur = i;
+        }
+    }
+    d.at_bp = null;
+    if (cur) |idx| {
+        const bp = &d.bps.items[idx];
+        os_remove(d, bp);
+        try set_rip(d, thread_handle(d), bp.addr, true);
+        d.stepping_over = bp.id;
+        const ev = try wait_for(d, status);
+        status = dbg_continue;
+        if (d.stepping_over) |_| {} // wait_for 里处理了单步异常、重新插回
+        if (single) return ev;
+        switch (ev) {
+            .stepped => {},
+            else => return ev,
+        }
+    } else if (single) {
+        try set_rip(d, thread_handle(d), try os_reg(d, .rip), true);
+        return try wait_for(d, status);
+    }
+    return try wait_for(d, status);
+}
+
+// 继续进程、等下一个事件；返回要报告的，中途的无关事件（加载 DLL、起线程、系统的第一个断点）自己处理掉
+fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
+    var status = first_status;
+    var ev: [176]u8 = undefined;
+    var loader_bp_seen = true; // 第一次 resume 时系统会先给一个断点（进程入口前），第一次遇到的当它是
+    if (d.loader_pending) loader_bp_seen = false;
+    while (true) {
+        if (ContinueDebugEvent(d.pid, d.tid, status) == 0) return error.system_error;
+        status = dbg_continue;
+        if (WaitForDebugEvent(&ev, 60000) == 0) return error.system_error;
+        d.tid = rd32(&ev, 8);
+        switch (rd32(&ev, 0)) {
+            ev_exit_process => {
+                d.done = true;
+                return .{ .exited = rd32(&ev, 16) };
+            },
+            ev_exception => {
+                const code = rd32(&ev, 16);
+                const addr = rd64(&ev, 16 + 16);
+                const first_chance = rd32(&ev, 16 + 152) != 0;
+                if (code == exc_breakpoint) {
+                    if (!loader_bp_seen and bp_at(d, addr) == null) { // 系统的初始断点
+                        loader_bp_seen = true;
+                        d.loader_pending = false;
+                        continue;
+                    }
+                    if (bp_at(d, addr)) |i| {
+                        const bp = &d.bps.items[i];
+                        os_remove(d, bp);
+                        try set_rip(d, thread_handle(d), bp.addr, null);
+                        d.at_bp = bp.id;
+                        return .{ .breakpoint = bp.id };
+                    }
+                    d.pending_exception = true;
+                    return .{ .exception = .{ .code, .address = addr, .first_chance } };
+                }
+                if (code == exc_single_step) {
+                    if (d.stepping_over) |id| { // 越过断点：插回去
+                        d.stepping_over = null;
+                        for (d.bps.items) |*b| {
+                            if (b.id == id) try os_insert(d, b);
+                        }
+                        return .stepped;
+                    }
+                    return .stepped;
+                }
+                d.pending_exception = true;
+                return .{ .exception = .{ .code, .address = addr, .first_chance } };
+            },
+            else => {},
+        }
+    }
+}

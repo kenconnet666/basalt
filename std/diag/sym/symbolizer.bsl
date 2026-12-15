@@ -130,3 +130,31 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
         _ = sym.lookup(a, x as usize, &frames);
     }
 }
+
+test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器下断点用）" {
+    if (builtin.os != .windows) return;
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const exe = os_read_exe(a).?;
+    var image = try pe.parse(a, exe);
+    defer image.deinit(a);
+    const bytes = os_read_file(a, image.pdb_path).?;
+    var db = try Pdb.open(a, bytes);
+    defer db.deinit();
+    const fp: *fn () u32 = marker;
+    const want = #int_from_ptr(fp) - os_main_base().?;
+    // 函数名（带或不带包前缀）→ 地址
+    const spot = (try db.find_function("symbolizer.marker")).?;
+    try #expect(image.rva_of(spot.isect, spot.off).? == #trunc(u32, want));
+    const spot2 = (try db.find_function("marker")).?;
+    try #expect(spot2.off == spot.off);
+    try #expect((try db.find_function("no_such_function_here")) == null);
+    // 地址 → 行 → 地址：同一行的最低地址不比原来的高，查回来还是这一行
+    const f = (try db.lookup(a, spot.isect, spot.off + 1)).?;
+    try #expect(f.line != 0);
+    const back = (try db.find_line("sym/symbolizer.bsl", f.line)).?;
+    try #expect(back.isect == spot.isect and back.off <= spot.off + 1);
+    const g = (try db.lookup(a, back.isect, back.off)).?;
+    try #expect(g.line == f.line);
+}
