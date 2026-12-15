@@ -147,9 +147,6 @@ jobs:
           bash tools/toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
-      - name: 检查编译器自身的 32 位指针和长度
-        if: matrix.target == 'i686-linux' || matrix.target == 'armv7-linux'
-        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt check selfhost --target=${{ matrix.target }} --deny-warnings
       - name: 用例按 ${{ matrix.target }} 编、跑
         shell: bash # 明写 bash 时 GitHub 加 pipefail：管道里 test-cases 没过时整条失败
         run: |
@@ -157,6 +154,7 @@ jobs:
           # 目标库留在 24.04，特别是新版 Ubuntu 缺少的 MIPS64EL 交叉包。
           # Debian 的 qemu-user 是静态程序。用参数指定模拟器，避免误用运行器预装的 binfmt。
           args=()
+          emulator=()
           if [ -n "${{ matrix.qemu }}" ]; then
             export QEMU_LD_PREFIX="${{ matrix.prefix }}"
             pkg="$RUNNER_TEMP/qemu-user.deb"
@@ -169,7 +167,16 @@ jobs:
             "$runner" --version
             dpkg --compare-versions "$("$runner" --version | awk 'NR == 1 {print $3}')" ge "$QEMU_MIN_VERSION"
             args+=("--runner=$runner")
+            emulator=("$runner")
           fi
+          # 让 32 位编译器亲自检查自身代码，覆盖链接和启动。检查不需要目标平台的 LLVM。
+          case "${{ matrix.target }}" in
+            i686-linux|armv7-linux)
+              host="$RUNNER_TEMP/basalt-32"
+              ./build/linux-debug/basalt build selfhost/main.bsl --target=${{ matrix.target }} -o "$host"
+              BASALT_DAEMON=0 "${emulator[@]}" "$host" check selfhost --deny-warnings
+              ;;
+          esac
           ./build/linux-debug/basalt test-cases --target=${{ matrix.target }} "${args[@]}" | grep -v '^ok '
 
   # Cortex-M 的裸机（syntax.md 第 19.3 节）：tests/cases/bare/ 在 qemu-system-arm 的几块板子上跑（M0、M3、M4F、M33）
