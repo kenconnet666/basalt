@@ -22,6 +22,7 @@ import std.io.process;
 import std.core.collections.{List};
 import std.core.sort;
 import std.diag.test_tags.{TagFilter, has};
+import .test_case.{Test, selected};
 import .runtime;
 import .runtime.test_alloc;
 
@@ -107,19 +108,6 @@ fn print_lines(prefix: []const u8, text: []const u8, from: usize, count: usize) 
         io.println($"{prefix}{l}");
     }
 }
-
-// 生成的测试表的一行（运行时的 BsTest；结构体本来就照 C 的排法；基准表同样，std.core.diag.bench 也用）
-pub const Test = struct {
-    name: [*:0]const u8,
-    run: ?*anyopaque,
-    file: [*:0]const u8,
-    line: i32,
-    each: ?*anyopaque, // 表测试：按组跑
-    cases: u32,
-    fuzz: ?*anyopaque, // 模糊测试块：语料里的每个文件跑一遍
-    corpus: ?[*:0]const u8,
-    tags: [*:0]const u8, // 逗号分开的标签（@tag）
-};
 
 const panicked_bit: u32 = 1;
 
@@ -302,23 +290,6 @@ fn event(kind: []const u8, name: []const u8, t: ?*const Test, ms: f64) void {
     w.write("}\n") catch {};
 }
 
-// 名字里含任一个片段才跑（没有片段时全跑）
-pub fn selected(name: []const u8, filters: []const []const u8) bool {
-    if (filters.len == 0) return true;
-    for (filters) |f| {
-        if (name.index_of(f) != null) return true;
-    }
-    return false;
-}
-
-// 带结尾 0 的名字（运行时的崩溃处理打它）
-fn name0(a: mem.Allocator, s: []const u8) [:0]u8 {
-    const buf = mem.alloc(a, u8, s.len + 1).!;
-    mem.copy(buf[0..s.len], s);
-    buf[s.len] = 0;
-    return buf[0..s.len] as [:0]u8;
-}
-
 fn by_name(x: *const fs.DirEntry, y: *const fs.DirEntry) bool {
     return mem.less(x.name, y.name);
 }
@@ -340,7 +311,7 @@ fn add_corpus(a: mem.Allocator, jobs: *List(Job), t: *const Test, name: []const 
         const full = fmt.buf_print(&buf, $"{name}[{e.name}]") catch name;
         if (!selected(full, filters)) continue;
         const path = fmt.alloc_print(a, $"{dir}/{e.name}").!;
-        var j = Job{ .t, .name = name0(a, full), .serial };
+        var j = Job{ .t, .name = c.dupe_z(a, full).!, .serial };
         if (fs.read_file(fs.blocking(), a, path)) |data| {
             j.data = data;
             mem.free(a, path);
@@ -349,7 +320,7 @@ fn add_corpus(a: mem.Allocator, jobs: *List(Job), t: *const Test, name: []const 
         }
         jobs.push(a, j).!;
     }
-    if (!any and selected(name, filters)) jobs.push(a, .{ .t, .name = name0(a, name), .serial }).!;
+    if (!any and selected(name, filters)) jobs.push(a, .{ .t, .name = c.dupe_z(a, name).!, .serial }).!;
 }
 
 // 生成的 main 调的：tests 是测试表，error_names 是按编号排的错误名
@@ -385,7 +356,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var jobs: List(Job) = .{};
     defer {
         for (jobs.items) |j| {
-            mem.free(a, j.name.ptr[0 .. j.name.len + 1]); // 带结尾的 0 分配的
+            c.free_z(a, j.name);
             mem.free(a, j.data);
             mem.free(a, j.unreadable);
         }
@@ -409,7 +380,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             var buf: [512]u8 = undefined;
             const full = if (t.each != null) fmt.buf_print(&buf, $"{name}[{k}]") catch name else name;
             if (!selected(full, filters.items)) continue;
-            jobs.push(a, .{ .t, .name = name0(a, full), .which = k, .serial }).!;
+            jobs.push(a, .{ .t, .name = c.dupe_z(a, full).!, .which = k, .serial }).!;
         }
     }
     // 先后：并行的按测试表的先后，再是 @serial 的

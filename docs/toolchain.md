@@ -138,9 +138,9 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 抓栈 | `bs_capture_stack` | D/D | D/D | `diag.runtime.frames` 直接调用 Windows 的 `RtlCaptureStackBackTrace` 或平台展开器，ARMv7 用 EHABI，采集不初始化符号库 |
 | 符号化 | `bs_symbolize` | U/U | U/U | 异步帧及泄漏位置 → C，与 `BsFrameInfo` 共用布局 |
 | 反向查询 | `bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，C 运行时按编译开关调用，崩溃时不可递归展开 |
-| 测试入口 | `bs_test_main` | D/D | D/D | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
-| 测试调度 | `bs_test_call` | D/D | D/D | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |
-| 测试边界 | `bs_test_invoke`、`bs_debugger_present` | U/U | U/U | `diag.runner` → C，捕获 panic、调试器存在时串行执行 |
+| 测试入口 | `bs_test_main` | —/— | —/— | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
+| 测试调度 | `bs_test_call` | —/— | —/— | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |
+| 测试边界 | `bs_test_invoke`、`bs_debugger_present` | —/— | —/— | `diag.runner` → C，捕获 panic、调试器存在时串行执行 |
 | 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | D/D | D/D | `diag.runner`、`io` → `diag.runtime.streams`，线程局部捕获优先于进程接收器，释放返回的缓冲 |
 | 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | D/D | D/D | `io`、诊断 → `diag.runtime.streams`，错误输出先刷新标准输出 |
 | 输出状态 | `bs_output_redirected` | D/D | D/D | C 的可变参数诊断 → `diag.runtime.streams`，没有捕获和回调时直接走系统 stdio |

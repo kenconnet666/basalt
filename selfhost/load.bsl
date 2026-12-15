@@ -1729,6 +1729,32 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     try #expect(allocators == 1 and startups == 1 and mapping == 1);
 }
 
+test "普通构建和基准不把测试运行器的导出当成根" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-runners");
+    defer tmp.deinit();
+    const main = try tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    try io.write_file(io.blocking(), main, "pub fn main() void {}");
+    for (0..3) |mode| {
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.symbolizer = true;
+        p.tests = mode != 0;
+        p.test_runner = mode == 1;
+        p.bench_runner = mode == 2;
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var runner = false;
+        var bench = false;
+        for (p.units.items) |u| {
+            if (u.prefix == "std.diag.runner") runner = u.requested;
+            if (u.prefix == "std.diag.bench") bench = u.requested;
+        }
+        try #expect(runner == p.test_runner and bench == p.bench_runner);
+    }
+}
+
 test "断言运行时只由有效的单参数断言和错误断言引入" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-assertion-import");

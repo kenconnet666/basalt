@@ -20,7 +20,7 @@ import std.core.fmt;
 import std.core.json;
 import std.core.collections.{List};
 import std.core.sort;
-import std.diag.runner.{Test, selected};
+import .test_case.{Test, selected};
 import std.diag.test_tags.{TagFilter};
 
 // 一个基准的结果（也是基线文件里的一项）；时间都是一次多少纳秒
