@@ -893,13 +893,13 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
 
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
-        .error_union => rep(b, "S002", span, $"the error of this call is ignored: handle it with 'try' or 'catch', or discard it with '_ = …'"),
+        .error_union => rep(b, "S002", span, $"the error of this call is ignored: handle it with 'try', 'catch' or 'if ... else |err|'"),
         .void_, .noreturn, .error_ => {},
         else => {
             if (e.data == .call) {
                 const callee = e.data.call.callee;
                 if (resource_type(e.ty)) {
-                    warn(b, "S113", span, $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: keep it in a 'scope' variable, or release it");
+                    warn(b, "S113", span, $"'{callee.display}' returns a {tname(b, e.ty)}, which has a 'deinit'; ignoring it leaks it: bind it with 'var' and release it with 'defer'");
                 } else {
                     warn(b, "S101", span, $"the return value of '{callee.display}' ({tname(b, e.ty)}) is not used; write '_ = …' to discard it");
                     fix(b, "discard the value with '_ = '", .{ .begin = span.begin, .end = span.begin }, "_ = ");
@@ -1027,8 +1027,11 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (ct_var_of(b, a.lhs)) |cv| return comptime_assign(b, n, a, cv);
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
         var e = check(b, a.rhs, null);
+        if (e.ty.data == .error_union) {
+            rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'try', 'catch' or 'if ... else |err|'");
+        }
         if (resource_type(e.ty) and copied_from(e) == null) {
-            warn(b, "S113", a.rhs.span, $"this {tname(b, e.ty)} has a 'deinit', and '_ =' drops it without releasing it (a leak): release it, or keep it in a 'scope' variable");
+            warn(b, "S113", a.rhs.span, $"this {tname(b, e.ty)} has a 'deinit', and '_ =' drops it without releasing it (a leak): bind it with 'var' and release it with 'defer'");
         }
         if (e.ty.is_untyped()) e = mk(b, b.tt().void_t, a.rhs.span, .undef); // 丢掉一个字面量：什么都不用算
         return st(b, n.span, .{ .expr = e });

@@ -94,7 +94,7 @@ if ("name" in text) use(text);
 
 ### 与 Zig 0.17.1 的对照
 
-对照本机 Zig 0.17.1 的 `doc/langref.html.in` 和[官方语言参考](https://ziglang.org/documentation/master/#Errors)。两门语言都可用 `E!?T` 表达三种结果。成功且有值、成功但为空都不会触发 `errdefer`。出现错误时，`try` 传播它，`catch` 允许就地处理。Zig 的 `try` 不接受单独的 `?T`。
+对照本机 Zig 0.17.1 的 `doc/langref.html.in` 和[官方语言参考](https://ziglang.org/documentation/master/#Errors)。两门语言都可用 `E!?T` 表达三种结果。成功且有值、成功但为空都不会触发 `errdefer`。出现错误时，`try` 传播它，`catch` 允许就地处理。两门语言都拒绝对单独的 `?T` 使用 `try`，也拒绝 `_ = fallible();` 直接丢弃错误联合。只丢成功值写 `_ = try fallible();`。
 
 ```zig
 const maybe = try find_user(id);

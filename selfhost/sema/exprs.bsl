@@ -2223,7 +2223,10 @@ fn is_fn_box(n: *const ast.Node) bool {
 fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Expr {
     const a = check(b, value, if (is_fn_box(value)) expected else null); // try #fn_box(…)：它要知道是哪种 Fn
     if (a.ty.data != .error_union) {
-        if (!is_err(a.ty)) rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}");
+        if (!is_err(a.ty)) {
+            const hint = if (a.ty.data == .optional) ": use 'orelse' or 'if' to handle null" else "";
+            rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}{hint}");
+        }
         return error_expr(b, n.span);
     }
     const eu = a.ty.data.error_union;
@@ -2276,7 +2279,10 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     const tt = b.tt();
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     if (a.ty.data != .error_union) {
-        if (!is_err(a.ty)) rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}");
+        if (!is_err(a.ty)) {
+            const hint = if (a.ty.data == .optional) ": use 'orelse' to handle null" else "";
+            rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
+        }
         shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳
         return error_expr(b, n.span);
     }
@@ -2315,7 +2321,10 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const tt = b.tt();
     const a = check(b, bin.lhs, null);
     if (a.ty.data != .optional) {
-        if (!is_err(a.ty)) rep(b, "S002", bin.op_span, $"'orelse' needs an optional on the left, found {tname(b, a.ty)}");
+        if (!is_err(a.ty)) {
+            const hint = if (a.ty.data == .error_union) ": handle the error first with 'try' or 'catch'" else "";
+            rep(b, "S002", bin.op_span, $"'orelse' needs an optional on the left, found {tname(b, a.ty)}{hint}");
+        }
         shadow_expr(b, bin.rhs);
         return error_expr(b, n.span);
     }

@@ -1206,7 +1206,7 @@ static bs_err geo_save(bs_slice_const_u8 path) {        /* !void 就是错误码
 - `main` 可以返回 `!void`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。
 - `x.!`：取 `E!T` 的值，出错就停（用户 2026-12-11 定，同 Swift 的 `try!`、Kotlin 的 `!!`；和 `.?` 对称）：所有档都查，先打错误返回追踪（错误是从哪里一路交上来的），再打 `'.!' got error.名字`、位置和调用栈，退出码 101。分配失败这种在这里处理不了、也不该往上交的用它（以前要自己写一个 `noreturn` 的 `oom()` 再 `catch oom()`）。和 `catch unreachable` 不同：那是“不会出错”，release 档不查（走到就是非法行为）。
 - `x catch null`（或者要的是 `?T` 的地方的 `x catch …`）：结果是 `?T`，出错时是 `null`、没出错时包成可选（同 Zig；第十三批补的）。
-- 丢掉错误联合的结果（`parse(s);` 单独一句）是编译错误：要么 `try`、要么 `catch`、要么 `_ = …;`；`f() catch {}` 是明着不管，生成 `(void)f();`。
+- 错误联合的结果必须显式处理。`parse(s);` 和 `_ = parse(s);` 都报 S002。用 `try` 传播、`catch` 处理或 `if … else |e|` 分支。只丢成功值写 `_ = try parse(s);`，明确忽略 `!void` 的错误写 `f() catch {};`。`E!?T` 先处理错误，剩下的 `?T` 用 `orelse` 或捕获；`return null` 走成功路径，只跑 `defer`。
 - **`defer` / `errdefer` 在每个出口前按倒序抄一遍**（不用 `goto`，看 C 就知道哪里跑了什么）；出口多、defer 长时也照抄。
 - `catch |e| …`、`if (f()) |v| … else |e| …` → 判 `t.err`；`#error_name(e)` 查运行时的名字表；`#error_code(e)` 是错误在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。
 - `errdefer |e| { … }`：`e` 是这次离开时的错误，抄过去的 errdefer 里先写 `bs_err e = BS_ERR_bad;`（返回 `error.x` 时就是那个常量，`try` 往上交的是 `t.err`）。

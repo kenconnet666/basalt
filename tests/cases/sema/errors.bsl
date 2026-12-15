@@ -6,8 +6,11 @@ fn e1() E!u32 => 1;
 fn f1() F!u32 => 2;
 
 fn g(maybe: ?u32) E!u32 {
-    _ = maybe catch 0; // #error(S002): 'catch' needs an error union on the left
-    _ = try maybe; // #error(S002): 'try' needs an error union
+    _ = maybe catch 0; // #error(S002): use 'orelse' to handle null
+    _ = try maybe; // #error(S002): use 'orelse' or 'if' to handle null
+    _ = e1() orelse 0; // #error(S002): handle the error first
+    _ = e1(); // #error(S002): cannot discard
+    _ = try e1();
     const x = try f1(); // #error(S002): error.c is not in E
     if (maybe) |v| _ = v else |e| _ = e; // #error(S002): 'else |e|' needs an error union
     if (e1()) |v| _ = v; // #error(S002): needs 'else |e|'
@@ -21,9 +24,9 @@ fn g(maybe: ?u32) E!u32 {
         error.a, error.b => 0,
         error.c => 1, // #error(S002): error.c is not in E
     };
-    _ = e1();
+    _ = e1() catch 0;
     const z: E!u32 = f1(); // #error(S002): error.c is not in E
-    _ = z;
+    _ = z; // #error(S002): cannot discard
     return x + y;
 }
 

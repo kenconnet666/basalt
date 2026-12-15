@@ -25,7 +25,8 @@ fn uses(a: mem.Allocator, xs: []const u32) void {
     const g = from x in xs group x by x into list(a); // #error(S002): 'group … by …' collects 'into map(a)'
     _ = g;
     const o = from p in [_]P{} orderby p select p.x into list(a); // #error(S012): P has no 'operator<'
-    _ = o;
+    var sorted = o catch return;
+    defer sorted.deinit(a);
     for (from x in xs group x by x) |y| { // #error(S002): 'group … by …' ends the query with 'into map(a)'
         _ = y;
     }
