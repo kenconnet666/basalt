@@ -2,6 +2,7 @@
 // 默认的向量宽度、传 NaN 的 minimum / maximum（#min 取不是 NaN 的那个）；#black_box 让优化器看不见值；
 // simd.each / each_mut：按 8 个一批、尾部一个一个，块贴两遍（向量的、一个分量的）
 // #only: x86_64（x86 的特性名、MXCSR）
+// #not: android（期望照默认档 x86-64-v3 写的；安卓 x86_64 是 v2）
 // #output: cpu true true true
 // #output: lanes 8 4 32
 // #output: denormal before true flushed true after true

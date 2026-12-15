@@ -1,6 +1,7 @@
 // f16 / bf16 / f80 / f128（syntax.md 第 2 节）：运算、转换、编译期的值、最短的写法和定点小数（std 的 fmt），
 // 和 C 互相调（标量、装着它们的结构体按值进出、回调；C 的调用约定照 clang：SysV 的 x87 / SSEUP、Win64 传地址和 sret）
 // #only: x86_64（f80 是 x87 的；C 的 __float128 也只在 x86 上）
+// #not: android（那里 f80 和 f128 不能互转：NDK 的 compiler-rt 没有 __extendxftf2，检查时报错，用例 sema/f80_android）
 // #output: third 0.3333 0.334 0.33333334 0.33333333333333333334 0.3333333333333333333333333333333333
 // #output: tenth 0.1 0.1 bits 2e66 3dcd comptime 2e66
 // #output: sizes 2 2 16 16 bits 16 80 128

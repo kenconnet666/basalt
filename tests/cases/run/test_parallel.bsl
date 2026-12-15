@@ -1,6 +1,8 @@
 // 测试程序的运行器（build.md 第 3 节；std.core.diag.testing 里 basalt 写的）：几个测试同时跑、各自的输出攒着按测试的先后打，
 // panic 的、漏了内存的只算那个测试失败（测试分配器每个测试一份），@serial 的等并行的都跑完再一个个跑
 // #test
+// 测的就是并行：线程数明写，不随机器的核数（模拟器常只有一个核）
+// #args: --test-threads=4
 // #exit: 1
 // #output: 并行的两个碰上了
 // #output: ok   并行 甲

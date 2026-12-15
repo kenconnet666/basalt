@@ -4,7 +4,7 @@
 // #exit: 1
 // #output: ok   放了就没事
 // #output: leak: 1 block (5 bytes) not freed
-// #output: 5 bytes allocated at tests/cases/run/memory.bsl:41
+// #output: tests/cases/run/memory.bsl:41 (memory.test.2)
 // #output: FAIL 忘了放
 // #output: ok   按字节的
 // #output: ok   arena
