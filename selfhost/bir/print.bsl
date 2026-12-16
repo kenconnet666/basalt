@@ -19,6 +19,9 @@ fn arguments(w: io.Writer, args: []const ir.Id) void {
 
 pub fn dump(w: io.Writer, f: *const ir.Function) void {
     w.print($"bir fn {f.name} -> {types.type_name(f.a, f.ret)}\n").!;
+    for scope, i in f.scopes.items, [0..) {
+        if (scope.callee) |callee| w.print($"  inline {i + 1} parent {scope.parent} {callee.display} @{scope.span.begin}\n").!;
+    }
     for *b, bb in f.blocks.items, [0..) {
         w.print($"bb{bb}(").!;
         for id, i in b.params.items, [0..) {

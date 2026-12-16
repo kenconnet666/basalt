@@ -305,7 +305,12 @@ const Builder = struct {
                 const lhs = self.expr(i.args[0]) catch |cause| return cause;
                 return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = self.expr(i.args[1]) catch |cause| return cause, .checked = true } });
             },
-            else => return error.expression,
+            .const_slice => |arr| return if (arr.ty.data.array.len == 0) error.empty_slice else error.constant_slice,
+            .hash => return error.hash,
+            .expect => return error.assertion,
+            .await_ => return error.await_expression,
+            .asm => return error.assembly,
+            .rat, .type_value, .make_type => return error.compile_time,
         }
     }
 
@@ -520,7 +525,7 @@ const Builder = struct {
     }
 
     fn block(self: *Builder, blk: *hir.Block) anyerror!void {
-        if (blk.inlined != null) return error.inline_block;
+        if (blk.inlined) |callee| self.f.enter(blk.call_site, callee);
         const start = self.cleanups.items.len;
         for s in blk.stmts.items {
             if (!self.open()) break;

@@ -21,8 +21,9 @@ import .emit.{Emitter};
 const Type = types.Type;
 const Md = llvm.Metadata;
 
-// 内联栈的一层：进去之前的作用域、inlinedAt、这一层的文件
-const InlineCtx = struct { scope: ?*Md, inlined_at: ?*Md, unit: u32 };
+// 调用方按编号保存在当前函数的表里。直接生成按嵌套顺序进出，BIR 按控制流顺序切换，
+// 两者都要能回到完整的调用链，不能只恢复最内层的词法作用域。编号 0 表示没有调用方。
+pub const Saved = struct { scope: ?*Md = null, inlined_at: ?*Md = null, unit: u32 = 0, caller: usize = 0 };
 
 @derive(.eq, .hash)
 const FileScope = struct { scope: *Md, unit: u32 };
@@ -42,7 +43,8 @@ pub const Debug = struct {
     scope: ?*Md = null,
     inlined_at: ?*Md = null,
     unit: u32 = 0, // 这一层（函数或者贴进来的 fn）写在哪个文件
-    stack: List(InlineCtx) = .{},
+    parents: List(Saved) = .{},
+    caller: usize = 0,
     pending: List(Pending) = .{},
     states: List(StateLabel) = .{},
     call_count: usize = 0, // 一次初始化前后比对，识别期间发生的调用
@@ -80,7 +82,7 @@ pub fn finish(e: *Emitter) void {
     d.types.deinit(e.a);
     d.inline_sps.deinit(e.a);
     d.file_scopes.deinit(e.a);
-    d.stack.deinit(e.a);
+    d.parents.deinit(e.a);
     d.pending.deinit(e.a);
     d.states.deinit(e.a);
     e.dbg = null;
@@ -127,10 +129,10 @@ pub fn at(e: *Emitter, s: Span) void {
     var ia = d.inlined_at;
     var layer_unit = d.unit;
     if (s.unit != d.unit) {
-        var i = d.stack.items.len;
-        while (i > 0) {
-            i -= 1;
-            const c = d.stack.items[i];
+        var i = d.caller;
+        while (i != 0) {
+            const c = d.parents.items[i - 1];
+            i = c.caller;
             if (c.unit == s.unit) {
                 sc = c.scope.?;
                 ia = c.inlined_at;
@@ -174,7 +176,8 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     d.scope = sp;
     d.inlined_at = null;
     d.unit = f.unit;
-    d.stack.clear();
+    d.caller = 0;
+    d.parents.clear();
     sig.deinit(e.a);
 }
 
@@ -356,38 +359,40 @@ fn small(n: u64) bool {
     return n == 1 or n == 2 or n == 4 or n == 8;
 }
 
-// 进一个块：贴进来的 fn 换成它的 DISubprogram（位置带 inlinedAt），lambda回到调用方那一层，别的开一个词法块。
-// 返回出块时要恢复的
-pub const Saved = struct { scope: ?*Md = null, inlined_at: ?*Md = null, unit: u32 = 0, pushed: bool = false };
-
-pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
+pub fn save(e: *Emitter) Saved {
     const d = e.dbg orelse return .{};
-    const sc = d.scope orelse return .{};
-    var saved = Saved{ .scope = d.scope, .inlined_at = d.inlined_at, .unit = d.unit };
-    const api = e.api;
-    if (blk.inlined) |inl| {
-        d.stack.push(e.a, .{ .scope = d.scope, .inlined_at = d.inlined_at, .unit = d.unit }).!;
-        saved.pushed = true;
-        d.call_count += 1;
-        const site = blk.call_site;
-        d.inlined_at = api.di_builder_create_debug_location(e.ctx, e.line(site), col(e, site), scope_for(e, sc, site.unit), d.inlined_at);
-        d.scope = inline_subprogram(e, inl);
-        d.unit = inl.unit;
-    }
-    if (blk.inlined == null and !is_body and blk.span.unit < e.w.prog.units.items.len) {
-        d.scope = lexical(e, d.scope.?, blk.span);
-        if (blk.span.unit != d.unit) d.unit = blk.span.unit;
-    }
-    return saved;
+    return .{ .scope = d.scope, .inlined_at = d.inlined_at, .unit = d.unit, .caller = d.caller };
 }
 
-pub fn leave_block(e: *Emitter, saved: Saved) void {
+pub fn restore(e: *Emitter, saved: Saved) void {
     const d = e.dbg orelse return;
-    if (saved.scope == null) return;
-    if (saved.pushed) _ = d.stack.pop();
     d.scope = saved.scope;
     d.inlined_at = saved.inlined_at;
     d.unit = saved.unit;
+    d.caller = saved.caller;
+}
+
+pub fn nested(e: *Emitter, parent: Saved, f: *hir.Function, site: Span) Saved {
+    const d = e.dbg.?;
+    const sc = parent.scope.?;
+    const caller = if (site.unit == parent.unit) sc else scope_for(e, sc, site.unit);
+    const loc = e.api.di_builder_create_debug_location(e.ctx, e.line(site), col(e, site), caller, parent.inlined_at);
+    d.parents.push(e.a, parent).!;
+    return .{ .scope = inline_subprogram(e, f), .inlined_at = loc, .unit = f.unit, .caller = d.parents.items.len };
+}
+
+pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
+    const saved = save(e);
+    const sc = saved.scope orelse return saved;
+    const d = e.dbg.?;
+    if (blk.inlined) |inl| {
+        d.call_count += 1;
+        restore(e, nested(e, saved, inl, blk.call_site));
+    } else if (!is_body and blk.span.unit < e.w.prog.units.items.len) {
+        d.scope = lexical(e, sc, blk.span);
+        d.unit = blk.span.unit;
+    }
+    return saved;
 }
 
 // 贴进来的 fn 在调试信息里的函数（不对应哪个生成的函数，只给内联的位置当作用域）

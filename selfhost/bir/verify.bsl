@@ -3,6 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List, Set};
 import ..sema.hir;
+import ..sema.checker.{no_unit};
 import ..sema.types.{Type, is_string, fits, int_repr, can_requalify};
 import .ir;
 import .ir.{Id, Function};
@@ -681,7 +682,13 @@ fn less_range(x: *const hir.Range, y: *const hir.Range) bool {
 
 pub fn verify(f: *const Function) anyerror![]Id {
     if (f.blocks.items.len == 0) return error.entry;
-    for scope, i in f.scopes.items, [0..) { if (scope.parent > i) return error.scope; }
+    for scope, i in f.scopes.items, [0..) {
+        if (scope.parent > i) return error.scope;
+        if (scope.callee) |callee| {
+            if (scope.span.unit == no_unit or scope.span.end <= scope.span.begin or callee.unit == no_unit) return error.inline_site;
+            if (callee.ty == null or callee.ty.?.data != .function or callee.is_extern) return error.inline_callee;
+        }
+    }
     var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len).!, .nodes = mem.alloc(f.a, Node, f.blocks.items.len).! };
     for *s in check.sites { s.* = null; }
     for *n in check.nodes { n.* = .{}; }
@@ -1002,6 +1009,35 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
 }
 
 import ..syntax.ast;
+
+test "BIR：展开作用域按父层排序，拒绝缺失的调用点和无效函数" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_inline_scopes(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_inline_scopes(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    var decl = ast.FnDecl{ .name = "emit", .name_span = .{} };
+    var inl = hir.Function{ .decl = &decl, .display = "emit", .symbol = "emit", .unit = 2, .ty = tt.function(&.{}, tt.void_t) };
+    var f = Function{ .a, .name = "caller", .args = &.{}, .ret = tt.void_t };
+    const bb = f.block();
+    f.enter(.{ .unit = 1, .begin = 1, .end = 6 }, &inl);
+    f.enter(.{ .unit = 2, .begin = 7, .end = 10 });
+    f.finish(bb, .{}, .ret_void);
+    _ = verify(&f) catch |err| return err;
+    const first = &f.scopes.items[0];
+    first.parent = 1;
+    #expect_error(error.scope, verify(&f)) catch |err| return err;
+    first.parent = 0;
+    first.span.unit = no_unit;
+    #expect_error(error.inline_site, verify(&f)) catch |err| return err;
+    first.span.unit = 1;
+    inl.ty = null;
+    #expect_error(error.inline_callee, verify(&f)) catch |err| return err;
+}
 
 test "BIR：接口表、方法接收者和闭包上下文必须与签名匹配" {
     var arena = mem.Arena.init(testing.allocator());

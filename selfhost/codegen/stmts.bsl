@@ -34,7 +34,7 @@ pub fn block(e: *Emitter, blk: *hir.Block) void {
     }
     if (!e.terminated()) run_cleanups(e, e.scopes.items.len - 1);
     pop_scope(e);
-    debug.leave_block(e, saved);
+    debug.restore(e, saved);
 }
 
 fn push_scope(e: *Emitter) void {

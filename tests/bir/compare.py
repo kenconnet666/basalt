@@ -251,6 +251,63 @@ def check_error_trace(compiler, root, release):
     print(f"BIR {mode}: marked error origin, forwarding and successful branches agree")
 
 
+def check_expansion(compiler, root, release):
+    source = SOURCE.with_name("expansion.bsl")
+    mode = "release" if release else "debug"
+    lines = source.read_text(encoding="utf-8").splitlines()
+    ref = SOURCE.with_name("reference.bsl").read_text(encoding="utf-8").splitlines()
+    sites = [i for i, s in enumerate(lines, 1) if "reference.pass_parts(" in s]
+    inner = next(i for i, s in enumerate(ref, 1) if "const first = sum_parts(" in s)
+    init = next(i for i, s in enumerate(ref, 1) if "= #hole(" in s)
+    stop_at = next(i for i, s in enumerate(ref, 1) if "if (value == 0)" in s)
+    require(len(sites) == 2, sites)
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"expansion-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
+                  f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            require("bir fn expansion.expanded -> u32" in log, log[:900])
+            body = log.split("bir fn expansion.expanded -> u32", 1)[1].split("\nbir fn ", 1)[0]
+            for name in ("pass_parts", "sum_parts"):
+                require(len(re.findall(rf"inline \d+ parent \d+ {name} @", body)) == 2, body)
+        require(run(exe) == "expansion ok\n", mode)
+        if release:
+            continue
+        # 洞里的调用使用调用者的行号，第二次展开时第一处结果已生效。
+        commands = "b mark\n" + "c\nbt\nframe 1\nlocals\n" * 3 + "delete 1\nc\n"
+        out_text = run(compiler, "debug", "--exe", exe, "--batch", stdin=commands)
+        holes = out_text.split("breakpoint 1, ")[1:]
+        require(len(holes) == 3, out_text)
+        for i, frame in enumerate(holes):
+            line = sites[0 if i < 2 else 1]
+            require(re.search(rf"#1 expansion\.expanded .*expansion\.bsl:{line}\b", frame), frame)
+            require("local before: u32 = 11" in frame and "local b:" not in frame, frame)
+            require(("local a: u32 = 14" in frame) == (i == 2), frame)
+        # 同一行按编译期段落展开多次。两条路径的机器块顺序可不同，但值必须来自同一段。
+        commands = (f"b reference.bsl:{stop_at}\nb resume_value\nc\nbt\nlocals\nframe 1\nlocals\n"
+                    "frame 2\nlocals\ndelete 1\nc\nbt\nframe 1\nlocals\ndelete 2\nc\n")
+        stop = run(compiler, "debug", "--exe", exe, "--batch", stdin=commands)
+        frames = re.split(r"breakpoint \d+, ", stop)[1:]
+        require(len(frames) == 2 and "exited with code 0" in stop, stop)
+        nested, resumed = frames
+        require(re.search(rf"#0 sum_parts .*reference\.bsl:{stop_at} \[inlined\]\n"
+                          rf"#1 pass_parts .*reference\.bsl:{inner} \[inlined\]\n"
+                          rf"#2 expansion\.expanded .*expansion\.bsl:{sites[0]}\b", nested), nested)
+        require(nested.count("local seed: u32 = 11") == 2 and "param seed: u32 = 10" in nested, nested)
+        require("local first:" not in nested and "local a:" not in nested, nested)
+        require(any(f"local sum: u32 = {a}\n" in nested and f"local value: u32 = {b}\n" in nested
+                    for a, b in ((11, 2), (13, 0))), nested)
+        require("local a: u32 = 14" in resumed and "local b: u32 = 20" in resumed
+                and "[inlined]" not in resumed and "local sum:" not in resumed, resumed)
+        if bir:
+            stop = run(compiler, "debug", "--exe", exe, "--batch",
+                       stdin=f"b reference.bsl:{init}\nc\nlocals\ndelete 1\nc\n")
+            require(f"reference.bsl:{init}\n" in stop and "local sum:" in stop and "local value:" not in stop, stop)
+    print(f"BIR {mode}: nested expansions, argument order, early exit and scope restoration agree")
+
+
 def check_flow(compiler, root, release):
     source = SOURCE.with_name("flow.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -685,6 +742,7 @@ if __name__ == "__main__":
         for optimized in (False, True):
             check_aggregates(sys.argv[1], Path(tmp), optimized)
             check_error_trace(sys.argv[1], Path(tmp), optimized)
+            check_expansion(sys.argv[1], Path(tmp), optimized)
             check_flow(sys.argv[1], Path(tmp), optimized)
             check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)

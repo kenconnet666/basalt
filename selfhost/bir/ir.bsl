@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 17;
+pub const cache_version: u32 = 18;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -130,7 +130,8 @@ pub const Op = union(enum) {
     bind: Bind,
 };
 // 指令发射顺序与源码顺序不同。作用域零是整个函数，其他编号在 scopes 中从一开始。
-pub const Scope = struct { parent: Id, span: Span };
+// 普通层的 span 指向局部声明，展开层指向调用点，callee 提供函数名和定义文件。
+pub const Scope = struct { parent: Id, span: Span, callee: ?*hir.Function = null };
 pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id, fast: bool };
 pub const Edge = struct { target: Id, args: []const Id = &.{} };
 pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
@@ -164,8 +165,8 @@ pub const Function = struct {
     scope: Id = 0,
     fast: bool = false, // 构造时的浮点模式，按指令记下，生成时不依赖块顺序
 
-    pub fn enter(self: *Function, span: Span) void {
-        self.scopes.push(self.a, .{ .parent = self.scope, .span }).!;
+    pub fn enter(self: *Function, span: Span, callee: ?*hir.Function = null) void {
+        self.scopes.push(self.a, .{ .parent = self.scope, .span, .callee }).!;
         self.scope = self.scopes.items.len;
     }
 

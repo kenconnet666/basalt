@@ -1526,8 +1526,11 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
                 v = coerce(b, d, pt);
             }
             const l = mem.create(b.al(), hir.Local).!;
-            l.* = .{ .name = p.name, .ty = v.ty, .span = b.at(p.span) };
-            blk.stmts.push(b.al(), var_stmt(b, p.span, l, v)).!;
+            // 参数的声明属于被展开的函数。实参表达式 v 保留调用方自己的源码位置。
+            l.* = .{ .name = p.name, .ty = v.ty, .span = b.x.c.at_unit(func.unit, p.span) };
+            const binding = var_stmt(b, p.span, l, v);
+            binding.span = l.span;
+            blk.stmts.push(b.al(), binding).!;
             binds.push(b.al(), l).!;
         }
         const ret = sig.ret;

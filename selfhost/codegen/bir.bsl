@@ -39,12 +39,19 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var w = io.ListWriter{ .list = e.opts.bir.?, .a = e.a };
     print.dump(w.writer(), &f);
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len).!, .values = mem.alloc(a, Val, f.values.items.len).! };
-    const func_scope = if (e.dbg) |d| d.scope else null;
-    const release: Fn() void = || => { if (e.dbg) |d| d.scope = func_scope; };
-    if (func_scope) |root| {
-        out.scopes = mem.alloc(a, *llvm.Metadata, f.scopes.items.len + 1).!;
+    const root = debug.save(e);
+    if (root.scope != null) {
+        out.scopes = mem.alloc(a, debug.Saved, f.scopes.items.len + 1).!;
         out.scopes[0] = root;
-        for scope, i in f.scopes.items, [0..) { out.scopes[i + 1] = debug.lexical(e, out.scopes[scope.parent], scope.span); }
+        for scope, i in f.scopes.items, [0..) {
+            var frame = out.scopes[scope.parent];
+            if (scope.callee) |callee| {
+                frame = debug.nested(e, frame, callee, scope.span);
+            } else {
+                frame.scope = debug.lexical(e, frame.scope.?, scope.span);
+            }
+            out.scopes[i + 1] = frame;
+        }
     }
     out.blocks[0] = e.api.get_insert_block(e.b).?;
     for p, i in src.params, [0..) {
@@ -70,7 +77,7 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     const saved_fast = e.fast;
     for bb in order { out.block(bb); }
     e.fast = saved_fast;
-    release();
+    debug.restore(e, root);
     arena.deinit();
     return true;
 }
@@ -81,7 +88,7 @@ const Output = struct {
     blocks: []*llvm.BasicBlock,
     values: []Val,
     incoming: HashMap(ir.Id, *llvm.Value) = .{},
-    scopes: []*llvm.Metadata = &.{},
+    scopes: []debug.Saved = &.{},
 
     fn c_args(self: *Output, c: ir.Call) cabi.CallArgs {
         const args = mem.alloc(self.f.a, Val, c.args.len).!;
@@ -238,8 +245,19 @@ const Output = struct {
     fn instruction(self: *Output, v: *const ir.Value, result: ?*llvm.Value) Val {
         const e = self.e;
         e.fast = v.fast;
-        if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[v.scope];
-        debug.at(e, v.span);
+        if (self.scopes.len != 0) {
+            // 初始化写入本身还在外层，下一条指令才进入新变量的词法范围。
+            // dbg_declare 使用新范围，避免停在写入前读到未初始化的栈槽。
+            const initial = switch (v.op) {
+                .bind => |d| d.initial and !d.local.hidden and d.local.name != "_",
+                .slot => |s| !s.local.is_param and !s.local.hidden and s.local.name != "_",
+                else => false,
+            };
+            const at = if (initial and v.scope != 0) self.f.scopes.items[v.scope - 1].parent else v.scope;
+            debug.restore(e, self.scopes[at]);
+            debug.at(e, v.span);
+            if (at != v.scope) debug.restore(e, self.scopes[v.scope]);
+        }
         switch (v.op) {
             .param => unreachable,
             .atomic => |a| {
@@ -432,7 +450,7 @@ const Output = struct {
             const result = if (b.end == .ret and b.end.ret == id and i + 1 == b.body.items.len) e.sret else null;
             self.values[id] = self.instruction(&self.f.values.items[id], result);
         }
-        if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[b.scope];
+        if (self.scopes.len != 0) debug.restore(e, self.scopes[b.scope]);
         if (b.end == .jump) debug.artificial(e) else debug.at(e, b.span);
         switch (b.end) {
             .open => unreachable,
