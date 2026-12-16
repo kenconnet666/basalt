@@ -66,6 +66,10 @@ if [ "$test" = 1 ]; then
         step "check isolated components"
         python3 tests/bir/compare.py "./build/$preset/basalt" || fail "BIR differential tests" $?
         step "BIR differential tests"
+        if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+            python3 tools/check_hot.py "./build/$preset/basalt" || fail "hot reload tests" $?
+            step "hot reload tests"
+        fi
         "./build/$preset/basalt" fmt --check || fail "fmt --check" $? # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
         step "fmt --check"
         if ! "./build/$preset/basalt" test | grep -v '^ok '; then # pipefail：测试没过时整条是失败

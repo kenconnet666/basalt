@@ -98,6 +98,11 @@ if ($Test) {
         python (Join-Path $PSScriptRoot 'tests\bir\compare.py') $Exe
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'BIR differential tests'
+        if ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64') {
+            python (Join-Path $PSScriptRoot 'tools\check_hot.py') $Exe
+            if ($LASTEXITCODE) { $Failed = 1 }
+            Step 'hot reload tests'
+        }
         & $Exe fmt --check # 全仓库都要格式化过（以前没查，格式化的规则改了以后漂了两处没人发现）
         if ($LASTEXITCODE) { $Failed = 1 }
         Step 'fmt --check'

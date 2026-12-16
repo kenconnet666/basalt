@@ -3,7 +3,7 @@ run --hot（syntax.md 第 20 节；同 C++ 版的 HotSession）：按函数打�
 
 1. 按热重载的开发档编出程序（build.Options.hot：函数入口留补丁位、符号都导出、运行时编进热重载的线程），每个模块优化完记下
    外部可见函数的指纹、可变全局变量和结构体的样子（build.Options.on_module；指纹、样子、改成补丁在中间层，同 C++ 版的 hot.cpp），还有错误表；
-2. 起程序（环境变量 BASALT_HOT 指到放补丁的文件夹），每 0.2 秒看一次源文件的大小和修改时间；
+2. 起程序（环境变量 BASALT_HOT 指到放补丁的文件夹），按源文件的父目录监听变化，定期补扫；
 3. 变了：重新检查、生成整个程序，按指纹挑出和起的那版不一样的函数（含新加的）编成补丁（DLL / .so，链到 exe 上），写请求给程序里的
    热重载线程（运行时的 bs_hot_*），等它装好；以前补过、这次又和起的那版一样的改回去。补丁总是对着起的那版算（来回改也对）；
 4. 打不了补丁、提示重起的：加了可变全局变量、改了它的类型、改了结构体的布局、错误表变了（错误码会重新编号）、改了包里的 C。
@@ -11,6 +11,8 @@ run --hot（syntax.md 第 20 节；同 C++ 版的 HotSession）：按函数打�
 说明打在标准错误（"hot: …"），程序的输出照常。
 *//
 
+import builtin;
+import std.core.text.ascii;
 import std.core.c;
 import std.core.mem;
 import std.core.fmt;
@@ -32,12 +34,145 @@ pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []
     var s = Session{ .a, .al = arena.allocator(), .input, .opts = options };
     s.opts.hot = true;
     const exit_value: u8 = s.run(args);
+    s.clear_applied();
+    s.applied.deinit(a);
+    mem.free(a, s.files);
     arena.deinit();
     return exit_value;
 }
 
-// 一个文件的大小和修改时间（看不了的是 0）
-const Stamp = struct { path: []const u8, size: u64 = 0, modified: i64 = 0 };
+// 同一目录共用一个等待中的请求。通知只负责唤醒，文件状态也在装好监视和定期补扫时检查。
+const Stamp = struct {
+    path: []const u8,
+    is_c: bool = false,
+    size: u64 = 0,
+    modified: i64 = 0,
+    exists: bool = false,
+    notified: bool = false,
+
+    fn refresh(self: *Stamp) bool {
+        const st = io.blocking().stat(self.path) catch null;
+        const size = if (st) |s| s.size else 0;
+        const modified = if (st) |s| s.modified_ns else 0;
+        const changed = self.notified or self.exists != (st != null) or self.size != size or self.modified != modified;
+        self.* = .{ .path = self.path, .is_c = self.is_c, .exists = st != null, .size, .modified };
+        return changed;
+    }
+};
+
+const Changes = struct {
+    a: mem.Allocator,
+    files: []Stamp,
+    child: *io.Child,
+    wake: io.Event = .{},
+    notified: bool = false,
+    polling: bool = false,
+    c_changed: ?[]const u8 = null,
+
+    fn wait(self: *Changes) ?u32 {
+        if (builtin.os != .windows and builtin.os != .linux) return self.poll();
+        var ev = io.Evented.init(self.a, .{}) catch return self.poll();
+        // 没有 io_uring 时阻塞读交给线程池，子进程退出时不能取消。
+        if (builtin.os == .linux) {
+            if (ev.os.ring.fd < 0) {
+                ev.deinit();
+                return self.poll();
+            }
+        }
+        const code = ev.run(Changes.listen, .{ self, ev.io() });
+        ev.deinit();
+        return code;
+    }
+
+    fn poll(self: *Changes) ?u32 {
+        self.polling = true;
+        return self.until_change(io.blocking(), false);
+    }
+
+    fn listen(self: *Changes, fs: io.Io) ?u32 {
+        var group = io.Group.init(fs, self.a);
+        var dirs: Set([]const u8) = .{};
+        for file in self.files {
+            const dir = io.path.parent(file.path);
+            if (dirs.put(self.a, dir).!) continue;
+            group.spawn(Changes.watch_dir, .{ self, fs, dir }) catch { self.polling = true; };
+        }
+        const code = if (group.spawn(Changes.tick, .{ self, fs })) |_| self.until_change(fs, true) else |_| self.poll();
+        group.cancel();
+        group.wait();
+        dirs.deinit(self.a);
+        return code;
+    }
+
+    // 也要及时收走正常退出的子进程。第一次唤醒时目录监视已经提交。
+    fn tick(self: *Changes, fs: io.Io) void {
+        while (true) {
+            self.wake.set(fs);
+            fs.sleep(.from_ms(100)) catch return;
+        }
+    }
+
+    fn watch_dir(self: *Changes, fs: io.Io, dir: []const u8) void {
+        var w = io.Watcher.init(fs, self.a, if (dir.len == 0) "." else dir, .{}) catch {
+            self.polling = true;
+            return;
+        };
+        while (true) {
+            const change = w.next(fs) catch {
+                self.polling = true;
+                break;
+            };
+            if (change.kind == .overflow or change.path.len == 0) {
+                self.polling = true;
+                self.wake.set(fs);
+                continue;
+            }
+            for *file in self.files {
+                if (io.path.parent(file.path) != dir) continue;
+                const name = io.path.file_name(file.path);
+                if (name != change.path and !(builtin.os == .windows and ascii.eql_ignore_case(name, change.path))) continue;
+                file.notified = true;
+                self.notified = true;
+                self.wake.set(fs);
+            }
+        }
+        w.deinit(fs);
+    }
+
+    fn scan(self: *Changes) bool {
+        var changed = false;
+        for *file in self.files {
+            if (!file.refresh()) continue;
+            changed = true;
+            if (file.is_c) self.c_changed = file.path;
+        }
+        return changed;
+    }
+
+    fn until_change(self: *Changes, fs: io.Io, evented: bool) ?u32 {
+        var first = true;
+        var last = time.Instant.now();
+        while (true) {
+            if (evented) {
+                self.wake.wait(fs);
+                self.wake.reset();
+            } else if (!first) fs.sleep(.from_ms(100)) catch {};
+            if (self.child.try_wait()) |rc| return rc;
+            if (!first and !self.polling and !self.notified and last.elapsed().ms() < 1000) continue;
+            first = false;
+            last = time.Instant.now();
+            if (!self.notified and !self.scan()) continue;
+            // 合并编辑器分段写入、临时文件替换。连续保存最多等约 100 ms。
+            for _ in [0..6) {
+                self.notified = false;
+                fs.sleep(.from_ms(16)) catch {};
+                if (!self.notified) break;
+            }
+            _ = self.scan();
+            return null;
+        }
+    }
+};
 
 const Session = struct {
     a: mem.Allocator,
@@ -46,14 +181,11 @@ const Session = struct {
     opts: build.Options,
     exe: []const u8 = "",
     dir: []const u8 = "", // 放补丁的文件夹（exe 旁边的 <exe>.hot）
-    watched: [][]const u8 = &.{}, // 源文件（含包里的 C）
-    c_sources: [][]const u8 = &.{},
+    files: []Stamp = &.{},
     mu: sync.Mutex = .{},
     base: HashMap([]const u8, []const u8) = .{}, // 起的那版：函数名 → 指纹
     base_shapes: HashMap([]const u8, []const u8) = .{}, // 起的那版：“var 名字” / “struct 名字” → 样子
     base_errors: []const u8 = "",
-    changed: Set([]const u8) = .{}, // 这次：和起的那版不一样的函数
-    restart: List([]const u8) = .{}, // 这次：打不了补丁的原因
     applied: List([]const u8) = .{}, // 程序里现在换掉了的函数
     patches: u32 = 0,
 
@@ -66,7 +198,6 @@ const Session = struct {
         self.exe = mem.dupe(self.al, u8, r.exe).!;
         self.base_errors = mem.dupe(self.al, u8, r.error_names).!;
         self.take_sources(r);
-        var files = stamps(self.al, self.watched);
         // 绝对路径（程序可能改了当前目录）；不叫 hot/：Linux 上程序可能就叫 hot
         self.dir = io.path.absolute(self.al, fmt.alloc_print(self.al, $"{self.exe}.hot").!).!;
         io.blocking().delete_tree(self.al, self.dir) catch {};
@@ -86,93 +217,105 @@ const Session = struct {
             build.free_result(self.a, r);
             return 1;
         };
-        note($"watching {files.len} files (built in {since(self.al, t0)}); save a file to patch the running program");
+        note($"watching {self.files.len} files (built in {since(self.al, t0)}); save a file to patch the running program");
         while (true) {
-            if (child.try_wait()) |rc| { const outcome: u8 = #trunc(u8, rc); argv.deinit(self.al); build.free_result(self.a, r); return outcome; };
-            blk.sleep(.from_ms(200)) catch {};
-            if (same(files, stamps(self.al, self.watched))) continue;
-            blk.sleep(.from_ms(100)) catch {}; // 编辑器可能分几次写完
-            const before = files;
-            files = stamps(self.al, self.watched);
-            var c_changed: ?[]const u8 = null;
-            for cs in self.c_sources {
-                if (!same_file(before, files, cs)) c_changed = cs;
+            var changes = Changes{ .a = self.a, .files = self.files, .child = &child };
+            if (changes.wait()) |rc| {
+                argv.deinit(self.al);
+                build.free_result(self.a, r);
+                return #trunc(u8, rc);
             }
-            if (c_changed) |cs| {
+            if (changes.c_changed) |cs| {
                 note($"can't patch C sources ({cs} changed); restart the program");
-            } else {
-                self.patch();
-            }
-            // 新 import 的文件也看；已有的以开始编之前的那份为准（编的时候又存了盘的，下一圈接着补）
-            var more: List(Stamp) = .{};
-            more.append_slice(self.al, files).!;
-            for st in stamps(self.al, self.watched) {
-                if (find(files, st.path) == null) more.push(self.al, st).!;
-            }
-            files = more.to_owned_slice(self.al).!;
+            } else self.patch();
         }
     }
 
+    // 沿用已有文件编译前的状态，编译期间又存盘的下一轮会被发现。删掉不再导入的文件。
     fn take_sources(self: *Session, r: build.Result) void {
-        var all: List([]const u8) = .{};
-        for w in r.watched { all.push(self.al, mem.dupe(self.al, u8, w).!).!; }
-        self.watched = all.to_owned_slice(self.al).!;
-        var cs: List([]const u8) = .{};
-        for w in r.c_sources { cs.push(self.al, mem.dupe(self.al, u8, w).!).!; }
-        self.c_sources = cs.to_owned_slice(self.al).!;
+        var old: HashMap([]const u8, Stamp) = .{};
+        for file in self.files { old.put(self.a, file.path, file).!; }
+        var cs: Set([]const u8) = .{};
+        for path in r.c_sources { _ = cs.put(self.a, path).!; }
+        const files = mem.alloc(self.a, Stamp, r.watched.len).!;
+        for path, i in r.watched, [0..) {
+            if (old.get(path)) |file| {
+                files[i] = file;
+            } else {
+                files[i] = .{ .path = mem.dupe(self.al, u8, path).! };
+                _ = files[i].refresh();
+            }
+            files[i].is_c = cs.contains(path);
+        }
+        old.deinit(self.a);
+        cs.deinit(self.a);
+        mem.free(self.a, self.files);
+        self.files = files;
     }
 
-    // 存盘以后：重新生成整个程序，和起的那版不一样的函数编成补丁，交给程序里的热重载线程
+    // 只留下能在基础映像里还原的函数名，供下一轮对照。
+    fn clear_applied(self: *Session) void {
+        for name in self.applied.items { mem.free(self.a, name); }
+        self.applied.clear();
+    }
+
+    // 存盘以后重新生成整个程序，只把变化的函数编成补丁。
     fn patch(self: *Session) void {
+        var scratch = mem.Arena.init(self.a);
+        var batch = Patch{ .session = self, .al = scratch.allocator() };
+        self.build_patch(&batch);
+        scratch.deinit();
+    }
+
+    fn build_patch(self: *Session, batch: *Patch) void {
         const t0 = time.Instant.now();
-        self.changed.clear();
-        self.restart.clear();
-        self.patches += 1;
-        const no = self.patches;
+        const no = self.patches + 1;
         var opts = self.opts;
-        opts.patch = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}{io.path.dll_suffix}").!;
+        opts.patch = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}{io.path.dll_suffix}").!;
         opts.base_exe = self.exe;
-        opts.on_module = .{ .ctx = self, .f = patch_module };
+        opts.on_module = .{ .ctx = batch, .f = patch_module };
         const r = build.build(self.a, self.input, opts);
         if (!r.ok) {
             note("not patched (fix the errors and save again)");
             return;
         }
         self.take_sources(r); // 新 import 的文件
-        if (r.error_names != self.base_errors) self.restart.push(self.al, "the set of error names changed (error codes are renumbered)").!;
-        if (self.restart.items.len != 0) {
-            note($"can't patch the running program; restart it ({self.restart.items.join(self.al, "; ").!})");
+        if (r.error_names != self.base_errors) batch.restart.push(batch.al, "the set of error names changed (error codes are renumbered)").!;
+        if (batch.restart.items.len != 0) {
+            note($"can't patch the running program; restart it ({batch.restart.items.join(batch.al, "; ").!})");
             build.free_result(self.a, r);
             return;
         }
         var revert: List([]const u8) = .{};
         for n in self.applied.items {
-            if (!self.changed.contains(n) and self.base.contains(n)) revert.push(self.al, n).!;
+            if (!batch.changed.contains(n)) revert.push(batch.al, n).!;
         }
-        const changed = sorted(self.al, &self.changed);
+        const changed = sorted(batch.al, &batch.changed);
         if (changed.len == 0 and revert.items.len == 0) {
             note("no code changed");
-            revert.deinit(self.al);
+            revert.deinit(batch.al);
             build.free_result(self.a, r);
             return;
         }
         var req: List(u8) = .{};
         const run_patch: Fn() void = || => {
-            if (r.exe.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"dll {r.exe}\n").!).!;
-            for n in changed { req.append_slice(self.al, fmt.alloc_print(self.al, $"fn {n}\n").!).!; }
-            for n in revert.items { req.append_slice(self.al, fmt.alloc_print(self.al, $"revert {n}\n").!).!; }
-            if (r.on_reload.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"reload {r.on_reload}\n").!).!;
-            const txt = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.txt").!;
-            const done = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.done").!;
+            if (r.exe.len != 0) req.append_slice(batch.al, fmt.alloc_print(batch.al, $"dll {r.exe}\n").!).!;
+            for n in changed { req.append_slice(batch.al, fmt.alloc_print(batch.al, $"fn {n}\n").!).!; }
+            for n in revert.items { req.append_slice(batch.al, fmt.alloc_print(batch.al, $"revert {n}\n").!).!; }
+            if (r.on_reload.len != 0) req.append_slice(batch.al, fmt.alloc_print(batch.al, $"reload {r.on_reload}\n").!).!;
+            const txt = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.txt").!;
+            const done = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}.done").!;
             var blk = io.blocking();
-            io.write_atomic(blk, self.al, txt, req.items) catch {
+            io.write_atomic(blk, batch.al, txt, req.items) catch {
                 note($"can't write {txt}");
                 return;
             };
+            // 运行时严格按序读取。只有成功发布的请求占用序号，编译失败和空改动不占。
+            self.patches = no;
             // 等程序里的热重载线程装好（它每 50 ms 看一次）
             var i: u32 = 0;
             while (i < 200 and !io.exists(io.blocking(), done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
-            const reply = io.read_file(blk, self.al, done) catch {
+            const reply = io.read_file(blk, batch.al, done) catch {
                 note("the program didn't take the patch (is it still running?)");
                 return;
             };
@@ -180,17 +323,19 @@ const Session = struct {
                 note($"patch failed: {reply.trim()}");
                 return;
             }
-            self.applied.clear();
-            self.applied.append_slice(self.al, changed).!;
+            self.clear_applied();
+            for name in changed {
+                if (self.base.contains(name)) self.applied.push(self.a, mem.dupe(self.a, u8, name).!).!;
+            }
             const shown = changed[0..#min(changed.len, 5)];
             const more = if (changed.len > 5) ", …" else "";
-            const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(self.al, $" (reverted {revert.items.len})").!;
-            const names = if (shown.len == 0) "" else fmt.alloc_print(self.al, $": {shown.join(self.al, ", ").!}{more}").!;
-            note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(self.al, t0)}{names}");
+            const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(batch.al, $" (reverted {revert.items.len})").!;
+            const names = if (shown.len == 0) "" else fmt.alloc_print(batch.al, $": {shown.join(batch.al, ", ").!}{more}").!;
+            note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(batch.al, t0)}{names}");
         };
         run_patch();
-        req.deinit(self.al);
-        revert.deinit(self.al);
+        req.deinit(batch.al);
+        revert.deinit(batch.al);
         build.free_result(self.a, r);
     }
 };
@@ -216,10 +361,19 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
     return true;
 }
 
+// 指纹比较产生的临时名称和诊断只活到本轮结束，不能在会话里按模块逐次累积。
+const Patch = struct {
+    session: *Session,
+    al: mem.Allocator, // 回调内由 session.mu 保护，线程私有的符号列表用 session.a
+    changed: Set([]const u8) = .{}, // 这次：和起的那版不一样的函数
+    restart: List([]const u8) = .{}, // 这次：打不了补丁的原因
+};
+
 // 存盘以后的一个模块：和起的那版比，不一样的函数留下来、模块改成补丁；没有的话这个模块不出目标文件
 fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module) bool {
     _ = unit;
-    const self = ctx as *Session;
+    const batch = ctx as *Patch;
+    const self = batch.session;
     l.ext.hot_prepare(m);
     const text = l.ext.hot_fingerprints(m);
     var keep: List(u8) = .{};
@@ -230,24 +384,24 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
         if (row.kind == "fn") {
             const was = self.base.get(row.name);
             if (was != null and was.? == row.value) continue;
-            const name = mem.dupe(self.al, u8, row.name).!;
-            _ = self.changed.put(self.al, name).!;
-            keep.append_slice(self.al, name).!;
-            keep.push(self.al, '\n').!;
+            const name = mem.dupe(batch.al, u8, row.name).!;
+            _ = batch.changed.put(batch.al, name).!;
+            keep.append_slice(self.a, name).!;
+            keep.push(self.a, '\n').!;
             continue;
         }
-        const key = fmt.alloc_print(self.al, $"{row.kind} {row.name}").!;
+        const key = fmt.alloc_print(batch.al, $"{row.kind} {row.name}").!;
         if (self.base_shapes.get(key)) |was| {
-            if (was != row.value) self.restart.push(self.al, fmt.alloc_print(self.al, $"changed the layout of {row.name}").!).!;
+            if (was != row.value) batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"changed the layout of {row.name}").!).!;
         } else if (row.kind == "var") {
-            self.restart.push(self.al, fmt.alloc_print(self.al, $"added {row.name}").!).!;
+            batch.restart.push(batch.al, fmt.alloc_print(batch.al, $"added {row.name}").!).!;
         }
     }
     g.deinit();
-    if (keep.items.len == 0) { keep.deinit(self.al); l.ext.free(text); return false; };
-    keep.push(self.al, 0).!;
+    if (keep.items.len == 0) { keep.deinit(self.a); l.ext.free(text); return false; };
+    keep.push(self.a, 0).!;
     l.ext.hot_make_patch(m, keep.items.ptr as [*:0]const u8);
-    keep.deinit(self.al);
+    keep.deinit(self.a);
     l.ext.free(text);
     return true;
 }
@@ -265,40 +419,6 @@ const Row = struct {
         return .{ .kind = line[0..t1], .name = rest[0..t2], .value = rest[t2 + 1 ..] };
     }
 };
-
-fn stamps(al: mem.Allocator, files: []const []const u8) []Stamp {
-    const out = mem.alloc(al, Stamp, files.len).!;
-    var blk = io.blocking();
-    for f, i in files, [0..) {
-        out[i] = .{ .path = f };
-        if (blk.stat(f)) |st| {
-            out[i].size = st.size;
-            out[i].modified = st.modified_ns;
-        } else |_| {}
-    }
-    return out;
-}
-
-fn find(list: []const Stamp, path: []const u8) ?Stamp {
-    for s in list {
-        if (s.path == path) return s;
-    }
-    return null;
-}
-
-fn same_file(a: []const Stamp, b: []const Stamp, path: []const u8) bool {
-    const x = find(a, path) orelse return false;
-    const y = find(b, path) orelse return false;
-    return x.size == y.size and x.modified == y.modified;
-}
-
-fn same(a: []const Stamp, b: []const Stamp) bool {
-    if (a.len != b.len) return false;
-    for s in a {
-        if (!same_file(a, b, s.path)) return false;
-    }
-    return true;
-}
 
 fn sorted(al: mem.Allocator, set: *const Set([]const u8)) [][]const u8 {
     var out: List([]const u8) = .{};
