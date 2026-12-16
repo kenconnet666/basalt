@@ -9,6 +9,7 @@
 - 清理用 `defer` / `errdefer`（照 Zig），不要 `finally`，也不要 `try (… using …)`。
 - 取消 `orelse` 和后备值的写法。取舍标准是语法优雅，不是字数少。
 - 抛出以后要能指出层层调用的位置。
+- `.!` 保留，失败时结束程序（panic），不抛异常；要能接住的失败写 `throw`。
 - 随之删掉签名里的 `!E`、`E!T`、`error{…}`、`anyerror`。
 
 ```zig
@@ -41,6 +42,7 @@ fn start(a: mem.Allocator, path: []const u8) void {
   裸机、协程、JIT 和自研后端都不用展开器。
 - 函数指针、接口调用看不到目标，按“可能抛出”处理。导出给 C 的函数可能抛出时编译报错。
 - `panic` 仍表示程序的 bug，不能被 `catch`。
+- `.!` 用在 `?T` 上，Debug 和 Release 都检查。任务池在任务边界拦住单个任务的 panic 还没设计。
 - `defer` 在离开所在块时执行，顺序与声明相反；里面不许 `throw`、`return`、`break`。
 - 只在真正抛出时记录调用位置，Debug 默认开，Release 加开关；跨协程和线程在 `await`、`join` 处接着记。
 - 协程里抛出的在 `await` 处重新抛出，线程里的在 `join` 处抛出，没人 `join` 的按 panic 处理。
@@ -48,7 +50,6 @@ fn start(a: mem.Allocator, path: []const u8) void {
 ## 3. 还没定的
 
 - `.?`、`?.`、`if (x) |v|` 捕获删不删；判空后缩小类型、`is T name` 绑定名字是否取代捕获。
-- `.!`（失败就停）是否只保留给 `?T`。
 - 异常能不能带数据（结构体、带标签联合），还是只用枚举。
 - `catch (类型 名字)` 的确切语法，一个分支能否列多个类型。
 - 普通联合 `A | B` 和 `switch` 按类型分支保持不变；`?T` 和 `T | null` 合成一个类型的细节。
