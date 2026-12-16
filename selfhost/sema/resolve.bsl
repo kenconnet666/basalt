@@ -1688,25 +1688,14 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         }
         for ([_]u16{ 8, 16, 32, 64 }) |bits| {
             tag = x.tt().int_t(bits, lo < 0, false);
-            if (fits(lo, tag.?) and fits(hi, tag.?)) break;
+            if (types.fits(lo, tag.?) and types.fits(hi, tag.?)) break;
         }
     }
     et.tag = tag;
     for (et.members.items) |*m| {
-        if (!fits(m.value, tag.?)) report(x, "S007", m.span, $"'{m.name}' = {m.value} doesn't fit in {x.name(tag.?)}");
+        if (!types.fits(m.value, tag.?)) report(x, "S007", m.span, $"'{m.name}' = {m.value} doesn't fit in {x.name(tag.?)}");
         m.value = wrap(m.value, tag.?);
     }
-}
-
-// 整数类型的范围里有没有 v
-fn fits(v: i128, t: *const Type) bool {
-    const i = t.data.int;
-    if (i.bits >= 127) return if (i.is_signed) true else v >= 0;
-    if (i.is_signed) {
-        const half = (1 as i128) << ((i.bits - 1) as u7);
-        return v >= -half and v < half;
-    }
-    return v >= 0 and v < (1 as i128) << (i.bits as u7);
 }
 
 // 截到整数类型的位宽（有符号的按有符号）

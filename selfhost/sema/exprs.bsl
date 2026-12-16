@@ -12,6 +12,7 @@ import ..syntax.ast;
 import ..syntax.lexer.{Tok, tok_text};
 import .hir;
 import .types;
+pub import .types.{fits};
 
 // ---------------------------------------------------------------- 表达式
 
@@ -2465,17 +2466,6 @@ pub fn int_widens(from: *Type, to: *Type) bool {
 fn int_fits_float(from: *Type, to: *Type) bool {
     const f = from.data.int;
     return (if (f.is_signed) f.bits - 1 else f.bits) <= to.data.float.precision();
-}
-
-// 没落地的常量（有符号）在不在整数类型的范围里
-pub fn fits(v: i512, t: *const Type) bool {
-    const i = t.data.int;
-    if (i.bits >= 512) return if (i.is_signed) true else v >= 0;
-    if (i.is_signed) {
-        const half = (1 as i512) << ((i.bits - 1) as u9);
-        return v >= -half and v < half;
-    }
-    return v >= 0 and v < (1 as i512) << (i.bits as u9);
 }
 
 // 没定类型的常量落到浮点类型上：精确值按它的格式舍入一次（就近、一样近取偶，math.RatBig.to_float_bits）；

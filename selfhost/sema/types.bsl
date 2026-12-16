@@ -1293,6 +1293,18 @@ pub fn has_error(t: ?*const Type) bool {
     };
 }
 
+// 没落地的常量（有符号）在不在整数类型的范围里
+pub fn fits(v: i512, t: *const Type) bool {
+    const i = t.data.int;
+    if (i.is_signed and i.bits >= 512) return true;
+    if (!i.is_signed and i.bits >= 511) return v >= 0;
+    if (i.is_signed) {
+        const half = (1 as i512) << ((i.bits - 1) as u9);
+        return v >= -half and v < half;
+    }
+    return v >= 0 and v < (1 as i512) << (i.bits as u9);
+}
+
 // 表示用的整数类型：整数就是它自己，枚举是它的标签类型；别的是 null
 pub fn int_repr(t: *Type) ?*Type {
     return switch (t.data) {
@@ -1519,6 +1531,19 @@ pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+
+test "整数范围：区分符号相反的同位模式，覆盖窄标签和大整数边界" {
+    var tt = TypeTable.init(testing.allocator());
+    defer tt.deinit();
+    const u = tt.u8_t();
+    const i = tt.int_t(8, true, false);
+    try #expect(!fits(-1, u) and fits(-1, i));
+    try #expect(fits(255, u) and !fits(255, i));
+    try #expect(fits(-128, i) and !fits(-129, i));
+    const top = (1 as i512) << 126;
+    try #expect(!fits(top, tt.int_t(127, true, false)) and fits(-top, tt.int_t(127, true, false)));
+    try #expect(fits((1 as i512) << 510, tt.int_t(511, false, false)));
+}
 
 test "类型：结构一样的类型是同一个对象，名字照 basalt 的写法（C++ 的用例照搬，另加几种）" {
     const a = testing.allocator();

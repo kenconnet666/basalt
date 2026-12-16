@@ -439,7 +439,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             if (x.ty.data == .vector) return .{ .a = vector_init(e, x, elems) };
             return .{ .a = place_or_temp(e, x) };
         },
-        .enum_name => |v| return enum_name(e, v),
+        .enum_name => |v| return enum_name(e, v.ty, value(e, v).a.?),
         .intrinsic => |it| return intrinsic(e, x, it),
         .asm => |a| return inline_asm(e, x, a),
         .expect => |ex| return .{ .a = expect(e, x, ex) },
@@ -521,9 +521,8 @@ fn logical(e: *Emitter, l: hir.Logical) *llvm.Value {
 }
 
 // 枚举的成员名：按值 switch 到各个名字（不是哪个成员的，比如 @flags 的组合，是 "?"）
-fn enum_name(e: *Emitter, x: *hir.Expr) Val {
-    const et = x.ty.data.enum_;
-    const v = value(e, x).a.?;
+pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
+    const et = ty.data.enum_;
     const vt = e.api.type_of(v);
     const end = e.new_block("enum.name.end");
     const other = e.new_block("enum.name.other");
@@ -983,37 +982,27 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
             e.store_vector(slot, vf, v.a.?, e.align_of(vf.data.vector.elem));
             return .{ .a = slot };
         },
-        .int_to_enum => {
-            // 先在原来的位宽上查是不是一个成员的值，再转成标签的位宽
-            const fi = types.int_repr(from).?.data.int;
-            const et = to.data.enum_;
-            const tag = et.tag.?.data.int;
-            const xv = v.a.?;
-            const xt = api.type_of(xv);
-            if (c.checked and e.opts.checks) {
-                var ok = e.bool_const(false);
-                for (et.members.items) |m| {
-                    const w = wrap(m.value, fi.bits, tag.is_signed); // 成员的值放进原来的位宽
-                    if (wrap(w, tag.bits, tag.is_signed) != m.value) continue; // 原来的位宽放不下这个成员
-                    ok = api.build_or(e.b, ok, api.build_i_cmp(e.b, .eq, xv, e.int_const(xt, w), ""), "");
-                }
-                e.require(ok) {
-                    e.panic("the integer is not a value of the enum ('as' to an enum)", x.span);
-                }
-            }
-            if (tag.bits < fi.bits) return .{ .a = api.build_trunc(e.b, xv, tt, "") };
-            if (tag.bits > fi.bits) return .{ .a = if (fi.is_signed) api.build_s_ext(e.b, xv, tt, "") else api.build_z_ext(e.b, xv, tt, "") };
-            return .{ .a = xv };
-        },
+        .int_to_enum => return enum_cast(e, v.a.?, from, to, c.checked, x.span),
     }
 }
 
-// v 截到 bits 位再按 signed 扩回来（bits 不超过 128）
-fn wrap(v: i128, bits: u32, signed: bool) i128 {
-    if (bits >= 128) return v;
-    const shift = (128 - bits) as u7;
-    if (signed) return (v << shift) >> shift;
-    return ((v as u128 << shift) >> shift) as i128;
+// 按源整数的数学值检查。位模式相同的 i8(-1) 和 u8(255) 不能互认。
+pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, checked: bool, span: Span) Val {
+    const api = e.api;
+    const source = types.int_repr(from).?;
+    const et = to.data.enum_;
+    if (checked and e.opts.checks) {
+        var ok = e.bool_const(false);
+        for (et.members.items) |m| {
+            if (!types.fits(m.value, source)) continue;
+            const member = e.int_const(api.type_of(operand), m.value);
+            ok = api.build_or(e.b, ok, api.build_i_cmp(e.b, .eq, operand, member, ""), "");
+        }
+        e.require(ok) {
+            e.panic("the integer is not a value of the enum ('as' to an enum)", span);
+        }
+    }
+    return resize(e, .{ .a = operand }, source, et.tag.?, e.value_type(to), false, span);
 }
 
 // ---------------------------------------------------------------- #expect、内建
