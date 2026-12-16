@@ -622,7 +622,7 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
 pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
     if (e.dbg) |d| d.call_count += 1;
     const info = e.declare(c.callee).*; // 拷一份：生成实参时会声明别的函数，表长了就挪地方
-    if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.?.data.function, info.func, c.args, dst);
+    if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.?.data.function, info.func, .{ .expressions = c.args }, dst);
     const r = call_with(e, info.ty, info.func, info.sret, c.callee.ty.?.data.function.ret, c.args, null, dst);
     if (e.last_call) |ci| e.param_attrs(ci, true, c.callee.ty.?.data.function, info.sret, info.first); // 同 C++ 版：调用上带着函数的属性
     return r;
@@ -645,7 +645,7 @@ fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
     if (e.dbg) |d| d.call_count += 1;
     const v = value(e, c.callee);
     if (!c.closure) { // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
-        if (cabi.lower(e, c.lowered, false)) |l| return cabi.c_call(e, l, c.lowered.data.function, v.a.?, c.args, dst);
+        if (cabi.lower(e, c.lowered, false)) |l| return cabi.c_call(e, l, c.lowered.data.function, v.a.?, .{ .expressions = c.args }, dst);
     }
     var sret = false;
     const fty = e.lower_fn(c.lowered.data.function, &sret, null);
@@ -678,7 +678,13 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
             .none => _ = emit(e, a),
         }
     }
-    const ci = e.api.build_call2(e.b, fty, callee, args.items.ptr, args.items.len as u32, "");
+    return call_ready(e, fty, callee, ret_type, args.items, sret, dst);
+}
+
+// 实参已排好，按 Basalt 的调用约定生成调用和返回值。
+pub fn call_ready(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, ret_type: *Type, args: []?*llvm.Value, sret: ?*llvm.Value, dst: ?*llvm.Value) Val {
+    const has_sret = sret != null;
+    const ci = e.api.build_call2(e.b, fty, callee, args.ptr, args.len as u32, "");
     if (has_sret) e.mark_sret(ci, ret_type); // 直接调、经接口、经值调都在这里标（直接调的再由 param_attrs 补上别的属性）
     e.last_call = ci;
     if (ret_type.data == .noreturn) {

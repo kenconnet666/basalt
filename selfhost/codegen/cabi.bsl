@@ -1441,8 +1441,10 @@ fn c_temp(e: *Emitter, ct: *llvm.Type) *llvm.Value {
     return e.new_slot_of(ct, "coerce");
 }
 
-// 调 C 的函数：每个实参先放进一块内存，再按传法取出来（SROA 会消掉这层）；变参的部分检查时提升好了，直接传
-pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, call_args: []*hir.Expr, dst: ?*llvm.Value) Val {
+// HIR 在此按顺序求值，已经求值的标量也走同一份 C 参数分类、扩展和结果处理。
+pub const CallArgs = union(enum) { expressions: []*hir.Expr, scalars: []const ?*llvm.Value };
+
+pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, input: CallArgs, dst: ?*llvm.Value) Val {
     const api = e.api;
     const ret_type = ft.ret;
     var args: List(?*llvm.Value) = .{};
@@ -1455,22 +1457,28 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     }
     var vals: List(?*llvm.Value) = .{};
     defer vals.deinit(e.a);
-    for (call_args, 0..) |x, i| {
+    const count = switch (input) {
+        .expressions => |xs| xs.len,
+        .scalars => |xs| xs.len,
+    };
+    for (0..count) |i| {
+        const x: ?*hir.Expr = if (input == .expressions) input.expressions[i] else null;
         if (i >= l.args.len) {
-            args.push(e.a, exprs.value(e, x).a).!;
+            args.push(e.a, if (x) |arg| exprs.value(e, arg).a else input.scalars[i]).!;
             continue;
         }
         const ca = l.args[i];
-        if (e.cat(x.ty) == .none) {
-            _ = exprs.emit(e, x);
+        const ty = if (x) |arg| arg.ty else ft.params[i];
+        if (e.cat(ty) == .none) {
+            if (x) |arg| _ = exprs.emit(e, arg);
             continue;
         }
-        const tmp = e.new_slot(x.ty, "carg");
-        exprs.emit_into(e, x, tmp);
+        const tmp = e.new_slot(ty, "carg");
+        if (x) |arg| exprs.emit_into(e, arg, tmp) else e.store(tmp, ty, .{ .a = input.scalars[i] });
         switch (ca.kind) {
             .direct, .extend => {
                 vals.clear();
-                c_load(e, ca.coerce.?, ca.flatten, ca.padded, tmp, x.ty, &vals);
+                c_load(e, ca.coerce.?, ca.flatten, ca.padded, tmp, ty, &vals);
                 for (vals.items, 0..) |v, j| args.items[l.first[i] + j] = v;
             },
             .indirect => args.items[l.first[i]] = tmp, // 已经是一份拷贝：Win64 上被调的可以改它，SysV 的 byval 由后端再压栈
