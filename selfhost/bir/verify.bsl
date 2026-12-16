@@ -147,6 +147,7 @@ const Check = struct {
                 if (x >= top or x < (if (t.is_signed) -top else 0)) return error.range;
             },
             .bool_ => if (v.ty.data != .bool_) return error.type,
+            .layout => if (!ir.integer(v.ty) or !v.ty.data.int.is_size or v.ty.data.int.is_signed) return error.type,
             .invert => |id0| {
                 if (v.ty.data != .bool_ or try self.use(id0, at) != v.ty) return error.type;
             },

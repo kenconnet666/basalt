@@ -33,6 +33,7 @@ import std.core.hash;
 import std.core.time;
 import ..cinterop.cheader;
 import ..sema.hir;
+import ..bir.ir.{cache_version};
 import .fuzz;
 import .bare;
 
@@ -412,7 +413,9 @@ const Builder = struct {
             .data = if (opts.pgo_use.len != 0) (pgo_profile(self.a, al, opts.pgo_use) orelse return false) else "",
         };
         const pgo_salt = if (c.span(self.pgo.data).len == 0) "" else fmt.alloc_print(al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(self.pgo.data)) catch "", 0)}").!;
-        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}").! };
+        // --bir 仍逐函数构图和校验。验证后按模块的未优化位码复用目标文件，与原路径分开。
+        const bir_salt = if (opts.bir) fmt.alloc_print(al, $"/bir:{cache_version}/{self.cpu.name}").! else "";
+        self.cache = Cache{ .dir = fmt.alloc_print(al, $"{self.cache_root}/obj").!, .salt = fmt.alloc_print(al, $"{self.kind}{self.suffix}{if (self.thin) "/thin" else ""}/{c.span(opts.target.triple())}/{compiler_stamp(al)}{pgo_salt}{bir_salt}").! };
         io.blocking().make_path(self.cache.dir) catch {};
         // 优化备注：只留用户自己的包里的（不是 std、下载的包、C 头文件翻成的）
         self.remarks = RemarkList{ .a = al };
@@ -898,7 +901,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.pgo_gen) work.l.ext.pgo_generate(m, work.pgo.raw);
     if (c.span(work.pgo.data).len != 0) work.l.ext.pgo_use(m, work.pgo.data);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
-    const fresh = opts.bir or opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
+    const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
     if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算

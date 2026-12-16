@@ -444,10 +444,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             return .{ .a = e.declare(f).func };
         },
         .make_iface => |m| return make_iface(e, m),
-        .size_of => |s| {
-            if (e.cat(s.of) == .none) return .{ .a = e.usize_const(0) };
-            return .{ .a = e.usize_const(if (s.align) e.align_of(s.of) else e.size_of(s.of)) };
-        },
+        .size_of => |s| return layout_value(e, s),
         .if_expr => |i| return if_value(e, x, i),
         .array_init => |elems| {
             if (x.ty.data == .vector) return .{ .a = vector_init(e, x, elems) };
@@ -508,6 +505,12 @@ fn if_value(e: *Emitter, x: *hir.Expr, i: hir.IfExpr) Val {
     var out = Val{ .a = e.phi(e.api.type_of(a.a), &.{ a.a, d.a }, &from) };
     if (a.b != null) out.b = e.phi(e.api.type_of(a.b), &.{ a.b, d.b }, &from);
     return out;
+}
+
+// 使用目标的数据布局，交叉编译时不能用宿主的大小和对齐。
+pub fn layout_value(e: *Emitter, s: hir.SizeOf) Val {
+    if (e.cat(s.of) == .none) return .{ .a = e.usize_const(0) };
+    return .{ .a = e.usize_const(if (s.align) e.align_of(s.of) else e.size_of(s.of)) };
 }
 
 // and / or：短路

@@ -27,6 +27,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
             w.print($"  %{id}: {types.type_name(f.a, v.ty)} = ").!;
             switch (v.op) {
                 .param => unreachable,
+                .layout => |s| w.print($"{if (s.align) "align_of" else "size_of"} {types.type_name(f.a, s.of)}").!,
                 .int => |x| w.print($"const {x}").!,
                 .bool_ => |x| w.print($"const {x}").!,
                 .add => |s| w.print($"add.{#tag_name(s.op)} %{s.lhs}, %{s.rhs}").!,

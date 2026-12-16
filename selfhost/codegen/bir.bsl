@@ -86,6 +86,7 @@ const Output = struct {
         debug.at(e, v.span);
         switch (v.op) {
             .param => unreachable,
+            .layout => |s| return exprs.layout_value(e, s),
             .int => |x| return .{ .a = e.int_const(e.value_type(v.ty), x) },
             .bool_ => |x| return .{ .a = e.bool_const(x) },
             .invert => |id| return .{ .a = e.api.build_not(e.b, self.values[id].a, "") },

@@ -132,6 +132,84 @@ def check_calls(compiler, root, release):
     print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
 
 
+def check_incremental(compiler, root, release=False):
+    """相同路径下逐次编辑。对照独立空缓存，避免只凭编译成功或耗时判断命中。"""
+    root.mkdir()
+    mode = "release" if release else "debug"
+    opts = ["--release"] if release else []
+    source = root / "probe.bsl"
+    source.write_text("""import .dep;
+import .asset;
+@export("probe")
+fn probe(x: usize) usize {
+    return dep.value(x) + asset.size() + #size_of(dep.Header) + #align_of(dep.Header);
+}
+""", encoding="utf-8")
+    (root / "asset.bsl").write_text("""pub fn size() usize {
+    return #embed_file("data.txt").len;
+}
+""", encoding="utf-8")
+    dep = root / "dep.bsl"
+    asset = root / "data.txt"
+    asset.write_text("abc", encoding="utf-8")
+
+    def edit(delta, field):
+        dep.write_text(f"""pub const Header = struct {{ field: {field} }};
+fn private(x: usize) usize {{
+    return x + {delta};
+}}
+pub fn value(x: usize) usize {{
+    return private(x) + #size_of(Header);
+}}
+""", encoding="utf-8")
+
+    def compile_to(label, cache, *flags):
+        dest = root / label
+        log = run(compiler, "build", source, *opts, f"--out-dir={root / 'out'}",
+                  f"--objects={dest}", f"--cache-dir={cache}", *flags)
+        objects = [p.read_bytes() for p in sorted(dest.glob("*.o"))]
+        require(len(objects) == 3, log)
+        return objects, log
+
+    def keys(cache):
+        return {p.name for p in (cache / "obj").glob("*.o")}
+
+    warm = root / "warm"
+    edit(1, "u32")
+    last = None
+    previous = set()
+    # --objects 按入口、dep、asset 的模块加载顺序编号。
+    cases = {"initial": [0, 1, 2], "unchanged": [], "private": [1], "layout": [0, 1], "asset": [2]}
+    for label, expected in cases.items():
+        if label == "private":
+            edit(2, "u32")
+        if label == "layout":
+            edit(2, "u64")
+        if label == "asset":
+            asset.write_text("abcdef", encoding="utf-8")
+        cold = root / f"cold-{label}"
+        # 命中时驱动可以 touch 原对象，但不要把相同的键重新编译并原子替换。
+        existing = {p: p.stat() for p in (warm / "obj").glob("*.o")}
+        cached, log = compile_to(label, warm, "--bir")
+        require(all(os.path.samestat(old, p.stat()) for p, old in existing.items()),
+                f"{label}: existing cache entries replaced")
+        rebuilt, _ = compile_to(f"clean-{label}", cold, "--bir")
+        current = keys(cold)
+        for token in ("bir fn probe ->", "bir fn probe.dep.private", "bir fn probe.dep.value",
+                      "bir fn probe.asset.size", "size_of ", "align_of "):
+            require(token in log, log)
+        require(cached == rebuilt, f"{label}: incremental and clean objects differ")
+        require(len(current) == 3 and keys(warm) == previous | current, f"{label}: wrong module keys")
+        changed = [i for i, obj in enumerate(cached) if last is None or obj != last[i]]
+        require(changed == expected and len(current - previous) == len(expected),
+                f"{label}: changed {changed}, added {len(current - previous)} keys, expected {expected}")
+        previous |= current
+        last = cached
+    compile_to("baseline", warm)
+    require(len(keys(warm) - previous) == 3, "BIR and direct cache keys overlap")
+    print(f"BIR {mode} incremental: unchanged 0, private 1, layout 2, embedded file 1, clean objects identical")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="basalt-bir-") as tmp:
         debug = check(sys.argv[1], Path(tmp), False)
@@ -139,3 +217,4 @@ if __name__ == "__main__":
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
             check_calls(sys.argv[1], Path(tmp), optimized)
+            check_incremental(sys.argv[1], Path(tmp) / f"incremental-{optimized}", optimized)

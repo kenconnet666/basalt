@@ -66,6 +66,7 @@ const Builder = struct {
         const op: ir.Op = switch (x.data) {
             .local => |l| return (try self.find(l)).id,
             .int => |n| .{ .int = n },
+            .size_of => |s| .{ .layout = s },
             .bool_ => |b| .{ .bool_ = b },
             .logical => |l| return self.choose(x, l.lhs, if (l.is_and) l.rhs else null, if (l.is_and) null else l.rhs),
             .if_expr => |c| return self.choose(x, c.cond, c.then, c.otherwise),
