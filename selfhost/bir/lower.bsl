@@ -148,7 +148,22 @@ const Builder = struct {
             },
             .addr_of => |src| .{ .ref = try self.address(src) },
             .str => |s| .{ .bytes = s },
-            .deref, .index, .field => .{ .load = try self.address(x) },
+            .deref, .index => .{ .load = try self.address(x) },
+            .struct_init => |fields| .{ .record = try self.arguments(fields) },
+            .field => |field| blk: {
+                // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
+                var base = field.base;
+                while (base.data == .field) base = base.data.field.base;
+                if (base.data == .global or base.data == .deref or base.data == .index) break :blk .{ .load = try self.address(x) };
+                if (field.base.ty.data != .struct_ or field.base.ty.data.struct_.backing != null) return error.field;
+                break :blk .{ .field = .{ .base = try self.expr(field.base), .index = field.index } };
+            },
+            .union_init => |u| .{ .variant = .{ .index = u.variant, .value = if (u.payload) |p| try self.expr(p) else null } },
+            .tag_of => |base| if (hir.is_volatile(base)) return error.volatile_tag else .{ .tag = try self.expr(base) },
+            .payload => |p| blk: {
+                if (hir.is_volatile(p.base)) return error.volatile_payload;
+                break :blk .{ .project = .{ .base = try self.expr(p.base), .index = p.variant, .checked = p.checked } };
+            },
             .len => |src| if (src.ty.data == .slice) .{ .len = try self.expr(src) } else return error.length,
             .slice => |s| blk: {
                 if (ir.element(s.base.ty) == null) return error.slice;

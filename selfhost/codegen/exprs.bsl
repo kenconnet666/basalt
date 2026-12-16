@@ -21,6 +21,34 @@ import .coverage;
 
 const Type = types.Type;
 
+// 两条生成路径共享标签的物理布局和检查。变体下标与用户指定的枚举值可以不同。
+pub fn union_tag(e: *Emitter, t: *Type, base: *llvm.Value) Val {
+    const ptr = e.api.build_struct_gep2(e.b, e.union_type(t), base, 0, "");
+    if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low).!;
+    return e.load(ptr, t.data.union_.tag.?);
+}
+
+pub fn init_variant(e: *Emitter, t: *Type, dst: *llvm.Value, index: u32) void {
+    const tag = t.data.union_.tag.?;
+    const ptr = e.api.build_struct_gep2(e.b, e.union_type(t), dst, 0, "");
+    const s = e.api.build_store(e.b, e.mem_int(tag, tag.data.enum_.members.items[index].value), ptr);
+    e.api.set_alignment(s, e.align_at(dst, tag));
+}
+
+pub fn variant_addr(e: *Emitter, t: *Type, base: *llvm.Value, index: u32, checked: bool, span: Span) *llvm.Value {
+    if (checked and e.opts.checks) {
+        const tag_t = t.data.union_.tag.?;
+        const tag = union_tag(e, t, base).a.?;
+        const want = e.int_const(e.value_type(tag_t), tag_t.data.enum_.members.items[index].value);
+        e.require(e.api.build_i_cmp(e.b, .eq, tag, want, "")) {
+            e.panic("read a union variant that isn't the active one", span);
+        }
+    }
+    const ptr = e.api.build_struct_gep2(e.b, e.union_type(t), base, 1, "");
+    if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low).!;
+    return ptr;
+}
+
 // 表达式的值（结构体 / 数组：本来就是一个位置的，直接给位置的地址，别改它；不是的话算进临时的）
 pub fn emit(e: *Emitter, x: *hir.Expr) Val {
     switch (e.cat(x.ty)) {
@@ -73,12 +101,8 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
             _ = call_value(e, c, dst);
         },
         .union_init => |u| {
-            const ut = x.ty.data.union_;
-            const lt = e.union_type(x.ty);
-            const tag = ut.tag.?;
-            const s = e.api.build_store(e.b, e.mem_int(tag, tag.data.enum_.members.items[u.variant].value), e.api.build_struct_gep2(e.b, lt, dst, 0, ""));
-            e.api.set_alignment(s, e.align_of(tag));
-            if (u.payload) |p| emit_into(e, p, e.api.build_struct_gep2(e.b, lt, dst, 1, ""));
+            init_variant(e, x.ty, dst, u.variant);
+            if (u.payload) |p| emit_into(e, p, variant_addr(e, x.ty, dst, u.variant, false, x.span));
         },
         .stmt_expr => |se| {
             stmts.block(e, se.body);
@@ -190,21 +214,7 @@ pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
             const base = place_or_temp(e, f.base);
             return e.field_addr(f.base.ty, base, f.index);
         },
-        .payload => |p| {
-            // 载荷在第 1 个字段的地址上；checked 时 debug 档先查标签
-            const ut = p.base.ty.data.union_;
-            const base = place_or_temp(e, p.base);
-            const lt = e.union_type(p.base.ty);
-            if (p.checked and e.opts.checks) {
-                const tag_t = ut.tag.?;
-                const tag = e.load(e.api.build_struct_gep2(e.b, lt, base, 0, ""), tag_t).a.?;
-                const want = e.int_const(e.value_type(tag_t), tag_t.data.enum_.members.items[p.variant].value);
-                e.require(e.api.build_i_cmp(e.b, .eq, tag, want, "")) {
-                    e.panic("read a union variant that isn't the active one", x.span);
-                }
-            }
-            return e.api.build_struct_gep2(e.b, lt, base, 1, "");
-        },
+        .payload => |p| return variant_addr(e, p.base.ty, place_or_temp(e, p.base), p.variant, p.checked, x.span),
         .stmt_expr => |se| {
             stmts.block(e, se.body);
             if (e.terminated()) e.dead_block();
@@ -337,10 +347,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             return e.load(place(e, x), x.ty);
         },
         .local, .field, .index, .deref, .payload => return e.load_as(place(e, x), x.ty, hir.is_volatile(x)),
-        .tag_of => |b| {
-            const base = place_or_temp(e, b);
-            return e.load(e.api.build_struct_gep2(e.b, e.union_type(b.ty), base, 0, ""), b.ty.data.union_.tag.?);
-        },
+        .tag_of => |b| return union_tag(e, b.ty, place_or_temp(e, b)),
         .stmt_expr => |se| {
             stmts.block(e, se.body);
             if (e.terminated()) e.dead_block(); // return / break / continue 当表达式：后面的是走不到的

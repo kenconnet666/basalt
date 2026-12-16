@@ -134,6 +134,37 @@ def check_calls(compiler, root, release):
     print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
 
 
+def check_aggregates(compiler, root, release):
+    mode = "release" if release else "debug"
+    for source, expected in ((SOURCE.with_name("aggregates.bsl"), "aggregates ok\n"),
+                             (SOURCE.parents[1] / "cases/run/ordinary_results.bsl", "values 7 8 9 10\n")):
+        lines = source.read_text(encoding="utf-8").splitlines()
+        functions = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+        for bir in (False, True):
+            out = root / ("bir" if bir else "direct")
+            exe = root / (f"{source.stem}-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+            opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+            log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+            if bir:
+                found = set(re.findall(rf"^bir fn {source.stem}\.(\w+) ", log, re.M))
+                require(found == functions, f"{mode}: {source.name} missing {functions - found}, extra {found - functions}")
+                for token in (" = variant ", " = record(", " = field %", " = tag %", " = project %"):
+                    require(token in log, token)
+            result = run(exe)
+            require(result == expected, result)
+            if release or source.stem != "aggregates":
+                continue
+            row = next(i for i, text in enumerate(lines, 1) if "const active = v.point;" in text)
+            panic = run(exe, "invalid", code=101)
+            require("read a union variant that isn't the active one" in panic and f"aggregates.bsl:{row}\n" in panic, panic)
+            row = next(i for i, text in enumerate(lines, 1) if "return active.a;" in text)
+            stop = run(compiler, "debug", "--exe", exe, "--batch",
+                       stdin=f"b aggregates.bsl:{row}\nc\nlocals\ndelete 1\nc\n")
+            for token in ("local active:", "a = 6", "b = 4", "exited with code 0"):
+                require(token in stop, stop)
+        print(f"BIR {mode}: {len(functions)} {source.stem} functions, tags, payloads and returns agree")
+
+
 def check_flow(compiler, root, release):
     source = SOURCE.with_name("flow.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -407,6 +438,7 @@ if __name__ == "__main__":
         release = check(sys.argv[1], Path(tmp), True)
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
+            check_aggregates(sys.argv[1], Path(tmp), optimized)
             check_flow(sys.argv[1], Path(tmp), optimized)
             check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)

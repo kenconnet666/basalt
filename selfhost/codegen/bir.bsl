@@ -1,6 +1,7 @@
 // BIR → LLVM。复用原有 ABI、算术检查、调试栈槽以及函数序言和尾声。
 // 先建全部块参数，再按支配顺序生成指令。循环回边只补 incoming。
 import std.core.mem;
+import std.core.collections.{HashMap};
 import std.core.fmt;
 import std.core.io;
 import .cabi;
@@ -55,7 +56,11 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         e.at_end(out.blocks[bb]);
         for (b.params.items) |id| {
             const ty = f.values.items[id].ty;
-            if (e.cat(ty) == .pair) {
+            if (e.cat(ty) == .aggregate) {
+                // 块入口先接收整组旧值，再更新各自的槽。循环中交换两个聚合值也不会相互覆盖。
+                out.incoming.put(a, id, e.new_slot(ty, "incoming")).!;
+                out.values[id] = .{ .a = e.new_slot(ty, "arg") };
+            } else if (e.cat(ty) == .pair) {
                 const parts = e.pair_parts(ty);
                 out.values[id] = .{ .a = e.api.build_phi(e.b, parts[0].val, "arg"), .b = e.api.build_phi(e.b, parts[1].val, "arg.aux") };
             } else out.values[id] = .{ .a = e.api.build_phi(e.b, e.value_type(ty), "arg") };
@@ -70,6 +75,7 @@ const Output = struct {
     f: *const ir.Function,
     blocks: []*llvm.BasicBlock,
     values: []Val,
+    incoming: HashMap(ir.Id, *llvm.Value) = .{},
     scopes: []*llvm.Metadata = &.{},
 
     fn c_args(self: *Output, c: ir.Call) cabi.CallArgs {
@@ -78,19 +84,30 @@ const Output = struct {
         return .{ .values = args };
     }
 
-    fn native_args(self: *Output, c: ir.Call) []?*llvm.Value {
-        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len * 2).!;
+    fn native_call(self: *Output, c: ir.Call, ty: *llvm.Type, callee: *llvm.Value, sret: bool) Val {
+        const e = self.e;
+        const ft = c.sig.data.function;
+        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len * 2 + 1).!;
         var n: usize = 0;
-        for (c.args) |id| {
+        const dst: ?*llvm.Value = if (sret) e.new_slot(ft.ret, "ret") else null;
+        if (sret) {
+            args[0] = dst;
+            n += 1;
+        }
+        for (c.args, ft.params) |id, t| {
             const arg = self.values[id];
-            args[n] = arg.a;
+            if (e.cat(t) == .aggregate) {
+                // Basalt 参数有 noalias 约定，即使传入两次同一个值也要各有副本。
+                args[n] = e.new_slot(t, "arg");
+                e.store(args[n].?, t, arg);
+            } else args[n] = arg.a;
             n += 1;
             if (arg.b) |aux| {
                 args[n] = aux;
                 n += 1;
             }
         }
-        return args[0..n];
+        return exprs.call_ready(e, ty, callee, ft.ret, args[0..n], dst, null);
     }
 
     fn call(self: *Output, c: ir.Call) Val {
@@ -101,7 +118,7 @@ const Output = struct {
             .direct => |f| {
                 const info = e.declare(f).*;
                 if (info.c) |l| return cabi.c_call(e, l, ft, info.func, self.c_args(c), null);
-                const result = exprs.call_ready(e, info.ty, info.func, ft.ret, self.native_args(c), null, null);
+                const result = self.native_call(c, info.ty, info.func, info.sret);
                 e.param_attrs(e.last_call.?, true, ft, false, info.first);
                 return result;
             },
@@ -110,7 +127,7 @@ const Output = struct {
                 if (cabi.lower(e, c.sig, false)) |l| return cabi.c_call(e, l, ft, ptr, self.c_args(c), null);
                 var sret = false;
                 const ty = e.lower_fn(ft, &sret, null);
-                return exprs.call_ready(e, ty, ptr, ft.ret, self.native_args(c), null, null);
+                return self.native_call(c, ty, ptr, sret);
             },
         }
     }
@@ -162,7 +179,37 @@ const Output = struct {
             .bytes => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
             .ref => |id| return self.values[id],
             .address => |loc| return self.address(loc, v),
-            .load => |id| return e.load_as(self.values[id].a.?, v.ty, self.is_volatile(id)),
+            .load => |id| {
+                const addr = self.values[id].a.?;
+                const vol = self.is_volatile(id);
+                // 一般的聚合 load 只借地址，SSA 读必须在下一次可能改写源位置的指令之前取快照。
+                if (e.cat(v.ty) == .aggregate and !vol) {
+                    const tmp = e.new_slot(v.ty, "read");
+                    e.copy(tmp, addr, v.ty);
+                    return .{ .a = tmp };
+                }
+                return e.load_as(addr, v.ty, vol);
+            },
+            .record => |args| {
+                const dst = e.new_slot(v.ty, "record");
+                for (args, 0..) |id, i| e.store(e.field_addr(v.ty, dst, i), self.f.values.items[id].ty, self.values[id]);
+                return .{ .a = dst };
+            },
+            .field => |p| {
+                const base = self.f.values.items[p.base].ty;
+                return e.load(e.field_addr(base, self.values[p.base].a.?, p.index), v.ty);
+            },
+            .variant => |u| {
+                const dst = e.new_slot(v.ty, "variant");
+                exprs.init_variant(e, v.ty, dst, u.index);
+                if (u.value) |id| e.store(exprs.variant_addr(e, v.ty, dst, u.index, false, v.span), self.f.values.items[id].ty, self.values[id]);
+                return .{ .a = dst };
+            },
+            .tag => |id| return exprs.union_tag(e, self.f.values.items[id].ty, self.values[id].a.?),
+            .project => |p| {
+                const base = self.f.values.items[p.base].ty;
+                return e.load(exprs.variant_addr(e, base, self.values[p.base].a.?, p.index, p.checked, v.span), v.ty);
+            },
             .store => |s| {
                 const ty = self.f.values.items[s.value].ty;
                 e.store_as(self.values[s.address].a.?, ty, self.values[s.value], self.is_volatile(s.address));
@@ -251,6 +298,10 @@ const Output = struct {
         var from = [_]?*llvm.BasicBlock{e.api.get_insert_block(e.b)};
         const params = self.f.blocks.items[dest.target].params.items;
         for (dest.args, 0..) |id, i| {
+            if (self.incoming.get(params[i])) |slot| {
+                e.store(slot, self.f.values.items[id].ty, self.values[id]);
+                continue;
+            }
             var arg = [_]?*llvm.Value{self.values[id].a};
             const phi = self.values[params[i]];
             e.api.add_incoming(phi.a, &arg, &from, 1);
@@ -266,6 +317,9 @@ const Output = struct {
         const e = self.e;
         const b = &self.f.blocks.items[bb];
         e.at_end(self.blocks[bb]);
+        for (b.params.items) |id| {
+            if (self.incoming.get(id)) |slot| e.copy(self.values[id].a.?, slot, self.f.values.items[id].ty);
+        }
         for (b.body.items) |id| self.values[id] = self.instruction(&self.f.values.items[id]);
         if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[b.scope];
         if (b.end == .jump) debug.artificial(e) else debug.at(e, b.span);
@@ -284,7 +338,10 @@ const Output = struct {
             },
             .panic_error => |id| intrinsics.stop(e, self.values[id], true, b.span),
             .ret_void => _ = e.api.build_ret_void(e.b),
-            .ret => |id| stmts.return_value(e, self.f.ret, self.values[id]),
+            .ret => |id| {
+                if (e.sret) |dst| e.store(dst, self.f.ret, self.values[id]);
+                stmts.return_value(e, self.f.ret, self.values[id]);
+            },
             .jump => |dest| e.br(self.edge(dest)),
             .branch => |c| _ = e.api.build_cond_br(e.b, self.values[c.cond].a, self.edge(c.yes), self.edge(c.no)),
         }

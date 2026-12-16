@@ -6,7 +6,11 @@ import .ir;
 
 fn edge(w: io.Writer, e: ir.Edge) void {
     w.print($"bb{e.target}(").!;
-    for (e.args, 0..) |id, i| {
+    arguments(w, e.args);
+}
+
+fn arguments(w: io.Writer, args: []const ir.Id) void {
+    for (args, 0..) |id, i| {
         if (i != 0) w.write(", ").!;
         w.print($"%{id}").!;
     }
@@ -89,17 +93,27 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .binary => |bin| w.print($"{bin.name()} %{bin.lhs}, %{bin.rhs}").!,
                 .cmp => |c| w.print($"cmp.{#tag_name(c.op)} %{c.lhs}, %{c.rhs}").!,
                 .unary => |u| w.print($"{#tag_name(u.op)} %{u.operand}").!,
+                .record => |args| {
+                    w.write("record(").!;
+                    arguments(w, args);
+                },
+                .field => |field| w.print($"field %{field.base}.{field.index}").!,
+                .variant => |u| {
+                    w.print($"variant {u.index}").!;
+                    if (u.value) |src| w.print($", %{src}").!;
+                },
+                .tag => |src| w.print($"tag %{src}").!,
+                .project => |p| {
+                    w.print($"project %{p.base}.{p.index}").!;
+                    if (p.checked) w.write(" checked").!;
+                },
                 .fn_ref => |fn_| w.print($"fn_ref {fn_.symbol}").!,
                 .call => |c| {
                     switch (c.target) {
                         .direct => |fn_| w.print($"call {fn_.symbol}(").!,
                         .indirect => |id0| w.print($"call %{id0}(").!,
                     }
-                    for (c.args, 0..) |arg, i| {
-                        if (i != 0) w.write(", ").!;
-                        w.print($"%{arg}").!;
-                    }
-                    w.write(")").!;
+                    arguments(w, c.args);
                 },
                 .bind => |d| w.print($"bind {d.local.name}, %{d.value}").!,
             }

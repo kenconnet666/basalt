@@ -285,6 +285,34 @@ const Check = struct {
                 const t = try self.use(src, at);
                 if (t.data != .error_union or t.data.error_union.payload != v.ty or v.ty.data == .void_) return error.type;
             },
+            .record => |args| {
+                if (v.ty.data != .struct_) return error.type;
+                const fields = v.ty.data.struct_.fields.items;
+                if (args.len != fields.len) return error.arity;
+                for (args, 0..) |arg, i| if (try self.use(arg, at) != fields[i].ty) return error.field;
+            },
+            .field => |field| {
+                const base = try self.use(field.base, at);
+                if (base.data != .struct_) return error.type;
+                const fields = base.data.struct_.fields.items;
+                if (field.index >= fields.len or fields[field.index].ty != v.ty) return error.field;
+            },
+            .variant => |u| {
+                if (v.ty.data != .union_ or u.index >= v.ty.data.union_.variants.items.len) return error.variant;
+                const pt = v.ty.data.union_.variants.items[u.index].payload;
+                if (u.value) |src| {
+                    if (pt.data == .void_ or try self.use(src, at) != pt) return error.type;
+                } else if (pt.data != .void_) return error.type;
+            },
+            .tag => |src| {
+                const base = try self.use(src, at);
+                if (base.data != .union_ or base.data.union_.tag != v.ty) return error.type;
+            },
+            .project => |p| {
+                const base = try self.use(p.base, at);
+                if (base.data != .union_ or p.index >= base.data.union_.variants.items.len) return error.variant;
+                if (v.ty.data == .void_ or base.data.union_.variants.items[p.index].payload != v.ty) return error.type;
+            },
             .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
             .expect => |hint| if (v.ty.data != .bool_ or try self.use(hint.cond, at) != v.ty) return error.type,
             .unary => |u| {
@@ -456,6 +484,49 @@ pub fn verify(f: *const Function) ![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
+
+test "BIR：聚合构造、标签和投影必须符合声明，空分支没有载荷" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const t = tt.u8_t();
+    const pair = tt.tuple(&.{ t, t });
+    const choice = tt.choice(&.{pair}, true);
+    var f = Function{ .a = arena.allocator(), .name = "project", .args = &.{t}, .ret = t };
+    const bb = f.block();
+    const arg = f.put(bb, t, .{}, .param);
+    const fields = [_]Id{ arg, arg };
+    const rec = f.put(bb, pair, .{}, .{ .record = &fields });
+    const value = f.put(bb, choice, .{}, .{ .variant = .{ .index = 0, .value = rec } });
+    const tag = f.put(bb, choice.data.union_.tag.?, .{}, .{ .tag = value });
+    const payload = f.put(bb, pair, .{}, .{ .project = .{ .base = value, .index = 0, .checked = true } });
+    const result = f.put(bb, t, .{}, .{ .field = .{ .base = payload, .index = 1 } });
+    f.finish(bb, .{}, .{ .ret = result });
+    _ = try verify(&f);
+    const vs = f.values.items;
+    vs[result].op.field.index = 2;
+    try #expect_error(error.field, verify(&f));
+    vs[result].op.field.index = 1;
+    vs[payload].op.project.index = 2;
+    try #expect_error(error.variant, verify(&f));
+    vs[payload].op.project.index = 1;
+    try #expect_error(error.type, verify(&f));
+    vs[payload].op.project.index = 0;
+    vs[tag].op.tag = rec;
+    try #expect_error(error.type, verify(&f));
+    vs[tag].op.tag = value;
+    vs[value].op.variant.index = 1;
+    try #expect_error(error.type, verify(&f));
+    vs[value].op.variant.value = null;
+    _ = try verify(&f);
+    vs[value].op.variant.index = 0;
+    try #expect_error(error.type, verify(&f));
+    vs[value].op.variant.value = rec;
+    vs[rec].op.record = fields[0..1];
+    try #expect_error(error.arity, verify(&f));
+}
 
 test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用、同块自引用和错误出口" {
     const a = testing.allocator();
