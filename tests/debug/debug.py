@@ -137,7 +137,7 @@ def check_packet(basalt, control, generated):
 def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
     """自研路径和 LLVM 分别编译同一份源文件，C 同时充当调用方和被调用方。"""
     windows = suffix == '.obj'
-    names = ('small', 'odd', 'triple', 'pressure', 'wide', 'finish', 'large', 'identity')
+    names = ('small', 'odd', 'triple', 'pressure', 'wide', 'finish', 'large', 'identity', 'pages', 'deep')
     objects = {name: os.path.join(dest, 'abi_' + name + suffix) for name in names}
     for obj in objects.values():
         assert os.path.isfile(obj), obj
@@ -151,11 +151,17 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
               r'SET_FPREG reg=RBP, offset=0xB0.*ALLOC_LARGE size=176')
         check('Windows 大帧按固定栈指针展开', inspect('llvm-readobj', '--unwind', objects['large']),
               r'FrameRegister: -.*ALLOC_LARGE size=1008.*PUSH_NONVOL reg=RBP')
+        for name, size in [('pages', 49232), ('deep', 524352)]:
+            check('Windows 跨页分配的展开记录 ' + name, inspect('llvm-readobj', '--unwind', objects[name]),
+                  rf'FrameRegister: -.*ALLOC_LARGE size={size}.*PUSH_NONVOL reg=RBP')
     else:
         for obj in objects.values():
             inspect('llvm-dwarfdump', '--verify', obj)
         check('Linux 大帧按指令位置更新 CFA', inspect('llvm-dwarfdump', '--eh-frame', objects['large']),
               r'CFA=RSP\+992:.*CFA=RBP\+16:.*CFA=RSP\+8:')
+
+        check('Linux 在逐页探测前固定 CFA', inspect('llvm-dwarfdump', '--eh-frame', objects['deep']),
+              r'0x4: CFA=RBP\+16:.*CFA=RSP\+8:')
 
     baseline = os.path.join(dest, 'aggregate-llvm')
     subprocess.run([basalt, 'build', 'tests/debug/aggregate.bsl', '--objects=' + baseline],
@@ -171,10 +177,12 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
     assert output == subprocess.check_output([control], cwd=ROOT, timeout=15)
     check('聚合参数、寄存器不足、间接返回和独立副本', output.decode('ascii'), r'^aggregate ABI ok\s*$')
 
-    commands = ['b aggregate.bsl:30', 'b c_large', 'b aggregate.bsl:51',
+    commands = ['b aggregate.bsl:30', 'b c_large', 'b aggregate.bsl:51', 'b c_check', 'b aggregate.bsl:75',
                 'c', 'p input.b', 'p changed.b', 'delete 1',
                 'c', 'bt', 'frame 1', 'p input.words[39]', 'p k', 'delete 2',
-                'c', 'p changed.words[0]', 'p changed.words[39]', 'delete 3', 'c']
+                'c', 'p changed.words[0]', 'p changed.words[39]', 'delete 3',
+                'c', 'bt', 'frame 1', 'p k', 'p value.words[32768]', 'delete 4',
+                'c', 'p result', 'delete 5', 'c']
     out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
                                   input='\n'.join(commands) + '\n', encoding='utf-8', errors='replace', timeout=60)
     check('结构体输入和返回值各自可见', out,
@@ -183,9 +191,28 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
           r'#0 c_large .*#1 abi_large .*aggregate\.bsl:50.*#2 main .*aggregate\.c:.*'
           r'input\.words\[39\]: u64 = 39.*param k: u64 = 7.*aggregate\.bsl:51.*'
           r'changed\.words\[0\]: u64 = 7.*changed\.words\[39\]: u64 = 9.*exited with code 0')
+    check('跨页帧中的最后一个元素和 C 回调结果', out,
+          r'#0 c_check .*#1 abi_deep .*aggregate\.bsl:74.*#2 main .*aggregate\.c:.*param k: u64 = 7.*'
+          r'value\.words\[32768\]: u64 = 32775.*aggregate\.bsl:75.*result: u64 = 32775.*exited with code 0')
     trace = lldb(tool, exe, 'aggregate', ['b c_large', 'run', 'bt', 'frame select 1', 'frame variable k'])
     check('LLDB 从 C 回调切回聚合调用者', trace,
           r'frame #0: [^\n]*c_large.*frame #1: [^\n]*abi_large.*frame #2: [^\n]*main.*\bk = 7\b')
+
+    # 在循环第二次触页指令上停住。此时不能按完整帧的分配量展开。
+    if not old_lldb:
+        code = inspect('llvm-objdump', '-d', objects['deep'])
+        test = re.search(r'^\s*([0-9a-f]+):[^\n]*\btestl\s+%eax, \(%(r11|rsp)\)', code, re.M)
+        assert test and test[2] == ('r11' if windows else 'rsp'), code
+        base, cursor = ('rsp', 'r11') if windows else ('rbp', 'rsp')
+        trace = lldb(tool, exe, 'probe_loop', [
+            f'breakpoint set -n abi_deep -K false -R {int(test[1], 16)} -o true -i 1',
+            'b c_check', 'run', 'bt', f'register read {base} {cursor} rax', 'continue',
+            'bt', 'frame select 1', 'frame variable k'])
+        regs = {r: int(v, 16) for r, v in re.findall(r'\b(rsp|r11|rbp|rax) = (0x[0-9A-Fa-f]+)', trace)}
+        assert regs[base] - regs[cursor] == 8192 and regs[base] - regs['rax'] == 524288, trace
+        check('LLDB 在探测循环中和分配完成后分别回溯', trace,
+              r'frame #0: [^\n]*abi_deep.*frame #1: [^\n]*main.*frame #0: [^\n]*c_check.*'
+              r'frame #1: [^\n]*abi_deep.*frame #2: [^\n]*main.*\bk = 7\b')
 
 
 def object_files(basalt, clang, tool):

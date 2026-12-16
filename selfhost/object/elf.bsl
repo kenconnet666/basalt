@@ -52,13 +52,18 @@ fn unwind(arena: *mem.Arena, layout: *const Frame, rel: *Bytes) Error![]const u8
     try o.dword(layout.size());
     try o.byte(0);
     try o.add(&.{ 0x41, 0x0e, 16, 0x86, 2 }); // push rbp
-    try o.add(&.{ 0x40 + layout.alloc_end - 1, 0x0e }); // sub 后 CFA = rsp + 栈大小 + 16
-    var buf: leb128.Buffer = undefined;
-    const len = leb128.encode_unsigned(&buf, layout.stack + 16);
-    try o.add(buf[0..len]);
-    try o.add(&.{ 0x40 + layout.prologue - layout.alloc_end, 0x0c, 6, 16 }); // lea 后按 rbp + 16
-    try o.byte(4); // DW_CFA_advance_loc4，直到 pop rbp 已完成
-    try o.dword(layout.size() - 1 - layout.prologue);
+    var at: u8 = 1;
+    if (layout.alloc_end < layout.fp_end) {
+        try o.add(&.{ 0x40 + layout.alloc_end - at, 0x0e }); // sub 后 CFA = rsp + 栈大小 + 16
+        var buf: leb128.Buffer = undefined;
+        const len = leb128.encode_unsigned(&buf, layout.stack + 16);
+        try o.add(buf[0..len]);
+        at = layout.alloc_end;
+    }
+    // 从 rbp 生效到 pop rbp，CFA 不随逐页探测循环里的 rsp 变化。
+    try o.add(&.{ 0x40 + layout.fp_end - at, 0x0c, 6, 16 });
+    try o.byte(4); // DW_CFA_advance_loc4
+    try o.dword(layout.size() - 1 - layout.fp_end);
     try o.add(&.{ 0x0c, 7, 8, 0xc6 });
     try o.pad(8);
     o.set32(fde, o.pos() - fde - 4);

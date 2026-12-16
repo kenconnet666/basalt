@@ -54,3 +54,23 @@ export fn abi_large(input: Large, k: u64) Large {
 export fn abi_identity(input: Pair) Pair {
     return input;
 }
+
+// 跨四页还有七个尾字节，检查倒序复制循环及尾部读写。
+const Pages = struct { bytes: [16391]u8 };
+extern fn c_pages(input: Pages, k: u64) Pages;
+
+export fn abi_pages(input: Pages, k: u64) Pages {
+    const changed = c_pages(input, k);
+    return changed;
+}
+
+// 同时保留返回值和传出副本，使分配量超过 Windows 短格式能描述的范围。
+const Deep = struct { words: [32769]u64 };
+extern fn c_make(k: u64) Deep;
+extern fn c_check(value: Deep) u64;
+
+export fn abi_deep(k: u64) u64 {
+    const value = c_make(k);
+    const result = c_check(value);
+    return result;
+}

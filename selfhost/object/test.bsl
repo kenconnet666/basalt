@@ -265,12 +265,41 @@ test "目标文件写出：检查调用位移、符号下标、栈槽和行表�
     try #expect((try f.layout(&arena, false)).stack == x64.max_stack);
     // Windows 还要预留 32 字节的调用区。
     try #expect_error(error.invalid_object, f.layout(&arena, true));
-    const bad = [_]x64.Local{.{ .name = "bad", .slot = 4096, .start = 0 }};
+    const bad = [_]x64.Local{.{ .name = "bad", .slot = x64.max_stack + 16, .start = 0 }};
     f.locals = &bad;
     try #expect_error(error.invalid_object, f.layout(&arena, false));
     f.locals = &.{};
     f.lines = f.lines[1..];
     try #expect_error(error.invalid_object, f.layout(&arena, false));
+}
+
+test "目标文件写出：跨页探测的起点、完整页和尾部" {
+    for ([_]bool{ false, true }) |win| {
+        for ([_]u32{ 4080, 4096, 4112, 8192, 12272, 524272, 524288 }) |n| {
+            var arena = mem.Arena.init(testing.allocator());
+            defer arena.deinit();
+            const locals = [_]x64.Local{.{ .name = "bottom", .slot = if (win) n - 32 else n }};
+            const lines = [_]x64.Line{.{ .offset = 0, .line = 1 }};
+            const f = x64.Function{ .name = "boundary", .source = "boundary.bsl", .line = 1, .body = "\x31\xc0", .lines = &lines, .locals = &locals };
+            const frame = try f.layout(&arena, win);
+            try #expect(frame.stack == n and frame.prologue == frame.body_at);
+            if (n < 4096) {
+                try #expect(frame.alloc_end == 8 and frame.fp_end == 16);
+                continue;
+            }
+            // 两边循环的终点都是向下取整到完整页。尾数为零时不能额外访问下一页。
+            const disp = mem.read(i32, frame.code[8..].ptr, .little);
+            try #expect(disp == -((n - n % 4096) as i32));
+            if (win) {
+                try #expect(frame.fp_end == frame.prologue);
+                try #expect(frame.alloc_end == (if (n % 4096 == 0) 34 else 41));
+                try #expect(mem.read(u32, frame.code[frame.alloc_end - 4 ..].ptr, .little) == n);
+            } else {
+                try #expect(frame.fp_end == 4 and frame.prologue == frame.alloc_end);
+                try #expect(frame.prologue == (if (n % 4096 == 0) 27 else if (n % 4096 <= 127) 34 else 37));
+            }
+        }
+    }
 }
 
 test "目标文件写出：分支、调用、调试位置和展开表" {

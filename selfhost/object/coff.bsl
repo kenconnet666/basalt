@@ -50,16 +50,20 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     // rbp 仍作调试变量基址，不将无法表示的偏移塞进 FrameOffset。
     const fp = stack <= 240;
     const small = stack <= 128;
-    const slots: u8 = (if (fp) 1 else 0) + (if (small) 1 else 2) + 1;
+    const scaled = stack / 8 <= 0xffff;
+    const slots: u8 = (if (fp) 1 else 0) + (if (small) 1 else if (scaled) 2 else 3) + 1;
     var unwind = Bytes.init(&arena);
     try unwind.add(&.{ 1, layout.prologue, slots, if (fp) (stack as u8) | 5 else 0 });
     if (fp) try unwind.add(&.{ layout.prologue, 3 }); // SET_FPREG
     try unwind.byte(layout.alloc_end);
     if (small) {
         try unwind.byte((((stack / 8 - 1) as u8) << 4) | 2); // ALLOC_SMALL
-    } else {
+    } else if (scaled) {
         try unwind.byte(1); // ALLOC_LARGE，第二槽为分配的八字节单元数
         try unwind.word((stack / 8) as u16);
+    } else {
+        try unwind.byte(0x11); // ALLOC_LARGE，后两槽直接存字节数
+        try unwind.dword(stack);
     }
     try unwind.add(&.{ 1, 0x50 }); // PUSH_NONVOL rbp
     try unwind.pad(4);

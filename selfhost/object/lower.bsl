@@ -190,7 +190,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
             try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dest}/{fun.name}.{ext}"), bytes);
         }
     }
-    try #expect(count == (if (reject) 5 else 8));
+    try #expect(count == (if (reject) 5 else 10));
 }
 
 test "目标文件写出：从检查后的聚合函数生成双平台对象" {

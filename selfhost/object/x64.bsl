@@ -34,13 +34,15 @@ pub const Local = struct {
     }
 };
 
-// 单次栈调整不跨过保护页。更大的帧需要独立的逐页探测序列。
-pub const max_stack: u32 = 4080;
+// 两种 ABI 都按 4 KiB 页探测。写出阶段限制单帧 1 MiB，进程或线程的可用栈由宿主决定。
+const page: u32 = 4096;
+pub const max_stack: u32 = 1024 * 1024;
 pub const Range = struct { begin: u32, end: u32 };
 pub const Frame = struct {
     code: []const u8,
     stack: u32,
     alloc_end: u8,
+    fp_end: u8, // 帧指针生效处，Linux 的探测循环在此之后
     prologue: u8,
     epilogue_at: u32,
     body_at: u32,
@@ -68,7 +70,7 @@ pub const Function = struct {
     locals: []const Local = &.{},
     blocks: []const Block = &.{}, // 块的边界相对正文，布局后统一移到函数坐标
 
-    fn validate(self: *const Function, types: []const schema.Layout, extent: u32) Error!void {
+    fn validate(self: *const Function, types: []const schema.Layout, extent: u32, occupied: []u16) Error!void {
         if (self.result == .composite) {
             _ = try self.result.layout(types);
             const idx = self.result_local orelse return error.invalid_object;
@@ -83,7 +85,7 @@ pub const Function = struct {
             if (i != 0 and row.offset <= self.lines[i - 1].offset) return error.invalid_object;
         }
         // 按字节记录最后占用位置，避免把同一槽的不同宽度误判为互不相交。
-        var occupied = #zero([max_stack]u16);
+        for (occupied) |*last| last.* = 0;
         var local_seen = false;
         _ = Scopes.init(self.blocks, self.body.len) catch return error.invalid_object;
         var scope: u32 = 0;
@@ -153,15 +155,21 @@ pub const Function = struct {
             try abi.send_result(&result_code, self.locals[idx].slot, size.bytes, hidden);
         }
         const extent = (self.body.len as u32) + result_code.pos();
-        try self.validate(types, extent);
+        try self.validate(types, extent, try mem.alloc(arena.allocator(), u16, top));
         try out.byte(0x55); // push rbp
-        try adjust_stack(&out, n, false);
+        const early_fp = !windows and n >= page;
+        if (early_fp) try out.add(&.{ 0x48, 0x89, 0xe5 }); // mov rbp, rsp
+        var fp_end = out.pos() as u8;
+        if (n >= page) try probe_stack(&out, n, windows) else try adjust_stack(&out, n, false);
         const alloc_end = out.pos() as u8;
-        if (n <= 127) {
-            try out.add(&.{ 0x48, 0x8d, 0x6c, 0x24, n as u8 });
-        } else {
-            try out.add(&.{ 0x48, 0x8d, 0xac, 0x24 });
-            try out.dword(n);
+        if (!early_fp) {
+            if (n <= 127) {
+                try out.add(&.{ 0x48, 0x8d, 0x6c, 0x24, n as u8 });
+            } else {
+                try out.add(&.{ 0x48, 0x8d, 0xac, 0x24 });
+                try out.dword(n);
+            }
+            fp_end = out.pos() as u8;
         }
         const prologue = out.pos() as u8;
         if (cursor.hidden) |reg| try abi.save_hidden(&out, reg, hidden.?);
@@ -191,9 +199,40 @@ pub const Function = struct {
         try adjust_stack(&out, n, true);
         try out.add(&.{ 0x5d, 0xc3 }); // pop rbp；ret
         if (out.pos() > 65535) return error.invalid_object;
-        return .{ .code = out.data(), .stack = n, .alloc_end, .prologue, .epilogue_at, .body_at, .ranges, .blocks, .params, .types };
+        return .{ .code = out.data(), .stack = n, .alloc_end, .fp_end, .prologue, .epilogue_at, .body_at, .ranges, .blocks, .params, .types };
     }
 };
+
+// Windows 先用易失寄存器 r11 向下读，每页都触发一次必要的栈增长，最后一次性改变 rsp。
+// Linux 在循环前固定 rbp，逐页移动 rsp 并访问新栈顶。两边的参数寄存器都保持原值。
+fn probe_stack(out: *Bytes, n: u32, windows: bool) Error!void {
+    const rest = n % page;
+    if (windows) try out.add(&.{ 0x49, 0x89, 0xe3 }); // mov r11, rsp
+    try out.add(&.{ 0x48, 0x8d, 0x84, 0x24 }); // lea rax, [rsp - 完整页数 * 4096]
+    try out.dword(#bit_cast(u32, -((n - rest) as i32)));
+    const loop = out.pos();
+    if (windows) {
+        try out.add(&.{ 0x49, 0x81, 0xeb }); // sub r11, 4096
+        try out.dword(page);
+        try out.add(&.{ 0x41, 0x85, 0x03 }); // test [r11], eax
+        try out.add(&.{ 0x49, 0x39, 0xc3 }); // cmp r11, rax
+    } else {
+        try adjust_stack(out, page, false);
+        try out.add(&.{ 0x85, 0x04, 0x24 }); // test [rsp], eax
+        try out.add(&.{ 0x48, 0x39, 0xc4 }); // cmp rsp, rax
+    }
+    try out.jne_back(loop);
+    if (windows) {
+        if (rest != 0) {
+            try out.add(&.{ 0x41, 0x85, 0x83 }); // test [r11 - rest], eax
+            try out.dword(#bit_cast(u32, -(rest as i32)));
+        }
+        try adjust_stack(out, n, false);
+    } else if (rest != 0) {
+        try adjust_stack(out, rest, false);
+        try out.add(&.{ 0x85, 0x04, 0x24 });
+    }
+}
 
 fn adjust_stack(out: *Bytes, n: u32, release: bool) Error!void {
     try out.add(&.{ 0x48, if (n <= 127) 0x83 else 0x81, if (release) 0xc4 else 0xec });
@@ -255,6 +294,12 @@ pub const Bytes = struct {
         var b: [8]u8 = undefined;
         mem.write(u64, &b, v, .little);
         try self.add(&b);
+    }
+
+    pub fn jne_back(self: *Bytes, target: u32) Error!void {
+        const here = self.pos();
+        if (target > here or here - target > 126) return error.invalid_object;
+        try self.add(&.{ 0x75, (254 - (here - target)) as u8 });
     }
 
     pub fn set32(self: *Bytes, at: u32, v: u32) void {

@@ -91,9 +91,28 @@ fn chunk(left: u32) u32 {
     return if (left >= 8) 8 else if (left >= 4) 4 else if (left >= 2) 2 else 1;
 }
 
-// 每段只访问实际字节，末尾不足 8 字节也不覆盖相邻的局部变量。r10 不用作参数或返回寄存器。
+// mov reg, [base + r10 + offset] 或反方向。REX.X 固定选 r10，SIB 的倍率为 1。
+fn indexed(out: *Bytes, write: bool, reg: u8, base: u8, offset: i32) Error!void {
+    const rex: u8 = 0x4a | (if (reg >= 8) 4 else 0) | (if (base >= 8) 1 else 0);
+    try out.add(&.{ rex, if (write) 0x89 else 0x8b, 0x84 | ((reg & 7) << 3), 0x10 | (base & 7) });
+    try out.dword(#bit_cast(u32, offset));
+}
+
+// ABI 的源和目标互不重叠。大块按八字节倒序循环，剩余尾部与小对象一样只读写实际字节。
 fn copy(out: *Bytes, to: u8, dest: i32, from: u8, src: i32, size: u32) Error!void {
     var i: u32 = 0;
+    if (size >= 64) {
+        // 隐藏返回地址在 rax，栈上传入的间接指针在 r11。只用空闲的那一个搬数据。
+        const tmp = if (to == rax or from == rax) r11 else rax;
+        i = size & 0xfffffff8;
+        try out.add(&.{ 0x41, 0xba }); // mov r10d, i
+        try out.dword(i);
+        const loop = out.pos();
+        try out.add(&.{ 0x49, 0x83, 0xea, 8 }); // sub r10, 8，随后的 mov 保留零标志
+        try indexed(out, false, tmp, from, src);
+        try indexed(out, true, tmp, to, dest);
+        try out.jne_back(loop);
+    }
     while (i < size) {
         const width = chunk(size - i);
         try load(out, r10, from, src + i as i32, width, false);

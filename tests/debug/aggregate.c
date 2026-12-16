@@ -1,4 +1,4 @@
-// 同一调用方分别链接自研写出的八个对象和 LLVM 的一个对象。每次跨语言调用都检查实参顺序与返回值。
+// 同一调用方分别链接自研写出的十个对象和 LLVM 的一个对象。每次跨语言调用都检查实参顺序与返回值。
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -50,6 +50,31 @@ Large c_large(Large v, uint64_t k) {
     return v;
 }
 
+typedef struct { uint8_t bytes[16391]; } Pages;
+typedef struct { uint64_t words[32769]; } Deep;
+
+extern Pages abi_pages(Pages, uint64_t);
+extern uint64_t abi_deep(uint64_t);
+
+Pages c_pages(Pages input, uint64_t k) {
+    for (unsigned i = 0; i < sizeof input.bytes; ++i)
+        input.bytes[i] ^= (uint8_t)(k + i);
+    return input;
+}
+
+Deep c_make(uint64_t k) {
+    Deep value;
+    for (unsigned i = 0; i < 32769; ++i) value.words[i] = k ^ i;
+    return value;
+}
+
+uint64_t c_check(Deep value) {
+    const uint64_t k = value.words[0];
+    for (unsigned i = 0; i < 32769; ++i)
+        if (value.words[i] != (k ^ i)) return 0;
+    return value.words[32768];
+}
+
 static uint64_t state = UINT64_C(0x91842580ea175b1d);
 
 static uint64_t sample(void) {
@@ -87,6 +112,18 @@ int main(void) {
         Large lr = abi_large(l, k);
         for (unsigned i = 0; i < 40; ++i)
             if (lr.words[i] != (l.words[i] ^ (k + i))) return 8;
+    }
+    // 进入 abi_deep 时从前面的较小帧开始，让 Windows 实际增长已提交的栈。
+    if (abi_deep(7) != 32775) return 9;
+    Pages pages;
+    for (unsigned i = 0; i < sizeof pages.bytes; ++i) pages.bytes[i] = (uint8_t)(3*i + 1);
+    for (unsigned trial = 0; trial < 16; ++trial) {
+        uint64_t k = sample();
+        Pages result = abi_pages(pages, k);
+        for (unsigned i = 0; i < sizeof pages.bytes; ++i) {
+            if (pages.bytes[i] != (uint8_t)(3*i + 1)) return 10;
+            if (result.bytes[i] != (pages.bytes[i] ^ (uint8_t)(k+i))) return 11;
+        }
     }
     puts("aggregate ABI ok");
     return 0;
