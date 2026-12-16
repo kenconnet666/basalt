@@ -267,6 +267,15 @@ pub const Intr = enum {
 };
 pub const Intrinsic = struct { op: Intr, args: []*Expr };
 
+pub fn checked_op(op: Intr) ?BinOp {
+    return switch (op) {
+        .checked_add => .add,
+        .checked_sub => .sub,
+        .checked_mul => .mul,
+        else => null,
+    };
+}
+
 // #asm（syntax.md 第 19.3 节）：模板、约束串已经是 LLVM 的写法（$0、${1:w}；"=r,r,~{memory}"）；args 是输入，输出（有的话）是这个表达式的值
 pub const Asm = struct { template: []const u8, constraints: []const u8, args: []*Expr, side_effects: bool };
 

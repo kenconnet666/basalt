@@ -268,8 +268,12 @@ const Check = struct {
             },
             .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
             .expect => |hint| if (v.ty.data != .bool_ or try self.use(hint.cond, at) != v.ty) return error.type,
-            .invert => |id0| {
-                if (v.ty.data != .bool_ or try self.use(id0, at) != v.ty) return error.type;
+            .unary => |u| {
+                const ty = try self.use(u.operand, at);
+                if (ty != v.ty) return error.type;
+                if (u.op == .not) {
+                    if (ty.data != .bool_) return error.type;
+                } else if (!ir.integer(ty) or (u.op == .neg and !ty.data.int.is_signed)) return error.type;
             },
             .fn_ref => |f| {
                 const sig = ir.callback(v.ty) orelse return error.callback;
@@ -294,12 +298,22 @@ const Check = struct {
             .bind => |b| {
                 if (try self.use(b.value, at) != v.ty or b.local.ty != v.ty) return error.type;
             },
-            .add => |s| {
-                const ty = try self.use(s.lhs, at);
-                if (!ir.integer(ty) or try self.use(s.rhs, at) != ty) return error.type;
-                if (s.op == .checked) {
-                    if (v.ty.data != .optional or v.ty.data.optional != ty) return error.type;
-                } else if (v.ty != ty) return error.type;
+            .binary => |s| {
+                const lhs = try self.use(s.lhs, at);
+                const rhs = try self.use(s.rhs, at);
+                if (s.checked) {
+                    if (s.op != .add and s.op != .sub and s.op != .mul) return error.type;
+                    if (v.ty.data != .optional or v.ty.data.optional != lhs) return error.type;
+                } else if (v.ty != lhs) return error.type;
+                switch (s.op) {
+                    .shl, .shr, .shl_sat, .pow => {
+                        if (!ir.integer(lhs) or !ir.integer(rhs) or rhs.data.int.is_signed) return error.type;
+                    },
+                    .band, .bor, .bxor => {
+                        if (lhs != rhs or (!ir.integer(lhs) and lhs.data != .bool_)) return error.type;
+                    },
+                    else => if (!ir.integer(lhs) or lhs != rhs) return error.type,
+                }
             },
             .cmp => |c| {
                 const ty = try self.use(c.lhs, at);
@@ -362,7 +376,7 @@ test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用�
     const i = f.put(head, t, .{}, .param);
     const cond = f.put(head, tt.bool_t, .{}, .{ .cmp = .{ .op = .lt, .lhs = i, .rhs = n } });
     const one = f.put(body, t, .{}, .{ .int = 1 });
-    const next = f.put(body, t, .{}, .{ .add = .{ .op = .plain, .lhs = i, .rhs = one } });
+    const next = f.put(body, t, .{}, .{ .binary = .{ .op = .add, .lhs = i, .rhs = one } });
     f.finish(entry, .{}, .{ .jump = .{ .target = head, .args = &.{zero} } });
     f.finish(head, .{}, .{ .branch = .{ .cond, .yes = .{ .target = body }, .no = .{ .target = exit } } });
     f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{next} } });
@@ -377,9 +391,9 @@ test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用�
     f.finish(exit, .{}, .open);
     try #expect_error(error.unterminated, verify(&f));
     f.finish(exit, .{}, .{ .ret = i });
-    f.values.items[next].op.add.rhs = next;
+    f.values.items[next].op.binary.rhs = next;
     try #expect_error(error.before_definition, verify(&f));
-    f.values.items[next].op.add.rhs = one;
+    f.values.items[next].op.binary.rhs = one;
     f.values.items[one].ty = tt.int_t(32, false, false);
     try #expect_error(error.type, verify(&f));
     f.values.items[one].ty = t;
@@ -409,21 +423,21 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
     const entry = f.block();
     const arg = f.put(entry, t, .{}, .param);
     const lit = f.put(entry, t, .{}, .{ .int = -128 });
-    const sum = f.put(entry, f.ret, .{}, .{ .add = .{ .op = .checked, .lhs = arg, .rhs = lit } });
+    const sum = f.put(entry, f.ret, .{}, .{ .binary = .{ .op = .add, .checked = true, .lhs = arg, .rhs = lit } });
     f.finish(entry, .{}, .{ .ret = sum });
     _ = try verify(&f);
     f.values.items[sum].ty = t;
     try #expect_error(error.type, verify(&f));
     f.values.items[sum].ty = f.ret;
-    f.values.items[sum].op.add.op = .wrap;
+    f.values.items[sum].op.binary.op = .add_wrap;
     try #expect_error(error.type, verify(&f));
-    f.values.items[sum].op.add.op = .checked;
+    f.values.items[sum].op.binary.op = .add;
     f.values.items[lit].op.int = 128;
     try #expect_error(error.range, verify(&f));
     f.values.items[lit].op.int = 127;
-    f.values.items[sum].op.add.lhs = 100;
+    f.values.items[sum].op.binary.lhs = 100;
     try #expect_error(error.operand, verify(&f));
-    f.values.items[sum].op.add.lhs = arg;
+    f.values.items[sum].op.binary.lhs = arg;
     f.values.items[arg].ty = tt.int_t(8, false, false);
     try #expect_error(error.signature, verify(&f));
     f.blocks.items[entry].body.push(f.a, sum).!;
@@ -570,4 +584,34 @@ test "BIR：全局地址不能跨过只读限制，字符串常量不能当成�
     try #expect_error(error.type, verify(&f));
     f.values.items[bytes].ty = tt.slice(t, true);
     _ = try verify(&f);
+}
+
+test "BIR：位数和指数允许更宽的无符号数，普通运算保持两边类型一致" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const t = tt.int_t(7, true, false);
+    const u = tt.int_t(32, false, false);
+    var f = Function{ .a = arena.allocator(), .name = "shift", .args = &.{ t, u }, .ret = t };
+    const entry = f.block();
+    const x = f.put(entry, t, .{}, .param);
+    const amount = f.put(entry, u, .{}, .param);
+    const out = f.put(entry, t, .{}, .{ .binary = .{ .op = .shl, .lhs = x, .rhs = amount } });
+    f.finish(entry, .{}, .{ .ret = out });
+    const bin = &f.values.items[out].op.binary;
+    for ([_]hir.BinOp{ .shl, .shr, .shl_sat, .pow }) |op| {
+        bin.op = op;
+        bin.rhs = amount;
+        _ = try verify(&f);
+        bin.rhs = x;
+        try #expect_error(error.type, verify(&f));
+    }
+    bin.op = .mul;
+    _ = try verify(&f);
+    bin.rhs = amount;
+    try #expect_error(error.type, verify(&f));
+    f.values.items[out].op = .{ .unary = .{ .op = .not, .operand = x } };
+    try #expect_error(error.type, verify(&f));
 }

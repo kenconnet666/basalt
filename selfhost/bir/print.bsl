@@ -84,9 +84,9 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .layout => |s| w.print($"{if (s.align) "align_of" else "size_of"} {types.type_name(f.a, s.of)}").!,
                 .int => |x| w.print($"const {x}").!,
                 .bool_ => |x| w.print($"const {x}").!,
-                .add => |s| w.print($"add.{#tag_name(s.op)} %{s.lhs}, %{s.rhs}").!,
+                .binary => |bin| w.print($"{bin.name()} %{bin.lhs}, %{bin.rhs}").!,
                 .cmp => |c| w.print($"cmp.{#tag_name(c.op)} %{c.lhs}, %{c.rhs}").!,
-                .invert => |id0| w.print($"not %{id0}").!,
+                .unary => |u| w.print($"{#tag_name(u.op)} %{u.operand}").!,
                 .fn_ref => |fn_| w.print($"fn_ref {fn_.symbol}").!,
                 .call => |c| {
                     switch (c.target) {

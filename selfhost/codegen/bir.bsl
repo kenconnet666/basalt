@@ -202,22 +202,14 @@ const Output = struct {
             .layout => |s| return exprs.layout_value(e, s),
             .int => |x| return .{ .a = e.int_const(e.value_type(v.ty), x) },
             .bool_ => |x| return .{ .a = e.bool_const(x) },
-            .invert => |id| return .{ .a = e.api.build_not(e.b, self.values[id].a, "") },
+            .unary => |u| return .{ .a = exprs.unary(e, u.op, v.ty, self.values[u.operand].a.?, v.span) },
             .fn_ref => |f| return .{ .a = cabi.c_fn_ptr(e, f, ir.callback(v.ty).?) },
             .call => |c| return self.call(c),
-            .add => |s| {
+            .binary => |s| {
                 const lhs = self.values[s.lhs].a.?;
                 const rhs = self.values[s.rhs].a.?;
-                const op: hir.BinOp = switch (s.op) {
-                    .plain => .add,
-                    .wrap => .add_wrap,
-                    .sat => .add_sat,
-                    .checked => {
-                        const name = if (v.ty.data.optional.data.int.is_signed) "llvm.sadd.with.overflow" else "llvm.uadd.with.overflow";
-                        return intrinsics.checked_result(e, v.ty, name, lhs, rhs);
-                    },
-                };
-                return .{ .a = exprs.binop(e, op, v.ty, lhs, rhs, v.ty, v.span) };
+                if (s.checked) return intrinsics.checked_result(e, v.ty, s.op, lhs, rhs);
+                return .{ .a = exprs.binop(e, s.op, v.ty, lhs, rhs, self.f.values.items[s.rhs].ty, v.span) };
             },
             .cmp => |c| {
                 const ty = self.f.values.items[c.lhs].ty;

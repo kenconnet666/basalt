@@ -7,14 +7,36 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 3;
+pub const cache_version: u32 = 4;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
 pub const Target = union(enum) { direct: *hir.Function, indirect: Id };
 pub const Call = struct { target: Target, sig: *Type, args: []const Id };
-pub const Add = enum { plain, wrap, sat, checked };
-pub const Sum = struct { op: Add, lhs: Id, rhs: Id };
+// 普通、回绕、饱和沿用 HIR 运算符。只有三个检查内建产生 ?T。
+pub const Binary = struct {
+    op: hir.BinOp,
+    lhs: Id,
+    rhs: Id,
+    checked: bool = false,
+
+    pub fn name(self: Binary) []const u8 {
+        return switch (self.op) {
+            .add => if (self.checked) "add.checked" else "add.plain",
+            .sub => if (self.checked) "sub.checked" else "sub.plain",
+            .mul => if (self.checked) "mul.checked" else "mul.plain",
+            .add_wrap => "add.wrap",
+            .sub_wrap => "sub.wrap",
+            .mul_wrap => "mul.wrap",
+            .add_sat => "add.sat",
+            .sub_sat => "sub.sat",
+            .mul_sat => "mul.sat",
+            .shl_sat => "shl.sat",
+            else => #tag_name(self.op),
+        };
+    }
+};
+pub const Unary = struct { op: hir.UnOp, operand: Id };
 pub const Compare = struct { op: hir.CmpOp, lhs: Id, rhs: Id };
 // 记录源变量的位置变化，供调试器使用。计算仍只读 SSA 值。
 pub const Bind = struct { local: *hir.Local, value: Id, initial: bool, calls: bool = false };
@@ -60,8 +82,8 @@ pub const Op = union(enum) {
     payload: Id,
     trace: bool,
     expect: struct { cond: Id, likely: bool },
-    add: Sum,
-    invert: Id,
+    binary: Binary,
+    unary: Unary,
     fn_ref: *hir.Function,
     call: Call,
     cmp: Compare,

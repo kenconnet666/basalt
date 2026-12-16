@@ -49,9 +49,9 @@ def check_ir(path, release):
 def trace(output):
     functions = re.findall(r"^bir fn integers\.(\w+) ", output, re.M)
     expected = {"plain", "unsigned_plain", "wrapped", "saturated", "checked",
-                "unsigned_checked", "unsigned_sat", "accumulate", "early"}
+                "unsigned_checked", "unsigned_sat", "accumulate", "early", "product"}
     require(set(functions) == expected and len(functions) == len(expected), output)
-    for needle in ("llvm fn integers.fallback (operation)", "llvm fn integers.main (",
+    for needle in ("mul.plain ", "llvm fn integers.main (",
                    "add.plain ", "add.wrap ", "add.sat ", "add.checked ", "branch ", "jump "):
         require(needle in output, output)
     return output[output.index("bir fn integers."):output.index("llvm fn integers.main")]
@@ -91,7 +91,7 @@ def check(compiler, root, release):
                 panic = run(exe, *(["overflow"] * count), code=101)
                 require("panic: integer overflow" in panic and f"integers.bsl:{line}\n" in panic, panic)
     require(results[0] == results[1], f"{mode}: paths disagree")
-    print(f"BIR {mode}: 9 functions, 129 loop cases, direct and BIR outputs agree")
+    print(f"BIR {mode}: 10 functions, 129 loop cases, direct and BIR outputs agree")
     return diagnostic
 
 
@@ -115,7 +115,7 @@ def check_calls(compiler, root, release):
                           "bir fn bir_apply -> i8", "call %0(", "fn_ref bir_calls.main.narrow",
                           "call through_c(", "bir fn bir_tail -> []u32", "call through_view(",
                           "bir fn bir_calls.main.view -> []u32", "call mathx.uses_geo(", "bir fn mathx.value ->",
-                          "bir fn mathx.uses_geo ->", "call geo.area(", "llvm fn geo.area (operation)"):
+                          "bir fn mathx.uses_geo ->", "call geo.area(", "bir fn geo.area -> u32"):
                 require(token in log, token)
             # 各模块的日志由主线程按固定次序汇总，不能被其他模块插到半行中间。
             require(log == run(*cmd, "--jobs=1"), "parallel and serial BIR output differs")
@@ -132,6 +132,40 @@ def check_calls(compiler, root, release):
             require("local base:" not in stop, stop)
     require(results == ["calls 42 -91\n"] * 2, results)
     print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
+
+
+def check_arithmetic(compiler, root, release):
+    source = SOURCE.with_name("arithmetic.bsl")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"arithmetic-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn arithmetic\.(\w+) ", log, re.M))
+            require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in ("sub.wrap", "sub.sat", "sub.checked", "mul.wrap", "mul.sat", "mul.checked",
+                          "div", "rem", "shl", "shr", "shl.sat", "pow", "neg", "neg_wrap", "bnot", "bxor"):
+                require(f" = {token} " in log, token)
+        value = run(exe)
+        require(value == "arithmetic ok\n", value)
+        failures = [(2, "division by zero", "return x / y;")]
+        if release:
+            # 128 % 7 = 2，256 % 7 = 4。先截到 7 位会让两个移位量都变为零。
+            value = run(exe, "wide")
+            require(value == "arithmetic ok\nwide 4 -4\n", value)
+        else:
+            failures.extend([(1, "shift amount is too large", "return x << amount;"),
+                             (3, "integer overflow", "return x * y;"),
+                             (4, "integer overflow", "return -x;")])
+        for count, reason, stmt in failures:
+            line = next(i for i, t in enumerate(lines, 1) if t.strip() == stmt)
+            panic = run(exe, *(["x"] * count), code=101)
+            require(f"panic: {reason}" in panic and f"arithmetic.bsl:{line}\n" in panic, panic)
+    print(f"BIR {mode}: {len(expected)} arithmetic functions and boundary checks agree")
 
 
 def check_storage(compiler, root, release):
@@ -298,6 +332,7 @@ if __name__ == "__main__":
         release = check(sys.argv[1], Path(tmp), True)
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
+            check_arithmetic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
             check_memory(sys.argv[1], Path(tmp), optimized)

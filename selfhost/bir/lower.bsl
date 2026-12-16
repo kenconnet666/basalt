@@ -8,15 +8,6 @@ import ..sema.checker.{Span};
 import .ir;
 import .ir.{Id};
 
-fn addition(op: hir.BinOp) !ir.Add {
-    return switch (op) {
-        .add => .plain,
-        .add_wrap => .wrap,
-        .add_sat => .sat,
-        else => return error.operation,
-    };
-}
-
 const Binding = struct { local: *hir.Local, id: Id };
 const Builder = struct {
     f: *ir.Function,
@@ -167,7 +158,10 @@ const Builder = struct {
             .bool_ => |b| .{ .bool_ = b },
             .logical => |l| return self.choose(x, l.lhs, if (l.is_and) l.rhs else null, if (l.is_and) null else l.rhs),
             .if_expr => |c| return self.choose(x, c.cond, c.then, c.otherwise),
-            .unary => |u| if (u.op == .not) .{ .invert = try self.expr(u.operand) } else return error.unary,
+            .unary => |u| blk: {
+                if (x.ty.data != .bool_ and !ir.integer(x.ty)) return error.unary;
+                break :blk .{ .unary = .{ .op = u.op, .operand = try self.expr(u.operand) } };
+            },
             .fn_ref => |f| blk: {
                 if (f.variadic or ir.callback(x.ty) == null or ir.callback(x.ty).? != f.ty.?) return error.callback;
                 break :blk .{ .fn_ref = f };
@@ -184,7 +178,11 @@ const Builder = struct {
                 const id = try self.expr(c.callee);
                 break :blk .{ .call = .{ .target = .{ .indirect = id }, .sig, .args = try self.arguments(c.args) } };
             },
-            .binary => |b| if (!ir.integer(x.ty)) return error.operation else .{ .add = .{ .op = try addition(b.op), .lhs = try self.expr(b.lhs), .rhs = try self.expr(b.rhs) } },
+            .binary => |b| blk: {
+                if (!ir.integer(x.ty) and x.ty.data != .bool_) return error.operation;
+                const lhs = try self.expr(b.lhs);
+                break :blk .{ .binary = .{ .op = b.op, .lhs, .rhs = try self.expr(b.rhs) } };
+            },
             .compare => |c| blk: {
                 if (!ir.comparable(c.lhs.ty, c.op) or c.lhs.ty != c.rhs.ty) return error.comparison;
                 break :blk .{ .cmp = .{ .op = c.op, .lhs = try self.expr(c.lhs), .rhs = try self.expr(c.rhs) } };
@@ -193,8 +191,9 @@ const Builder = struct {
                 if (i.op == .expect and i.args.len == 2 and i.args[1].data == .bool_) {
                     break :blk .{ .expect = .{ .cond = try self.expr(i.args[0]), .likely = i.args[1].data.bool_ } };
                 }
-                if (i.op != .checked_add) return error.intrinsic;
-                break :blk .{ .add = .{ .op = .checked, .lhs = try self.expr(i.args[0]), .rhs = try self.expr(i.args[1]) } };
+                const op = hir.checked_op(i.op) orelse return error.intrinsic;
+                const lhs = try self.expr(i.args[0]);
+                break :blk .{ .binary = .{ .op, .lhs, .rhs = try self.expr(i.args[1]), .checked = true } };
             },
             else => return error.expression,
         };
@@ -337,12 +336,12 @@ const Builder = struct {
                 self.bind(try self.find(x.lhs.data.local), rhs, false, false, s.span);
             },
             .compound_assign => |x| {
-                if (!ir.integer(x.lhs.ty)) return error.operation;
+                if (!ir.integer(x.lhs.ty) and x.lhs.ty.data != .bool_) return error.operation;
                 const local = x.lhs.data == .local;
                 const dst = if (local) (try self.find(x.lhs.data.local)).id else try self.address(x.lhs);
                 const lhs = if (local) dst else self.f.put(self.bb, x.lhs.ty, x.lhs.span, .{ .load = dst });
-                const sum = ir.Sum{ .op = try addition(x.op), .lhs, .rhs = try self.expr(x.rhs) };
-                const value = self.f.put(self.bb, x.lhs.ty, s.span, .{ .add = sum });
+                const operation = ir.Binary{ .op = x.op, .lhs, .rhs = try self.expr(x.rhs) };
+                const value = self.f.put(self.bb, x.lhs.ty, s.span, .{ .binary = operation });
                 if (local) self.bind(try self.find(x.lhs.data.local), value, false, false, s.span) else self.write(dst, value, s.span);
             },
             else => return error.statement,

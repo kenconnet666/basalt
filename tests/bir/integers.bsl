@@ -59,7 +59,7 @@ fn early(a: i32, b: i32) i32 {
 }
 
 @inline(.never)
-fn fallback(a: i32, b: i32) i32 {
+fn product(a: i32, b: i32) i32 {
     return a * b;
 }
 
@@ -84,7 +84,7 @@ pub fn main() !void {
     while (n < 128) : (n += 1) {
         if (accumulate(n) != reference.total(n)) return error.loop;
     }
-    io.println($"flow {accumulate(b + 4)} {early(-1,b)} {early(b,b)} {early(2,b)} {fallback(3,b)}");
+    io.println($"flow {accumulate(b + 4)} {early(-1,b)} {early(b,b)} {early(2,b)} {product(3,b)}");
     if (b == 3) io.println($"overflow {unsigned_plain(u,inc)}");
     if (b == 2) io.println($"overflow {plain(a,b)}");
 }

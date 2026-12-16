@@ -32,14 +32,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     const sg = t0 != null and signed_int(t0.?);
     const a0 = if (v.len > 0) v[0].a else null;
     switch (it.op) {
-        .checked_add, .checked_sub, .checked_mul => {
-            const name = switch (it.op) {
-                .checked_add => if (sg) "llvm.sadd.with.overflow" else "llvm.uadd.with.overflow",
-                .checked_sub => if (sg) "llvm.ssub.with.overflow" else "llvm.usub.with.overflow",
-                else => if (sg) "llvm.smul.with.overflow" else "llvm.umul.with.overflow",
-            };
-            return checked_result(e, x.ty, name, a0.?, v[1].a.?);
-        },
+        .checked_add, .checked_sub, .checked_mul => return checked_result(e, x.ty, hir.checked_op(it.op).?, a0.?, v[1].a.?),
         .mul_fix, .div_fix, .mul_fix_sat => { // 定点：向下取整（同 LLVM 在 x86-64 上的展开）；debug 档用两倍宽的整数查溢出、除以 0
             const ty = api.type_of(a0);
             const scale: u32 = #trunc(u32, it.args[2].data.int);
@@ -326,7 +319,14 @@ fn unary(e: *Emitter, name: []const u8, a: *llvm.Value) Val {
     return .{ .a = e.fp(e.call_intrinsic(name, &.{e.api.type_of(a)}, &.{a})) };
 }
 
-pub fn checked_result(e: *Emitter, ty: *Type, name: []const u8, lhs: *llvm.Value, rhs: *llvm.Value) Val {
+pub fn checked_result(e: *Emitter, ty: *Type, op: hir.BinOp, lhs: *llvm.Value, rhs: *llvm.Value) Val {
+    const sg = signed_int(types.scalar_of(ty.data.optional));
+    const name = switch (op) {
+        .add => if (sg) "llvm.sadd.with.overflow" else "llvm.uadd.with.overflow",
+        .sub => if (sg) "llvm.ssub.with.overflow" else "llvm.usub.with.overflow",
+        .mul => if (sg) "llvm.smul.with.overflow" else "llvm.umul.with.overflow",
+        else => unreachable,
+    };
     const api = e.api;
     const r = e.call_intrinsic(name, &.{api.type_of(lhs)}, &.{ lhs, rhs });
     return optional(e, ty, api.build_extract_value(e.b, r, 0, ""), api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""));
