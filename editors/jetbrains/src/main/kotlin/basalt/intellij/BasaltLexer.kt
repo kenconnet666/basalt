@@ -69,7 +69,7 @@ object BasaltTokens {
     )
 
     /** 只在修饰的位置出现的上下文关键字（noalias 参数、asm、switch 分支的守卫 where）：同名的普通名字很少，照关键字着色 */
-    val MODIFIER_WORDS: Set<String> = setOf("noalias", "asm", "where", "is", "in", "not")
+    val MODIFIER_WORDS: Set<String> = setOf("noalias", "asm", "where")
 
     private val PRIMITIVES = setOf(
         "isize", "usize", "f16", "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "bool", "void", "noreturn", "type",
