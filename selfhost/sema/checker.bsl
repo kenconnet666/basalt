@@ -504,7 +504,7 @@ pub const World = struct {
         self.errors = m.errors;
     }
 
-    // first 以后重复的（同一个编号、位置、说法）只留第一条（inline for 每遍都报的同一个错）
+    // first 以后重复的（同一个编号、位置、说法）只留第一条（反射循环 每遍都报的同一个错）
     pub fn dedupe(self: *World, first: usize) void {
         var kept: usize = first;
         var i: usize = first;

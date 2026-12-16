@@ -3,10 +3,10 @@
 
     var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
     defer pool.deinit();
-    try tasks.group(&pool) |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
+    try tasks.group(&pool, |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
         const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });   // 函数 + 参数元组，参数拷进去
         lv.mesh = try mesh.wait();
-    };
+    });
     tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
         for (r.start..r.end) |i| pixels[i] = shade(i);
     });
@@ -499,14 +499,13 @@ pub const Group = struct {
     }
 };
 
-// 任务组：块里起的任务在块结束时全部做完；块里 try 出错时取消还没开始的、等在跑的跑完，再把错误交出去
-//（块是贴进来的：块里的 try 跳出这个 inline fn、跑它的 errdefer；块里的 return 也经过 defer 等完）；
+// 任务组等到所有任务结束。回调返回错误时先取消尚未开始的任务，再等待并交回错误。
 // 有任务返回了错误、没人 wait 它时交出 error.task_failed。在任务里起的组以那个任务的组为父
-pub inline fn group(pool: *Pool, body: Fn(*Group) void) !void {
+pub fn group(pool: *Pool, body: Fn(*Group) !void) !void {
     var g = Group{ .pool, .parent = current_group };
     defer g.wait();
     errdefer g.cancel();
-    body(&g);
+    try body(&g);
     g.wait();
     if (g.unobserved) return error.task_failed;
 }
@@ -537,7 +536,7 @@ const Chunk = struct {
 };
 
 // 把 [0, n) 切块并行跑 body（切块放进队列，空了的线程去偷）；全部做完才返回，等的时候调用的线程也干活。
-// body 写在括号里的 lambda（要交给别的线程，不能是贴进来的尾随块）：它的上下文在调用方的栈上，这里等全部做完才返回，没问题
+// body 写在括号里的 lambda（要交给别的线程，不能是贴进来的回调）：它的上下文在调用方的栈上，这里等全部做完才返回，没问题
 pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) void) void {
     const threads = pool.workers.len + 1;
     const step = #max(opts.min_range, n.div_ceil(threads * 4)); // 每个线程大约四块，偷起来均匀

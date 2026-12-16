@@ -19,7 +19,7 @@
   - 要分配内存的显式收 `Allocator`，要等 IO 的显式收 `Io`（Zig 0.17 的 `std.Io` 同样的做法），没有全局的隐式状态；
   - 要释放的有 `deinit`，用的地方紧跟着写 `defer x.deinit(…)`；出错返回错误值；
   - 底层 C 的类型不直接露出来（包一层结构体），要的时候 `.raw` 能拿到，好接别的 C 库；
-  - 小函数写成 `inline fn`：展开后生成的 C 就是对底层的直接调用，好猜、没有额外开销。
+  - 普通函数由优化器决定是否内联，底层指令包装可单独标注 `@inline(.always)`。
 
 ### 0.1 所有模块共同的边界规则
 
@@ -206,7 +206,7 @@ try levels.publish(a, new_table);         // 换新版本；旧的过了静止�
 ```
 
 ```c
-/* Mutex 的 lock 是 inline fn：快路径直接展开在调用处 */
+/* Mutex 的 lock 快路径 */
 uint32_t e1 = 0;
 if (!atomic_compare_exchange_weak_explicit(&m->state, &e1, 1, memory_order_acquire, memory_order_relaxed))
     std_sync_Mutex_lock_slow(m);          /* 自旋几次，再 WaitOnAddress / futex 睡 */
@@ -311,12 +311,12 @@ var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 
 defer pool.deinit();
 
 // 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
-try tasks.group(&pool) |g| {
-    const mesh = g.spawn(load_mesh, .{ a, "level.mesh" });     // 函数 + 参数元组，参数拷进组里
-    const tex  = g.spawn(load_texture, .{ a, "level.png" });
-    lv.mesh = try mesh.wait();                                // await 是协程的关键字，Future 取结果叫 wait（第六批改的）
-    lv.tex  = try tex.wait();
-};
+try tasks.group(&pool, |g| {
+    const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });     // 函数 + 参数元组，参数拷进组里
+    const tex  = try g.spawn(load_texture, .{ a, "level.png" });
+    lv.mesh = try mesh.wait();
+    lv.tex = try tex.wait();
+});
 
 // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
 try tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
@@ -336,7 +336,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
-- `group` 的块是贴进来的尾随块（块里的 `try` 带着错误跳出、先取消组）；`parallel_for` 的体要交给别的线程，写括号里的 lambda。
+- `group` 接收 `Fn(*Group) !void`。回调中的 `try` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
 - `parallel_reduce(pool, n, opts, init, |r, acc| { … }, |acc, part| { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
 - 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
@@ -613,10 +613,10 @@ case std_io_Select_app_anon_3_idle: return 0;
 语言给 `#Vector(N, T)` 和内建（`#load`、`#shuffle`、`#reduce_add`、`#min`……），写法和生成的 C 见 [syntax.md](syntax.md) 第 6.2 节。`std.core.simd` 在那上面提供：
 
 ```zig
-// 按向量宽度切循环、自动处理尾部（同 Mojo 的 vectorize）：尾随块贴进去，先按 8 个一批、再一个一个
-simd.each(8, xs, ys) |x, y| {
+// 按向量宽度分批，尾部逐个处理。回调按每批实际的参数类型特化。
+simd.each(8, xs, ys, |x, y| {
     y.* = x.* * a + y.*;
-}
+});
 ```
 
 - 默认目标 x86-64-v3（AVX2、FMA、BMI2，即 Broadwell，用户定的基线）；简单的循环交给 clang `-O2` 自动向量化。
@@ -773,7 +773,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
 | `#Atomic(T)` 和 `#atomic_*` | 第 19 节 |
 | SIMD 的内建 | 第 6.2 节 |
 | 声明字面量 `.ms(16)` | 第 5.4 节 |
-| 尾随块前面的参数也能有默认值 | 第 4 节 |
+| 回调后的参数可有默认值 | 第 4 节 |
 | 错误返回追踪（debug 档） | 第 10.2 节 |
 | 编译器认的属性、位域 `@bits` | 第 4.1 节 |
 | `unreachable`、`noreturn`、`#likely` / `#unlikely`、`#src()` | 第 4、11 节 |

@@ -2,7 +2,7 @@
 给 LSP 的索引（同 C++ 版的 CodeIndex，compiler/sema/check/index.cpp）：Options.index 给了时检查顺手记，不开不花钱。
 - 表达式的类型（悬停）；名字用到的地方 → 声明的地方，带种类（语义着色）和悬停的说明（找引用、跳转、改名）；
 - 声明（名字着色：没用到的也着色）；行内提示（没写类型的 const / var 推出来的类型）。
-泛型实例、贴进来的 inline fn 里同一处代码会记几次：查的时候取第一个、去重。查（悬停、跳转……）在 commands/queries.bsl。
+泛型实例、贴进来的 fn 里同一处代码会记几次：查的时候取第一个、去重。查（悬停、跳转……）在 commands/queries.bsl。
 *//
 
 import std.core.mem;
@@ -363,7 +363,7 @@ pub fn index_builtin(c: *Checker, use: Span, detail: []const u8, kind: SymbolKin
 // import builtin 和 builtin.x 的悬停
 pub const builtin_detail = "module builtin: the target and the build's settings, known at compile time (arch, libc, os, endian, mode, is_test, sanitize, profile; the types Src, Os, Mode, Sanitize)";
 
-// 贴进来的调用（收 fmt.Interp 的 inline fn、带尾随块的……：calls.bsl 的 paste_call）：HIR 里留下的是贴进来的体、没有调用，
+// 贴进来的调用（收 fmt.Interp 的 fn、带回调的……：calls.bsl 的 paste_call）：HIR 里留下的是贴进来的体、没有调用，
 // 被调的名字在这里记进索引 → 它的声明（着色、跳转、引用；io.println、fmt.alloc_print 这些以前没有）
 pub fn index_fn_use(c: *Checker, use: Span, f: *hir.Function) void {
     const ix = c.w.opts.index orelse return;

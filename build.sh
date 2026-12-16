@@ -33,7 +33,7 @@ if [ ! -x "$seed" ]; then # 没有种子：下载 tools/seed.txt 写的那版（
 fi
 # 种子和第一级的运行时、std 照仓库的（BASALT_STD 是给还不认 BASALT_HOME 找 std 的旧种子的）
 export BASALT_HOME="$PWD" BASALT_STD="$PWD/std/core"
-"$seed" build selfhost/main.bsl --release -o "build/$preset/basalt-stage1"
+cmake "-DSEED=$seed" "-DOUT=build/$preset/basalt-stage1" -P tools/seed_stage.cmake
 step "build basalt (stage 1, by the seed)"
 # 编译器本体 basalt-core 和小客户端 basalt（一次性的命令交给常驻的 basalt-core，docs/daemon.md 第 1.3 节）
 use_pgo=()

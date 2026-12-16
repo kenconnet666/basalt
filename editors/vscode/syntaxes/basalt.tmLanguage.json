@@ -238,14 +238,14 @@
         { "name": "keyword.control.flow.basalt", "match": "\\b(?:break|continue|return|yield|async|await|unreachable)\\b" },
         { "name": "keyword.control.import.basalt", "match": "\\bimport\\b" },
         { "name": "keyword.control.exception.basalt", "match": "\\b(?:try|catch|defer|errdefer)\\b" },
-        { "name": "keyword.operator.word.basalt", "match": "\\b(?:and|or|orelse|as)\\b" },
+        { "name": "keyword.operator.word.basalt", "match": "\\b(?:and|or|orelse|as|in|not|is)\\b" },
         { "name": "storage.type.function.basalt", "match": "\\bfn\\b" },
         { "name": "storage.type.basalt", "match": "\\b(?:const|var|struct|enum|union|error|opaque|interface|distinct)\\b" },
-        { "name": "storage.modifier.basalt", "match": "\\b(?:pub|extern|export|threadlocal|volatile|inline|noinline|noalias|comptime|where|asm)\\b" },
+        { "name": "storage.modifier.basalt", "match": "\\b(?:pub|extern|export|threadlocal|volatile|noalias|comptime|where|asm)\\b" },
         { "name": "constant.language.boolean.basalt", "match": "\\b(?:true|false)\\b" },
         { "name": "constant.language.basalt", "match": "\\b(?:null|undefined)\\b" },
         { "name": "support.type.builtin.basalt", "match": "\\bSelf\\b" },
-        { "name": "keyword.other.test.basalt", "match": "\\b(?:test|bench|fuzz)\\b(?=\\s*\")|\\btest\\b(?=\\s+(?:const|var|fn|inline|noinline|threadlocal)\\b)" },
+        { "name": "keyword.other.test.basalt", "match": "\\b(?:test|bench|fuzz)\\b(?=\\s*\")|\\btest\\b(?=\\s+(?:const|var|fn|threadlocal)\\b)" },
         { "name": "keyword.operator.word.basalt", "match": "\\boperator\\b(?=\\s*(?:\\(\\)|\\[\\]|[-+*/=!<>.~|∘⊗⊕⊙×⋅∪∩∈∉⊂⊆⊃⊇≈≡]))" }
       ]
     },

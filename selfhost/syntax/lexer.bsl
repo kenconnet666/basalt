@@ -33,7 +33,7 @@ pub const Tok = enum(u8) {
     u_compose, u_otimes, u_oplus, u_odot, u_times, u_cdot, u_cup, u_cap,
     u_in, u_notin, u_subset, u_subseteq, u_supset, u_supseteq, u_approx, u_equiv,
     kw_and, kw_as, kw_async, kw_await, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_defer, kw_distinct,
-    kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import, kw_inline,
+    kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import,
     kw_interface, kw_null, kw_opaque, kw_or, kw_orelse, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
     kw_threadlocal, kw_true, kw_try, kw_undefined, kw_union, kw_unreachable, kw_var, kw_volatile, kw_while, kw_yield,
     kw_is, // 只在比较位置由解析器识别
@@ -41,7 +41,7 @@ pub const Tok = enum(u8) {
 
 pub const Token = struct {
     kind: Tok = .eof,
-    newline_before: bool = false, // 和前一个记号之间有换行（尾随块要同行、下一行开头的 ( [ 不接上一行）
+    newline_before: bool = false, // 和前一个记号之间有换行（回调要同行、下一行开头的 ( [ 不接上一行）
     begin: u32 = 0,
     end: u32 = 0,
 };
@@ -107,7 +107,7 @@ pub const keywords = [_]Keyword{
     .{ .text = "extern", .kind = .kw_extern },       .{ .text = "false", .kind = .kw_false },
     .{ .text = "fn", .kind = .kw_fn },               .{ .text = "for", .kind = .kw_for },
     .{ .text = "if", .kind = .kw_if },               .{ .text = "import", .kind = .kw_import },
-    .{ .text = "inline", .kind = .kw_inline },       .{ .text = "interface", .kind = .kw_interface },
+    .{ .text = "interface", .kind = .kw_interface },
     .{ .text = "null", .kind = .kw_null },           .{ .text = "opaque", .kind = .kw_opaque },
     .{ .text = "or", .kind = .kw_or },               .{ .text = "orelse", .kind = .kw_orelse },
     .{ .text = "pub", .kind = .kw_pub },             .{ .text = "return", .kind = .kw_return },

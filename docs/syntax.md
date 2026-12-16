@@ -303,7 +303,7 @@ float h = size.h;
 - 只解构结构体的具名字段；没写的字段不管。`..rest`（剩下的字段成一个新类型）要在解构的地方造类型，不做；真要那个类型，写类型函数 `Omit(T, …)`（第 16.2 节）。
 - 位置元组按位置解构：`const .{ n, name } = pair;`（不带点，第 5.3 节）。
 - 可以套：`const .{ .pos = .{ .x, .y }, .size } = rect;`。右边是变量（和它的字段、元素）时直接读，别的先存进临时变量（只算一次）。
-- 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for (pairs) |.{ k, v }|`、lambda 的 `|.{ .x, .y }| x + y`、尾随块的 `|.{ k, v }|`（要拆开的参数先进临时变量，体前面拆）。
+- 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for (pairs) |.{ k, v }|`、lambda 的 `|.{ .x, .y }| x + y`（要拆开的参数先进临时变量，体前面拆）。
 - 解构也能赋给已有的变量（自己提的，用户 2026-12-09 同意）：`.{ a, b } = .{ b, a };`（交换）、`.{ .lo, .hi } = bounds(xs);`——右边先整个算出来放进临时变量，再逐个赋。
 - `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。把没初始化的值传进函数是非法行为
   （自己定的，同 C；IR 里参数都标 `noundef`，[llvm.md](llvm.md) 第 7 节）。IR 要点：块里的局部变量发 `llvm.lifetime.start` / `end`，栈槽能复用。
@@ -317,7 +317,7 @@ pub fn add(a: i32, b: i32) i32 {
     return a + b;
 }
 
-inline fn sq(x: f32) f32 { return x * x; }
+fn sq(x: f32) f32 { return x * x; }
 
 extern fn puts(s: [*:0]const u8) c_int;     // C 的函数：原名，不加前缀
 export fn basalt_version() u32 { return 1; } // 给 C 调：原名
@@ -360,7 +360,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 16, ui_Color_white);
 ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 ```
 
-- 默认值必须是编译期常量（补进 C 里就是字面量）；写 `#src()` 的（`at: builtin.Src = #src()`）补的是调用处的位置和调用方的函数（用户 2026-12-11 定，同 C# 的 `CallerLineNumber`、Swift 的 `#line`；日志、断言的辅助函数、分配器查泄漏用）；有默认值的参数放最后——只有一个例外：尾随块的参数（`inline fn` 最后一个 `Fn` 参数）前面的参数也能有默认值，`io.group(.{}) |g|`、`tasks.group(&pool) |g|`（第 13.1 节）。没有具名参数：选项多的写成一个选项结构体（`opts: ButtonOpts = .{}`）。
+- 默认值必须是编译期常量（补进 C 里就是字面量）；写 `#src()` 的（`at: builtin.Src = #src()`）补的是调用处的位置和调用方的函数（用户 2026-12-11 定，同 C# 的 `CallerLineNumber`、Swift 的 `#line`；日志、断言的辅助函数、分配器查泄漏用）；有默认值的参数放最后。没有具名参数：选项多的写成一个选项结构体（`opts: ButtonOpts = .{}`）。
 - 不返回的函数写返回类型 `noreturn`（`pub fn fail(msg: []const u8) noreturn`）→ `[[noreturn]] void app_fail(…)`；调用它之后的代码编译器知道走不到。
 - 函数的别名（同 Zig；第十三批加的）：模块里不写类型的 `const` 的值是一个函数时，这个名字就是那个函数（不是函数指针的变量）：
   `pub const area = geo.area;`、`pub const dot = Math(f32).dot;`（类型构造器实例里的函数）、`pub const ident = generic_id;`（泛型的照样按实参展开）。
@@ -372,7 +372,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 
 | 属性 | 用在 | 等价的 C / IR |
 |---|---|---|
-| `@inline(.always)` / `@inline(.never)` | 函数 | `alwaysinline` / `noinline` |
+| `@inline(.always)` / `@inline(.never)` | 函数 | 只影响代码生成。前者请求优化器在可行时内联，后者阻止内联。默认由优化器选择。两者都不改变 `return` 所属函数 |
 | `@cold` / `@hot` | 很少走 / 很热的函数 | `cold` / `hot`（调它的分支跟着标权重） |
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
@@ -385,7 +385,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |
 | `@layout(.std430)` / `@layout(.std140)` / `@layout(.scalar)` | 结构体 | 按 GPU 缓冲的规则排（同 GLSL；用户 2026-12-11 点名要修“`Vec3` 加 `f32` 我们这边 32 字节、着色器那边 16 字节”）：标量按自己的大小对齐，两个分量的向量按 2 倍、三四个分量的按 4 倍，`Vec3` 只占 12 字节、后面的 `f32` 接上；矩阵按列向量排、数组的步长是元素按对齐取整，std140 另把数组和结构体的对齐取整到 16。我们这边的样子要和 GPU 上的一样才收（`bool` 写 `u32`、std140 的数组写 `#Vector(4, …)`、三行的矩阵写四行；套的结构体也要同样的 `@layout`），所以整块拷给 GPU 就对上。IR 里是带补齐字节的结构体，三个分量的向量按 `[3 x T]` 放。`.scalar`（`VK_EXT_scalar_block_layout`）没做：它的对齐比 LLVM 的自然对齐小，要另一套读写。`.scalar` 是 Vulkan 的标量块布局（`VK_EXT_scalar_block_layout`，1.2 起是核心特性；Slang 的 `-fvk-use-scalar-layout`）：向量、矩阵只按分量对齐、紧排（`Vec4` 也能接在 4 字节处），IR 里这些字段按分量的数组放 |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
-| `@target(.{ "avx512f", "avx2,fma" })` | 函数 | 多版本（第十五批，同 GCC 的 `target_clones`）：每组特性编一个版本（`f.avx512f`、`f.avx2_fma`，`"target-features"` 各是各的）、再加一个默认的（`f.default`），各自查体（`#lanes` 按各自的宽度）；`f` 本身是分派：第一次调时按写的先后挑第一个这台机器支持的（`#cpu_supports`），存进 `f.impl`，之后直接跳过去（`musttail`，参数原样转）。编译期调到时跑默认的。不能是 `inline fn`、导出的、泛型的；贴进版本里的 `inline fn` 按贴到的版本算，别的函数照它自己的目标 |
+| `@target(.{ "avx512f", "avx2,fma" })` | 函数 | 多版本（第十五批，同 GCC 的 `target_clones`）：每组特性编一个版本（`f.avx512f`、`f.avx2_fma`，`"target-features"` 各是各的）、再加一个默认的（`f.default`），各自查体（`#lanes` 按各自的宽度）；`f` 本身是分派：第一次调时按写的先后挑第一个这台机器支持的（`#cpu_supports`），存进 `f.impl`，之后直接跳过去（`musttail`，参数原样转）。编译期调到时跑默认的。不用于导出、泛型、要求始终内联的函数。要把当前目标的向量宽度交给回调，显式传入 `#lanes(T)` |
 | `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意） |
 | `@tag(.ci, .net)` | 测试块 | 测试的标签，一个或几个（`basalt test --tags=ci,!slow` 按它选；运行器认 slow：默认不跑，serial：等并行的都跑完再一个个在主线程上跑；[build.md](build.md) 第 3 节） |
 | `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` / `@vectorize(.independent)` / `@vectorize(.require)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了）。`.independent`：写的人保证各轮互不依赖（同 OpenMP 的 `simd`），循环里读写内存的指令标上同一个访问组、`llvm.loop.parallel_accesses` 指着它，按下标散着读写的也能向量化（用户 2026-12-11 同意；保证错了是非法行为）。`.require`：一定要向量化——release 档优化完没有“向量化了”的备注就是错误 S032，附上 LLVM 说的原因（有这种循环的模块另外照一个模块一个目标文件的管线优化一遍收备注，ThinLTO 的构建在链接时才向量化；debug 档不向量化、不查；循环被整个算掉、展开没了的不算错）。注意：写了 `@vectorize`（要向量化）LLVM 就当作允许重排这个循环的浮点归约（同 clang 的 `vectorize(enable)`） |
@@ -423,7 +423,7 @@ const Settings = struct {
     speed: f32 = 0.5,
 };
 
-inline for (#fields(Settings)) |f| {
+for (#fields(Settings)) |f| {
     if (#attr(f, ui.Range)) |r| slider(f.name, r.min, r.max);   // 编译期读出来
 }
 ```
@@ -726,7 +726,7 @@ CPU 档（用户 2026-12-13 定照推荐做）：整个程序按一个 CPU 档�
 x86 的 `x86-64` / `x86-64-v2` / `x86-64-v3` / `x86-64-v4`（照 psABI 的几档）、aarch64 的 `armv8-a` / `neoverse-n1` / `apple-m1` / `neoverse-n2`，别的 LLVM 认的 CPU 名字（`znver4`、`cortex-a76`……），`native`（这台机器）。
 它管函数的 target-cpu、运行时 C 的 `-march` / `-mcpu`、`#lanes` 的宽度（v4 是 512 位），这一档一定有的特性 `#cpu_supports` / `simd.has` 检查时就是 `true`；
 基线以上的才运行时问，热点函数用 `@target(.{ … })` 编几个版本、第一次调时挑（x86 和 aarch64 都行）。不做整个程序按几档各编一份（自己定的：体积翻几倍，热点用多版本就够了）。
-`inline fn` 的实例的体就是 `return 常量` 时调用处直接是那个常量（`simd.has` 这类，`#is_constant`、编译期的 `if` 都认）。
+标注 `@inline(.always)` 的函数 的实例的体就是 `return 常量` 时调用处直接是那个常量（`simd.has` 这类，`#is_constant`、编译期的 `if` 都认）。
 
 
 ```zig
@@ -858,7 +858,7 @@ const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
   `pub import m.{operator∪}` 能转出；`import m.*`、`auto import` 不带运算符（要写明是哪个运算符，同“显式 import 了才生效”）；不是 `pub` 的只在自己的模块里用。
   模块里写原有的运算符（`operator+`）报 S005，`operator|>` 报 S005（内建的），参数不是两个报 S010，import 不存在的报 S012。
 - **`|>` 的右边**：调用 `f(a)`、内建 `#sqrt()`、`try f()`（`x |> try parse()` 是 `try parse(x)`）、函数名或成员 `f` / `obj.m`（`x |> obj.m(a)` 就是 `obj.m(x, a)`）；
-  别的报 S002。造出调用以后照普通的查（方法、泛型、贴进来的 inline fn 和尾随块都照旧），以块结尾的（`xs |> each() |x| { … }`）后面不用分号。
+  别的报 S002。管道左值作为第一个实参，回调和其他参数都在括号里，例如 `xs |> each(|x| { sum += x; });`。
 - **`**` 的细节**（自己定的）：整数的指数要无符号（字面量落成 `u32`、负的报 S007），平方乘的循环、乘法照 `*`（debug 档溢出时报在 `**` 这里），
   编译期求值、常量折叠一样；浮点的指数是整数（字面量、32 位以内的整数）时走 `llvm.powi`（`x ** 2` 优化成 `x * x`；编译期按 `pow` 算），是浮点时走 `llvm.pow`
   （f128 同 `#pow`，只有有四精度数学函数的 C 库上能用）；浮点的向量逐个分量；两边都是没定类型的常量时精确地算（`2 ** -1` 是有理数 0.5，指数最多 4096），
@@ -932,7 +932,7 @@ static float geo_area(geo_Shape s) {
   捕获 `|.{ x, _ }|` 按位置拿，匹配了变体的位置是它的载荷、别的是那个元素（`|*x|` 不行）。自己定的：不查组合的穷尽（组合数会爆），要有 `else` 或者全是 `_` 的分支（S021）。
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
 - 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（常量的 `continue` 经 LLVM 的跳转穿透直接接到那个分支）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
-- `inline else` / `inline .a, .b`（用户 2026-12-11 同意，同 Zig）：联合的每个变体展开成一个分支，体按那个变体的载荷各查一遍、各生成一份——载荷的类型不一样也能写一个体（`inline else => |*d| d.reader()`，每个解码器都有 `reader`）。`inline else` 管的是别的分支没写的变体；没有载荷的变体带了捕获照样报错；同一个错每份都报的只留一条（同 `inline for`）；只用在联合上（S002）。等价的 C 就是每个变体一个 `case`、体抄一份。
+- 联合分支捕获多个变体的值时，编译器按每种载荷类型分别检查分支体。`.circle, .square => |shape| shape.area()` 可以调用两种形状各自的 `area`。`else => |*d| d.reader()` 处理其余变体。没有载荷的项要单独处理，同一处重复的诊断只报一次。
 - 被分的值编译期就知道（`switch (builtin.os)`、`switch (#type_kind(T))`、常量、联合的常量）时只查走到的那个分支，等价的 C 就是那个分支的体（第 16 节，用户 2026-12-14 要的）。
 - 捕获里能解构：`.rect => |.{ .x, .y }| x * y` → `case geo_Shape_rect: { float x = s.rect.x; float y = s.rect.y; t1 = x * y; break; }`。
 - `|*r|` 拿载荷的指针，改的是被 switch 的变量（`switch (s.*) { .circle => |*r| r.* *= 2, … }` → `geo_Shape *t1 = s; … float *const r = &t1->circle;`）；被 switch 的不能改（`const` 的、参数、算出来的值）时 `r` 是 `*const T`，只看不拷（用户 2026-12-11 定；`if (opt) |*v|` 同样）。
@@ -1761,24 +1761,14 @@ void ui_Button_set_tint(ui_Button *self, ui_Color c) { ui_Icon_set_tint(&self->i
 | `*fn (A, B) R` | `R (*)(A, B)`：纯 C 的函数指针 | 和 C 互通；没有捕获的 lambda、普通函数能直接给 |
 | `Fn(A, B) R` | `bs_fn_A_B_R { R (*call)(void *ctx, A, B); void *ctx; }`：函数 + 上下文 | basalt 里交出去的行为；`f(x)` → `f.call(f.ctx, x)` |
 
-lambda 写成 `|x| 表达式` 或 `|x| { 语句 }`，参数类型从要它的地方推（也能写 `|x: i32|`）。它生成什么看交给谁，下面四种：尾随块和 `#fn_box` 从调用处的写法就分得出来；
-括号里的 lambda 是贴进去还是生成单独的函数，要看被调的是不是 `inline fn`（两种的 `return` 都只退出 lambda，跑出来一样，只是 C 的样子不同）：
+lambda 写成 `|x| 表达式` 或 `|x| { 语句 }`，参数类型从上下文推断，也可以写 `|x: i32|`。和其他实参一样放在调用的括号里。需要保存闭包时用 `#fn_box`（第 13.3 节）。
 
-| 写法 | 交给 | 等价的 C | `return` / `try` 作用在 |
-|---|---|---|---|
-| 尾随块 `f(…) do \|x\| { … }` | `inline fn` 按位置给完以后的那个 `Fn` 参数（再后面的用默认值） | 块的代码贴进调用处 | 外层函数（块就是贴进来的） |
-| 括号里的 lambda `f(\|x\| …)` | `inline fn` 的 `Fn` 参数 | 表达式体可以直接展开，语句块按普通回调传递 | lambda 自己 |
-| 括号里的 lambda `f(\|x\| …)` | 普通函数的 `Fn` / `*fn` 参数 | 一个 `static` 函数 + 栈上的上下文结构体 | lambda 自己 |
-| `#fn_box(a, [x, y] \|e\| …)` | 要存起来的地方 | 分配的上下文，按值拷进 `x`、`y` | lambda 自己 |
+### 13.1 返回边界
 
-### 13.1 用 do 标出尾随块的返回边界
-
-当好几个地方都要遍历同一种数据、加同一把锁或做相同的清理，可以用 `inline fn` 把这部分流程写一次。把每次变化的那段代码留在调用处，写在 `do` 后面。只想提示优化器内联普通调用时用 `@inline(.always)`。
-
-下面用两种写法处理同一组数。`Fn(i32) void` 表示每次接收一个整数，不需要交回结果。`body(x)` 决定执行用户代码的位置，`|x|` 接收本次的参数。
+**`return` 只退出最近的函数或 lambda。** 需要从外层函数提前退出，就直接在外层写循环和判断。回调要告诉调用者发生了什么，可以把结果返回给调用者，再由调用者分支。优化器是否内联不改变这条规则。
 
 ```zig
-inline fn each_positive(xs: []const i32, body: Fn(i32) void) void {
+fn each_positive(xs: []const i32, body: Fn(i32) void) void {
     for x in xs {
         if x > 0 {
             body(x);
@@ -1787,7 +1777,7 @@ inline fn each_positive(xs: []const i32, body: Fn(i32) void) void {
 }
 
 fn find(xs: []const i32) i32 {
-    each_positive(xs) do |x| {
+    for x in xs {
         if x > 10 {
             return x;
         }
@@ -1807,106 +1797,9 @@ fn last_match(xs: []const i32) i32 {
 }
 ```
 
-传入 `[-2, 3, 12, 20]` 时，负数被跳过，3 不满足条件。接下来两段代码的行为分开了。
+对 `[-2, 3, 12, 20]`，`find` 返回 12。循环直接写在函数里，匹配时就退出函数。`last_match` 返回 20。遇到 12 时，`return;` 只结束这次回调，遍历还会继续。接收者也要显式传递，例如 `html(&page, |root| { root.text("hi"); });`，字段和方法从参数访问。
 
-- `find` 遇到 12 就返回 12，20 不会再被访问。把 `do` 的内容写回 `body(x)` 的位置，就能看出它和直接在 `find` 的循环里写 `return x;` 一样。这个值交给 `find` 的调用者，所以它可以是整数，尽管 `body` 和 `each_positive` 都声明了 `void`。
-- `last_match` 遇到 12 就记下它。`return;` 只结束这一次回调。循环还会把 20 交给回调，最终返回 20。
-
-看 `return` 写在哪里就能确定退出位置。写在 `inline fn` 自己的函数体里只退出该函数。括号里的 lambda 有独立返回边界，`do` 沿用调用处的边界。若调用点本身就在 lambda 里，`do` 退出的是那层 lambda。离开作用域时仍执行已登记的 `defer`。迁移期仍接受省略 `do` 的旧尾随块，含义相同。
-
-`inline fn` 的最后一个参数是 `Fn` 时，调用处能在括号后面接一个块（C3 的 `@body` 宏、Kotlin 的 inline 函数同样的做法）。界面、事务、计时、加锁、测试表格这类 DSL 靠它
-（块和 `)` 在同一行；带参数的 `|x| { … }` 要配对的 `|` 后面紧跟 `{`，不然 `|` 是按位或：`f() | flag` 是一个表达式）：
-
-```zig
-pub inline fn window(title: []const u8, body: Fn() void) void {
-    const open = begin(title);
-    defer end();
-    if (open) body();
-}
-
-fn settings_panel() void {
-    ui.window("设置") do {
-        ui.slider("速度", &speed, 0, 10);
-        if (ui.button("重置")) speed = 1;
-    }
-}
-```
-
-```c
-static void app_settings_panel(void) {
-    {   /* ui.window("设置") { … } 展开：参数先存进局部变量，局部变量的名字带上第几次贴 */
-        const bs_slice_const_u8 title1 = BS_STR("设置");
-        const bool open1 = ui_begin(title1);
-        if (open1) {
-            ui_slider(BS_STR("速度"), &app_speed, 0, 10);
-            if (ui_button(BS_STR("重置"))) app_speed = 1;
-        }
-        ui_end();
-    }
-}
-```
-
-块里的 `try` / `return` / `break` 作用在外层函数；离开时先倒序跑 `inline fn` 里已经登记的 `defer` / `errdefer`，再跑外层的：
-
-```zig
-pub inline fn transaction(conn: *Conn, body: Fn(*Tx) void) !void {
-    var tx = try conn.begin();
-    errdefer tx.rollback();
-    body(&tx);
-    try tx.commit();
-}
-
-fn transfer(conn: *db.Conn, from: u32, to: u32, n: i64) !void {
-    try db.transaction(conn) do |tx| {
-        try tx.exec("update acct set bal = bal - {n} where id = {from}", .{ .n = n, .from = from });
-        try tx.exec("update acct set bal = bal + {n} where id = {to}", .{ .n = n, .to = to });
-    };
-}
-```
-
-```c
-static bs_err app_transfer(db_Conn *conn, uint32_t from, uint32_t to, int64_t n) {
-    {   /* try db.transaction(conn) |tx| { … } 展开： */
-        bs_res_db_Tx t1 = db_Conn_begin(conn);                         /* conn 是不变的参数：直接用，不另存 */
-        if (t1.err) return t1.err;                                     /* inline fn 里的 try：直接从外层返回 */
-        db_Tx tx1 = t1.value;
-        {   /* body(&tx1)：贴上尾随块，捕获绑上实参 */
-            db_Tx *const tx = &tx1;
-            bs_err t2 = db_Tx_exec_s1(tx, (app_anon_1){ .n = n, .from = from }); /* exec 的 SQL 编译期拆好，第 16.1 节 */
-            if (t2) { db_Tx_rollback(&tx1); return t2; }                       /* 块里的 try：先跑登记了的 errdefer */
-            bs_err t3 = db_Tx_exec_s2(tx, (app_anon_2){ .n = n, .to = to });
-            if (t3) { db_Tx_rollback(&tx1); return t3; }
-        }
-        bs_err t4 = db_Tx_commit(&tx1);
-        if (t4) { db_Tx_rollback(&tx1); return t4; }
-    }
-    return 0;
-}
-```
-
-- `inline fn` 里 `body(…)` 调几次就贴几次，所以要写得小；尾随块只能被调用，存起来或者再交给别的函数是编译错误（贴的时候报：`'body' is the pasted block`）。尾随块没有值（块里的 `return` 是外层函数的）：`Fn(…) R` 的参数要值时在括号里写 `|x| 表达式`（第 13.2 节，同样贴进来）。
-- 贴进来的 `inline fn` 也能有默认参数（2026-12-13 补的：以前要全写）：没给的用默认值，`#src()` 是调用处；尾随块交给按位置给完以后的那个参数（要是 `Fn`），再后面的用默认值（`ui.memo(a, deps, || f(x))` 后面是 `at: builtin.Src = #src()`）。用例 `run/inline_defaults`。
-- `inline fn` 的参数先算好存进局部变量；实参是不会变的位置（不可变的局部变量、`&w` 取局部变量或全局变量的地址）时直接用它，不另存（自己定的：C 少一个变量；别的照样存，尾随块可能改调用处的变量，按值传的参数不能跟着变）。局部变量展开时加序号（`open1`、`tx1`），和调用处的名字不撞；`inline fn` 里的 lambda 是自己的函数，它的局部变量不加。
-- `inline fn` 自己的 `return`：值存进结果的临时变量、跳出贴进来的代码；有提前 `return` 时整段包在一个只转一圈的循环里（`while (true) { …; break; }`），`return` 是跳出它（先跑贴进来的 `defer`）。
-- 返回错误联合的 `inline fn` 在调用处直接 `try`（`try db.transaction(conn) |tx| { … }`）：它里面出错就从外层函数返回，先跑它登记的 `errdefer`。不在 `try` 后面的（`f() { … } catch 0`、`if (f() { … }) |v| …`）：结果是整个错误联合（存在临时变量里），出错时跑着 `errdefer` 跳出贴进来的代码。尾随块的参数要是 `Fn(…) void`。
-- `inline fn` 的函数体按它自己查一遍（报错报在那里），贴的时候不再重复报；它自己没错、贴到这里才出错的（实参的类型让里面的代码不对），报在调用处：`'f' can't be pasted here: …`。
-  调试信息（第八批改的，自己定的）：贴进来的体记成内联到调用处——作用域是 `inline fn` 自己的 DISubprogram、位置带 `inlinedAt`（CodeView 出 S_INLINESITE、DWARF 出
-  DW_TAG_inlined_subroutine），体里贴回来的尾随块回到调用方的作用域；位置和作用域不在同一个文件时套 DILexicalBlockFile。
-  以前贴进来的代码直接记在调用方的函数里、换了文件，调用方的行表里同一个文件出现几段，DbgHelp 和 LLVM 的 PDB 读取跳过了后面的段
-  （贴进来的 `io.print` 后面的断点、ASan 的报告都落到了前面的行上；调试信息测试 `tests/debug/inline.bsl`）。泛型的 `inline fn`（`each(xs: []const $T, f: Fn(T) void)`、泛型结构体的方法）先推出参数、查好实参，再带着绑上的参数贴。
-- 每次贴时定类型的块参数（第十三批加的，`simd.each` 要的）：尾随块的 `Fn` 参数里写 `$X`、而 `X` 只出现在那里
-  （`body: Fn($X, $Y) void`，不在别的参数、返回类型里）时，每个 `body(…)` 按自己的实参定块参数的类型，同一个块能按不同的类型贴几遍
-  （`simd.each` 先按 `*#Vector(8, f32)` 贴、尾部按 `*#Vector(1, f32)` 贴）；实参要有类型（`body(1)` 要写 `body(1 as i32)`）。
-  这样的 `inline fn` 只能带着块贴进调用处，自己不生成；不是 `inline fn` 的 `Fn` 参数是真的闭包，类型得定下来（照旧报推不出）。
-  `inline fn` 带编译期参数时尾随块照样能用（`simd.each(8, xs, ys) |x, y| { … }`：实参按参数的位置对上、跳过编译期的）。
-- 不带尾随块调 `inline fn` 就是调 `static inline` 的普通函数；参数有 `fmt.Interp` 的除外（贴进来，第 15 节）。
-- `T(…){ .x = … }`（花括号里是 `.字段 =`）是结构体字面量，不是尾随块。
-- **带接收者的尾随块**（用户 2026-12-14 定，同 Kotlin 的 `T.() -> Unit`）：`inline fn` 的 `Fn` 参数第一个参数名写 `self`（`body: Fn(self: *Html) void`），
-  调用处的尾随块不写 `|x|`，块里找不到的名字按接收者的字段、方法找：`html(&out) { body() { div("a") { text("hi"); } } }` 就是一层层的 `self.body(…)`、`self.div(…)`，生成的代码同写全的一样（尾随块照旧跟在调用的括号后面：`body { … }` 和结构体字面量分不开）。
-  查找：块里自己的局部 > 最里层接收者的成员 > 外面（调用处的局部、模块）；接收者的成员和外面的名字重名时报错（写全 `self.x`，免得悄悄换了意思）；
-  嵌套的块只看最里层的接收者（同 Kotlin 的 `@DslMarker`）；块里能直接写 `self`。写了 `|x|` 的照旧是普通的块参数。
-  实现（自己定的细节）：贴的时候接收者存进块里一个叫 `self` 的局部（盖住外面方法的 `self`），块里的名字先看块里自己的、再看接收者的字段和方法，
-  找到了就当 `self.名字` 查（调用、尾随块都照旧）；接收者要是指向结构体、联合、枚举的指针（不是报 S002）；块里的 lambda 是自己的一段，不按接收者找（写 `self.x`，`self` 经上下文捕获）。用例 `run/receiver_block`。
+编译器通过 `fmt.Interp` 识别插值参数。若泛型参数只出现在回调的参数类型中（例如 SIMD 的 `Fn($X, $Y) void`），每次调用按当时的实参类型检查 lambda。即使向量批次和尾部元素的宽度不同，每次调用都有独立返回边界。
 
 ### 13.2 括号里的 lambda：单独的函数 + 上下文
 
@@ -1954,7 +1847,7 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
   函数当值时没有期望的类型（`f: $F` 的实参、`const g = add;`）就是 `Fn(…) R`（第六批，自己定的：空的上下文、basalt 的约定，什么类型都能传）；
   别的模块的函数（`geo.dot`）、类型上的方法（`Vec2.add`、`Box(u64).run`，self 是第一个参数）也能当值，规矩一样；泛型函数不能（要先定下实例）。
 - 调 `Fn`：`f(x)` → `f.call(f.ctx, x)`（`f` 不简单时先存临时变量）；字段里的 `Fn` 照样调（`self.on_tick(n)`）。
-- 交给 `inline fn` 的 `Fn` 参数的 `|x| 表达式`（体不是块）也贴进去：`count_if(xs, |x| x > limit)` 生成的就是一个循环，`f(x)` 的地方是 `{ const x = …; t = x > limit; }`，不造 `Fn` 值、不用上下文；有值的 lambda 的值存进临时变量。一次调用贴一个（第一个这样的实参）；体是块的 lambda 照普通的交（自己定的：块里的 `return` 在贴进来的代码里不好说是退出谁）。
+- 参数是 `Fn` 的普通函数接受表达式和语句块两种 lambda，两者的 `return` 边界一致。
 - `Fn` 的 C 类型每种签名生成一次（用到的文件里带守卫）：`Fn(*Node) void` → `bs_fn_app_Node_ptr_void`，`Fn() void` → `bs_fn_void`；`*fn (i32, i32) i32` → `typedef int32_t (*bs_fnptr_i32_i32_i32)(int32_t, int32_t);`。光写 `fn (A) R` 不是值的类型（编译错误）。
 - lambda 里的 lambda 用到最外层函数的变量：中间每层的上下文都抓它（里层的字段从外一层的上下文拿指针，`{ .k = t2->k, .x = &x }`）；`#fn_box` 里的 lambda 抓的是 box 里拷的值（`*const`，改不了）。lambda 的参数能解构（第 3 节）。
 - 不查逃逸（不追求内存安全）；编译器只挡最明显的：带捕获的 lambda 直接返回出去、直接存进经指针的字段或全局变量（这一帧外面），报错要改用 `#fn_box`；存进局部变量（和它按值的字段）的、经局部变量转手的不管。
@@ -2113,7 +2006,7 @@ const rows = try from u in db.users
   自己定的：聚合也要写 `select`（`select u into count`，和别的 `into` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
 - **方法链（第七批做了，`std.core.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（生成器、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
   接 `filter` / `map` / `take` / `skip` / `take_while` / `skip_while` / `enumerate` / `zip` / `chain`，最后 `for`，或者 `collect(a)` / `count` / `sum` / `fold` / `any` / `all` / `find` / `first` / `last` / `min` / `max` 跑完。
-  每一节是带 `next()` 的泛型结构体，lambda 是存在里面的 `Fn` 值（自己定的：不用生成器写——生成器套生成器只有最外层的帧能消掉；也贴不了 `inline fn`，lambda 要留到 `next()` 里调）；
+  每一节是带 `next()` 的泛型结构体，lambda 是存在里面的 `Fn` 值（自己定的：不用生成器写——生成器套生成器只有最外层的帧能消掉；lambda 要留到 `next()` 里调）；
   跑完的方法走内部迭代：每一节有 `each(f)`，循环在源头里（同 Rust 的 `try_fold`），`filter` 不再是循环套循环。同一个模块里量过：`items(xs).filter(…).map(…).sum()` 和手写的循环
   release 档生成得一样（都向量化，88 条指令）；只用 `next()`（不走 `each`）时是 30 条、不向量化。跨模块（用户的代码 → std）内联要等 release 档的 ThinLTO。
   边界：`Seq` 拿走它包的迭代器（生成器归链管，跑完、`for` 结束或 `break`、`deinit` 时放掉）；带捕获的 lambda 的上下文在写它的函数的栈上，链要在这个函数里用完。
@@ -2129,7 +2022,7 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 ```
 
 ```c
-{   /* io.print 是 inline fn，贴进来：#write(&stdout_state, s) 写进 io 模块里的 Stdout（直接调它的 write） */
+{   /* io.print 的插值参数在调用处展开，写进 io 模块的 Stdout */
     std_io_Writer t1 = (std_io_Writer){ (void *)&std_io_stdout_state, &std_io_Writer_for_std_io_Stdout }; /* 洞交给 std.core.fmt，要 io.Writer */
     bs_err t2 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("共 "));       /* 字面的一段 */
     if (!t2) {
@@ -2155,12 +2048,12 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 
 `io.print("abc")` 是一句 `(void)std_io_Stdout_write(&std_io_stdout_state, BS_STR("abc"));`。
 
-- `$"…"` 的类型是 `std.core.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `inline fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `inline fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。
-  它把自己的 `fmt.Interp` 参数原样交给别的收 `fmt.Interp` 的 `inline fn` 也行（`inline fn note(s: fmt.Interp) void { io.print("[note] "); io.println(s); }`；
+- `$"…"` 的类型是 `std.core.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。
+  它把自己的 `fmt.Interp` 参数原样交给别的收 `fmt.Interp` 的 `fn` 也行（`fn note(s: fmt.Interp) void { io.print("[note] "); io.println(s); }`；
   洞照旧在最初的调用处算，每展开一次算一次；用例 `run/interp`）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
 - 富文本插值（第十六批，用户 2026-12-12 定做、不加语法；2026-12-13 做的，记录的样子自己定的）：同一个 `fmt.Interp` 参数，`#parts(s)` 是它编译期的段——`#Part` 的数组
-  `.{ .text, .hole, .spec }`（字面的一段 `.hole` 是 `false`；洞的 `.text` 是它的源码、`.spec` 是冒号后面的格式；空的字面段不算），`#hole(s, i)` 是第 `i` 段那个洞的值（`i` 编译期就知道，`inline for` 的下标）。
-  库按段排成行内元素：`$"按 {Kbd("Ctrl K")} 搜索"` 交给界面库收 `fmt.Interp` 的 `inline fn`，`inline for (#parts(s), 0..) |p, i|` 里文字一段、按洞的类型（`#TypeOf(#hole(s, i)) == Kbd`，只查不算）排组件。
+  `.{ .text, .hole, .spec }`（字面的一段 `.hole` 是 `false`；洞的 `.text` 是它的源码、`.spec` 是冒号后面的格式；空的字面段不算），`#hole(s, i)` 是第 `i` 段那个洞的值（`i` 编译期就知道，`for` 的下标）。
+  库按段排成行内元素：`$"按 {Kbd("Ctrl K")} 搜索"` 交给界面库收 `fmt.Interp` 的 `fn`，`for (#parts(s), 0..) |p, i|` 里文字一段、按洞的类型（`#TypeOf(#hole(s, i)) == Kbd`，只查不算）排组件。
   `#hole(s, i)` 在写插值字符串的那一处算，每写一次算一次（同 `#write` 每展开一次算一次），要用几次先存进 `const`；交来的是算好的字符串时：常量是一段文字，运行时的是一个洞。
   错误（第 `i` 段是文字、没有第 `i` 段、下标不是编译期的）贴进来时报，报在调用处；用例 `run/interp_parts`、`sema/interp_parts`。
 - `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
@@ -2170,7 +2063,7 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
   `x` / `X` 也接字节：`[]const u8` 和 `[N]u8`（要是变量这样的位置）每个字节写两位十六进制（`{digest:x}`，自己定的，同 Zig 的 `{x}`）；`b` / `o` 只接整数。没写格式的是 `(std_fmt_Spec){ 0 }`，写了的只列不是 0 的字段。
 - `io.print` 写标准输出出错时不往上交（同 Zig 的 `std.debug.print`）；要处理错误的写 `try w.print($"…")`。
 - 当值用（存进变量、交给普通的函数）：洞都是编译期就知道的时候就是一个字符串常量；有运行时的洞的不能当值——要一块内存放结果，不偷偷分配（自己定的，显式的行为），
-  写 `try fmt.alloc_print(a, $"…")`（从分配器要）或者 `try fmt.buf_print(&buf, $"…")`（写进调用方的缓冲），它们也是收 `fmt.Interp` 的 `inline fn`。
+  写 `try fmt.alloc_print(a, $"…")`（从分配器要）或者 `try fmt.buf_print(&buf, $"…")`（写进调用方的缓冲），它们也是收 `fmt.Interp` 的 `fn`。
 ## 16. 编译期
 
 ```zig
@@ -2179,7 +2072,7 @@ const crc_table = comptime make_table();     // 编译期跑函数，结果是�
 fn make_table() [256]u32 { … }
 
 fn print_fields(p: Point) void {
-    inline for (#fields(Point)) |f| {         // 编译期展开
+    for (#fields(Point)) |f| {         // 编译期展开
         io.print($"{f.name} = {#field(p, f.name)}\n");
     }
 }
@@ -2189,7 +2082,7 @@ fn print_fields(p: Point) void {
 static const bs_arr_256_u32 geo_crc_table = { { 0, 1996959894, 3993919788u, /* … 256 个，编译期算好 */ } };
 
 static void geo_print_fields(geo_Point p) {
-    /* inline for 展开：每个字段一段；f.name 编译期就知道，和字面的字合成一段（io.print 的展开同第 15 节） */
+    /* for 展开：每个字段一段；f.name 编译期就知道，和字面的字合成一段（io.print 的展开同第 15 节） */
     bs_err t1 = std_io_Stdout_write(&std_io_stdout_state, BS_STR("x = "));
     if (!t1) {
         t1 = std_fmt_write_f32((std_io_Writer){ (void *)&std_io_stdout_state, &std_io_Writer_for_std_io_Stdout }, p.x, (std_fmt_Spec){ 0 });
@@ -2202,15 +2095,15 @@ static void geo_print_fields(geo_Point p) {
 }
 ```
 
-- `comptime 表达式`：检查时就算（编译器直接解释检查好的 HIR，`compiler/sema/comptime.cpp`），结果做成常量写进 C；函数里、全局常量的初值里都能写。能用的：字面量、全局常量、`comptime` 参数、`inline for` 的捕获，和它们调的任何不碰外部的函数（循环、`defer`、`switch`、错误联合、可选、结构体、方法、泛型函数、递归都行）。读局部变量、`var`、调 `extern` 函数、经接口值或 `Fn` 调用是编译错误（S028，note 指出在哪、经过哪些调用）。运行时的规则照旧：整数回绕、除以 0 是错、`as` 装不下是错、越界是错。
+- `comptime 表达式`：检查时就算（编译器直接解释检查好的 HIR，`compiler/sema/comptime.cpp`），结果做成常量写进 C；函数里、全局常量的初值里都能写。能用的：字面量、全局常量、`comptime` 参数、`for` 的捕获，和它们调的任何不碰外部的函数（循环、`defer`、`switch`、错误联合、可选、结构体、方法、泛型函数、递归都行）。读局部变量、`var`、调 `extern` 函数、经接口值或 `Fn` 调用是编译错误（S028，note 指出在哪、经过哪些调用）。运行时的规则照旧：整数回绕、除以 0 是错、`as` 装不下是错、越界是错。
 - 全局常量的初值是别的常量算出来的（`const m: usize = n * 2;`）编译期直接算；要调函数的得写 `comptime`（自己定的：显式，看代码就知道哪里在编译时跑）。数组的长度可以是常量（`[m]u8`）。
 - 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
-- `inline for (xs) |x|`、`inline for (xs, 0..) |x, i|`：序列编译期就知道（数组、位置元组、字符串、`#fields(T)`、`lo..hi`），每个元素把体查一遍、按顺序排开；常量的元素捕获是编译期的常量（用到的地方直接是它），长度知道的数组 / 元组的变量也能走，捕获是取那个元素。同一个错每遍都报的只留一条。`break` 跳出整个、`continue` 到下一个元素（用到时才包一个只转一圈的循环）。
+- 普通 `for` 直接遍历 `#fields`、`#decls`、`#parts`、`#params` 的反射结果以及异构元组。编译器按项检查循环体，`break` 退出整个循环，`continue` 进入下一项。普通数组、切片和区间仍按运行时循环处理。只有确实需要每个下标在编译期可用时，才标明数据源，例如 `for k in comptime [0..3) { … }`。这里编译时确定下标，循环体仍能处理运行时输入。
 - `if` 的条件、`switch` 的被分的值编译期就知道时（`f.type == i32`、`#type_kind(T)`、`builtin.os`、常量）只查走得到的那支 / 那个分支，别的不查也不生成
-  （同 Zig；`if` 的自己定的，`inline for` 里按字段的类型分开写要它；`switch` 的用户 2026-12-14 要的，分支的项照常查重复、穷尽，带标签的、有守卫的、按元组分的照常在运行时分派）。
+  （同 Zig；`if` 的自己定的，`for` 里按字段的类型分开写要它；`switch` 的用户 2026-12-14 要的，分支的项照常查重复、穷尽，带标签的、有守卫的、按元组分的照常在运行时分派）。
   走到的那支走不下去（`return`、`break`、`continue`、`unreachable`、调 `noreturn` 的）时，同一块里后面的语句在这个实例 / 平台上也不查、不生成
   （用户 2026-12-14 要的，同 Zig）：`if (#type_kind(T) != .int) return 1;` 后面直接写只对整数成立的代码，和写成 `if` / `else` 链一样；
-  别的实例、平台上它们走得到，所以不报走不到（S104），里面用到的参数、import 算用过。只有这种 `if` / `switch` 和 `return` 的小 `inline fn`
+  别的实例、平台上它们走得到，所以不报走不到（S104），里面用到的参数、import 算用过。只有这种 `if` / `switch` 和 `return` 的标了 `@inline(.always)` 的小函数
   （`if (#type_kind(T) == .int) return true; return false;`）实例是常量时，调用处在检查时就是那个常量（第 6.2 节的 `simd.has` 一样）。
 - 反射：`#fields(T)`（结构体的字段、联合的变体、元组的元素，每项 `.{ .name, .type, .default, .attrs, .doc }`，类型是 `#StructField`；枚举的成员是 `#EnumField .{ .name, .value, .attrs, .doc }`；只在编译期有，不能存进变量）、`#attr(x, T)` / `#attrs(x, T)`（库定义的属性，第 4.2 节）、`#decls(T)` / `#decls(模块)`（类型里、模块里的声明按写的次序，每项 `#Decl .{ .name, .kind, .is_pub, .attrs, .doc }`，`.kind` 是 `#DeclKind` 的 `.function` / `.constant` / `.variable` / `.type`；模块的只给别的模块看得见的 `pub`；值用 `#field(T, d.name)` 取）、`#params(f)`（函数的参数，每项 `#Param .{ .name, .type, .default, .doc }`，`.doc` 是文档注释里 `@param` 那条，没有默认值的 `.default` 是 `undef`）、`#doc(x)`（类型、函数的文档注释：第一段和正文，不带 `@param` 这些标签；`#fields` / `#decls` / `#params` 的项给它的 `.doc`）（第十六批 ②，2026-12-13 做的；记录的样子自己定的）、`#parts(s)` / `#hole(s, i)`（插值字符串的段和洞，第 15 节）、`#field(v, 名字)`（`v.名字`，名字要编译期就知道，能读能写；`v` 是类型、模块时是里面的常量、函数、类型、枚举成员）、`#has_field(T, 名字)`、`#type_name(T)`。
   `#has_method(T, 名字)`（第七批）：类型上有没有这个函数（泛型的也算），不是具名类型就是 `false`（泛型代码里按有没有 `deinit` / `each` 分开写，`std.core.seq` 用它）。
@@ -2218,13 +2111,13 @@ static void geo_print_fields(geo_Point p) {
   `.struct_`、`.enum_`、`.union_`、`.optional`、`.error_set`、`.error_union`、`.function`、`.closure`……，和关键字同名的后面加 `_`），`#elem(T)` 是指针 / 切片 / 数组 / 向量 / 矩阵 / 可选的元素、错误联合的值的类型，
   `#bits(T)` 是整数 / 浮点 / 枚举的位宽，`#is_signed(T)`；都是检查时就知道的常量（`if (#type_kind(T) == .int)` 只查走得到的那支）。
   反过来按位宽造整数类型写 `#Int(.unsigned, n)` / `#Int(.signed, n)`（自己定的，同 Zig 的 `@Int`；泛型里要两倍宽的中间值时 `#Int(.unsigned, 2 * #bits(T))`，十进制的实现要它）。插值字符串里编译期就知道的洞（`{f.name}`、常量）直接写成字面的字。
-- 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`，以及由这些不调函数算出来的：`inline for` 里的 `const b = 1 << k`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
+- 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`，以及由这些不调函数算出来的：`for` 里的 `const b = 1 << k`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
 - `#offset_of(T, "字段")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file("路径")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。
 - `comptime { … }` 块和类型函数以外的 `comptime var`（用户 2026-12-09 按建议要做）：块里的代码全在编译期跑，`comptime var` 只在编译期有（循环里算表、拼字段列表用）。
   块也能当值：`const t = comptime blk: { var s = 0; for (…) s += …; break :blk s; };`（整块在编译期跑，值是常量）。
   - `comptime var x: T = …;`（`comptime const` 同理）：不进 IR，读到的地方直接是它当时的值（常量）；类型、`#fields` 的项这些只在编译期有的值也能放。
-    改它（`x = …`、`x += …`、`x.f = …`、`x[i] = …`）在检查时就算：只能在编译期跑的代码里改——`inline for` 的体、条件编译期就知道的 `if`、`comptime { … }`；
-    声明它的地方以外套了运行时的循环、分支、`switch`、`catch` / `orelse`、`defer`、lambda、贴进 inline fn 的块时改它是错（S028：跑几次、走不走运行时才知道）。
+    改它（`x = …`、`x += …`、`x.f = …`、`x[i] = …`）在检查时就算：只能在编译期跑的代码里改——`for` 的体、条件编译期就知道的 `if`、`comptime { … }`；
+    声明它的地方以外套了运行时的循环、分支、`switch`、`catch` / `orelse`、`defer`、lambda时改它是错（S028：跑几次、走不走运行时才知道）。
   - 函数里的 `comptime { … }`：块里的循环、分支也在编译期跑；看得见的 `comptime var` 在块里是普通的变量，跑完把新值记回去；读运行时的局部变量是错（S028）；
     `return`、跳到块外面的 `break` / `continue` 不行。不生成代码。
   - 顶层的 `comptime { … }`：模块的函数体都查完以后在编译期跑一次（断言布局、查编译期算的表用，`if (#size_of(T) != 16) #compile_error("…")`）。
@@ -2243,12 +2136,12 @@ static void geo_print_fields(geo_Point p) {
 pub fn exec(tx: *Tx, comptime sql: []const u8, args: $A) !void {
     const plan = comptime parse_sql(sql);        // 编译期拆成文本和 {名字} 占位符（写错的返回出错的位置）
     if (plan.bad_at != none) #compile_error_at(sql, plan.bad_at, plan.message);
-    inline for (plan.params) |p| {
+    for (comptime plan.params) |p| {
         if (!#has_field(A, p.name)) #compile_error_at(sql, p.offset, $"参数 {p.name} 没给");
     }
     var stmt = try tx.prepare(plan.text);         // "update acct set bal = bal - ? where id = ?"
     defer stmt.finish();
-    inline for (plan.params, 0..) |p, i| try stmt.bind(i, #field(args, p.name));
+    for (comptime plan.params, 0..) |p, i| try stmt.bind(i, #field(args, p.name));
     try stmt.run();
 }
 
@@ -2277,7 +2170,7 @@ static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
 ```
 
 - `comptime` 参数收字符串：每个不同的字符串一个实例，名字带序号（`_s1`），按检查的先后编号（同源码顺序；产物稳定、缓存命中）。整数、bool 的 `comptime` 实参也可以是常量算出来的。
-- 解析的函数是普通的函数，在编译期跑（第 16 节）；结果里的切片做成常量数组再切（C 里是复合字面量）。`const plan = comptime …` 这种初值是常量的 `const` 局部变量编译期也能读：`plan.params` 能交给 `inline for`、`if (plan.bad_at != none)` 编译期就知道，只查走得到的那支。
+- 解析的函数是普通的函数，在编译期跑（第 16 节）；结果里的切片做成常量数组再切（C 里是复合字面量）。`const plan = comptime …` 这种初值是常量的 `const` 局部变量编译期也能读：`plan.params` 能交给 `for`、`if (plan.bad_at != none)` 编译期就知道，只查走得到的那支。
 - 写错了编译时报：`#compile_error(消息)`、`#compile_error_at(字符串参数, 偏移, 消息)` 查到就报错（S029；`comptime { }` 块里和类型函数里的 `#compile_error` 是编译期跑到才报，
   条件要调函数才知道的 `if (a.starts_with(b)) #compile_error(…)` 也能写），`_at` 指到调用处那个字面量的第几个字节（中间有转义时会偏）；消息是字符串，或者洞都是编译期就知道的插值字符串。报了以后这个函数后面连带的错不再报（同 Zig 的 `@compileError`）。（自己定的：解析的函数先查过一遍、在编译期是解释着跑，里面写 `#compile_error` 不管走不走得到都会报，所以写错的地方由解析的函数当值返回，调它的泛型函数用编译期就知道的 `if` 报。）
 - 只产生值和展开的调用，不造类型。
@@ -2289,13 +2182,13 @@ static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
 ```zig
 pub fn Partial(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    inline for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = ?f.type, .default = null };
+    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = ?f.type, .default = null };
     return #Struct(&fs);
 }
 
 pub fn apply(base: $T, patch: Partial(T)) T {                  // 只覆盖写了的字段
     var out = base;
-    inline for (#fields(T)) |f| {
+    for (#fields(T)) |f| {
         if (#field(patch, f.name)) |v| #field(out, f.name) = v;
     }
     return out;
@@ -2308,7 +2201,7 @@ const merged = apply(apply(base, theme_patch), user_patch);     // 层层合并�
 ```c
 typedef struct ui_Partial_ui_Style { bs_opt_ui_Token bg; bs_opt_ui_Token fg; bs_opt_f32 radius; } ui_Partial_ui_Style;
 
-/* apply(style, …) 的实例：inline for 展开成每个字段一句 */
+/* apply(style, …) 的实例：for 展开成每个字段一句 */
 static ui_Style ui_apply_ui_Style(ui_Style base, ui_Partial_ui_Style patch) {
     ui_Style out = base;
     if (patch.bg.has) out.bg = patch.bg.value;
@@ -2354,7 +2247,7 @@ const book_schema = comptime schema.of(Book).with(.{
 - `schema.object(…)` 这些是普通的函数，在编译期跑（全局常量的初值要调函数得写 `comptime`，第 16 节），结果是描述结构的常量值；
   `schema.Infer(comptime s: $S) type` 是类型函数，收编译期的结构体值，给出用 `#Struct` 造的类型。
 - 做法（自己定的，`std/core/fmt/schema.bsl`）：每种 schema 是一个结构体（`Str`、`Num(T)`（整数、浮点，`int(T)` / `float(T)`）、`Bool`、`Array(S)`、`Any(T)`、`Optional(S)`、`Object(F, T)`），`Out` 是它描述的类型，`reason(v)` 给不对的原因；
-  限制的方法（`min`、`range`、`email`、`optional`……）返回改过的一份。`check` 用 `inline for` 走字段，展开成一个字段一段的代码（没有运行时的反射），
+  限制的方法（`min`、`range`、`email`、`optional`……）返回改过的一份。`check` 用 `for` 走字段，展开成一个字段一段的代码（没有运行时的反射），
   不分配：不对的写进调用方给的 `[]Issue`、返回个数。
 - 要的语言能力：`comptime` 参数收编译期的结构体 / 数组 / 可选（实参要调函数的就在编译期算，参数写了 `comptime`，看签名就知道；实例的符号名里编序号 `v1`、`v2`，同字符串的 `s1`）；
   `comptime s: $S` 从实参推 `S`；类型里的类型别名当值（`return S.Out;`）；`const User = schema.Infer(s);` 是类型的别名（调的是 PascalCase 的类型函数 / 构造器时按类型名查命名）。
@@ -2710,9 +2603,9 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   coverage: app/main.bsl: 22 of 30 lines (73.3%); not run: 23-25, 41-42; branches 14 of 18, one side never taken: 19, 40
   ```
 
-  做法（自己定的）：一段代码一个真的计数——函数入口、每个分支（if / switch / 条件表达式 / and or 的右边）、循环体、贴回来的尾随块、defer 的体、
+  做法（自己定的）：一段代码一个真的计数——函数入口、每个分支（if / switch / 条件表达式 / and or 的右边）、循环体、defer 的体、
   跳出（return / break / continue / yield）以后块里剩下的语句——不用映射里的计数表达式（clang 用表达式省计数；我们多几次加法，换来跟着生成走）。
-  一行跑了几次按这行上各区域的最大值算（同 llvm-cov），空行、注释、只有括号的行不算。贴进来的 inline fn 的代码记在它自己的文件里，
+  一行跑了几次按这行上各区域的最大值算（同 llvm-cov），空行、注释、只有括号的行不算。贴进来的 fn 的代码记在它自己的文件里，
   同一段代码在几个函数里（贴了几次、泛型的几个实例）的次数加起来。没实例化过的泛型函数不在报告里。
   按分支（第十二批）：`if`（语句和表达式）、`while` 的条件、`and` / `or` 的左边，真、假两条边各放一个小块插计数，映射里写分支区域（branch region，
   同 clang 的 `-fcoverage-mapping`；也是真计数、不用表达式）；报告里每个文件加“分支 X / Y、有一边没走过的行”，lcov 写 `BRDA` / `BRF` / `BRH`
@@ -2825,7 +2718,7 @@ async fn serve(io: Io, gpa: mem.Allocator, l: io.TcpListener) co.Task(void) {
 - **生成器（第七批做了）**：调用不跑体（先挂起），`next()` 跑到下一个 `yield`；`return;`（不带值）或者体走完就结束；接 `for` 时循环结束就放掉帧，
   提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的 `defer`。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
   返回类型的第一个字段放协程的句柄、有 `pub const Yield = T`；`co.Gen` 的 `next` / `deinit` 用底层内建 `#coro_resume` / `#coro_done` / `#coro_promise(h, T)` / `#coro_destroy`。
-  `yield` 不在 `defer`、`comptime`、lambda、inline fn 的体里；`async` 不和 `inline` / `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
+  `yield` 不在 `defer`、`comptime`、lambda 的体里；`async` 不和 `extern` / `export` / `=>` 一起；结构体的方法也能是 `async fn`（self 按值传时拷进帧里）。
   帧的内存从 `std.core.co` 的 `frame_alloc` / `frame_free` 来（第七批，自己定的）：直接调 `heap.Gpa` 的方法（每个线程自己的堆、按大小分档、同一个线程不加锁），
   还的时候带着帧的大小（常量，同 clang 的 `operator delete(p, size)`）；检查时第一次碰到协程就找到这两个函数。量过（Windows、release）：帧逃出调用方、消不掉分配时，
   一个生成器从建到放 88 ns → 25 ns（以前直接走系统分配）。
@@ -3059,7 +2952,7 @@ int bs_report_error(bs_err e, const char *const *names);
 
 ## 22. 去掉的（和 2026-12-08 以前的语法比）
 
-trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）、`OwnedFn`（改成 `#fn_box`）、`scope` 块和 `scope` 声明（用户 2026-12-11 定照 Zig 写 `var` + `defer`，第 10.1 节）、界面写法（`ctx` / `state` / `memo` / 组件调用；界面改用尾随块）、
+trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）、`OwnedFn`（改成 `#fn_box`）、`scope` 块和 `scope` 声明（用户 2026-12-11 定照 Zig 写 `var` + `defer`，第 10.1 节）、界面写法（`ctx` / `state` / `memo` / 组件调用；界面用括号内的回调）、
 带载荷的错误、字面量协议、`operator.` / `operator()`、
 `distinct` 的 `@niche` / `@check` / `@inherit`（`distinct` 本身留着，第 2 节）、字段平铺、带 `..rest` 的解构、多个类型的展开（解构和同类型更新留着，第 3、5.1 节）、在类型函数以外造类型（类型函数里的 `#Struct` 留着，第 16.2 节）、库定义的注解。
 
@@ -3075,12 +2968,12 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
 5. **没有类型可落的字面量要写类型**（`var n: i32 = 1;`）；用户 2026-12-11 改了 `const`：不写类型的是没定类型的常量（第 3 节）。
 6. **等价的 C 按 C23 写**（`enum : uint8_t`、`nullptr`、`bool` 关键字、`[[noreturn]]`、`_BitInt`）——只是讲语义用的写法。
 7. **函数类型两种**：`*fn (…) T` 是 C 的函数指针，`Fn(…) T` 是函数 + 上下文（用户 2026-12-08 先定了 `*fn` / `fn` 分开，同天改成 lambda 全套加回，见第 13 节）。
-8. **lambda 和 DSL 全加**（用户 2026-12-08）：尾随块（贴进去）、括号里的 lambda（单独的函数 + 栈上的上下文）、`#fn_box`（显式捕获、显式分配）、
+8. **lambda 和 DSL**：括号里的 lambda（独立函数和栈上的上下文）、`#fn_box`（显式捕获、显式分配）、
    运算符返回任意类型（第 6.1 节）、编译期解析字符串 DSL（第 16.1 节）。
 9. **释放照 Zig**（用户 2026-12-11，取代 12-09 的 `scope` 声明）：`var f = try fs.open(p); defer f.deinit();`，造好交出去的用 `errdefer`；不做块式的、不用 `try (…)`（`try` 已经是"出错往上交"）。
 10. **语法糖按推荐加**（用户 2026-12-09）：数字字面量、原样和多行字符串、带捕获的 `while`、选择性导入；参数默认值（调用处补）、解构（第 3 节）、同类型更新（第 5.1 节）、可选链 `?.`、字符串 `switch`、`@derive`（第 5.2 节）、位标志（第 7.1 节）、`distinct`、`#expect` 打印两边的值。不加：扩展方法（第 17.4 节的薄封装够用）、按参数类型的函数重载（C 的名字猜不出）、属性 getter / setter（看不出调了函数）、隐式的 `it`、隐式转换、宏。
 11. **import 的规则**（用户 2026-12-09）：同一个文件夹里别的文件 `pub` 的声明直接用；`index.bsl` 里导出（`pub`）和这个文件夹的自动导入（`auto import`）分开写，父目录的自动导入对子文件夹也生效；别的都写 import。规则和冲突怎么办在 [build.md](build.md) 第 1 节。
-12. **标准库要的语言特性按 [std.md](std.md) 定**（用户 2026-12-09）：`interface` + `where`（第 12.1 节）、类型函数里的 `#Struct` / `#Union` / `#Enum`（第 16.2 节）、位置元组（第 5.3 节）、`threadlocal`（第 3 节）、`#Atomic`（第 19 节）、SIMD 的内建（第 6.2 节）、声明字面量（第 5.4 节）、尾随块前的默认值（第 4 节）、错误返回追踪（第 10.2 节）、编译器认的属性和位域（第 4.1 节）、`unreachable` / `noreturn` / `#likely` / `#src`（第 4、11 节）、`switch` 捕获解构（第 7 节）、文档注释（第 1 节）；类型转换的规则在第 2.1 节。
+12. **标准库要的语言特性按 [std.md](std.md) 定**（用户 2026-12-09）：`interface` + `where`（第 12.1 节）、类型函数里的 `#Struct` / `#Union` / `#Enum`（第 16.2 节）、位置元组（第 5.3 节）、`threadlocal`（第 3 节）、`#Atomic`（第 19 节）、SIMD 的内建（第 6.2 节）、声明字面量（第 5.4 节）、参数的默认值（第 4 节）、错误返回追踪（第 10.2 节）、编译器认的属性和位域（第 4.1 节）、`unreachable` / `noreturn` / `#likely` / `#src`（第 4、11 节）、`switch` 捕获解构（第 7 节）、文档注释（第 1 节）；类型转换的规则在第 2.1 节。
 13. **报错和警告、整数运算、命名按推荐定**（用户 2026-12-09）：报错带编号、一次报完、带改法、`--format=json`，警告不挡本地运行、CI 当错误（[build.md](build.md) 第 4.5 节）；整数运算的规则（第 2.2 节：窄整数截断、混符号比较报错、移位取模、除以 0 所有档都查）；命名约定（第 1.1 节）和标准库的动词（[std.md](std.md) 第 0.2 节）。
 14. **无栈协程用关键字**（用户 2026-12-09）：`async` / `yield` 加回来（`await` 跟着加是自己定的），和有栈协程同一批（第七批，plan.md）做；同一天又定**用 LLVM 的协程 pass**，不在前端自己做状态机（第 19.1 节）。
 15. **审计划时改的几处**（用户 2026-12-09）：查询写法的 14 个词和 `where` 是上下文关键字（第 14 节）；位标志写成 `@flags` 加枚举（第 7.1 节）；
@@ -3126,7 +3019,7 @@ CI 数弃用写法的个数，要是 0。
 | 向量的分量 | 常量下标写 `v.x` / `v.xyz`，运行时的写 `v[i]` | `v[0]`（四个分量以内）报 S114 |
 | 常量 | `const n = 4`（编译期常量，没有地址）、`const n: u32 = 4`（有类型、有地址） | 意思不同，都留 |
 | 切片字面量 | `&.{ … }`（常量的放只读数据，别的放栈上，第 2.1 节） | — |
-| 函数当值 | 尾随块（贴进去）、括号里的 lambda（栈上的上下文）、`#fn_box`（存起来）、`*fn`（C 的函数指针） | 语义不同、看位置分得出，都留（第 13 节） |
+| 函数当值 | 括号里的 lambda（栈上的上下文）、`#fn_box`（存起来）、`*fn`（C 的函数指针） | 语义不同、看位置分得出，都留（第 13 节） |
 | 可选、错误 | `orelse` / `catch`、`if (x) \|v\|`、`?.`、`.?`、`try` | 各管一件事，都留 |
 
 **歧义表**：

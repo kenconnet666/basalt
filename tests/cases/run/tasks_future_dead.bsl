@@ -12,8 +12,8 @@ pub fn main() !void {
     var pool = try tasks.Pool.init(mem.c_allocator(), .{ .threads = 1 });
     defer pool.deinit();
     var kept: ?*tasks.Future(#TypeOf(forty_two), #TypeOf(.{})) = null;
-    try tasks.group(pool) |g| {
+    try tasks.group(pool, |g| {
         kept = try g.spawn(forty_two, .{});
-    };
+    });
     _ = kept.?.wait();
 }

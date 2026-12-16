@@ -19,8 +19,7 @@ import .coverage;
 pub fn block(e: *Emitter, blk: *hir.Block) void {
     const saved = debug.enter_block(e, blk, blk == e.cur.?.body.?);
     defer debug.leave_block(e, saved);
-    // 贴回来的尾随块跑的次数和外面不一样（在 inline fn 的循环里）；贴进来的 inline fn 本身不算（体由只转一圈的循环体计）
-    if (blk.back_to_caller) coverage.count_at(e, blk, blk.span);
+    // lambda跑的次数和外面不一样（在 fn 的循环里）；贴进来的 fn 本身不算（体由只转一圈的循环体计）
     push_scope(e);
     const items = blk.stmts.items;
     for (items, 0..) |s, i| {
@@ -157,11 +156,11 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             if (!e.opts.checks) return;
             const a = exprs.value(e, x.a).a.?;
             const b = exprs.value(e, x.b).a.?;
-            e.require(e.api.build_i_cmp(e.b, .eq, a, b, "")) {
+            e.require(e.api.build_i_cmp(e.b, .eq, a, b, ""), || {
                 const p = e.ptr_t();
                 const f = e.runtime("bs_panic_same_len", e.void_t(), &.{ e.usize_t(), e.usize_t(), p, e.int_t(32) }, true);
                 _ = e.call_rt(f, &.{ a, b, e.file_name(s.span), e.i32_const(e.line(s.span)) });
-            }
+            });
         },
         .err_trace => |begin| err_trace(e, begin, s.span),
         .yield_ => |y| {
@@ -270,7 +269,7 @@ fn md_pair(e: *Emitter, name: []const u8, v: ?*llvm.Value) *llvm.Metadata {
     return e.api.md_node_in_context2(e.ctx, &ops, if (v != null) 2 else 1);
 }
 
-// break / continue：跑掉循环里面登记的 defer 再跳；贴进来的 inline fn 出错跳出（path 不是 ok）时 errdefer 也跑
+// break / continue：跑掉循环里面登记的 defer 再跳；贴进来的 fn 出错跳出（path 不是 ok）时 errdefer 也跑
 fn jump(e: *Emitter, target: *hir.While, is_break: bool, path: hir.ErrPath, code: ?*hir.Expr) void {
     coverage.exit(e);
     var i = e.loops.items.len;

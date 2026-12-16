@@ -27,12 +27,14 @@ const secret = [8]u64{
     0xa0761d6478bd642f, 0xe7037ed1a0b428db, 0x90ed1765281c388c, 0xaaaaaaaaaaaaaaaa,
 };
 
-inline fn mix(a: u64, b: u64) u64 {
+@inline(.always)
+fn mix(a: u64, b: u64) u64 {
     const product = (a as u128) * (b as u128);
     return #trunc(u64, product) ^ #trunc(u64, product >> 64);
 }
 
-inline fn lane(data: [*]const u8, key: u64, state: u64) u64 {
+@inline(.always)
+fn lane(data: [*]const u8, key: u64, state: u64) u64 {
     return mix(mem.read(u64, data, .little) ^ key, mem.read(u64, data + 8, .little) ^ state);
 }
 
@@ -60,14 +62,14 @@ pub fn rapidhash(data: []const u8, seed: u64) u64 {
         if (n > 112) {
             var lanes: [7]u64 = .{ state, state, state, state, state, state, state };
             while (n > 112) {
-                inline for (0..7) |i| lanes[i] = lane(cursor + i * 16, secret[i], lanes[i]);
+                for (0..7) |i| lanes[i] = lane(cursor + i * 16, secret[i], lanes[i]);
                 cursor = cursor + 112;
                 n -= 112;
             }
             state = lanes[0] ^ lanes[1] ^ lanes[2] ^ lanes[3] ^ lanes[4] ^ lanes[5] ^ lanes[6];
         }
         const tail_keys = [6]u64{ secret[2], secret[2], secret[1], secret[1], secret[2], secret[1] };
-        inline for (0..6) |i| {
+        for (0..6) |i| {
             if (n > (i + 1) * 16) state = lane(cursor + i * 16, tail_keys[i], state);
         }
         // 最后 16 字节可能跨越上一整块，必须相对原始输入的末尾取，n 仍为本轮余长。

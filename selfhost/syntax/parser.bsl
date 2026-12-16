@@ -24,9 +24,8 @@ import .ast.{
 import .lexer;
 import .ast;
 
-// 表达式的位置：类型的位置后面的 { 不是 T{ … }（fn f() Vec2 { 的函数体）；后面的 { 不是尾随块
+// 类型和无括号的条件之后，左花括号属于语句体。
 const no_init: u32 = 1;
-const no_trailing: u32 = 2;
 
 fn hex_digit(d: u8) u32 {
     // 词法查过是十六进制；写错的照 C++ 一样按无符号回绕算
@@ -171,10 +170,7 @@ fn ends_with_block(n: *const Node) bool {
         .block, .while_loop, .for_loop, .switch_expr => true,
         .if_expr => |i| ends_with_block(i.otherwise orelse i.then),
         .unsupported => true, // 跳过的写法自己处理过了结尾
-        .call => |c| c.trailing != null, // window("t") { … }
         .builtin_call => |b| b.name == "where" and b.args.len > 0 and b.args[^1].data == .block, // #where (m) { … } else { … }
-        .try_expr => |v| ends_with_block(v), // try transaction(c) |tx| { … }
-        .binary => |x| x.op == .pipe_gt and ends_with_block(x.rhs), // xs |> each() |x| { … }
         else => false,
     };
 }
@@ -451,6 +447,10 @@ const Parser = struct {
         }
         const is_pub = self.accept(.kw_pub);
         var n: ?*Node = null;
+        if (self.is_ident("inline") and (self.peek(1) == .kw_fn or self.peek(1) == .kw_async)) {
+            self.error_at(self.cur_span(), "'inline fn' was removed; declare 'fn' and pass callbacks inside parentheses");
+            _ = self.advance();
+        }
         switch (self.cur()) {
             .kw_import => n = self.import_decl(start, is_pub, false),
             .kw_const, .kw_var, .kw_threadlocal => n = self.var_decl(start, is_pub, at, true),
@@ -469,7 +469,7 @@ const Parser = struct {
                     n = self.fn_decl(start, is_pub, at);
                 }
             },
-            .kw_fn, .kw_export, .kw_inline, .kw_async => n = self.fn_decl(start, is_pub, at),
+            .kw_fn, .kw_export, .kw_async => n = self.fn_decl(start, is_pub, at),
             .kw_comptime => { // comptime { … }：编译期跑一次的块
                 _ = self.advance();
                 if (self.cur() != .l_brace) {
@@ -673,7 +673,6 @@ const Parser = struct {
     fn fn_decl(self: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
         var is_export = false;
         var is_extern = false;
-        var is_inline = false;
         var is_async = false;
         while (true) {
             if (self.accept(.kw_export)) {
@@ -681,8 +680,6 @@ const Parser = struct {
             } else if (self.accept(.kw_extern)) {
                 is_extern = true;
                 _ = self.accept(.string_lit); // extern "user32"
-            } else if (self.accept(.kw_inline)) {
-                is_inline = true;
             } else if (self.accept(.kw_async)) {
                 is_async = true;
                 self.needs.frames = true;
@@ -713,7 +710,7 @@ const Parser = struct {
         }
         if (is_extern and (name == "bs_expect" or name.starts_with("bs_expect_"))) self.note_assertion();
         const f = mem.create(self.a, FnDecl).!;
-        f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .is_inline, .is_async, .attrs = at };
+        f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .is_async, .attrs = at };
         var variadic = false;
         f.params = self.params(&variadic);
         if (variadic and is_extern) {
@@ -1023,13 +1020,6 @@ const Parser = struct {
         _ = self.advance(); // Fn / fn
         var ps: List(*Node) = .{};
         _ = self.expect(.l_paren);
-        // Fn(self: *T) void：带接收者的块（syntax.md 第 13.1 节），块里找不到的名字按 T 的成员找
-        var receiver = false;
-        if (closure and self.is_ident("self") and self.peek(1) == .colon) {
-            self.keyword();
-            _ = self.advance();
-            receiver = true;
-        }
         while (self.cur() != .r_paren and self.cur() != .eof) {
             ps.push(self.a, self.declared_type()).!;
             if (!self.accept(.comma)) break;
@@ -1037,7 +1027,7 @@ const Parser = struct {
         _ = self.expect(.r_paren);
         const ptypes = ps.to_owned_slice(self.a).!;
         const ret = self.declared_type();
-        return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure, .receiver } });
+        return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure } });
     }
 
     // |a, b: i32, .{ .x, .y }| 表达式 / |x| { 语句 } / || …
@@ -1188,25 +1178,6 @@ const Parser = struct {
         return self.cur() == .l_brace and (named or self.peek(1) == .r_brace);
     }
 
-    // 调用后面的 |参数| { … } 是尾随块：配对的 | 后面紧跟着 {；否则 | 是按位或
-    fn capture_block_ahead(self: *const Parser) bool {
-        if (self.cur() == .pipe2) return self.peek(1) == .l_brace;
-        var depth: i32 = 0;
-        var i: usize = 1;
-        while (true) : (i += 1) {
-            const k = self.peek(i);
-            if (k == .eof or k == .semicolon) return false;
-            if (k == .l_paren or k == .l_bracket or k == .l_brace or k == .dot_brace) {
-                depth += 1;
-            } else if (k == .r_paren or k == .r_bracket or k == .r_brace) {
-                depth -= 1;
-                if (depth < 0) return false;
-            } else if (k == .pipe and depth == 0) {
-                return self.peek(i + 1) == .l_brace;
-            }
-        }
-    }
-
     fn postfix(self: *Parser, first: *Node, flags: u32) *Node {
         var e = first;
         while (true) {
@@ -1268,25 +1239,11 @@ const Parser = struct {
                 .l_paren => {
                     if (self.newline_before()) return e;
                     const call_list = self.args();
-                    var trailing: ?*Node = null;
-                    // 尾随块：调用的 ) 后面同一行的 { … } 或 |参数| { … }；空的 {} 当尾随块
-                    // do 明确表示尾随块，只有这里的 return / try 才作用于调用者。
-                    const explicit = flags & (no_trailing | no_init) == 0 and self.is_ident("do") and !self.newline_before();
-                    if (explicit) self.keyword();
-                    const init = self.init_brace_ahead() and self.peek(1) != .r_brace;
-                    const has_block = self.cur() == .l_brace or ((self.cur() == .pipe or self.cur() == .pipe2) and self.capture_block_ahead());
-                    if (explicit and !has_block) _ = self.error_expected("a block after 'do'");
-                    if (flags & (no_trailing | no_init) == 0 and (explicit or (!self.newline_before() and !init)) and has_block)
-                    {
-                        const s = self.pos;
-                        if (self.cur() == .l_brace) {
-                            const body = self.block("");
-                            trailing = self.make(self.since(s), .{ .lambda = .{ .body } });
-                        } else {
-                            trailing = self.lambda();
+                    e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{ .callee = e, .args = call_list } });
+                    if (flags & no_init == 0 and !self.newline_before() and
+                        (self.is_ident("do") or (self.cur() == .l_brace and !self.init_brace_ahead()))) {
+                            self.error_at(self.cur_span(), "pass the callback inside parentheses, e.g. 'f(|x| { ... })'; a lambda returns to its caller");
                         }
-                    }
-                    e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{ .callee = e, .args = call_list, .trailing } });
                 },
                 .l_brace => {
                     // T{ … }：只接在名字、Self、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
@@ -1324,7 +1281,7 @@ const Parser = struct {
             _ = self.expect(.r_paren);
             return cond;
         }
-        const cond = self.expr(no_init | no_trailing);
+        const cond = self.expr(no_init);
         if (self.cur() != .l_brace) _ = self.error_expected("a braced body after the condition");
         return cond;
     }
@@ -1611,17 +1568,19 @@ const Parser = struct {
                 if (!self.accept(.comma)) break;
             }
             if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
+            const comptime_source = self.accept(.kw_comptime);
             while (true) {
-                const item = if (self.interval_ahead()) self.interval(false) else self.expr(no_init | no_trailing);
+                const item = if (self.interval_ahead()) self.interval(false) else self.expr(no_init);
                 operands.push(self.a, item).!;
                 if (!self.accept(.comma)) break;
             }
             const blk = self.block("");
             const loop = mem.create(self.a, For).!;
-            loop.* = .{ .operands = operands.to_owned_slice(self.a).!, .captures = caps.to_owned_slice(self.a).!, .body = blk, .label, .is_await };
+            loop.* = .{ .operands = operands.to_owned_slice(self.a).!, .captures = caps.to_owned_slice(self.a).!, .body = blk, .label, .comptime_source, .is_await };
             return self.make(self.since(start), .{ .for_loop = loop });
         }
         _ = self.advance();
+        const comptime_source = self.accept(.kw_comptime);
         while (self.cur() != .r_paren and self.cur() != .eof) {
             const s = self.pos;
             if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) {
@@ -1655,7 +1614,7 @@ const Parser = struct {
             return self.unsupported(start, "'for … else' isn't part of basalt: break out of a labeled block with the value ('blk: { for (…) |x| { … break :blk x; } break :blk y; }')");
         }
         const f = mem.create(self.a, For).!;
-        f.* = .{ .operands = ops, .captures = cs, .body, .label, .is_await };
+        f.* = .{ .operands = ops, .captures = cs, .body, .label, .comptime_source, .is_await };
         return self.make(self.since(start), .{ .for_loop = f });
     }
 
@@ -1691,6 +1650,8 @@ const Parser = struct {
         const s = self.cur_span();
         switch (self.cur()) {
             .identifier => {
+                if (self.is_ident("inline") and self.peek(1) == .kw_while) return self.unsupported(start, "'inline while' isn't part of basalt: use 'while'");
+                if (self.is_ident("inline") and self.peek(1) == .kw_for) return self.unsupported(start, "'inline for' was removed: iterate over the reflection result directly");
                 if (self.is_ident("f16")) self.needs.half_float = true;
                 // 标签：名字: { … } / while / for / switch
                 const k2 = self.peek(2);
@@ -1836,18 +1797,6 @@ const Parser = struct {
                 return self.make(self.since(start), .{ .distinct_type = base });
             },
             .kw_switch => return self.switch_expr(self.pos, ""),
-            .kw_inline => {
-                if (self.peek(1) == .kw_for) { // inline for (序列) |x| 体
-                    _ = self.advance();
-                    const f = self.for_loop(start, "");
-                    switch (f.data) {
-                        .for_loop => |fl| fl.is_inline = true,
-                        else => {},
-                    }
-                    return f;
-                }
-                return self.unsupported(start, "'inline while' isn't part of basalt: use 'inline for' over a range or a compile-time array");
-            },
             .kw_fn => return self.fn_type(false),
             .pipe, .pipe2 => return self.lambda(),
             .infer => { // $T
@@ -1906,7 +1855,7 @@ const Parser = struct {
             const s = self.pos;
             const at = self.attrs();
             const is_pub = self.accept(.kw_pub);
-            if (self.cur() == .kw_fn or self.cur() == .kw_inline) {
+            if (self.cur() == .kw_fn) {
                 if (self.fn_decl(s, is_pub, at)) |f| methods.push(self.a, f).!;
             } else if (self.is_ident("use")) {
                 self.keyword();
@@ -1961,7 +1910,7 @@ const Parser = struct {
             }
             const is_pub = self.accept(.kw_pub);
             const k = self.cur();
-            if (k == .kw_fn or k == .kw_inline or k == .kw_export or k == .kw_extern or k == .kw_async) {
+            if (k == .kw_fn or k == .kw_export or k == .kw_extern or k == .kw_async) {
                 if (self.fn_decl(s, is_pub, at)) |f| decls.push(self.a, f).!;
             } else if (k == .kw_const or k == .kw_var) {
                 if (self.var_decl(s, is_pub, at, true)) |d| decls.push(self.a, d).!;
@@ -2009,7 +1958,6 @@ const Parser = struct {
         while (self.cur() != .r_brace and self.cur() != .eof) {
             const ps = self.pos;
             var pr = Prong{};
-            pr.is_inline = self.accept(.kw_inline); // inline else / inline .a, .b
             if (self.accept(.kw_else)) {
                 pr.is_else = true;
             } else {

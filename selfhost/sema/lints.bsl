@@ -24,7 +24,7 @@ fn text_of(c: *Checker, s: Span) []const u8 {
     return t[#min(s.begin as usize, t.len)..#min(s.end as usize, t.len)];
 }
 
-// 没用到的 import（S102）：这个模块有错时不报（出错的地方用到的没记上）。没展开的泛型模板、没调过的 inline fn、
+// 没用到的 import（S102）：这个模块有错时不报（出错的地方用到的没记上）。没展开的泛型模板、没调过的 fn、
 // 编译期剪掉的分支没查过，里面用到的 import 没记上 used；局部变量不能和本模块的声明同名（S003），
 // 所以写法里出现了这个名字就是用了这个 import
 fn warn_imports(c: *Checker) void {
@@ -222,13 +222,13 @@ fn word_before(c: *Checker, s: ast.Span, word: []const u8) ?ast.Span {
 
 // ---------------------------------------------------------------- 查的时候报的：S114、S105
 
-// 风格警告 S114：贴进来的 inline fn 的体里不报（只看写法，它自己查的时候报过了）
+// 风格警告 S114：贴进来的 fn 的体里不报（只看写法，它自己查的时候报过了）
 pub fn style(b: *Body, at: ast.Span, msg: []const u8) void {
     if (b.paste != null) return;
     b.x.c.warn("S114", b.at(at), msg);
 }
 
-// 风格警告的改法（贴进来的 inline fn 里没报的不加）
+// 风格警告的改法（贴进来的 fn 里没报的不加）
 pub fn style_fix(b: *Body, title: []const u8, at: ast.Span, text: []const u8) void {
     if (b.paste != null) return;
     b.x.c.fix(title, b.at(at), text);
@@ -257,7 +257,7 @@ pub fn same_name_field(b: *Body, it: ast.InitItem) void {
 pub fn catch_noreturn_style(b: *Body, c: ast.Catch) void {
     if (c.capture != null or c.rhs.data != .call) return;
     const call = c.rhs.data.call;
-    if (call.args.len != 0 or call.trailing != null or call.callee.data != .ident) return;
+    if (call.args.len != 0 or call.callee.data != .ident) return;
     const name = call.callee.data.ident;
     if (b.find_local(name) != null or type_fn_named(b.x, name)) return; // 类型自己的函数：不去模块里找
     const s = lookup(b.x.c, name, b.at(call.callee.span)) orelse return;
@@ -300,7 +300,7 @@ fn plain_path(n: *ast.Node) bool {
 
 // str.trim(s)、slice.contains(xs, x)：内建类型的方法的模块里、第一个参数是切片的函数写成方法（syntax.md 第 24 节的写法总表）
 pub fn method_form_style(b: *Body, s: *Symbol, n: *ast.Node, c: ast.Call) void {
-    if (s.owner == no_unit or c.args.len == 0 or c.trailing != null) return;
+    if (s.owner == no_unit or c.args.len == 0) return;
     const mod = b.x.c.w.prog.units.items[s.owner].prefix;
     if (mod != "std.core.text.str" and mod != "std.core.collections.slice") return;
     const d = s.decl orelse return;

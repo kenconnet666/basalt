@@ -1,4 +1,4 @@
-// inline else / inline .a, .b（syntax.md 第 7 节，同 Zig）：联合的每个变体展开成一个分支，体按那个变体的载荷各查一遍；
+// 捕获多个变体时，同一段代码按每个载荷的类型分别检查。
 // 载荷类型不一样也能用同一个方法名
 // #output: circle 12, square 16, tri 6, none 0
 // #output: kinds circle square
@@ -34,13 +34,13 @@ const Shape = union(enum) { circle: Circle, square: Square, tri: Tri, none };
 fn area(s: Shape) u32 {
     return switch (s) {
         .none => 0,
-        inline else => |x| x.area(),
+        else => |x| x.area(),
     };
 }
 
 fn round(s: Shape) []const u8 {
     return switch (s) {
-        inline .circle, .square => |x| if (x.area() > 0) #tag_name(s) else "zero",
+        .circle, .square => |x| if (x.area() > 0) #tag_name(s) else "zero",
         else => "-",
     };
 }

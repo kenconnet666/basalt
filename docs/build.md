@@ -84,7 +84,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 
 - **生成的文件平铺**在 `basalt-out/c/` 里，文件名就是名字前缀（`engine_render.h` / `.c`；自己定的：和 C 里的名字一一对应、不用建目录、名字前缀不撞文件就不撞）。
 - **名字前缀**：包名 + 模块的路径，用 `_` 连起来（`std/core/mem.bsl` 的 `copy` → `std_mem_copy`）；包的根模块只用包名。`package.jsonc` 里能设短前缀：`"prefix": "eng"` → `eng_render_Mesh`。
-- **头文件只放声明**（类型、函数签名、`extern` 的全局变量），不放函数体：只改函数体时头文件不变，依赖它的模块不用重编。`inline fn`、泛型实例在使用方展开，改了它们使用方要重编。
+- **头文件只放声明**（类型、函数签名、`extern` 的全局变量），不放函数体：只改函数体时头文件不变，依赖它的模块不用重编。插值函数、泛型实例在使用方展开，改了它们使用方要重编。
 - 包内模块互相 import 时，生成的头文件靠前置声明（`typedef struct X X;`）解环；按值包含的结构体按依赖顺序排（按值互相包含本来就不可能）。
 - 生成时一个函数、一个全局变量一个段（LLVM 的 `FunctionSections` / `DataSections`，同 clang 的 `-ffunction-sections -fdata-sections`），链接加 `--gc-sections` 删掉没用到的：
   依赖包（std 也是）里的 `export fn` 只在它的模块有人要（import 到的、装模块时点名读的：测试 / 基准的运行器、钩子）时才当根生成，同文件夹的兄弟顺带读进来的不算（自己定的，2026-12-12：不然 `std.core.diag` 的运行器会编进每个程序）。

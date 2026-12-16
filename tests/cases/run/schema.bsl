@@ -1,4 +1,4 @@
-// 从值推类型（syntax.md 第 16.3 节）：schema 是编译期的常量值，Infer 是类型函数（收编译期的结构体值），check 的 inline for 展开成一个字段一段
+// 从值推类型（syntax.md 第 16.3 节）：schema 是编译期的常量值，Infer 是类型函数（收编译期的结构体值），check 的 反射循环 展开成一个字段一段
 // #output: ok: 0
 // #output: bad: 3 name too short / age too large / email not an email address
 // #output: type: []const u8 u8 ?[]const u8
@@ -34,7 +34,7 @@ pub fn main() !void {
     const bad = User{ .name = "", .age = 200, .email = "nope" };
     const n = user_schema.check(&bad, &issues);
     io.println($"bad: {n} {issues[0].field} {issues[0].reason} / {issues[1].field} {issues[1].reason} / {issues[2].field} {issues[2].reason}");
-    inline for (#fields(User)) |f| {
+    for (#fields(User)) |f| {
         if (f.name[0] == 'n') io.print($"type: {f.type}") else io.print($" {f.type}");
     }
     io.println("");

@@ -15,13 +15,13 @@ import std.core.mem;
 // 每个字段一列：[]字段的类型（长度是容量；空的是 &.{}，切片不能是全 0）
 pub fn Columns(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    inline for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = []f.type, .default = &.{} };
+    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = []f.type, .default = &.{} };
     return #Struct(&fs);
 }
 
 // 名字是 name 的那一列的切片类型
 pub fn Column(T: type, comptime name: []const u8) type {
-    inline for (#fields(T)) |f| {
+    for (#fields(T)) |f| {
         if (f.name == name) return []f.type;
     }
     #compile_error("SoA: the struct has no field with this name");
@@ -33,7 +33,7 @@ pub const SoA(T: type) = struct {
     cap: usize = 0, // 每一列的长度
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {
-        inline for (#fields(T)) |f| mem.free(a, #field(self.cols, f.name));
+        for (#fields(T)) |f| mem.free(a, #field(self.cols, f.name));
         self.* = .{};
     }
 
@@ -45,12 +45,12 @@ pub const SoA(T: type) = struct {
     // 第 i 个拼回一个 T
     pub fn get(self: *const Self, i: usize) T {
         var out: T = undefined;
-        inline for (#fields(T)) |f| #field(out, f.name) = #field(self.cols, f.name)[0..self.len][i];
+        for (#fields(T)) |f| #field(out, f.name) = #field(self.cols, f.name)[0..self.len][i];
         return out;
     }
 
     pub fn set(self: *Self, i: usize, v: T) void {
-        inline for (#fields(T)) |f| #field(self.cols, f.name)[0..self.len][i] = #field(v, f.name);
+        for (#fields(T)) |f| #field(self.cols, f.name)[0..self.len][i] = #field(v, f.name);
     }
 
     pub fn push(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
@@ -84,16 +84,16 @@ pub const SoA(T: type) = struct {
         var got: usize = 0;
         errdefer {
             var k: usize = 0;
-            inline for (#fields(T)) |f| {
+            for (#fields(T)) |f| {
                 if (k < got) mem.free(a, #field(fresh, f.name));
                 k += 1;
             }
         }
-        inline for (#fields(T)) |f| {
+        for (#fields(T)) |f| {
             #field(fresh, f.name) = try mem.alloc(a, f.type, cap);
             got += 1;
         }
-        inline for (#fields(T)) |f| {
+        for (#fields(T)) |f| {
             const old = #field(self.cols, f.name);
             for (0..self.len) |i| #field(fresh, f.name)[i] = old[i];
             mem.free(a, old);

@@ -591,7 +591,7 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     if (is_err(set.ty)) return error_expr(b, n.span);
     const args = mem.alloc(b.al(), *ast.Node, 1).!;
     args[0] = ie.value;
-    const c = ast.Call{ .callee = ie.set, .args, .trailing = null };
+    const c = ast.Call{ .callee = ie.set, .args };
     const result = contains_call(b, n, ie, set, c);
     if (result.data != .call or result.data.call.args.len != 2 or is_err(result.ty)) return result;
     // 普通调用先读接收者。这里按源码顺序先读 x，再算容器，即使后者会改写 x 也一样。

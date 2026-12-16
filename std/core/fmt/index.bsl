@@ -1,6 +1,6 @@
 //*
 格式化（docs/std.md 第 5 节、syntax.md 第 15 节）：插值字符串 $"…" 的实现。$"…" 的类型是 Interp（编译器认），
-交给收它的 inline fn（io.print、w.print）贴进来，#write(w, s) 展开成一串写入：字面的一段 w.write(…)，洞按类型调这里的 write_*，
+交给收它的 fn（io.print、w.print）贴进来，#write(w, s) 展开成一串写入：字面的一段 w.write(…)，洞按类型调这里的 write_*，
 格式（{x:>8}、{avg:.2}、{n:08x}）编译期拆成 Spec。输出不看区域设置（小数点永远是 .）；NaN / 无穷写成 nan / inf。
 浮点没写精度时是最短的、读回来一样的写法（Ryu，ryu.bsl），按 JavaScript 的规矩排；写了精度的定点小数要按精确的二进制值舍入
 （2.675 其实是 2.67499…，.2 得 2.67），所有位宽共用 float_wide.bsl 的精确整数算法。
@@ -16,7 +16,7 @@ pub import .parse.{ParseError, parse_int, parse_f64, parse_f32, parse_exponent};
 import .ryu;
 import .float_wide as wide;
 
-// 插值字符串的类型：只在编译期有（编译器认）。参数写这个类型的 inline fn 调用时贴进来
+// 插值字符串的类型：只在编译期有（编译器认）。参数写这个类型的 fn 调用时贴进来
 pub const Interp = struct {};
 
 // 格式：[[填充]对齐][+][0][宽度][.精度][x X b o]；全 0 是没写格式

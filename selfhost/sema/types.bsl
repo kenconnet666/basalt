@@ -982,10 +982,10 @@ pub const TypeTable = struct {
         return self.anyopaque_t.?;
     }
 
-    // inline fn 的尾随块参数里只在那里出现的 $X：每次贴的时候按实参定，实例里先绑这个占位的类型
+    // fn 的回调参数里只在那里出现的 $X：每次贴的时候按实参定，实例里先绑这个占位的类型
     pub fn per_paste(self: *TypeTable) *Type {
         if (self.per_paste_t) |t| return t;
-        self.per_paste_t = self.builtin_struct("(decided by each call of the block)", &.{});
+        self.per_paste_t = self.builtin_struct("(inferred at each callback call)", &.{});
         return self.per_paste_t.?;
     }
 

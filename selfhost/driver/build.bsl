@@ -168,7 +168,7 @@ fn remark_less(x: *const Remark, y: *const Remark) bool {
     return mem.less(x.message, y.message);
 }
 
-// 排好序、去掉一样的（泛型实例、贴进来的 inline fn 同一处报几次），拷进 a
+// 排好序、去掉一样的（泛型实例、贴进来的 fn 同一处报几次），拷进 a
 fn sorted_remarks(a: mem.Allocator, list: []Remark) []Remark {
     list.sort_by(remark_less);
     var out: List(Remark) = .{};

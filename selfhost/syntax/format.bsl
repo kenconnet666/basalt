@@ -389,23 +389,7 @@ const Formatter = struct {
             .error_union_type => |e| {
                 if (e.set) |s| self.set(self.next_is(s.span.end, .bang), .tight) else self.set(self.at(b), .prefix);
             },
-            .call => |c| {
-                self.set(self.after_parens(c.callee.span.end, .l_paren), .call_paren);
-                // 空的 {} 尾随块紧贴着 ) 写的是 T(…){} 的空字面量（检查时才认）：照原样不加空格
-                const l = c.trailing orelse return;
-                switch (l.data) {
-                    .lambda => |lam| {
-                        if (lam.params.len > 0) return;
-                        const brace = self.at(l.span.begin);
-                        if (brace != npos and brace > 0 and brace + 1 < self.t.len and self.kind(brace) == .l_brace and self.kind(brace + 1) == .r_brace and
-                            self.t[brace].begin == self.t[brace - 1].end)
-                        {
-                            self.role[brace] = .init_brace;
-                        }
-                    },
-                    else => {},
-                }
-            },
+            .call => |c| self.set(self.after_parens(c.callee.span.end, .l_paren), .call_paren),
             .slice_type, .array_type => {
                 const i = self.at(b);
                 if (i != npos and self.kind(i) == .l_bracket) self.role[self.matching(i)] = .type_close;

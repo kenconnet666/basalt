@@ -40,9 +40,9 @@ pub fn variant_addr(e: *Emitter, t: *Type, base: *llvm.Value, index: u32, checke
         const tag_t = t.data.union_.tag.?;
         const tag = union_tag(e, t, base).a.?;
         const want = e.int_const(e.value_type(tag_t), tag_t.data.enum_.members.items[index].value);
-        e.require(e.api.build_i_cmp(e.b, .eq, tag, want, "")) {
+        e.require(e.api.build_i_cmp(e.b, .eq, tag, want, ""), || {
             e.panic("read a union variant that isn't the active one", span);
-        }
+        });
     }
     const ptr = e.api.build_struct_gep2(e.b, e.union_type(t), base, 1, "");
     if (e.low_align.get(base)) |low| e.low_align.put(e.a, ptr, low).!;
@@ -231,9 +231,9 @@ pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
             const lt = e.mem_type(o.opt.ty);
             if (o.checked and e.opts.checks) {
                 const has = e.load_part(e.api.build_struct_gep2(e.b, lt, base, 1, ""), e.has_part());
-                e.require(has) {
+                e.require(has, || {
                     e.panic("unwrapped an empty optional ('.?')", x.span);
-                }
+                });
             }
             return e.api.build_struct_gep2(e.b, lt, base, 0, "");
         },
@@ -292,11 +292,11 @@ fn gep2_v(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: *llvm.Value) *llvm.V
 }
 
 pub fn bounds(e: *Emitter, i: *llvm.Value, len: *llvm.Value, s: Span) void {
-    e.require(e.api.build_i_cmp(e.b, .ult, i, len, "")) {
+    e.require(e.api.build_i_cmp(e.b, .ult, i, len, ""), || {
         const u = e.usize_t();
         const f = e.runtime("bs_panic_index", e.void_t(), &.{ u, u, e.ptr_t(), e.int_t(32) }, true);
         _ = e.call_rt(f, &.{ i, len, e.file_name(s), e.i32_const(e.line(s)) });
-    }
+    });
 }
 
 // E!T 的错误编号（0 是没错）
@@ -324,9 +324,9 @@ pub fn poison(e: *Emitter, t: *Type) Val {
 pub fn optional_value(e: *Emitter, v: Val, checked: bool, span: Span) Val {
     if (checked and e.opts.checks) {
         const present = v.b orelse e.api.build_is_not_null(e.b, v.a, "");
-        e.require(present) {
+        e.require(present, || {
             e.panic(if (v.b == null) "unwrapped a null pointer ('.?')" else "unwrapped an empty optional ('.?')", span);
-        }
+        });
     }
     return .{ .a = v.a };
 }
@@ -612,11 +612,11 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
 pub fn slice_value(e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.Value, lo: *llvm.Value, hi: *llvm.Value, span: Span) Val {
     if (e.opts.checks) {
         const ok = if (len) |n| e.api.build_and(e.b, e.api.build_i_cmp(e.b, .ule, lo, hi, ""), e.api.build_i_cmp(e.b, .ule, hi, n, ""), "") else e.api.build_i_cmp(e.b, .ule, lo, hi, "");
-        e.require(ok) {
+        e.require(ok, || {
             const u = e.usize_t();
             const f = e.runtime("bs_panic_slice", e.void_t(), &.{ u, u, u, e.ptr_t(), e.int_t(32) }, true);
             _ = e.call_rt(f, &.{ lo, hi, len orelse hi, e.file_name(span), e.i32_const(e.line(span)) });
-        }
+        });
     }
     return .{ .a = gep1(e, elem, ptr, lo), .b = e.api.build_nuw_sub(e.b, hi, lo, "") };
 }
@@ -784,9 +784,9 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
                     else => if (sg) "llvm.smul.with.overflow" else "llvm.umul.with.overflow",
                 };
                 const r = e.call_intrinsic(name, &.{at}, &.{ a, c });
-                e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), "")) {
+                e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""), || {
                     e.panic("integer overflow", s);
-                }
+                });
                 return api.build_extract_value(e.b, r, 0, "");
             }
             return switch (op) {
@@ -801,9 +801,9 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         .div, .rem => {
             // 除以 0 所有档都查；INT_MIN / -1 按回绕（商是 INT_MIN、余数是 0，syntax.md 第 2.2 节）
             const zero = api.const_null(at);
-            e.require(api.build_i_cmp(e.b, .ne, c, zero, "")) {
+            e.require(api.build_i_cmp(e.b, .ne, c, zero, ""), || {
                 e.panic("division by zero", s);
-            }
+            });
             if (!sg) return if (op == .div) api.build_u_div(e.b, a, c, "") else api.build_u_rem(e.b, a, c, "");
             const m1 = api.build_i_cmp(e.b, .eq, c, api.const_all_ones(at), "");
             const safe = api.build_select(e.b, m1, e.const_like(at, 1), c, "");
@@ -819,9 +819,9 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
             const wide = if (types.scalar_of(rhs_t).data.int.bits > bits) api.type_of(c) else at;
             var amount = api.build_int_cast2(e.b, c, wide, 0, "");
             if (e.opts.checks) {
-                e.require(api.build_i_cmp(e.b, .ult, amount, e.const_like(wide, bits), "")) {
+                e.require(api.build_i_cmp(e.b, .ult, amount, e.const_like(wide, bits), ""), || {
                     e.panic("shift amount is too large", s);
-                }
+                });
             } else {
                 amount = if (bits & (bits - 1) == 0) api.build_and(e.b, amount, e.const_like(wide, bits - 1), "") else api.build_u_rem(e.b, amount, e.const_like(wide, bits), "");
             }
@@ -862,9 +862,9 @@ pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *
             if (types.scalar_of(ty).data == .float) return e.fp(api.build_f_neg(e.b, v, ""));
             if (e.opts.checks) {
                 const r = e.call_intrinsic("llvm.ssub.with.overflow", &.{api.type_of(v)}, &.{ api.const_null(api.type_of(v)), v });
-                e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), "")) {
+                e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""), || {
                     e.panic("integer overflow", span);
-                }
+                });
                 return api.build_extract_value(e.b, r, 0, "");
             }
             return api.build_nsw_neg(e.b, v, "");
@@ -943,9 +943,9 @@ pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, check
             ok = api.build_i_cmp(e.b, .sge, xv, api.const_null(api.type_of(xv)), "");
         }
         if (ok) |o| {
-            e.require(o) {
+            e.require(o, || {
                 e.panic("integer cast doesn't fit", span);
-            }
+            });
         }
     }
     return .{ .a = r };
@@ -1005,9 +1005,9 @@ pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, chec
             const member = e.int_const(api.type_of(operand), m.value);
             ok = api.build_or(e.b, ok, api.build_i_cmp(e.b, .eq, operand, member, ""), "");
         }
-        e.require(ok) {
+        e.require(ok, || {
             e.panic("the integer is not a value of the enum ('as' to an enum)", span);
-        }
+        });
     }
     return resize(e, .{ .a = operand }, source, et.tag.?, e.value_type(to), false, span);
 }

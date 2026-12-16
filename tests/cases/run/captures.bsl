@@ -1,5 +1,5 @@
 // 捕获（syntax.md 第 3、7、10、11 节）：switch 的 |*x| 改载荷、|.{ .x, .y }| 解构；for 的几个序列一起、|*x| 改元素；errdefer |e|；
-// 模式（解构、捕获、lambda 和尾随块的参数同一套）：元组按位置、结构体按名字、能套
+// 模式（解构、捕获、lambda 和回调的参数同一套）：元组按位置、结构体按名字、能套
 // #output: 12 25
 // #output: 1:10 2:20 3:30
 // #output: 2 4 6
@@ -42,7 +42,7 @@ fn apply(v: Vec2, f: Fn(Vec2) i32) i32 {
     return f(v);
 }
 
-inline fn each_pair(xs: []const Vec2, body: Fn(Vec2) void) void {
+fn each_pair(xs: []const Vec2, body: Fn(Vec2) void) void {
     for (xs) |v| body(v);
 }
 
@@ -91,8 +91,8 @@ pub fn main() void {
     const pts = [_]Vec2{ .{ .x = 7, .y = 9 }, .{ .x = 3, .y = 4 } };
     if (find(&pts, 7)) |.{ .x = px, .y = py }| io.print($" | {px} {py}");
     io.print($" | {apply(pts[1], |.{ .x = a, .y = b }| a + b + 4)}");
-    each_pair(pts[1..]) |.{ .x = a, .y = b }| {
+    each_pair(pts[1..], |.{ .x = a, .y = b }| {
         io.print($" | {a}-{b}");
-    }
+    });
     io.println("");
 }

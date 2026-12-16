@@ -71,7 +71,7 @@ pub const Logger(F: type) = struct {
         return .{ .scope = self.scope, .fields = fields };
     }
 
-    pub inline fn debug(self: Self, s: fmt.Interp) void {
+    pub fn debug(self: Self, s: fmt.Interp) void {
         if (builtin.mode == .release) return;
         var e = Entry{};
         if (!e.begin(.debug, self.scope)) return;
@@ -79,21 +79,21 @@ pub const Logger(F: type) = struct {
         e.finish(self.fields);
     }
 
-    pub inline fn info(self: Self, s: fmt.Interp) void {
+    pub fn info(self: Self, s: fmt.Interp) void {
         var e = Entry{};
         if (!e.begin(.info, self.scope)) return;
         #write(e.writer(), s) catch {};
         e.finish(self.fields);
     }
 
-    pub inline fn warn(self: Self, s: fmt.Interp) void {
+    pub fn warn(self: Self, s: fmt.Interp) void {
         var e = Entry{};
         if (!e.begin(.warn, self.scope)) return;
         #write(e.writer(), s) catch {};
         e.finish(self.fields);
     }
 
-    pub inline fn err(self: Self, s: fmt.Interp) void {
+    pub fn err(self: Self, s: fmt.Interp) void {
         var e = Entry{};
         if (!e.begin(.err, self.scope)) return;
         #write(e.writer(), s) catch {};
@@ -109,7 +109,7 @@ pub fn with(fields: $F) Logger(F) {
     return .{ .scope = null, .fields = fields };
 }
 
-pub inline fn debug(s: fmt.Interp) void {
+pub fn debug(s: fmt.Interp) void {
     if (builtin.mode == .release) return; // 编译期就知道：后面连洞都不生成
     var e = Entry{};
     if (!e.begin(.debug, null)) return;
@@ -117,21 +117,21 @@ pub inline fn debug(s: fmt.Interp) void {
     e.finish(NoFields{});
 }
 
-pub inline fn info(s: fmt.Interp) void {
+pub fn info(s: fmt.Interp) void {
     var e = Entry{};
     if (!e.begin(.info, null)) return;
     #write(e.writer(), s) catch {};
     e.finish(NoFields{});
 }
 
-pub inline fn warn(s: fmt.Interp) void {
+pub fn warn(s: fmt.Interp) void {
     var e = Entry{};
     if (!e.begin(.warn, null)) return;
     #write(e.writer(), s) catch {};
     e.finish(NoFields{});
 }
 
-pub inline fn err(s: fmt.Interp) void {
+pub fn err(s: fmt.Interp) void {
     var e = Entry{};
     if (!e.begin(.err, null)) return;
     #write(e.writer(), s) catch {};
@@ -182,10 +182,10 @@ const Entry = struct {
     }
 
     fn finish(self: *Entry, fields: $F) void {
-        _ = fields; // 没有字段时下面的 inline for 一遍都不展开
+        _ = fields; // 没有字段时下面的 反射循环 一遍都不展开
         const w = &self.line as io.Writer;
         if (self.json) w.write("\"") catch {};
-        inline for (#fields(F)) |f| {
+        for (#fields(F)) |f| {
             if (self.json) {
                 w.write(",") catch {};
                 json.write_string(w, f.name) catch {};

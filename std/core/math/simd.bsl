@@ -8,7 +8,7 @@ SIMD 的辅助（std.md 第 4 节）：运行时查 CPU 特性、非规格化浮
   aarch64（基线 armv8-a，NEON 都有）的名字同 LLVM 的函数多版本（aes、sha2、crc、lse、dotprod、sve……）；构建时 --cpu= 选档（syntax.md 第 6.2 节）
 - set_flush_denormals 是按线程的（x86 的 MXCSR、aarch64 的 FPCR）：std 的线程起来时按 thread.spawn 的 .flush_denormals 设（默认关，不看创建它的线程）
 - 语言的 #min / #max 取不是 NaN 的那个、-0.0 算比 +0.0 小（llvm.minimumnum）；要 NaN 传下去的用 minimum / maximum
-- simd.each(N, xs, ys) |x, y| { … }：按 N 个一批切循环（同 Mojo 的 vectorize），尾随块贴两遍——一遍 x、y 是
+- simd.each(N, xs, ys, |x, y| { … })：按 N 个一批切循环（同 Mojo 的 vectorize），回调特化两次——一遍 x、y 是
   *#Vector(N, T)，尾部一遍是 *#Vector(1, T)（一个一个；块里照样能用 #reduce_add 这些按向量的内建，标量自动广播）；
   ys 那边改了的写回去，xs 只读。语言为它加了“每次贴时按实参定类型”的块参数（Fn($X, $Y) void，syntax.md 第 13.1 节）
 *//
@@ -16,7 +16,8 @@ SIMD 的辅助（std.md 第 4 节）：运行时查 CPU 特性、非规格化浮
 // 这台机器有没有 feature（名字编译期查）：x86 是 clang 的 __builtin_cpu_supports 认的（sse4.2、avx2、bmi2、avx512f、x86-64-v4……），
 // aarch64 是 LLVM 函数多版本的叫法（neon、dotprod、sve2、i8mm……）。--cpu 的档一定有的检查时就是 true（判断和另一支都消掉），
 // 基线以上的才运行时查（x86 读 __cpu_model，aarch64 问运行时：AT_HWCAP / sysctl）
-pub inline fn has(comptime feature: []const u8) bool {
+@inline(.always)
+pub fn has(comptime feature: []const u8) bool {
     return #cpu_supports(feature);
 }
 
@@ -54,11 +55,11 @@ pub fn maximum(a: $T, b: T) T {
 按向量宽度切循环：先 N 个一批，尾部一个一个；块的 x 指着读出来的一批（只读），y 指着 ys 的那一批（改了写回去）。
 两个切片要一样长（debug 档查）。
 
-    simd.each(8, xs, ys) |x, y| {
+    simd.each(8, xs, ys, |x, y| {
         y.* = x.* * a + y.*;          // a 是标量：自动广播
-    };
+    });
 *//
-pub inline fn each(comptime N: usize, xs: []const $T, ys: []T, body: Fn($X, $Y) void) void {
+pub fn each(comptime N: usize, xs: []const $T, ys: []T, body: Fn($X, $Y) void) void {
     if (xs.len != ys.len) #panic("simd.each: xs and ys have different lengths");
     var i: usize = 0;
     while (i + N <= xs.len) : (i += N) {
@@ -76,7 +77,7 @@ pub inline fn each(comptime N: usize, xs: []const $T, ys: []T, body: Fn($X, $Y) 
 }
 
 // 只有一个切片（就地改）：同 each，块只有一个 y
-pub inline fn each_mut(comptime N: usize, ys: []$T, body: Fn($Y) void) void {
+pub fn each_mut(comptime N: usize, ys: []$T, body: Fn($Y) void) void {
     var i: usize = 0;
     while (i + N <= ys.len) : (i += N) {
         var vy = #load(#Vector(N, T), ys[i..]);

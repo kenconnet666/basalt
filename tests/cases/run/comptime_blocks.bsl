@@ -32,14 +32,14 @@ pub fn main() void {
         while (i < 8) : (i += 1) squares[i] = (i * i) as u32;
     }
     comptime var ints: usize = 0;
-    inline for (#fields(Point)) |f| {
+    for (#fields(Point)) |f| {
         if (f.type == i32) ints += 1;
     }
     var sum: u32 = 0;
     for (squares) |q| sum += q;
-    // 局部 const 的初值编译期能算（k 是 inline for 的下标）：comptime 里也能读
+    // 局部 const 的初值编译期能算（k 是 反射循环 的下标）：comptime 里也能读
     var shifted: usize = 0;
-    inline for (0..3) |k| {
+    for k in comptime [0..3) {
         const b = (1 as usize) << k;
         shifted += comptime twice(b);
     }

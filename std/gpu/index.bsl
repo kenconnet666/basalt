@@ -30,27 +30,32 @@ pub fn RwBuffer(T: type) type {
 }
 
 // 这个线程在整个下发里的编号（SPIR-V 的 GlobalInvocationId）
-pub inline fn global_id() #Vector(3, u32) {
+@inline(.always)
+pub fn global_id() #Vector(3, u32) {
     return #gpu_id(.global);
 }
 
 // 在工作组里的编号（LocalInvocationId）
-pub inline fn local_id() #Vector(3, u32) {
+@inline(.always)
+pub fn local_id() #Vector(3, u32) {
     return #gpu_id(.local);
 }
 
 // 工作组的编号（WorkgroupId）
-pub inline fn group_id() #Vector(3, u32) {
+@inline(.always)
+pub fn group_id() #Vector(3, u32) {
     return #gpu_id(.group);
 }
 
 // 一共下发了几个工作组（NumWorkgroups）
-pub inline fn num_groups() #Vector(3, u32) {
+@inline(.always)
+pub fn num_groups() #Vector(3, u32) {
     return #gpu_id(.groups);
 }
 
 // 工作组里的线程都到这里才往下走，之前对共享内存（@shared）的写都看得见（同 HLSL 的 GroupMemoryBarrierWithGroupSync）
-pub inline fn barrier() void {
+@inline(.always)
+pub fn barrier() void {
     #gpu_barrier();
 }
 

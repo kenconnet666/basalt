@@ -36,10 +36,10 @@ fn bits(T: type) u32 {
     return n;
 }
 
-// inline for 里的 continue：不是 u32 的字段后面的 += 不查
+// 反射循环 里的 continue：不是 u32 的字段后面的 += 不查
 fn sum_u32(s: S) u32 {
     var total: u32 = 0;
-    inline for (#fields(S)) |f| {
+    for (#fields(S)) |f| {
         if (f.type != u32) continue;
         total += #field(s, f.name);
     }
@@ -66,8 +66,9 @@ fn tag() u32 {
     }
 }
 
-// 提前 return 的 inline fn 也在检查时折成常量：调用处的 if 只查走到的那支
-inline fn is_int(T: type) bool {
+// 提前 return 的 fn 也在检查时折成常量：调用处的 if 只查走到的那支
+@inline(.always)
+fn is_int(T: type) bool {
     if (#type_kind(T) == .int) return true;
     return false;
 }

@@ -309,7 +309,7 @@ fn since(al: mem.Allocator, t0: time.Instant) []const u8 {
 }
 
 // 说明打在标准错误
-inline fn note(text: fmt.Interp) void {
+fn note(text: fmt.Interp) void {
     io.eprint("hot: ");
     io.eprintln(text);
 }

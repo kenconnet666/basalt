@@ -124,7 +124,7 @@ Can't assign to this: only variables, fields and elements can be assigned, and n
 
 @@ S010
 Wrong arguments: too many or too few (parameters with default values may be left out from the end),
-or a trailing block given to a function whose last parameter isn't 'Fn'.
+or a callback with the wrong number of parameters. Pass lambdas inside the argument list.
 
 @@ S011
 This can't be called: it's not a function (a type is initialized with 'T{ … }'), or a '#tail' call doesn't

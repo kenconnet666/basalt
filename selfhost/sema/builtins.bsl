@@ -1229,7 +1229,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         const k = hits.items.len;
         return mk(b, tt.array(want, k), s, .{ .array_init = hits.to_owned_slice(b.al()).! });
     }
-    if (name == "fields") { // #fields(T)：字段 / 变体 / 成员的列表（编译期常量，inline for 走它）
+    if (name == "fields") { // #fields(T)：字段 / 变体 / 成员的列表（编译期常量，反射循环 走它）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         return fields_of(b, resolve_type(b.ctx(), args[0]), s, args[0].span);
     }
@@ -1261,7 +1261,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (base.data == .type_value) return type_member_value(b, base.data.type_value, nm, s, args[1].span, null);
         return member_of(b, base, nm, s, args[1].span);
     }
-    if (name == "decls") { // #decls(T) / #decls(模块)：类型里、模块里的声明（编译期常量，inline for 走它；值用 #field(T, d.name) 取）
+    if (name == "decls") { // #decls(T) / #decls(模块)：类型里、模块里的声明（编译期常量，反射循环 走它；值用 #field(T, d.name) 取）
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         return decls_of(b, args[0], s);
     }

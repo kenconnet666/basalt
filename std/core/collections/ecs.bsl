@@ -74,14 +74,14 @@ pub const Store(C: type) = struct {
 // 每种组件一个 Store，字段名同元组的 "0"、"1"……
 fn Stores(comptime cs: $T) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    inline for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = Store(#field(cs, f.name)), .default = .{} };
+    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = Store(#field(cs, f.name)), .default = .{} };
     return #Struct(&fs);
 }
 
 // 查询的一行：和查询一样样子的元组
 fn Row(comptime q: $Q) type {
     comptime var fs: [#fields(Q).len]#StructField = undefined;
-    inline for (#fields(Q), 0..) |f, i| fs[i] = .{ .name = f.name, .type = #field(q, f.name) };
+    for (#fields(Q), 0..) |f, i| fs[i] = .{ .name = f.name, .type = #field(q, f.name) };
     return #Struct(&fs);
 }
 
@@ -101,15 +101,15 @@ pub const World(comptime components: $T) = struct {
     const n = #fields(T).len;
 
     comptime {
-        inline for (#fields(T), 0..) |f, i| {
-            inline for (#fields(T), 0..) |g, j| {
+        for (#fields(T), 0..) |f, i| {
+            for (#fields(T), 0..) |g, j| {
                 if (i < j and #field(components, f.name) == #field(components, g.name)) #compile_error($"ecs.World: component '{#type_name(#field(components, f.name))}' is listed twice");
             }
         }
     }
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {
-        inline for (#fields(T)) |f| #field(self.stores, f.name).deinit(a);
+        for (#fields(T)) |f| #field(self.stores, f.name).deinit(a);
         self.gens.deinit(a);
         self.alive_at.deinit(a);
         self.free.deinit(a);
@@ -128,14 +128,14 @@ pub const World(comptime components: $T) = struct {
             try self.alive_at.push(a, true);
         }
         self.live += 1;
-        inline for (#fields(C)) |f| try self.add(a, e, #field(comps, f.name));
+        for (#fields(C)) |f| try self.add(a, e, #field(comps, f.name));
         return e;
     }
 
     // 删掉实体和它的组件；句柄已经失效的什么也不做
     pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) !void {
         if (!self.alive(e)) return;
-        inline for (#fields(T)) |f| _ = #field(self.stores, f.name).remove(e.index);
+        for (#fields(T)) |f| _ = #field(self.stores, f.name).remove(e.index);
         self.gens.items[e.index] += 1;
         self.alive_at.items[e.index] = false;
         self.live -= 1;
@@ -197,7 +197,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     fn index_of(C: type) usize {
-        inline for (#fields(T), 0..) |f, i| {
+        for (#fields(T), 0..) |f, i| {
             if (#field(components, f.name) == C) return i;
         }
         return n;
@@ -215,7 +215,7 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
     pub fn start(w: *W) Self {
         var it = Self{ .w, .driver = m };
         var best: usize = 0;
-        inline for (#fields(Q), 0..) |f, k| {
+        for (#fields(Q), 0..) |f, k| {
             const A = #field(q, f.name);
             if (A != Entity) {
                 const c = w.count(Base(A));
@@ -230,7 +230,7 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
     }
 
     pub fn next(self: *Self) ?Row(q) {
-        inline for (#fields(Q), 0..) |f, k| {
+        for (#fields(Q), 0..) |f, k| {
             const A = #field(q, f.name);
             if (A != Entity) {
                 if (self.driver == k) return self.step(Base(A));
@@ -250,13 +250,13 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
     }
 
     fn matches(self: *Self, e: u32) bool {
-        inline for (#fields(Q)) |f| {
+        for (#fields(Q)) |f| {
             const A = #field(q, f.name);
             if (A != Entity) {
                 if (self.w.store(Base(A)).pos(e) == null) return false;
             }
         }
-        inline for (#fields(N)) |f| {
+        for (#fields(N)) |f| {
             if (self.w.store(#field(not, f.name)).pos(e) != null) return false;
         }
         return true;
@@ -264,7 +264,7 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
 
     fn row(self: *Self, e: u32) Row(q) {
         var r: Row(q) = undefined;
-        inline for (#fields(Q)) |f| {
+        for (#fields(Q)) |f| {
             const A = #field(q, f.name);
             if (A == Entity) {
                 #field(r, f.name) = Entity{ .index = e, .gen = self.w.gens.items[e] };

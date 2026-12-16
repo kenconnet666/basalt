@@ -21,64 +21,78 @@ pub const Atomic(T: type) = struct {
         return .{ .raw = v };
     }
 
-    pub inline fn load(self: *const Self, comptime order: Order) T {
+    @inline(.always)
+    pub fn load(self: *const Self, comptime order: Order) T {
         return #atomic_load(&self.raw, order);
     }
 
-    pub inline fn store(self: *Self, v: T, comptime order: Order) void {
+    @inline(.always)
+    pub fn store(self: *Self, v: T, comptime order: Order) void {
         #atomic_store(&self.raw, v, order);
     }
 
     // 换成 v，给旧值
-    pub inline fn swap(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn swap(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .xchg, v, order);
     }
 
-    pub inline fn fetch_add(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn fetch_add(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .add, v, order);
     }
 
-    pub inline fn fetch_sub(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn fetch_sub(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .sub, v, order);
     }
 
-    pub inline fn fetch_and(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn fetch_and(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .and_, v, order);
     }
 
-    pub inline fn fetch_or(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn fetch_or(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .or_, v, order);
     }
 
-    pub inline fn fetch_xor(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn fetch_xor(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .xor, v, order);
     }
 
-    pub inline fn fetch_min(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn fetch_min(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .min, v, order);
     }
 
-    pub inline fn fetch_max(self: *Self, v: T, comptime order: Order) T {
+    @inline(.always)
+    pub fn fetch_max(self: *Self, v: T, comptime order: Order) T {
         return #atomic_rmw(&self.raw, .max, v, order);
     }
 
     // 是 expected 就换成 new：成功给 null，失败给当前的值
-    pub inline fn cmpxchg(self: *Self, expected: T, new: T, comptime success: Order, comptime failure: Order) ?T {
+    @inline(.always)
+    pub fn cmpxchg(self: *Self, expected: T, new: T, comptime success: Order, comptime failure: Order) ?T {
         return #atomic_cmpxchg(&self.raw, expected, new, success, failure);
     }
 
     // 同 cmpxchg，但可能无故失败（放在重试的循环里用，有的平台上更快）
-    pub inline fn cmpxchg_weak(self: *Self, expected: T, new: T, comptime success: Order, comptime failure: Order) ?T {
+    @inline(.always)
+    pub fn cmpxchg_weak(self: *Self, expected: T, new: T, comptime success: Order, comptime failure: Order) ?T {
         return #atomic_cmpxchg_weak(&self.raw, expected, new, success, failure);
     }
 };
 
-pub inline fn fence(comptime order: Order) void {
+@inline(.always)
+pub fn fence(comptime order: Order) void {
     #fence(order);
 }
 
 // 自旋等待时告诉 CPU（x86 的 pause）：省电、让超线程的另一半跑
-pub inline fn spin_hint() void {
+@inline(.always)
+pub fn spin_hint() void {
     #spin_hint();
 }
 

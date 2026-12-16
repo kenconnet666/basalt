@@ -24,48 +24,56 @@ panic 和错误的报告（经 semihosting）、LLVM 要调的 memcpy 这几个�
 pub import .semihosting;
 
 // 等中断（WFI）：睡到下一个中断来
-pub inline fn wfi() void {
+@inline(.always)
+pub fn wfi() void {
     #asm("wfi", .{});
 }
 
 // 等事件（WFE）
-pub inline fn wfe() void {
+@inline(.always)
+pub fn wfe() void {
     #asm("wfe", .{});
 }
 
 // 发事件（SEV）：叫醒在 WFE 上睡的核
-pub inline fn sev() void {
+@inline(.always)
+pub fn sev() void {
     #asm("sev", .{});
 }
 
 // 空指令（NOP）
-pub inline fn nop() void {
+@inline(.always)
+pub fn nop() void {
     #asm("nop", .{});
 }
 
 // 断点（BKPT）：接着调试器时停下来
-pub inline fn breakpoint() void {
+@inline(.always)
+pub fn breakpoint() void {
     #asm("bkpt #0", .{});
 }
 
 // 关中断（CPSID i）：PRIMASK 置 1，只有 NMI 和 HardFault 还进得来；也是编译器的屏障（读写不挪过它）
-pub inline fn disable_interrupts() void {
+@inline(.always)
+pub fn disable_interrupts() void {
     #asm("cpsid i", .{ .clobber = .{"memory"} });
 }
 
 // 开中断（CPSIE i）
-pub inline fn enable_interrupts() void {
+@inline(.always)
+pub fn enable_interrupts() void {
     #asm("cpsie i", .{ .clobber = .{"memory"} });
 }
 
 // 中断现在开着吗（PRIMASK 是 0）
-pub inline fn interrupts_enabled() bool {
+@inline(.always)
+pub fn interrupts_enabled() bool {
     const primask = #asm("mrs {0}, primask", .{ .out = .{ "=r", u32 }, .clobber = .{"memory"} });
     return primask & 1 == 0;
 }
 
 // 关着中断跑 body（照原来的状态恢复：在中断里、或者本来就关着时调也对）
-pub inline fn critical(body: Fn() void) void {
+pub fn critical(body: Fn() void) void {
     const was = interrupts_enabled();
     disable_interrupts();
     body();
@@ -73,11 +81,13 @@ pub inline fn critical(body: Fn() void) void {
 }
 
 // 数据同步屏障（DSB）：之前的读写都做完
-pub inline fn dsb() void {
+@inline(.always)
+pub fn dsb() void {
     #asm("dsb", .{ .clobber = .{"memory"} });
 }
 
 // 指令同步屏障（ISB）：改了系统控制寄存器以后，后面的指令按新的设置取
-pub inline fn isb() void {
+@inline(.always)
+pub fn isb() void {
     #asm("isb", .{ .clobber = .{"memory"} });
 }

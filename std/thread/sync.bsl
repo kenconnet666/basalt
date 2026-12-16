@@ -50,18 +50,21 @@ fn me() usize {
 }
 
 // 要拿锁了：自己已经拿着就 panic（再等就是自己等自己）
-inline fn check_not_mine(owner: *const Owner, what: []const u8) void {
+@inline(.always)
+fn check_not_mine(owner: *const Owner, what: []const u8) void {
     if (builtin.mode == .debug) {
         if (#atomic_load(owner, .relaxed) == me()) #panic(what);
     }
 }
 
-inline fn set_owner(owner: *Owner) void {
+@inline(.always)
+fn set_owner(owner: *Owner) void {
     if (builtin.mode == .debug) #atomic_store(owner, me(), .relaxed);
 }
 
 // 要放锁了：不是自己拿着的就 panic；是的话清掉
-inline fn release_owner(owner: *Owner, what: []const u8) void {
+@inline(.always)
+fn release_owner(owner: *Owner, what: []const u8) void {
     if (builtin.mode == .debug) {
         if (#atomic_load(owner, .relaxed) != me()) #panic(what);
         #atomic_store(owner, 0, .relaxed);

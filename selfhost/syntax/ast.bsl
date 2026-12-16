@@ -70,7 +70,6 @@ pub const LambdaParam = struct {
 pub const Prong = struct {
     items: []*Node = &.{},
     is_else: bool = false,
-    is_inline: bool = false, // inline else / inline .a, .b：每个变体一份体
     captures: []Capture = &.{},
     guard: ?*Node = null,
     body: ?*Node = null,
@@ -143,18 +142,18 @@ pub const FieldExpr = struct { base: *Node, name: []const u8, name_span: Span, o
 pub const IndexExpr = struct { base: *Node, index: *Node, more: []*Node = &.{} };
 pub const SliceExpr = struct { base: *Node, lo: *Node, hi: ?*Node };
 pub const Catch = struct { lhs: *Node, rhs: *Node, capture: ?*Capture, op_span: Span };
-pub const Call = struct { callee: *Node, args: []*Node, trailing: ?*Node };
+pub const Call = struct { callee: *Node, args: []*Node };
 pub const BuiltinCall = struct { name: []const u8, args: []*Node, keep: []NameSpan = &.{}, has_keep: bool = false };
 pub const Binary = struct { op: Tok, op_span: Span, lhs: *Node, rhs: *Node };
 pub const Unary = struct { op: Tok, operand: *Node };
 pub const AsExpr = struct { value: *Node, ty: *Node };
 pub const InExpr = struct { value: *Node, set: *Node, op_span: Span, negated: bool };
 pub const Lambda = struct { params: []LambdaParam = &.{}, body: ?*Node = null };
-pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool, receiver: bool = false }; // receiver：Fn(self: *T) R
+pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool };
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
 pub const Block = struct { stmts: []*Node, label: []const u8 };
 pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };
-pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, is_inline: bool = false, is_await: bool = false, attrs: []Attr = &.{} };
+pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, comptime_source: bool = false, is_await: bool = false, attrs: []Attr = &.{} };
 // 老式裸区间的左端一律包含。数学区间由左右括号分别决定，省略端点只允许开括号。
 pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false, math: bool = false };
 pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
@@ -210,7 +209,6 @@ pub const FnDecl = struct {
     is_pub: bool = false,
     is_export: bool = false,
     is_extern: bool = false,
-    is_inline: bool = false,
     is_arrow: bool = false,
     is_async: bool = false,
     is_test: bool = false,
@@ -369,7 +367,6 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
         .call => |x| {
             try out.push(a, x.callee);
             try out.append_slice(a, x.args);
-            try add(a, out, x.trailing);
         },
         .builtin_call => |x| try out.append_slice(a, x.args),
         .binary => |x| {
@@ -778,7 +775,6 @@ const Dumper = struct {
                 try self.end();
                 try self.node(c, "callee", x.callee);
                 try self.nodes(c, "arg", x.args);
-                try self.opt(c, "trailing", x.trailing);
             },
             .builtin_call => |x| {
                 try self.put(" ");
@@ -888,7 +884,7 @@ const Dumper = struct {
             .for_loop => |x| {
                 try self.put(" ");
                 try self.q(x.label);
-                try self.flag(x.is_inline, "inline");
+                try self.flag(x.comptime_source, "comptime");
                 try self.flag(x.is_await, "await");
                 try self.end();
                 try self.attrs(c, x.attrs);
@@ -915,7 +911,6 @@ const Dumper = struct {
                 for (x.prongs) |p| {
                     try self.begin(c, "prong ");
                     try self.span(p.span);
-                    try self.flag(p.is_inline, "inline");
                     try self.flag(p.is_else, "else");
                     try self.end();
                     try self.nodes(c + 1, "item", p.items);
@@ -1017,7 +1012,6 @@ const Dumper = struct {
                 try self.flag(x.is_pub, "pub");
                 try self.flag(x.is_export, "export");
                 try self.flag(x.is_extern, "extern");
-                try self.flag(x.is_inline, "inline");
                 try self.flag(x.is_arrow, "arrow");
                 try self.flag(x.is_async, "async");
                 try self.flag(x.is_test, "test");

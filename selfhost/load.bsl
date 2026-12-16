@@ -255,14 +255,14 @@ fn uses_untagged(tags: []const []const u8, t: platform.Target) bool {
 }
 
 fn os_named(s: []const u8) ?platform.Os {
-    inline for (#fields(platform.Os)) |f| {
+    for (#fields(platform.Os)) |f| {
         if (s == f.name) return #field(platform.Os, f.name);
     }
     return null;
 }
 
 fn arch_named(s: []const u8) ?platform.Arch {
-    inline for (#fields(platform.Arch)) |f| {
+    for (#fields(platform.Arch)) |f| {
         if (s == f.name) return #field(platform.Arch, f.name);
     }
     return null;

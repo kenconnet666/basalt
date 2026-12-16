@@ -236,7 +236,7 @@ pub const Kernel = struct {
         var words: [max_push / 8]u64 = undefined; // 按 8 字节对齐的一块
         const push = (&words) as [*]u8;
         var used: usize = 0;
-        inline for (#fields(A)) |fd| {
+        for (#fields(A)) |fd| {
             if (comptime is_buffer(fd.type)) {
                 handles[n] = #field(args, fd.name).handle;
                 n += 1;
@@ -295,7 +295,7 @@ fn check_number(T: type) void {
 // 元组里有几个缓冲
 fn buffer_count(A: type) usize {
     var n: usize = 0;
-    inline for (#fields(A)) |fd| {
+    for (#fields(A)) |fd| {
         if (is_buffer(fd.type)) n += 1;
     }
     return n;
@@ -304,7 +304,7 @@ fn buffer_count(A: type) usize {
 // 元组里的数排进 push constant 一共几个字节（各按自己的大小对齐）
 fn push_bytes(A: type) usize {
     var used: usize = 0;
-    inline for (#fields(A)) |fd| {
+    for (#fields(A)) |fd| {
         if (!is_buffer(fd.type)) used = used.next_multiple_of(#size_of(fd.type)) + #size_of(fd.type);
     }
     return used;

@@ -58,7 +58,7 @@ pub const Function = struct {
     is_export: bool = false,
     variadic: bool = false,
     sig_pending: bool = false, // 泛型类型实例的方法：签名还没定（method_of 时定）
-    comptime_only: bool = false, // 收插值字符串、每次贴时定的尾随块：只能贴进调用处，自己不生成
+    comptime_only: bool = false, // 收插值字符串、每次贴时定的回调：只能贴进调用处，自己不生成
     inline_always: bool = false,
     // 属性（同 C++ 的 fn_attrs）：@inline(.never)、@cold / @hot、@section、@target 的特性（"+avx2,+fma"）、@float_mode
     inline_never: bool = false,
@@ -145,7 +145,7 @@ pub const Local = struct {
 
 // ---------------------------------------------------------------- 表达式（同 C++ 的 hir::Expr，一个标签联合）
 
-// 每个表达式带类型和位置（位置带模块：贴进来的 inline fn 的代码在别的文件里）
+// 每个表达式带类型和位置（位置带模块：贴进来的 fn 的代码在别的文件里）
 pub const Expr = struct {
     ty: *Type,
     span: Span,
@@ -346,7 +346,7 @@ pub const ExprData = union(enum) {
 };
 
 // e 的每个直接子表达式（不进 stmt_expr 的语句块，那里另看）：hir.each_child(e) |c| { … }
-pub inline fn each_child(e: *Expr, f: Fn(*Expr) void) void {
+pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
     switch (e.data) {
         .field => |x| f(x.base),
         .index => |x| {
@@ -433,10 +433,9 @@ pub inline fn each_child(e: *Expr, f: Fn(*Expr) void) void {
 pub const Block = struct {
     stmts: List(*Stmt) = .{},
     span: Span,
-    // 调试信息：贴进来的 inline fn 记成内联（inlined 是它，call_site 是调用处）；back_to_caller 是贴回来的尾随块
+    // 调试信息保留调用处展开的函数和调用点。
     inlined: ?*Function = null,
     call_site: Span = .{},
-    back_to_caller: bool = false,
 };
 
 // while (cond) : (cont) body；带标签的块也是一个只转一圈的 While（cond 为空 + once）

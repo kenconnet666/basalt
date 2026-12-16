@@ -241,7 +241,7 @@ fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
 pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) void {
     const w = b.x.c.w;
     const func = b.func orelse return;
-    if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b) or w.escapes_reported) return; // 贴进来的照 inline fn 自己的定义查过
+    if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b) or w.escapes_reported) return; // 贴进来的照 fn 自己的定义查过
     var key: []const u8 = "";
     if (target) |t| {
         key = escape_key(b, t);

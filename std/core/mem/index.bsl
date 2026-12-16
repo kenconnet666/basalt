@@ -115,23 +115,26 @@ pub const Endian = enum { little, big };
 pub const native: Endian = if (builtin.endian == "big") .big else .little;
 
 // 小端 ↔ 本机：大端的目标上换一下字节，小端上什么都不做（编译期定）
-pub inline fn le(x: $T) T {
+@inline(.always)
+pub fn le(x: $T) T {
     return if (native == .big and #bits(T) > 8) #byte_swap(x) else x;
 }
 
 // 大端 ↔ 本机（网络字节序这些）
-pub inline fn be(x: $T) T {
+@inline(.always)
+pub fn be(x: $T) T {
     return if (native == .little and #bits(T) > 8) #byte_swap(x) else x;
 }
 
 // 从 p 起的 #bits(T) / 8 个字节按 order 读一个整数（地址不用对齐）。写成按字节拼：编译期也能算（Unicode 表、正则在编译期读），
 // 运行时 LLVM 把它认成一条不对齐的读（大端的再加一条换字节），不许不对齐的目标（Cortex-M0）上照样按字节读——一份代码各平台都是最快的写法。
 // 不查越界：从切片读写 'mem.read(u32, s[i .. i + 4].ptr, .big)'
-pub inline fn read(T: type, p: [*]const u8, comptime order: Endian) T {
+@inline(.always)
+pub fn read(T: type, p: [*]const u8, comptime order: Endian) T {
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     var v: U = 0;
-    inline for (0..n) |i| {
+    for (0..n) |i| {
         const shift = if (order == .little) i * 8 else (n - 1 - i) * 8;
         v |= (p[i] as U) << shift;
     }
@@ -139,17 +142,19 @@ pub inline fn read(T: type, p: [*]const u8, comptime order: Endian) T {
 }
 
 // 文件头等输入决定字节序时，先按本机读一次，再按需交换。
-pub inline fn read_ordered(T: type, p: [*]const u8, order: Endian) T {
+@inline(.always)
+pub fn read_ordered(T: type, p: [*]const u8, order: Endian) T {
     const value = read(T, p, native);
     return if (order == native or #bits(T) == 8) value else #byte_swap(value);
 }
 
 // x 按 order 写到 p 起的 #bits(T) / 8 个字节（地址不用对齐；LLVM 把它并成一条写）
-pub inline fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
+@inline(.always)
+pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     const v = #bit_cast(U, x);
-    inline for (0..n) |i| {
+    for (0..n) |i| {
         const shift = if (order == .little) i * 8 else (n - 1 - i) * 8;
         p[i] = #trunc(u8, v >> shift);
     }

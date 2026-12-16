@@ -40,9 +40,9 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             const b1 = v[1].a.?;
             if (e.opts.checks and it.op != .mul_fix_sat) {
                 if (it.op == .div_fix) {
-                    e.require(api.build_i_cmp(e.b, .ne, b1, api.const_null(ty), "")) {
+                    e.require(api.build_i_cmp(e.b, .ne, b1, api.const_null(ty), ""), || {
                         e.panic("division by zero", x.span);
-                    }
+                    });
                 }
                 const wt = e.int_t(2 * n + scale + 1);
                 const wa = widen(e, a0.?, wt, sg);
@@ -55,9 +55,9 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
                     break :blk if (sg) api.build_s_div(e.b, num, wb, "") else api.build_u_div(e.b, num, wb, ""); // 只用来查范围：取整方向不影响
                 };
                 const back = widen(e, api.build_trunc(e.b, exact, ty, ""), wt, sg);
-                e.require(api.build_i_cmp(e.b, .eq, back, exact, "")) {
+                e.require(api.build_i_cmp(e.b, .eq, back, exact, ""), || {
                     e.panic("fixed-point overflow", x.span);
-                }
+                });
             }
             if (it.op == .div_fix and e.opts.platform.arch == .loongarch64) return .{ .a = div_fix_expanded(e, a0.?, b1, scale, sg) };
             const name = switch (it.op) {
@@ -230,9 +230,9 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         },
         .assume => {
             if (e.opts.checks) {
-                e.require(a0.?) {
+                e.require(a0.?, || {
                     e.panic("an '#assume' doesn't hold", x.span);
-                }
+                });
             }
             _ = e.call_intrinsic("llvm.assume", &.{}, &.{a0});
             return .{};
@@ -241,9 +241,9 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             const n = #trunc(u64, it.args[1].data.int);
             if (e.opts.checks) {
                 const low = api.build_and(e.b, api.build_ptr_to_int(e.b, a0, e.usize_t(), ""), e.usize_const(n - 1), "");
-                e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), "")) {
+                e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), ""), || {
                     e.panic("the pointer isn't aligned as '#assume_aligned' says", x.span);
-                }
+                });
             }
             // llvm.assume(true) ["align"(p, n)]（同 IRBuilder 的 CreateAlignmentAssumption）
             var ops = [_]?*llvm.Value{ a0, e.usize_const(n) };
@@ -407,9 +407,9 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     // 比类型本身的对齐大的（s390x 上的 u128 照 C 按 8 对齐，CDSG 要 16）：地址不对齐时 CPU 报的是非法指令，debug 档先查、说清楚
     if (e.opts.checks and e.align_of(t) < al) {
         const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), api.const_int(e.usize_t(), al - 1, 0), "");
-        e.require(api.build_i_cmp(e.b, .eq, low, api.const_int(e.usize_t(), 0, 0), "")) {
+        e.require(api.build_i_cmp(e.b, .eq, low, api.const_int(e.usize_t(), 0, 0), ""), || {
             e.panic(fmt.alloc_print(e.names.allocator(), $"atomic operation on a {al}-byte value at an address that isn't {al}-byte aligned (put the field under @align({al}))").!, x.span);
-        }
+        });
     }
     const ir = types.int_repr(t);
     const sg = ir != null and ir.?.data.int.is_signed;
@@ -596,9 +596,9 @@ fn load_store(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     const p = v[0].a.?;
     if (it.args.len > at + 1) return strided(e, x, it, vt, v, v[at + 1].a.?, load, aligned);
     if (it.args[0].ty.data == .slice and e.opts.checks) {
-        e.require(api.build_i_cmp(e.b, .uge, v[0].b, e.usize_const(vi.len), "")) {
+        e.require(api.build_i_cmp(e.b, .uge, v[0].b, e.usize_const(vi.len), ""), || {
             e.panic(if (load) "#load: the slice is shorter than the vector" else "#store: the slice is shorter than the vector", x.span);
-        }
+        });
     }
     const al = if (aligned) pow2_ceil(e.size_of(vi.elem) * vi.len) else e.align_of(vi.elem);
     if (aligned) check_aligned(e, p, al, "the address isn't aligned for the vector (#load_aligned / #store_aligned)", x);
@@ -618,9 +618,9 @@ fn check_aligned(e: *Emitter, p: *llvm.Value, al: u32, msg: []const u8, x: *hir.
     if (!e.opts.checks) return;
     const api = e.api;
     const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), e.usize_const(al - 1), "");
-    e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), "")) {
+    e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), ""), || {
         e.panic(msg, x.span);
-    }
+    });
 }
 
 // 矩阵带步长的读写：一列 rows 个连着、列和列隔 stride 个分量。经一块按列主序连着放的临时内存逐列拷（SROA 会把它折掉）；
@@ -633,14 +633,14 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
     const es = e.size_of(vi.elem);
     const p = v[0].a.?;
     if (e.opts.checks) {
-        e.require(api.build_i_cmp(e.b, .uge, stride, e.usize_const(rows), "")) {
+        e.require(api.build_i_cmp(e.b, .uge, stride, e.usize_const(rows), ""), || {
             e.panic("#load / #store: the stride is shorter than a column", x.span);
-        }
+        });
         if (it.args[0].ty.data == .slice) {
             const need = api.build_add(e.b, api.build_mul(e.b, stride, e.usize_const(cols - 1), ""), e.usize_const(rows), "");
-            e.require(api.build_i_cmp(e.b, .uge, v[0].b, need, "")) {
+            e.require(api.build_i_cmp(e.b, .uge, v[0].b, need, ""), || {
                 e.panic(if (load) "#load: the slice is shorter than the strided matrix" else "#store: the slice is shorter than the strided matrix", x.span);
-            }
+            });
         }
     }
     const col_al = if (aligned) pow2_ceil(es * rows) else e.align_of(vi.elem);
@@ -686,9 +686,9 @@ fn masked(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         const at = lanes orelse iota(e, vi.len);
         const oob = api.build_i_cmp(e.b, .uge, at, e.splat(v[0].b.?, vi.len), "");
         const bad = e.call_intrinsic("llvm.vector.reduce.or", &.{api.type_of(oob)}, &.{api.build_and(e.b, oob, mask, "")});
-        e.require(api.build_not(e.b, bad, "")) {
+        e.require(api.build_not(e.b, bad, ""), || {
             e.panic(if (load) "#masked_load / #gather: an enabled element is past the end of the slice" else "#masked_store / #scatter: an enabled element is past the end of the slice", x.span);
-        }
+        });
     }
     const pt = e.ptr_t();
     const vpt = api.vector_type(pt, vi.len);

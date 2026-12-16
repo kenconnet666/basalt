@@ -592,7 +592,7 @@ const Lines = struct {
     const max_bytes: usize = 24 * 1024;
 
     // 一行：out.add($"…")（插值贴进调用处、直接写进缓冲）
-    inline fn add(self: *Lines, s: fmt.Interp) void {
+    fn add(self: *Lines, s: fmt.Interp) void {
         if (!self.unlimited and (self.count >= max_lines or self.buf.items.len >= max_bytes)) {
             self.dropped += 1;
             return;
@@ -603,7 +603,7 @@ const Lines = struct {
     }
 
     // 出错：这一行加上去，结果标成 isError
-    inline fn fail(self: *Lines, s: fmt.Interp) void {
+    fn fail(self: *Lines, s: fmt.Interp) void {
         self.failed = true;
         self.add(s);
     }

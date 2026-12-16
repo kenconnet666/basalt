@@ -66,7 +66,7 @@ const Counter = struct {
     }
 };
 
-inline fn each(xs: []const i32, body: Fn(i32) void) void {
+fn each(xs: []const i32, body: Fn(i32) void) void {
     for (xs) |x| body(x);
 }
 
@@ -97,9 +97,9 @@ pub fn main() void {
     io.println($"pipe {5 |> add(7)} {6 |> twice} {c |> Counter.bump(1) |> add(1)} {(1 |> add(2)) + 2} {3 |> twice}");
     var sum: i32 = 0;
     const xs = [_]i32{ 1, 2, 3 };
-    xs[0..] |> each() |x| {
+    xs[0..] |> each(|x| {
         sum += x;
-    }
+    });
     io.println($"block {sum}");
     const ok = via_try(41) catch 0;
     const bad = if (via_try(0)) |_| "ok" else |_| "err";

@@ -25,13 +25,13 @@ fn f(c: Color, s: Shape, n: u32) u32 {
     };
 }
 
-// inline 的分支：只在联合上；展开到没有载荷的变体时捕获报错（同一个错只报一次）
-fn inline_prongs(c: Color, s: Shape) void {
+// 捕获剩余联合载荷时，每个实际变体都要有值。
+fn fallback_prongs(c: Color, s: Shape) void {
     switch (c) {
-        inline else => {}, // #error(S002): 'inline' prongs are for a tagged union's switch
+        else => |x| _ = x, // #error(S002): only a union
     }
     switch (s) {
-        inline else => |x| _ = x, // #error(S002): '.none' carries no value
+        else => |x| _ = x, // #error(S002): '.none' carries no value
     }
 }
 

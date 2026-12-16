@@ -61,7 +61,7 @@ pub const Ctx = struct {
 };
 
 // 报错：位置在 x 的模块里
-inline fn report(x: Ctx, code: []const u8, span: ast.Span, s: fmt.Interp) void {
+fn report(x: Ctx, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     x.c.err(code, x.c.at(span), fmt.alloc_print(x.al(), s).!);
 }
 
@@ -2342,11 +2342,8 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             report(x, "S024", p.span, $"parameters with default values must come last; '{p.name}' comes after one");
         }
         if (!f.is_extern and func.env == null) check_name(x.c, p.name, x.c.at(p.span), "parameter", false);
-        if (is_interp(t)) { // 插值字符串在调用处展开：只有贴进去的 inline fn 收得了
-            if (!f.is_inline) report(x, "S002", p.span, $"a parameter of type fmt.Interp needs an 'inline fn' (the string is expanded where it's called)");
-            func.comptime_only = true;
-        }
-        if (t.data == .closure) { // 尾随块的参数每次贴时定的（Fn($X)）：只能贴进调用处
+        if (is_interp(t)) func.comptime_only = true; // 插值按调用处展开，签名已经给出所需信息
+        if (t.data == .closure) {
             for (t.data.closure.data.function.params) |pt| {
                 if (pt == x.tt().per_paste()) func.comptime_only = true;
             }
@@ -2372,7 +2369,6 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     }
     func.ty = x.tt().function(params.items, ret);
     fn_attrs(x, func, f);
-    if (f.is_inline) func.inline_always = true; // 不带尾随块调就是内联的普通函数（带的在调用处贴）
     if (f.is_extern) {
         if (f.body) |b| {
             if (b.data != .unsupported) report(x, "S002", b.span, $"an extern function has no body");
@@ -2397,7 +2393,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
 fn make_versions(x: Ctx, func: *hir.Function) void {
     const f = func.decl;
     const c = x.c;
-    if (f.is_inline or func.is_export or func.comptime_only or func.env != null or func.self_t != null) {
+    if (func.inline_always or func.is_export or func.comptime_only or func.env != null or func.self_t != null) {
         report(x, "S025", f.name_span, $"'@target(.{{ … }})' makes versions of a plain function (not inline, exported, generic or a method of a generic type)");
         func.version_checks = &.{};
         c.bodies.push(x.al(), func).!;
@@ -2501,8 +2497,6 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
             if (a.args.len != 0) report(x, "S025", a.span, $"'@naked' takes no arguments");
             if (f.params.len != 0) {
                 report(x, "S025", a.span, $"a '@naked' function takes no parameters: its '#asm' reads the registers the calling convention put them in");
-            } else if (f.is_inline) {
-                report(x, "S025", a.span, $"a '@naked' function isn't 'inline' (pasted into another function it would no longer be naked)");
             } else {
                 func.naked = true;
                 func.inline_never = true; // 贴进别处就没有“裸”了（同 clang：naked 带 noinline）

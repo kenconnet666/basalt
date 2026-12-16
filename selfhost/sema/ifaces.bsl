@@ -208,9 +208,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
             rep(b, "S027", span, $"a pointer to const can't become {it.display}: its method '{m.name}' changes self");
             return error_expr(b, span);
         }
-        var takes_interp = false;
-        for (m.decl.params) |p| takes_interp = takes_interp or (p.ty != null and p.ty.?.data == .field and p.ty.?.data.field.name == "Interp");
-        if (takes_interp) { // w.print($"…")：贴在调用处，不进函数表
+        if (takes_interp(m.decl)) {
             slots.push(b.al(), null).!;
             continue;
         }
@@ -227,6 +225,14 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
 }
 
 // s.name()：经函数表调（运行时的接口里 Self 只在 self 上，签名里的 Self 拿 u8 占位，self 按指针传）
+fn takes_interp(decl: *ast.FnDecl) bool {
+    for (decl.params) |p| {
+        const node = p.ty orelse continue;
+        if (node.data == .field and node.data.field.name == "Interp") return true;
+    }
+    return false;
+}
+
 pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: ast.FieldExpr, c: ast.Call) *hir.Expr {
     const args = c.args;
     const it = it_t.data.interface_;
@@ -236,7 +242,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     };
     const m = it.methods.items[i];
     code_index.index_iface_method(b.x.c, b.at(f.name_span), it, m);
-    if (m.decl.is_inline and m.decl.body != null) { // inline 的默认实现（w.print($"…")）：不经函数表，按 Self = 接口本身展开、贴在这里（self 是这个接口值的地址）
+    if (m.decl.body != null and takes_interp(m.decl)) { // 插值方法不占用函数表槽，在调用处展开
         const inst = iface_default(b, it, i, it_t);
         const isig = inst.ty orelse return error_expr(b, n.span);
         if (isig.data.function.params.len == 0) return error_expr(b, n.span);
@@ -265,12 +271,12 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
 
 // ---------------------------------------------------------------- 插值字符串（syntax.md 第 15 节）：#write 展开成一串写入
 
-// inline fn 的 fmt.Interp 参数拿到的：插值字符串（等 #write 展开，洞回到调用处算），或者一个算好的字符串
+// fn 的 fmt.Interp 参数拿到的：插值字符串（等 #write 展开，洞回到调用处算），或者一个算好的字符串
 pub const InterpArg = struct {
     name: []const u8,
     parts: ?[]ast.IStringPart = null,
     value: ?*hir.Expr = null,
-    at: ?*Body = null, // 洞在哪一段里算：外层 inline fn 转交下来的是最初写插值字符串的调用处（空的是这一层的调用处）
+    at: ?*Body = null, // 洞在哪一段里算：外层 fn 转交下来的是最初写插值字符串的调用处（空的是这一层的调用处）
 };
 
 pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
@@ -660,10 +666,10 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     chain_step(b, c, mk(hb, fsig.data.function.ret, at, .{ .call = .{ .callee = f, .args = args.to_owned_slice(b.al()).! } }));
 }
 
-// #write(w, s)：s 是这个 inline fn 的 fmt.Interp 参数；展开成一串写入，洞在写它之前才在调用处算
+// #write(w, s)：s 是这个 fn 的 fmt.Interp 参数；展开成一串写入，洞在写它之前才在调用处算
 pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     if (bc.args.len != 2) {
-        rep(b, "S010", n.span, $"#write takes the writer and this inline fn's fmt.Interp parameter: '#write(w, s)'");
+        rep(b, "S010", n.span, $"#write takes the writer and this function's fmt.Interp parameter: '#write(w, s)'");
         return error_expr(b, n.span);
     }
     const w = check(b, bc.args[0], null);
@@ -673,9 +679,9 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     const pf = b.paste;
     const ia = if (pf != null and id.len != 0) find_interp(pf.?, id) else null;
     if (ia == null) {
-        // 不在贴入里（inline fn 自己的体按普通函数查）：只查 w，不展开
+        // 不在贴入里（fn 自己的体按普通函数查）：只查 w，不展开
         const sv = check(b, bc.args[1], null);
-        if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", bc.args[1].span, $"#write's second argument is this inline fn's fmt.Interp parameter");
+        if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", bc.args[1].span, $"#write's second argument is this function's fmt.Interp parameter");
         return mk(b, c.eu, n.span, .undef);
     }
     const arg = ia.?;
@@ -699,14 +705,14 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     return close_chain(b, &c, n.span);
 }
 
-// #parts(s) / #hole(s, i) 的 s：这个 inline fn 的 fmt.Interp 参数。不在贴入里（inline fn 自己的体按普通函数查的那一遍）是 null
+// #parts(s) / #hole(s, i) 的 s：这个 fn 的 fmt.Interp 参数。不在贴入里（fn 自己的体按普通函数查的那一遍）是 null
 fn interp_param(b: *Body, arg: *ast.Node, what: []const u8) ?*InterpArg {
     const id = if (arg.data == .ident) arg.data.ident else "";
     if (b.paste != null and id.len != 0) {
         if (find_interp(b.paste.?, id)) |ia| return ia;
     }
     const sv = check(b, arg, null);
-    if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", arg.span, $"{what} takes this inline fn's fmt.Interp parameter");
+    if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", arg.span, $"{what} takes this function's fmt.Interp parameter");
     return null;
 }
 
@@ -735,13 +741,13 @@ fn interp_parts(b: *Body, ia: *InterpArg) List(InterpPart) {
     return out;
 }
 
-// #parts(s)：编译期的段（#Part 的数组，inline for 走它）——富文本插值（syntax.md 第 15 节）：$"按 {Kbd("Ctrl K")} 搜索" 交给
-// 收 fmt.Interp 的 inline fn，库按段排成行内元素（文字一段、组件一段），洞的值用 #hole(s, i) 取。不加语法（用户 2026-12-12 定）
+// #parts(s)：编译期的段（#Part 的数组，反射循环 走它）——富文本插值（syntax.md 第 15 节）：$"按 {Kbd("Ctrl K")} 搜索" 交给
+// 收 fmt.Interp 的 fn，库按段排成行内元素（文字一段、组件一段），洞的值用 #hole(s, i) 取。不加语法（用户 2026-12-12 定）
 pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     const tt = b.tt();
     const pt = tt.part_t();
     if (bc.args.len != 1) {
-        rep(b, "S010", n.span, $"#parts takes this inline fn's fmt.Interp parameter: '#parts(s)'");
+        rep(b, "S010", n.span, $"#parts takes this function's fmt.Interp parameter: '#parts(s)'");
         return error_expr(b, n.span);
     }
     var items: List(*hir.Expr) = .{};
@@ -765,7 +771,7 @@ pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
 // 要用几次先存进 const。不在贴入里时是一个没有值的占位（类型是 anyval，只查不生成）
 pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     if (bc.args.len != 2) {
-        rep(b, "S010", n.span, $"#hole takes this inline fn's fmt.Interp parameter and a part's index: '#hole(s, i)'");
+        rep(b, "S010", n.span, $"#hole takes this function's fmt.Interp parameter and a part's index: '#hole(s, i)'");
         return error_expr(b, n.span);
     }
     const ia = interp_param(b, bc.args[0], "#hole") orelse {
@@ -775,7 +781,7 @@ pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     const iv = ct_value(b, expr(b, bc.args[1], b.tt().usize_t()));
     if (is_err(iv.ty)) return error_expr(b, n.span);
     const i0 = const_int(iv) orelse {
-        rep(b, "S019", bc.args[1].span, $"the part's index must be known at compile time (an 'inline for' index)");
+        rep(b, "S019", bc.args[1].span, $"the part's index must be known at compile time (a reflection loop index)");
         return error_expr(b, n.span);
     };
     const i = i0 as usize;

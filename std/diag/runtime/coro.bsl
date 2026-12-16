@@ -14,7 +14,7 @@ import .frames.{FrameInfo};
 // 等待者的地址从 promise 读，不假设对齐。逐字节拷入本机宽度的值，大小端均按目标布局。
 fn address(p: [*]const u8) usize {
     var bytes: [#size_of(usize)]u8 = undefined;
-    inline for (0..#size_of(usize)) |i| bytes[i] = p[i];
+    for (0..#size_of(usize)) |i| bytes[i] = p[i];
     return #bit_cast(usize, bytes);
 }
 

@@ -163,7 +163,7 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
     } else if (#type_kind(T) == .array) {
         for (v) |x| free(#elem(T), a, x);
     } else if (#type_kind(T) == .struct_) {
-        inline for (#fields(T)) |f| free(f.type, a, #field(v, f.name));
+        for (#fields(T)) |f| free(f.type, a, #field(v, f.name));
     }
 }
 
@@ -571,14 +571,14 @@ fn value(T: type, p: *Parser) Error!T {
         if (p.i < p.s.len and (ascii.is_digit(p.s[p.i]) or p.s[p.i] == '-')) { // 写成值的（enums = .numbers）
             const tok = try p.number();
             const n = fmt.parse_int(i64, tok, 10) catch return p.fail(error.invalid_number);
-            inline for (#fields(T)) |m| {
+            for (#fields(T)) |m| {
                 if (n == m.value) return m.value as T;
             }
             return p.fail(error.wrong_type);
         }
         const s = try p.string();
         defer mem.free(p.a, s);
-        inline for (#fields(T)) |m| {
+        for (#fields(T)) |m| {
             if (s == m.name) return m.value as T;
         }
         return p.fail(error.wrong_type);
@@ -597,7 +597,7 @@ fn value(T: type, p: *Parser) Error!T {
                 try p.expect(':');
                 var hit = skip_tag.len > 0 and key == skip_tag;
                 if (hit) try p.skip();
-                inline for (#fields(T), 0..) |f, i| {
+                for (#fields(T), 0..) |f, i| {
                     if (!hit and key_eq(key, f.name, p.opts.case)) {
                         const at = p.push_key(key);
                         #field(out, f.name) = try value(f.type, p);
@@ -615,7 +615,7 @@ fn value(T: type, p: *Parser) Error!T {
             }
         }
         p.depth -= 1;
-        inline for (#fields(T), 0..) |f, i| {
+        for (#fields(T), 0..) |f, i| {
             if (!seen[i]) {
                 if (#has_default(T, f.name)) {
                     #field(out, f.name) = f.default;
@@ -639,7 +639,7 @@ fn value(T: type, p: *Parser) Error!T {
 // 不带标签的联合：按声明的先后挨个试，第一个读得成的（没有载荷的变体认 null）
 fn union_untagged(T: type, p: *Parser) Error!T {
     const m = p.mark();
-    inline for (#fields(T)) |f| {
+    for (#fields(T)) |f| {
         if (comptime f.type == void) {
             if (p.word("null")) return #union_init(T, f.name);
         } else {
@@ -675,7 +675,7 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
         return p.fail(error.missing_field);
     };
     p.reset(m);
-    inline for (#fields(T)) |f| {
+    for (#fields(T)) |f| {
         if (tag == f.name) {
             if (comptime f.type == void) {
                 try p.skip();
@@ -739,7 +739,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
         return write_with(w, v.*, opts);
     } else if (#type_kind(T) == .enum_) {
         if (opts.enums == .numbers) {
-            inline for (#fields(T)) |m| {
+            for (#fields(T)) |m| {
                 if (v == m.value as T) return w.print($"{m.value}");
             }
         }
@@ -759,7 +759,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
     } else if (#type_kind(T) == .union_) {
         if (comptime #has_method(T, "json_tag")) { // 带标签：{"type":"变体名", 载荷的字段…}
             const key = comptime T.json_tag();
-            inline for (#fields(T)) |f| {
+            for (#fields(T)) |f| {
                 if (#tag_name(v) == f.name) {
                     try w.write("{");
                     try write_string(w, key);
@@ -771,7 +771,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
             }
         }
         // 只写载荷（没有载荷的变体写 null）：读回来要类型自己的 json_parse 认是哪个变体
-        inline for (#fields(T)) |f| {
+        for (#fields(T)) |f| {
             if (#tag_name(v) == f.name) {
                 if (comptime f.type == void) {
                     return w.write("null");
@@ -789,7 +789,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
 // 结构体的字段（不带花括号）；first 是 false 时前面已经写过东西了、先写逗号
 fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) io.Error!void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
     var first = first_in;
-    inline for (#fields(T)) |f| {
+    for (#fields(T)) |f| {
         var emit = true;
         if (comptime #type_kind(f.type) == .optional) {
             if (opts.omit_null and #field(v, f.name) == null) emit = false;

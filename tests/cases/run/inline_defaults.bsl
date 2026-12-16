@@ -1,15 +1,15 @@
-// 贴进来的 inline fn 也能有默认参数（以前要全写）：没给的用默认值，#src() 是调用处；尾随块交给按位置给完以后的下一个参数（Fn），
-// 再后面的用默认值（std.core.ui_state 的 memo(a, deps, || f(x)) 后面是 at: Src = #src()）
+// 默认值和 #src() 的调用点。
+// 普通 lambda 后面的可选实参也可以省略。
 // #output: n=1 line 17 | m=2 line 19
 // #output: x x x | y y
 import builtin;
 import std.io;
 
-inline fn tagged(x: u32, label: []const u8 = "n", at: builtin.Src = #src()) void {
+fn tagged(x: u32, label: []const u8 = "n", at: builtin.Src = #src()) void {
     io.print($"{label}={x} line {at.line}");
 }
 
-inline fn times(body: Fn() void, n: u32 = 3) void {
+fn times(body: Fn() void, n: u32 = 3) void {
     for (0..n) |_| body();
 }
 
@@ -18,9 +18,9 @@ pub fn main() void {
     io.print(" | ");
     tagged(2, "m");
     io.println("");
-    times() || {
+    times(|| {
         io.print("x ");
-    };
+    });
     io.print("| ");
     times(|| io.print("y "), 2);
     io.println("");

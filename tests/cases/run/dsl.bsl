@@ -1,5 +1,5 @@
 // 编译期解析字符串 DSL（syntax.md 第 16.1 节）：comptime 的字符串参数，每个不同的字面量一个实例（C 名字带 _s1）；
-// 解析的函数在编译期跑，结果（带切片的结构体）是常量；inline for 按占位符展开，#has_field / #field 按名字取实参
+// 解析的函数在编译期跑，结果（带切片的结构体）是常量；反射循环 按占位符展开，#has_field / #field 按名字取实参
 // #output: update acct set bal = bal - ? where id = ? <- 5, 7
 // #output: select ? <- 1
 // #output: plain text <-
@@ -43,11 +43,11 @@ fn parse(s: []const u8) Plan {
 fn exec(comptime sql: []const u8, args: $A) void {
     const plan = comptime parse(sql);
     if (plan.bad_at != none) #compile_error_at(sql, plan.bad_at, "this '{' isn't closed");
-    inline for (plan.params) |p| {
+    for (comptime plan.params) |p| {
         if (!#has_field(A, p.name)) #compile_error_at(sql, p.offset, $"no argument named '{p.name}'");
     }
     io.print($"{plan.text} <-");
-    inline for (plan.params, 0..) |p, i| {
+    for (comptime plan.params, 0..) |p, i| {
         io.print($"{if (i == 0) " " else ", "}{#field(args, p.name)}");
     }
     io.println("");

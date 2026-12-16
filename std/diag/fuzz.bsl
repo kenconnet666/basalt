@@ -57,7 +57,7 @@ pub fn take(T: type, comptime rest: bool) T {
     } else if (#type_kind(T) == .enum_) {
         const k = (int(u32) as usize) % #fields(T).len;
         var i: usize = 0;
-        inline for (#fields(T)) |m| {
+        for (#fields(T)) |m| {
             if (i == k) return m.value as T;
             i += 1;
         }
@@ -88,12 +88,12 @@ pub fn take(T: type, comptime rest: bool) T {
         return out;
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
-        inline for (#fields(T)) |f| #field(out, f.name) = take(f.type, false);
+        for (#fields(T)) |f| #field(out, f.name) = take(f.type, false);
         return out;
     } else if (#type_kind(T) == .union_) {
         const k = (int(u32) as usize) % #fields(T).len;
         var i: usize = 0;
-        inline for (#fields(T)) |f| {
+        for (#fields(T)) |f| {
             if (i == k) {
                 if (comptime f.type == void) return #union_init(T, f.name);
                 return #union_init(T, f.name, take(f.type, false));

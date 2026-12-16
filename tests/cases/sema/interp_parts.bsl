@@ -1,23 +1,24 @@
 // #hole(s, i) 的错误：第 i 段是文字、没有第 i 段、下标编译期不知道（贴进来时查，报在调用处）
 import std.core.fmt;
 
-inline fn first_text(s: fmt.Interp) u32 {
+fn first_text(s: fmt.Interp) u32 {
     _ = #hole(s, 0);
     return 0;
 }
 
-inline fn past_end(s: fmt.Interp) u32 {
+fn past_end(s: fmt.Interp) u32 {
     _ = #hole(s, 5);
     return 0;
 }
 
-inline fn runtime_index(s: fmt.Interp, i: usize) u32 {
+fn runtime_index(s: fmt.Interp, i: usize) u32 {
     _ = #hole(s, i);
     return 0;
 }
 
-inline fn not_interp(x: u32) usize {
-    return #parts(x).len; // #error(S002): #parts takes this inline fn's fmt.Interp parameter
+@inline(.always)
+fn not_interp(x: u32) usize {
+    return #parts(x).len; // #error(S002): #parts takes this function's fmt.Interp parameter
 }
 
 pub fn main() void {

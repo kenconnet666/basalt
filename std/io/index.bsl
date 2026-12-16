@@ -90,23 +90,23 @@ pub fn random_bytes(buf: []u8) void {
 }
 
 // 打到标准输出，不换行：io.print($"共 {n} 项\n")、io.print("abc")；写不进去时不往上交（同 Zig 的 std.debug.print）
-pub inline fn print(s: fmt.Interp) void {
+pub fn print(s: fmt.Interp) void {
     #write(&stdout_state, s) catch {};
 }
 
 // 打到标准输出再换行
-pub inline fn println(s: fmt.Interp) void {
+pub fn println(s: fmt.Interp) void {
     #write(&stdout_state, s) catch {};
     stdout_state.write("\n") catch {};
 }
 
 // 打到标准错误，不换行
-pub inline fn eprint(s: fmt.Interp) void {
+pub fn eprint(s: fmt.Interp) void {
     #write(&stderr_state, s) catch {};
 }
 
 // 打到标准错误再换行
-pub inline fn eprintln(s: fmt.Interp) void {
+pub fn eprintln(s: fmt.Interp) void {
     #write(&stderr_state, s) catch {};
     stderr_state.write("\n") catch {};
 }

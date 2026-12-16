@@ -383,13 +383,13 @@ const Decoder = union(enum) {
 
     fn reader(self: *Decoder) io.Reader {
         return switch (self.*) {
-            inline else => |*d| d.reader(),
+            else => |*d| d.reader(),
         };
     }
 
     fn deinit(self: *Decoder) void {
         switch (self.*) {
-            inline else => |*d| d.deinit(),
+            else => |*d| d.deinit(),
         }
     }
 };

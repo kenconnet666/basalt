@@ -56,7 +56,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
 
     const states = comptime blk: {
         var xs: [ns]S = undefined;
-        inline for (#fields(S), 0..) |f, i| xs[i] = #field(S, f.name);
+        for (#fields(S), 0..) |f, i| xs[i] = #field(S, f.name);
         break :blk xs;
     };
     const plan = comptime build();
@@ -136,14 +136,14 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
     }
 
     fn index(s: S) usize {
-        inline for (#fields(S), 0..) |f, i| {
+        for (#fields(S), 0..) |f, i| {
             if (s == #field(S, f.name)) return i;
         }
         unreachable;
     }
 
     fn event_index(e: E) usize {
-        inline for (#fields(E), 0..) |f, i| {
+        for (#fields(E), 0..) |f, i| {
             if (e == #field(E, f.name)) return i;
         }
         unreachable;

@@ -1,4 +1,4 @@
-// 编译期的反射和 inline for（syntax.md 第 16 节）：#fields 的每一项是编译期的常量，inline for 把体按元素排开；
+// 编译期的反射和 反射循环（syntax.md 第 16 节）：#fields 的每一项是编译期的常量，反射循环 把体按元素排开；
 // if 的条件编译期就知道时只查走得到的那支（f.type == i32 才加）；#field 能读能写；break / continue
 // #output: fields: x=3 y=1.5 label=a
 // #output: ints: 9 true false Point
@@ -31,7 +31,7 @@ const Shape = union(enum) {
 
 fn print_fields(p: Point) void {
     io.print("fields:");
-    inline for (#fields(Point)) |f| {
+    for (#fields(Point)) |f| {
         io.print($" {f.name}={#field(p, f.name)}");
     }
     io.println("");
@@ -39,7 +39,7 @@ fn print_fields(p: Point) void {
 
 fn sum_ints(p: Point) i64 {
     var total: i64 = 0;
-    inline for (#fields(Point)) |f| {
+    for (#fields(Point)) |f| {
         if (f.type == i32) total += #field(p, f.name);
     }
     return total;
@@ -47,7 +47,7 @@ fn sum_ints(p: Point) i64 {
 
 // 同名字段逐个拷过来（Partial 那种合并的样子）
 fn copy_from(dst: *Point, src: Point) void {
-    inline for (#fields(Point)) |f| {
+    for (#fields(Point)) |f| {
         #field(dst, f.name) = #field(src, f.name);
     }
 }
@@ -63,7 +63,7 @@ pub fn main() void {
     io.println($"methods: {#has_method(List(u8), "push")} {#has_method(List(u8), "deinit")} {#has_method(List(u8), "x")} {#has_method(Point, "x")} {#has_method(u32, "deinit")}");
 
     io.print("shape:");
-    inline for (#fields(Shape), 0..) |f, i| {
+    for (#fields(Shape), 0..) |f, i| {
         if (i > 0) io.print(" /");
         io.print($" {f.name}");
         if (f.type == f32) io.print($" {if (i == 0) "radius" else "side"} f32") else io.print(" void");
@@ -71,23 +71,23 @@ pub fn main() void {
     io.println("");
 
     io.print("range: ");
-    inline for (0..3) |i| {
+    for (0..3) |i| {
         if (i == 1) continue;
         io.print($"[{i}]");
     }
     io.print(" tuple:");
-    inline for (.{ 1 as u8, "two", true }, 0..) |v, i| {
+    for (.{ 1 as u8, "two", true }, 0..) |v, i| {
         io.print($" {i}:{v}");
     }
     io.println("");
 
     io.print("array: ");
-    inline for ([_]u32{ 5, 6, 7 }) |v| {
+    for ([_]u32{ 5, 6, 7 }) |v| {
         if (v == 7) break;
         io.print($"{v} ");
     }
     io.print("end string: ");
-    inline for ("abc", 0..) |ch, i| {
+    for ("abc", 0..) |ch, i| {
         if (i > 0) io.print("-");
         const one = [_]u8{ch};
         io.print(&one);

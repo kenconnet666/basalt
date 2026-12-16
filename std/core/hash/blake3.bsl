@@ -94,7 +94,7 @@ fn compress(cv: [8]u32, block: [16]u32, counter: u64, len: u32, flags: u32) [16]
 // （行 i 和 i + 2^k 配对，掩码编译期算），步数是 log2(par)；块小的先做——AVX2 / AVX-512 上前两步不跨 128 位的半边
 fn transpose(r: [par]Lanes) [par]Lanes {
     var x = r;
-    inline for (0..par_steps) |k| {
+    for (comptime 0..par_steps) |k| {
         const b: usize = 1 << k;
         for (0..par) |i| {
             if (i & b == 0) {

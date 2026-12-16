@@ -230,7 +230,6 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
 
 fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (probing(b.x.c, name)) probe_names(b.ctx(), b, false); // LSP 的补全
-    if (receiver_name(b, n, name)) |member| return check(b, member, expected); // 带接收者的块里：count 是 self.count
     if (b.find_local(name)) |l| {
         l.used = true;
         if (b.ct_values.get(l)) |v| return mk(b, v.ty, n.span, v.data); // 没定类型的局部常量：值，位置换成这里
@@ -561,7 +560,7 @@ fn symbol_binary(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     return op_binary(b, name, x, bin.rhs, null, n.span, bin.op_span);
 }
 
-// x |> f(a) 就是 f(x, a)、x |> f 就是 f(x)（syntax.md 第 6.4 节）：造出那个调用照普通的查（方法、泛型、尾随块、try 都照旧）
+// x |> f(a) 就是 f(x, a)、x |> f 就是 f(x)（syntax.md 第 6.4 节）：造出那个调用照普通的查（方法、泛型、回调、try 都照旧）
 fn pipe(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const call = piped(b.al(), bin.lhs, bin.rhs, n.span) orelse {
         rep(b, "S002", bin.rhs.span, $"'|>' puts the left side in as the first argument of a call: write 'x |> f(a)' (that's 'f(x, a)') or 'x |> f'");
@@ -575,10 +574,10 @@ fn pipe(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
 fn piped(a: mem.Allocator, lhs: *ast.Node, rhs: *ast.Node, span: ast.Span) ?*ast.Node {
     const node = mem.create(a, ast.Node).!;
     switch (rhs.data) {
-        .call => |c| node.* = .{ .span, .data = .{ .call = .{ .callee = c.callee, .args = with_first(a, lhs, c.args), .trailing = c.trailing } } },
+        .call => |c| node.* = .{ .span, .data = .{ .call = .{ .callee = c.callee, .args = with_first(a, lhs, c.args) } } },
         .builtin_call => |c| node.* = .{ .span, .data = .{ .builtin_call = .{ .name = c.name, .args = with_first(a, lhs, c.args), .keep = c.keep, .has_keep = c.has_keep } } },
         .try_expr => |v| node.* = .{ .span, .data = .{ .try_expr = piped(a, lhs, v, span) orelse return null } }, // x |> try f()：try f(x)
-        .ident, .field => node.* = .{ .span, .data = .{ .call = .{ .callee = rhs, .args = with_first(a, lhs, &.{}), .trailing = null } } },
+        .ident, .field => node.* = .{ .span, .data = .{ .call = .{ .callee = rhs, .args = with_first(a, lhs, &.{}) } } },
         else => return null,
     }
     return node;
@@ -2264,7 +2263,7 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
     }
     const eu = a.ty.data.error_union;
     const tt = b.tt();
-    const pf = b.paste; // inline fn 里的 try：出错时写结果、跳出贴进来的代码（跑它的 errdefer）
+    const pf = b.paste; // fn 里的 try：出错时写结果、跳出贴进来的代码（跑它的 errdefer）
     const ret = if (pf) |p| p.func.ty.?.data.function.ret else body_ret(b);
     if (ret.data != .error_union and !is_err(ret)) {
         const which = if (pf != null) "inline " else "";

@@ -1,4 +1,4 @@
-// 富文本插值（syntax.md 第 15 节）：收 fmt.Interp 的 inline fn 里 #parts(s) 是插值字符串编译期的段（#Part：文字 .text，
+// 富文本插值（syntax.md 第 15 节）：收 fmt.Interp 的 fn 里 #parts(s) 是插值字符串编译期的段（#Part：文字 .text，
 // 洞的 .hole 是 true、.text 是它的源码、.spec 是格式），#hole(s, i) 取第 i 段那个洞的值——库按段排成行内元素（文字一段、组件一段）
 // #output: 按 [Ctrl K] 搜索，共 3 项
 // #output: parts: 5 | text "按 " | hole "Kbd{ .keys = "Ctrl K" }" | text " 搜索，共 " | hole "n" spec ">2" | text " 项"
@@ -34,8 +34,8 @@ const Line = struct {
     }
 };
 
-inline fn rich(line: *Line, s: fmt.Interp) void {
-    inline for (#parts(s), 0..) |p, i| {
+fn rich(line: *Line, s: fmt.Interp) void {
+    for (#parts(s), 0..) |p, i| {
         if (!p.hole) {
             line.text(p.text);
         } else if (#TypeOf(#hole(s, i)) == Kbd) { // #TypeOf 只查不算：洞不会多算一次
@@ -48,9 +48,9 @@ inline fn rich(line: *Line, s: fmt.Interp) void {
 }
 
 // 段的样子：几段、每段是文字还是洞
-inline fn describe(s: fmt.Interp) void {
+fn describe(s: fmt.Interp) void {
     io.print($"parts: {#parts(s).len}");
-    inline for (#parts(s)) |p| {
+    for (#parts(s)) |p| {
         if (p.hole) {
             io.print($" | hole \"{p.text}\"");
             if (p.spec.len != 0) io.print($" spec \"{p.spec}\"");
@@ -61,7 +61,7 @@ inline fn describe(s: fmt.Interp) void {
     io.println("");
 }
 
-inline fn kinds(s: fmt.Interp) []const u8 {
+fn kinds(s: fmt.Interp) []const u8 {
     const ps = #parts(s);
     if (ps.len == 1 and ps[0].hole) return "1 hole";
     return if (ps.len == 1) "1 text" else "?";
@@ -74,8 +74,8 @@ fn next() u32 {
     return calls;
 }
 
-// 收 fmt.Interp 的 inline fn 原样转交：段照旧是最初那个插值字符串的
-inline fn wrap(line: *Line, s: fmt.Interp) void {
+// 收 fmt.Interp 的 fn 原样转交：段照旧是最初那个插值字符串的
+fn wrap(line: *Line, s: fmt.Interp) void {
     line.text("<");
     rich(line, s);
     line.text(">");

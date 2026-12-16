@@ -1623,7 +1623,7 @@ pub const Emitter = struct {
     }
 
     // ok 成立就继续；不成立的那路（冷的）跑 fail（调 panic），然后是 unreachable
-    pub inline fn require(self: *Emitter, ok0: *llvm.Value, fail: Fn() void) void {
+    pub fn require(self: *Emitter, ok0: *llvm.Value, fail: Fn() void) void {
         var ok = ok0;
         if (self.api.get_type_kind(self.api.type_of(ok)) == .vector) ok = self.call_intrinsic("llvm.vector.reduce.and", &.{self.api.type_of(ok)}, &.{ok});
         const pass = self.new_block("check.ok");
@@ -2801,11 +2801,11 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
         \\const Point = struct { x: i32, y: i32, next: ?*Point };
         \\const Shape = union(enum) { dot, square: i32 };
         \\
-        \\inline fn twice(v: i32) i32 {
-        \\    return v * 2;
+        \\fn twice(v: i32, calc: Fn($X) i32) i32 {
+        \\    return calc(v);
         \\}
         \\
-        \\inline fn each_twice(xs: []const u8, body: Fn(i32) void) void {
+        \\fn each_twice(xs: []const u8, body: Fn(i32) void) void {
         \\    for (xs) |x| body(x as i32 * 2);
         \\}
         \\
@@ -2817,14 +2817,14 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
         \\}
         \\
         \\pub fn dbg_main(k: i32) i32 {
-        \\    var p = Point{ .x = k, .y = twice(k), .next = null };
+        \\    var p = Point{ .x = k, .y = twice(k, |v| v * 2), .next = null };
         \\    const items = [_]u8{ 1, 2, 3 };
         \\    const view: []const u8 = items[0..];
         \\    var total: i32 = area(.{ .square = p.x }) + p.y;
         \\    for (view) |b| total += b;
-        \\    each_twice(view) |v| {
+        \\    each_twice(view, |v| {
         \\        total += v;
-        \\    }
+        \\    });
         \\    p.next = &p;
         \\    if (p.next) |q| total += q.x;
         \\    return total;
@@ -2838,7 +2838,7 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
     try #expect(ir.index_of("!DILocalVariable(name: \"total\"") != null);
     try #expect(ir.index_of("!DILocalVariable(name: \"k\", arg: 1") != null);
     try #expect(ir.index_of("name: \"dbg_main.Point\"") != null); // 类型按符号名（同 C++）
-    try #expect(ir.index_of("name: \"each_twice\"") != null); // 贴进来的 inline fn（带尾随块的）是内联的作用域
+    try #expect(ir.index_of("!DISubprogram(name: \"twice(") != null); // 按回调参数特化的函数保留调用处的内联位置
     try #expect(ir.index_of("inlinedAt:") != null);
 }
 

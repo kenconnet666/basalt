@@ -1,5 +1,4 @@
-// 带接收者的尾随块（syntax.md 第 13.1 节）：inline fn 的参数写 Fn(self: *T) void，块里不写 |x|，找不到的名字按 T 的字段、方法找；
-// 块里自己的局部优先；嵌套的块只看最里层的接收者；块里能写 self；写了 |x| 的照旧是普通的块参数
+// 嵌套回调逐层传入接收者，字段和方法都通过显式参数访问。
 // #output: <html><body><div class="a">hi 0</div><p>x</p></body></html>
 // #output: depth 0 count 2
 // #output: plain 7
@@ -18,7 +17,7 @@ const Html = struct {
         }
     }
 
-    pub inline fn tag(self: *Html, name: []const u8, body: Fn(self: *Html) void) void {
+    pub fn tag(self: *Html, name: []const u8, body: Fn(*Html) void) void {
         self.put("<");
         self.put(name);
         self.put(">");
@@ -30,13 +29,13 @@ const Html = struct {
         self.put(">");
     }
 
-    pub inline fn body(self: *Html, b: Fn(self: *Html) void) void {
+    pub fn body(self: *Html, b: Fn(*Html) void) void {
         self.put("<body>");
         b(self);
         self.put("</body>");
     }
 
-    pub inline fn div(self: *Html, class: []const u8, b: Fn(self: *Html) void) void {
+    pub fn div(self: *Html, class: []const u8, b: Fn(*Html) void) void {
         self.put("<div class=\"");
         self.put(class);
         self.put("\">");
@@ -55,33 +54,32 @@ const Html = struct {
     }
 };
 
-inline fn html(h: *Html, b: Fn(self: *Html) void) void {
+fn html(h: *Html, b: Fn(*Html) void) void {
     h.put("<html>");
     b(h);
     h.put("</html>");
 }
 
-inline fn with_value(x: i32, b: Fn(i32) void) void {
+fn with_value(x: i32, b: Fn(i32) void) void {
     b(x);
 }
 
 pub fn main() void {
     var page = Html{};
-    html(&page) {
-        body() {
-            div("a") {
-                text("hi ");
-                const depth_here = depth; // 字段：self.depth
-                num(depth_here);
-            }
-            tag("p") {
-                self.text("x"); // 写全也行
-            }
-        }
-    }
+    html(&page, |root| {
+        root.body(|section| {
+            section.div("a", |box| {
+                box.text("hi ");
+                box.num(box.depth);
+            });
+            section.tag("p", |p| {
+                p.text("x");
+            });
+        });
+    });
     io.println(page.buf[0..page.len]);
     io.println($"depth {page.depth} count {page.count}");
-    with_value(7) |v| {
+    with_value(7, |v| {
         io.println($"plain {v}");
-    }
+    });
 }

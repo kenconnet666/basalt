@@ -1,10 +1,10 @@
 //*
 覆盖率（--coverage；同 C++ 版 emit_ir 的“覆盖率”一节）：一段代码一个计数——函数入口、if / switch / 条件表达式的每一支、and / or 的右边、
-循环体和 continue 的那段、贴回来的尾随块、defer 的体，还有跳出（return / break / continue / yield / unreachable）以后块里剩下的语句。
+循环体和 continue 的那段、lambda、defer 的体，还有跳出（return / break / continue / yield / unreachable）以后块里剩下的语句。
 都是真的计数，不用映射里的表达式（多几次加法，换来跟着生成走、不用另算控制流；clang 用表达式省计数）。条件跳转的真、假两条边
 各放一个小块插计数，映射里记分支区域（按分支的覆盖率）。
 
-只插用户自己的包里的文件（Emitter.opts.coverage 按模块给）；贴进来的 inline fn 的代码在插计数的文件里时也记（区域记在它的文件里）。
+只插用户自己的包里的文件（Emitter.opts.coverage 按模块给）；贴进来的 fn 的代码在插计数的文件里时也记（区域记在它的文件里）。
 一个模块的函数生成完，驱动把 Emitter.cov_fns 交给中间层（bs_llvm_coverage）写成 LLVM 的覆盖映射、把计数降成计数器；
 跑完的报告也在中间层（bs_coverage_report，合并 profraw、读回 exe 里的映射）。
 *//

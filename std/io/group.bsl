@@ -366,7 +366,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usi
 // 任务元组 Ts 的结果元组：每项是对应任务的结果（错误照原样）
 pub fn Outputs(Ts: type) type {
     comptime var fs: [#fields(Ts).len]#StructField = undefined;
-    inline for (#fields(Ts), 0..) |f, i| fs[i] = .{ .name = f.name, .type = co.TaskOutput(f.type) };
+    for (#fields(Ts), 0..) |f, i| fs[i] = .{ .name = f.name, .type = co.TaskOutput(f.type) };
     return #Struct(&fs);
 }
 
@@ -379,7 +379,7 @@ pub const First(T: type) = struct {
 // 几个结果类型一样的任务的 First
 pub fn FirstOf(Ts: type) type {
     const fs = #fields(Ts);
-    inline for (fs) |f| {
+    for (fs) |f| {
         if (co.TaskOutput(f.type) != co.TaskOutput(fs[0].type)) #compile_error("io.any: the tasks must all give the same type");
     }
     return First(co.TaskOutput(fs[0].type));
@@ -427,7 +427,7 @@ const JoinDone(Out: type) = struct {
 
 // 起 tasks 里的每一个（当无栈任务，在循环跑的任务里起的挂在它下面：它被取消时一起取消），等全部做完
 async fn join_all(j: *JoinState, tasks: $Ts) co.Task(void) {
-    inline for (#fields(Ts), 0..) |f, i| {
+    for (#fields(Ts), 0..) |f, i| {
         const t = #field(tasks, f.name);
         j.slots[i] = .{ .join = j, .index = i, .frame = t.handle, .unit = null };
         j.slots[i].unit = j.io.spawn_task(t.handle, JoinDone(co.TaskOutput(f.type)).done, &j.slots[i]) catch #panic("io.all / io.any: can't start a task (out of memory)");
@@ -450,7 +450,7 @@ pub async fn all(io: Io, tasks: $Ts) co.Task(Outputs(Ts)) {
     var j = JoinState{ .io = io, .pending = #fields(Ts).len as u32, .first = no_index, .failed = 0, .race = false, .slots = &slots };
     await join_all(&j, tasks);
     var out: Outputs(Ts) = undefined;
-    inline for (#fields(Ts), 0..) |f, i| {
+    for (#fields(Ts), 0..) |f, i| {
         if (co.TaskOutput(f.type) != void) #field(out, f.name) = #coro_promise(slots[i].frame, co.TaskPromise(co.TaskOutput(f.type))).result;
         #coro_destroy(slots[i].frame);
     }

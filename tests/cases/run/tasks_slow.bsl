@@ -18,10 +18,10 @@ pub fn main() !void {
     var pool = try tasks.Pool.init(mem.c_allocator(), .{ .threads = 1, .slow_task_ms = 1 });
     defer pool.deinit();
     var total: u32 = 0;
-    try tasks.group(pool) |g| {
+    try tasks.group(pool, |g| {
         const a = try g.spawn(slow, .{});
         const b = try g.spawn(slow, .{});
         total = a.wait() + b.wait(); // 第二个也慢：只警告一次
-    };
+    });
     io.println($"done {total}");
 }

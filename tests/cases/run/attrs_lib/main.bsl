@@ -33,7 +33,7 @@ const Quality = enum {
 fn reset() void {}
 
 pub fn main() void {
-    inline for (#fields(Settings)) |f| {
+    for (#fields(Settings)) |f| {
         if (#attr(f, ui.Hidden) != null) {
             io.println($"{f.name} hidden");
         } else if (#attr(f, ui.Range)) |r| {
@@ -43,7 +43,7 @@ pub fn main() void {
     }
     io.println($"type Settings: {#attr(Settings, ui.Label).?.text}");
     io.println($"fn reset: {#attr(reset, ui.Label).?.text} {#attr(reset, ui.Hidden) == null}");
-    inline for (#fields(Quality)) |m| {
+    for (#fields(Quality)) |m| {
         if (#attr(m, ui.Label)) |l| io.println($"{m.name}: {l.text}");
     }
     io.println($"labels {#attrs(reset, ui.Label).len}");

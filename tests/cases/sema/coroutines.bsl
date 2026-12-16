@@ -28,7 +28,7 @@ async fn in_defer() co.Gen(u32) {
     yield 2;
 }
 
-inline async fn inlined() co.Gen(u32) { // #error(S002): can't be inline
+async fn inlined() co.Gen(u32) {
     yield 1;
 }
 

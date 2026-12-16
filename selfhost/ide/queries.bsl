@@ -1,7 +1,7 @@
 //*
 LSP 的查询（同 C++ 版 compiler/daemon/queries.cpp）：悬停、跳转、找引用、改名、语义着色、类型提示查分析时记的索引
 （sema/code_index.bsl）；大纲、参数提示、代码动作看语法树。结果是 std.lsp 的协议类型，从调用的人给的分配器分配
-（多半是请求的 arena）；位置按 enc 换算。泛型实例、贴进来的 inline fn 里同一处会记几次：取第一个、去重。
+（多半是请求的 arena）；位置按 enc 换算。泛型实例、贴进来的 fn 里同一处会记几次：取第一个、去重。
 *//
 
 import std.core.mem;
@@ -849,7 +849,7 @@ fn ltrim_underscore(s: []const u8) []const u8 {
 }
 
 // 调用处的参数名（自己定的，照 rust-analyzer 默认的规矩藏掉一眼看得出的）：实参就是同名的名字、参数叫 _ / self、
-// 只有一个参数并且函数名就是它或以 _它 结尾（set_width(w)）时不标。按语法树走：泛型、贴进来的 inline fn 里的调用也只标一次
+// 只有一个参数并且函数名就是它或以 _它 结尾（set_width(w)）时不标。按语法树走：泛型、贴进来的 fn 里的调用也只标一次
 fn param_hints(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end: u32, enc: Encoding, out: *List(protocol.InlayHint)) void {
     var refs: HashMap(u32, *const Ref) = .{}; // 这个文件里名字的开头 → 引用（同一处记了几次取第一个）
     defer refs.deinit(a);

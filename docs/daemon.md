@@ -60,7 +60,7 @@
     `check()` 查完以后给根包里这样的各造一个**占位的实例**（`Checker::instantiate_unused`）：类型参数和推断变量是没有字段的结构体（显示成参数名 `K`），
     编译期的整数给 1、布尔 false、枚举第一个成员、字符串空串；有实例但有方法在哪个实例上都没定过签名的（泛型类型的方法用到才查）也造一个、把方法都定下来。
     照 rust-analyzer 拿占位类型查泛型体；basalt 的泛型不写约束，用到 `K` 的方法、运算必然报错，这些实例报的错都丢掉、只要索引。
-  - **编译期不走的代码**（`if (builtin.os == .windows)` 的另一支、`comptime` 条件、编译期定了的 `and` / `or` 的右边、一遍都不转的 `inline for`、出错的内建的实参）：
+  - **编译期不走的代码**（`if (builtin.os == .windows)` 的另一支、`comptime` 条件、编译期定了的 `and` / `or` 的右边、一遍都不转的 反射循环、出错的内建的实参）：
     LSP 里**试查**一遍（`shadow_check` / `shadow_expr`）：按运行时的分支查（改不了 comptime var）、报的错和造的 lambda、局部变量都去掉；
     试查时排进来的函数体（那支里造的实例的方法）之后查时也是试查（`World::shadow_fns`）。
   - 类型参数 `T`、编译期参数 `n` 指到参数（`typeParameter` 的着色，悬停显示绑的是什么）；内建的成员（切片的 `len` / `ptr`、`#fields` 的项、`builtin.os`、

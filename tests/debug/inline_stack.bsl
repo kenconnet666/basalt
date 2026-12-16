@@ -3,13 +3,13 @@
 fn stop(n: u32) u32 {
     return n +% 1;
 }
-
-inline fn leaf(n: u32) u32 {
+@inline(.always)
+fn leaf(n: u32) u32 {
     const same = n +% 3;
     return stop(same) +% same;
 }
-
-inline fn middle(n: u32) u32 {
+@inline(.always)
+fn middle(n: u32) u32 {
     const same = n +% 2;
     return leaf(same) +% same;
 }

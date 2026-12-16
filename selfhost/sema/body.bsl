@@ -23,7 +23,7 @@ const Loop = struct {
     label: []const u8,
     w: *hir.While,
     is_block: bool,
-    iter: ?*hir.While = null, // inline for 的这一遍：continue 跳出它
+    iter: ?*hir.While = null, // 反射循环 的这一遍：continue 跳出它
     dispatch: ?*hir.Local = null, // 带标签的 switch：continue :sw 值 写进它、再分派一次
     result: ?*hir.Local = null, // 带标签的块当值：break :标签 值 写进它
     cont: ?*hir.While = null, // for (查询) |x|：break 跳出整个（w），continue 到最里层的这一个循环
@@ -36,9 +36,6 @@ const Scoped = struct {
     name: []const u8,
     local: *hir.Local,
 };
-
-// 带接收者的块：接收者（块里的 self）、块开始时 names 有多长（这以后的是块里自己的名字）
-pub const Receiver = struct { local: *hir.Local, names_at: usize };
 
 // 只有不可变局部量的标签在分支内保持不变。多个提前退出可逐一排除分支。
 const ChoiceFact = struct { local: *hir.Local, variant: u32, matches: bool };
@@ -70,8 +67,7 @@ pub const Body = struct {
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
     parent: ?*Body = null, // lambda 的体：写它的那一段（外层的局部变量经上下文捕获）
-    paste: ?*Paste = null, // 贴进来的 inline fn 的体：它的帧（return 跳出、调到交过来的块时回到调用处）
-    receivers: List(Receiver) = .{}, // 正贴在这里的带接收者的块（syntax.md 第 13.1 节）：最里层的在最后
+    paste: ?*Paste = null, // 插值或泛型回调的调用处展开帧
     frame: ?*Frame = null, // lambda 的体：它的上下文
 
     // 在这个函数体里解析类型（类型里的长度能写局部常量）
@@ -153,11 +149,11 @@ pub const Body = struct {
     }
 };
 
-pub inline fn rep(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
+pub fn rep(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     b.x.c.err(code, b.at(span), fmt.alloc_print(b.al(), s).!);
 }
 
-inline fn warn(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
+fn warn(b: *Body, code: []const u8, span: ast.Span, s: fmt.Interp) void {
     b.x.c.warn(code, b.at(span), fmt.alloc_print(b.al(), s).!);
 }
 
@@ -583,7 +579,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
     switch (n.data) {
         .var_decl => |v| return local_var(b, n, v),
         .defer_stmt => |d| {
-            const ret = if (b.paste) |pf| pf.func.ty.?.data.function.ret else fn_body_ret(b.func.?); // inline fn 里的：看它自己的返回类型
+            const ret = if (b.paste) |pf| pf.func.ty.?.data.function.ret else fn_body_ret(b.func.?); // fn 里的：看它自己的返回类型
             if (d.on_error and ret.data != .error_union and !is_err(ret)) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
             b.defer_depth += 1;
             if (d.on_error) b.runtime_depth += 1; // errdefer 走不走运行时才知道
@@ -599,7 +595,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             b.live_defers += 1; // 这个块后面的 return 要先跑它
             if (!d.on_error and d.body.data == .call) { // defer x.deinit(…)：return x 时报 S022
                 const cl = d.body.data.call;
-                if (cl.trailing == null and cl.callee.data == .field and cl.callee.data.field.name == "deinit" and cl.callee.data.field.base.data == .ident) {
+                if (cl.callee.data == .field and cl.callee.data.field.name == "deinit" and cl.callee.data.field.base.data == .ident) {
                     if (b.find_local(cl.callee.data.field.base.data.ident)) |l| b.release_defers.push(b.al(), .{ .local = l, .span = n.span }).!;
                 }
             }
@@ -697,7 +693,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 rep(b, "S002", v.span, $"only a labeled switch takes a value with 'continue' ('sw: switch (x) {{ … continue :sw y; }}')");
                 return null;
             }
-            if (l.iter) |it| { // inline for：跳出这一遍
+            if (l.iter) |it| { // 反射循环：跳出这一遍
                 l.used_cont = true;
                 return st(b, n.span, .{ .break_ = .{ .target = it } });
             }
@@ -714,14 +710,14 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             }
             return expr_stmt(b, check(b, n, null), n.span); // comptime f(…);
         },
-        .yield_expr => |value| { // yield x：只在生成器里（不在 defer、comptime、inline fn 贴进来的体、lambda 里）
+        .yield_expr => |value| { // yield x：只在生成器里（不在 defer、comptime、fn 贴进来的体、lambda 里）
             const yt = (if (b.func) |f| f.yields else null) orelse {
                 rep(b, "S013", n.span, $"'yield' is only inside an async fn that returns a generator 'co.Gen(T)' or a stream 'co.Stream(T)'");
                 return null;
             };
             if (b.defer_depth > 0) rep(b, "S013", n.span, $"'yield' can't be inside a defer block");
             if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'yield' can't be inside a 'comptime {{ … }}' block");
-            if (b.paste != null) rep(b, "S013", n.span, $"'yield' can't be inside an inline fn's body (it would suspend the caller)");
+            if (b.paste != null) rep(b, "S013", n.span, $"'yield' can't be inside a specialized function's body (it would suspend the caller)");
             return st(b, n.span, .{ .yield_ = expr(b, value, yt) });
         },
         .unsupported => |what| {
@@ -819,7 +815,7 @@ pub fn empty_return(b: *Body, ret: *Type, at: ast.Span) ?*hir.Expr {
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (b.defer_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a defer block");
     if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'comptime {{ … }}' block");
-    if (b.paste) |pf| return paste_return(b, pf, n, value); // inline fn 里的 return：跳出贴进来的代码
+    if (b.paste) |pf| return paste_return(b, pf, n, value); // fn 里的 return：跳出贴进来的代码
     const func = b.func.?;
     if (func.yields != null) { // 生成器、流：return; 是结束（值都是 yield 出来的）
         if (value) |v| rep(b, "S002", v.span, $"a generator gives its values with 'yield'; 'return;' (no value) ends it");
@@ -899,7 +895,7 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
         if (!c_plain(me.ret)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"through a '*fn' can only return a scalar that C returns the same way, found {tname(b, me.ret)}").!);
     }
     if (b.live_defers > 0) return tail_fail(b, bn, span, "can't run while a defer is pending (it runs after the call)");
-    if (b.paste != null) return tail_fail(b, bn, span, "doesn't apply inside an inline fn's pasted body");
+    if (b.paste != null) return tail_fail(b, bn, span, "doesn't apply inside a specialized function's pasted body");
     if (is_cv) e.data.call_value.tail = true else e.data.call.tail = true;
     return st(b, span, .{ .return_ = .{ .value = e } });
 }
@@ -1029,7 +1025,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         ty = b.tt().error_t;
     }
     if (types.comptime_only(ty) and !in_type_fn(b)) { // 类型、#fields 的项：类型函数以外不能存进变量
-        rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'inline for (#fields(T)) |f|')");
+        rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for (#fields(T)) |f|')");
         ty = b.tt().error_t;
     }
     const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
@@ -1044,7 +1040,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             b.owned.push(b.al(), l).!; // S106 要看它释放了没有
         }
     }
-    if (v.is_const and init != null) { // const plan = comptime …、const b = 1 << k（k 是 inline for 的下标）：编译期也能读
+    if (v.is_const and init != null) { // const plan = comptime …、const b = 1 << k（k 是 反射循环 的下标）：编译期也能读
         const k = ct_value(b, init.?); // 常量和由它们不调函数算出来的折成常量；算不了的原样（运行时才知道）
         if (is_constant(k)) b.const_inits.put(b.al(), l, k).!;
     }
@@ -1265,9 +1261,9 @@ fn has_break_in(e: *hir.Expr, target: *const hir.While) bool {
         }
     }
     var found = false;
-    hir.each_child(e) |c| {
+    hir.each_child(e, |c| {
         found = found or has_break_in(c, target);
-    }
+    });
     return found;
 }
 
@@ -1295,11 +1291,11 @@ fn copied_from(e0: ?*hir.Expr) ?[]const u8 {
 // movable：释放是紧跟着能挪的 defer（中间没有别的 defer）——改法把它挪到声明后面
 const ReleaseHint = struct { local: *hir.Local, decl: *ast.VarDecl, decl_span: ast.Span, release: *ast.Node, call: *ast.Node, early: bool, manual: bool, movable: bool };
 
-// x.deinit(…)（不带尾随块）：给出那个调用
+// x.deinit(…)（不带回调）：给出那个调用
 fn deinit_call(n: *ast.Node, name: []const u8) ?*ast.Node {
     if (n.data != .call) return null;
     const c = n.data.call;
-    if (c.trailing != null or c.callee.data != .field) return null;
+    if (c.callee.data != .field) return null;
     const f = c.callee.data.field;
     if (f.name != "deinit" or f.base.data != .ident or f.base.data.ident != name) return null;
     return n;
@@ -1645,7 +1641,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     defer seen_names.deinit(b.al());
     var has_else = false;
     var typed = !untyped;
-    const prongs = expand_inline(b, sw, ut, usable);
+    const prongs = expand_prongs(b, sw, ut);
     var group_mark: usize = 0;
     for (prongs, 0..) |*xp, pi| {
         const pr = &xp.prong;
@@ -1721,7 +1717,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             var v: i512 = 0;
             var what: []const u8 = "";
             if (ut) |u| {
-                const i = if (u.choice) choice_index(b, u, item) orelse continue else blk: {
+                const i = xp.variant orelse if (u.choice) choice_index(b, u, item) orelse continue else blk: {
                     if (item.data != .enum_lit) {
                         rep(b, "S002", item.span, $"a union's prong names a variant: '.name'");
                         continue;
@@ -1874,55 +1870,47 @@ fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result
     return st(b, if (pr.body) |x| x.span else pr.span, .{ .block = pb.body });
 }
 
-// 展开以后的一个分支：group 是第几个 inline 分支展开出来的（不是的为 -1）
-const Expanded = struct { prong: ast.Prong, group: i32 };
+// 有捕获的联合分支按各自的载荷类型检查。显式分支沿用源码节点，else 只补尚未覆盖的变体。
+const Expanded = struct { prong: ast.Prong, group: i32 = -1, variant: ?usize = null };
 
-// inline else / inline .a, .b（syntax.md 第 7 节，同 Zig）：联合的每个变体展开成一个分支，体按那个变体的载荷各查一遍
-fn expand_inline(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo, usable: bool) []Expanded {
+fn expand_prongs(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo) []Expanded {
     var out: List(Expanded) = .{};
     for (sw.prongs, 0..) |pr, gi| {
-        if (!pr.is_inline) {
-            out.push(b.al(), .{ .prong = pr, .group = -1 }).!;
+        if (ut == null or pr.captures.len == 0 or pr.items.len == 1) {
+            out.push(b.al(), .{ .prong = pr }).!;
             continue;
         }
-        const u = ut orelse {
-            if (usable) rep(b, "S002", pr.span, $"'inline' prongs are for a tagged union's switch (each variant gets its own copy of the body)");
-            var p = pr;
-            p.is_inline = false;
-            out.push(b.al(), .{ .prong = p, .group = -1 }).!;
-            continue;
-        };
-        var names: List(ast.NameSpan) = .{}; // 要展开的变体
-        defer names.deinit(b.al());
-        if (pr.is_else) {
-            for (u.variants.items) |v| {
-                var named = false;
-                for (sw.prongs) |o| {
-                    if (o.is_else) continue;
-                    for (o.items) |item| named = named or (item.data == .enum_lit and item.data.enum_lit == v.name);
-                }
-                if (!named) names.push(b.al(), .{ .name = v.name, .span = pr.span }).!;
+        if (!pr.is_else) {
+            for (pr.items, 0..) |_, j| {
+                var p = pr;
+                p.items = pr.items[j .. j + 1];
+                out.push(b.al(), .{ .prong = p, .group = gi as i32 }).!;
             }
-        } else {
-            for (pr.items) |item| {
-                if (item.data == .enum_lit) {
-                    names.push(b.al(), .{ .name = item.data.enum_lit, .span = item.span }).!;
-                } else {
-                    rep(b, "S002", item.span, $"a union's prong names a variant: '.name'");
-                }
+            continue;
+        }
+        const u = ut.?;
+        const covered = mem.alloc(b.al(), bool, u.variants.items.len).!;
+        defer mem.free(b.al(), covered);
+        for (covered) |*flag| flag.* = false;
+        for (sw.prongs) |other| {
+            if (other.is_else or other.guard != null) continue;
+            for (other.items) |item| {
+                const idx = if (u.choice) choice_index(b, u, item) else if (item.data == .enum_lit) u.variant_index(item.data.enum_lit) else null;
+                if (idx) |k| covered[k] = true;
             }
         }
-        for (names.items) |nm| {
+        const start = out.items.len;
+        for (u.variants.items, 0..) |v, k| {
+            if (covered[k]) continue;
             var p = pr;
-            p.is_inline = false;
             p.is_else = false;
             const lit = mem.create(b.al(), ast.Node).!;
-            lit.* = .{ .span = nm.span, .data = .{ .enum_lit = nm.name } };
-            const items = mem.alloc(b.al(), *ast.Node, 1).!;
-            items[0] = lit;
-            p.items = items;
-            out.push(b.al(), .{ .prong = p, .group = gi as i32 }).!;
+            lit.* = .{ .span = pr.span, .data = .{ .enum_lit = v.name } };
+            p.items = mem.alloc(b.al(), *ast.Node, 1).!;
+            p.items[0] = lit;
+            out.push(b.al(), .{ .prong = p, .group = gi as i32, .variant = k }).!;
         }
+        if (out.items.len == start) rep(b, "S002", pr.span, $"no remaining variant to capture");
     }
     return out.to_owned_slice(b.al()).!;
 }
@@ -2086,10 +2074,10 @@ pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
     return mk(b, b.tt().pointer_of(.{ .elem = e.ty, .is_const = !is_mutable(e), .many = false, .zero_end = false, .is_volatile = hir.is_volatile(e) }), span, .{ .addr_of = e });
 }
 
-// inline for（syntax.md 第 16 节）：序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；
+// 反射循环（syntax.md 第 16 节）：序列编译期就知道（数组、元组、字符串、#fields(T)、lo..hi）：每个元素把体查一遍、按顺序排开；
 // 常量的元素捕获成编译期的常量，不是常量的（长度知道的数组、元组的变量）捕获成取那个元素。break 跳出整个、continue 到下一个
 // （用到时才包只转一圈的循环）
-fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
+fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const tt = b.tt();
     const outer = new_block(b, n.span);
     if (f.captures.len != f.operands.len and f.captures.len != 0) {
@@ -2119,7 +2107,7 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             const a = const_int(lo);
             const z: ?i512 = if (hi) |h| const_int(h) else null;
             if (a == null or (hi != null and z == null)) {
-                if (!is_err(lo.ty) and (hi == null or !is_err(hi.?.ty))) rep(b, "S019", op.span, $"an 'inline for' range must be known at compile time");
+                if (!is_err(lo.ty) and (hi == null or !is_err(hi.?.ty))) rep(b, "S019", op.span, $"the range must be known at compile time");
                 ok = false;
                 continue;
             }
@@ -2149,7 +2137,7 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         const len = seqs[k].items.len;
         if (count) |c| {
             if (c != len) {
-                rep(b, "S010", op.span, $"the sequences of this 'inline for' have different lengths ({c} and {len})");
+                rep(b, "S010", op.span, $"the sequences of this loop have different lengths ({c} and {len})");
                 ok = false;
             }
         } else {
@@ -2217,7 +2205,7 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     return st(b, n.span, .{ .block = outer });
 }
 
-// inline for 的一个序列拆成元素：常量的数组 / 元组 / 字符串取出各个常量；变量的数组 / 元组（长度知道）存进隐藏变量、按下标取
+// 反射循环 的一个序列拆成元素：常量的数组 / 元组 / 字符串取出各个常量；变量的数组 / 元组（长度知道）存进隐藏变量、按下标取
 fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *List(*hir.Expr)) bool {
     const tt = b.tt();
     var e = e0;
@@ -2257,7 +2245,7 @@ fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *Lis
         for (t.data.struct_.fields.items, 0..) |fd, i| out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } })).!;
         return true;
     }
-    rep(b, "S019", at, $"'inline for' needs a sequence known at compile time (an array, a tuple, a string constant, #fields(T) or lo..hi), found {tname(b, t)}");
+    rep(b, "S019", at, $"'comptime' needs a sequence of known length (an array, a tuple, a string constant, #fields(T) or lo..hi), found {tname(b, t)}");
     return false;
 }
 
@@ -2288,7 +2276,21 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
 // 只有一个区间时下标就是区间的类型：for (lo..hi) |k| → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
-    if (f.is_inline) return inline_for(b, n, f);
+    if (!f.is_await) {
+        if (f.comptime_source) return specialized_for(b, n, f);
+        for (f.operands) |src| {
+            if (src.data == .builtin_call) {
+                const name = src.data.builtin_call.name;
+                if (name == "fields" or name == "decls" or name == "parts" or name == "params") return specialized_for(b, n, f);
+            }
+            if (src.data == .anon_init) return specialized_for(b, n, f);
+            if (src.data == .ident) {
+                if (b.find_local(src.data.ident)) |l| {
+                    if (types.comptime_only(l.ty) or (l.ty.data == .struct_ and l.ty.data.struct_.shape == .tuple)) return specialized_for(b, n, f);
+                }
+            }
+        }
+    }
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     if (f.operands.len == 1 and f.operands[0].data == .query) return query_for(b, n, f, f.operands[0].data.query);
@@ -2627,8 +2629,8 @@ pub fn need_frames(b: *Body, at: ast.Span) void {
 // 有 Item = T 和同样的 Promise 的是流（体里既 yield 又 await、return; 结束）
 fn async_fn(b: *Body, func: *hir.Function) void {
     const f = func.decl;
-    if (f.is_inline or f.is_extern or f.is_export or f.is_arrow) {
-        rep(b, "S002", f.name_span, $"an async fn has a block body and can't be inline, extern or export");
+    if (f.is_extern or f.is_export or f.is_arrow) {
+        rep(b, "S002", f.name_span, $"an async fn has a block body and can't be extern or export");
         if (f.is_extern or f.is_arrow) return;
     }
     need_frames(b, f.name_span);
@@ -2675,7 +2677,7 @@ pub fn fn_body_ret(f: *hir.Function) *Type {
     return if (f.promise != null) f.output.? else f.ty.?.data.function.ret;
 }
 
-// await t：只在任务 / 流里（不在 defer、comptime、lambda、inline fn 的体里）；t 是任务（有 Output / Promise 的约定），
+// await t：只在任务 / 流里（不在 defer、comptime、lambda、fn 的体里）；t 是任务（有 Output / Promise 的约定），
 // 值是它的结果；await 以后 t 的帧就放掉了（任务只有一个主人）。不是任务的：有 await_suspend / await_resume 的值
 pub fn await_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
     if (b.func == null or b.func.?.promise == null) {
@@ -2684,7 +2686,7 @@ pub fn await_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
     }
     if (b.defer_depth > 0) rep(b, "S013", n.span, $"'await' can't be inside a defer block");
     if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'await' can't be inside a 'comptime {{ … }}' block");
-    if (b.paste != null) rep(b, "S013", n.span, $"'await' can't be inside an inline fn's body (it would suspend the caller)");
+    if (b.paste != null) rep(b, "S013", n.span, $"'await' can't be inside a specialized function's body (it would suspend the caller)");
     const t = check(b, value, null);
     if (is_err(t.ty)) return error_expr(b, n.span);
     const w = b.x.c.w;
@@ -2758,7 +2760,7 @@ fn await_for(b: *Body, n: *ast.Node, f: *ast.For, outer: *hir.Block) ?*hir.Stmt 
         rep(b, "S013", s, $"'for await' is only inside an async fn that returns a task or a stream");
         return done;
     }
-    if (b.defer_depth > 0 or b.paste != null) rep(b, "S013", s, $"'for await' can't be inside a defer block or an inline fn's body");
+    if (b.defer_depth > 0 or b.paste != null) rep(b, "S013", s, $"'for await' can't be inside a defer block or an fn's body");
     if (f.operands.len != 1) {
         rep(b, "S010", s, $"'for await' takes one stream");
         return done;
@@ -2873,12 +2875,12 @@ fn ct_var_of(b: *Body, lhs: *ast.Node) ?CtVar {
 }
 
 // 改 comptime var：照常查这句（x 当普通的局部变量），和 x 现在的值一起交给解释器跑，结果记回去。
-// 运行时的循环 / 分支 / lambda 里改是错：跑几次、走不走运行时才知道（inline for、编译期就知道的 if 不算）
+// 运行时的循环 / 分支 / lambda 里改是错：跑几次、走不走运行时才知道（反射循环、编译期就知道的 if 不算）
 fn comptime_assign(b: *Body, n: *ast.Node, a: ast.Assign, cv: CtVar) ?*hir.Stmt {
     const l = cv.local;
     const empty = st(b, n.span, .{ .block = new_block(b, n.span) });
     if (cv.outer or b.runtime_depth > b.ct_vars.get(l).?) {
-        rep(b, "S028", n.span, $"'{l.name}' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda (use 'inline for', an 'if' known at compile time, or a 'comptime {{ … }}' block)");
+        rep(b, "S028", n.span, $"'{l.name}' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda (use a compile-time sequence, an 'if' known at compile time, or a 'comptime {{ … }}' block)");
         return empty;
     }
     const w = b.x.c.w;
@@ -3282,9 +3284,9 @@ pub fn is_constant(e: *const hir.Expr) bool {
 pub fn calls_function(e: *hir.Expr) bool {
     if (e.data == .call or e.data == .call_value or e.data == .iface_call) return true;
     var found = false;
-    hir.each_child(e) |c| {
+    hir.each_child(e, |c| {
         found = found or calls_function(c);
-    }
+    });
     return found;
 }
 
@@ -3422,7 +3424,7 @@ pub fn shadow_expr(b: *Body, n: *ast.Node) void {
     shadow(b, n, false, &.{});
 }
 
-// inline for 一遍都不转时的体：捕获登记成类型是错误的局部变量
+// 反射循环 一遍都不转时的体：捕获登记成类型是错误的局部变量
 fn shadow_loop(b: *Body, n: *ast.Node, caps: []ast.Capture) void {
     shadow(b, n, true, caps);
 }

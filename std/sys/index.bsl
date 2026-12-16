@@ -44,7 +44,7 @@ const Stderr = struct {
 var stderr_state: Stderr = .{};
 
 // 一行警告写到标准错误（“warn: …”，同 std.diag.log 的写法）：std.thread 这些比 std.diag.log 低的包用（不经日志的输出、级别）
-pub inline fn warn(s: fmt.Interp) void {
+pub fn warn(s: fmt.Interp) void {
     stderr_state.write("warn: ") catch {};
     #write(&stderr_state, s) catch {};
     stderr_state.write("\n") catch {};

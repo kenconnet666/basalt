@@ -32,13 +32,13 @@ fn sink(context: ?*anyopaque, fd: i32, p: [*]const u8, n: usize) void {
     used += n;
 }
 
-inline fn inner() usize {
+fn inner() usize {
     var pc: [1]usize = undefined;
     if (bs_capture_stack(&pc, 1, 0) == 0) return 0;
     return pc[0];
 }
 
-inline fn middle() usize {
+fn middle() usize {
     return inner();
 }
 

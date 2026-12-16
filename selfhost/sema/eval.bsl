@@ -192,7 +192,7 @@ const Interp = struct {
     failed: bool = false,
     flow: Flow = .normal, // 表达式里的 return / break / continue 交给外面的语句
     target: ?*hir.While = null, // break / continue 去哪个循环
-    break_err: bool = false, // 这次 break 是贴进来的 inline fn 出错跳出（errdefer 要跑）
+    break_err: bool = false, // 这次 break 是贴进来的 fn 出错跳出（errdefer 要跑）
     steps: u64 = 0,
     limit: u64 = step_limit, // #eval_quota 能提高
     frames: List(Frame) = .{},
@@ -1618,7 +1618,7 @@ const Interp = struct {
         return self.run_defers(mark, f);
     }
 
-    // 倒序跑这一层登记的 defer；errdefer 只在出错离开时跑（返回了错误，或者贴进来的 inline fn 出错跳出）
+    // 倒序跑这一层登记的 defer；errdefer 只在出错离开时跑（返回了错误，或者贴进来的 fn 出错跳出）
     fn run_defers(self: *Interp, mark: usize, f: Flow) Flow {
         var err_exit = f == .brk and self.break_err;
         const fr = self.frame();

@@ -55,19 +55,19 @@ pub fn main() void {
         ys[i] = 2;
     }
     const a: f32 = 3;
-    simd.each(8, xs[0..], ys[0..]) |x, y| {
+    simd.each(8, xs[0..], ys[0..], |x, y| {
         y.* = x.* * a + y.*;
-    };
+    });
     var sq: [11]i32 = undefined;
     for (0..11) |i| sq[i] = i as i32;
     sq[10] = 10;
     var sum: i32 = 0;
     var batches: u32 = 0;
     var tail: u32 = 0;
-    simd.each_mut(4, sq[0..]) |y| {
+    simd.each_mut(4, sq[0..], |y| {
         sum += #reduce_add(y.*);
         if (#TypeOf(y.*) == #Vector(4, i32)) batches += 1 else tail += 1;
         y.* = y.* * y.*;
-    };
+    });
     io.println($"each {ys[0]} {ys[1]} {ys[2]} {ys[10]} {ys[11]} | {sq[0]} {sq[1]} {sq[2]} {sq[3]} {sq[10]} | sum {sum} batches {batches} tail {tail}");
 }

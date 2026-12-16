@@ -1,11 +1,11 @@
-// 区间左、右端独立，do 块退出调用者，括号内 lambda 只退出自己。
+// 直接循环可以退出函数，回调只能结束当前调用。
 // #output: ranges 234 1234 2345 12345
 // #output: returns 11 22
 // #output: matches 12 20
 // #release
 import std.io;
 
-inline fn each_positive(xs: []const i32, body: Fn(i32) void) void {
+fn each_positive(xs: []const i32, body: Fn(i32) void) void {
     for x in xs {
         if x > 0 {
             body(x);
@@ -14,7 +14,7 @@ inline fn each_positive(xs: []const i32, body: Fn(i32) void) void {
 }
 
 fn find(xs: []const i32) i32 {
-    each_positive(xs) do |x| {
+    for x in xs {
         if x > 10 {
             return x;
         }
@@ -33,12 +33,12 @@ fn last_match(xs: []const i32) i32 {
     return last;
 }
 
-inline fn apply(body: Fn(u32) void) void {
+fn apply(body: Fn(u32) void) void {
     body(3);
 }
 
 fn outside() u32 {
-    apply() do |x| {
+    for x in [3..4) {
         if x == 3 {
             return 11;
         }
@@ -55,7 +55,7 @@ fn inside() u32 {
     return 22;
 }
 
-inline fn with_cleanup(count: *u32, body: Fn() void) void {
+fn with_cleanup(count: *u32, body: Fn() void) void {
     defer count.* += 1;
     body();
     if (count.* == 0) return;
@@ -63,10 +63,8 @@ inline fn with_cleanup(count: *u32, body: Fn() void) void {
 }
 
 fn cleaned(count: *u32) u32 {
-    with_cleanup(count) do {
-        return 33;
-    }
-    return 44;
+    defer count.* += 1;
+    return 33;
 }
 
 fn rank(n: i32) u32 {
@@ -134,7 +132,7 @@ pub fn main() !void {
         return error.loop;
     }
     var count: u32 = 0;
-    with_cleanup(&count) do {}
+    with_cleanup(&count, || {});
     if count != 1 {
         return error.inline_return;
     }

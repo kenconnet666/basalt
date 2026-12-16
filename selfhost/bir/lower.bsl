@@ -468,7 +468,7 @@ const Builder = struct {
     }
 
     fn block(self: *Builder, blk: *hir.Block) !void {
-        if (blk.inlined != null or blk.back_to_caller) return error.inline_block;
+        if (blk.inlined != null) return error.inline_block;
         const start = self.cleanups.items.len;
         defer self.cleanups.items = self.cleanups.items[0..start];
         for (blk.stmts.items) |s| {

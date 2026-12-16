@@ -1,10 +1,9 @@
 // 函数多版本（syntax.md 第 6.2 节）：@target(.{ "avx512f" }) 编出带 avx512f 的和默认的两个版本，第一次调时按这台机器挑；
-// #lanes(T) 在每个版本里按各自的宽度（AVX-512 是 16 个 f32，默认的 AVX2 是 8 个），贴进来的 inline fn（带尾随块调的）也按贴到的版本算；
-// 不带尾随块调的 inline fn 是内联的普通函数、照它自己的目标（syntax.md 第 6.2 节）
+// 显式传入当前版本的 #lanes(f32)，回调不依赖调用者的目标特性。
 // #only: x86_64（版本按 x86 的 #cpu_supports 挑）
 // #output: sum 136
 // #output: picked the version this machine supports
-// #output: inline follows the version
+// #output: callback receives version width
 // #release
 import std.io;
 
@@ -13,16 +12,16 @@ fn lanes_here() usize {
     return #lanes(f32);
 }
 
-inline fn with_lanes(body: Fn(usize) void) void {
-    body(#lanes(f32));
+fn with_lanes(n: usize, body: Fn(usize) void) void {
+    body(n);
 }
 
 @target(.{ "avx512f" })
-fn lanes_pasted() usize {
+fn lanes_callback() usize {
     var n: usize = 0;
-    with_lanes() |k| {
+    with_lanes(#lanes(f32), |k| {
         n = k;
-    }
+    });
     return n;
 }
 
@@ -44,5 +43,5 @@ pub fn main() void {
     io.println($"sum {sum(&xs)}");
     const want: usize = if (#cpu_supports("avx512f")) 16 else #lanes(f32); // 默认版本照目标的基线（安卓 x86_64 的 v2 是 4 个）
     if (lanes_here() == want) io.println("picked the version this machine supports");
-    if (lanes_pasted() == want) io.println("inline follows the version");
+    if (lanes_callback() == want) io.println("callback receives version width");
 }

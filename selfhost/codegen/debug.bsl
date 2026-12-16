@@ -1,7 +1,7 @@
 //*
 调试信息（照 C++ emit_ir.cpp 的“调试信息”一节）：Windows 出 CodeView、Linux 出 DWARF 5，位置都指向 .bsl。
 编译单元一个模块一个；函数一个 DISubprogram，参数、局部变量各一个变量（栈槽上 dbg_declare），块是词法块；
-贴进来的 inline fn 记成内联（作用域换成它自己的 DISubprogram、位置带 inlinedAt），贴回来的尾随块回到调用方那一层；
+贴进来的 fn 记成内联（作用域换成它自己的 DISubprogram、位置带 inlinedAt）；
 位置不在这一层的文件里的（调用方写的实参、插值的洞）记在内联栈里同一个文件的那一层。
 类型：结构体、联合（{ tag, payload: union }）、?T（{ value, has }，?*T 包一层叫 ?*T 的结构体）、E!T（err 是错误集的枚举：调试器直接显示 error.名字）、
 切片（{ ptr, len }）、接口值 / Fn（两个指针）、向量、矩阵（[C][R] 的数组）、packed struct（位域）。
@@ -36,12 +36,12 @@ pub const Debug = struct {
     cu: *Md,
     files: HashMap(u32, *Md) = .{},
     types: HashMap(*Type, *Md) = .{},
-    inline_sps: HashMap(*hir.Function, *Md) = .{}, // 贴进来的 inline fn 的 DISubprogram
+    inline_sps: HashMap(*hir.Function, *Md) = .{}, // 贴进来的 fn 的 DISubprogram
     file_scopes: HashMap(FileScope, *Md) = .{}, // 作用域 + 文件 → DILexicalBlockFile
     // 正在生成的函数
     scope: ?*Md = null,
     inlined_at: ?*Md = null,
-    unit: u32 = 0, // 这一层（函数或者贴进来的 inline fn）写在哪个文件
+    unit: u32 = 0, // 这一层（函数或者贴进来的 fn）写在哪个文件
     stack: List(InlineCtx) = .{},
     pending: List(Pending) = .{},
     states: List(StateLabel) = .{},
@@ -356,9 +356,9 @@ fn small(n: u64) bool {
     return n == 1 or n == 2 or n == 4 or n == 8;
 }
 
-// 进一个块：贴进来的 inline fn 换成它的 DISubprogram（位置带 inlinedAt），贴回来的尾随块回到调用方那一层，别的开一个词法块。
+// 进一个块：贴进来的 fn 换成它的 DISubprogram（位置带 inlinedAt），lambda回到调用方那一层，别的开一个词法块。
 // 返回出块时要恢复的
-pub const Saved = struct { scope: ?*Md = null, inlined_at: ?*Md = null, unit: u32 = 0, pushed: bool = false, popped: ?InlineCtx = null };
+pub const Saved = struct { scope: ?*Md = null, inlined_at: ?*Md = null, unit: u32 = 0, pushed: bool = false };
 
 pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
     const d = e.dbg orelse return .{};
@@ -373,12 +373,6 @@ pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
         d.inlined_at = api.di_builder_create_debug_location(e.ctx, e.line(site), col(e, site), scope_for(e, sc, site.unit), d.inlined_at);
         d.scope = inline_subprogram(e, inl);
         d.unit = inl.unit;
-    } else if (blk.back_to_caller and d.stack.items.len != 0) {
-        const c = d.stack.pop().?;
-        saved.popped = c;
-        d.scope = c.scope;
-        d.inlined_at = c.inlined_at;
-        d.unit = c.unit;
     }
     if (blk.inlined == null and !is_body and blk.span.unit < e.w.prog.units.items.len) {
         d.scope = lexical(e, d.scope.?, blk.span);
@@ -391,13 +385,12 @@ pub fn leave_block(e: *Emitter, saved: Saved) void {
     const d = e.dbg orelse return;
     if (saved.scope == null) return;
     if (saved.pushed) _ = d.stack.pop();
-    if (saved.popped) |c| d.stack.push(e.a, c).!;
     d.scope = saved.scope;
     d.inlined_at = saved.inlined_at;
     d.unit = saved.unit;
 }
 
-// 贴进来的 inline fn 在调试信息里的函数（不对应哪个生成的函数，只给内联的位置当作用域）
+// 贴进来的 fn 在调试信息里的函数（不对应哪个生成的函数，只给内联的位置当作用域）
 fn inline_subprogram(e: *Emitter, f: *hir.Function) *Md {
     const d = e.dbg.?;
     if (d.inline_sps.get(f)) |sp| return sp;

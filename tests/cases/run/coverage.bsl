@@ -1,4 +1,4 @@
-// 覆盖率（--coverage，第八批）：分支、循环、提前返回、defer、and / or、条件表达式、贴回来的尾随块各自计数，
+// 覆盖率（--coverage，第八批）：分支、循环、提前返回、defer、and / or、条件表达式、lambda各自计数，
 // 报告按行列出没跑到的行、按分支（if、while、and / or 的左边的真、假）列出有一边没走过的行（只算用户自己的包里的文件，std 不算）
 // #coverage
 // #output: big 2 small 3 sum 9
@@ -42,12 +42,12 @@ pub fn main() void {
         return;
     }
     var sum: i32 = 0;
-    blocks.each(xs[0..3]) |x| {
+    blocks.each(xs[0..3], |x| {
         sum += x;
         if (x > 100) {
             io.print("huge\n");
         }
-    }
+    });
     sum -= 13;
     const n = if (big > 1) big else small;
     io.print($"big {n} small {small} sum {sum}\n");

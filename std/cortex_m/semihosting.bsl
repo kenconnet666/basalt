@@ -9,7 +9,8 @@ const sys_write: u32 = 0x05;
 const sys_exit_extended: u32 = 0x20; // 带退出码的退出（semihosting 2.0；qemu、OpenOCD 都认）
 
 // 一次调用：r0 是操作号、r1 是参数（多半是参数块的地址），结果在 r0；参数块在内存里，所以要 "memory"
-pub inline fn call(op: u32, arg: usize) usize {
+@inline(.always)
+pub fn call(op: u32, arg: usize) usize {
     return #asm("bkpt #0xab", .{ .out = .{ "={r0}", usize }, .in = .{ .{ "{r0}", op }, .{ "{r1}", arg } }, .clobber = .{"memory"} });
 }
 

@@ -1,5 +1,4 @@
-// inline fn 的贴入和尾随块（syntax.md 第 13.1 节）：块贴进调用处；块里的 return / break / try 作用在外层函数，离开时先跑贴进来的 defer；
-// inline fn 自己的 return 跳出贴进来的代码；能出错的 inline fn 在 try 后面：出错时从外层返回（先跑 errdefer）
+// 调用者显式控制外层跳转，普通回调在自己的作用域中返回。
 // #output: window: begin 设置 slider end
 // #output: closed: begin skip end
 // #output: each: 1 2 3 sum=6
@@ -12,7 +11,7 @@
 // #output: nested: [a[ b]] [c]
 // #output: catch: work 7 work undo 0
 // #output: lambda: 3 6
-// #output: pasted: 1 5 7 2 9 | 3
+// #output: callback: 1 5 7 2 9 | 3
 // #output: generic: 3 -1 10 | 12
 import std.io;
 
@@ -27,18 +26,18 @@ fn end() void {
     io.println("end");
 }
 
-pub inline fn window(title: []const u8, body: Fn() void) void {
+pub fn window(title: []const u8, body: Fn() void) void {
     const open = begin(title);
     defer end();
     if (open) body();
 }
 
-inline fn each(xs: []const i32, body: Fn(i32) void) void {
+fn each(xs: []const i32, body: Fn(i32) void) void {
     for (xs) |x| body(x);
 }
 
-// 第一个大于 limit 的；没有是 -1（inline fn 自己的 return：跳出贴进来的代码）
-inline fn scan(xs: []const i32, limit: i32, body: Fn(i32) void) i32 {
+// 第一个大于 limit 的；没有是 -1（fn 自己的 return：跳出贴进来的代码）
+fn scan(xs: []const i32, limit: i32, body: Fn(i32) void) i32 {
     for (xs) |x| {
         if (x > limit) return x;
         body(x);
@@ -62,7 +61,7 @@ const Tx = struct {
     }
 };
 
-inline fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
+fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
     var tx = Tx{ .fail };
     io.print("begin ");
     errdefer tx.rollback();
@@ -71,22 +70,22 @@ inline fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
 }
 
 fn transfer(fail: bool) TxError!void {
-    try transaction(fail) |tx| {
+    try transaction(fail, |tx| {
         _ = tx;
         io.print("exec ");
-    };
+    });
 }
 
 // 不在 try 后面：结果是整个错误联合，出错时跑着 errdefer 跳出
-inline fn guarded(fail: bool, body: Fn() void) TxError!u32 {
+fn guarded(fail: bool, body: Fn() void) TxError!u32 {
     errdefer io.print("undo ");
     body();
     if (fail) return error.full;
     return 7;
 }
 
-// |x| 表达式交给 inline fn 的 Fn 参数：也贴进来（不造 Fn 值），有值的存临时变量
-inline fn count_if(xs: []const u32, pred: Fn(u32) bool) usize {
+// 表达式 lambda 也有自己的返回边界。
+fn count_if(xs: []const u32, pred: Fn(u32) bool) usize {
     var n: usize = 0;
     for (xs) |x| {
         if (pred(x)) n += 1;
@@ -94,16 +93,16 @@ inline fn count_if(xs: []const u32, pred: Fn(u32) bool) usize {
     return n;
 }
 
-inline fn each_u32(xs: []const u32, f: Fn(u32) void) void {
+fn each_u32(xs: []const u32, f: Fn(u32) void) void {
     for (xs) |x| f(x);
 }
 
-// 泛型的 inline fn：实例带着推出来的 T 贴进来
-inline fn each_of(xs: []const $T, f: Fn(T) void) void {
+// 泛型的 fn：实例带着推出来的 T 贴进来
+fn each_of(xs: []const $T, f: Fn(T) void) void {
     for (xs) |x| f(x);
 }
 
-inline fn sum_by(xs: []const $T, f: Fn(T) i64) i64 {
+fn sum_by(xs: []const $T, f: Fn(T) i64) i64 {
     var s: i64 = 0;
     for (xs) |x| s += f(x);
     return s;
@@ -111,23 +110,27 @@ inline fn sum_by(xs: []const $T, f: Fn(T) i64) i64 {
 
 const Num = struct { v: i32 };
 
-// 参数直接指着调用处不变的局部变量（不另存）；函数体里的 lambda 抓它，抓到的是调用处的变量
-inline fn twice(n: u32, body: Fn(u32) void) void {
+// 回调外的 lambda 可以捕获参数。
+fn twice(n: u32, body: Fn(u32) void) void {
     body(n);
     const more: Fn(u32) u32 = |x| x + n;
     body(more(n));
 }
 
-inline fn group(name: []const u8, body: Fn() void) void {
+fn group(name: []const u8, body: Fn() void) void {
     io.print($"[{name}");
     body();
     io.print("]");
 }
 
 fn first_big(xs: []const i32) i32 {
-    window("first") {
-        for (xs) |x| {
-            if (x > 1) return x; // 外层函数的 return：先跑 end()
+    const open = begin("first");
+    defer end();
+    if open {
+        for x in xs {
+            if x > 1 {
+                return x;
+            }
         }
     }
     return 0;
@@ -135,32 +138,31 @@ fn first_big(xs: []const i32) i32 {
 
 pub fn main() void {
     io.print("window: ");
-    window("设置") {
+    window("设置", || {
         io.print("slider ");
-    }
+    });
     log_open = false;
     io.print("closed: ");
-    window("skip") {
+    window("skip", || {
         io.print("never ");
-    }
+    });
     log_open = true;
 
     const xs = [_]i32{ 1, 2, 3 };
     var sum: i32 = 0;
     io.print("each:");
-    each(&xs) |x| {
+    each(&xs, |x| {
         io.print($" {x}");
         sum += x;
-    }
+    });
     io.println($" sum={sum}");
 
     io.print("break:");
-    while (true) {
-        each(&xs) |x| {
-            if (x == 3) break;
-            io.print($" {x}");
+    for x in xs {
+        if x == 3 {
+            break;
         }
-        io.print(" not reached");
+        io.print($" {x}");
     }
     io.println(" found");
 
@@ -170,9 +172,9 @@ pub fn main() void {
 
     io.print("early: ");
     var seen: i32 = 0;
-    const big = scan(&xs, 0) |x| {
+    const big = scan(&xs, 0, |x| {
         seen += x;
-    };
+    });
     io.println($"{big + 4} -> {seen}");
 
     io.print("tx: ");
@@ -184,31 +186,31 @@ pub fn main() void {
     }
 
     io.print("nested: ");
-    group("a") {
-        group(" b") {}
-    }
+    group("a", || {
+        group(" b", || {});
+    });
     io.print(" ");
-    group("c") {}
+    group("c", || {});
     io.println("");
 
     io.print("catch: ");
-    const v = guarded(false) {
+    const v = guarded(false, || {
         io.print("work ");
-    } catch 0;
+    }) catch 0;
     io.print($"{v} ");
-    const w = guarded(true) {
+    const w = guarded(true, || {
         io.print("work ");
-    } catch 0;
+    }) catch 0;
     io.println($"{w}");
 
     io.print("lambda:");
     const k: u32 = 3;
-    twice(k) |x| {
+    twice(k, |x| {
         io.print($" {x}");
-    }
+    });
     io.println("");
 
-    io.print("pasted:");
+    io.print("callback:");
     const nums = [_]u32{ 1, 5, 7, 2, 9 };
     const limit: u32 = 4;
     const above = count_if(&nums, |x| x > limit);

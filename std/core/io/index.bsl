@@ -25,7 +25,7 @@ pub const Writer = interface {
     }
 
     // w.print($"…")：插值字符串展开成一串写入（贴进调用处）
-    pub inline fn print(self: *const Self, s: fmt.Interp) Error!void {
+    pub fn print(self: *const Self, s: fmt.Interp) Error!void {
         return #write(self.*, s);
     }
 };

@@ -1,6 +1,6 @@
 //*
 从值推类型（syntax.md 第 16.3 节，zod 的做法）：schema 是编译期算出来的常量值，一份定义同时得到类型（Infer）和校验（check）。
-字段的限制只写在 schema 这边（语言里没有库定义的注解）；check 用 inline for 走字段，展开成一个字段一段的代码（没有运行时的反射）。
+字段的限制只写在 schema 这边（语言里没有库定义的注解）；check 用 反射循环 走字段，展开成一个字段一段的代码（没有运行时的反射）。
 
     const user_schema = comptime schema.object(.{
         .name = schema.str().min(1).max(32),
@@ -172,7 +172,7 @@ pub const Object(F: type, T: type) = struct {
     // 换掉几个字段的 schema（.{ .name = str().min(1) }）；换上的描述的类型要和原来的一样
     pub fn with(self: Self, overrides: $G) Object(Merged(F, G), T) {
         var fs: Merged(F, G) = undefined;
-        inline for (#fields(F)) |f| {
+        for (#fields(F)) |f| {
             if (#has_field(G, f.name)) {
                 #field(fs, f.name) = #field(overrides, f.name);
             } else {
@@ -185,7 +185,7 @@ pub const Object(F: type, T: type) = struct {
     // 不对的字段有几个；前 out.len 个记进 out
     pub fn check(self: *const Self, v: *const T, out: []Issue) usize {
         var n: usize = 0;
-        inline for (#fields(F)) |f| {
+        for (#fields(F)) |f| {
             if (#field(self.fields, f.name).reason(#field(v, f.name))) |why| {
                 if (n < out.len) out[n] = .{ .field = f.name, .reason = why };
                 n += 1;
@@ -243,7 +243,7 @@ pub fn object(fields: $F) Object(F, Shape(F)) {
 // 别的切片 array、枚举 Any、?X 是 X 的 optional、嵌套的结构体递归 of；别的类型编译错。加限制用 with
 pub fn of(T: type) Object(SchemasOf(T), T) {
     var fs: SchemasOf(T) = undefined;
-    inline for (#fields(T)) |f| #field(fs, f.name) = default_for(f.type);
+    for (#fields(T)) |f| #field(fs, f.name) = default_for(f.type);
     return .{ .fields = fs };
 }
 
@@ -281,19 +281,19 @@ fn default_for(T: type) SchemaFor(T) {
 // T 的字段换成各自的 schema 类型
 fn SchemasOf(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    inline for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = SchemaFor(f.type) };
+    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = SchemaFor(f.type) };
     return #Struct(&fs);
 }
 
 // with 之后的字段：G 里有的用 G 的（描述的类型要一样），没有的照旧；G 里多出来的字段报错
 fn Merged(F: type, G: type) type {
-    inline for (#fields(G)) |g| {
+    for (#fields(G)) |g| {
         if (!#has_field(F, g.name)) #compile_error("schema.with: no such field");
     }
     comptime var fs: [#fields(F).len]#StructField = undefined;
-    inline for (#fields(F), 0..) |f, i| {
+    for (#fields(F), 0..) |f, i| {
         fs[i] = .{ .name = f.name, .type = f.type };
-        inline for (#fields(G)) |g| {
+        for (#fields(G)) |g| {
             if (g.name == f.name) {
                 if (OutOf(g.type) != OutOf(f.type)) #compile_error("schema.with: the new schema describes a different type than the field");
                 fs[i] = .{ .name = f.name, .type = g.type };
@@ -317,7 +317,7 @@ fn OutOf(S: type) type {
 // 对象的字段做成的结构体：同名的字段，类型是各自 schema 的 Out
 fn Shape(F: type) type {
     comptime var fs: [#fields(F).len]#StructField = undefined;
-    inline for (#fields(F), 0..) |f, i| fs[i] = .{ .name = f.name, .type = OutOf(f.type) };
+    for (#fields(F), 0..) |f, i| fs[i] = .{ .name = f.name, .type = OutOf(f.type) };
     return #Struct(&fs);
 }
 

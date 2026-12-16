@@ -91,11 +91,11 @@ pub const Store = struct {
         _ = self.ids.pop() orelse #panic("ui_state: pop_id without push_id");
     }
 
-    // 块里压着 key：ui.id(a, i) || { … }
-    pub inline fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) mem.Error!void {
+    // 块里压着 key：ui.id(a, i, || { … })
+    pub fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) mem.Error!void {
         try self.push_id(a, key);
+        defer self.pop_id();
         body();
-        self.pop_id();
     }
 
     // 调用处的状态：第一次是 init，之后是上一帧留下的；指针在这份状态放掉以前一直有效
@@ -105,7 +105,7 @@ pub const Store = struct {
     }
 
     // 调用处记住的结果：deps 的 #hash 和上一次一样就直接给，不一样（或者第一次）才调 f
-    pub inline fn memo(self: *Store, a: mem.Allocator, deps: $D, f: Fn() $R, at: builtin.Src = #src()) mem.Error!R {
+    pub fn memo(self: *Store, a: mem.Allocator, deps: $D, f: Fn() $R, at: builtin.Src = #src()) mem.Error!R {
         const h = #hash(deps);
         const c = try self.cell(a, R, undefined, at);
         if (!c.valid or c.deps != h) {
@@ -188,10 +188,10 @@ test "ui_state：memo 依赖不变不重算，变了重算；id 的块写法" {
     for (0..3) |frame| {
         if (frame == 2) width = 3;
         ui.begin();
-        try ui.id(a, "row") || {
+        try ui.id(a, "row", || {
             const v = ui.memo(a, .{ "abc", width }, || measure("abc", width)) catch 0;
             #expect(v == 3 * width) catch {};
-        };
+        });
         ui.end(a);
     }
     try #expect(measured == 2);

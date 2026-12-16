@@ -1,10 +1,10 @@
-// 插值字符串的编译期检查（syntax.md 第 15 节）：格式写错、洞的类型写不了报在洞上；fmt.Interp 只能交给 inline fn
+// 插值字符串的编译期检查（syntax.md 第 15 节）：格式写错、洞的类型写不了报在洞上；fmt.Interp 由参数类型识别
 import std.io;
 import std.core.fmt;
 
 const P = struct { x: i32 };
 
-fn takes(s: fmt.Interp) void { // #error(S002): a parameter of type fmt.Interp needs an 'inline fn'
+fn takes(s: fmt.Interp) void {
     _ = s;
 }
 

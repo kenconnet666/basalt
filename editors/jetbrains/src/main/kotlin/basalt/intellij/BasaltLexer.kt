@@ -63,13 +63,13 @@ object BasaltTokens {
     /** 保留关键字（和编译器的词法器 selfhost/syntax/lexer.bsl 的 keywords 表一致，测试对过） */
     val KEYWORDS: Set<String> = setOf(
         "and", "as", "async", "await", "break", "catch", "comptime", "const", "continue", "defer", "distinct", "else", "enum",
-        "errdefer", "error", "export", "extern", "false", "fn", "for", "if", "import", "inline", "interface", "null", "opaque",
+        "errdefer", "error", "export", "extern", "false", "fn", "for", "if", "import", "interface", "null", "opaque",
         "or", "orelse", "pub", "return", "Self", "struct", "switch", "threadlocal", "true", "try", "undefined", "union",
         "unreachable", "var", "volatile", "while", "yield",
     )
 
-    /** 只在修饰的位置出现的上下文关键字（noalias 参数、noinline fn、asm、switch 分支的守卫 where）：同名的普通名字很少，照关键字着色 */
-    val MODIFIER_WORDS: Set<String> = setOf("noalias", "noinline", "asm", "where")
+    /** 只在修饰的位置出现的上下文关键字（noalias 参数、asm、switch 分支的守卫 where）：同名的普通名字很少，照关键字着色 */
+    val MODIFIER_WORDS: Set<String> = setOf("noalias", "asm", "where", "is", "in", "not")
 
     private val PRIMITIVES = setOf(
         "isize", "usize", "f16", "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "bool", "void", "noreturn", "type",
@@ -391,7 +391,7 @@ class BasaltLexer : LexerBase() {
         const val PREV_IMPORT = 3 // import：后面的 .x 是相对路径，不是枚举字面量
 
         // test 后面跟这些词时是只给测试用的声明（规格 S 16.4）
-        private val TEST_DECL_WORDS = setOf("const", "var", "fn", "inline", "noinline", "threadlocal")
+        private val TEST_DECL_WORDS = setOf("const", "var", "fn", "threadlocal")
 
         private val OPERATORS = setOf(
             "=>", "...", "..", ".*", ".?", "?.",
