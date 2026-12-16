@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 22;
+pub const cache_version: u32 = 23;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -120,6 +120,7 @@ pub const Op = union(enum) {
     tag: Id,
     project: struct { base: Id, index: u32, checked: bool },
     unit,
+    uninitialized, // 只占结构体字段或数组元素的位置，不能作为已求值的操作数。
     error_name: []const u8,
     error_text: Id,
     widen_error: Id,

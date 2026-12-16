@@ -631,6 +631,33 @@ def check_static_slices(compiler, root, release):
     print(f"BIR {mode}: {len(expected)} static slice and placeholder functions, layout and lifetime agree")
 
 
+def check_initializers(compiler, root, release):
+    source = SOURCE.with_name("initializers.bsl")
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"initializers-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
+                  f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            for name in ("create", "rows", "consume", "main"):
+                require(f"bir fn initializers.{name} ->" in log, name)
+            for typ in ("[4096]u8", "[]const u8", "u16", "[2]u8"):
+                require(f"{typ} = uninitialized" in log, typ)
+        if not release:
+            ir = (out / "obj" / mode / "initializers.ll").read_text(encoding="utf-8")
+            build = re.search(r"^define [^\n]*@initializers\.create\(.*?^\}", ir, re.M | re.S)
+            require(build and "sret(" in build[0], build)
+            for token in ("alloca [4096 x i8]", "llvm.memcpy", "llvm.memset"):
+                require(token not in build[0], build[0])
+            require(re.search(r"store i(?:32|64) poison", build[0]), build[0])
+            for token in ("store ptr poison", "store i16 poison"):
+                require(token in build[0], build[0])
+        require(run(exe) == "initializers ok\n", mode)
+    print(f"BIR {mode}: uninitialized fields and nested arrays agree")
+
+
 def check_slots(compiler, root, release):
     source = SOURCE.with_name("slots.bsl")
     text = source.read_text(encoding="utf-8")
@@ -884,6 +911,7 @@ if __name__ == "__main__":
             check_pointers(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
             check_static_slices(sys.argv[1], Path(tmp), optimized)
+            check_initializers(sys.argv[1], Path(tmp), optimized)
             check_slots(sys.argv[1], Path(tmp), optimized)
             check_payloads(sys.argv[1], Path(tmp), optimized)
             check_memory(sys.argv[1], Path(tmp), optimized)

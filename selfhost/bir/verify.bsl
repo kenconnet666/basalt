@@ -168,15 +168,16 @@ const Check = struct {
 
     fn use(self: *Check, id: Id, at: Site) anyerror!*Type {
         const value = self.definition(id, at) catch |cause| return cause;
-        if (value.op == .slot or value.op == .address or value.ty.data == .void_) return error.operand;
+        if (value.op == .slot or value.op == .address or value.op == .uninitialized or value.ty.data == .void_) return error.operand;
         return value.ty;
     }
 
-    // 构造时保留字段位置，void 的初值只能是显式的 unit，占位不成为普通操作数。
+    // 这两种占位只在构造字段和元素时有效，不能借此读取地址或未初始化的值。
     fn initializer(self: *Check, id: Id, at: Site, t: *Type) anyerror!bool {
-        if (t.data != .void_) return (self.use(id, at) catch |cause| return cause) == t;
         const init = self.definition(id, at) catch |cause| return cause;
-        return init.ty == t and init.op == .unit;
+        if (t.data == .void_) return init.ty == t and init.op == .unit;
+        if (init.op == .slot or init.op == .address) return error.operand;
+        return init.ty == t;
     }
 
     fn access(self: *Check, id: Id, at: Site, writing: bool) anyerror!*Type {
@@ -453,6 +454,7 @@ const Check = struct {
                 if (t.data != .optional or t.data.optional != v.ty) return error.type;
             },
             .unit => if (v.ty.data != .void_) return error.type,
+            .uninitialized => if (!ir.passable(v.ty)) return error.type,
             .error_text => |id0| {
                 if ((self.use(id0, at) catch |cause| return cause).data != .error_set or v.ty.data != .slice) return error.type;
                 const elem = v.ty.data.slice.elem;
@@ -913,6 +915,7 @@ fn check_static_slices(a: mem.Allocator, tt: *TypeTable) anyerror!void {
     const initial = f.put(bb, writable, .{}, .{ .static_slice = &empty });
     const unit = f.put(bb, tt.void_t, .{}, .unit);
     const effect = f.put(bb, tt.void_t, .{}, .{ .atomic = .{ .op = .spin_hint, .args = &.{} } });
+    const hole = f.put(bb, view, .{}, .uninitialized);
     const row = f.put(bb, tt.tuple(&.{ view, tt.void_t }), .{}, .{ .record = &.{ frozen, unit } });
     f.finish(bb, .{}, .ret_void);
     _ = verify(&f) catch |err| return err;
@@ -935,6 +938,18 @@ fn check_static_slices(a: mem.Allocator, tt: *TypeTable) anyerror!void {
     literal.data = .{ .local = &local };
     #expect_error(error.constant, verify(&f)) catch |err| return err;
     literal.data = .{ .int = 12 };
+    vs[row].op.record = &.{ hole, unit };
+    _ = verify(&f) catch |err| return err;
+    vs[hole].ty = tt.void_t;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[hole].ty = writable;
+    #expect_error(error.field, verify(&f)) catch |err| return err;
+    vs[hole].ty = view;
+    const saved = vs[row];
+    vs[row].ty = tt.int_t(64, false, false);
+    vs[row].op = .{ .hash = .{ .kind = .bytes, .input = hole } };
+    #expect_error(error.operand, verify(&f)) catch |err| return err;
+    vs[row] = saved;
     vs[row].op.record = &.{ frozen, effect };
     #expect_error(error.field, verify(&f)) catch |err| return err;
 }

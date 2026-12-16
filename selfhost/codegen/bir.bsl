@@ -295,7 +295,7 @@ const Output = struct {
                 const dst = result orelse e.new_slot(v.ty, "array");
                 for id, i in args, [0..) {
                     const ptr = exprs.array_element(e, v.ty, dst, e.usize_const(i), false, v.span);
-                    e.store(ptr, v.ty.data.array.elem, self.values[id]);
+                    self.initialize(ptr, id);
                 }
                 return .{ .a = dst };
             },
@@ -306,7 +306,9 @@ const Output = struct {
             },
             .record => |args| {
                 const dst = result orelse e.new_slot(v.ty, "record");
-                for id, i in args, [0..) { e.store(e.field_addr(v.ty, dst, i), self.f.values.items[id].ty, self.values[id]); }
+                for id, i in args, [0..) {
+                    self.initialize(e.field_addr(v.ty, dst, i), id);
+                }
                 return .{ .a = dst };
             },
             .field => |p| {
@@ -367,7 +369,7 @@ const Output = struct {
                 if (e.cat(t) != .aggregate) return exprs.optional_value(e, opt, u.checked, v.span);
                 return e.load(exprs.optional_addr(e, t, opt.a.?, u.checked, false, v.span), v.ty);
             },
-            .unit => return .{},
+            .unit, .uninitialized => return .{},
             .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.?),
             .error_name => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
             .success => |item| return self.wrap(v.ty, item, e.api.const_int(e.int_t(16), 0, 0), result),
@@ -445,6 +447,15 @@ const Output = struct {
             }
         }
         return self.blocks[dest.target];
+    }
+
+    // 和原路径 emit_into 一致。聚合字段不写，标量和寄存器对保留 poison。
+    fn initialize(self: *Output, dst: *llvm.Value, id: ir.Id) void {
+        const e = self.e;
+        const v = &self.f.values.items[id];
+        if (v.op == .uninitialized) {
+            if (e.cat(v.ty) != .aggregate) e.store(dst, v.ty, exprs.poison(e, v.ty));
+        } else e.store(dst, v.ty, self.values[id]);
     }
 
     fn block(self: *Output, bb: ir.Id) void {

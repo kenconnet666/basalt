@@ -39,6 +39,12 @@ const Builder = struct {
     fn arguments(self: *Builder, args: []*hir.Expr, aggregate: bool = false) anyerror![]Id {
         const ids = mem.alloc(self.f.a, Id, args.len).!;
         for x, i in args, [0..) {
+            // 整块未初始化的字段不用先分配一个同样大的临时值。
+            if (aggregate and x.data == .undef and x.ty.data != .void_) {
+                if (!ir.passable(x.ty)) return error.type;
+                ids[i] = self.emit_op(x, .uninitialized);
+                continue;
+            }
             const id = self.expr(x) catch |cause| return cause;
             // void 字段的初值也可能调用函数。先保留副作用，构造时只交出占位符。
             if (aggregate and x.ty.data == .void_ and self.f.values.items[id].op != .unit) {

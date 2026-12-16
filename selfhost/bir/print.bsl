@@ -104,7 +104,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .bool_to_int => |src| w.print($"{#tag_name(v.op)} %{src}").!,
                 .unwrap => |u| w.print($"unwrap %{u.value} checked={u.checked}").!,
                 .none => w.write("none").!,
-                .unit => w.write("unit").!,
+                .unit, .uninitialized => w.write(#tag_name(v.op)).!,
                 .error_text => |src| w.print($"error_text %{src}").!,
                 .error_name => |name| w.print($"error.{name}").!,
                 .success => |x| {
