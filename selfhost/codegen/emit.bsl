@@ -2187,6 +2187,27 @@ test "生成：整数运算、局部变量、调用" {
 }
 
 @tag(.serial)
+test "生成：窄整数保留完整移位量，单比特指数不执行越界右移" {
+    const a = testing.allocator();
+    var j = try TestJit.open(a);
+    defer j.deinit(a);
+    const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "edges",
+        \\pub fn edges(n: u32) u32 {
+        \\    const left = (1 as u7) << n;
+        \\    const right = (64 as u7) >> n;
+        \\    const sat = (3 as u8) <<| n;
+        \\    const power = (3 as u32) ** #trunc(u1, n);
+        \\    return (left as u32) + (right as u32) * 100 + (sat as u32) * 10000 + power * 10000000;
+        \\}
+        \\
+    )) as usize);
+    try #expect(f(0) == 10036401);
+    try #expect(f(1) == 30063202);
+    try #expect(f(128) == 12551604);
+    try #expect(f(256) == 12550416);
+}
+
+@tag(.serial)
 test "生成：循环、if、break / continue、defer" {
     const a = testing.allocator();
     var j = try TestJit.open(a);

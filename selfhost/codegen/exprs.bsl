@@ -731,7 +731,8 @@ fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *ll
     e.br(next);
     e.at_end(next);
     const r2 = e.phi(at, &.{ r, r1 }, &.{ head, odd_end });
-    const k1 = api.build_l_shr(e.b, k, e.const_like(nt, 1), "");
+    // u1 指数只需最低位。右移一位等于它的位宽，LLVM 会生成 poison。
+    const k1 = if (api.get_int_type_width(nt) == 1) api.const_null(nt) else api.build_l_shr(e.b, k, e.const_like(nt, 1), "");
     _ = e.cond_br(api.build_i_cmp(e.b, .ne, k1, api.const_null(nt), ""), square, done);
     e.at_end(square);
     const p1 = binop(e, .mul, vt, p, p, vt, s);
@@ -807,18 +808,18 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         .bor => return api.build_or(e.b, a, c, ""),
         .bxor => return api.build_xor(e.b, a, c, ""),
         .shl, .shr => {
-            // 位数的类型可以和左边不一样；位数 >= 位宽：debug 档停，release 档取模
+            // 在不丢高位的宽度上检查或取模。先缩窄会把 u7 的移位量 128 误当成 0。
             const bits = it.?.data.int.bits;
-            var n = api.build_int_cast2(e.b, c, at, 0, "");
+            const wide = if (types.scalar_of(rhs_t).data.int.bits > bits) api.type_of(c) else at;
+            var amount = api.build_int_cast2(e.b, c, wide, 0, "");
             if (e.opts.checks) {
-                const nbits = types.scalar_of(rhs_t).data.int.bits;
-                const amount = if (nbits < 64) api.build_z_ext(e.b, c, e.same_shape(api.type_of(c), e.int_t(64)), "") else c;
-                e.require(api.build_i_cmp(e.b, .ult, amount, e.const_like(api.type_of(amount), bits), "")) {
+                e.require(api.build_i_cmp(e.b, .ult, amount, e.const_like(wide, bits), "")) {
                     e.panic("shift amount is too large", s);
                 }
             } else {
-                n = if (bits & (bits - 1) == 0) api.build_and(e.b, n, e.const_like(at, bits - 1), "") else api.build_u_rem(e.b, n, e.const_like(at, bits), "");
+                amount = if (bits & (bits - 1) == 0) api.build_and(e.b, amount, e.const_like(wide, bits - 1), "") else api.build_u_rem(e.b, amount, e.const_like(wide, bits), "");
             }
+            const n = api.build_int_cast2(e.b, amount, at, 0, "");
             if (op == .shl) return api.build_shl(e.b, a, n, "");
             return if (sg) api.build_a_shr(e.b, a, n, "") else api.build_l_shr(e.b, a, n, "");
         },
@@ -829,10 +830,11 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         .mul_sat => return e.call_intrinsic(if (sg) "llvm.smul.fix.sat" else "llvm.umul.fix.sat", &.{at}, &.{ a, c, e.i32_const(0) }),
         .shl_sat => {
             const bits = it.?.data.int.bits;
-            const n = api.build_int_cast2(e.b, c, at, 0, "");
-            // 位数超过位宽也是饱和（LLVM 的 sshl.sat 要位数小于位宽）
-            const big = api.build_i_cmp(e.b, .uge, n, e.const_like(at, bits), "");
-            const safe = api.build_select(e.b, big, e.const_like(at, bits - 1), n, "");
+            // 饱和同样先看完整位数，传给 LLVM 的位数则必须小于左侧位宽。
+            const wide = if (types.scalar_of(rhs_t).data.int.bits > bits) api.type_of(c) else at;
+            const amount = api.build_int_cast2(e.b, c, wide, 0, "");
+            const big = api.build_i_cmp(e.b, .uge, amount, e.const_like(wide, bits), "");
+            const safe = api.build_int_cast2(e.b, api.build_select(e.b, big, e.const_like(wide, bits - 1), amount, ""), at, 0, "");
             const r = e.call_intrinsic(if (sg) "llvm.sshl.sat" else "llvm.ushl.sat", &.{at}, &.{ a, safe });
             const zero = api.const_null(at);
             const one = e.const_like(at, 1);
