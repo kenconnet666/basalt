@@ -309,6 +309,14 @@ pub const Target = struct {
         return (self.arch == .aarch64 and (self.os == .macos or self.os == .windows)) or self.arch == .i686 or self.arch == .armv7 or self.is_bare();
     }
 
+    // 这些 Linux 目标的 libgcc 缺少 LLVM 使用的半精度转换入口。
+    pub fn soft_f16(self: Target) bool {
+        return self.os == .linux and switch (self.arch) {
+            .armv7, .powerpc64le, .s390x, .mips64el, .loongarch64 => true,
+            else => false,
+        };
+    }
+
     // 给人看的系统名（报错里用）
     pub fn os_label(self: Target) []const u8 {
         return switch (self.os) {

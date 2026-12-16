@@ -487,6 +487,24 @@ test "软浮点 f128：加减乘除和比较，同 C 运行时自带的逐位一
     try check_ops(f128, 4000);
 }
 
+// 预期值直接用 IEEE 754 位模式，避免调用方和对照路径同时落到同一个软件实现。
+@inline(.never)
+fn half_widths(bits: u16, single: u32, double: u64) bool {
+    const h = #bit_cast(f16, bits);
+    const s = #bit_cast(f32, single);
+    const d = #bit_cast(f64, double);
+    return #bit_cast(u32, h as f32) == single and #bit_cast(u64, h as f64) == double and
+        #bit_cast(u16, s as f16) == bits and #bit_cast(u16, d as f16) == bits;
+}
+
+test "软浮点：格式转换保留半精度的符号、次正规数、最大值和无穷" {
+    try #expect(half_widths(0x8000, 0x80000000, 0x8000000000000000));
+    try #expect(half_widths(0x0001, 0x33800000, 0x3e70000000000000));
+    try #expect(half_widths(0xbe00, 0xbfc00000, 0xbff8000000000000));
+    try #expect(half_widths(0x7bff, 0x477fe000, 0x40effc0000000000));
+    try #expect(half_widths(0x7c00, 0x7f800000, 0x7ff0000000000000));
+}
+
 test "软浮点：格式之间互转、和整数互转（同宿主的转换比）" {
     const S32 = Soft(f32);
     const S64 = Soft(f64);

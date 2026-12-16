@@ -318,6 +318,7 @@ pub const Node = struct {
 
 // 解析时见到的隐式依赖随语法树缓存。注释、字符串和同名的普通标识符都不引入模块。
 pub const ModuleNeeds = struct {
+    half_float: bool = false, // 类型或表达式中的 f16，按目标引入转换函数
     math_ops: bool = false,
     contains: bool = false,
     hash: bool = false, // #hash 或 @derive(.hash)
