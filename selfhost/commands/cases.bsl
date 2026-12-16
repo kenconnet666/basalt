@@ -58,6 +58,10 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             filters.push(al, x).!;
         }
     }
+    // 经外部模拟器运行时，不能在内层测试看门狗到期前就按宿主的默认时间杀掉进程。
+    if (cfg.runner.len != 0) {
+        cfg.run_timeout_s = runner_timeout(process.env_var(al, "BASALT_TEST_TIMEOUT") catch null);
+    }
     const root = "tests/cases";
     build.add_toolchain_to_path(al); // 用例的程序找得到 llvm-symbolizer（消毒器的报告翻成 .bsl 的行）
     var files: List([]const u8) = .{};
@@ -82,6 +86,13 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 
 pub const Tally = struct { passed: u32 = 0, failed: u32 = 0, skipped: u32 = 0 };
 
+const default_run_timeout_s: u64 = 60;
+
+fn runner_timeout(value: ?[]const u8) u64 {
+    const seconds = fmt.parse_int(u64, value orelse return default_run_timeout_s, 10) catch return default_run_timeout_s;
+    return if (seconds == 0) default_run_timeout_s else seconds;
+}
+
 // 一次 test-cases 的设置
 pub const Config = struct {
     by_tag: *const TagFilter,
@@ -90,6 +101,7 @@ pub const Config = struct {
     target: platform.Target = platform.host,
     // --runner="命令 参数"：用例的程序经它跑（命令后面接程序和它的参数；安卓经 adb 的包装，同 Cargo 的 target.runner）
     runner: []const []const u8 = &.{},
+    run_timeout_s: u64 = default_run_timeout_s,
     // --no-run：run/ 的只编、只链，不跑（还没有能跑的机器的目标：先看编不编得过）
     no_run: bool = false,
 };
@@ -425,6 +437,7 @@ fn pgo_train(a: mem.Allocator, al: mem.Allocator, path: []const u8, out_dir: []c
 // 编出来跑一个档：退出码、输出（标准输出 + 标准错误）里有每一段期望
 fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, release: bool, cfg: *const Config, out_dir: []const u8, why: *List(u8)) bool {
     const target = cfg.target;
+    const kind = if (release) "release" else "debug";
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
     const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) orelse return false) else "";
@@ -465,13 +478,20 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         argv.push(al, r.exe).!;
         argv.append_slice(al, sp.args.items).!;
         if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-        var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+        var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(cfg.run_timeout_s) }) catch {
             why.append_slice(al, "  can't run it\n").!;
             argv.deinit(al);
             build.free_result(a, r);
             return false;
         };
         text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
+        if (res.timed_out) {
+            why.append_slice(al, fmt.alloc_print(al, $"  {kind}: timed out after {cfg.run_timeout_s} s\n{text}").!).!;
+            res.deinit(al);
+            argv.deinit(al);
+            build.free_result(a, r);
+            return false;
+        }
         code = res.code as i32;
         if (sp.coverage) {
             const report = build.coverage_report(a, r);
@@ -481,7 +501,6 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         res.deinit(al);
         argv.deinit(al);
     }
-    const kind = if (release) "release" else "debug";
     if (pgo_dir.len != 0 and !io.exists(io.blocking(), fmt.alloc_print(al, $"{pgo_dir}/merged.profdata").!)) {
         why.append_slice(al, fmt.alloc_print(al, $"  pgo: {pgo_dir}/merged.profdata wasn't written\n").!).!;
         build.free_result(a, r);
@@ -695,6 +714,12 @@ const Capture = struct {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+
+test "外部运行器按秒读进程上限，无效输入仍保留宿主的保护时限" {
+    #expect(runner_timeout(null) == 60 and runner_timeout("0") == 60) catch |err| return err;
+    #expect(runner_timeout("-1") == 60 and runner_timeout("abc") == 60) catch |err| return err;
+    #expect(runner_timeout("1") == 1 and runner_timeout("600") == 600) catch |err| return err;
+}
 
 @tag(.slow, .serial) // 全部用例（lex / syntax / sema / run）都编、都跑：几分钟；改了检查器、生成或者驱动时跑 basalt test selfhost --slow -- "用例语料"
 test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
