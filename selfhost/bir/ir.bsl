@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 4;
+pub const cache_version: u32 = 5;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -67,6 +67,8 @@ pub const Op = union(enum) {
     slice: Slice,
     freeze: Id,
     resize: Checked,
+    enum_cast: Checked,
+    enum_name: Id,
     some: Id,
     none,
     has: Id,
@@ -92,7 +94,16 @@ pub const Op = union(enum) {
 pub const Value = struct { ty: *Type, span: Span, op: Op };
 pub const Edge = struct { target: Id, args: []const Id = &.{} };
 pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
-pub const Term = union(enum) { open, jump: Edge, branch: Branch, ret: Id, ret_void, panic_error: Id };
+// 同一组常量或闭区间共用一个分支入口。入口不接收块参数，在分支末尾向合流块传值。
+pub const Case = struct {
+    target: Id,
+    values: []const i512 = &.{},
+    ranges: []const hir.Range = &.{},
+    errors: []const []const u8 = &.{},
+    hint: hir.Hint = .none,
+};
+pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, otherwise_hint: hir.Hint = .none };
+pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, ret: Id, ret_void, panic_error: Id };
 
 pub const Block = struct {
     params: List(Id) = .{},
@@ -133,6 +144,18 @@ pub fn integer(t: *Type) bool {
     return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= 64;
 }
 
+pub fn enumeration(t: *Type) bool {
+    return t.data == .enum_ and t.data.enum_.tag != null and integer(t.data.enum_.tag.?);
+}
+
+pub fn flags(t: *Type) bool {
+    return enumeration(t) and t.data.enum_.flags;
+}
+
+pub fn switch_key(t: *Type) bool {
+    return integer(t) or (enumeration(t) and !flags(t)) or t.data == .bool_ or t.data == .error_set;
+}
+
 pub fn comparable(t: *Type, op: hir.CmpOp) bool {
     return integer(t) or ((op == .eq or op == .ne) and (scalar(t) or is_string(t)));
 }
@@ -149,7 +172,7 @@ pub fn callable(sig: *Type) bool {
 }
 
 pub fn scalar(t: *Type) bool {
-    return integer(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set;
+    return integer(t) or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set;
 }
 
 pub fn passable(t: *Type) bool {

@@ -134,6 +134,50 @@ def check_calls(compiler, root, release):
     print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
 
 
+def check_dispatch(compiler, root, release):
+    source = SOURCE.with_name("dispatch.bsl")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    mode = "release" if release else "debug"
+
+    def line(fragment):
+        return next(i for i, text in enumerate(lines, 1) if fragment in text)
+
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"dispatch-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn dispatch\.(\w+) ", log, re.M))
+            require(functions == expected, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in ("enum_cast ", "enum_name ", "case -1000...-50", "case error.absent error.busy",
+                          "case 7 9", " likely", " unlikely", "missing_case"):
+                require(token in log, token)
+        result = run(exe)
+        require(result == "dispatch ok\n", result)
+        if release:
+            continue
+        ir = (out / "obj" / mode / "dispatch.ll").read_text(encoding="utf-8")
+        fn = re.search(r"^define [^\n]*@dispatch\.range\(.*?^\}", ir, re.M | re.S)
+        require(fn and all(op in fn[0] for op in ("switch i32", "icmp sge", "icmp sle", "!prof")), "range IR")
+        if bir:
+            require(fn[0].count("phi i32") == 2, fn[0])
+        for count, (fragment, reason) in enumerate((
+                ("return n as Unsigned;", "the integer is not a value of the enum"),
+                ("return n as Signed;", "the integer is not a value of the enum"),
+                ("return switch (k)", "switch got a value it doesn't handle")), 1):
+            panic = run(exe, *(["x"] * count), code=101)
+            require(reason in panic and f"dispatch.bsl:{line(fragment)}\n" in panic, panic)
+        row = line("return a + b;")
+        stop = run(compiler, "debug", "--exe", exe, "--batch",
+                   stdin=f"b dispatch.bsl:{row}\nc\nlocals\ndelete 1\nc\n")
+        for token in (f"dispatch.bsl:{row}", "local a: i32 = 40", "local b: i32 = 2", "exited with code 0"):
+            require(token in stop, stop)
+    print(f"BIR {mode}: {len(expected)} dispatch functions, signed ranges and 256 byte values agree")
+
+
 def check_arithmetic(compiler, root, release):
     source = SOURCE.with_name("arithmetic.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -332,6 +376,7 @@ if __name__ == "__main__":
         release = check(sys.argv[1], Path(tmp), True)
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
+            check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)

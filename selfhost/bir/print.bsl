@@ -58,6 +58,8 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.print($"slice %{s.base}, %{s.lo}..").!;
                     if (s.hi) |h| w.print($"%{h}").!;
                 },
+                .enum_cast => |c| w.print($"enum_cast %{c.value} checked={c.checked}").!,
+                .enum_name => |id0| w.print($"enum_name %{id0}").!,
                 .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
                 .unwrap => |u| w.print($"unwrap %{u.value} checked={u.checked}").!,
                 .none => w.write("none").!,
@@ -105,6 +107,20 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
         }
         switch (b.end) {
             .open => unreachable,
+            .missing_case => w.write("  missing_case").!,
+            .switch_ => |sw| {
+                w.print($"  switch %{sw.subject}").!;
+                for (sw.cases) |cs| {
+                    w.write("\n    case").!;
+                    for (cs.values) |n| w.print($" {n}").!;
+                    for (cs.ranges) |range| w.print($" {range.lo}...{range.hi}").!;
+                    for (cs.errors) |name| w.print($" error.{name}").!;
+                    w.print($" -> bb{cs.target}").!;
+                    if (cs.hint != .none) w.print($" {#tag_name(cs.hint)}").!;
+                }
+                w.print($"\n    default -> bb{sw.otherwise}").!;
+                if (sw.otherwise_hint != .none) w.print($" {#tag_name(sw.otherwise_hint)}").!;
+            },
             .panic_error => |id| w.print($"  panic_error %{id}").!,
             .ret_void => w.write("  ret").!,
             .ret => |id| w.print($"  ret %{id}").!,

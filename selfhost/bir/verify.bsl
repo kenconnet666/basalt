@@ -1,8 +1,9 @@
 // 独立于构造顺序检查 BIR。先建立定义位置和控制流，再按逆后序迭代直接支配块。
 // 边实参在前驱末尾使用，不能在目标块里查支配性（循环回边尤其如此）。
 import std.core.mem;
-import std.core.collections.{List};
-import ..sema.types.{Type, is_string};
+import std.core.collections.{List, Set};
+import ..sema.hir;
+import ..sema.types.{Type, is_string, fits, int_repr};
 import .ir;
 import .ir.{Id, Function};
 
@@ -40,7 +41,11 @@ const Check = struct {
             for (b.body.items, 0..) |id, i| try self.define(id, bb, i + 1);
             switch (b.end) {
                 .open => return error.unterminated,
-                .ret, .ret_void, .panic_error => {},
+                .ret, .ret_void, .panic_error, .missing_case => {},
+                .switch_ => |sw| {
+                    for (sw.cases) |cs| try self.edge(bb, .{ .target = cs.target });
+                    try self.edge(bb, .{ .target = sw.otherwise });
+                },
                 .jump => |e| try self.edge(bb, e),
                 .branch => |c| {
                     if (c.yes.target == c.no.target) return error.duplicate_edge;
@@ -87,6 +92,10 @@ const Check = struct {
             stack.push(a, .{ .id = v.id, .leave = true }).!;
             switch (self.f.blocks.items[v.id].end) {
                 .jump => |e| stack.push(a, .{ .id = e.target }).!,
+                .switch_ => |sw| {
+                    stack.push(a, .{ .id = sw.otherwise }).!;
+                    for (sw.cases) |cs| stack.push(a, .{ .id = cs.target }).!;
+                },
                 .branch => |c| {
                     stack.push(a, .{ .id = c.no.target }).!;
                     stack.push(a, .{ .id = c.yes.target }).!;
@@ -193,10 +202,8 @@ const Check = struct {
         switch (v.op) {
             .param => return error.parameter,
             .int => |x| {
-                if (!ir.integer(v.ty)) return error.type;
-                const t = v.ty.data.int;
-                const top = (1 as i512) << ((t.bits - (if (t.is_signed) 1 else 0)) as u9);
-                if (x >= top or x < (if (t.is_signed) -top else 0)) return error.range;
+                const t = int_repr(v.ty) orelse return error.type;
+                if (!fits(x, t)) return error.range;
             },
             .bool_ => if (v.ty.data != .bool_) return error.type,
             .layout => if (!ir.is_usize(v.ty)) return error.type,
@@ -233,7 +240,14 @@ const Check = struct {
                     if (v.ty.data != .slice) return error.type;
                 } else if (v.ty.data != .pointer or t.data.pointer.many != v.ty.data.pointer.many) return error.type;
             },
-            .resize => |c| if (!ir.integer(v.ty) or !ir.integer(try self.use(c.value, at))) return error.type,
+            .resize => |c| {
+                const from = try self.use(c.value, at);
+                if (!ir.integer(v.ty) or (!ir.integer(from) and !ir.enumeration(from))) return error.type;
+            },
+            .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(try self.use(c.value, at))) return error.type,
+            .enum_name => |id0| {
+                if (!is_string(v.ty) or !v.ty.data.slice.is_const or !ir.enumeration(try self.use(id0, at))) return error.type;
+            },
             .some => |src| if (v.ty.data != .optional or v.ty.data.optional != try self.use(src, at)) return error.type,
             .none => if (v.ty.data != .optional) return error.type,
             .has => |src| if (v.ty.data != .bool_ or (try self.use(src, at)).data != .optional) return error.type,
@@ -273,6 +287,8 @@ const Check = struct {
                 if (ty != v.ty) return error.type;
                 if (u.op == .not) {
                     if (ty.data != .bool_) return error.type;
+                } else if (ir.flags(ty)) {
+                    if (u.op != .bnot) return error.type;
                 } else if (!ir.integer(ty) or (u.op == .neg and !ty.data.int.is_signed)) return error.type;
             },
             .fn_ref => |f| {
@@ -310,7 +326,7 @@ const Check = struct {
                         if (!ir.integer(lhs) or !ir.integer(rhs) or rhs.data.int.is_signed) return error.type;
                     },
                     .band, .bor, .bxor => {
-                        if (lhs != rhs or (!ir.integer(lhs) and lhs.data != .bool_)) return error.type;
+                        if (lhs != rhs or (!ir.integer(lhs) and lhs.data != .bool_ and !ir.flags(lhs))) return error.type;
                     },
                     else => if (!ir.integer(lhs) or lhs != rhs) return error.type,
                 }
@@ -322,12 +338,84 @@ const Check = struct {
         }
     }
 
+    // 按闭区间排序后检查重叠和空洞，不枚举大区间里的每个整数。
+    fn dispatch(self: *Check, sw: ir.Switch, at: Site) !void {
+        const t = try self.use(sw.subject, at);
+        if (!ir.switch_key(t)) return error.switch_key;
+        const exhaustive = self.f.blocks.items[sw.otherwise].end == .missing_case;
+        const a = self.f.a;
+        var ranges: List(hir.Range) = .{};
+        defer ranges.deinit(a);
+        var names: Set([]const u8) = .{};
+        defer names.deinit(a);
+        for (sw.cases) |cs| {
+            if (self.f.blocks.items[cs.target].end == .missing_case) return error.target;
+            if (cs.values.len == 0 and cs.ranges.len == 0 and cs.errors.len == 0) return error.empty_case;
+            if (t.data == .error_set) {
+                if (cs.values.len != 0 or cs.ranges.len != 0) return error.type;
+                for (cs.errors) |name| {
+                    if (name.len == 0 or !t.data.error_set.has(name)) return error.error_name;
+                    if (names.put(a, name).!) return error.overlap;
+                }
+                continue;
+            }
+            if (cs.errors.len != 0 or (cs.ranges.len != 0 and t.data != .int)) return error.type;
+            for (cs.values) |n| ranges.push(a, .{ .lo = n, .hi = n }).!;
+            ranges.append_slice(a, cs.ranges).!;
+        }
+        if (t.data == .error_set) {
+            if (exhaustive and (t.data.error_set.any or names.len() != t.data.error_set.names.len)) return error.incomplete;
+            return;
+        }
+        ranges.items.sort_by(less_range);
+        for (ranges.items, 0..) |range, i| {
+            if (range.lo > range.hi) return error.range;
+            if (i != 0 and ranges.items[i - 1].hi >= range.lo) return error.overlap;
+            if (t.data == .bool_) {
+                if (range.lo < 0 or range.hi > 1) return error.range;
+            } else {
+                const tag = int_repr(t).?;
+                if (!fits(range.lo, tag) or !fits(range.hi, tag)) return error.range;
+            }
+        }
+        if (t.data == .enum_) {
+            // 已按标签宽度检查常量。同值别名只需要覆盖一次，避免对每个成员重新扫描全部分支。
+            var tags: Set(u64) = .{};
+            defer tags.deinit(a);
+            for (t.data.enum_.members.items) |m| _ = tags.put(a, #trunc(u64, m.value)).!;
+            for (ranges.items) |range| if (!tags.contains(#trunc(u64, range.lo))) return error.range;
+            if (exhaustive and ranges.items.len != tags.len()) return error.incomplete;
+            return;
+        }
+        if (!exhaustive) return;
+        if (t.data == .bool_) {
+            if (ranges.items.len != 2) return error.incomplete;
+            return;
+        }
+        const it = t.data.int;
+        const top = (1 as i512) << ((it.bits - (if (it.is_signed) 1 else 0)) as u9);
+        var next: i512 = if (it.is_signed) -top else 0;
+        for (ranges.items) |range| {
+            if (range.lo != next) return error.incomplete;
+            next = range.hi + 1;
+        }
+        if (next != top) return error.incomplete;
+    }
+
     fn body(self: *Check, bb: Id) !void {
         const b = &self.f.blocks.items[bb];
         for (b.body.items) |id| try self.instruction(id);
         const at = Site{ .block = bb, .index = b.body.items.len + 1 };
         switch (b.end) {
             .open => return error.unterminated,
+            .switch_ => |sw| try self.dispatch(sw, at),
+            .missing_case => {
+                if (self.nodes[bb].pred.items.len == 0) return error.target;
+                for (self.nodes[bb].pred.items) |pred| {
+                    const end = self.f.blocks.items[pred].end;
+                    if (end != .switch_ or end.switch_.otherwise != bb) return error.target;
+                }
+            },
             .panic_error => |id| {
                 _ = try self.use(id, at);
                 if (self.f.values.items[id].op != .error_text) return error.type;
@@ -344,6 +432,10 @@ const Check = struct {
     }
 };
 
+fn less_range(x: *const hir.Range, y: *const hir.Range) bool {
+    return x.lo < y.lo;
+}
+
 pub fn verify(f: *const Function) ![]Id {
     if (f.blocks.items.len == 0) return error.entry;
     var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len).!, .nodes = mem.alloc(f.a, Node, f.blocks.items.len).! };
@@ -357,7 +449,6 @@ pub fn verify(f: *const Function) ![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
-import ..sema.hir;
 
 test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用、同块自引用和错误出口" {
     const a = testing.allocator();
@@ -614,4 +705,83 @@ test "BIR：位数和指数允许更宽的无符号数，普通运算保持两�
     try #expect_error(error.type, verify(&f));
     f.values.items[out].op = .{ .unary = .{ .op = .not, .operand = x } };
     try #expect_error(error.type, verify(&f));
+}
+
+test "BIR：多路分派拒绝越界、重叠、遗漏和错误分支入口" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const t = tt.u8_t();
+    var f = Function{ .a = arena.allocator(), .name = "ranges", .args = &.{t}, .ret = t };
+    const entry = f.block();
+    const left = f.block();
+    const right = f.block();
+    const invalid = f.block();
+    const x = f.put(entry, t, .{}, .param);
+    var cases = [_]ir.Case{
+        .{ .target = left, .values = &.{0}, .ranges = &.{.{ .lo = 1, .hi = 63 }} },
+        .{ .target = right, .ranges = &.{.{ .lo = 64, .hi = 255 }} },
+    };
+    f.finish(entry, .{}, .{ .switch_ = .{ .subject = x, .cases = &cases, .otherwise = invalid } });
+    f.finish(left, .{}, .{ .ret = x });
+    f.finish(right, .{}, .{ .ret = x });
+    f.finish(invalid, .{}, .missing_case);
+    _ = try verify(&f);
+    cases[0].values = &.{64};
+    try #expect_error(error.overlap, verify(&f));
+    cases[0].values = &.{-1};
+    try #expect_error(error.range, verify(&f));
+    cases[0].values = &.{};
+    try #expect_error(error.incomplete, verify(&f));
+    cases[0].values = &.{0};
+    cases[1].ranges = &.{.{ .lo = 65, .hi = 64 }};
+    try #expect_error(error.range, verify(&f));
+    cases[1].ranges = &.{.{ .lo = 64, .hi = 255 }};
+    cases[1].target = 100;
+    try #expect_error(error.target, verify(&f));
+    cases[1].target = right;
+    _ = f.put(right, t, .{}, .param);
+    try #expect_error(error.arity, verify(&f));
+}
+
+test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝混用" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const errors = tt.new_error_set(&.{ "one", "two" }, "Problems");
+    const tag = tt.new_enum();
+    tag.data.enum_.tag = tt.int_t(16, true, false);
+    tag.data.enum_.members.push(arena.allocator(), .{ .name = "low", .value = -1 }).!;
+    tag.data.enum_.members.push(arena.allocator(), .{ .name = "high", .value = 511 }).!;
+    var f = Function{ .a = arena.allocator(), .name = "tags", .args = &.{ errors, tag }, .ret = tt.void_t };
+    const entry = f.block();
+    const branch = f.block();
+    const invalid = f.block();
+    const err = f.put(entry, errors, .{}, .param);
+    const key = f.put(entry, tag, .{}, .param);
+    var cases = [_]ir.Case{.{ .target = branch, .errors = &.{ "one", "two" } }};
+    f.finish(entry, .{}, .{ .switch_ = .{ .subject = err, .cases = &cases, .otherwise = invalid } });
+    f.finish(branch, .{}, .ret_void);
+    f.finish(invalid, .{}, .missing_case);
+    _ = try verify(&f);
+    cases[0].errors = &.{ "one", "one" };
+    try #expect_error(error.overlap, verify(&f));
+    cases[0].errors = &.{"one"};
+    try #expect_error(error.incomplete, verify(&f));
+    cases[0].errors = &.{"absent"};
+    try #expect_error(error.error_name, verify(&f));
+    f.blocks.items[entry].end.switch_.subject = key;
+    try #expect_error(error.type, verify(&f));
+    cases[0] = .{ .target = branch, .values = &.{ -1, 511 } };
+    _ = try verify(&f);
+    cases[0].values = &.{-1};
+    try #expect_error(error.incomplete, verify(&f));
+    cases[0].values = &.{ -1, 255 };
+    try #expect_error(error.range, verify(&f));
+    tag.data.enum_.flags = true;
+    try #expect_error(error.switch_key, verify(&f));
 }

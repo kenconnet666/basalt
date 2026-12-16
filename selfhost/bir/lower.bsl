@@ -8,6 +8,9 @@ import ..sema.checker.{Span};
 import .ir;
 import .ir.{Id};
 
+// 检查器给 switch 表达式建的隐藏结果在各分支赋值。未赋值时不能生成可读的 SSA 值。
+const unbound: Id = ~(0 as Id);
+const Exit = struct { block: Id, values: []Id };
 const Binding = struct { local: *hir.Local, id: Id };
 const Builder = struct {
     f: *ir.Function,
@@ -110,7 +113,12 @@ const Builder = struct {
     fn expr(self: *Builder, x: *hir.Expr) !Id {
         if (!ir.result(x.ty)) return error.type;
         const op: ir.Op = switch (x.data) {
-            .local => |l| return (try self.find(l)).id,
+            .local => |l| {
+                const id = (try self.find(l)).id;
+                if (id == unbound) return error.undefined_local;
+                return id;
+            },
+            .enum_name => |src| if (ir.enumeration(src.ty)) .{ .enum_name = try self.expr(src) } else return error.enum_name,
             .stmt_expr => |se| return (try self.sequence(se)) orelse return error.terminating_expression,
             .global => |g| blk: {
                 // 常量在使用处落地，不能把导入模块的初始化行当成当前指令的位置。
@@ -135,7 +143,8 @@ const Builder = struct {
                 break :blk .{ .slice = .{ .base, .lo, .hi = if (s.hi) |h| try self.expr(h) else null } };
             },
             .cast => |c| switch (c.kind) {
-                .int_resize => if (ir.integer(x.ty) and ir.integer(c.value.ty)) .{ .resize = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast,
+                .int_to_enum => if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast,
+                .int_resize => if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = try self.expr(c.value), .checked = c.checked } } else return error.cast,
                 .slice_ptr => .{ .ptr = try self.expr(c.value) },
                 .slice_to_const => if (ir.element(x.ty) != null and ir.element(c.value.ty) != null) .{ .freeze = try self.expr(c.value) } else return error.cast,
                 .error_set => if (x.ty.data == .error_set and c.value.ty.data == .error_set) .{ .widen_error = try self.expr(c.value) } else return error.cast,
@@ -159,7 +168,7 @@ const Builder = struct {
             .logical => |l| return self.choose(x, l.lhs, if (l.is_and) l.rhs else null, if (l.is_and) null else l.rhs),
             .if_expr => |c| return self.choose(x, c.cond, c.then, c.otherwise),
             .unary => |u| blk: {
-                if (x.ty.data != .bool_ and !ir.integer(x.ty)) return error.unary;
+                if (x.ty.data != .bool_ and !ir.integer(x.ty) and !ir.flags(x.ty)) return error.unary;
                 break :blk .{ .unary = .{ .op = u.op, .operand = try self.expr(u.operand) } };
             },
             .fn_ref => |f| blk: {
@@ -179,7 +188,7 @@ const Builder = struct {
                 break :blk .{ .call = .{ .target = .{ .indirect = id }, .sig, .args = try self.arguments(c.args) } };
             },
             .binary => |b| blk: {
-                if (!ir.integer(x.ty) and x.ty.data != .bool_) return error.operation;
+                if (!ir.integer(x.ty) and x.ty.data != .bool_ and !ir.flags(x.ty)) return error.operation;
                 const lhs = try self.expr(b.lhs);
                 break :blk .{ .binary = .{ .op = b.op, .lhs, .rhs = try self.expr(b.rhs) } };
             },
@@ -224,38 +233,82 @@ const Builder = struct {
         try self.stmt(s, false);
     }
 
+    // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。
+    fn path(self: *Builder, entry: Id, s: ?*hir.Stmt, before: []const Id, exits: *List(Exit)) !void {
+        self.restore(before);
+        self.bb = entry;
+        if (s) |body| try self.scoped(body);
+        if (self.open()) exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot() }).!;
+    }
+
+    fn merge(self: *Builder, exits: []const Exit, span: Span) !void {
+        if (exits.len == 0) return;
+        self.restore(exits[0].values);
+        if (exits.len == 1) {
+            self.bb = exits[0].block;
+            return;
+        }
+        const join = self.f.block();
+        var changed: List(usize) = .{};
+        defer changed.deinit(self.f.a);
+        for (self.locals.items, 0..) |*b, i| {
+            for (exits[1..]) |other| {
+                if (b.id == other.values[i]) continue;
+                if (b.id == unbound or other.values[i] == unbound) return error.undefined_local;
+                changed.push(self.f.a, i).!;
+                b.id = self.f.put(join, b.local.ty, span, .param);
+                break;
+            }
+        }
+        for (exits) |exit| {
+            const args = mem.alloc(self.f.a, Id, changed.items.len).!;
+            for (changed.items, 0..) |i, j| {
+                if (exit.values[i] == unbound) return error.undefined_local;
+                args[j] = exit.values[i];
+            }
+            self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
+        }
+        self.bb = join;
+    }
+
     fn branch(self: *Builder, x: hir.If, span: Span) !void {
+        // 编译期折叠的 switch 在 HIR 中只保留选中的体，包在 if (true) 里。
+        if (x.cond.data == .bool_) {
+            if (x.cond.data.bool_) try self.scoped(x.then) else if (x.otherwise) |s| try self.scoped(s);
+            return;
+        }
         const cond = try self.expr(x.cond);
         const before = self.snapshot();
         const yes = self.f.block();
         const no = self.f.block();
         self.f.finish(self.bb, x.cond.span, .{ .branch = .{ .cond, .yes = .{ .target = yes }, .no = .{ .target = no } } });
-        self.bb = yes;
-        try self.scoped(x.then);
-        const left = self.bb;
-        const values = self.snapshot();
-        self.restore(before);
-        self.bb = no;
-        if (x.otherwise) |o| try self.scoped(o);
-        // 已经返回的一侧没有出边。两侧都到达合流点时只传不同的值。
-        if (self.f.blocks.items[left].end != .open) return;
-        if (!self.open()) {
-            self.bb = left;
-            self.restore(values);
-            return;
+        var exits: List(Exit) = .{};
+        defer exits.deinit(self.f.a);
+        try self.path(yes, x.then, before, &exits);
+        try self.path(no, x.otherwise, before, &exits);
+        try self.merge(exits.items, span);
+    }
+
+    fn dispatch(self: *Builder, sw: hir.Switch, span: Span) !void {
+        if (!ir.switch_key(sw.subject.ty)) return error.switch_key;
+        const subject = try self.expr(sw.subject);
+        const before = self.snapshot();
+        const cases = mem.alloc(self.f.a, ir.Case, sw.cases.len).!;
+        for (sw.cases, 0..) |cs, i| {
+            cases[i] = .{ .target = self.f.block(), .values = cs.values, .errors = cs.errors, .ranges = cs.ranges, .hint = cs.hint };
         }
-        const join = self.f.block();
-        var lhs: List(Id) = .{};
-        var rhs: List(Id) = .{};
-        for (self.locals.items, 0..) |*b, i| {
-            if (b.id == values[i]) continue;
-            lhs.push(self.f.a, values[i]).!;
-            rhs.push(self.f.a, b.id).!;
-            b.id = self.f.put(join, b.local.ty, span, .param);
+        const otherwise = self.f.block();
+        self.f.finish(self.bb, span, .{ .switch_ = .{ .subject, .cases, .otherwise, .otherwise_hint = sw.otherwise_hint } });
+        var exits: List(Exit) = .{};
+        defer exits.deinit(self.f.a);
+        for (sw.cases, 0..) |cs, i| try self.path(cases[i].target, cs.body, before, &exits);
+        if (sw.otherwise) |s| {
+            try self.path(otherwise, s, before, &exits);
+        } else {
+            self.bb = otherwise;
+            self.f.finish(otherwise, span, .missing_case);
         }
-        self.f.finish(left, span, .{ .jump = .{ .target = join, .args = lhs.to_owned_slice(self.f.a).! } });
-        self.f.finish(self.bb, span, .{ .jump = .{ .target = join, .args = rhs.to_owned_slice(self.f.a).! } });
-        self.bb = join;
+        try self.merge(exits.items, span);
     }
 
     fn loop(self: *Builder, w: *hir.While, span: Span) !void {
@@ -264,6 +317,7 @@ const Builder = struct {
         var entry: List(Id) = .{};
         for (self.locals.items) |*b| {
             if (!b.local.is_mut) continue;
+            if (b.id == unbound) return error.undefined_local;
             entry.push(self.f.a, b.id).!;
             b.id = self.f.put(head, b.local.ty, span, .param);
         }
@@ -316,12 +370,18 @@ const Builder = struct {
                 defer self.locals.items = self.locals.items[0..count];
                 try self.block(blk, false);
             },
+            .switch_ => |sw| try self.dispatch(sw, s.span),
             .if_ => |x| try self.branch(x, s.span),
             .while_ => |w| try self.loop(w, s.span),
             .var_ => |v| {
                 if ((!outer and !v.local.hidden) or !ir.passable(v.local.ty) or v.local.align != 0) return error.local;
+                if (v.init == null) {
+                    if (!v.local.hidden) return error.undefined_local;
+                    self.locals.push(self.f.a, .{ .local = v.local, .id = unbound }).!;
+                    return;
+                }
                 const before = self.calls;
-                const id = try self.expr(v.init orelse return error.undefined_local);
+                const id = try self.expr(v.init.?);
                 var b = Binding{ .local = v.local, .id };
                 self.bind(&b, id, true, self.calls != before, s.span);
                 self.locals.push(self.f.a, b).!;
@@ -336,9 +396,10 @@ const Builder = struct {
                 self.bind(try self.find(x.lhs.data.local), rhs, false, false, s.span);
             },
             .compound_assign => |x| {
-                if (!ir.integer(x.lhs.ty) and x.lhs.ty.data != .bool_) return error.operation;
+                if (!ir.integer(x.lhs.ty) and x.lhs.ty.data != .bool_ and !ir.flags(x.lhs.ty)) return error.operation;
                 const local = x.lhs.data == .local;
                 const dst = if (local) (try self.find(x.lhs.data.local)).id else try self.address(x.lhs);
+                if (dst == unbound) return error.undefined_local;
                 const lhs = if (local) dst else self.f.put(self.bb, x.lhs.ty, x.lhs.span, .{ .load = dst });
                 const operation = ir.Binary{ .op = x.op, .lhs, .rhs = try self.expr(x.rhs) };
                 const value = self.f.put(self.bb, x.lhs.ty, s.span, .{ .binary = operation });

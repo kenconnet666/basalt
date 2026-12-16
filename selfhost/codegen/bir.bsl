@@ -165,6 +165,8 @@ const Output = struct {
                 const hi = if (s.hi) |id| self.values[id].a.? else base.b.?;
                 return exprs.slice_value(e, e.mem_type(v.ty.data.slice.elem), base.a.?, base.b, self.values[s.lo].a.?, hi, v.span);
             },
+            .enum_cast => |c| return exprs.enum_cast(e, self.values[c.value].a.?, self.f.values.items[c.value].ty, v.ty, c.checked, v.span),
+            .enum_name => |id| return exprs.enum_name(e, self.f.values.items[id].ty, self.values[id].a.?),
             .resize => |c| return exprs.resize(e, self.values[c.value], self.f.values.items[c.value].ty, v.ty, e.value_type(v.ty), c.checked, v.span),
             .none => {
                 if (v.ty.data.optional.data == .pointer) return .{ .a = e.null_ptr() };
@@ -256,6 +258,13 @@ const Output = struct {
         if (b.end == .jump) debug.artificial(e) else debug.at(e, b.span);
         switch (b.end) {
             .open => unreachable,
+            .missing_case => stmts.missing_case(e, b.span),
+            .switch_ => |sw| {
+                const targets = mem.alloc(self.f.a, *llvm.BasicBlock, sw.cases.len).!;
+                for (sw.cases, 0..) |cs, i| targets[i] = self.blocks[cs.target];
+                const has_else = self.f.blocks.items[sw.otherwise].end != .missing_case;
+                stmts.switch_dispatch(e, self.values[sw.subject].a.?, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
+            },
             .panic_error => |id| intrinsics.stop(e, self.values[id], true, b.span),
             .ret_void => _ = e.api.build_ret_void(e.b),
             .ret => |id| stmts.return_value(e, self.f.ret, self.values[id]),
