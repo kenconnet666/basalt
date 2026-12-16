@@ -11,6 +11,7 @@ import .system as system_memory;
 pub import .arena.{Arena};
 pub import .fixed_buffer.{FixedBuffer};
 pub import .pool.{Pool};
+pub import .leb128;
 
 pub const Error = error{out_of_memory};
 

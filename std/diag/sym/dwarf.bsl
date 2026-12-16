@@ -5,6 +5,7 @@
 // 读取器对坏数据不 panic：游标越界就记下 bad、之后的读都返回 0，一次查询结束时报 error.bad_dwarf。
 
 import std.core.mem;
+import std.core.mem.leb128;
 import std.core.collections.{List};
 import .frame;
 import .frame.{Frame};
@@ -97,31 +98,19 @@ const Cursor = struct {
     }
 
     fn uleb(self: *Cursor) u64 {
-        var v: u64 = 0;
-        var shift: u32 = 0;
-        while (true) {
-            const x = self.u8_();
-            if (self.bad) return 0;
-            if (shift < 64) v |= (x & 0x7f) as u64 << (shift as u6);
-            shift += 7;
-            if (x & 0x80 == 0) break;
-        }
-        return v;
+        if (self.bad) return 0;
+        return leb128.decode_unsigned(self.b, &self.at) orelse {
+            self.bad = true;
+            return 0;
+        };
     }
 
     fn sleb(self: *Cursor) i64 {
-        var v: i64 = 0;
-        var shift: u32 = 0;
-        var x: u8 = 0;
-        while (true) {
-            x = self.u8_();
-            if (self.bad) return 0;
-            if (shift < 64) v |= (x & 0x7f) as i64 << (shift as u6);
-            shift += 7;
-            if (x & 0x80 == 0) break;
-        }
-        if (shift < 64 and x & 0x40 != 0) v |= -1 << (shift as u6);
-        return v;
+        if (self.bad) return 0;
+        return leb128.decode_signed(self.b, &self.at) orelse {
+            self.bad = true;
+            return 0;
+        };
     }
 
     fn cstr(self: *Cursor) []const u8 {

@@ -1,6 +1,7 @@
 // ELF64 小端、ET_REL、EM_X86_64。节号和符号号各有自己的编号空间。
 // 采用 RELA：调用的 -4 加数直接写进重定位项，代码和调试记录里的占位值保持为零。
 import std.core.mem;
+import std.core.mem.leb128;
 import std.core.collections.{List};
 import std.diag.sym.dwarf_write as dw;
 import .x64.{Bytes, Error, Function, Frame, Type};
@@ -52,12 +53,9 @@ fn unwind(arena: *mem.Arena, layout: *const Frame, rel: *Bytes) Error![]const u8
     try o.byte(0);
     try o.add(&.{ 0x41, 0x0e, 16, 0x86, 2 }); // push rbp
     try o.add(&.{ 0x40 + layout.alloc_end - 1, 0x0e }); // sub 后 CFA = rsp + 栈大小 + 16
-    var delta = layout.stack + 16;
-    while (delta >= 128) {
-        try o.byte(#trunc(u8, delta) | 0x80);
-        delta >>= 7;
-    }
-    try o.byte(delta as u8);
+    var buf: leb128.Buffer = undefined;
+    const len = leb128.encode_unsigned(&buf, layout.stack + 16);
+    try o.add(buf[0..len]);
     try o.add(&.{ 0x40 + layout.prologue - layout.alloc_end, 0x0c, 6, 16 }); // lea 后按 rbp + 16
     try o.byte(4); // DW_CFA_advance_loc4，直到 pop rbp 已完成
     try o.dword(layout.size() - 1 - layout.prologue);

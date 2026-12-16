@@ -5,6 +5,7 @@ encode 用已知地址写出，to_elf 可单独封装调试段。encode_relocata
 *//
 
 import std.core.mem;
+import std.core.mem.leb128;
 import std.core.collections.{List};
 import .frame.{Block, Scopes};
 
@@ -100,31 +101,16 @@ fn u64le(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
     try u32le(o, a, #trunc(u32, v >> 32));
 }
 
-fn uleb(o: *List(u8), a: mem.Allocator, v0: u64) Error!void {
-    var v = v0;
-    while (true) {
-        const low: u8 = #trunc(u8, v & 0x7f);
-        v >>= 7;
-        if (v == 0) {
-            try b(o, a, low);
-            return;
-        }
-        try b(o, a, low | 0x80);
-    }
+fn uleb(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
+    var buf: leb128.Buffer = undefined;
+    const len = leb128.encode_unsigned(&buf, v);
+    o.append_slice(a, buf[0..len]) catch return error.out_of_memory;
 }
 
-fn sleb(o: *List(u8), a: mem.Allocator, v0: i64) Error!void {
-    var v = v0;
-    while (true) {
-        const low: u8 = #trunc(u8, v & 0x7f);
-        v >>= 7;
-        const done = (v == 0 and (low & 0x40) == 0) or (v == -1 and (low & 0x40) != 0);
-        if (done) {
-            try b(o, a, low);
-            return;
-        }
-        try b(o, a, low | 0x80);
-    }
+fn sleb(o: *List(u8), a: mem.Allocator, v: i64) Error!void {
+    var buf: leb128.Buffer = undefined;
+    const len = leb128.encode_signed(&buf, v);
+    o.append_slice(a, buf[0..len]) catch return error.out_of_memory;
 }
 
 fn cstr(o: *List(u8), a: mem.Allocator, s: []const u8) Error!void {

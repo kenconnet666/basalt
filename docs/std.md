@@ -77,6 +77,7 @@
 | 模块 | 内容 | 底层 | 许可 |
 |---|---|---|---|
 | `std.core.mem` | `Allocator` 接口、arena（`arena.list(T)` / `arena.map(K, V)` 造绑在它上面的容器：增删不传分配器、不用 deinit，第十五批）、对象池、固定缓冲、调试分配器、通用分配器 | 自己写（通用分配器参考 mimalloc） | — |
+| [`std.core.mem.leb128`](../std/core/mem/leb128.bsl) | 64 位整数的 LEB128 编解码。`encode_unsigned` / `encode_signed` 写入十字节的 `Buffer` 并返回实际长度。`decode_unsigned` / `decode_signed` 读取切片并推进游标，允许正确的填充，溢出或截断返回 `null`，游标保留已消费的长度。 | 自己写，范围检查参考 LLVM 的 `Support/LEB128.h` | — |
 | `std.thread` | 线程、线程名、优先级、亲和性、`park` / `unpark`、`sleep`、CPU 个数（第 2.1 节） | `CreateThread` / `pthread_create` | — |
 | `std.thread.sync` | 互斥锁、读写锁、等待和协调、带锁的数据、无锁结构（第 2.2 节） | `WaitOnAddress` / futex | — |
 | `std.core.atomic` | `Atomic(T)`、内存序、`fence`、`CachePadded(T)`（第 2.3 节） | C11 `<stdatomic.h>` | — |

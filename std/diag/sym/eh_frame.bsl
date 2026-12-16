@@ -7,6 +7,7 @@ def_cfa_sf、offset_extended(_sf)、undefined、same_value、register、GNU_args
 *//
 
 import std.core.mem;
+import std.core.mem.leb128;
 import .unwind.{Mem};
 
 pub const Regs = struct { rip: u64, rsp: u64, rbp: u64 };
@@ -43,31 +44,19 @@ const Cursor = struct {
     }
 
     fn uleb(self: *Cursor) u64 {
-        var v: u64 = 0;
-        var shift: u32 = 0;
-        while (true) {
-            const x = self.u8_();
-            if (self.bad) return 0;
-            if (shift < 64) v |= ((x & 0x7f) as u64) << #trunc(u6, shift);
-            shift += 7;
-            if (x & 0x80 == 0) break;
-        }
-        return v;
+        if (self.bad) return 0;
+        return leb128.decode_unsigned(self.b, &self.at) orelse {
+            self.bad = true;
+            return 0;
+        };
     }
 
     fn sleb(self: *Cursor) i64 {
-        var v: i64 = 0;
-        var shift: u32 = 0;
-        var x: u8 = 0;
-        while (true) {
-            x = self.u8_();
-            if (self.bad) return 0;
-            if (shift < 64) v |= ((x & 0x7f) as i64) << #trunc(u6, shift);
-            shift += 7;
-            if (x & 0x80 == 0) break;
-        }
-        if (shift < 64 and (x & 0x40) != 0) v |= #bit_cast(i64, ~(0 as u64) << #trunc(u6, shift));
-        return v;
+        if (self.bad) return 0;
+        return leb128.decode_signed(self.b, &self.at) orelse {
+            self.bad = true;
+            return 0;
+        };
     }
 
     fn cstr(self: *Cursor) []const u8 {
