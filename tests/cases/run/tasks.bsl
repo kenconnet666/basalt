@@ -29,7 +29,7 @@ fn fib_seq(n: u32) u64 {
 fn fib_par(pool: *tasks.Pool, n: u32) u64 {
     if (n < 20) return fib_seq(n);
     var r: u64 = 0;
-    tasks.group(pool, |g| {
+    tasks.group(pool, |g| => {
         const x = g.spawn(fib_par, .{ pool, n - 1 }) catch return; // 当前回调结束，r 保持初值
         const y = fib_par(pool, n - 2);
         r = x.wait() + y;
@@ -51,7 +51,7 @@ fn fails(x: u32) anyerror!u32 {
 }
 
 fn run_failing(pool: *tasks.Pool) anyerror!void {
-    tasks.group(pool, |g| {
+    tasks.group(pool, |g| => {
         const a = g.spawn(fails, .{1 as u32}) catch |err| return err;
         const b = g.spawn(fails, .{2 as u32}) catch |err| return err;
         _ = a.wait() catch |err| return err;
@@ -64,7 +64,7 @@ pub fn main() anyerror!void {
     var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
     var r1: u64 = 0;
     var r2: u64 = 0;
-    tasks.group(pool, |g| {
+    tasks.group(pool, |g| => {
         const x = g.spawn(sum_to, .{10 as u64}) catch |err| return err;
         const y = g.spawn(fib_seq, .{30 as u32}) catch |err| return err;
         r1 = x.wait();
@@ -75,7 +75,7 @@ pub fn main() anyerror!void {
     const n: usize = 1000000;
     var total: atomic.Atomic(u64) = .{};
     var touched: atomic.Atomic(u64) = .{};
-    tasks.parallel_for(pool, n, .{ .min_range = 1000 }, |r| {
+    tasks.parallel_for(pool, n, .{ .min_range = 1000 }, |r| => {
         var s: u64 = 0;
         for (r.start..r.end) |i| s += i as u64;
         _ = total.fetch_add(s, .relaxed);
@@ -85,7 +85,7 @@ pub fn main() anyerror!void {
 
     var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| { pool.deinit(); return err; }; // 就地按 spawn 的顺序跑
     const failed_with: ?anyerror = finish: {
-        tasks.group(solo, |g| {
+        tasks.group(solo, |g| => {
             _ = g.spawn(note, .{'1' as u8}) catch |err| return err;
             _ = g.spawn(note, .{'2' as u8}) catch |err| return err;
             _ = g.spawn(note, .{'3' as u8}) catch |err| return err;
@@ -95,10 +95,10 @@ pub fn main() anyerror!void {
         if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
 
         // 没人 wait 的任务返回了错误：组交出 error.task_failed；wait 过的不算
-        const unobserved: []const u8 = if (tasks.group(pool, |g| {
+        const unobserved: []const u8 = if (tasks.group(pool, |g| => {
             if (g.spawn(fails, .{2 as u32})) |_| {} else |_| {}
         })) |_| "none" else |e| #error_name(e);
-        const observed: []const u8 = if (tasks.group(pool, |g| {
+        const observed: []const u8 = if (tasks.group(pool, |g| => {
             const f = g.spawn(fails, .{2 as u32}) catch return;
             if (f.wait()) |_| {} else |_| {}
         })) |_| "none" else |e| #error_name(e);
@@ -106,12 +106,12 @@ pub fn main() anyerror!void {
 
         // 取消往里传：外面的组取消了，任务里起的组没开始的任务不跑
         var ran = atomic.Atomic(u32){};
-        tasks.group(solo, |outer| {
+        tasks.group(solo, |outer| => {
             outer.cancel();
             _ = outer.spawn(inner_work, .{ solo, &ran }) catch |err| return err;
         }) catch {};
         var started = atomic.Atomic(u32){};
-        tasks.group(solo, |outer| {
+        tasks.group(solo, |outer| => {
             _ = outer.spawn(cancel_then_spawn, .{ solo, outer, &started }) catch |err| return err;
         }) catch {};
         io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
@@ -145,7 +145,7 @@ fn pinned_flag() void {
 
 // 池子的线程上跑：起一个钉在主线程上的任务、等它（主线程在等外面的组时把它跑了）
 fn worker_asks_main(pool: *tasks.Pool) void {
-    tasks.group(pool, |g| {
+    tasks.group(pool, |g| => {
         const f = g.spawn_with(.{ .on = .main }, pinned_flag, .{}) catch return;
         f.wait();
     }) catch {};
@@ -154,7 +154,7 @@ fn worker_asks_main(pool: *tasks.Pool) void {
 fn main_thread(a: mem.Allocator) anyerror!void {
     main_addr = #int_from_ptr(&mark_here);
     var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
-    tasks.group(pool, |g| {
+    tasks.group(pool, |g| => {
         for (0..10) |i| _ = g.spawn_with(.{ .on = .main }, pinned, .{i as u32}) catch |err| return err;
         _ = g.spawn(worker_asks_main, .{pool}) catch |err| return err;
     }) catch |err| { pool.deinit(); return err; };
@@ -164,7 +164,7 @@ fn main_thread(a: mem.Allocator) anyerror!void {
     }
     // 不等：排着，主线程自己 run_main 跑掉
     var queued: usize = 0;
-    tasks.group(pool, |g| {
+    tasks.group(pool, |g| => {
         for (0..3) |i| _ = g.spawn_with(.{ .on = .main }, pinned, .{(10 + i) as u32}) catch |err| return err;
         queued = pool.run_main();
     }) catch {};
@@ -219,7 +219,7 @@ fn inner_work(pool: *tasks.Pool, ran: *atomic.Atomic(u32)) void {
 // 任务里先取消它所在的组，再起一个里面的组：里面的组看得到外面取消了，起的任务不跑
 fn cancel_then_spawn(pool: *tasks.Pool, outer: *tasks.Group, started: *atomic.Atomic(u32)) void {
     outer.cancel();
-    tasks.group(pool, |inner| {
+    tasks.group(pool, |inner| => {
         if (inner.spawn(inner_work, .{ pool, started })) |_| {} else |_| {}
     }) catch {};
 }

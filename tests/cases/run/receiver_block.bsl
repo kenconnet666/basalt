@@ -66,20 +66,20 @@ fn with_value(x: i32, b: Fn(i32) void) void {
 
 pub fn main() void {
     var page = Html{};
-    html(&page, |root| {
-        root.body(|section| {
-            section.div("a", |box| {
+    html(&page, |root| => {
+        root.body(|section| => {
+            section.div("a", |box| => {
                 box.text("hi ");
                 box.num(box.depth);
             });
-            section.tag("p", |p| {
+            section.tag("p", |p| => {
                 p.text("x");
             });
         });
     });
     io.println(page.buf[0..page.len]);
     io.println($"depth {page.depth} count {page.count}");
-    with_value(7, |v| {
+    with_value(7, |v| => {
         io.println($"plain {v}");
     });
 }

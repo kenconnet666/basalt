@@ -260,7 +260,7 @@ var pool_once = sync.Once{};
 
 // 进程的任务池：第一次用时建，cpu_count - 1 个线程（等的线程自己也干活）；建不起来时是没有线程的池子（就地按顺序跑）
 export fn bs_tasks_default() *anyopaque {
-    pool_once.call(|| {
+    pool_once.call(|| => {
         const n = thread.cpu_count();
         if (tasks.Pool.init(heap.gpa(), .{ .threads = if (n > 1) n - 1 else 0 })) |p| {
             default_pool = p;
@@ -301,7 +301,7 @@ export fn bs_tasks_wait(h: ?*anyopaque) void {
 
 // 把 [0, n) 切成至少 grain 个一块并行跑 f(ctx, start, end)；全部做完才返回
 export fn bs_tasks_parallel_for(pool: *anyopaque, n: usize, grain: usize, f: *fn (?*anyopaque, usize, usize) void, ctx: ?*anyopaque) void {
-    tasks.parallel_for(pool as *tasks.Pool, n, .{ .min_range = #max(grain, 1) }, |r| f(ctx, r.start, r.end));
+    tasks.parallel_for(pool as *tasks.Pool, n, .{ .min_range = #max(grain, 1) }, |r| => f(ctx, r.start, r.end));
 }
 
 // ---------------------------------------------------------------- 日志

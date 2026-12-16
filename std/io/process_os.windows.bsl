@@ -234,10 +234,10 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
     var app_w: List(u16) = .{};
     if (cmd.program) |p| (append_wide(a, p, &app_w, true) catch |err| { app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; });
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
-    const release: Fn() void = || { for (0..3) |i| {
+    const release: Fn() void = || => { for (0..3) |i| {
         if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
     } };;
-    const rollback: Fn() void = || { for (0..3) |i| {
+    const rollback: Fn() void = || => { for (0..3) |i| {
         if (ends[i].parent) |h| _ = CloseHandle(h);
     } };;
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
@@ -253,7 +253,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
     }
     // 创建进程时直接进作业。先挂起再分配的话，父进程中途被停会留下一个永远挂起、占着 exe 的子进程。
     const job = if (detached) null else CreateJobObjectW(null, null) orelse { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
-    const rollback_next: Fn() void = || { if (job) |j| _ = CloseHandle(j); };
+    const rollback_next: Fn() void = || => { if (job) |j| _ = CloseHandle(j); };
     const attr_count: u32 = if (detached) 1 else 2;
     var attr_size: usize = 0;
     _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);

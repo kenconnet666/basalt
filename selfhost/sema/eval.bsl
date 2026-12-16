@@ -520,7 +520,7 @@ const Interp = struct {
                 if (self.stop()) return .undef;
                 if (e.ty.data == .vector) {
                     const vt = e.ty.data.vector;
-                    return self.lanes(vt.len, |i| self.binop(b.op, vt.elem, lane(l, i), lane(r, i), e.span));
+                    return self.lanes(vt.len, |i| => self.binop(b.op, vt.elem, lane(l, i), lane(r, i), e.span));
                 }
                 return self.binop(b.op, e.ty, l, r, e.span);
             },
@@ -529,7 +529,7 @@ const Interp = struct {
                 if (self.stop()) return .undef;
                 if (e.ty.data == .vector) {
                     const vt = e.ty.data.vector;
-                    return self.lanes(vt.len, |i| self.unary(u.op, vt.elem, lane(v, i), e.span));
+                    return self.lanes(vt.len, |i| => self.unary(u.op, vt.elem, lane(v, i), e.span));
                 }
                 return self.unary(u.op, e.ty, v, e.span);
             },
@@ -539,7 +539,7 @@ const Interp = struct {
                 if (self.stop()) return .undef;
                 if (c.lhs.ty.data == .vector) { // 向量的比较：bool 向量
                     const vt = c.lhs.ty.data.vector;
-                    return self.lanes(vt.len, |i| self.compare(c.op, vt.elem, lane(l, i), lane(r, i), e.span));
+                    return self.lanes(vt.len, |i| => self.compare(c.op, vt.elem, lane(l, i), lane(r, i), e.span));
                 }
                 return self.compare(c.op, c.lhs.ty, l, r, e.span);
             },
@@ -1097,7 +1097,7 @@ const Interp = struct {
         if (to.data == .vector) {
             const vt = to.data.vector;
             const fe = types.scalar_of(from);
-            return self.lanes(vt.len, |i| self.convert(c, lane(v, i), fe, vt.elem, s));
+            return self.lanes(vt.len, |i| => self.convert(c, lane(v, i), fe, vt.elem, s));
         }
         return self.convert(c, v, from, to, s);
     }
@@ -1185,7 +1185,7 @@ const Interp = struct {
         if (rt.data == .vector) { // 逐个分量的（#min、#sqrt、#fma……）：每个分量当标量算一遍
             const vt = rt.data.vector;
             const e0 = if (t0) |t| types.scalar_of(t) else null;
-            return self.lanes(vt.len, |i| {
+            return self.lanes(vt.len, |i| => {
                 const one = self.cells(vs.len);
                 for (vs, 0..) |v, k| one[k] = lane(v, i);
                 return self.scalar_intrinsic(x.op, one, e0, vt.elem, s);
@@ -1197,7 +1197,7 @@ const Interp = struct {
     // 向量、矩阵专有的内建：#splat、#shuffle、#select、#reduce_*、#transpose、矩阵乘、#bitmask；读写内存的（#load……）只在运行时
     fn vector_intrinsic(self: *Interp, x: hir.Intrinsic, v: []Val, rt: *Type, s: Span) ?Val {
         switch (x.op) {
-            .splat => return self.lanes(rt.data.vector.len, |_| self.copy(v[0])),
+            .splat => return self.lanes(rt.data.vector.len, |_| => self.copy(v[0])),
             .bitmask => { // bool 向量 → 每个分量一位
                 var bits: i512 = 0;
                 for (v[0].agg, 0..) |c, i| {
@@ -1205,7 +1205,7 @@ const Interp = struct {
                 }
                 return .{ .int = fit(bits, rt) };
             },
-            .select => return self.lanes(rt.data.vector.len, |i| {
+            .select => return self.lanes(rt.data.vector.len, |i| => {
                 const m = lane(v[0], i);
                 if (!self.need(m == .bool_, m, s)) return Val.undef;
                 return self.copy(if (m.bool_) lane(v[1], i) else lane(v[2], i));
@@ -1213,7 +1213,7 @@ const Interp = struct {
             .shuffle => { // {a, [b], 下标}：下标在 a、b 接起来的里面数
                 const idx = v[^1];
                 const na = v[0].agg.len;
-                return self.lanes(rt.data.vector.len, |i| {
+                return self.lanes(rt.data.vector.len, |i| => {
                     const k = idx.agg[i as usize].int as usize;
                     return self.copy(if (k < na) v[0].agg[k] else v[1].agg[k - na]);
                 });
@@ -1222,7 +1222,7 @@ const Interp = struct {
                 const mt = x.args[0].ty.data.vector;
                 const rows = mt.rows;
                 const cols = mt.len / rows;
-                return self.lanes(rt.data.vector.len, |i| self.copy(v[0].agg[(i / cols + (i % cols) * rows) as usize]));
+                return self.lanes(rt.data.vector.len, |i| => self.copy(v[0].agg[(i / cols + (i % cols) * rows) as usize]));
             },
             .mat_mul => { // 结果的 (r, c) = Σ a(r, k) · b(k, c)；向量在右边当一列、在左边当一行；整数回绕
                 const va = x.args[0].ty.data.vector;
@@ -1232,7 +1232,7 @@ const Interp = struct {
                 const et = va.elem;
                 const mul: hir.BinOp = if (et.is_float()) .mul else .mul_wrap;
                 const add: hir.BinOp = if (et.is_float()) .add else .add_wrap;
-                return self.lanes(rt.data.vector.len, |i| {
+                return self.lanes(rt.data.vector.len, |i| => {
                     const r: u64 = if (matrix) i % ar else 0;
                     const c: u64 = if (matrix) i / ar else i;
                     var sum = self.binop(mul, et, v[0].agg[r as usize], v[1].agg[(c * ak) as usize], s);

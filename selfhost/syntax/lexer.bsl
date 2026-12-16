@@ -666,7 +666,7 @@ const Lexer = struct {
             '/' => if (c1 == '=') Op.of(2, .slash_eq) else Op.of(1, .slash),
             '%' => if (c1 == '=') Op.of(2, .percent_eq) else Op.of(1, .percent),
             '&' => if (c1 == '=') Op.of(2, .amp_eq) else Op.of(1, .amp),
-            '|' => if (c1 == '=') Op.of(2, .pipe_eq) else if (c1 == '|') Op.of(2, .pipe2) else if (c1 == '>') Op.of(2, .pipe_gt) else Op.of(1, .pipe),
+            '|' => if (c1 == '=' and c2 != '>') Op.of(2, .pipe_eq) else if (c1 == '|') Op.of(2, .pipe2) else if (c1 == '>') Op.of(2, .pipe_gt) else Op.of(1, .pipe),
             '^' => if (c1 == '=') Op.of(2, .caret_eq) else Op.of(1, .caret),
             else => self.unicode_op(),
         };

@@ -661,7 +661,7 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
     const m = p.mark();
     p.expect('{') catch |err| return err;
     var name: ?[]u8 = null;
-    const release: Fn() void = || { if (name) |nm| mem.free(p.a, nm); };
+    const release: Fn() void = || => { if (name) |nm| mem.free(p.a, nm); };
     const outcome: Error!T = finish: {
         if (!p.eat('}')) {
             while (true) {

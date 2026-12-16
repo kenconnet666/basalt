@@ -101,13 +101,13 @@ fn dispatch(choose: bool, first: Fn(u32) u32, second: Fn(u32) u32) u32 {
 
 @inline(.never)
 fn uncaptured(n: u32) u32 {
-    return call_twice(|x| x * 2, n);
+    return call_twice(|x| => x * 2, n);
 }
 
 @inline(.never)
 fn captured(choose: bool, initial: u32) u32 {
     var total = initial;
-    const result = dispatch(choose, |x| {
+    const result = dispatch(choose, |x| => {
         total += x;
         return total;
     }, increment);
@@ -121,7 +121,7 @@ fn transform(report: Report, body: Fn(Report, []const u8) Report) Report {
 
 @inline(.never)
 fn via_lambda(counter: Counter) Report {
-    return transform(.{ .before = 0, .after = 3, .name = "" }, |r, name| counter.add(r.after, name));
+    return transform(.{ .before = 0, .after = 3, .name = "" }, |r, name| => counter.add(r.after, name));
 }
 
 pub fn main() anyerror!void {

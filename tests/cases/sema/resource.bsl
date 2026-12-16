@@ -24,13 +24,13 @@ fn step() anyerror!void {}
 
 async fn managed() co.Gen(u32) {
     var r = make();
-    #coro_on_close(|| { r.deinit(); });
+    #coro_on_close(|| => { r.deinit(); });
     yield r.n;
 }
 
 async fn conditional(stop: bool) co.Gen(u32) {
     var r = make(); // #error(S106): 'r' has a 'deinit' but is never released
-    #coro_on_close(|| {
+    #coro_on_close(|| => {
         if (stop) return;
         r.deinit();
     });

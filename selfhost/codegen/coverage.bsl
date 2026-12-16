@@ -136,7 +136,7 @@ pub fn exits(e: *Emitter) u32 {
 pub fn end(e: *Emitter) void {
     var st = e.cov orelse return;
     e.cov = null;
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         st.ids.deinit(e.a);
         st.regions.deinit(e.a);
         st.incs.deinit(e.a);

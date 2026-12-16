@@ -279,7 +279,7 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
     const classes = b.classes.to_owned() catch |err| { mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
     const names = mem.alloc(a, GroupName, b.parser.names.len()) catch |err| { mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
     var copied: usize = 0;
-    const rollback: Fn() void = || {
+    const rollback: Fn() void = || => {
         for (names[0..copied]) |n| mem.free(a, n.name);
         mem.free(a, names);
     };

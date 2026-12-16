@@ -104,7 +104,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var blk = io.blocking();
     for (got.files.items) |*f| {
         // 按位置排、同样的只留一处；和前一处重叠的不改
-        f.edits.items.sort_by(|x, y| x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
+        f.edits.items.sort_by(|x, y| => x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
         var keep: List(FileEdit) = .{};
         for (f.edits.items) |e| {
             if (keep.items.len != 0) {
@@ -175,7 +175,7 @@ const Fixes = struct {
 // build 查完时调：用户自己的包里的文件上的改法收下来（一个改法的几处改动都在用户的文件里才收）
 fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     const self = ctx as *Fixes;
-    const mine: Fn(u32) bool = |unit| unit < p.units.items.len and !p.units.items[unit].is_c and !p.packages.items[p.units.items[unit].package].external;
+    const mine: Fn(u32) bool = |unit| => unit < p.units.items.len and !p.units.items[unit].is_c and !p.packages.items[p.units.items[unit].package].external;
     for (p.diags.items) |d| { // 语法报的（缺的 ';'）
         const f = d.fix orelse continue;
         if (!self.wants(d.code)) continue;
@@ -232,6 +232,36 @@ fn fix_test_dir(al: mem.Allocator, stamp: u64) anyerror![]const u8 {
         };
         return dir;
     }
+}
+
+test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    const before =
+        \\pub fn main() void {
+        \\    const f: Fn(u32) u32 = |n| n + 1;
+        \\    const zero: Fn() u32 = ||{ return 0; };
+        \\    const label = "|x| x"; // |n| n
+        \\    for (label) |c| _ = f(c + zero());
+        \\}
+        \\
+    ;
+    const after =
+        \\pub fn main() void {
+        \\    const f: Fn(u32) u32 = |n| => n + 1;
+        \\    const zero: Fn() u32 = || => { return 0; };
+        \\    const label = "|x| x"; // |n| n
+        \\    for (label) |c| _ = f(c + zero());
+        \\}
+        \\
+    ;
+    const got = run_fix(a, arena.allocator(), before, true) catch |err| {
+        arena.deinit();
+        return err;
+    };
+    const ok = got == after;
+    arena.deinit();
+    #expect(ok) catch |err| return err;
 }
 
 test "basalt fix：同一时钟刻度的两个用例各有独立目录" {

@@ -46,7 +46,7 @@ fn names(p: P, xs: []const i32) void {
         _ = i;
     }
     xs[0] = 1; // #error(S009): can't assign through a constant
-    #coro_on_close(|| {}); // #error(S013): must be a direct statement in an async function body
+    #coro_on_close(|| => {}); // #error(S013): must be a direct statement in an async function body
 }
 
 // 以 0 结尾的指针 / 切片：去掉结束符不用写 as，加上要写（自己保证）

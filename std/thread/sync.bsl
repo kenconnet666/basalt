@@ -2,9 +2,9 @@
 锁和等待（std.md 第 2.2 节）。全 0 表示未上锁。同步回调退出后立即解锁，不把数据指针带到回调外。
 
     var m: sync.Mutex = .{};
-    m.with_lock(|| { update(); });
+    m.with_lock(|| => { update(); });
     var stats: sync.Locked(Stats) = .{ .value = .{} };
-    stats.with_lock(|s| { s.hits += 1; });
+    stats.with_lock(|s| => { s.hits += 1; });
 
 慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
 做了：Mutex、ByteLock（1 字节）、BitLock（借一位）、SpinLock、TicketLock（公平的自旋锁）、QueueLock（MCS）、RecursiveMutex、
@@ -477,7 +477,7 @@ pub const ByteLock = struct {
 借现成整数里的一位当锁（0 字节）：句柄、标志字里平时不用的一位。那一位要一直留给锁；别的位照常可以原子地改。
 等的睡在停车表上；没有“有人睡”的位，放锁时看桶里有没有等待者（多读一条共享的缓存行）。
 
-    sync.BitLock(u64, 63).with_lock(&handle.bits, || { update(); });
+    sync.BitLock(u64, 63).with_lock(&handle.bits, || => { update(); });
 *//
 pub const BitLock(T: type, bit: u8) = struct {
     const mask: T = (1 as T) << bit;
@@ -550,7 +550,7 @@ pub const BitLock(T: type, bit: u8) = struct {
 MCS 队列锁（8 字节）：很多核一起抢同一把锁时用。每个等待者在自己的节点上转（不抢同一条缓存行）、转够了睡在自己的节点上，
 先来先得。节点由调用方给，从拿锁到放锁都要在原地（后来的人把自己挂在它后面）：
 
-    q.with_lock(|| { update(); });
+    q.with_lock(|| => { update(); });
 
 自己定的：std.md 原来写节点放在守卫里，但守卫按值返回就会挤动节点、后来的人可能已经写进了旧地址；让调用方给节点，看得见、挤不动
 *//
@@ -1080,7 +1080,7 @@ pub const SeqLock(T: type) = struct {
     }
 
     pub fn store(self: *Self, v: T) void {
-        self.lock.with_lock(|| {
+        self.lock.with_lock(|| => {
             var buf: [n]Word = #zero([n]Word);
             (&buf as *T).* = v;
             const s = #atomic_load(&self.seq, .relaxed);
@@ -1116,7 +1116,7 @@ threadlocal var qsbr_me: QsbrReader = .{};
 
 // 这个线程要读 Snapshot 了：登记（重复登记没事）
 pub fn register_reader() void {
-    qsbr_lock.with_lock(|| {
+    qsbr_lock.with_lock(|| => {
         if (qsbr_me.epoch != 0) return;
         #atomic_store(&qsbr_me.epoch, #atomic_load(&qsbr_epoch, .seq_cst), .seq_cst);
         qsbr_me.next = qsbr_readers;
@@ -1126,7 +1126,7 @@ pub fn register_reader() void {
 
 // 不再读了（线程退出前一定要调：表里留着它的记录会一直挡着放旧版本，记录本身也随线程没了）
 pub fn unregister_reader() void {
-    qsbr_lock.with_lock(|| {
+    qsbr_lock.with_lock(|| => {
         if (qsbr_me.epoch == 0) return;
         const me_addr = #int_from_ptr(&qsbr_me);
         if (qsbr_readers == me_addr) {
@@ -1156,7 +1156,7 @@ pub fn quiescent() void {
 // 所有登记了的线程报过的最小纪元（没人登记时谁也不挡：给最大值）
 fn qsbr_min() u64 {
     var m: u64 = 0xFFFFFFFFFFFFFFFF;
-    qsbr_lock.with_lock(|| {
+    qsbr_lock.with_lock(|| => {
         var r = qsbr_readers;
         while (r != 0) {
             const rec = #ptr_from_int(*QsbrReader, r);
@@ -1195,7 +1195,7 @@ pub const Snapshot(T: type) = struct {
     pub fn publish(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
         const ver = mem.create(a, Version) catch |err| return err;
         ver.* = .{ .value = v, .a = a };
-        self.lock.with_lock(|| {
+        self.lock.with_lock(|| => {
             const old = #atomic_rmw(&self.current, .xchg, #int_from_ptr(ver), .seq_cst);
             if (old != 0) {
                 const o = #ptr_from_int(*Version, old);
@@ -1210,13 +1210,13 @@ pub const Snapshot(T: type) = struct {
 
     // 放掉已经没人用的旧版本（publish 会顺手做；长时间不发布时可以自己调）
     pub fn collect(self: *Self) void {
-        self.lock.with_lock(|| self.collect_locked());
+        self.lock.with_lock(|| => self.collect_locked());
     }
 
     // 还没放的旧版本有几个
     pub fn pending_count(self: *Self) u32 {
         var count: u32 = 0;
-        self.lock.with_lock(|| { count = self.pending; });
+        self.lock.with_lock(|| => { count = self.pending; });
         return count;
     }
 

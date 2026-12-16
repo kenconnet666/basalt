@@ -357,7 +357,7 @@ fn block_open(f: *const LineIndex, close: u32) ?u32 {
 // 第 line 行（不含）往上紧挨着的一段注释：整行的 // 和 //* … *// 的块，连着的都算；范围连着块的两行记号
 fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     var parts: List(List(DocLine)) = .{}; // 从下往上
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         for (parts.items) |*p| p.deinit(a);
     };
     var top = line;

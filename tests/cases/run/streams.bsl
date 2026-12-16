@@ -12,7 +12,7 @@ async fn value(x: u32) co.Task(u32) {
 }
 
 async fn numbers(n: u32) co.Stream(u32) {
-    #coro_on_close(|| { io.print(" [done]"); });
+    #coro_on_close(|| => { io.print(" [done]"); });
     for (0..n) |i| {
         const v = await value(i as u32);
         yield v + 1;

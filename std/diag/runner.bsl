@@ -52,7 +52,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) any
     const path = fmt.alloc_print(a, $"{dir}/{name}-{snapshots_taken}.txt").!;
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
-    const release_value: Fn() void = || { if (old) |o| mem.free(a, o); };
+    const release_value: Fn() void = || => { if (old) |o| mem.free(a, o); };
     const failed_with: ?anyerror = finish_value: {
         if (old != null and old.? == text) break :finish_value null;
         if (bless) {
@@ -302,7 +302,7 @@ fn by_name(x: *const fs.DirEntry, y: *const fs.DirEntry) bool {
 fn add_corpus(a: mem.Allocator, jobs: *List(Job), t: *const Test, name: []const u8, filters: []const []const u8, serial: bool) void {
     const dir = if (t.corpus) |p| c.span(p) else "";
     const entries = fs.read_dir_path(a, dir) catch &.{};
-    const release_value: Fn() void = || {
+    const release_value: Fn() void = || => {
         for (entries) |e| mem.free(a, e.name);
         mem.free(a, entries);
     };
@@ -357,7 +357,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         }
     }
     var jobs: List(Job) = .{};
-    const release_value: Fn() void = || {
+    const release_value: Fn() void = || => {
         for (jobs.items) |j| {
             c.free_z(a, j.name);
             mem.free(a, j.data);

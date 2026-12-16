@@ -534,7 +534,7 @@ pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) 
 // 整个文件读进来（从 a 分配）
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
     var out: collections.List(u8) = .{};
-    with_open(io, path, .{}, |f| {
+    with_open(io, path, .{}, |f| => {
         var buf: [65536]u8 = undefined;
         while (true) {
             const n = io.read(f, &buf) catch |err| return err;
@@ -553,7 +553,7 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
 
 // 写整个文件（没有就建、有就清空）
 pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
-    return with_open(io, path, .{ .read = false, .write = true, .create = true, .truncate = true }, |f| f.write_all(io, data));
+    return with_open(io, path, .{ .read = false, .write = true, .create = true, .truncate = true }, |f| => f.write_all(io, data));
 }
 
 // 路径在不在 / 是不是目录 / 是不是文件：stat 不出来的都当不在（要分清没有和没权限、读不了的直接用 io.stat）

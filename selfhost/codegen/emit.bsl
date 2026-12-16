@@ -155,9 +155,9 @@ pub fn failure_text(a: mem.Allocator, err: Error) []const u8 {
 // 找库载进来：先 BASALT_LIB 指的库旁边的，再这个程序旁边的，最后按名字找（找 basalt.dll）
 fn find_lib(a: mem.Allocator, name: []const u8) Error!sys.Library {
     const near = process.env_var(a, "BASALT_LIB") catch return error.out_of_memory;
-    const release_value: Fn() void = || { if (near) |p| mem.free(a, p); };
+    const release_value: Fn() void = || => { if (near) |p| mem.free(a, p); };
     const self = process.exe_path(a) catch { release_value(); return error.out_of_memory; };
-    const release_value_next: Fn() void = || { if (self) |p| mem.free(a, p); };
+    const release_value_next: Fn() void = || => { if (self) |p| mem.free(a, p); };
     const outcome: Error!sys.Library = finish_value: {
         const bases = [_]?[]u8{ near, self };
         for (bases) |base| {
@@ -1553,7 +1553,7 @@ pub const Emitter = struct {
     // on_call：标在调用上（同 C++ 版直接调用时带上函数的属性表；优化器有的地方只看调用上的）
     pub fn param_attrs(self: *Emitter, subject: *llvm.Value, on_call: bool, callee: *const hir.Function, sret: bool, first: []const u32) void {
         const ft = callee.ty.?.data.function;
-        const put: Fn(u32, *llvm.Attribute) void = |at, attr| if (on_call) self.api.add_call_site_attribute(subject, at, attr) else self.api.add_attribute_at_index(subject, at, attr);
+        const put: Fn(u32, *llvm.Attribute) void = |at, attr| => if (on_call) self.api.add_call_site_attribute(subject, at, attr) else self.api.add_attribute_at_index(subject, at, attr);
         if (sret) {
             put(1, self.type_attr("sret", self.mem_type(ft.ret)));
             put(1, self.enum_attr("noalias"));
@@ -2922,12 +2922,12 @@ test "生成：调试信息（函数、变量、类型、内联的位置）能�
             \\}
             \\
             \\pub fn dbg_main(k: i32) i32 {
-            \\    var p = Point{ .x = k, .y = twice(k, |v| v * 2), .next = null };
+            \\    var p = Point{ .x = k, .y = twice(k, |v| => v * 2), .next = null };
             \\    const items = [_]u8{ 1, 2, 3 };
             \\    const view: []const u8 = items[0..];
             \\    var total: i32 = area(.{ .square = p.x }) + p.y;
             \\    for (view) |b| total += b;
-            \\    each_twice(view, |v| {
+            \\    each_twice(view, |v| => {
             \\        total += v;
             \\    });
             \\    p.next = &p;
@@ -2966,7 +2966,7 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 清理
             \\}
             \\
             \\async fn down(from: u32) co.Gen(u32) {
-            \\    #coro_on_close(|| { cleanups += 1; });
+            \\    #coro_on_close(|| => { cleanups += 1; });
             \\    var i = from;
             \\    while (i > 0) : (i -= 1) yield i;
             \\}

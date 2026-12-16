@@ -26,14 +26,14 @@ async fn wrong_type() co.Gen(u32) {
 async fn invalid_close() co.Gen(u32) {
     #coro_on_close(); // #error(S010): takes one callback
     {
-        #coro_on_close(|| {}); // #error(S013): must be a direct statement in an async function body
+        #coro_on_close(|| => {}); // #error(S013): must be a direct statement in an async function body
     }
-    #coro_on_close(|| { yield 1; }); // #error(S013): 'yield' is only inside
+    #coro_on_close(|| => { yield 1; }); // #error(S013): 'yield' is only inside
     yield 2;
 }
 
 async fn with_close() co.Gen(u32) {
-    #coro_on_close(|| {});
+    #coro_on_close(|| => {});
     yield 1;
 }
 

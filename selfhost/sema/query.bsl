@@ -169,9 +169,9 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
     const tt = b.tt();
     const c = &r.q.clauses[i];
     switch (c.kind) {
-        .from => _ = query_source(b, r, c, out, |body| query_clauses(b, r, i + 1, last, body)),
+        .from => _ = query_source(b, r, c, out, |body| => query_clauses(b, r, i + 1, last, body)),
         .join => { // join y in ys on kx equals ky：又一层循环，先比两边的键
-            _ = query_source(b, r, c, out, |body| {
+            _ = query_source(b, r, c, out, |body| => {
                 var kl = check(b, c.key_l.?, null);
                 var kr = check(b, c.key_r.?, null);
                 if (is_err(kl.ty) or is_err(kr.ty)) return;
@@ -233,7 +233,7 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
     const all = new_while(b); // 包住整个查询：break 跳出它
     all.once = true;
     const outer = new_block(b, n.span);
-    var r = QueryRun{ .q, .all, .tail = |body, run| {
+    var r = QueryRun{ .q, .all, .tail = |body, run| => {
         const v = query_select(b, q);
         b.push_scope();
         if (f.captures.len != 0) {
@@ -320,7 +320,7 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     all.once = true;
     const top = new_block(&inner, s);
     var yt: ?*Type = null;
-    var r = QueryRun{ .q, .all, .tail = |body, _| {
+    var r = QueryRun{ .q, .all, .tail = |body, _| => {
         const v = query_select(&inner, q);
         if (is_err(v.ty)) return;
         if (yt == null) yt = v.ty;
@@ -365,7 +365,7 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const top = new_block(b, s);
     var acc: ?*hir.Local = null; // 结果、个数（avg）
     var cnt: ?*hir.Local = null;
-    var r = QueryRun{ .q, .all, .tail = |body, _| {
+    var r = QueryRun{ .q, .all, .tail = |body, _| => {
         const v: ?*hir.Expr = if (q.into == .count) null else query_select(b, q);
         if (v != null and is_err(v.?.ty)) return;
         switch (q.into) {
@@ -503,7 +503,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const top = new_block(b, s);
     var coll: ?*hir.Local = null; // 收进去的 List(T) / HashMap(K, List(V))：类型在最里层查出值才知道，变量放在最前面
     var group_list: ?*Type = null;
-    const final_tail: Fn(*hir.Block, *QueryRun) void = |body, _| {
+    const final_tail: Fn(*hir.Block, *QueryRun) void = |body, _| => {
         if (q.group_key) |gk| {
             const k = check(b, gk, null);
             const v = query_select(b, q);
@@ -556,7 +556,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         var recs_t: ?*Type = null;
         var names: List([]const u8) = .{};
         var spans: List(ast.Span) = .{};
-        var r = QueryRun{ .q, .all, .tail = |body, run| {
+        var r = QueryRun{ .q, .all, .tail = |body, run| => {
             var types_l: List(*Type) = .{};
             var vals: List(*hir.Expr) = .{};
             names.items = names.items[0..0];

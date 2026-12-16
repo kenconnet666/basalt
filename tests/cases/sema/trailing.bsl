@@ -4,11 +4,11 @@ fn apply(body: Fn() void) void {
 }
 
 fn test_boundaries() u32 {
-    apply(|| {
+    apply(|| => {
         return 1; // #error(S002): returns void
     });
     while true {
-        apply(|| {
+        apply(|| => {
             break; // #error(S013): outside
         });
         break;

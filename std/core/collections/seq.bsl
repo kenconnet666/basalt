@@ -2,9 +2,10 @@
 序列适配器（syntax.md 第 14 节的方法链）：把迭代器（next() 给 ?T 的）包成 Seq，链上 filter / map / take ……，
 最后接 for，或者用 collect / count / fold …… 跑完。
 
-    const names = try seq.items(users).filter(|u| u.age >= 18).map(|u| u.name).collect(a);
+    var names = seq.items(users).filter(|u| => u.age >= 18).map(|u| => u.name).collect(a) catch |err| return err;
+    names.deinit(a);
     for (seq.of(m.iter()).take(3)) |e| …
-    const n = seq.of(count(100)).filter(|x| x % 3 == 0).count();   // 生成器也行：结束时放掉它的帧
+    const n = seq.of(count(100)).filter(|x| => x % 3 == 0).count();   // 生成器也行：结束时放掉它的帧
 
 每一节都是带 next() 的结构体，lambda 是存在里面的 Fn 值：release 档内联以后就是一个循环（没有间接调用、没有分配）。
 跑完的方法（count / sum / fold ……）走内部迭代：每一节的 each(f) 把循环交给源头（切片就是一个计数的循环），
@@ -153,7 +154,7 @@ pub const Seq(I: type) = struct {
     pub fn count(self: Self) usize {
         var s = self;
         var n: usize = 0;
-        _ = drive(&s.inner, |_| {
+        _ = drive(&s.inner, |_| => {
             n += 1;
             return true;
         });
@@ -167,7 +168,7 @@ pub const Seq(I: type) = struct {
     pub fn fold(self: Self, init: $A, f: Fn(A, T) A) A {
         var s = self;
         var acc = init;
-        _ = drive(&s.inner, |x| {
+        _ = drive(&s.inner, |x| => {
             acc = f(acc, x);
             return true;
         });
@@ -181,7 +182,7 @@ pub const Seq(I: type) = struct {
     pub fn sum(self: Self) T {
         var s = self;
         var acc = #zero(T);
-        _ = drive(&s.inner, |x| {
+        _ = drive(&s.inner, |x| => {
             acc = acc + x;
             return true;
         });
@@ -194,7 +195,7 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn any(self: Self, f: Fn(T) bool) bool {
         var s = self;
-        const exit_value: bool = !drive(&s.inner, |x| !f(x));
+        const exit_value: bool = !drive(&s.inner, |x| => !f(x));
         s.deinit();
         return exit_value;
     }
@@ -213,7 +214,7 @@ pub const Seq(I: type) = struct {
     pub fn find(self: Self, f: Fn(T) bool) ?T {
         var s = self;
         var out: ?T = null;
-        _ = drive(&s.inner, |x| {
+        _ = drive(&s.inner, |x| => {
             if (!f(x)) return true;
             out = x;
             return false;
@@ -237,7 +238,7 @@ pub const Seq(I: type) = struct {
     pub fn last(self: Self) ?T {
         var s = self;
         var out: ?T = null;
-        _ = drive(&s.inner, |x| {
+        _ = drive(&s.inner, |x| => {
             out = x;
             return true;
         });
@@ -252,7 +253,7 @@ pub const Seq(I: type) = struct {
         var s = self;
         const outcome: ?T = finish: {
             var out = s.next() orelse break :finish null;
-            _ = drive(&s.inner, |x| {
+            _ = drive(&s.inner, |x| => {
                 if (x < out) out = x;
                 return true;
             });
@@ -268,7 +269,7 @@ pub const Seq(I: type) = struct {
         var s = self;
         const outcome: ?T = finish: {
             var out = s.next() orelse break :finish null;
-            _ = drive(&s.inner, |x| {
+            _ = drive(&s.inner, |x| => {
                 if (out < x) out = x;
                 return true;
             });
@@ -341,7 +342,7 @@ pub const Filter(I: type) = struct {
     }
 
     pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
-        return drive(&self.src, |x| if (self.f(x)) f(x) else true);
+        return drive(&self.src, |x| => if (self.f(x)) f(x) else true);
     }
 
     pub fn deinit(self: *Self) void {
@@ -359,7 +360,7 @@ pub const Map(I: type, R: type) = struct {
     }
 
     pub fn each(self: *Self, f: Fn(R) bool) bool {
-        return drive(&self.src, |x| f(self.f(x)));
+        return drive(&self.src, |x| => f(self.f(x)));
     }
 
     pub fn deinit(self: *Self) void {
@@ -381,7 +382,7 @@ pub const Take(I: type) = struct {
     pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
         if (self.left == 0) return true;
         var stopped = false;
-        _ = drive(&self.src, |x| {
+        _ = drive(&self.src, |x| => {
             self.left -= 1;
             if (!f(x)) {
                 stopped = true;
@@ -438,7 +439,7 @@ pub const TakeWhile(I: type) = struct {
     pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
         if (self.done) return true;
         var stopped = false;
-        _ = drive(&self.src, |x| {
+        _ = drive(&self.src, |x| => {
             if (!self.f(x)) {
                 self.done = true;
                 return false;
@@ -472,7 +473,7 @@ pub const SkipWhile(I: type) = struct {
     }
 
     pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
-        return drive(&self.src, |x| {
+        return drive(&self.src, |x| => {
             if (!self.started) {
                 if (self.f(x)) return true;
                 self.started = true;
@@ -504,7 +505,7 @@ pub const Enumerate(I: type) = struct {
     }
 
     pub fn each(self: *Self, f: Fn(Indexed(Item(I))) bool) bool {
-        return drive(&self.src, |x| {
+        return drive(&self.src, |x| => {
             const i = self.i;
             self.i += 1;
             return f(.{ .index = i, .value = x });

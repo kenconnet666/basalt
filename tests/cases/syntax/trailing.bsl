@@ -2,16 +2,18 @@
 fn use_callback() void {
     const b = Box(u32){ .value = 1, .next = null };
     const list = List(u32){};
-    parallel_for(n, 64, |start, end| {
+    parallel_for(n, 64, |start, end| => {
         work(start, end);
     });
     const flags = mode() | wide | 1;
-    const pick = choose(flags, |.{ .a, .b }| {
+    const pick = choose(flags, |.{ .a, .b }| => {
         use(a, b);
     });
 }
 inline fn removed() void {} // #error(P001): 'inline fn' was removed
 fn legacy() void {
+    call(|x| x + 1); // #error(P001): expected '=>' after lambda parameters
+    call(|| { run(); }); // #error(P001): expected '=>' after lambda parameters
     f() do |x| { use(x); } // #error(P001): pass the callback inside parentheses
     g() { run(); } // #error(P001): pass the callback inside parentheses
 }

@@ -19,7 +19,7 @@ fn with_lanes(n: usize, body: Fn(usize) void) void {
 @target(.{ "avx512f" })
 fn lanes_callback() usize {
     var n: usize = 0;
-    with_lanes(#lanes(f32), |k| {
+    with_lanes(#lanes(f32), |k| => {
         n = k;
     });
     return n;

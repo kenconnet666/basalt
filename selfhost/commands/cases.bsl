@@ -154,7 +154,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
     if (files.len > 20) {
         var order: List(Took) = .{};
         for (results, 0..) |r, i| order.push(al, .{ .seconds = r.?.seconds, .i }).!;
-        order.items.sort_by(|x, y| x.seconds > y.seconds);
+        order.items.sort_by(|x, y| => x.seconds > y.seconds);
         for (order.items[0..#min(10, order.items.len)]) |t| {
             if (t.seconds < 2) break;
             const tenths = (t.seconds * 10) as u64;

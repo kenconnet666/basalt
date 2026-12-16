@@ -19,7 +19,7 @@ async fn nap(fs: io.Io, count: *u32) co.Task(void) {
 // 一来一回：服务端收一段、原样发回去；客户端发、收
 async fn serve_once(fs: io.Io, l: io.TcpListener) co.Task(void) {
     const c = await l.accept_op(fs) catch return;
-    #coro_on_close(|| { c.close(fs); });
+    #coro_on_close(|| => { c.close(fs); });
     var buf: [64]u8 = undefined;
     const n = await c.read_op(fs, &buf) catch return;
     await c.write_all_op(fs, buf[0..n]) catch return;
@@ -27,7 +27,7 @@ async fn serve_once(fs: io.Io, l: io.TcpListener) co.Task(void) {
 
 async fn ask(fs: io.Io, port: u16, out: *[64]u8, got: *usize) co.Task(void) {
     const s = await io.TcpStream.connect_op(fs, io.Address.ip4(127, 0, 0, 1, port)) catch return;
-    #coro_on_close(|| { s.close(fs); });
+    #coro_on_close(|| => { s.close(fs); });
     await s.write_all_op(fs, "hello task") catch return;
     got.* = await s.read_op(fs, out) catch 0;
 }
@@ -35,7 +35,7 @@ async fn ask(fs: io.Io, port: u16, out: *[64]u8, got: *usize) co.Task(void) {
 // 文件：写进去再读回来
 async fn file_round(fs: io.Io, path: []const u8, out: *[64]u8, got: *usize) co.Task(void) {
     const f = fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true }) catch return;
-    #coro_on_close(|| { fs.close(f); });
+    #coro_on_close(|| => { fs.close(f); });
     await f.write_all_op(fs, "task file") catch return;
     got.* = await f.read_at_op(fs, out, 0) catch 0;
 }
@@ -94,7 +94,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) anyerror!v
 var cleaned: bool = false;
 
 async fn long_nap(fs: io.Io, out: *bool) co.Task(void) {
-    #coro_on_close(|| { cleaned = true; });
+    #coro_on_close(|| => { cleaned = true; });
     await io.sleep_op(fs, .from_secs(30)) catch |e| {
         out.* = e == error.canceled;
         return;

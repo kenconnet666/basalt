@@ -140,7 +140,7 @@ const Builder = struct {
         const scope = self.f.scope;
         const count = self.locals.items.len;
         const saved = self.snapshot();
-        const release: Fn() void = || {
+        const release: Fn() void = || => {
             self.locals.items = self.locals.items[0..count];
             self.restore(saved);
         };

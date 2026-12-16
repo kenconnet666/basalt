@@ -21,7 +21,7 @@ fn steps(early: bool) void {
 fn loop() void {
     var i: u32 = 0;
     while (i < 10) : (i += 1) {
-        const release: Fn() void = || {
+        const release: Fn() void = || => {
             io.print($" d{i}");
         };
         if (i == 2) {

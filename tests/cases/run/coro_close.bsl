@@ -8,9 +8,9 @@ import std.core.co;
 var log: u32 = 0;
 
 async fn values() co.Gen(u32) {
-    #coro_on_close(|| { log = log * 10 + 1; });
+    #coro_on_close(|| => { log = log * 10 + 1; });
     var state: u32 = 0;
-    #coro_on_close(|| { log = log * 10 + state; });
+    #coro_on_close(|| => { log = log * 10 + state; });
     state = 2;
     yield 8;
     state = 3;
@@ -20,7 +20,7 @@ pub fn main() void {
     var idle = values();
     idle.deinit();
     io.print($"idle {log}\n");
-    co.with_generator(values(), |it| {
+    co.with_generator(values(), |it| => {
         _ = it.next();
         return;
     });

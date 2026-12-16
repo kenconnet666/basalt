@@ -1,15 +1,18 @@
 //*
 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
 
-    var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
-    // 退出前显式调用 pool.deinit()。
-    try tasks.group(&pool, |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
-        const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });   // 函数 + 参数元组，参数拷进去
-        lv.mesh = try mesh.wait();
-    });
-    tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
+    var pool = tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 }) catch |err| return err;
+    tasks.group(&pool, |g| => {
+        const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;
+        lv.mesh = mesh.wait() catch |err| return err;
+    }) catch |err| {
+        pool.deinit();
+        return err;
+    };
+    tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| => {
         for (r.start..r.end) |i| pixels[i] = shade(i);
     });
+    pool.deinit();
 
 做法：每个干活的线程一个 Chase-Lev 双端队列（自己从底下推、取，别的线程从顶上偷）；不是池子线程的（主线程）spawn 进一个带锁的
 公共队列。没活的线程在信号量上睡。await 时这个线程先去干别的任务，不会因为等待把池子占死（同 enkiTS 的 WaitForTask）。
@@ -186,10 +189,10 @@ pub const Pool = struct {
         for (self.workers[0..ready]) |*w| mem.free(self.a, w.deque.buf);
         mem.free(self.a, self.workers);
         mem.free(self.a, self.threads);
-        self.inject.with_lock(|queue| queue.deinit(self.a));
+        self.inject.with_lock(|queue| => queue.deinit(self.a));
         for (&self.prio) |*q| q.deinit(self.a);
         self.main_q.deinit(self.a);
-        self.quarantine.with_lock(|queue| {
+        self.quarantine.with_lock(|queue| => {
             while (queue.pop_front()) |o| o.free(o.p, self.a);
             queue.deinit(self.a);
         });
@@ -214,7 +217,7 @@ pub const Pool = struct {
             return;
         }
         o.kill(o.p);
-        self.quarantine.with_lock(|queue| {
+        self.quarantine.with_lock(|queue| => {
             queue.push_back(self.a, o) catch {
                 o.free(o.p, self.a);
                 return;
@@ -236,7 +239,7 @@ pub const Pool = struct {
             }
         }
         var queued = false;
-        self.inject.with_lock(|queue| {
+        self.inject.with_lock(|queue| => {
             queue.push_back(self.a, t) catch return;
             queued = true;
         });
@@ -269,7 +272,7 @@ pub const Pool = struct {
             }
         }
         var injected: ?*Task = null;
-        self.inject.with_lock(|queue| { injected = queue.pop_front(); });
+        self.inject.with_lock(|queue| => { injected = queue.pop_front(); });
         if (injected) |t| return t;
         const n = self.workers.len;
         const start = self.rr.fetch_add(1, .relaxed) as usize;
@@ -311,7 +314,7 @@ const PrioQueue = struct {
 
     fn push(self: *PrioQueue, a: mem.Allocator, t: *Task) bool {
         var queued = false;
-        self.q.with_lock(|queue| {
+        self.q.with_lock(|queue| => {
             queue.push_back(a, t) catch return;
             _ = self.count.fetch_add(1, .release);
             queued = true;
@@ -322,7 +325,7 @@ const PrioQueue = struct {
     fn pop(self: *PrioQueue) ?*Task {
         if (self.count.load(.acquire) == 0) return null;
         var result: ?*Task = null;
-        self.q.with_lock(|queue| {
+        self.q.with_lock(|queue| => {
             result = queue.pop_front();
             if (result != null) _ = self.count.fetch_sub(1, .release);
         });
@@ -330,7 +333,7 @@ const PrioQueue = struct {
     }
 
     fn deinit(self: *PrioQueue, a: mem.Allocator) void {
-        self.q.with_lock(|queue| queue.deinit(a));
+        self.q.with_lock(|queue| => queue.deinit(a));
     }
 };
 
@@ -464,7 +467,7 @@ pub const Group = struct {
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
         fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f, .args, .result = undefined, .group = self };
         var registered = false;
-        self.owned.with_lock(|list| {
+        self.owned.with_lock(|list| => {
             list.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved, .kill = Future(F, A).kill }) catch return;
             registered = true;
         });
@@ -509,7 +512,7 @@ pub const Group = struct {
         while (#atomic_load(&self.pending.pending, .acquire) != 0) {
             if (!self.pool.help()) thread.yield_now();
         }
-        self.owned.with_lock(|list| {
+        self.owned.with_lock(|list| => {
             for (list.items) |o| {
                 if (o.unobserved(o.p)) self.unobserved = true;
                 self.pool.retire(o);
@@ -590,9 +593,9 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
 // 并行的聚合（第十五批：取代查询写法的 .par()，自己定的，见 syntax.md 第 14.1 节）：[0, n) 照 parallel_for 切块，每块从 init 起各自聚合进
 // 自己的一份（body 收这一块的范围和那一份的指针，块里照常写查询），全部做完按块的先后 merge 进结果——结果是确定的，收集的保序。
 // init 要是“单位元”（求和的 0、空的 List）：它既是每块的起点、也是结果的起点。body、merge 写在括号里的 lambda（body 交给别的线程）
-//     const total = tasks.parallel_reduce(pool, xs.len, .{}, 0 as u64, |r, acc| {
+//     const total = tasks.parallel_reduce(pool, xs.len, .{}, 0 as u64, |r, acc| => {
 //         acc.* += from x in xs[r.start..r.end] where x % 3 == 0 select x into sum;
-//     }, |acc, part| {
+//     }, |acc, part| => {
 //         acc.* += part;
 //     });
 pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: Fn(Range, *R) void, merge: Fn(*R, R) void) R {
@@ -609,7 +612,7 @@ pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: 
         return out;
     };
     for (parts) |*p| p.* = init;
-    parallel_for(pool, chunks, .{ .min_range = 1 }, |cr| {
+    parallel_for(pool, chunks, .{ .min_range = 1 }, |cr| => {
         for (cr.start..cr.end) |ci| body(.{ .start = ci * step, .end = #min(n, (ci + 1) * step) }, &parts[ci]);
     });
     for (parts) |p| merge(&out, p);

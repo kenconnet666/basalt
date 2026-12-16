@@ -82,7 +82,7 @@ pub const SoA(T: type) = struct {
     fn grow(self: *Self, a: mem.Allocator, cap: usize) mem.Error!void {
         var fresh: Columns(T) = .{};
         var got: usize = 0;
-        const rollback: Fn() void = || {
+        const rollback: Fn() void = || => {
             var k: usize = 0;
             for (#fields(T)) |f| {
                 if (k < got) mem.free(a, #field(fresh, f.name));

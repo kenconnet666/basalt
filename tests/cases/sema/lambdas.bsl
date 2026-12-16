@@ -8,25 +8,28 @@ fn apply_ptr(f: *fn (i32) i32, x: i32) i32 {
 }
 
 fn twice(f: Fn(Fn(i32) i32) i32) i32 {
-    return f(|v| v);
+    return f(|v| => v);
 }
 
 fn bare(f: fn (i32) i32) void { // #error(S018): a function type is written '*fn (…) R'
     _ = f;
 }
 
-const global_f: Fn(i32) i32 = |x| x; // #error(S005): a lambda goes inside a function
+const global_f: Fn(i32) i32 = |x| => x; // #error(S005): a lambda goes inside a function
 
 fn uses() void {
+    const zero: Fn() i32 = |_| => 1; // #error(S010): this lambda takes 1 parameter, but here it must take 0
+    _ = zero;
+    _ = apply(|| => 1, 0); // #error(S010): this lambda takes 0 parameters, but here it must take 1
     const k: i32 = 2;
-    const loose = |x| x; // #error(S006): a lambda needs to know its function type here
-    _ = apply_ptr(|x| x * k, 1); // #error(S002): it can't use 'k'
-    _ = apply(|x, y| x + y, 1); // #error(S010): this lambda takes 2 parameters, but here it must take 1
-    _ = apply(|x: u8| x, 1); // #error(S002): this parameter is i32 here, not u8
+    const loose = |x| => x; // #error(S006): a lambda needs to know its function type here
+    _ = apply_ptr(|x| => x * k, 1); // #error(S002): it can't use 'k'
+    _ = apply(|x, y| => x + y, 1); // #error(S010): this lambda takes 2 parameters, but here it must take 1
+    _ = apply(|x: u8| => x, 1); // #error(S002): this parameter is i32 here, not u8
     const p: *fn (i32) i32 = undefined;
     _ = apply(p, 1); // #error(S002): expected Fn(i32) i32, found *fn (i32) i32
-    _ = twice(|g| g(k)); // 抓外层的 k：行
-    _ = twice(|g| apply(|v| v + k, g(1))); // lambda 里的 lambda 抓最外层的 k：行
+    _ = twice(|g| => g(k)); // 抓外层的 k：行
+    _ = twice(|g| => apply(|v| => v + k, g(1))); // lambda 里的 lambda 抓最外层的 k：行
     _ = loose;
 }
 
@@ -36,11 +39,11 @@ const Button = struct { on_click: Fn(i32) i32 = undefined };
 var saved: ?Fn(i32) i32 = null;
 
 fn escapes(b: *Button, k: i32) Fn(i32) i32 {
-    b.on_click = |x| x * k; // 后面又给 b.on_click 赋了不捕获的：出口时不悬空，不报
-    saved = |x| x - k; // #error(S031): so it can't be stored outside this function's frame
+    b.on_click = |x| => x * k; // 后面又给 b.on_click 赋了不捕获的：出口时不悬空，不报
+    saved = |x| => x - k; // #error(S031): so it can't be stored outside this function's frame
     var local = Button{};
-    local.on_click = |x| x + k; // 这一帧里的：行
+    local.on_click = |x| => x + k; // 这一帧里的：行
     _ = local.on_click(1);
-    b.on_click = |x| x + 1; // 没捕获：行
-    return |x| x + k; // #error(S031): so it can't be returned
+    b.on_click = |x| => x + 1; // 没捕获：行
+    return |x| => x + k; // #error(S031): so it can't be returned
 }

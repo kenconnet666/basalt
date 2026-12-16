@@ -1,20 +1,21 @@
 //*
 界面的状态和记忆化 std.core.ui_state（docs/std.md 第 5 节；第十六批，用户 2026-12-12 定做成库、不加语法：#src() 当默认参数拿调用处
-当键，id(i) { … } 压 id 栈，同 egui；样子自己定的）。立即模式的界面每帧把画的代码重新跑一遍，控件的状态（展开没有、滚到哪、
+当键，id(a, i, || => { … }) 压 id 栈，同 egui；样子自己定的）。立即模式的界面每帧把画的代码重新跑一遍，控件的状态（展开没有、滚到哪、
 输入框里的字）和算过的东西（排版、测量）按“调用处 + 压着的 id”存在这里；这一帧没用到的在 end 时放掉（不再画的控件的状态跟着没了）。
 
     var ui = ui_state.Store{};
     // 用完后调用 ui.deinit(a)，提前返回也要释放。
     // 每帧：
     ui.begin();
-    const open = try ui.state(a, bool, false);          // 键是写它的这一行（加上压着的 id），指针跨帧不变
+    const open = ui.state(a, bool, false) catch |err| return err;          // 键是写它的这一行（加上压着的 id），指针跨帧不变
     for (items, 0..) |it, i| {
-        ui.push_id(i);                                  // 循环里同一行调几次：先压一个 id
-        // 用完后调用 ui.pop_id()，提前返回也要释放。
-        const sel = try ui.state(a, bool, false);
+        ui.push_id(a, i) catch |err| return err;
+        const current = ui.state(a, bool, false);
+        ui.pop_id();
+        const sel = current catch |err| return err;
     }
-    ui.id(item.name) || { … };                          // 同上，块的写法
-    const lay = try ui.memo(a, .{ text, width }, || measure(text, width)); // 依赖的值的 #hash 变了才重算
+    ui.id(a, item.name, || => { … }) catch |err| return err;
+    const lay = ui.memo(a, .{ text, width }, || => measure(text, width)) catch |err| return err;
     ui.end(a);
 
 同一行写了两次、又没压 id 的，拿到的是同一份（同 egui 要 push_id 的情形）；同一个键换了类型时放掉旧的、按新的类型重建。
@@ -91,7 +92,7 @@ pub const Store = struct {
         _ = self.ids.pop() orelse #panic("ui_state: pop_id without push_id");
     }
 
-    // 块里压着 key：ui.id(a, i, || { … })
+    // 块里压着 key：ui.id(a, i, || => { … })
     pub fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) mem.Error!void {
         self.push_id(a, key) catch |err| return err;
         body();
@@ -198,8 +199,8 @@ test "ui_state：memo 依赖不变不重算，变了重算；id 的块写法" {
         for (0..3) |frame| {
             if (frame == 2) width = 3;
             ui.begin();
-            ui.id(a, "row", || {
-                const v = ui.memo(a, .{ "abc", width }, || measure("abc", width)) catch 0;
+            ui.id(a, "row", || => {
+                const v = ui.memo(a, .{ "abc", width }, || => measure("abc", width)) catch 0;
                 #expect(v == 3 * width) catch {};
             }) catch |err| break :finish err;
             ui.end(a);

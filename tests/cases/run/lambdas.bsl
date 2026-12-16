@@ -60,34 +60,34 @@ pub fn main() void {
     const p: *fn (i32, i32) i32 = mul;
     io.println($"{apply_ptr(p, 3, 4)}");
 
-    io.println($"fn: {apply(add, 3, 4)} {apply(|a, b| a * b, 3, 4)}");
+    io.println($"fn: {apply(add, 3, 4)} {apply(|a, b| => a * b, 3, 4)}");
 
     var sum: i32 = 0;
     var big: u32 = 0;
     const limit: i32 = 1;
     const xs = [_]i32{ 1, 2, 3 };
-    each(&xs, |x| {
+    each(&xs, |x| => {
         sum += x;
         if (x > limit) big += 1;
     });
     io.println($"lambda: {sum} big={big}");
 
     var ys = [_]i32{ 5, 2, 8, 1, 3 };
-    sort(&ys, |a, b| a < b);
+    sort(&ys, |a, b| => a < b);
     io.print("sort:");
     for (ys) |y| {
         io.print($" {y}");
     }
     io.println("");
 
-    var c = Counter{ .on_tick = |n| n * 10 };
+    var c = Counter{ .on_tick = |n| => n * 10 };
     _ = c.tick();
     _ = c.tick();
     io.println($"stored: {c.tick()} {c.ticks}");
 
     var zs = [_]u32{ 9, 10, 11 };
     const step: u32 = 1;
-    map_all(&zs, |z| z + step);
+    map_all(&zs, |z| => z + step);
     io.print("generic:");
     for (zs) |z| {
         io.print($" {z}");
@@ -97,9 +97,9 @@ pub fn main() void {
     // lambda 里的 lambda 用到最外层的变量：中间那层的上下文也抓它，里层从那里拿指针
     const bias: i32 = 10;
     var calls: u32 = 0;
-    const nested = apply(|a, b| {
+    const nested = apply(|a, b| => {
         calls += 1;
-        return apply(|l, r| {
+        return apply(|l, r| => {
             calls += 1;
             return l + r + bias;
         }, a, b * 2);

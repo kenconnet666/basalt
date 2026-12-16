@@ -141,7 +141,7 @@ pub const Session = struct {
         argv.append_slice(a, &.{ "--fd", fd, "--", exe }) catch |err| { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return err; };
         argv.append_slice(a, args) catch |err| { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return err; };
         var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch { mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return error.launch_failed; };
-        const rollback: Fn() void = || {
+        const rollback: Fn() void = || => {
             child.kill(io.blocking());
             _ = child.wait(io.blocking());
         };

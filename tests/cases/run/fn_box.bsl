@@ -14,7 +14,7 @@ const Button = struct {
 };
 
 fn setup(a: mem.Allocator, b: *Button, base: u32, scale: u32) mem.Error!void {
-    b.on_click = #fn_box(a, [base, scale] |x| base + x * scale) catch |err| return err;
+    b.on_click = #fn_box(a, [base, scale] |x| => base + x * scale) catch |err| return err;
 }
 
 test "存起来以后再调" {
@@ -29,7 +29,7 @@ test "存起来以后再调" {
 test "拷的是值" {
     const a = testing.allocator();
     var n: u32 = 1;
-    const f: Fn() u32 = #fn_box(a, [n] || n * 10) catch |err| return err;
+    const f: Fn() u32 = #fn_box(a, [n] || => n * 10) catch |err| return err;
     n = 7;
     #expect(f() == 10) catch |err| { #fn_free(a, f); return err; };
     #fn_free(a, f);
@@ -39,7 +39,7 @@ test "要不到内存" {
     var buf: [8]u8 = undefined;
     var fb = mem.FixedBuffer.init(&buf);
     const label: []const u8 = "hello";
-    const r: mem.Error!Fn() usize = #fn_box(fb.allocator(), [label] || label.len);
+    const r: mem.Error!Fn() usize = #fn_box(fb.allocator(), [label] || => label.len);
     #expect_error(error.out_of_memory, r) catch |err| return err;
 }
 
@@ -51,8 +51,8 @@ test "lambda 里的 #fn_box 和 lambda" {
     const a = testing.allocator();
     const base: u32 = 40;
     // lambda 里 box 最外层的 base（从中间那层的上下文里拿值），box 起来的 lambda 里再套一个用它拷的值
-    const r = call_with(|x| {
-        const f: Fn(u32) u32 = #fn_box(a, [base] |y| call_with(|z| z + base, y)) catch return 0;
+    const r = call_with(|x| => {
+        const f: Fn(u32) u32 = #fn_box(a, [base] |y| => call_with(|z| => z + base, y)) catch return 0;
         const value = f(x);
         #fn_free(a, f);
         return value;

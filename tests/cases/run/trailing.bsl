@@ -69,7 +69,7 @@ fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
 }
 
 fn transfer(fail: bool) TxError!void {
-    transaction(fail, |tx| {
+    transaction(fail, |tx| => {
         _ = tx;
         io.print("exec ");
     }) catch |err| return err;
@@ -111,7 +111,7 @@ const Num = struct { v: i32 };
 // 回调外的 lambda 可以捕获参数。
 fn twice(n: u32, body: Fn(u32) void) void {
     body(n);
-    const more: Fn(u32) u32 = |x| x + n;
+    const more: Fn(u32) u32 = |x| => x + n;
     body(more(n));
 }
 
@@ -139,12 +139,12 @@ fn first_big(xs: []const i32) i32 {
 
 pub fn main() void {
     io.print("window: ");
-    window("设置", || {
+    window("设置", || => {
         io.print("slider ");
     });
     log_open = false;
     io.print("closed: ");
-    window("skip", || {
+    window("skip", || => {
         io.print("never ");
     });
     log_open = true;
@@ -152,7 +152,7 @@ pub fn main() void {
     const xs = [_]i32{ 1, 2, 3 };
     var sum: i32 = 0;
     io.print("each:");
-    each(&xs, |x| {
+    each(&xs, |x| => {
         io.print($" {x}");
         sum += x;
     });
@@ -173,7 +173,7 @@ pub fn main() void {
 
     io.print("early: ");
     var seen: i32 = 0;
-    const big = scan(&xs, 0, |x| {
+    const big = scan(&xs, 0, |x| => {
         seen += x;
     });
     io.println($"{big + 4} -> {seen}");
@@ -187,26 +187,26 @@ pub fn main() void {
     }
 
     io.print("nested: ");
-    group("a", || {
-        group(" b", || {});
+    group("a", || => {
+        group(" b", || => {});
     });
     io.print(" ");
-    group("c", || {});
+    group("c", || => {});
     io.println("");
 
     io.print("catch: ");
-    const v = guarded(false, || {
+    const v = guarded(false, || => {
         io.print("work ");
     }) catch 0;
     io.print($"{v} ");
-    const w = guarded(true, || {
+    const w = guarded(true, || => {
         io.print("work ");
     }) catch 0;
     io.println($"{w}");
 
     io.print("lambda:");
     const k: u32 = 3;
-    twice(k, |x| {
+    twice(k, |x| => {
         io.print($" {x}");
     });
     io.println("");
@@ -214,12 +214,12 @@ pub fn main() void {
     io.print("callback:");
     const nums = [_]u32{ 1, 5, 7, 2, 9 };
     const limit: u32 = 4;
-    const above = count_if(&nums, |x| x > limit);
-    each_u32(&nums, |x| io.print($" {x}"));
+    const above = count_if(&nums, |x| => x > limit);
+    each_u32(&nums, |x| => io.print($" {x}"));
     io.println($" | {above}");
 
     io.print("generic:");
     const ns = [_]Num{ .{ .v = 3 }, .{ .v = -1 }, .{ .v = 10 } };
-    each_of(&ns, |n| io.print($" {n.v}"));
-    io.println($" | {sum_by(&ns, |n| n.v as i64)}");
+    each_of(&ns, |n| => io.print($" {n.v}"));
+    io.println($" | {sum_by(&ns, |n| => n.v as i64)}");
 }

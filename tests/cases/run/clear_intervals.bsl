@@ -24,7 +24,7 @@ fn find(xs: []const i32) i32 {
 
 fn last_match(xs: []const i32) i32 {
     var last: i32 = 0;
-    each_positive(xs, |x| {
+    each_positive(xs, |x| => {
         if x > 10 {
             last = x;
             return;
@@ -47,7 +47,7 @@ fn outside() u32 {
 }
 
 fn inside() u32 {
-    apply(|x| {
+    apply(|x| => {
         if x == 3 {
             return;
         }
@@ -132,7 +132,7 @@ pub fn main() anyerror!void {
         return error.loop;
     }
     var count: u32 = 0;
-    with_cleanup(&count, || {});
+    with_cleanup(&count, || => {});
     if count != 1 {
         return error.inline_return;
     }

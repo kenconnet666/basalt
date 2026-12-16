@@ -702,6 +702,7 @@ fn fmt_text(a: mem.Allocator, text: []const u8) anyerror![]u8 {
 test "自举的格式化：记号之间的空格、缩进、空行、注释、幂等（C++ 版的用例照搬）" {
     const a = testing.allocator();
     const cases = [_][2][]const u8{
+        .{ "fn f()void{use(|n|=>n.xx,||=>1,|_|=>{return;});mask|=2;}", "fn f() void { use(|n| => n.xx, || => 1, |_| => { return; }); mask |= 2; }\n" },
         .{ "const   x=1+2*-3;", "const x = 1 + 2 * -3;\n" },
         .{ "fn f( a:u32,b : []const u8 )anyerror!void{return;}", "fn f(a: u32, b: []const u8) anyerror!void { return; }\n" },
         .{ "const p=Point{.x=1,.y=2};const q=.{1,2};const z=.{};const e=error{A,B};const o=.{x};", "const p = Point{ .x = 1, .y = 2 }; const q = .{ 1, 2 }; const z = .{}; const e = error{ A, B }; const o = .{x};\n" },

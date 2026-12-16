@@ -6,8 +6,8 @@ fn with(h: *H, f: Fn(*H) void) void {
 
 pub fn main() void {
     var h = H{};
-    with(&h, || {}); // #error(S010): parameter
-    with(&h, |x| {
+    with(&h, || => {}); // #error(S010): parameter
+    with(&h, |x| => {
         x.n = n; // #error(S001): unknown name 'n'
     });
 }

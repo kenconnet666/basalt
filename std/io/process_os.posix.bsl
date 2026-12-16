@@ -217,12 +217,12 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     }
 
     var pipes: [3][2]i32 = .{ .{ -1, -1 }, .{ -1, -1 }, .{ -1, -1 } };
-    const release: Fn() void = || { for (0..3) |i| {
+    const release: Fn() void = || => { for (0..3) |i| {
         // 子进程那头起完就不要了（父进程这头交给 Child；失败时统一关闭）
         const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
         if (child_end >= 0) _ = close(child_end);
     } };;
-    const rollback: Fn() void = || { for (0..3) |i| {
+    const rollback: Fn() void = || => { for (0..3) |i| {
         const parent_end = if (i == 0) pipes[i][1] else pipes[i][0];
         if (parent_end >= 0) _ = close(parent_end);
     } };;

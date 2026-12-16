@@ -303,7 +303,7 @@ float h = size.h;
 - 只解构结构体的具名字段；没写的字段不管。`..rest`（剩下的字段成一个新类型）要在解构的地方造类型，不做；真要那个类型，写类型函数 `Omit(T, …)`（第 16.2 节）。
 - 位置元组按位置解构：`const .{ n, name } = pair;`（不带点，第 5.3 节）。
 - 可以套：`const .{ .pos = .{ .x, .y }, .size } = rect;`。右边是变量（和它的字段、元素）时直接读，别的先存进临时变量（只算一次）。
-- 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for (pairs) |.{ k, v }|`、lambda 的 `|.{ .x, .y }| x + y`（要拆开的参数先进临时变量，体前面拆）。
+- 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for (pairs) |.{ k, v }|`、lambda 的 `|.{ .x, .y }| => x + y`（要拆开的参数先进临时变量，体前面拆）。
 - 解构也能赋给已有的变量（自己提的，用户 2026-12-09 同意）：`.{ a, b } = .{ b, a };`（交换）、`.{ .lo, .hi } = bounds(xs);`——右边先整个算出来放进临时变量，再逐个赋。
 - `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。把没初始化的值传进函数是非法行为
   （自己定的，同 C；IR 里参数都标 `noundef`，[llvm.md](llvm.md) 第 7 节）。IR 要点：块里的局部变量发 `llvm.lifetime.start` / `end`，栈槽能复用。
@@ -858,7 +858,7 @@ const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
   `pub import m.{operator∪}` 能转出；`import m.*`、`auto import` 不带运算符（要写明是哪个运算符，同“显式 import 了才生效”）；不是 `pub` 的只在自己的模块里用。
   模块里写原有的运算符（`operator+`）报 S005，`operator|>` 报 S005（内建的），参数不是两个报 S010，import 不存在的报 S012。
 - **`|>` 的右边**：调用 `f(a)`、内建 `#sqrt()`、函数名或成员 `f` / `obj.m`（`x |> obj.m(a)` 就是 `obj.m(x, a)`）；
-  别的报 S002。管道左值作为第一个实参，回调和其他参数都在括号里，例如 `xs |> each(|x| { sum += x; });`。
+  别的报 S002。管道左值作为第一个实参，回调和其他参数都在括号里，例如 `xs |> each(|x| => { sum += x; });`。
 - **`**` 的细节**（自己定的）：整数的指数要无符号（字面量落成 `u32`、负的报 S007），平方乘的循环、乘法照 `*`（debug 档溢出时报在 `**` 这里），
   编译期求值、常量折叠一样；浮点的指数是整数（字面量、32 位以内的整数）时走 `llvm.powi`（`x ** 2` 优化成 `x * x`；编译期按 `pow` 算），是浮点时走 `llvm.pow`
   （f128 同 `#pow`，只有有四精度数学函数的 C 库上能用）；浮点的向量逐个分量；两边都是没定类型的常量时精确地算（`2 ** -1` 是有理数 0.5，指数最多 4096），
@@ -1306,15 +1306,15 @@ fn copy_text(path: []const u8) anyerror!void {
 
 ```zig
 var counter = sync.Locked(u32){ .value = 9 };
-counter.with_lock(|count| {
+counter.with_lock(|count| => {
     if count.* >= 10 {
         return;
     }
     count.* += 1;
 });
 
-mutex.with_lock(|| { update(); });
-counter.with_lock(|_| { record_visit(); });
+mutex.with_lock(|| => { update(); });
+counter.with_lock(|_| => { record_visit(); });
 ```
 
 `||` 表示没有回调参数，`|_|` 表示收到一个参数但不用它。读写分别用 `RwLocked(T).with_read` 和 `with_write`。回调不能跳到外层循环。需要影响外层流程时，先保存结果，解锁后再判断。
@@ -1737,7 +1737,20 @@ void ui_Button_set_tint(ui_Button *self, ui_Color c) { ui_Icon_set_tint(&self->i
 | `*fn (A, B) R` | `R (*)(A, B)`：纯 C 的函数指针 | 和 C 互通；没有捕获的 lambda、普通函数能直接给 |
 | `Fn(A, B) R` | `bs_fn_A_B_R { R (*call)(void *ctx, A, B); void *ctx; }`：函数 + 上下文 | basalt 里交出去的行为；`f(x)` → `f.call(f.ctx, x)` |
 
-lambda 写成 `|x| 表达式` 或 `|x| { 语句 }`，参数类型从上下文推断，也可以写 `|x: i32|`。和其他实参一样放在调用的括号里。需要保存闭包时用 `#fn_box`（第 13.3 节）。
+lambda 的参数后统一写 `=>`。表达式体直接给出结果，块体用 `return` 显式返回。参数类型从上下文推断，也可以写成 `|x: i32| => x + 1`。lambda 和其他实参一样放在调用的括号里。保存带捕获的闭包见第 13.3 节。
+
+```zig
+const twice: Fn(u32) u32 = |n| => n * 2;
+const increment: Fn(u32) u32 = |n| => { return n + 1; };
+const zero: Fn() u32 = || => 0;
+const fixed: Fn(u32) u32 = |_| => 7;
+
+for (items) |n| {
+    io.println($"{twice(n)}");
+}
+```
+
+`|| =>` 声明零个参数，`|_| =>` 声明一个未使用的参数。参数个数必须与函数类型相符。循环、条件、分支中的变量绑定和模糊测试输入仍用原来的竖线写法。格式化器会将紧凑的 `|n|=>n.xx` 写成 `|n| => n.xx`。旧 lambda 缺少箭头时会收到 P001 诊断，编辑器或 `basalt fix --only=P001` 可补上箭头。
 
 ### 13.1 返回边界
 
@@ -1763,7 +1776,7 @@ fn find(xs: []const i32) i32 {
 
 fn last_match(xs: []const i32) i32 {
     var last: i32 = 0;
-    each_positive(xs, |x| {
+    each_positive(xs, |x| => {
         if x > 10 {
             last = x;
             return;
@@ -1773,7 +1786,37 @@ fn last_match(xs: []const i32) i32 {
 }
 ```
 
-对 `[-2, 3, 12, 20]`，`find` 返回 12。循环直接写在函数里，匹配时就退出函数。`last_match` 返回 20。遇到 12 时，`return;` 只结束这次回调，遍历还会继续。接收者也要显式传递，例如 `html(&page, |root| { root.text("hi"); });`，字段和方法从参数访问。
+对 `[-2, 3, 12, 20]`，`find` 返回 12。循环直接写在函数里，匹配时就退出函数。`last_match` 返回 20。遇到 12 时，`return;` 只结束这次回调，遍历还会继续。接收者也要显式传递，例如 `html(&page, |root| => { root.text("hi"); });`，字段和方法从参数访问。
+
+### 多层回调怎样传回错误
+
+每层都可以返回同一个普通联合。中间层直接交给下一层，负责清理的层先保存结果、释放资源，再返回完整的联合。需要继续计算时，显式判断结果类型。
+
+```zig
+const ReadError = enum { missing, bad_digit };
+const Result = u32 | ReadError;
+
+fn with_lock(mutex: *sync.Mutex, body: Fn() Result) Result {
+    mutex.lock_raw();
+    const result = body();
+    mutex.unlock();
+    return result;
+}
+
+fn read_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
+    return with_lock(mutex, || => with_text(text, parse_digit));
+}
+
+fn next_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
+    const result = read_digit(mutex, text);
+    if result is ReadError {
+        return result;
+    }
+    return result + 1;
+}
+```
+
+这里的 `with_lock` 是示例中的函数。标准库的 `Mutex.with_lock` 接收 `Fn() void`，不传递返回值。[完整用例](../tests/cases/run/callback_results.bsl) 包含 `with_text`、`parse_digit` 和最外层的 `switch`，同时验证每条路径返回后都能重新加锁。
 
 编译器通过 `fmt.Interp` 识别插值参数。若泛型参数只出现在回调的参数类型中（例如 SIMD 的 `Fn($X, $Y) void`），每次调用按当时的实参类型检查 lambda。即使向量批次和尾部元素的宽度不同，每次调用都有独立返回边界。
 
@@ -1784,12 +1827,12 @@ fn last_match(xs: []const i32) i32 {
 ```zig
 fn count_big(tree: *Node, limit: i32) usize {
     var n: usize = 0;
-    tree.walk(|node| { if (node.value > limit) n += 1; });   // walk(self: *Node, f: Fn(*Node) void) 是普通函数
+    tree.walk(|node| => { if (node.value > limit) n += 1; });   // walk(self: *Node, f: Fn(*Node) void) 是普通函数
     return n;
 }
 
 fn adults(q: *orm.Query(User, UserCols), min_age: i32) void {
-    q.where(|u| u.age >= min_age & u.name.like("张%"));       // 第 6.1 节的表达式 DSL
+    q.where(|u| => u.age >= min_age & u.name.like("张%"));       // 第 6.1 节的表达式 DSL
 }
 ```
 
@@ -1827,9 +1870,9 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 - `Fn` 的 C 类型每种签名生成一次（用到的文件里带守卫）：`Fn(*Node) void` → `bs_fn_app_Node_ptr_void`，`Fn() void` → `bs_fn_void`；`*fn (i32, i32) i32` → `typedef int32_t (*bs_fnptr_i32_i32_i32)(int32_t, int32_t);`。光写 `fn (A) R` 不是值的类型（编译错误）。
 - lambda 里的 lambda 用到最外层函数的变量：中间每层的上下文都抓它（里层的字段从外一层的上下文拿指针，`{ .k = t2->k, .x = &x }`）；`#fn_box` 里的 lambda 抓的是 box 里拷的值（`*const`，改不了）。lambda 的参数能解构（第 3 节）。
 - 不查逃逸（不追求内存安全）；编译器只挡最明显的：带捕获的 lambda 直接返回出去、直接存进经指针的字段或全局变量（这一帧外面），报错要改用 `#fn_box`；存进局部变量（和它按值的字段）的、经局部变量转手的不管。
-- **结果类型从 lambda 推出来**（用户 2026-12-09 按建议定）：泛型函数的参数写 `f: Fn(T) $R` 时，`R` 从传进来的 lambda 的体推（`q.select(|u| .{ u.id, u.name })` 的结果是那个编译器造的结构体）；
+- **结果类型从 lambda 推出来**（用户 2026-12-09 按建议定）：泛型函数的参数写 `f: Fn(T) $R` 时，`R` 从传进来的 lambda 的体推（`q.select(|u| => .{ u.id, u.name })` 的结果是那个编译器造的结构体）；
   ORM、查询、方法链都靠它。做法（自己定的）：别的参数先推，推出 `T` 以后在调用处按 `T` 试着查一遍 lambda 的体得到 `R`（试查报的错不留，之后按 `Fn(T) R` 再正式查）；
-  只对表达式体的 lambda，块体的（`|x| { … return y; }`）不推，给变量写上 `Fn(…) R`。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。
+  只对表达式体的 lambda，块体的（`|x| => { … return y; }`）不推，给变量写上 `Fn(…) R`。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。
 - IR 要点：捕获的变量在调试器里照原名看得到：lambda 的入口给每个捕获一个放它地址的栈槽，调试信息的变量记成“在这个地址指着的地方”，看到、改到的是外层的变量本身。
   Linux（DWARF）是 `DW_OP_deref`；Windows（CodeView）记成引用 `T&` 放在那一格上（第十二批改的：deref 在 CodeView 里是 `S_DEFRANGE_REGISTER_REL_INDIR`，
   CLion 带的 LLDB 9 不认、把地址当成值；引用谁都认，调试器显示 `(int &) sum = 0x… (&sum = 1)`、变量窗口里顺着看到值）。
@@ -1841,7 +1884,7 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 
 ```zig
 fn setup(a: mem.Allocator, button: *ui.Button, label: []const u8, id: u32) anyerror!void {
-    button.on_click = #fn_box(a, [label, id] |e| log.info($"{label} #{id} at {e.x}")) catch |err| return err;
+    button.on_click = #fn_box(a, [label, id] |e| => log.info($"{label} #{id} at {e.x}")) catch |err| return err;
 }
 // 不要了：#fn_free(a, button.on_click);
 ```
@@ -1960,7 +2003,7 @@ const oldest = from u in users select u.age into max;           // ?T：没有�
 const any_admin = from u in users select u.is_admin into any;
 
 // 3) 方法链（std.core.seq）：只写查询写不了的——zip、take_while、enumerate、chain……；filter / map 接 collect 这样的写查询（S114）
-const pairs = seq.items(names).zip(seq.items(ages)).take_while(|p| p.1 < 65).collect(a) catch |err| return err;
+const pairs = seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a) catch |err| return err;
 
 // 4) 异步序列
 for await (conn.messages()) |msg| handle(msg) catch |err| return err;
@@ -2101,7 +2144,7 @@ static void geo_print_fields(geo_Point p) {
     泛型的每个实例跑一次，`#compile_error` 跑到才报、附注指到造实例的地方（库查自己的编译期实参用：`fsm.Machine` 查转移表、`ecs.World` 查组件有没有写两遍）。不收 `pub`、属性；用例 `sema/type_comptime`。
   - 块里的 `#compile_error(消息)` 跑到才报（同 Zig；块外照旧是查到就报），消息可以是块里算的字符串。
 - 不能做的：在类型函数以外造类型（第 16.2 节）、库定义的注解。
-- **并行**（第十五批原定给查询写法加 `.par()`，**改了做法**，2026-12-13 自己定的）：查询的子句要交给别的线程跑，检查器得把 `where` / `let` / `select` 改写成闭包、替它们造上下文，看代码猜不出会开几个线程、在哪里合并；改成 std 的 `tasks.parallel_reduce(pool, n, opts, init, |r, acc| { … }, |acc, part| { … })`：照 `parallel_for` 切块，每块从 `init`（单位元）起各自聚合，块里照常写查询（`acc.* += from x in xs[r.start..r.end] where … select x into sum;`），做完按块的先后合并——结果确定、收集的保序，并行在哪、怎么合并都写在调用处（std.md 第 3.1 节，用例 `run/parallel_reduce`）。
+- **并行**（第十五批原定给查询写法加 `.par()`，**改了做法**，2026-12-13 自己定的）：查询的子句要交给别的线程跑，检查器得把 `where` / `let` / `select` 改写成闭包、替它们造上下文，看代码猜不出会开几个线程、在哪里合并；改成 std 的 `tasks.parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`：照 `parallel_for` 切块，每块从 `init`（单位元）起各自聚合，块里照常写查询（`acc.* += from x in xs[r.start..r.end] where … select x into sum;`），做完按块的先后合并——结果确定、收集的保序，并行在哪、怎么合并都写在调用处（std.md 第 3.1 节，用例 `run/parallel_reduce`）。
 
 ### 16.1 编译期解析字符串 DSL
 
@@ -2360,7 +2403,7 @@ bs_res_sqlite3_ptr app_open(bs_slice_const_u8 path) {   /* [:0]const u8：ptr[le
 ```zig
 fn count_rows(db: *sqlite.sqlite3) anyerror!u32 {
     var n: u32 = 0;
-    const each: Fn(i32, ?[*]?[*:0]u8, ?[*]?[*:0]u8) i32 = |cols, vals, names| { n += 1; return 0; };
+    const each: Fn(i32, ?[*]?[*:0]u8, ?[*]?[*:0]u8) i32 = |cols, vals, names| => { n += 1; return 0; };
     if (sqlite.exec(db, "select * from t", each.call, each.ctx, null) != sqlite.OK) return error.query_failed;
     return n;
 }
@@ -2618,7 +2661,7 @@ var hits: #Atomic(u64) = 0;               // 平时用 std.core.atomic.Atomic(u6
 _ = #atomic_rmw(&hits, .add, 1, .relaxed);
 
 fn load_level(pool: *tasks.Pool, a: mem.Allocator, lv: *Level) anyerror!void {
-    return tasks.group(pool, |g| {
+    return tasks.group(pool, |g| => {
         const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;
         lv.mesh = mesh.wait() catch |err| return err;
     });
@@ -2705,7 +2748,7 @@ pub fn main() void {
 - 外层资源优先让调用方管理。临时生成器直接交给 `for`，流交给 `for await`，循环正常结束、提前退出都释放帧。手动取值时可以让标准库负责配对。
 
 ```zig
-co.with_generator(numbers(), |it| {
+co.with_generator(numbers(), |it| => {
     const first = it.next() orelse return;
     io.print($"第一个 {first}\n");
 });
@@ -2721,7 +2764,7 @@ it.deinit();
 ```zig
 async fn receive(fs: io.Io, listener: io.TcpListener) co.Task(void) {
     const conn = await listener.accept_op(fs) catch return;
-    #coro_on_close(|| { conn.close(fs); });
+    #coro_on_close(|| => { conn.close(fs); });
     var buf: [64]u8 = undefined;
     _ = await conn.read_op(fs, &buf) catch return;
 }

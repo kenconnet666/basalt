@@ -1422,14 +1422,14 @@ pub fn inline_values(an: *const Analysis, a: mem.Allocator, unit: u32, first: u3
     const stop_line = lines.line_of(stopped);
     // 用到的地方（引用表）和声明的地方（声明表：参数、const / var）；停住那一行上的声明还没执行到，不给
     var spans: List(Span) = .{};
-    const inside: Fn(Span) bool = |x| x.unit == unit and x.begin >= f.span.begin and x.end <= f.span.end and x.begin >= first and x.end <= last;
+    const inside: Fn(Span) bool = |x| => x.unit == unit and x.begin >= f.span.begin and x.end <= f.span.end and x.begin >= first and x.end <= last;
     for (an.index.refs.items) |r| {
         if ((r.kind == .local or r.kind == .param) and inside(r.use) and lines.line_of(r.use.begin) <= stop_line) spans.push(a, r.use).!;
     }
     for (an.index.decls.items) |d| {
         if ((d.kind == .local or d.kind == .param) and inside(d.name) and lines.line_of(d.name.begin) < stop_line) spans.push(a, d.name).!;
     }
-    spans.items.sort_by(|x, y| x.begin < y.begin);
+    spans.items.sort_by(|x, y| => x.begin < y.begin);
     var seen: Set(u64) = .{}; // 行 << 32 | 名字的哈希：一行上同一个名字只给一次
     for (spans.items) |sp| {
         const name = an.span_text(sp);

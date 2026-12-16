@@ -42,7 +42,7 @@ pub fn main() void {
         return;
     }
     var sum: i32 = 0;
-    blocks.each(xs[0..3], |x| {
+    blocks.each(xs[0..3], |x| => {
         sum += x;
         if (x > 100) {
             io.print("huge\n");

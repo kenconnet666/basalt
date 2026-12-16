@@ -18,10 +18,10 @@ pub fn main() void {
     io.print(" | ");
     tagged(2, "m");
     io.println("");
-    times(|| {
+    times(|| => {
         io.print("x ");
     });
     io.print("| ");
-    times(|| io.print("y "), 2);
+    times(|| => io.print("y "), 2);
     io.println("");
 }

@@ -310,7 +310,7 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
             io.println($"{path} isn't a module of the analysis");
             break :finish 1;
         };
-        const where: Fn(Span) []const u8 = |sp| if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
+        const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
         for (an.index.refs.items) |r| {
             if (r.use.unit != unit) continue;
             const b = an.position(unit, r.use.begin, .utf8);

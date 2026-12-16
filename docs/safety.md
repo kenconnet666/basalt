@@ -8,7 +8,7 @@
 12-08 定的“显式的行为、看代码能猜出转成的 C、编译快”照旧。
 ## 1. 资源的取得、使用和释放
 
-`init` 和 `deinit` 是普通方法。前者初始化，后者释放对象管理的资源。离开作用域不会自动调用 `deinit`。具体操作由类型定义，例如锁守卫释放的是持有的锁。优先用 `counter.with_lock(|count| { … });`、`io.with_open` 和 `mem.with_arena` 这样的同步回调。回调完成后库会释放借给它的资源，回调不能把借来的地址保存到外面。
+`init` 和 `deinit` 是普通方法。前者初始化，后者释放对象管理的资源。离开作用域不会自动调用 `deinit`。具体操作由类型定义，例如锁守卫释放的是持有的锁。优先用 `counter.with_lock(|count| => { … });`、`io.with_open` 和 `mem.with_arena` 这样的同步回调。回调完成后库会释放借给它的资源，回调不能把借来的地址保存到外面。
 
 ```zig
 
@@ -37,7 +37,7 @@ fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
 | 返回局部变量 / 按值传的参数的地址 | `return &x;`、`return &x.field;`、`return &arr[i];` |
 | 返回局部数组的切片 | `var buf: [64]u8 = …; return buf[0..n];` |
 | 返回含这些的值 | `return .{ .p = &x };`、`return &x as I;`（接口值借了 `x`） |
-| 返回捕获了局部变量的 lambda（`Fn`） | `return \|v\| v + x;`（捕获的是 `x` 的地址；要存下来用 `#fn_box`） |
+| 返回捕获了局部变量的 lambda（`Fn`） | `return \|v\| => v + x;`（捕获的是 `x` 的地址；要存下来用 `#fn_box`） |
 | 存进全局变量（或者全局变量的字段、元素） | `cache = &x;`、`registry.items[0] = &x;` |
 | 存进经指针参数能到的地方（调用方的内存，比这个函数活得久） | `out.* = &x;`、`self.last = buf[0..n];`、`p.next = &node;` |
 | 上面的经过一个局部变量转一手 | `const p = &x; return p;` |

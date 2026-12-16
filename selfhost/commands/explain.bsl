@@ -53,7 +53,7 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(#src().file)); // selfhost/commands/ 的上一层
         // 所有的 .bsl，不含 explain.bsl 自己（它的测试里写着不存在的编号）
-        const files = io.walk(io.blocking(), al, root, |e| !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")) catch |err| break :finish err;
+        const files = io.walk(io.blocking(), al, root, |e| => !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")) catch |err| break :finish err;
         #expect(files.len > 40) catch |err| break :finish err; // 找到了 selfhost 的源码（四十多个文件）
         var missing: u32 = 0;
         for (files) |rel| {

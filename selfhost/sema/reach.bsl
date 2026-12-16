@@ -35,7 +35,7 @@ pub fn want(w: *World, g: *hir.Function) void {
 // 查完的函数体（和它用到的、已经查过的）：用到的依赖包的函数排进各自的队列
 pub fn reach(w: *World, f: *hir.Function) void {
     var work: List(*hir.Function) = .{};
-    var walk = Walk{ .w, .visit = |g| {
+    var walk = Walk{ .w, .visit = |g| => {
         if (g.body_pending) {
             want(w, g);
         } else if (g.body != null and !w.reached.contains(g)) {
@@ -61,7 +61,7 @@ pub fn reach_globals(w: *World) void {
         if (w.reached_globals.contains(g)) continue;
         _ = w.reached_globals.put(w.a, g).!;
         if (g.init) |e| {
-            const walk = Walk{ .w, .visit = |f| reach(w, f), .globals = true, .from = g.unit };
+            const walk = Walk{ .w, .visit = |f| => reach(w, f), .globals = true, .from = g.unit };
             walk_expr(&walk, e);
         }
     }
@@ -151,7 +151,7 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
         .stmt_expr => |x| walk_block(k, x.body),
         else => {},
     }
-    hir.each_child(e, |c| walk_expr(k, c));
+    hir.each_child(e, |c| => walk_expr(k, c));
 }
 
 // ---------------------------------------------------------------- 地址逃逸（S031）
@@ -284,7 +284,7 @@ pub fn report_escapes(w: *World) void {
     if (w.escapes.items.len == 0) return;
     var live: Set(*hir.Function) = .{};
     var work: List(*hir.Function) = .{};
-    const walk = Walk{ .w, .visit = |f| {
+    const walk = Walk{ .w, .visit = |f| => {
         if (!live.contains(f)) {
             _ = live.put(w.a, f).!;
             work.push(w.a, f).!;
@@ -310,7 +310,7 @@ pub fn report_escapes(w: *World) void {
 // （它们用的写法 Vulkan 的 SPIR-V 不收：字符串常量、threadlocal、调运行时）
 pub fn gpu_live(w: *World) void {
     var work: List(*hir.Function) = .{};
-    const walk = Walk{ .w, .visit = |f| {
+    const walk = Walk{ .w, .visit = |f| => {
         if (!w.gpu_live.contains(f)) {
             _ = w.gpu_live.put(w.a, f).!;
             work.push(w.a, f).!;

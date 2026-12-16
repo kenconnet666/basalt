@@ -230,7 +230,7 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
             // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
             var an: ?*Analysis = null;
-            const release: Fn() void = || { if (an) |x| x.destroy(); };
+            const release: Fn() void = || => { if (an) |x| x.destroy(); };
             for ([_][]const u8{ "", ";" }) |suffix| {
                 probe.items.clear();
                 probe.hit = false;
@@ -287,7 +287,7 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     io.write_file(io.blocking(), path, text) catch |err| { tmp.deinit(); arena.deinit(); return err; };
     var s = Session.init(ga);
     const failed_with: ?anyerror = finish: {
-        const at: Fn([]const u8, u32) u32 = |needle, delta| text.index_of(needle).? as u32 + delta;
+        const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).? as u32 + delta;
         const fields = labels(a, completion(&s, a, path, text, at("x + ad", 0)) catch |err| break :finish err);
         #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null) catch |err| break :finish err;
         const members = labels(a, completion(&s, a, path, text, at(".re;", 3)) catch |err| break :finish err);

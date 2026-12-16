@@ -94,7 +94,7 @@ async fn point() co.Task(Point) {
 var cleaned: u32 = 0;
 
 async fn abandoned() co.Task(void) {
-    #coro_on_close(|| { cleaned += 1; });
+    #coro_on_close(|| => { cleaned += 1; });
     _ = await Signal{ .value = 0 };
 }
 

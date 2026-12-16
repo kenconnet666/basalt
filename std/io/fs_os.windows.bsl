@@ -153,7 +153,7 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     var out: collections.List(DirEntry) = .{};
-    const rollback: Fn() void = || {
+    const rollback: Fn() void = || => {
         for (out.items) |e| mem.free(a, e.name);
         out.deinit(a);
     };

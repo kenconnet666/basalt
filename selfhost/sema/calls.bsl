@@ -1085,13 +1085,13 @@ fn any_local(b: *Body, name: []const u8) ?*hir.Local {
     return null;
 }
 
-// #fn_box(a, [x, y] |e| …)：要活得比这一帧长的 lambda。列出来的值按值拷进 a 分配的上下文，上下文前面 16 个字节的头
+// #fn_box(a, [x, y] |e| => …)：要活得比这一帧长的 lambda。列出来的值按值拷进 a 分配的上下文，上下文前面 16 个字节的头
 // 记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；结果是 mem.Error!Fn(…)，
 // 要知道是哪种 Fn（变量的类型、try / catch 前面的赋值）
 pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     const s = n.span;
     if (bc.args.len != 2 or !bc.has_keep or bc.args[1].data != .lambda) {
-        rep(b, "S010", s, $"#fn_box takes an allocator and a lambda with the values it keeps: '#fn_box(a, [x, y] |e| …)'");
+        rep(b, "S010", s, $"#fn_box takes an allocator and a lambda with the values it keeps: '#fn_box(a, [x, y] |e| => …)'");
         return error_expr(b, s);
     }
     var ct: ?*Type = null;

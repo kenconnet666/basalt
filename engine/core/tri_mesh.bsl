@@ -65,7 +65,7 @@ pub const TriMesh = struct {
         const out = mem.alloc(a, f32, self.positions.items.len) catch |err| return err;
         const src = self.positions.items;
         const n = self.vertex_count();
-        const each: Fn(tasks.Range) void = |r| {
+        const each: Fn(tasks.Range) void = |r| => {
             for (r.start..r.end) |i| {
                 out[3 * i] = (src[3 * i] - origin.x) as f32;
                 out[3 * i + 1] = (src[3 * i + 1] - origin.y) as f32;

@@ -16,7 +16,7 @@
 
     var t = Tree.from_items(a, null, items);
     // 用完后调用 t.deinit(a)，提前返回也要释放。
-    const halves = t.split(a, |s| s.count <= k);   // 消耗 t：前 k 项去左边
+    const halves = t.split(a, |s| => s.count <= k);   // 消耗 t：前 k 项去左边
     t = Tree.join(a, halves.left, halves.right);
 
 定位用“停止谓词”：stop(到这一项为止的前缀摘要) 对前面的项为假、从某一项起为真（单调），落在第一个为真的项上。
@@ -87,7 +87,7 @@ pub const SumTree(T: type) = struct {
 
     // 从一串项建树：O(n)，结点尽量满且大小均匀（每个非根结点都过半）
     pub fn from_items(a: mem.Allocator, pool: ?*tasks.Pool, items: []const T.Item) Self {
-        return from_fn(a, pool, items.len, |i, out| {
+        return from_fn(a, pool, items.len, |i, out| => {
             out.* = items[i];
         });
     }
@@ -99,7 +99,7 @@ pub const SumTree(T: type) = struct {
         var level = mem.alloc(a, *Node, leaves).!;
         if (pool) |p| {
             if (leaves >= 256) {
-                tasks.parallel_for(p, leaves, .{ .min_range = 64 }, |r| build_leaves(a, count, level, make, r.start, r.end));
+                tasks.parallel_for(p, leaves, .{ .min_range = 64 }, |r| => build_leaves(a, count, level, make, r.start, r.end));
             } else {
                 build_leaves(a, count, level, make, 0, leaves);
             }

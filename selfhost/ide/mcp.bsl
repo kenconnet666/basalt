@@ -225,7 +225,7 @@ pub const Tools = struct {
             groups += 1;
             const u = &an.prog.units.items[unit];
             out.add($"== {self.shown(a, an.path_of(unit as u32))} ({how_visible(me, unit as u32, u)})");
-            decls.items.sort_by(|x, y| x.begin < y.begin);
+            decls.items.sort_by(|x, y| => x.begin < y.begin);
             for (decls.items) |d| out.add($"  {an.lines_of(d.unit).line_of(d.begin)}: {trimmed_line(an, d)}");
         }
         for (by_unit.items) |*l| l.deinit(a);
@@ -298,7 +298,7 @@ pub const Tools = struct {
             return;
         }
         const last = #min(#min(args.end_line orelse args.line, lines), args.line + 99);
-        const line_of_off: Fn(u32) i64 = |off| (an.position(o.unit, off, .utf8).line as i64) + 1;
+        const line_of_off: Fn(u32) i64 = |off| => (an.position(o.unit, off, .utf8).line as i64) + 1;
         var n = args.line;
         while (n <= last) : (n += 1) {
             out.add($"{n}: {o.lines.line_text(n as u32)}");
@@ -1114,7 +1114,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     // 直接启动 build --test 产物时没有 BASALT_LIB。这里只在能定位独立编译器时发送 explain，
     // 否则 Tools.init 保留的测试程序路径会让子进程再次运行这组测试。
     const lib = process.env_var(a, "BASALT_LIB") catch |err| { tools.deinit(); return err; };
-    const release_value: Fn() void = || { if (lib) |x| mem.free(a, x); };
+    const release_value: Fn() void = || => { if (lib) |x| mem.free(a, x); };
     var can_explain = false;
     if (lib) |x| {
         const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}") catch |err| { release_value(); tools.deinit(); return err; };

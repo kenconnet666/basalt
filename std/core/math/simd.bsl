@@ -8,7 +8,7 @@ SIMD 的辅助（std.md 第 4 节）：运行时查 CPU 特性、非规格化浮
   aarch64（基线 armv8-a，NEON 都有）的名字同 LLVM 的函数多版本（aes、sha2、crc、lse、dotprod、sve……）；构建时 --cpu= 选档（syntax.md 第 6.2 节）
 - set_flush_denormals 是按线程的（x86 的 MXCSR、aarch64 的 FPCR）：std 的线程起来时按 thread.spawn 的 .flush_denormals 设（默认关，不看创建它的线程）
 - 语言的 #min / #max 取不是 NaN 的那个、-0.0 算比 +0.0 小（llvm.minimumnum）；要 NaN 传下去的用 minimum / maximum
-- simd.each(N, xs, ys, |x, y| { … })：按 N 个一批切循环（同 Mojo 的 vectorize），回调特化两次——一遍 x、y 是
+- simd.each(N, xs, ys, |x, y| => { … })：按 N 个一批切循环（同 Mojo 的 vectorize），回调特化两次——一遍 x、y 是
   *#Vector(N, T)，尾部一遍是 *#Vector(1, T)（一个一个；块里照样能用 #reduce_add 这些按向量的内建，标量自动广播）；
   ys 那边改了的写回去，xs 只读。语言为它加了“每次贴时按实参定类型”的块参数（Fn($X, $Y) void，syntax.md 第 13.1 节）
 *//
@@ -55,7 +55,7 @@ pub fn maximum(a: $T, b: T) T {
 按向量宽度切循环：先 N 个一批，尾部一个一个；块的 x 指着读出来的一批（只读），y 指着 ys 的那一批（改了写回去）。
 两个切片要一样长（debug 档查）。
 
-    simd.each(8, xs, ys, |x, y| {
+    simd.each(8, xs, ys, |x, y| => {
         y.* = x.* * a + y.*;          // a 是标量：自动广播
     });
 *//

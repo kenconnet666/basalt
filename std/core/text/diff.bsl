@@ -388,7 +388,7 @@ const Interned = struct { a: List(u32), b: List(u32) };
 fn intern(a: mem.Allocator, x: []const u8, y: []const u8, lx: []const usize, ly: []const usize) mem.Error!Interned {
     var ids: HashMap([]const u8, u32) = .{};
     var out = Interned{ .a = .{}, .b = .{} };
-    const rollback: Fn() void = || {
+    const rollback: Fn() void = || => {
         out.a.deinit(a);
         out.b.deinit(a);
     };

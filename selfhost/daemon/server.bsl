@@ -41,7 +41,7 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
     };
     // LLVM 载上留着：之后每个构建打开它只加引用计数（载 libLLVM、libclang-cpp 的那一下只付一次）
     var llvm_lib = emit.Llvm.open(a) catch null;
-    const release_value: Fn() void = || { if (llvm_lib) |*x| x.deinit(); };
+    const release_value: Fn() void = || => { if (llvm_lib) |*x| x.deinit(); };
     const outcome: u8 = finish: {
         // 源文件的内容按大小和修改时间缓存：没变的不再开文件（和进程一样长）
         const files = mem.create(a, io.FileCache) catch break :finish 1;

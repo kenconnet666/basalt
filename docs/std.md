@@ -146,7 +146,7 @@ std_thread_Thread_deinit(&t);        /* 等待线程退出 */
 
 ### 2.2 锁 `std.thread.sync`
 
-锁按用途分四族，默认值 `.{ }` 表示未上锁。用 `mutex.with_lock(|| { … });` 限定临界区，正常返回和提前返回都由库解锁。需要手动控制时，`lock()` 返回的守卫用 `guard.deinit()` 释放。
+锁按用途分四族，默认值 `.{ }` 表示未上锁。用 `mutex.with_lock(|| => { … });` 限定临界区，正常返回和提前返回都由库解锁。需要手动控制时，`lock()` 返回的守卫用 `guard.deinit()` 释放。
 慢路径都建在 `WaitOnAddress`（Windows，能等 1 / 2 / 4 / 8 字节）和 futex（Linux，只认 4 字节）上，不用 `SRWLOCK` 和 `pthread_mutex`：
 它们不保证偏向、不能放 1 字节、也接不上我们的调试检查和 Tracy。
 
@@ -179,7 +179,7 @@ var cache: sync.RwLocked(HashMap(u64, Mesh)) = .{};            // 带数据的�
 
 fn find(id: u64) ?Mesh {
     var found: ?Mesh = null;
-    cache.with_read(|table| { found = table.get(id); });
+    cache.with_read(|table| => { found = table.get(id); });
     return found;
 }
 
@@ -311,7 +311,7 @@ return result;
 fn render(pool: *tasks.Pool) anyerror!void {
 
 // 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
-tasks.group(pool, |g| {
+tasks.group(pool, |g| => {
     const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;     // 函数 + 参数元组，参数拷进组里
     const tex  = g.spawn(load_texture, .{ a, "level.png" }) catch |err| return err;
     lv.mesh = mesh.wait() catch |err| return err;
@@ -319,7 +319,7 @@ tasks.group(pool, |g| {
 }) catch |err| return err;
 
 // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
-tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| {
+tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| => {
     for (r.start..r.end) |i| pixels[i] = shade(i);
 }) catch |err| return err;
 }
@@ -335,7 +335,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
 - `group` 接收 `Fn(*Group) anyerror!void`。回调中的 `catch |err| return err` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
-- `parallel_reduce(pool, n, opts, init, |r, acc| { … }, |acc, part| { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
+- `parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
 - 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
 
@@ -511,7 +511,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 ```zig
 async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
     const conn = await listener.accept_op(fs) catch return;
-    #coro_on_close(|| { conn.close(fs); });
+    #coro_on_close(|| => { conn.close(fs); });
     var buf: [4096]u8 = undefined;
     const n = await conn.read_op(fs, &buf) catch return;
     await conn.write_all_op(fs, buf[0..n]) catch return;
@@ -521,7 +521,7 @@ async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
 监听器由外层管理，连接只归该任务。接收失败时没有要关闭的连接。成功取得连接后，关闭动作跨越读取和写入两个挂起点。阻塞版和事件版的完整例子见 [任务 IO](../tests/cases/run/tasks_io.bsl)。
 
 - **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，每层负责自己的资源。
-- **超时**：`io.group(.{ .timeout = .seconds(5) }) |g| { … }`（整组的截止时间），或者单个操作 `io.with_timeout(.seconds(5), fetch, .{ … })`。
+- **超时**：`io.group(.{ .timeout = .seconds(5) }, |g| => { … })`（整组的截止时间），或者单个操作 `io.with_timeout(.seconds(5), fetch, .{ … })`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节）。`Writer.flush()`
   把缓冲着的一路推到底（默认什么都不做；`BufferedWriter` 写给里面的再让里面的 flush；标准输出经 C 的 stdio，接到管道、文件时
   整块缓冲，flush 调 `fflush`）：交互的协议每条消息写完要 flush（`jsonrpc.framing.write` 自己做了），不然对面一直等。
@@ -575,7 +575,7 @@ async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
 
 ```zig
 // 按向量宽度分批，尾部逐个处理。回调按每批实际的参数类型特化。
-simd.each(8, xs, ys, |x, y| {
+simd.each(8, xs, ys, |x, y| => {
     y.* = x.* * a + y.*;
 });
 ```
@@ -657,7 +657,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
 - **`std.core.fsm`**（`collections/fsm.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：状态、事件是两个枚举，转移表是类型构造器的编译期实参，在类型里的 `comptime` 块里查（同一个状态同一个事件两条、两个父状态、父状态成环是编译错误，报在造实例的地方），查好是一张 `[状态][事件]` 的表：`fire(e)` 查一次表（不合法是 `error.invalid_transition`、状态不变），`can(e)`、`next_of(s, e)`，`next(s, e)` 两个都是编译期的、不合法是编译错误。层次状态机：子状态没写的事件交给父状态（算表时就继承好，运行时不往上找），转到复合状态时落到它第一个写的子状态，当前状态总是叶子，`is_in(s)` 问在不在某个复合状态里；`fire_with(e, &h)` 按 UML 的顺序调 `h.exit(s)` / `h.enter(s)`（往上退到和目标共同的祖先、换状态、往下进到目标；自己转到自己是退出再进入；没写哪个方法就不调，`#has_method`）。
 - **`std.core.ecs`**（`collections/ecs.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：`ecs.World(.{ Position, Velocity, Health })`——组件的种类是类型构造器的编译期实参（一个类型的元组，写了两遍是编译错误），每种组件一个稀疏集合（密的组件数组 + 实体下标到位置的表，同 EnTT）；实体是下标加代数（`despawn` 以后下标重用、代数加一，旧的句柄 `alive()` 是 `false`）；`spawn(a, .{ 组件… })`、`add` / `remove` / `get` / `has` / `count`；查询是编译期展开的循环：`for (w.query(.{ *Position, Velocity })) |.{ p, v }| p.x += v.dx;`——一行是和查询一样样子的元组（`*C` 给指针、`C` 给拷贝、`ecs.Entity` 给句柄），开始时挑查的几种里最少的那列走、别的按表查有没有，`query_without(q, .{ Frozen })` 排除；用了不是这个 World 的组件是编译错误。遍历时别增删正在查的那几种组件（删一个会把最后一个挪过来）；只给一个线程用。
-- **`std.core.ui_state`**（`collections/ui_state.bsl`；第十六批，用户 2026-12-12 定做成库、不加语法，样子自己定的）：立即模式的界面每帧把画的代码重新跑一遍，控件的状态和算过的东西按“调用处 + 压着的 id”存在 `Store` 里：`state(a, T, init)` 给 `*T`（第一次是 `init`、之后是上一帧留下的，指针跨帧不变），`memo(a, deps, || f(x))` 在 `deps` 的 `#hash` 变了（或者第一次）才调 `f`，结果按值存；键是 `#src()` 当默认参数拿到的调用处（文件、行、函数）和 id 栈顶混起来，循环里同一行调几次先 `push_id(a, i)`（或者 `id(a, i) || { … }`），同 egui 的 `push_id`；`begin` / `end` 包一帧，这一帧没用到的在 `end` 时放掉；同一个键换了类型时放掉旧的重建。界面库本身照旧以后再做（用户定：先语言和标准库）；用户 2026-12-13 定：`ui_state`、`ecs`、`fsm` 只是基础的数据类型，完整的界面组合、ECS 框架以后在独立的仓库做。
+- **`std.core.ui_state`**（`collections/ui_state.bsl`；第十六批，用户 2026-12-12 定做成库、不加语法，样子自己定的）：立即模式的界面每帧把画的代码重新跑一遍，控件的状态和算过的东西按“调用处 + 压着的 id”存在 `Store` 里：`state(a, T, init)` 给 `*T`（第一次是 `init`、之后是上一帧留下的，指针跨帧不变），`memo(a, deps, || => f(x))` 在 `deps` 的 `#hash` 变了（或者第一次）才调 `f`，结果按值存；键是 `#src()` 当默认参数拿到的调用处（文件、行、函数）和 id 栈顶混起来，循环里同一行调几次先 `push_id(a, i)`（或者 `id(a, i, || => { … })`），同 egui 的 `push_id`；`begin` / `end` 包一帧，这一帧没用到的在 `end` 时放掉；同一个键换了类型时放掉旧的重建。界面库本身照旧以后再做（用户定：先语言和标准库）；用户 2026-12-13 定：`ui_state`、`ecs`、`fsm` 只是基础的数据类型，完整的界面组合、ECS 框架以后在独立的仓库做。
 - **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.words(s)`（词边界，UAX #29；`is_word` 筛出词）、
   `text.line_breaks(s)`（能换行的地方和必须换行的，UAX #14 的默认规则，不分配：往前的上下文记在状态里、往后最多看两个单位；`line_breaks_with(s, .{ .cj_loose = true, .keep_hangul = true })` 按语言定制：小假名前面能断（CSS 的 line-break: loose）、韩文只在空格断（word-break: keep-all））、`text.width(s)`（终端显示宽度）、大小写（完整的映射、词尾的 Σ；
   土耳其语 / 阿塞拜疆语的 `to_lower_turkic` / `to_upper_turkic`，立陶宛语的没做）、规范化（`.nfc` / `.nfd` / `.nfkc` / `.nfkd`；兼容分解的表只留和规范分解不一样的 3849 条）。

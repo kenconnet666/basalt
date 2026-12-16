@@ -274,7 +274,7 @@ pub fn resolve(c: *Checker, s: *Symbol) void {
 fn resolve_symbol(c: *Checker, s: *Symbol) void {
     // 最外层的声明解析完（它的状态已经是 done）再解析排着的类型：先写在这里，最后才跑
     c.w.resolve_depth += 1;
-    const release_value: Fn() void = || {
+    const release_value: Fn() void = || => {
         c.w.resolve_depth -= 1;
         if (c.w.resolve_depth == 0) settle_pending(c.w);
     };

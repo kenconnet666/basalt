@@ -90,8 +90,8 @@ pub fn main() void {
     io.print($" | {w}x{height} at ({x},{y})");
     const pts = [_]Vec2{ .{ .x = 7, .y = 9 }, .{ .x = 3, .y = 4 } };
     if (find(&pts, 7)) |.{ .x = px, .y = py }| io.print($" | {px} {py}");
-    io.print($" | {apply(pts[1], |.{ .x = a, .y = b }| a + b + 4)}");
-    each_pair(pts[1..], |.{ .x = a, .y = b }| {
+    io.print($" | {apply(pts[1], |.{ .x = a, .y = b }| => a + b + 4)}");
+    each_pair(pts[1..], |.{ .x = a, .y = b }| => {
         io.print($" | {a}-{b}");
     });
     io.println("");

@@ -25,22 +25,22 @@ pub fn main() anyerror!void {
 
     var scale = dev.kernel(spv, "scale_add") catch |err| { out.deinit(); src.deinit(); dev.deinit(); return err; };
     scale.dispatch(.{ out, src }, groups) catch |err| { scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
-    report("scale_add", out.items, |i| (i as f32) * 2 + 1);
+    report("scale_add", out.items, |i| => (i as f32) * 2 + 1);
 
     // 同一个 .spv 的另一个入口：组内倒过来（共享内存、屏障）
     var rev = dev.kernel(spv, "reverse_tiles") catch |err| { scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
     rev.dispatch(.{ out, src }, groups) catch |err| { rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
-    report("reverse_tiles", out.items, |i| ((i / 64) * 64 + 63 - i % 64) as f32);
+    report("reverse_tiles", out.items, |i| => ((i / 64) * 64 + 63 - i % 64) as f32);
 
     // 再下发一次：管线照用，输入改了结果跟着变（元组里放缓冲的指针也行）
     for (src.items) |*x| x.* += 1;
     scale.dispatch(.{ &out, &src }, groups) catch |err| { rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
-    report("again", out.items, |i| (i as f32 + 1) * 2 + 1);
+    report("again", out.items, |i| => (i as f32 + 1) * 2 + 1);
 
     // 数参数经 push constant：out = 3 * src + out，只算前 200 个（后面的不动）
     var axpy = dev.kernel(spv, "axpy") catch |err| { rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
     axpy.dispatch(.{ out, src, 3.0 as f32, 200 as u32 }, groups) catch |err| { axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
-    report("axpy", out.items, |i| if (i < 200) (i as f32 + 1) * 5 + 1 else (i as f32 + 1) * 2 + 1);
+    report("axpy", out.items, |i| => if (i < 200) (i as f32 + 1) * 5 + 1 else (i as f32 + 1) * 2 + 1);
 
     // 结构体元素：粒子按速度挪一步（宿主和计算核两边的 Particle 都是 std430）
     var ps = dev.buffer(Particle, n) catch |err| { axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };

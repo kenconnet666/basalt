@@ -270,7 +270,7 @@ pub const Tree = SumTree(ChunkTraits);
 
 fn build(a: mem.Allocator, pool: ?*tasks.Pool, s: []const u8) Tree {
     const n = piece_count(s.len);
-    return Tree.from_fn(a, pool, n, |k, out| {
+    return Tree.from_fn(a, pool, n, |k, out| => {
         out.* = Chunk.make(s[piece_cut(s, n, k)..piece_cut(s, n, k + 1)]);
     });
 }
@@ -375,7 +375,7 @@ pub const Rope = struct {
         var r = Located{};
         const n = self.size();
         const offset = #min(offset_in, n);
-        const c = self.tree.seek(|s| s.bytes > offset or s.bytes == n, &r.before);
+        const c = self.tree.seek(|s| => s.bytes > offset or s.bytes == n, &r.before);
         if (c.valid()) r.chunk = c.item();
         return r;
     }
@@ -392,7 +392,7 @@ pub const Rope = struct {
         if (row == 0) return 0;
         if (row > self.summary().lines.row) return self.size();
         var before = TextSummary{};
-        const c = self.tree.seek(|s| s.lines.row >= row, &before);
+        const c = self.tree.seek(|s| => s.lines.row >= row, &before);
         return before.bytes + nth_set(c.item().newlines, (row - before.lines.row - 1) as usize) + 1;
     }
 
@@ -426,7 +426,7 @@ pub const Rope = struct {
         if (utf16 == 0) return 0;
         if (utf16 >= self.summary().utf16) return self.size();
         var before = TextSummary{};
-        const c = self.tree.seek(|s| s.utf16 >= utf16, &before);
+        const c = self.tree.seek(|s| => s.utf16 >= utf16, &before);
         const ch = c.item();
         const p = nth_set(ch.utf16, utf16 - before.utf16 - 1); // 第 utf16 个码元落在的字节
         const next = ch.chars & ~below(p + 1); // 它之后的第一个字符起点
@@ -487,7 +487,7 @@ pub const Rope = struct {
         if (start >= end) return;
         out.ensure_capacity(a, out.len() + (end - start)).!;
         var before = TextSummary{};
-        var c = self.tree.seek(|s| s.bytes > start, &before);
+        var c = self.tree.seek(|s| => s.bytes > start, &before);
         var pos = before.bytes;
         while (c.valid() and pos < end) : (c.next()) {
             const v = c.item().view();
@@ -569,9 +569,9 @@ pub const Rope = struct {
         var tail = Rope.from_text(a, null, cb.text[0 .. end - b0]);
         if (b0 > a_end) { // 中间的整块直接共享
             var t = self.tree.clone();
-            var h1 = t.split(a, |s| s.bytes <= a_end);
+            var h1 = t.split(a, |s| => s.bytes <= a_end);
             h1.left.deinit(a);
-            var h2 = h1.right.split(a, |s| s.bytes <= b0 - a_end);
+            var h2 = h1.right.split(a, |s| => s.bytes <= b0 - a_end);
             h2.right.deinit(a);
             var mid = Rope{ .tree = h2.left };
             out.append(a, &mid);
@@ -654,7 +654,7 @@ pub const Rope = struct {
         if (n <= ChunkTraits.leaf_capacity) {
             var pieces: [ChunkTraits.leaf_capacity]Chunk = undefined;
             for (0..n) |k| pieces[k] = Chunk.make(s[piece_cut(s, n, k)..piece_cut(s, n, k + 1)]);
-            const done = self.tree.replace_in_leaf(a, |e| e.bytes > first, |before, items| {
+            const done = self.tree.replace_in_leaf(a, |e| => e.bytes > first, |before, items| => {
                 var pos = before.bytes;
                 var i: usize = 0;
                 while (i < items.len and pos < first) : (i += 1) pos += items[i].len;
@@ -667,8 +667,8 @@ pub const Rope = struct {
             if (done) return;
         }
         // 一般情况：切成三段，换掉中间
-        var h1 = self.tree.split(a, |e| e.bytes <= first);
-        var h2 = h1.right.split(a, |e| e.bytes <= last - first);
+        var h1 = self.tree.split(a, |e| => e.bytes <= first);
+        var h2 = h1.right.split(a, |e| => e.bytes <= last - first);
         h2.left.deinit(a);
         self.tree = Tree.join(a, Tree.join(a, h1.left, build(a, null, s)), h2.right);
     }
@@ -696,7 +696,7 @@ pub const Rope = struct {
 
     // 结构和块都合规（测试用）：位图和照文字重算的一样、块不空、不止一块时都不小于 min_chunk
     pub fn check(self: *const Rope) bool {
-        if (!self.tree.check(|x, y| x.* == y.*)) return false;
+        if (!self.tree.check(|x, y| => x.* == y.*)) return false;
         var n: usize = 0;
         var small: usize = 0;
         var c = self.tree.first();
@@ -762,7 +762,7 @@ pub const Chunks = struct {
         const n = self.tree.summary().bytes;
         const offset = #min(offset_in, n);
         var before = TextSummary{};
-        self.cursor = self.tree.seek(|s| s.bytes > offset or s.bytes == n, &before);
+        self.cursor = self.tree.seek(|s| => s.bytes > offset or s.bytes == n, &before);
         self.start = before.bytes;
     }
 

@@ -67,8 +67,8 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 
 - **种子**（自己定的，2026-12-12 删掉 C++ 版以后）：basalt 要拿 basalt 编。种子是上一版编好的 basalt（和它旁边的库），放在工具链的目录里
   （Windows `%LOCALAPPDATA%\basalt\toolchain\seed`，Linux `~/.local/share/basalt/toolchain/seed`），本机的构建和 CI 的工作树共用。
+  [第一级适配](../tools/seed_stage.cmake)分别探测旧关键字和 lambda 箭头，仅在构建目录准备旧种子能解析的输入。第二级直接编译仓库源码。
   `build.ps1` / `build.sh` 设 `BASALT_HOME` 指到仓库（种子用仓库的运行时和 std），种子编出第一级，第一级再编自己出最终的 `basalt`——编得出来、能编自己才算数。
-  `tools/seed_stage.cmake` 先检查种子是否还将 `inline` 识别为关键字。旧种子仅读取构建目录里的兼容副本，新种子和第二级直接编译仓库源码。
   （按内容的缓存键里有编译器自己的大小和修改时间，第二遍不会拿第一遍的目标文件凑数）。
   **发布的种子在 GitHub Releases**（用户 2026-12-12 定，标签 `seed-日期`），版本和每个平台的包的 SHA-256 记在 `tools/seed.txt`：构建脚本没有种子时
   按它下载、核对、换上（新机器、GitHub 的 CI）；`tools\seed.ps1 -Download` / `tools/seed.sh --download` 也能手动下。

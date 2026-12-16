@@ -912,7 +912,7 @@ const Parser = struct {
             if (k == .kw_catch) { // e catch b / e catch |err| b
                 const op_span = self.cur_span();
                 _ = self.advance();
-                const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
+                const cap: ?*Capture = if (self.starts_capture()) self.capture() else null;
                 const rhs = self.binary(prec + 1, flags);
                 lhs = self.make(self.since(start), .{ .catch_expr = .{ .lhs, .rhs, .capture = cap, .op_span } });
                 continue;
@@ -983,7 +983,7 @@ const Parser = struct {
         return lhs;
     }
 
-    // 类型：*T、[*]T、[]T、[N]T、?T、!T，或者名字 / 成员路径
+    // 类型：*T、[*]T、[]T、[N]T、?T，或者名字 / 成员路径
     fn type_expr(self: *Parser) *Node {
         if (self.is_ident("Fn") and self.peek(1) == .l_paren) return self.fn_type(true); // Fn(A, B) R
         switch (self.cur()) {
@@ -1017,10 +1017,34 @@ const Parser = struct {
         return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure } });
     }
 
-    // |a, b: i32, .{ .x, .y }| 表达式 / |x| { 语句 } / || …
+    // 分支开头既可捕获也可直接给一个回调。只看同一层的结束竖线，不吃掉任何记号。
+    fn starts_capture(self: *const Parser) bool {
+        if (self.cur() != .pipe) return false;
+        var depth: i32 = 0;
+        var i = self.pos + 1;
+        while (i < self.t.len) : (i += 1) {
+            const k = self.t[i].kind;
+            if (depth == 0) {
+                if (k == .pipe) return i + 1 >= self.t.len or self.t[i + 1].kind != .fat_arrow;
+                if (k == .semicolon or k == .eof or k == .fat_arrow) break;
+            }
+            depth += bracket_delta(k);
+            if (depth < 0) break;
+        }
+        return true;
+    }
+
+    // lambda 在参数后统一写箭头，循环和条件里的捕获没有箭头。
     fn lambda(self: *Parser) *Node {
         const start = self.pos;
         const lparams = self.lambda_params();
+        if (!self.accept(.fat_arrow) and !self.silenced) {
+            // 在参数末尾补上箭头，继续分析原函数体，供编辑器和 basalt fix 批量迁移。
+            const at = self.t[self.pos - 1].end;
+            self.report(self.cur_span(), mem.dupe(self.diags.a, u8, "expected '=>' after lambda parameters").!);
+            const text = if (at == self.cur_span().begin) " => " else " =>";
+            self.diags.list.items[^1].fix = Fix{ .title = "add '=>' after lambda parameters", .begin = at, .end = at, .text };
+        }
         const body = if (self.cur() == .l_brace) self.block("") else self.expr(0);
         return self.make(self.since(start), .{ .lambda = .{ .params = lparams, .body } });
     }
@@ -1099,7 +1123,7 @@ const Parser = struct {
         }
     }
 
-    // #fn_box(分配器, [x, y] |e| …)：第二个实参前面是捕获的列表
+    // #fn_box(分配器, [x, y] |e| => …)：第二个实参前面是捕获的列表
     fn fn_box_call(self: *Parser, start: usize, name: []const u8) *Node {
         _ = self.advance(); // (
         var call_args: List(*Node) = .{};
@@ -1229,7 +1253,7 @@ const Parser = struct {
                     e = self.make(from.to(self.span_of(self.pos - 1)), .{ .call = .{ .callee = e, .args = call_list } });
                     if (flags & no_init == 0 and !self.newline_before() and
                         (self.is_ident("do") or (self.cur() == .l_brace and !self.init_brace_ahead()))) {
-                            self.error_at(self.cur_span(), "pass the callback inside parentheses, e.g. 'f(|x| { ... })'; a lambda returns to its caller");
+                            self.error_at(self.cur_span(), "pass the callback inside parentheses, e.g. 'f(|x| => { ... })'; a lambda returns to its caller");
                         }
                 },
                 .l_brace => {
@@ -1277,12 +1301,12 @@ const Parser = struct {
         const start = self.pos;
         _ = self.advance(); // if
         const cond = self.condition();
-        const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
+        const cap: ?*Capture = if (self.starts_capture()) self.capture() else null;
         const then = self.branch();
         var otherwise: ?*Node = null;
         var else_cap: ?*Capture = null;
         if (self.accept(.kw_else)) {
-            if (self.cur() == .pipe) else_cap = self.capture();
+            if (self.starts_capture()) else_cap = self.capture();
             otherwise = if (self.cur() == .kw_if) self.if_expr() else self.branch();
         }
         return self.make(self.since(start), .{ .if_expr = .{ .cond, .then, .otherwise, .capture = cap, .else_capture = else_cap } });
@@ -1291,7 +1315,7 @@ const Parser = struct {
     fn while_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // while
         const cond = self.condition();
-        const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
+        const cap: ?*Capture = if (self.starts_capture()) self.capture() else null;
         var cont: ?*Node = null;
         if (self.accept(.colon)) {
             _ = self.expect(.l_paren);
@@ -1966,7 +1990,7 @@ const Parser = struct {
                 self.recover_stmt();
                 continue;
             }
-            if (pr.captures.len == 0 and self.accept(.pipe)) {
+            if (pr.captures.len == 0 and self.starts_capture() and self.accept(.pipe)) {
                 var caps: List(Capture) = .{};
                 while (self.cur() != .pipe and self.cur() != .eof) {
                     var c = Capture{};

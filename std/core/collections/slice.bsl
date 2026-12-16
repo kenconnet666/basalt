@@ -185,7 +185,7 @@ pub fn sort_stable(xs: []$T, a: mem.Allocator, less: *fn (*const T, *const T) bo
 // 比较是类型参数：按 < 的和按函数的各生成一份，内联得进去
 
 // 自然的先后（sort / is_sorted / binary_search / min / max 共用）：数按大小；字符串（字节的切片）按字节的字典序，同 mem.less
-// （2026-12-13 加的：以前字符串要写 sort_by(|x, y| mem.less(x.*, y.*))）
+// （2026-12-13 加的：以前字符串要写 sort_by(|x, y| => mem.less(x.*, y.*))）
 fn before(x: $T, y: T) bool {
     if (#type_kind(T) == .slice) {
         if (#elem(T) != u8) #compile_error("ordering slices of slices only knows strings ([]const u8); use the *_by form");

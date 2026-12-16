@@ -19,6 +19,24 @@ class BasaltLexerTest {
     }
 
     @Test
+    fun `紧凑 lambda 的箭头与按位或赋值`() {
+        assertEquals(
+            """
+            OPERATOR '|'
+            IDENTIFIER 'n'
+            OPERATOR '|'
+            OPERATOR '=>'
+            IDENTIFIER 'n'
+            OPERATOR '||'
+            OPERATOR '=>'
+            NUMBER '1'
+            OPERATOR '|='
+            """.trimIndent(),
+            dump(BasaltLexer(), "|n|=>n ||=>1 |="),
+        )
+    }
+
+    @Test
     fun `声明、调用、类型名、枚举字面量和字段`() {
         assertEquals(
             """

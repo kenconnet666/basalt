@@ -294,7 +294,7 @@ pub const Evented = struct {
     等 futex（Group.wait）、等另一个线程、等子进程的不算
     *//
     pub fn cancel(self: *Evented, unit: *anyopaque) void {
-        sched.cancel(EvOp, unit, |e| self.cancel_wait(e));
+        sched.cancel(EvOp, unit, |e| => self.cancel_wait(e));
     }
 
     // 撤掉正在等的：在睡的作废计时器、马上叫醒；在等系统的撤掉那个操作
@@ -390,12 +390,12 @@ pub const Evented = struct {
         e.frame = null;
         e.task = null;
         e.pooled = false;
-        return sched.submit(EvOp, e, if (self.on_loop()) self.cur_task else null, |x| self.start(x), |x| self.wait_here(x));
+        return sched.submit(EvOp, e, if (self.on_loop()) self.cur_task else null, |x| => self.start(x), |x| => self.wait_here(x));
     }
 
     // 在调用的地方等完：在这个循环的有栈协程里让出；在循环跑的任务里是错（会卡住整个循环）；别处阻塞地做
     fn wait_here(self: *Evented, e: *EvOp) void {
-        if (sched.park(EvOp, e, self.me(), |x| self.start(x))) return;
+        if (sched.park(EvOp, e, self.me(), |x| => self.start(x))) return;
         const op = e.op;
         if (self.on_loop() and self.cur_task != null) #panic("io.Evented: a task running on the event loop waited with a blocking call (it would stall the loop); await the _op version");
         const h: i64 = switch (op.req) {

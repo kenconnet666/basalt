@@ -23,7 +23,7 @@ pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
     var arena = mem.Arena.init(a);
     const outcome: ?[][]const u8 = finish: {
         const al = arena.allocator();
-        const bad: Fn([]const u8) void = |why| {
+        const bad: Fn([]const u8) void = |why| => {
             io.eprintln($"error: {io.path.display(al, file).!}: {why}");
         };
         const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {

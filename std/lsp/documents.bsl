@@ -246,7 +246,7 @@ pub const Documents = struct {
         var g = self.lock.lock(self.fs);
         const out = mem.alloc(a, []u8, self.map.len()) catch |err| { g.deinit(); return err; };
         var n: usize = 0;
-        const rollback: Fn() void = || {
+        const rollback: Fn() void = || => {
             for (out[0..n]) |u| mem.free(a, u);
             mem.free(a, out);
         };

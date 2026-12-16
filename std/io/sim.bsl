@@ -485,7 +485,7 @@ pub const SimIo = struct {
             if (!n.is_dir) { mem.free(self.a, key); return error.not_dir; };
         }
         var out: List(DirEntry) = .{};
-        const rollback: Fn() void = || {
+        const rollback: Fn() void = || => {
             for (out.items) |d| mem.free(a, d.name);
             out.deinit(a);
         };
@@ -500,7 +500,7 @@ pub const SimIo = struct {
                     break :finish error.out_of_memory;
                 };
             }
-            out.items.sort_by(|x, y| mem.less(x.name, y.name));
+            out.items.sort_by(|x, y| => mem.less(x.name, y.name));
             break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
         };
         if (outcome) |_| {} else |_| { rollback(); }
@@ -566,7 +566,7 @@ pub const SimIo = struct {
     }
 
     pub fn cancel(self: *SimIo, unit: *anyopaque) void {
-        sched.cancel(SimOp, unit, |e| self.cancel_wait(e));
+        sched.cancel(SimOp, unit, |e| => self.cancel_wait(e));
     }
 
     // 在睡的作废计时器、马上叫醒（等 futex 的不响应取消）
@@ -635,12 +635,12 @@ pub const SimIo = struct {
     pub fn submit(self: *SimIo, op: *Op) bool {
         const e = sim_op(op);
         e.* = .{ .op, .fiber = null, .frame = null, .task = null, .timer = false, .seq = 0 };
-        return sched.submit(SimOp, e, if (self.on_sim()) self.cur_task else null, |x| self.start(x), |x| self.wait_here(x));
+        return sched.submit(SimOp, e, if (self.on_sim()) self.cur_task else null, |x| => self.start(x), |x| => self.wait_here(x));
     }
 
     // 在模拟的有栈协程里让出；别的线程上（不在模拟里）照阻塞版做
     fn wait_here(self: *SimIo, e: *SimOp) void {
-        if (sched.park(SimOp, e, self.me(), |x| self.start(x))) return;
+        if (sched.park(SimOp, e, self.me(), |x| => self.start(x))) return;
         const op = e.op;
         if (self.on_sim() and self.cur_task != null) #panic("io.SimIo: a task waited with a blocking call; await the _op version");
         op.res = do_blocking(op.req);

@@ -54,17 +54,17 @@ fn allocations() anyerror!void {
     var state = Budget{ .available = 0 };
     const a = &state as mem.Allocator;
     var count: u32 = 0;
-    mem.with_buffer(a, u8, 8, |_| { count += 1; }) catch {};
+    mem.with_buffer(a, u8, 8, |_| => { count += 1; }) catch {};
     if count != 0 {
         return error.callback_on_failure;
     }
     state.available = 2;
-    mem.with_buffer(a, u8, 8, |bytes| {
+    mem.with_buffer(a, u8, 8, |bytes| => {
         bytes[0] = 5;
         count += bytes[0];
         return;
     }) catch |err| return err;
-    mem.with_arena(a, |tmp| {
+    mem.with_arena(a, |tmp| => {
         const items = mem.alloc(tmp, u32, 2) catch return;
         items[0] = 3;
         count += items[0];
@@ -77,12 +77,12 @@ fn allocations() anyerror!void {
 fn files(sim: *io.SimIo) anyerror!void {
     const fs = sim.io();
     var visits: u32 = 0;
-    io.with_open(fs, "missing", .{}, |_| { visits += 1; }) catch {};
+    io.with_open(fs, "missing", .{}, |_| => { visits += 1; }) catch {};
     if visits != 0 {
         return error.missing;
     }
     io.write_file(fs, "item", "abc") catch |err| return err;
-    const failed = io.with_open(fs, "item", .{}, |_| {
+    const failed = io.with_open(fs, "item", .{}, |_| => {
         visits += 1;
         return error.read_failed;
     });
@@ -91,7 +91,7 @@ fn files(sim: *io.SimIo) anyerror!void {
             return err;
         }
     }
-    io.with_open(fs, "item", .{}, |_| {
+    io.with_open(fs, "item", .{}, |_| => {
         visits += 1;
         return;
     }) catch |err| return err;

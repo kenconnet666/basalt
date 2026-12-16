@@ -185,7 +185,7 @@ pub const Client = struct {
             }
         }
         const resp = self.connect(url, https, opts) catch |err| return err;
-        const rollback: Fn() void = || {
+        const rollback: Fn() void = || => {
             resp.pool = null; // 没成：正文还没准备好，不能放回池里
             resp.deinit();
         };
@@ -557,7 +557,7 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     var c = Client{ .io = fs, .a };
     var quit_url: [64]u8 = undefined;
     const quit = fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit") catch |err| { l.close(fs); return err; };
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         if (c.fetch(quit, .{})) |r| r.deinit() else |_| {}
     };
     var ub: [64]u8 = undefined;
@@ -606,7 +606,7 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     var c = Client{ .io = fs, .a };
     var quit_url: [64]u8 = undefined;
     const quit = fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit") catch |err| { l.close(fs); return err; };
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         if (c.fetch(quit, .{})) |r| r.deinit() else |_| {}
     };
     var ub: [64]u8 = undefined;
@@ -642,7 +642,7 @@ test "http 客户端：连接池复用 keep-alive 的连接，没读完的正文
     var plain = Client{ .io = fs, .a };
     var quit_url: [64]u8 = undefined;
     const quit = fmt.buf_print(&quit_url, $"http://127.0.0.1:{port}/quit") catch |err| { l.close(fs); return err; };
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         if (plain.fetch(quit, .{})) |r| r.deinit() else |_| {}
     };
     // 测试的服务器一次只服务一个连接：池里空着的连接要先关掉，退出的请求才连得上
@@ -709,7 +709,7 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
     var plain = Client{ .io = fs, .a };
     var qb: [64]u8 = undefined;
     const quit = fmt.buf_print(&qb, $"https://localhost:{port}/quit") catch |err| { l.close(fs); return err; };
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         if (plain.fetch(quit, .{ .roots = &roots })) |r| r.deinit() else |_| {}
     };
     var pool = Pool.init(a);

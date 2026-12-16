@@ -97,7 +97,7 @@ pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offset
         for (nodes.items) |n| {
             if (n.span.begin <= off and off <= n.span.end and n.span.end > n.span.begin) inside.push(a, n).!;
         }
-        inside.items.sort_by(|x, y| (x.*.span.end - x.*.span.begin) > (y.*.span.end - y.*.span.begin));
+        inside.items.sort_by(|x, y| => (x.*.span.end - x.*.span.begin) > (y.*.span.end - y.*.span.begin));
         for (inside.items) |n| push_span(a, &spans, n.span.begin, n.span.end);
         var b = off;
         var e = off;

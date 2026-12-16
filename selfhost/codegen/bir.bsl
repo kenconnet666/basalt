@@ -40,7 +40,7 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     print.dump(w.writer(), &f);
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len).!, .values = mem.alloc(a, Val, f.values.items.len).! };
     const func_scope = if (e.dbg) |d| d.scope else null;
-    const release: Fn() void = || { if (e.dbg) |d| d.scope = func_scope; };
+    const release: Fn() void = || => { if (e.dbg) |d| d.scope = func_scope; };
     if (func_scope) |root| {
         out.scopes = mem.alloc(a, *llvm.Metadata, f.scopes.items.len + 1).!;
         out.scopes[0] = root;

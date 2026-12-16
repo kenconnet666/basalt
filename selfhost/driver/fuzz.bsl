@@ -109,7 +109,7 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     io.blocking().delete_tree(al, out) catch {};
     io.blocking().make_path(in_dir) catch {};
     io.blocking().make_path(out) catch {};
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         io.blocking().delete_tree(al, in_dir) catch {};
         io.blocking().delete_tree(al, out) catch {};
     };

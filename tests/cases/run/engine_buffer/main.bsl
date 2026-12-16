@@ -200,11 +200,11 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
     var rng = Rng{ .s = 77 };
     var b = Buffer.init(a, "seed text\n") catch |err| return err;
     var past: List([]u8) = .{}; // 每一步的文字（自己的一份）
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         for (past.items) |s| mem.free(a, s);
     };
     var future: List([]u8) = .{};
-    const release_next: Fn() void = || {
+    const release_next: Fn() void = || => {
         for (future.items) |s| mem.free(a, s);
     };
     const failed_with: ?anyerror = finish: {

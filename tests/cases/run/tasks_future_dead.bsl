@@ -11,7 +11,7 @@ fn forty_two() u32 {
 pub fn main() anyerror!void {
     var pool = tasks.Pool.init(mem.c_allocator(), .{ .threads = 1 }) catch |err| return err;
     var kept: ?*tasks.Future(#TypeOf(forty_two), #TypeOf(.{})) = null;
-    tasks.group(pool, |g| {
+    tasks.group(pool, |g| => {
         kept = g.spawn(forty_two, .{}) catch |err| return err;
     }) catch |err| { pool.deinit(); return err; };
     _ = kept.?.wait();

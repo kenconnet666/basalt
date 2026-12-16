@@ -1254,7 +1254,7 @@ fn has_break_in(e: *hir.Expr, target: *const hir.While) bool {
         }
     }
     var found = false;
-    hir.each_child(e, |c| {
+    hir.each_child(e, |c| => {
         found = found or has_break_in(c, target);
     });
     return found;
@@ -2980,7 +2980,7 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
     c.w.functions.push(c.w.a, func).!;
     const errors = c.w.errors;
     const first_diag = c.w.diags.items.len;
-    const release_value: Fn() void = || { if (site) |s| {
+    const release_value: Fn() void = || => { if (site) |s| {
         if (c.w.diags.items.len > first_diag) c.w.note_since(first_diag, s, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.?)}' made here").!);
     } };;
     var b = Body{ .x, .func, .ct_block_depth = 1 };
@@ -3289,7 +3289,7 @@ pub fn is_constant(e: *const hir.Expr) bool {
 pub fn calls_function(e: *hir.Expr) bool {
     if (e.data == .call or e.data == .call_value or e.data == .iface_call) return true;
     var found = false;
-    hir.each_child(e, |c| {
+    hir.each_child(e, |c| => {
         found = found or calls_function(c);
     });
     return found;
@@ -3330,8 +3330,8 @@ pub fn ct_known(e: *hir.Expr) *hir.Expr {
 pub fn ct_eval(b: *Body, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
     const w = b.x.c.w;
     const hooks = eval.Hooks{
-        .ensure_body = |f| ensure_body(w, f),
-        .const_local = |l| const_init(b, l),
+        .ensure_body = |f| => ensure_body(w, f),
+        .const_local = |l| => const_init(b, l),
     };
     return eval.run(w, hooks, e, at, quiet);
 }
@@ -3441,7 +3441,7 @@ fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
     const fns = w.functions.items.len;
     const ct_mark = b.ct_error_mark; // 里面记的位置在去掉的诊断里：照原样恢复
     const locals = b.locals.items.len;
-    const release_value: Fn() void = || {
+    const release_value: Fn() void = || => {
         b.ct_error_mark = ct_mark;
         b.locals.items = b.locals.items[0..locals];
     };

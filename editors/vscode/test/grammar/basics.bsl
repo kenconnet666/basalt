@@ -132,6 +132,15 @@ x <<|= 1; y = a == b;
 //  ^^^ string.quoted.other.multiline.interpolated.basalt punctuation.definition.string.begin.basalt
 //        ^ meta.interpolation.basalt source.basalt.embedded
 
+const pick = |n|=>n.xx;
+//              ^^ keyword.operator.arrow.basalt
+
+const get = ||=>7;
+//            ^^ keyword.operator.arrow.basalt
+
+mask |= 1;
+//   ^^ keyword.operator.assignment.basalt
+
 test "name" {}
 // <---- keyword.other.test.basalt
 

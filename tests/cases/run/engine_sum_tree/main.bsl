@@ -56,7 +56,7 @@ fn equals(t: *const IntTree, ref: []const u32) bool {
 
 // 按下标切：前 k 项去左边（消耗 t）
 fn split_at(a: mem.Allocator, t: *IntTree, k: usize) IntTree.Halves {
-    return t.split(a, |s| s.count <= k);
+    return t.split(a, |s| => s.count <= k);
 }
 
 // 固定种子的伪随机数（xorshift64*）：结果和平台无关
@@ -87,7 +87,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
     #expect(valid(&tree)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
     #expect(equals(&tree, ref.items)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
     var snaps: List(Snapshot) = .{};
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         for (snaps.items) |*sn| {
             sn.tree.deinit(a);
             mem.free(a, sn.items);
@@ -118,7 +118,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
                 replace(a, &ref, lo, hi, with) catch break :finish error.out_of_memory;
             } else if (kind == 1) { // 就地改叶子：只在不跨叶子、不越界时成功
                 const n = hi - lo;
-                const ok = tree.replace_in_leaf(a, |s| s.count > lo, |before, items| {
+                const ok = tree.replace_in_leaf(a, |s| => s.count > lo, |before, items| => {
                     if (before.count > lo or lo - before.count + n > items.len) return null;
                     const i = lo - before.count;
                     return IntTree.LeafEdit{ .begin = i as usize, .end = (i + n) as usize, .with };
@@ -140,7 +140,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
         if (ref.len() > 0) {
             const half = ref.len() / 2;
             var before = CountSum{};
-            var c = tree.seek(|s| s.count > half, &before);
+            var c = tree.seek(|s| => s.count > half, &before);
             #expect(c.valid()) catch |err| break :finish err;
             #expect(before.count == half as u64) catch |err| break :finish err;
             #expect(c.item().* == ref.items[half]) catch |err| break :finish err;

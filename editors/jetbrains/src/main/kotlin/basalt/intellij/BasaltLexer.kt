@@ -217,6 +217,8 @@ class BasaltLexer : LexerBase() {
             c == ',' -> return BasaltTokens.COMMA to i + 1
             c == ';' -> return BasaltTokens.SEMICOLON to i + 1
         }
+        // 紧凑的 lambda 结束符后接箭头，不能先合并成按位或赋值。
+        if (c == '|' && at(i + 1) == '=' && at(i + 2) == '>') return BasaltTokens.OPERATOR to i + 1
         // 运算符：按最长匹配（规格 L 5.1）
         for (len in 4 downTo 1) {
             if (i + len <= bufferEnd && text(i, i + len) in OPERATORS) return BasaltTokens.OPERATOR to i + len

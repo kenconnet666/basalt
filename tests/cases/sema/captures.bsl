@@ -42,8 +42,8 @@ fn patterns(ps: []const Vec2) void {
         _ = x + w;
         _ = i;
     }
-    _ = apply(ps[0], |.{ .x, .y = .{ .q } }| x + q); // #error(S002): only a struct can be destructured, found i32
-    _ = apply(ps[0], |*v| v.x); // #error(S005): a lambda parameter is a name or a pattern
+    _ = apply(ps[0], |.{ .x, .y = .{ .q } }| => x + q); // #error(S002): only a struct can be destructured, found i32
+    _ = apply(ps[0], |*v| => v.x); // #error(S005): a lambda parameter is a name or a pattern
     const .{ m, n, o } = .{ 1 as i32, 2 as i32 }; // #error(S002): has 2 elements, the pattern has 3
     _ = m + n + o;
 }

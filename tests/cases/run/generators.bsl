@@ -33,7 +33,7 @@ async fn fib() co.Gen(u64) {
 var cleanups: u32 = 0;
 
 async fn guarded() co.Gen(u32) {
-    #coro_on_close(|| { cleanups += 1; });
+    #coro_on_close(|| => { cleanups += 1; });
     var i: u32 = 1;
     while (true) : (i += 1) {
         if (i > 100) return;

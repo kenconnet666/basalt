@@ -113,7 +113,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     var pi: [24]u8 = undefined; // PROCESS_INFORMATION
     var writer: isize = 0;
     var attrs: ?[]u8 = null;
-    const release: Fn() void = || { if (attrs) |v| {
+    const release: Fn() void = || => { if (attrs) |v| {
         DeleteProcThreadAttributeList(v.ptr);
         mem.free(a, v);
     } };

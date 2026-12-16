@@ -118,6 +118,9 @@ const CASES = [
     ['$\\\\', 'string.quoted.other.multiline.interpolated.basalt punctuation.definition.string.begin.basalt'],
     ['n', 'meta.interpolation.basalt source.basalt.embedded'],
   ]],
+  ['const pick = |n|=>n.xx;', [['=>', 'keyword.operator.arrow.basalt']]],
+  ['const get = ||=>7;', [['=>', 'keyword.operator.arrow.basalt']]],
+  ['mask |= 1;', [['|=', 'keyword.operator.assignment.basalt']]],
   ['test "name" {}', [['test', 'keyword.other.test.basalt']]],
   // test const / test fn：只给测试用的声明（规格 S 16.4）；别处叫 test 的名字不算
   ['test const cases = 1;', [['test', 'keyword.other.test.basalt'], ['const', 'storage.type.basalt']]],

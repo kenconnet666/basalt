@@ -100,7 +100,7 @@ pub fn index_name_in(c: *const Checker, span: Span, name: []const u8) ?Span {
     if (name.len == 0) return null;
     const t = c.span_text(span);
     const n = name.len as u32;
-    const ident: Fn(u8) bool = |ch| (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_' or ch >= 0x80;
+    const ident: Fn(u8) bool = |ch| => (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_' or ch >= 0x80;
     if (t.starts_with(name) and (t.len == name.len or !ident(t[name.len]))) return .{ .unit = span.unit, .begin = span.begin, .end = span.begin + n };
     if (t.ends_with(name) and (t.len == name.len or !ident(t[t.len - name.len - 1]))) return .{ .unit = span.unit, .begin = span.end - n, .end = span.end };
     return null;
@@ -182,7 +182,7 @@ pub fn index_member(c: *Checker, use: Span, t: *Type, name: []const u8, shorthan
     const ix = c.w.opts.index orelse return;
     const unit = info_unit(t);
     // 编译器造的类型（builtin.Os、#StructField）的成员没有写在源码里：只着色、悬停，没有跳过去的地方
-    const where: Fn(ast.Span) Span = |sp| if (sp.end == 0) Span{} else c.at_unit(unit, sp);
+    const where: Fn(ast.Span) Span = |sp| => if (sp.end == 0) Span{} else c.at_unit(unit, sp);
     switch (t.data) {
         .struct_ => |info| {
             const i = info.field_index(name) orelse return;

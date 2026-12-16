@@ -99,7 +99,7 @@ pub fn main() anyerror!void {
     io.println("");
 
     var by_city = from u in users group u.name by u.city into map(a) catch |err| { old_first.deinit(a); names.deinit(a); seen.deinit(a); adults.deinit(a); return err; };
-    const release: Fn() void = || {
+    const release: Fn() void = || => {
         var it = by_city.iter();
         while (it.next()) |e| e.value.deinit(a);
     };

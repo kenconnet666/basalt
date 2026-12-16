@@ -261,7 +261,7 @@ pub const Dwarf = struct {
 
     pub fn open(a: mem.Allocator, s: Sections) Error!Dwarf {
         var units: List(Unit) = .{};
-        const rollback: Fn() void = || {
+        const rollback: Fn() void = || => {
             for (units.items) |u| free_abbrevs(a, u.abbrevs);
             units.deinit(a);
         };
@@ -1198,7 +1198,7 @@ fn free_abbrevs(a: mem.Allocator, abbrevs: []Abbrev) void {
 // 缩写表：编号一般是 1、2、3… 连着的；不连着的不支持
 fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) Error![]Abbrev {
     var out: List(Abbrev) = .{};
-    const rollback: Fn() void = || {
+    const rollback: Fn() void = || => {
         for (out.items) |ab| mem.free(a, ab.attrs);
         out.deinit(a);
     };
