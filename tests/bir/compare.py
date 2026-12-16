@@ -510,6 +510,34 @@ def check_target_ir(compiler, root):
     print("BIR cross targets: atomic hints and pointer widths agree")
 
 
+def check_numeric(compiler, root, release):
+    source = SOURCE.with_name("numeric.bsl")
+    text = source.read_text(encoding="utf-8")
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", text, re.M))
+    ops = set(re.findall(r"#(\w+)\(", text)) - {"bit_cast"} | {"powi"}
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"numeric-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn numeric\.(\w+) ", log, re.M))
+            require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            actual = set(re.findall(r" = numeric\.(\w+)\(", log))
+            require(not ops - actual, f"{mode}: missing {ops - actual}")
+        if not release:
+            ir = (out / "obj" / mode / "numeric.ll").read_text(encoding="utf-8")
+            for bits in (16, 32, 48, 64):
+                require(f"@llvm.bswap.i{bits}(" in ir, bits)
+            require(not re.search(r"@llvm\.bswap\.i(24|40|56)\(", ir), "invalid byte swap width")
+            for op in ("cttz.i16", "ctlz.i16", "ctpop.i16", "powi.f64.i32", "fma.f64"):
+                require(f"@llvm.{op}(" in ir, op)
+        require(run(exe) == "numeric ok\n", mode)
+    print(f"BIR {mode}: {len(ops)} numeric operations, odd byte widths and evaluation order agree")
+
+
 def check_hashing(compiler, root, release):
     source = SOURCE.with_name("hashing.bsl")
     expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
@@ -911,6 +939,7 @@ if __name__ == "__main__":
             check_floating(sys.argv[1], Path(tmp), optimized)
             check_dynamic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
+            check_numeric(sys.argv[1], Path(tmp), optimized)
             check_hashing(sys.argv[1], Path(tmp), optimized)
             check_atomics(sys.argv[1], Path(tmp), optimized)
             check_pointers(sys.argv[1], Path(tmp), optimized)

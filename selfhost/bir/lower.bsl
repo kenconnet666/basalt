@@ -339,6 +339,9 @@ const Builder = struct {
                 if (i.op == .expect and i.args.len == 2 and i.args[1].data == .bool_) {
                     return self.emit_op(x, .{ .expect = .{ .cond = self.expr(i.args[0]) catch |cause| return cause, .likely = i.args[1].data.bool_ } });
                 }
+                if (hir.numeric_arity(i.op) != 0) {
+                    return self.emit_op(x, .{ .numeric = .{ .op = i.op, .args = self.arguments(i.args) catch |cause| return cause } });
+                }
                 const op = hir.checked_op(i.op) orelse return error.intrinsic;
                 const lhs = self.expr(i.args[0]) catch |cause| return cause;
                 return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = self.expr(i.args[1]) catch |cause| return cause, .checked = true } });

@@ -260,6 +260,11 @@ const Output = struct {
         }
         switch (v.op) {
             .param => unreachable,
+            .numeric => |n| {
+                var args: [3]Val = undefined;
+                for id, i in n.args, [0..) { args[i] = self.values[id]; }
+                return intrinsics.emit_numeric(e, n.op, self.f.values.items[n.args[0]].ty, args[0..n.args.len]);
+            },
             .atomic => |a| {
                 var args: [3]Val = undefined;
                 for id, i in a.args, [0..) { args[i] = self.values[id]; }

@@ -343,6 +343,28 @@ const Check = struct {
                 if ((self.access(id0, at, !p.is_const) catch |cause| return cause) != p.elem) return error.type;
                 if (ir.volatile_address(self.f, id0) and !p.is_volatile) return error.type;
             },
+            .numeric => |n| {
+                const arity = hir.numeric_arity(n.op);
+                if (arity == 0 or n.args.len != arity) return error.arity;
+                const t = self.use(n.args[0], at) catch |cause| return cause;
+                for id0 in n.args[1..] {
+                    const other = self.use(id0, at) catch |cause| return cause;
+                    if (n.op == .powi) {
+                        if (!ir.integer(other) or !other.data.int.is_signed or other.data.int.is_size or other.data.int.bits != 32) return error.type;
+                    } else if (t != other) return error.type;
+                }
+                switch (n.op) {
+                    .ctz, .clz, .pop_count => {
+                        if (!ir.integer(t) or !ir.integer(v.ty) or v.ty.data.int.bits != 32 or v.ty.data.int.is_signed or v.ty.data.int.is_size) return error.type;
+                    },
+                    .byte_swap, .bit_reverse, .rotl, .rotr => {
+                        if (!ir.integer(t) or v.ty != t) return error.type;
+                        if (n.op == .byte_swap and (t.data.int.bits < 16 or t.data.int.bits % 8 != 0)) return error.type;
+                    },
+                    .min, .max, .abs => if (v.ty != t or (!ir.integer(t) and t.data != .float)) return error.type,
+                    else => if (v.ty != t or t.data != .float) return error.type,
+                }
+            },
             .hash => |h| {
                 if (!ir.integer(v.ty) or v.ty.data.int.is_signed or v.ty.data.int.is_size or v.ty.data.int.bits != 64) return error.type;
                 if ((h.kind == .mix) != (h.other != null)) return error.arity;
@@ -1009,6 +1031,56 @@ fn check_atomics(a: mem.Allocator, tt: *TypeTable) anyerror!void {
     vs[rmw].op.atomic.op.rmw.op = .xor;
     vs[fence].op.atomic.op.fence = .relaxed;
     #expect_error(error.atomic_order, verify(&f)) catch |err| return err;
+}
+
+test "BIR：数值内建检查位宽、结果类型、实参数量与定义顺序" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_numeric(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_numeric(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const t = tt.f32_t();
+    const signed = tt.int_t(32, true, false);
+    const count = tt.int_t(32, false, false);
+    const word = tt.int_t(24, false, false);
+    const byte = tt.u8_t();
+    var f = Function{ .a, .name = "numeric", .args = &.{ t, signed, word, byte }, .ret = t };
+    const bb = f.block();
+    const x = f.put(bb, t, .{}, .param);
+    const n = f.put(bb, signed, .{}, .param);
+    const u = f.put(bb, word, .{}, .param);
+    const b = f.put(bb, byte, .{}, .param);
+    const swapped = f.put(bb, word, .{}, .{ .numeric = .{ .op = .byte_swap, .args = &.{u} } });
+    const bits = f.put(bb, count, .{}, .{ .numeric = .{ .op = .ctz, .args = &.{swapped} } });
+    const pow = f.put(bb, t, .{}, .{ .numeric = .{ .op = .powi, .args = &.{ x, n } } });
+    const out = f.put(bb, t, .{}, .{ .numeric = .{ .op = .fma, .args = &.{ x, pow, x } } });
+    f.finish(bb, .{}, .{ .ret = out });
+    _ = verify(&f) catch |err| return err;
+    const vs = f.values.items;
+    vs[out].op.numeric.args = &.{ x, pow };
+    #expect_error(error.arity, verify(&f)) catch |err| return err;
+    vs[out].op.numeric.args = &.{ x, pow, out };
+    #expect_error(error.before_definition, verify(&f)) catch |err| return err;
+    vs[out].op.numeric.args = &.{ x, pow, n };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[out].op.numeric.args = &.{ x, pow, x };
+    vs[pow].op.numeric.args = &.{ x, bits };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[pow].op.numeric.args = &.{ x, n };
+    vs[bits].ty = signed;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[bits].ty = count;
+    vs[swapped].op.numeric.args = &.{b};
+    vs[swapped].ty = byte;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[swapped].op.numeric = .{ .op = .sqrt, .args = &.{b} };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[swapped].op.numeric = .{ .op = .trap, .args = &.{} };
+    #expect_error(error.arity, verify(&f)) catch |err| return err;
 }
 
 test "BIR：浮点位宽、运算和转换必须与声明类型一致" {

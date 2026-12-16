@@ -77,6 +77,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     }
                     for i in loc.fields { w.print($".{i}").!; }
                 },
+                .numeric => |n| {
+                    w.print($"numeric.{#tag_name(n.op)}(").!;
+                    arguments(w, n.args);
+                },
                 .atomic => |a| {
                     w.print($"atomic.{#tag_name(a.op)}").!;
                     switch (a.op) {

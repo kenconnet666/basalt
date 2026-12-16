@@ -18,6 +18,60 @@ import .coro;
 
 const Type = types.Type;
 
+// 原路径也允许向量输入，按元素类型决定有无符号和浮点语义。
+pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val {
+    const t = types.scalar_of(input);
+    const sg = signed_int(t);
+    const api = e.api;
+    const a0 = v[0].a;
+    switch (op) {
+        .ctz, .clz, .pop_count => {
+            const ty = api.type_of(a0);
+            const r = switch (op) {
+                .pop_count => e.call_intrinsic("llvm.ctpop", &.{ty}, &.{a0}),
+                .ctz => e.call_intrinsic("llvm.cttz", &.{ty}, &.{ a0, e.bool_const(false) }),
+                else => e.call_intrinsic("llvm.ctlz", &.{ty}, &.{ a0, e.bool_const(false) }),
+            };
+            return .{ .a = api.build_int_cast2(e.b, r, e.int_t(32), 0, "") };
+        },
+        .min, .max => {
+            const mn = op == .min;
+            const name = if (t.data == .float) (if (mn) "llvm.minimumnum" else "llvm.maximumnum") // 有 NaN 时取不是 NaN 的那个
+            else if (mn) (if (sg) "llvm.smin" else "llvm.umin") else if (sg) "llvm.smax" else "llvm.umax";
+            return .{ .a = e.call_intrinsic(name, &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
+        },
+        .abs => {
+            if (t.data == .float) return unary(e, "llvm.fabs", a0.?);
+            if (!sg) return v[0];
+            return .{ .a = e.call_intrinsic("llvm.abs", &.{api.type_of(a0)}, &.{ a0, e.bool_const(false) }) }; // 最小值的绝对值回绕成它自己
+        },
+        .sqrt => return unary(e, "llvm.sqrt", a0.?),
+        .floor => return unary(e, "llvm.floor", a0.?),
+        .ceil => return unary(e, "llvm.ceil", a0.?),
+        .trunc => return unary(e, "llvm.trunc", a0.?),
+        .round => return unary(e, "llvm.round", a0.?),
+        .sin => return unary(e, "llvm.sin", a0.?),
+        .cos => return unary(e, "llvm.cos", a0.?),
+        .tan => return unary(e, "llvm.tan", a0.?),
+        .asin => return unary(e, "llvm.asin", a0.?),
+        .acos => return unary(e, "llvm.acos", a0.?),
+        .atan => return unary(e, "llvm.atan", a0.?),
+        .exp => return unary(e, "llvm.exp", a0.?),
+        .exp2 => return unary(e, "llvm.exp2", a0.?),
+        .log => return unary(e, "llvm.log", a0.?),
+        .log2 => return unary(e, "llvm.log2", a0.?),
+        .log10 => return unary(e, "llvm.log10", a0.?),
+        .bit_reverse => return unary(e, "llvm.bitreverse", a0.?),
+        .byte_swap => return byte_swap(e, a0.?),
+        .atan2 => return .{ .a = e.call_intrinsic("llvm.atan2", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
+        .pow => return .{ .a = e.call_intrinsic("llvm.pow", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
+        .powi => return .{ .a = e.call_intrinsic("llvm.powi", &.{ api.type_of(a0), api.type_of(v[1].a) }, &.{ a0, v[1].a }) },
+        .fma => return .{ .a = e.call_intrinsic("llvm.fma", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) },
+        .rotl, .rotr => return .{ .a = e.call_intrinsic(if (op == .rotl) "llvm.fshl" else "llvm.fshr", &.{api.type_of(a0)}, &.{ a0, a0, v[1].a }) },
+        else => unreachable,
+    }
+}
+
 pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     if (it.atomic_op()) |op| {
         var args: [3]Val = undefined;
@@ -34,9 +88,9 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     var vs: [6]Val = undefined;
     for a, i in it.args, [0..) { vs[i] = if (it.op == .shuffle and i == it.args.len - 1) .{} else exprs.emit(e, a); }
     const v = vs[0..it.args.len];
+    if (hir.numeric_arity(it.op) != 0) return emit_numeric(e, it.op, it.args[0].ty, v);
     const api = e.api;
-    const t0: ?*Type = if (it.args.len == 0) null else types.scalar_of(it.args[0].ty); // #min / #abs / #sqrt ……对向量逐个分量
-    const sg = t0 != null and signed_int(t0.?);
+    const sg = it.args.len > 0 and signed_int(types.scalar_of(it.args[0].ty));
     const a0 = if (v.len > 0) v[0].a else null;
     switch (it.op) {
         .checked_add, .checked_sub, .checked_mul => return checked_result(e, x.ty, hir.checked_op(it.op).?, a0.?, v[1].a.?),
@@ -75,26 +129,6 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             };
             return .{ .a = e.call_intrinsic(name, &.{ty}, &.{ a0, b1, e.i32_const(scale) }) };
         },
-        .ctz, .clz, .pop_count => {
-            const ty = api.type_of(a0);
-            const r = switch (it.op) {
-                .pop_count => e.call_intrinsic("llvm.ctpop", &.{ty}, &.{a0}),
-                .ctz => e.call_intrinsic("llvm.cttz", &.{ty}, &.{ a0, e.bool_const(false) }),
-                else => e.call_intrinsic("llvm.ctlz", &.{ty}, &.{ a0, e.bool_const(false) }),
-            };
-            return .{ .a = api.build_int_cast2(e.b, r, e.int_t(32), 0, "") };
-        },
-        .min, .max => {
-            const mn = it.op == .min;
-            const name = if (t0.?.data == .float) (if (mn) "llvm.minimumnum" else "llvm.maximumnum") // 有 NaN 时取不是 NaN 的那个
-            else if (mn) (if (sg) "llvm.smin" else "llvm.umin") else if (sg) "llvm.smax" else "llvm.umax";
-            return .{ .a = e.call_intrinsic(name, &.{api.type_of(a0)}, &.{ a0, v[1].a }) };
-        },
-        .abs => {
-            if (t0.?.data == .float) return unary(e, "llvm.fabs", a0.?);
-            if (!sg) return v[0];
-            return .{ .a = e.call_intrinsic("llvm.abs", &.{api.type_of(a0)}, &.{ a0, e.bool_const(false) }) }; // 最小值的绝对值回绕成它自己
-        },
         .splat, .vec_load, .vec_store, .shuffle, .select, .masked_load, .masked_store, .gather, .scatter, .reduce_add, .reduce_mul, .reduce_min, .reduce_max,
         .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => return vector_intrinsic(e, x, it, v),
         .bounds => {
@@ -118,26 +152,6 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             _ = e.call_intrinsic("llvm.prefetch", &.{e.ptr_t()}, &.{ a0, e.i32_const(#trunc(u32, rw)), e.i32_const(#trunc(u32, loc)), e.i32_const(1) });
             return .{};
         },
-        .sqrt => return unary(e, "llvm.sqrt", a0.?),
-        .floor => return unary(e, "llvm.floor", a0.?),
-        .ceil => return unary(e, "llvm.ceil", a0.?),
-        .trunc => return unary(e, "llvm.trunc", a0.?),
-        .round => return unary(e, "llvm.round", a0.?),
-        .sin => return unary(e, "llvm.sin", a0.?),
-        .cos => return unary(e, "llvm.cos", a0.?),
-        .tan => return unary(e, "llvm.tan", a0.?),
-        .asin => return unary(e, "llvm.asin", a0.?),
-        .acos => return unary(e, "llvm.acos", a0.?),
-        .atan => return unary(e, "llvm.atan", a0.?),
-        .exp => return unary(e, "llvm.exp", a0.?),
-        .exp2 => return unary(e, "llvm.exp2", a0.?),
-        .log => return unary(e, "llvm.log", a0.?),
-        .log2 => return unary(e, "llvm.log2", a0.?),
-        .log10 => return unary(e, "llvm.log10", a0.?),
-        .bit_reverse => return unary(e, "llvm.bitreverse", a0.?),
-        .byte_swap => return unary(e, "llvm.bswap", a0.?),
-        .atan2 => return .{ .a = e.call_intrinsic("llvm.atan2", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
-        .pow => return .{ .a = e.call_intrinsic("llvm.pow", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .gpu_global_id, .gpu_local_id, .gpu_group_id, .gpu_num_groups => { // 三个维度各调一次，拼成 <3 x i32>（同 clang 的 HLSL）
             if (!e.opts.platform.is_gpu()) {
                 e.not_on_target("the GPU's thread ids (#gpu_id, std.gpu) exist only in a GPU module (--target=spirv-vulkan)");
@@ -164,9 +178,6 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             _ = e.call_intrinsic("llvm.spv.group.memory.barrier.with.group.sync", &.{}, &.{});
             return .{};
         },
-        .powi => return .{ .a = e.call_intrinsic("llvm.powi", &.{ api.type_of(a0), api.type_of(v[1].a) }, &.{ a0, v[1].a }) },
-        .fma => return .{ .a = e.call_intrinsic("llvm.fma", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) },
-        .rotl, .rotr => return .{ .a = e.call_intrinsic(if (it.op == .rotl) "llvm.fshl" else "llvm.fshr", &.{api.type_of(a0)}, &.{ a0, a0, v[1].a }) },
         .clmul => { // LLVM 23 通用的 llvm.clmul；128 位的（64 × 64 的全乘积）选成 x86 的 pclmulqdq（+pclmul）、aarch64 的 pmull（+aes 里）
             if (api.get_int_type_width(api.type_of(a0)) > 64) switch (e.opts.platform.arch) {
                 .x86_64, .i686 => add_target_feature(e, "+pclmul"),
@@ -320,6 +331,19 @@ fn widen(e: *Emitter, v: *llvm.Value, to: *llvm.Type, sg: bool) *llvm.Value {
 fn signed_int(t: *Type) bool {
     const it = types.int_repr(t);
     return it != null and it.?.data.int.is_signed;
+}
+
+// LLVM 的 bswap 只接受偶数字节。奇数个字节先在高位补零，交换后去掉低字节。
+fn byte_swap(e: *Emitter, value: *llvm.Value) Val {
+    const api = e.api;
+    const ty = api.type_of(value);
+    const bits = api.get_int_type_width(ty);
+    if (bits % 16 == 0) return unary(e, "llvm.bswap", value);
+    const wide = e.int_t(bits + 8);
+    const input = api.build_z_ext(e.b, value, wide, "");
+    const swapped = e.call_intrinsic("llvm.bswap", &.{wide}, &.{input});
+    const shifted = api.build_l_shr(e.b, swapped, api.const_int(wide, 8, 0), "");
+    return .{ .a = api.build_trunc(e.b, shifted, ty, "") };
 }
 
 // 一个参数、按参数类型重载的 LLVM 内建

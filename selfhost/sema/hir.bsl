@@ -269,6 +269,17 @@ pub const Intr = enum {
     transpose,
     mat_mul,
 };
+// 纯数值内建的实参数量。零表示不属于这组操作。
+pub fn numeric_arity(op: Intr) usize {
+    return switch (op) {
+        .ctz, .clz, .pop_count, .bit_reverse, .byte_swap, .abs, .sqrt, .floor, .ceil, .trunc, .round,
+        .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10 => 1,
+        .min, .max, .rotl, .rotr, .atan2, .pow, .powi => 2,
+        .fma => 3,
+        else => 0,
+    };
+}
+
 // 内存序和读改写种类在检查时已知，两条生成路径使用同一组有类型的属性。
 pub const Rmw = enum { xchg, add, sub, and_, or_, xor, nand, min, max };
 
