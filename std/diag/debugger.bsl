@@ -407,6 +407,7 @@ pub const Debugger = struct {
         var arena = mem.Arena.init(self.a);
         defer arena.deinit();
         var all: List(u64) = .{};
+        defer all.deinit(arena.allocator());
         const addr = try self.find_line(arena.allocator(), file, line, &all);
         if (self.break_at(addr)) |id| return id;
         const id = try self.add_break(addr);

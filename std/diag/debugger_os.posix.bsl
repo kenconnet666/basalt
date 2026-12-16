@@ -548,11 +548,8 @@ pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    var arena = mem.Arena.init(d.a);
-    defer arena.deinit();
-    var addrs: List(u64) = .{};
-    const at = (d.dwarf.?.find_line(arena.allocator(), file, line, &addrs) catch return error.no_symbols) orelse return null;
-    for (addrs.items) |addr| all.push(a, addr + d.base) catch return error.out_of_memory;
+    const at = (d.dwarf.?.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
+    for (all.items) |*addr| addr.* += d.base;
     return at + d.base;
 }
 
