@@ -111,7 +111,8 @@ def check_calls(compiler, root, release):
             for name in ("narrow", "across", "roundtrip", "logic", "choose", "loop",
                          "plus(i8)", "plus(u32)", "plus(i32)"):
                 require(f"bir fn bir_calls.main.{name} ->" in log, name)
-            for token in ("bir fn bir_apply -> i8", "call %0(", "fn_ref bir_calls.main.narrow",
+            for token in ("bir fn bir_calls.main.through_global -> u32", "global @shared_number",
+                          "bir fn bir_apply -> i8", "call %0(", "fn_ref bir_calls.main.narrow",
                           "call through_c(", "bir fn bir_tail -> []u32", "call through_view(",
                           "bir fn bir_calls.main.view -> []u32", "call mathx.uses_geo(", "bir fn mathx.value ->",
                           "bir fn mathx.uses_geo ->", "call geo.area(", "llvm fn geo.area (operation)"):
@@ -131,6 +132,30 @@ def check_calls(compiler, root, release):
             require("local base:" not in stop, stop)
     require(results == ["calls 42 -91\n"] * 2, results)
     print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
+
+
+def check_storage(compiler, root, release):
+    source = SOURCE.with_name("storage.bsl")
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"storage-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            for name in ("worker", "matches", "remember", "from_import", "reference.bump"):
+                require(f"bir fn storage.{name} ->" in log, name)
+            for token in ("tls @storage.reference.serial", "global @storage.reference.shared_value",
+                          "global @storage.totals.1", "bytes 5 0x4100e99baa", "bytes 5 0x4100e586b0"):
+                require(token in log, token)
+        if not release:
+            # 取地址和最终读取都必须使用当前线程的地址，不能把它存入全局。
+            ir = (out / "obj" / mode / "storage.reference.ll").read_text(encoding="utf-8")
+            require(ir.count("call ptr @llvm.threadlocal.address.") == 2, "expected two TLS lookups")
+        value = run(exe)
+        require(value == "storage 11 13 42 4\n", value)
+    print(f"BIR {mode}: TLS isolation, global storage and byte comparisons agree")
 
 
 def check_memory(compiler, root, release):
@@ -274,5 +299,6 @@ if __name__ == "__main__":
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
             check_calls(sys.argv[1], Path(tmp), optimized)
+            check_storage(sys.argv[1], Path(tmp), optimized)
             check_memory(sys.argv[1], Path(tmp), optimized)
             check_incremental(sys.argv[1], Path(tmp) / f"incremental-{optimized}", optimized)

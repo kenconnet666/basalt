@@ -5,6 +5,7 @@ import std.core.fmt;
 import std.core.io;
 import .cabi;
 import ..sema.hir;
+import ..sema.types.{Type};
 import ..bir.ir;
 import ..bir.lower;
 import ..bir.verify;
@@ -106,14 +107,24 @@ const Output = struct {
 
     fn address(self: *Output, loc: ir.Address, v: *const ir.Value) Val {
         const e = self.e;
-        const t = self.f.values.items[loc.base].ty;
-        var elem = ir.element(t).?;
-        const base = self.values[loc.base];
-        var ptr = base.a.?;
-        if (loc.index) |index| {
-            const i = self.values[index].a.?;
-            if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.?, v.span);
-            ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
+        var elem: *Type = undefined;
+        var ptr: *llvm.Value = undefined;
+        switch (loc.base) {
+            .global => |g| {
+                elem = g.ty.?;
+                ptr = exprs.global_address(e, g);
+            },
+            .value => |id| {
+                const t = self.f.values.items[id].ty;
+                elem = ir.element(t).?;
+                const base = self.values[id];
+                ptr = base.a.?;
+                if (loc.index) |index| {
+                    const i = self.values[index].a.?;
+                    if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.?, v.span);
+                    ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
+                }
+            },
         }
         for (loc.fields) |n| {
             ptr = e.field_addr(elem, ptr, n);
@@ -124,7 +135,7 @@ const Output = struct {
 
     fn is_volatile(self: *Output, addr: ir.Id) bool {
         const base = self.f.values.items[addr].op.address.base;
-        return ir.volatile_access(self.f.values.items[base].ty);
+        return base == .value and ir.volatile_access(self.f.values.items[base.value].ty);
     }
 
     fn error_code(self: *Output, id: ir.Id) *llvm.Value {
@@ -137,6 +148,8 @@ const Output = struct {
         debug.at(e, v.span);
         switch (v.op) {
             .param => unreachable,
+            .bytes => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
+            .ref => |id| return self.values[id],
             .address => |loc| return self.address(loc, v),
             .load => |id| return e.load_as(self.values[id].a.?, v.ty, self.is_volatile(id)),
             .store => |s| {
@@ -208,6 +221,7 @@ const Output = struct {
             },
             .cmp => |c| {
                 const ty = self.f.values.items[c.lhs].ty;
+                if (ty.data == .slice) return .{ .a = exprs.str_equal(e, c.op, self.values[c.lhs], self.values[c.rhs]) };
                 return .{ .a = exprs.int_compare(e, c.op, ty, self.values[c.lhs].a.?, self.values[c.rhs].a.?) };
             },
             .bind => |d| {

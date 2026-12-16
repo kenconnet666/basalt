@@ -35,3 +35,9 @@ View through_view(View items) {
     items.len--;
     return bir_tail(items);
 }
+
+unsigned int shared_number = 40;
+
+unsigned int read_number(void) {
+    return shared_number;
+}

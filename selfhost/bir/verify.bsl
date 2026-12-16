@@ -2,7 +2,7 @@
 // 边实参在前驱末尾使用，不能在目标块里查支配性（循环回边尤其如此）。
 import std.core.mem;
 import std.core.collections.{List};
-import ..sema.types.{Type};
+import ..sema.types.{Type, is_string};
 import .ir;
 import .ir.{Id, Function};
 
@@ -137,19 +137,33 @@ const Check = struct {
     fn access(self: *Check, id: Id, at: Site, writing: bool) !*Type {
         const addr = try self.definition(id, at);
         if (addr.op != .address) return error.address;
-        const base = try self.use(addr.op.address.base, at);
-        if (ir.element(base) == null) return error.address;
-        if (writing and ir.read_only(base)) return error.read_only;
+        switch (addr.op.address.base) {
+            .global => |g| if (writing and !g.is_mut) return error.read_only,
+            .value => |base_id| {
+                const base = try self.use(base_id, at);
+                if (ir.element(base) == null) return error.address;
+                if (writing and ir.read_only(base)) return error.read_only;
+            },
+        }
         return addr.ty;
     }
 
     fn address(self: *Check, a: ir.Address, at: Site, t: *Type) !void {
-        const base = try self.use(a.base, at);
-        var elem = ir.element(base) orelse return error.address;
-        if (a.index) |i| {
-            if (base.data == .pointer and !base.data.pointer.many) return error.address;
-            if (!ir.is_usize(try self.use(i, at))) return error.index;
-        } else if (base.data != .pointer or base.data.pointer.many) return error.address;
+        var elem: *Type = undefined;
+        switch (a.base) {
+            .global => |g| {
+                if (a.index != null or g.shared or g.ty == null or g.ty.?.is_untyped()) return error.address;
+                elem = g.ty.?;
+            },
+            .value => |base_id| {
+                const base = try self.use(base_id, at);
+                elem = ir.element(base) orelse return error.address;
+                if (a.index) |i| {
+                    if (base.data == .pointer and !base.data.pointer.many) return error.address;
+                    if (!ir.is_usize(try self.use(i, at))) return error.index;
+                } else if (base.data != .pointer or base.data.pointer.many) return error.address;
+            },
+        }
         for (a.fields) |index| {
             if (elem.data != .struct_) return error.field;
             const st = elem.data.struct_;
@@ -186,7 +200,15 @@ const Check = struct {
             },
             .bool_ => if (v.ty.data != .bool_) return error.type,
             .layout => if (!ir.is_usize(v.ty)) return error.type,
+            .bytes => if (!is_string(v.ty) or !v.ty.data.slice.is_const) return error.type,
             .address => |a| try self.address(a, at, v.ty),
+            .ref => |id0| {
+                if (v.ty.data != .pointer or v.ty.data.pointer.many) return error.type;
+                const p = v.ty.data.pointer;
+                if (try self.access(id0, at, !p.is_const) != p.elem) return error.type;
+                const base = self.f.values.items[id0].op.address.base;
+                if (base == .value and ir.volatile_access(self.f.values.items[base.value].ty) and !p.is_volatile) return error.type;
+            },
             .load => |addr| if (try self.access(addr, at, false) != v.ty) return error.type,
             .store => |s| {
                 if (v.ty.data != .void_ or try self.access(s.address, at, true) != try self.use(s.value, at)) return error.type;
@@ -321,6 +343,7 @@ pub fn verify(f: *const Function) ![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
+import ..sema.hir;
 
 test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用、同块自引用和错误出口" {
     const a = testing.allocator();
@@ -461,15 +484,15 @@ test "BIR：切片地址必须受类型和读写权限约束，地址和写入�
     const frozen = f.put(bb, ro, .{}, .param);
     const i = f.put(bb, index, .{}, .param);
     const value = f.put(bb, t, .{}, .param);
-    const addr = f.put(bb, t, .{}, .{ .address = .{ .base = items, .index = i } });
+    const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .value = items }, .index = i } });
     const write = f.put(bb, tt.void_t, .{}, .{ .store = .{ .address = addr, .value } });
     f.finish(bb, .{}, .ret_void);
     _ = try verify(&f);
     const loc = &f.values.items[addr].op.address;
     const store = &f.values.items[write].op.store;
-    loc.base = frozen;
+    loc.base = .{ .value = frozen };
     try #expect_error(error.read_only, verify(&f));
-    loc.base = items;
+    loc.base = .{ .value = items };
     loc.index = value;
     try #expect_error(error.index, verify(&f));
     loc.index = null;
@@ -517,4 +540,34 @@ test "BIR：子切片不能恢复写权限，错误联合不能当可选值解�
     f.values.items[sub].ty = list;
     f.values.items[load].op = .{ .unwrap = .{ .value = result, .checked = true } };
     try #expect_error(error.type, verify(&f));
+}
+
+test "BIR：全局地址不能跨过只读限制，字符串常量不能当成可写切片" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const t = tt.int_t(8, false, false);
+    const ptr = tt.pointer(t, false, false, false);
+    var g = hir.Global{ .name = "byte", .symbol = "test.byte", .unit = 0, .span = .{}, .ty = t, .is_mut = true, .is_threadlocal = true };
+    var f = Function{ .a = arena.allocator(), .name = "get", .args = &.{}, .ret = ptr };
+    const bb = f.block();
+    const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .global = &g } } });
+    const p = f.put(bb, ptr, .{}, .{ .ref = addr });
+    f.finish(bb, .{}, .{ .ret = p });
+    _ = try verify(&f);
+    g.is_mut = false;
+    try #expect_error(error.read_only, verify(&f));
+    g.ty = tt.bool_t;
+    try #expect_error(error.type, verify(&f));
+    g.ty = t;
+    g.is_mut = true;
+    g.shared = true;
+    try #expect_error(error.address, verify(&f));
+    g.shared = false;
+    const bytes = f.put(bb, tt.slice(t, false), .{}, .{ .bytes = "abc" });
+    try #expect_error(error.type, verify(&f));
+    f.values.items[bytes].ty = tt.slice(t, true);
+    _ = try verify(&f);
 }

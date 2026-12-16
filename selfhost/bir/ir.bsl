@@ -3,11 +3,11 @@
 import std.core.mem;
 import std.core.collections.{List};
 import ..sema.hir;
-import ..sema.types.{Type};
+import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 2;
+pub const cache_version: u32 = 3;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -20,8 +20,9 @@ pub const Compare = struct { op: hir.CmpOp, lhs: Id, rhs: Id };
 pub const Bind = struct { local: *hir.Local, value: Id, initial: bool, calls: bool = false };
 // 地址只供 load / store 消费，ty 表示所指的值。索引、字段选择、检查都在右侧表达式之前完成。
 // 基址的类型决定只读和 volatile 属性，结构体本身的布局决定字段对齐。
+pub const Base = union(enum) { value: Id, global: *hir.Global };
 pub const Address = struct {
-    base: Id,
+    base: Base,
     index: ?Id = null,
     checked: bool = true,
     fields: []const u32 = &.{},
@@ -33,6 +34,8 @@ pub const Op = union(enum) {
     param,
     int: i512,
     bool_: bool,
+    bytes: []const u8,
+    ref: Id,
     layout: hir.SizeOf,
     address: Address,
     load: Id,
@@ -109,7 +112,7 @@ pub fn integer(t: *Type) bool {
 }
 
 pub fn comparable(t: *Type, op: hir.CmpOp) bool {
-    return integer(t) or ((op == .eq or op == .ne) and scalar(t));
+    return integer(t) or ((op == .eq or op == .ne) and (scalar(t) or is_string(t)));
 }
 
 pub fn callback(t: *Type) ?*Type {

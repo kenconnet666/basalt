@@ -62,7 +62,17 @@ fn view(items: []u32) []u32 {
     return through_view(items);
 }
 
+extern var shared_number: u32;
+extern fn read_number() u32;
+
+@inline(.never)
+fn through_global(n: u32) u32 {
+    shared_number += n;
+    return read_number();
+}
+
 pub fn main() !void {
+    if (through_global(2) != 42) return error.shared;
     if (logic(false, false) or consume() != 0) return error.none;
     if (!logic(true, true) or consume() != 1) return error.first;
     if (!logic(false, true) or consume() != 2) return error.second;

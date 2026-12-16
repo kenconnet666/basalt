@@ -27,16 +27,31 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
             w.print($"  %{id}: {types.type_name(f.a, v.ty)} = ").!;
             switch (v.op) {
                 .param => unreachable,
+                .bytes => |s| {
+                    // 原始字节可能含换行、零字节或非 UTF-8，限制大文件的诊断体积。
+                    const prefix = s[0..#min(64, s.len)];
+                    w.print($"bytes {s.len} 0x{prefix:x}").!;
+                    if (prefix.len < s.len) w.write("...").!;
+                },
+                .ref => |src| w.print($"ref %{src}").!,
                 .address => |loc| {
-                    const t = f.values.items[loc.base].ty;
-                    w.print($"address %{loc.base}").!;
-                    if (loc.index) |n| {
-                        w.print($"[%{n}]").!;
-                        if (loc.checked and t.data == .slice) w.write(" checked").!;
+                    switch (loc.base) {
+                        .global => |g| {
+                            w.print($"{if (g.is_threadlocal) "tls" else "global"} @{g.symbol}").!;
+                            if (!g.is_mut) w.write(" const").!;
+                        },
+                        .value => |base| {
+                            const t = f.values.items[base].ty;
+                            w.print($"address %{base}").!;
+                            if (loc.index) |n| {
+                                w.print($"[%{n}]").!;
+                                if (loc.checked and t.data == .slice) w.write(" checked").!;
+                            }
+                            if (ir.read_only(t)) w.write(" const").!;
+                            if (ir.volatile_access(t)) w.write(" volatile").!;
+                        },
                     }
                     for (loc.fields) |i| w.print($".{i}").!;
-                    if (ir.read_only(t)) w.write(" const").!;
-                    if (ir.volatile_access(t)) w.write(" volatile").!;
                 },
                 .store => |s| w.print($"store %{s.value}, %{s.address}").!,
                 .slice => |s| {

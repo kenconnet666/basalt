@@ -82,11 +82,15 @@ const Builder = struct {
             part = part.data.field.base;
         }
         const loc: ir.Address = switch (p.data) {
-            .deref => |base| .{ .base = try self.expr(base), .fields },
+            .global => |g| blk: {
+                if (g.shared or g.ty == null or g.ty.?.is_untyped()) return error.global;
+                break :blk .{ .base = .{ .global = g }, .fields };
+            },
+            .deref => |base| .{ .base = .{ .value = try self.expr(base) }, .fields },
             .index => |ix| blk: {
                 if (ir.element(ix.base.ty) == null or !ir.is_usize(ix.index.ty)) return error.index;
                 const base = try self.expr(ix.base);
-                break :blk .{ .base, .index = try self.expr(ix.index), .checked = ix.checked, .fields };
+                break :blk .{ .base = .{ .value = base }, .index = try self.expr(ix.index), .checked = ix.checked, .fields };
             },
             else => return error.place,
         };
@@ -117,6 +121,20 @@ const Builder = struct {
         const op: ir.Op = switch (x.data) {
             .local => |l| return (try self.find(l)).id,
             .stmt_expr => |se| return (try self.sequence(se)) orelse return error.terminating_expression,
+            .global => |g| blk: {
+                // 常量在使用处落地，不能把导入模块的初始化行当成当前指令的位置。
+                if (g.literal(x.ty)) |init| {
+                    const literal: ir.Op = switch (init.data) {
+                        .int => |n| .{ .int = n },
+                        .bool_ => |b| .{ .bool_ = b },
+                        else => return error.global,
+                    };
+                    break :blk literal;
+                }
+                break :blk .{ .load = try self.address(x) };
+            },
+            .addr_of => |src| .{ .ref = try self.address(src) },
+            .str => |s| .{ .bytes = s },
             .deref, .index, .field => .{ .load = try self.address(x) },
             .len => |src| if (src.ty.data == .slice) .{ .len = try self.expr(src) } else return error.length,
             .slice => |s| blk: {
