@@ -58,7 +58,11 @@ fn locate(info: *DlInfo, size: usize, raw: *anyopaque) i32 {
 }
 
 pub fn os_shared_image(pc: u64, buffer: []u8) ?Mapping {
-    if (posix.darwin) return null;
+    if (posix.darwin) {
+        _ = pc;
+        _ = buffer;
+        return null;
+    }
     var search = ImageSearch{ .pc, .buffer };
     _ = dl_iterate_phdr(locate, &search);
     return search.result;

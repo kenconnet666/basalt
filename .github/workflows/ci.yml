@@ -317,6 +317,8 @@ jobs:
           bash tools/toolchain.sh
           mkdir -p build/linux-debug
           zstd -dc basalt-linux-x64.tar.zst | tar -C build/linux-debug -xf -
+      - name: 检查 macOS 符号化的条件编译分支
+        run: BASALT_HOME="$PWD" ./build/linux-debug/basalt check std/diag --target=aarch64-macos --deny-warnings
       - name: 编译器交叉编成 macOS 的目标文件
         run: BASALT_HOME="$PWD" ./build/linux-debug/basalt build selfhost/main.bsl --target=aarch64-macos --objects=mac-seed-objs --out-dir=basalt-out/mac-seed
       - uses: actions/upload-artifact@v7
