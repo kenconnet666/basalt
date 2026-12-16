@@ -1,8 +1,37 @@
 // 区间左、右端独立，do 块退出调用者，括号内 lambda 只退出自己。
 // #output: ranges 234 1234 2345 12345
 // #output: returns 11 22
+// #output: matches 12 20
 // #release
 import std.io;
+
+inline fn each_positive(xs: []const i32, body: Fn(i32) void) void {
+    for x in xs {
+        if x > 0 {
+            body(x);
+        }
+    }
+}
+
+fn find(xs: []const i32) i32 {
+    each_positive(xs) do |x| {
+        if x > 10 {
+            return x;
+        }
+    }
+    return 0;
+}
+
+fn last_match(xs: []const i32) i32 {
+    var last: i32 = 0;
+    each_positive(xs, |x| {
+        if x > 10 {
+            last = x;
+            return;
+        }
+    });
+    return last;
+}
 
 inline fn apply(body: Fn(u32) void) void {
     body(3);
@@ -114,4 +143,6 @@ pub fn main() !void {
         return error.cleanup;
     }
     io.println($"returns {outside()} {inside()}");
+    const numbers = [_]i32{ -2, 3, 12, 20 };
+    io.println($"matches {find(&numbers)} {last_match(&numbers)}");
 }

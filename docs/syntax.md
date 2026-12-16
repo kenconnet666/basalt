@@ -1201,6 +1201,8 @@ const bs_slice_const_u8 city = t3.has ? t3.value : BS_STR("未知");
 
 新接口按第 9.1 节把错误集列为一个普通返回类型。以下保留旧接口和自举源码所用的专用错误联合规则。
 
+旧接口返回 `E!T` 时，`const x = try read();` 成功就取出 `T` 继续执行，失败就从当前函数返回错误。新接口返回 `T | E` 时，写 `const x = read();` 后显式判断 `if x is E { return x; }`，也可以在这一分支换用默认值或做其他处理。
+
 错误是全程序一张表里的编号（`uint16_t`，0 是没错）；错误不带载荷，要细节写进调用方给的诊断结构体。
 
 ```zig
@@ -1765,41 +1767,52 @@ lambda 写成 `|x| 表达式` 或 `|x| { 语句 }`，参数类型从要它的地
 | 写法 | 交给 | 等价的 C | `return` / `try` 作用在 |
 |---|---|---|---|
 | 尾随块 `f(…) do \|x\| { … }` | `inline fn` 按位置给完以后的那个 `Fn` 参数（再后面的用默认值） | 块的代码贴进调用处 | 外层函数（块就是贴进来的） |
-| 括号里的 lambda `f(\|x\| …)` | `inline fn` 的 `Fn` 参数 | 也贴进去 | lambda 自己 |
+| 括号里的 lambda `f(\|x\| …)` | `inline fn` 的 `Fn` 参数 | 表达式体可以直接展开，语句块按普通回调传递 | lambda 自己 |
 | 括号里的 lambda `f(\|x\| …)` | 普通函数的 `Fn` / `*fn` 参数 | 一个 `static` 函数 + 栈上的上下文结构体 | lambda 自己 |
 | `#fn_box(a, [x, y] \|e\| …)` | 要存起来的地方 | 分配的上下文，按值拷进 `x`、`y` | lambda 自己 |
 
 ### 13.1 用 do 标出尾随块的返回边界
 
-`inline fn` 能把一段用户代码嵌进自定义控制结构。封装者决定何时调用、调用几次、如何清理。只想提示优化器内联普通调用时用 `@inline(.always)`。
+当好几个地方都要遍历同一种数据、加同一把锁或做相同的清理，可以用 `inline fn` 把这部分流程写一次。把每次变化的那段代码留在调用处，写在 `do` 后面。只想提示优化器内联普通调用时用 `@inline(.always)`。
 
-看 `return` 写在哪里就能确定退出位置。函数体里的退出该函数，括号内 lambda 的退出当前回调，`do` 块沿用调用点的返回边界。若调用点本身就在 lambda 里，退出的是那层 lambda。已登记的 `defer` 仍按离开作用域的次序执行。尾随块本身不产出回调结果，要交回一个值用括号内的 lambda。
+下面用两种写法处理同一组数。`Fn(i32) void` 表示每次接收一个整数，不需要交回结果。`body(x)` 决定执行用户代码的位置，`|x|` 接收本次的参数。
 
 ```zig
-inline fn apply(body: Fn(u32) void) void {
-    body(3);
-}
-
-fn outside() u32 {
-    apply() do |x| {
-        if x == 3 {
-            return 11;
+inline fn each_positive(xs: []const i32, body: Fn(i32) void) void {
+    for x in xs {
+        if x > 0 {
+            body(x);
         }
     }
-    return 22;
 }
 
-fn inside() u32 {
-    apply(|x| {
-        if x == 3 {
+fn find(xs: []const i32) i32 {
+    each_positive(xs) do |x| {
+        if x > 10 {
+            return x;
+        }
+    }
+    return 0;
+}
+
+fn last_match(xs: []const i32) i32 {
+    var last: i32 = 0;
+    each_positive(xs, |x| {
+        if x > 10 {
+            last = x;
             return;
         }
     });
-    return 22;
+    return last;
 }
 ```
 
-`outside()` 返回 11，`inside()` 返回 22。迁移期仍接受省略 `do` 的旧尾随块，含义相同。
+传入 `[-2, 3, 12, 20]` 时，负数被跳过，3 不满足条件。接下来两段代码的行为分开了。
+
+- `find` 遇到 12 就返回 12，20 不会再被访问。把 `do` 的内容写回 `body(x)` 的位置，就能看出它和直接在 `find` 的循环里写 `return x;` 一样。这个值交给 `find` 的调用者，所以它可以是整数，尽管 `body` 和 `each_positive` 都声明了 `void`。
+- `last_match` 遇到 12 就记下它。`return;` 只结束这一次回调。循环还会把 20 交给回调，最终返回 20。
+
+看 `return` 写在哪里就能确定退出位置。写在 `inline fn` 自己的函数体里只退出该函数。括号里的 lambda 有独立返回边界，`do` 沿用调用处的边界。若调用点本身就在 lambda 里，`do` 退出的是那层 lambda。离开作用域时仍执行已登记的 `defer`。迁移期仍接受省略 `do` 的旧尾随块，含义相同。
 
 `inline fn` 的最后一个参数是 `Fn` 时，调用处能在括号后面接一个块（C3 的 `@body` 宏、Kotlin 的 inline 函数同样的做法）。界面、事务、计时、加锁、测试表格这类 DSL 靠它
 （块和 `)` 在同一行；带参数的 `|x| { … }` 要配对的 `|` 后面紧跟 `{`，不然 `|` 是按位或：`f() | flag` 是一个表达式）：
