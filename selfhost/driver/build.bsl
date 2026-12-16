@@ -109,6 +109,8 @@ pub const CheckedHook = struct {
 pub const ModuleHook = struct {
     ctx: *anyopaque,
     f: *fn (*anyopaque, u32, *const emit.Llvm, *llvm.Module) bool,
+    // 仅热重载使用。检查完成后、LLVM 加载前检查会话，补丁返回 false 时交回空对象列表。
+    before_emit: ?*fn (*anyopaque, *const World, []const u8) bool = null,
 };
 
 pub const Result = struct {
@@ -391,6 +393,10 @@ const Builder = struct {
         // 热重载：入口模块的 on_reload 由运行时的热重载线程按名字找、调：没人调也要外部可见
         if (opts.hot) for f in w.functions.items {
             if (f.unit == 0 and f.display == "on_reload" and f.body != null) {
+                if (f.ty == null or f.ty.?.data.function.params.len != 0 or f.ty.?.data.function.ret.data != .void_ or f.variadic or f.naked or f.comptime_only) {
+                    io.eprintln("error: --hot requires 'fn on_reload() void'");
+                    return false;
+                }
                 f.used_outside = true;
                 self.on_reload = f.symbol;
             }
@@ -450,7 +456,15 @@ const Builder = struct {
         self.plain = !opts.bir and !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
             opts.patch.len == 0 and opts.objects_to.len == 0 and !(opts.release and self.w.vectorize_required.items.len != 0);
         self.fp_path = fmt.alloc_print(al, $"{self.obj_dir}/objects.fp").!;
-        self.fp = program_fingerprint(al, &self.p, &self.w, self.cache.salt, self.cpu.name, opts.fuzz orelse "");
+        // 同一热会话的选项固定。启动版和补丁共用输入指纹，磁盘上的目标缓存仍按构建档隔离。
+        const salt: []const u8 = if (opts.hot and opts.on_module != null) c.span(opts.target.triple()) else self.cache.salt;
+        self.fp = program_fingerprint(al, &self.p, &self.w, salt, self.cpu.name, opts.fuzz orelse "");
+        if (opts.on_module) |hook| {
+            if (hook.before_emit) |inspect| {
+                const reusable = !opts.emit_llvm and !opts.coverage and !opts.remarks and !opts.pgo_gen and opts.pgo_use.len == 0;
+                if (!inspect(hook.ctx, &self.w, if (reusable) self.fp else "")) return opts.patch.len != 0;
+            }
+        }
         self.reused = self.plain and reuse_objects(al, self.fp_path, self.fp, &self.objs);
         if (self.reused) return true;
         self.llvm_lib = emit.Llvm.open(self.a) catch |err| {
@@ -656,6 +670,10 @@ fn hot_info(a: mem.Allocator, r: *Result, p: *const load.Program, w: *const Worl
             watched.push(a, path).!;
             cs.push(a, mem.dupe(a, u8, path).!).!;
         }
+    }
+    // embedded 交替存放路径和内容，资源变动也需要唤醒热重载。
+    for x, i in w.embedded.items, [0..) {
+        if (i % 2 == 0) watched.push(a, mem.dupe(a, u8, x).!).!;
     }
     r.watched = watched.to_owned_slice(a).!;
     r.c_sources = cs.to_owned_slice(a).!;
@@ -1675,9 +1693,9 @@ fn program_fingerprint(al: mem.Allocator, p: *const load.Program, w: *const Worl
         h.update(u.text);
         h.update("\x00");
     }
-    for x in w.embedded.items { // #embed_file 读进来的文件：模块的文字没变、它变了也要重新生成
+    for x in w.embedded.items { // 内嵌的二进制数据可以包含零字节，按长度区分相邻输入。
+        h.update(fmt.alloc_print(al, $"{x.len}:").!);
         h.update(x);
-        h.update("\x00");
     }
     var blk = io.blocking();
     for pk in p.packages.items {

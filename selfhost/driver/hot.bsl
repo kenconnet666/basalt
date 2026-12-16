@@ -22,6 +22,9 @@ import std.core.time;
 import std.thread.sync;
 import std.core.collections.{List, HashMap, Set};
 import .build;
+import ..sema.hir;
+import ..sema.types;
+import ..sema.checker.{World};
 import ..codegen.emit;
 import ..codegen.llvm;
 
@@ -34,6 +37,7 @@ pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []
     var s = Session{ .a, .al = arena.allocator(), .input, .opts = options };
     s.opts.hot = true;
     const exit_value: u8 = s.run(args);
+    mem.free(a, s.last_input);
     s.clear_applied();
     s.applied.deinit(a);
     mem.free(a, s.files);
@@ -186,15 +190,15 @@ const Session = struct {
     base: HashMap([]const u8, []const u8) = .{}, // 起的那版：函数名 → 指纹
     base_shapes: HashMap([]const u8, []const u8) = .{}, // 起的那版：“var 名字” / “struct 名字” → 样子
     base_errors: []const u8 = "",
-    applied: List(Installed) = .{}, // 上次成功发布的补丁，包含新函数
+    applied: HashMap([]const u8, []const u8) = .{}, // 上次成功发布后仍偏离启动版的函数
     patches: u32 = 0,
-
-    const Installed = struct { name: []const u8, fingerprint: []const u8 };
+    last_input: []const u8 = "",
+    signatures: HashMap([]const u8, []const u8) = .{},
 
     fn run(self: *Session, args: []const []const u8) u8 {
         const t0 = time.Instant.now();
         var opts = self.opts;
-        opts.on_module = .{ .ctx = self, .f = record_base };
+        opts.on_module = .{ .ctx = self, .before_emit = inspect_base, .f = record_base };
         const r = build.build(self.a, self.input, opts);
         if (!r.ok) return 1;
         self.exe = mem.dupe(self.al, u8, r.exe).!;
@@ -255,15 +259,21 @@ const Session = struct {
         self.files = files;
     }
 
+    fn remember(self: *Session, fp: []const u8) void {
+        mem.free(self.a, self.last_input);
+        self.last_input = mem.dupe(self.a, u8, fp).!;
+    }
+
     fn clear_applied(self: *Session) void {
-        for f in self.applied.items {
-            mem.free(self.a, f.name);
-            mem.free(self.a, f.fingerprint);
+        var it = self.applied.iter();
+        while (it.next()) |entry| {
+            mem.free(self.a, entry.key);
+            mem.free(self.a, entry.value);
         }
         self.applied.clear();
     }
 
-    // 存盘以后重新生成整个程序，只把变化的函数编成补丁。
+    // 先检查输入和签名，再由模块回调选择本次要发布的函数。
     fn patch(self: *Session) void {
         var scratch = mem.Arena.init(self.a);
         var batch = Patch{ .session = self, .al = scratch.allocator() };
@@ -277,37 +287,45 @@ const Session = struct {
         var opts = self.opts;
         opts.patch = fmt.alloc_print(batch.al, $"{self.dir}/patch-{no}{io.path.dll_suffix}").!;
         opts.base_exe = self.exe;
-        opts.on_module = .{ .ctx = batch, .f = patch_module };
+        opts.on_module = .{ .ctx = batch, .before_emit = inspect_patch, .f = patch_module };
         const r = build.build(self.a, self.input, opts);
         if (!r.ok) {
             note("not patched (fix the errors and save again)");
             return;
         }
         self.take_sources(r); // 新 import 的文件
+        if (batch.reused) {
+            note("no code changed (inputs unchanged)");
+            build.free_result(self.a, r);
+            return;
+        }
         if (r.error_names != self.base_errors) batch.restart.push(batch.al, "the set of error names changed (error codes are renumbered)").!;
         if (batch.restart.items.len != 0) {
             note($"can't patch the running program; restart it ({batch.restart.items.join(batch.al, "; ").!})");
             build.free_result(self.a, r);
             return;
         }
-        // 补丁按启动版生成，但是否需要再装一次取决于运行中已经生效的版本。
-        const changed = sorted(batch.al, &batch.changed);
-        var identical = changed.len == self.applied.items.len;
+        // 还原也走启动版的入口。上轮已生效且本轮没变的入口不必再跳一次。
+        var identical = batch.changed.count == self.applied.count;
         var revert: List([]const u8) = .{};
-        for f in self.applied.items {
-            if (batch.changed.get(f.name)) |fingerprint| {
-                if (fingerprint != f.fingerprint) identical = false;
+        var previous = self.applied.iter();
+        while (previous.next()) |f| {
+            if (batch.changed.get(f.key)) |fingerprint| {
+                if (fingerprint != f.value) identical = false;
             } else {
                 identical = false;
-                if (self.base.contains(f.name)) revert.push(batch.al, f.name).!;
+                if (self.base.contains(f.key)) revert.push(batch.al, f.key).!;
             }
         }
         if (identical) {
+            self.remember(batch.input);
             note("no code changed");
             revert.deinit(batch.al);
             build.free_result(self.a, r);
             return;
         }
+        batch.publish.items.sort();
+        const changed = batch.publish.items;
         var req: List(u8) = .{};
         const run_patch: Fn() void = || => {
             if (r.exe.len != 0) req.append_slice(batch.al, fmt.alloc_print(batch.al, $"dll {r.exe}\n").!).!;
@@ -334,12 +352,15 @@ const Session = struct {
                 note($"patch failed: {reply.trim()}");
                 return;
             }
+            self.remember(batch.input);
+            var added = batch.added.iter();
+            while (added.next()) |e| {
+                self.signatures.put(self.al, mem.dupe(self.al, u8, e.key).!, mem.dupe(self.al, u8, e.value).!).!;
+            }
             self.clear_applied();
-            for name in changed {
-                self.applied.push(self.a, .{
-                    .name = mem.dupe(self.a, u8, name).!,
-                    .fingerprint = mem.dupe(self.a, u8, batch.changed.get(name).?).!,
-                }).!;
+            var installed = batch.changed.iter();
+            while (installed.next()) |entry| {
+                self.applied.put(self.a, mem.dupe(self.a, u8, entry.key).!, mem.dupe(self.a, u8, entry.value).!).!;
             }
             const shown = changed[0..#min(changed.len, 5)];
             const more = if (changed.len > 5) ", …" else "";
@@ -353,6 +374,67 @@ const Session = struct {
         build.free_result(self.a, r);
     }
 };
+
+// 旧调用者可能仍在执行，闭包也可能仍持有旧环境。LLVM 的指针类型已经看不出这些差异。
+fn signature(a: mem.Allocator, f: *const hir.Function) []const u8 {
+    const ty = types.type_key(a, f.ty.?);
+    if (!f.is_export and !f.naked and !f.variadic and f.promise == null and !f.captured_by_value and f.captured.len == 0) return ty;
+    var key: List(u8) = .{};
+    key.append_slice(a, ty).!;
+    if (f.is_export) key.append_slice(a, " export").!;
+    if (f.naked) key.append_slice(a, " naked").!;
+    if (f.variadic) key.append_slice(a, " variadic").!;
+    if (f.promise != null) key.append_slice(a, " async").!;
+    if (f.captured_by_value) key.append_slice(a, " boxed").!;
+    for p in f.captured {
+        key.append_slice(a, " ").!;
+        key.append_slice(a, p.name).!;
+        key.append_slice(a, ":").!;
+        key.append_slice(a, types.type_key(a, p.ty)).!;
+    }
+    const result = key.to_owned_slice(a).!;
+    key.deinit(a);
+    return result;
+}
+
+// 同名函数在补丁里新增后，旧的函数指针也可以一直存活。新签名只在安装成功时记入会话。
+fn inspect_functions(session: *Session, patch: ?*Patch, world: *const World) bool {
+    const al = if (patch) |p| p.al else session.al;
+    for f in world.functions.items {
+        if (f.ty == null or f.comptime_only or f.body_pending or (f.body == null and f.versions.items.len == 0)) continue;
+        const key = signature(al, f);
+        if (session.signatures.get(f.symbol)) |old| {
+            if (patch) |p| {
+                if (key != old) {
+                    p.restart.push(al, fmt.alloc_print(al, $"changed the signature of {f.symbol}").!).!;
+                    return false;
+                }
+            }
+        } else if (patch) |p| {
+            p.added.put(al, mem.dupe(al, u8, f.symbol).!, key).!;
+        } else {
+            session.signatures.put(al, mem.dupe(al, u8, f.symbol).!, key).!;
+        }
+    }
+    return true;
+}
+
+fn inspect_base(ctx: *anyopaque, world: *const World, fp: []const u8) bool {
+    const self = ctx as *Session;
+    self.remember(fp);
+    return inspect_functions(self, null, world);
+}
+
+fn inspect_patch(ctx: *anyopaque, world: *const World, fp: []const u8) bool {
+    const batch = ctx as *Patch;
+    const self = batch.session;
+    batch.input = mem.dupe(batch.al, u8, fp).!;
+    if (fp.len != 0 and self.last_input == fp) {
+        batch.reused = true;
+        return false;
+    }
+    return inspect_functions(self, batch, world);
+}
 
 // 起的那版：每个模块优化完记指纹、样子（几个工作线程同时调，拿着 mu 写）
 fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module) bool {
@@ -378,8 +460,12 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
 // 指纹比较产生的临时名称和诊断只活到本轮结束，不能在会话里按模块逐次累积。
 const Patch = struct {
     session: *Session,
+    added: HashMap([]const u8, []const u8) = .{},
+    input: []const u8 = "",
+    reused: bool = false,
     al: mem.Allocator, // 回调内由 session.mu 保护，线程私有的符号列表用 session.a
     changed: HashMap([]const u8, []const u8) = .{}, // 这次：和起的那版不一样的函数
+    publish: List([]const u8) = .{}, // 本次补丁需要提供的符号
     restart: List([]const u8) = .{}, // 这次：打不了补丁的原因
 };
 
@@ -400,6 +486,14 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
             if (was != null and was.? == row.value) continue;
             const name = mem.dupe(batch.al, u8, row.name).!;
             batch.changed.put(batch.al, name, mem.dupe(batch.al, u8, row.value).!).!;
+            // 已有入口仍指向上次装载的版本，其他补丁可经主程序调用它。
+            // 新增符号在主程序没有入口，仍须随补丁提供，供同轮其他模块解析。
+            if (was != null) {
+                if (self.applied.get(name)) |active| {
+                    if (active == row.value) continue;
+                }
+            }
+            batch.publish.push(batch.al, name).!;
             keep.append_slice(self.a, name).!;
             keep.push(self.a, '\n').!;
             continue;
@@ -433,14 +527,6 @@ const Row = struct {
         return .{ .kind = line[0..t1], .name = rest[0..t2], .value = rest[t2 + 1 ..] };
     }
 };
-
-fn sorted(al: mem.Allocator, changed: *const HashMap([]const u8, []const u8)) [][]const u8 {
-    var out: List([]const u8) = .{};
-    var it = changed.iter();
-    while (it.next()) |entry| out.push(al, entry.key).!;
-    out.items.sort();
-    return out.to_owned_slice(al).!;
-}
 
 fn since(al: mem.Allocator, t0: time.Instant) []const u8 {
     const ms = t0.elapsed().ms();

@@ -21,13 +21,14 @@ pub fn on_reload() void {
 }
 
 fn value() u32 { return 100; }
+fn extra() u32 { return 0; }
 
 pub fn main() void {
     var last: u32 = 0;
     var changes: u32 = 0;
     for i in [0..30000) {
         if (i % 100 == 0 and io.exists(io.blocking(), "stop")) return;
-        const v = value();
+        const v = value() + extra();
         if (v != last) {
             changes += 1;
             io.println($"seen {v} {changes}");
@@ -53,15 +54,23 @@ def exercise(compiler, root, samples):
     src = root / "live.bsl"
     src.write_text(PROGRAM, encoding="utf-8")
     env = dict(os.environ, BASALT_HOME=str(ROOT), BASALT_STD=str(ROOT / "std/core"))
+    invalid = root / "bad_reload.bsl"
+    invalid.write_text("pub fn on_reload(n: u32) void { _ = n; }\npub fn main() void {}\n", encoding="utf-8")
+    bad_hook = subprocess.run([compiler, "run", invalid.name, "--hot", "--out-dir=out"],
+                              cwd=root, env=env, capture_output=True, timeout=60)
+    if not bad_hook.returncode or b"fn on_reload() void" not in bad_hook.stderr:
+        raise RuntimeError(f"invalid reload callback accepted or wrong diagnostic: {bad_hook.stderr!r}")
     lines = queue.Queue()
     log = []
     child = subprocess.Popen([compiler, "run", src.name, "--hot", "--out-dir=out"],
-                             cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                             cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
-    def read():
-        for raw in child.stdout:
+    # 程序和编译器是两个进程。分开读取，避免同一行混入另一进程的分段输出。
+    def read(stream):
+        for raw in stream:
             lines.put((time.monotonic(), raw.decode(errors="replace").strip()))
-        lines.put((time.monotonic(), None))
+        if stream is child.stdout:
+            lines.put((time.monotonic(), None))
 
     def expect(fragment):
         end = time.monotonic() + 60
@@ -78,10 +87,29 @@ def exercise(compiler, root, samples):
     def update(n):
         return PROGRAM.replace("return 100;", f"return {n};")
 
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
+    def patch(number, action):
+        path, = root.rglob(f"patch-{number}.txt")
+        lines = path.read_text(encoding="utf-8").splitlines()
+        actual = [line for line in lines if line.startswith(("fn ", "revert "))]
+        if actual != [action] or any(line.startswith("dll ") for line in lines) != action.startswith("fn "):
+            raise RuntimeError(f"unexpected patch {number}: {lines}")
+
+    readers = [threading.Thread(target=read, args=(stream,), daemon=True)
+               for stream in (child.stdout, child.stderr)]
+    for reader in readers:
+        reader.start()
     try:
         expect("seen 100 1")
+        # 旧的 main 仍会调 value。即使位宽相同，返回类型变化也要拒绝。
+        bad = update(900).replace("value() u32", "value() i32").replace("value() + extra()", "(value() as u32) + extra()")
+        time.sleep(0.25)
+        src.write_text(bad, encoding="utf-8")
+        expect("changed the signature of live.value")
+        time.sleep(0.25)
+        src.write_text(PROGRAM, encoding="utf-8")
+        expect("no code changed (inputs unchanged)")
+        if list(root.rglob("patch-*.txt")):
+            raise RuntimeError("rejected input published a patch")
         timings = []
         pauses = (0.36, 0.46, 0.52, 0.61, 0.38, 0.54, 0.68)
         for i in range(samples):
@@ -117,26 +145,57 @@ def exercise(compiler, root, samples):
         temp.write_text(update(901), encoding="utf-8")
         temp.replace(src)
         expect(f"seen 901 {count+1}")
-        # 已经打过补丁时再存相同内容，不能第二次触发 on_reload。
+        patch(count, "fn live.value")
+        # 源码完全相同时跳过生成，只有末尾空白变化时仍须比较指纹。两者都不应链接。
+        for suffix, message in (("", "no code changed (inputs unchanged)"), ("\n", "no code changed")):
+            time.sleep(0.25)
+            src.write_text(update(901) + suffix, encoding="utf-8")
+            expect(message)
+            if list(root.rglob(f"patch-{count+1}.*")):
+                raise RuntimeError("unchanged functions produced a patch")
+        # 第二个入口改变时沿用第一个补丁。再让 value 调已经替换过的 extra，随后只还原 extra。
         time.sleep(0.25)
-        src.write_text(update(901) + "\n", encoding="utf-8")
-        expect("no code changed")
+        src.write_text(update(901).replace("return 0;", "return 3;"), encoding="utf-8")
+        expect(f"seen 904 {count+2}")
+        patch(count+1, "fn live.extra")
+        both = PROGRAM.replace("return 100;", "return 910 + extra();")
+        time.sleep(0.25)
+        src.write_text(both.replace("return 0;", "return 3;"), encoding="utf-8")
+        expect(f"seen 916 {count+3}")
+        patch(count+2, "fn live.value")
+        time.sleep(0.25)
+        src.write_text(both, encoding="utf-8")
+        expect(f"seen 910 {count+4}")
+        patch(count+3, "revert live.extra")
         time.sleep(0.25)
         lib = root / "sub" / "data.bsl"
         lib.parent.mkdir()
-        lib.write_text("pub fn number() u32 { return 902; }\n", encoding="utf-8")
+        asset = lib.with_name("seed.bin")
+        asset.write_bytes(b"\x00\x00")
+        number = 'pub fn number() u32 { return 902 + (#embed_file("seed.bin")[1] as u32); }\n'
+        lib.write_text(number, encoding="utf-8")
         with src.open("w", encoding="utf-8") as out:
             out.write("import .sub.data;\n")
             out.flush()
             time.sleep(0.004)
             out.write(PROGRAM.replace("return 100;", "return data.number();"))
-        expect(f"seen 902 {count+2}")
+        expect(f"seen 902 {count+5}")
+        time.sleep(0.25)
+        # 新模块里的函数同样会被旧补丁引用，必须记住首次成功安装时的签名。
+        lib.write_text("pub fn number() u8 { return 1; }\n", encoding="utf-8")
+        expect("changed the signature of")
+        time.sleep(0.25)
+        lib.write_text(number, encoding="utf-8")
+        expect("no code changed (inputs unchanged)")
+        time.sleep(0.25)
+        asset.write_bytes(b"\x00\x04")
+        expect(f"seen 906 {count+6}")
         time.sleep(0.25)
         lib.write_text("pub fn number() u32 { return 999; }\n", encoding="utf-8")
-        expect(f"seen 999 {count+3}")
+        expect(f"seen 999 {count+7}")
         if child.wait(timeout=6) != 0:
             raise RuntimeError(f"exit code {child.returncode}")
-        print("hot: edits, recovery, replacement, imported file, reload count and exit ok")
+        print("hot: signatures, incremental patches, recovery, imports, embedded bytes and reload count ok")
     except Exception:
         print("\n".join(log[-20:]))
         raise
@@ -148,8 +207,10 @@ def exercise(compiler, root, samples):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        reader.join(timeout=2)
+        for reader in readers:
+            reader.join(timeout=2)
         child.stdout.close()
+        child.stderr.close()
 
 
 def main():
