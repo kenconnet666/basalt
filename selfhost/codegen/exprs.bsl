@@ -171,17 +171,20 @@ pub fn gep1(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: *llvm.Value) *llvm
     return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 1, "");
 }
 
+// threadlocal 每次使用时重新取地址，协程恢复后可能已经切换线程。
+pub fn global_address(e: *Emitter, g: *hir.Global) *llvm.Value {
+    const gv = e.global(g);
+    if (g.is_threadlocal) return e.call_intrinsic("llvm.threadlocal.address", &.{e.ptr_t()}, &.{gv});
+    return gv;
+}
+
 // 位置的地址
 pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
     switch (x.data) {
         .local => |l| return e.locals.get(l).?,
         .intrinsic => |it| return intrinsic(e, x, it).a.?, // 放在内存里的结果：临时的地址
         .await_ => |aw| return coro.await_task(e, x, aw).a.?, // 同上（放掉帧之前拷出来的临时）
-        .global => |g| { // threadlocal 的每次都经 llvm.threadlocal.address（协程可能在别的线程恢复，地址不能缓存过让出点，llvm.md 第 1 节）
-            const gv = e.global(g);
-            if (g.is_threadlocal) return e.call_intrinsic("llvm.threadlocal.address", &.{e.ptr_t()}, &.{gv});
-            return gv;
-        },
+        .global => |g| return global_address(e, g),
         .deref => |p| return value(e, p).a.?,
         .field => |f| {
             const base = place_or_temp(e, f.base);
@@ -330,13 +333,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .const_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
         .undef => return poison(e, x.ty),
         .global => |g| {
-            // 标量的常量（整数、浮点、bool、枚举）直接用值：别的模块里定义的在这里只是外部声明，load 了 LLVM 折不掉
-            if (!g.is_mut and !g.is_extern and !g.is_threadlocal and g.init != null and g.init.?.ty == x.ty) {
-                switch (g.init.?.data) {
-                    .int, .float, .bool_ => return value(e, g.init.?),
-                    else => {},
-                }
-            }
+            if (g.literal(x.ty)) |init| return value(e, init);
             return e.load(place(e, x), x.ty);
         },
         .local, .field, .index, .deref, .payload => return e.load_as(place(e, x), x.ty, hir.is_volatile(x)),
@@ -415,7 +412,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             const c = value(e, bi.rhs).a.?;
             return .{ .a = binop(e, bi.op, x.ty, a, c, bi.rhs.ty, x.span) };
         },
-        .unary => |u| return .{ .a = unop(e, x, u) },
+        .unary => |u| return .{ .a = unary(e, u.op, x.ty, value(e, u.operand).a.?, x.span) },
         .compare => |cmp| return .{ .a = compare(e, cmp) },
         .logical => |l| return .{ .a = logical(e, l) },
         .cast => |c| return cast_value(e, x, c),
@@ -848,18 +845,17 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
     }
 }
 
-fn unop(e: *Emitter, x: *hir.Expr, u: hir.Unary) *llvm.Value {
-    const v = value(e, u.operand).a.?;
+pub fn unary(e: *Emitter, op: hir.UnOp, ty: *Type, v: *llvm.Value, span: Span) *llvm.Value {
     const api = e.api;
-    switch (u.op) {
+    switch (op) {
         .not, .bnot => return api.build_not(e.b, v, ""),
         .neg_wrap => return api.build_neg(e.b, v, ""),
         .neg => {
-            if (types.scalar_of(x.ty).data == .float) return e.fp(api.build_f_neg(e.b, v, ""));
+            if (types.scalar_of(ty).data == .float) return e.fp(api.build_f_neg(e.b, v, ""));
             if (e.opts.checks) {
                 const r = e.call_intrinsic("llvm.ssub.with.overflow", &.{api.type_of(v)}, &.{ api.const_null(api.type_of(v)), v });
                 e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), "")) {
-                    e.panic("integer overflow", x.span);
+                    e.panic("integer overflow", span);
                 }
                 return api.build_extract_value(e.b, r, 0, "");
             }
@@ -870,9 +866,11 @@ fn unop(e: *Emitter, x: *hir.Expr, u: hir.Unary) *llvm.Value {
 
 fn compare(e: *Emitter, c: hir.Compare) *llvm.Value {
     const t = types.scalar_of(c.lhs.ty); // 向量逐个分量比，得到 <N x i1>
-    if (t.data == .slice) return str_equal(e, c); // 字符串：比内容
-    const a = value(e, c.lhs).a.?;
-    const d = value(e, c.rhs).a.?;
+    const lhs = value(e, c.lhs);
+    const rhs = value(e, c.rhs);
+    if (t.data == .slice) return str_equal(e, c.op, lhs, rhs);
+    const a = lhs.a.?;
+    const d = rhs.a.?;
     const api = e.api;
     if (t.data == .float) {
         const p: llvm.RealPredicate = switch (c.op) {
@@ -903,9 +901,7 @@ pub fn int_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *llv
 }
 
 // []const u8 的 == / !=：长度一样再按字节比（memcmp）
-fn str_equal(e: *Emitter, c: hir.Compare) *llvm.Value {
-    const a = value(e, c.lhs);
-    const d = value(e, c.rhs);
+pub fn str_equal(e: *Emitter, op: hir.CmpOp, a: Val, d: Val) *llvm.Value {
     const from = e.api.get_insert_block(e.b);
     const bytes = e.new_block("str.bytes");
     const end = e.new_block("str.end");
@@ -918,7 +914,7 @@ fn str_equal(e: *Emitter, c: hir.Compare) *llvm.Value {
     e.br(end);
     e.at_end(end);
     const r = e.phi(e.int_t(1), &.{ e.bool_const(false), same }, &.{ from, bytes_end });
-    return if (c.op == .eq) r else e.api.build_not(e.b, r, "");
+    return if (op == .eq) r else e.api.build_not(e.b, r, "");
 }
 
 pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, checked: bool, span: Span) Val {

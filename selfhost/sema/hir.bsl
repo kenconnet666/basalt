@@ -111,6 +111,17 @@ pub const Global = struct {
     used_outside: bool = false, // 别的模块读写、取地址：生成时外部链接
     align: u32 = 0, // @align(n)
     section: []const u8 = "", // @section("…")
+
+    // 可直接使用初值的标量常量。跨模块也不依赖定义所在的目标文件。
+    pub fn literal(self: *const Global, ty: *Type) ?*Expr {
+        if (self.is_mut or self.is_extern or self.is_threadlocal) return null;
+        const v = self.init orelse return null;
+        if (v.ty != ty) return null;
+        return switch (v.data) {
+            .int, .float, .bool_ => v,
+            else => null,
+        };
+    }
 };
 
 // ---------------------------------------------------------------- 局部变量
