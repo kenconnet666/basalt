@@ -251,6 +251,41 @@ const Check = struct {
         }
     }
 
+    fn atomic(self: *Check, a: ir.Atomic, at: Site, ty: *Type) anyerror!void {
+        if (a.args.len != a.op.arity()) return error.argument_count;
+        if (a.args.len == 0) {
+            if (ty.data != .void_) return error.type;
+            if (a.op == .fence and a.op.fence == .relaxed) return error.atomic_order;
+            return;
+        }
+        const t = self.use(a.args[0], at) catch |cause| return cause;
+        if (t.data != .pointer or t.data.pointer.many) return error.address;
+        const elem = t.data.pointer.elem;
+        if (!ir.passable(elem) or !hir.atomic_type(elem)) return error.type;
+        if (a.op != .load and t.data.pointer.is_const) return error.read_only;
+        for (a.args[1..]) |id| {
+            if ((self.use(id, at) catch |cause| return cause) != elem) return error.argument_type;
+        }
+        switch (a.op) {
+            .load => |o| {
+                if (ty != elem) return error.type;
+                if (o == .release or o == .acq_rel) return error.atomic_order;
+            },
+            .store => |o| {
+                if (ty.data != .void_) return error.type;
+                if (o == .acquire or o == .acq_rel) return error.atomic_order;
+            },
+            .rmw => |m| {
+                if (ty != elem or !hir.atomic_rmw_valid(m.op, elem)) return error.type;
+            },
+            .cmpxchg => |cx| {
+                if (elem.is_float() or ty.data != .optional or ty.data.optional != elem) return error.type;
+                if (cx.failure == .release or cx.failure == .acq_rel) return error.atomic_order;
+            },
+            .spin_hint, .fence => unreachable,
+        }
+    }
+
     fn instruction(self: *Check, id: Id) anyerror!void {
         const at = self.sites[id].?;
         const v = &self.f.values.items[id];
@@ -287,6 +322,7 @@ const Check = struct {
                 if ((self.access(id0, at, !p.is_const) catch |cause| return cause) != p.elem) return error.type;
                 if (ir.volatile_address(self.f, id0) and !p.is_volatile) return error.type;
             },
+            .atomic => |a| (self.atomic(a, at, v.ty) catch |cause| return cause),
             .load => |addr| if ((self.access(addr, at, false) catch |cause| return cause) != v.ty) return error.type,
             .store => |s| {
                 if (v.ty.data != .void_ or (self.access(s.address, at, true) catch |cause| return cause) != (self.use(s.value, at) catch |cause| return cause)) return error.type;
@@ -653,6 +689,63 @@ pub fn verify(f: *const Function) anyerror![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
+
+test "BIR：原子操作保留内存序、指针权限和比较交换的结果类型" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_atomics(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_atomics(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const t = tt.u8_t();
+    const ptr = tt.pointer(t, false, false, false);
+    const ro = tt.pointer(t, true, false, false);
+    const flag = tt.pointer(tt.bool_t, false, false, false);
+    var f = Function{ .a, .name = "atomic", .args = &.{ ptr, ro, flag, tt.bool_t }, .ret = tt.void_t };
+    const bb = f.block();
+    const dst = f.put(bb, ptr, .{}, .param);
+    const src = f.put(bb, ro, .{}, .param);
+    const bit = f.put(bb, flag, .{}, .param);
+    const yes = f.put(bb, tt.bool_t, .{}, .param);
+    const value = f.put(bb, t, .{}, .{ .atomic = .{ .op = .{ .load = .acquire }, .args = &.{src} } });
+    const store = f.put(bb, tt.void_t, .{}, .{ .atomic = .{ .op = .{ .store = .release }, .args = &.{ dst, value } } });
+    const cmp = f.put(bb, tt.optional(t), .{}, .{ .atomic = .{ .op = .{ .cmpxchg = .{ .success = .acq_rel, .failure = .acquire, .weak = true } }, .args = &.{ dst, value, value } } });
+    const rmw = f.put(bb, tt.bool_t, .{}, .{ .atomic = .{ .op = .{ .rmw = .{ .op = .nand, .order = .seq_cst } }, .args = &.{ bit, yes } } });
+    const fence = f.put(bb, tt.void_t, .{}, .{ .atomic = .{ .op = .{ .fence = .acquire }, .args = &.{} } });
+    f.finish(bb, .{}, .ret_void);
+    _ = verify(&f) catch |err| return err;
+    const vs = f.values.items;
+    vs[value].op.atomic.op.load = .release;
+    #expect_error(error.atomic_order, verify(&f)) catch |err| return err;
+    vs[value].op.atomic.op.load = .relaxed;
+    const write = &vs[store].op.atomic;
+    write.op.store = .acq_rel;
+    #expect_error(error.atomic_order, verify(&f)) catch |err| return err;
+    write.op.store = .release;
+    write.args = &.{ src, value };
+    #expect_error(error.read_only, verify(&f)) catch |err| return err;
+    write.args = &.{ dst, yes };
+    #expect_error(error.argument_type, verify(&f)) catch |err| return err;
+    write.args = &.{ dst, rmw };
+    #expect_error(error.before_definition, verify(&f)) catch |err| return err;
+    write.args = &.{dst};
+    #expect_error(error.argument_count, verify(&f)) catch |err| return err;
+    write.args = &.{ dst, value };
+    vs[cmp].op.atomic.op.cmpxchg.failure = .release;
+    #expect_error(error.atomic_order, verify(&f)) catch |err| return err;
+    vs[cmp].op.atomic.op.cmpxchg.failure = .relaxed;
+    vs[cmp].ty = t;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[cmp].ty = tt.optional(t);
+    vs[rmw].op.atomic.op.rmw.op = .add;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[rmw].op.atomic.op.rmw.op = .xor;
+    vs[fence].op.atomic.op.fence = .relaxed;
+    #expect_error(error.atomic_order, verify(&f)) catch |err| return err;
+}
 
 test "BIR：浮点位宽、运算和转换必须与声明类型一致" {
     var arena = mem.Arena.init(testing.allocator());

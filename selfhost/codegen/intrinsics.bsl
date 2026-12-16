@@ -4,6 +4,7 @@
 #bit_cast（经一格临时的内存）、#assume、#panic 这些。向量 / 矩阵的内建是下一步（记进 Emitter.unsupported）。
 *//
 
+import std.core.atomic.{Order};
 import std.core.fmt;
 import std.core.mem;
 import ..sema.hir;
@@ -18,6 +19,12 @@ import .coro;
 const Type = types.Type;
 
 pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
+    if (it.atomic_op()) |op| {
+        var args: [3]Val = undefined;
+        const n = op.arity();
+        for (it.args[0..n], 0..) |arg, i| args[i] = exprs.emit(e, arg);
+        return emit_atomic(e, x.span, x.ty, if (n == 0) null else it.args[0].ty, op, args[0..n]);
+    }
     switch (it.op) {
         .cpu_supports => return .{ .a = cpu_supports(e, it.args[0].data.str) }, // 名字是常量，不生成
         .compile_error, .eval_quota => return .{}, // 只在编译期
@@ -88,7 +95,6 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             if (!sg) return v[0];
             return .{ .a = e.call_intrinsic("llvm.abs", &.{api.type_of(a0)}, &.{ a0, e.bool_const(false) }) }; // 最小值的绝对值回绕成它自己
         },
-        .atomic_load, .atomic_store, .atomic_rmw, .cmpxchg, .fence, .spin_hint => return atomic(e, x, it, v),
         .splat, .vec_load, .vec_store, .shuffle, .select, .masked_load, .masked_store, .gather, .scatter, .reduce_add, .reduce_mul, .reduce_min, .reduce_max,
         .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => return vector_intrinsic(e, x, it, v),
         .bounds => {
@@ -360,14 +366,13 @@ fn add_target_feature(e: *Emitter, feat: []const u8) void {
 
 const fn_index: u32 = ~(0 as u32); // LLVMAttributeFunctionIndex
 
-// 内存序是检查时定好的 u8 常量（同 C++ check/meta.cpp 的 atomic_builtin）
-fn order(x: *hir.Expr) llvm.AtomicOrdering {
-    return switch (x.data.int) {
-        0 => .monotonic,
-        1 => .acquire,
-        2 => .release,
-        3 => .acquire_release,
-        else => .sequentially_consistent,
+fn order(o: Order) llvm.AtomicOrdering {
+    return switch (o) {
+        .relaxed => .monotonic,
+        .acquire => .acquire,
+        .release => .release,
+        .acq_rel => .acquire_release,
+        .seq_cst => .sequentially_consistent,
     };
 }
 
@@ -385,14 +390,40 @@ fn gpu_scope(e: *Emitter, inst: *llvm.Value) void {
     e.api.set_atomic_sync_scope_id(inst, e.api.get_sync_scope_id(e.ctx, name.ptr, name.len));
 }
 
-// 原子：在内存里的表示上做（bool 是 i8），对齐按大小（原子操作要自然对齐）
-fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
+fn atomic_access(e: *Emitter, inst: *llvm.Value, al: u32, vol: bool) void {
+    e.api.set_alignment(inst, al);
+    if (vol) e.api.set_volatile(inst, 1);
+    gpu_scope(e, inst);
+}
+
+// bool 在内存中只能是 0 或 1。按整个字节做 NAND 会把高七位置 1，使后续比较交换失败。
+// 与真做 NAND 等于翻转，与假做 NAND 等于置真。两条路径各执行一次原子读改写。
+fn bool_nand(e: *Emitter, p: *llvm.Value, rhs: *llvm.Value, mt: *llvm.Type, o: llvm.AtomicOrdering, vol: bool) *llvm.Value {
+    const flip = e.new_block("nand.flip");
+    const set = e.new_block("nand.set");
+    const done = e.new_block("nand.done");
+    const one = e.api.const_int(mt, 1, 0);
+    _ = e.cond_br(rhs, flip, set);
+    e.at_end(flip);
+    const a = e.api.build_atomic_rmw(e.b, .xor, p, one, o, 0);
+    atomic_access(e, a, 1, vol);
+    e.br(done);
+    e.at_end(set);
+    const b = e.api.build_atomic_rmw(e.b, .xchg, p, one, o, 0);
+    atomic_access(e, b, 1, vol);
+    e.br(done);
+    e.at_end(done);
+    return e.phi(mt, &.{ a, b }, &.{ flip, set });
+}
+
+// 直接路径和 BIR 共用存储表示、对齐检查、平台范围与弱比较交换语义。
+pub fn emit_atomic(e: *Emitter, span: Span, result: *Type, ptr: ?*Type, op: hir.AtomicOp, v: []const Val) Val {
     const api = e.api;
-    if (it.op == .fence) {
-        gpu_scope(e, api.build_fence(e.b, order(it.args[0]), 0, ""));
+    if (op == .fence) {
+        gpu_scope(e, api.build_fence(e.b, order(op.fence), 0, ""));
         return .{};
     }
-    if (it.op == .spin_hint) { // x86 的 pause；aarch64 用 isb sy（同 Rust 的 spin_loop：yield 在很多核上什么都不做）
+    if (op == .spin_hint) { // x86 的 pause；aarch64 用 isb sy（同 Rust 的 spin_loop：yield 在很多核上什么都不做）
         switch (e.opts.platform.arch) {
             .x86_64, .i686 => _ = e.call_intrinsic("llvm.x86.sse2.pause", &.{}, &.{}),
             .aarch64 => _ = e.call_intrinsic("llvm.aarch64.isb", &.{}, &.{e.i32_const(15)}),
@@ -401,63 +432,66 @@ fn atomic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
         }
         return .{};
     }
-    const t = it.args[0].ty.data.pointer.elem;
+    const t = ptr.?.data.pointer.elem;
+    const vol = ptr.?.data.pointer.is_volatile;
     const mt = e.mem_type(t);
     const vt = e.value_type(t);
     const al = e.size_of(t) as u32;
-    const p = v[0].a;
+    const p = v[0].a.?;
     // 比类型本身的对齐大的（s390x 上的 u128 照 C 按 8 对齐，CDSG 要 16）：地址不对齐时 CPU 报的是非法指令，debug 档先查、说清楚
     if (e.opts.checks and e.align_of(t) < al) {
         const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), api.const_int(e.usize_t(), al - 1, 0), "");
         e.require(api.build_i_cmp(e.b, .eq, low, api.const_int(e.usize_t(), 0, 0), ""), || => {
-            e.panic(fmt.alloc_print(e.names.allocator(), $"atomic operation on a {al}-byte value at an address that isn't {al}-byte aligned (put the field under @align({al}))").!, x.span);
+            e.panic(fmt.alloc_print(e.names.allocator(), $"atomic operation on a {al}-byte value at an address that isn't {al}-byte aligned (put the field under @align({al}))").!, span);
         });
     }
     const ir = types.int_repr(t);
     const sg = ir != null and ir.?.data.int.is_signed;
-    switch (it.op) {
-        .atomic_load => {
+    switch (op) {
+        .load => |o| {
             const l = api.build_load2(e.b, mt, p, "");
-            api.set_alignment(l, al);
-            api.set_ordering(l, gpu_order(e, order(it.args[1]), .acquire));
-            gpu_scope(e, l);
+            api.set_ordering(l, gpu_order(e, order(o), .acquire));
+            atomic_access(e, l, al, vol);
             return .{ .a = from_mem(e, l, mt, vt) };
         },
-        .atomic_store => {
+        .store => |o| {
             const s = api.build_store(e.b, to_mem(e, v[1].a.?, mt, sg), p);
-            api.set_alignment(s, al);
-            api.set_ordering(s, gpu_order(e, order(it.args[2]), .release));
-            gpu_scope(e, s);
+            api.set_ordering(s, gpu_order(e, order(o), .release));
+            atomic_access(e, s, al, vol);
             return .{};
         },
-        .atomic_rmw => {
+        .rmw => |m| {
             const fl = t.data == .float;
-            const op: llvm.AtomicRmwBinOp = switch (it.args[1].data.int) {
-                1 => if (fl) .f_add else .add,
-                2 => if (fl) .f_sub else .sub,
-                3 => .and_,
-                4 => .or_,
-                5 => .xor,
-                6 => .nand,
-                7 => if (fl) .f_min else if (sg) .min else .u_min,
-                8 => if (fl) .f_max else if (sg) .max else .u_max,
-                else => .xchg,
+            const o = gpu_order(e, order(m.order), .acquire_release);
+            if (m.op == .nand and t.data == .bool_) {
+                return .{ .a = from_mem(e, bool_nand(e, p, v[1].a.?, mt, o, vol), mt, vt) };
+            }
+            const kind: llvm.AtomicRmwBinOp = switch (m.op) {
+                .add => if (fl) .f_add else .add,
+                .sub => if (fl) .f_sub else .sub,
+                .and_ => .and_,
+                .or_ => .or_,
+                .xor => .xor,
+                .nand => .nand,
+                .min => if (fl) .f_min else if (sg) .min else .u_min,
+                .max => if (fl) .f_max else if (sg) .max else .u_max,
+                .xchg => .xchg,
             };
-            const r = api.build_atomic_rmw(e.b, op, p, to_mem(e, v[2].a.?, mt, sg), gpu_order(e, order(it.args[3]), .acquire_release), 0);
-            api.set_alignment(r, al);
-            gpu_scope(e, r);
+            const r = api.build_atomic_rmw(e.b, kind, p, to_mem(e, v[1].a.?, mt, sg), o, 0);
+            atomic_access(e, r, al, vol);
             return .{ .a = from_mem(e, r, mt, vt) };
         },
-        else => { // cmpxchg：?T，成功时 null、失败时是当前的值
-            const c = api.build_atomic_cmp_xchg(e.b, p, to_mem(e, v[1].a.?, mt, sg), to_mem(e, v[2].a.?, mt, sg), gpu_order(e, order(it.args[3]), .acquire_release), gpu_order(e, order(it.args[4]), .acquire), 0);
-            api.set_alignment(c, al);
-            api.set_weak(c, if (it.args[5].data.bool_) 1 else 0);
-            gpu_scope(e, c);
+        .cmpxchg => |cx| {
+            const c = api.build_atomic_cmp_xchg(e.b, p, to_mem(e, v[1].a.?, mt, sg), to_mem(e, v[2].a.?, mt, sg),
+                gpu_order(e, order(cx.success), .acquire_release), gpu_order(e, order(cx.failure), .acquire), 0);
+            api.set_weak(c, if (cx.weak) 1 else 0);
+            atomic_access(e, c, al, vol);
             const old = from_mem(e, api.build_extract_value(e.b, c, 0, ""), mt, vt);
             const failed = api.build_not(e.b, api.build_extract_value(e.b, c, 1, ""), "");
-            if (x.ty.data.optional.data == .pointer) return .{ .a = api.build_select(e.b, failed, old, api.const_null(api.type_of(old)), "") };
-            return optional(e, x.ty, old, failed);
+            if (result.data.optional.data == .pointer) return .{ .a = api.build_select(e.b, failed, old, api.const_null(api.type_of(old)), "") };
+            return optional(e, result, old, failed);
         },
+        .spin_hint, .fence => unreachable,
     }
 }
 

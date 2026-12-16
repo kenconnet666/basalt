@@ -242,6 +242,12 @@ const Output = struct {
         debug.at(e, v.span);
         switch (v.op) {
             .param => unreachable,
+            .atomic => |a| {
+                var args: [3]Val = undefined;
+                for (a.args, 0..) |id, i| args[i] = self.values[id];
+                const ptr = if (a.args.len == 0) null else self.f.values.items[a.args[0]].ty;
+                return intrinsics.emit_atomic(e, v.span, v.ty, ptr, a.op, args[0..a.args.len]);
+            },
             .bytes => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
             .ref => |id| return self.values[id],
             .slot => |s| {

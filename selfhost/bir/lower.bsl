@@ -289,6 +289,11 @@ const Builder = struct {
                 return self.emit_op(x, .{ .cmp = .{ .op = c.op, .lhs = self.expr(c.lhs) catch |cause| return cause, .rhs = self.expr(c.rhs) catch |cause| return cause } });
             },
             .intrinsic => |i| {
+                if (i.atomic_op()) |op| {
+                    if (op.arity() != 0 and !ir.passable(i.args[0].ty.data.pointer.elem)) return error.atomic_type;
+                    const args = self.arguments(i.args[0..op.arity()]) catch |cause| return cause;
+                    return self.emit_op(x, .{ .atomic = .{ .op, .args } });
+                }
                 if (i.op == .bit_cast and i.args.len == 1 and ir.bit_castable(i.args[0].ty, x.ty)) {
                     return self.emit_op(x, .{ .bit_cast = self.expr(i.args[0]) catch |cause| return cause });
                 }

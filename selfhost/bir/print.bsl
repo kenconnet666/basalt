@@ -73,6 +73,20 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     }
                     for (loc.fields) |i| w.print($".{i}").!;
                 },
+                .atomic => |a| {
+                    w.print($"atomic.{#tag_name(a.op)}").!;
+                    switch (a.op) {
+                        .load, .store, .fence => |order| w.print($".{#tag_name(order)}").!,
+                        .rmw => |m| w.print($".{#tag_name(m.op)}.{#tag_name(m.order)}").!,
+                        .cmpxchg => |c| {
+                            if (c.weak) w.write(".weak").!;
+                            w.print($".{#tag_name(c.success)}.{#tag_name(c.failure)}").!;
+                        },
+                        .spin_hint => {},
+                    }
+                    w.write("(").!;
+                    arguments(w, a.args);
+                },
                 .store => |s| w.print($"store %{s.value}, %{s.address}").!,
                 .slice => |s| {
                     w.print($"slice %{s.base}, %{s.lo}..").!;

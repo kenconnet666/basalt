@@ -4,6 +4,7 @@ compiler/sema/hir.h，写成标签联合）、编译期的值、泛型实例的�
 （`Value`），不借表达式节点；泛型实例的绑定、接口默认实现的 Self 直接放在函数上，不另开旁表。
 *//
 
+import std.core.atomic.{Order};
 import std.core.collections.{List, HashMap};
 import ..syntax.ast;
 import std.core.math;
@@ -267,7 +268,62 @@ pub const Intr = enum {
     transpose,
     mat_mul,
 };
-pub const Intrinsic = struct { op: Intr, args: []*Expr };
+// 内存序和读改写种类在检查时已知，两条生成路径使用同一组有类型的属性。
+pub const Rmw = enum { xchg, add, sub, and_, or_, xor, nand, min, max };
+
+pub const AtomicOp = union(enum) {
+    load: Order,
+    store: Order,
+    rmw: struct { op: Rmw, order: Order },
+    cmpxchg: struct { success: Order, failure: Order, weak: bool },
+    fence: Order,
+    spin_hint,
+
+    pub fn arity(self: AtomicOp) usize {
+        return switch (self) {
+            .load => 1,
+            .store, .rmw => 2,
+            .cmpxchg => 3,
+            .fence, .spin_hint => 0,
+        };
+    }
+};
+
+pub fn atomic_type(t: *Type) bool {
+    if (t.is_int()) {
+        const bits = t.data.int.bits;
+        return bits == 8 or bits == 16 or bits == 32 or bits == 64 or bits == 128;
+    }
+    if (t.data == .optional) return t.data.optional.data == .pointer or t.data.optional.data == .function;
+    return t.data == .bool_ or t.data == .pointer or t.data == .enum_ or t.is_float();
+}
+
+pub fn atomic_rmw_valid(op: Rmw, t: *Type) bool {
+    return switch (op) {
+        .xchg => true,
+        .add, .sub, .min, .max => t.is_int() or t.is_float(),
+        .and_, .or_, .xor, .nand => t.is_int() or t.data == .bool_,
+    };
+}
+
+pub const Intrinsic = struct {
+    op: Intr,
+    args: []*Expr,
+
+    // 原子内建的运行时实参排在前面，尾部为编译期常量。BIR 不把内存序当 SSA 值。
+    pub fn atomic_op(self: Intrinsic) ?AtomicOp {
+        const a = self.args;
+        return switch (self.op) {
+            .atomic_load => .{ .load = a[1].data.int as Order },
+            .atomic_store => .{ .store = a[2].data.int as Order },
+            .atomic_rmw => .{ .rmw = .{ .op = a[2].data.int as Rmw, .order = a[3].data.int as Order } },
+            .cmpxchg => .{ .cmpxchg = .{ .success = a[3].data.int as Order, .failure = a[4].data.int as Order, .weak = a[5].data.bool_ } },
+            .fence => .{ .fence = a[0].data.int as Order },
+            .spin_hint => .spin_hint,
+            else => null,
+        };
+    }
+};
 
 pub fn checked_op(op: Intr) ?BinOp {
     return switch (op) {

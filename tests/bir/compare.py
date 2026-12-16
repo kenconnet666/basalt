@@ -360,6 +360,37 @@ def check_arithmetic(compiler, root, release):
     print(f"BIR {mode}: {len(expected)} arithmetic functions and boundary checks agree")
 
 
+def check_atomics(compiler, root, release):
+    source = SOURCE.with_name("atomics.bsl")
+    expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"atomics-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn atomics\.(\w+) ->", log, re.M))
+            require(not expected - functions, f"{mode}: missing {expected - functions}")
+            for op in ("atomic.load.acquire", "atomic.store.release", "atomic.rmw.add.relaxed",
+                       "atomic.cmpxchg.weak.release.relaxed", "atomic.spin_hint()", "atomic.fence.seq_cst()"):
+                require(op in log, op)
+        if not release:
+            ir = (out / "obj" / mode / "atomics.ll").read_text(encoding="utf-8")
+            for pattern in (r"load atomic volatile i32, ptr .* seq_cst, align 4",
+                            r"store atomic volatile i32 .* release, align 4",
+                            r"atomicrmw volatile xor ptr .* acquire, align 4",
+                            r"cmpxchg volatile ptr .* seq_cst monotonic, align 4",
+                            r"cmpxchg weak ptr .* release monotonic, align 4",
+                            r"atomicrmw min ptr ", r"atomicrmw umax ptr ", r"atomicrmw fsub ptr ",
+                            r"fence seq_cst", r"llvm.x86.sse2.pause"):
+                require(re.search(pattern, ir), pattern)
+        value = run(exe)
+        require(value == "atomics ok\n", value)
+    print(f"BIR {mode}: {len(expected)} atomic functions, ordering, volatile access and threaded updates agree")
+
+
 def check_storage(compiler, root, release):
     source = SOURCE.with_name("storage.bsl")
     mode = "release" if release else "debug"
@@ -626,6 +657,7 @@ if __name__ == "__main__":
             check_floating(sys.argv[1], Path(tmp), optimized)
             check_dynamic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
+            check_atomics(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
             check_slots(sys.argv[1], Path(tmp), optimized)
             check_payloads(sys.argv[1], Path(tmp), optimized)

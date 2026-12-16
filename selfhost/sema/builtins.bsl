@@ -3,6 +3,7 @@
 *//
 
 import std.core.mem;
+import std.core.atomic.{Order};
 import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.io;
@@ -738,9 +739,6 @@ pub fn src_value(b: *Body, s: ast.Span) *hir.Expr {
 
 // 原子操作（syntax.md 第 11 节、std.md 第 3 节）：内存序、运算的名字是枚举字面量，或者编译期就知道的枚举值
 // （std.core.atomic.Atomic 的方法收 comptime order: Order 转交进来）
-const orders = [_][]const u8{ "relaxed", "acquire", "release", "acq_rel", "seq_cst" };
-const rmw_ops = [_][]const u8{ "xchg", "add", "sub", "and_", "or_", "xor", "nand", "min", "max" }; // and / or 是关键字，加 _
-
 fn member_name(b: *Body, n: *ast.Node, builtin_name: []const u8) []const u8 {
     if (n.data == .enum_lit) {
         if (b.x.c.w.opts.index != null) { // .acquire、.xchg：没有期望的类型时查不出是谁的成员，照内建的名字着色
@@ -759,8 +757,8 @@ fn member_name(b: *Body, n: *ast.Node, builtin_name: []const u8) []const u8 {
 
 fn order_of(b: *Body, n: *ast.Node, builtin_name: []const u8) ?u8 {
     const nm = member_name(b, n, builtin_name);
-    for (orders, 0..) |o, i| {
-        if (o == nm) return i as u8;
+    for (#fields(Order), 0..) |field, i| {
+        if (field.name == nm) return i as u8;
     }
     rep(b, "S002", n.span, $"a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time)");
     return null;
@@ -779,20 +777,11 @@ fn atomic_target(b: *Body, name: []const u8, n: *ast.Node, write: bool) ?*hir.Ex
         return null;
     }
     const t = p.ty.data.pointer.elem;
-    var ok = t.data == .bool_ or t.data == .pointer or t.data == .enum_ or t.is_float() or (t.data == .optional and pointer_like(t.data.optional));
-    if (t.is_int()) {
-        const bits = t.data.int.bits;
-        ok = bits == 8 or bits == 16 or bits == 32 or bits == 64 or bits == 128;
-    }
-    if (!ok) {
+    if (!hir.atomic_type(t)) {
         rep(b, "S002", n.span, $"atomics take integers of 8 / 16 / 32 / 64 / 128 bits, bool, pointers, enums and floats, found {tname(b, t)}");
         return null;
     }
     return p;
-}
-
-fn pointer_like(elem: *const Type) bool {
-    return elem.data == .pointer or elem.data == .function;
 }
 
 fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.Expr {
@@ -828,21 +817,21 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         const t = p.ty.data.pointer.elem;
         const opn = member_name(b, args[1], name);
         var op: ?u8 = null;
-        for (rmw_ops, 0..) |x, i| {
-            if (x == opn) op = i as u8;
+        for (#fields(hir.Rmw), 0..) |field, i| {
+            if (field.name == opn) op = i as u8;
         }
         const k = op orelse {
             rep(b, "S002", args[1].span, $"the operation is one of .xchg, .add, .sub, .and_, .or_, .xor, .nand, .min, .max");
             return error_expr(b, s);
         };
-        const numeric = t.is_int() or t.is_float();
-        const bits = t.is_int() or t.data == .bool_;
-        if ((k == 1 or k == 2 or k == 7 or k == 8) and !numeric) return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{rmw_ops[k]} a {tname(b, t)}").!);
-        if (k >= 3 and k <= 6 and !bits) return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{rmw_ops[k]} a {tname(b, t)} (bit operations take integers and bool)").!);
+        if (!hir.atomic_rmw_valid(k as hir.Rmw, t)) {
+            const hint: []const u8 = if (k >= 3 and k <= 6) " (bit operations take integers and bool)" else "";
+            return bad_order(b, name, args[1], fmt.alloc_print(b.al(), $"can't .{opn} a {tname(b, t)}{hint}").!);
+        }
         const v = expr(b, args[2], t);
         if (is_err(v.ty)) return error_expr(b, s);
         const o = order_of(b, args[3], name) orelse return error_expr(b, s);
-        return intrinsic(b, t, s, .atomic_rmw, &.{ p, mk(b, u8_t, s, .{ .int = k }), v, mk(b, u8_t, s, .{ .int = o }) });
+        return intrinsic(b, t, s, .atomic_rmw, &.{ p, v, mk(b, u8_t, s, .{ .int = k }), mk(b, u8_t, s, .{ .int = o }) });
     }
     if (name == "atomic_cmpxchg" or name == "atomic_cmpxchg_weak") {
         if (!takes(b, n, name, args.len, 5)) return error_expr(b, s);
