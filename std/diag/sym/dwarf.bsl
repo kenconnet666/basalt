@@ -13,6 +13,7 @@ import .frame.{Frame};
 pub const Error = error{ bad_dwarf, unsupported, out_of_memory };
 
 pub const Sections = struct {
+    order: mem.Endian = .little,
     info: []const u8 = "",
     abbrev: []const u8 = "",
     str: []const u8 = "",
@@ -29,6 +30,7 @@ pub const Sections = struct {
 // ---------------------------------------------------------------- 游标（越界不 panic）
 
 const Cursor = struct {
+    order: mem.Endian = .little,
     b: []const u8,
     at: usize = 0,
     bad: bool = false,
@@ -52,7 +54,7 @@ const Cursor = struct {
             self.bad = true;
             return 0;
         }
-        const v = mem.read(u16, self.b[self.at..].ptr, .little);
+        const v = mem.read_ordered(u16, self.b[self.at..].ptr, self.order);
         self.at += 2;
         return v;
     }
@@ -62,7 +64,7 @@ const Cursor = struct {
             self.bad = true;
             return 0;
         }
-        const v = mem.read(u32, self.b[self.at..].ptr, .little);
+        const v = mem.read_ordered(u32, self.b[self.at..].ptr, self.order);
         self.at += 4;
         return v;
     }
@@ -72,17 +74,21 @@ const Cursor = struct {
             self.bad = true;
             return 0;
         }
-        const v = mem.read(u64, self.b[self.at..].ptr, .little);
+        const v = mem.read_ordered(u64, self.b[self.at..].ptr, self.order);
         self.at += 8;
         return v;
     }
 
-    // n 字节的无符号小端整数（1、2、3、4、8）
+    // 按文件字节序读 n 字节的无符号整数（1、2、3、4、8）
     fn uint(self: *Cursor, n: usize) u64 {
         return switch (n) {
             1 => self.u8_(),
             2 => self.u16_(),
-            3 => self.u16_() as u64 | (self.u8_() as u64) << 16,
+            3 => blk: {
+                const pair = self.u16_() as u64;
+                const tail = self.u8_() as u64;
+                break :blk if (self.order == .little) pair | (tail << 16) else (pair << 8) | tail;
+            },
             4 => self.u32_(),
             8 => self.u64_(),
             else => blk: {
@@ -258,7 +264,7 @@ pub const Dwarf = struct {
             for (units.items) |u| free_abbrevs(a, u.abbrevs);
             units.deinit(a);
         }
-        var cur = Cursor{ .b = s.info };
+        var cur = Cursor{ .order = s.order, .b = s.info };
         while (!cur.eof()) {
             const off = cur.at;
             var len: u64 = cur.u32_();
@@ -319,7 +325,7 @@ pub const Dwarf = struct {
         var base = base0;
         const asz = u.addr_size as usize;
         if (u.version < 5) {
-            var c = Cursor{ .b = s.ranges, .at = val as usize };
+            var c = Cursor{ .order = s.order, .b = s.ranges, .at = val as usize };
             const all_ones: u64 = if (asz == 8) 0xffffffffffffffff else 0xffffffff;
             while (!c.bad and !c.eof()) {
                 const b = c.uint(asz);
@@ -338,10 +344,10 @@ pub const Dwarf = struct {
             const osz = u.offset_size as usize;
             const slot = u.rnglists_base as usize + val as usize * osz;
             if (slot + osz > s.rnglists.len) return false;
-            var c = Cursor{ .b = s.rnglists, .at = slot };
+            var c = Cursor{ .order = s.order, .b = s.rnglists, .at = slot };
             at = u.rnglists_base as usize + c.offset(u.offset_size) as usize;
         }
-        var c = Cursor{ .b = s.rnglists, .at };
+        var c = Cursor{ .order = s.order, .b = s.rnglists, .at };
         while (!c.bad and !c.eof()) {
             const k = c.u8_();
             switch (k) {
@@ -454,7 +460,7 @@ pub const Dwarf = struct {
         const o = d.origin orelse return "";
         if (depth >= 4) return "";
         const ou = self.unit_of(o) orelse return "";
-        var c = Cursor{ .b = self.s.info, .at = o };
+        var c = Cursor{ .order = self.s.order, .b = self.s.info, .at = o };
         const od = self.read_die(ou, &c);
         _ = u;
         return self.name_of(ou, od, depth + 1);
@@ -466,7 +472,7 @@ pub const Dwarf = struct {
         defer stack.deinit(out);
         var best: List(Match) = .{}; // 走到过的最深的一串（走完整棵子树以后栈已经空了）
         defer best.deinit(out);
-        var cur = Cursor{ .b = self.s.info, .at = u.die_start };
+        var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
         var depth: u32 = 0;
         var skip_depth: ?u32 = null; // 在跳过的子树里：子树根的深度
         var first = true;
@@ -552,7 +558,7 @@ pub const Dwarf = struct {
         const off = u.stmt_list orelse return null;
         const sec = self.s.line;
         if (off as usize >= sec.len) return null;
-        var c = Cursor{ .b = sec, .at = off as usize };
+        var c = Cursor{ .order = self.s.order, .b = sec, .at = off as usize };
         var len: u64 = c.u32_();
         var osz: u8 = 4;
         if (len == 0xffffffff) {
@@ -608,8 +614,7 @@ pub const Dwarf = struct {
 
     // 跑行号程序：addr 落在哪一行（取地址不超过 addr、下一行比 addr 大的那行）
     fn line_row(self: *const Dwarf, h: LineHeader, addr: u64) Error!?Row {
-        _ = self;
-        var c = Cursor{ .b = h.prog };
+        var c = Cursor{ .order = self.s.order, .b = h.prog };
         var st = LineState{ .is_stmt = h.default_is_stmt };
         var prev: ?Row = null; // 上一行（地址已定，等下一行的地址来确定范围）
         var prev_addr: u64 = 0;
@@ -745,7 +750,7 @@ pub const Dwarf = struct {
             const Scope = struct { depth: u32, base: []const u8 };
             var scopes: List(Scope) = .{};
             defer scopes.deinit(out);
-            var cur = Cursor{ .b = self.s.info, .at = u.die_start };
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             var depth: u32 = 0;
             var skip_depth: ?u32 = null;
             var first = true;
@@ -786,7 +791,7 @@ pub const Dwarf = struct {
                         var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
                         var expr = d.loc;
                         if (d.loc_offset) |off| {
-                            expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr);
+                            expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
                         }
                         if (v.decode_in_frame(expr, scopes.items[^1].base)) {
                             v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory;
@@ -810,7 +815,7 @@ pub const Dwarf = struct {
         var count: u64 = 1;
         for (0..32) |_| {
             const unit = self.unit_of(at) orelse return 0;
-            var cur = Cursor{ .b = self.s.info, .at };
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const ty = self.read_die(unit, &cur);
             if (cur.bad) return error.bad_dwarf;
             if (ty.byte_size != 0 or ty.tag == 0x0f) {
@@ -842,7 +847,7 @@ pub const Dwarf = struct {
         var hops: u32 = 0;
         while (hops < 16) : (hops += 1) {
             const u = self.unit_of(at) orelse break;
-            var cur = Cursor{ .b = self.s.info, .at };
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const d = self.read_die(u, &cur);
             if (cur.bad) return error.bad_dwarf;
             switch (d.tag) {
@@ -882,7 +887,7 @@ pub const Dwarf = struct {
         // 先跟 typedef / const 到结构体本身
         while (hops < 16) : (hops += 1) {
             const u = self.unit_of(at) orelse break;
-            var cur = Cursor{ .b = self.s.info, .at };
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const d = self.read_die(u, &cur);
             if (cur.bad) return error.bad_dwarf;
             if (d.tag == 0x16 or d.tag == 0x26 or d.tag == 0x35) {
@@ -915,7 +920,7 @@ pub const Dwarf = struct {
         for (self.units) |*u| {
             if (!self.unit_contains(u, addr)) continue;
             const h = (try self.line_header(out, u)) orelse continue;
-            var c = Cursor{ .b = h.prog };
+            var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             while (next_row(h, &c, &st)) |e| {
                 if (e.end_seq or !e.is_stmt or e.line <= 0 or e.address <= addr) continue;
@@ -929,7 +934,7 @@ pub const Dwarf = struct {
     pub fn find_function(self: *const Dwarf, name: []const u8) Error!?u64 {
         var best: ?u64 = null;
         for (self.units) |*u| {
-            var cur = Cursor{ .b = self.s.info, .at = u.die_start };
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             while (cur.at < u.end and !cur.bad) {
                 const d = self.read_die(u, &cur);
                 if (cur.bad) return error.bad_dwarf;
@@ -948,7 +953,7 @@ pub const Dwarf = struct {
         var best_line: u32 = 0xffffffff;
         for (self.units) |*u| {
             const h = (try self.line_header(out, u)) orelse continue;
-            var c = Cursor{ .b = h.prog };
+            var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
             defer matches.deinit(out);
@@ -1153,9 +1158,9 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
 }
 
 // DWARF 5 的 DW_FORM_sec_offset 直接定位列表。只处理无需 .debug_addr 索引的条目。
-fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64) []const u8 {
+fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little) []const u8 {
     if (offset >= data.len or (width != 4 and width != 8)) return "";
-    var cur = Cursor{ .b = data, .at = offset as usize };
+    var cur = Cursor{ .order, .b = data, .at = offset as usize };
     var base = initial;
     var fallback: []const u8 = "";
     while (!cur.eof()) {
@@ -1190,9 +1195,9 @@ fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64) 
 
 // DWARF 4 §2.6.2。范围相对编译单元的 low_pc 或最近一次基址选择，结束地址不包含在内。
 // 不完整的记录和空洞不提供变量，不能沿用上一区间的寄存器。
-fn location_at(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64) []const u8 {
+fn location_at(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little) []const u8 {
     if (offset >= data.len or (width != 4 and width != 8)) return "";
-    var cur = Cursor{ .b = data, .at = offset as usize };
+    var cur = Cursor{ .order, .b = data, .at = offset as usize };
     const marker: u64 = if (width == 8) 0xffffffffffffffff else 0xffffffff;
     var base = initial;
     while (!cur.eof()) {
@@ -1223,7 +1228,7 @@ fn strx(u: *const Unit, s: Sections, idx: u64) []const u8 {
     const osz = u.offset_size as usize;
     const at = u.str_offsets_base as usize + idx as usize * osz;
     if (at + osz > s.str_offsets.len) return "";
-    const off = if (osz == 8) mem.read(u64, s.str_offsets[at..].ptr, .little) else mem.read(u32, s.str_offsets[at..].ptr, .little) as u64;
+    const off = if (osz == 8) mem.read_ordered(u64, s.str_offsets[at..].ptr, s.order) else mem.read_ordered(u32, s.str_offsets[at..].ptr, s.order) as u64;
     return cstr_at(s.str, off as usize);
 }
 
@@ -1231,7 +1236,7 @@ fn addrx(u: *const Unit, s: Sections, idx: u64) u64 {
     const asz = u.addr_size as usize;
     const at = u.addr_base as usize + idx as usize * asz;
     if (at + asz > s.addr.len or asz > 8) return 0;
-    var c = Cursor{ .b = s.addr, .at };
+    var c = Cursor{ .order = s.order, .b = s.addr, .at };
     return c.uint(asz);
 }
 
@@ -1246,7 +1251,7 @@ fn addr_value(u: *const Unit, s: Sections, v: Value) u64 {
 
 // 根 DIE（compile_unit）：名字、目录、地址范围、行号程序的位置，以及各个 _base
 fn read_root(u: *Unit, s: Sections) void {
-    var cur = Cursor{ .b = s.info, .at = u.die_start };
+    var cur = Cursor{ .order = s.order, .b = s.info, .at = u.die_start };
     const code = cur.uleb();
     if (code == 0 or code as usize > u.abbrevs.len) return;
     const ab = u.abbrevs[code as usize - 1];
@@ -1254,7 +1259,7 @@ fn read_root(u: *Unit, s: Sections) void {
     // 先把 base 找出来（strx、addrx 要用），再读别的
     var pass: u32 = 0;
     while (pass < 2) : (pass += 1) {
-        var c = Cursor{ .b = s.info, .at = cur.at };
+        var c = Cursor{ .order = s.order, .b = s.info, .at = cur.at };
         for (ab.attrs) |at| {
             const v = read_form(&c, u, s, at.form, at.implicit);
             if (c.bad) return;
@@ -1282,6 +1287,17 @@ fn read_root(u: *Unit, s: Sections) void {
             }
         }
     }
+}
+
+test "DWARF：大端的三字节索引、位置列表和不受字节序影响的变长整数" {
+    var c = Cursor{ .order = .big, .b = "\x12\x34\x56\xe5\x8e\x26" };
+    try #expect(c.uint(3) == 0x123456);
+    try #expect(c.uleb() == 624485 and !c.bad);
+    const old = "\x00\x00\x00\x04\x00\x00\x00\x08\x00\x01\x50";
+    try #expect(location_at(old, 0, 4, 0x1000, 0x1004, .big) == "\x50");
+    const current = "\x07\x00\x00\x10\x04\x00\x00\x10\x08\x01\x50\x00";
+    try #expect(location_v5(current, 0, 4, 0, 0x1007, .big) == "\x50");
+    try #expect(location_v5(current, 0, 4, 0, 0x1008, .big).len == 0);
 }
 
 test "DWARF：按指令地址选取变量位置，识别基址切换、缺口和截断" {

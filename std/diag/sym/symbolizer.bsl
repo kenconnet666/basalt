@@ -119,8 +119,10 @@ pub const Symbolizer = struct {
 
 // ---------------------------------------------------------------- 测试
 
+// 有些 64 位 C ABI 要扩展 u32 返回值，*fn 会指向 .cfn 转接函数。
+// 用 u64 让指针和 DWARF 都指向同一个函数入口。
 @inline(.never)
-fn marker() u32 {
+fn marker() u64 {
     return 7;
 }
 
@@ -132,7 +134,7 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
     defer sym.deinit();
     var frames: List(Frame) = .{};
     defer frames.deinit(a);
-    const fp: *fn () u32 = marker;
+    const fp: *fn () u64 = marker;
     // 给的是返回地址：函数开头 + 1 落在这个函数里
     try #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames));
     try #expect(frames.items.len >= 1);
@@ -151,7 +153,7 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     defer frames.deinit(a);
     var base = os_main_base().?;
     if (posix.darwin) { // macOS 的 os_main_base 是 slide，映像的开头是 0x100000000 + slide（arm64 / x86_64 的可执行文件的默认地址）
-        const fp: *fn () u32 = marker;
+        const fp: *fn () u64 = marker;
         base = (#int_from_ptr(fp) & ~(0xfff as u64)) - 0x80000;
     }
     var found: usize = 0;
@@ -179,7 +181,7 @@ test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器
     const bytes = os_read_file(a, image.pdb_path).?;
     var db = try Pdb.open(a, bytes);
     defer db.deinit();
-    const fp: *fn () u32 = marker;
+    const fp: *fn () u64 = marker;
     const want = #int_from_ptr(fp) - os_main_base().?;
     // 函数名（带或不带包前缀）→ 地址
     const spot = (try db.find_function("symbolizer.marker")).?;
@@ -205,7 +207,7 @@ test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器
     const img = try elf.parse(exe);
     var dw = try Dwarf.open(a, try img.dwarf_sections());
     defer dw.deinit();
-    const fp: *fn () u32 = marker;
+    const fp: *fn () u64 = marker;
     const bias = os_main_base().?;
     const want = #int_from_ptr(fp) - bias;
     const at = (try dw.find_function("symbolizer.marker")).?;

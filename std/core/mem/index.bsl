@@ -138,6 +138,12 @@ pub inline fn read(T: type, p: [*]const u8, comptime order: Endian) T {
     return #bit_cast(T, v);
 }
 
+// 文件头等输入决定字节序时，先按本机读一次，再按需交换。
+pub inline fn read_ordered(T: type, p: [*]const u8, order: Endian) T {
+    const value = read(T, p, native);
+    return if (order == native or #bits(T) == 8) value else #byte_swap(value);
+}
+
 // x 按 order 写到 p 起的 #bits(T) / 8 个字节（地址不用对齐；LLVM 把它并成一条写）
 pub inline fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
     const U = #Int(.unsigned, #bits(T));
