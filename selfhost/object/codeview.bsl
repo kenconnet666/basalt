@@ -1,24 +1,34 @@
-// CodeView C13 写出。首版函数有一个 i32 形参和 i32 返回值，局部变量相对 rbp。
-// 使用 S_GPROC32 直接引用 TPI 中的 LF_PROCEDURE，由 lld 合并到最终 PDB。
+// CodeView C13。过程签名、形参、栈槽和变量有效区间与代码共用同一份布局。
 import std.core.mem;
-import .x64.{Bytes, Error, Function, prologue, epilogue, allocation};
+import std.diag.sym.frame.{Scopes};
+import .x64.{Bytes, Error, Function, Frame, Integer, prologue, epilogue};
 
-const int32: u32 = 0x74;
+fn primitive(ty: Integer) u32 {
+    return switch (ty) {
+        .i8 => 0x68, .u8 => 0x69, .i16 => 0x72, .u16 => 0x73,
+        .i32 => 0x74, .u32 => 0x75, .i64 => 0x76, .u64 => 0x77,
+    };
+}
 
-pub fn types(arena: *mem.Arena) Error![]const u8 {
+pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(4);
-    try o.word(10);
+    try o.word(6 + 4 * layout.params);
     try o.word(0x1201); // LF_ARGLIST 0x1000
-    try o.dword(1);
-    try o.dword(int32);
+    try o.dword(layout.params);
+    for (f.locals[0..layout.params]) |v| try o.dword(primitive(v.ty));
     try o.word(14);
     try o.word(0x1008); // LF_PROCEDURE 0x1001
-    try o.dword(int32);
+    try o.dword(primitive(f.result));
     try o.word(0); // C 调用约定，无附加标志
-    try o.word(1);
+    try o.word(layout.params);
     try o.dword(0x1000);
     return o.data();
+}
+
+fn end_scope(o: *Bytes) Error!void {
+    try o.word(2);
+    try o.word(6); // S_END
 }
 
 fn subsection(o: *Bytes, kind: u32) Error!u32 {
@@ -56,7 +66,7 @@ fn location(o: *Bytes, rel: *Bytes, sym: u32, offset: u32) Error!void {
     try o.word(0);
 }
 
-pub fn symbols(arena: *mem.Arena, f: *const Function, sym: u32, rel: *Bytes) Error![]const u8 {
+pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, sym: u32, rel: *Bytes) Error![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(4);
     const header = try subsection(&o, 0xf1);
@@ -71,9 +81,9 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, sym: u32, rel: *Bytes) Err
     const scope = try subsection(&o, 0xf1);
     const proc = try record(&o, 0x1110); // S_GPROC32
     try o.zeros(12);
-    try o.dword(f.size());
+    try o.dword(layout.size());
     try o.dword(prologue);
-    try o.dword(f.size() - epilogue);
+    try o.dword(layout.size() - epilogue);
     try o.dword(0x1001);
     try location(&o, rel, sym, 0);
     try o.byte(1); // 有帧指针
@@ -81,36 +91,53 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, sym: u32, rel: *Bytes) Err
     try end_record(&o, proc);
 
     const frame = try record(&o, 0x1012); // S_FRAMEPROC
-    try o.dword((allocation(true) as u32) + 8);
+    try o.dword((layout.stack as u32) + 8);
     try o.zeros(18);
     try o.dword(0x28000); // 局部变量和形参都用 RBP
     try end_record(&o, frame);
-    for (f.locals) |v| {
+    var scopes = Scopes.init(layout.blocks, layout.size()) catch return error.invalid_object;
+    for (f.locals, 0..) |v, i| {
+        while (scopes.next(v.scope) catch return error.invalid_object) |event| {
+            switch (event) {
+                .enter => |block| {
+                    const at = try record(&o, 0x1103); // S_BLOCK32
+                    try o.zeros(8); // 链接器填写父记录和结束记录的偏移
+                    try o.dword((block.end - block.begin) as u32);
+                    try location(&o, rel, sym, block.begin as u32);
+                    try o.byte(0);
+                    try end_record(&o, at);
+                },
+                .leave => try end_scope(&o),
+            }
+        }
+        const live = layout.ranges[i];
         const local = try record(&o, 0x113e);
-        try o.dword(int32);
+        try o.dword(primitive(v.ty));
         try o.word(if (v.param) 1 else 0);
         try o.z(v.name);
         try end_record(&o, local);
         const range = try record(&o, 0x1142); // S_DEFRANGE_FRAMEPOINTER_REL
         try o.dword(#bit_cast(u32, -(v.slot as i32)));
-        try location(&o, rel, sym, prologue + v.start);
-        try o.word((f.size() - epilogue - prologue - v.start) as u16);
+        try location(&o, rel, sym, live.begin);
+        try o.word((live.end - live.begin) as u16);
         try end_record(&o, range);
     }
-    try o.word(2);
-    try o.word(6); // S_END
+    while (scopes.next(null) catch return error.invalid_object) |_| try end_scope(&o);
+    try end_scope(&o);
     try finish(&o, scope);
 
     const lines = try subsection(&o, 0xf2);
     try location(&o, rel, sym, 0);
     try o.word(0);
-    try o.dword(f.size());
+    try o.dword(layout.size());
     try o.dword(0); // 文件校验表中的偏移
-    const count = f.lines.len as u32;
+    const count = (f.lines.len as u32) + 1;
     try o.dword(count);
     try o.dword(12 + count * 8);
-    for (f.lines, 0..) |row, i| {
-        try o.dword(if (i == 0) 0 else prologue + row.offset);
+    try o.dword(0);
+    try o.dword(f.line | 0x80000000);
+    for (f.lines) |row| {
+        try o.dword(layout.body_at + row.offset);
         try o.dword(row.line | 0x80000000);
     }
     try finish(&o, lines);

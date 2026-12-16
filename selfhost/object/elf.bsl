@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 import std.diag.sym.dwarf_write as dw;
-import .x64.{Bytes, Error, Function, prologue, epilogue};
+import .x64.{Bytes, Error, Function, Frame, Integer, prologue};
 
 const Section = struct {
     name: []const u8,
@@ -33,7 +33,7 @@ fn rela(o: *Bytes, at: u64, sym: u32, kind: u32, addend: i64) Error!void {
 }
 
 // CIE 用 zR、pcrel|sdata4。每次改变 rsp/rbp 都在指令结束处更新 CFA，包含尾声。
-fn unwind(arena: *mem.Arena, size: u32, rel: *Bytes) Error![]const u8 {
+fn unwind(arena: *mem.Arena, layout: *const Frame, rel: *Bytes) Error![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(0);
     try o.dword(0);
@@ -48,33 +48,51 @@ fn unwind(arena: *mem.Arena, size: u32, rel: *Bytes) Error![]const u8 {
     try o.dword(o.pos()); // 从本字段向前回到 CIE
     try rela(rel, o.pos(), 1, 2, 0); // R_X86_64_PC32 → .text
     try o.dword(0);
-    try o.dword(size);
+    try o.dword(layout.size());
     try o.byte(0);
     try o.add(&.{ 0x41, 0x0e, 16, 0x86, 2 }); // push rbp
-    try o.add(&.{ 0x44, 0x0e, 32, 0x45, 0x0c, 6, 16 }); // sub；lea 之后按 rbp + 16
+    try o.add(&.{ 0x44, 0x0e, layout.stack + 16, 0x45, 0x0c, 6, 16 }); // sub；lea 之后按 rbp + 16
     try o.byte(4); // DW_CFA_advance_loc4，直到 pop rbp 已完成
-    try o.dword(size - 1 - prologue);
+    try o.dword(layout.size() - 1 - prologue);
     try o.add(&.{ 0x0c, 7, 8, 0xc6 });
     try o.pad(8);
     o.set32(fde, o.pos() - fde - 4);
     return o.data();
 }
 
-fn debug_info(arena: *mem.Arena, f: *const Function, info_rel: *Bytes, line_rel: *Bytes) Error!dw.Sections {
+// 同一个编译单元中每种整数只写一次。索引按实际使用顺序分配，不依赖枚举序号。
+const TypeTable = struct {
+    data: [8]dw.Type = undefined,
+    len: u32 = 0,
+
+    fn intern(self: *TypeTable, ty: Integer) u32 {
+        const name = #tag_name(ty);
+        for (self.data[0..self.len], 0..) |existing, i| if (existing.name == name) return i as u32;
+        const index = self.len;
+        self.data[index] = .{ .name, .size = ty.width(), .encoding = if (ty.signed()) dw.enc_signed else dw.enc_unsigned };
+        self.len += 1;
+        return index;
+    }
+};
+
+fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_rel: *Bytes, line_rel: *Bytes) Error!dw.Sections {
     const a = arena.allocator();
+    var types: TypeTable = .{};
     var vars = arena.list(dw.Var);
-    for (f.locals) |v| try vars.push(.{ .name = v.name, .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .live = .{ .begin = prologue + v.start, .end = f.size() - epilogue } });
-    const funcs = [_]dw.Func{.{ .name = f.name, .low = 0, .size = f.size(), .line = f.lines[0].line, .vars = vars.items() }};
+    for (f.locals, 0..) |v, i| {
+        const live = layout.ranges[i];
+        try vars.push(.{ .name = v.name, .type_index = types.intern(v.ty), .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .scope = v.scope, .live = .{ .begin = live.begin, .end = live.end } });
+    }
+    const funcs = [_]dw.Func{.{ .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
     var rows = arena.list(dw.Row);
-    try rows.push(.{ .addr = 0, .line = f.lines[0].line });
-    for (f.lines) |row| try rows.push(.{ .addr = prologue + row.offset, .line = row.line });
-    try rows.push(.{ .addr = f.size(), .line = 0, .end_sequence = true });
-    const types = [_]dw.Type{.{ .name = "i32", .size = 4, .encoding = dw.enc_signed }};
-    const unit = dw.Unit{ .name = f.source, .types = &types, .funcs = &funcs, .rows = rows.items() };
+    try rows.push(.{ .addr = 0, .line = f.line });
+    for (f.lines) |row| try rows.push(.{ .addr = layout.body_at + row.offset, .line = row.line });
+    try rows.push(.{ .addr = layout.size(), .line = 0, .end_sequence = true });
+    const unit = dw.Unit{ .name = f.source, .types = types.data[0..types.len], .funcs = &funcs, .rows = rows.items() };
     var refs: List(dw.Fixup) = .{};
     defer refs.deinit(a);
     const sections = dw.encode_relocatable(a, &unit, &refs) catch |err| {
-        if (err == error.invalid_range) return error.invalid_object;
+        if (err == error.invalid_range or err == error.invalid_type) return error.invalid_object;
         return error.out_of_memory;
     };
     for (refs.items) |r| {
@@ -94,13 +112,13 @@ fn reloc_section(name: []const u8, rel: *const Bytes, target: u32) Section {
 pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    const code = try f.text(&arena, false);
+    const layout = try f.layout(&arena, false);
     var symbols = Bytes.init(&arena);
     var strings = Bytes.init(&arena);
     try strings.byte(0);
     try symbols.zeros(24);
     for ([_]u16{ 1, 3, 5, 12 }) |idx| try symbol(&symbols, 0, 3, idx, 0);
-    try symbol(&symbols, strings.pos(), 0x12, 1, code.len);
+    try symbol(&symbols, strings.pos(), 0x12, 1, layout.size());
     try strings.z(f.name);
     for (f.imports) |name| {
         try symbol(&symbols, strings.pos(), 0x10, 0, 0);
@@ -108,14 +126,14 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     }
     var calls = Bytes.init(&arena);
     // R_X86_64_PLT32 的 P 是位移首字节，而 call 的基准在位移之后。
-    for (f.calls) |call| try rela(&calls, prologue + call.offset + 1, 6 + call.symbol, 4, -4);
+    for (f.calls) |call| try rela(&calls, layout.body_at + call.offset + 1, 6 + call.symbol, 4, -4);
     var eh_rel = Bytes.init(&arena);
-    const eh = try unwind(&arena, f.size(), &eh_rel);
+    const eh = try unwind(&arena, &layout, &eh_rel);
     var info_rel = Bytes.init(&arena);
     var line_rel = Bytes.init(&arena);
-    const dbg = try debug_info(&arena, f, &info_rel, &line_rel);
+    const dbg = try debug_info(&arena, f, &layout, &info_rel, &line_rel);
     const sections = [_]Section{
-        .{ .name = ".text", .body = code, .flags = 6, .alignment = 16 },
+        .{ .name = ".text", .body = layout.code, .flags = 6, .alignment = 16 },
         .{ .name = ".eh_frame", .body = eh, .flags = 2, .alignment = 8 },
         .{ .name = ".debug_abbrev", .body = dbg.abbrev },
         .{ .name = ".debug_info", .body = dbg.info },

@@ -72,7 +72,7 @@ def check(what, text, pattern):
 
 
 def object_files(basalt, clang, tool):
-    """独立写出的对象和 clang 编译的调用者链接；两份对象可检出调试段合并时遗漏的重定位。"""
+    """独立写出的对象和 clang 编译的调用者链接；多份对象可检出调试段合并时遗漏的重定位。"""
     windows = sys.platform == 'win32'
     suffix = '.obj' if windows else '.o'
     llvm = os.path.dirname(clang)
@@ -85,7 +85,10 @@ def object_files(basalt, clang, tool):
     with tempfile.TemporaryDirectory(prefix='objects-', dir=OUT) as dest:
         env = dict(os.environ, BASALT_OBJECT_TEST_DIR=dest, BASALT_DAEMON='0')
         subprocess.run([basalt, 'test', 'selfhost', '--', '目标文件写出'], cwd=ROOT, env=env, check=True, timeout=240)
-        objects = [os.path.join(dest, name + suffix) for name in ('object_branch', 'object_second')]
+        objects = [os.path.join(dest, name + suffix) for name in ('object_branch', 'object_second', 'object_mix', 'object_scope')]
+        missing_objects = [os.path.basename(obj) for obj in objects if not os.path.isfile(obj)]
+        if missing_objects:
+            sys.exit(f'FAIL object generation did not produce {missing_objects!r}, check the test filter and output directory')
         exe = os.path.join(dest, 'probe.exe' if windows else 'probe')
         flags = ['-g', '-O0', '-fno-omit-frame-pointer', '-fuse-ld=lld']
         if windows:
@@ -104,17 +107,37 @@ def object_files(basalt, clang, tool):
                         '-o', control], cwd=ROOT, check=True, timeout=60)
         result = subprocess.check_output([exe], cwd=ROOT, timeout=15)
         assert result == subprocess.check_output([control], cwd=ROOT, timeout=15)
-        check('两个目标文件的分支、外部调用与溢出回绕', result.decode('ascii'), r'^objects ok\s*$')
+        check('自研对象的分支、外部调用、混合整数参数与溢出回绕', result.decode('ascii'), r'^objects ok\s*$')
         for obj in objects:
+            mixed = os.path.basename(obj).startswith('object_mix.')
+            scoped = os.path.basename(obj).startswith('object_scope.')
             rel = inspect('llvm-readobj', '--relocations', obj)
             if windows:
-                check('COFF 调用、展开和调试重定位', rel,
-                      r'IMAGE_REL_AMD64_REL32 object_external.*ADDR32NB.*SECREL.*SECTION')
+                if mixed:
+                    cv = inspect('llvm-readobj', '--codeview', obj)
+                    assert re.findall(r'ArgType: .*?\((0x[0-9A-Fa-f]+)\)', cv) == [
+                        '0x68', '0x69', '0x72', '0x73', '0x74', '0x75', '0x76', '0x77'], cv
+                    check('CodeView 参数数量和返回类型', cv, r'ReturnType: [^\n]*\(0x77\).*NumParameters: 8')
+                elif scoped:
+                    cv = inspect('llvm-readobj', '--codeview', obj)
+                    assert cv.count('Kind: S_BLOCK32') == 3, cv
+                else:
+                    check('COFF 外部调用重定位', rel, r'IMAGE_REL_AMD64_REL32 object_external')
+                check('COFF 展开和调试重定位', rel, r'ADDR32NB.*SECREL.*SECTION')
                 check('Windows 展开指令', inspect('llvm-readobj', '--unwind', obj),
-                      r'SET_FPREG.*ALLOC_SMALL size=48.*PUSH_NONVOL reg=RBP')
+                      rf'SET_FPREG.*ALLOC_SMALL size={80 if mixed else 48}.*PUSH_NONVOL reg=RBP')
             else:
-                check('ELF 调用、展开和调试重定位', rel,
-                      r'R_X86_64_PLT32 object_external.*R_X86_64_PC32.*R_X86_64_32 .debug_abbrev.*R_X86_64_32 .debug_line.*R_X86_64_64 .text')
+                if mixed:
+                    info = inspect('llvm-dwarfdump', '--debug-info', obj)
+                    assert info.count('DW_TAG_formal_parameter') == 8, info
+                    check('DWARF 函数返回类型', info, r'DW_TAG_subprogram.*?DW_AT_name\s+\("object_mix"\)\s+DW_AT_type\s+\(0x[0-9a-f]+ "u64"\)')
+                elif scoped:
+                    info = inspect('llvm-dwarfdump', '--debug-info', obj)
+                    assert info.count('DW_TAG_lexical_block') == 3, info
+                else:
+                    check('ELF 外部调用重定位', rel, r'R_X86_64_PLT32 object_external')
+                check('ELF 展开和调试重定位', rel,
+                      r'R_X86_64_PC32.*R_X86_64_32 .debug_abbrev.*R_X86_64_32 .debug_line.*R_X86_64_64 .text')
                 inspect('llvm-dwarfdump', '--verify', obj)
         if windows:
             symbols = inspect('llvm-pdbutil', 'dump', '-symbols', pdb)
@@ -122,9 +145,13 @@ def object_files(basalt, clang, tool):
                 check('PDB 中的函数和栈变量 ' + name, symbols, rf'S_GPROC32 [^\n]*{name}.*S_LOCAL [^\n]*`next`')
         else:
             inspect('llvm-dwarfdump', '--verify', exe)
-        commands = ['b object.bsl:5', 'b object.bsl:7', 'b object.bsl:13', 'c', 'locals', 'delete 1']
+        lines = [5, 7, 13, 18, 27, 32, 34]
+        commands = [f'b object.bsl:{line}' for line in lines] + ['c', 'locals', 'delete 1']
         for bp in (2, 3):
             commands += ['c', 'p x', 'p next', 'bt', f'delete {bp}']
+        commands += ['c', 'locals', 'bt', 'delete 4']
+        for bp in (5, 6, 7):
+            commands += ['c', 'locals', f'delete {bp}']
         commands.append('c')
         out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
                                       input='\n'.join(commands) + '\n', encoding='utf-8', errors='replace', timeout=60)
@@ -132,11 +159,36 @@ def object_files(basalt, clang, tool):
         for bp, name, line in ((2, 'object_branch', 7), (3, 'object_second', 13)):
             check('自研读取器核对源码行、参数、局部变量和调用者 ' + name, out,
                   rf'breakpoint {bp}, {name} [^\n]*object\.bsl:{line}\s+param x: i32 = 7\s+local next: i32 = 10\s+#0 {name} [^\n]*\s+#1 main [^\n]*object\.c:')
+        mixed_stop = out.split('breakpoint 4, object_mix ', 1)[-1]
+        check('混合整数函数回溯', mixed_stop, r'object\.bsl:18.*#0 object_mix .*#1 main [^\n]*object\.c:')
+        for name, ty, value in [('small', 'i8', -17), ('digit', 'u8', 249), ('delta', 'i16', -12345),
+                                ('count', 'u16', 65000), ('offset', 'i32', -1234567), ('mask', 'u32', 4000000000),
+                                ('big', 'i64', -9000000000), ('wide', 'u64', 4294967331)]:
+            assert f'param {name}: {ty} = {value}' in mixed_stop.splitlines(), mixed_stop
+        assert 'local total: i64 = -706214349' in mixed_stop.splitlines(), mixed_stop
+        # 对照 LLDB 和自研读取器的完整变量集合。复用槽以后，不能同时出现前后两个块的名字。
+        expected = [
+            {'seed': '7', 'result': '7', 'first': '8', 'child': '12'},
+            {'seed': '7', 'result': '19', 'second': '5'},
+            {'seed': '7', 'result': '14'},
+        ]
+        scopes = re.findall(r'breakpoint [567], object_scope [^\n]+\n(.*?)\nok\s', out, re.S)
+        actual = [dict(re.findall(r'(?:param|local) (\w+): i32 = (-?\d+)', block)) for block in scopes]
+        assert actual == expected, out
         check('自研目标文件正常退出', out, r'exited with code 0')
         dap(basalt, exe, objects=True)
         text = lldb(tool, exe, 'objects', [
-            'breakpoint set --file object.bsl --line 7', 'run', 'frame variable x next', 'bt',
+            *[f'breakpoint set --file object.bsl --line {n}' for n in (7, 18, 27, 32, 34)],
+            'run', 'frame variable x next', 'bt', 'breakpoint disable 1', 'continue',
+            'frame variable mask big wide total', 'bt', 'breakpoint disable 2', 'continue',
+            'frame variable', 'continue', 'frame variable', 'continue', 'frame variable',
             'breakpoint disable', 'continue'])
+        scopes = re.findall(r'\(lldb\) frame variable\n(.*?)\(lldb\)', text.replace('\r\n', '\n'), re.S)
+        actual = [dict(re.findall(r'\(int\) (\w+) = (-?\d+)', block)) for block in scopes]
+        assert actual == expected, text
+        print('ok   词法块进入、嵌套、退出和栈槽复用与 LLDB 一致')
+        check('LLDB 读取宽参数、局部变量和返回地址', text,
+              r'object_mix.*object\.bsl:18.*mask = 4000000000.*big = -9000000000.*wide = 4294967331.*total = -706214349.*frame #1: .*main.*object\.c:')
         check('LLDB 交叉核对源码、栈变量和回溯', text,
               r'object_branch.*object\.bsl:7.*x = 7\s+\([^)]+\) next = 10.*frame #1: .*main.*object\.c:.*exited with status = 0')
 
@@ -269,13 +321,24 @@ def dap(basalt, hello, interrupt=False, objects=False):
             assert frames[1]['source']['name'] == 'object.c', frames
             for name, value in [('x', '7'), ('next', '10')]:
                 assert request('evaluate', expression=name, frameId=frames[0]['id'])['result'] == value
+            bp = request('setBreakpoints', source=src, breakpoints=[{'line': 18}])['breakpoints'][0]
+            assert bp['verified'] and bp['line'] == 18, bp
+            request('continue', threadId=tid)
+            stop = event('stopped')
+            assert stop['hitBreakpointIds'] == [bp['id']], stop
+            tid = stop['threadId']
+            top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+            assert top['line'] == 18, top
+            for name, value in [('digit', '249'), ('mask', '4000000000'), ('big', '-9000000000'),
+                                ('wide', '4294967331'), ('total', '-706214349')]:
+                assert request('evaluate', expression=name, frameId=top['id'])['result'] == value
             request('setBreakpoints', source=src, breakpoints=[])
             request('continue', threadId=tid)
             assert event('exited')['exitCode'] == 0
             event('terminated')
             request('disconnect')
             assert p.wait(timeout=5) == 0
-            print('ok   DAP 读取第二个自研对象的源码、调用者和栈变量')
+            print('ok   DAP 跨对象换断点，读取混合宽度形参、调用者和局部变量')
             return
         src = {'path': os.path.join(ROOT, 'tests', 'debug', 'hello.bsl')}
         bp = request('setBreakpoints', source=src, breakpoints=[{'line': 12}])['breakpoints'][0]

@@ -6,8 +6,9 @@ encode 用已知地址写出，to_elf 可单独封装调试段。encode_relocata
 
 import std.core.mem;
 import std.core.collections.{List};
+import .frame.{Block, Scopes};
 
-pub const Error = error{ out_of_memory, invalid_range };
+pub const Error = error{ out_of_memory, invalid_range, invalid_type };
 
 pub const File = struct { dir: u32 = 0, name: []const u8 };
 pub const Row = struct { addr: u64, file: u32 = 0, line: u32, end_sequence: bool = false };
@@ -19,8 +20,8 @@ pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 =
 pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
 pub const Lifetime = struct { begin: u64, end: u64 }; // 相对函数入口，左闭右开
-pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false, live: ?Lifetime = null };
-pub const Func = struct { name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, vars: []const Var = &.{} };
+pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
+pub const Func = struct { name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
 
 // DW_ATE_*
 pub const enc_boolean: u8 = 2;
@@ -147,6 +148,22 @@ pub const Fixup = struct {
     addend: u64 = 0,
 };
 
+// 无返回类型的函数保留原缩写 2 / 4。16 / 17 带结果类型，引用与变量共用的类型表。
+fn function_abbrev(abbrev: *List(u8), a: mem.Allocator, id: u8) Error!void {
+    const children = id == 4 or id == 17;
+    try uleb(abbrev, a, id);
+    try uleb(abbrev, a, tag_subprogram);
+    try b(abbrev, a, if (children) 1 else 0);
+    try attr(abbrev, a, at_name, form_string);
+    if (id >= 16) try attr(abbrev, a, at_type, form_ref4);
+    try attr(abbrev, a, at_decl_file, form_udata);
+    try attr(abbrev, a, at_decl_line, form_udata);
+    try attr(abbrev, a, at_low_pc, form_addr);
+    try attr(abbrev, a, at_high_pc, form_data8);
+    if (children) try attr(abbrev, a, at_frame_base, form_exprloc);
+    try attr(abbrev, a, 0, 0);
+}
+
 pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
     return encode_relocatable(a, u, null);
 }
@@ -167,15 +184,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     try attr(&abbrev, a, at_low_pc, form_addr);
     try attr(&abbrev, a, at_high_pc, form_data8); // 长度
     try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 2);
-    try uleb(&abbrev, a, tag_subprogram);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_decl_file, form_udata);
-    try attr(&abbrev, a, at_decl_line, form_udata);
-    try attr(&abbrev, a, at_low_pc, form_addr);
-    try attr(&abbrev, a, at_high_pc, form_data8);
-    try attr(&abbrev, a, 0, 0);
+    try function_abbrev(&abbrev, a, 2);
     try uleb(&abbrev, a, 3); // 基本类型
     try uleb(&abbrev, a, tag_base_type);
     try b(&abbrev, a, 0);
@@ -183,16 +192,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     try attr(&abbrev, a, at_byte_size, form_udata);
     try attr(&abbrev, a, at_encoding, form_udata);
     try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 4); // 有形参 / 变量的函数（有子项，带帧基址）
-    try uleb(&abbrev, a, tag_subprogram);
-    try b(&abbrev, a, 1);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_decl_file, form_udata);
-    try attr(&abbrev, a, at_decl_line, form_udata);
-    try attr(&abbrev, a, at_low_pc, form_addr);
-    try attr(&abbrev, a, at_high_pc, form_data8);
-    try attr(&abbrev, a, at_frame_base, form_exprloc);
-    try attr(&abbrev, a, 0, 0);
+    try function_abbrev(&abbrev, a, 4);
     try uleb(&abbrev, a, 5); // 形参
     try uleb(&abbrev, a, tag_formal_parameter);
     try b(&abbrev, a, 0);
@@ -258,6 +258,14 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         try attr(&abbrev, a, at_location, form_sec_offset);
         try attr(&abbrev, a, 0, 0);
     }
+    try function_abbrev(&abbrev, a, 16);
+    try function_abbrev(&abbrev, a, 17);
+    try uleb(&abbrev, a, 18);
+    try uleb(&abbrev, a, 0x0b); // DW_TAG_lexical_block
+    try b(&abbrev, a, 1);
+    try attr(&abbrev, a, at_low_pc, form_addr);
+    try attr(&abbrev, a, at_high_pc, form_data8);
+    try attr(&abbrev, a, 0, 0);
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -307,26 +315,51 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     errdefer lists.deinit(a);
     info.append_slice(a, tb.items) catch return error.out_of_memory;
     for (u.funcs) |f| {
-        try uleb(&info, a, if (f.vars.len == 0) 2 else 4);
+        const code: u8 = if (f.result_type == null) (if (f.vars.len == 0) 2 else 4) else (if (f.vars.len == 0) 16 else 17);
+        try uleb(&info, a, code);
         try cstr(&info, a, f.name);
+        if (f.result_type) |idx| {
+            if (idx >= type_at.items.len) return error.invalid_type;
+            try u32le(&info, a, type_at.items[idx]);
+        }
         try uleb(&info, a, f.file);
         try uleb(&info, a, f.line);
         try address(&info, a, fixups, .info, f.low);
         try u64le(&info, a, f.size);
-        if (f.vars.len == 0) continue;
+        if (f.vars.len == 0) {
+            if (f.blocks.len != 0) return error.invalid_range;
+            continue;
+        }
         try uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
         try b(&info, a, 0x9c);
+        var scopes = try Scopes.init(f.blocks, f.size);
         for (f.vars) |v| {
+            if (v.is_param and v.scope != 0) return error.invalid_range;
+            while (try scopes.next(v.scope)) |event| {
+                switch (event) {
+                    .enter => |block| {
+                        try uleb(&info, a, 18);
+                        try address(&info, a, fixups, .info, f.low + block.begin);
+                        try u64le(&info, a, block.end - block.begin);
+                    },
+                    .leave => try b(&info, a, 0),
+                }
+            }
             const first: u64 = if (v.live == null) 5 else 14;
             try uleb(&info, a, if (v.is_param) first else first + 1);
             try cstr(&info, a, v.name);
-            try u32le(&info, a, if (v.type_index < type_at.items.len) type_at.items[v.type_index] else 0);
+            if (v.type_index >= type_at.items.len) return error.invalid_type;
+            try u32le(&info, a, type_at.items[v.type_index]);
             var loc: List(u8) = .{}; // DW_OP_fbreg 偏移
             defer loc.deinit(a);
             try b(&loc, a, 0x91);
             try sleb(&loc, a, v.frame_offset);
             if (v.live) |span| {
                 if (span.begin >= span.end or span.end > f.size) return error.invalid_range;
+                if (v.scope != 0) {
+                    const block = f.blocks[v.scope - 1];
+                    if (span.begin < block.begin or span.end > block.end) return error.invalid_range;
+                }
                 if (lists.items.len == 0) {
                     try u32le(&lists, a, 0);
                     try u16le(&lists, a, 5);
@@ -347,6 +380,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
                 info.append_slice(a, loc.items) catch return error.out_of_memory;
             }
         }
+        while (try scopes.next(null)) |_| try b(&info, a, 0);
         try b(&info, a, 0); // 函数的子项结束
     }
     try b(&info, a, 0); // 编译单元的子项结束
@@ -610,6 +644,21 @@ fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, 
     try #expect(frames.items[0].func == func);
     try #expect(frames.items[0].file == file);
     try #expect(frames.items[0].line == line);
+}
+
+test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var funcs = [_]Func{.{ .name = "answer", .low = 0x1000, .size = 16, .result_type = 0 }};
+    const types = [_]Type{.{ .name = "i32", .size = 4, .encoding = enc_signed }};
+    const unit = Unit{ .name = "answer.bsl", .funcs = &funcs, .types = &types };
+    const sections = try encode(a, &unit);
+    var reader = try Dwarf.open(a, .{ .info = sections.info, .abbrev = sections.abbrev, .line = sections.line });
+    defer reader.deinit();
+    try #expect((try reader.find_function("answer")).? == 0x1000);
+    funcs[0].result_type = 1;
+    try #expect_error(error.invalid_type, encode(a, &unit));
 }
 
 test "DWARF 写出：第二个函数的变量只在存活区间可见" {

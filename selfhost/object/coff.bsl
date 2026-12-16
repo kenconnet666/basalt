@@ -1,6 +1,6 @@
 // AMD64 COFF。节符号排在前面，再写本函数和未定义的外部函数；时间戳置零。
 import std.core.mem;
-import .x64.{Bytes, Error, Function, allocation, prologue};
+import .x64.{Bytes, Error, Function, prologue};
 import .codeview;
 
 const Section = struct {
@@ -39,13 +39,13 @@ fn relocation(o: *Bytes, at: u32, sym: u32, kind: u16) Error!void {
 pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    const code = try f.text(&arena, true);
+    const layout = try f.layout(&arena, true);
     const proc: u32 = 5; // 五个节符号后是本函数
     var calls = Bytes.init(&arena);
-    for (f.calls) |call| try relocation(&calls, prologue + call.offset + 1, proc + 1 + call.symbol, 4); // REL32
+    for (f.calls) |call| try relocation(&calls, layout.body_at + call.offset + 1, proc + 1 + call.symbol, 4); // REL32
 
     // UNWIND_INFO 版本 1。展开操作逆序，尾部补齐四字节。
-    const stack = allocation(true);
+    const stack = layout.stack;
     const unwind = [_]u8{
         1, prologue as u8, 3, (stack / 16) * 16 + 5,
         prologue as u8, 3, // SET_FPREG
@@ -54,7 +54,7 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     };
     var pdata = Bytes.init(&arena);
     try pdata.dword(0);
-    try pdata.dword(f.size());
+    try pdata.dword(layout.size());
     try pdata.dword(0);
     var unwind_refs = Bytes.init(&arena);
     try relocation(&unwind_refs, 0, proc, 3); // ADDR32NB
@@ -62,13 +62,13 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     try relocation(&unwind_refs, 8, 1, 3); // .xdata
 
     var cv_refs = Bytes.init(&arena);
-    const cv = try codeview.symbols(&arena, f, proc, &cv_refs);
+    const cv = try codeview.symbols(&arena, f, &layout, proc, &cv_refs);
     const sections = [_]Section{
-        .{ .name = ".text", .body = code, .relocs = calls.data(), .flags = 0x60500020 },
+        .{ .name = ".text", .body = layout.code, .relocs = calls.data(), .flags = 0x60500020 },
         .{ .name = ".xdata", .body = &unwind, .flags = 0x40300040 },
         .{ .name = ".pdata", .body = pdata.data(), .relocs = unwind_refs.data(), .flags = 0x40300040 },
         .{ .name = ".debug$S", .body = cv, .relocs = cv_refs.data(), .flags = 0x42300040 },
-        .{ .name = ".debug$T", .body = try codeview.types(&arena), .flags = 0x42300040 },
+        .{ .name = ".debug$T", .body = try codeview.types(&arena, f, &layout), .flags = 0x42300040 },
     };
     var out = Bytes.init(&arena);
     try out.word(0x8664);

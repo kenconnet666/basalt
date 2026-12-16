@@ -310,6 +310,8 @@ pub const Pdb = struct {
         var items: List(Local) = .{};
         defer items.deinit(out);
         var in_proc = false;
+        var depth: usize = 0;
+        var hidden: usize = 0; // 不覆盖当前地址的最外层词法块，直到其 S_END 都不取变量
         var local_base: u8 = 0;
         var param_base: u8 = 0;
         var cur: ?usize = null; // 最近一个 S_LOCAL 在 items 里的位置（后面的范围记录属于它）
@@ -330,7 +332,24 @@ pub const Pdb = struct {
                     in_proc = seg == isect and off >= code_off and off - code_off < code_size;
                 }
             } else if (in_proc) {
-                if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
+                if (kind == 0x1103) { // S_BLOCK32
+                    if (d.len < 18) return error.bad_pdb;
+                    depth += 1;
+                    cur = null;
+                    const start = try u32_at(d, 12);
+                    const len_code = try u32_at(d, 8);
+                    const seg = try u16_at(d, 16);
+                    if (hidden == 0 and (seg != isect or off < start or off - start >= len_code)) hidden = depth;
+                } else if (kind == 6) { // 块和函数都用 S_END
+                    if (depth == 0) break;
+                    if (hidden == depth) hidden = 0;
+                    depth -= 1;
+                    cur = null;
+                } else if (hidden != 0) {
+                    // 同级块的变量可能复用相同的帧槽，跳过当前不可见的记录。
+                    at += 2 + len;
+                    continue;
+                } else if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
                     const flags = try u32_at(d, 22);
                     local_base = #trunc(u8, (flags >> 14) & 3);
                     param_base = #trunc(u8, (flags >> 16) & 3);
@@ -358,8 +377,6 @@ pub const Pdb = struct {
                         l.hi = lo +% rlen;
                         cur_ok = true;
                     }
-                } else if (kind == 0x6) { // S_END：函数完了
-                    break;
                 }
             }
             at += 2 + len;
