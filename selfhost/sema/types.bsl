@@ -416,6 +416,22 @@ pub fn float_from_bits(raw: u128, k: FloatKind) ?f64 {
 // is_volatile：*volatile T，经它的读写是 volatile 的（syntax.md 第 19.3 节）
 pub const PointerInfo = struct { elem: *Type, is_const: bool, many: bool, zero_end: bool, is_volatile: bool = false };
 pub const SliceInfo = struct { elem: *Type, is_const: bool, zero_end: bool };
+
+// 只调整指针或切片的访问限定，不改变表示。检查器和 BIR 都要拒绝恢复写权限、丢失 volatile 或凭空增加零结尾保证。
+pub fn can_requalify(from: *Type, to: *Type) bool {
+    if (from.data == .pointer and to.data == .pointer) {
+        const a = from.data.pointer;
+        const b = to.data.pointer;
+        return a.elem == b.elem and a.many == b.many and (b.is_const or !a.is_const) and (b.is_volatile or !a.is_volatile) and (a.zero_end or !b.zero_end);
+    }
+    if (from.data == .slice and to.data == .slice) {
+        const a = from.data.slice;
+        const b = to.data.slice;
+        return a.elem == b.elem and (b.is_const or !a.is_const) and (a.zero_end or !b.zero_end);
+    }
+    return false;
+}
+
 pub const ArrayInfo = struct { elem: *Type, len: u64 };
 pub const VectorInfo = struct { elem: *Type, len: u32, rows: u32 }; // rows > 0 是矩阵（按列主序）
 pub const GpuBufferInfo = struct { elem: *Type, writable: bool }; // gpu.Buffer(T) / gpu.RwBuffer(T)

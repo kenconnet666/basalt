@@ -70,6 +70,17 @@ const Builder = struct {
         return true;
     }
 
+    // 沿字段和可选载荷回到存储根。纯 SSA 的临时值不能借用其地址。
+    fn stored(x: *hir.Expr) bool {
+        return switch (x.data) {
+            .local => |l| l.needs_storage,
+            .global, .deref, .index => true,
+            .field => |f| stored(f.base),
+            .opt_value => |o| o.opt.ty.data.optional.data != .pointer and stored(o.opt),
+            else => false,
+        };
+    }
+
     fn address(self: *Builder, x: *hir.Expr) anyerror!Id {
         if (!ir.passable(x.ty)) return error.place;
         var p = x;
@@ -92,6 +103,12 @@ const Builder = struct {
                 const storage = (self.find(l) catch |cause| return cause).id;
                 if (storage == unbound) return error.undefined_local;
                 break :blk .{ .base = .{ .slot = storage }, .fields };
+            },
+            .opt_value => |o| .{ .base = .{ .optional = self.address(o.opt) catch |cause| return cause }, .checked = o.checked, .fields },
+            .payload => |pl| blk: {
+                if (hir.is_volatile(pl.base)) return error.volatile_payload;
+                const parent = self.address(pl.base) catch |cause| return cause;
+                break :blk .{ .base = .{ .variant = .{ .parent, .index = pl.variant } }, .checked = pl.checked, .fields };
             },
             .global => |g| blk: {
                 if (g.shared or g.ty == null or g.ty.?.is_untyped()) return error.global;
@@ -117,7 +134,7 @@ const Builder = struct {
         _ = self.f.put(self.bb, self.types.void_t, span, .{ .store = .{ .address = address_id, .value } });
     }
 
-    // try 和显式解包的检查在 HIR 已经展开为隐藏临时量和条件返回。
+    // 显式解包和提前返回在 HIR 中展开成临时量和条件分支。
     // 只允许读外层的 SSA 绑定，拒绝可能在某个表达式分支改写外层变量的块。
     fn sequence(self: *Builder, se: hir.StmtExpr) anyerror!?Id {
         const scope = self.f.scope;
@@ -169,9 +186,7 @@ const Builder = struct {
             .struct_init => |fields| .{ .record = self.arguments(fields) catch |cause| return cause },
             .field => |field| blk: {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
-                var base = field.base;
-                while (base.data == .field) base = base.data.field.base;
-                if (base.data == .global or base.data == .deref or base.data == .index or (base.data == .local and base.data.local.needs_storage)) break :blk .{ .load = self.address(x) catch |cause| return cause };
+                if (stored(field.base)) break :blk .{ .load = self.address(x) catch |cause| return cause };
                 if (field.base.ty.data != .struct_ or field.base.ty.data.struct_.backing != null) return error.field;
                 break :blk .{ .field = .{ .base = self.expr(field.base) catch |cause| return cause, .index = field.index } };
             },
@@ -200,14 +215,24 @@ const Builder = struct {
                 .reinterpret => if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) .{ .enum_view = self.expr(c.value) catch |cause| return cause } else return error.cast,
                 .array_ptr_to_slice => .{ .array_view = self.expr(c.value) catch |cause| return cause },
                 .slice_ptr => .{ .ptr = self.expr(c.value) catch |cause| return cause },
-                .slice_to_const => if (ir.element(x.ty) != null and ir.element(c.value.ty) != null) .{ .freeze = self.expr(c.value) catch |cause| return cause } else return error.cast,
-                .error_set => if (x.ty.data == .error_set and c.value.ty.data == .error_set) .{ .widen_error = self.expr(c.value) catch |cause| return cause } else return error.cast,
+                .slice_to_const => blk: {
+                    const id = self.expr(c.value) catch |cause| return cause;
+                    if (x.ty.data == .slice and x.ty.data.slice.zero_end and c.value.ty.data == .slice and !c.value.ty.data.slice.zero_end) break :blk .{ .assume_zero_end = id };
+                    break :blk .{ .freeze = id };
+                },
+                .error_set => .{ .widen_error = self.expr(c.value) catch |cause| return cause },
                 else => return error.cast,
             },
             .opt_none => .none,
             .opt_wrap => |src| .{ .some = self.expr(src) catch |cause| return cause },
-            .opt_has => |src| .{ .has = self.expr(src) catch |cause| return cause },
-            .opt_value => |o| .{ .unwrap = .{ .value = self.expr(o.opt) catch |cause| return cause, .checked = o.checked } },
+            .opt_has => |src| blk: {
+                if (src.ty.data.optional.data != .pointer and stored(src)) break :blk .{ .has_at = self.address(src) catch |cause| return cause };
+                break :blk .{ .has = self.expr(src) catch |cause| return cause };
+            },
+            .opt_value => |o| blk: {
+                if (stored(x)) break :blk .{ .load = self.address(x) catch |cause| return cause };
+                break :blk .{ .unwrap = .{ .value = self.expr(o.opt) catch |cause| return cause, .checked = o.checked } };
+            },
             .undef => if (x.ty.data == .void_) .unit else return error.undefined_value,
             .error_name => |src| .{ .error_text = self.expr(src) catch |cause| return cause },
             .error_const => |name| .{ .error_name = name },

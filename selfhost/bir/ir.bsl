@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 12;
+pub const cache_version: u32 = 13;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -50,8 +50,15 @@ pub const Bind = struct { local: *hir.Local, value: Id, initial: bool };
 // 基址的类型决定只读和 volatile 属性，结构体本身的布局决定字段对齐。
 // 栈槽描述整个局部对象。指令定义位置就是初值生效的位置，之后只能经 address 使用。
 pub const Slot = struct { local: *hir.Local, init: ?Id };
-// array 指向上一级数组位置，可串接多维下标。每层都保留自己的检查位置和顺序。
-pub const Base = union(enum) { value: Id, global: *hir.Global, slot: Id, array: Id };
+// 位置可以串接多维下标、可选和联合载荷。每层都保留自己的检查位置和顺序。
+pub const Base = union(enum) {
+    value: Id,
+    global: *hir.Global,
+    slot: Id,
+    array: Id,
+    optional: Id,
+    variant: struct { parent: Id, index: u32 },
+};
 pub const Address = struct {
     base: Base,
     index: ?Id = null,
@@ -77,6 +84,7 @@ pub const Op = union(enum) {
     ptr: Id,
     slice: Slice,
     freeze: Id,
+    assume_zero_end: Id, // 字符串字面量或显式 as [:0]，保持长度，调用方保证末尾是零
     resize: Checked,
     enum_cast: Checked,
     int_to_float: Id,
@@ -89,6 +97,7 @@ pub const Op = union(enum) {
     some: Id,
     none,
     has: Id,
+    has_at: Id, // 只读原存储的标记，不提前读取可能为 volatile 的载荷
     unwrap: Checked,
     // 聚合值的构造和投影不产生可写地址，标签编号是类型内的变体下标，不是枚举值。
     record: []const Id,
@@ -236,8 +245,8 @@ pub fn passable(t: *Type) bool {
         .struct_ => |s| s.backing == null,
         .union_ => |u| u.tag != null and enumeration(u.tag.?) and u.variants.items.len == u.tag.?.data.enum_.members.items.len,
         .slice, .interface_, .closure => true,
-        .optional => |inner| scalar(inner),
-        .error_union => |u| scalar(u.payload) or u.payload.data == .void_,
+        .optional => |inner| passable(inner),
+        .error_union => |u| passable(u.payload) or u.payload.data == .void_,
         else => scalar(t),
     };
 }
@@ -265,7 +274,14 @@ pub fn read_only(t: *Type) bool {
 // 仅供验证过基址及支配关系的地址使用。数组元素继承整个存储的 volatile 属性。
 pub fn volatile_address(f: *const Function, address: Id) bool {
     var base = f.values.items[address].op.address.base;
-    while (base == .array) base = f.values.items[base.array].op.address.base;
+    while (true) {
+        const parent = switch (base) {
+            .array, .optional => |id| id,
+            .variant => |v| v.parent,
+            else => break,
+        };
+        base = f.values.items[parent].op.address.base;
+    }
     return base == .value and volatile_access(f.values.items[base.value].ty);
 }
 

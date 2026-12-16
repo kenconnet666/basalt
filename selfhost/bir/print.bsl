@@ -50,6 +50,8 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .address => |loc| {
                     switch (loc.base) {
                         .slot => |base| w.print($"address slot %{base}").!,
+                        .variant => |p| w.print($"address variant %{p.parent}.{p.index} checked={loc.checked}").!,
+                        .optional => |base| w.print($"address optional %{base} checked={loc.checked}").!,
                         .array => |base| {
                             w.print($"address array %{base}[%{loc.index.?}]").!;
                             if (loc.checked) w.write(" checked").!;
@@ -96,8 +98,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .len => |src| w.print($"len %{src}").!,
                 .ptr => |src| w.print($"ptr %{src}").!,
                 .freeze => |src| w.print($"freeze %{src}").!,
+                .assume_zero_end => |src| w.print($"assume_zero_end %{src}").!,
                 .some => |src| w.print($"some %{src}").!,
                 .has => |src| w.print($"has %{src}").!,
+                .has_at => |src| w.print($"has_at %{src}").!,
                 .widen_error => |src| w.print($"widen_error %{src}").!,
                 .failure => |src| w.print($"failure %{src}").!,
                 .is_error => |src| w.print($"is_error %{src}").!,

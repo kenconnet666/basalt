@@ -3018,7 +3018,7 @@ fn capture_subject(b: *Body, o0: *hir.Expr, cond: *ast.Node, c: *ast.Capture, pr
             o = local_ref(b, tmp, cond.span);
         }
         const v = mk(b, elem, c.span, .{ .opt_value = .{ .opt = o, .checked = false } });
-        payload.* = mk(b, tt.pointer(elem, !is_mutable(o), false, false), c.span, .{ .addr_of = v });
+        payload.* = addr_of(b, v, c.span);
         return mk(b, tt.bool_t, cond.span, .{ .opt_has = o });
     }
     const tmp = hidden_local(b, "__opt", o.ty, cond.span);

@@ -194,6 +194,7 @@ fn place_local(p: *hir.Expr) ?*hir.Local {
         .field => |f| place_local(f.base),
         .index => |i| if (i.base.ty.data == .array) place_local(i.base) else null,
         .payload => |pl| place_local(pl.base),
+        .opt_value => |o| place_local(o.opt),
         else => null,
     };
 }

@@ -110,23 +110,18 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
             emit_into(e, se.value.?, dst);
         },
         .opt_wrap => |v| {
-            // 放在内存里的 ?T：值写进第 0 个字段、有没有写 1
-            const lt = e.mem_type(x.ty);
-            emit_into(e, v, e.api.build_struct_gep2(e.b, lt, dst, 0, ""));
-            _ = e.api.build_store(e.b, e.api.const_int(e.int_t(8), 1, 0), e.api.build_struct_gep2(e.b, lt, dst, 1, ""));
+            emit_into(e, v, e.part_addr(x.ty, dst, 0));
+            e.write_status(x.ty, dst, e.bool_const(true));
         },
         .opt_none => e.fill(dst, 0, x.ty),
         .err_wrap_ok => |v| {
-            // 放在内存里的 E!T：值写进第 0 个字段、错误编号写 0
-            const lt = e.mem_type(x.ty);
-            emit_into(e, v.?, e.api.build_struct_gep2(e.b, lt, dst, 0, ""));
-            _ = e.api.build_store(e.b, e.api.const_int(e.int_t(16), 0, 0), e.api.build_struct_gep2(e.b, lt, dst, 1, ""));
+            emit_into(e, v.?, e.part_addr(x.ty, dst, 0));
+            e.write_status(x.ty, dst, e.api.const_int(e.int_t(16), 0, 0));
         },
         .err_wrap_err => |code| {
-            const lt = e.mem_type(x.ty);
-            const cv = value(e, code).a;
+            const cv = value(e, code).a.?;
             e.fill(dst, 0, x.ty);
-            _ = e.api.build_store(e.b, cv, e.api.build_struct_gep2(e.b, lt, dst, 1, ""));
+            e.write_status(x.ty, dst, cv);
         },
         .if_expr => |i| {
             const then = e.new_block("if.then");
@@ -220,23 +215,8 @@ pub fn place(e: *Emitter, x: *hir.Expr) *llvm.Value {
             if (e.terminated()) e.dead_block();
             return place(e, se.value.?);
         },
-        .err_value => |eu| {
-            // 放在内存里的 E!T 的值：第 0 个字段（已经判过不是错误）
-            const base = place_or_temp(e, eu);
-            return e.api.build_struct_gep2(e.b, e.mem_type(eu.ty), base, 0, "");
-        },
-        .opt_value => |o| {
-            // 放在内存里的 ?T 的值：第 0 个字段；checked 时 debug 档先查有没有
-            const base = place_or_temp(e, o.opt);
-            const lt = e.mem_type(o.opt.ty);
-            if (o.checked and e.opts.checks) {
-                const has = e.load_part(e.api.build_struct_gep2(e.b, lt, base, 1, ""), e.has_part());
-                e.require(has, || {
-                    e.panic("unwrapped an empty optional ('.?')", x.span);
-                });
-            }
-            return e.api.build_struct_gep2(e.b, lt, base, 0, "");
-        },
+        .err_value => |eu| return e.part_addr(eu.ty, place_or_temp(e, eu), 0),
+        .opt_value => |o| return optional_addr(e, o.opt.ty, place_or_temp(e, o.opt), o.checked, hir.is_volatile(o.opt), x.span),
         .index => |ix| return index_place(e, x, ix),
         else => {
             // 不是位置的值（结构体的临时值上取字段时走到这里）；同一个表达式又回到这里说明 emit_into 和 place 都不认它：编译器的错
@@ -304,7 +284,7 @@ fn err_code_of(e: *Emitter, eu: *hir.Expr) *llvm.Value {
     return switch (e.cat(eu.ty)) {
         .scalar => value(e, eu).a.?,
         .pair => value(e, eu).b.?,
-        else => e.load_part(e.api.build_struct_gep2(e.b, e.mem_type(eu.ty), place_or_temp(e, eu), 1, ""), .{ .mem = e.int_t(16), .val = e.int_t(16) }),
+        else => e.read_status(eu.ty, place_or_temp(e, eu), hir.is_volatile(eu)),
     };
 }
 
@@ -318,6 +298,16 @@ pub fn poison(e: *Emitter, t: *Type) Val {
         },
         else => return .{ .a = e.api.get_poison(e.int_t(8)) },
     }
+}
+
+// 取载荷地址时在同一位置检查标记，保留原对象的可写性和对齐。
+pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, checked: bool, vol: bool, span: Span) *llvm.Value {
+    if (checked and e.opts.checks) {
+        e.require(e.read_status(t, base, vol), || {
+            e.panic("unwrapped an empty optional ('.?')", span);
+        });
+    }
+    return e.part_addr(t, base, 0);
 }
 
 // ?*T 用空指针，其他可寄存器传递的可选值用第二个分量标记存在性。
@@ -368,17 +358,15 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             return .{ .a = place_or_temp(e, x) };
         },
         .opt_has => |o| {
+            if (o.ty.data.optional.data != .pointer and is_place(o)) return .{ .a = e.read_status(o.ty, place(e, o), hir.is_volatile(o)) };
             switch (e.cat(o.ty)) {
                 .scalar => return .{ .a = e.api.build_is_not_null(e.b, value(e, o).a, "") },
                 .pair => return .{ .a = value(e, o).b },
-                else => {
-                    const base = place_or_temp(e, o);
-                    return .{ .a = e.load_part(e.api.build_struct_gep2(e.b, e.mem_type(o.ty), base, 1, ""), e.has_part()) };
-                },
+                else => return .{ .a = e.read_status(o.ty, place_or_temp(e, o), hir.is_volatile(o)) },
             }
         },
         .opt_value => |o| {
-            if (e.cat(o.opt.ty) == .aggregate) return e.load_as(place(e, x), x.ty, hir.is_volatile(x));
+            if (e.cat(o.opt.ty) == .aggregate or is_place(x)) return e.load_as(place(e, x), x.ty, hir.is_volatile(x));
             return optional_value(e, value(e, o.opt), o.checked, x.span);
         },
         .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },

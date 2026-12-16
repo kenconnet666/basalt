@@ -160,6 +160,16 @@ const Output = struct {
         var elem: *Type = undefined;
         var ptr: *llvm.Value = undefined;
         switch (loc.base) {
+            .variant => |p| {
+                const t = self.f.values.items[p.parent].ty;
+                elem = t.data.union_.variants.items[p.index].payload;
+                ptr = exprs.variant_addr(e, t, self.values[p.parent].a.?, p.index, loc.checked, v.span);
+            },
+            .optional => |id| {
+                const t = self.f.values.items[id].ty;
+                elem = t.data.optional;
+                ptr = exprs.optional_addr(e, t, self.values[id].a.?, loc.checked, self.is_volatile(id), v.span);
+            },
             .array => |id| {
                 const t = self.f.values.items[id].ty;
                 elem = t.data.array.elem;
@@ -197,11 +207,35 @@ const Output = struct {
     }
 
     fn error_code(self: *Output, id: ir.Id) *llvm.Value {
+        const t = self.f.values.items[id].ty;
         const v = self.values[id];
+        if (self.e.cat(t) == .aggregate) return self.e.read_status(t, v.a.?, false);
         return v.b orelse v.a.?;
     }
 
-    fn instruction(self: *Output, v: *const ir.Value) Val {
+    // 同一条 BIR 构造指令可以产生空指针、寄存器对或完整的内存值。失败和空值不能遗留上次循环的载荷。
+    fn wrap(self: *Output, t: *Type, item: ?ir.Id, tag: *llvm.Value, result: ?*llvm.Value) Val {
+        const e = self.e;
+        const val: ?Val = if (item) |id| self.values[id] else null;
+        switch (e.cat(t)) {
+            .scalar => {
+                if (t.data == .error_union) return .{ .a = tag };
+                return val orelse .{ .a = e.null_ptr() };
+            },
+            .pair => return .{ .a = if (val) |v| v.a else e.api.const_null(e.pair_parts(t)[0].val), .b = tag },
+            .aggregate => {
+                const dst = result orelse e.new_slot(t, "wrapped");
+                if (item) |id| {
+                    e.store(e.part_addr(t, dst, 0), self.f.values.items[id].ty, self.values[id]);
+                } else e.fill(dst, 0, t);
+                e.write_status(t, dst, tag);
+                return .{ .a = dst };
+            },
+            .none => unreachable,
+        }
+    }
+
+    fn instruction(self: *Output, v: *const ir.Value, result: ?*llvm.Value) Val {
         const e = self.e;
         e.fast = v.fast;
         if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[v.scope];
@@ -233,7 +267,7 @@ const Output = struct {
                 return e.load_as(addr, v.ty, vol);
             },
             .array => |args| {
-                const dst = e.new_slot(v.ty, "array");
+                const dst = result orelse e.new_slot(v.ty, "array");
                 for (args, 0..) |id, i| {
                     const ptr = exprs.array_element(e, v.ty, dst, e.usize_const(i), false, v.span);
                     e.store(ptr, v.ty.data.array.elem, self.values[id]);
@@ -246,7 +280,7 @@ const Output = struct {
                 return .{ .a = self.values[id].a, .b = e.usize_const(t.data.array.len) };
             },
             .record => |args| {
-                const dst = e.new_slot(v.ty, "record");
+                const dst = result orelse e.new_slot(v.ty, "record");
                 for (args, 0..) |id, i| e.store(e.field_addr(v.ty, dst, i), self.f.values.items[id].ty, self.values[id]);
                 return .{ .a = dst };
             },
@@ -255,7 +289,7 @@ const Output = struct {
                 return e.load(e.field_addr(base, self.values[p.base].a.?, p.index), v.ty);
             },
             .variant => |u| {
-                const dst = e.new_slot(v.ty, "variant");
+                const dst = result orelse e.new_slot(v.ty, "variant");
                 exprs.init_variant(e, v.ty, dst, u.index);
                 if (u.value) |id| e.store(exprs.variant_addr(e, v.ty, dst, u.index, false, v.span), self.f.values.items[id].ty, self.values[id]);
                 return .{ .a = dst };
@@ -272,7 +306,7 @@ const Output = struct {
             },
             .len => |id| return .{ .a = self.values[id].b },
             .ptr => |id| return .{ .a = self.values[id].a },
-            .freeze, .widen_error, .enum_view => |id| return self.values[id],
+            .freeze, .assume_zero_end, .widen_error, .enum_view => |id| return self.values[id],
             .slice => |s| {
                 const base = self.values[s.base];
                 const hi = if (s.hi) |id| self.values[id].a.? else base.b.?;
@@ -284,34 +318,33 @@ const Output = struct {
             .int_to_float, .float_to_int_sat, .float_resize => |id| return exprs.float_cast(e, self.values[id], self.f.values.items[id].ty, v.ty, e.value_type(v.ty)),
             .bit_cast => |id| return .{ .a = e.api.build_bit_cast(e.b, self.values[id].a, e.value_type(v.ty), "") },
             .bool_to_int => |id| return .{ .a = e.api.build_z_ext(e.b, self.values[id].a, e.value_type(v.ty), "") },
-            .none => {
-                if (v.ty.data.optional.data == .pointer) return .{ .a = e.null_ptr() };
-                return .{ .a = e.api.const_null(e.pair_parts(v.ty)[0].val), .b = e.bool_const(false) };
-            },
-            .some => |id| {
-                if (v.ty.data.optional.data == .pointer) return self.values[id];
-                return .{ .a = self.values[id].a, .b = e.bool_const(true) };
-            },
+            .none => return self.wrap(v.ty, null, e.bool_const(false), result),
+            .some => |id| return self.wrap(v.ty, id, e.bool_const(true), result),
+            .has_at => |id| return .{ .a = e.read_status(self.f.values.items[id].ty, self.values[id].a.?, self.is_volatile(id)) },
             .has => |id| {
+                const t = self.f.values.items[id].ty;
                 const opt = self.values[id];
+                if (e.cat(t) == .aggregate) return .{ .a = e.read_status(t, opt.a.?, false) };
                 return .{ .a = opt.b orelse e.api.build_is_not_null(e.b, opt.a, "") };
             },
-            .unwrap => |u| return exprs.optional_value(e, self.values[u.value], u.checked, v.span),
+            .unwrap => |u| {
+                const t = self.f.values.items[u.value].ty;
+                const opt = self.values[u.value];
+                if (e.cat(t) != .aggregate) return exprs.optional_value(e, opt, u.checked, v.span);
+                return e.load(exprs.optional_addr(e, t, opt.a.?, u.checked, false, v.span), v.ty);
+            },
             .unit => return .{},
             .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.?),
             .error_name => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
-            .success => |item| {
-                const zero = e.api.const_int(e.int_t(16), 0, 0);
-                if (item) |id| return .{ .a = self.values[id].a, .b = zero };
-                return .{ .a = zero };
-            },
-            .failure => |id| {
-                if (v.ty.data.error_union.payload.data == .void_) return self.values[id];
-                return .{ .a = e.api.const_null(e.pair_parts(v.ty)[0].val), .b = self.values[id].a };
-            },
+            .success => |item| return self.wrap(v.ty, item, e.api.const_int(e.int_t(16), 0, 0), result),
+            .failure => |id| return self.wrap(v.ty, null, self.values[id].a.?, result),
             .is_error => |id| return .{ .a = e.api.build_i_cmp(e.b, .ne, self.error_code(id), e.api.const_int(e.int_t(16), 0, 0), "") },
             .error_code => |id| return .{ .a = self.error_code(id) },
-            .payload => |id| return .{ .a = self.values[id].a },
+            .payload => |id| {
+                const t = self.f.values.items[id].ty;
+                if (e.cat(t) == .aggregate) return e.load(e.part_addr(t, self.values[id].a.?, 0), v.ty);
+                return .{ .a = self.values[id].a };
+            },
             .trace => |begin| {
                 stmts.err_trace(e, begin, v.span);
                 return .{};
@@ -387,7 +420,12 @@ const Output = struct {
         for (b.params.items) |id| {
             if (self.incoming.get(id)) |slot| e.copy(self.values[id].a.?, slot, self.f.values.items[id].ty);
         }
-        for (b.body.items) |id| self.values[id] = self.instruction(&self.f.values.items[id]);
+        for (b.body.items, 0..) |id, i| {
+            // 最后构造后直接返回的聚合值可写入调用方的返回槽。
+            // 所有 alloca 都在入口，不能为每个提前返回分支单独留一份大型载荷。
+            const result = if (b.end == .ret and b.end.ret == id and i + 1 == b.body.items.len) e.sret else null;
+            self.values[id] = self.instruction(&self.f.values.items[id], result);
+        }
         if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[b.scope];
         if (b.end == .jump) debug.artificial(e) else debug.at(e, b.span);
         switch (b.end) {

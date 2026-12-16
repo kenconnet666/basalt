@@ -429,6 +429,56 @@ def check_slots(compiler, root, release):
     print(f"BIR {mode}: {len(expected)} slot and array functions, aliasing, copies and alignment agree")
 
 
+def check_payloads(compiler, root, release):
+    source = SOURCE.with_name("payloads.bsl")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    mode = "release" if release else "debug"
+
+    def location(fragment):
+        row = next(i for i, text in enumerate(lines, 1) if fragment in text)
+        return f"payloads.bsl:{row}"
+
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"payloads-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn payloads\.(\w+) ", log, re.M))
+            require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in ("address optional", "address variant", "has_at", "assume_zero_end", "freeze",
+                          "widen_error", "success", "failure", "unwrap", "payload"):
+                require(f" = {token} " in log, token)
+        output = run(exe)
+        require(output == "payloads ok\n", output)
+        fail = run(exe, "x", "x", code=101)
+        require("panic: '.!' got error.missing" in fail and location("return result(n).!") in fail, fail)
+        trace = run(exe, "x", "x", "x", code=1)
+        require("error.missing" in trace, trace)
+        if release:
+            continue
+        for fragment in ("return maybe_view(bytes, ok) orelse", "const got = require_view", "_ = nested(&.{}, 2)"):
+            require(location(fragment) in trace, trace)
+        panic = run(exe, "x", code=101)
+        require("unwrapped an empty optional" in panic and location("return view.?.len;") in panic, panic)
+        ir = (out / "obj" / mode / "payloads.ll").read_text(encoding="utf-8")
+        for name, align in (("packed_write", 1), ("borrow_volatile", 4)):
+            body = re.search(rf"^define [^\n]*@payloads\.{name}\(.*?^\}}", ir, re.M | re.S)[0]
+            require(body.count("load volatile i8") == 1, body)
+            for op in ("load", "store"):
+                require(len(re.findall(rf"{op} volatile i32[^\n]*align {align}\b", body)) == 1, body)
+        # 大型返回值的每个失败分支都应直接填充返回槽，避免数百个空值把栈帧撑大。
+        large = re.search(r"^define [^\n]*@payloads\.large_exit\(.*?^\}", ir, re.M | re.S)[0]
+        require(large.count("llvm.memset") == 3 and not re.search(r"alloca [^\n]*32768", large), large)
+        point = location("return saved.id * 100")
+        stop = run(compiler, "debug", "--exe", exe, "--batch",
+                   stdin=f"b {point}\nc\np saved.id\np item.value.id\nc\n")
+        require("saved.id: u32 = 15" in stop and "item.value.id: u32 = 16" in stop, stop)
+    print(f"BIR {mode}: {len(expected)} payload functions, nested state, addresses and exits agree")
+
+
 def check_memory(compiler, root, release):
     source = SOURCE.with_name("memory.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -578,5 +628,6 @@ if __name__ == "__main__":
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
             check_slots(sys.argv[1], Path(tmp), optimized)
+            check_payloads(sys.argv[1], Path(tmp), optimized)
             check_memory(sys.argv[1], Path(tmp), optimized)
             check_incremental(sys.argv[1], Path(tmp) / f"incremental-{optimized}", optimized)

@@ -1288,10 +1288,39 @@ pub const Emitter = struct {
         if (self.vol) self.api.set_volatile(s, 1);
     }
 
+    // 成对值和内存里的可选、错误联合都按字段访问。紧排结构中的起始地址可能只有 1 字节对齐。
+    pub fn part_addr(self: *Emitter, t: *Type, base: *llvm.Value, index: u32) *llvm.Value {
+        const ptr = self.api.build_struct_gep2(self.b, self.mem_type(t), base, index, "");
+        if (self.low_align.get(base)) |low| self.low_align.put(self.a, ptr, low).!;
+        return ptr;
+    }
+
+    fn part_align(self: *Emitter, addr: *llvm.Value, p: Part) u32 {
+        const natural = self.api.abi_alignment_of_type(self.dl, p.mem);
+        return #min(natural, self.low_align.get(addr) orelse natural);
+    }
+
+    fn status_part(self: *Emitter, t: *Type) Part {
+        if (t.data == .optional) return self.has_part();
+        return .{ .mem = self.int_t(16), .val = self.int_t(16) };
+    }
+
+    pub fn read_status(self: *Emitter, t: *Type, base: *llvm.Value, vol: bool) *llvm.Value {
+        const saved = self.vol;
+        self.vol = vol;
+        const tag = self.load_part(self.part_addr(t, base, 1), self.status_part(t));
+        self.vol = saved;
+        return tag;
+    }
+
+    pub fn write_status(self: *Emitter, t: *Type, dst: *llvm.Value, tag: *llvm.Value) void {
+        self.store_part(self.part_addr(t, dst, 1), self.status_part(t), tag);
+    }
+
     pub fn load_part(self: *Emitter, addr: *llvm.Value, p: Part) *llvm.Value {
         // 矩阵：内存里是 [N x T]、值是 <N x T>，布局一样，直接按向量读（?Mat4 这样的可选、错误联合里的）
-        if (self.api.get_type_kind(p.mem) == .array and self.api.get_type_kind(p.val) == .vector) return self.ld(p.val, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
-        const l = self.ld(p.mem, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
+        if (self.api.get_type_kind(p.mem) == .array and self.api.get_type_kind(p.val) == .vector) return self.ld(p.val, addr, self.part_align(addr, p));
+        const l = self.ld(p.mem, addr, self.part_align(addr, p));
         if (p.mem == p.val) return l;
         return self.api.build_trunc(self.b, l, p.val, "");
     }
@@ -1299,11 +1328,11 @@ pub const Emitter = struct {
     pub fn store_part(self: *Emitter, addr: *llvm.Value, p: Part, x0: *llvm.Value) void {
         var x = x0;
         if (self.api.get_type_kind(p.mem) == .array and self.api.get_type_kind(self.api.type_of(x)) == .vector) { // 矩阵：按向量写进数组的地方
-            self.st(x, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
+            self.st(x, addr, self.part_align(addr, p));
             return;
         }
         if (self.api.type_of(x) != p.mem) x = if (p.sext) self.api.build_s_ext(self.b, x, p.mem, "") else self.api.build_z_ext(self.b, x, p.mem, "");
-        self.st(x, addr, self.api.abi_alignment_of_type(self.dl, p.mem));
+        self.st(x, addr, self.part_align(addr, p));
     }
 
     pub fn load(self: *Emitter, addr: *llvm.Value, t: *Type) Val {
@@ -1326,9 +1355,8 @@ pub const Emitter = struct {
                 },
                 .pair => {
                     const ps = self.pair_parts(t);
-                    const st = self.pair_mem_t(t);
-                    const x = self.load_part(self.api.build_struct_gep2(self.b, st, addr, 0, ""), ps[0]);
-                    break :finish_value .{ .a = x, .b = self.load_part(self.api.build_struct_gep2(self.b, st, addr, 1, ""), ps[1]) };
+                    const x = self.load_part(self.part_addr(t, addr, 0), ps[0]);
+                    break :finish_value .{ .a = x, .b = self.load_part(self.part_addr(t, addr, 1), ps[1]) };
                 },
                 .aggregate => {
                     if (!vol) break :finish_value .{ .a = addr };
@@ -1368,9 +1396,8 @@ pub const Emitter = struct {
             },
             .pair => {
                 const ps = self.pair_parts(t);
-                const st = self.pair_mem_t(t);
-                self.store_part(self.api.build_struct_gep2(self.b, st, addr, 0, ""), ps[0], v.a.?);
-                self.store_part(self.api.build_struct_gep2(self.b, st, addr, 1, ""), ps[1], v.b.?);
+                self.store_part(self.part_addr(t, addr, 0), ps[0], v.a.?);
+                self.store_part(self.part_addr(t, addr, 1), ps[1], v.b.?);
             },
             .aggregate => {
                 if (v.a.? != addr) self.copy(addr, v.a.?, t);
@@ -1438,7 +1465,7 @@ pub const Emitter = struct {
     }
 
     pub fn fill(self: *Emitter, dst: *llvm.Value, byte: u8, t: *Type) void {
-        _ = self.api.build_mem_set(self.b, dst, self.api.const_int(self.int_t(8), byte, 0), self.usize_const(self.size_of(t)), self.align_of(t));
+        _ = self.api.build_mem_set(self.b, dst, self.api.const_int(self.int_t(8), byte, 0), self.usize_const(self.size_of(t)), self.align_at(dst, t));
     }
 
     pub fn terminated(self: *Emitter) bool {

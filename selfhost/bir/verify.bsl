@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List, Set};
 import ..sema.hir;
-import ..sema.types.{Type, is_string, fits, int_repr};
+import ..sema.types.{Type, is_string, fits, int_repr, can_requalify};
 import .ir;
 import .ir.{Id, Function};
 
@@ -176,7 +176,8 @@ const Check = struct {
         const addr = self.definition(id, at) catch |cause| return cause;
         if (addr.op != .address) return error.address;
         switch (addr.op.address.base) {
-            .array => |parent| _ = self.access(parent, self.sites[id].?, writing) catch |cause| return cause,
+            .array, .optional => |parent| _ = self.access(parent, self.sites[id].?, writing) catch |cause| return cause,
+            .variant => |v| _ = self.access(v.parent, self.sites[id].?, writing) catch |cause| return cause,
             .global => |g| if (writing and !g.is_mut) return error.read_only,
             .slot => |id0| {
                 const src = self.definition(id0, at) catch |cause| return cause;
@@ -195,6 +196,17 @@ const Check = struct {
     fn address(self: *Check, a: ir.Address, at: Site, t: *Type) anyerror!void {
         var elem: *Type = undefined;
         switch (a.base) {
+            .variant => |p| {
+                const base = self.access(p.parent, at, false) catch |cause| return cause;
+                if (a.index != null or base.data != .union_ or p.index >= base.data.union_.variants.items.len) return error.variant;
+                elem = base.data.union_.variants.items[p.index].payload;
+                if (elem.data == .void_) return error.type;
+            },
+            .optional => |parent| {
+                const t0 = self.access(parent, at, false) catch |cause| return cause;
+                if (a.index != null or t0.data != .optional or t0.data.optional.data == .pointer) return error.address;
+                elem = t0.data.optional;
+            },
             .array => |parent| {
                 const t0 = self.access(parent, at, false) catch |cause| return cause;
                 if (t0.data != .array or a.index == null or !ir.is_usize(self.use(a.index.?, at) catch |cause| return cause)) return error.index;
@@ -294,12 +306,16 @@ const Check = struct {
                 if (t.data == .pointer and (!t.data.pointer.many or s.hi == null)) return error.index;
                 if (s.hi) |h| if (!ir.is_usize(self.use(h, at) catch |cause| return cause)) return error.index;
             },
+            .assume_zero_end => |src| {
+                const from = self.use(src, at) catch |cause| return cause;
+                if (from.data != .slice or from.data.slice.zero_end or v.ty.data != .slice or !v.ty.data.slice.zero_end) return error.type;
+                self.view(from, v.ty) catch |cause| return cause;
+            },
             .freeze => |src| {
                 const t = self.use(src, at) catch |cause| return cause;
-                self.view(t, v.ty) catch |cause| return cause;
-                if (t.data == .slice) {
-                    if (v.ty.data != .slice) return error.type;
-                } else if (v.ty.data != .pointer or t.data.pointer.many != v.ty.data.pointer.many) return error.type;
+                if (t.data == .optional and v.ty.data == .optional) {
+                    if (!can_requalify(t.data.optional, v.ty.data.optional)) return error.type;
+                } else if (!can_requalify(t, v.ty)) return error.type;
             },
             .resize => |c| {
                 const from = self.use(c.value, at) catch |cause| return cause;
@@ -324,6 +340,10 @@ const Check = struct {
             .some => |src| if (v.ty.data != .optional or v.ty.data.optional != (self.use(src, at) catch |cause| return cause)) return error.type,
             .none => if (v.ty.data != .optional) return error.type,
             .has => |src| if (v.ty.data != .bool_ or (self.use(src, at) catch |cause| return cause).data != .optional) return error.type,
+            .has_at => |src| {
+                const t = self.access(src, at, false) catch |cause| return cause;
+                if (v.ty.data != .bool_ or t.data != .optional or t.data.optional.data == .pointer) return error.type;
+            },
             .unwrap => |u| {
                 const t = self.use(u.value, at) catch |cause| return cause;
                 if (t.data != .optional or t.data.optional != v.ty) return error.type;
@@ -335,7 +355,18 @@ const Check = struct {
                 if (!v.ty.data.slice.is_const or !ir.integer(elem) or elem.data.int.bits != 8 or elem.data.int.is_signed) return error.type;
             },
             .error_name => |name| if (v.ty.data != .error_set or name.len == 0) return error.type,
-            .widen_error => |src| if (v.ty.data != .error_set or (self.use(src, at) catch |cause| return cause).data != .error_set) return error.type,
+            .widen_error => |src| {
+                var from = self.use(src, at) catch |cause| return cause;
+                var to = v.ty;
+                if (from.data == .error_union and to.data == .error_union) {
+                    const a = from.data.error_union;
+                    const b = to.data.error_union;
+                    if (a.payload != b.payload and !can_requalify(a.payload, b.payload)) return error.type;
+                    from = a.set;
+                    to = b.set;
+                }
+                if (from.data != .error_set or to.data != .error_set or !from.data.error_set.subset_of(to.data.error_set)) return error.type;
+            },
             .success => |value| {
                 if (v.ty.data != .error_union) return error.type;
                 const payload = v.ty.data.error_union.payload;
@@ -343,7 +374,7 @@ const Check = struct {
                     if ((self.use(src, at) catch |cause| return cause) != payload) return error.type;
                 } else if (payload.data != .void_) return error.type;
             },
-            .failure => |src| if (v.ty.data != .error_union or (self.use(src, at) catch |cause| return cause).data != .error_set) return error.type,
+            .failure => |src| if (v.ty.data != .error_union or (self.use(src, at) catch |cause| return cause) != v.ty.data.error_union.set) return error.type,
             .is_error => |src| if (v.ty.data != .bool_ or (self.use(src, at) catch |cause| return cause).data != .error_union) return error.type,
             .error_code => |src| {
                 const t = self.use(src, at) catch |cause| return cause;
@@ -1030,6 +1061,67 @@ test "BIR：切片地址必须受类型和读写权限约束，地址和写入�
     tt.deinit();
     arena.deinit();
     if (failed_with) |failure_value| return failure_value;
+}
+
+test "BIR：嵌套载荷的访问限定、零结尾、错误集和状态不能混用" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_payloads(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_payloads(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const bytes = tt.slice(tt.u8_t(), false);
+    const text = tt.slice(tt.u8_t(), true);
+    const opt = tt.optional(bytes);
+    const problem = tt.new_error_set(&.{"missing"}, "ReadError");
+    const local = tt.error_union(problem, bytes);
+    const broad = tt.error_union(tt.any_error(), text);
+    const base = tt.pointer_of(.{ .elem = opt, .many = false, .zero_end = false, .is_const = true, .is_volatile = true });
+    const ref = tt.pointer_of(.{ .elem = bytes, .many = false, .zero_end = false, .is_const = true, .is_volatile = true });
+    var f = Function{ .a, .name = "payloads", .args = &.{ base, opt, problem }, .ret = broad };
+    const bb = f.block();
+    const p = f.put(bb, base, .{}, .param);
+    const arg = f.put(bb, opt, .{}, .param);
+    const code = f.put(bb, problem, .{}, .param);
+    const addr = f.put(bb, opt, .{}, .{ .address = .{ .base = .{ .value = p } } });
+    const has = f.put(bb, tt.bool_t, .{}, .{ .has_at = addr });
+    const part = f.put(bb, bytes, .{}, .{ .address = .{ .base = .{ .optional = addr } } });
+    const ptr = f.put(bb, ref, .{}, .{ .ref = part });
+    const frozen = f.put(bb, tt.optional(text), .{}, .{ .freeze = arg });
+    const data = f.put(bb, text, .{}, .{ .unwrap = .{ .value = frozen, .checked = true } });
+    const z = f.put(bb, tt.slice_z(tt.u8_t(), true, true), .{}, .{ .assume_zero_end = data });
+    const failed = f.put(bb, local, .{}, .{ .failure = code });
+    const result = f.put(bb, broad, .{}, .{ .widen_error = failed });
+    f.finish(bb, .{}, .{ .ret = result });
+    _ = verify(&f) catch |err| return err;
+    const vs = f.values.items;
+    vs[has].op.has_at = arg;
+    #expect_error(error.address, verify(&f)) catch |err| return err;
+    vs[has].op.has_at = addr;
+    vs[part].op.address.index = code;
+    #expect_error(error.address, verify(&f)) catch |err| return err;
+    vs[part].op.address.index = null;
+    vs[ptr].ty = tt.pointer(bytes, false, false, false);
+    #expect_error(error.read_only, verify(&f)) catch |err| return err;
+    vs[ptr].ty = tt.pointer(bytes, true, false, false);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[ptr].ty = ref;
+    vs[z].op = .{ .freeze = data };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[z].op = .{ .assume_zero_end = data };
+    vs[z].ty = tt.slice_z(tt.u8_t(), false, true);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[z].ty = tt.slice_z(tt.u8_t(), true, true);
+    vs[failed].op = .{ .success = data };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[failed].op = .{ .failure = code };
+    vs[result].ty = tt.error_union(tt.new_error_set(&.{"other"}, "Other"), text);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[result].ty = tt.error_union(tt.any_error(), tt.u8_t());
+    #expect_error(error.type, verify(&f)) catch |err| return err;
 }
 
 test "BIR：子切片不能恢复写权限，错误联合不能当可选值解包" {

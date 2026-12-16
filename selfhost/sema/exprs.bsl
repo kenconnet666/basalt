@@ -2434,21 +2434,6 @@ fn block_value(b: *Body, n: *ast.Node, blk: ast.Block, expected: ?*Type) *hir.Ex
 
 // ---------------------------------------------------------------- 落地和统一
 
-fn ptr_ok(from: types.PointerInfo, to: types.PointerInfo) bool {
-    return from.elem == to.elem and from.many == to.many and (to.is_const or !from.is_const) and (to.is_volatile or !from.is_volatile) and (from.zero_end or !to.zero_end);
-}
-
-fn slice_ok(from: types.SliceInfo, to: types.SliceInfo) bool {
-    return from.elem == to.elem and (to.is_const or !from.is_const) and (from.zero_end or !to.zero_end);
-}
-
-// 只差 const（[]u8 → []const u8、*T → *const T）、表示一样：包在 ?、E! 里面也能直接转
-fn const_only(from: *Type, to: *Type) bool {
-    if (from.data == .slice and to.data == .slice) return slice_ok(from.data.slice, to.data.slice);
-    if (from.data == .pointer and to.data == .pointer) return ptr_ok(from.data.pointer, to.data.pointer);
-    return false;
-}
-
 // 错误集 → 装得下它的错误集
 fn error_set_to(b: *Body, e: *hir.Expr, to: *Type, ts: *types.ErrorSetInfo) *hir.Expr {
     const fs = e.ty.data.error_set;
@@ -2577,7 +2562,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             if (from.data == .error_union) {
                 // E1!T → E2!T：值一样（或只差一个 const）、错误装得下
                 const fu = from.data.error_union;
-                if (fu.payload == tu.payload or const_only(fu.payload, tu.payload)) {
+                if (fu.payload == tu.payload or types.can_requalify(fu.payload, tu.payload)) {
                     const c = coerce(b, mk_at(b, fu.set, e.span, .undef), tu.set); // 只为了照错误集的说法报
                     if (is_err(c.ty)) return c;
                     return cast_to(b, e, to, .error_set);
@@ -2595,7 +2580,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         },
         .optional => |elem| {
             if (from.data == .optional) { // ?*T → ?*const T、?[]u8 → ?[]const u8（表示一样）
-                if (const_only(from.data.optional, elem)) return cast_to(b, e, to, .slice_to_const);
+                if (types.can_requalify(from.data.optional, elem)) return cast_to(b, e, to, .slice_to_const);
                 return mismatch(b, e, to);
             }
             const inner = coerce(b, e, elem); // T → ?T：先落到 T 上再包
@@ -2639,7 +2624,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             switch (to.data) {
                 .pointer => |tp| {
                     if (tp.many and !fp.many and fp.elem.data == .array and fp.elem.data.array.elem == tp.elem and (tp.is_const or !fp.is_const) and (tp.is_volatile or !fp.is_volatile)) return cast_to(b, e, to, .ptr_cast);
-                    if (ptr_ok(fp, tp)) return cast_to(b, e, to, .slice_to_const);
+                    if (types.can_requalify(from, to)) return cast_to(b, e, to, .slice_to_const);
                     if (!tp.many and !fp.many and tp.elem == b.tt().anyopaque() and (tp.is_const or !fp.is_const) and (tp.is_volatile or !fp.is_volatile) and fp.elem.data != .function) return cast_to(b, e, to, .ptr_cast);
                 },
                 .slice => |ts| {
@@ -2648,9 +2633,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
                 else => {},
             }
         },
-        .slice => |fs| {
-            if (to.data == .slice and slice_ok(fs, to.data.slice)) return cast_to(b, e, to, .slice_to_const);
-        },
+        .slice => if (types.can_requalify(from, to)) return cast_to(b, e, to, .slice_to_const),
         else => {},
     }
     return mismatch(b, e, to);
