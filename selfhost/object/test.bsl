@@ -365,3 +365,36 @@ test "目标文件写出：内联的来源、调用行、形参和地址范围" 
         f.lines = &lines;
     }
 }
+
+test "目标文件写出：拒绝协程状态和字段的越界、错位与重叠" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const params = [_]x64.Local{
+        .{ .name = "frame", .ty = .u64, .slot = 8, .param = true },
+        .{ .name = "mode", .ty = .u32, .slot = 12, .param = true },
+    };
+    var fields = [_]x64.Saved{
+        .{ .name = "seed", .ty = .u64, .offset = 32, .start = 0, .param = true },
+        .{ .name = "current", .ty = .u64, .offset = 40, .start = 2 },
+    };
+    var points = [_]u32{ 0, 2 };
+    const lines = [_]x64.Line{ .{ .offset = 0, .line = 1 }, .{ .offset = 2, .line = 2 } };
+    var f = x64.Function{ .name = "state", .source = "state.bsl", .line = 1, .locals = &params,
+        .body = "\x90\x90\x90", .lines = &lines, .coroutine = .{ .bytes = 48, .states = &points, .fields = &fields } };
+    for ([_]bool{ false, true }) |win| {
+        _ = try f.layout(&arena, win);
+        for ([_]u32{ 0, 1, 3 }) |bad| {
+            points[1] = bad;
+            try #expect_error(error.invalid_object, f.layout(&arena, win));
+        }
+        points[1] = 2;
+        for ([_]u32{ 24, 32, 36, 48 }) |bad| {
+            fields[1].offset = bad;
+            try #expect_error(error.invalid_object, f.layout(&arena, win));
+        }
+        fields[1].offset = 40;
+        f.locals = params[0..1];
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        f.locals = &params;
+    }
+}

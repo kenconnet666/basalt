@@ -1,0 +1,22 @@
+// 同一份检查后的生成器分别交给 LLVM 和自研 x64 恢复函数写出器。
+import std.core.co;
+import std.io;
+
+async fn series(seed: u64) co.Gen(u64) {
+    var current = seed +% 1;
+    yield current;
+    current +%= 10;
+    yield current;
+    const twice = current +% current;
+    yield twice;
+}
+
+pub fn main() !void {
+    var g = series(41);
+    defer g.deinit();
+    const a = g.next() orelse return error.empty;
+    const b = g.next() orelse return error.empty;
+    const c = g.next() orelse return error.empty;
+    if (g.next() != null) return error.extra;
+    io.println($"series {a} {b} {c}");
+}

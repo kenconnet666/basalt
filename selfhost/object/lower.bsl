@@ -9,6 +9,7 @@ import ..sema.types;
 import ..platform;
 import .schema;
 import .abi;
+import .generator;
 import .x64;
 
 pub const Error = error{ unsupported, invalid_object, out_of_memory };
@@ -258,7 +259,9 @@ import ..sema.checker;
 import .coff;
 import .elf;
 
-fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, reject: bool) !void {
+const Sample = enum { calls, reject_calls, generator, reject_generators };
+
+fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, sample: Sample) !void {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -273,15 +276,21 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
     world.setup();
     checker.check_world(&world);
     try #expect(world.errors == 0);
+    const lines = try LineIndex.init(al, p.units.items[0].text);
     var count: usize = 0;
     for (world.functions.items) |f| {
-        if (!f.is_export or f.unit != 0) continue;
+        if (f.unit != 0) continue;
+        const is_generator = sample == .generator or sample == .reject_generators;
+        if (is_generator) {
+            if (f.yields == null and f.promise == null) continue;
+        } else if (!f.is_export) continue;
         count += 1;
-        if (reject) {
-            try #expect_error(error.unsupported, lower(&arena, target, f, &p));
+        const lowered = if (is_generator) generator.lower(&arena, f, path, &lines) else lower(&arena, target, f, &p);
+        if (sample == .reject_calls or sample == .reject_generators) {
+            try #expect_error(error.unsupported, lowered);
             continue;
         }
-        const fun = try lower(&arena, target, f, &p);
+        const fun = try lowered;
         const win = target.os == .windows;
         const bytes = if (win) try coff.encode(al, &fun) else try elf.encode(al, &fun);
         if (dir) |dest| {
@@ -289,7 +298,8 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
             try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dest}/{fun.name}.{ext}"), bytes);
         }
     }
-    try #expect(count == (if (reject) 5 else 12));
+    const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5, .generator => 1, .reject_generators => 5 };
+    try #expect(count == expected);
 }
 
 test "目标文件写出：从检查后的聚合函数生成双平台对象" {
@@ -300,9 +310,24 @@ test "目标文件写出：从检查后的聚合函数生成双平台对象" {
     const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
     const path = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/aggregate.bsl"));
     const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
-    try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, false);
-    try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, false);
+    try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .calls);
+    try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .calls);
     // 对照用的五个手写指令样例含分支、算术、嵌套作用域和取地址，不能误作直线调用。
     const other = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/object.bsl"));
-    try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, true);
+    try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_calls);
+}
+
+test "目标文件写出：从检查后的生成器写出恢复函数和状态标记" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
+    const path = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/sequence.bsl"));
+    const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
+    try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .generator);
+    try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .generator);
+    // 任务、非 u64 形参和需要调用普通函数的生成器都不在这个后端的支持范围内。
+    const other = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/coroutine.bsl"));
+    try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_generators);
 }

@@ -1,10 +1,11 @@
 // ELF64 小端、ET_REL、EM_X86_64。节号和符号号各有自己的编号空间。
 // 采用 RELA：调用的 -4 加数直接写进重定位项，代码和调试记录里的占位值保持为零。
 import std.core.mem;
+import std.core.fmt;
 import std.core.mem.leb128;
 import std.core.collections.{List};
 import std.diag.sym.dwarf_write as dw;
-import std.diag.sym.frame.{Scopes};
+import std.diag.sym.frame.{Scopes, coro_marker};
 import .x64.{Bytes, Error, Function, Frame, Type};
 
 const Section = struct {
@@ -113,13 +114,26 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
         types.len += 1;
     }
     var vars = arena.list(dw.Var);
+    var labels = arena.list(dw.Label);
+    if (f.coroutine) |co| {
+        const base = -16 - (f.locals[0].slot as i64);
+        for (co.fields) |field| {
+            try vars.push(.{ .name = field.name, .type_index = types.intern(field.ty), .frame_offset = base,
+                .is_param = field.param, .indirect = field.offset,
+                .live = .{ .begin = layout.body_at + field.start, .end = layout.epilogue_at } });
+        }
+        for (co.states, 0..) |at, i| {
+            try labels.push(.{ .name = try fmt.alloc_print(a, $"{coro_marker}{i}"), .offset = layout.body_at + at });
+        }
+    }
     for (f.locals, 0..) |v, i| {
+        if (f.coroutine != null and i < 2) continue;
         const live = layout.ranges[i];
         try vars.push(.{ .name = v.name, .type_index = types.intern(v.ty), .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .scope = v.scope, .live = .{ .begin = live.begin, .end = live.end } });
     }
     var origins = arena.list(dw.Inlinee);
     for (f.inlinees) |origin| try origins.push(.{ .name = origin.name, .file = origin.file, .line = origin.line, .result_type = types.intern(origin.result) });
-    const funcs = [_]dw.Func{.{ .inlinees = origins.items(), .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
+    const funcs = [_]dw.Func{.{ .labels = labels.items(), .inlinees = origins.items(), .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = if (f.coroutine != null) null else types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
     var rows = arena.list(dw.Row);
     try rows.push(.{ .addr = 0, .line = f.line });
     // 行号属于最内层的内联函数。离开它后，恢复外层的文件而不是继续沿用上一行。

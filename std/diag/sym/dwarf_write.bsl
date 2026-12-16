@@ -21,9 +21,10 @@ pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 =
 pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
 pub const Lifetime = struct { begin: u64, end: u64 }; // 相对函数入口，左闭右开
-pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
+pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, indirect: ?u32 = null, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
 pub const Inlinee = struct { file: u32 = 0, name: []const u8, line: u32, result_type: u32 };
-pub const Func = struct { inlinees: []const Inlinee = &.{}, name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
+pub const Label = struct { name: []const u8, offset: u32 };
+pub const Func = struct { labels: []const Label = &.{}, inlinees: []const Inlinee = &.{}, name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
 
 // DW_ATE_*
 pub const enc_boolean: u8 = 2;
@@ -277,6 +278,12 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     try attr(&abbrev, a, at_low_pc, form_addr);
     try attr(&abbrev, a, at_high_pc, form_data8);
     try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 22);
+    try uleb(&abbrev, a, 0x0a); // DW_TAG_label
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_low_pc, form_addr);
+    try attr(&abbrev, a, 0, 0);
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -339,7 +346,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
             try uleb(&info, a, origin.line);
             try uleb(&info, a, 3); // DW_INL_declared_inlined
         }
-        const code: u8 = if (f.result_type == null) (if (f.vars.len == 0) 2 else 4) else (if (f.vars.len == 0) 16 else 17);
+        const children = f.vars.len != 0 or f.labels.len != 0;
+        const code: u8 = if (f.result_type == null) (if (children) 4 else 2) else (if (children) 17 else 16);
         try uleb(&info, a, code);
         try cstr(&info, a, f.name);
         if (f.result_type) |idx| {
@@ -350,12 +358,18 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         try uleb(&info, a, f.line);
         try address(&info, a, fixups, .info, f.low);
         try u64le(&info, a, f.size);
-        if (f.vars.len == 0) {
+        if (!children) {
             if (f.blocks.len != 0) return error.invalid_range;
             continue;
         }
         try uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
         try b(&info, a, 0x9c);
+        for (f.labels) |label| {
+            if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) return error.invalid_range;
+            try uleb(&info, a, 22);
+            try cstr(&info, a, label.name);
+            try address(&info, a, fixups, .info, f.low + label.offset);
+        }
         var scopes = try Scopes.init(f.blocks, f.size);
         const scope_files = try mem.alloc(a, u32, f.blocks.len + 1);
         defer mem.free(a, scope_files);
@@ -389,6 +403,11 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
             defer loc.deinit(a);
             try b(&loc, a, 0x91);
             try sleb(&loc, a, v.frame_offset);
+            if (v.indirect) |offset| {
+                try b(&loc, a, 0x06); // DW_OP_deref
+                try b(&loc, a, 0x23); // DW_OP_plus_uconst
+                try uleb(&loc, a, offset);
+            }
             if (v.live) |span| {
                 if (span.begin >= span.end or span.end > f.size) return error.invalid_range;
                 if (v.scope != 0) {

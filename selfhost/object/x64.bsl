@@ -1,6 +1,7 @@
 // x64 的帧布局。先保存隐藏返回地址和参数，再接正文；COFF 和 ELF 直接使用实际指令偏移。
 // 调用者负责正文中的指令选择、跳转和局部变量分配。临时缓冲随一次写出的 arena 释放。
 import std.core.mem;
+import std.diag.{CoroHeader};
 import std.core.collections.{ArenaList};
 import std.diag.sym.frame.{Block, Scopes};
 
@@ -57,12 +58,42 @@ pub const Frame = struct {
     }
 };
 
+// 恢复函数的真实参数是帧指针和模式。源程序的变量通过保存的帧指针间接访问，
+// field.start 和 states 按正文中的位置计，states 的下标就是帧头里的状态号。
+pub const Saved = struct { name: []const u8, ty: Type, offset: u32, start: u32, param: bool = false };
+pub const Coroutine = struct {
+    bytes: u32,
+    fields: []const Saved,
+    states: []const u32,
+
+    fn validate(self: Coroutine, f: *const Function, types: []const schema.Layout) Error!void {
+        if (f.locals.len < 2 or f.locals[0].scope != 0 or f.locals[1].scope != 0 or !f.locals[0].param or f.locals[0].ty != .u64 or !f.locals[1].param or f.locals[1].ty != .u32 or
+            f.result == .composite or f.result_local != null) return error.invalid_object;
+        if (f.locals.len > 2 and f.locals[2].scope == 0 and f.locals[2].param) return error.invalid_object;
+        if (self.states.len == 0 or self.states[0] != 0 or self.bytes % 16 != 0 or self.bytes < #size_of(CoroHeader)) return error.invalid_object;
+        var row: usize = 0;
+        for (self.states, 0..) |off, i| {
+            if (off >= f.body.len or (i != 0 and self.states[i - 1] >= off)) return error.invalid_object;
+            while (row < f.lines.len and f.lines[row].offset < off) row += 1;
+            if (row == f.lines.len or f.lines[row].offset != off) return error.invalid_object;
+        }
+        var end: u32 = (#size_of(CoroHeader) as u32) + 8; // 帧头之后先放 u64 的让出值
+        for (self.fields) |field| {
+            const size = try field.ty.layout(types);
+            if (!schema.valid_name(field.name) or field.offset < end or field.offset > self.bytes or field.offset % size.alignment != 0 or
+                size.bytes > self.bytes - field.offset or field.start >= f.body.len or (field.param and field.start != 0)) return error.invalid_object;
+            end = field.offset + size.bytes;
+        }
+    }
+};
+
 pub const Function = struct {
     name: []const u8,
     source: []const u8,
     other_sources: []const []const u8 = &.{}, // 文件 0 是 source，其他文件从 1 开始
     line: u32,
     result: Type = .i32,
+    coroutine: ?Coroutine = null,
     result_local: ?u32 = null, // 聚合从指定的活动帧槽返回；标量按约定留在 rax
     types: []const schema.Definition = &.{},
     body: []const u8,
@@ -166,7 +197,12 @@ pub const Function = struct {
         const types = try schema.resolve(arena, self.types);
         if (self.body.len > 65535) return error.invalid_object;
         // CodeView 每个变量、块和两处过程记录各有一对节重定位，COFF 普通节计数是 16 位。
-        if (windows and self.locals.len + self.blocks.len > 32765) return error.invalid_object;
+        var records = self.locals.len + self.blocks.len;
+        if (self.coroutine) |co| {
+            try co.validate(self, types);
+            records += co.fields.len + co.states.len;
+        }
+        if (windows and records > 32765) return error.invalid_object;
         var out = Bytes.init(arena);
         var top: u32 = 1;
         for (self.locals) |v| top = #max(top, v.slot);

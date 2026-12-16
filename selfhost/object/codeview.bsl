@@ -1,7 +1,8 @@
 // CodeView C13。过程签名、形参、栈槽和变量有效区间与代码共用同一份布局。
 import std.core.mem;
+import std.core.fmt;
 import std.core.collections.{ArenaList};
-import std.diag.sym.frame.{Scopes};
+import std.diag.sym.frame.{Scopes, coro_marker};
 import std.diag.sym.codeview.{Annotation};
 import .x64.{Bytes, Error, Function, Frame, Type, Line};
 
@@ -33,7 +34,7 @@ fn numeric(o: *Bytes, value: u32) Error!void {
     }
 }
 
-pub const Types = struct { data: []const u8, ids: []const u32, procedure: u32, inline_ids: []const u32 };
+pub const Types = struct { data: []const u8, ids: []const u32, procedure_id: u32, inline_ids: []const u32 };
 
 pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!Types {
     var o = Bytes.init(arena);
@@ -79,16 +80,18 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
     try o.word(6 + 4 * layout.params);
     try o.word(0x1201); // LF_ARGLIST
     try o.dword(layout.params);
-    for (f.locals[0..layout.params]) |v| try o.dword(index_of(v.ty, ids));
+    for (f.locals[0..layout.params], 0..) |v, i| try o.dword(if (f.coroutine != null and i == 0) 0x603 else index_of(v.ty, ids)); // T_64PVOID
     try o.word(14);
     try o.word(0x1008); // LF_PROCEDURE
-    try o.dword(index_of(f.result, ids));
+    try o.dword(if (f.coroutine != null) 3 else index_of(f.result, ids)); // 恢复函数返回 void
     try o.word(0); // C 调用约定，无附加标志
     try o.word(layout.params);
     try o.dword(next);
 
-    const procedure = next + 1;
-    next += 2;
+    // 独立链接本对象时也必须有 IPI 流，LLDB 的原生 PDB 读取器需要它。
+    const procedure_id = next + 2;
+    try function_id(&o, f.name, next + 1);
+    next += 3;
     const inline_ids = try mem.alloc(arena.allocator(), u32, f.inlinees.len);
     for (f.inlinees, 0..) |origin, i| {
         const args = try record(&o, 0x1201); // LF_ARGLIST
@@ -101,15 +104,19 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
         try o.word(origin.params.len as u16);
         try o.dword(next);
         try end_type(&o, proc);
-        const id = try record(&o, 0x1601); // LF_FUNC_ID，链接时移入 IPI 流
-        try o.dword(0);
-        try o.dword(next + 1);
-        try o.z(origin.name);
-        try end_type(&o, id);
+        try function_id(&o, origin.name, next + 1);
         inline_ids[i] = next + 2;
         next += 3;
     }
-    return .{ .data = o.data(), .ids, .procedure, .inline_ids };
+    return .{ .data = o.data(), .ids, .procedure_id, .inline_ids };
+}
+
+fn function_id(o: *Bytes, name: []const u8, procedure: u32) Error!void {
+    const id = try record(o, 0x1601); // LF_FUNC_ID，链接时移入 IPI 流
+    try o.dword(0);
+    try o.dword(procedure);
+    try o.z(name);
+    try end_type(o, id);
 }
 
 fn end_scope(o: *Bytes, inlined: bool) Error!void {
@@ -193,6 +200,24 @@ fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) Error!void 
     try out.add(last.bytes[0..last.len]);
 }
 
+// 帧指针保存在 [rbp - slot]，解引用后再加字段偏移。与 LLVM 路径共用同一个读取器。
+fn saved_variable(o: *Bytes, rel: *Bytes, sym: u32, slot: u32, name: []const u8, param: bool, ty: u32, offset: u32, start: u32, end: u32) Error!void {
+    if (offset > 0x7fffffff or start >= end or end - start > 65535) return error.invalid_object;
+    const local = try record(o, 0x113e);
+    try o.dword(ty);
+    try o.word(if (param) 1 else 0);
+    try o.z(name);
+    try end_record(o, local);
+    const range = try record(o, 0x1177); // S_DEFRANGE_REGISTER_REL_INDIR
+    try o.word(334); // CV_AMD64_RBP
+    try o.word(0);
+    try o.dword(#bit_cast(u32, -(slot as i32)));
+    try o.dword(offset);
+    try location(o, rel, sym, start);
+    try o.word((end - start) as u16);
+    try end_record(o, range);
+}
+
 pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, table: Types, sym: u32, rel: *Bytes) Error![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(4);
@@ -217,12 +242,12 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
         try finish(&o, inlinees);
     }
     const scope = try subsection(&o, 0xf1);
-    const proc = try record(&o, 0x1110); // S_GPROC32
+    const proc = try record(&o, 0x1147); // S_GPROC32_ID
     try o.zeros(12);
     try o.dword(layout.size());
     try o.dword(layout.prologue);
     try o.dword(layout.epilogue_at);
-    try o.dword(table.procedure);
+    try o.dword(table.procedure_id);
     try location(&o, rel, sym, 0);
     try o.byte(1); // 有帧指针
     try o.z(f.name);
@@ -233,8 +258,24 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     try o.zeros(18);
     try o.dword(0x28000); // 局部变量和形参都用 RBP
     try end_record(&o, frame);
+    if (f.coroutine) |co| {
+        const slot = f.locals[0].slot;
+        for (co.fields) |field| {
+            try saved_variable(&o, rel, sym, slot, field.name, field.param, index_of(field.ty, table.ids),
+                field.offset, layout.body_at + field.start, layout.epilogue_at);
+        }
+        for (co.states, 0..) |at, i| {
+            // 直接写有名标签，不必像 LLVM 的 CodeView 路径那样借用调试变量。
+            const label = try record(&o, 0x1105); // S_LABEL32
+            try location(&o, rel, sym, layout.body_at + at);
+            try o.byte(0);
+            try o.z(try fmt.alloc_print(arena.allocator(), $"{coro_marker}{i}"));
+            try end_record(&o, label);
+        }
+    }
     var scopes = Scopes.init(layout.blocks, layout.size()) catch return error.invalid_object;
     for (f.locals, 0..) |v, i| {
+        if (f.coroutine != null and i < 2) continue;
         while (scopes.next(v.scope) catch return error.invalid_object) |event| {
             switch (event) {
                 .enter => |block| {
@@ -269,7 +310,8 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
         try end_record(&o, range);
     }
     while (scopes.next(null) catch return error.invalid_object) |event| try end_scope(&o, event.leave.site != null);
-    try end_scope(&o, false);
+    try o.word(2);
+    try o.word(0x114f); // S_PROC_ID_END
     try finish(&o, scope);
 
     const lines = try subsection(&o, 0xf2);

@@ -699,7 +699,13 @@ pub const Debugger = struct {
         // 与 async fn 的句柄布局一致，真实字段优先于调试器的虚拟字段。
         if (has_handle and !has_frame) {
             if (Suspension.read(self, parent.address)) |info| {
-                if (info.view(self, out, self.symbols(info.entry))) |child| values.push(out, child) catch return error.out_of_memory;
+                var view = info.view(self, out, self.symbols(info.entry));
+                if (view == null and !self.eh_loaded) {
+                    // 刚加载的共享库可能尚未参与回溯或断点查找。
+                    os_refresh(self);
+                    view = info.view(self, out, self.symbols(info.entry));
+                }
+                if (view) |child| values.push(out, child) catch return error.out_of_memory;
             }
         }
         return values.to_owned_slice(out) catch return error.out_of_memory;

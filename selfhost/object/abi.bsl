@@ -74,7 +74,7 @@ pub fn load(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32, signed: boo
     try displacement(out, reg, base, offset);
 }
 
-fn store(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32) Error!void {
+pub fn store(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32) Error!void {
     if (width == 2) try out.byte(0x66);
     try prefix(out, reg, base, width == 8, width == 1 and reg >= 4);
     try out.byte(if (width == 1) 0x88 else 0x89);

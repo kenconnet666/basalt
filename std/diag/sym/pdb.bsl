@@ -243,8 +243,8 @@ pub const Pdb = struct {
         return null;
     }
 
-    // 编译器用只覆盖状态写入指令的 S_LOCAL 标记挂起点。标记必须属于给定的恢复函数，
-    // 并且是完整的间接位置；不能把普通局部量或其他函数的同名记录当成挂起点。
+    // 自研写出器用 S_LABEL32，LLVM 用状态字段的 S_LOCAL 别名。两种标记
+    // 都只在给定的恢复函数中匹配，地址必须落在函数范围内。
     pub fn coro_site(self: *const Pdb, isect: u16, entry: u32, label: []const u8) Error!?Spot {
         const m = self.module_at(isect, entry) orelse return null;
         const ms = try self.cached_stream(m.stream);
@@ -266,6 +266,10 @@ pub const Pdb = struct {
                 end = try u32_at(rec, 4) as usize;
                 if (end < at or end > m.sym_bytes) return error.bad_pdb;
             } else if (size != 0) {
+                if (kind == 0x1105 and rec.len >= 8 and cstr_at(rec, 7) == label) {
+                    const addr = try u32_at(rec, 0);
+                    if (try u16_at(rec, 4) == isect and addr >= entry and addr - entry < size) return .{ .isect, .off = addr };
+                }
                 if (matched and kind == 0x1177 and rec.len >= 20 and try u16_at(rec, 2) == 0) {
                     const addr = try u32_at(rec, 12);
                     if (try u16_at(rec, 16) == isect and addr >= entry and addr - entry < size and try u16_at(rec, 18) != 0) return .{ .isect, .off = addr };
