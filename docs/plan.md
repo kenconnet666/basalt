@@ -215,7 +215,7 @@
 | | BIR 部分初始化 | ✅ | [结构体和数组](../tests/bir/initializers.bsl)的 `undefined` 字段只作构造占位，验证器禁止当作已求值的普通操作数。两宿主检查返回槽和标量、切片写入，4096 字节数组不增加分配、复制或清零。两宿主和七个 QEMU 目标的两档双路径通过。 |
 | | BIR 数值内建 | ✅ | [30 项数值操作](../tests/bir/numeric.bsl)覆盖整数位操作、浮点函数、幂和融合乘加。修复奇数字节整数交换触发无效 LLVM 指令。两宿主和 QEMU 七目标两档双路径通过，两宿主验证器拒绝参数、位宽、返回值和定义顺序错误。 |
 | | BIR 的 void 字段地址 | ✅ | [字段地址](../tests/bir/static_slices.bsl)与 `#offset_of` 一致，保留只读约束且不读取占位。在线程[原子对照](../tests/bir/atomics.bsl)中检查 `spawn` 的 void 实例走 BIR。两宿主和七个 QEMU 目标两档双路径通过。 |
-| | x86_64 宽整数商余 | ✅ | [标准库](../std/core/math/soft_int_abi.bsl)按需提供四个入口。Windows 和 Linux 对照[大整数样例](../tests/bir/wide_division.bsl)的 8,894 组商余、除零和最小负数回绕。与 `22ff1ac` 的自举目标文件对比，Windows 的外部名称从 167 降为 163，Linux 从 136 降为 132。只少了四个宽除法入口。空程序两档均不生成它们。 |
+| | x86_64 宽整数商余 | ✅ | [标准库](../std/core/math/soft_int_abi.bsl)按需提供四个入口。Windows 和 Linux 对照[大整数样例](../tests/bir/wide_division.bsl)的 8,894 组商余、除零和最小负数回绕。与 `22ff1ac` 的自举目标文件对比，Windows 的外部名称从 167 降为 163，Linux 从 136 降为 132。只少了四个宽除法入口。空程序两档均不生成它们。`divq` 整段按架构选择，避免其他架构整包编译时把局部变量推成 `noreturn`。8 个 QEMU 目标编译 `std/core --test`，整数、LEB128 和软浮点格式共 56 项通过。 |
 | | Release 的分配失败 | ✅ | [固定缓冲区只有一个字节](../tests/bir/error_allocation.bsl)时，`mem.create` 返回的错误经显式映射传到入口。修复 LLVM 以虚拟分配代替实际失败的问题。检查 Debug 四层位置、Release 错误名和两档退出码。 |
 | | Linux 的 bf16 转换与传参 | 🟡 | [位模式转换](../tests/cases/run/bfloat_bits.bsl) 在七个 QEMU 11.1.3 目标两档双路径通过，另验证 i686 和 x86_64 musl。六个目标的标量 f16 / f32 与 bf16 互转使用整数位操作。跨函数的 bf16 参数和可选载荷仍需单独处理。PowerPC64LE、s390x、MIPS64EL 上 LLVM 选指失败，RISC-V 和 LoongArch 还可能缺少 __truncsfbf2。调用约定待评审。 |
 | | 第四阶段　快速后端、JIT 和热重载 | ⬜ | x86_64 双 ABI 优先，逐函数差分，复用目标文件和内存装载的生成结果。 |

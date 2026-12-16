@@ -139,18 +139,22 @@ fn clz_of(T: type, x: T) u32 {
 // x86_64 的 divq 把 RDX:RAX 除以一个 64 位数。先除高半部，使第二次的商一定装得进寄存器。
 // #asm 只返回商，余数用低 64 位的回绕乘减还原。调用方已经排除了零除数。
 fn small_divisor(n: u128, d: u64, rem: ?*u128) u128 {
-    const hi = #trunc(u64, n >> 64);
-    const lo = #trunc(u64, n);
-    const top = if (hi >= d) hi / d else 0;
-    const carry = hi -% top *% d;
-    const low = if (builtin.arch == "x86_64") #asm("movq {2}, %rdx\n\tdivq {3}", .{
-        .out = .{ "={rax}", u64 },
-        .in = .{ .{ "0", lo }, .{ "r", carry }, .{ "r", d } },
-        .clobber = .{ "rdx", "cc" },
-        .pure = true,
-    }) else unreachable;
-    if (rem) |r| r.* = lo -% low *% d;
-    return ((top as u128) << 64) | low;
+    if (builtin.arch == "x86_64") {
+        const hi = #trunc(u64, n >> 64);
+        const lo = #trunc(u64, n);
+        const top = if (hi >= d) hi / d else 0;
+        const carry = hi -% top *% d;
+        const low = #asm("movq {2}, %rdx\n\tdivq {3}", .{
+            .out = .{ "={rax}", u64 },
+            .in = .{ .{ "0", lo }, .{ "r", carry }, .{ "r", d } },
+            .clobber = .{ "rdx", "cc" },
+            .pure = true,
+        });
+        if (rem) |r| r.* = lo -% low *% d;
+        return ((top as u128) << 64) | low;
+    } else {
+        unreachable;
+    }
 }
 
 // 无符号的商。除数为零时 trap，语言的 / 和 % 在两档都会先检查。
