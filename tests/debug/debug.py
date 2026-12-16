@@ -134,6 +134,60 @@ def check_packet(basalt, control, generated):
               r'packet.cell.payload.halves\[0\]: u16 = 22136.*packet.samples\[2\] \+ 9: i64 = 42')
 
 
+def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
+    """自研路径和 LLVM 分别编译同一份源文件，C 同时充当调用方和被调用方。"""
+    windows = suffix == '.obj'
+    names = ('small', 'odd', 'triple', 'pressure', 'wide', 'finish', 'large', 'identity')
+    objects = {name: os.path.join(dest, 'abi_' + name + suffix) for name in names}
+    for obj in objects.values():
+        assert os.path.isfile(obj), obj
+    # 在交给链接器前核对类型索引和展开记录，避免类型意外自引用。
+    if windows:
+        cv = inspect('llvm-readobj', '--codeview', objects['triple'])
+        check('CodeView 按值传入和返回结构体', cv,
+              r'FieldList: .*?\(0x1000\).*ArgType: aggregate.Triple \(0x1001\).*'
+              r'ReturnType: aggregate.Triple \(0x1001\).*FunctionType: [^\n]*\(0x1003\)')
+        check('Windows 帧指针偏移和长栈分配', inspect('llvm-readobj', '--unwind', objects['pressure']),
+              r'SET_FPREG reg=RBP, offset=0xB0.*ALLOC_LARGE size=176')
+        check('Windows 大帧按固定栈指针展开', inspect('llvm-readobj', '--unwind', objects['large']),
+              r'FrameRegister: -.*ALLOC_LARGE size=1008.*PUSH_NONVOL reg=RBP')
+    else:
+        for obj in objects.values():
+            inspect('llvm-dwarfdump', '--verify', obj)
+        check('Linux 大帧按指令位置更新 CFA', inspect('llvm-dwarfdump', '--eh-frame', objects['large']),
+              r'CFA=RSP\+992:.*CFA=RBP\+16:.*CFA=RSP\+8:')
+
+    baseline = os.path.join(dest, 'aggregate-llvm')
+    subprocess.run([basalt, 'build', 'tests/debug/aggregate.bsl', '--objects=' + baseline],
+                   cwd=ROOT, check=True, timeout=90)
+    assert os.listdir(baseline) == ['000.o'], os.listdir(baseline)
+    exe = os.path.join(dest, 'aggregate.exe' if windows else 'aggregate')
+    control = os.path.join(dest, 'reference.exe' if windows else 'reference')
+    link(exe, objects.values(), 'tests/debug/aggregate.c')
+    link(control, [os.path.join(baseline, '000.o')], 'tests/debug/aggregate.c')
+    if not windows:
+        inspect('llvm-dwarfdump', '--verify', exe)
+    output = subprocess.check_output([exe], cwd=ROOT, timeout=15)
+    assert output == subprocess.check_output([control], cwd=ROOT, timeout=15)
+    check('聚合参数、寄存器不足、间接返回和独立副本', output.decode('ascii'), r'^aggregate ABI ok\s*$')
+
+    commands = ['b aggregate.bsl:30', 'b c_large', 'b aggregate.bsl:51',
+                'c', 'p input.b', 'p changed.b', 'delete 1',
+                'c', 'bt', 'frame 1', 'p input.words[39]', 'p k', 'delete 2',
+                'c', 'p changed.words[0]', 'p changed.words[39]', 'delete 3', 'c']
+    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                  input='\n'.join(commands) + '\n', encoding='utf-8', errors='replace', timeout=60)
+    check('结构体输入和返回值各自可见', out,
+          r'abi_triple .*aggregate\.bsl:30.*input\.b: i32 = -30.*changed\.b: i32 = 12')
+    check('从 C 回调切回大帧读取参数和结果', out,
+          r'#0 c_large .*#1 abi_large .*aggregate\.bsl:50.*#2 main .*aggregate\.c:.*'
+          r'input\.words\[39\]: u64 = 39.*param k: u64 = 7.*aggregate\.bsl:51.*'
+          r'changed\.words\[0\]: u64 = 7.*changed\.words\[39\]: u64 = 9.*exited with code 0')
+    trace = lldb(tool, exe, 'aggregate', ['b c_large', 'run', 'bt', 'frame select 1', 'frame variable k'])
+    check('LLDB 从 C 回调切回聚合调用者', trace,
+          r'frame #0: [^\n]*c_large.*frame #1: [^\n]*abi_large.*frame #2: [^\n]*main.*\bk = 7\b')
+
+
 def object_files(basalt, clang, tool):
     """独立写出的对象和 clang 编译的调用者链接；多份对象可检出调试段合并时遗漏的重定位。"""
     windows = sys.platform == 'win32'
@@ -145,16 +199,17 @@ def object_files(basalt, clang, tool):
         return subprocess.check_output([exe, *args], cwd=ROOT, text=True, encoding='utf-8',
                                        errors='replace', timeout=60)
 
-    def link(output, inputs):
+    def link(output, inputs, caller='tests/debug/object.c'):
         flags = ['-g', '-O0', '-fno-omit-frame-pointer', '-fuse-ld=lld']
         if windows:
             flags += ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.splitext(output)[0] + '.pdb']
-        subprocess.run([clang, *flags, 'tests/debug/object.c', *inputs, '-o', output],
+        subprocess.run([clang, *flags, caller, *inputs, '-o', output],
                        cwd=ROOT, check=True, timeout=60)
 
     with tempfile.TemporaryDirectory(prefix='objects-', dir=OUT) as dest:
         env = dict(os.environ, BASALT_OBJECT_TEST_DIR=dest, BASALT_DAEMON='0')
         subprocess.run([basalt, 'test', 'selfhost', '--', '目标文件写出'], cwd=ROOT, env=env, check=True, timeout=240)
+        aggregate_objects(basalt, tool, dest, suffix, link, inspect)
         objects = [os.path.join(dest, name + suffix) for name in ('object_branch', 'object_second', 'object_mix', 'object_scope', 'object_record')]
         missing_objects = [os.path.basename(obj) for obj in objects if not os.path.isfile(obj)]
         if missing_objects:

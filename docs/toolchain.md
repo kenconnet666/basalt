@@ -58,11 +58,15 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 首个对象测试用 [同一份函数描述](../selfhost/object/x64.bsl) 传入正文指令、调用位置、符号和栈槽。每份对象一个函数。x64 目前接受 8、16、32、64 位有符号和无符号整数，参数按声明顺序保存。Windows 使用 RCX、RDX、R8、R9 和调用区后的栈槽，Linux 使用 RDI、RSI、RDX、RCX、R8、R9 和其余栈槽。输入参数以外的局部变量由上层指定位置。正文的指令样例放在[测试](../selfhost/object/test.bsl)，调试记录和展开表依据实际发出的入口、保存指令和尾声计算地址。
 
-自己定的边界是先用短立即数编码栈调整，局部区上限 80 字节，Windows 另留 32 字节调用区。写入器拒绝槽位重叠、未对齐、越出块边界、无效的父块编号及交叉的同级块。[共享词法块遍历](../std/diag/sym/frame.bsl) 按先序生成进入和离开事件，CodeView 和 DWARF 共用，PDB 读取器按块深度处理 `S_END`。块编号 0 表示整个函数，参数在局部变量之前，按块号分组，同一帧槽的存活区间按时间排列。
+自己定的单次栈分配上限是 4080 字节，含局部变量、隐藏返回指针、按最大调用复用的传出区及对齐填充。Windows 的传出区含至少 32 字节的寄存器预留空间。跨页大帧要先实现逐页探测。指令按实际距离选用短或长位移，Windows 超过 128 字节用 `UWOP_ALLOC_LARGE`，超过 240 字节按固定 RSP 展开，RBP 仍用于寻址局部变量。Linux 的 CFA 跟随实际序言和尾声变动。写入器拒绝槽位重叠、未对齐、越出块边界、无效的父块编号及交叉的同级块。[共享词法块遍历](../std/diag/sym/frame.bsl) 按先序生成进入和离开事件，CodeView 和 DWARF 共用，PDB 读取器按块深度处理 `S_END`。块编号 0 表示整个函数，参数在局部变量之前，按块号分组，同一帧槽的存活区间按时间排列。
 
 用 `basalt test selfhost -- 目标文件写出` 运行结构和边界测试。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接五份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕、外部调用次数、混合宽度的栈参数和作用域，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
 
-聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/object/schema.bsl) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。暂不接受直接按值传入或返回聚合值；当前测试把局部结构的地址传给 C。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
+聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/object/schema.bsl) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。按地址调用的样例检查 C 和调试器看到的字段是否一致。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
+
+[按值互调](../selfhost/object/abi.bsl) 限自然对齐、只含整数和定长数组等整数类成员的结构。按 [Windows x64 调用约定](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)，1、2、4、8 字节用一个整数位置，其他大小使用调用者提供的副本和隐藏返回指针。按 [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI)，不超过 16 字节的结构分成一到两个八字节块，寄存器不足时整个参数转栈，剩余寄存器留给后续参数。超过 16 字节的参数走栈，返回值用隐藏指针。两端都按实际字节数搬运尾块。
+
+[内部测试入口](../selfhost/object/lower.bsl) 直接读取语义检查过的 [八个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
 
 ### 第三阶段　BIR 和增量编译
 
