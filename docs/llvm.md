@@ -50,7 +50,7 @@
 | `#trap()` / `#breakpoint()` | `llvm.trap` / `llvm.debugtrap` | |
 | `return #tail f(x)`（加） | `musttail`；需要时配 `tailcc` 或 `preserve_none` 调用约定 | 保证尾调用（C 保证不了），解释器的分派、状态机用 |
 | `threadlocal var` | `thread_local` 全局，**每次访问都经 `llvm.threadlocal.address`** | 协程可能在别的线程恢复，不经它 LLVM 会把 TLS 地址缓存过让出点（clang 也这样生成） |
-| 非空指针 `*T` 的参数 | `nonnull` + `dereferenceable(大小)` + `align` | 类型系统保证的，直接告诉 LLVM |
+| 非空指针 `*T` 的参数 | `nonnull` + `align`，已知大小大于零时加 `dereferenceable(大小)` | `*anyopaque` 和传地址的空结构不写 `dereferenceable(0)`，LLVM 的文本读取器拒绝零字节。声明和调用点使用同一规则 |
 | 枚举、`bool` 的值 | `range`、`noundef` | |
 | `undefined` | 不写初始值；debug 档填 `0xAA` | 帮着查读了没初始化的值 |
 | 块里的局部变量 | `llvm.lifetime.start` / `end` | 栈槽能复用 |

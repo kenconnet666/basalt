@@ -97,6 +97,24 @@ def check(core, root):
         shutil.copy2(core.parent / name, root / name)
     run("build", "simple.bsl", "--objects=objects")
     run("dump", "llvm", "simple.bsl", contains="define ")
+    # 声明和调用点都应保留实际可读大小，不能对不透明指针或零大小值承诺零字节。
+    source("attr_test.bsl", """const Empty = struct {};
+@inline(.never)
+fn use_ptr(raw: *anyopaque, item: *const u32, empty: Empty) u32 {
+    _ = raw;
+    _ = empty;
+    return item.*;
+}
+
+pub fn main() void {
+    var n: u32 = 1;
+    _ = use_ptr(&n, &n, .{});
+}
+""")
+    ir = run("dump", "llvm", "attr_test.bsl", contains="define ")
+    sites = [line for line in ir.splitlines() if "@attr_test.use_ptr(" in line]
+    if len(sites) != 2 or any(line.count("dereferenceable(4)") != 1 for line in sites) or "dereferenceable(0)" in ir:
+        raise RuntimeError(f"unexpected pointer attributes: {sites}")
     if not any((root / "objects").glob("*.o")):
         raise RuntimeError("missing objects")
     run("dump", "c-import", "cheader/main.bsl", contains="from_header", changes=with_clang)

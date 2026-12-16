@@ -1520,7 +1520,9 @@ pub const Emitter = struct {
                     if (pt.data == .pointer and !pt.data.pointer.many and self.cat(pt.data.pointer.elem) != .none) {
                         const elem = pt.data.pointer.elem;
                         put(at, self.enum_attr("nonnull"));
-                        put(at, self.int_attr("dereferenceable", self.size_of(elem)));
+                        // *anyopaque 仍非空，但没有可承诺的字节数。LLVM 的文本语法拒绝 0。
+                        const bytes = self.size_of(elem);
+                        if (bytes != 0) put(at, self.int_attr("dereferenceable", bytes));
                         put(at, self.int_attr("align", self.align_of(elem)));
                     }
                     if (pt.data == .bool_) put(at, self.enum_attr("zeroext"));
@@ -1535,7 +1537,8 @@ pub const Emitter = struct {
                 .aggregate => { // 参数不能改：调用方拷一份传地址
                     for ([_][]const u8{ "noundef", "noalias", "readonly", "nonnull" }) |name| put(at, self.enum_attr(name));
                     put(at, self.int_attr("captures", 0)); // captures(none)
-                    put(at, self.int_attr("dereferenceable", self.size_of(pt)));
+                    const bytes = self.size_of(pt);
+                    if (bytes != 0) put(at, self.int_attr("dereferenceable", bytes));
                     put(at, self.int_attr("align", self.align_of(pt)));
                 },
                 .none => {},
