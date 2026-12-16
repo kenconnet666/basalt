@@ -263,6 +263,7 @@ bench "解析一万个数" {
 `q` 或输入结束会关闭调试会话并收掉未结束的程序。程序自己退出时打印退出码，命令返回该码（大于 255 时返回 1）。
 
 命令行 `p`、断点条件和编辑器监视支持字段路径、整数、括号、`+ - * / %` 和一次比较，例如 `p (name.len + 2) * 3`、`cond 1 b % 2 == 0`。
+定长数组支持非负十进制下标，可与字段及整数运算组合，例如 `p packet.samples[1]`、`cond 1 packet.samples[0] + packet.serial == 2`。下标越界、负数、动态表达式和缺失类型信息会报错。数组预览最多 8 个元素，编辑器按 `indexedVariables` 请求分页，单次最多 4096 个元素。
 算术按有溢出检查的 i64 计算，不调用目标函数，不执行赋值。设置条件时检查语法，命中时读不到变量或计算失败会停下供检查。
 
 macOS ARM64 需要 Xcode 的 `debugserver` 和配套的 `.dSYM`，进程控制通过本地套接字完成。可用 `LLDB_DEBUGSERVER_PATH` 指定系统服务的绝对路径，否则通过 `xcrun` 和 `xcode-select` 查找。寄存器命令用 `reg pc`、`reg sp`、`reg fp` 或 `reg cpsr`，需要 LLDB 时加 `--lldb`。

@@ -56,7 +56,7 @@ const Expression = struct {
         if (self.take("+")) return self.atom(depth + 1);
         var i: usize = 0;
         for (self.rest) |ch| {
-            if (!(ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch == '.' or ch >= 128)) break;
+            if (!(ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch == '.' or ch == '[' or ch == ']' or ch >= 128)) break;
             i += 1;
         }
         if (i == 0) return error.bad_state;
@@ -65,8 +65,12 @@ const Expression = struct {
         if (word[0] >= '0' and word[0] <= '9') return fmt.parse_int(i64, word, 0) catch return error.bad_state;
         if (word == "true") return 1;
         if (word == "false") return 0;
-        if (word[0] == '.' or word[^1] == '.' or word.contains("..")) return error.bad_state;
-        const vars = self.vars orelse return 0;
+        if (self.vars == null) {
+            var path = ValuePath{ .rest = word };
+            while (try path.next()) |_| {}
+            return 0;
+        }
+        const vars = self.vars.?;
         const local = try self.d.evaluate(self.a, vars, word);
         if (local.text == "true") return 1;
         if (local.text == "false") return 0;
@@ -575,8 +579,30 @@ pub const Debugger = struct {
         return os_locals(self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0);
     }
 
+    fn element(self: *Debugger, out: mem.Allocator, parent: ValueRef, index: usize) DebugError!LocalValue {
+        if (index >= parent.count) return error.not_found;
+        const ty = try os_type_info(parent.symbols, out, parent.element);
+        if (ty.size == 0 or parent.size / ty.size != parent.count) return error.no_symbols;
+        const offset = (index as u64) * ty.size;
+        const addr = #checked_add(parent.address, offset) orelse return error.bad_state;
+        const name = fmt.alloc_print(out, $"[{index}]") catch return error.out_of_memory;
+        return read_value(self, parent.symbols, out, name, false, addr, ty, parent.element);
+    }
+
+    // 只读取编辑器请求的数组页。下标直接按元素宽度寻址，不用从第一个元素遍历。
+    pub fn elements(self: *Debugger, out: mem.Allocator, parent: ValueRef, start: usize, count: usize) DebugError![]LocalValue {
+        const available = (parent.count as usize) -| start;
+        const n = if (count == 0) available else #min(count, available);
+        if (n > 4096) return error.bad_state;
+        const values = mem.alloc(out, LocalValue, n) catch return error.out_of_memory;
+        errdefer mem.free(out, values);
+        for (values, 0..) |*v, i| v.* = try self.element(out, parent, start + i);
+        return values;
+    }
+
     // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
     pub fn children(self: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError![]LocalValue {
+        if (parent.count != 0) return self.elements(out, parent, 0, 0);
         const fields = try os_fields(parent.symbols, out, parent.type_index);
         var values: List(LocalValue) = .{};
         defer values.deinit(out);
@@ -590,28 +616,31 @@ pub const Debugger = struct {
         return values.to_owned_slice(out) catch return error.out_of_memory;
     }
 
-    // 命令行、条件断点和 DAP 共用只读求值。每层只认一个局部变量或具名字段，不执行被调试程序的代码。
+    // 命令行、条件断点和 DAP 共用只读求值。数组只接受非负十进制常量下标。
     pub fn evaluate(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, expression: []const u8) DebugError!LocalValue {
-        var scope = vars;
-        var rest = std_trim(expression);
-        for (0..64) |_| {
-            const end = rest.index_of_byte('.') orelse rest.len;
-            if (end == 0) return error.not_found;
-            const name = std_trim(rest[0..end]);
-            var hit: ?LocalValue = null;
-            for (scope) |v| {
-                if (v.name == name) {
-                    hit = v;
-                    break;
-                }
+        var path = ValuePath{ .rest = std_trim(expression) };
+        var current: ?LocalValue = null;
+        while (try path.next()) |part| {
+            switch (part) {
+                .index => |i| current = try self.element(out, (current orelse return error.not_found).ref, i),
+                .name => |name| {
+                    var scope = vars;
+                    if (current) |parent| {
+                        if (!parent.expandable or parent.ref.count != 0) return error.not_found;
+                        scope = try self.children(out, parent.ref);
+                    }
+                    current = null;
+                    for (scope) |v| {
+                        if (v.name == name) {
+                            current = v;
+                            break;
+                        }
+                    }
+                    if (current == null) return error.not_found;
+                },
             }
-            const value = hit orelse return error.not_found;
-            if (end == rest.len) return value;
-            if (!value.expandable) return error.not_found;
-            scope = try self.children(out, value.ref);
-            rest = std_trim(rest[end + 1 ..]);
         }
-        return error.bad_state;
+        return current orelse return error.not_found;
     }
 
     // 现在停在哪（函数、文件、行）
@@ -621,7 +650,42 @@ pub const Debugger = struct {
 };
 
 // 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
-pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32 };
+pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32, element: u32 = 0, count: u32 = 0 };
+
+const ValuePath = struct {
+    rest: []const u8,
+    depth: u32 = 0,
+    const Part = union(enum) { name: []const u8, index: usize };
+
+    fn next(self: *ValuePath) DebugError!?Part {
+        if (self.rest.len == 0) return null;
+        if (self.depth >= 64) return error.bad_state;
+        self.depth += 1;
+        if (self.depth > 1) {
+            if (self.rest[0] == '[') {
+                const close = self.rest.index_of_byte(']') orelse return error.bad_state;
+                const digits = self.rest[1..close];
+                if (digits.len == 0) return error.bad_state;
+                for (digits) |c| if (c < '0' or c > '9') return error.bad_state;
+                const index = fmt.parse_int(usize, digits, 10) catch return error.bad_state;
+                self.rest = std_trim(self.rest[close + 1 ..]);
+                return .{ .index = index };
+            }
+            if (self.rest[0] != '.') return error.bad_state;
+            self.rest = std_trim(self.rest[1..]);
+        }
+        var end: usize = 0;
+        for (self.rest) |ch| {
+            if (ch == '.' or ch == '[') break;
+            if (ch == ']') return error.bad_state;
+            end += 1;
+        }
+        const name = std_trim(self.rest[0..end]);
+        if (name.len == 0) return error.bad_state;
+        self.rest = self.rest[end..];
+        return .{ .name = name };
+    }
+};
 pub const LocalValue = struct {
     name: []const u8,
     type_name: []const u8,
@@ -643,10 +707,26 @@ pub fn register_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name:
         .ref = .{ .symbols, .address = 0, .type_index = index, .size = ti.size } };
 }
 
+const ArrayInfo = struct { element: TypeInfo, count: u32 };
+
+fn array_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo) ?ArrayInfo {
+    if (ti.kind != .array or ti.target == 0 or ti.size == 0) return null;
+    const element = os_type_info(symbols, out, ti.target) catch return null;
+    if (element.size == 0 or ti.size % element.size != 0) return null;
+    return .{ .element, .count = ti.size / element.size };
+}
+
 pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo, index: u32) LocalValue {
     const bytes = os_read(d, out, addr, #min(ti.size, 4096) as usize) catch "";
-    return .{ .name, .type_name = ti.name, .is_param = param, .address = addr, .text = format_value(d, symbols, out, ti, index, bytes, 0),
-        .ref = .{ .symbols, .address = addr, .type_index = index, .size = ti.size }, .expandable = ti.kind == .aggregate };
+    var ref = ValueRef{ .symbols, .address = addr, .type_index = index, .size = ti.size };
+    var type_name = ti.name;
+    if (array_info(symbols, out, ti)) |array| {
+        ref.element = ti.target;
+        ref.count = array.count;
+        type_name = fmt.alloc_print(out, $"[{array.count}]{array.element.name}") catch "array";
+    }
+    return .{ .name, .type_name, .is_param = param, .address = addr, .text = format_value(d, symbols, out, ti, index, bytes, 0),
+        .ref, .expandable = ti.kind == .aggregate or ref.count != 0 };
 }
 
 fn le_u64(b: []const u8) u64 {
@@ -677,8 +757,26 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
         },
         .pointer => return fmt.alloc_print(out, $"0x{le_u64(b):x}") catch empty,
         .aggregate, .array, .other => {
+            // 固定数组直接从父值的字节里预览，展开或取单个下标时再读取对应地址。
+            if (depth <= 3) {
+                if (array_info(symbols, out, ti)) |array| {
+                    const width = array.element.size as usize;
+                    const count = #min(#min(array.count as usize, 8), b.len / width);
+                    var text: List(u8) = .{};
+                    defer text.deinit(out);
+                    text.push(out, '[') catch return empty;
+                    for (0..count) |i| {
+                        if (i != 0) text.append_slice(out, ", ") catch return empty;
+                        const item = format_value(d, symbols, out, array.element, ti.target, b[i * width .. (i + 1) * width], depth + 1);
+                        text.append_slice(out, item) catch return empty;
+                    }
+                    if (count < array.count) text.append_slice(out, if (count == 0) "..." else ", ...") catch return empty;
+                    text.push(out, ']') catch return empty;
+                    return text.to_owned_slice(out) catch empty;
+                }
+            }
             // 切片 []T：{ ptr, len }。[]u8 当字符串读出来
-            if (ti.name.starts_with("[") and b.len == 16) {
+            if (ti.kind == .aggregate and ti.name.starts_with("[") and b.len == 16) {
                 const p = le_u64(b[0..8]);
                 const n = le_u64(b[8..16]);
                 if (ti.name.ends_with("]u8") or ti.name.ends_with("]const u8")) {
@@ -764,7 +862,21 @@ import std.io;
 import std.thread;
 import std.sys.posix;
 
-// 被调试的目标：下面的调试测试起这个测试程序自己、只跑这一个测试（名字片段 “debuggee target”；用 ASCII：Windows 上命令行参数按系统的代码页解码，GitHub 的机器上中文的名字片段对不上、一个测试也没选中，2026-12-15 踩过）
+test "调试器：字段和定长数组下标只接受非负十进制整数" {
+    var path = ValuePath{ .rest = "table[12][0].id" };
+    try #expect((try path.next()).?.name == "table");
+    try #expect((try path.next()).?.index == 12);
+    try #expect((try path.next()).?.index == 0);
+    try #expect((try path.next()).?.name == "id");
+    try #expect((try path.next()) == null);
+    for ([_][]const u8{ "x[-1]", "x[]", "x[3", "x.[1]", "x..y", "x[18446744073709551616]" }) |text| {
+        var invalid = ValuePath{ .rest = text };
+        _ = try invalid.next();
+        try #expect_error(error.bad_state, invalid.next());
+    }
+}
+
+// 下面的调试测试启动测试程序自身，按名字片段选取目标。
 const Pair = struct { a: u32, b: bool };
 
 @inline(.never)

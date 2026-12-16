@@ -5,7 +5,7 @@
 // 一次查询只解开一个模块的流（地址 → 节贡献 → 模块），大程序里的 panic 调用栈不用解析整个 PDB。
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{List, HashMap};
 import .frame;
 import .frame.{Frame};
 
@@ -120,6 +120,9 @@ const Contrib = struct { isect: u16, off: u32, size: u32, imod: u16 };
 pub const Spot = struct { isect: u16, off: u32 };
 
 const CachedStream = struct { index: usize, data: []u8 };
+
+@derive(.eq, .hash)
+const TypeName = struct { kind: u16, unique: bool, name: []const u8 };
 
 pub const Pdb = struct {
     a: mem.Allocator,
@@ -394,6 +397,23 @@ pub const Pdb = struct {
     pub const TypeInfo = frame.TypeInfo;
     pub const TypeKind = frame.TypeKind;
 
+    fn aggregate_name(s: []const u8, at: usize, forward: bool) Error!?TypeName {
+        const kind = try u16_at(s, at + 2);
+        if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return null;
+        const size = try u16_at(s, at) as usize;
+        const data = s[at + 4 .. at + 2 + size];
+        const flags = try u16_at(data, 2);
+        if (((flags & 0x80) != 0) != forward) return null;
+        const start: usize = if (kind == 0x1506) 8 else 16;
+        const n = try numeric(data, start);
+        const offset = start + n[1] as usize;
+        const plain = cstr_at(data, offset);
+        const unique = (flags & 0x200) != 0;
+        const name = if (unique) cstr_at(data, offset + plain.len + 1) else plain;
+        if (name.len == 0) return null;
+        return .{ .kind, .unique, .name };
+    }
+
     fn load_tpi(self: *Pdb) Error!void {
         if (self.tpi != null) return;
         const s = try self.msf.stream(self.a, 2);
@@ -403,13 +423,32 @@ pub const Pdb = struct {
         const begin = try u32_at(s, 8);
         const end = try u32_at(s, 12);
         const bytes = try u32_at(s, 16) as usize;
-        if (end < begin or header + bytes > s.len) return error.bad_pdb;
+        if (end < begin or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
         const idx = mem.alloc(self.a, u32, (end - begin) as usize) catch return error.out_of_memory;
+        errdefer mem.free(self.a, idx);
+        var definitions: HashMap(TypeName, u32) = .{};
+        defer definitions.deinit(self.a);
         var at = header;
-        var i: usize = 0;
-        while (i < idx.len and at + 4 <= header + bytes) : (i += 1) {
-            idx[i] = at as u32;
-            at += 2 + try u16_at(s, at) as usize;
+        for (idx) |*slot| {
+            if (at + 4 > header + bytes) return error.bad_pdb;
+            const len = try u16_at(s, at) as usize;
+            if (len < 2 or len + 2 > header + bytes - at) return error.bad_pdb;
+            slot.* = at as u32;
+            if (try aggregate_name(s, at, false)) |key| {
+                if (definitions.get_ptr(key)) |value| {
+                    value.* = 0; // 多个完整定义同名时不猜选哪一份
+                } else {
+                    definitions.put(self.a, key, at as u32) catch return error.out_of_memory;
+                }
+            }
+            at += len + 2;
+        }
+        // LLVM 的 LF_MEMBER 可指向零大小的前向记录。只重定向本地偏移索引，
+        // 保留原类型号，读取大小和枚举字段就会落到同一个完整定义。
+        for (idx) |*slot| {
+            const key = (try aggregate_name(s, slot.*, true)) orelse continue;
+            const full = definitions.get(key) orelse continue;
+            if (full != 0) slot.* = full;
         }
         self.tpi = s;
         self.tpi_index = idx;
@@ -420,6 +459,7 @@ pub const Pdb = struct {
     fn numeric(b: []const u8, at: usize) Error![2]u64 {
         const v = try u16_at(b, at);
         if (v < 0x8000) return .{ v as u64, 2 };
+        if ((v == 0x8000 and b.len - at < 3) or ((v == 0x8009 or v == 0x800a) and b.len - at < 10)) return error.bad_pdb;
         return switch (v) {
             0x8000 => .{ b[at + 2] as u64, 3 },
             0x8001 => .{ try u16_at(b, at + 2) as u64, 4 },
@@ -454,9 +494,10 @@ pub const Pdb = struct {
                 const nm = std_concat(out, "*", target.name) orelse return error.out_of_memory;
                 return .{ .name = nm, .size = if (sz == 0) 8 else sz, .kind = .pointer, .target = try u32_at(d, 0) };
             },
-            0x1504, 0x1505 => { // LF_CLASS / LF_STRUCTURE：个数、属性、字段表、派生、虚表、大小、名字
-                const nv = try numeric(d, 16);
-                return .{ .name = mem.dupe(out, u8, cstr_at(d, 16 + nv[1] as usize)) catch return error.out_of_memory, .size = #trunc(u32, nv[0]), .kind = .aggregate };
+            0x1504, 0x1505, 0x1506 => { // LF_CLASS / LF_STRUCTURE / LF_UNION
+                const start: usize = if (kind == 0x1506) 8 else 16; // 联合没有派生类和虚表
+                const nv = try numeric(d, start);
+                return .{ .name = mem.dupe(out, u8, cstr_at(d, start + nv[1] as usize)) catch return error.out_of_memory, .size = #trunc(u32, nv[0]), .kind = .aggregate };
             },
             0x1503 => { // LF_ARRAY：元素类型、下标类型、总字节数、名字
                 const nv = try numeric(d, 8);
@@ -472,7 +513,7 @@ pub const Pdb = struct {
 
     pub const Field = frame.Field;
 
-    // 结构体类型（LF_STRUCTURE / LF_CLASS）的字段：LF_FIELDLIST 里的 LF_MEMBER（属性、类型、偏移、名字），LF_INDEX 接着读后续的字段表。名字拷进 out
+    // 结构体和联合的字段：LF_FIELDLIST 里的 LF_MEMBER（属性、类型、偏移、名字），LF_INDEX 接着读后续的字段表。名字拷进 out
     pub fn fields(self: *Pdb, out: mem.Allocator, ti: u32) Error![]Field {
         try self.load_tpi();
         const s = self.tpi.?;
@@ -482,7 +523,7 @@ pub const Pdb = struct {
         if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return mem.alloc(out, Field, 0) catch return error.out_of_memory;
         var at = idx[(ti - self.tpi_begin) as usize] as usize;
         const kind = try u16_at(s, at + 2);
-        if (kind != 0x1504 and kind != 0x1505) return mem.alloc(out, Field, 0) catch return error.out_of_memory;
+        if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return mem.alloc(out, Field, 0) catch return error.out_of_memory;
         var fl = try u32_at(s, at + 4 + 4); // 字段表的类型号
         var rounds: u32 = 0;
         while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 16) : (rounds += 1) {
@@ -506,7 +547,11 @@ pub const Pdb = struct {
                 } else {
                     break; // 别的成员（静态、方法、嵌套类型）：这一版只要数据成员
                 }
-                while (p < end and s[p] >= 0xf0) p += (s[p] & 0xf) as usize; // 填充字节（LF_PAD0..15）
+                while (p < end and s[p] >= 0xf0) {
+                    const padding = (s[p] & 0xf) as usize;
+                    if (padding == 0 or padding > end - p) return error.bad_pdb;
+                    p += padding;
+                } // 填充字节（LF_PAD0..15）
             }
             if (next == 0) break;
             fl = next;

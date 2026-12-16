@@ -28,6 +28,9 @@ const Arguments = struct {
     start_frame: usize = 0,
     levels: usize = 0,
     variables_reference: u32 = 0,
+    start: usize = 0,
+    count: usize = 0,
+    filter: []const u8 = "",
     expression: []const u8 = "",
     granularity: []const u8 = "",
 };
@@ -36,7 +39,7 @@ const Break = struct { verified: bool = false, id: ?u32 = null, line: ?u32 = nul
 const Thread = struct { id: u32, name: []const u8 };
 const Frame = struct { id: u32, name: []const u8, source: ?Source = null, line: u32 = 0, column: u32 = 0, instruction_pointer_reference: []const u8 };
 const Scope = struct { name: []const u8, variables_reference: u32, expensive: bool = false };
-const Variable = struct { name: []const u8, value: []const u8, type_: []const u8, variables_reference: u32 = 0 };
+const Variable = struct { name: []const u8, value: []const u8, type_: []const u8, variables_reference: u32 = 0, indexed_variables: ?u32 = null };
 const Body = struct {
     supports_configuration_done_request: ?bool = null,
     supports_function_breakpoints: ?bool = null,
@@ -51,6 +54,7 @@ const Body = struct {
     scopes: ?[]const Scope = null,
     variables: ?[]const Variable = null,
     variables_reference: ?u32 = null,
+    indexed_variables: ?u32 = null,
     result: ?[]const u8 = null,
     type_: ?[]const u8 = null,
     category: ?[]const u8 = null,
@@ -286,11 +290,16 @@ const Session = struct {
                 w.fail(req, "invalid variable reference");
                 return;
             }
-            const fields = d.children(t, self.values.items[index]) catch {
+            const parent = self.values.items[index];
+            if ((args.filter == "indexed" and parent.count == 0) or (args.filter == "named" and parent.count != 0)) {
+                self.variables(t, req, &.{});
+                return;
+            }
+            const fields = (if (parent.count == 0) d.children(t, parent) else d.elements(t, parent, args.start, args.count)) catch {
                 w.fail(req, "cannot read fields");
                 return;
             };
-            self.variables(t, req, fields);
+            self.variables(t, req, if (parent.count == 0) named_page(fields, args) else fields);
             return;
         }
         var frame: ?SavedFrame = null;
@@ -317,10 +326,17 @@ const Session = struct {
                 w.fail(req, "unknown value or invalid expression");
                 return;
             };
-            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0 });
+            const indexed = if (v.local) |local| local.ref.count else 0;
+            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .indexed_variables = if (indexed == 0) null else indexed });
             return;
         }
-        self.variables(t, req, locals);
+        self.variables(t, req, named_page(locals, args));
+    }
+
+    fn named_page(values: []const debugger.LocalValue, args: Arguments) []const debugger.LocalValue {
+        if (args.filter == "indexed" or args.start >= values.len) return &.{};
+        const rest = values[args.start..];
+        return if (args.count == 0) rest else rest[0..#min(rest.len, args.count)];
     }
 
     fn reference(self: *Session, v: debugger.LocalValue) u32 {
@@ -336,7 +352,7 @@ const Session = struct {
     fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
         const vars = mem.alloc(t, Variable, locals.len).!;
         for (locals, 0..) |v, i| {
-            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v) };
+            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v), .indexed_variables = if (v.ref.count == 0) null else v.ref.count };
         }
         self.wire.reply(req, .{ .variables = vars });
     }

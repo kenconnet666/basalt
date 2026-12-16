@@ -169,6 +169,9 @@ const at_frame_base: u64 = 0x40;
 const at_byte_size: u64 = 0x0b;
 const at_type: u64 = 0x49;
 const at_encoding: u64 = 0x3e;
+const at_count: u64 = 0x37;
+const at_upper_bound: u64 = 0x2f;
+const at_lower_bound: u64 = 0x22;
 const at_data_member_location: u64 = 0x38;
 const at_stmt_list: u64 = 0x10;
 const at_low_pc: u64 = 0x11;
@@ -250,6 +253,9 @@ const Die = struct {
     byte_size: u64 = 0,
     encoding: u64 = 0,
     member_off: u64 = 0,
+    count: ?u64 = null,
+    upper: ?u64 = null,
+    lower: u64 = 0,
 };
 
 pub const Dwarf = struct {
@@ -429,6 +435,15 @@ pub const Dwarf = struct {
                 at_type => d.type_ref = v.num as usize,
                 at_byte_size => d.byte_size = v.num,
                 at_encoding => d.encoding = v.num,
+                at_count, at_upper_bound, at_lower_bound => {
+                    // 表达式、引用等动态边界不能解释为常量长度。
+                    switch (v.form) {
+                        0x05, 0x06, 0x07, 0x0b, 0x0d, 0x0f, 0x21 => {
+                            if (at.name == at_count) d.count = v.num else if (at.name == at_upper_bound) d.upper = v.num else d.lower = v.num;
+                        },
+                        else => {},
+                    }
+                },
                 at_data_member_location => d.member_off = v.num,
                 else => {},
             }
@@ -799,6 +814,39 @@ pub const Dwarf = struct {
         return vars.to_owned_slice(out) catch return error.out_of_memory;
     }
 
+    // DWARF 数组经常只记录元素类型和 DW_TAG_subrange_type。沿固定长度数组、
+    // typedef 与限定符迭代求字节数，避免为计算布局递归创建类型名。
+    fn array_bytes(self: *const Dwarf, off: usize) Error!u32 {
+        var at = off;
+        var count: u64 = 1;
+        for (0..32) |_| {
+            const unit = self.unit_of(at) orelse return 0;
+            var cur = Cursor{ .b = self.s.info, .at };
+            const ty = self.read_die(unit, &cur);
+            if (cur.bad) return error.bad_dwarf;
+            if (ty.byte_size != 0 or ty.tag == 0x0f) {
+                const size = if (ty.byte_size != 0) ty.byte_size else unit.addr_size as u64;
+                const bytes = #checked_mul(count, size) orelse return 0;
+                return if (bytes <= 0xffffffff) bytes as u32 else 0;
+            }
+            if (ty.tag == 0x01 and ty.children) {
+                var dims: u32 = 0;
+                while (cur.at < unit.end) {
+                    const range = self.read_die(unit, &cur);
+                    if (cur.bad) return error.bad_dwarf;
+                    if (range.tag == 0) break;
+                    if (range.tag != 0x21 or range.children or range.lower != 0) return 0;
+                    const n = range.count orelse (#checked_add(range.upper orelse return 0, 1) orelse return 0);
+                    count = #checked_mul(count, n) orelse return 0;
+                    dims += 1;
+                }
+                if (dims == 0) return 0;
+            } else if (ty.tag != 0x16 and ty.tag != 0x26 and ty.tag != 0x35) return 0;
+            at = ty.type_ref orelse return 0;
+        }
+        return 0;
+    }
+
     // 类型 DIE（.debug_info 里的绝对偏移）→ 名字、大小、种类；typedef / const / volatile 跟到底下的类型
     pub fn type_info(self: *const Dwarf, out: mem.Allocator, off: u32) Error!frame.TypeInfo {
         var at = off as usize;
@@ -829,7 +877,7 @@ pub const Dwarf = struct {
                 },
                 0x13, 0x02, 0x17 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .aggregate }, // structure、class、union
                 0x04 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .enumeration }, // enumeration_type
-                0x01 => return .{ .name = "array", .size = #trunc(u32, d.byte_size), .kind = .array },
+                0x01 => return .{ .name = "array", .size = try self.array_bytes(at), .kind = .array, .target = if (d.type_ref) |t| #trunc(u32, t) else 0 },
                 else => break,
             }
         }
