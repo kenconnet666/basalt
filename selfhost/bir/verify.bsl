@@ -144,7 +144,7 @@ const Check = struct {
 
     fn use(self: *Check, id: Id, at: Site) anyerror!*Type {
         const value = self.definition(id, at) catch |cause| return cause;
-        if (value.op == .address or value.ty.data == .void_) return error.operand;
+        if (value.op == .slot or value.op == .address or value.ty.data == .void_) return error.operand;
         return value.ty;
     }
 
@@ -152,7 +152,13 @@ const Check = struct {
         const addr = self.definition(id, at) catch |cause| return cause;
         if (addr.op != .address) return error.address;
         switch (addr.op.address.base) {
+            .array => |parent| _ = self.access(parent, self.sites[id].?, writing) catch |cause| return cause,
             .global => |g| if (writing and !g.is_mut) return error.read_only,
+            .slot => |id0| {
+                const src = self.definition(id0, at) catch |cause| return cause;
+                if (src.op != .slot) return error.address;
+                if (writing and !src.op.slot.local.is_mut) return error.read_only;
+            },
             .value => |base_id| {
                 const base = self.use(base_id, at) catch |cause| return cause;
                 if (ir.element(base) == null) return error.address;
@@ -165,6 +171,16 @@ const Check = struct {
     fn address(self: *Check, a: ir.Address, at: Site, t: *Type) anyerror!void {
         var elem: *Type = undefined;
         switch (a.base) {
+            .array => |parent| {
+                const t0 = self.access(parent, at, false) catch |cause| return cause;
+                if (t0.data != .array or a.index == null or !ir.is_usize(self.use(a.index.?, at) catch |cause| return cause)) return error.index;
+                elem = t0.data.array.elem;
+            },
+            .slot => |id| {
+                const src = self.definition(id, at) catch |cause| return cause;
+                if (src.op != .slot or a.index != null) return error.address;
+                elem = src.ty;
+            },
             .global => |g| {
                 if (a.index != null or g.shared or g.ty == null or g.ty.?.is_untyped()) return error.address;
                 elem = g.ty.?;
@@ -213,13 +229,24 @@ const Check = struct {
             .bool_ => if (v.ty.data != .bool_) return error.type,
             .layout => if (!ir.is_usize(v.ty)) return error.type,
             .bytes => if (!is_string(v.ty) or !v.ty.data.slice.is_const) return error.type,
+            .slot => |s| {
+                const l = s.local;
+                if (l.ty != v.ty or !ir.passable(v.ty)) return error.type;
+                if (l.align > 65536 or (l.align != 0 and l.align & (l.align - 1) != 0)) return error.alignment;
+                if (s.init) |src| {
+                    if ((self.use(src, at) catch |cause| return cause) != v.ty) return error.type;
+                }
+                if (l.is_param) {
+                    const args = self.f.blocks.items[0].params.items;
+                    if (at.block != 0 or l.param_index >= args.len or s.init == null or s.init.? != args[l.param_index] or l.is_mut or l.align != 0) return error.parameter;
+                }
+            },
             .address => |a| (self.address(a, at, v.ty) catch |cause| return cause),
             .ref => |id0| {
                 if (v.ty.data != .pointer or v.ty.data.pointer.many) return error.type;
                 const p = v.ty.data.pointer;
                 if ((self.access(id0, at, !p.is_const) catch |cause| return cause) != p.elem) return error.type;
-                const base = self.f.values.items[id0].op.address.base;
-                if (base == .value and ir.volatile_access(self.f.values.items[base.value].ty) and !p.is_volatile) return error.type;
+                if (ir.volatile_address(self.f, id0) and !p.is_volatile) return error.type;
             },
             .load => |addr| if ((self.access(addr, at, false) catch |cause| return cause) != v.ty) return error.type,
             .store => |s| {
@@ -288,6 +315,28 @@ const Check = struct {
             .payload => |src| {
                 const t = self.use(src, at) catch |cause| return cause;
                 if (t.data != .error_union or t.data.error_union.payload != v.ty or v.ty.data == .void_) return error.type;
+            },
+            .array => |args| {
+                if (v.ty.data != .array) return error.type;
+                const a = v.ty.data.array;
+                if (a.len != args.len) return error.arity;
+                for (args) |arg| if ((self.use(arg, at) catch |cause| return cause) != a.elem) return error.type;
+            },
+            .array_view => |src| {
+                if (v.ty.data != .slice) return error.type;
+                const t = v.ty.data.slice;
+                const base = self.definition(src, at) catch |cause| return cause;
+                var arr: *Type = undefined;
+                if (base.op == .address) {
+                    arr = self.access(src, at, !t.is_const) catch |cause| return cause;
+                    if (ir.volatile_address(self.f, src)) return error.type;
+                } else {
+                    const ptr = self.use(src, at) catch |cause| return cause;
+                    if (ptr.data != .pointer or ptr.data.pointer.many or ir.volatile_access(ptr)) return error.type;
+                    if (!t.is_const and ir.read_only(ptr)) return error.read_only;
+                    arr = ptr.data.pointer.elem;
+                }
+                if (arr.data != .array or arr.data.array.elem != t.elem) return error.type;
             },
             .record => |args| {
                 if (v.ty.data != .struct_) return error.type;
@@ -488,6 +537,67 @@ pub fn verify(f: *const Function) anyerror![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
+
+test "BIR：栈槽不能充当普通值，嵌套数组不能越过只读和易变约束" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    var tt = TypeTable.init(testing.allocator());
+    defer tt.deinit();
+    const t = tt.u8_t();
+    const row = tt.array(t, 2);
+    const matrix = tt.array(row, 1);
+    const vol = tt.pointer_of(.{ .elem = matrix, .many = false, .zero_end = false, .is_const = false, .is_volatile = true });
+    var f = Function{ .a = arena.allocator(), .name = "array", .args = &.{ t, vol }, .ret = t };
+    const bb = f.block();
+    const n = f.put(bb, t, .{}, .param);
+    const src = f.put(bb, vol, .{}, .param);
+    const i = f.put(bb, tt.usize_t(), .{}, .{ .int = 0 });
+    const values = [_]Id{ n, n };
+    const elems = f.put(bb, row, .{}, .{ .array = &values });
+    const grid = f.put(bb, matrix, .{}, .{ .array = &.{elems} });
+    var local = hir.Local{ .name = "m", .span = .{}, .ty = matrix, .align = 32, .is_mut = true };
+    const slot = f.put(bb, matrix, .{}, .{ .slot = .{ .local = &local, .init = grid } });
+    const addr = f.put(bb, matrix, .{}, .{ .address = .{ .base = .{ .slot = slot } } });
+    const line = f.put(bb, row, .{}, .{ .address = .{ .base = .{ .array = addr }, .index = i } });
+    const cell = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .array = line }, .index = i } });
+    const ptr = f.put(bb, tt.pointer(t, false, false, false), .{}, .{ .ref = cell });
+    const view = f.put(bb, tt.slice(t, false), .{}, .{ .array_view = line });
+    const result = f.put(bb, t, .{}, .{ .load = cell });
+    f.finish(bb, .{}, .{ .ret = result });
+    _ = verify(&f) catch |err| return err;
+    const vs = f.values.items;
+    local.align = 3;
+    #expect_error(error.alignment, verify(&f)) catch |err| return err;
+    local.align = 32;
+    local.is_param = true;
+    #expect_error(error.parameter, verify(&f)) catch |err| return err;
+    local.is_param = false;
+    vs[slot].op.slot.init = elems;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[slot].op.slot.init = grid;
+    vs[elems].op.array = values[0..1];
+    #expect_error(error.arity, verify(&f)) catch |err| return err;
+    vs[elems].op.array = &values;
+    vs[addr].op.address.base.slot = grid;
+    #expect_error(error.address, verify(&f)) catch |err| return err;
+    vs[addr].op.address.base.slot = slot;
+    vs[line].op.address.index = n;
+    #expect_error(error.index, verify(&f)) catch |err| return err;
+    vs[line].op.address.index = i;
+    f.finish(bb, .{}, .{ .ret = slot });
+    #expect_error(error.operand, verify(&f)) catch |err| return err;
+    f.finish(bb, .{}, .{ .ret = result });
+    local.is_mut = false;
+    #expect_error(error.read_only, verify(&f)) catch |err| return err;
+    vs[ptr].ty = tt.pointer(t, true, false, false);
+    #expect_error(error.read_only, verify(&f)) catch |err| return err;
+    vs[view].ty = tt.slice(t, true);
+    _ = verify(&f) catch |err| return err;
+    vs[addr].op.address.base = .{ .value = src };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[ptr].ty = tt.pointer_of(.{ .elem = t, .many = false, .zero_end = false, .is_const = true, .is_volatile = true });
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+}
 
 test "BIR：聚合构造、标签和投影必须符合声明，空分支没有载荷" {
     const a = testing.allocator();

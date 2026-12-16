@@ -301,6 +301,51 @@ def check_storage(compiler, root, release):
     print(f"BIR {mode}: TLS isolation, global storage and byte comparisons agree")
 
 
+def check_slots(compiler, root, release):
+    source = SOURCE.with_name("slots.bsl")
+    text = source.read_text(encoding="utf-8")
+    expected = set(re.findall(r"^fn (\w+)\(", text, re.M))
+    mode = "release" if release else "debug"
+
+    def line(fragment):
+        return text[:text.index(fragment)].count("\n") + 1
+
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"slots-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn slots\.(\w+) ", log, re.M))
+            require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in ("slot total align 64", "slot input param const", "slot offset const",
+                          "slot result, undefined", "array_view ", "address array ", "address slot "):
+                require(token in log, token)
+            loop = log.split("bir fn slots.iterations ", 1)[1].split("bir fn ", 1)[0]
+            require("slot counter," in loop and "bind sum," in loop and "slot sum," not in loop, loop)
+        result = run(exe)
+        require(result == "slots ok\n", result)
+        ir = (out / "obj" / mode / "slots.ll").read_text(encoding="utf-8")
+        update = re.search(r"^define [^\n]*@slots\.volatile_array\(.*?^\}", ir, re.M | re.S)
+        require(update, "missing volatile array operation")
+        for op in ("load", "store"):
+            require(len(re.findall(rf"{op} volatile i32[^\n]*align 1\b", update[0])) == 1, update[0])
+        if release:
+            continue
+        require("%total = alloca i32, align 64" in ir, "lost alignment")
+        require(re.search(r"@llvm\.memset.*%result, i8 -86, i\d+ 4,", ir), "lost debug fill")
+        for count, (msg, fragment) in enumerate((
+                ("index 3 is out of bounds for length 3", "return data[i];"),
+                ("slice [1..6] is out of bounds for length 5", "return data[1..end].len;")), 1):
+            panic = run(exe, *(["bad"] * count), code=101)
+            require(msg in panic and f"slots.bsl:{line(fragment)}\n" in panic, panic)
+        stop = run(compiler, "debug", "--exe", exe, "--batch",
+                   stdin=f"b slots.bsl:{line('return read(ref)')}\nc\nlocals\ndelete 1\nc\n")
+        require("local total: u32 = 23" in stop and "exited with code 0" in stop, stop)
+    print(f"BIR {mode}: {len(expected)} slot and array functions, aliasing, copies and alignment agree")
+
+
 def check_memory(compiler, root, release):
     source = SOURCE.with_name("memory.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -447,5 +492,6 @@ if __name__ == "__main__":
             check_arithmetic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
+            check_slots(sys.argv[1], Path(tmp), optimized)
             check_memory(sys.argv[1], Path(tmp), optimized)
             check_incremental(sys.argv[1], Path(tmp) / f"incremental-{optimized}", optimized)

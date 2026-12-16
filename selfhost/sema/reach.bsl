@@ -75,13 +75,16 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
     switch (s.data) {
         .expr, .yield_ => |e| walk_expr(k, e),
         .var_ => |v| {
+            if (v.local.align != 0 or (v.init == null and !v.local.hidden)) v.local.needs_storage = true;
             if (v.init) |e| walk_expr(k, e);
         },
         .assign => |a| {
+            if (a.lhs.data != .local) mark_storage(a.lhs);
             walk_expr(k, a.lhs);
             walk_expr(k, a.rhs);
         },
         .compound_assign => |a| {
+            if (a.lhs.data != .local) mark_storage(a.lhs);
             walk_expr(k, a.lhs);
             walk_expr(k, a.rhs);
         },
@@ -120,6 +123,9 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
 
 fn walk_expr(k: *const Walk, e: *hir.Expr) void {
     switch (e.data) {
+        .addr_of => |p| mark_storage(p),
+        .index => |ix| if (ix.base.ty.data == .array) mark_storage(ix.base),
+        .slice => |sl| if (sl.base.ty.data == .array) mark_storage(sl.base),
         .call => |c| use_fn(k, c.callee),
         .make_closure => |m| use_fn(k, m.func),
         .fn_ref => |f| use_fn(k, f),
@@ -179,8 +185,13 @@ pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
     }
 }
 
+// 先看完整个函数。即使只在某个分支或清理体里取地址，其余路径也必须访问同一份局部存储。
+fn mark_storage(p: *hir.Expr) void {
+    if (place_local(p)) |l| l.needs_storage = true;
+}
+
 // 位置的根是这个函数的局部变量（经字段、数组的元素；经指针、切片的就不是了）：给出那个变量
-fn place_local(p: *hir.Expr) ?*const hir.Local {
+fn place_local(p: *hir.Expr) ?*hir.Local {
     return switch (p.data) {
         .local => |l| l,
         .field => |f| place_local(f.base),

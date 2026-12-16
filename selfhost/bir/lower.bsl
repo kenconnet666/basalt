@@ -88,13 +88,24 @@ const Builder = struct {
             part = part.data.field.base;
         }
         const loc: ir.Address = switch (p.data) {
+            .local => |l| blk: {
+                if (!l.needs_storage) return error.place;
+                const storage = (self.find(l) catch |cause| return cause).id;
+                if (storage == unbound) return error.undefined_local;
+                break :blk .{ .base = .{ .slot = storage }, .fields };
+            },
             .global => |g| blk: {
                 if (g.shared or g.ty == null or g.ty.?.is_untyped()) return error.global;
                 break :blk .{ .base = .{ .global = g }, .fields };
             },
             .deref => |base| .{ .base = .{ .value = self.expr(base) catch |cause| return cause }, .fields },
             .index => |ix| blk: {
-                if (ir.element(ix.base.ty) == null or !ir.is_usize(ix.index.ty)) return error.index;
+                if (!ir.is_usize(ix.index.ty)) return error.index;
+                if (ix.base.ty.data == .array) {
+                    const array = self.address(ix.base) catch |cause| return cause;
+                    break :blk .{ .base = .{ .array = array }, .index = self.expr(ix.index) catch |cause| return cause, .checked = ix.checked, .fields };
+                }
+                if (ir.element(ix.base.ty) == null) return error.index;
                 const base = self.expr(ix.base) catch |cause| return cause;
                 break :blk .{ .base = .{ .value = base }, .index = self.expr(ix.index) catch |cause| return cause, .checked = ix.checked, .fields };
             },
@@ -127,7 +138,8 @@ const Builder = struct {
     fn expr(self: *Builder, x: *hir.Expr) anyerror!Id {
         if (!ir.result(x.ty)) return error.type;
         const op: ir.Op = switch (x.data) {
-            .local => |l| {
+            .local => |l| blk: {
+                if (l.needs_storage) break :blk .{ .load = self.address(x) catch |cause| return cause };
                 const id = (self.find(l) catch |cause| return cause).id;
                 if (id == unbound) return error.undefined_local;
                 return id;
@@ -149,12 +161,13 @@ const Builder = struct {
             .addr_of => |src| .{ .ref = self.address(src) catch |cause| return cause },
             .str => |s| .{ .bytes = s },
             .deref, .index => .{ .load = self.address(x) catch |cause| return cause },
+            .array_init => |items| .{ .array = self.arguments(items) catch |cause| return cause },
             .struct_init => |fields| .{ .record = self.arguments(fields) catch |cause| return cause },
             .field => |field| blk: {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
                 var base = field.base;
                 while (base.data == .field) base = base.data.field.base;
-                if (base.data == .global or base.data == .deref or base.data == .index) break :blk .{ .load = self.address(x) catch |cause| return cause };
+                if (base.data == .global or base.data == .deref or base.data == .index or (base.data == .local and base.data.local.needs_storage)) break :blk .{ .load = self.address(x) catch |cause| return cause };
                 if (field.base.ty.data != .struct_ or field.base.ty.data.struct_.backing != null) return error.field;
                 break :blk .{ .field = .{ .base = self.expr(field.base) catch |cause| return cause, .index = field.index } };
             },
@@ -166,8 +179,10 @@ const Builder = struct {
             },
             .len => |src| if (src.ty.data == .slice) .{ .len = self.expr(src) catch |cause| return cause } else return error.length,
             .slice => |s| blk: {
-                if (ir.element(s.base.ty) == null) return error.slice;
-                const base = self.expr(s.base) catch |cause| return cause;
+                const base = if (s.base.ty.data == .array) blk_view: {
+                    const addr = self.address(s.base) catch |cause| return cause;
+                    break :blk_view self.f.put(self.bb, x.ty, s.base.span, .{ .array_view = addr });
+                } else if (ir.element(s.base.ty) != null) self.expr(s.base) catch |cause| return cause else return error.slice;
                 const lo = self.expr(s.lo) catch |cause| return cause;
                 break :blk .{ .slice = .{ .base, .lo, .hi = if (s.hi) |h| (self.expr(h) catch |cause| return cause) else null } };
             },
@@ -175,6 +190,7 @@ const Builder = struct {
                 .int_to_enum => if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast,
                 .int_resize => if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast,
                 .reinterpret => if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) .{ .enum_view = self.expr(c.value) catch |cause| return cause } else return error.cast,
+                .array_ptr_to_slice => .{ .array_view = self.expr(c.value) catch |cause| return cause },
                 .slice_ptr => .{ .ptr = self.expr(c.value) catch |cause| return cause },
                 .slice_to_const => if (ir.element(x.ty) != null and ir.element(c.value.ty) != null) .{ .freeze = self.expr(c.value) catch |cause| return cause } else return error.cast,
                 .error_set => if (x.ty.data == .error_set and c.value.ty.data == .error_set) .{ .widen_error = self.expr(c.value) catch |cause| return cause } else return error.cast,
@@ -437,7 +453,7 @@ const Builder = struct {
         defer carried.deinit(self.f.a);
         for (self.locals.items, 0..) |*b, i| {
             // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
-            if (!b.local.is_mut or b.id == unbound) continue;
+            if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
             entry.push(self.f.a, b.id).!;
             carried.push(self.f.a, i).!;
             b.id = self.f.put(head, b.local.ty, span, .param);
@@ -507,21 +523,21 @@ const Builder = struct {
             .continue_ => |w| (self.jump(w, false) catch |cause| return cause),
             .unreachable_ => self.f.finish(self.bb, s.span, .unreachable_),
             .var_ => |v| {
-                if (!ir.passable(v.local.ty) or v.local.align != 0) return error.local;
-                if (v.init == null) {
-                    if (!v.local.hidden) return error.undefined_local;
-                    self.locals.push(self.f.a, .{ .local = v.local, .id = unbound }).!;
-                    return;
-                }
-                const id = self.expr(v.init.?) catch |cause| return cause;
-                var b = Binding{ .local = v.local, .id };
-                // 初始化求值期间尚不能读取接收变量。先求值，再打开它的词法范围。
-                if (!v.local.hidden and v.local.name != "_") self.f.enter(v.local.span);
-                self.bind(&b, id, true, s.span);
+                const l = v.local;
+                if (!ir.passable(l.ty)) return error.local;
+                const init: ?Id = if (v.init) |x| self.expr(x) catch |cause| return cause else null;
+                var b = Binding{ .local = l, .id = init orelse unbound };
+                // 初值表达式中的调用尚不能看见接收变量。隐藏的分支结果保持未绑定，直到各支赋值。
+                if (!l.hidden and l.name != "_") self.f.enter(l.span);
+                if (l.needs_storage) {
+                    b.id = self.f.put(self.bb, l.ty, s.span, .{ .slot = .{ .local = l, .init } });
+                } else if (init) |id| {
+                    self.bind(&b, id, true, s.span);
+                } else if (!l.hidden) return error.undefined_local;
                 self.locals.push(self.f.a, b).!;
             },
             .assign => |x| {
-                if (x.lhs.data != .local) {
+                if (x.lhs.data != .local or x.lhs.data.local.needs_storage) {
                     const dst = self.address(x.lhs) catch |cause| return cause;
                     self.write(dst, self.expr(x.rhs) catch |cause| return cause, s.span);
                     return;
@@ -531,7 +547,7 @@ const Builder = struct {
             },
             .compound_assign => |x| {
                 if (!ir.integer(x.lhs.ty) and x.lhs.ty.data != .bool_ and !ir.flags(x.lhs.ty)) return error.operation;
-                const local = x.lhs.data == .local;
+                const local = x.lhs.data == .local and !x.lhs.data.local.needs_storage;
                 const dst = if (local) (self.find(x.lhs.data.local) catch |cause| return cause).id else self.address(x.lhs) catch |cause| return cause;
                 if (dst == unbound) return error.undefined_local;
                 const lhs = if (local) dst else self.f.put(self.bb, x.lhs.ty, x.lhs.span, .{ .load = dst });
@@ -552,7 +568,8 @@ pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable) anye
     for (src.params) |p| {
         if (!ir.passable(p.ty)) return error.parameter;
         const id = f.put(0, p.ty, p.span, .param);
-        builder.locals.push(a, .{ .local = p, .id }).!;
+        const binding = if (p.needs_storage) f.put(0, p.ty, p.span, .{ .slot = .{ .local = p, .init = id } }) else id;
+        builder.locals.push(a, .{ .local = p, .id = binding }).!;
     }
     builder.block(src.body.?) catch |cause| return cause;
     if (builder.open()) {

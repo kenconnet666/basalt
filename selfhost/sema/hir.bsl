@@ -132,6 +132,7 @@ pub const Local = struct {
     span: Span,
     is_mut: bool = false, // var
     is_param: bool = false,
+    needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，BIR 必须在第一次读之前选定存储位置
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110 / S111）
     used: bool = false,

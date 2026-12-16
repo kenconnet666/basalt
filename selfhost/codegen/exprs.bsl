@@ -265,14 +265,7 @@ fn index_place(e: *Emitter, x: *hir.Expr, ix: hir.Index) *llvm.Value {
             const base = place_or_temp(e, ix.base);
             return gep1(e, e.mem_type(v.elem), base, value(e, ix.index).a.?);
         },
-        .array => |a| {
-            const base = place_or_temp(e, ix.base);
-            const i = value(e, ix.index).a.?;
-            if (ix.checked and e.opts.checks) bounds(e, i, e.usize_const(a.len), x.span);
-            const p = gep2_v(e, e.mem_type(bt), base, i);
-            if (e.low_align.get(base)) |low| e.low_align.put(e.a, p, low).!; // 没对齐的数组：元素也没对齐
-            return p;
-        },
+        .array => return array_element(e, bt, place_or_temp(e, ix.base), value(e, ix.index).a.?, ix.checked, x.span),
         .slice => {
             const s = value(e, ix.base);
             const i = value(e, ix.index).a.?;
@@ -284,6 +277,13 @@ fn index_place(e: *Emitter, x: *hir.Expr, ix: hir.Index) *llvm.Value {
             return gep1(e, e.mem_type(x.ty), p, value(e, ix.index).a.?);
         },
     }
+}
+
+pub fn array_element(e: *Emitter, t: *Type, base: *llvm.Value, i: *llvm.Value, checked: bool, at: Span) *llvm.Value {
+    if (checked and e.opts.checks) bounds(e, i, e.usize_const(t.data.array.len), at);
+    const p = gep2_v(e, e.mem_type(t), base, i);
+    if (e.low_align.get(base)) |low| e.low_align.put(e.a, p, low).!;
+    return p;
 }
 
 fn gep2_v(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: *llvm.Value) *llvm.Value {

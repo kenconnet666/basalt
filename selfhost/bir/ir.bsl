@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 9;
+pub const cache_version: u32 = 10;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -42,7 +42,10 @@ pub const Compare = struct { op: hir.CmpOp, lhs: Id, rhs: Id };
 pub const Bind = struct { local: *hir.Local, value: Id, initial: bool };
 // 地址只供 load / store 消费，ty 表示所指的值。索引、字段选择、检查都在右侧表达式之前完成。
 // 基址的类型决定只读和 volatile 属性，结构体本身的布局决定字段对齐。
-pub const Base = union(enum) { value: Id, global: *hir.Global };
+// 栈槽描述整个局部对象。指令定义位置就是初值生效的位置，之后只能经 address 使用。
+pub const Slot = struct { local: *hir.Local, init: ?Id };
+// array 指向上一级数组位置，可串接多维下标。每层都保留自己的检查位置和顺序。
+pub const Base = union(enum) { value: Id, global: *hir.Global, slot: Id, array: Id };
 pub const Address = struct {
     base: Base,
     index: ?Id = null,
@@ -59,6 +62,7 @@ pub const Op = union(enum) {
     bytes: []const u8,
     ref: Id,
     layout: hir.SizeOf,
+    slot: Slot,
     address: Address,
     load: Id,
     store: struct { address: Id, value: Id },
@@ -76,6 +80,8 @@ pub const Op = union(enum) {
     unwrap: Checked,
     // 聚合值的构造和投影不产生可写地址，标签编号是类型内的变体下标，不是枚举值。
     record: []const Id,
+    array: []const Id,
+    array_view: Id, // 固定数组的位置或指向固定数组的单指针
     field: struct { base: Id, index: u32 },
     variant: struct { index: u32, value: ?Id },
     tag: Id,
@@ -195,6 +201,7 @@ pub fn scalar(t: *Type) bool {
 
 pub fn passable(t: *Type) bool {
     return switch (t.data) {
+        .array => true,
         .struct_ => |s| s.backing == null,
         .union_ => |u| u.tag != null and enumeration(u.tag.?) and u.variants.items.len == u.tag.?.data.enum_.members.items.len,
         .slice => true,
@@ -222,6 +229,13 @@ pub fn element(t: *Type) ?*Type {
 
 pub fn read_only(t: *Type) bool {
     return if (t.data == .slice) t.data.slice.is_const else t.data.pointer.is_const;
+}
+
+// 仅供验证过基址及支配关系的地址使用。数组元素继承整个存储的 volatile 属性。
+pub fn volatile_address(f: *const Function, address: Id) bool {
+    var base = f.values.items[address].op.address.base;
+    while (base == .array) base = f.values.items[base.array].op.address.base;
+    return base == .value and volatile_access(f.values.items[base.value].ty);
 }
 
 pub fn volatile_access(t: *Type) bool {

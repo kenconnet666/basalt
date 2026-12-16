@@ -38,8 +38,20 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     if (prefix.len < s.len) w.write("...").!;
                 },
                 .ref => |src| w.print($"ref %{src}").!,
+                .slot => |s| {
+                    w.print($"slot {s.local.name}").!;
+                    if (s.local.is_param) w.write(" param").!;
+                    if (!s.local.is_mut) w.write(" const").!;
+                    if (s.local.align != 0) w.print($" align {s.local.align}").!;
+                    if (s.init) |src| w.print($", %{src}").! else w.write(", undefined").!;
+                },
                 .address => |loc| {
                     switch (loc.base) {
+                        .slot => |base| w.print($"address slot %{base}").!,
+                        .array => |base| {
+                            w.print($"address array %{base}[%{loc.index.?}]").!;
+                            if (loc.checked) w.write(" checked").!;
+                        },
                         .global => |g| {
                             w.print($"{if (g.is_threadlocal) "tls" else "global"} @{g.symbol}").!;
                             if (!g.is_mut) w.write(" const").!;
@@ -94,6 +106,11 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .binary => |bin| w.print($"{bin.name()} %{bin.lhs}, %{bin.rhs}").!,
                 .cmp => |c| w.print($"cmp.{#tag_name(c.op)} %{c.lhs}, %{c.rhs}").!,
                 .unary => |u| w.print($"{#tag_name(u.op)} %{u.operand}").!,
+                .array => |args| {
+                    w.write("array(").!;
+                    arguments(w, args);
+                },
+                .array_view => |src| w.print($"array_view %{src}").!,
                 .record => |args| {
                     w.write("record(").!;
                     arguments(w, args);

@@ -137,6 +137,15 @@ const Output = struct {
         var elem: *Type = undefined;
         var ptr: *llvm.Value = undefined;
         switch (loc.base) {
+            .array => |id| {
+                const t = self.f.values.items[id].ty;
+                elem = t.data.array.elem;
+                ptr = exprs.array_element(e, t, self.values[id].a.?, self.values[loc.index.?].a.?, loc.checked, v.span);
+            },
+            .slot => |id| {
+                elem = self.f.values.items[id].ty;
+                ptr = self.values[id].a.?;
+            },
             .global => |g| {
                 elem = g.ty.?;
                 ptr = exprs.global_address(e, g);
@@ -161,8 +170,7 @@ const Output = struct {
     }
 
     fn is_volatile(self: *Output, addr: ir.Id) bool {
-        const base = self.f.values.items[addr].op.address.base;
-        return base == .value and ir.volatile_access(self.f.values.items[base.value].ty);
+        return ir.volatile_address(self.f, addr);
     }
 
     fn error_code(self: *Output, id: ir.Id) *llvm.Value {
@@ -178,6 +186,16 @@ const Output = struct {
             .param => unreachable,
             .bytes => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
             .ref => |id| return self.values[id],
+            .slot => |s| {
+                // 形参沿用函数序言建立的槽。调试声明与指针始终指向真正的存储。
+                const l = s.local;
+                if (l.is_param) return .{ .a = e.locals.get(l).? };
+                const slot = e.new_slot(v.ty, l.name);
+                if (l.align > e.align_of(v.ty)) e.api.set_alignment(slot, l.align);
+                if (s.init) |src| e.store(slot, v.ty, self.values[src]) else if (e.opts.checks) e.fill(slot, 0xAA, v.ty);
+                debug.variable(e, l, slot, 0);
+                return .{ .a = slot };
+            },
             .address => |loc| return self.address(loc, v),
             .load => |id| {
                 const addr = self.values[id].a.?;
@@ -189,6 +207,19 @@ const Output = struct {
                     return .{ .a = tmp };
                 }
                 return e.load_as(addr, v.ty, vol);
+            },
+            .array => |args| {
+                const dst = e.new_slot(v.ty, "array");
+                for (args, 0..) |id, i| {
+                    const ptr = exprs.array_element(e, v.ty, dst, e.usize_const(i), false, v.span);
+                    e.store(ptr, v.ty.data.array.elem, self.values[id]);
+                }
+                return .{ .a = dst };
+            },
+            .array_view => |id| {
+                const base = self.f.values.items[id].ty;
+                const t = if (base.data == .pointer) base.data.pointer.elem else base;
+                return .{ .a = self.values[id].a, .b = e.usize_const(t.data.array.len) };
             },
             .record => |args| {
                 const dst = e.new_slot(v.ty, "record");
