@@ -218,11 +218,52 @@ fn skip_in_tree(e: io.WalkEntry) bool {
 import std.core.testing;
 import std.core.time;
 
+// 同一时钟刻度可能有并行用例启动。只使用这次调用亲自创建的目录。
+fn fix_test_dir(al: mem.Allocator, stamp: u64) anyerror![]const u8 {
+    const fs = io.blocking();
+    fs.make_path("basalt-out") catch |err| return err;
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const dir = fmt.alloc_print(al, $"basalt-out/fix-test-{stamp}-{index}") catch |err| return err;
+        fs.make_dir(dir) catch |err| {
+            mem.free(al, dir);
+            if (err != error.already_exists) return err;
+            continue;
+        };
+        return dir;
+    }
+}
+
+test "basalt fix：同一时钟刻度的两个用例各有独立目录" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    const al = arena.allocator();
+    const first = fix_test_dir(al, 0) catch |err| {
+        arena.deinit();
+        return err;
+    };
+    const second = fix_test_dir(al, 0) catch |err| {
+        io.blocking().delete(first) catch {};
+        arena.deinit();
+        return err;
+    };
+    const separate = first != second;
+    io.blocking().delete(first) catch {};
+    io.blocking().delete(second) catch {};
+    arena.deinit();
+    #expect(separate) catch |err| return err;
+}
+
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
 // clean：改完的文件查一遍没有错
 fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) anyerror![]const u8 {
-    const dir = fmt.alloc_print(al, $"basalt-out/fix-test-{time.Instant.now().ns}") catch |err| return err;
-    io.blocking().make_path(dir) catch |err| return err;
+    const dir = fix_test_dir(al, time.Instant.now().ns) catch |err| return err;
+    const result = fix_in_dir(a, al, dir, before, clean);
+    io.blocking().delete_tree(al, dir) catch |err| return err;
+    return result;
+}
+
+fn fix_in_dir(a: mem.Allocator, al: mem.Allocator, dir: []const u8, before: []const u8, clean: bool) anyerror![]const u8 {
     const file = fmt.alloc_print(al, $"{dir}/app.bsl") catch |err| return err;
     io.write_file(io.blocking(), file, before) catch |err| return err;
     #expect(fix_cmd(a, &.{ "--check", file }) == 1) catch |err| return err;
@@ -230,7 +271,6 @@ fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool)
     const after = io.read_file(io.blocking(), al, file) catch |err| return err;
     #expect(fix_cmd(a, &.{ "--check", file }) == 0) catch |err| return err; // 改完没有要改的了
     if (clean) (#expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok) catch |err| return err);
-    io.blocking().delete_tree(al, dir) catch {};
     return after;
 }
 
