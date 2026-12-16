@@ -36,6 +36,7 @@ pub const Tok = enum(u8) {
     kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import, kw_inline,
     kw_interface, kw_null, kw_opaque, kw_or, kw_orelse, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
     kw_threadlocal, kw_true, kw_try, kw_undefined, kw_union, kw_unreachable, kw_var, kw_volatile, kw_while, kw_yield,
+    kw_is, // 只在比较位置由解析器识别
 };
 
 pub const Token = struct {
@@ -125,6 +126,7 @@ pub fn tok_text(k: Tok) []const u8 {
         if (kw.kind == k) return kw.text;
     }
     return switch (k) {
+        .kw_is => "is",
         .eof => "end of file",
         .invalid => "invalid token",
         .identifier => "identifier",

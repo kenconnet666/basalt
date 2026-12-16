@@ -619,7 +619,7 @@ const Parser = struct {
             self.capture_item(pat);
             const d = mem.create(self.a, VarDecl).!;
             d.* = .{ .name = "", .name_span = pat.span, .pattern = pat, .is_const, .is_pub, .attrs = at };
-            if (self.accept(.colon)) d.ty = self.type_expr(); // 检查报：类型从值来
+            if (self.accept(.colon)) d.ty = self.declared_type(); // 检查报：类型从值来
             if (self.expect(.eq)) d.value = self.expr(0);
             _ = self.expect(.semicolon);
             return self.make(self.since(start), .{ .var_decl = d });
@@ -636,7 +636,7 @@ const Parser = struct {
         d.is_pub = is_pub;
         d.is_threadlocal = is_threadlocal;
         d.attrs = at;
-        if (self.accept(.colon)) d.ty = self.type_expr();
+        if (self.accept(.colon)) d.ty = self.declared_type();
         if (self.accept(.eq)) d.value = self.expr(0);
         _ = self.expect(.semicolon);
         return self.make(self.since(start), .{ .var_decl = d });
@@ -661,7 +661,7 @@ const Parser = struct {
             p.attrs = self.attrs();
             p.name = self.expect_ident(&p.span);
             _ = self.expect(.colon);
-            p.ty = self.type_expr();
+            p.ty = self.declared_type();
             if (self.accept(.eq)) p.value = self.expr(0);
             out.push(self.a, p).!;
             if (!self.accept(.comma)) break;
@@ -725,7 +725,7 @@ const Parser = struct {
         if (self.cur() == .l_brace or self.cur() == .semicolon or self.cur() == .fat_arrow) {
             _ = self.error_expected("the return type ('void' if it returns nothing)");
         } else {
-            f.ret = self.type_expr();
+            f.ret = self.declared_type();
         }
         if (self.is_ident("where")) { // where T: Shape, W: io.Writer；where T: Hash + Eq 拆成同一个 T 的几项
             self.keyword();
@@ -861,7 +861,7 @@ const Parser = struct {
     }
 
     fn reject_chained_comparison(self: *Parser) void {
-        if (binary_prec(self.cur()) == prec_cmp or self.at_membership()) {
+        if (binary_prec(self.cur()) == prec_cmp or self.at_membership() or self.is_ident("is")) {
             self.error_at(self.cur_span(), "comparison operators cannot be chained; use 'and'");
         }
     }
@@ -878,6 +878,14 @@ const Parser = struct {
             // 以块结尾的后面换了行：下一行是新的语句，不接成二元运算
             if (ends_with_block(lhs) and self.newline_before()) return lhs;
             const k = self.cur();
+            if (min_prec <= prec_cmp and self.is_ident("is")) {
+                const op_span = self.cur_span();
+                self.keyword();
+                const rhs = self.type_expr();
+                lhs = self.make(self.since(start), .{ .binary = .{ .op = .kw_is, .op_span, .lhs, .rhs } });
+                self.reject_chained_comparison();
+                continue;
+            }
             const symbolic = k == .u_in or k == .u_notin;
             if (min_prec <= prec_cmp and (symbolic or self.at_membership())) {
                 const op_start = self.pos;
@@ -978,6 +986,19 @@ const Parser = struct {
         }
     }
 
+    // 只在声明的类型位置吃掉 |。值里的 a as u32 | b 仍然是按位或。
+    fn declared_type(self: *Parser) *Node {
+        const start = self.pos;
+        var lhs = self.type_expr();
+        while (self.cur() == .pipe) {
+            const op_span = self.cur_span();
+            _ = self.advance();
+            const rhs = self.type_expr();
+            lhs = self.make(self.since(start), .{ .binary = .{ .op = .pipe, .op_span, .lhs, .rhs } });
+        }
+        return lhs;
+    }
+
     // 类型：*T、[*]T、[]T、[N]T、?T、!T，或者名字 / 成员路径
     fn type_expr(self: *Parser) *Node {
         if (self.is_ident("Fn") and self.peek(1) == .l_paren) return self.fn_type(true); // Fn(A, B) R
@@ -1010,12 +1031,12 @@ const Parser = struct {
             receiver = true;
         }
         while (self.cur() != .r_paren and self.cur() != .eof) {
-            ps.push(self.a, self.type_expr()).!;
+            ps.push(self.a, self.declared_type()).!;
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
         const ptypes = ps.to_owned_slice(self.a).!;
-        const ret = self.type_expr();
+        const ret = self.declared_type();
         return self.make(self.since(start), .{ .fn_type = .{ .params = ptypes, .ret, .closure, .receiver } });
     }
 
@@ -1895,7 +1916,7 @@ const Parser = struct {
                 var f = FieldDecl{};
                 f.name = self.expect_ident(&f.span);
                 _ = self.expect(.colon);
-                f.ty = self.type_expr();
+                f.ty = self.declared_type();
                 _ = self.expect(.semicolon);
                 assoc.push(self.a, f).!;
             } else {
@@ -1959,7 +1980,7 @@ const Parser = struct {
                 // 字段 / 变体：名字 [: 类型] [= 值]；结构体的字段一定有类型，枚举的成员没有
                 var f = FieldDecl{};
                 f.name = self.expect_ident(&f.span);
-                if (self.accept(.colon)) f.ty = self.type_expr();
+                if (self.accept(.colon)) f.ty = self.declared_type();
                 var fat: List(Attr) = .{};
                 fat.append_slice(self.a, at).!;
                 if (self.cur() == .annotation) fat.append_slice(self.a, self.attrs()).!; // 字段的属性写在类型后面
@@ -2000,11 +2021,17 @@ const Parser = struct {
                 }
                 pr.items = items.to_owned_slice(self.a).!;
             }
+            if (pr.items.len == 1 and self.cur() == .identifier and self.peek(1) == .fat_arrow) {
+                const cap = mem.alloc(self.a, Capture, 1).!;
+                cap[0] = .{};
+                self.capture_item(&cap[0]);
+                pr.captures = cap;
+            }
             if (!self.expect(.fat_arrow)) {
                 self.recover_stmt();
                 continue;
             }
-            if (self.accept(.pipe)) {
+            if (pr.captures.len == 0 and self.accept(.pipe)) {
                 var caps: List(Capture) = .{};
                 while (self.cur() != .pipe and self.cur() != .eof) {
                     var c = Capture{};

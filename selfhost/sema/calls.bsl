@@ -1662,8 +1662,8 @@ pub fn paste_return(b: *Body, pf: *Paste, n: *ast.Node, value: ?*ast.Node) *hir.
         } else {
             v = expr(b, x, ret);
         }
-    } else if (ret.data == .error_union and ret.data.error_union.payload.data == .void_) {
-        v = mk(b, ret, n.span, .{ .err_wrap_ok = null });
+    } else if (empty_return(b, ret, n.span)) |ok| {
+        v = ok;
     } else if (ret.data != .void_ and !is_err(ret)) {
         rep(b, "S002", n.span, $"'{pf.func.display}' returns {tname(b, ret)}; 'return' needs a value");
     }

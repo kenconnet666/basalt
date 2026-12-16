@@ -431,6 +431,13 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
 fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
     const n = n0 orelse return null;
     switch (n.data) {
+        .binary => |op| {
+            if (op.op != .pipe) return null;
+            var first = op.lhs;
+            while (first.data == .binary and first.data.binary.op == .pipe) first = first.data.binary.lhs;
+            if (first.data == .null_lit or alias_type(x, first) != null) return resolve_type(x, n);
+            return null;
+        },
         // 类型里的 pub const Error = error{ … }; 也是（以前漏了：用它写返回类型报“unknown type”）
         .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .self_type, .error_set_type, .fn_type => return resolve_type(x, n),
         .ident => |name| {
@@ -748,6 +755,11 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             display.push(x.al(), '}').!;
             return error_set(x, names, display.items);
         },
+        .binary => |op| {
+            if (op.op == .pipe) return choice_type(x, n);
+            report(x, "S018", n.span, $"a type was expected here, found an expression");
+            return x.error_t();
+        },
         .error_union_type => |u| return error_union_type(x, u.set, u.payload),
         .unary => |u| { // 表达式位置上的 !T（类型实参 co.Task(!u32)）：解析成了逻辑非，这里要的是类型
             if (u.op == .bang) return error_union_type(x, null, u.operand);
@@ -813,6 +825,63 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
 }
 
 // E!T；!T 是“任何错误”
+// 所有分支都按类型区分。先展开别名，再按稳定的类型键排序，最后放空值。
+const Alternatives = struct {
+    values: List(*Type) = .{},
+    nullable: bool = false,
+
+    fn add(self: *Alternatives, x: Ctx, t: ?*Type, at: ast.Span) bool {
+        const ty = t orelse {
+            if (self.nullable) return false;
+            self.nullable = true;
+            return true;
+        };
+        if (ty.data == .union_ and ty.data.union_.choice) {
+            for (ty.data.union_.variants.items) |v| {
+                if (!self.add(x, if (v.name == "null") null else v.payload, at)) return false;
+            }
+            return true;
+        }
+        if (is_error(ty)) return false;
+        if (ty.data == .noreturn or types.comptime_only(ty)) {
+            report(x, "S002", at, $"'{x.name(ty)}' is not a runtime alternative");
+            return false;
+        }
+        const id = types.type_key(x.al(), ty);
+        var i = self.values.items.len;
+        for (self.values.items, 0..) |other, j| {
+            if (ty == other) return false;
+            if (mem.less(id, types.type_key(x.al(), other))) {
+                i = j;
+                break;
+            }
+        }
+        self.values.push(x.al(), ty).!;
+        var j = self.values.items.len - 1;
+        while (j > i) : (j -= 1) self.values.items[j] = self.values.items[j - 1];
+        self.values.items[i] = ty;
+        return true;
+    }
+
+    fn collect(self: *Alternatives, x: Ctx, n: *ast.Node) bool {
+        if (n.data == .binary and n.data.binary.op == .pipe) {
+            return self.collect(x, n.data.binary.lhs) and self.collect(x, n.data.binary.rhs);
+        }
+        const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
+        if (ty != null and is_error(ty.?)) return false;
+        if (self.add(x, ty, n.span)) return true;
+        report(x, "S002", n.span, $"alternatives must be distinct");
+        return false;
+    }
+};
+
+fn choice_type(x: Ctx, n: *ast.Node) *Type {
+    var parts = Alternatives{};
+    defer parts.values.deinit(x.al());
+    if (!parts.collect(x, n)) return x.error_t();
+    return x.tt().choice(parts.values.items, parts.nullable);
+}
+
 fn error_union_type(x: Ctx, set_node: ?*ast.Node, payload: *ast.Node) *Type {
     var set = x.tt().any_error();
     if (set_node) |sn| {

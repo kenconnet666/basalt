@@ -1067,7 +1067,71 @@ const usage =
 static const bs_slice_const_u8 app_usage = BS_STR("用法：basalt <命令>\n  build   编译\n  run     编译并运行");
 ```
 
-## 9. 可选
+## 9. 普通返回值与空值
+
+### 9.1 用 `|` 列出所有可能的类型
+
+用户选定方案 A。所有结果都是普通返回值，包括错误和空值。函数每次只返回其中一种。调用者可以把整个结果原样返回，也可以判断类型后自己决定继续、替换或返回。没有隐式的提前返回、异常展开或错误专用的出口。
+
+```zig
+const Failure = error{bad};
+const Result = u32 | bool | Failure | null;
+
+fn read(mode: u32) Result {
+    if mode == 0 {
+        return 7;
+    }
+    if mode == 1 {
+        return true;
+    }
+    if mode == 2 {
+        return error.bad;
+    }
+    return null;
+}
+
+fn show(v: null | Failure | bool | u32) u32 {
+    return switch v {
+        u32 n => n,
+        bool ok => if (ok) 8 else 0,
+        Failure err => if (err == error.bad) 9 else 0,
+        null => 10,
+    };
+}
+```
+
+- `switch` 用 `类型 名字 => …` 绑定该分支的值。无需使用时可以省略名字。遗漏分支报 S021，写了 `else` 才接收其余情况。被检查的调用只执行一次。
+- `if v is T { … }` 依据运行时标签判断。空值可写 `v == null` 或 `v != null`。只对不可变的局部变量和参数缩小类型。单个判断成立时可直接使用该类型的值，提前退出后在剩余路径排除该分支。条件合流后不保留分支里的假设。对可能变化的值用 `switch` 绑定当时的值。
+- `void | Failure` 中，`return;` 选择 `void`，`return error.bad;` 选择 `Failure`。空值要单独列出并写 `return null;`。在 `|` 里，错误集和普通结构体一样按类型分支。`try`、`catch`、`errdefer` 不处理这种结果。始终执行的清理写 `defer`，只在某种结果下执行的清理写在对应分支。
+- 类型别名展开后各项必须不同。顺序不影响类型，字段相同的两个独立结构体仍然能区分。已定类型的值按该类型装入，整数等字面量不能在多个候选中猜选，例如返回 `u8 | u32` 时写 `return 7 as u8;`。值表达式里的 `a | b` 仍是按位或。
+- 自己定用现有带标签联合表示，普通类型按类型键排序，`null` 放最后且没有载荷。内部标签不作为跨语言 ABI。迁移期间 `T | null` 和 `T | E` 各有独立类型，旧的 `?T`、`E!T` 保留各自表示和控制流，不自动互转。
+
+下面的 `forward` 写出每一步决定。若只需要原样交给调用方，函数体可以简化为 `return lookup(ok, count);`。
+
+```zig
+const Failure = error{bad};
+
+fn lookup(ok: bool, count: *u32) u32 | Failure | null {
+    defer count.* += 1;
+    if !ok {
+        return error.bad;
+    }
+    return null;
+}
+
+fn forward(ok: bool, count: *u32) u32 | Failure | null {
+    const result = lookup(ok, count);
+    if result is Failure {
+        return result;
+    }
+    if result == null {
+        return null;
+    }
+    return result;
+}
+```
+
+### 9.2 兼容语法 `?T`
 
 ```zig
 fn find(xs: []const i32, want: i32) ?usize {
@@ -1133,7 +1197,9 @@ const bs_slice_const_u8 city = t3.has ? t3.value : BS_STR("未知");
 
 - 链的末尾本来就是可选的就不再包一层（`user?.address` 是 `?*Address`，不是 `??*Address`）；末尾是不返回值的调用（`w?.flush()`）时整条是一句语句。
 
-## 10. 错误
+## 10. 错误集和兼容语法 `E!T`
+
+新接口按第 9.1 节把错误集列为一个普通返回类型。以下保留旧接口和自举源码所用的专用错误联合规则。
 
 错误是全程序一张表里的编号（`uint16_t`，0 是没错）；错误不带载荷，要细节写进调用方给的诊断结构体。
 

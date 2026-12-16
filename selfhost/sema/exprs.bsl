@@ -82,6 +82,11 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .bool_lit => |v| return mk(b, tt.bool_t, n.span, .{ .bool_ = v }),
         .null_lit => {
             if (expected) |t| {
+                if (t.data == .union_ and t.data.union_.choice) {
+                    if (t.data.union_.variant_index("null")) |i| return mk(b, t, n.span, .{ .union_init = .{ .variant = i as u32, .payload = null } });
+                    rep(b, "S002", n.span, $"'{tname(b, t)}' does not include null");
+                    return error_expr(b, n.span);
+                }
                 if (t.data == .optional) return mk(b, t, n.span, .opt_none);
                 if (is_err(t)) return error_expr(b, n.span);
                 if (t.data == .anyval) return mk(b, b.tt().optional(b.tt().anyval_t), n.span, .opt_none); // #StructField 的 .default：落到 .type 上时再定
@@ -229,6 +234,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (b.find_local(name)) |l| {
         l.used = true;
         if (b.ct_values.get(l)) |v| return mk(b, v.ty, n.span, v.data); // 没定类型的局部常量：值，位置换成这里
+        if (b.narrowed(l, n.span)) |v| return v;
         return mk(b, l.ty, n.span, .{ .local = l });
     }
     if (b.parent != null) { // lambda 里用外层的：经上下文
@@ -724,6 +730,7 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const k = bin.op;
     const tt = b.tt();
+    if (k == .kw_is) return choice_test(b, n, check(b, bin.lhs, null), bin.rhs, .eq);
     if (k == .kw_orelse) return orelse_expr(b, n, bin);
     if (k == .kw_and or k == .kw_or) {
         const x = expr(b, bin.lhs, tt.bool_t);
@@ -837,6 +844,19 @@ fn literal_tree(n: *ast.Node) bool {
     };
 }
 
+fn choice_test(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hir.CmpOp) *hir.Expr {
+    if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
+        if (!is_err(value.ty)) rep(b, "S002", n.span, $"'is' needs a union of alternatives, found {tname(b, value.ty)}");
+        return error_expr(b, n.span);
+    }
+    const u = value.ty.data.union_;
+    const i = choice_index(b, u, item) orelse return error_expr(b, n.span);
+    const tag_t = u.tag.?;
+    const tag = mk_at(b, tag_t, value.span, .{ .tag_of = value });
+    const v = mk(b, tag_t, item.span, .{ .int = i as i512 });
+    return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op, .lhs = tag, .rhs = v } });
+}
+
 fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const tt = b.tt();
     const eq_ne = c == .eq or c == .ne;
@@ -844,6 +864,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if (eq_ne and (bin.lhs.data == .null_lit or bin.rhs.data == .null_lit)) { // x == null 就是“没有值”
         const other = if (bin.lhs.data == .null_lit) bin.rhs else bin.lhs;
         const o = check(b, other, null);
+        if (o.ty.data == .union_ and o.ty.data.union_.choice) return choice_test(b, n, o, if (bin.lhs.data == .null_lit) bin.lhs else bin.rhs, c);
         if (o.ty.data != .optional) {
             if (!is_err(o.ty)) rep(b, "S002", bin.op_span, $"only an optional can be compared with 'null', found {tname(b, o.ty)}");
             return false_;
@@ -982,14 +1003,14 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     var x: *hir.Expr = undefined;
     var y: *hir.Expr = undefined;
     if (then_null) { // null 在 then 那支：先查 else 那支，拿它的类型
-        y = if_branch(b, other, i.else_capture, err, ebk, null);
+        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null);
         if (!is_err(y.ty) and !y.ty.is_untyped() and y.ty.data != .noreturn) expected = optional_of(b, y.ty);
-        x = if_branch(b, i.then, i.capture, payload, tb, expected);
+        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
     } else {
-        x = if_branch(b, i.then, i.capture, payload, tb, expected);
+        x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected);
         const open = x.ty.is_untyped() or x.ty.data == .noreturn;
         if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
-        y = if_branch(b, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty);
+        y = if_branch(b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty);
     }
     if (expected) |t| {
         x = coerce(b, x, t);
@@ -1009,8 +1030,9 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
 }
 
 // if 当值的一支：捕获绑在它自己的作用域里
-fn if_branch(b: *Body, node: *ast.Node, cap: ?*ast.Capture, v: ?*hir.Expr, into: *hir.Block, want: ?*Type) *hir.Expr {
+fn if_branch(b: *Body, cond: *hir.Expr, yes: bool, node: *ast.Node, cap: ?*ast.Capture, v: ?*hir.Expr, into: *hir.Block, want: ?*Type) *hir.Expr {
     b.push_scope();
+    b.assume_choice(cond, yes);
     if (cap) |c| bind_capture(b, c, v, into);
     const e = check(b, node, want);
     b.pop_scope();
@@ -2235,7 +2257,7 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
     const a = check(b, value, if (is_fn_box(value)) expected else null); // try #fn_box(…)：它要知道是哪种 Fn
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) {
-            const hint = if (a.ty.data == .optional) ": use 'orelse' or 'if' to handle null" else "";
+            const hint = if (a.ty.data == .optional) ": use 'orelse' or 'if' to handle null" else if (a.ty.data == .union_ and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives" else "";
             rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}{hint}");
         }
         return error_expr(b, n.span);
@@ -2291,7 +2313,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     if (a.ty.data != .error_union) {
         if (!is_err(a.ty)) {
-            const hint = if (a.ty.data == .optional) ": use 'orelse' to handle null" else "";
+            const hint = if (a.ty.data == .optional) ": use 'orelse' to handle null" else if (a.ty.data == .union_ and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives" else "";
             rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
         }
         shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳
@@ -2514,6 +2536,23 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const to = to0 orelse return e;
     const from = e.ty;
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
+    if (to.data == .union_ and to.data.union_.choice) {
+        var match: ?u32 = null;
+        for (to.data.union_.variants.items, 0..) |v, i| {
+            if (v.name == "null" or v.payload.data == .void_) continue;
+            const error_match = e.data == .error_const and v.payload.data == .error_set and v.payload.data.error_set.has(e.data.error_const);
+            if (v.payload != from and !error_match and !(from.data == .untyped_int and v.payload.is_int()) and !(from.data == .untyped_float and v.payload.is_float())) continue;
+            if (match != null) {
+                b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"multiple alternatives of {tname(b, to)} accept this literal; use 'as' to select its type").!);
+                return mk_at(b, b.tt().error_t, e.span, .undef);
+            }
+            match = i as u32;
+        }
+        const which = match orelse return mismatch(b, e, to);
+        const payload = coerce(b, e, to.data.union_.variants.items[which].payload);
+        if (is_err(payload.ty)) return payload;
+        return mk_at(b, to, e.span, .{ .union_init = .{ .variant = which, .payload } });
+    }
     if ((from.distinct_name != null or to.distinct_name != null) and !from.is_untyped()) {
         const ns = tname_pair(b, to, from);
         b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"expected {ns[0]}, found {ns[1]}: a distinct type doesn't mix with others (convert with 'as')").!);

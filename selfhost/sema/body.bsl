@@ -40,12 +40,17 @@ const Scoped = struct {
 // 带接收者的块：接收者（块里的 self）、块开始时 names 有多长（这以后的是块里自己的名字）
 pub const Receiver = struct { local: *hir.Local, names_at: usize };
 
+// 只有不可变局部量的标签在分支内保持不变。多个提前退出可逐一排除分支。
+const ChoiceFact = struct { local: *hir.Local, variant: u32, matches: bool };
+const ScopeMark = struct { names: usize, facts: usize };
+
 // 查一段代码（函数体；以后还有全局变量的初值、默认值）时的状态
 pub const Body = struct {
     x: Ctx,
     func: ?*hir.Function = null,
     names: List(Scoped) = .{}, // 作用域里的名字：往外找就是从后往前
-    marks: List(usize) = .{}, // 每层作用域开始时 names 有多长
+    marks: List(ScopeMark) = .{},
+    facts: List(ChoiceFact) = .{},
     locals: List(*hir.Local) = .{}, // 声明过的局部变量（S103）
     loops: List(Loop) = .{},
     ct_values: HashMap(*hir.Local, *hir.Expr) = .{}, // 没定类型的局部常量（const n = 4;）：用到的地方直接是它的值
@@ -89,11 +94,44 @@ pub const Body = struct {
     }
 
     pub fn push_scope(self: *Body) void {
-        self.marks.push(self.al(), self.names.items.len).!;
+        self.marks.push(self.al(), .{ .names = self.names.items.len, .facts = self.facts.items.len }).!;
     }
 
     pub fn pop_scope(self: *Body) void {
-        self.names.items = self.names.items[0..self.marks.pop().?];
+        const mark = self.marks.pop().?;
+        self.names.items = self.names.items[0..mark.names];
+        self.facts.items = self.facts.items[0..mark.facts];
+    }
+
+    pub fn assume_choice(self: *Body, cond: *hir.Expr, yes: bool) void {
+        if (cond.data != .compare) return;
+        const cmp = cond.data.compare;
+        if ((cmp.op != .eq and cmp.op != .ne) or cmp.lhs.data != .tag_of or cmp.rhs.data != .int) return;
+        const base = cmp.lhs.data.tag_of;
+        if (base.data != .local or base.data.local.is_mut or base.ty.data != .union_ or !base.ty.data.union_.choice) return;
+        self.facts.push(self.al(), .{ .local = base.data.local, .variant = cmp.rhs.data.int as u32, .matches = yes == (cmp.op == .eq) }).!;
+    }
+
+    pub fn narrowed(self: *Body, l: *hir.Local, span: ast.Span) ?*hir.Expr {
+        if (self.facts.items.len == 0 or l.ty.data != .union_ or !l.ty.data.union_.choice) return null;
+        var remaining: ?u32 = null;
+        const variants = l.ty.data.union_.variants.items;
+        for (variants, 0..) |_, i| {
+            var possible = true;
+            for (self.facts.items) |f| {
+                if (f.local == l and (f.variant == i) != f.matches) {
+                    possible = false;
+                    break;
+                }
+            }
+            if (!possible) continue;
+            if (remaining != null) return null;
+            remaining = i as u32;
+        }
+        const k = remaining orelse return null;
+        const ty = variants[k].payload;
+        if (ty.data == .void_) return null;
+        return mk(self, ty, span, .{ .payload = .{ .base = local_ref(self, l, span), .variant = k, .checked = false } });
     }
 
     // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型
@@ -595,8 +633,16 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             }
             b.runtime_depth += 1; // 运行时才知道走哪支
             defer b.runtime_depth -= 1;
+            const saved = b.facts.items.len;
+            b.assume_choice(cond, true);
             const then = branch(b, i.then);
+            b.facts.items = b.facts.items[0..saved];
+            b.assume_choice(cond, false);
             const otherwise: ?*hir.Stmt = if (i.otherwise) |o| branch(b, o) else null;
+            if (!diverges(then)) {
+                b.facts.items = b.facts.items[0..saved];
+                if (otherwise != null and diverges(otherwise.?)) b.assume_choice(cond, true);
+            }
             return st(b, n.span, .{ .if_ = .{ .cond = hinted(b, cond, then_hint, else_hint, i.cond.span), .then, .otherwise } });
         },
         .while_loop => |w| return while_loop(b, n, w),
@@ -761,6 +807,15 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     return st(b, n.span, .{ .while_ = s });
 }
 
+// return; 明确选择 void。null 即使同样没有载荷，也必须写 return null。
+pub fn empty_return(b: *Body, ret: *Type, at: ast.Span) ?*hir.Expr {
+    if (ret.data == .error_union and ret.data.error_union.payload.data == .void_) return mk(b, ret, at, .{ .err_wrap_ok = null });
+    if (ret.data == .union_ and ret.data.union_.choice) {
+        if (ret.data.union_.variant_index("void")) |i| return mk(b, ret, at, .{ .union_init = .{ .variant = i as u32, .payload = null } });
+    }
+    return null;
+}
+
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (b.defer_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a defer block");
     if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'comptime {{ … }}' block");
@@ -772,9 +827,7 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     }
     const ret = fn_body_ret(func);
     const v = value orelse {
-        if (ret.data == .error_union and ret.data.error_union.payload.data == .void_) {
-            return st(b, n.span, .{ .return_ = .{ .value = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } });
-        }
+        if (empty_return(b, ret, n.span)) |ok| return st(b, n.span, .{ .return_ = .{ .value = ok } });
         if (ret.data != .void_ and !is_err(ret)) rep(b, "S002", n.span, $"'{func.display}' returns {tname(b, ret)}; 'return' needs a value");
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     };
@@ -1503,6 +1556,22 @@ fn less_range(x: *const SeenRange, y: *const SeenRange) bool {
 
 // switch 当语句（result 为空），或者当值（每个给值的分支把值赋给 result；infer 时 result 的类型由第一个给值的分支定）。
 // 有守卫、按字符串或者元组分支时按顺序展开成一串 if（每个分支的匹配条件 + 守卫，命中的跑完跳出），不然是 LLVM 的 switch
+// 类型分支按实际类型匹配，别名等价，跨模块的同名类型不相等。
+pub fn choice_index(b: *Body, u: *types.UnionInfo, item: *ast.Node) ?usize {
+    if (item.data == .null_lit) {
+        if (u.variant_index("null")) |i| return i;
+        rep(b, "S002", item.span, $"'{u.named.display}' does not include null");
+        return null;
+    }
+    const t = resolve_type(b.ctx(), item);
+    if (is_err(t)) return null;
+    for (u.variants.items, 0..) |v, i| {
+        if (v.name != "null" and v.payload == t) return i;
+    }
+    rep(b, "S002", item.span, $"'{tname(b, t)}' is not an alternative of '{u.named.display}'");
+    return null;
+}
+
 fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, untyped: bool) ?*hir.Stmt {
     const tt = b.tt();
     const w = b.x.c.w;
@@ -1652,19 +1721,23 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             var v: i512 = 0;
             var what: []const u8 = "";
             if (ut) |u| {
-                if (item.data != .enum_lit) {
-                    rep(b, "S002", item.span, $"a union's prong names a variant: '.name'");
-                    continue;
-                }
-                const name = item.data.enum_lit;
-                const i = u.variant_index(name) orelse {
-                    rep(b, "S012", item.span, $"'{u.named.display}' has no variant '{name}'");
-                    continue;
+                const i = if (u.choice) choice_index(b, u, item) orelse continue else blk: {
+                    if (item.data != .enum_lit) {
+                        rep(b, "S002", item.span, $"a union's prong names a variant: '.name'");
+                        continue;
+                    }
+                    const name = item.data.enum_lit;
+                    const found = u.variant_index(name) orelse {
+                        rep(b, "S012", item.span, $"'{u.named.display}' has no variant '{name}'");
+                        continue;
+                    };
+                    member_use(b, .{ .begin = item.span.end - name.len as u32, .end = item.span.end }, sty, name, false);
+                    break :blk found;
                 };
-                member_use(b, .{ .begin = item.span.end - name.len as u32, .end = item.span.end }, sty, name, false);
                 variants.push(b.al(), i as u32).!;
                 v = u.tag.?.data.enum_.members.items[i].value as i512;
-                what = fmt.alloc_print(b.al(), $"'.{name}'").!;
+                const name = u.variants.items[i].name;
+                what = if (u.choice) name else fmt.alloc_print(b.al(), $"'.{name}'").!;
             } else {
                 v = switch_const(b, item, sty) orelse continue;
                 what = if (item.data == .enum_lit) fmt.alloc_print(b.al(), $"'.{item.data.enum_lit}'").! else if (is_bool) (if (v == 0) "false" else "true") else fmt.alloc_print(b.al(), $"{v}").!;
@@ -2036,6 +2109,11 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 ok = false;
                 continue;
             };
+            if (f.operands.len > 1 and r.math and (r.open_left or r.inclusive)) {
+                rep(b, "S002", op.span, $"a range alongside another sequence must be [lo..hi) or [lo..)");
+                ok = false;
+                continue;
+            }
             const lo = ct_value(b, check(b, start, null));
             const hi: ?*hir.Expr = if (r.hi) |h| ct_value(b, check(b, h, null)) else null;
             const a = const_int(lo);

@@ -199,6 +199,7 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
         .builtin_call => |b| return b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed",
         .ident => |name| return is_pascal(name) or c.w.types.builtin(name) != null,
         .field => |f| return is_pascal(f.name),
+        .binary => |op| return op.op == .pipe and (op.lhs.data == .null_lit or looks_like_type(c, op.lhs)) and (op.rhs.data == .null_lit or looks_like_type(c, op.rhs)),
         .if_expr => |i| return i.otherwise != null and looks_like_type(c, i.then) and looks_like_type(c, i.otherwise),
         else => return false,
     }

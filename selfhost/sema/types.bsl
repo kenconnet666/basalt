@@ -118,6 +118,7 @@ pub const EnumInfo = struct {
 };
 
 pub const UnionInfo = struct {
+    choice: bool = false, // 按类型区分的 A | B，每支载荷的类型唯一
     named: Named = .{},
     tag: ?*Type = null, // 标签是一个枚举（union(enum) 时是编译器造的）
     variants: List(UnionVariant) = .{},
@@ -567,6 +568,7 @@ pub const TypeTable = struct {
     functions: HashMap([]const u8, *Type) = .{}, // 键：参数和返回类型的地址连起来
     closures: HashMap(*Type, *Type) = .{},
     tuples: HashMap([]const u8, *Type) = .{},
+    choices: HashMap([]const u8, *Type) = .{},
     anon_structs: HashMap([]const u8, *Type) = .{},
     // 用到时才建的
     struct_field: ?*Type = null,
@@ -985,6 +987,40 @@ pub const TypeTable = struct {
         if (self.per_paste_t) |t| return t;
         self.per_paste_t = self.builtin_struct("(decided by each call of the block)", &.{});
         return self.per_paste_t.?;
+    }
+
+    // 错误集和其他类型一样，null 是没有载荷的独立标签。
+    pub fn choice(self: *TypeTable, elems: []const *Type, nullable: bool) *Type {
+        const k = self.addr_key(elems, if (nullable) self.void_t else null);
+        if (self.choices.get(k)) |t| return t;
+        const t = self.new_union();
+        const u = t.data.union_;
+        u.choice = true;
+        const tag = self.new_enum();
+        const et = tag.data.enum_;
+        const count = elems.len + (if (nullable) 1 else 0);
+        et.tag = self.int_t(if (count <= 256) 8 else if (count <= 65536) 16 else 32, false, false);
+        u.tag = tag;
+        var key: List(u8) = .{};
+        defer key.deinit(self.al());
+        var shown: List(u8) = .{};
+        defer shown.deinit(self.al());
+        var i: usize = 0;
+        while (i < count) : (i += 1) {
+            const absent = i == elems.len;
+            const ty = if (absent) self.void_t else elems[i];
+            const name = if (absent) "null" else type_name(self.al(), ty);
+            const id = if (absent) "null" else type_key(self.al(), ty);
+            if (i > 0) shown.append_slice(self.al(), " | ").!;
+            shown.append_slice(self.al(), name).!;
+            key.append_slice(self.al(), fmt.alloc_print(self.al(), $"{id.len}:{id}").!).!;
+            u.variants.push(self.al(), .{ .name, .payload = ty }).!;
+            et.members.push(self.al(), .{ .name, .value = i as i128 }).!;
+        }
+        u.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"choice({key.items})").!, .display = shown.to_owned_slice(self.al()).! };
+        et.named = .{ .state = .resolved, .name = fmt.alloc_print(self.al(), $"{u.named.name}.Tag").!, .display = fmt.alloc_print(self.al(), $"{u.named.display}.Tag").! };
+        self.choices.put(self.al(), k, t).!;
+        return t;
     }
 
     // 元组：元素的类型一样就是同一个对象；字段名 0、1……
