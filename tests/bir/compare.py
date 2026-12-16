@@ -333,7 +333,7 @@ def check_selfhost(compiler, root):
     selected = re.findall(r"^bir fn basalt_selfhost\.(.*?) -> ", log, re.M)
     for key in ("main.main", "bir.lower.lower", "bir.verify.verify", "codegen.bir.generate", "commands.rewrite.fmt_cmd"):
         require(key in selected, f"selfhost BIR log missing {key}")
-    tests = run(exe, "BIR：")
+    tests = run(exe, "BIR")
     require(re.search(r"^[1-9]\d* passed, 0 failed", tests, re.M), tests[-500:])
     print(f"BIR selfhost: {len(selected)} compiler functions, no fallback, verifier tests passed")
 
@@ -348,7 +348,8 @@ def check_debugger(compiler, root):
               f"--out-dir={root / 'diag'}", f"--cache-dir={root / 'cache'}", "-o", exe)
     for key in ("debuggee_marker", "debuggee_two", "debuggee_three", "debuggee_thread"):
         require(f"bir fn std.diag.debugger.{key} ->" in log, f"debug target {key} fell back")
-    tests = run(exe, "--test-threads=1", "调试器")
+    # Windows 上程序参数受系统代码页影响，直接跑诊断包并核对两个目标测试确实执行。
+    tests = run(exe, "--test-threads=1")
     require("ok   调试器：观察点" in tests and "ok   调试器命令行" in tests, tests[-800:])
     print("BIR release: function and line breakpoints, locals, threads and watchpoints passed")
 
