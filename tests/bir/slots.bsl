@@ -146,6 +146,33 @@ fn view_length(end: usize) usize {
     return data[1..end].len;
 }
 
+// 长度由类型确定，仍需依次计算基址、下标及其边界检查，不能为取长度读取数组内容。
+@inline(.never)
+fn make_row(calls: *usize) Row {
+    calls.* += 1;
+    return .{ 4, 5, 6 };
+}
+
+@inline(.never)
+fn row_length(rows: []const Row, index: usize) usize {
+    return rows[index].len;
+}
+
+@inline(.never)
+fn lengths() usize {
+    const rows = [_]Row{.{ 1, 2, 3 }};
+    var count: usize = 0;
+    const first = rows[next(&count)].len;
+    const second = make_row(&count).len;
+    return count * 100 + first * 10 + second;
+}
+
+@inline(.never)
+fn volatile_length(rows: [*]volatile Row, calls: *usize) usize {
+    return rows[next(calls)].len;
+}
+
+@layout(.packed)
 @layout(.packed)
 const Packet = struct { header: u8, data: [2]u32 };
 
@@ -162,9 +189,15 @@ pub fn main() anyerror!void {
     if (n == 2) {
         _ = in_bounds(3);
     }
-    if (args.list.len == 3) {
+    if (n == 3) {
         _ = view_length(6);
     }
+    var rows = [_]Row{.{ 7, 8, 9 }};
+    if (n == 4) { _ = row_length(&rows, 1); }
+    var calls: usize = 0;
+    if (volatile_length(&rows as [*]volatile Row, &calls) != 3 or calls != 1) return error.volatile_length;
+    const compile_length = comptime lengths();
+    if (compile_length != 233 or lengths() != compile_length or row_length(&rows, 0) != 3) return error.length;
     var packet = Packet{ .header = 42, .data = .{ 5, 6 } };
     volatile_array(&packet, 1);
     if (packet.header != 42 or packet.data[1] != 7) {

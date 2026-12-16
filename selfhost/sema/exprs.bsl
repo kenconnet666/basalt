@@ -1600,6 +1600,17 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
     return member_of(b, base, name, n.span, f.name_span);
 }
 
+// 数组长度只取决于类型。纯粹沿变量取字段、解引用时可以直接折叠，
+// 下标、解包或调用则保留基址求值及其运行时检查。
+fn static_array_base(e: *hir.Expr) bool {
+    return switch (e.data) {
+        .local, .global => true,
+        .field => |f| static_array_base(f.base),
+        .deref => |p| static_array_base(p),
+        else => is_constant(e),
+    };
+}
+
 // v.name（字段、变体的载荷、len、ptr）：经指针的自动解引用；常量的结构体直接折成字段
 pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, name_span: ast.Span) *hir.Expr {
     var base = base0;
@@ -1680,9 +1691,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         .slice, .array => {
             if (name == "len") {
                 index_builtin(b.x.c, b.at(name_span), "len: usize", .field, .{});
-                // 数组的长度、字符串常量的长度编译期就知道；底下要算的（调用）照旧算
-                const no_effect = is_constant(base) or base.data == .local or base.data == .global;
-                if (t.data == .array and no_effect) return mk(b, b.tt().usize_t(), span, .{ .int = t.data.array.len as i512 });
+                if (t.data == .array and static_array_base(base)) return mk(b, b.tt().usize_t(), span, .{ .int = t.data.array.len as i512 });
                 if (base.data == .str) return mk(b, b.tt().usize_t(), span, .{ .int = base.data.str.len as i512 });
                 return mk(b, b.tt().usize_t(), span, .{ .len = base });
             }

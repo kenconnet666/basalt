@@ -391,7 +391,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .addr_of => |p| return .{ .a = place(e, p) },
         .len => |b| {
             if (b.ty.data == .array) {
-                if (!is_place(b)) _ = emit(e, b); // 有副作用的照算
+                _ = place_or_temp(e, b); // 要算出下标和地址，但不能为了取长度读取整个数组。
                 return .{ .a = e.usize_const(b.ty.data.array.len) };
             }
             return .{ .b = null, .a = value(e, b).b };

@@ -503,9 +503,10 @@ const Interp = struct {
             },
             .slice => |s| return self.slice_of(s, e.span),
             .len => |b| {
-                if (b.ty.data == .array) return .{ .int = b.ty.data.array.len as i512 };
                 const v = self.eval(b);
-                if (self.stop() or !self.need(v == .slice, v, e.span)) return .undef;
+                if (self.stop()) return .undef;
+                if (b.ty.data == .array) return .{ .int = b.ty.data.array.len as i512 };
+                if (!self.need(v == .slice, v, e.span)) return .undef;
                 return .{ .int = v.slice.len as i512 };
             },
             .addr_of => |p| {

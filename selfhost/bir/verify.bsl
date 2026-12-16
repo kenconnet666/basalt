@@ -348,6 +348,12 @@ const Check = struct {
                 if (v.ty.data != .void_ or (self.access(s.address, at, true) catch |cause| return cause) != (self.use(s.value, at) catch |cause| return cause)) return error.type;
             },
             .len => |src| if (!ir.is_usize(v.ty) or (self.use(src, at) catch |cause| return cause).data != .slice) return error.type,
+            .array_len => |src| {
+                if (!ir.is_usize(v.ty)) return error.type;
+                const def = self.definition(src, at) catch |cause| return cause;
+                const t = if (def.op == .address) self.access(src, at, false) catch |cause| return cause else self.use(src, at) catch |cause| return cause;
+                if (t.data != .array) return error.type;
+            },
             .ptr => |src| {
                 const t = self.use(src, at) catch |cause| return cause;
                 if (t.data != .slice or v.ty.data != .pointer or !v.ty.data.pointer.many) return error.type;
@@ -991,9 +997,22 @@ test "BIR：栈槽不能充当普通值，嵌套数组不能越过只读和易�
         const ptr = f.put(bb, tt.pointer(t, false, false, false), .{}, .{ .ref = cell });
         const view = f.put(bb, tt.slice(t, false), .{}, .{ .array_view = line });
         const result = f.put(bb, t, .{}, .{ .load = cell });
+        const size = f.put(bb, tt.usize_t(), .{}, .{ .array_len = line });
         f.finish(bb, .{}, .{ .ret = result });
         _ = verify(&f) catch |err| return err;
         const vs = f.values.items;
+        vs[size].op.array_len = elems;
+        _ = verify(&f) catch |err| return err;
+        vs[size].op.array_len = slot;
+        #expect_error(error.operand, verify(&f)) catch |err| return err;
+        vs[size].op.array_len = cell;
+        #expect_error(error.type, verify(&f)) catch |err| return err;
+        vs[size].op.array_len = view;
+        #expect_error(error.type, verify(&f)) catch |err| return err;
+        vs[size].op.array_len = line;
+        vs[size].ty = t;
+        #expect_error(error.type, verify(&f)) catch |err| return err;
+        vs[size].ty = tt.usize_t();
         local.align = 3;
         #expect_error(error.alignment, verify(&f)) catch |err| return err;
         local.align = 32;

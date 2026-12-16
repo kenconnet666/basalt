@@ -621,7 +621,7 @@ def check_slots(compiler, root, release):
             functions = set(re.findall(r"^bir fn slots\.(\w+) ", log, re.M))
             require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
             for token in ("slot total align 64", "slot input param const", "slot offset const",
-                          "slot result, undefined", "array_view ", "address array ", "address slot "):
+                          "slot result, undefined", "array_view ", "address array ", "address slot ", "array_len "):
                 require(token in log, token)
             loop = log.split("bir fn slots.iterations ", 1)[1].split("bir fn ", 1)[0]
             require("slot counter," in loop and "bind sum," in loop and "slot sum," not in loop, loop)
@@ -629,6 +629,8 @@ def check_slots(compiler, root, release):
         require(result == "slots ok\n", result)
         ir = (out / "obj" / mode / "slots.ll").read_text(encoding="utf-8")
         update = re.search(r"^define [^\n]*@slots\.volatile_array\(.*?^\}", ir, re.M | re.S)
+        size = re.search(r"^define [^\n]*@slots\.volatile_length\(.*?^\}", ir, re.M | re.S)
+        require(size and "load volatile" not in size[0] and "llvm.memcpy" not in size[0], size)
         require(update, "missing volatile array operation")
         for op in ("load", "store"):
             require(len(re.findall(rf"{op} volatile i32[^\n]*align 1\b", update[0])) == 1, update[0])
@@ -638,7 +640,8 @@ def check_slots(compiler, root, release):
         require(re.search(r"@llvm\.memset.*%result, i8 -86, i\d+ 4,", ir), "lost debug fill")
         for count, (msg, fragment) in enumerate((
                 ("index 3 is out of bounds for length 3", "return data[i];"),
-                ("slice [1..6] is out of bounds for length 5", "return data[1..end].len;")), 1):
+                ("slice [1..6] is out of bounds for length 5", "return data[1..end].len;"),
+                ("index 1 is out of bounds for length 1", "return rows[index].len;")), 1):
             panic = run(exe, *(["bad"] * count), code=101)
             require(msg in panic and f"slots.bsl:{line(fragment)}\n" in panic, panic)
         stop = run(compiler, "debug", "--exe", exe, "--batch",

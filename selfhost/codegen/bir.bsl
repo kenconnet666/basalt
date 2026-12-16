@@ -330,6 +330,7 @@ const Output = struct {
                 return .{};
             },
             .len => |id| return .{ .a = self.values[id].b },
+            .array_len => |id| return .{ .a = e.usize_const(self.f.values.items[id].ty.data.array.len) },
             .ptr => |id| return .{ .a = self.values[id].a },
             .closure_ctx => |id| return .{ .a = self.values[id].b },
             .int_from_ptr => |id| return .{ .a = e.api.build_ptr_to_int(e.b, self.values[id].a, e.usize_t(), "") },

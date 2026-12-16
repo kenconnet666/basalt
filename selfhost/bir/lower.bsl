@@ -222,7 +222,12 @@ const Builder = struct {
                 if (hir.is_volatile(p.base)) return error.volatile_payload;
                 return self.emit_op(x, .{ .project = .{ .base = self.expr(p.base) catch |cause| return cause, .index = p.variant, .checked = p.checked } });
             },
-            .len => |src| return self.emit_op(x, if (src.ty.data == .slice) .{ .len = self.expr(src) catch |cause| return cause } else return error.length),
+            .len => |src| {
+                if (src.ty.data == .slice) return self.emit_op(x, .{ .len = self.expr(src) catch |cause| return cause });
+                if (src.ty.data != .array) return error.length;
+                const id = if (stored(src)) self.address(src) catch |cause| return cause else self.expr(src) catch |cause| return cause;
+                return self.emit_op(x, .{ .array_len = id });
+            },
             .slice => |s| {
                 const base = if (s.base.ty.data == .array) self.f.put(self.bb, x.ty, s.base.span, .{ .array_view = self.address(s.base) catch |cause| return cause }) else if (ir.element(s.base.ty) != null) self.expr(s.base) catch |cause| return cause else return error.slice;
                 const lo = self.expr(s.lo) catch |cause| return cause;

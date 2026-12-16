@@ -114,6 +114,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .expect => |h| w.print($"expect %{h.cond}, {h.likely}").!,
                 .load => |src| w.print($"load %{src}").!,
                 .len => |src| w.print($"len %{src}").!,
+                .array_len => |src| w.print($"array_len %{src}").!,
                 .ptr => |src| w.print($"ptr %{src}").!,
                 .ptr_cast => |src| w.print($"ptr_cast %{src}").!,
                 .const_cast => |src| w.print($"const_cast %{src}").!,
