@@ -9,6 +9,7 @@
 // #output:   twice(a + 1) - 3 < a = false
 // #output:   s = "hello"
 // #output: 0 passed, 3 failed
+import std.core.str;
 
 fn twice(x: i32) i32 {
     return x * 2;
@@ -29,5 +30,5 @@ test "and 的左边" {
 
 test "不是比较" {
     const s: []const u8 = "hello";
-    #expect(s.starts_with("xy")) catch |err| return err;
+    #expect(str.starts_with(s, "xy")) catch |err| return err;
 }

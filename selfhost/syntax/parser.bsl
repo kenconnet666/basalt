@@ -1759,6 +1759,7 @@ const Parser = struct {
                 }
                 const bargs: []*Node = if (self.cur() == .l_paren) self.args() else &.{};
                 if ((name == "expect" and bargs.len == 1) or name == "expect_error") self.note_assertion();
+                if (self.test_context and name == "expect_snapshot") self.needs.test_snapshots = true;
                 if (name == "where" and self.cur() == .l_brace and !self.newline_before()) {
                     // #where (m) { … } else { … }：向量掩码上的分支，两个块接在实参后面
                     var all: List(*Node) = .{};

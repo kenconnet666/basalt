@@ -50,14 +50,13 @@ fn line_of(text: []const u8, offset: u32) u32 {
     return (text[0..#min(offset as usize, text.len)].count("\n") + 1) as u32;
 }
 
-// 用例里的期望（一行一条，写在第一个 `// #` 后面）和要不要按测试构建查
-fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect), tests: *bool) void {
+// 按行读取用例里的预期诊断。
+fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect)) void {
     var it = text.lines();
     var line: u32 = 0;
     while (it.next()) |l| {
         line += 1;
         const d = directive(l) orelse continue;
-        if (d == "test") tests.* = true;
         if (!d.starts_with("error")) continue;
         var rest = d[5..];
         var code: []const u8 = "";
@@ -71,21 +70,26 @@ fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect), tests: 
     }
 }
 
+// 与 build 的测试模式一致。在加载模块前确定入口和运行器，避免只查测试体却缺少快照或断言所需的声明。
+fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8) bool {
+    p.tests = marked_test(a, path);
+    p.test_runner = p.tests;
+    p.target = load.package_target(a, path) orelse platform.host;
+    return p.load(path);
+}
+
 // basalt dump check <file>：查一个文件（同用例的比法），打出诊断（带附注）
 pub fn dump_check(a: mem.Allocator, path: []const u8) mem.Error!void {
     var p = load.Program.init(a);
-    if (!p.load(path)) {
+    if (!load_case(&p, a, path)) {
         io.println($"failed to load {path}");
         p.deinit();
         return;
     }
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
-    var expects: List(Expect) = .{};
-    var tests = false;
-    parse_expects(al, p.units.items[0].text, &expects, &tests);
     var tt = TypeTable.init(al);
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests } };
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target } };
     w.setup();
     check_world(&w);
     w.adjust_warnings();
@@ -94,7 +98,6 @@ pub fn dump_check(a: mem.Allocator, path: []const u8) mem.Error!void {
         for n in d.notes.items { io.println($"    note {place(&p, n.span)}: {n.message}"); }
     }
     tt.deinit();
-    expects.deinit(al);
     arena.deinit();
     p.deinit();
 }
@@ -108,18 +111,17 @@ fn place(p: *const load.Program, s: Span) []const u8 {
 // 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
 pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!CaseResult {
     var p = load.Program.init(a);
-    p.tests = marked_test(a, path); // 按测试构建装（有模糊测试块时要读进 std.core.diag.fuzz）
-    const target = load.package_target(a, path) orelse platform.host; // 包里写了 "target"（GPU 的模块）照它查，同 build
-    p.target = target;
-    if (!p.load(path)) { const exit_value: mem.Error!CaseResult = .{ .loaded = false, .ok = false, .why = "failed to load" }; p.deinit(); return exit_value; };
+    if (!load_case(&p, a, path)) {
+        p.deinit();
+        return .{ .loaded = false, .ok = false, .why = "failed to load" };
+    }
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     const text = p.units.items[0].text;
     var expects: List(Expect) = .{};
-    var tests = false;
-    parse_expects(al, text, &expects, &tests);
+    parse_expects(al, text, &expects);
     var tt = TypeTable.init(al);
-    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests, .target } };
+    var w = World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .tests = p.tests, .target = p.target } };
     w.setup();
     check_world(&w);
     w.adjust_warnings();
@@ -188,8 +190,7 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!Ca
     const al = arena.allocator();
     const text = io.read_file(io.blocking(), al, path) catch { const exit_value: mem.Error!CaseResult = .{ .loaded = false, .ok = false, .why = "  can't read it\n" }; arena.deinit(); return exit_value; };
     var expects: List(Expect) = .{};
-    var tests = false;
-    parse_expects(al, text, &expects, &tests);
+    parse_expects(al, text, &expects);
     var diags = Diags{ .a = al };
     if (parse) {
         _ = parser.parse(al, text, &diags);
@@ -255,15 +256,23 @@ const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped:
 
 fn run_cases(dir: []const u8, hints: bool) anyerror!Tally {
     const a = testing.allocator();
-    var arena = mem.Arena.init(a);
-    const al = arena.allocator();
+    var listing = mem.Arena.init(a);
+    const entries = io.blocking().read_dir(listing.allocator(), dir) catch |err| { listing.deinit(); return err; };
+    // 目录项要用到整轮结束，源码、语法树和诊断只要活到当前用例打印完。
+    var scratch = mem.Arena.init(a);
+    const al = scratch.allocator();
     var t = Tally{};
-    for e in (io.blocking().read_dir(al, dir) catch |cause| { arena.deinit(); return cause; }) {
+    for e in entries {
+        scratch.reset();
         if (e.name[0] == '_') continue;
         const full = io.path.join(al, dir, e.name).!;
         const path = if (e.is_dir) io.path.join(al, full, "main.bsl").! else if (e.name.ends_with(".bsl")) full else continue;
         if (load.other_platform(al, path)) continue; // // #only: 别的平台
-        const r = check_case(al, path, hints) catch |cause| { arena.deinit(); return cause; };
+        const r = check_case(al, path, hints) catch |cause| {
+            scratch.deinit();
+            listing.deinit();
+            return cause;
+        };
         if (!r.loaded) continue;
         t.cases += 1;
         t.compared += r.compared;
@@ -275,9 +284,9 @@ fn run_cases(dir: []const u8, hints: bool) anyerror!Tally {
         }
     }
     log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared, {t.skipped} skipped; {t.fns} functions checked");
-    const outcome: anyerror!Tally = t;
-    arena.deinit();
-    return outcome;
+    scratch.deinit();
+    listing.deinit();
+    return t;
 }
 
 test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望一条条对得上（一处不跳过）" {
@@ -293,6 +302,18 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     const result = run_checks();
     arena.deinit();
     return result;
+}
+
+test "自举的检查器：按测试模式加载快照和断言，检查回显服务的清理路径" {
+    var arena = mem.Arena.init(testing.allocator());
+    const a = arena.allocator();
+    const root = io.path.join(a, io.path.parent(#src().file), "../../tests/cases/run").!;
+    for file in ([_][]const u8{ "expect_snapshot.bsl", "power_assert.bsl", "net.bsl" }) {
+        const result = check_case(a, io.path.join(a, root, file).!, false) catch |err| { arena.deinit(); return err; };
+        if (!result.ok) log.err($"{file}: {result.why}");
+        #expect(result.loaded and result.ok and result.skipped == 0) catch |err| { arena.deinit(); return err; };
+    }
+    arena.deinit();
 }
 
 @tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow

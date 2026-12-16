@@ -1045,6 +1045,7 @@ pub const Program = struct {
         }
         var half_loaded = !self.soft_f16 or self.std_package < 0;
         var assertions_loaded = !self.hosted_runtime;
+        var snapshots_loaded = self.test_runner;
         var contains_loaded = self.std_package < 0;
         var hash_loaded = self.std_package < 0 or self.target.is_gpu() or self.target.is_bare();
         // 一层层往下读：units 会变长，按下标走
@@ -1065,6 +1066,14 @@ pub const Program = struct {
             if (!self.units.items[i].standalone and !self.packages.items[pkg].implicit and self.disk.items[i].len > 0) self.folder(i as u32);
             const needs = self.units.items[i].module.needs;
             const test_assertions = self.tests and !self.units.items[i].lazy and needs.test_assertions;
+            // check 和 LSP 要检查快照的实际函数签名，但不需要生成测试入口。
+            if (!snapshots_loaded and self.tests and !self.hosted_runtime and !self.units.items[i].lazy and needs.test_snapshots) {
+                if (self.std_module("diag", "runner.bsl") == no_unit) {
+                    self.failure = "can't read std's snapshot support (std.diag.runner)";
+                    return false;
+                }
+                snapshots_loaded = true;
+            }
             if (!assertions_loaded and (test_assertions or needs.assertions)) {
                 assertions_loaded = true;
                 if (self.std_module("diag", "expect.bsl") == no_unit) {
@@ -1859,6 +1868,33 @@ test "普通构建和基准不把测试运行器的导出当成根" {
     mem.free(a, main);
     tmp.deinit();
     return result;
+}
+
+test "快照检查只在活动测试里引入运行器，普通断言和注释不引入" {
+    const a = testing.allocator();
+    var tmp = io.TempDir.create(a, "basalt-check-snapshot") catch |err| return err;
+    const main = tmp.file(a, "main.bsl") catch |err| { tmp.deinit(); return err; };
+    const result = check_snapshot_import(a, main);
+    mem.free(a, main);
+    tmp.deinit();
+    return result;
+}
+
+fn check_snapshot_import(a: mem.Allocator, path: []const u8) anyerror!void {
+    const text = "test \"case\" { #expect_snapshot(42) catch unreachable; }";
+    const regular = "test \"case\" { #expect(true) catch unreachable; } // #expect_snapshot(42)";
+    for mode in [0..3) {
+        io.write_file(io.blocking(), path, if (mode == 1) regular else text) catch |err| return err;
+        var p = Program.init(a);
+        p.tests = mode != 0;
+        const ok = p.load(path) and p.diags.items.len == 0;
+        var runner = false;
+        for u in p.units.items {
+            if (u.prefix == "std.diag.runner") runner = u.requested;
+        }
+        p.deinit();
+        #expect(ok and runner == (mode == 2)) catch |err| return err;
+    }
 }
 
 test "断言运行时只由有效的单参数断言和错误断言引入" {

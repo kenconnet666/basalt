@@ -17,12 +17,15 @@ import std.core.mem;
 import std.thread;
 
 fn serve_one(fs: io.Io, l: io.TcpListener) void {
-    const c = l.accept(fs) catch return;
+    echo(fs, l.accept(fs) catch return);
+}
+
+fn echo(fs: io.Io, c: $Stream) void {
     var buf: [64]u8 = undefined;
     while (true) {
-        const n = c.read(fs, &buf) catch { c.close(fs); return; };
-        if (n == 0) { c.close(fs); return; }; // 对方关了
-        c.write_all(fs, buf[0..n]) catch { c.close(fs); return; };
+        const n = c.read(fs, &buf) catch break;
+        if (n == 0) break;
+        c.write_all(fs, buf[0..n]) catch break;
     }
     c.close(fs);
 }
@@ -128,14 +131,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
 }
 
 fn serve_local(fs: io.Io, l: io.LocalListener) void {
-    const c = l.accept(fs) catch return;
-    var buf: [64]u8 = undefined;
-    while (true) {
-        const n = c.read(fs, &buf) catch { c.close(fs); return; };
-        if (n == 0) { c.close(fs); return; };
-        c.write_all(fs, buf[0..n]) catch { c.close(fs); return; };
-    }
-    c.close(fs);
+    echo(fs, l.accept(fs) catch return);
 }
 
 fn local_client(fs: io.Io, path: []const u8, total: *u32) void {
