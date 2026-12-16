@@ -68,11 +68,13 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 [按值互调](../selfhost/object/abi.bsl) 限自然对齐、只含整数和定长数组等整数类成员的结构。按 [Windows x64 调用约定](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention?view=msvc-170)，1、2、4、8 字节用一个整数位置，其他大小使用调用者提供的副本和隐藏返回指针。按 [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI)，不超过 16 字节的结构分成一到两个八字节块，寄存器不足时整个参数转栈，剩余寄存器留给后续参数。超过 16 字节的参数走栈，返回值用隐藏指针。两端都按实际字节数搬运尾块。
 
-[内部测试入口](../selfhost/object/lower.bsl) 直接读取语义检查过的 [十一个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数或同一文件的强制内联函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
+[内部测试入口](../selfhost/object/lower.bsl) 直接读取语义检查过的 [十二个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数或同一程序中已完成语义检查的强制内联函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
 
 读取内联栈时，`Debugger.stack` 保留实际的寄存器快照，`source_stack` 按最内层在前展开源码帧。CLI、DAP 用源码帧编号选中变量和源码行，仍按实体帧判断是否需要回退返回地址以及能否读取当前寄存器。内联层用 DWARF 的 DIE 偏移或 PDB 模块符号流中的调用点偏移区分。PDB 由 IPI 提供函数名，C13 的内联行表提供初始位置，[CodeView 标注解码](../std/diag/sym/codeview.bsl) 同时用于地址查行和行断点。分离代码段的基址变更还未实现，遇到未知标注时停止解释。LLVM 路径中，只要初始化表达式包含直接、间接或接口调用，接收变量就限定在初始化结束后的词法范围内，防止在被调用者中停下时看到尚未写入的栈槽。
 
-写出内联信息时，同一函数的多个调用点共用定义，按先序分配独立的作用域和帧槽。内联形参从调用方复制，不占实体函数的传参寄存器。DWARF 5 用 `DW_TAG_inlined_subroutine` 指向抽象函数，行表保留最内层位置，调用位置写入 `DW_AT_call_file` 和 `DW_AT_call_line`。CodeView 为每个定义生成函数签名和 `LF_FUNC_ID`，在 `DEBUG_S_INLINEELINES` 给出起始行。每个 `S_INLINESITE` 用相对实体函数入口的标注描述本层行号和直接调用位置，链接器再合入 PDB。参考 LLVM 的 `DwarfCompileUnit.cpp`、`CodeViewDebug.cpp` 和 `MCCodeView.cpp`。自己定的验证范围是单个源文件的连续内联区间，最多嵌套 64 层，拒绝跨文件展开和不支持的语句。
+写出内联信息时，同一函数的多个调用点共用定义，按先序分配独立的作用域和帧槽。内联形参从调用方复制，不占实体函数的传参寄存器。DWARF 5 用 `DW_TAG_inlined_subroutine` 指向抽象函数，行表保留最内层位置，调用位置写入 `DW_AT_call_file` 和 `DW_AT_call_line`。CodeView 为每个定义生成函数签名和 `LF_FUNC_ID`，在 `DEBUG_S_INLINEELINES` 给出起始行。每个 `S_INLINESITE` 用相对实体函数入口的标注描述本层行号和直接调用位置，链接器再合入 PDB。参考 LLVM 的 `DwarfCompileUnit.cpp`、`CodeViewDebug.cpp` 和 `MCCodeView.cpp`。每个对象按首次使用顺序收集源文件，0 号是导出函数所在文件。DWARF 的行表使用当前函数的文件，调用点使用父作用域的文件。CodeView 的内联行表通过校验和子节关联各自的文件名。自己定的范围是连续内联区间，最多嵌套 64 层，未完成检查的函数和不支持的语句拒绝写出。
+
+同一个源文件行在同一映像里可能有多个机器码位置。按行下断点时先找到不早于目标的最近可执行行，再对同一行的不同位置布点。它们共享一个编号、命中计数、忽略次数和条件。继续执行时只越过当前地址，删除时清除整组。多个映像都匹配时沿用主程序优先的查找顺序。
 
 ### 第三阶段　BIR 和增量编译
 

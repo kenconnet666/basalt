@@ -22,7 +22,7 @@ pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
 pub const Lifetime = struct { begin: u64, end: u64 }; // 相对函数入口，左闭右开
 pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
-pub const Inlinee = struct { name: []const u8, line: u32, result_type: u32 };
+pub const Inlinee = struct { file: u32 = 0, name: []const u8, line: u32, result_type: u32 };
 pub const Func = struct { inlinees: []const Inlinee = &.{}, name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
 
 // DW_ATE_*
@@ -334,7 +334,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
             try uleb(&info, a, 20);
             try cstr(&info, a, origin.name);
             try u32le(&info, a, type_at.items[origin.result_type]);
-            try uleb(&info, a, f.file);
+            if (origin.file >= #max(u.files.len, 1)) return error.invalid_range;
+            try uleb(&info, a, origin.file);
             try uleb(&info, a, origin.line);
             try uleb(&info, a, 3); // DW_INL_declared_inlined
         }
@@ -356,17 +357,22 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         try uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
         try b(&info, a, 0x9c);
         var scopes = try Scopes.init(f.blocks, f.size);
+        const scope_files = try mem.alloc(a, u32, f.blocks.len + 1);
+        defer mem.free(a, scope_files);
+        scope_files[0] = f.file;
         for (f.vars) |v| {
             if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) return error.invalid_range;
             while (try scopes.next(v.scope)) |event| {
                 switch (event) {
                     .enter => |block| {
+                        scope_files[scopes.active] = scope_files[block.parent];
                         if (block.site) |site| {
                             if (site.origin >= origins.items.len) return error.invalid_range;
                             try uleb(&info, a, 21);
                             try u32le(&info, a, origins.items[site.origin]);
-                            try uleb(&info, a, f.file);
+                            try uleb(&info, a, scope_files[block.parent]);
                             try uleb(&info, a, site.call_line);
+                            scope_files[scopes.active] = f.inlinees[site.origin].file;
                         } else try uleb(&info, a, 18);
                         try address(&info, a, fixups, .info, f.low + block.begin);
                         try u64le(&info, a, block.end - block.begin);

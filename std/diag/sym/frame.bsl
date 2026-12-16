@@ -45,6 +45,19 @@ pub const Scopes = struct {
         return .{ .blocks };
     }
 
+    // 按递增的指令位置查询最内层词法块。调用前后的 seen 界定本次经过的所有块，
+    // 同地址开始的多层内联也逐一访问。和按变量编号遍历的 next 使用不同实例。
+    pub fn at(self: *Scopes, offset: u64) u32 {
+        while (self.seen < self.blocks.len and self.blocks[self.seen].begin <= offset) {
+            self.seen += 1;
+            self.active = self.seen;
+        }
+        while (self.active != 0 and self.blocks[self.active - 1].end <= offset) {
+            self.active = self.blocks[self.active - 1].parent;
+        }
+        return self.active;
+    }
+
     // 每次只发一个事件。到达变量所属的块时返回 null，末尾传 null 收齐各层的结束记录。
     pub fn next(self: *Scopes, target: ?u32) error{invalid_range}!?Event {
         if (target) |id| {

@@ -161,21 +161,18 @@ fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) Erro
     const owners = try mem.alloc(arena.allocator(), u32, lists.len);
     for (lists) |*list| list.* = arena.list(Line);
     owners[0] = 0;
-    var active: u32 = 0;
-    var seen: u32 = 0;
+    var scopes = Scopes.init(blocks, layout.size()) catch return error.invalid_object;
     for (f.lines) |row| {
         const offset = layout.body_at + row.offset;
-        while (seen < blocks.len and blocks[seen].begin <= offset) {
-            const block = blocks[seen];
-            seen += 1;
+        const before = scopes.seen;
+        const active = scopes.at(offset);
+        for (blocks[before..scopes.seen], before + 1 ..) |block, seen| {
             const parent = owners[block.parent];
             if (block.site) |site| {
                 try lists[parent].push(.{ .offset, .line = site.call_line });
-                owners[seen] = seen;
+                owners[seen] = seen as u32;
             } else owners[seen] = parent;
-            active = seen;
         }
-        while (active != 0 and blocks[active - 1].end <= offset) active = blocks[active - 1].parent;
         try lists[owners[active]].push(.{ .offset, .line = row.line });
     }
     return lists;
@@ -214,7 +211,7 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
         try o.dword(0); // 不带附加文件表
         for (f.inlinees, 0..) |origin, i| {
             try o.dword(table.inline_ids[i]);
-            try o.dword(0); // 主文件在校验和子节中的偏移
+            try o.dword(origin.file * 8); // 每条无校验和的文件记录占八字节
             try o.dword(origin.line);
         }
         try finish(&o, inlinees);
@@ -291,12 +288,19 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     }
     try finish(&o, lines);
     const checksum = try subsection(&o, 0xf4);
-    try o.dword(1); // 字符串表中的源文件名
-    try o.dword(0); // 无校验和
+    var name_at: u32 = 1;
+    for (0 .. f.other_sources.len + 1) |i| {
+        try o.dword(name_at);
+        try o.dword(0); // 无校验和
+        const path = if (i == 0) f.source else f.other_sources[i - 1];
+        if (path.len >= 0xffffffff - name_at) return error.invalid_object;
+        name_at += (path.len as u32) + 1;
+    }
     try finish(&o, checksum);
     const strings = try subsection(&o, 0xf3);
     try o.byte(0);
     try o.z(f.source);
+    for (f.other_sources) |path| try o.z(path);
     try finish(&o, strings);
     return o.data();
 }

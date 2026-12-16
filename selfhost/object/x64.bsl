@@ -9,7 +9,7 @@ import .abi;
 pub const Error = schema.Error;
 pub const Type = schema.Type;
 
-pub const Inlinee = struct { name: []const u8, line: u32, result: Type, params: []const Type };
+pub const Inlinee = struct { file: u32 = 0, name: []const u8, line: u32, result: Type, params: []const Type };
 pub const Call = struct { offset: u32, symbol: u32, stack: u32 = 0, top: u32 = 0 };
 pub const Line = struct { offset: u32, line: u32 };
 // [rbp - slot]。参数按签名顺序排在最前面，起点由保存指令决定。其余位置相对正文，右端不含。
@@ -60,6 +60,7 @@ pub const Frame = struct {
 pub const Function = struct {
     name: []const u8,
     source: []const u8,
+    other_sources: []const []const u8 = &.{}, // 文件 0 是 source，其他文件从 1 开始
     line: u32,
     result: Type = .i32,
     result_local: ?u32 = null, // 聚合从指定的活动帧槽返回；标量按约定留在 rax
@@ -90,7 +91,9 @@ pub const Function = struct {
         for (occupied) |*last| last.* = 0;
         var local_seen = false;
         _ = Scopes.init(self.blocks, self.body.len) catch return error.invalid_object;
+        for (self.other_sources) |path| if (!schema.valid_name(path)) return error.invalid_object;
         for (self.inlinees) |origin| {
+            if (origin.file > self.other_sources.len) return error.invalid_object;
             if (!schema.valid_name(origin.name) or origin.line == 0 or origin.line > 0xffffff or origin.params.len > 16382) return error.invalid_object;
             _ = try origin.result.layout(types);
             for (origin.params) |ty| _ = try ty.layout(types);

@@ -97,3 +97,12 @@ export fn abi_inline(input: u64) u64 {
     const second = leaf(first);
     return second;
 }
+
+import .aggregate_inner;
+
+export fn abi_cross(input: u64) u64 {
+    const same = c_advance(input);
+    const first = aggregate_inner.middle(same);
+    const second = aggregate_inner.leaf(first);
+    return second;
+}

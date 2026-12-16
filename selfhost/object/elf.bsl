@@ -4,6 +4,7 @@ import std.core.mem;
 import std.core.mem.leb128;
 import std.core.collections.{List};
 import std.diag.sym.dwarf_write as dw;
+import std.diag.sym.frame.{Scopes};
 import .x64.{Bytes, Error, Function, Frame, Type};
 
 const Section = struct {
@@ -117,13 +118,24 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
         try vars.push(.{ .name = v.name, .type_index = types.intern(v.ty), .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .scope = v.scope, .live = .{ .begin = live.begin, .end = live.end } });
     }
     var origins = arena.list(dw.Inlinee);
-    for (f.inlinees) |origin| try origins.push(.{ .name = origin.name, .line = origin.line, .result_type = types.intern(origin.result) });
+    for (f.inlinees) |origin| try origins.push(.{ .name = origin.name, .file = origin.file, .line = origin.line, .result_type = types.intern(origin.result) });
     const funcs = [_]dw.Func{.{ .inlinees = origins.items(), .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
     var rows = arena.list(dw.Row);
     try rows.push(.{ .addr = 0, .line = f.line });
-    for (f.lines) |row| try rows.push(.{ .addr = layout.body_at + row.offset, .line = row.line });
+    // 行号属于最内层的内联函数。离开它后，恢复外层的文件而不是继续沿用上一行。
+    const owners = try mem.alloc(a, u32, f.blocks.len + 1);
+    owners[0] = 0;
+    for (f.blocks, 1..) |block, id| owners[id] = if (block.site) |site| f.inlinees[site.origin].file else owners[block.parent];
+    var scopes = Scopes.init(f.blocks, f.body.len) catch return error.invalid_object;
+    for (f.lines) |row| {
+        const active = scopes.at(row.offset);
+        try rows.push(.{ .addr = layout.body_at + row.offset, .file = owners[active], .line = row.line });
+    }
     try rows.push(.{ .addr = layout.size(), .line = 0, .end_sequence = true });
-    const unit = dw.Unit{ .name = f.source, .types = types.data[0..types.len], .funcs = &funcs, .rows = rows.items() };
+    var files = arena.list(dw.File);
+    try files.push(.{ .name = f.source });
+    for (f.other_sources) |path| try files.push(.{ .name = path });
+    const unit = dw.Unit{ .name = f.source, .files = files.items(), .types = types.data[0..types.len], .funcs = &funcs, .rows = rows.items() };
     var refs: List(dw.Fixup) = .{};
     defer refs.deinit(a);
     const sections = dw.encode_relocatable(a, &unit, &refs) catch |err| {

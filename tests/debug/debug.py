@@ -163,10 +163,45 @@ def inline_objects(basalt, tool, generated, control):
               r'frame #2: [^\n]*abi_inline[^\n]*aggregate\.bsl:97\b')
 
 
+def cross_file_objects(basalt, tool, generated, control):
+    """同一源文件行在两处展开。LLVM 调试档把另一个模块单独编译，调用位置和可见变量仍应一致。"""
+    bp = 'b aggregate_inner.bsl:7'
+    commands = [bp, 'c', 'bt', 'locals', 'frame 1', 'locals', 'frame 2', 'locals',
+                'c', 'bt', 'locals', 'frame 1', 'locals', 'breaks', 'delete 1', 'breaks', 'c']
+
+    def run(exe, script):
+        return subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                       input='\n'.join(script) + '\n', encoding='utf-8', errors='replace', timeout=60)
+
+    for label, exe in [('自研', generated), ('LLVM', control)]:
+        out = run(exe, commands)
+        check(label + ' 跨文件断点覆盖两次调用并共享计数', out,
+              r'#0 \S+\.leaf [^\n]*aggregate_inner\.bsl:7 .*?#1 \S+\.middle [^\n]*aggregate_inner\.bsl:13.*?'
+              r'#2 abi_cross [^\n]*aggregate\.bsl:105.*?#0 \S+\.leaf [^\n]*aggregate_inner\.bsl:7.*?'
+              r'#1 abi_cross [^\n]*aggregate\.bsl:106.*hits 2, ignore 0.*no breakpoints.*exited with code 0')
+        assert out.count('breakpoint 1, ') == 2, out
+        assert re.findall(r'local same: u64 = (\d+)', out) == ['7', '5', '3', '16', '3'], out
+        # 在第一个落点停下时删断点，第二个落点也应一起移除。
+        out = run(exe, [bp, 'c', 'p same', 'delete 1', 'c'])
+        assert out.count('breakpoint 1, ') == 1 and 'same: u64 = 7' in out and 'exited with code 0' in out, out
+    for mode in ('cond 1 same == 16', 'ignore 1 1'):
+        out = run(generated, [bp, mode, 'c', 'p same', 'breaks', 'delete 1', 'c'])
+        assert out.count('breakpoint 1, ') == 1 and 'same: u64 = 16' in out and 'hits 2,' in out, out
+    dap(basalt, generated, inlined='cross')
+    if not old_lldb:
+        trace = lldb(tool, generated, 'cross_file_objects', ['b c_cross', 'run', 'bt', 'continue', 'bt'])
+        check('LLDB 跨文件恢复内联函数和两个不同调用行', trace,
+              r'frame #1: [^\n]*\.leaf[^\n]*aggregate_inner\.bsl:7\b.*'
+              r'frame #2: [^\n]*\.middle[^\n]*aggregate_inner\.bsl:13\b.*'
+              r'frame #3: [^\n]*abi_cross[^\n]*aggregate\.bsl:105\b.*'
+              r'frame #1: [^\n]*\.leaf[^\n]*aggregate_inner\.bsl:7\b.*'
+              r'frame #2: [^\n]*abi_cross[^\n]*aggregate\.bsl:106\b')
+
+
 def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
     """自研路径和 LLVM 分别编译同一份源文件，C 同时充当调用方和被调用方。"""
     windows = suffix == '.obj'
-    names = ('small', 'odd', 'triple', 'pressure', 'wide', 'finish', 'large', 'identity', 'pages', 'deep', 'inline')
+    names = ('small', 'odd', 'triple', 'pressure', 'wide', 'finish', 'large', 'identity', 'pages', 'deep', 'inline', 'cross')
     objects = {name: os.path.join(dest, 'abi_' + name + suffix) for name in names}
     for obj in objects.values():
         assert os.path.isfile(obj), obj
@@ -201,11 +236,11 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
     baseline = os.path.join(dest, 'aggregate-llvm')
     subprocess.run([basalt, 'build', 'tests/debug/aggregate.bsl', '--objects=' + baseline],
                    cwd=ROOT, check=True, timeout=90)
-    assert os.listdir(baseline) == ['000.o'], os.listdir(baseline)
+    assert sorted(os.listdir(baseline)) == ['000.o', '001.o'], os.listdir(baseline)
     exe = os.path.join(dest, 'aggregate.exe' if windows else 'aggregate')
     control = os.path.join(dest, 'reference.exe' if windows else 'reference')
     link(exe, objects.values(), 'tests/debug/aggregate.c')
-    link(control, [os.path.join(baseline, '000.o')], 'tests/debug/aggregate.c')
+    link(control, [os.path.join(baseline, f) for f in ('000.o', '001.o')], 'tests/debug/aggregate.c')
     if not windows:
         inspect('llvm-dwarfdump', '--verify', exe)
     output = subprocess.check_output([exe], cwd=ROOT, timeout=15)
@@ -213,6 +248,7 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
     check('聚合参数、寄存器不足、间接返回和独立副本', output.decode('ascii'), r'^aggregate ABI ok\s*$')
 
     inline_objects(basalt, tool, exe, control)
+    cross_file_objects(basalt, tool, exe, control)
 
     commands = ['b aggregate.bsl:30', 'b c_large', 'b aggregate.bsl:51', 'b c_check', 'b aggregate.bsl:75',
                 'c', 'p input.b', 'p changed.b', 'delete 1',
@@ -510,6 +546,28 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None):
             return
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
+        if inlined == 'cross':
+            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'aggregate_inner.bsl')}
+            bp = request('setBreakpoints', source=src, breakpoints=[{'line': 7}])['breakpoints'][0]
+            assert bp['verified'] and bp['line'] == 7, bp
+            request('configurationDone')
+            for lines, values in [([7, 13, 105], ['7', '5', '3']), ([7, 106], ['16', '3'])]:
+                stop = event('stopped')
+                assert stop['hitBreakpointIds'] == [bp['id']], stop
+                tid = stop['threadId']
+                frames = request('stackTrace', threadId=tid, levels=len(lines))['stackFrames']
+                assert [f['line'] for f in frames] == lines, frames
+                assert len({f['instructionPointerReference'] for f in frames}) == 1, frames
+                for f, value in zip(frames, values):
+                    assert f['source']['name'] == ('aggregate.bsl' if f['line'] >= 100 else 'aggregate_inner.bsl'), f
+                    assert request('evaluate', expression='same', frameId=f['id'])['result'] == value
+                request('continue', threadId=tid)
+            assert event('exited')['exitCode'] == 0
+            event('terminated')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   DAP 跨文件内联断点共享编号并恢复调用方文件')
+            return
         if inlined:
             if inlined == 'aggregate':
                 name = 'c_capture'

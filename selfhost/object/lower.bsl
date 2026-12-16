@@ -13,16 +13,31 @@ import .x64;
 
 pub const Error = error{ unsupported, invalid_object, out_of_memory };
 
+const Source = struct { id: u32, lines: LineIndex };
+
 const Context = struct {
     arena: *mem.Arena,
     defs: ArenaList(schema.Definition),
     ids: ArenaMap(*types.Type, u32),
-    lines: *const LineIndex,
+    program: *const load.Program,
+    files: ArenaList([]const u8),
+    sources: ArenaMap(u32, Source),
     blocks: ArenaList(Block),
     origins: ArenaMap(*hir.Function, u32),
     inlinees: ArenaList(x64.Inlinee),
     locals: ArenaList(x64.Local),
     top: u32 = 0,
+
+    // 以实际展开次序建立本对象的文件表，0 号永远是实体函数所在的文件。
+    fn source(self: *Context, unit: u32) Error!Source {
+        if (self.sources.get(unit)) |src| return src;
+        if (unit >= self.program.units.items.len) return error.unsupported;
+        const u = &self.program.units.items[unit];
+        const src = Source{ .id = self.files.len() as u32, .lines = try LineIndex.init(self.arena.allocator(), u.text) };
+        try self.files.push(u.key);
+        try self.sources.put(unit, src);
+        return src;
+    }
 
     fn describe(self: *Context, ty: *types.Type) Error!schema.Type {
         if (ty.distinct_name != null) return error.unsupported;
@@ -84,7 +99,8 @@ const Context = struct {
         const params = try mem.alloc(self.arena.allocator(), schema.Type, sig.params.len);
         for (sig.params, 0..) |ty, i| params[i] = try self.describe(ty);
         const id = self.inlinees.len() as u32;
-        try self.inlinees.push(.{ .name = f.symbol, .line = self.lines.line_of(f.decl.name_span.begin), .params, .result = try self.describe(sig.ret) });
+        const src = try self.source(f.unit);
+        try self.inlinees.push(.{ .name = f.symbol, .file = src.id, .line = src.lines.line_of(f.decl.name_span.begin), .params, .result = try self.describe(sig.ret) });
         try self.origins.put(f, id);
         return id;
     }
@@ -100,10 +116,11 @@ const Context = struct {
         const body = stmts[0..^1];
         if (self.locals.len() + f.params.len + body.len > 65535) return error.unsupported;
         const a = self.arena.allocator();
+        const src = try self.source(f.unit);
         const instance = try mem.create(a, Instance);
         instance.* = .{
             .scope, .base = self.locals.len(), .params = f.params.len, .slots = self.arena.map(*hir.Local, u32),
-            .calls = try mem.alloc(a, CallSite, body.len), .result = 0, .return_line = self.lines.line_of(stmts[^1].span.begin),
+            .calls = try mem.alloc(a, CallSite, body.len), .result = 0, .return_line = src.lines.line_of(stmts[^1].span.begin),
         };
         for (f.params, 0..) |v, i| {
             if (!v.is_param or v.ty != sig.params[i]) return error.unsupported;
@@ -116,7 +133,7 @@ const Context = struct {
             const call = init.data.call;
             const callee = call.callee;
             if (callee.variadic or callee.has_errors or call.tail) return error.unsupported;
-            if (!callee.is_extern and (!callee.inline_always or callee.unit != f.unit)) return error.unsupported;
+            if (!callee.is_extern and !callee.inline_always) return error.unsupported;
             const signature = (callee.ty orelse return error.unsupported).data.function;
             if (signature.ret != init.ty or signature.params.len != call.args.len) return error.unsupported;
             const args = try mem.alloc(a, u32, call.args.len);
@@ -124,7 +141,7 @@ const Context = struct {
                 if (arg.ty != signature.params[j]) return error.unsupported;
                 args[j] = try instance.index(arg);
             }
-            instance.calls[i] = .{ .callee, .line = self.lines.line_of(s.span.begin), .args };
+            instance.calls[i] = .{ .callee, .line = src.lines.line_of(s.span.begin), .args };
             try self.declare(instance, s.data.var_.local);
         }
         instance.result = try instance.index(ret);
@@ -204,13 +221,15 @@ const Generator = struct {
 };
 
 // 借用 HIR 的名字和源文件路径，产物必须在所属 World 释放前写完。
-pub fn lower(arena: *mem.Arena, target: platform.Target, f: *hir.Function, path: []const u8, lines: *const LineIndex) Error!x64.Function {
+pub fn lower(arena: *mem.Arena, target: platform.Target, f: *hir.Function, program: *const load.Program) Error!x64.Function {
     if (target.arch != .x86_64 or (target.os != .windows and target.os != .linux) or !f.is_export) return error.unsupported;
     var ctx = Context{
-        .arena, .lines, .defs = arena.list(schema.Definition), .ids = arena.map(*types.Type, u32),
+        .arena, .program, .files = arena.list([]const u8), .sources = arena.map(u32, Source),
+        .defs = arena.list(schema.Definition), .ids = arena.map(*types.Type, u32),
         .blocks = arena.list(Block), .origins = arena.map(*hir.Function, u32), .inlinees = arena.list(x64.Inlinee),
         .locals = arena.list(x64.Local),
     };
+    const src = try ctx.source(f.unit);
     const root = try ctx.prepare(f, 0, 0);
     const shapes = try schema.resolve(arena, ctx.defs.items());
     try ctx.allocate(shapes);
@@ -223,7 +242,7 @@ pub fn lower(arena: *mem.Arena, target: platform.Target, f: *hir.Function, path:
     const result = gen.locals[root.result];
     if (result.ty != .composite) try result.load_rax(&gen.code);
     return .{
-        .name = f.symbol, .source = path, .line = lines.line_of(f.decl.name_span.begin),
+        .name = f.symbol, .source = ctx.files.items()[0], .other_sources = ctx.files.items()[1..], .line = src.lines.line_of(f.decl.name_span.begin),
         .body = gen.code.data(), .locals = gen.locals, .imports = gen.imports.items(), .calls = gen.calls.items(), .lines = gen.rows.items(),
         .result = result.ty, .result_local = if (result.ty == .composite) root.result else null,
         .types = ctx.defs.items(), .blocks = gen.blocks, .inlinees = ctx.inlinees.items(),
@@ -254,16 +273,15 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
     world.setup();
     checker.check_world(&world);
     try #expect(world.errors == 0);
-    const lines = try LineIndex.init(al, p.units.items[0].text);
     var count: usize = 0;
     for (world.functions.items) |f| {
         if (!f.is_export or f.unit != 0) continue;
         count += 1;
         if (reject) {
-            try #expect_error(error.unsupported, lower(&arena, target, f, path, &lines));
+            try #expect_error(error.unsupported, lower(&arena, target, f, &p));
             continue;
         }
-        const fun = try lower(&arena, target, f, path, &lines);
+        const fun = try lower(&arena, target, f, &p);
         const win = target.os == .windows;
         const bytes = if (win) try coff.encode(al, &fun) else try elf.encode(al, &fun);
         if (dir) |dest| {
@@ -271,7 +289,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
             try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dest}/{fun.name}.{ext}"), bytes);
         }
     }
-    try #expect(count == (if (reject) 5 else 11));
+    try #expect(count == (if (reject) 5 else 12));
 }
 
 test "目标文件写出：从检查后的聚合函数生成双平台对象" {
