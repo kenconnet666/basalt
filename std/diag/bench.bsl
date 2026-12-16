@@ -20,7 +20,7 @@ import std.core.fmt;
 import std.core.json;
 import std.core.collections.{List};
 import std.core.sort;
-import .test_case.{Test, selected};
+import .test_case.{Test, selected, Options};
 import std.diag.test_tags.{TagFilter};
 
 // 一个基准的结果（也是基线文件里的一项）；时间都是一次多少纳秒
@@ -56,8 +56,9 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     defer by_tag.deinit(al);
     var filters: List([]const u8) = .{};
     defer filters.deinit(al);
-    for (1 .. argc as usize) |i| { // 选项以 -- 开头，别的是名字片段
-        const arg = c.span(argv[i]);
+    var options = Options.init(al, argc, argv) catch return 1;
+    defer options.deinit(al);
+    while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg.starts_with("--time=")) {
             budget_s = fmt.parse_f64(arg["--time=".len..]) catch budget_s;
         } else if (arg.starts_with("--bench-dir=")) {

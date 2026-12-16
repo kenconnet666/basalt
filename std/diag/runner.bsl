@@ -22,7 +22,7 @@ import std.io.process;
 import std.core.collections.{List};
 import std.core.sort;
 import std.diag.test_tags.{TagFilter, has};
-import .test_case.{Test, selected};
+import .test_case.{Test, selected, Options};
 import .runtime;
 import .runtime.test_alloc;
 
@@ -338,8 +338,9 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     }
     var filters: List([]const u8) = .{};
     defer filters.deinit(a);
-    for (1 .. argc as usize) |i| { // 选项以 -- 开头，别的是名字片段
-        const arg = c.span(argv[i]);
+    var options = Options.init(a, argc, argv) catch return 1;
+    defer options.deinit(a);
+    while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg == "--format=json") {
             as_json = true;
         } else if (by_tag.arg(a, arg)) { // --tags=…、--slow
