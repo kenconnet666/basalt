@@ -140,11 +140,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             if (!e.opts.checks) return;
             const a = exprs.value(e, x.a).a.?;
             const b = exprs.value(e, x.b).a.?;
-            e.require(e.api.build_i_cmp(e.b, .eq, a, b, ""), || => {
-                const p = e.ptr_t();
-                const f = e.runtime("bs_panic_same_len", e.void_t(), &.{ e.usize_t(), e.usize_t(), p, e.int_t(32) }, true);
-                _ = e.call_rt(f, &.{ a, b, e.file_name(s.span), e.i32_const(e.line(s.span)) });
-            });
+            same_len(e, a, b, s.span);
         },
         .err_trace => |begin| err_trace(e, begin, s.span),
         .yield_ => |y| {
@@ -152,6 +148,14 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             coro.yield_value(e, s, y);
         },
     }
+}
+
+pub fn same_len(e: *Emitter, a: *llvm.Value, b: *llvm.Value, span: Span) void {
+    e.require(e.api.build_i_cmp(e.b, .eq, a, b, ""), || => {
+        const p = e.ptr_t();
+        const f = e.runtime("bs_panic_same_len", e.void_t(), &.{ e.usize_t(), e.usize_t(), p, e.int_t(32) }, true);
+        _ = e.call_rt(f, &.{ a, b, e.file_name(span), e.i32_const(e.line(span)) });
+    });
 }
 
 pub fn err_trace(e: *Emitter, begin: bool, span: Span) void {

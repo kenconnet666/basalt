@@ -26,7 +26,7 @@ pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8) void {
 pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var arena = mem.Arena.init(e.a);
     const a = arena.allocator();
-    const f = lower.lower(a, src, e.w.types) catch |err| {
+    const f = lower.lower(a, src, e.w.types, e.opts.checks) catch |err| {
         fallback(e, src, #error_name(err));
         arena.deinit();
         return false;
@@ -386,6 +386,10 @@ const Output = struct {
                 if (e.cat(t) == .aggregate) return e.load(e.part_addr(t, self.values[id].a.?, 0), v.ty);
                 return .{ .a = self.values[id].a };
             },
+            .same_len => |l| {
+                stmts.same_len(e, self.values[l.first].a.?, self.values[l.other].a.?, v.span);
+                return .{};
+            },
             .trace => |begin| {
                 stmts.err_trace(e, begin, v.span);
                 return .{};
@@ -491,6 +495,8 @@ const Output = struct {
                 const has_else = self.f.blocks.items[sw.otherwise].end != .missing_case;
                 stmts.switch_dispatch(e, self.values[sw.subject].a.?, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
             },
+            .trap => intrinsics.trap(e),
+            .panic => |id| intrinsics.stop(e, self.values[id], false, b.span),
             .panic_error => |id| intrinsics.stop(e, self.values[id], true, b.span),
             .ret_void => _ = e.api.build_ret_void(e.b),
             .ret => |id| {

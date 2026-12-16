@@ -72,8 +72,20 @@ fn boxed(a: mem.Allocator, n: u32) anyerror!u32 {
     return result;
 }
 
+@inline(.never)
+fn optional_eq(a: ?*Pair, b: ?*Pair) bool {
+    return a == b;
+}
+
+@inline(.never)
+fn optional_ne(a: *Pair, b: ?*Pair) bool {
+    return a != b;
+}
+
 pub fn main() anyerror!void {
     var xs = [_]Pair{ .{ .lo = 1, .hi = 2 }, .{ .lo = 3, .hi = 4 }, .{ .lo = 5, .hi = 6 } };
+    if (!optional_eq(null, null) or !optional_eq(&xs[1], &xs[1]) or optional_eq(null, &xs[1])) return error.optional_eq;
+    if (!optional_ne(&xs[0], null) or !optional_ne(&xs[0], &xs[1]) or optional_ne(&xs[1], &xs[1])) return error.optional_ne;
     const raw = erase(&xs[1]);
     if (read_hi(raw) != 4) return error.read;
     write_hi(raw, 42);

@@ -27,6 +27,7 @@ const Builder = struct {
     f: *ir.Function,
     bb: Id,
     types: *const TypeTable,
+    checks: bool,
     cleanups: List(Cleanup) = .{},
     locals: List(Binding) = .{},
     loops: List(Loop) = .{},
@@ -588,10 +589,26 @@ const Builder = struct {
     fn stmt(self: *Builder, s: *hir.Stmt) anyerror!void {
         switch (s.data) {
             .expr => |x| {
-                if (x.data == .intrinsic and x.data.intrinsic.op == .panic_error) {
-                    const message = self.expr(x.data.intrinsic.args[0]) catch |cause| return cause;
-                    self.f.finish(self.bb, x.span, .{ .panic_error = message });
-                } else _ = self.expr(x) catch |cause| return cause;
+                if (x.data == .intrinsic) {
+                    const op = x.data.intrinsic.op;
+                    if (op == .panic or op == .panic_error) {
+                        const message = self.expr(x.data.intrinsic.args[0]) catch |cause| return cause;
+                        self.f.finish(self.bb, x.span, if (op == .panic) .{ .panic = message } else .{ .panic_error = message });
+                        return;
+                    }
+                    if (op == .trap) {
+                        self.f.finish(self.bb, x.span, .trap);
+                        return;
+                    }
+                }
+                _ = self.expr(x) catch |cause| return cause;
+            },
+            .same_len => |x| {
+                // 不检查时不求值额外的长度表达式，和直接生成路径保持相同的副作用。
+                if (!self.checks) return;
+                const first = self.expr(x.a) catch |cause| return cause;
+                const other = self.expr(x.b) catch |cause| return cause;
+                _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .same_len = .{ .first, .other } });
             },
             .err_trace => |begin| _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .trace = begin }),
             .scope_exit => |d| self.cleanups.push(self.f.a, .{ .action = d, .scope = self.f.scope }).!,
@@ -648,11 +665,11 @@ const Builder = struct {
     }
 };
 
-pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable) anyerror!ir.Function {
+pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool) anyerror!ir.Function {
     const sig = src.ty.?.data.function;
     if (!ir.result(sig.ret) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math orelse false };
-    var builder = Builder{ .f = &f, .bb = f.block(), .types };
+    var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks };
     for p in src.params {
         if (!ir.passable(p.ty)) return error.parameter;
         const id = f.put(0, p.ty, p.span, .param);

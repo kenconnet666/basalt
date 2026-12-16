@@ -7,7 +7,7 @@ import ..sema.types.{Type, int_repr, is_string, max_int_bits};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 27;
+pub const cache_version: u32 = 28;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -131,6 +131,7 @@ pub const Op = union(enum) {
     error_code: Id,
     payload: Id,
     trace: bool,
+    same_len: struct { first: Id, other: Id },
     expect: struct { cond: Id, likely: bool },
     binary: Binary,
     unary: Unary,
@@ -156,7 +157,7 @@ pub const Case = struct {
     hint: hir.Hint = .none,
 };
 pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, otherwise_hint: hir.Hint = .none };
-pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, panic_error: Id };
+pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, panic: Id, panic_error: Id, trap };
 
 pub const Block = struct {
     params: List(Id) = .{},
@@ -243,7 +244,7 @@ pub fn switch_key(t: *Type) bool {
 }
 
 pub fn comparable(t: *Type, op: hir.CmpOp) bool {
-    return integer(t) or t.data == .float or ((op == .eq or op == .ne) and (scalar(t) or is_string(t)));
+    return integer(t) or t.data == .float or ((op == .eq or op == .ne) and (scalar(t) or t.is_optional_pointer() or is_string(t)));
 }
 
 pub fn callback(t: *Type) ?*Type {

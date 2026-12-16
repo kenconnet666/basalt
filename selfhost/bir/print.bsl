@@ -115,6 +115,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.write("success").!;
                     if (x) |n| w.print($" %{n}").!;
                 },
+                .same_len => |l| w.print($"same_len %{l.first}, %{l.other}").!,
                 .trace => |begin| w.print($"trace begin={begin}").!,
                 .expect => |h| w.print($"expect %{h.cond}, {h.likely}").!,
                 .hash => |h| {
@@ -210,6 +211,8 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 w.print($"\n    default -> bb{sw.otherwise}").!;
                 if (sw.otherwise_hint != .none) w.print($" {#tag_name(sw.otherwise_hint)}").!;
             },
+            .trap => w.write("  trap").!,
+            .panic => |id| w.print($"  panic %{id}").!,
             .panic_error => |id| w.print($"  panic_error %{id}").!,
             .ret_void => w.write("  ret").!,
             .ret => |id| w.print($"  ret %{id}").!,

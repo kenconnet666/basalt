@@ -511,6 +511,10 @@ pub const Type = struct {
         return false;
     }
 
+    pub fn is_optional_pointer(self: *const Type) bool {
+        return self.data == .optional and self.data.optional.data == .pointer;
+    }
+
     pub fn is_int(self: *const Type) bool {
         return self.data == .int;
     }

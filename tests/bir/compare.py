@@ -338,10 +338,21 @@ def check_flow(compiler, root, release):
         if bir:
             functions = set(re.findall(r"^bir fn flow\.(\w+) ", log, re.M))
             require(functions == expected, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            paired = log.split("bir fn flow.paired ", 1)[1].split("\nbir fn ", 1)[0]
+            require((" = same_len " in paired) == (not release), paired)
+            stop_if = log.split("bir fn flow.stop_if ", 1)[1].split("\nbir fn ", 1)[0]
+            require("  panic %" in stop_if and "  trap " in stop_if, stop_if)
         value = run(exe)
         require(value == "flow ok\n", value)
+        stop_line = next(i for i, text in enumerate(lines, 1) if "#panic(message)" in text)
+        panic = run(exe, "x", "x", code=101)
+        require("explicit panic" in panic and f"flow.bsl:{stop_line}" in panic, panic)
         if release:
+            require(run(exe, "x") == value, "length check survived in release")
             continue
+        loop_line = next(i for i, text in enumerate(lines, 1) if "for x, y in xs, ys" in text)
+        panic = run(exe, "x", code=101)
+        require("different lengths (2 and 3)" in panic and f"flow.bsl:{loop_line}" in panic, panic)
         commands = (f"b one_more\nb flow.bsl:{body}\nb flow.bsl:{after}\nc\nbt\nframe 1\nlocals\ndelete 1\n"
                     "c\nlocals\nc\nlocals\ndelete 2\nc\nlocals\ndelete 3\nc\n")
         stop = run(compiler, "debug", "--exe", exe, "--batch", stdin=commands)

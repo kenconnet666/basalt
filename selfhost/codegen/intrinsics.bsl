@@ -275,8 +275,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             return exit_value;
         },
         .trap => {
-            _ = e.call_intrinsic("llvm.trap", &.{}, &.{});
-            _ = api.build_unreachable(e.b);
+            trap(e);
             e.dead_block();
             return .{};
         },
@@ -296,7 +295,12 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     }
 }
 
-// 显式 .! 在所有构建档都要报告错误，结束当前基本块。
+pub fn trap(e: *Emitter) void {
+    _ = e.call_intrinsic("llvm.trap", &.{}, &.{});
+    _ = e.api.build_unreachable(e.b);
+}
+
+// #panic 和显式 .! 在所有构建档都要报告错误，结束当前基本块。
 pub fn stop(e: *Emitter, message: Val, unwrap: bool, span: Span) void {
     const p = e.ptr_t();
     const f = e.runtime(if (unwrap) "bs_panic_unwrap" else "bs_panic_bytes", e.void_t(), &.{ p, e.usize_t(), p, e.int_t(32) }, true);

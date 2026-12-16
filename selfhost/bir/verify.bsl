@@ -66,7 +66,7 @@ const Check = struct {
             for id, i in b.body.items, [0..) { (self.define(id, bb, i + 1) catch |cause| return cause); }
             switch (b.end) {
                 .open => return error.unterminated,
-                .ret, .ret_void, .panic_error, .missing_case, .unreachable_ => {},
+                .ret, .ret_void, .panic, .panic_error, .trap, .missing_case, .unreachable_ => {},
                 .switch_ => |sw| {
                     for cs in sw.cases { (self.edge(bb, .{ .target = cs.target }) catch |cause| return cause); }
                     self.edge(bb, .{ .target = sw.otherwise }) catch |cause| return cause;
@@ -564,6 +564,11 @@ const Check = struct {
                 if (base.data != .union_ or p.index >= base.data.union_.variants.items.len) return error.variant;
                 if (v.ty.data == .void_ or base.data.union_.variants.items[p.index].payload != v.ty) return error.type;
             },
+            .same_len => |lengths| {
+                const first = self.use(lengths.first, at) catch |cause| return cause;
+                const other = self.use(lengths.other, at) catch |cause| return cause;
+                if (v.ty.data != .void_ or !ir.is_usize(first) or first != other) return error.type;
+            },
             .trace => if (v.ty.data != .void_ or (self.f.ret.data != .error_union and !self.f.ret.has_error_branch())) return error.type,
             .expect => |hint| if (v.ty.data != .bool_ or (self.use(hint.cond, at) catch |cause| return cause) != v.ty) return error.type,
             .unary => |u| {
@@ -746,7 +751,7 @@ const Check = struct {
         switch (b.end) {
             .open => return error.unterminated,
             .switch_ => |sw| (self.dispatch(sw, at) catch |cause| return cause),
-            .unreachable_ => {},
+            .unreachable_, .trap => {},
             .missing_case => {
                 if (self.nodes[bb].pred.items.len == 0) return error.target;
                 for pred in self.nodes[bb].pred.items {
@@ -754,6 +759,7 @@ const Check = struct {
                     if (end != .switch_ or end.switch_.otherwise != bb) return error.target;
                 }
             },
+            .panic => |id| if (!is_string(self.use(id, at) catch |cause| return cause)) return error.type,
             .panic_error => |id| {
                 _ = self.use(id, at) catch |cause| return cause;
                 if (self.f.values.items[id].op != .error_text) return error.type;
@@ -1731,6 +1737,43 @@ test "BIR：位数和指数允许更宽的无符号数，普通运算保持两�
         #expect_error(error.type, verify(&f)) catch |cause| return cause;
         f.values.items[out].op = .{ .unary = .{ .op = .not, .operand = x } };
         #expect_error(error.type, verify(&f)) catch |cause| return cause;
+    };
+    const result = run_checks();
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+test "BIR：循环长度、可选指针比较和终止消息都要检查类型和定义顺序" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    var tt = TypeTable.init(a);
+    const run_checks: Fn() anyerror!void = || => {
+        const size = tt.usize_t();
+        const ptr = tt.optional(tt.pointer(tt.u8_t(), true, false, false));
+        const bytes = tt.slice(tt.u8_t(), true);
+        var f = Function{ .a = arena.allocator(), .name = "guards", .args = &.{ size, ptr, bytes }, .ret = tt.void_t };
+        const bb = f.block();
+        const n = f.put(bb, size, .{}, .param);
+        const p = f.put(bb, ptr, .{}, .param);
+        const message = f.put(bb, bytes, .{}, .param);
+        const guard = f.put(bb, tt.void_t, .{}, .{ .same_len = .{ .first = n, .other = n } });
+        const later = f.put(bb, size, .{}, .{ .len = message });
+        const eq = f.put(bb, tt.bool_t, .{}, .{ .cmp = .{ .op = .eq, .lhs = p, .rhs = p } });
+        f.finish(bb, .{}, .{ .panic = message });
+        _ = verify(&f) catch |cause| return cause;
+        f.values.items[guard].op.same_len.other = p;
+        #expect_error(error.type, verify(&f)) catch |cause| return cause;
+        f.values.items[guard].op.same_len.other = later;
+        #expect_error(error.before_definition, verify(&f)) catch |cause| return cause;
+        f.values.items[guard].op.same_len.other = n;
+        f.values.items[eq].op.cmp.op = .lt;
+        #expect_error(error.type, verify(&f)) catch |cause| return cause;
+        f.values.items[eq].op.cmp.op = .ne;
+        f.finish(bb, .{}, .{ .panic = n });
+        #expect_error(error.type, verify(&f)) catch |cause| return cause;
+        f.finish(bb, .{}, .trap);
+        _ = verify(&f) catch |cause| return cause;
     };
     const result = run_checks();
     tt.deinit();

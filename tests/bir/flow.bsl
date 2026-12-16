@@ -1,5 +1,6 @@
 // 每条路径都用独立结果检查：即使两个生成器犯同一个错误也要失败。
 import std.io;
+import std.core.mem;
 
 @inline(.never)
 fn stepped(end: u32) u32 {
@@ -165,7 +166,31 @@ fn cleanup() u64 {
     return exit_value;
 }
 
+@inline(.never)
+fn paired(xs: []const u32, ys: []const u32) u32 {
+    var sum: u32 = 0;
+    for x, y in xs, ys {
+        sum += x * y;
+    }
+    return sum;
+}
+
+@inline(.never)
+fn stop_if(mode: usize, message: []const u8) void {
+    if (mode == 3) #panic(message);
+    if (mode == 4) #trap();
+}
+
 pub fn main() anyerror!void {
+    const a = mem.c_allocator();
+    var args = io.process.args(a) catch |err| return err;
+    const n = args.list.len;
+    args.deinit(a);
+    stop_if(n, "explicit panic");
+    const left = [_]u32{ 1, 2 };
+    const right = [_]u32{ 4, 5, 6 };
+    // 首个序列较短，关闭长度检查时仍在两个数组的范围内。
+    if (paired(&left, right[0 .. if (n == 2) 3 else 2]) != 14) return error.paired;
     if (stepped(0) != 0 or stepped(2) != 2 or stepped(3) != 23 or stepped(8) != 54) return error.step;
     if (nested(0) != 0 or nested(1) != 102 or nested(2) != 112 or nested(6) != 284) return error.nested;
     if (first(0) != 101 or first(1) != 201 or first(2) != 3) return error.choice;

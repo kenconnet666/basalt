@@ -907,7 +907,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     }
     if (x.ty.data == .vector or y.ty.data == .vector) return vector_compare(b, c, x, y, n.span, bin.op_span); // 得到 bool 向量
     // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
-    const o: ?*Type = if (ptr_optional(x.ty)) x.ty else if (ptr_optional(y.ty)) y.ty else null;
+    const o: ?*Type = if (x.ty.is_optional_pointer()) x.ty else if (y.ty.is_optional_pointer()) y.ty else null;
     if (eq_ne and o != null) {
         const ot = o.?;
         const same_x = x.ty == ot or x.ty == ot.data.optional;
@@ -959,11 +959,6 @@ fn cmp_holds(c: hir.CmpOp, order: i32) bool {
         .gt => order > 0,
         .ge => order >= 0,
     };
-}
-
-// ?*T（可选的指针）
-fn ptr_optional(t: *const Type) bool {
-    return t.data == .optional and t.data.optional.data == .pointer; // ?*T、?[*]T 都是（同 C++）
 }
 
 // if 当值（syntax.md 第 9 节）：要有 else；条件编译期就知道时只查走得到的那支；一支是 null、没有期望的类型时另一支的类型包成可选（同 Zig）
