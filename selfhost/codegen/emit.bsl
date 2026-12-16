@@ -1975,7 +1975,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     defer arena.deinit();
     const al = arena.allocator();
     var blk = io.blocking();
-    const tc = toolchain.find(al, toolchain.compiler_dir(al) orelse return error.not_found) orelse return error.not_found;
+    const tc = toolchain.find(al, toolchain.install_dir(al)) orelse return error.not_found;
     const rt_dir = tc.runtime;
     const src = try fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
     const tmp = try process.temp_dir(al);
@@ -2699,7 +2699,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
         .{ .arch = .i686, .os = .linux },
         .{ .arch = .armv7, .os = .linux },
     };
-    const clang = (toolchain.find(al, toolchain.compiler_dir(al) orelse return) orelse return error.not_found).clang;
+    const clang = (toolchain.find(al, toolchain.install_dir(al)) orelse return error.not_found).clang;
     var bad: usize = 0;
     for (targets) |t| {
         // clang 的：编成 IR，取每个 declare

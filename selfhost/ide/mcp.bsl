@@ -1091,14 +1091,18 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     const a = testing.allocator();
     var tools = try Tools.init(io.blocking(), a);
     defer tools.deinit();
-    // 测试程序自己没有 explain 这些命令：起编译器库旁边的 basalt（basalt test 起的时候有 BASALT_LIB）
+    // 直接启动 build --test 产物时没有 BASALT_LIB。这里只在能定位独立编译器时发送 explain，
+    // 否则 Tools.init 保留的测试程序路径会让子进程再次运行这组测试。
     const lib = try process.env_var(a, "BASALT_LIB");
     defer if (lib) |x| mem.free(a, x);
+    var can_explain = false;
     if (lib) |x| {
-        mem.free(a, tools.exe);
         const name = try fmt.alloc_print(a, $"basalt{io.path.exe_suffix}");
         defer mem.free(a, name);
-        tools.exe = try io.path.sibling(a, x, name); // 归 tools（deinit 放）
+        const compiler = try io.path.sibling(a, x, name);
+        can_explain = compiler != tools.exe and x.len != 0;
+        mem.free(a, tools.exe);
+        tools.exe = compiler; // 归 tools（deinit 放）
     }
 
     var arena = mem.Arena.init(a);
@@ -1118,7 +1122,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"),
-        "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"explain\",\"arguments\":{\"code\":\"S001\"}}}",
+        if (can_explain) "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"explain\",\"arguments\":{\"code\":\"S001\"}}}" else "",
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}"),
         try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}"),
@@ -1126,6 +1130,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var input: List(u8) = .{};
     defer input.deinit(a);
     for (msgs) |m| {
+        if (m.len == 0) continue;
         try input.append_slice(a, m);
         try input.push(a, '\n');
     }
@@ -1154,7 +1159,9 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     try #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:"));
     const syms = mcp.protocol.result_text(got[5].?);
     try #expect(syms.contains("1: const answer") and syms.contains("3: fn main"));
-    if (lib != null) try #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name")); // basalt explain S001 的输出
+    if (can_explain) {
+        try #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name"));
+    } else try #expect(got[6] == null);
     try #expect(mcp.protocol.result_is_error(got[7].?) and mcp.protocol.result_text(got[7].?).contains("no 'missing' on line 4"));
     try #expect(mcp.protocol.result_text(got[8].?).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].?).contains("y: u32"));
     try #expect(mcp.protocol.result_text(got[9].?).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;"));
