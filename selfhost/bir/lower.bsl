@@ -330,7 +330,7 @@ const Builder = struct {
                 if (i.op == .int_from_ptr) return self.emit_op(x, .{ .int_from_ptr = self.expr(i.args[0]) catch |cause| return cause });
                 if (i.op == .ptr_from_int) return self.emit_op(x, .{ .ptr_from_int = self.expr(i.args[0]) catch |cause| return cause });
                 if (i.atomic_op()) |op| {
-                    if (op.arity() != 0 and !ir.passable(i.args[0].ty.data.pointer.elem)) return error.atomic_type;
+                    if (op.arity() != 0 and !ir.atomic_type(i.args[0].ty.data.pointer.elem)) return error.atomic_type;
                     const args = self.arguments(i.args[0..op.arity()]) catch |cause| return cause;
                     return self.emit_op(x, .{ .atomic = .{ .op, .args } });
                 }

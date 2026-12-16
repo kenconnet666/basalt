@@ -557,8 +557,11 @@ def check_wide_division(compiler, root, release):
         out = root / ("bir" if bir else "direct")
         exe = root / (f"division-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
         opts = (["--release"] if release else []) + (["--bir"] if bir else [])
-        run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
-            f"--cache-dir={root / 'cache'}", "-o", exe)
+        log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
+                  f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            for name in ("wide_division.check", "__udivti3", "__umodti3", "__divti3", "__modti3"):
+                require(f"bir fn {name} ->" in log, f"{mode}: missing wide function {name}")
         obj = out / "obj" / mode
         abi = (obj / "std.core.math.soft_int_abi.ll").read_text(encoding="utf-8")
         body = (obj / "std.core.math.soft_int.ll").read_text(encoding="utf-8")
@@ -605,7 +608,6 @@ def check_numeric(compiler, root, release):
 def check_hashing(compiler, root, release):
     source = SOURCE.with_name("hashing.bsl")
     expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
-    expected.remove("fold")  # 独立对照使用尚未接入 BIR 的 u128 乘法。
     expected.update(("Key.hash", "Key.operator=="))
     mode = "release" if release else "debug"
     for bir in (False, True):

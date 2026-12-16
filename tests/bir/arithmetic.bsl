@@ -90,12 +90,38 @@ fn mix(x: i32, y: i32) i32 {
     return m;
 }
 
+@inline(.never)
+fn wide_sum(x: u128, y: u128) ?u128 {
+    return #checked_add(x, y);
+}
+
+@inline(.never)
+fn wide_signed(x: i128, y: i128) i128 {
+    return (x -| y) >> 64;
+}
+
+@inline(.never)
+fn wide_carry(x: u65) u128 {
+    return (x +% 1) as u128;
+}
+
+@inline(.never)
+fn wide_shift(x: i127) i128 {
+    return (x >> 64) as i128;
+}
+
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
     const n = args.list.len as u32;
     args.deinit(a);
     const min: i32 = -2147483648;
+    const top: u128 = 0x80000000000000000000000000000000;
+    const lowest = #bit_cast(i128, top);
+    if (wide_sum(top, top) != null or (wide_sum(top, top - 1) orelse 0) != ~(0 as u128)) return error.carry;
+    if (wide_signed(lowest, 1) != -0x8000000000000000 or wide_signed(-1, lowest) != 0x7fffffffffffffff) return error.high;
+    if (wide_carry(0x1ffffffffffffffff) != 0 or wide_carry(0xffffffffffffffff) != 0x10000000000000000) return error.odd;
+    if (wide_shift(-1) != -1 or wide_shift(-0x40000000000000000000000000000000) != -0x4000000000000000) return error.sign_ext;
     if (power(9, 0) != 1 or power(9, 1) != 9 or cube(-3, 3) != -27) return error.power;
     if (quotient(min, -1) != min or remainder(min, -1) != 0) return error.limit;
     if (quotient(-19, 4) != -4 or remainder(-19, 4) != -3) return error.sign;

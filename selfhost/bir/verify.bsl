@@ -273,7 +273,7 @@ const Check = struct {
         const t = self.use(a.args[0], at) catch |cause| return cause;
         if (t.data != .pointer or t.data.pointer.many) return error.address;
         const elem = t.data.pointer.elem;
-        if (!ir.passable(elem) or !hir.atomic_type(elem)) return error.type;
+        if (!ir.atomic_type(elem)) return error.type;
         if (a.op != .load and t.data.pointer.is_const) return error.read_only;
         for id in a.args[1..] {
             if ((self.use(id, at) catch |cause| return cause) != elem) return error.argument_type;
@@ -1317,6 +1317,40 @@ test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用�
         const dead = f.block();
         f.finish(dead, .{}, .{ .ret = zero });
         #expect_error(error.unreachable_block, verify(&f)) catch |cause| return cause;
+    };
+    const result = run_checks();
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+test "BIR：128 位整数按完整位宽验常量，宽原子和更宽整数仍回退" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    var tt = TypeTable.init(a);
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(!ir.passable(tt.int_t(129, false, false))) catch |cause| return cause;
+        for signed in ([_]bool{ false, true }) {
+            const t = tt.int_t(128, signed, false);
+            const tag = tt.new_enum();
+            tag.data.enum_.tag = t;
+            #expect(ir.passable(t) and !ir.atomic_type(t)) catch |cause| return cause;
+            #expect(ir.passable(tag) and !ir.atomic_type(tag)) catch |cause| return cause;
+            const shift: u9 = if (signed) 127 else 128;
+            const limit = (1 as i512) << shift;
+            const min = if (signed) -limit else 0;
+            var f = Function{ .a = arena.allocator(), .name = "wide", .args = &.{}, .ret = t };
+            const entry = f.block();
+            const lit = f.put(entry, t, .{}, .{ .int = limit - 1 });
+            f.finish(entry, .{}, .{ .ret = lit });
+            _ = verify(&f) catch |cause| return cause;
+            f.values.items[lit].op.int = min;
+            _ = verify(&f) catch |cause| return cause;
+            f.values.items[lit].op.int = limit;
+            #expect_error(error.range, verify(&f)) catch |cause| return cause;
+            f.values.items[lit].op.int = min - 1;
+            #expect_error(error.range, verify(&f)) catch |cause| return cause;
+        }
     };
     const result = run_checks();
     tt.deinit();

@@ -3,15 +3,16 @@ import std.core.mem;
 import std.io;
 
 @inline(.never)
-fn check(record: []const u8) void {
+fn check(record: []const u8) bool {
     const n = mem.read(u128, record.ptr, .little);
     const d = mem.read(u128, record[16..].ptr, .little);
-    if (n / d != mem.read(u128, record[32..].ptr, .little)) #panic("unsigned quotient");
-    if (n % d != mem.read(u128, record[48..].ptr, .little)) #panic("unsigned remainder");
+    if (n / d != mem.read(u128, record[32..].ptr, .little)) return false;
+    if (n % d != mem.read(u128, record[48..].ptr, .little)) return false;
     const sn = #bit_cast(i128, n);
     const sd = #bit_cast(i128, d);
-    if (sn / sd != mem.read(i128, record[64..].ptr, .little)) #panic("signed quotient");
-    if (sn % sd != mem.read(i128, record[80..].ptr, .little)) #panic("signed remainder");
+    if (sn / sd != mem.read(i128, record[64..].ptr, .little)) return false;
+    if (sn % sd != mem.read(i128, record[80..].ptr, .little)) return false;
+    return true;
 }
 
 pub fn main() void {
@@ -21,7 +22,7 @@ pub fn main() void {
     const count = mem.read(u32, row[0..].ptr, .little);
     for _ in [0..count) {
         input.read_exact(&row) catch unreachable;
-        check(&row);
+        if (!check(&row)) #panic("wrong quotient or remainder");
     }
     io.println($"checked {count}");
 }

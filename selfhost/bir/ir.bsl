@@ -3,11 +3,11 @@
 import std.core.mem;
 import std.core.collections.{List};
 import ..sema.hir;
-import ..sema.types.{Type, is_string};
+import ..sema.types.{Type, int_repr, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 25;
+pub const cache_version: u32 = 26;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -204,7 +204,7 @@ pub const Function = struct {
 };
 
 pub fn integer(t: *Type) bool {
-    return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= 64;
+    return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= 128;
 }
 
 // 直接按位转换只接受值位宽和存储位宽都一致的数。带填充的类型仍按内存解释。
@@ -217,6 +217,13 @@ fn bit_width(t: *Type) u32 {
     if (t.data == .float and t.data.float != .f80) return t.data.float.bits();
     if (integer(t) and t.data.int.bits % 8 == 0) return t.data.int.bits;
     return 0;
+}
+
+// 宽整数的普通运算和原子操作分开接入。后者还需要逐目标验证对齐和运行时支持。
+pub fn atomic_type(t: *Type) bool {
+    if (!passable(t) or !hir.atomic_type(t)) return false;
+    if (int_repr(t)) |repr| return repr.data.int.bits <= 64;
+    return true;
 }
 
 pub fn arithmetic(t: *Type) bool {
