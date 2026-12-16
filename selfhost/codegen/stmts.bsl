@@ -5,6 +5,7 @@ if / while（带标签的块是只转一圈的 while）、break / continue / ret
 *//
 
 import std.core.collections.{List};
+import std.core.mem;
 import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{Span};
@@ -369,28 +370,25 @@ fn hint_weight(h: hir.Hint) u32 {
     };
 }
 
-// switch：LLVM 的 switch 指令；区间小的展开成一个个值，大的在默认分支里按顺序比；
-// 没有 else 时穷尽过，默认分支是 unreachable（debug 档先 panic：枚举 / 联合里放了不是成员的值）
-fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
-    const key = exprs.value(e, sw.subject).a.?;
+// HIR 和 BIR 共用相同的分派规则。调用方准备好目标块，这里只写分支，不生成分支体。
+// 小区间展开成常量，大区间仅在常量都没命中时比较上下界。
+pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []const $Case, targets: []const *llvm.BasicBlock, dflt: *llvm.BasicBlock, has_else: bool, fallback_hint: hir.Hint) void {
     const kt = e.api.type_of(key);
-    const it = types.int_repr(sw.subject.ty);
+    const it = types.int_repr(ty);
     const sg = it != null and it.?.data.int.is_signed;
-    const dflt = e.new_block("switch.default");
-    const end = e.new_block("switch.end");
-    const inst = e.api.build_switch(e.b, key, dflt, sw.cases.len as u32);
+    const inst = e.api.build_switch(e.b, key, dflt, cases.len as u32);
     var big: List(BigRange) = .{};
     defer big.deinit(e.a);
     // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
-    var hinted = sw.otherwise_hint != .none;
-    for (sw.cases) |cs| hinted = hinted or cs.hint != .none;
-    var unpredictable = sw.otherwise_hint == .unpredictable;
-    const dflt_w: u32 = if (sw.otherwise != null) hint_weight(sw.otherwise_hint) else 0;
+    var hinted = fallback_hint != .none;
+    for (cases) |cs| hinted = hinted or cs.hint != .none;
+    var unpredictable = fallback_hint == .unpredictable;
+    const dflt_w: u32 = if (has_else) hint_weight(fallback_hint) else 0;
     var weights: List(u32) = .{};
     defer weights.deinit(e.a);
     weights.push(e.a, dflt_w).!;
-    for (sw.cases) |cs| {
-        const bb = e.new_block("switch.case");
+    for (cases, 0..) |cs, i| {
+        const bb = targets[i];
         const w = hint_weight(cs.hint);
         if (cs.hint == .unpredictable) unpredictable = true;
         for (cs.values) |v| {
@@ -402,42 +400,64 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
             weights.push(e.a, w).!;
         }
         for (cs.ranges) |r| {
-            if (r.hi - r.lo >= 64) {
+            // i512 的闭区间可能横跨整个有符号域，差值回绕为负时一定是大区间。
+            const distance = r.hi -% r.lo;
+            if (distance < 0 or distance >= 64) {
                 big.push(e.a, .{ .bb, .r, .hint = cs.hint }).!;
                 continue;
             }
             var v = r.lo;
-            while (v <= r.hi) : (v += 1) {
+            while (true) {
                 e.api.add_case(inst, e.int_const(kt, v), bb);
                 weights.push(e.a, w).!;
+                if (v == r.hi) break;
+                v += 1;
             }
         }
-        e.at_end(bb);
+    }
+    if (hinted) e.branch_weights(inst, weights.items);
+    if (unpredictable) e.mark_unpredictable(inst);
+    if (big.items.len == 0) return;
+    const first = e.new_block("switch.range");
+    e.api.set_successor(inst, 0, first);
+    e.at_end(first);
+    for (big.items, 0..) |x, i| {
+        const lo = e.api.build_i_cmp(e.b, if (sg) .sge else .uge, key, e.int_const(kt, x.r.lo), "");
+        const hi = e.api.build_i_cmp(e.b, if (sg) .sle else .ule, key, e.int_const(kt, x.r.hi), "");
+        const next = if (i + 1 == big.items.len) dflt else e.new_block("switch.range");
+        const br = e.cond_br(e.api.build_and(e.b, lo, hi, ""), x.bb, next);
+        if (hinted) e.branch_weights(br, &.{ hint_weight(x.hint), dflt_w });
+        if (next != dflt) e.at_end(next);
+    }
+}
+
+pub fn missing_case(e: *Emitter, span: Span) void {
+    if (e.opts.checks) e.panic("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", span);
+    _ = e.api.build_unreachable(e.b);
+}
+
+fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
+    const key = exprs.value(e, sw.subject).a.?;
+    const dflt = e.new_block("switch.default");
+    const end = e.new_block("switch.end");
+    const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len).!;
+    defer mem.free(e.a, targets);
+    for (targets) |*bb| bb.* = e.new_block("switch.case");
+    switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
+    for (sw.cases, 0..) |cs, i| {
+        e.at_end(targets[i]);
         if (cs.body) |b| {
             coverage.count_at(e, b, b.span);
             stmt_scoped(e, b);
         }
         if (!e.terminated()) e.br(end);
     }
-    if (hinted) e.branch_weights(inst, weights.items);
-    if (unpredictable) e.mark_unpredictable(inst);
     e.at_end(dflt);
-    for (big.items) |x| {
-        const lo = e.api.build_i_cmp(e.b, if (sg) .sge else .uge, key, e.int_const(kt, x.r.lo), "");
-        const hi = e.api.build_i_cmp(e.b, if (sg) .sle else .ule, key, e.int_const(kt, x.r.hi), "");
-        const next = e.new_block("switch.range");
-        const br = e.cond_br(e.api.build_and(e.b, lo, hi, ""), x.bb, next);
-        if (hinted) e.branch_weights(br, &.{ hint_weight(x.hint), dflt_w });
-        e.at_end(next);
-    }
     if (sw.otherwise) |o| {
         coverage.count_at(e, o, o.span);
         stmt_scoped(e, o);
         if (!e.terminated()) e.br(end);
-    } else {
-        if (e.opts.checks) e.panic("switch got a value it doesn't handle (an enum or union holding a value that isn't one of its members)", span);
-        _ = e.api.build_unreachable(e.b);
-    }
+    } else missing_case(e, span);
     e.at_end(end);
     debug.artificial(e);
 }
