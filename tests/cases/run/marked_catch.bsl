@@ -62,7 +62,7 @@ fn ordinary(fail: bool) ReadError | !ReadError {
     return ReadError.missing;
 }
 
-pub fn main() void {
+pub fn main() void | !AllocError {
     const ok = make(false) catch 0;
     const fallback = make(true) catch 7;
     if (ok != 42 or fallback != 7) #panic("catch fallback");
@@ -84,4 +84,5 @@ pub fn main() void {
     update(true) catch |err| { failed = err == error.missing; };
     if (!failed) #panic("failure");
     if ((ordinary(false) catch ReadError.denied) != ReadError.missing) #panic("ordinary enum");
+    return;
 }

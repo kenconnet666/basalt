@@ -1376,7 +1376,9 @@ fn process(mutex: *sync.Mutex) u32 | ReadError {
 
 ### 10.2 错误返回追踪
 
-Debug 档记录显式返回的错误来源。新联合的 `return error.missing;` 从该行开始记录，`if (r is !ReadError) { return r; }` 追加当前行。成功、空值和直接转交整个联合不增加记录。追踪只在调试时记录路径，不改变返回值或业务协议。见 [运行时测试](../tests/cases/run/error_trace.bsl)。
+Debug 档在首次返回错误时记录起点。直接写 `return load();`、返回之前保存的联合，或在 `catch` 里改成另一种错误时，编译器在实际失败的路径追加当前位置。完整结果只计算一次。成功和 `null` 不追加记录。强制尾调用 `#tail` 不保留当前调用帧。
+
+入口可写 `pub fn main() void | !ServiceError`，也可列出多个错误枚举。成功须明确 `return;`，程序退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。Debug 还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。Release 不记录返回路径。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
 
 旧接口的 `catch |err| return err` 追加转交位置。`main` 返回旧错误、测试报告未处理的旧错误或者 `.!` 解包失败时打印路径。
 

@@ -2314,12 +2314,26 @@ fn widen_choice(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
 
 const CatchParts = struct { failed: *hir.Expr, failure: *hir.Expr, success: *hir.Expr };
 
+// ref 必须是已求值的局部值。catch 和自动追踪按同一组错误标签判断。
+pub fn failure_test(b: *Body, ref: *hir.Expr) *hir.Expr {
+    const tt = b.tt();
+    if (ref.ty.data == .error_union) return mk_at(b, tt.bool_t, ref.span, .{ .err_is_err = ref });
+    if (ref.ty.error_base != null) return mk_at(b, tt.bool_t, ref.span, .{ .bool_ = true });
+    var failed: ?*hir.Expr = null;
+    for (ref.ty.data.union_.variants.items, 0..) |v, i| {
+        if (v.payload.error_base == null) continue;
+        const test = tag_matches(b, ref, i);
+        failed = if (failed) |prev| mk_at(b, tt.bool_t, ref.span, .{ .logical = .{ .is_and = false, .lhs = prev, .rhs = test } }) else test;
+    }
+    return failed.?;
+}
+
 fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
     const tt = b.tt();
     if (ref.ty.data == .error_union) {
         const eu = ref.ty.data.error_union;
         return .{
-            .failed = mk_at(b, tt.bool_t, ref.span, .{ .err_is_err = ref }),
+            .failed = failure_test(b, ref),
             .failure = mk_at(b, eu.set, ref.span, .{ .err_code = ref }),
             .success = mk_at(b, eu.payload, ref.span, if (eu.payload.data == .void_) .undef else .{ .err_value = ref }),
         };
@@ -2331,11 +2345,8 @@ fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
     var ns: usize = 0;
     var ne: usize = 0;
     var nullable = false;
-    var failed: ?*hir.Expr = null;
-    for (variants, 0..) |v, i| {
+    for (variants) |v| {
         if (v.payload.error_base != null) {
-            const test = tag_matches(b, ref, i);
-            failed = if (failed) |prev| mk_at(b, tt.bool_t, ref.span, .{ .logical = .{ .is_and = false, .lhs = prev, .rhs = test } }) else test;
             ne += 1;
         } else if (v.name == "null") {
             nullable = true;
@@ -2358,7 +2369,7 @@ fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
     }
     const failure = if (ne == 1) scratch[ns] else tt.choice(scratch[ns..i], false);
     mem.free(b.al(), scratch);
-    return .{ .failed = failed.?, .failure = select_result(b, ref, failure, true).?, .success = select_result(b, ref, success, false).? };
+    return .{ .failed = failure_test(b, ref), .failure = select_result(b, ref, failure, true).?, .success = select_result(b, ref, success, false).? };
 }
 
 // e catch b / e catch |err| b
@@ -2384,7 +2395,9 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     const exits = c.rhs.data == .return_expr;
     const hint: hir.Hint = if (exits and c.capture != null) .unlikely else branch_hint(b, c.rhs);
     if (payload.data == .void_ or exits or c.rhs.data == .block) {
+        b.catch_depth += 1;
         const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, parts.failure) }) else branch(b, c.rhs);
+        b.catch_depth -= 1;
         if (payload.data != .void_ and !diverges(eb)) {
             rep(b, "S002", c.rhs.span, $"a branch used as a value must provide an expression or leave with return, break or continue");
         }
@@ -2400,7 +2413,9 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     // x catch null、要的是 ?T 的地方：结果是 ?T
     const want_opt = expected != null and expected.?.data == .optional and expected.?.data.optional == payload;
     const to_opt = a.ty.data == .error_union and payload.data != .optional and (c.rhs.data == .null_lit or want_opt);
+    b.catch_depth += 1;
     const bv = check(b, c.rhs, if (to_opt) tt.optional(payload) else payload);
+    b.catch_depth -= 1;
     const res_t = if (to_opt) tt.optional(payload) else peer_slice(b, payload, bv);
     var r = coerce(b, bv, res_t);
     b.pop_scope();

@@ -216,7 +216,18 @@ pub fn check_world(w: *World) void {
     if (w.opts.target.is_gpu()) gpu_live(w);
 }
 
-// 入口模块的 main：pub fn main() void / anyerror!void（测试构建的 main 是生成的，用户的 main 只是一个普通的函数）
+// 入口的成功结果只允许 void，其他分支必须明确标记为错误。
+fn main_result(t: *types.Type) bool {
+    if (!t.has_error_branch()) return false;
+    var success = false;
+    for (t.data.union_.variants.items) |v| {
+        if (v.payload.error_base != null) continue;
+        if (v.name != "void") return false;
+        success = true;
+    }
+    return success;
+}
+
 fn find_main(c: *Checker) void {
     if (c.w.opts.tests) return;
     const s = own_symbol(c, "main") orelse return;
@@ -226,10 +237,11 @@ fn find_main(c: *Checker) void {
     const ok_ret = switch (t.ret.data) {
         .void_, .noreturn, .error_ => true,
         .error_union => |u| u.payload.data == .void_,
+        .union_ => main_result(t.ret),
         else => false,
     };
     if (t.params.len != 0 or !ok_ret) {
-        c.w.add(.error_, "S002", c.at(f.decl.name_span), "main must be 'pub fn main() void' or 'pub fn main() anyerror!void'");
+        c.w.add(.error_, "S002", c.at(f.decl.name_span), "main must be 'pub fn main() void', 'pub fn main() void | !E' or 'pub fn main() anyerror!void'");
         return;
     }
     c.w.main = f;

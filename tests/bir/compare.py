@@ -232,6 +232,22 @@ def check_error_trace(compiler, root, release):
     for name in ("read_item", "forward_item"):
         require(f"bir fn error_trace.{name} ->" in log, name)
     require(run(exe) == "trace ok\n", "error trace")
+    chain = source.with_name("error_chain.bsl")
+    for bir in (False, True):
+        route = "bir" if bir else "direct"
+        dest = root / (f"error-chain-{mode}-{route}" + (".exe" if os.name == "nt" else ""))
+        log = run(compiler, "build", chain, *opts, *(["--bir"] if bir else []),
+                  f"--out-dir={root / route}", f"--cache-dir={root / 'cache'}", "-o", dest)
+        if bir:
+            for name in ("allocate", "load", "dispatch", "main"):
+                require(f"bir fn error_chain.{name} ->" in log, name)
+        output = run(dest, code=1)
+        lines = output.splitlines()
+        require(lines[0] == "error.unavailable", output)
+        frames = [] if release else [(10, "allocate"), (14, "load"), (18, "dispatch"), (23, "main")]
+        require(len(lines) == 1 + len(frames), output)
+        for line, (number, name) in zip(lines[1:], frames):
+            require(line.endswith(f"error_chain.bsl:{number}  {name}"), output)
     print(f"BIR {mode}: marked error origin, forwarding and successful branches agree")
 
 

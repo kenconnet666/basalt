@@ -56,6 +56,7 @@ pub const Body = struct {
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     ct_vars: HashMap(*hir.Local, u32) = .{}, // comptime var：声明时套在几层运行时的循环 / 分支里（更深处改它是错）
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
+    catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
     chain_base: HashMap(*ast.Node, *hir.Expr) = .{}, // a?.b 的链里已经取出来的值（键是 ?. 那一环的字段节点）
@@ -869,7 +870,7 @@ fn c_plain(t0: *Type) bool {
     return t.is_int() and (t.data.int.bits == 32 or t.data.int.bits == 64);
 }
 
-// 仅为已知的错误出口记位置。直接转交整个联合时沿用下层的记录，不检查标签，也不重复求值。
+// 常量错误开启新路径。错误处理分支中的重新映射沿用被处理错误的来源。
 fn trace_origin(v: *hir.Expr) ?bool {
     if (v.data == .err_wrap_err) {
         var code = v.data.err_wrap_err;
@@ -890,10 +891,23 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     check_escape(b, v, span, null);
     if (trace_origin(v)) |begin| {
         const blk = new_block(b, span);
-        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = begin })).!;
+        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = begin and b.catch_depth == 0 })).!;
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = v } })).!;
         return st(b, span, .{ .block = blk });
     }
+    // 直接转交调用或已保存的结果时，先求值，再检查实际标签。成功和 null 都不记录。
+    if (!b.x.c.w.opts.release and v.data != .err_wrap_ok and v.data != .union_init and v.data != .undef and
+        (v.ty.data == .error_union or v.ty.has_error_branch())) {
+            const blk = new_block(b, span);
+            const saved = hidden_local(b, "__returned", v.ty, span);
+            blk.stmts.push(b.al(), var_stmt(b, span, saved, v)).!;
+            const ref = local_ref(b, saved, span);
+            const append = st(b, span, .{ .err_trace = false });
+            const failed = failure_test(b, ref);
+            blk.stmts.push(b.al(), st(b, span, .{ .if_ = .{ .cond = failed, .then = append, .otherwise = null } })).!;
+            blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = ref } })).!;
+            return st(b, span, .{ .block = blk });
+        }
     return st(b, span, .{ .return_ = .{ .value = v } });
 }
 

@@ -27,6 +27,7 @@ import ..sema.hir;
 import ..sema.types;
 import ..sema.checker.{World, Span};
 import .llvm;
+import .exprs;
 import .stmts;
 import .cabi;
 import .debug;
@@ -931,23 +932,59 @@ pub const Emitter = struct {
             _ = self.call_rt(init, &.{ api.get_param(f, 0), api.get_param(f, 1) });
         }
         const info = self.declare(main);
-        const r = api.build_call2(self.b, info.ty, info.func, null, 0, "");
-        if (main.ty.?.data.function.ret.data != .error_union) {
-            _ = api.build_ret(self.b, self.i32_const(0));
+        const ret = main.ty.?.data.function.ret;
+        if (ret.data == .union_) {
+            self.call_result_main(main, info, ret);
         } else {
-            const bad = self.new_block("error");
-            const ok = self.new_block("ok");
-            _ = self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
-            self.at_end(ok);
+            const r = api.build_call2(self.b, info.ty, info.func, null, 0, "");
+            if (ret.data == .error_union) {
+                const bad = self.new_block("error");
+                const ok = self.new_block("ok");
+                _ = self.cond_br(api.build_i_cmp(self.b, .ne, r, api.const_int(self.int_t(16), 0, 0), ""), bad, ok);
+                self.at_end(bad);
+                self.report_main_error(r, self.error_names());
+                self.at_end(ok);
+            }
             _ = api.build_ret(self.b, self.i32_const(0));
-            self.at_end(bad);
-            const report = self.runtime("bs_report_error", i32_t, &.{ self.int_t(16), self.ptr_t() }, false);
-            self.zext_param(report.func, 0);
-            const code = self.call_rt(report, &.{ r, self.error_names() });
-            self.zext_arg(code, 0);
-            _ = api.build_ret(self.b, code);
         }
         self.func = null;
+    }
+    fn report_main_error(self: *Emitter, code: *llvm.Value, names: *llvm.Value) void {
+        const report = self.runtime("bs_report_error", self.int_t(32), &.{ self.int_t(16), self.ptr_t() }, false);
+        self.zext_param(report.func, 0);
+        const status = self.call_rt(report, &.{ code, names });
+        self.zext_arg(status, 0);
+        _ = self.api.build_ret(self.b, status);
+    }
+
+    // void | !E 的 main 照普通联合走 sret。只读选中的错误枚举，用实际成员名报告，
+    // 不把枚举底数或联合标签当成全局错误编号。和旧入口共用打印路径及退出码。
+    fn call_result_main(self: *Emitter, main: *hir.Function, info: *FnInfo, ret: *Type) void {
+        const api = self.api;
+        const slot = api.build_alloca(self.b, self.mem_type(ret), "result");
+        api.set_alignment(slot, self.align_of(ret));
+        var args = [_]?*llvm.Value{slot};
+        const call = api.build_call2(self.b, info.ty, info.func, &args, 1, "");
+        self.param_attrs(call, true, main, true, info.first);
+        const tag = exprs.union_tag(self, ret, slot).a.?;
+        const ok = self.new_block("ok");
+        const variants = ret.data.union_.variants.items;
+        const sw = api.build_switch(self.b, tag, ok, variants.len as u32 - 1);
+        for (variants, 0..) |v, i| {
+            if (v.payload.error_base == null) continue;
+            const bad = self.new_block("error");
+            api.add_case(sw, self.int_const(api.type_of(tag), i as i128), bad);
+            self.at_end(bad);
+            const addr = exprs.variant_addr(self, ret, slot, i as u32, false, .{});
+            const name = exprs.enum_name(self, v.payload, self.load(addr, v.payload).a.?).a.?;
+            const names = api.build_alloca(self.b, api.array_type2(self.ptr_t(), 2), "error.names");
+            var offset = [_]?*llvm.Value{self.i32_const(1)};
+            const pos = api.build_in_bounds_gep2(self.b, self.ptr_t(), names, &offset, 1, "");
+            _ = api.build_store(self.b, name, pos);
+            self.report_main_error(api.const_int(self.int_t(16), 1, 0), names);
+        }
+        self.at_end(ok);
+        _ = api.build_ret(self.b, self.i32_const(0));
     }
 
     // 裸机：外设中断那段向量表（syntax.md 第 19.3 节）——根包 "interrupts" 按编号排的名字，每格是那个处理函数（@interrupt(.名字) 导出的；
