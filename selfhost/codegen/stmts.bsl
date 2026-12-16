@@ -321,6 +321,10 @@ fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
         coro.final(e);
         return;
     }
+    return_value(e, rt, v);
+}
+
+pub fn return_value(e: *Emitter, rt: *types.Type, v: Val) void {
     switch (e.cat(rt)) {
         .scalar => _ = e.api.build_ret(e.b, v.a),
         .pair => {

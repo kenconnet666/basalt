@@ -878,9 +878,13 @@ fn compare(e: *Emitter, c: hir.Compare) *llvm.Value {
         };
         return e.fp(api.build_f_cmp(e.b, p, a, d, ""));
     }
+    return int_compare(e, c.op, t, a, d);
+}
+
+pub fn int_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *llvm.Value) *llvm.Value {
     const it = types.int_repr(t);
     const sg = it != null and it.?.data.int.is_signed;
-    const p: llvm.IntPredicate = switch (c.op) {
+    const p: llvm.IntPredicate = switch (op) {
         .eq => .eq,
         .ne => .ne,
         .lt => if (sg) .slt else .ult,
@@ -888,7 +892,7 @@ fn compare(e: *Emitter, c: hir.Compare) *llvm.Value {
         .gt => if (sg) .sgt else .ugt,
         .ge => if (sg) .sge else .uge,
     };
-    return api.build_i_cmp(e.b, p, a, d, "");
+    return e.api.build_i_cmp(e.b, p, a, d, "");
 }
 
 // []const u8 的 == / !=：长度一样再按字节比（memcmp）

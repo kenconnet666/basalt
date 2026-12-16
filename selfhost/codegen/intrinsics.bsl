@@ -37,8 +37,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
                 .checked_sub => if (sg) "llvm.ssub.with.overflow" else "llvm.usub.with.overflow",
                 else => if (sg) "llvm.smul.with.overflow" else "llvm.umul.with.overflow",
             };
-            const r = e.call_intrinsic(name, &.{api.type_of(a0)}, &.{ a0, v[1].a });
-            return optional(e, x.ty, api.build_extract_value(e.b, r, 0, ""), api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""));
+            return checked_result(e, x.ty, name, a0.?, v[1].a.?);
         },
         .mul_fix, .div_fix, .mul_fix_sat => { // 定点：向下取整（同 LLVM 在 x86-64 上的展开）；debug 档用两倍宽的整数查溢出、除以 0
             const ty = api.type_of(a0);
@@ -319,6 +318,12 @@ fn signed_int(t: *Type) bool {
 // 一个参数、按参数类型重载的 LLVM 内建
 fn unary(e: *Emitter, name: []const u8, a: *llvm.Value) Val {
     return .{ .a = e.fp(e.call_intrinsic(name, &.{e.api.type_of(a)}, &.{a})) };
+}
+
+pub fn checked_result(e: *Emitter, ty: *Type, name: []const u8, lhs: *llvm.Value, rhs: *llvm.Value) Val {
+    const api = e.api;
+    const r = e.call_intrinsic(name, &.{api.type_of(lhs)}, &.{ lhs, rhs });
+    return optional(e, ty, api.build_extract_value(e.b, r, 0, ""), api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""));
 }
 
 // ?T 的值：成对的就是（值, 有没有）；放在内存里的写进一格临时的（值写第 0 个字段、有没有写第 1 个）
