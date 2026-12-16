@@ -162,20 +162,22 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
                 _ = e.call_rt(f, &.{ a, b, e.file_name(s.span), e.i32_const(e.line(s.span)) });
             }
         },
-        .err_trace => |begin| {
-            // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)
-            if (!e.opts.checks) return;
-            const p = e.ptr_t();
-            const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
-            e.zext_param(f.func, 0);
-            const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(s.span), e.i32_const(e.line(s.span)), e.string_global(e.cur.?.display) });
-            e.zext_arg(call, 0);
-        },
+        .err_trace => |begin| err_trace(e, begin, s.span),
         .yield_ => |y| {
             coverage.exit(e); // 后面的只在被恢复时跑
             coro.yield_value(e, s, y);
         },
     }
+}
+
+pub fn err_trace(e: *Emitter, begin: bool, span: Span) void {
+    // 错误返回追踪（debug 档）：bs_err_trace(begin, 文件, 行, 函数名)
+    if (!e.opts.checks) return;
+    const p = e.ptr_t();
+    const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
+    e.zext_param(f.func, 0);
+    const call = e.call_rt(f, &.{ e.bool_const(begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.?.display) });
+    e.zext_arg(call, 0);
 }
 
 fn while_stmt(e: *Emitter, w: *hir.While) void {

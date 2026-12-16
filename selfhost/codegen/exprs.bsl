@@ -166,7 +166,7 @@ fn gep2(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: u64, j: u64) *llvm.Val
     return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 2, "");
 }
 
-fn gep1(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: *llvm.Value) *llvm.Value {
+pub fn gep1(e: *Emitter, t: *llvm.Type, base: *llvm.Value, i: *llvm.Value) *llvm.Value {
     var idx = [_]?*llvm.Value{i};
     return e.api.build_in_bounds_gep2(e.b, t, base, &idx, 1, "");
 }
@@ -307,6 +307,17 @@ pub fn poison(e: *Emitter, t: *Type) Val {
     }
 }
 
+// ?*T 用空指针，其他可寄存器传递的可选值用第二个分量标记存在性。
+pub fn optional_value(e: *Emitter, v: Val, checked: bool, span: Span) Val {
+    if (checked and e.opts.checks) {
+        const present = v.b orelse e.api.build_is_not_null(e.b, v.a, "");
+        e.require(present) {
+            e.panic(if (v.b == null) "unwrapped a null pointer ('.?')" else "unwrapped an empty optional ('.?')", span);
+        }
+    }
+    return .{ .a = v.a };
+}
+
 // 标量 / 成对的值
 pub fn value(e: *Emitter, x: *hir.Expr) Val {
     switch (x.data) {
@@ -363,27 +374,8 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             }
         },
         .opt_value => |o| {
-            switch (e.cat(o.opt.ty)) {
-                .scalar => {
-                    const p = value(e, o.opt).a.?;
-                    if (o.checked and e.opts.checks) {
-                        e.require(e.api.build_is_not_null(e.b, p, "")) {
-                            e.panic("unwrapped a null pointer ('.?')", x.span);
-                        }
-                    }
-                    return .{ .a = p };
-                },
-                .pair => {
-                    const v = value(e, o.opt);
-                    if (o.checked and e.opts.checks) {
-                        e.require(v.b.?) {
-                            e.panic("unwrapped an empty optional ('.?')", x.span);
-                        }
-                    }
-                    return .{ .a = v.a };
-                },
-                else => return e.load_as(place(e, x), x.ty, hir.is_volatile(x)),
-            }
+            if (e.cat(o.opt.ty) == .aggregate) return e.load_as(place(e, x), x.ty, hir.is_volatile(x));
+            return optional_value(e, value(e, o.opt), o.checked, x.span);
         },
         .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
         .current_error => return .{ .a = e.cur_err },
@@ -609,12 +601,16 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
     }
     const lo = value(e, s.lo).a.?;
     const hi = if (s.hi) |h| value(e, h).a.? else len.?;
+    return slice_value(e, elem, ptr, len, lo, hi, x.span);
+}
+
+pub fn slice_value(e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.Value, lo: *llvm.Value, hi: *llvm.Value, span: Span) Val {
     if (e.opts.checks) {
         const ok = if (len) |n| e.api.build_and(e.b, e.api.build_i_cmp(e.b, .ule, lo, hi, ""), e.api.build_i_cmp(e.b, .ule, hi, n, ""), "") else e.api.build_i_cmp(e.b, .ule, lo, hi, "");
         e.require(ok) {
             const u = e.usize_t();
             const f = e.runtime("bs_panic_slice", e.void_t(), &.{ u, u, u, e.ptr_t(), e.int_t(32) }, true);
-            _ = e.call_rt(f, &.{ lo, hi, len orelse hi, e.file_name(x.span), e.i32_const(e.line(x.span)) });
+            _ = e.call_rt(f, &.{ lo, hi, len orelse hi, e.file_name(span), e.i32_const(e.line(span)) });
         }
     }
     return .{ .a = gep1(e, elem, ptr, lo), .b = e.api.build_nuw_sub(e.b, hi, lo, "") };
@@ -923,6 +919,32 @@ fn str_equal(e: *Emitter, c: hir.Compare) *llvm.Value {
     return if (c.op == .eq) r else e.api.build_not(e.b, r, "");
 }
 
+pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, checked: bool, span: Span) Val {
+    const api = e.api;
+    const fi = types.int_repr(from).?.data.int;
+    const ti = types.int_repr(to).?.data.int;
+    const xv = v.a.?;
+    const r = if (ti.bits < fi.bits) api.build_trunc(e.b, xv, tt, "") else if (ti.bits > fi.bits) (if (fi.is_signed) api.build_s_ext(e.b, xv, tt, "") else api.build_z_ext(e.b, xv, tt, "")) else xv;
+    if (checked and e.opts.checks) {
+        // 装不装得下：截断的看截完再扩回来是不是原值；同宽或变宽、符号变了的看是不是负数
+        var ok: ?*llvm.Value = null;
+        if (ti.bits < fi.bits) {
+            const back = if (ti.is_signed) api.build_s_ext(e.b, r, api.type_of(xv), "") else api.build_z_ext(e.b, r, api.type_of(xv), "");
+            ok = api.build_i_cmp(e.b, .eq, back, xv, "");
+        } else if (fi.is_signed and !ti.is_signed) {
+            ok = api.build_i_cmp(e.b, .sge, xv, api.const_null(api.type_of(xv)), "");
+        } else if (!fi.is_signed and ti.is_signed and ti.bits == fi.bits) {
+            ok = api.build_i_cmp(e.b, .sge, xv, api.const_null(api.type_of(xv)), "");
+        }
+        if (ok) |o| {
+            e.require(o) {
+                e.panic("integer cast doesn't fit", span);
+            }
+        }
+    }
+    return .{ .a = r };
+}
+
 fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
     const v = value(e, c.value);
     const from = types.scalar_of(c.value.ty); // 向量按分量的类型转（转换指令逐个分量）
@@ -930,30 +952,7 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
     const tt = e.value_type(x.ty);
     const api = e.api;
     switch (c.kind) {
-        .int_resize => {
-            const fi = types.int_repr(from).?.data.int;
-            const ti = types.int_repr(to).?.data.int;
-            const xv = v.a.?;
-            const r = if (ti.bits < fi.bits) api.build_trunc(e.b, xv, tt, "") else if (ti.bits > fi.bits) (if (fi.is_signed) api.build_s_ext(e.b, xv, tt, "") else api.build_z_ext(e.b, xv, tt, "")) else xv;
-            if (c.checked and e.opts.checks) {
-                // 装不装得下：截断的看截完再扩回来是不是原值；同宽或变宽、符号变了的看是不是负数
-                var ok: ?*llvm.Value = null;
-                if (ti.bits < fi.bits) {
-                    const back = if (ti.is_signed) api.build_s_ext(e.b, r, api.type_of(xv), "") else api.build_z_ext(e.b, r, api.type_of(xv), "");
-                    ok = api.build_i_cmp(e.b, .eq, back, xv, "");
-                } else if (fi.is_signed and !ti.is_signed) {
-                    ok = api.build_i_cmp(e.b, .sge, xv, api.const_null(api.type_of(xv)), "");
-                } else if (!fi.is_signed and ti.is_signed and ti.bits == fi.bits) {
-                    ok = api.build_i_cmp(e.b, .sge, xv, api.const_null(api.type_of(xv)), "");
-                }
-                if (ok) |o| {
-                    e.require(o) {
-                        e.panic("integer cast doesn't fit", x.span);
-                    }
-                }
-            }
-            return .{ .a = r };
-        },
+        .int_resize => return resize(e, v, from, to, tt, c.checked, x.span),
         .int_to_float => return .{ .a = if (from.data.int.is_signed) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") },
         // 越界饱和、NaN 变 0（syntax.md 第 2.1 节；就是 llvm.fptosi.sat）。GPU 的模块里自己展开：SPIR-V 的后端把 .sat 出成带
         // SaturatedConversion 的转换，那是 OpenCL（Kernel）才有的
