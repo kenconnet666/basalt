@@ -1,0 +1,5 @@
+{
+  "name": "bir_calls",
+  "deps": { "mathx": { "path": "../../cases/run/_deps/mathx" } },
+  "c": { "sources": ["callback.c"] }
+}

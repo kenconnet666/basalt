@@ -21,10 +21,44 @@ const Builder = struct {
     f: *ir.Function,
     bb: Id,
     locals: List(Binding) = .{},
+    calls: usize = 0,
 
     fn find(self: *Builder, l: *hir.Local) !*Binding {
         for (self.locals.items) |*b| if (b.local == l) return b;
         return error.local;
+    }
+
+    fn arguments(self: *Builder, args: []*hir.Expr) ![]Id {
+        const ids = mem.alloc(self.f.a, Id, args.len).!;
+        for (args, 0..) |x, i| ids[i] = try self.expr(x);
+        self.calls += 1;
+        return ids;
+    }
+
+    fn edge(self: *Builder, target: Id, value: Id) ir.Edge {
+        return .{ .target, .args = mem.dupe(self.f.a, Id, &.{value}).! };
+    }
+
+    // 省去的一侧直接把条件值传给合流块，只有实际走到另一侧时才求值。
+    fn choose(self: *Builder, x: *hir.Expr, test: *hir.Expr, yes: ?*hir.Expr, no: ?*hir.Expr) !Id {
+        if (!ir.scalar(x.ty)) return error.condition_type;
+        const cond = try self.expr(test);
+        const join = self.f.block();
+        const left: ir.Edge = if (yes != null) .{ .target = self.f.block() } else self.edge(join, cond);
+        const right: ir.Edge = if (no != null) .{ .target = self.f.block() } else self.edge(join, cond);
+        self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = left, .no = right } });
+        if (yes) |y| {
+            self.bb = left.target;
+            const value = try self.expr(y);
+            self.f.finish(self.bb, y.span, .{ .jump = self.edge(join, value) });
+        }
+        if (no) |n| {
+            self.bb = right.target;
+            const value = try self.expr(n);
+            self.f.finish(self.bb, n.span, .{ .jump = self.edge(join, value) });
+        }
+        self.bb = join;
+        return self.f.put(join, x.ty, x.span, .param);
     }
 
     fn expr(self: *Builder, x: *hir.Expr) !Id {
@@ -33,6 +67,25 @@ const Builder = struct {
             .local => |l| return (try self.find(l)).id,
             .int => |n| .{ .int = n },
             .bool_ => |b| .{ .bool_ = b },
+            .logical => |l| return self.choose(x, l.lhs, if (l.is_and) l.rhs else null, if (l.is_and) null else l.rhs),
+            .if_expr => |c| return self.choose(x, c.cond, c.then, c.otherwise),
+            .unary => |u| if (u.op == .not) .{ .invert = try self.expr(u.operand) } else return error.unary,
+            .fn_ref => |f| blk: {
+                if (f.variadic or ir.callback(x.ty) == null or ir.callback(x.ty).? != f.ty.?) return error.callback;
+                break :blk .{ .fn_ref = f };
+            },
+            .call => |c| blk: {
+                const sig = c.callee.ty.?;
+                if (c.tail or c.callee.variadic or !ir.callable(sig)) return error.call;
+                break :blk .{ .call = .{ .target = .{ .direct = c.callee }, .sig, .args = try self.arguments(c.args) } };
+            },
+            .call_value => |c| blk: {
+                if (c.tail or c.closure or !ir.callable(c.lowered)) return error.callback;
+                const sig = ir.callback(c.callee.ty) orelse return error.callback;
+                if (c.lowered != sig) return error.callback;
+                const id = try self.expr(c.callee);
+                break :blk .{ .call = .{ .target = .{ .indirect = id }, .sig, .args = try self.arguments(c.args) } };
+            },
             .binary => |b| .{ .add = .{ .op = try addition(b.op), .lhs = try self.expr(b.lhs), .rhs = try self.expr(b.rhs) } },
             .compare => |c| blk: {
                 if (!ir.integer(c.lhs.ty)) return error.comparison;
@@ -47,8 +100,8 @@ const Builder = struct {
         return self.f.put(self.bb, x.ty, x.span, op);
     }
 
-    fn bind(self: *Builder, b: *Binding, id: Id, initial: bool, span: Span) void {
-        b.id = self.f.put(self.bb, b.local.ty, span, .{ .bind = .{ .local = b.local, .value = id, .initial } });
+    fn bind(self: *Builder, b: *Binding, id: Id, initial: bool, calls: bool, span: Span) void {
+        b.id = self.f.put(self.bb, b.local.ty, span, .{ .bind = .{ .local = b.local, .value = id, .initial, .calls } });
     }
 
     fn open(self: *Builder) bool {
@@ -114,7 +167,7 @@ const Builder = struct {
         const cond = try self.expr(w.cond.?);
         const body = self.f.block();
         const exit = self.f.block();
-        self.f.finish(head, w.cond.?.span, .{ .branch = .{ .cond, .yes = .{ .target = body }, .no = .{ .target = exit } } });
+        self.f.finish(self.bb, w.cond.?.span, .{ .branch = .{ .cond, .yes = .{ .target = body }, .no = .{ .target = exit } } });
         self.bb = body;
         try self.stmt(w.body orelse return error.loop, false);
         if (self.open()) {
@@ -148,21 +201,22 @@ const Builder = struct {
             .while_ => |w| try self.loop(w, s.span),
             .var_ => |v| {
                 if (!outer or !ir.scalar(v.local.ty) or v.local.align != 0) return error.local;
+                const before = self.calls;
                 const id = try self.expr(v.init orelse return error.undefined_local);
                 var b = Binding{ .local = v.local, .id };
-                self.bind(&b, id, true, s.span);
+                self.bind(&b, id, true, self.calls != before, s.span);
                 self.locals.push(self.f.a, b).!;
             },
             .assign => |x| {
                 if (x.lhs.data != .local) return error.place;
                 const b = try self.find(x.lhs.data.local);
-                self.bind(b, try self.expr(x.rhs), false, s.span);
+                self.bind(b, try self.expr(x.rhs), false, false, s.span);
             },
             .compound_assign => |x| {
                 if (x.lhs.data != .local) return error.place;
                 const b = try self.find(x.lhs.data.local);
                 const sum = ir.Sum{ .op = try addition(x.op), .lhs = b.id, .rhs = try self.expr(x.rhs) };
-                self.bind(b, self.f.put(self.bb, b.local.ty, s.span, .{ .add = sum }), false, s.span);
+                self.bind(b, self.f.put(self.bb, b.local.ty, s.span, .{ .add = sum }), false, false, s.span);
             },
             else => return error.statement,
         }
@@ -171,7 +225,7 @@ const Builder = struct {
 
 pub fn lower(a: mem.Allocator, src: *hir.Function) !ir.Function {
     const sig = src.ty.?.data.function;
-    if (!ir.result(sig.ret) or src.is_export or src.naked or src.variadic or src.captured.len != 0 or src.yields != null or src.promise != null) return error.signature;
+    if (!ir.result(sig.ret) or src.naked or src.variadic or src.captured.len != 0 or src.yields != null or src.promise != null) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret };
     var builder = Builder{ .f = &f, .bb = f.block() };
     for (src.params) |p| {

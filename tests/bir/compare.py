@@ -95,8 +95,47 @@ def check(compiler, root, release):
     return diagnostic
 
 
+def check_calls(compiler, root, release):
+    source = SOURCE.parent / "calls" / "main.bsl"
+    mode = "release" if release else "debug"
+    opts = ["--release"] if release else []
+    results = []
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"calls-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        cmd = [compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe]
+        if bir:
+            cmd.append("--bir")
+        log = run(*cmd)
+        if bir:
+            for name in ("narrow", "across", "roundtrip", "logic", "choose", "loop",
+                         "plus(i8)", "plus(u32)", "plus(i32)"):
+                require(f"bir fn bir_calls.main.{name} ->" in log, name)
+            for token in ("bir fn bir_apply -> i8", "call %0(", "fn_ref bir_calls.main.narrow",
+                          "call through_c(", "call mathx.uses_geo(", "bir fn mathx.value ->",
+                          "bir fn mathx.uses_geo ->", "call geo.area(", "llvm fn geo.area (operation)"):
+                require(token in log, token)
+            # 各模块的日志由主线程按固定次序汇总，不能被其他模块插到半行中间。
+            require(log == run(*cmd, "--jobs=1"), "parallel and serial BIR output differs")
+        results.append(run(exe))
+        if not release:
+            lines = source.read_text(encoding="utf-8").splitlines()
+            call = next(i for i, line in enumerate(lines, 1) if "return op(" in line)
+            stop = run(compiler, "debug", "--exe", exe, "--batch",
+                       stdin=f"b uses_geo\nb main.bsl:{call}\nc\nbt\nframe 1\nlocals\nc\nbt\nlocals\nc\n")
+            for token in ("mathx.uses_geo", "bir_calls.main.across", "param x: u32 = 23",
+                          "bir_apply", "through_c", "bir_calls.main.roundtrip",
+                          "param a: i8 = -68", "param b: i8 = 23", "exited with code 0"):
+                require(token in stop, stop)
+            require("local base:" not in stop, stop)
+    require(results == ["calls 42 -91\n"] * 2, results)
+    print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="basalt-bir-") as tmp:
         debug = check(sys.argv[1], Path(tmp), False)
         release = check(sys.argv[1], Path(tmp), True)
         require(debug == release, "BIR changed with optimization level")
+        for optimized in (False, True):
+            check_calls(sys.argv[1], Path(tmp), optimized)

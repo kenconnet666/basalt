@@ -56,7 +56,7 @@ pub const Options = struct {
     hints: bool = false, // 弱警告也打出来
     json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
-    bir: bool = false, // 入口模块按函数试走 BIR，打印分流及验证后的指令
+    bir: bool = false, // 按函数试走 BIR，打印分流及验证后的指令
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
@@ -459,6 +459,7 @@ const Builder = struct {
         };
         api.dispose_target_machine(probe);
         var work = Work{ .a = self.a, .l, .w = &self.w, .opts, .cpu = self.cpu, .thin = self.thin, .fuzz_target = self.fuzz_target, .cov = &self.cov, .pgo = self.pgo, .obj_dir = self.obj_dir, .cache = self.cache, .remarks = if (opts.remarks) &self.remarks else null, .tr = self.tr };
+        defer for (work.bir_logs) |*log| log.deinit(work.a);
         if (!compile_all(&work, &self.objs, al)) return false;
         prune_cache(al, self.cache.dir);
         if (opts.release and self.w.vectorize_required.items.len != 0 and !vector_check(&work, al)) return false;
@@ -802,6 +803,7 @@ const Work = struct {
     next: u32 = 0,
     failed: bool = false,
     results: []?[]const u8 = &.{}, // 每个模块的目标文件（从 a 分配）
+    bir_logs: []List(u8) = &.{},
 };
 
 fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
@@ -810,6 +812,10 @@ fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
     const results = mem.alloc(al, ?[]const u8, n).!;
     for (results) |*r| r.* = null;
     work.results = results;
+    if (work.opts.bir) {
+        work.bir_logs = mem.alloc(al, List(u8), n).!;
+        for (work.bir_logs) |*log| log.* = .{};
+    }
     const want = if (work.opts.dump_ir) 1 else if (work.opts.jobs != 0) work.opts.jobs as usize else #min(thread.cpu_count(), 16); // dump：按模块的先后打
     const count = #max(1, #min(want, n));
     var threads: List(thread.Thread(void)) = .{};
@@ -823,6 +829,7 @@ fn compile_all(work: *Work, objs: *List([]const u8), al: mem.Allocator) bool {
     defer for (results) |r| {
         if (r) |x| mem.free(a, x);
     };
+    for (work.bir_logs) |*log| io.print(log.items);
     if (#atomic_load(&work.failed, .acquire)) return false;
     for (results) |r| {
         if (r.?.len != 0) objs.push(al, mem.dupe(al, u8, r.?).!).!; // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
@@ -875,7 +882,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = opts.bir and unit == 0, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
@@ -891,7 +898,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.pgo_gen) work.l.ext.pgo_generate(m, work.pgo.raw);
     if (c.span(work.pgo.data).len != 0) work.l.ext.pgo_use(m, work.pgo.data);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
-    const fresh = (opts.bir and unit == 0) or opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
+    const fresh = opts.bir or opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
     if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算
@@ -1062,6 +1069,8 @@ fn vector_check(work: *const Work, al: mem.Allocator) bool {
     vw.thin = false;
     vw.remarks = &rs;
     vw.remarks_only = true;
+    // 额外的向量化检查复用同一生成路径，诊断只输出主构建的一份。
+    for (vw.bir_logs) |*log| log.clear();
     vw.opts.on_module = null;
     vw.opts.emit_llvm = false;
     const api = &work.l.api;

@@ -195,10 +195,15 @@ fn fn_span(e: *Emitter, f: *hir.Function) Span {
 // 描述接收结果的变量，防止在被调函数里停下时读到调用者尚未写入的帧槽。
 pub fn initialized(e: *Emitter, l: *hir.Local, slot: *llvm.Value, before: usize) void {
     const d = e.dbg orelse return;
+    initialized_after(e, l, slot, before != d.call_count);
+}
+
+pub fn initialized_after(e: *Emitter, l: *hir.Local, slot: *llvm.Value, called: bool) void {
+    const d = e.dbg orelse return;
     const sc = d.scope orelse return;
     if (l.hidden or l.name == "_" or e.terminated()) return;
     // 协程的挂起点按词法范围筛选帧变量，哪怕初始化没有调用也要排除后面才声明的量。
-    if ((before != d.call_count or (e.coro != null and e.opts.checks)) and l.span.unit < e.w.prog.units.items.len) {
+    if ((called or (e.coro != null and e.opts.checks)) and l.span.unit < e.w.prog.units.items.len) {
         d.scope = e.api.di_builder_create_lexical_block(d.di, scope_for(e, sc, l.span.unit), file(e, l.span.unit), e.line(l.span), col(e, l.span));
     }
     variable(e, l, slot, 0);

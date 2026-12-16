@@ -147,6 +147,29 @@ const Check = struct {
                 if (x >= top or x < (if (t.is_signed) -top else 0)) return error.range;
             },
             .bool_ => if (v.ty.data != .bool_) return error.type,
+            .invert => |id0| {
+                if (v.ty.data != .bool_ or try self.use(id0, at) != v.ty) return error.type;
+            },
+            .fn_ref => |f| {
+                const sig = ir.callback(v.ty) orelse return error.callback;
+                if (f.variadic or f.ty == null or f.ty.? != sig) return error.callback;
+            },
+            .call => |c| {
+                if (!ir.callable(c.sig)) return error.signature;
+                switch (c.target) {
+                    .direct => |f| if (f.ty == null or f.ty.? != c.sig or f.variadic) return error.signature,
+                    .indirect => |ptr| {
+                        const sig = ir.callback(try self.use(ptr, at)) orelse return error.callback;
+                        if (sig != c.sig) return error.signature;
+                    },
+                }
+                const ft = c.sig.data.function;
+                if (v.ty != ft.ret) return error.return_type;
+                if (c.args.len != ft.params.len) return error.arity;
+                for (c.args, 0..) |arg, i| {
+                    if (try self.use(arg, at) != ft.params[i]) return error.argument_type;
+                }
+            },
             .bind => |b| {
                 if (try self.use(b.value, at) != v.ty or b.local.ty != v.ty) return error.type;
             },
@@ -278,4 +301,42 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
     try #expect_error(error.signature, verify(&f));
     f.blocks.items[entry].body.push(f.a, sum).!;
     try #expect_error(error.definition, verify(&f));
+}
+
+test "BIR：回调的函数指针和实参都要受定义支配，签名、个数、符号和返回值必须相符" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const t = tt.int_t(8, true, false);
+    const u = tt.int_t(8, false, false);
+    const sig = tt.function(&.{t}, t);
+    const ptr = tt.pointer(sig, false, false, false);
+    var f = Function{ .a = arena.allocator(), .name = "apply", .args = &.{ ptr, t, u }, .ret = t };
+    const entry = f.block();
+    const cb = f.put(entry, ptr, .{}, .param);
+    const arg = f.put(entry, t, .{}, .param);
+    const other = f.put(entry, u, .{}, .param);
+    const id = f.put(entry, t, .{}, .{ .call = .{ .target = .{ .indirect = cb }, .sig, .args = &.{arg} } });
+    f.finish(entry, .{}, .{ .ret = id });
+    _ = try verify(&f);
+    const call = &f.values.items[id].op.call;
+    call.args = &.{};
+    try #expect_error(error.arity, verify(&f));
+    call.args = &.{other};
+    try #expect_error(error.argument_type, verify(&f));
+    call.args = &.{id};
+    try #expect_error(error.before_definition, verify(&f));
+    call.args = &.{arg};
+    call.target.indirect = id;
+    try #expect_error(error.before_definition, verify(&f));
+    call.target.indirect = arg;
+    try #expect_error(error.callback, verify(&f));
+    call.target.indirect = cb;
+    call.sig = tt.function(&.{u}, t);
+    try #expect_error(error.signature, verify(&f));
+    call.sig = sig;
+    f.values.items[id].ty = u;
+    try #expect_error(error.return_type, verify(&f));
 }

@@ -7,16 +7,22 @@ import ..sema.types.{Type};
 import ..sema.checker.{Span};
 
 pub const Id = usize;
+// 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
+pub const Target = union(enum) { direct: *hir.Function, indirect: Id };
+pub const Call = struct { target: Target, sig: *Type, args: []const Id };
 pub const Add = enum { plain, wrap, sat, checked };
 pub const Sum = struct { op: Add, lhs: Id, rhs: Id };
 pub const Compare = struct { op: hir.CmpOp, lhs: Id, rhs: Id };
 // 记录源变量的位置变化，供调试器使用。计算仍只读 SSA 值。
-pub const Bind = struct { local: *hir.Local, value: Id, initial: bool };
+pub const Bind = struct { local: *hir.Local, value: Id, initial: bool, calls: bool = false };
 pub const Op = union(enum) {
     param,
     int: i512,
     bool_: bool,
     add: Sum,
+    invert: Id,
+    fn_ref: *hir.Function,
+    call: Call,
     cmp: Compare,
     bind: Bind,
 };
@@ -61,11 +67,22 @@ pub const Function = struct {
 };
 
 pub fn integer(t: *Type) bool {
-    return t.data == .int and t.data.int.bits > 0 and t.data.int.bits <= 64;
+    return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= 64;
+}
+
+pub fn callback(t: *Type) ?*Type {
+    if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .function) return t.data.pointer.elem;
+    return null;
+}
+
+pub fn callable(sig: *Type) bool {
+    if (sig.data != .function or !scalar(sig.data.function.ret)) return false;
+    for (sig.data.function.params) |p| if (!scalar(p)) return false;
+    return true;
 }
 
 pub fn scalar(t: *Type) bool {
-    return integer(t) or t.data == .bool_;
+    return integer(t) or t.data == .bool_ or callback(t) != null;
 }
 
 pub fn result(t: *Type) bool {

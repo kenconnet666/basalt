@@ -2,7 +2,8 @@
 // 先建全部块参数，再按支配顺序生成指令。循环回边只补 incoming。
 import std.core.mem;
 import std.core.fmt;
-import std.io;
+import std.core.io;
+import .cabi;
 import ..sema.hir;
 import ..bir.ir;
 import ..bir.lower;
@@ -15,8 +16,9 @@ import .exprs;
 import .intrinsics;
 import .stmts;
 
-pub fn fallback(src: *hir.Function, reason: []const u8) void {
-    io.println($"llvm fn {src.symbol} ({reason})");
+pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8) void {
+    var w = io.ListWriter{ .list = e.opts.bir.?, .a = e.a };
+    w.writer().print($"llvm fn {src.symbol} ({reason})\n").!;
 }
 
 pub fn generate(e: *Emitter, src: *hir.Function) bool {
@@ -24,14 +26,15 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     defer arena.deinit();
     const a = arena.allocator();
     const f = lower.lower(a, src) catch |err| {
-        fallback(src, #error_name(err));
+        fallback(e, src, #error_name(err));
         return false;
     };
     const order = verify.verify(&f) catch |err| {
         e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}: {#error_name(err)}").!);
         return true;
     };
-    print.dump(&f);
+    var w = io.ListWriter{ .list = e.opts.bir.?, .a = e.a };
+    print.dump(w.writer(), &f);
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len).!, .values = mem.alloc(a, Val, f.values.items.len).! };
     out.blocks[0] = e.api.get_insert_block(e.b).?;
     for (src.params, 0..) |p, i| {
@@ -54,6 +57,30 @@ const Output = struct {
     blocks: []*llvm.BasicBlock,
     values: []Val,
 
+    fn call(self: *Output, c: ir.Call) Val {
+        const e = self.e;
+        if (e.dbg) |d| d.call_count += 1;
+        const ft = c.sig.data.function;
+        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len).!;
+        for (c.args, 0..) |id, i| args[i] = self.values[id].a;
+        switch (c.target) {
+            .direct => |f| {
+                const info = e.declare(f).*;
+                if (info.c) |l| return cabi.c_call(e, l, ft, info.func, .{ .scalars = args }, null);
+                const result = exprs.call_ready(e, info.ty, info.func, ft.ret, args, null, null);
+                e.param_attrs(e.last_call.?, true, ft, false, info.first);
+                return result;
+            },
+            .indirect => |id| {
+                const ptr = self.values[id].a.?;
+                if (cabi.lower(e, c.sig, false)) |l| return cabi.c_call(e, l, ft, ptr, .{ .scalars = args }, null);
+                var sret = false;
+                const ty = e.lower_fn(ft, &sret, null);
+                return exprs.call_ready(e, ty, ptr, ft.ret, args, null, null);
+            },
+        }
+    }
+
     fn instruction(self: *Output, v: *const ir.Value) Val {
         const e = self.e;
         debug.at(e, v.span);
@@ -61,6 +88,9 @@ const Output = struct {
             .param => unreachable,
             .int => |x| return .{ .a = e.int_const(e.value_type(v.ty), x) },
             .bool_ => |x| return .{ .a = e.bool_const(x) },
+            .invert => |id| return .{ .a = e.api.build_not(e.b, self.values[id].a, "") },
+            .fn_ref => |f| return .{ .a = cabi.c_fn_ptr(e, f, ir.callback(v.ty).?) },
+            .call => |c| return self.call(c),
             .add => |s| {
                 const lhs = self.values[s.lhs].a.?;
                 const rhs = self.values[s.rhs].a.?;
@@ -86,7 +116,7 @@ const Output = struct {
                     e.store(slot, v.ty, value);
                     if (d.initial) {
                         e.locals.put(e.a, d.local, slot).!;
-                        debug.variable(e, d.local, slot, 0);
+                        debug.initialized_after(e, d.local, slot, d.calls);
                     }
                 }
                 return value;

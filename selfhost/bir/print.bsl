@@ -1,54 +1,67 @@
 // 仅供逐函数诊断。固定按构造顺序输出，不打印地址、文件路径或临时目录。
 // 源位置是原文的字节偏移，保留给对照工具。
-import std.io;
+import std.core.io;
 import ..sema.types;
 import .ir;
 
-fn edge(e: ir.Edge) void {
-    io.print($"bb{e.target}(");
+fn edge(w: io.Writer, e: ir.Edge) void {
+    w.print($"bb{e.target}(").!;
     for (e.args, 0..) |id, i| {
-        if (i != 0) io.print(", ");
-        io.print($"%{id}");
+        if (i != 0) w.write(", ").!;
+        w.print($"%{id}").!;
     }
-    io.print(")");
+    w.write(")").!;
 }
 
-pub fn dump(f: *const ir.Function) void {
-    io.println($"bir fn {f.name} -> {types.type_name(f.a, f.ret)}");
+pub fn dump(w: io.Writer, f: *const ir.Function) void {
+    w.print($"bir fn {f.name} -> {types.type_name(f.a, f.ret)}\n").!;
     for (f.blocks.items, 0..) |*b, bb| {
-        io.print($"bb{bb}(");
+        w.print($"bb{bb}(").!;
         for (b.params.items, 0..) |id, i| {
-            if (i != 0) io.print(", ");
-            io.print($"%{id}: {types.type_name(f.a, f.values.items[id].ty)}");
+            if (i != 0) w.write(", ").!;
+            w.print($"%{id}: {types.type_name(f.a, f.values.items[id].ty)}").!;
         }
-        io.println(")");
+        w.write(")\n").!;
         for (b.body.items) |id| {
             const v = &f.values.items[id];
-            io.print($"  %{id}: {types.type_name(f.a, v.ty)} = ");
+            w.print($"  %{id}: {types.type_name(f.a, v.ty)} = ").!;
             switch (v.op) {
                 .param => unreachable,
-                .int => |x| io.print($"const {x}"),
-                .bool_ => |x| io.print($"const {x}"),
-                .add => |s| io.print($"add.{#tag_name(s.op)} %{s.lhs}, %{s.rhs}"),
-                .cmp => |c| io.print($"cmp.{#tag_name(c.op)} %{c.lhs}, %{c.rhs}"),
-                .bind => |d| io.print($"bind {d.local.name}, %{d.value}"),
+                .int => |x| w.print($"const {x}").!,
+                .bool_ => |x| w.print($"const {x}").!,
+                .add => |s| w.print($"add.{#tag_name(s.op)} %{s.lhs}, %{s.rhs}").!,
+                .cmp => |c| w.print($"cmp.{#tag_name(c.op)} %{c.lhs}, %{c.rhs}").!,
+                .invert => |id0| w.print($"not %{id0}").!,
+                .fn_ref => |fn_| w.print($"fn_ref {fn_.symbol}").!,
+                .call => |c| {
+                    switch (c.target) {
+                        .direct => |fn_| w.print($"call {fn_.symbol}(").!,
+                        .indirect => |id0| w.print($"call %{id0}(").!,
+                    }
+                    for (c.args, 0..) |arg, i| {
+                        if (i != 0) w.write(", ").!;
+                        w.print($"%{arg}").!;
+                    }
+                    w.write(")").!;
+                },
+                .bind => |d| w.print($"bind {d.local.name}, %{d.value}").!,
             }
-            io.println($" @{v.span.begin}");
+            w.print($" @{v.span.begin}\n").!;
         }
         switch (b.end) {
             .open => unreachable,
-            .ret => |id| io.print($"  ret %{id}"),
+            .ret => |id| w.print($"  ret %{id}").!,
             .jump => |e| {
-                io.print("  jump ");
-                edge(e);
+                w.write("  jump ").!;
+                edge(w, e);
             },
             .branch => |c| {
-                io.print($"  branch %{c.cond}, ");
-                edge(c.yes);
-                io.print(", ");
-                edge(c.no);
+                w.print($"  branch %{c.cond}, ").!;
+                edge(w, c.yes);
+                w.write(", ").!;
+                edge(w, c.no);
             },
         }
-        io.println($" @{b.span.begin}");
+        w.print($" @{b.span.begin}\n").!;
     }
 }
