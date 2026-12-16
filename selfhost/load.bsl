@@ -467,6 +467,7 @@ pub const Program = struct {
     frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
+    soft_f16: bool = false,
     target: platform.Target = platform.host, // 按它挑 名字.标签.bsl 的变体（build.md 第 1 节）
     bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），它的 rt.bsl、builtins.bsl 总读进来
     memory: List(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
@@ -964,6 +965,12 @@ pub const Program = struct {
             if (!d.files.items.contains(v.logical)) d.files.push(a, v.logical).!;
         }
         for (d.files.items) |f| {
+            // 软浮点 ABI 只由目标按需点名加载。整包测试和同目录查找都不能自动引入，
+            // 否则会覆盖宿主实现，还会让不支持 bf16 的后端去编 __trunctfbf2。
+            if (self.std_package >= 0 and (f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl")) {
+                const core = self.packages.items[self.std_package as usize].source;
+                if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math").!)) continue;
+            }
             if (io.path.extension(f) == ".bsl") d.bsl.push(a, f).!;
         }
         std_sort(a, d.bsl.items);
@@ -1032,6 +1039,7 @@ pub const Program = struct {
             self.failure = "can't read std's symbolizer (std.diag.sym.rt)";
             return false;
         }
+        var half_loaded = !self.soft_f16 or self.std_package < 0;
         var assertions_loaded = !self.hosted_runtime;
         var contains_loaded = self.std_package < 0;
         var hash_loaded = self.std_package < 0 or self.target.is_gpu() or self.target.is_bare();
@@ -1082,11 +1090,19 @@ pub const Program = struct {
                 const sp = &self.packages.items[self.std_package as usize];
                 _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "decimal.bsl").!, self.std_package as u32);
             }
+            if (!half_loaded and needs.half_float) {
+                const u = self.std_module("core", "math/soft_f16_abi.bsl");
+                if (u == no_unit) {
+                    self.failure = "can't read std's half-precision conversions (std.core.math.soft_f16_abi)";
+                    return false;
+                }
+                self.units.items[u].runtime = true;
+                half_loaded = true;
+            }
             // 目标要 f128 的软件运算、源码里有 f128：把 std.core.math.soft_f128_abi 读进来（导出 __addtf3 这些，LLVM 生成的调用找它）
             if (self.soft_f128 and !self.soft_f128_read and self.std_package >= 0 and self.units.items[i].text.index_of("f128") != null) {
                 self.soft_f128_read = true;
-                const sp = &self.packages.items[self.std_package as usize];
-                const u = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "soft_f128_abi.bsl").!, self.std_package as u32);
+                const u = self.std_module("core", "math/soft_f128_abi.bsl");
                 if (u != no_unit) self.units.items[u].runtime = true;
             }
             // 测试构建里有模糊测试块：把 std.diag.fuzz 读进来（带类型的输入从字节切出值，sema/body.bsl 的 fuzz_inputs）
@@ -1766,6 +1782,30 @@ test "未链接的库对象不自带宿主入口，带 main 的自举保留运�
         try #expect(p.load(source) and p.diags.items.len == 0);
         try #expect(p.object_library == library and p.hosted_runtime != library and p.symbolizer != library);
         if (library) try #expect(p.units.items.len == 1);
+    }
+}
+
+test "半精度转换运行时只在匹配目标和类型时加载一次" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-half");
+    defer tmp.deinit();
+    const main = try tmp.file(a, "main.bsl");
+    defer mem.free(a, main);
+    for (0..3) |mode| {
+        try io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }");
+        var p = Program.init(a);
+        defer p.deinit();
+        p.target = .{ .os = .linux, .arch = if (mode == 2) .x86_64 else .s390x };
+        p.soft_f16 = p.target.soft_f16();
+        try #expect(p.load(main) and p.diags.items.len == 0);
+        var count: usize = 0;
+        for (p.units.items) |u| {
+            if (u.prefix == "std.core.math.soft_f16_abi") {
+                try #expect(u.runtime);
+                count += 1;
+            }
+        }
+        try #expect(count == (if (mode == 1) 1 else 0));
     }
 }
 

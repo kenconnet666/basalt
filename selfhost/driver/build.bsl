@@ -301,6 +301,7 @@ const Builder = struct {
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
         p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
+        p.soft_f16 = opts.target.soft_f16() and !opts.check_only;
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体

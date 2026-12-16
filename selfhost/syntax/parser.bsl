@@ -1607,6 +1607,7 @@ const Parser = struct {
         const s = self.cur_span();
         switch (self.cur()) {
             .identifier => {
+                if (self.is_ident("f16")) self.needs.half_float = true;
                 // 标签：名字: { … } / while / for / switch
                 const k2 = self.peek(2);
                 if (self.peek(1) == .colon and (k2 == .l_brace or k2 == .kw_while or k2 == .kw_for or k2 == .kw_switch)) {
