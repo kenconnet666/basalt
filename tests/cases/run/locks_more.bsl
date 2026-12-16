@@ -19,8 +19,8 @@ var count: u32 = 0;
 fn bump() void {
     for (0..10000) |_| {
         var g = ticket.lock();
-        defer g.deinit();
         count += 1;
+        g.deinit();
     }
 }
 
@@ -57,15 +57,15 @@ const Obj = struct {
 fn byte_bump(id: usize) void {
     for (0..20000) |i| {
         var g = byte_lock.lock();
-        defer g.deinit();
         byte_count += 1;
         _ = i;
+        g.deinit();
     }
     for (0..10000) |i| {
         const o = &objects[(i + id) % objects.len];
         var g = o.lock.lock();
-        defer g.deinit();
         o.hits += 1;
+        g.deinit();
     }
 }
 
@@ -77,8 +77,8 @@ const Bit = sync.BitLock(u32, 31);
 fn bit_bump() void {
     for (0..10000) |_| {
         var g = Bit.lock(&bit_word);
-        defer g.deinit();
         bit_count += 1;
+        g.deinit();
     }
 }
 
@@ -89,8 +89,8 @@ fn queue_bump() void {
     for (0..10000) |_| {
         var node: sync.QueueLock.Node = .{};
         var g = queue.lock(&node);
-        defer g.deinit();
         queue_count += 1;
+        g.deinit();
     }
 }
 

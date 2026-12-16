@@ -13,18 +13,18 @@ var n: u32 = 0;
 
 fn a_then_b() void {
     var ga = a.lock();
-    defer ga.deinit();
     var gb = b.lock();
-    defer gb.deinit();
     n += 1;
+    gb.deinit();
+    ga.deinit();
 }
 
 fn b_then_a() void {
     var gb = b.lock();
-    defer gb.deinit();
     var ga = a.lock();
-    defer ga.deinit();
     n += 1;
+    ga.deinit();
+    gb.deinit();
 }
 
 pub fn main() anyerror!void {

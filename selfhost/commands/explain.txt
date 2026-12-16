@@ -128,7 +128,7 @@ or a callback with the wrong number of parameters. Pass lambdas inside the argum
 
 @@ S011
 This can't be called: it's not a function (a type is initialized with 'T{ … }'), or a '#tail' call doesn't
-meet the rules (a direct call with the same signature, nothing passed by address, no pending defer).
+meet the rules (a direct call with the same signature, nothing passed by address).
 
 @@ S012
 No such field, member or method.
@@ -169,14 +169,14 @@ The switch isn't exhaustive: handle every enum member / union variant / error, o
 Switches on integers and strings always need 'else'.
 
 @@ S022
-A variable is returned while a 'defer x.deinit(…)' is still pending: the defer runs as the function returns, so the
-caller gets a released value (syntax.md section 10.1). To hand over something you built, release it only when
-returning an error: 'errdefer'. When the function can't fail, drop the defer (the caller releases it).
+A returned resource has already been released. Release it on failure and let the caller own the live result.
 
-    var r = fs.open(src) catch |err| return err;
-    errdefer r.deinit();     // not 'defer'
-    r.check() catch |err| return err;
-    return r;                // the caller owns it now
+    var r = acquire() catch |err| return err;
+    r.check() catch |err| {
+        r.deinit();
+        return err;
+    };
+    return r;
 
 @@ S023
 'auto import' goes in a folder's index.bsl: it applies to every file in that folder and below.
@@ -257,22 +257,19 @@ Warning: the local's type has a 'deinit' (it's a resource), but the local is nev
 Only fresh values count (from a call, a literal, a parameter); a copy read out of a field or an element is S112.
 
     var buf = Buffer.init();
-    defer buf.deinit();                   // released at the end of the block
-    return value;                         // handing it out is fine too
+    buf.clear();
+    buf.deinit();
 
 @@ S110
-Warning: a 'return' between a resource's declaration and its release ('defer x.deinit(…)' further down, or a
-manual 'x.deinit(…)') leaves without releasing it: a leak. Write the defer right after the declaration (Zig's habit),
-so every exit runs it. When the release is a 'defer' with no other defer in between, the fix moves it up.
+Warning: an early return skips the release of a local resource. Use a paired callback when available,
+or release it explicitly on every exit.
 
     var list: List(u8) = .{};
-    defer list.deinit(a);                 // here, not after the next call
-    read_into(&list) catch |err| return err;
-
-@@ S111
-Weak warning (shown in the editor, and on the command line with --hints): a resource's 'defer x.deinit(…)' is a few
-lines below its declaration. Nothing leaks yet (S110 is the one with an early exit in between), but right after the
-declaration it can't be skipped by a 'return' added later; the fix moves it up when no other defer is in between.
+    read_into(&list) catch |err| {
+        list.deinit(a);
+        return err;
+    };
+    list.deinit(a);
 
 @@ S112
 Warning: a value with a 'deinit' is copied out of a field, an element, '*p', a union payload or a global. The copy
@@ -287,7 +284,7 @@ so it's never released: a leak. Keep it and release it, or hand it on. APIs that
 offer a variant without the resource (Mutex.lock_raw with unlock).
 
     var f = fs.open(p) catch |err| return err;
-    defer f.deinit();
+    f.deinit();
 
 @@ S032
 Error: a loop marked '@vectorize(.require)' wasn't vectorized when compiling with --release (only release builds vectorize, so
@@ -339,7 +336,7 @@ parameter (the caller's memory) when nothing clears that place before the functi
 at compile time (called with 'comptime') aren't reported: there a slice of a local array becomes a constant.
 
     fn bad() *const u32 { const x: u32 = 1; return &x; }   // error
-    global = &x; defer global = null;                      // fine: cleared on the way out
+    global = &x; global = null;                      // fine: cleared on the way out
 
 @@ S108
 Warning: a tag in a declaration's doc comment (the comment right above it) doesn't match the declaration (syntax.md section 1.2).

@@ -27,23 +27,24 @@ fn run(entry: Resume) anyerror!void {
     @align(16) var slot: Storage = undefined;
     {
         var g = init(&slot, entry, 41);
-        defer g.deinit();
-        const a = g.next() orelse return error.empty;
-        const b = g.next() orelse return error.empty;
-        const c = g.next() orelse return error.empty;
-        if (g.next() != null) return error.extra;
+        // 逐次观察初始帧、三个挂起点和完成后的帧。
+        const a = g.next() orelse { g.deinit(); return error.empty; };
+        const b = g.next() orelse { g.deinit(); return error.empty; };
+        const c = g.next() orelse { g.deinit(); return error.empty; };
+        if (g.next() != null) { g.deinit(); return error.extra; };
         io.println($"series {a} {b} {c}");
+        g.deinit();
     }
     if (slot.destroy != null or slot.guard != 123456789) return error.corrupt;
     for (0..4) |limit| {
         {
             var early = init(&slot, entry, 0xffffffffffffffff);
-            defer early.deinit();
             const expected = [_]u64{ 0, 10, 20 };
             for (0..limit) |i| {
-                const value = early.next() orelse return error.empty;
-                if (value != expected[i]) return error.value;
+                const value = early.next() orelse { early.deinit(); return error.empty; };
+                if (value != expected[i]) { early.deinit(); return error.value; };
             }
+            early.deinit();
         }
         if (slot.destroy != null or slot.resume != null or slot.guard != 123456789) return error.corrupt;
     }
@@ -52,9 +53,13 @@ fn run(entry: Resume) anyerror!void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
-    defer args.deinit(a);
-    var lib = sys.Library.open(args.list[1]) catch |err| return err;
-    defer lib.deinit();
-    const entry = lib.symbol(Resume, "sequence.series") orelse return error.no_symbol;
-    run(entry) catch |err| return err;
+    var lib = sys.Library.open(args.list[1]) catch |err| { args.deinit(a); return err; };
+    const failed_with: ?anyerror = finish: {
+    const entry = lib.symbol(Resume, "sequence.series") orelse break :finish error.no_symbol;
+    run(entry) catch |err| break :finish err;
+        break :finish null;
+    };
+    lib.deinit();
+    args.deinit(a);
+    if (failed_with) |failure| return failure;
 }

@@ -51,9 +51,8 @@ fn send() void {
 pub fn main() anyerror!void {
     if (bs_output_redirected()) return error.unexpected_sink;
     io.redirect_output(switch_once, &left);
-    defer io.redirect_output(null, null);
     io.print("o");
-    #expect(calls == 2 and bad == 0) catch |err| return err;
+    #expect(calls == 2 and bad == 0) catch |err| { io.redirect_output(null, null); return err; };
 
     bs_capture_begin();
     io.print("a\x00b");
@@ -61,24 +60,29 @@ pub fn main() anyerror!void {
     var large: [8193]u8 = undefined;
     mem.set(&large, 'x');
     io.print(&large);
-    var child = thread.spawn(mem.c_allocator(), .{}, send, .{}) catch |err| return err;
+    var child = thread.spawn(mem.c_allocator(), .{}, send, .{}) catch |err| { io.redirect_output(null, null); return err; };
     child.join();
     var n: usize = 0;
-    const data = bs_capture_end(&n) orelse return error.no_capture;
-    defer bs_capture_free(data);
-    #expect(calls == 4 and n == 8197) catch |err| return err;
+    const data = bs_capture_end(&n) orelse { io.redirect_output(null, null); return error.no_capture; };
+    #expect(calls == 4 and n == 8197) catch |err| { bs_capture_free(data); io.redirect_output(null, null); return err; };
     bs_capture_begin();
     io.print("other");
-    const other = bs_capture_end(&n) orelse return error.no_capture;
-    defer bs_capture_free(other);
-    #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]) catch |err| return err;
-    bs_capture_begin();
-    #expect(bs_capture_end(&n) == null and n == 0) catch |err| return err;
+    const other = bs_capture_end(&n) orelse { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; };
+    const failed_with: ?anyerror = finish: {
+        #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]) catch |err| break :finish err;
+        bs_capture_begin();
+        #expect(bs_capture_end(&n) == null and n == 0) catch |err| break :finish err;
 
-    var t = thread.spawn(mem.c_allocator(), .{}, alternate, .{}) catch |err| return err;
-    for (0..2000) |_| send();
-    t.join();
+        var t = thread.spawn(mem.c_allocator(), .{}, alternate, .{}) catch |err| break :finish err;
+        for (0..2000) |_| send();
+        t.join();
+        io.redirect_output(null, null);
+        #expect(calls == 4004 and bad == 0 and !bs_output_redirected()) catch |err| break :finish err;
+        io.println("output routing ok");
+        break :finish null;
+    };
+    bs_capture_free(other);
+    bs_capture_free(data);
     io.redirect_output(null, null);
-    #expect(calls == 4004 and bad == 0 and !bs_output_redirected()) catch |err| return err;
-    io.println("output routing ok");
+    if (failed_with) |failure| return failure;
 }

@@ -361,62 +361,65 @@ pub const Parser = struct {
         if (self.peek() != '"') return self.fail(if (self.i >= self.s.len) error.unexpected_end else error.wrong_type);
         self.i += 1;
         var out: collections.List(u8) = .{};
-        errdefer out.deinit(self.a);
-        while (true) {
-            // 普通的字节成段地找、整段拷：一次看一个向量寄存器（scan 个：SSE / NEON 16、AVX2 32、AVX-512 64；没有 SIMD 的目标也按 16
-            // 一段，LLVM 拆成几个字比），引号、反斜杠、控制字符是要停的；剩下不到一段的一个个看
-            const start = self.i;
-            var j = self.i;
-            var found = false;
-            while (!found and j + scan <= self.s.len) {
-                const v = #load(ScanV, self.s[j..]);
-                const stop = (v == #splat(ScanV, '"')) | (v == #splat(ScanV, '\\')) | (v < #splat(ScanV, 0x20));
-                const m = #bitmask(stop);
-                if (m != 0) {
-                    j += #ctz(m) as usize;
-                    found = true;
-                } else {
-                    j += scan;
+        const outcome: Error![]u8 = finish: {
+            while (true) {
+                // 普通的字节成段地找、整段拷：一次看一个向量寄存器（scan 个：SSE / NEON 16、AVX2 32、AVX-512 64；没有 SIMD 的目标也按 16
+                // 一段，LLVM 拆成几个字比），引号、反斜杠、控制字符是要停的；剩下不到一段的一个个看
+                const start = self.i;
+                var j = self.i;
+                var found = false;
+                while (!found and j + scan <= self.s.len) {
+                    const v = #load(ScanV, self.s[j..]);
+                    const stop = (v == #splat(ScanV, '"')) | (v == #splat(ScanV, '\\')) | (v < #splat(ScanV, 0x20));
+                    const m = #bitmask(stop);
+                    if (m != 0) {
+                        j += #ctz(m) as usize;
+                        found = true;
+                    } else {
+                        j += scan;
+                    }
+                }
+                if (!found) {
+                    while (j < self.s.len and self.s[j] != '"' and self.s[j] != '\\' and self.s[j] >= 0x20) j += 1;
+                }
+                if (j > start) (out.append_slice(self.a, self.s[start..j]) catch |err| break :finish err);
+                self.i = j;
+                if (self.i >= self.s.len) break :finish self.fail(error.unexpected_end);
+                const c = self.s[self.i];
+                self.i += 1;
+                if (c == '"') break;
+                if (c < 0x20) break :finish self.fail(error.invalid_string);
+                if (self.i >= self.s.len) break :finish self.fail(error.unexpected_end);
+                const e = self.s[self.i];
+                self.i += 1;
+                switch (e) {
+                    '"' => out.push(self.a, '"') catch |err| break :finish err,
+                    '\\' => out.push(self.a, '\\') catch |err| break :finish err,
+                    '/' => out.push(self.a, '/') catch |err| break :finish err,
+                    'b' => out.push(self.a, 8) catch |err| break :finish err,
+                    'f' => out.push(self.a, 12) catch |err| break :finish err,
+                    'n' => out.push(self.a, '\n') catch |err| break :finish err,
+                    'r' => out.push(self.a, '\r') catch |err| break :finish err,
+                    't' => out.push(self.a, '\t') catch |err| break :finish err,
+                    'u' => {
+                        var cp = self.hex4() catch |err| break :finish err;
+                        if (cp >= 0xD800 and cp < 0xDC00) { // 代理对：后面要跟着 \uDC00..\uDFFF
+                            if (!self.word("\\u")) break :finish self.fail(error.invalid_string);
+                            const lo = self.hex4() catch |err| break :finish err;
+                            if (lo < 0xDC00 or lo >= 0xE000) break :finish self.fail(error.invalid_string);
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        } else if (cp >= 0xDC00 and cp < 0xE000) {
+                            break :finish self.fail(error.invalid_string);
+                        }
+                        utf8(self.a, &out, cp) catch |err| break :finish err;
+                    },
+                    else => break :finish self.fail(error.invalid_string),
                 }
             }
-            if (!found) {
-                while (j < self.s.len and self.s[j] != '"' and self.s[j] != '\\' and self.s[j] >= 0x20) j += 1;
-            }
-            if (j > start) (out.append_slice(self.a, self.s[start..j]) catch |err| return err);
-            self.i = j;
-            if (self.i >= self.s.len) return self.fail(error.unexpected_end);
-            const c = self.s[self.i];
-            self.i += 1;
-            if (c == '"') break;
-            if (c < 0x20) return self.fail(error.invalid_string);
-            if (self.i >= self.s.len) return self.fail(error.unexpected_end);
-            const e = self.s[self.i];
-            self.i += 1;
-            switch (e) {
-                '"' => out.push(self.a, '"') catch |err| return err,
-                '\\' => out.push(self.a, '\\') catch |err| return err,
-                '/' => out.push(self.a, '/') catch |err| return err,
-                'b' => out.push(self.a, 8) catch |err| return err,
-                'f' => out.push(self.a, 12) catch |err| return err,
-                'n' => out.push(self.a, '\n') catch |err| return err,
-                'r' => out.push(self.a, '\r') catch |err| return err,
-                't' => out.push(self.a, '\t') catch |err| return err,
-                'u' => {
-                    var cp = self.hex4() catch |err| return err;
-                    if (cp >= 0xD800 and cp < 0xDC00) { // 代理对：后面要跟着 \uDC00..\uDFFF
-                        if (!self.word("\\u")) return self.fail(error.invalid_string);
-                        const lo = self.hex4() catch |err| return err;
-                        if (lo < 0xDC00 or lo >= 0xE000) return self.fail(error.invalid_string);
-                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                    } else if (cp >= 0xDC00 and cp < 0xE000) {
-                        return self.fail(error.invalid_string);
-                    }
-                    utf8(self.a, &out, cp) catch |err| return err;
-                },
-                else => return self.fail(error.invalid_string),
-            }
-        }
-        return out.to_owned_slice(self.a);
+            break :finish out.to_owned_slice(self.a);
+        };
+        if (outcome) |_| {} else |_| { out.deinit(self.a); }
+        return outcome;
     }
 
     fn hex4(self: *Parser) Error!u32 {
@@ -465,31 +468,32 @@ fn any(p: *Parser) Error!Value {
     if (c == '{' or c == '[') {
         p.i += 1;
         p.enter() catch |err| return err;
-        defer p.depth -= 1;
         if (c == '[') {
             var items: collections.List(Value) = .{};
-            errdefer items.deinit(p.a);
             if (!p.eat(']')) {
                 while (true) {
-                    items.push(p.a, any(p) catch |err| return err) catch |err| return err;
-                    if (p.next(']') catch |err| return err) continue;
+                    items.push(p.a, any(p) catch |err| { items.deinit(p.a); p.depth -= 1; return err; }) catch |err| { items.deinit(p.a); p.depth -= 1; return err; };
+                    if (p.next(']') catch |err| { items.deinit(p.a); p.depth -= 1; return err; }) continue;
                     break;
                 }
             }
-            return .{ .array = items.to_owned_slice(p.a) catch |err| return err };
+            const exit_value: Error!Value = .{ .array = items.to_owned_slice(p.a) catch |err| { items.deinit(p.a); p.depth -= 1; return err; } };
+            p.depth -= 1;
+            return exit_value;
         }
         var members: collections.List(Member) = .{};
-        errdefer members.deinit(p.a);
         if (!p.eat('}')) {
             while (true) {
-                const key = p.string() catch |err| return err;
-                p.expect(':') catch |err| return err;
-                members.push(p.a, .{ .key, .value = any(p) catch |err| return err }) catch |err| return err;
-                if (p.next('}') catch |err| return err) continue;
+                const key = p.string() catch |err| { members.deinit(p.a); p.depth -= 1; return err; };
+                p.expect(':') catch |err| { members.deinit(p.a); p.depth -= 1; return err; };
+                members.push(p.a, .{ .key, .value = any(p) catch |err| { members.deinit(p.a); p.depth -= 1; return err; } }) catch |err| { members.deinit(p.a); p.depth -= 1; return err; };
+                if (p.next('}') catch |err| { members.deinit(p.a); p.depth -= 1; return err; }) continue;
                 break;
             }
         }
-        return .{ .object = members.to_owned_slice(p.a) catch |err| return err };
+        const exit_value: Error!Value = .{ .object = members.to_owned_slice(p.a) catch |err| { members.deinit(p.a); p.depth -= 1; return err; } };
+        p.depth -= 1;
+        return exit_value;
     }
     if (c == '"') return .{ .string = p.string() catch |err| return err };
     if (p.word("null")) return Value.nil;
@@ -540,18 +544,19 @@ fn value(T: type, p: *Parser) Error!T {
         p.expect('[') catch |err| return err;
         p.enter() catch |err| return err;
         var list: collections.List(#elem(T)) = .{};
-        errdefer list.deinit(p.a);
         if (!p.eat(']')) {
             while (true) {
                 const at = p.push_index(list.items.len);
-                list.push(p.a, value(#elem(T), p) catch |err| return err) catch |err| return err;
+                list.push(p.a, value(#elem(T), p) catch |err| { list.deinit(p.a); return err; }) catch |err| { list.deinit(p.a); return err; };
                 p.pop(at);
-                if (p.next(']') catch |err| return err) continue;
+                if (p.next(']') catch |err| { list.deinit(p.a); return err; }) continue;
                 break;
             }
         }
         p.depth -= 1;
-        return list.to_owned_slice(p.a);
+        const exit_value: Error!T = list.to_owned_slice(p.a);
+        if (exit_value) |_| {} else |_| { list.deinit(p.a); }
+        return exit_value;
     } else if (#type_kind(T) == .array) {
         var out: T = undefined;
         p.expect('[') catch |err| return err;
@@ -577,11 +582,12 @@ fn value(T: type, p: *Parser) Error!T {
             return p.fail(error.wrong_type);
         }
         const s = p.string() catch |err| return err;
-        defer mem.free(p.a, s);
         for (#fields(T)) |m| {
-            if (s == m.name) return m.value as T;
+            if (s == m.name) { const exit_value: Error!T = m.value as T; mem.free(p.a, s); return exit_value; };
         }
-        return p.fail(error.wrong_type);
+        const exit_value: Error!T = p.fail(error.wrong_type);
+        mem.free(p.a, s);
+        return exit_value;
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
         var seen: [#fields(T).len]bool = undefined;
@@ -593,24 +599,24 @@ fn value(T: type, p: *Parser) Error!T {
         if (!p.eat('}')) {
             while (true) {
                 const key = p.string() catch |err| return err;
-                defer mem.free(p.a, key);
-                p.expect(':') catch |err| return err;
+                p.expect(':') catch |err| { mem.free(p.a, key); return err; };
                 var hit = skip_tag.len > 0 and key == skip_tag;
-                if (hit) (p.skip() catch |err| return err);
+                if (hit) (p.skip() catch |err| { mem.free(p.a, key); return err; });
                 for (#fields(T), 0..) |f, i| {
                     if (!hit and key_eq(key, f.name, p.opts.case)) {
                         const at = p.push_key(key);
-                        #field(out, f.name) = value(f.type, p) catch |err| return err;
+                        #field(out, f.name) = value(f.type, p) catch |err| { mem.free(p.a, key); return err; };
                         p.pop(at);
                         seen[i] = true;
                         hit = true;
                     }
                 }
                 if (!hit) {
-                    if (!p.opts.ignore_unknown) return p.fail(error.unknown_field);
-                    p.skip() catch |err| return err;
+                    if (!p.opts.ignore_unknown) { const exit_value: Error!T = p.fail(error.unknown_field); mem.free(p.a, key); return exit_value; };
+                    p.skip() catch |err| { mem.free(p.a, key); return err; };
                 }
-                if (p.next('}') catch |err| return err) continue;
+                if (p.next('}') catch |err| { mem.free(p.a, key); return err; }) { mem.free(p.a, key); continue; };
+                mem.free(p.a, key);
                 break;
             }
         }
@@ -655,40 +661,44 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
     const m = p.mark();
     p.expect('{') catch |err| return err;
     var name: ?[]u8 = null;
-    defer if (name) |nm| mem.free(p.a, nm);
-    if (!p.eat('}')) {
-        while (true) {
-            const k = p.string() catch |err| return err;
-            defer mem.free(p.a, k);
-            p.expect(':') catch |err| return err;
-            if (name == null and k == key) {
-                name = p.string() catch |err| return err;
-            } else {
-                p.skip() catch |err| return err;
+    const release: Fn() void = || { if (name) |nm| mem.free(p.a, nm); };
+    const outcome: Error!T = finish: {
+        if (!p.eat('}')) {
+            while (true) {
+                const k = p.string() catch |err| break :finish err;
+                p.expect(':') catch |err| { mem.free(p.a, k); break :finish err; };
+                if (name == null and k == key) {
+                    name = p.string() catch |err| { mem.free(p.a, k); break :finish err; };
+                } else {
+                    p.skip() catch |err| { mem.free(p.a, k); break :finish err; };
+                }
+                if (p.next('}') catch |err| { mem.free(p.a, k); break :finish err; }) { mem.free(p.a, k); continue; };
+                mem.free(p.a, k);
+                break;
             }
-            if (p.next('}') catch |err| return err) continue;
-            break;
         }
-    }
-    const tag = name orelse {
+        const tag = name orelse {
+            _ = p.push_key(key);
+            break :finish p.fail(error.missing_field);
+        };
+        p.reset(m);
+        for (#fields(T)) |f| {
+            if (tag == f.name) {
+                if (comptime f.type == void) {
+                    p.skip() catch |err| break :finish err;
+                    break :finish #union_init(T, f.name);
+                } else {
+                    if (comptime #type_kind(f.type) != .struct_) #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
+                    p.skip_key = key;
+                    break :finish #union_init(T, f.name, value(f.type, p) catch |err| break :finish err);
+                }
+            }
+        }
         _ = p.push_key(key);
-        return p.fail(error.missing_field);
+        break :finish p.fail(error.wrong_type); // 没有这个名字的变体
     };
-    p.reset(m);
-    for (#fields(T)) |f| {
-        if (tag == f.name) {
-            if (comptime f.type == void) {
-                p.skip() catch |err| return err;
-                return #union_init(T, f.name);
-            } else {
-                if (comptime #type_kind(f.type) != .struct_) #compile_error($"json: the tagged union {#type_name(T)} needs struct payloads ('{f.name}' is {#type_name(f.type)})");
-                p.skip_key = key;
-                return #union_init(T, f.name, value(f.type, p) catch |err| return err);
-            }
-        }
-    }
-    _ = p.push_key(key);
-    return p.fail(error.wrong_type); // 没有这个名字的变体
+    release();
+    return outcome;
 }
 
 // 把 v 写成 JSON（紧凑的，没有空白）
@@ -828,10 +838,13 @@ pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
 // 同 write_string，写成一段新分配的文字（拼进别的 JSON 里用）
 pub fn quote(a: mem.Allocator, s: []const u8) mem.Error![]u8 {
     var out: collections.List(u8) = .{};
-    errdefer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a };
-    write_string(w.writer(), s) catch return error.out_of_memory;
-    return out.to_owned_slice(a);
+    const outcome: mem.Error![]u8 = finish: {
+        var w = io.ListWriter{ .list = &out, .a };
+        write_string(w.writer(), s) catch break :finish error.out_of_memory;
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    return outcome;
 }
 
 // 字段名对应的 JSON 键：撞关键字加的结尾的 _ 去掉（error_ → "error"）

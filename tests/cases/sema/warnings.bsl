@@ -69,7 +69,7 @@ fn after_nested_break(xs: []const ?u32) u32 {
     return sum;
 }
 
-// 有 deinit 的局部变量：没 defer x.deinit()、也没交出去时警告（S106）
+// 有 deinit 的局部变量：没调用 x.deinit()、也没交出去时警告（S106）
 const Buffer = struct {
     len: u32,
 
@@ -94,11 +94,11 @@ fn buffers() Buffer {
     var leaked = Buffer.init(); // #error(S106): 'leaked' has a 'deinit' but is never released
     leaked.push();
     var freed = Buffer.init();
-    defer freed.deinit();
     freed.push();
+    freed.deinit();
     var scoped = Buffer.init();
-    defer scoped.deinit();
     _ = scoped.len;
+    scoped.deinit();
     const passed = Buffer.init();
     _ = keep(passed);
     const returned = Buffer.init();

@@ -151,17 +151,20 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
     for (f.other_sources) |path| (files.push(.{ .name = path }) catch |cause| return cause);
     const unit = dw.Unit{ .name = f.source, .files = files.items(), .types = types.data[0..types.len], .funcs = &funcs, .rows = rows.items() };
     var refs: List(dw.Fixup) = .{};
-    defer refs.deinit(a);
-    const sections = dw.encode_relocatable(a, &unit, &refs) catch |err| {
-        if (err == error.invalid_range or err == error.invalid_type) return error.invalid_object;
-        return error.out_of_memory;
+    const outcome: Error!dw.Sections = finish: {
+        const sections = dw.encode_relocatable(a, &unit, &refs) catch |err| {
+            if (err == error.invalid_range or err == error.invalid_type) break :finish error.invalid_object;
+            break :finish error.out_of_memory;
+        };
+        for (refs.items) |r| {
+            const target: u32 = switch (r.target) { .text => 1, .abbrev => 2, .line => 3, .loclists => 4 };
+            // R_X86_64_64 写运行地址，R_X86_64_32 写合并后调试段的节内偏移。
+            rela(if (r.section == .info) info_rel else line_rel, r.offset, target, if (r.target == .text) 1 else 10, r.addend as i64) catch |cause| break :finish cause;
+        }
+        break :finish sections;
     };
-    for (refs.items) |r| {
-        const target: u32 = switch (r.target) { .text => 1, .abbrev => 2, .line => 3, .loclists => 4 };
-        // R_X86_64_64 写运行地址，R_X86_64_32 写合并后调试段的节内偏移。
-        rela(if (r.section == .info) info_rel else line_rel, r.offset, target, if (r.target == .text) 1 else 10, r.addend as i64) catch |cause| return cause;
-    }
-    return sections;
+    refs.deinit(a);
+    return outcome;
 }
 
 const symtab: u32 = 10;
@@ -172,79 +175,82 @@ fn reloc_section(name: []const u8, rel: *const Bytes, target: u32) Section {
 
 pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const layout = f.layout(&arena, false) catch |cause| return cause;
-    var symbols = Bytes.init(&arena);
-    var strings = Bytes.init(&arena);
-    strings.byte(0) catch |cause| return cause;
-    symbols.zeros(24) catch |cause| return cause;
-    for ([_]u16{ 1, 3, 5, 12 }) |idx| (symbol(&symbols, 0, 3, idx, 0) catch |cause| return cause);
-    symbol(&symbols, strings.pos(), 0x12, 1, layout.size()) catch |cause| return cause;
-    strings.z(f.name) catch |cause| return cause;
-    for (f.imports) |name| {
-        symbol(&symbols, strings.pos(), 0x10, 0, 0) catch |cause| return cause;
-        strings.z(name) catch |cause| return cause;
-    }
-    var calls = Bytes.init(&arena);
-    // R_X86_64_PLT32 的 P 是位移首字节，而 call 的基准在位移之后。
-    for (f.calls) |call| (rela(&calls, layout.body_at + call.offset + 1, 6 + call.symbol, 4, -4) catch |cause| return cause);
-    var eh_rel = Bytes.init(&arena);
-    const eh = unwind(&arena, &layout, &eh_rel) catch |cause| return cause;
-    var info_rel = Bytes.init(&arena);
-    var line_rel = Bytes.init(&arena);
-    const dbg = debug_info(&arena, f, &layout, &info_rel, &line_rel) catch |cause| return cause;
-    const sections = [_]Section{
-        .{ .name = ".text", .body = layout.code, .flags = 6, .alignment = 16 },
-        .{ .name = ".eh_frame", .body = eh, .flags = 2, .alignment = 8 },
-        .{ .name = ".debug_abbrev", .body = dbg.abbrev },
-        .{ .name = ".debug_info", .body = dbg.info },
-        .{ .name = ".debug_line", .body = dbg.line },
-        reloc_section(".rela.text", &calls, 1),
-        reloc_section(".rela.eh_frame", &eh_rel, 2),
-        reloc_section(".rela.debug_info", &info_rel, 4),
-        reloc_section(".rela.debug_line", &line_rel, 5),
-        .{ .name = ".symtab", .body = symbols.data(), .kind = 2, .alignment = 8, .link = 11, .info = 5, .entry = 24 },
-        .{ .name = ".strtab", .body = strings.data(), .kind = 3 },
-        .{ .name = ".debug_loclists", .body = dbg.loclists },
-        .{ .name = ".note.GNU-stack", .body = "" },
-        .{ .name = ".shstrtab", .body = "", .kind = 3 },
+    const outcome: Error![]u8 = finish: {
+        const layout = f.layout(&arena, false) catch |cause| break :finish cause;
+        var symbols = Bytes.init(&arena);
+        var strings = Bytes.init(&arena);
+        strings.byte(0) catch |cause| break :finish cause;
+        symbols.zeros(24) catch |cause| break :finish cause;
+        for ([_]u16{ 1, 3, 5, 12 }) |idx| (symbol(&symbols, 0, 3, idx, 0) catch |cause| break :finish cause);
+        symbol(&symbols, strings.pos(), 0x12, 1, layout.size()) catch |cause| break :finish cause;
+        strings.z(f.name) catch |cause| break :finish cause;
+        for (f.imports) |name| {
+            symbol(&symbols, strings.pos(), 0x10, 0, 0) catch |cause| break :finish cause;
+            strings.z(name) catch |cause| break :finish cause;
+        }
+        var calls = Bytes.init(&arena);
+        // R_X86_64_PLT32 的 P 是位移首字节，而 call 的基准在位移之后。
+        for (f.calls) |call| (rela(&calls, layout.body_at + call.offset + 1, 6 + call.symbol, 4, -4) catch |cause| break :finish cause);
+        var eh_rel = Bytes.init(&arena);
+        const eh = unwind(&arena, &layout, &eh_rel) catch |cause| break :finish cause;
+        var info_rel = Bytes.init(&arena);
+        var line_rel = Bytes.init(&arena);
+        const dbg = debug_info(&arena, f, &layout, &info_rel, &line_rel) catch |cause| break :finish cause;
+        const sections = [_]Section{
+            .{ .name = ".text", .body = layout.code, .flags = 6, .alignment = 16 },
+            .{ .name = ".eh_frame", .body = eh, .flags = 2, .alignment = 8 },
+            .{ .name = ".debug_abbrev", .body = dbg.abbrev },
+            .{ .name = ".debug_info", .body = dbg.info },
+            .{ .name = ".debug_line", .body = dbg.line },
+            reloc_section(".rela.text", &calls, 1),
+            reloc_section(".rela.eh_frame", &eh_rel, 2),
+            reloc_section(".rela.debug_info", &info_rel, 4),
+            reloc_section(".rela.debug_line", &line_rel, 5),
+            .{ .name = ".symtab", .body = symbols.data(), .kind = 2, .alignment = 8, .link = 11, .info = 5, .entry = 24 },
+            .{ .name = ".strtab", .body = strings.data(), .kind = 3 },
+            .{ .name = ".debug_loclists", .body = dbg.loclists },
+            .{ .name = ".note.GNU-stack", .body = "" },
+            .{ .name = ".shstrtab", .body = "", .kind = 3 },
+        };
+        var names = Bytes.init(&arena);
+        names.byte(0) catch |cause| break :finish cause;
+        for (sections) |s| (names.z(s.name) catch |cause| break :finish cause);
+        var out = Bytes.init(&arena);
+        out.add(&.{ 0x7f, 'E', 'L', 'F', 2, 1, 1 }) catch |cause| break :finish cause;
+        out.zeros(9) catch |cause| break :finish cause;
+        out.word(1) catch |cause| break :finish cause;
+        out.word(62) catch |cause| break :finish cause;
+        out.dword(1) catch |cause| break :finish cause;
+        out.zeros(28) catch |cause| break :finish cause;
+        out.word(64) catch |cause| break :finish cause;
+        out.zeros(4) catch |cause| break :finish cause;
+        out.word(64) catch |cause| break :finish cause;
+        out.word((sections.len + 1) as u16) catch |cause| break :finish cause;
+        out.word(sections.len as u16) catch |cause| break :finish cause;
+        var headers = Bytes.init(&arena);
+        headers.zeros(64) catch |cause| break :finish cause;
+        var key: u32 = 1;
+        for (sections, 0..) |s, i| {
+            const body = if (i + 1 == sections.len) names.data() else s.body;
+            out.pad(s.alignment as u32) catch |cause| break :finish cause;
+            headers.dword(key) catch |cause| break :finish cause;
+            headers.dword(s.kind) catch |cause| break :finish cause;
+            headers.quad(s.flags) catch |cause| break :finish cause;
+            headers.quad(0) catch |cause| break :finish cause;
+            headers.quad(out.pos()) catch |cause| break :finish cause;
+            headers.quad(body.len) catch |cause| break :finish cause;
+            headers.dword(s.link) catch |cause| break :finish cause;
+            headers.dword(s.info) catch |cause| break :finish cause;
+            headers.quad(s.alignment) catch |cause| break :finish cause;
+            headers.quad(s.entry) catch |cause| break :finish cause;
+            key += (s.name.len as u32) + 1;
+            out.add(body) catch |cause| break :finish cause;
+        }
+        out.pad(8) catch |cause| break :finish cause;
+        mem.write(u64, out.data()[40..48].ptr, out.pos(), .little);
+        out.add(headers.data()) catch |cause| break :finish cause;
+        break :finish mem.dupe(a, u8, out.data()) catch break :finish error.out_of_memory;
     };
-    var names = Bytes.init(&arena);
-    names.byte(0) catch |cause| return cause;
-    for (sections) |s| (names.z(s.name) catch |cause| return cause);
-    var out = Bytes.init(&arena);
-    out.add(&.{ 0x7f, 'E', 'L', 'F', 2, 1, 1 }) catch |cause| return cause;
-    out.zeros(9) catch |cause| return cause;
-    out.word(1) catch |cause| return cause;
-    out.word(62) catch |cause| return cause;
-    out.dword(1) catch |cause| return cause;
-    out.zeros(28) catch |cause| return cause;
-    out.word(64) catch |cause| return cause;
-    out.zeros(4) catch |cause| return cause;
-    out.word(64) catch |cause| return cause;
-    out.word((sections.len + 1) as u16) catch |cause| return cause;
-    out.word(sections.len as u16) catch |cause| return cause;
-    var headers = Bytes.init(&arena);
-    headers.zeros(64) catch |cause| return cause;
-    var key: u32 = 1;
-    for (sections, 0..) |s, i| {
-        const body = if (i + 1 == sections.len) names.data() else s.body;
-        out.pad(s.alignment as u32) catch |cause| return cause;
-        headers.dword(key) catch |cause| return cause;
-        headers.dword(s.kind) catch |cause| return cause;
-        headers.quad(s.flags) catch |cause| return cause;
-        headers.quad(0) catch |cause| return cause;
-        headers.quad(out.pos()) catch |cause| return cause;
-        headers.quad(body.len) catch |cause| return cause;
-        headers.dword(s.link) catch |cause| return cause;
-        headers.dword(s.info) catch |cause| return cause;
-        headers.quad(s.alignment) catch |cause| return cause;
-        headers.quad(s.entry) catch |cause| return cause;
-        key += (s.name.len as u32) + 1;
-        out.add(body) catch |cause| return cause;
-    }
-    out.pad(8) catch |cause| return cause;
-    mem.write(u64, out.data()[40..48].ptr, out.pos(), .little);
-    out.add(headers.data()) catch |cause| return cause;
-    return mem.dupe(a, u8, out.data()) catch return error.out_of_memory;
+    arena.deinit();
+    return outcome;
 }

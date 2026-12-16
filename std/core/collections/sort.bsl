@@ -16,7 +16,6 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) boo
         return;
     }
     const buf = mem.alloc(a, T, items.len) catch |err| return err;
-    defer mem.free(a, buf);
     var start: usize = 0;
     while (start < items.len) : (start += run) insertion(items[start..#min(start + run, items.len)], less);
     // 自底向上两两合并：在 items 和 buf 之间来回倒
@@ -37,6 +36,7 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) boo
     if (src.ptr != items.ptr) {
         for (src, 0..) |x, i| items[i] = x;
     }
+    mem.free(a, buf);
 }
 
 fn insertion(items: []$T, less: *fn (*const T, *const T) bool) void {

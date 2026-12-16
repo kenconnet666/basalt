@@ -77,56 +77,59 @@ const Check = struct {
         const a = self.f.a;
         const Visit = struct { id: Id, leave: bool = false };
         var stack: List(Visit) = .{};
-        defer stack.deinit(a);
-        stack.push(a, .{ .id = 0 }).!;
-        const rpo = mem.alloc(a, Id, self.nodes.len).!;
-        var n = rpo.len;
-        while (stack.pop()) |v| {
-            const node = &self.nodes[v.id];
-            if (v.leave) {
-                n -= 1;
-                rpo[n] = v.id;
-                node.rank = n;
-                continue;
-            }
-            if (node.seen) continue;
-            node.seen = true;
-            stack.push(a, .{ .id = v.id, .leave = true }).!;
-            switch (self.f.blocks.items[v.id].end) {
-                .jump => |e| stack.push(a, .{ .id = e.target }).!,
-                .switch_ => |sw| {
-                    stack.push(a, .{ .id = sw.otherwise }).!;
-                    for (sw.cases) |cs| stack.push(a, .{ .id = cs.target }).!;
-                },
-                .branch => |c| {
-                    // 逆后序优先把分支体排在出口之前。空跳转（如 continue）让有源码的另一侧紧跟条件。
-                    const yes = &self.f.blocks.items[c.yes.target];
-                    const jump_only = yes.body.items.len == 0 and yes.end == .jump;
-                    stack.push(a, .{ .id = if (jump_only) c.no.target else c.yes.target }).!;
-                    stack.push(a, .{ .id = if (jump_only) c.yes.target else c.no.target }).!;
-                },
-                else => {},
-            }
-        }
-        if (n != 0) return error.unreachable_block;
-        self.nodes[0].parent = 0;
-        var changed = true;
-        while (changed) {
-            changed = false;
-            for (rpo[1..]) |bb| {
-                const node = &self.nodes[bb];
-                var parent: ?Id = null;
-                for (node.pred.items) |p| {
-                    if (self.nodes[p].parent == null) continue;
-                    parent = if (parent) |old| self.intersect(old, p) else p;
+        const outcome: anyerror![]Id = finish_value: {
+            stack.push(a, .{ .id = 0 }).!;
+            const rpo = mem.alloc(a, Id, self.nodes.len).!;
+            var n = rpo.len;
+            while (stack.pop()) |v| {
+                const node = &self.nodes[v.id];
+                if (v.leave) {
+                    n -= 1;
+                    rpo[n] = v.id;
+                    node.rank = n;
+                    continue;
                 }
-                if (node.parent == null or parent.? != node.parent.?) {
-                    node.parent = parent;
-                    changed = true;
+                if (node.seen) continue;
+                node.seen = true;
+                stack.push(a, .{ .id = v.id, .leave = true }).!;
+                switch (self.f.blocks.items[v.id].end) {
+                    .jump => |e| stack.push(a, .{ .id = e.target }).!,
+                    .switch_ => |sw| {
+                        stack.push(a, .{ .id = sw.otherwise }).!;
+                        for (sw.cases) |cs| stack.push(a, .{ .id = cs.target }).!;
+                    },
+                    .branch => |c| {
+                        // 逆后序优先把分支体排在出口之前。空跳转（如 continue）让有源码的另一侧紧跟条件。
+                        const yes = &self.f.blocks.items[c.yes.target];
+                        const jump_only = yes.body.items.len == 0 and yes.end == .jump;
+                        stack.push(a, .{ .id = if (jump_only) c.no.target else c.yes.target }).!;
+                        stack.push(a, .{ .id = if (jump_only) c.yes.target else c.no.target }).!;
+                    },
+                    else => {},
                 }
             }
-        }
-        return rpo;
+            if (n != 0) break :finish_value error.unreachable_block;
+            self.nodes[0].parent = 0;
+            var changed = true;
+            while (changed) {
+                changed = false;
+                for (rpo[1..]) |bb| {
+                    const node = &self.nodes[bb];
+                    var parent: ?Id = null;
+                    for (node.pred.items) |p| {
+                        if (self.nodes[p].parent == null) continue;
+                        parent = if (parent) |old| self.intersect(old, p) else p;
+                    }
+                    if (node.parent == null or parent.? != node.parent.?) {
+                        node.parent = parent;
+                        changed = true;
+                    }
+                }
+            }
+            break :finish_value rpo;
+        };
+        stack.deinit(a);
+        return outcome;
     }
 
     fn definition(self: *Check, id: Id, at: Site) anyerror!*const ir.Value {
@@ -431,61 +434,65 @@ const Check = struct {
         const exhaustive = self.f.blocks.items[sw.otherwise].end == .missing_case;
         const a = self.f.a;
         var ranges: List(hir.Range) = .{};
-        defer ranges.deinit(a);
         var names: Set([]const u8) = .{};
-        defer names.deinit(a);
-        for (sw.cases) |cs| {
-            if (self.f.blocks.items[cs.target].end == .missing_case) return error.target;
-            if (cs.values.len == 0 and cs.ranges.len == 0 and cs.errors.len == 0) return error.empty_case;
-            if (t.data == .error_set) {
-                if (cs.values.len != 0 or cs.ranges.len != 0) return error.type;
-                for (cs.errors) |name| {
-                    if (name.len == 0 or !t.data.error_set.has(name)) return error.error_name;
-                    if (names.put(a, name).!) return error.overlap;
+        const failed_with: ?anyerror = finish_value: {
+            for (sw.cases) |cs| {
+                if (self.f.blocks.items[cs.target].end == .missing_case) break :finish_value error.target;
+                if (cs.values.len == 0 and cs.ranges.len == 0 and cs.errors.len == 0) break :finish_value error.empty_case;
+                if (t.data == .error_set) {
+                    if (cs.values.len != 0 or cs.ranges.len != 0) break :finish_value error.type;
+                    for (cs.errors) |name| {
+                        if (name.len == 0 or !t.data.error_set.has(name)) break :finish_value error.error_name;
+                        if (names.put(a, name).!) break :finish_value error.overlap;
+                    }
+                    continue;
                 }
-                continue;
+                if (cs.errors.len != 0 or (cs.ranges.len != 0 and t.data != .int)) break :finish_value error.type;
+                for (cs.values) |n| ranges.push(a, .{ .lo = n, .hi = n }).!;
+                ranges.append_slice(a, cs.ranges).!;
             }
-            if (cs.errors.len != 0 or (cs.ranges.len != 0 and t.data != .int)) return error.type;
-            for (cs.values) |n| ranges.push(a, .{ .lo = n, .hi = n }).!;
-            ranges.append_slice(a, cs.ranges).!;
-        }
-        if (t.data == .error_set) {
-            if (exhaustive and (t.data.error_set.any or names.len() != t.data.error_set.names.len)) return error.incomplete;
-            return;
-        }
-        ranges.items.sort_by(less_range);
-        for (ranges.items, 0..) |range, i| {
-            if (range.lo > range.hi) return error.range;
-            if (i != 0 and ranges.items[i - 1].hi >= range.lo) return error.overlap;
+            if (t.data == .error_set) {
+                if (exhaustive and (t.data.error_set.any or names.len() != t.data.error_set.names.len)) break :finish_value error.incomplete;
+                break :finish_value null;
+            }
+            ranges.items.sort_by(less_range);
+            for (ranges.items, 0..) |range, i| {
+                if (range.lo > range.hi) break :finish_value error.range;
+                if (i != 0 and ranges.items[i - 1].hi >= range.lo) break :finish_value error.overlap;
+                if (t.data == .bool_) {
+                    if (range.lo < 0 or range.hi > 1) break :finish_value error.range;
+                } else {
+                    const tag = int_repr(t).?;
+                    if (!fits(range.lo, tag) or !fits(range.hi, tag)) break :finish_value error.range;
+                }
+            }
+            if (t.data == .enum_) {
+                // 已按标签宽度检查常量。同值别名只需要覆盖一次，避免对每个成员重新扫描全部分支。
+                var tags: Set(u64) = .{};
+                for (t.data.enum_.members.items) |m| _ = tags.put(a, #trunc(u64, m.value)).!;
+                for (ranges.items) |range| if (!tags.contains(#trunc(u64, range.lo))) { tags.deinit(a); break :finish_value error.range; };
+                if (exhaustive and ranges.items.len != tags.len()) { tags.deinit(a); break :finish_value error.incomplete; };
+                tags.deinit(a);
+                break :finish_value null;
+            }
+            if (!exhaustive) break :finish_value null;
             if (t.data == .bool_) {
-                if (range.lo < 0 or range.hi > 1) return error.range;
-            } else {
-                const tag = int_repr(t).?;
-                if (!fits(range.lo, tag) or !fits(range.hi, tag)) return error.range;
+                if (ranges.items.len != 2) break :finish_value error.incomplete;
+                break :finish_value null;
             }
-        }
-        if (t.data == .enum_) {
-            // 已按标签宽度检查常量。同值别名只需要覆盖一次，避免对每个成员重新扫描全部分支。
-            var tags: Set(u64) = .{};
-            defer tags.deinit(a);
-            for (t.data.enum_.members.items) |m| _ = tags.put(a, #trunc(u64, m.value)).!;
-            for (ranges.items) |range| if (!tags.contains(#trunc(u64, range.lo))) return error.range;
-            if (exhaustive and ranges.items.len != tags.len()) return error.incomplete;
-            return;
-        }
-        if (!exhaustive) return;
-        if (t.data == .bool_) {
-            if (ranges.items.len != 2) return error.incomplete;
-            return;
-        }
-        const it = t.data.int;
-        const top = (1 as i512) << ((it.bits - (if (it.is_signed) 1 else 0)) as u9);
-        var next: i512 = if (it.is_signed) -top else 0;
-        for (ranges.items) |range| {
-            if (range.lo != next) return error.incomplete;
-            next = range.hi + 1;
-        }
-        if (next != top) return error.incomplete;
+            const it = t.data.int;
+            const top = (1 as i512) << ((it.bits - (if (it.is_signed) 1 else 0)) as u9);
+            var next: i512 = if (it.is_signed) -top else 0;
+            for (ranges.items) |range| {
+                if (range.lo != next) break :finish_value error.incomplete;
+                next = range.hi + 1;
+            }
+            if (next != top) break :finish_value error.incomplete;
+            break :finish_value null;
+        };
+        names.deinit(a);
+        ranges.deinit(a);
+        if (failed_with) |failure_value| return failure_value;
     }
 
     fn body(self: *Check, bb: Id) anyerror!void {
@@ -540,440 +547,484 @@ import ..sema.types.{TypeTable};
 
 test "BIR：栈槽不能充当普通值，嵌套数组不能越过只读和易变约束" {
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
     var tt = TypeTable.init(testing.allocator());
-    defer tt.deinit();
-    const t = tt.u8_t();
-    const row = tt.array(t, 2);
-    const matrix = tt.array(row, 1);
-    const vol = tt.pointer_of(.{ .elem = matrix, .many = false, .zero_end = false, .is_const = false, .is_volatile = true });
-    var f = Function{ .a = arena.allocator(), .name = "array", .args = &.{ t, vol }, .ret = t };
-    const bb = f.block();
-    const n = f.put(bb, t, .{}, .param);
-    const src = f.put(bb, vol, .{}, .param);
-    const i = f.put(bb, tt.usize_t(), .{}, .{ .int = 0 });
-    const values = [_]Id{ n, n };
-    const elems = f.put(bb, row, .{}, .{ .array = &values });
-    const grid = f.put(bb, matrix, .{}, .{ .array = &.{elems} });
-    var local = hir.Local{ .name = "m", .span = .{}, .ty = matrix, .align = 32, .is_mut = true };
-    const slot = f.put(bb, matrix, .{}, .{ .slot = .{ .local = &local, .init = grid } });
-    const addr = f.put(bb, matrix, .{}, .{ .address = .{ .base = .{ .slot = slot } } });
-    const line = f.put(bb, row, .{}, .{ .address = .{ .base = .{ .array = addr }, .index = i } });
-    const cell = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .array = line }, .index = i } });
-    const ptr = f.put(bb, tt.pointer(t, false, false, false), .{}, .{ .ref = cell });
-    const view = f.put(bb, tt.slice(t, false), .{}, .{ .array_view = line });
-    const result = f.put(bb, t, .{}, .{ .load = cell });
-    f.finish(bb, .{}, .{ .ret = result });
-    _ = verify(&f) catch |err| return err;
-    const vs = f.values.items;
-    local.align = 3;
-    #expect_error(error.alignment, verify(&f)) catch |err| return err;
-    local.align = 32;
-    local.is_param = true;
-    #expect_error(error.parameter, verify(&f)) catch |err| return err;
-    local.is_param = false;
-    vs[slot].op.slot.init = elems;
-    #expect_error(error.type, verify(&f)) catch |err| return err;
-    vs[slot].op.slot.init = grid;
-    vs[elems].op.array = values[0..1];
-    #expect_error(error.arity, verify(&f)) catch |err| return err;
-    vs[elems].op.array = &values;
-    vs[addr].op.address.base.slot = grid;
-    #expect_error(error.address, verify(&f)) catch |err| return err;
-    vs[addr].op.address.base.slot = slot;
-    vs[line].op.address.index = n;
-    #expect_error(error.index, verify(&f)) catch |err| return err;
-    vs[line].op.address.index = i;
-    f.finish(bb, .{}, .{ .ret = slot });
-    #expect_error(error.operand, verify(&f)) catch |err| return err;
-    f.finish(bb, .{}, .{ .ret = result });
-    local.is_mut = false;
-    #expect_error(error.read_only, verify(&f)) catch |err| return err;
-    vs[ptr].ty = tt.pointer(t, true, false, false);
-    #expect_error(error.read_only, verify(&f)) catch |err| return err;
-    vs[view].ty = tt.slice(t, true);
-    _ = verify(&f) catch |err| return err;
-    vs[addr].op.address.base = .{ .value = src };
-    #expect_error(error.type, verify(&f)) catch |err| return err;
-    vs[ptr].ty = tt.pointer_of(.{ .elem = t, .many = false, .zero_end = false, .is_const = true, .is_volatile = true });
-    #expect_error(error.type, verify(&f)) catch |err| return err;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.u8_t();
+        const row = tt.array(t, 2);
+        const matrix = tt.array(row, 1);
+        const vol = tt.pointer_of(.{ .elem = matrix, .many = false, .zero_end = false, .is_const = false, .is_volatile = true });
+        var f = Function{ .a = arena.allocator(), .name = "array", .args = &.{ t, vol }, .ret = t };
+        const bb = f.block();
+        const n = f.put(bb, t, .{}, .param);
+        const src = f.put(bb, vol, .{}, .param);
+        const i = f.put(bb, tt.usize_t(), .{}, .{ .int = 0 });
+        const values = [_]Id{ n, n };
+        const elems = f.put(bb, row, .{}, .{ .array = &values });
+        const grid = f.put(bb, matrix, .{}, .{ .array = &.{elems} });
+        var local = hir.Local{ .name = "m", .span = .{}, .ty = matrix, .align = 32, .is_mut = true };
+        const slot = f.put(bb, matrix, .{}, .{ .slot = .{ .local = &local, .init = grid } });
+        const addr = f.put(bb, matrix, .{}, .{ .address = .{ .base = .{ .slot = slot } } });
+        const line = f.put(bb, row, .{}, .{ .address = .{ .base = .{ .array = addr }, .index = i } });
+        const cell = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .array = line }, .index = i } });
+        const ptr = f.put(bb, tt.pointer(t, false, false, false), .{}, .{ .ref = cell });
+        const view = f.put(bb, tt.slice(t, false), .{}, .{ .array_view = line });
+        const result = f.put(bb, t, .{}, .{ .load = cell });
+        f.finish(bb, .{}, .{ .ret = result });
+        _ = verify(&f) catch |err| break :finish_value err;
+        const vs = f.values.items;
+        local.align = 3;
+        #expect_error(error.alignment, verify(&f)) catch |err| break :finish_value err;
+        local.align = 32;
+        local.is_param = true;
+        #expect_error(error.parameter, verify(&f)) catch |err| break :finish_value err;
+        local.is_param = false;
+        vs[slot].op.slot.init = elems;
+        #expect_error(error.type, verify(&f)) catch |err| break :finish_value err;
+        vs[slot].op.slot.init = grid;
+        vs[elems].op.array = values[0..1];
+        #expect_error(error.arity, verify(&f)) catch |err| break :finish_value err;
+        vs[elems].op.array = &values;
+        vs[addr].op.address.base.slot = grid;
+        #expect_error(error.address, verify(&f)) catch |err| break :finish_value err;
+        vs[addr].op.address.base.slot = slot;
+        vs[line].op.address.index = n;
+        #expect_error(error.index, verify(&f)) catch |err| break :finish_value err;
+        vs[line].op.address.index = i;
+        f.finish(bb, .{}, .{ .ret = slot });
+        #expect_error(error.operand, verify(&f)) catch |err| break :finish_value err;
+        f.finish(bb, .{}, .{ .ret = result });
+        local.is_mut = false;
+        #expect_error(error.read_only, verify(&f)) catch |err| break :finish_value err;
+        vs[ptr].ty = tt.pointer(t, true, false, false);
+        #expect_error(error.read_only, verify(&f)) catch |err| break :finish_value err;
+        vs[view].ty = tt.slice(t, true);
+        _ = verify(&f) catch |err| break :finish_value err;
+        vs[addr].op.address.base = .{ .value = src };
+        #expect_error(error.type, verify(&f)) catch |err| break :finish_value err;
+        vs[ptr].ty = tt.pointer_of(.{ .elem = t, .many = false, .zero_end = false, .is_const = true, .is_volatile = true });
+        #expect_error(error.type, verify(&f)) catch |err| break :finish_value err;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：聚合构造、标签和投影必须符合声明，空分支没有载荷" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.u8_t();
-    const pair = tt.tuple(&.{ t, t });
-    const choice = tt.choice(&.{pair}, true);
-    var f = Function{ .a = arena.allocator(), .name = "project", .args = &.{t}, .ret = t };
-    const bb = f.block();
-    const arg = f.put(bb, t, .{}, .param);
-    const fields = [_]Id{ arg, arg };
-    const rec = f.put(bb, pair, .{}, .{ .record = &fields });
-    const value = f.put(bb, choice, .{}, .{ .variant = .{ .index = 0, .value = rec } });
-    const tag = f.put(bb, choice.data.union_.tag.?, .{}, .{ .tag = value });
-    const payload = f.put(bb, pair, .{}, .{ .project = .{ .base = value, .index = 0, .checked = true } });
-    const result = f.put(bb, t, .{}, .{ .field = .{ .base = payload, .index = 1 } });
-    f.finish(bb, .{}, .{ .ret = result });
-    _ = verify(&f) catch |cause| return cause;
-    const vs = f.values.items;
-    vs[result].op.field.index = 2;
-    #expect_error(error.field, verify(&f)) catch |cause| return cause;
-    vs[result].op.field.index = 1;
-    vs[payload].op.project.index = 2;
-    #expect_error(error.variant, verify(&f)) catch |cause| return cause;
-    vs[payload].op.project.index = 1;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    vs[payload].op.project.index = 0;
-    vs[tag].op.tag = rec;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    vs[tag].op.tag = value;
-    vs[value].op.variant.index = 1;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    vs[value].op.variant.value = null;
-    _ = verify(&f) catch |cause| return cause;
-    vs[value].op.variant.index = 0;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    vs[value].op.variant.value = rec;
-    vs[rec].op.record = fields[0..1];
-    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.u8_t();
+        const pair = tt.tuple(&.{ t, t });
+        const choice = tt.choice(&.{pair}, true);
+        var f = Function{ .a = arena.allocator(), .name = "project", .args = &.{t}, .ret = t };
+        const bb = f.block();
+        const arg = f.put(bb, t, .{}, .param);
+        const fields = [_]Id{ arg, arg };
+        const rec = f.put(bb, pair, .{}, .{ .record = &fields });
+        const value = f.put(bb, choice, .{}, .{ .variant = .{ .index = 0, .value = rec } });
+        const tag = f.put(bb, choice.data.union_.tag.?, .{}, .{ .tag = value });
+        const payload = f.put(bb, pair, .{}, .{ .project = .{ .base = value, .index = 0, .checked = true } });
+        const result = f.put(bb, t, .{}, .{ .field = .{ .base = payload, .index = 1 } });
+        f.finish(bb, .{}, .{ .ret = result });
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        const vs = f.values.items;
+        vs[result].op.field.index = 2;
+        #expect_error(error.field, verify(&f)) catch |cause| break :finish_value cause;
+        vs[result].op.field.index = 1;
+        vs[payload].op.project.index = 2;
+        #expect_error(error.variant, verify(&f)) catch |cause| break :finish_value cause;
+        vs[payload].op.project.index = 1;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        vs[payload].op.project.index = 0;
+        vs[tag].op.tag = rec;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        vs[tag].op.tag = value;
+        vs[value].op.variant.index = 1;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        vs[value].op.variant.value = null;
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        vs[value].op.variant.index = 0;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        vs[value].op.variant.value = rec;
+        vs[rec].op.record = fields[0..1];
+        #expect_error(error.arity, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用、同块自引用和错误出口" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.int_t(32, true, false);
-    var f = Function{ .a = arena.allocator(), .name = "loop", .args = &.{t}, .ret = t };
-    const entry = f.block();
-    const head = f.block();
-    const body = f.block();
-    const exit = f.block();
-    const n = f.put(entry, t, .{}, .param);
-    const zero = f.put(entry, t, .{}, .{ .int = 0 });
-    const i = f.put(head, t, .{}, .param);
-    const cond = f.put(head, tt.bool_t, .{}, .{ .cmp = .{ .op = .lt, .lhs = i, .rhs = n } });
-    const one = f.put(body, t, .{}, .{ .int = 1 });
-    const next = f.put(body, t, .{}, .{ .binary = .{ .op = .add, .lhs = i, .rhs = one } });
-    f.finish(entry, .{}, .{ .jump = .{ .target = head, .args = &.{zero} } });
-    f.finish(head, .{}, .{ .branch = .{ .cond, .yes = .{ .target = body }, .no = .{ .target = exit } } });
-    f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{next} } });
-    f.finish(exit, .{}, .{ .ret = i });
-    const order = verify(&f) catch |cause| return cause;
-    #expect(order.len == 4 and order[0] == entry and order[1] == head) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.int_t(32, true, false);
+        var f = Function{ .a = arena.allocator(), .name = "loop", .args = &.{t}, .ret = t };
+        const entry = f.block();
+        const head = f.block();
+        const body = f.block();
+        const exit = f.block();
+        const n = f.put(entry, t, .{}, .param);
+        const zero = f.put(entry, t, .{}, .{ .int = 0 });
+        const i = f.put(head, t, .{}, .param);
+        const cond = f.put(head, tt.bool_t, .{}, .{ .cmp = .{ .op = .lt, .lhs = i, .rhs = n } });
+        const one = f.put(body, t, .{}, .{ .int = 1 });
+        const next = f.put(body, t, .{}, .{ .binary = .{ .op = .add, .lhs = i, .rhs = one } });
+        f.finish(entry, .{}, .{ .jump = .{ .target = head, .args = &.{zero} } });
+        f.finish(head, .{}, .{ .branch = .{ .cond, .yes = .{ .target = body }, .no = .{ .target = exit } } });
+        f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{next} } });
+        f.finish(exit, .{}, .{ .ret = i });
+        const order = verify(&f) catch |cause| break :finish_value cause;
+        #expect(order.len == 4 and order[0] == entry and order[1] == head) catch |cause| break :finish_value cause;
 
-    f.finish(exit, .{}, .{ .ret = next });
-    #expect_error(error.dominance, verify(&f)) catch |cause| return cause;
-    f.finish(exit, .{}, .{ .ret = cond });
-    #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
-    f.finish(exit, .{}, .open);
-    #expect_error(error.unterminated, verify(&f)) catch |cause| return cause;
-    f.finish(exit, .{}, .{ .ret = i });
-    f.values.items[next].op.binary.rhs = next;
-    #expect_error(error.before_definition, verify(&f)) catch |cause| return cause;
-    f.values.items[next].op.binary.rhs = one;
-    f.values.items[one].ty = tt.int_t(32, false, false);
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    f.values.items[one].ty = t;
-    f.blocks.items[head].end.branch.cond = i;
-    #expect_error(error.condition, verify(&f)) catch |cause| return cause;
-    f.blocks.items[head].end.branch.cond = cond;
-    f.finish(body, .{}, .{ .jump = .{ .target = head } });
-    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
-    f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{cond} } });
-    #expect_error(error.argument_type, verify(&f)) catch |cause| return cause;
-    f.finish(body, .{}, .{ .jump = .{ .target = entry } });
-    #expect_error(error.target, verify(&f)) catch |cause| return cause;
-    f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{next} } });
-    const dead = f.block();
-    f.finish(dead, .{}, .{ .ret = zero });
-    #expect_error(error.unreachable_block, verify(&f)) catch |cause| return cause;
+        f.finish(exit, .{}, .{ .ret = next });
+        #expect_error(error.dominance, verify(&f)) catch |cause| break :finish_value cause;
+        f.finish(exit, .{}, .{ .ret = cond });
+        #expect_error(error.return_type, verify(&f)) catch |cause| break :finish_value cause;
+        f.finish(exit, .{}, .open);
+        #expect_error(error.unterminated, verify(&f)) catch |cause| break :finish_value cause;
+        f.finish(exit, .{}, .{ .ret = i });
+        f.values.items[next].op.binary.rhs = next;
+        #expect_error(error.before_definition, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[next].op.binary.rhs = one;
+        f.values.items[one].ty = tt.int_t(32, false, false);
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[one].ty = t;
+        f.blocks.items[head].end.branch.cond = i;
+        #expect_error(error.condition, verify(&f)) catch |cause| break :finish_value cause;
+        f.blocks.items[head].end.branch.cond = cond;
+        f.finish(body, .{}, .{ .jump = .{ .target = head } });
+        #expect_error(error.arity, verify(&f)) catch |cause| break :finish_value cause;
+        f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{cond} } });
+        #expect_error(error.argument_type, verify(&f)) catch |cause| break :finish_value cause;
+        f.finish(body, .{}, .{ .jump = .{ .target = entry } });
+        #expect_error(error.target, verify(&f)) catch |cause| break :finish_value cause;
+        f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{next} } });
+        const dead = f.block();
+        f.finish(dead, .{}, .{ .ret = zero });
+        #expect_error(error.unreachable_block, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量、错误编号和重复定义" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.int_t(8, true, false);
-    var f = Function{ .a = arena.allocator(), .name = "sum", .args = &.{t}, .ret = tt.optional(t) };
-    const entry = f.block();
-    const arg = f.put(entry, t, .{}, .param);
-    const lit = f.put(entry, t, .{}, .{ .int = -128 });
-    const sum = f.put(entry, f.ret, .{}, .{ .binary = .{ .op = .add, .checked = true, .lhs = arg, .rhs = lit } });
-    f.finish(entry, .{}, .{ .ret = sum });
-    _ = verify(&f) catch |cause| return cause;
-    f.values.items[sum].ty = t;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    f.values.items[sum].ty = f.ret;
-    f.values.items[sum].op.binary.op = .add_wrap;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    f.values.items[sum].op.binary.op = .add;
-    f.values.items[lit].op.int = 128;
-    #expect_error(error.range, verify(&f)) catch |cause| return cause;
-    f.values.items[lit].op.int = 127;
-    f.values.items[sum].op.binary.lhs = 100;
-    #expect_error(error.operand, verify(&f)) catch |cause| return cause;
-    f.values.items[sum].op.binary.lhs = arg;
-    f.values.items[arg].ty = tt.int_t(8, false, false);
-    #expect_error(error.signature, verify(&f)) catch |cause| return cause;
-    f.blocks.items[entry].body.push(f.a, sum).!;
-    #expect_error(error.definition, verify(&f)) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.int_t(8, true, false);
+        var f = Function{ .a = arena.allocator(), .name = "sum", .args = &.{t}, .ret = tt.optional(t) };
+        const entry = f.block();
+        const arg = f.put(entry, t, .{}, .param);
+        const lit = f.put(entry, t, .{}, .{ .int = -128 });
+        const sum = f.put(entry, f.ret, .{}, .{ .binary = .{ .op = .add, .checked = true, .lhs = arg, .rhs = lit } });
+        f.finish(entry, .{}, .{ .ret = sum });
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        f.values.items[sum].ty = t;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[sum].ty = f.ret;
+        f.values.items[sum].op.binary.op = .add_wrap;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[sum].op.binary.op = .add;
+        f.values.items[lit].op.int = 128;
+        #expect_error(error.range, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[lit].op.int = 127;
+        f.values.items[sum].op.binary.lhs = 100;
+        #expect_error(error.operand, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[sum].op.binary.lhs = arg;
+        f.values.items[arg].ty = tt.int_t(8, false, false);
+        #expect_error(error.signature, verify(&f)) catch |cause| break :finish_value cause;
+        f.blocks.items[entry].body.push(f.a, sum).!;
+        #expect_error(error.definition, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：回调的函数指针和实参都要受定义支配，签名、个数、符号和返回值必须相符" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.int_t(8, true, false);
-    const u = tt.int_t(8, false, false);
-    const sig = tt.function(&.{t}, t);
-    const ptr = tt.pointer(sig, false, false, false);
-    var f = Function{ .a = arena.allocator(), .name = "apply", .args = &.{ ptr, t, u }, .ret = t };
-    const entry = f.block();
-    const cb = f.put(entry, ptr, .{}, .param);
-    const arg = f.put(entry, t, .{}, .param);
-    const other = f.put(entry, u, .{}, .param);
-    const id = f.put(entry, t, .{}, .{ .call = .{ .target = .{ .indirect = cb }, .sig, .args = &.{arg} } });
-    f.finish(entry, .{}, .{ .ret = id });
-    _ = verify(&f) catch |cause| return cause;
-    const call = &f.values.items[id].op.call;
-    call.args = &.{};
-    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
-    call.args = &.{other};
-    #expect_error(error.argument_type, verify(&f)) catch |cause| return cause;
-    call.args = &.{id};
-    #expect_error(error.before_definition, verify(&f)) catch |cause| return cause;
-    call.args = &.{arg};
-    call.target.indirect = id;
-    #expect_error(error.before_definition, verify(&f)) catch |cause| return cause;
-    call.target.indirect = arg;
-    #expect_error(error.callback, verify(&f)) catch |cause| return cause;
-    call.target.indirect = cb;
-    call.sig = tt.function(&.{u}, t);
-    #expect_error(error.signature, verify(&f)) catch |cause| return cause;
-    call.sig = sig;
-    f.values.items[id].ty = u;
-    #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.int_t(8, true, false);
+        const u = tt.int_t(8, false, false);
+        const sig = tt.function(&.{t}, t);
+        const ptr = tt.pointer(sig, false, false, false);
+        var f = Function{ .a = arena.allocator(), .name = "apply", .args = &.{ ptr, t, u }, .ret = t };
+        const entry = f.block();
+        const cb = f.put(entry, ptr, .{}, .param);
+        const arg = f.put(entry, t, .{}, .param);
+        const other = f.put(entry, u, .{}, .param);
+        const id = f.put(entry, t, .{}, .{ .call = .{ .target = .{ .indirect = cb }, .sig, .args = &.{arg} } });
+        f.finish(entry, .{}, .{ .ret = id });
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        const call = &f.values.items[id].op.call;
+        call.args = &.{};
+        #expect_error(error.arity, verify(&f)) catch |cause| break :finish_value cause;
+        call.args = &.{other};
+        #expect_error(error.argument_type, verify(&f)) catch |cause| break :finish_value cause;
+        call.args = &.{id};
+        #expect_error(error.before_definition, verify(&f)) catch |cause| break :finish_value cause;
+        call.args = &.{arg};
+        call.target.indirect = id;
+        #expect_error(error.before_definition, verify(&f)) catch |cause| break :finish_value cause;
+        call.target.indirect = arg;
+        #expect_error(error.callback, verify(&f)) catch |cause| break :finish_value cause;
+        call.target.indirect = cb;
+        call.sig = tt.function(&.{u}, t);
+        #expect_error(error.signature, verify(&f)) catch |cause| break :finish_value cause;
+        call.sig = sig;
+        f.values.items[id].ty = u;
+        #expect_error(error.return_type, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：切片地址必须受类型和读写权限约束，地址和写入本身不能充当数据" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.int_t(32, false, false);
-    const list = tt.slice(t, false);
-    const ro = tt.slice(t, true);
-    const index = tt.usize_t();
-    var f = Function{ .a = arena.allocator(), .name = "set", .args = &.{ list, ro, index, t }, .ret = tt.void_t };
-    const bb = f.block();
-    const items = f.put(bb, list, .{}, .param);
-    const frozen = f.put(bb, ro, .{}, .param);
-    const i = f.put(bb, index, .{}, .param);
-    const value = f.put(bb, t, .{}, .param);
-    const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .value = items }, .index = i } });
-    const write = f.put(bb, tt.void_t, .{}, .{ .store = .{ .address = addr, .value } });
-    f.finish(bb, .{}, .ret_void);
-    _ = verify(&f) catch |cause| return cause;
-    const loc = &f.values.items[addr].op.address;
-    const store = &f.values.items[write].op.store;
-    loc.base = .{ .value = frozen };
-    #expect_error(error.read_only, verify(&f)) catch |cause| return cause;
-    loc.base = .{ .value = items };
-    loc.index = value;
-    #expect_error(error.index, verify(&f)) catch |cause| return cause;
-    loc.index = null;
-    #expect_error(error.address, verify(&f)) catch |cause| return cause;
-    loc.index = i;
-    loc.fields = &.{0};
-    #expect_error(error.field, verify(&f)) catch |cause| return cause;
-    loc.fields = &.{};
-    store.address = value;
-    #expect_error(error.address, verify(&f)) catch |cause| return cause;
-    store.address = addr;
-    store.value = addr;
-    #expect_error(error.operand, verify(&f)) catch |cause| return cause;
-    store.value = i;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    store.value = value;
-    f.finish(bb, .{}, .{ .ret = write });
-    #expect_error(error.operand, verify(&f)) catch |cause| return cause;
-    f.finish(bb, .{}, .ret_void);
-    f.ret = t;
-    #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.int_t(32, false, false);
+        const list = tt.slice(t, false);
+        const ro = tt.slice(t, true);
+        const index = tt.usize_t();
+        var f = Function{ .a = arena.allocator(), .name = "set", .args = &.{ list, ro, index, t }, .ret = tt.void_t };
+        const bb = f.block();
+        const items = f.put(bb, list, .{}, .param);
+        const frozen = f.put(bb, ro, .{}, .param);
+        const i = f.put(bb, index, .{}, .param);
+        const value = f.put(bb, t, .{}, .param);
+        const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .value = items }, .index = i } });
+        const write = f.put(bb, tt.void_t, .{}, .{ .store = .{ .address = addr, .value } });
+        f.finish(bb, .{}, .ret_void);
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        const loc = &f.values.items[addr].op.address;
+        const store = &f.values.items[write].op.store;
+        loc.base = .{ .value = frozen };
+        #expect_error(error.read_only, verify(&f)) catch |cause| break :finish_value cause;
+        loc.base = .{ .value = items };
+        loc.index = value;
+        #expect_error(error.index, verify(&f)) catch |cause| break :finish_value cause;
+        loc.index = null;
+        #expect_error(error.address, verify(&f)) catch |cause| break :finish_value cause;
+        loc.index = i;
+        loc.fields = &.{0};
+        #expect_error(error.field, verify(&f)) catch |cause| break :finish_value cause;
+        loc.fields = &.{};
+        store.address = value;
+        #expect_error(error.address, verify(&f)) catch |cause| break :finish_value cause;
+        store.address = addr;
+        store.value = addr;
+        #expect_error(error.operand, verify(&f)) catch |cause| break :finish_value cause;
+        store.value = i;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        store.value = value;
+        f.finish(bb, .{}, .{ .ret = write });
+        #expect_error(error.operand, verify(&f)) catch |cause| break :finish_value cause;
+        f.finish(bb, .{}, .ret_void);
+        f.ret = t;
+        #expect_error(error.return_type, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：子切片不能恢复写权限，错误联合不能当可选值解包" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.int_t(8, false, false);
-    const list = tt.slice(t, true);
-    const index = tt.usize_t();
-    const eu = tt.error_union(tt.any_error(), t);
-    var f = Function{ .a = arena.allocator(), .name = "read", .args = &.{ list, index, eu }, .ret = t };
-    const bb = f.block();
-    const items = f.put(bb, list, .{}, .param);
-    const i = f.put(bb, index, .{}, .param);
-    const result = f.put(bb, eu, .{}, .param);
-    const sub = f.put(bb, list, .{}, .{ .slice = .{ .base = items, .lo = i, .hi = null } });
-    const load = f.put(bb, t, .{}, .{ .payload = result });
-    f.finish(bb, .{}, .{ .ret = load });
-    _ = verify(&f) catch |cause| return cause;
-    f.values.items[sub].ty = tt.slice(t, false);
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    f.values.items[sub].ty = list;
-    f.values.items[load].op = .{ .unwrap = .{ .value = result, .checked = true } };
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.int_t(8, false, false);
+        const list = tt.slice(t, true);
+        const index = tt.usize_t();
+        const eu = tt.error_union(tt.any_error(), t);
+        var f = Function{ .a = arena.allocator(), .name = "read", .args = &.{ list, index, eu }, .ret = t };
+        const bb = f.block();
+        const items = f.put(bb, list, .{}, .param);
+        const i = f.put(bb, index, .{}, .param);
+        const result = f.put(bb, eu, .{}, .param);
+        const sub = f.put(bb, list, .{}, .{ .slice = .{ .base = items, .lo = i, .hi = null } });
+        const load = f.put(bb, t, .{}, .{ .payload = result });
+        f.finish(bb, .{}, .{ .ret = load });
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        f.values.items[sub].ty = tt.slice(t, false);
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[sub].ty = list;
+        f.values.items[load].op = .{ .unwrap = .{ .value = result, .checked = true } };
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：全局地址不能跨过只读限制，字符串常量不能当成可写切片" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.int_t(8, false, false);
-    const ptr = tt.pointer(t, false, false, false);
-    var g = hir.Global{ .name = "byte", .symbol = "test.byte", .unit = 0, .span = .{}, .ty = t, .is_mut = true, .is_threadlocal = true };
-    var f = Function{ .a = arena.allocator(), .name = "get", .args = &.{}, .ret = ptr };
-    const bb = f.block();
-    const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .global = &g } } });
-    const p = f.put(bb, ptr, .{}, .{ .ref = addr });
-    f.finish(bb, .{}, .{ .ret = p });
-    _ = verify(&f) catch |cause| return cause;
-    g.is_mut = false;
-    #expect_error(error.read_only, verify(&f)) catch |cause| return cause;
-    g.ty = tt.bool_t;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    g.ty = t;
-    g.is_mut = true;
-    g.shared = true;
-    #expect_error(error.address, verify(&f)) catch |cause| return cause;
-    g.shared = false;
-    const bytes = f.put(bb, tt.slice(t, false), .{}, .{ .bytes = "abc" });
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    f.values.items[bytes].ty = tt.slice(t, true);
-    _ = verify(&f) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.int_t(8, false, false);
+        const ptr = tt.pointer(t, false, false, false);
+        var g = hir.Global{ .name = "byte", .symbol = "test.byte", .unit = 0, .span = .{}, .ty = t, .is_mut = true, .is_threadlocal = true };
+        var f = Function{ .a = arena.allocator(), .name = "get", .args = &.{}, .ret = ptr };
+        const bb = f.block();
+        const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .global = &g } } });
+        const p = f.put(bb, ptr, .{}, .{ .ref = addr });
+        f.finish(bb, .{}, .{ .ret = p });
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        g.is_mut = false;
+        #expect_error(error.read_only, verify(&f)) catch |cause| break :finish_value cause;
+        g.ty = tt.bool_t;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        g.ty = t;
+        g.is_mut = true;
+        g.shared = true;
+        #expect_error(error.address, verify(&f)) catch |cause| break :finish_value cause;
+        g.shared = false;
+        const bytes = f.put(bb, tt.slice(t, false), .{}, .{ .bytes = "abc" });
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[bytes].ty = tt.slice(t, true);
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：位数和指数允许更宽的无符号数，普通运算保持两边类型一致" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.int_t(7, true, false);
-    const u = tt.int_t(32, false, false);
-    var f = Function{ .a = arena.allocator(), .name = "shift", .args = &.{ t, u }, .ret = t };
-    const entry = f.block();
-    const x = f.put(entry, t, .{}, .param);
-    const amount = f.put(entry, u, .{}, .param);
-    const out = f.put(entry, t, .{}, .{ .binary = .{ .op = .shl, .lhs = x, .rhs = amount } });
-    f.finish(entry, .{}, .{ .ret = out });
-    const bin = &f.values.items[out].op.binary;
-    for ([_]hir.BinOp{ .shl, .shr, .shl_sat, .pow }) |op| {
-        bin.op = op;
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.int_t(7, true, false);
+        const u = tt.int_t(32, false, false);
+        var f = Function{ .a = arena.allocator(), .name = "shift", .args = &.{ t, u }, .ret = t };
+        const entry = f.block();
+        const x = f.put(entry, t, .{}, .param);
+        const amount = f.put(entry, u, .{}, .param);
+        const out = f.put(entry, t, .{}, .{ .binary = .{ .op = .shl, .lhs = x, .rhs = amount } });
+        f.finish(entry, .{}, .{ .ret = out });
+        const bin = &f.values.items[out].op.binary;
+        for ([_]hir.BinOp{ .shl, .shr, .shl_sat, .pow }) |op| {
+            bin.op = op;
+            bin.rhs = amount;
+            _ = verify(&f) catch |cause| break :finish_value cause;
+            bin.rhs = x;
+            #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        }
+        bin.op = .mul;
+        _ = verify(&f) catch |cause| break :finish_value cause;
         bin.rhs = amount;
-        _ = verify(&f) catch |cause| return cause;
-        bin.rhs = x;
-        #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    }
-    bin.op = .mul;
-    _ = verify(&f) catch |cause| return cause;
-    bin.rhs = amount;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    f.values.items[out].op = .{ .unary = .{ .op = .not, .operand = x } };
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        f.values.items[out].op = .{ .unary = .{ .op = .not, .operand = x } };
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：多路分派拒绝越界、重叠、遗漏和错误分支入口" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const t = tt.u8_t();
-    var f = Function{ .a = arena.allocator(), .name = "ranges", .args = &.{t}, .ret = t };
-    const entry = f.block();
-    const left = f.block();
-    const right = f.block();
-    const invalid = f.block();
-    const x = f.put(entry, t, .{}, .param);
-    var cases = [_]ir.Case{
-        .{ .target = left, .values = &.{0}, .ranges = &.{.{ .lo = 1, .hi = 63 }} },
-        .{ .target = right, .ranges = &.{.{ .lo = 64, .hi = 255 }} },
+    const failed_with: ?anyerror = finish_value: {
+        const t = tt.u8_t();
+        var f = Function{ .a = arena.allocator(), .name = "ranges", .args = &.{t}, .ret = t };
+        const entry = f.block();
+        const left = f.block();
+        const right = f.block();
+        const invalid = f.block();
+        const x = f.put(entry, t, .{}, .param);
+        var cases = [_]ir.Case{
+            .{ .target = left, .values = &.{0}, .ranges = &.{.{ .lo = 1, .hi = 63 }} },
+            .{ .target = right, .ranges = &.{.{ .lo = 64, .hi = 255 }} },
+        };
+        f.finish(entry, .{}, .{ .switch_ = .{ .subject = x, .cases = &cases, .otherwise = invalid } });
+        f.finish(left, .{}, .{ .ret = x });
+        f.finish(right, .{}, .{ .ret = x });
+        f.finish(invalid, .{}, .missing_case);
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        cases[0].values = &.{64};
+        #expect_error(error.overlap, verify(&f)) catch |cause| break :finish_value cause;
+        cases[0].values = &.{-1};
+        #expect_error(error.range, verify(&f)) catch |cause| break :finish_value cause;
+        cases[0].values = &.{};
+        #expect_error(error.incomplete, verify(&f)) catch |cause| break :finish_value cause;
+        cases[0].values = &.{0};
+        cases[1].ranges = &.{.{ .lo = 65, .hi = 64 }};
+        #expect_error(error.range, verify(&f)) catch |cause| break :finish_value cause;
+        cases[1].ranges = &.{.{ .lo = 64, .hi = 255 }};
+        cases[1].target = 100;
+        #expect_error(error.target, verify(&f)) catch |cause| break :finish_value cause;
+        cases[1].target = right;
+        _ = f.put(right, t, .{}, .param);
+        #expect_error(error.arity, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
     };
-    f.finish(entry, .{}, .{ .switch_ = .{ .subject = x, .cases = &cases, .otherwise = invalid } });
-    f.finish(left, .{}, .{ .ret = x });
-    f.finish(right, .{}, .{ .ret = x });
-    f.finish(invalid, .{}, .missing_case);
-    _ = verify(&f) catch |cause| return cause;
-    cases[0].values = &.{64};
-    #expect_error(error.overlap, verify(&f)) catch |cause| return cause;
-    cases[0].values = &.{-1};
-    #expect_error(error.range, verify(&f)) catch |cause| return cause;
-    cases[0].values = &.{};
-    #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
-    cases[0].values = &.{0};
-    cases[1].ranges = &.{.{ .lo = 65, .hi = 64 }};
-    #expect_error(error.range, verify(&f)) catch |cause| return cause;
-    cases[1].ranges = &.{.{ .lo = 64, .hi = 255 }};
-    cases[1].target = 100;
-    #expect_error(error.target, verify(&f)) catch |cause| return cause;
-    cases[1].target = right;
-    _ = f.put(right, t, .{}, .param);
-    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝混用" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var tt = TypeTable.init(a);
-    defer tt.deinit();
-    const errors = tt.new_error_set(&.{ "one", "two" }, "Problems");
-    const tag = tt.new_enum();
-    tag.data.enum_.tag = tt.int_t(16, true, false);
-    tag.data.enum_.members.push(arena.allocator(), .{ .name = "low", .value = -1 }).!;
-    tag.data.enum_.members.push(arena.allocator(), .{ .name = "high", .value = 511 }).!;
-    var f = Function{ .a = arena.allocator(), .name = "tags", .args = &.{ errors, tag }, .ret = tt.void_t };
-    const entry = f.block();
-    const branch = f.block();
-    const invalid = f.block();
-    const err = f.put(entry, errors, .{}, .param);
-    const key = f.put(entry, tag, .{}, .param);
-    var cases = [_]ir.Case{.{ .target = branch, .errors = &.{ "one", "two" } }};
-    f.finish(entry, .{}, .{ .switch_ = .{ .subject = err, .cases = &cases, .otherwise = invalid } });
-    f.finish(branch, .{}, .ret_void);
-    f.finish(invalid, .{}, .missing_case);
-    _ = verify(&f) catch |cause| return cause;
-    cases[0].errors = &.{ "one", "one" };
-    #expect_error(error.overlap, verify(&f)) catch |cause| return cause;
-    cases[0].errors = &.{"one"};
-    #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
-    cases[0].errors = &.{"absent"};
-    #expect_error(error.error_name, verify(&f)) catch |cause| return cause;
-    f.blocks.items[entry].end.switch_.subject = key;
-    #expect_error(error.type, verify(&f)) catch |cause| return cause;
-    cases[0] = .{ .target = branch, .values = &.{ -1, 511 } };
-    _ = verify(&f) catch |cause| return cause;
-    cases[0].values = &.{-1};
-    #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
-    cases[0].values = &.{ -1, 255 };
-    #expect_error(error.range, verify(&f)) catch |cause| return cause;
-    tag.data.enum_.flags = true;
-    #expect_error(error.switch_key, verify(&f)) catch |cause| return cause;
+    const failed_with: ?anyerror = finish_value: {
+        const errors = tt.new_error_set(&.{ "one", "two" }, "Problems");
+        const tag = tt.new_enum();
+        tag.data.enum_.tag = tt.int_t(16, true, false);
+        tag.data.enum_.members.push(arena.allocator(), .{ .name = "low", .value = -1 }).!;
+        tag.data.enum_.members.push(arena.allocator(), .{ .name = "high", .value = 511 }).!;
+        var f = Function{ .a = arena.allocator(), .name = "tags", .args = &.{ errors, tag }, .ret = tt.void_t };
+        const entry = f.block();
+        const branch = f.block();
+        const invalid = f.block();
+        const err = f.put(entry, errors, .{}, .param);
+        const key = f.put(entry, tag, .{}, .param);
+        var cases = [_]ir.Case{.{ .target = branch, .errors = &.{ "one", "two" } }};
+        f.finish(entry, .{}, .{ .switch_ = .{ .subject = err, .cases = &cases, .otherwise = invalid } });
+        f.finish(branch, .{}, .ret_void);
+        f.finish(invalid, .{}, .missing_case);
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        cases[0].errors = &.{ "one", "one" };
+        #expect_error(error.overlap, verify(&f)) catch |cause| break :finish_value cause;
+        cases[0].errors = &.{"one"};
+        #expect_error(error.incomplete, verify(&f)) catch |cause| break :finish_value cause;
+        cases[0].errors = &.{"absent"};
+        #expect_error(error.error_name, verify(&f)) catch |cause| break :finish_value cause;
+        f.blocks.items[entry].end.switch_.subject = key;
+        #expect_error(error.type, verify(&f)) catch |cause| break :finish_value cause;
+        cases[0] = .{ .target = branch, .values = &.{ -1, 511 } };
+        _ = verify(&f) catch |cause| break :finish_value cause;
+        cases[0].values = &.{-1};
+        #expect_error(error.incomplete, verify(&f)) catch |cause| break :finish_value cause;
+        cases[0].values = &.{ -1, 255 };
+        #expect_error(error.range, verify(&f)) catch |cause| break :finish_value cause;
+        tag.data.enum_.flags = true;
+        #expect_error(error.switch_key, verify(&f)) catch |cause| break :finish_value cause;
+        break :finish_value null;
+    };
+    tt.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }

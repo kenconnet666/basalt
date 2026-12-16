@@ -25,10 +25,10 @@ const Shared = struct {
 fn bump(fs: io.Io, s: *Shared) void {
     for (0..20) |_| {
         var g = s.m.lock(fs);
-        defer g.deinit();
         const v = s.count;
         fs.sleep(.from_ns(1000)) catch {};
         s.count = v + 1;
+        g.deinit();
     }
 }
 
@@ -36,15 +36,15 @@ fn limited(fs: io.Io, s: *Shared) void {
     s.sem.acquire(fs);
     {
         var g = s.m.lock(fs);
-        defer g.deinit();
         s.inside += 1;
         if (s.inside > s.most) s.most = s.inside;
+        g.deinit();
     }
     fs.sleep(.from_ms(2)) catch {};
     {
         var g = s.m.lock(fs);
-        defer g.deinit();
         s.inside -= 1;
+        g.deinit();
     }
     s.sem.release(fs, 1);
 }
@@ -52,8 +52,8 @@ fn limited(fs: io.Io, s: *Shared) void {
 fn waiter(fs: io.Io, s: *Shared) void {
     s.go.wait(fs);
     var g = s.m.lock(fs);
-    defer g.deinit();
     s.released += 1;
+    g.deinit();
 }
 
 const Board = struct {
@@ -72,20 +72,20 @@ const Board = struct {
 fn rw_writer(fs: io.Io, s: *Board) void {
     for (0..20) |_| {
         var g = s.rw.write(fs);
-        defer g.deinit();
         s.a += 1;
         fs.sleep(.from_ns(1000)) catch {};
         s.b += 1;
+        g.deinit();
     }
 }
 
 fn rw_reader(fs: io.Io, s: *Board) void {
     for (0..20) |_| {
         var g = s.rw.read(fs);
-        defer g.deinit();
         const x = s.a;
         fs.sleep(.from_ns(1000)) catch {};
         if (s.b != x) s.torn = true;
+        g.deinit();
     }
 }
 
@@ -100,8 +100,8 @@ fn at_barrier(fs: io.Io, s: *Board) void {
     for (0..3) |_| { // 三轮
         if (s.bar.wait(fs) == 0) {
             var g = s.m.lock(fs);
-            defer g.deinit();
             s.last += 1;
+            g.deinit();
         }
     }
 }
@@ -113,8 +113,8 @@ fn producer(fs: io.Io, q: *io.Queue(u32), from: u32) void {
 fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
     while (q.get(fs)) |v| {
         var g = m.lock(fs);
-        defer g.deinit();
         sum.* += v;
+        g.deinit();
     }
 }
 
@@ -159,8 +159,8 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
         fs.sleep(.from_ms(5)) catch {};
         {
             var mg = bd.m.lock(fs);
-            defer mg.deinit();
             bd.ready = true;
+            mg.deinit();
         }
         bd.cond.broadcast(fs);
         g.wait();
@@ -175,20 +175,24 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
 
     // 容量 4 的队列：3 个生产者各放 100 个，2 个消费者取到关上
     var q = io.Queue(u32).init(a, 4) catch |err| return err;
-    defer q.deinit(a);
-    var sum: u64 = 0;
-    var sm: io.Mutex = .{};
-    var consumers = io.Group.init(fs, a);
-    for (0..2) |_| (consumers.spawn(consumer, .{ fs, &q, &sum, &sm }) catch |err| return err);
-    var producers = io.Group.init(fs, a);
-    for (0..3) |k| (producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 }) catch |err| return err);
-    producers.wait();
-    q.close(fs);
-    consumers.wait();
-    // 0..99 + 1000..1099 + 2000..2099
-    #expect(sum == 3 * 4950 + 100 * 1000 + 100 * 2000) catch |err| return err;
-    #expect_error(error.closed, q.put(fs, 1)) catch |err| return err;
-    #expect(q.get(fs) == null and !q.try_put(fs, 1)) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        var sum: u64 = 0;
+        var sm: io.Mutex = .{};
+        var consumers = io.Group.init(fs, a);
+        for (0..2) |_| (consumers.spawn(consumer, .{ fs, &q, &sum, &sm }) catch |err| break :finish err);
+        var producers = io.Group.init(fs, a);
+        for (0..3) |k| (producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 }) catch |err| break :finish err);
+        producers.wait();
+        q.close(fs);
+        consumers.wait();
+        // 0..99 + 1000..1099 + 2000..2099
+        #expect(sum == 3 * 4950 + 100 * 1000 + 100 * 2000) catch |err| break :finish err;
+        #expect_error(error.closed, q.put(fs, 1)) catch |err| break :finish err;
+        #expect(q.get(fs) == null and !q.try_put(fs, 1)) catch |err| break :finish err;
+        break :finish null;
+    };
+    q.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 test "阻塞版" {
@@ -211,26 +215,26 @@ fn thread_producer(fs: io.Io, q: *io.Queue(u32)) void {
 fn from_thread_main(ev: *io.Evented, a: mem.Allocator, sum: *u32) void {
     const fs = ev.io();
     var q = io.Queue(u32).init(a, 4) catch return;
-    defer q.deinit(a);
-    var t = thread.spawn(a, .{}, thread_producer, .{ fs, &q }) catch return;
+    var t = thread.spawn(a, .{}, thread_producer, .{ fs, &q }) catch { q.deinit(a); return; };
     while (q.get(fs)) |v| sum.* += v;
     t.join();
+    q.deinit(a);
 }
 
 test "别的线程叫醒循环里的协程" {
     const a = testing.allocator();
     var ev = io.Evented.init(a, .{ .wake_from_threads = true }) catch |err| return err;
-    defer ev.deinit();
     var sum: u32 = 0;
     ev.run(from_thread_main, .{ &ev, a, &sum });
-    #expect(sum == 1225) catch |err| return err;
+    #expect(sum == 1225) catch |err| { ev.deinit(); return err; };
+    ev.deinit();
 }
 
 test "事件版" {
     const a = testing.allocator();
     var ev = io.Evented.init(a, .{}) catch |err| return err;
-    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    #expect(!failed) catch |err| return err;
+    #expect(!failed) catch |err| { ev.deinit(); return err; };
+    ev.deinit();
 }

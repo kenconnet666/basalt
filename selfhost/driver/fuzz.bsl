@@ -21,19 +21,19 @@ import ..codegen.toolchain;
 // 选模糊测试块：名字里有 part 的那一个（part 空的时只能有一个）；没有或者有几个时报错、列出来
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {
     var found: List(*hir.Function) = .{};
-    defer found.deinit(al);
     for (w.functions.items) |f| {
         const t = f.test_decl orelse continue;
         if (t.is_fuzz and t.name.index_of(part) != null) found.push(al, f).!;
     }
-    if (found.items.len == 1) return found.items[0];
+    if (found.items.len == 1) { const exit_value: ?*hir.Function = found.items[0]; found.deinit(al); return exit_value; };
     const has = if (part.len == 0) "" else fmt.alloc_print(al, $" has '{part}' in its name").!;
     var msg: List(u8) = .{};
-    defer msg.deinit(al);
     msg.append_slice(al, fmt.alloc_print(al, $"error: {if (found.items.len == 0) "no fuzz block" else "more than one fuzz block"} in {input}{has}").!).!;
     if (found.items.len != 0) msg.append_slice(al, "; pick one with -- <part of its name>:").!;
     for (found.items) |f| msg.append_slice(al, fmt.alloc_print(al, $"\n  fuzz \"{f.test_decl.?.name}\"").!).!;
     io.eprintln(msg.items);
+    msg.deinit(al);
+    found.deinit(al);
     return null;
 }
 
@@ -63,18 +63,21 @@ pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const
     io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
     io.blocking().make_path(artifacts) catch {};
     var argv: List([]const u8) = .{};
-    defer argv.deinit(al);
-    argv.append_slice(al, &.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/").! }).!;
-    argv.append_slice(al, extra).!;
-    const rc = run_child(al, null, argv.items, null, capture);
-    if (rc == -1) return rc;
-    for (blk.read_dir(al, artifacts) catch &.{}) |e| {
-        if (e.is_dir) continue;
-        const to = fmt.alloc_print(al, $"{corpus}/{e.name}").!;
-        if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}").!, to)) continue;
-        note(al, capture, fmt.alloc_print(al, $"fuzz: the input that broke 'fuzz \"{name}\"' is saved as {to}; 'basalt test' runs it until it's fixed\n").!);
-    }
-    return rc;
+    const outcome: i32 = finish: {
+        argv.append_slice(al, &.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/").! }).!;
+        argv.append_slice(al, extra).!;
+        const rc = run_child(al, null, argv.items, null, capture);
+        if (rc == -1) break :finish rc;
+        for (blk.read_dir(al, artifacts) catch &.{}) |e| {
+            if (e.is_dir) continue;
+            const to = fmt.alloc_print(al, $"{corpus}/{e.name}").!;
+            if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}").!, to)) continue;
+            note(al, capture, fmt.alloc_print(al, $"fuzz: the input that broke 'fuzz \"{name}\"' is saved as {to}; 'basalt test' runs it until it's fixed\n").!);
+        }
+        break :finish rc;
+    };
+    argv.deinit(al);
+    return outcome;
 }
 
 // 精简语料：libFuzzer 的 -merge 在子进程里重跑自己，拼命令行时参数不加引号（FuzzerCommand.h 的 toString），路径里有空格就断——
@@ -106,24 +109,28 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     io.blocking().delete_tree(al, out) catch {};
     io.blocking().make_path(in_dir) catch {};
     io.blocking().make_path(out) catch {};
-    defer {
+    const release: Fn() void = || {
         io.blocking().delete_tree(al, in_dir) catch {};
         io.blocking().delete_tree(al, out) catch {};
-    }
-    for (before) |f| _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!);
-    const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
-    const after = files_in(al, out);
-    if (rc != 0 or after.len == 0) {
-        const why = if (rc == -1) ": can't run it" else if (rc != 0) fmt.alloc_print(al, $" (libFuzzer exited with {rc})").! else " (nothing came out)";
-        note(al, capture, fmt.alloc_print(al, $"error: minimizing the corpus failed{why}; the corpus is unchanged\n").!);
-        return if (rc > 0) rc else 1;
-    }
-    // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
-    var blk = io.blocking();
-    for (before) |f| blk.delete(fmt.alloc_print(al, $"{corpus}/{f}").!) catch {};
-    for (after) |f| _ = copy(al, fmt.alloc_print(al, $"{out}/{f}").!, fmt.alloc_print(al, $"{corpus}/{f}").!);
-    note(al, capture, fmt.alloc_print(al, $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n").!);
-    return 0;
+    };
+    const outcome: i32 = finish: {
+        for (before) |f| _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!);
+        const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
+        const after = files_in(al, out);
+        if (rc != 0 or after.len == 0) {
+            const why = if (rc == -1) ": can't run it" else if (rc != 0) fmt.alloc_print(al, $" (libFuzzer exited with {rc})").! else " (nothing came out)";
+            note(al, capture, fmt.alloc_print(al, $"error: minimizing the corpus failed{why}; the corpus is unchanged\n").!);
+            break :finish if (rc > 0) rc else 1;
+        }
+        // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
+        var blk = io.blocking();
+        for (before) |f| blk.delete(fmt.alloc_print(al, $"{corpus}/{f}").!) catch {};
+        for (after) |f| _ = copy(al, fmt.alloc_print(al, $"{out}/{f}").!, fmt.alloc_print(al, $"{corpus}/{f}").!);
+        note(al, capture, fmt.alloc_print(al, $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n").!);
+        break :finish 0;
+    };
+    release();
+    return outcome;
 }
 
 // 起子进程等它结束（program 给了时起它、argv[0] 只是名字）：capture 给了时收下标准输出和标准错误，不然接着用这个进程的
@@ -131,10 +138,11 @@ fn run_child(al: mem.Allocator, program: ?[]const u8, argv: []const []const u8, 
     const blk = io.blocking();
     if (capture) |into| {
         var res = process.run(blk, al, .{ .argv, .program, .cwd, .stdout = .pipe, .stderr = .pipe }) catch return -1;
-        defer res.deinit(al);
         into.append_slice(al, res.stdout).!;
         into.append_slice(al, res.stderr).!;
-        return res.code as i32;
+        const exit_value: i32 = res.code as i32;
+        res.deinit(al);
+        return exit_value;
     }
     var child = process.spawn(blk, .{ .argv, .program, .cwd }) catch return -1;
     return child.wait(blk) as i32;

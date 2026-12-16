@@ -24,43 +24,48 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (x.starts_with("--out=")) out_dir = x[6..] else input = x;
     }
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     io.blocking().make_path(out_dir) catch {};
     var p = load.Program.init(al);
-    defer p.deinit();
     p.tests = true; // 按测试构建读：路径能是包的目录，根包的文件都读进来（不只是入口 import 到的）
     if (!p.load(input)) {
         if (p.failure.len != 0) io.eprintln($"error: can't load {input}: {p.failure}"); // 没有说法的：诊断已经打过了
+        p.deinit();
+        arena.deinit();
         return 1;
     }
     var index: List(u8) = .{};
-    defer index.deinit(al);
-    const root_name = if (p.packages.items.len != 0) p.packages.items[0].name else input;
-    index.append_slice(al, fmt.alloc_print(al, $"# {root_name}\n\n").!).!;
-    var n: usize = 0;
-    var blk = io.blocking();
-    for (p.units.items) |u| {
-        if (u.package != 0 or u.is_c) continue; // 只写根包（依赖、std 各有各的）
-        const md = fmt.alloc_print(al, $"{module_markdown(al, &u)}\n").!;
-        const file = fmt.alloc_print(al, $"{out_dir}/{u.prefix}.md").!;
-        io.write_atomic(blk, al, file, md) catch {
-            io.eprintln($"error: can't write {file}");
-            return 1;
+    const outcome: u8 = finish: {
+        const root_name = if (p.packages.items.len != 0) p.packages.items[0].name else input;
+        index.append_slice(al, fmt.alloc_print(al, $"# {root_name}\n\n").!).!;
+        var n: usize = 0;
+        var blk = io.blocking();
+        for (p.units.items) |u| {
+            if (u.package != 0 or u.is_c) continue; // 只写根包（依赖、std 各有各的）
+            const md = fmt.alloc_print(al, $"{module_markdown(al, &u)}\n").!;
+            const file = fmt.alloc_print(al, $"{out_dir}/{u.prefix}.md").!;
+            io.write_atomic(blk, al, file, md) catch {
+                io.eprintln($"error: can't write {file}");
+                break :finish 1;
+            };
+            const lines = LineIndex.init(al, u.text).!;
+            const m = doc.module_doc(al, &lines);
+            const summary = if (m != null and m.?.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}").! else "";
+            index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){summary}\n").!).!;
+            n += 1;
+        }
+        const idx = fmt.alloc_print(al, $"{out_dir}/index.md").!;
+        io.write_atomic(blk, al, idx, index.items) catch {
+            io.eprintln($"error: can't write {idx}");
+            break :finish 1;
         };
-        const lines = LineIndex.init(al, u.text).!;
-        const m = doc.module_doc(al, &lines);
-        const summary = if (m != null and m.?.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}").! else "";
-        index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){summary}\n").!).!;
-        n += 1;
-    }
-    const idx = fmt.alloc_print(al, $"{out_dir}/index.md").!;
-    io.write_atomic(blk, al, idx, index.items) catch {
-        io.eprintln($"error: can't write {idx}");
-        return 1;
+        io.eprintln($"wrote {n} module{if (n == 1) "" else "s"} to {out_dir}");
+        break :finish 0;
     };
-    io.eprintln($"wrote {n} module{if (n == 1) "" else "s"} to {out_dir}");
-    return 0;
+    index.deinit(al);
+    p.deinit();
+    arena.deinit();
+    return outcome;
 }
 
 // 一个模块的 Markdown
@@ -260,47 +265,51 @@ import std.core.time;
 test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型的字段和方法，不 pub 的不写" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     const dir = fmt.alloc_print(al, $"basalt-out/doc-test-{time.Instant.now().ns}").!;
     io.blocking().make_path(dir) catch {};
-    defer io.blocking().delete_tree(al, dir) catch {};
-    const src =
-        \\// 平面几何。
-        \\
-        \\// 二维的点
-        \\pub const Vec2 = struct {
-        \\    // 横坐标
-        \\    x: f32,
-        \\    y: f32 = 0,
-        \\
-        \\    // 长度的平方
-        \\    // @return x² + y²
-        \\    pub fn len2(self: Vec2) f32 {
-        \\        return self.x * self.x + self.y * self.y;
-        \\    }
-        \\};
-        \\
-        \\// 两点的距离的平方
-        \\// @param a 一个点
-        \\// @param b 另一个点
-        \\pub fn dist2(a: Vec2, b: Vec2) f32 {
-        \\    const d = Vec2{ .x = a.x - b.x, .y = a.y - b.y };
-        \\    return d.len2();
-        \\}
-        \\
-        \\fn hidden() void {}
-        \\
-    ;
-    const file = fmt.alloc_print(al, $"{dir}/geo.bsl").!;
-    io.write_file(io.blocking(), file, src) catch |err| return err;
-    const out = fmt.alloc_print(al, $"{dir}/doc").!;
-    #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={out}").! }) == 0) catch |err| return err;
-    const t = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{out}/geo.md").!) catch |err| return err;
-    #expect(t.starts_with("# geo\n\n平面几何。")) catch |err| return err;
-    #expect(t.index_of("## struct Vec2\n\n```basalt\npub const Vec2\n```\n\n二维的点") != null) catch |err| return err;
-    #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null) catch |err| return err;
-    #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null) catch |err| return err;
-    #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null) catch |err| return err;
-    #expect(t.index_of("hidden") == null) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const src =
+            \\// 平面几何。
+            \\
+            \\// 二维的点
+            \\pub const Vec2 = struct {
+            \\    // 横坐标
+            \\    x: f32,
+            \\    y: f32 = 0,
+            \\
+            \\    // 长度的平方
+            \\    // @return x² + y²
+            \\    pub fn len2(self: Vec2) f32 {
+            \\        return self.x * self.x + self.y * self.y;
+            \\    }
+            \\};
+            \\
+            \\// 两点的距离的平方
+            \\// @param a 一个点
+            \\// @param b 另一个点
+            \\pub fn dist2(a: Vec2, b: Vec2) f32 {
+            \\    const d = Vec2{ .x = a.x - b.x, .y = a.y - b.y };
+            \\    return d.len2();
+            \\}
+            \\
+            \\fn hidden() void {}
+            \\
+        ;
+        const file = fmt.alloc_print(al, $"{dir}/geo.bsl").!;
+        io.write_file(io.blocking(), file, src) catch |err| break :finish err;
+        const out = fmt.alloc_print(al, $"{dir}/doc").!;
+        #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={out}").! }) == 0) catch |err| break :finish err;
+        const t = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{out}/geo.md").!) catch |err| break :finish err;
+        #expect(t.starts_with("# geo\n\n平面几何。")) catch |err| break :finish err;
+        #expect(t.index_of("## struct Vec2\n\n```basalt\npub const Vec2\n```\n\n二维的点") != null) catch |err| break :finish err;
+        #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null) catch |err| break :finish err;
+        #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null) catch |err| break :finish err;
+        #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null) catch |err| break :finish err;
+        #expect(t.index_of("hidden") == null) catch |err| break :finish err;
+        break :finish null;
+    };
+    io.blocking().delete_tree(al, dir) catch {};
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }

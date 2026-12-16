@@ -87,43 +87,46 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
     const command_end = 32 + ((u32_at(data, 20) catch |err| return err) as usize);
     if (command_end > data.len) return error.bad_macho;
     var secs: List(Section) = .{};
-    errdefer secs.deinit(a);
-    var out = MachO{ .data, .text_vmaddr = 0, .sections = &.{} };
-    var at: usize = 32;
-    var i: u32 = 0;
-    while (i < ncmds) : (i += 1) {
-        const cmd = u32_at(data, at) catch |err| return err;
-        const size = (u32_at(data, at + 4) catch |err| return err) as usize;
-        if (size < 8 or at + size > command_end) return error.bad_macho;
-        if (cmd == 0x19) { // LC_SEGMENT_64
-            if (size < 72) return error.bad_macho;
-            var seg: [16]u8 = undefined;
-            for (0..16) |k| seg[k] = data[at + 8 + k];
-            const vmaddr = u64_at(data, at + 24) catch |err| return err;
-            const nsects = (u32_at(data, at + 64) catch |err| return err) as usize;
-            if (cstr(&seg) == "__TEXT") {
-                out.text_vmaddr = vmaddr;
-                out.text_size = u64_at(data, at + 32) catch |err| return err;
+    const outcome: Error!MachO = finish: {
+        var out = MachO{ .data, .text_vmaddr = 0, .sections = &.{} };
+        var at: usize = 32;
+        var i: u32 = 0;
+        while (i < ncmds) : (i += 1) {
+            const cmd = u32_at(data, at) catch |err| break :finish err;
+            const size = (u32_at(data, at + 4) catch |err| break :finish err) as usize;
+            if (size < 8 or at + size > command_end) break :finish error.bad_macho;
+            if (cmd == 0x19) { // LC_SEGMENT_64
+                if (size < 72) break :finish error.bad_macho;
+                var seg: [16]u8 = undefined;
+                for (0..16) |k| seg[k] = data[at + 8 + k];
+                const vmaddr = u64_at(data, at + 24) catch |err| break :finish err;
+                const nsects = (u32_at(data, at + 64) catch |err| break :finish err) as usize;
+                if (cstr(&seg) == "__TEXT") {
+                    out.text_vmaddr = vmaddr;
+                    out.text_size = u64_at(data, at + 32) catch |err| break :finish err;
+                }
+                var s = at + 72;
+                for (0..nsects) |_| {
+                    if (s + 80 > at + size) break :finish error.bad_macho;
+                    var sec = Section{ .segment = seg, .name = undefined, .addr = u64_at(data, s + 32) catch |err| break :finish err, .size = u64_at(data, s + 40) catch |err| break :finish err, .offset = u32_at(data, s + 48) catch |err| break :finish err };
+                    for (0..16) |k| sec.name[k] = data[s + k];
+                    var sg: [16]u8 = undefined;
+                    for (0..16) |k| sg[k] = data[s + 16 + k];
+                    sec.segment = sg; // 节自己记着所在段的名字
+                    secs.push(a, sec) catch break :finish error.out_of_memory;
+                    s += 80;
+                }
+            } else if (cmd == 0x1b and size >= 24) { // LC_UUID
+                for (0..16) |k| out.uuid[k] = data[at + 8 + k];
+                out.has_uuid = true;
             }
-            var s = at + 72;
-            for (0..nsects) |_| {
-                if (s + 80 > at + size) return error.bad_macho;
-                var sec = Section{ .segment = seg, .name = undefined, .addr = u64_at(data, s + 32) catch |err| return err, .size = u64_at(data, s + 40) catch |err| return err, .offset = u32_at(data, s + 48) catch |err| return err };
-                for (0..16) |k| sec.name[k] = data[s + k];
-                var sg: [16]u8 = undefined;
-                for (0..16) |k| sg[k] = data[s + 16 + k];
-                sec.segment = sg; // 节自己记着所在段的名字
-                secs.push(a, sec) catch return error.out_of_memory;
-                s += 80;
-            }
-        } else if (cmd == 0x1b and size >= 24) { // LC_UUID
-            for (0..16) |k| out.uuid[k] = data[at + 8 + k];
-            out.has_uuid = true;
+            at += size;
         }
-        at += size;
-    }
-    out.sections = secs.to_owned_slice(a) catch return error.out_of_memory;
-    return out;
+        out.sections = secs.to_owned_slice(a) catch break :finish error.out_of_memory;
+        break :finish out;
+    };
+    if (outcome) |_| {} else |_| { secs.deinit(a); }
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 测试：手搭一个最小的 Mach-O
@@ -146,10 +149,8 @@ fn put_name(o: *List(u8), a: mem.Allocator, s: []const u8) void {
 
 test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字取" {
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
     const a = arena.allocator();
     var f: List(u8) = .{};
-    defer f.deinit(a);
     // 头：魔数、cputype（arm64）、subtype、filetype、ncmds、sizeofcmds、flags、保留
     put32(&f, a, 0xfeedfacf);
     put32(&f, a, 0x0100000c);
@@ -208,23 +209,29 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     put32(&f, a, 24);
     for (0..16) |i| f.push(a, #trunc(u8, 0xa0 + i)) catch {};
     for ("ABCD") |c| f.push(a, c) catch {};
-    var m = parse(a, f.items) catch |err| return err;
-    defer m.deinit(a);
-    #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000) catch |err| return err;
-    #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf) catch |err| return err;
-    #expect(m.sections.len == 2) catch |err| return err;
-    var other = parse(a, f.items) catch |err| return err;
-    defer other.deinit(a);
-    #expect(m.matches(&other)) catch |err| return err;
-    other.uuid[4] ^= 1;
-    #expect(!m.matches(&other)) catch |err| return err;
-    #expect(m.section("__DWARF", "__debug_info") == "ABCD") catch |err| return err;
-    #expect(m.section("__DWARF", "__debug_line").len == 0) catch |err| return err;
-    #expect(m.dwarf_sections().info == "ABCD") catch |err| return err;
-    // 不是 Mach-O
-    if (parse(a, "not a mach-o file, just text........")) |_| {
-        #expect(false) catch |err| return err;
-    } else |e| {
-        #expect(e == error.bad_macho) catch |err| return err;
-    }
+    var m = parse(a, f.items) catch |err| { f.deinit(a); arena.deinit(); return err; };
+    #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
+    #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
+    #expect(m.sections.len == 2) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
+    var other = parse(a, f.items) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
+    const failed_with: ?anyerror = finish: {
+        #expect(m.matches(&other)) catch |err| break :finish err;
+        other.uuid[4] ^= 1;
+        #expect(!m.matches(&other)) catch |err| break :finish err;
+        #expect(m.section("__DWARF", "__debug_info") == "ABCD") catch |err| break :finish err;
+        #expect(m.section("__DWARF", "__debug_line").len == 0) catch |err| break :finish err;
+        #expect(m.dwarf_sections().info == "ABCD") catch |err| break :finish err;
+        // 不是 Mach-O
+        if (parse(a, "not a mach-o file, just text........")) |_| {
+            #expect(false) catch |err| break :finish err;
+        } else |e| {
+            #expect(e == error.bad_macho) catch |err| break :finish err;
+        }
+        break :finish null;
+    };
+    other.deinit(a);
+    m.deinit(a);
+    f.deinit(a);
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

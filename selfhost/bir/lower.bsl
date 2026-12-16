@@ -21,14 +21,13 @@ const Loop = struct {
     in_step: bool = false,
 };
 // 每次离开作用域时才降低清理体。记录声明位置的词法范围，变量值取退出时的 SSA 绑定。
-const Cleanup = struct { action: hir.Defer, scope: Id };
+const Cleanup = struct { action: *hir.Stmt, scope: Id };
 const Binding = struct { local: *hir.Local, id: Id };
 const Builder = struct {
     f: *ir.Function,
     bb: Id,
     types: *const TypeTable,
     cleanups: List(Cleanup) = .{},
-    error_result: ?Id = null,
     locals: List(Binding) = .{},
     loops: List(Loop) = .{},
 
@@ -122,17 +121,21 @@ const Builder = struct {
     // 只允许读外层的 SSA 绑定，拒绝可能在某个表达式分支改写外层变量的块。
     fn sequence(self: *Builder, se: hir.StmtExpr) anyerror!?Id {
         const scope = self.f.scope;
-        defer self.f.scope = scope;
         const count = self.locals.items.len;
         const saved = self.snapshot();
-        defer {
+        const release: Fn() void = || {
             self.locals.items = self.locals.items[0..count];
             self.restore(saved);
-        }
-        self.block(se.body) catch |cause| return cause;
-        if (!self.open()) return null;
-        for (saved, 0..) |id, i| if (self.locals.items[i].id != id) return error.expression_assignment;
-        return self.expr(se.value orelse return error.empty_expression) catch |cause| return cause;
+        };
+        const outcome: anyerror!?Id = finish_value: {
+            self.block(se.body) catch |cause| break :finish_value cause;
+            if (!self.open()) break :finish_value null;
+            for (saved, 0..) |id, i| if (self.locals.items[i].id != id) break :finish_value error.expression_assignment;
+            break :finish_value self.expr(se.value orelse break :finish_value error.empty_expression) catch |cause| break :finish_value cause;
+        };
+        release();
+        self.f.scope = scope;
+        return outcome;
     }
 
     fn expr(self: *Builder, x: *hir.Expr) anyerror!Id {
@@ -206,7 +209,6 @@ const Builder = struct {
             .err_wrap_ok => |src| .{ .success = if (src) |item| (self.expr(item) catch |cause| return cause) else null },
             .err_wrap_err => |src| .{ .failure = self.expr(src) catch |cause| return cause },
             .err_is_err => |src| .{ .is_error = self.expr(src) catch |cause| return cause },
-            .current_error => .{ .error_code = self.error_result orelse return error.no_error_result },
             .err_code => |src| .{ .error_code = self.expr(src) catch |cause| return cause },
             .err_value => |src| .{ .payload = self.expr(src) catch |cause| return cause },
             .int => |n| .{ .int = n },
@@ -275,66 +277,44 @@ const Builder = struct {
     }
 
     // 清理体可以再开作用域或循环，期间列表可能扩容。只保存下标，倒序处理进入时已有的项。
-    fn cleanup(self: *Builder, start: usize, failed: ?Id) anyerror!void {
+    fn cleanup(self: *Builder, start: usize) anyerror!void {
         const scope = self.f.scope;
-        const previous = self.error_result;
-        defer {
-            self.f.scope = scope;
-            self.error_result = previous;
-        }
         var i = self.cleanups.items.len;
         while (i > start and self.open()) {
             i -= 1;
             const item = self.cleanups.items[i];
-            if (item.action.on_error and failed == null) continue;
             self.f.scope = item.scope;
-            self.error_result = failed;
-            self.scoped(item.action.body) catch |cause| return cause;
+            self.scoped(item.action) catch |cause| {
+                self.f.scope = scope;
+                return cause;
+            };
         }
+        self.f.scope = scope;
     }
-
-    fn finish_return(self: *Builder, span: Span, result: ?Id, failed: bool) anyerror!void {
-        self.cleanup(0, if (failed) result else null) catch |cause| return cause;
-        if (!self.open()) return;
-        self.f.finish(self.bb, span, if (result) |id| .{ .ret = id } else .ret_void);
-    }
-
     fn return_stmt(self: *Builder, span: Span, r: hir.Return) anyerror!void {
-        // 返回表达式只求值一次。即使 defer 改写了来源变量也必须返回原先的值。
+        // 返回值先求值，再执行编译器生成的作用域出口。
         var result: ?Id = null;
         if (r.value) |x| {
             const value = self.expr(x) catch |cause| return cause;
             if (x.ty.data != .void_) result = value;
         }
-        // 转交 E!T 时成功与否要到运行时才知道。只在确有 errdefer 时拆分，两个出口共用同一个返回值。
-        if (r.path == .unknown) {
-            for (self.cleanups.items) |item| {
-                if (!item.action.on_error) continue;
-                const id = result orelse return error.no_error_result;
-                const cond = self.f.put(self.bb, self.types.bool_t, span, .{ .is_error = id });
-                const fail = self.f.block();
-                const ok = self.f.block();
-                self.f.finish(self.bb, span, .{ .branch = .{ .cond, .yes = .{ .target = fail }, .no = .{ .target = ok } } });
-                const saved = self.snapshot();
-                self.bb = fail;
-                self.finish_return(span, result, true) catch |cause| return cause;
-                self.restore(saved);
-                self.bb = ok;
-                break;
-            }
-        }
-        self.finish_return(span, result, r.path == .err) catch |cause| return cause;
+        self.cleanup(0) catch |cause| return cause;
+        if (self.open()) self.f.finish(self.bb, span, if (result) |id| .{ .ret = id } else .ret_void);
     }
 
     fn scoped(self: *Builder, s: *hir.Stmt) anyerror!void {
         const count = self.locals.items.len;
         const scope = self.f.scope;
-        defer self.f.scope = scope;
-        defer self.locals.items = self.locals.items[0..count];
         const start = self.cleanups.items.len;
-        defer self.cleanups.items = self.cleanups.items[0..start];
-        self.stmt(s) catch |cause| return cause;
-        if (self.open()) (self.cleanup(start, null) catch |cause| return cause);
+        const failed_with: ?anyerror = finish_value: {
+            self.stmt(s) catch |cause| break :finish_value cause;
+            if (self.open()) (self.cleanup(start) catch |cause| break :finish_value cause);
+            break :finish_value null;
+        };
+        self.cleanups.items = self.cleanups.items[0..start];
+        self.locals.items = self.locals.items[0..count];
+        self.f.scope = scope;
+        if (failed_with) |failure_value| return failure_value;
     }
 
     // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。
@@ -354,25 +334,29 @@ const Builder = struct {
         }
         const join = self.f.block();
         var changed: List(usize) = .{};
-        defer changed.deinit(self.f.a);
-        for (self.locals.items, 0..) |*b, i| {
-            for (exits[1..]) |other| {
-                if (b.id == other.values[i]) continue;
-                if (b.id == unbound or other.values[i] == unbound) return error.undefined_local;
-                changed.push(self.f.a, i).!;
-                b.id = self.f.put(join, b.local.ty, span, .param);
-                break;
+        const failed_with: ?anyerror = finish_value: {
+            for (self.locals.items, 0..) |*b, i| {
+                for (exits[1..]) |other| {
+                    if (b.id == other.values[i]) continue;
+                    if (b.id == unbound or other.values[i] == unbound) break :finish_value error.undefined_local;
+                    changed.push(self.f.a, i).!;
+                    b.id = self.f.put(join, b.local.ty, span, .param);
+                    break;
+                }
             }
-        }
-        for (exits) |exit| {
-            const args = mem.alloc(self.f.a, Id, changed.items.len).!;
-            for (changed.items, 0..) |i, j| {
-                if (exit.values[i] == unbound) return error.undefined_local;
-                args[j] = exit.values[i];
+            for (exits) |exit| {
+                const args = mem.alloc(self.f.a, Id, changed.items.len).!;
+                for (changed.items, 0..) |i, j| {
+                    if (exit.values[i] == unbound) break :finish_value error.undefined_local;
+                    args[j] = exit.values[i];
+                }
+                self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
             }
-            self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
-        }
-        self.bb = join;
+            self.bb = join;
+            break :finish_value null;
+        };
+        changed.deinit(self.f.a);
+        if (failed_with) |failure_value| return failure_value;
     }
 
     fn branch(self: *Builder, x: hir.If, span: Span) anyerror!void {
@@ -387,10 +371,14 @@ const Builder = struct {
         const no = self.f.block();
         self.f.finish(self.bb, x.cond.span, .{ .branch = .{ .cond, .yes = .{ .target = yes }, .no = .{ .target = no } } });
         var exits: List(Exit) = .{};
-        defer exits.deinit(self.f.a);
-        self.path(yes, x.then, before, &exits) catch |cause| return cause;
-        self.path(no, x.otherwise, before, &exits) catch |cause| return cause;
-        self.merge(exits.items, span) catch |cause| return cause;
+        const failed_with: ?anyerror = finish_value: {
+            self.path(yes, x.then, before, &exits) catch |cause| break :finish_value cause;
+            self.path(no, x.otherwise, before, &exits) catch |cause| break :finish_value cause;
+            self.merge(exits.items, span) catch |cause| break :finish_value cause;
+            break :finish_value null;
+        };
+        exits.deinit(self.f.a);
+        if (failed_with) |failure_value| return failure_value;
     }
 
     fn dispatch(self: *Builder, sw: hir.Switch, span: Span) anyerror!void {
@@ -404,15 +392,19 @@ const Builder = struct {
         const otherwise = self.f.block();
         self.f.finish(self.bb, span, .{ .switch_ = .{ .subject, .cases, .otherwise, .otherwise_hint = sw.otherwise_hint } });
         var exits: List(Exit) = .{};
-        defer exits.deinit(self.f.a);
-        for (sw.cases, 0..) |cs, i| (self.path(cases[i].target, cs.body, before, &exits) catch |cause| return cause);
-        if (sw.otherwise) |s| {
-            self.path(otherwise, s, before, &exits) catch |cause| return cause;
-        } else {
-            self.bb = otherwise;
-            self.f.finish(otherwise, span, .missing_case);
-        }
-        self.merge(exits.items, span) catch |cause| return cause;
+        const failed_with: ?anyerror = finish_value: {
+            for (sw.cases, 0..) |cs, i| (self.path(cases[i].target, cs.body, before, &exits) catch |cause| break :finish_value cause);
+            if (sw.otherwise) |s| {
+                self.path(otherwise, s, before, &exits) catch |cause| break :finish_value cause;
+            } else {
+                self.bb = otherwise;
+                self.f.finish(otherwise, span, .missing_case);
+            }
+            self.merge(exits.items, span) catch |cause| break :finish_value cause;
+            break :finish_value null;
+        };
+        exits.deinit(self.f.a);
+        if (failed_with) |failure_value| return failure_value;
     }
 
     // 一个跳转的目标可能有多个前驱，等所有路径都走过后再由 merge 写出边和块参数。
@@ -421,7 +413,7 @@ const Builder = struct {
         while (i != 0) {
             i -= 1;
             if (self.loops.items[i].target != target) continue;
-            self.cleanup(self.loops.items[i].cleanup_start, null) catch |cause| return cause;
+            self.cleanup(self.loops.items[i].cleanup_start) catch |cause| return cause;
             if (!self.open()) return;
             const active = &self.loops.items[i];
             if (!is_break and (active.in_step or target.once)) return error.continue_target;
@@ -438,61 +430,70 @@ const Builder = struct {
         const body = w.body orelse return error.loop;
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len }).!;
-        defer _ = self.loops.pop();
         // 带标签的块，以及字符串和带守卫的 switch，只有出口，没有回边。
         if (w.once) {
-            if (w.cond != null or w.cont != null) return error.loop;
-            self.scoped(body) catch |cause| return cause;
-            if (self.open()) (self.jump(w, true) catch |cause| return cause);
-            self.merge(self.loops.items[slot].breaks.items, span) catch |cause| return cause;
+            if (w.cond != null or w.cont != null) { _ = self.loops.pop(); return error.loop; };
+            self.scoped(body) catch |cause| { _ = self.loops.pop(); return cause; };
+            if (self.open()) (self.jump(w, true) catch |cause| { _ = self.loops.pop(); return cause; });
+            self.merge(self.loops.items[slot].breaks.items, span) catch |cause| { _ = self.loops.pop(); return cause; };
+            _ = self.loops.pop();
             return;
         }
         const head = self.f.block();
         var entry: List(Id) = .{};
         var carried: List(usize) = .{};
-        defer carried.deinit(self.f.a);
-        for (self.locals.items, 0..) |*b, i| {
-            // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
-            if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
-            entry.push(self.f.a, b.id).!;
-            carried.push(self.f.a, i).!;
-            b.id = self.f.put(head, b.local.ty, span, .param);
-        }
-        self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice(self.f.a).! } });
-        self.bb = head;
-        if (w.cond) |test| {
-            const cond = self.expr(test) catch |cause| return cause;
-            const enter = self.f.block();
-            const leave = self.f.block();
-            self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
-            self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() }).!;
-            self.bb = enter;
-        }
-        self.scoped(body) catch |cause| return cause;
-        if (self.open()) (self.jump(w, false) catch |cause| return cause);
-        // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
-        if (self.loops.items[slot].continues.items.len != 0) {
-            self.merge(self.loops.items[slot].continues.items, span) catch |cause| return cause;
-            self.loops.items[slot].in_step = true;
-            if (w.cont) |step| (self.scoped(step) catch |cause| return cause);
-            if (self.open()) {
-                const back = mem.alloc(self.f.a, Id, carried.items.len).!;
-                for (carried.items, 0..) |index, k| back[k] = self.locals.items[index].id;
-                self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
+        const failed_with: ?anyerror = finish_value: {
+            for (self.locals.items, 0..) |*b, i| {
+                // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
+                if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
+                entry.push(self.f.a, b.id).!;
+                carried.push(self.f.a, i).!;
+                b.id = self.f.put(head, b.local.ty, span, .param);
             }
-        }
-        self.merge(self.loops.items[slot].breaks.items, span) catch |cause| return cause;
+            self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice(self.f.a).! } });
+            self.bb = head;
+            if (w.cond) |test| {
+                const cond = self.expr(test) catch |cause| break :finish_value cause;
+                const enter = self.f.block();
+                const leave = self.f.block();
+                self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
+                self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() }).!;
+                self.bb = enter;
+            }
+            self.scoped(body) catch |cause| break :finish_value cause;
+            if (self.open()) (self.jump(w, false) catch |cause| break :finish_value cause);
+            // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
+            if (self.loops.items[slot].continues.items.len != 0) {
+                self.merge(self.loops.items[slot].continues.items, span) catch |cause| break :finish_value cause;
+                self.loops.items[slot].in_step = true;
+                if (w.cont) |step| (self.scoped(step) catch |cause| break :finish_value cause);
+                if (self.open()) {
+                    const back = mem.alloc(self.f.a, Id, carried.items.len).!;
+                    for (carried.items, 0..) |index, k| back[k] = self.locals.items[index].id;
+                    self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
+                }
+            }
+            self.merge(self.loops.items[slot].breaks.items, span) catch |cause| break :finish_value cause;
+            break :finish_value null;
+        };
+        carried.deinit(self.f.a);
+        _ = self.loops.pop();
+        if (failed_with) |failure_value| return failure_value;
     }
 
     fn block(self: *Builder, blk: *hir.Block) anyerror!void {
         if (blk.inlined != null) return error.inline_block;
         const start = self.cleanups.items.len;
-        defer self.cleanups.items = self.cleanups.items[0..start];
-        for (blk.stmts.items) |s| {
-            if (!self.open()) break;
-            self.stmt(s) catch |cause| return cause;
-        }
-        if (self.open()) (self.cleanup(start, null) catch |cause| return cause);
+        const failed_with: ?anyerror = finish_value: {
+            for (blk.stmts.items) |s| {
+                if (!self.open()) break;
+                self.stmt(s) catch |cause| break :finish_value cause;
+            }
+            if (self.open()) (self.cleanup(start) catch |cause| break :finish_value cause);
+            break :finish_value null;
+        };
+        self.cleanups.items = self.cleanups.items[0..start];
+        if (failed_with) |failure_value| return failure_value;
     }
 
     fn stmt(self: *Builder, s: *hir.Stmt) anyerror!void {
@@ -504,20 +505,19 @@ const Builder = struct {
                 } else _ = self.expr(x) catch |cause| return cause;
             },
             .err_trace => |begin| _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .trace = begin }),
-            .defer_ => |d| self.cleanups.push(self.f.a, .{ .action = d, .scope = self.f.scope }).!,
+            .scope_exit => |d| self.cleanups.push(self.f.a, .{ .action = d, .scope = self.f.scope }).!,
             .return_ => |r| (self.return_stmt(s.span, r) catch |cause| return cause),
             .block => |blk| {
                 const scope = self.f.scope;
-                defer self.f.scope = scope;
                 const count = self.locals.items.len;
-                defer self.locals.items = self.locals.items[0..count];
-                self.block(blk) catch |cause| return cause;
+                self.block(blk) catch |cause| { self.locals.items = self.locals.items[0..count]; self.f.scope = scope; return cause; };
+                self.locals.items = self.locals.items[0..count];
+                self.f.scope = scope;
             },
             .switch_ => |sw| (self.dispatch(sw, s.span) catch |cause| return cause),
             .if_ => |x| (self.branch(x, s.span) catch |cause| return cause),
             .while_ => |w| (self.loop(w, s.span) catch |cause| return cause),
             .break_ => |br| {
-                if (br.path != .ok or br.code != null) return error.inline_exit;
                 self.jump(br.target, true) catch |cause| return cause;
             },
             .continue_ => |w| (self.jump(w, false) catch |cause| return cause),

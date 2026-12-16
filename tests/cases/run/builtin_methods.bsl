@@ -35,12 +35,10 @@ pub fn main() void {
 
     const a = mem.c_allocator();
     var re = regex.compile(a, "[0-9]+") catch return;
-    defer re.deinit();
     const id: []const u8 = "id: 42";
     const m = id.find(&re).?;
     const parts = [_][]const u8{ "a", "b", "c" };
-    const joined = (&parts).join(a, ", ") catch return;
-    defer mem.free(a, joined);
+    const joined = (&parts).join(a, ", ") catch { re.deinit(); return; };
     io.println($"regex {"123".matches(&re)} {id.matches(&re)} {id.has_match(&re)} at {m.start} | joined {joined}");
 
     const speed: i32 = 15;
@@ -48,4 +46,6 @@ pub fn main() void {
     const f: f64 = 0.25;
     const u: u8 = 0;
     io.println($"num {speed.clamp(0, 10)} {d.abs()} {d.sign()} {speed.sign()} {f.lerp(1.0, 0.5)} {u.sign() == 0}");
+    mem.free(a, joined);
+    re.deinit();
 }

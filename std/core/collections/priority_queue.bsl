@@ -3,7 +3,7 @@
 放、拿 O(log n)，看最前面的 O(1)。比较函数在 init 时给；要分配的方法收分配器。只给一个线程用。
 
     var q = PriorityQueue(Job).init(by_deadline);   // fn by_deadline(a: *const Job, b: *const Job) bool
-    defer q.deinit(a);
+    // 用完后调用 q.deinit(a)，提前返回也要释放。
     try q.push(a, job);
     while (q.pop()) |j| …
 *//

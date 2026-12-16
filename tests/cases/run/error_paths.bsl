@@ -1,4 +1,4 @@
-// 错误联合包着可选值：返回 null 是成功。错误传播和空值转错误都要执行 errdefer。
+// 错误联合包着可选值：返回 null 是成功。错误传播和空值转错误都要显式回滚。
 // #release
 const E = error{ failed, missing };
 
@@ -9,19 +9,24 @@ fn read(mode: u8) E!?u32 {
 }
 
 fn lookup(mode: u8, state: *u32) E!?u32 {
-    defer state.* += 1;
-    errdefer |err| {
+    const result = read(mode);
+    if (result) |_| {} else |err| {
         if (err != error.failed) #panic("unexpected error");
         state.* += 10;
     }
-    const result = read(mode) catch |cause| return cause;
-    const value = result orelse return null;
-    return value;
+    state.* += 1;
+    return result;
 }
 
 fn require(mode: u8, rollback: *bool) E!u32 {
-    errdefer rollback.* = true;
-    return (read(mode) catch |cause| return cause) orelse return error.missing;
+    const value = read(mode) catch |err| {
+        rollback.* = true;
+        return err;
+    };
+    return value orelse {
+        rollback.* = true;
+        return error.missing;
+    };
 }
 
 pub fn main() anyerror!void {

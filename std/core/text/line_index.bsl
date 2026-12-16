@@ -20,12 +20,15 @@ import std.core.collections.{List};
 // 每行开头的字节偏移，第一个是 0
 pub fn line_starts(a: mem.Allocator, s: []const u8) mem.Error![]u32 {
     var out: List(u32) = .{};
-    errdefer out.deinit(a);
-    out.push(a, 0) catch |err| return err;
-    for (s, 0..) |c, i| {
-        if (c == '\n') (out.push(a, (i + 1) as u32) catch |err| return err);
-    }
-    return out.to_owned_slice(a);
+    const outcome: mem.Error![]u32 = finish: {
+        out.push(a, 0) catch |err| break :finish err;
+        for (s, 0..) |c, i| {
+            if (c == '\n') (out.push(a, (i + 1) as u32) catch |err| break :finish err);
+        }
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    return outcome;
 }
 
 pub const LineIndex = struct {
@@ -84,14 +87,14 @@ test "text.LineIndex：偏移和行列互换" {
     const a = testing.allocator();
     const src = "ab\r\n中文x\n\nend";
     const ix = LineIndex.init(a, src) catch |err| return err;
-    defer mem.free(a, ix.starts);
-    #expect(ix.count() == 4 and ix.starts[1] == 4) catch |err| return err;
-    #expect(ix.line_of(0) == 1 and ix.line_of(3) == 1 and ix.line_of(4) == 2 and ix.line_of(1000) == 4) catch |err| return err;
-    #expect(ix.col_of(10) == 3) catch |err| return err; // “中文”两个码点之后
-    #expect(ix.line_text(1) == "ab" and ix.line_text(2) == "中文x" and ix.line_text(3) == "" and ix.line_text(4) == "end") catch |err| return err;
-    #expect(ix.line_text(0) == "" and ix.line_text(5) == "") catch |err| return err;
-    #expect(ix.line_start(3) == 12 and ix.line_start(9) == src.len) catch |err| return err;
-    const one = LineIndex.init(a, "") catch |err| return err;
-    defer mem.free(a, one.starts);
-    #expect(one.count() == 1 and one.line_of(0) == 1 and one.line_text(1) == "") catch |err| return err;
+    #expect(ix.count() == 4 and ix.starts[1] == 4) catch |err| { mem.free(a, ix.starts); return err; };
+    #expect(ix.line_of(0) == 1 and ix.line_of(3) == 1 and ix.line_of(4) == 2 and ix.line_of(1000) == 4) catch |err| { mem.free(a, ix.starts); return err; };
+    #expect(ix.col_of(10) == 3) catch |err| { mem.free(a, ix.starts); return err; }; // “中文”两个码点之后
+    #expect(ix.line_text(1) == "ab" and ix.line_text(2) == "中文x" and ix.line_text(3) == "" and ix.line_text(4) == "end") catch |err| { mem.free(a, ix.starts); return err; };
+    #expect(ix.line_text(0) == "" and ix.line_text(5) == "") catch |err| { mem.free(a, ix.starts); return err; };
+    #expect(ix.line_start(3) == 12 and ix.line_start(9) == src.len) catch |err| { mem.free(a, ix.starts); return err; };
+    const one = LineIndex.init(a, "") catch |err| { mem.free(a, ix.starts); return err; };
+    #expect(one.count() == 1 and one.line_of(0) == 1 and one.line_text(1) == "") catch |err| { mem.free(a, one.starts); mem.free(a, ix.starts); return err; };
+    mem.free(a, one.starts);
+    mem.free(a, ix.starts);
 }

@@ -174,7 +174,7 @@ pub fn local_offset(t: i64) i32 {
 按 IANA 的名字找时区（Asia/Shanghai、America/New_York、UTC），给出任意时刻的偏移，墙上时间换回时刻时把夏令时跳过的、重复的那一段报出来：
 
     var ny = try io.time_zone(a, "America/New_York");   // 按名字找在 std.io（读系统的数据）
-    defer ny.deinit();
+    // 用完后调用 ny.deinit()，提前返回也要释放。
     const local = ny.at(t);                         // 这个时刻在纽约的墙上时间（带偏移）
     const r = ny.resolve(.{ .year = 2024, .month = 11, .day = 3, .hour = 1, .minute = 30, .second = 0 });
     switch (r.kind) { .unique => …, .ambiguous => r.first / r.second, .skipped => … }
@@ -302,7 +302,6 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
     if (typecnt == 0 or at + 44 + body > d.len) return error.bad_data;
     var p = at + 44;
     const times = mem.alloc(a, i64, timecnt) catch return error.out_of_memory;
-    errdefer mem.free(a, times);
     for (0..timecnt) |i| {
         if (size == 8) {
             times[i] = #bit_cast(i64, (be32(d, p) as u64) << 32 | (be32(d, p + 4) as u64)); // 带号的（很早的是负的）
@@ -314,19 +313,18 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
     const idx = d[p .. p + timecnt];
     p += timecnt;
     const types = d[p .. p + typecnt * 6];
-    const offsets = mem.alloc(a, i32, timecnt + 1) catch return error.out_of_memory;
-    errdefer mem.free(a, offsets);
+    const offsets = mem.alloc(a, i32, timecnt + 1) catch { mem.free(a, times); return error.out_of_memory; };
     offsets[0] = #bit_cast(i32, be32(types, 0)); // 第一次转换以前的按第 0 种（RFC 8536 第 3.2 节）；西边的是负的
     for (0..timecnt) |i| {
         const k = idx[i] as usize;
-        if (k >= typecnt) return error.bad_data;
+        if (k >= typecnt) { mem.free(a, offsets); mem.free(a, times); return error.bad_data; };
         offsets[i + 1] = #bit_cast(i32, be32(types, k * 6));
     }
     var rule: ?Rule = null;
     const end = at + 44 + body;
     if (size == 8 and end < d.len and d[end] == '\n') { // 尾部：\n 规则 \n
         const e = d.line_end(end + 1);
-        if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) orelse return error.bad_data;
+        if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) orelse { mem.free(a, offsets); mem.free(a, times); return error.bad_data; };
     }
     return .{ .a, .times, .offsets, .rule };
 }
@@ -571,11 +569,15 @@ fn unix_now() i64 {
 
 test "模拟时间只影响 Instant，运行器仍能读取系统时钟" {
     const saved = virtual_clock;
-    defer virtual_clock = saved;
-    const fake: u64 = 0xffffffffffffffff;
-    virtual_clock = &fake;
-    #expect(Instant.now().ns == fake) catch |err| return err;
-    #expect(monotonic_ns() != fake) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const fake: u64 = 0xffffffffffffffff;
+        virtual_clock = &fake;
+        #expect(Instant.now().ns == fake) catch |err| break :finish err;
+        #expect(monotonic_ns() != fake) catch |err| break :finish err;
+        break :finish null;
+    };
+    virtual_clock = saved;
+    if (failed_with) |failure| return failure;
 }
 
 test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不对的是 null" {

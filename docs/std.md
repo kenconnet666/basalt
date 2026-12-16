@@ -9,7 +9,7 @@
 - **系统 API 选层（用户 2026-12-15 定）**。实现系统功能时主动比较不同层次的 API。更底层的系统接口能提供更合适的语义、减少中间转换或分配、降低调用开销、保留更准确的错误信息，且兼容性和维护成本可接受时，优先用更底层的实现。
   选择放在对应平台的实现文件中，上层仍面对统一的 std 接口。先对照系统头文件和成熟实现，验证路径、权限、共享方式、取消与错误映射等语义；性能收益要用相同负载测量并记录。没有明确优势时保留较简单稳定的实现。 示例见[自主工具链路线](toolchain.md)的 Windows 文件 API 对照。
 
-- **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、`defer` 释放、
+- **三层**：语言只给少量原语（`threadlocal`、`#Atomic`、`#Vector`、`interface`……，第 8 节）→ **std 是我们写的上层**（显式的分配器和 `Io`、错误值、显式释放、
   按 basalt 的习惯起名）→ **底下是系统调用**；中小的、重要的底层（任务池、协程、事件循环、通用分配器、JSON、正则、Unicode）自己用 basalt 写（参考成熟的库），
   大的（Tracy、官方包里的 SQLite、FreeType……）直接调 C，经它们自己留的钩子接上我们的分配器、锁、日志（第 9 节；用我们的 clang 编、按内容缓存，调试能单步进去）。
 - **std 是一个命名空间**（用户 2026-12-11 定）：核心包 `std.core`（`import std.core.io`）只放语言和系统离不开的，和工具链同一个版本号；大块的（HTTP、TLS、数据库、图片、字体、音频、协议）做成 `std.` 开头的别的包（`std.http`、`std.tls`……），依赖 `std.core`、各有各的版本号，照普通的依赖按需引用（build.md 第 2 节）。别的 `std.` 包也用语言特性（`await`、协程……），对编译器的要求经 `std.core` 说：`deps` 里写要 `std.core` 的最低版本，它的版本号就是工具链的，等于说要哪个版本以上的编译器（同 Rust 的 `rust-version`、Go 的 `go 1.21`；自己定的写法）。只有编译器认得的东西（`await` 的协议、协程的帧、`builtin`、panic、钩子、运行时）在 `std.core` 里、必须和编译器一起改，所以只锁它；包都用手上的工具链从源码编、不发二进制，编译器改协程的降级不碰别的包，只有语言不兼容的改动才要它们发新的大版本、提高最低的 `std.core`。同步 / 异步不分包：`Io` 是接口值，一份代码阻塞版、事件版都能跑。
@@ -17,7 +17,7 @@
   还在维护；能用我们的 clang 从源码编。
 - **上层的规矩**：
   - 要分配内存的显式收 `Allocator`，要等 IO 的显式收 `Io`（Zig 0.17 的 `std.Io` 同样的做法），没有全局的隐式状态；
-  - 要释放的有 `deinit`，用的地方紧跟着写 `defer x.deinit(…)`；出错返回错误值；
+  - 要释放的有 `deinit`，调用方使用配对回调或显式释放；出错返回错误值；
   - 底层 C 的类型不直接露出来（包一层结构体），要的时候 `.raw` 能拿到，好接别的 C 库；
   - 普通函数由优化器决定是否内联，底层指令包装可单独标注 `@inline(.always)`。
 
@@ -36,7 +36,7 @@
 
 | 动词 | 意思 | 例子 |
 |---|---|---|
-| `init` / `deinit` | 值在调用方手里（栈上、字段里），要分配时用传进来的分配器；用的地方 `defer x.deinit(…)` | `List(T).init(a)`、`list.deinit(a)` |
+| `init` / `deinit` | 值在调用方手里（栈上、字段里），要分配时用传进来的分配器；用完调用 `x.deinit(…)` | `List(T).init(a)`、`list.deinit(a)` |
 | `create` / `destroy` | 在分配器里造一个、返回指针；`destroy` 连内存一起放 | `Node.create(a)`、`node.destroy(a)` |
 | `dupe` | 拷一份到分配器里 | `mem.dupe(a, u8, s)` |
 | `clone` | 连里面拥有的东西一起深拷 | `list.clone(a)` |
@@ -111,8 +111,7 @@
 
 ```zig
 var t = thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths }) catch |err| return err;
-defer t.deinit();
-// 块结束（defer t.deinit()）时 join（等它做完）；要拿返回值写 const r = t.join() catch |err| return err;；不等它就 t.detach()
+t.deinit(); // 等线程做完。要返回值则改用 t.join()，不等则改用 t.detach()。
 
 thread.sleep(.ms(5));                // .ms(5)：Duration.ms(5)（syntax.md 第 5.4 节的"声明字面量"）
 const n = thread.cpu_count();
@@ -123,7 +122,7 @@ std_thread_Thread t = /* … */ std_thread_spawn_app_load_all(a, (std_thread_Opt
                                                             (app_load_all_Args){ &queue, paths });
 /* 里面：参数拷进分配的一块 → CreateThread / pthread_create → 新线程里 SetThreadDescription / pthread_setname_np，
    再调 app_load_all(args->queue, args->paths)，返回值存进线程的那一块，join 时取出 */
-std_thread_Thread_deinit(&t);        /* defer 跑到：join */
+std_thread_Thread_deinit(&t);        /* 等待线程退出 */
 ```
 
 - `spawn` 收"函数 + 参数元组"，参数按值拷给新线程；选项：名字、栈大小、优先级、亲和性、是否开"清掉非规格化浮点"（第 4 节）。
@@ -135,9 +134,9 @@ std_thread_Thread_deinit(&t);        /* defer 跑到：join */
 | 情况 | 怎么办 |
 |---|---|
 | 起线程失败（资源不够） | 返回 `error.system_resources` |
-| `join` 两次、`join` 已经 `detach` 的 | `Thread` 只能 `join` 或 `detach` 一次：用过以后再用，debug 档 panic；忘了两样都没做，`deinit`（`defer`）时会 `join` |
+| `join` 两次、`join` 已经 `detach` 的 | `Thread` 只能 `join` 或 `detach` 一次：用过以后再用，debug 档 panic；忘了两样都没做，`deinit`时会 `join` |
 | 线程函数返回了错误、没人 `join` 取 | `detach` 的线程返回错误时打一行日志；`deinit` 自动 `join` 时错误交给所在的函数不了（`deinit` 是 `void`），debug 档打警告——要处理就显式 `t.join() catch \|err\| return err` |
-| 主线程返回时还有 `detach` 的线程在跑 | 进程结束，系统直接停掉它们（它们的 `defer` 不跑），文档写明 |
+| 主线程返回时还有 `detach` 的线程在跑 | 进程结束，系统直接停掉它们，文档写明 |
 | 线程退出时还拿着锁 | debug 档 panic，打出是哪把锁、在哪拿的 |
 | 线程名太长 | Linux 只留前 15 个字节（`pthread` 的限制），Windows 完整；`thread.name()` 返回实际设上的 |
 | 亲和性、CPU 多于 64 个 | Windows 按处理器组设（`SetThreadGroupAffinity`），API 收的是 CPU 集合不是 64 位掩码 |
@@ -179,20 +178,16 @@ std_thread_Thread_deinit(&t);        /* defer 跑到：join */
 var cache: sync.RwLocked(HashMap(u64, Mesh)) = .{};            // 带数据的读写锁（第 2.2.4 节）
 
 fn find(id: u64) ?Mesh {
-    var g = cache.read();               // 读锁；块结束自动放
-    defer g.deinit();
-    return g.value.get(id);
+    var found: ?Mesh = null;
+    cache.with_read(|table| { found = table.get(id); });
+    return found;
 }
 
-fn find_or_load(a: mem.Allocator, id: u64) anyerror!Mesh {
-    var r = table.read_upgradable();
-    defer r.deinit();
-    if (r.value.get(id)) |m| return m;
-    var w = r.upgrade();                // 升级成写锁；块结束降回去
-    defer w.deinit();
-    const m = load(a, id) catch |err| return err;
-    w.value.put(a, id, m) catch |err| return err;
-    return m;
+fn remember(a: mem.Allocator, id: u64, mesh: Mesh) anyerror!void {
+    var guard = cache.write();
+    const result = guard.value.put(a, id, mesh);
+    guard.deinit();
+    return result;
 }
 
 var cam: sync.SeqLock(Camera) = .{};      // 渲染线程每帧读、主线程偶尔写
@@ -306,11 +301,17 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 ### 3.1 任务池 `std.thread.tasks`（自己写的工作窃取，参考 enkiTS）
 
 ```zig
+fn start(a: mem.Allocator) anyerror!void {
 var pool = tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 }) catch |err| return err;   // 主线程也干活
-defer pool.deinit();
+const result = render(&pool);
+pool.deinit();
+return result;
+}
+
+fn render(pool: *tasks.Pool) anyerror!void {
 
 // 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
-tasks.group(&pool, |g| {
+tasks.group(pool, |g| {
     const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;     // 函数 + 参数元组，参数拷进组里
     const tex  = g.spawn(load_texture, .{ a, "level.png" }) catch |err| return err;
     lv.mesh = mesh.wait() catch |err| return err;
@@ -318,12 +319,10 @@ tasks.group(&pool, |g| {
 }) catch |err| return err;
 
 // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
-tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
+tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| {
     for (r.start..r.end) |i| pixels[i] = shade(i);
 }) catch |err| return err;
-
-// 钉在主线程上（比如只能在主线程调的图形 API）：主线程（建池子的线程）等的时候、或者每帧调 pool.run_main() 时跑
-const f = g.spawn_with(.{ .on = .main }, upload_texture, .{ &tex }) catch |err| return err;
+}
 ```
 
 ```c
@@ -366,9 +365,8 @@ fn patrol(e: *Enemy) co.Error!void {
     }
 }
 var c = co.spawn(.{}, patrol, .{ &enemy }) catch |err| return err;   // 函数 + 参数元组（同 thread.spawn），先不跑
-defer c.deinit();
 c.resume();                                          // 跑到下一次让出或者做完；c.is_done()、c.result()
-// 块结束（defer c.deinit()）：还挂着就取消它（让出返回 error.canceled，显式返回并退出去、defer 照跑），再放掉栈
+c.deinit(); // 还挂着就取消它，让出点返回 error.canceled，等它退出后释放栈。
 
 // 生成器写成无栈的：async fn count_to(n: u32) co.Gen(u32) { for (0..n) |i| yield i as u32; }
 ```
@@ -389,7 +387,7 @@ c.resume();                                          // 跑到下一次让出或
 
 | 情况 | 怎么办 |
 |---|---|
-| 销毁一个挂着的协程 | `c.deinit()`（`defer` 跑到）先 `c.cancel()`：把它叫醒、让它正在等的让出返回 `error.canceled`，`catch \|err\| return err` 一路退出，`defer` 都跑；取消以后再让出也立刻返回 `error.canceled`；取消了还不做完（把错吞了）panic；没开始的不跑，直接放（第七批，自己定的：比“直接销毁挂着的 panic”好用，`defer c.deinit()` 就够） |
+| 销毁一个挂着的协程 | 有栈协程的 `c.deinit()` 先取消再释放。让出点收到 `error.canceled` 后应显式收尾并退出。未启动时直接释放。无栈协程的关闭回调见 [语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。 |
 | 让出的函数 | 都返回 `error{canceled}!void`，所以要 `catch \|err\| return err`：取消靠它一路退出来 |
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（要换线程的用无栈任务） |
@@ -452,10 +450,10 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
   `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲，写标准错误前先刷新标准输出。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。
   `io.process.env_var(a, "NAME")` 读环境变量并返回副本，空值给空切片，名称无效或变量不存在给 `null`。`set_env(name, null)` 删除变量，空名称、含等号的名称和内嵌零字节返回 `invalid_argument`。`environ(a)` 给独立快照。改动环境和读环境不要并发执行。
-  命令行参数：`var args = io.process.args(a) catch |err| return err; defer args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
+  命令行参数：`var args = io.process.args(a) catch |err| return err;`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
-  结束本进程：`io.process.exit(code)`（C 的 `exit`，还没跑的 `defer` 不跑，同 Zig；`main` 只能是 `void` / `anyerror!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
+  结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；`main` 只能是 `void` / `anyerror!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
   `RwLock` / `Condition` / `Barrier` 还没做。
@@ -511,56 +509,18 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 - **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 `std.thread.tasks` 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）；`io.await_task(fut)` 等 `std.thread.tasks` 的任务。
 
 ```zig
-fn serve(io: Io, a: mem.Allocator) anyerror!void {
-    var l = io.listen_tcp(.{ .port = 8080 }) catch |err| return err;
-    defer l.deinit();
-    var limit: io.Semaphore = .{ .permits = 1000 };            // 最多 1000 个连接同时处理
-    return io.group(.{}, |g| {
-        while (true) {
-            const conn = l.accept(io) catch |err| return err;
-            limit.acquire(io) catch |err| return err;
-            _ = g.spawn(handle, .{ io, a, conn, &limit });     // 每个连接一个协程（阻塞版是一个线程）
-        }
-    });
-}
-
-fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) anyerror!void {
-    defer limit.release();
-    var c = conn;
-    defer c.deinit();
+async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
+    const conn = await listener.accept_op(fs) catch return;
+    #coro_on_close(|| { conn.close(fs); });
     var buf: [4096]u8 = undefined;
-    while (true) {
-        const r = io.select(.{ .data = c.read_op(&buf), .idle = io.sleep_op(.seconds(30)) }) catch |err| return err;
-        switch (r) {
-            .data => |n| { if (n == 0) return; c.write_all(io, buf[0..n]) catch |err| return err; },
-            .idle => return,                                  // 30 秒没动静就断开
-        }
-    }
-}
-
-pub fn main() anyerror!void {
-    var gpa = heap.Gpa.init();
-    defer gpa.deinit();
-    var loop = io.Evented.init(gpa.allocator()) catch |err| return err;
-    defer loop.deinit();
-    serve(loop.io(), gpa.allocator()) catch |err| return err;
+    const n = await conn.read_op(fs, &buf) catch return;
+    await conn.write_all_op(fs, buf[0..n]) catch return;
 }
 ```
 
-```c
-/* io 的方法经函数表：l.accept(io) → */
-bs_res_std_io_TcpStream t1 = io.vt->accept(io.ctx, &l);
-/* 事件版的 accept 里：uv_listen / uv_accept 挂上回调，mco_yield 让出；回调里 mco_resume 回来 */
+监听器由外层管理，连接只归该任务。接收失败时没有要关闭的连接。成功取得连接后，关闭动作跨越读取和写入两个挂起点。阻塞版和事件版的完整例子见 [任务 IO](../tests/cases/run/tasks_io.bsl)。
 
-/* io.select(.{ .data = …, .idle = … }) 的结果是按字段名生成的联合（syntax.md 第 16.2 节的 #Union）： */
-std_io_Select_app_anon_3 r = std_io_select_app_anon_3(io, (app_anon_3){ .data = …, .idle = … });
-switch (r.tag) {
-case std_io_Select_app_anon_3_data: { size_t n = r.data; … break; }
-case std_io_Select_app_anon_3_idle: return 0;
-}
-```
-
-- **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，`defer` 照常释放。
+- **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，每层负责自己的资源。
 - **超时**：`io.group(.{ .timeout = .seconds(5) }) |g| { … }`（整组的截止时间），或者单个操作 `io.with_timeout(.seconds(5), fetch, .{ … })`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节）。`Writer.flush()`
   把缓冲着的一路推到底（默认什么都不做；`BufferedWriter` 写给里面的再让里面的 flush；标准输出经 C 的 stdio，接到管道、文件时
@@ -593,7 +553,7 @@ case std_io_Select_app_anon_3_idle: return 0;
 | | 改了系统时间 | 超时、计时器都按单调时钟，不受影响 |
 | 取消 | 操作正在进行 | 尽量撤掉（`CancelIoEx` / `uv_cancel`）；撤不掉、已经做完的，照常返回结果（不硬说"被取消"） |
 | `select` | 几个同时就绪 | 轮换起点挑，不会总挑第一个；没被选中的操作撤掉；`Queue` 关了时 `recv_op` 给 `null` |
-| Ctrl-C | 默认行为 | 第一次取消最外层的组（`defer` 照跑、优雅退出），第二次直接结束；`io.on_interrupt()` 能自己接 |
+| Ctrl-C | 默认行为 | 第一次取消最外层的组（优雅退出），第二次直接结束；`io.on_interrupt()` 能自己接 |
 | 事件循环 | 有回调跑太久、把循环卡住 | debug 档一次回调超过 50 ms 打警告和调用栈 |
 
 ### 3.4 怎么选
@@ -719,7 +679,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
 - **`std.diag.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。`log.set_scope_level("net", .debug)` 按模块单独设级别。`--profile` 时每一行也作为消息发给 Tracy（第十三批做了）。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。
-- **`std.core.prof`**（第八批做了）：`var z = prof.zone(#src(), "update"); defer z.deinit();`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
+- **`std.core.prof`**（第八批做了）：`var z = prof.zone(#src(), "update");` 和 `z.deinit();`、`prof.frame()`、`prof.plot("fps", v)`、`prof.message(…)`、`prof.thread_name(…)`、
   `prof.alloc` / `prof.free`；`basalt build / run / test --profile` 才编进去（`builtin.profile` 为真，Tracy 的客户端开 `TRACY_ENABLE` 编进来），
   不开时只走 `builtin.profile` 为假的那支、编译期就去掉，也不链 Tracy。改了写法（自己定的）：区段要写 `#src()`（同 Zig 的 Tracy 接法），
   位置用 Tracy 的 `___tracy_alloc_srcloc_name` 运行时登记。std 自己报的：线程名（`thread.spawn` 的 `.name`）、`heap.Gpa` 的分配和释放、日志的每一行、

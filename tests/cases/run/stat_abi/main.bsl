@@ -25,32 +25,36 @@ fn compare(path: [:0]const u8) anyerror!void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var dir = io.TempDir.create(a, "basalt-stat") catch |err| return err;
-    defer dir.deinit();
-    const base = c.dupe_z(a, dir.path) catch |err| return err;
-    defer c.free_z(a, base);
-    compare(base) catch |err| return err;
-    const file = dir.file(a, "sample") catch |err| return err;
-    defer mem.free(a, file);
-    const path = c.dupe_z(a, file) catch |err| return err;
-    defer c.free_z(a, path);
-    const link = dir.file(a, "link") catch |err| return err;
-    defer mem.free(a, link);
-    const alias = c.dupe_z(a, link) catch |err| return err;
-    defer c.free_z(a, alias);
+    const base = c.dupe_z(a, dir.path) catch |err| { dir.deinit(); return err; };
+    compare(base) catch |err| { c.free_z(a, base); dir.deinit(); return err; };
+    const file = dir.file(a, "sample") catch |err| { c.free_z(a, base); dir.deinit(); return err; };
+    const path = c.dupe_z(a, file) catch |err| { mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    const link = dir.file(a, "link") catch |err| { c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    const alias = c.dupe_z(a, link) catch |err| { mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
     const fs = io.blocking();
-    io.write_file(fs, file, "basalt") catch |err| return err;
-    if (symlink("sample", alias.ptr) != 0) return error.link_failed;
+    io.write_file(fs, file, "basalt") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    if (symlink("sample", alias.ptr) != 0) { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return error.link_failed; };
     // 对比文件系统实际保存的精度。分别覆盖纪元以前和 2038 年以后的时间戳。
     for ([_]i64{ -1, 2208988800 }) |sec| {
-        if (set_mtime(path.ptr, sec) != 0) return error.set_time_failed;
-        compare(path) catch |err| return err;
-        compare(alias) catch |err| return err;
+        if (set_mtime(path.ptr, sec) != 0) { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return error.set_time_failed; };
+        compare(path) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+        compare(alias) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
     }
-    const child = dir.file(a, "sample/child") catch |err| return err;
-    defer mem.free(a, child);
-    #expect_error(error.not_dir, fs.stat(child)) catch |err| return err;
-    fs.delete(file) catch |err| return err;
-    #expect_error(error.not_found, fs.stat(link)) catch |err| return err;
-    fs.delete(link) catch |err| return err;
-    io.println("stat abi ok");
+    const child = dir.file(a, "sample/child") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    const failed_with: ?anyerror = finish: {
+        #expect_error(error.not_dir, fs.stat(child)) catch |err| break :finish err;
+        fs.delete(file) catch |err| break :finish err;
+        #expect_error(error.not_found, fs.stat(link)) catch |err| break :finish err;
+        fs.delete(link) catch |err| break :finish err;
+        io.println("stat abi ok");
+        break :finish null;
+    };
+    mem.free(a, child);
+    c.free_z(a, alias);
+    mem.free(a, link);
+    c.free_z(a, path);
+    mem.free(a, file);
+    c.free_z(a, base);
+    dir.deinit();
+    if (failed_with) |failure| return failure;
 }

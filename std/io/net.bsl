@@ -2,9 +2,9 @@
 网络（std.md 第 3.3 节）：TCP 的监听、接受、连接、收发和地址。等 IO 的经 Io：阻塞版直接调系统，事件版交给 IOCP / io_uring。
 
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));   // 端口给 0：系统挑一个，l.port() 拿到
-    defer l.close(fs);
+    // 用完后调用 l.close(fs)，提前返回也要释放。
     const c = try l.accept(fs);
-    defer c.close(fs);
+    // 用完后调用 c.close(fs)，提前返回也要释放。
     const n = try c.read(fs, &buf);                                      // 0：对方关了
     try c.write_all(fs, buf[0..n]);
 
@@ -166,10 +166,13 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Add
     }
     name[host.len] = 0;
     var out: List(Address) = .{};
-    errdefer out.deinit(a);
-    sock_lookup(a, &name, port, &out) catch |err| return err; // 按系统：sock.windows.bsl / sock.posix.bsl（getaddrinfo）
-    if (out.items.len == 0) return error.address_not_available;
-    return out.to_owned_slice(a) catch return error.system_resources;
+    const outcome: NetError![]Address = finish: {
+        sock_lookup(a, &name, port, &out) catch |err| break :finish err; // 按系统：sock.windows.bsl / sock.posix.bsl（getaddrinfo）
+        if (out.items.len == 0) break :finish error.address_not_available;
+        break :finish out.to_owned_slice(a) catch break :finish error.system_resources;
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    return outcome;
 }
 
 // sockaddr_in / sockaddr_in6 → Address，端口换成 port（别的地址族是 null）
@@ -325,10 +328,13 @@ pub fn new_local_socket() NetError!Socket {
 pub fn local_listen_sync(path: []const u8) NetError!Socket {
     var u = unix_sockaddr(path) catch |err| return err;
     const s = new_local_socket() catch |err| return err;
-    errdefer close_sock(s);
-    if (sock_bind(s, &u.bytes, u.len) != 0) return last_error();
-    if (sock_listen(s, 128) != 0) return last_error();
-    return s;
+    const outcome: NetError!Socket = finish: {
+        if (sock_bind(s, &u.bytes, u.len) != 0) break :finish last_error();
+        if (sock_listen(s, 128) != 0) break :finish last_error();
+        break :finish s;
+    };
+    if (outcome) |_| {} else |_| { close_sock(s); }
+    return outcome;
 }
 
 pub fn local_accept_sync(l: Socket) NetError!Socket {
@@ -342,11 +348,14 @@ pub fn local_accept_sync(l: Socket) NetError!Socket {
 pub fn local_connect_sync(path: []const u8) NetError!Socket {
     var u = unix_sockaddr(path) catch |err| return err;
     const s = new_local_socket() catch |err| return err;
-    errdefer close_sock(s);
-    while (true) {
-        if (sock_connect(s, &u.bytes, u.len) == 0) return s;
-        if (!sock_interrupted()) return last_error(); // EINTR（只有 POSIX 会）：再来
-    }
+    const outcome: NetError!Socket = finish: {
+        while (true) {
+            if (sock_connect(s, &u.bytes, u.len) == 0) break :finish s;
+            if (!sock_interrupted()) break :finish last_error(); // EINTR（只有 POSIX 会）：再来
+        }
+    };
+    if (outcome) |_| {} else |_| { close_sock(s); }
+    return outcome;
 }
 
 // 收到的一个数据报：长度（缓冲小了时是缓冲的长度，多出来的丢掉）和发来的地址
@@ -514,10 +523,13 @@ pub fn new_socket_af(af: i32, kind: i32, proto: i32) NetError!Socket {
 // 建 UDP 套接字、绑地址
 pub fn udp_bind_sync(addr: Address) NetError!Socket {
     const s = new_socket_af(ip_family(addr.v6), sock_dgram, 17) catch |err| return err; // IPPROTO_UDP
-    errdefer close_sock(s);
-    bind_sock(s, addr) catch |err| return err;
-    sock_udp_setup(s); // Windows：关掉 SIO_UDP_CONNRESET
-    return s;
+    const outcome: NetError!Socket = finish: {
+        bind_sock(s, addr) catch |err| break :finish err;
+        sock_udp_setup(s); // Windows：关掉 SIO_UDP_CONNRESET
+        break :finish s;
+    };
+    if (outcome) |_| {} else |_| { close_sock(s); }
+    return outcome;
 }
 
 pub fn send_to_sync(s: Socket, data: []const u8, to: Address) NetError!usize {
@@ -553,12 +565,15 @@ pub fn set_nodelay(s: Socket) void {
 
 pub fn tcp_listen_sync(addr: Address) NetError!Socket {
     const s = new_socket(addr.v6) catch |err| return err;
-    errdefer close_sock(s);
-    sock_listen_setup(s); // POSIX：SO_REUSEADDR
-    var sa = to_sockaddr(addr);
-    if (sock_bind(s, &sa.bytes, sa.len) != 0) return last_error();
-    if (sock_listen(s, 128) != 0) return last_error();
-    return s;
+    const outcome: NetError!Socket = finish: {
+        sock_listen_setup(s); // POSIX：SO_REUSEADDR
+        var sa = to_sockaddr(addr);
+        if (sock_bind(s, &sa.bytes, sa.len) != 0) break :finish last_error();
+        if (sock_listen(s, 128) != 0) break :finish last_error();
+        break :finish s;
+    };
+    if (outcome) |_| {} else |_| { close_sock(s); }
+    return outcome;
 }
 
 pub fn tcp_accept_sync(l: Socket) NetError!Socket {
@@ -575,13 +590,16 @@ pub fn tcp_accept_sync(l: Socket) NetError!Socket {
 
 pub fn tcp_connect_sync(addr: Address) NetError!Socket {
     const s = new_socket(addr.v6) catch |err| return err;
-    errdefer close_sock(s);
-    var sa = to_sockaddr(addr);
-    while (sock_connect(s, &sa.bytes, sa.len) != 0) {
-        if (!sock_interrupted()) return last_error();
-    }
-    set_nodelay(s);
-    return s;
+    const outcome: NetError!Socket = finish: {
+        var sa = to_sockaddr(addr);
+        while (sock_connect(s, &sa.bytes, sa.len) != 0) {
+            if (!sock_interrupted()) break :finish last_error();
+        }
+        set_nodelay(s);
+        break :finish s;
+    };
+    if (outcome) |_| {} else |_| { close_sock(s); }
+    return outcome;
 }
 
 pub fn recv_sync(s: Socket, buf: []u8) NetError!usize {

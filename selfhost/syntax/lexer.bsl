@@ -6,9 +6,13 @@ selfhost、engine 的每个 .bsl 两边都切一遍，记号（种类、位置�
 洞里括号的深度。
 
     var diags = lexer.Diags{ .a = a };
-    defer diags.deinit();
-    const toks = lexer.lex(a, text, &diags) catch |err| return err;
-    defer mem.free(a, toks);
+    const toks = lexer.lex(a, text, &diags) catch |err| {
+        diags.deinit();
+        return err;
+    };
+    // 使用 toks 和诊断
+    mem.free(a, toks);
+    diags.deinit();
 *//
 
 import std.core.mem;
@@ -32,8 +36,8 @@ pub const Tok = enum(u8) {
     pipe_gt, lt_pipe, lt_pipe_gt, lt_gt, lt_plus_gt, lt_star_gt, tilde_gt, star_star,
     u_compose, u_otimes, u_oplus, u_odot, u_times, u_cdot, u_cup, u_cap,
     u_in, u_notin, u_subset, u_subseteq, u_supset, u_supseteq, u_approx, u_equiv,
-    kw_and, kw_as, kw_async, kw_await, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_defer, kw_distinct,
-    kw_else, kw_enum, kw_errdefer, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import,
+    kw_and, kw_as, kw_async, kw_await, kw_break, kw_catch, kw_comptime, kw_const, kw_continue, kw_distinct,
+    kw_else, kw_enum, kw_error, kw_export, kw_extern, kw_false, kw_fn, kw_for, kw_if, kw_import,
     kw_interface, kw_null, kw_opaque, kw_or, kw_orelse, kw_pub, kw_return, kw_self_type, kw_struct, kw_switch,
     kw_threadlocal, kw_true, kw_undefined, kw_union, kw_unreachable, kw_var, kw_volatile, kw_while, kw_yield,
     kw_is, // 只在比较位置由解析器识别
@@ -75,18 +79,20 @@ pub const Diags = struct {
 
     // 记一条；message 是从 self.a 新分配的，交给它（记不下时也放掉）
     pub fn add(self: *Diags, code: []const u8, begin: u32, end: u32, message: []u8) mem.Error!void {
-        errdefer mem.free(self.a, message);
-        self.list.push(self.a, .{ .code, .begin, .end, .message }) catch |err| return err;
+        self.list.push(self.a, .{ .code, .begin, .end, .message }) catch |err| { mem.free(self.a, message); return err; };
     }
 };
 
 // 切 text；诊断记到 diags；记号归调用方 mem.free
 pub fn lex(a: mem.Allocator, text: []const u8, diags: *Diags) mem.Error![]Token {
     var l = Lexer{ .a, .s = text, .diags };
-    defer l.modes.deinit(a);
-    errdefer l.out.deinit(a);
-    l.run() catch |err| return err;
-    return l.out.to_owned_slice(a);
+    const outcome: mem.Error![]Token = finish: {
+        l.run() catch |err| break :finish err;
+        break :finish l.out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { l.out.deinit(a); }
+    l.modes.deinit(a);
+    return outcome;
 }
 
 // 关键字：文字 → 种类（上下文关键字 scope、test、where、from…… 词法上是 identifier，由语法层按位置认）
@@ -100,9 +106,9 @@ pub const keywords = [_]Keyword{
     .{ .text = "async", .kind = .kw_async },         .{ .text = "await", .kind = .kw_await },
     .{ .text = "break", .kind = .kw_break },         .{ .text = "catch", .kind = .kw_catch },
     .{ .text = "comptime", .kind = .kw_comptime },   .{ .text = "const", .kind = .kw_const },
-    .{ .text = "continue", .kind = .kw_continue },   .{ .text = "defer", .kind = .kw_defer },
+    .{ .text = "continue", .kind = .kw_continue },
     .{ .text = "distinct", .kind = .kw_distinct },   .{ .text = "else", .kind = .kw_else },
-    .{ .text = "enum", .kind = .kw_enum },           .{ .text = "errdefer", .kind = .kw_errdefer },
+    .{ .text = "enum", .kind = .kw_enum },
     .{ .text = "error", .kind = .kw_error },         .{ .text = "export", .kind = .kw_export },
     .{ .text = "extern", .kind = .kw_extern },       .{ .text = "false", .kind = .kw_false },
     .{ .text = "fn", .kind = .kw_fn },               .{ .text = "for", .kind = .kw_for },
@@ -837,19 +843,22 @@ pub fn block_comment_end(text: []const u8, open_line: u32) ?u32 {
 // 转储：一行一个记号“种类 起 止”（前面有换行的加“ nl”），然后一行一条诊断“! 编号 起 止 说明”（同 C 接口的 bs_lex，对照用）
 pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var diags = Diags{ .a };
-    defer diags.deinit();
-    const toks = lex(a, text, &diags) catch |err| return err;
-    defer mem.free(a, toks);
+    const toks = lex(a, text, &diags) catch |err| { diags.deinit(); return err; };
     var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    var w = io.ListWriter{ .list = &out, .a };
-    for (toks) |t| {
-        w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;
-    }
-    for (diags.list.items) |d| {
-        w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch return error.out_of_memory;
-    }
-    return out.to_owned_slice(a);
+    const outcome: mem.Error![]u8 = finish: {
+        var w = io.ListWriter{ .list = &out, .a };
+        for (toks) |t| {
+            w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch break :finish error.out_of_memory;
+        }
+        for (diags.list.items) |d| {
+            w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch break :finish error.out_of_memory;
+        }
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    mem.free(a, toks);
+    diags.deinit();
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 测试

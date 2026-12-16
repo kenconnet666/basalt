@@ -111,31 +111,36 @@ pub const Remote = struct {
 
     pub fn write(self: *Remote, kind: u8, data: []const u8) void {
         var g = self.lock.lock();
-        defer g.deinit();
-        if (self.gone) return;
+        if (self.gone) { g.deinit(); return; };
         if (!send(self.s, kind, data)) self.gone = true;
+        g.deinit();
     }
 
     fn run(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {
         var vars = process.environ(a) catch return null;
-        defer vars.deinit(a);
         {
             var g = self.lock.lock();
-            defer g.deinit();
-            if (self.gone) return null;
+            if (self.gone) { g.deinit(); vars.deinit(a); return null; };
             var ok = send(self.s, run, "");
             for (argv) |x| ok = ok and send(self.s, arg, x);
             for (vars.list) |x| ok = ok and send(self.s, env, x);
             ok = ok and send(self.s, go, "");
             if (!ok) {
                 self.gone = true;
+                g.deinit();
+                vars.deinit(a);
                 return null;
             }
+            g.deinit();
         }
-        const f = self.reader.next(a) orelse return null;
-        defer mem.free(a, f.data);
-        if (f.kind != exit) return null;
-        return fmt.parse_int(u8, f.data, 10) catch null;
+        const f = self.reader.next(a) orelse { vars.deinit(a); return null; };
+        const outcome: ?u8 = finish: {
+            if (f.kind != exit) break :finish null;
+            break :finish fmt.parse_int(u8, f.data, 10) catch null;
+        };
+        mem.free(a, f.data);
+        vars.deinit(a);
+        return outcome;
     }
 };
 

@@ -4,7 +4,7 @@ runtime/third_party/tracy，basalt build / run / test --profile 才编进去、�
 不开 --profile 时这些都是空的：只走 builtin.profile 为真的那支，编译期就去掉，也不链 Tracy。
 
     var z = prof.zone(#src(), "update");   // 区段：块结束时关（scope 变量的 deinit）
-    defer z.deinit();
+    // 用完后调用 z.deinit()，提前返回也要释放。
     prof.frame();                            // 一帧结束
     prof.plot("fps", fps);                   // 数值曲线
 
@@ -15,7 +15,7 @@ import builtin;
 
 const ZoneCtx = struct { id: u32, active: i32 };
 
-// 一个区段：zone 开、deinit 关（紧跟着写 defer z.deinit()）
+// 一个区段：zone 开、deinit 关（结束时调用 z.deinit()）
 pub const Zone = struct {
     ctx: ZoneCtx,
 

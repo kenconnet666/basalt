@@ -1,4 +1,4 @@
-// return #tail f(x) 的编译期检查（syntax.md 第 11 节）：直接调 basalt 的函数、签名和调用方一样、不按地址传、没有要跑的 defer；
+// return #tail f(x) 的编译期检查（syntax.md 第 11 节）：直接调 basalt 的函数、签名和调用方一样、不按地址传；
 // #prefetch 收指针和 .{ .rw, .locality }
 import std.io;
 
@@ -14,11 +14,6 @@ fn b(x: u64) u32 {
 
 fn s(p: P) i32 {
     return #tail s(p); // #error(S011): it goes by address into the caller's frame
-}
-
-fn d(n: u32) u32 {
-    defer io.print("");
-    return #tail d(n); // #error(S011): can't run while a defer is pending
 }
 
 fn bytes_len(bytes: []const u8) u32 {
@@ -42,11 +37,9 @@ fn via_ptr_bool(on: bool) bool {
 }
 
 fn ok(n: u32) u32 {
-    {
-        defer io.print("");
-    }
+    io.print("");
     if (n == 0) return 0;
-    return #tail ok(n - 1); // 块里的 defer 出块就跑完了
+    return #tail ok(n - 1);
 }
 
 fn w(f: Fn(u32) u32, x: u32) u32 {

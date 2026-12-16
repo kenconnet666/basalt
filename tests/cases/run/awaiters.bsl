@@ -1,7 +1,7 @@
 //*
 await 一个 awaiter（syntax.md 第 19.1 节）：值的类型有 await_suspend / await_resume 就能 await。这里手写一个调度器：
 await_suspend 把句柄记下来、返回 true 挂起，main 再 #coro_resume 它；返回 false 的不挂起、直接接着跑；
-await &x 用 x 本身（不拷）；子任务里挂起时恢复的是它，做完对称转回父任务；结果是结构体；挂起着的任务销毁时照跑 defer
+await &x 用 x 本身（不拷）；子任务里挂起时恢复的是它，做完对称转回父任务；结果是结构体；挂起着的任务销毁时照跑 关闭回调
 *//
 // #output: result 118 | resumed 2
 // #output: point (1,2)
@@ -94,7 +94,7 @@ async fn point() co.Task(Point) {
 var cleaned: u32 = 0;
 
 async fn abandoned() co.Task(void) {
-    defer cleaned += 1;
+    #coro_on_close(|| { cleaned += 1; });
     _ = await Signal{ .value = 0 };
 }
 

@@ -39,19 +39,19 @@ pub fn main() void {
     io.println($"approx {x + y ≈ 0.3} {s ≈ 1.0001} {s ≈ 1.01} {u ≈ u * #splat(#Vector(3, f32), 1.0000001)} {math.nan ≈ math.nan} {math.inf ≈ math.inf}");
 
     var arena = mem.Arena.init(heap.gpa());
-    defer arena.deinit();
     const two = IntBig.init(&arena, 2 as i64);
     io.println($"big {two ** 100}");
 
     const a = heap.gpa();
     var small = BitSet.init(a, 10) catch unreachable;
-    defer small.deinit(a);
     var big = BitSet.init(a, 100) catch unreachable;
-    defer big.deinit(a);
     small.set(3);
     big.set(3);
     big.set(70);
     if (70 ∉ big or 70 ∈ small or 3 ∉ small or 100 ∈ big) #panic("membership");
     io.println($"subset {small ⊆ big} {big ⊆ small} {small ⊂ big} {big ⊇ small} {small ⊃ small}");
     io.println($"generic {lanes(u)} {lanes(iv)} {cells(o)}");
+    big.deinit(a);
+    small.deinit(a);
+    arena.deinit();
 }

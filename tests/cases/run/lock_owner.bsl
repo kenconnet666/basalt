@@ -6,7 +6,7 @@ import std.thread.sync;
 pub fn main() void {
     var m: sync.Mutex = .{};
     var g = m.lock();
-    defer g.deinit();
     var again = m.lock(); // 同一个线程再拿：panic，不是永远等下去
-    defer again.deinit();
+    again.deinit();
+    g.deinit();
 }

@@ -19,43 +19,46 @@ import .build;
 // dir 是工作区的根时给出成员（相对 dir 的文件夹）；不是工作区是 null；文件写错时报出来、给空的
 pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
     const file = io.path.join(a, dir, "basalt.workspace.jsonc").!;
-    defer mem.free(a, file);
-    const text = io.read_file(io.blocking(), a, file) catch return null;
-    defer mem.free(a, text);
+    const text = io.read_file(io.blocking(), a, file) catch { mem.free(a, file); return null; };
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    const bad: Fn([]const u8) void = |why| {
-        io.eprintln($"error: {io.path.display(al, file).!}: {why}");
-    };
-    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
-        bad("it isn't valid JSONC");
-        return &.{};
-    };
-    const ms = (if (j == .object) j.get("members") else null) orelse {
-        bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
-        return &.{};
-    };
-    if (!(ms == .array) or ms.array.len == 0) {
-        bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
-        return &.{};
-    }
-    var out: List([]const u8) = .{};
-    for (ms.array) |m| {
-        if (!(m == .string)) {
-            bad("members are folders (strings)");
-            free(a, out.to_owned_slice(a).!);
-            return &.{};
+    const outcome: ?[][]const u8 = finish: {
+        const al = arena.allocator();
+        const bad: Fn([]const u8) void = |why| {
+            io.eprintln($"error: {io.path.display(al, file).!}: {why}");
+        };
+        const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
+            bad("it isn't valid JSONC");
+            break :finish &.{};
+        };
+        const ms = (if (j == .object) j.get("members") else null) orelse {
+            bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
+            break :finish &.{};
+        };
+        if (!(ms == .array) or ms.array.len == 0) {
+            bad("a workspace is { \"members\": [\"path\", …] } with at least one member");
+            break :finish &.{};
         }
-        const pj = io.path.join(al, io.path.join(al, dir, m.string).!, "package.jsonc").!;
-        if (!(io.blocking().stat(pj) catch null != null)) {
-            bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc").!);
-            free(a, out.to_owned_slice(a).!);
-            return &.{};
+        var out: List([]const u8) = .{};
+        for (ms.array) |m| {
+            if (!(m == .string)) {
+                bad("members are folders (strings)");
+                free(a, out.to_owned_slice(a).!);
+                break :finish &.{};
+            }
+            const pj = io.path.join(al, io.path.join(al, dir, m.string).!, "package.jsonc").!;
+            if (!(io.blocking().stat(pj) catch null != null)) {
+                bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc").!);
+                free(a, out.to_owned_slice(a).!);
+                break :finish &.{};
+            }
+            out.push(a, mem.dupe(a, u8, m.string).!).!;
         }
-        out.push(a, mem.dupe(a, u8, m.string).!).!;
-    }
-    return out.to_owned_slice(a).!;
+        break :finish out.to_owned_slice(a).!;
+    };
+    arena.deinit();
+    mem.free(a, text);
+    mem.free(a, file);
+    return outcome;
 }
 
 pub fn free(a: mem.Allocator, ms: [][]const u8) void {
@@ -67,7 +70,6 @@ pub fn free(a: mem.Allocator, ms: [][]const u8) void {
 pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8, args: []const []const u8, opts: build.Options) u8 {
     if (ms.len == 0) return 1;
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     if (what == "build") { // 一个个来：有 main.bsl 编它，没有就是测试构建
         var rc: u8 = 0;
@@ -79,18 +81,20 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
             var mo = opts;
             mo.tests = !has_main;
             const r = build.build(a, if (has_main) main_file else mdir, mo);
-            defer build.free_result(a, r);
             if (!r.ok) rc = 1;
+            build.free_result(a, r);
         }
-        return rc;
+        const exit_value = rc;
+        arena.deinit();
+        return exit_value;
     }
     const self = (process.exe_path(al) catch null) orelse {
         io.eprintln("error: can't find this program's path");
+        arena.deinit();
         return 1;
     };
     const per = #max(1, thread.cpu_count() / ms.len);
     var jobs: List(Member) = .{};
-    defer jobs.deinit(al);
     for (ms) |m| {
         var argv: List([]const u8) = .{};
         argv.append_slice(al, &.{ self, what, io.path.join(al, dir, m).!, fmt.alloc_print(al, $"--jobs={per}").! }).!;
@@ -105,7 +109,6 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         jobs.push(al, .{ .argv = argv.to_owned_slice(al).! }).!;
     }
     var threads: List(?thread.Thread(void)) = .{};
-    defer threads.deinit(al);
     for (jobs.items) |*j| threads.push(al, thread.spawn(a, .{ .name = "member" }, Member.go, .{j}) catch null).!;
     for (threads.items, 0..) |*t, k| {
         if (t.*) |*x| x.join() else jobs.items[k].go(); // 起不了线程：在这里跑
@@ -124,7 +127,11 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         j.out.deinit(heap.gpa());
         j.err.deinit(heap.gpa());
     }
-    return rc;
+    const exit_value = rc;
+    threads.deinit(al);
+    jobs.deinit(al);
+    arena.deinit();
+    return exit_value;
 }
 
 // 一个成员的子进程：输出攒在这里（在工作线程上跑：用线程安全的 gpa）
@@ -141,9 +148,9 @@ const Member = struct {
             self.code = 1;
             return;
         };
-        defer res.deinit(g);
         self.out.append_slice(g, res.stdout).!;
         self.err.append_slice(g, res.stderr).!;
         self.code = res.code;
+        res.deinit(g);
     }
 };

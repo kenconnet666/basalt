@@ -5,11 +5,11 @@ import std.core.collections.{List, HashMap};
 pub fn main() void {
     const a = mem.c_allocator();
     var m: HashMap(u32, List(u8)) = .{};
-    defer m.deinit(a);
     if (m.get_ptr(1)) |l| _ = l.items.len; // 用指针看：可以
     const copy = m.get(1); // #error(S029): use get_ptr
     _ = copy;
     var counts: HashMap(u32, u32) = .{};
-    defer counts.deinit(a);
     _ = counts.get(1); // 没有 deinit 的照常能拷
+    counts.deinit(a);
+    m.deinit(a);
 }

@@ -16,20 +16,15 @@ import std.core.time;
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var sh = io.time_zone(a, "Asia/Shanghai") catch |err| return err;
-    defer sh.deinit();
     io.println($"shanghai {sh.at(1704067200)}");
 
-    var ny = io.time_zone(a, "America/New_York") catch |err| return err;
-    defer ny.deinit();
+    var ny = io.time_zone(a, "America/New_York") catch |err| { sh.deinit(); return err; };
     io.println($"new_york {ny.offset_at(1705320000)} {ny.offset_at(1719835200)} 2100 {ny.offset_at(4118126400)}");
     io.println($"switch {ny.offset_at(1710054000 - 1)} {ny.offset_at(1710054000)} at {ny.at(1710054000)}");
 
-    var syd = io.time_zone(a, "Australia/Sydney") catch |err| return err;
-    defer syd.deinit();
-    var lon = io.time_zone(a, "Europe/London") catch |err| return err;
-    defer lon.deinit();
-    var utc = io.time_zone(a, "UTC") catch |err| return err;
-    defer utc.deinit();
+    var syd = io.time_zone(a, "Australia/Sydney") catch |err| { ny.deinit(); sh.deinit(); return err; };
+    var lon = io.time_zone(a, "Europe/London") catch |err| { syd.deinit(); ny.deinit(); sh.deinit(); return err; };
+    var utc = io.time_zone(a, "UTC") catch |err| { lon.deinit(); syd.deinit(); ny.deinit(); sh.deinit(); return err; };
     io.println($"sydney {syd.offset_at(1705320000)} {syd.offset_at(1719835200)} london {lon.offset_at(1717200000)} utc {utc.offset_at(1717200000)}");
 
     // 墙上时间 → 时刻：秋天 01:30 有两个，春天 02:30 没有（往后挪到 03:30），平常的一个
@@ -57,4 +52,9 @@ pub fn main() anyerror!void {
     const au = time.posix_tz("ACST-9:30ACDT,M10.1.0,M4.1.0/3").?;
     const ir = time.posix_tz("<+0330>-3:30").?;
     io.println($"posix {us.offset_at(1705320000)} {us.offset_at(1719835200)} | {au.offset_at(1719835200)} {au.offset_at(1705320000)} | {ir.offset_at(1705320000)}");
+    utc.deinit();
+    lon.deinit();
+    syd.deinit();
+    ny.deinit();
+    sh.deinit();
 }

@@ -6,7 +6,7 @@
 - AtomicStack(T)：无锁栈（Treiber；节点由调用方给，栈顶带版本号防 ABA，16 字节的 CAS）
 
     var q = try sync.MpmcQueue(Job).init(a, 1024);
-    defer q.deinit(a);
+    // 用完后调用 q.deinit(a)，提前返回也要释放。
     if (!q.push(job)) { … }                 // 满了
     while (q.pop()) |j| run(j);
 

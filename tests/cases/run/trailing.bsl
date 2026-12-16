@@ -28,8 +28,8 @@ fn end() void {
 
 pub fn window(title: []const u8, body: Fn() void) void {
     const open = begin(title);
-    defer end();
     if (open) body();
+    end();
 }
 
 fn each(xs: []const i32, body: Fn(i32) void) void {
@@ -64,9 +64,8 @@ const Tx = struct {
 fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
     var tx = Tx{ .fail };
     io.print("begin ");
-    errdefer tx.rollback();
     body(&tx);
-    tx.commit() catch |err| return err;
+    tx.commit() catch |err| { tx.rollback(); return err; };
 }
 
 fn transfer(fail: bool) TxError!void {
@@ -76,11 +75,10 @@ fn transfer(fail: bool) TxError!void {
     }) catch |err| return err;
 }
 
-// 不在 try 后面：结果是整个错误联合，出错时跑着 errdefer 跳出
+// 结果是整个错误联合，出错时先清理再跳出
 fn guarded(fail: bool, body: Fn() void) TxError!u32 {
-    errdefer io.print("undo ");
     body();
-    if (fail) return error.full;
+    if (fail) { io.print("undo "); return error.full; };
     return 7;
 }
 
@@ -125,15 +123,18 @@ fn group(name: []const u8, body: Fn() void) void {
 
 fn first_big(xs: []const i32) i32 {
     const open = begin("first");
-    defer end();
-    if open {
-        for x in xs {
-            if x > 1 {
-                return x;
+    const outcome: i32 = finish: {
+        if open {
+            for x in xs {
+                if x > 1 {
+                    break :finish x;
+                }
             }
         }
-    }
-    return 0;
+        break :finish 0;
+    };
+    end();
+    return outcome;
 }
 
 pub fn main() void {

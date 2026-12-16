@@ -92,16 +92,19 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
     }
     if (c.globs.items.len == 0) return null;
     var units: List(u32) = .{};
-    defer units.deinit(c.al());
-    for (c.globs.items) |g| units.push(c.al(), g.unit).!;
-    const s = pick_exported(c, units.items, name, at, "export") orelse return null;
-    for (c.globs.items) |*g| {
-        if (g.unit == no_unit) continue;
-        if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
-            if (e == s) g.used = true;
+    const outcome: ?*Symbol = finish: {
+        for (c.globs.items) |g| units.push(c.al(), g.unit).!;
+        const s = pick_exported(c, units.items, name, at, "export") orelse break :finish null;
+        for (c.globs.items) |*g| {
+            if (g.unit == no_unit) continue;
+            if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
+                if (e == s) g.used = true;
+            }
         }
-    }
-    return s;
+        break :finish s;
+    };
+    units.deinit(c.al());
+    return outcome;
 }
 
 // 几个模块里找导出的 name：都有、又不是同一个声明时报歧义（只报一次；index.bsl 转出兄弟文件的声明和那个声明算一个）
@@ -155,14 +158,15 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
 fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (m.exporting_globs) return null;
     var units: List(u32) = .{};
-    defer units.deinit(m.al());
     for (m.globs.items) |g| {
         if (g.decl.is_pub) units.push(m.al(), g.unit).!;
     }
-    if (units.items.len == 0) return null;
+    if (units.items.len == 0) { units.deinit(m.al()); return null; };
     m.exporting_globs = true;
-    defer m.exporting_globs = false;
-    return pick_exported(m, units.items, name, at, "export");
+    const exit_value: ?*Symbol = pick_exported(m, units.items, name, at, "export");
+    m.exporting_globs = false;
+    units.deinit(m.al());
+    return exit_value;
 }
 
 // m（index.bsl）的 auto import
@@ -270,80 +274,85 @@ pub fn resolve(c: *Checker, s: *Symbol) void {
 fn resolve_symbol(c: *Checker, s: *Symbol) void {
     // 最外层的声明解析完（它的状态已经是 done）再解析排着的类型：先写在这里，最后才跑
     c.w.resolve_depth += 1;
-    defer {
+    const release_value: Fn() void = || {
         c.w.resolve_depth -= 1;
         if (c.w.resolve_depth == 0) settle_pending(c.w);
-    }
+    };
     const x = Ctx{ .c }; // 模块里的声明不带谁的泛型绑定
     if (s.state == .resolving) {
         // 结构体的方法、指针字段指回它自己：类型对象已经有了，照用（按值包含自己由 contains_by_value 报）
-        if (s.kind == .type and s.ty != null) return;
+        if (s.kind == .type and s.ty != null) { release_value(); return; };
         // import 的别名绕回来：再找一次目标，有没有环由目标自己的状态管
         if (s.kind == .alias and s.unit != no_unit) {
             s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
+            release_value();
             return;
         }
         report(x, "S015", s.decl.?.span, $"this declaration depends on itself");
+        release_value();
         return;
     }
     s.state = .resolving;
-    defer s.state = .done;
-    defer code_index.index_symbol(c, s); // LSP：名字的声明（import 的别名：用到目标）
-    switch (s.kind) {
-        .type => type_decl(x, s, s.decl.?.data.var_decl), // 类型上的属性在 apply_type_attrs 里
-        .fn_ => {
-            const f = s.decl.?.data.fn_decl;
-            if (is_operator_name(f.name) and !s.op) {
-                if (f.name[8..] == "|>") {
-                    report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be defined");
-                } else {
-                    report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left; only the symbol operators such as '⊗' '∪' '**' can be module functions)");
-                }
-            }
-            if (s.op and f.params.len != 2) report(x, "S010", f.name_span, $"'{f.name}' takes 2 parameters");
-            if (!s.generic and f.where.len != 0)
-                report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
-            if (s.generic) return; // 模板：用到时按实参展开
-            const func = new_function(x, f, null, true);
-            s.func = func;
-            resolve_signature(c.w, func);
-        },
-        .global => {
-            const v = s.decl.?.data.var_decl;
-            if (v.is_const and v.ty == null) {
-                if (alias_type(x, v.value)) |t| { // const V = geo.Vec2;：类型的别名
-                    s.kind = .type;
-                    s.ty = t;
-                    name_instance(c, t, v.name);
-                    return;
-                }
-                // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
-                if (v.value) |val| {
-                    const fa = alias_fn(x, val);
-                    if (fa.sym) |target| { // 模块里的函数（泛型的模板也行）：当 import 绑的那种别名，查名字时直接给它
-                        s.kind = .alias;
-                        s.target = target;
-                        return;
-                    }
-                    if (fa.func) |func| { // 类型里的函数
-                        s.kind = .fn_;
-                        s.func = func;
-                        return;
+    finish: { // LSP：名字的声明（import 的别名：用到目标）
+        switch (s.kind) {
+            .type => type_decl(x, s, s.decl.?.data.var_decl), // 类型上的属性在 apply_type_attrs 里
+            .fn_ => {
+                const f = s.decl.?.data.fn_decl;
+                if (is_operator_name(f.name) and !s.op) {
+                    if (f.name[8..] == "|>") {
+                        report(x, "S005", f.name_span, $"'|>' is built in ('x |> f(a)' is 'f(x, a)'); it can't be defined");
+                    } else {
+                        report(x, "S005", f.name_span, $"'{f.name}' goes inside a struct, union or enum (an operator belongs to the type on its left; only the symbol operators such as '⊗' '∪' '**' can be module functions)");
                     }
                 }
-            }
-            resolve_global(x, s, null);
-        },
-        // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
-        .alias => {
-            if (s.op) {
-                op_import(x, s);
-                return;
-            }
-            if (s.unit != no_unit) s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
-        },
-        .ctor, .module, .builtin_module => {},
+                if (s.op and f.params.len != 2) report(x, "S010", f.name_span, $"'{f.name}' takes 2 parameters");
+                if (!s.generic and f.where.len != 0)
+                    report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
+                if (s.generic) break :finish; // 模板：用到时按实参展开
+                const func = new_function(x, f, null, true);
+                s.func = func;
+                resolve_signature(c.w, func);
+            },
+            .global => {
+                const v = s.decl.?.data.var_decl;
+                if (v.is_const and v.ty == null) {
+                    if (alias_type(x, v.value)) |t| { // const V = geo.Vec2;：类型的别名
+                        s.kind = .type;
+                        s.ty = t;
+                        name_instance(c, t, v.name);
+                        break :finish;
+                    }
+                    // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
+                    if (v.value) |val| {
+                        const fa = alias_fn(x, val);
+                        if (fa.sym) |target| { // 模块里的函数（泛型的模板也行）：当 import 绑的那种别名，查名字时直接给它
+                            s.kind = .alias;
+                            s.target = target;
+                            break :finish;
+                        }
+                        if (fa.func) |func| { // 类型里的函数
+                            s.kind = .fn_;
+                            s.func = func;
+                            break :finish;
+                        }
+                    }
+                }
+                resolve_global(x, s, null);
+            },
+            // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
+            .alias => {
+                if (s.op) {
+                    op_import(x, s);
+                    break :finish;
+                }
+                if (s.unit != no_unit) s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
+            },
+            .ctor, .module, .builtin_module => {},
+        }
     }
+    code_index.index_symbol(c, s);
+    s.state = .done;
+    release_value();
 }
 
 // const Name = struct { … } / error { … } / interface { … } / distinct T;：结构体、枚举、联合先登记到符号上再解析
@@ -750,14 +759,15 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         },
         .error_set_type => |names| {
             var display: List(u8) = .{};
-            defer display.deinit(x.al());
             display.append_slice(x.al(), "error{").!;
             for (names, 0..) |nm, i| {
                 if (i != 0) display.append_slice(x.al(), ", ").!;
                 display.append_slice(x.al(), nm.name).!;
             }
             display.push(x.al(), '}').!;
-            return error_set(x, names, display.items);
+            const exit_value: *Type = error_set(x, names, display.items);
+            display.deinit(x.al());
+            return exit_value;
         },
         .binary => |op| {
             if (op.op == .pipe) return choice_type(x, n);
@@ -886,9 +896,12 @@ const Alternatives = struct {
 
 fn choice_type(x: Ctx, n: *ast.Node) *Type {
     var parts = Alternatives{};
-    defer parts.values.deinit(x.al());
-    if (!parts.collect(x, n)) return x.error_t();
-    return x.tt().choice(parts.values.items, parts.nullable);
+    const outcome: *Type = finish: {
+        if (!parts.collect(x, n)) break :finish x.error_t();
+        break :finish x.tt().choice(parts.values.items, parts.nullable);
+    };
+    parts.values.deinit(x.al());
+    return outcome;
 }
 
 // 前缀 !E 只标记普通枚举。布尔表达式中的 ! 仍为逻辑非。
@@ -919,10 +932,11 @@ fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
 
 fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     var ps: List(*Type) = .{};
-    defer ps.deinit(x.al());
     for (ft.params) |p| ps.push(x.al(), resolve_type(x, p)).!;
     const ret = if (ft.ret) |r| resolve_type(x, r) else x.tt().void_t;
-    return x.tt().function(ps.items, ret);
+    const exit_value: *Type = x.tt().function(ps.items, ret);
+    ps.deinit(x.al());
+    return exit_value;
 }
 
 const max_lanes = 256;
@@ -1123,37 +1137,40 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
         return x.error_t();
     }
     var given: List(hir.Value) = .{};
-    defer given.deinit(x.al());
-    // 前面的类型实参绑上，后面参数的类型能用它们（comptime edges: []const Edge(S, E)）
-    const env = mem.create(x.al(), hir.Env).!;
-    env.* = .{};
-    const decl_ctx = Ctx{ .c = &x.c.w.mods[s.owner], .env };
-    for (args, 0..) |arg, i| {
-        const p = v.params[i];
-        if (is_type_kw(p.ty)) {
-            x.c.w.shallow_args += 1;
-            const t = resolve_type(x, arg);
-            x.c.w.shallow_args -= 1;
-            if (is_error(t)) return t;
-            given.push(x.al(), .{ .ty = t }).!;
-            env.put(x.al(), p.name, .{ .ty = t }).!;
-        } else {
-            // 参数写了类型（不带 $T）时照它查实参：.{ .closed, .open, .opened } 里的 .closed 要它落地
-            var want: ?*Type = null;
-            if (p.ty != null and !has_infer(p.ty)) {
-                const w = x.c.w;
-                const mark = w.mark();
-                const t = resolve_type(decl_ctx, p.ty);
-                if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
+    const outcome: *Type = finish: {
+        // 前面的类型实参绑上，后面参数的类型能用它们（comptime edges: []const Edge(S, E)）
+        const env = mem.create(x.al(), hir.Env).!;
+        env.* = .{};
+        const decl_ctx = Ctx{ .c = &x.c.w.mods[s.owner], .env };
+        for (args, 0..) |arg, i| {
+            const p = v.params[i];
+            if (is_type_kw(p.ty)) {
+                x.c.w.shallow_args += 1;
+                const t = resolve_type(x, arg);
+                x.c.w.shallow_args -= 1;
+                if (is_error(t)) break :finish t;
+                given.push(x.al(), .{ .ty = t }).!;
+                env.put(x.al(), p.name, .{ .ty = t }).!;
+            } else {
+                // 参数写了类型（不带 $T）时照它查实参：.{ .closed, .open, .opened } 里的 .closed 要它落地
+                var want: ?*Type = null;
+                if (p.ty != null and !has_infer(p.ty)) {
+                    const w = x.c.w;
+                    const mark = w.mark();
+                    const t = resolve_type(decl_ctx, p.ty);
+                    if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
+                }
+                const val = comptime_value(x, arg, want) orelse break :finish x.error_t();
+                given.push(x.al(), val).!;
+                env.put(x.al(), p.name, val).!;
             }
-            const val = comptime_value(x, arg, want) orelse return x.error_t();
-            given.push(x.al(), val).!;
-            env.put(x.al(), p.name, val).!;
         }
-    }
-    const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
-    if (x.c.w.resolve_depth == 0) settle_pending(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
-    return inst;
+        const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
+        if (x.c.w.resolve_depth == 0) settle_pending(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
+        break :finish inst;
+    };
+    given.deinit(x.al());
+    return outcome;
 }
 
 // 类型构造器的编译期实参：整数、bool、字符串，或者由它们（和类型、枚举成员）组成的结构体、数组、元组（写字面量、常量的名字、
@@ -1559,7 +1576,6 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
         return;
     }
     s.state = .resolving;
-    defer s.state = .done;
     const v = s.decl.?.data.var_decl;
     if (v.is_const and v.ty == null and v.value != null and v.value.?.data == .container_type) {
         // pub const Guard = struct { … };：类型里套的类型（Mutex.Guard）。泛型实例里的带着实例的绑定，名字跟着实例
@@ -1584,6 +1600,7 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
             resolve_global(x, s, t);
         }
     }
+    s.state = .done;
 }
 
 fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
@@ -2062,12 +2079,12 @@ fn name_module_ops(c: *Checker) void {
             if (s.kind != .fn_) continue;
             const func = s.func orelse continue;
             var k: List(u8) = .{};
-            defer k.deinit(c.al());
             for (func.ty.?.data.function.params, 0..) |p, j| {
                 if (j != 0) k.push(c.al(), ',').!;
                 k.append_slice(c.al(), types.type_key(c.al(), p)).!;
             }
             func.symbol = fmt.alloc_print(c.al(), $"{func.symbol}({k.items})").!;
+            k.deinit(c.al());
         }
     }
 }
@@ -2180,12 +2197,12 @@ fn name_overloads(x: Ctx, t: *Type) void {
         if (e.value.items.len < 2) continue;
         for (e.value.items) |func| {
             var k: List(u8) = .{};
-            defer k.deinit(x.al());
             for (func.ty.?.data.function.params, 0..) |p, i| {
                 if (i != 0) k.push(x.al(), ',').!;
                 k.append_slice(x.al(), types.type_key(x.al(), p)).!;
             }
             func.symbol = fmt.alloc_print(x.al(), $"{func.symbol}({k.items})").!;
+            k.deinit(x.al());
         }
     }
 }
@@ -2230,7 +2247,6 @@ fn add_iface_method(x: Ctx, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
 // error { a, b }：查重、查命名约定（整个程序每个名字只查一次）
 fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
     var seen: List([]const u8) = .{};
-    defer seen.deinit(x.al());
     for (names) |e| {
         if (e.name.len == 0) continue;
         if (seen.items.contains(e.name)) {
@@ -2243,7 +2259,9 @@ fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
         if (!x.c.w.error_decls.contains(e.name)) x.c.w.error_decls.put(x.c.w.a, e.name, x.c.at(e.span)).!;
         if (!x.c.w.named_errors.put(x.al(), e.name).!) check_name(x.c, e.name, x.c.at(e.span), "error", false);
     }
-    return x.tt().new_error_set(seen.items, display);
+    const exit_value: *Type = x.tt().new_error_set(seen.items, display);
+    seen.deinit(x.al());
+    return exit_value;
 }
 
 // ---------------------------------------------------------------- 函数和全局变量
@@ -2337,7 +2355,6 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     const f = func.decl;
     const x = Ctx{ .c = &w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t };
     var params: List(*Type) = .{};
-    defer params.deinit(x.al());
     var locals: List(*hir.Local) = .{};
     const defaults = mem.alloc(x.al(), ?*hir.Expr, f.params.len).!;
     for (defaults) |*d| d.* = null;
@@ -2402,6 +2419,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             x.c.bodies.push(x.al(), func).!;
         }
     }
+    params.deinit(x.al());
 }
 
 // @target(.{ "avx512f", "avx2" })：每组特性一个版本、再加一个默认的（这个模块的目标），各自查体——#lanes 按各自的宽度、

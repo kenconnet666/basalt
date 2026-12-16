@@ -19,7 +19,6 @@ pub fn main() void {
 fn run() anyerror!void {
     const a = mem.c_allocator();
     var buf: List(u8) = .{};
-    defer buf.deinit(a);
     var w = io.ListWriter{ .list = &buf, .a };
     log.output = w.writer();
 
@@ -43,7 +42,7 @@ fn run() anyerror!void {
     // 4 个线程各写 100 行：每行都完整（没有交错）
     buf.clear();
     var ts: [4]thread.Thread(void) = undefined;
-    for (&ts, 0..) |*t, i| t.* = thread.spawn(a, .{}, spam, .{i}) catch |cause| return cause;
+    for (&ts, 0..) |*t, i| t.* = thread.spawn(a, .{}, spam, .{i}) catch |cause| { buf.deinit(a); return cause; };
     for (&ts) |*t| t.join();
     var lines: usize = 0;
     var good = true;
@@ -57,6 +56,7 @@ fn run() anyerror!void {
     }
     io.println($"lines {lines} {if (good) "ok" else "interleaved"}");
     log.output = null;
+    buf.deinit(a);
 }
 
 fn spam(i: usize) void {

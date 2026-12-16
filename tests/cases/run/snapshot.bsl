@@ -20,7 +20,6 @@ var last: i64 = 0;
 
 fn reader() void {
     sync.register_reader();
-    defer sync.unregister_reader();
     while (#atomic_load(&stop, .acquire) == 0) {
         if (snap.load()) |t| {
             var ok = t.a + t.b == 0;
@@ -31,6 +30,7 @@ fn reader() void {
         }
         sync.quiescent(); // 这一轮拿到的指针不再用
     }
+    sync.unregister_reader();
 }
 
 pub fn main() anyerror!void {

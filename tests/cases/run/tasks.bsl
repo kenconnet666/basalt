@@ -62,7 +62,6 @@ fn run_failing(pool: *tasks.Pool) anyerror!void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
-    defer pool.deinit();
     var r1: u64 = 0;
     var r2: u64 = 0;
     tasks.group(pool, |g| {
@@ -70,7 +69,7 @@ pub fn main() anyerror!void {
         const y = g.spawn(fib_seq, .{30 as u32}) catch |err| return err;
         r1 = x.wait();
         r2 = y.wait();
-    }) catch |err| return err;
+    }) catch |err| { pool.deinit(); return err; };
     io.println($"group {r1} {r2} fib {fib_par(pool, 30)}");
 
     const n: usize = 1000000;
@@ -84,40 +83,45 @@ pub fn main() anyerror!void {
     });
     io.println($"parallel {touched.load(.seq_cst)} {total.load(.seq_cst)}");
 
-    var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| return err; // 就地按 spawn 的顺序跑
-    defer solo.deinit();
-    tasks.group(solo, |g| {
-        _ = g.spawn(note, .{'1' as u8}) catch |err| return err;
-        _ = g.spawn(note, .{'2' as u8}) catch |err| return err;
-        _ = g.spawn(note, .{'3' as u8}) catch |err| return err;
-    }) catch |err| return err;
-    io.println($"inline {order[0..1]}+{order[1..2]}+{order[2..3]}");
+    var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| { pool.deinit(); return err; }; // 就地按 spawn 的顺序跑
+    const failed_with: ?anyerror = finish: {
+        tasks.group(solo, |g| {
+            _ = g.spawn(note, .{'1' as u8}) catch |err| return err;
+            _ = g.spawn(note, .{'2' as u8}) catch |err| return err;
+            _ = g.spawn(note, .{'3' as u8}) catch |err| return err;
+        }) catch |err| break :finish err;
+        io.println($"inline {order[0..1]}+{order[1..2]}+{order[2..3]}");
 
-    if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
+        if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
 
-    // 没人 wait 的任务返回了错误：组交出 error.task_failed；wait 过的不算
-    const unobserved: []const u8 = if (tasks.group(pool, |g| {
-        if (g.spawn(fails, .{2 as u32})) |_| {} else |_| {}
-    })) |_| "none" else |e| #error_name(e);
-    const observed: []const u8 = if (tasks.group(pool, |g| {
-        const f = g.spawn(fails, .{2 as u32}) catch return;
-        if (f.wait()) |_| {} else |_| {}
-    })) |_| "none" else |e| #error_name(e);
-    io.println($"unobserved {unobserved} observed {observed}");
+        // 没人 wait 的任务返回了错误：组交出 error.task_failed；wait 过的不算
+        const unobserved: []const u8 = if (tasks.group(pool, |g| {
+            if (g.spawn(fails, .{2 as u32})) |_| {} else |_| {}
+        })) |_| "none" else |e| #error_name(e);
+        const observed: []const u8 = if (tasks.group(pool, |g| {
+            const f = g.spawn(fails, .{2 as u32}) catch return;
+            if (f.wait()) |_| {} else |_| {}
+        })) |_| "none" else |e| #error_name(e);
+        io.println($"unobserved {unobserved} observed {observed}");
 
-    // 取消往里传：外面的组取消了，任务里起的组没开始的任务不跑
-    var ran = atomic.Atomic(u32){};
-    tasks.group(solo, |outer| {
-        outer.cancel();
-        _ = outer.spawn(inner_work, .{ solo, &ran }) catch |err| return err;
-    }) catch {};
-    var started = atomic.Atomic(u32){};
-    tasks.group(solo, |outer| {
-        _ = outer.spawn(cancel_then_spawn, .{ solo, outer, &started }) catch |err| return err;
-    }) catch {};
-    io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
-    priorities(a) catch |err| return err;
-    main_thread(a) catch |err| return err;
+        // 取消往里传：外面的组取消了，任务里起的组没开始的任务不跑
+        var ran = atomic.Atomic(u32){};
+        tasks.group(solo, |outer| {
+            outer.cancel();
+            _ = outer.spawn(inner_work, .{ solo, &ran }) catch |err| return err;
+        }) catch {};
+        var started = atomic.Atomic(u32){};
+        tasks.group(solo, |outer| {
+            _ = outer.spawn(cancel_then_spawn, .{ solo, outer, &started }) catch |err| return err;
+        }) catch {};
+        io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
+        priorities(a) catch |err| break :finish err;
+        main_thread(a) catch |err| break :finish err;
+        break :finish null;
+    };
+    solo.deinit();
+    pool.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 // 钉在主线程上：spawn_with(.{ .on = .main })；主线程等的时候跑它们（池子的线程不碰）、按排的先后；池子的线程里起的也行；
@@ -150,11 +154,10 @@ fn worker_asks_main(pool: *tasks.Pool) void {
 fn main_thread(a: mem.Allocator) anyerror!void {
     main_addr = #int_from_ptr(&mark_here);
     var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
-    defer pool.deinit();
     tasks.group(pool, |g| {
         for (0..10) |i| _ = g.spawn_with(.{ .on = .main }, pinned, .{i as u32}) catch |err| return err;
         _ = g.spawn(worker_asks_main, .{pool}) catch |err| return err;
-    }) catch |err| return err;
+    }) catch |err| { pool.deinit(); return err; };
     var in_order = true;
     for (0..10) |i| {
         if (main_order[i] != i as u32) in_order = false;
@@ -166,6 +169,7 @@ fn main_thread(a: mem.Allocator) anyerror!void {
         queued = pool.run_main();
     }) catch {};
     io.println($"main-thread {main_seen - 3} on main {on_main.load(.seq_cst) - 3} in order {in_order} from worker {from_worker} run_main {queued}");
+    pool.deinit();
 }
 
 // 优先级：一个线程的池子先被 gate 挡住，主线程排进普通、高、低的任务；放开以后那个线程按 高 → 普通 → 低 跑
@@ -185,22 +189,26 @@ fn mark(c: u8, last: ?*sync.Event) void {
 
 fn priorities(a: mem.Allocator) anyerror!void {
     var one = tasks.Pool.init(a, .{ .threads = 1 }) catch |err| return err;
-    defer one.deinit();
     var gate = sync.Event{};
     var all_done = sync.Event{};
     const no_event: ?*sync.Event = null;
     const done_event: ?*sync.Event = &all_done;
     var g = tasks.Group{ .pool = one };
-    defer g.wait();
-    _ = g.spawn(blocker, .{&gate}) catch |err| return err;
-    _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| return err;
-    _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| return err;
-    _ = g.spawn_with(.{ .priority = .low }, mark, .{ 'l' as u8, done_event }) catch |err| return err;
-    _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| return err;
-    _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| return err;
-    gate.set();
-    all_done.wait();
-    io.println($"priority {prio_log[0..prio_n]}");
+    const failed_with: ?anyerror = finish: {
+        _ = g.spawn(blocker, .{&gate}) catch |err| break :finish err;
+        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| break :finish err;
+        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| break :finish err;
+        _ = g.spawn_with(.{ .priority = .low }, mark, .{ 'l' as u8, done_event }) catch |err| break :finish err;
+        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| break :finish err;
+        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| break :finish err;
+        gate.set();
+        all_done.wait();
+        io.println($"priority {prio_log[0..prio_n]}");
+        break :finish null;
+    };
+    g.wait();
+    one.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 fn inner_work(pool: *tasks.Pool, ran: *atomic.Atomic(u32)) void {

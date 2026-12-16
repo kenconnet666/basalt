@@ -153,7 +153,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
         .local => |l| {
             if (l.hidden) return;
             var detail = fmt.alloc_print(c.al(), $"{l.name}: {tname(c, visible)}").!;
-            if (body_resource(visible)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with 'defer {l.name}.deinit(…)', or hand it on").!;
+            if (body_resource(visible)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with '{l.name}.deinit(…)', or hand it on").!;
             ix.ref(at, l.span, detail, if (l.is_param) .param else .local, l.is_mut, false);
             ix.typed(c, visible);
         },
@@ -306,7 +306,6 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
     const at = c.at(imp.path_span);
     const text = c.span_text(at);
     var parts: List(Span) = .{};
-    defer parts.deinit(c.al());
     var i: usize = 0;
     while (i < text.len) {
         if (text[i] == '{') break; // .{ List, HashMap }：后面是导入的名字，不是路径（以前当成一段，各段的模块错开一位）
@@ -340,6 +339,7 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
         name = if (name.last_index_of(".")) |dot| name[0..dot] else "";
     }
     if (last_is_module and imp.alias.len != 0) ix.decls.push(ix.a, .{ .name = c.at(imp.alias_span), .kind = .module }).!;
+    parts.deinit(c.al());
 }
 
 // 类型名用到的地方（类型的位置上写的 Vec2、geo.Vec2、List(u8) 的 List）→ 声明
@@ -380,30 +380,32 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
     const c = b.x.c;
     const ix = c.w.opts.index orelse return;
     const mark = c.w.mark();
-    defer c.w.rewind(mark);
-    var found: ?*Symbol = null;
-    var use = ast.Span{};
-    switch (callee.data) {
-        .ident => |name| {
-            if (b.find_local(name) == null and resolve.bound(b.ctx(), name) == null) {
-                found = resolve.lookup(c, name, c.at(callee.span));
-                use = callee.span;
-            }
-        },
-        .field => |f| {
-            if (resolve.module_named(b.ctx(), f.base)) |m| {
-                found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
-                use = f.name_span;
-            }
-        },
-        else => {},
+    finish: {
+        var found: ?*Symbol = null;
+        var use = ast.Span{};
+        switch (callee.data) {
+            .ident => |name| {
+                if (b.find_local(name) == null and resolve.bound(b.ctx(), name) == null) {
+                    found = resolve.lookup(c, name, c.at(callee.span));
+                    use = callee.span;
+                }
+            },
+            .field => |f| {
+                if (resolve.module_named(b.ctx(), f.base)) |m| {
+                    found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
+                    use = f.name_span;
+                }
+            },
+            else => {},
+        }
+        var s = found orelse break :finish;
+        if (s.kind == .alias) s = s.target orelse break :finish;
+        if (s.kind != .fn_) break :finish;
+        const d = s.decl orelse break :finish;
+        if (d.data != .fn_decl) break :finish;
+        ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}").!, .function, false, false);
     }
-    var s = found orelse return;
-    if (s.kind == .alias) s = s.target orelse return;
-    if (s.kind != .fn_) return;
-    const d = s.decl orelse return;
-    if (d.data != .fn_decl) return;
-    ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}").!, .function, false, false);
+    c.w.rewind(mark);
 }
 
 // 接口的方法用到的地方（s.name()、Shape.name(&x)）→ 接口里的声明
@@ -714,7 +716,6 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
         if (placeholder_value(x, p)) |v| env.put(a, p.name, v).!;
     }
     var vars: List([]const u8) = .{};
-    defer vars.deinit(a);
     for (f.params) |p| calls.infer_vars(p.ty, &vars, a);
     for (vars.items) |v| {
         if (!env.contains(v)) env.put(a, v, .{ .ty = placeholder_type(m, v) }).!;
@@ -722,11 +723,12 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner) |o| #int_from_ptr(o) else 0;
     const key = fmt.alloc_print(a, $"{fp}/{op}<placeholder>").!;
-    if (m.fn_instances.contains(key)) return;
+    if (m.fn_instances.contains(key)) { vars.deinit(a); return; };
     const func = resolve.new_function(x, f, owner, true);
     func.symbol = fmt.alloc_print(a, $"{func.symbol}<placeholder>").!;
     m.fn_instances.put(a, key, func).!;
     resolve.resolve_signature(m.w, func);
+    vars.deinit(a);
 }
 
 // 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样
@@ -734,7 +736,6 @@ fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
     if (seen.put(w.a, #int_from_ptr(t)).!) return;
     const nd = t.named() orelse return;
     var names: List([]const u8) = .{};
-    defer names.deinit(w.a);
     var it = nd.methods.iter();
     while (it.next()) |e| names.push(w.a, e.key).!;
     for (names.items) |n| _ = resolve.method_of(w, t, n);
@@ -747,6 +748,7 @@ fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
         const ind = inner.named() orelse continue;
         if (ind.outer == t) force_members(w, inner, seen);
     }
+    names.deinit(w.a);
 }
 
 // 这个模块里没人实例化的泛型造一份占位的实例；造了的是 true（要再查一轮体）
@@ -754,7 +756,6 @@ pub fn instantiate_unused(m: *Checker) bool {
     if (m.src().lazy) return false; // 依赖包里的不管（只看打开的这个包）
     const a = m.al();
     var made: Set(u64) = .{}; // 已经有实例的泛型（声明的地址）
-    defer made.deinit(a);
     var ti = m.instances.iter();
     while (ti.next()) |e| {
         if (e.value.named()) |nd| {
@@ -765,7 +766,6 @@ pub fn instantiate_unused(m: *Checker) bool {
     while (fi.next()) |e| _ = made.put(a, #int_from_ptr(e.value.decl)).!;
     var any = false;
     var seen: Set(u64) = .{};
-    defer seen.deinit(a);
     for (m.src().module.decls) |n| {
         switch (n.data) {
             .var_decl => |v| {
@@ -785,7 +785,6 @@ pub fn instantiate_unused(m: *Checker) bool {
                     continue;
                 }
                 var given: List(hir.Value) = .{};
-                defer given.deinit(a);
                 var ok = true;
                 for (v.params) |p| {
                     const b = placeholder_value(.{ .c = m }, p) orelse {
@@ -794,9 +793,10 @@ pub fn instantiate_unused(m: *Checker) bool {
                     };
                     given.push(a, b).!;
                 }
-                if (!ok) continue;
+                if (!ok) { given.deinit(a); continue; };
                 const t = resolve.type_instance(m, v, &given, m.at(v.name_span));
                 if (t.named() != null) force_members(m.w, t, &seen);
+                given.deinit(a);
             },
             .fn_decl => |f| {
                 if (f.is_test or f.body == null or !module.is_generic_fn(f) or made.contains(#int_from_ptr(f))) continue;
@@ -809,7 +809,6 @@ pub fn instantiate_unused(m: *Checker) bool {
     }
     // 泛型的方法（pub fn map(self, f: Fn(T) $R)）：挂在一个实例（或者普通的类型）上造一份
     var owners: List(*Type) = .{};
-    defer owners.deinit(a);
     var oi = m.instances.iter();
     while (oi.next()) |e| owners.push(a, e.value).!;
     for (m.symbols.items) |*s| {
@@ -843,7 +842,11 @@ pub fn instantiate_unused(m: *Checker) bool {
             any = true;
         }
     }
-    return any;
+    const exit_value = any;
+    owners.deinit(a);
+    seen.deinit(a);
+    made.deinit(a);
+    return exit_value;
 }
 
 // 接口的这个默认实现展开过没有（ifaces.bsl 的 iface_default 按“声明/类型”记在 defaults 里）

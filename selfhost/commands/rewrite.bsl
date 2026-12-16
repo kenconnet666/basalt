@@ -33,17 +33,14 @@ fn expand_workspace(al: mem.Allocator, paths: *List([]const u8)) void {
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     var check = false;
     var paths: List([]const u8) = .{};
-    defer paths.deinit(al);
     for (args) |x| {
         if (x == "--check") check = true else paths.push(al, x).!;
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
     var files: List([]const u8) = .{};
-    defer files.deinit(al);
     for (paths.items) |p| collect(al, p, &files);
     files.items.sort();
     var changed: usize = 0;
@@ -72,18 +69,19 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     if (check and changed != 0) io.println($"{changed} file{if (changed == 1) "" else "s"} not formatted (run basalt fmt)");
-    return if (failed != 0 or (check and changed != 0)) 1 else 0;
+    const exit_value: u8 = if (failed != 0 or (check and changed != 0)) 1 else 0;
+    files.deinit(al);
+    paths.deinit(al);
+    arena.deinit();
+    return exit_value;
 }
 
 pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     var check = false;
     var paths: List([]const u8) = .{};
-    defer paths.deinit(al);
     var only: List([]const u8) = .{};
-    defer only.deinit(al);
     for (args) |x| {
         if (x == "--check") {
             check = true;
@@ -108,7 +106,6 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         // 按位置排、同样的只留一处；和前一处重叠的不改
         f.edits.items.sort_by(|x, y| x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
         var keep: List(FileEdit) = .{};
-        defer keep.deinit(al);
         for (f.edits.items) |e| {
             if (keep.items.len != 0) {
                 const last = keep.items[^1];
@@ -117,9 +114,8 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             }
             keep.push(al, e).!;
         }
-        if (keep.items.len == 0) continue;
+        if (keep.items.len == 0) { keep.deinit(al); continue; };
         var ed = Edits.init(f.text); // 一次套上（排好、不重叠的）
-        defer ed.deinit(al);
         for (keep.items) |e| ed.replace(al, e.begin, e.end, e.text).!;
         const text = ed.apply(al).!;
         files += 1;
@@ -131,13 +127,21 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             io.write_atomic(blk, al, f.path, text) catch {
                 io.eprintln($"error: can't write {shown}");
                 failed = true;
+                ed.deinit(al);
+                keep.deinit(al);
                 continue;
             };
             io.println($"fixed {keep.items.len} in {shown}");
         }
+        ed.deinit(al);
+        keep.deinit(al);
     }
     if (check and applied != 0) io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
-    return if (failed or (check and applied != 0)) 1 else 0;
+    const exit_value: u8 = if (failed or (check and applied != 0)) 1 else 0;
+    only.deinit(al);
+    paths.deinit(al);
+    arena.deinit();
+    return exit_value;
 }
 
 const FileEdit = struct { begin: usize, end: usize, text: []const u8, title: []const u8 };
@@ -233,145 +237,153 @@ fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool)
 test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字、没用的返回值加 _ =；--check 只列出来" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const before =
-        \\import std.io;
-        \\import std.core.{List, mem};
-        \\
-        \\fn one() u32 {
-        \\    return 1;
-        \\}
-        \\
-        \\pub fn main() void {
-        \\    const count: u32 = 2;
-        \\    one();
-        \\    var xs: List(u32) = .{};
-        \\    _ = &xs;
-        \\}
-        \\
-    ;
-    const after =
-        \\import std.core.{List};
-        \\
-        \\fn one() u32 {
-        \\    return 1;
-        \\}
-        \\
-        \\pub fn main() void {
-        \\    const _count: u32 = 2;
-        \\    _ = one();
-        \\    var xs: List(u32) = .{};
-        \\    _ = &xs;
-        \\}
-        \\
-    ;
-    #expect((run_fix(a, arena.allocator(), before, false) catch |err| return err) == after) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const before =
+            \\import std.io;
+            \\import std.core.{List, mem};
+            \\
+            \\fn one() u32 {
+            \\    return 1;
+            \\}
+            \\
+            \\pub fn main() void {
+            \\    const count: u32 = 2;
+            \\    one();
+            \\    var xs: List(u32) = .{};
+            \\    _ = &xs;
+            \\}
+            \\
+        ;
+        const after =
+            \\import std.core.{List};
+            \\
+            \\fn one() u32 {
+            \\    return 1;
+            \\}
+            \\
+            \\pub fn main() void {
+            \\    const _count: u32 = 2;
+            \\    _ = one();
+            \\    var xs: List(u32) = .{};
+            \\    _ = &xs;
+            \\}
+            \\
+        ;
+        #expect((run_fix(a, arena.allocator(), before, false) catch |err| break :finish err) == after) catch |err| break :finish err;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 // 意图明确的错误也带改法：改完这个文件就没有错了（缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来）
 test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、没用的值、没有载荷的变体、接口值取地址、同名字段写成 .x）" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const before =
-        \\const Shape = interface {
-        \\    fn area(self: *const Self) f32;
-        \\};
-        \\
-        \\const Circle = struct {
-        \\    r: f32,
-        \\
-        \\    pub fn area(self: *const Circle) f32 {
-        \\        return self.r;
-        \\    }
-        \\};
-        \\
-        \\const Kind = union(enum) {
-        \\    big: u32,
-        \\    none,
-        \\};
-        \\
-        \\const P = struct {
-        \\    x: u32,
-        \\};
-        \\
-        \\
-        \\fn half(p: ?*u32) u32 {
-        \\    if (p) |*q| {
-        \\        return q.* / 2;
-        \\    }
-        \\    return 0;
-        \\}
-        \\
-        \\fn three() u32 {
-        \\    const x: u32 = 3
-        \\    return x;
-        \\}
-        \\
-        \\pub fn main() void {
-        \\    const x = three();
-        \\    const p: P = .{ .x = x };
-        \\    _ = p?.x;
-        \\    x + 1;
-        \\    const k = Kind{ .none = 1 };
-        \\    _ = k;
-        \\    const c = Circle{ .r = 1 };
-        \\    const s = c as Shape;
-        \\    _ = s.area();
-        \\    var n: u32 = 4;
-        \\    _ = half(&n);
-        \\}
-        \\
-    ;
-    const after =
-        \\const Shape = interface {
-        \\    fn area(self: *const Self) f32;
-        \\};
-        \\
-        \\const Circle = struct {
-        \\    r: f32,
-        \\
-        \\    pub fn area(self: *const Circle) f32 {
-        \\        return self.r;
-        \\    }
-        \\};
-        \\
-        \\const Kind = union(enum) {
-        \\    big: u32,
-        \\    none,
-        \\};
-        \\
-        \\const P = struct {
-        \\    x: u32,
-        \\};
-        \\
-        \\
-        \\fn half(p: ?*u32) u32 {
-        \\    if (p) |q| {
-        \\        return q.* / 2;
-        \\    }
-        \\    return 0;
-        \\}
-        \\
-        \\fn three() u32 {
-        \\    const x: u32 = 3;
-        \\    return x;
-        \\}
-        \\
-        \\pub fn main() void {
-        \\    const x = three();
-        \\    const p: P = .{ .x };
-        \\    _ = p.x;
-        \\    _ = x + 1;
-        \\    const k = Kind.none;
-        \\    _ = k;
-        \\    const c = Circle{ .r = 1 };
-        \\    const s = &c as Shape;
-        \\    _ = s.area();
-        \\    var n: u32 = 4;
-        \\    _ = half(&n);
-        \\}
-        \\
-    ;
-    #expect((run_fix(a, arena.allocator(), before, true) catch |err| return err) == after) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const before =
+            \\const Shape = interface {
+            \\    fn area(self: *const Self) f32;
+            \\};
+            \\
+            \\const Circle = struct {
+            \\    r: f32,
+            \\
+            \\    pub fn area(self: *const Circle) f32 {
+            \\        return self.r;
+            \\    }
+            \\};
+            \\
+            \\const Kind = union(enum) {
+            \\    big: u32,
+            \\    none,
+            \\};
+            \\
+            \\const P = struct {
+            \\    x: u32,
+            \\};
+            \\
+            \\
+            \\fn half(p: ?*u32) u32 {
+            \\    if (p) |*q| {
+            \\        return q.* / 2;
+            \\    }
+            \\    return 0;
+            \\}
+            \\
+            \\fn three() u32 {
+            \\    const x: u32 = 3
+            \\    return x;
+            \\}
+            \\
+            \\pub fn main() void {
+            \\    const x = three();
+            \\    const p: P = .{ .x = x };
+            \\    _ = p?.x;
+            \\    x + 1;
+            \\    const k = Kind{ .none = 1 };
+            \\    _ = k;
+            \\    const c = Circle{ .r = 1 };
+            \\    const s = c as Shape;
+            \\    _ = s.area();
+            \\    var n: u32 = 4;
+            \\    _ = half(&n);
+            \\}
+            \\
+        ;
+        const after =
+            \\const Shape = interface {
+            \\    fn area(self: *const Self) f32;
+            \\};
+            \\
+            \\const Circle = struct {
+            \\    r: f32,
+            \\
+            \\    pub fn area(self: *const Circle) f32 {
+            \\        return self.r;
+            \\    }
+            \\};
+            \\
+            \\const Kind = union(enum) {
+            \\    big: u32,
+            \\    none,
+            \\};
+            \\
+            \\const P = struct {
+            \\    x: u32,
+            \\};
+            \\
+            \\
+            \\fn half(p: ?*u32) u32 {
+            \\    if (p) |q| {
+            \\        return q.* / 2;
+            \\    }
+            \\    return 0;
+            \\}
+            \\
+            \\fn three() u32 {
+            \\    const x: u32 = 3;
+            \\    return x;
+            \\}
+            \\
+            \\pub fn main() void {
+            \\    const x = three();
+            \\    const p: P = .{ .x };
+            \\    _ = p.x;
+            \\    _ = x + 1;
+            \\    const k = Kind.none;
+            \\    _ = k;
+            \\    const c = Circle{ .r = 1 };
+            \\    const s = &c as Shape;
+            \\    _ = s.area();
+            \\    var n: u32 = 4;
+            \\    _ = half(&n);
+            \\}
+            \\
+        ;
+        #expect((run_fix(a, arena.allocator(), before, true) catch |err| break :finish err) == after) catch |err| break :finish err;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

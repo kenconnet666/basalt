@@ -37,18 +37,17 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) anyerr
     const path = "evented_case.tmp";
     {
         const f = fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true }) catch |err| return err;
-        defer fs.close(f);
         var g = io.Group.init(fs, a);
-        g.spawn(writer, .{ fs, f, 0 as u64, "hello " }) catch |err| return err;
-        g.spawn(writer, .{ fs, f, 6 as u64, "evented" }) catch |err| return err;
+        g.spawn(writer, .{ fs, f, 0 as u64, "hello " }) catch |err| { fs.close(f); return err; };
+        g.spawn(writer, .{ fs, f, 6 as u64, "evented" }) catch |err| { fs.close(f); return err; };
         g.wait();
+        fs.close(f);
     }
     const text = io.read_file(fs, a, path) catch |err| return err;
-    defer mem.free(a, text);
-    fs.delete(path) catch |err| return err;
+    fs.delete(path) catch |err| { mem.free(a, text); return err; };
     if (!ordered) { // 只查都醒了：三个排好
         for (0..2) |i| {
-            for (0..2 - i) |j| {
+            for (0 .. 2 - i) |j| {
                 if (log.order[j] > log.order[j + 1]) {
                     const t = log.order[j];
                     log.order[j] = log.order[j + 1];
@@ -58,6 +57,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) anyerr
         }
     }
     io.print($"{name}: woke {log.order[0]} {log.order[1]} {log.order[2]} | file {text.len - 1} {text}\n");
+    mem.free(a, text);
 }
 
 fn nap(fs: io.Io, count: *u32) void {
@@ -79,8 +79,12 @@ pub fn main() anyerror!void {
     exercise(io.blocking(), a, "blocking", false) catch |err| return err;
 
     var ev = io.Evented.init(a, .{ .stack_size = 128 * 1024 }) catch |err| return err;
-    defer ev.deinit();
-    ev.run(exercise, .{ ev.io(), a, "evented", true }) catch |err| return err;
-    const r = ev.run(many, .{ ev.io(), a }) catch |err| return err;
-    io.print($" | result {r}\n");
+    const failed_with: ?anyerror = finish: {
+        ev.run(exercise, .{ ev.io(), a, "evented", true }) catch |err| break :finish err;
+        const r = ev.run(many, .{ ev.io(), a }) catch |err| break :finish err;
+        io.print($" | result {r}\n");
+        break :finish null;
+    };
+    ev.deinit();
+    if (failed_with) |failure| return failure;
 }

@@ -163,7 +163,6 @@ pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: 
 pub const SliceType = struct { elem: *Node, is_const: bool, zero_end: bool = false };
 pub const ArrayType = struct { len: *Node, elem: *Node };
 pub const ErrorUnion = struct { set: *Node, payload: *Node };
-pub const Defer = struct { body: *Node, on_error: bool = false, capture: ?*Capture = null };
 pub const Assign = struct { op: Tok, lhs: *Node, rhs: *Node };
 
 pub const ContainerKind = enum { struct_, enum_, union_ };
@@ -303,7 +302,6 @@ pub const Data = union(enum) {
     use_decl: *Node,
     test_decl: *TestDecl,
     import_decl: *Import,
-    defer_stmt: Defer,
     assign: Assign,
     unsupported: []const u8, // 报错的整句话（语义层报 S005）
     error_node,
@@ -472,7 +470,6 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             for (t.fuzz) |p| (add(a, out, p.ty) catch |err| return err);
             add(a, out, t.table orelse t.body) catch |err| return err;
         },
-        .defer_stmt => |x| (out.push(a, x.body) catch |err| return err),
         .assign => |x| {
             out.push(a, x.lhs) catch |err| return err;
             out.push(a, x.rhs) catch |err| return err;
@@ -507,22 +504,26 @@ fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) mem.Er
 // 先序遍历整棵子树（含 n 自己），一个个放进 out（同 C++ 的 walk 的先后）
 pub fn walk(a: mem.Allocator, n: *Node, out: *List(*Node)) mem.Error!void {
     var stack: List(*Node) = .{};
-    defer stack.deinit(a);
     var kids: List(*Node) = .{};
-    defer kids.deinit(a);
-    stack.push(a, n) catch |err| return err;
-    while (stack.items.len > 0) {
-        const x = stack.items[^1];
-        stack.items = stack.items[0..^1];
-        out.push(a, x) catch |err| return err;
-        kids.clear();
-        children(a, x, &kids) catch |err| return err;
-        var i = kids.items.len;
-        while (i > 0) {
-            i -= 1;
-            stack.push(a, kids.items[i]) catch |err| return err; // 倒着压，先出来的是第一个
+    const failed_with: ?mem.Error = finish: {
+        stack.push(a, n) catch |err| break :finish err;
+        while (stack.items.len > 0) {
+            const x = stack.items[^1];
+            stack.items = stack.items[0..^1];
+            out.push(a, x) catch |err| break :finish err;
+            kids.clear();
+            children(a, x, &kids) catch |err| break :finish err;
+            var i = kids.items.len;
+            while (i > 0) {
+                i -= 1;
+                stack.push(a, kids.items[i]) catch |err| break :finish err; // 倒着压，先出来的是第一个
+            }
         }
-    }
+        break :finish null;
+    };
+    kids.deinit(a);
+    stack.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 // ---------------------------------------------------------------- 转储
@@ -1068,12 +1069,6 @@ const Dumper = struct {
                     self.end() catch |err| return err;
                 }
                 self.attrs(c, x.attrs) catch |err| return err;
-            },
-            .defer_stmt => |x| {
-                self.flag(x.on_error, "errdefer") catch |err| return err;
-                self.end() catch |err| return err;
-                self.capture(c, "capture", x.capture) catch |err| return err;
-                self.node(c, "body", x.body) catch |err| return err;
             },
             .assign => |x| {
                 self.put(" ") catch |err| return err;

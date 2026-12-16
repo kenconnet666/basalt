@@ -30,9 +30,9 @@ test "拷的是值" {
     const a = testing.allocator();
     var n: u32 = 1;
     const f: Fn() u32 = #fn_box(a, [n] || n * 10) catch |err| return err;
-    defer #fn_free(a, f);
     n = 7;
-    #expect(f() == 10) catch |err| return err;
+    #expect(f() == 10) catch |err| { #fn_free(a, f); return err; };
+    #fn_free(a, f);
 }
 
 test "要不到内存" {
@@ -53,8 +53,9 @@ test "lambda 里的 #fn_box 和 lambda" {
     // lambda 里 box 最外层的 base（从中间那层的上下文里拿值），box 起来的 lambda 里再套一个用它拷的值
     const r = call_with(|x| {
         const f: Fn(u32) u32 = #fn_box(a, [base] |y| call_with(|z| z + base, y)) catch return 0;
-        defer #fn_free(a, f);
-        return f(x);
+        const value = f(x);
+        #fn_free(a, f);
+        return value;
     }, 2);
     #expect(r == 42) catch |err| return err;
 }

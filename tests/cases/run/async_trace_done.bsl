@@ -11,8 +11,8 @@ async fn completed() co.Task(u32) {
 
 pub fn main() void {
     var t = completed();
-    defer t.deinit();
     #coro_resume(t.handle);
     if (!#coro_done(t.handle)) #panic("task did not complete");
     bs_print_async_stack(t.handle);
+    t.deinit();
 }

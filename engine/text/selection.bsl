@@ -3,7 +3,7 @@
 重叠或相接的自动合并；每个编辑命令对所有选区执行，编辑后经补丁变换。位置是字节偏移。
 
     var s = try SelectionSet.of(a, &.{ Selection.cursor(2), Selection.cursor(5) }); // 最后一个是主选区
-    defer s.deinit(a);
+    // 用完后调用 s.deinit(a)，提前返回也要释放。
     try s.transform(a, &patch, .right);                                         // 打字以后跟着补丁走
 
 和 C++ 不同的（自己定的）：集合拥有一块列表，要分配器（init / of / clone / deinit）；默认构造（一个在 0 的光标）写成 init。
@@ -60,10 +60,13 @@ pub const SelectionSet = struct {
     pub fn of(a: mem.Allocator, sels: []const Selection) mem.Error!SelectionSet {
         if (sels.len == 0) return init(a);
         var set = SelectionSet{ .primary = sels.len - 1 };
-        errdefer set.deinit(a);
-        set.list.append_slice(a, sels) catch |err| return err;
-        set.normalize(a) catch |err| return err;
-        return set;
+        const outcome: mem.Error!SelectionSet = finish: {
+            set.list.append_slice(a, sels) catch |err| break :finish err;
+            set.normalize(a) catch |err| break :finish err;
+            break :finish set;
+        };
+        if (outcome) |_| {} else |_| { set.deinit(a); }
+        return outcome;
     }
 
     pub fn clone(self: *const SelectionSet, a: mem.Allocator) mem.Error!SelectionSet {

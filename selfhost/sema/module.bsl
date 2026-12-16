@@ -44,7 +44,6 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     var out: List(u8) = .{};
     for (0..lead) |_| out.push(a, '_').!;
     var words: List([]const u8) = .{};
-    defer words.deinit(a);
     name_words(a, name[lead..], &words);
     for (words.items) |w| {
         if (!pascal and out.items.len > lead) out.push(a, '_').!;
@@ -53,7 +52,9 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
             out.push(a, x).!;
         }
     }
-    return out.to_owned_slice(a).!;
+    const exit_value: []const u8 = out.to_owned_slice(a).!;
+    words.deinit(a);
+    return exit_value;
 }
 
 // ---------------------------------------------------------------- 收名字（三步的第一步，所有模块都收完再解析）
@@ -69,7 +70,6 @@ pub fn collect_names(c: *Checker) void {
 fn collect_allows(c: *Checker) void {
     var lines: ?LineIndex = null;
     var nodes: List(*ast.Node) = .{};
-    defer nodes.deinit(c.al());
     for (c.src().module.decls) |d| ast.walk(c.al(), d, &nodes).!;
     for (nodes.items) |n| {
         switch (n.data) {
@@ -88,6 +88,7 @@ fn collect_allows(c: *Checker) void {
             else => {},
         }
     }
+    nodes.deinit(c.al());
 }
 
 fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32, end: u32) void {
@@ -404,13 +405,13 @@ fn allow_attr(c: *Checker, a: ast.Attr) void {
     }
     if (ok) return;
     var kinds: List(u8) = .{};
-    defer kinds.deinit(c.al());
     for (warning_kinds) |k| {
         kinds.append_slice(c.al(), if (kinds.items.len == 0) "." else ", .").!;
         kinds.append_slice(c.al(), k).!;
     }
     const list = kinds.items;
     c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@allow' takes kinds of warning: '@allow(.unused, .naming)' ({list})").!);
+    kinds.deinit(c.al());
 }
 
 // ---------------------------------------------------------------- 收完名字的转储（同 C++ 的 dump_collected / C 接口 bs_names）
@@ -421,45 +422,48 @@ const severity_names = [_][]const u8{ "error", "warning", "note", "hint" };
 // 装 path 的程序、每个模块收名字，转储成 bs_names 的写法；结果从 a 分配
 pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     var p = load.Program.init(a);
-    defer p.deinit();
-    if (!p.load(path)) return mem.dupe(a, u8, "failed\n");
+    if (!p.load(path)) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, "failed\n"); p.deinit(); return exit_value; };
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     var tt = TypeTable.init(al);
-    defer tt.deinit();
     var w = World{ .a = al, .prog = &p, .types = &tt };
     w.setup();
     for (w.mods) |*m| collect_names(m);
     var out: List(u8) = .{};
-    defer out.deinit(al);
-    for (w.mods, 0..) |*m, i| {
-        const prefix = p.units.items[i].prefix;
-        out.append_slice(al, fmt.alloc_print(al, $"unit {i} {prefix}\n") catch |cause| return cause) catch |cause| return cause;
-        for (m.symbols.items) |s| {
-            const kind = kind_names[s.kind as usize];
-            out.append_slice(al, fmt.alloc_print(al, $"  {s.name} {kind}") catch |cause| return cause) catch |cause| return cause;
-            if (s.is_pub) (out.append_slice(al, " pub") catch |cause| return cause);
-            if (s.is_auto) (out.append_slice(al, " auto") catch |cause| return cause);
-            if (s.is_import) (out.append_slice(al, " import") catch |cause| return cause);
-            if (s.generic) (out.append_slice(al, " generic") catch |cause| return cause);
-            if (s.state == .done) (out.append_slice(al, " done") catch |cause| return cause);
-            if (s.unit != no_unit) (out.append_slice(al, fmt.alloc_print(al, $" unit={s.unit}") catch |cause| return cause) catch |cause| return cause);
-            if (s.member.len != 0) (out.append_slice(al, fmt.alloc_print(al, $" member={s.member}") catch |cause| return cause) catch |cause| return cause);
-            out.append_slice(al, fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n") catch |cause| return cause) catch |cause| return cause;
+    const outcome: mem.Error![]u8 = finish: {
+        for (w.mods, 0..) |*m, i| {
+            const prefix = p.units.items[i].prefix;
+            out.append_slice(al, fmt.alloc_print(al, $"unit {i} {prefix}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+            for (m.symbols.items) |s| {
+                const kind = kind_names[s.kind as usize];
+                out.append_slice(al, fmt.alloc_print(al, $"  {s.name} {kind}") catch |cause| break :finish cause) catch |cause| break :finish cause;
+                if (s.is_pub) (out.append_slice(al, " pub") catch |cause| break :finish cause);
+                if (s.is_auto) (out.append_slice(al, " auto") catch |cause| break :finish cause);
+                if (s.is_import) (out.append_slice(al, " import") catch |cause| break :finish cause);
+                if (s.generic) (out.append_slice(al, " generic") catch |cause| break :finish cause);
+                if (s.state == .done) (out.append_slice(al, " done") catch |cause| break :finish cause);
+                if (s.unit != no_unit) (out.append_slice(al, fmt.alloc_print(al, $" unit={s.unit}") catch |cause| break :finish cause) catch |cause| break :finish cause);
+                if (s.member.len != 0) (out.append_slice(al, fmt.alloc_print(al, $" member={s.member}") catch |cause| break :finish cause) catch |cause| break :finish cause);
+                out.append_slice(al, fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+            }
+            for (m.globs.items) |g| {
+                const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}") catch |cause| break :finish cause;
+                out.append_slice(al, fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+            }
+            if (m.ct_decls.items.len != 0) (out.append_slice(al, fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
         }
-        for (m.globs.items) |g| {
-            const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}") catch |cause| return cause;
-            out.append_slice(al, fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n") catch |cause| return cause) catch |cause| return cause;
+        for (w.diags.items) |d| {
+            const sev = severity_names[d.severity as usize];
+            out.append_slice(al, fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+            for (d.notes.items) |n| (out.append_slice(al, fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
         }
-        if (m.ct_decls.items.len != 0) (out.append_slice(al, fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n") catch |cause| return cause) catch |cause| return cause);
-    }
-    for (w.diags.items) |d| {
-        const sev = severity_names[d.severity as usize];
-        out.append_slice(al, fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n") catch |cause| return cause) catch |cause| return cause;
-        for (d.notes.items) |n| (out.append_slice(al, fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n") catch |cause| return cause) catch |cause| return cause);
-    }
-    return mem.dupe(a, u8, out.items);
+        break :finish mem.dupe(a, u8, out.items);
+    };
+    out.deinit(al);
+    tt.deinit();
+    arena.deinit();
+    p.deinit();
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 测试
@@ -468,16 +472,20 @@ import std.core.testing;
 
 test "命名约定：改好的名字（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const a = arena.allocator();
-    #expect(conventional_name(a, "bad_type", true) == "BadType") catch |cause| return cause;
-    #expect(conventional_name(a, "HTTPServer", true) == "HttpServer") catch |cause| return cause;
-    #expect(conventional_name(a, "Vec2", true) == "Vec2") catch |cause| return cause;
-    #expect(conventional_name(a, "T", true) == "T") catch |cause| return cause;
-    #expect(conventional_name(a, "maxDepth", false) == "max_depth") catch |cause| return cause;
-    #expect(conventional_name(a, "parseURL", false) == "parse_url") catch |cause| return cause;
-    #expect(conventional_name(a, "utf8Decode", false) == "utf8_decode") catch |cause| return cause;
-    #expect(conventional_name(a, "value_2", false) == "value_2") catch |cause| return cause;
-    #expect(conventional_name(a, "_ctx", false) == "_ctx") catch |cause| return cause;
-    #expect(conventional_name(a, "__initValue", false) == "__init_value") catch |cause| return cause;
+    const failed_with: ?anyerror = finish: {
+        const a = arena.allocator();
+        #expect(conventional_name(a, "bad_type", true) == "BadType") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "HTTPServer", true) == "HttpServer") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "Vec2", true) == "Vec2") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "T", true) == "T") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "maxDepth", false) == "max_depth") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "parseURL", false) == "parse_url") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "utf8Decode", false) == "utf8_decode") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "value_2", false) == "value_2") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "_ctx", false) == "_ctx") catch |cause| break :finish cause;
+        #expect(conventional_name(a, "__initValue", false) == "__init_value") catch |cause| break :finish cause;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

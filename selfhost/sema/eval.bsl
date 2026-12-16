@@ -57,17 +57,20 @@ pub const Hooks = struct {
 // quiet 时不报（不写 comptime 也在编译期算的：全局常量的初值、数组的长度）
 pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
     var arena = mem.Arena.init(w.a);
-    defer arena.deinit();
-    var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
-    ip.frames.push(ip.a, .{}).!; // 最外面：comptime 表达式自己的隐藏变量放这里
-    const v = ip.eval(e);
-    if (ip.failed) return null;
-    if (ip.flow != .normal) {
-        ip.fail(e.span, "it leaves the expression with 'return', 'break' or 'continue'");
-        return null;
-    }
-    const r = ip.to_hir(v, e.ty, at);
-    return if (ip.failed) null else r;
+    const outcome: ?*hir.Expr = finish: {
+        var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
+        ip.frames.push(ip.a, .{}).!; // 最外面：comptime 表达式自己的隐藏变量放这里
+        const v = ip.eval(e);
+        if (ip.failed) break :finish null;
+        if (ip.flow != .normal) {
+            ip.fail(e.span, "it leaves the expression with 'return', 'break' or 'continue'");
+            break :finish null;
+        }
+        const r = ip.to_hir(v, e.ty, at);
+        break :finish if (ip.failed) null else r;
+    };
+    arena.deinit();
+    return outcome;
 }
 
 const Flow = enum { normal, brk, cont, ret };
@@ -76,9 +79,8 @@ const Frame = struct {
     func: ?*hir.Function = null,
     call: Span = .{},
     locals: HashMap(*hir.Local, *Val) = .{},
-    defers: List(hir.Defer) = .{},
+    cleanups: List(*hir.Stmt) = .{},
     ret: Val = .void_,
-    cur_err: Val = .undef, // errdefer |e| 的 e
 };
 
 // ---------------------------------------------------------------- 整数的位宽、范围
@@ -192,7 +194,6 @@ const Interp = struct {
     failed: bool = false,
     flow: Flow = .normal, // 表达式里的 return / break / continue 交给外面的语句
     target: ?*hir.While = null, // break / continue 去哪个循环
-    break_err: bool = false, // 这次 break 是贴进来的 fn 出错跳出（errdefer 要跑）
     steps: u64 = 0,
     limit: u64 = step_limit, // #eval_quota 能提高
     frames: List(Frame) = .{},
@@ -627,7 +628,6 @@ const Interp = struct {
                 if (self.stop() or !self.need(v == .agg, v, e.span)) return .undef;
                 return v.agg[0];
             },
-            .current_error => return self.frame().cur_err,
             .size_of => |s| return .{ .int = (if (s.align) types.type_align(&self.w.types.layout, s.of) else types.type_size(&self.w.types.layout, s.of)) as i512 },
             .error_name => |code| {
                 const v = self.eval(code);
@@ -696,87 +696,91 @@ const Interp = struct {
         const wa = self.w.a;
         const at = ast.Span{ .begin = span.begin, .end = span.end };
         var seen: List([]const u8) = .{};
-        defer seen.deinit(self.a);
-        switch (m.make) {
-            .struct_ => {
-                var fields: List(types.StructField) = .{};
-                var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
-                for (items, 0..) |f, i| {
-                    if (!self.need(f == .agg, f, span)) return .undef;
-                    const nm = self.made_name(f, "field", &seen, span) orelse return .undef;
-                    if (f.agg[1] != .ty) {
-                        self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type").!);
-                        return .undef;
-                    }
-                    const ft = f.agg[1].ty;
-                    const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span) else null; // .default
-                    positional = positional and nm == fmt.alloc_print(self.a, $"{i}").! and def == null;
-                    fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def }).!;
-                }
-                if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
-                    var elems: List(*Type) = .{};
-                    defer elems.deinit(self.a);
-                    for (fields.items) |f| elems.push(self.a, f.ty).!;
-                    return .{ .ty = tt.tuple(elems.items) };
-                }
-                const t = tt.new_struct();
-                made_named(t, m, at, span.unit);
-                t.data.struct_.fields = fields;
-                return .{ .ty = t };
-            },
-            .enum_ => {
-                const t = tt.new_enum();
-                made_named(t, m, at, span.unit);
-                const et = t.data.enum_;
-                var lo: i128 = 0;
-                var hi: i128 = 0;
-                for (items) |f| {
-                    if (!self.need(f == .agg, f, span)) return .undef;
-                    const nm = self.made_name(f, "member", &seen, span) orelse return .undef;
-                    if (!self.need(f.agg[1] == .int, f.agg[1], span)) return .undef;
-                    const v = f.agg[1].int as i128;
-                    for (et.members.items) |x| {
-                        if (x.value == v) {
-                            self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})").!);
-                            return .undef;
+        const outcome: Val = finish: {
+            switch (m.make) {
+                .struct_ => {
+                    var fields: List(types.StructField) = .{};
+                    var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
+                    for (items, 0..) |f, i| {
+                        if (!self.need(f == .agg, f, span)) break :finish .undef;
+                        const nm = self.made_name(f, "field", &seen, span) orelse break :finish .undef;
+                        if (f.agg[1] != .ty) {
+                            self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type").!);
+                            break :finish .undef;
                         }
+                        const ft = f.agg[1].ty;
+                        const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span) else null; // .default
+                        positional = positional and nm == fmt.alloc_print(self.a, $"{i}").! and def == null;
+                        fields.push(wa, .{ .name = nm, .ty = ft, .span = at, .default = def }).!;
                     }
-                    et.members.push(wa, .{ .name = nm, .value = v, .span = at }).!;
-                    lo = #min(lo, v);
-                    hi = #max(hi, v);
-                }
-                const sg = lo < 0;
-                const widths = [_]u32{ 8, 16, 32, 64 };
-                for (widths) |bits| {
-                    et.tag = tt.int_t(bits, sg, false);
-                    if (lo >= lo_of(bits, sg) as i128 and hi <= hi_of(bits, sg) as i128) break;
-                }
-                return .{ .ty = t };
-            },
-            .union_ => {
-                const t = tt.new_union();
-                made_named(t, m, at, span.unit);
-                const tag = tt.new_enum();
-                const tn = tag.named().?;
-                tn.name = fmt.alloc_print(wa, $"{m.name}.Tag").!;
-                tn.display = fmt.alloc_print(wa, $"{m.display}.Tag").!;
-                tn.span = at;
-                tn.unit = span.unit;
-                tn.state = .resolved;
-                const n = items.len;
-                tag.data.enum_.tag = tt.int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
-                const ut = t.data.union_;
-                for (items, 0..) |f, i| {
-                    if (!self.need(f == .agg, f, span)) return .undef;
-                    const nm = self.made_name(f, "variant", &seen, span) orelse return .undef;
-                    const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
-                    ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at }).!;
-                    tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at }).!;
-                }
-                ut.tag = tag;
-                return .{ .ty = t };
-            },
-        }
+                    if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
+                        var elems: List(*Type) = .{};
+                        for (fields.items) |f| elems.push(self.a, f.ty).!;
+                        const exit_value: Val = .{ .ty = tt.tuple(elems.items) };
+                        elems.deinit(self.a);
+                        break :finish exit_value;
+                    }
+                    const t = tt.new_struct();
+                    made_named(t, m, at, span.unit);
+                    t.data.struct_.fields = fields;
+                    break :finish .{ .ty = t };
+                },
+                .enum_ => {
+                    const t = tt.new_enum();
+                    made_named(t, m, at, span.unit);
+                    const et = t.data.enum_;
+                    var lo: i128 = 0;
+                    var hi: i128 = 0;
+                    for (items) |f| {
+                        if (!self.need(f == .agg, f, span)) break :finish .undef;
+                        const nm = self.made_name(f, "member", &seen, span) orelse break :finish .undef;
+                        if (!self.need(f.agg[1] == .int, f.agg[1], span)) break :finish .undef;
+                        const v = f.agg[1].int as i128;
+                        for (et.members.items) |x| {
+                            if (x.value == v) {
+                                self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})").!);
+                                break :finish .undef;
+                            }
+                        }
+                        et.members.push(wa, .{ .name = nm, .value = v, .span = at }).!;
+                        lo = #min(lo, v);
+                        hi = #max(hi, v);
+                    }
+                    const sg = lo < 0;
+                    const widths = [_]u32{ 8, 16, 32, 64 };
+                    for (widths) |bits| {
+                        et.tag = tt.int_t(bits, sg, false);
+                        if (lo >= lo_of(bits, sg) as i128 and hi <= hi_of(bits, sg) as i128) break;
+                    }
+                    break :finish .{ .ty = t };
+                },
+                .union_ => {
+                    const t = tt.new_union();
+                    made_named(t, m, at, span.unit);
+                    const tag = tt.new_enum();
+                    const tn = tag.named().?;
+                    tn.name = fmt.alloc_print(wa, $"{m.name}.Tag").!;
+                    tn.display = fmt.alloc_print(wa, $"{m.display}.Tag").!;
+                    tn.span = at;
+                    tn.unit = span.unit;
+                    tn.state = .resolved;
+                    const n = items.len;
+                    tag.data.enum_.tag = tt.int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
+                    const ut = t.data.union_;
+                    for (items, 0..) |f, i| {
+                        if (!self.need(f == .agg, f, span)) break :finish .undef;
+                        const nm = self.made_name(f, "variant", &seen, span) orelse break :finish .undef;
+                        const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
+                        ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at }).!;
+                        tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at }).!;
+                    }
+                    ut.tag = tag;
+                    break :finish .{ .ty = t };
+                },
+            }
+        };
+        seen.deinit(self.a);
+        return outcome;
     }
 
     // 造类型的一项的名字（#StructField / #EnumField 的第 0 个字段）：要有、不重复；复制到 World 里
@@ -1517,8 +1521,8 @@ const Interp = struct {
                 _ = self.frames.pop();
                 return .undef;
             };
-            defer fresh.deinit();
             fresh.resume();
+            fresh.deinit();
         } else {
             _ = self.exec_block(func.body.?);
         }
@@ -1570,8 +1574,6 @@ const Interp = struct {
             .while_ => |w| return self.loop(w),
             .break_ => |b| {
                 self.target = b.target;
-                self.break_err = b.path != .ok;
-                if (b.code) |code| self.frame().cur_err = self.eval(code);
                 return .brk;
             },
             .continue_ => |w| {
@@ -1584,8 +1586,8 @@ const Interp = struct {
                 self.frame().ret = v;
                 return .ret;
             },
-            .defer_ => |d| {
-                self.frame().defers.push(self.a, d).!;
+            .scope_exit => |d| {
+                self.frame().cleanups.push(self.a, d).!;
                 return .normal;
             },
             .unreachable_ => {
@@ -1609,35 +1611,24 @@ const Interp = struct {
     }
 
     fn exec_block(self: *Interp, b: *hir.Block) Flow {
-        const mark = self.frame().defers.items.len;
+        const mark = self.frame().cleanups.items.len;
         var f: Flow = .normal;
         for (b.stmts.items) |s| {
             f = self.exec(s);
             if (self.failed or f != .normal) break;
         }
-        return self.run_defers(mark, f);
+        return self.run_cleanups(mark, f);
     }
 
-    // 倒序跑这一层登记的 defer；errdefer 只在出错离开时跑（返回了错误，或者贴进来的 fn 出错跳出）
-    fn run_defers(self: *Interp, mark: usize, f: Flow) Flow {
-        var err_exit = f == .brk and self.break_err;
-        const fr = self.frame();
-        if (f == .ret and fr.ret == .agg and fr.func != null and fr.func.?.ty.?.data.function.ret.data == .error_union) {
-            const code = fr.ret.agg[0];
-            if (code == .err and code.err != null) {
-                err_exit = true;
-                fr.cur_err = code;
-            }
-        }
+    fn run_cleanups(self: *Interp, mark: usize, f: Flow) Flow {
         const saved_target = self.target;
-        while (self.frame().defers.items.len > mark and !self.failed) {
-            const d = self.frame().defers.pop().?;
-            if (d.on_error and !err_exit) continue;
+        while (self.frame().cleanups.items.len > mark and !self.failed) {
+            const d = self.frame().cleanups.pop().?;
             const saved_ret = self.frame().ret;
-            _ = self.exec(d.body);
+            _ = self.exec(d);
             self.frame().ret = saved_ret;
         }
-        const ds = &self.frame().defers;
+        const ds = &self.frame().cleanups;
         if (ds.items.len > mark) ds.items = ds.items[0..mark];
         self.target = saved_target;
         return f;

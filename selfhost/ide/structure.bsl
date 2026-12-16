@@ -19,7 +19,6 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
     var out: List(protocol.FoldingRange) = .{};
     const ix = an.lines_of(unit);
     var nodes: List(*ast.Node) = .{};
-    defer nodes.deinit(a);
     const decls = an.prog.units.items[unit].module.decls;
     for (decls) |d| ast.walk(a, d, &nodes).!;
     for (nodes.items) |n| {
@@ -70,7 +69,9 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
             line += 1;
         }
     }
-    return out.to_owned_slice(a).!;
+    const exit_value: []protocol.FoldingRange = out.to_owned_slice(a).!;
+    nodes.deinit(a);
+    return exit_value;
 }
 
 // 同样的行范围只要一个（函数体和它的块、类型和它的声明是同一段）
@@ -85,17 +86,14 @@ fn add(a: mem.Allocator, out: *List(protocol.FoldingRange), first: u32, last: u3
 // 每个位置给一串，从里往外经 parent 连着
 pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offsets: []const u32, enc: Encoding) []protocol.SelectionRange {
     var nodes: List(*ast.Node) = .{};
-    defer nodes.deinit(a);
     for (an.prog.units.items[unit].module.decls) |d| ast.walk(a, d, &nodes).!;
     const text = an.text_of(unit).bytes;
     const out = mem.alloc(a, protocol.SelectionRange, offsets.len).!;
     for (offsets, 0..) |off, k| {
         // 从外往里：整个文件、包着它的节点（大的在前）、光标处的名字
         var spans: List([2]u32) = .{};
-        defer spans.deinit(a);
         spans.push(a, .{ 0, text.len as u32 }).!;
         var inside: List(*ast.Node) = .{};
-        defer inside.deinit(a);
         for (nodes.items) |n| {
             if (n.span.begin <= off and off <= n.span.end and n.span.end > n.span.begin) inside.push(a, n).!;
         }
@@ -117,8 +115,12 @@ pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offset
                 parent = cell;
             }
         }
+        inside.deinit(a);
+        spans.deinit(a);
     }
-    return out;
+    const exit_value = out;
+    nodes.deinit(a);
+    return exit_value;
 }
 
 // 和上一段（外面那段）一样的不要，比它大的（语法树里偶尔有）也不要

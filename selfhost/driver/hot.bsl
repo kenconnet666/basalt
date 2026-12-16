@@ -29,10 +29,11 @@ pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []
         return 2;
     }
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var s = Session{ .a, .al = arena.allocator(), .input, .opts = options };
     s.opts.hot = true;
-    return s.run(args);
+    const exit_value: u8 = s.run(args);
+    arena.deinit();
+    return exit_value;
 }
 
 // 一个文件的大小和修改时间（看不了的是 0）
@@ -62,7 +63,6 @@ const Session = struct {
         opts.on_module = .{ .ctx = self, .f = record_base };
         const r = build.build(self.a, self.input, opts);
         if (!r.ok) return 1;
-        defer build.free_result(self.a, r);
         self.exe = mem.dupe(self.al, u8, r.exe).!;
         self.base_errors = mem.dupe(self.al, u8, r.error_names).!;
         self.take_sources(r);
@@ -73,42 +73,47 @@ const Session = struct {
         io.blocking().make_path(self.dir) catch {};
         process.set_env("BASALT_HOT", self.dir) catch {
             io.eprintln("error: can't set BASALT_HOT");
+            build.free_result(self.a, r);
             return 1;
         };
         var argv: List([]const u8) = .{};
-        defer argv.deinit(self.al);
-        argv.push(self.al, self.exe).!;
-        argv.append_slice(self.al, args).!;
-        var blk = io.blocking();
-        var child = process.spawn(blk, .{ .argv = argv.items }) catch {
-            io.eprintln($"error: running {self.exe} failed");
-            return 1;
+        const outcome: u8 = finish: {
+            argv.push(self.al, self.exe).!;
+            argv.append_slice(self.al, args).!;
+            var blk = io.blocking();
+            var child = process.spawn(blk, .{ .argv = argv.items }) catch {
+                io.eprintln($"error: running {self.exe} failed");
+                break :finish 1;
+            };
+            note($"watching {files.len} files (built in {since(self.al, t0)}); save a file to patch the running program");
+            while (true) {
+                if (child.try_wait()) |rc| break :finish #trunc(u8, rc);
+                blk.sleep(.from_ms(200)) catch {};
+                if (same(files, stamps(self.al, self.watched))) continue;
+                blk.sleep(.from_ms(100)) catch {}; // 编辑器可能分几次写完
+                const before = files;
+                files = stamps(self.al, self.watched);
+                var c_changed: ?[]const u8 = null;
+                for (self.c_sources) |cs| {
+                    if (!same_file(before, files, cs)) c_changed = cs;
+                }
+                if (c_changed) |cs| {
+                    note($"can't patch C sources ({cs} changed); restart the program");
+                } else {
+                    self.patch();
+                }
+                // 新 import 的文件也看；已有的以开始编之前的那份为准（编的时候又存了盘的，下一圈接着补）
+                var more: List(Stamp) = .{};
+                more.append_slice(self.al, files).!;
+                for (stamps(self.al, self.watched)) |st| {
+                    if (find(files, st.path) == null) more.push(self.al, st).!;
+                }
+                files = more.to_owned_slice(self.al).!;
+            }
         };
-        note($"watching {files.len} files (built in {since(self.al, t0)}); save a file to patch the running program");
-        while (true) {
-            if (child.try_wait()) |rc| return #trunc(u8, rc);
-            blk.sleep(.from_ms(200)) catch {};
-            if (same(files, stamps(self.al, self.watched))) continue;
-            blk.sleep(.from_ms(100)) catch {}; // 编辑器可能分几次写完
-            const before = files;
-            files = stamps(self.al, self.watched);
-            var c_changed: ?[]const u8 = null;
-            for (self.c_sources) |cs| {
-                if (!same_file(before, files, cs)) c_changed = cs;
-            }
-            if (c_changed) |cs| {
-                note($"can't patch C sources ({cs} changed); restart the program");
-            } else {
-                self.patch();
-            }
-            // 新 import 的文件也看；已有的以开始编之前的那份为准（编的时候又存了盘的，下一圈接着补）
-            var more: List(Stamp) = .{};
-            more.append_slice(self.al, files).!;
-            for (stamps(self.al, self.watched)) |st| {
-                if (find(files, st.path) == null) more.push(self.al, st).!;
-            }
-            files = more.to_owned_slice(self.al).!;
-        }
+        argv.deinit(self.al);
+        build.free_result(self.a, r);
+        return outcome;
     }
 
     fn take_sources(self: *Session, r: build.Result) void {
@@ -136,54 +141,59 @@ const Session = struct {
             note("not patched (fix the errors and save again)");
             return;
         }
-        defer build.free_result(self.a, r);
         self.take_sources(r); // 新 import 的文件
         if (r.error_names != self.base_errors) self.restart.push(self.al, "the set of error names changed (error codes are renumbered)").!;
         if (self.restart.items.len != 0) {
             note($"can't patch the running program; restart it ({self.restart.items.join(self.al, "; ").!})");
+            build.free_result(self.a, r);
             return;
         }
         var revert: List([]const u8) = .{};
-        defer revert.deinit(self.al);
         for (self.applied.items) |n| {
             if (!self.changed.contains(n) and self.base.contains(n)) revert.push(self.al, n).!;
         }
         const changed = sorted(self.al, &self.changed);
         if (changed.len == 0 and revert.items.len == 0) {
             note("no code changed");
+            revert.deinit(self.al);
+            build.free_result(self.a, r);
             return;
         }
         var req: List(u8) = .{};
-        defer req.deinit(self.al);
-        if (r.exe.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"dll {r.exe}\n").!).!;
-        for (changed) |n| req.append_slice(self.al, fmt.alloc_print(self.al, $"fn {n}\n").!).!;
-        for (revert.items) |n| req.append_slice(self.al, fmt.alloc_print(self.al, $"revert {n}\n").!).!;
-        if (r.on_reload.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"reload {r.on_reload}\n").!).!;
-        const txt = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.txt").!;
-        const done = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.done").!;
-        var blk = io.blocking();
-        io.write_atomic(blk, self.al, txt, req.items) catch {
-            note($"can't write {txt}");
-            return;
-        };
-        // 等程序里的热重载线程装好（它每 50 ms 看一次）
-        var i: u32 = 0;
-        while (i < 200 and !io.exists(io.blocking(), done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
-        const reply = io.read_file(blk, self.al, done) catch {
-            note("the program didn't take the patch (is it still running?)");
-            return;
-        };
-        if (reply.trim() != "ok") {
-            note($"patch failed: {reply.trim()}");
-            return;
+        finish: {
+            if (r.exe.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"dll {r.exe}\n").!).!;
+            for (changed) |n| req.append_slice(self.al, fmt.alloc_print(self.al, $"fn {n}\n").!).!;
+            for (revert.items) |n| req.append_slice(self.al, fmt.alloc_print(self.al, $"revert {n}\n").!).!;
+            if (r.on_reload.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"reload {r.on_reload}\n").!).!;
+            const txt = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.txt").!;
+            const done = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.done").!;
+            var blk = io.blocking();
+            io.write_atomic(blk, self.al, txt, req.items) catch {
+                note($"can't write {txt}");
+                break :finish;
+            };
+            // 等程序里的热重载线程装好（它每 50 ms 看一次）
+            var i: u32 = 0;
+            while (i < 200 and !io.exists(io.blocking(), done)) : (i += 1) blk.sleep(.from_ms(50)) catch {};
+            const reply = io.read_file(blk, self.al, done) catch {
+                note("the program didn't take the patch (is it still running?)");
+                break :finish;
+            };
+            if (reply.trim() != "ok") {
+                note($"patch failed: {reply.trim()}");
+                break :finish;
+            }
+            self.applied.clear();
+            self.applied.append_slice(self.al, changed).!;
+            const shown = changed[0..#min(changed.len, 5)];
+            const more = if (changed.len > 5) ", …" else "";
+            const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(self.al, $" (reverted {revert.items.len})").!;
+            const names = if (shown.len == 0) "" else fmt.alloc_print(self.al, $": {shown.join(self.al, ", ").!}{more}").!;
+            note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(self.al, t0)}{names}");
         }
-        self.applied.clear();
-        self.applied.append_slice(self.al, changed).!;
-        const shown = changed[0..#min(changed.len, 5)];
-        const more = if (changed.len > 5) ", …" else "";
-        const reverted = if (revert.items.len == 0) "" else fmt.alloc_print(self.al, $" (reverted {revert.items.len})").!;
-        const names = if (shown.len == 0) "" else fmt.alloc_print(self.al, $": {shown.join(self.al, ", ").!}{more}").!;
-        note($"patched {changed.len} function{if (changed.len == 1) "" else "s"}{reverted} in {since(self.al, t0)}{names}");
+        req.deinit(self.al);
+        revert.deinit(self.al);
+        build.free_result(self.a, r);
     }
 };
 
@@ -193,9 +203,7 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
     const self = ctx as *Session;
     l.ext.hot_prepare(m);
     const text = l.ext.hot_fingerprints(m);
-    defer l.ext.free(text);
     var g = self.mu.lock();
-    defer g.deinit();
     var lines = c.span(text.?).lines();
     while (lines.next()) |line| {
         const row = Row.parse(line) orelse continue;
@@ -205,6 +213,8 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
             self.base_shapes.put(self.al, fmt.alloc_print(self.al, $"{row.kind} {row.name}").!, mem.dupe(self.al, u8, row.value).!).!;
         }
     }
+    g.deinit();
+    l.ext.free(text);
     return true;
 }
 
@@ -214,36 +224,39 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
     const self = ctx as *Session;
     l.ext.hot_prepare(m);
     const text = l.ext.hot_fingerprints(m);
-    defer l.ext.free(text);
     var keep: List(u8) = .{};
-    defer keep.deinit(self.al);
-    {
-        var g = self.mu.lock();
-        defer g.deinit();
-        var lines = c.span(text.?).lines();
-        while (lines.next()) |line| {
-            const row = Row.parse(line) orelse continue;
-            if (row.kind == "fn") {
-                const was = self.base.get(row.name);
-                if (was != null and was.? == row.value) continue;
-                const name = mem.dupe(self.al, u8, row.name).!;
-                _ = self.changed.put(self.al, name).!;
-                keep.append_slice(self.al, name).!;
-                keep.push(self.al, '\n').!;
-                continue;
+    const outcome: bool = finish: {
+        {
+            var g = self.mu.lock();
+            var lines = c.span(text.?).lines();
+            while (lines.next()) |line| {
+                const row = Row.parse(line) orelse continue;
+                if (row.kind == "fn") {
+                    const was = self.base.get(row.name);
+                    if (was != null and was.? == row.value) continue;
+                    const name = mem.dupe(self.al, u8, row.name).!;
+                    _ = self.changed.put(self.al, name).!;
+                    keep.append_slice(self.al, name).!;
+                    keep.push(self.al, '\n').!;
+                    continue;
+                }
+                const key = fmt.alloc_print(self.al, $"{row.kind} {row.name}").!;
+                if (self.base_shapes.get(key)) |was| {
+                    if (was != row.value) self.restart.push(self.al, fmt.alloc_print(self.al, $"changed the layout of {row.name}").!).!;
+                } else if (row.kind == "var") {
+                    self.restart.push(self.al, fmt.alloc_print(self.al, $"added {row.name}").!).!;
+                }
             }
-            const key = fmt.alloc_print(self.al, $"{row.kind} {row.name}").!;
-            if (self.base_shapes.get(key)) |was| {
-                if (was != row.value) self.restart.push(self.al, fmt.alloc_print(self.al, $"changed the layout of {row.name}").!).!;
-            } else if (row.kind == "var") {
-                self.restart.push(self.al, fmt.alloc_print(self.al, $"added {row.name}").!).!;
-            }
+            g.deinit();
         }
-    }
-    if (keep.items.len == 0) return false;
-    keep.push(self.al, 0).!;
-    l.ext.hot_make_patch(m, keep.items.ptr as [*:0]const u8);
-    return true;
+        if (keep.items.len == 0) break :finish false;
+        keep.push(self.al, 0).!;
+        l.ext.hot_make_patch(m, keep.items.ptr as [*:0]const u8);
+        break :finish true;
+    };
+    keep.deinit(self.al);
+    l.ext.free(text);
+    return outcome;
 }
 
 // 中间层给的一行："fn\t名字\t指纹" / "var\t名字\t样子" / "struct\t名字\t样子"

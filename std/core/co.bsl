@@ -8,16 +8,16 @@
     }
     for (count(10)) |x| sum += x;                  // 直接接 for（不停 next() 到 null，结束时放掉帧）
 
-    async fn fetch(id: u32) co.Task(anyerror!u32) { … }    // 任务：return 结果
-    async fn both() co.Task(anyerror!u32) {
-        return try await fetch(1) + try await fetch(2); // await：对称转移去跑它、做完转回来
+    async fn fetch(id: u32) co.Task(u32) { … }    // 任务：return 结果
+    async fn both() co.Task(u32) {
+        return await fetch(1) + await fetch(2); // await：对称转移去跑它、做完转回来
     }
-    var t = both(); const n = try t.run();           // 不在 async fn 里：run() 跑完、拿结果
+    var t = both(); const n = t.run();           // 不在 async fn 里：run() 跑完、拿结果
 
 调用 async fn 不跑它的体：先挂起，第一次 next() / await / run() 才开始。帧在 std.heap 的 Gpa 的线程堆上（heap.frame_alloc，按大小分档、
 同一个线程不加锁；LLVM 能证明不逃出调用方时把分配消掉；紧跟着调用就 await 的子任务，帧放进等它的任务的帧）。
 边界：一个生成器 / 任务只有一个主人（不要复制以后两边都用）；await / run() 以后任务就放掉了；next() 到 null 以后再 next() 还是 null；
-销毁挂起着的协程（deinit、for 提前 break）会跑它里面已经登记的 defer / scope 的释放。
+销毁挂起着的协程（deinit、for 提前 break）会跑它里面已经登记的 #coro_on_close 回调，按登记的逆序执行。
 任务里等 IO：await 能 await 的写法（f.read_op(io, buf)、io.sleep_op(io, d)……，std.core.io）。交给 io.Group / io.future / Evented.run
 跑的任务在事件版 Io 的循环里只占帧（等的时候挂起）；run() 就地跑完（在有栈协程里停协程、别处阻塞）。
 
@@ -25,18 +25,17 @@
 
     fn patrol(e: *Enemy) co.Error!void {
         while (true) {
-            e.walk_to(0);  try co.wait_frames(60);       // 让出 60 次；被取消时返回 error.canceled
-            e.walk_to(10); try co.wait_frames(60);
+            e.walk_to(0);  co.wait_frames(60) catch |err| return err;       // 让出 60 次；被取消时返回 error.canceled
+            e.walk_to(10); co.wait_frames(60) catch |err| return err;
         }
     }
-    var c = try co.spawn(.{}, patrol, .{ &enemy });
-    defer c.deinit();
+    var c = co.spawn(.{}, patrol, .{ &enemy }) catch |err| return err;
     c.resume();                                        // 每帧一次；跑到下一次让出或者做完
-    // scope 结束：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑）再放掉栈
+    c.deinit();                                        // 还挂着就取消，等它退出后再释放栈
 
 做法：栈按页向系统要（最下面一页是保护页，溢出就崩），函数、参数、结果放在栈的最上面；切换在运行时（bs_ctx_switch，
 只换栈和被调用方保存的寄存器，Windows 连 TEB 里的栈范围一起换），别的都在这里。当前协程按线程记；协程里可以再 resume 别的协程。
-边界：协程绑在创建它的线程上（debug 档换线程 resume 会 panic）；取消以后再让出也立刻返回 error.canceled（好一路 try 出去）；
+边界：协程绑在创建它的线程上（debug 档换线程 resume 会 panic）；取消以后再让出也立刻返回 error.canceled（好逐层返回错误）；
 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
     async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
     for await (lines("a.txt")) |l| n += 1;          // 只在任务 / 流里；不在 async fn 里用 next() / for
@@ -61,11 +60,18 @@ pub const Gen(T: type) = struct {
         return #coro_promise(self.handle, T).*;
     }
 
-    // 放掉帧（挂起着的先跑它登记的 defer）
+    // 放掉帧（挂起着的先跑它登记的关闭回调）
     pub fn deinit(self: *Self) void {
         #coro_destroy(self.handle);
     }
 };
+
+// 接管生成器，回调返回后释放帧。回调只借用迭代器，不要带走或自行释放。
+pub fn with_generator(source: $G, body: Fn(*G) void) void {
+    var it = source;
+    body(&it);
+    it.deinit();
+}
 
 // T 是不是任务（co.Task(X)：有句柄字段、有 run）。io.Group / io.future / Evented.run 收 async fn 时靠它分开写：
 // 条件里写 comptime co.is_task(T)（编译期算，另一支不查）
@@ -102,11 +108,13 @@ pub const Task(T: type) = struct {
     pub fn run(self: *Self) T {
         #coro_resume(self.handle);
         if (!#coro_done(self.handle)) #panic("co.Task.run: the task suspended on something only an event loop can resume (spawn it with io.Group / io.future instead)");
-        defer #coro_destroy(self.handle);
         if (T == void) {
+            #coro_destroy(self.handle);
             return;
         } else {
-            return #coro_promise(self.handle, TaskPromise(T)).result;
+            const exit_value: T = #coro_promise(self.handle, TaskPromise(T)).result;
+            #coro_destroy(self.handle);
+            return exit_value;
         }
     }
 
@@ -135,7 +143,7 @@ pub const Stream(T: type) = struct {
         return #coro_promise(self.handle, TaskPromise(T)).result;
     }
 
-    // 放掉帧（挂起着的先跑它登记的 defer）
+    // 放掉帧（挂起着的先跑它登记的关闭回调）
     pub fn deinit(self: *Self) void {
         #coro_destroy(self.handle);
     }
@@ -148,7 +156,7 @@ extern fn bs_stack_free(lo: [*]u8, size: usize) void;
 extern fn bs_ctx_make(lo: [*]u8, size: usize, f: *fn (?*anyopaque) void, arg: ?*anyopaque) ?*anyopaque;
 extern fn bs_ctx_switch(from: *?*anyopaque, to: ?*anyopaque) void;
 
-// 让出的函数都返回它：协程被取消时是 error.canceled，一路 try 出去
+// 让出的函数都返回它：协程被取消时是 error.canceled，逐层返回错误
 pub const Error = error{canceled};
 
 pub const Options = struct {
@@ -198,7 +206,7 @@ pub const Fiber = struct {
         if (self.state == .suspended) switch_in(self);
     }
 
-    // 放掉栈（连着放在上面的交接的一块）：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
+    // 放掉栈（连着放在上面的交接的一块）：还挂着就先取消（让出点返回 error.canceled）；取消了还不做完是错（panic）
     pub fn destroy(self: *Fiber) void {
         if (self.state == .running) #panic("co: destroyed a running coroutine");
         self.cancel();
@@ -228,9 +236,9 @@ fn switch_in(f: *Fiber) void {
         if (f.prof_name == null) f.prof_name = prof.fiber_name();
         prof.fiber_enter(f.prof_name.?);
     }
-    defer if (builtin.profile) {
+    const release: Fn() void = || { if (builtin.profile) {
         if (outer) |o| prof.fiber_enter(o.prof_name.?) else prof.fiber_leave();
-    };
+    } };;
     if (builtin.sanitize == .address) {
         var fake: ?*anyopaque = null;
         __sanitizer_start_switch_fiber(&fake, f.lo, f.size);
@@ -239,6 +247,7 @@ fn switch_in(f: *Fiber) void {
     } else {
         bs_ctx_switch(&f.back, f.sp);
     }
+    release();
 }
 
 fn switch_out(f: *Fiber, to: State) void {
@@ -335,7 +344,7 @@ pub const Coroutine(R: type) = struct {
         if (self.fiber) |f| f.cancel();
     }
 
-    // 放掉栈：还挂着就先取消（defer 照跑）；取消了还不做完是错（panic）
+    // 放掉栈：还挂着就先取消（让出点返回 error.canceled）；取消了还不做完是错（panic）
     pub fn deinit(self: *Self) void {
         const f = self.fiber orelse return;
         self.fiber = null;

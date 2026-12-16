@@ -3,7 +3,7 @@
 别的请求、通知交给用的人的 Handler。
 
     var srv = lsp.Server.init(fs, a, stdin, stdout);
-    defer srv.deinit();
+    // 用完后调用 srv.deinit()，提前返回也要释放。
     srv.info = .{ .name = "mydsl", .version = "0.1" };
     const code = try srv.run(&my as lsp.Handler);    // 跑到 exit；先 shutdown 再 exit 是 0，不然 1（规格这样定）
 
@@ -238,14 +238,15 @@ const Seen = struct {
 // 跑一遍：输入是一串消息，给出退出码和按 id 排好的回复
 fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) anyerror!u8 {
     var input: List(u8) = .{};
-    defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |err| return err);
+    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |err| { input.deinit(a); return err; });
     var src = io.BytesReader.init(input.items);
     var ow = io.ListWriter{ .list = out, .a };
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
-    defer srv.deinit();
-    return srv.run(h);
+    const exit_value: anyerror!u8 = srv.run(h);
+    srv.deinit();
+    input.deinit(a);
+    return exit_value;
 }
 
 fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Seen {
@@ -253,18 +254,20 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Se
     for (&got) |*g| g.* = null;
     var back = io.BytesReader.init(out);
     var r = framing.Reader{ .r = back.reader() };
-    defer r.deinit(a);
-    while (r.next(a, .content_length) catch |err| return err) |body| {
-        const s = json.parse(Seen, al, body, .{}) catch |err| return err;
-        got[s.id as usize] = s;
-    }
-    return got;
+    const outcome: anyerror![8]?Seen = finish: {
+        while (r.next(a, .content_length) catch |err| break :finish err) |body| {
+            const s = json.parse(Seen, al, body, .{}) catch |err| break :finish err;
+            got[s.id as usize] = s;
+        }
+        break :finish got;
+    };
+    r.deinit(a);
+    return outcome;
 }
 
 test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 didOpen / didChange、shutdown 以后的请求、exit 以后不再读、退出码 0" {
     const a = testing.allocator();
     var out: List(u8) = .{};
-    defer out.deinit(a);
     var echo = Echo{};
     const code = session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-16\",\"utf-8\"]}}}}",
@@ -276,38 +279,47 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
         "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
         "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
-    }, &echo as Handler, &out) catch |err| return err;
-    #expect(code == 0) catch |err| return err;
-    #expect(echo.notes == 3) catch |err| return err; // initialized、didOpen、didChange
+    }, &echo as Handler, &out) catch |err| { out.deinit(a); return err; };
+    #expect(code == 0) catch |err| { out.deinit(a); return err; };
+    #expect(echo.notes == 3) catch |err| { out.deinit(a); return err; }; // initialized、didOpen、didChange
 
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    const got = replies(al, a, out.items) catch |err| return err;
-    const init = json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options) catch |err| return err;
-    #expect(init.capabilities.position_encoding.? == "utf-8") catch |err| return err;
-    #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental) catch |err| return err;
-    #expect(init.capabilities.hover_provider.?.boolean) catch |err| return err;
-    #expect((json.parse([]const u8, al, got[2].?.result.?.text, .{}) catch |err| return err) == "hello\nworld") catch |err| return err; // é 是 2 个字节：UTF-8 的列 1～3
-    #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null) catch |err| return err; // shutdown 回 null
-    #expect(got[4].?.error_.?.code == jsonrpc.invalid_request) catch |err| return err;
-    #expect(got[5] == null) catch |err| return err; // exit 以后不再读
+    const failed_with: ?anyerror = finish: {
+        const al = arena.allocator();
+        const got = replies(al, a, out.items) catch |err| break :finish err;
+        const init = json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options) catch |err| break :finish err;
+        #expect(init.capabilities.position_encoding.? == "utf-8") catch |err| break :finish err;
+        #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental) catch |err| break :finish err;
+        #expect(init.capabilities.hover_provider.?.boolean) catch |err| break :finish err;
+        #expect((json.parse([]const u8, al, got[2].?.result.?.text, .{}) catch |err| break :finish err) == "hello\nworld") catch |err| break :finish err; // é 是 2 个字节：UTF-8 的列 1～3
+        #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null) catch |err| break :finish err; // shutdown 回 null
+        #expect(got[4].?.error_.?.code == jsonrpc.invalid_request) catch |err| break :finish err;
+        #expect(got[5] == null) catch |err| break :finish err; // exit 以后不再读
+        break :finish null;
+    };
+    arena.deinit();
+    out.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 test "生命周期：initialize 以前的请求回 server_not_initialized、通知丢掉；没 shutdown 就 exit 是退出码 1" {
     const a = testing.allocator();
     var out: List(u8) = .{};
-    defer out.deinit(a);
     var echo = Echo{};
     const code = session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
-    }, &echo as Handler, &out) catch |err| return err;
-    #expect(code == 1) catch |err| return err;
-    #expect(echo.notes == 0) catch |err| return err;
+    }, &echo as Handler, &out) catch |err| { out.deinit(a); return err; };
+    #expect(code == 1) catch |err| { out.deinit(a); return err; };
+    #expect(echo.notes == 0) catch |err| { out.deinit(a); return err; };
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const got = replies(arena.allocator(), a, out.items) catch |err| return err;
-    #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const got = replies(arena.allocator(), a, out.items) catch |err| break :finish err;
+        #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized) catch |err| break :finish err;
+        break :finish null;
+    };
+    arena.deinit();
+    out.deinit(a);
+    if (failed_with) |failure| return failure;
 }

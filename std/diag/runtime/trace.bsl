@@ -30,7 +30,6 @@ export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]c
 pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
     if (history.printing) return;
     history.printing = true;
-    defer history.printing = false;
     var out: Buffer = .{};
     if (e) |code| {
         if (names) |ns| {
@@ -63,4 +62,5 @@ pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
         out.flush();
     }
     streams.flush_stderr();
+    history.printing = false;
 }

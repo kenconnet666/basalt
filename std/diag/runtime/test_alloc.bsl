@@ -93,10 +93,9 @@ const Ledger = struct {
         return true;
     }
 
-    // 表已经从状态上摘下，符号化、输出回调和释放都在锁外。panic 跳出时没有执行 defer，只回收。
+    // 表已经从状态上摘下，符号化、输出回调和释放都在锁外。panic 跳出时可能跳过清理，只回收。
     fn finish(self: *const Ledger, quiet: bool) bool {
         const items = self.items orelse return false;
-        defer free(items as [*]u8);
         const report = !quiet and self.count != 0;
         var out = Buffer{ .stdout = true };
         if (report) {
@@ -120,7 +119,9 @@ const Ledger = struct {
             out.flush();
             streams.flush_stdout();
         }
-        return report;
+        const exit_value = report;
+        free(items as [*]u8);
+        return exit_value;
     }
 };
 
@@ -153,18 +154,21 @@ threadlocal var current: ?*State = null;
 
 fn fresh_state() *State {
     pool_lock.enter();
-    defer pool_lock.leave();
-    if (used == slots_per_slab) {
-        const raw = bs_sys_alloc(#size_of(Slab), #align_of(Slab)) orelse return &unavailable;
-        const slab = raw as *Slab;
-        slab.prev = slabs;
-        slabs = slab;
-        used = 0;
-    }
-    const state = &slabs.?.slots[used];
-    used += 1;
-    state.* = .{};
-    return state;
+    const outcome: *State = finish_value: {
+        if (used == slots_per_slab) {
+            const raw = bs_sys_alloc(#size_of(Slab), #align_of(Slab)) orelse break :finish_value &unavailable;
+            const slab = raw as *Slab;
+            slab.prev = slabs;
+            slabs = slab;
+            used = 0;
+        }
+        const state = &slabs.?.slots[used];
+        used += 1;
+        state.* = .{};
+        break :finish_value state;
+    };
+    pool_lock.leave();
+    return outcome;
 }
 
 pub fn begin() void {

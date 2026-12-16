@@ -450,7 +450,7 @@ def coroutine_debug(basalt, tool):
     release = os.path.join(OUT, 'coroutine-release' + ('.exe' if sys.platform == 'win32' else ''))
     subprocess.run([basalt, 'build', source, '--release', '-o', release], cwd=ROOT, check=True, timeout=180)
     subprocess.run([release], cwd=ROOT, check=True, timeout=20)
-    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 33, 57, 59)]
+    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 31, 61, 63)]
     cmds += ['c', 'locals', 'c', 'locals', 'c', 'locals', 'c', 'bt', 'frame 1', 'locals', 'c', 'locals',
              'c', 'frame 1', 'locals', 'c', 'locals', 'c', 'locals',
              'c', 'p base.values[1]', 'p current.values[1]', 'c', 'p base.values[1]', 'p current.values[1]', 'c']
@@ -462,11 +462,11 @@ def coroutine_debug(basalt, tool):
           r'local one: u32 = 42.*local two: u32 = 101.*#0 coroutine\.bump .*#1 coroutine\.pairs [^\n]*:12.*'
           r'coroutine\.parent [^\n]*:23.*param start: u32 = 18.*local before: u32 = 20.*'
           r'local received: u32 = 21.*exited with code 0')
-    assert re.findall(r'breakpoint \d+, coroutine\.records [^\n]*:(\d+)', out) == ['57', '59'], out
+    assert re.findall(r'breakpoint \d+, coroutine\.records [^\n]*:(\d+)', out) == ['61', '63'], out
     assert re.findall(r'base\.values\[1\]: u64 = (\d+)', out) == ['20', '20'], out
     assert re.findall(r'current\.values\[1\]: u64 = (\d+)', out) == ['20', '27'], out
     assert '__basalt_coro_v1' not in out, out
-    cmds = [f'b coroutine.bsl:{n}' for n in (31, 33, 34, 35, 40, 41, 42, 44, 47, 49)]
+    cmds = [f'b coroutine.bsl:{n}' for n in (29, 31, 32, 33, 37, 38, 39, 41, 44, 46)]
     cmds += ['c', 'p a.frame', 'p a.frame.seed', 'p b.frame.seed']
     for _ in range(3):
         cmds += ['c', 'p a.frame', 'p b.frame', 'p a.frame.current', 'p b.frame.current']
@@ -480,7 +480,7 @@ def coroutine_debug(basalt, tool):
           r'coroutine\.pairs \(state 1 at [^\n]*coroutine\.bsl:11\).*'
           r'coroutine\.pairs \(state 2 at [^\n]*coroutine\.bsl:13\).*'
           r'coroutine\.pairs \(completed\).*coroutine\.records \(completed\).*'
-          r'coroutine\.blocked \(state 1 at [^\n]*coroutine\.bsl:78\).*pending\.frame\.before: u32 = 12.*'
+          r'coroutine\.blocked \(state 1 at [^\n]*coroutine\.bsl:82\).*pending\.frame\.before: u32 = 12.*'
           r'coroutine\.blocked \(completed\).*exited with code 0')
     assert re.findall(r'a\.frame\.current: u32 = (\d+)', out) == ['42', '52', '52'], out
     assert re.findall(r'b\.frame\.current: u32 = (\d+)', out) == ['101', '101', '111'], out
@@ -652,9 +652,9 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=F
         event('initialized')
         if suspended or resume_library:
             src = {'path': os.path.join(ROOT, 'tests', 'debug', 'coroutine.bsl')}
-            cases = [(31, 'a', {'seed': '41'}), (33, 'a', {'seed': '41', 'current': '42'}),
-                     (34, 'b', {'seed': '100', 'current': '101'}), (35, 'b', {'seed': '100', 'current': '111'}),
-                     (44, 'a', {}), (47, 'pending', {'seed': '7', 'before': '12'}), (49, 'pending', {})]
+            cases = [(29, 'a', {'seed': '41'}), (31, 'a', {'seed': '41', 'current': '42'}),
+                     (32, 'b', {'seed': '100', 'current': '101'}), (33, 'b', {'seed': '100', 'current': '111'}),
+                     (41, 'a', {}), (44, 'pending', {'seed': '7', 'before': '12'}), (46, 'pending', {})]
             if resume_library:
                 src = {'path': os.path.join(ROOT, 'tests', 'debug', 'sequence_host.bsl')}
                 cases = [(31, 'g', {'seed': '41'}), (32, 'g', {'seed': '41', 'current': '42'}),
@@ -685,7 +685,7 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=F
                     old_ref = ref
                 else:
                     assert ref == 0 and '(completed)' in frame['value'], frame
-                if suspended and line in (31, 44, 47, 49):
+                if suspended and line in (29, 41, 44, 46):
                     key = 'current' if var == 'a' else 'received'
                     request('evaluate', ok=False, frameId=top['id'], expression=var + '.frame.' + key)
                 request('continue', threadId=tid)
@@ -1003,7 +1003,7 @@ def main():
 
     # containers.bsl：std 的容器（同 CodeLLDB、rust-analyzer 给 Vec / VecDeque / HashMap 的格式化器）
     ct = build(basalt, 'tests/debug/containers.bsl')
-    t = lldb(tool, ct, 'containers', [f'command script import "{script}"', 'b containers.bsl:30', 'run', 'frame variable xs text m q s n', 'kill'])
+    t = lldb(tool, ct, 'containers', [f'command script import "{script}"', 'b containers.bsl:25', 'run', 'frame variable xs text m q s n', 'kill'])
     check('a List shows its items', t, r'\) xs = len=2 \{\s*\[0\] = 4\s*\[1\] = 5')
     check('a List(u8) shows as a string', t, r'\) text = "hey"')
     check('a HashMap shows [key] = value for the full slots only', t, r'\) m = len=2 \{\s*\[(7|9)\] = (70|90)\s*\[(7|9)\] = (70|90)\s*\}')

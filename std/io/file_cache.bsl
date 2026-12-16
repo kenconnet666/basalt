@@ -91,21 +91,23 @@ pub const FileCache = struct {
         var name: [64]u8 = undefined;
         const cookie_name = fmt.buf_print(&name, $".basalt-watch-{time.Instant.now().ns}") catch return;
         const cookie = fmt.alloc_print(self.a, $"{dir}/{cookie_name}") catch return;
-        defer mem.free(self.a, cookie);
-        var waited: u32 = 0;
-        while (#atomic_load(&r.gen, .acquire) == 0) : (waited += 10) {
-            if (waited >= 1000) {
-                #atomic_store(&r.alive, false, .release); // 等不到：不用它（线程留着空转）
-                return;
+        finish: {
+            var waited: u32 = 0;
+            while (#atomic_load(&r.gen, .acquire) == 0) : (waited += 10) {
+                if (waited >= 1000) {
+                    #atomic_store(&r.alive, false, .release); // 等不到：不用它（线程留着空转）
+                    break :finish;
+                }
+                write_file(io, cookie, "") catch {
+                    #atomic_store(&r.alive, false, .release); // 写不了（只读）：确认不了
+                    break :finish;
+                };
+                io.delete(cookie) catch {};
+                thread.sleep(time.Duration.from_ms(10));
             }
-            write_file(io, cookie, "") catch {
-                #atomic_store(&r.alive, false, .release); // 写不了（只读）：确认不了
-                return;
-            };
-            io.delete(cookie) catch {};
-            thread.sleep(time.Duration.from_ms(10));
+            self.roots.push(self.a, r) catch break :finish;
         }
-        self.roots.push(self.a, r) catch return;
+        mem.free(self.a, cookie);
     }
 
     // 整个文件（归缓存：别放、别改）
@@ -252,38 +254,42 @@ test "文件缓存：没变给同一份；改了重读（监视着的目录等�
     const a = heap.gpa(); // 监视的线程跟着进程、拿着它的 Root：不用查泄漏的测试分配器
     const fs = blocking();
     const tmp = temp_dir(a) catch |err| return err;
-    defer mem.free(a, tmp);
-    const dir = fmt.alloc_print(a, $"{tmp}/basalt-file-cache-test") catch |err| return err;
-    defer mem.free(a, dir);
+    const dir = fmt.alloc_print(a, $"{tmp}/basalt-file-cache-test") catch |err| { mem.free(a, tmp); return err; };
     blocking().make_path(dir) catch {};
-    const f = fmt.alloc_print(a, $"{dir}/a.txt") catch |err| return err;
-    defer mem.free(a, f);
-    const g = fmt.alloc_print(a, $"{dir}/b.txt") catch |err| return err;
-    defer mem.free(a, g);
-    write_file(fs, f, "one") catch |err| return err;
+    const f = fmt.alloc_print(a, $"{dir}/a.txt") catch |err| { mem.free(a, dir); mem.free(a, tmp); return err; };
+    const g = fmt.alloc_print(a, $"{dir}/b.txt") catch |err| { mem.free(a, f); mem.free(a, dir); mem.free(a, tmp); return err; };
+    write_file(fs, f, "one") catch |err| { mem.free(a, g); mem.free(a, f); mem.free(a, dir); mem.free(a, tmp); return err; };
     blocking().delete(g) catch {};
     var c = FileCache.init(a);
-    defer c.deinit();
-    c.watch(fs, dir);
-    const t1 = c.read(fs, f) catch |err| return err;
-    #expect(t1 == "one") catch |err| return err;
-    #expect((c.read(fs, f) catch |err| return err).ptr == t1.ptr) catch |err| return err; // 没变：同一块
-    write_file(fs, f, "three") catch |err| return err;
-    var got = c.read(fs, f) catch |err| return err;
-    var waited: u32 = 0;
-    while (got != "three" and waited < 3000) : (waited += 10) { // 变化通知是异步来的
-        thread.sleep(time.Duration.from_ms(10));
-        got = c.read(fs, f) catch |err| return err;
-    }
-    #expect(got == "three") catch |err| return err;
-    #expect(!c.is_file(fs, g)) catch |err| return err;
-    write_file(fs, g, "x") catch |err| return err;
-    var seen = c.is_file(fs, g);
-    waited = 0;
-    while (!seen and waited < 3000) : (waited += 10) {
-        thread.sleep(time.Duration.from_ms(10));
-        seen = c.is_file(fs, g);
-    }
-    #expect(seen) catch |err| return err;
-    c.sweep();
+    const failed_with: ?anyerror = finish: {
+        c.watch(fs, dir);
+        const t1 = c.read(fs, f) catch |err| break :finish err;
+        #expect(t1 == "one") catch |err| break :finish err;
+        #expect((c.read(fs, f) catch |err| break :finish err).ptr == t1.ptr) catch |err| break :finish err; // 没变：同一块
+        write_file(fs, f, "three") catch |err| break :finish err;
+        var got = c.read(fs, f) catch |err| break :finish err;
+        var waited: u32 = 0;
+        while (got != "three" and waited < 3000) : (waited += 10) { // 变化通知是异步来的
+            thread.sleep(time.Duration.from_ms(10));
+            got = c.read(fs, f) catch |err| break :finish err;
+        }
+        #expect(got == "three") catch |err| break :finish err;
+        #expect(!c.is_file(fs, g)) catch |err| break :finish err;
+        write_file(fs, g, "x") catch |err| break :finish err;
+        var seen = c.is_file(fs, g);
+        waited = 0;
+        while (!seen and waited < 3000) : (waited += 10) {
+            thread.sleep(time.Duration.from_ms(10));
+            seen = c.is_file(fs, g);
+        }
+        #expect(seen) catch |err| break :finish err;
+        c.sweep();
+        break :finish null;
+    };
+    c.deinit();
+    mem.free(a, g);
+    mem.free(a, f);
+    mem.free(a, dir);
+    mem.free(a, tmp);
+    if (failed_with) |failure_value| return failure_value;
 }

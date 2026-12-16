@@ -53,39 +53,43 @@ fn show_any(v: Any) []const u8 {
 
 pub fn main() anyerror!void {
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
     const a = arena.allocator();
 
-    const n = json.parse(Any, a, "42", .{}) catch |cause| return cause;
-    const t = json.parse(Any, a, "\"hi\"", .{}) catch |cause| return cause;
-    const z = json.parse(Any, a, "null", .{}) catch |cause| return cause;
-    const l = json.parse(Any, a, "[1.5, 2]", .{}) catch |cause| return cause;
+    const n = json.parse(Any, a, "42", .{}) catch |cause| { arena.deinit(); return cause; };
+    const t = json.parse(Any, a, "\"hi\"", .{}) catch |cause| { arena.deinit(); return cause; };
+    const z = json.parse(Any, a, "null", .{}) catch |cause| { arena.deinit(); return cause; };
+    const l = json.parse(Any, a, "[1.5, 2]", .{}) catch |cause| { arena.deinit(); return cause; };
     var buf: List(u8) = .{};
-    defer buf.deinit(a);
     var w = io.ListWriter{ .list = &buf, .a };
-    json.write(w.writer(), l) catch |cause| return cause;
+    json.write(w.writer(), l) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
     io.println($"untagged {n.number} | {t.text} | {show_any(z)} | {buf.items}");
 
     // 标签放在哪都行：先找标签、再按那个变体读（载荷的结构体不报多出来的标签）
-    const c = json.parse(Shape, a, "{\"r\": 2, \"kind\": \"circle\"}", .{}) catch |cause| return cause;
-    const r = json.parse(Shape, a, "{\"kind\": \"rect\", \"w\": 3, \"h\": 4}", .{ .ignore_unknown = false }) catch |cause| return cause;
-    const e = json.parse(Shape, a, "{\"kind\": \"empty\"}", .{}) catch |cause| return cause;
+    const c = json.parse(Shape, a, "{\"r\": 2, \"kind\": \"circle\"}", .{}) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
+    const r = json.parse(Shape, a, "{\"kind\": \"rect\", \"w\": 3, \"h\": 4}", .{ .ignore_unknown = false }) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
+    const e = json.parse(Shape, a, "{\"kind\": \"empty\"}", .{}) catch |cause| { buf.deinit(a); arena.deinit(); return cause; };
     io.println($"tagged {#tag_name(c)} {c.circle.r} | {#tag_name(r)} {r.rect.w}x{r.rect.h} | {#tag_name(e)}");
 
     var out: List(u8) = .{};
-    defer out.deinit(a);
-    var ow = io.ListWriter{ .list = &out, .a };
-    json.write(ow.writer(), c) catch |cause| return cause;
-    ow.writer().write(" ") catch |cause| return cause;
-    json.write(ow.writer(), Shape.empty) catch |cause| return cause;
-    ow.writer().write(" ") catch |cause| return cause;
-    json.write(ow.writer(), Plain{ .square = 7 }) catch |cause| return cause;
-    io.println($"write {out.items}");
+    const failed_with: ?anyerror = finish: {
+        var ow = io.ListWriter{ .list = &out, .a };
+        json.write(ow.writer(), c) catch |cause| break :finish cause;
+        ow.writer().write(" ") catch |cause| break :finish cause;
+        json.write(ow.writer(), Shape.empty) catch |cause| break :finish cause;
+        ow.writer().write(" ") catch |cause| break :finish cause;
+        json.write(ow.writer(), Plain{ .square = 7 }) catch |cause| break :finish cause;
+        io.println($"write {out.items}");
 
-    const missing: []const u8 = if (json.parse(Shape, a, "{\"r\": 1}", .{})) |_| "ok" else |err| #error_name(err);
-    const unknown: []const u8 = if (json.parse(Shape, a, "{\"kind\": \"hexagon\"}", .{})) |_| "ok" else |err| #error_name(err);
-    io.println($"errors {missing} {unknown}");
+        const missing: []const u8 = if (json.parse(Shape, a, "{\"r\": 1}", .{})) |_| "ok" else |err| #error_name(err);
+        const unknown: []const u8 = if (json.parse(Shape, a, "{\"kind\": \"hexagon\"}", .{})) |_| "ok" else |err| #error_name(err);
+        io.println($"errors {missing} {unknown}");
 
-    const sq = #union_init(Plain, "square", 9 as u32);
-    io.println($"union_init {#tag_name(sq)} {sq.square}");
+        const sq = #union_init(Plain, "square", 9 as u32);
+        io.println($"union_init {#tag_name(sq)} {sq.square}");
+        break :finish null;
+    };
+    out.deinit(a);
+    buf.deinit(a);
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

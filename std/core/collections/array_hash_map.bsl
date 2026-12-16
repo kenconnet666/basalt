@@ -3,7 +3,7 @@
 remove 保序（后面的往前挪，O(n)），swap_remove 不保序（最后一个填过来，O(1)）。全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
     var m: ArrayHashMap([]const u8, u32) = .{};
-    defer m.deinit(a);
+    // 用完后调用 m.deinit(a)，提前返回也要释放。
     try m.put(a, "b", 2);
     for (m.entries.items) |e| …     // 按放进去的顺序
 *//
@@ -56,8 +56,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
             return;
         }
         self.entries.push(a, .{ .key = k, .value = v }) catch |err| return err;
-        errdefer _ = self.entries.pop();
-        self.index.put(a, k, self.entries.items.len - 1) catch |err| return err;
+        self.index.put(a, k, self.entries.items.len - 1) catch |err| { _ = self.entries.pop(); return err; };
     }
 
     // 拿掉，后面的往前挪（保序，O(n)）；返回它的值，没有是 null

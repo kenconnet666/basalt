@@ -3,7 +3,7 @@
 解析不了的证书跳过（老的根里有 x509 不认的写法）。证书的字节各自拷一份，解析出来的切片指着它们。
 
     var store = try tls.RootStore.system(a);
-    defer store.deinit();
+    // 用完后调用 store.deinit()，提前返回也要释放。
     const roots = store.roots();
 
 Windows 只读本机存储里现有的根：系统按需从 Windows Update 补根证书，没访问过的 CA 可能还不在里面（Go、rustls 用系统的验证接口绕开它，
@@ -55,26 +55,32 @@ pub const RootStore = struct {
         var rest = pem;
         var added: usize = 0;
         var buf: List(u8) = .{};
-        defer buf.deinit(self.a);
-        while (rest.index_of(begin)) |b| {
-            const body_start = b + begin.len;
-            const e = rest[body_start..].index_of(end) orelse break;
-            const body = rest[body_start .. body_start + e];
-            rest = rest[body_start + e + end.len ..];
-            buf.ensure_capacity(self.a, base64.max_decoded_len(body.len)) catch |err| return err;
-            const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
-            if (self.add_der(buf.items.ptr[0..n]) catch |err| return err) added += 1;
-        }
-        return added;
+        const outcome: mem.Error!usize = finish: {
+            while (rest.index_of(begin)) |b| {
+                const body_start = b + begin.len;
+                const e = rest[body_start..].index_of(end) orelse break;
+                const body = rest[body_start .. body_start + e];
+                rest = rest[body_start + e + end.len ..];
+                buf.ensure_capacity(self.a, base64.max_decoded_len(body.len)) catch |err| break :finish err;
+                const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
+                if (self.add_der(buf.items.ptr[0..n]) catch |err| break :finish err) added += 1;
+            }
+            break :finish added;
+        };
+        buf.deinit(self.a);
+        return outcome;
     }
 
     // 系统的根证书；一个都没有是 no_roots
     pub fn system(a: mem.Allocator) Error!RootStore {
         var self = RootStore.init(a);
-        errdefer self.deinit();
-        add_system(&self) catch |err| return err; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
-        if (self.certs.items.len == 0) return error.no_roots;
-        return self;
+        const outcome: Error!RootStore = finish: {
+            add_system(&self) catch |err| break :finish err; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
+            if (self.certs.items.len == 0) break :finish error.no_roots;
+            break :finish self;
+        };
+        if (outcome) |_| {} else |_| { self.deinit(); }
+        return outcome;
     }
 };
 
@@ -82,6 +88,6 @@ import std.core.testing;
 
 test "系统的根证书：读得到、解析得了的有几十个以上" {
     var store = RootStore.system(testing.allocator()) catch |err| return err;
-    defer store.deinit();
-    #expect(store.certs.items.len >= 20) catch |err| return err;
+    #expect(store.certs.items.len >= 20) catch |err| { store.deinit(); return err; };
+    store.deinit();
 }

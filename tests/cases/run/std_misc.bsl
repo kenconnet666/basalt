@@ -32,16 +32,16 @@ pub fn main() anyerror!void {
     log.debug($"not shown");
     const a = mem.c_allocator();
     const z = c.dupe_z(a, "abc") catch |err| return err;
-    defer c.free_z(a, z);
     const back = c.span(z.ptr);
     const n: c.c_int = 4;
     io.println($"c {back} {strlen(z.ptr)} {n}");
     const s = "a中文e\u{301}😀!"; // a、中、文、e、组合的重音、emoji、!
     const bad = [_]u8{ 'a', 'b', 'c', 0xFF, 'd' };
-    const low = "HeLLo".to_lower_ascii(a) catch |err| return err;
-    defer mem.free(a, low);
+    const low = "HeLLo".to_lower_ascii(a) catch |err| { c.free_z(a, z); return err; };
     var buf: [4]u8 = undefined;
     const k = text.encode(0x1F600, &buf);
     const at = text.first_invalid(&bad) orelse 99;
     io.println($"text {text.count(s)} cps, width {text.width(s)}, bad at {at}, lower {low}, eq {text.ascii.eql_ignore_case("ABC", "abc")}, enc {k} {buf[0]:x}");
+    mem.free(a, low);
+    c.free_z(a, z);
 }

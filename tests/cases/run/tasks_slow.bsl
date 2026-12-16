@@ -16,12 +16,12 @@ fn slow() u32 {
 pub fn main() anyerror!void {
     log.output = io.stdout(); // 用例比对标准输出
     var pool = tasks.Pool.init(mem.c_allocator(), .{ .threads = 1, .slow_task_ms = 1 }) catch |err| return err;
-    defer pool.deinit();
     var total: u32 = 0;
     tasks.group(pool, |g| {
         const a = g.spawn(slow, .{}) catch |err| return err;
         const b = g.spawn(slow, .{}) catch |err| return err;
         total = a.wait() + b.wait(); // 第二个也慢：只警告一次
-    }) catch |err| return err;
+    }) catch |err| { pool.deinit(); return err; };
     io.println($"done {total}");
+    pool.deinit();
 }

@@ -12,7 +12,7 @@
 | 声明与模块 | `const var fn import pub export extern inline threadlocal volatile` |
 | 类型与值 | `struct union enum interface distinct opaque Self error true false null undefined` |
 | 控制流 | `if else switch for while break continue return unreachable` |
-| 条件、转换、失败处理和清理 | `and or as catch orelse defer errdefer` |
+| 条件、转换、失败处理和清理 | `and or as catch orelse` |
 | 编译期与异步 | `comptime async await yield` |
 
 还有按语法位置识别的词，如 `in`、`where`、`from`、`select`、`operator`、`test`、`bench`、`fuzz`。`not` 只在 `not in` 组合中有特殊含义，不占用全局名称。
@@ -54,7 +54,7 @@
 const item = read_item() orelse return null;
 const count = read_count() orelse 0;
 const file = open_file() catch |err| return err;
-defer file.close();
+file.close();
 ```
 
 - `orelse return null` 写出退出点和返回值。需要退出无返回值的函数就写 `orelse return;`。需要后备值就写 `orelse value`，右侧只在空值时执行。

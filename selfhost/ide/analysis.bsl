@@ -3,11 +3,8 @@
 按测试构建查一遍（test / bench / fuzz 块也查），顺手记 LSP 的索引（sema/code_index.bsl）；没存盘的文件由 Session 给。
 查完的 Analysis 只读，几个请求并发查同一份；位置按协商的编码换算（std.lsp 的 Encoding）。
 
-    var s = Session.init(a);
-    defer s.deinit();
-    try s.set_file(path, text);              // 编辑器里没存盘的那份（null 是回到磁盘上的）
-    const an = try s.analyze(path);          // 用完 an.destroy()
-    const d = try diagnostics(an, tmp, enc); // 每个文件的诊断（分析里每个文件都有，包括整个 std）
+    // Session.init(a) 创建会话，set_file 更新未保存的文本，analyze 得到本次分析。
+    // diagnostics 读取结果后调用 an.destroy()，整个会话结束时再调用 s.deinit()。
 
 和 C++ 版不同（自己定的）：编译器出了 bug（越界、断言）时整个进程停下，没有 C++ 版那样从崩溃里恢复的办法
 （basalt 没有跨栈帧的恢复；以后按需要放到子进程里分析）。
@@ -51,18 +48,16 @@ pub const Session = struct {
     // path 的文字换成 text（null 是回到磁盘上的）
     pub fn set_file(self: *Session, path: []const u8, text: ?[]const u8) mem.Error!void {
         var arena = mem.Arena.init(self.a);
-        defer arena.deinit();
         const key = io.path.absolute(arena.allocator(), path).!;
         if (self.overlay.remove_entry(key)) |old| {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
         }
-        const t = text orelse return;
-        const k = mem.dupe(self.a, u8, key) catch |err| return err;
-        errdefer mem.free(self.a, k);
-        const v = mem.dupe(self.a, u8, t) catch |err| return err;
-        errdefer mem.free(self.a, v);
-        self.overlay.put(self.a, k, v) catch |err| return err;
+        const t = text orelse { arena.deinit(); return; };
+        const k = mem.dupe(self.a, u8, key) catch |err| { arena.deinit(); return err; };
+        const v = mem.dupe(self.a, u8, t) catch |err| { mem.free(self.a, k); arena.deinit(); return err; };
+        self.overlay.put(self.a, k, v) catch |err| { mem.free(self.a, v); mem.free(self.a, k); arena.deinit(); return err; };
+        arena.deinit();
     }
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（destroy 放掉）
@@ -73,14 +68,17 @@ pub const Session = struct {
     // 补全：path 的文字换成 text（光标处的名字换成了探针）再查一遍，探针记下那里能写的名字（不记索引）
     pub fn probe(self: *Session, path: []const u8, text: []const u8, p: *Probe) mem.Error!*Analysis {
         var arena = mem.Arena.init(self.a);
-        defer arena.deinit();
         const al = arena.allocator();
         var ov: HashMap([]const u8, []u8) = .{}; // 借着 overlay 的文字，只换 path 的
-        defer ov.deinit(al);
-        var it = self.overlay.iter();
-        while (it.next()) |e| (ov.put(al, e.key, e.value) catch |err| return err);
-        ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text) catch |err| return err) catch |err| return err;
-        return Analysis.run(self.a, path, &ov, p);
+        const outcome: mem.Error!*Analysis = finish: {
+            var it = self.overlay.iter();
+            while (it.next()) |e| (ov.put(al, e.key, e.value) catch |err| break :finish err);
+            ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text) catch |err| break :finish err) catch |err| break :finish err;
+            break :finish Analysis.run(self.a, path, &ov, p);
+        };
+        ov.deinit(al);
+        arena.deinit();
+        return outcome;
     }
 };
 
@@ -263,11 +261,9 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
     const tmp = process.temp_dir(a) catch "/tmp";
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
     const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp").! });
-    defer build.free_result(gpa, r);
-    if (!r.ok) return &.{};
+    if (!r.ok) { const exit_value: []FileDiagnostics = &.{}; build.free_result(gpa, r); return exit_value; };
     var files: List(FileDiagnostics) = .{};
     var texts: List(Text) = .{}; // 和 files 一一对应
-    defer texts.deinit(a);
     for (r.remarks) |x| {
         var at: ?usize = null;
         for (files.items, 0..) |f, i| {
@@ -290,7 +286,10 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
         const pos = t.position_of(off, enc);
         files.items[i].items.push(a, .{ .range = .{ .start = pos, .end = pos }, .severity = .hint, .source = "basalt optimizer", .code = .{ .string = mem.dupe(a, u8, x.pass).! }, .message = .{ .string = mem.dupe(a, u8, x.message).! } }).!;
     }
-    return files.to_owned_slice(a).!;
+    const exit_value: []FileDiagnostics = files.to_owned_slice(a).!;
+    texts.deinit(a);
+    build.free_result(gpa, r);
+    return exit_value;
 }
 
 import std.io.process;
@@ -301,30 +300,33 @@ import std.io.process;
 // 「行:列-行:列 种类 说明 -> 文件:行:列」、每个声明一行「decl 行:列 种类」、行内提示「hint 行:列 文字」（行列从 1 数，列按 UTF-8 字节）
 pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     var s = Session.init(a);
-    defer s.deinit();
-    const an = s.analyze(path) catch return 1;
-    defer an.destroy();
+    const an = s.analyze(path) catch { s.deinit(); return 1; };
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
-    for (an.prog.diags.items) |d| io.println($"! {d.file}: {d.code} {d.message}");
-    const unit = an.unit_of(al, path) orelse {
-        io.println($"{path} isn't a module of the analysis");
-        return 1;
+    const outcome: u8 = finish: {
+        const al = arena.allocator();
+        io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
+        for (an.prog.diags.items) |d| io.println($"! {d.file}: {d.code} {d.message}");
+        const unit = an.unit_of(al, path) orelse {
+            io.println($"{path} isn't a module of the analysis");
+            break :finish 1;
+        };
+        const where: Fn(Span) []const u8 = |sp| if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
+        for (an.index.refs.items) |r| {
+            if (r.use.unit != unit) continue;
+            const b = an.position(unit, r.use.begin, .utf8);
+            const e = an.position(unit, r.use.end, .utf8);
+            io.println($"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}");
+        }
+        for (an.index.decls.items) |d| {
+            if (d.name.unit == unit) io.println($"decl {where(d.name)} {#tag_name(d.kind)}");
+        }
+        for (an.index.hints.items) |h| {
+            if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
+        }
+        break :finish 0;
     };
-    const where: Fn(Span) []const u8 = |sp| if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
-    for (an.index.refs.items) |r| {
-        if (r.use.unit != unit) continue;
-        const b = an.position(unit, r.use.begin, .utf8);
-        const e = an.position(unit, r.use.end, .utf8);
-        io.println($"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}");
-    }
-    for (an.index.decls.items) |d| {
-        if (d.name.unit == unit) io.println($"decl {where(d.name)} {#tag_name(d.kind)}");
-    }
-    for (an.index.hints.items) |h| {
-        if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
-    }
-    return 0;
+    arena.deinit();
+    an.destroy();
+    s.deinit();
+    return outcome;
 }

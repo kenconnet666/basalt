@@ -1,6 +1,6 @@
 // 序列适配器（std.core.seq，syntax.md 第 14 节的方法链）：切片 / 生成器 / 容器的迭代器包成 Seq，
 // filter / map / take / skip / take_while / skip_while / enumerate / zip / chain 接起来，for 或者 collect / count / fold …… 跑完；
-// 生成器归链管（跑完、提前 break 都放掉它的帧，挂起着的跑它的 defer）；lambda 抓外层的变量
+// 生成器归链管（跑完、提前 break 都放掉它的帧，挂起着的跑它的 关闭回调）；lambda 抓外层的变量
 // #output: adults ann cid
 // #output: squares 0 1 4 9 16 | sum 14 | count 3
 // #output: gen 6 12 18 | dropped 1
@@ -26,7 +26,7 @@ const User = struct {
 var dropped: u32 = 0;
 
 async fn multiples(step: u32) co.Gen(u32) {
-    defer dropped += 1;
+    #coro_on_close(|| { dropped += 1; });
     var x: u32 = 0;
     while (true) : (x += step) yield x;
 }
@@ -40,7 +40,6 @@ pub fn main() anyerror!void {
     const users = [_]User{ .{ .name = "ann", .age = 30 }, .{ .name = "bob", .age = 12 }, .{ .name = "cid", .age = 18 } };
     const min_age: u32 = 18;
     var names = seq.items(users[0..]).filter(|u| u.age >= min_age).map(|u| u.name).collect(a) catch |err| return err;
-    defer names.deinit(a);
     io.print("adults");
     for (names.as_slice()) |n| io.print($" {n}");
     io.print("\n");
@@ -52,7 +51,7 @@ pub fn main() anyerror!void {
     io.print($" | sum {seq.items(xs[0..]).map(|x| x * x).take(4).sum()}");
     io.print($" | count {seq.items(xs[0..]).filter(|x| x % 2 == 0).count()}\n");
 
-    // 生成器：无穷的序列 take 几个；跑完放掉帧（defer 跑了）
+    // 生成器：无穷的序列 take 几个；跑完放掉帧（关闭回调 跑了）
     io.print("gen");
     for (seq.of(multiples(3)).skip(1).filter(|x| x % 2 == 0).take(3)) |x| io.print($" {x}");
     io.print($" | dropped {dropped}\n");
@@ -107,18 +106,23 @@ pub fn main() anyerror!void {
 
     // 容器的迭代器；range
     var m: HashMap(u32, u32) = .{};
-    defer m.deinit(a);
-    m.put(a, 1, 10) catch |err| return err;
-    m.put(a, 2, 20) catch |err| return err;
-    m.put(a, 3, 30) catch |err| return err;
-    io.print($"map keys {seq.of(m.iter()).count()} | range {seq.range(0, 6).sum()}\n");
+    const failed_with: ?anyerror = finish: {
+        m.put(a, 1, 10) catch |err| break :finish err;
+        m.put(a, 2, 20) catch |err| break :finish err;
+        m.put(a, 3, 30) catch |err| break :finish err;
+        io.print($"map keys {seq.of(m.iter()).count()} | range {seq.range(0, 6).sum()}\n");
 
-    // 跑完的方法走各节的 each：take 拿够了还接着给 chain 的后一段；生成器没有 each，退回 next()
-    const e1 = seq.range(0, 10).take(2).chain(seq.range(20, 22)).sum();
-    const e2 = seq.items(ys[0..]).take_while(|y| y < 4).sum();
-    const e3 = seq.range(0, 10).skip(7).sum() + seq.range(0, 10).skip_while(|i| i < 9).sum() + seq.range(0, 10).skip(20).sum() + seq.range(0, 2).sum();
-    const e4 = seq.items(letters[0..]).enumerate().filter(|e| e.index > 0).count() + seq.range(0, 3).take(0).count() + seq.range(0, 5).take(1).count();
-    const e5 = seq.items(ys[0..]).skip_while(|y| y < 4).sum() + seq.items(ys[0..]).take(1).sum() + seq.range(0, 3).take(9).sum();
-    io.print($"each {e1} {e2} {e3} {e4} {e5}");
-    io.print($" | gen {seq.of(multiples(5)).take(4).sum()} | dropped {dropped}\n");
+        // 跑完的方法走各节的 each：take 拿够了还接着给 chain 的后一段；生成器没有 each，退回 next()
+        const e1 = seq.range(0, 10).take(2).chain(seq.range(20, 22)).sum();
+        const e2 = seq.items(ys[0..]).take_while(|y| y < 4).sum();
+        const e3 = seq.range(0, 10).skip(7).sum() + seq.range(0, 10).skip_while(|i| i < 9).sum() + seq.range(0, 10).skip(20).sum() + seq.range(0, 2).sum();
+        const e4 = seq.items(letters[0..]).enumerate().filter(|e| e.index > 0).count() + seq.range(0, 3).take(0).count() + seq.range(0, 5).take(1).count();
+        const e5 = seq.items(ys[0..]).skip_while(|y| y < 4).sum() + seq.items(ys[0..]).take(1).sum() + seq.range(0, 3).take(9).sum();
+        io.print($"each {e1} {e2} {e3} {e4} {e5}");
+        io.print($" | gen {seq.of(multiples(5)).take(4).sum()} | dropped {dropped}\n");
+        break :finish null;
+    };
+    m.deinit(a);
+    names.deinit(a);
+    if (failed_with) |failure| return failure;
 }

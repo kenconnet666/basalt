@@ -33,8 +33,12 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var args = process.args(a) catch |err| return err;
-    defer args.deinit(a);
-    const dir = args.list[1];
+    const result = run(a, fs, args.list[1]);
+    args.deinit(a);
+    return result;
+}
+
+fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) anyerror!void {
     const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
     var start: usize = 0;
     for (list, 0..) |ch, i| {

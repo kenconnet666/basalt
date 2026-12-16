@@ -36,8 +36,8 @@ pub fn main() void {
     const c = comptime (price * 2); // 编译期跑 std.core.decimal
     const a = mem.c_allocator();
     var m: HashMap(d64, u32) = .{}; // 键按值比、按值哈希：12.5 和 12.5000 是同一个键
-    defer m.deinit(a);
     m.put(a, price, 1).!;
     m.put(a, price * 1.00, 2).!;
     io.println($"comptime {c} rem {(-7.5 as d64) % 2} keys {m.count} {m.get(12.5) orelse 0}");
+    m.deinit(a);
 }

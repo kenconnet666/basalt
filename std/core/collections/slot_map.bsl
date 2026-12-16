@@ -4,7 +4,7 @@
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
     var meshes: SlotMap(Mesh) = .{};
-    defer meshes.deinit(a);
+    // 用完后调用 meshes.deinit(a)，提前返回也要释放。
     const h = try meshes.insert(a, mesh);
     if (meshes.get(h)) |m| …
     _ = meshes.remove(h);

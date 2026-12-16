@@ -79,13 +79,11 @@ fn fields(n: u32) u32 {
 @inline(.never)
 fn leave(out: *u32, fail: bool) Failure!u32 {
     var n: u32 = 13;
-    defer out.* = n;
-    defer add(&n, 7);
-    errdefer add(&n, 2);
-    if fail {
-        return error.bad;
-    }
-    return n;
+    const outcome: Failure!u32 = if (fail) error.bad else n;
+    if (fail) add(&n, 2);
+    add(&n, 7);
+    out.* = n;
+    return outcome;
 }
 
 @inline(.never)
@@ -159,8 +157,9 @@ fn volatile_array(p: *volatile Packet, i: usize) void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
-    defer args.deinit(a);
-    if args.list.len == 2 {
+    const n = args.list.len;
+    args.deinit(a);
+    if n == 2 {
         _ = in_bounds(3);
     }
     if args.list.len == 3 {
@@ -186,7 +185,7 @@ pub fn main() anyerror!void {
     var got: u32 = 0;
     const value = leave(&got, false) catch |err| return err;
     if value != 13 or got != 20 {
-        return error.defer_value;
+        return error.saved_value;
     }
     if (leave(&got, true)) |_| return error.expected else |_| {}
     if got != 22 {

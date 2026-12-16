@@ -134,7 +134,7 @@ pub const Local = struct {
     is_param: bool = false,
     needs_storage: bool = false, // 在可达性遍历中记录取址和局部字段写入，BIR 必须在第一次读之前选定存储位置
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
-    // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110 / S111）
+    // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
     used: bool = false,
     released: bool = false,
     copied: bool = false,
@@ -326,7 +326,6 @@ pub const ExprData = union(enum) {
     err_is_err: *Expr,
     err_code: *Expr,
     err_value: *Expr,
-    current_error,
     expect: *Expect,
     make_iface: *MakeIface,
     iface_call: *IfaceCall,
@@ -425,7 +424,7 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         .stmt_expr => |x| {
             if (x.value) |v| f(v);
         },
-        .int, .float, .rat, .float_bits, .bool_, .str, .undef, .local, .global, .opt_none, .error_const, .current_error, .size_of, .type_value, .fn_ref => {},
+        .int, .float, .rat, .float_bits, .bool_, .str, .undef, .local, .global, .opt_none, .error_const, .size_of, .type_value, .fn_ref => {},
     }
 }
 
@@ -453,12 +452,8 @@ pub const While = struct {
     float_mode: u8 = 0, // 1 fast、2 strict（0 照函数的）
 };
 
-// 返回的是不是错误：决定 errdefer 跑不跑（不知道的生成时按返回值里的错误编号判）
-pub const ErrPath = enum { unknown, ok, err };
-
-pub const Break = struct { target: *While, path: ErrPath = .ok, code: ?*Expr = null };
-pub const Return = struct { value: ?*Expr, path: ErrPath = .ok };
-pub const Defer = struct { body: *Stmt, on_error: bool = false };
+pub const Break = struct { target: *While };
+pub const Return = struct { value: ?*Expr };
 pub const Var = struct { local: *Local, init: ?*Expr }; // 没有初值：undefined（debug 档填 0xAA）
 pub const Assign = struct { lhs: *Expr, rhs: *Expr };
 pub const CompoundAssign = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
@@ -490,7 +485,7 @@ pub const StmtData = union(enum) {
     break_: Break,
     continue_: *While,
     return_: Return,
-    defer_: Defer,
+    scope_exit: *Stmt, // 编译器生成的迭代器释放或协程生命周期回调
     unreachable_,
     same_len: SameLen,
     switch_: Switch,

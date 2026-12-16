@@ -41,8 +41,8 @@ test "线程之间交还同一批块" {
     const old = mem.dupe(a, u8, "origin") catch |err| return err;
     var t = thread.spawn(mem.c_allocator(), .{}, exchange, .{ a, old }) catch |err| return err;
     const back = t.join();
-    defer mem.free(a, back);
-    #expect(back == "worker") catch |err| return err;
+    #expect(back == "worker") catch |err| { mem.free(a, back); return err; };
+    mem.free(a, back);
 }
 
 test "泄漏报告只列十项" {

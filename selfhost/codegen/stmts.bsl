@@ -1,7 +1,7 @@
 //*
-语句 → IR（emit.bsl 的 Emitter 用；照 C++ emit_ir.cpp 的“语句”一节）：块和作用域、defer / errdefer（每个出口各抄一份）、
+语句 → IR（emit.bsl 的 Emitter 用；照 C++ emit_ir.cpp 的“语句”一节）：块和作用域、作用域清理（每个出口各抄一份）、
 if / while（带标签的块是只转一圈的 while）、break / continue / return、switch。
-作用域：Emitter.scopes 记每层作用域登记的第一个 defer 在 Emitter.defers 里的下标，出作用域时截掉。
+作用域：Emitter.scopes 记每层作用域登记的第一个 清理操作 在 Emitter.cleanups 里的下标，出作用域时截掉。
 *//
 
 import std.core.collections.{List};
@@ -18,7 +18,6 @@ import .coverage;
 
 pub fn block(e: *Emitter, blk: *hir.Block) void {
     const saved = debug.enter_block(e, blk, blk == e.cur.?.body.?);
-    defer debug.leave_block(e, saved);
     // lambda跑的次数和外面不一样（在 fn 的循环里）；贴进来的 fn 本身不算（体由只转一圈的循环体计）
     push_scope(e);
     const items = blk.stmts.items;
@@ -33,19 +32,20 @@ pub fn block(e: *Emitter, blk: *hir.Block) void {
         // 最大值算，从下一条的开头算的话那行还套在外面的区域里，走不到也算跑过
         if (coverage.exits(e) != exits and i + 1 < items.len) coverage.count(e, &items[i + 1], .{ .unit = s.span.unit, .begin = s.span.end, .end = s.span.end }, blk.span);
     }
-    if (!e.terminated()) run_defers(e, e.scopes.items.len - 1, .ok, null);
+    if (!e.terminated()) run_cleanups(e, e.scopes.items.len - 1);
     pop_scope(e);
+    debug.leave_block(e, saved);
 }
 
 fn push_scope(e: *Emitter) void {
-    e.scopes.push(e.a, e.defers.items.len).!;
+    e.scopes.push(e.a, e.cleanups.items.len).!;
 }
 
 fn pop_scope(e: *Emitter) void {
-    e.defers.items = e.defers.items[0..e.scopes.pop().?];
+    e.cleanups.items = e.cleanups.items[0..e.scopes.pop().?];
 }
 
-// if / while 的体：自己一层作用域（体是一条语句时，它登记的 defer 在体结束时跑）
+// if / while 的体：自己一层作用域
 pub fn stmt_scoped(e: *Emitter, s: *hir.Stmt) void {
     if (s.data == .block) {
         stmt(e, s);
@@ -53,37 +53,21 @@ pub fn stmt_scoped(e: *Emitter, s: *hir.Stmt) void {
     }
     push_scope(e);
     stmt(e, s);
-    if (!e.terminated()) run_defers(e, e.scopes.items.len - 1, .ok, null);
+    if (!e.terminated()) run_cleanups(e, e.scopes.items.len - 1);
     pop_scope(e);
 }
 
-// 倒序跑第 from 层作用域起登记的 defer（每个出口各抄一份，syntax.md 第 10 节）。errdefer 只在出错的出口跑：
-// path 是 ok 的不跑、err 的跑、unknown 的按 code（返回值里的错误编号）不是 0 时跑；errdefer |e| 的 e 就是 code
-pub fn run_defers(e: *Emitter, from: usize, path: hir.ErrPath, code: ?*llvm.Value) void {
+// 按离开作用域的次序执行迭代器释放和帧关闭回调。
+pub fn run_cleanups(e: *Emitter, from: usize) void {
     if (from >= e.scopes.items.len) return;
     const start = e.scopes.items[from];
-    var i = e.defers.items.len;
+    var i = e.cleanups.items.len;
     while (i > start) {
         i -= 1;
-        const d = e.defers.items[i].data.defer_; // 跑 defer 的体时作用域会变，但不动下面这些
-        if (d.on_error and path == .ok) continue;
+        const action = e.cleanups.items[i];
         if (e.terminated()) e.dead_block();
-        const outer = e.cur_err;
-        e.cur_err = code;
-        if (d.on_error and path == .unknown) {
-            const run = e.new_block("errdefer");
-            const after = e.new_block("errdefer.end");
-            _ = e.cond_br(e.api.build_i_cmp(e.b, .ne, code, e.api.const_int(e.int_t(16), 0, 0), ""), run, after);
-            e.at_end(run);
-            coverage.count_at(e, d.body, d.body.span); // 每个出口抄一份，用同一个计数
-            stmt(e, d.body);
-            if (!e.terminated()) e.br(after);
-            e.at_end(after);
-        } else {
-            coverage.count_at(e, d.body, d.body.span);
-            stmt(e, d.body);
-        }
-        e.cur_err = outer;
+        coverage.count_at(e, action, action.span);
+        stmt(e, action);
     }
 }
 
@@ -139,13 +123,13 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             debug.artificial(e);
         },
         .while_ => |w| while_stmt(e, w),
-        .break_ => |x| jump(e, x.target, true, x.path, x.code),
-        .continue_ => |w| jump(e, w, false, .ok, null),
+        .break_ => |x| jump(e, x.target, true),
+        .continue_ => |w| jump(e, w, false),
         .return_ => |r| {
             coverage.exit(e);
             return_stmt(e, s, r);
         },
-        .defer_ => e.defers.push(e.a, s).!,
+        .scope_exit => |action| e.cleanups.push(e.a, action).!,
         .unreachable_ => {
             coverage.exit(e);
             if (e.opts.checks) e.panic("reached unreachable code", s.span);
@@ -183,7 +167,6 @@ pub fn err_trace(e: *Emitter, begin: bool, span: Span) void {
 fn while_stmt(e: *Emitter, w: *hir.While) void {
     // @float_mode 写在循环上：只管这个循环里的浮点运算（出来以后照函数的）
     const outer_fast = e.fast;
-    defer e.fast = outer_fast;
     if (w.float_mode != 0) e.fast = w.float_mode == 1;
     // @vectorize(.independent) 的访问组要 distinct 的元数据节点，llvm-c 造不出来：归 C++ 的薄层（只是给优化器的提示，没有也对）
     const md = loop_md(e, w);
@@ -220,6 +203,7 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     _ = e.loops.pop();
     e.at_end(end);
     debug.artificial(e);
+    e.fast = outer_fast;
 }
 
 fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
@@ -269,16 +253,14 @@ fn md_pair(e: *Emitter, name: []const u8, v: ?*llvm.Value) *llvm.Metadata {
     return e.api.md_node_in_context2(e.ctx, &ops, if (v != null) 2 else 1);
 }
 
-// break / continue：跑掉循环里面登记的 defer 再跳；贴进来的 fn 出错跳出（path 不是 ok）时 errdefer 也跑
-fn jump(e: *Emitter, target: *hir.While, is_break: bool, path: hir.ErrPath, code: ?*hir.Expr) void {
+fn jump(e: *Emitter, target: *hir.While, is_break: bool) void {
     coverage.exit(e);
     var i = e.loops.items.len;
     while (i > 0) {
         i -= 1;
         const l = e.loops.items[i];
         if (l.w != target) continue;
-        const cv = if (path != .ok and code != null) exprs.value(e, code.?).a else null;
-        run_defers(e, l.depth, path, cv);
+        run_cleanups(e, l.depth);
         if (!e.terminated()) e.br(if (is_break) l.brk else l.cont);
         return;
     }
@@ -297,7 +279,7 @@ fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
             return;
         }
     }
-    // 返回值先算好，再跑 defer（defer 改了变量也不影响返回的值）。任务的结果写进 promise 的第 0 个字段
+    // 返回值先算好，再跑 清理操作。任务的结果写进 promise 的第 0 个字段
     const task = e.coro != null and e.coro.?.task != null;
     const out = coro.result_slot(e);
     var v: Val = .{};
@@ -305,18 +287,8 @@ fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
         if (e.cat(x.ty) == .aggregate) exprs.emit_into(e, x, out.?) else v = exprs.emit(e, x);
         if (task and e.cat(x.ty) != .aggregate) e.store(out.?, x.ty, v);
     }
-    // 返回错误联合：错误编号给 errdefer 用（不知道是不是错误的按它判）
     const rt = f.ty.?.data.function.ret;
-    const eu = if (task) f.output.? else rt;
-    var code: ?*llvm.Value = null;
-    if (eu.data == .error_union and r.path != .ok) {
-        code = switch (e.cat(eu)) {
-            .scalar => v.a,
-            .pair => v.b,
-            else => e.load_part(e.api.build_struct_gep2(e.b, e.mem_type(eu), out.?, 1, ""), .{ .mem = e.int_t(16), .val = e.int_t(16) }),
-        };
-    }
-    run_defers(e, 0, r.path, code);
+    run_cleanups(e, 0);
     if (e.terminated()) return;
     // 返回的表达式走不到后面（noreturn 的调用、break）：生成在没有前驱的块里，值用 poison 占位
     if (v.a == null and (e.cat(rt) == .scalar or e.cat(rt) == .pair)) v = exprs.poison(e, rt);
@@ -341,7 +313,7 @@ pub fn return_value(e: *Emitter, rt: *types.Type, v: Val) void {
     }
 }
 
-// return #tail f(x) / p(x)：musttail，调用后面紧跟 ret 它的结果（原型一样、没有 defer 是检查时查过的）；
+// return #tail f(x) / p(x)：musttail，调用后面紧跟 ret 它的结果（原型一样 是检查时查过的）；
 // 成对的结果拆开的那几条（extractvalue）删掉：直接把调用的结果原样返回
 fn tail_return(e: *Emitter, x: *hir.Expr) void {
     e.last_call = null;
@@ -377,14 +349,12 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     const sg = it != null and it.?.data.int.is_signed;
     const inst = e.api.build_switch(e.b, key, dflt, cases.len as u32);
     var big: List(BigRange) = .{};
-    defer big.deinit(e.a);
     // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
     var hinted = fallback_hint != .none;
     for (cases) |cs| hinted = hinted or cs.hint != .none;
     var unpredictable = fallback_hint == .unpredictable;
     const dflt_w: u32 = if (has_else) hint_weight(fallback_hint) else 0;
     var weights: List(u32) = .{};
-    defer weights.deinit(e.a);
     weights.push(e.a, dflt_w).!;
     for (cases, 0..) |cs, i| {
         const bb = targets[i];
@@ -416,7 +386,7 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     }
     if (hinted) e.branch_weights(inst, weights.items);
     if (unpredictable) e.mark_unpredictable(inst);
-    if (big.items.len == 0) return;
+    if (big.items.len == 0) { weights.deinit(e.a); big.deinit(e.a); return; };
     const first = e.new_block("switch.range");
     e.api.set_successor(inst, 0, first);
     e.at_end(first);
@@ -428,6 +398,8 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
         if (hinted) e.branch_weights(br, &.{ hint_weight(x.hint), dflt_w });
         if (next != dflt) e.at_end(next);
     }
+    weights.deinit(e.a);
+    big.deinit(e.a);
 }
 
 pub fn missing_case(e: *Emitter, span: Span) void {
@@ -440,7 +412,6 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
     const dflt = e.new_block("switch.default");
     const end = e.new_block("switch.end");
     const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len).!;
-    defer mem.free(e.a, targets);
     for (targets) |*bb| bb.* = e.new_block("switch.case");
     switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
     for (sw.cases, 0..) |cs, i| {
@@ -459,4 +430,5 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
     } else missing_case(e, span);
     e.at_end(end);
     debug.artificial(e);
+    mem.free(e.a, targets);
 }

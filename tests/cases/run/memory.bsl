@@ -4,7 +4,7 @@
 // #exit: 1
 // #output: ok   放了就没事
 // #output: leak: 1 block (5 bytes) not freed
-// #output: tests/cases/run/memory.bsl:41 (memory.test.2)
+// #output: tests/cases/run/memory.bsl:45 (memory.test.2)
 // #output: FAIL 忘了放
 // #output: ok   按字节的
 // #output: ok   arena
@@ -20,20 +20,24 @@ const Point = struct { x: i32, y: i32 };
 test "放了就没事" {
     const a = testing.allocator();
     const buf = mem.alloc(a, u8, 16) catch |err| return err;
-    defer mem.free(a, buf);
     mem.set(buf, 7);
-    #expect(buf[3] == 7) catch |err| return err;
-    const copy = mem.dupe(a, u8, "basalt") catch |err| return err;
-    defer mem.free(a, copy);
-    #expect(copy == "basalt") catch |err| return err;
-    const p = mem.create(a, Point) catch |err| return err;
-    defer mem.destroy(a, p);
+    #expect(buf[3] == 7) catch |err| { mem.free(a, buf); return err; };
+    const copy = mem.dupe(a, u8, "basalt") catch |err| { mem.free(a, buf); return err; };
+    #expect(copy == "basalt") catch |err| { mem.free(a, copy); mem.free(a, buf); return err; };
+    const p = mem.create(a, Point) catch |err| { mem.free(a, copy); mem.free(a, buf); return err; };
     p.* = .{ .x = 1, .y = 2 };
-    var xs = mem.alloc(a, u32, 2) catch |err| return err;
-    xs = mem.realloc(a, xs, 100) catch |err| return err;
-    defer mem.free(a, xs);
-    #expect(xs.len == 100) catch |err| return err;
-    #expect((mem.alloc(a, u64, 0) catch |err| return err).len == 0) catch |err| return err;
+    var xs = mem.alloc(a, u32, 2) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
+    xs = mem.realloc(a, xs, 100) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
+    const failed_with: ?anyerror = finish: {
+    #expect(xs.len == 100) catch |err| break :finish err;
+    #expect((mem.alloc(a, u64, 0) catch |err| break :finish err).len == 0) catch |err| break :finish err;
+        break :finish null;
+    };
+    mem.free(a, xs);
+    mem.destroy(a, p);
+    mem.free(a, copy);
+    mem.free(a, buf);
+    if (failed_with) |failure| return failure;
 }
 
 test "忘了放" {
@@ -49,20 +53,24 @@ test "按字节的" {
 
 test "arena" {
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
+    const failed_with: ?anyerror = finish: {
     const a = arena.allocator();
     var total: usize = 0;
     for (0..1000) |i| {
-        const xs = mem.alloc(a, u64, i % 7 + 1) catch |err| return err;
+        const xs = mem.alloc(a, u64, i % 7 + 1) catch |err| break :finish err;
         xs[0] = i;
         total += xs.len;
     }
-    #expect(total == 3997) catch |err| return err;
-    const big = mem.alloc(a, u8, 100_000) catch |err| return err; // 比块大：单独一块
+    #expect(total == 3997) catch |err| break :finish err;
+    const big = mem.alloc(a, u8, 100_000) catch |err| break :finish err; // 比块大：单独一块
     big[99_999] = 1;
     arena.reset();
-    const again = mem.alloc(a, u32, 4) catch |err| return err;
+    const again = mem.alloc(a, u32, 4) catch |err| break :finish err;
     again[3] = 9;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 test "固定缓冲" {
@@ -82,15 +90,19 @@ test "固定缓冲" {
 
 test "对象池" {
     var pool = mem.Pool(Point).init(testing.allocator());
-    defer pool.deinit();
-    var last: *Point = pool.create() catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+    var last: *Point = pool.create() catch |err| break :finish err;
     for (0..200) |i| {
-        last = pool.create() catch |err| return err;
+        last = pool.create() catch |err| break :finish err;
         last.* = .{ .x = i as i32, .y = 0 };
     }
     pool.destroy(last);
-    const again = pool.create() catch |err| return err;
-    #expect(again == last) catch |err| return err; // 放回去的先用
+    const again = pool.create() catch |err| break :finish err;
+    #expect(again == last) catch |err| break :finish err; // 放回去的先用
+        break :finish null;
+    };
+    pool.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 // 数一数分配了几次，其余交给后备分配器

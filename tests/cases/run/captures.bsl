@@ -1,4 +1,4 @@
-// 捕获（syntax.md 第 3、7、10、11 节）：switch 的 |*x| 改载荷、|.{ .x, .y }| 解构；for 的几个序列一起、|*x| 改元素；errdefer |e|；
+// 捕获（syntax.md 第 3、7、10、11 节）：switch 的 |*x| 改载荷、|.{ .x, .y }| 解构；for 的几个序列一起、|*x| 改元素；
 // 模式（解构、捕获、lambda 和回调的参数同一套）：元组按位置、结构体按名字、能套
 // #output: 12 25
 // #output: 1:10 2:20 3:30
@@ -47,10 +47,10 @@ fn each_pair(xs: []const Vec2, body: Fn(Vec2) void) void {
 }
 
 fn work(fail: bool) Bad!void {
-    errdefer |e| {
-        if (e == error.bad) io.println("cleanup after bad");
+    if (fail) {
+        io.println("cleanup after bad");
+        return error.bad;
     }
-    if (fail) return error.bad;
 }
 
 pub fn main() void {

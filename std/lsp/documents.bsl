@@ -2,7 +2,7 @@
 文档表：客户端打开着的文档（didOpen / didChange / didClose 维护），增量同步；位置（行、列）和字节偏移按协商的编码互换。
 
     var docs = lsp.Documents.init(fs, a);
-    defer docs.deinit();
+    // 用完后调用 docs.deinit()，提前返回也要释放。
     try docs.open(p.text_document);                  // didOpen
     try docs.change(p);                              // didChange：按顺序套上每一处改动
     if (try docs.get(arena, uri)) |d| {              // 请求里：拷一份到这个请求的 arena
@@ -183,79 +183,91 @@ pub const Documents = struct {
     // didOpen：已经开着的换成新的（规格说不会发生，照新的来）
     pub fn open(self: *Documents, item: protocol.TextDocumentItem) mem.Error!void {
         var d = Doc{ .uri = mem.dupe(self.a, u8, item.uri) catch |err| return err, .language_id = &.{}, .version = item.version };
-        errdefer d.deinit(self.a);
-        d.language_id = mem.dupe(self.a, u8, item.language_id) catch |err| return err;
-        d.bytes.append_slice(self.a, item.text) catch |err| return err;
-        d.reindex(self.a) catch |err| return err;
+        d.language_id = mem.dupe(self.a, u8, item.language_id) catch |err| { d.deinit(self.a); return err; };
+        d.bytes.append_slice(self.a, item.text) catch |err| { d.deinit(self.a); return err; };
+        d.reindex(self.a) catch |err| { d.deinit(self.a); return err; };
         var g = self.lock.lock(self.fs);
-        defer g.deinit();
         if (self.map.remove(item.uri)) |old| {
             var o = old;
             o.deinit(self.a);
         }
-        self.map.put(self.a, d.uri, d) catch |err| return err;
+        self.map.put(self.a, d.uri, d) catch |err| { g.deinit(); d.deinit(self.a); return err; };
+        g.deinit();
     }
 
     // didChange：按顺序套上每一处改动（后一处的位置是按套完前一处的文字算的）；没开着的不管
     pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) mem.Error!void {
         var g = self.lock.lock(self.fs);
-        defer g.deinit();
-        const d = self.map.get_ptr(p.text_document.uri) orelse return;
-        for (p.content_changes) |c| (d.apply(self.a, c, self.encoding) catch |err| return err);
-        d.version = p.text_document.version;
+        const failed_with: ?mem.Error = finish: {
+            const d = self.map.get_ptr(p.text_document.uri) orelse break :finish null;
+            for (p.content_changes) |c| (d.apply(self.a, c, self.encoding) catch |err| break :finish err);
+            d.version = p.text_document.version;
+            break :finish null;
+        };
+        g.deinit();
+        if (failed_with) |failure| return failure;
     }
 
     // didClose
     pub fn close(self: *Documents, uri: []const u8) void {
         var g = self.lock.lock(self.fs);
-        defer g.deinit();
         if (self.map.remove(uri)) |old| {
             var o = old;
             o.deinit(self.a);
         }
+        g.deinit();
     }
 
     // 拷一份（从 a 分配）；没开着是 null
     pub fn get(self: *Documents, a: mem.Allocator, uri: []const u8) mem.Error!?Snapshot {
         var g = self.lock.lock(self.fs);
-        defer g.deinit();
-        const d = self.map.get_ptr(uri) orelse return null;
-        return Snapshot{
-            .uri = mem.dupe(a, u8, d.uri) catch |err| return err,
-            .language_id = mem.dupe(a, u8, d.language_id) catch |err| return err,
-            .version = d.version,
-            .text = .{ .bytes = mem.dupe(a, u8, d.bytes.items) catch |err| return err, .lines = mem.dupe(a, u32, d.lines) catch |err| return err },
+        const outcome: mem.Error!?Snapshot = finish: {
+            const d = self.map.get_ptr(uri) orelse break :finish null;
+            break :finish Snapshot{
+                .uri = mem.dupe(a, u8, d.uri) catch |err| break :finish err,
+                .language_id = mem.dupe(a, u8, d.language_id) catch |err| break :finish err,
+                .version = d.version,
+                .text = .{ .bytes = mem.dupe(a, u8, d.bytes.items) catch |err| break :finish err, .lines = mem.dupe(a, u32, d.lines) catch |err| break :finish err },
+            };
         };
+        g.deinit();
+        return outcome;
     }
 
     pub fn contains(self: *Documents, uri: []const u8) bool {
         var g = self.lock.lock(self.fs);
-        defer g.deinit();
-        return self.map.contains(uri);
+        const exit_value: bool = self.map.contains(uri);
+        g.deinit();
+        return exit_value;
     }
 
     // 开着的文档的 URI（各拷一份，从 a 分配）
     pub fn uris(self: *Documents, a: mem.Allocator) mem.Error![][]u8 {
         var g = self.lock.lock(self.fs);
-        defer g.deinit();
-        const out = mem.alloc(a, []u8, self.map.len()) catch |err| return err;
+        const out = mem.alloc(a, []u8, self.map.len()) catch |err| { g.deinit(); return err; };
         var n: usize = 0;
-        errdefer {
+        const rollback: Fn() void = || {
             for (out[0..n]) |u| mem.free(a, u);
             mem.free(a, out);
-        }
-        var it = self.map.iter();
-        while (it.next()) |e| {
-            out[n] = mem.dupe(a, u8, e.key) catch |err| return err;
-            n += 1;
-        }
-        return out;
+        };
+        const outcome: mem.Error![][]u8 = finish: {
+            var it = self.map.iter();
+            while (it.next()) |e| {
+                out[n] = mem.dupe(a, u8, e.key) catch |err| break :finish err;
+                n += 1;
+            }
+            break :finish out;
+        };
+        if (outcome) |_| {} else |_| { rollback(); }
+        g.deinit();
+        return outcome;
     }
 
     pub fn len(self: *Documents) usize {
         var g = self.lock.lock(self.fs);
-        defer g.deinit();
-        return self.map.len();
+        const exit_value: usize = self.map.len();
+        g.deinit();
+        return exit_value;
     }
 };
 
@@ -268,44 +280,50 @@ pub fn uri_to_path(a: mem.Allocator, uri: []const u8) mem.Error![]u8 {
     // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
     if (io.path.drive_letters and rest.len >= 3 and rest[0] == '/' and (rest[2] == ':' or (rest.len >= 5 and rest[2..5] == "%3A"))) rest = rest[1..];
     var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    var i: usize = 0;
-    while (i < rest.len) : (i += 1) {
-        const c = rest[i];
-        if (c == '%' and i + 2 < rest.len) {
-            if (text.ascii.hex_value(rest[i + 1])) |hi| {
-                if (text.ascii.hex_value(rest[i + 2])) |lo| {
-                    out.push(a, hi * 16 + lo) catch |err| return err;
-                    i += 2;
-                    continue;
+    const outcome: mem.Error![]u8 = finish: {
+        var i: usize = 0;
+        while (i < rest.len) : (i += 1) {
+            const c = rest[i];
+            if (c == '%' and i + 2 < rest.len) {
+                if (text.ascii.hex_value(rest[i + 1])) |hi| {
+                    if (text.ascii.hex_value(rest[i + 2])) |lo| {
+                        out.push(a, hi * 16 + lo) catch |err| break :finish err;
+                        i += 2;
+                        continue;
+                    }
                 }
             }
+            out.push(a, c) catch |err| break :finish err;
         }
-        out.push(a, c) catch |err| return err;
-    }
-    // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
-    if (io.path.drive_letters and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
-    return out.to_owned_slice(a);
+        // Windows 的盘符写成大写（file:///c%3A/… 和 file:///C:/… 是同一个文件；同 io.path.normalize）
+        if (io.path.drive_letters and out.items.len >= 2 and out.items[1] == ':' and out.items[0] >= 'a' and out.items[0] <= 'z') out.items[0] -= 32;
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    return outcome;
 }
 
 // 路径 → file:// URI（不是字母数字和 /._-~: 的按 %xx 写）
 pub fn path_to_uri(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///") catch |err| return err;
-    const digits = "0123456789ABCDEF";
-    for (path) |c0| {
-        const c = if (c0 == '\\') '/' else c0;
-        const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
-        if (plain) {
-            out.push(a, c) catch |err| return err;
-        } else {
-            out.push(a, '%') catch |err| return err;
-            out.push(a, digits[c >> 4]) catch |err| return err;
-            out.push(a, digits[c & 15]) catch |err| return err;
+    const outcome: mem.Error![]u8 = finish: {
+        out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///") catch |err| break :finish err;
+        const digits = "0123456789ABCDEF";
+        for (path) |c0| {
+            const c = if (c0 == '\\') '/' else c0;
+            const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
+            if (plain) {
+                out.push(a, c) catch |err| break :finish err;
+            } else {
+                out.push(a, '%') catch |err| break :finish err;
+                out.push(a, digits[c >> 4]) catch |err| break :finish err;
+                out.push(a, digits[c & 15]) catch |err| break :finish err;
+            }
         }
-    }
-    return out.to_owned_slice(a);
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 测试
@@ -340,42 +358,50 @@ test "位置和偏移：UTF-16 数码元（😀 占 2）、UTF-8 数字节、UTF
 test "文档表：打开、增量改（跨行、插入、删除、整篇换）、版本、拷贝不受后面的改动影响、关掉" {
     const a = testing.allocator();
     var docs = Documents.init(io.blocking(), a);
-    defer docs.deinit();
-    docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" }) catch |err| return err;
+    docs.open(.{ .uri = "file:///a.bsl", .language_id = "basalt", .version = 1, .text = "fn main() {\n    x;\n}\n" }) catch |err| { docs.deinit(); return err; };
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const before = (docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err).?;
-    const changes = [_]protocol.TextDocumentContentChangeEvent{
-        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
-        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
-        .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
+    const failed_with: ?anyerror = finish: {
+        const before = (docs.get(arena.allocator(), "file:///a.bsl") catch |err| break :finish err).?;
+        const changes = [_]protocol.TextDocumentContentChangeEvent{
+            .{ .text_document_content_change_partial = .{ .range = .{ .start = at(1, 4), .end = at(1, 5) }, .text = "y + 中" } },
+            .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
+            .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
+        };
+        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes }) catch |err| break :finish err;
+        const after = (docs.get(arena.allocator(), "file:///a.bsl") catch |err| break :finish err).?;
+        #expect(after.version == 2) catch |err| break :finish err;
+        #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n") catch |err| break :finish err;
+        #expect(after.text.lines.len == 3) catch |err| break :finish err;
+        #expect(before.text.bytes == "fn main() {\n    x;\n}\n") catch |err| break :finish err; // 先拿的那份没变
+        const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
+        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole }) catch |err| break :finish err;
+        #expect((docs.get(arena.allocator(), "file:///a.bsl") catch |err| break :finish err).?.text.bytes == "x") catch |err| break :finish err;
+        docs.close("file:///a.bsl");
+        #expect(docs.len() == 0) catch |err| break :finish err;
+        #expect((docs.get(arena.allocator(), "file:///a.bsl") catch |err| break :finish err) == null) catch |err| break :finish err;
+        break :finish null;
     };
-    docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes }) catch |err| return err;
-    const after = (docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err).?;
-    #expect(after.version == 2) catch |err| return err;
-    #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n") catch |err| return err;
-    #expect(after.text.lines.len == 3) catch |err| return err;
-    #expect(before.text.bytes == "fn main() {\n    x;\n}\n") catch |err| return err; // 先拿的那份没变
-    const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
-    docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole }) catch |err| return err;
-    #expect((docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err).?.text.bytes == "x") catch |err| return err;
-    docs.close("file:///a.bsl");
-    #expect(docs.len() == 0) catch |err| return err;
-    #expect((docs.get(arena.allocator(), "file:///a.bsl") catch |err| return err) == null) catch |err| return err;
+    arena.deinit();
+    docs.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头的 /" {
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const a = arena.allocator();
-    if (io.path.drive_letters) {
-        #expect((uri_to_path(a, "file:///C:/x/a%20b.bsl") catch |err| return err) == "C:/x/a b.bsl") catch |err| return err;
-        #expect((uri_to_path(a, "file:///c%3A/x/y.bsl") catch |err| return err) == "C:/x/y.bsl") catch |err| return err;
-        #expect((uri_to_path(a, "file:///c:/x/y.bsl") catch |err| return err) == "C:/x/y.bsl") catch |err| return err;
-        #expect((path_to_uri(a, "C:\\x\\a b.bsl") catch |err| return err) == "file:///C:/x/a%20b.bsl") catch |err| return err;
-    } else {
-        #expect((uri_to_path(a, "file:///home/x/a%20b.bsl") catch |err| return err) == "/home/x/a b.bsl") catch |err| return err;
-        #expect((path_to_uri(a, "/home/x/a b.bsl") catch |err| return err) == "file:///home/x/a%20b.bsl") catch |err| return err;
-    }
-    #expect((uri_to_path(a, "file:///%E4%B8%AD.bsl") catch |err| return err) != "") catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const a = arena.allocator();
+        if (io.path.drive_letters) {
+            #expect((uri_to_path(a, "file:///C:/x/a%20b.bsl") catch |err| break :finish err) == "C:/x/a b.bsl") catch |err| break :finish err;
+            #expect((uri_to_path(a, "file:///c%3A/x/y.bsl") catch |err| break :finish err) == "C:/x/y.bsl") catch |err| break :finish err;
+            #expect((uri_to_path(a, "file:///c:/x/y.bsl") catch |err| break :finish err) == "C:/x/y.bsl") catch |err| break :finish err;
+            #expect((path_to_uri(a, "C:\\x\\a b.bsl") catch |err| break :finish err) == "file:///C:/x/a%20b.bsl") catch |err| break :finish err;
+        } else {
+            #expect((uri_to_path(a, "file:///home/x/a%20b.bsl") catch |err| break :finish err) == "/home/x/a b.bsl") catch |err| break :finish err;
+            #expect((path_to_uri(a, "/home/x/a b.bsl") catch |err| break :finish err) == "file:///home/x/a%20b.bsl") catch |err| break :finish err;
+        }
+        #expect((uri_to_path(a, "file:///%E4%B8%AD.bsl") catch |err| break :finish err) != "") catch |err| break :finish err;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

@@ -27,14 +27,18 @@ pub fn main() anyerror!void {
 
     var page: usize = 1;
     const first = bs_stack_alloc(&page) orelse return error.no_page;
-    defer bs_stack_free(first, page);
-    #expect(page > 1 and #int_from_ptr(first) % page == 0) catch |err| return err;
+    #expect(page > 1 and #int_from_ptr(first) % page == 0) catch |err| { bs_stack_free(first, page); return err; };
     var size = page + 1;
-    const p = bs_stack_alloc(&size) orelse return error.no_stack;
-    defer bs_stack_free(p, size);
-    #expect(size == 2 * page and #int_from_ptr(p) % page == 0) catch |err| return err;
-    p[0] = 17;
-    p[size - 1] = 29;
-    #expect(p[0] == 17 and p[size - 1] == 29) catch |err| return err;
-    io.println("stack pages ok");
+    const p = bs_stack_alloc(&size) orelse { bs_stack_free(first, page); return error.no_stack; };
+    const failed_with: ?anyerror = finish: {
+        #expect(size == 2 * page and #int_from_ptr(p) % page == 0) catch |err| break :finish err;
+        p[0] = 17;
+        p[size - 1] = 29;
+        #expect(p[0] == 17 and p[size - 1] == 29) catch |err| break :finish err;
+        io.println("stack pages ok");
+        break :finish null;
+    };
+    bs_stack_free(p, size);
+    bs_stack_free(first, page);
+    if (failed_with) |failure| return failure;
 }

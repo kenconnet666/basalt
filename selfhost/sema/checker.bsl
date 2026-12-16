@@ -71,7 +71,7 @@ const CodeKind = struct {
 const warning_codes = [_]CodeKind{
     .{ .code = "S101", .kind = 0 }, .{ .code = "S102", .kind = 1 }, .{ .code = "S103", .kind = 2 }, .{ .code = "S104", .kind = 3 },
     .{ .code = "S105", .kind = 4 }, .{ .code = "S106", .kind = 5 }, .{ .code = "S107", .kind = 6 }, .{ .code = "S108", .kind = 7 },
-    .{ .code = "S110", .kind = 5 }, .{ .code = "S111", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
+    .{ .code = "S110", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
     .{ .code = "S114", .kind = 8 },
 };
 
@@ -414,7 +414,6 @@ pub const World = struct {
     doc_lines: HashMap(u32, LineIndex) = .{}, // #doc / #decls / #params 读文档注释：模块的行表（用到才建）
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量
     escapes: List(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
-    escape_clears: List(EscapeClear) = .{}, // defer 里给同一个地方赋了别的：出口时一定清了，不报
     escapes_reported: bool = false,
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
     vectorize_required: List(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build.bsl）

@@ -9,7 +9,11 @@ import std.core.fmt;
 test "表格" {
     const a = mem.c_allocator();
     const s = fmt.alloc_print(a, $"name  qty\npen   {3}\nink   {12}").!;
-    defer mem.free(a, s);
-    #expect_snapshot(s) catch |err| return err;
-    #expect_snapshot(42 * 2) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        #expect_snapshot(s) catch |err| break :finish err;
+        #expect_snapshot(42 * 2) catch |err| break :finish err;
+        break :finish null;
+    };
+    mem.free(a, s);
+    if (failed_with) |failure| return failure;
 }

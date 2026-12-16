@@ -24,12 +24,12 @@ pub fn main() anyerror!void {
     io.println($"lit {strlen("hello")} {lit.len} {lit}");
     const a = mem.c_allocator();
     const z = c.dupe_z(a, "abc") catch |err| return err;
-    defer c.free_z(a, z);
     io.println($"z {z.len} {strlen(z.ptr)} {z} {#TypeOf(z.ptr)} {#TypeOf(c.span(z.ptr))}");
     var raw: [4]u8 = .{ 'x', 'y', 'z', 0 };
     const p = &raw as [*]u8 as [*:0]u8; // 加上结束符：自己保证有 0
     const back = c.span(p);
     io.println($"back {back.len} {back}");
     io.println($"pass {plain(c.span("four"))} {takes_z("four")}");
-    if (strcmp("a", "a") != 0) return error.bad;
+    if (strcmp("a", "a") != 0) { c.free_z(a, z); return error.bad; };
+    c.free_z(a, z);
 }

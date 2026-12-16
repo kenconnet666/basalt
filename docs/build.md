@@ -362,12 +362,11 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 没用到的 import（S102，`unused_import`） | 删掉（编辑器一键删） |
 | 走不到的代码（S104，`unreachable`） | — |
 | 用了 `@deprecated` 的声明（S105，`deprecated`） | 换成它说的那个 |
-| 新拿到的资源（类型有 `deinit`）没放也没交出去（S106，`deinit`） | 紧跟着声明加 `defer x.deinit(…)`，或者交出去（return、赋给别的、按值当实参、放进结构体） |
+| 新取得的资源没有释放（S106，`deinit`） | 显式释放或交给其他使用者 |
 | 命名不合约定（S107，`naming`，syntax.md 第 1.1 节） | 照 C 起名的写 `@allow(.naming)`；整个包都这样就在包里关掉这一种 |
 | 函数的返回值没用（S101，`unused_result`） | `_ = f();` |
 | 文档注释的块标签不对（S108，`doc`，syntax.md 第 1.2 节） | 改对标签 |
-| 资源的声明和释放之间有会跳过它的 `return`（S110，`deinit`，syntax.md 第 10.1 节） | 紧跟着声明写 `defer x.deinit(…)`（中间没别的 `defer` 时 `basalt fix`、编辑器一键挪） |
-| 资源的 `defer` 隔着几句才写（S111，`deinit`，弱警告：编辑器里显示，命令行 `--hints` 才显示） | 同上 |
+| 提前返回可能跳过资源释放（S110，`deinit`） | 使用配对回调，或者在相应的返回前显式释放 |
 | 从字段、元素、`*p`、载荷、全局变量按值复制出资源（S112，`deinit`） | 用指针，或者 `clone`；拿走用 `mem.replace` |
 | 丢掉了新拿到的资源（`_ = f();`、不接返回值，S113，`deinit`） | 接住、放掉 |
 | 不是正写法（S114，`style`，syntax.md 第 24 节的写法总表：`.x = x`、`var p: P = P{ … }`、`catch` 自己的 `noreturn`、`str.trim(s)` 这样调 std 给切片、字符串挂的方法；`comptime T: type`、普通文件里的 `import x.*` 第十五批删了，是错误 S115） | 按改法改（`basalt fix` 一次改完）；真要留着写 `@allow(.style)` |

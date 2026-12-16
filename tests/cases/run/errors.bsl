@@ -1,4 +1,4 @@
-// 错误（syntax.md 第 10 节）：错误集、E!T、anyerror!void、try、catch（含 |e|）、if / else |e|、errdefer 只在出错时跑、error 比较；
+// 错误（syntax.md 第 10 节）：错误集、E!T、anyerror!void、catch（含 |e|）、if / else |e|、失败时显式回滚、error 比较；
 // main 返回了错误：打出错误名和错误返回追踪（第 10.2 节），退出码 1
 // #exit: 1
 // #output: parse 42 = 42
@@ -9,7 +9,7 @@
 // #output: error.bad_digit
 // #output: errors.bsl:21  parse
 // #output: errors.bsl:28  total
-// #output: errors.bsl:59  main
+// #output: errors.bsl:58  main
 import std.io;
 
 const ParseError = error{ empty, bad_digit };
@@ -31,10 +31,9 @@ fn total(a: []const u8, b: []const u8) anyerror!u32 {
 }
 
 fn step(fail: bool) anyerror!void {
-    errdefer io.println("rollback");
-    defer io.print("");
-    if (fail) return error.empty;
+    if (fail) { io.print(""); io.println("rollback"); return error.empty; };
     io.println("ok path");
+    io.print("");
 }
 
 pub fn main() anyerror!void {

@@ -4,7 +4,7 @@
 
     var d = try debugger.launch(a, "app", "");
     var cli = Cli.init(a, &d);
-    defer cli.deinit();
+    // 用完后调用 cli.deinit()，提前返回也要释放。
     const r = try cli.execute("break main");   // r.text 是要打给人看的、r.quit 为真时结束
     _ = try cli.execute("continue");
     _ = try cli.execute("locals");
@@ -55,88 +55,91 @@ pub const Cli = struct {
         const cmd = next_word(line, &pos);
         const arg = rest(line, pos);
         var arena = mem.Arena.init(self.a);
-        defer arena.deinit();
-        const t = arena.allocator();
-        if (cmd.len == 0) return .{ .text = "" };
-        if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
-        if (cmd == "help" or cmd == "h" or cmd == "?") {
-            self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
-            self.putf("p NAME.frame   inspect a coroutine handle   p NAME.frame.LOCAL   read its saved variable");
-            self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
-            self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
-        } else if (cmd == "breaks") {
-            for (self.d.bps.items) |b| if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
-            for (self.d.watches.items) |w| self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch "");
-            if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
-        } else if (cmd == "break" or cmd == "b") {
-            self.cmd_break(t, arg);
-        } else if (cmd == "cond") {
-            var p: usize = 0;
-            const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
-            if (self.d.set_condition(id, rest(arg, p))) |_| self.putf("ok") else |_| self.putf("error: no such breakpoint or bad condition (write: cond ID name >= 5)");
-        } else if (cmd == "ignore") {
-            var p: usize = 0;
-            const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
-            const n = fmt.parse_int(u32, rest(arg, p), 10) catch null;
-            if (n == null or self.d.break_addr(id) == null) {
-                self.putf("error: ignore ID COUNT requires an existing breakpoint and a non-negative count");
+        const outcome: DebugError!Result = finish_value: {
+            const t = arena.allocator();
+            if (cmd.len == 0) break :finish_value .{ .text = "" };
+            if (cmd == "quit" or cmd == "q") break :finish_value .{ .text = "", .quit = true };
+            if (cmd == "help" or cmd == "h" or cmd == "?") {
+                self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
+                self.putf("p NAME.frame   inspect a coroutine handle   p NAME.frame.LOCAL   read its saved variable");
+                self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
+                self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
+            } else if (cmd == "breaks") {
+                for (self.d.bps.items) |b| if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
+                for (self.d.watches.items) |w| self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch "");
+                if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
+            } else if (cmd == "break" or cmd == "b") {
+                self.cmd_break(t, arg);
+            } else if (cmd == "cond") {
+                var p: usize = 0;
+                const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
+                if (self.d.set_condition(id, rest(arg, p))) |_| self.putf("ok") else |_| self.putf("error: no such breakpoint or bad condition (write: cond ID name >= 5)");
+            } else if (cmd == "ignore") {
+                var p: usize = 0;
+                const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
+                const n = fmt.parse_int(u32, rest(arg, p), 10) catch null;
+                if (n == null or self.d.break_addr(id) == null) {
+                    self.putf("error: ignore ID COUNT requires an existing breakpoint and a non-negative count");
+                } else {
+                    self.d.set_ignore(id, n.?);
+                    self.putf("ok");
+                }
+            } else if (cmd == "delete" or cmd == "d") {
+                const id = fmt.parse_int(u32, arg, 10) catch 0;
+                const before = self.d.bps.items.len + self.d.watches.items.len;
+                self.d.clear_break(id);
+                self.d.clear_watch(id);
+                self.putf(if (before == self.d.bps.items.len + self.d.watches.items.len) "error: no such breakpoint or watchpoint" else "ok");
+            } else if (cmd == "continue" or cmd == "c") {
+                self.report(t, self.d.resume());
+            } else if ((cmd == "step" or cmd == "s" or cmd == "next" or cmd == "n" or cmd == "i" or cmd == "into" or cmd == "f" or cmd == "finish") and self.d.tid != self.d.event_tid) {
+                self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})") catch "error: wrong thread");
+            } else if (cmd == "step" or cmd == "s") {
+                self.report(t, self.d.step());
+            } else if (cmd == "next" or cmd == "n") {
+                self.report(t, self.d.next_line(t));
+            } else if (cmd == "into" or cmd == "i") {
+                self.report(t, self.d.step_line(t));
+            } else if (cmd == "finish" or cmd == "f") {
+                self.report(t, self.d.step_out(t));
+            } else if (cmd == "bt" or cmd == "where") {
+                self.cmd_bt(t);
+            } else if (cmd == "list") {
+                self.source(t);
+            } else if (cmd == "frame") {
+                const n = fmt.parse_int(usize, arg, 10) catch 128;
+                const frames = self.d.source_stack(t, 128) catch &.{};
+                if (n >= frames.len) {
+                    self.putf("error: no such frame (use bt)");
+                } else {
+                    self.frame = n;
+                    self.show_frame(t, n, frames[n]);
+                }
+            } else if (cmd == "locals" or cmd == "l") {
+                self.cmd_locals(t, "");
+            } else if (cmd == "print" or cmd == "p") {
+                if (arg.len == 0) self.putf("error: print EXPR") else self.cmd_locals(t, arg);
+            } else if (cmd == "threads") {
+                self.cmd_threads(t);
+            } else if (cmd == "thread") {
+                const tid = fmt.parse_int(u32, arg, 10) catch 0;
+                if (self.d.select_thread(tid)) |_| {
+                    self.frame = 0;
+                    self.putf("ok");
+                } else |_| self.putf("error: no such thread");
+            } else if (cmd == "reg") {
+                self.cmd_reg(t, arg);
+            } else if (cmd == "watch") {
+                self.cmd_watch(t, arg);
             } else {
-                self.d.set_ignore(id, n.?);
-                self.putf("ok");
+                self.put("error: unknown command '");
+                self.put(cmd);
+                self.putf("' (try help)");
             }
-        } else if (cmd == "delete" or cmd == "d") {
-            const id = fmt.parse_int(u32, arg, 10) catch 0;
-            const before = self.d.bps.items.len + self.d.watches.items.len;
-            self.d.clear_break(id);
-            self.d.clear_watch(id);
-            self.putf(if (before == self.d.bps.items.len + self.d.watches.items.len) "error: no such breakpoint or watchpoint" else "ok");
-        } else if (cmd == "continue" or cmd == "c") {
-            self.report(t, self.d.resume());
-        } else if ((cmd == "step" or cmd == "s" or cmd == "next" or cmd == "n" or cmd == "i" or cmd == "into" or cmd == "f" or cmd == "finish") and self.d.tid != self.d.event_tid) {
-            self.putf(fmt.alloc_print(t, $"error: select the stopped thread first (thread {self.d.event_tid})") catch "error: wrong thread");
-        } else if (cmd == "step" or cmd == "s") {
-            self.report(t, self.d.step());
-        } else if (cmd == "next" or cmd == "n") {
-            self.report(t, self.d.next_line(t));
-        } else if (cmd == "into" or cmd == "i") {
-            self.report(t, self.d.step_line(t));
-        } else if (cmd == "finish" or cmd == "f") {
-            self.report(t, self.d.step_out(t));
-        } else if (cmd == "bt" or cmd == "where") {
-            self.cmd_bt(t);
-        } else if (cmd == "list") {
-            self.source(t);
-        } else if (cmd == "frame") {
-            const n = fmt.parse_int(usize, arg, 10) catch 128;
-            const frames = self.d.source_stack(t, 128) catch &.{};
-            if (n >= frames.len) {
-                self.putf("error: no such frame (use bt)");
-            } else {
-                self.frame = n;
-                self.show_frame(t, n, frames[n]);
-            }
-        } else if (cmd == "locals" or cmd == "l") {
-            self.cmd_locals(t, "");
-        } else if (cmd == "print" or cmd == "p") {
-            if (arg.len == 0) self.putf("error: print EXPR") else self.cmd_locals(t, arg);
-        } else if (cmd == "threads") {
-            self.cmd_threads(t);
-        } else if (cmd == "thread") {
-            const tid = fmt.parse_int(u32, arg, 10) catch 0;
-            if (self.d.select_thread(tid)) |_| {
-                self.frame = 0;
-                self.putf("ok");
-            } else |_| self.putf("error: no such thread");
-        } else if (cmd == "reg") {
-            self.cmd_reg(t, arg);
-        } else if (cmd == "watch") {
-            self.cmd_watch(t, arg);
-        } else {
-            self.put("error: unknown command '");
-            self.put(cmd);
-            self.putf("' (try help)");
-        }
-        return .{ .text = self.out.items };
+            break :finish_value .{ .text = self.out.items };
+        };
+        arena.deinit();
+        return outcome;
     }
 
     fn cmd_break(self: *Cli, t: mem.Allocator, arg: []const u8) void {
@@ -366,44 +369,48 @@ fn contains(text: []const u8, want: []const u8) bool {
 test "调试器命令行：下断点、运行、局部变量、调用栈、按行单步、条件、退出（Windows、Linux）" {
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
     const a = arena.allocator();
-    const me = (io.process.exe_path(a) catch |err| return err).?;
-    var d = launch(a, me, "debuggee target") catch |err| return err;
-    defer d.deinit();
+    const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).?;
+    var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
     var cli = Cli.init(a, &d);
-    defer cli.deinit();
-    #expect(contains((cli.execute("help") catch |err| return err).text, "break FUNC")) catch |err| return err;
-    #expect(contains((cli.execute("delete 42") catch |err| return err).text, "error:")) catch |err| return err;
-    #expect(contains((cli.execute("ignore 1 abc") catch |err| return err).text, "error:")) catch |err| return err;
-    // 错的命令不结束会话
-    #expect(contains((cli.execute("nonsense") catch |err| return err).text, "unknown command")) catch |err| return err;
-    #expect(contains((cli.execute("break no_such_function_here") catch |err| return err).text, "not found")) catch |err| return err;
-    // 在 debuggee_two 的函数体开头下断点，加条件，运行：停在那里
-    #expect(contains((cli.execute("b debuggee_two") catch |err| return err).text, "breakpoint 1 at 0x")) catch |err| return err;
-    #expect(contains((cli.execute("cond 1 x >= 2") catch |err| return err).text, "ok")) catch |err| return err;
-    const stop = (cli.execute("continue") catch |err| return err).text;
-    #expect(contains(stop, "breakpoint 1, ")) catch |err| return err;
-    #expect(contains(stop, "debuggee_two")) catch |err| return err;
-    #expect(contains(stop, "debugger.bsl:")) catch |err| return err;
-    // 形参、调用栈、线程
-    #expect(contains((cli.execute("locals") catch |err| return err).text, "param x: u32 = 2")) catch |err| return err;
-    #expect(contains((cli.execute("p x") catch |err| return err).text, "param x: u32 = 2")) catch |err| return err;
-    #expect(contains((cli.execute("breaks") catch |err| return err).text, "hits 1")) catch |err| return err;
-    #expect(contains((cli.execute("p (x + 2) * 3") catch |err| return err).text, "i64 = 12")) catch |err| return err;
-    #expect(contains((cli.execute("p x % 2 == 0") catch |err| return err).text, "bool = true")) catch |err| return err;
-    #expect(contains((cli.execute("p x / 0") catch |err| return err).text, "error:")) catch |err| return err;
-    const bt = (cli.execute("bt") catch |err| return err).text;
-    #expect(contains(bt, "#0 ")) catch |err| return err;
-    #expect(contains(bt, "debuggee_two")) catch |err| return err;
-    #expect(contains((cli.execute("threads") catch |err| return err).text, "* ")) catch |err| return err;
-    #expect(contains((cli.execute("reg rip") catch |err| return err).text, "rip = 0x")) catch |err| return err;
-    // 按行单步：还在这个函数里
-    const nx = (cli.execute("next") catch |err| return err).text;
-    #expect(contains(nx, "debugger.bsl:")) catch |err| return err;
-    // 跑到结束
-    _ = cli.execute("delete 1") catch |err| return err;
-    const end = (cli.execute("c") catch |err| return err).text;
-    #expect(contains(end, "exited with code 0")) catch |err| return err;
-    #expect((cli.execute("quit") catch |err| return err).quit) catch |err| return err;
+    const failed_with: ?anyerror = finish_value: {
+        #expect(contains((cli.execute("help") catch |err| break :finish_value err).text, "break FUNC")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("delete 42") catch |err| break :finish_value err).text, "error:")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("ignore 1 abc") catch |err| break :finish_value err).text, "error:")) catch |err| break :finish_value err;
+        // 错的命令不结束会话
+        #expect(contains((cli.execute("nonsense") catch |err| break :finish_value err).text, "unknown command")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("break no_such_function_here") catch |err| break :finish_value err).text, "not found")) catch |err| break :finish_value err;
+        // 在 debuggee_two 的函数体开头下断点，加条件，运行：停在那里
+        #expect(contains((cli.execute("b debuggee_two") catch |err| break :finish_value err).text, "breakpoint 1 at 0x")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("cond 1 x >= 2") catch |err| break :finish_value err).text, "ok")) catch |err| break :finish_value err;
+        const stop = (cli.execute("continue") catch |err| break :finish_value err).text;
+        #expect(contains(stop, "breakpoint 1, ")) catch |err| break :finish_value err;
+        #expect(contains(stop, "debuggee_two")) catch |err| break :finish_value err;
+        #expect(contains(stop, "debugger.bsl:")) catch |err| break :finish_value err;
+        // 形参、调用栈、线程
+        #expect(contains((cli.execute("locals") catch |err| break :finish_value err).text, "param x: u32 = 2")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("p x") catch |err| break :finish_value err).text, "param x: u32 = 2")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("breaks") catch |err| break :finish_value err).text, "hits 1")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("p (x + 2) * 3") catch |err| break :finish_value err).text, "i64 = 12")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("p x % 2 == 0") catch |err| break :finish_value err).text, "bool = true")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("p x / 0") catch |err| break :finish_value err).text, "error:")) catch |err| break :finish_value err;
+        const bt = (cli.execute("bt") catch |err| break :finish_value err).text;
+        #expect(contains(bt, "#0 ")) catch |err| break :finish_value err;
+        #expect(contains(bt, "debuggee_two")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("threads") catch |err| break :finish_value err).text, "* ")) catch |err| break :finish_value err;
+        #expect(contains((cli.execute("reg rip") catch |err| break :finish_value err).text, "rip = 0x")) catch |err| break :finish_value err;
+        // 按行单步：还在这个函数里
+        const nx = (cli.execute("next") catch |err| break :finish_value err).text;
+        #expect(contains(nx, "debugger.bsl:")) catch |err| break :finish_value err;
+        // 跑到结束
+        _ = cli.execute("delete 1") catch |err| break :finish_value err;
+        const end = (cli.execute("c") catch |err| break :finish_value err).text;
+        #expect(contains(end, "exited with code 0")) catch |err| break :finish_value err;
+        #expect((cli.execute("quit") catch |err| break :finish_value err).quit) catch |err| break :finish_value err;
+        break :finish_value null;
+    };
+    cli.deinit();
+    d.deinit();
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

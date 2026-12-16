@@ -25,21 +25,22 @@ pub fn fallback(e: *Emitter, src: *hir.Function, reason: []const u8) void {
 
 pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var arena = mem.Arena.init(e.a);
-    defer arena.deinit();
     const a = arena.allocator();
     const f = lower.lower(a, src, e.w.types) catch |err| {
         fallback(e, src, #error_name(err));
+        arena.deinit();
         return false;
     };
     const order = verify.verify(&f) catch |err| {
         e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}: {#error_name(err)}").!);
+        arena.deinit();
         return true;
     };
     var w = io.ListWriter{ .list = e.opts.bir.?, .a = e.a };
     print.dump(w.writer(), &f);
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len).!, .values = mem.alloc(a, Val, f.values.items.len).! };
     const func_scope = if (e.dbg) |d| d.scope else null;
-    defer if (e.dbg) |d| d.scope = func_scope;
+    const release: Fn() void = || { if (e.dbg) |d| d.scope = func_scope; };
     if (func_scope) |root| {
         out.scopes = mem.alloc(a, *llvm.Metadata, f.scopes.items.len + 1).!;
         out.scopes[0] = root;
@@ -67,6 +68,8 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         }
     }
     for (order) |bb| out.block(bb);
+    release();
+    arena.deinit();
     return true;
 }
 

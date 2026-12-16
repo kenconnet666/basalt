@@ -151,8 +151,8 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
             const src = place(e, x);
             if (hir.is_volatile(x)) { // 读经 *volatile 的结构体、数组：volatile 的 memcpy
                 e.vol = true;
-                defer e.vol = false;
                 e.copy(dst, src, x.ty);
+                e.vol = false;
             } else {
                 e.store(dst, x.ty, .{ .a = src });
             }
@@ -382,7 +382,6 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             return optional_value(e, value(e, o.opt), o.checked, x.span);
         },
         .error_const => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
-        .current_error => return .{ .a = e.cur_err },
         .err_wrap_ok => |v| {
             const u = x.ty.data.error_union;
             if (u.payload.data == .void_) return .{ .a = e.api.const_int(e.int_t(16), 0, 0) };
@@ -535,13 +534,9 @@ pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
     const other = e.new_block("enum.name.other");
     const sw = e.api.build_switch(e.b, v, other, et.members.items.len as u32);
     var ptrs: List(?*llvm.Value) = .{};
-    defer ptrs.deinit(e.a);
     var lens: List(?*llvm.Value) = .{};
-    defer lens.deinit(e.a);
     var from: List(?*llvm.BasicBlock) = .{};
-    defer from.deinit(e.a);
     var seen: List(i128) = .{};
-    defer seen.deinit(e.a);
     for (et.members.items) |m| {
         if (seen.items.contains(m.value)) continue;
         seen.push(e.a, m.value).!;
@@ -559,7 +554,12 @@ pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
     from.push(e.a, other).!;
     e.br(end);
     e.at_end(end);
-    return .{ .a = e.phi(e.ptr_t(), ptrs.items, from.items), .b = e.phi(e.usize_t(), lens.items, from.items) };
+    const exit_value: Val = .{ .a = e.phi(e.ptr_t(), ptrs.items, from.items), .b = e.phi(e.usize_t(), lens.items, from.items) };
+    seen.deinit(e.a);
+    from.deinit(e.a);
+    lens.deinit(e.a);
+    ptrs.deinit(e.a);
+    return exit_value;
 }
 
 // 接口值：（指针, 函数表）。函数表 linkonce_odr：哪个模块转换就在哪个模块里放一份，链接时只留一份
@@ -659,7 +659,6 @@ fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
 // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
 fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, ret_type: *Type, call_args: []*hir.Expr, leading: ?*llvm.Value, dst: ?*llvm.Value) Val {
     var args: List(?*llvm.Value) = .{};
-    defer args.deinit(e.a);
     var sret: ?*llvm.Value = null;
     if (has_sret) {
         sret = dst orelse e.new_slot(ret_type, "ret");
@@ -682,7 +681,9 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
             .none => _ = emit(e, a),
         }
     }
-    return call_ready(e, fty, callee, ret_type, args.items, sret, dst);
+    const exit_value: Val = call_ready(e, fty, callee, ret_type, args.items, sret, dst);
+    args.deinit(e.a);
+    return exit_value;
 }
 
 // 实参已排好，按 Basalt 的调用约定生成调用和返回值。
@@ -1038,9 +1039,7 @@ fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
     });
     var name: []const u8 = "bs_expect";
     var ps: List(?*llvm.Type) = .{};
-    defer ps.deinit(e.a);
     var vs: List(?*llvm.Value) = .{};
-    defer vs.deinit(e.a);
     ps.append_slice(e.a, &.{ t1, t16, p }).!;
     vs.append_slice(e.a, &.{ ok, code, text }).!;
     switch (ex.kind) {
@@ -1096,7 +1095,10 @@ fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
     }
     api.add_attribute_at_index(f.func, 0, e.enum_attr("zeroext"));
     api.add_call_site_attribute(ci, 0, e.enum_attr("zeroext"));
-    return ci;
+    const exit_value = ci;
+    vs.deinit(e.a);
+    ps.deinit(e.a);
+    return exit_value;
 }
 
 // ---------------------------------------------------------------- #hash

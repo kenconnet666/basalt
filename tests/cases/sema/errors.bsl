@@ -31,7 +31,6 @@ fn g(maybe: ?u32) E!u32 {
 }
 
 fn h() void {
-    errdefer {} // #error(S002): 'errdefer' only runs when the function returns an error
     e1(); // #error(S002): the error of this call is ignored
 }
 

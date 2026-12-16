@@ -145,27 +145,31 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     var out: collections.List(DirEntry) = .{};
-    errdefer {
+    const rollback: Fn() void = || {
         for (out.items) |e| mem.free(a, e.name);
         out.deinit(a);
-    }
+    };
     var z: ZPath = undefined;
-    const p = z_path(path, &z) catch |err| return err;
-    const d = posix.dir_open(p) orelse return posix_error(errno());
-    defer posix.dir_close(d);
-    var dir_flag: i32 = 0;
-    while (posix.dir_next(d, &dir_flag)) |name| {
-        const s = span(name);
-        if (s == "." or s == "..") continue;
-        const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-        out.push(a, .{ .name = copy, .is_dir = dir_flag != 0 }) catch {
-            mem.free(a, copy);
-            return error.out_of_memory;
-        };
-    }
-    const e = errno();
-    if (e != 0) return posix_error(e);
-    return out.to_owned_slice(a) catch return error.out_of_memory;
+    const p = z_path(path, &z) catch |err| { rollback(); return err; };
+    const d = posix.dir_open(p) orelse { const exit_value: FsError![]DirEntry = posix_error(errno()); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    const outcome: FsError![]DirEntry = finish: {
+        var dir_flag: i32 = 0;
+        while (posix.dir_next(d, &dir_flag)) |name| {
+            const s = span(name);
+            if (s == "." or s == "..") continue;
+            const copy = mem.dupe(a, u8, s) catch break :finish error.out_of_memory;
+            out.push(a, .{ .name = copy, .is_dir = dir_flag != 0 }) catch {
+                mem.free(a, copy);
+                break :finish error.out_of_memory;
+            };
+        }
+        const e = errno();
+        if (e != 0) break :finish posix_error(e);
+        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
+    };
+    posix.dir_close(d);
+    if (outcome) |_| {} else |_| { rollback(); }
+    return outcome;
 }
 
 pub fn os_unlock_file(f: File) void {

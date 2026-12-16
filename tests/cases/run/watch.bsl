@@ -63,28 +63,32 @@ fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) anyerror!void {
     clean(fs, dir);
     fs.make_dir(dir) catch {};
     var w = io.Watcher.init(fs, a, dir, .{ .recursive = true }) catch |err| return err;
-    defer w.deinit(fs);
-    var seen: Seen = .{};
-    var g = io.Group.init(fs, a);
-    g.spawn(writer, .{ fs, dir, &seen }) catch |err| return err;
-    while (true) {
-        const c = w.next(fs) catch |err| return err;
-        if (c.kind == .created and c.path == "done.txt") break;
-        if (c.kind == .created and c.path == "a.txt") seen.created_a = true;
-        if (c.kind == .modified and (c.path == "a.txt" or c.path == "b.txt")) seen.modified = true;
-        if (c.kind == .renamed_from and c.path == "a.txt") seen.renamed_from_a = true;
-        if (c.kind == .renamed_to and c.path == "b.txt") seen.renamed_to_b = true;
-        if (c.kind == .created and c.path == "sub") {
-            seen.created_sub = true;
-            seen.sub_ready.set(fs);
+    const failed_with: ?anyerror = finish: {
+        var seen: Seen = .{};
+        var g = io.Group.init(fs, a);
+        g.spawn(writer, .{ fs, dir, &seen }) catch |err| break :finish err;
+        while (true) {
+            const c = w.next(fs) catch |err| break :finish err;
+            if (c.kind == .created and c.path == "done.txt") break;
+            if (c.kind == .created and c.path == "a.txt") seen.created_a = true;
+            if (c.kind == .modified and (c.path == "a.txt" or c.path == "b.txt")) seen.modified = true;
+            if (c.kind == .renamed_from and c.path == "a.txt") seen.renamed_from_a = true;
+            if (c.kind == .renamed_to and c.path == "b.txt") seen.renamed_to_b = true;
+            if (c.kind == .created and c.path == "sub") {
+                seen.created_sub = true;
+                seen.sub_ready.set(fs);
+            }
+            if (c.kind == .created and c.path == "sub/c.txt") seen.created_c = true;
+            if (c.kind == .deleted and c.path == "b.txt") seen.deleted_b = true;
         }
-        if (c.kind == .created and c.path == "sub/c.txt") seen.created_c = true;
-        if (c.kind == .deleted and c.path == "b.txt") seen.deleted_b = true;
-    }
-    g.wait();
-    #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b) catch |err| return err;
-    #expect(seen.created_sub and seen.created_c and seen.deleted_b) catch |err| return err;
-    clean(fs, dir);
+        g.wait();
+        #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b) catch |err| break :finish err;
+        #expect(seen.created_sub and seen.created_c and seen.deleted_b) catch |err| break :finish err;
+        clean(fs, dir);
+        break :finish null;
+    };
+    w.deinit(fs);
+    if (failed_with) |failure| return failure;
 }
 
 test "阻塞版" {
@@ -100,8 +104,8 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 test "事件版" {
     const a = testing.allocator();
     var ev = io.Evented.init(a, .{}) catch |err| return err;
-    defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    #expect(!failed) catch |err| return err;
+    #expect(!failed) catch |err| { ev.deinit(); return err; };
+    ev.deinit();
 }

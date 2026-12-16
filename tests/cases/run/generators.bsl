@@ -1,5 +1,5 @@
 // 生成器（syntax.md 第 19.1 节）：async fn 返回 co.Gen(T)、体里 yield；调用不跑体，next() 跑到下一个 yield；
-// 直接接 for（循环结束时放掉帧）；提前 break / deinit 挂起着的生成器跑它登记的 defer；return; 结束；结构体也能 yield
+// 直接接 for（循环结束时放掉帧）；提前 break / deinit 挂起着的生成器跑它登记的 关闭回调；return; 结束；结构体也能 yield
 // #output: count 0 1 2 3 4 sum 10
 // #output: manual 3 2 1 null null
 // #output: fib 0 1 1 2 3 5 8 13 21 34
@@ -33,7 +33,7 @@ async fn fib() co.Gen(u64) {
 var cleanups: u32 = 0;
 
 async fn guarded() co.Gen(u32) {
-    defer cleanups += 1;
+    #coro_on_close(|| { cleanups += 1; });
     var i: u32 = 1;
     while (true) : (i += 1) {
         if (i > 100) return;
@@ -83,7 +83,6 @@ pub fn main() void {
     io.println($" sum {sum}");
 
     var g = down(3);
-    defer g.deinit();
     io.print("manual");
     for (0..5) |_| {
         if (g.next()) |v| io.print($" {v}") else io.print(" null");
@@ -115,8 +114,9 @@ pub fn main() void {
     io.println($"total {total()}");
 
     var w = make_walk(); // 参数的临时变量在 make_walk 里，已经没了
-    defer w.deinit();
     io.print("walk");
     while (w.next()) |x| io.print($" {x}");
     io.println("");
+    w.deinit();
+    g.deinit();
 }

@@ -138,127 +138,144 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn collect(self: Self, a: mem.Allocator) mem.Error!List(T) {
         var s = self;
-        defer s.deinit();
         var out: List(T) = .{};
-        errdefer out.deinit(a);
-        while (s.next()) |x| (out.push(a, x) catch |err| return err);
-        return out;
+        const outcome: mem.Error!List(T) = finish: {
+            while (s.next()) |x| (out.push(a, x) catch |err| break :finish err);
+            break :finish out;
+        };
+        if (outcome) |_| {} else |_| { out.deinit(a); }
+        s.deinit();
+        return outcome;
     }
 
     // 有几个
     @releases
     pub fn count(self: Self) usize {
         var s = self;
-        defer s.deinit();
         var n: usize = 0;
         _ = drive(&s.inner, |_| {
             n += 1;
             return true;
         });
-        return n;
+        const exit_value = n;
+        s.deinit();
+        return exit_value;
     }
 
     // 从 init 开始，acc = f(acc, x) 一路折下来
     @releases
     pub fn fold(self: Self, init: $A, f: Fn(A, T) A) A {
         var s = self;
-        defer s.deinit();
         var acc = init;
         _ = drive(&s.inner, |x| {
             acc = f(acc, x);
             return true;
         });
-        return acc;
+        const exit_value = acc;
+        s.deinit();
+        return exit_value;
     }
 
     // 加起来（T 要能 +；空的是 0）
     @releases
     pub fn sum(self: Self) T {
         var s = self;
-        defer s.deinit();
         var acc = #zero(T);
         _ = drive(&s.inner, |x| {
             acc = acc + x;
             return true;
         });
-        return acc;
+        const exit_value = acc;
+        s.deinit();
+        return exit_value;
     }
 
     // 有一个 f 说是就是 true（找到就停）
     @releases
     pub fn any(self: Self, f: Fn(T) bool) bool {
         var s = self;
-        defer s.deinit();
-        return !drive(&s.inner, |x| !f(x));
+        const exit_value: bool = !drive(&s.inner, |x| !f(x));
+        s.deinit();
+        return exit_value;
     }
 
     // 全都 f 说是才是 true（空的是 true；碰到不是的就停）
     @releases
     pub fn all(self: Self, f: Fn(T) bool) bool {
         var s = self;
-        defer s.deinit();
-        return drive(&s.inner, f);
+        const exit_value: bool = drive(&s.inner, f);
+        s.deinit();
+        return exit_value;
     }
 
     // 第一个 f 说是的
     @releases
     pub fn find(self: Self, f: Fn(T) bool) ?T {
         var s = self;
-        defer s.deinit();
         var out: ?T = null;
         _ = drive(&s.inner, |x| {
             if (!f(x)) return true;
             out = x;
             return false;
         });
-        return out;
+        const exit_value = out;
+        s.deinit();
+        return exit_value;
     }
 
     // 第一个
     @releases
     pub fn first(self: Self) ?T {
         var s = self;
-        defer s.deinit();
-        return s.next();
+        const exit_value: ?T = s.next();
+        s.deinit();
+        return exit_value;
     }
 
     // 最后一个
     @releases
     pub fn last(self: Self) ?T {
         var s = self;
-        defer s.deinit();
         var out: ?T = null;
         _ = drive(&s.inner, |x| {
             out = x;
             return true;
         });
-        return out;
+        const exit_value = out;
+        s.deinit();
+        return exit_value;
     }
 
     // 最小的（用 <；一样小的给第一个）
     @releases
     pub fn min(self: Self) ?T {
         var s = self;
-        defer s.deinit();
-        var out = s.next() orelse return null;
-        _ = drive(&s.inner, |x| {
-            if (x < out) out = x;
-            return true;
-        });
-        return out;
+        const outcome: ?T = finish: {
+            var out = s.next() orelse break :finish null;
+            _ = drive(&s.inner, |x| {
+                if (x < out) out = x;
+                return true;
+            });
+            break :finish out;
+        };
+        s.deinit();
+        return outcome;
     }
 
     // 最大的（用 <；一样大的给第一个）
     @releases
     pub fn max(self: Self) ?T {
         var s = self;
-        defer s.deinit();
-        var out = s.next() orelse return null;
-        _ = drive(&s.inner, |x| {
-            if (out < x) out = x;
-            return true;
-        });
-        return out;
+        const outcome: ?T = finish: {
+            var out = s.next() orelse break :finish null;
+            _ = drive(&s.inner, |x| {
+                if (out < x) out = x;
+                return true;
+            });
+            break :finish out;
+        };
+        s.deinit();
+        return outcome;
     }
 };
 
@@ -481,8 +498,9 @@ pub const Enumerate(I: type) = struct {
 
     pub fn next(self: *Self) ?Indexed(Item(I)) {
         const x = self.src.next() orelse return null;
-        defer self.i += 1;
-        return .{ .index = self.i, .value = x };
+        const exit_value: ?Indexed(Item(I)) = .{ .index = self.i, .value = x };
+        self.i += 1;
+        return exit_value;
     }
 
     pub fn each(self: *Self, f: Fn(Indexed(Item(I))) bool) bool {

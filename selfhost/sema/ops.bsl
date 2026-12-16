@@ -84,31 +84,34 @@ fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*
 fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
     const list = c.ops.get_ptr(name) orelse return null;
     var cands: List(OpCand) = .{};
-    defer cands.deinit(b.al());
-    for (list.items) |i| gather_ops(c.w, c, i, null, &cands, 0);
-    var best: ?OpCand = null;
-    var best_score: usize = 0;
-    for (cands.items) |cd| { // 普通的：一模一样的实参多的先
-        const s = cd.sym;
-        if (s.generic) continue;
-        resolve(c, s);
-        const sc = match_score(b, s.func orelse continue, args) orelse continue;
-        if (best == null or sc > best_score) {
-            best = cd;
-            best_score = sc;
+    const outcome: ?*hir.Function = finish: {
+        for (list.items) |i| gather_ops(c.w, c, i, null, &cands, 0);
+        var best: ?OpCand = null;
+        var best_score: usize = 0;
+        for (cands.items) |cd| { // 普通的：一模一样的实参多的先
+            const s = cd.sym;
+            if (s.generic) continue;
+            resolve(c, s);
+            const sc = match_score(b, s.func orelse continue, args) orelse continue;
+            if (best == null or sc > best_score) {
+                best = cd;
+                best_score = sc;
+            }
         }
-    }
-    if (best) |cd| {
-        if (cd.via) |v| v.used = true;
-        return cd.sym.func;
-    }
-    for (cands.items) |cd| { // 再找泛型的
-        if (!cd.sym.generic or !generic_fits(b, cd.sym, args)) continue;
-        const f = instantiate(b, cd.sym, args, at) orelse continue;
-        if (cd.via) |v| v.used = true;
-        return f;
-    }
-    return null;
+        if (best) |cd| {
+            if (cd.via) |v| v.used = true;
+            break :finish cd.sym.func;
+        }
+        for (cands.items) |cd| { // 再找泛型的
+            if (!cd.sym.generic or !generic_fits(b, cd.sym, args)) continue;
+            const f = instantiate(b, cd.sym, args, at) orelse continue;
+            if (cd.via) |v| v.used = true;
+            break :finish f;
+        }
+        break :finish null;
+    };
+    cands.deinit(b.al());
+    return outcome;
 }
 
 const OpCand = struct { sym: *Symbol, via: ?*Symbol };
@@ -136,28 +139,31 @@ fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
     if (f.params.len != args.len) return false;
     const a = b.al();
     var vars: List([]const u8) = .{};
-    defer vars.deinit(a);
-    for (f.params) |p| {
-        if (compile_time_param(p)) return false; // 编译期的参数没法从运算符的两边得到
-        infer_vars(p.ty, &vars, a);
-    }
-    const env = mem.create(a, hir.Env).!;
-    env.* = .{};
-    for (f.params, 0..) |p, i| infer(b, p.ty, args[i].ty, env, vars.items);
-    for (vars.items) |v| {
-        if (!env.contains(v)) return false;
-    }
-    const tpl = Ctx{ .c = &w.mods[s.owner], .env };
-    const m = w.mark();
-    var ok = true;
-    for (f.params, 0..) |p, i| {
-        if (!ok) break;
-        const pt = resolve_type(tpl, p.ty);
-        ok = !is_err(pt) and (pt == args[i].ty or ptr_to(pt, args[i].ty) or converts(b, args[i], pt));
-    }
-    ok = ok and w.errors == m.errors;
-    w.rewind(m);
-    return ok;
+    const outcome: bool = finish: {
+        for (f.params) |p| {
+            if (compile_time_param(p)) break :finish false; // 编译期的参数没法从运算符的两边得到
+            infer_vars(p.ty, &vars, a);
+        }
+        const env = mem.create(a, hir.Env).!;
+        env.* = .{};
+        for (f.params, 0..) |p, i| infer(b, p.ty, args[i].ty, env, vars.items);
+        for (vars.items) |v| {
+            if (!env.contains(v)) break :finish false;
+        }
+        const tpl = Ctx{ .c = &w.mods[s.owner], .env };
+        const m = w.mark();
+        var ok = true;
+        for (f.params, 0..) |p, i| {
+            if (!ok) break;
+            const pt = resolve_type(tpl, p.ty);
+            ok = !is_err(pt) and (pt == args[i].ty or ptr_to(pt, args[i].ty) or converts(b, args[i], pt));
+        }
+        ok = ok and w.errors == m.errors;
+        w.rewind(m);
+        break :finish ok;
+    };
+    vars.deinit(a);
+    return outcome;
 }
 
 // 挑中的泛型候选按实参展开（同调泛型函数：签名、体里的错照常报，指到这里）
@@ -328,25 +334,28 @@ pub fn op_unary(b: *Body, name: []const u8, t: *Type, e: *hir.Expr, span: ast.Sp
 // a[i] / g[x, y]：operator[]，返回指针时解一层（能赋值、取地址）
 pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     var args: List(*hir.Expr) = .{};
-    defer args.deinit(b.al());
-    args.push(b.al(), base).!;
-    const nargs = 2 + ix.more.len;
-    args.push(b.al(), op_operand(b, ix.index, t, "operator[]", nargs, 1)).!;
-    for (ix.more, 0..) |m, i| args.push(b.al(), op_operand(b, m, t, "operator[]", nargs, i + 2)).!;
-    for (args.items) |x| {
-        if (is_err(x.ty)) return error_expr(b, n.span);
-    }
-    const f = pick_op(b, t, "operator[]", args.items) orelse {
-        if (t.named().?.ops.contains("operator[]")) {
-            rep(b, "S012", n.span, $"{t.named().?.display} has no 'operator[]' taking these indices");
-        } else {
-            rep(b, "S002", n.span, $"can't index {t.named().?.display} (only arrays, slices, [*]T and types with 'operator[]')");
+    const outcome: *hir.Expr = finish: {
+        args.push(b.al(), base).!;
+        const nargs = 2 + ix.more.len;
+        args.push(b.al(), op_operand(b, ix.index, t, "operator[]", nargs, 1)).!;
+        for (ix.more, 0..) |m, i| args.push(b.al(), op_operand(b, m, t, "operator[]", nargs, i + 2)).!;
+        for (args.items) |x| {
+            if (is_err(x.ty)) break :finish error_expr(b, n.span);
         }
-        return error_expr(b, n.span);
+        const f = pick_op(b, t, "operator[]", args.items) orelse {
+            if (t.named().?.ops.contains("operator[]")) {
+                rep(b, "S012", n.span, $"{t.named().?.display} has no 'operator[]' taking these indices");
+            } else {
+                rep(b, "S002", n.span, $"can't index {t.named().?.display} (only arrays, slices, [*]T and types with 'operator[]')");
+            }
+            break :finish error_expr(b, n.span);
+        };
+        const r = call_op(b, f, args.items, n.span);
+        if (r.ty.data == .pointer and !r.ty.data.pointer.many) break :finish mk(b, r.ty.data.pointer.elem, n.span, .{ .deref = r });
+        break :finish r;
     };
-    const r = call_op(b, f, args.items, n.span);
-    if (r.ty.data == .pointer and !r.ty.data.pointer.many) return mk(b, r.ty.data.pointer.elem, n.span, .{ .deref = r });
-    return r;
+    args.deinit(b.al());
+    return outcome;
 }
 
 // a[lo..hi] / a[lo..]：operator[..]，缺的上界是 a.len()

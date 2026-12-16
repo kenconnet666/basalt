@@ -163,7 +163,6 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const api = e.api;
     const ft = f.ty.?.data.function;
     var sig: List(?*Md) = .{};
-    defer sig.deinit(e.a);
     sig.push(e.a, if (e.cat(ft.ret) == .none) null else di_type(e, ft.ret)).!;
     for (ft.params) |p| sig.push(e.a, di_type(e, p)).!;
     const df = file(e, f.unit);
@@ -176,6 +175,7 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     d.inlined_at = null;
     d.unit = f.unit;
     d.stack.clear();
+    sig.deinit(e.a);
 }
 
 pub fn end_function(e: *Emitter) void {
@@ -283,8 +283,6 @@ fn save_frame(e: *Emitter, frame: *llvm.Value) *llvm.Value {
 // 一份帧指针，所有跨挂起点的变量共用它。优化档直接描述参数地址，不为调试增加栈槽。
 pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value, u64), dispatch: *llvm.Value, state_offset: u64) void {
     const d = e.dbg orelse return;
-    defer d.pending.clear();
-    defer d.states.clear();
     const api = e.api;
     var saved: ?*llvm.Value = null;
     if (d.states.items.len != 0) {
@@ -318,6 +316,8 @@ pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value,
         }
         _ = api.di_builder_insert_declare_record_before(d.di, slot, item.variable, loc, item.loc, before);
     }
+    d.states.clear();
+    d.pending.clear();
 }
 
 // lambda 抓到的外层变量在调试器里按原名看（同 C++ 版的 captured_vars）：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，
@@ -499,13 +499,13 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         .error_set => |es| {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字
             var els: List(?*Md) = .{};
-            defer els.deinit(e.a);
             for (e.error_list[1..], 1..) |en, code| { // 按编号的顺序（哈希表的顺序每次跑不一样，目标文件按内容缓存要每次一样）
                 if (!es.any and !es.has(en)) continue;
                 const n = fmt.alloc_print(e.names.allocator(), $"error.{en}").!;
                 els.push(e.a, api.di_builder_create_enumerator(d.di, n.ptr, n.len, code as i64, 1)).!;
             }
             md = api.di_builder_create_enumeration_type(d.di, f0, name.ptr, name.len, f0, 0, 16, 16, els.items.ptr, els.items.len as u32, basic(e, "u16", 16, dw_ate_unsigned));
+            els.deinit(e.a);
         },
         .error_union => |u| {
             if (u.payload.data == .void_) {
@@ -528,12 +528,12 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         },
         .enum_ => |et| {
             var els: List(?*Md) = .{};
-            defer els.deinit(e.a);
             const tag = et.tag.?.data.int;
             for (et.members.items) |m| els.push(e.a, api.di_builder_create_enumerator(d.di, m.name.ptr, m.name.len, #trunc(i64, m.value), if (tag.is_signed) 0 else 1)).!;
             const span = named_span(et.named);
             const f = file(e, span.unit);
             md = api.di_builder_create_enumeration_type(d.di, f, et.named.name.ptr, et.named.name.len, f, e.line(span), e.size_of(t) * 8, e.align_of(t) * 8, els.items.ptr, els.items.len as u32, di_type(e, et.tag.?));
+            els.deinit(e.a);
         },
         .union_ => md = union_md(e, t),
         .interface_, .closure => {
@@ -578,35 +578,38 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
     const f = file(e, span.unit);
     const ln = e.line(span);
     var els: List(?*Md) = .{};
-    defer els.deinit(e.a);
-    if (st.backing) |bt| { // packed struct：位域（同 C 的位域记录，调试器里按字段看）
-        for (st.fields.items, 0..) |fd, i| {
-            const n: u64 = switch (fd.ty.data) {
-                .bool_ => 1,
-                .int => |it| it.bits,
-                .enum_ => |et| et.tag.?.data.int.bits,
-                .struct_ => |ps| if (ps.backing) |pb| pb.data.int.bits else e.size_of(fd.ty) * 8,
-                else => e.size_of(fd.ty) * 8,
-            };
-            const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
-            els.push(e.a, api.di_builder_create_bit_field_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), n, st.bit_offset.items[i], 0, 0, di_type(e, fd.ty))).!;
+    const outcome: *Md = finish_value: {
+        if (st.backing) |bt| { // packed struct：位域（同 C 的位域记录，调试器里按字段看）
+            for (st.fields.items, 0..) |fd, i| {
+                const n: u64 = switch (fd.ty.data) {
+                    .bool_ => 1,
+                    .int => |it| it.bits,
+                    .enum_ => |et| et.tag.?.data.int.bits,
+                    .struct_ => |ps| if (ps.backing) |pb| pb.data.int.bits else e.size_of(fd.ty) * 8,
+                    else => e.size_of(fd.ty) * 8,
+                };
+                const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
+                els.push(e.a, api.di_builder_create_bit_field_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), n, st.bit_offset.items[i], 0, 0, di_type(e, fd.ty))).!;
+            }
+            _ = bt;
+            break :finish_value struct_md(e, st.named.name, span.unit, ln, t, els.items);
         }
-        _ = bt;
-        return struct_md(e, st.named.name, span.unit, ln, t, els.items);
-    }
-    // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
-    const name = st.named.name;
-    const fwd = api.di_builder_create_replaceable_composite_type(d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0);
-    d.types.put(e.a, t, fwd).!;
-    const lt = e.struct_type(t);
-    for (st.fields.items, 0..) |fd, i| {
-        const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
-        const off = api.offset_of_element(e.dl, lt, e.field_slot(t, i)) * 8;
-        els.push(e.a, api.di_builder_create_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0, di_type(e, fd.ty))).!;
-    }
-    const md = struct_md(e, name, span.unit, ln, t, els.items);
-    api.metadata_replace_all_uses_with(fwd, md);
-    return md;
+        // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
+        const name = st.named.name;
+        const fwd = api.di_builder_create_replaceable_composite_type(d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0);
+        d.types.put(e.a, t, fwd).!;
+        const lt = e.struct_type(t);
+        for (st.fields.items, 0..) |fd, i| {
+            const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
+            const off = api.offset_of_element(e.dl, lt, e.field_slot(t, i)) * 8;
+            els.push(e.a, api.di_builder_create_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0, di_type(e, fd.ty))).!;
+        }
+        const md = struct_md(e, name, span.unit, ln, t, els.items);
+        api.metadata_replace_all_uses_with(fwd, md);
+        break :finish_value md;
+    };
+    els.deinit(e.a);
+    return outcome;
 }
 
 // { tag: 标签枚举, payload: 各个变体的 union }（CodeView 没有 DWARF 的 variant part，两个平台都用普通的 union）
@@ -622,7 +625,6 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     d.types.put(e.a, t, fwd).!;
     const lt = e.union_type(t);
     var vars: List(?*Md) = .{};
-    defer vars.deinit(e.a);
     var bits: u64 = 0;
     var align: u64 = 8;
     for (ut.variants.items) |v| {
@@ -634,7 +636,6 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     }
     const tag = ut.tag.?;
     var els: List(?*Md) = .{};
-    defer els.deinit(e.a);
     els.push(e.a, api.di_builder_create_member_type(d.di, f, "tag", 3, f, ln, e.size_of(tag) * 8, e.align_of(tag) * 8, 0, 0, di_type(e, tag))).!;
     if (vars.items.len != 0) {
         const pn = fmt.alloc_print(e.names.allocator(), $"{name}.payload").!;
@@ -643,5 +644,8 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     }
     const md = struct_md(e, name, span.unit, ln, t, els.items);
     api.metadata_replace_all_uses_with(fwd, md);
-    return md;
+    const exit_value = md;
+    els.deinit(e.a);
+    vars.deinit(e.a);
+    return exit_value;
 }

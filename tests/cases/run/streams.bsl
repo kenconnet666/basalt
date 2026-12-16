@@ -1,5 +1,5 @@
 // 异步序列（co.Stream(T)，syntax.md 第 19.1 节）：async fn 里既 await 又 yield；for await 在任务 / 流里接（yield 时对称转移回来）；
-// break 提前结束时流的帧放掉、它的 defer 照跑；流里 for await 别的流；不在 async fn 里用 next() / for 一个个拿
+// break 提前结束时流的帧放掉、它的 关闭回调 照跑；流里 for await 别的流；不在 async fn 里用 next() / for 一个个拿
 // #output: sum: 1 11 21 [done] = 33
 // #output: break: 1 11 21 [done] = 33
 // #output: nested: 2 22 [done] = 24
@@ -12,7 +12,7 @@ async fn value(x: u32) co.Task(u32) {
 }
 
 async fn numbers(n: u32) co.Stream(u32) {
-    defer io.print(" [done]");
+    #coro_on_close(|| { io.print(" [done]"); });
     for (0..n) |i| {
         const v = await value(i as u32);
         yield v + 1;

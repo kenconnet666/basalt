@@ -31,9 +31,7 @@ fn lookup(a: mem.Allocator, pc: usize) List(Frame) {
 export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
     if (max == 0) return 0;
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
     var found = lookup(arena.allocator(), pc);
-    defer found.deinit(arena.allocator());
     const frames = found.items;
     const n = #min(frames.len, max as usize);
     for (frames[0..n], 0..) |f, i| {
@@ -47,23 +45,29 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
         }
         dst.line = f.line as i32;
     }
-    return n as u32;
+    const exit_value: u32 = n as u32;
+    found.deinit(arena.allocator());
+    arena.deinit();
+    return exit_value;
 }
 
 // 旧的按层查询入口保留原始路径和总层数。idx 超过末尾时取最外层。
 export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32) u32 {
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
     var found = lookup(arena.allocator(), pc);
-    defer found.deinit(arena.allocator());
-    const frames = found.items;
-    if (frames.len == 0) return 0;
-    const n = frames.len as u32;
-    const f = frames[#min(idx, n - 1)];
-    put(func, func_cap, f.func);
-    put(file, file_cap, f.file);
-    line.* = f.line as i32;
-    return n;
+    const outcome: u32 = finish: {
+        const frames = found.items;
+        if (frames.len == 0) break :finish 0;
+        const n = frames.len as u32;
+        const f = frames[#min(idx, n - 1)];
+        put(func, func_cap, f.func);
+        put(file, file_cap, f.file);
+        line.* = f.line as i32;
+        break :finish n;
+    };
+    found.deinit(arena.allocator());
+    arena.deinit();
+    return outcome;
 }
 
 // Windows x64：从 CONTEXT 展开调用栈（pcs 里放每一帧的指令地址，返回帧数，0 是不能展开）；别的目标上返回 0，运行时用自己的

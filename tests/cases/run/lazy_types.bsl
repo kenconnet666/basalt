@@ -31,11 +31,9 @@ const Expr = struct {
 pub fn main() void {
     const a = mem.c_allocator();
     var root = Scope{};
-    defer root.vars.deinit(a);
-    defer root.nodes.deinit(a);
     var e = Expr{ .env = &root.vars, .scope = &root, .n = 7 };
-    root.vars.put(a, "x", Value{ .int = 3 }) catch return;
-    root.nodes.push(a, Node{ .v = .{ .expr = &e } }) catch return;
+    root.vars.put(a, "x", Value{ .int = 3 }) catch { root.nodes.deinit(a); root.vars.deinit(a); return; };
+    root.nodes.push(a, Node{ .v = .{ .expr = &e } }) catch { root.nodes.deinit(a); root.vars.deinit(a); return; };
     const v = root.nodes.items[0].v;
     switch (v) {
         .expr => |x| {
@@ -46,7 +44,9 @@ pub fn main() void {
     }
     io.print($" | scope {root.nodes.items.len}");
     const name: []const u8 = "x";
-    const xs = mem.dupe(a, []const u8, &.{ name, "y" }) catch return;
-    defer mem.free(a, xs);
+    const xs = mem.dupe(a, []const u8, &.{ name, "y" }) catch { root.nodes.deinit(a); root.vars.deinit(a); return; };
     io.println($" | dupe {xs.len} {xs[0]} {xs[1]}");
+    mem.free(a, xs);
+    root.nodes.deinit(a);
+    root.vars.deinit(a);
 }

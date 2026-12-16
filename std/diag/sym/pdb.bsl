@@ -51,32 +51,33 @@ pub const Msf = struct {
         const ndir = dir_bytes.div_ceil(bs);
         // 目录自己也散在几个块里，块号写在块表那一块里
         const dir = mem.alloc(a, u8, ndir * bs) catch return error.out_of_memory;
-        defer mem.free(a, dir);
         for (0..ndir) |i| {
-            const blk = (u32_at(data, map_block * bs + i * 4) catch |err| return err) as usize;
-            if ((blk + 1) * bs > data.len) return error.bad_pdb;
+            const blk = (u32_at(data, map_block * bs + i * 4) catch |err| { mem.free(a, dir); return err; }) as usize;
+            if ((blk + 1) * bs > data.len) { mem.free(a, dir); return error.bad_pdb; };
             mem.copy(dir[i * bs .. (i + 1) * bs], data[blk * bs .. (blk + 1) * bs]);
         }
-        const n = (u32_at(dir, 0) catch |err| return err) as usize;
-        if (4 + n * 4 > dir_bytes) return error.bad_pdb;
-        const sizes = mem.alloc(a, u32, n) catch return error.out_of_memory;
-        errdefer mem.free(a, sizes);
-        const starts = mem.alloc(a, u32, n + 1) catch return error.out_of_memory;
-        errdefer mem.free(a, starts);
+        const n = (u32_at(dir, 0) catch |err| { mem.free(a, dir); return err; }) as usize;
+        if (4 + n * 4 > dir_bytes) { mem.free(a, dir); return error.bad_pdb; };
+        const sizes = mem.alloc(a, u32, n) catch { mem.free(a, dir); return error.out_of_memory; };
+        const starts = mem.alloc(a, u32, n + 1) catch { mem.free(a, sizes); mem.free(a, dir); return error.out_of_memory; };
         var total: usize = 0;
         for (0..n) |i| {
-            var sz = u32_at(dir, 4 + i * 4) catch |err| return err;
+            var sz = u32_at(dir, 4 + i * 4) catch |err| { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return err; };
             if (sz == 0xffffffff) sz = 0; // 删掉的流
             sizes[i] = sz;
             starts[i] = total as u32;
             total += (sz as usize + bs - 1) / bs;
         }
         starts[n] = total as u32;
-        if (4 + n * 4 + total * 4 > dir_bytes) return error.bad_pdb;
-        const blocks = mem.alloc(a, u32, total) catch return error.out_of_memory;
-        errdefer mem.free(a, blocks);
-        for (0..total) |i| blocks[i] = u32_at(dir, 4 + n * 4 + i * 4) catch |err| return err;
-        return .{ .data, .block_size = bs, .sizes, .starts, .blocks };
+        if (4 + n * 4 + total * 4 > dir_bytes) { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return error.bad_pdb; };
+        const blocks = mem.alloc(a, u32, total) catch { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return error.out_of_memory; };
+        const outcome: Error!Msf = finish: {
+            for (0..total) |i| blocks[i] = u32_at(dir, 4 + n * 4 + i * 4) catch |err| break :finish err;
+            break :finish .{ .data, .block_size = bs, .sizes, .starts, .blocks };
+        };
+        if (outcome) |_| {} else |_| { mem.free(a, blocks); mem.free(a, starts); mem.free(a, sizes); }
+        mem.free(a, dir);
+        return outcome;
     }
 
     pub fn deinit(self: *Msf, a: mem.Allocator) void {
@@ -90,18 +91,21 @@ pub const Msf = struct {
         if (i >= self.sizes.len) return error.bad_pdb;
         const size = self.sizes[i] as usize;
         const out = mem.alloc(a, u8, size) catch return error.out_of_memory;
-        errdefer mem.free(a, out);
-        const bs = self.block_size as usize;
-        var done: usize = 0;
-        var k = self.starts[i] as usize;
-        while (done < size) : (k += 1) {
-            const blk = self.blocks[k] as usize;
-            if ((blk + 1) * bs > self.data.len) return error.bad_pdb;
-            const n = #min(bs, size - done);
-            mem.copy(out[done .. done + n], self.data[blk * bs .. blk * bs + n]);
-            done += n;
-        }
-        return out;
+        const outcome: Error![]u8 = finish: {
+            const bs = self.block_size as usize;
+            var done: usize = 0;
+            var k = self.starts[i] as usize;
+            while (done < size) : (k += 1) {
+                const blk = self.blocks[k] as usize;
+                if ((blk + 1) * bs > self.data.len) break :finish error.bad_pdb;
+                const n = #min(bs, size - done);
+                mem.copy(out[done .. done + n], self.data[blk * bs .. blk * bs + n]);
+                done += n;
+            }
+            break :finish out;
+        };
+        if (outcome) |_| {} else |_| { mem.free(a, out); }
+        return outcome;
     }
 };
 
@@ -144,35 +148,30 @@ pub const Pdb = struct {
     // data 是整个 .pdb 的字节（要活得比 Pdb 久）
     pub fn open(a: mem.Allocator, data: []const u8) Error!Pdb {
         var msf = Msf.open(a, data) catch |err| return err;
-        errdefer msf.deinit(a);
-        const info = msf.stream(a, 1) catch |err| return err;
-        defer mem.free(a, info);
+        const info = msf.stream(a, 1) catch |err| { msf.deinit(a); return err; };
         var guid: [16]u8 = undefined;
-        if (info.len < 28) return error.bad_pdb;
+        if (info.len < 28) { mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
         for (0..16) |i| guid[i] = info[12 + i];
-        const age = u32_at(info, 8) catch |err| return err;
-        const names_idx = named_stream(info, "/names") catch |err| return err;
-        const names = if (names_idx) |ni| (msf.stream(a, ni) catch |err| return err) else mem.alloc(a, u8, 0) catch return error.out_of_memory;
-        errdefer mem.free(a, names);
+        const age = u32_at(info, 8) catch |err| { mem.free(a, info); msf.deinit(a); return err; };
+        const names_idx = named_stream(info, "/names") catch |err| { mem.free(a, info); msf.deinit(a); return err; };
+        const names = if (names_idx) |ni| (msf.stream(a, ni) catch |err| { mem.free(a, info); msf.deinit(a); return err; }) else mem.alloc(a, u8, 0) catch { mem.free(a, info); msf.deinit(a); return error.out_of_memory; };
 
-        const dbi = msf.stream(a, 3) catch |err| return err;
-        defer mem.free(a, dbi);
-        if (dbi.len < 64) return error.bad_pdb;
-        const modi_size = (u32_at(dbi, 24) catch |err| return err) as usize;
-        const contr_size = (u32_at(dbi, 28) catch |err| return err) as usize;
-        if (64 + modi_size + contr_size > dbi.len) return error.bad_pdb;
+        const dbi = msf.stream(a, 3) catch |err| { mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; };
+        if (dbi.len < 64) { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
+        const modi_size = (u32_at(dbi, 24) catch |err| { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; }) as usize;
+        const contr_size = (u32_at(dbi, 28) catch |err| { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; }) as usize;
+        if (64 + modi_size + contr_size > dbi.len) { mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
 
         // 模块表：每项 64 字节的头、模块名、对象文件名（各以 0 结束），整体对齐到 4
         var mods: List(Module) = .{};
-        errdefer mods.deinit(a);
         var at: usize = 64;
         while (at + 64 <= 64 + modi_size) {
             mods.push(a, .{
-                .stream = u16_at(dbi, at + 34) catch |err| return err,
-                .sym_bytes = u32_at(dbi, at + 36) catch |err| return err,
-                .c11_bytes = u32_at(dbi, at + 40) catch |err| return err,
-                .c13_bytes = u32_at(dbi, at + 44) catch |err| return err,
-            }) catch return error.out_of_memory;
+                .stream = u16_at(dbi, at + 34) catch |err| { mods.deinit(a); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
+                .sym_bytes = u32_at(dbi, at + 36) catch |err| { mods.deinit(a); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
+                .c11_bytes = u32_at(dbi, at + 40) catch |err| { mods.deinit(a); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
+                .c13_bytes = u32_at(dbi, at + 44) catch |err| { mods.deinit(a); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return err; },
+            }) catch { mods.deinit(a); mem.free(a, dbi); mem.free(a, names); mem.free(a, info); msf.deinit(a); return error.out_of_memory; };
             var e = at + 64;
             e += cstr_at(dbi, e).len + 1;
             e += cstr_at(dbi, e).len + 1;
@@ -181,22 +180,29 @@ pub const Pdb = struct {
 
         // 节贡献：版本号（Ver60 一项 28 字节，V2 一项 32 字节）+ 一串；按段号:偏移找到哪个模块的代码
         var cs: List(Contrib) = .{};
-        errdefer cs.deinit(a);
-        const cb = 64 + modi_size;
-        if (contr_size >= 4) {
-            const ver = u32_at(dbi, cb) catch |err| return err;
-            const stride: usize = if (ver == 0xf13151e4) 32 else 28;
-            var c = cb + 4;
-            while (c + stride <= cb + contr_size) : (c += stride) {
-                cs.push(a, .{
-                    .isect = u16_at(dbi, c) catch |err| return err,
-                    .off = u32_at(dbi, c + 4) catch |err| return err,
-                    .size = u32_at(dbi, c + 8) catch |err| return err,
-                    .imod = u16_at(dbi, c + 16) catch |err| return err,
-                }) catch return error.out_of_memory;
+        const outcome: Error!Pdb = finish: {
+            const cb = 64 + modi_size;
+            if (contr_size >= 4) {
+                const ver = u32_at(dbi, cb) catch |err| break :finish err;
+                const stride: usize = if (ver == 0xf13151e4) 32 else 28;
+                var c = cb + 4;
+                while (c + stride <= cb + contr_size) : (c += stride) {
+                    cs.push(a, .{
+                        .isect = u16_at(dbi, c) catch |err| break :finish err,
+                        .off = u32_at(dbi, c + 4) catch |err| break :finish err,
+                        .size = u32_at(dbi, c + 8) catch |err| break :finish err,
+                        .imod = u16_at(dbi, c + 16) catch |err| break :finish err,
+                    }) catch break :finish error.out_of_memory;
+                }
             }
-        }
-        return .{ .a, .msf, .modules = mods.to_owned_slice(a) catch return error.out_of_memory, .contribs = cs.to_owned_slice(a) catch return error.out_of_memory, .names, .guid, .age, .sym_stream = u16_at(dbi, 20) catch |err| return err };
+            break :finish .{ .a, .msf, .modules = mods.to_owned_slice(a) catch break :finish error.out_of_memory, .contribs = cs.to_owned_slice(a) catch break :finish error.out_of_memory, .names, .guid, .age, .sym_stream = u16_at(dbi, 20) catch |err| break :finish err };
+        };
+        if (outcome) |_| {} else |_| { cs.deinit(a); mods.deinit(a); }
+        mem.free(a, dbi);
+        if (outcome) |_| {} else |_| { mem.free(a, names); }
+        mem.free(a, info);
+        if (outcome) |_| {} else |_| { msf.deinit(a); }
+        return outcome;
     }
 
     pub fn deinit(self: *Pdb) void {
@@ -229,9 +235,12 @@ pub const Pdb = struct {
     // 段号:偏移 → 源码帧。最内层在前，调用者的位置仍由自己的行表决定。
     pub fn lookup(self: *Pdb, out: mem.Allocator, isect: u16, off: u32) Error!?Frame {
         var frames: List(Frame) = .{};
-        defer frames.deinit(out);
-        if (!(self.lookup_frames(out, isect, off, &frames) catch |err| return err)) return null;
-        return frames.items[0];
+        const outcome: Error!?Frame = finish: {
+            if (!(self.lookup_frames(out, isect, off, &frames) catch |err| break :finish err)) break :finish null;
+            break :finish frames.items[0];
+        };
+        frames.deinit(out);
+        return outcome;
     }
 
     fn module_at(self: *const Pdb, isect: u16, off: u32) ?Module {
@@ -399,108 +408,111 @@ pub const Pdb = struct {
         const ms = self.cached_stream(m.stream) catch |err| return err;
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
         var items: List(Local) = .{};
-        defer items.deinit(out);
         var sites: List(usize) = .{};
-        defer sites.deinit(out);
-        var in_proc = false;
-        var depth: usize = 0;
-        var hidden: usize = 0; // 不覆盖当前地址的最外层词法块，直到其 S_END 都不取变量
-        var local_base: u8 = 0;
-        var param_base: u8 = 0;
-        var cur: ?usize = null; // 最近一个 S_LOCAL 在 items 里的位置（后面的范围记录属于它）
-        var cur_ok = false;
-        var at: usize = 4;
-        const sym_end = m.sym_bytes as usize;
-        while (at + 4 <= sym_end) {
-            const len = (u16_at(ms, at) catch |err| return err) as usize;
-            const kind = u16_at(ms, at + 2) catch |err| return err;
-            if (len < 2 or at + 2 + len > sym_end) break;
-            const d = ms[at + 4 .. at + 2 + len];
-            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
-                if (in_proc) break; // 下一个函数了
-                if (d.len >= 35) {
-                    const code_size = u32_at(d, 12) catch |err| return err;
-                    const code_off = u32_at(d, 28) catch |err| return err;
-                    const seg = u16_at(d, 32) catch |err| return err;
-                    in_proc = seg == isect and off >= code_off and off - code_off < code_size;
-                }
-            } else if (in_proc) {
-                if (kind == 0x114d or kind == 0x115d) {
-                    sites.push(out, at) catch return error.out_of_memory;
-                    cur = null;
-                } else if (kind == 0x114e) {
-                    _ = sites.pop() orelse return error.bad_pdb;
-                    cur = null;
-                } else if (kind == 0x1103) { // S_BLOCK32
-                    if (d.len < 18) return error.bad_pdb;
-                    depth += 1;
-                    cur = null;
-                    const start = u32_at(d, 12) catch |err| return err;
-                    const len_code = u32_at(d, 8) catch |err| return err;
-                    const seg = u16_at(d, 16) catch |err| return err;
-                    if (hidden == 0 and (seg != isect or off < start or off - start >= len_code)) hidden = depth;
-                } else if (kind == 6) { // 块和函数都用 S_END
-                    if (depth == 0) break;
-                    if (hidden == depth) hidden = 0;
-                    depth -= 1;
-                    cur = null;
-                } else if (hidden != 0) {
-                    // 同级块的变量可能复用相同的帧槽，跳过当前不可见的记录。
-                    at += 2 + len;
-                    continue;
-                } else if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
-                    const flags = u32_at(d, 22) catch |err| return err;
-                    local_base = #trunc(u8, (flags >> 14) & 3);
-                    param_base = #trunc(u8, (flags >> 16) & 3);
-                } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
-                    if (cstr_at(d, 6).starts_with(frame.coro_marker)) {
+        const outcome: Error!?Locals = finish: {
+            var in_proc = false;
+            var depth: usize = 0;
+            var hidden: usize = 0; // 不覆盖当前地址的最外层词法块，直到其 S_END 都不取变量
+            var local_base: u8 = 0;
+            var param_base: u8 = 0;
+            var cur: ?usize = null; // 最近一个 S_LOCAL 在 items 里的位置（后面的范围记录属于它）
+            var cur_ok = false;
+            var at: usize = 4;
+            const sym_end = m.sym_bytes as usize;
+            while (at + 4 <= sym_end) {
+                const len = (u16_at(ms, at) catch |err| break :finish err) as usize;
+                const kind = u16_at(ms, at + 2) catch |err| break :finish err;
+                if (len < 2 or at + 2 + len > sym_end) break;
+                const d = ms[at + 4 .. at + 2 + len];
+                if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                    if (in_proc) break; // 下一个函数了
+                    if (d.len >= 35) {
+                        const code_size = u32_at(d, 12) catch |err| break :finish err;
+                        const code_off = u32_at(d, 28) catch |err| break :finish err;
+                        const seg = u16_at(d, 32) catch |err| break :finish err;
+                        in_proc = seg == isect and off >= code_off and off - code_off < code_size;
+                    }
+                } else if (in_proc) {
+                    if (kind == 0x114d or kind == 0x115d) {
+                        sites.push(out, at) catch break :finish error.out_of_memory;
                         cur = null;
+                    } else if (kind == 0x114e) {
+                        _ = sites.pop() orelse break :finish error.bad_pdb;
+                        cur = null;
+                    } else if (kind == 0x1103) { // S_BLOCK32
+                        if (d.len < 18) break :finish error.bad_pdb;
+                        depth += 1;
+                        cur = null;
+                        const start = u32_at(d, 12) catch |err| break :finish err;
+                        const len_code = u32_at(d, 8) catch |err| break :finish err;
+                        const seg = u16_at(d, 16) catch |err| break :finish err;
+                        if (hidden == 0 and (seg != isect or off < start or off - start >= len_code)) hidden = depth;
+                    } else if (kind == 6) { // 块和函数都用 S_END
+                        if (depth == 0) break;
+                        if (hidden == depth) hidden = 0;
+                        depth -= 1;
+                        cur = null;
+                    } else if (hidden != 0) {
+                        // 同级块的变量可能复用相同的帧槽，跳过当前不可见的记录。
                         at += 2 + len;
                         continue;
-                    }
-                    const flags = u16_at(d, 4) catch |err| return err;
-                    items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)) catch return error.out_of_memory, .type_index = u32_at(d, 0) catch |err| return err, .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 }) catch return error.out_of_memory;
-                    cur = items.items.len - 1;
-                    cur_ok = false;
-                } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
-                    // S_DEFRANGE_REGISTER_REL 和带间接寻址的 INDIR 多出偏移字段。
-                    // 仅接受完整变量，保留所有位置记录共用的有效区间与空洞检查。
-                    const relative = kind == 0x1145 or kind == 0x1177;
-                    const header: usize = if (kind == 0x1177) 12 else if (relative) 8 else 4;
-                    if (d.len < header + 8) return error.bad_pdb;
-                    const lo = u32_at(d, header) catch |err| return err;
-                    const rseg = u16_at(d, header + 4) catch |err| return err;
-                    const rlen = (u16_at(d, header + 6) catch |err| return err) as u32;
-                    var valid = rseg == isect and off >= lo and off - lo < rlen;
-                    if (relative and ((u16_at(d, 2) catch |err| return err) & 1) != 0) valid = false;
-                    var gap = header + 8;
-                    while (valid and gap + 4 <= d.len) : (gap += 4) {
-                        const start = (u16_at(d, gap) catch |err| return err) as u32;
-                        const size = (u16_at(d, gap + 2) catch |err| return err) as u32;
-                        if (off - lo >= start and off - lo < start + size) valid = false;
-                    }
-                    if (valid) {
-                        const l = &items.items[cur.?];
-                        if (relative) {
-                            l.base_reg = u16_at(d, 0) catch |err| return err;
-                            l.offset = #bit_cast(i32, u32_at(d, 4) catch |err| return err);
-                            if (kind == 0x1177) l.indirect = #bit_cast(i32, u32_at(d, 8) catch |err| return err) as i64;
-                        } else if (kind == 0x1141) l.reg = (u16_at(d, 0) catch |err| return err) else l.offset = #bit_cast(i32, u32_at(d, 0) catch |err| return err);
-                        l.lo = lo;
-                        l.hi = lo +% rlen;
-                        cur_ok = true;
+                    } else if (kind == 0x1012 and d.len >= 26) { // S_FRAMEPROC：标志里 14～15 位是局部变量的基址寄存器、16～17 位是形参的
+                        const flags = u32_at(d, 22) catch |err| break :finish err;
+                        local_base = #trunc(u8, (flags >> 14) & 3);
+                        param_base = #trunc(u8, (flags >> 16) & 3);
+                    } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
+                        if (cstr_at(d, 6).starts_with(frame.coro_marker)) {
+                            cur = null;
+                            at += 2 + len;
+                            continue;
+                        }
+                        const flags = u16_at(d, 4) catch |err| break :finish err;
+                        items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)) catch break :finish error.out_of_memory, .type_index = u32_at(d, 0) catch |err| break :finish err, .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 }) catch break :finish error.out_of_memory;
+                        cur = items.items.len - 1;
+                        cur_ok = false;
+                    } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
+                        // S_DEFRANGE_REGISTER_REL 和带间接寻址的 INDIR 多出偏移字段。
+                        // 仅接受完整变量，保留所有位置记录共用的有效区间与空洞检查。
+                        const relative = kind == 0x1145 or kind == 0x1177;
+                        const header: usize = if (kind == 0x1177) 12 else if (relative) 8 else 4;
+                        if (d.len < header + 8) break :finish error.bad_pdb;
+                        const lo = u32_at(d, header) catch |err| break :finish err;
+                        const rseg = u16_at(d, header + 4) catch |err| break :finish err;
+                        const rlen = (u16_at(d, header + 6) catch |err| break :finish err) as u32;
+                        var valid = rseg == isect and off >= lo and off - lo < rlen;
+                        if (relative and ((u16_at(d, 2) catch |err| break :finish err) & 1) != 0) valid = false;
+                        var gap = header + 8;
+                        while (valid and gap + 4 <= d.len) : (gap += 4) {
+                            const start = (u16_at(d, gap) catch |err| break :finish err) as u32;
+                            const size = (u16_at(d, gap + 2) catch |err| break :finish err) as u32;
+                            if (off - lo >= start and off - lo < start + size) valid = false;
+                        }
+                        if (valid) {
+                            const l = &items.items[cur.?];
+                            if (relative) {
+                                l.base_reg = u16_at(d, 0) catch |err| break :finish err;
+                                l.offset = #bit_cast(i32, u32_at(d, 4) catch |err| break :finish err);
+                                if (kind == 0x1177) l.indirect = #bit_cast(i32, u32_at(d, 8) catch |err| break :finish err) as i64;
+                            } else if (kind == 0x1141) l.reg = (u16_at(d, 0) catch |err| break :finish err) else l.offset = #bit_cast(i32, u32_at(d, 0) catch |err| break :finish err);
+                            l.lo = lo;
+                            l.hi = lo +% rlen;
+                            cur_ok = true;
+                        }
                     }
                 }
+                at += 2 + len;
             }
-            at += 2 + len;
-        }
-        if (!in_proc) return null;
-        // 只留有有效范围的（不支持的位置或这个地址上已经死了的变量不显示）
-        var keep: List(Local) = .{};
-        for (items.items) |l| {
-            if (l.hi != 0) keep.push(out, l) catch return error.out_of_memory;
-        }
-        return .{ .items = keep.to_owned_slice(out) catch return error.out_of_memory, .local_base, .param_base };
+            if (!in_proc) break :finish null;
+            // 只留有有效范围的（不支持的位置或这个地址上已经死了的变量不显示）
+            var keep: List(Local) = .{};
+            for (items.items) |l| {
+                if (l.hi != 0) keep.push(out, l) catch break :finish error.out_of_memory;
+            }
+            break :finish .{ .items = keep.to_owned_slice(out) catch break :finish error.out_of_memory, .local_base, .param_base };
+        };
+        sites.deinit(out);
+        items.deinit(out);
+        return outcome;
     }
 
     // ---- 类型流（TPI）：类型的名字和大小
@@ -533,16 +545,19 @@ pub const Pdb = struct {
         const bytes = (u32_at(s, 16) catch |err| return err) as usize;
         if (end < begin or header < 56 or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
         const idx = mem.alloc(a, u32, (end - begin) as usize) catch return error.out_of_memory;
-        errdefer mem.free(a, idx);
-        var at = header;
-        for (idx) |*slot| {
-            if (at + 4 > header + bytes) return error.bad_pdb;
-            const len = (u16_at(s, at) catch |err| return err) as usize;
-            if (len < 2 or len + 2 > header + bytes - at) return error.bad_pdb;
-            slot.* = at as u32;
-            at += len + 2;
-        }
-        return idx;
+        const outcome: Error![]u32 = finish: {
+            var at = header;
+            for (idx) |*slot| {
+                if (at + 4 > header + bytes) break :finish error.bad_pdb;
+                const len = (u16_at(s, at) catch |err| break :finish err) as usize;
+                if (len < 2 or len + 2 > header + bytes - at) break :finish error.bad_pdb;
+                slot.* = at as u32;
+                at += len + 2;
+            }
+            break :finish idx;
+        };
+        if (outcome) |_| {} else |_| { mem.free(a, idx); }
+        return outcome;
     }
 
     fn inline_name(self: *Pdb, id: u32) Error![]const u8 {
@@ -561,32 +576,30 @@ pub const Pdb = struct {
     fn load_tpi(self: *Pdb) Error!void {
         if (self.tpi != null) return;
         const s = self.msf.stream(self.a, 2) catch |err| return err;
-        errdefer mem.free(self.a, s);
-        const begin = u32_at(s, 8) catch |err| return err;
-        const idx = record_index(self.a, s) catch |err| return err;
-        errdefer mem.free(self.a, idx);
+        const begin = u32_at(s, 8) catch |err| { mem.free(self.a, s); return err; };
+        const idx = record_index(self.a, s) catch |err| { mem.free(self.a, s); return err; };
         var definitions: HashMap(TypeName, u32) = .{};
-        defer definitions.deinit(self.a);
         for (idx) |offset| {
             const at = offset as usize;
-            if (aggregate_name(s, at, false) catch |err| return err) |key| {
+            if (aggregate_name(s, at, false) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; }) |key| {
                 if (definitions.get_ptr(key)) |value| {
                     value.* = 0; // 多个完整定义同名时不猜选哪一份
                 } else {
-                    definitions.put(self.a, key, at as u32) catch return error.out_of_memory;
+                    definitions.put(self.a, key, at as u32) catch { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return error.out_of_memory; };
                 }
             }
         }
         // LLVM 的 LF_MEMBER 可指向零大小的前向记录。只重定向本地偏移索引，
         // 保留原类型号，读取大小和枚举字段就会落到同一个完整定义。
         for (idx) |*slot| {
-            const key = (aggregate_name(s, slot.*, true) catch |err| return err) orelse continue;
+            const key = (aggregate_name(s, slot.*, true) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; }) orelse continue;
             const full = definitions.get(key) orelse continue;
             if (full != 0) slot.* = full;
         }
         self.tpi = s;
         self.tpi_index = idx;
         self.tpi_begin = begin;
+        definitions.deinit(self.a);
     }
 
     // 数值叶子（LF_NUMERIC）：小于 0x8000 的就是值本身，否则是 0x8000+ 的类型码后跟值；返回（值，占的字节）
@@ -653,44 +666,47 @@ pub const Pdb = struct {
         const s = self.tpi.?;
         const idx = self.tpi_index.?;
         var list: List(Field) = .{};
-        defer list.deinit(out);
-        if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) return mem.alloc(out, Field, 0) catch return error.out_of_memory;
-        var at = idx[(ti - self.tpi_begin) as usize] as usize;
-        const kind = u16_at(s, at + 2) catch |err| return err;
-        if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) return mem.alloc(out, Field, 0) catch return error.out_of_memory;
-        var fl = u32_at(s, at + 4 + 4) catch |err| return err; // 字段表的类型号
-        var rounds: u32 = 0;
-        while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 16) : (rounds += 1) {
-            at = idx[(fl - self.tpi_begin) as usize] as usize;
-            const len = (u16_at(s, at) catch |err| return err) as usize;
-            if ((u16_at(s, at + 2) catch |err| return err) != 0x1203) break;
-            const end = at + 2 + len;
-            var p = at + 4;
-            var next: u32 = 0;
-            while (p + 2 <= end) {
-                const lk = u16_at(s, p) catch |err| return err;
-                if (lk == 0x150d) { // LF_MEMBER：属性 u16、类型 u32、偏移（数值）、名字
-                    const typ = u32_at(s, p + 4) catch |err| return err;
-                    const nv = numeric(s, p + 8) catch |err| return err;
-                    const nm = cstr_at(s[0..end], p + 8 + nv[1] as usize);
-                    list.push(out, .{ .name = mem.dupe(out, u8, nm) catch return error.out_of_memory, .type_index = typ, .offset = #trunc(u32, nv[0]) }) catch return error.out_of_memory;
-                    p += 8 + nv[1] as usize + nm.len + 1;
-                } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
-                    next = u32_at(s, p + 4) catch |err| return err;
-                    p += 8;
-                } else {
-                    break; // 别的成员（静态、方法、嵌套类型）：这一版只要数据成员
+        const outcome: Error![]Field = finish: {
+            if (ti < self.tpi_begin or ti - self.tpi_begin >= idx.len) break :finish mem.alloc(out, Field, 0) catch break :finish error.out_of_memory;
+            var at = idx[(ti - self.tpi_begin) as usize] as usize;
+            const kind = u16_at(s, at + 2) catch |err| break :finish err;
+            if (kind != 0x1504 and kind != 0x1505 and kind != 0x1506) break :finish mem.alloc(out, Field, 0) catch break :finish error.out_of_memory;
+            var fl = u32_at(s, at + 4 + 4) catch |err| break :finish err; // 字段表的类型号
+            var rounds: u32 = 0;
+            while (fl >= self.tpi_begin and fl - self.tpi_begin < idx.len and rounds < 16) : (rounds += 1) {
+                at = idx[(fl - self.tpi_begin) as usize] as usize;
+                const len = (u16_at(s, at) catch |err| break :finish err) as usize;
+                if ((u16_at(s, at + 2) catch |err| break :finish err) != 0x1203) break;
+                const end = at + 2 + len;
+                var p = at + 4;
+                var next: u32 = 0;
+                while (p + 2 <= end) {
+                    const lk = u16_at(s, p) catch |err| break :finish err;
+                    if (lk == 0x150d) { // LF_MEMBER：属性 u16、类型 u32、偏移（数值）、名字
+                        const typ = u32_at(s, p + 4) catch |err| break :finish err;
+                        const nv = numeric(s, p + 8) catch |err| break :finish err;
+                        const nm = cstr_at(s[0..end], p + 8 + nv[1] as usize);
+                        list.push(out, .{ .name = mem.dupe(out, u8, nm) catch break :finish error.out_of_memory, .type_index = typ, .offset = #trunc(u32, nv[0]) }) catch break :finish error.out_of_memory;
+                        p += 8 + nv[1] as usize + nm.len + 1;
+                    } else if (lk == 0x1404) { // LF_INDEX：字段表接在另一条记录里
+                        next = u32_at(s, p + 4) catch |err| break :finish err;
+                        p += 8;
+                    } else {
+                        break; // 别的成员（静态、方法、嵌套类型）：这一版只要数据成员
+                    }
+                    while (p < end and s[p] >= 0xf0) {
+                        const padding = (s[p] & 0xf) as usize;
+                        if (padding == 0 or padding > end - p) break :finish error.bad_pdb;
+                        p += padding;
+                    } // 填充字节（LF_PAD0..15）
                 }
-                while (p < end and s[p] >= 0xf0) {
-                    const padding = (s[p] & 0xf) as usize;
-                    if (padding == 0 or padding > end - p) return error.bad_pdb;
-                    p += padding;
-                } // 填充字节（LF_PAD0..15）
+                if (next == 0) break;
+                fl = next;
             }
-            if (next == 0) break;
-            fl = next;
-        }
-        return list.to_owned_slice(out) catch return error.out_of_memory;
+            break :finish list.to_owned_slice(out) catch break :finish error.out_of_memory;
+        };
+        list.deinit(out);
+        return outcome;
     }
 
     // 反向：函数名 → 地址（调试器下断点用）。name 要么和符号名一样，要么是符号名最后一段（"main" 对 "app.main"）；找不到是 null

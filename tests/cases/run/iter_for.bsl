@@ -53,12 +53,10 @@ pub fn main() anyerror!void {
 
     const a = mem.c_allocator();
     var dq = collections.Deque(u32){};
-    defer dq.deinit(a);
-    dq.push_back(a, 20) catch |err| return err;
-    dq.push_back(a, 30) catch |err| return err;
-    dq.push_front(a, 10) catch |err| return err;
-    var bits = collections.BitSet.init(a, 16) catch |err| return err;
-    defer bits.deinit(a);
+    dq.push_back(a, 20) catch |err| { dq.deinit(a); return err; };
+    dq.push_back(a, 30) catch |err| { dq.deinit(a); return err; };
+    dq.push_front(a, 10) catch |err| { dq.deinit(a); return err; };
+    var bits = collections.BitSet.init(a, 16) catch |err| { dq.deinit(a); return err; };
     bits.set(1);
     bits.set(9);
     bits.set(5);
@@ -75,4 +73,6 @@ pub fn main() anyerror!void {
     }
     io.print($" deinit {deinits}");
     io.println($" | returned {first_over(3)} deinit {deinits}");
+    bits.deinit(a);
+    dq.deinit(a);
 }

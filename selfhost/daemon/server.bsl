@@ -41,28 +41,32 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
     };
     // LLVM 载上留着：之后每个构建打开它只加引用计数（载 libLLVM、libclang-cpp 的那一下只付一次）
     var llvm_lib = emit.Llvm.open(a) catch null;
-    defer if (llvm_lib) |*x| x.deinit();
-    // 源文件的内容按大小和修改时间缓存：没变的不再开文件（和进程一样长）
-    const files = mem.create(a, io.FileCache) catch return 1;
-    files.* = io.FileCache.init(a);
-    load.file_cache = files;
-    // 解析的结果按文件缓存：文字没变就用上次的语法树
-    const parsed = mem.create(a, load.ParseCache) catch return 1;
-    parsed.* = load.ParseCache.init(a);
-    load.parse_cache = parsed;
-    var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
-    var dog = thread.spawn(a, .{ .name = "daemon idle" }, watch, .{&st}) catch null;
-    if (dog) |*d| d.detach();
-    while (true) {
-        const s = listener.accept(blk) catch continue;
-        #atomic_store(&st.busy, true, .release);
-        handle(a, s, command);
-        parsed.sweep(); // 这次请求里换下来的旧语法树、旧内容没人引用了
-        files.sweep();
-        s.close(blk);
-        #atomic_store(&st.last_ns, time.Instant.now().ns, .release);
-        #atomic_store(&st.busy, false, .release);
-    }
+    const release_value: Fn() void = || { if (llvm_lib) |*x| x.deinit(); };
+    const outcome: u8 = finish: {
+        // 源文件的内容按大小和修改时间缓存：没变的不再开文件（和进程一样长）
+        const files = mem.create(a, io.FileCache) catch break :finish 1;
+        files.* = io.FileCache.init(a);
+        load.file_cache = files;
+        // 解析的结果按文件缓存：文字没变就用上次的语法树
+        const parsed = mem.create(a, load.ParseCache) catch break :finish 1;
+        parsed.* = load.ParseCache.init(a);
+        load.parse_cache = parsed;
+        var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
+        var dog = thread.spawn(a, .{ .name = "daemon idle" }, watch, .{&st}) catch null;
+        if (dog) |*d| d.detach();
+        while (true) {
+            const s = listener.accept(blk) catch continue;
+            #atomic_store(&st.busy, true, .release);
+            handle(a, s, command);
+            parsed.sweep(); // 这次请求里换下来的旧语法树、旧内容没人引用了
+            files.sweep();
+            s.close(blk);
+            #atomic_store(&st.last_ns, time.Instant.now().ns, .release);
+            #atomic_store(&st.busy, false, .release);
+        }
+    };
+    release_value();
+    return outcome;
 }
 
 // 闲够了：先删套接字文件（新来的客户端连不上、自己再起一个），再退出
@@ -78,47 +82,48 @@ fn watch(st: *State) void {
 
 fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     var reader = protocol.Reader{ .s };
     var dir: []const u8 = ".";
     var vars: List([]const u8) = .{};
-    defer vars.deinit(al);
     var argv: List([]const u8) = .{};
-    defer argv.deinit(al);
-    argv.push(al, "basalt").!;
-    while (true) {
-        const f = reader.next(al) orelse return; // 客户端走了
-        switch (f.kind) {
-            protocol.cwd => dir = f.data,
-            protocol.env => vars.push(al, f.data).!,
-            protocol.arg => argv.push(al, f.data).!,
-            protocol.go => break,
-            else => return,
+    finish: {
+        argv.push(al, "basalt").!;
+        while (true) {
+            const f = reader.next(al) orelse break :finish; // 客户端走了
+            switch (f.kind) {
+                protocol.cwd => dir = f.data,
+                protocol.env => vars.push(al, f.data).!,
+                protocol.arg => argv.push(al, f.data).!,
+                protocol.go => break,
+                else => break :finish,
+            }
         }
+        use_env(al, vars.items);
+        // 这次请求里再起的 basalt（测试程序、工作区的成员、请客户端跑的程序里又调 basalt）不再连常驻进程：它一次只处理一个请求、
+        // 正等着外层这个做完，连上去就卡住了。子进程继承这个变量，请客户端跑程序时也带过去（protocol.Remote.run 发的是这时的环境变量）
+        process.set_env("BASALT_DAEMON", "0") catch {};
+        var remote = protocol.Remote{ .s, .reader = &reader };
+        process.set_cwd(dir) catch {
+            remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n").!);
+            remote.write(protocol.exit, "1");
+            break :finish;
+        };
+        io.redirect_output(protocol.forward_output, &remote);
+        protocol.remote = &remote;
+        const code = command(a, argv.items);
+        protocol.remote = null;
+        io.redirect_output(null, null);
+        remote.write(protocol.exit, fmt.alloc_print(al, $"{code}").!);
     }
-    use_env(al, vars.items);
-    // 这次请求里再起的 basalt（测试程序、工作区的成员、请客户端跑的程序里又调 basalt）不再连常驻进程：它一次只处理一个请求、
-    // 正等着外层这个做完，连上去就卡住了。子进程继承这个变量，请客户端跑程序时也带过去（protocol.Remote.run 发的是这时的环境变量）
-    process.set_env("BASALT_DAEMON", "0") catch {};
-    var remote = protocol.Remote{ .s, .reader = &reader };
-    process.set_cwd(dir) catch {
-        remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n").!);
-        remote.write(protocol.exit, "1");
-        return;
-    };
-    io.redirect_output(protocol.forward_output, &remote);
-    protocol.remote = &remote;
-    const code = command(a, argv.items);
-    protocol.remote = null;
-    io.redirect_output(null, null);
-    remote.write(protocol.exit, fmt.alloc_print(al, $"{code}").!);
+    argv.deinit(al);
+    vars.deinit(al);
+    arena.deinit();
 }
 
 // 换成客户端的环境变量：先删光再设（Windows 上 "=C:" 这类记各个盘当前目录的隐藏项 environ 不列，不动它们）
 fn use_env(al: mem.Allocator, vars: []const []const u8) void {
     var mine = process.environ(al) catch return;
-    defer mine.deinit(al);
     for (mine.list) |x| {
         const eq = x.index_of("=") orelse continue;
         process.set_env(x[0..eq], null) catch {};
@@ -127,4 +132,5 @@ fn use_env(al: mem.Allocator, vars: []const []const u8) void {
         const eq = x.index_of("=") orelse continue;
         process.set_env(x[0..eq], x[eq + 1 ..]) catch {};
     }
+    mine.deinit(al);
 }

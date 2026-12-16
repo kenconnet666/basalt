@@ -2,7 +2,7 @@
 文件监视（std.md 第 3.3 节）：监视一个目录（recursive 连子目录）里文件的新建、修改、删除、改名，热重载、资源热加载用。
 
     var w = try io.Watcher.init(fs, a, "assets", .{ .recursive = true });
-    defer w.deinit(fs);
+    // 用完后调用 w.deinit(fs)，提前返回也要释放。
     while (true) {
         const c = try w.next(fs);                  // 等下一个变化（事件版让出协程）
         if (c.kind == .overflow) rescan();         // 来不及记：重新扫一遍
@@ -43,27 +43,29 @@ pub const Watcher = struct {
 
     pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions) FsError!Watcher {
         const buf = mem.alloc(a, u64, 8192) catch return error.out_of_memory; // 64 KB
-        errdefer mem.free(a, buf);
-        const root = mem.dupe(a, u8, dir) catch return error.out_of_memory;
-        errdefer mem.free(a, root);
-        var w = Watcher{
-            .a,
-            .handle = io.watch_open(dir) catch |err| return err,
-            .recursive = opts.recursive,
-            .buf,
-            .have = 0,
-            .at = 0,
-            .path = .{},
-            .last_kind = .overflow,
-            .last_path = .{},
-            .root,
-            .dirs = .{},
+        const root = mem.dupe(a, u8, dir) catch { mem.free(a, buf); return error.out_of_memory; };
+        const outcome: FsError!Watcher = finish: {
+            var w = Watcher{
+                .a,
+                .handle = io.watch_open(dir) catch |err| break :finish err,
+                .recursive = opts.recursive,
+                .buf,
+                .have = 0,
+                .at = 0,
+                .path = .{},
+                .last_kind = .overflow,
+                .last_path = .{},
+                .root,
+                .dirs = .{},
+            };
+            watch_start(&w) catch |e| { // 按系统：watch_events.*.bsl（Linux、安卓给目录加 inotify 的监视）
+                w.release(io); // buf、root 由失败分支释放
+                break :finish e;
+            };
+            break :finish w;
         };
-        watch_start(&w) catch |e| { // 按系统：watch_events.*.bsl（Linux、安卓给目录加 inotify 的监视）
-            w.release(io); // buf、root 上面的 errdefer 放
-            return e;
-        };
-        return w;
+        if (outcome) |_| {} else |_| { mem.free(a, root); mem.free(a, buf); }
+        return outcome;
     }
 
     pub fn deinit(self: *Watcher, io: Io) void {
@@ -72,7 +74,7 @@ pub const Watcher = struct {
         self.release(io);
     }
 
-    // 关掉句柄、放掉 buf 和 root 以外的（init 出错时 buf、root 归 errdefer 放）
+    // 关掉句柄、放掉 buf 和 root 以外的（init 出错时 buf、root 由失败分支释放）
     fn release(self: *Watcher, io: Io) void {
         io.close(File{ .handle = self.handle });
         self.path.deinit(self.a);

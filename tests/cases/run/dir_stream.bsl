@@ -12,7 +12,6 @@ extern fn close(fd: i32) i32;
 
 pub fn main() void {
     const d = posix.dir_open(".") orelse #panic("open directory");
-    defer posix.dir_close(d);
     var flag: i32 = 0;
     var dots: usize = 0;
     while (true) {
@@ -25,11 +24,12 @@ pub fn main() void {
 
     // 用非目录替换刚打开的流的描述符，让首次读取稳定返回 ENOTDIR。
     const bad = posix.dir_open(".") orelse #panic("open second directory");
-    defer posix.dir_close(bad);
     const fd = posix.open("/dev/null", 0, 0);
     if (fd < 0) #panic("open null");
-    defer _ = close(fd);
     if (dup2(fd, dirfd(bad)) < 0) #panic("dup2");
     if (posix.dir_next(bad, &flag) != null or posix.errno() != posix.enotdir) #panic("directory read error");
     io.println("dir stream ok");
+    _ = close(fd);
+    posix.dir_close(bad);
+    posix.dir_close(d);
 }

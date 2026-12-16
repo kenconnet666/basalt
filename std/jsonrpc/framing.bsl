@@ -4,7 +4,7 @@
 - newline：MCP 的 stdio 写法，一行一条（正文里没有换行；\r\n 也认，空行跳过）。
 
     var r = framing.Reader{ .r = stdin };
-    defer r.deinit(a);
+    // 用完后调用 r.deinit(a)，提前返回也要释放。
     while (try r.next(a, .content_length)) |body| … body …   // body 在下一次 next 以前有效
     try framing.write(w, .content_length, body);
 *//
@@ -165,63 +165,75 @@ test "content_length：两条、别的头跳过、头的名字不分大小写、
     const a = testing.allocator();
     var src = io.BytesReader.init("Content-Length: 7\r\nContent-Type: application/json\r\n\r\n{\"a\":1}content-length:2\r\n\r\n[]");
     var r = Reader{ .r = src.reader() };
-    defer r.deinit(a);
-    const one = (r.next(a, .content_length) catch |err| return err) orelse return error.missing;
-    #expect(one == "{\"a\":1}") catch |err| return err;
-    const two = (r.next(a, .content_length) catch |err| return err) orelse return error.missing;
-    #expect(two == "[]") catch |err| return err;
-    #expect((r.next(a, .content_length) catch |err| return err) == null) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const one = (r.next(a, .content_length) catch |err| break :finish err) orelse break :finish error.missing;
+        #expect(one == "{\"a\":1}") catch |err| break :finish err;
+        const two = (r.next(a, .content_length) catch |err| break :finish err) orelse break :finish error.missing;
+        #expect(two == "[]") catch |err| break :finish err;
+        #expect((r.next(a, .content_length) catch |err| break :finish err) == null) catch |err| break :finish err;
+        break :finish null;
+    };
+    r.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 test "newline：一行一条，\\r\\n 和空行，最后一行没有换行也算" {
     const a = testing.allocator();
     var src = io.BytesReader.init("{\"x\":1}\r\n\n{\"y\":2}\n{\"z\":3}");
     var r = Reader{ .r = src.reader() };
-    defer r.deinit(a);
-    #expect(((r.next(a, .newline) catch |err| return err) orelse "") == "{\"x\":1}") catch |err| return err;
-    #expect(((r.next(a, .newline) catch |err| return err) orelse "") == "{\"y\":2}") catch |err| return err;
-    #expect(((r.next(a, .newline) catch |err| return err) orelse "") == "{\"z\":3}") catch |err| return err;
-    #expect((r.next(a, .newline) catch |err| return err) == null) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        #expect(((r.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"x\":1}") catch |err| break :finish err;
+        #expect(((r.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"y\":2}") catch |err| break :finish err;
+        #expect(((r.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"z\":3}") catch |err| break :finish err;
+        #expect((r.next(a, .newline) catch |err| break :finish err) == null) catch |err| break :finish err;
+        break :finish null;
+    };
+    r.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 test "坏的头、太大、读到一半就完了" {
     const a = testing.allocator();
     var bad = io.BytesReader.init("Content-Type: x\r\n\r\n{}");
     var r1 = Reader{ .r = bad.reader() };
-    defer r1.deinit(a);
-    #expect_error(error.bad_header, r1.next(a, .content_length)) catch |err| return err;
+    #expect_error(error.bad_header, r1.next(a, .content_length)) catch |err| { r1.deinit(a); return err; };
     var big = io.BytesReader.init("Content-Length: 100\r\n\r\n{}");
     var r2 = Reader{ .r = big.reader(), .max = 10 };
-    defer r2.deinit(a);
-    #expect_error(error.too_big, r2.next(a, .content_length)) catch |err| return err;
+    #expect_error(error.too_big, r2.next(a, .content_length)) catch |err| { r2.deinit(a); r1.deinit(a); return err; };
     var cut = io.BytesReader.init("Content-Length: 10\r\n\r\n{}");
     var r3 = Reader{ .r = cut.reader() };
-    defer r3.deinit(a);
-    #expect_error(error.end_of_stream, r3.next(a, .content_length)) catch |err| return err;
+    #expect_error(error.end_of_stream, r3.next(a, .content_length)) catch |err| { r3.deinit(a); r2.deinit(a); r1.deinit(a); return err; };
+    r3.deinit(a);
+    r2.deinit(a);
+    r1.deinit(a);
 }
 
 test "写：两种分帧再读回来；一行一条时正文里的换行写成空格" {
     const a = testing.allocator();
     var buf: List(u8) = .{};
-    defer buf.deinit(a);
     var out = io.ListWriter{ .list = &buf, .a };
-    write(out.writer(), .content_length, "{\"id\":1}") catch |err| return err;
-    write(out.writer(), .content_length, "{\"id\":2}") catch |err| return err;
+    write(out.writer(), .content_length, "{\"id\":1}") catch |err| { buf.deinit(a); return err; };
+    write(out.writer(), .content_length, "{\"id\":2}") catch |err| { buf.deinit(a); return err; };
     var src = io.BytesReader.init(buf.items);
     var r = Reader{ .r = src.reader() };
-    defer r.deinit(a);
-    #expect(((r.next(a, .content_length) catch |err| return err) orelse "") == "{\"id\":1}") catch |err| return err;
-    #expect(((r.next(a, .content_length) catch |err| return err) orelse "") == "{\"id\":2}") catch |err| return err;
+    #expect(((r.next(a, .content_length) catch |err| { r.deinit(a); buf.deinit(a); return err; }) orelse "") == "{\"id\":1}") catch |err| { r.deinit(a); buf.deinit(a); return err; };
+    #expect(((r.next(a, .content_length) catch |err| { r.deinit(a); buf.deinit(a); return err; }) orelse "") == "{\"id\":2}") catch |err| { r.deinit(a); buf.deinit(a); return err; };
 
     // 一行一条：正文里的换行写成空格，还是一条
     var lines: List(u8) = .{};
-    defer lines.deinit(a);
     var lw = io.ListWriter{ .list = &lines, .a };
-    write(lw.writer(), .newline, "{\"a\":\r\n 1,\n\"b\":2}") catch |err| return err;
-    write(lw.writer(), .newline, "{\"id\":3}") catch |err| return err;
+    write(lw.writer(), .newline, "{\"a\":\r\n 1,\n\"b\":2}") catch |err| { lines.deinit(a); r.deinit(a); buf.deinit(a); return err; };
+    write(lw.writer(), .newline, "{\"id\":3}") catch |err| { lines.deinit(a); r.deinit(a); buf.deinit(a); return err; };
     var src2 = io.BytesReader.init(lines.items);
     var r2 = Reader{ .r = src2.reader() };
-    defer r2.deinit(a);
-    #expect(((r2.next(a, .newline) catch |err| return err) orelse "") == "{\"a\":   1, \"b\":2}") catch |err| return err;
-    #expect(((r2.next(a, .newline) catch |err| return err) orelse "") == "{\"id\":3}") catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        #expect(((r2.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"a\":   1, \"b\":2}") catch |err| break :finish err;
+        #expect(((r2.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"id\":3}") catch |err| break :finish err;
+        break :finish null;
+    };
+    r2.deinit(a);
+    lines.deinit(a);
+    r.deinit(a);
+    buf.deinit(a);
+    if (failed_with) |failure| return failure;
 }

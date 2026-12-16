@@ -20,42 +20,51 @@ pub fn os_main_base() ?u64 {
 fn read_all(a: mem.Allocator, wpath: [*]const u16) ?[]u8 {
     const h = CreateFileW(wpath, 0x80000000, 7, null, 3, 0x80, null); // GENERIC_READ、共享读写删除、OPEN_EXISTING、NORMAL
     if (h == -1) return null;
-    defer _ = CloseHandle(h);
-    var size: i64 = 0;
-    if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
-    const total = size as usize;
-    const out = mem.alloc(a, u8, total) catch return null;
-    var at: usize = 0;
-    while (at < total) {
-        var got: u32 = 0;
-        const want = #min(total - at, 1 << 30) as u32;
-        if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
-            mem.free(a, out);
-            return null;
+    const outcome: ?[]u8 = finish: {
+        var size: i64 = 0;
+        if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) break :finish null;
+        const total = size as usize;
+        const out = mem.alloc(a, u8, total) catch break :finish null;
+        var at: usize = 0;
+        while (at < total) {
+            var got: u32 = 0;
+            const want = #min(total - at, 1 << 30) as u32;
+            if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
+                mem.free(a, out);
+                break :finish null;
+            }
+            at += got as usize;
         }
-        at += got as usize;
-    }
-    return out;
+        break :finish out;
+    };
+    _ = CloseHandle(h);
+    return outcome;
 }
 
 // 正在跑的这个程序的映像文件的全部字节
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
     const w = mem.alloc(a, u16, 32768) catch return null;
-    defer mem.free(a, w);
-    const n = GetModuleFileNameW(null, w.ptr, 32768);
-    if (n == 0 or n >= 32768) return null;
-    w[n as usize] = 0;
-    return read_all(a, w.ptr);
+    const outcome: ?[]u8 = finish: {
+        const n = GetModuleFileNameW(null, w.ptr, 32768);
+        if (n == 0 or n >= 32768) break :finish null;
+        w[n as usize] = 0;
+        break :finish read_all(a, w.ptr);
+    };
+    mem.free(a, w);
+    return outcome;
 }
 
 // 一个文件（UTF-8 的路径）的全部字节
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const w = mem.alloc(a, u16, 32768) catch return null;
-    defer mem.free(a, w);
-    const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, w.ptr, 32767);
-    if (n <= 0) return null;
-    w[n as usize] = 0;
-    return read_all(a, w.ptr);
+    const outcome: ?[]u8 = finish: {
+        const n = MultiByteToWideChar(65001, 0, path.ptr, path.len as i32, w.ptr, 32767);
+        if (n <= 0) break :finish null;
+        w[n as usize] = 0;
+        break :finish read_all(a, w.ptr);
+    };
+    mem.free(a, w);
+    return outcome;
 }
 
 // 可执行文件的路径（UTF-8）：只有 macOS 的符号化要它（找 .dSYM）；Windows 上用不到

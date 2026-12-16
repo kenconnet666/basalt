@@ -1,31 +1,28 @@
-# 内存安全：资源照 Zig、明显的地址逃逸、资源的几条检查（第十四批）
+# 显式管理资源与地址逃逸检查
 
 ## 0. 用户定的（2026-12-11、12-13）
 
-资源（类型有 `deinit`）照 Zig 写 `var` + `defer` / `errdefer`，编译器不跟踪谁拥有它（第 1 节）；明显会悬空的地址是编译错误（第 2 节）；
+有 `deinit` 的类型按资源检查，编译器不跟踪所有权（第 1 节）。明显会悬空的地址报编译错误（第 2 节）。
 几条帮着查漏放、重复放的警告（第 3 节）。静态的所有权（不可复制的类型、参数的借用 / 拿走）不做（用户 2026-12-13 定）。
 不变的：没有 `unsafe`、容器照旧每次传分配器、越界和溢出照旧（debug 档查、release 档的溢出是非法行为）、调 C 照旧。
 12-08 定的“显式的行为、看代码能猜出转成的 C、编译快”照旧。
+## 1. 资源的取得、使用和释放
 
-## 1. 资源照 Zig
+`init` 和 `deinit` 是普通方法。前者初始化，后者释放对象管理的资源。离开作用域不会自动调用 `deinit`。具体操作由类型定义，例如锁守卫释放的是持有的锁。优先用 `counter.with_lock(|count| { … });`、`io.with_open` 和 `mem.with_arena` 这样的同步回调。回调完成后库会释放借给它的资源，回调不能把借来的地址保存到外面。
 
 ```zig
-fn finish(a: mem.Allocator) anyerror!List(u8) {
-    var conn = Conn.open(a) catch |err| return err;
-    defer conn.sock.deinit();      // 只交出 buf：剩下的字段自己放
-    conn.flush() catch |err| return err;
-    return conn.buf;
-}
 
 fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
     var m = Model.init(a) catch |err| return err;
-    errdefer m.deinit(a);          // 造好再交出去：只在出错时放
-    m.read(path) catch |err| return err;
+    m.read(path) catch |err| {
+        m.deinit(a);
+        return err;
+    };
     return m;
 }
 ```
 
-- 新拿到的资源（调用的返回值、字面量、按值传进来的参数）由这个函数放：紧跟着声明写 `defer x.deinit(…)`；要交给调用方的用 `errdefer`。
+- 自己管理资源时，逐个检查正常和失败出口。协程句柄能交给 `for`、`for await` 或 `co.with_generator` 时优先交给它们。协程内部跨挂起点的清理见 [语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。
 - 交出去就是按值给出去（返回、当实参、放进容器、`var b = a;`），之后由拿到的那边放；编译器不跟踪（没有 move 检查），只在第 3 节那几种明显的写法上提醒。
 - 写法、等价的 C 在 syntax.md 第 10.1 节。
 
@@ -63,14 +60,13 @@ fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
 
 | 编号 | 级别 | 什么时候 | 改法 |
 |---|---|---|---|
-| S022 | 错误 | `defer x.deinit(…)` 还活着就 `return x`：调用方拿到放掉了的 | 能返回错误的函数一键改成 `errdefer`；不能的去掉 `defer` |
-| S106 | 警告 | 新拿到的资源没放也没交出去（从别处复制来的不算，归 S112） | 紧跟着声明加 `defer x.deinit(…)` |
-| S110 | 警告 | 声明和释放（隔着几句的 `defer`、手动的 `x.deinit(…)`）之间有会跳过它的 `return`：漏放 | 中间没别的 `defer` 时一键把 `defer` 挪到声明后面 |
-| S111 | 弱警告 | `defer x.deinit(…)` 隔着几句才写（还没漏） | 同上 |
+| S022 | 错误 | 刚调用了 `x.deinit()` 就 `return x` | 成功时交出有效值，失败时再释放 |
+| S106 | 警告 | 新拿到的资源没放也没交出去 | 显式调用 `x.deinit(…)` 或交给配对接口 |
+| S110 | 警告 | 提前返回跳过释放 | 在返回前释放，或让配对回调负责 |
 | S112 | 警告 | 从字段、元素、`*p`、联合的载荷、全局变量里按值复制出资源：还归原处管，放了就放两次 | 用指针，或者 `clone`；要拿走用 `mem.replace(&x.field, .{})`（原处换成新的） |
 | S113 | 警告 | `_ = f();`、不接返回值：丢掉了新拿到的资源 | 接住、放掉 |
 
-- 整个交出去过（按值当实参、赋给别的、返回）的变量不提示 S110 / S111：放不放由拿到的那边管。
+- 整个交出去过（按值当实参、赋给别的、返回）的变量不提示 S110：放不放由拿到的那边管。
 - 弱警告：LSP 里是 Hint（编辑器淡淡地标出来，JetBrains 的 weak warning），命令行默认不显示（`--hints` 才显示），不算警告的个数，`--deny-warnings` 不管它；
   `package.jsonc` 的 `"warnings"` 照样能按种类开关（这几条警告的种类都是 `deinit`）。
 - std 跟着做的：容器的 `get` 遇到有 `deinit` 的元素是编译错误（用 `get_ptr`）；锁有不要守卫的 `lock_raw` / `read_raw` / `write_raw`，和 `unlock` 配对（C 的钩子用）。
@@ -88,5 +84,5 @@ fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
 ## 5. 落地（第十四批）
 
 1. 地址逃逸检查 S031；用例 `sema/escape`（第 2.1 节每一行一个，第 2.2 节的不报也有）。做了。
-2. 去掉 `scope`：std 和用例里的 `scope` 换成 `var` + 紧跟着的 `defer`。做了。
+2. 普通回调和显式释放覆盖多出口，协程关闭另有 `run/coro_close`。
 3. 第 3 节的检查（含弱警告这一级：`Severity::hint`、LSP 的 Hint、命令行的 `--hints`）、`basalt explain` 的条目、std 的 `get` 和 `lock_raw`；用例 `sema/resource`。做了。

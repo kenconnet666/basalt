@@ -70,12 +70,11 @@ pub const Symbolizer = struct {
         self.files.push(self.a, exe) catch return error.out_of_memory;
         if (builtin.os == .windows) {
             var image = pe.parse(self.a, exe) catch return error.no_image;
-            errdefer image.deinit(self.a);
-            if (!image.has_pdb) return error.no_debug_info;
-            const bytes = os_read_file(self.a, image.pdb_path) orelse return error.no_debug_info;
-            self.files.push(self.a, bytes) catch return error.out_of_memory;
-            const db = Pdb.open(self.a, bytes) catch return error.no_debug_info;
-            self.win = .{ .base = os_main_base() orelse return error.no_image, .image, .pdb = db };
+            if (!image.has_pdb) { image.deinit(self.a); return error.no_debug_info; };
+            const bytes = os_read_file(self.a, image.pdb_path) orelse { image.deinit(self.a); return error.no_debug_info; };
+            self.files.push(self.a, bytes) catch { image.deinit(self.a); return error.out_of_memory; };
+            const db = Pdb.open(self.a, bytes) catch { image.deinit(self.a); return error.no_debug_info; };
+            self.win = .{ .base = os_main_base() orelse { image.deinit(self.a); return error.no_image; }, .image, .pdb = db };
         } else {
             const img = elf.parse(exe) catch return error.no_image;
             const secs = img.dwarf_sections() catch return error.no_debug_info;
@@ -92,7 +91,6 @@ pub const Symbolizer = struct {
         var base: usize = path.len;
         while (base > 0 and path[base - 1] != '/') base -= 1;
         const dsym = mem.alloc(self.a, u8, path.len + 32 + (path.len - base)) catch return error.out_of_memory;
-        defer mem.free(self.a, dsym);
         var n: usize = 0;
         for (path) |c| {
             dsym[n] = c;
@@ -106,12 +104,17 @@ pub const Symbolizer = struct {
             dsym[n] = c;
             n += 1;
         }
-        const bytes = os_read_file(self.a, dsym[0..n]) orelse return error.no_debug_info;
-        self.files.push(self.a, bytes) catch return error.out_of_memory;
-        var img = macho.parse(self.a, bytes) catch return error.no_debug_info;
-        defer img.deinit(self.a);
-        const dw = Dwarf.open(self.a, img.dwarf_sections()) catch return error.no_debug_info;
-        self.elf_img = .{ .bias = os_main_base() orelse return error.no_image, .dw }; // bias 在 macOS 上是 slide
+        const bytes = os_read_file(self.a, dsym[0..n]) orelse { mem.free(self.a, dsym); return error.no_debug_info; };
+        self.files.push(self.a, bytes) catch { mem.free(self.a, dsym); return error.out_of_memory; };
+        var img = macho.parse(self.a, bytes) catch { mem.free(self.a, dsym); return error.no_debug_info; };
+        const failed_with: ?Error = finish: {
+            const dw = Dwarf.open(self.a, img.dwarf_sections()) catch break :finish error.no_debug_info;
+            self.elf_img = .{ .bias = os_main_base() orelse break :finish error.no_image, .dw }; // bias 在 macOS 上是 slide
+            break :finish null;
+        };
+        img.deinit(self.a);
+        mem.free(self.a, dsym);
+        if (failed_with) |failure| return failure;
     }
 };
 
@@ -126,29 +129,30 @@ fn marker() u64 {
 
 test "符号化：自己的一个函数的地址查出函数名、源文件和行（两个平台同一份）" {
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
     const a = arena.allocator();
     var sym = Symbolizer.init(mem.c_allocator());
-    defer sym.deinit();
     var frames: List(Frame) = .{};
-    defer frames.deinit(a);
-    const fp: *fn () u64 = marker;
-    // 给的是返回地址：函数开头 + 1 落在这个函数里
-    #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames)) catch |err| return err;
-    #expect(frames.items.len >= 1) catch |err| return err;
-    #expect(frames.items[0].func.contains("marker")) catch |err| return err;
-    #expect(frames.items[0].file.ends_with("symbolizer.bsl")) catch |err| return err;
-    #expect(frames.items[0].line != 0) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const fp: *fn () u64 = marker;
+        // 给的是返回地址：函数开头 + 1 落在这个函数里
+        #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames)) catch |err| break :finish err;
+        #expect(frames.items.len >= 1) catch |err| break :finish err;
+        #expect(frames.items[0].func.contains("marker")) catch |err| break :finish err;
+        #expect(frames.items[0].file.ends_with("symbolizer.bsl")) catch |err| break :finish err;
+        #expect(frames.items[0].line != 0) catch |err| break :finish err;
+        break :finish null;
+    };
+    frames.deinit(a);
+    sym.deinit();
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 test "符号化：整个映像里取样的地址都能查（坏地址不 panic）" {
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
     const a = arena.allocator();
     var sym = Symbolizer.init(mem.c_allocator());
-    defer sym.deinit();
     var frames: List(Frame) = .{};
-    defer frames.deinit(a);
     var base = os_main_base().?;
     if (posix.darwin) { // macOS 的 os_main_base 是 slide，映像的开头是 0x100000000 + slide（arm64 / x86_64 的可执行文件的默认地址）
         const fp: *fn () u64 = marker;
@@ -160,66 +164,77 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
         frames.clear();
         if (sym.lookup(a, (base + i) as usize, &frames)) found += 1;
     }
-    #expect(found > 10) catch |err| return err;
+    #expect(found > 10) catch |err| { frames.deinit(a); sym.deinit(); arena.deinit(); return err; };
     // 映像外面的、边界上的地址
     for ([_]u64{ 0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
         frames.clear();
         _ = sym.lookup(a, x as usize, &frames);
     }
+    frames.deinit(a);
+    sym.deinit();
+    arena.deinit();
 }
 
 test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器下断点用）" {
     if (builtin.os != .windows) return;
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
     const a = arena.allocator();
     const exe = os_read_exe(a).?;
-    var image = pe.parse(a, exe) catch |err| return err;
-    defer image.deinit(a);
+    var image = pe.parse(a, exe) catch |err| { arena.deinit(); return err; };
     const bytes = os_read_file(a, image.pdb_path).?;
-    var db = Pdb.open(a, bytes) catch |err| return err;
-    defer db.deinit();
-    const fp: *fn () u64 = marker;
-    const want = #int_from_ptr(fp) - os_main_base().?;
-    // 函数名（带或不带包前缀）→ 地址
-    const spot = (db.find_function("symbolizer.marker") catch |err| return err).?;
-    #expect(image.rva_of(spot.isect, spot.off).? == #trunc(u32, want)) catch |err| return err;
-    const spot2 = (db.find_function("marker") catch |err| return err).?;
-    #expect(spot2.off == spot.off) catch |err| return err;
-    #expect((db.find_function("no_such_function_here") catch |err| return err) == null) catch |err| return err;
-    // 地址 → 行 → 地址：同一行的最低地址不比原来的高，查回来还是这一行
-    const f = (db.lookup(a, spot.isect, spot.off + 1) catch |err| return err).?;
-    #expect(f.line != 0) catch |err| return err;
-    const back = (db.find_line("sym/symbolizer.bsl", f.line) catch |err| return err).?;
-    #expect(back.isect == spot.isect and back.off <= spot.off + 1) catch |err| return err;
-    const g = (db.lookup(a, back.isect, back.off) catch |err| return err).?;
-    #expect(g.line == f.line) catch |err| return err;
+    var db = Pdb.open(a, bytes) catch |err| { image.deinit(a); arena.deinit(); return err; };
+    const failed_with: ?anyerror = finish: {
+        const fp: *fn () u64 = marker;
+        const want = #int_from_ptr(fp) - os_main_base().?;
+        // 函数名（带或不带包前缀）→ 地址
+        const spot = (db.find_function("symbolizer.marker") catch |err| break :finish err).?;
+        #expect(image.rva_of(spot.isect, spot.off).? == #trunc(u32, want)) catch |err| break :finish err;
+        const spot2 = (db.find_function("marker") catch |err| break :finish err).?;
+        #expect(spot2.off == spot.off) catch |err| break :finish err;
+        #expect((db.find_function("no_such_function_here") catch |err| break :finish err) == null) catch |err| break :finish err;
+        // 地址 → 行 → 地址：同一行的最低地址不比原来的高，查回来还是这一行
+        const f = (db.lookup(a, spot.isect, spot.off + 1) catch |err| break :finish err).?;
+        #expect(f.line != 0) catch |err| break :finish err;
+        const back = (db.find_line("sym/symbolizer.bsl", f.line) catch |err| break :finish err).?;
+        #expect(back.isect == spot.isect and back.off <= spot.off + 1) catch |err| break :finish err;
+        const g = (db.lookup(a, back.isect, back.off) catch |err| break :finish err).?;
+        #expect(g.line == f.line) catch |err| break :finish err;
+        break :finish null;
+    };
+    db.deinit();
+    image.deinit(a);
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器下断点用）" {
     if (builtin.os == .windows or posix.darwin) return;
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
     const a = arena.allocator();
     const exe = os_read_exe(a).?;
-    const img = elf.parse(exe) catch |err| return err;
-    var dw = Dwarf.open(a, img.dwarf_sections() catch |err| return err) catch |err| return err;
-    defer dw.deinit();
+    const img = elf.parse(exe) catch |err| { arena.deinit(); return err; };
+    var dw = Dwarf.open(a, img.dwarf_sections() catch |err| { arena.deinit(); return err; }) catch |err| { arena.deinit(); return err; };
     const fp: *fn () u64 = marker;
     const bias = os_main_base().?;
     const want = #int_from_ptr(fp) - bias;
-    const at = (dw.find_function("symbolizer.marker") catch |err| return err).?;
-    #expect(at == want) catch |err| return err;
-    #expect((dw.find_function("marker") catch |err| return err).? == want) catch |err| return err;
-    #expect((dw.find_function("no_such_function_here") catch |err| return err) == null) catch |err| return err;
+    const at = (dw.find_function("symbolizer.marker") catch |err| { dw.deinit(); arena.deinit(); return err; }).?;
+    #expect(at == want) catch |err| { dw.deinit(); arena.deinit(); return err; };
+    #expect((dw.find_function("marker") catch |err| { dw.deinit(); arena.deinit(); return err; }).? == want) catch |err| { dw.deinit(); arena.deinit(); return err; };
+    #expect((dw.find_function("no_such_function_here") catch |err| { dw.deinit(); arena.deinit(); return err; }) == null) catch |err| { dw.deinit(); arena.deinit(); return err; };
     // 地址 → 行 → 地址
     var frames: List(Frame) = .{};
-    defer frames.deinit(a);
-    #expect(dw.lookup(a, at + 1, &frames) catch |err| return err) catch |err| return err;
-    const line = frames.items[0].line;
-    const back = (dw.find_line(a, "sym/symbolizer.bsl", line) catch |err| return err).?;
-    #expect(back <= at + 1) catch |err| return err;
-    frames.clear();
-    #expect(dw.lookup(a, back, &frames) catch |err| return err) catch |err| return err;
-    #expect(frames.items[0].line == line) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        #expect(dw.lookup(a, at + 1, &frames) catch |err| break :finish err) catch |err| break :finish err;
+        const line = frames.items[0].line;
+        const back = (dw.find_line(a, "sym/symbolizer.bsl", line) catch |err| break :finish err).?;
+        #expect(back <= at + 1) catch |err| break :finish err;
+        frames.clear();
+        #expect(dw.lookup(a, back, &frames) catch |err| break :finish err) catch |err| break :finish err;
+        #expect(frames.items[0].line == line) catch |err| break :finish err;
+        break :finish null;
+    };
+    frames.deinit(a);
+    dw.deinit();
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

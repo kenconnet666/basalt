@@ -32,10 +32,11 @@ fn std_instance(b: *Body, module: []const u8, name: []const u8, args: []const *T
         return null;
     }
     var given: List(hir.Value) = .{};
-    defer given.deinit(b.al());
     for (args) |t| given.push(b.al(), .{ .ty = t }).!;
     const t = type_instance(&w.mods[s.?.owner], s.?.decl.?.data.var_decl, &given, b.at(at));
-    return if (is_err(t)) null else t;
+    const exit_value: ?*Type = if (is_err(t)) null else t;
+    given.deinit(b.al());
+    return exit_value;
 }
 
 // 选出来的值（最里层的作用域里查）：字面量要有类型
@@ -257,27 +258,30 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
 // 查询当值：into list(a) / set(a) / group … into map(a)，或者聚合；没有 into 的是惰性的序列
 pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     b.runtime_depth += 1;
-    defer b.runtime_depth -= 1;
-    switch (q.into) {
-        .count, .sum, .min, .max, .first, .last, .any, .all, .avg => {
-            if (q.group_key != null) {
-                rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
-                return error_expr(b, n.span);
-            }
-            return query_aggregate(b, n, q);
-        },
-        .none => return query_gen(b, n, q),
-        else => {},
-    }
-    if (q.group_key != null and q.into != .map) {
-        rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
-        return error_expr(b, n.span);
-    }
-    if (q.group_key == null and q.into == .map) {
-        rep(b, "S002", q.into_span, $"'into map(a)' collects groups: write 'group e by key into map(a)'");
-        return error_expr(b, n.span);
-    }
-    return query_collect(b, n, q);
+    const outcome: *hir.Expr = finish: {
+        switch (q.into) {
+            .count, .sum, .min, .max, .first, .last, .any, .all, .avg => {
+                if (q.group_key != null) {
+                    rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
+                    break :finish error_expr(b, n.span);
+                }
+                break :finish query_aggregate(b, n, q);
+            },
+            .none => break :finish query_gen(b, n, q),
+            else => {},
+        }
+        if (q.group_key != null and q.into != .map) {
+            rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
+            break :finish error_expr(b, n.span);
+        }
+        if (q.group_key == null and q.into == .map) {
+            rep(b, "S002", q.into_span, $"'into map(a)' collects groups: write 'group e by key into map(a)'");
+            break :finish error_expr(b, n.span);
+        }
+        break :finish query_collect(b, n, q);
+    };
+    b.runtime_depth -= 1;
+    return outcome;
 }
 
 // 没有 into、不在 for 里的查询：一个惰性的序列——展开的循环包成一个生成器（所在函数.q序号，select 的地方 yield），
@@ -551,12 +555,9 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         var rec_t: ?*Type = null;
         var recs_t: ?*Type = null;
         var names: List([]const u8) = .{};
-        defer names.deinit(b.al());
         var spans: List(ast.Span) = .{};
-        defer spans.deinit(b.al());
         var r = QueryRun{ .q, .all, .tail = |body, run| {
             var types_l: List(*Type) = .{};
-            defer types_l.deinit(b.al());
             var vals: List(*hir.Expr) = .{};
             names.items = names.items[0..0];
             spans.items = spans.items[0..0];
@@ -568,8 +569,12 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 vals.push(b.al(), local_ref(b, l, s)).!;
             }
             rec_t = tt.anon_struct(names.items, types_l.items);
+            types_l.deinit(b.al());
             recs_t = std_instance(b, "std.core.collections.list", "List", &.{rec_t.?}, s);
-            const rt = recs_t orelse return;
+            const rt = recs_t orelse {
+                vals.deinit(b.al());
+                return;
+            };
             const rl = hidden_local(b, "__records", rt, s);
             rl.is_mut = true;
             recs = rl;
@@ -633,6 +638,8 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             loop.body = st(b, s, .{ .block = body });
             top.stmts.push(b.al(), st(b, s, .{ .while_ = loop })).!;
         }
+        spans.deinit(b.al());
+        names.deinit(b.al());
     }
     all.body = st(b, s, .{ .block = top });
     pre.stmts.push(b.al(), st(b, s, .{ .while_ = all })).!;

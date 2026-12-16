@@ -11,7 +11,7 @@ cancel / futex 上，阻塞版是一个函数一个线程、事件版是一个�
 
     io.with_timeout(fs, a, .from_secs(5), fetch, .{ fs, url, &body }) catch |e| …   // 超时：取消它，返回 error.timed_out
 
-取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（try 一路退出去、defer 照跑），已经做完的照常返回；
+取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（逐层显式清理并返回），已经做完的照常返回；
 wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下，函数照常跑完（with_timeout 等到函数做完、超过了照样报 timed_out）。
 边界：函数返回 void（要结果、错误的用 Future）；wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
 函数、参数放在从 a 分配的一块里，做完就放。

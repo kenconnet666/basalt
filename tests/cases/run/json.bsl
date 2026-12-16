@@ -34,17 +34,17 @@ pub fn main() anyerror!void {
         \\  "tags": ["rust", "c"], "level": "high", "score": 9.5, "nums": [1, 2, 3] }
     ;
     const u = json.parse(User, a, text, .{}) catch |err| return err;
-    defer json.free(User, a, u);
     io.println($"user {u.name} {u.age} admin={u.admin} tags={u.tags.len} {u.tags[0]},{u.tags[1]} note={u.note == null} level={u.level} score={u.score} nums={u.nums[0]}+{u.nums[1]}+{u.nums[2]}");
-    const s = json.parse([]const u8, a, "\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\"\"", .{}) catch |err| return err;
-    defer mem.free(a, s);
+    const s = json.parse([]const u8, a, "\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\"\"", .{}) catch |err| { json.free(User, a, u); return err; };
     io.println($"text {s}");
     io.print("out ");
-    json.write(io.stdout(), u) catch |err| return err;
+    json.write(io.stdout(), u) catch |err| { mem.free(a, s); json.free(User, a, u); return err; };
     io.println("");
     const e1 = err_name(json.parse(Small, a, "{}", .{}));
     const e2 = err_name(json.parse(Small, a, "{\"v\": 300}", .{}));
     const e3 = err_name(json.parse(Small, a, "{\"v\": 1} x", .{}));
     const e4 = err_name(json.parse(Small, a, "{\"v\": 1, \"w\": 2}", .{ .ignore_unknown = false }));
     io.println($"errors {e1} {e2} {e3} {e4}");
+    mem.free(a, s);
+    json.free(User, a, u);
 }

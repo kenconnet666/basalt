@@ -20,14 +20,18 @@ fn count(n: u32) co.Error!u32 {
 
 test "协程里 panic" {
     var c = co.spawn(.{}, boom, .{}) catch |err| return err;
-    defer c.deinit();
     c.resume();
+    c.deinit();
 }
 
 test "之后的测试照跑，协程也照常用" {
     #expect(!co.in_coroutine()) catch |err| return err;
     var c = co.spawn(.{}, count, .{3 as u32}) catch |err| return err;
-    defer c.deinit();
+    const failed_with: ?anyerror = finish: {
     while (!c.is_done()) c.resume();
-    #expect((c.result() catch |err| return err) == 3) catch |err| return err;
+    #expect((c.result() catch |err| break :finish err) == 3) catch |err| break :finish err;
+        break :finish null;
+    };
+    c.deinit();
+    if (failed_with) |failure| return failure;
 }

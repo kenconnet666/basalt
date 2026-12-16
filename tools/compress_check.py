@@ -40,8 +40,12 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var args = process.args(a) catch |err| return err;
-    defer args.deinit(a);
-    const dir = args.list[1];
+    const result = run(a, fs, args.list[1]);
+    args.deinit(a);
+    return result;
+}
+
+fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) anyerror!void {
     const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
     var start: usize = 0;
     for (list, 0..) |ch, i| {
@@ -72,7 +76,7 @@ pub fn main() anyerror!void {
             t0 = time.Instant.now();
             var size: usize = 0;
             for (0..3) |_| {
-                const out = compress.compress(a, plain, .{ .level = level }) catch |err| return err;
+                const out = compress.compress(a, plain, .{ .level }) catch |err| return err;
                 size = out.len;
                 mem.free(a, out);
             }
@@ -81,16 +85,16 @@ pub fn main() anyerror!void {
             continue;
         }
         const z = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.z") catch |err| return err) catch |err| return err;
-        defer mem.free(a, z);
         if (compress.decompress(a, z, c)) |out| {
             io.println($"{name} ok {out.len} {hash.crc32(out)}");
             mem.free(a, out);
         } else |e| {
             io.println($"{name} error {#error_name(e)}");
         }
+        mem.free(a, z);
         const plain_path = fmt.alloc_print(a, $"{dir}/{name}.in") catch |err| return err;
         if (io.read_file(fs, a, plain_path)) |plain| {
-            const mine = compress.compress(a, plain, .{ .level = level, .container = c }) catch |err| return err;
+            const mine = compress.compress(a, plain, .{ .level, .container = c }) catch |err| return err;
             io.write_file(fs, fmt.alloc_print(a, $"{dir}/{name}.mine") catch |err| return err, mine) catch |err| return err;
             mem.free(a, mine);
             mem.free(a, plain);

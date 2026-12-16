@@ -1,4 +1,4 @@
-// 错误的其余写法（syntax.md 第 10 节）：errdefer |e|、不知道是不是错误的 return 也跑 errdefer、defer 和 errdefer 的先后、
+// 错误的其余写法（syntax.md 第 10 节）：捕获错误，按结果选择清理顺序，
 // 放在内存里的 E!T（结构体、切片）和成对的 E!i64、catch return / unreachable、错误集的子集、在任何错误上 switch、if … else |e| 当值
 // #output: undo empty
 // #output: order: work d2 e1 d1
@@ -23,24 +23,25 @@ fn check_len(s: []const u8) ParseError!usize {
 }
 
 fn with_undo(s: []const u8) anyerror!usize {
-    errdefer |e| {
+    return check_len(s) catch |e| {
         io.print("undo ");
         if (e == error.empty) io.println("empty") else io.println("too_long");
-    }
-    return check_len(s) catch |err| return err;
+        return e;
+    };
 }
 
 fn order() anyerror!void {
-    defer io.println(" d1");
-    errdefer io.print(" e1");
-    defer io.print(" d2");
     io.print("order: work");
+    io.print(" d2");
+    io.print(" e1");
+    io.println(" d1");
     return error.closed;
 }
 
 fn pass_through(s: []const u8) ParseError!usize {
-    errdefer io.print("pass-through undo ");
-    return check_len(s);
+    const exit_value: ParseError!usize = check_len(s);
+    if (exit_value) |_| {} else |_| { io.print("pass-through undo "); }
+    return exit_value;
 }
 
 fn point(ok: bool) ParseError!Point {

@@ -92,7 +92,6 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     }
     const abs = rest.len > 0 and is_sep(rest[0]);
     var parts: List([]const u8) = .{};
-    defer parts.deinit(a);
     var start: usize = 0;
     for (0 .. rest.len + 1) |i| {
         if (i < rest.len and !is_sep(rest[i])) continue;
@@ -106,33 +105,38 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
             }
             if (abs) continue; // 根上的 .. 就是根
         }
-        parts.push(a, seg) catch |err| return err;
+        parts.push(a, seg) catch |err| { parts.deinit(a); return err; };
     }
     var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
-    // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
-    if (root.len == 2) {
-        out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]) catch |err| return err;
-        out.push(a, ':') catch |err| return err;
-    }
-    if (abs) (out.push(a, '/') catch |err| return err);
-    for (parts.items, 0..) |seg, i| {
-        if (i != 0) (out.push(a, '/') catch |err| return err);
-        out.append_slice(a, seg) catch |err| return err;
-    }
-    if (out.items.len == 0) (out.push(a, '.') catch |err| return err);
-    return out.to_owned_slice(a);
+    const outcome: mem.Error![]u8 = finish: {
+        // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
+        // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
+        if (root.len == 2) {
+            out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]) catch |err| break :finish err;
+            out.push(a, ':') catch |err| break :finish err;
+        }
+        if (abs) (out.push(a, '/') catch |err| break :finish err);
+        for (parts.items, 0..) |seg, i| {
+            if (i != 0) (out.push(a, '/') catch |err| break :finish err);
+            out.append_slice(a, seg) catch |err| break :finish err;
+        }
+        if (out.items.len == 0) (out.push(a, '.') catch |err| break :finish err);
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    parts.deinit(a);
+    return outcome;
 }
 
 // 绝对路径：相对的拼上当前目录，再 normalize（编译器拿它当文件的键：同一个文件不管怎么写都一样）
 pub fn absolute(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     if (is_absolute(p)) return normalize(a, p);
     const here = process.cwd(a) catch |err| return err;
-    defer mem.free(a, here);
-    const whole = join(a, here, p) catch |err| return err;
-    defer mem.free(a, whole);
-    return normalize(a, whole);
+    const whole = join(a, here, p) catch |err| { mem.free(a, here); return err; };
+    const exit_value: mem.Error![]u8 = normalize(a, whole);
+    mem.free(a, whole);
+    mem.free(a, here);
+    return exit_value;
 }
 
 // key 在不在文件夹 dir 里（两个都是 absolute / normalize 规整过的）
@@ -167,8 +171,9 @@ pub const AppDir = enum { data, cache, runtime };
 pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 {
     if (builtin.os == .windows) {
         const local = (process.env_var(a, "LOCALAPPDATA") catch null) orelse return null;
-        defer mem.free(a, local);
-        return if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache") catch |err| return err) else fmt.alloc_print(a, $"{local}/{app}") catch |err| return err;
+        const exit_value: mem.Error!?[]u8 = if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache") catch |err| { mem.free(a, local); return err; }) else fmt.alloc_print(a, $"{local}/{app}") catch |err| { mem.free(a, local); return err; };
+        mem.free(a, local);
+        return exit_value;
     }
     const xdg: []const u8 = switch (kind) {
         .data => "XDG_DATA_HOME",
@@ -176,14 +181,17 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 
         .runtime => "XDG_RUNTIME_DIR",
     };
     if (process.env_var(a, xdg) catch null) |d| {
-        defer mem.free(a, d);
-        if (d.len != 0) return fmt.alloc_print(a, $"{d}/{app}") catch |err| return err;
+        if (d.len != 0) { const exit_value: mem.Error!?[]u8 = fmt.alloc_print(a, $"{d}/{app}") catch |err| { mem.free(a, d); return err; }; mem.free(a, d); return exit_value; };
+        mem.free(a, d);
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
     const home = (process.env_var(a, "HOME") catch null) orelse return null;
-    defer mem.free(a, home);
-    const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
-    return fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| return err;
+    const outcome: mem.Error!?[]u8 = finish: {
+        const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
+        break :finish fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| break :finish err;
+    };
+    mem.free(a, home);
+    return outcome;
 }
 
 // 显示用：分隔符统一成 /、去掉开头的 ./
@@ -203,33 +211,33 @@ test "io.path：拆、接、规整" {
     #expect(file_name("a/b/c.bsl") == "c.bsl" and stem("a/b/c.bsl") == "c" and extension("a/b/c.bsl") == ".bsl") catch |err| return err;
     #expect(stem(".bsl") == ".bsl" and extension(".bsl") == "") catch |err| return err;
     const j = join(a, "src", "main.bsl") catch |err| return err;
-    defer mem.free(a, j);
-    #expect(j == "src/main.bsl") catch |err| return err;
-    const j2 = join(a, "src/", "/abs") catch |err| return err;
-    defer mem.free(a, j2);
-    #expect(j2 == "/abs") catch |err| return err;
-    const n = normalize(a, "a/./b/../c//d") catch |err| return err;
-    defer mem.free(a, n);
-    #expect(n == "a/c/d") catch |err| return err;
+    #expect(j == "src/main.bsl") catch |err| { mem.free(a, j); return err; };
+    const j2 = join(a, "src/", "/abs") catch |err| { mem.free(a, j); return err; };
+    #expect(j2 == "/abs") catch |err| { mem.free(a, j2); mem.free(a, j); return err; };
+    const n = normalize(a, "a/./b/../c//d") catch |err| { mem.free(a, j2); mem.free(a, j); return err; };
+    #expect(n == "a/c/d") catch |err| { mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
     if (windows) { // 盘符统一成大写
-        const d = normalize(a, "c:\\x\\..\\y") catch |err| return err;
-        defer mem.free(a, d);
-        #expect(d == "C:/y") catch |err| return err;
+        const d = normalize(a, "c:\\x\\..\\y") catch |err| { mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+        #expect(d == "C:/y") catch |err| { mem.free(a, d); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+        mem.free(a, d);
     }
-    const n2 = normalize(a, "../x/../../y") catch |err| return err;
-    defer mem.free(a, n2);
-    #expect(n2 == "../../y") catch |err| return err;
-    const n3 = normalize(a, "/a/../../b") catch |err| return err;
-    defer mem.free(a, n3);
-    #expect(n3 == "/b") catch |err| return err;
-    const s = sibling(a, "pkg/main.bsl", "util.bsl") catch |err| return err;
-    defer mem.free(a, s);
-    #expect(s == "pkg/util.bsl") catch |err| return err;
-    #expect(inside("/p/src/a.bsl", "/p/src") and !inside("/p/srcx", "/p/src")) catch |err| return err;
-    const d = display(a, "./a\\b") catch |err| return err;
-    defer mem.free(a, d);
-    #expect(d == "a/b") catch |err| return err;
-    const abs = absolute(a, "x/../y.bsl") catch |err| return err;
-    defer mem.free(a, abs);
-    #expect(is_absolute(abs) and abs.ends_with("/y.bsl")) catch |err| return err;
+    const n2 = normalize(a, "../x/../../y") catch |err| { mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    #expect(n2 == "../../y") catch |err| { mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    const n3 = normalize(a, "/a/../../b") catch |err| { mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    #expect(n3 == "/b") catch |err| { mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    const s = sibling(a, "pkg/main.bsl", "util.bsl") catch |err| { mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    #expect(s == "pkg/util.bsl") catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    #expect(inside("/p/src/a.bsl", "/p/src") and !inside("/p/srcx", "/p/src")) catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    const d = display(a, "./a\\b") catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    #expect(d == "a/b") catch |err| { mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    const abs = absolute(a, "x/../y.bsl") catch |err| { mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    #expect(is_absolute(abs) and abs.ends_with("/y.bsl")) catch |err| { mem.free(a, abs); mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    mem.free(a, abs);
+    mem.free(a, d);
+    mem.free(a, s);
+    mem.free(a, n3);
+    mem.free(a, n2);
+    mem.free(a, n);
+    mem.free(a, j2);
+    mem.free(a, j);
 }

@@ -30,9 +30,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
     const w = x.c.w;
     var b = Body{ .x };
     var plans: List(Forward) = .{};
-    defer plans.deinit(b.al());
     var conflicted: List([]const u8) = .{};
-    defer conflicted.deinit(b.al());
     for (decl.data.container_type.fields) |fd| {
         for (fd.attrs) |*a| {
             if (a.name != "delegate") continue;
@@ -45,7 +43,6 @@ pub fn delegates(x: Ctx, t: *Type) void {
             };
             named_ready(w, ft);
             var names: List(Target) = .{};
-            defer names.deinit(b.al());
             const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0]) else null;
             if (a.args.len == 1 and a.args[0].data == .anon_init) { // .{ .set_tint }：只转发点名的
                 for (a.args[0].data.anon_init) |item| {
@@ -74,6 +71,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
                 }
             } else {
                 rep(&b, "S025", a.span, $"'@delegate' takes an interface or '.{{ .name, … }}'");
+                names.deinit(b.al());
                 continue;
             }
             for (names.items) |nm| {
@@ -91,11 +89,14 @@ pub fn delegates(x: Ctx, t: *Type) void {
                 }
                 plans.push(b.al(), .{ .name = nm.name, .field = fi, .target = nm.func, .attr = a }).!;
             }
+            names.deinit(b.al());
         }
     }
     for (plans.items) |p| {
         if (!conflicted.items.contains(p.name)) forward_fn(&b, t, p.field, p.name, p.target);
     }
+    conflicted.deinit(b.al());
+    plans.deinit(b.al());
 }
 
 // 转发方法：self 的形式跟着字段的方法（T / *T / *const T），参数、返回类型照抄；体就是 self.field.name(…)
@@ -113,7 +114,6 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     }
     const tt = b.tt();
     var params: List(ParamSpec) = .{};
-    defer params.deinit(b.al());
     params.push(b.al(), .{ .name = "self", .ty = if (sp) tt.pointer(t, self0.?.data.pointer.is_const, false, false) else t }).!;
     for (1..sig.params.len) |k| {
         const pname = if (k < target.params.len) target.params[k].name else fmt.alloc_print(b.al(), $"arg{k}").!;
@@ -141,6 +141,7 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     blk.stmts.push(b.al(), st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } })).!;
     f.body = blk;
     t.named().?.methods.put(b.al(), name, f).!;
+    params.deinit(b.al());
 }
 
 // ---------------------------------------------------------------- @derive
@@ -258,9 +259,7 @@ fn derive_deinit(b: *Body, t: *Type) void {
     const tt = b.tt();
     const si = t.data.struct_;
     var owned: List(usize) = .{};
-    defer owned.deinit(b.al());
     var dfs: List(*hir.Function) = .{};
-    defer dfs.deinit(b.al());
     var i = si.fields.items.len;
     while (i > 0) {
         i -= 1;
@@ -273,7 +272,6 @@ fn derive_deinit(b: *Body, t: *Type) void {
         dfs.push(b.al(), df).!;
     }
     var params: List(ParamSpec) = .{};
-    defer params.deinit(b.al());
     params.push(b.al(), .{ .name = "self", .ty = tt.pointer(t, false, false, false) }).!;
     if (dfs.items.len > 0) { // 参数名照第一个字段的 deinit
         const first = dfs.items[0];
@@ -307,6 +305,9 @@ fn derive_deinit(b: *Body, t: *Type) void {
     }
     f.body = body;
     nd.methods.put(b.al(), "deinit", f).!;
+    params.deinit(b.al());
+    dfs.deinit(b.al());
+    owned.deinit(b.al());
 }
 
 // @derive(.format)：生成 format(self, w: io.Writer, spec: fmt.Spec) io.Error!void，写成 Name{ .x = 1, .s = "a", .c = .red }

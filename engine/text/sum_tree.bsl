@@ -15,7 +15,7 @@
     pub fn summarize(x: *const Item) Summary;
 
     var t = Tree.from_items(a, null, items);
-    defer t.deinit(a);
+    // 用完后调用 t.deinit(a)，提前返回也要释放。
     const halves = t.split(a, |s| s.count <= k);   // 消耗 t：前 k 项去左边
     t = Tree.join(a, halves.left, halves.right);
 

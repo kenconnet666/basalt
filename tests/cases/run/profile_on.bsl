@@ -18,8 +18,9 @@ import std.diag.log;
 
 fn child(n: u32) u32 {
     var z = prof.zone(#src(), "child");
-    defer z.deinit();
-    return n * 2;
+    const exit_value: u32 = n * 2;
+    z.deinit();
+    return exit_value;
 }
 
 pub fn main() anyerror!void {
@@ -28,15 +29,14 @@ pub fn main() anyerror!void {
     prof.thread_name("main");
     const a = heap.gpa();
     const xs = mem.alloc(a, u32, 100) catch |err| return err;
-    defer mem.free(a, xs);
     var s: u32 = 0;
     {
         var z = prof.zone(#src(), "sum");
-        defer z.deinit();
         for (xs, 0..) |*x, i| x.* = i as u32;
         for (xs) |x| s += x;
+        z.deinit();
     }
-    var t = thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32}) catch |err| return err;
+    var t = thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32}) catch |err| { mem.free(a, xs); return err; };
     const r = t.join();
     prof.plot("sum", s as f64);
     prof.message("done");
@@ -48,8 +48,8 @@ pub fn main() anyerror!void {
     var n: u32 = 0;
     {
         var g = m.lock();
-        defer g.deinit();
         n += 1;
+        g.deinit();
     }
     if (m.try_lock()) |held| {
         var g = held;
@@ -58,8 +58,8 @@ pub fn main() anyerror!void {
     }
     {
         var w = rw.write();
-        defer w.deinit();
         n += 1;
+        w.deinit();
     }
     var rd = rw.read();
     const reading = rw.try_write() == null; // 有读的时候写不了
@@ -67,21 +67,22 @@ pub fn main() anyerror!void {
     io.print($"locks {n} {reading}\n");
 
     var steps: u32 = 0;
-    var c = co.spawn(.{}, walker, .{&steps}) catch |err| return err;
-    defer c.deinit();
+    var c = co.spawn(.{}, walker, .{&steps}) catch |err| { mem.free(a, xs); return err; };
     while (!c.is_done()) {
         var z = prof.zone(#src(), "frame"); // resume 这边的区段：和协程里的各算各的
-        defer z.deinit();
         c.resume();
+        z.deinit();
     }
     io.print($"steps {steps}\n");
+    c.deinit();
+    mem.free(a, xs);
 }
 
 fn walker(steps: *u32) co.Error!void {
     var z = prof.zone(#src(), "walk"); // 跨过让出的区段
-    defer z.deinit();
     for (0..3) |_| {
         steps.* += 1;
-        co.yield_now() catch |err| return err;
+        co.yield_now() catch |err| { z.deinit(); return err; };
     }
+    z.deinit();
 }

@@ -248,12 +248,13 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             // llvm.assume(true) ["align"(p, n)]（同 IRBuilder 的 CreateAlignmentAssumption）
             var ops = [_]?*llvm.Value{ a0, e.usize_const(n) };
             const bundle = api.create_operand_bundle("align", 5, &ops, 2);
-            defer api.dispose_operand_bundle(bundle);
             const id = api.lookup_intrinsic_id("llvm.assume", 11);
             var bundles = [_]?*llvm.OperandBundle{bundle};
             var args = [_]?*llvm.Value{e.bool_const(true)};
             _ = api.build_call_with_operand_bundles(e.b, api.intrinsic_get_type(e.ctx, id, null, 0), api.get_intrinsic_declaration(e.m, id, null, 0), &args, 1, &bundles, 1, "");
-            return .{};
+            const exit_value: Val = .{};
+            api.dispose_operand_bundle(bundle);
+            return exit_value;
         },
         .trap => {
             _ = e.call_intrinsic("llvm.trap", &.{}, &.{});

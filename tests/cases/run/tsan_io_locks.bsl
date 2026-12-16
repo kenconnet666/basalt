@@ -14,19 +14,19 @@ var n: u32 = 0;
 fn a_then_b() void {
     const fs = io.blocking();
     var ga = a.lock(fs);
-    defer ga.deinit();
     var gb = b.lock(fs);
-    defer gb.deinit();
     n += 1;
+    gb.deinit();
+    ga.deinit();
 }
 
 fn b_then_a() void {
     const fs = io.blocking();
     var gb = b.lock(fs);
-    defer gb.deinit();
     var ga = a.lock(fs);
-    defer ga.deinit();
     n += 1;
+    ga.deinit();
+    gb.deinit();
 }
 
 pub fn main() anyerror!void {

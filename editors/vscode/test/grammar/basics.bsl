@@ -165,10 +165,12 @@ const by = on + group;
 //         ^^ source.basalt - keyword.other.query.basalt
 //              ^^^^^ source.basalt - keyword.other.query.basalt
 
-    using(x); scope == 1; take(y);
+    using(x); defer(x); errdefer(y); scope == 1; take(y);
+//            ^^^^^ entity.name.function.call.basalt
+//                      ^^^^^^^^ entity.name.function.call.basalt
 //  ^^^^^ entity.name.function.call.basalt
-//            ^^^^^ source.basalt - keyword.control.scope.basalt
-//                        ^^^^ entity.name.function.call.basalt
+//                                   ^^^^^ source.basalt - keyword.control.scope.basalt
+//                                               ^^^^ entity.name.function.call.basalt
 
 const p = .{ .x = 1 };
 //        ^^ punctuation.section.braces.begin.basalt

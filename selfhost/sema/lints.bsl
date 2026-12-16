@@ -33,9 +33,7 @@ fn warn_imports(c: *Checker) void {
         if (d.severity == .error_ and d.span.unit == c.unit) return;
     }
     var named: Set([]const u8) = .{};
-    defer named.deinit(c.al());
     var nodes: List(*ast.Node) = .{};
-    defer nodes.deinit(c.al());
     for (c.src().module.decls) |d| {
         if (d.data != .import_decl) ast.walk(c.al(), d, &nodes).!;
     }
@@ -50,7 +48,6 @@ fn warn_imports(c: *Checker) void {
     }
     // 同一条 import 里没用到的有几个（都没用到时改法删整条）
     var unused_items: HashMap(*ast.Node, usize) = .{};
-    defer unused_items.deinit(c.al());
     for (c.symbols.items) |s| {
         if (!s.is_import or s.used) continue;
         const k = s.decl.?;
@@ -67,6 +64,9 @@ fn warn_imports(c: *Checker) void {
         c.warn("S102", at, fmt.alloc_print(c.al(), $"nothing from '{text_of(c, at)}' is used").!);
         if (glob_node(c, g.decl)) |node| c.fix("remove the unused import", c.whole_lines(c.at(node.span)), "");
     }
+    unused_items.deinit(c.al());
+    nodes.deinit(c.al());
+    named.deinit(c.al());
 }
 
 // 删掉没用到的 import 的改法：一条 import 里只有它、或者都没用到时删整条；不然删这个名字和它前后的逗号
@@ -127,7 +127,6 @@ fn walk_docs(c: *Checker, lines: *const LineIndex, n: *ast.Node) void {
 fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Param, is_fn: bool, ret: ?*ast.Node) void {
     const d = doc.doc_before(c.al(), lines, begin) orelse return;
     var seen: List([]const u8) = .{};
-    defer seen.deinit(c.al());
     for (d.tags) |t| {
         const at = c.at(t.span);
         if (t.tag == "deprecated") {
@@ -165,6 +164,7 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
             c.warn("S108", at, fmt.alloc_print(c.al(), $"unknown doc tag '@{t.tag}': did you mean '@{doc.suggest_doc_tag(t.tag)}'?").!);
         }
     }
+    seen.deinit(c.al());
 }
 
 // 写明了的错误集的名字；拼起来的、别的模块的给 null（不查）
@@ -194,7 +194,6 @@ fn removed_forms(c: *Checker) void {
         }
     }
     var nodes: List(*ast.Node) = .{};
-    defer nodes.deinit(c.al());
     for (u.module.decls) |d| ast.walk(c.al(), d, &nodes).!;
     for (nodes.items) |n| {
         const params = switch (n.data) {
@@ -209,6 +208,7 @@ fn removed_forms(c: *Checker) void {
             if (kw) |k| c.fix("drop 'comptime'", c.at(.{ .begin = k.begin, .end = p.span.begin }), "");
         }
     }
+    nodes.deinit(c.al());
 }
 
 // s 前面紧挨着（隔着空白）的 word：给出它的位置，不是给 null

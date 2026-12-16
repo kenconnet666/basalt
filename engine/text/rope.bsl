@@ -7,7 +7,7 @@ rope：持久化的文本（移植自 C++ 引擎的 src/text/buffer/rope.h / rop
 - 块的大小：56～128 字节（只有一个块时可以更小），块的边界落在字符边界上。
 
     var r = Rope.from_text(a, null, "第一行\n第二行");
-    defer r.deinit(a);
+    // 用完后调用 r.deinit(a)，提前返回也要释放。
     r.replace(a, 0, 3, "头");
     const p = r.offset_to_point(4);       // .{ .row = 0, .column = 4 }
 
@@ -617,7 +617,6 @@ pub const Rope = struct {
         const cb = lb.chunk.?;
         var last = lb.before.bytes + cb.len;
         var buf = Scratch{ .a };
-        defer buf.deinit();
         buf.append(ca.text[0 .. start - first]);
         buf.append(text_in);
         buf.append(cb.text[end - lb.before.bytes .. cb.len]);
@@ -633,6 +632,7 @@ pub const Rope = struct {
             }
         }
         self.replace_chunks(a, first, last, buf.view());
+        buf.deinit();
     }
 
     pub fn insert(self: *Rope, a: mem.Allocator, at: usize, text_in: []const u8) void {
@@ -688,10 +688,10 @@ pub const Rope = struct {
         const cb = lb.chunk.?;
         if (ca.len >= min_chunk and cb.len >= min_chunk) return;
         var buf = Scratch{ .a };
-        defer buf.deinit();
         buf.append(ca.view());
         buf.append(cb.view());
         self.replace_chunks(a, la.before.bytes, lb.before.bytes + cb.len, buf.view());
+        buf.deinit();
     }
 
     // 结构和块都合规（测试用）：位图和照文字重算的一样、块不空、不止一块时都不小于 min_chunk

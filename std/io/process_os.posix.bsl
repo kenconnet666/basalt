@@ -87,8 +87,7 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     var total: usize = 0;
     for (0 .. argc as usize) |i| total += span(argv[i]).len;
     const bytes = mem.alloc(a, u8, total) catch |err| return err;
-    errdefer mem.free(a, bytes);
-    const list = mem.alloc(a, []const u8, argc as usize) catch |err| return err;
+    const list = mem.alloc(a, []const u8, argc as usize) catch |err| { mem.free(a, bytes); return err; };
     var at: usize = 0;
     for (0 .. argc as usize) |i| {
         const s = span(argv[i]);
@@ -109,8 +108,8 @@ pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
 pub fn os_set_cwd(path: []const u8) ProcessError!void {
     const a = heap.gpa();
     const z = dupe_z(a, path) catch |err| return err;
-    defer free_z(a, z);
-    if (chdir(z.ptr) != 0) return error.not_found;
+    if (chdir(z.ptr) != 0) { free_z(a, z); return error.not_found; };
+    free_z(a, z);
 }
 
 // TMPDIR，没有时是 /tmp（安卓是 /data/local/tmp）
@@ -143,24 +142,27 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     var local: [256]u8 = undefined;
     const z = if (name.len < local.len) local[0 .. name.len + 1] else mem.alloc(a, u8, name.len + 1) catch |err| return err;
-    defer if (name.len >= local.len) mem.free(a, z);
-    mem.copy(z[0..name.len], name);
-    z[name.len] = 0;
-    const v = getenv(z.ptr) orelse return null;
-    return mem.dupe(a, u8, span(v)) catch |err| return err;
+    const outcome: mem.Error!?[]u8 = finish: {
+        mem.copy(z[0..name.len], name);
+        z[name.len] = 0;
+        const v = getenv(z.ptr) orelse break :finish null;
+        break :finish mem.dupe(a, u8, span(v)) catch |err| break :finish err;
+    };
+    if (name.len >= local.len) mem.free(a, z);
+    return outcome;
 }
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
     const a = heap.gpa();
     const zname = dupe_z(a, name) catch |err| return err;
-    defer free_z(a, zname);
     if (value) |v| {
-        const zval = dupe_z(a, v) catch |err| return err;
-        defer free_z(a, zval);
-        if (setenv(zname.ptr, zval.ptr, 1) != 0) return if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument;
+        const zval = dupe_z(a, v) catch |err| { free_z(a, zname); return err; };
+        if (setenv(zname.ptr, zval.ptr, 1) != 0) { const exit_value: ProcessError!void = if (posix.errno() == posix.enomem) error.out_of_memory else error.invalid_argument; free_z(a, zval); free_z(a, zname); return exit_value; };
+        free_z(a, zval);
     } else {
-        if (unsetenv(zname.ptr) != 0) return error.invalid_argument;
+        if (unsetenv(zname.ptr) != 0) { free_z(a, zname); return error.invalid_argument; };
     }
+    free_z(a, zname);
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)：C 的 environ
@@ -180,40 +182,33 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     const a = heap.gpa();
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
     var strings: List(u8) = .{};
-    defer strings.deinit(a);
     var offsets: List(usize) = .{};
-    defer offsets.deinit(a);
     for (cmd.argv) |arg| {
-        for (arg) |ch| if (ch == 0) return error.invalid_argument;
-        offsets.push(a, strings.items.len) catch return error.out_of_memory;
-        strings.append_slice(a, arg) catch return error.out_of_memory;
-        strings.push(a, 0) catch return error.out_of_memory;
+        for (arg) |ch| if (ch == 0) { offsets.deinit(a); strings.deinit(a); return error.invalid_argument; };
+        offsets.push(a, strings.items.len) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+        strings.append_slice(a, arg) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+        strings.push(a, 0) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     }
     var argv: List(?[*:0]const u8) = .{};
-    defer argv.deinit(a);
-    for (offsets.items) |off| argv.push(a, (strings.items.ptr + off) as [*:0]const u8) catch return error.out_of_memory;
-    argv.push(a, null) catch return error.out_of_memory;
+    for (offsets.items) |off| argv.push(a, (strings.items.ptr + off) as [*:0]const u8) catch { argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+    argv.push(a, null) catch { argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     var dir_z: List(u8) = .{};
-    defer dir_z.deinit(a);
     if (cmd.cwd) |d| {
-        for (d) |ch| if (ch == 0) return error.invalid_argument;
-        dir_z.append_slice(a, d) catch return error.out_of_memory;
-        dir_z.push(a, 0) catch return error.out_of_memory;
+        for (d) |ch| if (ch == 0) { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; };
+        dir_z.append_slice(a, d) catch { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+        dir_z.push(a, 0) catch { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     }
     var prog_z: List(u8) = .{};
-    defer prog_z.deinit(a);
     if (cmd.program) |p| {
-        for (p) |ch| if (ch == 0) return error.invalid_argument;
-        prog_z.append_slice(a, p) catch return error.out_of_memory;
-        prog_z.push(a, 0) catch return error.out_of_memory;
+        for (p) |ch| if (ch == 0) { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; };
+        prog_z.append_slice(a, p) catch { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+        prog_z.push(a, 0) catch { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     }
 
     var actions: [10]u64 = undefined; // posix_spawn_file_actions_t（glibc 上 80 字节）
     var attr: [42]u64 = undefined; // posix_spawnattr_t（336 字节）
-    if (posix_spawn_file_actions_init(&actions) != 0) return error.out_of_memory;
-    defer _ = posix_spawn_file_actions_destroy(&actions);
-    if (posix_spawnattr_init(&attr) != 0) return error.out_of_memory;
-    defer _ = posix_spawnattr_destroy(&attr);
+    if (posix_spawn_file_actions_init(&actions) != 0) { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+    if (posix_spawnattr_init(&attr) != 0) { _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     if (detached) {
         _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80); // POSIX_SPAWN_SETSID：自己一个会话（不跟终端）
     } else {
@@ -222,68 +217,80 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     }
 
     var pipes: [3][2]i32 = .{ .{ -1, -1 }, .{ -1, -1 }, .{ -1, -1 } };
-    defer for (0..3) |i| {
-        // 子进程那头起完就不要了（父进程这头交给 Child；失败时下面的 errdefer 关）
+    const release: Fn() void = || { for (0..3) |i| {
+        // 子进程那头起完就不要了（父进程这头交给 Child；失败时统一关闭）
         const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
         if (child_end >= 0) _ = close(child_end);
-    };
-    errdefer for (0..3) |i| {
+    } };;
+    const rollback: Fn() void = || { for (0..3) |i| {
         const parent_end = if (i == 0) pipes[i][1] else pipes[i][0];
         if (parent_end >= 0) _ = close(parent_end);
-    };
+    } };;
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
     const dev_null = "/dev/null";
     for (0..3) |i| {
         switch (modes[i]) {
             .inherit => {},
             .ignore => {
-                if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) return error.out_of_memory; // O_RDONLY / O_WRONLY
+                if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; }; // O_RDONLY / O_WRONLY
             },
             .pipe => {
-                if (posix.pipe_cloexec(&pipes[i]) != 0) return error.system_resources; // CLOEXEC：父进程这头不会漏给子进程
+                if (posix.pipe_cloexec(&pipes[i]) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.system_resources; }; // CLOEXEC：父进程这头不会漏给子进程
                 const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
-                if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) return error.out_of_memory;
+                if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
             },
         }
     }
     var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
     var sh_argv: List(?[*:0]const u8) = .{}; // 安卓换目录时经 sh 起的那份
-    defer sh_argv.deinit(a);
-    if (cmd.cwd != null) {
-        if (posix.bionic) {
-            // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
-            sh_argv.append_slice(a, &.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch return error.out_of_memory;
-            sh_argv.append_slice(a, argv.items[1..]) catch return error.out_of_memory; // argv 的末尾是 null
-            path = "/system/bin/sh";
-        } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
-            return error.out_of_memory;
+    const outcome: ProcessError!Child = finish: {
+        if (cmd.cwd != null) {
+            if (posix.bionic) {
+                // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
+                sh_argv.append_slice(a, &.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch break :finish error.out_of_memory;
+                sh_argv.append_slice(a, argv.items[1..]) catch break :finish error.out_of_memory; // argv 的末尾是 null
+                path = "/system/bin/sh";
+            } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
+                break :finish error.out_of_memory;
+            }
         }
-    }
-    var pid: i32 = 0;
-    const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
-    var r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
-    // ETXTBSY：刚写完的可执行文件还有人持着写的句柄——这个进程里别的线程正在起的子进程（fork 和 exec 之间）复制了写它的那个句柄，
-    // exec 时才关（CLOEXEC 也一样）。编译器在进程内链接、几个用例同时跑时碰得上（同 Go 的 #22315）：稍等再试，累计不到一秒
-    var tries: u32 = 0;
-    while (r == 26 and tries < 20) : (tries += 1) {
-        _ = usleep(5000 * (tries + 1));
-        r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
-    }
-    if (r != 0) {
-        if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
-        if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
-        if (r == 8) return error.invalid_argument; // ENOEXEC
-        return error.system_resources;
-    }
-    var c = Child{ .handle = pid as i64, .job = -1 };
-    if (pipes[0][1] >= 0) c.stdin = File{ .handle = pipes[0][1] as i64 };
-    if (pipes[1][0] >= 0) c.stdout = File{ .handle = pipes[1][0] as i64 };
-    if (pipes[2][0] >= 0) c.stderr = File{ .handle = pipes[2][0] as i64 };
-    // 交给 Child 的这几头不再归上面的 errdefer 管
-    pipes[0][1] = -1;
-    pipes[1][0] = -1;
-    pipes[2][0] = -1;
-    return c;
+        var pid: i32 = 0;
+        const args_ptr = if (sh_argv.items.len != 0) sh_argv.items.ptr else argv.items.ptr;
+        var r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
+        // ETXTBSY：刚写完的可执行文件还有人持着写的句柄——这个进程里别的线程正在起的子进程（fork 和 exec 之间）复制了写它的那个句柄，
+        // exec 时才关（CLOEXEC 也一样）。编译器在进程内链接、几个用例同时跑时碰得上（同 Go 的 #22315）：稍等再试，累计不到一秒
+        var tries: u32 = 0;
+        while (r == 26 and tries < 20) : (tries += 1) {
+            _ = usleep(5000 * (tries + 1));
+            r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
+        }
+        if (r != 0) {
+            if (r == 2 or r == 20) break :finish error.not_found; // ENOENT / ENOTDIR
+            if (r == 13 or r == 1) break :finish error.access_denied; // EACCES / EPERM
+            if (r == 8) break :finish error.invalid_argument; // ENOEXEC
+            break :finish error.system_resources;
+        }
+        var c = Child{ .handle = pid as i64, .job = -1 };
+        if (pipes[0][1] >= 0) c.stdin = File{ .handle = pipes[0][1] as i64 };
+        if (pipes[1][0] >= 0) c.stdout = File{ .handle = pipes[1][0] as i64 };
+        if (pipes[2][0] >= 0) c.stderr = File{ .handle = pipes[2][0] as i64 };
+        // 交给 Child 的这几头由 Child 管理
+        pipes[0][1] = -1;
+        pipes[1][0] = -1;
+        pipes[2][0] = -1;
+        break :finish c;
+    };
+    sh_argv.deinit(a);
+    if (outcome) |_| {} else |_| { rollback(); }
+    release();
+    _ = posix_spawnattr_destroy(&attr);
+    _ = posix_spawn_file_actions_destroy(&actions);
+    prog_z.deinit(a);
+    dir_z.deinit(a);
+    argv.deinit(a);
+    offsets.deinit(a);
+    strings.deinit(a);
+    return outcome;
 }
 
 extern fn posix_spawnp(pid: *i32, file: [*:0]const u8, actions: *[10]u64, attr: *[42]u64, argv: [*]?[*:0]const u8, envp: ?[*]?[*:0]const u8) i32;

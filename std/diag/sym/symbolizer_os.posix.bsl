@@ -49,45 +49,53 @@ fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
     }
     var out: List(u8) = .{};
     const buf = mem.alloc(a, u8, 65536) catch return null; // 堆上：panic 可能发生在小栈的协程里
-    defer mem.free(a, buf);
-    while (true) {
-        const n = read(fd, buf.ptr, 65536);
-        if (n < 0) {
-            out.deinit(a);
-            return null;
+    const outcome: ?[]u8 = finish: {
+        while (true) {
+            const n = read(fd, buf.ptr, 65536);
+            if (n < 0) {
+                out.deinit(a);
+                break :finish null;
+            }
+            if (n == 0) break;
+            out.append_slice(a, buf[0 .. n as usize]) catch {
+                out.deinit(a);
+                break :finish null;
+            };
         }
-        if (n == 0) break;
-        out.append_slice(a, buf[0 .. n as usize]) catch {
-            out.deinit(a);
-            return null;
-        };
-    }
-    return out.to_owned_slice(a) catch null;
+        break :finish out.to_owned_slice(a) catch null;
+    };
+    mem.free(a, buf);
+    return outcome;
 }
 
 // 一个文件（路径以 0 结束）的全部字节
 fn read_z(a: mem.Allocator, z: [*:0]const u8) ?[]u8 {
     const fd = posix.open(z, 0, 0);
     if (fd < 0) return null;
-    defer _ = close(fd);
-    return read_fd(a, fd);
+    const exit_value: ?[]u8 = read_fd(a, fd);
+    _ = close(fd);
+    return exit_value;
 }
 
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
     const path = mem.alloc(a, u8, 4096) catch return null;
-    defer mem.free(a, path);
-    const n = readlink("/proc/self/exe", path.ptr, 4095);
-    if (n <= 0) return null;
-    path[n as usize] = 0;
-    return read_z(a, path.ptr as [*:0]const u8);
+    const outcome: ?[]u8 = finish: {
+        const n = readlink("/proc/self/exe", path.ptr, 4095);
+        if (n <= 0) break :finish null;
+        path[n as usize] = 0;
+        break :finish read_z(a, path.ptr as [*:0]const u8);
+    };
+    mem.free(a, path);
+    return outcome;
 }
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const z = mem.alloc(a, u8, path.len + 1) catch return null;
-    defer mem.free(a, z);
     for (path, 0..) |c, i| z[i] = c;
     z[path.len] = 0;
-    return read_z(a, z.ptr as [*:0]const u8);
+    const exit_value: ?[]u8 = read_z(a, z.ptr as [*:0]const u8);
+    mem.free(a, z);
+    return exit_value;
 }
 
 // 可执行文件的路径（UTF-8）：macOS 用 _NSGetExecutablePath；Linux 读 /proc/self/exe

@@ -35,7 +35,6 @@ pub fn want(w: *World, g: *hir.Function) void {
 // 查完的函数体（和它用到的、已经查过的）：用到的依赖包的函数排进各自的队列
 pub fn reach(w: *World, f: *hir.Function) void {
     var work: List(*hir.Function) = .{};
-    defer work.deinit(w.a);
     var walk = Walk{ .w, .visit = |g| {
         if (g.body_pending) {
             want(w, g);
@@ -44,13 +43,14 @@ pub fn reach(w: *World, f: *hir.Function) void {
             work.push(w.a, g).!;
         }
     }, .globals = true };
-    if (f.body == null or w.reached.contains(f)) return;
+    if (f.body == null or w.reached.contains(f)) { work.deinit(w.a); return; };
     _ = w.reached.put(w.a, f).!;
     work.push(w.a, f).!;
     while (work.pop()) |g| {
         walk.from = hir.emit_unit(g);
         walk_block(&walk, g.body.?);
     }
+    work.deinit(w.a);
 }
 
 // 所有全局变量的初值（生成时都写出来，初值里可能放着函数的地址）
@@ -99,13 +99,11 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
             if (w.cont) |c| walk_stmt(k, c);
             if (w.body) |b| walk_stmt(k, b);
         },
-        .break_ => |b| {
-            if (b.code) |c| walk_expr(k, c);
-        },
+        .break_ => {},
         .return_ => |r| {
             if (r.value) |v| walk_expr(k, v);
         },
-        .defer_ => |d| walk_stmt(k, d.body),
+        .scope_exit => |action| walk_stmt(k, action),
         .switch_ => |sw| {
             walk_expr(k, sw.subject);
             for (sw.cases) |c| {
@@ -160,7 +158,6 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
 
 // 记下的一处逃逸：在哪个函数里、交到哪（key：空是返回，g: 全局，p: 经指针参数到的调用方的内存）
 pub const Escape = struct { func: *hir.Function, key: []const u8, at: Span, decl: ?Span, message: []const u8, name: []const u8 };
-pub const EscapeClear = struct { func: *hir.Function, key: []const u8 };
 
 // 值指着这个函数里的哪个局部变量（或者按值传的参数）的存储：&x、&x.f、&arr[i]、局部数组的切片、含这些的结构体 / 数组 / 可选 / 联合、
 // 借了局部的接口值、上下文在栈上的 lambda、初值是这些的局部变量；都不是给 null
@@ -205,7 +202,6 @@ fn place_local(p: *hir.Expr) ?*hir.Local {
 // 都不是（局部的、经局部指针的）给空
 fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
     var parts: List([]const u8) = .{}; // 从外往里
-    defer parts.deinit(b.al());
     var t = t0;
     while (true) {
         switch (t.data) {
@@ -229,22 +225,26 @@ fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
         }
     }
     var path: List(u8) = .{};
-    defer path.deinit(b.al());
-    var i = parts.items.len;
-    while (i > 0) {
-        i -= 1;
-        path.append_slice(b.al(), parts.items[i]).!;
-    }
-    const p = path.items;
-    switch (t.data) {
-        .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}").!,
-        .local => |l| {
-            const via = p.starts_with("*") or p.starts_with("[]");
-            if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}").!;
-            return "";
-        },
-        else => return "",
-    }
+    const outcome: []const u8 = finish: {
+        var i = parts.items.len;
+        while (i > 0) {
+            i -= 1;
+            path.append_slice(b.al(), parts.items[i]).!;
+        }
+        const p = path.items;
+        switch (t.data) {
+            .global => |g| break :finish fmt.alloc_print(b.al(), $"g:{g.symbol}{p}").!,
+            .local => |l| {
+                const via = p.starts_with("*") or p.starts_with("[]");
+                if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) break :finish fmt.alloc_print(b.al(), $"p:{l.param_index}{p}").!;
+                break :finish "";
+            },
+            else => break :finish "",
+        }
+    };
+    path.deinit(b.al());
+    parts.deinit(b.al());
+    return outcome;
 }
 
 // 局部的地址交出这个函数（返回：target 为空；存进全局 / 调用方的内存）：先记下（report_escapes 只报运行时走得到的函数里的）；
@@ -260,17 +260,13 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     }
     const l = escaping_local(v) orelse {
         if (key.len == 0) return;
-        if (b.defer_depth > 0) { // defer 里清掉：出口时一定清了
-            w.escape_clears.push(w.a, .{ .func, .key }).!;
-        } else {
-            var kept: usize = 0;
-            for (w.escapes.items) |e| {
-                if (e.func == func and e.key == key) continue;
-                w.escapes.items[kept] = e;
-                kept += 1;
-            }
-            w.escapes.items = w.escapes.items[0..kept];
+        var kept: usize = 0;
+        for (w.escapes.items) |e| {
+            if (e.func == func and e.key == key) continue;
+            w.escapes.items[kept] = e;
+            kept += 1;
         }
+        w.escapes.items = w.escapes.items[0..kept];
         return;
     };
     const kind = if (l.is_param) "parameter" else "local variable";
@@ -286,9 +282,7 @@ pub fn report_escapes(w: *World) void {
     w.escapes_reported = true;
     if (w.escapes.items.len == 0) return;
     var live: Set(*hir.Function) = .{};
-    defer live.deinit(w.a);
     var work: List(*hir.Function) = .{};
-    defer work.deinit(w.a);
     const walk = Walk{ .w, .visit = |f| {
         if (!live.contains(f)) {
             _ = live.put(w.a, f).!;
@@ -302,20 +296,19 @@ pub fn report_escapes(w: *World) void {
         if (f.body) |bd| walk_block(&walk, bd);
     }
     for (w.escapes.items) |e| {
-        var cleared = false;
-        for (w.escape_clears.items) |c| cleared = cleared or (c.func == e.func and c.key == e.key);
-        if ((e.func.ct_called and !live.contains(e.func)) or cleared) continue; // 只在编译期跑的不报
+        if (e.func.ct_called and !live.contains(e.func)) continue;
         w.add(.error_, "S031", e.at, e.message);
         if (e.decl) |d| w.note(d, fmt.alloc_print(w.a, $"'{e.name}' is declared here").!);
     }
     w.escapes.items = w.escapes.items[0..0];
+    work.deinit(w.a);
+    live.deinit(w.a);
 }
 
 // GPU 的模块（syntax.md 第 19.2 节）：生成只要从 @kernel 走得到的函数——std 里查过体的别的函数、全局变量不生成
 // （它们用的写法 Vulkan 的 SPIR-V 不收：字符串常量、threadlocal、调运行时）
 pub fn gpu_live(w: *World) void {
     var work: List(*hir.Function) = .{};
-    defer work.deinit(w.a);
     const walk = Walk{ .w, .visit = |f| {
         if (!w.gpu_live.contains(f)) {
             _ = w.gpu_live.put(w.a, f).!;
@@ -328,4 +321,5 @@ pub fn gpu_live(w: *World) void {
     while (work.pop()) |f| {
         if (f.body) |bd| walk_block(&walk, bd);
     }
+    work.deinit(w.a);
 }

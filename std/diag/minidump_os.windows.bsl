@@ -98,22 +98,25 @@ fn collect_modules(a: mem.Allocator) Error![]Module {
     var mods: List(Module) = .{};
     const snap = CreateToolhelp32Snapshot(0x8 | 0x10, GetCurrentProcessId()); // TH32CS_SNAPMODULE | SNAPMODULE32
     if (snap == -1) return error.system_error;
-    defer _ = CloseHandle(snap);
-    const e = mem.alloc(a, u8, 0x438) catch return error.out_of_memory; // MODULEENTRY32W
-    var ok = (rd_set32(e, 0x438) and Module32FirstW(snap, e.ptr) != 0);
-    while (ok) : (ok = (rd_set32(e, 0x438) and Module32NextW(snap, e.ptr) != 0)) {
-        var m = Module{ .base = rd64(e, 24), .size = rd32(e, 32), .name = &.{} };
-        // 路径是 e[560..] 的 UTF-16（到 0 为止）
-        const path = e[560..1080];
-        var n: usize = 0;
-        while (n + 1 < path.len and (path[n] != 0 or path[n + 1] != 0)) n += 2;
-        const name = mem.alloc(a, u16, n / 2) catch return error.out_of_memory;
-        for (0 .. n / 2) |k| name[k] = (path[2 * k] as u16) | ((path[2 * k + 1] as u16) << 8);
-        m.name = name;
-        image_info(a, &m);
-        mods.push(a, m) catch return error.out_of_memory;
-    }
-    return mods.to_owned_slice(a) catch return error.out_of_memory;
+    const outcome: Error![]Module = finish: {
+        const e = mem.alloc(a, u8, 0x438) catch break :finish error.out_of_memory; // MODULEENTRY32W
+        var ok = (rd_set32(e, 0x438) and Module32FirstW(snap, e.ptr) != 0);
+        while (ok) : (ok = (rd_set32(e, 0x438) and Module32NextW(snap, e.ptr) != 0)) {
+            var m = Module{ .base = rd64(e, 24), .size = rd32(e, 32), .name = &.{} };
+            // 路径是 e[560..] 的 UTF-16（到 0 为止）
+            const path = e[560..1080];
+            var n: usize = 0;
+            while (n + 1 < path.len and (path[n] != 0 or path[n + 1] != 0)) n += 2;
+            const name = mem.alloc(a, u16, n / 2) catch break :finish error.out_of_memory;
+            for (0 .. n / 2) |k| name[k] = (path[2 * k] as u16) | ((path[2 * k + 1] as u16) << 8);
+            m.name = name;
+            image_info(a, &m);
+            mods.push(a, m) catch break :finish error.out_of_memory;
+        }
+        break :finish mods.to_owned_slice(a) catch break :finish error.out_of_memory;
+    };
+    _ = CloseHandle(snap);
+    return outcome;
 }
 
 fn rd_set32(b: []u8, v: u32) bool {
@@ -183,46 +186,49 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
     // 线程
     const snap = CreateToolhelp32Snapshot(0x4, 0); // TH32CS_SNAPTHREAD
     if (snap == -1) return error.system_error;
-    defer _ = CloseHandle(snap);
-    const e = mem.alloc(a, u8, 28) catch return error.out_of_memory; // THREADENTRY32
-    var threads: List(Thread) = .{};
-    var regions: List(Region) = .{};
-    const pid = GetCurrentProcessId();
-    const me = GetCurrentThreadId();
-    var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
-    while (ok) : (ok = (rd_set32(e, 28) and Thread32Next(snap, e.ptr) != 0)) {
-        if (rd32(e, 12) != pid) continue;
-        const tid = rd32(e, 8);
-        if (tid == skip_tid) continue;
-        var t = Thread{ .id = tid };
-        const h = OpenThread(0x1fffff, 0, tid);
-        if (h == 0) continue;
-        defer _ = CloseHandle(h);
-        t.teb = thread_teb(h);
-        if (tid == fault_tid and fault_ctx.len != 0) {
-            add_thread(a, &t, fault_ctx);
-        } else if (tid == me) {
-            const ctx = aligned_context(a) catch |err| return err;
-            RtlCaptureContext(ctx.ptr);
-            add_thread(a, &t, ctx);
-        } else {
-            const ctx = aligned_context(a) catch |err| return err;
-            const was = SuspendThread(h);
-            if (was != 0xffffffff) {
-                _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）
-                if (GetThreadContext(h, ctx.ptr) != 0) add_thread(a, &t, ctx);
-                _ = ResumeThread(h);
+    const outcome: Error!Dump = finish: {
+        const e = mem.alloc(a, u8, 28) catch break :finish error.out_of_memory; // THREADENTRY32
+        var threads: List(Thread) = .{};
+        var regions: List(Region) = .{};
+        const pid = GetCurrentProcessId();
+        const me = GetCurrentThreadId();
+        var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
+        while (ok) : (ok = (rd_set32(e, 28) and Thread32Next(snap, e.ptr) != 0)) {
+            if (rd32(e, 12) != pid) continue;
+            const tid = rd32(e, 8);
+            if (tid == skip_tid) continue;
+            var t = Thread{ .id = tid };
+            const h = OpenThread(0x1fffff, 0, tid);
+            if (h == 0) continue;
+            t.teb = thread_teb(h);
+            if (tid == fault_tid and fault_ctx.len != 0) {
+                add_thread(a, &t, fault_ctx);
+            } else if (tid == me) {
+                const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); break :finish err; };
+                RtlCaptureContext(ctx.ptr);
+                add_thread(a, &t, ctx);
+            } else {
+                const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); break :finish err; };
+                const was = SuspendThread(h);
+                if (was != 0xffffffff) {
+                    _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）
+                    if (GetThreadContext(h, ctx.ptr) != 0) add_thread(a, &t, ctx);
+                    _ = ResumeThread(h);
+                }
             }
+            if (t.context.len == 0) { _ = CloseHandle(h); continue; }; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
+            if (t.teb != 0) {
+                if (read_mem(a, t.teb, 0x2000)) |b| regions.push(a, .{ .base = t.teb, .data = b }) catch { _ = CloseHandle(h); break :finish error.out_of_memory; };
+            }
+            threads.push(a, t) catch { _ = CloseHandle(h); break :finish error.out_of_memory; };
+            _ = CloseHandle(h);
         }
-        if (t.context.len == 0) continue; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
-        if (t.teb != 0) {
-            if (read_mem(a, t.teb, 0x2000)) |b| regions.push(a, .{ .base = t.teb, .data = b }) catch return error.out_of_memory;
-        }
-        threads.push(a, t) catch return error.out_of_memory;
-    }
-    d.threads = threads.to_owned_slice(a) catch return error.out_of_memory;
-    d.regions = regions.to_owned_slice(a) catch return error.out_of_memory;
-    return d;
+        d.threads = threads.to_owned_slice(a) catch break :finish error.out_of_memory;
+        d.regions = regions.to_owned_slice(a) catch break :finish error.out_of_memory;
+        break :finish d;
+    };
+    _ = CloseHandle(snap);
+    return outcome;
 }
 
 pub fn os_write_file(path: []const u8, bytes: []const u8) Error!void {
@@ -232,14 +238,14 @@ pub fn os_write_file(path: []const u8, bytes: []const u8) Error!void {
     w[n as usize] = 0;
     const h = CreateFileW(&w, 0x40000000, 0, null, 2, 0x80, null); // GENERIC_WRITE、CREATE_ALWAYS
     if (h == -1) return error.system_error;
-    defer _ = CloseHandle(h);
     var at: usize = 0;
     while (at < bytes.len) {
         var wrote: u32 = 0;
         const chunk = #min(bytes.len - at, 1 << 20) as u32;
-        if (WriteFile(h, bytes[at..].ptr, chunk, &wrote, null) == 0 or wrote == 0) return error.system_error;
+        if (WriteFile(h, bytes[at..].ptr, chunk, &wrote, null) == 0 or wrote == 0) { _ = CloseHandle(h); return error.system_error; };
         at += wrote as usize;
     }
+    _ = CloseHandle(h);
 }
 
 // ---------------------------------------------------------------- 崩溃时写
@@ -254,15 +260,18 @@ fn write_in_thread(arg: ?*anyopaque) u32 {
     _ = arg;
     const a = install_alloc orelse return 1;
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const aa = arena.allocator();
-    const d = os_collect(aa, fault_ex, GetCurrentThreadId()) catch return 1;
-    const bytes = encode(aa, &d) catch return 1;
-    var ft: u64 = 0;
-    GetSystemTimeAsFileTime(&ft);
-    const name = fmt.alloc_print(aa, $"{install_dir}/basalt-{GetCurrentProcessId()}-{ft / 10000000 - 11644473600}.dmp") catch return 1;
-    os_write_file(name, bytes) catch return 1;
-    return 0;
+    const outcome: u32 = finish: {
+        const aa = arena.allocator();
+        const d = os_collect(aa, fault_ex, GetCurrentThreadId()) catch break :finish 1;
+        const bytes = encode(aa, &d) catch break :finish 1;
+        var ft: u64 = 0;
+        GetSystemTimeAsFileTime(&ft);
+        const name = fmt.alloc_print(aa, $"{install_dir}/basalt-{GetCurrentProcessId()}-{ft / 10000000 - 11644473600}.dmp") catch break :finish 1;
+        os_write_file(name, bytes) catch break :finish 1;
+        break :finish 0;
+    };
+    arena.deinit();
+    return outcome;
 }
 
 // 过滤函数：出事的线程可能没有栈可用了（栈溢出）：在新线程里写，这个线程等着

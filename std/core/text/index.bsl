@@ -836,9 +836,8 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
     for (s) |b| if (b >= 0x80) all_ascii = false;
     if (all_ascii) return mem.dupe(a, u8, s);
     var cps: collections.List(u32) = .{};
-    defer cps.deinit(a);
     var it = chars(s);
-    while (it.next()) |cp| (decompose_into(a, &cps, cp, compat) catch |err| return err);
+    while (it.next()) |cp| (decompose_into(a, &cps, cp, compat) catch |err| { cps.deinit(a); return err; });
     // 规范排序：连着的非起始字符按组合类稳定地排（插入排序，一段通常就一两个）
     const xs = cps.items;
     var i: usize = 1;
@@ -853,80 +852,87 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
         }
     }
     var out: collections.List(u8) = .{};
-    errdefer out.deinit(a);
-    if (form == .nfd or form == .nfkd) {
-        for (xs) |cp| (push_utf8(a, &out, cp) catch |err| return err);
-        return out.to_owned_slice(a);
-    }
-    // 规范合成：起始字符和后面没被挡住的字符能合成就合成（中间有组合类 0 或不小于它的字符就挡住了）
-    var n: usize = 0; // 合成后的放在 xs 的前面
-    var starter: ?usize = null;
-    var last_ccc: u32 = 0;
-    for (xs) |cp| {
-        const c = ccc(cp);
-        if (starter) |st| {
-            const adjacent = n == st + 1;
-            if (adjacent or (last_ccc != 0 and last_ccc < c)) {
-                if (compose(xs[st], cp)) |m| {
-                    xs[st] = m;
-                    continue;
+    const outcome: mem.Error![]u8 = finish: {
+        if (form == .nfd or form == .nfkd) {
+            for (xs) |cp| (push_utf8(a, &out, cp) catch |err| break :finish err);
+            break :finish out.to_owned_slice(a);
+        }
+        // 规范合成：起始字符和后面没被挡住的字符能合成就合成（中间有组合类 0 或不小于它的字符就挡住了）
+        var n: usize = 0; // 合成后的放在 xs 的前面
+        var starter: ?usize = null;
+        var last_ccc: u32 = 0;
+        for (xs) |cp| {
+            const c = ccc(cp);
+            if (starter) |st| {
+                const adjacent = n == st + 1;
+                if (adjacent or (last_ccc != 0 and last_ccc < c)) {
+                    if (compose(xs[st], cp)) |m| {
+                        xs[st] = m;
+                        continue;
+                    }
                 }
             }
+            if (c == 0) starter = n;
+            last_ccc = c;
+            xs[n] = cp;
+            n += 1;
         }
-        if (c == 0) starter = n;
-        last_ccc = c;
-        xs[n] = cp;
-        n += 1;
-    }
-    for (xs[0..n]) |cp| (push_utf8(a, &out, cp) catch |err| return err);
-    return out.to_owned_slice(a);
+        for (xs[0..n]) |cp| (push_utf8(a, &out, cp) catch |err| break :finish err);
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    cps.deinit(a);
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 大小写
 
 fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_hi: u8, ascii_delta: i32, turkic: bool) mem.Error![]u8 {
     var out: collections.List(u8) = .{};
-    errdefer out.deinit(a);
-    out.ensure_capacity(a, s.len) catch |err| return err;
-    const lower = t.ptr == lower_table.ptr;
-    var drop_dot = false; // 土耳其语的小写：I 和后面的 U+0307 并成了 i，那个 U+0307 不要
-    var it = chars(s);
-    while (true) {
-        const start = it.pos;
-        const cp = it.next() orelse break;
-        if (cp == 0x3A3 and lower and final_sigma(s, start, it.pos)) { // 词尾的 Σ 小写是 ς
-            push_utf8(a, &out, 0x3C2) catch |err| return err;
-            continue;
+    const outcome: mem.Error![]u8 = finish: {
+        out.ensure_capacity(a, s.len) catch |err| break :finish err;
+        const lower = t.ptr == lower_table.ptr;
+        var drop_dot = false; // 土耳其语的小写：I 和后面的 U+0307 并成了 i，那个 U+0307 不要
+        var it = chars(s);
+        while (true) {
+            const start = it.pos;
+            const cp = it.next() orelse break;
+            if (cp == 0x3A3 and lower and final_sigma(s, start, it.pos)) { // 词尾的 Σ 小写是 ς
+                push_utf8(a, &out, 0x3C2) catch |err| break :finish err;
+                continue;
+            }
+            if (turkic) { // SpecialCasing.txt 里 tr / az 的几条
+                if (lower and cp == 'I') {
+                    drop_dot = dot_follows(s, it.pos); // Before_Dot：İ 是 i，不然是 ı
+                    push_utf8(a, &out, if (drop_dot) 'i' else 0x131) catch |err| break :finish err;
+                    continue;
+                }
+                if (lower and cp == 0x307 and drop_dot) {
+                    drop_dot = false;
+                    continue;
+                }
+                if (lower and cp == 0x130) { // İ → i
+                    out.push(a, 'i') catch |err| break :finish err;
+                    continue;
+                }
+                if (!lower and cp == 'i') { // i → İ
+                    push_utf8(a, &out, 0x130) catch |err| break :finish err;
+                    continue;
+                }
+            }
+            if (cp < 0x80) {
+                const b = cp as u8;
+                out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b) catch |err| break :finish err;
+            } else if (map_lookup(t, cp)) |seq| {
+                for (0..seq.len) |k| (push_utf8(a, &out, seq.at(k)) catch |err| break :finish err);
+            } else {
+                push_utf8(a, &out, cp) catch |err| break :finish err;
+            }
         }
-        if (turkic) { // SpecialCasing.txt 里 tr / az 的几条
-            if (lower and cp == 'I') {
-                drop_dot = dot_follows(s, it.pos); // Before_Dot：İ 是 i，不然是 ı
-                push_utf8(a, &out, if (drop_dot) 'i' else 0x131) catch |err| return err;
-                continue;
-            }
-            if (lower and cp == 0x307 and drop_dot) {
-                drop_dot = false;
-                continue;
-            }
-            if (lower and cp == 0x130) { // İ → i
-                out.push(a, 'i') catch |err| return err;
-                continue;
-            }
-            if (!lower and cp == 'i') { // i → İ
-                push_utf8(a, &out, 0x130) catch |err| return err;
-                continue;
-            }
-        }
-        if (cp < 0x80) {
-            const b = cp as u8;
-            out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b) catch |err| return err;
-        } else if (map_lookup(t, cp)) |seq| {
-            for (0..seq.len) |k| (push_utf8(a, &out, seq.at(k)) catch |err| return err);
-        } else {
-            push_utf8(a, &out, cp) catch |err| return err;
-        }
-    }
-    return out.to_owned_slice(a);
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    return outcome;
 }
 
 // Unicode 的 Final_Sigma（SpecialCasing.txt）：前面（跳过不管大小写的）是有大小写的字母、后面（同样跳过）不是

@@ -75,7 +75,7 @@ pub fn main() anyerror!void {
     b.run();
 
     var ev = io.Evented.init(a, .{}) catch |err| return err;
-    defer ev.deinit();
     ev.run(exercise, .{ ev.io(), "evented" });
-    ev.run(nested, .{ ev.io(), a }) catch |err| return err;
+    ev.run(nested, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };
+    ev.deinit();
 }

@@ -18,7 +18,6 @@ enum
 enums
 eprint
 eprintln
-errdefer
 fmt
 futex
 gpa

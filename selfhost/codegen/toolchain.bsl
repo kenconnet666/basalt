@@ -164,21 +164,28 @@ pub fn darwin_sdk(t: platform.Target) ?[]const u8 {
         }
     }
     var res = process.run(io.blocking(), g, .{ .argv = &.{ "xcrun", "--show-sdk-path" }, .stdout = .pipe, .stderr = .pipe }) catch return null;
-    defer res.deinit(g);
-    if (res.code != 0) return null;
-    const p = mem.dupe(g, u8, res.stdout.trim()).!;
-    sdk_path = p;
-    return p;
+    const outcome: ?[]const u8 = finish: {
+        if (res.code != 0) break :finish null;
+        const p = mem.dupe(g, u8, res.stdout.trim()).!;
+        sdk_path = p;
+        break :finish p;
+    };
+    res.deinit(g);
+    return outcome;
 }
 
 import std.core.testing;
 
 test "工具链：找得到 clang 和运行时" {
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const al = arena.allocator();
-    const dir = compiler_dir(al) orelse return; // 不经 basalt 跑时没有
-    const tc = find(al, dir).?;
-    #expect(io.exists(io.blocking(), tc.clang)) catch |err| return err;
-    #expect(tc.runtime.ends_with("runtime")) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        const al = arena.allocator();
+        const dir = compiler_dir(al) orelse break :finish null; // 不经 basalt 跑时没有
+        const tc = find(al, dir).?;
+        #expect(io.exists(io.blocking(), tc.clang)) catch |err| break :finish err;
+        #expect(tc.runtime.ends_with("runtime")) catch |err| break :finish err;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

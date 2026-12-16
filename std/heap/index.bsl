@@ -3,7 +3,7 @@
 
     const a = mem.gpa();
     const xs = try mem.alloc(a, u32, 100);
-    defer mem.free(a, xs);
+    // 用完后调用 mem.free(a, xs)，提前返回也要释放。
 
 三层：
 - 区：一次向系统要一大段地址（256 MB，只保留、不提交），切成 64 KB 的页，位图记哪页分出去了、哪页提交着；全局一把自旋锁
@@ -106,17 +106,20 @@ fn claim_page(ar: *Arena, idx: usize) ?*Page {
 // 拿一页：先找留着的（提交着的），再找没提交的，都没有再要一个区
 fn page_acquire() ?*Page {
     lock();
-    defer unlock();
-    var pass: u32 = if (free_committed > 0) 0 else 1;
-    while (pass < 2) : (pass += 1) {
-        var it = arenas;
-        while (it) |ar| {
-            if (find_page(ar, pass == 0)) |pg| return pg;
-            it = ar.next;
+    const outcome: ?*Page = finish: {
+        var pass: u32 = if (free_committed > 0) 0 else 1;
+        while (pass < 2) : (pass += 1) {
+            var it = arenas;
+            while (it) |ar| {
+                if (find_page(ar, pass == 0)) |pg| break :finish pg;
+                it = ar.next;
+            }
         }
-    }
-    const ar = new_arena() orelse return null;
-    return claim_page(ar, 1); // 新区：第 0 页是区的记录，第 1 页空着
+        const ar = new_arena() orelse break :finish null;
+        break :finish claim_page(ar, 1); // 新区：第 0 页是区的记录，第 1 页空着
+    };
+    unlock();
+    return outcome;
 }
 
 // 还一页：留够了就把物理内存还给系统
@@ -127,7 +130,6 @@ fn page_release(pg: *Page) void {
     const i = idx / 64;
     const mask = (1 as u64) << (idx % 64);
     lock();
-    defer unlock();
     ar.used[i] &= ~mask;
     pages_used -= 1;
     if (free_committed < keep_committed) {
@@ -136,6 +138,7 @@ fn page_release(pg: *Page) void {
         decommit(#int_from_ptr(pg));
         ar.committed[i] &= ~mask;
     }
+    unlock();
 }
 
 fn commit(addr: usize) bool {
@@ -429,8 +432,9 @@ pub const GpaStats = struct {
 
 pub fn gpa_stats() GpaStats {
     lock();
-    defer unlock();
-    return .{ .reserved, .pages_used, .pages_cached = free_committed, .pages_abandoned = abandoned_count };
+    const exit_value: GpaStats = .{ .reserved, .pages_used, .pages_cached = free_committed, .pages_abandoned = abandoned_count };
+    unlock();
+    return exit_value;
 }
 
 // ---------------------------------------------------------------- 协程的帧（拆包时从 std.core.co 挪过来：要 Gpa 的线程堆）

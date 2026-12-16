@@ -17,10 +17,11 @@ pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     const x = Ctx{ .c = &w.mods[m.owner_unit], .self_t = t, .iface = it };
     const tt = w.types;
     var ps: List(*Type) = .{};
-    defer ps.deinit(w.a);
     for (m.decl.params) |p| ps.push(w.a, resolve_type(x, p.ty)).!;
     const ret = if (m.decl.ret) |r| resolve_type(x, r) else tt.void_t;
-    return tt.function(ps.items, ret);
+    const exit_value: *Type = tt.function(ps.items, ret);
+    ps.deinit(w.a);
+    return exit_value;
 }
 
 // 两个签名对不对得上：接口写 *Self 时，收 *const T 的方法也算
@@ -754,7 +755,6 @@ pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     if (interp_param(b, bc.args[0], "#parts")) |ia| {
         const home = ia.at orelse b.paste.?.caller;
         var parts = interp_parts(b, ia);
-        defer parts.deinit(b.al());
         for (parts.items) |p| {
             const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
             const text = if (p.hole) |h| home.x.c.span_text(home.at(h.span)) else if (p.value != null) "" else p.text;
@@ -763,6 +763,7 @@ pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
             xs[2] = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = p.spec });
             items.push(b.al(), mk(b, pt, n.span, .{ .struct_init = xs })).!;
         }
+        parts.deinit(b.al());
     }
     return mk(b, tt.array(pt, items.items.len), n.span, .{ .array_init = items.to_owned_slice(b.al()).! });
 }
@@ -786,18 +787,21 @@ pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     };
     const i = i0 as usize;
     var parts = interp_parts(b, ia);
-    defer parts.deinit(b.al());
-    if (i >= parts.items.len) {
-        rep(b, "S010", bc.args[1].span, $"the interpolated string has {parts.items.len} parts; there is no part {i}");
-        return error_expr(b, n.span);
-    }
-    const p = parts.items[i];
-    if (p.value) |v| return v;
-    const hole = p.hole orelse {
-        rep(b, "S002", bc.args[1].span, $"part {i} is text, not a hole: read it from #parts(s)[{i}].text");
-        return error_expr(b, n.span);
+    const outcome: *hir.Expr = finish: {
+        if (i >= parts.items.len) {
+            rep(b, "S010", bc.args[1].span, $"the interpolated string has {parts.items.len} parts; there is no part {i}");
+            break :finish error_expr(b, n.span);
+        }
+        const p = parts.items[i];
+        if (p.value) |v| break :finish v;
+        const hole = p.hole orelse {
+            rep(b, "S002", bc.args[1].span, $"part {i} is text, not a hole: read it from #parts(s)[{i}].text");
+            break :finish error_expr(b, n.span);
+        };
+        break :finish check(ia.at orelse b.paste.?.caller, hole, null);
     };
-    return check(ia.at orelse b.paste.?.caller, hole, null);
+    parts.deinit(b.al());
+    return outcome;
 }
 
 // 收尾：一串写入包成只转一圈的循环，值是 write 的结果

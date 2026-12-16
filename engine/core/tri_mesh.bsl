@@ -104,21 +104,24 @@ pub const TriMesh = struct {
     pub fn is_closed(self: *const TriMesh, a: mem.Allocator) mem.Error!bool {
         // 有向边 (a, b) 出现一次，它的反向 (b, a) 也要正好出现一次
         var edges: HashMap(u64, u32) = .{};
-        defer edges.deinit(a);
-        const ix = self.indices.items;
-        for (0..self.triangle_count()) |t| {
-            for (0..3) |k| {
-                const e = edge_key(ix[3 * t + k], ix[3 * t + (k + 1) % 3]);
-                if (edges.get_ptr(e)) |n| n.* += 1 else edges.put(a, e, 1) catch |err| return err;
+        const outcome: mem.Error!bool = finish: {
+            const ix = self.indices.items;
+            for (0..self.triangle_count()) |t| {
+                for (0..3) |k| {
+                    const e = edge_key(ix[3 * t + k], ix[3 * t + (k + 1) % 3]);
+                    if (edges.get_ptr(e)) |n| n.* += 1 else edges.put(a, e, 1) catch |err| break :finish err;
+                }
             }
-        }
-        var it = edges.iter();
-        while (it.next()) |en| {
-            if (en.value != 1) return false;
-            const back = edges.get(edge_key((en.key & 0xFFFFFFFF) as u32, (en.key >> 32) as u32)) orelse return false;
-            if (back != 1) return false;
-        }
-        return edges.len() > 0;
+            var it = edges.iter();
+            while (it.next()) |en| {
+                if (en.value != 1) break :finish false;
+                const back = edges.get(edge_key((en.key & 0xFFFFFFFF) as u32, (en.key >> 32) as u32)) orelse break :finish false;
+                if (back != 1) break :finish false;
+            }
+            break :finish edges.len() > 0;
+        };
+        edges.deinit(a);
+        return outcome;
     }
 
     fn corners(self: *const TriMesh, t: usize) [3]RVec3 {

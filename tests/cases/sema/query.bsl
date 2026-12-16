@@ -26,7 +26,6 @@ fn uses(a: mem.Allocator, xs: []const u32) void {
     _ = g;
     const o = from p in [_]P{} orderby p select p.x into list(a); // #error(S012): P has no 'operator<'
     var sorted = o catch return;
-    defer sorted.deinit(a);
     for (from x in xs group x by x) |y| { // #error(S002): 'group … by …' ends the query with 'into map(a)'
         _ = y;
     }
@@ -39,6 +38,7 @@ fn uses(a: mem.Allocator, xs: []const u32) void {
     _ = m;
     const c = from x in xs orderby x select x into count; // #error(S002): 'orderby' collects and sorts first
     _ = c;
+    sorted.deinit(a);
 }
 
 pub fn main() void {

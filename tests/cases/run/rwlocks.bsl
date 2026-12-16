@@ -28,8 +28,8 @@ const Harness(L: type) = struct {
                 self.write_once(i);
             } else {
                 var g = self.lock.read();
-                defer g.deinit();
                 if (self.a != self.b) _ = #atomic_rmw(&self.torn, .add, 1, .relaxed);
+                g.deinit();
             }
         }
     }
@@ -37,15 +37,15 @@ const Harness(L: type) = struct {
     fn write_once(self: *Self, i: usize) void {
         if (L == sync.UpgradableRwLock and i % 20 == 0) { // 一半经升级
             var u = self.lock.read_upgradable();
-            defer u.deinit();
             var w = u.upgrade();
-            defer w.deinit();
             self.bump();
+            w.deinit();
+            u.deinit();
             return;
         }
         var g = self.lock.write();
-        defer g.deinit();
         self.bump();
+        g.deinit();
     }
 
     fn bump(self: *Self) void {
@@ -64,14 +64,14 @@ const Harness(L: type) = struct {
 
 fn check(L: type, name: []const u8, a: mem.Allocator) anyerror!void {
     const h = mem.create(a, Harness(L)) catch |err| return err;
-    defer mem.destroy(a, h);
     h.* = .{};
-    h.run(a) catch |err| return err;
+    h.run(a) catch |err| { mem.destroy(a, h); return err; };
     if (L == sync.ShardedRwLock) {
         io.println($"{name} writes {h.writes} torn {h.torn} size {#size_of(L)}");
     } else {
         io.println($"{name} writes {h.writes} torn {h.torn}");
     }
+    mem.destroy(a, h);
 }
 
 // SeqLock：写者一直写 (x, -x)，读者读到的两个加起来应该总是 0
@@ -135,8 +135,8 @@ pub fn main() anyerror!void {
     var table: sync.RwLocked(u32, sync.FairRwLock) = .{ .value = 0 };
     {
         var g = table.write();
-        defer g.deinit();
         g.value.* = 7;
+        g.deinit();
     }
     var r = table.read();
     const seen = r.value.*;

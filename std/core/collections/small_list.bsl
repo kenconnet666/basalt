@@ -3,7 +3,7 @@
 常是很少几个、偶尔很多的（一个节点的子节点、一个实体的组件）。全 0 就是空的；要分配的方法收分配器。只给一个线程用。
 
     var xs: SmallList(u32, 4) = .{};
-    defer xs.deinit(a);
+    // 用完后调用 xs.deinit(a)，提前返回也要释放。
     try xs.push(a, 1);
     for (xs.items()) |x| …
 *//

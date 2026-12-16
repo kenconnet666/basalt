@@ -20,11 +20,3 @@ fn handle() void {
     _ = y.?; // #error(S002): '.?' needs an optional
     _ = x;
 }
-
-fn other() anyerror!void {
-    errdefer handle();
-}
-
-fn not_err() void {
-    errdefer handle(); // #error(S002): 'errdefer' only runs when the function returns an error
-}

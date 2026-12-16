@@ -46,10 +46,8 @@ pub const Setup = struct {
 
 pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var includes: List(u8) = .{};
-    defer includes.deinit(a);
     for (s.headers) |h| includes.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!;
     var args: List([*:0]const u8) = .{};
-    defer args.deinit(a);
     args.push(a, z(a, s.clang_exe)).!;
     for ([_][]const u8{ fmt.alloc_print(a, $"--target={s.triple}").!, "-x", "c", "-std=gnu23", "-fms-extensions" }) |x| args.push(a, z(a, x)).!;
     for (s.flags) |f| args.push(a, z(a, f)).!;
@@ -57,18 +55,15 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var tr = Tr{ .a, .api, .s };
     tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ").!}").!);
     const idx = api.create_index(0, 0);
-    defer api.dispose_index(idx);
     // 第一趟：翻声明，记下模块头文件里的对象式宏（第二趟让 clang 求值）
-    const tu = parse(a, api, idx, args.items, "basalt-c-import.c", includes.items, clang.tu_detailed_preprocessing_record, &out.failure) orelse return out; // 不跳过函数体：static inline 要看得到定义
-    defer api.dispose_translation_unit(tu);
-    if (out.failure != null) return out;
+    const tu = parse(a, api, idx, args.items, "basalt-c-import.c", includes.items, clang.tu_detailed_preprocessing_record, &out.failure) orelse { const exit_value = out; api.dispose_index(idx); args.deinit(a); includes.deinit(a); return exit_value; }; // 不跳过函数体：static inline 要看得到定义
+    if (out.failure != null) { const exit_value = out; api.dispose_translation_unit(tu); api.dispose_index(idx); args.deinit(a); includes.deinit(a); return exit_value; };
     var heads = Heads{ .a, .api };
     api.get_inclusions(tu, on_inclusion, &heads as ?*anyopaque);
     out.headers_read = heads.list.to_owned_slice(a).!;
     const top = children(a, api, api.get_translation_unit_cursor(tu));
     tr.scan_typedef_names(top);
     var macros: List([]const u8) = .{};
-    defer macros.deinit(a);
     for (top) |d| {
         if (d.kind == K.macro_definition) {
             if (!tr.in_module(d) or api.cursor_is_macro_builtin(d) != 0) continue;
@@ -87,16 +82,16 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     // 第二趟：每个宏一个 static const __auto_type __bs_m_X = (X);，算得出的（整数、浮点、字符串）成了常量；算不出的跳过
     if (macros.items.len != 0) {
         var probes: List(u8) = .{};
-        defer probes.deinit(a);
         probes.append_slice(a, includes.items).!;
         for (macros.items) |m| probes.append_slice(a, fmt.alloc_print(a, $"static const __auto_type __bs_m_{m} = ({m});\n").!).!;
         args.push(a, "-w").!;
         args.push(a, "-ferror-limit=0").!;
         var ignored: ?[]const u8 = null;
         if (parse(a, api, idx, args.items, "basalt-c-macros.c", probes.items, clang.tu_keep_going | clang.tu_skip_function_bodies, &ignored)) |mtu| {
-            defer api.dispose_translation_unit(mtu);
             tr.macros(children(a, api, api.get_translation_unit_cursor(mtu)));
+            api.dispose_translation_unit(mtu);
         }
+        probes.deinit(a);
     }
     if (tr.skipped.items.len != 0) {
         tr.emit("\n// 跳过的（要用就在包里写几行 C 包成对得上的函数，syntax.md 第 17.2 节）：");
@@ -104,7 +99,13 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     }
     out.source = tr.out.to_owned_slice(a).!;
     out.wrappers = tr.wrappers.to_owned_slice(a).!;
-    return out;
+    const exit_value = out;
+    macros.deinit(a);
+    api.dispose_translation_unit(tu);
+    api.dispose_index(idx);
+    args.deinit(a);
+    includes.deinit(a);
+    return exit_value;
 }
 
 fn z(a: mem.Allocator, s: []const u8) [*:0]const u8 {
@@ -124,10 +125,10 @@ fn parse(a: mem.Allocator, api: *const clang.Api, idx: ?*anyopaque, args: []cons
     var errs: List(u8) = .{};
     for (0..api.get_num_diagnostics(tu)) |i| {
         const d = api.get_diagnostic(tu, i as u32);
-        defer api.dispose_diagnostic(d);
-        if (api.get_diagnostic_severity(d) < 3) continue; // 3 error、4 fatal
+        if (api.get_diagnostic_severity(d) < 3) { api.dispose_diagnostic(d); continue; }; // 3 error、4 fatal
         if (errs.items.len != 0) errs.push(a, '\n').!;
         errs.append_slice(a, api.take(a, api.format_diagnostic(d, 0x1 | 0x2))).!; // 带位置、列
+        api.dispose_diagnostic(d);
     }
     if (errs.items.len != 0) failure.* = errs.to_owned_slice(a).!;
     return tu;
@@ -537,7 +538,6 @@ const Tr = struct {
         var kids = Kids{ .a };
         _ = api.type_visit_fields(rt, on_field, &kids as ?*anyopaque);
         var fields: List(RecField) = .{};
-        defer fields.deinit(a);
         var why: []const u8 = "";
         var natural = !is_union;
         var at: u64 = 0;
@@ -564,11 +564,13 @@ const Tr = struct {
         if (natural and (at != size or max_align != align)) natural = false;
         if (natural) {
             var body: List(u8) = .{};
-            defer body.deinit(a);
             for (fields.items, 0..) |f, i| body.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) " " else ", "}{f.name}: {f.ty}").!).!;
             if (body.items.len != 0) body.push(a, ' ').!;
             self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}}};").!);
-            return name;
+            const exit_value = name;
+            body.deinit(a);
+            fields.deinit(a);
+            return exit_value;
         }
         // 布局不自然的（packed、aligned、位域、联合）：大小、对齐都对的一块，字段经 C 包装读写（x() / set_x(v)）：偏移、位域由 clang 算，
         // 这边不重新推布局；按值进出 C 函数时也经 C 包装（by_value_unsafe）
@@ -576,15 +578,12 @@ const Tr = struct {
         const unit = if (align >= 16) "u128" else if (align >= 8) "u64" else if (align >= 4) "u32" else if (align >= 2) "u16" else "u8";
         const ua: u64 = if (align >= 16) 16 else if (align >= 8) 8 else if (align >= 4) 4 else if (align >= 2) 2 else 1;
         var body: List(u8) = .{};
-        defer body.deinit(a);
         body.append_slice(a, fmt.alloc_print(a, $" _opaque: [{size / ua}]{unit},").!).!;
         // C 包装里的类型照 clang 的拼写（struct geo_tight、typedef 起名的就是名字）；没有名字的写不出来，字段读写不了
         const ts = self.type_spelling(rt);
         const ctype = if (ts.index_of("(") == null) ts else if (cname.len != 0) cname else "";
         var not_reachable: List(u8) = .{};
-        defer not_reachable.deinit(a);
         var methods: Set([]const u8) = .{};
-        defer methods.deinit(a);
         for (fields.items) |f| {
             if (f.name.len == 0) continue; // 匿名的嵌套结构体 / 联合
             const fty = api.get_cursor_type(f.cur);
@@ -613,7 +612,12 @@ const Tr = struct {
         const rest = if (not_reachable.items.len == 0) "" else fmt.alloc_print(a, $"; not accessible: {not_reachable.items}").!;
         const close = if (body.items[^1] == ',') " };" else "\n};";
         self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}").!);
-        return name;
+        const exit_value = name;
+        methods.deinit(a);
+        not_reachable.deinit(a);
+        body.deinit(a);
+        fields.deinit(a);
+        return exit_value;
     }
 
     // typedef：结构体 / 枚举没有自己名字时它们就用这个名字；别的是类型的别名。给出 basalt 里的名字（翻不了给空）
@@ -745,14 +749,14 @@ const Tr = struct {
             return;
         };
         var ps: List(Param) = .{};
-        defer ps.deinit(a);
         var pnames: Set([]const u8) = .{};
-        defer pnames.deinit(a);
         const np = api.get_num_arg_types(ft);
         for (0..non_neg(np)) |i| {
             const pt = api.get_arg_type(ft, i as u32);
             const t = self.ty(pt, &why) orelse {
                 self.skip(cname, why);
+                pnames.deinit(a);
+                ps.deinit(a);
                 return;
             };
             var pn = if (i < non_neg(api.cursor_get_num_arguments(fd))) self.spelling(api.cursor_get_argument(fd, i as u32)) else "";
@@ -767,35 +771,36 @@ const Tr = struct {
         const variadic = api.is_function_type_variadic(ft) != 0;
         if ((inline_def or by_ptr) and variadic) {
             self.skip(cname, if (inline_def) "a variadic inline function" else "a variadic function passing a packed / aligned struct by value");
+            pnames.deinit(a);
+            ps.deinit(a);
             return;
         }
         const name = self.name_of(cname);
         if (!self.claim(name)) {
             self.skip(cname, fmt.alloc_print(a, $"the name '{name}' is taken").!);
+            pnames.deinit(a);
+            ps.deinit(a);
             return;
         }
         if (!inline_def and !by_ptr) { // 直接调
             var params: List(u8) = .{};
-            defer params.deinit(a);
             for (ps.items, 0..) |p, i| params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!;
             if (variadic) params.append_slice(a, if (ps.items.len == 0) "..." else ", ...").!;
             const attr = if (cname != name) fmt.alloc_print(a, $"@link_name(\"{cname}\") ").! else "";
             self.emit(fmt.alloc_print(a, $"{attr}pub extern fn {name}({params.items}) {ret};").!);
+            params.deinit(a);
+            pnames.deinit(a);
+            ps.deinit(a);
             return;
         }
         // C 包装（weak：两个包读同一个头文件时各有一份，链接时留一份）：static inline 的给它一个外部的名字（__bs_w_）；
         // 按值传布局不自然的结构体的，包装按指针收、由 clang 照真的声明按值转交（__bs_v_），basalt 这边再包一层按值的签名
         const sym = fmt.alloc_print(a, $"{if (by_ptr) "__bs_v_" else "__bs_w_"}{cname}").!;
         var cparams: List(u8) = .{};
-        defer cparams.deinit(a);
         var cargs: List(u8) = .{};
-        defer cargs.deinit(a);
         var xparams: List(u8) = .{};
-        defer xparams.deinit(a);
         var xargs: List(u8) = .{};
-        defer xargs.deinit(a);
         var pre: List(u8) = .{};
-        defer pre.deinit(a);
         if (ret_by_ptr) {
             cparams.append_slice(a, fmt.alloc_print(a, $"{self.ctype(api.get_unqualified_type(rt))} *out").!).!;
             xparams.append_slice(a, fmt.alloc_print(a, $"out: *{ret}").!).!;
@@ -826,17 +831,31 @@ const Tr = struct {
         self.wrappers.append_slice(a, fmt.alloc_print(a, $"__attribute__((weak)) {crt} {{ {cbody} }}\n").!).!;
         if (!by_ptr) { // static inline：包装的签名和原来的一样
             self.emit(fmt.alloc_print(a, $"@link_name(\"{sym}\") pub extern fn {name}({xparams.items}) {ret};").!);
+            pre.deinit(a);
+            xargs.deinit(a);
+            xparams.deinit(a);
+            cargs.deinit(a);
+            cparams.deinit(a);
+            pnames.deinit(a);
+            ps.deinit(a);
             return;
         }
         self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {sym}({xparams.items}) {if (ret_by_ptr) "void" else ret};\n").!).!;
         var params: List(u8) = .{};
-        defer params.deinit(a);
         for (ps.items, 0..) |p, i| params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!;
         const body = if (ret_by_ptr)
             fmt.alloc_print(a, $"{pre.items} var out: {ret} = undefined; {sym}({xargs.items}); return out;").!
         else
             fmt.alloc_print(a, $"{pre.items} {if (void_ret) "" else "return "}{sym}({xargs.items});").!;
         self.emit(fmt.alloc_print(a, $"pub fn {name}({params.items}) {ret} {{{body} }}").!);
+        params.deinit(a);
+        pre.deinit(a);
+        xargs.deinit(a);
+        xparams.deinit(a);
+        cargs.deinit(a);
+        cparams.deinit(a);
+        pnames.deinit(a);
+        ps.deinit(a);
     }
 
     fn variable(self: *Tr, vd: Cursor) void {
@@ -913,7 +932,6 @@ const Tr = struct {
             }
             var line: ?[]const u8 = null;
             const r = api.cursor_evaluate(vd);
-            defer if (r != null) api.eval_result_dispose(r);
             if (self.string_in(vd)) |str| { // 字符串：__auto_type 让它退化成了指针，整个变量求不出来，看初值里的字面量
                 if (string_lit(a, str)) |lit| line = fmt.alloc_print(a, $"pub const {name} = {lit};").!;
             } else if (r != null) {
@@ -934,10 +952,12 @@ const Tr = struct {
             }
             const l = line orelse {
                 self.skip(cn, "a macro that isn't a number or a string");
+                if (r != null) api.eval_result_dispose(r);
                 continue;
             };
             _ = self.claim(name);
             self.emit(l);
+            if (r != null) api.eval_result_dispose(r);
         }
     }
 };
@@ -954,54 +974,58 @@ import ..platform;
 
 test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结构体、枚举、packed、位域、联合、函数指针、变参、static inline、宏）" {
     var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
     const a = arena.allocator();
-    const dir = toolchain.compiler_dir(a) orelse return; // 不经 basalt 跑时没有
-    const tc = toolchain.find(a, dir) orelse return error.not_found;
-    var cl = clang.Clang.open(a, tc.root) orelse return error.not_found;
-    defer cl.deinit();
-    const root = load_root(tc.runtime);
-    const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;
-    const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
-    const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
-    if (r.failure) |f| io.eprintln(f);
-    #expect(r.failure == null) catch |err| return err;
-    const want = [_][]const u8{
-        "pub const vec = struct { x: f64, y: f64 };",
-        "pub const color = u32;",
-        "pub const GREEN: color = 5;",
-        "pub const BLUE: color = 6;",
-        "pub const world = struct {};",
-        "pub const tight = struct { _opaque: [5]u8,",
-        "    pub fn set_i(self: *tight, v: i32) void { __bs_set_geo_tight_i(self, v); }",
-        "pub const flags = struct { _opaque: [2]u32,",
-        "pub const num = struct { _opaque: [1]u32,",
-        "@link_name(\"geo_flags_sum\") pub extern fn flags_sum(f: ?*const flags) i32;",
-        "pub const cb = ?*fn (i32) i32;",
-        "pub const vmap = ?*fn (vec) vec;",
-        "@link_name(\"geo_counter\") pub extern var counter: i32;",
-        "@link_name(\"geo_len\") pub extern fn len(s: ?[*:0]const u8) usize;",
-        "@link_name(\"geo_world_new\") pub extern fn world_new() ?*world;",
-        "@link_name(\"geo_sum\") pub extern fn sum(n: i32, ...) i32;",
-        "pub fn tight_size(t: tight) i32 { var v0 = t; return __bs_v_geo_tight_size(&v0); }",
-        "@link_name(\"geo_negator\") pub extern fn negator() vmap;",
-        "@link_name(\"__bs_w_geo_twice\") pub extern fn twice(x: i32) i32;",
-        "extern fn __bs_v_geo_tight_size(t: *const tight) i32;",
-        "pub const NAME = \"geo\";",
-        "pub const SCALE: f64 = 2.5;",
-        "pub const VERSION: i32 = 3;",
-    };
-    var missing: u32 = 0;
-    for (want) |w| {
-        if (r.source.index_of(w) == null) {
-            io.eprintln($"missing: {w}");
-            missing += 1;
+    const dir = toolchain.compiler_dir(a) orelse { arena.deinit(); return; }; // 不经 basalt 跑时没有
+    const tc = toolchain.find(a, dir) orelse { arena.deinit(); return error.not_found; };
+    var cl = clang.Clang.open(a, tc.root) orelse { arena.deinit(); return error.not_found; };
+    const failed_with: ?anyerror = finish: {
+        const root = load_root(tc.runtime);
+        const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;
+        const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
+        const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
+        if (r.failure) |f| io.eprintln(f);
+        #expect(r.failure == null) catch |err| break :finish err;
+        const want = [_][]const u8{
+            "pub const vec = struct { x: f64, y: f64 };",
+            "pub const color = u32;",
+            "pub const GREEN: color = 5;",
+            "pub const BLUE: color = 6;",
+            "pub const world = struct {};",
+            "pub const tight = struct { _opaque: [5]u8,",
+            "    pub fn set_i(self: *tight, v: i32) void { __bs_set_geo_tight_i(self, v); }",
+            "pub const flags = struct { _opaque: [2]u32,",
+            "pub const num = struct { _opaque: [1]u32,",
+            "@link_name(\"geo_flags_sum\") pub extern fn flags_sum(f: ?*const flags) i32;",
+            "pub const cb = ?*fn (i32) i32;",
+            "pub const vmap = ?*fn (vec) vec;",
+            "@link_name(\"geo_counter\") pub extern var counter: i32;",
+            "@link_name(\"geo_len\") pub extern fn len(s: ?[*:0]const u8) usize;",
+            "@link_name(\"geo_world_new\") pub extern fn world_new() ?*world;",
+            "@link_name(\"geo_sum\") pub extern fn sum(n: i32, ...) i32;",
+            "pub fn tight_size(t: tight) i32 { var v0 = t; return __bs_v_geo_tight_size(&v0); }",
+            "@link_name(\"geo_negator\") pub extern fn negator() vmap;",
+            "@link_name(\"__bs_w_geo_twice\") pub extern fn twice(x: i32) i32;",
+            "extern fn __bs_v_geo_tight_size(t: *const tight) i32;",
+            "pub const NAME = \"geo\";",
+            "pub const SCALE: f64 = 2.5;",
+            "pub const VERSION: i32 = 3;",
+        };
+        var missing: u32 = 0;
+        for (want) |w| {
+            if (r.source.index_of(w) == null) {
+                io.eprintln($"missing: {w}");
+                missing += 1;
+            }
         }
-    }
-    if (missing != 0) io.eprintln(r.source);
-    #expect(missing == 0) catch |err| return err;
-    #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null) catch |err| return err;
-    #expect(r.headers_read.len != 0) catch |err| return err;
+        if (missing != 0) io.eprintln(r.source);
+        #expect(missing == 0) catch |err| break :finish err;
+        #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null) catch |err| break :finish err;
+        #expect(r.headers_read.len != 0) catch |err| break :finish err;
+        break :finish null;
+    };
+    cl.deinit();
+    arena.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 // runtime/ 的上一层是仓库（工具链给的路径规整过，分隔符是 /）

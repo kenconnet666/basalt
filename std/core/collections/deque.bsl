@@ -3,7 +3,7 @@
 全 0（.{}）就是空的；要分配的方法收分配器。只给一个线程用。
 
     var q: Deque(u32) = .{};
-    defer q.deinit(a);
+    // 用完后调用 q.deinit(a)，提前返回也要释放。
     try q.push_back(a, 1);
     try q.push_front(a, 0);
     while (q.pop_front()) |x| …

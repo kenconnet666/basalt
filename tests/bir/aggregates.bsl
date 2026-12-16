@@ -50,8 +50,9 @@ fn select(n: i32) Result {
 
 @inline(.never)
 fn replace(p: *Result) Result {
-    defer p.* = make(-1);
-    return p.*;
+    const exit_value: Result = p.*;
+    p.* = make(-1);
+    return exit_value;
 }
 
 @inline(.never)
@@ -109,25 +110,29 @@ pub fn main() anyerror!void {
     }
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
-    defer args.deinit(a);
-    if args.list.len > 1 {
-        _ = checked(tagged(0));
-    }
-    if decode(select(5)) != 11 or decode(select(0)) != 0 or decode(select(1)) != -1 {
-        return error.choice;
-    }
-    var slot = make(2);
-    if snapshot(&slot) != 23 or decode(replace(&slot)) != 13 or decode(slot) != -1 {
-        return error.alias;
-    }
-    if checked(tagged(6)) != 6 or measure(tagged(-1)) != 3 or measure(tagged(4)) != 16 or measure(tagged(0)) != 0 {
-        return error.tag;
-    }
-    for n in [0..64] {
-        const want: i32 = if (n % 2 == 0) 311 else 1103;
-        if repeat(n as u32) != want {
-            return error.swap;
+    const failed_with: ?anyerror = finish: {
+        if args.list.len > 1 {
+            _ = checked(tagged(0));
         }
-    }
-    io.println("aggregates ok");
+        if decode(select(5)) != 11 or decode(select(0)) != 0 or decode(select(1)) != -1 {
+            break :finish error.choice;
+        }
+        var slot = make(2);
+        if snapshot(&slot) != 23 or decode(replace(&slot)) != 13 or decode(slot) != -1 {
+            break :finish error.alias;
+        }
+        if checked(tagged(6)) != 6 or measure(tagged(-1)) != 3 or measure(tagged(4)) != 16 or measure(tagged(0)) != 0 {
+            break :finish error.tag;
+        }
+        for n in [0..64] {
+            const want: i32 = if (n % 2 == 0) 311 else 1103;
+            if repeat(n as u32) != want {
+                break :finish error.swap;
+            }
+        }
+        io.println("aggregates ok");
+        break :finish null;
+    };
+    args.deinit(a);
+    if (failed_with) |failure| return failure;
 }

@@ -37,21 +37,23 @@ const text =
 
 pub fn main() void {
     var arena = mem.Arena.init(mem.c_allocator());
-    defer arena.deinit();
-    const a = arena.allocator();
-    const c = json.parse(Config, a, text, .{ .jsonc = true }) catch |e| {
-        io.println($"error {#error_name(e)}");
-        return;
-    };
-    io.println($"name {c.name}, items {c.items[0]} {c.items[1]} {c.items[2]}, pos {c.pos[0]} {c.pos[1]}, inner {c.inner.flag}, note {c.note}");
-    const v = json.parse(json.Value, a, "{ \"a\": 1, \"items\": [true, null,], /* x */ \"b\": \"y\", }", .{ .jsonc = true }) catch |e| {
-        io.println($"error {#error_name(e)}");
-        return;
-    };
-    const items = v.get("items").?;
-    io.println($"value: {v.object.len} members, items has {items.array.len}");
-    report("plain json", a, text, .{});
-    report("unclosed comment", a, "{\"name\": \"x\" /* 没关上", .{ .jsonc = true });
+    finish: {
+        const a = arena.allocator();
+        const c = json.parse(Config, a, text, .{ .jsonc = true }) catch |e| {
+            io.println($"error {#error_name(e)}");
+            break :finish;
+        };
+        io.println($"name {c.name}, items {c.items[0]} {c.items[1]} {c.items[2]}, pos {c.pos[0]} {c.pos[1]}, inner {c.inner.flag}, note {c.note}");
+        const v = json.parse(json.Value, a, "{ \"a\": 1, \"items\": [true, null,], /* x */ \"b\": \"y\", }", .{ .jsonc = true }) catch |e| {
+            io.println($"error {#error_name(e)}");
+            break :finish;
+        };
+        const items = v.get("items").?;
+        io.println($"value: {v.object.len} members, items has {items.array.len}");
+        report("plain json", a, text, .{});
+        report("unclosed comment", a, "{\"name\": \"x\" /* 没关上", .{ .jsonc = true });
+    }
+    arena.deinit();
 }
 
 fn report(what: []const u8, a: mem.Allocator, src: []const u8, opts: json.Options) void {

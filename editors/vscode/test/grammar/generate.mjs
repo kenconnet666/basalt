@@ -138,8 +138,10 @@ const CASES = [
     ['on +', 'source.basalt - keyword.other.query.basalt', 0, 2],
     ['group', 'source.basalt - keyword.other.query.basalt'],
   ]],
-  // scope / take 第十四批去掉了（资源照 Zig 写 var + defer）：是普通的名字；using 也不是关键字
-  ['    using(x); scope == 1; take(y);', [
+  // 这些名字都能作为普通标识符
+  ['    using(x); defer(x); errdefer(y); scope == 1; take(y);', [
+    ['defer', 'entity.name.function.call.basalt'],
+    ['errdefer', 'entity.name.function.call.basalt'],
     ['using', 'entity.name.function.call.basalt'],
     ['scope', 'source.basalt - keyword.control.scope.basalt'],
     ['take', 'entity.name.function.call.basalt'],

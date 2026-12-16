@@ -5,11 +5,11 @@
     var m: io.Mutex = .{};
     {
         var g = m.lock(fs);                   // 等的时候让出协程
-        defer g.deinit();
+        // 用完后调用 g.deinit()，提前返回也要释放。
         shared.count += 1;
     }
     var q = try io.Queue(Job).init(a, 64);     // 有界：满了 put 等，空了 get 等
-    defer q.deinit(a);
+    // 用完后调用 q.deinit(a)，提前返回也要释放。
     try q.put(fs, job);                         // 关了是 error.closed
     while (q.get(fs)) |j| run(j);               // 关了、取完是 null
 
@@ -142,11 +142,10 @@ pub const RwLock = struct {
 
     pub fn read(self: *RwLock, io: Io) ReadGuard {
         lockhooks.pre_lock(self, lockhooks.read);
-        defer lockhooks.post_lock(self, lockhooks.read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | writer_waiting) == 0) {
-                if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) == null) return .{ .l = self, .io };
+                if (#atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) == null) { const exit_value: ReadGuard = .{ .l = self, .io }; lockhooks.post_lock(self, lockhooks.read); return exit_value; };
                 continue;
             }
             io.futex_wait(&self.state, s);
@@ -155,11 +154,10 @@ pub const RwLock = struct {
 
     pub fn write(self: *RwLock, io: Io) WriteGuard {
         lockhooks.pre_lock(self, 0);
-        defer lockhooks.post_lock(self, 0);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & (writing | readers) == 0) { // 没人在读、在写：拿到（顺手清掉“有写者在等”，还在等的会再标上）
-                if (#atomic_cmpxchg(&self.state, s, writing, .acquire, .relaxed) == null) return .{ .l = self, .io };
+                if (#atomic_cmpxchg(&self.state, s, writing, .acquire, .relaxed) == null) { const exit_value: WriteGuard = .{ .l = self, .io }; lockhooks.post_lock(self, 0); return exit_value; };
                 continue;
             }
             if (s & writer_waiting == 0 and #atomic_cmpxchg(&self.state, s, s | writer_waiting, .relaxed, .relaxed) != null) continue;

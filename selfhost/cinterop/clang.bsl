@@ -258,9 +258,12 @@ pub const Api = struct {
 
     // CXString → 从 a 分配的一份（libclang 的那份放掉）
     pub fn take(self: *const Api, a: mem.Allocator, s: String) []const u8 {
-        defer self.dispose_string(s);
-        const p = self.get_c_string(s) orelse return "";
-        return mem.dupe(a, u8, c.span(p)).!;
+        const outcome: []const u8 = finish: {
+            const p = self.get_c_string(s) orelse break :finish "";
+            break :finish mem.dupe(a, u8, c.span(p)).!;
+        };
+        self.dispose_string(s);
+        return outcome;
     }
 };
 
@@ -278,13 +281,16 @@ pub const Clang = struct {
             fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_macos}/lib/libclang.dylib").!
         else
             fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so").!;
-        defer mem.free(a, path);
-        var lib = sys.Library.open(path) catch return null;
-        const api = Api.load(&lib) orelse {
-            lib.deinit();
-            return null;
+        const outcome: ?Clang = finish: {
+            var lib = sys.Library.open(path) catch break :finish null;
+            const api = Api.load(&lib) orelse {
+                lib.deinit();
+                break :finish null;
+            };
+            break :finish .{ .lib, .api };
         };
-        return .{ .lib, .api };
+        mem.free(a, path);
+        return outcome;
     }
 
     pub fn deinit(self: *Clang) void {

@@ -5,7 +5,7 @@ SVG 的矢量图形 → 移动 / 直线 / 三次曲线 / 闭合的命令（移�
 只取几何，不管样式和变换。
 
     var cmds: List(Cmd) = .{};
-    defer cmds.deinit(a);
+    // 用完后调用 cmds.deinit(a)，提前返回也要释放。
     var where: Problem = .{};
     svg_path.parse_path(a, "M2 12a10 10 0 0 1 20 0", &cmds, &where) catch |e| …   // 出错的位置在 where.at
 

@@ -25,7 +25,6 @@ fn absent() u32 | !Failure {
 }
 
 fn ordinary(v: u32 | !Failure) u32 | !Failure {
-    errdefer {} // #error(S002): 'errdefer' only runs
     return v;
 }
 

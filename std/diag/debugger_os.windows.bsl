@@ -71,96 +71,103 @@ fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const w = wide(a, path) orelse return null;
-    defer mem.free(a, w);
     const h = CreateFileW(w.ptr, 0x80000000, 7, null, 3, 0x80, null);
-    if (h == -1) return null;
-    defer _ = CloseHandle(h);
-    var size: i64 = 0;
-    if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) return null;
-    const total = size as usize;
-    const out = mem.alloc(a, u8, total) catch return null;
-    var at: usize = 0;
-    while (at < total) {
-        var got: u32 = 0;
-        const want = #min(total - at, 1 << 30) as u32;
-        if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
-            mem.free(a, out);
-            return null;
+    if (h == -1) { mem.free(a, w); return null; };
+    const outcome: ?[]u8 = finish: {
+        var size: i64 = 0;
+        if (GetFileSizeEx(h, &size) == 0 or size < 0 or size > 1 << 31) break :finish null;
+        const total = size as usize;
+        const out = mem.alloc(a, u8, total) catch break :finish null;
+        var at: usize = 0;
+        while (at < total) {
+            var got: u32 = 0;
+            const want = #min(total - at, 1 << 30) as u32;
+            if (ReadFile(h, out[at..].ptr, want, &got, null) == 0 or got == 0) {
+                mem.free(a, out);
+                break :finish null;
+            }
+            at += got as usize;
         }
-        at += got as usize;
-    }
-    return out;
+        break :finish out;
+    };
+    _ = CloseHandle(h);
+    mem.free(a, w);
+    return outcome;
 }
 
 // 命令行：带引号的程序路径 + 空格 + 参数
 pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!void {
     const a = d.a;
     var cmd: List(u8) = .{};
-    defer cmd.deinit(a);
-    cmd.push(a, '"') catch return error.out_of_memory;
-    cmd.append_slice(a, exe) catch return error.out_of_memory;
-    cmd.push(a, '"') catch return error.out_of_memory;
+    cmd.push(a, '"') catch { cmd.deinit(a); return error.out_of_memory; };
+    cmd.append_slice(a, exe) catch { cmd.deinit(a); return error.out_of_memory; };
+    cmd.push(a, '"') catch { cmd.deinit(a); return error.out_of_memory; };
     if (args.len != 0) {
-        cmd.push(a, ' ') catch return error.out_of_memory;
-        cmd.append_slice(a, args) catch return error.out_of_memory;
+        cmd.push(a, ' ') catch { cmd.deinit(a); return error.out_of_memory; };
+        cmd.append_slice(a, args) catch { cmd.deinit(a); return error.out_of_memory; };
     }
-    const wcmd = wide(a, cmd.items) orelse return error.launch_failed;
-    defer mem.free(a, wcmd);
+    const wcmd = wide(a, cmd.items) orelse { cmd.deinit(a); return error.launch_failed; };
     var si: [112]u8 = undefined; // STARTUPINFOEXW
     for (&si) |*x| x.* = 0;
     wr32(&si, 0, 104);
     var pi: [24]u8 = undefined; // PROCESS_INFORMATION
     var writer: isize = 0;
-    defer if (writer != 0) _ = CloseHandle(writer);
     var attrs: ?[]u8 = null;
-    defer if (attrs) |v| {
+    const release: Fn() void = || { if (attrs) |v| {
         DeleteProcThreadAttributeList(v.ptr);
         mem.free(a, v);
+    } };
+    const failed_with: ?DebugError = finish: {;
+        var flags: u32 = 0x2; // DEBUG_ONLY_THIS_PROCESS
+        if (d.capture) {
+            var reader: isize = 0;
+            if (CreatePipe(&reader, &writer, null, 0) == 0) break :finish error.launch_failed;
+            d.output = .{ .handle = reader as i64 };
+            // 只许继承写端，子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
+            if (SetHandleInformation(writer, 1, 1) == 0) break :finish error.launch_failed;
+            var size: usize = 0;
+            _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
+            const list = mem.alloc(a, u8, size) catch break :finish error.out_of_memory;
+            if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
+                mem.free(a, list);
+                break :finish error.launch_failed;
+            }
+            attrs = list;
+            if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &writer, 8, null, null) == 0) break :finish error.launch_failed;
+            wr32(&si, 0, 112);
+            wr32(&si, 60, 0x100);
+            wr64(&si, 88, #bit_cast(u64, writer));
+            wr64(&si, 96, #bit_cast(u64, writer));
+            wr64(&si, 104, #int_from_ptr(list.ptr));
+            flags |= 0x80000;
+        }
+        if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0) break :finish error.launch_failed;
+        d.process = #bit_cast(isize, rd64(&pi, 0));
+        d.thread = #bit_cast(isize, rd64(&pi, 8));
+        d.pid = rd32(&pi, 16);
+        d.tid = rd32(&pi, 20);
+        d.main_tid = d.tid;
+        d.tids.push(d.a, d.tid) catch break :finish error.out_of_memory;
+        d.thandles.push(d.a, d.thread) catch break :finish error.out_of_memory;
+        // 第一个事件是进程建好（CREATE_PROCESS_DEBUG_INFO）：拿到映像的加载地址
+        var ev: [176]u8 = undefined;
+        while (true) {
+            if (WaitForDebugEvent(&ev, 10000) == 0) break :finish error.launch_failed;
+            const code = rd32(&ev, 0);
+            if (code == ev_create_process) {
+                close_event_file(&ev);
+                d.primary.base = rd64(&ev, 16 + 24); // lpBaseOfImage
+                d.module_bases.push(a, d.primary.base) catch break :finish error.out_of_memory;
+                break :finish null; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
+            }
+            _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
+        }
     };
-    var flags: u32 = 0x2; // DEBUG_ONLY_THIS_PROCESS
-    if (d.capture) {
-        var reader: isize = 0;
-        if (CreatePipe(&reader, &writer, null, 0) == 0) return error.launch_failed;
-        d.output = .{ .handle = reader as i64 };
-        // 只许继承写端，子进程不能读到 DAP 的输入，也不能把普通文本写进协议。
-        if (SetHandleInformation(writer, 1, 1) == 0) return error.launch_failed;
-        var size: usize = 0;
-        _ = InitializeProcThreadAttributeList(null, 1, 0, &size);
-        const list = mem.alloc(a, u8, size) catch return error.out_of_memory;
-        if (InitializeProcThreadAttributeList(list.ptr, 1, 0, &size) == 0) {
-            mem.free(a, list);
-            return error.launch_failed;
-        }
-        attrs = list;
-        if (UpdateProcThreadAttribute(list.ptr, 0, 0x20002, &writer, 8, null, null) == 0) return error.launch_failed;
-        wr32(&si, 0, 112);
-        wr32(&si, 60, 0x100);
-        wr64(&si, 88, #bit_cast(u64, writer));
-        wr64(&si, 96, #bit_cast(u64, writer));
-        wr64(&si, 104, #int_from_ptr(list.ptr));
-        flags |= 0x80000;
-    }
-    if (CreateProcessW(null, wcmd.ptr, null, null, if (d.capture) 1 else 0, flags, null, null, &si, &pi) == 0) return error.launch_failed;
-    d.process = #bit_cast(isize, rd64(&pi, 0));
-    d.thread = #bit_cast(isize, rd64(&pi, 8));
-    d.pid = rd32(&pi, 16);
-    d.tid = rd32(&pi, 20);
-    d.main_tid = d.tid;
-    d.tids.push(d.a, d.tid) catch return error.out_of_memory;
-    d.thandles.push(d.a, d.thread) catch return error.out_of_memory;
-    // 第一个事件是进程建好（CREATE_PROCESS_DEBUG_INFO）：拿到映像的加载地址
-    var ev: [176]u8 = undefined;
-    while (true) {
-        if (WaitForDebugEvent(&ev, 10000) == 0) return error.launch_failed;
-        const code = rd32(&ev, 0);
-        if (code == ev_create_process) {
-            close_event_file(&ev);
-            d.primary.base = rd64(&ev, 16 + 24); // lpBaseOfImage
-            d.module_bases.push(a, d.primary.base) catch return error.out_of_memory;
-            return; // 这个事件先不继续：第一次 resume 开头的 ContinueDebugEvent 就是继续它
-        }
-        _ = ContinueDebugEvent(d.pid, rd32(&ev, 8), dbg_continue);
-    }
+    release();
+    if (writer != 0) _ = CloseHandle(writer);
+    mem.free(a, wcmd);
+    cmd.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 // CREATE_PROCESS 和 LOAD_DLL 里的文件句柄归调试器，继续事件不会自动关掉它们。
@@ -238,22 +245,25 @@ fn thread_handle(d: *Debugger) isize {
 
 pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
     var arena = mem.Arena.init(d.a);
-    defer arena.deinit();
-    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
-    const h = thread_handle(d);
-    get_ctx(d, h, ctx) catch |err| return err;
-    return switch (r) {
-        .rax => rd64(ctx, 0x78),
-        .rcx => rd64(ctx, 0x80),
-        .rdx => rd64(ctx, 0x88),
-        .rbx => rd64(ctx, 0x90),
-        .rsp => rd64(ctx, 0x98),
-        .rbp => rd64(ctx, 0xa0),
-        .rsi => rd64(ctx, 0xa8),
-        .rdi => rd64(ctx, 0xb0),
-        .rip => rd64(ctx, 0xf8),
-        .eflags => rd32(ctx, 0x44) as u64,
+    const outcome: DebugError!u64 = finish: {
+        const ctx = ctx_buf(arena.allocator()) catch |err| break :finish err;
+        const h = thread_handle(d);
+        get_ctx(d, h, ctx) catch |err| break :finish err;
+        break :finish switch (r) {
+            .rax => rd64(ctx, 0x78),
+            .rcx => rd64(ctx, 0x80),
+            .rdx => rd64(ctx, 0x88),
+            .rbx => rd64(ctx, 0x90),
+            .rsp => rd64(ctx, 0x98),
+            .rbp => rd64(ctx, 0xa0),
+            .rsi => rd64(ctx, 0xa8),
+            .rdi => rd64(ctx, 0xb0),
+            .rip => rd64(ctx, 0xf8),
+            .eflags => rd32(ctx, 0x44) as u64,
+        };
     };
+    arena.deinit();
+    return outcome;
 }
 
 pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
@@ -263,14 +273,17 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 // 当前线程的寄存器（展开栈的起点）
 pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     var arena = mem.Arena.init(d.a);
-    defer arena.deinit();
-    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
-    get_ctx(d, thread_handle(d), ctx) catch |err| return err;
-    var r = unwind.Regs.init();
-    r.rip = rd64(ctx, 0xf8);
-    // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
-    for (0..16) |i| r.r[i] = rd64(ctx, 0x78 + i * 8);
-    return r;
+    const outcome: DebugError!unwind.Regs = finish: {
+        const ctx = ctx_buf(arena.allocator()) catch |err| break :finish err;
+        get_ctx(d, thread_handle(d), ctx) catch |err| break :finish err;
+        var r = unwind.Regs.init();
+        r.rip = rd64(ctx, 0xf8);
+        // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
+        for (0..16) |i| r.r[i] = rd64(ctx, 0x78 + i * 8);
+        break :finish r;
+    };
+    arena.deinit();
+    return outcome;
 }
 
 pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![]u8 {
@@ -285,15 +298,19 @@ pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![
 // 改线程的 RIP 和 EFlags 的单步位
 fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) DebugError!void {
     var arena = mem.Arena.init(d.a);
-    defer arena.deinit();
-    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
-    get_ctx(d, h, ctx) catch |err| return err;
-    wr64(ctx, 0xf8, rip);
-    if (trap) |t| {
-        const fl = rd32(ctx, 0x44);
-        wr32(ctx, 0x44, if (t) fl | 0x100 else fl & ~(0x100 as u32));
-    }
-    if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
+    const failed_with: ?DebugError = finish: {
+        const ctx = ctx_buf(arena.allocator()) catch |err| break :finish err;
+        get_ctx(d, h, ctx) catch |err| break :finish err;
+        wr64(ctx, 0xf8, rip);
+        if (trap) |t| {
+            const fl = rd32(ctx, 0x44);
+            wr32(ctx, 0x44, if (t) fl | 0x100 else fl & ~(0x100 as u32));
+        }
+        if (SetThreadContext(h, ctx.ptr) == 0) break :finish error.system_error;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 fn bp_at(d: *Debugger, addr: u64) ?usize {
@@ -344,11 +361,12 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         set_rip(d, thread_handle(d), bp.addr, true) catch |err| return err;
         d.stepping_over = bp.addr;
         const ev = block: {
-            defer release_peers(d);
             for (d.tids.items, 0..) |t, i| {
-                if (t != d.tid) (park_thread(d, t, d.thandles.items[i]) catch |err| return err);
+                if (t != d.tid) (park_thread(d, t, d.thandles.items[i]) catch |err| { release_peers(d); return err; });
             }
-            break :block (wait_for(d, status) catch |err| return err);
+            const exit_value = (wait_for(d, status) catch |err| { release_peers(d); return err; });
+            release_peers(d);
+            break :block exit_value;
         };
         status = dbg_continue;
         if (d.stepping_over) |_| {} // wait_for 里处理了单步异常、重新插回
@@ -444,10 +462,10 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 }
             },
             6 => { // LOAD_DLL_DEBUG_INFO：lpBaseOfDll
-                defer close_event_file(&ev);
                 const base = rd64(&ev, 24);
-                d.module_bases.push(d.a, base) catch return error.out_of_memory;
+                d.module_bases.push(d.a, base) catch { close_event_file(&ev); return error.out_of_memory; };
                 load_dll(d, #bit_cast(isize, rd64(&ev, 16)), base);
+                close_event_file(&ev);
             },
             7 => unload_dll(d, rd64(&ev, 16)),
             else => {},
@@ -472,14 +490,16 @@ fn load_dll(d: *Debugger, file: isize, base: u64) void {
     const lib = mem.create(a, Symbols) catch return;
     lib.* = .{ .a, .base, .lo = base, .hi = base };
     var keep = false;
-    defer if (!keep) {
+    finish: {;
+        os_load_symbols(lib, path[0 .. size as usize]) catch break :finish;
+        for (lib.image.?.sections) |s| lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size));
+        d.libraries.push(d.a, lib) catch break :finish;
+        keep = true;
+    }
+    if (!keep) {
         lib.deinit();
         mem.destroy(a, lib);
-    };
-    os_load_symbols(lib, path[0 .. size as usize]) catch return;
-    for (lib.image.?.sections) |s| lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size));
-    d.libraries.push(d.a, lib) catch return;
-    keep = true;
+    }
 }
 
 fn unload_dll(d: *Debugger, base: u64) void {
@@ -543,12 +563,15 @@ pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (d.pdb == null) return error.no_symbols;
     var spots: List(Spot) = .{};
-    defer spots.deinit(a);
-    const spot = (d.pdb.?.line_spots(file, line, a, &spots) catch return error.no_symbols) orelse return null;
-    for (spots.items) |item| {
-        if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch return error.out_of_memory;
-    }
-    return addr_of(d, spot.isect, spot.off);
+    const outcome: DebugError!?u64 = finish: {
+        const spot = (d.pdb.?.line_spots(file, line, a, &spots) catch break :finish error.no_symbols) orelse break :finish null;
+        for (spots.items) |item| {
+            if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch break :finish error.out_of_memory;
+        }
+        break :finish addr_of(d, spot.isect, spot.off);
+    };
+    spots.deinit(a);
+    return outcome;
 }
 
 fn mem_callback(ctx: ?*anyopaque, addr: u64, buf: []u8) bool {
@@ -567,13 +590,16 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
     var regs = os_regs(d) catch |err| return err;
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out: List(StackFrame) = .{};
-    errdefer out.deinit(a);
-    while (out.items.len < max) {
-        out.push(a, .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] }) catch return error.out_of_memory;
-        if (out.items.len == max) break;
-        if (!unwind.step(d.mods.items, m, &regs)) break;
-    }
-    return out.to_owned_slice(a) catch return error.out_of_memory;
+    const outcome: DebugError![]StackFrame = finish: {
+        while (out.items.len < max) {
+            out.push(a, .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] }) catch break :finish error.out_of_memory;
+            if (out.items.len == max) break;
+            if (!unwind.step(d.mods.items, m, &regs)) break;
+        }
+        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    return outcome;
 }
 
 // CodeView 编号转成 CONTEXT 里从 RAX 开始的通用寄存器下标；子寄存器读取低位。
@@ -657,46 +683,53 @@ pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
 
 fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) DebugError!void {
     var arena = mem.Arena.init(d.a);
-    defer arena.deinit();
-    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
-    get_ctx(d, h, ctx) catch |err| return err;
-    const dr_at: usize = 0x48 + (if (w.slot < 4) w.slot as usize * 8 else 0); // Dr0..Dr3 在 0x48、0x50、0x58、0x60
-    var dr7 = rd64(ctx, 0x70);
-    const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);
-    dr7 &= ~((0xf as u64) << shift);
-    dr7 &= ~((3 as u64) << #trunc(u6, 2 * w.slot as u32));
-    if (on) {
-        wr64(ctx, dr_at, w.addr);
-        const rw: u64 = if (w.kind == .write) 1 else 3;
-        const len: u64 = switch (w.len) {
-            1 => 0,
-            2 => 1,
-            4 => 3,
-            else => 2,
-        };
-        dr7 |= (rw | (len << 2)) << shift;
-        dr7 |= (1 as u64) << #trunc(u6, 2 * w.slot as u32);
-    }
-    wr64(ctx, 0x70, dr7);
-    if (SetThreadContext(h, ctx.ptr) == 0) return error.system_error;
+    const failed_with: ?DebugError = finish: {
+        const ctx = ctx_buf(arena.allocator()) catch |err| break :finish err;
+        get_ctx(d, h, ctx) catch |err| break :finish err;
+        const dr_at: usize = 0x48 + (if (w.slot < 4) w.slot as usize * 8 else 0); // Dr0..Dr3 在 0x48、0x50、0x58、0x60
+        var dr7 = rd64(ctx, 0x70);
+        const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);
+        dr7 &= ~((0xf as u64) << shift);
+        dr7 &= ~((3 as u64) << #trunc(u6, 2 * w.slot as u32));
+        if (on) {
+            wr64(ctx, dr_at, w.addr);
+            const rw: u64 = if (w.kind == .write) 1 else 3;
+            const len: u64 = switch (w.len) {
+                1 => 0,
+                2 => 1,
+                4 => 3,
+                else => 2,
+            };
+            dr7 |= (rw | (len << 2)) << shift;
+            dr7 |= (1 as u64) << #trunc(u6, 2 * w.slot as u32);
+        }
+        wr64(ctx, 0x70, dr7);
+        if (SetThreadContext(h, ctx.ptr) == 0) break :finish error.system_error;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 // 单步异常：看 DR6 的低 4 位是不是某个观察点触发的；是的话清掉返回它的编号
 fn watch_hit(d: *Debugger) ?u32 {
     if (d.watches.items.len == 0) return null;
     var arena = mem.Arena.init(d.a);
-    defer arena.deinit();
-    const ctx = ctx_buf(arena.allocator()) catch return null;
-    const h = thread_handle(d);
-    get_ctx(d, h, ctx) catch return null;
-    const dr6 = rd64(ctx, 0x68);
-    var found: ?u32 = null;
-    for (d.watches.items) |w| {
-        if ((dr6 >> w.slot) & 1 == 1) found = w.id;
-    }
-    if (found != null) {
-        wr64(ctx, 0x68, 0);
-        _ = SetThreadContext(h, ctx.ptr);
-    }
-    return found;
+    const outcome: ?u32 = finish: {
+        const ctx = ctx_buf(arena.allocator()) catch break :finish null;
+        const h = thread_handle(d);
+        get_ctx(d, h, ctx) catch break :finish null;
+        const dr6 = rd64(ctx, 0x68);
+        var found: ?u32 = null;
+        for (d.watches.items) |w| {
+            if ((dr6 >> w.slot) & 1 == 1) found = w.id;
+        }
+        if (found != null) {
+            wr64(ctx, 0x68, 0);
+            _ = SetThreadContext(h, ctx.ptr);
+        }
+        break :finish found;
+    };
+    arena.deinit();
+    return outcome;
 }

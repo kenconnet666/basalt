@@ -7,10 +7,11 @@ import std.core.prof;
 
 fn work(n: u32) u32 {
     var z = prof.zone(#src(), "work");
-    defer z.deinit();
     var s: u32 = 0;
     for (0..n) |i| s += i as u32;
-    return s;
+    const exit_value = s;
+    z.deinit();
+    return exit_value;
 }
 
 pub fn main() void {

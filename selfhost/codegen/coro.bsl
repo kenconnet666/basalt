@@ -3,7 +3,7 @@
 一个协程 f 生成两个函数：
 - 恢复函数 f.resume(帧, 模式)：体照常生成，让出点是一个占位的 switch（0 → 接着跑，1 → 被销毁）；生成完拆：跨块的值和 phi 降成栈槽（同 LLVM 的 reg2mem），
   栈槽全挪进帧（帧是一块按偏移排的内存，大小编译期就知道），占位的 switch 换成“记下状态号、返回”（或者 musttail 转去跑等着的那个），
-  入口加一个按 状态号 × 2 + 模式 分派的 switch。模式 0 是恢复、1 是销毁（跑那个让出点登记着的 defer、还帧）。
+  入口加一个按 状态号 × 2 + 模式 分派的 switch。模式 0 是恢复、1 是销毁（跑那个让出点登记着的 清理操作、还帧）。
 - 入口 f(参数)（ramp）：要一块帧（std.core.co 的 frame_alloc，大小是常量）、填头和参数、句柄写进返回的 co.Gen / co.Task，不跑体（第一次恢复才跑）。
 帧的头和 LLVM 的 switch 降级一样（#coro_resume / #coro_done / #coro_promise / #coro_destroy 只认它，std.core.co、io 不用改）：
   0：恢复函数（做完了是 null）  8：销毁用的函数（同一个，模式 1）  16：状态号（u32）  promise 在 num.next_multiple_of(24, T 的对齐)，后面是参数和局部变量。
@@ -147,7 +147,6 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     e.fast = f.fast_math orelse false;
     // 参数：栈槽（拆完在帧里），入口往那里写；体里和局部变量一样用
     var params: List(?*llvm.Value) = .{};
-    defer params.deinit(e.a);
     for (f.params, 0..) |p, i| {
         if (e.cat(p.ty) == .none) {
             params.push(e.a, null).!;
@@ -159,7 +158,7 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
         params.push(e.a, slot).!;
     }
     e.loops.clear();
-    e.defers.clear();
+    e.cleanups.clear();
     e.scopes.clear();
     e.br(c.start);
     e.at_end(c.start);
@@ -172,12 +171,10 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     api.instruction_erase_from_parent(e.alloca_point.?);
     e.alloca_point = null;
     var offsets: HashMap(*llvm.Value, u64) = .{};
-    defer offsets.deinit(e.a);
     const frame_size = split(e, rf, pt, &offsets, params.items);
     api.set_initializer(size, api.const_int(e.usize_t(), frame_size, 0));
     debug.end_function(e);
     var slots: List(?u64) = .{};
-    defer slots.deinit(e.a);
     for (params.items) |s| slots.push(e.a, if (s) |v| offsets.get(v) else null).!;
     ramp(e, f, info, rf, pt, frame_size, slots.items);
     e.coro.?.points.deinit(e.a);
@@ -186,6 +183,9 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     e.low_align.clear();
     e.func = null;
     e.cur = null;
+    slots.deinit(e.a);
+    offsets.deinit(e.a);
+    params.deinit(e.a);
 }
 
 // 入口：要帧、填头（恢复 / 销毁函数、状态 0）、任务的 promise 记“还没人等”、参数写进它们的栈槽，句柄写进返回值；不跑体
@@ -252,8 +252,8 @@ pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may
     api.add_case(sw, api.const_int(e.int_t(8), 1, 0), destroy);
     c.points.push(e.a, .{ .term = sw, .resume_bb = resume, .destroy_bb = destroy, .next }).!;
     if (last) return;
-    e.at_end(destroy); // 被销毁：先跑这里登记着的 defer，再还帧
-    stmts.run_defers(e, 0, .ok, null);
+    e.at_end(destroy); // 被销毁：先跑这里登记着的 清理操作，再还帧
+    stmts.run_cleanups(e, 0);
     if (!e.terminated()) e.br(c.cleanup);
     e.at_end(resume.?);
 }
@@ -437,13 +437,11 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     // 栈槽都在入口块里（codegen 的 alloca 和上面降出来的）：要跨让出点的和参数挪进帧，别的留作恢复函数自己的栈槽（Crossing）
     var cur: u64 = promise_offset(e, pt) + e.size_of(pt);
     var allocas: List(*llvm.Value) = .{};
-    defer allocas.deinit(e.a);
     var it = api.get_first_instruction(entry);
     while (it) |i| : (it = api.get_next_instruction(i)) {
         if (api.get_instruction_opcode(i) == .alloca) allocas.push(e.a, i).!;
     }
     var cross = Crossing.init(e, rf, c.points.items);
-    defer cross.deinit();
     for (allocas.items) |slot| {
         if (!params.contains(slot) and !cross.needs_frame(e, slot)) continue;
         const ty = api.get_allocated_type(slot);
@@ -495,7 +493,10 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     debug.bind_coro(e, c.frame, offsets, sw, state_at);
     e.at_end(bad);
     _ = api.build_unreachable(e.b);
-    return num.next_multiple_of(cur, frame_align);
+    const exit_value: u64 = num.next_multiple_of(cur, frame_align);
+    cross.deinit();
+    allocas.deinit(e.a);
+    return exit_value;
 }
 
 // 哪些栈槽要进帧（活跃分析，plan.md“协程的帧”一行的③；同 LLVM CoroFrame 的 SuspendCrossingInfo，按块算）：
@@ -513,7 +514,6 @@ const Crossing = struct {
         var x = Crossing{ .arena = mem.Arena.init(e.a) };
         const al = x.arena.allocator();
         var blocks: List(*llvm.BasicBlock) = .{};
-        defer blocks.deinit(al);
         var bb = api.get_first_basic_block(rf);
         while (bb) |b| : (bb = api.get_next_basic_block(b)) {
             x.index.put(al, b, blocks.items.len as u32).!;
@@ -541,7 +541,9 @@ const Crossing = struct {
             const after = if (p.resume_bb) |r| closure(al, succ, &.{ x.index.get(r).?, d }) else closure(al, succ, &.{d});
             x.post.push(al, after).!;
         }
-        return x;
+        const exit_value = x;
+        blocks.deinit(al);
+        return exit_value;
     }
 
     fn deinit(self: *Crossing) void {
@@ -550,19 +552,22 @@ const Crossing = struct {
 
     fn needs_frame(self: *Crossing, e: *Emitter, slot: *llvm.Value) bool {
         var used: List(u32) = .{};
-        defer used.deinit(self.arena.allocator());
-        if (!self.accesses(e, slot, &used)) return true; // 地址逃出去了
-        for (self.pre.items, 0..) |pre, k| {
-            const post = self.post.items[k];
-            var before = false;
-            var after = false;
-            for (used.items) |u| {
-                before = before or pre[u];
-                after = after or post[u];
+        const outcome: bool = finish: {
+            if (!self.accesses(e, slot, &used)) break :finish true; // 地址逃出去了
+            for (self.pre.items, 0..) |pre, k| {
+                const post = self.post.items[k];
+                var before = false;
+                var after = false;
+                for (used.items) |u| {
+                    before = before or pre[u];
+                    after = after or post[u];
+                }
+                if (before and after) break :finish true;
             }
-            if (before and after) return true;
-        }
-        return false;
+            break :finish false;
+        };
+        used.deinit(self.arena.allocator());
+        return outcome;
     }
 
     // p（栈槽，或者从它算出来的地址）在哪些块里被读写（记进 used）；地址逃出去了是 false。内建（memcpy、memset、lifetime……）算读写
@@ -595,7 +600,6 @@ fn closure(al: mem.Allocator, adj: []List(u32), from: []const u32) []bool {
     const seen = mem.alloc(al, bool, adj.len).!;
     for (seen) |*s| s.* = false;
     var work: List(u32) = .{};
-    defer work.deinit(al);
     for (from) |f| {
         if (seen[f]) continue;
         seen[f] = true;
@@ -608,14 +612,15 @@ fn closure(al: mem.Allocator, adj: []List(u32), from: []const u32) []bool {
             work.push(al, j).!;
         }
     }
-    return seen;
+    const exit_value = seen;
+    work.deinit(al);
+    return exit_value;
 }
 
 // phi 降成栈槽：每个来路的块末尾存进去，原处读出来（同 LLVM 的 DemotePHIToStack）
 fn demote_phis(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
     const api = e.api;
     var phis: List(*llvm.Value) = .{};
-    defer phis.deinit(e.a);
     var bb = api.get_first_basic_block(rf);
     while (bb) |b| : (bb = api.get_next_basic_block(b)) {
         var it = api.get_first_instruction(b);
@@ -637,6 +642,7 @@ fn demote_phis(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
         api.replace_all_uses_with(p, l);
         api.instruction_erase_from_parent(p);
     }
+    phis.deinit(e.a);
 }
 
 // 在别的块里用到的值降成栈槽：定义处后面存进去、每个用的地方前面读出来（同 LLVM 的 DemoteRegToStack）。
@@ -644,7 +650,6 @@ fn demote_phis(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
 fn demote_values(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
     const api = e.api;
     var vals: List(*llvm.Value) = .{};
-    defer vals.deinit(e.a);
     var bb = api.get_first_basic_block(rf);
     while (bb) |b| : (bb = api.get_next_basic_block(b)) {
         if (b == entry) continue;
@@ -655,7 +660,6 @@ fn demote_values(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
         }
     }
     var users: List(*llvm.Value) = .{};
-    defer users.deinit(e.a);
     for (vals.items) |v| {
         const home = api.get_instruction_parent(v).?;
         const ty = api.type_of(v);
@@ -676,6 +680,8 @@ fn demote_values(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
             }
         }
     }
+    users.deinit(e.a);
+    vals.deinit(e.a);
 }
 
 fn used_elsewhere(e: *Emitter, v: *llvm.Value, home: *llvm.BasicBlock) bool {

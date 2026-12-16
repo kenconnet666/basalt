@@ -3,7 +3,7 @@
 全 0（.{}）就是空的；要分配的方法收分配器（不存在里面：同一个 List 一直用同一个分配器）。只给一个线程用。
 
     var xs: List(u32) = .{};
-    defer xs.deinit(a);
+    // 用完后调用 xs.deinit(a)，提前返回也要释放。
     try xs.push(a, 5);
     for (xs.items) |x| …
 *//
@@ -162,14 +162,18 @@ import std.core.testing;
 test "replace_range：变长、变短、一样长、在末尾" {
     const a = testing.allocator();
     var xs: List(u8) = .{};
-    defer xs.deinit(a);
-    xs.append_slice(a, "hello world") catch |err| return err;
-    xs.replace_range(a, 6, 5, "basalt!") catch |err| return err;
-    #expect(xs.items == "hello basalt!") catch |err| return err;
-    xs.replace_range(a, 0, 6, "") catch |err| return err;
-    #expect(xs.items == "basalt!") catch |err| return err;
-    xs.replace_range(a, 0, 3, "BAS") catch |err| return err;
-    #expect(xs.items == "BASalt!") catch |err| return err;
-    xs.replace_range(a, xs.items.len, 0, "?") catch |err| return err;
-    #expect(xs.items == "BASalt!?") catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        xs.append_slice(a, "hello world") catch |err| break :finish err;
+        xs.replace_range(a, 6, 5, "basalt!") catch |err| break :finish err;
+        #expect(xs.items == "hello basalt!") catch |err| break :finish err;
+        xs.replace_range(a, 0, 6, "") catch |err| break :finish err;
+        #expect(xs.items == "basalt!") catch |err| break :finish err;
+        xs.replace_range(a, 0, 3, "BAS") catch |err| break :finish err;
+        #expect(xs.items == "BASalt!") catch |err| break :finish err;
+        xs.replace_range(a, xs.items.len, 0, "?") catch |err| break :finish err;
+        #expect(xs.items == "BASalt!?") catch |err| break :finish err;
+        break :finish null;
+    };
+    xs.deinit(a);
+    if (failed_with) |failure| return failure;
 }

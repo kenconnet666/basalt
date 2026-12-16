@@ -3,7 +3,7 @@
 需要输入时从里面读（阻塞版、协程里都行）。读到坏数据时 read 报 error.read_failed，原因在 failure 里（Error 的哪一种）。
 
     var d = try compress.Decompressor.init(a, file_reader, .gzip);
-    defer d.deinit();
+    // 用完后调用 d.deinit()，提前返回也要释放。
     const n = try d.reader().read(&buf);
 
 做法（参考 libdeflate，自己写的）：64 位的位缓冲、输入够 8 个字节时一次载入 8 个（不分支）；霍夫曼表一级主表加子表，
@@ -190,10 +190,8 @@ pub const Decompressor = struct {
 
     pub fn init(a: mem.Allocator, src: io.Reader, container: Container) mem.Error!Decompressor {
         const in_buf = mem.alloc(a, u8, in_len) catch |err| return err;
-        errdefer mem.free(a, in_buf);
-        const win = mem.alloc(a, u8, win_len) catch |err| return err;
-        errdefer mem.free(a, win);
-        const tables = mem.create(a, Tables) catch |err| return err;
+        const win = mem.alloc(a, u8, win_len) catch |err| { mem.free(a, in_buf); return err; };
+        const tables = mem.create(a, Tables) catch |err| { mem.free(a, win); mem.free(a, in_buf); return err; };
         return .{ .a, .src, .container, .in_buf, .win, .tables };
     }
 
@@ -702,16 +700,19 @@ pub const Decompressor = struct {
 pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) Error![]u8 {
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader(), container) catch |err| return err;
-    defer d.deinit();
     var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    while (true) {
-        out.ensure_capacity(a, out.items.len + 64 * 1024) catch |err| return err;
-        const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure orelse error.out_of_memory;
-        if (n == 0) break;
-        out.items = out.items.ptr[0 .. out.items.len + n];
-    }
-    return out.to_owned_slice(a);
+    const outcome: Error![]u8 = finish: {
+        while (true) {
+            out.ensure_capacity(a, out.items.len + 64 * 1024) catch |err| break :finish err;
+            const n = d.read(out.items.ptr[out.items.len..out.cap]) catch break :finish d.failure orelse error.out_of_memory;
+            if (n == 0) break;
+            out.items = out.items.ptr[0 .. out.items.len + n];
+        }
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    d.deinit();
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 测试
@@ -745,9 +746,9 @@ test "解压：zlib 压的固定码、动态码、不压缩、只有霍夫曼的
     const a = testing.allocator();
     for (fixtures) |f| {
         const out = decompress(a, f.data, f.container) catch |err| return err;
-        defer mem.free(a, out);
-        #expect(out.len == f.len) catch |err| return err;
-        #expect(hash.crc32(out) == f.crc) catch |err| return err;
+        #expect(out.len == f.len) catch |err| { mem.free(a, out); return err; };
+        #expect(hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); return err; };
+        mem.free(a, out);
     }
 }
 
@@ -755,33 +756,37 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     const a = testing.allocator();
     const f = fixtures[9];
     const whole = decompress(a, f.data, .gzip) catch |err| return err;
-    defer mem.free(a, whole);
     for ([_]usize{ 1, 7 }) |step| {
         var src = io.BytesReader.init(f.data);
-        var d = Decompressor.init(a, src.reader(), .gzip) catch |err| return err;
-        defer d.deinit();
+        var d = Decompressor.init(a, src.reader(), .gzip) catch |err| { mem.free(a, whole); return err; };
         var got: List(u8) = .{};
-        defer got.deinit(a);
         var buf: [7]u8 = undefined;
         while (true) {
-            const n = d.read(buf[0..step]) catch |err| return err;
+            const n = d.read(buf[0..step]) catch |err| { got.deinit(a); d.deinit(); mem.free(a, whole); return err; };
             if (n == 0) break;
-            got.append_slice(a, buf[0..n]) catch |err| return err;
+            got.append_slice(a, buf[0..n]) catch |err| { got.deinit(a); d.deinit(); mem.free(a, whole); return err; };
         }
-        #expect(got.items == whole) catch |err| return err;
+        #expect(got.items == whole) catch |err| { got.deinit(a); d.deinit(); mem.free(a, whole); return err; };
+        got.deinit(a);
+        d.deinit();
     }
     // raw 流后面接着别的：读完以后 rest 是后面那段
     const tail = "after the stream";
     var joined: List(u8) = .{};
-    defer joined.deinit(a);
-    joined.append_slice(a, fixtures[6].data) catch |err| return err;
-    joined.append_slice(a, tail) catch |err| return err;
+    joined.append_slice(a, fixtures[6].data) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
+    joined.append_slice(a, tail) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
     var src = io.BytesReader.init(joined.items);
-    var d = Decompressor.init(a, src.reader(), .raw) catch |err| return err;
-    defer d.deinit();
-    var sink: [8192]u8 = undefined;
-    while ((d.read(&sink) catch |err| return err) != 0) {}
-    #expect(d.rest() == tail) catch |err| return err;
+    var d = Decompressor.init(a, src.reader(), .raw) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
+    const failed_with: ?anyerror = finish: {
+        var sink: [8192]u8 = undefined;
+        while ((d.read(&sink) catch |err| break :finish err) != 0) {}
+        #expect(d.rest() == tail) catch |err| break :finish err;
+        break :finish null;
+    };
+    d.deinit();
+    joined.deinit(a);
+    mem.free(a, whole);
+    if (failed_with) |failure_value| return failure_value;
 }
 
 // 解压出错的名字；没出错是 "ok"

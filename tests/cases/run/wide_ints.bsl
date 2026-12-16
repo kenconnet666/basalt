@@ -58,7 +58,6 @@ pub fn main() void {
 
     // 当键：按 64 位一段混起来哈希
     var m: HashMap(u256, u32) = .{};
-    defer m.deinit(heap.gpa());
     m.put(heap.gpa(), c, 1).!;
     m.put(heap.gpa(), c + 1, 2).!;
     io.print($"map: {m.get(c + 1).?}\n");
@@ -76,8 +75,9 @@ pub fn main() void {
     s700 += 12345;
     io.print($"bits: {gb} / i700: {s700}\n");
     var wm: HashMap(u1024, u32) = .{}; // 超过 512 位的键按字节哈希
-    defer wm.deinit(heap.gpa());
     wm.put(heap.gpa(), g, 1).!;
     wm.put(heap.gpa(), g + 1, 2).!;
     io.print($"wide map: {wm.get(g + 1).?} / {wm.get(g).?}\n");
+    wm.deinit(heap.gpa());
+    m.deinit(heap.gpa());
 }

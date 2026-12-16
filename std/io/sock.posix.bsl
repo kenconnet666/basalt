@@ -118,12 +118,12 @@ pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List
     const r = posix_getaddrinfo(name, null, &hints, &res);
     const not_found = if (posix.darwin) (r == 8 or r == 7) else (r == -2 or r == -5);
     if (r != 0) return if (not_found) error.address_not_available else error.net_failed;
-    defer posix_freeaddrinfo(res);
     var p = res;
     while (p) |ai| {
-        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch return error.system_resources;
+        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch { posix_freeaddrinfo(res); return error.system_resources; };
         p = ai.next;
     }
+    posix_freeaddrinfo(res);
 }
 
 // struct addrinfo：

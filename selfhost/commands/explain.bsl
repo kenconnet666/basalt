@@ -49,33 +49,37 @@ import std.io;
 test "basalt explain：selfhost 的源码里出现的每个报错编号都有说明" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
-    const al = arena.allocator();
-    const root = io.path.parent(io.path.parent(#src().file)); // selfhost/commands/ 的上一层
-    // 所有的 .bsl，不含 explain.bsl 自己（它的测试里写着不存在的编号）
-    const files = io.walk(io.blocking(), al, root, |e| !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")) catch |err| return err;
-    #expect(files.len > 40) catch |err| return err; // 找到了 selfhost 的源码（四十多个文件）
-    var missing: u32 = 0;
-    for (files) |rel| {
-        const p = io.path.join(al, root, rel).!;
-        const text = io.read_file(io.blocking(), al, p) catch continue;
-        // "S012" 这样的字符串字面量
-        var k: usize = 0;
-        while (k + 6 <= text.len) : (k += 1) {
-            if (text[k] != '"' or text[k + 5] != '"' or "LPSBC".index_of(text[k + 1 .. k + 2]) == null) continue;
-            const code = text[k + 1 .. k + 5];
-            var digits = true;
-            for (code[1..]) |ch| {
-                if (ch < '0' or ch > '9') digits = false;
+    const failed_with: ?anyerror = finish: {
+        const al = arena.allocator();
+        const root = io.path.parent(io.path.parent(#src().file)); // selfhost/commands/ 的上一层
+        // 所有的 .bsl，不含 explain.bsl 自己（它的测试里写着不存在的编号）
+        const files = io.walk(io.blocking(), al, root, |e| !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")) catch |err| break :finish err;
+        #expect(files.len > 40) catch |err| break :finish err; // 找到了 selfhost 的源码（四十多个文件）
+        var missing: u32 = 0;
+        for (files) |rel| {
+            const p = io.path.join(al, root, rel).!;
+            const text = io.read_file(io.blocking(), al, p) catch continue;
+            // "S012" 这样的字符串字面量
+            var k: usize = 0;
+            while (k + 6 <= text.len) : (k += 1) {
+                if (text[k] != '"' or text[k + 5] != '"' or "LPSBC".index_of(text[k + 1 .. k + 2]) == null) continue;
+                const code = text[k + 1 .. k + 5];
+                var digits = true;
+                for (code[1..]) |ch| {
+                    if (ch < '0' or ch > '9') digits = false;
+                }
+                if (!digits or find(code) != null) continue;
+                io.eprintln($"  {p} uses {code}, which basalt explain doesn't know");
+                missing += 1;
             }
-            if (!digits or find(code) != null) continue;
-            io.eprintln($"  {p} uses {code}, which basalt explain doesn't know");
-            missing += 1;
         }
-    }
-    #expect(missing == 0) catch |err| return err;
-    #expect(explain(al, "S021").?.index_of("exhaustive") != null) catch |err| return err;
-    #expect(explain(al, "s022").?.index_of("errdefer") != null) catch |err| return err; // 不分大小写
-    #expect(explain(al, "S107").?.index_of("@allow(.naming)") != null) catch |err| return err; // 警告都带就地消掉的写法
-    #expect(explain(al, "S999") == null) catch |err| return err;
+        #expect(missing == 0) catch |err| break :finish err;
+        #expect(explain(al, "S021").?.index_of("exhaustive") != null) catch |err| break :finish err;
+        #expect(explain(al, "s022").?.index_of("already been released") != null) catch |err| break :finish err; // 不分大小写
+        #expect(explain(al, "S107").?.index_of("@allow(.naming)") != null) catch |err| break :finish err; // 警告都带就地消掉的写法
+        #expect(explain(al, "S999") == null) catch |err| break :finish err;
+        break :finish null;
+    };
+    arena.deinit();
+    if (failed_with) |failure| return failure;
 }

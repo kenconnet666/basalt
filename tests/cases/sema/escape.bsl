@@ -93,12 +93,6 @@ fn cleared() void {
     global_ptr = null;
 }
 
-fn cleared_by_defer() void {
-    const x: u32 = 1;
-    defer global_ptr = null; // defer 里清掉：出口时一定清了，不报
-    global_ptr = &x;
-}
-
 // 只在编译期跑（comptime 调）：局部数组的切片在编译期求值时是常量，不报
 fn letters(n: usize) []const u8 {
     var buf: [8]u8 = undefined;
@@ -128,7 +122,6 @@ pub fn main() void {
     _ = fine(&h, &k);
     _ = reassigned(&k);
     cleared();
-    cleared_by_defer();
     const abc = comptime letters(3);
     _ = abc;
 }

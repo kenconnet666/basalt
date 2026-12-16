@@ -3,7 +3,7 @@
 run 起一个、两个管道一起读收齐输出、等它结束；run_with 还能限时（到时间连它起的进程一起结束）。
 
     var out = try io.process.run(fs, a, .{ .argv = &.{ "git", "status", "--short" } });
-    defer out.deinit(a);
+    // 用完后调用 out.deinit(a)，提前返回也要释放。
     if (out.code != 0) io.eprint($"git: {out.stderr}");
 
 Windows：参数按 MSVC 的规矩拼成一行交给 CreateProcessW；子进程只继承给它的那三个句柄（PROC_THREAD_ATTRIBUTE_HANDLE_LIST，
@@ -121,18 +121,15 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     c.stderr = .pipe;
     var child = spawn(io, c) catch |cause| return cause;
     var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
-    defer watch.deinit();
     var timed_out = false;
     // 两个管道同时读（阻塞版里 stderr 在另一个线程上）：读的时候用线程安全的 gpa，读完在这个线程上拷进 a——
     // a 可以是 Arena 这类不能几个线程同时用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 被 stderr 盖掉）
     const scratch = heap.gpa();
     var err_buf: List(u8) = .{};
-    defer err_buf.deinit(scratch);
     var err_failed = false;
     var g = Group.init(io, a);
     if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
     var out_buf: List(u8) = .{};
-    defer out_buf.deinit(scratch);
     var out_failed = false;
     g.spawn(drain, .{ io, scratch, child.stderr.?, &err_buf, &err_failed }) catch {
         drain(io, scratch, child.stderr.?, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
@@ -144,11 +141,17 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     child.stdout = null;
     child.stderr = null;
     const code = child.wait(io);
-    if (out_failed or err_failed) return error.out_of_memory;
-    const out = mem.dupe(a, u8, out_buf.items) catch return error.out_of_memory;
-    errdefer mem.free(a, out);
-    const err = mem.dupe(a, u8, err_buf.items) catch return error.out_of_memory;
-    return .{ .stdout = out, .stderr = err, .code, .timed_out };
+    if (out_failed or err_failed) { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
+    const out = mem.dupe(a, u8, out_buf.items) catch { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
+    const outcome: ProcessError!Output = finish: {
+        const err = mem.dupe(a, u8, err_buf.items) catch break :finish error.out_of_memory;
+        break :finish .{ .stdout = out, .stderr = err, .code, .timed_out };
+    };
+    if (outcome) |_| {} else |_| { mem.free(a, out); }
+    out_buf.deinit(scratch);
+    err_buf.deinit(scratch);
+    watch.deinit();
+    return outcome;
 }
 
 fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {
@@ -246,82 +249,85 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Li
 // 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
 pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
     const bytes = mem.alloc(a, u8, line.len) catch |cause| return cause; // 分出来只会变短
-    errdefer mem.free(a, bytes);
     var ends: List(usize) = .{}; // 每个参数在 bytes 里的 [开头, 末尾)
-    defer ends.deinit(a);
-    var out: usize = 0;
-    var i: usize = 0;
-    // 程序
-    if (line.len > 0) {
-        const start = out;
-        if (line[0] == '"') {
-            i = 1;
-            while (i < line.len and line[i] != '"') : (i += 1) {
-                bytes[out] = line[i];
-                out += 1;
+    const outcome: mem.Error!Args = finish: {
+        var out: usize = 0;
+        var i: usize = 0;
+        // 程序
+        if (line.len > 0) {
+            const start = out;
+            if (line[0] == '"') {
+                i = 1;
+                while (i < line.len and line[i] != '"') : (i += 1) {
+                    bytes[out] = line[i];
+                    out += 1;
+                }
+                if (i < line.len) i += 1;
+            } else {
+                while (i < line.len and line[i] != ' ' and line[i] != '\t') : (i += 1) {
+                    bytes[out] = line[i];
+                    out += 1;
+                }
             }
-            if (i < line.len) i += 1;
-        } else {
-            while (i < line.len and line[i] != ' ' and line[i] != '\t') : (i += 1) {
-                bytes[out] = line[i];
-                out += 1;
-            }
+            ends.push(a, start) catch |cause| break :finish cause;
+            ends.push(a, out) catch |cause| break :finish cause;
         }
-        ends.push(a, start) catch |cause| return cause;
-        ends.push(a, out) catch |cause| return cause;
-    }
-    while (true) {
-        while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
-        if (i >= line.len) break;
-        const start = out;
-        var quoted = false;
-        while (i < line.len) {
-            const ch = line[i];
-            if (!quoted and (ch == ' ' or ch == '\t')) break;
-            if (ch == '\\') {
-                var k = i;
-                while (k < line.len and line[k] == '\\') k += 1;
-                const slashes = k - i;
-                if (k < line.len and line[k] == '"') {
-                    for (0 .. slashes / 2) |_| {
-                        bytes[out] = '\\';
-                        out += 1;
+        while (true) {
+            while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
+            if (i >= line.len) break;
+            const start = out;
+            var quoted = false;
+            while (i < line.len) {
+                const ch = line[i];
+                if (!quoted and (ch == ' ' or ch == '\t')) break;
+                if (ch == '\\') {
+                    var k = i;
+                    while (k < line.len and line[k] == '\\') k += 1;
+                    const slashes = k - i;
+                    if (k < line.len and line[k] == '"') {
+                        for (0 .. slashes / 2) |_| {
+                            bytes[out] = '\\';
+                            out += 1;
+                        }
+                        if (slashes % 2 == 1) {
+                            bytes[out] = '"';
+                            out += 1;
+                            i = k + 1;
+                        } else {
+                            i = k; // 引号下一轮当进出
+                        }
+                    } else {
+                        for (0..slashes) |_| {
+                            bytes[out] = '\\';
+                            out += 1;
+                        }
+                        i = k;
                     }
-                    if (slashes % 2 == 1) {
+                } else if (ch == '"') {
+                    if (quoted and i + 1 < line.len and line[i + 1] == '"') {
                         bytes[out] = '"';
                         out += 1;
-                        i = k + 1;
+                        i += 2;
                     } else {
-                        i = k; // 引号下一轮当进出
+                        quoted = !quoted;
+                        i += 1;
                     }
                 } else {
-                    for (0..slashes) |_| {
-                        bytes[out] = '\\';
-                        out += 1;
-                    }
-                    i = k;
-                }
-            } else if (ch == '"') {
-                if (quoted and i + 1 < line.len and line[i + 1] == '"') {
-                    bytes[out] = '"';
+                    bytes[out] = ch;
                     out += 1;
-                    i += 2;
-                } else {
-                    quoted = !quoted;
                     i += 1;
                 }
-            } else {
-                bytes[out] = ch;
-                out += 1;
-                i += 1;
             }
+            ends.push(a, start) catch |cause| break :finish cause;
+            ends.push(a, out) catch |cause| break :finish cause;
         }
-        ends.push(a, start) catch |cause| return cause;
-        ends.push(a, out) catch |cause| return cause;
-    }
-    const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| return cause;
-    for (0..list.len) |k| list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]];
-    return .{ .list, .bytes };
+        const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| break :finish cause;
+        for (0..list.len) |k| list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]];
+        break :finish .{ .list, .bytes };
+    };
+    ends.deinit(a);
+    if (outcome) |_| {} else |_| { mem.free(a, bytes); }
+    return outcome;
 }
 
 // 当前目录（新分配的一份，用完 mem.free；分隔符是系统的）
@@ -344,15 +350,18 @@ pub fn temp_dir(a: mem.Allocator) mem.Error![]u8 {
 // 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
 pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     const all = (env_var(a, "PATH") catch |cause| return cause) orelse return null;
-    defer mem.free(a, all);
-    var dirs = all.split(list_sep);
-    while (dirs.next()) |d| {
-        if (d.len == 0) continue;
-        const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}") catch |cause| return cause;
-        if (exists(io, full)) return full;
-        mem.free(a, full);
-    }
-    return null;
+    const outcome: mem.Error!?[]u8 = finish: {
+        var dirs = all.split(list_sep);
+        while (dirs.next()) |d| {
+            if (d.len == 0) continue;
+            const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}") catch |cause| break :finish cause;
+            if (exists(io, full)) break :finish full;
+            mem.free(a, full);
+        }
+        break :finish null;
+    };
+    mem.free(a, all);
+    return outcome;
 }
 
 // Linux 读 /proc/self/exe 这个链接。找放在程序旁边的文件（库、配置）用；拿不到是 null
@@ -360,7 +369,7 @@ pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
     return os_exe_path(a);
 }
 
-// 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；还没跑的 defer 不跑，同 Zig 的 process.exit）
+// 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；不会返回调用方继续清理，同 Zig 的 process.exit）
 // main 只能是 void / anyerror!void：要别的退出码就收尾以后调它
 pub fn exit(code: u8) noreturn {
     c_exit(code as i32);
@@ -392,13 +401,16 @@ pub fn set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
 // 这个进程的全部环境变量，一项一个 "名字=值"（同 Rust 的 env::vars；Windows 上 "=C:" 这类记各个盘的当前目录的隐藏项不算），用完 deinit
 pub fn environ(a: mem.Allocator) mem.Error!Args {
     var bytes: List(u8) = .{};
-    errdefer bytes.deinit(a);
     var ends: List(usize) = .{};
-    defer ends.deinit(a);
-    os_environ(a, &bytes, &ends) catch |cause| return cause;
-    const all = bytes.to_owned_slice(a) catch |cause| return cause;
-    errdefer mem.free(a, all);
-    const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| return cause;
-    for (0..list.len) |k| list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]];
-    return .{ .list, .bytes = all };
+    os_environ(a, &bytes, &ends) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
+    const all = bytes.to_owned_slice(a) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
+    const outcome: mem.Error!Args = finish: {
+        const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| break :finish cause;
+        for (0..list.len) |k| list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]];
+        break :finish .{ .list, .bytes = all };
+    };
+    if (outcome) |_| {} else |_| { mem.free(a, all); }
+    ends.deinit(a);
+    if (outcome) |_| {} else |_| { bytes.deinit(a); }
+    return outcome;
 }

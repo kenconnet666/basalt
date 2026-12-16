@@ -6,7 +6,7 @@
 哈希的种子每个进程随机（防碰撞攻击，运行时的 bs_hash_seed），测试里固定：遍历的顺序每次运行不一样。Set(K) 是只有键的。
 
     var ages: HashMap([]const u8, u32) = .{};
-    defer ages.deinit(a);
+    // 用完后调用 ages.deinit(a)，提前返回也要释放。
     try ages.put(a, "ada", 36);
     if (ages.get("ada")) |n| …
     var it = ages.iter();
@@ -196,8 +196,7 @@ pub const HashMap(K: type, V: type) = struct {
         var want: usize = 8;
         if (cap != 0) want = if (self.count * 2 < max_load(cap)) cap else cap * 2;
         const ctrl = mem.alloc(a, u64, want >> 3) catch |err| return err;
-        errdefer mem.free(a, ctrl);
-        const slots = mem.alloc(a, Entry(K, V), want) catch |err| return err;
+        const slots = mem.alloc(a, Entry(K, V), want) catch |err| { mem.free(a, ctrl); return err; };
         for (0..ctrl.len) |g| ctrl[g] = msbs;
         const old_ctrl = self.ctrl;
         const old_slots = self.slots;

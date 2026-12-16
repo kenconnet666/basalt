@@ -2,14 +2,14 @@
 宿主那边：经 Vulkan 1.3 在 GPU 上跑计算核（syntax.md 第 19.2 节，用户 2026-12-14 定构建时编、嵌进程序）。
 
     var dev = try gpu.Device.init(a);
-    defer dev.deinit();
+    // 用完后调用 dev.deinit()，提前返回也要释放。
     var src = try dev.buffer(f32, n);
-    defer src.deinit();
+    // 用完后调用 src.deinit()，提前返回也要释放。
     for (src.items, 0..) |*x, i| x.* = i as f32;
     var out = try dev.buffer(f32, n);
-    defer out.deinit();
+    // 用完后调用 out.deinit()，提前返回也要释放。
     var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
-    defer k.deinit();
+    // 用完后调用 k.deinit()，提前返回也要释放。
     try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先后绑定、数按先后进 push constant；下发、等完
     // out.items 里就是结果
 
@@ -64,23 +64,26 @@ pub const Device = struct {
             return error.no_vulkan;
         };
         var d = Device{ .a, .lib, .f };
-        errdefer d.deinit();
-        const app = vk.ApplicationInfo{ .application_name = "basalt", .engine_name = "basalt" };
-        const r = f.create_instance(&.{ .application_info = &app }, null, &d.instance);
-        if (r == vk.error_incompatible_driver or r == vk.error_initialization_failed) return error.no_gpu; // 有加载器、没有驱动
-        check(r) catch |err| return err;
-        d.pick() catch |err| return err;
-        f.get_physical_device_memory_properties(d.physical, &d.memory);
-        const priority: f32 = 1;
-        const queue_info = vk.DeviceQueueCreateInfo{ .queue_family_index = d.family, .queue_priorities = (&priority) as [*]const f32 };
-        check(f.create_device(d.physical, &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo }, null, &d.device)) catch |err| return err;
-        f.get_device_queue(d.device, d.family, 0, &d.queue);
-        check(f.create_command_pool(d.device, &.{ .queue_family_index = d.family }, null, &d.commands)) catch |err| return err;
-        check(f.allocate_command_buffers(d.device, &.{ .command_pool = d.commands }, &d.cmd)) catch |err| return err;
-        check(f.create_fence(d.device, &.{}, null, &d.fence)) catch |err| return err;
-        const sizes = vk.DescriptorPoolSize{ .descriptor_count = max_bindings };
-        check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors)) catch |err| return err;
-        return d;
+        const outcome: Error!Device = finish: {
+            const app = vk.ApplicationInfo{ .application_name = "basalt", .engine_name = "basalt" };
+            const r = f.create_instance(&.{ .application_info = &app }, null, &d.instance);
+            if (r == vk.error_incompatible_driver or r == vk.error_initialization_failed) break :finish error.no_gpu; // 有加载器、没有驱动
+            check(r) catch |err| break :finish err;
+            d.pick() catch |err| break :finish err;
+            f.get_physical_device_memory_properties(d.physical, &d.memory);
+            const priority: f32 = 1;
+            const queue_info = vk.DeviceQueueCreateInfo{ .queue_family_index = d.family, .queue_priorities = (&priority) as [*]const f32 };
+            check(f.create_device(d.physical, &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo }, null, &d.device)) catch |err| break :finish err;
+            f.get_device_queue(d.device, d.family, 0, &d.queue);
+            check(f.create_command_pool(d.device, &.{ .queue_family_index = d.family }, null, &d.commands)) catch |err| break :finish err;
+            check(f.allocate_command_buffers(d.device, &.{ .command_pool = d.commands }, &d.cmd)) catch |err| break :finish err;
+            check(f.create_fence(d.device, &.{}, null, &d.fence)) catch |err| break :finish err;
+            const sizes = vk.DescriptorPoolSize{ .descriptor_count = max_bindings };
+            check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors)) catch |err| break :finish err;
+            break :finish d;
+        };
+        if (outcome) |_| {} else |_| { d.deinit(); }
+        return outcome;
     }
 
     // 第一个有计算队列的物理设备
@@ -122,18 +125,21 @@ pub const Device = struct {
         const f = &self.f;
         const size: u64 = #max(n * #size_of(T), 4) as u64;
         var b = DeviceBuffer(T){ .dev = self, .handle = 0, .memory = 0, .items = &.{} };
-        errdefer b.deinit();
-        check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle)) catch |err| return err;
-        var req = vk.MemoryRequirements{};
-        f.get_buffer_memory_requirements(self.device, b.handle, &req);
-        const want = vk.memory_host_visible | vk.memory_host_coherent;
-        const kind = self.memory_type(req.memory_type_bits, want) orelse return error.out_of_memory;
-        check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory)) catch |err| return err;
-        check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0)) catch |err| return err;
-        var mapped: ?*anyopaque = null;
-        check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped)) catch |err| return err;
-        b.items = (mapped.? as [*]T)[0..n];
-        return b;
+        const outcome: Error!DeviceBuffer(T) = finish: {
+            check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle)) catch |err| break :finish err;
+            var req = vk.MemoryRequirements{};
+            f.get_buffer_memory_requirements(self.device, b.handle, &req);
+            const want = vk.memory_host_visible | vk.memory_host_coherent;
+            const kind = self.memory_type(req.memory_type_bits, want) orelse break :finish error.out_of_memory;
+            check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory)) catch |err| break :finish err;
+            check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0)) catch |err| break :finish err;
+            var mapped: ?*anyopaque = null;
+            check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped)) catch |err| break :finish err;
+            b.items = (mapped.? as [*]T)[0..n];
+            break :finish b;
+        };
+        if (outcome) |_| {} else |_| { b.deinit(); }
+        return outcome;
     }
 
     fn memory_type(self: *const Device, allowed: u32, want: u32) ?u32 {
@@ -148,12 +154,15 @@ pub const Device = struct {
         if (spv.len == 0 or spv.len % 4 != 0) return error.vulkan;
         // Vulkan 要按 4 字节对齐的字：嵌进程序的字节不一定对齐，拷一份
         const words = mem.alloc(self.a, u32, spv.len / 4) catch return error.out_of_memory;
-        defer mem.free(self.a, words);
         mem.copy((words.ptr as [*]u8)[0..spv.len], spv);
-        var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) catch return error.out_of_memory };
-        errdefer k.deinit();
-        check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module)) catch |err| return err;
-        return k;
+        var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) catch { mem.free(self.a, words); return error.out_of_memory; } };
+        const outcome: Error!Kernel = finish: {
+            check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module)) catch |err| break :finish err;
+            break :finish k;
+        };
+        if (outcome) |_| {} else |_| { k.deinit(); }
+        mem.free(self.a, words);
+        return outcome;
     }
 };
 

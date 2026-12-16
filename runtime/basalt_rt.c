@@ -1322,7 +1322,7 @@ static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试�
 [[gnu::used, gnu::visibility("default")]] const char *__asan_default_options(void) { return "abort_on_error=0"; }
 #endif
 
-// 跳回来以后清掉“当前协程”（那个协程没跑完、它的 defer 也没跑）：std.co 链进来时它的定义盖掉这个空的。
+// 跳回来以后清掉“当前协程”（那个协程没跑完，可能跳过了清理）：std.co 链进来时它的定义盖掉这个空的。
 // 弱定义而不是弱引用：Mach-O 的链接器不收没定义的弱引用（ELF、COFF 也都认弱定义）
 [[gnu::weak]] void bs_co_after_panic(void) {}
 

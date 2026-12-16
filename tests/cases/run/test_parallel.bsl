@@ -25,12 +25,12 @@ var running: u32 = 0; // 正在跑的不是 @serial 的测试
 // 等另一个也到：并行跑时马上碰上；一个个跑时等不到（等 5 秒算失败，只防卡住）
 fn meet() anyerror!void {
     _ = #atomic_rmw(&running, .add, 1, .seq_cst);
-    defer _ = #atomic_rmw(&running, .sub, 1, .seq_cst);
     _ = #atomic_rmw(&arrived, .add, 1, .seq_cst);
     const start = time.Instant.now();
     while (#atomic_load(&arrived, .seq_cst) < 2) {
-        if (start.elapsed().secs() > 5) return error.never_met;
+        if (start.elapsed().secs() > 5) { _ = #atomic_rmw(&running, .sub, 1, .seq_cst); return error.never_met; };
     }
+    _ = #atomic_rmw(&running, .sub, 1, .seq_cst);
 }
 
 test "并行 甲" {

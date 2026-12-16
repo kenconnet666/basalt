@@ -3,7 +3,7 @@
 （循环能向量化、缓存不浪费在别的字段上），同 Zig 的 MultiArrayList、Jai 的 SOA。全 0 就是空的；要分配的方法收分配器；只给一个线程用。
 
     var ps: SoA(Particle) = .{};
-    defer ps.deinit(a);
+    // 用完后调用 ps.deinit(a)，提前返回也要释放。
     try ps.push(a, .{ .x = 1, .y = 2, .vx = 0.5, .vy = 0 });
     const xs = ps.items("x");                    // []f32：x 这一列（增删以后要重新拿：可能搬了家）
     for (xs, ps.items("vx")) |*x, v| x.* += v;   // 只碰两列
@@ -82,15 +82,15 @@ pub const SoA(T: type) = struct {
     fn grow(self: *Self, a: mem.Allocator, cap: usize) mem.Error!void {
         var fresh: Columns(T) = .{};
         var got: usize = 0;
-        errdefer {
+        const rollback: Fn() void = || {
             var k: usize = 0;
             for (#fields(T)) |f| {
                 if (k < got) mem.free(a, #field(fresh, f.name));
                 k += 1;
             }
-        }
+        };
         for (#fields(T)) |f| {
-            #field(fresh, f.name) = mem.alloc(a, f.type, cap) catch |err| return err;
+            #field(fresh, f.name) = mem.alloc(a, f.type, cap) catch |err| { rollback(); return err; };
             got += 1;
         }
         for (#fields(T)) |f| {
@@ -112,23 +112,27 @@ const Particle = struct { x: f32, y: f32, vx: f32, alive: bool };
 test "SoA：按列放、按列改、拼回来、拿走" {
     const a = testing.allocator();
     var ps: SoA(Particle) = .{};
-    defer ps.deinit(a);
-    for (0..20) |i| (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 }) catch |err| return err);
-    #expect(ps.len == 20 and ps.cap >= 20) catch |err| return err;
-    for (ps.items("x"), ps.items("vx")) |*x, v| x.* += v; // 只碰 x、vx 两列
-    const p = ps.get(3);
-    #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive) catch |err| return err;
-    ps.set(0, .{ .x = -1, .y = 9, .vx = 0, .alive = false });
-    #expect(ps.items("y")[0] == 9) catch |err| return err;
-    const gone = ps.swap_remove(0); // 最后一个（19）挪到 0
-    #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5) catch |err| return err;
-    const last = ps.pop().?;
-    #expect(last.x == 18.5 and ps.len == 18) catch |err| return err;
-    var alive: usize = 0;
-    for (ps.items("alive")) |b| {
-        if (b) alive += 1;
-    }
-    #expect(alive == 8) catch |err| return err; // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
-    ps.clear();
-    #expect(ps.pop() == null) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        for (0..20) |i| (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 }) catch |err| break :finish err);
+        #expect(ps.len == 20 and ps.cap >= 20) catch |err| break :finish err;
+        for (ps.items("x"), ps.items("vx")) |*x, v| x.* += v; // 只碰 x、vx 两列
+        const p = ps.get(3);
+        #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive) catch |err| break :finish err;
+        ps.set(0, .{ .x = -1, .y = 9, .vx = 0, .alive = false });
+        #expect(ps.items("y")[0] == 9) catch |err| break :finish err;
+        const gone = ps.swap_remove(0); // 最后一个（19）挪到 0
+        #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5) catch |err| break :finish err;
+        const last = ps.pop().?;
+        #expect(last.x == 18.5 and ps.len == 18) catch |err| break :finish err;
+        var alive: usize = 0;
+        for (ps.items("alive")) |b| {
+            if (b) alive += 1;
+        }
+        #expect(alive == 8) catch |err| break :finish err; // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
+        ps.clear();
+        #expect(ps.pop() == null) catch |err| break :finish err;
+        break :finish null;
+    };
+    ps.deinit(a);
+    if (failed_with) |failure| return failure;
 }

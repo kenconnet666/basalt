@@ -5,14 +5,14 @@ import std.core.mem;
 pub fn add_system(roots: *RootStore) mem.Error!void {
     const name = [_]u16{ 'R', 'O', 'O', 'T', 0 };
     const store = CertOpenSystemStoreW(0, &name) orelse return;
-    defer _ = CertCloseStore(store, 0);
     var ctx: ?*const CertContext = null;
     while (true) {
         ctx = CertEnumCertificatesInStore(store, ctx);
         const c = ctx orelse break;
         if (c.encoding & 1 == 0) continue; // X509_ASN_ENCODING
-        _ = roots.add_der(c.encoded[0..c.len]) catch |err| return err;
+        _ = roots.add_der(c.encoded[0..c.len]) catch |err| { _ = CertCloseStore(store, 0); return err; };
     }
+    _ = CertCloseStore(store, 0);
 }
 
 const CertContext = struct { // CERT_CONTEXT

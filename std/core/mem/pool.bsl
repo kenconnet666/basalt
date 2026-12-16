@@ -3,7 +3,7 @@
 内存按块从后备分配器要（每块的格子数翻倍），deinit 一次全还掉。只给一个线程用。
 
     var nodes = mem.Pool(Node).init(a);
-    defer nodes.deinit();
+    // 用完后调用 nodes.deinit()，提前返回也要释放。
     const n = try nodes.create();
 *//
 

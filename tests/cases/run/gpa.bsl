@@ -38,40 +38,44 @@ pub fn main() anyerror!void {
     const a = heap.gpa();
     // 每种大小：同时拿着全部，写满以后再查（块大小算小了就会串）
     const all = mem.alloc(a, []u8, 9000) catch |err| return err;
-    defer mem.free(a, all);
-    for (all, 0..) |*p, i| {
-        p.* = mem.alloc(a, u8, i + 1) catch |err| return err;
-        mem.set(p.*, ((i + 1) % 253) as u8);
-    }
-    var ok = true;
-    for (all) |p| {
-        for (p) |b| if (b != (p.len % 253) as u8) {
-            ok = false;
-        };
+    const failed_with: ?anyerror = finish: {
+        for (all, 0..) |*p, i| {
+            p.* = mem.alloc(a, u8, i + 1) catch |err| break :finish err;
+            mem.set(p.*, ((i + 1) % 253) as u8);
+        }
+        var ok = true;
+        for (all) |p| {
+            for (p) |b| if (b != (p.len % 253) as u8) {
+                ok = false;
+            };
+            mem.free(a, p);
+        }
+        io.println($"sizes {all.len} {if (ok) "ok" else "BAD"}");
+
+        var done = sync.Locked(u32){ .value = 0 };
+        var t1 = thread.spawn(a, .{}, churn, .{ a, 1 as u32, &done }) catch |err| break :finish err;
+        var t2 = thread.spawn(a, .{}, churn, .{ a, 2 as u32, &done }) catch |err| break :finish err;
+        var t3 = thread.spawn(a, .{}, churn, .{ a, 3 as u32, &done }) catch |err| break :finish err;
+        t1.join() catch |err| break :finish err;
+        t2.join() catch |err| break :finish err;
+        t3.join() catch |err| break :finish err;
+        io.println($"threads {done.value} ok");
+
+        var xs: [1000][]u32 = undefined;
+        for (&xs, 0..) |*x, i| x.* = mem.alloc(a, u32, i % 50 + 1) catch |err| break :finish err;
+        var t4 = thread.spawn(a, .{}, release_all, .{ a, xs[0..] }) catch |err| break :finish err; // 别的线程放回
+        t4.join();
+        for (&xs, 0..) |*x, i| x.* = mem.alloc(a, u32, i % 50 + 1) catch |err| break :finish err; // 收回来再用
+        for (xs) |x| mem.free(a, x);
+        io.println($"cross {xs.len} ok");
+
+        const p = mem.alloc(a, u8, 20) catch |err| break :finish err;
+        const same = a.resize(p.ptr, 20, 30, 1); // 32 字节那档：原地就行
+        const other = a.resize(p.ptr, 20, 100, 1);
         mem.free(a, p);
-    }
-    io.println($"sizes {all.len} {if (ok) "ok" else "BAD"}");
-
-    var done = sync.Locked(u32){ .value = 0 };
-    var t1 = thread.spawn(a, .{}, churn, .{ a, 1 as u32, &done }) catch |err| return err;
-    var t2 = thread.spawn(a, .{}, churn, .{ a, 2 as u32, &done }) catch |err| return err;
-    var t3 = thread.spawn(a, .{}, churn, .{ a, 3 as u32, &done }) catch |err| return err;
-    t1.join() catch |err| return err;
-    t2.join() catch |err| return err;
-    t3.join() catch |err| return err;
-    io.println($"threads {done.value} ok");
-
-    var xs: [1000][]u32 = undefined;
-    for (&xs, 0..) |*x, i| x.* = mem.alloc(a, u32, i % 50 + 1) catch |err| return err;
-    var t4 = thread.spawn(a, .{}, release_all, .{ a, xs[0..] }) catch |err| return err; // 别的线程放回
-    t4.join();
-    for (&xs, 0..) |*x, i| x.* = mem.alloc(a, u32, i % 50 + 1) catch |err| return err; // 收回来再用
-    for (xs) |x| mem.free(a, x);
-    io.println($"cross {xs.len} ok");
-
-    const p = mem.alloc(a, u8, 20) catch |err| return err;
-    const same = a.resize(p.ptr, 20, 30, 1); // 32 字节那档：原地就行
-    const other = a.resize(p.ptr, 20, 100, 1);
-    mem.free(a, p);
-    io.println($"resize {same} {other}");
+        io.println($"resize {same} {other}");
+        break :finish null;
+    };
+    mem.free(a, all);
+    if (failed_with) |failure| return failure;
 }

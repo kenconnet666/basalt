@@ -25,29 +25,33 @@ async fn parent(start: u32) co.Task(u32) {
 
 pub fn main() anyerror!void {
     var a = pairs(41);
-    defer a.deinit();
     var b = pairs(100);
-    defer b.deinit();
-    const one = a.next() orelse return error.empty;
-    const two = b.next() orelse return error.empty;
-    const three = a.next() orelse return error.empty;
-    const four = b.next() orelse return error.empty;
-    if (one != 42 or two != 101 or three != 52 or four != 111) return error.bad;
+    const one = a.next() orelse { b.deinit(); a.deinit(); return error.empty; };
+    const two = b.next() orelse { b.deinit(); a.deinit(); return error.empty; };
+    const three = a.next() orelse { b.deinit(); a.deinit(); return error.empty; };
+    const four = b.next() orelse { b.deinit(); a.deinit(); return error.empty; };
+    if (one != 42 or two != 101 or three != 52 or four != 111) { b.deinit(); a.deinit(); return error.bad; };
     var task = parent(18);
-    if (task.run() != 41) return error.bad;
+    if (task.run() != 41) { b.deinit(); a.deinit(); return error.bad; };
     var g = records(.{ .count = 7, .values = .{ 10, 20, 30, 40 } });
-    defer g.deinit();
-    if ((g.next() orelse 0) != 20) return error.bad;
-    if ((g.next() orelse 0) != 27) return error.bad;
-    if (g.next() != null) return error.bad;
-    if (a.next() != null) return error.bad;
+    if ((g.next() orelse 0) != 20) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
+    if ((g.next() orelse 0) != 27) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
+    if (g.next() != null) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
+    if (a.next() != null) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
     var pending = blocked(7);
-    defer pending.deinit();
+    const failed_with: ?anyerror = finish: {
     #coro_resume(pending.handle);
-    if (#coro_done(pending.handle)) return error.early;
+    if (#coro_done(pending.handle)) break :finish error.early;
     #coro_resume(pending.handle);
-    if (!#coro_done(pending.handle)) return error.late;
-    if (#coro_promise(pending.handle, co.TaskPromise(u32)).result != 32) return error.bad;
+    if (!#coro_done(pending.handle)) break :finish error.late;
+    if (#coro_promise(pending.handle, co.TaskPromise(u32)).result != 32) break :finish error.bad;
+        break :finish null;
+    };
+    pending.deinit();
+    g.deinit();
+    b.deinit();
+    a.deinit();
+    if (failed_with) |failure| return failure;
 }
 
 const Record = struct { count: u32, values: [4]u64 };

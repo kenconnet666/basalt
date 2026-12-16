@@ -206,7 +206,7 @@ pub fn less(a: []const u8, b: []const u8) bool {
 }
 
 // *p 换成 v、返回原来的：从字段里拿走资源（拿走的归调用方放，原处留下 v；直接按值复制字段是 S112），
-// 同 Rust 的 mem::replace。`var todo = mem.replace(&self.queue, .{}); defer todo.deinit(a);`
+// 同 Rust 的 mem::replace。`var todo = mem.replace(&self.queue, .{}); …; todo.deinit(a);`
 pub fn replace(p: *$T, v: T) T {
     const old = p.*;
     p.* = v;

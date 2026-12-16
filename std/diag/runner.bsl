@@ -46,35 +46,39 @@ threadlocal var snapshots_taken: u32 = 0; // 这个测试里第几个 #expect_sn
 pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) anyerror!void {
     const a = mem.c_allocator();
     const text = fmt.alloc_print(a, $"{v}").!;
-    defer mem.free(a, text);
     snapshots_taken += 1;
     const dir = snapshot_dir(a, key);
-    defer mem.free(a, dir);
     const name = io.path.safe_name(a, current_test).!;
-    defer mem.free(a, name);
     const path = fmt.alloc_print(a, $"{dir}/{name}-{snapshots_taken}.txt").!;
-    defer mem.free(a, path);
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
-    defer if (old) |o| mem.free(a, o);
-    if (old != null and old.? == text) return;
-    if (bless) {
-        fsio.make_path(dir) catch {};
-        io.write_atomic(fsio, a, path, text) catch |err| {
-            io.println($"{shown}:{line}: #expect_snapshot: can't write {path}: {err}");
-            return error.expect_failed;
-        };
-        io.println($"  wrote snapshot {path}");
-        return;
-    }
-    if (old == null) {
-        io.println($"{shown}:{line}: #expect_snapshot: there's no snapshot {path} yet (check the value below, then run 'basalt test --bless')");
-        print_lines("  + ", text, 0, 20);
-        return error.expect_failed;
-    }
-    io.println($"{shown}:{line}: #expect_snapshot: the value differs from {path} (run 'basalt test --bless' to accept it)");
-    print_diff(old.?, text);
-    return error.expect_failed;
+    const release_value: Fn() void = || { if (old) |o| mem.free(a, o); };
+    const failed_with: ?anyerror = finish_value: {
+        if (old != null and old.? == text) break :finish_value null;
+        if (bless) {
+            fsio.make_path(dir) catch {};
+            io.write_atomic(fsio, a, path, text) catch |err| {
+                io.println($"{shown}:{line}: #expect_snapshot: can't write {path}: {err}");
+                break :finish_value error.expect_failed;
+            };
+            io.println($"  wrote snapshot {path}");
+            break :finish_value null;
+        }
+        if (old == null) {
+            io.println($"{shown}:{line}: #expect_snapshot: there's no snapshot {path} yet (check the value below, then run 'basalt test --bless')");
+            print_lines("  + ", text, 0, 20);
+            break :finish_value error.expect_failed;
+        }
+        io.println($"{shown}:{line}: #expect_snapshot: the value differs from {path} (run 'basalt test --bless' to accept it)");
+        print_diff(old.?, text);
+        break :finish_value error.expect_failed;
+    };
+    release_value();
+    mem.free(a, path);
+    mem.free(a, name);
+    mem.free(a, dir);
+    mem.free(a, text);
+    if (failed_with) |failure| return failure;
 }
 
 // 测试文件旁边的 __snapshots__/<文件名去掉 .bsl>
@@ -92,8 +96,8 @@ fn snapshot_dir(a: mem.Allocator, key: []const u8) []u8 {
 fn print_diff(old: []const u8, new: []const u8) void {
     const a = mem.c_allocator();
     const d = diff.unified(a, old, new, 2) catch return;
-    defer mem.free(a, d);
     print_lines("  ", d, 0, 40);
+    mem.free(a, d);
 }
 
 fn print_lines(prefix: []const u8, text: []const u8, from: usize, count: usize) void {
@@ -114,7 +118,7 @@ const panicked_bit: u32 = 1;
 extern fn bs_test_init() void;
 extern fn bs_test_invoke(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) bool;
 
-// 保留 BsTest 的 ABI 和两个状态位。异常跨过了测试体的 defer，回收剩余块但不再报泄漏。
+// 保留 BsTest 的 ABI 和两个状态位。异常跨过了测试体的清理，回收剩余块但不再报泄漏。
 export fn bs_test_call(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) u32 {
     test_alloc.begin();
     const panicked = bs_test_invoke(t, name, which, data, size, err);
@@ -205,12 +209,12 @@ const Runner = struct {
     // 记下跑完了，把前面都跑完了的按先后打出去
     fn finish(self: *Runner, j: *Job) void {
         var g = self.mu.lock();
-        defer g.deinit();
         j.done = true;
         while (self.printed < self.order.len and self.jobs[self.order[self.printed]].done) {
             self.print(&self.jobs[self.order[self.printed]]);
             self.printed += 1;
         }
+        g.deinit();
     }
 
     fn print(self: *Runner, j: *Job) void {
@@ -246,7 +250,6 @@ const Runner = struct {
             if (naps < 25) return;
             const now = time.monotonic_ns();
             var g = self.mu.lock();
-            defer g.deinit();
             for (self.jobs) |*j| {
                 const s = #atomic_load(&j.started, .acquire);
                 if (s == 0 or j.done or now < s) continue;
@@ -261,6 +264,7 @@ const Runner = struct {
                     process.exit(1);
                 }
             }
+            g.deinit();
         }
     }
 
@@ -298,10 +302,10 @@ fn by_name(x: *const fs.DirEntry, y: *const fs.DirEntry) bool {
 fn add_corpus(a: mem.Allocator, jobs: *List(Job), t: *const Test, name: []const u8, filters: []const []const u8, serial: bool) void {
     const dir = if (t.corpus) |p| c.span(p) else "";
     const entries = fs.read_dir_path(a, dir) catch &.{};
-    defer {
+    const release_value: Fn() void = || {
         for (entries) |e| mem.free(a, e.name);
         mem.free(a, entries);
-    }
+    };
     sort.sort_by(a, entries, by_name).!;
     var any = false;
     for (entries) |e| {
@@ -321,6 +325,7 @@ fn add_corpus(a: mem.Allocator, jobs: *List(Job), t: *const Test, name: []const 
         jobs.push(a, j).!;
     }
     if (!any and selected(name, filters)) jobs.push(a, .{ .t, .name = c.dupe_z(a, name).!, .serial }).!;
+    release_value();
 }
 
 // 生成的 main 调的：tests 是测试表，error_names 是按编号排的错误名
@@ -329,7 +334,6 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     const a = mem.c_allocator();
     var as_json = false;
     var by_tag = TagFilter{};
-    defer by_tag.deinit(a);
     var threads: usize = 0;
     var timeout_s: u64 = 0;
     if (process.env_var(a, "BASALT_TEST_TIMEOUT") catch null) |v| {
@@ -337,9 +341,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         mem.free(a, v);
     }
     var filters: List([]const u8) = .{};
-    defer filters.deinit(a);
-    var options = Options.init(a, argc, argv) catch return 1;
-    defer options.deinit(a);
+    var options = Options.init(a, argc, argv) catch { filters.deinit(a); by_tag.deinit(a); return 1; };
     while (options.next()) |arg| { // 选项以 -- 开头，别的是名字片段
         if (arg == "--format=json") {
             as_json = true;
@@ -355,14 +357,13 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         }
     }
     var jobs: List(Job) = .{};
-    defer {
+    const release_value: Fn() void = || {
         for (jobs.items) |j| {
             c.free_z(a, j.name);
             mem.free(a, j.data);
             mem.free(a, j.unreadable);
         }
-        jobs.deinit(a);
-    }
+    };
     var skipped: u32 = 0;
     for (0..count) |i| {
         const t = &tests[i];
@@ -386,7 +387,6 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     }
     // 先后：并行的按测试表的先后，再是 @serial 的
     const order = mem.alloc(a, usize, jobs.items.len).!;
-    defer mem.free(a, order);
     var n: usize = 0;
     for (jobs.items, 0..) |j, i| {
         if (!j.serial) {
@@ -407,7 +407,6 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     var dog: ?thread.Thread(void) = if (debugging) null else (thread.spawn(a, .{ .name = "test watchdog" }, Runner.watch, .{&r}) catch null); // 停在断点上不算卡住
     if (threads == 0) threads = thread.cpu_count();
     var pool: List(thread.Thread(void)) = .{};
-    defer pool.deinit(a);
     const want = #min(threads, parallel);
     var spawned: usize = 1; // 主线程也跑
     while (spawned < want) : (spawned += 1) {
@@ -431,5 +430,12 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         w.print($"{r.passed} passed, {r.failed} failed\n") catch {};
     }
     bs_flush_stdout();
-    return if (r.failed > 0) 1 else 0;
+    const exit_value: i32 = if (r.failed > 0) 1 else 0;
+    pool.deinit(a);
+    mem.free(a, order);
+    release_value(); jobs.deinit(a);
+    options.deinit(a);
+    filters.deinit(a);
+    by_tag.deinit(a);
+    return exit_value;
 }

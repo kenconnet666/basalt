@@ -22,79 +22,82 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
     const n = bytes.len / 4;
     const words = mem.alloc(a, u32, n) catch |err| return err;
-    defer mem.free(a, words);
     for (0..n) |i| words[i] = mem.read(u32, bytes.ptr + 4 * i, .little);
-    if (words[0] != magic) return mem.dupe(a, u8, bytes);
+    if (words[0] != magic) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, bytes); mem.free(a, words); return exit_value; };
 
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
     // 第一遍：模块级的变量、每个函数直接用到的变量和调到的函数
     var globals: Set(u32) = .{};
-    defer globals.deinit(al);
     var uses: HashMap(u32, *Set(u32)) = .{}; // 函数 → 用到的变量（集合在区域里，跟着它放）
-    defer uses.deinit(al);
     var calls: HashMap(u32, *Set(u32)) = .{}; // 函数 → 调到的函数
-    defer calls.deinit(al);
     var func: ?u32 = null;
     var at: usize = 5;
     while (at < n) {
         const count = (words[at] >> 16) as usize;
         const op = words[at] & 0xFFFF;
-        if (count == 0 or at + count > n) return mem.dupe(a, u8, bytes);
+        if (count == 0 or at + count > n) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, bytes); calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return exit_value; };
         const w = words[at .. at + count];
         if (op == op_function and count >= 3) {
             func = w[2];
-            uses.put(al, w[2], new_set(al) catch |err| return err) catch |err| return err;
-            calls.put(al, w[2], new_set(al) catch |err| return err) catch |err| return err;
+            uses.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; }) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
+            calls.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; }) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
         } else if (op == op_function_end) {
             func = null;
         } else if (func) |f| {
-            if (op == op_function_call and count >= 4) _ = calls.get(f).?.put(al, w[3]) catch |err| return err;
+            if (op == op_function_call and count >= 4) _ = calls.get(f).?.put(al, w[3]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
             for (ids(op, w)) |id| {
-                if (globals.contains(id)) _ = uses.get(f).?.put(al, id) catch |err| return err;
+                if (globals.contains(id)) _ = uses.get(f).?.put(al, id) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
             }
         } else if (op == op_variable and count >= 4) {
-            _ = globals.put(al, w[2]) catch |err| return err;
+            _ = globals.put(al, w[2]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
         }
         at += count;
     }
     // 第二遍：改写入口的接口，别的照拷
     var out: List(u32) = .{};
-    defer out.deinit(a);
-    out.append_slice(a, words[0..5]) catch |err| return err;
-    at = 5;
-    while (at < n) {
-        const count = (words[at] >> 16) as usize;
-        const w = words[at .. at + count];
-        if (words[at] & 0xFFFF != op_entry_point or count < 4) {
-            out.append_slice(a, w) catch |err| return err;
+    const outcome: mem.Error![]u8 = finish: {
+        out.append_slice(a, words[0..5]) catch |err| break :finish err;
+        at = 5;
+        while (at < n) {
+            const count = (words[at] >> 16) as usize;
+            const w = words[at .. at + count];
+            if (words[at] & 0xFFFF != op_entry_point or count < 4) {
+                out.append_slice(a, w) catch |err| break :finish err;
+                at += count;
+                continue;
+            }
+            // OpEntryPoint 执行模型 入口 名字（以 0 结尾、补到整字）接口……
+            var name_end: usize = 3;
+            while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
+            name_end += 1; // 带 0 的那个字
+            if (name_end > count) {
+                out.append_slice(a, w) catch |err| break :finish err;
+                at += count;
+                continue;
+            }
+            var reach = reachable_uses(al, w[2], &uses, &calls) catch |err| break :finish err;
+            const start = out.items.len;
+            out.append_slice(a, w[0..name_end]) catch |err| { reach.deinit(al); break :finish err; };
+            for (w[name_end..]) |id| {
+                if (!globals.contains(id) or reach.contains(id)) (out.push(a, id) catch |err| { reach.deinit(al); break :finish err; });
+            }
+            const len = out.items.len - start;
+            out.items[start] = ((len as u32) << 16) | op_entry_point;
             at += count;
-            continue;
+            reach.deinit(al);
         }
-        // OpEntryPoint 执行模型 入口 名字（以 0 结尾、补到整字）接口……
-        var name_end: usize = 3;
-        while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
-        name_end += 1; // 带 0 的那个字
-        if (name_end > count) {
-            out.append_slice(a, w) catch |err| return err;
-            at += count;
-            continue;
-        }
-        var reach = reachable_uses(al, w[2], &uses, &calls) catch |err| return err;
-        defer reach.deinit(al);
-        const start = out.items.len;
-        out.append_slice(a, w[0..name_end]) catch |err| return err;
-        for (w[name_end..]) |id| {
-            if (!globals.contains(id) or reach.contains(id)) (out.push(a, id) catch |err| return err);
-        }
-        const len = out.items.len - start;
-        out.items[start] = ((len as u32) << 16) | op_entry_point;
-        at += count;
-    }
-    const result = mem.alloc(a, u8, out.items.len * 4) catch |err| return err;
-    for (out.items, 0..) |x, i| mem.write(u32, result.ptr + 4 * i, x, .little);
-    return result;
+        const result = mem.alloc(a, u8, out.items.len * 4) catch |err| break :finish err;
+        for (out.items, 0..) |x, i| mem.write(u32, result.ptr + 4 * i, x, .little);
+        break :finish result;
+    };
+    out.deinit(a);
+    calls.deinit(al);
+    uses.deinit(al);
+    globals.deinit(al);
+    arena.deinit();
+    mem.free(a, words);
+    return outcome;
 }
 
 fn new_set(al: mem.Allocator) mem.Error!*Set(u32) {
@@ -107,22 +110,25 @@ fn new_set(al: mem.Allocator) mem.Error!*Set(u32) {
 fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) mem.Error!Set(u32) {
     var out: Set(u32) = .{};
     var seen: Set(u32) = .{};
-    defer seen.deinit(al);
     var todo: List(u32) = .{};
-    defer todo.deinit(al);
-    todo.push(al, entry) catch |err| return err;
-    while (todo.pop()) |f| {
-        if (seen.put(al, f) catch |err| return err) continue;
-        if (uses.get(f)) |u| {
-            var it = u.iter();
-            while (it.next()) |id| _ = out.put(al, id) catch |err| return err;
+    const outcome: mem.Error!Set(u32) = finish: {
+        todo.push(al, entry) catch |err| break :finish err;
+        while (todo.pop()) |f| {
+            if (seen.put(al, f) catch |err| break :finish err) continue;
+            if (uses.get(f)) |u| {
+                var it = u.iter();
+                while (it.next()) |id| _ = out.put(al, id) catch |err| break :finish err;
+            }
+            if (calls.get(f)) |cs| {
+                var it = cs.iter();
+                while (it.next()) |g| (todo.push(al, g) catch |err| break :finish err);
+            }
         }
-        if (calls.get(f)) |cs| {
-            var it = cs.iter();
-            while (it.next()) |g| (todo.push(al, g) catch |err| return err);
-        }
-    }
-    return out;
+        break :finish out;
+    };
+    todo.deinit(al);
+    seen.deinit(al);
+    return outcome;
 }
 
 // 函数体里一条指令的操作数中可能是 id 的那些字：带字面量操作数的几种只取 id 的位置（字面量可能碰巧等于某个变量的 id），
@@ -175,15 +181,15 @@ test "SPIR-V：入口的接口只留调用树里用到的变量" {
     var bytes: [words.len * 4]u8 = undefined;
     for (words, 0..) |x, i| mem.write(u32, bytes[4 * i ..].ptr, x, .little);
     const out = trim_interfaces(a, &bytes) catch |err| return err;
-    defer mem.free(a, out);
     var got: [words.len]u32 = undefined;
     for (0 .. out.len / 4) |i| got[i] = mem.read(u32, out[4 * i ..].ptr, .little);
     // 入口 1：%10（经函数 3；它读的 %12 本来就没列，不加）；入口 2：%11（Aligned 10 不算）
-    #expect(got[5] == ((5 << 16) | op_entry_point) and got[9] == 10) catch |err| return err;
-    #expect(got[10] == ((5 << 16) | op_entry_point) and got[14] == 11) catch |err| return err;
-    #expect(out.len == bytes.len - 3 * 4) catch |err| return err;
+    #expect(got[5] == ((5 << 16) | op_entry_point) and got[9] == 10) catch |err| { mem.free(a, out); return err; };
+    #expect(got[10] == ((5 << 16) | op_entry_point) and got[14] == 11) catch |err| { mem.free(a, out); return err; };
+    #expect(out.len == bytes.len - 3 * 4) catch |err| { mem.free(a, out); return err; };
     // 不是 SPIR-V 的原样
-    const junk = trim_interfaces(a, "not spir-v at all") catch |err| return err;
-    defer mem.free(a, junk);
-    #expect(junk == "not spir-v at all") catch |err| return err;
+    const junk = trim_interfaces(a, "not spir-v at all") catch |err| { mem.free(a, out); return err; };
+    #expect(junk == "not spir-v at all") catch |err| { mem.free(a, junk); mem.free(a, out); return err; };
+    mem.free(a, junk);
+    mem.free(a, out);
 }

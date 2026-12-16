@@ -134,35 +134,39 @@ fn checked(fail: bool) Problem!u32 {
 
 @inline(.never)
 fn forward(fail: bool) Problem!u32 {
-    defer note(1);
-    errdefer |err| {
+    const value = checked(fail);
+    note(3);
+    if (value) |_| {} else |err| {
         if (err == error.bad) note(2);
     }
-    defer note(3);
-    return checked(fail);
+    note(1);
+    return value;
 }
 
 @inline(.never)
 fn propagate(fail: bool) Problem!u32 {
-    errdefer note(4);
-    defer note(5);
-    const n = checked(fail) catch |cause| return cause;
-    return n;
+    const value = checked(fail);
+    note(5);
+    if (value) |n| return n else |err| {
+        note(4);
+        return err;
+    }
 }
 
 @inline(.never)
 fn cleanup() u64 {
-    defer note(9);
     var i: u32 = 0;
     outer: while (i < 3) : (i += 1) {
-        defer note(1);
         while (true) {
-            defer note(2);
-            if (i == 0) continue :outer;
+            if (i == 0) { note(2); note(1); continue :outer; };
+            note(2);
+            note(1);
             break :outer;
         }
     }
-    return trace;
+    const exit_value = trace;
+    note(9);
+    return exit_value;
 }
 
 pub fn main() anyerror!void {

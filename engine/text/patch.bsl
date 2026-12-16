@@ -4,7 +4,7 @@
 一个补丁是按旧坐标排好、互不重叠的一串 Edit；位置都是字节偏移。
 
     var p = try Patch.init(a, &.{ .{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 5 } });
-    defer p.deinit(a);
+    // 用完后调用 p.deinit(a)，提前返回也要释放。
     const at = p.map(4, .left);             // 7
     var both = try p.compose(a, &next);     // 先 p 再 next
 *//
@@ -58,52 +58,58 @@ pub const Patch = struct {
         const xs = self.edits.items;
         const ys = next.edits.items;
         var out = Patch{};
-        errdefer out.deinit(a);
-        var i: usize = 0;
-        var j: usize = 0;
-        var dx: i64 = 0; // self / next 已经扫过的段带来的长度变化
-        var dy: i64 = 0;
-        const none: usize = ~(0 as usize);
-        while (i < xs.len or j < ys.len) {
-            const sx = if (i < xs.len) xs[i].new_start else none;
-            const sy = if (j < ys.len) ys[j].old_start else none;
-            const start = #min(sx, sy);
-            var end = start;
-            const start_dx = dx;
-            const start_dy = dy;
-            var grew = true;
-            while (grew) {
-                grew = false;
-                if (i < xs.len and xs[i].new_start <= end) {
-                    end = #max(end, xs[i].new_end);
-                    dx += (xs[i].new_len() as i64) - (xs[i].old_len() as i64);
-                    i += 1;
-                    grew = true;
+        const outcome: mem.Error!Patch = finish: {
+            var i: usize = 0;
+            var j: usize = 0;
+            var dx: i64 = 0; // self / next 已经扫过的段带来的长度变化
+            var dy: i64 = 0;
+            const none: usize = ~(0 as usize);
+            while (i < xs.len or j < ys.len) {
+                const sx = if (i < xs.len) xs[i].new_start else none;
+                const sy = if (j < ys.len) ys[j].old_start else none;
+                const start = #min(sx, sy);
+                var end = start;
+                const start_dx = dx;
+                const start_dy = dy;
+                var grew = true;
+                while (grew) {
+                    grew = false;
+                    if (i < xs.len and xs[i].new_start <= end) {
+                        end = #max(end, xs[i].new_end);
+                        dx += (xs[i].new_len() as i64) - (xs[i].old_len() as i64);
+                        i += 1;
+                        grew = true;
+                    }
+                    if (j < ys.len and ys[j].old_start <= end) {
+                        end = #max(end, ys[j].old_end);
+                        dy += (ys[j].new_len() as i64) - (ys[j].old_len() as i64);
+                        j += 1;
+                        grew = true;
+                    }
                 }
-                if (j < ys.len and ys[j].old_start <= end) {
-                    end = #max(end, ys[j].old_end);
-                    dy += (ys[j].new_len() as i64) - (ys[j].old_len() as i64);
-                    j += 1;
-                    grew = true;
-                }
+                out.edits.push(a, .{
+                    .old_start = ((start as i64) - start_dx) as usize,
+                    .old_end = ((end as i64) - dx) as usize,
+                    .new_start = ((start as i64) + start_dy) as usize,
+                    .new_end = ((end as i64) + dy) as usize,
+                }) catch |err| break :finish err;
             }
-            out.edits.push(a, .{
-                .old_start = ((start as i64) - start_dx) as usize,
-                .old_end = ((end as i64) - dx) as usize,
-                .new_start = ((start as i64) + start_dy) as usize,
-                .new_end = ((end as i64) + dy) as usize,
-            }) catch |err| return err;
-        }
-        return out;
+            break :finish out;
+        };
+        if (outcome) |_| {} else |_| { out.deinit(a); }
+        return outcome;
     }
 
     // 新 → 旧
     pub fn invert(self: *const Patch, a: mem.Allocator) mem.Error!Patch {
         var out = Patch{};
-        errdefer out.deinit(a);
-        out.edits.ensure_capacity(a, self.edits.len()) catch |err| return err;
-        for (self.edits.items) |e| (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end }) catch |err| return err);
-        return out;
+        const outcome: mem.Error!Patch = finish: {
+            out.edits.ensure_capacity(a, self.edits.len()) catch |err| break :finish err;
+            for (self.edits.items) |e| (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end }) catch |err| break :finish err);
+            break :finish out;
+        };
+        if (outcome) |_| {} else |_| { out.deinit(a); }
+        return outcome;
     }
 };
 

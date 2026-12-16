@@ -7,10 +7,11 @@
 树和字符串都从给的分配器分配（用 Arena，整块扔）；分配失败直接停（编译器的前端没有能接着做的办法）。
 
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var diags = lexer.Diags{ .a = a };
-    defer diags.deinit();
     const m = parser.parse(arena.allocator(), text, &diags);
+    // 使用 m 和诊断
+    diags.deinit();
+    arena.deinit();
 *//
 
 import std.core.mem;
@@ -428,7 +429,6 @@ const Parser = struct {
         const at = self.attrs();
         if (self.test_only_ahead()) {
             self.test_context = true;
-            defer self.test_context = false;
             _ = self.advance(); // test
             if (self.cur() == .kw_pub) {
                 self.error_at(self.cur_span(), "a 'test' declaration is only for the tests in this file: it can't be 'pub'");
@@ -443,7 +443,9 @@ const Parser = struct {
                 }
             }
             if (self.silenced) self.recover_top();
-            return d;
+            const exit_value = d;
+            self.test_context = false;
+            return exit_value;
         }
         const is_pub = self.accept(.kw_pub);
         var n: ?*Node = null;
@@ -515,47 +517,50 @@ const Parser = struct {
 
     fn test_decl(self: *Parser, start: usize) ?*Node {
         self.test_context = true;
-        defer self.test_context = false;
-        const is_bench = self.is_ident("bench");
-        const is_fuzz = self.is_ident("fuzz");
-        if (is_fuzz) self.needs.fuzz_input = true;
-        self.keyword(); // test / bench / fuzz
-        const ns = self.pos;
-        _ = self.advance();
-        const raw = self.text(ns);
-        const t = mem.create(self.a, TestDecl).!;
-        t.* = .{ .name = unescape(self.a, raw[1..^1], false), .name_span = self.since(ns), .is_bench };
-        if (is_fuzz) { // fuzz "名字" |data| { … } / 带类型的输入 |n: u16, s: []const u8| { … }
-            if (self.cur() != .pipe) {
-                _ = self.error_expected("'|data|' after the fuzz block's name");
+        const outcome: ?*Node = finish: {
+            const is_bench = self.is_ident("bench");
+            const is_fuzz = self.is_ident("fuzz");
+            if (is_fuzz) self.needs.fuzz_input = true;
+            self.keyword(); // test / bench / fuzz
+            const ns = self.pos;
+            _ = self.advance();
+            const raw = self.text(ns);
+            const t = mem.create(self.a, TestDecl).!;
+            t.* = .{ .name = unescape(self.a, raw[1..^1], false), .name_span = self.since(ns), .is_bench };
+            if (is_fuzz) { // fuzz "名字" |data| { … } / 带类型的输入 |n: u16, s: []const u8| { … }
+                if (self.cur() != .pipe) {
+                    _ = self.error_expected("'|data|' after the fuzz block's name");
+                    self.recover_top();
+                    break :finish null;
+                }
+                t.is_fuzz = true;
+                t.fuzz = self.lambda_params();
+                if (self.cur() != .l_brace) {
+                    _ = self.error_expected("'{' after '|data|'");
+                    self.recover_top();
+                    break :finish null;
+                }
+                t.body = self.block("");
+            } else if (self.cur() == .kw_for and !is_bench) {
+                const loop = self.for_loop(self.pos, "");
+                switch (loop.data) {
+                    .for_loop => |f| {
+                        t.table = loop;
+                        t.body = f.body;
+                    },
+                    else => break :finish loop, // for … else 这类还不做的写法
+                }
+            } else if (self.cur() == .l_brace) {
+                t.body = self.block("");
+            } else {
+                _ = self.error_expected(if (is_bench) "'{' after the bench's name" else "'{' or 'for' after the test's name");
                 self.recover_top();
-                return null;
+                break :finish null;
             }
-            t.is_fuzz = true;
-            t.fuzz = self.lambda_params();
-            if (self.cur() != .l_brace) {
-                _ = self.error_expected("'{' after '|data|'");
-                self.recover_top();
-                return null;
-            }
-            t.body = self.block("");
-        } else if (self.cur() == .kw_for and !is_bench) {
-            const loop = self.for_loop(self.pos, "");
-            switch (loop.data) {
-                .for_loop => |f| {
-                    t.table = loop;
-                    t.body = f.body;
-                },
-                else => return loop, // for … else 这类还不做的写法
-            }
-        } else if (self.cur() == .l_brace) {
-            t.body = self.block("");
-        } else {
-            _ = self.error_expected(if (is_bench) "'{' after the bench's name" else "'{' or 'for' after the test's name");
-            self.recover_top();
-            return null;
-        }
-        return self.make(self.since(start), .{ .test_decl = t });
+            break :finish self.make(self.since(start), .{ .test_decl = t });
+        };
+        self.test_context = false;
+        return outcome;
     }
 
     fn import_decl(self: *Parser, start: usize, is_pub: bool, is_auto: bool) *Node {
@@ -780,7 +785,7 @@ const Parser = struct {
         return lhs;
     }
 
-    // 语句的体（if / while / for 的分支、defer 的体）：块，或者一条赋值 / 表达式
+    // 语句的体（if / while / for 的分支）：块，或者一条赋值 / 表达式
     fn branch(self: *Parser) *Node {
         return if (self.cur() == .l_brace) self.block("") else self.assign_expr();
     }
@@ -789,19 +794,6 @@ const Parser = struct {
         const start = self.pos;
         switch (self.cur()) {
             .kw_const, .kw_var => return self.var_decl(start, false, &.{}, false),
-            .kw_defer => {
-                _ = self.advance();
-                const body = self.branch();
-                if (!ends_with_block(body)) _ = self.expect(.semicolon);
-                return self.make(self.since(start), .{ .defer_stmt = .{ .body } });
-            },
-            .kw_errdefer => {
-                _ = self.advance();
-                const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
-                const body = self.branch();
-                if (!ends_with_block(body)) _ = self.expect(.semicolon);
-                return self.make(self.since(start), .{ .defer_stmt = .{ .body, .on_error = true, .capture = cap } });
-            },
             .semicolon => {
                 _ = self.advance();
                 return null;
@@ -1315,7 +1307,7 @@ const Parser = struct {
         return self.make(self.since(start), .{ .while_loop = w });
     }
 
-    // |x|（if、while、catch、errdefer 的捕获）
+    // |x|（if、while、catch 的捕获）
     fn capture(self: *Parser) *Capture {
         _ = self.expect(.pipe);
         const c = mem.create(self.a, Capture).!;
@@ -2017,28 +2009,31 @@ pub fn parse_tokens(a: mem.Allocator, text: []const u8, toks: []Token, diags: *D
 // 转储：语法树（ast.dump），然后一行一条诊断“! 编号 起 止 说法”、改法“  fix "标题" 起-止 "新文字"”（同 C 接口的 bs_parse）
 pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var diags = Diags{ .a };
-    defer diags.deinit();
     const m = parse(arena.allocator(), text, &diags);
     var out: List(u8) = .{};
-    errdefer out.deinit(a);
-    ast.dump(a, &out, &m) catch |cause| return cause;
-    for (diags.list.items) |d| {
-        const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause;
-        defer mem.free(a, line);
-        out.append_slice(a, line) catch |cause| return cause;
-        if (d.fix) |f| {
-            out.append_slice(a, "  fix ") catch |cause| return cause;
-            ast.quote(a, &out, f.title) catch |cause| return cause;
-            out.append_slice(a, " ") catch |cause| return cause;
-            ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end }) catch |cause| return cause;
-            out.append_slice(a, " ") catch |cause| return cause;
-            ast.quote(a, &out, f.text) catch |cause| return cause;
-            out.append_slice(a, "\n") catch |cause| return cause;
+    const outcome: mem.Error![]u8 = finish: {
+        ast.dump(a, &out, &m) catch |cause| break :finish cause;
+        for (diags.list.items) |d| {
+            const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| break :finish cause;
+            out.append_slice(a, line) catch |cause| { mem.free(a, line); break :finish cause; };
+            if (d.fix) |f| {
+                out.append_slice(a, "  fix ") catch |cause| { mem.free(a, line); break :finish cause; };
+                ast.quote(a, &out, f.title) catch |cause| { mem.free(a, line); break :finish cause; };
+                out.append_slice(a, " ") catch |cause| { mem.free(a, line); break :finish cause; };
+                ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end }) catch |cause| { mem.free(a, line); break :finish cause; };
+                out.append_slice(a, " ") catch |cause| { mem.free(a, line); break :finish cause; };
+                ast.quote(a, &out, f.text) catch |cause| { mem.free(a, line); break :finish cause; };
+                out.append_slice(a, "\n") catch |cause| { mem.free(a, line); break :finish cause; };
+            }
+            mem.free(a, line);
         }
-    }
-    return out.to_owned_slice(a);
+        break :finish out.to_owned_slice(a);
+    };
+    if (outcome) |_| {} else |_| { out.deinit(a); }
+    diags.deinit();
+    arena.deinit();
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 测试

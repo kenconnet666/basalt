@@ -17,7 +17,7 @@ import sys
 
 HEADERS = ["Types.h", "Core.h", "Comdat.h", "DebugInfo.h", "Target.h", "TargetMachine.h", "Analysis.h", "BitWriter.h", "BitReader.h", "Linker.h",
            "Error.h", "Support.h", "Transforms/PassBuilder.h", "Orc.h", "LLJIT.h"]  # Orc / LLJIT：测试里直接跑生成的函数
-KEYWORDS = set("and as async await break catch comptime const continue defer distinct else enum errdefer error export extern "
+KEYWORDS = set("and as async await break catch comptime const continue distinct else enum error export extern "
                "false fn for if import interface null opaque or orelse pub return struct switch threadlocal true "
                "undefined union unreachable var while yield type test".split())
 

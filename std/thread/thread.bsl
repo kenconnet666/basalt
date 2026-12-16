@@ -2,7 +2,7 @@
 线程（std.md 第 2.1 节）：spawn 收“函数 + 参数元组”，参数按值拷给新线程。
 
     var t = try thread.spawn(a, .{ .name = "loader" }, load_all, .{ &queue, paths });
-    defer t.deinit();
+    // 用完后调用 t.deinit()，提前返回也要释放。
     // scope 结束时 join（等它做完）；要拿返回值写 const r = t.join();；不等它就 t.detach()
     thread.sleep(.from_ms(5));
     const n = thread.cpu_count();
@@ -14,7 +14,7 @@
 //*
 状态用原子量交接：跑完的和 detach 的谁后到谁放那一块。
 边界：起线程失败返回 error.system_resources；join / detach 只能一次（第二次 panic）；名字 Linux 只留前 15 个字节；
-主线程返回时 detach 的线程直接被停掉（它们的 defer 不跑）。
+主线程返回时 detach 的线程直接被停掉（线程来不及自行收尾）。
 还没做：优先级、亲和性、park / unpark、on_exit、线程结束时还拿着锁的检查（std.md 第 2.1 节的表）。
 *//
 

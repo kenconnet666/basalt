@@ -56,14 +56,14 @@ fn inside() u32 {
 }
 
 fn with_cleanup(count: *u32, body: Fn() void) void {
-    defer count.* += 1;
     body();
-    if (count.* == 0) return;
+    if (count.* == 0) { count.* += 1; return; };
     count.* += 10;
+    count.* += 1;
 }
 
 fn cleaned(count: *u32) u32 {
-    defer count.* += 1;
+    count.* += 1;
     return 33;
 }
 

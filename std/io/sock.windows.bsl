@@ -118,12 +118,12 @@ pub fn sock_lookup(a: mem.Allocator, name: *const [256]u8, port: u16, out: *List
     var res: ?*WinAddrInfo = null;
     const r = win_getaddrinfo(name, null, &hints, &res);
     if (r != 0) return if (r == 11001 or r == 11004) error.address_not_available else error.net_failed; // WSAHOST_NOT_FOUND / WSANO_DATA
-    defer win_freeaddrinfo(res);
     var p = res;
     while (p) |ai| {
-        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch return error.system_resources;
+        if (from_sockaddr(ai.addr, port)) |addr| out.push(a, addr) catch { win_freeaddrinfo(res); return error.system_resources; };
         p = ai.next;
     }
+    win_freeaddrinfo(res);
 }
 
 // struct addrinfo（canonname 在 addr 前面）

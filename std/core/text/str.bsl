@@ -356,19 +356,19 @@ test "切开：按分隔符、行、切一次" {
 test "要分配的：大小写、替换、重复、接起来" {
     const a = testing.allocator();
     const up = to_upper_ascii("abc 中", a) catch |err| return err;
-    defer mem.free(a, up);
-    #expect(up == "ABC 中") catch |err| return err;
-    const low = to_lower_ascii("ABC", a) catch |err| return err;
-    defer mem.free(a, low);
-    #expect(low == "abc") catch |err| return err;
-    const r = replace("a-b-c", a, "-", "--") catch |err| return err;
-    defer mem.free(a, r);
-    #expect(r == "a--b--c") catch |err| return err;
-    const rep = repeat("ab", a, 3) catch |err| return err;
-    defer mem.free(a, rep);
-    #expect(rep == "ababab") catch |err| return err;
+    #expect(up == "ABC 中") catch |err| { mem.free(a, up); return err; };
+    const low = to_lower_ascii("ABC", a) catch |err| { mem.free(a, up); return err; };
+    #expect(low == "abc") catch |err| { mem.free(a, low); mem.free(a, up); return err; };
+    const r = replace("a-b-c", a, "-", "--") catch |err| { mem.free(a, low); mem.free(a, up); return err; };
+    #expect(r == "a--b--c") catch |err| { mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
+    const rep = repeat("ab", a, 3) catch |err| { mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
+    #expect(rep == "ababab") catch |err| { mem.free(a, rep); mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
     const parts = [_][]const u8{ "x", "y", "z" };
-    const j = (&parts).join(a, ", ") catch |err| return err;
-    defer mem.free(a, j);
-    #expect(j == "x, y, z") catch |err| return err;
+    const j = (&parts).join(a, ", ") catch |err| { mem.free(a, rep); mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
+    #expect(j == "x, y, z") catch |err| { mem.free(a, j); mem.free(a, rep); mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
+    mem.free(a, j);
+    mem.free(a, rep);
+    mem.free(a, r);
+    mem.free(a, low);
+    mem.free(a, up);
 }

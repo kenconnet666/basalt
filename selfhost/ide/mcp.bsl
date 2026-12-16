@@ -38,11 +38,10 @@ pub const Tools = struct {
 
     pub fn init(fs: io.Io, a: mem.Allocator) mem.Error!Tools {
         const dir = process.cwd(a) catch return error.out_of_memory;
-        errdefer mem.free(a, dir);
         for (dir) |*ch| {
             if (ch.* == '\\') ch.* = '/';
         }
-        const self_exe = (process.exe_path(a) catch null) orelse (mem.dupe(a, u8, "basalt") catch |err| return err);
+        const self_exe = (process.exe_path(a) catch null) orelse (mem.dupe(a, u8, "basalt") catch |err| { mem.free(a, dir); return err; });
         return .{ .a, .fs, .exe = self_exe, .cwd = dir };
     }
 
@@ -96,7 +95,6 @@ pub const Tools = struct {
 
     fn check(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
         const an = o.an;
         var count: usize = 0;
         var errors: usize = 0;
@@ -127,62 +125,63 @@ pub const Tools = struct {
         }
         if (count == 0) out.add($"no problems in {self.shown(a, o.path)} and what it imports");
         out.failed = errors > 0;
+        o.deinit();
     }
 
     // definition：声明的位置和它的说法、声明那一行、文档；references：声明（标出来）和每一处用到的地方
     fn lookup(self: *Tools, a: mem.Allocator, definition: bool, args: NameArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
-        const an = o.an;
-        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse return;
-        if (definition) {
-            const decl = queries.decl_at(an, o.unit, at) orelse {
-                out.fail($"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
-                return;
-            };
-            const r = queries.ref_at(an, o.unit, at);
-            var detail: []const u8 = if (r) |x| x.detail else "";
-            for (an.index.refs.items) |x| { // 在声明上：拿用到它的那些里的说法
-                if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin) detail = x.detail;
+        finish: {
+            const an = o.an;
+            const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse break :finish;
+            if (definition) {
+                const decl = queries.decl_at(an, o.unit, at) orelse {
+                    out.fail($"error: '{args.name}' there isn't a name the checker resolved (a keyword, a field in an initializer, or code that isn't checked)");
+                    break :finish;
+                };
+                const r = queries.ref_at(an, o.unit, at);
+                var detail: []const u8 = if (r) |x| x.detail else "";
+                for (an.index.refs.items) |x| { // 在声明上：拿用到它的那些里的说法
+                    if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin) detail = x.detail;
+                }
+                var b = at; // 光标上的名字（文档里按名字找 @param 这些）
+                var e = at;
+                while (b > 0 and ascii.is_ident(o.text[b - 1])) b -= 1;
+                while (e < o.text.len and ascii.is_ident(o.text[e])) e += 1;
+                out.add($"{self.where(a, an, decl)}: {detail}");
+                out.add($"    {trimmed_line(an, decl)}");
+                var rest = queries.doc_of(an, a, decl, if (r) |x| x.kind else .function, o.text[b..e]).trim_end();
+                while (rest.len > 0) { // 文档的每一行（同 C++ 版：去掉末尾的空白再按 \n 分）
+                    const cut_at = rest.index_of("\n") orelse rest.len;
+                    out.add($"    | {rest[0..cut_at]}");
+                    rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
+                }
+            } else {
+                const decl = queries.decl_at(an, o.unit, at) orelse {
+                    out.fail($"error: '{args.name}' there isn't a name the checker resolved");
+                    break :finish;
+                };
+                out.add($"{self.where(a, an, decl)}: (declaration) {trimmed_line(an, decl)}");
+                const uses = queries.uses_of(an, a, decl, true)[1..]; // 第一个是声明自己
+                for (uses) |x| out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}");
+                if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
             }
-            var b = at; // 光标上的名字（文档里按名字找 @param 这些）
-            var e = at;
-            while (b > 0 and ascii.is_ident(o.text[b - 1])) b -= 1;
-            while (e < o.text.len and ascii.is_ident(o.text[e])) e += 1;
-            out.add($"{self.where(a, an, decl)}: {detail}");
-            out.add($"    {trimmed_line(an, decl)}");
-            var rest = queries.doc_of(an, a, decl, if (r) |x| x.kind else .function, o.text[b..e]).trim_end();
-            while (rest.len > 0) { // 文档的每一行（同 C++ 版：去掉末尾的空白再按 \n 分）
-                const cut_at = rest.index_of("\n") orelse rest.len;
-                out.add($"    | {rest[0..cut_at]}");
-                rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
-            }
-        } else {
-            const decl = queries.decl_at(an, o.unit, at) orelse {
-                out.fail($"error: '{args.name}' there isn't a name the checker resolved");
-                return;
-            };
-            out.add($"{self.where(a, an, decl)}: (declaration) {trimmed_line(an, decl)}");
-            const uses = queries.uses_of(an, a, decl, true)[1..]; // 第一个是声明自己
-            for (uses) |x| out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}");
-            if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
         }
+        o.deinit();
     }
 
     // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
     // 枚举成员；一样的排前面，再是开头对上的、含着的、按字的先后对上的（不分大小写），最多 100 个
     fn search(self: *Tools, a: mem.Allocator, args: SearchArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
         const an = o.an;
         if (args.query.len == 0) {
             out.fail($"error: give 'query' (a name or part of one)");
+            o.deinit();
             return;
         }
         var hits: List(Hit) = .{};
-        defer hits.deinit(a);
         var seen: Set(u64) = .{};
-        defer seen.deinit(a);
         for (an.index.decls.items) |d| {
             if (d.kind == .local or d.kind == .param or d.kind == .type_param or d.kind == .module or d.kind == .operator) continue;
             if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
@@ -197,6 +196,9 @@ pub const Tools = struct {
         }
         if (hits.items.len > 100) out.add($"(… {hits.items.len - 100} more; narrow the query)");
         if (hits.items.len == 0) out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
+        seen.deinit(a);
+        hits.deinit(a);
+        o.deinit();
     }
 
     // 这个文件用到的、声明在别的模块里的名字（同 gopls 的 go_file_context）：按声明所在的文件分组，写出那是怎么看得见的——
@@ -204,13 +206,10 @@ pub const Tools = struct {
     // （声明的那一行）。默认只列同一个包里的（别的包、std 看 api）；all 连它们一起列
     fn context(self: *Tools, a: mem.Allocator, args: ContextArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
         const an = o.an;
         const me = &an.prog.units.items[o.unit];
         var seen: Set(u64) = .{};
-        defer seen.deinit(a);
         var by_unit: List(List(Span)) = .{}; // 下标是模块
-        defer by_unit.deinit(a);
         for (0..an.prog.units.items.len) |_| by_unit.push(a, .{}).!;
         for (an.index.refs.items) |r| {
             if (r.use.unit != o.unit or r.decl.unit == o.unit or !an.known(r.decl)) continue;
@@ -231,6 +230,9 @@ pub const Tools = struct {
         }
         for (by_unit.items) |*l| l.deinit(a);
         if (groups == 0) out.add($"{self.shown(a, o.path)} uses nothing declared in other modules of its package{if (args.all) "" else " (all: true lists other packages and std too)"}");
+        by_unit.deinit(a);
+        seen.deinit(a);
+        o.deinit();
     }
 
     // 一个模块对外的接口（同 gopls 的 go_package_api）：std 的模块名（std.io、std.core.collections.list）或者 .bsl 文件 / 文件夹的路径；
@@ -241,9 +243,9 @@ pub const Tools = struct {
             return;
         };
         var p = load.Program.init(a);
-        defer p.deinit();
         if (!p.load(path) or p.units.items.len == 0) {
             out.fail($"error: can't load {self.shown(a, path)}{if (p.failure.len != 0) fmt.alloc_print(a, $": {p.failure}").! else ""}");
+            p.deinit();
             return;
         }
         var rest = docgen.module_outline(a, &p.units.items[0]).trim_end();
@@ -252,6 +254,7 @@ pub const Tools = struct {
             out.add($"{rest[0..cut_at]}");
             rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
         }
+        p.deinit();
     }
 
     // 模块名 / 路径 → 文件：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 在 std 的根下找 a/b.bsl，没有再找 a/b/index.bsl
@@ -280,18 +283,18 @@ pub const Tools = struct {
 
     fn symbols(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
         walk_symbols(out, queries.document_symbols(o.an, a, o.unit, .utf16), 0);
+        o.deinit();
     }
 
     // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样，下面是这行上推出来的类型和每个名字的说法（同一个只一次）
     fn types(self: *Tools, a: mem.Allocator, args: TypesArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
         const an = o.an;
         const lines = o.lines.count() as i64;
         if (args.line < 1 or args.line > lines) {
             out.fail($"error: 'line' is outside the file");
+            o.deinit();
             return;
         }
         const last = #min(#min(args.end_line orelse args.line, lines), args.line + 99);
@@ -311,71 +314,76 @@ pub const Tools = struct {
             }
             if (names.text.items.len > 0) out.add($"    {names.text.items}");
         }
+        o.deinit();
     }
 
     // 改名：一个名字和用到它的地方都改成 new_name（一个文件一段，列出每一处），写回文件；dry_run 只列出来
     fn rename(self: *Tools, a: mem.Allocator, args: RenameArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
-        const an = o.an;
-        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse return;
-        const edits = switch (queries.rename_edits(an, a, o.unit, at, args.new_name)) {
-            .why => |why| {
-                out.fail($"error: can't rename: {why}");
-                return;
-            },
-            .edits => |x| x,
-        };
-        // 按文件分好（文件按装进来的先后）
-        for (0..an.unit_count()) |u| {
-            for (edits) |e| {
-                if (e.at.unit == u) out.add($"{self.where(a, an, e.at)}: {trimmed_line(an, e.at)}");
+        finish: {
+            const an = o.an;
+            const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) orelse break :finish;
+            const edits = switch (queries.rename_edits(an, a, o.unit, at, args.new_name)) {
+                .why => |why| {
+                    out.fail($"error: can't rename: {why}");
+                    break :finish;
+                },
+                .edits => |x| x,
+            };
+            // 按文件分好（文件按装进来的先后）
+            for (0..an.unit_count()) |u| {
+                for (edits) |e| {
+                    if (e.at.unit == u) out.add($"{self.where(a, an, e.at)}: {trimmed_line(an, e.at)}");
+                }
+            }
+            if (!args.dry_run) self.apply_edits(a, an, edits, out);
+            if (args.dry_run) {
+                out.add($"would rename {edits.len} place(s) to '{args.new_name}'");
+            } else {
+                out.add($"renamed {edits.len} place(s) to '{args.new_name}'");
             }
         }
-        if (!args.dry_run) self.apply_edits(a, an, edits, out);
-        if (args.dry_run) {
-            out.add($"would rename {edits.len} place(s) to '{args.new_name}'");
-        } else {
-            out.add($"renamed {edits.len} place(s) to '{args.new_name}'");
-        }
+        o.deinit();
     }
 
     // 快速修复和重构（同编辑器的灯泡）：一段上能做的，编号、种类、标题，下面一行一处改动；apply 给编号时套上、写回文件。
     // 段是 line[:column] 到 end_line[:end_column]（不写列：整行）；抽成常量要正好选中一个表达式
     fn actions(self: *Tools, a: mem.Allocator, args: ActionArgs, out: *Lines) void {
         var o = self.open(a, out, args.file) orelse return;
-        defer o.deinit();
-        const an = o.an;
-        const last = args.end_line orelse args.line;
-        const begin = (if (args.column) |c| offset_at(&o.lines, args.line, c) else offset_at(&o.lines, args.line, 1)) orelse {
-            out.fail($"error: line {args.line} isn't in {self.shown(a, o.path)}");
-            return;
-        };
-        const end = (if (args.end_column) |c| offset_at(&o.lines, last, c) else line_end(&o.lines, last)) orelse {
-            out.fail($"error: line {last} isn't in {self.shown(a, o.path)}");
-            return;
-        };
-        if (end < begin) {
-            out.fail($"error: the range ends before it begins");
-            return;
-        }
-        const list = queries.changes(an, a, o.unit, begin, end);
-        if (args.apply) |k| {
-            if (k < 1 or k > (list.len as i64)) {
-                out.fail($"error: there are {list.len} action(s) here: apply one of 1..{list.len}");
-                return;
+        finish: {
+            const an = o.an;
+            const last = args.end_line orelse args.line;
+            const begin = (if (args.column) |c| offset_at(&o.lines, args.line, c) else offset_at(&o.lines, args.line, 1)) orelse {
+                out.fail($"error: line {args.line} isn't in {self.shown(a, o.path)}");
+                break :finish;
+            };
+            const end = (if (args.end_column) |c| offset_at(&o.lines, last, c) else line_end(&o.lines, last)) orelse {
+                out.fail($"error: line {last} isn't in {self.shown(a, o.path)}");
+                break :finish;
+            };
+            if (end < begin) {
+                out.fail($"error: the range ends before it begins");
+                break :finish;
             }
-            const c = list[(k - 1) as usize];
-            for (c.edits) |e| out.add($"{self.where(a, an, e.at)}: {describe(an, a, e)}");
-            self.apply_edits(a, an, c.edits, out);
-            if (!out.failed) out.add($"applied: {c.title}");
-            return;
+            const list = queries.changes(an, a, o.unit, begin, end);
+            if (args.apply) |k| {
+                if (k < 1 or k > (list.len as i64)) {
+                    out.fail($"error: there are {list.len} action(s) here: apply one of 1..{list.len}");
+                    break :finish;
+                }
+                const c = list[(k - 1) as usize];
+                for (c.edits) |e| out.add($"{self.where(a, an, e.at)}: {describe(an, a, e)}");
+                self.apply_edits(a, an, c.edits, out);
+                if (!out.failed) out.add($"applied: {c.title}");
+                break :finish;
+            }
+            for (list, 1..) |c, i| {
+                out.add($"{i}. [{c.kind}] {c.title}");
+                for (c.edits) |e| out.add($"    {self.where(a, an, e.at)}: {describe(an, a, e)}");
+            }
+            if (list.len == 0) out.add($"(no fixes or refactorings here)");
         }
-        for (list, 1..) |c, i| {
-            out.add($"{i}. [{c.kind}] {c.title}");
-            for (c.edits) |e| out.add($"    {self.where(a, an, e.at)}: {describe(an, a, e)}");
-        }
-        if (list.len == 0) out.add($"(no fixes or refactorings here)");
+        o.deinit();
     }
 
     // 光标处能写的名字（同编辑器的补全）：一行一个「名字  种类  说明」
@@ -391,9 +399,9 @@ pub const Tools = struct {
             return;
         };
         var s = analysis.Session.init(self.a);
-        defer s.deinit();
         const list = completion.completion(&s, a, path, text, at) catch {
             out.fail($"error: out of memory");
+            s.deinit();
             return;
         };
         for (list.items) |it| {
@@ -401,19 +409,20 @@ pub const Tools = struct {
             out.add($"{it.label}  {kind}  {it.detail orelse ""}");
         }
         if (list.items.len == 0) out.add($"(nothing to complete here)");
+        s.deinit();
     }
 
     // 改动按文件分好、一个文件一次套上写回（文件按装进来的先后）；写不了的记下出错
     fn apply_edits(self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, edits: []const queries.RenameEdit, out: *Lines) void {
         for (0..an.unit_count()) |u| {
             var mine: List(queries.RenameEdit) = .{};
-            defer mine.deinit(a);
             for (edits) |e| {
-                if (e.at.unit == u) mine.push(a, e) catch return;
+                if (e.at.unit == u) mine.push(a, e) catch { mine.deinit(a); return; };
             }
-            if (mine.items.len == 0) continue;
+            if (mine.items.len == 0) { mine.deinit(a); continue; };
             const path = an.path_of(u as u32);
             if (!self.write_edits(a, path, mine.items)) out.fail($"error: can't write {self.shown(a, path)}");
+            mine.deinit(a);
         }
     }
 
@@ -421,59 +430,63 @@ pub const Tools = struct {
     fn write_edits(self: *Tools, a: mem.Allocator, path: []const u8, edits: []const queries.RenameEdit) bool {
         const src = io.read_file(self.fs, a, path) catch return false;
         var ed = Edits.init(src);
-        defer ed.deinit(a);
-        for (edits) |e| ed.replace(a, e.at.begin, e.at.end, e.text) catch return false;
-        const out = ed.apply(a) catch return false;
-        io.write_file(self.fs, path, out) catch return false;
-        return true;
+        const outcome: bool = finish: {
+            for (edits) |e| ed.replace(a, e.at.begin, e.at.end, e.text) catch break :finish false;
+            const out = ed.apply(a) catch break :finish false;
+            io.write_file(self.fs, path, out) catch break :finish false;
+            break :finish true;
+        };
+        ed.deinit(a);
+        return outcome;
     }
 
     // ------------------------------------------------------------ 起 basalt 的
 
     fn delegate(self: *Tools, a: mem.Allocator, n: []const u8, args: RunArgs, out: *Lines) void {
         var argv: List([]const u8) = .{};
-        defer argv.deinit(a);
-        argv.push(a, self.exe) catch return;
+        argv.push(a, self.exe) catch { argv.deinit(a); return; };
         if (n == "explain") {
-            argv.push(a, "explain") catch return;
+            argv.push(a, "explain") catch { argv.deinit(a); return; };
             const code = args.code orelse {
                 out.fail($"error: give 'code'");
+                argv.deinit(a);
                 return;
             };
-            argv.push(a, code) catch return;
+            argv.push(a, code) catch { argv.deinit(a); return; };
         } else {
             const file = args.file orelse {
                 out.fail($"error: give 'file'");
+                argv.deinit(a);
                 return;
             };
-            argv.push(a, if (n == "format") "fmt" else n) catch return;
-            if ((n == "format" and args.check) or (n == "fix" and args.dry_run)) argv.push(a, "--check") catch return;
-            argv.push(a, self.shown(a, file)) catch return; // 同 C++ 版：在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
-            if (args.release and n != "format" and n != "fix") argv.push(a, "--release") catch return;
+            argv.push(a, if (n == "format") "fmt" else n) catch { argv.deinit(a); return; };
+            if ((n == "format" and args.check) or (n == "fix" and args.dry_run)) argv.push(a, "--check") catch { argv.deinit(a); return; };
+            argv.push(a, self.shown(a, file)) catch { argv.deinit(a); return; }; // 同 C++ 版：在当前目录下面的传相对的（子进程的当前目录一样），报错、panic 里的路径短
+            if (args.release and n != "format" and n != "fix") argv.push(a, "--release") catch { argv.deinit(a); return; };
             var extra: List([]const u8) = .{};
-            defer extra.deinit(a);
             if (n == "run") {
-                if (args.args) |xs| extra.append_slice(a, xs) catch return;
+                if (args.args) |xs| extra.append_slice(a, xs) catch { extra.deinit(a); argv.deinit(a); return; };
             } else if (n == "test") {
                 if (args.filter) |f| {
-                    if (f == .string) extra.push(a, f.string) catch return;
+                    if (f == .string) extra.push(a, f.string) catch { extra.deinit(a); argv.deinit(a); return; };
                     if (f == .array) {
                         for (f.array) |x| {
-                            if (x == .string) extra.push(a, x.string) catch return;
+                            if (x == .string) extra.push(a, x.string) catch { extra.deinit(a); argv.deinit(a); return; };
                         }
                     }
                 }
             }
             if (extra.items.len > 0) {
-                argv.push(a, "--") catch return;
-                argv.append_slice(a, extra.items) catch return;
+                argv.push(a, "--") catch { extra.deinit(a); argv.deinit(a); return; };
+                argv.append_slice(a, extra.items) catch { extra.deinit(a); argv.deinit(a); return; };
             }
+            extra.deinit(a);
         }
         var r = process.run_with(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{ .timeout = time.Duration.from_ms(120000) }) catch |e| {
             out.fail($"error: can't start {self.exe}: {#error_name(e)}");
+            argv.deinit(a);
             return;
         };
-        defer r.deinit(a);
         out.raw(r.stdout);
         out.raw(r.stderr);
         if (r.timed_out) out.add($"(stopped after 120 s)");
@@ -484,6 +497,8 @@ pub const Tools = struct {
         }
         // run 的退出码是程序自己的（结果的一部分）；别的不是 0 就是没做成
         out.failed = r.timed_out or (r.code != 0 and n != "run" and !(n == "format" and args.check));
+        r.deinit(a);
+        argv.deinit(a);
     }
 
     // ------------------------------------------------------------ 路径和分析
@@ -500,17 +515,20 @@ pub const Tools = struct {
             return null;
         };
         var s = analysis.Session.init(self.a);
-        defer s.deinit();
-        const an = s.analyze(path) catch {
-            out.fail($"error: out of memory");
-            return null;
+        const outcome: ?Opened = finish: {
+            const an = s.analyze(path) catch {
+                out.fail($"error: out of memory");
+                break :finish null;
+            };
+            const unit = an.unit_of(a, path) orelse {
+                an.destroy();
+                out.fail($"error: can't load {self.shown(a, path)}");
+                break :finish null;
+            };
+            break :finish .{ .path, .text, .lines, .an, .unit };
         };
-        const unit = an.unit_of(a, path) orelse {
-            an.destroy();
-            out.fail($"error: can't load {self.shown(a, path)}");
-            return null;
-        };
-        return .{ .path, .text, .lines, .an, .unit };
+        s.deinit();
+        return outcome;
     }
 
     // 第 line 行（从 1 数）上叫 name 的名字的字节偏移；不对时记下出错（同 C++ 版的说法）、给 null
@@ -1014,66 +1032,69 @@ fn number(s: []const u8) ?i64 {
 // basalt <命令> …：结果打到标准输出；出错（找不到名字、写不了文件……）是退出码 1，用法不对是 2
 pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
-    var tools = Tools.init(io.blocking(), a) catch return 1;
-    defer tools.deinit();
+    var tools = Tools.init(io.blocking(), a) catch { arena.deinit(); return 1; };
     var pos: List([]const u8) = .{};
-    defer pos.deinit(al);
-    var dry_run = false;
-    var all = false;
-    var apply: ?i64 = null;
-    for (argv) |x| {
-        if (x == "--dry-run") {
-            dry_run = true;
-        } else if (x == "--all") {
-            all = true;
-        } else if (x.starts_with("--apply=")) {
-            apply = number(x["--apply=".len..]) orelse {
-                io.eprint(cli_usage);
-                return 2;
-            };
-        } else {
-            pos.push(al, x).!;
+    const outcome: u8 = finish: {
+        var dry_run = false;
+        var all = false;
+        var apply: ?i64 = null;
+        for (argv) |x| {
+            if (x == "--dry-run") {
+                dry_run = true;
+            } else if (x == "--all") {
+                all = true;
+            } else if (x.starts_with("--apply=")) {
+                apply = number(x["--apply=".len..]) orelse {
+                    io.eprint(cli_usage);
+                    break :finish 2;
+                };
+            } else {
+                pos.push(al, x).!;
+            }
         }
-    }
-    const want: usize = if (cmd == "def" or cmd == "refs" or cmd == "search") 2 else if (cmd == "rename") 3 else 1;
-    if (pos.items.len != want) {
-        io.eprint(cli_usage);
-        return 2;
-    }
-    var out = Lines{ .a = al, .unlimited = true };
-    if (cmd == "symbols") {
-        tools.symbols(al, .{ .file = pos.items[0] }, &out);
-    } else if (cmd == "search") {
-        tools.search(al, .{ .file = pos.items[0], .query = pos.items[1] }, &out);
-    } else if (cmd == "context") {
-        tools.context(al, .{ .file = pos.items[0], .all }, &out);
-    } else if (cmd == "api") {
-        tools.api(al, .{ .module = pos.items[0] }, &out);
-    } else {
-        const p = parse_place(pos.items[0]) orelse {
-            io.eprintln($"error: write the place as FILE:LINE[:COLUMN] (got '{pos.items[0]}')");
-            return 2;
-        };
-        if (cmd == "types") {
-            tools.types(al, .{ .file = p.file, .line = p.line, .end_line = p.end_line }, &out);
-        } else if (cmd == "def" or cmd == "refs") {
-            tools.lookup(al, cmd == "def", .{ .file = p.file, .line = p.line, .name = pos.items[1], .column = p.column }, &out);
-        } else if (cmd == "rename") {
-            tools.rename(al, .{ .file = p.file, .line = p.line, .name = pos.items[1], .new_name = pos.items[2], .column = p.column, .dry_run }, &out);
-        } else if (cmd == "actions") {
-            tools.actions(al, .{ .file = p.file, .line = p.line, .column = p.column, .end_line = p.end_line, .end_column = p.end_column, .apply }, &out);
-        } else {
-            const column = p.column orelse {
-                io.eprintln($"error: complete needs FILE:LINE:COLUMN");
-                return 2;
-            };
-            tools.complete(al, .{ .file = p.file, .line = p.line, .column }, &out);
+        const want: usize = if (cmd == "def" or cmd == "refs" or cmd == "search") 2 else if (cmd == "rename") 3 else 1;
+        if (pos.items.len != want) {
+            io.eprint(cli_usage);
+            break :finish 2;
         }
-    }
-    io.println(out.text());
-    return if (out.failed) 1 else 0;
+        var out = Lines{ .a = al, .unlimited = true };
+        if (cmd == "symbols") {
+            tools.symbols(al, .{ .file = pos.items[0] }, &out);
+        } else if (cmd == "search") {
+            tools.search(al, .{ .file = pos.items[0], .query = pos.items[1] }, &out);
+        } else if (cmd == "context") {
+            tools.context(al, .{ .file = pos.items[0], .all }, &out);
+        } else if (cmd == "api") {
+            tools.api(al, .{ .module = pos.items[0] }, &out);
+        } else {
+            const p = parse_place(pos.items[0]) orelse {
+                io.eprintln($"error: write the place as FILE:LINE[:COLUMN] (got '{pos.items[0]}')");
+                break :finish 2;
+            };
+            if (cmd == "types") {
+                tools.types(al, .{ .file = p.file, .line = p.line, .end_line = p.end_line }, &out);
+            } else if (cmd == "def" or cmd == "refs") {
+                tools.lookup(al, cmd == "def", .{ .file = p.file, .line = p.line, .name = pos.items[1], .column = p.column }, &out);
+            } else if (cmd == "rename") {
+                tools.rename(al, .{ .file = p.file, .line = p.line, .name = pos.items[1], .new_name = pos.items[2], .column = p.column, .dry_run }, &out);
+            } else if (cmd == "actions") {
+                tools.actions(al, .{ .file = p.file, .line = p.line, .column = p.column, .end_line = p.end_line, .end_column = p.end_column, .apply }, &out);
+            } else {
+                const column = p.column orelse {
+                    io.eprintln($"error: complete needs FILE:LINE:COLUMN");
+                    break :finish 2;
+                };
+                tools.complete(al, .{ .file = p.file, .line = p.line, .column }, &out);
+            }
+        }
+        io.println(out.text());
+        break :finish if (out.failed) 1 else 0;
+    };
+    pos.deinit(al);
+    tools.deinit();
+    arena.deinit();
+    return outcome;
 }
 
 // ---------------------------------------------------------------- 测试
@@ -1090,87 +1111,92 @@ const Seen = struct {
 test "selfhost 的 MCP 服务器：check / definition / references / symbols / types / rename 查分析（输出同 C++ 版），explain 起 basalt" {
     const a = testing.allocator();
     var tools = Tools.init(io.blocking(), a) catch |err| return err;
-    defer tools.deinit();
     // 直接启动 build --test 产物时没有 BASALT_LIB。这里只在能定位独立编译器时发送 explain，
     // 否则 Tools.init 保留的测试程序路径会让子进程再次运行这组测试。
-    const lib = process.env_var(a, "BASALT_LIB") catch |err| return err;
-    defer if (lib) |x| mem.free(a, x);
+    const lib = process.env_var(a, "BASALT_LIB") catch |err| { tools.deinit(); return err; };
+    const release_value: Fn() void = || { if (lib) |x| mem.free(a, x); };
     var can_explain = false;
     if (lib) |x| {
-        const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}") catch |err| return err;
-        defer mem.free(a, name);
-        const compiler = io.path.sibling(a, x, name) catch |err| return err;
+        const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}") catch |err| { release_value(); tools.deinit(); return err; };
+        const compiler = io.path.sibling(a, x, name) catch |err| { mem.free(a, name); release_value(); tools.deinit(); return err; };
         can_explain = compiler != tools.exe and x.len != 0;
         mem.free(a, tools.exe);
         tools.exe = compiler; // 归 tools（deinit 放）
+        mem.free(a, name);
     }
 
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
-    var tmp = io.TempDir.create(a, "basalt-mcp-test") catch |err| return err;
-    defer tmp.deinit();
+    var tmp = io.TempDir.create(a, "basalt-mcp-test") catch |err| { arena.deinit(); release_value(); tools.deinit(); return err; };
     const dir = tmp.path; // 分隔符是 /：直接放进 JSON 的字符串里
-    const file = fmt.alloc_print(al, $"{dir}/main.bsl") catch |err| return err;
-    io.write_file(io.blocking(), file, "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n") catch |err| return err;
-    const file2 = fmt.alloc_print(al, $"{dir}/clean.bsl") catch |err| return err; // 没有错的：types、rename 用
-    io.write_file(io.blocking(), file2, "const answer: u32 = 42;\n\npub fn main() void {\n    const y = answer + 1;\n    _ = y;\n}\n") catch |err| return err;
+    const file = fmt.alloc_print(al, $"{dir}/main.bsl") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
+    io.write_file(io.blocking(), file, "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
+    const file2 = fmt.alloc_print(al, $"{dir}/clean.bsl") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; }; // 没有错的：types、rename 用
+    io.write_file(io.blocking(), file2, "const answer: u32 = 42;\n\npub fn main() void {\n    const y = answer + 1;\n    _ = y;\n}\n") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| return err,
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}") catch |err| return err,
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}") catch |err| return err,
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| return err,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
         if (can_explain) "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"explain\",\"arguments\":{\"code\":\"S001\"}}}" else "",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}") catch |err| return err,
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}") catch |err| return err,
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}") catch |err| return err,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
     };
     var input: List(u8) = .{};
-    defer input.deinit(a);
     for (msgs) |m| {
         if (m.len == 0) continue;
-        input.append_slice(a, m) catch |err| return err;
-        input.push(a, '\n') catch |err| return err;
+        input.append_slice(a, m) catch |err| { input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
+        input.push(a, '\n') catch |err| { input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
     }
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
-    defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = mcp.Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "basalt (selfhost)", .version = "test" });
-    defer srv.deinit();
-    srv.run(&tools as mcp.Handler) catch |err| return err;
+    srv.run(&tools as mcp.Handler) catch |err| { srv.deinit(); out.deinit(a); input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
 
     var got: [12]?json.Value = undefined;
     for (&got) |*g| g.* = null;
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
-    defer r.deinit(a);
-    while (r.next(a, .newline) catch |err| return err) |body| {
-        const s = json.parse(Seen, al, body, .{}) catch |err| return err;
-        got[s.id as usize] = s.result;
-    }
-    const check = mcp.protocol.result_text(got[2].?);
-    #expect(mcp.protocol.result_is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope")) catch |err| return err;
-    const def = mcp.protocol.result_text(got[3].?);
-    #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32")) catch |err| return err;
-    const refs = mcp.protocol.result_text(got[4].?);
-    #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:")) catch |err| return err;
-    const syms = mcp.protocol.result_text(got[5].?);
-    #expect(syms.contains("1: const answer") and syms.contains("3: fn main")) catch |err| return err;
-    if (can_explain) {
-        #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name")) catch |err| return err;
-    } else #expect(got[6] == null) catch |err| return err;
-    #expect(mcp.protocol.result_is_error(got[7].?) and mcp.protocol.result_text(got[7].?).contains("no 'missing' on line 4")) catch |err| return err;
-    #expect(mcp.protocol.result_text(got[8].?).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].?).contains("y: u32")) catch |err| return err;
-    #expect(mcp.protocol.result_text(got[9].?).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;")) catch |err| return err;
+    const failed_with: ?anyerror = finish: {
+        while (r.next(a, .newline) catch |err| break :finish err) |body| {
+            const s = json.parse(Seen, al, body, .{}) catch |err| break :finish err;
+            got[s.id as usize] = s.result;
+        }
+        const check = mcp.protocol.result_text(got[2].?);
+        #expect(mcp.protocol.result_is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope")) catch |err| break :finish err;
+        const def = mcp.protocol.result_text(got[3].?);
+        #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32")) catch |err| break :finish err;
+        const refs = mcp.protocol.result_text(got[4].?);
+        #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:")) catch |err| break :finish err;
+        const syms = mcp.protocol.result_text(got[5].?);
+        #expect(syms.contains("1: const answer") and syms.contains("3: fn main")) catch |err| break :finish err;
+        if (can_explain) {
+            #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name")) catch |err| break :finish err;
+        } else #expect(got[6] == null) catch |err| break :finish err;
+        #expect(mcp.protocol.result_is_error(got[7].?) and mcp.protocol.result_text(got[7].?).contains("no 'missing' on line 4")) catch |err| break :finish err;
+        #expect(mcp.protocol.result_text(got[8].?).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].?).contains("y: u32")) catch |err| break :finish err;
+        #expect(mcp.protocol.result_text(got[9].?).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;")) catch |err| break :finish err;
 
-    // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
-    const done = mcp_rename_direct(&tools, al, file2);
-    #expect(done.contains("renamed 2 place(s) to 'reply'")) catch |err| return err;
-    const after = io.read_file(io.blocking(), al, file2) catch |err| return err;
-    #expect(after.contains("const reply: u32 = 42;") and after.contains("const y = reply + 1;")) catch |err| return err;
+        // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
+        const done = mcp_rename_direct(&tools, al, file2);
+        #expect(done.contains("renamed 2 place(s) to 'reply'")) catch |err| break :finish err;
+        const after = io.read_file(io.blocking(), al, file2) catch |err| break :finish err;
+        #expect(after.contains("const reply: u32 = 42;") and after.contains("const y = reply + 1;")) catch |err| break :finish err;
+        break :finish null;
+    };
+    r.deinit(a);
+    srv.deinit();
+    out.deinit(a);
+    input.deinit(a);
+    tmp.deinit();
+    arena.deinit();
+    release_value();
+    tools.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "给代理的命令行：位置的写法；actions 列出快速修复和重构、按编号套上；complete" {
@@ -1184,71 +1210,79 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
 
     const a = testing.allocator();
     var tools = Tools.init(io.blocking(), a) catch |err| return err;
-    defer tools.deinit();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
-    var tmp = io.TempDir.create(a, "basalt-actions-test") catch |err| return err;
-    defer tmp.deinit();
-    const file = tmp.file(al, "act.bsl") catch |err| return err;
-    io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n") catch |err| return err;
-    // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
-    var listed = Lines{ .a = al, .unlimited = true };
-    tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20 }, &listed);
-    #expect(!listed.failed and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'") and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\"")) catch |err| return err;
-    var applied = Lines{ .a = al };
-    tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20, .apply = 1 }, &applied);
-    #expect(!applied.failed and applied.text().contains("applied: Extract into a constant 'value'")) catch |err| return err;
-    const after = io.read_file(io.blocking(), al, file) catch |err| return err;
-    #expect(after.contains("    const value = 1 + 2;\n    const x = value;")) catch |err| return err;
-    var bad = Lines{ .a = al };
-    tools.actions(al, .{ .file, .line = 2, .apply = 9 }, &bad);
-    #expect(bad.failed and bad.text().contains("apply one of")) catch |err| return err;
-    // 第 4 行 `_ = x;` 的 x 后面：补全里有 x
-    var done = Lines{ .a = al, .unlimited = true };
-    tools.complete(al, .{ .file, .line = 4, .column = 10 }, &done);
-    var found = false;
-    var it = done.text().lines();
-    while (it.next()) |l| found = found or l.starts_with("x  ");
-    #expect(found) catch |err| return err;
+    var tmp = io.TempDir.create(a, "basalt-actions-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
+    const failed_with: ?anyerror = finish: {
+        const file = tmp.file(al, "act.bsl") catch |err| break :finish err;
+        io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n") catch |err| break :finish err;
+        // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
+        var listed = Lines{ .a = al, .unlimited = true };
+        tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20 }, &listed);
+        #expect(!listed.failed and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'") and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\"")) catch |err| break :finish err;
+        var applied = Lines{ .a = al };
+        tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20, .apply = 1 }, &applied);
+        #expect(!applied.failed and applied.text().contains("applied: Extract into a constant 'value'")) catch |err| break :finish err;
+        const after = io.read_file(io.blocking(), al, file) catch |err| break :finish err;
+        #expect(after.contains("    const value = 1 + 2;\n    const x = value;")) catch |err| break :finish err;
+        var bad = Lines{ .a = al };
+        tools.actions(al, .{ .file, .line = 2, .apply = 9 }, &bad);
+        #expect(bad.failed and bad.text().contains("apply one of")) catch |err| break :finish err;
+        // 第 4 行 `_ = x;` 的 x 后面：补全里有 x
+        var done = Lines{ .a = al, .unlimited = true };
+        tools.complete(al, .{ .file, .line = 4, .column = 10 }, &done);
+        var found = false;
+        var it = done.text().lines();
+        while (it.next()) |l| found = found or l.starts_with("x  ");
+        #expect(found) catch |err| break :finish err;
+        break :finish null;
+    };
+    tmp.deinit();
+    arena.deinit();
+    tools.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 test "给代理的命令行：search 按名字找、context 列出同文件夹不用 import 的名字、api 列出模块的接口（同 gopls 的 MCP）" {
     const a = testing.allocator();
     var tools = Tools.init(io.blocking(), a) catch |err| return err;
-    defer tools.deinit();
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     const al = arena.allocator();
-    var tmp = io.TempDir.create(a, "basalt-context-test") catch |err| return err;
-    defer tmp.deinit();
-    io.write_file(io.blocking(), tmp.file(al, "package.jsonc") catch |err| return err, "{ \"name\": \"ctx\" }\n") catch |err| return err;
-    const lib = tmp.file(al, "shapes.bsl") catch |err| return err;
-    io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n") catch |err| return err;
-    const user = tmp.file(al, "main.bsl") catch |err| return err;
-    io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n") catch |err| return err;
-    // context：两个都来自同文件夹的 shapes.bsl，不用 import；字段不单列
-    var ctx = Lines{ .a = al, .unlimited = true };
-    tools.context(al, .{ .file = user }, &ctx);
-    const c = ctx.text();
-    #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {")) catch |err| return err;
-    #expect(!c.contains(" w: u32")) catch |err| return err;
-    // search：开头对上的排在含着的前面
-    var found = Lines{ .a = al, .unlimited = true };
-    tools.search(al, .{ .file = user, .query = "area" }, &found);
-    var hits = found.text().lines(); // 只比文件名：macOS 的临时目录 /var 是 /private/var 的链接，分析里记的是解开的路径
-    #expect(!found.failed and hits.next().?.contains("shapes.bsl:2:8: fn area_of")) catch |err| return err;
-    // api：签名和文档的第一句、字段；不 pub 的方法不列
-    var listed = Lines{ .a = al, .unlimited = true };
-    tools.api(al, .{ .module = lib }, &listed);
-    const l = listed.text();
-    #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden")) catch |err| return err;
-    var std_api = Lines{ .a = al, .unlimited = true };
-    tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
-    #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void")) catch |err| return err;
-    var missing = Lines{ .a = al };
-    tools.api(al, .{ .module = "std.nope" }, &missing);
-    #expect(missing.failed) catch |err| return err;
+    var tmp = io.TempDir.create(a, "basalt-context-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
+    const failed_with: ?anyerror = finish: {
+        io.write_file(io.blocking(), tmp.file(al, "package.jsonc") catch |err| break :finish err, "{ \"name\": \"ctx\" }\n") catch |err| break :finish err;
+        const lib = tmp.file(al, "shapes.bsl") catch |err| break :finish err;
+        io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n") catch |err| break :finish err;
+        const user = tmp.file(al, "main.bsl") catch |err| break :finish err;
+        io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n") catch |err| break :finish err;
+        // context：两个都来自同文件夹的 shapes.bsl，不用 import；字段不单列
+        var ctx = Lines{ .a = al, .unlimited = true };
+        tools.context(al, .{ .file = user }, &ctx);
+        const c = ctx.text();
+        #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {")) catch |err| break :finish err;
+        #expect(!c.contains(" w: u32")) catch |err| break :finish err;
+        // search：开头对上的排在含着的前面
+        var found = Lines{ .a = al, .unlimited = true };
+        tools.search(al, .{ .file = user, .query = "area" }, &found);
+        var hits = found.text().lines(); // 只比文件名：macOS 的临时目录 /var 是 /private/var 的链接，分析里记的是解开的路径
+        #expect(!found.failed and hits.next().?.contains("shapes.bsl:2:8: fn area_of")) catch |err| break :finish err;
+        // api：签名和文档的第一句、字段；不 pub 的方法不列
+        var listed = Lines{ .a = al, .unlimited = true };
+        tools.api(al, .{ .module = lib }, &listed);
+        const l = listed.text();
+        #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden")) catch |err| break :finish err;
+        var std_api = Lines{ .a = al, .unlimited = true };
+        tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
+        #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void")) catch |err| break :finish err;
+        var missing = Lines{ .a = al };
+        tools.api(al, .{ .module = "std.nope" }, &missing);
+        #expect(missing.failed) catch |err| break :finish err;
+        break :finish null;
+    };
+    tmp.deinit();
+    arena.deinit();
+    tools.deinit();
+    if (failed_with) |failure_value| return failure_value;
 }
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息
@@ -1258,7 +1292,8 @@ fn mcp_rename_direct(tools: *Tools, al: mem.Allocator, file: []const u8) []const
     var out: List(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a = al };
     var srv = mcp.Server.init(io.blocking(), al, src.reader(), ow.writer(), .{ .name = "t", .version = "1" });
-    defer srv.deinit();
     srv.run(tools as mcp.Handler) catch {};
-    return out.to_owned_slice(al) catch "";
+    const exit_value: []const u8 = out.to_owned_slice(al) catch "";
+    srv.deinit();
+    return exit_value;
 }

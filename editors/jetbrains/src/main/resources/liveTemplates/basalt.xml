@@ -48,7 +48,7 @@
     <variable name="X" expression="" defaultValue="" alwaysStopAt="true"/>
     <context><option name="BASALT" value="true"/></context>
   </template>
-  <template name="df" value="defer $X$.deinit($A$);" description="defer x.deinit(a)" toReformat="true" toShortenFQNames="false">
+  <template name="deinit" value="$X$.deinit($A$);" description="x.deinit(a)" toReformat="true" toShortenFQNames="false">
     <variable name="X" expression="" defaultValue="" alwaysStopAt="true"/>
     <variable name="A" expression="" defaultValue="&quot;a&quot;" alwaysStopAt="true"/>
     <context><option name="BASALT" value="true"/></context>

@@ -2,7 +2,7 @@
 正则（std.md 第 5 节，自己写，参考 RE2 / Rust 的 regex）：线性时间，不做反向引用和环视。
 
     var re = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
-    defer re.deinit();
+    // 用完后调用 re.deinit()，提前返回也要释放。
     if (re.find(text)) |m| io.println($"{m.group(text, 1)}");
 
 写法（按 UTF-8 的码点，同 RE2）：字面（含非 ASCII 的）、.（除了 \n 的任何码点）、[abc] [^a-z] [α-ω]、
@@ -273,25 +273,26 @@ fn copy_slots(dst: []usize, src: []const usize) void {
 // 编译一个正则；用完 deinit
 pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
     var b = Builder.init(a);
-    defer b.deinit();
-    b.build(pattern) catch |err| return err;
-    const prog = b.prog.to_owned() catch |err| return err;
-    errdefer mem.free(a, prog);
-    const rprog = b.rprog.to_owned() catch |err| return err;
-    errdefer mem.free(a, rprog);
-    const classes = b.classes.to_owned() catch |err| return err;
-    errdefer mem.free(a, classes);
-    const names = mem.alloc(a, GroupName, b.parser.names.len()) catch |err| return err;
+    b.build(pattern) catch |err| { b.deinit(); return err; };
+    const prog = b.prog.to_owned() catch |err| { b.deinit(); return err; };
+    const rprog = b.rprog.to_owned() catch |err| { mem.free(a, prog); b.deinit(); return err; };
+    const classes = b.classes.to_owned() catch |err| { mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
+    const names = mem.alloc(a, GroupName, b.parser.names.len()) catch |err| { mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
     var copied: usize = 0;
-    errdefer {
+    const rollback: Fn() void = || {
         for (names[0..copied]) |n| mem.free(a, n.name);
         mem.free(a, names);
-    }
-    for (b.parser.names.items, 0..) |n, i| {
-        names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| return err, .index = n.index };
-        copied += 1;
-    }
-    return from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
+    };
+    const outcome: Error!Regex = finish: {
+        for (b.parser.names.items, 0..) |n, i| {
+            names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| break :finish err, .index = n.index };
+            copied += 1;
+        }
+        break :finish from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
+    };
+    if (outcome) |_| {} else |_| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); }
+    b.deinit();
+    return outcome;
 }
 
 //*
@@ -353,8 +354,7 @@ fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, class
     const groups = ngroups as usize;
     const ns = 2 * groups;
     const ints = mem.alloc(a, u32, 3 * n + 2 * n + 2) catch |err| return err;
-    errdefer mem.free(a, ints);
-    const slots = mem.alloc(a, usize, 2 * n * ns + ns + (2 * n + 3) * ns) catch |err| return err;
+    const slots = mem.alloc(a, usize, 2 * n * ns + ns + (2 * n + 3) * ns) catch |err| { mem.free(a, ints); return err; };
     return Regex{
         .a,
         .prog,

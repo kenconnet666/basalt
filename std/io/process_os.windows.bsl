@@ -60,9 +60,10 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     while (w[n] != 0) n += 1;
     const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
     const line = mem.alloc(a, u8, len as usize) catch |err| return err;
-    defer mem.free(a, line);
     _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
-    return split_command_line(a, line);
+    const exit_value: mem.Error!Args = split_command_line(a, line);
+    mem.free(a, line);
+    return exit_value;
 }
 
 pub fn os_cwd(a: mem.Allocator) mem.Error![]u8 {
@@ -86,9 +87,13 @@ fn long_form(w: []u16, out: *[1024]u16) []const u16 {
 pub fn os_set_cwd(path: []const u8) ProcessError!void {
     const a = heap.gpa();
     var w: List(u16) = .{};
-    defer w.deinit(a);
-    append_wide(a, path, &w, true) catch |err| return err;
-    if (SetCurrentDirectoryW(w.items.ptr) == 0) return error.not_found;
+    const failed_with: ?ProcessError = finish: {
+        append_wide(a, path, &w, true) catch |err| break :finish err;
+        if (SetCurrentDirectoryW(w.items.ptr) == 0) break :finish error.not_found;
+        break :finish null;
+    };
+    w.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 // GetTempPathW（按 TMP、TEMP、USERPROFILE 的先后），短名字换成长名字（long_form），去掉结尾的 \
@@ -115,58 +120,69 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     if (name.len > 32767 * 3) return null; // UTF-16 的一个码元至多占三个 UTF-8 字节
     var local: [256]u16 = undefined;
     const wname = if (name.len < local.len) local[0..] else mem.alloc(a, u16, name.len + 1) catch |err| return err;
-    defer if (name.len >= local.len) mem.free(a, wname);
-    const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
-    if (n <= 0) return null;
-    wname[n as usize] = 0;
-    var wval: [32768]u16 = undefined;
-    // 空值与变量不存在都返回 0。前者要给空切片，后者才是 null。
-    SetLastError(0);
-    const len = GetEnvironmentVariableW(wname.ptr, &wval, wval.len as u32);
-    if (len == 0) {
-        if (GetLastError() != 0) return null;
-        return mem.alloc(a, u8, 0) catch |err| return err;
-    }
-    if (len >= wval.len) return null;
-    return utf8_of(a, wval[0..len]) catch |err| return err;
+    const outcome: mem.Error!?[]u8 = finish: {
+        const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
+        if (n <= 0) break :finish null;
+        wname[n as usize] = 0;
+        var wval: [32768]u16 = undefined;
+        // 空值与变量不存在都返回 0。前者要给空切片，后者才是 null。
+        SetLastError(0);
+        const len = GetEnvironmentVariableW(wname.ptr, &wval, wval.len as u32);
+        if (len == 0) {
+            if (GetLastError() != 0) break :finish null;
+            break :finish mem.alloc(a, u8, 0) catch |err| break :finish err;
+        }
+        if (len >= wval.len) break :finish null;
+        break :finish utf8_of(a, wval[0..len]) catch |err| break :finish err;
+    };
+    if (name.len >= local.len) mem.free(a, wname);
+    return outcome;
 }
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
     const a = heap.gpa();
     var wname: List(u16) = .{};
-    defer wname.deinit(a);
-    append_wide(a, name, &wname, true) catch |err| return err;
+    append_wide(a, name, &wname, true) catch |err| { wname.deinit(a); return err; };
     var wval: List(u16) = .{};
-    defer wval.deinit(a);
-    if (value) |v| (append_wide(a, v, &wval, true) catch |err| return err);
-    if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
-        const e = GetLastError();
-        if (e == 203 and value == null) return; // 已经不存在，与 unsetenv 一致
-        if (e == 8 or e == 14) return error.out_of_memory;
-        if (e == 87) return error.invalid_argument;
-        return error.system_resources;
-    }
+    const failed_with: ?ProcessError = finish: {
+        if (value) |v| (append_wide(a, v, &wval, true) catch |err| break :finish err);
+        if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
+            const e = GetLastError();
+            if (e == 203 and value == null) break :finish null; // 已经不存在，与 unsetenv 一致
+            if (e == 8 or e == 14) break :finish error.out_of_memory;
+            if (e == 87) break :finish error.invalid_argument;
+            break :finish error.system_resources;
+        }
+        break :finish null;
+    };
+    wval.deinit(a);
+    wname.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)；"=C:" 这类记各个盘的当前目录的隐藏项不算
 pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Error!void {
     const block = GetEnvironmentStringsW() orelse return;
-    defer _ = FreeEnvironmentStringsW(block);
-    var i: usize = 0;
-    while (block[i] != 0) {
-        var n: usize = 0;
-        while (block[i + n] != 0) n += 1;
-        if (block[i] != '=') {
-            const len = WideCharToMultiByte(65001, 0, block + i, n as i32, null, 0, null, null);
-            const start = bytes.items.len;
-            bytes.ensure_capacity(a, start + len as usize) catch |err| return err;
-            _ = WideCharToMultiByte(65001, 0, block + i, n as i32, bytes.items.ptr + start, len, null, null);
-            bytes.items = bytes.items.ptr[0 .. start + len as usize];
-            ends.push(a, start) catch |err| return err;
-            ends.push(a, bytes.items.len) catch |err| return err;
+    const failed_with: ?mem.Error = finish: {
+        var i: usize = 0;
+        while (block[i] != 0) {
+            var n: usize = 0;
+            while (block[i + n] != 0) n += 1;
+            if (block[i] != '=') {
+                const len = WideCharToMultiByte(65001, 0, block + i, n as i32, null, 0, null, null);
+                const start = bytes.items.len;
+                bytes.ensure_capacity(a, start + len as usize) catch |err| break :finish err;
+                _ = WideCharToMultiByte(65001, 0, block + i, n as i32, bytes.items.ptr + start, len, null, null);
+                bytes.items = bytes.items.ptr[0 .. start + len as usize];
+                ends.push(a, start) catch |err| break :finish err;
+                ends.push(a, bytes.items.len) catch |err| break :finish err;
+            }
+            i += n + 1;
         }
-        i += n + 1;
-    }
+        break :finish null;
+    };
+    _ = FreeEnvironmentStringsW(block);
+    if (failed_with) |failure| return failure;
 }
 
 // UTF-16 → 新分配的 UTF-8
@@ -212,23 +228,20 @@ const Ends = struct { child: ?*anyopaque, parent: ?*anyopaque };
 fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessError!Child {
     const a = heap.gpa();
     var line: List(u16) = .{};
-    defer line.deinit(a);
-    command_line(a, cmd.argv, &line) catch |err| return err;
+    command_line(a, cmd.argv, &line) catch |err| { line.deinit(a); return err; };
     var dir_w: List(u16) = .{};
-    defer dir_w.deinit(a);
-    if (cmd.cwd) |d| (append_wide(a, d, &dir_w, true) catch |err| return err);
+    if (cmd.cwd) |d| (append_wide(a, d, &dir_w, true) catch |err| { dir_w.deinit(a); line.deinit(a); return err; });
     var app_w: List(u16) = .{};
-    defer app_w.deinit(a);
-    if (cmd.program) |p| (append_wide(a, p, &app_w, true) catch |err| return err);
+    if (cmd.program) |p| (append_wide(a, p, &app_w, true) catch |err| { app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; });
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
-    defer for (0..3) |i| {
+    const release: Fn() void = || { for (0..3) |i| {
         if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
-    };
-    errdefer for (0..3) |i| {
+    } };;
+    const rollback: Fn() void = || { for (0..3) |i| {
         if (ends[i].parent) |h| _ = CloseHandle(h);
-    };
+    } };;
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
-    for (0..3) |i| ends[i] = std_end(modes[i], i, overlapped) catch |err| return err;
+    for (0..3) |i| ends[i] = std_end(modes[i], i, overlapped) catch |err| { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; };
     // 只让子进程继承这几个句柄
     var handles: [3]?*anyopaque = .{ null, null, null };
     var count: usize = 0;
@@ -239,54 +252,62 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
         }
     }
     // 创建进程时直接进作业。先挂起再分配的话，父进程中途被停会留下一个永远挂起、占着 exe 的子进程。
-    const job = if (detached) null else CreateJobObjectW(null, null) orelse return error.system_resources;
-    errdefer if (job) |j| _ = CloseHandle(j);
+    const job = if (detached) null else CreateJobObjectW(null, null) orelse { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
+    const rollback_next: Fn() void = || { if (job) |j| _ = CloseHandle(j); };
     const attr_count: u32 = if (detached) 1 else 2;
     var attr_size: usize = 0;
     _ = InitializeProcThreadAttributeList(null, attr_count, 0, &attr_size);
-    const attrs = mem.alloc(a, u8, attr_size) catch return error.out_of_memory;
-    defer mem.free(a, attrs);
-    if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) return error.system_resources;
-    defer DeleteProcThreadAttributeList(attrs.ptr);
-    if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
-    const jobs = [1]?*anyopaque{job};
-    if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0) return error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
-    var si = #zero(StartupInfo);
-    si.cb = #size_of(StartupInfo) as u32;
-    si.flags = 0x100; // STARTF_USESTDHANDLES
-    si.std_input = ends[0].child;
-    si.std_output = ends[1].child;
-    si.std_error = ends[2].child;
-    si.attributes = attrs.ptr;
-    var pi = #zero(ProcessInfo);
-    // 后台进程不进作业：CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，
-    // 加 CREATE_BREAKAWAY_FROM_JOB 脱离父进程所在的作业（作业不许时拒绝访问：不脱离再起一次）
-    const base: u32 = 0x80000 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
-    var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base;
-    const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
-    const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
-    var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
-    if (ok == 0 and detached and GetLastError() == 5) {
-        flags &= ~(0x01000000 as u32);
-        ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
-    }
-    if (ok == 0) {
-        const e = GetLastError();
-        if (e == 2 or e == 3 or e == 267) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND / DIRECTORY
-        if (e == 5) return error.access_denied;
-        if (e == 87 or e == 193) return error.invalid_argument; // INVALID_PARAMETER / BAD_EXE_FORMAT
-        return error.system_resources;
-    }
-    if (detached) {
+    const attrs = mem.alloc(a, u8, attr_size) catch { rollback_next(); rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.out_of_memory; };
+    if (InitializeProcThreadAttributeList(attrs.ptr, attr_count, 0, &attr_size) == 0) { mem.free(a, attrs); rollback_next(); rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
+    const outcome: ProcessError!Child = finish: {
+        if (count > 0 and UpdateProcThreadAttribute(attrs.ptr, 0, 0x20002, &handles, count * 8, null, null) == 0) break :finish error.system_resources; // PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+        const jobs = [1]?*anyopaque{job};
+        if (!detached and UpdateProcThreadAttribute(attrs.ptr, 0, 0x2000d, &jobs, #size_of(usize), null, null) == 0) break :finish error.system_resources; // PROC_THREAD_ATTRIBUTE_JOB_LIST
+        var si = #zero(StartupInfo);
+        si.cb = #size_of(StartupInfo) as u32;
+        si.flags = 0x100; // STARTF_USESTDHANDLES
+        si.std_input = ends[0].child;
+        si.std_output = ends[1].child;
+        si.std_error = ends[2].child;
+        si.attributes = attrs.ptr;
+        var pi = #zero(ProcessInfo);
+        // 后台进程不进作业：CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，
+        // 加 CREATE_BREAKAWAY_FROM_JOB 脱离父进程所在的作业（作业不许时拒绝访问：不脱离再起一次）
+        const base: u32 = 0x80000 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
+        var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base;
+        const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
+        const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
+        var ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+        if (ok == 0 and detached and GetLastError() == 5) {
+            flags &= ~(0x01000000 as u32);
+            ok = CreateProcessW(app, line.items.ptr, null, null, if (count > 0) 1 else 0, flags, null, dir, &si, &pi);
+        }
+        if (ok == 0) {
+            const e = GetLastError();
+            if (e == 2 or e == 3 or e == 267) break :finish error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND / DIRECTORY
+            if (e == 5) break :finish error.access_denied;
+            if (e == 87 or e == 193) break :finish error.invalid_argument; // INVALID_PARAMETER / BAD_EXE_FORMAT
+            break :finish error.system_resources;
+        }
+        if (detached) {
+            _ = CloseHandle(pi.thread);
+            break :finish Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = -1 };
+        }
         _ = CloseHandle(pi.thread);
-        return Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = -1 };
-    }
-    _ = CloseHandle(pi.thread);
-    var c = Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = #int_from_ptr(job.?) as i64 };
-    if (ends[0].parent) |h| c.stdin = File{ .handle = #int_from_ptr(h) as i64 };
-    if (ends[1].parent) |h| c.stdout = File{ .handle = #int_from_ptr(h) as i64 };
-    if (ends[2].parent) |h| c.stderr = File{ .handle = #int_from_ptr(h) as i64 };
-    return c;
+        var c = Child{ .handle = #int_from_ptr(pi.process.?) as i64, .job = #int_from_ptr(job.?) as i64 };
+        if (ends[0].parent) |h| c.stdin = File{ .handle = #int_from_ptr(h) as i64 };
+        if (ends[1].parent) |h| c.stdout = File{ .handle = #int_from_ptr(h) as i64 };
+        if (ends[2].parent) |h| c.stderr = File{ .handle = #int_from_ptr(h) as i64 };
+        break :finish c;
+    };
+    DeleteProcThreadAttributeList(attrs.ptr);
+    mem.free(a, attrs);
+    if (outcome) |_| {} else |_| { rollback_next(); rollback(); }
+    release();
+    app_w.deinit(a);
+    dir_w.deinit(a);
+    line.deinit(a);
+    return outcome;
 }
 
 // 空的、INVALID_HANDLE_VALUE 都算没有
@@ -369,9 +390,13 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
 
 fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) ProcessError!void {
     var line: List(u8) = .{};
-    defer line.deinit(a);
-    append_command_line(a, argv, &line) catch |err| return err;
-    append_wide(a, line.items, out, true) catch |err| return err;
+    const failed_with: ?ProcessError = finish: {
+        append_command_line(a, argv, &line) catch |err| break :finish err;
+        append_wide(a, line.items, out, true) catch |err| break :finish err;
+        break :finish null;
+    };
+    line.deinit(a);
+    if (failed_with) |failure| return failure;
 }
 
 // UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）
@@ -380,9 +405,9 @@ fn append_wide(a: mem.Allocator, s: []const u8, out: *List(u16), zero: bool) Pro
         const n = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, null, 0);
         if (n <= 0) return error.invalid_argument;
         const tmp = mem.alloc(a, u16, n as usize) catch return error.out_of_memory;
-        defer mem.free(a, tmp);
         _ = MultiByteToWideChar(65001, 8, s.ptr, s.len as i32, tmp.ptr, n);
-        out.append_slice(a, tmp) catch return error.out_of_memory;
+        out.append_slice(a, tmp) catch { mem.free(a, tmp); return error.out_of_memory; };
+        mem.free(a, tmp);
     }
     if (zero) out.push(a, 0) catch return error.out_of_memory;
 }

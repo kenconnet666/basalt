@@ -1,6 +1,6 @@
 //*
 覆盖率（--coverage；同 C++ 版 emit_ir 的“覆盖率”一节）：一段代码一个计数——函数入口、if / switch / 条件表达式的每一支、and / or 的右边、
-循环体和 continue 的那段、lambda、defer 的体，还有跳出（return / break / continue / yield / unreachable）以后块里剩下的语句。
+循环体和 continue 的那段、lambda，还有跳出（return / break / continue / yield / unreachable）以后块里剩下的语句。
 都是真的计数，不用映射里的表达式（多几次加法，换来跟着生成走、不用另算控制流；clang 用表达式省计数）。条件跳转的真、假两条边
 各放一个小块插计数，映射里记分支区域（按分支的覆盖率）。
 
@@ -43,7 +43,7 @@ pub const State = struct {
     name: []const u8, // LLVM 函数名（计数认它）
     file: u32,
     name_var: *llvm.Value, // __profn_<名字>
-    ids: HashMap(*const anyopaque, u32) = .{}, // 一段代码（HIR 节点）→ 计数：同一段生成几次的（defer 的体每个出口抄一份）用同一个
+    ids: HashMap(*const anyopaque, u32) = .{}, // 一段代码（HIR 节点）→ 计数：同一段生成几次的（清理操作每个出口抄一份）用同一个
     regions: List(Region) = .{},
     incs: List(*llvm.Value) = .{}, // 插的 llvm.instrprof.increment：哈希和计数的个数生成完才知道
     counters: u32 = 0,
@@ -136,12 +136,12 @@ pub fn exits(e: *Emitter) u32 {
 pub fn end(e: *Emitter) void {
     var st = e.cov orelse return;
     e.cov = null;
-    defer {
+    const release: Fn() void = || {
         st.ids.deinit(e.a);
         st.regions.deinit(e.a);
         st.incs.deinit(e.a);
-    }
-    if (st.regions.items.len == 0) return;
+    };
+    if (st.regions.items.len == 0) { release(); return; };
     const items = st.regions.items;
     const digest = hash.xxh64((items.ptr as [*]const u8)[0 .. items.len * #size_of(Region)], 0) | 1; // Region 全是 u32，没有空隙
     for (st.incs.items) |call| {
@@ -151,6 +151,7 @@ pub fn end(e: *Emitter) void {
     const a = e.names.allocator();
     const regions = mem.dupe(a, Region, st.regions.items).!;
     e.cov_fns.push(e.a, .{ .name = st.name.ptr, .name_len = st.name.len, .hash = digest, .file = st.file, .regions = regions.ptr, .region_count = regions.len }).!;
+    release();
 }
 
 fn increment(e: *Emitter, st: *State, id: u32) void {

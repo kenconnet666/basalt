@@ -34,8 +34,8 @@ pub fn watch_take(w: *Watcher) FsError!?ChangeKind {
         kind = .created;
         if (is_dir and w.recursive) {
             const rel = mem.dupe(w.a, u8, w.path.items) catch return error.out_of_memory;
-            defer mem.free(w.a, rel);
             add_dir(w, rel) catch {}; // 新目录：补上监视（来不及的、没权限的不管）
+            mem.free(w.a, rel);
         }
     } else if (mask & 0x200 != 0) {
         kind = .deleted; // IN_DELETE
@@ -54,32 +54,37 @@ pub fn watch_take(w: *Watcher) FsError!?ChangeKind {
 // Linux：给 root/rel 加监视（递归时连它下面的目录）
 fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
     var full: List(u8) = .{};
-    defer full.deinit(w.a);
-    full.append_slice(w.a, w.root) catch return error.out_of_memory;
+    full.append_slice(w.a, w.root) catch { full.deinit(w.a); return error.out_of_memory; };
     if (rel.len > 0) {
-        full.push(w.a, '/') catch return error.out_of_memory;
-        full.append_slice(w.a, rel) catch return error.out_of_memory;
+        full.push(w.a, '/') catch { full.deinit(w.a); return error.out_of_memory; };
+        full.append_slice(w.a, rel) catch { full.deinit(w.a); return error.out_of_memory; };
     }
-    const wd = watch_add_path(w.handle, full.items) catch |err| return err;
+    const wd = watch_add_path(w.handle, full.items) catch |err| { full.deinit(w.a); return err; };
     if (w.dirs.get(wd) == null) {
-        const copy = mem.dupe(w.a, u8, rel) catch return error.out_of_memory;
+        const copy = mem.dupe(w.a, u8, rel) catch { full.deinit(w.a); return error.out_of_memory; };
         w.dirs.put(w.a, wd, copy) catch {
             mem.free(w.a, copy);
+            full.deinit(w.a);
             return error.out_of_memory;
         };
     }
-    if (!w.recursive) return;
-    const entries = read_dir_path(w.a, full.items) catch |err| return err;
-    defer free_dir(w.a, entries);
-    for (entries) |e| {
-        if (!e.is_dir) continue;
-        var sub: List(u8) = .{};
-        defer sub.deinit(w.a);
-        sub.append_slice(w.a, rel) catch return error.out_of_memory;
-        if (rel.len > 0) sub.push(w.a, '/') catch return error.out_of_memory;
-        sub.append_slice(w.a, e.name) catch return error.out_of_memory;
-        add_dir(w, sub.items) catch |err| return err;
-    }
+    if (!w.recursive) { full.deinit(w.a); return; };
+    const entries = read_dir_path(w.a, full.items) catch |err| { full.deinit(w.a); return err; };
+    const failed_with: ?FsError = finish: {
+        for (entries) |e| {
+            if (!e.is_dir) continue;
+            var sub: List(u8) = .{};
+            sub.append_slice(w.a, rel) catch { sub.deinit(w.a); break :finish error.out_of_memory; };
+            if (rel.len > 0) sub.push(w.a, '/') catch { sub.deinit(w.a); break :finish error.out_of_memory; };
+            sub.append_slice(w.a, e.name) catch { sub.deinit(w.a); break :finish error.out_of_memory; };
+            add_dir(w, sub.items) catch |err| { sub.deinit(w.a); break :finish err; };
+            sub.deinit(w.a);
+        }
+        break :finish null;
+    };
+    free_dir(w.a, entries);
+    full.deinit(w.a);
+    if (failed_with) |failure| return failure;
 }
 
 // 本机字节序的 u32（inotify_event、FILE_NOTIFY_INFORMATION 都是本机的；地址不一定对齐）

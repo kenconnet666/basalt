@@ -1,7 +1,7 @@
 //*
 协程的编译期检查（syntax.md 第 19.1 节）：async fn 要返回 co.Gen(T)、co.Task(T) 或 co.Stream(T)；for await 只在任务 / 流里、接的是流；
 流用 return; 结束；yield 只在生成器 / 流里、值落到 T 上、
-不在 defer 里；生成器用 return; 结束（不带值）；async 不和 inline 一起；await 只在任务里、等的是任务或者 awaiter
+生成器用 return; 结束；关闭回调直接写在协程函数体最外层；await 在任务和流里等任务或者 awaiter
 （await_suspend / await_resume 的签名要对）；任务要 return 结果
 *//
 import std.core.co;
@@ -23,12 +23,17 @@ async fn wrong_type() co.Gen(u32) {
     yield "text"; // #error(S002): expected u32
 }
 
-async fn in_defer() co.Gen(u32) {
-    defer yield 1; // #error(S013): 'yield' can't be inside a defer block
+async fn invalid_close() co.Gen(u32) {
+    #coro_on_close(); // #error(S010): takes one callback
+    {
+        #coro_on_close(|| {}); // #error(S013): must be a direct statement in an async function body
+    }
+    #coro_on_close(|| { yield 1; }); // #error(S013): 'yield' is only inside
     yield 2;
 }
 
-async fn inlined() co.Gen(u32) {
+async fn with_close() co.Gen(u32) {
+    #coro_on_close(|| {});
     yield 1;
 }
 
@@ -124,9 +129,9 @@ fn use() void {
     b.deinit();
     var c = wrong_type();
     c.deinit();
-    var d = in_defer();
+    var d = invalid_close();
     d.deinit();
-    var e = inlined();
+    var e = with_close();
     e.deinit();
     _ = not_async();
     var f = gen_awaits();

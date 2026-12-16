@@ -9,29 +9,29 @@ import std.sys.posix;
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var dir = io.TempDir.create(a, "basalt-offset") catch |err| return err;
-    defer dir.deinit();
-    const path = dir.file(a, "sparse") catch |err| return err;
-    defer mem.free(a, path);
+    const path = dir.file(a, "sparse") catch |err| { dir.deinit(); return err; };
     var fs = io.blocking();
     const offset: u64 = 0x100000011;
     {
-        const f = fs.open(path, .{ .read = true, .write = true, .create = true, .exclusive = true }) catch |err| return err;
-        defer fs.close(f);
-        if ((fs.write_at(f, "a", 17) catch |err| return err) != 1 or (fs.write_at(f, "b", offset) catch |err| return err) != 1) return error.short_write;
+        const f = fs.open(path, .{ .read = true, .write = true, .create = true, .exclusive = true }) catch |err| { mem.free(a, path); dir.deinit(); return err; };
+        if ((fs.write_at(f, "a", 17) catch |err| { fs.close(f); mem.free(a, path); dir.deinit(); return err; }) != 1 or (fs.write_at(f, "b", offset) catch |err| { fs.close(f); mem.free(a, path); dir.deinit(); return err; }) != 1) { fs.close(f); mem.free(a, path); dir.deinit(); return error.short_write; };
+        fs.close(f);
     }
-    if ((fs.stat(path) catch |err| return err).size != offset + 1) return error.wrong_size;
-    const f = fs.open(path, .{ .read = true }) catch |err| return err;
-    defer fs.close(f);
+    if ((fs.stat(path) catch |err| { mem.free(a, path); dir.deinit(); return err; }).size != offset + 1) { mem.free(a, path); dir.deinit(); return error.wrong_size; };
+    const f = fs.open(path, .{ .read = true }) catch |err| { mem.free(a, path); dir.deinit(); return err; };
     var data: [1]u8 = undefined;
-    if ((fs.read_at(f, &data, 17) catch |err| return err) != 1 or data[0] != 'a') return error.overwritten;
-    if ((fs.read_at(f, &data, offset) catch |err| return err) != 1 or data[0] != 'b') return error.wrong_offset;
+    if ((fs.read_at(f, &data, 17) catch |err| { fs.close(f); mem.free(a, path); dir.deinit(); return err; }) != 1 or data[0] != 'a') { fs.close(f); mem.free(a, path); dir.deinit(); return error.overwritten; };
+    if ((fs.read_at(f, &data, offset) catch |err| { fs.close(f); mem.free(a, path); dir.deinit(); return err; }) != 1 or data[0] != 'b') { fs.close(f); mem.free(a, path); dir.deinit(); return error.wrong_offset; };
     const fd = f.handle as i32;
-    if (posix.lseek(fd, offset as i64, 0) != offset as i64) return error.seek_failed;
-    if ((fs.read(f, &data) catch |err| return err) != 1 or data[0] != 'b') return error.wrong_position;
+    if (posix.lseek(fd, offset as i64, 0) != offset as i64) { fs.close(f); mem.free(a, path); dir.deinit(); return error.seek_failed; };
+    if ((fs.read(f, &data) catch |err| { fs.close(f); mem.free(a, path); dir.deinit(); return err; }) != 1 or data[0] != 'b') { fs.close(f); mem.free(a, path); dir.deinit(); return error.wrong_position; };
     // 文件尾的页从 4 GiB 开始。若映射偏移被截断，这里会读到文件头的 'a'。
     const base = posix.mmap(null, 4096, 1, 2, fd, 0x100000000); // PROT_READ、MAP_PRIVATE
-    if (base == ~(0 as usize)) return error.map_failed;
-    defer _ = posix.munmap(base, 4096);
-    if (#ptr_from_int([*]const u8, base)[17] != 'b') return error.wrong_page;
+    if (base == ~(0 as usize)) { fs.close(f); mem.free(a, path); dir.deinit(); return error.map_failed; };
+    if (#ptr_from_int([*]const u8, base)[17] != 'b') { _ = posix.munmap(base, 4096); fs.close(f); mem.free(a, path); dir.deinit(); return error.wrong_page; };
     io.println("large offset ok");
+    _ = posix.munmap(base, 4096);
+    fs.close(f);
+    mem.free(a, path);
+    dir.deinit();
 }

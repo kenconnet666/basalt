@@ -208,18 +208,21 @@ pub const BodyReader = struct {
     // 剩下的全读进一块新分配的内存（超过 limit 是 body_too_large）
     pub fn read_all(self: *BodyReader, a: mem.Allocator, limit: usize) Error![]u8 {
         var list: List(u8) = .{};
-        errdefer list.deinit(a);
-        while (true) {
-            list.ensure_capacity(a, list.items.len + 16384) catch return error.out_of_memory;
-            const n = self.next(list.items.ptr[list.items.len..list.cap]) catch |e| {
-                self.failure = e;
-                return e;
-            };
-            if (n == 0) break;
-            list.items = list.items.ptr[0 .. list.items.len + n];
-            if (list.items.len > limit) return error.body_too_large;
-        }
-        return list.to_owned_slice(a) catch return error.out_of_memory;
+        const outcome: Error![]u8 = finish_value: {
+            while (true) {
+                list.ensure_capacity(a, list.items.len + 16384) catch break :finish_value error.out_of_memory;
+                const n = self.next(list.items.ptr[list.items.len..list.cap]) catch |e| {
+                    self.failure = e;
+                    break :finish_value e;
+                };
+                if (n == 0) break;
+                list.items = list.items.ptr[0 .. list.items.len + n];
+                if (list.items.len > limit) break :finish_value error.body_too_large;
+            }
+            break :finish_value list.to_owned_slice(a) catch break :finish_value error.out_of_memory;
+        };
+        if (outcome) |_| {} else |_| { list.deinit(a); }
+        return outcome;
     }
 };
 

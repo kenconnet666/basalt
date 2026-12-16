@@ -140,8 +140,8 @@ fn recover(items: []const u32, i: usize) ?u32 {
 pub fn main() anyerror!void {
     const alloc = mem.c_allocator();
     var args = io.process.args(alloc) catch |cause| return cause;
-    defer args.deinit(alloc);
     const n = args.list.len;
+    args.deinit(alloc);
     var packet = Packet{ .tag = 5, .count = 35 };
     update(&packet, 7);
     var array = [_]u32{ 1, 2, 3, 4, 5 };

@@ -96,10 +96,10 @@ pub fn os_touch_path(path: []const u8) FsError!void {
     // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
     const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) orelse return win_error();
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
-    defer _ = CloseHandle(h);
     var now: u64 = 0;
     GetSystemTimeAsFileTime(&now);
-    if (SetFileTime(h, null, null, &now) == 0) return win_error();
+    if (SetFileTime(h, null, null, &now) == 0) { const exit_value: FsError!void = win_error(); _ = CloseHandle(h); return exit_value; };
+    _ = CloseHandle(h);
 }
 
 pub fn os_delete_path(path: []const u8) FsError!void {
@@ -153,37 +153,41 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
 
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     var out: collections.List(DirEntry) = .{};
-    errdefer {
+    const rollback: Fn() void = || {
         for (out.items) |e| mem.free(a, e.name);
         out.deinit(a);
-    }
+    };
     var pat: [4096]u8 = undefined; // path\*
-    if (path.len + 2 > pat.len) return error.invalid_path;
+    if (path.len + 2 > pat.len) { rollback(); return error.invalid_path; };
     mem.copy(pat[0..path.len], path);
     pat[path.len] = '\\';
     pat[path.len + 1] = '*';
     var wide: WidePath = undefined;
-    const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| return err;
+    const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| { rollback(); return err; };
     var fd: FindData = undefined;
-    const h = FindFirstFileW(w, &fd) orelse return win_error();
-    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
-    defer _ = FindClose(h);
-    while (true) {
-        var name: [1040]u8 = undefined;
-        const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
-        if (n > 1) {
-            const s = name[0 .. (n - 1) as usize];
-            if (s != "." and s != "..") {
-                const copy = mem.dupe(a, u8, s) catch return error.out_of_memory;
-                out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
-                    mem.free(a, copy);
-                    return error.out_of_memory;
-                };
+    const h = FindFirstFileW(w, &fd) orelse { const exit_value: FsError![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { const exit_value: FsError![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
+    const outcome: FsError![]DirEntry = finish: {
+        while (true) {
+            var name: [1040]u8 = undefined;
+            const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
+            if (n > 1) {
+                const s = name[0 .. (n - 1) as usize];
+                if (s != "." and s != "..") {
+                    const copy = mem.dupe(a, u8, s) catch break :finish error.out_of_memory;
+                    out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
+                        mem.free(a, copy);
+                        break :finish error.out_of_memory;
+                    };
+                }
             }
+            if (FindNextFileW(h, &fd) == 0) break;
         }
-        if (FindNextFileW(h, &fd) == 0) break;
-    }
-    return out.to_owned_slice(a) catch return error.out_of_memory;
+        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
+    };
+    _ = FindClose(h);
+    if (outcome) |_| {} else |_| { rollback(); }
+    return outcome;
 }
 
 pub fn os_unlock_file(f: File) void {

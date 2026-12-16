@@ -15,14 +15,18 @@ pub fn main() anyerror!void {
     a.free(p, if (shrunk) limit else limit + 1, 1);
 
     var data = mem.alloc(a, u8, limit + 1) catch |err| return err;
-    defer mem.free(a, data);
-    data[0] = 11;
-    data[limit - 1] = 22;
-    data = mem.realloc(a, data, limit) catch |err| return err;
-    #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| return err;
-    data = mem.realloc(a, data, limit + 1) catch |err| return err;
-    #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| return err;
-    data = mem.realloc(a, data, 1) catch |err| return err;
-    #expect(data[0] == 11) catch |err| return err;
-    io.println("resize ok");
+    const failed_with: ?anyerror = finish: {
+        data[0] = 11;
+        data[limit - 1] = 22;
+        data = mem.realloc(a, data, limit) catch |err| break :finish err;
+        #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| break :finish err;
+        data = mem.realloc(a, data, limit + 1) catch |err| break :finish err;
+        #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| break :finish err;
+        data = mem.realloc(a, data, 1) catch |err| break :finish err;
+        #expect(data[0] == 11) catch |err| break :finish err;
+        io.println("resize ok");
+        break :finish null;
+    };
+    mem.free(a, data);
+    if (failed_with) |failure| return failure;
 }

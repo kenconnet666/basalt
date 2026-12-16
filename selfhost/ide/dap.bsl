@@ -94,16 +94,16 @@ const Wire = struct {
 
     fn send(self: *Wire, message: Message) void {
         var g = self.lock.lock();
-        defer g.deinit();
         self.seq += 1;
         var m = message;
         m.seq = self.seq;
         const a = mem.c_allocator();
         var data: List(u8) = .{};
-        defer data.deinit(a);
         var w = io.ListWriter{ .list = &data, .a };
-        json.write_with(w.writer(), m, .{ .omit_null = true }) catch return;
+        json.write_with(w.writer(), m, .{ .omit_null = true }) catch { data.deinit(a); g.deinit(); return; };
         framing.write(io.stdout(), .content_length, data.items) catch {};
+        data.deinit(a);
+        g.deinit();
     }
 
     fn reply(self: *Wire, req: Request, body: Body) void {
@@ -119,7 +119,6 @@ const Wire = struct {
     }
 
     fn drain(self: *Wire, file: io.File) void {
-        defer file.close(io.blocking());
         var buf: [8192]u8 = undefined;
         var keep: usize = 0;
         while (true) {
@@ -134,7 +133,7 @@ const Wire = struct {
                 i += ch.len;
             }
             if (i != 0) self.event("output", .{ .category = "stdout", .output = buf[0..i] });
-            if (n == 0) return;
+            if (n == 0) { file.close(io.blocking()); return; };
             keep = end - i;
             for (0..keep) |j| buf[j] = buf[i + j];
         }
@@ -259,26 +258,28 @@ const Session = struct {
     fn stack_trace(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const saved = d.tid;
-        defer d.tid = saved;
-        d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); return; };
-        const pcs = d.source_stack(t, 128) catch { w.fail(req, "cannot read this thread"); return; };
-        const start = #min(args.start_frame, pcs.len);
-        const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
-        const frames = mem.alloc(t, Frame, count).!;
-        for (frames, start..) |*f, i| {
-            const pc = pcs[i].state.pc;
-            const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
-            f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
-            if (pcs[i].loc) |loc| {
-                if (loc.func.len > 0) f.name = loc.func;
-                if (loc.file.len != 0 and loc.line > 0) {
-                    f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
-                    f.line = loc.line;
-                    f.column = 1;
+        finish: {
+            d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); break :finish; };
+            const pcs = d.source_stack(t, 128) catch { w.fail(req, "cannot read this thread"); break :finish; };
+            const start = #min(args.start_frame, pcs.len);
+            const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
+            const frames = mem.alloc(t, Frame, count).!;
+            for (frames, start..) |*f, i| {
+                const pc = pcs[i].state.pc;
+                const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
+                f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
+                if (pcs[i].loc) |loc| {
+                    if (loc.func.len > 0) f.name = loc.func;
+                    if (loc.file.len != 0 and loc.line > 0) {
+                        f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
+                        f.line = loc.line;
+                        f.column = 1;
+                    }
                 }
             }
+            w.reply(req, .{ .stack_frames = frames, .total_frames = pcs.len });
         }
-        w.reply(req, .{ .stack_frames = frames, .total_frames = pcs.len });
+        d.tid = saved;
     }
 
     fn inspect(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
@@ -311,22 +312,24 @@ const Session = struct {
             return;
         }
         const previous = d.tid;
-        defer d.tid = previous;
-        if (frame) |f| d.tid = f.tid;
-        const locals = (if (frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch {
-            w.fail(req, "cannot read locals here");
-            return;
-        };
-        if (req.command == "evaluate") {
-            const v = d.expression(t, locals, args.expression) catch {
-                w.fail(req, "unknown value or invalid expression");
-                return;
+        finish: {
+            if (frame) |f| d.tid = f.tid;
+            const locals = (if (frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch {
+                w.fail(req, "cannot read locals here");
+                break :finish;
             };
-            const indexed = if (v.local) |local| local.ref.count else 0;
-            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .named_variables = if (v.local) |local| named_count(local) else null, .indexed_variables = if (indexed == 0) null else indexed });
-            return;
+            if (req.command == "evaluate") {
+                const v = d.expression(t, locals, args.expression) catch {
+                    w.fail(req, "unknown value or invalid expression");
+                    break :finish;
+                };
+                const indexed = if (v.local) |local| local.ref.count else 0;
+                w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .named_variables = if (v.local) |local| named_count(local) else null, .indexed_variables = if (indexed == 0) null else indexed });
+                break :finish;
+            }
+            self.variables(t, req, named_page(locals, args));
         }
-        self.variables(t, req, named_page(locals, args));
+        d.tid = previous;
     }
 
     // 切片同时有 ptr / len 和下标。没有指定过滤器时按具名字段在前的顺序分页。
@@ -492,84 +495,92 @@ const Control = struct {
 
     fn submit(self: *Control, session: *Session, req: Request, body: []const u8) bool {
         var g = self.gate.lock();
-        defer g.deinit();
-        while (self.pending != null) self.ready.wait(&g);
-        const stop = req.command == "disconnect" or req.command == "terminate";
-        if (self.running) {
-            const d = &session.target.?;
-            if (req.command == "threads") {
-                session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
-                return true;
+        const outcome: bool = finish: {
+            while (self.pending != null) self.ready.wait(&g);
+            const stop = req.command == "disconnect" or req.command == "terminate";
+            if (self.running) {
+                const d = &session.target.?;
+                if (req.command == "threads") {
+                    session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
+                    break :finish true;
+                }
+                const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
+                if (!stop and !adjust and req.command != "pause") {
+                    session.wire.fail(req, "program is running");
+                    break :finish true;
+                }
+                d.interrupt() catch {
+                    session.wire.fail(req, "cannot interrupt the program");
+                    break :finish true;
+                };
+                if (req.command == "pause") {
+                    session.wire.reply(req, .{});
+                    break :finish true;
+                }
+                self.adjust = adjust;
             }
-            const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
-            if (!stop and !adjust and req.command != "pause") {
-                session.wire.fail(req, "program is running");
-                return true;
-            }
-            d.interrupt() catch {
-                session.wire.fail(req, "cannot interrupt the program");
-                return true;
-            };
-            if (req.command == "pause") {
-                session.wire.reply(req, .{});
-                return true;
-            }
-            self.adjust = adjust;
-        }
-        self.closing = stop;
-        self.pending = mem.dupe(mem.c_allocator(), u8, body).!;
-        self.ready.signal();
-        return !stop;
+            self.closing = stop;
+            self.pending = mem.dupe(mem.c_allocator(), u8, body).!;
+            self.ready.signal();
+            break :finish !stop;
+        };
+        g.deinit();
+        return outcome;
     }
 
     fn shutdown(self: *Control, session: *Session) void {
         var g = self.gate.lock();
-        defer g.deinit();
-        if (self.closing) return;
+        if (self.closing) { g.deinit(); return; };
         self.closing = true;
         if (self.running) session.target.?.interrupt() catch {};
         self.ready.signal();
+        g.deinit();
     }
 
     fn serve(self: *Control, session: *Session) void {
         var g = self.gate.lock();
-        defer g.deinit();
-        defer session.close();
-        while (true) {
-            while (self.pending == null and !self.closing) self.ready.wait(&g);
-            const body = self.pending orelse return;
-            self.pending = null;
-            self.ready.signal();
-            defer mem.free(mem.c_allocator(), body);
-            var scratch = mem.Arena.init(mem.c_allocator());
-            defer scratch.deinit();
-            const t = scratch.allocator();
-            const req = json.parse(Request, t, body, .{}).!;
-            const restart = self.adjust;
-            self.adjust = false;
-            session.dispatch(t, req);
-            if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.?, "continue", .{});
-            if (self.closing and self.pending == null) return;
+        finish: {
+            while (true) {
+                while (self.pending == null and !self.closing) self.ready.wait(&g);
+                const body = self.pending orelse break :finish;
+                self.pending = null;
+                self.ready.signal();
+                var scratch = mem.Arena.init(mem.c_allocator());
+                const t = scratch.allocator();
+                const req = json.parse(Request, t, body, .{}).!;
+                const restart = self.adjust;
+                self.adjust = false;
+                session.dispatch(t, req);
+                if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.?, "continue", .{});
+                if (self.closing and self.pending == null) { scratch.deinit(); mem.free(mem.c_allocator(), body); break :finish; };
+                scratch.deinit();
+                mem.free(mem.c_allocator(), body);
+            }
         }
+        session.close();
+        g.deinit();
     }
 };
 
 pub fn run(a: mem.Allocator) u8 {
     var arena = mem.Arena.init(a);
-    defer arena.deinit();
     var control = Control{};
     var session = Session{ .a = arena.allocator(), .control = &control };
-    var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch return 1;
-    defer owner.join();
-    defer control.shutdown(&session);
+    var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch { arena.deinit(); return 1; };
     var input = framing.Reader{ .r = io.stdin() };
-    defer input.deinit(a);
-    while (true) {
-        var scratch = mem.Arena.init(a);
-        defer scratch.deinit();
-        const body = (input.next(a, .content_length) catch return 1) orelse break;
-        const req = json.parse(Request, scratch.allocator(), body, .{}) catch return 1;
-        if (req.type_ == "request" and !control.submit(&session, req, body)) break;
-    }
-    return 0;
+    const outcome: u8 = finish: {
+        while (true) {
+            var scratch = mem.Arena.init(a);
+            const body = (input.next(a, .content_length) catch { scratch.deinit(); break :finish 1; }) orelse { scratch.deinit(); break; };
+            const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); break :finish 1; };
+            if (req.type_ == "request" and !control.submit(&session, req, body)) { scratch.deinit(); break; };
+            scratch.deinit();
+        }
+        break :finish 0;
+    };
+    input.deinit(a);
+    control.shutdown(&session);
+    owner.join();
+    arena.deinit();
+    return outcome;
 }

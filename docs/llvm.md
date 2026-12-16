@@ -167,7 +167,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 照 clang 生成的 IR 写；用和库同一版本的 clang | 已经这样：协程、调用约定都是先看 clang 的输出；clang 和库都是 LLVM 23.1.7 |
 | 模块要有 data layout 和 triple | 有（`new_module` 里设） |
 | 链接属性尽量私有（`internal` / `private` / `linkonce_odr`） | 不 `pub` 的 `internal`，泛型实例和函数表 `linkonce_odr`；开发档为了热补丁留外部名字（只在开发档） |
-| 别有前驱几十上百个的基本块（统一的返回块除外） | 显式返回错误的各个出错出口跳到统一的返回块（允许的例外）；`defer` 每个出口各抄一份，不做一个大家共用的清理块 |
+| 别有前驱几十上百个的基本块（统一的返回块除外） | 显式返回错误的各个出错出口跳到统一的返回块（允许的例外） |
 | alloca 放入口块开头、在任何调用之前 | 序言里建所有局部变量的槽（块里的也提上来），配 `lifetime.start` / `end` |
 | 别造聚合类型的值（整个 load / store 结构体、`insertvalue` / `extractvalue`） | 切片、`?T`、`E!T` 的 LLVM 结构体类型只用来排布局和 GEP，值拆成单独的标量（切片就是两个 SSA 值）；例外照用：多个返回值放寄存器返回（`{ T, i16 }`）、`with.overflow` 的结果 |
 | 别 load / store 不整字节的类型 | `bool` 在内存里是 `i8`；`u3` 这类任意位宽在内存里扩成整字节（同 clang 的 `_BitInt`）；`packed struct` 的字段在底下的整数上移位、掩码 |

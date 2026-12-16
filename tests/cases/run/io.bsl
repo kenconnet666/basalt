@@ -59,8 +59,8 @@ test "buf_print and alloc_print" {
     #expect_error(error.no_space, fmt.buf_print(&tiny, $"{12345}")) catch |err| return err;
     const a = testing.allocator();
     const name = fmt.alloc_print(a, $"frame_{7:03}.png") catch |err| return err;
-    defer mem.free(a, name);
-    #expect(name == "frame_007.png") catch |err| return err;
+    #expect(name == "frame_007.png") catch |err| { mem.free(a, name); return err; };
+    mem.free(a, name);
 }
 
 test "parse_int" {

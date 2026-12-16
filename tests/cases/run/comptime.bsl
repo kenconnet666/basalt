@@ -1,5 +1,5 @@
 // 编译期求值（syntax.md 第 16 节）：comptime f(…) 在编译时跑，C 里是算好的常量；全局常量互相算、数组的长度用常量；
-// 编译期里的循环、defer、switch、错误联合、可选、结构体、方法、泛型函数、递归
+// 编译期里的循环、switch、错误联合、可选、结构体、方法、泛型函数、递归
 // #output: table: 0 1996959894 3993919788 2567524794
 // #output: sizes: 8 16 4
 // #output: fib: 6765 55
@@ -127,8 +127,8 @@ var tail_ran: u32 = 0;
 fn with_defer() u32 {
     var x: u32 = 1;
     {
-        defer x *= 10;
         x += 0;
+        x *= 10;
     }
     return x;
 }

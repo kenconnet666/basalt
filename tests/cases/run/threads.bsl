@@ -31,18 +31,18 @@ fn count(s: *Shared, n: u64) u64 {
         sum += i;
         {
             var g = s.m.lock();
-            defer g.deinit();
             s.plain += 1;
+            g.deinit();
         }
         {
             var g = s.stats.lock();
-            defer g.deinit();
             g.value.* += 1;
+            g.deinit();
         }
         {
             var g = s.spin.lock();
-            defer g.deinit();
             s.spun += 1;
+            g.deinit();
         }
     }
     return sum;
@@ -52,13 +52,13 @@ fn rw_work(s: *Shared, n: u32) void {
     for (0..n) |i| {
         if (i % 4 == 0) {
             var w = s.rw.write();
-            defer w.deinit();
             w.value.* += 1;
             w.value.* += 1; // 写的时候没人读：读到的永远是偶数
+            w.deinit();
         } else {
             var r = s.rw.read();
-            defer r.deinit();
             if (r.value.* % 2 != 0) _ = s.bad_reads.fetch_add(1, .relaxed);
+            r.deinit();
         }
     }
 }
@@ -73,20 +73,20 @@ const Queue = struct {
 fn producer(q: *Queue) void {
     for (0..10) |_| {
         var g = q.m.lock();
-        defer g.deinit();
         q.items += 1;
         q.c.signal();
+        g.deinit();
     }
 }
 
 fn consumer(q: *Queue) void {
     var g = q.m.lock();
-    defer g.deinit();
     while (q.taken < 10) {
         while (q.items == 0) q.c.wait(&g);
         q.items -= 1;
         q.taken += 1;
     }
+    g.deinit();
 }
 
 const Gate = struct {
@@ -141,13 +141,13 @@ pub fn main() anyerror!void {
 
     {
         var r1 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
-        defer r1.deinit();
-        var r2 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
-        defer r2.deinit();
-        var r3 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
-        defer r3.deinit();
-        var r4 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
-        defer r4.deinit();
+        var r2 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| { r1.deinit(); return err; };
+        var r3 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| { r2.deinit(); r1.deinit(); return err; };
+        var r4 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| { r3.deinit(); r2.deinit(); r1.deinit(); return err; };
+        r4.deinit();
+        r3.deinit();
+        r2.deinit();
+        r1.deinit();
     }
     const ok: []const u8 = if (s.bad_reads.load(.seq_cst) == 0) "ok" else "BAD";
     io.println($"rw {s.rw.value} readers {ok}");
@@ -155,37 +155,41 @@ pub fn main() anyerror!void {
     var q = Queue{};
     {
         var c = thread.spawn(a, .{}, consumer, .{&q}) catch |err| return err;
-        defer c.deinit();
-        var p = thread.spawn(a, .{}, producer, .{&q}) catch |err| return err;
-        defer p.deinit();
+        var p = thread.spawn(a, .{}, producer, .{&q}) catch |err| { c.deinit(); return err; };
+        p.deinit();
+        c.deinit();
     }
     var g = Gate{};
     gate_for_once = &g;
-    defer gate_for_once = null; // 函数返回以后全局里不能留着局部的地址（S031）
-    g.wg.add(8);
-    for (0..8) |_| {
-        var t = thread.spawn(a, .{}, gated, .{&g}) catch |err| return err;
-        t.detach();
-    }
-    g.wg.wait();
-    io.println($"cond {q.taken} sem max<=2 {g.max.load(.seq_cst) <= 2}");
-    for (0..3) |_| {
-        var t = thread.spawn(a, .{}, at_barrier, .{&g}) catch |err| return err;
-        t.detach();
-    }
-    g.latch.wait();
-    var e = sync.Event{};
-    {
-        var t = thread.spawn(a, .{}, set_later, .{&e}) catch |err| return err;
-        defer t.deinit();
-        e.wait();
-    }
-    const ev: []const u8 = if (e.is_set()) "ok" else "BAD";
-    io.println($"wg 8 once {g.inits.load(.seq_cst)} barrier {g.rounds.load(.seq_cst)} latch ok event {ev}");
-    var m = sync.Mutex{};
-    var held = m.lock();
-    const try_again = m.try_lock() == null;
-    const timed_out = m.lock_timeout(time.Duration.from_ms(5)) == null;
-    held.deinit();
-    io.println($"timeout {try_again} {timed_out}");
+    const failed_with: ?anyerror = finish: { // 函数返回以后全局里不能留着局部的地址（S031）
+        g.wg.add(8);
+        for (0..8) |_| {
+            var t = thread.spawn(a, .{}, gated, .{&g}) catch |err| break :finish err;
+            t.detach();
+        }
+        g.wg.wait();
+        io.println($"cond {q.taken} sem max<=2 {g.max.load(.seq_cst) <= 2}");
+        for (0..3) |_| {
+            var t = thread.spawn(a, .{}, at_barrier, .{&g}) catch |err| break :finish err;
+            t.detach();
+        }
+        g.latch.wait();
+        var e = sync.Event{};
+        {
+            var t = thread.spawn(a, .{}, set_later, .{&e}) catch |err| break :finish err;
+            e.wait();
+            t.deinit();
+        }
+        const ev: []const u8 = if (e.is_set()) "ok" else "BAD";
+        io.println($"wg 8 once {g.inits.load(.seq_cst)} barrier {g.rounds.load(.seq_cst)} latch ok event {ev}");
+        var m = sync.Mutex{};
+        var held = m.lock();
+        const try_again = m.try_lock() == null;
+        const timed_out = m.lock_timeout(time.Duration.from_ms(5)) == null;
+        held.deinit();
+        io.println($"timeout {try_again} {timed_out}");
+        break :finish null;
+    };
+    gate_for_once = null;
+    if (failed_with) |failure| return failure;
 }
