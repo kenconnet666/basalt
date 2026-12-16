@@ -35,4 +35,16 @@ pub fn main() !void {
     if (one != 42 or two != 101 or three != 52 or four != 111) return error.bad;
     var task = parent(18);
     if (task.run() != 41) return error.bad;
+    var g = records(.{ .count = 7, .values = .{ 10, 20, 30, 40 } });
+    defer g.deinit();
+    if ((g.next() orelse 0) != 20 or (g.next() orelse 0) != 27) return error.bad;
+}
+
+const Record = struct { count: u32, values: [4]u64 };
+
+async fn records(base: Record) co.Gen(u64) {
+    var current = base;
+    yield current.values[1];
+    current.values[1] += current.count;
+    yield current.values[1];
 }

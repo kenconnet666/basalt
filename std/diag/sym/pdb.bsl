@@ -739,14 +739,12 @@ pub const Pdb = struct {
                 if (d.len < header) continue;
                 const initial = try tables.initial(try u32_at(d, 8)) orelse continue;
                 var ranges = codeview.Ranges.init(d[header..], initial);
-                var last: ?codeview.Range = null;
+                var site_line: u32 = 0xffffffff;
                 while (ranges.next()) |row| {
-                    const prev = last;
-                    last = row;
-                    if (prev) |old| if (old.high == row.low and old.pos.file == row.pos.file and old.pos.line == row.pos.line) continue;
-                    if (row.low >= size or row.pos.line < line or row.pos.line > best.line) continue;
+                    if (row.low >= size or row.pos.line < line or row.pos.line > best.line or row.pos.line >= site_line) continue;
                     if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
                     try best.offer(seg, #checked_add(code, row.low) orelse continue, row.pos.line);
+                    site_line = row.pos.line;
                 }
             }
         }
@@ -786,13 +784,16 @@ pub const Pdb = struct {
                         if (bsz < 12 or p + bsz > d.len) break;
                         if (self.file_matches(sums, file_id, file_suffix)) {
                             var q = p + 12;
-                            var last_line: u32 = 0;
+                            // 每个函数的行表只保留目标源码行的第一段，内联点由 find_inline 独立收集。
+                            var first_line: u32 = 0xffffffff;
                             for (0..n) |_| {
                                 if (q + 8 > p + bsz) break;
                                 const lo = reloc_off + try u32_at(d, q);
                                 const ln = (try u32_at(d, q + 4)) & 0xffffff;
-                                if (ln >= line and ln != last_line) try best.offer(reloc_seg, lo, ln);
-                                last_line = ln;
+                                if (ln >= line and ln < first_line) {
+                                    try best.offer(reloc_seg, lo, ln);
+                                    first_line = ln;
+                                }
                                 q += 8;
                             }
                         }

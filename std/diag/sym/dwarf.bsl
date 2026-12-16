@@ -977,6 +977,45 @@ pub const Dwarf = struct {
         return best;
     }
 
+    // 同一语句可能因越界检查、协程恢复分派等被拆到多个不连续的区间。
+    // 每个实体函数或内联调用点只取首地址，防止一次执行连续停在同一行。
+    fn group_line(self: *const Dwarf, a: mem.Allocator, u: *const Unit, hits: *List(u64), start: usize) Error!void {
+        const addresses = hits.items[start..];
+        if (addresses.len < 2) return;
+        const owners = try mem.alloc(a, usize, addresses.len);
+        defer mem.free(a, owners);
+        for (owners) |*owner| owner.* = 0;
+        var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+        while (cur.at < u.end and !cur.bad) {
+            const d = self.read_die(u, &cur);
+            if (d.tag != tag_subprogram and d.tag != tag_inlined_subroutine) continue;
+            // 内层在外层之后出现，覆盖时保留更具体的调用点。
+            for (addresses, 0..) |addr, i| if (self.die_contains(u, &d, addr)) owners[i] = d.off;
+        }
+        if (cur.bad) return error.bad_dwarf;
+        var kept: usize = 0;
+        for (addresses, 0..) |addr, i| {
+            const owner = owners[i];
+            var existing: ?usize = null;
+            if (owner != 0) {
+                for (owners[0..kept], 0..) |other, j| {
+                    if (other == owner) {
+                        existing = j;
+                        break;
+                    }
+                }
+            }
+            if (existing) |j| {
+                addresses[j] = #min(addresses[j], addr);
+            } else {
+                owners[kept] = owner;
+                addresses[kept] = addr;
+                kept += 1;
+            }
+        }
+        hits.items = hits.items[0 .. start + kept];
+    }
+
     // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）
     pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*List(u64) = null) Error!?u64 {
         if (all) |items| items.clear();
@@ -988,19 +1027,10 @@ pub const Dwarf = struct {
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
             defer matches.deinit(out);
-            var last_file: u64 = 0;
-            var last_line: u32 = 0;
+            var start = if (all) |items| items.items.len else 0;
             while (next_row(h, &c, &st)) |e| {
-                if (e.end_seq or e.line <= 0) {
-                    last_line = 0;
-                    continue;
-                }
-                // 一行之内列号变动不重复停。换行、换文件或换序列后可再次命中。
-                if (!e.is_stmt) continue;
+                if (e.end_seq or !e.is_stmt or e.line <= 0) continue;
                 const ln = e.line as u32;
-                if (e.file == last_file and ln == last_line) continue;
-                last_file = e.file;
-                last_line = ln;
                 if (ln < line or ln > best_line) continue;
                 while (matches.items.len <= e.file as usize) matches.push(out, null) catch return error.out_of_memory;
                 if (matches.items[e.file as usize] == null) {
@@ -1009,7 +1039,10 @@ pub const Dwarf = struct {
                 }
                 if (!matches.items[e.file as usize].?) continue;
                 if (all) |items| {
-                    if (ln < best_line) items.clear();
+                    if (ln < best_line) {
+                        items.clear();
+                        start = 0;
+                    }
                     items.push(out, e.address) catch return error.out_of_memory;
                 }
                 if (ln < best_line or (best != null and e.address < best.?)) {
@@ -1017,6 +1050,7 @@ pub const Dwarf = struct {
                     best = e.address;
                 }
             }
+            if (all) |items| try self.group_line(out, u, items, start);
         }
         return best;
     }

@@ -399,9 +399,10 @@ def coroutine_debug(basalt, tool):
     release = os.path.join(OUT, 'coroutine-release' + ('.exe' if sys.platform == 'win32' else ''))
     subprocess.run([basalt, 'build', source, '--release', '-o', release], cwd=ROOT, check=True, timeout=180)
     subprocess.run([release], cwd=ROOT, check=True, timeout=20)
-    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 33)]
+    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 33, 47, 49)]
     cmds += ['c', 'locals', 'c', 'locals', 'c', 'locals', 'c', 'bt', 'frame 1', 'locals', 'c', 'locals',
-             'c', 'frame 1', 'locals', 'c', 'locals', 'c', 'locals', 'delete 4', 'c']
+             'c', 'frame 1', 'locals', 'c', 'locals', 'c', 'locals',
+             'c', 'p base.values[1]', 'p current.values[1]', 'c', 'p base.values[1]', 'p current.values[1]', 'c']
     out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
                                   input='\n'.join(cmds) + '\n', encoding='utf-8', errors='replace', timeout=60)
     assert re.findall(r'param seed: u32 = (\d+)', out) == ['41', '100', '41', '41', '100', '100'], out
@@ -410,6 +411,9 @@ def coroutine_debug(basalt, tool):
           r'local one: u32 = 42.*local two: u32 = 101.*#0 coroutine\.bump .*#1 coroutine\.pairs [^\n]*:12.*'
           r'coroutine\.parent [^\n]*:23.*param start: u32 = 18.*local before: u32 = 20.*'
           r'local received: u32 = 21.*exited with code 0')
+    assert re.findall(r'breakpoint \d+, coroutine\.records [^\n]*:(\d+)', out) == ['47', '49'], out
+    assert re.findall(r'base\.values\[1\]: u64 = (\d+)', out) == ['20', '20'], out
+    assert re.findall(r'current\.values\[1\]: u64 = (\d+)', out) == ['20', '27'], out
     dap(basalt, exe, coroutine=True)
     if not old_lldb:
         trace = lldb(tool, exe, 'coroutine', ['b coroutine.bsl:13', 'run', 'frame variable seed current',
