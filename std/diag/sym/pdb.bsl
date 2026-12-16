@@ -1017,7 +1017,7 @@ fn std_concat(a: mem.Allocator, x: []const u8, y: []const u8) ?[]u8 {
 // 简单类型（类型号 < 0x1000）：低 8 位是种类、第 8～11 位是指针模式
 fn simple_type(ti: u32) Pdb.TypeInfo {
     const mode = (ti >> 8) & 0xf;
-    if (mode != 0) return .{ .name = "*", .size = if (mode >= 6) 8 else 4, .kind = .pointer };
+    if (mode != 0) return .{ .name = "*", .size = if (mode >= 6) 8 else 4, .kind = .pointer, .target = ti & 0xff };
     return switch (ti & 0xff) {
         0x03 => .{ .name = "void", .size = 0, .kind = .other },
         0x10, 0x68 => .{ .name = "i8", .size = 1, .kind = .signed },

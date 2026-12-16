@@ -657,31 +657,44 @@ pub const Debugger = struct {
         return os_locals(self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0, site);
     }
 
-    fn element(self: *Debugger, out: mem.Allocator, parent: ValueRef, index: usize) DebugError!LocalValue {
-        if (index >= parent.count) return error.not_found;
-        const ty = try os_type_info(parent.symbols, out, parent.element);
-        if (ty.size == 0 or parent.size / ty.size != parent.count) return error.no_symbols;
-        const offset = (index as u64) * ty.size;
-        const addr = #checked_add(parent.address, offset) orelse return error.bad_state;
-        const name = fmt.alloc_print(out, $"[{index}]") catch return error.out_of_memory;
-        return read_value(self, parent.symbols, out, name, false, addr, ty, parent.element);
+    // 数组的地址和元素类型在引用中固定。切片保存的是头部地址，请求一页时重新读取一次。
+    fn indexed(self: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError!Indexed {
+        if (parent.count == 0) return error.not_found;
+        if (parent.element != 0) {
+            const ty = try os_type_info(parent.symbols, out, parent.element);
+            if (ty.size == 0 or parent.size % ty.size != 0 or parent.size / ty.size != parent.count) return error.no_symbols;
+            return .{ .address = parent.address, .element = parent.element, .ty };
+        }
+        const ti = try os_type_info(parent.symbols, out, parent.type_index);
+        var header: [16]u8 = undefined;
+        if (!os_mem_read(self, parent.address, &header)) return error.bad_state;
+        if (le_u64(header[8..]) != parent.count) return error.bad_state;
+        return slice_info(parent.symbols, out, ti, parent.type_index, &header) orelse return error.no_symbols;
     }
 
-    // 只读取编辑器请求的数组页。下标直接按元素宽度寻址，不用从第一个元素遍历。
+    fn element(self: *Debugger, out: mem.Allocator, parent: ValueRef, index: usize) DebugError!LocalValue {
+        if (index >= parent.count) return error.not_found;
+        const view = try self.indexed(out, parent);
+        return view.read(self, out, parent.symbols, index);
+    }
+
+    // 只读取编辑器请求的页，单次最多 4096 项。
     pub fn elements(self: *Debugger, out: mem.Allocator, parent: ValueRef, start: usize, count: usize) DebugError![]LocalValue {
         const available = (parent.count as usize) -| start;
         const n = if (count == 0) available else #min(count, available);
+        if (n == 0) return &.{};
         if (n > 4096) return error.bad_state;
+        const view = try self.indexed(out, parent);
         const values = mem.alloc(out, LocalValue, n) catch return error.out_of_memory;
         errdefer mem.free(out, values);
-        for (values, 0..) |*v, i| v.* = try self.element(out, parent, start + i);
+        for (values, 0..) |*v, i| v.* = try view.read(self, out, parent.symbols, start + i);
         return values;
     }
 
     // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
     pub fn children(self: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError![]LocalValue {
         if (parent.coro_pc != 0) return suspended_locals(self, out, parent);
-        if (parent.count != 0) return self.elements(out, parent, 0, 0);
+        if (parent.element != 0) return self.elements(out, parent, 0, 0);
         const fields = try os_fields(parent.symbols, out, parent.type_index);
         var values: List(LocalValue) = .{};
         defer values.deinit(out);
@@ -711,7 +724,7 @@ pub const Debugger = struct {
         return values.to_owned_slice(out) catch return error.out_of_memory;
     }
 
-    // 命令行、条件断点和 DAP 共用只读求值。数组只接受非负十进制常量下标。
+    // 命令行、条件断点和 DAP 共用只读求值。数组和切片只接受非负十进制常量下标。
     pub fn evaluate(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, expression: []const u8) DebugError!LocalValue {
         var path = ValuePath{ .rest = std_trim(expression) };
         var current: ?LocalValue = null;
@@ -721,7 +734,7 @@ pub const Debugger = struct {
                 .name => |name| {
                     var scope = vars;
                     if (current) |parent| {
-                        if (!parent.expandable or parent.ref.count != 0) return error.not_found;
+                        if (!parent.expandable or parent.ref.element != 0) return error.not_found;
                         scope = try self.children(out, parent.ref);
                     }
                     current = null;
@@ -745,6 +758,7 @@ pub const Debugger = struct {
 };
 
 // 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
+// element 非零表示固定数组；切片保留 ptr 和 len 两个具名字段，count 为可按下标读取的长度。
 pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32, element: u32 = 0, count: u32 = 0, coro_pc: u64 = 0, initial: bool = false };
 
 const ValuePath = struct {
@@ -802,6 +816,38 @@ pub fn register_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name:
         .ref = .{ .symbols, .address = 0, .type_index = index, .size = ti.size } };
 }
 
+const Indexed = struct {
+    address: u64,
+    element: u32,
+    ty: TypeInfo,
+
+    fn read(self: Indexed, d: *Debugger, out: mem.Allocator, symbols: *Symbols, index: usize) DebugError!LocalValue {
+        const offset = #checked_mul(index as u64, self.ty.size as u64) orelse return error.bad_state;
+        const addr = #checked_add(self.address, offset) orelse return error.bad_state;
+        const name = fmt.alloc_print(out, $"[{index}]") catch return error.out_of_memory;
+        return read_value(d, symbols, out, name, false, addr, self.ty, self.element);
+    }
+};
+
+// 仅识别调试信息已给出完整元素类型的 Basalt 切片，不能把普通双字段结构或裸指针当成数组。
+fn slice_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, index: u32, bytes: []const u8) ?Indexed {
+    if (ti.kind != .aggregate or ti.size != 16 or bytes.len != 16) return null;
+    if (!ti.name.starts_with("[]") and !ti.name.starts_with("[:0]")) return null;
+    const address = le_u64(bytes[0..8]);
+    const count = le_u64(bytes[8..]);
+    if (address == 0 or count == 0 or count > 0xffffffff) return null;
+    const fs = os_fields(symbols, out, index) catch return null;
+    if (fs.len != 2 or fs[0].name != "ptr" or fs[0].offset != 0 or fs[1].name != "len" or fs[1].offset != 8) return null;
+    const ptr = os_type_info(symbols, out, fs[0].type_index) catch return null;
+    const len = os_type_info(symbols, out, fs[1].type_index) catch return null;
+    if (ptr.kind != .pointer or ptr.size != 8 or ptr.target == 0 or len.kind != .unsigned or len.size != 8) return null;
+    const elem = os_type_info(symbols, out, ptr.target) catch return null;
+    if (elem.size == 0) return null;
+    const width = #checked_mul(count, elem.size as u64) orelse return null;
+    _ = #checked_add(address, width - 1) orelse return null;
+    return .{ .address, .element = ptr.target, .ty = elem };
+}
+
 const ArrayInfo = struct { element: TypeInfo, count: u32 };
 
 fn array_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo) ?ArrayInfo {
@@ -831,6 +877,8 @@ pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []c
         ref.element = ti.target;
         ref.count = array.count;
         type_name = fmt.alloc_print(out, $"[{array.count}]{array.element.name}") catch "array";
+    } else if (slice_info(symbols, out, ti, index, bytes) != null) {
+        ref.count = le_u64(bytes[8..]) as u32;
     }
     return .{ .name, .type_name, .is_param = param, .address = addr, .text = format_value(d, symbols, out, ti, index, bytes, 0),
         .ref, .expandable = ti.kind == .aggregate or ref.count != 0 };

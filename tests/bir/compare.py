@@ -171,6 +171,11 @@ def check_memory(compiler, root, release):
         require("error.missing" in propagated, propagated)
         if release:
             continue
+        loop = line("sum += rest[0];")
+        stop = run(compiler, "debug", "--exe", exe, "--batch",
+                   stdin=f"b {loop}\nc\np rest.len\np rest[0]\nc\np rest.len\np rest[0]\ndelete 1\nc\n")
+        require(re.findall(r"rest\.len: \w+ = (\d+)", stop) == ["2", "1"], stop)
+        require(re.findall(r"rest\[0\]: u32 = (\d+)", stop) == ["9", "3"], stop)
         for fragment in ("if (i >= items.len) return error.missing;", "const value = try lookup", "_ = try relay_error"):
             require(line(fragment) in propagated, propagated)
         for count, (message, stmt) in enumerate((

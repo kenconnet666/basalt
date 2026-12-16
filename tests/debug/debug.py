@@ -865,9 +865,18 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=F
         request('evaluate', ok=False, expression='missing', frameId=top['id'])
         assert request('evaluate', expression='total', frameId=top['id'])['result'] == '0'
         string = request('evaluate', expression='name', frameId=top['id'])
-        assert string['variablesReference'] > 0, string
-        fields = request('variables', variablesReference=string['variablesReference'])['variables']
-        assert any(v['name'] == 'len' and v['value'] == '6' for v in fields), fields
+        slice_ref = string['variablesReference']
+        assert slice_ref > 0 and string['namedVariables'] == 2 and string['indexedVariables'] == 6, string
+        fields = request('variables', variablesReference=slice_ref, filter='named')['variables']
+        assert [v['name'] for v in fields] == ['ptr', 'len'] and fields[1]['value'] == '6', fields
+        page = request('variables', variablesReference=slice_ref, filter='indexed', start=4, count=6)['variables']
+        assert [(v['name'], v['value']) for v in page] == [('[4]', '108'), ('[5]', '116')], page
+        both = request('variables', variablesReference=slice_ref, start=1, count=3)['variables']
+        assert [v['name'] for v in both] == ['len', '[0]', '[1]'], both
+        assert not request('variables', variablesReference=slice_ref, filter='indexed', start=6)['variables']
+        assert request('evaluate', expression='name[1] + 1', frameId=top['id'])['result'] == '98'
+        for bad in ('name[6]', 'name[-1]', 'name.ptr[0]'):
+            request('evaluate', ok=False, expression=bad, frameId=top['id'])
         assert request('evaluate', expression='name.len', frameId=top['id'])['result'] == '6'
         assert request('evaluate', expression='(name.len + 0x2) * 3 - 10 / 2')['result'] == '19'
         assert request('evaluate', expression='total % 2 == 0')['result'] == 'true'
@@ -886,6 +895,7 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=F
         assert event('stopped')['reason'] == 'breakpoint'
         assert request('evaluate', expression='b')['result'] == '2'
         request('variables', ok=False, variablesReference=ref)
+        request('variables', ok=False, variablesReference=slice_ref)
         parent = request('stackTrace', threadId=tid, startFrame=1, levels=1)['stackFrames'][0]
         assert parent['line'] == 12
         assert request('evaluate', frameId=parent['id'], expression='total')['result'] == '1'
@@ -1022,4 +1032,5 @@ def main():
     sys.exit(1 if failed else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

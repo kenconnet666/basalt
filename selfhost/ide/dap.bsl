@@ -39,7 +39,7 @@ const Break = struct { verified: bool = false, id: ?u32 = null, line: ?u32 = nul
 const Thread = struct { id: u32, name: []const u8 };
 const Frame = struct { id: u32, name: []const u8, source: ?Source = null, line: u32 = 0, column: u32 = 0, instruction_pointer_reference: []const u8 };
 const Scope = struct { name: []const u8, variables_reference: u32, expensive: bool = false };
-const Variable = struct { name: []const u8, value: []const u8, type_: []const u8, variables_reference: u32 = 0, indexed_variables: ?u32 = null };
+const Variable = struct { name: []const u8, value: []const u8, type_: []const u8, variables_reference: u32 = 0, named_variables: ?u32 = null, indexed_variables: ?u32 = null };
 const Body = struct {
     supports_configuration_done_request: ?bool = null,
     supports_function_breakpoints: ?bool = null,
@@ -54,7 +54,7 @@ const Body = struct {
     scopes: ?[]const Scope = null,
     variables: ?[]const Variable = null,
     variables_reference: ?u32 = null,
-    indexed_variables: ?u32 = null,
+    named_variables: ?u32 = null, indexed_variables: ?u32 = null,
     result: ?[]const u8 = null,
     type_: ?[]const u8 = null,
     category: ?[]const u8 = null,
@@ -291,15 +291,11 @@ const Session = struct {
                 return;
             }
             const parent = self.values.items[index];
-            if ((args.filter == "indexed" and parent.count == 0) or (args.filter == "named" and parent.count != 0)) {
-                self.variables(t, req, &.{});
-                return;
-            }
-            const fields = (if (parent.count == 0) d.children(t, parent) else d.elements(t, parent, args.start, args.count)) catch {
+            const fields = page(t, d, parent, args) catch {
                 w.fail(req, "cannot read fields");
                 return;
             };
-            self.variables(t, req, if (parent.count == 0) named_page(fields, args) else fields);
+            self.variables(t, req, fields);
             return;
         }
         var frame: ?SavedFrame = null;
@@ -327,16 +323,41 @@ const Session = struct {
                 return;
             };
             const indexed = if (v.local) |local| local.ref.count else 0;
-            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .indexed_variables = if (indexed == 0) null else indexed });
+            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .named_variables = if (v.local) |local| named_count(local) else null, .indexed_variables = if (indexed == 0) null else indexed });
             return;
         }
         self.variables(t, req, named_page(locals, args));
+    }
+
+    // 切片同时有 ptr / len 和下标。没有指定过滤器时按具名字段在前的顺序分页。
+    fn page(t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments) ![]const debugger.LocalValue {
+        if (args.filter == "indexed") return d.elements(t, parent, args.start, args.count);
+        if (parent.element != 0) {
+            if (args.filter == "named") return &.{};
+            return d.elements(t, parent, args.start, args.count);
+        }
+        const names = try d.children(t, parent);
+        const head = named_page(names, args);
+        if (args.filter == "named" or parent.count == 0 or (args.count != 0 and head.len == args.count)) return head;
+        const start = args.start -| names.len;
+        const count = if (args.count == 0) #min(parent.count, 4096) as usize else args.count - head.len;
+        const tail = try d.elements(t, parent, start, count);
+        if (head.len == 0) return tail;
+        if (tail.len == 0) return head;
+        const result = mem.alloc(t, debugger.LocalValue, head.len + tail.len).!;
+        for (head, 0..) |v, i| result[i] = v;
+        for (tail, 0..) |v, i| result[head.len + i] = v;
+        return result;
     }
 
     fn named_page(values: []const debugger.LocalValue, args: Arguments) []const debugger.LocalValue {
         if (args.filter == "indexed" or args.start >= values.len) return &.{};
         const rest = values[args.start..];
         return if (args.count == 0) rest else rest[0..#min(rest.len, args.count)];
+    }
+
+    fn named_count(v: debugger.LocalValue) ?u32 {
+        return if (v.ref.count != 0 and v.ref.element == 0) 2 else null;
     }
 
     fn reference(self: *Session, v: debugger.LocalValue) u32 {
@@ -352,7 +373,7 @@ const Session = struct {
     fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
         const vars = mem.alloc(t, Variable, locals.len).!;
         for (locals, 0..) |v, i| {
-            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v), .indexed_variables = if (v.ref.count == 0) null else v.ref.count };
+            vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v), .named_variables = named_count(v), .indexed_variables = if (v.ref.count == 0) null else v.ref.count };
         }
         self.wire.reply(req, .{ .variables = vars });
     }
