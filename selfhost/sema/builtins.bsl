@@ -315,8 +315,10 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         if (is_err(a.ty)) return error_expr(b, s);
         if (name == "error_name") {
             if (a.ty.data == .error_set) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .error_name = a });
-            rep(b, "S002", args[0].span, $"'#error_name' takes a legacy error; use '#tag_name' for an enum");
-            return error_expr(b, s);
+            if (a.ty.error_base == null) {
+                rep(b, "S002", args[0].span, $"'#error_name' takes an error, found {tname(b, a.ty)}");
+                return error_expr(b, s);
+            }
         }
         if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.?, a.span, .{ .tag_of = a });
         if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) {

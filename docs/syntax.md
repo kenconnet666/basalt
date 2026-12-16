@@ -1120,7 +1120,7 @@ fn show(v: null | ReadError | bool | u32) u32 {
 - `if v is T { … }` 依据运行时标签判断。空值可写 `v == null` 或 `v != null`。只对不可变的局部变量和参数缩小类型。单个判断成立时可直接使用该类型的值，提前退出后在剩余路径排除该分支。条件合流后不保留分支里的假设。对可能变化的值用 `switch` 绑定当时的值。
 - `void | ReadError` 中，`return;` 选择 `void`，`return ReadError.bad;` 选择 `ReadError`。空值要单独列出并写 `return null;`。在 `|` 里，错误枚举和普通结构体一样按类型分支。按结果选择的清理操作写在对应的分支。
 - 类型别名展开后各项必须不同。顺序不影响类型，字段相同的两个独立结构体仍然能区分。已定类型的值按该类型装入，整数等字面量不能在多个候选中猜选，例如返回 `u8 | u32` 时写 `return 7 as u8;`。值表达式里的 `a | b` 仍是按位或。
-- 自己定用现有带标签联合表示，普通类型按类型键排序，`null` 放最后且没有载荷。内部标签不作为跨语言 ABI。迁移期间 `T | null` 和 `T | E` 各有独立类型，旧的 `?T`、`E!T` 保留各自表示和控制流，不自动互转。
+- 自己定用现有带标签联合表示，普通类型按类型键排序，`null` 放最后且没有载荷。内部标签不作为跨语言 ABI。迁移期间 `T | null` 和 `T | !E` 各有独立类型，旧的 `?T`、`E!T` 保留各自表示和控制流，不自动互转。
 
 下面的 `forward` 写出每一步决定。若只需要原样交给调用方，函数体可以简化为 `return lookup(ok, count);`。
 
@@ -1149,23 +1149,23 @@ fn forward(ok: bool, count: *u32) u32 | ReadError | null {
 
 ### 9.2 错误枚举和服务边界
 
-错误用普通枚举声明，返回时写完整的成员名。调用方用 `switch` 逐一处理，或用 `if result is ParseError` 判断后显式返回。和其他普通枚举一样，`#tag_name` 读取成员名。
+错误类型用普通 `enum` 声明。在签名或联合别名里写 `!ParseError`，表示这项结果是错误。`return error.empty;` 在当前期望类型中查找唯一声明 `empty` 的已标记枚举。可以直接写 `return ParseError.empty;`。调用方用 `switch` 或 `if (result is !ParseError)` 显式处理。没有自动退出、异常展开或资源释放。
 
 ```zig
 const ParseError = enum { empty, bad_digit, overflow };
 
-fn parse(text: []const u8) u32 | ParseError {
+fn parse(text: []const u8) u32 | !ParseError {
     if text.len == 0 {
-        return ParseError.empty;
+        return error.empty;
     }
     var value: u32 = 0;
     for c in text {
         if c not in ['0'..'9'] {
-            return ParseError.bad_digit;
+            return error.bad_digit;
         }
         const digit: u32 = c - '0';
         if value > (4294967295 - digit) / 10 {
-            return ParseError.overflow;
+            return error.overflow;
         }
         value = value * 10 + digit;
     }
@@ -1175,23 +1175,23 @@ fn parse(text: []const u8) u32 | ParseError {
 fn describe(text: []const u8) []const u8 {
     return switch parse(text) {
         u32 => "ok",
-        ParseError err => #tag_name(err),
+        !ParseError err => #error_name(err),
     };
 }
 ```
 
-[可运行用例](../tests/cases/run/parse_result.bsl) 验证空字符串、非数字、最大值和溢出。旧错误集不能作为普通联合的候选项，迁移时改为 `enum`。不要给枚举类型添加前缀。布尔表达式中的 `!` 仍然表示逻辑非。
+[数字解析](../tests/cases/run/parse_result.bsl) 覆盖空输入、非数字、最大值和溢出。只有普通枚举可以加 `!`，不接受结构体、位标志、旧错误集或重复标记。旧的 `E!T` 仍是迁移中的兼容接口。布尔表达式中的 `!` 仍表示逻辑非。
 
 同一个接口可以返回多种枚举。即使成员同名，完整的枚举名也能说明错误来源。
 
 ```zig
 const FileError = enum(i16) { missing = -7, denied = 42 };
 const NetworkError = enum { timeout, denied };
-const Outcome = u32 | FileError | NetworkError | null;
+const Outcome = u32 | !FileError | !NetworkError | null;
 
 fn open(mode: u32) Outcome {
-    if mode == 0 { return FileError.missing; }
-    if mode == 1 { return NetworkError.timeout; }
+    if mode == 0 { return error.missing; }
+    if mode == 1 { return error.timeout; }
     if mode == 2 { return null; }
     return 42;
 }
@@ -1199,16 +1199,17 @@ fn open(mode: u32) Outcome {
 fn explain(v: Outcome) []const u8 {
     return switch v {
         u32 => "ok",
-        FileError e => #tag_name(e),
-        NetworkError e => #tag_name(e),
+        !FileError e => #error_name(e),
+        !NetworkError e => #error_name(e),
         null => "none",
     };
 }
 ```
 
-- `FileError.denied` 和 `NetworkError.denied` 可以有相同的名字或编号，类型仍能区分。直接写 `return FileError.denied;` 或 `return NetworkError.denied;`。
-- `if result is FileError { return result; }` 将值交给调用方。也可以在这一支中写 `switch result { .missing => 404, .denied => 403 }`，由当前函数决定如何处理。
-- 需要附带详情时，用 `std.core.Failure(Code, Details)`。字段 `code` 的类型就是 `Code`，字段 `details` 的类型就是 `Details`。每种情况需要不同数据时也可以直接使用带标签联合。
+- 同名成员要限定来源，例如 `return FileError.denied;` 或 `return NetworkError.denied;`。补全 `error.` 时只列出无歧义的错误名。未标记的枚举不参与查找。
+- `!E` 和 `E` 的成员、数值和内存布局相同，在联合里是不同分支。`E | !E` 中的 `return E.denied;` 选择普通值，`return error.denied;` 选择错误。用 `#error_name(e)` 读取已标记的枚举成员名。
+- 调用结果含错误分支时，直接忽略或用 `_ =` 丢弃都报 S002。漏掉分支的 `switch` 报 S021。可以显式原样转交整个结果，也可以写 `if (result is !FileError) { return result; }`。
+- 需要附带详情时可以用 `std.core.Failure(!Registration, Details)`。字段 `code` 保留类型实参的标记，`details` 的内容由服务约定。结构体内部的字段不改变外层联合的错误分类。
 - 对外传输时由服务显式映射业务标识。例如注册接口将邮箱冲突映射为 HTTP 409、稳定标识 `account.email-taken` 和公开字段 `email`。客户端对未知标识保留原消息。不要把编译器内部的联合标签、错误编号或调试名称当成协议。可运行的映射示例见 [error_enum.bsl](../tests/cases/run/error_enum.bsl)。
 
 迁移现有接口时先确认哪些结果需要区分。下面的 `AllocError` 是普通枚举，例如 `const AllocError = enum { out_of_memory };`。
@@ -1217,10 +1218,10 @@ fn explain(v: Outcome) []const u8 {
 |---|---|---|
 | `?[]const u8` | `[]const u8 \| null` | 没有结果与长度为零的字节串 |
 | `?List(u32)` | `List(u32) \| null` | 没有列表与存在的列表，后者可能为空 |
-| `mem.Error![]u8` | `[]u8 \| AllocError` | 一段可写的字节或分配错误 |
-| `mem.Error!SomeStruct` | `SomeStruct \| AllocError` | 结构体或分配错误 |
+| `mem.Error![]u8` | `[]u8 \| !AllocError` | 一段可写的字节或分配错误 |
+| `mem.Error!SomeStruct` | `SomeStruct \| !AllocError` | 结构体或分配错误 |
 
-如果没有结果和操作失败都需要区分，可以写 `SomeStruct | AllocError | null`。用完由自己持有的列表时，要对原对象调用 `deinit`。见[按引用处理列表的用例](../tests/bir/payloads.bsl)。
+如果没有结果和操作失败都需要区分，可以写 `SomeStruct | !AllocError | null`。用完由自己持有的列表时，要对原对象调用 `deinit`。见[按引用处理列表的用例](../tests/bir/payloads.bsl)。
 
 ### 9.3 兼容语法 `?T`
 
@@ -1294,7 +1295,7 @@ const bs_slice_const_u8 city = t3.has ? t3.value : BS_STR("未知");
 
 新接口按第 9.2 节使用普通枚举和联合。以下规则适用于标准库和自举源码中还在迁移的旧接口。
 
-旧接口返回 `E!T` 时，`const x = read() catch |err| return err;` 会在失败时返回错误。新接口返回 `T | E` 时，写 `const x = read();` 后显式判断 `if x is E { return x; }`。也可就地处理，或 `return read();` 原样返回整个结果。
+旧接口返回 `E!T` 时，`const x = read() catch |err| return err;` 会在失败时返回错误。新接口返回 `T | !E` 时，写 `const x = read();` 后显式判断 `if (x is !E) { return x; }`。也可就地处理，或 `return read();` 原样返回整个结果。
 
 错误是全程序一张表里的编号（`uint16_t`，0 是没错）；错误不带载荷，要细节写进调用方给的诊断结构体。
 
@@ -1350,7 +1351,9 @@ fn process(mutex: *sync.Mutex) u32 | ReadError {
 
 ### 10.2 错误返回追踪
 
-debug 档里 `catch |err| return err` 往上交错误时记下位置（同 Zig 的 error return trace）。`main` 返回错误、测试报告未处理的错误或者 `.!` 解包失败时打印路径。
+Debug 档记录显式返回的错误来源。新联合的 `return error.missing;` 从该行开始记录，`if (r is !ReadError) { return r; }` 追加当前行。成功、空值和直接转交整个联合不增加记录。追踪只在调试时记录路径，不改变返回值或业务协议。见 [运行时测试](../tests/cases/run/error_trace.bsl)。
+
+旧接口的 `catch |err| return err` 追加转交位置。`main` 返回旧错误、测试报告未处理的旧错误或者 `.!` 解包失败时打印路径。
 
 ```zig
 fn load(a: mem.Allocator, path: []const u8) anyerror!Config {

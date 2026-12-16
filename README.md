@@ -38,7 +38,7 @@ pub fn main() void {
 - **贴近 IR、行为显式**：没有会丢信息的隐式转换，没有隐藏的分配和异常；整数溢出 debug 档就停在那一行、release 档当成不会发生。
 - **性能**：直接生成 LLVM IR，默认目标 x86-64-v3（AVX2）。`#Vector` / `#Matrix` 上的运算符原样就是 SIMD 运算；`@target` 多版本按这台机器的 CPU 特性自动挑；
   `@layout(.std430)` 的结构体和 GPU 缓冲的布局一致。无栈协程由编译器生成状态机。
-- **错误处理**用普通枚举和 `T | ParseError` 表达结果。写 `return ParseError.empty;`，调用方用 `switch` 或 `if result is ParseError` 显式处理。旧接口的 `E!T` 用 `catch` 显式处理。资源优先使用普通回调配对，也可以手动释放。
+- **错误处理**用普通 `enum` 声明，返回类型写 `T | !ParseError`。`return error.empty;` 由签名确定来源，调用方用 `switch` 或 `if (result is !ParseError)` 显式处理。旧接口 `E!T` 保留迁移期支持。资源优先用普通回调配对，也可以手动释放。
 - **回调**统一写成 `|n| => n.xx` 或 `|n| => { … }`，无参数用 `|| => …`。循环仍写 `for (items) |n| { … }`。
 - **编译期**：编译期求值、类型函数、`#Struct` 这类反射、泛型和 `where` 约束。
 - **接口**：同一个接口既能静态分派也能当接口值动态分派；`@derive(.eq, .hash, .format)`、运算符重载。

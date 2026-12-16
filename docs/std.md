@@ -567,7 +567,7 @@ async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
 | 线程之间共享数据 | `std.thread.sync`（第 2.2.7 节）、`std.core.atomic` |
 | 协程之间共享数据、限制并发数 | `Io` 的 `Queue`、`Mutex`、`Semaphore` |
 
-业务错误可用 `std.core.Failure(Code, Details)` 附上数据。`code` 是普通枚举 `Code`，`details` 是 `Details`，不分配内存。`name()` 返回枚举成员名。服务协议应自行提供稳定的错误标识，示例见 [语法手册第 9.2 节](syntax.md#92-错误枚举和服务边界)。
+业务错误可用 `std.core.Failure(Code, Details)` 附上数据。例如传入 `!Registration` 时，`code` 保留错误标记，`details` 是 `Details`，不分配内存。`name()` 返回枚举成员名。服务协议应自行提供稳定的错误标识，示例见 [语法手册第 9.2 节](syntax.md#92-错误枚举和服务边界)。
 
 ## 4. SIMD
 

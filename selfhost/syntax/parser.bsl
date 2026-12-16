@@ -1097,10 +1097,10 @@ const Parser = struct {
                 const elem = self.type_expr();
                 return self.make(self.since(start), .{ .optional_type = elem });
             },
-            .bang => {
-                self.error_at(self.cur_span(), "remove the '!' before the enum type and return 'EnumName.member'");
+            .bang => { // !E：错误枚举，类型检查时验证 E
                 _ = self.advance();
-                return self.type_expr();
+                const elem = self.type_expr();
+                return self.make(self.since(start), .{ .error_enum_type = elem });
             },
             .kw_fn => return self.fn_type(false), // fn (A) R：只在 *fn 里
             .l_bracket => {

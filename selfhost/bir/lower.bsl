@@ -217,6 +217,7 @@ const Builder = struct {
                 .bool_to_int => return self.emit_op(x, .{ .bool_to_int = self.expr(c.value) catch |cause| return cause }),
                 .int_to_enum => return self.emit_op(x, if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast),
                 .int_resize => return self.emit_op(x, if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast),
+                .reinterpret => return self.emit_op(x, if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) .{ .enum_view = self.expr(c.value) catch |cause| return cause } else return error.cast),
                 .array_ptr_to_slice => return self.emit_op(x, .{ .array_view = self.expr(c.value) catch |cause| return cause }),
                 .slice_ptr => return self.emit_op(x, .{ .ptr = self.expr(c.value) catch |cause| return cause }),
                 .slice_to_const => {

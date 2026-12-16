@@ -875,14 +875,28 @@ fn c_plain(t0: *Type) bool {
     return t.is_int() and (t.data.int.bits == 32 or t.data.int.bits == 64);
 }
 
-// 返回错误时先记一处追踪。error.x 从头记录，转交错误时接着记。
-pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
-    check_escape(b, v, span, null);
+// 仅为已知的错误出口记位置。直接转交整个联合时沿用下层的记录，不检查标签，也不重复求值。
+fn trace_origin(v: *hir.Expr) ?bool {
     if (v.data == .err_wrap_err) {
         var code = v.data.err_wrap_err;
         while (code.data == .cast) code = code.data.cast.value;
+        return code.data == .error_const;
+    }
+    var code = v;
+    if (v.data == .union_init and v.ty.data == .union_ and v.ty.data.union_.choice) {
+        code = v.data.union_init.payload orelse return null;
+    }
+    if (code.ty.error_base == null) return null;
+    if (code.data == .int) return true;
+    if (code.data == .local or code.data == .payload) return false;
+    return null;
+}
+
+pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
+    check_escape(b, v, span, null);
+    if (trace_origin(v)) |begin| {
         const blk = new_block(b, span);
-        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = code.data == .error_const })).!;
+        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = begin })).!;
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = v } })).!;
         return st(b, span, .{ .block = blk });
     }
@@ -890,6 +904,10 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
 }
 
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
+    if (e.ty.has_error_branch()) {
+        rep(b, "S002", span, $"the error result of {tname(b, e.ty)} is ignored; use 'switch', 'if ... is ...' or 'return'");
+        return st(b, span, .{ .expr = e });
+    }
     switch (e.ty.data) {
         .error_union => rep(b, "S002", span, $"the error of this call is ignored: handle it with 'catch' or 'if ... else |err|'"),
         .void_, .noreturn, .error_ => {},
@@ -1025,7 +1043,9 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (ct_var_of(b, a.lhs)) |cv| return comptime_assign(b, n, a, cv);
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
         var e = check(b, a.rhs, null);
-        if (e.ty.data == .error_union) {
+        if (e.ty.has_error_branch()) {
+            rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error branch or return the result");
+        } else if (e.ty.data == .error_union) {
             rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'catch' or 'if ... else |err|'");
         }
         if (resource_type(e.ty) and copied_from(e) == null) {

@@ -1,6 +1,7 @@
-// 直接走运行时 ABI。和编译器插入的追踪分开测，确保跨线程、环回和长路径不丢字节。
+// 核对运行时 ABI 和编译器插入的追踪，确保跨线程、环回和长路径不丢字节。
 // #release
 // #output: trace ok
+import builtin;
 import std.core.mem;
 import std.io;
 import std.thread;
@@ -27,6 +28,23 @@ fn sink(ctx: ?*anyopaque, fd: i32, data: [*]const u8, len: usize) void {
 fn worker() void {
     bs_err_trace(false, "worker.bsl", 17, "worker");
     _ = bs_report_error(42, null);
+}
+
+const ReadError = enum { missing };
+const ReadResult = u32 | bool | !ReadError | null;
+
+@inline(.never)
+fn read_item(mode: u32) ReadResult {
+    if (mode == 0) return null;
+    if (mode == 1) return true;
+    return error.missing;
+}
+
+@inline(.never)
+fn forward_item(mode: u32) ReadResult {
+    const result = read_item(mode);
+    if (result is !ReadError) return result;
+    return result;
 }
 
 pub fn main() anyerror!void {
@@ -64,5 +82,18 @@ pub fn main() anyerror!void {
     _ = bs_report_error(1, &names);
     io.redirect_output(null, null);
     if (reenter or buf[0..used] != "error.missing\n  one.bsl:1  first\n  two.bsl:2  second\n") #panic("recursive error sink");
+    used = 0;
+    io.redirect_output(sink, null);
+    bs_err_trace(true, "previous.bsl", 1, "previous");
+    if (!(forward_item(2) is !ReadError)) #panic("missing error");
+    if (forward_item(0) != null or !(forward_item(1) is bool)) #panic("unexpected error");
+    _ = bs_report_error(1, &names);
+    io.redirect_output(null, null);
+    const log = buf[0..used];
+    if (builtin.mode == .debug) {
+        const origin = log.index_of("  read_item\n") orelse #panic("missing origin");
+        const caller = log.index_of("  forward_item\n") orelse #panic("missing caller");
+        if (caller <= origin or log.index_of("previous.bsl") != null) #panic("wrong trace");
+    } else if (log.index_of("read_item") != null or log.index_of("forward_item") != null) #panic("release trace");
     io.println("trace ok");
 }

@@ -58,7 +58,7 @@ file.close();
 ```
 
 - `orelse return null` 写出退出点和返回值。需要退出无返回值的函数就写 `orelse return;`。需要后备值就写 `orelse value`，右侧只在空值时执行。
-- 旧错误联合 `E!?T` 可分两步处理，先写 `const maybe = lookup() catch |err| return err;`，再写 `const item = maybe orelse return null;`。新接口用 `T | E | null` 和普通分支。
+- 旧错误联合 `E!?T` 可分两步处理，先写 `const maybe = lookup() catch |err| return err;`，再写 `const item = maybe orelse return null;`。新接口用 `T | !E | null` 和普通分支。`E` 是普通枚举，`return error.name` 按签名选择已标记的枚举成员。
 - `if (node == null) node = find();` 保留条件、调用和写入位置。复杂的可写位置需要只求值一次时，先显式绑定地址。维持现有 `.?` 和 `.!` 的失败行为，不把它们改为提前返回。
 
 ### 条件和分类

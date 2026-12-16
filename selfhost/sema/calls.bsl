@@ -455,7 +455,7 @@ pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void
         .ptr_type => |p| infer_vars(p.elem, out, a),
         .slice_type => |s| infer_vars(s.elem, out, a),
         .array_type => |x| infer_vars(x.elem, out, a),
-        .optional_type => |e| infer_vars(e, out, a),
+        .optional_type, .error_enum_type => |e| infer_vars(e, out, a),
         .error_union_type => |u| infer_vars(u.payload, out, a),
         .call => |c| {
             for (c.args) |x| infer_vars(x, out, a);
@@ -498,6 +498,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
         .array_type => |x| {
             if (t.data == .array) infer(b, x.elem, t.data.array.elem, env, vars);
         },
+        .error_enum_type => |e| if (t.error_base) |base| infer(b, e, base, env, vars),
         .optional_type => |e| infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
         .fn_type => |ft| { // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置
             if (t.data != .closure) return;

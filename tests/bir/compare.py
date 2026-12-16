@@ -199,7 +199,7 @@ def check_aggregates(compiler, root, release):
             if bir:
                 found = set(re.findall(rf"^bir fn {source.stem}\.(\w+)(?:\(| )", log, re.M))
                 if source.stem == "error_enum":
-                    require(" = enum_name " in log, "ordinary enum names")
+                    require(" = enum_view " in log and " = enum_name " in log, "enum error operations")
                 require(found == functions, f"{mode}: {source.name} missing {functions - found}, extra {found - functions}")
                 for token in (" = variant ", " = record(", " = field %", " = tag %", " = project %"):
                     require(token in log, token)
@@ -216,6 +216,19 @@ def check_aggregates(compiler, root, release):
             for token in ("local active:", "a = 6", "b = 4", "exited with code 0"):
                 require(token in stop, stop)
         print(f"BIR {mode}: {len(functions)} {source.stem} functions, tags, payloads and returns agree")
+
+
+def check_error_trace(compiler, root, release):
+    source = SOURCE.parents[1] / "cases/run/error_trace.bsl"
+    mode = "release" if release else "debug"
+    exe = root / (f"error-trace-{mode}" + (".exe" if os.name == "nt" else ""))
+    opts = ["--release"] if release else []
+    log = run(compiler, "build", source, *opts, "--bir", f"--out-dir={root / 'bir'}",
+              f"--cache-dir={root / 'cache'}", "-o", exe)
+    for name in ("read_item", "forward_item"):
+        require(f"bir fn error_trace.{name} ->" in log, name)
+    require(run(exe) == "trace ok\n", "error trace")
+    print(f"BIR {mode}: marked error origin, forwarding and successful branches agree")
 
 
 def check_flow(compiler, root, release):
@@ -651,6 +664,7 @@ if __name__ == "__main__":
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
             check_aggregates(sys.argv[1], Path(tmp), optimized)
+            check_error_trace(sys.argv[1], Path(tmp), optimized)
             check_flow(sys.argv[1], Path(tmp), optimized)
             check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)

@@ -4,7 +4,7 @@ import std.core.mem;
 
 const Pair = struct { a: i32, b: i32 };
 const Failure = enum { missing };
-const Result = Pair | Failure | null;
+const Result = Pair | !Failure | null;
 const Kind = enum(i16) { empty = -9, point = 23, text = 108 };
 const Value = union(Kind) { text: []const u8, point: Pair, empty };
 
@@ -14,7 +14,7 @@ fn make(n: i32) Result {
         return null;
     }
     if n < 0 {
-        return Failure.missing;
+        return error.missing;
     }
     return Pair{ .a = n, .b = n + 1 };
 }
@@ -22,7 +22,7 @@ fn make(n: i32) Result {
 @inline(.never)
 fn decode(r: Result) i32 {
     return switch r {
-        Failure e => if (e == Failure.missing) -1 else -2,
+        !Failure e => if (e == error.missing) -1 else -2,
         null => 0,
         Pair p => p.a + p.b,
     };

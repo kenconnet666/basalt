@@ -590,6 +590,29 @@ pub fn probe_module(c: *Checker, m: *Symbol, types_only: bool) void {
     probe_table(c, mc, &mc.syms, true, false);
 }
 
+// error. 只补能原样提交的成员。多个错误枚举中的同名成员须用枚举名限定。
+pub fn probe_errors(c: *Checker, result: *Type) void {
+    const p = c.w.opts.probe.?;
+    p.hit = true;
+    p.member = true;
+    if (result.error_base != null) {
+        probe_error_members(c, result, result);
+        return;
+    }
+    for (result.data.union_.variants.items) |variant| {
+        if (variant.payload.error_base != null) probe_error_members(c, result, variant.payload);
+    }
+}
+
+fn probe_error_members(c: *Checker, result: *Type, t: *Type) void {
+    const unit = info_unit(t);
+    const detail = tname(c, t);
+    for (t.data.enum_.members.items) |m| {
+        const unique = result.error_member(m.name);
+        if (unique == .found and unique.found == t) probe_add(c, m.name, .enum_member, detail, c.at_unit(unit, m.span));
+    }
+}
+
 // x.探针（on_type 为假：值的字段、变体、方法）、T.探针 / .探针（on_type：枚举的成员、没有载荷的变体、类型里的常量、所有方法）
 pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     const p = c.w.opts.probe.?;

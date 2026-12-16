@@ -7,15 +7,15 @@ import std.core.{Failure};
 const Status = enum { ready, stopped };
 const FileError = enum(i16) { missing = -7, denied = 42 };
 const NetworkError = enum { timeout, denied };
-const Outcome = u32 | FileError | NetworkError | null;
+const Outcome = u32 | !FileError | !NetworkError | null;
 
 fn legacy() anyerror!Status {
     return .ready;
 }
 
 fn open(mode: u32) Outcome {
-    if mode == 0 { return FileError.missing; }
-    if mode == 1 { return NetworkError.timeout; }
+    if mode == 0 { return error.missing; }
+    if mode == 1 { return error.timeout; }
     if mode == 2 { return null; }
     return 42;
 }
@@ -23,8 +23,8 @@ fn open(mode: u32) Outcome {
 fn explain(v: Outcome) []const u8 {
     return switch v {
         u32 => "ok",
-        FileError e => #tag_name(e),
-        NetworkError e => #tag_name(e),
+        !FileError e => #error_name(e),
+        !NetworkError e => #error_name(e),
         null => "none",
     };
 }
@@ -33,40 +33,54 @@ fn qualified(remote: bool) Outcome {
     if remote {
         return NetworkError.denied;
     }
-    return FileError.denied;
+    return error.denied as !FileError;
 }
 
 fn kind(r: Outcome) u32 {
-    if r is FileError {
+    if r is !FileError {
         return switch r {
-            .denied => 403,
-            .missing => 404,
+            error.denied => 403,
+            error.missing => 404,
         };
     }
-    if r is NetworkError {
+    if r is !NetworkError {
         return 503;
     }
     return 200;
 }
 
-// 错误就是枚举值，经过普通函数和泛型后类型不变。
-fn describe(code: $E) []const u8 {
-    return #tag_name(code);
+fn mark(code: FileError) !FileError {
+    return code;
+}
+
+fn unmark(code: !FileError) FileError {
+    return code as FileError;
+}
+
+fn dual(bad: bool) FileError | !FileError {
+    if bad {
+        return error.denied;
+    }
+    return FileError.denied;
+}
+
+fn describe(code: !$E) []const u8 {
+    return #error_name(code);
 }
 
 const Registration = enum { email_taken, unavailable };
 const Details = struct { field: []const u8 };
-const Problem = Failure(Registration, Details);
+const Problem = Failure(!Registration, Details);
 
 fn register() u32 | Problem {
-    return Problem{ .code = Registration.email_taken, .details = .{ .field = "email" } };
+    return Problem{ .code = error.email_taken, .details = .{ .field = "email" } };
 }
 
 // 对外的标识独立于枚举顺序和源码中的成员拼写。未知标识保留在原消息中。
-fn wire_id(e: Registration) []const u8 {
+fn wire_id(e: !Registration) []const u8 {
     return switch e {
-        .email_taken => "account.email-taken",
-        .unavailable => "account.unavailable",
+        error.email_taken => "account.email-taken",
+        error.unavailable => "account.unavailable",
     };
 }
 
@@ -74,18 +88,18 @@ const Message = struct { status: u16, id: []const u8, field: []const u8 };
 
 fn to_message(problem: Problem) Message {
     const status: u16 = switch problem.code {
-        .email_taken => 409,
-        .unavailable => 503,
+        error.email_taken => 409,
+        error.unavailable => 503,
     };
     return .{ .status, .id = wire_id(problem.code), .field = problem.details.field };
 }
 
-fn parse_id(id: []const u8) Registration | null {
+fn parse_id(id: []const u8) !Registration | null {
     if id == "account.email-taken" {
-        return Registration.email_taken;
+        return error.email_taken;
     }
     if id == "account.unavailable" {
-        return Registration.unavailable;
+        return error.unavailable;
     }
     return null;
 }
@@ -94,9 +108,18 @@ pub fn main() anyerror!void {
     if kind(open(0)) != 404 or kind(qualified(false)) != 403 or kind(qualified(true)) != 503 {
         return error.mapping;
     }
-    const code = FileError.missing;
-    if describe(code) != "missing" or code as i16 != -7 or #type_name(#TypeOf(code)) != "FileError" {
+    if dual(true) is FileError {
+        return error.error_tag;
+    }
+    if dual(false) is !FileError {
+        return error.value_tag;
+    }
+    const error_code: !FileError = error.missing;
+    if #size_of(!FileError) != #size_of(FileError) or describe(error_code) != "missing" or error_code as i16 != -7 {
         return error.identity;
+    }
+    if unmark(mark(.denied)) != FileError.denied or #type_name(!FileError) != "!FileError" {
+        return error.typed;
     }
     const result = register();
     if result is Problem {
@@ -108,7 +131,7 @@ pub fn main() anyerror!void {
         if parsed == null {
             return error.absent;
         }
-        if parsed != Registration.email_taken or result.details.field != "email" or result.name() != "email_taken" {
+        if parsed != error.email_taken or result.details.field != "email" or result.name() != "email_taken" {
             return error.roundtrip;
         }
     } else {

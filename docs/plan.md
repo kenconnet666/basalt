@@ -25,7 +25,7 @@
 | 第一批 ✅ | 竖着打通：词法 + 语法 + 检查的子集 → IR + 调试信息 → 进程内出目标文件 → lld → 跑；用例和调试信息测试、两个平台的 CI（compiler.md 第 7 节）。2026-12-10 做完：做完的标准都过了，两个平台的 `ci.ps1` 全过 |
 | 第二批 ✅ | 错误和可选（当时的 `scope` 第十四批去掉了）、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc` 和依赖、`basalt test`、警告。常驻进程挪到第九批（自己定的，见常驻进程那行）。2026-12-10 做完 |
 | 第三批 ✅ | 泛型（`linkonce_odr`）、接口（关联类型）、运算符重载（含左边是标量、复合赋值、多下标、切片）、`@derive`（含 `.deinit`）、元组、位标志、`packed struct`。2026-12-10 做完（另外做了：属性、`@delegate`、`distinct`、解构和声明字面量这些语法糖、`#hash`）；容器和哈希挪到第四批和 std 一起（自己定的：它们是 std 里用 basalt 写的模块，要 std 先接成真的包、分配器接口和测试分配器；它们要的语言特性这批都做了） |
-| 普通枚举作为返回值 ✅ | 用户决定移除枚举前缀 `!` 和按返回类型猜测 `error.xx` 的规则。统一写 `u32 \| ParseError`、`return ParseError.empty`，使用 `switch` 或 `if result is ParseError`。删除专用类型身份和 BIR 转换。旧的 `E!T` 仅在迁移中的接口保留。见[数字解析](../tests/cases/run/parse_result.bsl)和[服务错误映射](../tests/cases/run/error_enum.bsl)。 |
+| 错误枚举 ✅ | 用户确定普通 `enum` 在签名中以 `!E` 标记错误分支。允许 `A \| B \| !E \| null`，`return error.name` 只匹配唯一的标记成员，歧义时显式限定。编译器检查丢弃结果和遗漏分支，LSP 补全无歧义错误名，Debug 记录显式错误来源和转交位置。参见[解析](../tests/cases/run/parse_result.bsl)、[服务映射](../tests/cases/run/error_enum.bsl)和[错误路径](../tests/cases/run/error_trace.bsl)。 |
 | 第四批 ✅ | lambda、编译期和类型函数（含从值推类型）、插值字符串、查询写法（含 `into` 聚合、方法链）；std 接成真的包（io / fmt / mem / collections / hash / testing，容器和哈希从第三批挪来）、`@derive(.format)`。2026-12-10 做完；查询当值挪到第七批和生成器一起（自己定的：展开的循环要包成 `co.Gen(T)`） |
 | 第五批 ✅ | C 的调用约定、读 C 头文件（clang 进程内）、导出给 C（生成 C 头文件）、编包里的 C / C++ 源文件、自己写的 `text` / `json` / `regex`；做完开始 L7（挑引擎的一个小模块移植）。2026-12-10 做完；钩子挪到第六批（接的是任务池、分配器、锁）、Tracy 挪到第八批和性能分析、调试一起（自己定的） |
 | 第六批 ✅ | 线程、锁、原子、任务（自己写的工作窃取调度）、通用分配器 `heap.Gpa`（自己写）、`#Vector` / `#Matrix`、阻塞版 `Io` 的文件、钩子（`basalt_std.h` / `.hpp`，从第五批挪来）、字段的 `@align`、`#tail` / `#prefetch`。2026-12-10 做完；没做的写在各行的备注里（更多的锁和无锁结构、lockdep、任务的优先级、Gpa 把页还给系统、masked / gather、网络和进程跟第七批的事件版 `Io`） |

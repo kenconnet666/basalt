@@ -364,6 +364,10 @@ const Check = struct {
             .bool_to_int => |src| if (!ir.integer(v.ty) or (self.use(src, at) catch |cause| return cause).data != .bool_) return error.type,
             .bit_cast => |src| if (!ir.bit_castable(self.use(src, at) catch |cause| return cause, v.ty)) return error.type,
             .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(self.use(c.value, at) catch |cause| return cause)) return error.type,
+            .enum_view => |id0| {
+                const from = self.use(id0, at) catch |cause| return cause;
+                if (!ir.enumeration(v.ty) or !ir.enumeration(from) or (from.error_base != v.ty and v.ty.error_base != from)) return error.type;
+            },
             .enum_name => |id0| {
                 if (!is_string(v.ty) or !v.ty.data.slice.is_const or !ir.enumeration(self.use(id0, at) catch |cause| return cause)) return error.type;
             },
@@ -464,7 +468,7 @@ const Check = struct {
                 if (base.data != .union_ or p.index >= base.data.union_.variants.items.len) return error.variant;
                 if (v.ty.data == .void_ or base.data.union_.variants.items[p.index].payload != v.ty) return error.type;
             },
-            .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
+            .trace => if (v.ty.data != .void_ or (self.f.ret.data != .error_union and !self.f.ret.has_error_branch())) return error.type,
             .expect => |hint| if (v.ty.data != .bool_ or (self.use(hint.cond, at) catch |cause| return cause) != v.ty) return error.type,
             .unary => |u| {
                 const ty = self.use(u.operand, at) catch |cause| return cause;
