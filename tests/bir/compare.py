@@ -452,6 +452,59 @@ def check_arithmetic(compiler, root, release):
     print(f"BIR {mode}: {len(expected)} arithmetic functions and boundary checks agree")
 
 
+def check_atomic_ir(ir):
+    for pattern in (r"load atomic volatile i32, ptr .* seq_cst, align 4",
+                    r"store atomic volatile i32 .* release, align 4",
+                    r"atomicrmw volatile xor ptr .* acquire, align 4",
+                    r"cmpxchg volatile ptr .* seq_cst monotonic, align 4",
+                    r"cmpxchg weak ptr .* release monotonic, align 4",
+                    r"atomicrmw min ptr ", r"atomicrmw umax ptr ", r"atomicrmw fsub ptr ",
+                    r"fence seq_cst"):
+        require(re.search(pattern, ir), pattern)
+    # 按模块目标验证提示指令。苹果和其他系统的 ARM64 三元组使用不同拼写。
+    triple = re.search(r'^target triple = "([^-]+)-', ir, re.M)
+    require(triple, "missing target triple")
+    arch = triple[1]
+    if arch in ("x86_64", "i686"):
+        hint = "llvm.x86.sse2.pause()"
+    elif arch in ("aarch64", "arm64"):
+        hint = "llvm.aarch64.isb(i32 15)"
+    elif arch.startswith(("armv", "thumbv")):
+        hint = "llvm.arm.hint(i32 1)"
+    else:
+        hint = None
+    calls = re.findall(r"call void @(llvm\.(?:x86\.sse2\.pause|aarch64\.isb|arm\.hint)\([^)]*\))", ir)
+    require(calls == ([hint] if hint else []), (arch, calls))
+
+
+def check_pointer_ir(ir):
+    # 只读默认地址空间 p 或 p0。p270 等特殊地址空间不能决定 usize 的宽度。
+    layout = re.search(r'^target datalayout = "([^"]+)"', ir, re.M)
+    require(layout, "missing target layout")
+    default = re.search(r"(?:^|-)p0?:(\d+):", layout[1])
+    width = int(default[1]) if default else 64
+    require(re.search(rf"ptrtoint ptr \S+ to i{width}\b", ir), f"pointer to i{width}")
+    require(f"inttoptr i{width} " in ir, f"i{width} to pointer")
+    require("load volatile i32" in ir, "volatile read")
+    require(ir.count("getelementptr %pointers.Pair, ptr") >= 4, "pointer offsets must use the element layout")
+
+
+def check_target_ir(compiler, root):
+    # 只编目标文件，不要求安装目标操作系统或模拟器。覆盖不同的自旋提示和地址宽度。
+    for target in ("aarch64-macos", "armv7-linux", "i686-linux", "riscv64-linux"):
+        for unit, validate in (("atomics", check_atomic_ir), ("pointers", check_pointer_ir)):
+            out = root / target / unit
+            log = run(compiler, "build", SOURCE.with_name(f"{unit}.bsl"), "--bir", "--emit-llvm",
+                      f"--target={target}", f"--out-dir={out}", f"--objects={out / 'objects'}",
+                      f"--cache-dir={root / 'cache'}")
+            entry = "weak_increment" if unit == "atomics" else "round_trip"
+            require(f"bir fn {unit}.{entry} ->" in log, f"{target}: missing {entry}")
+            files = list((out / "obj").glob(f"*/{unit}.ll"))
+            require(len(files) == 1, (target, unit, files))
+            validate(files[0].read_text(encoding="utf-8"))
+    print("BIR cross targets: atomic hints and pointer widths agree")
+
+
 def check_atomics(compiler, root, release):
     source = SOURCE.with_name("atomics.bsl")
     expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
@@ -470,14 +523,7 @@ def check_atomics(compiler, root, release):
                 require(op in log, op)
         if not release:
             ir = (out / "obj" / mode / "atomics.ll").read_text(encoding="utf-8")
-            for pattern in (r"load atomic volatile i32, ptr .* seq_cst, align 4",
-                            r"store atomic volatile i32 .* release, align 4",
-                            r"atomicrmw volatile xor ptr .* acquire, align 4",
-                            r"cmpxchg volatile ptr .* seq_cst monotonic, align 4",
-                            r"cmpxchg weak ptr .* release monotonic, align 4",
-                            r"atomicrmw min ptr ", r"atomicrmw umax ptr ", r"atomicrmw fsub ptr ",
-                            r"fence seq_cst", r"llvm.x86.sse2.pause"):
-                require(re.search(pattern, ir), pattern)
+            check_atomic_ir(ir)
         value = run(exe)
         require(value == "atomics ok\n", value)
     print(f"BIR {mode}: {len(expected)} atomic functions, ordering, volatile access and threaded updates agree")
@@ -501,9 +547,7 @@ def check_pointers(compiler, root, release):
                 require(token in log, token)
         if not release:
             ir = (out / "obj" / mode / "pointers.ll").read_text(encoding="utf-8")
-            for op in ("ptrtoint ptr ", "inttoptr i64 ", "load volatile i32"):
-                require(op in ir, op)
-            require(ir.count("getelementptr %pointers.Pair, ptr") >= 4, "pointer offsets must use the element layout")
+            check_pointer_ir(ir)
         require(run(exe) == "pointers ok\n", mode)
     print(f"BIR {mode}: {len(expected)} pointer functions, volatile reads, offsets and closure release agree")
 
@@ -792,6 +836,7 @@ if __name__ == "__main__":
         debug = check(sys.argv[1], Path(tmp), False)
         release = check(sys.argv[1], Path(tmp), True)
         require(debug == release, "BIR changed with optimization level")
+        check_target_ir(sys.argv[1], Path(tmp) / "cross")
         for optimized in (False, True):
             check_aggregates(sys.argv[1], Path(tmp), optimized)
             check_error_trace(sys.argv[1], Path(tmp), optimized)
