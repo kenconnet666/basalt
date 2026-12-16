@@ -506,8 +506,13 @@ fn any(p: *Parser) Error!Value {
         if (ch == '.' or ch == 'e' or ch == 'E') integral = false;
     }
     if (integral) {
-        if (fmt.parse_int(i64, tok, 10)) |n| return .{ .integer = n } else |_| {}
+        const n = fmt.parse_int(i64, tok, 10) catch return float_value(p, tok);
+        return Value{ .integer = n };
     }
+    return float_value(p, tok);
+}
+
+fn float_value(p: *Parser, tok: []const u8) Error!Value {
     return .{ .float = fmt.parse_f64(tok) catch return p.fail(error.invalid_number) };
 }
 

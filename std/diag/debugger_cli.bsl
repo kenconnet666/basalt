@@ -74,15 +74,7 @@ pub const Cli = struct {
             const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
             if (self.d.set_condition(id, rest(arg, p))) |_| self.putf("ok") else |_| self.putf("error: no such breakpoint or bad condition (write: cond ID name >= 5)");
         } else if (cmd == "ignore") {
-            var p: usize = 0;
-            const id = fmt.parse_int(u32, next_word(arg, &p), 10) catch 0;
-            const n = fmt.parse_int(u32, rest(arg, p), 10) catch null;
-            if (n == null or self.d.break_addr(id) == null) {
-                self.putf("error: ignore ID COUNT requires an existing breakpoint and a non-negative count");
-            } else {
-                self.d.set_ignore(id, n.?);
-                self.putf("ok");
-            }
+            self.cmd_ignore(arg);
         } else if (cmd == "delete" or cmd == "d") {
             const id = fmt.parse_int(u32, arg, 10) catch 0;
             const before = self.d.bps.items.len + self.d.watches.items.len;
@@ -138,6 +130,19 @@ pub const Cli = struct {
         const outcome: DebugError!Result = .{ .text = self.out.items };
         arena.deinit();
         return outcome;
+    }
+
+    fn cmd_ignore(self: *Cli, arg: []const u8) void {
+        const usage = "error: ignore ID COUNT requires an existing breakpoint and a non-negative count";
+        var pos: usize = 0;
+        const id = fmt.parse_int(u32, next_word(arg, &pos), 10) catch { self.putf(usage); return; };
+        const count = fmt.parse_int(u32, rest(arg, pos), 10) catch { self.putf(usage); return; };
+        if (self.d.break_addr(id) == null) {
+            self.putf(usage);
+            return;
+        }
+        self.d.set_ignore(id, count);
+        self.putf("ok");
     }
 
     fn cmd_break(self: *Cli, t: mem.Allocator, arg: []const u8) void {

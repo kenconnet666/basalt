@@ -64,11 +64,11 @@ test "buf_print and alloc_print" {
 }
 
 test "parse_int" {
-    #expect((fmt.parse_int(i32, "-123", 10) catch |err| return err) == -123) catch |err| return err;
-    #expect((fmt.parse_int(u8, "255", 10) catch |err| return err) == 255) catch |err| return err;
-    #expect((fmt.parse_int(i8, "-128", 10) catch |err| return err) == -128) catch |err| return err;
-    #expect((fmt.parse_int(u32, "ff", 16) catch |err| return err) == 255) catch |err| return err;
-    #expect((fmt.parse_int(u64, "1_000_000", 10) catch |err| return err) == 1000000) catch |err| return err;
+    #expect((fmt.parse_int(i32, "-123", 10) catch return error.invalid_number) == -123) catch |err| return err;
+    #expect((fmt.parse_int(u8, "255", 10) catch return error.invalid_number) == 255) catch |err| return err;
+    #expect((fmt.parse_int(i8, "-128", 10) catch return error.invalid_number) == -128) catch |err| return err;
+    #expect((fmt.parse_int(u32, "ff", 16) catch return error.invalid_number) == 255) catch |err| return err;
+    #expect((fmt.parse_int(u64, "1_000_000", 10) catch return error.invalid_number) == 1000000) catch |err| return err;
     #expect_error(error.overflow, fmt.parse_int(u8, "256", 10)) catch |err| return err;
     #expect_error(error.overflow, fmt.parse_int(i8, "128", 10)) catch |err| return err;
     #expect_error(error.invalid_number, fmt.parse_int(u32, "-5", 10)) catch |err| return err;
@@ -76,17 +76,17 @@ test "parse_int" {
     #expect_error(error.invalid_number, fmt.parse_int(i32, "1__0", 10)) catch |err| return err;
     #expect_error(error.invalid_number, fmt.parse_int(i32, "", 10)) catch |err| return err;
     // base 0：按前缀
-    #expect((fmt.parse_int(i32, "0x1F", 0) catch |err| return err) == 31 and (fmt.parse_int(i32, "-0b101", 0) catch |err| return err) == -5 and (fmt.parse_int(u16, "0o17", 0) catch |err| return err) == 15) catch |err| return err;
-    #expect((fmt.parse_int(i128, "1_000", 0) catch |err| return err) == 1000 and (fmt.parse_int(u8, "0", 0) catch |err| return err) == 0 and (fmt.parse_int(u8, "07", 0) catch |err| return err) == 7) catch |err| return err;
+    #expect((fmt.parse_int(i32, "0x1F", 0) catch return error.invalid_number) == 31 and (fmt.parse_int(i32, "-0b101", 0) catch return error.invalid_number) == -5 and (fmt.parse_int(u16, "0o17", 0) catch return error.invalid_number) == 15) catch |err| return err;
+    #expect((fmt.parse_int(i128, "1_000", 0) catch return error.invalid_number) == 1000 and (fmt.parse_int(u8, "0", 0) catch return error.invalid_number) == 0 and (fmt.parse_int(u8, "07", 0) catch return error.invalid_number) == 7) catch |err| return err;
     #expect_error(error.invalid_number, fmt.parse_int(i32, "0x", 0)) catch |err| return err;
     #expect_error(error.invalid_number, fmt.parse_int(i32, "0b2", 0)) catch |err| return err;
 }
 
 test "parse_f64" {
-    #expect((fmt.parse_f64("3.25") catch |err| return err) == 3.25) catch |err| return err;
-    #expect((fmt.parse_f64("-1e3") catch |err| return err) == -1000) catch |err| return err;
-    #expect((fmt.parse_f32("0.1") catch |err| return err) == 0.1) catch |err| return err;
-    #expect((fmt.parse_f64("inf") catch |err| return err) > 1e308) catch |err| return err;
+    #expect((fmt.parse_f64("3.25") catch return error.invalid_number) == 3.25) catch |err| return err;
+    #expect((fmt.parse_f64("-1e3") catch return error.invalid_number) == -1000) catch |err| return err;
+    #expect((fmt.parse_f32("0.1") catch return error.invalid_number) == 0.1) catch |err| return err;
+    #expect((fmt.parse_f64("inf") catch return error.invalid_number) > 1e308) catch |err| return err;
     #expect_error(error.invalid_number, fmt.parse_f64(" 1")) catch |err| return err;
     #expect_error(error.invalid_number, fmt.parse_f64("0x10")) catch |err| return err;
     #expect_error(error.invalid_number, fmt.parse_f64("1e")) catch |err| return err;

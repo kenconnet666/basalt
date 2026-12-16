@@ -1025,7 +1025,7 @@ fn line_col(s: []const u8) ?LineCol {
 
 fn number(s: []const u8) ?i64 {
     if (s.len == 0) return null;
-    return fmt.parse_int(i64, s, 10) catch null;
+    return fmt.parse_int(i64, s, 10) catch return null;
 }
 
 // basalt <命令> …：结果打到标准输出；出错（找不到名字、写不了文件……）是退出码 1，用法不对是 2

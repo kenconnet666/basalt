@@ -1927,13 +1927,34 @@ fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         rep(b, "S010", s, $"#expect_error takes the expected error and an error union: '#expect_error(error.x, f())'");
         return error_expr(b, s);
     }
+    const rt = expect_type(b);
+    const e = check(b, args[1], null);
+    if (e.ty.data == .union_ and e.ty.has_error_branch()) {
+        const wanted = expr(b, args[0], e.ty);
+        if (is_err(wanted.ty)) return error_expr(b, s);
+        if (wanted.data != .union_init or wanted.data.union_init.payload == null or wanted.data.union_init.payload.?.ty.error_base == null) {
+            rep(b, "S002", args[0].span, $"#expect_error needs a marked error member");
+            return error_expr(b, s);
+        }
+        const init = wanted.data.union_init;
+        const member = init.payload.?;
+        const pre = new_block(b, s);
+        const saved = hidden_local(b, "__tested", e.ty, args[1].span);
+        pre.stmts.push(b.al(), var_stmt(b, args[1].span, saved, e)).!;
+        const ref = local_ref(b, saved, args[1].span);
+        const matches = tag_matches(b, ref, init.variant);
+        const payload = mk(b, member.ty, s, .{ .payload = .{ .base = ref, .variant = init.variant, .checked = false } });
+        const same = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = payload, .rhs = member } });
+        const ok = mk(b, tt.bool_t, s, .{ .logical = .{ .is_and = true, .lhs = matches, .rhs = same } });
+        const info = mem.create(b.al(), hir.Expect).!;
+        info.* = .{ .ok, .text = n_text(b, args[0].span.to(args[1].span)) };
+        return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = info }));
+    }
     if (args[0].data != .error_lit) {
         rep(b, "S002", args[0].span, $"the first argument of #expect_error is the expected error: 'error.x'");
         return error_expr(b, s);
     }
     const want = args[0].data.error_lit;
-    const rt = expect_type(b);
-    const e = check(b, args[1], null);
     if (e.ty.data != .error_union) {
         if (!is_err(e.ty)) rep(b, "S002", args[1].span, $"#expect_error needs an error union, found {tname(b, e.ty)}");
         return error_expr(b, s);

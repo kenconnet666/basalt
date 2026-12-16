@@ -98,22 +98,22 @@ test "随机的位：写出来读回来一样" {
         const v = f64_bits(x);
         if (v != v or v - v != 0) continue; // nan、inf
         const s = fmt.buf_print(&buf, $"{v}") catch |err| return err;
-        const back = fmt.parse_f64(s) catch |err| return err;
+        const back = fmt.parse_f64(s) catch return error.invalid_number;
         if (#bit_cast(u64, back) != x) io.println($"{x:x}: {s}");
         #expect(#bit_cast(u64, back) == x) catch |err| return err;
         const h = f32_bits(#trunc(u32, x >> 32));
         if (h != h or h - h != 0) continue;
         const t = fmt.buf_print(&buf, $"{h}") catch |err| return err;
-        #expect(#bit_cast(u32, fmt.parse_f32(t) catch |err| return err) == #trunc(u32, x >> 32)) catch |err| return err;
+        #expect(#bit_cast(u32, fmt.parse_f32(t) catch return error.invalid_number) == #trunc(u32, x >> 32)) catch |err| return err;
     }
 }
 
 fn bits64(s: []const u8) anyerror!u64 {
-    return #bit_cast(u64, fmt.parse_f64(s) catch |err| return err);
+    return #bit_cast(u64, fmt.parse_f64(s) catch return error.invalid_number);
 }
 
 fn bits32(s: []const u8) anyerror!u32 {
-    return #bit_cast(u32, fmt.parse_f32(s) catch |err| return err);
+    return #bit_cast(u32, fmt.parse_f32(s) catch return error.invalid_number);
 }
 
 test "解析：最近的那个、一样近取偶数、f32 直接舍入" {

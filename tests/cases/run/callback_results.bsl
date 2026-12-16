@@ -4,7 +4,7 @@ import std.io;
 import std.thread.sync;
 
 const ReadError = enum { missing, bad_digit };
-const Result = u32 | ReadError;
+const Result = u32 | !ReadError;
 
 fn with_lock(mutex: *sync.Mutex, body: Fn() Result) Result {
     mutex.lock_raw();
@@ -15,17 +15,17 @@ fn with_lock(mutex: *sync.Mutex, body: Fn() Result) Result {
 
 fn with_text(text: []const u8 | null, body: Fn([]const u8) Result) Result {
     if text == null {
-        return ReadError.missing;
+        return error.missing;
     }
     return body(text);
 }
 
 fn parse_digit(text: []const u8) Result {
     if text.len != 1 {
-        return ReadError.bad_digit;
+        return error.bad_digit;
     }
     if text[0] not in ['0'..'9'] {
-        return ReadError.bad_digit;
+        return error.bad_digit;
     }
     return (text[0] - '0') as u32;
 }
@@ -35,17 +35,14 @@ fn read_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
 }
 
 fn next_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
-    const result = read_digit(mutex, text);
-    if result is ReadError {
-        return result;
-    }
+    const result = read_digit(mutex, text) catch |err| return err;
     return result + 1;
 }
 
 fn show(mutex: *sync.Mutex, text: []const u8 | null) void {
     switch next_digit(mutex, text) {
         u32 n => io.print($"{n}"),
-        ReadError err => io.print(#tag_name(err)),
+        !ReadError err => io.print(#error_name(err)),
     }
     if (!mutex.try_lock_raw()) #panic("callback left the mutex locked");
     mutex.unlock();

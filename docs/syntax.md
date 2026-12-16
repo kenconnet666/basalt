@@ -1223,7 +1223,32 @@ fn explain(v: Outcome) []const u8 {
 
 如果没有结果和操作失败都需要区分，可以写 `SomeStruct | !AllocError | null`。用完由自己持有的列表时，要对原对象调用 `deinit`。见[按引用处理列表的用例](../tests/bir/payloads.bsl)。
 
-### 9.3 兼容语法 `?T`
+### 9.3 用 `catch` 处理标记的错误
+
+`catch` 只执行错误分支。左边的表达式只求值一次，右边只有失败时才执行。`return` 由程序显式写出，退出最近的函数或 lambda。
+
+```zig
+const ParseError = enum { invalid_number, overflow };
+
+fn read_count(text: []const u8) u32 | !ParseError {
+    const count = fmt.parse_int(u32, text, 10) catch |err| {
+        if (err == error.overflow) return error.overflow;
+        return error.invalid_number;
+    };
+    return count;
+}
+```
+
+- `const result = read_count(text);` 保存完整的联合，可以稍后再检查。
+- `const count = read_count(text) catch 0;` 在解析失败时用 0。
+- `const count = read_count(text) catch |err| return err;` 在外层也声明了对应错误分支时原样转交。
+- `const ptr = allocate(n) catch return error.out_of_memory;` 把所有失败映射到外层签名中的同一个成员。只在这些失败都表示内存不足时使用。
+
+`A | B | null | !DiskError | !NetError` 成功一侧保留 `A | B | null`。错误分支绑定的 `err` 是 `!DiskError | !NetError`，可通过 `switch (err)` 区分来源。转交给更宽的联合时，目标必须包含来源的每一种可能，标签按类型重建。未标记的普通枚举不会触发 `catch`。`void | !E` 成功时继续执行，失败时可以就地处理。
+
+`catch |err| { … }` 是当前函数的分支。`|err| => { … }` 创建另一个函数，两者的返回边界不同。使用 `#expect_error(error.missing, read())` 时会同时验证错误分支和枚举值。可运行示例见 [marked_catch.bsl](../tests/cases/run/marked_catch.bsl)。
+
+### 9.4 兼容语法 `?T`
 
 ```zig
 fn find(xs: []const i32, want: i32) ?usize {
@@ -1295,7 +1320,7 @@ const bs_slice_const_u8 city = t3.has ? t3.value : BS_STR("未知");
 
 新接口按第 9.2 节使用普通枚举和联合。以下规则适用于标准库和自举源码中还在迁移的旧接口。
 
-旧接口返回 `E!T` 时，`const x = read() catch |err| return err;` 会在失败时返回错误。新接口返回 `T | !E` 时，写 `const x = read();` 后显式判断 `if (x is !E) { return x; }`。也可就地处理，或 `return read();` 原样返回整个结果。
+`E!T` 和 `T | !E` 均能使用 `catch`。旧错误集按全局错误编号区分，新联合按声明的枚举类型区分。跨接口遇到不同枚举时需显式映射。
 
 错误是全程序一张表里的编号（`uint16_t`，0 是没错）；错误不带载荷，要细节写进调用方给的诊断结构体。
 
@@ -1815,7 +1840,7 @@ fn last_match(xs: []const i32) i32 {
 
 ```zig
 const ReadError = enum { missing, bad_digit };
-const Result = u32 | ReadError;
+const Result = u32 | !ReadError;
 
 fn with_lock(mutex: *sync.Mutex, body: Fn() Result) Result {
     mutex.lock_raw();
@@ -1829,10 +1854,7 @@ fn read_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
 }
 
 fn next_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
-    const result = read_digit(mutex, text);
-    if result is ReadError {
-        return result;
-    }
+    const result = read_digit(mutex, text) catch |err| return err;
     return result + 1;
 }
 ```
@@ -3128,7 +3150,7 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
 | 常量 | `const n = 4`（编译期常量，没有地址）、`const n: u32 = 4`（有类型、有地址） | 意思不同，都留 |
 | 切片字面量 | `&.{ … }`（常量的放只读数据，别的放栈上，第 2.1 节） | — |
 | 函数当值 | 括号里的 lambda（栈上的上下文）、`#fn_box`（存起来）、`*fn`（C 的函数指针） | 语义不同、看位置分得出，都留（第 13 节） |
-| 可选、错误 | `T \| null`、`T \| !E` | 用 `if` 或 `switch`，明确写出提前返回。旧接口迁移见第 9、10 节。 |
+| 可选、错误 | `T \| null`、`T \| !E` | 用 `if`、`switch` 或 `catch`，明确写出提前返回。旧接口迁移见第 9、10 节。 |
 
 **歧义表**：
 

@@ -42,8 +42,12 @@ fn missing(v: u32 | !FileError) void {
     }
 }
 
-fn plain_result(v: u32 | !FileError) void {
-    _ = v catch |err| return err; // #error(S002): use 'switch' or 'if ... is ...'
+fn wrong_fallback(v: u32 | !FileError) void {
+    _ = v catch false; // #error(S002): expected u32
+}
+
+fn unrelated_handler(v: u32 | !FileError | !NetworkError) u32 | !FileError {
+    return v catch |err| return err; // #error(S002): expected
 }
 
 fn read_value() u32 | bool | !FileError {

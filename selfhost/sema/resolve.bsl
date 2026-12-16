@@ -1121,7 +1121,7 @@ fn const_int(x: Ctx, n: *ast.Node, depth: u32) ?i128 {
 
 // 整数字面量的原样（带 _ 和 0x / 0o / 0b）；装不进 i128 给 null
 fn parse_int(s: []const u8) ?i128 {
-    return fmt.parse_int(i128, s, 0) catch null;
+    return fmt.parse_int(i128, s, 0) catch return null;
 }
 
 // ---------------------------------------------------------------- 泛型类型的实例

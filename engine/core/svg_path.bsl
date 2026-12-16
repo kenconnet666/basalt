@@ -117,7 +117,7 @@ const Tokens = struct {
             return null;
         }
         const from = start + (if (s[start] == '+') 1 else 0); // parse_f64 不认开头的 +
-        return fmt.parse_f64(s[from..self.i]) catch null;
+        return fmt.parse_f64(s[from..self.i]) catch return null;
     }
 
     // 圆弧的标志位：一个字符 0 或 1

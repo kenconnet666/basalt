@@ -2267,12 +2267,107 @@ fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
     return payload;
 }
 
+// 根据类型和空值身份对应标签。子集会重新编号，不能按原联合的编号读取新联合。
+fn result_index(to: *Type, payload: *Type, absent: bool) ?u32 {
+    for (to.data.union_.variants.items, 0..) |v, i| {
+        if (v.payload == payload and (v.name == "null") == absent) return i as u32;
+    }
+    return null;
+}
+
+pub fn tag_matches(b: *Body, value: *hir.Expr, i: usize) *hir.Expr {
+    const tag = value.ty.data.union_.tag.?;
+    const lhs = mk_at(b, tag, value.span, .{ .tag_of = value });
+    const rhs = mk_at(b, tag, value.span, .{ .int = i as i512 });
+    return mk_at(b, b.tt().bool_t, value.span, .{ .compare = .{ .op = .eq, .lhs, .rhs } });
+}
+
+// value 已经存入临时变量。只在选中的一侧读取载荷，范围由调用方的分支条件保证。
+fn select_result(b: *Body, value: *hir.Expr, to: *Type, errors: ?bool) ?*hir.Expr {
+    var result: ?*hir.Expr = null;
+    for (value.ty.data.union_.variants.items, 0..) |v, i| {
+        if (errors) |wanted| {
+            if ((v.payload.error_base != null) != wanted) continue;
+        }
+        const payload = if (v.payload.data == .void_) mk_at(b, v.payload, value.span, .undef)
+            else mk_at(b, v.payload, value.span, .{ .payload = .{ .base = value, .variant = i as u32, .checked = false } });
+        if (to == v.payload and v.name != "null") return payload;
+        if (to.data != .union_ or !to.data.union_.choice) return null;
+        const mapped = result_index(to, v.payload, v.name == "null") orelse return null;
+        const one = mk_at(b, to, value.span, .{ .union_init = .{ .variant = mapped, .payload = if (v.payload.data == .void_) null else payload } });
+        if (result) |prev| {
+            result = mk_at(b, to, value.span, .{ .if_expr = .{ .cond = tag_matches(b, value, i), .then = one, .otherwise = prev } });
+        } else result = one;
+    }
+    return result;
+}
+
+// 转交一个子联合时，所有来源分支都必须在目的类型中精确存在。先求值一次，再逐项重建。
+fn widen_choice(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
+    const at = ast.Span{ .begin = e.span.begin, .end = e.span.end };
+    const tmp = hidden_local(b, "__forward", e.ty, at);
+    const result = select_result(b, local_ref(b, tmp, at), to, null) orelse return mismatch(b, e, to);
+    const pre = new_block(b, at);
+    pre.stmts.push(b.al(), var_stmt(b, at, tmp, e)).!;
+    return stmt_expr(b, to, at, pre, result);
+}
+
+const CatchParts = struct { failed: *hir.Expr, failure: *hir.Expr, success: *hir.Expr };
+
+fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
+    const tt = b.tt();
+    if (ref.ty.data == .error_union) {
+        const eu = ref.ty.data.error_union;
+        return .{
+            .failed = mk_at(b, tt.bool_t, ref.span, .{ .err_is_err = ref }),
+            .failure = mk_at(b, eu.set, ref.span, .{ .err_code = ref }),
+            .success = mk_at(b, eu.payload, ref.span, if (eu.payload.data == .void_) .undef else .{ .err_value = ref }),
+        };
+    }
+    if (ref.ty.data != .union_ or !ref.ty.data.union_.choice) return null;
+    // 原联合已经按稳定类型键排序。两个子集各自保持原顺序，null 始终属于成功侧。
+    const variants = ref.ty.data.union_.variants.items;
+    const scratch = mem.alloc(b.al(), *Type, variants.len).!;
+    var ns: usize = 0;
+    var ne: usize = 0;
+    var nullable = false;
+    var failed: ?*hir.Expr = null;
+    for (variants, 0..) |v, i| {
+        if (v.payload.error_base != null) {
+            const test = tag_matches(b, ref, i);
+            failed = if (failed) |prev| mk_at(b, tt.bool_t, ref.span, .{ .logical = .{ .is_and = false, .lhs = prev, .rhs = test } }) else test;
+            ne += 1;
+        } else if (v.name == "null") {
+            nullable = true;
+        } else {
+            scratch[ns] = v.payload;
+            ns += 1;
+        }
+    }
+    if (ne == 0 or (ns == 0 and !nullable)) {
+        mem.free(b.al(), scratch);
+        return null;
+    }
+    const success = if (ns == 1 and !nullable) scratch[0] else tt.choice(scratch[0..ns], nullable);
+    var i = ns;
+    for (variants) |v| {
+        if (v.payload.error_base != null) {
+            scratch[i] = v.payload;
+            i += 1;
+        }
+    }
+    const failure = if (ne == 1) scratch[ns] else tt.choice(scratch[ns..i], false);
+    mem.free(b.al(), scratch);
+    return .{ .failed = failed.?, .failure = select_result(b, ref, failure, true).?, .success = select_result(b, ref, success, false).? };
+}
+
 // e catch b / e catch |err| b
 fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {
     b.runtime_depth += 1;
     const tt = b.tt();
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
-    if (a.ty.data != .error_union) {
+    const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
+    const parts = catch_parts(b, local_ref(b, tmp, c.lhs.span)) orelse {
         if (!is_err(a.ty)) {
             const hint = if (a.ty.data == .optional) ": use 'orelse' to handle null" else if (a.ty.data == .union_ and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives" else "";
             rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
@@ -2281,37 +2376,37 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
         const outcome: *hir.Expr = error_expr(b, n.span);
         b.runtime_depth -= 1;
         return outcome;
-    }
-    const eu = a.ty.data.error_union;
-    const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
+    };
+    const payload = parts.success.ty;
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, c.lhs.span, tmp, a)).!;
-    const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, c.lhs.span) });
-    const code = mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, c.lhs.span) });
     // 显式返回的失败支没有合流值。照语句检查捕获和 return，成功支只读一次临时结果。
     const exits = c.rhs.data == .return_expr;
     const hint: hir.Hint = if (exits and c.capture != null) .unlikely else branch_hint(b, c.rhs);
-    if (eu.payload.data == .void_ or exits) {
-        const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, code) }) else branch(b, c.rhs);
-        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = hinted(b, is_e, hint, .none, c.op_span), .then = eb, .otherwise = null } })).!;
-        const value = if (eu.payload.data == .void_) mk(b, tt.void_t, n.span, .undef) else mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, c.lhs.span) });
-        const outcome: *hir.Expr = stmt_expr(b, eu.payload, n.span, pre, value);
+    if (payload.data == .void_ or exits or c.rhs.data == .block) {
+        const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, parts.failure) }) else branch(b, c.rhs);
+        if (payload.data != .void_ and !diverges(eb)) {
+            rep(b, "S002", c.rhs.span, $"a branch used as a value must provide an expression or leave with return, break or continue");
+        }
+        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = hinted(b, parts.failed, hint, .none, c.op_span), .then = eb, .otherwise = null } })).!;
+        const value = parts.success;
+        const outcome: *hir.Expr = stmt_expr(b, payload, n.span, pre, value);
         b.runtime_depth -= 1;
         return outcome;
     }
     b.push_scope();
     const eb = new_block(b, c.rhs.span);
-    if (c.capture) |cap| bind_capture(b, cap, code, eb);
+    if (c.capture) |cap| bind_capture(b, cap, parts.failure, eb);
     // x catch null、要的是 ?T 的地方：结果是 ?T
-    const want_opt = expected != null and expected.?.data == .optional and expected.?.data.optional == eu.payload;
-    const to_opt = eu.payload.data != .optional and (c.rhs.data == .null_lit or want_opt);
-    const bv = check(b, c.rhs, if (to_opt) tt.optional(eu.payload) else eu.payload);
-    const res_t = if (to_opt) tt.optional(eu.payload) else peer_slice(b, eu.payload, bv);
+    const want_opt = expected != null and expected.?.data == .optional and expected.?.data.optional == payload;
+    const to_opt = a.ty.data == .error_union and payload.data != .optional and (c.rhs.data == .null_lit or want_opt);
+    const bv = check(b, c.rhs, if (to_opt) tt.optional(payload) else payload);
+    const res_t = if (to_opt) tt.optional(payload) else peer_slice(b, payload, bv);
     var r = coerce(b, bv, res_t);
     b.pop_scope();
     if (eb.stmts.items.len != 0) r = mk_at(b, r.ty, r.span, .{ .stmt_expr = .{ .body = eb, .value = r } });
-    const val = coerce(b, mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, c.lhs.span) }), res_t);
-    const res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = hinted(b, is_e, hint, .none, c.op_span), .then = r, .otherwise = val } });
+    const val = coerce(b, parts.success, res_t);
+    const res = mk(b, res_t, n.span, .{ .if_expr = .{ .cond = hinted(b, parts.failed, hint, .none, c.op_span), .then = r, .otherwise = val } });
     const outcome: *hir.Expr = stmt_expr(b, res_t, n.span, pre, res);
     b.runtime_depth -= 1;
     return outcome;
@@ -2489,6 +2584,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
     if (to.error_base == from) return enum_view(b, e, to);
     if (to.data == .union_ and to.data.union_.choice) {
+        if (from.data == .union_ and from.data.union_.choice) return widen_choice(b, e, to);
         var match: ?u32 = null;
         var marked: ?u32 = null;
         for (to.data.union_.variants.items, 0..) |v, i| {

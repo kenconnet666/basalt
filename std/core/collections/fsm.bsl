@@ -10,7 +10,7 @@
         .{ .locked, .unlock, .closed },
     }, &.{});
     var d = Door.init(.closed);
-    _ = try d.fire(.open);              // 这个状态下不能发生的事件是 error.invalid_transition，状态不变
+    _ = d.fire(.open) catch return error.invalid_transition;              // 这个状态下不能发生的事件是 error.invalid_transition，状态不变
     if (d.can(.lock)) …
     const s = Door.next(.closed, .open); // 编译期就知道的转移：不合法是编译错误
 
@@ -35,7 +35,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
 
     pub const State = S;
     pub const Event = E;
-    pub const Error = error{invalid_transition};
+    pub const Error = enum { invalid_transition };
     // fire 的结果：从哪到哪（都是叶子）
     pub const Transition = struct { from: S, event: E, to: S };
 
@@ -78,9 +78,10 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
     }
 
     // e 在 from 下转到哪（层次状态机里子状态没写的找父状态的）；不能发生是 null
-    pub fn next_of(from: S, e: E) ?S {
+    pub fn next_of(from: S, e: E) S | null {
         const k = plan.next[index(from)][event_index(e)];
-        return if (k == 0) null else states[k - 1];
+        if (k == 0) return null;
+        return states[k - 1];
     }
 
     // 编译期就知道的转移：不合法是编译错误
@@ -94,15 +95,16 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
         return next_of(self.state, e) != null;
     }
 
-    pub fn fire(self: *Self, e: E) Error!Transition {
-        const to = next_of(self.state, e) orelse return error.invalid_transition;
+    pub fn fire(self: *Self, e: E) Transition | !Error {
+        const to = next_of(self.state, e);
+        if (to == null) return error.invalid_transition;
         const t = Transition{ .from = self.state, .event = e, .to };
         self.state = to;
         return t;
     }
 
     // 同 fire，按 UML 的顺序调 h 的 exit(s: S) / enter(s: S)（有哪个调哪个）：往上退到和目标共同的祖先（不含）、换状态、往下进到目标
-    pub fn fire_with(self: *Self, e: E, h: *$H) Error!Transition {
+    pub fn fire_with(self: *Self, e: E, h: *$H) Transition | !Error {
         const from = index(self.state);
         const k = plan.next[from][event_index(e)];
         if (k == 0) return error.invalid_transition;
@@ -124,7 +126,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
             n -= 1;
             if (#has_method(H, "enter")) h.enter(states[path[n]]);
         }
-        return .{ .from = states[from], .event = e, .to = states[to] };
+        return Transition{ .from = states[from], .event = e, .to = states[to] };
     }
 
     // 当前状态是 s，或者在 s 里面（s 是它的祖先）
@@ -245,13 +247,13 @@ const DoorMachine = Machine(Door, DoorEvent, &.{
 
 test "状态机：平的转移表，不合法的事件报错、状态不变" {
     var d = DoorMachine.init(.closed);
-    const t = d.fire(.open) catch |err| return err;
+    const t = d.fire(.open) catch return error.invalid_transition;
     #expect(t.from == .closed and t.to == .opened and d.state == .opened) catch |err| return err;
     #expect(!d.can(.lock) and d.can(.close)) catch |err| return err;
     #expect_error(error.invalid_transition, d.fire(.lock)) catch |err| return err;
     #expect(d.state == .opened) catch |err| return err;
-    _ = d.fire(.close) catch |err| return err;
-    _ = d.fire(.lock) catch |err| return err;
+    _ = d.fire(.close) catch return error.invalid_transition;
+    _ = d.fire(.lock) catch return error.invalid_transition;
     #expect(d.state == .locked and DoorMachine.next_of(.locked, .open) == null) catch |err| return err;
     #expect(DoorMachine.next(.locked, .unlock) == .closed) catch |err| return err;
 }
@@ -294,11 +296,11 @@ const Log = struct {
 test "状态机：层次——子状态继承父状态的转移，进复合状态落到第一个子状态，exit / enter 按 UML 的顺序" {
     var m = BodyMachine.init(.idle);
     var log = Log{};
-    _ = m.fire_with(.go, &log) catch |err| return err; // idle → moving（落到 walk）：-idle +moving +walk
+    _ = m.fire_with(.go, &log) catch return error.invalid_transition; // idle → moving（落到 walk）：-idle +moving +walk
     #expect(m.state == .walk and m.is_in(.moving) and !m.is_in(.idle)) catch |err| return err;
-    _ = m.fire_with(.faster, &log) catch |err| return err; // walk → run：-walk +run（不退 moving）
-    _ = m.fire_with(.faster, &log) catch |err| return err; // run → run：自己转到自己，退出再进入
-    _ = m.fire_with(.stop, &log) catch |err| return err; // stop 写在 moving 上：-run -moving +idle
+    _ = m.fire_with(.faster, &log) catch return error.invalid_transition; // walk → run：-walk +run（不退 moving）
+    _ = m.fire_with(.faster, &log) catch return error.invalid_transition; // run → run：自己转到自己，退出再进入
+    _ = m.fire_with(.stop, &log) catch return error.invalid_transition; // stop 写在 moving 上：-run -moving +idle
     const want = [_][]const u8{ "-idle", "+moving", "+walk", "-walk", "+run", "-run", "+run", "-run", "-moving", "+idle" };
     #expect(log.n == want.len) catch |err| return err;
     for (want, 0..) |w, i| (#expect(log.buf[i] == w) catch |err| return err);

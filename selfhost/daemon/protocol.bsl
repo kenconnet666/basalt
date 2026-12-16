@@ -133,10 +133,10 @@ pub const Remote = struct {
         g.deinit();
         const f = self.reader.next(a) orelse { vars.deinit(a); return null; };
         if (f.kind != exit) { mem.free(a, f.data); vars.deinit(a); return null; };
-        const outcome: ?u8 = fmt.parse_int(u8, f.data, 10) catch null;
+        const outcome = fmt.parse_int(u8, f.data, 10);
         mem.free(a, f.data);
         vars.deinit(a);
-        return outcome;
+        return outcome catch return null;
     }
 };
 

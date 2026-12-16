@@ -8,11 +8,11 @@ Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效�
 import .float_wide as wide;
 
 // invalid_number：不是这个写法；overflow：装不下
-pub const ParseError = error{ invalid_number, overflow };
+pub const ParseError = enum { invalid_number, overflow };
 
 // 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
 // base 是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
-pub fn parse_int(T: type, s: []const u8, base0: u8) ParseError!T {
+pub fn parse_int(T: type, s: []const u8, base0: u8) T | !ParseError {
     if (s.len == 0) return error.invalid_number;
     const negative = s[0] == '-';
     var digits = if (s[0] == '-' or s[0] == '+') s[1..] else s;
@@ -47,7 +47,7 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) ParseError!T {
 }
 
 // 浮点：[+-]数字[.数字][e[+-]数字]、inf、nan；太大是 ±inf、太小是 0（同 Rust）；最近的那个，一样近取偶数
-pub fn parse_f64(s: []const u8) ParseError!f64 {
+pub fn parse_f64(s: []const u8) f64 | !ParseError {
     if (special(s)) |v| return v;
     const d = scan(s) orelse return error.invalid_number;
     if (!d.truncated and d.w <= (one << 53) and d.q >= -22 and d.q <= 22) { // w 和 10^|q| 都是精确的 f64：一次乘除就是正确舍入
@@ -60,7 +60,7 @@ pub fn parse_f64(s: []const u8) ParseError!f64 {
 }
 
 // 同 parse_f64，直接舍入到 f32
-pub fn parse_f32(s: []const u8) ParseError!f32 {
+pub fn parse_f32(s: []const u8) f32 | !ParseError {
     if (special(s)) |v| return v as f32;
     const d = scan(s) orelse return error.invalid_number;
     if (!d.truncated and d.w <= (1 << 24) and d.q >= -10 and d.q <= 10) {

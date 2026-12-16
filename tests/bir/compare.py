@@ -188,6 +188,7 @@ def check_aggregates(compiler, root, release):
     mode = "release" if release else "debug"
     for source, expected in ((SOURCE.with_name("aggregates.bsl"), "aggregates ok\n"),
                              (SOURCE.parents[1] / "cases/run/ordinary_results.bsl", "values 7 8 9 10\n"),
+                             (SOURCE.parents[1] / "cases/run/marked_catch.bsl", "catch 42 7 0 1 2 3 4 5\n"),
                              (SOURCE.parents[1] / "cases/run/error_enum.bsl", "ready missing timeout none ok\n")):
         lines = source.read_text(encoding="utf-8").splitlines()
         functions = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
@@ -201,7 +202,10 @@ def check_aggregates(compiler, root, release):
                 if source.stem == "error_enum":
                     require(" = enum_view " in log and " = enum_name " in log, "enum error operations")
                 require(found == functions, f"{mode}: {source.name} missing {functions - found}, extra {found - functions}")
-                for token in (" = variant ", " = record(", " = field %", " = tag %", " = project %"):
+                tokens = [" = variant ", " = tag %", " = project %"]
+                if source.stem != "marked_catch":
+                    tokens.extend([" = record(", " = field %"])
+                for token in tokens:
                     require(token in log, token)
             result = run(exe)
             require(result == expected, result)

@@ -1123,7 +1123,7 @@ test "调试器：两个线程重复经过同一断点不漏报" {
             #expect(ev == .breakpoint and ev.breakpoint == id) catch |err| return err;
             for (d.locals(a) catch |err| return err) |v| {
                 if (v.name == "x") {
-                    const x = fmt.parse_int(u32, v.text, 10) catch |err| return err;
+                    const x = fmt.parse_int(u32, v.text, 10) catch return error.invalid_number;
                     #expect(x <= 16) catch |err| return err;
                     seen |= (1 as u32) << #trunc(u5, x);
                 }
