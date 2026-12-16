@@ -7,8 +7,96 @@ import std.io.process;
 import std.diag.sym.elf as reader;
 import std.diag.sym.frame.{Block};
 import .x64;
+import .schema;
 import .elf;
 import .coff;
+
+// 先描述存储类型，再引用它们组合 Packet。标签在联合之外，变体在 payload 中重叠。
+const RecordSample = struct {
+    const payload = [_]schema.Member{
+        .{ .name = "raw", .ty = .u32 },
+        .{ .name = "halves", .ty = .{ .composite = 0 } },
+    };
+    const cell = [_]schema.Member{
+        .{ .name = "tag", .ty = .u8 },
+        .{ .name = "payload", .ty = .{ .composite = 1 } },
+    };
+    const point = [_]schema.Member{
+        .{ .name = "x", .ty = .i16 },
+        .{ .name = "y", .ty = .u16 },
+    };
+    const packet = [_]schema.Member{
+        .{ .name = "kind", .ty = .u8 },
+        .{ .name = "serial", .ty = .i32 },
+        .{ .name = "samples", .ty = .{ .composite = 4 } },
+        .{ .name = "point", .ty = .{ .composite = 3 } },
+        .{ .name = "cell", .ty = .{ .composite = 2 } },
+    };
+    const defs = [_]schema.Definition{
+        .{ .array = .{ .element = .u16, .count = 2 } },
+        .{ .overlay = .{ .name = "Cell.payload", .fields = &payload } },
+        .{ .structure = .{ .name = "Cell", .fields = &cell } },
+        .{ .structure = .{ .name = "Point", .fields = &point } },
+        .{ .array = .{ .element = .i16, .count = 3 } },
+        .{ .structure = .{ .name = "Packet", .fields = &packet } },
+    };
+    const names = [_][]const u8{"object_packet_read"};
+    const calls = [_]x64.Call{.{ .offset = 52, .symbol = 0 }};
+    const locals = [_]x64.Local{
+        .{ .name = "x", .slot = 4, .param = true },
+        .{ .name = "packet", .slot = 32, .start = 48, .ty = .{ .composite = 5 } },
+    };
+    const lines = [_]x64.Line{ .{ .offset = 0, .line = 43 }, .{ .offset = 48, .line = 44 } };
+};
+
+fn record_sample(a: mem.Allocator, windows: bool) !x64.Function {
+    // 预先按 C 对照布局编码。运行时由 C 回调逐字段读取，独立检查调试记录的偏移。
+    const body = [_]u8{
+        0xc7, 0x45, 0xe0, 171, 0, 0, 0, // kind
+        0x8b, 0x45, 0xfc, 0x89, 0x45, 0xe4, // serial
+        0xc7, 0x45, 0xe8, 11, 0, 0xea, 0xff, // samples[0..2]
+        0xc7, 0x45, 0xec, 33, 0, 0xd7, 0xff, // samples[2] 和 point.x
+        0xc7, 0x45, 0xf0, 0x60, 0xea, 0, 0, // point.y
+        0xc7, 0x45, 0xf4, 0, 0, 0, 0, // cell.tag
+        0xc7, 0x45, 0xf8, 0x78, 0x56, 0x34, 0x12, // cell.payload
+        0x48, 0x8d, if (windows) 0x4d else 0x7d, 0xe0, // 第一个参数是 packet 的地址
+        0xe8, 0, 0, 0, 0,
+    };
+    const cwd = try process.cwd(a);
+    return .{ .name = "object_record", .source = try fmt.alloc_print(a, $"{cwd}/tests/debug/object.bsl"), .line = 42, .body = try mem.dupe(a, u8, &body), .locals = &RecordSample.locals, .types = &RecordSample.defs, .imports = &RecordSample.names, .calls = &RecordSample.calls, .lines = &RecordSample.lines };
+}
+
+test "目标文件写出：嵌套结构、联合、数组和字段对齐" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const f = try record_sample(a, false);
+    const win = try record_sample(a, true);
+    const frame = try f.layout(&arena, false);
+    const packet = frame.types[5];
+    try #expect(packet.size.bytes == 28 and packet.size.alignment == 4);
+    const expected = [_]u32{ 0, 4, 8, 14, 20 };
+    for (expected, 0..) |offset, i| try #expect(packet.offsets[i] == offset);
+    try #expect(frame.types[1].offsets[0] == 0 and frame.types[1].offsets[1] == 0);
+    try #expect(frame.types[2].offsets[1] == 4);
+    const bytes = try elf.encode(a, &f);
+    const obj = try coff.encode(a, &win);
+    if (try process.env_var(a, "BASALT_OBJECT_TEST_DIR")) |dir| {
+        try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.o"), bytes);
+        try io.write_file(io.blocking(), try fmt.alloc_print(a, $"{dir}/{f.name}.obj"), obj);
+    }
+    const dup = [_]schema.Member{ .{ .name = "a", .ty = .i32 }, .{ .name = "a", .ty = .u8 } };
+    const ambiguous = [_]schema.Definition{.{ .structure = .{ .name = "Ambiguous", .fields = &dup } }};
+    try #expect_error(error.invalid_object, schema.resolve(&arena, &ambiguous));
+    const cyclic = [_]schema.Definition{.{ .array = .{ .element = .{ .composite = 0 }, .count = 2 } }};
+    try #expect_error(error.invalid_object, schema.resolve(&arena, &cyclic));
+    const huge = [_]schema.Definition{.{ .array = .{ .element = .u64, .count = 0xffffffff } }};
+    try #expect_error(error.invalid_object, schema.resolve(&arena, &huge));
+    var bad = f;
+    const overlap = [_]x64.Local{ RecordSample.locals[0], .{ .name = "overlap", .slot = 28, .ty = .{ .composite = 5 } } };
+    bad.locals = &overlap;
+    try #expect_error(error.invalid_object, bad.layout(&arena, true));
+}
 
 fn sample(a: mem.Allocator, windows: bool, second: bool) !x64.Function {
     const base: u8 = if (windows) 0x41 else 0x47;
@@ -125,18 +213,18 @@ test "目标文件写出：词法块边界、存活范围与栈槽复用" {
     const vars = try mem.dupe(a, x64.Local, f.locals);
     f.locals = vars;
     vars[3].ty = .i64; // 覆盖 first 的后四字节
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     vars[3].ty = .i32;
     vars[3].end = 22;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     vars[3].end = null;
     const blocks = try mem.dupe(a, Block, f.blocks);
     f.blocks = blocks;
     blocks[2].begin = 20;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     blocks[2].begin = 21;
     blocks[1].parent = 2;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
 }
 
 test "目标文件写出：检查调用位移、符号下标、栈槽和行表边界" {
@@ -144,33 +232,33 @@ test "目标文件写出：检查调用位移、符号下标、栈槽和行表�
     defer arena.deinit();
     const a = arena.allocator();
     var f = try sample(a, false, false);
-    try f.validate();
+    _ = try f.layout(&arena, false);
     const invalid = [_]x64.Call{ .{ .offset = 16, .symbol = 0 }, .{ .offset = 12, .symbol = 1 }, .{ .offset = 11, .symbol = 0 } };
     for (invalid, 0..) |_, i| {
         f.calls = invalid[i .. i + 1];
-        try #expect_error(error.invalid_object, f.validate());
+        try #expect_error(error.invalid_object, f.layout(&arena, false));
     }
     const overlap = [_]x64.Call{ .{ .offset = 12, .symbol = 0 }, .{ .offset = 12, .symbol = 0 } };
     f.calls = &overlap;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     f.calls = overlap[0..1];
     const body = try mem.dupe(a, u8, f.body);
     body[13] = 1;
     f.body = body;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     f.calls = &.{};
     const late_param = [_]x64.Local{ .{ .name = "tmp", .slot = 4 }, .{ .name = "arg", .slot = 8, .param = true } };
     f.locals = &late_param;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     const misaligned = [_]x64.Local{.{ .name = "value", .slot = 12, .ty = .u64 }};
     f.locals = &misaligned;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     const bad = [_]x64.Local{.{ .name = "bad", .slot = 84, .start = 0 }};
     f.locals = &bad;
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
     f.locals = &.{};
     f.lines = f.lines[1..];
-    try #expect_error(error.invalid_object, f.validate());
+    try #expect_error(error.invalid_object, f.layout(&arena, false));
 }
 
 test "目标文件写出：分支、调用、调试位置和展开表" {

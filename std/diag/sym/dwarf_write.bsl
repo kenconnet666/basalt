@@ -12,7 +12,7 @@ pub const Error = error{ out_of_memory, invalid_range, invalid_type };
 
 pub const File = struct { dir: u32 = 0, name: []const u8 };
 pub const Row = struct { addr: u64, file: u32 = 0, line: u32, end_sequence: bool = false };
-pub const Kind = enum { base, pointer, structure, array, enumeration };
+pub const Kind = enum { base, pointer, structure, array, enumeration, overlay };
 pub const Enumerator = struct { name: []const u8, value: i64 };
 pub const Member = struct { name: []const u8, type_index: u32, offset: u32 };
 // 类型：基本类型（name、size、encoding）、指针（target）、结构体（name、size、members）、数组（target 是元素、count 个）；target / type_index 是 Unit.types 的下标
@@ -266,6 +266,12 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     try attr(&abbrev, a, at_low_pc, form_addr);
     try attr(&abbrev, a, at_high_pc, form_data8);
     try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 19);
+    try uleb(&abbrev, a, 0x17); // DW_TAG_union_type
+    try b(&abbrev, a, 1);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_byte_size, form_udata);
+    try attr(&abbrev, a, 0, 0);
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -399,8 +405,9 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     return .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) catch return error.out_of_memory };
 }
 
-fn type_ref(refs: []const u32, i: u32) u32 {
-    return if (i < refs.len) refs[i] else 0;
+fn type_ref(refs: []const u32, i: u32) Error!u32 {
+    if (i >= refs.len) return error.invalid_type;
+    return refs[i];
 }
 
 fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error!void {
@@ -414,16 +421,17 @@ fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error
         .pointer => {
             try uleb(o, a, 7);
             try uleb(o, a, 8);
-            try u32le(o, a, type_ref(refs, ty.target));
+            try u32le(o, a, try type_ref(refs, ty.target));
         },
-        .structure => {
-            try uleb(o, a, 8);
+        .structure, .overlay => {
+            try uleb(o, a, if (ty.kind == .structure) 8 else 19);
             try cstr(o, a, ty.name);
             try uleb(o, a, ty.size);
             for (ty.members) |m| {
+                if (ty.kind == .overlay and m.offset != 0) return error.invalid_type;
                 try uleb(o, a, 9);
                 try cstr(o, a, m.name);
-                try u32le(o, a, type_ref(refs, m.type_index));
+                try u32le(o, a, try type_ref(refs, m.type_index));
                 try uleb(o, a, m.offset);
             }
             try b(o, a, 0);
@@ -432,7 +440,7 @@ fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error
             try uleb(o, a, 12);
             try cstr(o, a, ty.name);
             try uleb(o, a, ty.size);
-            try u32le(o, a, type_ref(refs, ty.target)); // 底层整数类型
+            try u32le(o, a, try type_ref(refs, ty.target)); // 底层整数类型
             for (ty.enumerators) |e| {
                 try uleb(o, a, 13);
                 try cstr(o, a, e.name);
@@ -442,7 +450,7 @@ fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error
         },
         .array => {
             try uleb(o, a, 10);
-            try u32le(o, a, type_ref(refs, ty.target));
+            try u32le(o, a, try type_ref(refs, ty.target));
             try uleb(o, a, 11);
             try uleb(o, a, ty.count);
             try b(o, a, 0);
@@ -646,6 +654,22 @@ fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, 
     try #expect(frames.items[0].line == line);
 }
 
+test "DWARF 写出：拒绝悬空类型引用和带偏移的联合成员" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var members = [_]Member{.{ .name = "value", .type_index = 0, .offset = 1 }};
+    const types = [_]Type{
+        .{ .name = "u32", .size = 4 },
+        .{ .kind = .overlay, .name = "Payload", .size = 4, .members = &members },
+    };
+    const u = Unit{ .name = "types.bsl", .types = &types };
+    try #expect_error(error.invalid_type, encode(a, &u));
+    members[0].offset = 0;
+    members[0].type_index = 2;
+    try #expect_error(error.invalid_type, encode(a, &u));
+}
+
 test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
@@ -704,6 +728,12 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     try #expect(s.info == obj.info and s.line == obj.line and s.abbrev == obj.abbrev);
     var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line });
     defer d.deinit();
+    const vars = try d.locals_at(a, 0x1000);
+    try #expect(vars.len == sample_vars.len);
+    const grid = try d.type_info(a, vars[3].type_ref);
+    try #expect(grid.kind == .array and grid.size == 16);
+    const item = try d.type_info(a, grid.target);
+    try #expect(item.kind == .signed and item.size == 4 and item.name == "i32");
     try expect_frame(a, &d, 0x1000, "app.main", "/proj/main.bsl", 10);
     try expect_frame(a, &d, 0x1012, "app.main", "/proj/main.bsl", 11);
     try expect_frame(a, &d, 0x103f, "app.main", "/proj/main.bsl", 9);

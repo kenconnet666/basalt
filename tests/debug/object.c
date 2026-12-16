@@ -5,6 +5,7 @@
 extern int32_t object_branch(int32_t);
 extern int32_t object_second(int32_t);
 extern int32_t object_scope(int32_t);
+extern int32_t object_record(int32_t);
 
 extern uint64_t object_mix(int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, int64_t, uint64_t);
 
@@ -13,6 +14,25 @@ static unsigned calls;
 int32_t object_external(int32_t value) {
     ++calls;
     return value ^ 85;
+}
+
+// C 侧独立计算布局，检查前后填充、嵌套字段、数组步长和联合的重叠存储。
+struct Packet {
+    uint8_t kind;
+    int32_t serial;
+    int16_t samples[3];
+    struct { int16_t x; uint16_t y; } point;
+    struct { uint8_t tag; union { uint32_t raw; uint16_t halves[2]; } payload; } cell;
+};
+
+static unsigned valid_packets;
+
+int32_t object_packet_read(const void *data) {
+    const struct Packet *p = data;
+    if (p->kind == 171 && p->samples[0] == 11 && p->samples[1] == -22 && p->samples[2] == 33 &&
+        p->point.x == -41 && p->point.y == 60000 && p->cell.tag == 0 && p->cell.payload.raw == 0x12345678u &&
+        p->cell.payload.halves[0] == 0x5678 && p->cell.payload.halves[1] == 0x1234) ++valid_packets;
+    return p->serial;
 }
 
 int main(void) {
@@ -49,6 +69,9 @@ int main(void) {
     }
     for (unsigned i = 0; i < sizeof values / sizeof values[0]; ++i) {
         if (object_scope(values[i]) != (int32_t)((uint32_t)values[i] + 7u)) return 4;
+    }
+    for (unsigned i = 0; i < sizeof values / sizeof values[0]; ++i) {
+        if (object_record(values[i]) != values[i] || valid_packets != i + 1) return 5;
     }
     puts("objects ok");
     return 0;

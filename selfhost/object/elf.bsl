@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 import std.diag.sym.dwarf_write as dw;
-import .x64.{Bytes, Error, Function, Frame, Integer, prologue};
+import .x64.{Bytes, Error, Function, Frame, Type, prologue};
 
 const Section = struct {
     name: []const u8,
@@ -62,12 +62,14 @@ fn unwind(arena: *mem.Arena, layout: *const Frame, rel: *Bytes) Error![]const u8
 
 // 同一个编译单元中每种整数只写一次。索引按实际使用顺序分配，不依赖枚举序号。
 const TypeTable = struct {
-    data: [8]dw.Type = undefined,
+    data: []dw.Type,
+    ids: []u32,
     len: u32 = 0,
 
-    fn intern(self: *TypeTable, ty: Integer) u32 {
+    fn intern(self: *TypeTable, ty: Type) u32 {
+        if (ty == .composite) return self.ids[ty.composite];
         const name = #tag_name(ty);
-        for (self.data[0..self.len], 0..) |existing, i| if (existing.name == name) return i as u32;
+        for (self.data[0..self.len], 0..) |existing, i| if (existing.kind == .base and existing.name == name) return i as u32;
         const index = self.len;
         self.data[index] = .{ .name, .size = ty.width(), .encoding = if (ty.signed()) dw.enc_signed else dw.enc_unsigned };
         self.len += 1;
@@ -77,7 +79,28 @@ const TypeTable = struct {
 
 fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_rel: *Bytes, line_rel: *Bytes) Error!dw.Sections {
     const a = arena.allocator();
-    var types: TypeTable = .{};
+    var types = TypeTable{ .data = try mem.alloc(a, dw.Type, f.types.len + 8), .ids = try mem.alloc(a, u32, f.types.len) };
+    for (f.types, 0..) |def, i| {
+        const shape = layout.types[i];
+        var ty = dw.Type{ .size = shape.size.bytes };
+        if (def == .array) {
+            ty.kind = .array;
+            ty.target = types.intern(def.array.element);
+            ty.count = def.array.count;
+        } else {
+            const rec = if (def == .structure) def.structure else def.overlay;
+            const fields = try mem.alloc(a, dw.Member, rec.fields.len);
+            for (rec.fields, 0..) |field, j| {
+                fields[j] = .{ .name = field.name, .type_index = types.intern(field.ty), .offset = shape.offsets[j] };
+            }
+            ty.kind = if (def == .structure) .structure else .overlay;
+            ty.members = fields;
+            ty.name = rec.name;
+        }
+        types.ids[i] = types.len;
+        types.data[types.len] = ty;
+        types.len += 1;
+    }
     var vars = arena.list(dw.Var);
     for (f.locals, 0..) |v, i| {
         const live = layout.ranges[i];

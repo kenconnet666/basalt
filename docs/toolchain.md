@@ -60,7 +60,9 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 自己定的边界是先用短立即数编码栈调整，局部区上限 80 字节，Windows 另留 32 字节调用区。写入器拒绝槽位重叠、未对齐、越出块边界、无效的父块编号及交叉的同级块。[共享词法块遍历](../std/diag/sym/frame.bsl) 按先序生成进入和离开事件，CodeView 和 DWARF 共用，PDB 读取器按块深度处理 `S_END`。块编号 0 表示整个函数，参数在局部变量之前，按块号分组，同一帧槽的存活区间按时间排列。
 
-用 `basalt test selfhost -- 目标文件写出` 运行结构和边界测试。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接四份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕、外部调用次数、混合宽度的栈参数和作用域，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
+用 `basalt test selfhost -- 目标文件写出` 运行结构和边界测试。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接五份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕、外部调用次数、混合宽度的栈参数和作用域，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
+
+聚合局部变量的类型依赖按先后顺序声明，存储布局由 [schema.bsl](../selfhost/object/schema.bsl) 计算，CodeView 和 DWARF 共用。结构体按成员要求对齐并补齐尾部；数组要求固定正长度；联合成员共享起点。带标签联合表示为标签和载荷两个字段，载荷用 `LF_UNION` 或 `DW_TAG_union_type` 描述。调试器会显示载荷的不同存储视图，使用者需按标签判断当前变体。暂不接受直接按值传入或返回聚合值；当前测试把局部结构的地址传给 C。PDB 类型索引优先使用唯一名，普通名有多个同种完整定义时保留原前向记录。
 
 ### 第三阶段　BIR 和增量编译
 

@@ -33,3 +33,13 @@ export fn object_scope(seed: i32) i32 {
     }
     return result;
 }
+
+const Point = struct { x: i16, y: u16 };
+const Cell = union(enum) { raw: u32, halves: [2]u16 };
+const Packet = struct { kind: u8, serial: i32, samples: [3]i16, point: Point, cell: Cell };
+extern fn object_packet_read(data: *const anyopaque) i32;
+
+export fn object_record(x: i32) i32 {
+    const packet = Packet{ .kind = 171, .serial = x, .samples = .{ 11, -22, 33 }, .point = .{ .x = -41, .y = 60000 }, .cell = .{ .raw = 0x12345678 } };
+    return object_packet_read(&packet);
+}

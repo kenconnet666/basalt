@@ -62,13 +62,14 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
     try relocation(&unwind_refs, 8, 1, 3); // .xdata
 
     var cv_refs = Bytes.init(&arena);
-    const cv = try codeview.symbols(&arena, f, &layout, proc, &cv_refs);
+    const table = try codeview.types(&arena, f, &layout);
+    const cv = try codeview.symbols(&arena, f, &layout, table.ids, proc, &cv_refs);
     const sections = [_]Section{
         .{ .name = ".text", .body = layout.code, .relocs = calls.data(), .flags = 0x60500020 },
         .{ .name = ".xdata", .body = &unwind, .flags = 0x40300040 },
         .{ .name = ".pdata", .body = pdata.data(), .relocs = unwind_refs.data(), .flags = 0x40300040 },
         .{ .name = ".debug$S", .body = cv, .relocs = cv_refs.data(), .flags = 0x42300040 },
-        .{ .name = ".debug$T", .body = try codeview.types(&arena, f, &layout), .flags = 0x42300040 },
+        .{ .name = ".debug$T", .body = table.data, .flags = 0x42300040 },
     };
     var out = Bytes.init(&arena);
     try out.word(0x8664);

@@ -4,33 +4,16 @@ import std.core.mem;
 import std.core.collections.{ArenaList};
 import std.diag.sym.frame.{Block, Scopes};
 
-pub const Error = error{ out_of_memory, invalid_object };
-pub const Integer = enum {
-    i8, u8, i16, u16, i32, u32, i64, u64,
-
-    pub fn width(self: Integer) u8 {
-        return switch (self) {
-            .i8, .u8 => 1,
-            .i16, .u16 => 2,
-            .i32, .u32 => 4,
-            .i64, .u64 => 8,
-        };
-    }
-
-    pub fn signed(self: Integer) bool {
-        return switch (self) {
-            .i8, .i16, .i32, .i64 => true,
-            else => false,
-        };
-    }
-};
+import .schema;
+pub const Error = schema.Error;
+pub const Type = schema.Type;
 
 pub const Call = struct { offset: u32, symbol: u32 };
 pub const Line = struct { offset: u32, line: u32 };
 // [rbp - slot]。参数按签名顺序排在最前面，起点由保存指令决定。其余位置相对正文，右端不含。
 pub const Local = struct {
     name: []const u8,
-    ty: Integer = .i32,
+    ty: Type = .i32,
     slot: u8,
     param: bool = false,
     start: u32 = 0,
@@ -39,6 +22,7 @@ pub const Local = struct {
 
     // 从帧槽读整数到 rax。窄值按类型扩展，写 eax 会自动清零高 32 位。
     pub fn load_rax(self: Local, out: *Bytes) Error!void {
+        if (self.ty == .composite) return error.invalid_object;
         if (self.slot < self.ty.width() or self.slot > max_slot) return error.invalid_object;
         switch (self.ty) {
             .i8 => try out.add(&.{ 0x48, 0x0f, 0xbe }),
@@ -48,6 +32,7 @@ pub const Local = struct {
             .i32 => try out.add(&.{ 0x48, 0x63 }),
             .u32 => try out.byte(0x8b),
             .i64, .u64 => try out.add(&.{ 0x48, 0x8b }),
+            .composite => unreachable,
         }
         try out.add(&.{ 0x45, (0 as u8) -% self.slot });
     }
@@ -65,6 +50,7 @@ pub const Frame = struct {
     ranges: []const Range,
     blocks: []const Block,
     params: u16,
+    types: []const schema.Layout,
 
     pub fn size(self: *const Frame) u32 {
         return self.code.len as u32;
@@ -75,7 +61,8 @@ pub const Function = struct {
     name: []const u8,
     source: []const u8,
     line: u32,
-    result: Integer = .i32,
+    result: Type = .i32,
+    types: []const schema.Definition = &.{},
     body: []const u8,
     imports: []const []const u8 = &.{},
     calls: []const Call = &.{},
@@ -83,8 +70,9 @@ pub const Function = struct {
     locals: []const Local = &.{},
     blocks: []const Block = &.{}, // 块的边界相对正文，布局后统一移到函数坐标
 
-    pub fn validate(self: *const Function) Error!void {
-        if (!valid_name(self.name) or !valid_name(self.source) or self.body.len == 0 or self.body.len > 65535 - prologue - epilogue) return error.invalid_object;
+    fn validate(self: *const Function, types: []const schema.Layout) Error!void {
+        if (self.result == .composite) return error.invalid_object;
+        if (!schema.valid_name(self.name) or !schema.valid_name(self.source) or self.body.len == 0 or self.body.len > 65535 - prologue - epilogue) return error.invalid_object;
         if (self.line == 0 or self.line > 0xffffff or self.lines.len == 0 or self.lines[0].offset != 0 or self.imports.len > 65535) return error.invalid_object;
         for (self.lines, 0..) |row, i| {
             if (row.line == 0 or row.line > 0xffffff or row.offset >= self.body.len) return error.invalid_object;
@@ -96,7 +84,8 @@ pub const Function = struct {
         _ = Scopes.init(self.blocks, self.body.len) catch return error.invalid_object;
         var scope: u32 = 0;
         for (self.locals) |v| {
-            const width = v.ty.width();
+            if (v.param and v.ty == .composite) return error.invalid_object;
+            const size = try v.ty.layout(types);
             if (v.scope < scope or v.scope > self.blocks.len or (v.param and v.scope != 0)) return error.invalid_object;
             scope = v.scope;
             const end = self.live_end(v);
@@ -104,16 +93,16 @@ pub const Function = struct {
                 const block = self.blocks[scope - 1];
                 if (v.start < block.begin or end > block.end) return error.invalid_object;
             }
-            if (!valid_name(v.name) or v.slot < width or v.slot > max_slot or v.slot % width != 0) return error.invalid_object;
+            if (!schema.valid_name(v.name) or v.slot < size.bytes or v.slot > max_slot or v.slot % size.alignment != 0) return error.invalid_object;
             if (v.start >= end or end > self.body.len or (v.param and (local_seen or v.start != 0))) return error.invalid_object;
             if (!v.param) local_seen = true;
-            for (occupied[v.slot - width .. v.slot]) |*last| {
+            for (occupied[v.slot - size.bytes .. v.slot]) |*last| {
                 if (last.* > v.start) return error.invalid_object;
                 last.* = end;
             }
         }
         if (scope != self.blocks.len) return error.invalid_object;
-        for (self.imports) |name| if (!valid_name(name) or name == self.name) return error.invalid_object;
+        for (self.imports) |name| if (!schema.valid_name(name) or name == self.name) return error.invalid_object;
         var end: u32 = 0;
         for (self.calls) |call| {
             const at = call.offset;
@@ -130,7 +119,8 @@ pub const Function = struct {
     }
 
     pub fn layout(self: *const Function, arena: *mem.Arena, windows: bool) Error!Frame {
-        try self.validate();
+        const types = try schema.resolve(arena, self.types);
+        try self.validate(types);
         // CodeView 每个变量、块和两处过程记录各有一对节重定位，COFF 普通节计数是 16 位。
         if (windows and self.locals.len + self.blocks.len > 32765) return error.invalid_object;
         var out = Bytes.init(arena);
@@ -159,7 +149,7 @@ pub const Function = struct {
         }
         try out.add(self.body);
         try out.add(&.{ 0x48, 0x83, 0xc4, n, 0x5d, 0xc3 });
-        return .{ .code = out.data(), .stack = n, .body_at, .ranges, .blocks, .params };
+        return .{ .code = out.data(), .stack = n, .body_at, .ranges, .blocks, .params, .types };
     }
 };
 
@@ -188,10 +178,6 @@ fn save_argument(out: *Bytes, windows: bool, index: usize, v: Local) Error!void 
         try out.byte(rex);
     }
     try out.add(&.{ if (width == 1) 0x88 else 0x89, 0x45 | ((reg & 7) << 3), (0 as u8) -% v.slot });
-}
-
-fn valid_name(s: []const u8) bool {
-    return s.len != 0 and s.len <= 65488 and s.index_of_byte(0) == null;
 }
 
 // 统一写小端整数，不依赖宿主的结构体布局或非对齐指针。回填位置只保存下标。
