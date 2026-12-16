@@ -1,6 +1,6 @@
 // AMD64 COFF。节符号排在前面，再写本函数和未定义的外部函数；时间戳置零。
 import std.core.mem;
-import .x64.{Bytes, Error, Function, prologue};
+import .x64.{Bytes, Error, Function};
 import .codeview;
 
 const Section = struct {
@@ -46,12 +46,23 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
 
     // UNWIND_INFO 版本 1。展开操作逆序，尾部补齐四字节。
     const stack = layout.stack;
-    const unwind = [_]u8{
-        1, prologue as u8, 3, (stack / 16) * 16 + 5,
-        prologue as u8, 3, // SET_FPREG
-        5, ((stack / 8 - 1) << 4) | 2, // ALLOC_SMALL
-        1, 0x50, 0, 0, // PUSH_NONVOL rbp
-    };
+    // 帧偏移只有四位（单位 16）。大于 240 时按固定 rsp 和分配量展开，
+    // rbp 仍作调试变量基址，不将无法表示的偏移塞进 FrameOffset。
+    const fp = stack <= 240;
+    const small = stack <= 128;
+    const slots: u8 = (if (fp) 1 else 0) + (if (small) 1 else 2) + 1;
+    var unwind = Bytes.init(&arena);
+    try unwind.add(&.{ 1, layout.prologue, slots, if (fp) (stack as u8) | 5 else 0 });
+    if (fp) try unwind.add(&.{ layout.prologue, 3 }); // SET_FPREG
+    try unwind.byte(layout.alloc_end);
+    if (small) {
+        try unwind.byte((((stack / 8 - 1) as u8) << 4) | 2); // ALLOC_SMALL
+    } else {
+        try unwind.byte(1); // ALLOC_LARGE，第二槽为分配的八字节单元数
+        try unwind.word((stack / 8) as u16);
+    }
+    try unwind.add(&.{ 1, 0x50 }); // PUSH_NONVOL rbp
+    try unwind.pad(4);
     var pdata = Bytes.init(&arena);
     try pdata.dword(0);
     try pdata.dword(layout.size());
@@ -63,10 +74,10 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
 
     var cv_refs = Bytes.init(&arena);
     const table = try codeview.types(&arena, f, &layout);
-    const cv = try codeview.symbols(&arena, f, &layout, table.ids, proc, &cv_refs);
+    const cv = try codeview.symbols(&arena, f, &layout, table, proc, &cv_refs);
     const sections = [_]Section{
         .{ .name = ".text", .body = layout.code, .relocs = calls.data(), .flags = 0x60500020 },
-        .{ .name = ".xdata", .body = &unwind, .flags = 0x40300040 },
+        .{ .name = ".xdata", .body = unwind.data(), .flags = 0x40300040 },
         .{ .name = ".pdata", .body = pdata.data(), .relocs = unwind_refs.data(), .flags = 0x40300040 },
         .{ .name = ".debug$S", .body = cv, .relocs = cv_refs.data(), .flags = 0x42300040 },
         .{ .name = ".debug$T", .body = table.data, .flags = 0x42300040 },

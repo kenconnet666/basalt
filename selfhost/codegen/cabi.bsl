@@ -577,7 +577,7 @@ fn win64(e: *Emitter, t: *Type, is_ret: bool) Arg {
     }
     if (aggregate(t)) {
         const size = e.size_of(t);
-        if (size == 1 or size == 2 or size == 4 or size == 8) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
+        if (platform.win64_direct_record(size)) return .{ .kind = .direct, .coerce = e.int_t((size * 8) as u32) };
         return .{ .kind = .indirect, .align = e.align_of(t) };
     }
     // long double（mingw 的 80 位）、__float128：参数传地址，返回走 sret（同 mingw 的 gcc，clang 照它）

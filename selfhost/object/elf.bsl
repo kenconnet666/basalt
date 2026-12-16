@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 import std.diag.sym.dwarf_write as dw;
-import .x64.{Bytes, Error, Function, Frame, Type, prologue};
+import .x64.{Bytes, Error, Function, Frame, Type};
 
 const Section = struct {
     name: []const u8,
@@ -51,9 +51,16 @@ fn unwind(arena: *mem.Arena, layout: *const Frame, rel: *Bytes) Error![]const u8
     try o.dword(layout.size());
     try o.byte(0);
     try o.add(&.{ 0x41, 0x0e, 16, 0x86, 2 }); // push rbp
-    try o.add(&.{ 0x44, 0x0e, layout.stack + 16, 0x45, 0x0c, 6, 16 }); // sub；lea 之后按 rbp + 16
+    try o.add(&.{ 0x40 + layout.alloc_end - 1, 0x0e }); // sub 后 CFA = rsp + 栈大小 + 16
+    var delta = layout.stack + 16;
+    while (delta >= 128) {
+        try o.byte(#trunc(u8, delta) | 0x80);
+        delta >>= 7;
+    }
+    try o.byte(delta as u8);
+    try o.add(&.{ 0x40 + layout.prologue - layout.alloc_end, 0x0c, 6, 16 }); // lea 后按 rbp + 16
     try o.byte(4); // DW_CFA_advance_loc4，直到 pop rbp 已完成
-    try o.dword(layout.size() - 1 - prologue);
+    try o.dword(layout.size() - 1 - layout.prologue);
     try o.add(&.{ 0x0c, 7, 8, 0xc6 });
     try o.pad(8);
     o.set32(fde, o.pos() - fde - 4);

@@ -14,6 +14,11 @@ import std.core.fmt;
 import std.core.collections.{List};
 
 pub const Arch = enum { x86_64, aarch64, riscv64, loongarch64, powerpc64le, s390x, mips64el, i686, armv7, spirv, thumbv6m, thumbv7m, thumbv7em, thumbv8m }; // riscv64 以后的：只做 Linux（32 位的 Windows 不做，用户 2026-12-14 定）（plan.md“其他操作系统和 CPU 架构”一行；别的系统 parse 不认）；spirv：GPU 的逻辑寻址的 SPIR-V，系统只有 vulkan；thumb*：Cortex-M 的几档（同 Rust 的 thumbv6m / v7m / v7em / v8m.main 目标），系统只有 none
+// Win64 的普通聚合只有这四种大小能当作整数寄存器传递或返回。
+pub fn win64_direct_record(size: u64) bool {
+    return size == 1 or size == 2 or size == 4 or size == 8;
+}
+
 pub const Os = enum { windows, linux, macos, android, vulkan, none }; // 次序同检查器里的 builtin.Os；android 是 Linux 内核 + Bionic；vulkan：没有系统的 GPU 目标（Vulkan 的计算，syntax.md 第 19.2 节）；none：裸机（syntax.md 第 19.3 节）
 
 // Cortex-M 的异常（向量表第 2～15 格里有名字的，名字同 Rust 的 cortex-m-rt）：@interrupt(.名字) 认这些；裸机的链接脚本把没写处理的

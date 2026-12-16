@@ -96,6 +96,13 @@ test "目标文件写出：嵌套结构、联合、数组和字段对齐" {
     const overlap = [_]x64.Local{ RecordSample.locals[0], .{ .name = "overlap", .slot = 28, .ty = .{ .composite = 5 } } };
     bad.locals = &overlap;
     try #expect_error(error.invalid_object, bad.layout(&arena, true));
+    bad = f;
+    bad.result = .{ .composite = 5 };
+    try #expect_error(error.invalid_object, bad.layout(&arena, true));
+    bad.result_local = bad.locals.len as u32;
+    try #expect_error(error.invalid_object, bad.layout(&arena, true));
+    bad.result_local = 0;
+    try #expect_error(error.invalid_object, bad.layout(&arena, false));
 }
 
 fn sample(a: mem.Allocator, windows: bool, second: bool) !x64.Function {
@@ -253,7 +260,12 @@ test "目标文件写出：检查调用位移、符号下标、栈槽和行表�
     const misaligned = [_]x64.Local{.{ .name = "value", .slot = 12, .ty = .u64 }};
     f.locals = &misaligned;
     try #expect_error(error.invalid_object, f.layout(&arena, false));
-    const bad = [_]x64.Local{.{ .name = "bad", .slot = 84, .start = 0 }};
+    const limit = [_]x64.Local{.{ .name = "limit", .slot = x64.max_stack }};
+    f.locals = &limit;
+    try #expect((try f.layout(&arena, false)).stack == x64.max_stack);
+    // Windows 还要预留 32 字节的调用区。
+    try #expect_error(error.invalid_object, f.layout(&arena, true));
+    const bad = [_]x64.Local{.{ .name = "bad", .slot = 4096, .start = 0 }};
     f.locals = &bad;
     try #expect_error(error.invalid_object, f.layout(&arena, false));
     f.locals = &.{};

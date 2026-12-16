@@ -1,7 +1,7 @@
 // CodeView C13。过程签名、形参、栈槽和变量有效区间与代码共用同一份布局。
 import std.core.mem;
 import std.diag.sym.frame.{Scopes};
-import .x64.{Bytes, Error, Function, Frame, Type, prologue, epilogue};
+import .x64.{Bytes, Error, Function, Frame, Type};
 
 fn index_of(ty: Type, ids: []const u32) u32 {
     return switch (ty) {
@@ -31,24 +31,13 @@ fn numeric(o: *Bytes, value: u32) Error!void {
     }
 }
 
-pub const Types = struct { data: []const u8, ids: []const u32 };
+pub const Types = struct { data: []const u8, ids: []const u32, procedure: u32 };
 
 pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!Types {
     var o = Bytes.init(arena);
     try o.dword(4);
-    try o.word(6 + 4 * layout.params);
-    try o.word(0x1201); // LF_ARGLIST 0x1000
-    try o.dword(layout.params);
-    for (f.locals[0..layout.params]) |v| try o.dword(index_of(v.ty, &.{}));
-    try o.word(14);
-    try o.word(0x1008); // LF_PROCEDURE 0x1001
-    try o.dword(index_of(f.result, &.{}));
-    try o.word(0); // C 调用约定，无附加标志
-    try o.word(layout.params);
-    try o.dword(0x1000);
-
     const ids = try mem.alloc(arena.allocator(), u32, f.types.len);
-    var next: u32 = 0x1002;
+    var next: u32 = 0x1000; // 第一条用户类型记录，参数表和过程签名在末尾追加
     for (f.types, 0..) |def, i| {
         const shape = layout.types[i];
         if (def == .array) {
@@ -83,7 +72,19 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
         ids[i] = next;
         next += 1;
     }
-    return .{ .data = o.data(), .ids };
+    // 参数表和过程记录放在聚合之后，只引用已经定义的类型。
+    try o.word(6 + 4 * layout.params);
+    try o.word(0x1201); // LF_ARGLIST
+    try o.dword(layout.params);
+    for (f.locals[0..layout.params]) |v| try o.dword(index_of(v.ty, ids));
+    try o.word(14);
+    try o.word(0x1008); // LF_PROCEDURE
+    try o.dword(index_of(f.result, ids));
+    try o.word(0); // C 调用约定，无附加标志
+    try o.word(layout.params);
+    try o.dword(next);
+
+    return .{ .data = o.data(), .ids, .procedure = next + 1 };
 }
 
 fn end_scope(o: *Bytes) Error!void {
@@ -126,7 +127,7 @@ fn location(o: *Bytes, rel: *Bytes, sym: u32, offset: u32) Error!void {
     try o.word(0);
 }
 
-pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, ids: []const u32, sym: u32, rel: *Bytes) Error![]const u8 {
+pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, table: Types, sym: u32, rel: *Bytes) Error![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(4);
     const header = try subsection(&o, 0xf1);
@@ -142,16 +143,16 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, ids:
     const proc = try record(&o, 0x1110); // S_GPROC32
     try o.zeros(12);
     try o.dword(layout.size());
-    try o.dword(prologue);
-    try o.dword(layout.size() - epilogue);
-    try o.dword(0x1001);
+    try o.dword(layout.prologue);
+    try o.dword(layout.epilogue_at);
+    try o.dword(table.procedure);
     try location(&o, rel, sym, 0);
     try o.byte(1); // 有帧指针
     try o.z(f.name);
     try end_record(&o, proc);
 
     const frame = try record(&o, 0x1012); // S_FRAMEPROC
-    try o.dword((layout.stack as u32) + 8);
+    try o.dword(layout.stack + 8);
     try o.zeros(18);
     try o.dword(0x28000); // 局部变量和形参都用 RBP
     try end_record(&o, frame);
@@ -172,7 +173,7 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, ids:
         }
         const live = layout.ranges[i];
         const local = try record(&o, 0x113e);
-        try o.dword(index_of(v.ty, ids));
+        try o.dword(index_of(v.ty, table.ids));
         try o.word(if (v.param) 1 else 0);
         try o.z(v.name);
         try end_record(&o, local);
