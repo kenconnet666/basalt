@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 import ..sema.hir;
-import ..sema.types.{Type};
+import ..sema.types.{TypeTable};
 import ..sema.checker.{Span};
 import .ir;
 import .ir.{Id};
@@ -13,17 +13,22 @@ const unbound: Id = ~(0 as Id);
 const Exit = struct { block: Id, values: []Id };
 // 跳转按 HIR 已解析的目标收集。快照只保留目标可见的绑定，不能把内层临时量带给外层。
 const Loop = struct {
+    cleanup_start: usize,
     target: *hir.While,
     count: usize,
     breaks: List(Exit) = .{},
     continues: List(Exit) = .{},
     in_step: bool = false,
 };
+// 每次离开作用域时才降低清理体。记录声明位置的词法范围，变量值取退出时的 SSA 绑定。
+const Cleanup = struct { action: hir.Defer, scope: Id };
 const Binding = struct { local: *hir.Local, id: Id };
 const Builder = struct {
     f: *ir.Function,
     bb: Id,
-    void_t: *Type,
+    types: *const TypeTable,
+    cleanups: List(Cleanup) = .{},
+    error_result: ?Id = null,
     locals: List(Binding) = .{},
     loops: List(Loop) = .{},
 
@@ -99,7 +104,7 @@ const Builder = struct {
     }
 
     fn write(self: *Builder, address_id: Id, value: Id, span: Span) void {
-        _ = self.f.put(self.bb, self.void_t, span, .{ .store = .{ .address = address_id, .value } });
+        _ = self.f.put(self.bb, self.types.void_t, span, .{ .store = .{ .address = address_id, .value } });
     }
 
     // try 和显式解包的检查在 HIR 已经展开为隐藏临时量和条件返回。
@@ -169,6 +174,7 @@ const Builder = struct {
             .err_wrap_ok => |src| .{ .success = if (src) |item| try self.expr(item) else null },
             .err_wrap_err => |src| .{ .failure = try self.expr(src) },
             .err_is_err => |src| .{ .is_error = try self.expr(src) },
+            .current_error => .{ .error_code = self.error_result orelse return error.no_error_result },
             .err_code => |src| .{ .error_code = try self.expr(src) },
             .err_value => |src| .{ .payload = try self.expr(src) },
             .int => |n| .{ .int = n },
@@ -236,12 +242,67 @@ const Builder = struct {
         for (self.locals.items, 0..) |*b, i| b.id = ids[i];
     }
 
+    // 清理体可以再开作用域或循环，期间列表可能扩容。只保存下标，倒序处理进入时已有的项。
+    fn cleanup(self: *Builder, start: usize, failed: ?Id) !void {
+        const scope = self.f.scope;
+        const previous = self.error_result;
+        defer {
+            self.f.scope = scope;
+            self.error_result = previous;
+        }
+        var i = self.cleanups.items.len;
+        while (i > start and self.open()) {
+            i -= 1;
+            const item = self.cleanups.items[i];
+            if (item.action.on_error and failed == null) continue;
+            self.f.scope = item.scope;
+            self.error_result = failed;
+            try self.scoped(item.action.body);
+        }
+    }
+
+    fn finish_return(self: *Builder, span: Span, result: ?Id, failed: bool) !void {
+        try self.cleanup(0, if (failed) result else null);
+        if (!self.open()) return;
+        self.f.finish(self.bb, span, if (result) |id| .{ .ret = id } else .ret_void);
+    }
+
+    fn return_stmt(self: *Builder, span: Span, r: hir.Return) !void {
+        // 返回表达式只求值一次。即使 defer 改写了来源变量也必须返回原先的值。
+        var result: ?Id = null;
+        if (r.value) |x| {
+            const value = try self.expr(x);
+            if (x.ty.data != .void_) result = value;
+        }
+        // 转交 E!T 时成功与否要到运行时才知道。只在确有 errdefer 时拆分，两个出口共用同一个返回值。
+        if (r.path == .unknown) {
+            for (self.cleanups.items) |item| {
+                if (!item.action.on_error) continue;
+                const id = result orelse return error.no_error_result;
+                const cond = self.f.put(self.bb, self.types.bool_t, span, .{ .is_error = id });
+                const fail = self.f.block();
+                const ok = self.f.block();
+                self.f.finish(self.bb, span, .{ .branch = .{ .cond, .yes = .{ .target = fail }, .no = .{ .target = ok } } });
+                const saved = self.snapshot();
+                self.bb = fail;
+                try self.finish_return(span, result, true);
+                self.restore(saved);
+                self.bb = ok;
+                break;
+            }
+        }
+        try self.finish_return(span, result, r.path == .err);
+    }
+
     fn scoped(self: *Builder, s: *hir.Stmt) !void {
         const count = self.locals.items.len;
         const scope = self.f.scope;
         defer self.f.scope = scope;
         defer self.locals.items = self.locals.items[0..count];
+        const start = self.cleanups.items.len;
+        defer self.cleanups.items = self.cleanups.items[0..start];
         try self.stmt(s);
+        if (self.open()) try self.cleanup(start, null);
     }
 
     // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。
@@ -327,8 +388,10 @@ const Builder = struct {
         var i = self.loops.items.len;
         while (i != 0) {
             i -= 1;
+            if (self.loops.items[i].target != target) continue;
+            try self.cleanup(self.loops.items[i].cleanup_start, null);
+            if (!self.open()) return;
             const active = &self.loops.items[i];
-            if (active.target != target) continue;
             if (!is_break and (active.in_step or target.once)) return error.continue_target;
             const exits = if (is_break) &active.breaks else &active.continues;
             exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot()[0..active.count] }).!;
@@ -342,7 +405,7 @@ const Builder = struct {
         if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent or w.float_mode != 0) return error.loop;
         const body = w.body orelse return error.loop;
         const slot = self.loops.items.len;
-        self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len }).!;
+        self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len }).!;
         defer _ = self.loops.pop();
         // 带标签的块，以及字符串和带守卫的 switch，只有出口，没有回边。
         if (w.once) {
@@ -391,10 +454,13 @@ const Builder = struct {
 
     fn block(self: *Builder, blk: *hir.Block) !void {
         if (blk.inlined != null or blk.back_to_caller) return error.inline_block;
+        const start = self.cleanups.items.len;
+        defer self.cleanups.items = self.cleanups.items[0..start];
         for (blk.stmts.items) |s| {
             if (!self.open()) break;
             try self.stmt(s);
         }
+        if (self.open()) try self.cleanup(start, null);
     }
 
     fn stmt(self: *Builder, s: *hir.Stmt) !void {
@@ -405,13 +471,9 @@ const Builder = struct {
                     self.f.finish(self.bb, x.span, .{ .panic_error = message });
                 } else _ = try self.expr(x);
             },
-            .err_trace => |begin| _ = self.f.put(self.bb, self.void_t, s.span, .{ .trace = begin }),
-            .return_ => |r| {
-                if (r.value) |x| {
-                    const id = try self.expr(x);
-                    self.f.finish(self.bb, s.span, if (x.ty.data == .void_) .ret_void else .{ .ret = id });
-                } else self.f.finish(self.bb, s.span, .ret_void);
-            },
+            .err_trace => |begin| _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .trace = begin }),
+            .defer_ => |d| self.cleanups.push(self.f.a, .{ .action = d, .scope = self.f.scope }).!,
+            .return_ => |r| try self.return_stmt(s.span, r),
             .block => |blk| {
                 const scope = self.f.scope;
                 defer self.f.scope = scope;
@@ -466,11 +528,11 @@ const Builder = struct {
     }
 };
 
-pub fn lower(a: mem.Allocator, src: *hir.Function, void_t: *Type) !ir.Function {
+pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable) !ir.Function {
     const sig = src.ty.?.data.function;
     if (!ir.result(sig.ret) or src.naked or src.variadic or src.captured.len != 0 or src.yields != null or src.promise != null) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret };
-    var builder = Builder{ .f = &f, .bb = f.block(), .void_t };
+    var builder = Builder{ .f = &f, .bb = f.block(), .types };
     for (src.params) |p| {
         if (!ir.passable(p.ty)) return error.parameter;
         const id = f.put(0, p.ty, p.span, .param);

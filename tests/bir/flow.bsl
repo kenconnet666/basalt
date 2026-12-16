@@ -116,6 +116,55 @@ fn slice_sum(xs: []const u32) u32 {
     return sum;
 }
 
+// 记录清理执行顺序。返回值必须先求值，外层跳转只清理实际离开的作用域。
+var trace: u64 = 0;
+
+@inline(.never)
+fn note(digit: u64) void {
+    trace = trace * 10 + digit;
+}
+
+const Problem = error{bad};
+
+@inline(.never)
+fn checked(fail: bool) Problem!u32 {
+    if (fail) return error.bad;
+    return 42;
+}
+
+@inline(.never)
+fn forward(fail: bool) Problem!u32 {
+    defer note(1);
+    errdefer |err| {
+        if (err == error.bad) note(2);
+    }
+    defer note(3);
+    return checked(fail);
+}
+
+@inline(.never)
+fn propagate(fail: bool) Problem!u32 {
+    errdefer note(4);
+    defer note(5);
+    const n = try checked(fail);
+    return n;
+}
+
+@inline(.never)
+fn cleanup() u64 {
+    defer note(9);
+    var i: u32 = 0;
+    outer: while (i < 3) : (i += 1) {
+        defer note(1);
+        while (true) {
+            defer note(2);
+            if (i == 0) continue :outer;
+            break :outer;
+        }
+    }
+    return trace;
+}
+
 pub fn main() !void {
     if (stepped(0) != 0 or stepped(2) != 2 or stepped(3) != 23 or stepped(8) != 54) return error.step;
     if (nested(0) != 0 or nested(1) != 102 or nested(2) != 112 or nested(6) != 284) return error.nested;
@@ -125,5 +174,16 @@ pub fn main() !void {
     if (scoped_values(3) != 7 or scoped_values(0) != 0) return error.scope;
     if (inclusive(253, 255) != 507 or inclusive(255, 255) != 0 or inclusive(15, 8) != 0) return error.range;
     if (slice_sum(&.{ 1, 10, 4, 0, 7 }) != 5) return error.slice;
+    if (cleanup() != 2121 or trace != 21219) return error.cleanup;
+    trace = 0;
+    if (try forward(false) != 42 or trace != 31) return error.normal;
+    trace = 0;
+    if (forward(true)) |_| return error.expected else |_| {}
+    if (trace != 321) return error.failed;
+    trace = 0;
+    if (propagate(true)) |_| return error.expected else |_| {}
+    if (trace != 54) return error.propagated;
+    trace = 0;
+    if (try propagate(false) != 42 or trace != 5) return error.returned;
     io.println("flow ok");
 }

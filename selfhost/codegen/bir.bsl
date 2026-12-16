@@ -26,7 +26,7 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var arena = mem.Arena.init(e.a);
     defer arena.deinit();
     const a = arena.allocator();
-    const f = lower.lower(a, src, e.w.types.void_t) catch |err| {
+    const f = lower.lower(a, src, e.w.types) catch |err| {
         fallback(e, src, #error_name(err));
         return false;
     };
@@ -232,7 +232,8 @@ const Output = struct {
             .bind => |d| {
                 const value = self.values[d.value];
                 if (e.dbg != null and !d.local.hidden) {
-                    const slot = if (d.initial) e.new_slot(v.ty, d.local.name) else e.locals.get(d.local).?;
+                    // 同一清理体可能在多个出口生成，变量的栈槽共用，调试声明按各出口所在的范围分别登记。
+                    const slot = e.locals.get(d.local) orelse e.new_slot(v.ty, d.local.name);
                     e.store(slot, v.ty, value);
                     if (d.initial) {
                         e.locals.put(e.a, d.local, slot).!;
