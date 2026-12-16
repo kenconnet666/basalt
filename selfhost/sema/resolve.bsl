@@ -874,6 +874,10 @@ const Alternatives = struct {
         }
         const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
         if (ty != null and is_error(ty.?)) return false;
+        if (ty != null and ty.?.data == .error_set) {
+            report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write '!{x.name(ty.?)}'");
+            return false;
+        }
         if (self.add(x, ty, n.span)) return true;
         report(x, "S002", n.span, $"alternatives must be distinct");
         return false;

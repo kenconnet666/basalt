@@ -1,10 +1,10 @@
 // 类型分支必须穷尽，错误值不能隐式传播。
-const Failure = error{bad};
+const Failure = enum { bad };
 
-fn missing(v: u32 | Failure | null) void {
+fn missing(v: u32 | !Failure | null) void {
     switch v { // #error(S021): doesn't handle null
         u32 => {},
-        Failure => {},
+        !Failure => {},
     }
 }
 
@@ -17,19 +17,19 @@ fn ambiguous() u8 | u32 {
 }
 
 fn wrong(v: u32 | bool) void {
-    if v is Failure {} // #error(S002): is not an alternative
+    if v is !Failure {} // #error(S002): is not an alternative
 }
 
-fn absent() u32 | Failure {
+fn absent() u32 | !Failure {
     return null; // #error(S002): does not include null
 }
 
-fn ordinary(v: u32 | Failure) u32 | Failure {
+fn ordinary(v: u32 | !Failure) u32 | !Failure {
     errdefer {} // #error(S002): 'errdefer' only runs
     return v;
 }
 
-fn no_propagation(v: u32 | Failure) void {
+fn no_propagation(v: u32 | !Failure) void {
     _ = v catch |err| return err; // #error(S002): use 'switch' or 'if ... is ...'
     _ = v catch 0; // #error(S002): use 'switch' or 'if ... is ...'
 }

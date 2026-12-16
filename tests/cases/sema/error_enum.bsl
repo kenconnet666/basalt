@@ -18,6 +18,12 @@ fn bad_flags(v: !Bits) void { // #error(S002): needs a non-flags enum
     _ = v;
 }
 
+const Legacy = error{denied};
+
+fn wrong_declaration(v: u32 | Legacy) void { // #error(S002): a legacy error set is not a result alternative
+    _ = v;
+}
+
 fn ambiguous() u32 | !FileError | !NetworkError {
     return error.denied; // #error(S002): ambiguous error.denied
 }
@@ -27,7 +33,7 @@ fn typo() u32 | !NetworkError {
 }
 
 fn unmarked() u32 | FileError {
-    return error.missing; // #error(S002): expected
+    return error.missing; // #error(S002): requires an error enum
 }
 
 fn missing(v: u32 | !FileError) void {

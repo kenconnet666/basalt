@@ -2350,19 +2350,20 @@ fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Ex
             var marked = false;
             for (t.data.union_.variants.items) |v| {
                 const ty = v.payload;
-                if (ty.error_base != null) {
-                    marked = true;
-                    if (ty.data.enum_.member_index(name) == null) continue;
-                } else if (ty.data != .error_set or !ty.data.error_set.has(name)) continue;
+                if (ty.error_base == null) continue;
+                marked = true;
+                if (ty.data.enum_.member_index(name) == null) continue;
                 if (selected != null) {
                     rep(b, "S002", n.span, $"ambiguous error.{name} in {tname(b, t)}; qualify the enum member or use 'as !Enum'");
                     return error_expr(b, n.span);
                 }
                 selected = ty;
             }
-            if (selected) |ty| {
-                if (ty.error_base != null) return enum_member(b, ty, name, n.span);
-            } else if (marked) {
+            if (selected) |ty| return enum_member(b, ty, name, n.span);
+            if (!marked) {
+                rep(b, "S002", n.span, $"expected {tname(b, t)}; 'error.{name}' requires an error enum in the result, e.g. '!ParseError'");
+                return error_expr(b, n.span);
+            } else {
                 rep(b, "S012", n.span, $"no error alternative of {tname(b, t)} declares '{name}'");
                 return error_expr(b, n.span);
             }
@@ -2534,8 +2535,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         for (to.data.union_.variants.items, 0..) |v, i| {
             if (v.name == "null" or v.payload.data == .void_) continue;
             if (v.payload.error_base == from) marked = i as u32;
-            const error_match = e.data == .error_const and v.payload.data == .error_set and v.payload.data.error_set.has(e.data.error_const);
-            if (v.payload != from and !error_match and !(from.data == .untyped_int and v.payload.is_int()) and !(from.data == .untyped_float and v.payload.is_float())) continue;
+            if (v.payload != from and !(from.data == .untyped_int and v.payload.is_int()) and !(from.data == .untyped_float and v.payload.is_float())) continue;
             if (match != null) {
                 b.x.c.err("S002", e.span, fmt.alloc_print(b.al(), $"multiple alternatives of {tname(b, to)} accept this literal; use 'as' to select its type").!);
                 return mk_at(b, b.tt().error_t, e.span, .undef);

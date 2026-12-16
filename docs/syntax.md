@@ -1161,7 +1161,7 @@ fn describe(text: []const u8) []const u8 {
 }
 ```
 
-[可运行用例](../tests/cases/run/parse_result.bsl) 验证空字符串、非数字、能表示的最大值和溢出。只写 `u32 | ParseError` 时，两个分支都代表普通值，`error.empty` 无法从中选出错误分支。
+[可运行用例](../tests/cases/run/parse_result.bsl) 验证空字符串、非数字、能表示的最大值和溢出。只写 `u32 | ParseError` 时，两个分支都代表普通值，`error.empty` 无法从中选出错误分支。旧的 `error{ … }` 错误集不能作为 `|` 的候选项，迁移时要改成 `enum` 并在使用处写 `!E`。
 
 在类型位置，`!E` 将普通枚举 E 标为错误类型。枚举的宽度和成员值保持不变，`E` 与 `!E` 在联合里是两个不同的分支。`!` 在布尔表达式中仍表示逻辑非。自己定排除 `@flags`，因为位标志组合没有唯一的成员名。
 

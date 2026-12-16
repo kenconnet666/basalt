@@ -3,8 +3,8 @@ import std.io;
 import std.core.mem;
 
 const Pair = struct { a: i32, b: i32 };
-const Failure = error{missing};
-const Result = Pair | Failure | null;
+const Failure = enum { missing };
+const Result = Pair | !Failure | null;
 const Kind = enum(i16) { empty = -9, point = 23, text = 108 };
 const Value = union(Kind) { text: []const u8, point: Pair, empty };
 
@@ -22,7 +22,7 @@ fn make(n: i32) Result {
 @inline(.never)
 fn decode(r: Result) i32 {
     return switch r {
-        Failure e => if (e == error.missing) -1 else -2,
+        !Failure e => if (e == error.missing) -1 else -2,
         null => 0,
         Pair p => p.a + p.b,
     };

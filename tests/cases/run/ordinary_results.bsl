@@ -3,8 +3,8 @@
 // #release
 import std.io;
 
-const Failure = error{bad};
-const Result = u32 | bool | Failure | null;
+const Failure = enum { bad };
+const Result = u32 | bool | !Failure | null;
 
 fn read(mode: u32) Result {
     if mode == 0 {
@@ -19,17 +19,17 @@ fn read(mode: u32) Result {
     return null;
 }
 
-fn show(v: null | Failure | bool | u32) u32 {
+fn show(v: null | !Failure | bool | u32) u32 {
     return switch v {
         u32 n => n,
         bool ok => if (ok) 8 else 0,
-        Failure err => if (err == error.bad) 9 else 0,
+        !Failure err => if (err == error.bad) 9 else 0,
         null => 10,
     };
 }
 
 fn by_type(v: Result) u32 {
-    if v is Failure {
+    if v is !Failure {
         if v == error.bad {
             return 9;
         }
@@ -44,17 +44,17 @@ fn by_type(v: Result) u32 {
     return v;
 }
 
-fn lookup(ok: bool, count: *u32) u32 | Failure | null {
-    defer count.* += 1;
+fn lookup(ok: bool, count: *u32) u32 | !Failure | null {
+    count.* += 1;
     if !ok {
         return error.bad;
     }
     return null;
 }
 
-fn forward(ok: bool, count: *u32) u32 | Failure | null {
+fn forward(ok: bool, count: *u32) u32 | !Failure | null {
     const result = lookup(ok, count);
-    if result is Failure {
+    if result is !Failure {
         return result;
     }
     if result == null {
@@ -69,7 +69,7 @@ fn maybe(v: u32 | null) u32 {
     return first + second;
 }
 
-fn save(ok: bool) void | Failure {
+fn save(ok: bool) void | !Failure {
     if ok {
         return;
     }
@@ -115,7 +115,7 @@ pub fn main() anyerror!void {
     if forward(true, &count) != null {
         return error.absent;
     }
-    if forward(false, &count) is Failure {
+    if forward(false, &count) is !Failure {
         if count != 2 {
             return error.cleanup;
         }
@@ -124,7 +124,7 @@ pub fn main() anyerror!void {
     }
     switch save(true) {
         void => {},
-        Failure => return error.saving,
+        !Failure => return error.saving,
     }
     const a = show(read(0));
     const b = show(read(1));
@@ -134,7 +134,7 @@ pub fn main() anyerror!void {
     if read(3) != null or read(1) == null {
         return error.null_check;
     }
-    if read(2) is Failure {
+    if read(2) is !Failure {
         return;
     }
     return error.type_check;
