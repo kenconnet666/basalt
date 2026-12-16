@@ -735,6 +735,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         const k0 = ct_value(b, x);
         if (k0.data == .bool_ and k0.data.bool_ == (k == .kw_or)) {
             mark_used_in(b, bin.rhs); // 右边出现的变量算用过
+            shadow_expr(b, bin.rhs); // 语言服务器仍然索引短路右侧的引用，不生成运行时代码。
             return k0;
         }
         const y = expr(b, bin.rhs, tt.bool_t);

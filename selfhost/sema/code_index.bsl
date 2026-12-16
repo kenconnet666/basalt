@@ -144,13 +144,18 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
         while (x.data == .deref) x = x.data.deref;
         if (x.data == .field and callee.data != .field) return;
     }
+    // 分支缩小后的名字仍指向同一声明，悬停和资源提示显示当前位置真正能用的类型。
+    const visible = x.ty;
+    if (callee.data == .ident and x.data == .payload and x.data.payload.base.data == .local) {
+        x = x.data.payload.base;
+    }
     switch (x.data) {
         .local => |l| {
             if (l.hidden) return;
-            var detail = fmt.alloc_print(c.al(), $"{l.name}: {tname(c, l.ty)}").!;
-            if (body_resource(l.ty)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with 'defer {l.name}.deinit(…)', or hand it on").!;
+            var detail = fmt.alloc_print(c.al(), $"{l.name}: {tname(c, visible)}").!;
+            if (body_resource(visible)) detail = fmt.alloc_print(c.al(), $"{detail}\n// a resource (has 'deinit'): release it with 'defer {l.name}.deinit(…)', or hand it on").!;
             ix.ref(at, l.span, detail, if (l.is_param) .param else .local, l.is_mut, false);
-            ix.typed(c, l.ty);
+            ix.typed(c, visible);
         },
         .global => |g| {
             ix.ref(at, c.at_unit(g.unit, g.span), fmt.alloc_print(c.al(), $"{if (g.is_mut) "var " else "const "}{g.name}: {if (g.ty) |t| tname(c, t) else "?"}").!, if (g.is_mut) .variable else .constant, g.is_mut, false);

@@ -1640,6 +1640,20 @@ test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一�
     #expect(seen.items == "1:x 2:a 2:x 3:b 3:a 4:b 4:a ") catch |err| return err;
 }
 
+test "LSP：缩小联合类型后保留原声明、引用和当前位置类型" {
+    const source = "const Fault = enum { bad };\nfn read(v: u32 | !Fault | null) u32 {\n    if (false and v == null) #compile_error_at(\"x\", ~(0 as usize), \"unreachable\");\n    if v is !Fault { return 0; }\n    if v == null { return 1; }\n    return v + 1;\n}";
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = Fixture.init(testing.allocator(), "narrowed", files[0..], "app.bsl") catch |err| return err;
+    defer f.deinit();
+    const u = f.unit("app.bsl");
+    const a = f.arena.allocator();
+    #expect(f.an.loaded and f.an.w.errors == 0) catch |err| return err;
+    const use = f.pos(u, "v + 1");
+    #expect(to_json(a, hover(f.an, a, u, use, .utf16)).index_of("v: u32") != null) catch |err| return err;
+    #expect(to_json(a, definition(f.an, a, u, use, .utf16)).index_of("\"line\":1") != null) catch |err| return err;
+    #expect(references(f.an, a, u, f.pos(u, "v: u32"), true, .utf16).len == 5) catch |err| return err;
+}
+
 test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是标识符" {
     const source = "fn inside(not: i32, in: i32) bool { return not not in 0..in and in in 1..5; }";
     const files = [_][2][]const u8{.{ "app.bsl", source }};

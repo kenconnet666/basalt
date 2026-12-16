@@ -2038,9 +2038,13 @@ fn compile_error(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
             }
             return error_expr(b, s);
         }
-        const begin = lit.span.begin + 1 + (off.? as u32); // 跳过开头的引号
+        // 编辑器也检查未选中的分支，偏移可能是查找失败的哨兵值。先用原位宽界定范围再缩窄。
         where = lit.span;
-        if (begin < lit.span.end) where = .{ .unit = lit.span.unit, .begin, .end = begin + 1 };
+        const room = (lit.span.end as i512) - (lit.span.begin as i512) - 1;
+        if (off.? >= 0 and off.? < room) {
+            const begin = lit.span.begin + 1 + (off.? as u32);
+            where = .{ .unit = lit.span.unit, .begin, .end = begin + 1 };
+        }
     }
     if (ct_string(b, args[if (at) 2 else 0], "the message")) |m| {
         b.x.c.err("S029", where, m);
