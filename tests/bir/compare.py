@@ -194,8 +194,7 @@ def check_aggregates(compiler, root, release):
                              (SOURCE.parents[1] / "cases/run/error_enum.bsl", "ready missing timeout none ok\n")):
         lines = source.read_text(encoding="utf-8").splitlines()
         functions = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
-        if source.stem != "marked_catch":
-            functions.add("main")
+        functions.add("main")
         for bir in (False, True):
             out = root / ("bir" if bir else "direct")
             exe = root / (f"{source.stem}-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
@@ -337,6 +336,21 @@ def check_selfhost(compiler, root):
     tests = run(exe, "BIR：")
     require(re.search(r"^[1-9]\d* passed, 0 failed", tests, re.M), tests[-500:])
     print(f"BIR selfhost: {len(selected)} compiler functions, no fallback, verifier tests passed")
+
+
+def check_debugger(compiler, root):
+    if sys.platform not in ("linux", "win32") or platform.machine().lower() not in ("amd64", "x86_64"):
+        return
+    # 调试器测试程序调试自身。优化档覆盖只有一条行记录的函数和按地址切换的位置列表。
+    exe = root / ("diag-tests.exe" if os.name == "nt" else "diag-tests")
+    source = SOURCE.parents[2] / "std" / "diag"
+    log = run(compiler, "build", source, "--test", "--release", "--bir",
+              f"--out-dir={root / 'diag'}", f"--cache-dir={root / 'cache'}", "-o", exe)
+    for key in ("debuggee_marker", "debuggee_two", "debuggee_three", "debuggee_thread"):
+        require(f"bir fn std.diag.debugger.{key} ->" in log, f"debug target {key} fell back")
+    tests = run(exe, "--test-threads=1", "调试器")
+    require("ok   调试器：观察点" in tests and "ok   调试器命令行" in tests, tests[-800:])
+    print("BIR release: function and line breakpoints, locals, threads and watchpoints passed")
 
 
 def check_assertions(compiler, root, release):
@@ -1065,6 +1079,7 @@ if __name__ == "__main__":
         require(debug == release, "BIR changed with optimization level")
         check_target_ir(sys.argv[1], Path(tmp) / "cross")
         check_selfhost(sys.argv[1], Path(tmp))
+        check_debugger(sys.argv[1], Path(tmp))
         for optimized in (False, True):
             check_aggregates(sys.argv[1], Path(tmp), optimized)
             check_error_trace(sys.argv[1], Path(tmp), optimized)

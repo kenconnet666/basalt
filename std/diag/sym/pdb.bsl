@@ -854,7 +854,7 @@ pub const Pdb = struct {
         return best.spot;
     }
 
-    // 函数 / 行表里，比（段号:偏移）靠后的最近一条行记录的偏移（跳过函数的序言：第二条行记录就是函数体的开头）；同一个模块的、同一个段内
+    // 只查覆盖入口的 C13 代码范围。单行函数没有第二行时，调用方保留入口断点。
     pub fn next_row_after(self: *const Pdb, isect: u16, off: u32) Error!?u32 {
         var imod: ?usize = null;
         for c in self.contribs {
@@ -879,7 +879,8 @@ pub const Pdb = struct {
                 const d = ms[at + 8 .. at + 8 + len];
                 const reloc_off = u32_at(d, 0) catch |err| return err;
                 const reloc_seg = u16_at(d, 4) catch |err| return err;
-                if (reloc_seg == isect) {
+                const size = u32_at(d, 8) catch |err| return err;
+                if (reloc_seg == isect and off >= reloc_off and off - reloc_off < size) {
                     var p: usize = 12;
                     while (p + 12 <= d.len) {
                         const n = (u32_at(d, p + 4) catch |err| return err) as usize;
@@ -888,7 +889,9 @@ pub const Pdb = struct {
                         var q = p + 12;
                         for _ in [0..n) {
                             if (q + 8 > p + bsz) break;
-                            const lo = reloc_off + (u32_at(d, q) catch |err| return err);
+                            const delta = u32_at(d, q) catch |err| return err;
+                            if (delta >= size or delta > 0xffffffff - reloc_off) break;
+                            const lo = reloc_off + delta;
                             if (lo > off and (best == null or lo < best.?)) best = lo;
                             q += 8;
                         }

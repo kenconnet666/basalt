@@ -183,6 +183,7 @@ const at_ranges: u64 = 0x55;
 const at_str_offsets_base: u64 = 0x72;
 const at_addr_base: u64 = 0x73;
 const at_rnglists_base: u64 = 0x74;
+const at_loclists_base: u64 = 0x8c;
 const at_mips_linkage_name: u64 = 0x2007;
 
 // 一个属性的值：数、字符串或一段字节，以及它是哪一类（高 pc 是长度还是地址、ranges 是偏移还是下标要看 form）
@@ -222,6 +223,7 @@ const Unit = struct {
     str_offsets_base: u64 = 8,
     addr_base: u64 = 8,
     rnglists_base: u64 = 12,
+    loclists_base: ?u64 = null,
 };
 
 // 一个 DIE 里符号化要的属性
@@ -244,6 +246,7 @@ const Die = struct {
     call_line: u64 = 0,
     frame_base: []const u8 = "",
     loc: []const u8 = "", // DW_AT_location 的表达式字节（exprloc）
+    loc_index: ?u64 = null,
     loc_offset: ?u64 = null, // .debug_loc 或 .debug_loclists 的节内偏移
     type_ref: ?usize = null, // DW_AT_type：.debug_info 里的绝对偏移
     byte_size: u64 = 0,
@@ -388,8 +391,8 @@ pub const Dwarf = struct {
     fn die_contains(self: *const Dwarf, u: *const Unit, d: *const Die, addr: u64) bool {
         if (d.has_ranges) return self.in_ranges(u, d.ranges_form, d.ranges_val, u.low_pc, addr);
         if (!d.has_low or !d.has_high) return false;
-        const high = if (d.high_is_len) d.low_pc + d.high_pc else d.high_pc;
-        return addr >= d.low_pc and addr < high;
+        if (addr < d.low_pc) return false;
+        return if (d.high_is_len) addr - d.low_pc < d.high_pc else addr < d.high_pc;
     }
 
     // 一个 DIE 的属性（游标停在它后面）；code 是 0 的（子节点列表的结尾）tag 也是 0
@@ -425,7 +428,7 @@ pub const Dwarf = struct {
                 at_call_line => d.call_line = v.num,
                 at_frame_base => d.frame_base = v.str,
                 at_location => {
-                    if (u.version >= 4 and v.form == 0x17) d.loc_offset = v.num else d.loc = v.str;
+                    if (u.version == 5 and v.form == 0x22) d.loc_index = v.num else if (u.version >= 4 and v.form == 0x17) d.loc_offset = v.num else d.loc = v.str;
                 },
                 at_type => d.type_ref = v.num as usize,
                 at_byte_size => d.byte_size = v.num,
@@ -670,7 +673,8 @@ pub const Dwarf = struct {
                     4 => st.file = c.uleb(), // set_file
                     5 => _ = c.uleb(), // set_column
                     6 => st.is_stmt = !st.is_stmt,
-                    7, 10, 11 => {}, // basic_block、prologue_end、epilogue_begin
+                    7, 11 => {}, // basic_block、epilogue_begin
+                    10 => st.prologue_end = true,
                     8 => st.address += (255 - h.opcode_base) as u64 / h.line_range as u64 * h.min_inst as u64, // const_add_pc
                     9 => st.address += c.u16_(), // fixed_advance_pc
                     12 => _ = c.uleb(), // set_isa
@@ -681,7 +685,8 @@ pub const Dwarf = struct {
                 }
             }
             if (!emit) continue;
-            const e = RowEvent{ .address = st.address, .file = st.file, .line = st.line, .end_seq, .is_stmt = st.is_stmt };
+            const e = RowEvent{ .address = st.address, .file = st.file, .line = st.line, .end_seq, .is_stmt = st.is_stmt, .prologue_end = st.prologue_end };
+            st.prologue_end = false;
             if (end_seq) st.* = LineState{ .is_stmt = h.default_is_stmt };
             return e;
         }
@@ -823,8 +828,12 @@ pub const Dwarf = struct {
                         if (self.variable_type(d)) |type_index| {
                             var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
                             var expr = d.loc;
-                            if (d.loc_offset) |off| {
-                                expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
+                            if (d.loc_index) |index| {
+                                const base = u.loclists_base orelse 0;
+                                const list = location_list(self.s.loclists, base, index, u.offset_size, u.addr_size, self.s.order);
+                                expr = location_v5(list, 0, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base);
+                            } else if (d.loc_offset) |off| {
+                                expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
                             }
                             if (v.decode_in_frame(expr, scopes.items[^1].base)) {
                                 v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch { scopes.deinit(out); return error.out_of_memory; };
@@ -957,20 +966,33 @@ pub const Dwarf = struct {
         return outcome;
     }
 
-    // 行表里比 addr 大的最近一条（is_stmt）记录的地址：函数开头之后的第一条，就是函数体的开头（跳过序言）
+    // 函数体断点优先用编译器标出的序言终点。优化后的叶函数可能在入口就已进入正文。
     pub fn next_row_after(self: *const Dwarf, out: mem.Allocator, addr: u64) Error!?u64 {
-        var best: ?u64 = null;
         for *u in self.units {
             if (!self.unit_contains(u, addr)) continue;
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            var owner: ?Die = null;
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (d.tag == tag_subprogram and self.die_contains(u, &d, addr)) {
+                    owner = d;
+                    break;
+                }
+            }
+            if (cur.bad) return error.bad_dwarf;
+            const proc = owner orelse continue;
             const h = (self.line_header(out, u) catch |err| return err) orelse continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
+            var best: ?u64 = null;
             while (next_row(h, &c, &st)) |e| {
-                if (e.end_seq or !e.is_stmt or e.line <= 0 or e.address <= addr) continue;
-                if (best == null or e.address < best.?) best = e.address;
+                if (e.end_seq or e.line <= 0 or e.address < addr or !self.die_contains(u, &proc, e.address)) continue;
+                if (e.prologue_end) return e.address;
+                if (e.is_stmt and e.address > addr and (best == null or e.address < best.?)) best = e.address;
             }
+            return best;
         }
-        return best;
+        return null;
     }
 
     // 标签名按状态号生成，只有对应恢复函数内的标签可以用来定位帧。
@@ -1106,9 +1128,10 @@ fn path_ends_with(path: []const u8, suffix: []const u8) bool {
     return true;
 }
 
-const RowEvent = struct { address: u64, file: u64, line: i64, end_seq: bool, is_stmt: bool };
+const RowEvent = struct { address: u64, file: u64, line: i64, end_seq: bool, is_stmt: bool, prologue_end: bool };
 
 const LineState = struct {
+    prologue_end: bool = false,
     address: u64 = 0,
     file: u64 = 1,
     line: i64 = 1,
@@ -1280,8 +1303,32 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
     return v;
 }
 
-// DWARF 5 的 DW_FORM_sec_offset 直接定位列表。只处理无需 .debug_addr 索引的条目。
-fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little) []const u8 {
+// DWARF 5 的索引相对当前编译单元的位置列表偏移表。限制在本贡献范围内，不能读到下一张表。
+fn location_list(data: []const u8, base: u64, index: u64, size: u8, width: u8, order: mem.Endian) []const u8 {
+    if (size != 4 and size != 8) return "";
+    const header: usize = if (size == 4) 12 else 20;
+    if (base < header or base > data.len) return "";
+    const start = base as usize;
+    var cur = Cursor{ .order, .b = data, .at = start - header };
+    if (size == 8 and cur.u32_() != 0xffffffff) return "";
+    const length = cur.offset(size);
+    if (length < 8 or length - 8 > data.len - start) return "";
+    if (cur.u16_() != 5 or cur.u8_() != width or cur.u8_() != 0) return "";
+    const count = cur.u32_() as u64;
+    if (index >= count or count * size > length - 8) return "";
+    cur.at = start + (index * size) as usize;
+    const relative = cur.offset(size);
+    if (cur.bad or relative < count * size or relative >= length - 8) return "";
+    return data[start + relative as usize .. start + (length - 8) as usize];
+}
+
+fn indexed_addr(data: []const u8, base: u64, index: u64, width: u8, order: mem.Endian) ?u64 {
+    if (width == 0 or width > 8 or base > data.len or index >= (data.len - base) / width) return null;
+    var c = Cursor{ .order, .b = data, .at = (base + index * width) as usize };
+    return c.uint(width);
+}
+
+fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, order: mem.Endian = .little, addresses: []const u8 = "", addr_base: u64 = 0) []const u8 {
     if (offset >= data.len or (width != 4 and width != 8)) return "";
     var cur = Cursor{ .order, .b = data, .at = offset as usize };
     var base = initial;
@@ -1292,6 +1339,15 @@ fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, 
         var hi: u64 = 0;
         switch (kind) {
             0 => return fallback,
+            1 => { // DW_LLE_base_addressx
+                base = indexed_addr(addresses, addr_base, cur.uleb(), width, order) orelse return "";
+                if (cur.bad) return "";
+                continue;
+            },
+            2, 3 => { // DW_LLE_startx_endx、DW_LLE_startx_length
+                lo = indexed_addr(addresses, addr_base, cur.uleb(), width, order) orelse return "";
+                hi = if (kind == 2) indexed_addr(addresses, addr_base, cur.uleb(), width, order) orelse return "" else #checked_add(lo, cur.uleb()) orelse return "";
+            },
             4 => { // DW_LLE_offset_pair
                 lo = #checked_add(base, cur.uleb()) orelse return "";
                 hi = #checked_add(base, cur.uleb()) orelse return "";
@@ -1356,11 +1412,7 @@ fn strx(u: *const Unit, s: Sections, idx: u64) []const u8 {
 }
 
 fn addrx(u: *const Unit, s: Sections, idx: u64) u64 {
-    const asz = u.addr_size as usize;
-    const at = u.addr_base as usize + idx as usize * asz;
-    if (at + asz > s.addr.len or asz > 8) return 0;
-    var c = Cursor{ .order = s.order, .b = s.addr, .at };
-    return c.uint(asz);
+    return indexed_addr(s.addr, u.addr_base, idx, u.addr_size, s.order) orelse 0;
 }
 
 fn is_addr_form(form: u64) bool {
@@ -1390,6 +1442,7 @@ fn read_root(u: *Unit, s: Sections) void {
                 if (at.name == at_str_offsets_base) u.str_offsets_base = v.num;
                 if (at.name == at_addr_base) u.addr_base = v.num;
                 if (at.name == at_rnglists_base) u.rnglists_base = v.num;
+                if (at.name == at_loclists_base) u.loclists_base = v.num;
             } else {
                 switch (at.name) {
                     at_name => u.name = v.str,
@@ -1427,6 +1480,47 @@ test "DWARF：大端的三字节索引、位置列表和不受字节序影响的
     const current = "\x07\x00\x00\x10\x04\x00\x00\x10\x08\x01\x50\x00";
     #expect(location_v5(current, 0, 4, 0, 0x1007, .big) == "\x50") catch |err| return err;
     #expect(location_v5(current, 0, 4, 0, 0x1008, .big).len == 0) catch |err| return err;
+}
+
+test "DWARF：序言终点只属于紧接着的一条行记录" {
+    const prog = "\x0a\x01\x02\x04\x01\x00\x01\x01";
+    const header = LineHeader{ .version = 5, .addr_size = 8, .prog, .opcode_base = 13 };
+    var cur = Cursor{ .b = prog };
+    var state = LineState{ .is_stmt = true };
+    const first = Dwarf.next_row(header, &cur, &state) orelse unreachable;
+    const second = Dwarf.next_row(header, &cur, &state) orelse unreachable;
+    const end = Dwarf.next_row(header, &cur, &state) orelse unreachable;
+    #expect(first.address == 0 and first.prologue_end) catch |err| return err;
+    #expect(second.address == 4 and !second.prologue_end) catch |err| return err;
+    #expect(end.end_seq and !end.prologue_end and !cur.bad) catch |err| return err;
+}
+
+test "DWARF：位置列表索引按贡献区和地址表寻址，拒绝截断和越界" {
+    // 小端 DWARF32，偏移表只有一个槽。第二个贡献区的字节不能成为本列表的一部分。
+    const bytes = [_]u8{
+        20, 0, 0, 0, 5, 0, 4, 0, 1, 0, 0, 0, 4, 0, 0, 0,
+        1, 1, 4, 0, 6, 1, 0x55, 0, 0xff, 0xff,
+    };
+    const table = "\x00\x00\x00\x00\x00\x10\x00\x00\x00\x20\x00\x00";
+    const list = location_list(&bytes, 12, 0, 4, 4, .little);
+    #expect(list.len == 8) catch |err| return err;
+    #expect(location_v5(list, 0, 4, 0, 0x2005, .little, table, 4) == "\x55") catch |err| return err;
+    #expect(location_v5(list, 0, 4, 0, 0x2006, .little, table, 4).len == 0) catch |err| return err;
+    #expect(location_v5(list, 0, 4, 0, 0x2000, .little, table, 8).len == 0) catch |err| return err;
+    #expect(location_list(&bytes, 12, 1, 4, 4, .little).len == 0) catch |err| return err;
+    #expect(location_list(bytes[0..23], 12, 0, 4, 4, .little).len == 0) catch |err| return err;
+    #expect(indexed_addr(table, 4, 0xffffffffffffffff, 4, .little) == null) catch |err| return err;
+    // 大端 DWARF64，先按两个地址下标，再按起点下标加长度。
+    const wide = [_]u8{
+        255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 27,
+        0, 5, 8, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8,
+        2, 0, 1, 1, 0x50, 3, 1, 4, 1, 0x51, 0,
+    };
+    const addrs = [_]u8{ 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 16, 8 };
+    const wide_list = location_list(&wide, 20, 0, 8, 8, .big);
+    #expect(location_v5(wide_list, 0, 8, 0, 0x1007, .big, &addrs) == "\x50") catch |err| return err;
+    #expect(location_v5(wide_list, 0, 8, 0, 0x1008, .big, &addrs) == "\x51") catch |err| return err;
+    #expect(location_v5(wide_list, 0, 8, 0, 0x100c, .big, &addrs).len == 0) catch |err| return err;
 }
 
 test "DWARF：按指令地址选取变量位置，识别基址切换、缺口和截断" {

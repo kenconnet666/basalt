@@ -1053,14 +1053,30 @@ test "调试器：字段和定长数组下标只接受非负十进制整数" {
 // 下面的调试测试启动测试程序自身，按名字片段选取目标。
 const Pair = struct { a: u32, b: bool };
 
+// 让目标调用的输入在优化档仍是运行时值，同时保留测试需要观察的栈存储。
+@inline(.never)
+fn opaque_input(x: u32) u32 {
+    return #black_box(x);
+}
+
+@inline(.never)
+fn observed_address(p: *u32) *volatile u32 {
+    return #black_box(p);
+}
+
+@inline(.never)
+fn observed_value(p: *const $T) T {
+    return #black_box(p).*;
+}
+
 @inline(.never)
 fn debuggee_marker(x: u32) u32 {
     const tag: []const u8 = "dbg-tag";
     const half: f64 = 2.5;
     const pair = Pair{ .a = 7, .b = true };
-    const y = x + 1;
-    const z = y * 2;
-    if (tag.len == 0 or half < 0 or !pair.b) return 0;
+    const y = observed_value(&x) + 1;
+    const z = observed_value(&y) * 2;
+    if (observed_value(&tag).len == 0 or observed_value(&half) < 0 or !observed_value(&pair).b) return 0;
     return z;
 }
 
@@ -1071,21 +1087,23 @@ fn debuggee_two(x: u32) u32 {
 
 @inline(.never)
 fn debuggee_three(x: u32) u32 {
-    var acc: u32 = 0;
-    acc = x + 10;
-    acc = acc + 1;
-    return acc;
+    var acc: u32 = x;
+    const p = observed_address(&acc);
+    p.* = 0;
+    p.* = x + 10;
+    p.* = p.* + 1;
+    return p.*;
 }
 
 // 在另一个线程里跑的函数（多线程调试的测试用）
 @inline(.never)
 fn debuggee_thread(x: u32) u32 {
-    const y = x * 3;
+    const y = opaque_input(x) * 3;
     return y + 1;
 }
 
 fn run_in_thread() anyerror!void {
-    var t = thread.spawn(testing.allocator(), .{ .name = "debuggee" }, debuggee_thread, .{4 as u32}) catch |err| return err;
+    var t = thread.spawn(testing.allocator(), .{ .name = "debuggee" }, debuggee_thread, .{opaque_input(4)}) catch |err| return err;
     const r = t.join();
     #expect(r == 13) catch |err| return err;
 }
@@ -1141,9 +1159,9 @@ test "调试器：两个线程重复经过同一断点不漏报" {
 
 test "debuggee target functions" {
     run_in_thread() catch |err| return err;
-    #expect(debuggee_three(5) == 16) catch |err| return err;
-    #expect(debuggee_marker(1) == 4) catch |err| return err;
-    #expect(debuggee_two(2) == 5) catch |err| return err;
+    #expect(debuggee_three(opaque_input(5)) == 16) catch |err| return err;
+    #expect(debuggee_marker(opaque_input(1)) == 4) catch |err| return err;
+    #expect(debuggee_two(opaque_input(2)) == 5) catch |err| return err;
 }
 
 test "调试器：函数断点、行断点、单步、退出码（Windows、Linux）" {
@@ -1174,14 +1192,19 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
         _ = d.step_line(a) catch |err| return err;
         const l1 = d.location(a).?.line;
         #expect(l1 != l0) catch |err| return err;
-        // 再走四行：tag、half、pair、y 都赋好了，停在 const z 那一行
-        _ = d.step_line(a) catch |err| return err;
-        _ = d.step_line(a) catch |err| return err;
-        _ = d.step_line(a) catch |err| return err;
-        _ = d.step_line(a) catch |err| return err;
+        // 不同优化档的行表可能合并或拆分初始化。跨过调用，直到 y 的值在当前帧可读。
+        for _ in [0..10) {
+            _ = d.next_line(a) catch |err| return err;
+            const at = d.location(a) orelse return error.no_symbols;
+            #expect(at.func.contains("debuggee_marker")) catch |err| return err;
+            var ready = false;
+            for v in (d.locals(a) catch |err| return err) {
+                if (v.name == "y" and v.text == "2") ready = true;
+            }
+            if (ready) break;
+        }
         const l2 = d.location(a).?.line;
         #expect(l2 > l1) catch |err| return err;
-        // 局部变量：停在 const y = x + 1 之后（单步两次后），x 是 1、y 是 2
         const vars = d.locals(a) catch |err| return err;
         var found_x = false;
         var found_y = false;
@@ -1291,14 +1314,15 @@ test "调试器：观察点（Windows、Linux）" {
         _ = d.break_function_body("debuggee_three") catch |err| return err;
         const ev = d.resume() catch |err| return err;
         #expect(ev == .breakpoint) catch |err| return err;
-        // 找局部变量 acc 的地址，盯住它的写
+        // 先越过初始化，acc 进入词法作用域后才查地址。
+        _ = d.next_line(a) catch |err| return err;
         var addr: u64 = 0;
         for v in (d.locals(a) catch |err| return err) {
             if (v.name == "acc") addr = v.address;
         }
         #expect(addr != 0) catch |err| return err;
         const wid = d.watch(addr, 4, .write) catch |err| return err;
-        // 断点在函数体开头（var acc = 0 之前）：之后 acc 被写三次：0、x + 10（15）、acc + 1（16）
+        // 初值为 x，观察随后三次写入，依次为 0、x + 10 和前一次的值加一。
         for want in ([_]u8{ 0, 15, 16 }) {
             const evw = d.resume() catch |err| return err;
             #expect(evw == .watchpoint) catch |err| return err;
