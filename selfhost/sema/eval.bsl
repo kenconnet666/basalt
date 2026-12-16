@@ -1168,7 +1168,7 @@ const Interp = struct {
                 if (r.room == no_room) r.room = r.len;
                 return .{ .ptr = r };
             },
-            .slice_to_const, .ptr_cast, .error_set, .array_vector => return v,
+            .slice_to_const, .ptr_cast, .const_cast, .error_set, .array_vector => return v,
         }
     }
 

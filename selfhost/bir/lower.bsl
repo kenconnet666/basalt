@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 import ..sema.hir;
-import ..sema.types.{TypeTable, float_bits};
+import ..sema.types.{Type, TypeTable, float_bits};
 import ..sema.checker.{Span};
 import .ir;
 import .ir.{Id};
@@ -71,7 +71,7 @@ const Builder = struct {
     fn arm(self: *Builder, side: ?*hir.Expr, entry: ir.Edge, join: Id) anyerror!bool {
         const x = side orelse return true;
         self.bb = entry.target;
-        const value = if (x.data == .stmt_expr) (self.sequence(x.data.stmt_expr) catch |cause| return cause) orelse return false else self.expr(x) catch |cause| return cause;
+        const value = if (x.data == .stmt_expr) (self.sequence(x) catch |cause| return cause) orelse return false else self.expr(x) catch |cause| return cause;
         self.f.finish(self.bb, x.span, .{ .jump = self.edge(join, value) });
         return true;
     }
@@ -145,7 +145,8 @@ const Builder = struct {
 
     // 显式解包和提前返回在 HIR 中展开成临时量和条件分支。
     // 只允许读外层的 SSA 绑定，拒绝可能在某个表达式分支改写外层变量的块。
-    fn sequence(self: *Builder, se: hir.StmtExpr) anyerror!?Id {
+    fn sequence(self: *Builder, x: *hir.Expr) anyerror!?Id {
+        const se = x.data.stmt_expr;
         const scope = self.f.scope;
         const count = self.locals.items.len;
         const saved = self.snapshot();
@@ -157,7 +158,10 @@ const Builder = struct {
             self.block(se.body) catch |cause| return cause;
             if (!self.open()) return null;
             for id, i in saved, [0..) { if (self.locals.items[i].id != id) return error.expression_assignment; }
-            return self.expr(se.value orelse return error.empty_expression) catch |cause| return cause;
+            if (se.value) |value| return self.expr(value) catch |cause| return cause;
+            // #fn_free 等语句表达式只含副作用，完成后不需要读取结果。
+            if (x.ty.data == .void_) return self.f.put(self.bb, x.ty, x.span, .unit);
+            return error.empty_expression;
         };
         const outcome = run_sequence();
         release();
@@ -167,6 +171,14 @@ const Builder = struct {
 
     fn emit_op(self: *Builder, x: *hir.Expr, op: ir.Op) Id {
         return self.f.put(self.bb, x.ty, x.span, op);
+    }
+
+    fn binary(self: *Builder, ty: *Type, op: hir.BinOp, lhs: Id, rhs: Id, span: Span) anyerror!Id {
+        if (ty.data == .pointer and ty.data.pointer.many and (op == .add or op == .sub)) {
+            return self.f.put(self.bb, ty, span, .{ .offset = .{ .base = lhs, .count = rhs, .subtract = op == .sub } });
+        }
+        if (!ir.arithmetic(ty)) return error.operation;
+        return self.f.put(self.bb, ty, span, .{ .binary = .{ .op, .lhs, .rhs } });
     }
 
     fn expr(self: *Builder, x: *hir.Expr) anyerror!Id {
@@ -179,7 +191,7 @@ const Builder = struct {
                 return id;
             },
             .enum_name => |src| return self.emit_op(x, if (ir.enumeration(src.ty)) .{ .enum_name = self.expr(src) catch |cause| return cause } else return error.enum_name),
-            .stmt_expr => |se| return (self.sequence(se) catch |cause| return cause) orelse return error.terminating_expression,
+            .stmt_expr => return (self.sequence(x) catch |cause| return cause) orelse return error.terminating_expression,
             .global => |g| {
                 // 常量在使用处落地，不能把导入模块的初始化行当成当前指令的位置。
                 if (g.literal(x.ty)) |init| {
@@ -226,6 +238,9 @@ const Builder = struct {
                 .reinterpret => return self.emit_op(x, if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) .{ .enum_view = self.expr(c.value) catch |cause| return cause } else return error.cast),
                 .array_ptr_to_slice => return self.emit_op(x, .{ .array_view = self.expr(c.value) catch |cause| return cause }),
                 .slice_ptr => return self.emit_op(x, .{ .ptr = self.expr(c.value) catch |cause| return cause }),
+                .ptr_cast => return self.emit_op(x, .{ .ptr_cast = self.expr(c.value) catch |cause| return cause }),
+                .const_cast => return self.emit_op(x, .{ .const_cast = self.expr(c.value) catch |cause| return cause }),
+                .closure_ctx => return self.emit_op(x, .{ .closure_ctx = self.expr(c.value) catch |cause| return cause }),
                 .slice_to_const => {
                     const id = self.expr(c.value) catch |cause| return cause;
                     if (x.ty.data == .slice and x.ty.data.slice.zero_end and c.value.ty.data == .slice and !c.value.ty.data.slice.zero_end) return self.emit_op(x, .{ .assume_zero_end = id });
@@ -287,15 +302,17 @@ const Builder = struct {
                 return self.emit_op(x, .{ .call = .{ .target, .sig = c.lowered, .args = self.arguments(c.args) catch |cause| return cause } });
             },
             .binary => |b| {
-                if (!ir.arithmetic(x.ty)) return error.operation;
                 const lhs = self.expr(b.lhs) catch |cause| return cause;
-                return self.emit_op(x, .{ .binary = .{ .op = b.op, .lhs, .rhs = self.expr(b.rhs) catch |cause| return cause } });
+                const rhs = self.expr(b.rhs) catch |cause| return cause;
+                return self.binary(x.ty, b.op, lhs, rhs, x.span);
             },
             .compare => |c| {
                 if (!ir.comparable(c.lhs.ty, c.op) or c.lhs.ty != c.rhs.ty) return error.comparison;
                 return self.emit_op(x, .{ .cmp = .{ .op = c.op, .lhs = self.expr(c.lhs) catch |cause| return cause, .rhs = self.expr(c.rhs) catch |cause| return cause } });
             },
             .intrinsic => |i| {
+                if (i.op == .int_from_ptr) return self.emit_op(x, .{ .int_from_ptr = self.expr(i.args[0]) catch |cause| return cause });
+                if (i.op == .ptr_from_int) return self.emit_op(x, .{ .ptr_from_int = self.expr(i.args[0]) catch |cause| return cause });
                 if (i.atomic_op()) |op| {
                     if (op.arity() != 0 and !ir.passable(i.args[0].ty.data.pointer.elem)) return error.atomic_type;
                     const args = self.arguments(i.args[0..op.arity()]) catch |cause| return cause;
@@ -595,13 +612,12 @@ const Builder = struct {
                 self.bind(self.find(x.lhs.data.local) catch |cause| return cause, rhs, false, s.span);
             },
             .compound_assign => |x| {
-                if (!ir.arithmetic(x.lhs.ty)) return error.operation;
                 const local = x.lhs.data == .local and !x.lhs.data.local.needs_storage;
                 const dst = if (local) (self.find(x.lhs.data.local) catch |cause| return cause).id else self.address(x.lhs) catch |cause| return cause;
                 if (dst == unbound) return error.undefined_local;
                 const lhs = if (local) dst else self.f.put(self.bb, x.lhs.ty, x.lhs.span, .{ .load = dst });
-                const operation = ir.Binary{ .op = x.op, .lhs, .rhs = self.expr(x.rhs) catch |cause| return cause };
-                const value = self.f.put(self.bb, x.lhs.ty, s.span, .{ .binary = operation });
+                const rhs = self.expr(x.rhs) catch |cause| return cause;
+                const value = self.binary(x.lhs.ty, x.op, lhs, rhs, s.span) catch |cause| return cause;
                 if (local) self.bind(self.find(x.lhs.data.local) catch |cause| return cause, value, false, s.span) else self.write(dst, value, s.span);
             },
             else => return error.statement,

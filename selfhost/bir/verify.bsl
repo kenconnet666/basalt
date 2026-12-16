@@ -365,6 +365,35 @@ const Check = struct {
                 if (from.data != .slice or from.data.slice.zero_end or v.ty.data != .slice or !v.ty.data.slice.zero_end) return error.type;
                 self.view(from, v.ty) catch |cause| return cause;
             },
+            .ptr_cast => |src| {
+                const t = self.use(src, at) catch |cause| return cause;
+                if (t.data != .pointer or v.ty.data != .pointer) return error.type;
+                if (t.data.pointer.is_const and !v.ty.data.pointer.is_const) return error.read_only;
+                if (t.data.pointer.is_volatile and !v.ty.data.pointer.is_volatile) return error.type;
+            },
+            .const_cast => |src| {
+                const t = self.use(src, at) catch |cause| return cause;
+                if (v.ty.data == .pointer and t.data == .pointer) {
+                    const p = t.data.pointer;
+                    const q = v.ty.data.pointer;
+                    if (q.is_const or p.elem != q.elem or p.many != q.many or p.zero_end != q.zero_end or p.is_volatile != q.is_volatile) return error.type;
+                } else if (v.ty.data == .slice and t.data == .slice) {
+                    const p = t.data.slice;
+                    const q = v.ty.data.slice;
+                    if (q.is_const or p.elem != q.elem or p.zero_end != q.zero_end) return error.type;
+                } else return error.type;
+            },
+            .int_from_ptr => |src| if (!ir.is_usize(v.ty) or (self.use(src, at) catch |cause| return cause).data != .pointer) return error.type,
+            .ptr_from_int => |src| if (v.ty.data != .pointer or !ir.is_usize(self.use(src, at) catch |cause| return cause)) return error.type,
+            .closure_ctx => |src| {
+                if ((self.use(src, at) catch |cause| return cause).data != .closure or v.ty.data != .pointer) return error.type;
+                const p = v.ty.data.pointer;
+                if (!p.many or p.zero_end or p.is_const or p.is_volatile or !ir.integer(p.elem) or p.elem.data.int.is_signed or p.elem.data.int.bits != 8) return error.type;
+            },
+            .offset => |o| {
+                if (v.ty.data != .pointer or !v.ty.data.pointer.many or (self.use(o.base, at) catch |cause| return cause) != v.ty) return error.type;
+                if (!ir.is_usize(self.use(o.count, at) catch |cause| return cause)) return error.index;
+            },
             .freeze => |src| {
                 const t = self.use(src, at) catch |cause| return cause;
                 if (t.data == .optional and v.ty.data == .optional) {
@@ -719,6 +748,73 @@ pub fn verify(f: *const Function) anyerror![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
+
+test "BIR：指针转换保留访问限定，位移按元素计数，地址整数必须是 usize" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_pointer_casts(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_pointer_casts(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const elem = tt.int_t(32, false, false);
+    const many = tt.pointer(elem, false, true, false);
+    const readonly = tt.pointer(elem, true, true, false);
+    const single = tt.pointer(elem, false, false, false);
+    const vol = tt.pointer_of(.{ .elem, .is_const = false, .many = true, .zero_end = false, .is_volatile = true });
+    const view = tt.slice(elem, true);
+    const fn_t = tt.closure(tt.function(&.{}, tt.void_t));
+    var f = Function{ .a, .name = "address", .args = &.{ readonly, vol, view, fn_t }, .ret = tt.void_t };
+    const bb = f.block();
+    const src = f.put(bb, readonly, .{}, .param);
+    const reg = f.put(bb, vol, .{}, .param);
+    const items = f.put(bb, view, .{}, .param);
+    const cb = f.put(bb, fn_t, .{}, .param);
+    const num = f.put(bb, elem, .{}, .{ .int = 1 });
+    const addr = f.put(bb, tt.usize_t(), .{}, .{ .int_from_ptr = reg });
+    const p = f.put(bb, single, .{}, .{ .ptr_from_int = addr });
+    const base = f.put(bb, many, .{}, .{ .const_cast = src });
+    const write = f.put(bb, tt.slice(elem, false), .{}, .{ .const_cast = items });
+    const off = f.put(bb, many, .{}, .{ .offset = .{ .base, .count = addr, .subtract = false } });
+    const cast = f.put(bb, readonly, .{}, .{ .ptr_cast = off });
+    const ctx = f.put(bb, tt.pointer(tt.u8_t(), false, true, false), .{}, .{ .closure_ctx = cb });
+    f.finish(bb, .{}, .ret_void);
+    _ = verify(&f) catch |err| return err;
+    const vs = f.values.items;
+    vs[ctx].op.closure_ctx = src;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[ctx].op.closure_ctx = cb;
+    vs[cast].op.ptr_cast = reg;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[cast].op.ptr_cast = src;
+    vs[cast].ty = many;
+    #expect_error(error.read_only, verify(&f)) catch |err| return err;
+    vs[cast].ty = readonly;
+    vs[off].op.offset.count = num;
+    #expect_error(error.index, verify(&f)) catch |err| return err;
+    vs[off].op.offset.count = addr;
+    vs[off].op.offset.base = p;
+    vs[off].ty = single;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[off].op.offset.base = base;
+    vs[off].ty = many;
+    vs[write].ty = tt.slice(tt.u8_t(), false);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[write].ty = tt.slice(elem, false);
+    vs[base].op.const_cast = reg;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[base].op.const_cast = src;
+    vs[base].ty = tt.pointer(elem, false, true, true);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[base].ty = many;
+    vs[p].op.ptr_from_int = num;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[p].op.ptr_from_int = addr;
+    vs[addr].ty = elem;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+}
 
 test "BIR：常量切片不借运行时数据，非空数据只读，void 字段只收占位符" {
     var arena = mem.Arena.init(testing.allocator());

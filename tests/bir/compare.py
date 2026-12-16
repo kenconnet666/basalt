@@ -483,6 +483,31 @@ def check_atomics(compiler, root, release):
     print(f"BIR {mode}: {len(expected)} atomic functions, ordering, volatile access and threaded updates agree")
 
 
+def check_pointers(compiler, root, release):
+    source = SOURCE.with_name("pointers.bsl")
+    mode = "release" if release else "debug"
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"pointers-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
+                  f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn pointers\.(\w+) ->", log, re.M))
+            require(functions == expected, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in (" = ptr_cast ", " = const_cast ", " = int_from_ptr ", " = ptr_from_int ",
+                          " = offset ", " = closure_ctx ", "closure pointers.boxed."):
+                require(token in log, token)
+        if not release:
+            ir = (out / "obj" / mode / "pointers.ll").read_text(encoding="utf-8")
+            for op in ("ptrtoint ptr ", "inttoptr i64 ", "load volatile i32"):
+                require(op in ir, op)
+            require(ir.count("getelementptr %pointers.Pair, ptr") >= 4, "pointer offsets must use the element layout")
+        require(run(exe) == "pointers ok\n", mode)
+    print(f"BIR {mode}: {len(expected)} pointer functions, volatile reads, offsets and closure release agree")
+
+
 def check_storage(compiler, root, release):
     source = SOURCE.with_name("storage.bsl")
     mode = "release" if release else "debug"
@@ -778,6 +803,7 @@ if __name__ == "__main__":
             check_dynamic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_atomics(sys.argv[1], Path(tmp), optimized)
+            check_pointers(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
             check_static_slices(sys.argv[1], Path(tmp), optimized)
             check_slots(sys.argv[1], Path(tmp), optimized)

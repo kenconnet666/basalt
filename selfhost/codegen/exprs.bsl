@@ -1004,7 +1004,7 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
         .int_to_float, .float_to_int, .float_resize => return float_cast(e, v, from, to, tt),
         .bool_to_int => return .{ .a = api.build_z_ext(e.b, v.a, tt, "") },
         .array_ptr_to_slice => return .{ .a = v.a, .b = e.usize_const(from.data.pointer.elem.data.array.len) },
-        .slice_to_const, .ptr_cast, .error_set, .reinterpret => return v,
+        .slice_to_const, .ptr_cast, .const_cast, .error_set, .reinterpret => return v,
         .slice_ptr => return .{ .a = v.a },
         .closure_ctx => return .{ .a = v.b },
         .array_vector => { // 按内存里的样子：数组的地址上按元素的对齐读整个向量，或者写进一个数组的栈槽

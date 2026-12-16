@@ -1394,8 +1394,8 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         const a = check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
         switch (a.ty.data) {
-            .pointer => |p| return mk(b, tt.pointer_of(.{ .elem = p.elem, .is_const = false, .many = p.many, .zero_end = p.zero_end, .is_volatile = p.is_volatile }), s, .{ .cast = .{ .kind = .ptr_cast, .value = a } }),
-            .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{ .kind = .ptr_cast, .value = a } }),
+            .pointer => |p| return mk(b, tt.pointer_of(.{ .elem = p.elem, .is_const = false, .many = p.many, .zero_end = p.zero_end, .is_volatile = p.is_volatile }), s, .{ .cast = .{ .kind = .const_cast, .value = a } }),
+            .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{ .kind = .const_cast, .value = a } }),
             else => {
                 rep(b, "S002", args[0].span, $"'#const_cast' takes a pointer or a slice, found {tname(b, a.ty)}");
                 return error_expr(b, s);

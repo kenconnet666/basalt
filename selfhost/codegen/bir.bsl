@@ -331,7 +331,14 @@ const Output = struct {
             },
             .len => |id| return .{ .a = self.values[id].b },
             .ptr => |id| return .{ .a = self.values[id].a },
-            .freeze, .assume_zero_end, .widen_error, .enum_view => |id| return self.values[id],
+            .closure_ctx => |id| return .{ .a = self.values[id].b },
+            .int_from_ptr => |id| return .{ .a = e.api.build_ptr_to_int(e.b, self.values[id].a, e.usize_t(), "") },
+            .ptr_from_int => |id| return .{ .a = e.api.build_int_to_ptr(e.b, self.values[id].a, e.ptr_t(), "") },
+            .offset => |o| {
+                const count = self.values[o.count].a.?;
+                return .{ .a = exprs.binop(e, if (o.subtract) .sub else .add, v.ty, self.values[o.base].a.?, count, self.f.values.items[o.count].ty, v.span) };
+            },
+            .ptr_cast, .const_cast, .freeze, .assume_zero_end, .widen_error, .enum_view => |id| return self.values[id],
             .slice => |s| {
                 const base = self.values[s.base];
                 const hi = if (s.hi) |id| self.values[id].a.? else base.b.?;

@@ -187,6 +187,7 @@ pub const CastKind = enum {
     slice_ptr, // s.ptr：切片的指针
     closure_ctx, // Fn 的上下文指针
     ptr_cast,
+    const_cast, // 只由 #const_cast 生成，保留元素类型、地址形式和 volatile。
     int_to_enum, // checked 时 debug 档查是不是一个成员的值
     error_set, // 错误集 → 更大的错误集：表示一样
     reinterpret, // packed struct 和它底下的整数之间、分量一样的向量和矩阵之间
