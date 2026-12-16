@@ -36,9 +36,15 @@ const Builder = struct {
         return error.local;
     }
 
-    fn arguments(self: *Builder, args: []*hir.Expr) anyerror![]Id {
+    fn arguments(self: *Builder, args: []*hir.Expr, aggregate: bool = false) anyerror![]Id {
         const ids = mem.alloc(self.f.a, Id, args.len).!;
-        for x, i in args, [0..) { ids[i] = self.expr(x) catch |cause| return cause; }
+        for x, i in args, [0..) {
+            const id = self.expr(x) catch |cause| return cause;
+            // void 字段的初值也可能调用函数。先保留副作用，构造时只交出占位符。
+            if (aggregate and x.ty.data == .void_ and self.f.values.items[id].op != .unit) {
+                ids[i] = self.f.put(self.bb, x.ty, x.span, .unit);
+            } else ids[i] = id;
+        }
         return ids;
     }
 
@@ -190,8 +196,8 @@ const Builder = struct {
             .addr_of => |src| return self.emit_op(x, .{ .ref = self.address(src) catch |cause| return cause }),
             .str => |s| return self.emit_op(x, .{ .bytes = s }),
             .deref, .index => return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause }),
-            .array_init => |items| return self.emit_op(x, .{ .array = self.arguments(items) catch |cause| return cause }),
-            .struct_init => |fields| return self.emit_op(x, .{ .record = self.arguments(fields) catch |cause| return cause }),
+            .array_init => |items| return self.emit_op(x, .{ .array = self.arguments(items, true) catch |cause| return cause }),
+            .struct_init => |fields| return self.emit_op(x, .{ .record = self.arguments(fields, true) catch |cause| return cause }),
             .field => |field| {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
                 if (stored(field.base)) return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause });
@@ -305,7 +311,11 @@ const Builder = struct {
                 const lhs = self.expr(i.args[0]) catch |cause| return cause;
                 return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = self.expr(i.args[1]) catch |cause| return cause, .checked = true } });
             },
-            .const_slice => |arr| return if (arr.ty.data.array.len == 0) error.empty_slice else error.constant_slice,
+            .const_slice => |arr| {
+                if (x.ty.data != .slice or x.ty.data.slice.zero_end or arr.data != .array_init) return error.constant_slice;
+                if (!x.ty.data.slice.is_const and arr.data.array_init.len != 0) return error.mutable_constant;
+                return self.emit_op(x, .{ .static_slice = arr });
+            },
             .hash => return error.hash,
             .expect => return error.assertion,
             .await_ => return error.await_expression,

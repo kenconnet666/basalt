@@ -49,12 +49,12 @@ def check_ir(path, release):
 def trace(output):
     functions = re.findall(r"^bir fn integers\.(\w+) ", output, re.M)
     expected = {"plain", "unsigned_plain", "wrapped", "saturated", "checked",
-                "unsigned_checked", "unsigned_sat", "accumulate", "early", "product"}
+                "unsigned_checked", "unsigned_sat", "accumulate", "early", "product", "main"}
     require(set(functions) == expected and len(functions) == len(expected), output)
-    for needle in ("mul.plain ", "llvm fn integers.main (",
+    for needle in ("mul.plain ", "bir fn integers.main -> anyerror!void",
                    "add.plain ", "add.wrap ", "add.sat ", "add.checked ", "branch ", "jump "):
         require(needle in output, output)
-    return output[output.index("bir fn integers."):output.index("llvm fn integers.main")]
+    return output[output.index("bir fn integers."):output.index("bir fn integers.main ")]
 
 
 def check(compiler, root, release):
@@ -91,13 +91,13 @@ def check(compiler, root, release):
                 panic = run(exe, *(["overflow"] * count), code=101)
                 require("panic: integer overflow" in panic and f"integers.bsl:{line}\n" in panic, panic)
     require(results[0] == results[1], f"{mode}: paths disagree")
-    print(f"BIR {mode}: 10 functions, 129 loop cases, direct and BIR outputs agree")
+    print(f"BIR {mode}: 11 functions, 129 loop cases, direct and BIR outputs agree")
     return diagnostic
 
 
 def check_dynamic(compiler, root, release):
     source = SOURCE.with_name("dynamic.bsl")
-    expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
     expected.update(("Up.read", "Up.add", "Down.read", "Down.add", "Down.twice",
                      "Counter.twice(dynamic.Up)", "increment.fn", "captured.lambda", "uncaptured.lambda", "via_lambda.lambda"))
     mode = "release" if release else "debug"
@@ -192,6 +192,8 @@ def check_aggregates(compiler, root, release):
                              (SOURCE.parents[1] / "cases/run/error_enum.bsl", "ready missing timeout none ok\n")):
         lines = source.read_text(encoding="utf-8").splitlines()
         functions = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+        if source.stem != "marked_catch":
+            functions.add("main")
         for bir in (False, True):
             out = root / ("bir" if bir else "direct")
             exe = root / (f"{source.stem}-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
@@ -311,7 +313,7 @@ def check_expansion(compiler, root, release):
 def check_flow(compiler, root, release):
     source = SOURCE.with_name("flow.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
-    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", "\n".join(lines), re.M))
     mode = "release" if release else "debug"
     body = next(i for i, text in enumerate(lines, 1) if "sum += item;" in text)
     after = next(i for i, text in enumerate(lines, 1) if "return sum + n;" in text)
@@ -385,7 +387,7 @@ def check_dispatch(compiler, root, release):
 
 def check_floating(compiler, root, release):
     source = SOURCE.with_name("floating.bsl")
-    expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
     mode = "release" if release else "debug"
     for bir in (False, True):
         out = root / ("bir" if bir else "direct")
@@ -419,7 +421,7 @@ def check_floating(compiler, root, release):
 def check_arithmetic(compiler, root, release):
     source = SOURCE.with_name("arithmetic.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
-    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", "\n".join(lines), re.M))
     mode = "release" if release else "debug"
     for bir in (False, True):
         out = root / ("bir" if bir else "direct")
@@ -491,7 +493,7 @@ def check_storage(compiler, root, release):
         log = run(compiler, "build", source, *opts, "--emit-llvm",
                   f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
         if bir:
-            for name in ("worker", "matches", "remember", "from_import", "reference.bump"):
+            for name in ("main", "worker", "matches", "remember", "from_import", "reference.bump"):
                 require(f"bir fn storage.{name} ->" in log, name)
             for token in ("tls @storage.reference.serial", "global @storage.reference.shared_value",
                           "global @storage.totals.1", "bytes 5 0x4100e99baa", "bytes 5 0x4100e586b0"):
@@ -505,10 +507,36 @@ def check_storage(compiler, root, release):
     print(f"BIR {mode}: TLS isolation, global storage and byte comparisons agree")
 
 
+def check_static_slices(compiler, root, release):
+    source = SOURCE.with_name("static_slices.bsl")
+    mode = "release" if release else "debug"
+    expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"static-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
+                  f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn static_slices\.(\w+) ->", log, re.M))
+            require(not expected - functions, f"missing {expected - functions}")
+            for token in ("[]u32 = static_slice [0]u32", "[]const u32 = static_slice [3]u32",
+                          "static_slice [2]Pair", "static_slice [3]Item", "void = unit"):
+                require(token in log, token)
+            writable = log.split("bir fn static_slices.writable ", 1)[1].split("\nbir fn ", 1)[0]
+            require(" = static_slice " not in writable and " = slot " in writable, writable)
+        if not release:
+            ir = (out / "obj" / mode / "static_slices.ll").read_text(encoding="utf-8")
+            for size in (0, 3):
+                require(re.search(rf"private unnamed_addr constant \[{size} x i32\].*align 4", ir), size)
+        require(run(exe) == "static slices ok\n", mode)
+    print(f"BIR {mode}: {len(expected)} static slice and placeholder functions, layout and lifetime agree")
+
+
 def check_slots(compiler, root, release):
     source = SOURCE.with_name("slots.bsl")
     text = source.read_text(encoding="utf-8")
-    expected = set(re.findall(r"^fn (\w+)\(", text, re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", text, re.M))
     mode = "release" if release else "debug"
 
     def line(fragment):
@@ -553,7 +581,7 @@ def check_slots(compiler, root, release):
 def check_payloads(compiler, root, release):
     source = SOURCE.with_name("payloads.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
-    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", "\n".join(lines), re.M))
     mode = "release" if release else "debug"
 
     def location(fragment):
@@ -614,7 +642,7 @@ def check_memory(compiler, root, release):
 
     mode = "release" if release else "debug"
     opts = ["--release"] if release else []
-    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", "\n".join(lines), re.M))
     for bir in (False, True):
         out = root / ("bir" if bir else "direct")
         exe = root / (f"memory-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
@@ -751,6 +779,7 @@ if __name__ == "__main__":
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_atomics(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
+            check_static_slices(sys.argv[1], Path(tmp), optimized)
             check_slots(sys.argv[1], Path(tmp), optimized)
             check_payloads(sys.argv[1], Path(tmp), optimized)
             check_memory(sys.argv[1], Path(tmp), optimized)

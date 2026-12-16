@@ -267,6 +267,7 @@ const Output = struct {
                 return intrinsics.emit_atomic(e, v.span, v.ty, ptr, a.op, args[0..a.args.len]);
             },
             .bytes => |s| return .{ .a = e.string_global(s), .b = e.usize_const(s.len) },
+            .static_slice => |arr| return .{ .a = e.const_array(arr), .b = e.usize_const(arr.ty.data.array.len) },
             .ref => |id| return self.values[id],
             .slot => |s| {
                 // 形参沿用函数序言建立的槽。调试声明与指针始终指向真正的存储。

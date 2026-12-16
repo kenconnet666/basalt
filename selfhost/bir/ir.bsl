@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 18;
+pub const cache_version: u32 = 19;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -75,6 +75,7 @@ pub const Op = union(enum) {
     float_bits: u128, // 目标格式的位模式，保留负零和超过 f64 精度的常量
     bool_: bool,
     bytes: []const u8,
+    static_slice: *hir.Expr, // 已求值的常量数组，按原对象标识复用静态存储，不生成求值指令。
     ref: Id,
     layout: hir.SizeOf,
     slot: Slot,

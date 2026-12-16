@@ -3,6 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List, Set};
 import ..sema.hir;
+import ..sema.body.{is_constant};
 import ..sema.checker.{no_unit};
 import ..sema.types.{Type, is_string, fits, int_repr, can_requalify};
 import .ir;
@@ -171,6 +172,13 @@ const Check = struct {
         return value.ty;
     }
 
+    // 构造时保留字段位置，void 的初值只能是显式的 unit，占位不成为普通操作数。
+    fn initializer(self: *Check, id: Id, at: Site, t: *Type) anyerror!bool {
+        if (t.data != .void_) return (self.use(id, at) catch |cause| return cause) == t;
+        const init = self.definition(id, at) catch |cause| return cause;
+        return init.ty == t and init.op == .unit;
+    }
+
     fn access(self: *Check, id: Id, at: Site, writing: bool) anyerror!*Type {
         const addr = self.definition(id, at) catch |cause| return cause;
         if (addr.op != .address) return error.address;
@@ -304,6 +312,17 @@ const Check = struct {
             .bool_ => if (v.ty.data != .bool_) return error.type,
             .layout => if (!ir.is_usize(v.ty)) return error.type,
             .bytes => if (!is_string(v.ty) or !v.ty.data.slice.is_const) return error.type,
+            .static_slice => |arr| {
+                if (v.ty.data != .slice or v.ty.data.slice.zero_end or arr.ty.data != .array or arr.data != .array_init) return error.type;
+                const sl = v.ty.data.slice;
+                const elems = arr.data.array_init;
+                if (arr.ty.data.array.elem != sl.elem or arr.ty.data.array.len != elems.len) return error.type;
+                // 空切片也用于初始化可增长的列表，没有可写元素。非空常量必须只读。
+                if (elems.len != 0 and !sl.is_const) return error.read_only;
+                for item in elems {
+                    if (item.ty != sl.elem or !is_constant(item)) return error.constant;
+                }
+            },
             .slot => |s| {
                 const l = s.local;
                 if (l.ty != v.ty or !ir.passable(v.ty)) return error.type;
@@ -423,7 +442,7 @@ const Check = struct {
                 if (v.ty.data != .array) return error.type;
                 const a = v.ty.data.array;
                 if (a.len != args.len) return error.arity;
-                for arg in args { if ((self.use(arg, at) catch |cause| return cause) != a.elem) return error.type; }
+                for arg in args { if (!(self.initializer(arg, at, a.elem) catch |cause| return cause)) return error.type; }
             },
             .array_view => |src| {
                 if (v.ty.data != .slice) return error.type;
@@ -445,7 +464,7 @@ const Check = struct {
                 if (v.ty.data != .struct_) return error.type;
                 const fields = v.ty.data.struct_.fields.items;
                 if (args.len != fields.len) return error.arity;
-                for arg, i in args, [0..) { if ((self.use(arg, at) catch |cause| return cause) != fields[i].ty) return error.field; }
+                for arg, i in args, [0..) { if (!(self.initializer(arg, at, fields[i].ty) catch |cause| return cause)) return error.field; }
             },
             .field => |field| {
                 const base = self.use(field.base, at) catch |cause| return cause;
@@ -700,6 +719,55 @@ pub fn verify(f: *const Function) anyerror![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
+
+test "BIR：常量切片不借运行时数据，非空数据只读，void 字段只收占位符" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_static_slices(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_static_slices(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const elem = tt.u8_t();
+    const view = tt.slice(elem, true);
+    const writable = tt.slice(elem, false);
+    var literal = hir.Expr{ .ty = elem, .span = .{}, .data = .{ .int = 12 } };
+    var data = [_]*hir.Expr{&literal};
+    var array = hir.Expr{ .ty = tt.array(elem, 1), .span = .{}, .data = .{ .array_init = &data } };
+    var empty = hir.Expr{ .ty = tt.array(elem, 0), .span = .{}, .data = .{ .array_init = &.{} } };
+    var f = Function{ .a, .name = "slices", .args = &.{}, .ret = tt.void_t };
+    const bb = f.block();
+    const frozen = f.put(bb, view, .{}, .{ .static_slice = &array });
+    const initial = f.put(bb, writable, .{}, .{ .static_slice = &empty });
+    const unit = f.put(bb, tt.void_t, .{}, .unit);
+    const effect = f.put(bb, tt.void_t, .{}, .{ .atomic = .{ .op = .spin_hint, .args = &.{} } });
+    const row = f.put(bb, tt.tuple(&.{ view, tt.void_t }), .{}, .{ .record = &.{ frozen, unit } });
+    f.finish(bb, .{}, .ret_void);
+    _ = verify(&f) catch |err| return err;
+    const vs = f.values.items;
+    vs[initial].ty = tt.slice_z(elem, true, true);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[initial].ty = writable;
+    vs[frozen].ty = writable;
+    #expect_error(error.read_only, verify(&f)) catch |err| return err;
+    vs[frozen].ty = tt.slice(tt.bool_t, true);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[frozen].ty = view;
+    array.ty = empty.ty;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    array.ty = tt.array(elem, 1);
+    literal.ty = tt.bool_t;
+    #expect_error(error.constant, verify(&f)) catch |err| return err;
+    literal.ty = elem;
+    var local = hir.Local{ .name = "runtime", .ty = elem, .span = .{} };
+    literal.data = .{ .local = &local };
+    #expect_error(error.constant, verify(&f)) catch |err| return err;
+    literal.data = .{ .int = 12 };
+    vs[row].op.record = &.{ frozen, effect };
+    #expect_error(error.field, verify(&f)) catch |err| return err;
+}
 
 test "BIR：原子操作保留内存序、指针权限和比较交换的结果类型" {
     var arena = mem.Arena.init(testing.allocator());

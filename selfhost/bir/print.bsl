@@ -36,6 +36,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 (v.op == .binary or v.op == .unary) and v.ty.data == .float)) w.write("fast ").!;
             switch (v.op) {
                 .param => unreachable,
+                .static_slice => |arr| w.print($"static_slice {types.type_name(f.a, arr.ty)}").!,
                 .bytes => |s| {
                     // 原始字节可能含换行、零字节或非 UTF-8，限制大文件的诊断体积。
                     const prefix = s[0..#min(64, s.len)];
