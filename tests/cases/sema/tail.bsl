@@ -1,6 +1,22 @@
 // return #tail f(x) 的编译期检查（syntax.md 第 11 节）：直接调 basalt 的函数、签名和调用方一样、不按地址传；
 // #prefetch 收指针和 .{ .rw, .locality }
 import std.io;
+import std.core.co;
+
+async fn single() co.Gen(u32) {
+    yield 1;
+}
+
+fn in_loop(n: u32) u32 {
+    for (single()) |v| {
+        if (n >= v) return #tail in_loop(n - v); // #error(S011): can't bypass iterator cleanup
+    }
+    return n;
+}
+
+async fn in_task(n: u32) co.Task(u32) {
+    return #tail in_task(n); // #error(S011): can't bypass coroutine completion
+}
 
 const P = struct { x: i32, y: i32 };
 

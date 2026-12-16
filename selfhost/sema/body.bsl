@@ -21,6 +21,7 @@ const Loop = struct {
     label: []const u8,
     w: *hir.While,
     is_block: bool,
+    owns_iterator: bool = false, // 离开循环前必须先释放临时迭代器。
     iter: ?*hir.While = null, // 反射循环 的这一遍：continue 跳出它
     dispatch: ?*hir.Local = null, // 带标签的 switch：continue :sw 值 写进它、再分派一次
     result: ?*hir.Local = null, // 带标签的块当值：break :标签 值 写进它
@@ -505,6 +506,15 @@ fn register_close(b: *Body, blk: *hir.Block, n: *ast.Node, stmts: []*ast.Node) v
     const ty = tt.closure(sig);
     const callback = expr(b, args[0], ty);
     if (is_err(callback.ty)) return;
+    // 只有已登记的回调直接释放捕获的资源，才替外层记一次释放。
+    const closure = if (callback.data == .stmt_expr) callback.data.stmt_expr.value orelse callback else callback;
+    if (closure.data == .make_closure and args[0].data == .lambda) {
+        if (args[0].data.lambda.body) |action| {
+            for (closure.data.make_closure.func.captured) |local| {
+                if (close_release(b, action, local.name) != null) local.released = true;
+            }
+        }
+    }
     const saved = hidden_local(b, "__on_close", ty, n.span);
     blk.stmts.push(b.al(), var_stmt(b, n.span, saved, callback)).!;
     const cv = mem.create(b.al(), hir.CallValue).!;
@@ -837,6 +847,10 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
         return st(b, span, .{ .return_ = .{ .value = error_expr(b, bn.span) } });
     }
     const func = b.func.?;
+    if (func.decl.is_async) return tail_fail(b, bn, span, "can't bypass coroutine completion");
+    for (b.loops.items) |loop| {
+        if (loop.owns_iterator) return tail_fail(b, bn, span, "can't bypass iterator cleanup; use an ordinary return");
+    }
     const me_t = func.ty.?;
     const me = me_t.data.function;
     const e = check(b, bc.args[0], me.ret);
@@ -1276,6 +1290,16 @@ fn deinit_call(n: *ast.Node, name: []const u8) ?*ast.Node {
     const f = c.callee.data.field;
     if (f.name != "deinit" or f.base.data != .ident or f.base.data.ident != name) return null;
     return n;
+}
+
+// 只认关闭回调中直接执行的释放。条件分支或提前返回之后的释放不能保证执行。
+fn close_release(b: *Body, action: *ast.Node, name: []const u8) ?*ast.Node {
+    if (action.data != .block) return deinit_call(action, name);
+    for (action.data.block.stmts) |s| {
+        if (deinit_call(s, name)) |call| return call;
+        if (skips_release(b, s, name)) return null;
+    }
+    return null;
 }
 
 // n 里有没有放 name 之前就提前离开的 return（会跳过后面手动的 deinit）：块里先放了的、后面的出口不算；不进 lambda 的体
@@ -2469,6 +2493,7 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
             return done;
         };
     }
+    var owns_iterator = false;
     var recv = src; // 调 next 的接收者
     if (src.ty.data != .pointer) {
         if (is_place(src) and is_mutable(src)) {
@@ -2481,6 +2506,7 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
             const itn = src.ty.named();
             if (itn != null and itn.?.methods.contains("deinit")) { // 归这个循环：结束时放掉
                 if (method_call(b, local_ref(b, it, s), "deinit", &.{}, s)) |d| {
+                    owns_iterator = true;
                     if (src.data == .local) src.data.local.released = true;
                     outer.stmts.push(b.al(), st(b, s, .{ .scope_exit = st(b, s, .{ .expr = d }) })).!;
                 }
@@ -2511,7 +2537,7 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
         if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");
         bind_capture(b, c, mk(b, nx.ty.data.optional, c.span, .{ .opt_value = .{ .opt = local_ref(b, next, s), .checked = false } }), body);
     }
-    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .is_block = false }).!;
+    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .is_block = false, .owns_iterator }).!;
     const inner = branch(b, f.body);
     _ = b.loops.pop();
     body.stmts.push(b.al(), inner).!;

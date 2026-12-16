@@ -1,6 +1,8 @@
 // 资源检查（safety.md 第 3 节）
 // S022 刚放掉又返回；S110 声明和释放之间有会跳过它的 return；
 // S112 复制了别处的资源；S113 丢掉新拿到的资源；不该报的放在后面
+import std.core.co;
+
 const Res = struct {
     n: u32 = 0,
 
@@ -19,6 +21,21 @@ fn make() Res {
 }
 
 fn step() anyerror!void {}
+
+async fn managed() co.Gen(u32) {
+    var r = make();
+    #coro_on_close(|| { r.deinit(); });
+    yield r.n;
+}
+
+async fn conditional(stop: bool) co.Gen(u32) {
+    var r = make(); // #error(S106): 'r' has a 'deinit' but is never released
+    #coro_on_close(|| {
+        if (stop) return;
+        r.deinit();
+    });
+    yield r.n;
+}
 
 fn released_then_returned() anyerror!Res {
     var r = make();
@@ -110,6 +127,8 @@ fn drop_copy(h: *Holder) void {
 }
 
 pub fn main() void {
+    for (managed()) |value| _ = value;
+    for (conditional(true)) |value| _ = value;
     if (released_then_returned()) |r| _ = r.n else |_| {}
     _ = released_then_returned_plain().n;
     early_manual(true) catch {};
