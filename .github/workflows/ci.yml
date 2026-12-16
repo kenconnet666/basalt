@@ -177,6 +177,22 @@ jobs:
               BASALT_DAEMON=0 "${emulator[@]}" "$host" check selfhost --deny-warnings
               ;;
           esac
+          # 用同一个模拟器运行目标平台的测试程序。过滤器由程序处理，整包仍须编译和链接。
+          if [ -n "${{ matrix.qemu }}" ]; then
+            for package in core diag; do
+              probe="$RUNNER_TEMP/test-$package"
+              ./build/linux-debug/basalt build "std/$package" --test --target=${{ matrix.target }} -o "$probe"
+              if [ "$package" = core ]; then
+                filters=(LEB128 '软浮点：格式')
+              else
+                filters=(DWARF)
+              fi
+              for filter in "${filters[@]}"; do
+                "${emulator[@]}" "$probe" "$filter" | tee "$probe.log"
+                grep -Eq '^[1-9][0-9]* passed, 0 failed' "$probe.log"
+              done
+            done
+          fi
           ./build/linux-debug/basalt test-cases --target=${{ matrix.target }} "${args[@]}" | grep -v '^ok '
 
   # Cortex-M 的裸机（syntax.md 第 19.3 节）：tests/cases/bare/ 在 qemu-system-arm 的几块板子上跑（M0、M3、M4F、M33）
