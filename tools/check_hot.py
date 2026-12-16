@@ -14,6 +14,12 @@ PROGRAM = """import std.io;
 import std.thread;
 import std.core.time;
 
+var hooks: u32 = 0;
+
+pub fn on_reload() void {
+    _ = #atomic_rmw(&hooks, .add, 1, .release);
+}
+
 fn value() u32 { return 100; }
 
 pub fn main() void {
@@ -27,7 +33,15 @@ pub fn main() void {
             io.println($"seen {v} {changes}");
             io.stdout().flush() catch return;
             last = v;
-            if (v == 999) return;
+            if (v == 999) {
+                // 入口更新以后，回调可能还在另一个线程上运行。
+                for _ in [0..400) {
+                    if (#atomic_load(&hooks, .acquire) >= changes - 1) break;
+                    thread.sleep(time.Duration.from_ms(5));
+                }
+                if (#atomic_load(&hooks, .acquire) != changes - 1) #panic("unexpected reload count");
+                return;
+            }
         }
         thread.sleep(time.Duration.from_ms(5));
     }
@@ -103,6 +117,10 @@ def exercise(compiler, root, samples):
         temp.write_text(update(901), encoding="utf-8")
         temp.replace(src)
         expect(f"seen 901 {count+1}")
+        # 已经打过补丁时再存相同内容，不能第二次触发 on_reload。
+        time.sleep(0.25)
+        src.write_text(update(901) + "\n", encoding="utf-8")
+        expect("no code changed")
         time.sleep(0.25)
         lib = root / "sub" / "data.bsl"
         lib.parent.mkdir()
@@ -118,7 +136,7 @@ def exercise(compiler, root, samples):
         expect(f"seen 999 {count+3}")
         if child.wait(timeout=6) != 0:
             raise RuntimeError(f"exit code {child.returncode}")
-        print("hot: edits, recovery, replacement, imported file and exit ok")
+        print("hot: edits, recovery, replacement, imported file, reload count and exit ok")
     except Exception:
         print("\n".join(log[-20:]))
         raise

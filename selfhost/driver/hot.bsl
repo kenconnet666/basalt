@@ -186,8 +186,10 @@ const Session = struct {
     base: HashMap([]const u8, []const u8) = .{}, // 起的那版：函数名 → 指纹
     base_shapes: HashMap([]const u8, []const u8) = .{}, // 起的那版：“var 名字” / “struct 名字” → 样子
     base_errors: []const u8 = "",
-    applied: List([]const u8) = .{}, // 程序里现在换掉了的函数
+    applied: List(Installed) = .{}, // 上次成功发布的补丁，包含新函数
     patches: u32 = 0,
+
+    const Installed = struct { name: []const u8, fingerprint: []const u8 };
 
     fn run(self: *Session, args: []const []const u8) u8 {
         const t0 = time.Instant.now();
@@ -253,9 +255,11 @@ const Session = struct {
         self.files = files;
     }
 
-    // 只留下能在基础映像里还原的函数名，供下一轮对照。
     fn clear_applied(self: *Session) void {
-        for name in self.applied.items { mem.free(self.a, name); }
+        for f in self.applied.items {
+            mem.free(self.a, f.name);
+            mem.free(self.a, f.fingerprint);
+        }
         self.applied.clear();
     }
 
@@ -286,12 +290,19 @@ const Session = struct {
             build.free_result(self.a, r);
             return;
         }
-        var revert: List([]const u8) = .{};
-        for n in self.applied.items {
-            if (!batch.changed.contains(n)) revert.push(batch.al, n).!;
-        }
+        // 补丁按启动版生成，但是否需要再装一次取决于运行中已经生效的版本。
         const changed = sorted(batch.al, &batch.changed);
-        if (changed.len == 0 and revert.items.len == 0) {
+        var identical = changed.len == self.applied.items.len;
+        var revert: List([]const u8) = .{};
+        for f in self.applied.items {
+            if (batch.changed.get(f.name)) |fingerprint| {
+                if (fingerprint != f.fingerprint) identical = false;
+            } else {
+                identical = false;
+                if (self.base.contains(f.name)) revert.push(batch.al, f.name).!;
+            }
+        }
+        if (identical) {
             note("no code changed");
             revert.deinit(batch.al);
             build.free_result(self.a, r);
@@ -325,7 +336,10 @@ const Session = struct {
             }
             self.clear_applied();
             for name in changed {
-                if (self.base.contains(name)) self.applied.push(self.a, mem.dupe(self.a, u8, name).!).!;
+                self.applied.push(self.a, .{
+                    .name = mem.dupe(self.a, u8, name).!,
+                    .fingerprint = mem.dupe(self.a, u8, batch.changed.get(name).?).!,
+                }).!;
             }
             const shown = changed[0..#min(changed.len, 5)];
             const more = if (changed.len > 5) ", …" else "";
@@ -365,7 +379,7 @@ fn record_base(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module)
 const Patch = struct {
     session: *Session,
     al: mem.Allocator, // 回调内由 session.mu 保护，线程私有的符号列表用 session.a
-    changed: Set([]const u8) = .{}, // 这次：和起的那版不一样的函数
+    changed: HashMap([]const u8, []const u8) = .{}, // 这次：和起的那版不一样的函数
     restart: List([]const u8) = .{}, // 这次：打不了补丁的原因
 };
 
@@ -385,7 +399,7 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
             const was = self.base.get(row.name);
             if (was != null and was.? == row.value) continue;
             const name = mem.dupe(batch.al, u8, row.name).!;
-            _ = batch.changed.put(batch.al, name).!;
+            batch.changed.put(batch.al, name, mem.dupe(batch.al, u8, row.value).!).!;
             keep.append_slice(self.a, name).!;
             keep.push(self.a, '\n').!;
             continue;
@@ -420,10 +434,10 @@ const Row = struct {
     }
 };
 
-fn sorted(al: mem.Allocator, set: *const Set([]const u8)) [][]const u8 {
+fn sorted(al: mem.Allocator, changed: *const HashMap([]const u8, []const u8)) [][]const u8 {
     var out: List([]const u8) = .{};
-    var it = set.iter();
-    while (it.next()) |n| out.push(al, n).!;
+    var it = changed.iter();
+    while (it.next()) |entry| out.push(al, entry.key).!;
     out.items.sort();
     return out.to_owned_slice(al).!;
 }
