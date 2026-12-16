@@ -878,11 +878,13 @@ fn compare(e: *Emitter, c: hir.Compare) *llvm.Value {
     const lhs = value(e, c.lhs);
     const rhs = value(e, c.rhs);
     if (t.data == .slice) return str_equal(e, c.op, lhs, rhs);
-    const a = lhs.a.?;
-    const d = rhs.a.?;
-    const api = e.api;
+    return scalar_compare(e, c.op, t, lhs.a.?, rhs.a.?);
+}
+
+// 浮点的不等包含无序，其他五种比较遇到 NaN 都为假。
+pub fn scalar_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *llvm.Value) *llvm.Value {
     if (t.data == .float) {
-        const p: llvm.RealPredicate = switch (c.op) {
+        const p: llvm.RealPredicate = switch (op) {
             .eq => .oeq,
             .ne => .une,
             .lt => .olt,
@@ -890,12 +892,8 @@ fn compare(e: *Emitter, c: hir.Compare) *llvm.Value {
             .gt => .ogt,
             .ge => .oge,
         };
-        return e.fp(api.build_f_cmp(e.b, p, a, d, ""));
+        return e.fp(e.api.build_f_cmp(e.b, p, a, d, ""));
     }
-    return int_compare(e, c.op, t, a, d);
-}
-
-pub fn int_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *llvm.Value) *llvm.Value {
     const it = types.int_repr(t);
     const sg = it != null and it.?.data.int.is_signed;
     const p: llvm.IntPredicate = switch (op) {
@@ -952,6 +950,56 @@ pub fn resize(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type, check
     return .{ .a = r };
 }
 
+// bf16 和 f32 的指数布局相同。先取舍入位的奇偶再加偏置，中点取偶。
+// NaN 单独保留符号和高位载荷，强制安静位，避免截成无穷。
+fn narrow_bf16(e: *Emitter, operand: *llvm.Value, tt: *llvm.Type) Val {
+    const api = e.api;
+    const bits = api.build_bit_cast(e.b, operand, e.int_t(32), "");
+    const high = api.build_l_shr(e.b, bits, e.i32_const(16), "");
+    const odd = api.build_and(e.b, high, e.i32_const(1), "");
+    const bias = api.build_add(e.b, odd, e.i32_const(0x7fff), "");
+    const rounded = api.build_l_shr(e.b, api.build_add(e.b, bits, bias, ""), e.i32_const(16), "");
+    const magnitude = api.build_and(e.b, bits, e.i32_const(0x7fffffff), "");
+    const nan = api.build_i_cmp(e.b, .ugt, magnitude, e.i32_const(0x7f800000), "");
+    const raw = api.build_select(e.b, nan, api.build_or(e.b, high, e.i32_const(0x40), ""), rounded, "");
+    return .{ .a = api.build_bit_cast(e.b, api.build_trunc(e.b, raw, e.int_t(16), ""), tt, "") };
+}
+
+// 两条生成路径共用浮点转换规则。from 和 to 是元素类型，tt 保留向量形状。
+pub fn float_cast(e: *Emitter, v: Val, from: *Type, to: *Type, tt: *llvm.Type) Val {
+    const api = e.api;
+    if (from.data == .int) return .{ .a = if (from.data.int.is_signed) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") };
+    // 饱和转换将 NaN 映成零。SPIR-V 的着色器不能使用 OpenCL 的 SaturatedConversion。
+    if (to.data == .int) {
+        const sg = to.data.int.is_signed;
+        if (e.opts.platform.is_gpu()) return .{ .a = saturate_float_to_int(e, v.a.?, tt, to.data.int.bits, sg) };
+        return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) };
+    }
+    if (e.opts.platform.soft_bf16() and api.get_type_kind(tt) != .vector) {
+        const single = api.float_type_in_context(e.ctx);
+        if (to.data.float == .bf16 and (from.data.float == .f16 or from.data.float == .f32)) {
+            const wide = if (from.data.float == .f16) api.build_fp_ext(e.b, v.a, single, "") else v.a.?;
+            return narrow_bf16(e, wide, tt);
+        }
+        if (from.data.float == .bf16) {
+            const bits = api.build_bit_cast(e.b, v.a, e.int_t(16), "");
+            const high = api.build_shl(e.b, api.build_z_ext(e.b, bits, e.int_t(32), ""), e.i32_const(16), "");
+            const wide = api.build_bit_cast(e.b, high, single, "");
+            if (to.data.float == .f16) return .{ .a = api.build_fp_trunc(e.b, wide, tt, "") };
+            if (to.data.float == .f32) return .{ .a = wide };
+            return .{ .a = api.build_fp_ext(e.b, wide, tt, "") };
+        }
+    }
+    const fb = from.data.float.bits();
+    const tb = to.data.float.bits();
+    if (fb < tb) return .{ .a = api.build_fp_ext(e.b, v.a, tt, "") };
+    if (fb > tb) return .{ .a = api.build_fp_trunc(e.b, v.a, tt, "") };
+    // f16 ↔ bf16：一样宽，fpext / fptrunc 都不收，经 f32（两步都精确地对着 f32，只在最后一步舍入）
+    const f = api.float_type_in_context(e.ctx);
+    const mid = if (api.get_type_kind(tt) == .vector) api.vector_type(f, api.get_vector_size(tt)) else f;
+    return .{ .a = api.build_fp_trunc(e.b, api.build_fp_ext(e.b, v.a, mid, ""), tt, "") };
+}
+
 fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
     const v = value(e, c.value);
     const from = types.scalar_of(c.value.ty); // 向量按分量的类型转（转换指令逐个分量）
@@ -960,24 +1008,7 @@ fn cast_value(e: *Emitter, x: *hir.Expr, c: hir.Cast) Val {
     const api = e.api;
     switch (c.kind) {
         .int_resize => return resize(e, v, from, to, tt, c.checked, x.span),
-        .int_to_float => return .{ .a = if (from.data.int.is_signed) api.build_si_to_fp(e.b, v.a, tt, "") else api.build_ui_to_fp(e.b, v.a, tt, "") },
-        // 越界饱和、NaN 变 0（syntax.md 第 2.1 节；就是 llvm.fptosi.sat）。GPU 的模块里自己展开：SPIR-V 的后端把 .sat 出成带
-        // SaturatedConversion 的转换，那是 OpenCL（Kernel）才有的
-        .float_to_int => {
-            const sg = types.scalar_of(to).data.int.is_signed;
-            if (e.opts.platform.is_gpu()) return .{ .a = saturate_float_to_int(e, v.a.?, tt, types.scalar_of(to).data.int.bits, sg) };
-            return .{ .a = e.call_intrinsic(if (sg) "llvm.fptosi.sat" else "llvm.fptoui.sat", &.{ tt, api.type_of(v.a) }, &.{v.a}) };
-        },
-        .float_resize => {
-            const fb = types.scalar_of(from).data.float.bits();
-            const tb = types.scalar_of(to).data.float.bits();
-            if (fb < tb) return .{ .a = api.build_fp_ext(e.b, v.a, tt, "") };
-            if (fb > tb) return .{ .a = api.build_fp_trunc(e.b, v.a, tt, "") };
-            // f16 ↔ bf16：一样宽，fpext / fptrunc 都不收，经 f32（两步都精确地对着 f32，只在最后一步舍入）
-            const f = api.float_type_in_context(e.ctx);
-            const mid = if (api.get_type_kind(tt) == .vector) api.vector_type(f, api.get_vector_size(tt)) else f;
-            return .{ .a = api.build_fp_trunc(e.b, api.build_fp_ext(e.b, v.a, mid, ""), tt, "") };
-        },
+        .int_to_float, .float_to_int, .float_resize => return float_cast(e, v, from, to, tt),
         .bool_to_int => return .{ .a = api.build_z_ext(e.b, v.a, tt, "") },
         .array_ptr_to_slice => return .{ .a = v.a, .b = e.usize_const(from.data.pointer.elem.data.array.len) },
         .slice_to_const, .ptr_cast, .error_set, .reinterpret => return v,

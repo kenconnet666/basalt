@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 10;
+pub const cache_version: u32 = 11;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -58,6 +58,7 @@ pub const Checked = struct { value: Id, checked: bool };
 pub const Op = union(enum) {
     param,
     int: i512,
+    float_bits: u128, // 目标格式的位模式，保留负零和超过 f64 精度的常量
     bool_: bool,
     bytes: []const u8,
     ref: Id,
@@ -72,6 +73,11 @@ pub const Op = union(enum) {
     freeze: Id,
     resize: Checked,
     enum_cast: Checked,
+    int_to_float: Id,
+    float_to_int_sat: Id, // 向零截断，越界饱和，NaN 取零
+    float_resize: Id,
+    bit_cast: Id,
+    bool_to_int: Id,
     enum_view: Id, // E 和 !E 之间只改变类型身份，不改变枚举值
     enum_name: Id,
     some: Id,
@@ -106,7 +112,7 @@ pub const Op = union(enum) {
 };
 // 指令发射顺序与源码顺序不同。作用域零是整个函数，其他编号在 scopes 中从一开始。
 pub const Scope = struct { parent: Id, span: Span };
-pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id };
+pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id, fast: bool };
 pub const Edge = struct { target: Id, args: []const Id = &.{} };
 pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
 // 同一组常量或闭区间共用一个分支入口。入口不接收块参数，在分支末尾向合流块传值。
@@ -137,6 +143,7 @@ pub const Function = struct {
     values: List(Value) = .{},
     scopes: List(Scope) = .{},
     scope: Id = 0,
+    fast: bool = false, // 构造时的浮点模式，按指令记下，生成时不依赖块顺序
 
     pub fn enter(self: *Function, span: Span) void {
         self.scopes.push(self.a, .{ .parent = self.scope, .span }).!;
@@ -151,7 +158,7 @@ pub const Function = struct {
 
     pub fn put(self: *Function, bb: Id, ty: *Type, span: Span, op: Op) Id {
         const id = self.values.items.len;
-        self.values.push(self.a, .{ .ty, .span, .op, .scope = self.scope }).!;
+        self.values.push(self.a, .{ .ty, .span, .op, .scope = self.scope, .fast = self.fast }).!;
         const b = &self.blocks.items[bb];
         if (op == .param) b.params.push(self.a, id).! else b.body.push(self.a, id).!;
         return id;
@@ -168,6 +175,22 @@ pub fn integer(t: *Type) bool {
     return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= 64;
 }
 
+// 直接按位转换只接受值位宽和存储位宽都一致的数。带填充的类型仍按内存解释。
+pub fn bit_castable(from: *Type, to: *Type) bool {
+    const width = bit_width(from);
+    return width != 0 and width == bit_width(to);
+}
+
+fn bit_width(t: *Type) u32 {
+    if (t.data == .float and t.data.float != .f80) return t.data.float.bits();
+    if (integer(t) and t.data.int.bits % 8 == 0) return t.data.int.bits;
+    return 0;
+}
+
+pub fn arithmetic(t: *Type) bool {
+    return integer(t) or t.data == .float or t.data == .bool_ or flags(t);
+}
+
 pub fn enumeration(t: *Type) bool {
     return t.data == .enum_ and t.data.enum_.tag != null and integer(t.data.enum_.tag.?);
 }
@@ -181,7 +204,7 @@ pub fn switch_key(t: *Type) bool {
 }
 
 pub fn comparable(t: *Type, op: hir.CmpOp) bool {
-    return integer(t) or ((op == .eq or op == .ne) and (scalar(t) or is_string(t)));
+    return integer(t) or t.data == .float or ((op == .eq or op == .ne) and (scalar(t) or is_string(t)));
 }
 
 pub fn callback(t: *Type) ?*Type {
@@ -196,7 +219,7 @@ pub fn callable(sig: *Type) bool {
 }
 
 pub fn scalar(t: *Type) bool {
-    return integer(t) or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set;
+    return integer(t) or t.data == .float or enumeration(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set;
 }
 
 pub fn passable(t: *Type) bool {

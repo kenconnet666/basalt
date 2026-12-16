@@ -229,6 +229,11 @@ const Check = struct {
                 const t = int_repr(v.ty) orelse return error.type;
                 if (!fits(x, t)) return error.range;
             },
+            .float_bits => |bits| {
+                if (v.ty.data != .float) return error.type;
+                const width = v.ty.data.float.bits();
+                if (width < 128 and (bits >> (width as u7)) != 0) return error.range;
+            },
             .bool_ => if (v.ty.data != .bool_) return error.type,
             .layout => if (!ir.is_usize(v.ty)) return error.type,
             .bytes => if (!is_string(v.ty) or !v.ty.data.slice.is_const) return error.type,
@@ -279,6 +284,14 @@ const Check = struct {
                 const from = self.use(c.value, at) catch |cause| return cause;
                 if (!ir.integer(v.ty) or (!ir.integer(from) and !ir.enumeration(from))) return error.type;
             },
+            .int_to_float => |src| if (v.ty.data != .float or !ir.integer(self.use(src, at) catch |cause| return cause)) return error.type,
+            .float_to_int_sat => |src| if (!ir.integer(v.ty) or (self.use(src, at) catch |cause| return cause).data != .float) return error.type,
+            .float_resize => |src| {
+                const from = self.use(src, at) catch |cause| return cause;
+                if (v.ty.data != .float or from.data != .float or v.ty == from) return error.type;
+            },
+            .bool_to_int => |src| if (!ir.integer(v.ty) or (self.use(src, at) catch |cause| return cause).data != .bool_) return error.type,
+            .bit_cast => |src| if (!ir.bit_castable(self.use(src, at) catch |cause| return cause, v.ty)) return error.type,
             .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(self.use(c.value, at) catch |cause| return cause)) return error.type,
             .enum_view => |id0| {
                 const from = self.use(id0, at) catch |cause| return cause;
@@ -376,6 +389,8 @@ const Check = struct {
                 if (ty != v.ty) return error.type;
                 if (u.op == .not) {
                     if (ty.data != .bool_) return error.type;
+                } else if (ty.data == .float) {
+                    if (u.op != .neg) return error.type;
                 } else if (ir.flags(ty)) {
                     if (u.op != .bnot) return error.type;
                 } else if (!ir.integer(ty) or (u.op == .neg and !ty.data.int.is_signed)) return error.type;
@@ -410,6 +425,13 @@ const Check = struct {
                     if (s.op != .add and s.op != .sub and s.op != .mul) return error.type;
                     if (v.ty.data != .optional or v.ty.data.optional != lhs) return error.type;
                 } else if (v.ty != lhs) return error.type;
+                if (lhs.data == .float) {
+                    if (s.checked or lhs != rhs) return error.type;
+                    switch (s.op) {
+                        .add, .sub, .mul, .div => return,
+                        else => return error.type,
+                    }
+                }
                 switch (s.op) {
                     .shl, .shr, .shl_sat, .pow => {
                         if (!ir.integer(lhs) or !ir.integer(rhs) or rhs.data.int.is_signed) return error.type;
@@ -544,6 +566,51 @@ pub fn verify(f: *const Function) anyerror![]Id {
 
 import std.core.testing;
 import ..sema.types.{TypeTable};
+
+test "BIR：浮点位宽、运算和转换必须与声明类型一致" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_floating(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_floating(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const t = tt.f32_t();
+    const i = tt.int_t(32, true, false);
+    var f = Function{ .a, .name = "float", .args = &.{t}, .ret = i };
+    const entry = f.block();
+    const arg = f.put(entry, t, .{}, .param);
+    const lit = f.put(entry, t, .{}, .{ .float_bits = 0x80000000 });
+    const sum = f.put(entry, t, .{}, .{ .binary = .{ .op = .add, .lhs = arg, .rhs = lit } });
+    const output = f.put(entry, i, .{}, .{ .float_to_int_sat = sum });
+    f.finish(entry, .{}, .{ .ret = output });
+    _ = verify(&f) catch |err| return err;
+    f.values.items[lit].op.float_bits = 0x100000000;
+    #expect_error(error.range, verify(&f)) catch |err| return err;
+    f.values.items[lit].op.float_bits = 0;
+    f.values.items[sum].op.binary.op = .add_wrap;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    f.values.items[sum].op.binary.op = .add;
+    f.values.items[sum].op.binary.checked = true;
+    f.values.items[sum].ty = tt.optional(t);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    f.values.items[sum].ty = t;
+    f.values.items[sum].op = .{ .unary = .{ .op = .bnot, .operand = arg } };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    f.values.items[sum].op = .{ .float_resize = arg };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    f.values.items[sum].op = .{ .int_to_float = arg };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    f.values.items[sum].op = .{ .float_resize = arg };
+    f.values.items[sum].ty = tt.float_t(.f64);
+    _ = verify(&f) catch |err| return err;
+    f.values.items[output].op = .{ .bit_cast = sum };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    f.values.items[output].op = .{ .bit_cast = arg };
+    _ = verify(&f) catch |err| return err;
+}
 
 test "BIR：栈槽不能充当普通值，嵌套数组不能越过只读和易变约束" {
     var arena = mem.Arena.init(testing.allocator());

@@ -3,7 +3,7 @@
 import std.core.mem;
 import std.core.collections.{List};
 import ..sema.hir;
-import ..sema.types.{TypeTable};
+import ..sema.types.{TypeTable, float_bits};
 import ..sema.checker.{Span};
 import .ir;
 import .ir.{Id};
@@ -154,6 +154,7 @@ const Builder = struct {
                 if (g.literal(x.ty)) |init| {
                     const literal: ir.Op = switch (init.data) {
                         .int => |n| .{ .int = n },
+                        .float => |v| .{ .float_bits = float_bits(v, x.ty.data.float) },
                         .bool_ => |b| .{ .bool_ = b },
                         else => return error.global,
                     };
@@ -190,6 +191,10 @@ const Builder = struct {
                 break :blk .{ .slice = .{ .base, .lo, .hi = if (s.hi) |h| (self.expr(h) catch |cause| return cause) else null } };
             },
             .cast => |c| switch (c.kind) {
+                .int_to_float => .{ .int_to_float = self.expr(c.value) catch |cause| return cause },
+                .float_to_int => .{ .float_to_int_sat = self.expr(c.value) catch |cause| return cause },
+                .float_resize => .{ .float_resize = self.expr(c.value) catch |cause| return cause },
+                .bool_to_int => .{ .bool_to_int = self.expr(c.value) catch |cause| return cause },
                 .int_to_enum => if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast,
                 .int_resize => if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast,
                 .reinterpret => if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) .{ .enum_view = self.expr(c.value) catch |cause| return cause } else return error.cast,
@@ -212,12 +217,14 @@ const Builder = struct {
             .err_code => |src| .{ .error_code = self.expr(src) catch |cause| return cause },
             .err_value => |src| .{ .payload = self.expr(src) catch |cause| return cause },
             .int => |n| .{ .int = n },
+            .float => |v| .{ .float_bits = float_bits(v, x.ty.data.float) },
+            .float_bits => |bits| .{ .float_bits = bits },
             .size_of => |s| .{ .layout = s },
             .bool_ => |b| .{ .bool_ = b },
             .logical => |l| return self.choose(x, l.lhs, if (l.is_and) l.rhs else null, if (l.is_and) null else l.rhs),
             .if_expr => |c| return self.choose(x, c.cond, c.then, c.otherwise),
             .unary => |u| blk: {
-                if (x.ty.data != .bool_ and !ir.integer(x.ty) and !ir.flags(x.ty)) return error.unary;
+                if (!ir.arithmetic(x.ty)) return error.unary;
                 break :blk .{ .unary = .{ .op = u.op, .operand = self.expr(u.operand) catch |cause| return cause } };
             },
             .fn_ref => |f| blk: {
@@ -237,7 +244,7 @@ const Builder = struct {
                 break :blk .{ .call = .{ .target = .{ .indirect = id }, .sig, .args = self.arguments(c.args) catch |cause| return cause } };
             },
             .binary => |b| blk: {
-                if (!ir.integer(x.ty) and x.ty.data != .bool_ and !ir.flags(x.ty)) return error.operation;
+                if (!ir.arithmetic(x.ty)) return error.operation;
                 const lhs = self.expr(b.lhs) catch |cause| return cause;
                 break :blk .{ .binary = .{ .op = b.op, .lhs, .rhs = self.expr(b.rhs) catch |cause| return cause } };
             },
@@ -246,6 +253,9 @@ const Builder = struct {
                 break :blk .{ .cmp = .{ .op = c.op, .lhs = self.expr(c.lhs) catch |cause| return cause, .rhs = self.expr(c.rhs) catch |cause| return cause } };
             },
             .intrinsic => |i| blk: {
+                if (i.op == .bit_cast and i.args.len == 1 and ir.bit_castable(i.args[0].ty, x.ty)) {
+                    break :blk .{ .bit_cast = self.expr(i.args[0]) catch |cause| return cause };
+                }
                 if (i.op == .expect and i.args.len == 2 and i.args[1].data == .bool_) {
                     break :blk .{ .expect = .{ .cond = self.expr(i.args[0]) catch |cause| return cause, .likely = i.args[1].data.bool_ } };
                 }
@@ -426,7 +436,7 @@ const Builder = struct {
     }
 
     fn loop(self: *Builder, w: *hir.While, span: Span) anyerror!void {
-        if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent or w.float_mode != 0) return error.loop;
+        if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent) return error.loop;
         const body = w.body orelse return error.loop;
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len }).!;
@@ -439,6 +449,8 @@ const Builder = struct {
             _ = self.loops.pop();
             return;
         }
+        const outer_fast = self.f.fast;
+        if (w.float_mode != 0) self.f.fast = w.float_mode == 1;
         const head = self.f.block();
         var entry: List(Id) = .{};
         var carried: List(usize) = .{};
@@ -476,6 +488,7 @@ const Builder = struct {
             self.merge(self.loops.items[slot].breaks.items, span) catch |cause| break :finish_value cause;
             break :finish_value null;
         };
+        self.f.fast = outer_fast;
         carried.deinit(self.f.a);
         _ = self.loops.pop();
         if (failed_with) |failure_value| return failure_value;
@@ -546,7 +559,7 @@ const Builder = struct {
                 self.bind(self.find(x.lhs.data.local) catch |cause| return cause, rhs, false, s.span);
             },
             .compound_assign => |x| {
-                if (!ir.integer(x.lhs.ty) and x.lhs.ty.data != .bool_ and !ir.flags(x.lhs.ty)) return error.operation;
+                if (!ir.arithmetic(x.lhs.ty)) return error.operation;
                 const local = x.lhs.data == .local and !x.lhs.data.local.needs_storage;
                 const dst = if (local) (self.find(x.lhs.data.local) catch |cause| return cause).id else self.address(x.lhs) catch |cause| return cause;
                 if (dst == unbound) return error.undefined_local;
@@ -563,7 +576,7 @@ const Builder = struct {
 pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable) anyerror!ir.Function {
     const sig = src.ty.?.data.function;
     if (!ir.result(sig.ret) or src.naked or src.variadic or src.captured.len != 0 or src.yields != null or src.promise != null) return error.signature;
-    var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret };
+    var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math orelse false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types };
     for (src.params) |p| {
         if (!ir.passable(p.ty)) return error.parameter;

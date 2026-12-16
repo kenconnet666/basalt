@@ -67,7 +67,9 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
             } else out.values[id] = .{ .a = e.api.build_phi(e.b, e.value_type(ty), "arg") };
         }
     }
+    const saved_fast = e.fast;
     for (order) |bb| out.block(bb);
+    e.fast = saved_fast;
     release();
     arena.deinit();
     return true;
@@ -183,6 +185,7 @@ const Output = struct {
 
     fn instruction(self: *Output, v: *const ir.Value) Val {
         const e = self.e;
+        e.fast = v.fast;
         if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[v.scope];
         debug.at(e, v.span);
         switch (v.op) {
@@ -260,6 +263,9 @@ const Output = struct {
             .enum_cast => |c| return exprs.enum_cast(e, self.values[c.value].a.?, self.f.values.items[c.value].ty, v.ty, c.checked, v.span),
             .enum_name => |id| return exprs.enum_name(e, self.f.values.items[id].ty, self.values[id].a.?),
             .resize => |c| return exprs.resize(e, self.values[c.value], self.f.values.items[c.value].ty, v.ty, e.value_type(v.ty), c.checked, v.span),
+            .int_to_float, .float_to_int_sat, .float_resize => |id| return exprs.float_cast(e, self.values[id], self.f.values.items[id].ty, v.ty, e.value_type(v.ty)),
+            .bit_cast => |id| return .{ .a = e.api.build_bit_cast(e.b, self.values[id].a, e.value_type(v.ty), "") },
+            .bool_to_int => |id| return .{ .a = e.api.build_z_ext(e.b, self.values[id].a, e.value_type(v.ty), "") },
             .none => {
                 if (v.ty.data.optional.data == .pointer) return .{ .a = e.null_ptr() };
                 return .{ .a = e.api.const_null(e.pair_parts(v.ty)[0].val), .b = e.bool_const(false) };
@@ -295,6 +301,13 @@ const Output = struct {
             .expect => |hint| return .{ .a = e.call_intrinsic("llvm.expect", &.{e.int_t(1)}, &.{ self.values[hint.cond].a, e.bool_const(hint.likely) }) },
             .layout => |s| return exprs.layout_value(e, s),
             .int => |x| return .{ .a = e.int_const(e.value_type(v.ty), x) },
+            .float_bits => |bits| {
+                const width = v.ty.data.float.bits();
+                const ty = e.value_type(v.ty);
+                if (width > 64) return .{ .a = e.const_float_bits(ty, bits) };
+                const raw = e.api.const_int(e.int_t(width), bits as u64, 0);
+                return .{ .a = e.api.const_bit_cast(raw, ty) };
+            },
             .bool_ => |x| return .{ .a = e.bool_const(x) },
             .unary => |u| return .{ .a = exprs.unary(e, u.op, v.ty, self.values[u.operand].a.?, v.span) },
             .fn_ref => |f| return .{ .a = cabi.c_fn_ptr(e, f, ir.callback(v.ty).?) },
@@ -308,7 +321,7 @@ const Output = struct {
             .cmp => |c| {
                 const ty = self.f.values.items[c.lhs].ty;
                 if (ty.data == .slice) return .{ .a = exprs.str_equal(e, c.op, self.values[c.lhs], self.values[c.rhs]) };
-                return .{ .a = exprs.int_compare(e, c.op, ty, self.values[c.lhs].a.?, self.values[c.rhs].a.?) };
+                return .{ .a = exprs.scalar_compare(e, c.op, ty, self.values[c.lhs].a.?, self.values[c.rhs].a.?) };
             },
             .bind => |d| {
                 const value = self.values[d.value];

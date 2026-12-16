@@ -29,6 +29,8 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
         for (b.body.items) |id| {
             const v = &f.values.items[id];
             w.print($"  %{id}: {types.type_name(f.a, v.ty)} = ").!;
+            if (v.fast and (v.op == .cmp and f.values.items[v.op.cmp.lhs].ty.data == .float or
+                (v.op == .binary or v.op == .unary) and v.ty.data == .float)) w.write("fast ").!;
             switch (v.op) {
                 .param => unreachable,
                 .bytes => |s| {
@@ -78,6 +80,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .enum_view => |id0| w.print($"enum_view %{id0}").!,
                 .enum_name => |id0| w.print($"enum_name %{id0}").!,
                 .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
+                .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .bool_to_int => |src| w.print($"{#tag_name(v.op)} %{src}").!,
                 .unwrap => |u| w.print($"unwrap %{u.value} checked={u.checked}").!,
                 .none => w.write("none").!,
                 .unit => w.write("unit").!,
@@ -102,6 +105,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .payload => |src| w.print($"payload %{src}").!,
                 .layout => |s| w.print($"{if (s.align) "align_of" else "size_of"} {types.type_name(f.a, s.of)}").!,
                 .int => |x| w.print($"const {x}").!,
+                .float_bits => |bits| w.print($"float 0x{bits:x}").!,
                 .bool_ => |x| w.print($"const {x}").!,
                 .binary => |bin| w.print($"{bin.name()} %{bin.lhs}, %{bin.rhs}").!,
                 .cmp => |c| w.print($"cmp.{#tag_name(c.op)} %{c.lhs}, %{c.rhs}").!,

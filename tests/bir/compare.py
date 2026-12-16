@@ -243,6 +243,39 @@ def check_dispatch(compiler, root, release):
     print(f"BIR {mode}: {len(expected)} dispatch functions, signed ranges and 256 byte values agree")
 
 
+def check_floating(compiler, root, release):
+    source = SOURCE.with_name("floating.bsl")
+    expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"floating-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        ir = (out / "obj" / mode / "floating.ll").read_text(encoding="utf-8")
+        if bir:
+            functions = set(re.findall(r"^bir fn floating\.(\w+) ", log, re.M))
+            require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in ("int_to_float", "float_to_int_sat", "float_resize", "float 0x3c01",
+                          "bit_cast", "bool_to_int", "fast add.plain", "fast div"):
+                require(f" = {token} " in log, token)
+            if 'target triple = "x86_64-' in ir:
+                for bits in ("3ffbcccccccccccccccd", "3ffb999999999999999999999999999a"):
+                    require(" = float 0x" + bits + " " in log, bits)
+        require(run(exe) == "floating ok\n", mode)
+        if not release:
+            for predicate in ("oeq", "une", "olt", "ole", "ogt", "oge"):
+                require(f"fcmp {predicate} double" in ir, predicate)
+            for opcode in ("llvm.fptosi.sat.i32.f64", "llvm.fptoui.sat.i32.f64", "fpext half", "to bfloat"):
+                require(opcode in ir, opcode)
+            # 混合模式的数值可能相同，同时检查 LLVM 指令，防止模式泄漏到循环外。
+            for name, add, div in (("strict_outer", "fadd fast", "fdiv"), ("fast_outer", "fadd", "fdiv fast")):
+                body = re.search(rf"^define [^\n]*@floating\.{name}\(.*?^\}}", ir, re.M | re.S)
+                require(body and add + " float" in body[0] and div + " float" in body[0], name)
+    print(f"BIR {mode}: {len(expected)} floating functions, comparisons, saturation and modes agree")
+
+
 def check_arithmetic(compiler, root, release):
     source = SOURCE.with_name("arithmetic.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -490,6 +523,7 @@ if __name__ == "__main__":
             check_flow(sys.argv[1], Path(tmp), optimized)
             check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)
+            check_floating(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
             check_slots(sys.argv[1], Path(tmp), optimized)

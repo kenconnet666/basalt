@@ -317,6 +317,11 @@ pub const Target = struct {
         };
     }
 
+    // 这些目标的 LLVM 无法选择 bf16 转换指令，或者系统的 libgcc 不提供相应入口。
+    pub fn soft_bf16(self: Target) bool {
+        return self.os == .linux and (self.soft_f16() or self.arch == .riscv64);
+    }
+
     // 给人看的系统名（报错里用）
     pub fn os_label(self: Target) []const u8 {
         return switch (self.os) {
