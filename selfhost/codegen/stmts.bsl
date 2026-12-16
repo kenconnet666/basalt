@@ -136,6 +136,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
                 if (!e.terminated()) e.br(end);
             }
             e.at_end(end);
+            debug.artificial(e);
         },
         .while_ => |w| while_stmt(e, w),
         .break_ => |x| jump(e, x.target, true, x.path, x.code),
@@ -216,6 +217,7 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     }
     _ = e.loops.pop();
     e.at_end(end);
+    debug.artificial(e);
 }
 
 fn set_loop(e: *Emitter, br: *llvm.Value, md: *llvm.Metadata) void {
@@ -435,4 +437,5 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
         _ = e.api.build_unreachable(e.b);
     }
     e.at_end(end);
+    debug.artificial(e);
 }

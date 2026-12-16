@@ -120,7 +120,7 @@ pub fn at(e: *Emitter, s: Span) void {
     const sc0 = d.scope orelse return;
     if (s.unit >= e.w.prog.units.items.len) {
         // 编译器造的代码（span 没有位置）：沿用上一个位置；还没有时给第 0 行（同 clang 的人造位置）——内联得进去的调用必须带位置
-        if (e.api.get_current_debug_location2(e.b) == null) e.api.set_current_debug_location2(e.b, e.api.di_builder_create_debug_location(e.ctx, 0, 0, sc0, d.inlined_at));
+        if (e.api.get_current_debug_location2(e.b) == null) artificial(e);
         return;
     }
     var sc = sc0;
@@ -141,6 +141,13 @@ pub fn at(e: *Emitter, s: Span) void {
     }
     const scope = if (s.unit == layer_unit) sc else scope_for(e, sc, s.unit);
     e.api.set_current_debug_location2(e.b, e.api.di_builder_create_debug_location(e.ctx, e.line(s), col(e, s), scope, ia));
+}
+
+// 合流后的跳转不属于刚生成的分支。第 0 行仍保留内联链，避免断点错误命中另一条路径。
+pub fn artificial(e: *Emitter) void {
+    const d = e.dbg orelse return;
+    const sc = d.scope orelse return;
+    e.api.set_current_debug_location2(e.b, e.api.di_builder_create_debug_location(e.ctx, 0, 0, sc, d.inlined_at));
 }
 
 // 序言、栈槽这些不带位置（同 clang；daemon.md 第 2.2 节踩过）

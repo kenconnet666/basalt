@@ -56,6 +56,7 @@ pub const Options = struct {
     hints: bool = false, // 弱警告也打出来
     json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
+    bir: bool = false, // 入口模块按函数试走 BIR，打印分流及验证后的指令
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
@@ -184,6 +185,10 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     var opts = options;
     if (opts.package_target) {
         if (load.package_target(a, input)) |t| opts.target = t;
+    }
+    if (opts.bir and (opts.coverage or opts.target.is_gpu() or opts.pgo_gen or opts.pgo_use.len != 0)) {
+        io.eprintln("error: --bir requires a CPU target without coverage or PGO");
+        return .{ .ok = false };
     }
     var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = c_reader(opts.target) };
     defer b.deinit();
@@ -434,7 +439,7 @@ const Builder = struct {
     fn generate(self: *Builder) bool {
         const al = self.al();
         const opts = self.opts;
-        self.plain = !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
+        self.plain = !opts.bir and !opts.emit_llvm and opts.on_module == null and !opts.remarks and !opts.o2_again and !opts.dump_ir and !opts.coverage and
             opts.patch.len == 0 and opts.objects_to.len == 0 and !(opts.release and self.w.vectorize_required.items.len != 0);
         self.fp_path = fmt.alloc_print(al, $"{self.obj_dir}/objects.fp").!;
         self.fp = program_fingerprint(al, &self.p, &self.w, self.cache.salt, self.cpu.name, opts.fuzz orelse "");
@@ -870,7 +875,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = opts.bir and unit == 0, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);
@@ -886,7 +891,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     if (opts.pgo_gen) work.l.ext.pgo_generate(m, work.pgo.raw);
     if (c.span(work.pgo.data).len != 0) work.l.ext.pgo_use(m, work.pgo.data);
     // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
-    const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
+    const fresh = (opts.bir and unit == 0) or opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
     const cached = if (fresh) obj else fmt.alloc_print(al, $"{work.cache.dir}/{cache_key(al, api, m, work.cache.salt)}.o").!;
     if (!opts.emit_llvm and !fresh and io.exists(io.blocking(), cached)) {
         io.blocking().touch(cached) catch {}; // 用到了：清理时按最近用到的算

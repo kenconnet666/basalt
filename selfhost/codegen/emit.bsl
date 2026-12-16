@@ -31,6 +31,7 @@ import .stmts;
 import .cabi;
 import .debug;
 import .coro;
+import .bir;
 import .intrinsics;
 import .coverage;
 import ..platform;
@@ -198,6 +199,7 @@ pub const FnInfo = struct {
 pub const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.BasicBlock, depth: usize };
 
 pub const Options = struct {
+    bir: bool = false,
     checks: bool = true, // debug 档的检查（溢出、下标、切片、as 装不下、移位、走到 unreachable）
     all_external: bool = false, // 定义的都外部可见（测试里 LLJIT 按名字取函数；热重载）
     platform: platform.Target = platform.host, // 目标平台：C 的调用约定、调试信息的格式
@@ -357,6 +359,7 @@ pub const Emitter = struct {
             if (hir.emit_unit(f) != unit) continue;
             if (gpu and !self.w.gpu_live.contains(f)) continue;
             if (f.versions.items.len != 0) { // @target(.{ … }) 的多版本：fn 本身是分派，各版本是各自的函数
+                if (self.opts.bir) bir.fallback(f, "dispatch");
                 self.dispatch(f);
                 continue;
             }
@@ -1747,6 +1750,7 @@ pub const Emitter = struct {
 
     pub fn define(self: *Emitter, f: *hir.Function) void {
         if (f.yields != null or f.promise != null) { // 协程：恢复函数 + 入口（coro.bsl）
+            if (self.opts.bir) bir.fallback(f, "coroutine");
             coro.define(self, f);
             return;
         }
@@ -1784,7 +1788,7 @@ pub const Emitter = struct {
         self.scopes.clear();
         coverage.begin(self, f);
         coverage.count_at(self, f.body.?, f.body.?.span);
-        stmts.block(self, f.body.?);
+        if (!self.opts.bir or !bir.generate(self, f)) stmts.block(self, f.body.?);
         if (!self.terminated()) {
             const ret = f.ty.?.data.function.ret;
             if (self.cat(ret) == .none and ret.data != .noreturn and !f.naked) { // 裸函数：汇编自己返回，末尾是 unreachable（同 clang）

@@ -153,6 +153,7 @@ fn usage(self_name: []const u8) u8 {
         \\                                              (where a name is declared, its uses, types per line, declarations, rename,
         \\                                              quick fixes and refactorings, completion; run one without arguments for its usage)
         \\options: --release --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
+        \\         --bir (build only, experimental: lower supported entry-module functions through BIR and print the IR)
         \\         --pgo-gen (count branches and calls; the program writes <out-dir>/pgo/*.profraw when it exits)
         \\         --pgo-use=file.profdata|file.profraw|dir (lay out hot and cold code from those counts; a dir's .profraw are merged)
         \\         --target=t (x86_64-linux, aarch64-linux, riscv64-linux, x86_64-linux-musl, x86_64-windows, aarch64-macos …, or a triple; default: this machine)
@@ -356,6 +357,8 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
             pass.push(a, x).!;
         } else if ((x.starts_with("--time=") or x.starts_with("--save=") or x.starts_with("--baseline=")) and what == "bench") { // 交给基准的运行器
             pass.push(a, x).!;
+        } else if (x == "--bir" and what == "build") {
+            opts.bir = true;
         } else if (x == "--emit-llvm") {
             opts.emit_llvm = true;
         } else if (x.starts_with("--jobs=") or x.starts_with("--threads=")) { // --threads= 同 C++ 版的写法
