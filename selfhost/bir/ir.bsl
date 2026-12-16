@@ -3,11 +3,11 @@
 import std.core.mem;
 import std.core.collections.{List};
 import ..sema.hir;
-import ..sema.types.{Type, int_repr, is_string};
+import ..sema.types.{Type, int_repr, is_string, max_int_bits};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 26;
+pub const cache_version: u32 = 27;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -204,7 +204,7 @@ pub const Function = struct {
 };
 
 pub fn integer(t: *Type) bool {
-    return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= 128;
+    return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= max_int_bits;
 }
 
 // 直接按位转换只接受值位宽和存储位宽都一致的数。带填充的类型仍按内存解释。
@@ -231,7 +231,7 @@ pub fn arithmetic(t: *Type) bool {
 }
 
 pub fn enumeration(t: *Type) bool {
-    return t.data == .enum_ and t.data.enum_.tag != null and integer(t.data.enum_.tag.?);
+    return t.data == .enum_ and t.data.enum_.tag != null and integer(t.data.enum_.tag.?) and t.data.enum_.tag.?.data.int.bits <= 128;
 }
 
 pub fn flags(t: *Type) bool {

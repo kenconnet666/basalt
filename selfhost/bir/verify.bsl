@@ -5,7 +5,7 @@ import std.core.collections.{List, Set};
 import ..sema.hir;
 import ..sema.body.{is_constant};
 import ..sema.checker.{no_unit};
-import ..sema.types.{Type, is_string, fits, int_repr, can_requalify};
+import ..sema.types.{Type, is_string, fits, int_repr, can_requalify, max_int_bits};
 import .ir;
 import .ir.{Id, Function};
 
@@ -713,9 +713,9 @@ const Check = struct {
             }
             if (t.data == .enum_) {
                 // 已按标签宽度检查常量。同值别名只需要覆盖一次，避免对每个成员重新扫描全部分支。
-                var tags: Set(u64) = .{};
-                for m in t.data.enum_.members.items { _ = tags.put(a, #trunc(u64, m.value)).!; }
-                for range in ranges.items { if (!tags.contains(#trunc(u64, range.lo))) { tags.deinit(a); return error.range; }; }
+                var tags: Set(u128) = .{};
+                for m in t.data.enum_.members.items { _ = tags.put(a, #bit_cast(u128, m.value)).!; }
+                for range in ranges.items { if (!tags.contains(#trunc(u128, range.lo))) { tags.deinit(a); return error.range; }; }
                 if (exhaustive and ranges.items.len != tags.len()) { tags.deinit(a); return error.incomplete; };
                 tags.deinit(a);
                 return;
@@ -725,14 +725,13 @@ const Check = struct {
                 if (ranges.items.len != 2) return error.incomplete;
                 return;
             }
-            const it = t.data.int;
-            const top = (1 as i512) << ((it.bits - (if (it.is_signed) 1 else 0)) as u9);
-            var next: i512 = if (it.is_signed) -top else 0;
-            for range in ranges.items {
-                if (range.lo != next) return error.incomplete;
-                next = range.hi + 1;
+            const domain = t.data.int.switch_domain() orelse return error.incomplete;
+            if (ranges.items.len == 0 or ranges.items[0].lo != domain.lo) return error.incomplete;
+            // 已排除重叠，每个后继都严格大于前一段上限。只在确有后继时计算 +1。
+            for i in [1..ranges.items.len) {
+                if (ranges.items[i].lo != ranges.items[i - 1].hi + 1) return error.incomplete;
             }
-            if (next != top) return error.incomplete;
+            if (ranges.items[ranges.items.len - 1].hi != domain.hi) return error.incomplete;
         };
         const result = run_dispatch();
         names.deinit(a);
@@ -1324,12 +1323,16 @@ test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用�
     return result;
 }
 
-test "BIR：128 位整数按完整位宽验常量，宽原子和更宽整数仍回退" {
+test "BIR：128 位整数按完整位宽验常量，宽原子和超宽枚举仍回退" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tt = TypeTable.init(a);
     const run_checks: Fn() anyerror!void = || => {
-        #expect(!ir.passable(tt.int_t(129, false, false))) catch |cause| return cause;
+        #expect(ir.passable(tt.int_t(max_int_bits, false, false))) catch |cause| return cause;
+        #expect(!ir.passable(tt.int_t(max_int_bits + 1, true, false))) catch |cause| return cause;
+        const too_wide = tt.new_enum();
+        too_wide.data.enum_.tag = tt.int_t(129, false, false);
+        #expect(!ir.passable(too_wide)) catch |cause| return cause;
         for signed in ([_]bool{ false, true }) {
             const t = tt.int_t(128, signed, false);
             const tag = tt.new_enum();
@@ -1813,6 +1816,15 @@ test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝�
         #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
         cases[0].values = &.{ -1, 255 };
         #expect_error(error.range, verify(&f)) catch |cause| return cause;
+        tag.data.enum_.tag = tt.int_t(128, true, false);
+        // 低位相同的非成员不能冒充 511。两个实际标签仅在高位不同时仍需分别覆盖。
+        cases[0].values = &.{ -1, 0x100000000000001ff };
+        #expect_error(error.range, verify(&f)) catch |cause| return cause;
+        tag.data.enum_.members.items[1].value = 0xffffffffffffffff;
+        cases[0].values = &.{-1};
+        #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
+        cases[0].values = &.{ -1, 0xffffffffffffffff };
+        _ = verify(&f) catch |cause| return cause;
         tag.data.enum_.flags = true;
         #expect_error(error.switch_key, verify(&f)) catch |cause| return cause;
     };

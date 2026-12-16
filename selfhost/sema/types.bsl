@@ -183,7 +183,19 @@ pub const InterfaceInfo = struct {
     }
 };
 
-pub const IntInfo = struct { bits: u32, is_signed: bool, is_size: bool };
+pub const IntInfo = struct {
+    bits: u32,
+    is_signed: bool,
+    is_size: bool,
+
+    // 无界模式和穷尽性检查共用闭区间。u511 的上界已经是 i512 最大值，不能再加一。
+    pub fn switch_domain(self: IntInfo) ?hir.Range {
+        if (self.bits == 0 or self.bits > 511) return null;
+        const magnitude = self.bits - (if (self.is_signed) 1 else 0);
+        const top = (1 as i512) << (magnitude as u9);
+        return .{ .lo = if (self.is_signed) -top else 0, .hi = top -% 1 };
+    }
+};
 
 // 内建的十进制（syntax.md 第 2 节，数的类型 ③）：N 位里是系数、小数位数、符号（std/core/math/decimal.bsl）；IR 里就是 iN，
 // 运算符、转换、插值由检查器换成调 std.core.decimal 的泛型函数（sema/decimals.bsl）

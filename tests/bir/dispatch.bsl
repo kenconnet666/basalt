@@ -99,6 +99,34 @@ fn narrow(n: u8) u8 {
     };
 }
 
+// 低 64 位相同的标签必须按完整值判重和检查穷尽。
+const WideTag = enum(u128) { low = 7, high = 0x10000000000000007 };
+
+@inline(.never)
+fn wide_tag(value: WideTag) u8 {
+    return switch (value) {
+        .low => 1,
+        .high => 2,
+    };
+}
+
+@inline(.never)
+fn wide_range(value: u511) u8 {
+    return switch (value) {
+        [0..63] => 1,
+        (63..) => 2,
+    };
+}
+
+@inline(.never)
+fn signed_range(value: i512) u8 {
+    return switch (value) {
+        [-0x10000000000000000..-1] => 1,
+        0 => 2,
+        else => 3,
+    };
+}
+
 var evaluations: u32 = 0;
 
 @inline(.never)
@@ -135,6 +163,9 @@ pub fn main() anyerror!void {
     if (mask(.read, .write) != 1 or mask(.admin, .read) != 3) return error.flags;
     if (status(error.absent) != 11 or status(error.busy) != 11 or status(error.late) != 12) return error.status;
     if (invert(true) or !invert(false)) return error.bool_value;
+    if (wide_tag(.low) != 1 or wide_tag(.high) != 2) return error.high_bits;
+    if (wide_range(63) != 1 or wide_range(64) != 2 or wide_range(~(0 as u511)) != 2) return error.upper_bound;
+    if (signed_range(-0x10000000000000000) != 1 or signed_range(0) != 2 or signed_range(-0x10000000000000001) != 3) return error.lower_bound;
     if (repeat(6) != 20 or evaluations != 6) return error.repeated;
     var x: i32 = -1100;
     while (x <= 1100) : (x += 1) {

@@ -110,12 +110,28 @@ fn wide_shift(x: i127) i128 {
     return (x >> 64) as i128;
 }
 
+// 字面量仍由 i512 保存。落地后的值可以超过它，移位和截取都要保留高位。
+@inline(.never)
+fn across_words(x: u64, y: u64) u64 {
+    const a = ((x as u1024) << 960) | y;
+    const b = a +% 1;
+    return #trunc(u64, b >> 960) ^ #trunc(u64, b >> 64);
+}
+
+@inline(.never)
+fn sign_words(x: i64) i64 {
+    const v = (x as i769) +% (-1 as i769);
+    return #trunc(i64, v >> 640);
+}
+
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
     const n = args.list.len as u32;
     args.deinit(a);
     const min: i32 = -2147483648;
+    if (across_words(42, ~(0 as u64)) != 43 or across_words(42, 0) != 42) return error.high_words;
+    if (sign_words(0) != -1 or sign_words(1) != 0) return error.extended;
     const top: u128 = 0x80000000000000000000000000000000;
     const lowest = #bit_cast(i128, top);
     if (wide_sum(top, top) != null or (wide_sum(top, top - 1) orelse 0) != ~(0 as u128)) return error.carry;

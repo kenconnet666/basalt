@@ -1385,12 +1385,13 @@ fn switch_bounds(b: *Body, item: *ast.Node, t: *Type) ?hir.Range {
     const r = item.data.switch_range;
     const tag = types.int_repr(t) orelse return null;
     const info = tag.data.int;
-    if ((r.lo == null or r.hi == null) and info.bits > 511) {
+    const domain = info.switch_domain();
+    if ((r.lo == null or r.hi == null) and domain == null) {
         rep(b, "S002", item.span, $"an unbounded pattern needs an integer type of at most 511 bits");
         return null;
     }
-    var lo = if (r.lo) |x| switch_const(b, x, t) orelse return null else if (info.is_signed) -((1 as i512) << ((info.bits - 1) as u9)) else 0;
-    var hi = if (r.hi) |x| switch_const(b, x, t) orelse return null else ((1 as i512) << ((info.bits - (if (info.is_signed) 1 else 0)) as u9)) -% 1;
+    var lo = if (r.lo) |x| switch_const(b, x, t) orelse return null else domain.?.lo;
+    var hi = if (r.hi) |x| switch_const(b, x, t) orelse return null else domain.?.hi;
     if (lo > hi or (lo == hi and ((r.lo != null and r.open_left) or (r.hi != null and !r.inclusive)))) {
         rep(b, "S002", item.span, $"the range is empty (its start is bigger than its end)");
         return null;
@@ -1494,17 +1495,14 @@ fn prong_body(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_varia
 
 // 处理过的闭区间是不是盖住了这个整数类型的全部值
 fn covers_all(b: *Body, seen: []SeenRange, t: *Type) bool {
-    const i = t.data.int;
-    if (i.bits >= 512) return false;
-    const lo: i512 = if (i.is_signed) -((1 as i512) << ((i.bits - 1) as u9)) else 0;
-    const top: i512 = if (i.is_signed) ((1 as i512) << ((i.bits - 1) as u9)) - 1 else ((1 as i512) << (i.bits as u9)) - 1;
+    const domain = t.data.int.switch_domain() orelse return false;
     const sorted = mem.dupe(b.al(), SeenRange, seen).!;
     sorted.sort_by(less_range);
-    var need = lo;
+    var need = domain.lo;
     for r in sorted {
         if (need < r.lo) return false; // 中间有空
         if (r.hi >= need) {
-            if (r.hi == top) return true;
+            if (r.hi == domain.hi) return true;
             need = r.hi + 1;
         }
     }
