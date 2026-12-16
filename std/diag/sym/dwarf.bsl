@@ -966,7 +966,8 @@ pub const Dwarf = struct {
     }
 
     // 反向：源文件（路径结尾对得上）的第 line 行 → 地址；没有这一行时取后面最近有代码的行；同一行取最低地址（只看 is_stmt 的行）
-    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32) Error!?u64 {
+    pub fn find_line(self: *const Dwarf, out: mem.Allocator, file_suffix: []const u8, line: u32, all: ?*List(u64) = null) Error!?u64 {
+        if (all) |items| items.clear();
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
         for (self.units) |*u| {
@@ -975,9 +976,19 @@ pub const Dwarf = struct {
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
             defer matches.deinit(out);
+            var last_file: u64 = 0;
+            var last_line: u32 = 0;
             while (next_row(h, &c, &st)) |e| {
-                if (e.end_seq or !e.is_stmt or e.line <= 0) continue;
+                if (e.end_seq or e.line <= 0) {
+                    last_line = 0;
+                    continue;
+                }
+                // 一行之内列号变动不重复停。换行、换文件或换序列后可再次命中。
+                if (!e.is_stmt) continue;
                 const ln = e.line as u32;
+                if (e.file == last_file and ln == last_line) continue;
+                last_file = e.file;
+                last_line = ln;
                 if (ln < line or ln > best_line) continue;
                 while (matches.items.len <= e.file as usize) matches.push(out, null) catch return error.out_of_memory;
                 if (matches.items[e.file as usize] == null) {
@@ -985,6 +996,10 @@ pub const Dwarf = struct {
                     matches.items[e.file as usize] = path_ends_with(path, file_suffix);
                 }
                 if (!matches.items[e.file as usize].?) continue;
+                if (all) |items| {
+                    if (ln < best_line) items.clear();
+                    items.push(out, e.address) catch return error.out_of_memory;
+                }
                 if (ln < best_line or (best != null and e.address < best.?)) {
                     best_line = ln;
                     best = e.address;

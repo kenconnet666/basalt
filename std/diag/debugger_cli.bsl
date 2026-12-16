@@ -64,7 +64,7 @@ pub const Cli = struct {
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
-            for (self.d.bps.items) |b| self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
+            for (self.d.bps.items) |b| if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
             for (self.d.watches.items) |w| self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch "");
             if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
         } else if (cmd == "break" or cmd == "b") {

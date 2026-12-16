@@ -479,7 +479,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
                 if (bp.inserted) {
                     os_remove(d, bp);
                     try set_rip(d, bp.addr);
-                    d.at_bp = bp.id;
+                    d.at_bp = bp.addr;
                     return .{ .breakpoint = bp.id };
                 }
             }
@@ -499,21 +499,21 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.pending_exception) sig = d.pending_sig as u64;
     d.pending_exception = false;
     var cur: ?usize = null; // 停着的断点：先拿掉 int3 单步越过它，再插回去
-    if (d.at_bp) |id| {
+    if (d.at_bp) |stopped| {
         for (d.bps.items, 0..) |b, i| {
-            if (b.id == id) cur = i;
+            if (b.addr == stopped) cur = i;
         }
     }
     d.at_bp = null;
     if (cur) |idx| {
-        const id = d.bps.items[idx].id;
+        const stopped = d.bps.items[idx].addr;
         os_remove(d, &d.bps.items[idx]); // 已经拿掉了（命中时），再拿一次无害
         if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
         sig = 0;
         const ev = try wait_event(d, true);
         if (!d.done) {
             for (d.bps.items) |*b| {
-                if (b.id == id) try os_insert(d, b);
+                if (b.addr == stopped) try os_insert(d, b);
             }
         }
         if (single) return ev;
@@ -545,12 +545,14 @@ pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
     return at + d.base;
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32) DebugError!?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
-    const at = (d.dwarf.?.find_line(arena.allocator(), file, line) catch return error.no_symbols) orelse return null;
+    var addrs: List(u64) = .{};
+    const at = (d.dwarf.?.find_line(arena.allocator(), file, line, &addrs) catch return error.no_symbols) orelse return null;
+    for (addrs.items) |addr| all.push(a, addr + d.base) catch return error.out_of_memory;
     return at + d.base;
 }
 

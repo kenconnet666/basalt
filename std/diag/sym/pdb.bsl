@@ -684,8 +684,14 @@ pub const Pdb = struct {
     const LineMatch = struct {
         line: u32 = 0xffffffff,
         spot: ?Spot = null,
+        a: mem.Allocator,
+        all: ?*List(Spot),
 
-        fn offer(self: *LineMatch, isect: u16, off: u32, line: u32) void {
+        fn offer(self: *LineMatch, isect: u16, off: u32, line: u32) Error!void {
+            if (self.all) |items| {
+                if (line < self.line) items.clear();
+                if (line <= self.line) items.push(self.a, .{ .isect, .off }) catch return error.out_of_memory;
+            }
             if (line < self.line or (line == self.line and self.spot != null and isect == self.spot.?.isect and off < self.spot.?.off)) {
                 self.line = line;
                 self.spot = .{ .isect, .off };
@@ -724,17 +730,27 @@ pub const Pdb = struct {
                 if (d.len < header) continue;
                 const initial = try tables.initial(try u32_at(d, 8)) orelse continue;
                 var ranges = codeview.Ranges.init(d[header..], initial);
+                var last: ?codeview.Range = null;
                 while (ranges.next()) |row| {
+                    const prev = last;
+                    last = row;
+                    if (prev) |old| if (old.high == row.low and old.pos.file == row.pos.file and old.pos.line == row.pos.line) continue;
                     if (row.low >= size or row.pos.line < line or row.pos.line > best.line) continue;
                     if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
-                    best.offer(seg, #checked_add(code, row.low) orelse continue, row.pos.line);
+                    try best.offer(seg, #checked_add(code, row.low) orelse continue, row.pos.line);
                 }
             }
         }
     }
 
     pub fn find_line(self: *const Pdb, file_suffix: []const u8, line: u32) Error!?Spot {
-        var best = LineMatch{};
+        return self.line_spots(file_suffix, line, self.a, null);
+    }
+
+    // 一个源码行可被内联进多个不同位置，保留最接近的可执行行的全部起点。
+    pub fn line_spots(self: *const Pdb, file_suffix: []const u8, line: u32, a: mem.Allocator, all: ?*List(Spot)) Error!?Spot {
+        var best = LineMatch{ .a, .all };
+        if (all) |items| items.clear();
         for (self.modules) |m| {
             if (m.stream == 0xffff or m.c13_bytes == 0) continue;
             const ms = try self.cached_stream(m.stream);
@@ -761,11 +777,13 @@ pub const Pdb = struct {
                         if (bsz < 12 or p + bsz > d.len) break;
                         if (self.file_matches(sums, file_id, file_suffix)) {
                             var q = p + 12;
+                            var last_line: u32 = 0;
                             for (0..n) |_| {
                                 if (q + 8 > p + bsz) break;
                                 const lo = reloc_off + try u32_at(d, q);
                                 const ln = (try u32_at(d, q + 4)) & 0xffffff;
-                                if (ln >= line) best.offer(reloc_seg, lo, ln);
+                                if (ln >= line and ln != last_line) try best.offer(reloc_seg, lo, ln);
+                                last_line = ln;
                                 q += 8;
                             }
                         }

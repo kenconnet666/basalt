@@ -245,7 +245,7 @@ fn advance_remote(d: *Debugger, single: bool) DebugError!Event {
             if (bp.addr == pc and bp.inserted) {
                 os_remove(d, bp);
                 if (bp.inserted) return error.system_error;
-                d.at_bp = bp.id;
+                d.at_bp = bp.addr;
                 return .{ .breakpoint = bp.id };
             }
         }
@@ -273,12 +273,12 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         d.remote.?.write_pc(d.a, 32, next) catch return error.system_error;
         d.pending_exception = false;
     }
-    if (d.at_bp) |id| {
+    if (d.at_bp) |stopped| {
         d.at_bp = null;
-        if (d.break_addr(id) != null) {
+        if (d.break_at(stopped) != null) {
             const ev = try advance_remote(d, true);
             if (!d.done) {
-                for (d.bps.items) |*bp| if (bp.id == id) try os_insert(d, bp);
+                for (d.bps.items) |*bp| if (bp.addr == stopped) try os_insert(d, bp);
             }
             if (single or ev != .stepped) return ev;
         }
@@ -346,11 +346,13 @@ pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
     return at + d.base;
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32) DebugError!?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (d.dwarf == null) return error.no_symbols;
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
-    const at = (d.dwarf.?.find_line(arena.allocator(), file, line) catch return error.no_symbols) orelse return null;
+    var addrs: List(u64) = .{};
+    const at = (d.dwarf.?.find_line(arena.allocator(), file, line, &addrs) catch return error.no_symbols) orelse return null;
+    for (addrs.items) |addr| all.push(a, addr + d.base) catch return error.out_of_memory;
     return at + d.base;
 }
 

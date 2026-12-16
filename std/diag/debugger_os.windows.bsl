@@ -5,7 +5,7 @@ import .sym.frame.{Frame, TypeInfo, Field};
 import std.core.collections.{List};
 import .sym.unwind;
 import .sym.pe;
-import .sym.pdb.{Pdb};
+import .sym.pdb.{Pdb, Spot};
 
 extern fn CreatePipe(reader: *isize, writer: *isize, sa: ?*anyopaque, size: u32) i32;
 extern fn SetHandleInformation(h: isize, mask: u32, flags: u32) i32;
@@ -331,10 +331,10 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     var status: u32 = if (d.pending_exception) dbg_not_handled else dbg_continue;
     d.pending_exception = false;
     // 停在断点的地址上：先拿掉 int3 单步越过它，再插回去，然后才是真正的继续
-    var cur: ?usize = null; // 停着的断点现在在 bps 里的位置（中间可能删过别的断点、下标变了：按编号找）
-    if (d.at_bp) |id| {
+    var cur: ?usize = null; // 停着的断点现在在 bps 里的位置（中间可能删过别的断点、下标变了：按地址找）
+    if (d.at_bp) |stopped| {
         for (d.bps.items, 0..) |b, i| {
-            if (b.id == id) cur = i;
+            if (b.addr == stopped) cur = i;
         }
     }
     d.at_bp = null;
@@ -342,7 +342,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         const bp = &d.bps.items[idx];
         os_remove(d, bp);
         try set_rip(d, thread_handle(d), bp.addr, true);
-        d.stepping_over = bp.id;
+        d.stepping_over = bp.addr;
         const ev = block: {
             defer release_peers(d);
             for (d.tids.items, 0..) |t, i| {
@@ -400,7 +400,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                         const bp = &d.bps.items[i];
                         os_remove(d, bp);
                         try set_rip(d, thread_handle(d), bp.addr, null);
-                        d.at_bp = bp.id;
+                        d.at_bp = bp.addr;
                         return .{ .breakpoint = bp.id };
                     }
                     if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
@@ -411,10 +411,10 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     return .{ .exception = .{ .code, .address = addr, .first_chance } };
                 }
                 if (code == exc_single_step) {
-                    if (d.stepping_over) |id| { // 越过断点：插回去
+                    if (d.stepping_over) |stopped| { // 越过断点：插回去
                         d.stepping_over = null;
                         for (d.bps.items) |*b| {
-                            if (b.id == id) try os_insert(d, b);
+                            if (b.addr == stopped) try os_insert(d, b);
                         }
                     }
                     if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
@@ -540,9 +540,14 @@ pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
     return addr_of(d, spot.isect, spot.off);
 }
 
-pub fn os_find_line(d: *Symbols, file: []const u8, line: u32) DebugError!?u64 {
+pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (d.pdb == null) return error.no_symbols;
-    const spot = (d.pdb.?.find_line(file, line) catch return error.no_symbols) orelse return null;
+    var spots: List(Spot) = .{};
+    defer spots.deinit(a);
+    const spot = (d.pdb.?.line_spots(file, line, a, &spots) catch return error.no_symbols) orelse return null;
+    for (spots.items) |item| {
+        if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch return error.out_of_memory;
+    }
     return addr_of(d, spot.isect, spot.off);
 }
 

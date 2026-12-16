@@ -127,6 +127,7 @@ pub const Breakpoint = struct {
     addr: u64,
     saved: u8,
     inserted: bool,
+    secondary: bool = false, // 同一源码行的其他落点。命中计数和条件保存在主落点。
     condition: []const u8 = "",
     ignore: u32 = 0,
     hits: u32 = 0,
@@ -216,9 +217,9 @@ pub const Debugger = struct {
     bps: List(Breakpoint) = .{},
     watches: List(Watch) = .{},
     next_id: u32 = 1,
-    at_bp: ?u32 = null, // 现在停在这个断点的地址上（继续前要先越过它）
+    at_bp: ?u64 = null, // 现在停在这个断点的地址上（继续前要先越过它）
     pending_exception: bool = false, // 继续时处理上次的异常。Windows / Linux 交回程序，Apple ARM64 越过调试停点
-    stepping_over: ?u32 = null, // 单步越过断点，越过后重新插回
+    stepping_over: ?u64 = null, // 单步越过断点，越过后重新插回
     done: bool = false,
     interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
     module_bases: List(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
@@ -262,18 +263,23 @@ pub const Debugger = struct {
         return &self.primary;
     }
 
-    fn find(self: *Debugger, name: []const u8, line: ?u32) DebugError!u64 {
-        if (try lookup_name(&self.primary, name, line)) |addr| return addr;
+    fn find_function(self: *Debugger, name: []const u8) DebugError!u64 {
+        if (try os_find_function(&self.primary, name)) |addr| return addr;
         os_refresh(self);
         for (self.libraries.items) |lib| {
-            if (lookup_name(lib, name, line) catch null) |addr| return addr;
+            if (os_find_function(lib, name) catch null) |addr| return addr;
         }
         return error.not_found;
     }
 
-    fn lookup_name(s: *Symbols, name: []const u8, line: ?u32) DebugError!?u64 {
-        if (line) |n| return os_find_line(s, name, n);
-        return os_find_function(s, name);
+    fn find_line(self: *Debugger, a: mem.Allocator, file: []const u8, line: u32, all: *List(u64)) DebugError!u64 {
+        if (try os_find_line(&self.primary, file, line, a, all)) |addr| return addr;
+        os_refresh(self);
+        for (self.libraries.items) |lib| {
+            all.clear();
+            if (os_find_line(lib, file, line, a, all) catch null) |addr| return addr;
+        }
+        return error.not_found;
     }
 
     // 地址（进程里的）→ 符号
@@ -317,12 +323,12 @@ pub const Debugger = struct {
 
     // 在函数上下断点（名字或名字最后一段）；断点打在函数的第一条指令上
     pub fn break_function(self: *Debugger, name: []const u8) DebugError!u32 {
-        return self.add_break(try self.find(name, null));
+        return self.add_break(try self.find_function(name));
     }
 
     // 在函数体开头（跳过序言，帧指针、形参都建好了：局部变量和形参的值这时才读得对）下断点；条件断点用这个
     pub fn break_function_body(self: *Debugger, name: []const u8) DebugError!u32 {
-        const entry = try self.find(name, null);
+        const entry = try self.find_function(name);
         return self.add_break((try os_body_addr(self.symbols(entry), entry)) orelse entry);
     }
 
@@ -332,7 +338,7 @@ pub const Debugger = struct {
         const left = try expr.sum(0);
         if ((try expr.comparison(left)) == null) return error.bad_state;
         for (self.bps.items) |*b| {
-            if (b.id != id) continue;
+            if (b.id != id or b.secondary) continue;
             const copy = mem.dupe(self.a, u8, text) catch return error.out_of_memory;
             if (b.condition.len != 0) mem.free(self.a, b.condition);
             b.condition = copy;
@@ -392,49 +398,78 @@ pub const Debugger = struct {
     // 前 n 次命中不停
     pub fn set_ignore(self: *Debugger, id: u32, n: u32) void {
         for (self.bps.items) |*b| {
-            if (b.id == id) b.ignore = n;
+            if (b.id == id and !b.secondary) b.ignore = n;
         }
     }
 
     // 在源文件（路径结尾对得上）的某一行上下断点；这一行没有代码时落在后面最近有代码的行
     pub fn break_line(self: *Debugger, file: []const u8, line: u32) DebugError!u32 {
-        return self.add_break(try self.find(file, line));
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        var all: List(u64) = .{};
+        const addr = try self.find_line(arena.allocator(), file, line, &all);
+        if (self.break_at(addr)) |id| return id;
+        const id = try self.add_break(addr);
+        errdefer self.clear_break(id);
+        for (all.items) |other| {
+            if (other == addr or self.break_at(other) != null) continue;
+            try self.insert_break(other, id, true);
+        }
+        return id;
+    }
+
+    pub fn break_at(self: *const Debugger, addr: u64) ?u32 {
+        for (self.bps.items) |b| if (b.addr == addr) return b.id;
+        return null;
+    }
+
+    fn insert_break(self: *Debugger, addr: u64, id: u32, secondary: bool) DebugError!void {
+        var bp = Breakpoint{ .id, .addr, .saved = 0, .inserted = false, .secondary };
+        try os_insert(self, &bp);
+        self.bps.push(self.a, bp) catch {
+            os_remove(self, &bp);
+            return error.out_of_memory;
+        };
     }
 
     fn add_break(self: *Debugger, addr: u64) DebugError!u32 {
-        for (self.bps.items) |b| if (b.addr == addr) return b.id;
+        if (self.break_at(addr)) |id| return id;
         const id = self.next_id;
+        try self.insert_break(addr, id, false);
         self.next_id += 1;
-        var bp = Breakpoint{ .id, .addr, .saved = 0, .inserted = false };
-        try os_insert(self, &bp);
-        self.bps.push(self.a, bp) catch return error.out_of_memory;
         return id;
     }
 
     // 映像已被卸载，原地址可能重用；丢掉断点时不能再向原地址写保存的指令。
     pub fn forget_range(self: *Debugger, lo: u64, hi: u64) void {
+        // 同一映像内的多个落点可能一起失效，先把它们全部标为已卸载。
+        for (self.bps.items) |*b| if (b.addr >= lo and b.addr < hi) b.inserted = false;
         var i: usize = 0;
         while (i < self.bps.items.len) {
-            const b = &self.bps.items[i];
+            const b = self.bps.items[i];
             if (b.addr >= lo and b.addr < hi) {
-                b.inserted = false;
                 self.clear_break(b.id);
+                i = 0;
             } else i += 1;
         }
     }
 
     pub fn clear_break(self: *Debugger, id: u32) void {
-        for (self.bps.items, 0..) |*b, i| {
-            if (b.id != id) continue;
+        var i: usize = 0;
+        while (i < self.bps.items.len) {
+            const b = &self.bps.items[i];
+            if (b.id != id) {
+                i += 1;
+                continue;
+            }
             os_remove(self, b);
             if (b.condition.len != 0) mem.free(self.a, b.condition);
             _ = self.bps.swap_remove(i);
-            return;
         }
     }
 
     pub fn break_addr(self: *const Debugger, id: u32) ?u64 {
-        for (self.bps.items) |b| if (b.id == id) return b.addr;
+        for (self.bps.items) |b| if (b.id == id and !b.secondary) return b.addr;
         return null;
     }
 
@@ -463,7 +498,7 @@ pub const Debugger = struct {
     fn should_stop(self: *Debugger, id: u32) DebugError!bool {
         var idx: ?usize = null;
         for (self.bps.items, 0..) |b, i| {
-            if (b.id == id) idx = i;
+            if (b.id == id and !b.secondary) idx = i;
         }
         const bp = &self.bps.items[idx orelse return true];
         bp.hits += 1;
@@ -504,7 +539,7 @@ pub const Debugger = struct {
 
     // 临时断点只由这次单步持有，途中碰到用户断点、观察点或异常时原样报告。
     fn run_to(self: *Debugger, addr: u64) DebugError!Event {
-        for (self.bps.items) |b| if (b.addr == addr) return self.resume();
+        if (self.break_at(addr) != null) return self.resume();
         const id = try self.add_break(addr);
         defer self.clear_break(id);
         const tid = self.event_tid;
