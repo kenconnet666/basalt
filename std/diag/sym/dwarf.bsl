@@ -18,6 +18,7 @@ pub const Sections = struct {
     line: []const u8 = "",
     line_str: []const u8 = "",
     loc: []const u8 = "",
+    loclists: []const u8 = "",
     ranges: []const u8 = "",
     rnglists: []const u8 = "",
     addr: []const u8 = "",
@@ -244,7 +245,7 @@ const Die = struct {
     call_line: u64 = 0,
     frame_base: []const u8 = "",
     loc: []const u8 = "", // DW_AT_location 的表达式字节（exprloc）
-    loc_offset: ?u64 = null, // DWARF 4 的 .debug_loc 列表
+    loc_offset: ?u64 = null, // .debug_loc 或 .debug_loclists 的节内偏移
     type_ref: ?usize = null, // DW_AT_type：.debug_info 里的绝对偏移
     byte_size: u64 = 0,
     encoding: u64 = 0,
@@ -423,7 +424,7 @@ pub const Dwarf = struct {
                 at_call_line => d.call_line = v.num,
                 at_frame_base => d.frame_base = v.str,
                 at_location => {
-                    if (u.version == 4 and v.form == 0x17) d.loc_offset = v.num else d.loc = v.str;
+                    if (u.version >= 4 and v.form == 0x17) d.loc_offset = v.num else d.loc = v.str;
                 },
                 at_type => d.type_ref = v.num as usize,
                 at_byte_size => d.byte_size = v.num,
@@ -779,7 +780,10 @@ pub const Dwarf = struct {
                 } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1].depth + 1 == depth) {
                     if (d.type_ref) |type_index| {
                         var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
-                        const expr = if (d.loc_offset) |off| location_at(self.s.loc, off, u.addr_size, u.low_pc, addr) else d.loc;
+                        var expr = d.loc;
+                        if (d.loc_offset) |off| {
+                            expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr);
+                        }
                         if (v.decode_in_frame(expr, scopes.items[^1].base)) {
                             v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory;
                             vars.push(out, v) catch return error.out_of_memory;
@@ -1109,6 +1113,42 @@ fn read_form(cur: *Cursor, u: *const Unit, s: Sections, form: u64, implicit: i64
         else => cur.bad = true,
     }
     return v;
+}
+
+// DWARF 5 的 DW_FORM_sec_offset 直接定位列表。只处理无需 .debug_addr 索引的条目。
+fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64) []const u8 {
+    if (offset >= data.len or (width != 4 and width != 8)) return "";
+    var cur = Cursor{ .b = data, .at = offset as usize };
+    var base = initial;
+    var fallback: []const u8 = "";
+    while (!cur.eof()) {
+        const kind = cur.u8_();
+        var lo: u64 = 0;
+        var hi: u64 = 0;
+        switch (kind) {
+            0 => return fallback,
+            4 => { // DW_LLE_offset_pair
+                lo = #checked_add(base, cur.uleb()) orelse return "";
+                hi = #checked_add(base, cur.uleb()) orelse return "";
+            },
+            5 => {}, // DW_LLE_default_location
+            6 => {
+                base = cur.uint(width);
+                if (cur.bad) return "";
+                continue;
+            },
+            7, 8 => {
+                lo = cur.uint(width);
+                hi = if (kind == 7) cur.uint(width) else (#checked_add(lo, cur.uleb()) orelse return "");
+            },
+            else => return "",
+        }
+        const size = cur.uleb();
+        if (cur.bad or hi < lo or size > data.len - cur.at) return "";
+        const expr = block(&cur, size as usize);
+        if (kind == 5) fallback = expr else if (pc >= lo and pc < hi) return expr;
+    }
+    return "";
 }
 
 // DWARF 4 §2.6.2。范围相对编译单元的 low_pc 或最近一次基址选择，结束地址不包含在内。

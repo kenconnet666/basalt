@@ -1,13 +1,13 @@
 //*
 DWARF 5 写出。一个编译单元生成 .debug_abbrev、.debug_info 和 .debug_line。
 encode 用已知地址写出，to_elf 可单独封装调试段。encode_relocatable 另外记录需要链接器修正的字段，
-调用方负责目标文件格式、符号和重定位。DWARF 32，地址宽度 8；变量按相对 CFA 的固定偏移描述。
+调用方负责目标文件格式、符号和重定位。DWARF 32，地址宽度 8；变量相对 CFA 定位，指定存活区间时另写 .debug_loclists。
 *//
 
 import std.core.mem;
 import std.core.collections.{List};
 
-pub const Error = error{out_of_memory};
+pub const Error = error{ out_of_memory, invalid_range };
 
 pub const File = struct { dir: u32 = 0, name: []const u8 };
 pub const Row = struct { addr: u64, file: u32 = 0, line: u32, end_sequence: bool = false };
@@ -18,7 +18,8 @@ pub const Member = struct { name: []const u8, type_index: u32, offset: u32 };
 pub const Type = struct { kind: Kind = .base, name: []const u8 = "", size: u32 = 0, encoding: u8 = enc_unsigned, target: u32 = 0, members: []const Member = &.{}, count: u64 = 0, enumerators: []const Enumerator = &.{} };
 pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
-pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false };
+pub const Lifetime = struct { begin: u64, end: u64 }; // 相对函数入口，左闭右开
+pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false, live: ?Lifetime = null };
 pub const Func = struct { name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, vars: []const Var = &.{} };
 
 // DW_ATE_*
@@ -38,7 +39,7 @@ pub const Unit = struct {
     rows: []const Row = &.{}, // 按地址排好；一段连续的代码以 end_sequence 结尾
 };
 
-pub const Sections = struct { abbrev: []u8, info: []u8, line: []u8 };
+pub const Sections = struct { abbrev: []u8, info: []u8, line: []u8, loclists: []u8 = &.{} };
 
 const tag_compile_unit: u8 = 0x11;
 const tag_subprogram: u8 = 0x2e;
@@ -139,7 +140,7 @@ fn attr(o: *List(u8), a: mem.Allocator, at: u8, form: u8) Error!void {
 // 跨节引用不能只写零。链接多个对象时每个单元的缩写表和行表都会有各自的新起点。
 pub const Fixup = struct {
     pub const Section = enum { info, line };
-    pub const Target = enum { text, abbrev, line };
+    pub const Target = enum { text, abbrev, line, loclists };
     section: Section,
     offset: usize,
     target: Target,
@@ -248,6 +249,15 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     try attr(&abbrev, a, at_name, form_string);
     try attr(&abbrev, a, at_const_value, form_sdata);
     try attr(&abbrev, a, 0, 0);
+    for ([_]u8{ tag_formal_parameter, tag_variable }, 0..) |tag, i| {
+        try uleb(&abbrev, a, 14 + i);
+        try uleb(&abbrev, a, tag);
+        try b(&abbrev, a, 0);
+        try attr(&abbrev, a, at_name, form_string);
+        try attr(&abbrev, a, at_type, form_ref4);
+        try attr(&abbrev, a, at_location, form_sec_offset);
+        try attr(&abbrev, a, 0, 0);
+    }
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -255,7 +265,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     var hi: u64 = 0;
     for (u.funcs) |f| {
         lo = #min(lo, f.low);
-        hi = #max(hi, f.low + f.size);
+        const end = #checked_add(f.low, f.size) orelse return error.invalid_range;
+        hi = #max(hi, end);
     }
     if (u.funcs.len == 0) lo = 0;
 
@@ -292,6 +303,8 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
             try write_type(&tb, a, ty, type_at.items);
         }
     }
+    var lists: List(u8) = .{};
+    errdefer lists.deinit(a);
     info.append_slice(a, tb.items) catch return error.out_of_memory;
     for (u.funcs) |f| {
         try uleb(&info, a, if (f.vars.len == 0) 2 else 4);
@@ -304,15 +317,35 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         try uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
         try b(&info, a, 0x9c);
         for (f.vars) |v| {
-            try uleb(&info, a, if (v.is_param) 5 else 6);
+            const first: u64 = if (v.live == null) 5 else 14;
+            try uleb(&info, a, if (v.is_param) first else first + 1);
             try cstr(&info, a, v.name);
             try u32le(&info, a, if (v.type_index < type_at.items.len) type_at.items[v.type_index] else 0);
             var loc: List(u8) = .{}; // DW_OP_fbreg 偏移
             defer loc.deinit(a);
             try b(&loc, a, 0x91);
             try sleb(&loc, a, v.frame_offset);
-            try uleb(&info, a, loc.items.len);
-            info.append_slice(a, loc.items) catch return error.out_of_memory;
+            if (v.live) |span| {
+                if (span.begin >= span.end or span.end > f.size) return error.invalid_range;
+                if (lists.items.len == 0) {
+                    try u32le(&lists, a, 0);
+                    try u16le(&lists, a, 5);
+                    try b(&lists, a, 8);
+                    try b(&lists, a, 0);
+                    try u32le(&lists, a, 0); // DW_FORM_sec_offset 直接指向列表，不另建索引
+                }
+                if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .loclists, .addend = lists.items.len }) catch return error.out_of_memory;
+                try u32le(&info, a, if (fixups == null) lists.items.len as u32 else 0);
+                try b(&lists, a, 4); // DW_LLE_offset_pair 相对编译单元的 low_pc
+                try uleb(&lists, a, f.low - lo + span.begin);
+                try uleb(&lists, a, f.low - lo + span.end);
+                try uleb(&lists, a, loc.items.len);
+                lists.append_slice(a, loc.items) catch return error.out_of_memory;
+                try b(&lists, a, 0);
+            } else {
+                try uleb(&info, a, loc.items.len);
+                info.append_slice(a, loc.items) catch return error.out_of_memory;
+            }
         }
         try b(&info, a, 0); // 函数的子项结束
     }
@@ -322,7 +355,14 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     var line: List(u8) = .{};
     errdefer line.deinit(a);
     try line_program(&line, a, u, fixups);
-    return .{ .abbrev = abbrev.to_owned_slice(a) catch return error.out_of_memory, .info = info.to_owned_slice(a) catch return error.out_of_memory, .line = line.to_owned_slice(a) catch return error.out_of_memory };
+    if (lists.items.len != 0) patch32(lists.items, 0, (lists.items.len - 4) as u32);
+    const ab = abbrev.to_owned_slice(a) catch return error.out_of_memory;
+    errdefer mem.free(a, ab);
+    const di = info.to_owned_slice(a) catch return error.out_of_memory;
+    errdefer mem.free(a, di);
+    const dl = line.to_owned_slice(a) catch return error.out_of_memory;
+    errdefer mem.free(a, dl);
+    return .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) catch return error.out_of_memory };
 }
 
 fn type_ref(refs: []const u32, i: u32) u32 {
@@ -467,12 +507,13 @@ fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(F
     patch32(o.items, 0, (o.items.len - 4) as u32);
 }
 
-// 把三个段包成只有调试段的 ELF64 可重定位目标文件（x86-64，小端）：工具（llvm-dwarfdump、llvm-symbolizer）能直接读。
+// 把调试段包成 ELF64 可重定位目标文件（x86-64，小端）：工具（llvm-dwarfdump、llvm-symbolizer）能直接读。
 // 段里的地址都是绝对的、没有重定位。返回的字节归调用方
 pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
-    const names = "\x00.debug_abbrev\x00.debug_info\x00.debug_line\x00.shstrtab\x00";
-    const bodies = [_][]const u8{ s.abbrev, s.info, s.line, names };
-    const name_at = [_]u32{ 1, 15, 27, 39 };
+    const names = "\x00.debug_abbrev\x00.debug_info\x00.debug_line\x00.shstrtab\x00.debug_loclists\x00";
+    const all = [_][]const u8{ s.abbrev, s.info, s.line, names, s.loclists };
+    const bodies = all[0..if (s.loclists.len == 0) 4 else 5];
+    const name_at = [_]u32{ 1, 15, 27, 39, 49 };
     var out: List(u8) = .{};
     errdefer out.deinit(a);
     // ELF 头（64 字节）
@@ -490,9 +531,9 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
     try u16le(&out, a, 0);
     try u16le(&out, a, 0);
     try u16le(&out, a, 64);
-    try u16le(&out, a, 5); // 节数：空、三个调试段、节名表
+    try u16le(&out, a, (bodies.len + 1) as u16);
     try u16le(&out, a, 4); // 节名表是第 4 节
-    var offs: [4]u64 = undefined;
+    var offs: [5]u64 = undefined;
     for (bodies, 0..) |body, i| {
         offs[i] = out.items.len as u64;
         out.append_slice(a, body) catch return error.out_of_memory;
@@ -569,6 +610,28 @@ fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, 
     try #expect(frames.items[0].func == func);
     try #expect(frames.items[0].file == file);
     try #expect(frames.items[0].line == line);
+}
+
+test "DWARF 写出：第二个函数的变量只在存活区间可见" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var vars = [_]Var{.{ .name = "v", .frame_offset = -24, .live = .{ .begin = 9, .end = 20 } }};
+    const funcs = [_]Func{
+        .{ .name = "first", .low = 0x1000, .size = 32 },
+        .{ .name = "second", .low = 0x1100, .size = 32, .vars = &vars },
+    };
+    const unit = Unit{ .name = "vars.bsl", .funcs = &funcs, .types = &sample_types };
+    const s = try encode(a, &unit);
+    var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists });
+    defer d.deinit();
+    for ([_]u64{ 8, 9, 19, 20 }) |off| {
+        const found = try d.locals_at(a, 0x1100 + off);
+        try #expect(found.len == (if (off >= 9 and off < 20) 1 else 0));
+        if (found.len != 0) try #expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v");
+    }
+    vars[0].live = .{ .begin = 10, .end = 33 };
+    try #expect_error(error.invalid_range, encode(a, &unit));
 }
 
 test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、文件、行都对" {

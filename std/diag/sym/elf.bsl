@@ -53,6 +53,7 @@ pub const Elf = struct {
             .line = try self.section(".debug_line"),
             .line_str = try self.section(".debug_line_str"),
             .loc = try self.section(".debug_loc"),
+            .loclists = try self.section(".debug_loclists"),
             .ranges = try self.section(".debug_ranges"),
             .rnglists = try self.section(".debug_rnglists"),
             .addr = try self.section(".debug_addr"),
