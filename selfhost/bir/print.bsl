@@ -97,6 +97,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     if (s.hi) |h| w.print($"%{h}").!;
                 },
                 .enum_cast => |c| w.print($"enum_cast %{c.value} checked={c.checked}").!,
+                .error_number => |id0| w.print($"error_number %{id0}").!,
                 .enum_view => |id0| w.print($"enum_view %{id0}").!,
                 .enum_name => |id0| w.print($"enum_name %{id0}").!,
                 .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
@@ -112,6 +113,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 },
                 .trace => |begin| w.print($"trace begin={begin}").!,
                 .expect => |h| w.print($"expect %{h.cond}, {h.likely}").!,
+                .hash => |h| {
+                    w.print($"hash.{#tag_name(h.kind)} %{h.input}").!;
+                    if (h.other) |rhs| w.print($", %{rhs}").!;
+                },
                 .load => |src| w.print($"load %{src}").!,
                 .len => |src| w.print($"len %{src}").!,
                 .array_len => |src| w.print($"array_len %{src}").!,

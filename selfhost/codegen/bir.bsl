@@ -329,6 +329,7 @@ const Output = struct {
                 e.store_as(self.values[s.address].a.?, ty, self.values[s.value], self.is_volatile(s.address));
                 return .{};
             },
+            .hash => |h| return .{ .a = exprs.hash_value(e, h.kind, self.values[h.input], if (h.other) |rhs| self.values[rhs].a else null) },
             .len => |id| return .{ .a = self.values[id].b },
             .array_len => |id| return .{ .a = e.usize_const(self.f.values.items[id].ty.data.array.len) },
             .ptr => |id| return .{ .a = self.values[id].a },
@@ -339,7 +340,7 @@ const Output = struct {
                 const count = self.values[o.count].a.?;
                 return .{ .a = exprs.binop(e, if (o.subtract) .sub else .add, v.ty, self.values[o.base].a.?, count, self.f.values.items[o.count].ty, v.span) };
             },
-            .ptr_cast, .const_cast, .freeze, .assume_zero_end, .widen_error, .enum_view => |id| return self.values[id],
+            .ptr_cast, .const_cast, .freeze, .assume_zero_end, .widen_error, .error_number, .enum_view => |id| return self.values[id],
             .slice => |s| {
                 const base = self.values[s.base];
                 const hi = if (s.hi) |id| self.values[id].a.? else base.b.?;

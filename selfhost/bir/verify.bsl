@@ -342,6 +342,17 @@ const Check = struct {
                 if ((self.access(id0, at, !p.is_const) catch |cause| return cause) != p.elem) return error.type;
                 if (ir.volatile_address(self.f, id0) and !p.is_volatile) return error.type;
             },
+            .hash => |h| {
+                if (!ir.integer(v.ty) or v.ty.data.int.is_signed or v.ty.data.int.is_size or v.ty.data.int.bits != 64) return error.type;
+                if ((h.kind == .mix) != (h.other != null)) return error.arity;
+                const t = self.use(h.input, at) catch |cause| return cause;
+                switch (h.kind) {
+                    .u64_ => if (!ir.scalar(t) or t.data == .float) return error.type,
+                    .f64_ => if (t.data != .float) return error.type,
+                    .bytes => if (!is_string(t)) return error.type,
+                    .mix => if (t != v.ty or (self.use(h.other.?, at) catch |cause| return cause) != v.ty) return error.type,
+                }
+            },
             .atomic => |a| (self.atomic(a, at, v.ty) catch |cause| return cause),
             .load => |addr| if ((self.access(addr, at, false) catch |cause| return cause) != v.ty) return error.type,
             .store => |s| {
@@ -419,6 +430,10 @@ const Check = struct {
             .bool_to_int => |src| if (!ir.integer(v.ty) or (self.use(src, at) catch |cause| return cause).data != .bool_) return error.type,
             .bit_cast => |src| if (!ir.bit_castable(self.use(src, at) catch |cause| return cause, v.ty)) return error.type,
             .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(self.use(c.value, at) catch |cause| return cause)) return error.type,
+            .error_number => |src| {
+                if (!ir.integer(v.ty) or v.ty.data.int.is_signed or v.ty.data.int.is_size or v.ty.data.int.bits != 16) return error.type;
+                if ((self.use(src, at) catch |cause| return cause).data != .error_set) return error.type;
+            },
             .enum_view => |id0| {
                 const from = self.use(id0, at) catch |cause| return cause;
                 if (!ir.enumeration(v.ty) or !ir.enumeration(from) or (from.error_base != v.ty and v.ty.error_base != from)) return error.type;
@@ -819,6 +834,59 @@ fn check_pointer_casts(a: mem.Allocator, tt: *TypeTable) anyerror!void {
     #expect_error(error.type, verify(&f)) catch |err| return err;
     vs[p].op.ptr_from_int = addr;
     vs[addr].ty = elem;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+}
+
+test "BIR：哈希按输入种类检查参数，错误编号只接受错误集并产出 u16" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_hashes(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_hashes(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const word = tt.int_t(64, false, false);
+    const code = tt.int_t(16, false, false);
+    const bytes = tt.slice(tt.u8_t(), true);
+    const problem = tt.any_error();
+    var f = Function{ .a, .name = "hashes", .args = &.{ bytes, problem }, .ret = word };
+    const bb = f.block();
+    const s = f.put(bb, bytes, .{}, .param);
+    const failure = f.put(bb, problem, .{}, .param);
+    const n = f.put(bb, code, .{}, .{ .error_number = failure });
+    const lhs = f.put(bb, word, .{}, .{ .hash = .{ .kind = .bytes, .input = s } });
+    const rhs = f.put(bb, word, .{}, .{ .hash = .{ .kind = .u64_, .input = n } });
+    const mix = f.put(bb, word, .{}, .{ .hash = .{ .kind = .mix, .input = lhs, .other = rhs } });
+    f.finish(bb, .{}, .{ .ret = mix });
+    _ = verify(&f) catch |err| return err;
+    const vs = f.values.items;
+    vs[mix].op.hash.other = null;
+    #expect_error(error.arity, verify(&f)) catch |err| return err;
+    vs[mix].op.hash.other = mix;
+    #expect_error(error.before_definition, verify(&f)) catch |err| return err;
+    vs[mix].op.hash.other = n;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[mix].op.hash.other = rhs;
+    vs[rhs].op.hash.other = lhs;
+    #expect_error(error.arity, verify(&f)) catch |err| return err;
+    vs[rhs].op.hash.other = null;
+    vs[rhs].op.hash.kind = .f64_;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[rhs].op.hash.kind = .bytes;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[rhs].op.hash.kind = .u64_;
+    vs[lhs].op.hash.kind = .u64_;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[lhs].op.hash.kind = .bytes;
+    vs[lhs].ty = tt.int_t(64, true, false);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[lhs].ty = word;
+    vs[n].ty = tt.int_t(16, true, false);
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[n].ty = code;
+    vs[n].op.error_number = s;
     #expect_error(error.type, verify(&f)) catch |err| return err;
 }
 

@@ -1149,12 +1149,19 @@ fn hash_bytes(e: *Emitter, p: *llvm.Value, n: *llvm.Value) *llvm.Value {
 }
 
 fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
+    const input = value(e, h.a);
+    const other = if (h.b) |rhs| value(e, rhs).a else null;
+    debug.at(e, x.span);
+    return hash_value(e, h.kind, input, other);
+}
+
+// 两条路径共用运行时种子和数值规格化。输入已按源码顺序求值，不能重读字段。
+pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Value) *llvm.Value {
     const api = e.api;
     const i64 = e.int_t(64);
-    switch (h.kind) {
+    switch (kind) {
         .u64_ => {
-            var v = value(e, h.a).a.?;
-            debug.at(e, x.span);
+            var v = input.a.?;
             if (api.get_type_kind(api.type_of(v)) == .pointer) v = api.build_ptr_to_int(e.b, v, i64, "");
             const bits = api.get_int_type_width(api.type_of(v));
             if (bits > 512) { // 很宽的：扩到 64 位的整数倍放进栈上，按字节哈希（不展开成成千上万条异或）
@@ -1175,8 +1182,7 @@ fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
             return hash_u64(e, v);
         },
         .f64_ => {
-            var v = value(e, h.a).a.?;
-            debug.at(e, x.span);
+            var v = input.a.?;
             const ft = api.type_of(v);
             const fk = api.get_type_kind(ft);
             if (fk == .x86_fp80 or fk == .fp128) { // 比 f64 宽：-0 换成 0，按自己的位（相等的值只有一种写法）折成 64 位
@@ -1194,17 +1200,8 @@ fn hash(e: *Emitter, x: *hir.Expr, h: hir.Hash) *llvm.Value {
             v = api.build_select(e.b, api.build_f_cmp(e.b, .oeq, v, zero, ""), zero, v, ""); // -0.0 和 0.0 相等，哈希也要一样
             return hash_u64(e, api.build_bit_cast(e.b, v, i64, ""));
         },
-        .bytes => {
-            const s = value(e, h.a);
-            debug.at(e, x.span);
-            return hash_bytes(e, s.a.?, s.b.?);
-        },
-        .mix => {
-            const a = value(e, h.a).a;
-            const b = value(e, h.b.?).a;
-            debug.at(e, x.span);
-            return mix64(e, api.build_xor(e.b, a, b, ""), 0x4b33a62ed433d4a3);
-        },
+        .bytes => return hash_bytes(e, input.a.?, input.b.?),
+        .mix => return mix64(e, api.build_xor(e.b, input.a, other.?, ""), 0x4b33a62ed433d4a3),
     }
 }
 

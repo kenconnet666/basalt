@@ -240,7 +240,11 @@ const Builder = struct {
                 .bool_to_int => return self.emit_op(x, .{ .bool_to_int = self.expr(c.value) catch |cause| return cause }),
                 .int_to_enum => return self.emit_op(x, if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast),
                 .int_resize => return self.emit_op(x, if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast),
-                .reinterpret => return self.emit_op(x, if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) .{ .enum_view = self.expr(c.value) catch |cause| return cause } else return error.cast),
+                .reinterpret => {
+                    if (c.value.ty.data == .error_set and x.ty.is_int()) return self.emit_op(x, .{ .error_number = self.expr(c.value) catch |cause| return cause });
+                    if (x.ty.error_base == c.value.ty or c.value.ty.error_base == x.ty) return self.emit_op(x, .{ .enum_view = self.expr(c.value) catch |cause| return cause });
+                    return error.cast;
+                },
                 .array_ptr_to_slice => return self.emit_op(x, .{ .array_view = self.expr(c.value) catch |cause| return cause }),
                 .slice_ptr => return self.emit_op(x, .{ .ptr = self.expr(c.value) catch |cause| return cause }),
                 .ptr_cast => return self.emit_op(x, .{ .ptr_cast = self.expr(c.value) catch |cause| return cause }),
@@ -338,7 +342,11 @@ const Builder = struct {
                 if (!x.ty.data.slice.is_const and arr.data.array_init.len != 0) return error.mutable_constant;
                 return self.emit_op(x, .{ .static_slice = arr });
             },
-            .hash => return error.hash,
+            .hash => |h| {
+                const input = self.expr(h.a) catch |cause| return cause;
+                const other: ?Id = if (h.b) |rhs| self.expr(rhs) catch |cause| return cause else null;
+                return self.emit_op(x, .{ .hash = .{ .kind = h.kind, .input, .other } });
+            },
             .expect => return error.assertion,
             .await_ => return error.await_expression,
             .asm => return error.assembly,

@@ -505,6 +505,35 @@ def check_target_ir(compiler, root):
     print("BIR cross targets: atomic hints and pointer widths agree")
 
 
+def check_hashing(compiler, root, release):
+    source = SOURCE.with_name("hashing.bsl")
+    expected = set(re.findall(r"^(?:pub )?fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    expected.remove("fold")  # 独立对照使用尚未接入 BIR 的 u128 乘法。
+    expected.update(("Key.hash", "Key.operator=="))
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"hashing-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn hashing\.(\S+) ->", log, re.M))
+            require(not expected - functions, f"{mode}: missing {expected - functions}")
+            for op in ("hash.u64_ ", "hash.f64_ ", "hash.bytes ", "hash.mix ", "error_number "):
+                require(op in log, op)
+            for method in ("get", "put", "grow", "find"):
+                prefix = "bir fn std.core.collections.hash_map.HashMap(hashing.Key, u32)."
+                require(prefix + method + " ->" in log, method)
+        if not release:
+            ir = (out / "obj" / mode / "hashing.ll").read_text(encoding="utf-8")
+            for token in ("load i64, ptr @bs_hash_seed", "call i64 @bs_hash_bytes"):
+                require(token in ir, token)
+        value = run(exe)
+        require(value == "hashing ok\n", value)
+    print(f"BIR {mode}: {len(expected)} hash functions, seeds, byte slices and composite keys agree")
+
+
 def check_atomics(compiler, root, release):
     source = SOURCE.with_name("atomics.bsl")
     expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
@@ -850,6 +879,7 @@ if __name__ == "__main__":
             check_floating(sys.argv[1], Path(tmp), optimized)
             check_dynamic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
+            check_hashing(sys.argv[1], Path(tmp), optimized)
             check_atomics(sys.argv[1], Path(tmp), optimized)
             check_pointers(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
