@@ -305,9 +305,9 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
     return stack.to_owned_slice(a) catch return error.out_of_memory;
 }
 
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) DebugError![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
-    const vars = s.dwarf.?.locals_at(out, pc_now - s.base) catch return error.no_symbols;
+    const vars = s.dwarf.?.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals: List(LocalValue) = .{};
     defer vals.deinit(out);
     for (vars) |v| {
@@ -335,13 +335,9 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }
 
-pub fn os_locate(d: *Symbols, out: mem.Allocator, addr: u64) ?Frame {
-    if (d.dwarf == null or addr < d.base) return null;
-    var frames: List(Frame) = .{};
-    defer frames.deinit(out);
-    const ok = d.dwarf.?.lookup(out, addr - d.base, &frames) catch return null;
-    if (!ok or frames.items.len == 0) return null;
-    return frames.items[0];
+pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
+    if (d.dwarf == null or addr < d.base) return false;
+    return d.dwarf.?.lookup(out, addr - d.base, frames) catch false;
 }
 
 pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {

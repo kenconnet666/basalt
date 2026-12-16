@@ -20,7 +20,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import .debugger.{Debugger, DebugError, Event, Reg, LocalValue};
+import .debugger.{Debugger, DebugError, Event, Reg, LocalValue, SourceFrame};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 
@@ -107,12 +107,12 @@ pub const Cli = struct {
             self.source(t);
         } else if (cmd == "frame") {
             const n = fmt.parse_int(usize, arg, 10) catch 128;
-            const frames = self.d.stack(t, 128) catch &.{};
+            const frames = self.d.source_stack(t, 128) catch &.{};
             if (n >= frames.len) {
                 self.putf("error: no such frame (use bt)");
             } else {
                 self.frame = n;
-                self.show_frame(t, n, frames[n].source_pc(n));
+                self.show_frame(t, n, frames[n]);
             }
         } else if (cmd == "locals" or cmd == "l") {
             self.cmd_locals(t, "");
@@ -197,16 +197,18 @@ pub const Cli = struct {
     }
 
     fn cmd_bt(self: *Cli, t: mem.Allocator) void {
-        const frames = self.d.stack(t, 128) catch {
+        const frames = self.d.source_stack(t, 128) catch {
             self.putf("error: can't unwind the stack");
             return;
         };
-        for (frames, 0..) |f, i| self.show_frame(t, i, f.source_pc(i));
+        for (frames, 0..) |f, i| self.show_frame(t, i, f);
     }
 
-    fn show_frame(self: *Cli, t: mem.Allocator, i: usize, pc: u64) void {
-        if (self.d.locate(t, pc)) |fr| {
-            self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}") catch "");
+    fn show_frame(self: *Cli, t: mem.Allocator, i: usize, frame: SourceFrame) void {
+        const pc = frame.state.source_pc(frame.physical);
+        if (frame.loc) |fr| {
+            const suffix = if (fr.inlined) " [inlined]" else "";
+            self.putf(fmt.alloc_print(t, $"#{i} {fr.func} {fr.file}:{fr.line}{suffix}") catch "");
         } else {
             self.putf(fmt.alloc_print(t, $"#{i} 0x{pc:x}") catch "");
         }
@@ -214,13 +216,12 @@ pub const Cli = struct {
 
     // 按选中的帧显示前后各两行，源码已移动时给出原路径。
     fn source(self: *Cli, t: mem.Allocator) void {
-        const frames = self.d.stack(t, self.frame + 1) catch &.{};
+        const frames = self.d.source_stack(t, self.frame + 1) catch &.{};
         if (frames.len <= self.frame) {
             self.putf("error: cannot read the stack frame");
             return;
         }
-        const pc = frames[self.frame].source_pc(self.frame);
-        const loc = self.d.locate(t, pc) orelse {
+        const loc = frames[self.frame].loc orelse {
             self.putf("error: no source location");
             return;
         };
@@ -272,9 +273,10 @@ pub const Cli = struct {
 
     fn selected_locals(self: *Cli, t: mem.Allocator) DebugError![]LocalValue {
         if (self.frame == 0) return self.d.locals(t);
-        const frames = try self.d.stack(t, self.frame + 1);
+        const frames = try self.d.source_stack(t, self.frame + 1);
         if (self.frame >= frames.len) return error.not_found;
-        return self.d.locals_at(t, frames[self.frame], self.frame);
+        const selected = frames[self.frame];
+        return self.d.locals_at(t, selected.state, selected.physical, selected.site());
     }
 
     fn cmd_threads(self: *Cli, t: mem.Allocator) void {

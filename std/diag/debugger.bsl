@@ -152,6 +152,17 @@ pub const StackFrame = struct {
     }
 };
 
+// 源码帧和寄存器快照分开。内联链共享一个实体帧，只有真正的调用者才把返回地址退一字节。
+pub const SourceFrame = struct {
+    state: StackFrame,
+    physical: usize,
+    loc: ?Frame = null,
+
+    pub fn site(self: SourceFrame) usize {
+        return if (self.loc) |fr| fr.site else 0;
+    }
+};
+
 pub const ThreadStop = struct { tid: u32, status: i32 };
 
 // 每个映像有自己的地址偏移和类型编号空间。跨帧查看变量时也必须使用声明该变量的映像。
@@ -266,13 +277,42 @@ pub const Debugger = struct {
     }
 
     // 地址（进程里的）→ 符号
-    pub fn locate(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
-        if (os_locate(self.symbols(addr), out, addr)) |frame| return frame;
+    fn locations(self: *Debugger, out: mem.Allocator, addr: u64, frames: *List(Frame)) void {
+        frames.clear();
+        if (os_locations(self.symbols(addr), out, addr, frames)) return;
+        frames.clear();
         if (!self.eh_loaded) {
             os_refresh(self);
-            return os_locate(self.symbols(addr), out, addr);
+            if (!os_locations(self.symbols(addr), out, addr, frames)) frames.clear();
         }
-        return null;
+    }
+
+    pub fn locate(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
+        var frames: List(Frame) = .{};
+        defer frames.deinit(out);
+        self.locations(out, addr, &frames);
+        return if (frames.items.len == 0) null else frames.items[0];
+    }
+
+    // 显示、切帧和分页都在展开内联链后计数。符号文本与结果一起放在调用者的临时 arena。
+    pub fn source_stack(self: *Debugger, out: mem.Allocator, max: usize) DebugError![]SourceFrame {
+        if (max == 0) return &.{};
+        const physical = try self.stack(out, max);
+        defer mem.free(out, physical);
+        var chain: List(Frame) = .{};
+        defer chain.deinit(out);
+        var result: List(SourceFrame) = .{};
+        errdefer result.deinit(out);
+        for (physical, 0..) |state, i| {
+            self.locations(out, state.source_pc(i), &chain);
+            if (chain.items.len == 0) result.push(out, .{ .state, .physical = i }) catch return error.out_of_memory;
+            for (chain.items) |loc| {
+                result.push(out, .{ .state, .physical = i, .loc }) catch return error.out_of_memory;
+                if (result.items.len == max) break;
+            }
+            if (result.items.len == max) break;
+        }
+        return result.to_owned_slice(out) catch return error.out_of_memory;
     }
 
     // 在函数上下断点（名字或名字最后一段）；断点打在函数的第一条指令上
@@ -572,11 +612,12 @@ pub const Debugger = struct {
     // 当前停下的函数里此刻有效的局部变量和形参：名字、类型名、值的文字（基本类型按值、指针是地址、[]u8 是字符串、结构体按字段展开）
     pub fn locals(self: *Debugger, out: mem.Allocator) DebugError![]LocalValue {
         const regs = try os_regs(self);
-        return os_locals(self, self.symbols(regs.rip), out, regs.rip, regs.r[4], regs.r[5], true);
+        const site = if (self.locate(out, regs.rip)) |loc| loc.site else 0;
+        return os_locals(self, self.symbols(regs.rip), out, regs.rip, regs.r[4], regs.r[5], true, site);
     }
 
-    pub fn locals_at(self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize) DebugError![]LocalValue {
-        return os_locals(self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0);
+    pub fn locals_at(self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize, site: usize = 0) DebugError![]LocalValue {
+        return os_locals(self, self.symbols(frame.source_pc(index)), out, frame.source_pc(index), frame.rsp, frame.rbp, index == 0, site);
     }
 
     fn element(self: *Debugger, out: mem.Allocator, parent: ValueRef, index: usize) DebugError!LocalValue {

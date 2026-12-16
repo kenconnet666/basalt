@@ -620,6 +620,10 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
 // ---------------------------------------------------------------- 调用
 
 pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
+    // 普通 inline fn 交给 LLVM 展开，不经过贴入块的 enter_block。
+    if (c.callee.inline_always) {
+        if (e.dbg) |d| d.inline_count += 1;
+    }
     const info = e.declare(c.callee).*; // 拷一份：生成实参时会声明别的函数，表长了就挪地方
     if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.?.data.function, info.func, c.args, dst);
     const r = call_with(e, info.ty, info.func, info.sret, c.callee.ty.?.data.function.ret, c.args, null, dst);

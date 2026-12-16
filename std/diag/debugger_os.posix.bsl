@@ -532,14 +532,10 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
 
 // ---------------------------------------------------------------- 符号（DWARF）和栈
 
-pub fn os_locate(d: *Symbols, out: mem.Allocator, addr: u64) ?Frame {
-    if (posix.darwin) return null;
-    if (d.dwarf == null or addr < d.base) return null;
-    var frames: List(Frame) = .{};
-    defer frames.deinit(out);
-    const ok = d.dwarf.?.lookup(out, addr - d.base, &frames) catch return null;
-    if (!ok or frames.items.len == 0) return null;
-    return frames.items[0];
+pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
+    if (posix.darwin) return false;
+    if (d.dwarf == null or addr < d.base) return false;
+    return d.dwarf.?.lookup(out, addr - d.base, frames) catch false;
 }
 
 pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
@@ -755,11 +751,11 @@ fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
 }
 
 // 帧基址按 DW_AT_frame_base 选择，寄存器按 AMD64 psABI 的 DWARF 编号取。
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) DebugError![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
     if (pc_now < s.base) return error.not_found;
-    const vars = s.dwarf.?.locals_at(out, pc_now - s.base) catch return error.no_symbols;
+    const vars = s.dwarf.?.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals: List(LocalValue) = .{};
     var raw: [27]u64 = undefined;
     var loaded = false;

@@ -70,6 +70,8 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 
 [内部测试入口](../selfhost/object/lower.bsl) 直接读取语义检查过的 [十个导出函数](../tests/debug/aggregate.bsl)，以形参或已有局部量为参数调用非变参外部函数，保存调用结果并返回局部量。遇到别的语句、浮点、打包布局或直接传数组时拒绝生成。用 [同一份 C 程序](../tests/debug/aggregate.c) 分别链接自研和 LLVM 对象，对照输入、返回值、跨调用后保留的原值和调试栈。此入口用于检验对象格式与 ABI，不接入日常构建。正式代码生成经过 BIR。
 
+读取内联栈时，`Debugger.stack` 保留实际的寄存器快照，`source_stack` 按最内层在前展开源码帧。CLI、DAP 用源码帧编号选中变量和源码行，仍按实体帧判断是否需要回退返回地址以及能否读取当前寄存器。内联层用 DWARF 的 DIE 偏移或 PDB 模块符号流中的调用点偏移区分。PDB 由 IPI 提供函数名，C13 的内联行表提供初始位置，[CodeView 标注解码](../std/diag/sym/codeview.bsl) 同时用于地址查行和行断点。分离代码段的基址变更还未实现，遇到未知标注时停止解释。内联初始化的接收变量限定在初始化结束后的词法范围内。
+
 ### 第三阶段　BIR 和增量编译
 
 建议流水线为 `源码 → AST → HIR → BIR → LLVM IR 或目标机器表示`。BIR 的具体语义、文本格式和接口在跨模块改动前评审。

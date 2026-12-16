@@ -96,8 +96,9 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             const slot = e.new_slot(l.ty, l.name);
             if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
             e.locals.put(e.a, l, slot).!;
-            debug.variable(e, l, slot, 0);
+            const before = if (e.dbg) |d| d.inline_count else 0;
             if (v.init) |x| exprs.emit_into(e, x, slot) else if (e.opts.checks) e.fill(slot, 0xAA, l.ty); // undefined：debug 档填 0xAA
+            debug.initialized(e, l, slot, before);
         },
         .assign => |x| {
             const dst = exprs.place(e, x.lhs);

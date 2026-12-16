@@ -519,13 +519,13 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
     for (0..16) |i| if (d.pdb.?.guid[i] != d.image.?.guid[i]) return error.no_symbols;
 }
 
-pub fn os_locate(d: *Symbols, out: mem.Allocator, addr: u64) ?Frame {
-    if (d.image == null or d.pdb == null) return null;
+pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
+    if (d.image == null or d.pdb == null) return false;
     const img = &d.image.?;
     const db = &d.pdb.?;
-    if (addr < d.base or addr - d.base > 0xffffffff) return null;
-    const spot = img.locate(#trunc(u32, addr - d.base)) orelse return null;
-    return db.lookup(out, spot.isect, spot.off) catch null;
+    if (addr < d.base or addr - d.base > 0xffffffff) return false;
+    const spot = img.locate(#trunc(u32, addr - d.base)) orelse return false;
+    return db.lookup_frames(out, spot.isect, spot.off, frames) catch false;
 }
 
 fn addr_of(d: *Symbols, isect: u16, off: u32) ?u64 {
@@ -581,12 +581,12 @@ fn cv_register(code: u16) ?usize {
     return null;
 }
 
-pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool) DebugError![]LocalValue {
+pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool, site: usize) DebugError![]LocalValue {
     if (s.image == null or s.pdb == null) return error.no_symbols;
     if (pc_now < s.base or pc_now - s.base > 0xffffffff) return error.not_found;
     const spot = s.image.?.locate(#trunc(u32, pc_now - s.base)) orelse return error.not_found;
     const db = &s.pdb.?;
-    const found = (db.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
+    const found = (db.locals_at(out, spot.isect, spot.off, site) catch return error.no_symbols) orelse return error.not_found;
     var vals: List(LocalValue) = .{};
     var regs: ?unwind.Regs = null;
     for (found.items) |l| {

@@ -1,12 +1,13 @@
 // PDB 读取（微软的调试信息文件）：MSF 容器 → 流；DBI 流里的模块表和节贡献 → 地址对应哪个模块；
 // 模块流里的符号记录（函数的名字和范围）和 C13 行号子节 → 文件、行。格式照 LLVM 的文档 / 实现（llvm/docs/PDB、DebugInfo/PDB/Native），
-// 只读符号化要的那几样：函数名、源文件、行；类型流、全局符号流这些要用到时再加。
+// 按需读取 TPI 类型、IPI 内联函数名和符号记录，C13 给出初始行与文件。
 //
 // 一次查询只解开一个模块的流（地址 → 节贡献 → 模块），大程序里的 panic 调用栈不用解析整个 PDB。
 
 import std.core.mem;
 import std.core.collections.{List, HashMap};
 import .frame;
+import .codeview;
 import .frame.{Frame};
 
 pub const Error = error{ bad_pdb, out_of_memory };
@@ -138,6 +139,7 @@ pub const Pdb = struct {
     tpi: ?[]u8 = null, // 类型流（流 2）：第一次要用才读
     tpi_index: ?[]u32 = null, // 类型号 - tpi_begin → 记录在 tpi 里的偏移
     tpi_begin: u32 = 0x1000,
+    ipi_index: ?[]u32 = null,
 
     // data 是整个 .pdb 的字节（要活得比 Pdb 久）
     pub fn open(a: mem.Allocator, data: []const u8) Error!Pdb {
@@ -206,6 +208,7 @@ pub const Pdb = struct {
         for (self.streams.items) |s| mem.free(self.a, s.data);
         self.streams.deinit(self.a);
         if (self.tpi_index) |s| mem.free(self.a, s);
+        if (self.ipi_index) |s| mem.free(self.a, s);
         self.msf.deinit(self.a);
     }
 
@@ -223,8 +226,15 @@ pub const Pdb = struct {
         return data;
     }
 
-    // 段号:偏移 → 函数、文件、行；字符串拷进 out（arena 用完一起放）。找不到模块的是 null
+    // 段号:偏移 → 源码帧。最内层在前，调用者的位置仍由自己的行表决定。
     pub fn lookup(self: *Pdb, out: mem.Allocator, isect: u16, off: u32) Error!?Frame {
+        var frames: List(Frame) = .{};
+        defer frames.deinit(out);
+        if (!try self.lookup_frames(out, isect, off, &frames)) return null;
+        return frames.items[0];
+    }
+
+    pub fn lookup_frames(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, frames: *List(Frame)) Error!bool {
         var f = Frame{};
         var imod: ?usize = null;
         for (self.contribs) |c| {
@@ -234,17 +244,64 @@ pub const Pdb = struct {
             }
         }
         if (imod) |mi| {
-            if (mi < self.modules.len and self.modules[mi].stream != 0xffff) try self.in_module(out, self.modules[mi], isect, off, &f);
+            if (mi < self.modules.len and self.modules[mi].stream != 0xffff) try self.in_module(out, self.modules[mi], isect, off, &f, frames);
         }
-        if (f.func.len == 0) try self.in_publics(out, isect, off, &f); // 没有调试信息的函数（C 运行时、CRT）：公共符号表里的名字
-        if (f.func.len == 0 and f.line == 0) return null;
-        return f;
+        if (f.func.len == 0) try self.in_publics(out, isect, off, &f);
+        if (f.func.len == 0 and f.line == 0) return false;
+        frames.push(out, f) catch return error.out_of_memory;
+        return true;
     }
 
-    // 模块的符号流：函数名（S_GPROC32 / S_LPROC32）和行号
-    fn in_module(self: *const Pdb, out: mem.Allocator, m: Module, isect: u16, off: u32, f: *Frame) Error!void {
+    // 扫描每层期间只进入包含目标地址的调用点。其他调用点直接跳过配对的 S_INLINESITE_END。
+    fn inline_frames(self: *Pdb, out: mem.Allocator, syms: []const u8, start: usize, end: usize, pc: u32, tables: Tables, frames: *List(Frame)) Error!void {
+        if (tables.inlinees.len == 0 or end > syms.len) return;
+        const first = frames.items.len;
+        var at = start;
+        var stop = end;
+        while (at + 4 <= stop) {
+            const len = try u16_at(syms, at) as usize;
+            const kind = try u16_at(syms, at + 2);
+            const next = at + 2 + len;
+            if (len < 2 or next > stop) break;
+            const site = at;
+            at = next;
+            if (kind != 0x114d and kind != 0x115d) continue; // S_INLINESITE / S_INLINESITE2
+            const d = syms[site + 4 .. next];
+            const header: usize = if (kind == 0x114d) 12 else 16;
+            if (d.len < header) break;
+            const close = try u32_at(d, 4) as usize;
+            if (close < next or close > stop - 4 or try u16_at(syms, close + 2) != 0x114e) break;
+            const id = try u32_at(d, 8);
+            const initial = try tables.initial(id) orelse {
+                at = close + 4;
+                continue;
+            };
+            const pos = codeview.position(d[header..], initial, pc) orelse {
+                at = close + 4;
+                continue;
+            };
+            const name = self.inline_name(id) catch break;
+            if (name.len == 0) break;
+            frames.push(out, .{
+                .func = mem.dupe(out, u8, name) catch return error.out_of_memory,
+                .file = try self.source_name(out, tables.sums, pos.file),
+                .line = pos.line, .inlined = true, .site,
+            }) catch return error.out_of_memory;
+            stop = close;
+        }
+        const nested = frames.items[first..];
+        for (0 .. nested.len / 2) |i| {
+            const other = nested.len - 1 - i;
+            const tmp = nested[i];
+            nested[i] = nested[other];
+            nested[other] = tmp;
+        }
+    }
+
+    fn in_module(self: *Pdb, out: mem.Allocator, m: Module, isect: u16, off: u32, f: *Frame, frames: *List(Frame)) Error!void {
         const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return error.bad_pdb;
+        const tables = try Tables.read(ms, m);
         // 符号记录：2 字节长度（不含自己）、2 字节种类、内容
         var at: usize = 4;
         const sym_end = m.sym_bytes as usize;
@@ -253,17 +310,20 @@ pub const Pdb = struct {
             const kind = try u16_at(ms, at + 2);
             if (len < 2 or at + 2 + len > sym_end) break;
             if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) { // S_GPROC32 / LPROC32（带 _ID 的是新写法）
+                if (len < 37) return error.bad_pdb;
                 const code_size = try u32_at(ms, at + 4 + 12);
                 const code_off = try u32_at(ms, at + 4 + 28);
                 const seg = try u16_at(ms, at + 4 + 32);
                 if (seg == isect and off >= code_off and off - code_off < code_size) {
                     f.func = mem.dupe(out, u8, cstr_at(ms[0 .. at + 2 + len], at + 4 + 35)) catch return error.out_of_memory;
+                    const end = try u32_at(ms, at + 8) as usize;
+                    try self.inline_frames(out, ms[0..sym_end], at + 2 + len, end, off - code_off, tables, frames);
                     break;
                 }
             }
             at += 2 + len;
         }
-        try self.lines(out, ms, m, isect, off, f);
+        try self.lines(out, ms, m, isect, off, f, tables.sums);
     }
 
     // 公共符号（S_PUB32：标志 4、偏移 4、段 2、名字）里在同一个段、偏移不超过 off 的最近一个
@@ -297,7 +357,7 @@ pub const Pdb = struct {
     pub const Locals = struct { items: []Local, local_base: u8, param_base: u8 };
 
     // 段号:偏移 所在函数的、这个地址上有效的局部变量和形参（S_LOCAL + S_DEFRANGE_FRAMEPOINTER_REL / S_DEFRANGE_REGISTER_REL 里相对 RBP / RSP 的）
-    pub fn locals_at(self: *const Pdb, out: mem.Allocator, isect: u16, off: u32) Error!?Locals {
+    pub fn locals_at(self: *const Pdb, out: mem.Allocator, isect: u16, off: u32, site: usize = 0) Error!?Locals {
         var imod: ?usize = null;
         for (self.contribs) |c| {
             if (c.isect == isect and off >= c.off and off - c.off < c.size) {
@@ -312,6 +372,8 @@ pub const Pdb = struct {
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
         var items: List(Local) = .{};
         defer items.deinit(out);
+        var sites: List(usize) = .{};
+        defer sites.deinit(out);
         var in_proc = false;
         var depth: usize = 0;
         var hidden: usize = 0; // 不覆盖当前地址的最外层词法块，直到其 S_END 都不取变量
@@ -335,7 +397,13 @@ pub const Pdb = struct {
                     in_proc = seg == isect and off >= code_off and off - code_off < code_size;
                 }
             } else if (in_proc) {
-                if (kind == 0x1103) { // S_BLOCK32
+                if (kind == 0x114d or kind == 0x115d) {
+                    sites.push(out, at) catch return error.out_of_memory;
+                    cur = null;
+                } else if (kind == 0x114e) {
+                    _ = sites.pop() orelse return error.bad_pdb;
+                    cur = null;
+                } else if (kind == 0x1103) { // S_BLOCK32
                     if (d.len < 18) return error.bad_pdb;
                     depth += 1;
                     cur = null;
@@ -356,7 +424,7 @@ pub const Pdb = struct {
                     const flags = try u32_at(d, 22);
                     local_base = #trunc(u8, (flags >> 14) & 3);
                     param_base = #trunc(u8, (flags >> 16) & 3);
-                } else if (kind == 0x113e and d.len >= 7) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
+                } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
                     const flags = try u16_at(d, 4);
                     items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)) catch return error.out_of_memory, .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 }) catch return error.out_of_memory;
                     cur = items.items.len - 1;
@@ -414,26 +482,51 @@ pub const Pdb = struct {
         return .{ .kind, .unique, .name };
     }
 
-    fn load_tpi(self: *Pdb) Error!void {
-        if (self.tpi != null) return;
-        const s = try self.msf.stream(self.a, 2);
-        errdefer mem.free(self.a, s);
+    // TPI 和 IPI 共用记录头。索引只保存记录起点，内容留在缓存的流中。
+    fn record_index(a: mem.Allocator, s: []const u8) Error![]u32 {
         if (s.len < 56) return error.bad_pdb;
         const header = try u32_at(s, 4) as usize;
         const begin = try u32_at(s, 8);
         const end = try u32_at(s, 12);
         const bytes = try u32_at(s, 16) as usize;
-        if (end < begin or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
-        const idx = mem.alloc(self.a, u32, (end - begin) as usize) catch return error.out_of_memory;
-        errdefer mem.free(self.a, idx);
-        var definitions: HashMap(TypeName, u32) = .{};
-        defer definitions.deinit(self.a);
+        if (end < begin or header < 56 or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
+        const idx = mem.alloc(a, u32, (end - begin) as usize) catch return error.out_of_memory;
+        errdefer mem.free(a, idx);
         var at = header;
         for (idx) |*slot| {
             if (at + 4 > header + bytes) return error.bad_pdb;
             const len = try u16_at(s, at) as usize;
             if (len < 2 or len + 2 > header + bytes - at) return error.bad_pdb;
             slot.* = at as u32;
+            at += len + 2;
+        }
+        return idx;
+    }
+
+    fn inline_name(self: *Pdb, id: u32) Error![]const u8 {
+        const s = try self.cached_stream(4);
+        if (self.ipi_index == null) self.ipi_index = try record_index(self.a, s);
+        const begin = try u32_at(s, 8);
+        const idx = self.ipi_index.?;
+        if (id < begin or id - begin >= idx.len) return "";
+        const at = idx[id - begin] as usize;
+        const kind = try u16_at(s, at + 2);
+        if (kind != 0x1601 and kind != 0x1602) return ""; // LF_FUNC_ID / LF_MFUNC_ID
+        const end = at + 2 + (try u16_at(s, at) as usize);
+        return cstr_at(s[0..end], at + 12);
+    }
+
+    fn load_tpi(self: *Pdb) Error!void {
+        if (self.tpi != null) return;
+        const s = try self.msf.stream(self.a, 2);
+        errdefer mem.free(self.a, s);
+        const begin = try u32_at(s, 8);
+        const idx = try record_index(self.a, s);
+        errdefer mem.free(self.a, idx);
+        var definitions: HashMap(TypeName, u32) = .{};
+        defer definitions.deinit(self.a);
+        for (idx) |offset| {
+            const at = offset as usize;
             if (try aggregate_name(s, at, false)) |key| {
                 if (definitions.get_ptr(key)) |value| {
                     value.* = 0; // 多个完整定义同名时不猜选哪一份
@@ -441,7 +534,6 @@ pub const Pdb = struct {
                     definitions.put(self.a, key, at as u32) catch return error.out_of_memory;
                 }
             }
-            at += len + 2;
         }
         // LLVM 的 LF_MEMBER 可指向零大小的前向记录。只重定向本地偏移索引，
         // 保留原类型号，读取大小和枚举字段就会落到同一个完整定义。
@@ -589,25 +681,70 @@ pub const Pdb = struct {
     }
 
     // 反向：源文件（路径结尾对得上 file_suffix）的第 line 行 → 地址。没有恰好这一行时取后面最近的有代码的行；同一行取最低地址
+    const LineMatch = struct {
+        line: u32 = 0xffffffff,
+        spot: ?Spot = null,
+
+        fn offer(self: *LineMatch, isect: u16, off: u32, line: u32) void {
+            if (line < self.line or (line == self.line and self.spot != null and isect == self.spot.?.isect and off < self.spot.?.off)) {
+                self.line = line;
+                self.spot = .{ .isect, .off };
+            }
+        }
+    };
+
+    fn find_inline(self: *const Pdb, syms: []const u8, tables: Tables, suffix: []const u8, line: u32, best: *LineMatch) Error!void {
+        if (tables.inlinees.len == 0) return;
+        // 先按模块排除没有目标源文件的情形，避免遍历无关模块的符号。
+        var file: usize = 0;
+        while (file + 6 <= tables.sums.len) {
+            if (self.file_matches(tables.sums, file as u32, suffix)) break;
+            file = (file + 6 + tables.sums[file + 4] + 3) & ~(3 as usize);
+        }
+        if (file + 6 > tables.sums.len) return;
+        var at: usize = 4;
+        var proc_end: usize = 0;
+        var code: u32 = 0;
+        var size: u32 = 0;
+        var seg: u16 = 0;
+        while (at + 4 <= syms.len) {
+            const len = try u16_at(syms, at) as usize;
+            const kind = try u16_at(syms, at + 2);
+            if (len < 2 or len + 2 > syms.len - at) break;
+            const d = syms[at + 4 .. at + 2 + len];
+            at += 2 + len;
+            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                if (d.len < 35) return error.bad_pdb;
+                proc_end = try u32_at(d, 4) as usize;
+                code = try u32_at(d, 28);
+                size = try u32_at(d, 12);
+                seg = try u16_at(d, 32);
+            } else if ((kind == 0x114d or kind == 0x115d) and at <= proc_end) {
+                const header: usize = if (kind == 0x114d) 12 else 16;
+                if (d.len < header) continue;
+                const initial = try tables.initial(try u32_at(d, 8)) orelse continue;
+                var ranges = codeview.Ranges.init(d[header..], initial);
+                while (ranges.next()) |row| {
+                    if (row.low >= size or row.pos.line < line or row.pos.line > best.line) continue;
+                    if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
+                    best.offer(seg, #checked_add(code, row.low) orelse continue, row.pos.line);
+                }
+            }
+        }
+    }
+
     pub fn find_line(self: *const Pdb, file_suffix: []const u8, line: u32) Error!?Spot {
-        var best: ?Spot = null;
-        var best_line: u32 = 0xffffffff;
+        var best = LineMatch{};
         for (self.modules) |m| {
             if (m.stream == 0xffff or m.c13_bytes == 0) continue;
             const ms = try self.cached_stream(m.stream);
             const base = m.sym_bytes as usize + m.c11_bytes as usize;
             const end = #min(base + m.c13_bytes as usize, ms.len);
             if (base >= end) continue;
-            var sums: []const u8 = "";
+            const tables = try Tables.read(ms, m);
+            const sums = tables.sums;
+            if (m.sym_bytes <= ms.len) try self.find_inline(ms[0..m.sym_bytes], tables, file_suffix, line, &best);
             var at = base;
-            while (at + 8 <= end) {
-                const kind = try u32_at(ms, at);
-                const len = try u32_at(ms, at + 4) as usize;
-                if (at + 8 + len > end) break;
-                if (kind == 0xf4) sums = ms[at + 8 .. at + 8 + len];
-                at = (at + 8 + len + 3) & ~(3 as usize);
-            }
-            at = base;
             while (at + 8 <= end) {
                 const kind = try u32_at(ms, at);
                 const len = try u32_at(ms, at + 4) as usize;
@@ -628,10 +765,7 @@ pub const Pdb = struct {
                                 if (q + 8 > p + bsz) break;
                                 const lo = reloc_off + try u32_at(d, q);
                                 const ln = (try u32_at(d, q + 4)) & 0xffffff;
-                                if (ln >= line and (ln < best_line or (ln == best_line and best != null and reloc_seg == best.?.isect and lo < best.?.off))) {
-                                    best_line = ln;
-                                    best = .{ .isect = reloc_seg, .off = lo };
-                                }
+                                if (ln >= line) best.offer(reloc_seg, lo, ln);
                                 q += 8;
                             }
                         }
@@ -641,7 +775,7 @@ pub const Pdb = struct {
                 at = (at + 8 + len + 3) & ~(3 as usize);
             }
         }
-        return best;
+        return best.spot;
     }
 
     // 函数 / 行表里，比（段号:偏移）靠后的最近一条行记录的偏移（跳过函数的序言：第二条行记录就是函数体的开头）；同一个模块的、同一个段内
@@ -712,20 +846,59 @@ pub const Pdb = struct {
     }
 
     // C13 行号：文件校验和子节（文件名在 /names 里）+ 行号子节
-    fn lines(self: *const Pdb, out: mem.Allocator, ms: []const u8, m: Module, isect: u16, off: u32, f: *Frame) Error!void {
+    const Tables = struct {
+        sums: []const u8 = "",
+        inlinees: []const u8 = "",
+
+        fn read(ms: []const u8, m: Module) Error!Tables {
+            const base = m.sym_bytes as usize + m.c11_bytes as usize;
+            const end = #min(base + m.c13_bytes as usize, ms.len);
+            var tables = Tables{};
+            var at = base;
+            while (at + 8 <= end) {
+                const kind = try u32_at(ms, at);
+                const len = try u32_at(ms, at + 4) as usize;
+                if (len > end - at - 8) break;
+                const data = ms[at + 8 .. at + 8 + len];
+                if (kind == 0xf4) tables.sums = data;
+                if (kind == 0xf6) tables.inlinees = data;
+                at = (at + 8 + len + 3) & ~(3 as usize);
+            }
+            return tables;
+        }
+
+        fn initial(self: Tables, id: u32) Error!?codeview.Position {
+            const data = self.inlinees;
+            if (data.len < 4) return null;
+            const format = try u32_at(data, 0);
+            if (format > 1) return null;
+            var at: usize = 4;
+            while (at + 12 <= data.len) {
+                if (try u32_at(data, at) == id) return .{ .file = try u32_at(data, at + 4), .line = try u32_at(data, at + 8) };
+                at += 12;
+                if (format == 1) {
+                    const extra = try u32_at(data, at) as usize;
+                    at += 4;
+                    if (extra > (data.len - at) / 4) return null;
+                    at += 4 * extra;
+                }
+            }
+            return null;
+        }
+    };
+
+    fn source_name(self: *const Pdb, out: mem.Allocator, sums: []const u8, id: u32) Error![]const u8 {
+        if (sums.len < 4 or id > sums.len - 4) return "";
+        const off = try u32_at(sums, id) as usize;
+        if (self.names.len <= 12 or off >= self.names.len - 12) return "";
+        return mem.dupe(out, u8, cstr_at(self.names, 12 + off)) catch return error.out_of_memory;
+    }
+
+    fn lines(self: *const Pdb, out: mem.Allocator, ms: []const u8, m: Module, isect: u16, off: u32, f: *Frame, sums: []const u8) Error!void {
         const base = m.sym_bytes as usize + m.c11_bytes as usize;
         const end = #min(base + m.c13_bytes as usize, ms.len);
         if (base >= end) return;
-        var sums: []const u8 = "";
         var at = base;
-        while (at + 8 <= end) { // 先找校验和子节（行号块里的文件号是它里面的偏移）
-            const kind = try u32_at(ms, at);
-            const len = try u32_at(ms, at + 4) as usize;
-            if (at + 8 + len > end) break;
-            if (kind == 0xf4) sums = ms[at + 8 .. at + 8 + len];
-            at = (at + 8 + len + 3) & ~(3 as usize);
-        }
-        at = base;
         var best_line: u32 = 0;
         var best_off: u32 = 0;
         var best_file: u32 = 0;
@@ -769,12 +942,7 @@ pub const Pdb = struct {
         }
         if (!found) return;
         f.line = best_line;
-        if (best_file as usize + 4 <= sums.len) {
-            const name_off = try u32_at(sums, best_file as usize);
-            if (self.names.len >= 12 and 12 + name_off as usize < self.names.len) {
-                f.file = mem.dupe(out, u8, cstr_at(self.names, 12 + name_off as usize)) catch return error.out_of_memory;
-            }
-        }
+        f.file = try self.source_name(out, sums, best_file);
     }
 };
 

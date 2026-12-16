@@ -58,9 +58,7 @@ pub const Symbolizer = struct {
             if (at < w.base or at - w.base > 0xffffffff) return false; // 映像外面的地址（系统库、栈、堆）
             const rva = #trunc(u32, at - w.base);
             const spot = w.image.locate(rva) orelse return false;
-            const f = (w.pdb.lookup(out, spot.isect, spot.off) catch return false) orelse return false;
-            frames.push(out, f) catch return false;
-            return true;
+            return w.pdb.lookup_frames(out, spot.isect, spot.off, frames) catch false;
         }
         const e = &self.elf_img.?;
         return e.dw.lookup(out, at -% e.bias, frames) catch false;

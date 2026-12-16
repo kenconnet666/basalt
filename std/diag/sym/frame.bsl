@@ -4,6 +4,7 @@ pub const Frame = struct {
     func: []const u8 = "",
     file: []const u8 = "",
     line: u32 = 0, // 0 = 没有行号
+    site: usize = 0, // 内联调用在调试记录中的偏移。0 表示包含它的实体函数。
     inlined: bool = false, // 这一层是内联进去的函数（它的位置在 file:line，它的调用者在下一帧）
 };
 

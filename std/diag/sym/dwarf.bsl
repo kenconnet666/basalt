@@ -508,7 +508,7 @@ pub const Dwarf = struct {
                 stack.push(out, .{ .die = d, .depth }) catch return error.out_of_memory;
                 best.clear();
                 best.append_slice(out, stack.items) catch return error.out_of_memory;
-                if (d.children) depth += 1;
+                if (d.children) depth += 1 else _ = stack.pop();
             } else if (d.children) {
                 // 别的带子节点的 DIE（类型、命名空间…）：函数可能写在里面（C++ 的类、命名空间），进去找
                 depth += 1;
@@ -543,6 +543,7 @@ pub const Dwarf = struct {
                 .func = mem.dupe(out, u8, self.name_of(u, m.die, 0)) catch return error.out_of_memory,
                 .file = loc_file,
                 .line = loc_line,
+                .site = if (m.die.tag == tag_inlined_subroutine) m.die.off else 0,
                 .inlined = m.die.tag == tag_inlined_subroutine,
             }) catch return error.out_of_memory;
             if (m.die.tag == tag_inlined_subroutine) {
@@ -741,13 +742,27 @@ pub const Dwarf = struct {
         }
     };
 
+    // 优化后的内联变量常把名字和类型留在抽象定义，具体实例只描述位置。
+    fn variable_type(self: *const Dwarf, entry: Die) ?usize {
+        var d = entry;
+        for (0..5) |_| {
+            if (d.type_ref) |ref| return ref;
+            const off = d.origin orelse return null;
+            const u = self.unit_of(off) orelse return null;
+            var c = Cursor{ .order = self.s.order, .b = self.s.info, .at = off };
+            d = self.read_die(u, &c);
+            if (c.bad) return null;
+        }
+        return null;
+    }
+
     // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（帧相对、寄存器相对或寄存器内的值）
-    pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64) Error![]Var {
+    pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64, site: usize = 0) Error![]Var {
         var vars: List(Var) = .{};
         errdefer vars.deinit(out);
         for (self.units) |*u| {
             if (!self.unit_contains(u, addr)) continue;
-            const Scope = struct { depth: u32, base: []const u8 };
+            const Scope = struct { depth: u32, base: []const u8, site: usize };
             var scopes: List(Scope) = .{};
             defer scopes.deinit(out);
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
@@ -775,7 +790,7 @@ pub const Dwarf = struct {
                     if (d.children) depth += 1;
                     continue;
                 }
-                if (d.tag == tag_subprogram or d.tag == tag_lexical_block) {
+                if (d.tag == tag_subprogram or d.tag == tag_inlined_subroutine or d.tag == tag_lexical_block) {
                     if (!self.die_contains(u, &d, addr)) {
                         if (d.children) {
                             skip_depth = depth;
@@ -784,10 +799,13 @@ pub const Dwarf = struct {
                         continue;
                     }
                     const base = if (d.tag == tag_subprogram or scopes.items.len == 0) d.frame_base else scopes.items[^1].base;
-                    scopes.push(out, .{ .depth, .base }) catch return error.out_of_memory;
-                    if (d.children) depth += 1;
-                } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1].depth + 1 == depth) {
-                    if (d.type_ref) |type_index| {
+                    const owner = if (d.tag == tag_inlined_subroutine) d.off else if (d.tag == tag_subprogram or scopes.items.len == 0) 0 else scopes.items[^1].site;
+                    if (d.children) {
+                        scopes.push(out, .{ .depth, .base, .site = owner }) catch return error.out_of_memory;
+                        depth += 1;
+                    }
+                } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1].depth + 1 == depth and scopes.items[^1].site == site) {
+                    if (self.variable_type(d)) |type_index| {
                         var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
                         var expr = d.loc;
                         if (d.loc_offset) |off| {

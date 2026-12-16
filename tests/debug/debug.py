@@ -318,6 +318,49 @@ def object_files(basalt, clang, tool):
               r'object_branch.*object\.bsl:7.*x = 7\s+\([^)]+\) next = 10.*frame #1: .*main.*object\.c:.*exited with status = 0')
 
 
+def inline_source(basalt):
+    """从内联体里的行号反查地址，调用结果只在赋值后可见。"""
+    exe = build(basalt, 'tests/debug/inline_stack.bsl')
+    commands = ['b inline_stack.bsl:9', 'b inline_stack.bsl:20', 'c', 'bt', 'locals',
+                'frame 1', 'locals', 'frame 2', 'locals', 'c', 'locals', 'c']
+    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                  input='\n'.join(commands) + '\n', encoding='utf-8', errors='replace', timeout=60)
+    check('内联源码断点和调用点行号', out,
+          r'#0 inline_stack\.leaf .*?inline_stack\.bsl:9 \[inlined\]\s+'
+          r'#1 inline_stack\.middle .*?inline_stack\.bsl:14 \[inlined\]\s+'
+          r'#2 inline_stack\.main [^\n]*inline_stack\.bsl:19')
+    before, hit, after = out.partition('breakpoint 2, ')
+    assert hit and 'local result:' not in before, out
+    assert re.findall(r'local same: u32 = (\d+)', before) == ['7', '4', '2'], out
+    assert re.findall(r'param n: u32 = (\d+)', before) == ['4', '2'], out
+    check('内联初始化完成才显示接收变量', after, r'inline_stack\.bsl:20.*local result: u32 = 19.*exited with code 0')
+
+
+def inline_debug(basalt, clang, tool):
+    """同一个机器帧里嵌套两次内联，第二次命中时已经离开两个内联范围。"""
+    windows = sys.platform == 'win32'
+    exe = os.path.join(OUT, 'inline-c.exe' if windows else 'inline-c')
+    flags = ['-g', '-O2', '-fno-omit-frame-pointer', '-fno-optimize-sibling-calls', '-fuse-ld=lld']
+    if windows:
+        flags += ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + os.path.join(OUT, 'inline-c.pdb')]
+    subprocess.run([clang, *flags, 'tests/debug/inline.c', '-o', exe], check=True, cwd=ROOT, timeout=90)
+    commands = ['b capture', 'c', 'bt', 'frame 1', 'p same', 'frame 2', 'p same', 'list', 'frame 3', 'p same',
+                'c', 'bt', 'frame 1', 'p same', 'c']
+    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                  input='\n'.join(commands) + '\n', encoding='utf-8', errors='replace', timeout=60)
+    check('内联栈帧、调用点和退出后的外层帧', out,
+          r'#0 capture .*?#1 leaf [^\n]*inline\.c:9 \[inlined\]\s+#2 middle [^\n]*inline\.c:14 \[inlined\]\s+'
+          r'#3 outer [^\n]*inline\.c:19\s+#4 main .*?-> 14\s+return leaf.*?'
+          r'#0 capture [^\n]*\s+#1 outer [^\n]*inline\.c:20\s+#2 main .*exited with code 0')
+    assert re.findall(r'local same: \w+ = (\d+)', out) == ['7', '4', '2', '2'], out
+    if not old_lldb:
+        trace = lldb(tool, exe, 'inline-c', ['b capture', 'run', 'bt'])
+        check('LLDB 对照两层内联的调用位置', trace,
+              r'frame #1: [^\n]*leaf[^\n]*inline\.c:9\b.*frame #2: [^\n]*middle[^\n]*inline\.c:14\b.*'
+              r'frame #3: [^\n]*outer[^\n]*inline\.c:19\b')
+    dap(basalt, exe, inlined=True)
+
+
 def native(basalt, hello, clang, probe):
     def session(args, script, expected=0):
         r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
@@ -368,7 +411,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, objects=False):
+def dap(basalt, hello, interrupt=False, objects=False, inlined=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -430,6 +473,35 @@ def dap(basalt, hello, interrupt=False, objects=False):
             return
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
+        if inlined:
+            request('setFunctionBreakpoints', breakpoints=[{'name': 'capture'}])
+            request('configurationDone')
+            tid = event('stopped')['threadId']
+            page = request('stackTrace', threadId=tid, startFrame=1, levels=3)
+            frames = page['stackFrames']
+            stack = request('stackTrace', threadId=tid)
+            assert page['totalFrames'] == stack['totalFrames'] and frames == stack['stackFrames'][1:4], stack
+            assert [(f['name'], f['line']) for f in frames] == [('leaf', 9), ('middle', 14), ('outer', 19)], stack
+            assert len({f['id'] for f in frames}) == 3 and len({f['instructionPointerReference'] for f in frames}) == 1
+            for frame, value in zip(frames, ('7', '4', '2')):
+                fid = frame['id']
+                ref = request('scopes', frameId=fid)['scopes'][0]['variablesReference']
+                locals_ = request('variables', variablesReference=ref)['variables']
+                assert [v['value'] for v in locals_ if v['name'] == 'same'] == [value], locals_
+                assert request('evaluate', expression='same', frameId=fid)['result'] == value
+            request('continue', threadId=tid)
+            tid = event('stopped')['threadId']
+            request('evaluate', ok=False, expression='same', frameId=frames[0]['id'])
+            caller = request('stackTrace', threadId=tid, startFrame=1, levels=1)['stackFrames'][0]
+            assert (caller['name'], caller['line']) == ('outer', 20), caller
+            assert request('evaluate', expression='same', frameId=caller['id'])['result'] == '2'
+            request('continue', threadId=tid)
+            assert event('exited')['exitCode'] == 0
+            event('terminated')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 内联栈分页、同名变量、离开内联范围及旧帧失效')
+            return
         if objects:
             source = os.path.join(ROOT, 'tests', 'debug', 'object.bsl')
             if sys.platform == 'win32' and source[1:2] == ':':
@@ -569,8 +641,10 @@ def main():
         if not env.get('dap'):
             sys.exit('native debugger missing from basalt env')
         before = failed
+        inline_source(basalt)
         if x64:
             object_files(basalt, env['clang'], tool)
+            inline_debug(basalt, env['clang'], tool)
         probe = build(basalt, 'tests/debug/arguments.bsl')
         native(basalt, hello, env['clang'], probe)
         dap(basalt, hello)

@@ -141,7 +141,7 @@ const Wire = struct {
     }
 };
 
-const SavedFrame = struct { tid: u32, index: usize, state: debugger.StackFrame };
+const SavedFrame = struct { tid: u32, index: usize, state: debugger.StackFrame, physical: usize, site: usize };
 const Binding = struct { file: []const u8, id: u32 };
 
 const Session = struct {
@@ -247,12 +247,12 @@ const Session = struct {
     }
 
     // 同一次暂停里翻页、刷新调用栈都用同一个编号。继续后丢掉快照，旧编号不能指到新变量。
-    fn save_frame(self: *Session, tid: u32, index: usize, state: debugger.StackFrame) u32 {
+    fn save_frame(self: *Session, tid: u32, index: usize, frame: debugger.SourceFrame) u32 {
         for (self.saved_frames.items, 0..) |f, i| {
             if (f.tid == tid and f.index == index) return self.frame_base + #trunc(u32, i);
         }
         const id = self.frame_base + #trunc(u32, self.saved_frames.items.len);
-        self.saved_frames.push(self.a, .{ .tid, .index, .state }).!;
+        self.saved_frames.push(self.a, .{ .tid, .index, .state = frame.state, .physical = frame.physical, .site = frame.site() }).!;
         return id;
     }
 
@@ -261,15 +261,15 @@ const Session = struct {
         const saved = d.tid;
         defer d.tid = saved;
         d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); return; };
-        const pcs = d.stack(t, 128) catch { w.fail(req, "cannot read this thread"); return; };
+        const pcs = d.source_stack(t, 128) catch { w.fail(req, "cannot read this thread"); return; };
         const start = #min(args.start_frame, pcs.len);
         const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
         const frames = mem.alloc(t, Frame, count).!;
         for (frames, start..) |*f, i| {
-            const pc = pcs[i].pc;
+            const pc = pcs[i].state.pc;
             const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
             f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
-            if (d.locate(t, pcs[i].source_pc(i))) |loc| {
+            if (pcs[i].loc) |loc| {
                 if (loc.func.len > 0) f.name = loc.func;
                 if (loc.file.len != 0 and loc.line > 0) {
                     f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
@@ -317,7 +317,7 @@ const Session = struct {
         const previous = d.tid;
         defer d.tid = previous;
         if (frame) |f| d.tid = f.tid;
-        const locals = (if (frame) |f| d.locals_at(t, f.state, f.index) else d.locals(t)) catch {
+        const locals = (if (frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch {
             w.fail(req, "cannot read locals here");
             return;
         };
