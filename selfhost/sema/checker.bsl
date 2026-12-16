@@ -194,6 +194,13 @@ pub fn check_world(w: *World) void {
     reach_globals(w); // 生成时全局变量都写出来：初值里用到的函数也要有体（按需检查）
     drain(w);
     run_type_blocks(w); // 上一步造的实例
+    if (w.wide_div_needed and w.prog.wide_div != no_unit) {
+        // 后端隐式引用的辅助函数不在源码调用图里。先收完泛型、全局初值和编译期展开带来的需求。
+        for f in w.functions.items {
+            if (f.unit == w.prog.wide_div and f.is_export) want(w, f);
+        }
+        drain(w);
+    }
     report_escapes(w); // S031：只报运行时走得到的函数里的
     // LSP：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），只要索引，报的错丢掉。
     // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
@@ -419,6 +426,7 @@ pub const World = struct {
     frame_alloc: ?*hir.Function = null, // 生成时协程调它们（HIR 里没有这两个调用）
     main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）
     frame_free: ?*hir.Function = null,
+    wide_div_needed: bool = false, // reach 中由已定型的整数运算标记
     reached: Set(*hir.Function) = .{}, // 查完、走过 HIR 的函数（reach.bsl）
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传

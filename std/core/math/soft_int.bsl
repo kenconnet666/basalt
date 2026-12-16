@@ -8,6 +8,8 @@ debug 档带溢出检查的 u32 乘（`*`）也要 32×32→64 的乘（`__aeabi
 2026-12-14（嵌入式第三步，自己定的：照 compiler-rt 的 udivmodsi4 / udivmoddi4 的移位相减，好验证；宿主上和硬件的结果对拍）。
 *//
 
+import builtin;
+
 // ---------------------------------------------------------------- 32 位
 
 // 前导 0 的个数（0 是 32）：二分，不用 #clz
@@ -127,12 +129,31 @@ fn clz_of(T: type, x: T) u32 {
         return clz32(x);
     } else if (#bits(T) == 64) {
         return clz64(x);
+    } else if (#bits(T) == 128) {
+        return #clz(x);
     } else {
-        #compile_error("soft_int.udivmod: u32 or u64");
+        #compile_error("soft_int.udivmod: u32, u64 or u128");
     }
 }
 
-// 无符号的商；rem 不为空时放余数。除数是 0 时 trap（basalt 自己的除法在 debug 档先查过；release 档同 C 是未定义行为）
+// x86_64 的 divq 把 RDX:RAX 除以一个 64 位数。先除高半部，使第二次的商一定装得进寄存器。
+// #asm 只返回商，余数用低 64 位的回绕乘减还原。调用方已经排除了零除数。
+fn small_divisor(n: u128, d: u64, rem: ?*u128) u128 {
+    const hi = #trunc(u64, n >> 64);
+    const lo = #trunc(u64, n);
+    const top = if (hi >= d) hi / d else 0;
+    const carry = hi -% top *% d;
+    const low = if (builtin.arch == "x86_64") #asm("movq {2}, %rdx\n\tdivq {3}", .{
+        .out = .{ "={rax}", u64 },
+        .in = .{ .{ "0", lo }, .{ "r", carry }, .{ "r", d } },
+        .clobber = .{ "rdx", "cc" },
+        .pure = true,
+    }) else unreachable;
+    if (rem) |r| r.* = lo -% low *% d;
+    return ((top as u128) << 64) | low;
+}
+
+// 无符号的商。除数为零时 trap，语言的 / 和 % 在两档都会先检查。
 // 移位相减：除数先左移到和被除数最高位对齐，再一位位往回试
 pub fn udivmod(T: type, n: T, d: T, rem: ?*T) T {
     if (d == 0) #trap();
@@ -140,7 +161,10 @@ pub fn udivmod(T: type, n: T, d: T, rem: ?*T) T {
         if (rem) |r| r.* = n;
         return 0;
     }
-    const Sh = #Int(.unsigned, if (#bits(T) == 64) 6 else 5);
+    if (T == u128 and builtin.arch == "x86_64") {
+        if (d >> 64 == 0) return small_divisor(n, #trunc(u64, d), rem);
+    }
+    const Sh = #Int(.unsigned, if (#bits(T) == 128) 7 else if (#bits(T) == 64) 6 else 5);
     const shift = clz_of(T, d) - clz_of(T, n);
     var dd = d << (shift as Sh); // 唯一一次按变量移位
     var nn = n;

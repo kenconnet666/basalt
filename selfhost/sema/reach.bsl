@@ -9,6 +9,7 @@ import std.core.fmt;
 import std.core.collections.{List, Set};
 import ..syntax.ast;
 import .hir;
+import .types;
 
 // 走 HIR 时碰到一个用到的函数怎么办（按需查体、或者记成走得到）；globals 时也走读到的全局变量的初值（记在 World 里，只走一次）
 const Walk = struct {
@@ -84,6 +85,7 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
             walk_expr(k, a.rhs);
         },
         .compound_assign => |a| {
+            wide_binary(k.w, a.op, a.lhs.ty, a.rhs.ty);
             if (a.lhs.data != .local) mark_storage(a.lhs);
             walk_expr(k, a.lhs);
             walk_expr(k, a.rhs);
@@ -119,8 +121,25 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
     }
 }
 
+// 看操作数的实际类型，涵盖别名、#Int、向量和泛型。移位量在非二次幂位宽上可能先取模。
+fn wide_binary(w: *World, op: hir.BinOp, lhs: *types.Type, rhs: *types.Type) void {
+    if (w.wide_div_needed) return;
+    if (op != .div and op != .rem and op != .shl and op != .shr) return;
+    const t = types.scalar_of(lhs);
+    if (!t.is_int()) return;
+    const bits = t.data.int.bits;
+    if (op == .div or op == .rem) {
+        if (bits > 64) w.wide_div_needed = true;
+    } else if (w.opts.release and bits & (bits - 1) != 0) {
+        const count = types.scalar_of(rhs);
+        if (bits > 64 or (count.is_int() and count.data.int.bits > 64)) w.wide_div_needed = true;
+    }
+}
+
 fn walk_expr(k: *const Walk, e: *hir.Expr) void {
     switch (e.data) {
+        .binary => |b| wide_binary(k.w, b.op, b.lhs.ty, b.rhs.ty),
+        .intrinsic => |it| if (it.op == .div_fix) k.w.wide_div_needed = true,
         .addr_of => |p| mark_storage(p),
         .index => |ix| if (ix.base.ty.data == .array) mark_storage(ix.base),
         .slice => |sl| if (sl.base.ty.data == .array) mark_storage(sl.base),

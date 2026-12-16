@@ -96,7 +96,30 @@ def check(core, root):
     for name in libs:
         shutil.copy2(core.parent / name, root / name)
     run("build", "simple.bsl", "--objects=objects")
-    run("dump", "llvm", "simple.bsl", contains="define ")
+    empty_ir = run("dump", "llvm", "simple.bsl", contains="define ")
+    if "__udivti3.impl" in empty_ir:
+        raise RuntimeError("empty program pulled in wide division")
+    if full["target"].startswith(("x86_64-w64-windows", "x86_64-linux")):
+        # 只有泛型实例的复合赋值需要宽除法，源码不出现 u128。此时尚无 clang 或 C 运行时。
+        source("wide.bsl", """const Word = #Int(.unsigned, 128);
+fn quotient(x: $T, d: T) T {
+    var value = x;
+    value /= d;
+    return value;
+}
+pub fn main() void {
+    if (quotient(100 as Word, 3) != 33) unreachable;
+}
+""")
+        run("dump", "llvm", "wide.bsl", contains="__udivti3.impl")
+        # 最终的辅助定义由宿主提供，供别的程序链接的库不带这一组导出。
+        source("library.bsl", "export fn divide(x: u128, y: u128) u128 { return x / y; }\n")
+        run("build", "library.bsl", "--objects=library-objects", "--emit-llvm", "--out-dir=library-out")
+        parts = list((root / "library-out").rglob("*.ll"))
+        if not parts:
+            raise RuntimeError("missing IR for the object library")
+        if any("__udivti3.impl" in p.read_text(encoding="utf-8") for p in parts):
+            raise RuntimeError("object library exported the host division runtime")
     # 声明和调用点都应保留实际可读大小，不能对不透明指针或零大小值承诺零字节。
     source("attr_test.bsl", """const Empty = struct {};
 @inline(.never)

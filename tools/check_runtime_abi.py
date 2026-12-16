@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # 头文件以外的双向入口。自举目标文件还带一个供调试器读取的全局符号。
 EXTRA = {"bs_co_after_panic", "bs_sym_lookup", "bs_sym_unwind",
          "bs_test_main", "bs_debug_error_names"}
+WIDE = {"__divti3", "__modti3", "__udivti3", "__umodti3"}
+SYMBOL = r"(?:bs_\w+|__u?(?:div|mod)ti3)"
 
 
 def inventory():
@@ -18,16 +20,16 @@ def inventory():
     expected = {}
     for line in (ROOT / "docs/toolchain.md").read_text(encoding="utf-8").splitlines():
         cells = [v.strip() for v in line.strip("|").split("|")]
-        if len(cells) != 5 or not cells[1].startswith("`bs_"):
+        if len(cells) != 5 or not re.match(rf"`{SYMBOL}`", cells[1]):
             continue
         states = [value.split("/") for value in cells[2:4]]
         if any(len(pair) != 2 or not set(pair) <= {"D", "U", "—"} for pair in states):
             raise ValueError(f"invalid ABI status: {line}")
-        for name in re.findall(r"`(bs_\w+)`", cells[1]):
+        for name in re.findall(rf"`({SYMBOL})`", cells[1]):
             if name in expected:
                 raise ValueError(f"duplicate ABI entry: {name}")
             expected[name] = states
-    if delta := (names | EXTRA) ^ expected.keys():
+    if delta := (names | EXTRA | WIDE) ^ expected.keys():
         raise ValueError(f"header and inventory disagree: {sorted(delta)}")
     return expected
 
@@ -42,7 +44,7 @@ def inspect(nm, folder):
         output = subprocess.check_output(
             [nm, "-g", "-P", *(p.name for p in objects[i:i + 48])],
             cwd=folder, text=True, encoding="utf-8", errors="replace")
-        for name, kind in re.findall(r"^(bs_\w+)\s+([A-Za-z])\b", output, re.M):
+        for name, kind in re.findall(rf"^({SYMBOL})\s+([A-Za-z])\b", output, re.M):
             if kind in {"U", "w", "v"}:
                 external.add(name)
             else:

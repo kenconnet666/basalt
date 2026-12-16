@@ -181,6 +181,12 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 
 按职责逐项核对。宽整数除法和取模、数学函数、字节复制和比较要由自研后端或基础库提供。堆、线程、时间和文件操作应标记最后一层依赖。Windows 的 UCRT 和 Linux 的 libc 即使随系统提供，也应与直接平台接口分开列明。Linux 的 pthread、TLS、信号处理和动态加载器涉及用户态协议，需要分别验收，不能靠更换调用名称推断已经独立。
 
+### 宽整数辅助函数
+
+x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符号幅值，商向零截断，余数跟随被除数的符号。小除数先把高半部减到小于除数，保证 `divq` 的商能放入 64 位寄存器。大除数按前导零对齐后移位相减。除零仍由运算符在调用前检查。实现不使用 128 位除法或取模，以免后端生成递归调用。
+
+检查器沿已实例化的 HIR 识别普通运算、复合赋值、定点除法和可能需要宽取模的移位。宿主在加载时先读辅助函数的签名，有需求时再检查函数体。导出转接复用目标的 C ABI，Win64 的两个操作数通过地址传入，返回值使用 XMM0。其他架构沿用目标原有实现。
+
 ### Basalt 运行时入口
 
 以 `selfhost/main.bsl` 为输入，分别用 [发布种子](../tools/seed.txt)（`seed-2026-12-14c`）和本仓库生成的编译器编译同一份源码、同一份 std。只读链接前的目标文件。这样能区分编译器直接生成的定义、从 std 带入的定义和仍要由 C 补齐的符号。旧种子列描述它编出第一级时的需求，不代表种子程序本身的导入表。
@@ -190,6 +196,7 @@ Release 高级优化、复杂交叉目标和消毒器继续保留 LLVM 通路。
 | 用途 | 链接名 | 发布种子 | 当前编译器 | 调用方、目标和异常上下文 |
 |---|---|---|---|---|
 | 系统块 | `bs_sys_alloc`、`bs_sys_free` | D/D | D/D | `core.mem.system`，通用堆、测试分配和 C ABI。分配失败返回空指针，高对齐释放要配对 |
+| 128 位整数商和余数 | `__divti3`、`__modti3`、`__udivti3`、`__umodti3` | U/U | D/D | x86_64 Windows、Linux 宿主使用 [soft_int_abi](../std/core/math/soft_int_abi.bsl) 和 [soft_int](../std/core/math/soft_int.bsl)。按已定型的运算选择入口，单独导出的对象库由最终链接方提供。 |
 | 测试块 | `bs_test_alloc_state`、`bs_test_alloc`、`bs_test_resize`、`bs_test_free` | D/D | D/D | `core.testing` → `diag.runtime.test_alloc`，按测试记账，核对释放与处理异常回收 |
 | 栈分配 | `bs_stack_alloc`、`bs_stack_free` | D/D | D/D | `core.co`、`sys.startup` → `sys.pages`，分配前检查大小并准备保护页 |
 | 上下文切换 | `bs_ctx_make`、`bs_ctx_switch` | U/U | U/U | `core.co` → C 和汇编，布局按 ABI，切换过程不分配 |

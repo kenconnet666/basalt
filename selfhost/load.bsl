@@ -467,6 +467,7 @@ pub const Program = struct {
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
     math_ops: u32 = no_unit, // 数学符号的标准库后备定义，类型或显式导入没有匹配时才查
     frames: bool = false, // 读过 std.heap 了（源码里有 async 时读进来：协程的帧从它的 frame_alloc 要，sema/body.bsl 的 need_frames）
+    wide_div: u32 = no_unit, // 先读辅助入口的签名，检查过的函数体用到宽除法时才生成
     soft_f128: bool = false, // 目标的 C 运行时没有 f128 的软件运算（platform.Target.soft_f128）：源码里有 f128 时读 std.core.math.soft_f128_abi
     soft_f128_read: bool = false,
     soft_f16: bool = false,
@@ -967,9 +968,8 @@ pub const Program = struct {
             if (!d.files.items.contains(v.logical)) d.files.push(a, v.logical).!;
         }
         for f in d.files.items {
-            // 软浮点 ABI 只由目标按需点名加载。整包测试和同目录查找都不能自动引入，
-            // 否则会覆盖宿主实现，还会让不支持 bf16 的后端去编 __trunctfbf2。
-            if (self.std_package >= 0 and (f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl")) {
+            // 数值 ABI 由目标选择。普通目录导入不能把运行时入口带入库或其他架构。
+            if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl")) {
                 const core = self.packages.items[self.std_package as usize].source;
                 if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math").!)) continue;
             }
@@ -1028,6 +1028,19 @@ pub const Program = struct {
         if (self.hosted_runtime) {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
+            if (self.target.arch == .x86_64 and (self.target.os == .windows or self.target.os == .linux)) {
+                if (!self.runtime_leaf("core", "math/soft_int.bsl")) return false;
+                self.wide_div = self.std_module("core", "math/soft_int_abi.bsl");
+                if (self.wide_div == no_unit) {
+                    self.failure = "can't read std's wide integer runtime (std.core.math.soft_int_abi)";
+                    return false;
+                }
+                const abi = &self.units.items[self.wide_div];
+                abi.runtime = true;
+                abi.standalone = true;
+                abi.lazy = true;
+                abi.requested = false;
+            }
             // startup 的相对依赖也要独立加载，否则沿 std.sys 的目录索引引入整个堆和测试运行器。
             for file in ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl" }) {
                 if (!self.runtime_leaf("sys", file)) return false;

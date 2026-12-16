@@ -1,5 +1,7 @@
 """同一份 HIR 经原路径与 BIR 生成程序，比较指令语义、实际结果和溢出位置。"""
 import os
+import platform
+import random
 from pathlib import Path
 import re
 import subprocess
@@ -516,6 +518,62 @@ def check_target_ir(compiler, root):
     print("BIR cross targets: atomic hints and pointer widths agree")
 
 
+def wide_vectors():
+    # 混合窄除数、两半边界和全宽数。负数的商向零取整，余数跟被除数同号。
+    modulus = 1 << 128
+    mask = modulus - 1
+    sign = modulus >> 1
+    values = [0, 1, 2, 3, mask, mask - 1]
+    for shift in (31, 32, 63, 64, 65, 96, 127):
+        values.extend([(1 << shift) + i for i in (-1, 0, 1)])
+    pairs = [(n, d) for n in values for d in values if d]
+    rng = random.Random(128)
+    for i in range(8192):
+        bits = 1 + i % 128
+        d = rng.getrandbits(bits) or 1
+        n = rng.getrandbits(128)
+        if i % 3 == 0:
+            d = (-d) & mask
+        pairs.append((n, d))
+    data = bytearray(len(pairs).to_bytes(4, "little"))
+    for n, d in pairs:
+        sn = n - modulus if n >= sign else n
+        sd = d - modulus if d >= sign else d
+        q = abs(sn) // abs(sd)
+        if (sn < 0) != (sd < 0):
+            q = -q
+        for v in (n, d, n // d, n % d, q, sn - q * sd):
+            data.extend((v & mask).to_bytes(16, "little"))
+    return len(pairs), data
+
+
+def check_wide_division(compiler, root, release):
+    if sys.platform not in ("linux", "win32") or platform.machine().lower() not in ("amd64", "x86_64"):
+        return
+    source = SOURCE.with_name("wide_division.bsl")
+    count, vectors = wide_vectors()
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"division-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        run(compiler, "build", source, *opts, "--emit-llvm", f"--out-dir={out}",
+            f"--cache-dir={root / 'cache'}", "-o", exe)
+        obj = out / "obj" / mode
+        abi = (obj / "std.core.math.soft_int_abi.ll").read_text(encoding="utf-8")
+        body = (obj / "std.core.math.soft_int.ll").read_text(encoding="utf-8")
+        for name in ("__divti3", "__modti3", "__udivti3", "__umodti3"):
+            require(re.search(rf"^define .*@{name}\(", abi, re.M), name)
+        require("divq" in body, "missing hardware division")
+        require(not re.search(r"\b[us](?:div|rem) i128\b", body + abi), "recursive wide division")
+        result = subprocess.run([exe], capture_output=True, input=vectors, timeout=60)
+        require(result.returncode == 0 and result.stdout.strip() == f"checked {count}".encode(),
+                (result.returncode, result.stdout[:100], result.stderr[:500]))
+        zero = subprocess.run([exe], capture_output=True, input=b"\1\0\0\0" + bytes(96), timeout=60)
+        require(zero.returncode == 101 and b"division by zero" in zero.stderr, zero.stderr[:500])
+    print(f"BIR {mode}: {count} wide division pairs, signed and unsigned quotients and remainders agree")
+
+
 def check_numeric(compiler, root, release):
     source = SOURCE.with_name("numeric.bsl")
     text = source.read_text(encoding="utf-8")
@@ -951,6 +1009,7 @@ if __name__ == "__main__":
             check_dynamic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_numeric(sys.argv[1], Path(tmp), optimized)
+            check_wide_division(sys.argv[1], Path(tmp), optimized)
             check_hashing(sys.argv[1], Path(tmp), optimized)
             check_atomics(sys.argv[1], Path(tmp), optimized)
             check_pointers(sys.argv[1], Path(tmp), optimized)
