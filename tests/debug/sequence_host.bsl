@@ -51,11 +51,7 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
     var lib = sys.Library.open(args.list[1]) catch |err| { args.deinit(a); return err; };
-    const run_main: Fn() anyerror!void = || => {
-    const entry = lib.symbol(Resume, "sequence.series") orelse return error.no_symbol;
-    run(entry) catch |err| return err;
-    };
-    const result = run_main();
+    const result: anyerror!void = if (lib.symbol(Resume, "sequence.series")) |entry| run(entry) else error.no_symbol;
     lib.deinit();
     args.deinit(a);
     return result;

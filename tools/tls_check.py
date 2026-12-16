@@ -83,12 +83,12 @@ fn exchange(a: mem.Allocator, fs: io.Io, s: io.TcpStream, roots: *const tls.x509
         }
         return;
     };
-    const result = request(&t, host);
+    const result = send_request(&t, host);
     t.deinit();
     return result;
 }
 
-fn request(t: *tls.Conn, host: []const u8) anyerror!void {
+fn send_request(t: *tls.Conn, host: []const u8) anyerror!void {
     var req: [256]u8 = undefined;
     const line = fmt.buf_print(&req, $"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n") catch |err| return err;
     t.writer().write(line) catch |err| return err;

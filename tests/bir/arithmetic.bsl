@@ -93,26 +93,22 @@ fn mix(x: i32, y: i32) i32 {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
-    const run_main: Fn() anyerror!void = || => {
-        const n = args.list.len as u32;
-        const min: i32 = -2147483648;
-        if (power(9, 0) != 1 or power(9, 1) != 9 or cube(-3, 3) != -27) return error.power;
-        if (quotient(min, -1) != min or remainder(min, -1) != 0) return error.limit;
-        if (quotient(-19, 4) != -4 or remainder(-19, 4) != -3) return error.sign;
-        if (negate(17) != -17 or inverse(min) != min or product(7, 6) != 42) return error.neg;
-        if (checked_sub(0, 1) != null or checked_mul(32, 4) != null) return error.overflow;
-        if ((checked_sub(9, 7) orelse 0) != 2 or (checked_mul(-32, 4) orelse 0) != -128) return error.ok;
-        if (wrapped(1, 3) != 250 or clamped(-120, 10) != -128 or clamped(120, 5) != 127) return error.mode;
-        if (bits(0x43, 2) != 423 or mix(42, 7) != 7) return error.bits;
-        if (saturated(3, 256) != 255 or saturated(0, 256) != 0 or saturated(3, 1) != 6) return error.saturation;
-        if (shift(3, 3) != 24 or right(-64, 2) != -16) return error.shift;
-        io.println("arithmetic ok");
-        if (n == 2) io.println($"wide {shift(1,128)} {right(-64,256)}");
-        if (n == 3) io.println($"div {quotient(1,0)}");
-        if (n == 4) io.println($"mul {product(min,-1)}");
-        if (n == 5) io.println($"neg {negate(min)}");
-    };
-    const result = run_main();
+    const n = args.list.len as u32;
     args.deinit(a);
-    return result;
+    const min: i32 = -2147483648;
+    if (power(9, 0) != 1 or power(9, 1) != 9 or cube(-3, 3) != -27) return error.power;
+    if (quotient(min, -1) != min or remainder(min, -1) != 0) return error.limit;
+    if (quotient(-19, 4) != -4 or remainder(-19, 4) != -3) return error.sign;
+    if (negate(17) != -17 or inverse(min) != min or product(7, 6) != 42) return error.neg;
+    if (checked_sub(0, 1) != null or checked_mul(32, 4) != null) return error.overflow;
+    if ((checked_sub(9, 7) orelse 0) != 2 or (checked_mul(-32, 4) orelse 0) != -128) return error.ok;
+    if (wrapped(1, 3) != 250 or clamped(-120, 10) != -128 or clamped(120, 5) != 127) return error.mode;
+    if (bits(0x43, 2) != 423 or mix(42, 7) != 7) return error.bits;
+    if (saturated(3, 256) != 255 or saturated(0, 256) != 0 or saturated(3, 1) != 6) return error.saturation;
+    if (shift(3, 3) != 24 or right(-64, 2) != -16) return error.shift;
+    io.println("arithmetic ok");
+    if (n == 2) io.println($"wide {shift(1,128)} {right(-64,256)}");
+    if (n == 3) io.println($"div {quotient(1,0)}");
+    if (n == 4) io.println($"mul {product(min,-1)}");
+    if (n == 5) io.println($"neg {negate(min)}");
 }
