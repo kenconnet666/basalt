@@ -974,6 +974,11 @@ const Parser = struct {
                 const v = self.expr(flags);
                 return self.make(self.since(start), .{ .yield_expr = v });
             },
+            .kw_try => { // try x
+                _ = self.advance();
+                const e = self.prefix(flags);
+                return self.make(self.since(start), .{ .try_expr = e });
+            },
             .kw_await => { // await t
                 _ = self.advance();
                 const e = self.prefix(flags);

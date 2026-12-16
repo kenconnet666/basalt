@@ -116,6 +116,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .unwrap => |base| return unwrap(b, n, base),
         .unwrap_error => |base| return unwrap_error(b, n, base),
         .catch_expr => |c| return catch_expr(b, n, c, expected),
+        .try_expr => |v| return try_expr(b, n, v, expected),
         .error_lit => |name| return error_lit(b, n, name, expected),
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
         .block => |blk| return branch_exit(b, n, blk),
@@ -2377,6 +2378,24 @@ fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
 }
 
 // e catch b / e catch |err| b
+// try x 就是 x catch |err| return err：错误返回追踪、errdefer 照显式的写法
+fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Expr {
+    if (b.defer_depth > 0) {
+        rep(b, "S013", n.span, $"'try' can't leave a 'defer' block; handle the error with 'catch'");
+        shadow_expr(b, value);
+        return error_expr(b, n.span);
+    }
+    const al = b.al();
+    const name = "__try_err"; // 源码里写不出来的名字不会撞
+    const used = mem.create(al, ast.Node).!;
+    used.* = .{ .span = n.span, .data = .{ .ident = name } };
+    const ret = mem.create(al, ast.Node).!;
+    ret.* = .{ .span = n.span, .data = .{ .return_expr = used } };
+    const cap = mem.create(al, ast.Capture).!;
+    cap.* = .{ .name, .span = n.span };
+    return catch_expr(b, n, .{ .lhs = value, .rhs = ret, .capture = cap, .op_span = n.span }, expected);
+}
+
 fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {
     b.runtime_depth += 1;
     const tt = b.tt();
