@@ -29,7 +29,7 @@ fn b_then_a() void {
     n += 1;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const al = mem.c_allocator();
     var t1 = try thread.spawn(al, .{}, a_then_b, .{});
     t1.join();

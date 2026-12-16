@@ -10,14 +10,14 @@
 ## 1. 资源照 Zig
 
 ```zig
-fn finish(a: mem.Allocator) !List(u8) {
+fn finish(a: mem.Allocator) anyerror!List(u8) {
     var conn = try Conn.open(a);
     defer conn.sock.deinit();      // 只交出 buf：剩下的字段自己放
     try conn.flush();
     return conn.buf;
 }
 
-fn load(a: mem.Allocator, path: []const u8) !Model {
+fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
     var m = try Model.init(a);
     errdefer m.deinit(a);          // 造好再交出去：只在出错时放
     try m.read(path);

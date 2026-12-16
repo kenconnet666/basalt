@@ -78,7 +78,7 @@ fn mentions_self(n0: ?*ast.Node) bool {
         .ptr_type => |p| mentions_self(p.elem),
         .slice_type => |s| mentions_self(s.elem),
         .array_type => |a| mentions_self(a.elem),
-        .optional_type => |e| mentions_self(e),
+        .optional_type, .error_enum_type => |e| mentions_self(e),
         .error_union_type => |u| mentions_self(u.payload),
         .call => |c| {
             for (c.args) |a| {

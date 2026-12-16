@@ -14,14 +14,14 @@ extern fn __acrt_iob_func(index: u32) *anyopaque;
 extern fn _fileno(file: *anyopaque) i32;
 extern fn _setmode(fd: i32, mode: i32) i32;
 
-fn verify(seed: u64, text: []const u8) !void {
+fn verify(seed: u64, text: []const u8) anyerror!void {
     if (#hash(text) != hash.rapidhash(text, seed)) return error.byte_seed;
     const input: u64 = 0x720842f35156e;
     const product = ((input ^ seed) as u128) * 0x8bb84b93962eacc9;
     if (#hash(input) != (#trunc(u64, product) ^ #trunc(u64, product >> 64))) return error.integer_seed;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     if (builtin.os == .windows) {
         // _setmode 返回切换前的模式，必须在测试自行重定向标准流之前查。
         for (0..3) |index| {

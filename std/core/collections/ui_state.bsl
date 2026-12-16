@@ -141,14 +141,14 @@ pub const Store = struct {
 
 import std.core.testing;
 
-fn checkbox(ui: *Store, a: mem.Allocator, click: bool) !bool {
+fn checkbox(ui: *Store, a: mem.Allocator, click: bool) anyerror!bool {
     const on = try ui.state(a, bool, false);
     if (click) on.* = !on.*;
     return on.*;
 }
 
 // 循环里的一行：压着 i，里面的 state 是同一个调用处
-fn row(ui: *Store, a: mem.Allocator, i: usize) !u32 {
+fn row(ui: *Store, a: mem.Allocator, i: usize) anyerror!u32 {
     try ui.push_id(a, i);
     defer ui.pop_id();
     const n = try ui.state(a, u32, 10);

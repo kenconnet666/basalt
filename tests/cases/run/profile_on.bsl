@@ -22,7 +22,7 @@ fn child(n: u32) u32 {
     return n * 2;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     log.output = io.stdout(); // 用例比对标准输出
     log.info("logged to tracy too");
     prof.thread_name("main");

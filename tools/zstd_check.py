@@ -29,7 +29,7 @@ import std.core.fmt;
 import std.io.process;
 import std.compress;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var args = try process.args(a);

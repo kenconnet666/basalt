@@ -244,7 +244,7 @@ import std.diag.log;
 
 const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped: u32 = 0, fns: u32 = 0 };
 
-fn run_cases(dir: []const u8, hints: bool) !Tally {
+fn run_cases(dir: []const u8, hints: bool) anyerror!Tally {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     defer arena.deinit();

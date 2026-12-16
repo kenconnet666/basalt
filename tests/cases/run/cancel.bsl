@@ -56,7 +56,7 @@ fn fast(fs: io.Io, hits: *u32) void {
     hits.* += 1;
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator) !void {
+fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var log = Log{};
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     defer l.close(fs);
@@ -83,7 +83,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     io.print($"timeout: slow {slow_result} | fast ok {hits}{if (took > 10000) " (waited for the timer?)" else ""}\n");
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var ev = try io.Evented.init(a, .{});
     defer ev.deinit();

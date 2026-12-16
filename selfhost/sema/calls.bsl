@@ -391,7 +391,7 @@ pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void
         .ptr_type => |p| infer_vars(p.elem, out, a),
         .slice_type => |s| infer_vars(s.elem, out, a),
         .array_type => |x| infer_vars(x.elem, out, a),
-        .optional_type => |e| infer_vars(e, out, a),
+        .optional_type, .error_enum_type => |e| infer_vars(e, out, a),
         .error_union_type => |u| infer_vars(u.payload, out, a),
         .call => |c| {
             for (c.args) |x| infer_vars(x, out, a);
@@ -434,6 +434,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
         .array_type => |x| {
             if (t.data == .array) infer(b, x.elem, t.data.array.elem, env, vars);
         },
+        .error_enum_type => |e| if (t.error_base) |base| infer(b, e, base, env, vars),
         .optional_type => |e| infer(b, e, if (t.data == .optional) t.data.optional else t, env, vars),
         .fn_type => |ft| { // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置
             if (t.data != .closure) return;
@@ -1469,7 +1470,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     } else {
         push_stmts(&ib, inner, fbody.data.block.stmts);
     }
-    // !void 走到末尾：结果是没错
+    // anyerror!void 走到末尾：结果是没错
     const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
     if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {
         inner.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, pf.result.?, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_ok = null }) } })).!;

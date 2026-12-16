@@ -23,7 +23,7 @@ fn init(slot: *Storage, entry: Resume, seed: u64) co.Gen(u64) {
 }
 
 @inline(.never)
-fn run(entry: Resume) !void {
+fn run(entry: Resume) anyerror!void {
     @align(16) var slot: Storage = undefined;
     {
         var g = init(&slot, entry, 41);
@@ -49,7 +49,7 @@ fn run(entry: Resume) !void {
     }
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     defer args.deinit(a);

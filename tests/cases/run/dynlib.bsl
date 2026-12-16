@@ -12,7 +12,7 @@ import std.sys;
 import std.core.mem;
 import std.core.fmt;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     // macOS 的 C 库在 libSystem 里（文件在 dyld 的共享缓存里、盘上没有，dlopen 照样找得到）；系统按名字比（种子的 builtin.Os 还没有 macos）
     const macos = #tag_name(builtin.os) == "macos";
     const android = builtin.os == .android; // bionic：libc.so（不带版本号），64 位的在 /system/lib64

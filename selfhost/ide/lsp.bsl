@@ -458,7 +458,7 @@ pub const Server = struct {
     // ------------------------------------------------------------ 分析
 
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
-    fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
+    fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) anyerror!void {
         const path = try lsp.uri_to_path(a, uri);
         const doc = (try srv.docs.get(a, uri)) orelse return;
         const an = an: {
@@ -656,7 +656,7 @@ const Diagnostics = struct {
     }
 
     // 一次分析的结果（分析里的每个文件都有）；tmp 是临时的分配器
-    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) !void {
+    fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) anyerror!void {
         var g = self.lock.lock(self.fs);
         defer g.deinit();
         for (files) |f| {
@@ -665,7 +665,7 @@ const Diagnostics = struct {
     }
 
     // 一个文档收到的优化备注（只有带备注的文件）：换掉它上次的
-    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) !void {
+    fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) anyerror!void {
         var g = self.lock.lock(self.fs);
         defer g.deinit();
         if (self.remark_files.remove_entry(doc)) |old| { // 上次涉及、这次没有的清掉
@@ -712,7 +712,7 @@ const Diagnostics = struct {
     }
 
     // 换掉 path 的一种诊断（Diagnostic[] 的 JSON），合起来发；两样都没了发一次空的、不再记（拿着锁调）
-    fn set(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, path: []const u8, kind: Kind, items: []const u8) !void {
+    fn set(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, path: []const u8, kind: Kind, items: []const u8) anyerror!void {
         const empty = items.len <= 2; // "[]"
         const f = self.files.get(path) orelse f: {
             if (empty) return; // 没东西、以前也没发过

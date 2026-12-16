@@ -23,7 +23,7 @@ fn less(x: *const io.DirEntry, y: *const io.DirEntry) bool {
     return mem.less(x.name, y.name);
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     const dir = "basalt-files-test";

@@ -159,7 +159,7 @@ class BasaltColorSettingsPage : ColorSettingsPage {
         // @param items 待办事项
         // @param limit 最多看几条
         // @return 没做完的条数
-        pub fn summary(<param>items</param>: []const <struct>Todo</struct>, <param>limit</param>: usize) !usize {
+        pub fn summary(<param>items</param>: []const <struct>Todo</struct>, <param>limit</param>: usize) anyerror!usize {
             var <var>count</var>: usize = 0;
             for (<param>items</param>, 0..) |<param>item</param>, <param>i</param>| {
                 if (<param>i</param> >= <param>limit</param> or <param>i</param> >= <const>max_items</const>) break;

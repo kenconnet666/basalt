@@ -13,7 +13,7 @@ fn bump() void {
     for (0..1000) |_| counter += 1;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var t1 = try thread.spawn(a, .{}, bump, .{});
     var t2 = try thread.spawn(a, .{}, bump, .{});

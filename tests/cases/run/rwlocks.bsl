@@ -55,14 +55,14 @@ const Harness(L: type) = struct {
         self.writes += 1;
     }
 
-    fn run(self: *Self, a: mem.Allocator) !void {
+    fn run(self: *Self, a: mem.Allocator) anyerror!void {
         var ts: [4]thread.Thread(void) = undefined;
         for (&ts) |*t| t.* = try thread.spawn(a, .{}, Self.worker, .{self});
         for (&ts) |*t| t.join();
     }
 };
 
-fn check(L: type, name: []const u8, a: mem.Allocator) !void {
+fn check(L: type, name: []const u8, a: mem.Allocator) anyerror!void {
     const h = try mem.create(a, Harness(L));
     defer mem.destroy(a, h);
     h.* = .{};
@@ -111,7 +111,7 @@ fn lazy_user() void {
     _ = #atomic_rmw(&lazy_sum, .add, answer.get().*, .relaxed);
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     try check(sync.RwLock, "RwLock", a);
     try check(sync.ReaderRwLock, "ReaderRwLock", a);

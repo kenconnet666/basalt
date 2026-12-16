@@ -21,7 +21,7 @@ fn handle() void {
     _ = x;
 }
 
-fn other() !void {
+fn other() anyerror!void {
     errdefer handle();
 }
 

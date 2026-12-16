@@ -8,7 +8,7 @@ import std.io.process;
 import std.core.mem;
 import std.core.fmt;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var fs = io.blocking();
     const dir = try process.cwd(a);

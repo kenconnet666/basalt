@@ -33,7 +33,7 @@ async fn multiples(step: u32) co.Gen(u32) {
 
 // 查的就是 seq 自己：能写成查询的链（S114）也照写
 @allow(.style)
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
 
     // 切片 → filter → map → collect

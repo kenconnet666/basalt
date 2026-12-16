@@ -45,12 +45,12 @@ fn note(c: u8) void {
     next += 1;
 }
 
-fn fails(x: u32) !u32 {
+fn fails(x: u32) anyerror!u32 {
     if (x == 2) return error.boom;
     return x;
 }
 
-fn run_failing(pool: *tasks.Pool) !void {
+fn run_failing(pool: *tasks.Pool) anyerror!void {
     try tasks.group(pool, |g| {
         const a = try g.spawn(fails, .{1 as u32});
         const b = try g.spawn(fails, .{2 as u32});
@@ -59,7 +59,7 @@ fn run_failing(pool: *tasks.Pool) !void {
     });
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
     defer pool.deinit();
@@ -147,7 +147,7 @@ fn worker_asks_main(pool: *tasks.Pool) void {
     }) catch {};
 }
 
-fn main_thread(a: mem.Allocator) !void {
+fn main_thread(a: mem.Allocator) anyerror!void {
     main_addr = #int_from_ptr(&mark_here);
     var pool = try tasks.Pool.init(a, .{ .threads = 3 });
     defer pool.deinit();
@@ -183,7 +183,7 @@ fn mark(c: u8, last: ?*sync.Event) void {
     if (last) |e| e.set();
 }
 
-fn priorities(a: mem.Allocator) !void {
+fn priorities(a: mem.Allocator) anyerror!void {
     var one = try tasks.Pool.init(a, .{ .threads = 1 });
     defer one.deinit();
     var gate = sync.Event{};

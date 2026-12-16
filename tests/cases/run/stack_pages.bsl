@@ -9,7 +9,7 @@ extern fn bs_stack_free(lo: [*]u8, size: usize) void;
 
 fn noop() void {}
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const max = ~(0 as usize);
     for ([_]usize{ 0, max, max - 4095, max >> 1 }) |request| {
         var n = request;

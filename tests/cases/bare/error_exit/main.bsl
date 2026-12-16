@@ -9,6 +9,6 @@ fn check(n: u32) E!u32 {
     return n;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     _ = try check(#black_box(11 as u32));
 }

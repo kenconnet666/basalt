@@ -11,7 +11,7 @@ async fn series(seed: u64) co.Gen(u64) {
     yield twice;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var g = series(41);
     defer g.deinit();
     const a = g.next() orelse return error.empty;

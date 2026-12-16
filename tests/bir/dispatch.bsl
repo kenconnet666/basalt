@@ -121,7 +121,7 @@ fn repeat(n: u32) u32 {
     return sum;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     defer args.deinit(a);

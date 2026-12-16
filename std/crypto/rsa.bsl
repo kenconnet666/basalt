@@ -430,7 +430,7 @@ pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPu
 import .sha2.{Sha256, Sha384};
 import .kdf.{unhex};
 
-fn rsa_case(H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) !void {
+fn rsa_case(H: type, der_hex: []const u8, digest_hex: []const u8, v15_hex: []const u8, pss_hex: []const u8) anyerror!void {
     var der: [600]u8 = undefined;
     const pk = try RsaPublicKey.from_pkcs1_der(unhex(&der, der_hex));
     var digest: [H.digest_len]u8 = undefined;

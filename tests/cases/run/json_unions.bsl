@@ -51,7 +51,7 @@ fn show_any(v: Any) []const u8 {
     };
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();

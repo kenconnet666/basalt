@@ -32,3 +32,13 @@ pub import .collections.seq;
 pub import .collections.fsm;
 pub import .collections.ecs;
 pub import .collections.ui_state;
+
+// 附带详情的业务错误。Code 必须是普通枚举，Details 由接口定义，跨进程的标识由协议显式映射。
+pub const Failure(Code: type, Details: type) = struct {
+    code: !Code,
+    details: Details,
+
+    pub fn name(self: *const Self) []const u8 {
+        return #error_name(self.code);
+    }
+};

@@ -184,7 +184,7 @@ fn find(id: u64) ?Mesh {
     return g.value.get(id);
 }
 
-fn find_or_load(a: mem.Allocator, id: u64) !Mesh {
+fn find_or_load(a: mem.Allocator, id: u64) anyerror!Mesh {
     var r = table.read_upgradable();
     defer r.deinit();
     if (r.value.get(id)) |m| return m;
@@ -336,7 +336,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
-- `group` 接收 `Fn(*Group) !void`。回调中的 `try` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
+- `group` 接收 `Fn(*Group) anyerror!void`。回调中的 `try` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
 - `parallel_reduce(pool, n, opts, init, |r, acc| { … }, |acc, part| { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
 - 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
@@ -456,7 +456,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   命令行参数：`var args = try io.process.args(a); defer args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
-  结束本进程：`io.process.exit(code)`（C 的 `exit`，还没跑的 `defer` 不跑，同 Zig；`main` 只能是 `void` / `!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
+  结束本进程：`io.process.exit(code)`（C 的 `exit`，还没跑的 `defer` 不跑，同 Zig；`main` 只能是 `void` / `anyerror!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/io/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等不响应取消（要停就 close 队列 / set 事件）、Mutex 不自旋。
   `RwLock` / `Condition` / `Barrier` 还没做。
@@ -512,7 +512,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 - **调阻塞的 C 库**：`io.run_blocking(f, args)` 交给 `std.thread.tasks` 的线程池跑完再回来（协程里调 SQLite 这类阻塞的库不卡事件循环）；`io.await_task(fut)` 等 `std.thread.tasks` 的任务。
 
 ```zig
-fn serve(io: Io, a: mem.Allocator) !void {
+fn serve(io: Io, a: mem.Allocator) anyerror!void {
     var l = try io.listen_tcp(.{ .port = 8080 });
     defer l.deinit();
     var limit: io.Semaphore = .{ .permits = 1000 };            // 最多 1000 个连接同时处理
@@ -525,7 +525,7 @@ fn serve(io: Io, a: mem.Allocator) !void {
     };
 }
 
-fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) !void {
+fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) anyerror!void {
     defer limit.release();
     var c = conn;
     defer c.deinit();
@@ -539,7 +539,7 @@ fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) !v
     }
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var gpa = heap.Gpa.init();
     defer gpa.deinit();
     var loop = try io.Evented.init(gpa.allocator());
@@ -607,6 +607,8 @@ case std_io_Select_app_anon_3_idle: return 0;
 | 一直在后台跑的专门线程（音频、渲染提交） | `std.thread` |
 | 线程之间共享数据 | `std.thread.sync`（第 2.2.7 节）、`std.core.atomic` |
 | 协程之间共享数据、限制并发数 | `Io` 的 `Queue`、`Mutex`、`Semaphore` |
+
+业务错误可用 `std.core.Failure(Code, Details)` 附上数据。`code` 是 `!Code`，`details` 是 `Details`，不分配内存。`name()` 返回枚举成员名。服务协议应自行提供稳定的错误标识，示例见 [语法手册第 9.2 节](syntax.md#92-错误枚举和服务边界)。
 
 ## 4. SIMD
 

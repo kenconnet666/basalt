@@ -117,7 +117,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     // 新的实体，带着这些组件（组件的元组，可以是空的 .{}）
-    pub fn spawn(self: *Self, a: mem.Allocator, comps: $C) !Entity {
+    pub fn spawn(self: *Self, a: mem.Allocator, comps: $C) anyerror!Entity {
         var e: Entity = undefined;
         if (self.free.pop()) |i| {
             e = .{ .index = i, .gen = self.gens.items[i] };
@@ -133,7 +133,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     // 删掉实体和它的组件；句柄已经失效的什么也不做
-    pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) !void {
+    pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) anyerror!void {
         if (!self.alive(e)) return;
         for (#fields(T)) |f| _ = #field(self.stores, f.name).remove(e.index);
         self.gens.items[e.index] += 1;
@@ -152,7 +152,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     // 加上（有了就换掉）；实体失效了是 error.dead_entity
-    pub fn add(self: *Self, a: mem.Allocator, e: Entity, v: $V) !void {
+    pub fn add(self: *Self, a: mem.Allocator, e: Entity, v: $V) anyerror!void {
         if (!self.alive(e)) return error.dead_entity;
         try self.store(V).put(a, e.index, v);
     }

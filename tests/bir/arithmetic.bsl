@@ -90,7 +90,7 @@ fn mix(x: i32, y: i32) i32 {
     return m;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     defer args.deinit(a);

@@ -87,7 +87,7 @@ fn stack_worker() void {
     _ = #atomic_rmw(&bumps, .add, done, .relaxed);
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
 
     mpmc = try sync.MpmcQueue(u64).init(a, 1000); // 取整到 1024

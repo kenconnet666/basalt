@@ -485,6 +485,7 @@ pub const Data = union(enum) {
 pub const Type = struct {
     data: Data,
     distinct_name: ?*const DistinctName = null,
+    error_base: ?*Type = null, // !E 独立参与类型匹配，复用枚举 E 的成员、布局和取值
 
     pub fn is_int(self: *const Type) bool {
         return self.data == .int;
@@ -563,6 +564,7 @@ pub const TypeTable = struct {
     gpu_buffers: HashMap(GpuBufferKey, *Type) = .{},
     fixeds: HashMap(FixedKey, *Type) = .{},
     optionals: HashMap(*Type, *Type) = .{},
+    error_enums: HashMap(*Type, *Type) = .{},
     error_unions: HashMap(PairKey, *Type) = .{},
     error_literals: HashMap([]const u8, *Type) = .{},
     functions: HashMap([]const u8, *Type) = .{}, // 键：参数和返回类型的地址连起来
@@ -827,6 +829,14 @@ pub const TypeTable = struct {
         const s = mem.create(self.al(), StructInfo).!;
         s.* = .{};
         return self.make(.{ .struct_ = s });
+    }
+
+    pub fn error_enum(self: *TypeTable, base: *Type) *Type {
+        if (self.error_enums.get(base)) |t| return t;
+        const t = self.make(base.data);
+        t.error_base = base;
+        self.error_enums.put(self.al(), base, t).!;
+        return t;
     }
 
     pub fn new_enum(self: *TypeTable) *Type {
@@ -1195,6 +1205,7 @@ fn put_num(a: mem.Allocator, out: *List(u8), v: u64) void {
 
 // key 是 type_key（符号用：结构体写符号名、函数和向量的逗号后面不空格），不然是 type_name
 fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void {
+    if (t.error_base != null) put(a, out, "!");
     if (t.distinct_name) |d| {
         put(a, out, if (key) d.name else d.display);
         return;
@@ -1272,16 +1283,9 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
         },
         .error_set => |e| put(a, out, e.display),
         .error_union => |u| {
-            if (key) {
-                put(a, out, u.set.data.error_set.display); // type_key 没有自己的写法：照 type_name
-            } else if (!u.set.data.error_set.any) {
-                write_name(a, out, u.set, false);
-            }
-            if (key and u.set.data.error_set.any) {
-                out.items = out.items[0 .. out.items.len - u.set.data.error_set.display.len];
-            }
+            write_name(a, out, u.set, key);
             put(a, out, "!");
-            write_name(a, out, u.payload, false);
+            write_name(a, out, u.payload, key);
         },
         .function => |f| write_fn(a, out, &f, key, if (key) "fn(" else "fn ("),
         .closure => |sig| write_fn(a, out, &sig.data.function, key, "Fn("),
@@ -1605,7 +1609,7 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     const e = t.new_error_set(&.{ "b", "a", "b" }, "MyError");
     try #expect(e.data.error_set.names.len == 2 and e.data.error_set.names[0] == "a" and e.data.error_set.has("b"));
     try #expect(type_name(n, t.error_union(e, t.void_t)) == "MyError!void");
-    try #expect(type_name(n, t.error_union(t.any_error(), i32_t)) == "!i32");
+    try #expect(type_name(n, t.error_union(t.any_error(), i32_t)) == "anyerror!i32");
     try #expect(t.error_literal("x") == t.error_literal("x") and type_name(n, t.error_literal("x")) == "error.x");
     const ib = [2]*Type{ i32_t, t.bool_t };
     const f = t.function(&ib, t.void_t);

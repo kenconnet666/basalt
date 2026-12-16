@@ -11,7 +11,7 @@ import std.core.{List};
 import std.core.text.diff;
 
 // 按段把 a 改成 b，查段确实把一边变成另一边；返回改动的记号数
-fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize {
+fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerror!usize {
     const al = testing.allocator();
     var out: List(u32) = .{};
     defer out.deinit(al);
@@ -32,7 +32,7 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize 
 }
 
 // 最短编辑距离（只有插入删除），O(nm) 的动态规划，给小例子对照 Myers 是不是最短
-fn edit_distance(a: []const u32, b: []const u32) !usize {
+fn edit_distance(a: []const u32, b: []const u32) anyerror!usize {
     const al = testing.allocator();
     var prev = try mem.alloc(al, usize, b.len + 1);
     defer mem.free(al, prev);

@@ -42,7 +42,7 @@ fn load(path: []const u8) LoadError!u32 {
 
 // 推断的错误集：不查名字
 // @error anything 随便写
-fn inferred(x: u32) !u32 {
+fn inferred(x: u32) anyerror!u32 {
     if (x == 0) return error.zero;
     return x;
 }

@@ -16,7 +16,7 @@ import std.io;
 import std.core.mem;
 import std.core.text;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const s = "e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{1F1E8}\u{1F1F3}\u{1F1FA}\u{1F1F8}\u{915}\u{94D}\u{937}\r\na";
     var g = text.graphemes(s);

@@ -24,7 +24,7 @@ fn require(mode: u8, rollback: *bool) E!u32 {
     return (try read(mode)) orelse return error.missing;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var state: u32 = 0;
     if ((try lookup(0, &state)) != null or state != 1) #panic("null");
     if (lookup(1, &state)) |_| {

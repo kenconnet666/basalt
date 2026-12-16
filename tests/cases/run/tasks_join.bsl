@@ -59,7 +59,7 @@ async fn parent(fs: io.Io, canceled: *bool) co.Task(void) {
     _ = await io.all(fs, .{sleepy(fs, 30000, 0, canceled)});
 }
 
-fn nested(fs: io.Io, a: mem.Allocator) !void {
+fn nested(fs: io.Io, a: mem.Allocator) anyerror!void {
     var canceled = false;
     var g = io.Group.init(fs, a);
     try g.spawn(parent, .{ fs, &canceled });
@@ -69,7 +69,7 @@ fn nested(fs: io.Io, a: mem.Allocator) !void {
     if (canceled) io.println("nested canceled") else io.println("nested not canceled");
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var b = exercise(io.blocking(), "blocking");
     b.run();

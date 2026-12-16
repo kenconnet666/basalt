@@ -216,7 +216,7 @@ import std.core.time;
 
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
 // clean：改完的文件查一遍没有错
-fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) ![]const u8 {
+fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) anyerror![]const u8 {
     const dir = try fmt.alloc_print(al, $"basalt-out/fix-test-{time.Instant.now().ns}");
     try io.blocking().make_path(dir);
     const file = try fmt.alloc_print(al, $"{dir}/app.bsl");

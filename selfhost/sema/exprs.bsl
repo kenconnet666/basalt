@@ -118,7 +118,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .unwrap_error => |base| return unwrap_error(b, n, base),
         .try_expr => |v| return try_expr(b, n, v, expected),
         .catch_expr => |c| return catch_expr(b, n, c, expected),
-        .error_lit => |name| return error_lit(b, n, name),
+        .error_lit => |name| return error_lit(b, n, name, expected),
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
         .block => |blk| return block_value(b, n, blk, expected),
         .anon_init => |items| return anon_init(b, n, items, expected),
@@ -140,7 +140,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             if (stmt(b, n)) |x| blk.stmts.push(b.al(), x).!;
             return stmt_expr(b, tt.void_t, n.span, blk, mk(b, tt.void_t, n.span, .undef));
         },
-        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_set_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
+        .self_type, .ptr_type, .slice_type, .array_type, .optional_type, .error_enum_type, .error_set_type, .error_union_type, .fn_type => return type_value(b, resolve_type(b.ctx(), n), n.span), // ?f.type、[]T：类型当值（只在编译期有）
         .container_type, .distinct_type, .interface_type => { // 类型函数里造的类型（return struct { … };）：名字是实例的名字（同 #Struct）
             const f = b.func orelse {
                 // 模块级 if 选类型时没有函数上下文。只返回错误占位类型会让布局计算把它当成零字节。
@@ -872,7 +872,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = has, .rhs = false_ } });
     }
     // .名字 跟着另一边的类型：在左边时先查右边（算的先后照旧是先左后右）
-    const swapped = bin.lhs.data == .enum_lit and bin.rhs.data != .enum_lit;
+    const swapped = (bin.lhs.data == .enum_lit and bin.rhs.data != .enum_lit) or (bin.lhs.data == .error_lit and bin.rhs.data != .error_lit);
     const first = if (swapped) bin.rhs else bin.lhs;
     const second = if (swapped) bin.lhs else bin.rhs;
     var x = check(b, first, null);
@@ -905,6 +905,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const z = x;
         x = y;
         y = z;
+        if (x.ty.error_base == y.ty) y = coerce(b, y, x.ty) else if (y.ty.error_base == x.ty) x = coerce(b, x, y.ty);
     }
     if (x.ty.data == .vector or y.ty.data == .vector) return vector_compare(b, c, x, y, n.span, bin.op_span); // 得到 bool 向量
     // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
@@ -1053,6 +1054,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
     switch (u.op) {
         .bang => {
             const v = check(b, u.operand, if (expected != null and expected.?.data == .vector) expected else tt.bool_t);
+            if (v.data == .type_value) return type_value(b, error_enum_type(b.ctx(), v.data.type_value, u.operand.span), n.span);
             if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_) return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } }); // 掩码取反
             const e = coerce(b, v, tt.bool_t);
             if (e.data == .bool_) return mk(b, tt.bool_t, n.span, .{ .bool_ = !e.data.bool_ });
@@ -1237,10 +1239,11 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）
     const numeric = to.is_numeric() or to.data == .vector;
     const branches = a.value.data == .if_expr or a.value.data == .switch_expr;
-    const e = check(b, a.value, if (numeric and (!branches or literal_like(a.value))) to else null);
+    const e = check(b, a.value, if (to.error_base != null or numeric and (!branches or literal_like(a.value))) to else null);
     const from = e.ty;
     if (is_err(to) or is_err(from)) return error_expr(b, n.span);
     if (from == to) return e;
+    if (from.error_base == to or to.error_base == from) return enum_view(b, e, to);
     if (to.data == .interface_) return make_iface(b, e, to, n.span, n_text(b, a.value.span)); // &x as Shape
     if (to.is_fixed() or from.is_fixed()) return fixed_cast(b, e, to, n.span);
     if (to.is_decimal() or from.is_decimal()) return decimal_cast(b, e, to, n.span);
@@ -2247,7 +2250,7 @@ fn body_ret(b: *Body) *Type {
     return fn_body_ret(b.func.?);
 }
 
-// try x：x 出错时把错误交给调用方（函数要返回 !T），不出错时是 x 的值
+// try x：x 出错时把错误交给调用方（函数要返回 anyerror!T），不出错时是 x 的值
 fn is_fn_box(n: *const ast.Node) bool {
     return n.data == .builtin_call and n.data.builtin_call.name == "fn_box";
 }
@@ -2267,7 +2270,7 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
     const ret = if (pf) |p| p.func.ty.?.data.function.ret else body_ret(b);
     if (ret.data != .error_union and !is_err(ret)) {
         const which = if (pf != null) "inline " else "";
-        rep(b, "S020", n.span, $"'try' passes the error on: the {which}function must return an error union ('!T')");
+        rep(b, "S020", n.span, $"'try' passes the error on: the {which}function must return an error union ('anyerror!T')");
     }
     if (b.defer_depth > 0) rep(b, "S013", n.span, $"'try' can't leave a defer block");
     const tmp = hidden_local(b, "__res", a.ty, value.span);
@@ -2379,8 +2382,33 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     return stmt_expr(b, res.ty, n.span, pre, res);
 }
 
-// error.x
-fn error_lit(b: *Body, n: *ast.Node, name: []const u8) *hir.Expr {
+// error.x 先按上下文匹配标记的枚举，保持枚举身份。只有旧错误集使用全局错误编号。
+fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
+    if (expected) |t| {
+        if (t.error_base != null) return enum_member(b, t, name, n.span);
+        if (t.data == .union_ and t.data.union_.choice) {
+            var selected: ?*Type = null;
+            var marked = false;
+            for (t.data.union_.variants.items) |v| {
+                const ty = v.payload;
+                if (ty.error_base != null) {
+                    marked = true;
+                    if (ty.data.enum_.member_index(name) == null) continue;
+                } else if (ty.data != .error_set or !ty.data.error_set.has(name)) continue;
+                if (selected != null) {
+                    rep(b, "S002", n.span, $"ambiguous error.{name} in {tname(b, t)}; qualify the enum member or use 'as !Enum'");
+                    return error_expr(b, n.span);
+                }
+                selected = ty;
+            }
+            if (selected) |ty| {
+                if (ty.error_base != null) return enum_member(b, ty, name, n.span);
+            } else if (marked) {
+                rep(b, "S012", n.span, $"no error alternative of {tname(b, t)} declares '{name}'");
+                return error_expr(b, n.span);
+            }
+        }
+    }
     b.x.c.w.note_error(name);
     if (b.x.c.w.opts.index != null) index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = n.span.end - name.len as u32, .end = n.span.end }, fmt.alloc_print(b.al(), $"error.{name}").!, .enum_member, b.x.c.w.error_decls.get(name) orelse .{});
     if (!b.x.c.w.named_errors.put(b.al(), name).!) check_name(b.x.c, name, b.at(n.span), "error", false);
@@ -2531,14 +2559,22 @@ fn float_resize_ok(b: *Body, from: *Type, to: *Type, at: Span) bool {
     return false;
 }
 
+fn enum_view(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
+    if (e.data == .int) return mk_at(b, to, e.span, e.data);
+    return cast_to(b, e, to, .reinterpret);
+}
+
 pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const to = to0 orelse return e;
     const from = e.ty;
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
+    if (to.error_base == from) return enum_view(b, e, to);
     if (to.data == .union_ and to.data.union_.choice) {
         var match: ?u32 = null;
+        var marked: ?u32 = null;
         for (to.data.union_.variants.items, 0..) |v, i| {
             if (v.name == "null" or v.payload.data == .void_) continue;
+            if (v.payload.error_base == from) marked = i as u32;
             const error_match = e.data == .error_const and v.payload.data == .error_set and v.payload.data.error_set.has(e.data.error_const);
             if (v.payload != from and !error_match and !(from.data == .untyped_int and v.payload.is_int()) and !(from.data == .untyped_float and v.payload.is_float())) continue;
             if (match != null) {
@@ -2547,7 +2583,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             }
             match = i as u32;
         }
-        const which = match orelse return mismatch(b, e, to);
+        const which = match orelse marked orelse return mismatch(b, e, to);
         const payload = coerce(b, e, to.data.union_.variants.items[which].payload);
         if (is_err(payload.ty)) return payload;
         return mk_at(b, to, e.span, .{ .union_init = .{ .variant = which, .payload } });

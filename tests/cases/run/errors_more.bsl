@@ -22,7 +22,7 @@ fn check_len(s: []const u8) ParseError!usize {
     return s.len;
 }
 
-fn with_undo(s: []const u8) !usize {
+fn with_undo(s: []const u8) anyerror!usize {
     errdefer |e| {
         io.print("undo ");
         if (e == error.empty) io.println("empty") else io.println("too_long");
@@ -30,7 +30,7 @@ fn with_undo(s: []const u8) !usize {
     return try check_len(s);
 }
 
-fn order() !void {
+fn order() anyerror!void {
     defer io.println(" d1");
     errdefer io.print(" e1");
     defer io.print(" d2");
@@ -48,7 +48,7 @@ fn point(ok: bool) ParseError!Point {
     return Point{ .x = 3, .y = 4 };
 }
 
-fn name(ok: bool) !([]const u8) {
+fn name(ok: bool) anyerror!([]const u8) {
     if (!ok) return error.closed;
     return "abc";
 }

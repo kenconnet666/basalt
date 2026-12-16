@@ -14,7 +14,7 @@ fn middle(n: u32) u32 {
     return leaf(same) +% same;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const same: u32 = 2;
     const result = middle(same);
     if (result +% same != 21) return error.bad;

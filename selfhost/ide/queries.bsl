@@ -1461,7 +1461,7 @@ const Fixture = struct {
     tmp: io.TempDir,
     an: *Analysis,
 
-    fn init(a: mem.Allocator, name: []const u8, files: []const [2][]const u8, entry: []const u8) !Fixture {
+    fn init(a: mem.Allocator, name: []const u8, files: []const [2][]const u8, entry: []const u8) anyerror!Fixture {
         var arena = mem.Arena.init(a);
         const al = arena.allocator();
         var tmp = try io.TempDir.create(a, try fmt.alloc_print(al, $"basalt-{name}"));

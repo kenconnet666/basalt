@@ -167,11 +167,11 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
     }
 }
 
-// 写明了的错误集的名字；推断的（!T）、拼起来的、别的模块的给 null（不查）
+// 写明了的错误集的名字；拼起来的、别的模块的给 null（不查）
 fn error_names(c: *Checker, ret: ?*ast.Node) ?[]ast.NameSpan {
     const r = ret orelse return null;
     if (r.data != .error_union_type) return null;
-    var set = r.data.error_union_type.set orelse return null;
+    var set = r.data.error_union_type.set;
     if (set.data == .ident) {
         const name = set.data.ident;
         var found: ?*ast.Node = null;

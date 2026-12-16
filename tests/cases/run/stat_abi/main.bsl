@@ -10,7 +10,7 @@ extern fn reference_stat(path: [*:0]const u8, size: *u64, modified_ns: *i64, mod
 extern fn set_mtime(path: [*:0]const u8, sec: i64) i32;
 extern fn symlink(target: [*:0]const u8, name: [*:0]const u8) i32;
 
-fn compare(path: [:0]const u8) !void {
+fn compare(path: [:0]const u8) anyerror!void {
     var expected: posix.Stat = undefined;
     var got: posix.Stat = undefined;
     if (reference_stat(path.ptr, &expected.size, &expected.mtime_ns, &expected.mode) != 0) return error.reference_failed;
@@ -22,7 +22,7 @@ fn compare(path: [:0]const u8) !void {
     try #expect(st.is_dir == (got.mode & 0o170000 == 0o040000));
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var dir = try io.TempDir.create(a, "basalt-stat");
     defer dir.deinit();

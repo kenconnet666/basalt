@@ -1918,7 +1918,7 @@ fn echo_server(l: io.TcpListener, cert: []const u8, key_pem: []const u8, tls13: 
     t.close();
 }
 
-fn round_trip(cert: []const u8, key_pem: []const u8, tls13: bool) !void {
+fn round_trip(cert: []const u8, key_pem: []const u8, tls13: bool) anyerror!void {
     const a = testing.allocator();
     const fs = io.blocking();
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));

@@ -16,7 +16,7 @@ pub fn main() void {
     run() catch |e| io.println($"error {#error_name(e)}");
 }
 
-fn run() !void {
+fn run() anyerror!void {
     const a = mem.c_allocator();
     var buf: List(u8) = .{};
     defer buf.deinit(a);

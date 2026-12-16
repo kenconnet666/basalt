@@ -165,7 +165,7 @@ fn cleanup() u64 {
     return trace;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     if (stepped(0) != 0 or stepped(2) != 2 or stepped(3) != 23 or stepped(8) != 54) return error.step;
     if (nested(0) != 0 or nested(1) != 102 or nested(2) != 112 or nested(6) != 284) return error.nested;
     if (first(0) != 101 or first(1) != 201 or first(2) != 3) return error.choice;

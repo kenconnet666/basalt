@@ -692,7 +692,7 @@ fn sample() Unit {
     return .{ .name = "main.bsl", .comp_dir = "/proj", .dirs = &F.dirs, .files = &F.files, .types = &sample_types, .funcs = &F.funcs, .rows = &F.rows };
 }
 
-fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) !void {
+fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) anyerror!void {
     var frames: List(Frame) = .{};
     defer frames.deinit(a);
     try #expect(try d.lookup(a, addr, &frames));

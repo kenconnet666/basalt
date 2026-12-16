@@ -261,7 +261,7 @@ import .elf;
 
 const Sample = enum { calls, reject_calls, generator, reject_generators };
 
-fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, sample: Sample) !void {
+fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[]const u8, sample: Sample) anyerror!void {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();

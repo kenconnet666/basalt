@@ -52,13 +52,13 @@ const vectors = [_]Vector{
 const long_1025 = "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444f4c4a22b4b399155358a994e52bf255de60035742ec71bd08ac275a1b51cc6bfe332b0ef84b409108cda080e6269ed4b3e2c3f7d722aa4cdc98d16deb554e5627be8f955c98e1d5f9565a9194cad0c4285f93700062d9595adb992ae68ff12800ab67a";
 
 // 官方向量的输入：第 i 个字节是 i % 251
-fn input(a: mem.Allocator, n: usize) ![]u8 {
+fn input(a: mem.Allocator, n: usize) anyerror![]u8 {
     const buf = try mem.alloc(a, u8, n);
     for (0..n) |i| buf[i] = #trunc(u8, i % 251);
     return buf;
 }
 
-fn expect_hex(got: []const u8, want: []const u8) !void {
+fn expect_hex(got: []const u8, want: []const u8) anyerror!void {
     var buf: [512]u8 = undefined;
     const s = try fmt.buf_print(&buf, $"{got:x}");
     try #expect(s == want);

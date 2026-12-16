@@ -13,7 +13,7 @@ import std.core.text;
 
 extern fn strlen(s: [*]const u8) usize;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const d0 = time.DateTime.from_unix(0);
     const d1 = time.DateTime.from_unix(951827405);
     const d2 = time.DateTime.from_unix(-1);

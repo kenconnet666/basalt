@@ -65,7 +65,7 @@ const Rng = struct {
 const alphabet = [_][]const u8{ "a", "b", "c", "x", " ", " ", "\n", "\t", "é", "中", "文", "😀", "𝄞" };
 
 // 随机文字：ASCII、换行、制表符、两三四字节的字
-fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) ![]u8 {
+fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) anyerror![]u8 {
     var s: List(u8) = .{};
     errdefer s.deinit(a);
     for (0..pieces) |_| try s.append_slice(a, alphabet[rng.below(alphabet.len)]);
@@ -79,7 +79,7 @@ fn random_boundary(rng: *Rng, s: []const u8) usize {
     return o;
 }
 
-fn check_all_positions(r: *const Rope, s: []const u8) !void {
+fn check_all_positions(r: *const Rope, s: []const u8) anyerror!void {
     try #expect(r.size() == s.len);
     try #expect(r.summary().* == TextSummary.of(s));
     var line_starts: List(usize) = .{};

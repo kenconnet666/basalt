@@ -94,7 +94,7 @@ fn queue_bump() void {
     }
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var ts: [4]thread.Thread(void) = undefined;
     for (&ts) |*t| t.* = try thread.spawn(a, .{}, bump, .{});
@@ -129,7 +129,7 @@ pub fn main() !void {
     try small_locks(a);
 }
 
-fn small_locks(a: mem.Allocator) !void {
+fn small_locks(a: mem.Allocator) anyerror!void {
     var ts: [4]thread.Thread(void) = undefined;
     for (&ts, 0..) |*t, i| t.* = try thread.spawn(a, .{}, byte_bump, .{i});
     for (&ts) |*t| t.join();

@@ -49,7 +49,7 @@ const Rng = struct {
 };
 
 // 在 s 上随机做几处不重叠的替换，返回补丁（新文字写回 s）
-fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) !Patch {
+fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) anyerror!Patch {
     var cuts: [8]usize = undefined;
     const n = rng.below(5);
     for (0 .. 2 * n) |k| cuts[k] = if (s.len() == 0) 0 else rng.below(s.len() + 1);
@@ -89,7 +89,7 @@ fn sort_small(xs: []usize) void {
 }
 
 // 按补丁从旧文字和新文字拼出新文字，查补丁和文字对得上
-fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) !bool {
+fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) anyerror!bool {
     var out: List(u8) = .{};
     defer out.deinit(a);
     var pos: usize = 0;

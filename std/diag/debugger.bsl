@@ -1065,7 +1065,7 @@ fn debuggee_thread(x: u32) u32 {
     return y + 1;
 }
 
-fn run_in_thread() !void {
+fn run_in_thread() anyerror!void {
     var t = try thread.spawn(testing.allocator(), .{ .name = "debuggee" }, debuggee_thread, .{4 as u32});
     const r = t.join();
     try #expect(r == 13);

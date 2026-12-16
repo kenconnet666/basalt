@@ -29,7 +29,7 @@ fn worker() void {
     _ = bs_report_error(42, null);
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const names = [_][*:0]const u8{ "", "missing" };
     io.redirect_output(sink, null);
     bs_err_trace(true, "outer.bsl", 3, "outer");

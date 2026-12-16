@@ -1,4 +1,4 @@
-// 错误（syntax.md 第 10 节）：错误集、E!T、!void、try、catch（含 |e|）、if / else |e|、errdefer 只在出错时跑、error 比较；
+// 错误（syntax.md 第 10 节）：错误集、E!T、anyerror!void、try、catch（含 |e|）、if / else |e|、errdefer 只在出错时跑、error 比较；
 // main 返回了错误：打出错误名和错误返回追踪（第 10.2 节），退出码 1
 // #exit: 1
 // #output: parse 42 = 42
@@ -24,20 +24,20 @@ fn parse(s: []const u8) ParseError!u32 {
     return n;
 }
 
-fn total(a: []const u8, b: []const u8) !u32 {
+fn total(a: []const u8, b: []const u8) anyerror!u32 {
     const x = try parse(a);
     const y = parse(b) catch 0;
     return x + y;
 }
 
-fn step(fail: bool) !void {
+fn step(fail: bool) anyerror!void {
     errdefer io.println("rollback");
     defer io.print("");
     if (fail) return error.empty;
     io.println("ok path");
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     io.print("parse 42 = ");
     io.print($"{try parse("42")}");
     io.println("");

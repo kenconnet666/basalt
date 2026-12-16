@@ -25,7 +25,7 @@ fn writer(fs: io.Io, f: io.File, at: u64, text: []const u8) void {
     while (done < text.len) done += fs.write_at(f, text[done..], at + done) catch unreachable;
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) !void {
+fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) anyerror!void {
     var log = Log{};
     {
         var g = io.Group.init(fs, a);
@@ -65,7 +65,7 @@ fn nap(fs: io.Io, count: *u32) void {
     count.* += 1;
 }
 
-fn many(fs: io.Io, a: mem.Allocator) !u32 {
+fn many(fs: io.Io, a: mem.Allocator) anyerror!u32 {
     var count: u32 = 0;
     var g = io.Group.init(fs, a);
     for (0..1000) |_| try g.spawn(nap, .{ fs, &count });
@@ -74,7 +74,7 @@ fn many(fs: io.Io, a: mem.Allocator) !u32 {
     return 7;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     try exercise(io.blocking(), a, "blocking", false);
 

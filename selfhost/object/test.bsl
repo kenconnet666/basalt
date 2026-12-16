@@ -49,7 +49,7 @@ const RecordSample = struct {
     const lines = [_]x64.Line{ .{ .offset = 0, .line = 43 }, .{ .offset = 48, .line = 44 } };
 };
 
-fn record_sample(a: mem.Allocator, windows: bool) !x64.Function {
+fn record_sample(a: mem.Allocator, windows: bool) anyerror!x64.Function {
     // 预先按 C 对照布局编码。运行时由 C 回调逐字段读取，独立检查调试记录的偏移。
     const body = [_]u8{
         0xc7, 0x45, 0xe0, 171, 0, 0, 0, // kind
@@ -105,7 +105,7 @@ test "目标文件写出：嵌套结构、联合、数组和字段对齐" {
     try #expect_error(error.invalid_object, bad.layout(&arena, false));
 }
 
-fn sample(a: mem.Allocator, windows: bool, second: bool) !x64.Function {
+fn sample(a: mem.Allocator, windows: bool, second: bool) anyerror!x64.Function {
     const base: u8 = if (windows) 0x41 else 0x47;
     const pass: u8 = if (windows) 0xc1 else 0xc7;
     const code = [_]u8{
@@ -125,7 +125,7 @@ fn sample(a: mem.Allocator, windows: bool, second: bool) !x64.Function {
 }
 
 // 同一个函数同时经过窄整数、扩展寄存器和栈上传参。正文只使用帧槽，不假定入参寄存器仍然有效。
-fn mixed(arena: *mem.Arena) !x64.Function {
+fn mixed(arena: *mem.Arena) anyerror!x64.Function {
     const params = [_]x64.Local{
         .{ .name = "small", .ty = .i8, .slot = 1, .param = true },
         .{ .name = "digit", .ty = .u8, .slot = 2, .param = true },
@@ -172,7 +172,7 @@ test "目标文件写出：八种整数、栈参数与变长栈帧" {
 }
 
 // 同级块复用 [rbp-12]。内部块结束后，调试器必须继续解析后面的同级块。
-fn scoped(a: mem.Allocator) !x64.Function {
+fn scoped(a: mem.Allocator) anyerror!x64.Function {
     const Data = struct {
         const body = [_]u8{
             0x8b, 0x45, 0xfc, 0x89, 0x45, 0xf8, // result = seed

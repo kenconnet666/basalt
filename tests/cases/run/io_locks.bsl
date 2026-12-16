@@ -118,7 +118,7 @@ fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
     }
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator) !void {
+fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var s: Shared = .{};
     {
         var g = io.Group.init(fs, a);

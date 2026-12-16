@@ -34,7 +34,7 @@ import std.core.fmt;
 import std.io.process;
 import std.tls;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var args = try process.args(a);
@@ -85,7 +85,7 @@ pub fn main() !void {
 }
 
 // 服务器：证书（DER）和私钥（PEM），接一个连接、回一个 HTTP 的响应
-fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u8) !void {
+fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u8) anyerror!void {
     const cert = try io.read_file(fs, a, cert_path);
     const pem = try io.read_file(fs, a, key_path);
     const key = try tls.ServerKey.from_pem(pem);

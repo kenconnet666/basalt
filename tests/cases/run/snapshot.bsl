@@ -33,7 +33,7 @@ fn reader() void {
     }
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var ts: [3]thread.Thread(void) = undefined;
     for (&ts) |*t| t.* = try thread.spawn(a, .{}, reader, .{});

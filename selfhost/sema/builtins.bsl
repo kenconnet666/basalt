@@ -270,20 +270,17 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
         const msg = expr(b, args[0], tt.slice(tt.u8_t(), true));
         return intrinsic(b, tt.noreturn_t, s, .panic, &.{msg});
     }
-    if (name == "error_name") { // #error_name(e)：错误的名字
-        if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
-        const e = check(b, args[0], null);
-        if (is_err(e.ty)) return error_expr(b, s);
-        if (e.ty.data != .error_set) {
-            rep(b, "S002", args[0].span, $"'#error_name' takes an error, found {tname(b, e.ty)}");
-            return error_expr(b, s);
-        }
-        return mk(b, tt.slice(tt.u8_t(), true), s, .{ .error_name = e });
-    }
-    if (name == "tag_name") { // 枚举成员、联合标签的名字
+    if (name == "error_name" or name == "tag_name") {
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         var a = check(b, args[0], null);
         if (is_err(a.ty)) return error_expr(b, s);
+        if (name == "error_name") {
+            if (a.ty.data == .error_set) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .error_name = a });
+            if (a.ty.error_base == null) {
+                rep(b, "S002", args[0].span, $"'#error_name' takes an error, found {tname(b, a.ty)}");
+                return error_expr(b, s);
+            }
+        }
         if (a.ty.data == .union_) a = mk_at(b, a.ty.data.union_.tag.?, a.span, .{ .tag_of = a });
         if (a.ty.data == .enum_ and !a.ty.data.enum_.flags) {
             // 编译期就知道的成员（comptime 参数、常量）：直接是名字的字符串常量（#compile_error 的插值、编译期的 if 都认）

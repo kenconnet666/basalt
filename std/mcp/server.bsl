@@ -303,7 +303,7 @@ const Seen = struct {
 };
 
 // 跑一遍：输入是一行一条的消息，给出按 id 排好的回复
-fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) ![10]?Seen {
+fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) anyerror![10]?Seen {
     var input: List(u8) = .{};
     defer input.deinit(a);
     for (msgs) |m| {

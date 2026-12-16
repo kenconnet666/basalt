@@ -162,7 +162,7 @@ pub const Break = struct { label: []const u8, value: ?*Node };
 pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false, is_volatile: bool = false }; // *volatile T：syntax.md 第 19.3 节
 pub const SliceType = struct { elem: *Node, is_const: bool, zero_end: bool = false };
 pub const ArrayType = struct { len: *Node, elem: *Node };
-pub const ErrorUnion = struct { set: ?*Node, payload: *Node };
+pub const ErrorUnion = struct { set: *Node, payload: *Node };
 pub const Defer = struct { body: *Node, on_error: bool = false, capture: ?*Capture = null };
 pub const Assign = struct { op: Tok, lhs: *Node, rhs: *Node };
 
@@ -293,6 +293,7 @@ pub const Data = union(enum) {
     slice_type: SliceType,
     array_type: ArrayType,
     optional_type: *Node,
+    error_enum_type: *Node,
     container_type: Container,
     interface_type: Interface,
     infer_type: []const u8,
@@ -359,7 +360,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             try out.push(a, x.lo);
             try add(a, out, x.hi);
         },
-        .deref, .unwrap, .unwrap_error, .try_expr, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .use_decl => |b| try out.push(a, b),
+        .deref, .unwrap, .unwrap_error, .try_expr, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .error_enum_type, .use_decl => |b| try out.push(a, b),
         .catch_expr => |x| {
             try out.push(a, x.lhs);
             try out.push(a, x.rhs);
@@ -449,7 +450,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             try field_children(a, out, x.assoc);
         },
         .error_union_type => |x| {
-            try add(a, out, x.set);
+            try out.push(a, x.set);
             try out.push(a, x.payload);
         },
         .var_decl => |v| {
@@ -955,7 +956,7 @@ const Dumper = struct {
                 try self.node(c, "len", x.len);
                 try self.node(c, "elem", x.elem);
             },
-            .optional_type => |e| {
+            .optional_type, .error_enum_type => |e| {
                 try self.end();
                 try self.node(c, "elem", e);
             },
@@ -988,7 +989,7 @@ const Dumper = struct {
             },
             .error_union_type => |x| {
                 try self.end();
-                try self.opt(c, "set", x.set);
+                try self.node(c, "set", x.set);
                 try self.node(c, "payload", x.payload);
             },
             .var_decl => |x| {

@@ -23,7 +23,7 @@ pub fn main() void {
     run() catch |e| io.print($"error {#error_name(e)}\n");
 }
 
-fn run() !void {
+fn run() anyerror!void {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();

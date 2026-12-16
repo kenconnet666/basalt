@@ -37,7 +37,7 @@ fn collect_big(a: mem.Allocator, xs: []const u32) mem.Error!collections.List(u32
     return from x in xs where x > 1 select x into list(a);
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const users = [_]User{
         .{ .name = "ada", .age = 36, .city = "london" },
         .{ .name = "bob", .age = 12, .city = "paris" },

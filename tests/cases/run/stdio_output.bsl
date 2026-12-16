@@ -48,7 +48,7 @@ fn send() void {
     io.eprint("e");
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     if (bs_output_redirected()) return error.unexpected_sink;
     io.redirect_output(switch_once, &left);
     defer io.redirect_output(null, null);

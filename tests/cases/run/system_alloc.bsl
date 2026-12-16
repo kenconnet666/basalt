@@ -8,7 +8,7 @@ import std.io;
 extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
 extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
 
-fn check(a: mem.Allocator, size: usize, align: usize) !void {
+fn check(a: mem.Allocator, size: usize, align: usize) anyerror!void {
     const p = a.alloc(size, align) orelse return error.out_of_memory;
     defer a.free(p, size, align);
     if (#int_from_ptr(p) % align != 0) return error.bad_alignment;
@@ -19,7 +19,7 @@ fn check(a: mem.Allocator, size: usize, align: usize) !void {
     }
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     // 同时验证接口调用。若拿到指针就输出地址，不能让优化器把返回值当成只和 null 比较。
     if (a.alloc(~(0 as usize), 64)) |ptr| {

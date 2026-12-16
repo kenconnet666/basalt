@@ -8,7 +8,7 @@ fn before_call(add: *fn (i32) i32, value: i32) i32 {
     return add(value);
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = try io.process.args(a);
     defer args.deinit(a);

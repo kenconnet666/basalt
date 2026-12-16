@@ -18,9 +18,9 @@ fn make() Res {
     return .{};
 }
 
-fn step() !void {}
+fn step() anyerror!void {}
 
-fn released_then_returned() !Res {
+fn released_then_returned() anyerror!Res {
     var r = make();
     defer r.deinit();
     try step();
@@ -33,14 +33,14 @@ fn released_then_returned_plain() Res {
     return r; // #error(S022): drop the 'defer'
 }
 
-fn early_manual(c: bool) !void {
+fn early_manual(c: bool) anyerror!void {
     var r = make(); // #error(S110): a 'return' or 'try' between 'r' and its 'r.deinit()'
     try step();
     if (c) return;
     r.deinit();
 }
 
-fn early_defer() !void {
+fn early_defer() anyerror!void {
     var r = make(); // #error(S110): a 'return' or 'try' between 'r' and its 'defer'
     try step();
     defer r.deinit();
@@ -67,7 +67,7 @@ fn drops() void {
 // ---------------------------------------------------------------- 不该报的
 
 // 造好再交出去：errdefer 只在出错时放
-fn build() !Res {
+fn build() anyerror!Res {
     var r = make();
     errdefer r.deinit();
     try step();
@@ -82,7 +82,7 @@ fn adjacent() void {
 }
 
 // 分支里先放了再 return：不漏
-fn branch_release(c: bool) !void {
+fn branch_release(c: bool) anyerror!void {
     var r = make();
     if (c) {
         r.deinit();

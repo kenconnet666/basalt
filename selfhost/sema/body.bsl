@@ -410,7 +410,7 @@ fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
     }
 }
 
-// 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
+// 函数体查完：anyerror!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
 pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u32) void {
     const blk = func.body.?;
     const ret = fn_body_ret(func);
@@ -580,7 +580,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         .var_decl => |v| return local_var(b, n, v),
         .defer_stmt => |d| {
             const ret = if (b.paste) |pf| pf.func.ty.?.data.function.ret else fn_body_ret(b.func.?); // fn 里的：看它自己的返回类型
-            if (d.on_error and ret.data != .error_union and !is_err(ret)) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error ('!T'); use 'defer'");
+            if (d.on_error and ret.data != .error_union and !is_err(ret)) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error ('anyerror!T'); use 'defer'");
             b.defer_depth += 1;
             if (d.on_error) b.runtime_depth += 1; // errdefer 走不走运行时才知道
             var body: *hir.Stmt = undefined;

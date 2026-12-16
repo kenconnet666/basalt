@@ -87,7 +87,7 @@ fn width(a: u8, b: u8) u32 {
     return count;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var a: usize = 0;
     var b: usize = 0;
     var c: usize = 0;

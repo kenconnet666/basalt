@@ -129,7 +129,7 @@ fn set_later(e: *sync.Event) void {
     e.set();
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var s = Shared{};
     var ts: [4]thread.Thread(u64) = undefined;

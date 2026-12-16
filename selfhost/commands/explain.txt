@@ -161,9 +161,9 @@ A compile-time constant is needed here (switch prongs, enum values, global initi
 comptime arguments, array lengths).
 
 @@ S020
-'try' needs the function to return an error union (E!T or !T).
+'try' needs the function to return an error union (E!T or anyerror!T).
 
-    fn load(path: []const u8) !Data { const f = try open(path); … }
+    fn load(path: []const u8) anyerror!Data { const f = try open(path); … }
 
 @@ S021
 The switch isn't exhaustive: handle every enum member / union variant / error, or add 'else'.

@@ -175,7 +175,7 @@ fn mem_path(a: mem.Allocator, pid: u32) ?[*:0]const u8 {
     return dup_z(a, buf.items);
 }
 
-fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) !void {
+fn push_num(buf: *List(u8), a: mem.Allocator, v: u32) anyerror!void {
     var tmp: [10]u8 = undefined;
     var n: usize = 0;
     var x = v;

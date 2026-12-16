@@ -15,7 +15,7 @@ const Stack = struct {
 
     const Cell = struct { value: u32, below: ?*Cell };
 
-    pub fn push(self: *Stack, a: mem.Allocator, v: u32) !void {
+    pub fn push(self: *Stack, a: mem.Allocator, v: u32) anyerror!void {
         const c = try mem.create(a, Cell);
         c.* = .{ .value = v, .below = self.top };
         self.top = c;
@@ -100,7 +100,7 @@ fn fill(b: *Box) u32 {
     return in.x[0];
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = heap.gpa();
     var s = Stack{};
     defer s.deinit(a);

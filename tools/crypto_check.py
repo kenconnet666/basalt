@@ -46,7 +46,7 @@ fn arr(comptime N: usize, s: []const u8) [N]u8 {
     return out;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = try process.args(a);
     defer args.deinit(a);

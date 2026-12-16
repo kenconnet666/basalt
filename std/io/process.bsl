@@ -361,7 +361,7 @@ pub fn exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 }
 
 // 结束整个进程、退出码是 code（C 的 exit：atexit 登记的和 C 的缓冲照常收尾；还没跑的 defer 不跑，同 Zig 的 process.exit）
-// main 只能是 void / !void：要别的退出码就收尾以后调它
+// main 只能是 void / anyerror!void：要别的退出码就收尾以后调它
 pub fn exit(code: u8) noreturn {
     c_exit(code as i32);
 }

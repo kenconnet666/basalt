@@ -226,7 +226,7 @@ pub const Request = struct {
 import std.core.testing;
 
 // 输出里的 Date 头换成 "Date: -"（时间每次不一样）
-fn normalize(a: mem.Allocator, s: []const u8) ![]u8 {
+fn normalize(a: mem.Allocator, s: []const u8) anyerror![]u8 {
     var out: List(u8) = .{};
     errdefer out.deinit(a);
     var rest = s;
@@ -240,7 +240,7 @@ fn normalize(a: mem.Allocator, s: []const u8) ![]u8 {
 }
 
 // 请求流 input 交给服务器，每个请求：回 "方法 目标 正文"（HEAD 也这样回；/stream 分两块流着回；/ignore 不读正文）
-fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
+fn serve(a: mem.Allocator, input: []const u8) anyerror![]u8 {
     var src = io.BytesReader.init(input);
     var out: List(u8) = .{};
     defer out.deinit(a);

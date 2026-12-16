@@ -501,7 +501,7 @@ pub const Group = struct {
 
 // 任务组等到所有任务结束。回调返回错误时先取消尚未开始的任务，再等待并交回错误。
 // 有任务返回了错误、没人 wait 它时交出 error.task_failed。在任务里起的组以那个任务的组为父
-pub fn group(pool: *Pool, body: Fn(*Group) !void) !void {
+pub fn group(pool: *Pool, body: Fn(*Group) anyerror!void) anyerror!void {
     var g = Group{ .pool, .parent = current_group };
     defer g.wait();
     errdefer g.cancel();

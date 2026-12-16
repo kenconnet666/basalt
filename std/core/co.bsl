@@ -8,8 +8,8 @@
     }
     for (count(10)) |x| sum += x;                  // 直接接 for（不停 next() 到 null，结束时放掉帧）
 
-    async fn fetch(id: u32) co.Task(!u32) { … }    // 任务：return 结果
-    async fn both() co.Task(!u32) {
+    async fn fetch(id: u32) co.Task(anyerror!u32) { … }    // 任务：return 结果
+    async fn both() co.Task(anyerror!u32) {
         return try await fetch(1) + try await fetch(2); // await：对称转移去跑它、做完转回来
     }
     var t = both(); const n = try t.run();           // 不在 async fn 里：run() 跑完、拿结果

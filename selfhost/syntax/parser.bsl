@@ -1080,10 +1080,10 @@ const Parser = struct {
                 const elem = self.type_expr();
                 return self.make(self.since(start), .{ .optional_type = elem });
             },
-            .bang => { // !T：任何错误
+            .bang => { // !E：错误枚举，类型检查时验证 E
                 _ = self.advance();
-                const payload = self.type_expr();
-                return self.make(self.since(start), .{ .error_union_type = .{ .set = null, .payload } });
+                const elem = self.type_expr();
+                return self.make(self.since(start), .{ .error_enum_type = elem });
             },
             .kw_fn => return self.fn_type(false), // fn (A) R：只在 *fn 里
             .l_bracket => {

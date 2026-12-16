@@ -40,7 +40,7 @@ fn at(m: M3, r: usize, c: usize) i32 {
     return m[r, c];
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var xs: [10]f32 = undefined;
     var ys: [10]f32 = undefined;
     for (&xs, &ys, 0..) |*x, *y, i| {

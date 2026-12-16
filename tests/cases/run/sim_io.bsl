@@ -8,7 +8,7 @@ import std.core.testing;
 import std.core.time;
 import std.core.co;
 
-fn hour(fs: io.Io) !u64 {
+fn hour(fs: io.Io) anyerror!u64 {
     const t0 = time.Instant.now();
     try fs.sleep(.from_secs(3600));
     return time.Instant.now().since(t0).ns;
@@ -27,7 +27,7 @@ fn nap(fs: io.Io, ms: u64, tag: u32) io.Canceled!u32 {
     return tag;
 }
 
-fn race(fs: io.Io, a: mem.Allocator) !void {
+fn race(fs: io.Io, a: mem.Allocator) anyerror!void {
     const t0 = time.Instant.now();
     const slow = try io.future(fs, a, nap, .{ fs, 200 as u64, 1 as u32 });
     const fast = try io.future(fs, a, nap, .{ fs, 1 as u64, 2 as u32 });
@@ -54,7 +54,7 @@ fn step(fs: io.Io, out: *[4]u8, n: *usize, tag: u8) void {
 }
 
 // 四个同时就绪的协程按什么先后跑完（记成 "abcd" 这样）
-fn order(fs: io.Io, a: mem.Allocator) ![4]u8 {
+fn order(fs: io.Io, a: mem.Allocator) anyerror![4]u8 {
     var out: [4]u8 = .{ 0, 0, 0, 0 };
     var n: usize = 0;
     const w = try io.future(fs, a, step, .{ fs, &out, &n, 'a' as u8 });
@@ -68,7 +68,7 @@ fn order(fs: io.Io, a: mem.Allocator) ![4]u8 {
     return out;
 }
 
-fn run_order(seed: u64) ![4]u8 {
+fn run_order(seed: u64) anyerror![4]u8 {
     const a = testing.allocator();
     var sim = io.SimIo.init(a, .{ .seed });
     defer sim.deinit();
@@ -88,7 +88,7 @@ test "种子：0 是先来先跑，同一个种子每次一样" {
     try #expect(differs); // 有的种子换了先后
 }
 
-fn faulty(fs: io.Io) !void {
+fn faulty(fs: io.Io) anyerror!void {
     try io.write_file(fs, "basalt-sim-io.txt", "one");
     try #expect_error(error.no_space, io.write_file(fs, "basalt-sim-io.txt", "two"));
     try fs.delete("basalt-sim-io.txt");
@@ -114,7 +114,7 @@ test "无栈任务：await 的睡也用虚拟的时钟" {
     try #expect(real.elapsed().secs() < 5.0);
 }
 
-fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) !void {
+fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) anyerror!void {
     try #expect(sim.file_data("basalt-sim-data/config.json").? == "{}"); // put_file 放好的
     try fs.make_path("basalt-sim-data/logs");
     try io.write_file(fs, "basalt-sim-data/logs/a.txt", "hello");
@@ -149,7 +149,7 @@ test "内存里的文件系统：读写、目录、改名、删除，不碰磁�
     try #expect_error(error.not_found, io.blocking().stat("basalt-sim-data")); // 真的磁盘上没有
 }
 
-fn holder(fs: io.Io) !void {
+fn holder(fs: io.Io) anyerror!void {
     const f = try fs.open("lock.txt", .{});
     defer fs.close(f);
     try f.lock(fs, .exclusive);
@@ -157,7 +157,7 @@ fn holder(fs: io.Io) !void {
     f.unlock(fs);
 }
 
-fn waiter(fs: io.Io) !u64 {
+fn waiter(fs: io.Io) anyerror!u64 {
     const t0 = time.Instant.now();
     try fs.sleep(.from_ms(1)); // 等 holder 先拿到
     const f = try fs.open("lock.txt", .{});
@@ -168,7 +168,7 @@ fn waiter(fs: io.Io) !u64 {
     return time.Instant.now().since(t0).ns;
 }
 
-fn locks(fs: io.Io, a: mem.Allocator) !u64 {
+fn locks(fs: io.Io, a: mem.Allocator) anyerror!u64 {
     const h = try io.future(fs, a, holder, .{fs});
     const w = try io.future(fs, a, waiter, .{fs});
     try h.wait();

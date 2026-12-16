@@ -159,7 +159,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
 }
 
 // ref 里 [lo, hi) 换成 with
-fn replace(a: mem.Allocator, ref: *List(u32), lo: usize, hi: usize, with: []const u32) !void {
+fn replace(a: mem.Allocator, ref: *List(u32), lo: usize, hi: usize, with: []const u32) anyerror!void {
     var out: List(u32) = .{};
     try out.append_slice(a, ref.items[0..lo]);
     try out.append_slice(a, with);

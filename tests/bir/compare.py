@@ -137,7 +137,8 @@ def check_calls(compiler, root, release):
 def check_aggregates(compiler, root, release):
     mode = "release" if release else "debug"
     for source, expected in ((SOURCE.with_name("aggregates.bsl"), "aggregates ok\n"),
-                             (SOURCE.parents[1] / "cases/run/ordinary_results.bsl", "values 7 8 9 10\n")):
+                             (SOURCE.parents[1] / "cases/run/ordinary_results.bsl", "values 7 8 9 10\n"),
+                             (SOURCE.parents[1] / "cases/run/error_enum.bsl", "ready missing timeout none ok\n")):
         lines = source.read_text(encoding="utf-8").splitlines()
         functions = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
         for bir in (False, True):
@@ -146,7 +147,9 @@ def check_aggregates(compiler, root, release):
             opts = (["--release"] if release else []) + (["--bir"] if bir else [])
             log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
             if bir:
-                found = set(re.findall(rf"^bir fn {source.stem}\.(\w+) ", log, re.M))
+                found = set(re.findall(rf"^bir fn {source.stem}\.(\w+)(?:\(| )", log, re.M))
+                if source.stem == "error_enum":
+                    require(" = enum_view " in log and " = enum_name " in log, "enum error operations")
                 require(found == functions, f"{mode}: {source.name} missing {functions - found}, extra {found - functions}")
                 for token in (" = variant ", " = record(", " = field %", " = tag %", " = project %"):
                     require(token in log, token)

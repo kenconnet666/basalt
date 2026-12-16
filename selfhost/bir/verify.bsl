@@ -20,7 +20,7 @@ const Check = struct {
     sites: []?Site,
     nodes: []Node,
 
-    fn define(self: *Check, id: Id, bb: Id, pos: usize) !void {
+    fn define(self: *Check, id: Id, bb: Id, pos: usize) anyerror!void {
         if (id >= self.sites.len or self.sites[id] != null) return error.definition;
         const v = &self.f.values.items[id];
         if (v.scope > self.f.scopes.items.len) return error.scope;
@@ -30,13 +30,13 @@ const Check = struct {
         self.sites[id] = .{ .block = bb, .index = pos };
     }
 
-    fn edge(self: *Check, from: Id, e: ir.Edge) !void {
+    fn edge(self: *Check, from: Id, e: ir.Edge) anyerror!void {
         if (e.target == 0 or e.target >= self.nodes.len) return error.target;
         if (e.args.len != self.f.blocks.items[e.target].params.items.len) return error.arity;
         self.nodes[e.target].pred.push(self.f.a, from).!;
     }
 
-    fn graph(self: *Check) !void {
+    fn graph(self: *Check) anyerror!void {
         for (self.f.blocks.items, 0..) |*b, bb| {
             if (b.scope > self.f.scopes.items.len) return error.scope;
             for (b.params.items) |id| try self.define(id, bb, 0);
@@ -73,7 +73,7 @@ const Check = struct {
         return x;
     }
 
-    fn order(self: *Check) ![]Id {
+    fn order(self: *Check) anyerror![]Id {
         const a = self.f.a;
         const Visit = struct { id: Id, leave: bool = false };
         var stack: List(Visit) = .{};
@@ -129,7 +129,7 @@ const Check = struct {
         return rpo;
     }
 
-    fn definition(self: *Check, id: Id, at: Site) !*const ir.Value {
+    fn definition(self: *Check, id: Id, at: Site) anyerror!*const ir.Value {
         if (id >= self.sites.len) return error.operand;
         const def = self.sites[id].?;
         if (def.block == at.block) {
@@ -142,13 +142,13 @@ const Check = struct {
         return &self.f.values.items[id];
     }
 
-    fn use(self: *Check, id: Id, at: Site) !*Type {
+    fn use(self: *Check, id: Id, at: Site) anyerror!*Type {
         const value = try self.definition(id, at);
         if (value.op == .address or value.ty.data == .void_) return error.operand;
         return value.ty;
     }
 
-    fn access(self: *Check, id: Id, at: Site, writing: bool) !*Type {
+    fn access(self: *Check, id: Id, at: Site, writing: bool) anyerror!*Type {
         const addr = try self.definition(id, at);
         if (addr.op != .address) return error.address;
         switch (addr.op.address.base) {
@@ -162,7 +162,7 @@ const Check = struct {
         return addr.ty;
     }
 
-    fn address(self: *Check, a: ir.Address, at: Site, t: *Type) !void {
+    fn address(self: *Check, a: ir.Address, at: Site, t: *Type) anyerror!void {
         var elem: *Type = undefined;
         switch (a.base) {
             .global => |g| {
@@ -187,21 +187,21 @@ const Check = struct {
         if (t != elem or !ir.passable(t)) return error.type;
     }
 
-    fn view(_self: *Check, base: *Type, dest: *Type) !void {
+    fn view(_self: *Check, base: *Type, dest: *Type) anyerror!void {
         const elem = ir.element(base) orelse return error.type;
         const to = ir.element(dest) orelse return error.type;
         if (elem != to or (ir.read_only(base) and !ir.read_only(dest))) return error.type;
         if (ir.volatile_access(base) != ir.volatile_access(dest)) return error.type;
     }
 
-    fn arguments(self: *Check, e: ir.Edge, at: Site) !void {
+    fn arguments(self: *Check, e: ir.Edge, at: Site) anyerror!void {
         const params = self.f.blocks.items[e.target].params.items;
         for (e.args, 0..) |id, i| {
             if (try self.use(id, at) != self.f.values.items[params[i]].ty) return error.argument_type;
         }
     }
 
-    fn instruction(self: *Check, id: Id) !void {
+    fn instruction(self: *Check, id: Id) anyerror!void {
         const at = self.sites[id].?;
         const v = &self.f.values.items[id];
         switch (v.op) {
@@ -250,6 +250,10 @@ const Check = struct {
                 if (!ir.integer(v.ty) or (!ir.integer(from) and !ir.enumeration(from))) return error.type;
             },
             .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(try self.use(c.value, at))) return error.type,
+            .enum_view => |id0| {
+                const from = try self.use(id0, at);
+                if (!ir.enumeration(v.ty) or !ir.enumeration(from) or (from.error_base != v.ty and v.ty.error_base != from)) return error.type;
+            },
             .enum_name => |id0| {
                 if (!is_string(v.ty) or !v.ty.data.slice.is_const or !ir.enumeration(try self.use(id0, at))) return error.type;
             },
@@ -372,7 +376,7 @@ const Check = struct {
     }
 
     // 按闭区间排序后检查重叠和空洞，不枚举大区间里的每个整数。
-    fn dispatch(self: *Check, sw: ir.Switch, at: Site) !void {
+    fn dispatch(self: *Check, sw: ir.Switch, at: Site) anyerror!void {
         const t = try self.use(sw.subject, at);
         if (!ir.switch_key(t)) return error.switch_key;
         const exhaustive = self.f.blocks.items[sw.otherwise].end == .missing_case;
@@ -435,7 +439,7 @@ const Check = struct {
         if (next != top) return error.incomplete;
     }
 
-    fn body(self: *Check, bb: Id) !void {
+    fn body(self: *Check, bb: Id) anyerror!void {
         const b = &self.f.blocks.items[bb];
         for (b.body.items) |id| try self.instruction(id);
         const at = Site{ .block = bb, .index = b.body.items.len + 1 };
@@ -470,7 +474,7 @@ fn less_range(x: *const hir.Range, y: *const hir.Range) bool {
     return x.lo < y.lo;
 }
 
-pub fn verify(f: *const Function) ![]Id {
+pub fn verify(f: *const Function) anyerror![]Id {
     if (f.blocks.items.len == 0) return error.entry;
     for (f.scopes.items, 0..) |scope, i| if (scope.parent > i) return error.scope;
     var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len).!, .nodes = mem.alloc(f.a, Node, f.blocks.items.len).! };

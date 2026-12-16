@@ -65,7 +65,7 @@ test "多处编辑的补丁、锚点经补丁链懒变换（偏向、缓存）" 
 }
 
 // 在主选区的光标处打 s（打字、给定的时间），选区跟着走，时间往后 50 ms
-fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []const u8) !void {
+fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []const u8) anyerror!void {
     const at = sel.primary_selection().head;
     var before = try sel.clone(a);
     defer before.deinit(a);
@@ -76,7 +76,7 @@ fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []con
     t.* += 50;
 }
 
-fn type_char(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, c: u8) !void {
+fn type_char(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, c: u8) anyerror!void {
     const one = [_]u8{c};
     try type_text(a, b, sel, t, one[0..]);
 }

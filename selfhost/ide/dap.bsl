@@ -330,7 +330,7 @@ const Session = struct {
     }
 
     // 切片同时有 ptr / len 和下标。没有指定过滤器时按具名字段在前的顺序分页。
-    fn page(t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments) ![]const debugger.LocalValue {
+    fn page(t: mem.Allocator, d: *debugger.Debugger, parent: debugger.ValueRef, args: Arguments) anyerror![]const debugger.LocalValue {
         if (args.filter == "indexed") return d.elements(t, parent, args.start, args.count);
         if (parent.element != 0) {
             if (args.filter == "named") return &.{};

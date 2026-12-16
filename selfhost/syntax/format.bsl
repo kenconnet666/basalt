@@ -18,7 +18,7 @@ import .parser;
 
 const Role = enum(u8) {
     none,
-    prefix, // 前缀运算符：-x、&x、!x、*T、?T、!T（任何错误）
+    prefix, // 前缀运算符：-x、&x、!x、*T、?T、anyerror!T（任何错误）
     tight, // 两边不留空格的二元运算符：E!T
     init_brace, // T{ … }、error{ … } 的 {：前面不留空格
     call_paren, // 调用的 (：前面不留空格
@@ -385,10 +385,8 @@ const Formatter = struct {
                     self.role[self.matching(i)] = .type_close; // [*]T
                 }
             },
-            .optional_type => self.set(self.at(b), .prefix),
-            .error_union_type => |e| {
-                if (e.set) |s| self.set(self.next_is(s.span.end, .bang), .tight) else self.set(self.at(b), .prefix);
-            },
+            .optional_type, .error_enum_type => self.set(self.at(b), .prefix),
+            .error_union_type => |e| self.set(self.next_is(e.set.span.end, .bang), .tight),
             .call => |c| self.set(self.after_parens(c.callee.span.end, .l_paren), .call_paren),
             .slice_type, .array_type => {
                 const i = self.at(b);
@@ -686,7 +684,7 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
 
 import std.core.testing;
 
-fn fmt_text(a: mem.Allocator, text: []const u8) ![]u8 {
+fn fmt_text(a: mem.Allocator, text: []const u8) anyerror![]u8 {
     return (try format(a, text)) orelse try mem.dupe(a, u8, "<format failed>");
 }
 
@@ -694,7 +692,7 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
     const a = testing.allocator();
     const cases = [_][2][]const u8{
         .{ "const   x=1+2*-3;", "const x = 1 + 2 * -3;\n" },
-        .{ "fn f( a:u32,b : []const u8 )!void{return;}", "fn f(a: u32, b: []const u8) !void { return; }\n" },
+        .{ "fn f( a:u32,b : []const u8 )anyerror!void{return;}", "fn f(a: u32, b: []const u8) anyerror!void { return; }\n" },
         .{ "const p=Point{.x=1,.y=2};const q=.{1,2};const z=.{};const e=error{A,B};const o=.{x};", "const p = Point{ .x = 1, .y = 2 }; const q = .{ 1, 2 }; const z = .{}; const e = error{ A, B }; const o = .{x};\n" },
         .{ "fn h()u32{const v=blk:{break :blk 1;};return switch(c){.red=>v,else=>v-1};}", "fn h() u32 { const v = blk: { break :blk 1; }; return switch (c) { .red => v, else => v - 1 }; }\n" },
         .{ "fn f() void {\n  if (a) {\n        call(\n   1,\n   2,\n );\n  }\n  const total = a +\n      b;\n}\n", "fn f() void {\n    if (a) {\n        call(\n            1,\n            2,\n        );\n    }\n    const total = a +\n        b;\n}\n" },

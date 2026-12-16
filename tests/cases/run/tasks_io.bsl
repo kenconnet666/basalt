@@ -62,7 +62,7 @@ async fn parent(fs: io.Io, a: mem.Allocator, naps: u32, count: *u32, fut_out: *u
     fut_out.* = await fut.wait_op();
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) !void {
+fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) anyerror!void {
     var count: u32 = 0;
     var fut_out: u32 = 0;
     var echo: [64]u8 = undefined;
@@ -97,7 +97,7 @@ async fn long_nap(fs: io.Io, out: *bool) co.Task(void) {
     };
 }
 
-fn cancel_case(fs: io.Io, a: mem.Allocator) !void {
+fn cancel_case(fs: io.Io, a: mem.Allocator) anyerror!void {
     var canceled = false;
     var g = io.Group.init(fs, a);
     try g.spawn(long_nap, .{ fs, &canceled });
@@ -119,7 +119,7 @@ fn in_fiber(fs: io.Io) u32 {
     return t.run() - 2;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     try exercise(io.blocking(), a, "blocking", 50);
 

@@ -469,7 +469,7 @@ pub const Emitter = struct {
             .void_, .noreturn, .error_ => .none,
             .slice, .interface_, .closure => .pair, // 接口值：（上下文, 函数表）；Fn：（函数, 上下文）
             .optional => |e| if (e.data == .pointer) .scalar else if (self.cat(e) == .scalar) .pair else .aggregate, // ?*T 是可以为空的指针
-            .error_union => |u| if (u.payload.data == .void_) .scalar else if (self.cat(u.payload) == .scalar) .pair else .aggregate, // !void 就是错误编号
+            .error_union => |u| if (u.payload.data == .void_) .scalar else if (self.cat(u.payload) == .scalar) .pair else .aggregate, // anyerror!void 就是错误编号
             .struct_ => |s| if (s.backing != null) .scalar else .aggregate, // packed struct：就是它底下的整数
             .array, .union_ => .aggregate,
             else => .scalar,
@@ -1921,7 +1921,7 @@ const Case = struct {
     tt: types.TypeTable,
     w: World,
 
-    fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) !*Case {
+    fn open(a: mem.Allocator, name: []const u8, src: []const u8, tests: bool) anyerror!*Case {
         const self = try mem.create(a, Case);
         errdefer mem.destroy(a, self);
         self.arena = mem.Arena.init(a);
@@ -1970,7 +1970,7 @@ const Case = struct {
 // 编译器内建库（___chkstk_ms、emutls 的 __emutls_get_address）按静态库挂上，Windows 另外挂 mingw 的 libmingwex、libucrt（sincosf 这些静态的实现；
 // Linux 上 libc 的函数从测试程序自己里找，LLJIT 默认链进程的符号）。
 // ORC 没有平台的运行时、不认 TLS 的重定位，生成的代码用模拟的 TLS（JITTargetMachineBuilder 的默认）：运行时也按 -femulated-tls 编
-fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !void {
+fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) anyerror!void {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -2049,7 +2049,7 @@ const TestJit = struct {
     tests: bool = false, // 按测试构建查（有 test 块、生成测试表）
     ir: ?[]u8 = null,
 
-    fn open(a: mem.Allocator) !TestJit {
+    fn open(a: mem.Allocator) anyerror!TestJit {
         var l = try Llvm.open(a);
         errdefer l.deinit();
         const api = &l.api;
@@ -2079,7 +2079,7 @@ const TestJit = struct {
     }
 
     // 宿主进程里的函数交给 JIT：生成的代码里 extern 的 name 指到 addr
-    fn define(self: *TestJit, name: [*:0]const u8, addr: usize) !void {
+    fn define(self: *TestJit, name: [*:0]const u8, addr: usize) anyerror!void {
         const api = &self.l.api;
         const flags = llvm.JitSymbolFlags{ .generic_flags = 3, .target_flags = 0 }; // exported | callable
         var pairs = [_]llvm.OrcCSymbolMapPair{.{ .name = api.orc_lljit_mangle_and_intern(self.jit, name), .sym = .{ .address = addr as u64, .flags } }};
@@ -2088,7 +2088,7 @@ const TestJit = struct {
 
     // 编译临时源码和依赖，交给 LLJIT，返回入口函数地址。
     // 查出错、碰到还没移植的写法、IR 校验不过的，打出原因、返回错误
-    fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) !u64 {
+    fn compile(self: *TestJit, a: mem.Allocator, name: []const u8, src: []const u8) anyerror!u64 {
         const api = &self.l.api;
         var cs = try Case.open(a, name, src, self.tests);
         defer cs.deinit(a);
@@ -2280,7 +2280,7 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
         \\    return x / 2;
         \\}
         \\
-        \\fn check(x: i32) !i32 {
+        \\fn check(x: i32) anyerror!i32 {
         \\    if (x < 0) return error.negative;
         \\    return x + 1;
         \\}
@@ -2995,7 +2995,7 @@ test "生成：C 的 main（初始化运行时、main 返回错误时交给 bs_r
         \\    return x;
         \\}
         \\
-        \\pub fn main() !void {
+        \\pub fn main() anyerror!void {
         \\    _ = try work(1);
         \\}
         \\

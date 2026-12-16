@@ -1845,8 +1845,8 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
         "fn hint(x: bool) bool { return #expect(x, true); }",
         "test \"case\" { try #expect(true); }",
         "test \"case\" { try #expect(true); }",
-        "fn f() !void { try #expect(true); }",
-        "fn f() !void { try #expect_error(error.bad, g()); }",
+        "fn f() anyerror!void { try #expect(true); }",
+        "fn f() anyerror!void { try #expect_error(error.bad, g()); }",
     };
     for (sources, 0..) |src, i| {
         try io.write_file(io.blocking(), main, src);

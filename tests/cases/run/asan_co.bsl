@@ -32,7 +32,7 @@ fn overflow() co.Error!void {
     p[i] = 1;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var sum: u32 = 0;
     var c = try co.spawn(.{}, run_deep, .{&sum});
     defer c.deinit();

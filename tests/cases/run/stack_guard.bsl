@@ -3,7 +3,7 @@
 // #output: crash:
 extern fn bs_stack_alloc(size: *usize) ?[*]u8;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var size: usize = 65536;
     const lo = bs_stack_alloc(&size) orelse return error.no_stack;
     const guard = #ptr_from_int(*volatile u8, #int_from_ptr(lo) - 1);

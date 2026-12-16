@@ -236,7 +236,7 @@ const Seen = struct {
 };
 
 // 跑一遍：输入是一串消息，给出退出码和按 id 排好的回复
-fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) !u8 {
+fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) anyerror!u8 {
     var input: List(u8) = .{};
     defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
@@ -248,7 +248,7 @@ fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8
     return srv.run(h);
 }
 
-fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) ![8]?Seen {
+fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Seen {
     var got: [8]?Seen = undefined;
     for (&got) |*g| g.* = null;
     var back = io.BytesReader.init(out);

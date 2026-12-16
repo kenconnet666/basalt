@@ -137,7 +137,7 @@ fn recover(items: []const u32, i: usize) ?u32 {
     return lookup(items, i) catch null;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const alloc = mem.c_allocator();
     var args = try io.process.args(alloc);
     defer args.deinit(alloc);

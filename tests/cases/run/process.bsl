@@ -29,7 +29,7 @@ fn trim(s: []const u8) []const u8 {
     return s[0..n];
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator) !void {
+fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     // run：输出、错误、退出码
     var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
     var out = try io.process.run(fs, a, .{ .argv = &argv });

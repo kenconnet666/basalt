@@ -25,7 +25,7 @@ fn failed(r: error{expect_failed}!void) void {
     }
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     try #expect(true);
     const min: i64 = -9223372036854775808;
     const max: u64 = 0xffffffffffffffff;

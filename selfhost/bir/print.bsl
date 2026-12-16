@@ -63,6 +63,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     if (s.hi) |h| w.print($"%{h}").!;
                 },
                 .enum_cast => |c| w.print($"enum_cast %{c.value} checked={c.checked}").!,
+                .enum_view => |id0| w.print($"enum_view %{id0}").!,
                 .enum_name => |id0| w.print($"enum_name %{id0}").!,
                 .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
                 .unwrap => |u| w.print($"unwrap %{u.value} checked={u.checked}").!,

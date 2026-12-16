@@ -6,7 +6,7 @@ import std.io;
 import std.core.mem;
 import std.sys.posix;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var dir = try io.TempDir.create(a, "basalt-offset");
     defer dir.deinit();

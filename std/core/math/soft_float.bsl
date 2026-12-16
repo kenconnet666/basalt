@@ -456,7 +456,7 @@ fn same(F: type, x: Soft(F).Rep, y: F) bool {
 }
 
 // 四则运算和比较：和 F 本来的运算（宿主的硬件 / C 运行时）逐位比
-fn check_ops(F: type, rounds: usize) !void {
+fn check_ops(F: type, rounds: usize) anyerror!void {
     const S = Soft(F);
     var s: u64 = 0x9e3779b97f4a7c15;
     var t: u64 = 0x2545f4914f6cdd1d;

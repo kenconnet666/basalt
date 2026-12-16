@@ -492,7 +492,7 @@ fn test_server(l: io.TcpListener) void {
 // "zstd body, zstd body, zstd body" 用 libzstd 3 级压的（std.compress 只有 zstd 的解压）
 const hello_zst = [_]u8{ 0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x1f, 0x8d, 0x00, 0x00, 0x58, 0x7a, 0x73, 0x74, 0x64, 0x20, 0x62, 0x6f, 0x64, 0x79, 0x2c, 0x20, 0x01, 0x00, 0xa6, 0x8b, 0x17 };
 
-fn route(a: mem.Allocator, req: *Request) !void {
+fn route(a: mem.Allocator, req: *Request) anyerror!void {
     const t = req.head.target;
     if (t == "/hello") return req.respond(200, &.{.{ .name = "Content-Type", .value = "text/plain" }}, "hello");
     if (t == "/gzip") {

@@ -32,7 +32,7 @@ fn from_import() u32 {
     return reference.shared_value;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     if (reference.bump(6) != 16) return error.initial;
     var t = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
     t.join();

@@ -36,7 +36,7 @@ fn container_of(s: []const u8) compress.Container {
     return if (s == "zlib") .zlib else if (s == "gzip") .gzip else .raw;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
     var args = try process.args(a);

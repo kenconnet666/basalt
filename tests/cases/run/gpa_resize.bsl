@@ -6,7 +6,7 @@ import std.core.mem;
 import std.heap;
 import std.io;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     const a = heap.gpa();
     const limit: usize = 8192;
     const p = a.alloc(limit + 1, 1) orelse return error.out_of_memory;

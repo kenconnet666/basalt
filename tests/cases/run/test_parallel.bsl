@@ -23,7 +23,7 @@ var arrived: u32 = 0; // 并行的两个测试到了几个
 var running: u32 = 0; // 正在跑的不是 @serial 的测试
 
 // 等另一个也到：并行跑时马上碰上；一个个跑时等不到（等 5 秒算失败，只防卡住）
-fn meet() !void {
+fn meet() anyerror!void {
     _ = #atomic_rmw(&running, .add, 1, .seq_cst);
     defer _ = #atomic_rmw(&running, .sub, 1, .seq_cst);
     _ = #atomic_rmw(&arrived, .add, 1, .seq_cst);

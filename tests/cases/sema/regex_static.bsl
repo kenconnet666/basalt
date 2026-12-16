@@ -3,7 +3,7 @@ import std.core.mem;
 import std.heap;
 import std.core.regex;
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     var ok = try regex.compile_static(heap.gpa(), "[a-z]+");
     ok.deinit();
     var bad = try regex.compile_static(heap.gpa(), "ab(c"); // #error(S029): regex: bad pattern here

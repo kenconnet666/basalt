@@ -786,7 +786,7 @@ const Gated = struct {
     }
 };
 
-fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) !usize {
+fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) anyerror!usize {
     const packed = try compress(a, data, opts);
     defer mem.free(a, packed);
     const back = try decompress(a, packed, opts.container);

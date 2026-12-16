@@ -18,7 +18,7 @@ fn close_fd(fd: i32) void {
     if (builtin.os == .windows) _ = _close(fd) else _ = close(fd);
 }
 
-fn pipe_input() !void {
+fn pipe_input() anyerror!void {
     var fds: [2]i32 = undefined;
     const win = builtin.os == .windows;
     const rc = if (win) _pipe(&fds, 4096, 0x8000) else posix.pipe_cloexec(&fds);
@@ -40,7 +40,7 @@ fn pipe_input() !void {
     try #expect(try reader.read(&buf) == 0);
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     try pipe_input();
     const a = mem.c_allocator();
     const name = "BASALT_ENV_ROUNDTRIP";

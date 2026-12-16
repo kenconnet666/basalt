@@ -25,7 +25,7 @@ fn nap(fs: io.Io, ms: u64, tag: u32) io.Canceled!u32 {
     return tag;
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, evented: bool) !void {
+fn exercise(fs: io.Io, a: mem.Allocator, evented: bool) anyerror!void {
     const sq = try io.future(fs, a, square, .{7 as u32});
     try #expect(sq.wait() == 49);
 

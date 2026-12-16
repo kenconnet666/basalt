@@ -80,7 +80,7 @@ fn counter(n: *u32) co.Error!void {
     n.* += 1;
 }
 
-pub fn main() !void {
+pub fn main() anyerror!void {
     // 按帧推进的脚本：每 resume 一次跑到下一个让出
     var a = try co.spawn(.{}, script, .{ "a", 3 as u32 });
     defer a.deinit();
