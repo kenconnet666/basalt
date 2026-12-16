@@ -189,7 +189,7 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
     const n = n0 orelse return false;
     switch (n.data) {
         .container_type, .error_set_type, .interface_type, .distinct_type => return true,
-        .ptr_type, .slice_type, .array_type, .optional_type, .error_enum_type, .error_union_type, .fn_type => return true,
+        .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .fn_type => return true,
         .call => |x| {
             return switch (x.callee.data) {
                 .ident => |name| is_pascal(name),
@@ -200,7 +200,6 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
         .builtin_call => |b| return b.name == "Vector" or b.name == "Matrix" or b.name == "Int" or b.name == "Fixed",
         .ident => |name| return is_pascal(name) or c.w.types.builtin(name) != null,
         .field => |f| return is_pascal(f.name),
-        .unary => |op| return op.op == .bang and looks_like_type(c, op.operand),
         .binary => |op| return op.op == .pipe and (op.lhs.data == .null_lit or looks_like_type(c, op.lhs)) and (op.rhs.data == .null_lit or looks_like_type(c, op.rhs)),
         .if_expr => |i| return i.otherwise != null and looks_like_type(c, i.then) and looks_like_type(c, i.otherwise),
         else => return false,
@@ -249,7 +248,7 @@ pub fn has_infer(n0: ?*ast.Node) bool {
         .ptr_type => |p| return has_infer(p.elem),
         .slice_type => |x| return has_infer(x.elem),
         .array_type => |x| return has_infer(x.elem),
-        .optional_type, .error_enum_type => |e| return has_infer(e),
+        .optional_type => |e| return has_infer(e),
         .error_union_type => |eu| return has_infer(eu.payload),
         .call => |x| {
             for (x.args) |a| {

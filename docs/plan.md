@@ -18,13 +18,13 @@
 
 | 批 | 内容 |
 |---|---|
-| 语义清晰的写法 🟡 | 用户选定方案 A，`A \| B \| !Failure \| null` 的各项都是普通返回值。四种数学区间、类型判断、分支穷尽和不可变局部量缩小已接入。用户决定移除 `inline`、`try` 关键字和特殊尾随块，回调在括号里，`return` 只退出最近的函数或 lambda。普通 `for` 直接遍历反射结果，联合分支按捕获类型检查。优化属性独立。见 `clear_intervals.bsl` 和 `ordinary_results.bsl`。已将旧前缀签名迁为 `anyerror!T` 以保留错误追踪。旧种子编译第一级时由 `tools/seed_stage.cmake` 生成兼容输入，更新种子后去掉此适配。 |
+| 语义清晰的写法 🟡 | 用户选定方案 A，`A \| B \| Failure \| null` 的各项都是普通返回值。四种数学区间、类型判断、分支穷尽和不可变局部量缩小已接入。用户决定移除 `inline`、`try` 关键字和特殊尾随块，回调在括号里，`return` 只退出最近的函数或 lambda。普通 `for` 直接遍历反射结果，联合分支按捕获类型检查。优化属性独立。见 `clear_intervals.bsl` 和 `ordinary_results.bsl`。已将旧前缀签名迁为 `anyerror!T` 以保留错误追踪。旧种子编译第一级时由 `tools/seed_stage.cmake` 生成兼容输入，更新种子后去掉此适配。 |
 | 显式返回 ✅ | 根据旧版编译器的 AST 迁移 7463 处 `try`，其中 7462 处由脚本改写，管道里的 1 处拆成局部变量。旧接口用 `catch \|err\| return err` 明确早退，保留错误追踪和清理。新接口直接返回联合并按类型判断。迁移工具见 `tools/migrate_try.py`。LSP 为缩小类型的局部名保留声明和当前位置类型，补齐编译期短路分支的引用。用 4 个文件实测着色 596/596、引用 328/328，修复检查未执行分支时 `#compile_error_at` 的偏移哨兵溢出。 |
 | 配对操作 ✅ | 按用户选择，用普通回调配对锁、文件和内存，复杂情况显式释放。移除 `defer` 和 `errdefer`，同步迁移编译器、标准库、引擎、用例与编辑器。外层优先用循环或 `co.with_generator`。协程内跨挂起的资源使用 `#coro_on_close`，仅限协程函数体最外层，理由见 [语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。Windows / Linux 验证未启动、提前销毁、正常结束、逆序且仅调用一次。S011 禁止强制尾调用跳过迭代器清理或协程收尾。S106 识别关闭回调中直接执行的 `deinit`。 |
 | 第一批 ✅ | 竖着打通：词法 + 语法 + 检查的子集 → IR + 调试信息 → 进程内出目标文件 → lld → 跑；用例和调试信息测试、两个平台的 CI（compiler.md 第 7 节）。2026-12-10 做完：做完的标准都过了，两个平台的 `ci.ps1` 全过 |
 | 第二批 ✅ | 错误和可选（当时的 `scope` 第十四批去掉了）、枚举 / 联合 / `switch`（守卫、嵌套模式）、`package.jsonc` 和依赖、`basalt test`、警告。常驻进程挪到第九批（自己定的，见常驻进程那行）。2026-12-10 做完 |
 | 第三批 ✅ | 泛型（`linkonce_odr`）、接口（关联类型）、运算符重载（含左边是标量、复合赋值、多下标、切片）、`@derive`（含 `.deinit`）、元组、位标志、`packed struct`。2026-12-10 做完（另外做了：属性、`@delegate`、`distinct`、解构和声明字面量这些语法糖、`#hash`）；容器和哈希挪到第四批和 std 一起（自己定的：它们是 std 里用 basalt 写的模块，要 std 先接成真的包、分配器接口和测试分配器；它们要的语言特性这批都做了） |
-| 错误枚举 ✅ | 用户限定 `!E` 为普通枚举，声明沿用 `enum`，`return error.xx` 从返回签名中的 `!E` 选择成员。见 [数字解析](../tests/cases/run/parse_result.bsl)。新联合拒绝旧错误集参与错误名匹配，普通枚举缺少 `!` 时直接提示。按预期类型解析 `error.name`，拒绝同名歧义，支持 `#error_name`、泛型和显式分支。自己定排除位标志，带详情时用 `std.core.Failure(Code, Details)`，服务层显式映射稳定标识。见 [用例](../tests/cases/run/error_enum.bsl)。 |
+| 普通枚举作为返回值 ✅ | 用户决定移除枚举前缀 `!` 和按返回类型猜测 `error.xx` 的规则。统一写 `u32 \| ParseError`、`return ParseError.empty`，使用 `switch` 或 `if result is ParseError`。删除专用类型身份和 BIR 转换。旧的 `E!T` 仅在迁移中的接口保留。见[数字解析](../tests/cases/run/parse_result.bsl)和[服务错误映射](../tests/cases/run/error_enum.bsl)。 |
 | 第四批 ✅ | lambda、编译期和类型函数（含从值推类型）、插值字符串、查询写法（含 `into` 聚合、方法链）；std 接成真的包（io / fmt / mem / collections / hash / testing，容器和哈希从第三批挪来）、`@derive(.format)`。2026-12-10 做完；查询当值挪到第七批和生成器一起（自己定的：展开的循环要包成 `co.Gen(T)`） |
 | 第五批 ✅ | C 的调用约定、读 C 头文件（clang 进程内）、导出给 C（生成 C 头文件）、编包里的 C / C++ 源文件、自己写的 `text` / `json` / `regex`；做完开始 L7（挑引擎的一个小模块移植）。2026-12-10 做完；钩子挪到第六批（接的是任务池、分配器、锁）、Tracy 挪到第八批和性能分析、调试一起（自己定的） |
 | 第六批 ✅ | 线程、锁、原子、任务（自己写的工作窃取调度）、通用分配器 `heap.Gpa`（自己写）、`#Vector` / `#Matrix`、阻塞版 `Io` 的文件、钩子（`basalt_std.h` / `.hpp`，从第五批挪来）、字段的 `@align`、`#tail` / `#prefetch`。2026-12-10 做完；没做的写在各行的备注里（更多的锁和无锁结构、lockdep、任务的优先级、Gpa 把页还给系统、masked / gather、网络和进程跟第七批的事件版 `Io`） |

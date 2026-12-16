@@ -64,6 +64,10 @@ test "按钮：调用方不能改受管的角色" {
     g.button("确定", .{ .a11y = .{ .role = .link } });
 }
 
+// 旧前缀在类型位置报错，仍能继续解析后面的普通声明。
+fn retired() u32 | !ParseError {} // #error(P001): remove the '!' before the enum type
+fn negate(x: bool) bool { return !x; }
+
 // 规格 S 16.4：test 声明只在文件顶层，不能 pub / extern / export
 test pub const shared = 1; // #error(P001): a 'test' declaration is only for the tests in this file: it can't be 'pub'
 const Box = struct {

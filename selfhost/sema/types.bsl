@@ -473,7 +473,6 @@ pub const Data = union(enum) {
 pub const Type = struct {
     data: Data,
     distinct_name: ?*const DistinctName = null,
-    error_base: ?*Type = null, // !E 独立参与类型匹配，复用枚举 E 的成员、布局和取值
 
     pub fn is_int(self: *const Type) bool {
         return self.data == .int;
@@ -552,7 +551,6 @@ pub const TypeTable = struct {
     gpu_buffers: HashMap(GpuBufferKey, *Type) = .{},
     fixeds: HashMap(FixedKey, *Type) = .{},
     optionals: HashMap(*Type, *Type) = .{},
-    error_enums: HashMap(*Type, *Type) = .{},
     error_unions: HashMap(PairKey, *Type) = .{},
     error_literals: HashMap([]const u8, *Type) = .{},
     functions: HashMap([]const u8, *Type) = .{}, // 键：参数和返回类型的地址连起来
@@ -819,14 +817,6 @@ pub const TypeTable = struct {
         return self.make(.{ .struct_ = s });
     }
 
-    pub fn error_enum(self: *TypeTable, base: *Type) *Type {
-        if (self.error_enums.get(base)) |t| return t;
-        const t = self.make(base.data);
-        t.error_base = base;
-        self.error_enums.put(self.al(), base, t).!;
-        return t;
-    }
-
     pub fn new_enum(self: *TypeTable) *Type {
         const e = mem.create(self.al(), EnumInfo).!;
         e.* = .{};
@@ -987,7 +977,7 @@ pub const TypeTable = struct {
         return self.per_paste_t.?;
     }
 
-    // 错误集和其他类型一样，null 是没有载荷的独立标签。
+    // 普通枚举和其他类型一样，null 是没有载荷的独立标签。
     pub fn choice(self: *TypeTable, elems: []const *Type, nullable: bool) *Type {
         const k = self.addr_key(elems, if (nullable) self.void_t else null);
         if (self.choices.get(k)) |t| return t;
@@ -1196,7 +1186,6 @@ fn put_num(a: mem.Allocator, out: *List(u8), v: u64) void {
 
 // key 是 type_key（符号用：结构体写符号名、函数和向量的逗号后面不空格），不然是 type_name
 fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void {
-    if (t.error_base != null) put(a, out, "!");
     if (t.distinct_name) |d| {
         put(a, out, if (key) d.name else d.display);
         return;

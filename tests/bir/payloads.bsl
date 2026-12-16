@@ -6,7 +6,7 @@ import std.core.collections.{List};
 const ReadError = error{missing};
 const Item = struct { id: u32, name: []const u8, pair: [2]u32 };
 const Reason = enum { empty };
-const Reply = Item | !Reason | null;
+const Reply = Item | Reason | null;
 
 @inline(.never)
 fn maybe_view(bytes: []u8, present: bool) ?[]u8 {
@@ -106,7 +106,7 @@ fn force_item(n: u32) u32 {
 @inline(.never)
 fn bridge(n: u32) Reply {
     if (n == 0) return null;
-    const got = result(n - 1) catch return error.empty;
+    const got = result(n - 1) catch return Reason.empty;
     return got;
 }
 
@@ -114,7 +114,7 @@ fn bridge(n: u32) Reply {
 fn classify(n: u32) u32 {
     const reply = bridge(n);
     if reply is Item { return reply.id; }
-    if reply is !Reason { return 100; }
+    if reply is Reason { return 100; }
     return 200;
 }
 
@@ -166,12 +166,12 @@ fn rename(id: u32) u32 {
     var reply = bridge(id);
     switch reply {
         Item => |*item| { item.id += 10; },
-        !Reason => return 100,
+        Reason => return 100,
         null => return 200,
     }
     return switch reply {
         Item item => item.id,
-        !Reason => 0,
+        Reason => 0,
         null => 0,
     };
 }

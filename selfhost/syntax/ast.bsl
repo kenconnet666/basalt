@@ -291,7 +291,6 @@ pub const Data = union(enum) {
     slice_type: SliceType,
     array_type: ArrayType,
     optional_type: *Node,
-    error_enum_type: *Node,
     container_type: Container,
     interface_type: Interface,
     infer_type: []const u8,
@@ -357,7 +356,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             out.push(a, x.lo) catch |err| return err;
             add(a, out, x.hi) catch |err| return err;
         },
-        .deref, .unwrap, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .error_enum_type, .use_decl => |b| (out.push(a, b) catch |err| return err),
+        .deref, .unwrap, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .use_decl => |b| (out.push(a, b) catch |err| return err),
         .catch_expr => |x| {
             out.push(a, x.lhs) catch |err| return err;
             out.push(a, x.rhs) catch |err| return err;
@@ -956,7 +955,7 @@ const Dumper = struct {
                 self.node(c, "len", x.len) catch |err| return err;
                 self.node(c, "elem", x.elem) catch |err| return err;
             },
-            .optional_type, .error_enum_type => |e| {
+            .optional_type => |e| {
                 self.end() catch |err| return err;
                 self.node(c, "elem", e) catch |err| return err;
             },

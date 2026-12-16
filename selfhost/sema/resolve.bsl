@@ -440,10 +440,6 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8) void {
 fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
     const n = n0 orelse return null;
     switch (n.data) {
-        .unary => |op| {
-            if (op.op != .bang or alias_type(x, op.operand) == null) return null;
-            return resolve_type(x, n);
-        },
         .binary => |op| {
             if (op.op != .pipe) return null;
             var first = op.lhs;
@@ -452,7 +448,7 @@ fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             return null;
         },
         // 类型里的 pub const Error = error{ … }; 也是（以前漏了：用它写返回类型报“unknown type”）
-        .ptr_type, .slice_type, .array_type, .optional_type, .error_enum_type, .error_union_type, .self_type, .error_set_type, .fn_type => return resolve_type(x, n),
+        .ptr_type, .slice_type, .array_type, .optional_type, .error_union_type, .self_type, .error_set_type, .fn_type => return resolve_type(x, n),
         .ident => |name| {
             if (bound(x, name)) |b| return switch (b.*) {
                 .ty => |t| t,
@@ -774,11 +770,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
-        .error_enum_type => |base| return error_enum_type(x, resolve_type(x, base), base.span),
         .error_union_type => |u| return error_union_type(x, u.set, u.payload),
-        .unary => |u| { // !E 在表达式里也是逻辑非，只有类型位置才解释为错误枚举。
-            if (u.op == .bang) return error_enum_type(x, resolve_type(x, u.operand), u.operand.span);
-            report(x, "S018", n.span, $"a type was expected here, found an expression");
+        .unary => |u| {
+            if (u.op == .bang) report(x, "S002", n.span, $"remove the '!' before the enum type and return 'EnumName.member'") else report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
         .unsupported => |what| {
@@ -839,7 +833,6 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
     return type_outside(x, n); // 函数体以外：照全局常量的初值查
 }
 
-// E!T；!T 是“任何错误”
 // 所有分支都按类型区分。先展开别名，再按稳定的类型键排序，最后放空值。
 const Alternatives = struct {
     values: List(*Type) = .{},
@@ -885,7 +878,7 @@ const Alternatives = struct {
         const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
         if (ty != null and is_error(ty.?)) return false;
         if (ty != null and ty.?.data == .error_set) {
-            report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write '!{x.name(ty.?)}'");
+            report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write its name without a prefix");
             return false;
         }
         if (self.add(x, ty, n.span)) return true;
@@ -904,17 +897,6 @@ fn choice_type(x: Ctx, n: *ast.Node) *Type {
     return outcome;
 }
 
-// 前缀 !E 只标记普通枚举。布尔表达式中的 ! 仍为逻辑非。
-pub fn error_enum_type(x: Ctx, base: *Type, span: ast.Span) *Type {
-    if (is_error(base)) return base;
-    if (base.data == .enum_) named_ready(x.c.w, base);
-    if (base.data != .enum_ or base.error_base != null or base.data.enum_.flags) {
-        report(x, "S002", span, $"'!E' needs a non-flags enum, found {x.name(base)}; use 'anyerror!T' for the legacy error union");
-        return x.error_t();
-    }
-    return x.tt().error_enum(base);
-}
-
 fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
     const set = resolve_type(x, sn);
     if (set.data != .error_set) {
@@ -924,7 +906,7 @@ fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
     const p = resolve_type(x, payload);
     if (is_error(p)) return p;
     if (p.data == .noreturn or p.data == .error_union or p.data == .error_set) {
-        report(x, "S002", payload.span, $"'!{x.name(p)}' isn't a type: an error union carries a value (or void)");
+        report(x, "S002", payload.span, $"'{x.name(set)}!{x.name(p)}' isn't a type: an error union carries a value (or void)");
         return x.error_t();
     }
     return x.tt().error_union(set, p);

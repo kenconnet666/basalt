@@ -387,7 +387,7 @@ const Formatter = struct {
                     self.role[self.matching(i)] = .type_close; // [*]T
                 }
             },
-            .optional_type, .error_enum_type => self.set(self.at(b), .prefix),
+            .optional_type => self.set(self.at(b), .prefix),
             .error_union_type => |e| self.set(self.next_is(e.set.span.end, .bang), .tight),
             .call => |c| self.set(self.after_parens(c.callee.span.end, .l_paren), .call_paren),
             .slice_type, .array_type => {

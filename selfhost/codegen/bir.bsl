@@ -306,7 +306,7 @@ const Output = struct {
             },
             .len => |id| return .{ .a = self.values[id].b },
             .ptr => |id| return .{ .a = self.values[id].a },
-            .freeze, .assume_zero_end, .widen_error, .enum_view => |id| return self.values[id],
+            .freeze, .assume_zero_end, .widen_error => |id| return self.values[id],
             .slice => |s| {
                 const base = self.values[s.base];
                 const hi = if (s.hi) |id| self.values[id].a.? else base.b.?;

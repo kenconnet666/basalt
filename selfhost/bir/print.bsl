@@ -79,7 +79,6 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     if (s.hi) |h| w.print($"%{h}").!;
                 },
                 .enum_cast => |c| w.print($"enum_cast %{c.value} checked={c.checked}").!,
-                .enum_view => |id0| w.print($"enum_view %{id0}").!,
                 .enum_name => |id0| w.print($"enum_name %{id0}").!,
                 .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
                 .int_to_float, .float_to_int_sat, .float_resize, .bit_cast, .bool_to_int => |src| w.print($"{#tag_name(v.op)} %{src}").!,

@@ -199,7 +199,7 @@ def check_aggregates(compiler, root, release):
             if bir:
                 found = set(re.findall(rf"^bir fn {source.stem}\.(\w+)(?:\(| )", log, re.M))
                 if source.stem == "error_enum":
-                    require(" = enum_view " in log and " = enum_name " in log, "enum error operations")
+                    require(" = enum_name " in log, "ordinary enum names")
                 require(found == functions, f"{mode}: {source.name} missing {functions - found}, extra {found - functions}")
                 for token in (" = variant ", " = record(", " = field %", " = tag %", " = project %"):
                     require(token in log, token)
