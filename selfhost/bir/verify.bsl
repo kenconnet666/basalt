@@ -736,7 +736,7 @@ const Check = struct {
             for i in [1..ranges.items.len) {
                 if (ranges.items[i].lo != ranges.items[i - 1].hi + 1) return error.incomplete;
             }
-            if (ranges.items[ranges.items.len - 1].hi != domain.hi) return error.incomplete;
+            if (ranges.items[^1].hi != domain.hi) return error.incomplete;
         };
         const result = run_dispatch();
         names.deinit(a);
