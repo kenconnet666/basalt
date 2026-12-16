@@ -1133,6 +1133,36 @@ fn forward(ok: bool, count: *u32) u32 | !ReadError | null {
 
 ### 9.2 错误枚举和服务边界
 
+错误种类用普通 `enum` 声明。函数签名列出成功类型和错误类型，`return error.empty;` 查找的是返回签名里标记为 `!ParseError` 的枚举成员。函数体里不需要重复写枚举名，枚举本身仍可以按 `ParseError.empty` 正常使用。
+
+```zig
+const ParseError = enum { empty, bad_digit, overflow };
+
+fn parse(text: []const u8) u32 | !ParseError {
+    if text.len == 0 {
+        return error.empty;
+    }
+    var value: u32 = 0;
+    for c in text {
+        if c not in ['0'..'9'] {
+            return error.bad_digit;
+        }
+        const next = #checked_mul(value, 10) orelse return error.overflow;
+        value = #checked_add(next, c - '0') orelse return error.overflow;
+    }
+    return value;
+}
+
+fn describe(text: []const u8) []const u8 {
+    return switch parse(text) {
+        u32 => "ok",
+        !ParseError err => #error_name(err),
+    };
+}
+```
+
+[可运行用例](../tests/cases/run/parse_result.bsl) 验证空字符串、非数字、能表示的最大值和溢出。只写 `u32 | ParseError` 时，两个分支都代表普通值，`error.empty` 无法从中选出错误分支。
+
 在类型位置，`!E` 将普通枚举 E 标为错误类型。枚举的宽度和成员值保持不变，`E` 与 `!E` 在联合里是两个不同的分支。`!` 在布尔表达式中仍表示逻辑非。自己定排除 `@flags`，因为位标志组合没有唯一的成员名。
 
 ```zig
@@ -1240,68 +1270,14 @@ const bs_slice_const_u8 city = t3.has ? t3.value : BS_STR("未知");
 
 错误是全程序一张表里的编号（`uint16_t`，0 是没错）；错误不带载荷，要细节写进调用方给的诊断结构体。
 
+兼容接口使用 `E!T` 表示成功值和错误编号，其中 E 是旧错误集。以下只展示如何调用已有接口。
+
 ```zig
-const ParseError = error { empty, bad_digit };
-
-fn parse(s: []const u8) ParseError!u32 {
-    if (s.len == 0) return error.empty;
-    var n: u32 = 0;
-    for (s) |c| {
-        if (c < '0' or c > '9') return error.bad_digit;
-        n = n * 10 + (c - '0');
-    }
-    return n;
-}
-
-fn total(a: []const u8, b: []const u8) anyerror!u32 {
-    const x = parse(a) catch |err| return err;
-    const y = parse(b) catch 0;
-    return x + y;
-}
-
-fn save(path: []const u8) anyerror!void {
-    var f = fs.create(path) catch |err| return err;
-    errdefer fs.delete(path);          // 只在出错离开时
-    defer f.close();                   // 一定跑
-    f.write("hello") catch |err| return err;
-}
-```
-
-```c
-/* basalt_rt.h 里（生成的错误表）：BS_ERR_empty = 1, BS_ERR_bad_digit = 2, … */
-
-static bs_res_u32 geo_parse(bs_slice_const_u8 s) {
-    if (s.len == 0) return (bs_res_u32){ .err = BS_ERR_empty };
-    uint32_t n = 0;
-    for (size_t i = 0; i < s.len; i++) {
-        uint8_t c = s.ptr[i];
-        if (c < '0' || c > '9') return (bs_res_u32){ .err = BS_ERR_bad_digit };
-        n = n * 10 + (c - '0');
-    }
-    return (bs_res_u32){ .value = n };
-}
-
-static bs_res_u32 geo_total(bs_slice_const_u8 a, bs_slice_const_u8 b) {
-    bs_res_u32 t1 = geo_parse(a);
-    if (t1.err) return (bs_res_u32){ .err = t1.err };   /* 显式返回：原样往上交 */
-    const uint32_t x = t1.value;
-    bs_res_u32 t2 = geo_parse(b);
-    const uint32_t y = t2.err ? 0 : t2.value;           /* catch 0 */
-    return (bs_res_u32){ .value = x + y };
-}
-
-static bs_err geo_save(bs_slice_const_u8 path) {        /* anyerror!void 就是错误码 */
-    bs_res_std_fs_File t1 = std_fs_create(path);
-    if (t1.err) return t1.err;
-    std_fs_File f = t1.value;
-    bs_err t2 = std_fs_File_write(&f, BS_STR("hello"));
-    if (t2) {                                           /* 显式返回：出错离开——倒序跑 defer、errdefer */
-        std_fs_File_close(&f);
-        std_fs_delete(path);
-        return t2;
-    }
-    std_fs_File_close(&f);                              /* 正常离开：只跑 defer */
-    return 0;
+fn copy_text(path: []const u8) anyerror!void {
+    const file = fs.open(path) catch |err| return err;
+    const result = copy_contents(file);
+    file.close();
+    return result;
 }
 ```
 
