@@ -1316,6 +1316,19 @@ error.bad_digit
 
 ## 11. 控制流
 
+条件后面直接跟块时写 `if ready { … } else { … }`、`while i < n { … }`、`switch value { … }`。循环把变量放在数据源前，例如 `for item in items { … }` 和 `for item, i in items, [0..) { … }`。
+
+`for i in`、成员测试（`in` / `not in`、`∈` / `∉`）和 `switch` 的区间模式都按两端各自的括号读。方括号包含端点，圆括号排除端点。
+
+| 区间 | 逐个遍历的整数 |
+|---|---|
+| `(1..5)` | 2、3、4 |
+| `[1..5)` | 1、2、3、4 |
+| `(1..5]` | 2、3、4、5 |
+| `[1..5]` | 1、2、3、4、5 |
+
+`temperature in (..0)` 等价于 `temperature < 0`。缺失端必须开着，至少给一端。遍历必须有起点，省略终点时要由并排的数据源确定长度。升序遍历空区间执行零次，包含整数上界时在最后一次迭代后停止，不回绕。切片 `xs[1..5]` 的方括号属于下标，仍取下标 1 到 4。下面兼容的 `for (1..5) |i|` 的圆括号属于循环头，也仍取 1 到 4。
+
 ```zig
 const sign: i32 = if (x < 0) -1 else 1;      // if 是表达式（两支都是字面量：要写类型）
 
@@ -1685,12 +1698,42 @@ lambda 写成 `|x| 表达式` 或 `|x| { 语句 }`，参数类型从要它的地
 
 | 写法 | 交给 | 等价的 C | `return` / `try` 作用在 |
 |---|---|---|---|
-| 尾随块 `f(…) \|x\| { … }` | `inline fn` 按位置给完以后的那个 `Fn` 参数（再后面的用默认值） | 块的代码贴进调用处 | 外层函数（块就是贴进来的） |
+| 尾随块 `f(…) do \|x\| { … }` | `inline fn` 按位置给完以后的那个 `Fn` 参数（再后面的用默认值） | 块的代码贴进调用处 | 外层函数（块就是贴进来的） |
 | 括号里的 lambda `f(\|x\| …)` | `inline fn` 的 `Fn` 参数 | 也贴进去 | lambda 自己 |
 | 括号里的 lambda `f(\|x\| …)` | 普通函数的 `Fn` / `*fn` 参数 | 一个 `static` 函数 + 栈上的上下文结构体 | lambda 自己 |
 | `#fn_box(a, [x, y] \|e\| …)` | 要存起来的地方 | 分配的上下文，按值拷进 `x`、`y` | lambda 自己 |
 
-### 13.1 尾随块：贴进去的代码
+### 13.1 用 do 标出尾随块的返回边界
+
+`inline fn` 能把一段用户代码嵌进自定义控制结构。封装者决定何时调用、调用几次、如何清理。只想提示优化器内联普通调用时用 `@inline(.always)`。
+
+看 `return` 写在哪里就能确定退出位置。函数体里的退出该函数，括号内 lambda 的退出当前回调，`do` 块沿用调用点的返回边界。若调用点本身就在 lambda 里，退出的是那层 lambda。已登记的 `defer` 仍按离开作用域的次序执行。尾随块本身不产出回调结果，要交回一个值用括号内的 lambda。
+
+```zig
+inline fn apply(body: Fn(u32) void) void {
+    body(3);
+}
+
+fn outside() u32 {
+    apply() do |x| {
+        if x == 3 {
+            return 11;
+        }
+    }
+    return 22;
+}
+
+fn inside() u32 {
+    apply(|x| {
+        if x == 3 {
+            return;
+        }
+    });
+    return 22;
+}
+```
+
+`outside()` 返回 11，`inside()` 返回 22。迁移期仍接受省略 `do` 的旧尾随块，含义相同。
 
 `inline fn` 的最后一个参数是 `Fn` 时，调用处能在括号后面接一个块（C3 的 `@body` 宏、Kotlin 的 inline 函数同样的做法）。界面、事务、计时、加锁、测试表格这类 DSL 靠它
 （块和 `)` 在同一行；带参数的 `|x| { … }` 要配对的 `|` 后面紧跟 `{`，不然 `|` 是按位或：`f() | flag` 是一个表达式）：
@@ -1703,7 +1746,7 @@ pub inline fn window(title: []const u8, body: Fn() void) void {
 }
 
 fn settings_panel() void {
-    ui.window("设置") {
+    ui.window("设置") do {
         ui.slider("速度", &speed, 0, 10);
         if (ui.button("重置")) speed = 1;
     }
@@ -1735,7 +1778,7 @@ pub inline fn transaction(conn: *Conn, body: Fn(*Tx) void) !void {
 }
 
 fn transfer(conn: *db.Conn, from: u32, to: u32, n: i64) !void {
-    try db.transaction(conn) |tx| {
+    try db.transaction(conn) do |tx| {
         try tx.exec("update acct set bal = bal - {n} where id = {from}", .{ .n = n, .from = from });
         try tx.exec("update acct set bal = bal + {n} where id = {to}", .{ .n = n, .to = to });
     };

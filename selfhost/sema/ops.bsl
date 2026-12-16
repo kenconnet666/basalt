@@ -559,14 +559,14 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     const tt = b.tt();
     if (ie.set.data == .range) {
         const r = ie.set.data.range;
-        const hi_n = r.hi orelse {
+        if (!r.math and r.hi == null) {
             rep(b, "S002", ie.set.span, $"'in' needs both ends of the range: 'lo..hi'");
             return error_expr(b, n.span);
-        };
+        }
         var x = check(b, ie.value, null);
         const want: ?*Type = if (x.ty.is_untyped()) null else x.ty;
-        var lo = check(b, r.lo, want);
-        var hi = check(b, hi_n, want);
+        var lo = if (r.lo) |bound| check(b, bound, want) else x;
+        var hi = if (r.hi) |bound| check(b, bound, want) else x;
         if (is_err(x.ty) or is_err(lo.ty) or is_err(hi.ty)) return error_expr(b, n.span);
         // 三个落到同一个类型上（x 可能在第二次才落地，所以 lo 再跟一次）
         if (!unify(b, &x, &lo, ie.op_span) or !unify(b, &x, &hi, ie.op_span) or !unify(b, &x, &lo, ie.op_span)) return error_expr(b, n.span);
@@ -582,9 +582,9 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
         }
         const pre = new_block(b, n.span);
         x = membership_value(b, pre, x, ie.value.span);
-        const ge = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .le, .lhs = lo, .rhs = x } });
+        const ge = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = if (r.open_left) .lt else .le, .lhs = lo, .rhs = x } });
         const lt = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = if (r.inclusive) .le else .lt, .lhs = x, .rhs = hi } });
-        const both = mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = lt } });
+        const both = if (r.lo == null) lt else if (r.hi == null) ge else mk(b, tt.bool_t, n.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = lt } });
         return if (pre.stmts.items.len == 0) both else stmt_expr(b, tt.bool_t, n.span, pre, both);
     }
     const set = check(b, ie.set, null);

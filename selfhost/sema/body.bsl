@@ -1366,6 +1366,30 @@ fn switch_const(b: *Body, item: *ast.Node, sty: *Type) ?i512 {
     }
 }
 
+// switch 的内部表示仍用闭区间。先检查空区间，避免在最小值或最大值处对端点作越界运算。
+fn switch_bounds(b: *Body, item: *ast.Node, t: *Type) ?hir.Range {
+    const r = item.data.switch_range;
+    const tag = types.int_repr(t) orelse return null;
+    const info = tag.data.int;
+    if ((r.lo == null or r.hi == null) and info.bits > 511) {
+        rep(b, "S002", item.span, $"an unbounded pattern needs an integer type of at most 511 bits");
+        return null;
+    }
+    var lo = if (r.lo) |x| switch_const(b, x, t) orelse return null else if (info.is_signed) -((1 as i512) << ((info.bits - 1) as u9)) else 0;
+    var hi = if (r.hi) |x| switch_const(b, x, t) orelse return null else ((1 as i512) << ((info.bits - (if (info.is_signed) 1 else 0)) as u9)) -% 1;
+    if (lo > hi or (lo == hi and ((r.lo != null and r.open_left) or (r.hi != null and !r.inclusive)))) {
+        rep(b, "S002", item.span, $"the range is empty (its start is bigger than its end)");
+        return null;
+    }
+    if (r.lo != null and r.open_left) lo += 1;
+    if (r.hi != null and !r.inclusive) hi -= 1;
+    if (lo > hi) {
+        rep(b, "S002", item.span, $"the interval contains no integer");
+        return null;
+    }
+    return .{ .lo, .hi };
+}
+
 const SeenRange = struct { lo: i512, hi: i512 };
 
 // 编译期就知道的被 switch 的值（ct_key）：整数（枚举、bool、联合的标签按它们的值）或者名字（错误、字符串）
@@ -1610,17 +1634,13 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                 continue;
             }
             if (item.data == .switch_range) {
-                const r = item.data.switch_range;
                 if (!sty.is_int()) {
                     rep(b, "S002", item.span, $"a range ('a...b') works on integers");
                     continue;
                 }
-                const lo = switch_const(b, r.lo, sty) orelse continue;
-                const hi = switch_const(b, r.hi, sty) orelse continue;
-                if (hi < lo) {
-                    rep(b, "S002", item.span, $"the range is empty (its start is bigger than its end)");
-                    continue;
-                }
+                const bounds = switch_bounds(b, item, sty) orelse continue;
+                const lo = bounds.lo;
+                const hi = bounds.hi;
                 if (!mark_seen(b, &seen, lo, hi, item.span, "part of this range", guarded)) continue;
                 ranges.push(b.al(), .{ .lo, .hi }).!;
                 hit = hit or kc.in_range(lo, hi);
@@ -1879,14 +1899,13 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
             const tv = mk(b, tag, p.span, .{ .int = tag.data.enum_.members.items[k.?].value as i512 });
             cond = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .eq, .lhs = mk(b, tag, p.span, .{ .tag_of = elem }), .rhs = tv } });
         } else if (p.data == .switch_range) {
-            const r = p.data.switch_range;
-            const lo = ct_known(expr(b, r.lo, et));
-            const hi = ct_known(expr(b, r.hi, et));
-            if (is_err(lo.ty) or is_err(hi.ty)) return null;
-            if (!(et.is_int() or et.data == .enum_) or const_int(lo) == null or const_int(hi) == null) {
+            if (!(et.is_int() or et.data == .enum_)) {
                 rep(b, "S002", p.span, $"a range ('a...b') works on integers known at compile time");
                 return null;
             }
+            const bounds = switch_bounds(b, p, et) orelse return null;
+            const lo = mk(b, et, p.span, .{ .int = bounds.lo });
+            const hi = mk(b, et, p.span, .{ .int = bounds.hi });
             const ge = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .ge, .lhs = elem, .rhs = lo } });
             const le = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .le, .lhs = mk(b, et, p.span, .{ .field = .{ .base = subj, .index = i as u32 } }), .rhs = hi } });
             cond = mk(b, tt.bool_t, p.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } });
@@ -1986,6 +2005,7 @@ const ForSource = struct {
     lo: ?*hir.Expr = null, // 区间的起点
     hi: ?*hir.Expr = null, // 区间的终点（不封顶的没有）
     inclusive: bool = false,
+    open_left: bool = false,
 };
 
 pub fn addr_of(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Expr {
@@ -2011,7 +2031,12 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     for (f.operands, 0..) |op, k| {
         if (op.data == .range) {
             const r = op.data.range;
-            const lo = ct_value(b, check(b, r.lo, null));
+            const start = r.lo orelse {
+                rep(b, "S002", op.span, $"a loop needs a lower endpoint");
+                ok = false;
+                continue;
+            };
+            const lo = ct_value(b, check(b, start, null));
             const hi: ?*hir.Expr = if (r.hi) |h| ct_value(b, check(b, h, null)) else null;
             const a = const_int(lo);
             const z: ?i512 = if (hi) |h| const_int(h) else null;
@@ -2030,9 +2055,12 @@ fn inline_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 open[k] = a.?;
                 continue;
             }
-            const to = z.? + (if (r.inclusive) 1 else 0);
             var v = a.?;
-            while (v < to) : (v += 1) seqs[k].push(b.al(), mk(b, t, op.span, .{ .int = v })).!;
+            while (v < z.? or (r.inclusive and v == z.?)) {
+                if (!r.open_left or v != a.?) seqs[k].push(b.al(), mk(b, t, op.span, .{ .int = v })).!;
+                if (v == z.?) break;
+                v += 1;
+            }
         } else {
             const e = check(b, op, null);
             if (is_err(e.ty) or !elements_of(b, e, op.span, outer, &seqs[k])) {
@@ -2207,7 +2235,18 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         var s = ForSource{};
         switch (op.data) {
             .range => |r| {
-                var lo = check(b, r.lo, null);
+                const start = r.lo orelse {
+                    rep(b, "S002", op.span, $"a loop needs a lower endpoint");
+                    broken = true;
+                    continue;
+                };
+                if (f.operands.len > 1 and r.math and (r.open_left or r.inclusive)) {
+                    rep(b, "S002", op.span, $"a range alongside another sequence must be [lo..hi) or [lo..)");
+                    broken = true;
+                    continue;
+                }
+                s.open_left = r.open_left;
+                var lo = check(b, start, null);
                 var hi: ?*hir.Expr = if (r.hi) |h| check(b, h, null) else null;
                 s.inclusive = r.inclusive;
                 if (hi != null) {
@@ -2274,6 +2313,9 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         outer.stmts.push(b.al(), var_stmt(b, n.span, hi, s.hi)).!;
         const one = mk(b, ct, n.span, .{ .int = 1 });
         const step = st(b, n.span, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, counter, n.span), .rhs = one } });
+        // 开左端只在 lo < hi 时前进一步。这样即使 lo 已是最大值也不会回绕。
+        const guard = new_block(b, n.span);
+        if (s.open_left) guard.stmts.push(b.al(), step).!;
         if (s.inclusive) {
             // lo..=hi：先看 lo <= hi，体走完再看是不是到了 hi（hi 是最大值时也不回绕）
             const at_end = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .eq, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
@@ -2281,15 +2323,16 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             cont.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = at_end, .then = st(b, n.span, .{ .break_ = .{ .target = loop } }), .otherwise = null } })).!;
             cont.stmts.push(b.al(), step).!;
             loop.cont = st(b, n.span, .{ .block = cont });
-            const guard = new_block(b, n.span);
-            guard.stmts.push(b.al(), st(b, n.span, .{ .while_ = loop })).!;
-            const le = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .le, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
-            outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = le, .then = st(b, n.span, .{ .block = guard }), .otherwise = null } })).!;
         } else {
             loop.cond = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .lt, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
             loop.cont = step;
-            outer.stmts.push(b.al(), st(b, n.span, .{ .while_ = loop })).!;
         }
+        const run = st(b, n.span, .{ .while_ = loop });
+        if (s.inclusive or s.open_left) {
+            guard.stmts.push(b.al(), run).!;
+            const cond = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = if (s.open_left) .lt else .le, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
+            outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then = st(b, n.span, .{ .block = guard }), .otherwise = null } })).!;
+        } else outer.stmts.push(b.al(), run).!;
     } else {
         // 长度：每个有长度的（切片、数组、封顶的区间），第一个当循环的长度，别的在循环前查和它一样长
         var lens: List(*hir.Expr) = .{};

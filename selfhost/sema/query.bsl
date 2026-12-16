@@ -59,7 +59,7 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
     const src_n = c.expr.?;
     if (src_n.data == .range) { // lo..hi
         const rg = src_n.data.range;
-        var lo = check(b, rg.lo, null);
+        var lo = check(b, rg.lo orelse return false, null);
         var hi = if (rg.hi) |h| check(b, h, null) else error_expr(b, src_n.span);
         if (!unify(b, &lo, &hi, src_n.span)) return false;
         const t = if (lo.ty.is_untyped()) tt.usize_t() else lo.ty;

@@ -308,8 +308,13 @@ const Formatter = struct {
             .for_loop => |x| {
                 var k = self.first_from(b, .kw_for);
                 if (k != npos and k + 1 < self.t.len and self.kind(k + 1) == .kw_await) k += 1;
-                if (k != npos) _ = self.mark_cond(k + 1);
-                if (x.captures.len > 0) self.mark_capture(&x.captures[0]);
+                if (k != npos and k + 1 < self.t.len and self.kind(k + 1) == .l_paren) {
+                    _ = self.mark_cond(k + 1);
+                    if (x.captures.len > 0) self.mark_capture(&x.captures[0]);
+                } else if (x.operands.len > 0) {
+                    const first = self.lower_bound(x.operands[0].span.begin);
+                    if (first > 0) self.set(first - 1, .membership);
+                }
             },
             .switch_expr => |x| {
                 const k = self.first_from(b, .kw_switch);
@@ -344,7 +349,7 @@ const Formatter = struct {
             .in_expr => |x| self.set(self.lower_bound(x.op_span.end) - 1, .membership),
             .range => |r| {
                 if (!infix(r.lo) and !infix(r.hi)) return;
-                self.set(self.next_is(r.lo.span.end, if (r.inclusive) .dot2_eq else .dot2), .spaced_range);
+                if (r.lo) |lo| self.set(self.next_is(lo.span.end, if (r.inclusive and !r.math) .dot2_eq else .dot2), .spaced_range);
             },
             .anon_init => |its| self.mark_snug(self.at(b), its),
             .typed_init => |x| {

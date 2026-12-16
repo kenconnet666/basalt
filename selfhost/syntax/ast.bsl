@@ -155,10 +155,10 @@ pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*
 pub const Block = struct { stmts: []*Node, label: []const u8 };
 pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };
 pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, is_inline: bool = false, is_await: bool = false, attrs: []Attr = &.{} };
-pub const Range = struct { lo: *Node, hi: ?*Node, inclusive: bool };
+// 老式裸区间的左端一律包含。数学区间由左右括号分别决定，省略端点只允许开括号。
+pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false, math: bool = false };
 pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
 pub const Continue = struct { label: []const u8, value: ?*Node = null }; // continue :sw 值（带标签的 switch）
-pub const Pair = struct { lo: *Node, hi: *Node };
 pub const Break = struct { label: []const u8, value: ?*Node };
 pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false, is_volatile: bool = false }; // *volatile T：syntax.md 第 19.3 节
 pub const SliceType = struct { elem: *Node, is_const: bool, zero_end: bool = false };
@@ -285,7 +285,7 @@ pub const Data = union(enum) {
     for_loop: *For,
     range: Range,
     switch_expr: Switch,
-    switch_range: Pair,
+    switch_range: Range,
     return_expr: ?*Node,
     break_expr: Break,
     continue_expr: Continue,
@@ -421,8 +421,8 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             try out.append_slice(a, x.operands);
             try out.push(a, x.body);
         },
-        .range => |x| {
-            try out.push(a, x.lo);
+        .range, .switch_range => |x| {
+            try add(a, out, x.lo);
             try add(a, out, x.hi);
         },
         .switch_expr => |x| {
@@ -432,10 +432,6 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
                 try add(a, out, p.guard);
                 try add(a, out, p.body);
             }
-        },
-        .switch_range => |x| {
-            try out.push(a, x.lo);
-            try out.push(a, x.hi);
         },
         .return_expr => |v| try add(a, out, v),
         .break_expr => |x| try add(a, out, x.value),
@@ -900,10 +896,13 @@ const Dumper = struct {
                 for (x.captures) |*cp| try self.capture(c, "capture", cp);
                 try self.node(c, "body", x.body);
             },
-            .range => |x| {
-                if (x.inclusive) try self.put(" inclusive");
+            .range, .switch_range => |x| {
+                if (x.math) {
+                    try self.put(if (x.open_left) " (" else " [");
+                    try self.put(if (x.inclusive) "..]" else "..)");
+                } else if (n.data == .range and x.inclusive) try self.put(" inclusive");
                 try self.end();
-                try self.node(c, "lo", x.lo);
+                try self.opt(c, "lo", x.lo);
                 try self.opt(c, "hi", x.hi);
             },
             .switch_expr => |x| {
@@ -924,11 +923,6 @@ const Dumper = struct {
                     try self.opt(c + 1, "guard", p.guard);
                     try self.opt(c + 1, "body", p.body);
                 }
-            },
-            .switch_range => |x| {
-                try self.end();
-                try self.node(c, "lo", x.lo);
-                try self.node(c, "hi", x.hi);
             },
             .return_expr => |v| {
                 try self.end();

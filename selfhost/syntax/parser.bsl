@@ -890,7 +890,7 @@ const Parser = struct {
                 }
                 const op_span = self.since(op_start);
                 const rs = self.pos;
-                var set = self.binary(prec_cmp + 1, flags);
+                var set = if (self.interval_ahead()) self.interval(false) else self.binary(prec_cmp + 1, flags);
                 if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
                     const inclusive = self.cur() == .dot2_eq;
                     _ = self.advance();
@@ -1249,9 +1249,13 @@ const Parser = struct {
                     const call_list = self.args();
                     var trailing: ?*Node = null;
                     // 尾随块：调用的 ) 后面同一行的 { … } 或 |参数| { … }；空的 {} 当尾随块
+                    // do 明确表示尾随块，只有这里的 return / try 才作用于调用者。
+                    const explicit = flags & (no_trailing | no_init) == 0 and self.is_ident("do") and !self.newline_before();
+                    if (explicit) self.keyword();
                     const init = self.init_brace_ahead() and self.peek(1) != .r_brace;
-                    if (flags & (no_trailing | no_init) == 0 and !self.newline_before() and !init and
-                        (self.cur() == .l_brace or ((self.cur() == .pipe or self.cur() == .pipe2) and self.capture_block_ahead())))
+                    const has_block = self.cur() == .l_brace or ((self.cur() == .pipe or self.cur() == .pipe2) and self.capture_block_ahead());
+                    if (explicit and !has_block) _ = self.error_expected("a block after 'do'");
+                    if (flags & (no_trailing | no_init) == 0 and (explicit or (!self.newline_before() and !init)) and has_block)
                     {
                         const s = self.pos;
                         if (self.cur() == .l_brace) {
@@ -1292,12 +1296,22 @@ const Parser = struct {
         return false;
     }
 
+    // 无括号的条件必须接花括号。禁止把后续代码块吃成字面量或尾随块。
+    fn condition(self: *Parser) *Node {
+        if (self.accept(.l_paren)) {
+            const cond = self.expr(0);
+            _ = self.expect(.r_paren);
+            return cond;
+        }
+        const cond = self.expr(no_init | no_trailing);
+        if (self.cur() != .l_brace) _ = self.error_expected("a braced body after the condition");
+        return cond;
+    }
+
     fn if_expr(self: *Parser) *Node {
         const start = self.pos;
         _ = self.advance(); // if
-        _ = self.expect(.l_paren);
-        const cond = self.expr(0);
-        _ = self.expect(.r_paren);
+        const cond = self.condition();
         const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
         const then = self.branch();
         var otherwise: ?*Node = null;
@@ -1311,9 +1325,7 @@ const Parser = struct {
 
     fn while_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // while
-        _ = self.expect(.l_paren);
-        const cond = self.expr(0);
-        _ = self.expect(.r_paren);
+        const cond = self.condition();
         const cap: ?*Capture = if (self.cur() == .pipe) self.capture() else null;
         var cont: ?*Node = null;
         if (self.accept(.colon)) {
@@ -1377,6 +1389,38 @@ const Parser = struct {
         c.span = self.since(ds);
     }
 
+    // 仅在等待区间的语法位置探测这一层的 ..，跳过嵌套调用、下标和普通分组。
+    fn interval_ahead(self: *const Parser) bool {
+        if (self.cur() != .l_paren and self.cur() != .l_bracket) return false;
+        var depth: i32 = 0;
+        var i = self.pos + 1;
+        while (i < self.t.len) : (i += 1) {
+            const k = self.t[i].kind;
+            if (depth == 0) {
+                if (k == .dot2) return true;
+                if (k == .semicolon or k == .comma or k == .eof) return false;
+            }
+            depth += bracket_delta(k);
+            if (depth < 0) return false;
+        }
+        return false;
+    }
+
+    fn interval(self: *Parser, pattern: bool) *Node {
+        const start = self.pos;
+        const left = self.cur() == .l_paren;
+        _ = self.advance();
+        const lo: ?*Node = if (self.cur() == .dot2) null else self.expr(0);
+        _ = self.expect(.dot2);
+        const hi: ?*Node = if (self.cur() == .r_paren or self.cur() == .r_bracket) null else self.expr(0);
+        const right = self.accept(.r_bracket);
+        if (!right) _ = self.expect(.r_paren);
+        if (lo == null and hi == null) self.error_at(self.since(start), "an interval needs at least one endpoint");
+        if ((lo == null and !left) or (hi == null and right)) self.error_at(self.since(start), "an unbounded endpoint must be open");
+        const range = ast.Range{ .lo, .hi, .open_left = left, .inclusive = right, .math = true };
+        return self.make(self.since(start), if (pattern) .{ .switch_range = range } else .{ .range = range });
+    }
+
     // 数据源：表达式或者 lo..hi / lo..=hi
     fn range_or_expr(self: *Parser) *Node {
         const s = self.pos;
@@ -1392,6 +1436,7 @@ const Parser = struct {
 
     // switch 的一个分支项：常量、.名字、区间 a...b，或者元组的模式 .{ p0, p1, … }
     fn prong_item(self: *Parser) *Node {
+        if (self.interval_ahead()) return self.interval(true);
         const is = self.pos;
         if (self.cur() == .dot_brace) {
             _ = self.advance();
@@ -1406,7 +1451,7 @@ const Parser = struct {
         var item = self.expr(0);
         if (self.accept(.dot3)) {
             const hi = self.expr(0);
-            item = self.make(self.since(is), .{ .switch_range = .{ .lo = item, .hi } });
+            item = self.make(self.since(is), .{ .switch_range = .{ .lo = item, .hi, .inclusive = true } });
         }
         return item;
     }
@@ -1535,8 +1580,27 @@ const Parser = struct {
     fn for_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // for
         const is_await = self.accept(.kw_await); // for await (s) |x|
-        _ = self.expect(.l_paren);
+        var caps: List(Capture) = .{};
         var operands: List(*Node) = .{};
+        if (self.cur() != .l_paren) {
+            while (true) {
+                var cap = Capture{};
+                self.capture_item(&cap);
+                caps.push(self.a, cap).!;
+                if (!self.accept(.comma)) break;
+            }
+            if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
+            while (true) {
+                const item = if (self.interval_ahead()) self.interval(false) else self.expr(no_init | no_trailing);
+                operands.push(self.a, item).!;
+                if (!self.accept(.comma)) break;
+            }
+            const blk = self.block("");
+            const loop = mem.create(self.a, For).!;
+            loop.* = .{ .operands = operands.to_owned_slice(self.a).!, .captures = caps.to_owned_slice(self.a).!, .body = blk, .label, .is_await };
+            return self.make(self.since(start), .{ .for_loop = loop });
+        }
+        _ = self.advance();
         while (self.cur() != .r_paren and self.cur() != .eof) {
             const s = self.pos;
             if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) {
@@ -1554,7 +1618,6 @@ const Parser = struct {
             if (!self.accept(.comma)) break;
         }
         _ = self.expect(.r_paren);
-        var caps: List(Capture) = .{};
         if (self.accept(.pipe)) {
             while (self.cur() != .pipe and self.cur() != .eof) {
                 var c = Capture{};
@@ -1919,9 +1982,7 @@ const Parser = struct {
     // switch (x) { 值, a...b => |捕获| where (守卫) 体, else => 体 }
     fn switch_expr(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // switch
-        _ = self.expect(.l_paren);
-        const operand = self.expr(0);
-        _ = self.expect(.r_paren);
+        const operand = self.condition();
         _ = self.expect(.l_brace);
         var prongs: List(Prong) = .{};
         while (self.cur() != .r_brace and self.cur() != .eof) {
