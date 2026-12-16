@@ -51,7 +51,7 @@ def trace(output):
     expected = {"plain", "unsigned_plain", "wrapped", "saturated", "checked",
                 "unsigned_checked", "unsigned_sat", "accumulate", "early"}
     require(set(functions) == expected and len(functions) == len(expected), output)
-    for needle in ("llvm fn integers.fallback (operation)", "llvm fn integers.main (signature)",
+    for needle in ("llvm fn integers.fallback (operation)", "llvm fn integers.main (",
                    "add.plain ", "add.wrap ", "add.sat ", "add.checked ", "branch ", "jump "):
         require(needle in output, output)
     return output[output.index("bir fn integers."):output.index("llvm fn integers.main")]
@@ -112,7 +112,8 @@ def check_calls(compiler, root, release):
                          "plus(i8)", "plus(u32)", "plus(i32)"):
                 require(f"bir fn bir_calls.main.{name} ->" in log, name)
             for token in ("bir fn bir_apply -> i8", "call %0(", "fn_ref bir_calls.main.narrow",
-                          "call through_c(", "call mathx.uses_geo(", "bir fn mathx.value ->",
+                          "call through_c(", "bir fn bir_tail -> []u32", "call through_view(",
+                          "bir fn bir_calls.main.view -> []u32", "call mathx.uses_geo(", "bir fn mathx.value ->",
                           "bir fn mathx.uses_geo ->", "call geo.area(", "llvm fn geo.area (operation)"):
                 require(token in log, token)
             # 各模块的日志由主线程按固定次序汇总，不能被其他模块插到半行中间。
@@ -130,6 +131,57 @@ def check_calls(compiler, root, release):
             require("local base:" not in stop, stop)
     require(results == ["calls 42 -91\n"] * 2, results)
     print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
+
+
+def check_memory(compiler, root, release):
+    source = SOURCE.with_name("memory.bsl")
+    lines = source.read_text(encoding="utf-8").splitlines()
+
+    def line(fragment, function=None):
+        hits = [i for i, text in enumerate(lines, 1) if fragment in text]
+        if function:
+            start = next(i for i, t in enumerate(lines, 1) if t.startswith(f"fn {function}("))
+            hits = [i for i in hits if start < i < lines.index("}", start) + 1]
+        require(len(hits) == 1, fragment)
+        return f"memory.bsl:{hits[0]}"
+
+    mode = "release" if release else "debug"
+    opts = ["--release"] if release else []
+    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"memory-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        log = run(compiler, "build", source, *opts, *(["--bir"] if bir else []), "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn memory\.(\w+) ", log, re.M))
+            require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in (" checked const", " volatile", "  ret @", "panic_error ", "unwrap ", "is_error "):
+                require(token in log, token)
+        ir = (out / "obj" / mode / "memory.ll").read_text(encoding="utf-8")
+        update = re.search(r"^define [^\n]*@memory\.update\(.*?^\}", ir, re.M | re.S)
+        require(update, "missing update")
+        for op in ("load", "store"):
+            require(len(re.findall(rf"{op} volatile i32[^\n]*align 1\b", update[0])) == 1, update[0])
+        value = run(exe)
+        require(value == "memory 42 1 24\n", value)
+        force = run(exe, *(["x"] * 7), code=101)
+        require("panic: '.!' got error.missing" in force and line("return lookup(items, i).!") in force, force)
+        propagated = run(exe, *(["x"] * 6), code=1)
+        require("error.missing" in propagated, propagated)
+        if release:
+            continue
+        for fragment in ("if (i >= items.len) return error.missing;", "const value = try lookup", "_ = try relay_error"):
+            require(line(fragment) in propagated, propagated)
+        for count, (message, stmt) in enumerate((
+                ("index 5 is out of bounds for length 5", "return items[i];"),
+                ("slice [3..6] is out of bounds for length 5", "return items[lo..hi];"),
+                ("unwrapped an empty optional", "return x.?;"),
+                ("unwrapped a null pointer", "return x.?.*;"),
+                ("integer cast doesn't fit", "return x as u8;")), 1):
+            panic = run(exe, *(["x"] * count), code=101)
+            require(message in panic and line(stmt, "at" if count == 1 else None) in panic, panic)
+    print(f"BIR {mode}: {len(expected)} memory functions, slice ABI, optional values and errors agree")
 
 
 def check_incremental(compiler, root, release=False):
@@ -217,4 +269,5 @@ if __name__ == "__main__":
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
             check_calls(sys.argv[1], Path(tmp), optimized)
+            check_memory(sys.argv[1], Path(tmp), optimized)
             check_incremental(sys.argv[1], Path(tmp) / f"incremental-{optimized}", optimized)

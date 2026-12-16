@@ -7,7 +7,7 @@ import ..sema.types.{Type};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 1;
+pub const cache_version: u32 = 2;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -18,11 +18,45 @@ pub const Sum = struct { op: Add, lhs: Id, rhs: Id };
 pub const Compare = struct { op: hir.CmpOp, lhs: Id, rhs: Id };
 // 记录源变量的位置变化，供调试器使用。计算仍只读 SSA 值。
 pub const Bind = struct { local: *hir.Local, value: Id, initial: bool, calls: bool = false };
+// 地址只供 load / store 消费，ty 表示所指的值。索引、字段选择、检查都在右侧表达式之前完成。
+// 基址的类型决定只读和 volatile 属性，结构体本身的布局决定字段对齐。
+pub const Address = struct {
+    base: Id,
+    index: ?Id = null,
+    checked: bool = true,
+    fields: []const u32 = &.{},
+};
+
+pub const Slice = struct { base: Id, lo: Id, hi: ?Id };
+pub const Checked = struct { value: Id, checked: bool };
 pub const Op = union(enum) {
     param,
     int: i512,
     bool_: bool,
     layout: hir.SizeOf,
+    address: Address,
+    load: Id,
+    store: struct { address: Id, value: Id },
+    len: Id,
+    ptr: Id,
+    slice: Slice,
+    freeze: Id,
+    resize: Checked,
+    some: Id,
+    none,
+    has: Id,
+    unwrap: Checked,
+    unit,
+    error_name: []const u8,
+    error_text: Id,
+    widen_error: Id,
+    success: ?Id,
+    failure: Id,
+    is_error: Id,
+    error_code: Id,
+    payload: Id,
+    trace: bool,
+    expect: struct { cond: Id, likely: bool },
     add: Sum,
     invert: Id,
     fn_ref: *hir.Function,
@@ -33,7 +67,7 @@ pub const Op = union(enum) {
 pub const Value = struct { ty: *Type, span: Span, op: Op };
 pub const Edge = struct { target: Id, args: []const Id = &.{} };
 pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
-pub const Term = union(enum) { open, jump: Edge, branch: Branch, ret: Id };
+pub const Term = union(enum) { open, jump: Edge, branch: Branch, ret: Id, ret_void, panic_error: Id };
 
 pub const Block = struct {
     params: List(Id) = .{},
@@ -74,21 +108,54 @@ pub fn integer(t: *Type) bool {
     return t.data == .int and t.data.int.bits >= (if (t.data.int.is_signed) 2 else 1) and t.data.int.bits <= 64;
 }
 
+pub fn comparable(t: *Type, op: hir.CmpOp) bool {
+    return integer(t) or ((op == .eq or op == .ne) and scalar(t));
+}
+
 pub fn callback(t: *Type) ?*Type {
     if (t.data == .pointer and !t.data.pointer.many and t.data.pointer.elem.data == .function) return t.data.pointer.elem;
     return null;
 }
 
 pub fn callable(sig: *Type) bool {
-    if (sig.data != .function or !scalar(sig.data.function.ret)) return false;
-    for (sig.data.function.params) |p| if (!scalar(p)) return false;
+    if (sig.data != .function or !result(sig.data.function.ret)) return false;
+    for (sig.data.function.params) |p| if (!passable(p)) return false;
     return true;
 }
 
 pub fn scalar(t: *Type) bool {
-    return integer(t) or t.data == .bool_ or callback(t) != null;
+    return integer(t) or t.data == .bool_ or t.data == .pointer or t.data == .error_set;
+}
+
+pub fn passable(t: *Type) bool {
+    return switch (t.data) {
+        .slice => true,
+        .optional => |inner| scalar(inner),
+        .error_union => |u| scalar(u.payload) or u.payload.data == .void_,
+        else => scalar(t),
+    };
 }
 
 pub fn result(t: *Type) bool {
-    return scalar(t) or (t.data == .optional and integer(t.data.optional));
+    return passable(t) or t.data == .void_;
+}
+
+pub fn is_usize(t: *Type) bool {
+    return integer(t) and t.data.int.is_size and !t.data.int.is_signed;
+}
+
+pub fn element(t: *Type) ?*Type {
+    return switch (t.data) {
+        .slice => |s| s.elem,
+        .pointer => |p| p.elem,
+        else => null,
+    };
+}
+
+pub fn read_only(t: *Type) bool {
+    return if (t.data == .slice) t.data.slice.is_const else t.data.pointer.is_const;
+}
+
+pub fn volatile_access(t: *Type) bool {
+    return t.data == .pointer and t.data.pointer.is_volatile;
 }

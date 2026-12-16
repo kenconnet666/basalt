@@ -27,6 +27,45 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
             w.print($"  %{id}: {types.type_name(f.a, v.ty)} = ").!;
             switch (v.op) {
                 .param => unreachable,
+                .address => |loc| {
+                    const t = f.values.items[loc.base].ty;
+                    w.print($"address %{loc.base}").!;
+                    if (loc.index) |n| {
+                        w.print($"[%{n}]").!;
+                        if (loc.checked and t.data == .slice) w.write(" checked").!;
+                    }
+                    for (loc.fields) |i| w.print($".{i}").!;
+                    if (ir.read_only(t)) w.write(" const").!;
+                    if (ir.volatile_access(t)) w.write(" volatile").!;
+                },
+                .store => |s| w.print($"store %{s.value}, %{s.address}").!,
+                .slice => |s| {
+                    w.print($"slice %{s.base}, %{s.lo}..").!;
+                    if (s.hi) |h| w.print($"%{h}").!;
+                },
+                .resize => |c| w.print($"resize %{c.value} checked={c.checked}").!,
+                .unwrap => |u| w.print($"unwrap %{u.value} checked={u.checked}").!,
+                .none => w.write("none").!,
+                .unit => w.write("unit").!,
+                .error_text => |src| w.print($"error_text %{src}").!,
+                .error_name => |name| w.print($"error.{name}").!,
+                .success => |x| {
+                    w.write("success").!;
+                    if (x) |n| w.print($" %{n}").!;
+                },
+                .trace => |begin| w.print($"trace begin={begin}").!,
+                .expect => |h| w.print($"expect %{h.cond}, {h.likely}").!,
+                .load => |src| w.print($"load %{src}").!,
+                .len => |src| w.print($"len %{src}").!,
+                .ptr => |src| w.print($"ptr %{src}").!,
+                .freeze => |src| w.print($"freeze %{src}").!,
+                .some => |src| w.print($"some %{src}").!,
+                .has => |src| w.print($"has %{src}").!,
+                .widen_error => |src| w.print($"widen_error %{src}").!,
+                .failure => |src| w.print($"failure %{src}").!,
+                .is_error => |src| w.print($"is_error %{src}").!,
+                .error_code => |src| w.print($"error_code %{src}").!,
+                .payload => |src| w.print($"payload %{src}").!,
                 .layout => |s| w.print($"{if (s.align) "align_of" else "size_of"} {types.type_name(f.a, s.of)}").!,
                 .int => |x| w.print($"const {x}").!,
                 .bool_ => |x| w.print($"const {x}").!,
@@ -51,6 +90,8 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
         }
         switch (b.end) {
             .open => unreachable,
+            .panic_error => |id| w.print($"  panic_error %{id}").!,
+            .ret_void => w.write("  ret").!,
             .ret => |id| w.print($"  ret %{id}").!,
             .jump => |e| {
                 w.write("  jump ").!;

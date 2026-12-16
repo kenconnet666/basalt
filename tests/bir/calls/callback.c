@@ -22,3 +22,16 @@ static signed char difference(signed char a, signed char b) {
 signed char through_c(Operation add, signed char a, signed char b) {
     return bir_apply(difference, add(a, b), b);
 }
+
+// 按目标平台的指针宽度独立给出切片布局，经过 C 和 Basalt 两侧各移动一次。
+typedef struct {
+    unsigned int *ptr;
+    __SIZE_TYPE__ len;
+} View;
+extern View bir_tail(View items);
+
+View through_view(View items) {
+    items.ptr++;
+    items.len--;
+    return bir_tail(items);
+}

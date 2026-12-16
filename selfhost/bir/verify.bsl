@@ -23,7 +23,7 @@ const Check = struct {
         if (id >= self.sites.len or self.sites[id] != null) return error.definition;
         const v = &self.f.values.items[id];
         if ((v.op == .param) != (pos == 0)) return error.parameter;
-        if (pos == 0 and !ir.scalar(v.ty)) return error.parameter;
+        if (pos == 0 and !ir.passable(v.ty)) return error.parameter;
         if (!ir.result(v.ty)) return error.type;
         self.sites[id] = .{ .block = bb, .index = pos };
     }
@@ -40,7 +40,7 @@ const Check = struct {
             for (b.body.items, 0..) |id, i| try self.define(id, bb, i + 1);
             switch (b.end) {
                 .open => return error.unterminated,
-                .ret => {},
+                .ret, .ret_void, .panic_error => {},
                 .jump => |e| try self.edge(bb, e),
                 .branch => |c| {
                     if (c.yes.target == c.no.target) return error.duplicate_edge;
@@ -115,7 +115,7 @@ const Check = struct {
         return rpo;
     }
 
-    fn use(self: *Check, id: Id, at: Site) !*Type {
+    fn definition(self: *Check, id: Id, at: Site) !*const ir.Value {
         if (id >= self.sites.len) return error.operand;
         const def = self.sites[id].?;
         if (def.block == at.block) {
@@ -125,7 +125,45 @@ const Check = struct {
             while (self.nodes[bb].rank > self.nodes[def.block].rank) bb = self.nodes[bb].parent.?;
             if (bb != def.block) return error.dominance;
         }
-        return self.f.values.items[id].ty;
+        return &self.f.values.items[id];
+    }
+
+    fn use(self: *Check, id: Id, at: Site) !*Type {
+        const value = try self.definition(id, at);
+        if (value.op == .address or value.ty.data == .void_) return error.operand;
+        return value.ty;
+    }
+
+    fn access(self: *Check, id: Id, at: Site, writing: bool) !*Type {
+        const addr = try self.definition(id, at);
+        if (addr.op != .address) return error.address;
+        const base = try self.use(addr.op.address.base, at);
+        if (ir.element(base) == null) return error.address;
+        if (writing and ir.read_only(base)) return error.read_only;
+        return addr.ty;
+    }
+
+    fn address(self: *Check, a: ir.Address, at: Site, t: *Type) !void {
+        const base = try self.use(a.base, at);
+        var elem = ir.element(base) orelse return error.address;
+        if (a.index) |i| {
+            if (base.data == .pointer and !base.data.pointer.many) return error.address;
+            if (!ir.is_usize(try self.use(i, at))) return error.index;
+        } else if (base.data != .pointer or base.data.pointer.many) return error.address;
+        for (a.fields) |index| {
+            if (elem.data != .struct_) return error.field;
+            const st = elem.data.struct_;
+            if (st.backing != null or index >= st.fields.items.len) return error.field;
+            elem = st.fields.items[index].ty;
+        }
+        if (t != elem or !ir.passable(t)) return error.type;
+    }
+
+    fn view(_self: *Check, base: *Type, dest: *Type) !void {
+        const elem = ir.element(base) orelse return error.type;
+        const to = ir.element(dest) orelse return error.type;
+        if (elem != to or (ir.read_only(base) and !ir.read_only(dest))) return error.type;
+        if (ir.volatile_access(base) != ir.volatile_access(dest)) return error.type;
     }
 
     fn arguments(self: *Check, e: ir.Edge, at: Site) !void {
@@ -147,7 +185,67 @@ const Check = struct {
                 if (x >= top or x < (if (t.is_signed) -top else 0)) return error.range;
             },
             .bool_ => if (v.ty.data != .bool_) return error.type,
-            .layout => if (!ir.integer(v.ty) or !v.ty.data.int.is_size or v.ty.data.int.is_signed) return error.type,
+            .layout => if (!ir.is_usize(v.ty)) return error.type,
+            .address => |a| try self.address(a, at, v.ty),
+            .load => |addr| if (try self.access(addr, at, false) != v.ty) return error.type,
+            .store => |s| {
+                if (v.ty.data != .void_ or try self.access(s.address, at, true) != try self.use(s.value, at)) return error.type;
+            },
+            .len => |src| if (!ir.is_usize(v.ty) or (try self.use(src, at)).data != .slice) return error.type,
+            .ptr => |src| {
+                const t = try self.use(src, at);
+                if (t.data != .slice or v.ty.data != .pointer or !v.ty.data.pointer.many) return error.type;
+                try self.view(t, v.ty);
+            },
+            .slice => |s| {
+                const t = try self.use(s.base, at);
+                if (v.ty.data != .slice or !ir.is_usize(try self.use(s.lo, at))) return error.type;
+                try self.view(t, v.ty);
+                if (t.data == .pointer and (!t.data.pointer.many or s.hi == null)) return error.index;
+                if (s.hi) |h| if (!ir.is_usize(try self.use(h, at))) return error.index;
+            },
+            .freeze => |src| {
+                const t = try self.use(src, at);
+                try self.view(t, v.ty);
+                if (t.data == .slice) {
+                    if (v.ty.data != .slice) return error.type;
+                } else if (v.ty.data != .pointer or t.data.pointer.many != v.ty.data.pointer.many) return error.type;
+            },
+            .resize => |c| if (!ir.integer(v.ty) or !ir.integer(try self.use(c.value, at))) return error.type,
+            .some => |src| if (v.ty.data != .optional or v.ty.data.optional != try self.use(src, at)) return error.type,
+            .none => if (v.ty.data != .optional) return error.type,
+            .has => |src| if (v.ty.data != .bool_ or (try self.use(src, at)).data != .optional) return error.type,
+            .unwrap => |u| {
+                const t = try self.use(u.value, at);
+                if (t.data != .optional or t.data.optional != v.ty) return error.type;
+            },
+            .unit => if (v.ty.data != .void_) return error.type,
+            .error_text => |id0| {
+                if ((try self.use(id0, at)).data != .error_set or v.ty.data != .slice) return error.type;
+                const elem = v.ty.data.slice.elem;
+                if (!v.ty.data.slice.is_const or !ir.integer(elem) or elem.data.int.bits != 8 or elem.data.int.is_signed) return error.type;
+            },
+            .error_name => |name| if (v.ty.data != .error_set or name.len == 0) return error.type,
+            .widen_error => |src| if (v.ty.data != .error_set or (try self.use(src, at)).data != .error_set) return error.type,
+            .success => |value| {
+                if (v.ty.data != .error_union) return error.type;
+                const payload = v.ty.data.error_union.payload;
+                if (value) |src| {
+                    if (try self.use(src, at) != payload) return error.type;
+                } else if (payload.data != .void_) return error.type;
+            },
+            .failure => |src| if (v.ty.data != .error_union or (try self.use(src, at)).data != .error_set) return error.type,
+            .is_error => |src| if (v.ty.data != .bool_ or (try self.use(src, at)).data != .error_union) return error.type,
+            .error_code => |src| {
+                const t = try self.use(src, at);
+                if (t.data != .error_union or t.data.error_union.set != v.ty) return error.type;
+            },
+            .payload => |src| {
+                const t = try self.use(src, at);
+                if (t.data != .error_union or t.data.error_union.payload != v.ty or v.ty.data == .void_) return error.type;
+            },
+            .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
+            .expect => |hint| if (v.ty.data != .bool_ or try self.use(hint.cond, at) != v.ty) return error.type,
             .invert => |id0| {
                 if (v.ty.data != .bool_ or try self.use(id0, at) != v.ty) return error.type;
             },
@@ -183,7 +281,7 @@ const Check = struct {
             },
             .cmp => |c| {
                 const ty = try self.use(c.lhs, at);
-                if (!ir.integer(ty) or try self.use(c.rhs, at) != ty or v.ty.data != .bool_) return error.type;
+                if (!ir.comparable(ty, c.op) or try self.use(c.rhs, at) != ty or v.ty.data != .bool_) return error.type;
             },
         }
     }
@@ -194,6 +292,11 @@ const Check = struct {
         const at = Site{ .block = bb, .index = b.body.items.len + 1 };
         switch (b.end) {
             .open => return error.unterminated,
+            .panic_error => |id| {
+                _ = try self.use(id, at);
+                if (self.f.values.items[id].op != .error_text) return error.type;
+            },
+            .ret_void => if (self.f.ret.data != .void_) return error.return_type,
             .ret => |id| if (try self.use(id, at) != self.f.ret) return error.return_type,
             .jump => |e| try self.arguments(e, at),
             .branch => |c| {
@@ -340,4 +443,78 @@ test "BIR：回调的函数指针和实参都要受定义支配，签名、个�
     call.sig = sig;
     f.values.items[id].ty = u;
     try #expect_error(error.return_type, verify(&f));
+}
+
+test "BIR：切片地址必须受类型和读写权限约束，地址和写入本身不能充当数据" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const t = tt.int_t(32, false, false);
+    const list = tt.slice(t, false);
+    const ro = tt.slice(t, true);
+    const index = tt.usize_t();
+    var f = Function{ .a = arena.allocator(), .name = "set", .args = &.{ list, ro, index, t }, .ret = tt.void_t };
+    const bb = f.block();
+    const items = f.put(bb, list, .{}, .param);
+    const frozen = f.put(bb, ro, .{}, .param);
+    const i = f.put(bb, index, .{}, .param);
+    const value = f.put(bb, t, .{}, .param);
+    const addr = f.put(bb, t, .{}, .{ .address = .{ .base = items, .index = i } });
+    const write = f.put(bb, tt.void_t, .{}, .{ .store = .{ .address = addr, .value } });
+    f.finish(bb, .{}, .ret_void);
+    _ = try verify(&f);
+    const loc = &f.values.items[addr].op.address;
+    const store = &f.values.items[write].op.store;
+    loc.base = frozen;
+    try #expect_error(error.read_only, verify(&f));
+    loc.base = items;
+    loc.index = value;
+    try #expect_error(error.index, verify(&f));
+    loc.index = null;
+    try #expect_error(error.address, verify(&f));
+    loc.index = i;
+    loc.fields = &.{0};
+    try #expect_error(error.field, verify(&f));
+    loc.fields = &.{};
+    store.address = value;
+    try #expect_error(error.address, verify(&f));
+    store.address = addr;
+    store.value = addr;
+    try #expect_error(error.operand, verify(&f));
+    store.value = i;
+    try #expect_error(error.type, verify(&f));
+    store.value = value;
+    f.finish(bb, .{}, .{ .ret = write });
+    try #expect_error(error.operand, verify(&f));
+    f.finish(bb, .{}, .ret_void);
+    f.ret = t;
+    try #expect_error(error.return_type, verify(&f));
+}
+
+test "BIR：子切片不能恢复写权限，错误联合不能当可选值解包" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var tt = TypeTable.init(a);
+    defer tt.deinit();
+    const t = tt.int_t(8, false, false);
+    const list = tt.slice(t, true);
+    const index = tt.usize_t();
+    const eu = tt.error_union(tt.any_error(), t);
+    var f = Function{ .a = arena.allocator(), .name = "read", .args = &.{ list, index, eu }, .ret = t };
+    const bb = f.block();
+    const items = f.put(bb, list, .{}, .param);
+    const i = f.put(bb, index, .{}, .param);
+    const result = f.put(bb, eu, .{}, .param);
+    const sub = f.put(bb, list, .{}, .{ .slice = .{ .base = items, .lo = i, .hi = null } });
+    const load = f.put(bb, t, .{}, .{ .payload = result });
+    f.finish(bb, .{}, .{ .ret = load });
+    _ = try verify(&f);
+    f.values.items[sub].ty = tt.slice(t, false);
+    try #expect_error(error.type, verify(&f));
+    f.values.items[sub].ty = list;
+    f.values.items[load].op = .{ .unwrap = .{ .value = result, .checked = true } };
+    try #expect_error(error.type, verify(&f));
 }

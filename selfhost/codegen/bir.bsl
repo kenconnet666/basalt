@@ -25,7 +25,7 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var arena = mem.Arena.init(e.a);
     defer arena.deinit();
     const a = arena.allocator();
-    const f = lower.lower(a, src) catch |err| {
+    const f = lower.lower(a, src, e.w.types.void_t) catch |err| {
         fallback(e, src, #error_name(err));
         return false;
     };
@@ -44,7 +44,11 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         out.blocks[bb] = e.new_block("bir");
         e.at_end(out.blocks[bb]);
         for (b.params.items) |id| {
-            out.values[id] = .{ .a = e.api.build_phi(e.b, e.value_type(f.values.items[id].ty), "arg") };
+            const ty = f.values.items[id].ty;
+            if (e.cat(ty) == .pair) {
+                const parts = e.pair_parts(ty);
+                out.values[id] = .{ .a = e.api.build_phi(e.b, parts[0].val, "arg"), .b = e.api.build_phi(e.b, parts[1].val, "arg.aux") };
+            } else out.values[id] = .{ .a = e.api.build_phi(e.b, e.value_type(ty), "arg") };
         }
     }
     for (order) |bb| out.block(bb);
@@ -57,28 +61,75 @@ const Output = struct {
     blocks: []*llvm.BasicBlock,
     values: []Val,
 
+    fn c_args(self: *Output, c: ir.Call) cabi.CallArgs {
+        const args = mem.alloc(self.f.a, Val, c.args.len).!;
+        for (c.args, 0..) |id, i| args[i] = self.values[id];
+        return .{ .values = args };
+    }
+
+    fn native_args(self: *Output, c: ir.Call) []?*llvm.Value {
+        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len * 2).!;
+        var n: usize = 0;
+        for (c.args) |id| {
+            const arg = self.values[id];
+            args[n] = arg.a;
+            n += 1;
+            if (arg.b) |aux| {
+                args[n] = aux;
+                n += 1;
+            }
+        }
+        return args[0..n];
+    }
+
     fn call(self: *Output, c: ir.Call) Val {
         const e = self.e;
         if (e.dbg) |d| d.call_count += 1;
         const ft = c.sig.data.function;
-        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len).!;
-        for (c.args, 0..) |id, i| args[i] = self.values[id].a;
         switch (c.target) {
             .direct => |f| {
                 const info = e.declare(f).*;
-                if (info.c) |l| return cabi.c_call(e, l, ft, info.func, .{ .scalars = args }, null);
-                const result = exprs.call_ready(e, info.ty, info.func, ft.ret, args, null, null);
+                if (info.c) |l| return cabi.c_call(e, l, ft, info.func, self.c_args(c), null);
+                const result = exprs.call_ready(e, info.ty, info.func, ft.ret, self.native_args(c), null, null);
                 e.param_attrs(e.last_call.?, true, ft, false, info.first);
                 return result;
             },
             .indirect => |id| {
                 const ptr = self.values[id].a.?;
-                if (cabi.lower(e, c.sig, false)) |l| return cabi.c_call(e, l, ft, ptr, .{ .scalars = args }, null);
+                if (cabi.lower(e, c.sig, false)) |l| return cabi.c_call(e, l, ft, ptr, self.c_args(c), null);
                 var sret = false;
                 const ty = e.lower_fn(ft, &sret, null);
-                return exprs.call_ready(e, ty, ptr, ft.ret, args, null, null);
+                return exprs.call_ready(e, ty, ptr, ft.ret, self.native_args(c), null, null);
             },
         }
+    }
+
+    fn address(self: *Output, loc: ir.Address, v: *const ir.Value) Val {
+        const e = self.e;
+        const t = self.f.values.items[loc.base].ty;
+        var elem = ir.element(t).?;
+        const base = self.values[loc.base];
+        var ptr = base.a.?;
+        if (loc.index) |index| {
+            const i = self.values[index].a.?;
+            if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.?, v.span);
+            ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
+        }
+        for (loc.fields) |n| {
+            ptr = e.field_addr(elem, ptr, n);
+            elem = elem.data.struct_.fields.items[n].ty;
+        }
+        return .{ .a = ptr };
+    }
+
+    fn is_volatile(self: *Output, addr: ir.Id) bool {
+        const base = self.f.values.items[addr].op.address.base;
+        return ir.volatile_access(self.f.values.items[base].ty);
+    }
+
+    fn error_code(self: *Output, id: ir.Id) *llvm.Value {
+        const v = self.values[id];
+        return v.b orelse v.a.?;
     }
 
     fn instruction(self: *Output, v: *const ir.Value) Val {
@@ -86,6 +137,55 @@ const Output = struct {
         debug.at(e, v.span);
         switch (v.op) {
             .param => unreachable,
+            .address => |loc| return self.address(loc, v),
+            .load => |id| return e.load_as(self.values[id].a.?, v.ty, self.is_volatile(id)),
+            .store => |s| {
+                const ty = self.f.values.items[s.value].ty;
+                e.store_as(self.values[s.address].a.?, ty, self.values[s.value], self.is_volatile(s.address));
+                return .{};
+            },
+            .len => |id| return .{ .a = self.values[id].b },
+            .ptr => |id| return .{ .a = self.values[id].a },
+            .freeze, .widen_error => |id| return self.values[id],
+            .slice => |s| {
+                const base = self.values[s.base];
+                const hi = if (s.hi) |id| self.values[id].a.? else base.b.?;
+                return exprs.slice_value(e, e.mem_type(v.ty.data.slice.elem), base.a.?, base.b, self.values[s.lo].a.?, hi, v.span);
+            },
+            .resize => |c| return exprs.resize(e, self.values[c.value], self.f.values.items[c.value].ty, v.ty, e.value_type(v.ty), c.checked, v.span),
+            .none => {
+                if (v.ty.data.optional.data == .pointer) return .{ .a = e.null_ptr() };
+                return .{ .a = e.api.const_null(e.pair_parts(v.ty)[0].val), .b = e.bool_const(false) };
+            },
+            .some => |id| {
+                if (v.ty.data.optional.data == .pointer) return self.values[id];
+                return .{ .a = self.values[id].a, .b = e.bool_const(true) };
+            },
+            .has => |id| {
+                const opt = self.values[id];
+                return .{ .a = opt.b orelse e.api.build_is_not_null(e.b, opt.a, "") };
+            },
+            .unwrap => |u| return exprs.optional_value(e, self.values[u.value], u.checked, v.span),
+            .unit => return .{},
+            .error_text => |id| return exprs.error_text(e, v.ty, self.values[id].a.?),
+            .error_name => |name| return .{ .a = e.api.const_int(e.int_t(16), e.error_code(name), 0) },
+            .success => |item| {
+                const zero = e.api.const_int(e.int_t(16), 0, 0);
+                if (item) |id| return .{ .a = self.values[id].a, .b = zero };
+                return .{ .a = zero };
+            },
+            .failure => |id| {
+                if (v.ty.data.error_union.payload.data == .void_) return self.values[id];
+                return .{ .a = e.api.const_null(e.pair_parts(v.ty)[0].val), .b = self.values[id].a };
+            },
+            .is_error => |id| return .{ .a = e.api.build_i_cmp(e.b, .ne, self.error_code(id), e.api.const_int(e.int_t(16), 0, 0), "") },
+            .error_code => |id| return .{ .a = self.error_code(id) },
+            .payload => |id| return .{ .a = self.values[id].a },
+            .trace => |begin| {
+                stmts.err_trace(e, begin, v.span);
+                return .{};
+            },
+            .expect => |hint| return .{ .a = e.call_intrinsic("llvm.expect", &.{e.int_t(1)}, &.{ self.values[hint.cond].a, e.bool_const(hint.likely) }) },
             .layout => |s| return exprs.layout_value(e, s),
             .int => |x| return .{ .a = e.int_const(e.value_type(v.ty), x) },
             .bool_ => |x| return .{ .a = e.bool_const(x) },
@@ -112,7 +212,7 @@ const Output = struct {
             },
             .bind => |d| {
                 const value = self.values[d.value];
-                if (e.dbg != null) {
+                if (e.dbg != null and !d.local.hidden) {
                     const slot = if (d.initial) e.new_slot(v.ty, d.local.name) else e.locals.get(d.local).?;
                     e.store(slot, v.ty, value);
                     if (d.initial) {
@@ -132,7 +232,12 @@ const Output = struct {
         const params = self.f.blocks.items[dest.target].params.items;
         for (dest.args, 0..) |id, i| {
             var arg = [_]?*llvm.Value{self.values[id].a};
-            e.api.add_incoming(self.values[params[i]].a, &arg, &from, 1);
+            const phi = self.values[params[i]];
+            e.api.add_incoming(phi.a, &arg, &from, 1);
+            if (phi.b) |aux| {
+                arg[0] = self.values[id].b.?;
+                e.api.add_incoming(aux, &arg, &from, 1);
+            }
         }
         return self.blocks[dest.target];
     }
@@ -145,6 +250,8 @@ const Output = struct {
         if (b.end == .jump) debug.artificial(e) else debug.at(e, b.span);
         switch (b.end) {
             .open => unreachable,
+            .panic_error => |id| intrinsics.stop(e, self.values[id], true, b.span),
+            .ret_void => _ = e.api.build_ret_void(e.b),
             .ret => |id| stmts.return_value(e, self.f.ret, self.values[id]),
             .jump => |dest| e.br(self.edge(dest)),
             .branch => |c| _ = e.api.build_cond_br(e.b, self.values[c.cond].a, self.edge(c.yes), self.edge(c.no)),

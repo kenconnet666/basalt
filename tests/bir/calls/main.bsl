@@ -49,6 +49,19 @@ fn choose(flag: bool) i32 {
     return plus(if (flag) record(4) else record(5), record(6));
 }
 
+extern fn through_view(items: []u32) []u32;
+
+@export("bir_tail")
+@inline(.never)
+fn tail(items: []u32) []u32 {
+    return items[1..];
+}
+
+@inline(.never)
+fn view(items: []u32) []u32 {
+    return through_view(items);
+}
+
 pub fn main() !void {
     if (logic(false, false) or consume() != 0) return error.none;
     if (!logic(true, true) or consume() != 1) return error.first;
@@ -57,6 +70,9 @@ pub fn main() !void {
     if (loop(3) != 3 or consume() != 333) return error.loop;
     if (choose(true) != 10 or consume() != 46) return error.then;
     if (choose(false) != 11 or consume() != 56) return error.otherwise;
+    var data = [_]u32{ 12, 34, 56, 78 };
+    const part = view(&data);
+    if (part.len != 2 or part[1] != 78 or part[0] != 56) return error.view;
     const total = across(23);
     const negative = roundtrip(-91, 23);
     if (total != 42 or negative != -91) return error.result;

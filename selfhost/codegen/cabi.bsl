@@ -1442,7 +1442,7 @@ fn c_temp(e: *Emitter, ct: *llvm.Type) *llvm.Value {
 }
 
 // HIR 在此按顺序求值，已经求值的标量也走同一份 C 参数分类、扩展和结果处理。
-pub const CallArgs = union(enum) { expressions: []*hir.Expr, scalars: []const ?*llvm.Value };
+pub const CallArgs = union(enum) { expressions: []*hir.Expr, values: []const Val };
 
 pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Value, input: CallArgs, dst: ?*llvm.Value) Val {
     const api = e.api;
@@ -1459,12 +1459,12 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     defer vals.deinit(e.a);
     const count = switch (input) {
         .expressions => |xs| xs.len,
-        .scalars => |xs| xs.len,
+        .values => |xs| xs.len,
     };
     for (0..count) |i| {
         const x: ?*hir.Expr = if (input == .expressions) input.expressions[i] else null;
         if (i >= l.args.len) {
-            args.push(e.a, if (x) |arg| exprs.value(e, arg).a else input.scalars[i]).!;
+            args.push(e.a, if (x) |arg| exprs.value(e, arg).a else input.values[i].a).!;
             continue;
         }
         const ca = l.args[i];
@@ -1474,7 +1474,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
             continue;
         }
         const tmp = e.new_slot(ty, "carg");
-        if (x) |arg| exprs.emit_into(e, arg, tmp) else e.store(tmp, ty, .{ .a = input.scalars[i] });
+        if (x) |arg| exprs.emit_into(e, arg, tmp) else e.store(tmp, ty, input.values[i]);
         switch (ca.kind) {
             .direct, .extend => {
                 vals.clear();

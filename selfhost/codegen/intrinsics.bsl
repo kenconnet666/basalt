@@ -7,6 +7,7 @@
 import std.core.fmt;
 import std.core.mem;
 import ..sema.hir;
+import ..sema.checker.{Span};
 import ..sema.types;
 import ..sema.builtins.{cpu_feature_bit, arm_feature_index};
 import .llvm;
@@ -275,15 +276,20 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
         .return_address => return .{ .a = api.build_ptr_to_int(e.b, e.call_intrinsic("llvm.returnaddress", &.{}, &.{e.i32_const(0)}), e.usize_t(), "") },
         .frame_address => return .{ .a = api.build_ptr_to_int(e.b, e.call_intrinsic("llvm.frameaddress", &.{e.ptr_t()}, &.{e.i32_const(0)}), e.usize_t(), "") },
         .panic, .panic_error => {
-            const p = e.ptr_t();
-            const f = e.runtime(if (it.op == .panic) "bs_panic_bytes" else "bs_panic_unwrap", e.void_t(), &.{ p, e.usize_t(), p, e.int_t(32) }, true);
-            _ = e.call_rt(f, &.{ a0, v[0].b, e.file_name(x.span), e.i32_const(e.line(x.span)) });
-            _ = api.build_unreachable(e.b);
+            stop(e, v[0], it.op == .panic_error, x.span);
             e.dead_block();
             return .{};
         },
         else => return .{},
     }
+}
+
+// 显式 .! 在所有构建档都要报告错误，结束当前基本块。
+pub fn stop(e: *Emitter, message: Val, unwrap: bool, span: Span) void {
+    const p = e.ptr_t();
+    const f = e.runtime(if (unwrap) "bs_panic_unwrap" else "bs_panic_bytes", e.void_t(), &.{ p, e.usize_t(), p, e.int_t(32) }, true);
+    _ = e.call_rt(f, &.{ message.a, message.b, e.file_name(span), e.i32_const(e.line(span)) });
+    _ = e.api.build_unreachable(e.b);
 }
 
 // 有符号的符号扩展、无符号的补 0

@@ -447,15 +447,17 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
         .asm => |a| return inline_asm(e, x, a),
         .expect => |ex| return .{ .a = expect(e, x, ex) },
         .hash => |h| return .{ .a = hash(e, x, h) },
-        .error_name => |code| { // 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）
-            const cv = value(e, code).a.?;
-            const tab = e.error_slices();
-            const p = gep2_v(e, e.api.global_get_value_type(tab), tab, e.api.build_z_ext(e.b, cv, e.usize_t(), ""));
-            return e.load(p, x.ty);
-        },
+        .error_name => |code| return error_text(e, x.ty, value(e, code).a.?),
         .await_ => |aw| return coro.await_task(e, x, aw),
         .type_value, .make_type => return .{ .a = e.api.get_poison(e.ptr_t()) }, // 只在编译期有：检查挡住了，走不到这里
     }
+}
+
+// 名字表里放 { 指针, 长度 }，按错误编号取（[0] 空着）。
+pub fn error_text(e: *Emitter, ty: *Type, code: *llvm.Value) Val {
+    const tab = e.error_slices();
+    const p = gep2_v(e, e.api.global_get_value_type(tab), tab, e.api.build_z_ext(e.b, code, e.usize_t(), ""));
+    return e.load(p, ty);
 }
 
 // .{ … } 当向量：全是常量就是一个常量向量（用值的类型，bool 是 i1），别的一个个 insertelement
