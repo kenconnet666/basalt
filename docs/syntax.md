@@ -1380,6 +1380,17 @@ Debug 档在首次返回错误时记录起点。直接写 `return load();`、返
 
 入口可写 `pub fn main() void | !ServiceError`，也可列出多个错误枚举。成功须明确 `return;`，程序退出码为 0。错误到达入口时打印最终错误名并返回退出码 1。Debug 还会按从内到外的顺序打印文件、行号和函数名。中途处理完的错误不输出。Release 不记录返回路径。见 [四层转交和映射](../tests/cases/run/error_chain.bsl) 与 [运行时测试](../tests/cases/run/error_trace.bsl)。
 
+普通回调也按返回顺序记录。比如 `run(|| => allocate()) catch return error.unavailable`，分配失败后，lambda 把结果交给 `run`，`run` 返回给 `serve`，后者把错误改成 `unavailable`。不需要各层调用日志函数。Debug 输出中的 `serve.l1` 是 `serve` 内的第一个 lambda，两个位置可以在同一行。见[回调转交与就地恢复](../tests/bir/error_callback.bsl)。
+
+```text
+error.unavailable
+  error_callback.bsl:6  allocate
+  error_callback.bsl:21  serve.l1
+  error_callback.bsl:10  run
+  error_callback.bsl:21  serve
+  error_callback.bsl:26  main
+```
+
 旧接口的 `catch |err| return err` 追加转交位置。`main` 返回旧错误、测试报告未处理的旧错误或者 `.!` 解包失败时打印路径。
 
 ```zig
