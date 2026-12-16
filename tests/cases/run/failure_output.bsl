@@ -82,7 +82,8 @@ fn verify() !void {
     bs_crash_header("failure", "示例");
     bs_crash_header("again", null);
     bs_print_frames(&pcs, 0, false);
-    if (bytes[0..used] != "crash: failure\n    in test \"示例\"\ncrash: again\nstack trace:\n") return error.header;
+    const expected = "crash: failure\n    in test \"示例\"\ncrash: again\nstack trace:\n";
+    if (used != expected.len or !bytes[0..used].starts_with(expected)) return error.header;
     used = 0;
     bs_print_frames(&pcs, 3, false);
     if (!queried or !bytes[0..used].starts_with("stack trace:\n  #0 ") or !bytes[0..used].ends_with("  … the same frame 2 more times\n")) return error.repeated;
