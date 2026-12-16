@@ -13,14 +13,10 @@ async fn series(seed: u64) co.Gen(u64) {
 
 pub fn main() anyerror!void {
     var g = series(41);
-    const failed_with: ?anyerror = finish: {
-    const a = g.next() orelse break :finish error.empty;
-    const b = g.next() orelse break :finish error.empty;
-    const c = g.next() orelse break :finish error.empty;
-    if (g.next() != null) break :finish error.extra;
+    const a = g.next() orelse { g.deinit(); return error.empty; };
+    const b = g.next() orelse { g.deinit(); return error.empty; };
+    const c = g.next() orelse { g.deinit(); return error.empty; };
+    if (g.next() != null) { g.deinit(); return error.extra; };
     io.println($"series {a} {b} {c}");
-        break :finish null;
-    };
     g.deinit();
-    if (failed_with) |failure| return failure;
 }

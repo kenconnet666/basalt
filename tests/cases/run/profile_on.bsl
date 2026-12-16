@@ -30,12 +30,10 @@ pub fn main() anyerror!void {
     const a = heap.gpa();
     const xs = mem.alloc(a, u32, 100) catch |err| return err;
     var s: u32 = 0;
-    {
-        var z = prof.zone(#src(), "sum");
-        for (xs, 0..) |*x, i| x.* = i as u32;
-        for (xs) |x| s += x;
-        z.deinit();
-    }
+    var sum_zone = prof.zone(#src(), "sum");
+    for (xs, 0..) |*x, i| x.* = i as u32;
+    for (xs) |x| s += x;
+    sum_zone.deinit();
     var t = thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32}) catch |err| { mem.free(a, xs); return err; };
     const r = t.join();
     prof.plot("sum", s as f64);
@@ -46,21 +44,17 @@ pub fn main() anyerror!void {
     var m: sync.Mutex = .{};
     var rw: sync.RwLock = .{};
     var n: u32 = 0;
-    {
-        var g = m.lock();
-        n += 1;
-        g.deinit();
-    }
+    var guard = m.lock();
+    n += 1;
+    guard.deinit();
     if (m.try_lock()) |held| {
         var g = held;
         g.deinit();
         n += 1;
     }
-    {
-        var w = rw.write();
-        n += 1;
-        w.deinit();
-    }
+    var w = rw.write();
+    n += 1;
+    w.deinit();
     var rd = rw.read();
     const reading = rw.try_write() == null; // 有读的时候写不了
     rd.deinit();

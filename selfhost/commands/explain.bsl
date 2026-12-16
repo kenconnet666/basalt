@@ -49,12 +49,12 @@ import std.io;
 test "basalt explain：selfhost 的源码里出现的每个报错编号都有说明" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(#src().file)); // selfhost/commands/ 的上一层
         // 所有的 .bsl，不含 explain.bsl 自己（它的测试里写着不存在的编号）
-        const files = io.walk(io.blocking(), al, root, |e| => !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")) catch |err| break :finish err;
-        #expect(files.len > 40) catch |err| break :finish err; // 找到了 selfhost 的源码（四十多个文件）
+        const files = io.walk(io.blocking(), al, root, |e| => !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")) catch |err| return err;
+        #expect(files.len > 40) catch |err| return err; // 找到了 selfhost 的源码（四十多个文件）
         var missing: u32 = 0;
         for (files) |rel| {
             const p = io.path.join(al, root, rel).!;
@@ -73,13 +73,13 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
                 missing += 1;
             }
         }
-        #expect(missing == 0) catch |err| break :finish err;
-        #expect(explain(al, "S021").?.index_of("exhaustive") != null) catch |err| break :finish err;
-        #expect(explain(al, "s022").?.index_of("already been released") != null) catch |err| break :finish err; // 不分大小写
-        #expect(explain(al, "S107").?.index_of("@allow(.naming)") != null) catch |err| break :finish err; // 警告都带就地消掉的写法
-        #expect(explain(al, "S999") == null) catch |err| break :finish err;
-        break :finish null;
+        #expect(missing == 0) catch |err| return err;
+        #expect(explain(al, "S021").?.index_of("exhaustive") != null) catch |err| return err;
+        #expect(explain(al, "s022").?.index_of("already been released") != null) catch |err| return err; // 不分大小写
+        #expect(explain(al, "S107").?.index_of("@allow(.naming)") != null) catch |err| return err; // 警告都带就地消掉的写法
+        #expect(explain(al, "S999") == null) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

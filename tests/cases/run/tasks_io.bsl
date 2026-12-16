@@ -71,24 +71,22 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, naps: u32) anyerror!v
     var text_n: usize = 0;
     var answer: u32 = 0;
     const l = io.TcpListener.listen(fs, io.Address.ip4(127, 0, 0, 1, 0)) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        const port = l.port() catch |err| break :finish err;
+    const run_exercise: Fn() anyerror!void = || => {
+        const port = l.port() catch |err| return err;
         const path = "tasks_io_case.tmp";
-        {
-            var g = io.Group.init(fs, a);
-            g.spawn(parent, .{ fs, a, naps, &count, &fut_out }) catch |err| break :finish err;
-            g.spawn(serve_once, .{ fs, l }) catch |err| break :finish err;
-            g.spawn(ask, .{ fs, port, &echo, &echo_n }) catch |err| break :finish err;
-            g.spawn(file_round, .{ fs, path, &text, &text_n }) catch |err| break :finish err;
-            g.spawn(blocking_part, .{ fs, &answer }) catch |err| break :finish err;
-            g.wait();
-        }
-        fs.delete(path) catch |err| break :finish err;
+        var g = io.Group.init(fs, a);
+        g.spawn(parent, .{ fs, a, naps, &count, &fut_out }) catch |err| return err;
+        g.spawn(serve_once, .{ fs, l }) catch |err| return err;
+        g.spawn(ask, .{ fs, port, &echo, &echo_n }) catch |err| return err;
+        g.spawn(file_round, .{ fs, path, &text, &text_n }) catch |err| return err;
+        g.spawn(blocking_part, .{ fs, &answer }) catch |err| return err;
+        g.wait();
+        fs.delete(path) catch |err| return err;
         io.println($"{name}: naps {count} | echo {echo[0..echo_n]} | file {text_n} {text[0..text_n]} | blocking {answer} | future {fut_out}");
-        break :finish null;
     };
+    const result = run_exercise();
     l.close(fs);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 var cleaned: bool = false;
@@ -128,14 +126,10 @@ pub fn main() anyerror!void {
     exercise(io.blocking(), a, "blocking", 50) catch |err| return err;
 
     var ev = io.Evented.init(a, .{ .stack_size = 128 * 1024 }) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        ev.run(exercise, .{ ev.io(), a, "evented", 10000 as u32 }) catch |err| break :finish err;
-        ev.run(cancel_case, .{ ev.io(), a }) catch |err| break :finish err;
-        const r = ev.run(add_later, .{ ev.io(), 20 as u32 });
-        const k = ev.run(in_fiber, .{ev.io()});
-        io.println($" | run {r} | in fiber {k}");
-        break :finish null;
-    };
+    ev.run(exercise, .{ ev.io(), a, "evented", 10000 as u32 }) catch |err| { ev.deinit(); return err; };
+    ev.run(cancel_case, .{ ev.io(), a }) catch |err| { ev.deinit(); return err; };
+    const r = ev.run(add_later, .{ ev.io(), 20 as u32 });
+    const k = ev.run(in_fiber, .{ev.io()});
+    io.println($" | run {r} | in fiber {k}");
     ev.deinit();
-    if (failed_with) |failure| return failure;
 }

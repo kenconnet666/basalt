@@ -254,19 +254,19 @@ test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长�
     const m1 = (ws.receive() catch |err| { ws.deinit(); out.deinit(a); input.deinit(a); return err; }).?;
     #expect(m1.kind == .text and m1.data == "Hello") catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(a); return err; };
     const m2 = (ws.receive() catch |err| { m1.deinit(a); ws.deinit(); out.deinit(a); input.deinit(a); return err; }).?;
-    const failed_with: ?anyerror = finish: {
-        #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299)) catch |err| break :finish err;
-        #expect((ws.receive() catch |err| break :finish err) == null and ws.close_code.? == 1000) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299)) catch |err| return err;
+        #expect((ws.receive() catch |err| return err) == null and ws.close_code.? == 1000) catch |err| return err;
         // 回的：pong "p"、关闭 1000（服务器发的不加掩码）
-        #expect(out.items == "\x8a\x01p\x88\x02\x03\xe8") catch |err| break :finish err;
-        break :finish null;
+        #expect(out.items == "\x8a\x01p\x88\x02\x03\xe8") catch |err| return err;
     };
+    const result = run_checks();
     m2.deinit(a);
     m1.deinit(a);
     ws.deinit();
     out.deinit(a);
     input.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧报错" {
@@ -285,25 +285,25 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     var w2 = io.ListWriter{ .list = &out2, .a };
     var server = WebSocket{ .a, .r = src2.reader(), .w = w2.writer(), .client = false };
     const m = (server.receive() catch |err| { server.deinit(); out2.deinit(a); big.deinit(a); ws.deinit(); out.deinit(a); return err; }).?;
-    const failed_with: ?anyerror = finish: {
-        #expect(m.data == big.items) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(m.data == big.items) catch |err| return err;
         // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
         const bads = [_][]const u8{ "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff" };
         for (bads) |b| {
             var s3 = io.BytesReader.init(b);
             var ws3 = WebSocket{ .a, .r = s3.reader(), .w = w2.writer(), .client = false };
-            #expect(if (ws3.receive()) |_| false else |_| true) catch |err| { ws3.deinit(); break :finish err; };
+            #expect(if (ws3.receive()) |_| false else |_| true) catch |err| { ws3.deinit(); return err; };
             ws3.deinit();
         }
         var key_out: [28]u8 = undefined;
-        #expect(accept_key(&key_out, "dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") catch |err| break :finish err; // RFC 6455 第 1.3 节的例子
-        break :finish null;
+        #expect(accept_key(&key_out, "dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") catch |err| return err; // RFC 6455 第 1.3 节的例子
     };
+    const result = run_checks();
     m.deinit(a);
     server.deinit();
     out2.deinit(a);
     big.deinit(a);
     ws.deinit();
     out.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

@@ -20,14 +20,14 @@ export fn object_mix(small: i8, digit: u8, delta: i16, count: u16, offset: i32, 
 
 export fn object_scope(seed: i32) i32 {
     var result = seed;
-    {
+    if (seed != 0) {
         const first = seed +% 1;
-        {
+        if (first > 0) {
             const child = first +% 4;
             result +%= child;
-        }
-    }
-    {
+        } else result +%= first +% 4;
+    } else result = 7;
+    if (seed != 0) {
         const second = seed -% 2;
         result -%= second;
     }

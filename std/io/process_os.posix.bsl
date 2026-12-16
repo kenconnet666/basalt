@@ -142,12 +142,10 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     var local: [256]u8 = undefined;
     const z = if (name.len < local.len) local[0 .. name.len + 1] else mem.alloc(a, u8, name.len + 1) catch |err| return err;
-    const outcome: mem.Error!?[]u8 = finish: {
-        mem.copy(z[0..name.len], name);
-        z[name.len] = 0;
-        const v = getenv(z.ptr) orelse break :finish null;
-        break :finish mem.dupe(a, u8, span(v)) catch |err| break :finish err;
-    };
+    mem.copy(z[0..name.len], name);
+    z[name.len] = 0;
+    const v = getenv(z.ptr) orelse { if (name.len >= local.len) mem.free(a, z); return null; };
+    const outcome: mem.Error!?[]u8 = mem.dupe(a, u8, span(v)) catch |err| { if (name.len >= local.len) mem.free(a, z); return err; };
     if (name.len >= local.len) mem.free(a, z);
     return outcome;
 }
@@ -243,15 +241,15 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     }
     var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].?;
     var sh_argv: List(?[*:0]const u8) = .{}; // 安卓换目录时经 sh 起的那份
-    const outcome: ProcessError!Child = finish: {
+    const run_spawn_posix: Fn() ProcessError!Child = || => {
         if (cmd.cwd != null) {
             if (posix.bionic) {
                 // Bionic 的 posix_spawn_file_actions_addchdir_np 要 API 34：经 sh 换目录再 exec（$0 是目录，"$@" 是程序和它的参数）
-                sh_argv.append_slice(a, &.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch break :finish error.out_of_memory;
-                sh_argv.append_slice(a, argv.items[1..]) catch break :finish error.out_of_memory; // argv 的末尾是 null
+                sh_argv.append_slice(a, &.{ "sh", "-c", "cd -- \"$0\" && exec \"$@\"", dir_z.items.ptr as [*:0]const u8, path }) catch return error.out_of_memory;
+                sh_argv.append_slice(a, argv.items[1..]) catch return error.out_of_memory; // argv 的末尾是 null
                 path = "/system/bin/sh";
             } else if (posix_spawn_file_actions_addchdir_np(&actions, dir_z.items.ptr as [*:0]const u8) != 0) {
-                break :finish error.out_of_memory;
+                return error.out_of_memory;
             }
         }
         var pid: i32 = 0;
@@ -265,10 +263,10 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
             r = posix_spawnp(&pid, path, &actions, &attr, args_ptr, posix.environment());
         }
         if (r != 0) {
-            if (r == 2 or r == 20) break :finish error.not_found; // ENOENT / ENOTDIR
-            if (r == 13 or r == 1) break :finish error.access_denied; // EACCES / EPERM
-            if (r == 8) break :finish error.invalid_argument; // ENOEXEC
-            break :finish error.system_resources;
+            if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
+            if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
+            if (r == 8) return error.invalid_argument; // ENOEXEC
+            return error.system_resources;
         }
         var c = Child{ .handle = pid as i64, .job = -1 };
         if (pipes[0][1] >= 0) c.stdin = File{ .handle = pipes[0][1] as i64 };
@@ -278,8 +276,9 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
         pipes[0][1] = -1;
         pipes[1][0] = -1;
         pipes[2][0] = -1;
-        break :finish c;
+        return c;
     };
+    const outcome = run_spawn_posix();
     sh_argv.deinit(a);
     if (outcome) |_| {} else |_| { rollback(); }
     release();

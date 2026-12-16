@@ -34,18 +34,14 @@ fn bump(fs: io.Io, s: *Shared) void {
 
 fn limited(fs: io.Io, s: *Shared) void {
     s.sem.acquire(fs);
-    {
-        var g = s.m.lock(fs);
-        s.inside += 1;
-        if (s.inside > s.most) s.most = s.inside;
-        g.deinit();
-    }
+    var enter_guard = s.m.lock(fs);
+    s.inside += 1;
+    if (s.inside > s.most) s.most = s.inside;
+    enter_guard.deinit();
     fs.sleep(.from_ms(2)) catch {};
-    {
-        var g = s.m.lock(fs);
-        s.inside -= 1;
-        g.deinit();
-    }
+    var leave_guard = s.m.lock(fs);
+    s.inside -= 1;
+    leave_guard.deinit();
     s.sem.release(fs, 1);
 }
 
@@ -120,79 +116,65 @@ fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
 
 fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var s: Shared = .{};
-    {
-        var g = io.Group.init(fs, a);
-        for (0..5) |_| (g.spawn(bump, .{ fs, &s }) catch |err| return err);
-        g.wait();
-    }
+    var counters = io.Group.init(fs, a);
+    for (0..5) |_| (counters.spawn(bump, .{ fs, &s }) catch |err| return err);
+    counters.wait();
     #expect(s.count == 100) catch |err| return err;
 
-    {
-        var g = io.Group.init(fs, a);
-        for (0..10) |_| (g.spawn(limited, .{ fs, &s }) catch |err| return err);
-        g.wait();
-    }
+    var limited_group = io.Group.init(fs, a);
+    for (0..10) |_| (limited_group.spawn(limited, .{ fs, &s }) catch |err| return err);
+    limited_group.wait();
     #expect(s.most >= 1 and s.most <= 3) catch |err| return err;
 
-    {
-        var g = io.Group.init(fs, a);
-        for (0..4) |_| (g.spawn(waiter, .{ fs, &s }) catch |err| return err);
-        fs.sleep(.from_ms(5)) catch {};
-        #expect(s.released == 0) catch |err| return err;
-        s.go.set(fs);
-        g.wait();
-    }
+    var waiters = io.Group.init(fs, a);
+    for (0..4) |_| (waiters.spawn(waiter, .{ fs, &s }) catch |err| return err);
+    fs.sleep(.from_ms(5)) catch {};
+    #expect(s.released == 0) catch |err| return err;
+    s.go.set(fs);
+    waiters.wait();
     #expect(s.released == 4) catch |err| return err;
 
     // 读写锁：写的中间让出也没有读者读到一半；条件变量的 broadcast；屏障三轮、每轮一个拿到 0
     var bd: Board = .{};
-    {
-        var g = io.Group.init(fs, a);
-        for (0..2) |_| (g.spawn(rw_writer, .{ fs, &bd }) catch |err| return err);
-        for (0..3) |_| (g.spawn(rw_reader, .{ fs, &bd }) catch |err| return err);
-        g.wait();
-    }
+    var rw_group = io.Group.init(fs, a);
+    for (0..2) |_| (rw_group.spawn(rw_writer, .{ fs, &bd }) catch |err| return err);
+    for (0..3) |_| (rw_group.spawn(rw_reader, .{ fs, &bd }) catch |err| return err);
+    rw_group.wait();
     #expect(!bd.torn and bd.a == 40 and bd.b == 40) catch |err| return err;
-    {
-        var g = io.Group.init(fs, a);
-        for (0..3) |_| (g.spawn(cond_waiter, .{ fs, &bd }) catch |err| return err);
-        fs.sleep(.from_ms(5)) catch {};
-        {
-            var mg = bd.m.lock(fs);
-            bd.ready = true;
-            mg.deinit();
-        }
-        bd.cond.broadcast(fs);
-        g.wait();
-    }
+    var cond_group = io.Group.init(fs, a);
+    for (0..3) |_| (cond_group.spawn(cond_waiter, .{ fs, &bd }) catch |err| return err);
+    fs.sleep(.from_ms(5)) catch {};
+    var mg = bd.m.lock(fs);
+    bd.ready = true;
+    mg.deinit();
+    bd.cond.broadcast(fs);
+    cond_group.wait();
     #expect(bd.woke == 3) catch |err| return err;
-    {
-        var g = io.Group.init(fs, a);
-        for (0..4) |_| (g.spawn(at_barrier, .{ fs, &bd }) catch |err| return err);
-        g.wait();
-    }
+    var barrier_group = io.Group.init(fs, a);
+    for (0..4) |_| (barrier_group.spawn(at_barrier, .{ fs, &bd }) catch |err| return err);
+    barrier_group.wait();
     #expect(bd.last == 3) catch |err| return err;
 
     // 容量 4 的队列：3 个生产者各放 100 个，2 个消费者取到关上
     var q = io.Queue(u32).init(a, 4) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_exercise: Fn() anyerror!void = || => {
         var sum: u64 = 0;
         var sm: io.Mutex = .{};
         var consumers = io.Group.init(fs, a);
-        for (0..2) |_| (consumers.spawn(consumer, .{ fs, &q, &sum, &sm }) catch |err| break :finish err);
+        for (0..2) |_| (consumers.spawn(consumer, .{ fs, &q, &sum, &sm }) catch |err| return err);
         var producers = io.Group.init(fs, a);
-        for (0..3) |k| (producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 }) catch |err| break :finish err);
+        for (0..3) |k| (producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 }) catch |err| return err);
         producers.wait();
         q.close(fs);
         consumers.wait();
         // 0..99 + 1000..1099 + 2000..2099
-        #expect(sum == 3 * 4950 + 100 * 1000 + 100 * 2000) catch |err| break :finish err;
-        #expect_error(error.closed, q.put(fs, 1)) catch |err| break :finish err;
-        #expect(q.get(fs) == null and !q.try_put(fs, 1)) catch |err| break :finish err;
-        break :finish null;
+        #expect(sum == 3 * 4950 + 100 * 1000 + 100 * 2000) catch |err| return err;
+        #expect_error(error.closed, q.put(fs, 1)) catch |err| return err;
+        #expect(q.get(fs) == null and !q.try_put(fs, 1)) catch |err| return err;
     };
+    const result = run_exercise();
     q.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "阻塞版" {

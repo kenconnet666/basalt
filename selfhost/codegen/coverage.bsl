@@ -74,15 +74,16 @@ pub fn begin(e: *Emitter, f: *hir.Function) void {
 pub fn count(e: *Emitter, key: *const anyopaque, from: Span, to: Span) void {
     const st = if (e.cov) |*s| s else return;
     if (!on(e, from.unit) or to.unit != from.unit) return;
-    const id = st.ids.get(key) orelse blk: {
+    var id: u32 = undefined;
+    if (st.ids.get(key)) |existing| id = existing else {
         const k = st.counters;
         st.counters += 1;
         st.ids.put(e.a, key, k).!;
         const p1 = pos(e, from.unit, from.begin);
         const p2 = pos(e, to.unit, to.end);
         st.regions.push(e.a, .{ .counter = k, .file = from.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
-        break :blk k;
-    };
+        id = k;
+    }
     if (e.terminated()) return;
     increment(e, st, id);
 }

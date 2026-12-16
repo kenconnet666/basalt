@@ -165,31 +165,31 @@ test "content_length：两条、别的头跳过、头的名字不分大小写、
     const a = testing.allocator();
     var src = io.BytesReader.init("Content-Length: 7\r\nContent-Type: application/json\r\n\r\n{\"a\":1}content-length:2\r\n\r\n[]");
     var r = Reader{ .r = src.reader() };
-    const failed_with: ?anyerror = finish: {
-        const one = (r.next(a, .content_length) catch |err| break :finish err) orelse break :finish error.missing;
-        #expect(one == "{\"a\":1}") catch |err| break :finish err;
-        const two = (r.next(a, .content_length) catch |err| break :finish err) orelse break :finish error.missing;
-        #expect(two == "[]") catch |err| break :finish err;
-        #expect((r.next(a, .content_length) catch |err| break :finish err) == null) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        const one = (r.next(a, .content_length) catch |err| return err) orelse return error.missing;
+        #expect(one == "{\"a\":1}") catch |err| return err;
+        const two = (r.next(a, .content_length) catch |err| return err) orelse return error.missing;
+        #expect(two == "[]") catch |err| return err;
+        #expect((r.next(a, .content_length) catch |err| return err) == null) catch |err| return err;
     };
+    const result = run_checks();
     r.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "newline：一行一条，\\r\\n 和空行，最后一行没有换行也算" {
     const a = testing.allocator();
     var src = io.BytesReader.init("{\"x\":1}\r\n\n{\"y\":2}\n{\"z\":3}");
     var r = Reader{ .r = src.reader() };
-    const failed_with: ?anyerror = finish: {
-        #expect(((r.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"x\":1}") catch |err| break :finish err;
-        #expect(((r.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"y\":2}") catch |err| break :finish err;
-        #expect(((r.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"z\":3}") catch |err| break :finish err;
-        #expect((r.next(a, .newline) catch |err| break :finish err) == null) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(((r.next(a, .newline) catch |err| return err) orelse "") == "{\"x\":1}") catch |err| return err;
+        #expect(((r.next(a, .newline) catch |err| return err) orelse "") == "{\"y\":2}") catch |err| return err;
+        #expect(((r.next(a, .newline) catch |err| return err) orelse "") == "{\"z\":3}") catch |err| return err;
+        #expect((r.next(a, .newline) catch |err| return err) == null) catch |err| return err;
     };
+    const result = run_checks();
     r.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "坏的头、太大、读到一半就完了" {
@@ -226,14 +226,14 @@ test "写：两种分帧再读回来；一行一条时正文里的换行写成�
     write(lw.writer(), .newline, "{\"id\":3}") catch |err| { lines.deinit(a); r.deinit(a); buf.deinit(a); return err; };
     var src2 = io.BytesReader.init(lines.items);
     var r2 = Reader{ .r = src2.reader() };
-    const failed_with: ?anyerror = finish: {
-        #expect(((r2.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"a\":   1, \"b\":2}") catch |err| break :finish err;
-        #expect(((r2.next(a, .newline) catch |err| break :finish err) orelse "") == "{\"id\":3}") catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(((r2.next(a, .newline) catch |err| return err) orelse "") == "{\"a\":   1, \"b\":2}") catch |err| return err;
+        #expect(((r2.next(a, .newline) catch |err| return err) orelse "") == "{\"id\":3}") catch |err| return err;
     };
+    const result = run_checks();
     r2.deinit(a);
     lines.deinit(a);
     r.deinit(a);
     buf.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

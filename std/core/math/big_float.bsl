@@ -268,20 +268,20 @@ fn same(x: FloatBig, spec: fmt.Spec, want: []const u8) bool {
 
 test "FloatBig：精度、四则、开方、比较、写法" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = &arena;
         const two = FloatBig.init(a, 2 as i64, 200);
-        #expect(same(two.sqrt(), .{}, "1.41421356237309504880168872420969807856967187537694807317668")) catch |err| break :finish err;
+        #expect(same(two.sqrt(), .{}, "1.41421356237309504880168872420969807856967187537694807317668")) catch |err| return err;
         const third = FloatBig.init(a, 1 as i64, 53) / 3;
-        #expect(third.to_f64() == 1.0 / 3.0 and same(third, .{}, "0.3333333333333333")) catch |err| break :finish err; // 53 位就是 f64
+        #expect(third.to_f64() == 1.0 / 3.0 and same(third, .{}, "0.3333333333333333")) catch |err| return err; // 53 位就是 f64
         const tenth = FloatBig.parse(a, "0.1", 64).?;
-        #expect(same(tenth, .{}, "0.1") and same(tenth, .{ .precision = 25, .has_precision = true }, "0.1000000000000000000013553")) catch |err| break :finish err;
+        #expect(same(tenth, .{}, "0.1") and same(tenth, .{ .precision = 25, .has_precision = true }, "0.1000000000000000000013553")) catch |err| return err;
         const big = FloatBig.parse(a, "1e1000", 100).?;
-        #expect(big > two and (big - big).is_zero() and (big + 1 - big).is_zero()) catch |err| break :finish err; // 1 碰不到 100 位的舍入
-        #expect((two * 3 - 1) == 5 and -two < 0 and same(FloatBig.init(a, 7 as i64, 4) / 2, .{}, "3.5")) catch |err| break :finish err;
-        #expect(FloatBig.from_float(a, 0.1, 53).to_f64() == 0.1) catch |err| break :finish err;
-        break :finish null;
+        #expect(big > two and (big - big).is_zero() and (big + 1 - big).is_zero()) catch |err| return err; // 1 碰不到 100 位的舍入
+        #expect((two * 3 - 1) == 5 and -two < 0 and same(FloatBig.init(a, 7 as i64, 4) / 2, .{}, "3.5")) catch |err| return err;
+        #expect(FloatBig.from_float(a, 0.1, 53).to_f64() == 0.1) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

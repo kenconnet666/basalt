@@ -183,15 +183,11 @@ pub const Endpoint = struct {
 
     // 读到流完了、或者 stop() 为止；返回前等所有请求做完
     pub fn run(self: *Endpoint, h: Handler) Error!void {
-        const failed_with: ?Error = finish: {
-            while (#atomic_load(&self.stopping, .acquire) == 0) {
-                const body = (self.reader.next(self.a, self.kind) catch |cause| break :finish cause) orelse break;
-                self.dispatch(h, body) catch |cause| break :finish cause;
-            }
-            break :finish null;
-        };
+        while (#atomic_load(&self.stopping, .acquire) == 0) {
+            const body = (self.reader.next(self.a, self.kind) catch |cause| { self.group.wait(); return cause; }) orelse break;
+            self.dispatch(h, body) catch |cause| { self.group.wait(); return cause; };
+        }
         self.group.wait();
-        if (failed_with) |failure| return failure;
     }
 
     // 不再读（在处理函数里调：处理完这一条就停）
@@ -213,24 +209,23 @@ pub const Endpoint = struct {
     pub fn call(self: *Endpoint, a: mem.Allocator, method: []const u8, params: $P, R: type) Error!Reply(R) {
         var wt = Waiter{};
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
-        {
-            var g = self.state_lock.lock(self.fs);
-            self.pending.put(self.a, id, &wt) catch { g.deinit(); return error.out_of_memory; };
-            g.deinit();
-        }
+        var g = self.state_lock.lock(self.fs);
+        self.pending.put(self.a, id, &wt) catch { g.deinit(); return error.out_of_memory; };
+        g.deinit();
         var body: List(u8) = .{};
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch { body.deinit(self.a); return error.out_of_memory; };
         self.send(body.items) catch |cause| { body.deinit(self.a); return cause; };
         wt.done.wait(self.fs);
-        const outcome: Error!Reply(R) = finish: {
+        const run_call: Fn() Error!Reply(R) = || => {
             if (wt.code) |code| {
-                const msg = mem.dupe(a, u8, wt.message) catch break :finish error.out_of_memory;
-                break :finish .{ .err = .{ .code, .message = msg } };
+                const msg = mem.dupe(a, u8, wt.message) catch return error.out_of_memory;
+                return .{ .err = .{ .code, .message = msg } };
             }
-            const value = json.parse(R, a, wt.result, self.json) catch break :finish error.bad_result;
-            break :finish .{ .ok = value };
+            const value = json.parse(R, a, wt.result, self.json) catch return error.bad_result;
+            return .{ .ok = value };
         };
+        const outcome = run_call();
         mem.free(self.a, wt.message);
         mem.free(self.a, wt.result);
         body.deinit(self.a);
@@ -338,11 +333,9 @@ pub const Endpoint = struct {
             mem.destroy(self.a, arena);
         } return; }; // 不是我们发的 id
         var waiter: ?*Waiter = null;
-        {
-            var g = self.state_lock.lock(self.fs);
-            waiter = self.pending.remove(n);
-            g.deinit();
-        }
+        var g = self.state_lock.lock(self.fs);
+        waiter = self.pending.remove(n);
+        g.deinit();
         const wt = waiter orelse { if (!handed) {
             arena.deinit();
             mem.destroy(self.a, arena);
@@ -520,20 +513,20 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     const al = arena.allocator();
     var back = io.BytesReader.init(output.items);
     var r = framing.Reader{ .r = back.reader() };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var sum: i64 = 0;
         var codes: [8]i64 = undefined;
         var ncodes: usize = 0;
-        while (r.next(a, .content_length) catch |cause| break :finish cause) |body| {
-            const s = json.parse(Seen, al, body, .{}) catch |cause| break :finish cause;
+        while (r.next(a, .content_length) catch |cause| return cause) |body| {
+            const s = json.parse(Seen, al, body, .{}) catch |cause| return cause;
             if (s.result) |res| sum += res.integer;
             if (s.error_) |e| {
                 codes[ncodes] = e.code;
                 ncodes += 1;
             }
         }
-        #expect(sum == 5) catch |cause| break :finish cause;
-        #expect(ncodes == 4) catch |cause| break :finish cause;
+        #expect(sum == 5) catch |cause| return cause;
+        #expect(ncodes == 4) catch |cause| return cause;
         var want = [_]bool{ false, false, false, false };
         for (codes[0..ncodes]) |c| {
             if (c == method_not_found) want[0] = true;
@@ -541,15 +534,15 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
             if (c == parse_error) want[2] = true;
             if (c == invalid_request) want[3] = true;
         }
-        #expect(want[0] and want[1] and want[2] and want[3]) catch |cause| break :finish cause;
-        break :finish null;
+        #expect(want[0] and want[1] and want[2] and want[3]) catch |cause| return cause;
     };
+    const result_value = run_checks();
     r.deinit(a);
     arena.deinit();
     ep.deinit();
     output.deinit(a);
     input.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result_value;
 }
 
 // 测 call 用的对面：收到 double 的请求就把参数翻倍回过来（写进 back，ep 从 back 读）
@@ -565,23 +558,23 @@ const Echo = struct {
         var r = framing.Reader{ .r = src.reader() };
         const body = (r.next(self.a, .content_length) catch { r.deinit(self.a); return; }) orelse { r.deinit(self.a); return; }; // 一条还没写完
         var arena = mem.Arena.init(self.a);
-        const failed_with: ?io.Error = finish: {
-            const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch break :finish error.write_failed;
+        const run_write: Fn() io.Error!void = || => {
+            const req = json.parse(EchoRequest, arena.allocator(), body, .{}) catch return error.write_failed;
             var out: List(u8) = .{};
             var ow = io.ListWriter{ .list = &out, .a = self.a };
             if (req.method == "double") {
-                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}") catch break :finish error.out_of_memory) catch {};
+                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"result\":{req.params * 2}}}") catch return error.out_of_memory) catch {};
             } else {
-                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}") catch break :finish error.out_of_memory) catch {};
+                framing.write(ow.writer(), .content_length, fmt.alloc_print(arena.allocator(), $"{{\"jsonrpc\":\"2.0\",\"id\":{req.id},\"error\":{{\"code\":-32601,\"message\":\"nope\"}}}}") catch return error.out_of_memory) catch {};
             }
             self.pending.clear();
-            const chunk = out.to_owned_slice(self.a) catch break :finish error.out_of_memory;
+            const chunk = out.to_owned_slice(self.a) catch return error.out_of_memory;
             self.back.put(self.fs, chunk) catch {};
-            break :finish null;
         };
+        const result_value = run_write();
         arena.deinit();
         r.deinit(self.a);
-        if (failed_with) |failure| return failure;
+        return result_value;
     }
 };
 
@@ -625,23 +618,23 @@ test "call：发请求等回复（结果和对面的错误）；call_detached �
     var qr = QueueReader{ .fs, .a, .q = &q };
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var g = io.Group.init(fs, a);
-        g.spawn(run_ep, .{ &ep, &calc as Handler }) catch |cause| break :finish cause;
-        const r1 = ep.call(a, "double", 21 as i64, i64) catch |cause| break :finish cause;
-        #expect(r1 == .ok and r1.ok == 42) catch |cause| break :finish cause;
-        const r2 = ep.call(a, "triple", 1 as i64, i64) catch |cause| break :finish cause;
-        #expect(r2 == .err and r2.err.code == method_not_found) catch |cause| break :finish cause;
+        g.spawn(run_ep, .{ &ep, &calc as Handler }) catch |cause| return cause;
+        const r1 = ep.call(a, "double", 21 as i64, i64) catch |cause| return cause;
+        #expect(r1 == .ok and r1.ok == 42) catch |cause| return cause;
+        const r2 = ep.call(a, "triple", 1 as i64, i64) catch |cause| return cause;
+        #expect(r2 == .err and r2.err.code == method_not_found) catch |cause| return cause;
         if (r2 == .err) mem.free(a, r2.err.message);
-        ep.call_detached("double", 5 as i64) catch |cause| break :finish cause; // 回复到了丢掉，不打乱后面的
-        const r3 = ep.call(a, "double", 7 as i64, i64) catch |cause| break :finish cause;
-        #expect(r3 == .ok and r3.ok == 14) catch |cause| break :finish cause;
+        ep.call_detached("double", 5 as i64) catch |cause| return cause; // 回复到了丢掉，不打乱后面的
+        const r3 = ep.call(a, "double", 7 as i64, i64) catch |cause| return cause;
+        #expect(r3 == .ok and r3.ok == 14) catch |cause| return cause;
         q.close(fs);
         g.wait();
-        break :finish null;
     };
+    const result = run_checks();
     ep.deinit();
     echo.pending.deinit(a);
     q.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

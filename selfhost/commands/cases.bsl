@@ -236,25 +236,25 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
     }
     const category = rel[0 .. rel.index_of("/") orelse rel.len];
     var why: List(u8) = .{};
-    const outcome: Outcome = finish: {
+    const run_one: Fn() Outcome = || => {
         var ok = true;
         const out_dir = cases_out(al, cfg);
         if (cfg.o2) { // 自查：run/ 的按 release 编，优化完再过一遍 O2 不该再变小；不跑（release 档不查越界，panic 的用例跑起来没意义）
-            if (category != "run" or sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.hot_edits.items.len != 0) break :finish .{ .kind = .none, .text = &.{} }; // 查的是插桩后的程序，不做自查
-            if (sp.o2_skip) |reason| break :finish .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n").! };
+            if (category != "run" or sp.sanitize != 0 or sp.coverage or sp.fuzz or sp.hot_edits.items.len != 0) return .{ .kind = .none, .text = &.{} }; // 查的是插桩后的程序，不做自查
+            if (sp.o2_skip) |reason| return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: {reason}\n").! };
             const r = build.build(g, file, .{ .release = true, .o2_again = true, .compile_only = true, .tests = sp.tests, .target = cfg.target, .out_dir = case_dir(al, out_dir, file), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
             build.free_result(g, r);
             const seconds = (t0.elapsed().ns as f64) / 1e9;
-            if (r.ok) break :finish .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
-            break :finish .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n  o2-again: see the error above\n").!, .seconds };
+            if (r.ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
+            return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n  o2-again: see the error above\n").!, .seconds };
         }
         if (category == "lex" or category == "syntax") {
-            const r = cases.syntax_case(g, file, category == "syntax") catch break :finish .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
+            const r = cases.syntax_case(g, file, category == "syntax") catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
             ok = r.ok;
             why.append_slice(al, r.why).!;
             mem.free(g, r.why);
         } else if (category == "sema") {
-            const r = cases.check_case(g, file, true) catch break :finish .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
+            const r = cases.check_case(g, file, true) catch return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}: out of memory\n").! };
             ok = r.ok and r.skipped == 0;
             why.append_slice(al, r.why).!;
             if (r.skipped != 0) why.append_slice(al, fmt.alloc_print(al, $"  the checker skipped {r.skipped} expectations\n").!).!;
@@ -262,16 +262,17 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
             ok = run_case(g, al, file, &sp, false, cfg, out_dir, &why);
             if (ok and sp.release) ok = run_case(g, al, file, &sp, true, cfg, out_dir, &why);
         } else if (category == "bare") {
-            if (!cfg.no_run and !on_path(al, "qemu-system-arm")) break :finish .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n").! };
+            if (!cfg.no_run and !on_path(al, "qemu-system-arm")) return .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no qemu-system-arm on PATH\n").! };
             ok = bare_case(g, al, file, &sp, cfg, out_dir, &why);
         } else {
             ok = false;
             why.append_slice(al, fmt.alloc_print(al, $"  unknown category '{category}' (lex, syntax, sema, run, bare)\n").!).!;
         }
         const seconds = (t0.elapsed().ns as f64) / 1e9;
-        if (ok) break :finish .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
-        break :finish .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}").!, .seconds };
+        if (ok) return .{ .kind = .pass, .text = fmt.alloc_print(g, $"ok   {rel}\n").!, .seconds };
+        return .{ .kind = .fail, .text = fmt.alloc_print(g, $"FAIL {rel}\n{why.items}").!, .seconds };
     };
+    const outcome = run_one();
     why.deinit(al);
     arena.deinit();
     return outcome;
@@ -410,14 +411,13 @@ fn pgo_train(a: mem.Allocator, al: mem.Allocator, path: []const u8, out_dir: []c
         why.append_slice(al, "  build failed (release, --pgo-gen)\n").!;
         return null;
     }
-    const outcome: ?[]const u8 = finish: {
-        var res = process.run_with(io.blocking(), al, .{ .argv = &.{g.exe}, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
-            why.append_slice(al, "  can't run the --pgo-gen build\n").!;
-            break :finish null;
-        };
-        res.deinit(al);
-        break :finish pgo;
+    var res = process.run_with(io.blocking(), al, .{ .argv = &.{g.exe}, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+        why.append_slice(al, "  can't run the --pgo-gen build\n").!;
+        build.free_result(a, g);
+        return null;
     };
+    res.deinit(al);
+    const outcome: ?[]const u8 = pgo;
     build.free_result(a, g);
     return outcome;
 }
@@ -433,60 +433,61 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
         return false;
     }
-    const outcome: bool = finish: {
-        if (cfg.no_run) break :finish true; // 只看编不编得过
-        var text: []const u8 = "";
-        var code: i32 = 0;
-        if (sp.fuzz) {
-            // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
-            var out: List(u8) = .{};
-            const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{io.path.stem(path)}").!;
-            io.blocking().delete_tree(al, corpus) catch {};
-            code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
-            if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
-            text = mem.dupe(al, u8, out.items).!;
-            out.deinit(al);
-        } else if (sp.bench) {
-            const dir = fmt.alloc_print(al, $"{case_dir(al, out_dir, path)}/bench").!;
-            io.blocking().delete_tree(al, dir) catch {}; // 上一次留下的基线
-            const at = fmt.alloc_print(al, $"--bench-dir={dir}").!;
-            for ([_][]const u8{ "--save=base", "--baseline=base" }) |which| {
-                var res = process.run_with(io.blocking(), al, .{ .argv = &.{ r.exe, "--time=0.02", at, which }, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
-                    why.append_slice(al, "  can't run it\n").!;
-                    break :finish false;
-                };
-                text = fmt.alloc_print(al, $"{text}{res.stdout}{res.stderr}").!;
-                code = #max(code, res.code as i32);
-                res.deinit(al);
-            }
-        } else {
-            var argv: List([]const u8) = .{};
-            argv.append_slice(al, cfg.runner).!; // --runner：经它跑（adb 的包装这类）
-            argv.push(al, r.exe).!;
-            argv.append_slice(al, sp.args.items).!;
-            if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-            var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+    if (cfg.no_run) { build.free_result(a, r); return true; }; // 只看编不编得过
+    var text: []const u8 = "";
+    var code: i32 = 0;
+    if (sp.fuzz) {
+        // 语料用输出目录里空的（同 C++ 的 test-cases）；说明接在程序的输出后面
+        var out: List(u8) = .{};
+        const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{io.path.stem(path)}").!;
+        io.blocking().delete_tree(al, corpus) catch {};
+        code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
+        if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
+        text = mem.dupe(al, u8, out.items).!;
+        out.deinit(al);
+    } else if (sp.bench) {
+        const dir = fmt.alloc_print(al, $"{case_dir(al, out_dir, path)}/bench").!;
+        io.blocking().delete_tree(al, dir) catch {}; // 上一次留下的基线
+        const at = fmt.alloc_print(al, $"--bench-dir={dir}").!;
+        for ([_][]const u8{ "--save=base", "--baseline=base" }) |which| {
+            var res = process.run_with(io.blocking(), al, .{ .argv = &.{ r.exe, "--time=0.02", at, which }, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
                 why.append_slice(al, "  can't run it\n").!;
-                argv.deinit(al);
-                break :finish false;
+                build.free_result(a, r);
+                return false;
             };
-            text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
-            code = res.code as i32;
-            if (sp.coverage) {
-                const report = build.coverage_report(a, r);
-                text = fmt.alloc_print(al, $"{text}{report}").!;
-                mem.free(a, report);
-            }
+            text = fmt.alloc_print(al, $"{text}{res.stdout}{res.stderr}").!;
+            code = #max(code, res.code as i32);
             res.deinit(al);
+        }
+    } else {
+        var argv: List([]const u8) = .{};
+        argv.append_slice(al, cfg.runner).!; // --runner：经它跑（adb 的包装这类）
+        argv.push(al, r.exe).!;
+        argv.append_slice(al, sp.args.items).!;
+        if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
+        var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
+            why.append_slice(al, "  can't run it\n").!;
             argv.deinit(al);
+            build.free_result(a, r);
+            return false;
+        };
+        text = fmt.alloc_print(al, $"{res.stdout}{res.stderr}").!;
+        code = res.code as i32;
+        if (sp.coverage) {
+            const report = build.coverage_report(a, r);
+            text = fmt.alloc_print(al, $"{text}{report}").!;
+            mem.free(a, report);
         }
-        const kind = if (release) "release" else "debug";
-        if (pgo_dir.len != 0 and !io.exists(io.blocking(), fmt.alloc_print(al, $"{pgo_dir}/merged.profdata").!)) {
-            why.append_slice(al, fmt.alloc_print(al, $"  pgo: {pgo_dir}/merged.profdata wasn't written\n").!).!;
-            break :finish false;
-        }
-        break :finish expect_output(al, sp, kind, text, code, why);
-    };
+        res.deinit(al);
+        argv.deinit(al);
+    }
+    const kind = if (release) "release" else "debug";
+    if (pgo_dir.len != 0 and !io.exists(io.blocking(), fmt.alloc_print(al, $"{pgo_dir}/merged.profdata").!)) {
+        why.append_slice(al, fmt.alloc_print(al, $"  pgo: {pgo_dir}/merged.profdata wasn't written\n").!).!;
+        build.free_result(a, r);
+        return false;
+    }
+    const outcome: bool = expect_output(al, sp, kind, text, code, why);
     build.free_result(a, r);
     return outcome;
 }

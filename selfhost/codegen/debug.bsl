@@ -578,36 +578,36 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
     const f = file(e, span.unit);
     const ln = e.line(span);
     var els: List(?*Md) = .{};
-    const outcome: *Md = finish_value: {
-        if (st.backing) |bt| { // packed struct：位域（同 C 的位域记录，调试器里按字段看）
-            for (st.fields.items, 0..) |fd, i| {
-                const n: u64 = switch (fd.ty.data) {
-                    .bool_ => 1,
-                    .int => |it| it.bits,
-                    .enum_ => |et| et.tag.?.data.int.bits,
-                    .struct_ => |ps| if (ps.backing) |pb| pb.data.int.bits else e.size_of(fd.ty) * 8,
-                    else => e.size_of(fd.ty) * 8,
-                };
-                const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
-                els.push(e.a, api.di_builder_create_bit_field_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), n, st.bit_offset.items[i], 0, 0, di_type(e, fd.ty))).!;
-            }
-            _ = bt;
-            break :finish_value struct_md(e, st.named.name, span.unit, ln, t, els.items);
-        }
-        // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
-        const name = st.named.name;
-        const fwd = api.di_builder_create_replaceable_composite_type(d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0);
-        d.types.put(e.a, t, fwd).!;
-        const lt = e.struct_type(t);
+    if (st.backing) |bt| { // packed struct：位域（同 C 的位域记录，调试器里按字段看）
         for (st.fields.items, 0..) |fd, i| {
+            const n: u64 = switch (fd.ty.data) {
+                .bool_ => 1,
+                .int => |it| it.bits,
+                .enum_ => |et| et.tag.?.data.int.bits,
+                .struct_ => |ps| if (ps.backing) |pb| pb.data.int.bits else e.size_of(fd.ty) * 8,
+                else => e.size_of(fd.ty) * 8,
+            };
             const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
-            const off = api.offset_of_element(e.dl, lt, e.field_slot(t, i)) * 8;
-            els.push(e.a, api.di_builder_create_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0, di_type(e, fd.ty))).!;
+            els.push(e.a, api.di_builder_create_bit_field_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), n, st.bit_offset.items[i], 0, 0, di_type(e, fd.ty))).!;
         }
-        const md = struct_md(e, name, span.unit, ln, t, els.items);
-        api.metadata_replace_all_uses_with(fwd, md);
-        break :finish_value md;
-    };
+        _ = bt;
+        const outcome: *Md = struct_md(e, st.named.name, span.unit, ln, t, els.items);
+        els.deinit(e.a);
+        return outcome;
+    }
+    // 先放一个占位（字段可能经指针指回自己），字段排好再换掉
+    const name = st.named.name;
+    const fwd = api.di_builder_create_replaceable_composite_type(d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0);
+    d.types.put(e.a, t, fwd).!;
+    const lt = e.struct_type(t);
+    for (st.fields.items, 0..) |fd, i| {
+        const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
+        const off = api.offset_of_element(e.dl, lt, e.field_slot(t, i)) * 8;
+        els.push(e.a, api.di_builder_create_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0, di_type(e, fd.ty))).!;
+    }
+    const md = struct_md(e, name, span.unit, ln, t, els.items);
+    api.metadata_replace_all_uses_with(fwd, md);
+    const outcome: *Md = md;
     els.deinit(e.a);
     return outcome;
 }

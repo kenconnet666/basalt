@@ -93,7 +93,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
             mem.free(a, sn.items);
         }
     };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var ins: [12]u32 = undefined;
         for (0..2000) |round| {
             var lo = rng.below(ref.len() + 1);
@@ -110,12 +110,12 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
             if (kind == 0) { // 切成三段，换掉中间
                 var h1 = split_at(a, &tree, lo);
                 var h2 = split_at(a, &h1.right, hi - lo);
-                #expect(valid(&h1.left)) catch |err| break :finish err;
-                #expect(valid(&h2.left)) catch |err| break :finish err;
-                #expect(valid(&h2.right)) catch |err| break :finish err;
+                #expect(valid(&h1.left)) catch |err| return err;
+                #expect(valid(&h2.left)) catch |err| return err;
+                #expect(valid(&h2.right)) catch |err| return err;
                 h2.left.deinit(a);
                 tree = IntTree.join(a, IntTree.join(a, h1.left, IntTree.from_items(a, null, with)), h2.right);
-                replace(a, &ref, lo, hi, with) catch break :finish error.out_of_memory;
+                replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
             } else if (kind == 1) { // 就地改叶子：只在不跨叶子、不越界时成功
                 const n = hi - lo;
                 const ok = tree.replace_in_leaf(a, |s| => s.count > lo, |before, items| => {
@@ -123,43 +123,43 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
                     const i = lo - before.count;
                     return IntTree.LeafEdit{ .begin = i as usize, .end = (i + n) as usize, .with };
                 });
-                if (ok) replace(a, &ref, lo, hi, with) catch break :finish error.out_of_memory;
+                if (ok) replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
             } else if (snaps.len() < 20) { // 拍快照（以后查它没被改）
-                snaps.push(a, .{ .tree = tree.clone(), .items = mem.dupe(a, u32, ref.items) catch |err| break :finish err }) catch |err| break :finish err;
+                snaps.push(a, .{ .tree = tree.clone(), .items = mem.dupe(a, u32, ref.items) catch |err| return err }) catch |err| return err;
             }
-            #expect(valid(&tree)) catch |err| break :finish err;
-            #expect(tree.summary().count == ref.len() as u64) catch |err| break :finish err;
-            if (round % 50 == 0) (#expect(equals(&tree, ref.items)) catch |err| break :finish err);
+            #expect(valid(&tree)) catch |err| return err;
+            #expect(tree.summary().count == ref.len() as u64) catch |err| return err;
+            if (round % 50 == 0) (#expect(equals(&tree, ref.items)) catch |err| return err);
         }
-        #expect(equals(&tree, ref.items)) catch |err| break :finish err;
+        #expect(equals(&tree, ref.items)) catch |err| return err;
         for (snaps.items) |*sn| {
-            #expect(valid(&sn.tree)) catch |err| break :finish err;
-            #expect(equals(&sn.tree, sn.items)) catch |err| break :finish err;
+            #expect(valid(&sn.tree)) catch |err| return err;
+            #expect(equals(&sn.tree, sn.items)) catch |err| return err;
         }
         // seek 按前缀和定位，游标前后走
         if (ref.len() > 0) {
             const half = ref.len() / 2;
             var before = CountSum{};
             var c = tree.seek(|s| => s.count > half, &before);
-            #expect(c.valid()) catch |err| break :finish err;
-            #expect(before.count == half as u64) catch |err| break :finish err;
-            #expect(c.item().* == ref.items[half]) catch |err| break :finish err;
+            #expect(c.valid()) catch |err| return err;
+            #expect(before.count == half as u64) catch |err| return err;
+            #expect(c.item().* == ref.items[half]) catch |err| return err;
             c.prev();
-            if (half > 0) (#expect(c.item().* == ref.items[half - 1]) catch |err| break :finish err);
+            if (half > 0) (#expect(c.item().* == ref.items[half - 1]) catch |err| return err);
             var back: usize = 0;
             var e = tree.last();
             while (e.valid()) : (e.prev()) {
-                #expect(e.item().* == ref.items[ref.len() - 1 - back]) catch |err| break :finish err;
+                #expect(e.item().* == ref.items[ref.len() - 1 - back]) catch |err| return err;
                 back += 1;
             }
-            #expect(back == ref.len()) catch |err| break :finish err;
+            #expect(back == ref.len()) catch |err| return err;
         }
-        break :finish null;
     };
+    const result = run_checks();
     release(); snaps.deinit(a);
     tree.deinit(a);
     ref.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // ref 里 [lo, hi) 换成 with
@@ -178,15 +178,15 @@ test "大量项并行建树，高度是对数级" {
     const ref = mem.alloc(a, u32, 100000) catch |err| { pool.deinit(); return err; };
     for (ref, 0..) |*x, i| x.* = (i * 3) as u32;
     var t = IntTree.from_items(a, pool, ref);
-    const failed_with: ?anyerror = finish: {
-        #expect(valid(&t)) catch |err| break :finish err;
-        #expect(t.summary().count == ref.len as u64) catch |err| break :finish err;
-        #expect(t.height() <= 9) catch |err| break :finish err; // 每个结点至少 2 个：log2(100000 / 2) ≈ 16 是上限，均匀建树应接近 log4
-        #expect(equals(&t, ref)) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(valid(&t)) catch |err| return err;
+        #expect(t.summary().count == ref.len as u64) catch |err| return err;
+        #expect(t.height() <= 9) catch |err| return err; // 每个结点至少 2 个：log2(100000 / 2) ≈ 16 是上限，均匀建树应接近 log4
+        #expect(equals(&t, ref)) catch |err| return err;
     };
+    const result = run_checks();
     t.deinit(a);
     mem.free(a, ref);
     pool.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

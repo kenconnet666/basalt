@@ -38,10 +38,8 @@ pub fn zone_source(a: mem.Allocator, name: []const u8) time.ZoneError!time.Zone 
     }
     if (status > 0) { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.bad_data; };
     const ts = times.to_owned_slice(a) catch { offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
-    const outcome: time.ZoneError!time.Zone = finish: {
-        const os = offs.to_owned_slice(a) catch break :finish error.out_of_memory;
-        break :finish .{ .a, .times = ts, .offsets = os };
-    };
+    const os = offs.to_owned_slice(a) catch { mem.free(a, ts); offs.deinit(a); times.deinit(a); close(cal); lib.deinit(); return error.out_of_memory; };
+    const outcome: time.ZoneError!time.Zone = .{ .a, .times = ts, .offsets = os };
     if (outcome) |_| {} else |_| { mem.free(a, ts); }
     offs.deinit(a);
     times.deinit(a);

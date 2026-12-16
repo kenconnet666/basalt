@@ -315,30 +315,28 @@ const Histogram = struct {
 
 fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) mem.Error![]Hunk {
     var out: List(Hunk) = .{};
-    const outcome: mem.Error![]Hunk = finish: {
-        var i: usize = 0;
-        var j: usize = 0;
-        const n = removed.len;
-        const m = added.len;
-        while (i < n or j < m) {
-            if (i < n and j < m and removed[i] == 0 and added[j] == 0) {
-                i += 1;
-                j += 1;
-                continue;
-            }
-            const si = i;
-            const sj = j;
-            while (i < n and removed[i] != 0) i += 1;
-            while (j < m and added[j] != 0) j += 1;
-            if (i == si and j == sj) { // 不该发生（标记不配对）：防止死循环
-                i += 1;
-                j += 1;
-                continue;
-            }
-            out.push(a, .{ .old_start = si as u32, .old_end = i as u32, .new_start = sj as u32, .new_end = j as u32 }) catch |err| break :finish err;
+    var i: usize = 0;
+    var j: usize = 0;
+    const n = removed.len;
+    const m = added.len;
+    while (i < n or j < m) {
+        if (i < n and j < m and removed[i] == 0 and added[j] == 0) {
+            i += 1;
+            j += 1;
+            continue;
         }
-        break :finish out.to_owned_slice(a);
-    };
+        const si = i;
+        const sj = j;
+        while (i < n and removed[i] != 0) i += 1;
+        while (j < m and added[j] != 0) j += 1;
+        if (i == si and j == sj) { // 不该发生（标记不配对）：防止死循环
+            i += 1;
+            j += 1;
+            continue;
+        }
+        out.push(a, .{ .old_start = si as u32, .old_end = i as u32, .new_start = sj as u32, .new_end = j as u32 }) catch |err| { out.deinit(a); return err; };
+    }
+    const outcome: mem.Error![]Hunk = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -347,21 +345,22 @@ fn to_hunks(a: mem.Allocator, removed: []const u8, added: []const u8) mem.Error!
 pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorithm: Algorithm) mem.Error![]Hunk {
     const removed = mem.alloc(a, u8, before.len) catch |err| return err;
     const added = mem.alloc(a, u8, after.len) catch |err| { mem.free(a, removed); return err; };
-    const outcome: mem.Error![]Hunk = finish: {
+    const run_tokens: Fn() mem.Error![]Hunk = || => {
         mem.set(removed, 0);
         mem.set(added, 0);
         if (algorithm == .myers) {
-            myers(a, before, after, removed, added) catch |err| break :finish err;
+            myers(a, before, after, removed, added) catch |err| return err;
         } else {
             var n: u32 = 0;
             for (before) |t| n = #max(n, t + 1);
             for (after) |t| n = #max(n, t + 1);
-            var h = Histogram.init(a, n as usize) catch |err| break :finish err;
-            h.run(before, after, removed, added) catch |err| { h.deinit(); break :finish err; };
+            var h = Histogram.init(a, n as usize) catch |err| return err;
+            h.run(before, after, removed, added) catch |err| { h.deinit(); return err; };
             h.deinit();
         }
-        break :finish to_hunks(a, removed, added);
+        return to_hunks(a, removed, added);
     };
+    const outcome = run_tokens();
     mem.free(a, added);
     mem.free(a, removed);
     return outcome;
@@ -372,12 +371,10 @@ pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorit
 // 按行切（每行含 '\n'；最后一行可能没有），行的起点（多一个末尾）
 fn line_starts(a: mem.Allocator, s: []const u8) mem.Error!List(usize) {
     var out: List(usize) = .{};
-    const outcome: mem.Error!List(usize) = finish: {
-        out.push(a, 0) catch |err| break :finish err;
-        for (s, 0..) |c, i| if (c == '\n') (out.push(a, i + 1) catch |err| break :finish err);
-        if (out.last().? != s.len) (out.push(a, s.len) catch |err| break :finish err);
-        break :finish out;
-    };
+    out.push(a, 0) catch |err| { out.deinit(a); return err; };
+    for (s, 0..) |c, i| if (c == '\n') (out.push(a, i + 1) catch |err| { out.deinit(a); return err; });
+    if (out.last().? != s.len) (out.push(a, s.len) catch |err| { out.deinit(a); return err; });
+    const outcome: mem.Error!List(usize) = out;
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -392,11 +389,12 @@ fn intern(a: mem.Allocator, x: []const u8, y: []const u8, lx: []const usize, ly:
         out.a.deinit(a);
         out.b.deinit(a);
     };
-    const outcome: mem.Error!Interned = finish: {
-        add_lines(a, &ids, x, lx, &out.a) catch |err| break :finish err;
-        add_lines(a, &ids, y, ly, &out.b) catch |err| break :finish err;
-        break :finish out;
+    const run_intern: Fn() mem.Error!Interned = || => {
+        add_lines(a, &ids, x, lx, &out.a) catch |err| return err;
+        add_lines(a, &ids, y, ly, &out.b) catch |err| return err;
+        return out;
     };
+    const outcome = run_intern();
     if (outcome) |_| {} else |_| { rollback(); }
     ids.deinit(a);
     return outcome;
@@ -448,16 +446,14 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     var lx = line_starts(a, x) catch |err| return err;
     var ly = line_starts(a, y) catch |err| { lx.deinit(a); return err; };
     var ids = intern(a, x, y, lx.items, ly.items) catch |err| { ly.deinit(a); lx.deinit(a); return err; };
-    const outcome: mem.Error![]Hunk = finish: {
-        const hunks = tokens(a, ids.a.items, ids.b.items, algorithm) catch |err| break :finish err;
-        for (hunks) |*h| {
-            h.old_start += t.prefix_lines;
-            h.old_end += t.prefix_lines;
-            h.new_start += t.prefix_lines;
-            h.new_end += t.prefix_lines;
-        }
-        break :finish hunks;
-    };
+    const hunks = tokens(a, ids.a.items, ids.b.items, algorithm) catch |err| { ids.b.deinit(a); ids.a.deinit(a); ly.deinit(a); lx.deinit(a); return err; };
+    for (hunks) |*h| {
+        h.old_start += t.prefix_lines;
+        h.old_end += t.prefix_lines;
+        h.new_start += t.prefix_lines;
+        h.new_end += t.prefix_lines;
+    }
+    const outcome: mem.Error![]Hunk = hunks;
     ids.b.deinit(a);
     ids.a.deinit(a);
     ly.deinit(a);
@@ -470,13 +466,11 @@ pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     const hunks = lines(a, before, after, algorithm) catch |err| return err;
     var lx = line_starts(a, before) catch |err| { mem.free(a, hunks); return err; }; // 去掉的公共的头停在行首：两边的行号对得上整个文字的行
     var ly = line_starts(a, after) catch |err| { lx.deinit(a); mem.free(a, hunks); return err; };
-    const outcome: mem.Error![]Edit = finish: {
-        const out = mem.alloc(a, Edit, hunks.len) catch |err| break :finish err;
-        for (hunks, 0..) |h, i| {
-            out[i] = .{ .old_start = lx.items[h.old_start], .old_end = lx.items[h.old_end], .new_start = ly.items[h.new_start], .new_end = ly.items[h.new_end] };
-        }
-        break :finish out;
-    };
+    const out = mem.alloc(a, Edit, hunks.len) catch |err| { ly.deinit(a); lx.deinit(a); mem.free(a, hunks); return err; };
+    for (hunks, 0..) |h, i| {
+        out[i] = .{ .old_start = lx.items[h.old_start], .old_end = lx.items[h.old_end], .new_start = ly.items[h.new_start], .new_end = ly.items[h.new_end] };
+    }
+    const outcome: mem.Error![]Edit = out;
     ly.deinit(a);
     lx.deinit(a);
     mem.free(a, hunks);
@@ -492,7 +486,7 @@ pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context:
     if (hunks.len == 0) { const exit_value: mem.Error![]u8 = out.to_owned_slice(a); mem.free(a, hunks); if (exit_value) |_| {} else |_| { out.deinit(a); } return exit_value; };
     var lx = line_starts(a, before) catch |err| { mem.free(a, hunks); out.deinit(a); return err; };
     var ly = line_starts(a, after) catch |err| { lx.deinit(a); mem.free(a, hunks); out.deinit(a); return err; };
-    const outcome: mem.Error![]u8 = finish: {
+    const run_unified: Fn() mem.Error![]u8 = || => {
         const old_lines = lx.items.len - 1;
         var i: usize = 0;
         while (i < hunks.len) {
@@ -503,21 +497,22 @@ pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context:
             const new_lo = hunks[i].new_start as usize - lead;
             const old_hi = #min(hunks[j].old_end as usize + context, old_lines);
             const new_hi = hunks[j].new_end as usize + (old_hi - hunks[j].old_end as usize);
-            const head = fmt_range(a, old_lo, old_hi, new_lo, new_hi) catch |err| break :finish err;
-            out.append_slice(a, head) catch |err| { mem.free(a, head); break :finish err; };
+            const head = fmt_range(a, old_lo, old_hi, new_lo, new_hi) catch |err| return err;
+            out.append_slice(a, head) catch |err| { mem.free(a, head); return err; };
             var at = old_lo;
             for (hunks[i .. j + 1]) |h| {
-                put_lines(a, &out, ' ', before, lx.items, at, h.old_start as usize) catch |err| { mem.free(a, head); break :finish err; };
-                put_lines(a, &out, '-', before, lx.items, h.old_start as usize, h.old_end as usize) catch |err| { mem.free(a, head); break :finish err; };
-                put_lines(a, &out, '+', after, ly.items, h.new_start as usize, h.new_end as usize) catch |err| { mem.free(a, head); break :finish err; };
+                put_lines(a, &out, ' ', before, lx.items, at, h.old_start as usize) catch |err| { mem.free(a, head); return err; };
+                put_lines(a, &out, '-', before, lx.items, h.old_start as usize, h.old_end as usize) catch |err| { mem.free(a, head); return err; };
+                put_lines(a, &out, '+', after, ly.items, h.new_start as usize, h.new_end as usize) catch |err| { mem.free(a, head); return err; };
                 at = h.old_end as usize;
             }
-            put_lines(a, &out, ' ', before, lx.items, at, old_hi) catch |err| { mem.free(a, head); break :finish err; };
+            put_lines(a, &out, ' ', before, lx.items, at, old_hi) catch |err| { mem.free(a, head); return err; };
             i = j + 1;
             mem.free(a, head);
         }
-        break :finish out.to_owned_slice(a);
+        return out.to_owned_slice(a);
     };
+    const outcome = run_unified();
     ly.deinit(a);
     lx.deinit(a);
     mem.free(a, hunks);

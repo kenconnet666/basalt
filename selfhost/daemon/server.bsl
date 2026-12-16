@@ -42,31 +42,27 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
     // LLVM 载上留着：之后每个构建打开它只加引用计数（载 libLLVM、libclang-cpp 的那一下只付一次）
     var llvm_lib = emit.Llvm.open(a) catch null;
     const release_value: Fn() void = || => { if (llvm_lib) |*x| x.deinit(); };
-    const outcome: u8 = finish: {
-        // 源文件的内容按大小和修改时间缓存：没变的不再开文件（和进程一样长）
-        const files = mem.create(a, io.FileCache) catch break :finish 1;
-        files.* = io.FileCache.init(a);
-        load.file_cache = files;
-        // 解析的结果按文件缓存：文字没变就用上次的语法树
-        const parsed = mem.create(a, load.ParseCache) catch break :finish 1;
-        parsed.* = load.ParseCache.init(a);
-        load.parse_cache = parsed;
-        var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
-        var dog = thread.spawn(a, .{ .name = "daemon idle" }, watch, .{&st}) catch null;
-        if (dog) |*d| d.detach();
-        while (true) {
-            const s = listener.accept(blk) catch continue;
-            #atomic_store(&st.busy, true, .release);
-            handle(a, s, command);
-            parsed.sweep(); // 这次请求里换下来的旧语法树、旧内容没人引用了
-            files.sweep();
-            s.close(blk);
-            #atomic_store(&st.last_ns, time.Instant.now().ns, .release);
-            #atomic_store(&st.busy, false, .release);
-        }
-    };
-    release_value();
-    return outcome;
+    // 源文件的内容按大小和修改时间缓存：没变的不再开文件（和进程一样长）
+    const files = mem.create(a, io.FileCache) catch { release_value(); return 1; };
+    files.* = io.FileCache.init(a);
+    load.file_cache = files;
+    // 解析的结果按文件缓存：文字没变就用上次的语法树
+    const parsed = mem.create(a, load.ParseCache) catch { release_value(); return 1; };
+    parsed.* = load.ParseCache.init(a);
+    load.parse_cache = parsed;
+    var st = State{ .path, .idle_ns = idle_s as u64 * 1_000_000_000, .last_ns = time.Instant.now().ns };
+    var dog = thread.spawn(a, .{ .name = "daemon idle" }, watch, .{&st}) catch null;
+    if (dog) |*d| d.detach();
+    while (true) {
+        const s = listener.accept(blk) catch continue;
+        #atomic_store(&st.busy, true, .release);
+        handle(a, s, command);
+        parsed.sweep(); // 这次请求里换下来的旧语法树、旧内容没人引用了
+        files.sweep();
+        s.close(blk);
+        #atomic_store(&st.last_ns, time.Instant.now().ns, .release);
+        #atomic_store(&st.busy, false, .release);
+    }
 }
 
 // 闲够了：先删套接字文件（新来的客户端连不上、自己再起一个），再退出
@@ -87,16 +83,16 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     var dir: []const u8 = ".";
     var vars: List([]const u8) = .{};
     var argv: List([]const u8) = .{};
-    finish: {
+    const run_handle: Fn() void = || => {
         argv.push(al, "basalt").!;
         while (true) {
-            const f = reader.next(al) orelse break :finish; // 客户端走了
+            const f = reader.next(al) orelse return; // 客户端走了
             switch (f.kind) {
                 protocol.cwd => dir = f.data,
                 protocol.env => vars.push(al, f.data).!,
                 protocol.arg => argv.push(al, f.data).!,
                 protocol.go => break,
-                else => break :finish,
+                else => return,
             }
         }
         use_env(al, vars.items);
@@ -107,7 +103,7 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
         process.set_cwd(dir) catch {
             remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n").!);
             remote.write(protocol.exit, "1");
-            break :finish;
+            return;
         };
         io.redirect_output(protocol.forward_output, &remote);
         protocol.remote = &remote;
@@ -115,7 +111,8 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
         protocol.remote = null;
         io.redirect_output(null, null);
         remote.write(protocol.exit, fmt.alloc_print(al, $"{code}").!);
-    }
+    };
+    run_handle();
     argv.deinit(al);
     vars.deinit(al);
     arena.deinit();

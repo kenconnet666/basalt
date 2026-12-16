@@ -118,26 +118,22 @@ pub const Remote = struct {
 
     fn run(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {
         var vars = process.environ(a) catch return null;
-        {
-            var g = self.lock.lock();
-            if (self.gone) { g.deinit(); vars.deinit(a); return null; };
-            var ok = send(self.s, run, "");
-            for (argv) |x| ok = ok and send(self.s, arg, x);
-            for (vars.list) |x| ok = ok and send(self.s, env, x);
-            ok = ok and send(self.s, go, "");
-            if (!ok) {
-                self.gone = true;
-                g.deinit();
-                vars.deinit(a);
-                return null;
-            }
+        var g = self.lock.lock();
+        if (self.gone) { g.deinit(); vars.deinit(a); return null; };
+        var ok = send(self.s, run, "");
+        for (argv) |x| ok = ok and send(self.s, arg, x);
+        for (vars.list) |x| ok = ok and send(self.s, env, x);
+        ok = ok and send(self.s, go, "");
+        if (!ok) {
+            self.gone = true;
             g.deinit();
+            vars.deinit(a);
+            return null;
         }
+        g.deinit();
         const f = self.reader.next(a) orelse { vars.deinit(a); return null; };
-        const outcome: ?u8 = finish: {
-            if (f.kind != exit) break :finish null;
-            break :finish fmt.parse_int(u8, f.data, 10) catch null;
-        };
+        if (f.kind != exit) { mem.free(a, f.data); vars.deinit(a); return null; };
+        const outcome: ?u8 = fmt.parse_int(u8, f.data, 10) catch null;
         mem.free(a, f.data);
         vars.deinit(a);
         return outcome;

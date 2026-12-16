@@ -44,26 +44,25 @@ pub const Watcher = struct {
     pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions) FsError!Watcher {
         const buf = mem.alloc(a, u64, 8192) catch return error.out_of_memory; // 64 KB
         const root = mem.dupe(a, u8, dir) catch { mem.free(a, buf); return error.out_of_memory; };
-        const outcome: FsError!Watcher = finish: {
-            var w = Watcher{
-                .a,
-                .handle = io.watch_open(dir) catch |err| break :finish err,
-                .recursive = opts.recursive,
-                .buf,
-                .have = 0,
-                .at = 0,
-                .path = .{},
-                .last_kind = .overflow,
-                .last_path = .{},
-                .root,
-                .dirs = .{},
-            };
-            watch_start(&w) catch |e| { // 按系统：watch_events.*.bsl（Linux、安卓给目录加 inotify 的监视）
-                w.release(io); // buf、root 由失败分支释放
-                break :finish e;
-            };
-            break :finish w;
+        var w = Watcher{
+            .a,
+            .handle = io.watch_open(dir) catch |err| { mem.free(a, root); mem.free(a, buf); return err; },
+            .recursive = opts.recursive,
+            .buf,
+            .have = 0,
+            .at = 0,
+            .path = .{},
+            .last_kind = .overflow,
+            .last_path = .{},
+            .root,
+            .dirs = .{},
         };
+        watch_start(&w) catch |e| { // 按系统：watch_events.*.bsl（Linux、安卓给目录加 inotify 的监视）
+            w.release(io); // buf、root 由失败分支释放
+            mem.free(a, root); mem.free(a, buf);
+            return e;
+        };
+        const outcome: FsError!Watcher = w;
         if (outcome) |_| {} else |_| { mem.free(a, root); mem.free(a, buf); }
         return outcome;
     }

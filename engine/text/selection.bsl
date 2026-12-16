@@ -60,11 +60,9 @@ pub const SelectionSet = struct {
     pub fn of(a: mem.Allocator, sels: []const Selection) mem.Error!SelectionSet {
         if (sels.len == 0) return init(a);
         var set = SelectionSet{ .primary = sels.len - 1 };
-        const outcome: mem.Error!SelectionSet = finish: {
-            set.list.append_slice(a, sels) catch |err| break :finish err;
-            set.normalize(a) catch |err| break :finish err;
-            break :finish set;
-        };
+        set.list.append_slice(a, sels) catch |err| { set.deinit(a); return err; };
+        set.normalize(a) catch |err| { set.deinit(a); return err; };
+        const outcome: mem.Error!SelectionSet = set;
         if (outcome) |_| {} else |_| { set.deinit(a); }
         return outcome;
     }

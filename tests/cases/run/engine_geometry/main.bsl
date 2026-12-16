@@ -36,20 +36,20 @@ test "SVG 路径：相对命令、省略命令字母、H / V、闭合、连写�
     svg_path.parse_path(a, "M.5.5l1e1-1", &dense, null) catch |err| { dense.deinit(a); c.deinit(a); return err; };
     #expect(approx(dense.items[1].p[0].x, 10.5) and approx(dense.items[1].p[0].y, -0.5)) catch |err| { dense.deinit(a); c.deinit(a); return err; };
     var broken: List(Cmd) = .{};
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var where = Problem{};
         if (svg_path.parse_path(a, "M1 2 L3", &broken, &where)) |_| {
-            #expect(false) catch |err| break :finish err;
+            #expect(false) catch |err| return err;
         } else |e| {
-            #expect(e == error.bad_path) catch |err| break :finish err;
+            #expect(e == error.bad_path) catch |err| return err;
         }
-        #expect(where.at == 7) catch |err| break :finish err; // 少了 y：停在结尾
-        break :finish null;
+        #expect(where.at == 7) catch |err| return err; // 少了 y：停在结尾
     };
+    const result = run_checks();
     broken.deinit(a);
     dense.deinit(a);
     c.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "SVG 路径：半圆的圆弧切成两段三次曲线，终点准确、中点在圆上；连写的标志位" {
@@ -61,35 +61,35 @@ test "SVG 路径：半圆的圆弧切成两段三次曲线，终点准确、中�
     #expect(c.items[2].p[2] == v2(22, 12)) catch |err| { c.deinit(a); return err; };
     #expect(approx(c.items[1].p[2].x, 12) and approx(c.items[1].p[2].y, 2)) catch |err| { c.deinit(a); return err; };
     var packed: List(Cmd) = .{};
-    const failed_with: ?anyerror = finish: {
-        svg_path.parse_path(a, "M2 12a10 10 0 0120 0", &packed, null) catch |err| break :finish err;
-        #expect(packed.items.len == c.items.len) catch |err| break :finish err;
-        for (packed.items, 0..) |x, i| (#expect(x == c.items[i]) catch |err| break :finish err);
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        svg_path.parse_path(a, "M2 12a10 10 0 0120 0", &packed, null) catch |err| return err;
+        #expect(packed.items.len == c.items.len) catch |err| return err;
+        for (packed.items, 0..) |x, i| (#expect(x == c.items[i]) catch |err| return err);
     };
+    const result = run_checks();
     packed.deinit(a);
     c.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "SVG 图形：圆、带圆角的矩形、折线和多边形、线段按文档顺序" {
     const a = testing.allocator();
     var c: List(Cmd) = .{};
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         svg_path.parse_shapes(a,
             \\<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" /><rect width="18" height="11" x="3" y="11" rx="2" />
             \\<polyline points="1 2 3 4"/><polygon points="0,0 1,0 1,1"/><line x1="0" y1="1" x2="5" y2="6"/></svg>
-            , &c, null) catch |err| break :finish err;
-        #expect(c.items.len == 6 + 10 + 2 + 4 + 2) catch |err| break :finish err;
-        #expect(c.items[0] == Cmd{ .op = .move, .p = .{ v2(22, 12), Vec2d{}, Vec2d{} } }) catch |err| break :finish err;
-        #expect(c.items[6] == Cmd{ .op = .move, .p = .{ v2(5, 11), Vec2d{}, Vec2d{} } }) catch |err| break :finish err; // 圆角矩形从上边的圆角之后开始
-        #expect(c.items[17] == Cmd{ .op = .line, .p = .{ v2(3, 4), Vec2d{}, Vec2d{} } }) catch |err| break :finish err;
-        #expect(c.items[21].op == .close) catch |err| break :finish err;
-        #expect(c.items[23] == Cmd{ .op = .line, .p = .{ v2(5, 6), Vec2d{}, Vec2d{} } }) catch |err| break :finish err;
-        break :finish null;
+            , &c, null) catch |err| return err;
+        #expect(c.items.len == 6 + 10 + 2 + 4 + 2) catch |err| return err;
+        #expect(c.items[0] == Cmd{ .op = .move, .p = .{ v2(22, 12), Vec2d{}, Vec2d{} } }) catch |err| return err;
+        #expect(c.items[6] == Cmd{ .op = .move, .p = .{ v2(5, 11), Vec2d{}, Vec2d{} } }) catch |err| return err; // 圆角矩形从上边的圆角之后开始
+        #expect(c.items[17] == Cmd{ .op = .line, .p = .{ v2(3, 4), Vec2d{}, Vec2d{} } }) catch |err| return err;
+        #expect(c.items[21].op == .close) catch |err| return err;
+        #expect(c.items[23] == Cmd{ .op = .line, .p = .{ v2(5, 6), Vec2d{}, Vec2d{} } }) catch |err| return err;
     };
+    const result = run_checks();
     c.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "三角网格：立方体的体积、面积、封闭、相对原点转 f32、缩放" {
@@ -104,18 +104,18 @@ test "三角网格：立方体的体积、面积、封闭、相对原点转 f32�
     #expect(m.is_closed(a) catch |err| { m.deinit(a); return err; }) catch |err| { m.deinit(a); return err; };
     #expect(m.bounds().max == RVec3{ .x = 2, .y = 2, .z = 2 }) catch |err| { m.deinit(a); return err; };
     const local = m.positions_local(a, null, .{ .x = 1, .y = 1, .z = 1 }) catch |err| { m.deinit(a); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect(local[0] == -1.0 and local[21] == 1.0) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(local[0] == -1.0 and local[21] == 1.0) catch |err| return err;
         m.scale(0.001); // 毫米转米
-        #expect(approx(m.volume() * 1e9, 8)) catch |err| break :finish err;
+        #expect(approx(m.volume() * 1e9, 8)) catch |err| return err;
         m.indices.items = m.indices.items[0..^3]; // 拿掉一个三角形：不封闭
-        #expect(!(m.is_closed(a) catch |err| break :finish err)) catch |err| break :finish err;
-        m.add_triangle(a, 0, 1, 2, 7) catch |err| break :finish err;
-        #expect(m.tag(m.triangle_count() - 1) == 7) catch |err| break :finish err;
-        #expect(m.tag(0) == 0) catch |err| break :finish err;
-        break :finish null;
+        #expect(!(m.is_closed(a) catch |err| return err)) catch |err| return err;
+        m.add_triangle(a, 0, 1, 2, 7) catch |err| return err;
+        #expect(m.tag(m.triangle_count() - 1) == 7) catch |err| return err;
+        #expect(m.tag(0) == 0) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(a, local);
     m.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

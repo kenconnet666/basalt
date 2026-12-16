@@ -23,9 +23,9 @@ async fn wrong_type() co.Gen(u32) {
     yield "text"; // #error(S002): expected u32
 }
 
-async fn invalid_close() co.Gen(u32) {
+async fn invalid_close(flag: bool) co.Gen(u32) {
     #coro_on_close(); // #error(S010): takes one callback
-    {
+    if (flag) {
         #coro_on_close(|| => {}); // #error(S013): must be a direct statement in an async function body
     }
     #coro_on_close(|| => { yield 1; }); // #error(S013): 'yield' is only inside
@@ -129,7 +129,7 @@ fn use() void {
     b.deinit();
     var c = wrong_type();
     c.deinit();
-    var d = invalid_close();
+    var d = invalid_close(true);
     d.deinit();
     var e = with_close();
     e.deinit();

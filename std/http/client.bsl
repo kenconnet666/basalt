@@ -189,11 +189,9 @@ pub const Client = struct {
             resp.pool = null; // 没成：正文还没准备好，不能放回池里
             resp.deinit();
         };
-        const outcome: Error!*Response = finish_value: {
-            if (!upgrade) resp.pool = self.pool;
-            self.exchange(resp, url, https, method, body, opts) catch |err| break :finish_value err;
-            break :finish_value resp;
-        };
+        if (!upgrade) resp.pool = self.pool;
+        self.exchange(resp, url, https, method, body, opts) catch |err| { rollback(); return err; };
+        const outcome: Error!*Response = resp;
         if (outcome) |_| {} else |_| { rollback(); }
         return outcome;
     }
@@ -202,49 +200,51 @@ pub const Client = struct {
     fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions) Error!*Response {
         if (url.host.len > 255) return error.bad_url;
         const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
-        const outcome: Error!*Response = finish_value: {
-            var sock: ?io.TcpStream = null;
-            for (addrs) |addr| {
-                sock = io.TcpStream.connect(self.io, addr) catch continue;
-                break;
-            }
-            const s = sock orelse break :finish_value error.connect_failed;
-            const resp = mem.create(self.a, Response) catch {
-                s.close(self.io);
-                break :finish_value error.out_of_memory;
-            };
-            const buf = mem.alloc(self.a, u8, opts.max_head) catch {
-                s.close(self.io);
-                mem.destroy(self.a, resp);
-                break :finish_value error.out_of_memory;
-            };
-            resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https, .port = url.port };
-            resp.input = .{ .r = resp.conn.reader(), .buf };
-            mem.copy(resp.host_buf[0..url.host.len], url.host);
-            resp.host_len = url.host.len;
-            if (https) {
-                // 系统的根证书只在握手时要：握完就放（给了 roots 就用给的）
-                var store = tls.RootStore.init(self.a);
-                var sys_roots: tls.x509.Roots = undefined;
-                if (opts.roots == null) {
-                    store = tls.RootStore.system(self.a) catch {
-                        resp.deinit();
-                        store.deinit();
-                        break :finish_value error.tls_failed;
-                    };
-                    sys_roots = store.roots();
-                }
-                const roots = opts.roots orelse &sys_roots;
-                resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
+        var sock: ?io.TcpStream = null;
+        for (addrs) |addr| {
+            sock = io.TcpStream.connect(self.io, addr) catch continue;
+            break;
+        }
+        const s = sock orelse { mem.free(self.a, addrs); return error.connect_failed; };
+        const resp = mem.create(self.a, Response) catch {
+            s.close(self.io);
+            mem.free(self.a, addrs);
+            return error.out_of_memory;
+        };
+        const buf = mem.alloc(self.a, u8, opts.max_head) catch {
+            s.close(self.io);
+            mem.destroy(self.a, resp);
+            mem.free(self.a, addrs);
+            return error.out_of_memory;
+        };
+        resp.* = .{ .a = self.a, .conn = io.stream(s, self.io), .input = undefined, .body = undefined, .https, .port = url.port };
+        resp.input = .{ .r = resp.conn.reader(), .buf };
+        mem.copy(resp.host_buf[0..url.host.len], url.host);
+        resp.host_len = url.host.len;
+        if (https) {
+            // 系统的根证书只在握手时要：握完就放（给了 roots 就用给的）
+            var store = tls.RootStore.init(self.a);
+            var sys_roots: tls.x509.Roots = undefined;
+            if (opts.roots == null) {
+                store = tls.RootStore.system(self.a) catch {
                     resp.deinit();
                     store.deinit();
-                    break :finish_value error.tls_failed;
+                    mem.free(self.a, addrs);
+                    return error.tls_failed;
                 };
-                resp.input.r = resp.tls.?.reader();
-                store.deinit();
+                sys_roots = store.roots();
             }
-            break :finish_value resp;
-        };
+            const roots = opts.roots orelse &sys_roots;
+            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
+                resp.deinit();
+                store.deinit();
+                mem.free(self.a, addrs);
+                return error.tls_failed;
+            };
+            resp.input.r = resp.tls.?.reader();
+            store.deinit();
+        }
+        const outcome: Error!*Response = resp;
         mem.free(self.a, addrs);
         return outcome;
     }
@@ -334,31 +334,27 @@ pub const Pool = struct {
 
     fn take(self: *Pool, https: bool, host: []const u8, port: u16) ?*Response {
         var g = self.mu.lock();
-        const outcome: ?*Response = finish_value: {
-            var i = self.idle.items.len;
-            while (i > 0) {
-                i -= 1;
-                const r = self.idle.items[i];
-                if (r.https == https and r.port == port and text.ascii.eql_ignore_case(r.host_buf[0..r.host_len], host)) {
-                    _ = self.idle.remove(i);
-                    break :finish_value r;
-                }
+        var i = self.idle.items.len;
+        while (i > 0) {
+            i -= 1;
+            const r = self.idle.items[i];
+            if (r.https == https and r.port == port and text.ascii.eql_ignore_case(r.host_buf[0..r.host_len], host)) {
+                _ = self.idle.remove(i);
+                const outcome: ?*Response = r;
+                g.deinit();
+                return outcome;
             }
-            break :finish_value null;
-        };
+        }
         g.deinit();
-        return outcome;
+        return null;
     }
 
     fn put(self: *Pool, r: *Response) bool {
         var g = self.mu.lock();
-        const outcome: bool = finish_value: {
-            if (self.idle.items.len >= self.max_idle) break :finish_value false;
-            self.idle.push(self.a, r) catch break :finish_value false;
-            break :finish_value true;
-        };
+        if (self.idle.items.len >= self.max_idle) { g.deinit(); return false; };
+        self.idle.push(self.a, r) catch { g.deinit(); return false; };
         g.deinit();
-        return outcome;
+        return true;
     }
 };
 
@@ -437,19 +433,20 @@ pub const Response = struct {
         if (self.decomp == null) return self.body.read_all(a, limit);
         const d = self.decomp.?.reader();
         var list: List(u8) = .{};
-        const outcome: Error![]u8 = finish_value: {
+        const run_read_all: Fn() Error![]u8 = || => {
             while (true) {
-                list.ensure_capacity(a, list.items.len + 16384) catch break :finish_value error.out_of_memory;
+                list.ensure_capacity(a, list.items.len + 16384) catch return error.out_of_memory;
                 const n = d.read(list.items.ptr[list.items.len..list.cap]) catch |e| {
-                    if (self.body.failure) |f| break :finish_value f; // 连接上的错（断了、分块写错了）
-                    break :finish_value if (e == error.out_of_memory) error.out_of_memory else error.bad_encoding;
+                    if (self.body.failure) |f| return f; // 连接上的错（断了、分块写错了）
+                    return if (e == error.out_of_memory) error.out_of_memory else error.bad_encoding;
                 };
                 if (n == 0) break;
                 list.items = list.items.ptr[0 .. list.items.len + n];
-                if (list.items.len > limit) break :finish_value error.body_too_large;
+                if (list.items.len > limit) return error.body_too_large;
             }
-            break :finish_value list.to_owned_slice(a) catch break :finish_value error.out_of_memory;
+            return list.to_owned_slice(a) catch return error.out_of_memory;
         };
+        const outcome = run_read_all();
         if (outcome) |_| {} else |_| { list.deinit(a); }
         return outcome;
     }
@@ -576,14 +573,14 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     const chunks = c.get(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/chunks") catch |err| { mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, 1024) catch |err| { mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
     #expect(chunks == "abc") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
     const missing = c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/nope") catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; }, .{}) catch |err| { mem.free(a, chunks); mem.free(a, moved); mem.free(a, back); echo.deinit(); mem.free(a, unzstd); mem.free(a, unzipped); mem.free(a, hello); release(); t.join(); l.close(fs); return err; };
-    const failed_with: ?anyerror = finish_value: {
-        #expect(missing.head.status == 404) catch |err| break :finish_value err;
-        #expect(if (c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/dir/loop") catch |err| break :finish_value err, .{ .max_redirects = 2 })) |r| blk: {
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(missing.head.status == 404) catch |err| return err;
+        if (c.fetch(fmt.buf_print(&ub, $"http://127.0.0.1:{port}/dir/loop") catch |err| return err, .{ .max_redirects = 2 })) |r| {
             r.deinit();
-            break :blk false;
-        } else |e| e == error.too_many_redirects) catch |err| break :finish_value err;
-        break :finish_value null;
+            return error.test_failed;
+        } else |e| #expect(e == error.too_many_redirects) catch |err| return err;
     };
+    const result = run_checks();
     missing.deinit();
     mem.free(a, chunks);
     mem.free(a, moved);
@@ -594,7 +591,7 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     mem.free(a, hello);
     release(); t.join();
     l.close(fs);
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB 的二进制（64 位的长度）、ping、关闭握手；不是升级的请求回 400" {
@@ -713,35 +710,35 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
         if (plain.fetch(quit, .{ .roots = &roots })) |r| r.deinit() else |_| {}
     };
     var pool = Pool.init(a);
-    const failed_with: ?anyerror = finish_value: {
+    const run_checks: Fn() anyerror!void = || => {
         var c = Client{ .io = fs, .a, .pool = &pool };
         var ub: [64]u8 = undefined;
-        const url = fmt.buf_print(&ub, $"https://localhost:{port}/hello") catch |err| break :finish_value err;
+        const url = fmt.buf_print(&ub, $"https://localhost:{port}/hello") catch |err| return err;
         for (0..2) |_| {
-            const r = c.fetch(url, .{ .roots = &roots }) catch |err| break :finish_value err;
-            #expect(r.head.status == 200) catch |err| { r.deinit(); break :finish_value err; };
-            const body = r.read_all(a, 1024) catch |err| { r.deinit(); break :finish_value err; };
-            #expect(body == "secure hello") catch |err| { mem.free(a, body); r.deinit(); break :finish_value err; };
+            const r = c.fetch(url, .{ .roots = &roots }) catch |err| return err;
+            #expect(r.head.status == 200) catch |err| { r.deinit(); return err; };
+            const body = r.read_all(a, 1024) catch |err| { r.deinit(); return err; };
+            #expect(body == "secure hello") catch |err| { mem.free(a, body); r.deinit(); return err; };
             mem.free(a, body);
             r.deinit();
         }
-        #expect(pool.idle_count() == 1) catch |err| break :finish_value err;
+        #expect(pool.idle_count() == 1) catch |err| return err;
         // 测试的服务器一次只服务一个连接：先把池里空着的关掉
         pool.deinit();
         pool = Pool.init(a);
         // 不信任的根：握不了手
         const no_roots = tls.x509.Roots{ .certs = &.{} };
         var other = Client{ .io = fs, .a };
-        #expect(if (other.fetch(url, .{ .roots = &no_roots })) |r| blk: {
+        if (other.fetch(url, .{ .roots = &no_roots })) |r| {
             r.deinit();
-            break :blk false;
-        } else |e| e == error.tls_failed) catch |err| break :finish_value err;
-        break :finish_value null;
+            return error.test_failed;
+        } else |e| #expect(e == error.tls_failed) catch |err| return err;
     };
+    const result = run_checks();
     pool.deinit();
     release(); t.join();
     l.close(fs);
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "http 客户端：URL 的各种写法" {

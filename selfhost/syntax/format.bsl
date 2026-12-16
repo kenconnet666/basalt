@@ -155,21 +155,21 @@ const Formatter = struct {
 
     fn run(self: *Formatter, m: *const Module) mem.Error![]u8 {
         var nodes: List(*Node) = .{};
-        const outcome: mem.Error![]u8 = finish: {
-            for (m.decls) |d| (ast.walk(self.a, d, &nodes) catch |err| break :finish err);
+        const run_run: Fn() mem.Error![]u8 = || => {
+            for (m.decls) |d| (ast.walk(self.a, d, &nodes) catch |err| return err);
             for (nodes.items) |n| self.mark(n);
             self.operator_names();
             var from: u32 = if (self.text.starts_with("\xEF\xBB\xBF")) 3 else 0; // BOM 不要
             var i: usize = 0;
             while (i < self.t.len) : (i += 1) {
-                const fresh = self.emit_gap(from, i) catch |err| break :finish err;
+                const fresh = self.emit_gap(from, i) catch |err| return err;
                 if (self.kind(i) == .eof) break;
-                if (!fresh and self.last != npos) (self.spaces(self.space_before(i)) catch |err| break :finish err);
+                if (!fresh and self.last != npos) (self.spaces(self.space_before(i)) catch |err| return err);
                 const j = if (self.kind(i) == .istring_begin) self.istring_end(i) else i;
-                self.out.append_slice(self.a, self.text[self.t[i].begin..self.t[j].end]) catch |err| break :finish err;
+                self.out.append_slice(self.a, self.text[self.t[i].begin..self.t[j].end]) catch |err| return err;
                 const k = self.kind(i);
                 if (is_open(k)) {
-                    self.stack.push(self.a, .{ .kind = k, .indent = self.indent, .code_line = self.code_line }) catch |err| break :finish err;
+                    self.stack.push(self.a, .{ .kind = k, .indent = self.indent, .code_line = self.code_line }) catch |err| return err;
                 } else if (is_close(k) and self.stack.items.len > 0) {
                     self.stack.items = self.stack.items[0..^1];
                 }
@@ -178,10 +178,11 @@ const Formatter = struct {
                 from = self.t[j].end;
                 i = j;
             }
-            self.out.push(self.a, '\n') catch |err| break :finish err;
+            self.out.push(self.a, '\n') catch |err| return err;
             if (self.out.items.len == 1) self.out.clear(); // 空文件还是空的
-            break :finish self.out.to_owned_slice(self.a);
+            return self.out.to_owned_slice(self.a);
         };
+        const outcome = run_run();
         nodes.deinit(self.a);
         return outcome;
     }
@@ -459,8 +460,8 @@ const Formatter = struct {
         if (self.is_prefix(i - 1) or pr == .tight or r == .tight or r == .name_part or r == .import_group) return 0;
         if (r == .import_rel or pr == .membership) return 1;
         if (k == .comma or k == .semicolon) return 0;
-        // break :blk 值、continue :sw 值：标签后面空一格（标签不是操作数，.done 不接在它上面）；break :outer; 照旧不空
-        if (i >= 3 and p == .identifier and self.kind(i - 2) == .colon and (self.kind(i - 3) == .kw_break or self.kind(i - 3) == .kw_continue)) return 1;
+        // continue :sw 值，标签后空一格，避免把 .done 当成字段。
+        if (i >= 3 and p == .identifier and self.kind(i - 2) == .colon and self.kind(i - 3) == .kw_continue) return 1;
         if (p == .comma or p == .semicolon) { // 多行的列表里对齐用的空格照原样（至少一个）
             const n = self.stack.items.len;
             return if (n > 0 and self.stack.items[n - 1].code_line < self.code_line) #max(self.t[i].begin - self.t[i - 1].end, 1) else 1;
@@ -485,7 +486,7 @@ const Formatter = struct {
         if (r == .index) return 0; // 下标、切片
         if (k == .colon) {
             if (self.innermost_is(.l_bracket)) return 0; // [*:0]u8、[N:0]T
-            // while (…) : (…)、while (it.next()) |x| : (…)、break :blk
+            // while (…) : (…)、while (it.next()) |x| : (…)、break :outer
             return if (p == .r_paren or pr == .capture_close or p == .kw_break or p == .kw_continue) 1 else 0;
         }
         if (p == .colon) {
@@ -589,20 +590,21 @@ const Formatter = struct {
     fn emit_gap(self: *Formatter, from: u32, next: usize) mem.Error!bool {
         var after: u32 = 0;
         var cs: List(Comment) = .{};
-        const outcome: mem.Error!bool = finish: {
-            gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after) catch |err| break :finish err;
+        const run_emit_gap: Fn() mem.Error!bool = || => {
+            gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after) catch |err| return err;
             for (cs.items) |c| {
                 if (c.newlines == 0 and self.out.items.len > 0) {
-                    self.spaces(#max(c.spaces, 1)) catch |err| break :finish err; // 行尾注释：空格照原样（至少一个）
+                    self.spaces(#max(c.spaces, 1)) catch |err| return err; // 行尾注释：空格照原样（至少一个）
                 } else {
-                    self.new_line(c.newlines, next, true) catch |err| break :finish err;
+                    self.new_line(c.newlines, next, true) catch |err| return err;
                 }
-                self.comment(c.begin, c.end) catch |err| break :finish err;
+                self.comment(c.begin, c.end) catch |err| return err;
             }
-            if ((after == 0 and self.out.items.len > 0) or self.kind(next) == .eof) break :finish false; // 文件尾：最后只补一个换行
-            self.new_line(after, next, false) catch |err| break :finish err;
-            break :finish true;
+            if ((after == 0 and self.out.items.len > 0) or self.kind(next) == .eof) return false; // 文件尾：最后只补一个换行
+            self.new_line(after, next, false) catch |err| return err;
+            return true;
         };
+        const outcome = run_emit_gap();
         cs.deinit(self.a);
         return outcome;
     }
@@ -632,29 +634,30 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) mem.
     var cy: List(Comment) = .{};
     var kx: List(u8) = .{};
     var ky: List(u8) = .{};
-    const outcome: mem.Error!bool = finish: {
+    const run_same_code: Fn() mem.Error!bool = || => {
         for (0..tx.len) |i| {
-            if (tx[i].kind != ty[i].kind or tx[i].newline_before != ty[i].newline_before) break :finish false;
-            if (!(xt[tx[i].begin..tx[i].end] == yt[ty[i].begin..ty[i].end])) break :finish false;
+            if (tx[i].kind != ty[i].kind or tx[i].newline_before != ty[i].newline_before) return false;
+            if (!(xt[tx[i].begin..tx[i].end] == yt[ty[i].begin..ty[i].end])) return false;
             cx.clear();
             cy.clear();
             var ax: u32 = 0;
             var ay: u32 = 0;
-            gap_scan(a, xt, if (i > 0) tx[i - 1].end else 0, tx[i].begin, &cx, &ax) catch |err| break :finish err;
-            gap_scan(a, yt, if (i > 0) ty[i - 1].end else 0, ty[i].begin, &cy, &ay) catch |err| break :finish err;
-            if (cx.items.len != cy.items.len) break :finish false;
+            gap_scan(a, xt, if (i > 0) tx[i - 1].end else 0, tx[i].begin, &cx, &ax) catch |err| return err;
+            gap_scan(a, yt, if (i > 0) ty[i - 1].end else 0, ty[i].begin, &cy, &ay) catch |err| return err;
+            if (cx.items.len != cy.items.len) return false;
             for (0..cx.items.len) |k| { // 行尾注释还在行尾、单独一行的还单独（文件开头的总是单独一行）
                 const x_trailing = cx.items[k].newlines == 0 and (i > 0 or k > 0);
                 const y_trailing = cy.items[k].newlines == 0 and (i > 0 or k > 0);
                 kx.clear();
                 ky.clear();
-                comment_key(a, xt[cx.items[k].begin..cx.items[k].end], &kx) catch |err| break :finish err;
-                comment_key(a, yt[cy.items[k].begin..cy.items[k].end], &ky) catch |err| break :finish err;
-                if (!(kx.items == ky.items) or x_trailing != y_trailing) break :finish false;
+                comment_key(a, xt[cx.items[k].begin..cx.items[k].end], &kx) catch |err| return err;
+                comment_key(a, yt[cy.items[k].begin..cy.items[k].end], &ky) catch |err| return err;
+                if (!(kx.items == ky.items) or x_trailing != y_trailing) return false;
             }
         }
-        break :finish true;
+        return true;
     };
+    const outcome = run_same_code();
     ky.deinit(a);
     kx.deinit(a);
     cy.deinit(a);
@@ -677,14 +680,15 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
     const snug = mem.alloc(al, bool, toks.len + 1) catch |err| { diags.deinit(); arena.deinit(); return err; };
     for (snug) |*s| s.* = false;
     var f = Formatter{ .a, .text, .t = toks, .role, .snug };
-    const outcome: mem.Error!?[]u8 = finish: {
-        const out = f.run(&m) catch |err| break :finish err;
-        if (!(same_code(a, text, toks, out) catch |err| break :finish err)) {
+    const run_format: Fn() mem.Error!?[]u8 = || => {
+        const out = f.run(&m) catch |err| return err;
+        if (!(same_code(a, text, toks, out) catch |err| return err)) {
             mem.free(a, out);
-            break :finish null;
+            return null;
         }
-        break :finish out;
+        return out;
     };
+    const outcome = run_format();
     f.deinit();
     diags.deinit();
     arena.deinit();
@@ -706,7 +710,7 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
         .{ "const   x=1+2*-3;", "const x = 1 + 2 * -3;\n" },
         .{ "fn f( a:u32,b : []const u8 )anyerror!void{return;}", "fn f(a: u32, b: []const u8) anyerror!void { return; }\n" },
         .{ "const p=Point{.x=1,.y=2};const q=.{1,2};const z=.{};const e=error{A,B};const o=.{x};", "const p = Point{ .x = 1, .y = 2 }; const q = .{ 1, 2 }; const z = .{}; const e = error{ A, B }; const o = .{x};\n" },
-        .{ "fn h()u32{const v=blk:{break :blk 1;};return switch(c){.red=>v,else=>v-1};}", "fn h() u32 { const v = blk: { break :blk 1; }; return switch (c) { .red => v, else => v - 1 }; }\n" },
+        .{ "fn h()u32{outer:while(c){break :outer;}return switch(c){.red=>1,else=>0};}", "fn h() u32 { outer: while (c) { break :outer; } return switch (c) { .red => 1, else => 0 }; }\n" },
         .{ "fn f() void {\n  if (a) {\n        call(\n   1,\n   2,\n );\n  }\n  const total = a +\n      b;\n}\n", "fn f() void {\n    if (a) {\n        call(\n            1,\n            2,\n        );\n    }\n    const total = a +\n        b;\n}\n" },
         .{ "\n\n// 头\nconst a = 1;    // 行尾\n\n\n\nfn f() void {\n\n      // 说明\n  g();\n\n  // 最后\n\n}\n\n", "// 头\nconst a = 1;    // 行尾\n\nfn f() void {\n    // 说明\n    g();\n\n    // 最后\n}\n" },
         .{ "fn where(a:u32)void{}", "fn where(a: u32) void {}\n" }, // 上下文关键字当函数名：不当 switch 分支的守卫

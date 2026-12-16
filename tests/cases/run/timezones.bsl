@@ -35,16 +35,18 @@ pub fn main() anyerror!void {
     const plain = sh.resolve(.{ .year = 2024, .month = 5, .day = 5, .hour = 10, .minute = 0, .second = 0 });
     io.println($"plain {plain.kind} {plain.first}");
 
-    const m1: []const u8 = if (io.time_zone(a, "Nowhere/Nope")) |z| blk: {
+    var m1: []const u8 = undefined;
+    if (io.time_zone(a, "Nowhere/Nope")) |z| {
         var zz = z;
         zz.deinit();
-        break :blk "found";
-    } else |e| #error_name(e);
-    const m2: []const u8 = if (io.time_zone(a, "../etc/passwd")) |z| blk: {
+        m1 = "found";
+    } else |e| m1 = #error_name(e);
+    var m2: []const u8 = undefined;
+    if (io.time_zone(a, "../etc/passwd")) |z| {
         var zz = z;
         zz.deinit();
-        break :blk "found";
-    } else |e| #error_name(e);
+        m2 = "found";
+    } else |e| m2 = #error_name(e);
     io.println($"missing {m1} {m2}");
 
     // POSIX TZ 规则本身（TZif 的尾部）：美东、南澳（半小时、南半球）、伊朗（<+0330>，没有夏令时）

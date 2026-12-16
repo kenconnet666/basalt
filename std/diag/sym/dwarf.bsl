@@ -81,21 +81,21 @@ const Cursor = struct {
 
     // 按文件字节序读 n 字节的无符号整数（1、2、3、4、8）
     fn uint(self: *Cursor, n: usize) u64 {
-        return switch (n) {
-            1 => self.u8_(),
-            2 => self.u16_(),
-            3 => blk: {
+        switch (n) {
+            1 => return self.u8_(),
+            2 => return self.u16_(),
+            3 => {
                 const pair = self.u16_() as u64;
                 const tail = self.u8_() as u64;
-                break :blk if (self.order == .little) pair | (tail << 16) else (pair << 8) | tail;
+                return if (self.order == .little) pair | (tail << 16) else (pair << 8) | tail;
             },
-            4 => self.u32_(),
-            8 => self.u64_(),
-            else => blk: {
+            4 => return self.u32_(),
+            8 => return self.u64_(),
+            else => {
                 self.bad = true;
-                break :blk 0;
+                return 0;
             },
-        };
+        }
     }
 
     // 偏移（32 位 DWARF 是 4 字节，64 位是 8）
@@ -514,23 +514,23 @@ pub const Dwarf = struct {
         }
         // best 里：最外面的 subprogram、中间的 lexical_block 和 inlined_subroutine；每个内联进来的函数是一帧
         var funcs: List(Match) = .{};
-        const outcome: Error!bool = finish: {
+        const run_lookup_unit: Fn() Error!bool = || => {
             for (best.items) |m| {
-                if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch break :finish error.out_of_memory;
+                if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch return error.out_of_memory;
             }
-            const lh = self.line_header(out, u) catch |err| break :finish err;
+            const lh = self.line_header(out, u) catch |err| return err;
             var loc_file: []const u8 = "";
             var loc_line: u32 = 0;
             if (lh) |h| {
-                if (self.line_row(h, addr) catch |err| break :finish err) |r| {
-                    loc_file = h.path(out, u, r.file) catch |err| break :finish err;
+                if (self.line_row(h, addr) catch |err| return err) |r| {
+                    loc_file = h.path(out, u, r.file) catch |err| return err;
                     loc_line = r.line;
                 }
             }
             if (funcs.items.len == 0) { // 没有函数的 DIE 盖着它（没带调试信息的函数名的代码）：行号表里有就给一个没有名字的帧，有行号总比没有好（对拍 llvm-symbolizer 时看到的）
-                if (loc_line == 0) break :finish false;
-                frames.push(out, .{ .file = loc_file, .line = loc_line }) catch break :finish error.out_of_memory;
-                break :finish true;
+                if (loc_line == 0) return false;
+                frames.push(out, .{ .file = loc_file, .line = loc_line }) catch return error.out_of_memory;
+                return true;
             }
             // 从里往外：最里面一帧的位置是行号表里的，往外一帧的位置是里面那个内联调用写的 call_file / call_line
             var k = funcs.items.len;
@@ -538,19 +538,20 @@ pub const Dwarf = struct {
                 k -= 1;
                 const m = funcs.items[k];
                 frames.push(out, .{
-                    .func = mem.dupe(out, u8, self.name_of(u, m.die, 0)) catch break :finish error.out_of_memory,
+                    .func = mem.dupe(out, u8, self.name_of(u, m.die, 0)) catch return error.out_of_memory,
                     .file = loc_file,
                     .line = loc_line,
                     .site = if (m.die.tag == tag_inlined_subroutine) m.die.off else 0,
                     .inlined = m.die.tag == tag_inlined_subroutine,
-                }) catch break :finish error.out_of_memory;
+                }) catch return error.out_of_memory;
                 if (m.die.tag == tag_inlined_subroutine) {
-                    loc_file = if (lh) |h| (h.path(out, u, m.die.call_file) catch |err| break :finish err) else "";
+                    loc_file = if (lh) |h| (h.path(out, u, m.die.call_file) catch |err| return err) else "";
                     loc_line = m.die.call_line as u32;
                 }
             }
-            break :finish true;
+            return true;
         };
+        const outcome = run_lookup_unit();
         funcs.deinit(out);
         best.deinit(out);
         stack.deinit(out);
@@ -774,7 +775,7 @@ pub const Dwarf = struct {
     // addr（映像里的地址）所在函数里此刻有效的形参和局部变量（帧相对、寄存器相对或寄存器内的值）
     pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64, site: usize = 0) Error![]Var {
         var vars: List(Var) = .{};
-        const outcome: Error![]Var = finish: {
+        const run_locals_at: Fn() Error![]Var = || => {
             for (self.units) |*u| {
                 if (!self.unit_contains(u, addr)) continue;
                 const Scope = struct { depth: u32, base: []const u8, site: usize };
@@ -785,7 +786,7 @@ pub const Dwarf = struct {
                 var first = true;
                 while (cur.at < u.end and !cur.bad) {
                     const d = self.read_die(u, &cur);
-                    if (cur.bad) { scopes.deinit(out); break :finish error.bad_dwarf; };
+                    if (cur.bad) { scopes.deinit(out); return error.bad_dwarf; };
                     if (d.tag == 0) {
                         if (depth == 0) break;
                         depth -= 1;
@@ -815,7 +816,7 @@ pub const Dwarf = struct {
                         const base = if (d.tag == tag_subprogram or scopes.items.len == 0) d.frame_base else scopes.items[^1].base;
                         const owner = if (d.tag == tag_inlined_subroutine) d.off else if (d.tag == tag_subprogram or scopes.items.len == 0) 0 else scopes.items[^1].site;
                         if (d.children) {
-                            scopes.push(out, .{ .depth, .base, .site = owner }) catch { scopes.deinit(out); break :finish error.out_of_memory; };
+                            scopes.push(out, .{ .depth, .base, .site = owner }) catch { scopes.deinit(out); return error.out_of_memory; };
                             depth += 1;
                         }
                     } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1].depth + 1 == depth and scopes.items[^1].site == site) {
@@ -826,8 +827,8 @@ pub const Dwarf = struct {
                                 expr = if (u.version == 5) location_v5(self.s.loclists, off, u.addr_size, u.low_pc, addr, self.s.order) else location_at(self.s.loc, off, u.addr_size, u.low_pc, addr, self.s.order);
                             }
                             if (v.decode_in_frame(expr, scopes.items[^1].base)) {
-                                v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch { scopes.deinit(out); break :finish error.out_of_memory; };
-                                vars.push(out, v) catch { scopes.deinit(out); break :finish error.out_of_memory; };
+                                v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch { scopes.deinit(out); return error.out_of_memory; };
+                                vars.push(out, v) catch { scopes.deinit(out); return error.out_of_memory; };
                             }
                         }
                         if (d.children) depth += 1;
@@ -835,12 +836,13 @@ pub const Dwarf = struct {
                         depth += 1;
                     }
                 }
-                const exit_value: Error![]Var = vars.to_owned_slice(out) catch { scopes.deinit(out); break :finish error.out_of_memory; };
+                const exit_value: Error![]Var = vars.to_owned_slice(out) catch { scopes.deinit(out); return error.out_of_memory; };
                 scopes.deinit(out);
-                break :finish exit_value;
+                return exit_value;
             }
-            break :finish vars.to_owned_slice(out) catch break :finish error.out_of_memory;
+            return vars.to_owned_slice(out) catch return error.out_of_memory;
         };
+        const outcome = run_locals_at();
         if (outcome) |_| {} else |_| { vars.deinit(out); }
         return outcome;
     }
@@ -918,7 +920,7 @@ pub const Dwarf = struct {
     // 结构体类型 DIE 的数据成员：名字、类型、偏移
     pub fn fields(self: *const Dwarf, out: mem.Allocator, off: u32) Error![]frame.Field {
         var list: List(frame.Field) = .{};
-        const outcome: Error![]frame.Field = finish: {
+        const run_fields: Fn() Error![]frame.Field = || => {
             var at = off as usize;
             var hops: u32 = 0;
             // 先跟 typedef / const 到结构体本身
@@ -926,7 +928,7 @@ pub const Dwarf = struct {
                 const u = self.unit_of(at) orelse break;
                 var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
                 const d = self.read_die(u, &cur);
-                if (cur.bad) break :finish error.bad_dwarf;
+                if (cur.bad) return error.bad_dwarf;
                 if (d.tag == 0x16 or d.tag == 0x26 or d.tag == 0x35) {
                     at = d.type_ref orelse break;
                     continue;
@@ -936,20 +938,21 @@ pub const Dwarf = struct {
                 var depth: u32 = 1;
                 while (cur.at < u.end and !cur.bad and depth != 0) {
                     const m = self.read_die(u, &cur);
-                    if (cur.bad) break :finish error.bad_dwarf;
+                    if (cur.bad) return error.bad_dwarf;
                     if (m.tag == 0) {
                         depth -= 1;
                         continue;
                     }
                     if (m.tag == 0x0d and depth == 1 and m.type_ref != null) { // DW_TAG_member
-                        list.push(out, .{ .name = mem.dupe(out, u8, m.name) catch break :finish error.out_of_memory, .type_index = m.type_ref.? as u32, .offset = #trunc(u32, m.member_off) }) catch break :finish error.out_of_memory;
+                        list.push(out, .{ .name = mem.dupe(out, u8, m.name) catch return error.out_of_memory, .type_index = m.type_ref.? as u32, .offset = #trunc(u32, m.member_off) }) catch return error.out_of_memory;
                     }
                     if (m.children) depth += 1;
                 }
                 break;
             }
-            break :finish list.to_owned_slice(out) catch break :finish error.out_of_memory;
+            return list.to_owned_slice(out) catch return error.out_of_memory;
         };
+        const outcome = run_fields();
         if (outcome) |_| {} else |_| { list.deinit(out); }
         return outcome;
     }
@@ -1202,29 +1205,31 @@ fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) Error![]Abbrev {
         for (out.items) |ab| mem.free(a, ab.attrs);
         out.deinit(a);
     };
-    const outcome: Error![]Abbrev = finish: {
-        var cur = Cursor{ .b = sec, .at = off };
+    var cur = Cursor{ .b = sec, .at = off };
+    while (true) {
+        const code = cur.uleb();
+        if (cur.bad) { rollback(); return error.bad_dwarf; };
+        if (code == 0) break;
+        if (code != out.items.len as u64 + 1) { rollback(); return error.unsupported; };
+        const tag = cur.uleb();
+        const children = cur.u8_() != 0;
+        var attrs: List(AbbrevAttr) = .{};
         while (true) {
-            const code = cur.uleb();
-            if (cur.bad) break :finish error.bad_dwarf;
-            if (code == 0) break;
-            if (code != out.items.len as u64 + 1) break :finish error.unsupported;
-            const tag = cur.uleb();
-            const children = cur.u8_() != 0;
-            var attrs: List(AbbrevAttr) = .{};
-            while (true) {
-                const name = cur.uleb();
-                const form = cur.uleb();
-                var implicit: i64 = 0;
-                if (form == 0x21) implicit = cur.sleb();
-                if (cur.bad) { attrs.deinit(a); break :finish error.bad_dwarf; };
-                if (name == 0 and form == 0) break;
-                attrs.push(a, .{ .name, .form, .implicit }) catch { attrs.deinit(a); break :finish error.out_of_memory; };
-            }
-            out.push(a, .{ .tag, .children, .attrs = attrs.to_owned_slice(a) catch { attrs.deinit(a); break :finish error.out_of_memory; } }) catch { attrs.deinit(a); break :finish error.out_of_memory; };
+            const name = cur.uleb();
+            const form = cur.uleb();
+            var implicit: i64 = 0;
+            if (form == 0x21) implicit = cur.sleb();
+            if (cur.bad) { attrs.deinit(a); rollback();
+                return error.bad_dwarf; };
+            if (name == 0 and form == 0) break;
+            attrs.push(a, .{ .name, .form, .implicit }) catch { attrs.deinit(a); rollback();
+                return error.out_of_memory; };
         }
-        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
-    };
+        out.push(a, .{ .tag, .children, .attrs = attrs.to_owned_slice(a) catch { attrs.deinit(a); rollback();
+            return error.out_of_memory; } }) catch { attrs.deinit(a); rollback();
+                return error.out_of_memory; };
+    }
+    const outcome: Error![]Abbrev = out.to_owned_slice(a) catch { rollback(); return error.out_of_memory; };
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;
 }

@@ -39,19 +39,19 @@ pub fn main() anyerror!void {
     if (g.next() != null) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
     if (a.next() != null) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
     var pending = blocked(7);
-    const failed_with: ?anyerror = finish: {
+    // 在两次恢复之间分别检查挂起和完成，提前结束的帧不能再次恢复。
     #coro_resume(pending.handle);
-    if (#coro_done(pending.handle)) break :finish error.early;
-    #coro_resume(pending.handle);
-    if (!#coro_done(pending.handle)) break :finish error.late;
-    if (#coro_promise(pending.handle, co.TaskPromise(u32)).result != 32) break :finish error.bad;
-        break :finish null;
-    };
+    const early = #coro_done(pending.handle);
+    if (!early) #coro_resume(pending.handle);
+    const late = !#coro_done(pending.handle);
+    const valid = !early and !late and #coro_promise(pending.handle, co.TaskPromise(u32)).result == 32;
     pending.deinit();
     g.deinit();
     b.deinit();
     a.deinit();
-    if (failed_with) |failure| return failure;
+    if (early) return error.early;
+    if (late) return error.late;
+    if (!valid) return error.bad;
 }
 
 const Record = struct { count: u32, values: [4]u64 };

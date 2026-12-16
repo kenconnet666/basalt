@@ -71,13 +71,13 @@ pub fn main() anyerror!void {
     io.println($"tagged {#tag_name(c)} {c.circle.r} | {#tag_name(r)} {r.rect.w}x{r.rect.h} | {#tag_name(e)}");
 
     var out: List(u8) = .{};
-    const failed_with: ?anyerror = finish: {
+    const run_main: Fn() anyerror!void = || => {
         var ow = io.ListWriter{ .list = &out, .a };
-        json.write(ow.writer(), c) catch |cause| break :finish cause;
-        ow.writer().write(" ") catch |cause| break :finish cause;
-        json.write(ow.writer(), Shape.empty) catch |cause| break :finish cause;
-        ow.writer().write(" ") catch |cause| break :finish cause;
-        json.write(ow.writer(), Plain{ .square = 7 }) catch |cause| break :finish cause;
+        json.write(ow.writer(), c) catch |cause| return cause;
+        ow.writer().write(" ") catch |cause| return cause;
+        json.write(ow.writer(), Shape.empty) catch |cause| return cause;
+        ow.writer().write(" ") catch |cause| return cause;
+        json.write(ow.writer(), Plain{ .square = 7 }) catch |cause| return cause;
         io.println($"write {out.items}");
 
         const missing: []const u8 = if (json.parse(Shape, a, "{\"r\": 1}", .{})) |_| "ok" else |err| #error_name(err);
@@ -86,10 +86,10 @@ pub fn main() anyerror!void {
 
         const sq = #union_init(Plain, "square", 9 as u32);
         io.println($"union_init {#tag_name(sq)} {sq.square}");
-        break :finish null;
     };
+    const result = run_main();
     out.deinit(a);
     buf.deinit(a);
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

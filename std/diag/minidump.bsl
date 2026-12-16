@@ -111,12 +111,10 @@ const Data = struct {
     // MINIDUMP_STRING：字节数（不含结尾）、UTF-16 字符、两个字节的 0
     fn add_string(self: *Data, a: mem.Allocator, s: []const u16) Error!u32 {
         var t: List(u8) = .{};
-        const outcome: Error!u32 = finish: {
-            put32(&t, a, (s.len * 2) as u32) catch |err| break :finish err;
-            for (s) |c| (put16(&t, a, c) catch |err| break :finish err);
-            put16(&t, a, 0) catch |err| break :finish err;
-            break :finish self.add(a, t.items);
-        };
+        put32(&t, a, (s.len * 2) as u32) catch |err| { t.deinit(a); return err; };
+        for (s) |c| (put16(&t, a, c) catch |err| { t.deinit(a); return err; });
+        put16(&t, a, 0) catch |err| { t.deinit(a); return err; };
+        const outcome: Error!u32 = self.add(a, t.items);
         t.deinit(a);
         return outcome;
     }
@@ -156,105 +154,106 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
     var data = Data{ .start = exc_at + (if (d.exception != null) exc_len else 0) };
 
     var out: List(u8) = .{};
-    const outcome: Error![]u8 = finish: {
+    const run_encode: Fn() Error![]u8 = || => {
         // 文件头
-        put32(&out, a, 0x504d444d) catch |err| break :finish err; // "MDMP"
-        put32(&out, a, 0xa793) catch |err| break :finish err; // 版本
-        put32(&out, a, streams) catch |err| break :finish err;
-        put32(&out, a, dir_at) catch |err| break :finish err;
-        put32(&out, a, 0) catch |err| break :finish err; // 校验和
-        put32(&out, a, d.time) catch |err| break :finish err;
-        put64(&out, a, 0) catch |err| break :finish err; // 标志（MiniDumpNormal）
+        put32(&out, a, 0x504d444d) catch |err| return err; // "MDMP"
+        put32(&out, a, 0xa793) catch |err| return err; // 版本
+        put32(&out, a, streams) catch |err| return err;
+        put32(&out, a, dir_at) catch |err| return err;
+        put32(&out, a, 0) catch |err| return err; // 校验和
+        put32(&out, a, d.time) catch |err| return err;
+        put64(&out, a, 0) catch |err| return err; // 标志（MiniDumpNormal）
         // 流目录
-        put32(&out, a, stream_system_info) catch |err| break :finish err;
-        put32(&out, a, sys_len) catch |err| break :finish err;
-        put32(&out, a, sys_at) catch |err| break :finish err;
-        put32(&out, a, stream_thread_list) catch |err| break :finish err;
-        put32(&out, a, thr_len) catch |err| break :finish err;
-        put32(&out, a, thr_at) catch |err| break :finish err;
-        put32(&out, a, stream_module_list) catch |err| break :finish err;
-        put32(&out, a, mod_len) catch |err| break :finish err;
-        put32(&out, a, mod_at) catch |err| break :finish err;
-        put32(&out, a, stream_memory_list) catch |err| break :finish err;
-        put32(&out, a, mem_len) catch |err| break :finish err;
-        put32(&out, a, mem_at) catch |err| break :finish err;
-        put32(&out, a, stream_misc_info) catch |err| break :finish err;
-        put32(&out, a, misc_len) catch |err| break :finish err;
-        put32(&out, a, misc_at) catch |err| break :finish err;
+        put32(&out, a, stream_system_info) catch |err| return err;
+        put32(&out, a, sys_len) catch |err| return err;
+        put32(&out, a, sys_at) catch |err| return err;
+        put32(&out, a, stream_thread_list) catch |err| return err;
+        put32(&out, a, thr_len) catch |err| return err;
+        put32(&out, a, thr_at) catch |err| return err;
+        put32(&out, a, stream_module_list) catch |err| return err;
+        put32(&out, a, mod_len) catch |err| return err;
+        put32(&out, a, mod_at) catch |err| return err;
+        put32(&out, a, stream_memory_list) catch |err| return err;
+        put32(&out, a, mem_len) catch |err| return err;
+        put32(&out, a, mem_at) catch |err| return err;
+        put32(&out, a, stream_misc_info) catch |err| return err;
+        put32(&out, a, misc_len) catch |err| return err;
+        put32(&out, a, misc_at) catch |err| return err;
         if (d.exception != null) {
-            put32(&out, a, stream_exception) catch |err| break :finish err;
-            put32(&out, a, exc_len) catch |err| break :finish err;
-            put32(&out, a, exc_at) catch |err| break :finish err;
+            put32(&out, a, stream_exception) catch |err| return err;
+            put32(&out, a, exc_len) catch |err| return err;
+            put32(&out, a, exc_at) catch |err| return err;
         }
         // 系统信息
-        put16(&out, a, d.system.arch) catch |err| break :finish err;
-        put16(&out, a, 0) catch |err| break :finish err; // 处理器的级别、型号
-        put16(&out, a, 0) catch |err| break :finish err;
-        out.push(a, d.system.cpus) catch |err| break :finish err;
-        out.push(a, 1) catch |err| break :finish err; // 工作站
-        put32(&out, a, d.system.major) catch |err| break :finish err;
-        put32(&out, a, d.system.minor) catch |err| break :finish err;
-        put32(&out, a, d.system.build) catch |err| break :finish err;
-        put32(&out, a, d.system.platform) catch |err| break :finish err;
-        put32(&out, a, 0) catch |err| break :finish err; // 服务包的名字
-        put32(&out, a, 0) catch |err| break :finish err; // 套件和保留
-        zeros(&out, a, 24) catch |err| break :finish err; // CPU 信息
+        put16(&out, a, d.system.arch) catch |err| return err;
+        put16(&out, a, 0) catch |err| return err; // 处理器的级别、型号
+        put16(&out, a, 0) catch |err| return err;
+        out.push(a, d.system.cpus) catch |err| return err;
+        out.push(a, 1) catch |err| return err; // 工作站
+        put32(&out, a, d.system.major) catch |err| return err;
+        put32(&out, a, d.system.minor) catch |err| return err;
+        put32(&out, a, d.system.build) catch |err| return err;
+        put32(&out, a, d.system.platform) catch |err| return err;
+        put32(&out, a, 0) catch |err| return err; // 服务包的名字
+        put32(&out, a, 0) catch |err| return err; // 套件和保留
+        zeros(&out, a, 24) catch |err| return err; // CPU 信息
         // 线程表
-        put32(&out, a, d.threads.len as u32) catch |err| break :finish err;
+        put32(&out, a, d.threads.len as u32) catch |err| return err;
         for (d.threads) |t| {
-            put32(&out, a, t.id) catch |err| break :finish err;
-            put32(&out, a, 0) catch |err| break :finish err; // 挂起计数、优先级类和优先级
-            put32(&out, a, 0) catch |err| break :finish err;
-            put32(&out, a, 0) catch |err| break :finish err;
-            put64(&out, a, t.teb) catch |err| break :finish err;
-            put64(&out, a, t.stack_base) catch |err| break :finish err;
-            put32(&out, a, t.stack.len as u32) catch |err| break :finish err;
-            put32(&out, a, if (t.stack.len != 0) (data.add(a, t.stack) catch |err| break :finish err) else 0) catch |err| break :finish err;
-            put32(&out, a, t.context.len as u32) catch |err| break :finish err;
-            put32(&out, a, if (t.context.len != 0) (data.add(a, t.context) catch |err| break :finish err) else 0) catch |err| break :finish err;
+            put32(&out, a, t.id) catch |err| return err;
+            put32(&out, a, 0) catch |err| return err; // 挂起计数、优先级类和优先级
+            put32(&out, a, 0) catch |err| return err;
+            put32(&out, a, 0) catch |err| return err;
+            put64(&out, a, t.teb) catch |err| return err;
+            put64(&out, a, t.stack_base) catch |err| return err;
+            put32(&out, a, t.stack.len as u32) catch |err| return err;
+            put32(&out, a, if (t.stack.len != 0) (data.add(a, t.stack) catch |err| return err) else 0) catch |err| return err;
+            put32(&out, a, t.context.len as u32) catch |err| return err;
+            put32(&out, a, if (t.context.len != 0) (data.add(a, t.context) catch |err| return err) else 0) catch |err| return err;
         }
         // 模块表
-        put32(&out, a, d.modules.len as u32) catch |err| break :finish err;
+        put32(&out, a, d.modules.len as u32) catch |err| return err;
         for (d.modules) |m| {
-            put64(&out, a, m.base) catch |err| break :finish err;
-            put32(&out, a, m.size) catch |err| break :finish err;
-            put32(&out, a, m.checksum) catch |err| break :finish err;
-            put32(&out, a, m.timestamp) catch |err| break :finish err;
-            put32(&out, a, data.add_string(a, m.name) catch |err| break :finish err) catch |err| break :finish err;
-            zeros(&out, a, 52) catch |err| break :finish err; // VS_FIXEDFILEINFO（没有版本信息）
-            put32(&out, a, m.cv.len as u32) catch |err| break :finish err;
-            put32(&out, a, if (m.cv.len != 0) (data.add(a, m.cv) catch |err| break :finish err) else 0) catch |err| break :finish err;
-            zeros(&out, a, 8 + 16) catch |err| break :finish err; // 杂项记录、保留
+            put64(&out, a, m.base) catch |err| return err;
+            put32(&out, a, m.size) catch |err| return err;
+            put32(&out, a, m.checksum) catch |err| return err;
+            put32(&out, a, m.timestamp) catch |err| return err;
+            put32(&out, a, data.add_string(a, m.name) catch |err| return err) catch |err| return err;
+            zeros(&out, a, 52) catch |err| return err; // VS_FIXEDFILEINFO（没有版本信息）
+            put32(&out, a, m.cv.len as u32) catch |err| return err;
+            put32(&out, a, if (m.cv.len != 0) (data.add(a, m.cv) catch |err| return err) else 0) catch |err| return err;
+            zeros(&out, a, 8 + 16) catch |err| return err; // 杂项记录、保留
         }
         // 内存表（栈已经加进数据区过一份：同一块内存只写一次，所以栈那块按地址和长度认出来）
-        put32(&out, a, mems.items.len as u32) catch |err| break :finish err;
+        put32(&out, a, mems.items.len as u32) catch |err| return err;
         for (mems.items) |r| {
-            put64(&out, a, r.base) catch |err| break :finish err;
-            put32(&out, a, r.data.len as u32) catch |err| break :finish err;
-            put32(&out, a, data.add(a, r.data) catch |err| break :finish err) catch |err| break :finish err;
+            put64(&out, a, r.base) catch |err| return err;
+            put32(&out, a, r.data.len as u32) catch |err| return err;
+            put32(&out, a, data.add(a, r.data) catch |err| return err) catch |err| return err;
         }
         // 杂项：只写进程号（MINIDUMP_MISC1_PROCESS_ID）
-        put32(&out, a, misc_len) catch |err| break :finish err;
-        put32(&out, a, 1) catch |err| break :finish err;
-        put32(&out, a, d.pid) catch |err| break :finish err;
-        zeros(&out, a, 12) catch |err| break :finish err;
+        put32(&out, a, misc_len) catch |err| return err;
+        put32(&out, a, 1) catch |err| return err;
+        put32(&out, a, d.pid) catch |err| return err;
+        zeros(&out, a, 12) catch |err| return err;
         // 异常
         if (d.exception) |e| {
-            put32(&out, a, e.thread_id) catch |err| break :finish err;
-            put32(&out, a, 0) catch |err| break :finish err;
-            put32(&out, a, e.code) catch |err| break :finish err;
-            put32(&out, a, e.flags) catch |err| break :finish err;
-            put64(&out, a, e.record) catch |err| break :finish err;
-            put64(&out, a, e.address) catch |err| break :finish err;
-            put32(&out, a, #min(e.params.len, 15) as u32) catch |err| break :finish err;
-            put32(&out, a, 0) catch |err| break :finish err;
-            for (0..15) |k| (put64(&out, a, if (k < e.params.len) e.params[k] else 0) catch |err| break :finish err);
-            put32(&out, a, e.context.len as u32) catch |err| break :finish err;
-            put32(&out, a, if (e.context.len != 0) (data.add(a, e.context) catch |err| break :finish err) else 0) catch |err| break :finish err;
+            put32(&out, a, e.thread_id) catch |err| return err;
+            put32(&out, a, 0) catch |err| return err;
+            put32(&out, a, e.code) catch |err| return err;
+            put32(&out, a, e.flags) catch |err| return err;
+            put64(&out, a, e.record) catch |err| return err;
+            put64(&out, a, e.address) catch |err| return err;
+            put32(&out, a, #min(e.params.len, 15) as u32) catch |err| return err;
+            put32(&out, a, 0) catch |err| return err;
+            for (0..15) |k| (put64(&out, a, if (k < e.params.len) e.params[k] else 0) catch |err| return err);
+            put32(&out, a, e.context.len as u32) catch |err| return err;
+            put32(&out, a, if (e.context.len != 0) (data.add(a, e.context) catch |err| return err) else 0) catch |err| return err;
         }
-        out.append_slice(a, data.bytes.items) catch break :finish error.out_of_memory;
-        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
+        out.append_slice(a, data.bytes.items) catch return error.out_of_memory;
+        return out.to_owned_slice(a) catch return error.out_of_memory;
     };
+    const outcome = run_encode();
     if (outcome) |_| {} else |_| { out.deinit(a); }
     data.seen.deinit(a);
     data.bytes.deinit(a);
@@ -265,15 +264,11 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
 // 现在写一份当前进程的转储到 path。ex：未处理的异常的 EXCEPTION_POINTERS 的地址（没有异常是 0）
 pub fn write(a: mem.Allocator, path: []const u8, ex: usize) Error!void {
     var arena = mem.Arena.init(a);
-    const failed_with: ?Error = finish: {
-        const aa = arena.allocator();
-        const d = os_collect(aa, ex, 0) catch |err| break :finish err;
-        const bytes = encode(aa, &d) catch |err| break :finish err;
-        os_write_file(path, bytes) catch |err| break :finish err;
-        break :finish null;
-    };
+    const aa = arena.allocator();
+    const d = os_collect(aa, ex, 0) catch |err| { arena.deinit(); return err; };
+    const bytes = encode(aa, &d) catch |err| { arena.deinit(); return err; };
+    os_write_file(path, bytes) catch |err| { arena.deinit(); return err; };
     arena.deinit();
-    if (failed_with) |failure| return failure;
 }
 
 // 以后进程里有未处理的异常（访问违例、栈溢出……）时，在 dir 里写 basalt-<进程号>-<时间>.dmp，再交给原来的处理（运行时的崩溃报告、退出码 102）。
@@ -318,34 +313,34 @@ test "minidump：编码的头、流目录、线程、模块、异常都在原位
     const params = [_]u64{ 1, 0xdead };
     const d = Dump{ .time = 5, .pid = 4242, .threads = &threads, .modules = &modules, .exception = .{ .thread_id = 77, .code = 0xc0000005, .address = 0x1234, .params = &params, .context = &ctx } };
     const b = encode(a, &d) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        #expect(u32_at(b, 0) == 0x504d444d) catch |err| break :finish err;
-        #expect(u32_at(b, 8) == 6) catch |err| break :finish err; // 系统、线程、模块、内存、杂项、异常
-        #expect(u32_at(b, 20) == 5) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(u32_at(b, 0) == 0x504d444d) catch |err| return err;
+        #expect(u32_at(b, 8) == 6) catch |err| return err; // 系统、线程、模块、内存、杂项、异常
+        #expect(u32_at(b, 20) == 5) catch |err| return err;
         const th = find_stream(b, 3).?;
-        #expect(u32_at(b, th[0] as usize) == 1) catch |err| break :finish err;
+        #expect(u32_at(b, th[0] as usize) == 1) catch |err| return err;
         const t0 = th[0] as usize + 4;
-        #expect(u32_at(b, t0) == 77) catch |err| break :finish err;
-        #expect(u64_at(b, t0 + 16) == 0x1000) catch |err| break :finish err;
-        #expect(u64_at(b, t0 + 24) == 0x7000) catch |err| break :finish err;
+        #expect(u32_at(b, t0) == 77) catch |err| return err;
+        #expect(u64_at(b, t0 + 16) == 0x1000) catch |err| return err;
+        #expect(u64_at(b, t0 + 24) == 0x7000) catch |err| return err;
         const stack_rva = u32_at(b, t0 + 36) as usize;
-        for (stack, 0..) |x, i| (#expect(b[stack_rva + i] == x) catch |err| break :finish err);
+        for (stack, 0..) |x, i| (#expect(b[stack_rva + i] == x) catch |err| return err);
         const mm = find_stream(b, 5).?; // 内存表里的栈和线程表指向同一份数据
-        #expect(u32_at(b, mm[0] as usize + 4 + 12) as usize == stack_rva) catch |err| break :finish err;
+        #expect(u32_at(b, mm[0] as usize + 4 + 12) as usize == stack_rva) catch |err| return err;
         const md = find_stream(b, 4).?;
         const m0 = md[0] as usize + 4;
-        #expect(u64_at(b, m0) == 0x140000000) catch |err| break :finish err;
+        #expect(u64_at(b, m0) == 0x140000000) catch |err| return err;
         const name_rva = u32_at(b, m0 + 20) as usize;
-        #expect(u32_at(b, name_rva) == 10) catch |err| break :finish err;
-        #expect(u32_at(b, find_stream(b, 15).?[0] as usize + 8) == 4242) catch |err| break :finish err;
+        #expect(u32_at(b, name_rva) == 10) catch |err| return err;
+        #expect(u32_at(b, find_stream(b, 15).?[0] as usize + 8) == 4242) catch |err| return err;
         const ex = find_stream(b, 6).?;
-        #expect(u32_at(b, ex[0] as usize + 8) == 0xc0000005) catch |err| break :finish err;
-        #expect(u64_at(b, ex[0] as usize + 24) == 0x1234) catch |err| break :finish err;
-        #expect(u64_at(b, ex[0] as usize + 48) == 0xdead) catch |err| break :finish err;
-        break :finish null;
+        #expect(u32_at(b, ex[0] as usize + 8) == 0xc0000005) catch |err| return err;
+        #expect(u64_at(b, ex[0] as usize + 24) == 0x1234) catch |err| return err;
+        #expect(u64_at(b, ex[0] as usize + 48) == 0xdead) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(a, b);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "minidump：写自己这个进程的转储（Windows），线程、模块、栈、本线程的栈指针都在" {
@@ -354,24 +349,24 @@ test "minidump：写自己这个进程的转储（Windows），线程、模块�
     const path = "minidump_test.dmp";
     write(a, path, 0) catch |err| return err;
     const bytes = io.read_file(io.blocking(), a, path) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        #expect(u32_at(bytes, 0) == 0x504d444d) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(u32_at(bytes, 0) == 0x504d444d) catch |err| return err;
         const th = find_stream(bytes, 3).?;
         const nthreads = u32_at(bytes, th[0] as usize);
-        #expect(nthreads >= 1) catch |err| break :finish err;
+        #expect(nthreads >= 1) catch |err| return err;
         const md = find_stream(bytes, 4).?;
-        #expect(u32_at(bytes, md[0] as usize) >= 2) catch |err| break :finish err; // 主程序、ntdll、kernel32……
+        #expect(u32_at(bytes, md[0] as usize) >= 2) catch |err| return err; // 主程序、ntdll、kernel32……
         // 每个线程的栈都不空、上下文是 1232 字节
         var with_stack: u32 = 0;
         for (0 .. nthreads as usize) |i| {
             const e = th[0] as usize + 4 + i * 48;
             if (u32_at(bytes, e + 32) != 0) with_stack += 1;
-            #expect(u32_at(bytes, e + 40) == 1232) catch |err| break :finish err;
+            #expect(u32_at(bytes, e + 40) == 1232) catch |err| return err;
         }
-        #expect(with_stack >= 1) catch |err| break :finish err;
-        break :finish null;
+        #expect(with_stack >= 1) catch |err| return err;
     };
+    const result = run_checks();
     fs.delete_path(path) catch {};
     mem.free(a, bytes);
-    if (failed_with) |failure| return failure;
+    return result;
 }

@@ -131,15 +131,15 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
 
     // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
     var why: List(u8) = .{};
-    const outcome: mem.Error!CaseResult = finish: {
+    const run_check_case: Fn() mem.Error!CaseResult = || => {
         for (p.diags.items) |d| {
             if (!ported(d.code)) continue;
             if (d.file != p.units.items[0].path) {
-                why.append_slice(al, fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+                why.append_slice(al, fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause;
                 continue;
             }
             const line = line_of(text, d.begin);
-            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
+            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
         }
         for (w.diags.items) |d| {
             if (!ported(d.code) or (!hints and d.severity == .hint)) continue;
@@ -155,11 +155,11 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
                 }
                 if (line == 0) {
                     const other = p.units.items[d.span.unit].path;
-                    why.append_slice(al, fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+                    why.append_slice(al, fmt.alloc_print(al, $"  unexpected: {other}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause;
                     continue;
                 }
             }
-            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
+            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
         }
         for (expects.items) |e| {
             if (e.code.len != 0 and !ported(e.code)) {
@@ -167,12 +167,13 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
                 continue;
             }
             r.compared += 1;
-            if (!e.matched) (why.append_slice(al, fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
+            if (!e.matched) (why.append_slice(al, fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n") catch |cause| return cause) catch |cause| return cause);
         }
         r.ok = why.items.len == 0;
-        r.why = mem.dupe(a, u8, why.items) catch |cause| break :finish cause;
-        break :finish r;
+        r.why = mem.dupe(a, u8, why.items) catch |cause| return cause;
+        return r;
     };
+    const outcome = run_check_case();
     why.deinit(al);
     tt.deinit();
     expects.deinit(al);
@@ -196,16 +197,17 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!Ca
         if (lexer.lex(al, text, &diags)) |_| {} else |_| {} // 诊断进 diags
     }
     var why: List(u8) = .{};
-    const outcome: mem.Error!CaseResult = finish: {
+    const run_syntax_case: Fn() mem.Error!CaseResult = || => {
         for (diags.list.items) |d| {
             const line = line_of(text, d.begin);
-            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
+            if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
         }
         for (expects.items) |e| {
-            if (!e.matched) (why.append_slice(al, fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
+            if (!e.matched) (why.append_slice(al, fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n") catch |cause| return cause) catch |cause| return cause);
         }
-        break :finish .{ .ok = why.items.len == 0, .why = mem.dupe(a, u8, why.items) catch |cause| break :finish cause, .compared = expects.items.len as u32 };
+        return .{ .ok = why.items.len == 0, .why = mem.dupe(a, u8, why.items) catch |cause| return cause, .compared = expects.items.len as u32 };
     };
+    const outcome = run_syntax_case();
     why.deinit(al);
     diags.deinit();
     expects.deinit(al);
@@ -216,17 +218,14 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!Ca
 // 用例写了 // #test（装模块之前要知道：测试构建才读进测试要的 std 模块）
 fn marked_test(a: mem.Allocator, path: []const u8) bool {
     const text = io.read_file(io.blocking(), a, path) catch return false;
-    const outcome: bool = finish: {
-        var it = text.lines();
-        while (it.next()) |l| {
-            if (directive(l)) |d| {
-                if (d == "test") break :finish true;
-            }
+    var it = text.lines();
+    while (it.next()) |l| {
+        if (directive(l)) |d| {
+            if (d == "test") { mem.free(a, text); return true; };
         }
-        break :finish false;
-    };
+    }
     mem.free(a, text);
-    return outcome;
+    return false;
 }
 
 // 一行里第一个 `// #` 后面的指令（去掉两头的空白）
@@ -257,58 +256,56 @@ const Tally = struct { cases: u32 = 0, bad: u32 = 0, compared: u32 = 0, skipped:
 fn run_cases(dir: []const u8, hints: bool) anyerror!Tally {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const outcome: anyerror!Tally = finish: {
-        const al = arena.allocator();
-        var t = Tally{};
-        for (io.blocking().read_dir(al, dir) catch |cause| break :finish cause) |e| {
-            if (e.name[0] == '_') continue;
-            const full = io.path.join(al, dir, e.name).!;
-            const path = if (e.is_dir) io.path.join(al, full, "main.bsl").! else if (e.name.ends_with(".bsl")) full else continue;
-            if (load.other_platform(al, path)) continue; // // #only: 别的平台
-            const r = check_case(al, path, hints) catch |cause| break :finish cause;
-            if (!r.loaded) continue;
-            t.cases += 1;
-            t.compared += r.compared;
-            t.skipped += r.skipped;
-            t.fns += r.checked_fns;
-            if (!r.ok) {
-                t.bad += 1;
-                log.err($"{path}:\n{r.why}");
-            }
+    const al = arena.allocator();
+    var t = Tally{};
+    for (io.blocking().read_dir(al, dir) catch |cause| { arena.deinit(); return cause; }) |e| {
+        if (e.name[0] == '_') continue;
+        const full = io.path.join(al, dir, e.name).!;
+        const path = if (e.is_dir) io.path.join(al, full, "main.bsl").! else if (e.name.ends_with(".bsl")) full else continue;
+        if (load.other_platform(al, path)) continue; // // #only: 别的平台
+        const r = check_case(al, path, hints) catch |cause| { arena.deinit(); return cause; };
+        if (!r.loaded) continue;
+        t.cases += 1;
+        t.compared += r.compared;
+        t.skipped += r.skipped;
+        t.fns += r.checked_fns;
+        if (!r.ok) {
+            t.bad += 1;
+            log.err($"{path}:\n{r.why}");
         }
-        log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared, {t.skipped} skipped; {t.fns} functions checked");
-        break :finish t;
-    };
+    }
+    log.info($"{dir}: {t.cases} cases, {t.bad} differ; expectations {t.compared} compared, {t.skipped} skipped; {t.fns} functions checked");
+    const outcome: anyerror!Tally = t;
     arena.deinit();
     return outcome;
 }
 
 test "自举的检查器：检查的用例（sema/）报的诊断和用例里的期望一条条对得上（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
         const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
-        const t = run_cases(io.path.join(al, root, "tests/cases/sema").!, true) catch |cause| break :finish cause;
-        #expect(t.bad == 0) catch |cause| break :finish cause;
-        #expect(t.cases > 30) catch |cause| break :finish cause;
-        #expect(t.skipped == 0) catch |cause| break :finish cause; // 期望全比
-        break :finish null;
+        const t = run_cases(io.path.join(al, root, "tests/cases/sema").!, true) catch |cause| return cause;
+        #expect(t.bad == 0) catch |cause| return cause;
+        #expect(t.cases > 30) catch |cause| return cause;
+        #expect(t.skipped == 0) catch |cause| return cause; // 期望全比
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 @tag(.slow) // 158 个用例、半分钟（长的不进 CI）；改了检查器（这个文件夹）时跑 basalt test --slow
 test "自举的检查器：跑的用例（run/）查完没有意外的诊断（一处不跳过）" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
         const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
-        const t = run_cases(io.path.join(al, root, "tests/cases/run").!, false) catch |cause| break :finish cause;
-        #expect(t.bad == 0) catch |cause| break :finish cause;
-        #expect(t.skipped == 0) catch |cause| break :finish cause;
-        break :finish null;
+        const t = run_cases(io.path.join(al, root, "tests/cases/run").!, false) catch |cause| return cause;
+        #expect(t.bad == 0) catch |cause| return cause;
+        #expect(t.skipped == 0) catch |cause| return cause;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

@@ -12,22 +12,22 @@ test "排序、重叠和相接的合并、主选区跟着合并走" {
     const a = testing.allocator();
     const start = [_]Selection{ Selection.cursor(10), Selection{ .anchor = 3, .head = 1 }, Selection{ .anchor = 2, .head = 6 }, Selection.cursor(10) };
     var s = SelectionSet.of(a, start[0..]) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        #expect(s.len() == 2) catch |err| break :finish err;
-        #expect(s.at(0) == Selection{ .anchor = 6, .head = 1 }) catch |err| break :finish err; // 反向的 [1,3) 和 [2,6) 合并：方向跟着排在前面的那个
-        #expect(s.at(1) == Selection.cursor(10)) catch |err| break :finish err;
-        #expect(s.primary == 1) catch |err| break :finish err; // 最后加的光标 10
-        s.add(a, Selection{ .anchor = 12, .head = 9 }) catch |err| break :finish err; // 和光标 10 重叠：合并成反向的 [9,12)，它是主选区
-        #expect(s.len() == 2) catch |err| break :finish err;
-        #expect(s.at(1) == Selection{ .anchor = 12, .head = 9 }) catch |err| break :finish err;
-        #expect(s.primary == 1) catch |err| break :finish err;
-        s.add(a, Selection.cursor(6)) catch |err| break :finish err; // 和 [1,6) 相接：合并
-        #expect(s.len() == 2) catch |err| break :finish err;
-        #expect(s.primary == 0) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(s.len() == 2) catch |err| return err;
+        #expect(s.at(0) == Selection{ .anchor = 6, .head = 1 }) catch |err| return err; // 反向的 [1,3) 和 [2,6) 合并：方向跟着排在前面的那个
+        #expect(s.at(1) == Selection.cursor(10)) catch |err| return err;
+        #expect(s.primary == 1) catch |err| return err; // 最后加的光标 10
+        s.add(a, Selection{ .anchor = 12, .head = 9 }) catch |err| return err; // 和光标 10 重叠：合并成反向的 [9,12)，它是主选区
+        #expect(s.len() == 2) catch |err| return err;
+        #expect(s.at(1) == Selection{ .anchor = 12, .head = 9 }) catch |err| return err;
+        #expect(s.primary == 1) catch |err| return err;
+        s.add(a, Selection.cursor(6)) catch |err| return err; // 和 [1,6) 相接：合并
+        #expect(s.len() == 2) catch |err| return err;
+        #expect(s.primary == 0) catch |err| return err;
     };
+    const result = run_checks();
     s.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "经补丁变换（多光标打字、替换选中的文字）" {
@@ -48,16 +48,16 @@ test "经补丁变换（多光标打字、替换选中的文字）" {
     const two = [_]Selection{ Selection.cursor(2), Selection.cursor(6) };
     var m = SelectionSet.of(a, two[0..]) catch |err| { replaced.deinit(a); r.deinit(a); typed.deinit(a); s.deinit(a); return err; };
     var removed = Patch.init(a, &.{Edit{ .old_start = 2, .old_end = 6, .new_start = 2, .new_end = 2 }}) catch |err| { m.deinit(a); replaced.deinit(a); r.deinit(a); typed.deinit(a); s.deinit(a); return err; };
-    const failed_with: ?anyerror = finish: {
-        m.transform(a, &removed, .right) catch |err| break :finish err;
-        #expect(m.len() == 1) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        m.transform(a, &removed, .right) catch |err| return err;
+        #expect(m.len() == 1) catch |err| return err;
     };
+    const result = run_checks();
     removed.deinit(a);
     m.deinit(a);
     replaced.deinit(a);
     r.deinit(a);
     typed.deinit(a);
     s.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

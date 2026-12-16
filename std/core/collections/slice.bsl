@@ -350,29 +350,29 @@ test "排序：大的、全一样的、已经排好的、倒着的（走到快�
     const a = testing.allocator();
     const n: usize = 5000;
     const xs = mem.alloc(a, u64, n) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var seed: u64 = 12345;
         for (xs) |*x| {
             seed = seed *% 6364136223846793005 +% 1442695040888963407;
             x.* = seed >> 40;
         }
         sort(xs);
-        #expect(is_sorted(xs)) catch |err| break :finish err;
+        #expect(is_sorted(xs)) catch |err| return err;
         fill(xs, 4);
         sort(xs);
-        #expect(is_sorted(xs)) catch |err| break :finish err;
+        #expect(is_sorted(xs)) catch |err| return err;
         for (xs, 0..) |*x, i| x.* = i;
         sort(xs);
-        #expect(is_sorted(xs)) catch |err| break :finish err;
+        #expect(is_sorted(xs)) catch |err| return err;
         reverse(xs);
         sort(xs);
-        #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1) catch |err| break :finish err;
+        #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1) catch |err| return err;
         // 递归的深度上限是 0：直接堆排序
         reverse(xs);
         heap(u64, Natural(u64), xs, .{});
-        #expect(is_sorted(xs)) catch |err| break :finish err;
-        break :finish null;
+        #expect(is_sorted(xs)) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(a, xs);
-    if (failed_with) |failure| return failure;
+    return result;
 }

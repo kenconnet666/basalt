@@ -63,12 +63,14 @@ fn merge(left: []$T, right: []T, out: []T, less: *fn (*const T, *const T) bool) 
             i += 1;
         }
     }
-    while (i < left.len) : ({
+    while (i < left.len) {
+        out[k] = left[i];
         i += 1;
         k += 1;
-    }) out[k] = left[i];
-    while (j < right.len) : ({
+    }
+    while (j < right.len) {
+        out[k] = right[j];
         j += 1;
         k += 1;
-    }) out[k] = right[j];
+    }
 }

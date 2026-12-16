@@ -244,7 +244,7 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
                 bind_capture(b, c, v, body);
             }
         }
-        b.loops.push(b.al(), .{ .label = f.label, .w = all, .is_block = false, .cont = run.inner }).!;
+        b.loops.push(b.al(), .{ .label = f.label, .w = all, .cont = run.inner }).!;
         const inner = branch(b, f.body);
         _ = b.loops.pop();
         b.pop_scope();
@@ -258,28 +258,29 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
 // 查询当值：into list(a) / set(a) / group … into map(a)，或者聚合；没有 into 的是惰性的序列
 pub fn query_value(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     b.runtime_depth += 1;
-    const outcome: *hir.Expr = finish: {
+    const run_query_value: Fn() *hir.Expr = || => {
         switch (q.into) {
             .count, .sum, .min, .max, .first, .last, .any, .all, .avg => {
                 if (q.group_key != null) {
                     rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
-                    break :finish error_expr(b, n.span);
+                    return error_expr(b, n.span);
                 }
-                break :finish query_aggregate(b, n, q);
+                return query_aggregate(b, n, q);
             },
-            .none => break :finish query_gen(b, n, q),
+            .none => return query_gen(b, n, q),
             else => {},
         }
         if (q.group_key != null and q.into != .map) {
             rep(b, "S002", q.into_span, $"'group … by …' collects 'into map(a)'");
-            break :finish error_expr(b, n.span);
+            return error_expr(b, n.span);
         }
         if (q.group_key == null and q.into == .map) {
             rep(b, "S002", q.into_span, $"'into map(a)' collects groups: write 'group e by key into map(a)'");
-            break :finish error_expr(b, n.span);
+            return error_expr(b, n.span);
         }
-        break :finish query_collect(b, n, q);
+        return query_collect(b, n, q);
     };
+    const outcome = run_query_value();
     b.runtime_depth -= 1;
     return outcome;
 }

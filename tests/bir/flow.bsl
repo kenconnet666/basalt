@@ -33,11 +33,7 @@ fn nested(end: u32) u32 {
 
 @inline(.never)
 fn first(n: u32) u32 {
-    const x: u32 = done: {
-        if (n == 0) break :done 100;
-        if (n == 1) break :done 200;
-        break :done n;
-    };
+    const x: u32 = if (n == 0) 100 else if (n == 1) 200 else n;
     return x + 1;
 }
 

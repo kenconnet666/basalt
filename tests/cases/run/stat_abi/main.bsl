@@ -41,14 +41,14 @@ pub fn main() anyerror!void {
         compare(alias) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
     }
     const child = dir.file(a, "sample/child") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect_error(error.not_dir, fs.stat(child)) catch |err| break :finish err;
-        fs.delete(file) catch |err| break :finish err;
-        #expect_error(error.not_found, fs.stat(link)) catch |err| break :finish err;
-        fs.delete(link) catch |err| break :finish err;
+    const run_main: Fn() anyerror!void = || => {
+        #expect_error(error.not_dir, fs.stat(child)) catch |err| return err;
+        fs.delete(file) catch |err| return err;
+        #expect_error(error.not_found, fs.stat(link)) catch |err| return err;
+        fs.delete(link) catch |err| return err;
         io.println("stat abi ok");
-        break :finish null;
     };
+    const result = run_main();
     mem.free(a, child);
     c.free_z(a, alias);
     mem.free(a, link);
@@ -56,5 +56,5 @@ pub fn main() anyerror!void {
     mem.free(a, file);
     c.free_z(a, base);
     dir.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

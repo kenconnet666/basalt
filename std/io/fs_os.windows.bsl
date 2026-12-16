@@ -167,24 +167,24 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     var fd: FindData = undefined;
     const h = FindFirstFileW(w, &fd) orelse { const exit_value: FsError![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { const exit_value: FsError![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
-    const outcome: FsError![]DirEntry = finish: {
-        while (true) {
-            var name: [1040]u8 = undefined;
-            const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
-            if (n > 1) {
-                const s = name[0 .. (n - 1) as usize];
-                if (s != "." and s != "..") {
-                    const copy = mem.dupe(a, u8, s) catch break :finish error.out_of_memory;
-                    out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
-                        mem.free(a, copy);
-                        break :finish error.out_of_memory;
-                    };
-                }
+    while (true) {
+        var name: [1040]u8 = undefined;
+        const n = WideCharToMultiByte(65001, 0, &fd.name, -1, &name, 1040, null, null);
+        if (n > 1) {
+            const s = name[0 .. (n - 1) as usize];
+            if (s != "." and s != "..") {
+                const copy = mem.dupe(a, u8, s) catch { _ = FindClose(h); rollback(); return error.out_of_memory; };
+                out.push(a, .{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 }) catch {
+                    mem.free(a, copy);
+                    _ = FindClose(h);
+                    rollback();
+                    return error.out_of_memory;
+                };
             }
-            if (FindNextFileW(h, &fd) == 0) break;
         }
-        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
-    };
+        if (FindNextFileW(h, &fd) == 0) break;
+    }
+    const outcome: FsError![]DirEntry = out.to_owned_slice(a) catch { _ = FindClose(h); rollback(); return error.out_of_memory; };
     _ = FindClose(h);
     if (outcome) |_| {} else |_| { rollback(); }
     return outcome;

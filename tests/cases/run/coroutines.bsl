@@ -120,25 +120,25 @@ pub fn main() anyerror!void {
     // 两个协程交替跑浮点：各自的值不串
     var f1 = co.spawn(.{}, float_worker, .{0.5 as f64}) catch |err| { big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
     var f2 = co.spawn(.{}, float_worker, .{1.5 as f64}) catch |err| { f1.deinit(); big.deinit(); r.deinit(); o.deinit(); b.deinit(); a.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
+    const run_main: Fn() anyerror!void = || => {
         f1.resume();
         f2.resume();
         f1.resume();
         f2.resume();
-        const first_float = f1.result() catch |err| break :finish err;
-        const second_float = f2.result() catch |err| break :finish err;
+        const first_float = f1.result() catch |err| return err;
+        const second_float = f2.result() catch |err| return err;
         io.print($"unstarted: {hits != 0} | floats: {first_float} {second_float}\n");
 
         // 很多个（栈按页要、用完就还）
         var total: u32 = 0;
         for (0..100000) |_| {
-            var c = co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total}) catch |err| break :finish err;
+            var c = co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total}) catch |err| return err;
             c.resume();
             c.deinit();
         }
         io.print($"many: {total}\n");
-        break :finish null;
     };
+    const result_value = run_main();
     f2.deinit();
     f1.deinit();
     big.deinit();
@@ -146,5 +146,5 @@ pub fn main() anyerror!void {
     o.deinit();
     b.deinit();
     a.deinit();
-    if (failed_with) |failure| return failure;
+    return result_value;
 }

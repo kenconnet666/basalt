@@ -73,29 +73,25 @@ fn verify() anyerror!void {
     pcs[1] = address;
     pcs[2] = address;
     io.redirect_output(sink, null);
-    const failed_with: ?anyerror = finish: {
-        var path: [3073]u8 = undefined;
-        mem.set(path[0..3072], 'x');
-        path[3072] = 0;
-        bs_panic_header("bad", &path as [*]u8 as [*:0]u8, -2147483648);
-        const prefix = "panic: bad\n    at ";
-        if (!bytes[0..used].starts_with(prefix) or bytes[prefix.len .. prefix.len + 3072] != path[0..3072] or bytes[prefix.len + 3072 .. used] != ":-2147483648\n") break :finish error.long_path;
-        used = 0;
-        bs_crash_header("failure", "示例");
-        bs_crash_header("again", null);
-        bs_print_frames(&pcs, 0, false);
-        const expected = "crash: failure\n    in test \"示例\"\ncrash: again\nstack trace:\n";
-        if (used != expected.len or !bytes[0..used].starts_with(expected)) break :finish error.header;
-        used = 0;
-        bs_print_frames(&pcs, 3, false);
-        if (!queried or !bytes[0..used].starts_with("stack trace:\n  #0 ") or !bytes[0..used].ends_with("  … the same frame 2 more times\n")) break :finish error.repeated;
-        used = 0;
-        bs_print_frames(&pcs, 3, true);
-        if (!bytes[0..used].contains("  #2 ") or bytes[0..used].contains("the same frame")) break :finish error.panic_frames;
-        break :finish null;
-    };
+    var path: [3073]u8 = undefined;
+    mem.set(path[0..3072], 'x');
+    path[3072] = 0;
+    bs_panic_header("bad", &path as [*]u8 as [*:0]u8, -2147483648);
+    const prefix = "panic: bad\n    at ";
+    if (!bytes[0..used].starts_with(prefix) or bytes[prefix.len .. prefix.len + 3072] != path[0..3072] or bytes[prefix.len + 3072 .. used] != ":-2147483648\n") { io.redirect_output(null, null); return error.long_path; };
+    used = 0;
+    bs_crash_header("failure", "示例");
+    bs_crash_header("again", null);
+    bs_print_frames(&pcs, 0, false);
+    const expected = "crash: failure\n    in test \"示例\"\ncrash: again\nstack trace:\n";
+    if (used != expected.len or !bytes[0..used].starts_with(expected)) { io.redirect_output(null, null); return error.header; };
+    used = 0;
+    bs_print_frames(&pcs, 3, false);
+    if (!queried or !bytes[0..used].starts_with("stack trace:\n  #0 ") or !bytes[0..used].ends_with("  … the same frame 2 more times\n")) { io.redirect_output(null, null); return error.repeated; };
+    used = 0;
+    bs_print_frames(&pcs, 3, true);
+    if (!bytes[0..used].contains("  #2 ") or bytes[0..used].contains("the same frame")) { io.redirect_output(null, null); return error.panic_frames; };
     io.redirect_output(null, null);
-    if (failed_with) |failure_value| return failure_value;
 }
 
 pub fn main() anyerror!void {

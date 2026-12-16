@@ -283,13 +283,11 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
         for (names[0..copied]) |n| mem.free(a, n.name);
         mem.free(a, names);
     };
-    const outcome: Error!Regex = finish: {
-        for (b.parser.names.items, 0..) |n, i| {
-            names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| break :finish err, .index = n.index };
-            copied += 1;
-        }
-        break :finish from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
-    };
+    for (b.parser.names.items, 0..) |n, i| {
+        names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; }, .index = n.index };
+        copied += 1;
+    }
+    const outcome: Error!Regex = from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
     if (outcome) |_| {} else |_| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); }
     b.deinit();
     return outcome;

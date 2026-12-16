@@ -254,13 +254,11 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Se
     for (&got) |*g| g.* = null;
     var back = io.BytesReader.init(out);
     var r = framing.Reader{ .r = back.reader() };
-    const outcome: anyerror![8]?Seen = finish: {
-        while (r.next(a, .content_length) catch |err| break :finish err) |body| {
-            const s = json.parse(Seen, al, body, .{}) catch |err| break :finish err;
-            got[s.id as usize] = s;
-        }
-        break :finish got;
-    };
+    while (r.next(a, .content_length) catch |err| { r.deinit(a); return err; }) |body| {
+        const s = json.parse(Seen, al, body, .{}) catch |err| { r.deinit(a); return err; };
+        got[s.id as usize] = s;
+    }
+    const outcome: anyerror![8]?Seen = got;
     r.deinit(a);
     return outcome;
 }
@@ -284,22 +282,22 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
     #expect(echo.notes == 3) catch |err| { out.deinit(a); return err; }; // initialized、didOpen、didChange
 
     var arena = mem.Arena.init(a);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
-        const got = replies(al, a, out.items) catch |err| break :finish err;
-        const init = json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options) catch |err| break :finish err;
-        #expect(init.capabilities.position_encoding.? == "utf-8") catch |err| break :finish err;
-        #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental) catch |err| break :finish err;
-        #expect(init.capabilities.hover_provider.?.boolean) catch |err| break :finish err;
-        #expect((json.parse([]const u8, al, got[2].?.result.?.text, .{}) catch |err| break :finish err) == "hello\nworld") catch |err| break :finish err; // é 是 2 个字节：UTF-8 的列 1～3
-        #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null) catch |err| break :finish err; // shutdown 回 null
-        #expect(got[4].?.error_.?.code == jsonrpc.invalid_request) catch |err| break :finish err;
-        #expect(got[5] == null) catch |err| break :finish err; // exit 以后不再读
-        break :finish null;
+        const got = replies(al, a, out.items) catch |err| return err;
+        const init = json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options) catch |err| return err;
+        #expect(init.capabilities.position_encoding.? == "utf-8") catch |err| return err;
+        #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental) catch |err| return err;
+        #expect(init.capabilities.hover_provider.?.boolean) catch |err| return err;
+        #expect((json.parse([]const u8, al, got[2].?.result.?.text, .{}) catch |err| return err) == "hello\nworld") catch |err| return err; // é 是 2 个字节：UTF-8 的列 1～3
+        #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null) catch |err| return err; // shutdown 回 null
+        #expect(got[4].?.error_.?.code == jsonrpc.invalid_request) catch |err| return err;
+        #expect(got[5] == null) catch |err| return err; // exit 以后不再读
     };
+    const result_value = run_checks();
     arena.deinit();
     out.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result_value;
 }
 
 test "生命周期：initialize 以前的请求回 server_not_initialized、通知丢掉；没 shutdown 就 exit 是退出码 1" {
@@ -314,12 +312,12 @@ test "生命周期：initialize 以前的请求回 server_not_initialized、通�
     #expect(code == 1) catch |err| { out.deinit(a); return err; };
     #expect(echo.notes == 0) catch |err| { out.deinit(a); return err; };
     var arena = mem.Arena.init(a);
-    const failed_with: ?anyerror = finish: {
-        const got = replies(arena.allocator(), a, out.items) catch |err| break :finish err;
-        #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        const got = replies(arena.allocator(), a, out.items) catch |err| return err;
+        #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
     out.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

@@ -101,23 +101,23 @@ import std.core.testing;
 
 test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放掉时一起没了（测试分配器查泄漏）" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var xs = arena.list(u32);
-        for (0..100) |i| (xs.push(i as u32) catch |err| break :finish err);
+        for (0..100) |i| (xs.push(i as u32) catch |err| return err);
         const more = [_]u32{ 7, 8 };
-        xs.append_slice(&more) catch |err| break :finish err;
-        #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().? == 8) catch |err| break :finish err;
+        xs.append_slice(&more) catch |err| return err;
+        #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().? == 8) catch |err| return err;
         var m = arena.map([]const u8, u32);
-        m.put("a", 1) catch |err| break :finish err;
-        m.put("b", 2) catch |err| break :finish err;
-        m.put("a", 3) catch |err| break :finish err;
-        #expect(m.len() == 2 and m.get("a").? == 3 and m.contains("b") and m.remove("b").? == 2) catch |err| break :finish err;
+        m.put("a", 1) catch |err| return err;
+        m.put("b", 2) catch |err| return err;
+        m.put("a", 3) catch |err| return err;
+        #expect(m.len() == 2 and m.get("a").? == 3 and m.contains("b") and m.remove("b").? == 2) catch |err| return err;
         var total: u32 = 0;
         var it = m.iter();
         while (it.next()) |e| total += e.value;
-        #expect(total == 3) catch |err| break :finish err;
-        break :finish null;
+        #expect(total == 3) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

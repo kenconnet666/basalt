@@ -81,6 +81,10 @@ const Builder = struct {
         };
     }
 
+    fn emit_address(self: *Builder, x: *hir.Expr, span: Span, loc: ir.Address) Id {
+        return self.f.put(self.bb, x.ty, span, .{ .address = loc });
+    }
+
     fn address(self: *Builder, x: *hir.Expr) anyerror!Id {
         if (!ir.passable(x.ty)) return error.place;
         var p = x;
@@ -97,37 +101,36 @@ const Builder = struct {
             fields[depth] = part.data.field.index;
             part = part.data.field.base;
         }
-        const loc: ir.Address = switch (p.data) {
-            .local => |l| blk: {
+        switch (p.data) {
+            .local => |l| {
                 if (!l.needs_storage) return error.place;
                 const storage = (self.find(l) catch |cause| return cause).id;
                 if (storage == unbound) return error.undefined_local;
-                break :blk .{ .base = .{ .slot = storage }, .fields };
+                return self.emit_address(x, p.span, .{ .base = .{ .slot = storage }, .fields });
             },
-            .opt_value => |o| .{ .base = .{ .optional = self.address(o.opt) catch |cause| return cause }, .checked = o.checked, .fields },
-            .payload => |pl| blk: {
+            .opt_value => |o| return self.emit_address(x, p.span, .{ .base = .{ .optional = self.address(o.opt) catch |cause| return cause }, .checked = o.checked, .fields }),
+            .payload => |pl| {
                 if (hir.is_volatile(pl.base)) return error.volatile_payload;
                 const parent = self.address(pl.base) catch |cause| return cause;
-                break :blk .{ .base = .{ .variant = .{ .parent, .index = pl.variant } }, .checked = pl.checked, .fields };
+                return self.emit_address(x, p.span, .{ .base = .{ .variant = .{ .parent, .index = pl.variant } }, .checked = pl.checked, .fields });
             },
-            .global => |g| blk: {
+            .global => |g| {
                 if (g.shared or g.ty == null or g.ty.?.is_untyped()) return error.global;
-                break :blk .{ .base = .{ .global = g }, .fields };
+                return self.emit_address(x, p.span, .{ .base = .{ .global = g }, .fields });
             },
-            .deref => |base| .{ .base = .{ .value = self.expr(base) catch |cause| return cause }, .fields },
-            .index => |ix| blk: {
+            .deref => |base| return self.emit_address(x, p.span, .{ .base = .{ .value = self.expr(base) catch |cause| return cause }, .fields }),
+            .index => |ix| {
                 if (!ir.is_usize(ix.index.ty)) return error.index;
                 if (ix.base.ty.data == .array) {
                     const array = self.address(ix.base) catch |cause| return cause;
-                    break :blk .{ .base = .{ .array = array }, .index = self.expr(ix.index) catch |cause| return cause, .checked = ix.checked, .fields };
+                    return self.emit_address(x, p.span, .{ .base = .{ .array = array }, .index = self.expr(ix.index) catch |cause| return cause, .checked = ix.checked, .fields });
                 }
                 if (ir.element(ix.base.ty) == null) return error.index;
                 const base = self.expr(ix.base) catch |cause| return cause;
-                break :blk .{ .base = .{ .value = base }, .index = self.expr(ix.index) catch |cause| return cause, .checked = ix.checked, .fields };
+                return self.emit_address(x, p.span, .{ .base = .{ .value = base }, .index = self.expr(ix.index) catch |cause| return cause, .checked = ix.checked, .fields });
             },
             else => return error.place,
-        };
-        return self.f.put(self.bb, x.ty, p.span, .{ .address = loc });
+        }
     }
 
     fn write(self: *Builder, address_id: Id, value: Id, span: Span) void {
@@ -144,29 +147,34 @@ const Builder = struct {
             self.locals.items = self.locals.items[0..count];
             self.restore(saved);
         };
-        const outcome: anyerror!?Id = finish_value: {
-            self.block(se.body) catch |cause| break :finish_value cause;
-            if (!self.open()) break :finish_value null;
-            for (saved, 0..) |id, i| if (self.locals.items[i].id != id) break :finish_value error.expression_assignment;
-            break :finish_value self.expr(se.value orelse break :finish_value error.empty_expression) catch |cause| break :finish_value cause;
+        const run_sequence: Fn() anyerror!?Id = || => {
+            self.block(se.body) catch |cause| return cause;
+            if (!self.open()) return null;
+            for (saved, 0..) |id, i| if (self.locals.items[i].id != id) return error.expression_assignment;
+            return self.expr(se.value orelse return error.empty_expression) catch |cause| return cause;
         };
+        const outcome = run_sequence();
         release();
         self.f.scope = scope;
         return outcome;
     }
 
+    fn emit_op(self: *Builder, x: *hir.Expr, op: ir.Op) Id {
+        return self.f.put(self.bb, x.ty, x.span, op);
+    }
+
     fn expr(self: *Builder, x: *hir.Expr) anyerror!Id {
         if (!ir.result(x.ty)) return error.type;
-        const op: ir.Op = switch (x.data) {
-            .local => |l| blk: {
-                if (l.needs_storage) break :blk .{ .load = self.address(x) catch |cause| return cause };
+        switch (x.data) {
+            .local => |l| {
+                if (l.needs_storage) return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause });
                 const id = (self.find(l) catch |cause| return cause).id;
                 if (id == unbound) return error.undefined_local;
                 return id;
             },
-            .enum_name => |src| if (ir.enumeration(src.ty)) .{ .enum_name = self.expr(src) catch |cause| return cause } else return error.enum_name,
+            .enum_name => |src| return self.emit_op(x, if (ir.enumeration(src.ty)) .{ .enum_name = self.expr(src) catch |cause| return cause } else return error.enum_name),
             .stmt_expr => |se| return (self.sequence(se) catch |cause| return cause) orelse return error.terminating_expression,
-            .global => |g| blk: {
+            .global => |g| {
                 // 常量在使用处落地，不能把导入模块的初始化行当成当前指令的位置。
                 if (g.literal(x.ty)) |init| {
                     const literal: ir.Op = switch (init.data) {
@@ -175,128 +183,124 @@ const Builder = struct {
                         .bool_ => |b| .{ .bool_ = b },
                         else => return error.global,
                     };
-                    break :blk literal;
+                    return self.emit_op(x, literal);
                 }
-                break :blk .{ .load = self.address(x) catch |cause| return cause };
+                return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause });
             },
-            .addr_of => |src| .{ .ref = self.address(src) catch |cause| return cause },
-            .str => |s| .{ .bytes = s },
-            .deref, .index => .{ .load = self.address(x) catch |cause| return cause },
-            .array_init => |items| .{ .array = self.arguments(items) catch |cause| return cause },
-            .struct_init => |fields| .{ .record = self.arguments(fields) catch |cause| return cause },
-            .field => |field| blk: {
+            .addr_of => |src| return self.emit_op(x, .{ .ref = self.address(src) catch |cause| return cause }),
+            .str => |s| return self.emit_op(x, .{ .bytes = s }),
+            .deref, .index => return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause }),
+            .array_init => |items| return self.emit_op(x, .{ .array = self.arguments(items) catch |cause| return cause }),
+            .struct_init => |fields| return self.emit_op(x, .{ .record = self.arguments(fields) catch |cause| return cause }),
+            .field => |field| {
                 // 对内存中的结构只读所选字段，保留 volatile 和非自然对齐。其余来源（参数、调用、联合载荷）直接取 SSA 字段。
-                if (stored(field.base)) break :blk .{ .load = self.address(x) catch |cause| return cause };
+                if (stored(field.base)) return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause });
                 if (field.base.ty.data != .struct_ or field.base.ty.data.struct_.backing != null) return error.field;
-                break :blk .{ .field = .{ .base = self.expr(field.base) catch |cause| return cause, .index = field.index } };
+                return self.emit_op(x, .{ .field = .{ .base = self.expr(field.base) catch |cause| return cause, .index = field.index } });
             },
-            .union_init => |u| .{ .variant = .{ .index = u.variant, .value = if (u.payload) |p| (self.expr(p) catch |cause| return cause) else null } },
-            .tag_of => |base| if (hir.is_volatile(base)) return error.volatile_tag else .{ .tag = self.expr(base) catch |cause| return cause },
-            .payload => |p| blk: {
+            .union_init => |u| return self.emit_op(x, .{ .variant = .{ .index = u.variant, .value = if (u.payload) |p| (self.expr(p) catch |cause| return cause) else null } }),
+            .tag_of => |base| return self.emit_op(x, if (hir.is_volatile(base)) return error.volatile_tag else .{ .tag = self.expr(base) catch |cause| return cause }),
+            .payload => |p| {
                 if (hir.is_volatile(p.base)) return error.volatile_payload;
-                break :blk .{ .project = .{ .base = self.expr(p.base) catch |cause| return cause, .index = p.variant, .checked = p.checked } };
+                return self.emit_op(x, .{ .project = .{ .base = self.expr(p.base) catch |cause| return cause, .index = p.variant, .checked = p.checked } });
             },
-            .len => |src| if (src.ty.data == .slice) .{ .len = self.expr(src) catch |cause| return cause } else return error.length,
-            .slice => |s| blk: {
-                const base = if (s.base.ty.data == .array) blk_view: {
-                    const addr = self.address(s.base) catch |cause| return cause;
-                    break :blk_view self.f.put(self.bb, x.ty, s.base.span, .{ .array_view = addr });
-                } else if (ir.element(s.base.ty) != null) self.expr(s.base) catch |cause| return cause else return error.slice;
+            .len => |src| return self.emit_op(x, if (src.ty.data == .slice) .{ .len = self.expr(src) catch |cause| return cause } else return error.length),
+            .slice => |s| {
+                const base = if (s.base.ty.data == .array) self.f.put(self.bb, x.ty, s.base.span, .{ .array_view = self.address(s.base) catch |cause| return cause }) else if (ir.element(s.base.ty) != null) self.expr(s.base) catch |cause| return cause else return error.slice;
                 const lo = self.expr(s.lo) catch |cause| return cause;
-                break :blk .{ .slice = .{ .base, .lo, .hi = if (s.hi) |h| (self.expr(h) catch |cause| return cause) else null } };
+                return self.emit_op(x, .{ .slice = .{ .base, .lo, .hi = if (s.hi) |h| (self.expr(h) catch |cause| return cause) else null } });
             },
             .cast => |c| switch (c.kind) {
-                .int_to_float => .{ .int_to_float = self.expr(c.value) catch |cause| return cause },
-                .float_to_int => .{ .float_to_int_sat = self.expr(c.value) catch |cause| return cause },
-                .float_resize => .{ .float_resize = self.expr(c.value) catch |cause| return cause },
-                .bool_to_int => .{ .bool_to_int = self.expr(c.value) catch |cause| return cause },
-                .int_to_enum => if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast,
-                .int_resize => if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast,
-                .array_ptr_to_slice => .{ .array_view = self.expr(c.value) catch |cause| return cause },
-                .slice_ptr => .{ .ptr = self.expr(c.value) catch |cause| return cause },
-                .slice_to_const => blk: {
+                .int_to_float => return self.emit_op(x, .{ .int_to_float = self.expr(c.value) catch |cause| return cause }),
+                .float_to_int => return self.emit_op(x, .{ .float_to_int_sat = self.expr(c.value) catch |cause| return cause }),
+                .float_resize => return self.emit_op(x, .{ .float_resize = self.expr(c.value) catch |cause| return cause }),
+                .bool_to_int => return self.emit_op(x, .{ .bool_to_int = self.expr(c.value) catch |cause| return cause }),
+                .int_to_enum => return self.emit_op(x, if (ir.enumeration(x.ty) and ir.integer(c.value.ty)) .{ .enum_cast = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast),
+                .int_resize => return self.emit_op(x, if (ir.integer(x.ty) and (ir.integer(c.value.ty) or ir.enumeration(c.value.ty))) .{ .resize = .{ .value = self.expr(c.value) catch |cause| return cause, .checked = c.checked } } else return error.cast),
+                .array_ptr_to_slice => return self.emit_op(x, .{ .array_view = self.expr(c.value) catch |cause| return cause }),
+                .slice_ptr => return self.emit_op(x, .{ .ptr = self.expr(c.value) catch |cause| return cause }),
+                .slice_to_const => {
                     const id = self.expr(c.value) catch |cause| return cause;
-                    if (x.ty.data == .slice and x.ty.data.slice.zero_end and c.value.ty.data == .slice and !c.value.ty.data.slice.zero_end) break :blk .{ .assume_zero_end = id };
-                    break :blk .{ .freeze = id };
+                    if (x.ty.data == .slice and x.ty.data.slice.zero_end and c.value.ty.data == .slice and !c.value.ty.data.slice.zero_end) return self.emit_op(x, .{ .assume_zero_end = id });
+                    return self.emit_op(x, .{ .freeze = id });
                 },
-                .error_set => .{ .widen_error = self.expr(c.value) catch |cause| return cause },
+                .error_set => return self.emit_op(x, .{ .widen_error = self.expr(c.value) catch |cause| return cause }),
                 else => return error.cast,
             },
-            .opt_none => .none,
-            .opt_wrap => |src| .{ .some = self.expr(src) catch |cause| return cause },
-            .opt_has => |src| blk: {
-                if (src.ty.data.optional.data != .pointer and stored(src)) break :blk .{ .has_at = self.address(src) catch |cause| return cause };
-                break :blk .{ .has = self.expr(src) catch |cause| return cause };
+            .opt_none => return self.emit_op(x, .none),
+            .opt_wrap => |src| return self.emit_op(x, .{ .some = self.expr(src) catch |cause| return cause }),
+            .opt_has => |src| {
+                if (src.ty.data.optional.data != .pointer and stored(src)) return self.emit_op(x, .{ .has_at = self.address(src) catch |cause| return cause });
+                return self.emit_op(x, .{ .has = self.expr(src) catch |cause| return cause });
             },
-            .opt_value => |o| blk: {
-                if (stored(x)) break :blk .{ .load = self.address(x) catch |cause| return cause };
-                break :blk .{ .unwrap = .{ .value = self.expr(o.opt) catch |cause| return cause, .checked = o.checked } };
+            .opt_value => |o| {
+                if (stored(x)) return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause });
+                return self.emit_op(x, .{ .unwrap = .{ .value = self.expr(o.opt) catch |cause| return cause, .checked = o.checked } });
             },
-            .undef => if (x.ty.data == .void_) .unit else return error.undefined_value,
-            .error_name => |src| .{ .error_text = self.expr(src) catch |cause| return cause },
-            .error_const => |name| .{ .error_name = name },
-            .err_wrap_ok => |src| .{ .success = if (src) |item| (self.expr(item) catch |cause| return cause) else null },
-            .err_wrap_err => |src| .{ .failure = self.expr(src) catch |cause| return cause },
-            .err_is_err => |src| .{ .is_error = self.expr(src) catch |cause| return cause },
-            .err_code => |src| .{ .error_code = self.expr(src) catch |cause| return cause },
-            .err_value => |src| .{ .payload = self.expr(src) catch |cause| return cause },
-            .int => |n| .{ .int = n },
-            .float => |v| .{ .float_bits = float_bits(v, x.ty.data.float) },
-            .float_bits => |bits| .{ .float_bits = bits },
-            .size_of => |s| .{ .layout = s },
-            .bool_ => |b| .{ .bool_ = b },
+            .undef => return self.emit_op(x, if (x.ty.data == .void_) .unit else return error.undefined_value),
+            .error_name => |src| return self.emit_op(x, .{ .error_text = self.expr(src) catch |cause| return cause }),
+            .error_const => |name| return self.emit_op(x, .{ .error_name = name }),
+            .err_wrap_ok => |src| return self.emit_op(x, .{ .success = if (src) |item| (self.expr(item) catch |cause| return cause) else null }),
+            .err_wrap_err => |src| return self.emit_op(x, .{ .failure = self.expr(src) catch |cause| return cause }),
+            .err_is_err => |src| return self.emit_op(x, .{ .is_error = self.expr(src) catch |cause| return cause }),
+            .err_code => |src| return self.emit_op(x, .{ .error_code = self.expr(src) catch |cause| return cause }),
+            .err_value => |src| return self.emit_op(x, .{ .payload = self.expr(src) catch |cause| return cause }),
+            .int => |n| return self.emit_op(x, .{ .int = n }),
+            .float => |v| return self.emit_op(x, .{ .float_bits = float_bits(v, x.ty.data.float) }),
+            .float_bits => |bits| return self.emit_op(x, .{ .float_bits = bits }),
+            .size_of => |s| return self.emit_op(x, .{ .layout = s }),
+            .bool_ => |b| return self.emit_op(x, .{ .bool_ = b }),
             .logical => |l| return self.choose(x, l.lhs, if (l.is_and) l.rhs else null, if (l.is_and) null else l.rhs),
             .if_expr => |c| return self.choose(x, c.cond, c.then, c.otherwise),
-            .unary => |u| blk: {
+            .unary => |u| {
                 if (!ir.arithmetic(x.ty)) return error.unary;
-                break :blk .{ .unary = .{ .op = u.op, .operand = self.expr(u.operand) catch |cause| return cause } };
+                return self.emit_op(x, .{ .unary = .{ .op = u.op, .operand = self.expr(u.operand) catch |cause| return cause } });
             },
-            .make_iface => |m| .{ .iface = .{ .context = self.expr(m.ptr) catch |cause| return cause, .table = m.table, .slots = m.slots } },
-            .make_closure => |m| .{ .closure = .{ .func = m.func, .context = if (m.ctx) |ctx| self.expr(ctx) catch |cause| return cause else null } },
-            .iface_call => |c| blk: {
+            .make_iface => |m| return self.emit_op(x, .{ .iface = .{ .context = self.expr(m.ptr) catch |cause| return cause, .table = m.table, .slots = m.slots } }),
+            .make_closure => |m| return self.emit_op(x, .{ .closure = .{ .func = m.func, .context = if (m.ctx) |ctx| self.expr(ctx) catch |cause| return cause else null } }),
+            .iface_call => |c| {
                 if (!ir.callable(c.sig)) return error.call;
                 const receiver = self.expr(c.iface) catch |cause| return cause;
                 const target = ir.Target{ .method = .{ .receiver, .slot = c.slot } };
-                break :blk .{ .call = .{ .target, .sig = c.sig, .args = self.arguments(c.args) catch |cause| return cause } };
+                return self.emit_op(x, .{ .call = .{ .target, .sig = c.sig, .args = self.arguments(c.args) catch |cause| return cause } });
             },
-            .fn_ref => |f| blk: {
+            .fn_ref => |f| {
                 if (f.variadic or ir.callback(x.ty) == null or ir.callback(x.ty).? != f.ty.?) return error.callback;
-                break :blk .{ .fn_ref = f };
+                return self.emit_op(x, .{ .fn_ref = f });
             },
-            .call => |c| blk: {
+            .call => |c| {
                 const sig = c.callee.ty.?;
                 if (c.tail or c.callee.variadic or !ir.callable(sig)) return error.call;
-                break :blk .{ .call = .{ .target = .{ .direct = c.callee }, .sig, .args = self.arguments(c.args) catch |cause| return cause } };
+                return self.emit_op(x, .{ .call = .{ .target = .{ .direct = c.callee }, .sig, .args = self.arguments(c.args) catch |cause| return cause } });
             },
-            .call_value => |c| blk: {
+            .call_value => |c| {
                 if (c.tail or !ir.callable(c.lowered)) return error.callback;
                 const id = self.expr(c.callee) catch |cause| return cause;
                 const target: ir.Target = if (c.closure) .{ .closure = id } else .{ .indirect = id };
-                break :blk .{ .call = .{ .target, .sig = c.lowered, .args = self.arguments(c.args) catch |cause| return cause } };
+                return self.emit_op(x, .{ .call = .{ .target, .sig = c.lowered, .args = self.arguments(c.args) catch |cause| return cause } });
             },
-            .binary => |b| blk: {
+            .binary => |b| {
                 if (!ir.arithmetic(x.ty)) return error.operation;
                 const lhs = self.expr(b.lhs) catch |cause| return cause;
-                break :blk .{ .binary = .{ .op = b.op, .lhs, .rhs = self.expr(b.rhs) catch |cause| return cause } };
+                return self.emit_op(x, .{ .binary = .{ .op = b.op, .lhs, .rhs = self.expr(b.rhs) catch |cause| return cause } });
             },
-            .compare => |c| blk: {
+            .compare => |c| {
                 if (!ir.comparable(c.lhs.ty, c.op) or c.lhs.ty != c.rhs.ty) return error.comparison;
-                break :blk .{ .cmp = .{ .op = c.op, .lhs = self.expr(c.lhs) catch |cause| return cause, .rhs = self.expr(c.rhs) catch |cause| return cause } };
+                return self.emit_op(x, .{ .cmp = .{ .op = c.op, .lhs = self.expr(c.lhs) catch |cause| return cause, .rhs = self.expr(c.rhs) catch |cause| return cause } });
             },
-            .intrinsic => |i| blk: {
+            .intrinsic => |i| {
                 if (i.op == .bit_cast and i.args.len == 1 and ir.bit_castable(i.args[0].ty, x.ty)) {
-                    break :blk .{ .bit_cast = self.expr(i.args[0]) catch |cause| return cause };
+                    return self.emit_op(x, .{ .bit_cast = self.expr(i.args[0]) catch |cause| return cause });
                 }
                 if (i.op == .expect and i.args.len == 2 and i.args[1].data == .bool_) {
-                    break :blk .{ .expect = .{ .cond = self.expr(i.args[0]) catch |cause| return cause, .likely = i.args[1].data.bool_ } };
+                    return self.emit_op(x, .{ .expect = .{ .cond = self.expr(i.args[0]) catch |cause| return cause, .likely = i.args[1].data.bool_ } });
                 }
                 const op = hir.checked_op(i.op) orelse return error.intrinsic;
                 const lhs = self.expr(i.args[0]) catch |cause| return cause;
-                break :blk .{ .binary = .{ .op, .lhs, .rhs = self.expr(i.args[1]) catch |cause| return cause, .checked = true } };
+                return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = self.expr(i.args[1]) catch |cause| return cause, .checked = true } });
             },
             else => return error.expression,
-        };
-        return self.f.put(self.bb, x.ty, x.span, op);
+        }
     }
 
     fn bind(self: *Builder, b: *Binding, id: Id, initial: bool, span: Span) void {
@@ -347,15 +351,15 @@ const Builder = struct {
         const count = self.locals.items.len;
         const scope = self.f.scope;
         const start = self.cleanups.items.len;
-        const failed_with: ?anyerror = finish_value: {
-            self.stmt(s) catch |cause| break :finish_value cause;
-            if (self.open()) (self.cleanup(start) catch |cause| break :finish_value cause);
-            break :finish_value null;
+        const run_scoped: Fn() anyerror!void = || => {
+            self.stmt(s) catch |cause| return cause;
+            if (self.open()) (self.cleanup(start) catch |cause| return cause);
         };
+        const result = run_scoped();
         self.cleanups.items = self.cleanups.items[0..start];
         self.locals.items = self.locals.items[0..count];
         self.f.scope = scope;
-        if (failed_with) |failure_value| return failure_value;
+        return result;
     }
 
     // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。
@@ -375,29 +379,25 @@ const Builder = struct {
         }
         const join = self.f.block();
         var changed: List(usize) = .{};
-        const failed_with: ?anyerror = finish_value: {
-            for (self.locals.items, 0..) |*b, i| {
-                for (exits[1..]) |other| {
-                    if (b.id == other.values[i]) continue;
-                    if (b.id == unbound or other.values[i] == unbound) break :finish_value error.undefined_local;
-                    changed.push(self.f.a, i).!;
-                    b.id = self.f.put(join, b.local.ty, span, .param);
-                    break;
-                }
+        for (self.locals.items, 0..) |*b, i| {
+            for (exits[1..]) |other| {
+                if (b.id == other.values[i]) continue;
+                if (b.id == unbound or other.values[i] == unbound) { changed.deinit(self.f.a); return error.undefined_local; };
+                changed.push(self.f.a, i).!;
+                b.id = self.f.put(join, b.local.ty, span, .param);
+                break;
             }
-            for (exits) |exit| {
-                const args = mem.alloc(self.f.a, Id, changed.items.len).!;
-                for (changed.items, 0..) |i, j| {
-                    if (exit.values[i] == unbound) break :finish_value error.undefined_local;
-                    args[j] = exit.values[i];
-                }
-                self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
+        }
+        for (exits) |exit| {
+            const args = mem.alloc(self.f.a, Id, changed.items.len).!;
+            for (changed.items, 0..) |i, j| {
+                if (exit.values[i] == unbound) { changed.deinit(self.f.a); return error.undefined_local; };
+                args[j] = exit.values[i];
             }
-            self.bb = join;
-            break :finish_value null;
-        };
+            self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
+        }
+        self.bb = join;
         changed.deinit(self.f.a);
-        if (failed_with) |failure_value| return failure_value;
     }
 
     fn branch(self: *Builder, x: hir.If, span: Span) anyerror!void {
@@ -412,14 +412,10 @@ const Builder = struct {
         const no = self.f.block();
         self.f.finish(self.bb, x.cond.span, .{ .branch = .{ .cond, .yes = .{ .target = yes }, .no = .{ .target = no } } });
         var exits: List(Exit) = .{};
-        const failed_with: ?anyerror = finish_value: {
-            self.path(yes, x.then, before, &exits) catch |cause| break :finish_value cause;
-            self.path(no, x.otherwise, before, &exits) catch |cause| break :finish_value cause;
-            self.merge(exits.items, span) catch |cause| break :finish_value cause;
-            break :finish_value null;
-        };
+        self.path(yes, x.then, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
+        self.path(no, x.otherwise, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
+        self.merge(exits.items, span) catch |cause| { exits.deinit(self.f.a); return cause; };
         exits.deinit(self.f.a);
-        if (failed_with) |failure_value| return failure_value;
     }
 
     fn dispatch(self: *Builder, sw: hir.Switch, span: Span) anyerror!void {
@@ -433,19 +429,15 @@ const Builder = struct {
         const otherwise = self.f.block();
         self.f.finish(self.bb, span, .{ .switch_ = .{ .subject, .cases, .otherwise, .otherwise_hint = sw.otherwise_hint } });
         var exits: List(Exit) = .{};
-        const failed_with: ?anyerror = finish_value: {
-            for (sw.cases, 0..) |cs, i| (self.path(cases[i].target, cs.body, before, &exits) catch |cause| break :finish_value cause);
-            if (sw.otherwise) |s| {
-                self.path(otherwise, s, before, &exits) catch |cause| break :finish_value cause;
-            } else {
-                self.bb = otherwise;
-                self.f.finish(otherwise, span, .missing_case);
-            }
-            self.merge(exits.items, span) catch |cause| break :finish_value cause;
-            break :finish_value null;
-        };
+        for (sw.cases, 0..) |cs, i| (self.path(cases[i].target, cs.body, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; });
+        if (sw.otherwise) |s| {
+            self.path(otherwise, s, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
+        } else {
+            self.bb = otherwise;
+            self.f.finish(otherwise, span, .missing_case);
+        }
+        self.merge(exits.items, span) catch |cause| { exits.deinit(self.f.a); return cause; };
         exits.deinit(self.f.a);
-        if (failed_with) |failure_value| return failure_value;
     }
 
     // 一个跳转的目标可能有多个前驱，等所有路径都走过后再由 merge 写出边和块参数。
@@ -471,7 +463,7 @@ const Builder = struct {
         const body = w.body orelse return error.loop;
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len }).!;
-        // 带标签的块，以及字符串和带守卫的 switch，只有出口，没有回边。
+        // 字符串和带守卫的 switch 只有出口，没有回边。
         if (w.once) {
             if (w.cond != null or w.cont != null) { _ = self.loops.pop(); return error.loop; };
             self.scoped(body) catch |cause| { _ = self.loops.pop(); return cause; };
@@ -485,59 +477,51 @@ const Builder = struct {
         const head = self.f.block();
         var entry: List(Id) = .{};
         var carried: List(usize) = .{};
-        const failed_with: ?anyerror = finish_value: {
-            for (self.locals.items, 0..) |*b, i| {
-                // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
-                if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
-                entry.push(self.f.a, b.id).!;
-                carried.push(self.f.a, i).!;
-                b.id = self.f.put(head, b.local.ty, span, .param);
+        for (self.locals.items, 0..) |*b, i| {
+            // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
+            if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
+            entry.push(self.f.a, b.id).!;
+            carried.push(self.f.a, i).!;
+            b.id = self.f.put(head, b.local.ty, span, .param);
+        }
+        self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice(self.f.a).! } });
+        self.bb = head;
+        if (w.cond) |test| {
+            const cond = self.expr(test) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+            const enter = self.f.block();
+            const leave = self.f.block();
+            self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
+            self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() }).!;
+            self.bb = enter;
+        }
+        self.scoped(body) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+        if (self.open()) (self.jump(w, false) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; });
+        // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
+        if (self.loops.items[slot].continues.items.len != 0) {
+            self.merge(self.loops.items[slot].continues.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+            self.loops.items[slot].in_step = true;
+            if (w.cont) |step| (self.scoped(step) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; });
+            if (self.open()) {
+                const back = mem.alloc(self.f.a, Id, carried.items.len).!;
+                for (carried.items, 0..) |index, k| back[k] = self.locals.items[index].id;
+                self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
             }
-            self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice(self.f.a).! } });
-            self.bb = head;
-            if (w.cond) |test| {
-                const cond = self.expr(test) catch |cause| break :finish_value cause;
-                const enter = self.f.block();
-                const leave = self.f.block();
-                self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
-                self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() }).!;
-                self.bb = enter;
-            }
-            self.scoped(body) catch |cause| break :finish_value cause;
-            if (self.open()) (self.jump(w, false) catch |cause| break :finish_value cause);
-            // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
-            if (self.loops.items[slot].continues.items.len != 0) {
-                self.merge(self.loops.items[slot].continues.items, span) catch |cause| break :finish_value cause;
-                self.loops.items[slot].in_step = true;
-                if (w.cont) |step| (self.scoped(step) catch |cause| break :finish_value cause);
-                if (self.open()) {
-                    const back = mem.alloc(self.f.a, Id, carried.items.len).!;
-                    for (carried.items, 0..) |index, k| back[k] = self.locals.items[index].id;
-                    self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
-                }
-            }
-            self.merge(self.loops.items[slot].breaks.items, span) catch |cause| break :finish_value cause;
-            break :finish_value null;
-        };
+        }
+        self.merge(self.loops.items[slot].breaks.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
         self.f.fast = outer_fast;
         carried.deinit(self.f.a);
         _ = self.loops.pop();
-        if (failed_with) |failure_value| return failure_value;
     }
 
     fn block(self: *Builder, blk: *hir.Block) anyerror!void {
         if (blk.inlined != null) return error.inline_block;
         const start = self.cleanups.items.len;
-        const failed_with: ?anyerror = finish_value: {
-            for (blk.stmts.items) |s| {
-                if (!self.open()) break;
-                self.stmt(s) catch |cause| break :finish_value cause;
-            }
-            if (self.open()) (self.cleanup(start) catch |cause| break :finish_value cause);
-            break :finish_value null;
-        };
+        for (blk.stmts.items) |s| {
+            if (!self.open()) break;
+            self.stmt(s) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; };
+        }
+        if (self.open()) (self.cleanup(start) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; });
         self.cleanups.items = self.cleanups.items[0..start];
-        if (failed_with) |failure_value| return failure_value;
     }
 
     fn stmt(self: *Builder, s: *hir.Stmt) anyerror!void {

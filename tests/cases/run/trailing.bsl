@@ -123,18 +123,17 @@ fn group(name: []const u8, body: Fn() void) void {
 
 fn first_big(xs: []const i32) i32 {
     const open = begin("first");
-    const outcome: i32 = finish: {
-        if open {
-            for x in xs {
-                if x > 1 {
-                    break :finish x;
-                }
+    if open {
+        for x in xs {
+            if x > 1 {
+                const outcome: i32 = x;
+                end();
+                return outcome;
             }
         }
-        break :finish 0;
-    };
+    }
     end();
-    return outcome;
+    return 0;
 }
 
 pub fn main() void {

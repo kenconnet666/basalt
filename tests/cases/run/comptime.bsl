@@ -126,10 +126,8 @@ var tail_ran: u32 = 0;
 
 fn with_defer() u32 {
     var x: u32 = 1;
-    {
-        x += 0;
-        x *= 10;
-    }
+    x += 0;
+    x *= 10;
     return x;
 }
 

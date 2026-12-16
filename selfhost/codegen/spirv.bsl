@@ -56,14 +56,14 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     }
     // 第二遍：改写入口的接口，别的照拷
     var out: List(u32) = .{};
-    const outcome: mem.Error![]u8 = finish: {
-        out.append_slice(a, words[0..5]) catch |err| break :finish err;
+    const run_trim_interfaces: Fn() mem.Error![]u8 = || => {
+        out.append_slice(a, words[0..5]) catch |err| return err;
         at = 5;
         while (at < n) {
             const count = (words[at] >> 16) as usize;
             const w = words[at .. at + count];
             if (words[at] & 0xFFFF != op_entry_point or count < 4) {
-                out.append_slice(a, w) catch |err| break :finish err;
+                out.append_slice(a, w) catch |err| return err;
                 at += count;
                 continue;
             }
@@ -72,25 +72,26 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
             while (name_end < count and (w[name_end] >> 24) != 0) name_end += 1;
             name_end += 1; // 带 0 的那个字
             if (name_end > count) {
-                out.append_slice(a, w) catch |err| break :finish err;
+                out.append_slice(a, w) catch |err| return err;
                 at += count;
                 continue;
             }
-            var reach = reachable_uses(al, w[2], &uses, &calls) catch |err| break :finish err;
+            var reach = reachable_uses(al, w[2], &uses, &calls) catch |err| return err;
             const start = out.items.len;
-            out.append_slice(a, w[0..name_end]) catch |err| { reach.deinit(al); break :finish err; };
+            out.append_slice(a, w[0..name_end]) catch |err| { reach.deinit(al); return err; };
             for (w[name_end..]) |id| {
-                if (!globals.contains(id) or reach.contains(id)) (out.push(a, id) catch |err| { reach.deinit(al); break :finish err; });
+                if (!globals.contains(id) or reach.contains(id)) (out.push(a, id) catch |err| { reach.deinit(al); return err; });
             }
             const len = out.items.len - start;
             out.items[start] = ((len as u32) << 16) | op_entry_point;
             at += count;
             reach.deinit(al);
         }
-        const result = mem.alloc(a, u8, out.items.len * 4) catch |err| break :finish err;
+        const result = mem.alloc(a, u8, out.items.len * 4) catch |err| return err;
         for (out.items, 0..) |x, i| mem.write(u32, result.ptr + 4 * i, x, .little);
-        break :finish result;
+        return result;
     };
+    const outcome = run_trim_interfaces();
     out.deinit(a);
     calls.deinit(al);
     uses.deinit(al);
@@ -111,21 +112,19 @@ fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)),
     var out: Set(u32) = .{};
     var seen: Set(u32) = .{};
     var todo: List(u32) = .{};
-    const outcome: mem.Error!Set(u32) = finish: {
-        todo.push(al, entry) catch |err| break :finish err;
-        while (todo.pop()) |f| {
-            if (seen.put(al, f) catch |err| break :finish err) continue;
-            if (uses.get(f)) |u| {
-                var it = u.iter();
-                while (it.next()) |id| _ = out.put(al, id) catch |err| break :finish err;
-            }
-            if (calls.get(f)) |cs| {
-                var it = cs.iter();
-                while (it.next()) |g| (todo.push(al, g) catch |err| break :finish err);
-            }
+    todo.push(al, entry) catch |err| { todo.deinit(al); seen.deinit(al); return err; };
+    while (todo.pop()) |f| {
+        if (seen.put(al, f) catch |err| { todo.deinit(al); seen.deinit(al); return err; }) continue;
+        if (uses.get(f)) |u| {
+            var it = u.iter();
+            while (it.next()) |id| _ = out.put(al, id) catch |err| { todo.deinit(al); seen.deinit(al); return err; };
         }
-        break :finish out;
-    };
+        if (calls.get(f)) |cs| {
+            var it = cs.iter();
+            while (it.next()) |g| (todo.push(al, g) catch |err| { todo.deinit(al); seen.deinit(al); return err; });
+        }
+    }
+    const outcome: mem.Error!Set(u32) = out;
     todo.deinit(al);
     seen.deinit(al);
     return outcome;

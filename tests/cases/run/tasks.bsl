@@ -84,12 +84,12 @@ pub fn main() anyerror!void {
     io.println($"parallel {touched.load(.seq_cst)} {total.load(.seq_cst)}");
 
     var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| { pool.deinit(); return err; }; // 就地按 spawn 的顺序跑
-    const failed_with: ?anyerror = finish: {
+    const run_main: Fn() anyerror!void = || => {
         tasks.group(solo, |g| => {
             _ = g.spawn(note, .{'1' as u8}) catch |err| return err;
             _ = g.spawn(note, .{'2' as u8}) catch |err| return err;
             _ = g.spawn(note, .{'3' as u8}) catch |err| return err;
-        }) catch |err| break :finish err;
+        }) catch |err| return err;
         io.println($"inline {order[0..1]}+{order[1..2]}+{order[2..3]}");
 
         if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
@@ -115,13 +115,13 @@ pub fn main() anyerror!void {
             _ = outer.spawn(cancel_then_spawn, .{ solo, outer, &started }) catch |err| return err;
         }) catch {};
         io.println($"cancel outer {ran.load(.seq_cst)} nested {started.load(.seq_cst)}");
-        priorities(a) catch |err| break :finish err;
-        main_thread(a) catch |err| break :finish err;
-        break :finish null;
+        priorities(a) catch |err| return err;
+        main_thread(a) catch |err| return err;
     };
+    const result = run_main();
     solo.deinit();
     pool.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // 钉在主线程上：spawn_with(.{ .on = .main })；主线程等的时候跑它们（池子的线程不碰）、按排的先后；池子的线程里起的也行；
@@ -194,21 +194,21 @@ fn priorities(a: mem.Allocator) anyerror!void {
     const no_event: ?*sync.Event = null;
     const done_event: ?*sync.Event = &all_done;
     var g = tasks.Group{ .pool = one };
-    const failed_with: ?anyerror = finish: {
-        _ = g.spawn(blocker, .{&gate}) catch |err| break :finish err;
-        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| break :finish err;
-        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| break :finish err;
-        _ = g.spawn_with(.{ .priority = .low }, mark, .{ 'l' as u8, done_event }) catch |err| break :finish err;
-        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| break :finish err;
-        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| break :finish err;
+    const run_priorities: Fn() anyerror!void = || => {
+        _ = g.spawn(blocker, .{&gate}) catch |err| return err;
+        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| return err;
+        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| return err;
+        _ = g.spawn_with(.{ .priority = .low }, mark, .{ 'l' as u8, done_event }) catch |err| return err;
+        _ = g.spawn(mark, .{ 'n' as u8, no_event }) catch |err| return err;
+        _ = g.spawn_with(.{ .priority = .high }, mark, .{ 'h' as u8, no_event }) catch |err| return err;
         gate.set();
         all_done.wait();
         io.println($"priority {prio_log[0..prio_n]}");
-        break :finish null;
     };
+    const result = run_priorities();
     g.wait();
     one.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 fn inner_work(pool: *tasks.Pool, ran: *atomic.Atomic(u32)) void {

@@ -99,11 +99,12 @@ pub fn main() anyerror!void {
     var ts: [4]thread.Thread(void) = undefined;
     for (&ts) |*t| t.* = thread.spawn(a, .{}, bump, .{}) catch |err| return err;
     for (&ts) |*t| t.join();
-    const free = if (ticket.try_lock()) |g| blk: {
+    var free: bool = false;
+    if (ticket.try_lock()) |g| {
         var gg = g;
         gg.deinit();
-        break :blk true;
-    } else false;
+        free = true;
+    }
     var held = ticket.lock();
     const busy = ticket.try_lock() == null;
     held.deinit();
@@ -135,11 +136,12 @@ fn small_locks(a: mem.Allocator) anyerror!void {
     for (&ts) |*t| t.join();
     var per_object: u32 = 0;
     for (objects) |o| per_object += o.hits;
-    const b_free = if (byte_lock.try_lock()) |g| blk: {
+    var b_free: bool = false;
+    if (byte_lock.try_lock()) |g| {
         var gg = g;
         gg.deinit();
-        break :blk true;
-    } else false;
+        b_free = true;
+    }
     var held = byte_lock.lock();
     const b_busy = byte_lock.try_lock() == null;
     const timed_out = byte_lock.lock_timeout(time.Duration.from_ms(20)) == null;
@@ -148,11 +150,12 @@ fn small_locks(a: mem.Allocator) anyerror!void {
 
     for (&ts) |*t| t.* = thread.spawn(a, .{}, bit_bump, .{}) catch |err| return err;
     for (&ts) |*t| t.join();
-    const bit_free = if (Bit.try_lock(&bit_word)) |g| blk: {
+    var bit_free: bool = false;
+    if (Bit.try_lock(&bit_word)) |g| {
         var gg = g;
         gg.deinit();
-        break :blk true;
-    } else false;
+        bit_free = true;
+    }
     var bheld = Bit.lock(&bit_word);
     const bit_busy = Bit.try_lock(&bit_word) == null;
     bheld.deinit();
@@ -162,11 +165,12 @@ fn small_locks(a: mem.Allocator) anyerror!void {
     for (&ts) |*t| t.join();
     var n1: sync.QueueLock.Node = .{};
     var n2: sync.QueueLock.Node = .{};
-    const q_free = if (queue.try_lock(&n1)) |g| blk: {
+    var q_free: bool = false;
+    if (queue.try_lock(&n1)) |g| {
         var gg = g;
         gg.deinit();
-        break :blk true;
-    } else false;
+        q_free = true;
+    }
     var qheld = queue.lock(&n1);
     const q_busy = queue.try_lock(&n2) == null;
     qheld.deinit();

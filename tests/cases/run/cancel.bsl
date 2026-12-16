@@ -60,32 +60,26 @@ fn fast(fs: io.Io, hits: *u32) void {
 fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var log = Log{};
     const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        {
-            var g = io.Group.init(fs, a);
-            g.spawn(long_sleep, .{ fs, &log }) catch |err| break :finish err;
-            g.spawn(waits_accept, .{ fs, l, &log }) catch |err| break :finish err;
-            // 取消的那个不在组里（不然它把自己也取消了）：自己再起一个组
-            var killer = io.Group.init(fs, a);
-            killer.spawn(canceller, .{ fs, &g }) catch |err| break :finish err;
-            g.wait();
-            killer.wait();
-        }
-        io.print($"{log.text[0..log.n]}\n");
+    var g = io.Group.init(fs, a);
+    g.spawn(long_sleep, .{ fs, &log }) catch |err| { l.close(fs); return err; };
+    g.spawn(waits_accept, .{ fs, l, &log }) catch |err| { l.close(fs); return err; };
+    // 取消的那个不在组里（不然它把自己也取消了）：自己再起一个组
+    var killer = io.Group.init(fs, a);
+    killer.spawn(canceller, .{ fs, &g }) catch |err| { l.close(fs); return err; };
+    g.wait();
+    killer.wait();
+    io.print($"{log.text[0..log.n]}\n");
 
-        const t0 = time.Instant.now();
-        var slow_result: []const u8 = "ok";
-        io.with_timeout(fs, a, .from_ms(30), slow, .{fs}) catch |e| {
-            slow_result = if (e == error.timed_out) "timed_out" else "error?";
-        };
-        var hits: u32 = 0;
-        io.with_timeout(fs, a, .from_secs(30), fast, .{ fs, &hits }) catch |err| break :finish err;
-        const took = t0.elapsed().ms();
-        io.print($"timeout: slow {slow_result} | fast ok {hits}{if (took > 10000) " (waited for the timer?)" else ""}\n");
-        break :finish null;
+    const t0 = time.Instant.now();
+    var slow_result: []const u8 = "ok";
+    io.with_timeout(fs, a, .from_ms(30), slow, .{fs}) catch |e| {
+        slow_result = if (e == error.timed_out) "timed_out" else "error?";
     };
+    var hits: u32 = 0;
+    io.with_timeout(fs, a, .from_secs(30), fast, .{ fs, &hits }) catch |err| { l.close(fs); return err; };
+    const took = t0.elapsed().ms();
+    io.print($"timeout: slow {slow_result} | fast ok {hits}{if (took > 10000) " (waited for the timer?)" else ""}\n");
     l.close(fs);
-    if (failed_with) |failure| return failure;
 }
 
 pub fn main() anyerror!void {

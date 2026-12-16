@@ -49,21 +49,21 @@ fn read_fd(a: mem.Allocator, fd: i32) ?[]u8 {
     }
     var out: List(u8) = .{};
     const buf = mem.alloc(a, u8, 65536) catch return null; // 堆上：panic 可能发生在小栈的协程里
-    const outcome: ?[]u8 = finish: {
-        while (true) {
-            const n = read(fd, buf.ptr, 65536);
-            if (n < 0) {
-                out.deinit(a);
-                break :finish null;
-            }
-            if (n == 0) break;
-            out.append_slice(a, buf[0 .. n as usize]) catch {
-                out.deinit(a);
-                break :finish null;
-            };
+    while (true) {
+        const n = read(fd, buf.ptr, 65536);
+        if (n < 0) {
+            out.deinit(a);
+            mem.free(a, buf);
+            return null;
         }
-        break :finish out.to_owned_slice(a) catch null;
-    };
+        if (n == 0) break;
+        out.append_slice(a, buf[0 .. n as usize]) catch {
+            out.deinit(a);
+            mem.free(a, buf);
+            return null;
+        };
+    }
+    const outcome: ?[]u8 = out.to_owned_slice(a) catch null;
     mem.free(a, buf);
     return outcome;
 }
@@ -79,12 +79,10 @@ fn read_z(a: mem.Allocator, z: [*:0]const u8) ?[]u8 {
 
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
     const path = mem.alloc(a, u8, 4096) catch return null;
-    const outcome: ?[]u8 = finish: {
-        const n = readlink("/proc/self/exe", path.ptr, 4095);
-        if (n <= 0) break :finish null;
-        path[n as usize] = 0;
-        break :finish read_z(a, path.ptr as [*:0]const u8);
-    };
+    const n = readlink("/proc/self/exe", path.ptr, 4095);
+    if (n <= 0) { mem.free(a, path); return null; };
+    path[n as usize] = 0;
+    const outcome: ?[]u8 = read_z(a, path.ptr as [*:0]const u8);
     mem.free(a, path);
     return outcome;
 }

@@ -92,17 +92,15 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
     }
     if (c.globs.items.len == 0) return null;
     var units: List(u32) = .{};
-    const outcome: ?*Symbol = finish: {
-        for (c.globs.items) |g| units.push(c.al(), g.unit).!;
-        const s = pick_exported(c, units.items, name, at, "export") orelse break :finish null;
-        for (c.globs.items) |*g| {
-            if (g.unit == no_unit) continue;
-            if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
-                if (e == s) g.used = true;
-            }
+    for (c.globs.items) |g| units.push(c.al(), g.unit).!;
+    const s = pick_exported(c, units.items, name, at, "export") orelse { units.deinit(c.al()); return null; };
+    for (c.globs.items) |*g| {
+        if (g.unit == no_unit) continue;
+        if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
+            if (e == s) g.used = true;
         }
-        break :finish s;
-    };
+    }
+    const outcome: ?*Symbol = s;
     units.deinit(c.al());
     return outcome;
 }
@@ -293,7 +291,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         return;
     }
     s.state = .resolving;
-    finish: { // LSP：名字的声明（import 的别名：用到目标）
+    const run_resolve_symbol: Fn() void = || => { // LSP：名字的声明（import 的别名：用到目标）
         switch (s.kind) {
             .type => type_decl(x, s, s.decl.?.data.var_decl), // 类型上的属性在 apply_type_attrs 里
             .fn_ => {
@@ -308,7 +306,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                 if (s.op and f.params.len != 2) report(x, "S010", f.name_span, $"'{f.name}' takes 2 parameters");
                 if (!s.generic and f.where.len != 0)
                     report(x, "S027", f.where[0].span, $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none");
-                if (s.generic) break :finish; // 模板：用到时按实参展开
+                if (s.generic) return; // 模板：用到时按实参展开
                 const func = new_function(x, f, null, true);
                 s.func = func;
                 resolve_signature(c.w, func);
@@ -320,7 +318,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                         s.kind = .type;
                         s.ty = t;
                         name_instance(c, t, v.name);
-                        break :finish;
+                        return;
                     }
                     // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
                     if (v.value) |val| {
@@ -328,12 +326,12 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                         if (fa.sym) |target| { // 模块里的函数（泛型的模板也行）：当 import 绑的那种别名，查名字时直接给它
                             s.kind = .alias;
                             s.target = target;
-                            break :finish;
+                            return;
                         }
                         if (fa.func) |func| { // 类型里的函数
                             s.kind = .fn_;
                             s.func = func;
-                            break :finish;
+                            return;
                         }
                     }
                 }
@@ -343,13 +341,14 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
             .alias => {
                 if (s.op) {
                     op_import(x, s);
-                    break :finish;
+                    return;
                 }
                 if (s.unit != no_unit) s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
             },
             .ctor, .module, .builtin_module => {},
         }
-    }
+    };
+    run_resolve_symbol();
     code_index.index_symbol(c, s);
     s.state = .done;
     release_value();
@@ -889,10 +888,8 @@ const Alternatives = struct {
 
 fn choice_type(x: Ctx, n: *ast.Node) *Type {
     var parts = Alternatives{};
-    const outcome: *Type = finish: {
-        if (!parts.collect(x, n)) break :finish x.error_t();
-        break :finish x.tt().choice(parts.values.items, parts.nullable);
-    };
+    if (!parts.collect(x, n)) { const outcome: *Type = x.error_t(); parts.values.deinit(x.al()); return outcome; };
+    const outcome: *Type = x.tt().choice(parts.values.items, parts.nullable);
     parts.values.deinit(x.al());
     return outcome;
 }
@@ -1119,38 +1116,36 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
         return x.error_t();
     }
     var given: List(hir.Value) = .{};
-    const outcome: *Type = finish: {
-        // 前面的类型实参绑上，后面参数的类型能用它们（comptime edges: []const Edge(S, E)）
-        const env = mem.create(x.al(), hir.Env).!;
-        env.* = .{};
-        const decl_ctx = Ctx{ .c = &x.c.w.mods[s.owner], .env };
-        for (args, 0..) |arg, i| {
-            const p = v.params[i];
-            if (is_type_kw(p.ty)) {
-                x.c.w.shallow_args += 1;
-                const t = resolve_type(x, arg);
-                x.c.w.shallow_args -= 1;
-                if (is_error(t)) break :finish t;
-                given.push(x.al(), .{ .ty = t }).!;
-                env.put(x.al(), p.name, .{ .ty = t }).!;
-            } else {
-                // 参数写了类型（不带 $T）时照它查实参：.{ .closed, .open, .opened } 里的 .closed 要它落地
-                var want: ?*Type = null;
-                if (p.ty != null and !has_infer(p.ty)) {
-                    const w = x.c.w;
-                    const mark = w.mark();
-                    const t = resolve_type(decl_ctx, p.ty);
-                    if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
-                }
-                const val = comptime_value(x, arg, want) orelse break :finish x.error_t();
-                given.push(x.al(), val).!;
-                env.put(x.al(), p.name, val).!;
+    // 前面的类型实参绑上，后面参数的类型能用它们（comptime edges: []const Edge(S, E)）
+    const env = mem.create(x.al(), hir.Env).!;
+    env.* = .{};
+    const decl_ctx = Ctx{ .c = &x.c.w.mods[s.owner], .env };
+    for (args, 0..) |arg, i| {
+        const p = v.params[i];
+        if (is_type_kw(p.ty)) {
+            x.c.w.shallow_args += 1;
+            const t = resolve_type(x, arg);
+            x.c.w.shallow_args -= 1;
+            if (is_error(t)) { const outcome: *Type = t; given.deinit(x.al()); return outcome; };
+            given.push(x.al(), .{ .ty = t }).!;
+            env.put(x.al(), p.name, .{ .ty = t }).!;
+        } else {
+            // 参数写了类型（不带 $T）时照它查实参：.{ .closed, .open, .opened } 里的 .closed 要它落地
+            var want: ?*Type = null;
+            if (p.ty != null and !has_infer(p.ty)) {
+                const w = x.c.w;
+                const mark = w.mark();
+                const t = resolve_type(decl_ctx, p.ty);
+                if (w.errors != mark.errors or is_error(t)) w.rewind(mark) else want = t;
             }
+            const val = comptime_value(x, arg, want) orelse { const outcome: *Type = x.error_t(); given.deinit(x.al()); return outcome; };
+            given.push(x.al(), val).!;
+            env.put(x.al(), p.name, val).!;
         }
-        const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
-        if (x.c.w.resolve_depth == 0) settle_pending(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
-        break :finish inst;
-    };
+    }
+    const inst = type_instance(&x.c.w.mods[s.owner], v, &given, x.c.at(at));
+    if (x.c.w.resolve_depth == 0) settle_pending(x.c.w); // 函数体里写的实例：没有外层的声明替它解析
+    const outcome: *Type = inst;
     given.deinit(x.al());
     return outcome;
 }
@@ -1283,39 +1278,39 @@ fn short_const(a: mem.Allocator, e: *const hir.Expr) []const u8 {
 
 // 编译期常量的键：类型和每个值（两个常量的键一样就是同一个值）；有渲染不了的（指针这些）给空
 pub fn const_key(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
-    return switch (e.data) {
-        .int => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v}").!,
-        .float => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{#bit_cast(u64, v):x}").!,
-        .float_bits => |v| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v:x}").!,
-        .rat => |r| fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{r.num.digits(16, false)}/{r.den.digits(16, false)}{if (r.num.neg) "-" else ""}").!,
-        .bool_ => |v| if (v) "true" else "false",
-        .str => |v| fmt.alloc_print(a, $"\"{v}\"#{v.len}").!,
-        .undef => "undefined",
-        .opt_none => fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:null").!,
-        .type_value => |t| fmt.alloc_print(a, $"type:{types.type_key(a, t)}").!,
-        .error_const => |n| fmt.alloc_print(a, $"error.{n}").!,
-        .fn_ref => |f| fmt.alloc_print(a, $"fn:{f.symbol}").!,
-        .opt_wrap, .const_slice => |x| blk: {
-            const k = const_key(a, x) orelse break :blk null;
-            break :blk fmt.alloc_print(a, $"{types.type_key(a, e.ty)}({k})").!;
+    switch (e.data) {
+        .int => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v}").!,
+        .float => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{#bit_cast(u64, v):x}").!,
+        .float_bits => |v| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{v:x}").!,
+        .rat => |r| return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:{r.num.digits(16, false)}/{r.den.digits(16, false)}{if (r.num.neg) "-" else ""}").!,
+        .bool_ => |v| return if (v) "true" else "false",
+        .str => |v| return fmt.alloc_print(a, $"\"{v}\"#{v.len}").!,
+        .undef => return "undefined",
+        .opt_none => return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}:null").!,
+        .type_value => |t| return fmt.alloc_print(a, $"type:{types.type_key(a, t)}").!,
+        .error_const => |n| return fmt.alloc_print(a, $"error.{n}").!,
+        .fn_ref => |f| return fmt.alloc_print(a, $"fn:{f.symbol}").!,
+        .opt_wrap, .const_slice => |x| {
+            const k = const_key(a, x) orelse return null;
+            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}({k})").!;
         },
-        .struct_init, .array_init => |xs| blk: {
+        .struct_init, .array_init => |xs| {
             var out: List(u8) = .{};
             out.append_slice(a, types.type_key(a, e.ty)).!;
             out.push(a, '{').!;
             for (xs, 0..) |x, i| {
                 if (i != 0) out.push(a, ',').!;
-                out.append_slice(a, const_key(a, x) orelse break :blk null).!;
+                out.append_slice(a, const_key(a, x) orelse return null).!;
             }
             out.push(a, '}').!;
-            break :blk out.to_owned_slice(a).!;
+            return out.to_owned_slice(a).!;
         },
-        .union_init => |u| blk: {
-            const p = if (u.payload) |x| (const_key(a, x) orelse break :blk null) else "";
-            break :blk fmt.alloc_print(a, $"{types.type_key(a, e.ty)}.{u.variant}({p})").!;
+        .union_init => |u| {
+            const p = if (u.payload) |x| (const_key(a, x) orelse return null) else "";
+            return fmt.alloc_print(a, $"{types.type_key(a, e.ty)}.{u.variant}({p})").!;
         },
-        else => null,
-    };
+        else => return null,
+    }
 }
 
 // ---------------------------------------------------------------- 具名类型

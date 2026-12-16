@@ -47,13 +47,14 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
                 const wt = e.int_t(2 * n + scale + 1);
                 const wa = widen(e, a0.?, wt, sg);
                 const wb = widen(e, b1, wt, sg);
-                const exact = if (it.op == .mul_fix) blk: {
+                var exact: ?*llvm.Value = undefined;
+                if (it.op == .mul_fix) {
                     const p = api.build_mul(e.b, wa, wb, "");
-                    break :blk if (sg) api.build_a_shr(e.b, p, api.const_int(wt, scale, 0), "") else api.build_l_shr(e.b, p, api.const_int(wt, scale, 0), "");
-                } else blk: {
+                    exact = if (sg) api.build_a_shr(e.b, p, api.const_int(wt, scale, 0), "") else api.build_l_shr(e.b, p, api.const_int(wt, scale, 0), "");
+                } else {
                     const num = api.build_shl(e.b, wa, api.const_int(wt, scale, 0), "");
-                    break :blk if (sg) api.build_s_div(e.b, num, wb, "") else api.build_u_div(e.b, num, wb, ""); // 只用来查范围：取整方向不影响
-                };
+                    exact = if (sg) api.build_s_div(e.b, num, wb, "") else api.build_u_div(e.b, num, wb, ""); // 只用来查范围：取整方向不影响
+                }
                 const back = widen(e, api.build_trunc(e.b, exact, ty, ""), wt, sg);
                 e.require(api.build_i_cmp(e.b, .eq, back, exact, ""), || => {
                     e.panic("fixed-point overflow", x.span);

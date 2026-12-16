@@ -33,13 +33,13 @@ const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaqu
 fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     var diags = Diags{ .a };
     const toks = lexer.lex(a, text, &diags).!;
-    const outcome: Place = finish: {
+    const run_place_of: Fn() Place = || => {
         var prev: ?lexer.Token = null;
         var gap: u32 = 0; // 光标前最后一个记号的末尾
         for (toks) |t| {
             if (t.kind == .eof or t.begin >= start) break;
             const text_like = t.kind == .string_lit or t.kind == .char_lit or t.kind == .ml_string_line or t.kind == .istring_text or t.kind == .istring_begin;
-            if (text_like and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) break :finish .none; // 字符串行：停在行尾也算在里面
+            if (text_like and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) return .none; // 字符串行：停在行尾也算在里面
             prev = t;
             if (t.end <= start) gap = t.end;
         }
@@ -57,26 +57,27 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
             const eol = text[ls..].index_of("\n") orelse break;
             ls += eol as u32 + 1;
         }
-        if (depth > 0) break :finish .none;
+        if (depth > 0) return .none;
         var c = #max(gap, bol);
         while (c + 1 < start) : (c += 1) {
-            if (text[c] == '/' and text[c + 1] == '/') break :finish .none;
+            if (text[c] == '/' and text[c + 1] == '/') return .none;
         }
         if (prev) |p| {
-            if ((p.kind == .kw_const or p.kind == .kw_var or p.kind == .kw_fn) and p.end <= start) break :finish .none; // 正在起名字
+            if ((p.kind == .kw_const or p.kind == .kw_var or p.kind == .kw_fn) and p.end <= start) return .none; // 正在起名字
         }
         var k = start;
         while (k > 0 and (text[k - 1] == ' ' or text[k - 1] == '\t')) k -= 1;
-        if (k > 0 and text[k - 1] == '@') break :finish .attr;
-        if (k > 0 and text[k - 1] == '#') break :finish .builtin;
+        if (k > 0 and text[k - 1] == '@') return .attr;
+        if (k > 0 and text[k - 1] == '#') return .builtin;
         if (k > 0 and text[k - 1] == '.' and !(k > 1 and text[k - 2] == '.')) {
             var j = k - 1; // @allow(.unused, .探针)：补警告的种类
             while (j > 0 and (ascii.is_ident(text[j - 1]) or text[j - 1] == ' ' or text[j - 1] == ',' or text[j - 1] == '.')) j -= 1;
-            if (j > 0 and text[j - 1] == '(' and text[0 .. j - 1].trim_end().ends_with("@allow")) break :finish .allow_kind;
-            break :finish .member;
+            if (j > 0 and text[j - 1] == '(' and text[0 .. j - 1].trim_end().ends_with("@allow")) return .allow_kind;
+            return .member;
         }
-        break :finish .names;
+        return .names;
     };
+    const outcome = run_place_of();
     mem.free(a, toks);
     diags.deinit();
     return outcome;
@@ -287,46 +288,42 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     const text = "const Point = struct {\n    x: f32,\n    y: f32,\n};\nconst Color = enum { red, green };\n\n@inl\nfn add(p: Point, q: u32) f32 {\n    const c: Color = .re;\n    _ = c;\n    _ = \"ad\";\n    // ad\n    _ = #sq;\n    return p.x + ad;\n}\n";
     io.write_file(io.blocking(), path, text) catch |err| { tmp.deinit(); arena.deinit(); return err; };
     var s = Session.init(ga);
-    const failed_with: ?anyerror = finish: {
-        const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).? as u32 + delta;
-        const fields = labels(a, completion(&s, a, path, text, at("x + ad", 0)) catch |err| break :finish err);
-        #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null) catch |err| break :finish err;
-        const members = labels(a, completion(&s, a, path, text, at(".re;", 3)) catch |err| break :finish err);
-        #expect(members == "red ") catch |err| break :finish err;
-        const names = labels(a, completion(&s, a, path, text, at("ad;", 2)) catch |err| break :finish err);
-        #expect(names.index_of("add ") != null and names.index_of("and ") == null) catch |err| break :finish err; // 前缀 ad：add，关键字 and 不是 ad 开头
-        const scope = labels(a, completion(&s, a, path, text, at("ad;", 0)) catch |err| break :finish err);
-        #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null) catch |err| break :finish err;
-        #expect(scope.index_of("await_all") == null) catch |err| break :finish err;
-        const async_text = "import std.core.co;\nasync fn work() co.Task(void) { await_; }";
-        const waits = labels(a, completion(&s, a, path, async_text, async_text.index_of("await_").? as u32 + 6) catch |err| break :finish err);
-        for (wait_forms) |form| (#expect(waits.index_of(form.name) != null) catch |err| break :finish err);
-        #expect(labels(a, completion(&s, a, path, text, at("@inl", 4)) catch |err| break :finish err) == "inline ") catch |err| break :finish err;
-        #expect(labels(a, completion(&s, a, path, text, at("#sq", 3)) catch |err| break :finish err) == "sqrt ") catch |err| break :finish err;
-        #expect(labels(a, completion(&s, a, path, text, at("\"ad\"", 3)) catch |err| break :finish err).len == 0) catch |err| break :finish err;
-        #expect(labels(a, completion(&s, a, path, text, at("// ad", 5)) catch |err| break :finish err).len == 0) catch |err| break :finish err;
-        break :finish null;
-    };
+    const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).? as u32 + delta;
+    const fields = labels(a, completion(&s, a, path, text, at("x + ad", 0)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
+    const members = labels(a, completion(&s, a, path, text, at(".re;", 3)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    #expect(members == "red ") catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
+    const names = labels(a, completion(&s, a, path, text, at("ad;", 2)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    #expect(names.index_of("add ") != null and names.index_of("and ") == null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }; // 前缀 ad：add，关键字 and 不是 ad 开头
+    const scope = labels(a, completion(&s, a, path, text, at("ad;", 0)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
+    #expect(scope.index_of("await_all") == null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
+    const async_text = "import std.core.co;\nasync fn work() co.Task(void) { await_; }";
+    const waits = labels(a, completion(&s, a, path, async_text, async_text.index_of("await_").? as u32 + 6) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    for (wait_forms) |form| (#expect(waits.index_of(form.name) != null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    #expect(labels(a, completion(&s, a, path, text, at("@inl", 4)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }) == "inline ") catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
+    #expect(labels(a, completion(&s, a, path, text, at("#sq", 3)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }) == "sqrt ") catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
+    #expect(labels(a, completion(&s, a, path, text, at("\"ad\"", 3)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }).len == 0) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
+    #expect(labels(a, completion(&s, a, path, text, at("// ad", 5)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }).len == 0) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     s.deinit();
     tmp.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
 }
 
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = arena.allocator();
-        const doc = Text.init(a, "const m = a \\otim") catch |err| break :finish err;
+        const doc = Text.init(a, "const m = a \\otim") catch |err| return err;
         const l = symbols(a, doc, 17, .utf16).?;
-        #expect(l.items.len == 1 and l.items[0].text_edit.?.text_edit.new_text == "⊗") catch |err| break :finish err;
+        #expect(l.items.len == 1 and l.items[0].text_edit.?.text_edit.new_text == "⊗") catch |err| return err;
         const r = l.items[0].text_edit.?.text_edit.range;
-        #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17) catch |err| break :finish err;
-        #expect(symbols(a, Text.init(a, "x \\sub") catch |err| break :finish err, 6, .utf16).?.items.len == 2) catch |err| break :finish err; // subset、subseteq
-        #expect(symbols(a, Text.init(a, "const s = \"a\\nam\";") catch |err| break :finish err, 16, .utf16) == null) catch |err| break :finish err; // 字符串里的 \\n 后面
-        #expect(symbols(a, Text.init(a, "const otim") catch |err| break :finish err, 10, .utf16) == null) catch |err| break :finish err;
-        break :finish null;
+        #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17) catch |err| return err;
+        #expect(symbols(a, Text.init(a, "x \\sub") catch |err| return err, 6, .utf16).?.items.len == 2) catch |err| return err; // subset、subseteq
+        #expect(symbols(a, Text.init(a, "const s = \"a\\nam\";") catch |err| return err, 16, .utf16) == null) catch |err| return err; // 字符串里的 \\n 后面
+        #expect(symbols(a, Text.init(a, "const otim") catch |err| return err, 10, .utf16) == null) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

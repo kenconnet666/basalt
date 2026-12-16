@@ -151,14 +151,13 @@ pub const InExpr = struct { value: *Node, set: *Node, op_span: Span, negated: bo
 pub const Lambda = struct { params: []LambdaParam = &.{}, body: ?*Node = null };
 pub const FnType = struct { params: []*Node, ret: ?*Node, closure: bool };
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };
-pub const Block = struct { stmts: []*Node, label: []const u8 };
+pub const Block = struct { stmts: []*Node };
 pub const While = struct { cond: *Node, cont: ?*Node, body: *Node, label: []const u8, capture: ?*Capture, attrs: []Attr = &.{} };
 pub const For = struct { operands: []*Node, captures: []Capture, body: *Node, label: []const u8, comptime_source: bool = false, is_await: bool = false, attrs: []Attr = &.{} };
 // 老式裸区间的左端一律包含。数学区间由左右括号分别决定，省略端点只允许开括号。
 pub const Range = struct { lo: ?*Node, hi: ?*Node, inclusive: bool, open_left: bool = false, math: bool = false };
 pub const Switch = struct { operand: *Node, prongs: []Prong, label: []const u8 = "" }; // 带标签的：分支里 continue :sw 值 再分派一次
 pub const Continue = struct { label: []const u8, value: ?*Node = null }; // continue :sw 值（带标签的 switch）
-pub const Break = struct { label: []const u8, value: ?*Node };
 pub const PtrType = struct { elem: *Node, is_const: bool, many: bool, zero_end: bool = false, is_volatile: bool = false }; // *volatile T：syntax.md 第 19.3 节
 pub const SliceType = struct { elem: *Node, is_const: bool, zero_end: bool = false };
 pub const ArrayType = struct { len: *Node, elem: *Node };
@@ -283,7 +282,7 @@ pub const Data = union(enum) {
     switch_expr: Switch,
     switch_range: Range,
     return_expr: ?*Node,
-    break_expr: Break,
+    break_expr: []const u8, // 可选的循环或 switch 标签
     continue_expr: Continue,
     yield_expr: *Node,
     await_expr: *Node,
@@ -337,7 +336,7 @@ pub const Module = struct {
 pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!void {
     switch (n.data) {
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
-        .enum_lit, .error_lit, .infer_type, .error_set_type, .import_decl, .unsupported, .error_node => {},
+        .enum_lit, .error_lit, .infer_type, .error_set_type, .import_decl, .unsupported, .break_expr, .error_node => {},
         .continue_expr => |x| (add(a, out, x.value) catch |err| return err),
         .istring => |parts| for (parts) |p| (add(a, out, p.expr) catch |err| return err),
         .anon_init => |its| for (its) |it| (add(a, out, it.value) catch |err| return err),
@@ -428,7 +427,6 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             }
         },
         .return_expr => |v| (add(a, out, v) catch |err| return err),
-        .break_expr => |x| (add(a, out, x.value) catch |err| return err),
         .ptr_type => |x| (out.push(a, x.elem) catch |err| return err),
         .slice_type => |x| (out.push(a, x.elem) catch |err| return err),
         .array_type => |x| {
@@ -504,25 +502,25 @@ fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) mem.Er
 pub fn walk(a: mem.Allocator, n: *Node, out: *List(*Node)) mem.Error!void {
     var stack: List(*Node) = .{};
     var kids: List(*Node) = .{};
-    const failed_with: ?mem.Error = finish: {
-        stack.push(a, n) catch |err| break :finish err;
+    const run_walk: Fn() mem.Error!void = || => {
+        stack.push(a, n) catch |err| return err;
         while (stack.items.len > 0) {
             const x = stack.items[^1];
             stack.items = stack.items[0..^1];
-            out.push(a, x) catch |err| break :finish err;
+            out.push(a, x) catch |err| return err;
             kids.clear();
-            children(a, x, &kids) catch |err| break :finish err;
+            children(a, x, &kids) catch |err| return err;
             var i = kids.items.len;
             while (i > 0) {
                 i -= 1;
-                stack.push(a, kids.items[i]) catch |err| break :finish err; // 倒着压，先出来的是第一个
+                stack.push(a, kids.items[i]) catch |err| return err; // 倒着压，先出来的是第一个
             }
         }
-        break :finish null;
     };
+    const result = run_walk();
     kids.deinit(a);
     stack.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // ---------------------------------------------------------------- 转储
@@ -866,8 +864,6 @@ const Dumper = struct {
                 self.opt(c, "else", x.otherwise) catch |err| return err;
             },
             .block => |x| {
-                self.put(" ") catch |err| return err;
-                self.q(x.label) catch |err| return err;
                 self.end() catch |err| return err;
                 self.nodes(c, "stmt", x.stmts) catch |err| return err;
             },
@@ -923,11 +919,10 @@ const Dumper = struct {
                 self.end() catch |err| return err;
                 self.opt(c, "value", v) catch |err| return err;
             },
-            .break_expr => |x| {
+            .break_expr => |label| {
                 self.put(" ") catch |err| return err;
-                self.q(x.label) catch |err| return err;
+                self.q(label) catch |err| return err;
                 self.end() catch |err| return err;
-                self.opt(c, "value", x.value) catch |err| return err;
             },
             .continue_expr => |x| {
                 self.put(" ") catch |err| return err;

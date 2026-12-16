@@ -308,18 +308,19 @@ pub const Debugger = struct {
         const physical = self.stack(out, max) catch |err| return err;
         var chain: List(Frame) = .{};
         var result: List(SourceFrame) = .{};
-        const outcome: DebugError![]SourceFrame = finish: {
+        const run_source_stack: Fn() DebugError![]SourceFrame = || => {
             for (physical, 0..) |state, i| {
                 self.locations(out, state.source_pc(i), &chain);
-                if (chain.items.len == 0) result.push(out, .{ .state, .physical = i }) catch break :finish error.out_of_memory;
+                if (chain.items.len == 0) result.push(out, .{ .state, .physical = i }) catch return error.out_of_memory;
                 for (chain.items) |loc| {
-                    result.push(out, .{ .state, .physical = i, .loc }) catch break :finish error.out_of_memory;
+                    result.push(out, .{ .state, .physical = i, .loc }) catch return error.out_of_memory;
                     if (result.items.len == max) break;
                 }
                 if (result.items.len == max) break;
             }
-            break :finish result.to_owned_slice(out) catch break :finish error.out_of_memory;
+            return result.to_owned_slice(out) catch return error.out_of_memory;
         };
+        const outcome = run_source_stack();
         if (outcome) |_| {} else |_| { result.deinit(out); }
         chain.deinit(out);
         mem.free(out, physical);
@@ -414,13 +415,11 @@ pub const Debugger = struct {
         const addr = self.find_line(arena.allocator(), file, line, &all) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
         if (self.break_at(addr)) |id| { const exit_value = id; all.deinit(arena.allocator()); arena.deinit(); return exit_value; };
         const id = self.add_break(addr) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
-        const outcome: DebugError!u32 = finish: {
-            for (all.items) |other| {
-                if (other == addr or self.break_at(other) != null) continue;
-                self.insert_break(other, id, true) catch |err| break :finish err;
-            }
-            break :finish id;
-        };
+        for (all.items) |other| {
+            if (other == addr or self.break_at(other) != null) continue;
+            self.insert_break(other, id, true) catch |err| { self.clear_break(id); all.deinit(arena.allocator()); arena.deinit(); return err; };
+        }
+        const outcome: DebugError!u32 = id;
         if (outcome) |_| {} else |_| { self.clear_break(id); }
         all.deinit(arena.allocator());
         arena.deinit();
@@ -514,12 +513,10 @@ pub const Debugger = struct {
         if (bp.hits <= bp.ignore) return false;
         if (bp.condition.len == 0) return true;
         var arena = mem.Arena.init(self.a);
-        const outcome: DebugError!bool = finish: {
-            const vars = self.locals(arena.allocator()) catch break :finish true; // 读不到变量：停下，让人看
-            var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
-            const left = expr.sum(0) catch break :finish true;
-            break :finish (expr.comparison(left) catch break :finish true) orelse true;
-        };
+        const vars = self.locals(arena.allocator()) catch { arena.deinit(); return true; }; // 读不到变量：停下，让人看
+        var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
+        const left = expr.sum(0) catch { arena.deinit(); return true; };
+        const outcome: DebugError!bool = (expr.comparison(left) catch { arena.deinit(); return true; }) orelse true;
         arena.deinit();
         return outcome;
     }
@@ -553,25 +550,19 @@ pub const Debugger = struct {
     fn run_to(self: *Debugger, addr: u64) DebugError!Event {
         if (self.break_at(addr) != null) return self.resume();
         const id = self.add_break(addr) catch |err| return err;
-        const outcome: DebugError!Event = finish: {
-            const tid = self.event_tid;
-            while (true) {
-                const ev = self.resume() catch |err| break :finish err;
-                if (ev != .breakpoint or ev.breakpoint != id) break :finish ev;
-                if (self.event_tid == tid) break :finish .stepped;
-            }
-        };
-        self.clear_break(id);
-        return outcome;
+        const tid = self.event_tid;
+        while (true) {
+            const ev = self.resume() catch |err| { self.clear_break(id); return err; };
+            if (ev != .breakpoint or ev.breakpoint != id) { const outcome: DebugError!Event = ev; self.clear_break(id); return outcome; };
+            if (self.event_tid == tid) { self.clear_break(id); return .stepped; };
+        }
     }
 
     pub fn step_out(self: *Debugger, out: mem.Allocator) DebugError!Event {
         if (self.tid != self.event_tid) return error.bad_state;
         const frames = self.backtrace(out, 2) catch |err| return err;
-        const outcome: DebugError!Event = finish: {
-            if (frames.len < 2 or frames[1] == 0) break :finish error.not_found;
-            break :finish self.run_to(frames[1]);
-        };
+        if (frames.len < 2 or frames[1] == 0) { mem.free(out, frames); return error.not_found; };
+        const outcome: DebugError!Event = self.run_to(frames[1]);
         mem.free(out, frames);
         return outcome;
     }
@@ -606,36 +597,37 @@ pub const Debugger = struct {
     fn source_step(self: *Debugger, out: mem.Allocator, over: bool) DebugError!Event {
         const start = self.locate(out, self.pc() catch |err| return err);
         var scratch = mem.Arena.init(mem.c_allocator());
-        const outcome: DebugError!Event = finish: {
+        const run_source_step: Fn() DebugError!Event = || => {
             const t = scratch.allocator();
             for (0..1000000) |_| {
                 scratch.reset();
-                const before = self.pc() catch |err| break :finish err;
-                const sp = self.reg(.rsp) catch |err| break :finish err;
-                const ev = self.step() catch |err| break :finish err;
-                if (ev != .stepped) break :finish ev;
-                const pc_after = self.pc() catch |err| break :finish err;
+                const before = self.pc() catch |err| return err;
+                const sp = self.reg(.rsp) catch |err| return err;
+                const ev = self.step() catch |err| return err;
+                if (ev != .stepped) return ev;
+                const pc_after = self.pc() catch |err| return err;
                 if (self.call_return(before, sp, pc_after)) |ret| {
                     // 步过和无符号的调用跑到返回地址；步入停在序言之后，参数已经可读。
                     if (!over) {
                         if (self.locate(t, pc_after)) |entry| {
                             if (entry.file.len != 0) {
-                                const body = (os_body_addr(self.symbols(pc_after), pc_after) catch |err| break :finish err) orelse break :finish ev;
-                                const loc = self.locate(t, body) orelse break :finish ev;
-                                if (body <= pc_after or loc.func != entry.func) break :finish ev;
-                                break :finish self.run_to(body);
+                                const body = (os_body_addr(self.symbols(pc_after), pc_after) catch |err| return err) orelse return ev;
+                                const loc = self.locate(t, body) orelse return ev;
+                                if (body <= pc_after or loc.func != entry.func) return ev;
+                                return self.run_to(body);
                             }
                         }
                     }
-                    const back = self.run_to(ret) catch |err| break :finish err;
-                    if (back != .stepped) break :finish back;
+                    const back = self.run_to(ret) catch |err| return err;
+                    if (back != .stepped) return back;
                 }
-                const now = self.locate(t, self.pc() catch |err| break :finish err) orelse continue;
+                const now = self.locate(t, self.pc() catch |err| return err) orelse continue;
                 if (now.line == 0) continue;
-                if (start == null or now.line != start.?.line or now.func != start.?.func or now.file != start.?.file) break :finish ev;
+                if (start == null or now.line != start.?.line or now.func != start.?.func or now.file != start.?.file) return ev;
             }
-            break :finish error.bad_state;
+            return error.bad_state;
         };
+        const outcome = run_source_step();
         scratch.deinit();
         return outcome;
     }
@@ -655,11 +647,9 @@ pub const Debugger = struct {
     // 当前线程的调用栈：每一帧的指令地址（第 0 帧是现在的 rip，后面是各层的返回地址）。Windows 按 .pdata 的展开信息走（穿过系统库）；Linux 按帧指针链走
     pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
         const frames = self.stack(a, max) catch |err| return err;
-        const outcome: DebugError![]u64 = finish: {
-            const pcs = mem.alloc(a, u64, frames.len) catch break :finish error.out_of_memory;
-            for (frames, 0..) |f, i| pcs[i] = f.pc;
-            break :finish pcs;
-        };
+        const pcs = mem.alloc(a, u64, frames.len) catch { mem.free(a, frames); return error.out_of_memory; };
+        for (frames, 0..) |f, i| pcs[i] = f.pc;
+        const outcome: DebugError![]u64 = pcs;
         mem.free(a, frames);
         return outcome;
     }
@@ -708,10 +698,8 @@ pub const Debugger = struct {
         if (n > 4096) return error.bad_state;
         const view = self.indexed(out, parent) catch |err| return err;
         const values = mem.alloc(out, LocalValue, n) catch return error.out_of_memory;
-        const outcome: DebugError![]LocalValue = finish: {
-            for (values, 0..) |*v, i| v.* = view.read(self, out, parent.symbols, start + i) catch |err| break :finish err;
-            break :finish values;
-        };
+        for (values, 0..) |*v, i| v.* = view.read(self, out, parent.symbols, start + i) catch |err| { mem.free(out, values); return err; };
+        const outcome: DebugError![]LocalValue = values;
         if (outcome) |_| {} else |_| { mem.free(out, values); }
         return outcome;
     }
@@ -722,32 +710,30 @@ pub const Debugger = struct {
         if (parent.element != 0) return self.elements(out, parent, 0, 0);
         const fields = os_fields(parent.symbols, out, parent.type_index) catch |err| return err;
         var values: List(LocalValue) = .{};
-        const outcome: DebugError![]LocalValue = finish: {
-            var has_frame = false;
-            var has_handle = false;
-            for (fields, 0..) |field, i| {
-                if (field.name == "frame") has_frame = true;
-                const ti = os_type_info(parent.symbols, out, field.type_index) catch continue;
-                if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
-                const addr = parent.address +% field.offset;
-                if (addr < parent.address) continue;
-                if (i == 0 and field.offset == 0 and field.name == "handle" and ti.kind == .pointer and ti.size == 8) has_handle = true;
-                values.push(out, read_value(self, parent.symbols, out, field.name, false, addr, ti, field.type_index)) catch break :finish error.out_of_memory;
-            }
-            // 与 async fn 的句柄布局一致，真实字段优先于调试器的虚拟字段。
-            if (has_handle and !has_frame) {
-                if (Suspension.read(self, parent.address)) |info| {
-                    var view = info.view(self, out, self.symbols(info.entry));
-                    if (view == null and !self.eh_loaded) {
-                        // 刚加载的共享库可能尚未参与回溯或断点查找。
-                        os_refresh(self);
-                        view = info.view(self, out, self.symbols(info.entry));
-                    }
-                    if (view) |child| values.push(out, child) catch break :finish error.out_of_memory;
+        var has_frame = false;
+        var has_handle = false;
+        for (fields, 0..) |field, i| {
+            if (field.name == "frame") has_frame = true;
+            const ti = os_type_info(parent.symbols, out, field.type_index) catch continue;
+            if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
+            const addr = parent.address +% field.offset;
+            if (addr < parent.address) continue;
+            if (i == 0 and field.offset == 0 and field.name == "handle" and ti.kind == .pointer and ti.size == 8) has_handle = true;
+            values.push(out, read_value(self, parent.symbols, out, field.name, false, addr, ti, field.type_index)) catch { values.deinit(out); return error.out_of_memory; };
+        }
+        // 与 async fn 的句柄布局一致，真实字段优先于调试器的虚拟字段。
+        if (has_handle and !has_frame) {
+            if (Suspension.read(self, parent.address)) |info| {
+                var view = info.view(self, out, self.symbols(info.entry));
+                if (view == null and !self.eh_loaded) {
+                    // 刚加载的共享库可能尚未参与回溯或断点查找。
+                    os_refresh(self);
+                    view = info.view(self, out, self.symbols(info.entry));
                 }
+                if (view) |child| values.push(out, child) catch { values.deinit(out); return error.out_of_memory; };
             }
-            break :finish values.to_owned_slice(out) catch break :finish error.out_of_memory;
-        };
+        }
+        const outcome: DebugError![]LocalValue = values.to_owned_slice(out) catch { values.deinit(out); return error.out_of_memory; };
         values.deinit(out);
         return outcome;
     }
@@ -1021,10 +1007,8 @@ pub fn launch_captured(a: mem.Allocator, exe: []const u8, args: []const []const 
 
 fn start_argv(a: mem.Allocator, exe: []const u8, args: []const []const u8, capture: bool) DebugError!Debugger {
     var line: List(u8) = .{};
-    const outcome: DebugError!Debugger = finish: {
-        io.process.append_command_line(a, args, &line) catch break :finish error.launch_failed;
-        break :finish start_session(a, exe, line.items, capture);
-    };
+    io.process.append_command_line(a, args, &line) catch { line.deinit(a); return error.launch_failed; };
+    const outcome: DebugError!Debugger = start_session(a, exe, line.items, capture);
     line.deinit(a);
     return outcome;
 }
@@ -1036,12 +1020,10 @@ pub fn launch(a: mem.Allocator, exe: []const u8, args: []const u8) DebugError!De
 
 fn start_session(a: mem.Allocator, exe: []const u8, args: []const u8, capture: bool) DebugError!Debugger {
     var d = Debugger{ .a, .primary = .{ .a }, .capture };
-    const outcome: DebugError!Debugger = finish: {
-        os_load_symbols(&d.primary, exe) catch |err| break :finish err;
-        os_launch(&d, exe, args) catch |err| break :finish err;
-        d.event_tid = d.tid;
-        break :finish d;
-    };
+    os_load_symbols(&d.primary, exe) catch |err| { d.deinit(); return err; };
+    os_launch(&d, exe, args) catch |err| { d.deinit(); return err; };
+    d.event_tid = d.tid;
+    const outcome: DebugError!Debugger = d;
     if (outcome) |_| {} else |_| { d.deinit(); }
     return outcome;
 }
@@ -1117,14 +1099,14 @@ fn repeat_marker(seed: u32) u32 {
 test "并发断点目标 parallel marker fixture" {
     var first = thread.spawn(testing.allocator(), .{}, repeat_marker, .{1 as u32}) catch |err| return err;
     var second = thread.spawn(testing.allocator(), .{}, repeat_marker, .{11 as u32}) catch |err| { first.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect(first.join() == 69) catch |err| break :finish err;
-        #expect(second.join() == 249) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(first.join() == 69) catch |err| return err;
+        #expect(second.join() == 249) catch |err| return err;
     };
+    const result = run_checks();
     second.deinit();
     first.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "调试器：两个线程重复经过同一断点不漏报" {
@@ -1133,28 +1115,28 @@ test "调试器：两个线程重复经过同一断点不漏报" {
     const a = arena.allocator();
     const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).?;
     var d = launch(a, me, "parallel marker fixture") catch |err| { arena.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        const id = d.break_function_body("debuggee_thread") catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        const id = d.break_function_body("debuggee_thread") catch |err| return err;
         var seen: u32 = 0;
         for (0..12) |_| {
-            const ev = d.resume() catch |err| break :finish err;
-            #expect(ev == .breakpoint and ev.breakpoint == id) catch |err| break :finish err;
-            for (d.locals(a) catch |err| break :finish err) |v| {
+            const ev = d.resume() catch |err| return err;
+            #expect(ev == .breakpoint and ev.breakpoint == id) catch |err| return err;
+            for (d.locals(a) catch |err| return err) |v| {
                 if (v.name == "x") {
-                    const x = fmt.parse_int(u32, v.text, 10) catch |err| break :finish err;
-                    #expect(x <= 16) catch |err| break :finish err;
+                    const x = fmt.parse_int(u32, v.text, 10) catch |err| return err;
+                    #expect(x <= 16) catch |err| return err;
                     seen |= (1 as u32) << #trunc(u5, x);
                 }
             }
         }
-        #expect(seen == 0x1f87e) catch |err| break :finish err;
-        const end = d.resume() catch |err| break :finish err;
-        #expect(end == .exited and end.exited == 0) catch |err| break :finish err;
-        break :finish null;
+        #expect(seen == 0x1f87e) catch |err| return err;
+        const end = d.resume() catch |err| return err;
+        #expect(end == .exited and end.exited == 0) catch |err| return err;
     };
+    const result = run_checks();
     d.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "debuggee target functions" {
@@ -1170,82 +1152,82 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
     const a = arena.allocator();
     const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).?;
     var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        const id = d.break_function("debuggee_marker") catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        const id = d.break_function("debuggee_marker") catch |err| return err;
         // 运行到函数开头
-        const ev = d.resume() catch |err| break :finish err;
-        #expect(ev == .breakpoint) catch |err| break :finish err;
-        #expect(ev.breakpoint == id) catch |err| break :finish err;
+        const ev = d.resume() catch |err| return err;
+        #expect(ev == .breakpoint) catch |err| return err;
+        #expect(ev.breakpoint == id) catch |err| return err;
         const here = d.location(a).?;
-        #expect(here.func.contains("debuggee_marker")) catch |err| break :finish err;
-        #expect(here.file.ends_with("debugger.bsl")) catch |err| break :finish err;
+        #expect(here.func.contains("debuggee_marker")) catch |err| return err;
+        #expect(here.file.ends_with("debugger.bsl")) catch |err| return err;
         const l0 = here.line;
         // 参数 x 在 rcx 里（Windows x64 的调用约定，函数入口处）；断点只是 int3，寄存器是原样的
-        #expect((d.reg(if (builtin.os == .windows) .rcx else .rdi) catch |err| break :finish err) == 1) catch |err| break :finish err;
+        #expect((d.reg(if (builtin.os == .windows) .rcx else .rdi) catch |err| return err) == 1) catch |err| return err;
         // 调用栈：第 0 帧是目标函数，往上是调用它的测试，一直到线程的启动函数（穿过系统的 kernel32 / ntdll）
-        const bt = d.backtrace(a, 32) catch |err| break :finish err;
-        #expect(bt.len >= if (builtin.os == .windows) 4 else 5) catch |err| break :finish err; // 两个平台都走过系统库：Windows 到线程启动函数，Linux 穿过 libc 的 .eh_frame 到 _start
-        #expect(d.locate(a, bt[0]).?.func.contains("debuggee_marker")) catch |err| break :finish err;
-        #expect(d.locate(a, bt[1] - 1).?.func.contains("debugger.test")) catch |err| break :finish err;
-        if (builtin.os == .windows) (#expect(d.locate(a, bt[^1]) == null) catch |err| break :finish err); // 最外层是 ntdll 的线程启动，不在主映像里
+        const bt = d.backtrace(a, 32) catch |err| return err;
+        #expect(bt.len >= if (builtin.os == .windows) 4 else 5) catch |err| return err; // 两个平台都走过系统库：Windows 到线程启动函数，Linux 穿过 libc 的 .eh_frame 到 _start
+        #expect(d.locate(a, bt[0]).?.func.contains("debuggee_marker")) catch |err| return err;
+        #expect(d.locate(a, bt[1] - 1).?.func.contains("debugger.test")) catch |err| return err;
+        if (builtin.os == .windows) (#expect(d.locate(a, bt[^1]) == null) catch |err| return err); // 最外层是 ntdll 的线程启动，不在主映像里
         // 单步到行变了，再变一次：行号往下走
-        _ = d.step_line(a) catch |err| break :finish err;
+        _ = d.step_line(a) catch |err| return err;
         const l1 = d.location(a).?.line;
-        #expect(l1 != l0) catch |err| break :finish err;
+        #expect(l1 != l0) catch |err| return err;
         // 再走四行：tag、half、pair、y 都赋好了，停在 const z 那一行
-        _ = d.step_line(a) catch |err| break :finish err;
-        _ = d.step_line(a) catch |err| break :finish err;
-        _ = d.step_line(a) catch |err| break :finish err;
-        _ = d.step_line(a) catch |err| break :finish err;
+        _ = d.step_line(a) catch |err| return err;
+        _ = d.step_line(a) catch |err| return err;
+        _ = d.step_line(a) catch |err| return err;
+        _ = d.step_line(a) catch |err| return err;
         const l2 = d.location(a).?.line;
-        #expect(l2 > l1) catch |err| break :finish err;
+        #expect(l2 > l1) catch |err| return err;
         // 局部变量：停在 const y = x + 1 之后（单步两次后），x 是 1、y 是 2
-        const vars = d.locals(a) catch |err| break :finish err;
+        const vars = d.locals(a) catch |err| return err;
         var found_x = false;
         var found_y = false;
         for (vars) |v| {
             if (v.name == "x") {
                 found_x = true;
-                #expect(v.is_param) catch |err| break :finish err;
-                #expect(v.text == "1") catch |err| break :finish err;
-                #expect(v.type_name == "u32") catch |err| break :finish err;
+                #expect(v.is_param) catch |err| return err;
+                #expect(v.text == "1") catch |err| return err;
+                #expect(v.type_name == "u32") catch |err| return err;
             }
             if (v.name == "y") {
                 found_y = true;
-                #expect(v.text == "2") catch |err| break :finish err;
+                #expect(v.text == "2") catch |err| return err;
             }
         }
-        #expect(found_x and found_y) catch |err| break :finish err;
+        #expect(found_x and found_y) catch |err| return err;
         for (vars) |v| {
-            if (v.name == "tag") (#expect(v.text.contains("dbg-tag") and v.text.contains("len=7")) catch |err| break :finish err);
-            if (v.name == "half") (#expect(v.text == "2.5") catch |err| break :finish err);
+            if (v.name == "tag") (#expect(v.text.contains("dbg-tag") and v.text.contains("len=7")) catch |err| return err);
+            if (v.name == "half") (#expect(v.text == "2.5") catch |err| return err);
             if (v.name == "pair") {
-                #expect(v.text == "{ a = 7, b = true }") catch |err| break :finish err;
-                #expect((d.evaluate(a, vars, "pair.a") catch |err| break :finish err).text == "7") catch |err| break :finish err;
-                #expect((d.evaluate(a, vars, "pair.b") catch |err| break :finish err).text == "true") catch |err| break :finish err;
+                #expect(v.text == "{ a = 7, b = true }") catch |err| return err;
+                #expect((d.evaluate(a, vars, "pair.a") catch |err| return err).text == "7") catch |err| return err;
+                #expect((d.evaluate(a, vars, "pair.b") catch |err| return err).text == "true") catch |err| return err;
             }
         }
         // 行断点：解析到的地址回头查，就是这一行（不靠“后面会不会执行到”，各台机器上编出来的指令顺序不同）
-        const rid = d.break_line("debugger.bsl", l2) catch |err| break :finish err;
-        #expect(d.locate(a, d.break_addr(rid).?).?.line == l2) catch |err| break :finish err;
+        const rid = d.break_line("debugger.bsl", l2) catch |err| return err;
+        #expect(d.locate(a, d.break_addr(rid).?).?.line == l2) catch |err| return err;
         d.clear_break(rid);
         // 继续：先拿掉第一个断点（已经过了），再停在第二个函数开头
         d.clear_break(id);
-        const id2 = d.break_function("debuggee_two") catch |err| break :finish err;
-        const ev2 = d.resume() catch |err| break :finish err;
-        #expect(ev2 == .breakpoint) catch |err| break :finish err;
-        #expect(ev2.breakpoint == id2) catch |err| break :finish err;
-        #expect(d.location(a).?.func.contains("debuggee_two")) catch |err| break :finish err;
+        const id2 = d.break_function("debuggee_two") catch |err| return err;
+        const ev2 = d.resume() catch |err| return err;
+        #expect(ev2 == .breakpoint) catch |err| return err;
+        #expect(ev2.breakpoint == id2) catch |err| return err;
+        #expect(d.location(a).?.func.contains("debuggee_two")) catch |err| return err;
         d.clear_break(id2);
         // 跑到结束：退出码 0（测试通过）
-        const ev3 = d.resume() catch |err| break :finish err;
-        #expect(ev3 == .exited) catch |err| break :finish err;
-        #expect(ev3.exited == 0) catch |err| break :finish err;
-        break :finish null;
+        const ev3 = d.resume() catch |err| return err;
+        #expect(ev3 == .exited) catch |err| return err;
+        #expect(ev3.exited == 0) catch |err| return err;
     };
+    const result = run_checks();
     d.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 fn std_trim(s: []const u8) []const u8 {
@@ -1259,50 +1241,44 @@ fn std_trim(s: []const u8) []const u8 {
 test "调试器：条件断点和忽略次数（Windows、Linux）" {
     if (posix.darwin) return; // macOS 的调试接口还没做
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = arena.allocator();
-        const me = (io.process.exe_path(a) catch |err| break :finish err).?;
+        const me = (io.process.exe_path(a) catch |err| return err).?;
         // 条件不成立：一路跑到退出
-        {
-            var d = launch(a, me, "debuggee target") catch |err| break :finish err;
-            const id = d.break_function_body("debuggee_two") catch |err| { d.deinit(); break :finish err; };
-            d.set_condition(id, "x == 99") catch |err| { d.deinit(); break :finish err; };
-            const ev = d.resume() catch |err| { d.deinit(); break :finish err; };
-            #expect(ev == .exited) catch |err| { d.deinit(); break :finish err; };
-            #expect(ev.exited == 0) catch |err| { d.deinit(); break :finish err; };
-            d.deinit();
-        }
+        var miss = launch(a, me, "debuggee target") catch |err| return err;
+        const miss_id = miss.break_function_body("debuggee_two") catch |err| { miss.deinit(); return err; };
+        miss.set_condition(miss_id, "x == 99") catch |err| { miss.deinit(); return err; };
+        const miss_event = miss.resume() catch |err| { miss.deinit(); return err; };
+        #expect(miss_event == .exited) catch |err| { miss.deinit(); return err; };
+        #expect(miss_event.exited == 0) catch |err| { miss.deinit(); return err; };
+        miss.deinit();
         // 条件成立：停下，形参 x 就是 2
-        {
-            var d = launch(a, me, "debuggee target") catch |err| break :finish err;
-            const id = d.break_function_body("debuggee_two") catch |err| { d.deinit(); break :finish err; };
-            d.set_condition(id, "x >= 2") catch |err| { d.deinit(); break :finish err; };
-            const ev = d.resume() catch |err| { d.deinit(); break :finish err; };
-            #expect(ev == .breakpoint) catch |err| { d.deinit(); break :finish err; };
-            const vars = d.locals(a) catch |err| { d.deinit(); break :finish err; };
-            var got = false;
-            for (vars) |v| {
-                if (v.name == "x") {
-                    got = true;
-                    #expect(v.text == "2") catch |err| { d.deinit(); break :finish err; };
-                }
+        var hit = launch(a, me, "debuggee target") catch |err| return err;
+        const hit_id = hit.break_function_body("debuggee_two") catch |err| { hit.deinit(); return err; };
+        hit.set_condition(hit_id, "x >= 2") catch |err| { hit.deinit(); return err; };
+        const hit_event = hit.resume() catch |err| { hit.deinit(); return err; };
+        #expect(hit_event == .breakpoint) catch |err| { hit.deinit(); return err; };
+        const vars = hit.locals(a) catch |err| { hit.deinit(); return err; };
+        var got = false;
+        for (vars) |v| {
+            if (v.name == "x") {
+                got = true;
+                #expect(v.text == "2") catch |err| { hit.deinit(); return err; };
             }
-            #expect(got) catch |err| { d.deinit(); break :finish err; };
-            d.deinit();
         }
+        #expect(got) catch |err| { hit.deinit(); return err; };
+        hit.deinit();
         // 忽略第一次命中：这个函数只调一次，所以不会停
-        {
-            var d = launch(a, me, "debuggee target") catch |err| break :finish err;
-            const id = d.break_function_body("debuggee_two") catch |err| { d.deinit(); break :finish err; };
-            d.set_ignore(id, 1);
-            const ev = d.resume() catch |err| { d.deinit(); break :finish err; };
-            #expect(ev == .exited) catch |err| { d.deinit(); break :finish err; };
-            d.deinit();
-        }
-        break :finish null;
+        var ignored = launch(a, me, "debuggee target") catch |err| return err;
+        const ignored_id = ignored.break_function_body("debuggee_two") catch |err| { ignored.deinit(); return err; };
+        ignored.set_ignore(ignored_id, 1);
+        const ignored_event = ignored.resume() catch |err| { ignored.deinit(); return err; };
+        #expect(ignored_event == .exited) catch |err| { ignored.deinit(); return err; };
+        ignored.deinit();
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "调试器：观察点（Windows、Linux）" {
@@ -1311,34 +1287,34 @@ test "调试器：观察点（Windows、Linux）" {
     const a = arena.allocator();
     const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).?;
     var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        _ = d.break_function_body("debuggee_three") catch |err| break :finish err;
-        const ev = d.resume() catch |err| break :finish err;
-        #expect(ev == .breakpoint) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        _ = d.break_function_body("debuggee_three") catch |err| return err;
+        const ev = d.resume() catch |err| return err;
+        #expect(ev == .breakpoint) catch |err| return err;
         // 找局部变量 acc 的地址，盯住它的写
         var addr: u64 = 0;
-        for (d.locals(a) catch |err| break :finish err) |v| {
+        for (d.locals(a) catch |err| return err) |v| {
             if (v.name == "acc") addr = v.address;
         }
-        #expect(addr != 0) catch |err| break :finish err;
-        const wid = d.watch(addr, 4, .write) catch |err| break :finish err;
+        #expect(addr != 0) catch |err| return err;
+        const wid = d.watch(addr, 4, .write) catch |err| return err;
         // 断点在函数体开头（var acc = 0 之前）：之后 acc 被写三次：0、x + 10（15）、acc + 1（16）
         for ([_]u8{ 0, 15, 16 }) |want| {
-            const evw = d.resume() catch |err| break :finish err;
-            #expect(evw == .watchpoint) catch |err| break :finish err;
-            #expect(evw.watchpoint == wid) catch |err| break :finish err;
-            const cur = d.read(a, addr, 4) catch |err| break :finish err;
-            #expect(cur[0] == want) catch |err| break :finish err;
+            const evw = d.resume() catch |err| return err;
+            #expect(evw == .watchpoint) catch |err| return err;
+            #expect(evw.watchpoint == wid) catch |err| return err;
+            const cur = d.read(a, addr, 4) catch |err| return err;
+            #expect(cur[0] == want) catch |err| return err;
         }
         d.clear_watch(wid);
-        const ev4 = d.resume() catch |err| break :finish err;
-        #expect(ev4 == .exited) catch |err| break :finish err;
-        #expect(ev4.exited == 0) catch |err| break :finish err;
-        break :finish null;
+        const ev4 = d.resume() catch |err| return err;
+        #expect(ev4 == .exited) catch |err| return err;
+        #expect(ev4.exited == 0) catch |err| return err;
     };
+    const result = run_checks();
     d.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "调试器：别的线程里命中断点、切线程、局部变量和调用栈（Windows、Linux）" {
@@ -1347,45 +1323,45 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
     const a = arena.allocator();
     const me = (io.process.exe_path(a) catch |err| { arena.deinit(); return err; }).?;
     var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        const id = d.break_function_body("debuggee_thread") catch |err| break :finish err;
-        const ev = d.resume() catch |err| break :finish err;
-        #expect(ev == .breakpoint) catch |err| break :finish err;
-        #expect(ev.breakpoint == id) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        const id = d.break_function_body("debuggee_thread") catch |err| return err;
+        const ev = d.resume() catch |err| return err;
+        #expect(ev == .breakpoint) catch |err| return err;
+        #expect(ev.breakpoint == id) catch |err| return err;
         // 停下的是新起的那个线程，不是主线程
-        #expect(d.current_thread() != d.main_tid) catch |err| break :finish err;
+        #expect(d.current_thread() != d.main_tid) catch |err| return err;
         const here = d.location(a).?;
-        #expect(here.func.contains("debuggee_thread")) catch |err| break :finish err;
+        #expect(here.func.contains("debuggee_thread")) catch |err| return err;
         var found = false;
-        for (d.locals(a) catch |err| break :finish err) |v| {
+        for (d.locals(a) catch |err| return err) |v| {
             if (v.name == "x") {
                 found = true;
-                #expect(v.text == "4") catch |err| break :finish err;
+                #expect(v.text == "4") catch |err| return err;
             }
         }
-        #expect(found) catch |err| break :finish err;
-        const bt = d.backtrace(a, 16) catch |err| break :finish err;
-        #expect(bt.len >= 2) catch |err| break :finish err;
-        #expect(d.locate(a, bt[0]).?.func.contains("debuggee_thread")) catch |err| break :finish err;
+        #expect(found) catch |err| return err;
+        const bt = d.backtrace(a, 16) catch |err| return err;
+        #expect(bt.len >= 2) catch |err| return err;
+        #expect(d.locate(a, bt[0]).?.func.contains("debuggee_thread")) catch |err| return err;
         // 线程列表里有主线程和这个线程；切回主线程，再切回来
-        const tids = d.threads(a) catch |err| break :finish err;
-        #expect(tids.len >= 2) catch |err| break :finish err;
+        const tids = d.threads(a) catch |err| return err;
+        #expect(tids.len >= 2) catch |err| return err;
         const worker = d.current_thread();
-        d.select_thread(d.main_tid) catch |err| break :finish err;
-        #expect(d.current_thread() == d.main_tid) catch |err| break :finish err;
+        d.select_thread(d.main_tid) catch |err| return err;
+        #expect(d.current_thread() == d.main_tid) catch |err| return err;
         // 主线程在等工作线程。即使在 Linux 上也必须能读它，而非只有线程号。
-        #expect((d.pc() catch |err| break :finish err) != 0) catch |err| break :finish err;
-        #expect((d.backtrace(a, 8) catch |err| break :finish err).len != 0) catch |err| break :finish err;
-        d.select_thread(worker) catch |err| break :finish err;
-        #expect(d.current_thread() == worker) catch |err| break :finish err;
+        #expect((d.pc() catch |err| return err) != 0) catch |err| return err;
+        #expect((d.backtrace(a, 8) catch |err| return err).len != 0) catch |err| return err;
+        d.select_thread(worker) catch |err| return err;
+        #expect(d.current_thread() == worker) catch |err| return err;
         d.clear_break(id);
-        d.select_thread(d.main_tid) catch |err| break :finish err; // 不切回去也能继续原来的事件
-        const ev2 = d.resume() catch |err| break :finish err;
-        #expect(ev2 == .exited) catch |err| break :finish err;
-        #expect(ev2.exited == 0) catch |err| break :finish err;
-        break :finish null;
+        d.select_thread(d.main_tid) catch |err| return err; // 不切回去也能继续原来的事件
+        const ev2 = d.resume() catch |err| return err;
+        #expect(ev2 == .exited) catch |err| return err;
+        #expect(ev2.exited == 0) catch |err| return err;
     };
+    const result = run_checks();
     d.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

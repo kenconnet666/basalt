@@ -229,22 +229,20 @@ pub fn target_of_file(a: mem.Allocator, path: []const u8, base: platform.Target)
     if (!name.ends_with(".bsl")) return base;
     const prefix = name[0..^3]; // 名字.
     var tags: List([]const u8) = .{};
-    const outcome: platform.Target = finish: {
-        const dir = io.path.parent(path);
-        for (read_dir(a, if (dir.len == 0) "." else dir)) |e| {
-            if (e.is_dir or !e.name.starts_with(prefix)) continue;
-            const tag = variant_tag(e.name) orelse continue;
-            if (e.name.len == prefix.len + tag.len + 4) tags.push(a, tag).!; // 名字.标签.bsl（不是 名字.别的.标签.bsl）
-        }
-        if (uses_untagged(tags.items, base)) break :finish base;
-        var names = platform.known.split(", ");
-        while (names.next()) |n| {
-            const t = platform.parse(n) orelse continue;
-            if (t.os == .vulkan and base.os != .vulkan) continue;
-            if (uses_untagged(tags.items, t)) break :finish t;
-        }
-        break :finish base;
-    };
+    const dir = io.path.parent(path);
+    for (read_dir(a, if (dir.len == 0) "." else dir)) |e| {
+        if (e.is_dir or !e.name.starts_with(prefix)) continue;
+        const tag = variant_tag(e.name) orelse continue;
+        if (e.name.len == prefix.len + tag.len + 4) tags.push(a, tag).!; // 名字.标签.bsl（不是 名字.别的.标签.bsl）
+    }
+    if (uses_untagged(tags.items, base)) { const outcome: platform.Target = base; tags.deinit(a); return outcome; };
+    var names = platform.known.split(", ");
+    while (names.next()) |n| {
+        const t = platform.parse(n) orelse continue;
+        if (t.os == .vulkan and base.os != .vulkan) continue;
+        if (uses_untagged(tags.items, t)) { const outcome: platform.Target = t; tags.deinit(a); return outcome; };
+    }
+    const outcome: platform.Target = base;
     tags.deinit(a);
     return outcome;
 }
@@ -365,15 +363,13 @@ pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
 // 没有包、没写、写的认不出（读包时报 B001）都是 null。目标在装模块以前就要定（C 头文件的读取器、运行时……），所以单独先读一遍
 pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
     var arena = mem.Arena.init(a);
-    const outcome: ?platform.Target = finish: {
-        const al = arena.allocator();
-        const dir = package_dir_of(al, entry);
-        if (dir.len == 0) break :finish null;
-        const text = read_source(al, io.path.join(al, dir, "package.jsonc").!) catch break :finish null;
-        const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch break :finish null;
-        const t = j.get("target") orelse break :finish null;
-        break :finish if (t == .string) platform.parse(t.string) else null;
-    };
+    const al = arena.allocator();
+    const dir = package_dir_of(al, entry);
+    if (dir.len == 0) { arena.deinit(); return null; };
+    const text = read_source(al, io.path.join(al, dir, "package.jsonc").!) catch { arena.deinit(); return null; };
+    const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch { arena.deinit(); return null; };
+    const t = j.get("target") orelse { arena.deinit(); return null; };
+    const outcome: ?platform.Target = if (t == .string) platform.parse(t.string) else null;
     arena.deinit();
     return outcome;
 }
@@ -1658,20 +1654,20 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     var p = Program.init(a);
     const al = p.al();
     var out: List(u8) = .{};
-    const outcome: mem.Error![]u8 = finish: {
-        if (!p.load(path)) (out.append_slice(al, "failed\n") catch |cause| break :finish cause);
+    const run_dump: Fn() mem.Error![]u8 = || => {
+        if (!p.load(path)) (out.append_slice(al, "failed\n") catch |cause| return cause);
         for (p.packages.items, 0..) |pk, i| {
-            out.append_slice(al, fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}") catch |cause| break :finish cause) catch |cause| break :finish cause;
-            if (pk.implicit) (out.append_slice(al, " implicit") catch |cause| break :finish cause);
-            if (pk.external) (out.append_slice(al, " external") catch |cause| break :finish cause);
-            for (pk.deps.items) |d| (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}") catch |cause| break :finish cause) catch |cause| break :finish cause);
-            out.append_slice(al, "\n") catch |cause| break :finish cause;
+            out.append_slice(al, fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}") catch |cause| return cause) catch |cause| return cause;
+            if (pk.implicit) (out.append_slice(al, " implicit") catch |cause| return cause);
+            if (pk.external) (out.append_slice(al, " external") catch |cause| return cause);
+            for (pk.deps.items) |d| (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}") catch |cause| return cause) catch |cause| return cause);
+            out.append_slice(al, "\n") catch |cause| return cause;
         }
         for (p.units.items, 0..) |u, i| {
-            out.append_slice(al, fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}") catch |cause| break :finish cause) catch |cause| break :finish cause;
-            if (u.is_index) (out.append_slice(al, " index") catch |cause| break :finish cause);
-            if (u.lazy) (out.append_slice(al, " lazy") catch |cause| break :finish cause);
-            out.append_slice(al, fmt.alloc_print(al, $" {u.path}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+            out.append_slice(al, fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}") catch |cause| return cause) catch |cause| return cause;
+            if (u.is_index) (out.append_slice(al, " index") catch |cause| return cause);
+            if (u.lazy) (out.append_slice(al, " lazy") catch |cause| return cause);
+            out.append_slice(al, fmt.alloc_print(al, $" {u.path}\n") catch |cause| return cause) catch |cause| return cause;
             for (u.imports.items) |imp| {
                 var at: u32 = 0;
                 for (u.module.decls) |n| { // import 语句的起点（ImportEntry 只记了声明）
@@ -1682,16 +1678,17 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
                         else => {},
                     }
                 }
-                const target = if (imp.target.unit == no_unit) "-" else fmt.alloc_print(al, $"{imp.target.unit}") catch |cause| break :finish cause;
-                const member = if (imp.target.member.len == 0) "" else fmt.alloc_print(al, $" {imp.target.member}") catch |cause| break :finish cause;
-                out.append_slice(al, fmt.alloc_print(al, $"  import {at} {target}{member}\n") catch |cause| break :finish cause) catch |cause| break :finish cause;
+                const target = if (imp.target.unit == no_unit) "-" else fmt.alloc_print(al, $"{imp.target.unit}") catch |cause| return cause;
+                const member = if (imp.target.member.len == 0) "" else fmt.alloc_print(al, $" {imp.target.member}") catch |cause| return cause;
+                out.append_slice(al, fmt.alloc_print(al, $"  import {at} {target}{member}\n") catch |cause| return cause) catch |cause| return cause;
             }
-            put_list(al, &out, "siblings", u.siblings.items) catch |cause| break :finish cause;
-            put_list(al, &out, "chain", u.index_chain.items) catch |cause| break :finish cause;
+            put_list(al, &out, "siblings", u.siblings.items) catch |cause| return cause;
+            put_list(al, &out, "chain", u.index_chain.items) catch |cause| return cause;
         }
-        for (p.diags.items) |d| (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| break :finish cause) catch |cause| break :finish cause);
-        break :finish mem.dupe(a, u8, out.items);
+        for (p.diags.items) |d| (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
+        return mem.dupe(a, u8, out.items);
     };
+    const outcome = run_dump();
     out.deinit(al);
     p.deinit();
     return outcome;
@@ -1755,11 +1752,11 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
         \\
     ) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     var p = Program.init(a);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         p.tests = true;
         p.hosted_runtime = true;
-        #expect(p.load(main) and p.diags.items.len == 0) catch |cause| break :finish cause;
-        #expect(!p.frames and !p.fuzz_input) catch |cause| break :finish cause;
+        #expect(p.load(main) and p.diags.items.len == 0) catch |cause| return cause;
+        #expect(!p.frames and !p.fuzz_input) catch |cause| return cause;
         var allocators: usize = 0;
         var startups: usize = 0;
         var mapping: usize = 0;
@@ -1768,78 +1765,78 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
             if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
             if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
             if (u.prefix == "std.sys.debugging" or u.prefix == "std.sys.descriptors") {
-                #expect(u.requested and u.standalone and u.runtime) catch |cause| break :finish cause;
+                #expect(u.requested and u.standalone and u.runtime) catch |cause| return cause;
             }
-            #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix") catch |cause| break :finish cause;
-            #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap")) catch |cause| break :finish cause;
-            #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid") catch |cause| break :finish cause;
+            #expect(u.prefix != "std.sys" and u.prefix != "std.sys.posix") catch |cause| return cause;
+            #expect(u.prefix != "std.core.mem" and !u.prefix.starts_with("std.heap")) catch |cause| return cause;
+            #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid") catch |cause| return cause;
         }
-        #expect(allocators == 1 and startups == 1 and mapping == 1) catch |cause| break :finish cause;
-        break :finish null;
+        #expect(allocators == 1 and startups == 1 and mapping == 1) catch |cause| return cause;
     };
+    const result = run_checks();
     p.deinit();
     tmp.deinit();
     arena.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "未链接的库对象不自带宿主入口，带 main 的自举保留运行时" {
     const a = testing.allocator();
     var tmp = io.TempDir.create(a, "basalt-object") catch |cause| return cause;
     const source = tmp.file(a, "object.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         for ([_]bool{ true, false }) |library| {
-            io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}") catch |cause| break :finish cause;
+            io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}") catch |cause| return cause;
             var p = Program.init(a);
             p.hosted_runtime = true;
             p.symbolizer = true;
             p.object_library = true;
-            #expect(p.load(source) and p.diags.items.len == 0) catch |cause| { p.deinit(); break :finish cause; };
-            #expect(p.object_library == library and p.hosted_runtime != library and p.symbolizer != library) catch |cause| { p.deinit(); break :finish cause; };
-            if (library) (#expect(p.units.items.len == 1) catch |cause| { p.deinit(); break :finish cause; });
+            #expect(p.load(source) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
+            #expect(p.object_library == library and p.hosted_runtime != library and p.symbolizer != library) catch |cause| { p.deinit(); return cause; };
+            if (library) (#expect(p.units.items.len == 1) catch |cause| { p.deinit(); return cause; });
             p.deinit();
         }
-        break :finish null;
     };
+    const result = run_checks();
     mem.free(a, source);
     tmp.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "半精度转换运行时只在匹配目标和类型时加载一次" {
     const a = testing.allocator();
     var tmp = io.TempDir.create(a, "basalt-half") catch |cause| return cause;
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         for (0..3) |mode| {
-            io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }") catch |cause| break :finish cause;
+            io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }") catch |cause| return cause;
             var p = Program.init(a);
             p.target = .{ .os = .linux, .arch = if (mode == 2) .x86_64 else .s390x };
             p.soft_f16 = p.target.soft_f16();
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); break :finish cause; };
+            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
             var count: usize = 0;
             for (p.units.items) |u| {
                 if (u.prefix == "std.core.math.soft_f16_abi") {
-                    #expect(u.runtime) catch |cause| { p.deinit(); break :finish cause; };
+                    #expect(u.runtime) catch |cause| { p.deinit(); return cause; };
                     count += 1;
                 }
             }
-            #expect(count == (if (mode == 1) 1 else 0)) catch |cause| { p.deinit(); break :finish cause; };
+            #expect(count == (if (mode == 1) 1 else 0)) catch |cause| { p.deinit(); return cause; };
             p.deinit();
         }
-        break :finish null;
     };
+    const result = run_checks();
     mem.free(a, main);
     tmp.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "普通构建和基准不把测试运行器的导出当成根" {
     const a = testing.allocator();
     var tmp = io.TempDir.create(a, "basalt-runners") catch |cause| return cause;
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const failed_with: ?anyerror = finish: {
-        io.write_file(io.blocking(), main, "pub fn main() void {}") catch |cause| break :finish cause;
+    const run_checks: Fn() anyerror!void = || => {
+        io.write_file(io.blocking(), main, "pub fn main() void {}") catch |cause| return cause;
         for (0..3) |mode| {
             var p = Program.init(a);
             p.hosted_runtime = true;
@@ -1847,28 +1844,28 @@ test "普通构建和基准不把测试运行器的导出当成根" {
             p.tests = mode != 0;
             p.test_runner = mode == 1;
             p.bench_runner = mode == 2;
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); break :finish cause; };
+            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
             var runner = false;
             var bench = false;
             for (p.units.items) |u| {
                 if (u.prefix == "std.diag.runner") runner = u.requested;
                 if (u.prefix == "std.diag.bench") bench = u.requested;
             }
-            #expect(runner == p.test_runner and bench == p.bench_runner) catch |cause| { p.deinit(); break :finish cause; };
+            #expect(runner == p.test_runner and bench == p.bench_runner) catch |cause| { p.deinit(); return cause; };
             p.deinit();
         }
-        break :finish null;
     };
+    const result = run_checks();
     mem.free(a, main);
     tmp.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "断言运行时只由有效的单参数断言和错误断言引入" {
     const a = testing.allocator();
     var tmp = io.TempDir.create(a, "basalt-assertion-import") catch |cause| return cause;
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const sources = [_][]const u8{
             "fn hint(x: bool) bool { return #expect(x, true); }",
             "test \"case\" { #expect(true) catch |err| return err; }",
@@ -1877,47 +1874,47 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
             "fn f() anyerror!void { #expect_error(error.bad, g()) catch |err| return err; }",
         };
         for (sources, 0..) |src, i| {
-            io.write_file(io.blocking(), main, src) catch |cause| break :finish cause;
+            io.write_file(io.blocking(), main, src) catch |cause| return cause;
             var p = Program.init(a);
             p.hosted_runtime = true;
             p.tests = i == 2;
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); break :finish cause; };
+            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
             var requested = false;
             for (p.units.items) |u| {
                 if (u.prefix == "std.diag.expect") requested = u.requested;
             }
-            #expect(requested == (i >= 2)) catch |cause| { p.deinit(); break :finish cause; };
+            #expect(requested == (i >= 2)) catch |cause| { p.deinit(); return cause; };
             p.deinit();
         }
-        break :finish null;
     };
+    const result = run_checks();
     mem.free(a, main);
     tmp.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "只有作为值的惰性查询才隐式引入协程帧" {
     const a = testing.allocator();
     var tmp = io.TempDir.create(a, "basalt-query-frames") catch |cause| return cause;
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const sources = [_][]const u8{
             "fn f(xs: []u32) void { for (from x in xs select x) |v| _ = v; }",
             "fn f(xs: []u32) void { _ = from x in xs select x into count; }",
             "fn f(xs: []u32) void { var g = from x in xs select x; g.deinit(); }",
         };
         for (sources, 0..) |src, i| {
-            io.write_file(io.blocking(), main, src) catch |cause| break :finish cause;
+            io.write_file(io.blocking(), main, src) catch |cause| return cause;
             var p = Program.init(a);
-            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); break :finish cause; };
-            #expect(p.frames == (i == 2)) catch |cause| { p.deinit(); break :finish cause; };
+            #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
+            #expect(p.frames == (i == 2)) catch |cause| { p.deinit(); return cause; };
             p.deinit();
         }
-        break :finish null;
     };
+    const result = run_checks();
     mem.free(a, main);
     tmp.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "裸机的内存：数和带单位的字符串" {

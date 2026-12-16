@@ -15,18 +15,18 @@ pub fn main() anyerror!void {
     a.free(p, if (shrunk) limit else limit + 1, 1);
 
     var data = mem.alloc(a, u8, limit + 1) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_main: Fn() anyerror!void = || => {
         data[0] = 11;
         data[limit - 1] = 22;
-        data = mem.realloc(a, data, limit) catch |err| break :finish err;
-        #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| break :finish err;
-        data = mem.realloc(a, data, limit + 1) catch |err| break :finish err;
-        #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| break :finish err;
-        data = mem.realloc(a, data, 1) catch |err| break :finish err;
-        #expect(data[0] == 11) catch |err| break :finish err;
+        data = mem.realloc(a, data, limit) catch |err| return err;
+        #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| return err;
+        data = mem.realloc(a, data, limit + 1) catch |err| return err;
+        #expect(data[0] == 11 and data[limit - 1] == 22) catch |err| return err;
+        data = mem.realloc(a, data, 1) catch |err| return err;
+        #expect(data[0] == 11) catch |err| return err;
         io.println("resize ok");
-        break :finish null;
     };
+    const result = run_main();
     mem.free(a, data);
-    if (failed_with) |failure| return failure;
+    return result;
 }

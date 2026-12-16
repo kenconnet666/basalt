@@ -1,6 +1,6 @@
 //*
 语句 → IR（emit.bsl 的 Emitter 用；照 C++ emit_ir.cpp 的“语句”一节）：块和作用域、作用域清理（每个出口各抄一份）、
-if / while（带标签的块是只转一圈的 while）、break / continue / return、switch。
+if / while、break / continue / return、switch。
 作用域：Emitter.scopes 记每层作用域登记的第一个 清理操作 在 Emitter.cleanups 里的下标，出作用域时截掉。
 *//
 

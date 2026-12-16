@@ -54,11 +54,13 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
         at_e: usize,
     };
 
-    const states = comptime blk: {
+    fn all_states() [ns]S {
         var xs: [ns]S = undefined;
         for (#fields(S), 0..) |f, i| xs[i] = #field(S, f.name);
-        break :blk xs;
-    };
+        return xs;
+    }
+
+    const states = comptime all_states();
     const plan = comptime build();
 
     comptime {

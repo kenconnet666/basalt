@@ -124,31 +124,31 @@ fn repeat(n: u32) u32 {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_main: Fn() anyerror!void = || => {
         const n = args.list.len;
         if (n == 2) _ = to_unsigned(-1);
         if (n == 3) _ = to_signed(255);
         if (n == 4) _ = code(#bit_cast(Signed, 99 as i16));
-        if (to_signed(7) != .middle or to_unsigned(7) != .first) break :finish error.casts;
-        if (code(.below) != -2 or code(.middle) != 7 or code(.high) != 20) break :finish error.code;
-        if (label(.below) != "below" or select(.high) != "top" or select(.middle) != "seven") break :finish error.names;
-        if (mask(.read, .write) != 1 or mask(.admin, .read) != 3) break :finish error.flags;
-        if (status(error.absent) != 11 or status(error.busy) != 11 or status(error.late) != 12) break :finish error.status;
-        if (invert(true) or !invert(false)) break :finish error.bool_value;
-        if (repeat(6) != 20 or evaluations != 6) break :finish error.repeated;
+        if (to_signed(7) != .middle or to_unsigned(7) != .first) return error.casts;
+        if (code(.below) != -2 or code(.middle) != 7 or code(.high) != 20) return error.code;
+        if (label(.below) != "below" or select(.high) != "top" or select(.middle) != "seven") return error.names;
+        if (mask(.read, .write) != 1 or mask(.admin, .read) != 3) return error.flags;
+        if (status(error.absent) != 11 or status(error.busy) != 11 or status(error.late) != 12) return error.status;
+        if (invert(true) or !invert(false)) return error.bool_value;
+        if (repeat(6) != 20 or evaluations != 6) return error.repeated;
         var x: i32 = -1100;
         while (x <= 1100) : (x += 1) {
             const expected: i32 = if (x >= -1000 and x <= -50) x + 10 else if (x >= -2 and x <= 2) x + 22 else if (x == 7 or x == 9) 77 else if (x >= 100 and x <= 999) 31 else 42;
-            if (range(x) != expected) break :finish error.ranges;
+            if (range(x) != expected) return error.ranges;
         }
         var u: u16 = 0;
         while (u < 256) : (u += 1) {
             const expected: u8 = if (u < 64) 1 else if (u <= 128) 2 else 3;
-            if (narrow(u as u8) != expected) break :finish error.exhaustive;
+            if (narrow(u as u8) != expected) return error.exhaustive;
         }
         io.println("dispatch ok");
-        break :finish null;
     };
+    const result = run_main();
     args.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

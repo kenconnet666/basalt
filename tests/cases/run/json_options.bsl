@@ -83,33 +83,33 @@ fn run() anyerror!void {
     var arena = mem.Arena.init(mem.c_allocator());
     const a = arena.allocator();
     var out: List(u8) = .{};
-    const failed_with: ?anyerror = finish: {
+    const run_run: Fn() anyerror!void = || => {
         var w = io.ListWriter{ .list = &out, .a };
 
         const p = Params{ .text_document = .{ .uri = "file:///a.bsl" }, .position = .{ .line = 3, .character = 7 }, .kind = .function };
-        json.write_with(w.writer(), p, opts) catch |err| break :finish err;
+        json.write_with(w.writer(), p, opts) catch |err| return err;
         io.print($"{out.items}\n");
-        const back = json.parse(Params, a, out.items, opts) catch |err| break :finish err;
+        const back = json.parse(Params, a, out.items, opts) catch |err| return err;
         io.print($"uri {back.text_document.uri} line {back.position.line} character {back.position.character} kind {#tag_name(back.kind)}\n");
-        const by_name = json.parse(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\"position\":{\"line\":0,\"character\":0},\"kind\":\"variable\"}", opts) catch |err| break :finish err;
+        const by_name = json.parse(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\"position\":{\"line\":0,\"character\":0},\"kind\":\"variable\"}", opts) catch |err| return err;
         io.print($"kind by name: {#tag_name(by_name.kind)}\n");
 
         out.clear();
-        json.write_with(w.writer(), Item{ .label = "x" }, opts) catch |err| break :finish err;
+        json.write_with(w.writer(), Item{ .label = "x" }, opts) catch |err| return err;
         io.print($"{out.items}\n");
         out.clear();
-        json.write_with(w.writer(), Item{ .label = "x", .detail = "u32" }, opts) catch |err| break :finish err;
+        json.write_with(w.writer(), Item{ .label = "x", .detail = "u32" }, opts) catch |err| return err;
         io.print($"{out.items}\n");
 
         out.clear();
-        json.write(w.writer(), Contents{ .text = "plain" }) catch |err| break :finish err;
-        w.writer().write(" ") catch |err| break :finish err;
-        json.write(w.writer(), Contents{ .markup = .{ .kind = "markdown", .value = "**x**" } }) catch |err| break :finish err;
-        w.writer().write(" ") catch |err| break :finish err;
-        json.write(w.writer(), Contents.none) catch |err| break :finish err;
+        json.write(w.writer(), Contents{ .text = "plain" }) catch |err| return err;
+        w.writer().write(" ") catch |err| return err;
+        json.write(w.writer(), Contents{ .markup = .{ .kind = "markdown", .value = "**x**" } }) catch |err| return err;
+        w.writer().write(" ") catch |err| return err;
+        json.write(w.writer(), Contents.none) catch |err| return err;
         io.print($"{out.items}\n");
         for ([_][]const u8{ "\"plain\"", "{\"kind\":\"markdown\",\"value\":\"**x**\"}", "null" }) |text| {
-            switch (json.parse(Contents, a, text, .{}) catch |err| break :finish err) {
+            switch (json.parse(Contents, a, text, .{}) catch |err| return err) {
                 .text => |s| io.print($"text {s}\n"),
                 .markup => |m| io.print($"markup {m.kind} {m.value}\n"),
                 .none => io.print("none\n"),
@@ -117,9 +117,9 @@ fn run() anyerror!void {
         }
 
         out.clear();
-        json.write_with(w.writer(), Cancel{ ._meta = 7, .request_id = 2 }, opts) catch |err| break :finish err;
+        json.write_with(w.writer(), Cancel{ ._meta = 7, .request_id = 2 }, opts) catch |err| return err;
         io.print($"{out.items}\n");
-        const c = json.parse(Cancel, a, out.items, opts) catch |err| break :finish err;
+        const c = json.parse(Cancel, a, out.items, opts) catch |err| return err;
         io.print($"meta {c._meta.?} request {c.request_id}\n");
 
         // 出错的地方：路径（键照 JSON 里的写法）、行列；缺字段时指到缺的那个
@@ -127,11 +127,11 @@ fn run() anyerror!void {
         report(Bag, a, "{\"items\":[1,2,\"x\"]}");
         report(Params, a, "{\"textDocument\":{},\"position\":{\"line\":0,\"character\":0},\"kind\":1}");
         report(Params, a, "{\"textDocument\":{\"uri\":\"u\"},\"position\":{\"line\":0,\"character\":0},\"kind\":1} extra");
-        break :finish null;
     };
+    const result = run_run();
     out.deinit(a);
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 const Bag = struct {

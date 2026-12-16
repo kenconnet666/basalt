@@ -133,11 +133,9 @@ pub fn main() anyerror!void {
 
     // 带数据的读写锁换成公平的；FairRwLock 的 try：拿着读锁时别的读者能进、写者不能
     var table: sync.RwLocked(u32, sync.FairRwLock) = .{ .value = 0 };
-    {
-        var g = table.write();
-        g.value.* = 7;
-        g.deinit();
-    }
+    var g = table.write();
+    g.value.* = 7;
+    g.deinit();
     var r = table.read();
     const seen = r.value.*;
     const r2 = table.l.try_read();
@@ -148,10 +146,11 @@ pub fn main() anyerror!void {
     }
     const writer_blocked = table.l.try_write() == null;
     r.deinit();
-    const writer_after = if (table.l.try_write()) |g3| blk: {
+    var writer_after: bool = false;
+    if (table.l.try_write()) |g3| {
         var gg = g3;
         gg.deinit();
-        break :blk true;
-    } else false;
+        writer_after = true;
+    }
     io.println($"locked {seen} fair try {reader_ok} {!writer_blocked} {writer_after}");
 }

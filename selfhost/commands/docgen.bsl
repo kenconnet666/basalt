@@ -35,7 +35,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         return 1;
     }
     var index: List(u8) = .{};
-    const outcome: u8 = finish: {
+    const run_doc_cmd: Fn() u8 = || => {
         const root_name = if (p.packages.items.len != 0) p.packages.items[0].name else input;
         index.append_slice(al, fmt.alloc_print(al, $"# {root_name}\n\n").!).!;
         var n: usize = 0;
@@ -46,7 +46,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             const file = fmt.alloc_print(al, $"{out_dir}/{u.prefix}.md").!;
             io.write_atomic(blk, al, file, md) catch {
                 io.eprintln($"error: can't write {file}");
-                break :finish 1;
+                return 1;
             };
             const lines = LineIndex.init(al, u.text).!;
             const m = doc.module_doc(al, &lines);
@@ -57,11 +57,12 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         const idx = fmt.alloc_print(al, $"{out_dir}/index.md").!;
         io.write_atomic(blk, al, idx, index.items) catch {
             io.eprintln($"error: can't write {idx}");
-            break :finish 1;
+            return 1;
         };
         io.eprintln($"wrote {n} module{if (n == 1) "" else "s"} to {out_dir}");
-        break :finish 0;
+        return 0;
     };
+    const outcome = run_doc_cmd();
     index.deinit(al);
     p.deinit();
     arena.deinit();
@@ -268,7 +269,7 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
     const al = arena.allocator();
     const dir = fmt.alloc_print(al, $"basalt-out/doc-test-{time.Instant.now().ns}").!;
     io.blocking().make_path(dir) catch {};
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const src =
             \\// 平面几何。
             \\
@@ -297,19 +298,19 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
             \\
         ;
         const file = fmt.alloc_print(al, $"{dir}/geo.bsl").!;
-        io.write_file(io.blocking(), file, src) catch |err| break :finish err;
+        io.write_file(io.blocking(), file, src) catch |err| return err;
         const out = fmt.alloc_print(al, $"{dir}/doc").!;
-        #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={out}").! }) == 0) catch |err| break :finish err;
-        const t = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{out}/geo.md").!) catch |err| break :finish err;
-        #expect(t.starts_with("# geo\n\n平面几何。")) catch |err| break :finish err;
-        #expect(t.index_of("## struct Vec2\n\n```basalt\npub const Vec2\n```\n\n二维的点") != null) catch |err| break :finish err;
-        #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null) catch |err| break :finish err;
-        #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null) catch |err| break :finish err;
-        #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null) catch |err| break :finish err;
-        #expect(t.index_of("hidden") == null) catch |err| break :finish err;
-        break :finish null;
+        #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={out}").! }) == 0) catch |err| return err;
+        const t = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{out}/geo.md").!) catch |err| return err;
+        #expect(t.starts_with("# geo\n\n平面几何。")) catch |err| return err;
+        #expect(t.index_of("## struct Vec2\n\n```basalt\npub const Vec2\n```\n\n二维的点") != null) catch |err| return err;
+        #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null) catch |err| return err;
+        #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null) catch |err| return err;
+        #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null) catch |err| return err;
+        #expect(t.index_of("hidden") == null) catch |err| return err;
     };
+    const result = run_checks();
     io.blocking().delete_tree(al, dir) catch {};
     arena.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }

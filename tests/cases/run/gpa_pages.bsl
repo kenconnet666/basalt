@@ -43,8 +43,8 @@ pub fn main() anyerror!void {
     const a = heap.gpa();
     const base = heap.gpa_stats().pages_used;
     const big = mem.alloc(a, []u8, 4000) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        for (big) |*p| p.* = mem.alloc(a, u8, 1000) catch |err| break :finish err; // 1024 那档：一页 63 块，约 64 页
+    const run_main: Fn() anyerror!void = || => {
+        for (big) |*p| p.* = mem.alloc(a, u8, 1000) catch |err| return err; // 1024 那档：一页 63 块，约 64 页
         const peak = heap.gpa_stats().pages_used;
         for (big) |p| mem.free(a, p);
         const after = heap.gpa_stats();
@@ -52,23 +52,23 @@ pub fn main() anyerror!void {
         io.println($"cached at most 64 {after.pages_cached <= 64}");
 
         const ab0 = heap.gpa_stats().pages_abandoned;
-        var t1 = thread.spawn(a, .{}, fill, .{a}) catch |err| break :finish err;
-        t1.join() catch |err| break :finish err;
+        var t1 = thread.spawn(a, .{}, fill, .{a}) catch |err| return err;
+        t1.join() catch |err| return err;
         before_adopt = heap.gpa_stats().pages_abandoned;
         io.println($"abandoned {before_adopt - ab0}");
         for (shared) |p| mem.free(a, p); // 放回没主的页：挂在它们的 thread_free 上
-        var t2 = thread.spawn(a, .{}, use_class, .{a}) catch |err| break :finish err;
-        t2.join() catch |err| break :finish err;
+        var t2 = thread.spawn(a, .{}, use_class, .{a}) catch |err| return err;
+        t2.join() catch |err| return err;
         const end = heap.gpa_stats();
         io.println($"empty pages released {end.pages_abandoned == ab0}");
 
-        var t3 = thread.spawn(a, .{}, fill_page, .{a}) catch |err| break :finish err;
-        t3.join() catch |err| break :finish err;
-        var t4 = thread.spawn(a, .{}, alloc_one, .{a}) catch |err| break :finish err;
-        t4.join() catch |err| break :finish err;
+        var t3 = thread.spawn(a, .{}, fill_page, .{a}) catch |err| return err;
+        t3.join() catch |err| return err;
+        var t4 = thread.spawn(a, .{}, alloc_one, .{a}) catch |err| return err;
+        t4.join() catch |err| return err;
         for (full) |p| mem.free(a, p);
-        break :finish null;
     };
+    const result = run_main();
     mem.free(a, big);
-    if (failed_with) |failure| return failure;
+    return result;
 }

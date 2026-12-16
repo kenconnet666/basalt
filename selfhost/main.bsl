@@ -89,14 +89,11 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     }
     var tools = mcp_server.Tools.init(io.blocking(), a) catch return 1;
     var srv = mcp.Server.init(io.blocking(), a, io.stdin(), io.stdout(), .{ .name = "basalt (selfhost)", .version = build.version });
-    const outcome: u8 = finish: {
-        srv.instructions = mcp_server.instructions; // 读代码、改代码各按什么顺序用哪些工具（同 gopls 的 MCP）
-        srv.run(&tools as mcp.Handler) catch break :finish 1;
-        break :finish 0;
-    };
+    srv.instructions = mcp_server.instructions; // 读代码、改代码各按什么顺序用哪些工具（同 gopls 的 MCP）
+    srv.run(&tools as mcp.Handler) catch { srv.deinit(); tools.deinit(); return 1; };
     srv.deinit();
     tools.deinit();
-    return outcome;
+    return 0;
 }
 
 // basalt-core daemon --socket=路径 [--idle=秒]：常驻的编译器（daemon/server.bsl；客户端 basalt 连不上时自己起它）
@@ -225,16 +222,14 @@ fn clean_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
         dir = x[10..];
     }
     var arena = mem.Arena.init(a);
-    const outcome: u8 = finish: {
-        io.blocking().delete_tree(arena.allocator(), dir) catch {};
-        if (io.exists(io.blocking(), dir)) {
-            log.err($"can't remove {dir}");
-            break :finish 1;
-        }
-        break :finish 0;
-    };
+    io.blocking().delete_tree(arena.allocator(), dir) catch {};
+    if (io.exists(io.blocking(), dir)) {
+        log.err($"can't remove {dir}");
+        arena.deinit();
+        return 1;
+    }
     arena.deinit();
-    return outcome;
+    return 0;
 }
 
 // 一行一个记号「行:列 种类 原文」，诊断写到标准错误；列按码点数（同 basalt dump tokens）。有错是 1
@@ -272,17 +267,18 @@ fn syntax_tree(a: mem.Allocator, path: []const u8) u8 {
     var diags = lexer.Diags{ .a };
     const m = parser.parse(arena.allocator(), text, &diags);
     var out: List(u8) = .{};
-    const outcome: u8 = finish: {
-        ast.dump(a, &out, &m) catch break :finish 1;
-        io.stdout().write(out.items) catch break :finish 1;
+    const run_syntax_tree: Fn() u8 = || => {
+        ast.dump(a, &out, &m) catch return 1;
+        io.stdout().write(out.items) catch return 1;
         var where = Cursor{ .text };
         for (diags.list.items) |d| {
             where = Cursor{ .text };
             where.seek(d.begin);
             io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
         }
-        break :finish if (diags.list.items.len > 0) 1 else 0;
+        return if (diags.list.items.len > 0) 1 else 0;
     };
+    const outcome = run_syntax_tree();
     out.deinit(a);
     diags.deinit();
     arena.deinit();
@@ -490,21 +486,24 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     argv.push(a, r.exe).!;
     argv.append_slice(a, pass.items).!;
     const bench_dir = fmt.alloc_print(a, $"--bench-dir={opts.out_dir}/bench").!; // 基线放在输出目录里（std.core.diag.bench）
-    const outcome: u8 = finish: {
-        if (what == "bench") argv.push(a, bench_dir).!;
-        if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-        // 常驻时请命令行那头跑（终端、标准输入、Ctrl+C 在那边）
-        const code = protocol.run_program(a, argv.items) orelse {
-            log.err($"can't run {r.exe}");
-            break :finish 1;
-        };
-        if (opts.coverage) {
-            const report = build.coverage_report(a, r);
-            io.eprint(report);
-            mem.free(a, report);
-        }
-        break :finish code;
+    if (what == "bench") argv.push(a, bench_dir).!;
+    if (opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
+    // 常驻时请命令行那头跑（终端、标准输入、Ctrl+C 在那边）
+    const code = protocol.run_program(a, argv.items) orelse {
+        log.err($"can't run {r.exe}");
+        mem.free(a, bench_dir);
+        argv.deinit(a);
+        build.free_result(a, r);
+        fuzz_args.deinit(a);
+        pass.deinit(a);
+        return 1;
     };
+    if (opts.coverage) {
+        const report = build.coverage_report(a, r);
+        io.eprint(report);
+        mem.free(a, report);
+    }
+    const outcome: u8 = code;
     mem.free(a, bench_dir);
     argv.deinit(a);
     build.free_result(a, r);

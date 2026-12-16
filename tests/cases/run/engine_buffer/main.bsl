@@ -100,61 +100,61 @@ test "连续打字按 300 ms 和同一个词合并成一步撤销，撤销恢复
     #expect((b.undo() catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; }) == null) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
     #expect(!b.modified()) catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; };
     var r = (b.redo() catch |err| { s2.deinit(a); s1.deinit(a); sel.deinit(a); b.deinit(); return err; }).?;
-    const failed_with: ?anyerror = finish: {
-        #expect(b.text().equals("hello ")) catch |err| break :finish err;
-        #expect(r.primary_selection() == Selection.cursor(6)) catch |err| break :finish err;
-        var r2 = (b.redo() catch |err| break :finish err).?;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(b.text().equals("hello ")) catch |err| return err;
+        #expect(r.primary_selection() == Selection.cursor(6)) catch |err| return err;
+        var r2 = (b.redo() catch |err| return err).?;
         r2.deinit(a);
-        #expect(b.text().equals("hello world")) catch |err| break :finish err;
+        #expect(b.text().equals("hello world")) catch |err| return err;
         // 超过 300 ms 另起一步
         sel.set(Selection.cursor(11));
-        type_text(a, &b, &sel, &t, "!") catch |err| break :finish err;
+        type_text(a, &b, &sel, &t, "!") catch |err| return err;
         t += 1000;
-        type_text(a, &b, &sel, &t, "?") catch |err| break :finish err;
-        var u = (b.undo() catch |err| break :finish err).?;
+        type_text(a, &b, &sel, &t, "?") catch |err| return err;
+        var u = (b.undo() catch |err| return err).?;
         u.deinit(a);
-        #expect(b.text().equals("hello world!")) catch |err| break :finish err;
+        #expect(b.text().equals("hello world!")) catch |err| return err;
         // 新的编辑清空重做栈
-        _ = b.edit_one(0, 0, "X", .{}) catch |err| break :finish err;
-        #expect(!b.can_redo()) catch |err| break :finish err;
-        break :finish null;
+        _ = b.edit_one(0, 0, "X", .{}) catch |err| return err;
+        #expect(!b.can_redo()) catch |err| return err;
     };
+    const result = run_checks();
     r.deinit(a);
     s2.deinit(a);
     s1.deinit(a);
     sel.deinit(a);
     b.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "连续退格合并；关掉事务后不再合并；存盘点" {
     const a = testing.allocator();
     var b = Buffer.init(a, "abcdef") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var t: u64 = 0;
         var at: usize = 6;
         while (at > 3) : (at -= 1) {
             t += 10;
-            _ = b.edit_one(at - 1, at, "", .{ .kind = .deleting, .time_ms = t }) catch |err| break :finish err;
+            _ = b.edit_one(at - 1, at, "", .{ .kind = .deleting, .time_ms = t }) catch |err| return err;
         }
-        #expect(b.text().equals("abc")) catch |err| break :finish err;
+        #expect(b.text().equals("abc")) catch |err| return err;
         b.mark_saved();
-        #expect(!b.modified()) catch |err| break :finish err;
+        #expect(!b.modified()) catch |err| return err;
         t += 10;
-        _ = b.edit_one(2, 3, "", .{ .kind = .deleting, .time_ms = t }) catch |err| break :finish err; // 存盘点之后：另起一步
-        #expect(b.modified()) catch |err| break :finish err;
-        var u1 = (b.undo() catch |err| break :finish err).?;
+        _ = b.edit_one(2, 3, "", .{ .kind = .deleting, .time_ms = t }) catch |err| return err; // 存盘点之后：另起一步
+        #expect(b.modified()) catch |err| return err;
+        var u1 = (b.undo() catch |err| return err).?;
         u1.deinit(a);
-        #expect(b.text().equals("abc")) catch |err| break :finish err;
-        #expect(!b.modified()) catch |err| break :finish err;
-        var u2 = (b.undo() catch |err| break :finish err).?;
+        #expect(b.text().equals("abc")) catch |err| return err;
+        #expect(!b.modified()) catch |err| return err;
+        var u2 = (b.undo() catch |err| return err).?;
         u2.deinit(a);
-        #expect(b.text().equals("abcdef")) catch |err| break :finish err; // 三次退格是一步
-        #expect(b.modified()) catch |err| break :finish err;
-        break :finish null;
+        #expect(b.text().equals("abcdef")) catch |err| return err; // 三次退格是一步
+        #expect(b.modified()) catch |err| return err;
     };
+    const result = run_checks();
     b.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "外部修改按行差异合成一次编辑，没改的行上的锚点不动，可以撤销" {
@@ -166,17 +166,17 @@ test "外部修改按行差异合成一次编辑，没改的行上的锚点不�
     #expect(b.resolve(a3) == 14) catch |err| { b.deinit(); return err; };
     #expect(b.line_ending == .lf) catch |err| { b.deinit(); return err; };
     var last = b.changes_since(a, b.version - 1) catch |err| { b.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect(last.edits.items.len == 2) catch |err| break :finish err;
-        var u = (b.undo() catch |err| break :finish err).?;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(last.edits.items.len == 2) catch |err| return err;
+        var u = (b.undo() catch |err| return err).?;
         u.deinit(a);
-        #expect(b.text().equals("line1\nline2\nline3\n")) catch |err| break :finish err;
-        #expect(b.resolve(a3) == 12) catch |err| break :finish err;
-        break :finish null;
+        #expect(b.text().equals("line1\nline2\nline3\n")) catch |err| return err;
+        #expect(b.resolve(a3) == 12) catch |err| return err;
     };
+    const result = run_checks();
     last.deinit(a);
     b.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // 固定种子的伪随机数（xorshift64*）：结果和平台无关
@@ -207,8 +207,8 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
     const release_next: Fn() void = || => {
         for (future.items) |s| mem.free(a, s);
     };
-    const failed_with: ?anyerror = finish: {
-        past.push(a, b.text().to_string(a)) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        past.push(a, b.text().to_string(a)) catch |err| return err;
         for (0..400) |_| {
             const op = rng.below(10);
             if (op < 6) {
@@ -222,33 +222,33 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
                     ins[0] = 'z';
                     k = 1;
                 }
-                _ = b.edit_one(at, end, ins[0..k], .{}) catch |err| break :finish err;
-                past.push(a, b.text().to_string(a)) catch |err| break :finish err;
+                _ = b.edit_one(at, end, ins[0..k], .{}) catch |err| return err;
+                past.push(a, b.text().to_string(a)) catch |err| return err;
                 for (future.items) |s| mem.free(a, s);
                 future.clear();
             } else if (op < 8) {
-                const got = b.undo() catch |err| break :finish err;
-                #expect((got != null) == (past.items.len > 1)) catch |err| break :finish err;
+                const got = b.undo() catch |err| return err;
+                #expect((got != null) == (past.items.len > 1)) catch |err| return err;
                 if (got) |s| {
                     var sel = s;
                     sel.deinit(a);
-                    future.push(a, past.pop().?) catch |err| break :finish err;
+                    future.push(a, past.pop().?) catch |err| return err;
                 }
             } else {
-                const got = b.redo() catch |err| break :finish err;
-                #expect((got != null) == (future.items.len > 0)) catch |err| break :finish err;
+                const got = b.redo() catch |err| return err;
+                #expect((got != null) == (future.items.len > 0)) catch |err| return err;
                 if (got) |s| {
                     var sel = s;
                     sel.deinit(a);
-                    past.push(a, future.pop().?) catch |err| break :finish err;
+                    past.push(a, future.pop().?) catch |err| return err;
                 }
             }
-            #expect(b.text().equals(past.items[^1])) catch |err| break :finish err;
+            #expect(b.text().equals(past.items[^1])) catch |err| return err;
         }
-        break :finish null;
     };
+    const result = run_checks();
     release_next(); future.deinit(a);
     release(); past.deinit(a);
     b.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

@@ -108,21 +108,22 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
         parts.push(a, seg) catch |err| { parts.deinit(a); return err; };
     }
     var out: List(u8) = .{};
-    const outcome: mem.Error![]u8 = finish: {
+    const run_normalize: Fn() mem.Error![]u8 = || => {
         // 盘符写成大写：c:/x 和 C:/x 是同一个文件（编辑器有的写小写：VS Code 的 file:///c%3A/…）；不统一的话编译器当成两个文件，
         // std 的文件认不出是 std 的（2026-12-14：CLion 里 std 的文件整个没有语义着色、悬停）
         if (root.len == 2) {
-            out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]) catch |err| break :finish err;
-            out.push(a, ':') catch |err| break :finish err;
+            out.push(a, if (root[0] >= 'a' and root[0] <= 'z') root[0] - 32 else root[0]) catch |err| return err;
+            out.push(a, ':') catch |err| return err;
         }
-        if (abs) (out.push(a, '/') catch |err| break :finish err);
+        if (abs) (out.push(a, '/') catch |err| return err);
         for (parts.items, 0..) |seg, i| {
-            if (i != 0) (out.push(a, '/') catch |err| break :finish err);
-            out.append_slice(a, seg) catch |err| break :finish err;
+            if (i != 0) (out.push(a, '/') catch |err| return err);
+            out.append_slice(a, seg) catch |err| return err;
         }
-        if (out.items.len == 0) (out.push(a, '.') catch |err| break :finish err);
-        break :finish out.to_owned_slice(a);
+        if (out.items.len == 0) (out.push(a, '.') catch |err| return err);
+        return out.to_owned_slice(a);
     };
+    const outcome = run_normalize();
     if (outcome) |_| {} else |_| { out.deinit(a); }
     parts.deinit(a);
     return outcome;
@@ -186,10 +187,8 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
     const home = (process.env_var(a, "HOME") catch null) orelse return null;
-    const outcome: mem.Error!?[]u8 = finish: {
-        const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
-        break :finish fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| break :finish err;
-    };
+    const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
+    const outcome: mem.Error!?[]u8 = fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| { mem.free(a, home); return err; };
     mem.free(a, home);
     return outcome;
 }

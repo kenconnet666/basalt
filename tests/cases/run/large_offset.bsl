@@ -12,11 +12,9 @@ pub fn main() anyerror!void {
     const path = dir.file(a, "sparse") catch |err| { dir.deinit(); return err; };
     var fs = io.blocking();
     const offset: u64 = 0x100000011;
-    {
-        const f = fs.open(path, .{ .read = true, .write = true, .create = true, .exclusive = true }) catch |err| { mem.free(a, path); dir.deinit(); return err; };
-        if ((fs.write_at(f, "a", 17) catch |err| { fs.close(f); mem.free(a, path); dir.deinit(); return err; }) != 1 or (fs.write_at(f, "b", offset) catch |err| { fs.close(f); mem.free(a, path); dir.deinit(); return err; }) != 1) { fs.close(f); mem.free(a, path); dir.deinit(); return error.short_write; };
-        fs.close(f);
-    }
+    const writer = fs.open(path, .{ .read = true, .write = true, .create = true, .exclusive = true }) catch |err| { mem.free(a, path); dir.deinit(); return err; };
+    if ((fs.write_at(writer, "a", 17) catch |err| { fs.close(writer); mem.free(a, path); dir.deinit(); return err; }) != 1 or (fs.write_at(writer, "b", offset) catch |err| { fs.close(writer); mem.free(a, path); dir.deinit(); return err; }) != 1) { fs.close(writer); mem.free(a, path); dir.deinit(); return error.short_write; };
+    fs.close(writer);
     if ((fs.stat(path) catch |err| { mem.free(a, path); dir.deinit(); return err; }).size != offset + 1) { mem.free(a, path); dir.deinit(); return error.wrong_size; };
     const f = fs.open(path, .{ .read = true }) catch |err| { mem.free(a, path); dir.deinit(); return err; };
     var data: [1]u8 = undefined;

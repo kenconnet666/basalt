@@ -106,20 +106,18 @@ fn claim_page(ar: *Arena, idx: usize) ?*Page {
 // 拿一页：先找留着的（提交着的），再找没提交的，都没有再要一个区
 fn page_acquire() ?*Page {
     lock();
-    const outcome: ?*Page = finish: {
-        var pass: u32 = if (free_committed > 0) 0 else 1;
-        while (pass < 2) : (pass += 1) {
-            var it = arenas;
-            while (it) |ar| {
-                if (find_page(ar, pass == 0)) |pg| break :finish pg;
-                it = ar.next;
-            }
+    var pass: u32 = if (free_committed > 0) 0 else 1;
+    while (pass < 2) : (pass += 1) {
+        var it = arenas;
+        while (it) |ar| {
+            if (find_page(ar, pass == 0)) |pg| { const outcome: ?*Page = pg; unlock(); return outcome; };
+            it = ar.next;
         }
-        const ar = new_arena() orelse break :finish null;
-        break :finish claim_page(ar, 1); // 新区：第 0 页是区的记录，第 1 页空着
-    };
+    }
+    const ar = new_arena() orelse { unlock(); return null; };
+    const outcome: ?*Page = claim_page(ar, 1);
     unlock();
-    return outcome;
+    return outcome; // 新区：第 0 页是区的记录，第 1 页空着
 }
 
 // 还一页：留够了就把物理内存还给系统

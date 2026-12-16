@@ -552,22 +552,19 @@ const Crossing = struct {
 
     fn needs_frame(self: *Crossing, e: *Emitter, slot: *llvm.Value) bool {
         var used: List(u32) = .{};
-        const outcome: bool = finish: {
-            if (!self.accesses(e, slot, &used)) break :finish true; // 地址逃出去了
-            for (self.pre.items, 0..) |pre, k| {
-                const post = self.post.items[k];
-                var before = false;
-                var after = false;
-                for (used.items) |u| {
-                    before = before or pre[u];
-                    after = after or post[u];
-                }
-                if (before and after) break :finish true;
+        if (!self.accesses(e, slot, &used)) { used.deinit(self.arena.allocator()); return true; }; // 地址逃出去了
+        for (self.pre.items, 0..) |pre, k| {
+            const post = self.post.items[k];
+            var before = false;
+            var after = false;
+            for (used.items) |u| {
+                before = before or pre[u];
+                after = after or post[u];
             }
-            break :finish false;
-        };
+            if (before and after) { used.deinit(self.arena.allocator()); return true; };
+        }
         used.deinit(self.arena.allocator());
-        return outcome;
+        return false;
     }
 
     // p（栈槽，或者从它算出来的地址）在哪些块里被读写（记进 used）；地址逃出去了是 false。内建（memcpy、memset、lifetime……）算读写

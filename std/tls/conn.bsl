@@ -102,16 +102,15 @@ const Protection = struct {
     }
 
     fn open_with(self: *Protection, n: [12]u8, out: []u8, ct: []const u8, tag: [16]u8, ad: []const u8) Error!void {
-        const r = switch (self.suite) {
-            .aes128_gcm_sha256 => blk: {
+        switch (self.suite) {
+            .aes128_gcm_sha256 => {
                 var k: [16]u8 = undefined;
                 mem.copy(&k, self.key[0..16]);
-                break :blk crypto.Aes128Gcm.decrypt(out, ct, tag, ad, n, k);
+                crypto.Aes128Gcm.decrypt(out, ct, tag, ad, n, k) catch return error.decrypt_error;
             },
-            .aes256_gcm_sha384 => crypto.Aes256Gcm.decrypt(out, ct, tag, ad, n, self.key),
-            .chacha20_poly1305_sha256 => crypto.ChaCha20Poly1305.decrypt(out, ct, tag, ad, n, self.key),
-        };
-        r catch return error.decrypt_error;
+            .aes256_gcm_sha384 => crypto.Aes256Gcm.decrypt(out, ct, tag, ad, n, self.key) catch return error.decrypt_error,
+            .chacha20_poly1305_sha256 => crypto.ChaCha20Poly1305.decrypt(out, ct, tag, ad, n, self.key) catch return error.decrypt_error,
+        }
         self.seq += 1;
     }
 };
@@ -311,15 +310,15 @@ pub const Conn = struct {
         const plain = mem.alloc(a, u8, max_cipher) catch { mem.free(a, rec); return error.out_of_memory; };
         var self = Conn{ .a, .r, .w, .rec, .plain };
         var hs = Handshake{ .c = &self, .opts };
-        const outcome: Error!Conn = finish: {
-            hs.run() catch |e| {
-                if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
-                if (opts.diagnostics) |d| d.* = .{ .cert_failure = self.cert_failure, .alert = self.alert };
-                break :finish e;
-            };
-            self.alpn_len = hs.alpn_len;
-            break :finish self;
+        hs.run() catch |e| {
+            if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
+            if (opts.diagnostics) |d| d.* = .{ .cert_failure = self.cert_failure, .alert = self.alert };
+            hs.deinit();
+            mem.free(a, plain); mem.free(a, rec);
+            return e;
         };
+        self.alpn_len = hs.alpn_len;
+        const outcome: Error!Conn = self;
         hs.deinit();
         if (outcome) |_| {} else |_| { mem.free(a, plain); mem.free(a, rec); }
         return outcome;
@@ -702,59 +701,59 @@ const Handshake = struct {
         ext.append_slice(a, &sigs) catch |err| { ext.deinit(a); b.deinit(a); return err; };
         // key_share
         var shares: List(u8) = .{};
-        const failed_with: ?Error = finish: {
+        const run_client_hello: Fn() Error!void = || => {
             for (groups) |g| {
-                put_int(&shares, a, g, 2) catch |err| break :finish err;
+                put_int(&shares, a, g, 2) catch |err| return err;
                 if (g == group_x25519) {
                     const pk = crypto.X25519.public_key(self.x25519_secret);
-                    put_int(&shares, a, 32, 2) catch |err| break :finish err;
-                    shares.append_slice(a, &pk) catch |err| break :finish err;
+                    put_int(&shares, a, 32, 2) catch |err| return err;
+                    shares.append_slice(a, &pk) catch |err| return err;
                 } else if (g == group_p256) {
                     var pk: [65]u8 = undefined;
                     self.p256.public_key.to_sec1(&pk);
-                    put_int(&shares, a, 65, 2) catch |err| break :finish err;
-                    shares.append_slice(a, &pk) catch |err| break :finish err;
+                    put_int(&shares, a, 65, 2) catch |err| return err;
+                    shares.append_slice(a, &pk) catch |err| return err;
                 } else {
                     var pk: [97]u8 = undefined;
                     self.p384.public_key.to_sec1(&pk);
-                    put_int(&shares, a, 97, 2) catch |err| break :finish err;
-                    shares.append_slice(a, &pk) catch |err| break :finish err;
+                    put_int(&shares, a, 97, 2) catch |err| return err;
+                    shares.append_slice(a, &pk) catch |err| return err;
                 }
             }
-            put_int(&ext, a, 51, 2) catch |err| break :finish err;
-            put_int(&ext, a, shares.items.len + 2, 2) catch |err| break :finish err;
-            put_int(&ext, a, shares.items.len, 2) catch |err| break :finish err;
-            ext.append_slice(a, shares.items) catch |err| break :finish err;
+            put_int(&ext, a, 51, 2) catch |err| return err;
+            put_int(&ext, a, shares.items.len + 2, 2) catch |err| return err;
+            put_int(&ext, a, shares.items.len, 2) catch |err| return err;
+            ext.append_slice(a, shares.items) catch |err| return err;
             // ALPN
             if (self.opts.alpn.len > 0) {
                 var list: List(u8) = .{};
                 for (self.opts.alpn) |p| {
-                    list.push(a, #trunc(u8, p.len)) catch |err| { list.deinit(a); break :finish err; };
-                    list.append_slice(a, p) catch |err| { list.deinit(a); break :finish err; };
+                    list.push(a, #trunc(u8, p.len)) catch |err| { list.deinit(a); return err; };
+                    list.append_slice(a, p) catch |err| { list.deinit(a); return err; };
                 }
-                put_int(&ext, a, 16, 2) catch |err| { list.deinit(a); break :finish err; };
-                put_int(&ext, a, list.items.len + 2, 2) catch |err| { list.deinit(a); break :finish err; };
-                put_int(&ext, a, list.items.len, 2) catch |err| { list.deinit(a); break :finish err; };
-                ext.append_slice(a, list.items) catch |err| { list.deinit(a); break :finish err; };
+                put_int(&ext, a, 16, 2) catch |err| { list.deinit(a); return err; };
+                put_int(&ext, a, list.items.len + 2, 2) catch |err| { list.deinit(a); return err; };
+                put_int(&ext, a, list.items.len, 2) catch |err| { list.deinit(a); return err; };
+                ext.append_slice(a, list.items) catch |err| { list.deinit(a); return err; };
                 list.deinit(a);
             }
             if (cookie.len > 0) {
-                put_int(&ext, a, 44, 2) catch |err| break :finish err;
-                put_int(&ext, a, cookie.len + 2, 2) catch |err| break :finish err;
-                put_int(&ext, a, cookie.len, 2) catch |err| break :finish err;
-                ext.append_slice(a, cookie) catch |err| break :finish err;
+                put_int(&ext, a, 44, 2) catch |err| return err;
+                put_int(&ext, a, cookie.len + 2, 2) catch |err| return err;
+                put_int(&ext, a, cookie.len, 2) catch |err| return err;
+                ext.append_slice(a, cookie) catch |err| return err;
             }
-            put_int(&b, a, ext.items.len, 2) catch |err| break :finish err;
-            b.append_slice(a, ext.items) catch |err| break :finish err;
-            out.push(a, 1) catch |err| break :finish err;
-            put_int(out, a, b.items.len, 3) catch |err| break :finish err;
-            out.append_slice(a, b.items) catch |err| break :finish err;
-            break :finish null;
+            put_int(&b, a, ext.items.len, 2) catch |err| return err;
+            b.append_slice(a, ext.items) catch |err| return err;
+            out.push(a, 1) catch |err| return err;
+            put_int(out, a, b.items.len, 3) catch |err| return err;
+            out.append_slice(a, b.items) catch |err| return err;
         };
+        const result = run_client_hello();
         shares.deinit(a);
         ext.deinit(a);
         b.deinit(a);
-        if (failed_with) |failure_value| return failure_value;
+        return result;
     }
 
     fn send_handshake(self: *Handshake, msg: []const u8) Error!void {
@@ -1020,31 +1019,31 @@ const Handshake = struct {
         if (v13) _ = r.vec(1) catch |err| return err; // certificate_request_context
         var list = Reader{ .s = r.vec(3) catch |err| return err };
         var certs: List(x509.Certificate) = .{};
-        const failed_with: ?Error = finish: {
+        const run_certificates: Fn() Error!void = || => {
             while (list.s.len > 0) {
-                const der = list.vec(3) catch |err| break :finish err;
-                if (v13) _ = list.vec(2) catch |err| break :finish err; // 每张证书的扩展（OCSP、SCT）不看
+                const der = list.vec(3) catch |err| return err;
+                if (v13) _ = list.vec(2) catch |err| return err; // 每张证书的扩展（OCSP、SCT）不看
                 const cert = x509.Certificate.parse(der) catch |e| {
                     self.c.cert_failure = e;
-                    break :finish error.bad_certificate;
+                    return error.bad_certificate;
                 };
-                certs.push(self.c.a, cert) catch |err| break :finish err;
+                certs.push(self.c.a, cert) catch |err| return err;
             }
-            if (certs.items.len == 0) break :finish error.bad_certificate;
+            if (certs.items.len == 0) return error.bad_certificate;
             const now = self.opts.now orelse time.DateTime.now_utc().to_unix();
             x509.verify_chain(certs.items, self.opts.roots, self.opts.host, now) catch |e| {
                 self.c.cert_failure = e;
-                break :finish error.bad_certificate;
+                return error.bad_certificate;
             };
             const leaf = &certs.items[0];
-            if (leaf.public_key.len > key.len) break :finish error.bad_certificate;
+            if (leaf.public_key.len > key.len) return error.bad_certificate;
             algo.* = leaf.key_algo;
             mem.copy(key[0..leaf.public_key.len], leaf.public_key);
             out_len.* = leaf.public_key.len;
-            break :finish null;
         };
+        const result = run_certificates();
         certs.deinit(self.c.a);
-        if (failed_with) |failure_value| return failure_value;
+        return result;
     }
 
     // TLS 1.2 的 ServerHello 以后（RFC 5246 第 7.3 节）：Certificate、ServerKeyExchange、[CertificateRequest]、ServerHelloDone；
@@ -1267,15 +1266,15 @@ fn accept_conn(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: ServerOptions
     const plain = mem.alloc(a, u8, max_cipher) catch { mem.free(a, rec); return error.out_of_memory; };
     var self = Conn{ .a, .r, .w, .rec, .plain, .is_server = true };
     var hs = ServerHandshake{ .c = &self, .opts };
-    const outcome: Error!Conn = finish: {
-        hs.run() catch |e| {
-            if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
-            if (opts.diagnostics) |dg| dg.* = .{ .alert = self.alert };
-            break :finish e;
-        };
-        self.alpn_len = hs.alpn_len;
-        break :finish self;
+    hs.run() catch |e| {
+        if (e != error.alert and e != error.read_failed and e != error.write_failed and e != error.truncated) self.send_alert(alert_for(e));
+        if (opts.diagnostics) |dg| dg.* = .{ .alert = self.alert };
+        hs.deinit();
+        mem.free(a, plain); mem.free(a, rec);
+        return e;
     };
+    self.alpn_len = hs.alpn_len;
+    const outcome: Error!Conn = self;
     hs.deinit();
     if (outcome) |_| {} else |_| { mem.free(a, plain); mem.free(a, rec); }
     return outcome;
@@ -1573,28 +1572,28 @@ const ServerHandshake = struct {
         }, 2) catch |err| { b.deinit(a); return err; };
         b.push(a, 0) catch |err| { b.deinit(a); return err; };
         var ext: List(u8) = .{};
-        const failed_with: ?Error = finish: {
-            ext.append_slice(a, &.{ 0, 43, 0, 2, 3, 4 }) catch |err| break :finish err;
-            put_int(&ext, a, 51, 2) catch |err| break :finish err;
+        const run_server_hello: Fn() Error!void = || => {
+            ext.append_slice(a, &.{ 0, 43, 0, 2, 3, 4 }) catch |err| return err;
+            put_int(&ext, a, 51, 2) catch |err| return err;
             if (share.len == 0) { // HelloRetryRequest：只说要哪个组
-                put_int(&ext, a, 2, 2) catch |err| break :finish err;
-                put_int(&ext, a, group, 2) catch |err| break :finish err;
+                put_int(&ext, a, 2, 2) catch |err| return err;
+                put_int(&ext, a, group, 2) catch |err| return err;
             } else {
-                put_int(&ext, a, share.len + 4, 2) catch |err| break :finish err;
-                put_int(&ext, a, group, 2) catch |err| break :finish err;
-                put_int(&ext, a, share.len, 2) catch |err| break :finish err;
-                ext.append_slice(a, share) catch |err| break :finish err;
+                put_int(&ext, a, share.len + 4, 2) catch |err| return err;
+                put_int(&ext, a, group, 2) catch |err| return err;
+                put_int(&ext, a, share.len, 2) catch |err| return err;
+                ext.append_slice(a, share) catch |err| return err;
             }
-            put_int(&b, a, ext.items.len, 2) catch |err| break :finish err;
-            b.append_slice(a, ext.items) catch |err| break :finish err;
-            out.push(a, 2) catch |err| break :finish err;
-            put_int(out, a, b.items.len, 3) catch |err| break :finish err;
-            out.append_slice(a, b.items) catch |err| break :finish err;
-            break :finish null;
+            put_int(&b, a, ext.items.len, 2) catch |err| return err;
+            b.append_slice(a, ext.items) catch |err| return err;
+            out.push(a, 2) catch |err| return err;
+            put_int(out, a, b.items.len, 3) catch |err| return err;
+            out.append_slice(a, b.items) catch |err| return err;
         };
+        const result = run_server_hello();
         ext.deinit(a);
         b.deinit(a);
-        if (failed_with) |failure_value| return failure_value;
+        return result;
     }
 
     fn rest(self: *ServerHandshake, H: type, suite: Suite, shared: []const u8) Error!void {
@@ -1657,13 +1656,13 @@ const ServerHandshake = struct {
         var sig_buf: [512]u8 = undefined;
         const sig = self.sign(self.scheme(), signed, &sig_buf) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
         var cv: List(u8) = .{};
-        const failed_with: ?Error = finish: {
-            cv.push(a, 15) catch |err| break :finish err;
-            put_int(&cv, a, sig.len + 4, 3) catch |err| break :finish err;
-            put_int(&cv, a, self.scheme(), 2) catch |err| break :finish err;
-            put_int(&cv, a, sig.len, 2) catch |err| break :finish err;
-            cv.append_slice(a, sig) catch |err| break :finish err;
-            self.base.send_handshake(cv.items) catch |err| break :finish err;
+        const run_rest: Fn() Error!void = || => {
+            cv.push(a, 15) catch |err| return err;
+            put_int(&cv, a, sig.len + 4, 3) catch |err| return err;
+            put_int(&cv, a, self.scheme(), 2) catch |err| return err;
+            put_int(&cv, a, sig.len, 2) catch |err| return err;
+            cv.append_slice(a, sig) catch |err| return err;
+            self.base.send_handshake(cv.items) catch |err| return err;
             // 服务器的 Finished
             const h_cv = self.base.transcript_hash(H);
             var s_fin_key: [H.digest_len]u8 = undefined;
@@ -1676,7 +1675,7 @@ const ServerHandshake = struct {
             fin[2] = 0;
             fin[3] = #trunc(u8, H.digest_len);
             mem.copy(fin[4 .. 4 + H.digest_len], &verify);
-            self.base.send_handshake(fin[0 .. 4 + H.digest_len]) catch |err| break :finish err;
+            self.base.send_handshake(fin[0 .. 4 + H.digest_len]) catch |err| return err;
             // 应用数据的密钥（到服务器的 Finished 为止的哈希）：写的马上换，读的等客户端的 Finished
             const h_sf = self.base.transcript_hash(H);
             expand_label(H, &derived, &hs_secret, "derived", &empty_hash);
@@ -1691,17 +1690,17 @@ const ServerHandshake = struct {
             expand_label(H, &c_fin_key, &c_hs, "finished", "");
             var want: [H.digest_len]u8 = undefined;
             crypto.Hmac(H).create(&want, &h_sf, &c_fin_key);
-            const cfin = self.base.next_message(20) catch |err| break :finish err;
-            if (cfin.len != 4 + H.digest_len or !crypto.timing_safe_eql(cfin[4..], &want)) break :finish error.decrypt_error;
+            const cfin = self.base.next_message(20) catch |err| return err;
+            if (cfin.len != 4 + H.digest_len or !crypto.timing_safe_eql(cfin[4..], &want)) return error.decrypt_error;
             c.read_p = derive_protection(H, suite, &c_ap);
-            break :finish null;
         };
+        const result = run_rest();
         cv.deinit(a);
         list.deinit(a);
         cert.deinit(a);
         exts.deinit(a);
         ee.deinit(a);
-        if (failed_with) |failure_value| return failure_value;
+        return result;
     }
 
     // TLS 1.2（RFC 5246 第 7.3 节）：ServerHello、Certificate、ServerKeyExchange、ServerHelloDone；
@@ -1795,37 +1794,37 @@ const ServerHandshake = struct {
         var sig_buf: [512]u8 = undefined;
         const sig = self.sign(scheme_id, signed, &sig_buf) catch |err| { cert.deinit(a); list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
         var ske: List(u8) = .{};
-        const failed_with: ?Error = finish: {
-            ske.push(a, 12) catch |err| break :finish err;
-            put_int(&ske, a, 4 + plen + 4 + sig.len, 3) catch |err| break :finish err;
-            ske.append_slice(a, params[0 .. 4 + plen]) catch |err| break :finish err;
-            put_int(&ske, a, scheme_id, 2) catch |err| break :finish err;
-            put_int(&ske, a, sig.len, 2) catch |err| break :finish err;
-            ske.append_slice(a, sig) catch |err| break :finish err;
-            self.base.send_handshake(ske.items) catch |err| break :finish err;
-            self.base.send_handshake(&.{ 14, 0, 0, 0 }) catch |err| break :finish err; // ServerHelloDone
+        const run_run12: Fn() Error!void = || => {
+            ske.push(a, 12) catch |err| return err;
+            put_int(&ske, a, 4 + plen + 4 + sig.len, 3) catch |err| return err;
+            ske.append_slice(a, params[0 .. 4 + plen]) catch |err| return err;
+            put_int(&ske, a, scheme_id, 2) catch |err| return err;
+            put_int(&ske, a, sig.len, 2) catch |err| return err;
+            ske.append_slice(a, sig) catch |err| return err;
+            self.base.send_handshake(ske.items) catch |err| return err;
+            self.base.send_handshake(&.{ 14, 0, 0, 0 }) catch |err| return err; // ServerHelloDone
             // ClientKeyExchange：客户端的公钥，算预主密钥
-            const cke = self.base.next_message(16) catch |err| break :finish err;
+            const cke = self.base.next_message(16) catch |err| return err;
             var cr = Reader{ .s = cke[4..] };
-            const point = cr.vec(1) catch |err| break :finish err;
-            if (cr.s.len != 0) break :finish error.decode_error;
+            const point = cr.vec(1) catch |err| return err;
+            if (cr.s.len != 0) return error.decode_error;
             var pms: [48]u8 = undefined;
             var pms_len: usize = 0;
             if (group == group_x25519) {
-                if (point.len != 32) break :finish error.illegal_parameter;
+                if (point.len != 32) return error.illegal_parameter;
                 var peer: [32]u8 = undefined;
                 mem.copy(&peer, point);
-                const sh_secret = crypto.X25519.shared(x_secret, peer) catch break :finish error.illegal_parameter;
+                const sh_secret = crypto.X25519.shared(x_secret, peer) catch return error.illegal_parameter;
                 mem.copy(pms[0..32], &sh_secret);
                 pms_len = 32;
             } else if (group == group_p256) {
-                const pk = crypto.P256.PublicKey.from_sec1(point) catch break :finish error.illegal_parameter;
-                const sh_secret = crypto.P256.ecdh(p256.secret, pk) catch break :finish error.illegal_parameter;
+                const pk = crypto.P256.PublicKey.from_sec1(point) catch return error.illegal_parameter;
+                const sh_secret = crypto.P256.ecdh(p256.secret, pk) catch return error.illegal_parameter;
                 mem.copy(pms[0..32], &sh_secret);
                 pms_len = 32;
             } else {
-                const pk = crypto.P384.PublicKey.from_sec1(point) catch break :finish error.illegal_parameter;
-                const sh_secret = crypto.P384.ecdh(p384.secret, pk) catch break :finish error.illegal_parameter;
+                const pk = crypto.P384.PublicKey.from_sec1(point) catch return error.illegal_parameter;
+                const sh_secret = crypto.P384.ecdh(p384.secret, pk) catch return error.illegal_parameter;
                 mem.copy(pms[0..48], &sh_secret);
                 pms_len = 48;
             }
@@ -1835,28 +1834,28 @@ const ServerHandshake = struct {
             // 客户端的 ChangeCipherSpec（read_record 里开读的加密）、Finished
             const want = finished12(H, &master, "client finished", self.base.transcript.items);
             c.expect_ccs = true;
-            const cf = self.base.next_message(20) catch |err| break :finish err;
-            if (!c.read_enc) break :finish error.unexpected_message;
-            if (cf.len != 16 or !crypto.timing_safe_eql(cf[4..], &want)) break :finish error.decrypt_error;
-            if (self.base.msg_pos < self.base.msgs.items.len) break :finish error.unexpected_message;
+            const cf = self.base.next_message(20) catch |err| return err;
+            if (!c.read_enc) return error.unexpected_message;
+            if (cf.len != 16 or !crypto.timing_safe_eql(cf[4..], &want)) return error.decrypt_error;
+            if (self.base.msg_pos < self.base.msgs.items.len) return error.unexpected_message;
             // 我们的 ChangeCipherSpec、Finished
             const ccs = [_]u8{ 20, 3, 3, 0, 1, 1 };
-            c.w.write(&ccs) catch break :finish error.write_failed;
+            c.w.write(&ccs) catch return error.write_failed;
             c.write_enc = true;
             const vd = finished12(H, &master, "server finished", self.base.transcript.items);
             var fin: [16]u8 = undefined;
             mem.copy(fin[0..4], &.{ 20, 0, 0, 12 });
             mem.copy(fin[4..16], &vd);
-            self.base.send_handshake(&fin) catch |err| break :finish err;
-            break :finish null;
+            self.base.send_handshake(&fin) catch |err| return err;
         };
+        const result = run_run12();
         ske.deinit(a);
         cert.deinit(a);
         list.deinit(a);
         sh.deinit(a);
         ext.deinit(a);
         b.deinit(a);
-        if (failed_with) |failure_value| return failure_value;
+        return result;
     }
 };
 
@@ -1915,19 +1914,19 @@ test "TLS 1.2 的 ServerHello：认 ECDHE_ECDSA 的套件；随机数里有降�
     const a = testing.allocator();
     var conn = Conn{ .a, .r = undefined, .w = undefined, .rec = mem.alloc(a, u8, 1) catch |err| return err, .plain = mem.alloc(a, u8, 1) catch |err| return err };
     var hs = Handshake{ .c = &conn, .opts = .{ .host = "x", .roots = undefined } };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var buf: [44]u8 = undefined;
-        const ok = hs.server_hello(hello12(&buf, "abcdefgh")) catch |err| break :finish err;
-        #expect(ok.v12 and !ok.rsa_auth and ok.suite == .aes128_gcm_sha256) catch |err| break :finish err;
-        #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x01"))) |_| false else |e| e == error.illegal_parameter) catch |err| break :finish err;
-        #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x00"))) |_| false else |e| e == error.illegal_parameter) catch |err| break :finish err;
+        const ok = hs.server_hello(hello12(&buf, "abcdefgh")) catch |err| return err;
+        #expect(ok.v12 and !ok.rsa_auth and ok.suite == .aes128_gcm_sha256) catch |err| return err;
+        #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x01"))) |_| false else |e| e == error.illegal_parameter) catch |err| return err;
+        #expect(if (hs.server_hello(hello12(&buf, "DOWNGRD\x00"))) |_| false else |e| e == error.illegal_parameter) catch |err| return err;
         hs.opts.tls12 = false;
-        #expect(if (hs.server_hello(hello12(&buf, "abcdefgh"))) |_| false else |e| e == error.protocol_version) catch |err| break :finish err;
-        break :finish null;
+        #expect(if (hs.server_hello(hello12(&buf, "abcdefgh"))) |_| false else |e| e == error.protocol_version) catch |err| return err;
     };
+    const result = run_checks();
     hs.deinit();
     conn.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 // 本机的 TCP 上我们的客户端连我们的服务器（自签的证书当根）：四种服务器私钥、ALPN、来回一条消息、关闭；服务器关了 1.3 就是走 1.2
@@ -1942,15 +1941,13 @@ fn echo_server(l: io.TcpListener, cert: []const u8, key_pem: []const u8, tls13: 
     const key = ServerKey.from_pem(key_pem) catch { s.close(fs); return; };
     const chain = [1][]const u8{cert};
     var t = Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"}, .tls13 }) catch { s.close(fs); return; };
-    finish: {
-        var buf: [256]u8 = undefined;
-        const n = t.read(&buf) catch break :finish;
-        var reply: [300]u8 = undefined;
-        mem.copy(reply[0..6], "echo: ");
-        mem.copy(reply[6 .. 6 + n], buf[0..n]);
-        t.write(reply[0 .. 6 + n]) catch break :finish;
-        t.close();
-    }
+    var buf: [256]u8 = undefined;
+    const n = t.read(&buf) catch { t.deinit(); s.close(fs); return; };
+    var reply: [300]u8 = undefined;
+    mem.copy(reply[0..6], "echo: ");
+    mem.copy(reply[6 .. 6 + n], buf[0..n]);
+    t.write(reply[0 .. 6 + n]) catch { t.deinit(); s.close(fs); return; };
+    t.close();
     t.deinit();
     s.close(fs);
 }
@@ -1967,25 +1964,25 @@ fn round_trip(cert: []const u8, key_pem: []const u8, tls13: bool) anyerror!void 
     const s = io.TcpStream.connect(fs, io.Address.localhost(port)) catch |err| { th.join(); l.close(fs); return err; };
     var conn = io.stream(s, fs);
     var t = Conn.connect(a, conn.reader(), conn.writer(), .{ .host = "localhost", .roots = &roots, .alpn = &.{ "h2", "http/1.1" } }) catch |err| { s.close(fs); th.join(); l.close(fs); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect(t.alpn() == "http/1.1") catch |err| break :finish err;
-        #expect(t.version() == (if (tls13) 0x0304 else 0x0303)) catch |err| break :finish err;
-        t.write("hello over tls") catch |err| break :finish err;
+    const run_round_trip: Fn() anyerror!void = || => {
+        #expect(t.alpn() == "http/1.1") catch |err| return err;
+        #expect(t.version() == (if (tls13) 0x0304 else 0x0303)) catch |err| return err;
+        t.write("hello over tls") catch |err| return err;
         var buf: [256]u8 = undefined;
         var got: usize = 0;
         while (true) {
-            const n = t.read(buf[got..]) catch |err| break :finish err;
+            const n = t.read(buf[got..]) catch |err| return err;
             if (n == 0) break; // 对面 close_notify 了
             got += n;
         }
-        #expect(buf[0..got] == "echo: hello over tls") catch |err| break :finish err;
-        break :finish null;
+        #expect(buf[0..got] == "echo: hello over tls") catch |err| return err;
     };
+    const result = run_round_trip();
     t.deinit();
     s.close(fs);
     th.join();
     l.close(fs);
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 test "TLS 1.3 和 1.2：我们的客户端连我们的服务器（P-256 / P-384 / Ed25519 / RSA 的私钥，PKCS#8、SEC 1、PKCS#1 的 PEM），ALPN、来回、close_notify" {

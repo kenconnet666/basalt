@@ -1285,32 +1285,32 @@ fn write_fn(a: mem.Allocator, out: *List(u8), f: *const FnInfo, key: bool, open:
 // 类型里有没有 <error>（具名类型不往里看）
 pub fn has_error(t: ?*const Type) bool {
     const x = t orelse return false;
-    return switch (x.data) {
-        .error_ => true,
-        .pointer => |p| has_error(p.elem),
-        .vector => |v| has_error(v.elem),
-        .gpu_buffer => |g| has_error(g.elem),
-        .slice => |s| has_error(s.elem),
-        .array => |r| has_error(r.elem),
-        .optional => |e| has_error(e),
-        .error_union => |u| has_error(u.payload),
-        .closure => |sig| has_error(sig),
-        .function => |f| blk: {
-            if (has_error(f.ret)) break :blk true;
+    switch (x.data) {
+        .error_ => return true,
+        .pointer => |p| return has_error(p.elem),
+        .vector => |v| return has_error(v.elem),
+        .gpu_buffer => |g| return has_error(g.elem),
+        .slice => |s| return has_error(s.elem),
+        .array => |r| return has_error(r.elem),
+        .optional => |e| return has_error(e),
+        .error_union => |u| return has_error(u.payload),
+        .closure => |sig| return has_error(sig),
+        .function => |f| {
+            if (has_error(f.ret)) return true;
             for (f.params) |p| {
-                if (has_error(p)) break :blk true;
+                if (has_error(p)) return true;
             }
-            break :blk false;
+            return false;
         },
-        .struct_ => |s| blk: { // 元组、没写类型的结构体字面量：按字段的类型
-            if (!s.structural()) break :blk false;
+        .struct_ => |s| { // 元组、没写类型的结构体字面量：按字段的类型
+            if (!s.structural()) return false;
             for (s.fields.items) |f| {
-                if (has_error(f.ty)) break :blk true;
+                if (has_error(f.ty)) return true;
             }
-            break :blk false;
+            return false;
         },
-        else => false,
-    };
+        else => return false,
+    }
 }
 
 // 没落地的常量（有符号）在不在整数类型的范围里
@@ -1360,20 +1360,20 @@ pub fn is_string(t: *const Type) bool {
 
 // 只在编译期有的（类型、反射的记录、里面放着它们的）：不能留到运行时
 pub fn comptime_only(t: *const Type) bool {
-    return switch (t.data) {
-        .meta, .anyval => true,
-        .array => |r| comptime_only(r.elem),
-        .slice => |s| comptime_only(s.elem),
-        .pointer => |p| comptime_only(p.elem),
-        .optional => |e| comptime_only(e),
-        .struct_ => |s| blk: {
+    switch (t.data) {
+        .meta, .anyval => return true,
+        .array => |r| return comptime_only(r.elem),
+        .slice => |s| return comptime_only(s.elem),
+        .pointer => |p| return comptime_only(p.elem),
+        .optional => |e| return comptime_only(e),
+        .struct_ => |s| {
             for (s.fields.items) |f| {
-                if (f.ty.data == .meta or f.ty.data == .anyval) break :blk true;
+                if (f.ty.data == .meta or f.ty.data == .anyval) return true;
             }
-            break :blk false;
+            return false;
         },
-        else => false,
-    };
+        else => return false,
+    }
 }
 
 // ---------------------------------------------------------------- 布局（同 C++ 的：照生成时的 LLVM 类型和 x86-64 的 DataLayout）
@@ -1449,31 +1449,31 @@ pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
 }
 
 pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
-    return switch (t.data) {
-        .void_, .noreturn, .error_, .untyped_int, .untyped_float, .function, .meta, .anyval => 0,
-        .interface_ => 2 * lay.ptr,
-        .bool_ => 1,
-        .int => |i| round_up((i.bits + 7) / 8, int_align(lay, i.bits)),
-        .float => |k| if (k == .f80) lay.f80_size else k.size(),
-        .decimal => |k| k.bits() / 8,
-        .fixed => |f| type_size(lay, f.int),
-        .pointer, .gpu_buffer => lay.ptr, // 缓冲：句柄（不进内存，按指针算）
-        .slice, .closure => 2 * lay.ptr,
-        .array => |r| type_size(lay, r.elem) * r.len,
-        .vector => |v| blk: { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
+    switch (t.data) {
+        .void_, .noreturn, .error_, .untyped_int, .untyped_float, .function, .meta, .anyval => return 0,
+        .interface_ => return 2 * lay.ptr,
+        .bool_ => return 1,
+        .int => |i| return round_up((i.bits + 7) / 8, int_align(lay, i.bits)),
+        .float => |k| return if (k == .f80) lay.f80_size else k.size(),
+        .decimal => |k| return k.bits() / 8,
+        .fixed => |f| return type_size(lay, f.int),
+        .pointer, .gpu_buffer => return lay.ptr, // 缓冲：句柄（不进内存，按指针算）
+        .slice, .closure => return 2 * lay.ptr,
+        .array => |r| return type_size(lay, r.elem) * r.len,
+        .vector => |v| { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
             const raw = type_size(lay, v.elem) * v.len;
-            break :blk if (v.rows > 0) raw else round_up(raw, type_align(lay, t));
+            return if (v.rows > 0) raw else round_up(raw, type_align(lay, t));
         },
-        .enum_ => |e| type_size(lay, e.tag.?),
-        .error_set => 2,
-        .struct_ => |s| blk: {
-            if (s.backing) |b| break :blk type_size(lay, b);
-            if (s.gpu != 0) break :blk gpu_layout(s, null).size;
+        .enum_ => |e| return type_size(lay, e.tag.?),
+        .error_set => return 2,
+        .struct_ => |s| {
+            if (s.backing) |b| return type_size(lay, b);
+            if (s.gpu != 0) return gpu_layout(s, null).size;
             var off: u64 = 0;
             for (s.fields.items, 0..) |f, i| off = round_up(off, field_align(lay, s, i)) + type_size(lay, f.ty);
-            break :blk round_up(off, type_align(lay, t));
+            return round_up(off, type_align(lay, t));
         },
-        .union_ => |u| blk: {
+        .union_ => |u| {
             var payload: u64 = 0;
             var pa: u64 = 1;
             for (u.variants.items) |v| {
@@ -1482,15 +1482,15 @@ pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
             }
             const tag = type_size(lay, u.tag.?);
             const al = #max(type_align(lay, u.tag.?), pa);
-            break :blk round_up(round_up(tag, pa) + payload, al);
+            return round_up(round_up(tag, pa) + payload, al);
         },
-        .optional => |e| if (e.data == .pointer) lay.ptr else round_up(type_size(lay, e) + 1, type_align(lay, e)), // { T, i8 }
-        .error_union => |eu| blk: {
-            if (eu.payload.data == .void_) break :blk 2;
+        .optional => |e| return if (e.data == .pointer) lay.ptr else round_up(type_size(lay, e) + 1, type_align(lay, e)), // { T, i8 }
+        .error_union => |eu| {
+            if (eu.payload.data == .void_) return 2;
             const al = #max(type_align(lay, eu.payload), 2);
-            break :blk round_up(round_up(type_size(lay, eu.payload), 2) + 2, al);
+            return round_up(round_up(type_size(lay, eu.payload), 2) + 2, al);
         },
-    };
+    }
 }
 
 // 字段实际的对齐（类型的和 @align 取大的；@layout(.packed) 是 1）
@@ -1512,40 +1512,40 @@ pub fn field_offset(lay: *const platform.Layout, s: *const StructInfo, index: us
 }
 
 pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
-    return switch (t.data) {
-        .bool_ => 1,
-        .int => |i| int_align(lay, i.bits),
-        .float => |k| if (k == .f80) lay.f80_align else if (k == .f64) lay.f64_align else k.size(),
-        .decimal => |k| int_align(lay, k.bits()),
-        .fixed => |f| type_align(lay, f.int),
-        .pointer, .slice, .closure, .interface_, .gpu_buffer => lay.ptr,
-        .array => |r| type_align(lay, r.elem),
-        .vector => |v| blk: { // 向量：大小往上取 2 的幂；矩阵按分量对齐
-            if (v.rows > 0) break :blk type_align(lay, v.elem);
+    switch (t.data) {
+        .bool_ => return 1,
+        .int => |i| return int_align(lay, i.bits),
+        .float => |k| return if (k == .f80) lay.f80_align else if (k == .f64) lay.f64_align else k.size(),
+        .decimal => |k| return int_align(lay, k.bits()),
+        .fixed => |f| return type_align(lay, f.int),
+        .pointer, .slice, .closure, .interface_, .gpu_buffer => return lay.ptr,
+        .array => |r| return type_align(lay, r.elem),
+        .vector => |v| { // 向量：大小往上取 2 的幂；矩阵按分量对齐
+            if (v.rows > 0) return type_align(lay, v.elem);
             const raw = type_size(lay, v.elem) * v.len;
             var al: u64 = 1;
             while (al < raw) al *= 2;
-            break :blk if (raw == 16) lay.v128_align else al; // 正好 128 位的按目标（s390x 的 v128:64）；<3 x f32> 这类按自然对齐
+            return if (raw == 16) lay.v128_align else al; // 正好 128 位的按目标（s390x 的 v128:64）；<3 x f32> 这类按自然对齐
         },
-        .enum_ => |e| type_align(lay, e.tag.?),
-        .error_set => 2,
-        .struct_ => |s| blk: {
-            if (s.backing) |b| break :blk type_align(lay, b);
-            if (s.byte_packed) break :blk 1;
-            if (s.gpu != 0) break :blk gpu_layout(s, null).align;
+        .enum_ => |e| return type_align(lay, e.tag.?),
+        .error_set => return 2,
+        .struct_ => |s| {
+            if (s.backing) |b| return type_align(lay, b);
+            if (s.byte_packed) return 1;
+            if (s.gpu != 0) return gpu_layout(s, null).align;
             var al: u64 = #max(1, s.align as u64);
             for (0..s.fields.items.len) |i| al = #max(al, field_align(lay, s, i));
-            break :blk al;
+            return al;
         },
-        .union_ => |u| blk: {
+        .union_ => |u| {
             var al = type_align(lay, u.tag.?);
             for (u.variants.items) |v| al = #max(al, type_align(lay, v.payload));
-            break :blk al;
+            return al;
         },
-        .optional => |e| if (e.data == .pointer) lay.ptr else type_align(lay, e),
-        .error_union => |eu| if (eu.payload.data == .void_) 2 else #max(type_align(lay, eu.payload), 2),
-        else => 1,
-    };
+        .optional => |e| return if (e.data == .pointer) lay.ptr else type_align(lay, e),
+        .error_union => |eu| return if (eu.payload.data == .void_) 2 else #max(type_align(lay, eu.payload), 2),
+        else => return 1,
+    }
 }
 
 // ---------------------------------------------------------------- 测试
@@ -1554,105 +1554,105 @@ import std.core.testing;
 
 test "整数范围：区分符号相反的同位模式，覆盖窄标签和大整数边界" {
     var tt = TypeTable.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const u = tt.u8_t();
         const i = tt.int_t(8, true, false);
-        #expect(!fits(-1, u) and fits(-1, i)) catch |err| break :finish err;
-        #expect(fits(255, u) and !fits(255, i)) catch |err| break :finish err;
-        #expect(fits(-128, i) and !fits(-129, i)) catch |err| break :finish err;
+        #expect(!fits(-1, u) and fits(-1, i)) catch |err| return err;
+        #expect(fits(255, u) and !fits(255, i)) catch |err| return err;
+        #expect(fits(-128, i) and !fits(-129, i)) catch |err| return err;
         const top = (1 as i512) << 126;
-        #expect(!fits(top, tt.int_t(127, true, false)) and fits(-top, tt.int_t(127, true, false))) catch |err| break :finish err;
-        #expect(fits((1 as i512) << 510, tt.int_t(511, false, false))) catch |err| break :finish err;
-        break :finish null;
+        #expect(!fits(top, tt.int_t(127, true, false)) and fits(-top, tt.int_t(127, true, false))) catch |err| return err;
+        #expect(fits((1 as i512) << 510, tt.int_t(511, false, false))) catch |err| return err;
     };
+    const result = run_checks();
     tt.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "类型：结构一样的类型是同一个对象，名字照 basalt 的写法（C++ 的用例照搬，另加几种）" {
     const a = testing.allocator();
     var t = TypeTable.init(a);
     var arena = mem.Arena.init(a);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const n = arena.allocator();
-        #expect(t.builtin("u8").? == t.u8_t()) catch |err| break :finish err;
-        #expect(t.builtin("u3").? == t.int_t(3, false, false)) catch |err| break :finish err;
-        #expect(t.builtin("i1") == null and t.builtin("u8388609") == null and t.builtin("u08") == null) catch |err| break :finish err;
-        #expect(t.builtin("u65").? == t.int_t(65, false, false) and t.builtin("u8388608").? == t.int_t(8388608, false, false)) catch |err| break :finish err;
-        #expect(t.slice(t.u8_t(), true) == t.slice(t.builtin("u8").?, true)) catch |err| break :finish err;
-        #expect(type_name(n, t.slice(t.u8_t(), true)) == "[]const u8") catch |err| break :finish err;
+        #expect(t.builtin("u8").? == t.u8_t()) catch |err| return err;
+        #expect(t.builtin("u3").? == t.int_t(3, false, false)) catch |err| return err;
+        #expect(t.builtin("i1") == null and t.builtin("u8388609") == null and t.builtin("u08") == null) catch |err| return err;
+        #expect(t.builtin("u65").? == t.int_t(65, false, false) and t.builtin("u8388608").? == t.int_t(8388608, false, false)) catch |err| return err;
+        #expect(t.slice(t.u8_t(), true) == t.slice(t.builtin("u8").?, true)) catch |err| return err;
+        #expect(type_name(n, t.slice(t.u8_t(), true)) == "[]const u8") catch |err| return err;
         const i32_t = t.builtin("i32").?;
-        #expect(type_name(n, t.pointer(t.array(i32_t, 4), false, false, false)) == "*[4]i32") catch |err| break :finish err;
-        #expect(is_string(t.slice(t.u8_t(), false))) catch |err| break :finish err;
-        #expect(type_name(n, t.pointer(t.u8_t(), true, true, true)) == "[*:0]const u8") catch |err| break :finish err;
-        #expect(type_name(n, t.pointer_of(.{ .elem = t.u8_t(), .is_const = true, .many = true, .zero_end = false, .is_volatile = true })) == "[*]const volatile u8") catch |err| break :finish err;
-        #expect(t.pointer_of(.{ .elem = t.u8_t(), .is_const = false, .many = false, .zero_end = false, .is_volatile = true }) != t.pointer(t.u8_t(), false, false, false)) catch |err| break :finish err;
-        #expect(t.pointer(t.u8_t(), false, false, true) == t.pointer(t.u8_t(), false, false, false)) catch |err| break :finish err; // 只有 [*]T 能带结束符
-        #expect(type_name(n, t.optional(t.usize_t())) == "?usize") catch |err| break :finish err;
+        #expect(type_name(n, t.pointer(t.array(i32_t, 4), false, false, false)) == "*[4]i32") catch |err| return err;
+        #expect(is_string(t.slice(t.u8_t(), false))) catch |err| return err;
+        #expect(type_name(n, t.pointer(t.u8_t(), true, true, true)) == "[*:0]const u8") catch |err| return err;
+        #expect(type_name(n, t.pointer_of(.{ .elem = t.u8_t(), .is_const = true, .many = true, .zero_end = false, .is_volatile = true })) == "[*]const volatile u8") catch |err| return err;
+        #expect(t.pointer_of(.{ .elem = t.u8_t(), .is_const = false, .many = false, .zero_end = false, .is_volatile = true }) != t.pointer(t.u8_t(), false, false, false)) catch |err| return err;
+        #expect(t.pointer(t.u8_t(), false, false, true) == t.pointer(t.u8_t(), false, false, false)) catch |err| return err; // 只有 [*]T 能带结束符
+        #expect(type_name(n, t.optional(t.usize_t())) == "?usize") catch |err| return err;
         const e = t.new_error_set(&.{ "b", "a", "b" }, "MyError");
-        #expect(e.data.error_set.names.len == 2 and e.data.error_set.names[0] == "a" and e.data.error_set.has("b")) catch |err| break :finish err;
-        #expect(type_name(n, t.error_union(e, t.void_t)) == "MyError!void") catch |err| break :finish err;
-        #expect(type_name(n, t.error_union(t.any_error(), i32_t)) == "anyerror!i32") catch |err| break :finish err;
-        #expect(t.error_literal("x") == t.error_literal("x") and type_name(n, t.error_literal("x")) == "error.x") catch |err| break :finish err;
+        #expect(e.data.error_set.names.len == 2 and e.data.error_set.names[0] == "a" and e.data.error_set.has("b")) catch |err| return err;
+        #expect(type_name(n, t.error_union(e, t.void_t)) == "MyError!void") catch |err| return err;
+        #expect(type_name(n, t.error_union(t.any_error(), i32_t)) == "anyerror!i32") catch |err| return err;
+        #expect(t.error_literal("x") == t.error_literal("x") and type_name(n, t.error_literal("x")) == "error.x") catch |err| return err;
         const ib = [2]*Type{ i32_t, t.bool_t };
         const f = t.function(&ib, t.void_t);
-        #expect(f == t.function(&ib, t.void_t)) catch |err| break :finish err;
-        #expect(type_name(n, f) == "fn (i32, bool) void" and type_key(n, f) == "fn(i32,bool)void") catch |err| break :finish err;
-        #expect(type_name(n, t.closure(f)) == "Fn(i32, bool) void") catch |err| break :finish err;
-        #expect(type_name(n, t.vector(t.f32_t(), 4, 0)) == "#Vector(4, f32)" and type_key(n, t.vector(t.f32_t(), 16, 4)) == "#Matrix(4,4,f32)") catch |err| break :finish err;
+        #expect(f == t.function(&ib, t.void_t)) catch |err| return err;
+        #expect(type_name(n, f) == "fn (i32, bool) void" and type_key(n, f) == "fn(i32,bool)void") catch |err| return err;
+        #expect(type_name(n, t.closure(f)) == "Fn(i32, bool) void") catch |err| return err;
+        #expect(type_name(n, t.vector(t.f32_t(), 4, 0)) == "#Vector(4, f32)" and type_key(n, t.vector(t.f32_t(), 16, 4)) == "#Matrix(4,4,f32)") catch |err| return err;
         const tup = t.tuple(&ib);
-        #expect(tup == t.tuple(&ib) and type_name(n, tup) == ".{ i32, bool }" and type_key(n, tup) == "tuple(i32,bool)") catch |err| break :finish err;
+        #expect(tup == t.tuple(&ib) and type_name(n, tup) == ".{ i32, bool }" and type_key(n, tup) == "tuple(i32,bool)") catch |err| return err;
         const ii = [2]*Type{ i32_t, i32_t };
         const anon = t.anon_struct(&.{ "x", "y" }, &ii);
-        #expect(type_name(n, anon) == ".{ .x: i32, .y: i32 }" and type_key(n, anon) == "struct(x:i32,y:i32)") catch |err| break :finish err;
+        #expect(type_name(n, anon) == ".{ .x: i32, .y: i32 }" and type_key(n, anon) == "struct(x:i32,y:i32)") catch |err| return err;
         const meters = t.make_distinct(t.f32_t(), "geo.Meters", "Meters");
-        #expect(meters != t.f32_t() and type_name(n, meters) == "Meters" and type_key(n, meters) == "geo.Meters") catch |err| break :finish err;
-        #expect(has_error(t.slice(t.error_t, true)) and !has_error(tup)) catch |err| break :finish err;
-        break :finish null;
+        #expect(meters != t.f32_t() and type_name(n, meters) == "Meters" and type_key(n, meters) == "geo.Meters") catch |err| return err;
+        #expect(has_error(t.slice(t.error_t, true)) and !has_error(tup)) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
     t.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "类型的布局：同 C++ 的（x86-64 的 DataLayout）——整数扩到 2 的幂、结构体按字段对齐、可选、错误联合、联合、向量" {
     const a = testing.allocator();
     var t = TypeTable.init(a);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const lay = &t.layout; // 默认的：64 位目标的
         const u8_t = t.u8_t();
         const u32_t = t.int_t(32, false, false);
         const u24 = t.int_t(24, false, false);
-        #expect(type_size(lay, u24) == 4 and type_align(lay, u24) == 4) catch |err| break :finish err;
-        #expect(type_size(lay, t.int_t(128, true, false)) == 16 and type_align(lay, t.int_t(128, true, false)) == 16) catch |err| break :finish err;
+        #expect(type_size(lay, u24) == 4 and type_align(lay, u24) == 4) catch |err| return err;
+        #expect(type_size(lay, t.int_t(128, true, false)) == 16 and type_align(lay, t.int_t(128, true, false)) == 16) catch |err| return err;
         const s = t.new_struct();
         const fields = [3]StructField{ .{ .name = "a", .ty = u8_t }, .{ .name = "b", .ty = u32_t }, .{ .name = "c", .ty = u8_t } };
-        s.data.struct_.fields.append_slice(t.arena.allocator(), &fields) catch |err| break :finish err;
-        #expect(type_size(lay, s) == 12 and type_align(lay, s) == 4 and field_offset(lay, s.data.struct_, 1) == 4 and field_offset(lay, s.data.struct_, 2) == 8) catch |err| break :finish err;
-        #expect(type_size(lay, t.optional(u32_t)) == 8 and type_size(lay, t.optional(t.pointer(u8_t, false, false, false))) == 8) catch |err| break :finish err;
-        #expect(type_size(lay, t.error_union(t.any_error(), t.void_t)) == 2 and type_size(lay, t.error_union(t.any_error(), u32_t)) == 8) catch |err| break :finish err;
-        #expect(type_size(lay, t.vector(t.f32_t(), 3, 0)) == 16 and type_align(lay, t.vector(t.f32_t(), 3, 0)) == 16) catch |err| break :finish err;
-        #expect(type_size(lay, t.vector(t.f32_t(), 16, 4)) == 64 and type_align(lay, t.vector(t.f32_t(), 16, 4)) == 4) catch |err| break :finish err;
-        #expect(type_size(lay, t.slice(u8_t, true)) == 16 and type_size(lay, t.array(u32_t, 5)) == 20) catch |err| break :finish err;
+        s.data.struct_.fields.append_slice(t.arena.allocator(), &fields) catch |err| return err;
+        #expect(type_size(lay, s) == 12 and type_align(lay, s) == 4 and field_offset(lay, s.data.struct_, 1) == 4 and field_offset(lay, s.data.struct_, 2) == 8) catch |err| return err;
+        #expect(type_size(lay, t.optional(u32_t)) == 8 and type_size(lay, t.optional(t.pointer(u8_t, false, false, false))) == 8) catch |err| return err;
+        #expect(type_size(lay, t.error_union(t.any_error(), t.void_t)) == 2 and type_size(lay, t.error_union(t.any_error(), u32_t)) == 8) catch |err| return err;
+        #expect(type_size(lay, t.vector(t.f32_t(), 3, 0)) == 16 and type_align(lay, t.vector(t.f32_t(), 3, 0)) == 16) catch |err| return err;
+        #expect(type_size(lay, t.vector(t.f32_t(), 16, 4)) == 64 and type_align(lay, t.vector(t.f32_t(), 16, 4)) == 4) catch |err| return err;
+        #expect(type_size(lay, t.slice(u8_t, true)) == 16 and type_size(lay, t.array(u32_t, 5)) == 20) catch |err| return err;
         const tag = t.new_enum();
         tag.data.enum_.tag = u8_t;
         const un = t.new_union();
         un.data.union_.tag = tag;
         const variants = [2]UnionVariant{ .{ .name = "x", .payload = t.f64_t() }, .{ .name = "none", .payload = t.void_t } };
-        un.data.union_.variants.append_slice(t.arena.allocator(), &variants) catch |err| break :finish err;
-        #expect(type_size(lay, un) == 16 and type_align(lay, un) == 8) catch |err| break :finish err;
-        #expect(comptime_only(t.struct_field_t()) and !comptime_only(s)) catch |err| break :finish err;
+        un.data.union_.variants.append_slice(t.arena.allocator(), &variants) catch |err| return err;
+        #expect(type_size(lay, un) == 16 and type_align(lay, un) == 8) catch |err| return err;
+        #expect(comptime_only(t.struct_field_t()) and !comptime_only(s)) catch |err| return err;
         // 32 位的 i386 SysV：指针 4、i64 / f64 在结构体里按 4、f80 占 12；切片两个字
         const x86 = platform.Layout{ .ptr = 4, .i64_align = 4, .f64_align = 4, .f80_size = 12, .f80_align = 4 };
         const di = t.new_struct();
         const dfields = [2]StructField{ .{ .name = "c", .ty = u8_t }, .{ .name = "d", .ty = t.f64_t() } };
-        di.data.struct_.fields.append_slice(t.arena.allocator(), &dfields) catch |err| break :finish err;
-        #expect(type_size(&x86, di) == 12 and field_offset(&x86, di.data.struct_, 1) == 4 and type_size(lay, di) == 16) catch |err| break :finish err;
-        #expect(type_size(&x86, t.slice(u8_t, true)) == 8 and type_align(&x86, t.int_t(64, false, false)) == 4 and type_size(&x86, t.float_t(.f80)) == 12) catch |err| break :finish err;
-        break :finish null;
+        di.data.struct_.fields.append_slice(t.arena.allocator(), &dfields) catch |err| return err;
+        #expect(type_size(&x86, di) == 12 and field_offset(&x86, di.data.struct_, 1) == 4 and type_size(lay, di) == 16) catch |err| return err;
+        #expect(type_size(&x86, t.slice(u8_t, true)) == 8 and type_align(&x86, t.int_t(64, false, false)) == 4 and type_size(&x86, t.float_t(.f80)) == 12) catch |err| return err;
     };
+    const result = run_checks();
     t.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "浮点的种类：舍入到 f16 / bf16、位模式" {

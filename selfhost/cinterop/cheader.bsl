@@ -20,33 +20,31 @@ const Type = types.Type;
 pub fn export_header(a: mem.Allocator, w: *const World, name: []const u8, pick: Fn(*const hir.Function) bool) []const u8 {
     var ct = CTypes{ .a };
     var protos: List(u8) = .{};
-    const outcome: []const u8 = finish: {
-        for (w.functions.items) |f| {
-            if (!f.is_export or f.ty == null or f.body == null or !pick(f)) continue;
-            const sig = f.ty.?.data.function;
-            var why: []const u8 = "";
-            var line: List(u8) = .{};
-            line.append_slice(a, fmt.alloc_print(a, $"{ct.of(sig.ret, &why)} {f.symbol}(").!).!;
-            for (sig.params, 0..) |p, i| {
-                const pn = if (i < f.decl.params.len) c_param_name(a, f.decl.params[i].name) else fmt.alloc_print(a, $"p{i}").!;
-                line.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{ct.of(p, &why)} {pn}").!).!;
-            }
-            if (sig.params.len == 0) line.append_slice(a, "void").!;
-            if (why.len == 0) protos.append_slice(a, fmt.alloc_print(a, $"{line.items});\n").!).!; // C 里没有的类型在算调用约定时报过了
-            line.deinit(a);
+    for (w.functions.items) |f| {
+        if (!f.is_export or f.ty == null or f.body == null or !pick(f)) continue;
+        const sig = f.ty.?.data.function;
+        var why: []const u8 = "";
+        var line: List(u8) = .{};
+        line.append_slice(a, fmt.alloc_print(a, $"{ct.of(sig.ret, &why)} {f.symbol}(").!).!;
+        for (sig.params, 0..) |p, i| {
+            const pn = if (i < f.decl.params.len) c_param_name(a, f.decl.params[i].name) else fmt.alloc_print(a, $"p{i}").!;
+            line.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{ct.of(p, &why)} {pn}").!).!;
         }
-        if (protos.items.len == 0) break :finish "";
-        var guard = mem.dupe(a, u8, name).!;
-        for (guard) |*ch| ch.* = if (ascii.is_alnum(ch.*)) ascii.to_upper(ch.*) else '_';
-        var h: List(u8) = .{};
-        h.append_slice(a, fmt.alloc_print(a, $"// 生成的（basalt build）：{name} 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n").!).!;
-        h.append_slice(a, fmt.alloc_print(a, $"#ifndef {guard}_H\n#define {guard}_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n").!).!;
-        h.append_slice(a, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n").!;
-        h.append_slice(a, "typedef uint16_t bs_err; // 错误的编号，0 是没错（全程序按名字排好序编的）\n").!;
-        for (error_names(a, w), 1..) |e, i| h.append_slice(a, fmt.alloc_print(a, $"#define BS_ERR_{e} {i}\n").!).!;
-        h.append_slice(a, fmt.alloc_print(a, $"\n{ct.defs.items}\n{protos.items}\n#ifdef __cplusplus\n}}\n#endif\n#endif\n").!).!;
-        break :finish h.to_owned_slice(a).!;
-    };
+        if (sig.params.len == 0) line.append_slice(a, "void").!;
+        if (why.len == 0) protos.append_slice(a, fmt.alloc_print(a, $"{line.items});\n").!).!; // C 里没有的类型在算调用约定时报过了
+        line.deinit(a);
+    }
+    if (protos.items.len == 0) { const outcome: []const u8 = ""; protos.deinit(a); return outcome; };
+    var guard = mem.dupe(a, u8, name).!;
+    for (guard) |*ch| ch.* = if (ascii.is_alnum(ch.*)) ascii.to_upper(ch.*) else '_';
+    var h: List(u8) = .{};
+    h.append_slice(a, fmt.alloc_print(a, $"// 生成的（basalt build）：{name} 里 export 的函数，给 C / C++ 用（syntax.md 第 17.6 节）；不要手改\n").!).!;
+    h.append_slice(a, fmt.alloc_print(a, $"#ifndef {guard}_H\n#define {guard}_H\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n").!).!;
+    h.append_slice(a, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n").!;
+    h.append_slice(a, "typedef uint16_t bs_err; // 错误的编号，0 是没错（全程序按名字排好序编的）\n").!;
+    for (error_names(a, w), 1..) |e, i| h.append_slice(a, fmt.alloc_print(a, $"#define BS_ERR_{e} {i}\n").!).!;
+    h.append_slice(a, fmt.alloc_print(a, $"\n{ct.defs.items}\n{protos.items}\n#ifdef __cplusplus\n}}\n#endif\n#endif\n").!).!;
+    const outcome: []const u8 = h.to_owned_slice(a).!;
     protos.deinit(a);
     return outcome;
 }
@@ -243,21 +241,19 @@ const CTypes = struct {
         const a = self.a;
         const sig = ft.data.function;
         var ps: List(u8) = .{};
-        const outcome: []const u8 = finish: {
-            for (sig.params, 0..) |p, i| {
-                const s = self.of(p, why);
-                if (s.len == 0) break :finish "";
-                if (i != 0) ps.append_slice(a, ", ").!;
-                ps.append_slice(a, s).!;
-            }
-            const r = self.of(sig.ret, why);
-            if (r.len == 0) break :finish "";
-            if (sig.params.len == 0) ps.append_slice(a, "void").!;
-            const text = fmt.alloc_print(a, $"{r}(*)({ps.items})").!;
-            const name = fmt.alloc_print(a, $"bs_fn_{hash.xxh64(text, 0) & 0xffffffff:X}").!;
-            self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {r} (*{name})({ps.items});\n").!)).!;
-            break :finish name;
-        };
+        for (sig.params, 0..) |p, i| {
+            const s = self.of(p, why);
+            if (s.len == 0) { const outcome: []const u8 = ""; ps.deinit(a); return outcome; };
+            if (i != 0) ps.append_slice(a, ", ").!;
+            ps.append_slice(a, s).!;
+        }
+        const r = self.of(sig.ret, why);
+        if (r.len == 0) { const outcome: []const u8 = ""; ps.deinit(a); return outcome; };
+        if (sig.params.len == 0) ps.append_slice(a, "void").!;
+        const text = fmt.alloc_print(a, $"{r}(*)({ps.items})").!;
+        const name = fmt.alloc_print(a, $"bs_fn_{hash.xxh64(text, 0) & 0xffffffff:X}").!;
+        self.defs.append_slice(a, guarded(a, name, fmt.alloc_print(a, $"typedef {r} (*{name})({ps.items});\n").!)).!;
+        const outcome: []const u8 = name;
         ps.deinit(a);
         return outcome;
     }

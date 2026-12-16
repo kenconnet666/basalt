@@ -20,13 +20,11 @@ import std.core.collections.{List};
 // 每行开头的字节偏移，第一个是 0
 pub fn line_starts(a: mem.Allocator, s: []const u8) mem.Error![]u32 {
     var out: List(u32) = .{};
-    const outcome: mem.Error![]u32 = finish: {
-        out.push(a, 0) catch |err| break :finish err;
-        for (s, 0..) |c, i| {
-            if (c == '\n') (out.push(a, (i + 1) as u32) catch |err| break :finish err);
-        }
-        break :finish out.to_owned_slice(a);
-    };
+    out.push(a, 0) catch |err| { out.deinit(a); return err; };
+    for (s, 0..) |c, i| {
+        if (c == '\n') (out.push(a, (i + 1) as u32) catch |err| { out.deinit(a); return err; });
+    }
+    const outcome: mem.Error![]u32 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }

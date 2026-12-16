@@ -78,27 +78,32 @@ pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
         mem.free(a, out);
     }
     _ = posix.lseek(fd, 0, 0);
-    var out: List(u8) = .{};
     const buf = mem.alloc(a, u8, 65536) catch { _ = close(fd); mem.free(a, z); return null; };
-    const outcome: ?[]u8 = finish: {
-        while (true) {
-            const n = read(fd, buf.ptr, 65536);
-            if (n < 0) {
-                out.deinit(a);
-                break :finish null;
-            }
-            if (n == 0) break;
-            out.append_slice(a, buf[0 .. n as usize]) catch {
-                out.deinit(a);
-                break :finish null;
-            };
-        }
-        break :finish out.to_owned_slice(a) catch null;
-    };
+    const outcome = read_to_end(a, fd, buf);
     mem.free(a, buf);
     _ = close(fd);
     mem.free(a, z);
     return outcome;
+}
+
+fn read_to_end(a: mem.Allocator, fd: i32, buf: []u8) ?[]u8 {
+    var out: List(u8) = .{};
+    while (true) {
+        const n = read(fd, buf.ptr, 65536);
+        if (n < 0) {
+            out.deinit(a);
+            return null;
+        }
+        if (n == 0) break;
+        out.append_slice(a, buf[0 .. n as usize]) catch {
+            out.deinit(a);
+            return null;
+        };
+    }
+    return out.to_owned_slice(a) catch {
+        out.deinit(a);
+        return null;
+    };
 }
 
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
@@ -130,9 +135,9 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         if (posix.pipe_cloexec(&fds) != 0) { parsed.deinit(t); scratch.deinit(); return error.launch_failed; };
         d.output = .{ .handle = fds[0] as i64 };
     }
-    const failed_with: ?DebugError = finish: {
+    const run_os_launch: Fn() DebugError!void = || => {
         const pid = fork();
-        if (pid < 0) break :finish error.launch_failed;
+        if (pid < 0) return error.launch_failed;
         if (pid == 0) { // 子进程：只调异步信号安全的函数
             if (d.capture) {
                 const nul = posix.open("/dev/null", 0, 0);
@@ -149,21 +154,21 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         d.tid = d.pid;
         d.main_tid = d.pid;
         var status: i32 = 0;
-        if (waitpid(pid, &status, 0) != pid or (status & 0xff) != 0x7f) break :finish error.launch_failed; // 要停在 exec 后
+        if (waitpid(pid, &status, 0) != pid or (status & 0xff) != 0x7f) return error.launch_failed; // 要停在 exec 后
         _ = ptrace(pt_setoptions, pid, 0, 0x100000 | 0x8); // PTRACE_O_EXITKILL：调试器没了子进程跟着死；PTRACE_O_TRACECLONE：新线程也被跟踪
-        d.tids.push(a, d.pid) catch break :finish error.out_of_memory;
+        d.tids.push(a, d.pid) catch return error.out_of_memory;
         // /proc/<pid>/mem 读内存
-        const mp = mem_path(a, d.pid) orelse break :finish error.out_of_memory;
+        const mp = mem_path(a, d.pid) orelse return error.out_of_memory;
         d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
         if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
-        if (d.mem_fd < 0) break :finish error.launch_failed;
-        d.primary.base = if (d.primary.elf_dyn) (main_map_base(a, d.pid, exe) catch |err| break :finish err) else 0;
-        break :finish null;
+        if (d.mem_fd < 0) return error.launch_failed;
+        d.primary.base = if (d.primary.elf_dyn) (main_map_base(a, d.pid, exe) catch |err| return err) else 0;
     };
+    const result = run_os_launch();
     if (fds[1] >= 0) _ = close(fds[1]);
     parsed.deinit(t);
     scratch.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
@@ -175,12 +180,10 @@ fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
 
 fn mem_path(a: mem.Allocator, pid: u32) ?[*:0]const u8 {
     var buf: List(u8) = .{};
-    const outcome: ?[*:0]const u8 = finish: {
-        buf.append_slice(a, "/proc/") catch break :finish null;
-        push_num(&buf, a, pid) catch break :finish null;
-        buf.append_slice(a, "/mem") catch break :finish null;
-        break :finish dup_z(a, buf.items);
-    };
+    buf.append_slice(a, "/proc/") catch { buf.deinit(a); return null; };
+    push_num(&buf, a, pid) catch { buf.deinit(a); return null; };
+    buf.append_slice(a, "/mem") catch { buf.deinit(a); return null; };
+    const outcome: ?[*:0]const u8 = dup_z(a, buf.items);
     buf.deinit(a);
     return outcome;
 }
@@ -210,23 +213,21 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) DebugError!u64 {
     push_num(&p, a, pid) catch { p.deinit(a); return error.out_of_memory; };
     p.append_slice(a, "/maps") catch { p.deinit(a); return error.out_of_memory; };
     const maps = os_read_file(a, p.items) orelse { p.deinit(a); return error.launch_failed; };
-    const outcome: DebugError!u64 = finish: {
-        var best: ?u64 = null;
-        var it: usize = 0;
-        while (it < maps.len) {
-            var e = it;
-            while (e < maps.len and maps[e] != '\n') e += 1;
-            const line = maps[it..e];
-            it = e + 1;
-            if (!line.ends_with(exe_tail(exe))) continue;
-            var dash: usize = 0;
-            while (dash < line.len and line[dash] != '-') dash += 1;
-            var v: u64 = 0;
-            for (line[0..dash]) |c| v = v * 16 + hex_val(c);
-            if (best == null or v < best.?) best = v;
-        }
-        break :finish best orelse break :finish error.launch_failed;
-    };
+    var best: ?u64 = null;
+    var it: usize = 0;
+    while (it < maps.len) {
+        var e = it;
+        while (e < maps.len and maps[e] != '\n') e += 1;
+        const line = maps[it..e];
+        it = e + 1;
+        if (!line.ends_with(exe_tail(exe))) continue;
+        var dash: usize = 0;
+        while (dash < line.len and line[dash] != '-') dash += 1;
+        var v: u64 = 0;
+        for (line[0..dash]) |c| v = v * 16 + hex_val(c);
+        if (best == null or v < best.?) best = v;
+    }
+    const outcome: DebugError!u64 = best orelse { mem.free(a, maps); p.deinit(a); return error.launch_failed; };
     mem.free(a, maps);
     p.deinit(a);
     return outcome;
@@ -693,25 +694,23 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
     var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out: List(StackFrame) = .{};
-    const outcome: DebugError![]StackFrame = finish: {
-        var first = true;
-        while (out.items.len < max) {
-            out.push(a, .{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp }) catch break :finish error.out_of_memory;
-            if (out.items.len == max) break;
-            var ok = false;
-            const probe = if (first) regs.rip else regs.rip - 1;
-            for (d.eh_mods.items) |em| {
-                if (probe >= em.lo and probe < em.hi) {
-                    if (em.section) |section| ok = eh_frame.step(section, m, &regs, !first);
-                    break;
-                }
+    var first = true;
+    while (out.items.len < max) {
+        out.push(a, .{ .pc = regs.rip, .rsp = regs.rsp, .rbp = regs.rbp }) catch { out.deinit(a); return error.out_of_memory; };
+        if (out.items.len == max) break;
+        var ok = false;
+        const probe = if (first) regs.rip else regs.rip - 1;
+        for (d.eh_mods.items) |em| {
+            if (probe >= em.lo and probe < em.hi) {
+                if (em.section) |section| ok = eh_frame.step(section, m, &regs, !first);
+                break;
             }
-            if (!ok) ok = frame_chain_step(d, m, &regs, first); // 没有 CFI：帧指针链
-            first = false;
-            if (!ok or regs.rip == 0) break;
         }
-        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
-    };
+        if (!ok) ok = frame_chain_step(d, m, &regs, first); // 没有 CFI：帧指针链
+        first = false;
+        if (!ok or regs.rip == 0) break;
+    }
+    const outcome: DebugError![]StackFrame = out.to_owned_slice(a) catch { out.deinit(a); return error.out_of_memory; };
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -820,10 +819,8 @@ pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
     if (d.dwarf == null) return error.no_symbols;
     if (entry < d.base) return null;
     var arena = mem.Arena.init(d.a);
-    const outcome: DebugError!?u64 = finish: {
-        const at = (d.dwarf.?.next_row_after(arena.allocator(), entry - d.base) catch break :finish error.no_symbols) orelse break :finish null;
-        break :finish at + d.base;
-    };
+    const at = (d.dwarf.?.next_row_after(arena.allocator(), entry - d.base) catch { arena.deinit(); return error.no_symbols; }) orelse { arena.deinit(); return null; };
+    const outcome: DebugError!?u64 = at + d.base;
     arena.deinit();
     return outcome;
 }

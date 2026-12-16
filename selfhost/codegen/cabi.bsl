@@ -186,21 +186,21 @@ fn has_data(e: *Emitter, t: *Type, off: u64, start: u64, end: u64) bool {
         return false;
     }
     var fs: List(Field) = .{};
-    const outcome: bool = finish: {
-        if (fields(e, t, &fs)) {
-            for (fs.items) |f| {
-                if (f.ty) |ft| {
-                    if (has_data(e, ft, off + f.off, start, end)) break :finish true;
-                } else if (off + f.off < end and off + f.off + f.bytes > start) {
-                    break :finish true;
-                }
+    if (fields(e, t, &fs)) {
+        for (fs.items) |f| {
+            if (f.ty) |ft| {
+                if (has_data(e, ft, off + f.off, start, end)) { fs.deinit(e.a); return true; };
+            } else if (off + f.off < end and off + f.off + f.bytes > start) {
+                fs.deinit(e.a);
+                return true;
             }
-            break :finish false;
         }
-        break :finish off + e.size_of(t) > start; // 标量：整个都是数据
-    };
+        fs.deinit(e.a);
+        return false;
+    }
+    const outcome: bool = off + e.size_of(t) > start;
     fs.deinit(e.a);
-    return outcome;
+    return outcome; // 标量：整个都是数据
 }
 
 // ---------------------------------------------------------------- SysV 的分类（clang 的 X86_64ABIInfo::classify）
@@ -1465,7 +1465,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         args.items[0] = sret;
     }
     var vals: List(?*llvm.Value) = .{};
-    const outcome: Val = finish: {
+    const run_c_call: Fn() Val = || => {
         const count = switch (input) {
             .expressions => |xs| xs.len,
             .values => |xs| xs.len,
@@ -1507,23 +1507,24 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         if (ret_type.data == .noreturn) {
             _ = api.build_unreachable(e.b);
             e.dead_block();
-            break :finish .{};
+            return .{};
         }
-        if (e.cat(ret_type) == .none) break :finish .{};
+        if (e.cat(ret_type) == .none) return .{};
         var res = sret;
         if (l.ret.kind == .direct or l.ret.kind == .extend) {
             res = if (dst != null and e.cat(ret_type) == .aggregate) dst.? else e.new_slot(ret_type, "cret");
             c_store(e, l.ret.coerce.?, false, false, &.{ci}, res.?, ret_type);
         }
-        const r = res orelse break :finish .{};
+        const r = res orelse return .{};
         if (e.cat(ret_type) == .aggregate) {
             if (dst) |d| {
                 if (d != r) e.store(d, ret_type, .{ .a = r });
             }
-            break :finish .{ .a = r };
+            return .{ .a = r };
         }
-        break :finish e.load(r, ret_type);
+        return e.load(r, ret_type);
     };
+    const outcome = run_c_call();
     vals.deinit(e.a);
     args.deinit(e.a);
     return outcome;

@@ -439,7 +439,7 @@ pub const Block = struct {
     call_site: Span = .{},
 };
 
-// while (cond) : (cont) body；带标签的块也是一个只转一圈的 While（cond 为空 + once）
+// while (cond) : (cont) body；只执行一遍的分派用 once 表示
 pub const While = struct {
     cond: ?*Expr = null,
     cont: ?*Stmt = null,

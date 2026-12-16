@@ -16,14 +16,14 @@ fn hour(fs: io.Io) anyerror!u64 {
 
 test "虚拟时钟：睡一小时马上回来，Instant.now() 读虚拟的" {
     var sim = io.SimIo.init(testing.allocator(), .{});
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const real = time.Instant.now();
-        #expect((sim.run(hour, .{sim.io()}) catch |cause| break :finish cause) == 3600 * 1_000_000_000) catch |cause| break :finish cause;
-        #expect(real.elapsed().secs() < 5.0) catch |cause| break :finish cause; // 真的时间没过多久
-        break :finish null;
+        #expect((sim.run(hour, .{sim.io()}) catch |cause| return cause) == 3600 * 1_000_000_000) catch |cause| return cause;
+        #expect(real.elapsed().secs() < 5.0) catch |cause| return cause; // 真的时间没过多久
     };
+    const result = run_checks();
     sim.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 fn nap(fs: io.Io, ms: u64, tag: u32) io.Canceled!u32 {
@@ -113,14 +113,10 @@ async fn later(fs: io.Io) co.Task(u32) {
 
 test "无栈任务：await 的睡也用虚拟的时钟" {
     var sim = io.SimIo.init(testing.allocator(), .{});
-    const failed_with: ?anyerror = finish: {
-        const real = time.Instant.now();
-        #expect(sim.run(later, .{sim.io()}) == 7) catch |cause| break :finish cause;
-        #expect(real.elapsed().secs() < 5.0) catch |cause| break :finish cause;
-        break :finish null;
-    };
+    const real = time.Instant.now();
+    #expect(sim.run(later, .{sim.io()}) == 7) catch |cause| { sim.deinit(); return cause; };
+    #expect(real.elapsed().secs() < 5.0) catch |cause| { sim.deinit(); return cause; };
     sim.deinit();
-    if (failed_with) |failure| return failure;
 }
 
 fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) anyerror!void {
@@ -133,61 +129,51 @@ fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) anyerror!void {
     const st = fs.stat("basalt-sim-data/logs/a.txt") catch |cause| { mem.free(a, t); return cause; };
     #expect(st.size == 5 and !st.is_dir) catch |cause| { mem.free(a, t); return cause; };
     const es = fs.read_dir(a, "basalt-sim-data") catch |cause| { mem.free(a, t); return cause; }; // 按名字排
-    const failed_with: ?anyerror = finish: {
-        #expect(es.len == 3 and es[0].name == "b.txt" and es[1].name == "config.json" and es[2].name == "logs" and es[2].is_dir) catch |cause| break :finish cause;
-        fs.rename("basalt-sim-data/logs", "basalt-sim-data/old") catch |cause| break :finish cause; // 目录连下面的一起挪
-        #expect(sim.file_data("basalt-sim-data/old/a.txt").? == "hello") catch |cause| break :finish cause;
-        #expect_error(error.not_found, fs.stat("basalt-sim-data/logs/a.txt")) catch |cause| break :finish cause;
-        #expect_error(error.not_empty, fs.delete("basalt-sim-data/old")) catch |cause| break :finish cause;
-        fs.delete_tree(a, "basalt-sim-data/old") catch |cause| break :finish cause;
-        #expect_error(error.not_found, fs.stat("basalt-sim-data/old")) catch |cause| break :finish cause;
-        const f = fs.open("basalt-sim-data/b.txt", .{ .write = true, .append = true }) catch |cause| break :finish cause;
-        f.write_all(fs, "!") catch |cause| break :finish cause;
+    const run_files: Fn() anyerror!void = || => {
+        #expect(es.len == 3 and es[0].name == "b.txt" and es[1].name == "config.json" and es[2].name == "logs" and es[2].is_dir) catch |cause| return cause;
+        fs.rename("basalt-sim-data/logs", "basalt-sim-data/old") catch |cause| return cause; // 目录连下面的一起挪
+        #expect(sim.file_data("basalt-sim-data/old/a.txt").? == "hello") catch |cause| return cause;
+        #expect_error(error.not_found, fs.stat("basalt-sim-data/logs/a.txt")) catch |cause| return cause;
+        #expect_error(error.not_empty, fs.delete("basalt-sim-data/old")) catch |cause| return cause;
+        fs.delete_tree(a, "basalt-sim-data/old") catch |cause| return cause;
+        #expect_error(error.not_found, fs.stat("basalt-sim-data/old")) catch |cause| return cause;
+        const f = fs.open("basalt-sim-data/b.txt", .{ .write = true, .append = true }) catch |cause| return cause;
+        f.write_all(fs, "!") catch |cause| return cause;
         fs.close(f);
-        #expect(sim.file_data("basalt-sim-data/b.txt").? == "world!") catch |cause| break :finish cause;
-        #expect_error(error.not_found, fs.open("basalt-sim-data/none/x.txt", .{ .write = true, .create = true })) catch |cause| break :finish cause;
-        break :finish null;
+        #expect(sim.file_data("basalt-sim-data/b.txt").? == "world!") catch |cause| return cause;
+        #expect_error(error.not_found, fs.open("basalt-sim-data/none/x.txt", .{ .write = true, .create = true })) catch |cause| return cause;
     };
+    const result = run_files();
     io.free_dir(a, es);
     mem.free(a, t);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "内存里的文件系统：读写、目录、改名、删除，不碰磁盘" {
     const a = testing.allocator();
     var sim = io.SimIo.init(a, .{});
-    const failed_with: ?anyerror = finish: {
-        sim.put_file("basalt-sim-data/config.json", "{}");
-        sim.run(files, .{ sim.io(), a, &sim }) catch |cause| break :finish cause;
-        #expect_error(error.not_found, io.blocking().stat("basalt-sim-data")) catch |cause| break :finish cause; // 真的磁盘上没有
-        break :finish null;
-    };
+    sim.put_file("basalt-sim-data/config.json", "{}");
+    sim.run(files, .{ sim.io(), a, &sim }) catch |cause| { sim.deinit(); return cause; };
+    #expect_error(error.not_found, io.blocking().stat("basalt-sim-data")) catch |cause| { sim.deinit(); return cause; }; // 真的磁盘上没有
     sim.deinit();
-    if (failed_with) |failure| return failure;
 }
 
 fn holder(fs: io.Io) anyerror!void {
     const f = fs.open("lock.txt", .{}) catch |cause| return cause;
-    const failed_with: ?anyerror = finish: {
-        f.lock(fs, .exclusive) catch |cause| break :finish cause;
-        fs.sleep(.from_ms(5)) catch |cause| break :finish cause;
-        f.unlock(fs);
-        break :finish null;
-    };
+    f.lock(fs, .exclusive) catch |cause| { fs.close(f); return cause; };
+    fs.sleep(.from_ms(5)) catch |cause| { fs.close(f); return cause; };
+    f.unlock(fs);
     fs.close(f);
-    if (failed_with) |failure| return failure;
 }
 
 fn waiter(fs: io.Io) anyerror!u64 {
     const t0 = time.Instant.now();
     fs.sleep(.from_ms(1)) catch |cause| return cause; // 等 holder 先拿到
     const f = fs.open("lock.txt", .{}) catch |cause| return cause;
-    const outcome: anyerror!u64 = finish: {
-        #expect(!f.try_lock(fs, .shared)) catch |cause| break :finish cause;
-        f.lock(fs, .exclusive) catch |cause| break :finish cause; // 等到 holder 放掉
-        f.unlock(fs);
-        break :finish time.Instant.now().since(t0).ns;
-    };
+    #expect(!f.try_lock(fs, .shared)) catch |cause| { fs.close(f); return cause; };
+    f.lock(fs, .exclusive) catch |cause| { fs.close(f); return cause; }; // 等到 holder 放掉
+    f.unlock(fs);
+    const outcome: anyerror!u64 = time.Instant.now().since(t0).ns;
     fs.close(f);
     return outcome;
 }
@@ -202,11 +188,7 @@ fn locks(fs: io.Io, a: mem.Allocator) anyerror!u64 {
 test "文件锁：等的协程在拿着的放掉时醒（虚拟的 5 ms）" {
     const a = testing.allocator();
     var sim = io.SimIo.init(a, .{});
-    const failed_with: ?anyerror = finish: {
-        sim.put_file("lock.txt", "x");
-        #expect((sim.run(locks, .{ sim.io(), a }) catch |cause| break :finish cause) == 5_000_000) catch |cause| break :finish cause;
-        break :finish null;
-    };
+    sim.put_file("lock.txt", "x");
+    #expect((sim.run(locks, .{ sim.io(), a }) catch |cause| { sim.deinit(); return cause; }) == 5_000_000) catch |cause| { sim.deinit(); return cause; };
     sim.deinit();
-    if (failed_with) |failure| return failure;
 }

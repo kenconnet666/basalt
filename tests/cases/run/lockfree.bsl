@@ -104,16 +104,16 @@ pub fn main() anyerror!void {
     io.println($"mpmc {popped} sum {popped_sum} full {full} empty {small.pop() == null}");
 
     ring = sync.SpscRing(u32).init(a, 64) catch |err| { small.deinit(a); mpmc.deinit(a); return err; };
-    const failed_with: ?anyerror = finish: {
-        var p = thread.spawn(a, .{}, spsc_producer, .{}) catch |err| break :finish err;
-        var c = thread.spawn(a, .{}, spsc_consumer, .{}) catch |err| break :finish err;
+    const run_main: Fn() anyerror!void = || => {
+        var p = thread.spawn(a, .{}, spsc_producer, .{}) catch |err| return err;
+        var c = thread.spawn(a, .{}, spsc_consumer, .{}) catch |err| return err;
         p.join();
         c.join();
         io.println($"spsc {received} in order {in_order}");
 
         mpsc.init();
         var ps: [4]thread.Thread(void) = undefined;
-        for (&ps, 0..) |*t, i| t.* = thread.spawn(a, .{}, mpsc_producer, .{i}) catch |err| break :finish err;
+        for (&ps, 0..) |*t, i| t.* = thread.spawn(a, .{}, mpsc_producer, .{i}) catch |err| return err;
         var got: u64 = 0;
         var sum: u64 = 0;
         while (got < 40000) {
@@ -130,7 +130,7 @@ pub fn main() anyerror!void {
             stack.push(n);
         }
         var ws: [4]thread.Thread(void) = undefined;
-        for (&ws) |*t| t.* = thread.spawn(a, .{}, stack_worker, .{}) catch |err| break :finish err;
+        for (&ws) |*t| t.* = thread.spawn(a, .{}, stack_worker, .{}) catch |err| return err;
         for (&ws) |*t| t.join();
         var count: u32 = 0;
         var total: u32 = 0;
@@ -140,10 +140,10 @@ pub fn main() anyerror!void {
         }
         io.println($"stack {count} nodes, bumps {total}");
         _ = bumps;
-        break :finish null;
     };
+    const result = run_main();
     ring.deinit(a);
     small.deinit(a);
     mpmc.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

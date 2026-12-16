@@ -14,22 +14,23 @@ import std.core.text.diff;
 fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerror!usize {
     const al = testing.allocator();
     var out: List(u32) = .{};
-    const outcome: anyerror!usize = finish: {
+    const run_check_hunks: Fn() anyerror!usize = || => {
         var pos: usize = 0;
         var changed: usize = 0;
         for (hunks) |h| {
-            #expect(h.old_start as usize >= pos) catch |err| break :finish err;
-            #expect((h.old_start as usize) - pos == (h.new_start as usize) - out.len()) catch |err| break :finish err;
-            out.append_slice(al, a[pos..h.old_start]) catch |err| break :finish err;
-            out.append_slice(al, b[h.new_start..h.new_end]) catch |err| break :finish err;
+            #expect(h.old_start as usize >= pos) catch |err| return err;
+            #expect((h.old_start as usize) - pos == (h.new_start as usize) - out.len()) catch |err| return err;
+            out.append_slice(al, a[pos..h.old_start]) catch |err| return err;
+            out.append_slice(al, b[h.new_start..h.new_end]) catch |err| return err;
             changed += ((h.old_end - h.old_start) + (h.new_end - h.new_start)) as usize;
             pos = h.old_end;
         }
-        out.append_slice(al, a[pos..]) catch |err| break :finish err;
-        #expect(out.len() == b.len) catch |err| break :finish err;
-        for (b, 0..) |t, i| (#expect(out.items[i] == t) catch |err| break :finish err);
-        break :finish changed;
+        out.append_slice(al, a[pos..]) catch |err| return err;
+        #expect(out.len() == b.len) catch |err| return err;
+        for (b, 0..) |t, i| (#expect(out.items[i] == t) catch |err| return err);
+        return changed;
     };
+    const outcome = run_check_hunks();
     out.deinit(al);
     return outcome;
 }
@@ -130,11 +131,11 @@ test "按行：改动集中在真正改了的行" {
     for ([_][]const u8{ head.items, "abc", tail.items }) |part| (x.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
     for ([_][]const u8{ head.items, "abd", tail.items }) |part| (y.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
     const bp = diff.edits(al, x.items, y.items, .histogram) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }; // 同一行里的改动：整行换
-    const failed_with: ?anyerror = finish: {
-        #expect(bp.len == 1) catch |err| break :finish err;
-        #expect(bp[0] == diff.Edit{ .old_start = 1001, .old_end = 2004, .new_start = 1001, .new_end = 2004 }) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(bp.len == 1) catch |err| return err;
+        #expect(bp[0] == diff.Edit{ .old_start = 1001, .old_end = 2004, .new_start = 1001, .new_end = 2004 }) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(al, bp);
     mem.free(al, big);
     y.deinit(al);
@@ -146,7 +147,7 @@ test "按行：改动集中在真正改了的行" {
     mem.free(al, e1);
     mem.free(al, p);
     mem.free(al, hunks);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "重复很多的行和改动很多也正确" {

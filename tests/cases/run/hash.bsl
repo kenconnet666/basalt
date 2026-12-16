@@ -67,35 +67,35 @@ fn expect_hex(got: []const u8, want: []const u8) anyerror!void {
 test "blake3 的官方向量" {
     const a = testing.allocator();
     const data = input(a, 102400) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var key: [32]u8 = undefined;
         mem.copy(&key, "whats the Elvish word for friend");
         for (vectors) |v| {
             const d = hash.blake3(data[0..v.len]);
-            expect_hex(&d, v.hash) catch |err| break :finish err;
+            expect_hex(&d, v.hash) catch |err| return err;
 
             var k = hash.Blake3.init_keyed(&key);
             k.update(data[0..v.len]);
             var mac: [32]u8 = undefined;
             k.final(&mac);
-            expect_hex(&mac, v.keyed) catch |err| break :finish err;
+            expect_hex(&mac, v.keyed) catch |err| return err;
 
             var dk = hash.Blake3.init_derive_key("BLAKE3 2019-12-27 16:29:52 test vectors context");
             dk.update(data[0..v.len]);
             var derived: [32]u8 = undefined;
             dk.final(&derived);
-            expect_hex(&derived, v.derive) catch |err| break :finish err;
+            expect_hex(&derived, v.derive) catch |err| return err;
         }
-        break :finish null;
     };
+    const result = run_checks();
     mem.free(a, data);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "分几次喂、任意长的输出、final 以后接着喂" {
     const a = testing.allocator();
     const data = input(a, 102400) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         // 1025 字节按 1、63、64、897 几段喂：和一次喂的一样；131 字节的输出整段对上
         var h = hash.Blake3.init();
         h.update(data[0..1]);
@@ -104,21 +104,21 @@ test "分几次喂、任意长的输出、final 以后接着喂" {
         h.update(data[128..1025]);
         var long: [131]u8 = undefined;
         h.final(&long);
-        expect_hex(&long, long_1025) catch |err| break :finish err;
+        expect_hex(&long, long_1025) catch |err| return err;
         var short: [10]u8 = undefined; // 短的是长的前缀
         h.final(&short);
-        expect_hex(&short, long_1025[0..20]) catch |err| break :finish err;
+        expect_hex(&short, long_1025[0..20]) catch |err| return err;
         // final 不改状态：接着喂到 102400 字节，等于一次算的
         var rest = h;
         var at: usize = 1025;
         while (at < data.len) : (at += 7000) rest.update(data[at..#min(at + 7000, data.len)]);
         var whole: [32]u8 = undefined;
         rest.final(&whole);
-        expect_hex(&whole, vectors[^1].hash) catch |err| break :finish err;
-        break :finish null;
+        expect_hex(&whole, vectors[^1].hash) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(a, data);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "{s:x} 写字节的十六进制" {

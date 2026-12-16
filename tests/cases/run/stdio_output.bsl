@@ -68,21 +68,21 @@ pub fn main() anyerror!void {
     bs_capture_begin();
     io.print("other");
     const other = bs_capture_end(&n) orelse { bs_capture_free(data); io.redirect_output(null, null); return error.no_capture; };
-    const failed_with: ?anyerror = finish: {
-        #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]) catch |err| break :finish err;
+    const run_main: Fn() anyerror!void = || => {
+        #expect(other[0..n] == "other" and data[0..4] == "a\x00bc" and data[4..8197] == large[0..]) catch |err| return err;
         bs_capture_begin();
-        #expect(bs_capture_end(&n) == null and n == 0) catch |err| break :finish err;
+        #expect(bs_capture_end(&n) == null and n == 0) catch |err| return err;
 
-        var t = thread.spawn(mem.c_allocator(), .{}, alternate, .{}) catch |err| break :finish err;
+        var t = thread.spawn(mem.c_allocator(), .{}, alternate, .{}) catch |err| return err;
         for (0..2000) |_| send();
         t.join();
         io.redirect_output(null, null);
-        #expect(calls == 4004 and bad == 0 and !bs_output_redirected()) catch |err| break :finish err;
+        #expect(calls == 4004 and bad == 0 and !bs_output_redirected()) catch |err| return err;
         io.println("output routing ok");
-        break :finish null;
     };
+    const result = run_main();
     bs_capture_free(other);
     bs_capture_free(data);
     io.redirect_output(null, null);
-    if (failed_with) |failure| return failure;
+    return result;
 }

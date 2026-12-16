@@ -71,17 +71,18 @@ pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) Debu
     if (parent.coro_pc < s.base) return error.no_symbols;
     const pc = parent.coro_pc - s.base;
     var result: List(LocalValue) = .{};
-    const outcome: DebugError![]LocalValue = finish: {
+    const run_suspended_locals: Fn() DebugError![]LocalValue = || => {
         if (s.dwarf) |*dw| {
-            const vars = dw.locals_at(out, pc) catch break :finish error.no_symbols;
-            for (vars) |v| (append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect) catch |err| break :finish err);
+            const vars = dw.locals_at(out, pc) catch return error.no_symbols;
+            for (vars) |v| (append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect) catch |err| return err);
         } else if (s.pdb != null and s.image != null and pc <= 0xffffffff) {
-            const spot = s.image.?.locate(pc as u32) orelse break :finish error.not_found;
-            const vars = (s.pdb.?.locals_at(out, spot.isect, spot.off) catch break :finish error.no_symbols) orelse break :finish error.not_found;
-            for (vars.items) |v| (append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect) catch |err| break :finish err);
+            const spot = s.image.?.locate(pc as u32) orelse return error.not_found;
+            const vars = (s.pdb.?.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
+            for (vars.items) |v| (append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect) catch |err| return err);
         }
-        break :finish result.to_owned_slice(out) catch break :finish error.out_of_memory;
+        return result.to_owned_slice(out) catch return error.out_of_memory;
     };
+    const outcome = run_suspended_locals();
     result.deinit(out);
     return outcome;
 }

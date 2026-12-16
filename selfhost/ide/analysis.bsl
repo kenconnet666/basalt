@@ -70,12 +70,13 @@ pub const Session = struct {
         var arena = mem.Arena.init(self.a);
         const al = arena.allocator();
         var ov: HashMap([]const u8, []u8) = .{}; // 借着 overlay 的文字，只换 path 的
-        const outcome: mem.Error!*Analysis = finish: {
+        const run_probe: Fn() mem.Error!*Analysis = || => {
             var it = self.overlay.iter();
-            while (it.next()) |e| (ov.put(al, e.key, e.value) catch |err| break :finish err);
-            ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text) catch |err| break :finish err) catch |err| break :finish err;
-            break :finish Analysis.run(self.a, path, &ov, p);
+            while (it.next()) |e| (ov.put(al, e.key, e.value) catch |err| return err);
+            ov.put(al, io.path.absolute(al, path).!, mem.dupe(al, u8, text) catch |err| return err) catch |err| return err;
+            return Analysis.run(self.a, path, &ov, p);
         };
+        const outcome = run_probe();
         ov.deinit(al);
         arena.deinit();
         return outcome;
@@ -210,10 +211,11 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Err
             for (files.items, 0..) |f, i| {
                 if (f.path == d.file) at = i;
             }
-            const i = at orelse blk: {
+            var i: usize = undefined;
+            if (at) |existing| i = existing else {
                 files.push(a, .{ .path = d.file }) catch |err| return err;
-                break :blk files.items.len - 1;
-            };
+                i = files.items.len - 1;
+            }
             files.items[i].items.push(a, .{ .range = .{ .start = t.position_of(d.begin, enc), .end = t.position_of(d.end, enc) }, .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } }) catch |err| return err;
         }
     }
@@ -269,12 +271,13 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
         for (files.items, 0..) |f, i| {
             if (f.path == x.file) at = i;
         }
-        const i = at orelse blk: {
+        var i: usize = undefined;
+        if (at) |existing| i = existing else {
             const text = io.read_file(io.blocking(), a, x.file) catch continue;
             files.push(a, .{ .path = mem.dupe(a, u8, x.file).! }).!;
             texts.push(a, Text.init(a, text).!).!;
-            break :blk files.items.len - 1;
-        };
+            i = files.items.len - 1;
+        }
         const t = texts.items[i];
         if (x.line == 0 or x.line > t.lines.len) continue;
         var off = t.lines[x.line - 1] as usize;
@@ -302,31 +305,31 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     var s = Session.init(a);
     const an = s.analyze(path) catch { s.deinit(); return 1; };
     var arena = mem.Arena.init(a);
-    const outcome: u8 = finish: {
-        const al = arena.allocator();
-        io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
-        for (an.prog.diags.items) |d| io.println($"! {d.file}: {d.code} {d.message}");
-        const unit = an.unit_of(al, path) orelse {
-            io.println($"{path} isn't a module of the analysis");
-            break :finish 1;
-        };
-        const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
-        for (an.index.refs.items) |r| {
-            if (r.use.unit != unit) continue;
-            const b = an.position(unit, r.use.begin, .utf8);
-            const e = an.position(unit, r.use.end, .utf8);
-            io.println($"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}");
-        }
-        for (an.index.decls.items) |d| {
-            if (d.name.unit == unit) io.println($"decl {where(d.name)} {#tag_name(d.kind)}");
-        }
-        for (an.index.hints.items) |h| {
-            if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
-        }
-        break :finish 0;
+    const al = arena.allocator();
+    io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
+    for (an.prog.diags.items) |d| io.println($"! {d.file}: {d.code} {d.message}");
+    const unit = an.unit_of(al, path) orelse {
+        io.println($"{path} isn't a module of the analysis");
+        arena.deinit();
+        an.destroy();
+        s.deinit();
+        return 1;
     };
+    const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
+    for (an.index.refs.items) |r| {
+        if (r.use.unit != unit) continue;
+        const b = an.position(unit, r.use.begin, .utf8);
+        const e = an.position(unit, r.use.end, .utf8);
+        io.println($"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}");
+    }
+    for (an.index.decls.items) |d| {
+        if (d.name.unit == unit) io.println($"decl {where(d.name)} {#tag_name(d.kind)}");
+    }
+    for (an.index.hints.items) |h| {
+        if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
+    }
     arena.deinit();
     an.destroy();
     s.deinit();
-    return outcome;
+    return 0;
 }

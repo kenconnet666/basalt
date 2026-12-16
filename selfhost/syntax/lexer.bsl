@@ -86,10 +86,8 @@ pub const Diags = struct {
 // 切 text；诊断记到 diags；记号归调用方 mem.free
 pub fn lex(a: mem.Allocator, text: []const u8, diags: *Diags) mem.Error![]Token {
     var l = Lexer{ .a, .s = text, .diags };
-    const outcome: mem.Error![]Token = finish: {
-        l.run() catch |err| break :finish err;
-        break :finish l.out.to_owned_slice(a);
-    };
+    l.run() catch |err| { l.out.deinit(a); l.modes.deinit(a); return err; };
+    const outcome: mem.Error![]Token = l.out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { l.out.deinit(a); }
     l.modes.deinit(a);
     return outcome;
@@ -845,16 +843,17 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var diags = Diags{ .a };
     const toks = lex(a, text, &diags) catch |err| { diags.deinit(); return err; };
     var out: List(u8) = .{};
-    const outcome: mem.Error![]u8 = finish: {
+    const run_dump: Fn() mem.Error![]u8 = || => {
         var w = io.ListWriter{ .list = &out, .a };
         for (toks) |t| {
-            w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch break :finish error.out_of_memory;
+            w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;
         }
         for (diags.list.items) |d| {
-            w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch break :finish error.out_of_memory;
+            w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch return error.out_of_memory;
         }
-        break :finish out.to_owned_slice(a);
+        return out.to_owned_slice(a);
     };
+    const outcome = run_dump();
     if (outcome) |_| {} else |_| { out.deinit(a); }
     mem.free(a, toks);
     diags.deinit();

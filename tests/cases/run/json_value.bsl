@@ -25,25 +25,25 @@ pub fn main() void {
 
 fn run() anyerror!void {
     var arena = mem.Arena.init(mem.c_allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_run: Fn() anyerror!void = || => {
         const a = arena.allocator();
-        const env = json.parse(Envelope, a, "{ \"id\": 7, \"method\": \"hover\", \"params\": { \"line\": 3, \"col\": 10 } }", .{}) catch |err| break :finish err;
+        const env = json.parse(Envelope, a, "{ \"id\": 7, \"method\": \"hover\", \"params\": { \"line\": 3, \"col\": 10 } }", .{}) catch |err| return err;
         io.print($"id {env.id.integer} method {env.method} params {env.params.text}\n");
-        const pos = json.parse(Pos, a, env.params.text, .{}) catch |err| break :finish err;
+        const pos = json.parse(Pos, a, env.params.text, .{}) catch |err| return err;
         io.print($"line {pos.line} col {pos.col}\n");
 
-        const all = json.parse(json.Value, a, "[null, true, -12, 2.5, \"a\\\"b\", [1], {\"k\": \"v\"}]", .{}) catch |err| break :finish err;
+        const all = json.parse(json.Value, a, "[null, true, -12, 2.5, \"a\\\"b\", [1], {\"k\": \"v\"}]", .{}) catch |err| return err;
         io.print("kinds:");
         for (all.array) |v| io.print($" {#tag_name(v)}");
         io.print("\n");
         var buf: [256]u8 = undefined;
         var w = io.FixedWriter.init(buf[0..]);
-        json.write(w.writer(), all) catch |err| break :finish err;
+        json.write(w.writer(), all) catch |err| return err;
         io.print($"back: {w.written()}\n");
-        const k = all.array[6].get("k") orelse break :finish error.missing;
+        const k = all.array[6].get("k") orelse return error.missing;
         io.print($"get k = {k.string}\n");
-        break :finish null;
     };
+    const result = run_run();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

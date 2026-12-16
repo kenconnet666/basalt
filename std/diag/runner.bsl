@@ -53,32 +53,33 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) any
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
     const release_value: Fn() void = || => { if (old) |o| mem.free(a, o); };
-    const failed_with: ?anyerror = finish_value: {
-        if (old != null and old.? == text) break :finish_value null;
+    const run_expect_snapshot: Fn() anyerror!void = || => {
+        if (old != null and old.? == text) return;
         if (bless) {
             fsio.make_path(dir) catch {};
             io.write_atomic(fsio, a, path, text) catch |err| {
                 io.println($"{shown}:{line}: #expect_snapshot: can't write {path}: {err}");
-                break :finish_value error.expect_failed;
+                return error.expect_failed;
             };
             io.println($"  wrote snapshot {path}");
-            break :finish_value null;
+            return;
         }
         if (old == null) {
             io.println($"{shown}:{line}: #expect_snapshot: there's no snapshot {path} yet (check the value below, then run 'basalt test --bless')");
             print_lines("  + ", text, 0, 20);
-            break :finish_value error.expect_failed;
+            return error.expect_failed;
         }
         io.println($"{shown}:{line}: #expect_snapshot: the value differs from {path} (run 'basalt test --bless' to accept it)");
         print_diff(old.?, text);
-        break :finish_value error.expect_failed;
+        return error.expect_failed;
     };
+    const result = run_expect_snapshot();
     release_value();
     mem.free(a, path);
     mem.free(a, name);
     mem.free(a, dir);
     mem.free(a, text);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // 测试文件旁边的 __snapshots__/<文件名去掉 .bsl>

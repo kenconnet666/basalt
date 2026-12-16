@@ -140,10 +140,8 @@ pub const Seq(I: type) = struct {
     pub fn collect(self: Self, a: mem.Allocator) mem.Error!List(T) {
         var s = self;
         var out: List(T) = .{};
-        const outcome: mem.Error!List(T) = finish: {
-            while (s.next()) |x| (out.push(a, x) catch |err| break :finish err);
-            break :finish out;
-        };
+        while (s.next()) |x| (out.push(a, x) catch |err| { out.deinit(a); s.deinit(); return err; });
+        const outcome: mem.Error!List(T) = out;
         if (outcome) |_| {} else |_| { out.deinit(a); }
         s.deinit();
         return outcome;
@@ -251,14 +249,12 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn min(self: Self) ?T {
         var s = self;
-        const outcome: ?T = finish: {
-            var out = s.next() orelse break :finish null;
-            _ = drive(&s.inner, |x| => {
-                if (x < out) out = x;
-                return true;
-            });
-            break :finish out;
-        };
+        var out = s.next() orelse { s.deinit(); return null; };
+        _ = drive(&s.inner, |x| => {
+            if (x < out) out = x;
+            return true;
+        });
+        const outcome: ?T = out;
         s.deinit();
         return outcome;
     }
@@ -267,14 +263,12 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn max(self: Self) ?T {
         var s = self;
-        const outcome: ?T = finish: {
-            var out = s.next() orelse break :finish null;
-            _ = drive(&s.inner, |x| => {
-                if (out < x) out = x;
-                return true;
-            });
-            break :finish out;
-        };
+        var out = s.next() orelse { s.deinit(); return null; };
+        _ = drive(&s.inner, |x| => {
+            if (out < x) out = x;
+            return true;
+        });
+        const outcome: ?T = out;
         s.deinit();
         return outcome;
     }

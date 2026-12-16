@@ -30,13 +30,14 @@ fn run() u8 {
     if (!use_daemon(a, args.list)) { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
     const path = protocol.socket_path(a, core) orelse { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
     const s = connect(a, path, core) orelse { const exit_value: u8 = local(a, core, args.list); mem.free(a, path); mem.free(a, core); args.deinit(a); return exit_value; };
-    const outcome: u8 = finish: {
+    const run_run: Fn() u8 = || => {
         var ran: ?u8 = null;
-        if (remote(a, s, args.list, &ran)) |code| break :finish code;
-        if (ran) |code| break :finish code; // 程序已经跑过了：不再跑一遍
+        if (remote(a, s, args.list, &ran)) |code| return code;
+        if (ran) |code| return code; // 程序已经跑过了：不再跑一遍
         io.eprintln("basalt: the resident compiler went away; running the command here");
-        break :finish local(a, core, args.list);
+        return local(a, core, args.list);
     };
+    const outcome = run_run();
     s.close(io.blocking());
     mem.free(a, path);
     mem.free(a, core);
@@ -47,11 +48,9 @@ fn run() u8 {
 // 旁边的 basalt-core（同一个文件夹，编译器本体）
 fn core_path(a: mem.Allocator) ?[]u8 {
     const self = (process.exe_path(a) catch null) orelse return null;
-    const outcome: ?[]u8 = finish: {
-        const dir = io.path.parent(self);
-        if (dir.len == 0) break :finish null;
-        break :finish fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}") catch null;
-    };
+    const dir = io.path.parent(self);
+    if (dir.len == 0) { mem.free(a, self); return null; };
+    const outcome: ?[]u8 = fmt.alloc_print(a, $"{dir}/basalt-core{io.path.exe_suffix}") catch null;
     mem.free(a, self);
     return outcome;
 }
@@ -85,32 +84,29 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
     var blk = io.blocking();
     if (io.LocalStream.connect(blk, path)) |s| return s else |_| {}
     const flag = fmt.alloc_print(a, $"--socket={path}") catch return null;
-    const outcome: ?io.LocalStream = finish: {
-        process.spawn_detached(.{ .argv = &.{ core, "daemon", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch break :finish null;
-        var waited: u32 = 0;
-        while (waited < 10_000) : (waited += 10) {
-            thread.sleep(time.Duration.from_ms(10));
-            if (io.LocalStream.connect(blk, path)) |s| break :finish s else |_| {}
-        }
-        break :finish null;
-    };
+    process.spawn_detached(.{ .argv = &.{ core, "daemon", flag }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore }) catch { mem.free(a, flag); return null; };
+    var waited: u32 = 0;
+    while (waited < 10_000) : (waited += 10) {
+        thread.sleep(time.Duration.from_ms(10));
+        if (io.LocalStream.connect(blk, path)) |s| { const outcome: ?io.LocalStream = s; mem.free(a, flag); return outcome; } else |_| {}
+    }
     mem.free(a, flag);
-    return outcome;
+    return null;
 }
 
 // 发请求、接回输出和退出码；连接半路断了是 null（程序跑过的话退出码在 ran 里）
 fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?u8) ?u8 {
     const dir = process.cwd(a) catch return null;
     var vars = process.environ(a) catch { mem.free(a, dir); return null; };
-    const outcome: ?u8 = finish: {
+    const run_remote: Fn() ?u8 = || => {
         var ok = protocol.send(s, protocol.cwd, dir);
         for (vars.list) |x| ok = ok and protocol.send(s, protocol.env, x);
         for (argv[1..]) |x| ok = ok and protocol.send(s, protocol.arg, x);
         ok = ok and protocol.send(s, protocol.go, "");
-        if (!ok) break :finish null;
+        if (!ok) return null;
         var reader = protocol.Reader{ .s };
         while (true) {
-            const f = reader.next(a) orelse break :finish null;
+            const f = reader.next(a) orelse return null;
             switch (f.kind) {
                 protocol.stdout => io.stdout().write(f.data) catch {},
                 protocol.stderr => io.stderr().write(f.data) catch {},
@@ -118,19 +114,20 @@ fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?
                     io.stdout().flush() catch {};
                     const exit_value: ?u8 = fmt.parse_int(u8, f.data, 10) catch 1;
                     mem.free(a, f.data);
-                    break :finish exit_value;
+                    return exit_value;
                 },
                 protocol.run => {
                     const code = run_here(a, &reader);
                     ran.* = code;
                     var text: [4]u8 = undefined;
-                    if (!protocol.send(s, protocol.exit, fmt.buf_print(&text, $"{code}") catch "1")) { mem.free(a, f.data); break :finish null; };
+                    if (!protocol.send(s, protocol.exit, fmt.buf_print(&text, $"{code}") catch "1")) { mem.free(a, f.data); return null; };
                 },
-                else => { mem.free(a, f.data); break :finish null; },
+                else => { mem.free(a, f.data); return null; },
             }
             mem.free(a, f.data);
         }
     };
+    const outcome = run_remote();
     vars.deinit(a);
     mem.free(a, dir);
     return outcome;
@@ -141,7 +138,7 @@ fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var argv: List([]const u8) = .{};
-    const outcome: u8 = finish: {
+    const run_run_here: Fn() u8 = || => {
         while (reader.next(al)) |f| {
             if (f.kind == protocol.go) break;
             if (f.kind == protocol.arg) argv.push(al, f.data).!;
@@ -150,14 +147,15 @@ fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
                 process.set_env(f.data[0..eq], f.data[eq + 1 ..]) catch {};
             }
         }
-        if (argv.items.len == 0) break :finish 1;
+        if (argv.items.len == 0) return 1;
         io.stdout().flush() catch {};
         var child = process.spawn(io.blocking(), .{ .argv = argv.items }) catch {
             io.eprintln($"basalt: can't run {argv.items[0]}");
-            break :finish 1;
+            return 1;
         };
-        break :finish #trunc(u8, child.wait(io.blocking()));
+        return #trunc(u8, child.wait(io.blocking()));
     };
+    const outcome = run_run_here();
     argv.deinit(al);
     arena.deinit();
     return outcome;
@@ -166,15 +164,14 @@ fn run_here(a: mem.Allocator, reader: *protocol.Reader) u8 {
 // 不经常驻进程：起 basalt-core 跑这条命令（标准流跟着终端）
 fn local(a: mem.Allocator, core: []const u8, argv: []const []const u8) u8 {
     var cmd: List([]const u8) = .{};
-    const outcome: u8 = finish: {
-        cmd.push(a, core).!;
-        cmd.append_slice(a, argv[1..]).!;
-        var child = process.spawn(io.blocking(), .{ .argv = cmd.items }) catch {
-            io.eprintln($"basalt: can't run {core}");
-            break :finish 1;
-        };
-        break :finish #trunc(u8, child.wait(io.blocking()));
+    cmd.push(a, core).!;
+    cmd.append_slice(a, argv[1..]).!;
+    var child = process.spawn(io.blocking(), .{ .argv = cmd.items }) catch {
+        io.eprintln($"basalt: can't run {core}");
+        cmd.deinit(a);
+        return 1;
     };
+    const outcome: u8 = #trunc(u8, child.wait(io.blocking()));
     cmd.deinit(a);
     return outcome;
 }

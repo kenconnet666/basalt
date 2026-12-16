@@ -26,14 +26,14 @@ test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     #expect(p.map(9, .left) == 10) catch |err| { p.deinit(a); return err; };
     #expect(p.map(20, .right) == 21) catch |err| { p.deinit(a); return err; };
     var inv = p.invert(a) catch |err| { p.deinit(a); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect(inv.map(5, .left) == 2) catch |err| break :finish err;
-        #expect(inv.map(10, .left) == 9) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(inv.map(5, .left) == 2) catch |err| return err;
+        #expect(inv.map(10, .left) == 9) catch |err| return err;
     };
+    const result = run_checks();
     inv.deinit(a);
     p.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // 固定种子的伪随机数（xorshift64*）：结果和平台无关
@@ -60,26 +60,27 @@ fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) anyerror!Patch {
     sort_small(cuts[0 .. 2 * n]);
     var p = Patch{};
     var out: List(u8) = .{};
-    const outcome: anyerror!Patch = finish: {
+    const run_random_edits: Fn() anyerror!Patch = || => {
         var pos: usize = 0;
         var k: usize = 0;
         while (k + 1 < 2 * n) : (k += 2) {
             const lo = #max(cuts[k], pos);
             const hi = #max(cuts[k + 1], lo);
             if (k > 0 and lo == pos and !p.is_empty() and p.edits.last().?.old_end == lo) continue; // 不要首尾相接的两段（规范形式）
-            out.append_slice(a, s.items[pos..lo]) catch |err| break :finish err;
+            out.append_slice(a, s.items[pos..lo]) catch |err| return err;
             const ins = rng.below(4);
             const c = 'A' + (rng.below(26) as u8);
             const ns = out.len();
-            for (0..ins) |_| (out.push(a, c) catch |err| break :finish err);
-            p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() }) catch |err| break :finish err;
+            for (0..ins) |_| (out.push(a, c) catch |err| return err);
+            p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() }) catch |err| return err;
             pos = hi;
         }
-        out.append_slice(a, s.items[pos..]) catch |err| break :finish err;
+        out.append_slice(a, s.items[pos..]) catch |err| return err;
         s.clear();
-        s.append_slice(a, out.items) catch |err| break :finish err;
-        break :finish p;
+        s.append_slice(a, out.items) catch |err| return err;
+        return p;
     };
+    const outcome = run_random_edits();
     out.deinit(a);
     if (outcome) |_| {} else |_| { p.deinit(a); }
     return outcome;
@@ -98,16 +99,14 @@ fn sort_small(xs: []usize) void {
 // 按补丁从旧文字和新文字拼出新文字，查补丁和文字对得上
 fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) anyerror!bool {
     var out: List(u8) = .{};
-    const outcome: anyerror!bool = finish: {
-        var pos: usize = 0;
-        for (p.edits.items) |e| {
-            out.append_slice(a, old_text[pos..e.old_start]) catch |err| break :finish err;
-            out.append_slice(a, new_text[e.new_start..e.new_end]) catch |err| break :finish err;
-            pos = e.old_end;
-        }
-        out.append_slice(a, old_text[pos..]) catch |err| break :finish err;
-        break :finish out.items == new_text;
-    };
+    var pos: usize = 0;
+    for (p.edits.items) |e| {
+        out.append_slice(a, old_text[pos..e.old_start]) catch |err| { out.deinit(a); return err; };
+        out.append_slice(a, new_text[e.new_start..e.new_end]) catch |err| { out.deinit(a); return err; };
+        pos = e.old_end;
+    }
+    out.append_slice(a, old_text[pos..]) catch |err| { out.deinit(a); return err; };
+    const outcome: anyerror!bool = out.items == new_text;
     out.deinit(a);
     return outcome;
 }

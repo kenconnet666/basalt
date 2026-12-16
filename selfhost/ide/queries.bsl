@@ -186,62 +186,60 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     var self = HoverSelf{}; // 悬停的这个名字的声明
     var of_type = Span{}; // 值的类型的声明
     var regions: List(Span) = .{}; // 悬停的文字照着的源码（名字的种类、去处从里面来）
-    const outcome: ?protocol.Hover = finish: {
-        if (ref_at(an, unit, offset)) |r| {
-            text = r.detail;
-            at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
-            self = .{ .decl = r.decl, .kind = r.kind, .is_mut = r.is_mut };
-            of_type = r.of_type;
-            if (r.kind == .function or r.kind == .method) {
-                if (fn_named_at(an, a, r.decl)) |n| {
-                    text = doc.fn_signature(a, an.text_of(r.decl.unit).bytes, n.data.fn_decl, null);
-                    regions.push(a, fn_header(n, r.decl.unit)).!;
-                }
+    if (ref_at(an, unit, offset)) |r| {
+        text = r.detail;
+        at = if (covers(r.use, unit, offset)) r.use else r.decl; // 在声明上时借的引用：范围是声明
+        self = .{ .decl = r.decl, .kind = r.kind, .is_mut = r.is_mut };
+        of_type = r.of_type;
+        if (r.kind == .function or r.kind == .method) {
+            if (fn_named_at(an, a, r.decl)) |n| {
+                text = doc.fn_signature(a, an.text_of(r.decl.unit).bytes, n.data.fn_decl, null);
+                regions.push(a, fn_header(n, r.decl.unit)).!;
             }
-            if (is_type_kind(r.kind)) {
-                if (type_outline(an, a, r.decl)) |o| {
-                    text = o;
-                    outline_regions(an, a, r.decl, &regions);
-                }
-            } else if (r.of_type.end > r.of_type.begin) {
-                expanded = type_outline(an, a, r.of_type) orelse "";
-                if (expanded.len != 0) outline_regions(an, a, r.of_type, &regions);
-            }
-            docs = doc_of(an, a, r.decl, r.kind, an.span_text(at));
-        } else if (decl_entry_at(an, unit, offset)) |d| { // 没人用到的声明
-            const name = an.span_text(d.name);
-            text = fmt.alloc_print(a, $"{kind_word(d.kind)} {name}").!;
-            at = d.name;
-            self = .{ .decl = d.name, .kind = d.kind, .is_mut = d.is_mut };
-            if (d.kind == .function or d.kind == .method) {
-                if (fn_named_at(an, a, d.name)) |n| {
-                    text = doc.fn_signature(a, an.text_of(d.name.unit).bytes, n.data.fn_decl, null);
-                    regions.push(a, fn_header(n, d.name.unit)).!;
-                }
-            }
-            if (is_type_kind(d.kind)) {
-                if (type_outline(an, a, d.name)) |o| {
-                    text = o;
-                    outline_regions(an, a, d.name, &regions);
-                }
-            }
-            docs = doc_of(an, a, d.name, d.kind, name);
-        } else { // 别的表达式：最里面的那个的类型
-            var best: ?usize = null;
-            for (an.index.types.items, 0..) |t, i| {
-                if (covers(t.span, unit, offset) and (best == null or width(t.span) < width(an.index.types.items[best.?].span))) best = i;
-            }
-            const i = best orelse break :finish null;
-            text = an.index.types.items[i].ty;
-            at = an.index.types.items[i].span;
         }
-        var md: List(u8) = .{};
-        md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```").!).!;
-        if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}").!).!;
-        if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```").!).!;
-        hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}").!, regions.items, of_type, self, enc);
-        break :finish .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a).! } }, .range = an.range(at, enc) };
-    };
+        if (is_type_kind(r.kind)) {
+            if (type_outline(an, a, r.decl)) |o| {
+                text = o;
+                outline_regions(an, a, r.decl, &regions);
+            }
+        } else if (r.of_type.end > r.of_type.begin) {
+            expanded = type_outline(an, a, r.of_type) orelse "";
+            if (expanded.len != 0) outline_regions(an, a, r.of_type, &regions);
+        }
+        docs = doc_of(an, a, r.decl, r.kind, an.span_text(at));
+    } else if (decl_entry_at(an, unit, offset)) |d| { // 没人用到的声明
+        const name = an.span_text(d.name);
+        text = fmt.alloc_print(a, $"{kind_word(d.kind)} {name}").!;
+        at = d.name;
+        self = .{ .decl = d.name, .kind = d.kind, .is_mut = d.is_mut };
+        if (d.kind == .function or d.kind == .method) {
+            if (fn_named_at(an, a, d.name)) |n| {
+                text = doc.fn_signature(a, an.text_of(d.name.unit).bytes, n.data.fn_decl, null);
+                regions.push(a, fn_header(n, d.name.unit)).!;
+            }
+        }
+        if (is_type_kind(d.kind)) {
+            if (type_outline(an, a, d.name)) |o| {
+                text = o;
+                outline_regions(an, a, d.name, &regions);
+            }
+        }
+        docs = doc_of(an, a, d.name, d.kind, name);
+    } else { // 别的表达式：最里面的那个的类型
+        var best: ?usize = null;
+        for (an.index.types.items, 0..) |t, i| {
+            if (covers(t.span, unit, offset) and (best == null or width(t.span) < width(an.index.types.items[best.?].span))) best = i;
+        }
+        const i = best orelse { regions.deinit(a); return null; };
+        text = an.index.types.items[i].ty;
+        at = an.index.types.items[i].span;
+    }
+    var md: List(u8) = .{};
+    md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```").!).!;
+    if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}").!).!;
+    if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```").!).!;
+    hover_names(an, a, &md, fmt.alloc_print(a, $"{text}\n{expanded}").!, regions.items, of_type, self, enc);
+    const outcome: ?protocol.Hover = .{ .contents = .{ .markup_content = .{ .kind = "markdown", .value = md.to_owned_slice(a).! } }, .range = an.range(at, enc) };
     regions.deinit(a);
     return outcome;
 }
@@ -420,35 +418,33 @@ fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     const text = an.text_of(decl.unit).bytes;
     const brace = text[value.span.begin..value.span.end].index_of("{") orelse return null;
     var lines: List([]const u8) = .{};
-    const outcome: ?[]const u8 = finish: {
-        switch (value.data) {
-            .container_type => |ct| {
-                for (ct.fields) |f| {
-                    const end = if (f.value) |v| v.span.end else if (f.ty) |t| t.span.end else f.span.end;
-                    lines.push(a, fmt.alloc_print(a, $"{text[f.span.begin..end]},").!).!;
-                }
-                for (ct.decls) |d| {
-                    if (d.data == .fn_decl) lines.push(a, doc.fn_signature(a, text, d.data.fn_decl, null)).!;
-                }
-            },
-            .interface_type => |it| {
-                for (it.methods) |m| lines.push(a, doc.fn_signature(a, text, m.data.fn_decl, null)).!;
-            },
-            else => break :finish null,
-        }
-        const max = 40;
-        var out: List(u8) = .{};
-        const lay = layout_of(an, a, decl); // 大小、对齐、字段的偏移（同 rust-analyzer 的悬停）
-        if (lay) |l| out.append_slice(a, fmt.alloc_print(a, $"// {l.head}\n").!).!;
-        out.append_slice(a, text[node.span.begin .. value.span.begin + brace + 1]).!; // pub const Color = enum(u8) {
-        for (lines.items[0..#min(lines.items.len, max)], 0..) |l, i| {
-            const note: []const u8 = if (lay != null and i < lay.?.fields.len and lay.?.fields[i].len != 0) fmt.alloc_print(a, $"  // {lay.?.fields[i]}").! else "";
-            out.append_slice(a, fmt.alloc_print(a, $"\n    {l}{note}").!).!;
-        }
-        if (lines.items.len > max) out.append_slice(a, fmt.alloc_print(a, $"\n    // … {lines.items.len - max} more").!).!;
-        out.append_slice(a, "\n}").!;
-        break :finish out.to_owned_slice(a).!;
-    };
+    switch (value.data) {
+        .container_type => |ct| {
+            for (ct.fields) |f| {
+                const end = if (f.value) |v| v.span.end else if (f.ty) |t| t.span.end else f.span.end;
+                lines.push(a, fmt.alloc_print(a, $"{text[f.span.begin..end]},").!).!;
+            }
+            for (ct.decls) |d| {
+                if (d.data == .fn_decl) lines.push(a, doc.fn_signature(a, text, d.data.fn_decl, null)).!;
+            }
+        },
+        .interface_type => |it| {
+            for (it.methods) |m| lines.push(a, doc.fn_signature(a, text, m.data.fn_decl, null)).!;
+        },
+        else => { lines.deinit(a); return null; },
+    }
+    const max = 40;
+    var out: List(u8) = .{};
+    const lay = layout_of(an, a, decl); // 大小、对齐、字段的偏移（同 rust-analyzer 的悬停）
+    if (lay) |l| out.append_slice(a, fmt.alloc_print(a, $"// {l.head}\n").!).!;
+    out.append_slice(a, text[node.span.begin .. value.span.begin + brace + 1]).!; // pub const Color = enum(u8) {
+    for (lines.items[0..#min(lines.items.len, max)], 0..) |l, i| {
+        const note: []const u8 = if (lay != null and i < lay.?.fields.len and lay.?.fields[i].len != 0) fmt.alloc_print(a, $"  // {lay.?.fields[i]}").! else "";
+        out.append_slice(a, fmt.alloc_print(a, $"\n    {l}{note}").!).!;
+    }
+    if (lines.items.len > max) out.append_slice(a, fmt.alloc_print(a, $"\n    // … {lines.items.len - max} more").!).!;
+    out.append_slice(a, "\n}").!;
+    const outcome: ?[]const u8 = out.to_owned_slice(a).!;
     lines.deinit(a);
     return outcome;
 }
@@ -690,18 +686,15 @@ fn top_level_pub(an: *const Analysis, decl: Span) bool {
 // decl 是不是接口里的方法
 fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
     var nodes: List(*ast.Node) = .{};
-    const outcome: bool = finish: {
-        for (an.prog.units.items[decl.unit].module.decls) |d| ast.walk(a, d, &nodes).!;
-        for (nodes.items) |n| {
-            if (n.data != .interface_type) continue;
-            for (n.data.interface_type.methods) |m| {
-                if (m.data.fn_decl.name_span.begin == decl.begin) break :finish true;
-            }
+    for (an.prog.units.items[decl.unit].module.decls) |d| ast.walk(a, d, &nodes).!;
+    for (nodes.items) |n| {
+        if (n.data != .interface_type) continue;
+        for (n.data.interface_type.methods) |m| {
+            if (m.data.fn_decl.name_span.begin == decl.begin) { nodes.deinit(a); return true; };
         }
-        break :finish false;
-    };
+    }
     nodes.deinit(a);
-    return outcome;
+    return false;
 }
 
 // 光标处的名字改得全时给出它的声明和种类，改不全的给出为什么
@@ -878,22 +871,24 @@ fn param_hints(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
         const c = n.data.call;
         if (c.args.len == 0 or n.span.end < begin or n.span.begin > end) continue;
         var base: ?*ast.Node = null;
-        const name: ?ast.Span = switch (c.callee.data) {
-            .ident => c.callee.span,
-            .field => |f| blk: {
+        var name: ?ast.Span = undefined;
+        switch (c.callee.data) {
+            .ident => name = c.callee.span,
+            .field => |f| {
                 base = f.base;
-                break :blk f.name_span;
+                name = f.name_span;
             },
-            else => null,
-        };
+            else => name = null,
+        }
         const r = refs.get((name orelse continue).begin) orelse continue;
         if (!an.known(r.decl) or (r.kind != .function and r.kind != .method)) continue;
         const k = key(r.decl);
-        const fnode = fns.get(k) orelse blk: {
+        var fnode: *ast.Node = undefined;
+        if (fns.get(k)) |existing| fnode = existing else {
             const f = fn_named_at(an, a, r.decl) orelse continue;
             fns.put(a, k, f).!;
-            break :blk f;
-        };
+            fnode = f;
+        }
         const fd = fnode.data.fn_decl;
         const skip: usize = if (base != null and fd.params.len != 0 and fd.params[0].name == "self" and !names_type(&refs, base.?)) 1 else 0; // x.f(…)：self 已经给了
         const one = fd.params.len - skip == 1;
@@ -1127,30 +1122,30 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
     if (begin >= end) return;
     var path: List(*ast.Node) = .{};
     var best: List(*ast.Node) = .{};
-    finish: {
+    const run_extract_action: Fn() void = || => {
         for (an.prog.units.items[unit].module.decls) |d| find_path(a, d, begin, end, &path, &best);
         const nodes = best.items;
         var stmt: usize = 0; // 最里面的「块里的一条语句」
         for (1..nodes.len) |i| {
             if (nodes[i - 1].data == .block and nodes[i - 1].data.block.stmts.contains(nodes[i])) stmt = i;
         }
-        if (stmt == 0 or stmt + 1 >= nodes.len) break :finish; // 不在函数体里，或者选中的就是整条语句
+        if (stmt == 0 or stmt + 1 >= nodes.len) return; // 不在函数体里，或者选中的就是整条语句
         const s = nodes[stmt];
         switch (s.data) {
-            .while_loop, .for_loop => break :finish,
+            .while_loop, .for_loop => return,
             else => {},
         }
         for (stmt .. nodes.len - 1) |k| {
             const p = nodes[k];
             const c = nodes[k + 1];
             switch (p.data) {
-                .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .kw_orelse)) break :finish,
-                .catch_expr => |ct| if (c == ct.rhs) break :finish,
-                .if_expr => |i| if (c != i.cond) break :finish,
-                .switch_expr => |sw| if (c != sw.operand) break :finish,
-                .lambda, .query, .while_loop, .for_loop => break :finish,
-                .assign => |asg| if (c == asg.lhs) break :finish,
-                .unary => |u| if (u.op == .amp) break :finish,
+                .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .kw_orelse)) return,
+                .catch_expr => |ct| if (c == ct.rhs) return,
+                .if_expr => |i| if (c != i.cond) return,
+                .switch_expr => |sw| if (c != sw.operand) return,
+                .lambda, .query, .while_loop, .for_loop => return,
+                .assign => |asg| if (c == asg.lhs) return,
+                .unary => |u| if (u.op == .amp) return,
                 else => {},
             }
         }
@@ -1168,7 +1163,8 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
         }
         edits.push(a, .{ .at = .{ .unit, .begin, .end }, .text = name }).!;
         out.push(a, .{ .title = fmt.alloc_print(a, $"Extract into a constant '{name}'").!, .kind = "refactor.extract", .edits = edits.to_owned_slice(a).! }).!;
-    }
+    };
+    run_extract_action();
     best.deinit(a);
     path.deinit(a);
 }
@@ -1361,11 +1357,12 @@ pub fn incoming_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: 
     for (an.index.refs.items) |r| {
         if (r.decl.unit != decl.unit or r.decl.begin != decl.begin or (r.use.unit == decl.unit and r.use.begin == decl.begin)) continue;
         const caller = enclosing_fn(an, a, r.use) orelse continue;
-        const k = index_of_span(callers.items, caller.data.fn_decl.name_span, r.use.unit) orelse blk: {
+        var k: usize = undefined;
+        if (index_of_span(callers.items, caller.data.fn_decl.name_span, r.use.unit)) |existing| k = existing else {
             callers.push(a, .{ .unit = r.use.unit, .begin = caller.data.fn_decl.name_span.begin, .end = caller.data.fn_decl.name_span.end }).!;
             ranges.push(a, .{}).!;
-            break :blk callers.items.len - 1;
-        };
+            k = callers.items.len - 1;
+        }
         ranges.items[k].push(a, an.range(r.use, enc)).!;
     }
     var out: List(protocol.CallHierarchyIncomingCall) = .{};
@@ -1387,11 +1384,12 @@ pub fn outgoing_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: 
     for (an.index.refs.items) |r| {
         if (r.use.unit != decl.unit or r.use.begin < f.span.begin or r.use.end > f.span.end or r.use.begin == decl.begin) continue;
         if (r.kind != .function and r.kind != .method) continue;
-        const k = index_of_span(callees.items, .{ .begin = r.decl.begin, .end = r.decl.end }, r.decl.unit) orelse blk: {
+        var k: usize = undefined;
+        if (index_of_span(callees.items, .{ .begin = r.decl.begin, .end = r.decl.end }, r.decl.unit)) |existing| k = existing else {
             callees.push(a, r.decl).!;
             ranges.push(a, .{}).!;
-            break :blk callees.items.len - 1;
-        };
+            k = callees.items.len - 1;
+        }
         ranges.items[k].push(a, an.range(r.use, enc)).!;
     }
     var out: List(protocol.CallHierarchyOutgoingCall) = .{};
@@ -1489,9 +1487,7 @@ const Fixture = struct {
         var tmp = io.TempDir.create(a, fmt.alloc_print(al, $"basalt-{name}") catch |err| return err) catch |err| return err;
         for (files) |f| (io.write_file(io.blocking(), tmp.file(al, f[0]) catch |err| { tmp.deinit(); return err; }, f[1]) catch |err| { tmp.deinit(); return err; });
         var s = analysis.Session.init(a);
-        const outcome: anyerror!Fixture = finish: {
-            break :finish .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry) catch |err| break :finish err) catch |err| break :finish err };
-        };
+        const outcome: anyerror!Fixture = .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry) catch |err| { s.deinit(); tmp.deinit(); return err; }) catch |err| { s.deinit(); tmp.deinit(); return err; } };
         s.deinit();
         if (outcome) |_| {} else |_| { tmp.deinit(); }
         return outcome;
@@ -1551,34 +1547,34 @@ test "LSP 的查询：用处高亮（读写）、按名字找符号、类型的�
         .{ "main.bsl", "import .geo.{Vec2};\nimport .geo;\nimport std.core.mem;\n\n// 两行的\n// 注释\npub fn main() void {\n    var p = Vec2{ .x = 1, .y = 2 };\n    p.x = 3;\n    _ = geo.len2(p);\n    _ = twice(p);\n}\n\nfn twice(v: Vec2) f32 {\n    return geo.len2(v) * 2;\n}\n" },
     };
     var f = Fixture.init(testing.allocator(), "navigation", files[0..], "main.bsl") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = f.arena.allocator();
         const m = f.unit("main.bsl");
         const g = f.unit("geo.bsl");
-        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| break :finish err;
+        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| return err;
         // 用处高亮：p 的声明算写，p.x = 3 里的 p、两次传参算读；字段 x 在初始化和 p.x = 3 里都是写
         const hp = highlights(f.an, a, m, f.pos(m, "p = Vec2"), .utf16);
-        #expect(hp.len == 4 and hp[0].kind.? == .write and hp[1].kind.? == .read) catch |err| break :finish err;
+        #expect(hp.len == 4 and hp[0].kind.? == .write and hp[1].kind.? == .read) catch |err| return err;
         const hx = highlights(f.an, a, m, f.pos(m, "x = 3"), .utf16);
-        #expect(hx.len == 2 and hx[0].kind.? == .write and hx[1].kind.? == .write) catch |err| break :finish err;
+        #expect(hx.len == 2 and hx[0].kind.? == .write and hx[1].kind.? == .write) catch |err| return err;
         // 按名字找符号：模糊匹配（v2 找到 Vec2）
         var found_len = false;
         for (workspace_symbols(f.an, a, "len", .utf16)) |w| found_len = found_len or (w.name == "len2" and w.kind == .function);
         var found_vec = false;
         for (workspace_symbols(f.an, a, "v2", .utf16)) |w| found_vec = found_vec or (w.name == "Vec2" and w.kind == .struct_);
-        #expect(found_len and found_vec) catch |err| break :finish err;
+        #expect(found_len and found_vec) catch |err| return err;
         // 类型的定义：p 的类型 Vec2 在 geo.bsl 的第一行
         const td = type_definition(f.an, a, m, f.pos(m, "p = Vec2"), .utf16).?;
-        #expect(td.uri.ends_with("geo.bsl") and td.range.start.line == 0) catch |err| break :finish err;
+        #expect(td.uri.ends_with("geo.bsl") and td.range.start.line == 0) catch |err| return err;
         // 调用层次：len2 被 main 和 twice 调；twice 调了 len2
-        #expect(prepare_calls(f.an, a, g, f.pos(g, "len2"), .utf16).len == 1) catch |err| break :finish err;
-        #expect(incoming_calls(f.an, a, g, f.pos(g, "len2"), .utf16).len == 2) catch |err| break :finish err;
+        #expect(prepare_calls(f.an, a, g, f.pos(g, "len2"), .utf16).len == 1) catch |err| return err;
+        #expect(incoming_calls(f.an, a, g, f.pos(g, "len2"), .utf16).len == 2) catch |err| return err;
         const out = outgoing_calls(f.an, a, m, f.pos(m, "twice(v"), .utf16);
-        #expect(out.len == 1 and out[0].to.name == "len2" and out[0].from_ranges.len == 1) catch |err| break :finish err;
+        #expect(out.len == 1 and out[0].to.name == "len2" and out[0].from_ranges.len == 1) catch |err| return err;
         // 整理 import：没用到的 std.core.mem 去掉
         var organize = false;
         for (changes(f.an, a, m, 0, 0)) |c| organize = organize or (c.kind == "source.organizeImports" and c.edits.len == 1);
-        #expect(organize) catch |err| break :finish err;
+        #expect(organize) catch |err| return err;
         // 折叠：三个 import、两行的注释、main 和 twice 的体（折到 } 的上一行）
         const folds = structure.folding_ranges(f.an, a, m);
         var imports = false;
@@ -1589,21 +1585,21 @@ test "LSP 的查询：用处高亮（读写）、按名字找符号、类型的�
             comment = comment or (r.start_line == 4 and r.end_line == 5 and r.kind.? == "comment");
             main_body = main_body or (r.start_line == 6 and r.end_line == 10);
         }
-        #expect(imports and comment and main_body) catch |err| break :finish err;
+        #expect(imports and comment and main_body) catch |err| return err;
         // 选区扩大：p.x = 3 的 x → p.x → 这条语句 → …… → 整个文件
         const sel = structure.selection_ranges(f.an, a, m, &.{f.pos(m, "x = 3")}, .utf16);
-        #expect(sel.len == 1 and sel[0].range.start.character == 6 and sel[0].range.end.character == 7) catch |err| break :finish err;
+        #expect(sel.len == 1 and sel[0].range.start.character == 6 and sel[0].range.end.character == 7) catch |err| return err;
         var depth: u32 = 0;
         var r: ?*const protocol.SelectionRange = &sel[0];
         while (r) |x| : (r = x.parent) depth += 1;
-        #expect(depth >= 5) catch |err| break :finish err;
+        #expect(depth >= 5) catch |err| return err;
         // import 的链接：三个，std.core.mem 指到 std/core/mem/index.bsl
         const links = structure.document_links(f.an, a, m, .utf16);
-        #expect(links.len == 3 and links[0].target.?.ends_with("geo.bsl") and links[2].target.?.ends_with("mem/index.bsl")) catch |err| break :finish err;
-        break :finish null;
+        #expect(links.len == 3 and links[0].target.?.ends_with("geo.bsl") and links[2].target.?.ends_with("mem/index.bsl")) catch |err| return err;
     };
+    const result = run_checks();
     f.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "LSP 的查询：改名——类型、字段（解构和结构体字面量的简写拆开）、枚举成员、包里 pub 的函数、绑到简写的局部变量；模块不改" {
@@ -1613,22 +1609,22 @@ test "LSP 的查询：改名——类型、字段（解构和结构体字面量�
         .{ "main.bsl", "import .geo.{Vec2, Color};\nimport .geo;\n\npub fn main() void {\n    const v = Vec2{ .x = 1, .y = 2 };\n    const z: Vec2 = Vec2.zero();\n    const c: Color = .red;\n    _ = geo.len2(v) + z.x;\n    _ = c == Color.red;\n}\n" },
     };
     var f = Fixture.init(testing.allocator(), "rename", files[0..], "main.bsl") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
-        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| return err;
         const m = f.unit("main.bsl");
         const g = f.unit("geo.bsl");
-        #expect(f.edits(g, f.pos(g, "x: f32"), "px") == "geo.bsl:13:px = x, geo.bsl:17:px = x, geo.bsl:2:px, geo.bsl:6:px, main.bsl:5:px, main.bsl:8:px") catch |err| break :finish err;
-        #expect(f.edits(m, f.pos(m, "Vec2{"), "Point") == "geo.bsl:12:Point, geo.bsl:16:Point, geo.bsl:1:Point, geo.bsl:5:Point, main.bsl:1:Point, main.bsl:5:Point, main.bsl:6:Point, main.bsl:6:Point") catch |err| break :finish err;
-        #expect(f.edits(m, f.pos(m, "red;"), "crimson") == "geo.bsl:10:crimson, main.bsl:7:crimson, main.bsl:9:crimson") catch |err| break :finish err;
-        #expect(f.edits(g, f.pos(g, "x * x"), "a") == "geo.bsl:13:x = a, geo.bsl:14:a, geo.bsl:14:a") catch |err| break :finish err;
-        #expect(f.edits(g, f.pos(g, "x: f32, y: f32) Vec2"), "a") == "geo.bsl:16:a, geo.bsl:17:x = a") catch |err| break :finish err;
-        #expect(f.edits(m, f.pos(m, "len2"), "length2") == "geo.bsl:12:length2, main.bsl:8:length2") catch |err| break :finish err;
-        #expect(f.edits(m, f.pos(m, "geo.len2"), "g").starts_with("error: a module's name")) catch |err| break :finish err;
-        #expect(f.edits(m, f.pos(m, "len2"), "has space") == "error: 'has space' isn't a name") catch |err| break :finish err;
-        break :finish null;
+        #expect(f.edits(g, f.pos(g, "x: f32"), "px") == "geo.bsl:13:px = x, geo.bsl:17:px = x, geo.bsl:2:px, geo.bsl:6:px, main.bsl:5:px, main.bsl:8:px") catch |err| return err;
+        #expect(f.edits(m, f.pos(m, "Vec2{"), "Point") == "geo.bsl:12:Point, geo.bsl:16:Point, geo.bsl:1:Point, geo.bsl:5:Point, main.bsl:1:Point, main.bsl:5:Point, main.bsl:6:Point, main.bsl:6:Point") catch |err| return err;
+        #expect(f.edits(m, f.pos(m, "red;"), "crimson") == "geo.bsl:10:crimson, main.bsl:7:crimson, main.bsl:9:crimson") catch |err| return err;
+        #expect(f.edits(g, f.pos(g, "x * x"), "a") == "geo.bsl:13:x = a, geo.bsl:14:a, geo.bsl:14:a") catch |err| return err;
+        #expect(f.edits(g, f.pos(g, "x: f32, y: f32) Vec2"), "a") == "geo.bsl:16:a, geo.bsl:17:x = a") catch |err| return err;
+        #expect(f.edits(m, f.pos(m, "len2"), "length2") == "geo.bsl:12:length2, main.bsl:8:length2") catch |err| return err;
+        #expect(f.edits(m, f.pos(m, "geo.len2"), "g").starts_with("error: a module's name")) catch |err| return err;
+        #expect(f.edits(m, f.pos(m, "len2"), "has space") == "error: 'has space' isn't a name") catch |err| return err;
     };
+    const result = run_checks();
     f.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值上另起一块是它的类型的轮廓）、内存布局" {
@@ -1636,24 +1632,24 @@ test "LSP 的查询：悬停时展开类型（类型名上是它的轮廓；值�
         .{ "app.bsl", "pub const Color = enum(u8) {\n    red,\n    green = 3,\n\n    pub fn warm(self: Color) bool {\n        return self == .red;\n    }\n};\n\nconst Point = struct { x: i32, y: i32 = 0 };\n\npub fn main() void {\n    const c: Color = .green;\n    const p = Point{ .x = 1 };\n    _ = c.warm();\n    _ = p.x;\n}\n" },
     };
     var f = Fixture.init(testing.allocator(), "hover_types", files[0..], "app.bsl") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = f.arena.allocator();
         const u = f.unit("app.bsl");
-        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| break :finish err;
+        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| return err;
         const ht = to_json(a, hover(f.an, a, u, f.pos(u, "Color = .green"), .utf16)); // 类型名上
-        #expect(ht.index_of("pub const Color = enum(u8) {") != null and ht.index_of("    red,") != null and ht.index_of("    green = 3,") != null) catch |err| break :finish err;
-        #expect(ht.index_of("pub fn warm(self: Color) bool") != null) catch |err| break :finish err;
+        #expect(ht.index_of("pub const Color = enum(u8) {") != null and ht.index_of("    red,") != null and ht.index_of("    green = 3,") != null) catch |err| return err;
+        #expect(ht.index_of("pub fn warm(self: Color) bool") != null) catch |err| return err;
         const hv = to_json(a, hover(f.an, a, u, f.pos(u, "c.warm"), .utf16)); // 值上：c: Color，下面是 Color 的轮廓
-        #expect(hv.index_of("c: Color") != null and hv.index_of("    green = 3,") != null) catch |err| break :finish err;
+        #expect(hv.index_of("c: Color") != null and hv.index_of("    green = 3,") != null) catch |err| return err;
         const hp = to_json(a, hover(f.an, a, u, f.pos(u, "p.x;"), .utf16));
-        #expect(hp.index_of("const Point = struct {") != null and hp.index_of("    y: i32 = 0,") != null) catch |err| break :finish err;
+        #expect(hp.index_of("const Point = struct {") != null and hp.index_of("    y: i32 = 0,") != null) catch |err| return err;
         // 内存布局（同 rust-analyzer 的悬停）：大小、对齐，字段的偏移和大小
-        #expect(hp.index_of("// 8 bytes, align 4 (") != null and hp.index_of("x: i32,  // @0, 4") != null and hp.index_of("y: i32 = 0,  // @4, 4") != null) catch |err| break :finish err;
-        #expect(ht.index_of("// 1 byte, align 1 (") != null) catch |err| break :finish err;
-        break :finish null;
+        #expect(hp.index_of("// 8 bytes, align 4 (") != null and hp.index_of("x: i32,  // @0, 4") != null and hp.index_of("y: i32 = 0,  // @4, 4") != null) catch |err| return err;
+        #expect(ht.index_of("// 1 byte, align 1 (") != null) catch |err| return err;
     };
+    const result = run_checks();
     f.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "LSP 的查询：调试时行尾的值（inlineValue）——停住那一行以前的参数和局部变量，一行上同一个名字一次" {
@@ -1682,27 +1678,27 @@ test "LSP：缩小联合类型后保留原声明、引用和当前位置类型" 
     const source = "const Fault = enum { bad };\nfn read(v: u32 | Fault | null) u32 {\n    if (false and v == null) #compile_error_at(\"x\", ~(0 as usize), \"unreachable\");\n    if v is Fault { return 0; }\n    if v == null { return 1; }\n    return v + 1;\n}";
     const files = [_][2][]const u8{.{ "app.bsl", source }};
     var f = Fixture.init(testing.allocator(), "narrowed", files[0..], "app.bsl") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const u = f.unit("app.bsl");
         const a = f.arena.allocator();
-        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| break :finish err;
+        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| return err;
         const use = f.pos(u, "v + 1");
-        #expect(to_json(a, hover(f.an, a, u, use, .utf16)).index_of("v: u32") != null) catch |err| break :finish err;
-        #expect(to_json(a, definition(f.an, a, u, use, .utf16)).index_of("\"line\":1") != null) catch |err| break :finish err;
-        #expect(references(f.an, a, u, f.pos(u, "v: u32"), true, .utf16).len == 5) catch |err| break :finish err;
-        break :finish null;
+        #expect(to_json(a, hover(f.an, a, u, use, .utf16)).index_of("v: u32") != null) catch |err| return err;
+        #expect(to_json(a, definition(f.an, a, u, use, .utf16)).index_of("\"line\":1") != null) catch |err| return err;
+        #expect(references(f.an, a, u, f.pos(u, "v: u32"), true, .utf16).len == 5) catch |err| return err;
     };
+    const result = run_checks();
     f.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是标识符" {
     const source = "fn inside(not: i32, in: i32) bool { return not not in 0..in and in in 1..5; }";
     const files = [_][2][]const u8{.{ "app.bsl", source }};
     var f = Fixture.init(testing.allocator(), "membership", files[0..], "app.bsl") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const u = f.unit("app.bsl");
-        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| break :finish err;
+        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| return err;
         const data = semantic_tokens(f.an, f.arena.allocator(), u, .utf16).data;
         var col: u32 = 0;
         var count: usize = 0;
@@ -1711,14 +1707,14 @@ test "LSP 的成员判断只标记运算符，名为 not 和 in 的参数仍是�
             col += data[i + 1];
             if (data[i + 3] != t_keyword) continue;
             const word = source[col .. col + data[i + 2]];
-            #expect(word == (if (count == 0) "not" else "in")) catch |err| break :finish err;
+            #expect(word == (if (count == 0) "not" else "in")) catch |err| return err;
             count += 1;
         }
-        #expect(count == 3) catch |err| break :finish err;
-        break :finish null;
+        #expect(count == 3) catch |err| return err;
     };
+    const result = run_checks();
     f.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和参数提示、参数提示的签名" {
@@ -1726,28 +1722,28 @@ test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和�
         .{ "app.bsl", "// 答案\nconst answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + 1;\n    _ = add(x, 2);\n}\n\n// 加起来\n// @param p 左边\nfn add(p: u32, q: u32) u32 {\n    return p + q;\n}\n" },
     };
     var f = Fixture.init(testing.allocator(), "queries", files[0..], "app.bsl") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = f.arena.allocator();
         const u = f.unit("app.bsl");
-        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| break :finish err;
+        #expect(f.an.loaded and f.an.w.errors == 0) catch |err| return err;
         const h = to_json(a, hover(f.an, a, u, f.pos(u, "answer +"), .utf16));
-        #expect(h.index_of("const answer: u32") != null and h.index_of("答案") != null) catch |err| break :finish err;
+        #expect(h.index_of("const answer: u32") != null and h.index_of("答案") != null) catch |err| return err;
         const ha = to_json(a, hover(f.an, a, u, f.pos(u, "add(x"), .utf16));
-        #expect(ha.index_of("fn add(p: u32, q: u32) u32") != null and ha.index_of("加起来") != null) catch |err| break :finish err;
-        #expect(to_json(a, definition(f.an, a, u, f.pos(u, "answer +"), .utf16)).index_of("\"line\":1") != null) catch |err| break :finish err;
-        #expect(references(f.an, a, u, f.pos(u, "answer: u32"), true, .utf16).len == 2) catch |err| break :finish err;
+        #expect(ha.index_of("fn add(p: u32, q: u32) u32") != null and ha.index_of("加起来") != null) catch |err| return err;
+        #expect(to_json(a, definition(f.an, a, u, f.pos(u, "answer +"), .utf16)).index_of("\"line\":1") != null) catch |err| return err;
+        #expect(references(f.an, a, u, f.pos(u, "answer: u32"), true, .utf16).len == 2) catch |err| return err;
         const syms = to_json(a, document_symbols(f.an, a, u, .utf16));
-        #expect(syms.index_of("\"name\":\"answer\"") != null and syms.index_of("\"name\":\"main\"") != null) catch |err| break :finish err;
-        #expect(semantic_tokens(f.an, a, u, .utf16).data.len >= 5 * 8) catch |err| break :finish err;
+        #expect(syms.index_of("\"name\":\"answer\"") != null and syms.index_of("\"name\":\"main\"") != null) catch |err| return err;
+        #expect(semantic_tokens(f.an, a, u, .utf16).data.len >= 5 * 8) catch |err| return err;
         const hints = to_json(a, inlay_hints(f.an, a, u, 0, f.an.text_of(u).bytes.len as u32, .utf16));
-        #expect(hints.index_of("\": u32\"") != null and hints.index_of("\"p:\"") != null and hints.index_of("\"q:\"") != null) catch |err| break :finish err;
+        #expect(hints.index_of("\": u32\"") != null and hints.index_of("\"p:\"") != null and hints.index_of("\"q:\"") != null) catch |err| return err;
         const text = f.an.text_of(u).bytes;
         const sig = to_json(a, signature_help(f.an, a, u, text, f.pos(u, "2);"), .utf16));
-        #expect(sig.index_of("\"activeParameter\":1") != null and sig.index_of("左边") != null) catch |err| break :finish err;
-        break :finish null;
+        #expect(sig.index_of("\"activeParameter\":1") != null and sig.index_of("左边") != null) catch |err| return err;
     };
+    const result = run_checks();
     f.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "LSP 的查询：重构——给函数加文档注释的骨架；把选中的表达式抽成常量，短路的右边不抽" {
@@ -1755,19 +1751,19 @@ test "LSP 的查询：重构——给函数加文档注释的骨架；把选中�
         .{ "app.bsl", "fn area(w: u32, h: u32) u32 {\n    return w * h + 1;\n}\n\npub fn main() void {\n    const ok = true and area(1, 2) > 0;\n    _ = ok;\n    _ = area(2, 3) * 2;\n}\n" },
     };
     var f = Fixture.init(testing.allocator(), "refactor", files[0..], "app.bsl") catch |err| return err;
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = f.arena.allocator();
         const u = f.unit("app.bsl");
         const b = f.pos(u, "fn area");
         const doc_actions = to_json(a, code_actions(f.an, a, u, b, b, .utf16));
-        #expect(doc_actions.index_of("Add a doc comment") != null and doc_actions.index_of("// \\n// @param w \\n// @param h \\n// @return \\n") != null) catch |err| break :finish err;
+        #expect(doc_actions.index_of("Add a doc comment") != null and doc_actions.index_of("// \\n// @param w \\n// @param h \\n// @return \\n") != null) catch |err| return err;
         const e = f.pos(u, "area(2, 3)");
         const ex = to_json(a, code_actions(f.an, a, u, e, e + 10, .utf16));
-        #expect(ex.index_of("Extract into a constant 'value'") != null and ex.index_of("    const value = area(2, 3);\\n") != null and ex.index_of("\"newText\":\"value\"") != null) catch |err| break :finish err;
+        #expect(ex.index_of("Extract into a constant 'value'") != null and ex.index_of("    const value = area(2, 3);\\n") != null and ex.index_of("\"newText\":\"value\"") != null) catch |err| return err;
         const s = f.pos(u, "area(1, 2)");
-        #expect(to_json(a, code_actions(f.an, a, u, s, s + 10, .utf16)).index_of("Extract") == null) catch |err| break :finish err; // and 的右边：提前算就不短路了
-        break :finish null;
+        #expect(to_json(a, code_actions(f.an, a, u, s, s + 10, .utf16)).index_of("Extract") == null) catch |err| return err; // and 的右边：提前算就不短路了
     };
+    const result = run_checks();
     f.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

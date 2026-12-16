@@ -103,20 +103,16 @@ fn fill(b: *Box) u32 {
 pub fn main() anyerror!void {
     const a = heap.gpa();
     var s = Stack{};
-    const failed_with: ?anyerror = finish: {
-        s.push(a, 1) catch |err| break :finish err;
-        s.push(a, 2) catch |err| break :finish err;
-        s.push(a, 3) catch |err| break :finish err;
-        io.println($"list {s.size} {s.top.?.below.?.value}");
-        var w = Stack.Walker{};
-        io.println($"walk {s.bottom()} 2 3 total {w.sum(&s)}");
-        var r = Ring(u32){};
-        r.put(7);
-        io.println($"generic {Ring(u32).Reader.first(&r)} cap {Ring(u32).capacity}");
-        var b = Box{};
-        io.println($"in {fill(&b)} {b.x[0] - 2}");
-        break :finish null;
-    };
+    s.push(a, 1) catch |err| { s.deinit(a); return err; };
+    s.push(a, 2) catch |err| { s.deinit(a); return err; };
+    s.push(a, 3) catch |err| { s.deinit(a); return err; };
+    io.println($"list {s.size} {s.top.?.below.?.value}");
+    var w = Stack.Walker{};
+    io.println($"walk {s.bottom()} 2 3 total {w.sum(&s)}");
+    var r = Ring(u32){};
+    r.put(7);
+    io.println($"generic {Ring(u32).Reader.first(&r)} cap {Ring(u32).capacity}");
+    var b = Box{};
+    io.println($"in {fill(&b)} {b.x[0] - 2}");
     s.deinit(a);
-    if (failed_with) |failure| return failure;
 }

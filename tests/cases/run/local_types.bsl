@@ -1,5 +1,5 @@
 // 自举的检查器补上的写法：函数体里声明的类型、类型函数里 return struct { … }、Box(u16){} 空字面量、
-// comptime blk: { … } 当值、没定类型的常量取反、&.{ … } 落在指针上（栈上的临时值）、switch 分支里的常量名和 as
+// 编译期函数调用、没定类型的常量取反、&.{ … } 落在指针上（栈上的临时值）、switch 分支里的常量名和 as
 // #output: local 3 ok 7 c
 // #output: box 3 2 9 4 Box(u16) 0
 // #output: comptime 6 not -6 255
@@ -39,6 +39,12 @@ fn name(x: u32) []const u8 {
     };
 }
 
+fn sum_indices() u32 {
+    var sum: u32 = 0;
+    for (0..4) |i| sum += i as u32;
+    return sum;
+}
+
 pub fn main() void {
     const Local = struct {
         x: i32 = 3,
@@ -61,11 +67,7 @@ pub fn main() void {
     const b3 = Box(u8){};
     io.println($"box {b1.get()} {b1.n} {b2.v} {b2.n} {#type_name(B)} {b3.v}");
 
-    const sum = comptime blk: {
-        var s: u32 = 0;
-        for (0..4) |i| s += i as u32;
-        break :blk s;
-    };
+    const sum = comptime sum_indices();
     const mask: u8 = ~0;
     io.println($"comptime {sum} not {~5} {mask}");
 

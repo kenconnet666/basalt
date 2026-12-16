@@ -103,26 +103,26 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     io.process.set_env("BASALT_PROCESS_CASE", "from parent") catch |cause| { both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
     var echo = shell("echo %BASALT_PROCESS_CASE%", "echo $BASALT_PROCESS_CASE");
     var got_env = io.process.run(fs, a, .{ .argv = &echo }) catch |cause| { io.process.set_env("BASALT_PROCESS_CASE", null) catch {}; both.deinit(arena.allocator()); arena.deinit(); other.deinit(a); here.deinit(a); fast.deinit(a); cut.deinit(a); lots.deinit(a); out.deinit(a); return cause; };
-    const failed_with: ?anyerror = finish: {
-        #expect(trim(got_env.stdout) == "from parent") catch |cause| break :finish cause;
+    const run_exercise: Fn() anyerror!void = || => {
+        #expect(trim(got_env.stdout) == "from parent") catch |cause| return cause;
         var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
-        var napping = io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore }) catch |cause| break :finish cause;
-        #expect(napping.try_wait() == null) catch |cause| break :finish cause;
+        var napping = io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore }) catch |cause| return cause;
+        #expect(napping.try_wait() == null) catch |cause| return cause;
         var waited: ?u32 = null;
         while (waited == null) {
-            fs.sleep(.from_ms(20)) catch |cause| break :finish cause;
+            fs.sleep(.from_ms(20)) catch |cause| return cause;
             waited = napping.try_wait();
         }
-        #expect(waited.? == 0) catch |cause| break :finish cause;
+        #expect(waited.? == 0) catch |cause| return cause;
 
         // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
         var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
-        var long = io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore }) catch |cause| break :finish cause;
+        var long = io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore }) catch |cause| return cause;
         long.kill(fs);
         const code = long.wait(fs);
-        #expect(code != 0) catch |cause| break :finish cause;
-        break :finish null;
+        #expect(code != 0) catch |cause| return cause;
     };
+    const result = run_exercise();
     got_env.deinit(a);
     io.process.set_env("BASALT_PROCESS_CASE", null) catch {};
     both.deinit(arena.allocator());
@@ -133,7 +133,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     cut.deinit(a);
     lots.deinit(a);
     out.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "阻塞版" {
@@ -169,15 +169,15 @@ test "环境变量、程序自己的路径" {
     #expect((io.process.env_var(a, "") catch |cause| { mem.free(a, path); return cause; }) == null) catch |cause| { mem.free(a, path); return cause; };
     // 这个程序自己的全路径（找放在旁边的库、配置用）
     const self = (io.process.exe_path(a) catch |cause| { mem.free(a, path); return cause; }) orelse { mem.free(a, path); return error.no_exe_path; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
-        #expect(self.len > 0 and sep) catch |cause| break :finish cause;
+        #expect(self.len > 0 and sep) catch |cause| return cause;
         var blk = io.blocking();
-        const st = blk.stat(self) catch |cause| break :finish cause;
-        #expect(st.size > 0) catch |cause| break :finish cause;
-        break :finish null;
+        const st = blk.stat(self) catch |cause| return cause;
+        #expect(st.size > 0) catch |cause| return cause;
     };
+    const result = run_checks();
     mem.free(a, self);
     mem.free(a, path);
-    if (failed_with) |failure| return failure;
+    return result;
 }

@@ -83,25 +83,26 @@ fn exchange(a: mem.Allocator, fs: io.Io, s: io.TcpStream, roots: *const tls.x509
         }
         return;
     };
-    const failure: ?anyerror = finish: {
-        var req: [256]u8 = undefined;
-        const line = fmt.buf_print(&req, $"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n") catch |err| break :finish err;
-        t.writer().write(line) catch |err| break :finish err;
-        var buf: [65536]u8 = undefined;
-        var got: usize = 0;
-        while (got < buf.len) {
-            const n = t.reader().read(buf[got..]) catch break;
-            if (n == 0) break;
-            got += n;
-        }
-        var first = buf[0..got];
-        if (first.index_of("\r")) |i| first = first[0..i];
-        const ver = if (t.version() == 0x0303) "1.2" else "1.3";
-        io.println($"ok v{ver} alpn={t.alpn()} {first}");
-        break :finish null;
-    };
+    const result = request(&t, host);
     t.deinit();
-    if (failure) |err| return err;
+    return result;
+}
+
+fn request(t: *tls.Conn, host: []const u8) anyerror!void {
+    var req: [256]u8 = undefined;
+    const line = fmt.buf_print(&req, $"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n") catch |err| return err;
+    t.writer().write(line) catch |err| return err;
+    var buf: [65536]u8 = undefined;
+    var got: usize = 0;
+    while (got < buf.len) {
+        const n = t.reader().read(buf[got..]) catch break;
+        if (n == 0) break;
+        got += n;
+    }
+    var first = buf[0..got];
+    if (first.index_of("\r")) |i| first = first[0..i];
+    const ver = if (t.version() == 0x0303) "1.2" else "1.3";
+    io.println($"ok v{ver} alpn={t.alpn()} {first}");
 }
 
 // 服务器：证书（DER）和私钥（PEM），接一个连接、回一个 HTTP 的响应
@@ -110,12 +111,10 @@ fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u
     const pem = io.read_file(fs, a, key_path) catch |err| return err;
     const key = tls.ServerKey.from_pem(pem) catch |err| return err;
     const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
-    const accepted: anyerror!io.TcpStream = finish: {
-        const port = l.port() catch |err| break :finish err;
-        io.println($"port {port}");
-        io.stdout().flush() catch |err| break :finish err;
-        break :finish l.accept(fs);
-    };
+    const port = l.port() catch |err| { l.close(fs); return err; };
+    io.println($"port {port}");
+    io.stdout().flush() catch |err| { l.close(fs); return err; };
+    const accepted = l.accept(fs);
     l.close(fs);
     const s = accepted catch |err| return err;
     const result = respond(a, fs, s, cert, key);
@@ -131,21 +130,22 @@ fn respond(a: mem.Allocator, fs: io.Io, s: io.TcpStream, cert: []const u8, key: 
         io.println($"server error {#error_name(e)} alert {diag.alert orelse 0}");
         return;
     };
-    const failure: ?anyerror = finish: {
-        var buf: [4096]u8 = undefined;
-        var got: usize = 0;
-        while (buf[0..got].index_of( "\r\n\r\n") == null) {
-            const n = t.read(buf[got..]) catch |err| break :finish err;
-            if (n == 0) break;
-            got += n;
-        }
-        t.write("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nserved by basalt") catch |err| break :finish err;
-        t.close();
-        io.println("server ok");
-        break :finish null;
-    };
+    const result = reply(&t);
     t.deinit();
-    if (failure) |err| return err;
+    return result;
+}
+
+fn reply(t: *tls.Conn) anyerror!void {
+    var buf: [4096]u8 = undefined;
+    var got: usize = 0;
+    while (buf[0..got].index_of( "\r\n\r\n") == null) {
+        const n = t.read(buf[got..]) catch |err| return err;
+        if (n == 0) break;
+        got += n;
+    }
+    t.write("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nserved by basalt") catch |err| return err;
+    t.close();
+    io.println("server ok");
 }
 '''
 

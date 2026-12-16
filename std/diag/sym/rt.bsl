@@ -55,16 +55,14 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
 export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file: [*]u8, file_cap: usize, line: *i32) u32 {
     var arena = mem.Arena.init(mem.c_allocator());
     var found = lookup(arena.allocator(), pc);
-    const outcome: u32 = finish: {
-        const frames = found.items;
-        if (frames.len == 0) break :finish 0;
-        const n = frames.len as u32;
-        const f = frames[#min(idx, n - 1)];
-        put(func, func_cap, f.func);
-        put(file, file_cap, f.file);
-        line.* = f.line as i32;
-        break :finish n;
-    };
+    const frames = found.items;
+    if (frames.len == 0) { found.deinit(arena.allocator()); arena.deinit(); return 0; };
+    const n = frames.len as u32;
+    const f = frames[#min(idx, n - 1)];
+    put(func, func_cap, f.func);
+    put(file, file_cap, f.file);
+    line.* = f.line as i32;
+    const outcome: u32 = n;
     found.deinit(arena.allocator());
     arena.deinit();
     return outcome;

@@ -106,10 +106,10 @@ pub fn main() anyerror!void {
 
     // 容器的迭代器；range
     var m: HashMap(u32, u32) = .{};
-    const failed_with: ?anyerror = finish: {
-        m.put(a, 1, 10) catch |err| break :finish err;
-        m.put(a, 2, 20) catch |err| break :finish err;
-        m.put(a, 3, 30) catch |err| break :finish err;
+    const run_main: Fn() anyerror!void = || => {
+        m.put(a, 1, 10) catch |err| return err;
+        m.put(a, 2, 20) catch |err| return err;
+        m.put(a, 3, 30) catch |err| return err;
         io.print($"map keys {seq.of(m.iter()).count()} | range {seq.range(0, 6).sum()}\n");
 
         // 跑完的方法走各节的 each：take 拿够了还接着给 chain 的后一段；生成器没有 each，退回 next()
@@ -120,9 +120,9 @@ pub fn main() anyerror!void {
         const e5 = seq.items(ys[0..]).skip_while(|y| => y < 4).sum() + seq.items(ys[0..]).take(1).sum() + seq.range(0, 3).take(9).sum();
         io.print($"each {e1} {e2} {e3} {e4} {e5}");
         io.print($" | gen {seq.of(multiples(5)).take(4).sum()} | dropped {dropped}\n");
-        break :finish null;
     };
+    const result = run_main();
     m.deinit(a);
     names.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

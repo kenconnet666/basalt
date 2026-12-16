@@ -162,49 +162,47 @@ fn run_pipeline(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
 // 两遍以后的 IR 写成 名字.1.ll / 名字.2.ll。从 a 分配
 pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *llvm.TargetMachine) []u8 {
     const twice = api.clone_module(m);
-    const outcome: []u8 = finish: {
-        var report: List(u8) = .{};
-        run_pipeline(api, twice, tm, "default<O2>,globaldce") catch break :finish report.to_owned_slice(a).!;
-        const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) orelse "";
-        var f = api.get_first_function(m);
-        while (f) |fv| : (f = api.get_next_function(fv)) {
-            if (api.is_declaration(fv) != 0) continue;
-            var len: usize = 0;
-            const raw = api.get_value_name2(fv, &len) orelse continue;
-            const name = raw[0..len];
-            // 协程拆出来的函数（ramp 和它的 .resume / .destroy / .cleanup / .noalloc）不算：第一遍的 CoroSplit 以后才看得出能把帧
-            // 放进调用方（CoroAnnotationElide），第二遍接着消——LLVM 协程管线本来的先后（clang 一样），不是我们漏了 pass
-            if (name.ends_with(".resume") or name.ends_with(".destroy") or name.ends_with(".cleanup") or name.ends_with(".noalloc")) continue;
-            const resume_z = c.dupe_z(a, fmt.alloc_print(a, $"{name}.resume").!).!;
-            if (api.get_named_function(m, resume_z.ptr) != null) continue;
-            const name_z = c.dupe_z(a, name).!;
-            const before = instructions(api, fv);
-            const g = api.get_named_function(twice, name_z.ptr);
-            const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g.?) else 0;
-            // 第二遍把它内联进了所有调用处、整个没了：第一遍推出的属性（nofree、writeonly……）让内联的代价变小，LLVM 的内联本来不保证一遍到位；
-            // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
-            if (after == 0 and api.get_first_use(fv) != null) continue;
-            // 第二遍删了参数（跨函数的常量传播、死参数消除把它特化了）：第一遍后半的内联改了调用点（把传别的值的那处内联掉）以后，
-            // 剩下的调用点才都传同一个常量——IPSCCP 排在内联前面，是 LLVM 管线本来的先后（clang 一样），不是生成的写法收拾不完。
-            // 内联的代价按目标算：aarch64 上日期解析的 DateParser.digits 就是这样（2026-12-13 macOS 的 CI）
-            if (after != 0 and api.count_params(g) != api.count_params(fv)) continue;
-            // 第二遍给参数推出了取值范围（range）、按它删了分支：同上，内联以后剩下的调用点才都传那个范围里的值（IPSCCP 在内联前面）。
-            // 测试运行器调 io.fs.free_dir 的地方都先判过空，第二遍推出 len ≥ 1、删掉了空切片的那支（2026-12-14 拆包以后）
-            if (after != 0 and new_param_range(api, fv, g.?)) continue;
-            // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、阶段先后的小便宜；漏了 pass 的会省一大截
-            if (after < before and (before - after) as u64 * 10 > before) {
-                report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
-                if (dump.len != 0) {
-                    for ([_]?*llvm.Value{ fv, g }, 1..) |which, k| {
-                        const text = api.print_value_to_string(which orelse continue) orelse continue;
-                        io.write_file(io.blocking(), fmt.alloc_print(a, $"{dump}/{name}.{k}.ll").!, c.span(text)) catch {};
-                        api.dispose_message(text);
-                    }
+    var report: List(u8) = .{};
+    run_pipeline(api, twice, tm, "default<O2>,globaldce") catch { const outcome: []u8 = report.to_owned_slice(a).!; api.dispose_module(twice); return outcome; };
+    const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) orelse "";
+    var f = api.get_first_function(m);
+    while (f) |fv| : (f = api.get_next_function(fv)) {
+        if (api.is_declaration(fv) != 0) continue;
+        var len: usize = 0;
+        const raw = api.get_value_name2(fv, &len) orelse continue;
+        const name = raw[0..len];
+        // 协程拆出来的函数（ramp 和它的 .resume / .destroy / .cleanup / .noalloc）不算：第一遍的 CoroSplit 以后才看得出能把帧
+        // 放进调用方（CoroAnnotationElide），第二遍接着消——LLVM 协程管线本来的先后（clang 一样），不是我们漏了 pass
+        if (name.ends_with(".resume") or name.ends_with(".destroy") or name.ends_with(".cleanup") or name.ends_with(".noalloc")) continue;
+        const resume_z = c.dupe_z(a, fmt.alloc_print(a, $"{name}.resume").!).!;
+        if (api.get_named_function(m, resume_z.ptr) != null) continue;
+        const name_z = c.dupe_z(a, name).!;
+        const before = instructions(api, fv);
+        const g = api.get_named_function(twice, name_z.ptr);
+        const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g.?) else 0;
+        // 第二遍把它内联进了所有调用处、整个没了：第一遍推出的属性（nofree、writeonly……）让内联的代价变小，LLVM 的内联本来不保证一遍到位；
+        // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
+        if (after == 0 and api.get_first_use(fv) != null) continue;
+        // 第二遍删了参数（跨函数的常量传播、死参数消除把它特化了）：第一遍后半的内联改了调用点（把传别的值的那处内联掉）以后，
+        // 剩下的调用点才都传同一个常量——IPSCCP 排在内联前面，是 LLVM 管线本来的先后（clang 一样），不是生成的写法收拾不完。
+        // 内联的代价按目标算：aarch64 上日期解析的 DateParser.digits 就是这样（2026-12-13 macOS 的 CI）
+        if (after != 0 and api.count_params(g) != api.count_params(fv)) continue;
+        // 第二遍给参数推出了取值范围（range）、按它删了分支：同上，内联以后剩下的调用点才都传那个范围里的值（IPSCCP 在内联前面）。
+        // 测试运行器调 io.fs.free_dir 的地方都先判过空，第二遍推出 len ≥ 1、删掉了空切片的那支（2026-12-14 拆包以后）
+        if (after != 0 and new_param_range(api, fv, g.?)) continue;
+        // 再省超过 10% 才报（自己定的）：O2 本来就不保证再过一遍不变——循环展开以后留下的一串 gep、阶段先后的小便宜；漏了 pass 的会省一大截
+        if (after < before and (before - after) as u64 * 10 > before) {
+            report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
+            if (dump.len != 0) {
+                for ([_]?*llvm.Value{ fv, g }, 1..) |which, k| {
+                    const text = api.print_value_to_string(which orelse continue) orelse continue;
+                    io.write_file(io.blocking(), fmt.alloc_print(a, $"{dump}/{name}.{k}.ll").!, c.span(text)) catch {};
+                    api.dispose_message(text);
                 }
             }
         }
-        break :finish report.to_owned_slice(a).!;
-    };
+    }
+    const outcome: []u8 = report.to_owned_slice(a).!;
     api.dispose_module(twice);
     return outcome;
 }
@@ -277,11 +275,9 @@ pub fn emit_object(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: 
 // LLVM 的内存缓冲拷一份出来、放掉它（null 是出错）；ThinLTO 的 bitcode（中间层的 Ext.thin_bitcode）也经这里
 pub fn take_buffer(api: *const llvm.Api, a: mem.Allocator, buf: ?*llvm.MemoryBuffer) Error![]u8 {
     if (buf == null) return error.emit_failed;
-    const outcome: Error![]u8 = finish: {
-        const n = api.get_buffer_size(buf);
-        const p = api.get_buffer_start(buf).? as [*]const u8;
-        break :finish mem.dupe(a, u8, p[0..n]) catch break :finish error.out_of_memory;
-    };
+    const n = api.get_buffer_size(buf);
+    const p = api.get_buffer_start(buf).? as [*]const u8;
+    const outcome: Error![]u8 = mem.dupe(a, u8, p[0..n]) catch { api.dispose_memory_buffer(buf); return error.out_of_memory; };
     api.dispose_memory_buffer(buf);
     return outcome;
 }
@@ -316,14 +312,14 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     const ir = api.print_module_to_string(m).?;
     #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
     const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(builder); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const failed_with: ?anyerror = finish: {
-        const img = elf.parse(obj) catch |cause| break :finish cause;
-        #expect((img.section(".init_array.1") catch |cause| break :finish cause).len == 8) catch |cause| break :finish cause;
-        #expect((img.section(".init_array.2") catch |cause| break :finish cause).len == 8) catch |cause| break :finish cause;
-        #expect((img.section(".fini_array.1") catch |cause| break :finish cause).len == 8) catch |cause| break :finish cause;
-        #expect((img.section(".ctors.65533") catch |cause| break :finish cause).len == 0) catch |cause| break :finish cause;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        const img = elf.parse(obj) catch |cause| return cause;
+        #expect((img.section(".init_array.1") catch |cause| return cause).len == 8) catch |cause| return cause;
+        #expect((img.section(".init_array.2") catch |cause| return cause).len == 8) catch |cause| return cause;
+        #expect((img.section(".fini_array.1") catch |cause| return cause).len == 8) catch |cause| return cause;
+        #expect((img.section(".ctors.65533") catch |cause| return cause).len == 0) catch |cause| return cause;
     };
+    const result = run_checks();
     mem.free(a, obj);
     api.dispose_message(ir);
     api.dispose_builder(builder);
@@ -331,7 +327,7 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     api.context_dispose(ctx);
     api.dispose_target_machine(tm);
     l.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 @tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
@@ -357,11 +353,11 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const ir = api.print_module_to_string(m).?;
     #expect(c.span(ir).index_of("alloca") == null) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; }; // 栈槽消掉了
     const obj = emit_object(api, a, m, tm) catch |cause| { api.dispose_message(ir); api.dispose_builder(b); api.dispose_module(m); api.context_dispose(ctx); api.dispose_target_machine(tm); l.deinit(); return cause; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const arm = platform.host.arch == .aarch64;
         switch (platform.host.os) {
-            .windows => #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)) catch |cause| break :finish cause, // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
-            .macos => #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)) catch |cause| break :finish cause, // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
+            .windows => #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)) catch |cause| return cause, // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
+            .macos => #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)) catch |cause| return cause, // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
             else => {
                 const e_machine: u16 = switch (platform.host.arch) {
                     .x86_64 => 62, // EM_X86_64
@@ -378,11 +374,11 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
                 const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
                 const at = obj[18..20].ptr;
                 const got = if (big) mem.read(u16, at, .big) else mem.read(u16, at, .little);
-                #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine) catch |cause| break :finish cause;
+                #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine) catch |cause| return cause;
             },
         }
-        break :finish null;
     };
+    const result = run_checks();
     mem.free(a, obj);
     api.dispose_message(ir);
     api.dispose_builder(b);
@@ -390,5 +386,5 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     api.context_dispose(ctx);
     api.dispose_target_machine(tm);
     l.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

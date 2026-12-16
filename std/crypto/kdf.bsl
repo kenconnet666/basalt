@@ -118,34 +118,20 @@ pub fn unhex(buf: []u8, s: []const u8) []u8 {
 
 test "SHA-2：FIPS 180 的例子（空的、abc、448 位、一百万个 a）" {
     var b: [64]u8 = undefined;
-    {
-        const d = Sha256.hash("");
-        #expect(d[0..] == unhex(&b, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) catch |err| return err;
-    }
-    {
-        const d = Sha256.hash("abc");
-        #expect(d[0..] == unhex(&b, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) catch |err| return err;
-    }
-    {
-        const d = Sha256.hash("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
-        #expect(d[0..] == unhex(&b, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")) catch |err| return err;
-    }
-    {
-        const d = Sha224.hash("abc");
-        #expect(d[0..] == unhex(&b, "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7")) catch |err| return err;
-    }
-    {
-        const d = Sha384.hash("abc");
-        #expect(d[0..] == unhex(&b, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")) catch |err| return err;
-    }
-    {
-        const d = Sha512.hash("abc");
-        #expect(d[0..] == unhex(&b, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")) catch |err| return err;
-    }
-    {
-        const d = Sha512.hash("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
-        #expect(d[0..] == unhex(&b, "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909")) catch |err| return err;
-    }
+    const empty256 = Sha256.hash("");
+    #expect(empty256[0..] == unhex(&b, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")) catch |err| return err;
+    const abc256 = Sha256.hash("abc");
+    #expect(abc256[0..] == unhex(&b, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) catch |err| return err;
+    const long256 = Sha256.hash("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+    #expect(long256[0..] == unhex(&b, "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")) catch |err| return err;
+    const abc224 = Sha224.hash("abc");
+    #expect(abc224[0..] == unhex(&b, "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7")) catch |err| return err;
+    const abc384 = Sha384.hash("abc");
+    #expect(abc384[0..] == unhex(&b, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")) catch |err| return err;
+    const abc512 = Sha512.hash("abc");
+    #expect(abc512[0..] == unhex(&b, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")) catch |err| return err;
+    const long512 = Sha512.hash("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
+    #expect(long512[0..] == unhex(&b, "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909")) catch |err| return err;
     var chunk: [1000]u8 = undefined;
     for (&chunk) |*c| c.* = 'a';
     var h = Sha256.init();
@@ -155,14 +141,10 @@ test "SHA-2：FIPS 180 的例子（空的、abc、448 位、一百万个 a）" {
         h5.update(chunk[0..999]);
         h5.update(chunk[0..1]);
     }
-    {
-        const d = h.final();
-        #expect(d[0..] == unhex(&b, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")) catch |err| return err;
-    }
-    {
-        const d = h5.final();
-        #expect(d[0..] == unhex(&b, "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b")) catch |err| return err;
-    }
+    const million256 = h.final();
+    #expect(million256[0..] == unhex(&b, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")) catch |err| return err;
+    const million512 = h5.final();
+    #expect(million512[0..] == unhex(&b, "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b")) catch |err| return err;
 }
 
 test "HMAC（RFC 4231）和 HKDF（RFC 5869）" {

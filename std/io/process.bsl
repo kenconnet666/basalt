@@ -143,10 +143,8 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) Proces
     const code = child.wait(io);
     if (out_failed or err_failed) { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
     const out = mem.dupe(a, u8, out_buf.items) catch { out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
-    const outcome: ProcessError!Output = finish: {
-        const err = mem.dupe(a, u8, err_buf.items) catch break :finish error.out_of_memory;
-        break :finish .{ .stdout = out, .stderr = err, .code, .timed_out };
-    };
+    const err = mem.dupe(a, u8, err_buf.items) catch { mem.free(a, out); out_buf.deinit(scratch); err_buf.deinit(scratch); watch.deinit(); return error.out_of_memory; };
+    const outcome: ProcessError!Output = .{ .stdout = out, .stderr = err, .code, .timed_out };
     if (outcome) |_| {} else |_| { mem.free(a, out); }
     out_buf.deinit(scratch);
     err_buf.deinit(scratch);
@@ -250,7 +248,7 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Li
 pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
     const bytes = mem.alloc(a, u8, line.len) catch |cause| return cause; // 分出来只会变短
     var ends: List(usize) = .{}; // 每个参数在 bytes 里的 [开头, 末尾)
-    const outcome: mem.Error!Args = finish: {
+    const run_split_command_line: Fn() mem.Error!Args = || => {
         var out: usize = 0;
         var i: usize = 0;
         // 程序
@@ -269,8 +267,8 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
                     out += 1;
                 }
             }
-            ends.push(a, start) catch |cause| break :finish cause;
-            ends.push(a, out) catch |cause| break :finish cause;
+            ends.push(a, start) catch |cause| return cause;
+            ends.push(a, out) catch |cause| return cause;
         }
         while (true) {
             while (i < line.len and (line[i] == ' ' or line[i] == '\t')) i += 1;
@@ -318,13 +316,14 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
                     i += 1;
                 }
             }
-            ends.push(a, start) catch |cause| break :finish cause;
-            ends.push(a, out) catch |cause| break :finish cause;
+            ends.push(a, start) catch |cause| return cause;
+            ends.push(a, out) catch |cause| return cause;
         }
-        const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| break :finish cause;
+        const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| return cause;
         for (0..list.len) |k| list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]];
-        break :finish .{ .list, .bytes };
+        return .{ .list, .bytes };
     };
+    const outcome = run_split_command_line();
     ends.deinit(a);
     if (outcome) |_| {} else |_| { mem.free(a, bytes); }
     return outcome;
@@ -350,18 +349,15 @@ pub fn temp_dir(a: mem.Allocator) mem.Error![]u8 {
 // 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
 pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     const all = (env_var(a, "PATH") catch |cause| return cause) orelse return null;
-    const outcome: mem.Error!?[]u8 = finish: {
-        var dirs = all.split(list_sep);
-        while (dirs.next()) |d| {
-            if (d.len == 0) continue;
-            const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}") catch |cause| break :finish cause;
-            if (exists(io, full)) break :finish full;
-            mem.free(a, full);
-        }
-        break :finish null;
-    };
+    var dirs = all.split(list_sep);
+    while (dirs.next()) |d| {
+        if (d.len == 0) continue;
+        const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}") catch |cause| { mem.free(a, all); return cause; };
+        if (exists(io, full)) { const outcome: mem.Error!?[]u8 = full; mem.free(a, all); return outcome; };
+        mem.free(a, full);
+    }
     mem.free(a, all);
-    return outcome;
+    return null;
 }
 
 // Linux 读 /proc/self/exe 这个链接。找放在程序旁边的文件（库、配置）用；拿不到是 null
@@ -404,11 +400,9 @@ pub fn environ(a: mem.Allocator) mem.Error!Args {
     var ends: List(usize) = .{};
     os_environ(a, &bytes, &ends) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
     const all = bytes.to_owned_slice(a) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
-    const outcome: mem.Error!Args = finish: {
-        const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| break :finish cause;
-        for (0..list.len) |k| list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]];
-        break :finish .{ .list, .bytes = all };
-    };
+    const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| { mem.free(a, all); ends.deinit(a); bytes.deinit(a); return cause; };
+    for (0..list.len) |k| list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]];
+    const outcome: mem.Error!Args = .{ .list, .bytes = all };
     if (outcome) |_| {} else |_| { mem.free(a, all); }
     ends.deinit(a);
     if (outcome) |_| {} else |_| { bytes.deinit(a); }

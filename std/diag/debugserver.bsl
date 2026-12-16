@@ -95,24 +95,25 @@ pub fn number(data: []const u8) ProtocolError!u64 {
 fn encode(a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
     const hex = "0123456789abcdef";
     var buf: List(u8) = .{};
-    const outcome: ProtocolError![]u8 = finish: {
-        buf.push(a, '$') catch |err| break :finish err;
+    const run_encode: Fn() ProtocolError![]u8 = || => {
+        buf.push(a, '$') catch |err| return err;
         var sum: u8 = 0;
         for (body) |ch| {
             const escape = ch == '$' or ch == '#' or ch == '}' or ch == '*';
             if (escape) {
-                buf.push(a, '}') catch |err| break :finish err;
+                buf.push(a, '}') catch |err| return err;
                 sum +%= '}';
             }
             const b = if (escape) ch ^ 32 else ch;
-            buf.push(a, b) catch |err| break :finish err;
+            buf.push(a, b) catch |err| return err;
             sum +%= b;
         }
-        buf.push(a, '#') catch |err| break :finish err;
-        buf.push(a, hex[sum >> 4]) catch |err| break :finish err;
-        buf.push(a, hex[sum & 15]) catch |err| break :finish err;
-        break :finish buf.to_owned_slice(a);
+        buf.push(a, '#') catch |err| return err;
+        buf.push(a, hex[sum >> 4]) catch |err| return err;
+        buf.push(a, hex[sum & 15]) catch |err| return err;
+        return buf.to_owned_slice(a);
     };
+    const outcome = run_encode();
     buf.deinit(a);
     return outcome;
 }
@@ -145,10 +146,8 @@ pub const Session = struct {
             child.kill(io.blocking());
             _ = child.wait(io.blocking());
         };
-        const outcome: ProtocolError!Session = finish: {
-            local.write_all(io.blocking(), "+") catch break :finish error.disconnected; // LLDB 连上时的第一个确认字节
-            break :finish .{ .socket = local, .child };
-        };
+        local.write_all(io.blocking(), "+") catch { rollback(); mem.free(a, fd); argv.deinit(a); peer.close(io.blocking()); local.close(io.blocking()); return error.disconnected; }; // LLDB 连上时的第一个确认字节
+        const outcome: ProtocolError!Session = .{ .socket = local, .child };
         if (outcome) |_| {} else |_| { rollback(); }
         mem.free(a, fd);
         argv.deinit(a);
@@ -213,34 +212,35 @@ pub const Session = struct {
         const frame = encode(a, body) catch |err| return err;
         self.socket.write_all(io.blocking(), frame) catch { mem.free(a, frame); return error.disconnected; };
         var reply: List(u8) = .{};
-        const outcome: ProtocolError![]u8 = finish: {
+        const run_request: Fn() ProtocolError![]u8 = || => {
             var retries: usize = 0;
             while (true) {
-                const ch = self.get() catch |err| break :finish err;
+                const ch = self.get() catch |err| return err;
                 if (ch == '+') continue;
                 if (ch == '-' and retries < 2) {
                     retries += 1;
-                    self.socket.write_all(io.blocking(), frame) catch break :finish error.disconnected;
+                    self.socket.write_all(io.blocking(), frame) catch return error.disconnected;
                     continue;
                 }
-                if (ch != '$') break :finish error.protocol;
-                self.packet(a, &reply) catch |err| break :finish err;
+                if (ch != '$') return error.protocol;
+                self.packet(a, &reply) catch |err| return err;
                 const msg = reply.items;
                 if (msg.len > 0 and msg[0] == 'O' and msg != "OK") {
                     const n = (msg.len - 1) / 2;
-                    decode(msg[1..], msg[0..n]) catch |err| break :finish err;
+                    decode(msg[1..], msg[0..n]) catch |err| return err;
                     if (self.output) |f| {
-                        f.write_all(io.blocking(), msg[0..n]) catch break :finish error.disconnected;
+                        f.write_all(io.blocking(), msg[0..n]) catch return error.disconnected;
                     } else {
                         io.print(msg[0..n]);
-                        io.stdout().flush() catch break :finish error.disconnected;
+                        io.stdout().flush() catch return error.disconnected;
                     }
                     continue;
                 }
                 if (msg.len >= 3 and (msg[0] == 'W' or msg[0] == 'X')) self.exited = true;
-                break :finish reply.to_owned_slice(a);
+                return reply.to_owned_slice(a);
             }
         };
+        const outcome = run_request();
         reply.deinit(a);
         mem.free(a, frame);
         return outcome;
@@ -268,14 +268,14 @@ test "调试协议：特殊字节转义和十六进制字段" {
     const packet = encode(a, "qSupported:") catch |err| return err;
     #expect(packet == "$qSupported:#71") catch |err| { mem.free(a, packet); return err; };
     const escaped = encode(a, "}$#*") catch |err| { mem.free(a, packet); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect(escaped.len == 12) catch |err| break :finish err;
-        #expect((number(field("pid:2a;ppid:1;", "pid").?) catch |err| break :finish err) == 42) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(escaped.len == 12) catch |err| return err;
+        #expect((number(field("pid:2a;ppid:1;", "pid").?) catch |err| return err) == 42) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(a, escaped);
     mem.free(a, packet);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "调试服务子程序 rsp_fixture" {
@@ -289,36 +289,36 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
     const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| { arena.deinit(); return err; }) orelse { arena.deinit(); return; };
     const path = (process.exe_path(a) catch |err| { arena.deinit(); return err; }).?;
     var s = Session.launch(a, server, path, &.{"rsp_fixture"}) catch |err| { arena.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        if (posix.darwin) (s.ok(a, "qLaunchSuccess") catch |err| break :finish err);
-        _ = s.request(a, "qSupported:") catch |err| break :finish err;
-        const info = s.request(a, "qProcessInfo") catch |err| break :finish err;
-        #expect((number(field(info, "pid").?) catch |err| break :finish err) > 0) catch |err| break :finish err;
-        const stop = s.request(a, "?") catch |err| break :finish err;
-        #expect(stop.starts_with("T") or stop.starts_with("S")) catch |err| break :finish err;
-        const ids = s.request(a, "qfThreadInfo") catch |err| break :finish err;
-        #expect(ids.starts_with("m") and ids.len > 1) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        if (posix.darwin) (s.ok(a, "qLaunchSuccess") catch |err| return err);
+        _ = s.request(a, "qSupported:") catch |err| return err;
+        const info = s.request(a, "qProcessInfo") catch |err| return err;
+        #expect((number(field(info, "pid").?) catch |err| return err) > 0) catch |err| return err;
+        const stop = s.request(a, "?") catch |err| return err;
+        #expect(stop.starts_with("T") or stop.starts_with("S")) catch |err| return err;
+        const ids = s.request(a, "qfThreadInfo") catch |err| return err;
+        #expect(ids.starts_with("m") and ids.len > 1) catch |err| return err;
         // 读调试服务返回的 PC 和指向的指令。区分寄存器编号，不能假定协议的字节串就是十六进制整数。
         if (builtin.arch == "x86_64" or builtin.arch == "aarch64") {
             const pc_index: u32 = if (builtin.arch == "aarch64") 32 else 16;
-            const descriptor = s.request(a, fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}") catch |err| break :finish err) catch |err| break :finish err;
-            #expect(field(descriptor, "generic").? == "pc") catch |err| break :finish err;
+            const descriptor = s.request(a, fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}") catch |err| return err) catch |err| return err;
+            #expect(field(descriptor, "generic").? == "pc") catch |err| return err;
             var buf: [8]u8 = undefined;
-            decode(s.request(a, fmt.alloc_print(a, $"p{pc_index:x}") catch |err| break :finish err) catch |err| break :finish err, &buf) catch |err| break :finish err;
+            decode(s.request(a, fmt.alloc_print(a, $"p{pc_index:x}") catch |err| return err) catch |err| return err, &buf) catch |err| return err;
             const pc = mem.read(u64, &buf, .little);
-            #expect(pc != 0) catch |err| break :finish err;
+            #expect(pc != 0) catch |err| return err;
             // 写回原值后再读一次，确认编号、字节序和前导零。子程序仍需正常运行至退出。
-            s.write_pc(a, pc_index, pc) catch |err| break :finish err;
-            decode(s.request(a, fmt.alloc_print(a, $"p{pc_index:x}") catch |err| break :finish err) catch |err| break :finish err, &buf) catch |err| break :finish err;
-            #expect(mem.read(u64, &buf, .little) == pc) catch |err| break :finish err;
-            const memory = s.request(a, fmt.alloc_print(a, $"m{pc:x},4") catch |err| break :finish err) catch |err| break :finish err;
-            decode(memory, buf[0..4]) catch |err| break :finish err;
+            s.write_pc(a, pc_index, pc) catch |err| return err;
+            decode(s.request(a, fmt.alloc_print(a, $"p{pc_index:x}") catch |err| return err) catch |err| return err, &buf) catch |err| return err;
+            #expect(mem.read(u64, &buf, .little) == pc) catch |err| return err;
+            const memory = s.request(a, fmt.alloc_print(a, $"m{pc:x},4") catch |err| return err) catch |err| return err;
+            decode(memory, buf[0..4]) catch |err| return err;
         }
-        const end = s.request(a, "c") catch |err| break :finish err;
-        #expect(end.starts_with("W00")) catch |err| break :finish err;
-        break :finish null;
+        const end = s.request(a, "c") catch |err| return err;
+        #expect(end.starts_with("W00")) catch |err| return err;
     };
+    const result = run_checks();
     s.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

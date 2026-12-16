@@ -63,19 +63,17 @@ pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const
     io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
     io.blocking().make_path(artifacts) catch {};
     var argv: List([]const u8) = .{};
-    const outcome: i32 = finish: {
-        argv.append_slice(al, &.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/").! }).!;
-        argv.append_slice(al, extra).!;
-        const rc = run_child(al, null, argv.items, null, capture);
-        if (rc == -1) break :finish rc;
-        for (blk.read_dir(al, artifacts) catch &.{}) |e| {
-            if (e.is_dir) continue;
-            const to = fmt.alloc_print(al, $"{corpus}/{e.name}").!;
-            if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}").!, to)) continue;
-            note(al, capture, fmt.alloc_print(al, $"fuzz: the input that broke 'fuzz \"{name}\"' is saved as {to}; 'basalt test' runs it until it's fixed\n").!);
-        }
-        break :finish rc;
-    };
+    argv.append_slice(al, &.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/").! }).!;
+    argv.append_slice(al, extra).!;
+    const rc = run_child(al, null, argv.items, null, capture);
+    if (rc == -1) { const outcome: i32 = rc; argv.deinit(al); return outcome; };
+    for (blk.read_dir(al, artifacts) catch &.{}) |e| {
+        if (e.is_dir) continue;
+        const to = fmt.alloc_print(al, $"{corpus}/{e.name}").!;
+        if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}").!, to)) continue;
+        note(al, capture, fmt.alloc_print(al, $"fuzz: the input that broke 'fuzz \"{name}\"' is saved as {to}; 'basalt test' runs it until it's fixed\n").!);
+    }
+    const outcome: i32 = rc;
     argv.deinit(al);
     return outcome;
 }
@@ -113,24 +111,23 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
         io.blocking().delete_tree(al, in_dir) catch {};
         io.blocking().delete_tree(al, out) catch {};
     };
-    const outcome: i32 = finish: {
-        for (before) |f| _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!);
-        const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
-        const after = files_in(al, out);
-        if (rc != 0 or after.len == 0) {
-            const why = if (rc == -1) ": can't run it" else if (rc != 0) fmt.alloc_print(al, $" (libFuzzer exited with {rc})").! else " (nothing came out)";
-            note(al, capture, fmt.alloc_print(al, $"error: minimizing the corpus failed{why}; the corpus is unchanged\n").!);
-            break :finish if (rc > 0) rc else 1;
-        }
-        // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
-        var blk = io.blocking();
-        for (before) |f| blk.delete(fmt.alloc_print(al, $"{corpus}/{f}").!) catch {};
-        for (after) |f| _ = copy(al, fmt.alloc_print(al, $"{out}/{f}").!, fmt.alloc_print(al, $"{corpus}/{f}").!);
-        note(al, capture, fmt.alloc_print(al, $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n").!);
-        break :finish 0;
-    };
+    for (before) |f| _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!);
+    const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
+    const after = files_in(al, out);
+    if (rc != 0 or after.len == 0) {
+        const why = if (rc == -1) ": can't run it" else if (rc != 0) fmt.alloc_print(al, $" (libFuzzer exited with {rc})").! else " (nothing came out)";
+        note(al, capture, fmt.alloc_print(al, $"error: minimizing the corpus failed{why}; the corpus is unchanged\n").!);
+        const outcome: i32 = if (rc > 0) rc else 1;
+        release();
+        return outcome;
+    }
+    // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
+    var blk = io.blocking();
+    for (before) |f| blk.delete(fmt.alloc_print(al, $"{corpus}/{f}").!) catch {};
+    for (after) |f| _ = copy(al, fmt.alloc_print(al, $"{out}/{f}").!, fmt.alloc_print(al, $"{corpus}/{f}").!);
+    note(al, capture, fmt.alloc_print(al, $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n").!);
     release();
-    return outcome;
+    return 0;
 }
 
 // 起子进程等它结束（program 给了时起它、argv[0] 只是名字）：capture 给了时收下标准输出和标准错误，不然接着用这个进程的

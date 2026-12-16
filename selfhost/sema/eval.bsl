@@ -57,18 +57,17 @@ pub const Hooks = struct {
 // quiet 时不报（不写 comptime 也在编译期算的：全局常量的初值、数组的长度）
 pub fn run(w: *World, hooks: Hooks, e: *hir.Expr, at: Span, quiet: bool) ?*hir.Expr {
     var arena = mem.Arena.init(w.a);
-    const outcome: ?*hir.Expr = finish: {
-        var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
-        ip.frames.push(ip.a, .{}).!; // 最外面：comptime 表达式自己的隐藏变量放这里
-        const v = ip.eval(e);
-        if (ip.failed) break :finish null;
-        if (ip.flow != .normal) {
-            ip.fail(e.span, "it leaves the expression with 'return', 'break' or 'continue'");
-            break :finish null;
-        }
-        const r = ip.to_hir(v, e.ty, at);
-        break :finish if (ip.failed) null else r;
-    };
+    var ip = Interp{ .w, .a = arena.allocator(), .hooks, .at, .quiet };
+    ip.frames.push(ip.a, .{}).!; // 最外面：comptime 表达式自己的隐藏变量放这里
+    const v = ip.eval(e);
+    if (ip.failed) { arena.deinit(); return null; };
+    if (ip.flow != .normal) {
+        ip.fail(e.span, "it leaves the expression with 'return', 'break' or 'continue'");
+        arena.deinit();
+        return null;
+    }
+    const r = ip.to_hir(v, e.ty, at);
+    const outcome: ?*hir.Expr = if (ip.failed) null else r;
     arena.deinit();
     return outcome;
 }
@@ -696,17 +695,17 @@ const Interp = struct {
         const wa = self.w.a;
         const at = ast.Span{ .begin = span.begin, .end = span.end };
         var seen: List([]const u8) = .{};
-        const outcome: Val = finish: {
+        const run_make_type: Fn() Val = || => {
             switch (m.make) {
                 .struct_ => {
                     var fields: List(types.StructField) = .{};
                     var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
                     for (items, 0..) |f, i| {
-                        if (!self.need(f == .agg, f, span)) break :finish .undef;
-                        const nm = self.made_name(f, "field", &seen, span) orelse break :finish .undef;
+                        if (!self.need(f == .agg, f, span)) return .undef;
+                        const nm = self.made_name(f, "field", &seen, span) orelse return .undef;
                         if (f.agg[1] != .ty) {
                             self.fail(span, fmt.alloc_print(self.a, $"field '{nm}' has no type").!);
-                            break :finish .undef;
+                            return .undef;
                         }
                         const ft = f.agg[1].ty;
                         const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span) else null; // .default
@@ -718,12 +717,12 @@ const Interp = struct {
                         for (fields.items) |f| elems.push(self.a, f.ty).!;
                         const exit_value: Val = .{ .ty = tt.tuple(elems.items) };
                         elems.deinit(self.a);
-                        break :finish exit_value;
+                        return exit_value;
                     }
                     const t = tt.new_struct();
                     made_named(t, m, at, span.unit);
                     t.data.struct_.fields = fields;
-                    break :finish .{ .ty = t };
+                    return .{ .ty = t };
                 },
                 .enum_ => {
                     const t = tt.new_enum();
@@ -732,14 +731,14 @@ const Interp = struct {
                     var lo: i128 = 0;
                     var hi: i128 = 0;
                     for (items) |f| {
-                        if (!self.need(f == .agg, f, span)) break :finish .undef;
-                        const nm = self.made_name(f, "member", &seen, span) orelse break :finish .undef;
-                        if (!self.need(f.agg[1] == .int, f.agg[1], span)) break :finish .undef;
+                        if (!self.need(f == .agg, f, span)) return .undef;
+                        const nm = self.made_name(f, "member", &seen, span) orelse return .undef;
+                        if (!self.need(f.agg[1] == .int, f.agg[1], span)) return .undef;
                         const v = f.agg[1].int as i128;
                         for (et.members.items) |x| {
                             if (x.value == v) {
                                 self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})").!);
-                                break :finish .undef;
+                                return .undef;
                             }
                         }
                         et.members.push(wa, .{ .name = nm, .value = v, .span = at }).!;
@@ -752,7 +751,7 @@ const Interp = struct {
                         et.tag = tt.int_t(bits, sg, false);
                         if (lo >= lo_of(bits, sg) as i128 and hi <= hi_of(bits, sg) as i128) break;
                     }
-                    break :finish .{ .ty = t };
+                    return .{ .ty = t };
                 },
                 .union_ => {
                     const t = tt.new_union();
@@ -768,17 +767,18 @@ const Interp = struct {
                     tag.data.enum_.tag = tt.int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
                     const ut = t.data.union_;
                     for (items, 0..) |f, i| {
-                        if (!self.need(f == .agg, f, span)) break :finish .undef;
-                        const nm = self.made_name(f, "variant", &seen, span) orelse break :finish .undef;
+                        if (!self.need(f == .agg, f, span)) return .undef;
+                        const nm = self.made_name(f, "variant", &seen, span) orelse return .undef;
                         const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
                         ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at }).!;
                         tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at }).!;
                     }
                     ut.tag = tag;
-                    break :finish .{ .ty = t };
+                    return .{ .ty = t };
                 },
             }
         };
+        const outcome = run_make_type();
         seen.deinit(self.a);
         return outcome;
     }
@@ -1250,19 +1250,19 @@ const Interp = struct {
                 var acc = self.copy(v[0].agg[0]);
                 for (v[0].agg[1..]) |y| {
                     if (self.stop()) break;
-                    acc = switch (x.op) {
-                        .reduce_add => self.binop(if (fl) .add else .add_wrap, et, acc, y, s),
-                        .reduce_mul => self.binop(if (fl) .mul else .mul_wrap, et, acc, y, s),
-                        .reduce_and => self.binop(.band, et, acc, y, s),
-                        .reduce_or => self.binop(.bor, et, acc, y, s),
-                        .reduce_xor => self.binop(.bxor, et, acc, y, s),
-                        else => blk: { // min / max：同 #min / #max（浮点的 NaN 让给另一个）
+                    switch (x.op) {
+                        .reduce_add => acc = self.binop(if (fl) .add else .add_wrap, et, acc, y, s),
+                        .reduce_mul => acc = self.binop(if (fl) .mul else .mul_wrap, et, acc, y, s),
+                        .reduce_and => acc = self.binop(.band, et, acc, y, s),
+                        .reduce_or => acc = self.binop(.bor, et, acc, y, s),
+                        .reduce_xor => acc = self.binop(.bxor, et, acc, y, s),
+                        else => { // min / max：同 #min / #max（浮点的 NaN 让给另一个）
                             const two = self.cells(2);
                             two[0] = acc;
                             two[1] = y;
-                            break :blk self.scalar_intrinsic(if (x.op == .reduce_min) .min else .max, two, et, et, s);
+                            acc = self.scalar_intrinsic(if (x.op == .reduce_min) .min else .max, two, et, et, s);
                         },
-                    };
+                    }
                 }
                 return acc;
             },
@@ -1796,32 +1796,30 @@ fn float_fn(op: hir.Intr, v: []Val, k: types.FloatKind) f64 {
     const a = v[0].float;
     const b = if (v.len > 1) v[1].float else 0;
     if (k != .f32) return types.round_float(k, float_fn64(op, v, a, b));
-    {
-        const x = a as f32;
-        const y = b as f32;
-        const r: f32 = switch (op) {
-            .sqrt => #sqrt(x),
-            .floor => #floor(x),
-            .ceil => #ceil(x),
-            .trunc => #trunc(x),
-            .round => #round(x),
-            .fma => #fma(x, y, v[2].float as f32),
-            .sin => #sin(x),
-            .cos => #cos(x),
-            .tan => #tan(x),
-            .asin => #asin(x),
-            .acos => #acos(x),
-            .atan => #atan(x),
-            .exp => #exp(x),
-            .exp2 => #exp2(x),
-            .log => #log(x),
-            .log2 => #log2(x),
-            .log10 => #log10(x),
-            .atan2 => #atan2(x, y),
-            else => #pow(x, y),
-        };
-        return r as f64;
-    }
+    const x = a as f32;
+    const y = b as f32;
+    const r: f32 = switch (op) {
+        .sqrt => #sqrt(x),
+        .floor => #floor(x),
+        .ceil => #ceil(x),
+        .trunc => #trunc(x),
+        .round => #round(x),
+        .fma => #fma(x, y, v[2].float as f32),
+        .sin => #sin(x),
+        .cos => #cos(x),
+        .tan => #tan(x),
+        .asin => #asin(x),
+        .acos => #acos(x),
+        .atan => #atan(x),
+        .exp => #exp(x),
+        .exp2 => #exp2(x),
+        .log => #log(x),
+        .log2 => #log2(x),
+        .log10 => #log10(x),
+        .atan2 => #atan2(x, y),
+        else => #pow(x, y),
+    };
+    return r as f64;
 }
 
 fn float_fn64(op: hir.Intr, v: []Val, a: f64, b: f64) f64 {

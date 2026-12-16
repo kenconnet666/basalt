@@ -322,20 +322,20 @@ fn same(a: *mem.Arena, x: DecimalBig, spec: fmt.Spec, want: []const u8) bool {
 
 test "DecimalBig：留着小数位数、加减乘精确、除法、舍入、比较" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const a = &arena;
         const price = dec(a, "19.99");
         const total = price * 3 - dec(a, "0.97");
-        #expect(same(a, total, .{}, "59.00") and same(a, dec(a, "2.50"), .{}, "2.50") and dec(a, "2.50") == dec(a, "2.5")) catch |err| break :finish err;
-        #expect(same(a, dec(a, "1") / dec(a, "8"), .{}, "0.125") and same(a, dec(a, "6.00") / 3, .{}, "2")) catch |err| break :finish err;
-        #expect(same(a, dec(a, "1") / 3, .{}, "0.3333333333333333333333333333333333")) catch |err| break :finish err; // 34 位有效数字
-        #expect(same(a, (dec(a, "2") / 3).round(2), .{}, "0.67") and same(a, dec(a, "2.5").round(0), .{}, "2") and same(a, dec(a, "-2.5").round(0), .{}, "-2")) catch |err| break :finish err;
-        #expect(same(a, dec(a, "1").div_digits(dec(a, "7"), 5), .{}, "0.14286") and same(a, dec(a, "1.5e3"), .{}, "1500") and same(a, dec(a, "1.5e-3"), .{}, "0.0015")) catch |err| break :finish err;
-        #expect(dec(a, "-0.1") < 0 and dec(a, "100") > dec(a, "99.999") and same(a, total, .{ .precision = 1, .has_precision = true }, "59.0")) catch |err| break :finish err;
-        #expect(DecimalBig.parse(a, "1.2.3") == null and DecimalBig.parse(a, "") == null and same(a, dec(a, "123.4500").strip(), .{}, "123.45")) catch |err| break :finish err;
-        #expect(dec(a, "0.1").to_f64() == 0.1 and same(a, DecimalBig.from_rat(RatBig.parse(a, "1/3").?, 5), .{}, "0.33333")) catch |err| break :finish err;
-        break :finish null;
+        #expect(same(a, total, .{}, "59.00") and same(a, dec(a, "2.50"), .{}, "2.50") and dec(a, "2.50") == dec(a, "2.5")) catch |err| return err;
+        #expect(same(a, dec(a, "1") / dec(a, "8"), .{}, "0.125") and same(a, dec(a, "6.00") / 3, .{}, "2")) catch |err| return err;
+        #expect(same(a, dec(a, "1") / 3, .{}, "0.3333333333333333333333333333333333")) catch |err| return err; // 34 位有效数字
+        #expect(same(a, (dec(a, "2") / 3).round(2), .{}, "0.67") and same(a, dec(a, "2.5").round(0), .{}, "2") and same(a, dec(a, "-2.5").round(0), .{}, "-2")) catch |err| return err;
+        #expect(same(a, dec(a, "1").div_digits(dec(a, "7"), 5), .{}, "0.14286") and same(a, dec(a, "1.5e3"), .{}, "1500") and same(a, dec(a, "1.5e-3"), .{}, "0.0015")) catch |err| return err;
+        #expect(dec(a, "-0.1") < 0 and dec(a, "100") > dec(a, "99.999") and same(a, total, .{ .precision = 1, .has_precision = true }, "59.0")) catch |err| return err;
+        #expect(DecimalBig.parse(a, "1.2.3") == null and DecimalBig.parse(a, "") == null and same(a, dec(a, "123.4500").strip(), .{}, "123.45")) catch |err| return err;
+        #expect(dec(a, "0.1").to_f64() == 0.1 and same(a, DecimalBig.from_rat(RatBig.parse(a, "1/3").?, 5), .{}, "0.33333")) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

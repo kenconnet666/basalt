@@ -19,11 +19,12 @@ fn add(a: u32, b: u32) u32 {
 }
 
 fn nested(fail: bool) Failure!u32 {
-    const outcome: Failure!u32 = finish: {
-        const try = step(1, false) catch |err| break :finish err;
-        const inline = add(try, step(2, fail) catch |err| break :finish err);
-        break :finish inline;
+    const run_nested: Fn() Failure!u32 = || => {
+        const try = step(1, false) catch |err| return err;
+        const inline = add(try, step(2, fail) catch |err| return err);
+        return inline;
     };
+    const outcome = run_nested();
     if (outcome) |_| {} else |_| { trace = trace * 10 + 4; }
     trace = trace * 10 + 3;
     return outcome;

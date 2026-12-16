@@ -978,6 +978,22 @@ static void app_on_key(app_Mods m) {
 
 ## 8. 指针、切片、数组、字符串
 
+先看参数或字段要求的类型。写在类型里的 `*T` 表示指向一个 `T` 的指针，表达式 `&x` 取得变量的地址，`p.*` 访问指针指向的值。
+
+```bsl
+fn reset(n: *u32) void {
+    n.* = 0;
+}
+
+fn example() u32 {
+    var count: u32 = 7;
+    reset(&count);
+    return count; // 0
+}
+```
+
+例如 `io.ListWriter{ .list = &out, .a }`。字段 `list` 要求 `*List(u8)`，变量 `out` 是 `List(u8)`，取地址让写入器更新原列表的长度、容量和数据指针。如果已有 `p: *List(u8)`，直接写 `.list = p`。字段 `a` 要求 `mem.Allocator`，同名变量已经是这个接口值，`.a` 就是 `.a = a`。复制接口值仍使用同一个分配器。取地址不会分配内存，也不会延长变量的寿命。
+
 | basalt | C |
 |---|---|
 | `*T` / `*const T`（非空） | `T *` / `const T *` |
@@ -1418,7 +1434,9 @@ outer_break:;
 
 - 几个序列一起的 `for` 先查一样长（`BS_CHECK_SAME_LEN`，debug 档）；`0..` 放在哪都行、只能有一个；`|*x|` 拿元素的指针（`T *x = &xs.ptr[i];`，切片看它的 `const`，数组要是变量）。
 - 带标签的 `break` / `continue` 是等价的 C 里唯一的 `goto`（同 C 程序员手写的那样）。
-- 块的值 `const v = blk: { …; break :blk x; };` → 一个临时变量加 `goto`。不带标签、走不到末尾的块（每条路都 `return` / `break` / `continue`）也能当值，类型是 `noreturn`：`const n = parse(s) catch { log(s); return 0; };`（同 Zig）。
+- 花括号跟随函数、方法、lambda、测试、条件、循环、`switch` 分支和 `comptime` 等结构。不能单独写 `{ … }`、`名字: { … }`，也不能给 `break` 附带结果。标签只用于循环和 `switch`。类型声明、接口和初始化的花括号照旧。
+- 多条语句共同计算结果时，写成函数或方法并用 `return` 交出结果。回调中的 `return` 只退出当前回调。分支直接给出值时可以用表达式，需要中途结束的分支可以写多条语句，每条路径都要通过 `return`、`break`、`continue` 等退出。
+- 例如调试器把命令循环写成 `run_commands`，读到输入结束返回 0，读写失败返回 1。调用方先保存退出码，再统一释放资源。
 
 字符串 `switch`（必须有 `else`，按写的顺序比，重复的分支是编译错误）和带捕获的 `while`：
 
@@ -2133,7 +2151,7 @@ static void geo_print_fields(geo_Point p) {
 - 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`，以及由这些不调函数算出来的：`for` 里的 `const b = 1 << k`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
 - `#offset_of(T, "字段")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file("路径")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。
 - `comptime { … }` 块和类型函数以外的 `comptime var`（用户 2026-12-09 按建议要做）：块里的代码全在编译期跑，`comptime var` 只在编译期有（循环里算表、拼字段列表用）。
-  块也能当值：`const t = comptime blk: { var s = 0; for (…) s += …; break :blk s; };`（整块在编译期跑，值是常量）。
+  需要编译期的计算结果时，调用带返回值的函数，例如 `const states = comptime all_states();`。
   - `comptime var x: T = …;`（`comptime const` 同理）：不进 IR，读到的地方直接是它当时的值（常量）；类型、`#fields` 的项这些只在编译期有的值也能放。
     改它（`x = …`、`x += …`、`x.f = …`、`x[i] = …`）在检查时就算：只能在编译期跑的代码里改——`for` 的体、条件编译期就知道的 `if`、`comptime { … }`；
     声明它的地方以外套了运行时的循环、分支、`switch`、`catch` / `orelse`、lambda时改它是错（S028：跑几次、走不走运行时才知道）。

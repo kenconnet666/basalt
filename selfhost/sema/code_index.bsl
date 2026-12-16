@@ -380,31 +380,29 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
     const c = b.x.c;
     const ix = c.w.opts.index orelse return;
     const mark = c.w.mark();
-    finish: {
-        var found: ?*Symbol = null;
-        var use = ast.Span{};
-        switch (callee.data) {
-            .ident => |name| {
-                if (b.find_local(name) == null and resolve.bound(b.ctx(), name) == null) {
-                    found = resolve.lookup(c, name, c.at(callee.span));
-                    use = callee.span;
-                }
-            },
-            .field => |f| {
-                if (resolve.module_named(b.ctx(), f.base)) |m| {
-                    found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
-                    use = f.name_span;
-                }
-            },
-            else => {},
-        }
-        var s = found orelse break :finish;
-        if (s.kind == .alias) s = s.target orelse break :finish;
-        if (s.kind != .fn_) break :finish;
-        const d = s.decl orelse break :finish;
-        if (d.data != .fn_decl) break :finish;
-        ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}").!, .function, false, false);
+    var found: ?*Symbol = null;
+    var use = ast.Span{};
+    switch (callee.data) {
+        .ident => |name| {
+            if (b.find_local(name) == null and resolve.bound(b.ctx(), name) == null) {
+                found = resolve.lookup(c, name, c.at(callee.span));
+                use = callee.span;
+            }
+        },
+        .field => |f| {
+            if (resolve.module_named(b.ctx(), f.base)) |m| {
+                found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
+                use = f.name_span;
+            }
+        },
+        else => {},
     }
+    var s = found orelse { c.w.rewind(mark); return; };
+    if (s.kind == .alias) s = s.target orelse { c.w.rewind(mark); return; };
+    if (s.kind != .fn_) { c.w.rewind(mark); return; };
+    const d = s.decl orelse { c.w.rewind(mark); return; };
+    if (d.data != .fn_decl) { c.w.rewind(mark); return; };
+    ix.ref(c.at(use), c.at_unit(s.owner, d.data.fn_decl.name_span), fmt.alloc_print(c.al(), $"fn {d.data.fn_decl.name}").!, .function, false, false);
     c.w.rewind(mark);
 }
 

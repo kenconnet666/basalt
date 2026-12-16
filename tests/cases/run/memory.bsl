@@ -28,16 +28,16 @@ test "放了就没事" {
     p.* = .{ .x = 1, .y = 2 };
     var xs = mem.alloc(a, u32, 2) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
     xs = mem.realloc(a, xs, 100) catch |err| { mem.destroy(a, p); mem.free(a, copy); mem.free(a, buf); return err; };
-    const failed_with: ?anyerror = finish: {
-    #expect(xs.len == 100) catch |err| break :finish err;
-    #expect((mem.alloc(a, u64, 0) catch |err| break :finish err).len == 0) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(xs.len == 100) catch |err| return err;
+        #expect((mem.alloc(a, u64, 0) catch |err| return err).len == 0) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(a, xs);
     mem.destroy(a, p);
     mem.free(a, copy);
     mem.free(a, buf);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "忘了放" {
@@ -53,24 +53,24 @@ test "按字节的" {
 
 test "arena" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
-    const a = arena.allocator();
-    var total: usize = 0;
-    for (0..1000) |i| {
-        const xs = mem.alloc(a, u64, i % 7 + 1) catch |err| break :finish err;
-        xs[0] = i;
-        total += xs.len;
-    }
-    #expect(total == 3997) catch |err| break :finish err;
-    const big = mem.alloc(a, u8, 100_000) catch |err| break :finish err; // 比块大：单独一块
-    big[99_999] = 1;
-    arena.reset();
-    const again = mem.alloc(a, u32, 4) catch |err| break :finish err;
-    again[3] = 9;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        const a = arena.allocator();
+        var total: usize = 0;
+        for (0..1000) |i| {
+            const xs = mem.alloc(a, u64, i % 7 + 1) catch |err| return err;
+            xs[0] = i;
+            total += xs.len;
+        }
+        #expect(total == 3997) catch |err| return err;
+        const big = mem.alloc(a, u8, 100_000) catch |err| return err; // 比块大：单独一块
+        big[99_999] = 1;
+        arena.reset();
+        const again = mem.alloc(a, u32, 4) catch |err| return err;
+        again[3] = 9;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "固定缓冲" {
@@ -90,19 +90,19 @@ test "固定缓冲" {
 
 test "对象池" {
     var pool = mem.Pool(Point).init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
-    var last: *Point = pool.create() catch |err| break :finish err;
-    for (0..200) |i| {
-        last = pool.create() catch |err| break :finish err;
-        last.* = .{ .x = i as i32, .y = 0 };
-    }
-    pool.destroy(last);
-    const again = pool.create() catch |err| break :finish err;
-    #expect(again == last) catch |err| break :finish err; // 放回去的先用
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        var last: *Point = pool.create() catch |err| return err;
+        for (0..200) |i| {
+            last = pool.create() catch |err| return err;
+            last.* = .{ .x = i as i32, .y = 0 };
+        }
+        pool.destroy(last);
+        const again = pool.create() catch |err| return err;
+        #expect(again == last) catch |err| return err; // 放回去的先用
     };
+    const result = run_checks();
     pool.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // 数一数分配了几次，其余交给后备分配器

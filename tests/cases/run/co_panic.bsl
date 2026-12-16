@@ -27,11 +27,7 @@ test "协程里 panic" {
 test "之后的测试照跑，协程也照常用" {
     #expect(!co.in_coroutine()) catch |err| return err;
     var c = co.spawn(.{}, count, .{3 as u32}) catch |err| return err;
-    const failed_with: ?anyerror = finish: {
     while (!c.is_done()) c.resume();
-    #expect((c.result() catch |err| break :finish err) == 3) catch |err| break :finish err;
-        break :finish null;
-    };
+    #expect((c.result() catch |err| { c.deinit(); return err; }) == 3) catch |err| { c.deinit(); return err; };
     c.deinit();
-    if (failed_with) |failure| return failure;
 }

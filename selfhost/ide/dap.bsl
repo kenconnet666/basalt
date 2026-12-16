@@ -258,28 +258,27 @@ const Session = struct {
     fn stack_trace(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
         const saved = d.tid;
-        finish: {
-            d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); break :finish; };
-            const pcs = d.source_stack(t, 128) catch { w.fail(req, "cannot read this thread"); break :finish; };
-            const start = #min(args.start_frame, pcs.len);
-            const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
-            const frames = mem.alloc(t, Frame, count).!;
-            for (frames, start..) |*f, i| {
-                const pc = pcs[i].state.pc;
-                const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
-                f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
-                if (pcs[i].loc) |loc| {
-                    if (loc.func.len > 0) f.name = loc.func;
-                    if (loc.file.len != 0 and loc.line > 0) {
-                        f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
-                        f.line = loc.line;
-                        f.column = 1;
-                    }
+        d.select_thread(args.thread_id) catch { w.fail(req, "no such thread"); d.tid = saved;
+            return; };
+        const pcs = d.source_stack(t, 128) catch { w.fail(req, "cannot read this thread"); d.tid = saved;
+            return; };
+        const start = #min(args.start_frame, pcs.len);
+        const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
+        const frames = mem.alloc(t, Frame, count).!;
+        for (frames, start..) |*f, i| {
+            const pc = pcs[i].state.pc;
+            const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
+            f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
+            if (pcs[i].loc) |loc| {
+                if (loc.func.len > 0) f.name = loc.func;
+                if (loc.file.len != 0 and loc.line > 0) {
+                    f.source = .{ .path = loc.file, .name = io.path.file_name(loc.file) };
+                    f.line = loc.line;
+                    f.column = 1;
                 }
             }
-            w.reply(req, .{ .stack_frames = frames, .total_frames = pcs.len });
         }
-        d.tid = saved;
+        w.reply(req, .{ .stack_frames = frames, .total_frames = pcs.len });
     }
 
     fn inspect(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
@@ -312,24 +311,24 @@ const Session = struct {
             return;
         }
         const previous = d.tid;
-        finish: {
-            if (frame) |f| d.tid = f.tid;
-            const locals = (if (frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch {
-                w.fail(req, "cannot read locals here");
-                break :finish;
+        if (frame) |f| d.tid = f.tid;
+        const locals = (if (frame) |f| d.locals_at(t, f.state, f.physical, f.site) else d.locals(t)) catch {
+            w.fail(req, "cannot read locals here");
+            d.tid = previous;
+            return;
+        };
+        if (req.command == "evaluate") {
+            const v = d.expression(t, locals, args.expression) catch {
+                w.fail(req, "unknown value or invalid expression");
+                d.tid = previous;
+                return;
             };
-            if (req.command == "evaluate") {
-                const v = d.expression(t, locals, args.expression) catch {
-                    w.fail(req, "unknown value or invalid expression");
-                    break :finish;
-                };
-                const indexed = if (v.local) |local| local.ref.count else 0;
-                w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .named_variables = if (v.local) |local| named_count(local) else null, .indexed_variables = if (indexed == 0) null else indexed });
-                break :finish;
-            }
-            self.variables(t, req, named_page(locals, args));
+            const indexed = if (v.local) |local| local.ref.count else 0;
+            w.reply(req, .{ .result = v.text, .type_ = v.type_name, .variables_reference = if (v.local) |local| self.reference(local) else 0, .named_variables = if (v.local) |local| named_count(local) else null, .indexed_variables = if (indexed == 0) null else indexed });
+            d.tid = previous;
+            return;
         }
-        d.tid = previous;
+        self.variables(t, req, named_page(locals, args));
     }
 
     // 切片同时有 ptr / len 和下标。没有指定过滤器时按具名字段在前的顺序分页。
@@ -495,35 +494,37 @@ const Control = struct {
 
     fn submit(self: *Control, session: *Session, req: Request, body: []const u8) bool {
         var g = self.gate.lock();
-        const outcome: bool = finish: {
-            while (self.pending != null) self.ready.wait(&g);
-            const stop = req.command == "disconnect" or req.command == "terminate";
-            if (self.running) {
-                const d = &session.target.?;
-                if (req.command == "threads") {
-                    session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
-                    break :finish true;
-                }
-                const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
-                if (!stop and !adjust and req.command != "pause") {
-                    session.wire.fail(req, "program is running");
-                    break :finish true;
-                }
-                d.interrupt() catch {
-                    session.wire.fail(req, "cannot interrupt the program");
-                    break :finish true;
-                };
-                if (req.command == "pause") {
-                    session.wire.reply(req, .{});
-                    break :finish true;
-                }
-                self.adjust = adjust;
+        while (self.pending != null) self.ready.wait(&g);
+        const stop = req.command == "disconnect" or req.command == "terminate";
+        if (self.running) {
+            const d = &session.target.?;
+            if (req.command == "threads") {
+                session.wire.reply(req, .{ .threads = &.{.{ .id = d.main_tid, .name = "Main" }} });
+                g.deinit();
+                return true;
             }
-            self.closing = stop;
-            self.pending = mem.dupe(mem.c_allocator(), u8, body).!;
-            self.ready.signal();
-            break :finish !stop;
-        };
+            const adjust = req.command == "setBreakpoints" or req.command == "setFunctionBreakpoints";
+            if (!stop and !adjust and req.command != "pause") {
+                session.wire.fail(req, "program is running");
+                g.deinit();
+                return true;
+            }
+            d.interrupt() catch {
+                session.wire.fail(req, "cannot interrupt the program");
+                g.deinit();
+                return true;
+            };
+            if (req.command == "pause") {
+                session.wire.reply(req, .{});
+                g.deinit();
+                return true;
+            }
+            self.adjust = adjust;
+        }
+        self.closing = stop;
+        self.pending = mem.dupe(mem.c_allocator(), u8, body).!;
+        self.ready.signal();
+        const outcome: bool = !stop;
         g.deinit();
         return outcome;
     }
@@ -539,23 +540,21 @@ const Control = struct {
 
     fn serve(self: *Control, session: *Session) void {
         var g = self.gate.lock();
-        finish: {
-            while (true) {
-                while (self.pending == null and !self.closing) self.ready.wait(&g);
-                const body = self.pending orelse break :finish;
-                self.pending = null;
-                self.ready.signal();
-                var scratch = mem.Arena.init(mem.c_allocator());
-                const t = scratch.allocator();
-                const req = json.parse(Request, t, body, .{}).!;
-                const restart = self.adjust;
-                self.adjust = false;
-                session.dispatch(t, req);
-                if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.?, "continue", .{});
-                if (self.closing and self.pending == null) { scratch.deinit(); mem.free(mem.c_allocator(), body); break :finish; };
-                scratch.deinit();
-                mem.free(mem.c_allocator(), body);
-            }
+        while (true) {
+            while (self.pending == null and !self.closing) self.ready.wait(&g);
+            const body = self.pending orelse break;
+            self.pending = null;
+            self.ready.signal();
+            var scratch = mem.Arena.init(mem.c_allocator());
+            const t = scratch.allocator();
+            const req = json.parse(Request, t, body, .{}).!;
+            const restart = self.adjust;
+            self.adjust = false;
+            session.dispatch(t, req);
+            if (restart and session.target != null and !self.closing) session.run_until_stop(t, &session.target.?, "continue", .{});
+            scratch.deinit();
+            mem.free(mem.c_allocator(), body);
+            if (self.closing and self.pending == null) break;
         }
         session.close();
         g.deinit();
@@ -568,16 +567,17 @@ pub fn run(a: mem.Allocator) u8 {
     var session = Session{ .a = arena.allocator(), .control = &control };
     var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch { arena.deinit(); return 1; };
     var input = framing.Reader{ .r = io.stdin() };
-    const outcome: u8 = finish: {
+    const run_run: Fn() u8 = || => {
         while (true) {
             var scratch = mem.Arena.init(a);
-            const body = (input.next(a, .content_length) catch { scratch.deinit(); break :finish 1; }) orelse { scratch.deinit(); break; };
-            const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); break :finish 1; };
+            const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; }) orelse { scratch.deinit(); break; };
+            const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); return 1; };
             if (req.type_ == "request" and !control.submit(&session, req, body)) { scratch.deinit(); break; };
             scratch.deinit();
         }
-        break :finish 0;
+        return 0;
     };
+    const outcome = run_run();
     input.deinit(a);
     control.shutdown(&session);
     owner.join();

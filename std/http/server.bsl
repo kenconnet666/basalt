@@ -228,16 +228,14 @@ import std.core.testing;
 // 输出里的 Date 头换成 "Date: -"（时间每次不一样）
 fn normalize(a: mem.Allocator, s: []const u8) anyerror![]u8 {
     var out: List(u8) = .{};
-    const outcome: anyerror![]u8 = finish_value: {
-        var rest = s;
-        while (rest.index_of("Date: ")) |i| {
-            out.append_slice(a, rest[0 .. i + 6]) catch |err| break :finish_value err;
-            out.append_slice(a, "-") catch |err| break :finish_value err;
-            rest = rest[i + 6 + 29 ..];
-        }
-        out.append_slice(a, rest) catch |err| break :finish_value err;
-        break :finish_value out.to_owned_slice(a);
-    };
+    var rest = s;
+    while (rest.index_of("Date: ")) |i| {
+        out.append_slice(a, rest[0 .. i + 6]) catch |err| { out.deinit(a); return err; };
+        out.append_slice(a, "-") catch |err| { out.deinit(a); return err; };
+        rest = rest[i + 6 + 29 ..];
+    }
+    out.append_slice(a, rest) catch |err| { out.deinit(a); return err; };
+    const outcome: anyerror![]u8 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -248,29 +246,30 @@ fn serve(a: mem.Allocator, input: []const u8) anyerror![]u8 {
     var out: List(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var srv = Server.init(a, src.reader(), w.writer(), .{}) catch |err| { out.deinit(a); return err; };
-    const outcome: anyerror![]u8 = finish_value: {
-        while (srv.next() catch |err| break :finish_value err) |req| {
+    const run_serve: Fn() anyerror![]u8 = || => {
+        while (srv.next() catch |err| return err) |req| {
             if (req.head.target == "/stream") {
-                const bw = req.respond_stream(200, &.{}) catch |err| break :finish_value err;
-                bw.write("part1,") catch |err| break :finish_value err;
-                bw.write("part2") catch |err| break :finish_value err;
-                bw.finish() catch |err| break :finish_value err;
+                const bw = req.respond_stream(200, &.{}) catch |err| return err;
+                bw.write("part1,") catch |err| return err;
+                bw.write("part2") catch |err| return err;
+                bw.finish() catch |err| return err;
                 continue;
             }
             if (req.head.target == "/ignore") {
-                req.respond(204, &.{}, "") catch |err| break :finish_value err;
+                req.respond(204, &.{}, "") catch |err| return err;
                 continue;
             }
-            const data = req.read_all(a, 1 << 20) catch |err| break :finish_value err;
+            const data = req.read_all(a, 1 << 20) catch |err| return err;
             var reply: List(u8) = .{};
             var rw = io.ListWriter{ .list = &reply, .a };
-            rw.writer().print($"{req.head.method_text} {req.head.target} {data}") catch |err| { reply.deinit(a); mem.free(a, data); break :finish_value err; };
-            req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items) catch |err| { reply.deinit(a); mem.free(a, data); break :finish_value err; };
+            rw.writer().print($"{req.head.method_text} {req.head.target} {data}") catch |err| { reply.deinit(a); mem.free(a, data); return err; };
+            req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items) catch |err| { reply.deinit(a); mem.free(a, data); return err; };
             reply.deinit(a);
             mem.free(a, data);
         }
-        break :finish_value normalize(a, out.items);
+        return normalize(a, out.items);
     };
+    const outcome = run_serve();
     srv.deinit();
     out.deinit(a);
     return outcome;

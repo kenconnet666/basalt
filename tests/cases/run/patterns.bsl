@@ -1,4 +1,4 @@
-// switch 的守卫和解构、字符串 switch、元组上 switch（逐个元素匹配、按位置捕获载荷）、块的值（syntax.md 第 7、11 节）
+// switch 的守卫和解构、字符串 switch、元组上 switch（逐个元素匹配、按位置捕获载荷）、条件取值（syntax.md 第 7、11 节）
 // #output: square small big rect none
 // #output: inner 3 4 z 9
 // #output: run run build ?
@@ -100,15 +100,10 @@ pub fn main() void {
         else => sw,
     };
     io.println($"sum {sum} swapped {swapped.x} {swapped.y}");
-    const total = blk: {
-        var t: i32 = 0;
-        for (pts) |pt| t += pt.x * 2;
-        break :blk t + 12;
-    };
-    const neg: i32 = sign: {
-        if (total < 0) break :sign 1;
-        break :sign -1;
-    };
+    var t: i32 = 0;
+    for (pts) |pt| t += pt.x * 2;
+    const total = t + 12;
+    const neg: i32 = if (total < 0) 1 else -1;
     io.println($"block {total} neg {neg}");
     io.println($"guard {guard_order(1)} {guard_order(3)} {guard_order(7)}");
     io.println($"tuple {pair(.r, .r)} {pair(.r, .b)} {pair(.g, .r)} {first_num(Opt{ .num = 5 }, .none)} {first_num(.none, .none)} {first_num(.none, Opt{ .num = 1 })} {grid(2, 3)}");

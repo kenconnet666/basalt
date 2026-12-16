@@ -18,30 +18,26 @@ import std.thread;
 
 fn serve_one(fs: io.Io, l: io.TcpListener) void {
     const c = l.accept(fs) catch return;
-    finish: {
-        var buf: [64]u8 = undefined;
-        while (true) {
-            const n = c.read(fs, &buf) catch break :finish;
-            if (n == 0) break :finish; // 对方关了
-            c.write_all(fs, buf[0..n]) catch break :finish;
-        }
+    var buf: [64]u8 = undefined;
+    while (true) {
+        const n = c.read(fs, &buf) catch { c.close(fs); return; };
+        if (n == 0) { c.close(fs); return; }; // 对方关了
+        c.write_all(fs, buf[0..n]) catch { c.close(fs); return; };
     }
     c.close(fs);
 }
 
 fn client(fs: io.Io, port: u16, msg: []const u8, total: *u32) void {
     const c = io.TcpStream.connect(fs, io.Address.localhost(port)) catch return;
-    finish: {
-        c.write_all(fs, msg) catch break :finish;
-        var got: usize = 0;
-        var buf: [64]u8 = undefined;
-        while (got < msg.len) {
-            const n = c.read(fs, buf[got..]) catch break :finish;
-            if (n == 0) break;
-            got += n;
-        }
-        if (buf[0..got] == msg) total.* += got as u32;
+    c.write_all(fs, msg) catch { c.close(fs); return; };
+    var got: usize = 0;
+    var buf: [64]u8 = undefined;
+    while (got < msg.len) {
+        const n = c.read(fs, buf[got..]) catch { c.close(fs); return; };
+        if (n == 0) break;
+        got += n;
     }
+    if (buf[0..got] == msg) total.* += got as u32;
     c.close(fs);
 }
 
@@ -49,14 +45,12 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
     const port = l.port() catch |err| { l.close(fs); return err; };
     var total: u32 = 0;
-    {
-        var g = io.Group.init(fs, a);
-        for (0..3) |_| (g.spawn(serve_one, .{ fs, l }) catch |err| { l.close(fs); return err; });
-        g.spawn(client, .{ fs, port, "hello!", &total }) catch |err| { l.close(fs); return err; };
-        g.spawn(client, .{ fs, port, "basalt", &total }) catch |err| { l.close(fs); return err; };
-        g.spawn(client, .{ fs, port, "echo..", &total }) catch |err| { l.close(fs); return err; };
-        g.wait();
-    }
+    var tcp_group = io.Group.init(fs, a);
+    for (0..3) |_| (tcp_group.spawn(serve_one, .{ fs, l }) catch |err| { l.close(fs); return err; });
+    tcp_group.spawn(client, .{ fs, port, "hello!", &total }) catch |err| { l.close(fs); return err; };
+    tcp_group.spawn(client, .{ fs, port, "basalt", &total }) catch |err| { l.close(fs); return err; };
+    tcp_group.spawn(client, .{ fs, port, "echo..", &total }) catch |err| { l.close(fs); return err; };
+    tcp_group.wait();
     // 没人听的端口（刚才的监听关了以后再连）
     const l2 = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| { l.close(fs); return err; };
     const dead = l2.port() catch |err| { l.close(fs); return err; };
@@ -92,75 +86,69 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     // UDP：a 发 ping 给 b，b 照发来的地址回 pong；缓冲小了只收前面那截
     const ua = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| { mem.free(a, addrs); l.close(fs); return err; };
     const ub = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| { ua.close(fs); mem.free(a, addrs); l.close(fs); return err; };
-    const failed_with: ?anyerror = finish: {
-        const pa = ua.port() catch |err| break :finish err;
-        const pb = ub.port() catch |err| break :finish err;
-        _ = ua.send_to(fs, "ping", io.Address.localhost(pb)) catch |err| break :finish err;
+    const run_exercise: Fn() anyerror!void = || => {
+        const pa = ua.port() catch |err| return err;
+        const pb = ub.port() catch |err| return err;
+        _ = ua.send_to(fs, "ping", io.Address.localhost(pb)) catch |err| return err;
         var ubuf: [64]u8 = undefined;
-        const d1 = ub.recv_from(fs, &ubuf) catch |err| break :finish err;
+        const d1 = ub.recv_from(fs, &ubuf) catch |err| return err;
         const ping_ok = ubuf[0..d1.len] == "ping" and d1.from.port == pa;
-        _ = ub.send_to(fs, "pong", d1.from) catch |err| break :finish err;
-        const d2 = ua.recv_from(fs, &ubuf) catch |err| break :finish err;
+        _ = ub.send_to(fs, "pong", d1.from) catch |err| return err;
+        const d2 = ua.recv_from(fs, &ubuf) catch |err| return err;
         const pong_ok = ubuf[0..d2.len] == "pong" and d2.from.port == pb;
-        _ = ua.send_to(fs, "0123456789", io.Address.localhost(pb)) catch |err| break :finish err;
+        _ = ua.send_to(fs, "0123456789", io.Address.localhost(pb)) catch |err| return err;
         var small: [4]u8 = undefined;
-        const d3 = ub.recv_from(fs, &small) catch |err| break :finish err;
+        const d3 = ub.recv_from(fs, &small) catch |err| return err;
         io.print($"{name}: udp ping from {if (ping_ok) "a" else "?"} | pong from {if (pong_ok) "b" else "?"} | truncated {d3.len}\n");
 
         // 本地套接字（AF_UNIX）：按路径监听、连上、回显；关掉时套接字文件删掉
         var pbuf: [64]u8 = undefined;
-        const sock_path = fmt.buf_print(&pbuf, $"basalt-out/net_{name}.sock") catch |err| break :finish err;
+        const sock_path = fmt.buf_print(&pbuf, $"basalt-out/net_{name}.sock") catch |err| return err;
         fs.make_dir("basalt-out") catch {};
         fs.delete(sock_path) catch {};
-        const ll = io.LocalListener.listen(fs, sock_path) catch |err| break :finish err;
+        const ll = io.LocalListener.listen(fs, sock_path) catch |err| return err;
         var echoed: u32 = 0;
-        {
-            var g = io.Group.init(fs, a);
-            g.spawn(serve_local, .{ fs, ll }) catch |err| break :finish err;
-            g.spawn(local_client, .{ fs, sock_path, &echoed }) catch |err| break :finish err;
-            g.wait();
-        }
+        var local_group = io.Group.init(fs, a);
+        local_group.spawn(serve_local, .{ fs, ll }) catch |err| return err;
+        local_group.spawn(local_client, .{ fs, sock_path, &echoed }) catch |err| return err;
+        local_group.wait();
         ll.close(fs);
         var gone = false;
         if (fs.stat(sock_path)) |_| {} else |_| {
             gone = true;
         }
         io.print($"{name}: local echoed {echoed} bytes | socket file gone {gone}\n");
-        break :finish null;
     };
+    const result = run_exercise();
     ub.close(fs);
     ua.close(fs);
     mem.free(a, addrs);
     l.close(fs);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 fn serve_local(fs: io.Io, l: io.LocalListener) void {
     const c = l.accept(fs) catch return;
-    finish: {
-        var buf: [64]u8 = undefined;
-        while (true) {
-            const n = c.read(fs, &buf) catch break :finish;
-            if (n == 0) break :finish;
-            c.write_all(fs, buf[0..n]) catch break :finish;
-        }
+    var buf: [64]u8 = undefined;
+    while (true) {
+        const n = c.read(fs, &buf) catch { c.close(fs); return; };
+        if (n == 0) { c.close(fs); return; };
+        c.write_all(fs, buf[0..n]) catch { c.close(fs); return; };
     }
     c.close(fs);
 }
 
 fn local_client(fs: io.Io, path: []const u8, total: *u32) void {
     const c = io.LocalStream.connect(fs, path) catch return;
-    finish: {
-        c.write_all(fs, "local!") catch break :finish;
-        var buf: [64]u8 = undefined;
-        var got: usize = 0;
-        while (got < 6) {
-            const n = c.read(fs, buf[got..]) catch break :finish;
-            if (n == 0) break;
-            got += n;
-        }
-        if (buf[0..got] == "local!") total.* = got as u32;
+    c.write_all(fs, "local!") catch { c.close(fs); return; };
+    var buf: [64]u8 = undefined;
+    var got: usize = 0;
+    while (got < 6) {
+        const n = c.read(fs, buf[got..]) catch { c.close(fs); return; };
+        if (n == 0) break;
+        got += n;
     }
+    if (buf[0..got] == "local!") total.* = got as u32;
     c.close(fs);
 }
 

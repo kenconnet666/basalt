@@ -134,10 +134,8 @@ pub const Store = struct {
         }
         const c = mem.create(a, Cell(T)) catch |err| return err;
         c.* = .{ .value = init };
-        const outcome: mem.Error!*Cell(T) = finish: {
-            self.slots.put(a, k, .{ .p = c, .free = Cell(T).destroy, .type_name = tn, .frame = self.frame }) catch |err| break :finish err;
-            break :finish c;
-        };
+        self.slots.put(a, k, .{ .p = c, .free = Cell(T).destroy, .type_name = tn, .frame = self.frame }) catch |err| { mem.destroy(a, c); return err; };
+        const outcome: mem.Error!*Cell(T) = c;
         if (outcome) |_| {} else |_| { mem.destroy(a, c); }
         return outcome;
     }
@@ -154,11 +152,9 @@ fn checkbox(ui: *Store, a: mem.Allocator, click: bool) anyerror!bool {
 // 循环里的一行：压着 i，里面的 state 是同一个调用处
 fn row(ui: *Store, a: mem.Allocator, i: usize) anyerror!u32 {
     ui.push_id(a, i) catch |err| return err;
-    const outcome: anyerror!u32 = finish: {
-        const n = ui.state(a, u32, 10) catch |err| break :finish err;
-        n.* += i as u32;
-        break :finish n.*;
-    };
+    const n = ui.state(a, u32, 10) catch |err| { ui.pop_id(); return err; };
+    n.* += i as u32;
+    const outcome: anyerror!u32 = n.*;
     ui.pop_id();
     return outcome;
 }
@@ -166,22 +162,22 @@ fn row(ui: *Store, a: mem.Allocator, i: usize) anyerror!u32 {
 test "ui_state：状态按调用处跨帧留着，循环里压 id 分开，没画的放掉" {
     const a = testing.allocator();
     var ui = Store{};
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         ui.begin();
-        #expect(checkbox(&ui, a, true) catch |err| break :finish err) catch |err| break :finish err; // checkbox 里那一行是键：同一个调用处
-        for (0..3) |i| _ = row(&ui, a, i) catch |err| break :finish err; // 10、11、12
+        #expect(checkbox(&ui, a, true) catch |err| return err) catch |err| return err; // checkbox 里那一行是键：同一个调用处
+        for (0..3) |i| _ = row(&ui, a, i) catch |err| return err; // 10、11、12
         ui.end(a);
-        #expect(ui.len() == 4) catch |err| break :finish err;
+        #expect(ui.len() == 4) catch |err| return err;
         ui.begin();
-        #expect(!(checkbox(&ui, a, true) catch |err| break :finish err)) catch |err| break :finish err; // 上一帧是 true，点一下变 false
+        #expect(!(checkbox(&ui, a, true) catch |err| return err)) catch |err| return err; // 上一帧是 true，点一下变 false
         var sum: u32 = 0;
-        for (0..2) |i| sum += (row(&ui, a, i) catch |err| break :finish err); // 只画了前两个（10、12）：第三个在 end 时放掉
+        for (0..2) |i| sum += (row(&ui, a, i) catch |err| return err); // 只画了前两个（10、12）：第三个在 end 时放掉
         ui.end(a);
-        #expect(sum == 22 and ui.len() == 3) catch |err| break :finish err;
-        break :finish null;
+        #expect(sum == 22 and ui.len() == 3) catch |err| return err;
     };
+    const result = run_checks();
     ui.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 var measured: u32 = 0;
@@ -194,20 +190,16 @@ fn measure(text: []const u8, width: u32) u32 {
 test "ui_state：memo 依赖不变不重算，变了重算；id 的块写法" {
     const a = testing.allocator();
     var ui = Store{};
-    const failed_with: ?anyerror = finish: {
-        var width: u32 = 2;
-        for (0..3) |frame| {
-            if (frame == 2) width = 3;
-            ui.begin();
-            ui.id(a, "row", || => {
-                const v = ui.memo(a, .{ "abc", width }, || => measure("abc", width)) catch 0;
-                #expect(v == 3 * width) catch {};
-            }) catch |err| break :finish err;
-            ui.end(a);
-        }
-        #expect(measured == 2) catch |err| break :finish err;
-        break :finish null;
-    };
+    var width: u32 = 2;
+    for (0..3) |frame| {
+        if (frame == 2) width = 3;
+        ui.begin();
+        ui.id(a, "row", || => {
+            const v = ui.memo(a, .{ "abc", width }, || => measure("abc", width)) catch 0;
+            #expect(v == 3 * width) catch {};
+        }) catch |err| { ui.deinit(a); return err; };
+        ui.end(a);
+    }
+    #expect(measured == 2) catch |err| { ui.deinit(a); return err; };
     ui.deinit(a);
-    if (failed_with) |failure| return failure;
 }

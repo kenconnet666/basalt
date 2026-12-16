@@ -226,7 +226,7 @@ fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
         }
     }
     var path: List(u8) = .{};
-    const outcome: []const u8 = finish: {
+    const run_escape_key: Fn() []const u8 = || => {
         var i = parts.items.len;
         while (i > 0) {
             i -= 1;
@@ -234,15 +234,16 @@ fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
         }
         const p = path.items;
         switch (t.data) {
-            .global => |g| break :finish fmt.alloc_print(b.al(), $"g:{g.symbol}{p}").!,
+            .global => |g| return fmt.alloc_print(b.al(), $"g:{g.symbol}{p}").!,
             .local => |l| {
                 const via = p.starts_with("*") or p.starts_with("[]");
-                if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) break :finish fmt.alloc_print(b.al(), $"p:{l.param_index}{p}").!;
-                break :finish "";
+                if (l.is_param and via and (l.ty.data == .pointer or l.ty.data == .slice)) return fmt.alloc_print(b.al(), $"p:{l.param_index}{p}").!;
+                return "";
             },
-            else => break :finish "",
+            else => return "",
         }
     };
+    const outcome = run_escape_key();
     path.deinit(b.al());
     parts.deinit(b.al());
     return outcome;

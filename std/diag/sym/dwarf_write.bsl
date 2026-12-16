@@ -442,9 +442,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     const ab = abbrev.to_owned_slice(a) catch { line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
     const di = info.to_owned_slice(a) catch { mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
     const dl = line.to_owned_slice(a) catch { mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-    const outcome: Error!Sections = finish: {
-        break :finish .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) catch break :finish error.out_of_memory };
-    };
+    const outcome: Error!Sections = .{ .abbrev = ab, .info = di, .line = dl, .loclists = lists.to_owned_slice(a) catch { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; } };
     if (outcome) |_| {} else |_| { mem.free(a, dl); mem.free(a, di); mem.free(a, ab); line.deinit(a); lists.deinit(a); }
     tb.deinit(a);
     type_at.deinit(a);
@@ -604,48 +602,49 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
     const bodies = all[0..if (s.loclists.len == 0) 4 else 5];
     const name_at = [_]u32{ 1, 15, 27, 39, 49 };
     var out: List(u8) = .{};
-    const outcome: Error![]u8 = finish: {
+    const run_to_elf: Fn() Error![]u8 = || => {
         // ELF 头（64 字节）
-        for ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) |x| (b(&out, a, x) catch |err| break :finish err);
-        u64le(&out, a, 0) catch |err| break :finish err;
-        u16le(&out, a, 1) catch |err| break :finish err; // ET_REL
-        u16le(&out, a, 62) catch |err| break :finish err; // EM_X86_64
-        u32le(&out, a, 1) catch |err| break :finish err;
-        u64le(&out, a, 0) catch |err| break :finish err; // 入口
-        u64le(&out, a, 0) catch |err| break :finish err; // 程序头表
+        for ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) |x| (b(&out, a, x) catch |err| return err);
+        u64le(&out, a, 0) catch |err| return err;
+        u16le(&out, a, 1) catch |err| return err; // ET_REL
+        u16le(&out, a, 62) catch |err| return err; // EM_X86_64
+        u32le(&out, a, 1) catch |err| return err;
+        u64le(&out, a, 0) catch |err| return err; // 入口
+        u64le(&out, a, 0) catch |err| return err; // 程序头表
         const shoff_at = out.items.len;
-        u64le(&out, a, 0) catch |err| break :finish err; // 节表的偏移（回填）
-        u32le(&out, a, 0) catch |err| break :finish err;
-        u16le(&out, a, 64) catch |err| break :finish err;
-        u16le(&out, a, 0) catch |err| break :finish err;
-        u16le(&out, a, 0) catch |err| break :finish err;
-        u16le(&out, a, 64) catch |err| break :finish err;
-        u16le(&out, a, (bodies.len + 1) as u16) catch |err| break :finish err;
-        u16le(&out, a, 4) catch |err| break :finish err; // 节名表是第 4 节
+        u64le(&out, a, 0) catch |err| return err; // 节表的偏移（回填）
+        u32le(&out, a, 0) catch |err| return err;
+        u16le(&out, a, 64) catch |err| return err;
+        u16le(&out, a, 0) catch |err| return err;
+        u16le(&out, a, 0) catch |err| return err;
+        u16le(&out, a, 64) catch |err| return err;
+        u16le(&out, a, (bodies.len + 1) as u16) catch |err| return err;
+        u16le(&out, a, 4) catch |err| return err; // 节名表是第 4 节
         var offs: [5]u64 = undefined;
         for (bodies, 0..) |body, i| {
             offs[i] = out.items.len as u64;
-            out.append_slice(a, body) catch break :finish error.out_of_memory;
+            out.append_slice(a, body) catch return error.out_of_memory;
         }
-        while (out.items.len % 8 != 0) (b(&out, a, 0) catch |err| break :finish err);
+        while (out.items.len % 8 != 0) (b(&out, a, 0) catch |err| return err);
         const sh = out.items.len;
         out.items[shoff_at] = 0; // 回填节表偏移（文件不大：低 4 字节够）
         patch32(out.items, shoff_at, sh as u32);
-        for (0..64) |_| (b(&out, a, 0) catch |err| break :finish err); // 第 0 节：空
+        for (0..64) |_| (b(&out, a, 0) catch |err| return err); // 第 0 节：空
         for (bodies, 0..) |body, i| {
-            u32le(&out, a, name_at[i]) catch |err| break :finish err;
-            u32le(&out, a, if (i == 3) 3 else 1) catch |err| break :finish err; // SHT_STRTAB / SHT_PROGBITS
-            u64le(&out, a, 0) catch |err| break :finish err; // 标志（调试段不加载）
-            u64le(&out, a, 0) catch |err| break :finish err;
-            u64le(&out, a, offs[i]) catch |err| break :finish err;
-            u64le(&out, a, body.len as u64) catch |err| break :finish err;
-            u32le(&out, a, 0) catch |err| break :finish err;
-            u32le(&out, a, 0) catch |err| break :finish err;
-            u64le(&out, a, 1) catch |err| break :finish err;
-            u64le(&out, a, 0) catch |err| break :finish err;
+            u32le(&out, a, name_at[i]) catch |err| return err;
+            u32le(&out, a, if (i == 3) 3 else 1) catch |err| return err; // SHT_STRTAB / SHT_PROGBITS
+            u64le(&out, a, 0) catch |err| return err; // 标志（调试段不加载）
+            u64le(&out, a, 0) catch |err| return err;
+            u64le(&out, a, offs[i]) catch |err| return err;
+            u64le(&out, a, body.len as u64) catch |err| return err;
+            u32le(&out, a, 0) catch |err| return err;
+            u32le(&out, a, 0) catch |err| return err;
+            u64le(&out, a, 1) catch |err| return err;
+            u64le(&out, a, 0) catch |err| return err;
         }
-        break :finish out.to_owned_slice(a) catch break :finish error.out_of_memory;
+        return out.to_owned_slice(a) catch return error.out_of_memory;
     };
+    const outcome = run_to_elf();
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -696,36 +695,32 @@ fn sample() Unit {
 
 fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) anyerror!void {
     var frames: List(Frame) = .{};
-    const failed_with: ?anyerror = finish: {
-        #expect(d.lookup(a, addr, &frames) catch |err| break :finish err) catch |err| break :finish err;
-        #expect(frames.items.len == 1) catch |err| break :finish err;
-        #expect(frames.items[0].func == func) catch |err| break :finish err;
-        #expect(frames.items[0].file == file) catch |err| break :finish err;
-        #expect(frames.items[0].line == line) catch |err| break :finish err;
-        break :finish null;
+    const run_expect_frame: Fn() anyerror!void = || => {
+        #expect(d.lookup(a, addr, &frames) catch |err| return err) catch |err| return err;
+        #expect(frames.items.len == 1) catch |err| return err;
+        #expect(frames.items[0].func == func) catch |err| return err;
+        #expect(frames.items[0].file == file) catch |err| return err;
+        #expect(frames.items[0].line == line) catch |err| return err;
     };
+    const result = run_expect_frame();
     frames.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "DWARF 写出：拒绝悬空类型引用和带偏移的联合成员" {
     var arena = mem.Arena.init(testing.allocator());
-    const failed_with: ?anyerror = finish: {
-        const a = arena.allocator();
-        var members = [_]Member{.{ .name = "value", .type_index = 0, .offset = 1 }};
-        const types = [_]Type{
-            .{ .name = "u32", .size = 4 },
-            .{ .kind = .overlay, .name = "Payload", .size = 4, .members = &members },
-        };
-        const u = Unit{ .name = "types.bsl", .types = &types };
-        #expect_error(error.invalid_type, encode(a, &u)) catch |err| break :finish err;
-        members[0].offset = 0;
-        members[0].type_index = 2;
-        #expect_error(error.invalid_type, encode(a, &u)) catch |err| break :finish err;
-        break :finish null;
+    const a = arena.allocator();
+    var members = [_]Member{.{ .name = "value", .type_index = 0, .offset = 1 }};
+    const types = [_]Type{
+        .{ .name = "u32", .size = 4 },
+        .{ .kind = .overlay, .name = "Payload", .size = 4, .members = &members },
     };
+    const u = Unit{ .name = "types.bsl", .types = &types };
+    #expect_error(error.invalid_type, encode(a, &u)) catch |err| { arena.deinit(); return err; };
+    members[0].offset = 0;
+    members[0].type_index = 2;
+    #expect_error(error.invalid_type, encode(a, &u)) catch |err| { arena.deinit(); return err; };
     arena.deinit();
-    if (failed_with) |failure| return failure;
 }
 
 test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
@@ -736,15 +731,15 @@ test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
     const unit = Unit{ .name = "answer.bsl", .funcs = &funcs, .types = &types };
     const sections = encode(a, &unit) catch |err| { arena.deinit(); return err; };
     var reader = Dwarf.open(a, .{ .info = sections.info, .abbrev = sections.abbrev, .line = sections.line }) catch |err| { arena.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect((reader.find_function("answer") catch |err| break :finish err).? == 0x1000) catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect((reader.find_function("answer") catch |err| return err).? == 0x1000) catch |err| return err;
         funcs[0].result_type = 1;
-        #expect_error(error.invalid_type, encode(a, &unit)) catch |err| break :finish err;
-        break :finish null;
+        #expect_error(error.invalid_type, encode(a, &unit)) catch |err| return err;
     };
+    const result = run_checks();
     reader.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "DWARF 写出：第二个函数的变量只在存活区间可见" {
@@ -758,19 +753,19 @@ test "DWARF 写出：第二个函数的变量只在存活区间可见" {
     const unit = Unit{ .name = "vars.bsl", .funcs = &funcs, .types = &sample_types };
     const s = encode(a, &unit) catch |err| { arena.deinit(); return err; };
     var d = Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists }) catch |err| { arena.deinit(); return err; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         for ([_]u64{ 8, 9, 19, 20 }) |off| {
-            const found = d.locals_at(a, 0x1100 + off) catch |err| break :finish err;
-            #expect(found.len == (if (off >= 9 and off < 20) 1 else 0)) catch |err| break :finish err;
-            if (found.len != 0) (#expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v") catch |err| break :finish err);
+            const found = d.locals_at(a, 0x1100 + off) catch |err| return err;
+            #expect(found.len == (if (off >= 9 and off < 20) 1 else 0)) catch |err| return err;
+            if (found.len != 0) (#expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v") catch |err| return err);
         }
         vars[0].live = .{ .begin = 10, .end = 33 };
-        #expect_error(error.invalid_range, encode(a, &unit)) catch |err| break :finish err;
-        break :finish null;
+        #expect_error(error.invalid_range, encode(a, &unit)) catch |err| return err;
     };
+    const result = run_checks();
     d.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、文件、行都对" {
@@ -803,13 +798,13 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     expect_frame(a, &d, 0x1040, "app.util.helper", "/proj/util.bsl", 3) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
     expect_frame(a, &d, 0x106f, "app.util.helper", "/proj/util.bsl", 300) catch |err| { d.deinit(); fixups.deinit(a); arena.deinit(); return err; };
     var frames: List(Frame) = .{};
-    const failed_with: ?anyerror = finish: {
-        #expect(!(d.lookup(a, 0x2000, &frames) catch |err| break :finish err)) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(!(d.lookup(a, 0x2000, &frames) catch |err| return err)) catch |err| return err;
     };
+    const result = run_checks();
     frames.deinit(a);
     d.deinit();
     fixups.deinit(a);
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

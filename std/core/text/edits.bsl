@@ -123,28 +123,28 @@ test "改动：替换、插入、删除一次应用，位置都按原文" {
     e.insert(a, 0, "// 第二行\n") catch |err| { e.deinit(a); return err; }; // 同一处：按插的先后
     e.remove(a, 9, 10) catch |err| { e.deinit(a); return err; }; // 第一行的分号
     const out = e.apply(a) catch |err| { e.deinit(a); return err; };
-    const failed_with: ?anyerror = finish: {
-        #expect(out == "// 生成的\n// 第二行\nconst x = 1\nconst y = 2;\n") catch |err| break :finish err;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect(out == "// 生成的\n// 第二行\nconst x = 1\nconst y = 2;\n") catch |err| return err;
         // 原文的 y（第 15 个字节）：前面插了两行、两个 var 变成 const（各 +2）、删了一个分号（-1）
-        #expect(e.new_pos(15) == 15 + "// 生成的\n// 第二行\n".len + 2 + 2 - 1) catch |err| break :finish err;
-        #expect(e.new_pos(1) == "// 生成的\n// 第二行\n".len + "const".len) catch |err| break :finish err; // 被替换的范围里：算到替换后的后面
-        break :finish null;
+        #expect(e.new_pos(15) == 15 + "// 生成的\n// 第二行\n".len + 2 + 2 - 1) catch |err| return err;
+        #expect(e.new_pos(1) == "// 生成的\n// 第二行\n".len + "const".len) catch |err| return err; // 被替换的范围里：算到替换后的后面
     };
+    const result = run_checks();
     mem.free(a, out);
     e.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "改动：重叠的报错，越界的报错" {
     const a = testing.allocator();
     var e = Edits.init("abcdef");
-    const failed_with: ?anyerror = finish: {
-        e.replace(a, 1, 4, "x") catch |err| break :finish err;
-        e.insert(a, 2, "y") catch |err| break :finish err; // 落在 [1, 4) 中间
-        #expect_error(error.overlap, e.apply(a)) catch |err| break :finish err;
-        #expect_error(error.out_of_range, e.replace(a, 5, 9, "")) catch |err| break :finish err;
-        break :finish null;
+    const run_checks: Fn() anyerror!void = || => {
+        e.replace(a, 1, 4, "x") catch |err| return err;
+        e.insert(a, 2, "y") catch |err| return err; // 落在 [1, 4) 中间
+        #expect_error(error.overlap, e.apply(a)) catch |err| return err;
+        #expect_error(error.out_of_range, e.replace(a, 5, 9, "")) catch |err| return err;
     };
+    const result = run_checks();
     e.deinit(a);
-    if (failed_with) |failure| return failure;
+    return result;
 }

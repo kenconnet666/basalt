@@ -269,12 +269,12 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
     p.object_library = true;
     #expect(p.load(path) and p.diags.items.len == 0) catch |err| { p.deinit(); arena.deinit(); return err; };
     var tt = types.TypeTable.init(al);
-    const failed_with: ?anyerror = finish: {
+    const run_exercise: Fn() anyerror!void = || => {
         var world = checker.World{ .a = al, .prog = &p, .types = &tt, .opts = .{ .target } };
         world.setup();
         checker.check_world(&world);
-        #expect(world.errors == 0) catch |err| break :finish err;
-        const lines = LineIndex.init(al, p.units.items[0].text) catch |err| break :finish err;
+        #expect(world.errors == 0) catch |err| return err;
+        const lines = LineIndex.init(al, p.units.items[0].text) catch |err| return err;
         var count: usize = 0;
         for (world.functions.items) |f| {
             if (f.unit != 0) continue;
@@ -285,61 +285,61 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
             count += 1;
             const lowered = if (is_generator) generator.lower(&arena, f, path, &lines) else lower(&arena, target, f, &p);
             if (sample == .reject_calls or sample == .reject_generators) {
-                #expect_error(error.unsupported, lowered) catch |err| break :finish err;
+                #expect_error(error.unsupported, lowered) catch |err| return err;
                 continue;
             }
-            const fun = lowered catch |err| break :finish err;
+            const fun = lowered catch |err| return err;
             const win = target.os == .windows;
-            const bytes = if (win) (coff.encode(al, &fun) catch |err| break :finish err) else elf.encode(al, &fun) catch |err| break :finish err;
+            const bytes = if (win) (coff.encode(al, &fun) catch |err| return err) else elf.encode(al, &fun) catch |err| return err;
             if (dir) |dest| {
                 const ext = if (win) "obj" else "o";
-                io.write_file(io.blocking(), fmt.alloc_print(al, $"{dest}/{fun.name}.{ext}") catch |err| break :finish err, bytes) catch |err| break :finish err;
+                io.write_file(io.blocking(), fmt.alloc_print(al, $"{dest}/{fun.name}.{ext}") catch |err| return err, bytes) catch |err| return err;
             }
         }
         const expected: usize = switch (sample) { .calls => 12, .reject_calls => 5, .generator => 1, .reject_generators => 5 };
-        #expect(count == expected) catch |err| break :finish err;
-        break :finish null;
+        #expect(count == expected) catch |err| return err;
     };
+    const result = run_exercise();
     tt.deinit();
     p.deinit();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "目标文件写出：从检查后的聚合函数生成双平台对象" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
-        const path = io.path.absolute(al, io.path.join(al, root, "tests/debug/aggregate.bsl") catch |err| break :finish err) catch |err| break :finish err;
-        const dir = process.env_var(al, "BASALT_OBJECT_TEST_DIR") catch |err| break :finish err;
-        exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .calls) catch |err| break :finish err;
-        exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .calls) catch |err| break :finish err;
+        const path = io.path.absolute(al, io.path.join(al, root, "tests/debug/aggregate.bsl") catch |err| return err) catch |err| return err;
+        const dir = process.env_var(al, "BASALT_OBJECT_TEST_DIR") catch |err| return err;
+        exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .calls) catch |err| return err;
+        exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .calls) catch |err| return err;
         // 对照用的五个手写指令样例含分支、算术、嵌套作用域和取地址，不能误作直线调用。
-        const other = io.path.absolute(al, io.path.join(al, root, "tests/debug/object.bsl") catch |err| break :finish err) catch |err| break :finish err;
-        exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_calls) catch |err| break :finish err;
-        break :finish null;
+        const other = io.path.absolute(al, io.path.join(al, root, "tests/debug/object.bsl") catch |err| return err) catch |err| return err;
+        exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_calls) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "目标文件写出：从检查后的生成器写出恢复函数和状态标记" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
-        const path = io.path.absolute(al, io.path.join(al, root, "tests/debug/sequence.bsl") catch |err| break :finish err) catch |err| break :finish err;
-        const dir = process.env_var(al, "BASALT_OBJECT_TEST_DIR") catch |err| break :finish err;
-        exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .generator) catch |err| break :finish err;
-        exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .generator) catch |err| break :finish err;
+        const path = io.path.absolute(al, io.path.join(al, root, "tests/debug/sequence.bsl") catch |err| return err) catch |err| return err;
+        const dir = process.env_var(al, "BASALT_OBJECT_TEST_DIR") catch |err| return err;
+        exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .generator) catch |err| return err;
+        exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .generator) catch |err| return err;
         // 任务、非 u64 形参和需要调用普通函数的生成器都不在这个后端的支持范围内。
-        const other = io.path.absolute(al, io.path.join(al, root, "tests/debug/coroutine.bsl") catch |err| break :finish err) catch |err| break :finish err;
-        exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_generators) catch |err| break :finish err;
-        break :finish null;
+        const other = io.path.absolute(al, io.path.join(al, root, "tests/debug/coroutine.bsl") catch |err| return err) catch |err| return err;
+        exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_generators) catch |err| return err;
     };
+    const result = run_checks();
     arena.deinit();
-    if (failed_with) |failure| return failure;
+    return result;
 }

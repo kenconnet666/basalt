@@ -55,18 +55,16 @@ pub const RootStore = struct {
         var rest = pem;
         var added: usize = 0;
         var buf: List(u8) = .{};
-        const outcome: mem.Error!usize = finish: {
-            while (rest.index_of(begin)) |b| {
-                const body_start = b + begin.len;
-                const e = rest[body_start..].index_of(end) orelse break;
-                const body = rest[body_start .. body_start + e];
-                rest = rest[body_start + e + end.len ..];
-                buf.ensure_capacity(self.a, base64.max_decoded_len(body.len)) catch |err| break :finish err;
-                const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
-                if (self.add_der(buf.items.ptr[0..n]) catch |err| break :finish err) added += 1;
-            }
-            break :finish added;
-        };
+        while (rest.index_of(begin)) |b| {
+            const body_start = b + begin.len;
+            const e = rest[body_start..].index_of(end) orelse break;
+            const body = rest[body_start .. body_start + e];
+            rest = rest[body_start + e + end.len ..];
+            buf.ensure_capacity(self.a, base64.max_decoded_len(body.len)) catch |err| { buf.deinit(self.a); return err; };
+            const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
+            if (self.add_der(buf.items.ptr[0..n]) catch |err| { buf.deinit(self.a); return err; }) added += 1;
+        }
+        const outcome: mem.Error!usize = added;
         buf.deinit(self.a);
         return outcome;
     }
@@ -74,11 +72,9 @@ pub const RootStore = struct {
     // 系统的根证书；一个都没有是 no_roots
     pub fn system(a: mem.Allocator) Error!RootStore {
         var self = RootStore.init(a);
-        const outcome: Error!RootStore = finish: {
-            add_system(&self) catch |err| break :finish err; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
-            if (self.certs.items.len == 0) break :finish error.no_roots;
-            break :finish self;
-        };
+        add_system(&self) catch |err| { self.deinit(); return err; }; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
+        if (self.certs.items.len == 0) { self.deinit(); return error.no_roots; };
+        const outcome: Error!RootStore = self;
         if (outcome) |_| {} else |_| { self.deinit(); }
         return outcome;
     }

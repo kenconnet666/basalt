@@ -70,21 +70,21 @@ fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
     }
     if (!w.recursive) { full.deinit(w.a); return; };
     const entries = read_dir_path(w.a, full.items) catch |err| { full.deinit(w.a); return err; };
-    const failed_with: ?FsError = finish: {
+    const run_add_dir: Fn() FsError!void = || => {
         for (entries) |e| {
             if (!e.is_dir) continue;
             var sub: List(u8) = .{};
-            sub.append_slice(w.a, rel) catch { sub.deinit(w.a); break :finish error.out_of_memory; };
-            if (rel.len > 0) sub.push(w.a, '/') catch { sub.deinit(w.a); break :finish error.out_of_memory; };
-            sub.append_slice(w.a, e.name) catch { sub.deinit(w.a); break :finish error.out_of_memory; };
-            add_dir(w, sub.items) catch |err| { sub.deinit(w.a); break :finish err; };
+            sub.append_slice(w.a, rel) catch { sub.deinit(w.a); return error.out_of_memory; };
+            if (rel.len > 0) sub.push(w.a, '/') catch { sub.deinit(w.a); return error.out_of_memory; };
+            sub.append_slice(w.a, e.name) catch { sub.deinit(w.a); return error.out_of_memory; };
+            add_dir(w, sub.items) catch |err| { sub.deinit(w.a); return err; };
             sub.deinit(w.a);
         }
-        break :finish null;
     };
+    const result = run_add_dir();
     free_dir(w.a, entries);
     full.deinit(w.a);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // 本机字节序的 u32（inotify_event、FILE_NOTIFY_INFORMATION 都是本机的；地址不一定对齐）

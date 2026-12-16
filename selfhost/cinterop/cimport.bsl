@@ -978,13 +978,13 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
     const dir = toolchain.compiler_dir(a) orelse { arena.deinit(); return; }; // 不经 basalt 跑时没有
     const tc = toolchain.find(a, dir) orelse { arena.deinit(); return error.not_found; };
     var cl = clang.Clang.open(a, tc.root) orelse { arena.deinit(); return error.not_found; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         const root = load_root(tc.runtime);
         const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;
         const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
         const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
         if (r.failure) |f| io.eprintln(f);
-        #expect(r.failure == null) catch |err| break :finish err;
+        #expect(r.failure == null) catch |err| return err;
         const want = [_][]const u8{
             "pub const vec = struct { x: f64, y: f64 };",
             "pub const color = u32;",
@@ -1018,14 +1018,14 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
             }
         }
         if (missing != 0) io.eprintln(r.source);
-        #expect(missing == 0) catch |err| break :finish err;
-        #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null) catch |err| break :finish err;
-        #expect(r.headers_read.len != 0) catch |err| break :finish err;
-        break :finish null;
+        #expect(missing == 0) catch |err| return err;
+        #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null) catch |err| return err;
+        #expect(r.headers_read.len != 0) catch |err| return err;
     };
+    const result = run_checks();
     cl.deinit();
     arena.deinit();
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 // runtime/ 的上一层是仓库（工具链给的路径规整过，分隔符是 /）

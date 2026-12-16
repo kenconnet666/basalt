@@ -732,11 +732,12 @@ pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) mem.Error![]u
     var out: List(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
     var c = Compressor.init(a, w.writer(), opts) catch |err| { out.deinit(a); return err; };
-    const outcome: mem.Error![]u8 = finish_value: {
-        c.write(data) catch break :finish_value error.out_of_memory; // 写进 List 只会缺内存
-        c.finish() catch break :finish_value error.out_of_memory;
-        break :finish_value out.to_owned_slice(a);
+    const run_compress: Fn() mem.Error![]u8 = || => {
+        c.write(data) catch return error.out_of_memory; // 写进 List 只会缺内存
+        c.finish() catch return error.out_of_memory;
+        return out.to_owned_slice(a);
     };
+    const outcome = run_compress();
     c.deinit();
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
@@ -751,15 +752,13 @@ import .inflate.{decompress, Decompressor};
 fn words(a: mem.Allocator, n: usize, seed: u64) mem.Error![]u8 {
     const vocab = [_][]const u8{ "the ", "basalt ", "compiler ", "deflate ", "window ", "match ", "literal ", "huffman ", "block ", "编译器 ", "压缩 ", "stream ", "\n", ". ", "a ", "of " };
     var out: List(u8) = .{};
-    const outcome: mem.Error![]u8 = finish_value: {
-        var x = seed;
-        while (out.items.len < n) {
-            x = x *% 6364136223846793005 +% 1442695040888963407;
-            out.append_slice(a, vocab[((x >> 33) % vocab.len) as usize]) catch |err| break :finish_value err;
-        }
-        out.items = out.items[0..n];
-        break :finish_value out.to_owned_slice(a);
-    };
+    var x = seed;
+    while (out.items.len < n) {
+        x = x *% 6364136223846793005 +% 1442695040888963407;
+        out.append_slice(a, vocab[((x >> 33) % vocab.len) as usize]) catch |err| { out.deinit(a); return err; };
+    }
+    out.items = out.items[0..n];
+    const outcome: mem.Error![]u8 = out.to_owned_slice(a);
     if (outcome) |_| {} else |_| { out.deinit(a); }
     return outcome;
 }
@@ -791,10 +790,8 @@ const Gated = struct {
 fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) anyerror!usize {
     const packed = compress(a, data, opts) catch |err| return err;
     const back = decompress(a, packed, opts.container) catch |err| { mem.free(a, packed); return err; };
-    const outcome: anyerror!usize = finish_value: {
-        #expect(back == data) catch |err| break :finish_value err;
-        break :finish_value packed.len;
-    };
+    #expect(back == data) catch |err| { mem.free(a, back); mem.free(a, packed); return err; };
+    const outcome: anyerror!usize = packed.len;
     mem.free(a, back);
     mem.free(a, packed);
     return outcome;
@@ -815,66 +812,66 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
     }
     // 压得不比 zlib 差太多（同一段文字 zlib 9 级是 4833 字节，tools/compress_fixtures.py）；随机的数据不变大多少
     const t2 = words(a, 24000, 1) catch |err| { mem.free(a, rnd); mem.free(a, big); mem.free(a, text); return err; };
-    const failed_with: ?anyerror = finish_value: {
-        #expect((round_trip(a, t2, .{ .level = 9 }) catch |err| break :finish_value err) < 24000 / 3) catch |err| break :finish_value err;
-        #expect((round_trip(a, rnd, .{ .level = 6 }) catch |err| break :finish_value err) < rnd.len + rnd.len / 100) catch |err| break :finish_value err;
-        break :finish_value null;
+    const run_checks: Fn() anyerror!void = || => {
+        #expect((round_trip(a, t2, .{ .level = 9 }) catch |err| return err) < 24000 / 3) catch |err| return err;
+        #expect((round_trip(a, rnd, .{ .level = 6 }) catch |err| return err) < rnd.len + rnd.len / 100) catch |err| return err;
     };
+    const result = run_checks();
     mem.free(a, t2);
     mem.free(a, rnd);
     mem.free(a, big);
     mem.free(a, text);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 test "压缩：流式写（零碎的长度、中间 flush 几次），解回来一样；flush 以后的部分对面能先解出来" {
     const a = testing.allocator();
     const data = words(a, 100000, 3) catch |err| return err;
-    const failed_with: ?anyerror = finish_value: {
+    const run_checks: Fn() anyerror!void = || => {
         for ([_]u8{ 0, 1, 6, 9 }) |level| {
             var out: List(u8) = .{};
             var w = io.ListWriter{ .list = &out, .a };
-            var c = Compressor.init(a, w.writer(), .{ .level, .container = .zlib }) catch |err| { out.deinit(a); break :finish_value err; };
+            var c = Compressor.init(a, w.writer(), .{ .level, .container = .zlib }) catch |err| { out.deinit(a); return err; };
             var pos: usize = 0;
             var step: usize = 1;
             var flushed_at: usize = 0;
             var flushed_len: usize = 0;
             while (pos < data.len) {
                 const n = #min(step, data.len - pos);
-                c.write(data[pos .. pos + n]) catch |err| { c.deinit(); out.deinit(a); break :finish_value err; };
+                c.write(data[pos .. pos + n]) catch |err| { c.deinit(); out.deinit(a); return err; };
                 pos += n;
                 step = step * 3 + 1;
                 if (step > 20000) {
                     step = 7;
-                    c.flush() catch |err| { c.deinit(); out.deinit(a); break :finish_value err; };
+                    c.flush() catch |err| { c.deinit(); out.deinit(a); return err; };
                     flushed_at = pos;
                     flushed_len = out.items.len;
                 }
             }
-            c.finish() catch |err| { c.deinit(); out.deinit(a); break :finish_value err; };
-            const back = decompress(a, out.items, .zlib) catch |err| { c.deinit(); out.deinit(a); break :finish_value err; };
-            #expect(back == data) catch |err| { mem.free(a, back); c.deinit(); out.deinit(a); break :finish_value err; };
+            c.finish() catch |err| { c.deinit(); out.deinit(a); return err; };
+            const back = decompress(a, out.items, .zlib) catch |err| { c.deinit(); out.deinit(a); return err; };
+            #expect(back == data) catch |err| { mem.free(a, back); c.deinit(); out.deinit(a); return err; };
             // 对面只发到 flush 为止、后面还没发（再读就是“得等”，这里当成出错）：到 flushed_at 为止的全部不用再读就解得出来
             var src = Gated{ .data = out.items[0..flushed_len] };
-            var d = Decompressor.init(a, &src as io.Reader, .zlib) catch |err| { mem.free(a, back); c.deinit(); out.deinit(a); break :finish_value err; };
+            var d = Decompressor.init(a, &src as io.Reader, .zlib) catch |err| { mem.free(a, back); c.deinit(); out.deinit(a); return err; };
             var got: usize = 0;
             var buf: [4096]u8 = undefined;
             while (got < flushed_at) {
-                const n = d.read(&buf) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); break :finish_value err; };
-                #expect(n != 0) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); break :finish_value err; };
-                #expect(buf[0..n] == data[got .. got + n]) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); break :finish_value err; };
+                const n = d.read(&buf) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); return err; };
+                #expect(n != 0) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); return err; };
+                #expect(buf[0..n] == data[got .. got + n]) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); return err; };
                 got += n;
             }
-            #expect(got == flushed_at) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); break :finish_value err; };
+            #expect(got == flushed_at) catch |err| { d.deinit(); mem.free(a, back); c.deinit(); out.deinit(a); return err; };
             d.deinit();
             mem.free(a, back);
             c.deinit();
             out.deinit(a);
         }
-        break :finish_value null;
     };
+    const result = run_checks();
     mem.free(a, data);
-    if (failed_with) |failure| return failure;
+    return result;
 }
 
 // 任意数据按几个级别压了再解回来一样（第一个字节挑级别和容器）

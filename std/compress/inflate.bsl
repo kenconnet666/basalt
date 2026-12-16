@@ -701,15 +701,16 @@ pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) Erro
     var src = io.BytesReader.init(data);
     var d = Decompressor.init(a, src.reader(), container) catch |err| return err;
     var out: List(u8) = .{};
-    const outcome: Error![]u8 = finish: {
+    const run_decompress: Fn() Error![]u8 = || => {
         while (true) {
-            out.ensure_capacity(a, out.items.len + 64 * 1024) catch |err| break :finish err;
-            const n = d.read(out.items.ptr[out.items.len..out.cap]) catch break :finish d.failure orelse error.out_of_memory;
+            out.ensure_capacity(a, out.items.len + 64 * 1024) catch |err| return err;
+            const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure orelse error.out_of_memory;
             if (n == 0) break;
             out.items = out.items.ptr[0 .. out.items.len + n];
         }
-        break :finish out.to_owned_slice(a);
+        return out.to_owned_slice(a);
     };
+    const outcome = run_decompress();
     if (outcome) |_| {} else |_| { out.deinit(a); }
     d.deinit();
     return outcome;
@@ -777,16 +778,16 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     joined.append_slice(a, tail) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
     var src = io.BytesReader.init(joined.items);
     var d = Decompressor.init(a, src.reader(), .raw) catch |err| { joined.deinit(a); mem.free(a, whole); return err; };
-    const failed_with: ?anyerror = finish: {
+    const run_checks: Fn() anyerror!void = || => {
         var sink: [8192]u8 = undefined;
-        while ((d.read(&sink) catch |err| break :finish err) != 0) {}
-        #expect(d.rest() == tail) catch |err| break :finish err;
-        break :finish null;
+        while ((d.read(&sink) catch |err| return err) != 0) {}
+        #expect(d.rest() == tail) catch |err| return err;
     };
+    const result = run_checks();
     d.deinit();
     joined.deinit(a);
     mem.free(a, whole);
-    if (failed_with) |failure_value| return failure_value;
+    return result;
 }
 
 // 解压出错的名字；没出错是 "ok"
