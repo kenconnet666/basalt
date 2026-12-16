@@ -1,16 +1,10 @@
 //*
-锁和等待（std.md 第 2.2 节）。都是全 0 就是没上锁（= .{}，不用 init / deinit）；拿锁返回守卫，紧跟着 defer g.deinit()：
+锁和等待（std.md 第 2.2 节）。全 0 表示未上锁。同步回调退出后立即解锁，不把数据指针带到回调外。
 
     var m: sync.Mutex = .{};
-    {
-        var g = m.lock();          // 块结束自动放
-        defer g.deinit();
-        …
-    }
+    m.with_lock(|| { update(); });
     var stats: sync.Locked(Stats) = .{ .value = .{} };
-    var g = stats.lock();
-    defer g.deinit();
-    g.value.hits += 1;
+    stats.with_lock(|s| { s.hits += 1; });
 
 慢路径都建在 WaitOnAddress（Windows）和 futex（Linux）上，不用 SRWLOCK / pthread_mutex（不保证偏向、接不上调试检查和 Tracy）。
 做了：Mutex、ByteLock（1 字节）、BitLock（借一位）、SpinLock、TicketLock（公平的自旋锁）、QueueLock（MCS）、RecursiveMutex、
@@ -99,6 +93,12 @@ const unlocked: u32 = 0;
 const locked: u32 = 1;
 const contended: u32 = 2; // 拿着、还有人在等（放的时候要叫醒）
 
+fn run_locked(m: *$L, body: Fn() void) void {
+    var guard = m.lock();
+    body();
+    guard.deinit();
+}
+
 // 互斥锁（4 字节）：先原子地抢，抢不到自旋一小会儿，再睡（Zig 的 Mutex、parking_lot 一路的做法）
 pub const Mutex = struct {
     state: u32 = unlocked,
@@ -111,6 +111,11 @@ pub const Mutex = struct {
             self.m.unlock();
         }
     };
+
+    // 回调提前返回时也会在调用方继续执行前解锁。
+    pub fn with_lock(self: *Mutex, body: Fn() void) void {
+        run_locked(self, body);
+    }
 
     pub fn lock(self: *Mutex) Guard {
         self.lock_raw();
@@ -201,10 +206,14 @@ pub const SpinLock = struct {
         }
     };
 
+    // 回调提前返回时也会在调用方继续执行前解锁。
+    pub fn with_lock(self: *SpinLock, body: Fn() void) void {
+        run_locked(self, body);
+    }
+
     pub fn lock(self: *SpinLock) Guard {
         check_not_mine(&self.owner, "SpinLock.lock: this thread already holds it (locking it again would spin forever)");
         lockhooks.pre_lock(self, 0);
-        defer lockhooks.post_lock(self, 0);
         var backoff: u32 = 1;
         while (true) {
             if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) break;
@@ -212,6 +221,7 @@ pub const SpinLock = struct {
             if (backoff < 1024) backoff *= 2 else sys.yield_cpu();
         }
         set_owner(&self.owner);
+        lockhooks.post_lock(self, 0);
         return .{ .l = self };
     }
 
@@ -245,6 +255,11 @@ pub const TicketLock = struct {
             lockhooks.post_unlock(self.l, 0);
         }
     };
+
+    // 回调提前返回时也会在调用方继续执行前解锁。
+    pub fn with_lock(self: *TicketLock, body: Fn() void) void {
+        run_locked(self, body);
+    }
 
     pub fn lock(self: *TicketLock) Guard {
         check_not_mine(&self.owner, "TicketLock.lock: this thread already holds it (locking it again would spin forever)");
@@ -293,6 +308,11 @@ pub const RecursiveMutex = struct {
             self.r.unlock();
         }
     };
+
+    // 回调提前返回时也会在调用方继续执行前解锁。
+    pub fn with_lock(self: *RecursiveMutex, body: Fn() void) void {
+        run_locked(self, body);
+    }
 
     pub fn lock(self: *RecursiveMutex) Guard {
         if (#atomic_load(&self.holder, .relaxed) == me()) { // 自己已经拿着：只加次数
@@ -347,7 +367,12 @@ fn park_bucket(addr: usize) *ParkBucket {
 fn park(T: type, word: *const T, seen: T, deadline: ?time.Instant) bool {
     const b = park_bucket(#int_from_ptr(word));
     _ = #atomic_rmw(&b.waiters, .add, 1, .seq_cst);
-    defer _ = #atomic_rmw(&b.waiters, .sub, 1, .relaxed);
+    const woke = wait_in_bucket(T, word, seen, deadline, b);
+    _ = #atomic_rmw(&b.waiters, .sub, 1, .relaxed);
+    return woke;
+}
+
+fn wait_in_bucket(T: type, word: *const T, seen: T, deadline: ?time.Instant, b: *ParkBucket) bool {
     const seq = #atomic_load(&b.seq, .seq_cst);
     if (#atomic_load(word, .seq_cst) != seen) return true;
     if (deadline) |dl| {
@@ -385,6 +410,11 @@ pub const ByteLock = struct {
             self.l.unlock();
         }
     };
+
+    // 回调提前返回时也会在调用方继续执行前解锁。
+    pub fn with_lock(self: *ByteLock, body: Fn() void) void {
+        run_locked(self, body);
+    }
 
     pub fn lock(self: *ByteLock) Guard {
         lockhooks.pre_lock(self, 0);
@@ -447,8 +477,7 @@ pub const ByteLock = struct {
 借现成整数里的一位当锁（0 字节）：句柄、标志字里平时不用的一位。那一位要一直留给锁；别的位照常可以原子地改。
 等的睡在停车表上；没有“有人睡”的位，放锁时看桶里有没有等待者（多读一条共享的缓存行）。
 
-    var g = sync.BitLock(u64, 63).lock(&handle.bits);   // 最高位当锁
-    defer g.deinit();
+    sync.BitLock(u64, 63).with_lock(&handle.bits, || { update(); });
 *//
 pub const BitLock(T: type, bit: u8) = struct {
     const mask: T = (1 as T) << bit;
@@ -463,6 +492,12 @@ pub const BitLock(T: type, bit: u8) = struct {
             lockhooks.post_unlock(self.word, 0);
         }
     };
+
+    pub fn with_lock(word: *T, body: Fn() void) void {
+        var guard = lock(word);
+        body();
+        guard.deinit();
+    }
 
     pub fn lock(word: *T) Guard {
         lockhooks.pre_lock(word, 0);
@@ -515,9 +550,7 @@ pub const BitLock(T: type, bit: u8) = struct {
 MCS 队列锁（8 字节）：很多核一起抢同一把锁时用。每个等待者在自己的节点上转（不抢同一条缓存行）、转够了睡在自己的节点上，
 先来先得。节点由调用方给，从拿锁到放锁都要在原地（后来的人把自己挂在它后面）：
 
-    var node: sync.QueueLock.Node = .{};
-    var g = q.lock(&node);
-    defer g.deinit();
+    q.with_lock(|| { update(); });
 
 自己定的：std.md 原来写节点放在守卫里，但守卫按值返回就会挤动节点、后来的人可能已经写进了旧地址；让调用方给节点，看得见、挤不动
 *//
@@ -537,6 +570,14 @@ pub const QueueLock = struct {
             self.l.unlock(self.n);
         }
     };
+
+    // 节点的地址在持锁期间保持不变。
+    pub fn with_lock(self: *QueueLock, body: Fn() void) void {
+        var node = Node{};
+        var guard = self.lock(&node);
+        body();
+        guard.deinit();
+    }
 
     pub fn lock(self: *QueueLock, n: *Node) Guard {
         lockhooks.pre_lock(self, 0);
@@ -573,7 +614,11 @@ pub const QueueLock = struct {
     // 放锁（一般经守卫的 deinit）：交给排在后面的；没人排就清掉队尾
     pub fn unlock(self: *QueueLock, n: *Node) void {
         lockhooks.pre_unlock(self, 0);
-        defer lockhooks.post_unlock(self, 0);
+        self.handoff(n);
+        lockhooks.post_unlock(self, 0);
+    }
+
+    fn handoff(self: *QueueLock, n: *Node) void {
         var next = #atomic_load(&n.next, .acquire);
         if (next == 0) {
             if (#atomic_cmpxchg(&self.tail, #int_from_ptr(n), 0, .release, .relaxed) == null) return;
@@ -628,7 +673,6 @@ pub const RwLockOf(prefer_writers: bool) = struct {
     // 拿读锁、不要守卫：自己和 unlock_read 配对（C 的钩子用；一般用 read）
     pub fn read_raw(self: *Self) void {
         lockhooks.pre_lock(self, lockhooks.read);
-        defer lockhooks.post_lock(self, lockhooks.read);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
             if (s & writer == 0 and (!prefer_writers or #atomic_load(&self.writers_waiting, .relaxed) == 0)) {
@@ -637,6 +681,7 @@ pub const RwLockOf(prefer_writers: bool) = struct {
             }
             _ = futex_wait(&self.state, s, null);
         }
+        lockhooks.post_lock(self, lockhooks.read);
     }
 
     // 放读锁（一般经 ReadGuard 的 deinit）
@@ -666,9 +711,7 @@ pub const RwLockOf(prefer_writers: bool) = struct {
     // 拿写锁、不要守卫：自己和 unlock_write 配对（C 的钩子用；一般用 write）
     pub fn write_raw(self: *Self) void {
         check_not_mine(&self.owner, "RwLock.write: this thread already holds the write lock (locking it again would wait forever)");
-        defer set_owner(&self.owner);
         lockhooks.pre_lock(self, 0);
-        defer lockhooks.post_lock(self, 0);
         _ = #atomic_rmw(&self.writers_waiting, .add, 1, .relaxed);
         while (true) {
             const s = #atomic_load(&self.state, .relaxed);
@@ -676,6 +719,8 @@ pub const RwLockOf(prefer_writers: bool) = struct {
             if (s != 0) _ = futex_wait(&self.state, s, null);
         }
         _ = #atomic_rmw(&self.writers_waiting, .sub, 1, .relaxed);
+        lockhooks.post_lock(self, 0);
+        set_owner(&self.owner);
     }
 
     // 放写锁（一般经 WriteGuard 的 deinit）
@@ -813,10 +858,12 @@ const up_readers: u32 = 0x3FFFFFFF; // 读者的个数
 它和普通的读者一起读、挡住写者；升级时先挡住新来的读者，等里面的读者走完。写锁的守卫放掉以后降回能升级的读锁。
 
     var u = table.read_upgradable();
-    defer u.deinit();
-    if (lookup(id)) |m| return m;
-    var w = u.upgrade();
-    defer w.deinit();
+    if (lookup(id) == null) {
+        var w = u.upgrade();
+        fill(id);
+        w.deinit();
+    }
+    u.deinit();
 *//
 pub const UpgradableRwLock = struct {
     state: u32 = 0,
@@ -1033,15 +1080,15 @@ pub const SeqLock(T: type) = struct {
     }
 
     pub fn store(self: *Self, v: T) void {
-        var g = self.lock.lock();
-        defer g.deinit();
-        var buf: [n]Word = #zero([n]Word);
-        (&buf as *T).* = v;
-        const s = #atomic_load(&self.seq, .relaxed);
-        #atomic_store(&self.seq, s + 1, .relaxed);
-        #fence(.release);
-        for (0..n) |i| #atomic_store(&self.words[i], buf[i], .relaxed);
-        #atomic_store(&self.seq, s + 2, .release);
+        self.lock.with_lock(|| {
+            var buf: [n]Word = #zero([n]Word);
+            (&buf as *T).* = v;
+            const s = #atomic_load(&self.seq, .relaxed);
+            #atomic_store(&self.seq, s + 1, .relaxed);
+            #fence(.release);
+            for (0..n) |i| #atomic_store(&self.words[i], buf[i], .relaxed);
+            #atomic_store(&self.seq, s + 2, .release);
+        });
     }
 };
 
@@ -1069,35 +1116,35 @@ threadlocal var qsbr_me: QsbrReader = .{};
 
 // 这个线程要读 Snapshot 了：登记（重复登记没事）
 pub fn register_reader() void {
-    var g = qsbr_lock.lock();
-    defer g.deinit();
-    if (qsbr_me.epoch != 0) return;
-    #atomic_store(&qsbr_me.epoch, #atomic_load(&qsbr_epoch, .seq_cst), .seq_cst);
-    qsbr_me.next = qsbr_readers;
-    qsbr_readers = #int_from_ptr(&qsbr_me);
+    qsbr_lock.with_lock(|| {
+        if (qsbr_me.epoch != 0) return;
+        #atomic_store(&qsbr_me.epoch, #atomic_load(&qsbr_epoch, .seq_cst), .seq_cst);
+        qsbr_me.next = qsbr_readers;
+        qsbr_readers = #int_from_ptr(&qsbr_me);
+    });
 }
 
 // 不再读了（线程退出前一定要调：表里留着它的记录会一直挡着放旧版本，记录本身也随线程没了）
 pub fn unregister_reader() void {
-    var g = qsbr_lock.lock();
-    defer g.deinit();
-    if (qsbr_me.epoch == 0) return;
-    const me_addr = #int_from_ptr(&qsbr_me);
-    if (qsbr_readers == me_addr) {
-        qsbr_readers = qsbr_me.next;
-    } else {
-        var r = qsbr_readers;
-        while (r != 0) {
-            const rec = #ptr_from_int(*QsbrReader, r);
-            if (rec.next == me_addr) {
-                rec.next = qsbr_me.next;
-                break;
+    qsbr_lock.with_lock(|| {
+        if (qsbr_me.epoch == 0) return;
+        const me_addr = #int_from_ptr(&qsbr_me);
+        if (qsbr_readers == me_addr) {
+            qsbr_readers = qsbr_me.next;
+        } else {
+            var r = qsbr_readers;
+            while (r != 0) {
+                const rec = #ptr_from_int(*QsbrReader, r);
+                if (rec.next == me_addr) {
+                    rec.next = qsbr_me.next;
+                    break;
+                }
+                r = rec.next;
             }
-            r = rec.next;
         }
-    }
-    #atomic_store(&qsbr_me.epoch, 0, .seq_cst);
-    qsbr_me.next = 0;
+        #atomic_store(&qsbr_me.epoch, 0, .seq_cst);
+        qsbr_me.next = 0;
+    });
 }
 
 // 静止点：这个线程现在没拿着任何 Snapshot 给的指针（之前 load 的都不再用）
@@ -1108,16 +1155,16 @@ pub fn quiescent() void {
 
 // 所有登记了的线程报过的最小纪元（没人登记时谁也不挡：给最大值）
 fn qsbr_min() u64 {
-    var g = qsbr_lock.lock();
-    defer g.deinit();
     var m: u64 = 0xFFFFFFFFFFFFFFFF;
-    var r = qsbr_readers;
-    while (r != 0) {
-        const rec = #ptr_from_int(*QsbrReader, r);
-        const e = #atomic_load(&rec.epoch, .seq_cst);
-        if (e < m) m = e;
-        r = rec.next;
-    }
+    qsbr_lock.with_lock(|| {
+        var r = qsbr_readers;
+        while (r != 0) {
+            const rec = #ptr_from_int(*QsbrReader, r);
+            const e = #atomic_load(&rec.epoch, .seq_cst);
+            if (e < m) m = e;
+            r = rec.next;
+        }
+    });
     return m;
 }
 
@@ -1148,31 +1195,29 @@ pub const Snapshot(T: type) = struct {
     pub fn publish(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
         const ver = mem.create(a, Version) catch |err| return err;
         ver.* = .{ .value = v, .a = a };
-        var g = self.lock.lock();
-        defer g.deinit();
-        const old = #atomic_rmw(&self.current, .xchg, #int_from_ptr(ver), .seq_cst);
-        if (old != 0) {
-            const o = #ptr_from_int(*Version, old);
-            o.retired_at = #atomic_rmw(&qsbr_epoch, .add, 1, .seq_cst) + 1; // 换了以后的纪元
-            o.next = self.retired;
-            self.retired = old;
-            self.pending += 1;
-        }
-        self.collect_locked();
+        self.lock.with_lock(|| {
+            const old = #atomic_rmw(&self.current, .xchg, #int_from_ptr(ver), .seq_cst);
+            if (old != 0) {
+                const o = #ptr_from_int(*Version, old);
+                o.retired_at = #atomic_rmw(&qsbr_epoch, .add, 1, .seq_cst) + 1; // 换了以后的纪元
+                o.next = self.retired;
+                self.retired = old;
+                self.pending += 1;
+            }
+            self.collect_locked();
+        });
     }
 
     // 放掉已经没人用的旧版本（publish 会顺手做；长时间不发布时可以自己调）
     pub fn collect(self: *Self) void {
-        var g = self.lock.lock();
-        defer g.deinit();
-        self.collect_locked();
+        self.lock.with_lock(|| self.collect_locked());
     }
 
     // 还没放的旧版本有几个
     pub fn pending_count(self: *Self) u32 {
-        var g = self.lock.lock();
-        defer g.deinit();
-        return self.pending;
+        var count: u32 = 0;
+        self.lock.with_lock(|| { count = self.pending; });
+        return count;
     }
 
     fn collect_locked(self: *Self) void {
@@ -1458,6 +1503,13 @@ pub const Locked(T: type, L: type = Mutex) = struct {
         }
     };
 
+    // 只把数据指针交给回调，守卫留在这里。
+    pub fn with_lock(self: *Self, body: Fn(*T) void) void {
+        var guard = self.lock();
+        body(guard.value);
+        guard.deinit();
+    }
+
     pub fn lock(self: *Self) Guard {
         return .{ .value = &self.value, .inner = self.l.lock() };
     }
@@ -1485,6 +1537,18 @@ pub const RwLocked(T: type, L: type = RwLock) = struct {
             self.inner.deinit();
         }
     };
+
+    pub fn with_read(self: *Self, body: Fn(*const T) void) void {
+        var guard = self.read();
+        body(guard.value);
+        guard.deinit();
+    }
+
+    pub fn with_write(self: *Self, body: Fn(*T) void) void {
+        var guard = self.write();
+        body(guard.value);
+        guard.deinit();
+    }
 
     pub fn read(self: *Self) ReadGuard {
         return .{ .value = &self.value, .inner = self.l.read() };

@@ -3,9 +3,10 @@ Io 接口（std.md 第 3.3 节）和阻塞版的实现：文件、计时、并�
 io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同一段代码跑在阻塞版和事件版（evented.bsl）上。
 
     const fs = io.blocking();
-    const text = try io.read_file(fs, a, "config.jsonc");
-    defer mem.free(a, text);
-    try io.write_atomic(fs, a, "out.txt", data);     // 同目录写临时文件再换掉：别人读不到写了一半的
+    const text = io.read_file(fs, a, "config.jsonc") catch |err| return err;
+    const result = io.write_atomic(fs, a, "out.txt", text);
+    mem.free(a, text);
+    return result;
 
 路径一律 UTF-8；Windows 上转成 UTF-16，绝对路径加 \\?\ 前缀（长路径）。大小、偏移都是 u64；读写被信号打断时内部重试。
 还没做（std.md 第 3.3 节）：网络、进程、文件监视、文件锁、计时器、select / 取消 / 超时、事件版；Windows 上不成对的 UTF-16 文件名
@@ -231,19 +232,21 @@ pub const Io = interface {
             if (e == error.not_dir) return self.delete(path); // 是文件
             return e;
         };
-        defer free_dir(a, entries);
-        for (entries) |e| {
-            const sep = if (path.ends_with("/") or path.ends_with("\\")) "" else "/";
-            const child = mem.alloc(a, u8, path.len + sep.len + e.name.len) catch |err| return err;
-            defer mem.free(a, child);
-            mem.copy(child, path);
-            mem.copy(child[path.len..], sep);
-            mem.copy(child[path.len + sep.len ..], e.name);
-            if (e.is_dir) (self.delete_tree(a, child) catch |err| return err) else self.delete(child) catch |err| return err;
-        }
+        const removed = self.delete_entries(a, path, entries);
+        free_dir(a, entries);
+        removed catch |err| return err;
         self.delete(path) catch |e| {
             if (e != error.not_found) return e;
         };
+    }
+
+    fn delete_entries(self: *Self, a: mem.Allocator, path: []const u8, entries: []DirEntry) FsError!void {
+        for (entries) |e| {
+            const child = join_rel(a, path, e.name) catch return error.out_of_memory;
+            const removed = if (e.is_dir) self.delete_tree(a, child) else self.delete(child);
+            mem.free(a, child);
+            removed catch |err| return err;
+        }
     }
 
     // 睡 d（被取消时提前醒、返回 error.canceled）
@@ -520,26 +523,37 @@ const Blocked(F: type, A: type) = struct {
     }
 };
 
+// 打开成功才调用回调，返回成功或错误时都先关文件。回调借用文件，不能自行关闭或带到外面。
+pub fn with_open(io: Io, path: []const u8, options: OpenOptions, body: Fn(File) FsError!void) FsError!void {
+    const file = io.open(path, options) catch |err| return err;
+    const result = body(file);
+    io.close(file);
+    return result;
+}
+
 // 整个文件读进来（从 a 分配）
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
-    const f = io.open(path, .{}) catch |err| return err;
-    defer io.close(f);
     var out: collections.List(u8) = .{};
-    errdefer out.deinit(a);
-    var buf: [65536]u8 = undefined;
-    while (true) {
-        const n = io.read(f, &buf) catch |err| return err;
-        if (n == 0) break;
-        out.append_slice(a, buf[0..n]) catch return error.out_of_memory;
-    }
-    return out.to_owned_slice(a) catch return error.out_of_memory;
+    with_open(io, path, .{}, |f| {
+        var buf: [65536]u8 = undefined;
+        while (true) {
+            const n = io.read(f, &buf) catch |err| return err;
+            if (n == 0) break;
+            out.append_slice(a, buf[0..n]) catch return error.out_of_memory;
+        }
+    }) catch |err| {
+        out.deinit(a);
+        return err;
+    };
+    return out.to_owned_slice(a) catch {
+        out.deinit(a);
+        return error.out_of_memory;
+    };
 }
 
 // 写整个文件（没有就建、有就清空）
 pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
-    const f = io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true }) catch |err| return err;
-    defer io.close(f);
-    f.write_all(io, data) catch |err| return err;
+    return with_open(io, path, .{ .read = false, .write = true, .create = true, .truncate = true }, |f| f.write_all(io, data));
 }
 
 // 路径在不在 / 是不是目录 / 是不是文件：stat 不出来的都当不在（要分清没有和没权限、读不了的直接用 io.stat）
@@ -570,13 +584,20 @@ pub const WalkEntry = struct {
 // 里面读不了的文件夹跳过。结果和每个路径都从 a 分配（free_walk 放）
 pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) bool) FsError![][]u8 {
     var out: collections.List([]u8) = .{};
-    errdefer {
-        for (out.items) |p| mem.free(a, p);
-        out.deinit(a);
-    }
-    walk_into(io, a, root, "", skip, &out) catch |err| return err;
+    walk_into(io, a, root, "", skip, &out) catch |err| {
+        discard_walk(a, &out);
+        return err;
+    };
     out.items.sort();
-    return out.to_owned_slice(a) catch return error.out_of_memory;
+    return out.to_owned_slice(a) catch {
+        discard_walk(a, &out);
+        return error.out_of_memory;
+    };
+}
+
+fn discard_walk(a: mem.Allocator, out: *collections.List([]u8)) void {
+    for (out.items) |p| mem.free(a, p);
+    out.deinit(a);
 }
 
 pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
@@ -586,12 +607,18 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
 
 fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8)) FsError!void {
     const dir = if (rel.len == 0) (mem.dupe(a, u8, root) catch |err| return err) else join_rel(a, root, rel) catch return error.out_of_memory;
-    defer mem.free(a, dir);
-    const entries = io.read_dir(a, dir) catch |e| {
+    const listing = io.read_dir(a, dir);
+    mem.free(a, dir);
+    const entries = listing catch |e| {
         if (rel.len == 0) return e;
         return;
     };
-    defer free_dir(a, entries);
+    const result = walk_entries(io, a, root, rel, skip, out, entries);
+    free_dir(a, entries);
+    return result;
+}
+
+fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8), entries: []DirEntry) FsError!void {
     for (entries) |e| {
         const path = (if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name)) catch return error.out_of_memory;
         if (skip) |f| {
@@ -601,8 +628,9 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
             }
         }
         if (e.is_dir) {
-            defer mem.free(a, path);
-            walk_into(io, a, root, path, skip, out) catch |err| return err;
+            const nested = walk_into(io, a, root, path, skip, out);
+            mem.free(a, path);
+            nested catch |err| return err;
         } else {
             out.push(a, path) catch {
                 mem.free(a, path);
@@ -613,10 +641,11 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
 }
 
 fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) mem.Error![]u8 {
-    const out = mem.alloc(a, u8, x.len + 1 + y.len) catch |err| return err;
+    const sep = if (x.ends_with("/") or x.ends_with("\\")) "" else "/";
+    const out = mem.alloc(a, u8, x.len + sep.len + y.len) catch |err| return err;
     mem.copy(out, x);
-    out[x.len] = '/';
-    mem.copy(out[x.len + 1 ..], y);
+    mem.copy(out[x.len..], sep);
+    mem.copy(out[x.len + sep.len ..], y);
     return out;
 }
 
@@ -629,11 +658,15 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
     const suffix = ".bs-tmp-";
     const tmp = mem.alloc(a, u8, path.len + suffix.len + 16) catch return error.out_of_memory;
-    defer mem.free(a, tmp);
     mem.copy(tmp[0..path.len], path);
     mem.copy(tmp[path.len..], suffix);
     for (0..16) |k| tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize];
-    const tmp_path = tmp[0..];
+    const result = replace_file(io, tmp, path, data);
+    mem.free(a, tmp);
+    return result;
+}
+
+fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8) FsError!void {
     write_file(io, tmp_path, data) catch |err| return err;
     io.rename(tmp_path, path) catch |e| {
         io.delete(tmp_path) catch {};
@@ -803,7 +836,7 @@ pub fn rename_path(from: []const u8, to: []const u8) FsError!void {
 // 2026-12-14 以前各个测试写固定的名字）。deinit 连里面的一起删掉；path 的分隔符是 /（放进 JSON、URI 不用再转）
 //
 //     var tmp = try io.TempDir.create(a, "lsp-test");
-//     defer tmp.deinit();
+//     tmp.deinit();
 //     const f = try tmp.file(al, "main.bsl");
 pub const TempDir = struct {
     a: mem.Allocator,
@@ -811,17 +844,20 @@ pub const TempDir = struct {
 
     pub fn create(a: mem.Allocator, prefix: []const u8) FsError!TempDir {
         const base = process.temp_dir(a) catch return error.out_of_memory;
-        defer mem.free(a, base);
         var bytes: [8]u8 = undefined;
         random_bytes(&bytes);
         var tag: u64 = 0;
         for (bytes) |b| tag = (tag << 8) | b;
-        const path = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}") catch return error.out_of_memory;
-        errdefer mem.free(a, path);
+        const made = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}");
+        mem.free(a, base);
+        const path = made catch return error.out_of_memory;
         for (path) |*ch| {
             if (ch.* == '\\') ch.* = '/';
         }
-        make_dir_path(path) catch |err| return err;
+        make_dir_path(path) catch |err| {
+            mem.free(a, path);
+            return err;
+        };
         return .{ .a, .path };
     }
 

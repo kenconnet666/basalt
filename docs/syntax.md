@@ -1290,82 +1290,37 @@ fn copy_text(path: []const u8) anyerror!void {
 - `catch |e| …`、`if (f()) |v| … else |e| …` → 判 `t.err`；`#error_name(e)` 查运行时的名字表；`#error_code(e)` 是错误在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。
 - `errdefer |e| { … }`：`e` 是这次离开时的错误，抄过去的 errdefer 里先写 `bs_err e = BS_ERR_bad;`（返回 `error.x` 时就是那个常量，`catch |err| return err` 往上交的是 `t.err`）。
 
-### 10.1 资源：`var` + `defer` / `errdefer`（照 Zig）
+### 10.1 用普通回调配对资源操作
 
-**用户 2026-12-11 定：照 Zig 写**，编译器不跟踪谁拥有资源；静态的所有权（不可复制的类型、参数的借用 / 拿走）不做（用户 2026-12-13 定，[safety.md](safety.md)）。
-类型有 `deinit` 就是**资源**；新拿到的资源（调用的返回值、字面量、按值传进来的参数）由这个函数放：紧跟着声明写 `defer x.deinit(…)`，
-造好要交给调用方的写 `errdefer`（只在返回错误时放）：
+调用方把要做的事写在括号里的 lambda 中。库先取得资源，同步调用一次，然后释放资源，最后把结果交给调用方。取得失败时不进入回调。回调里的 `return` 只结束回调。不能把保护中的数据指针、借来的句柄或临时缓冲留到回调之后使用。
 
 ```zig
-fn copy_file(src: [:0]const u8, dst: [:0]const u8) anyerror!void {
-    var r = fs.open(src) catch |err| return err;
-    defer r.deinit();
-    var w = fs.create(dst) catch |err| return err;
-    defer w.deinit();
-    io.copy(&w, &r) catch |err| return err;
-}
-
-fn unique_count(a: mem.Allocator, words: []const []const u8) anyerror!usize {
-    var seen: HashMap([]const u8, void) = .{};
-    defer seen.deinit(a);
-    for (words) |w| seen.put(a, w, {}) catch |err| return err;
-    return seen.count();
-}
-
-fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
-    var m = Model.init(a) catch |err| return err;
-    errdefer m.deinit(a);          // 出错时放；没出错交给调用方
-    m.read(path) catch |err| return err;
-    return m;
-}
-```
-
-```c
-static bs_err app_copy_file(bs_slice_const_u8 src, bs_slice_const_u8 dst) {
-    bs_res_std_fs_File t1 = std_fs_open(src);
-    if (t1.err) return t1.err;
-    std_fs_File r = t1.value;
-    bs_res_std_fs_File t2 = std_fs_create(dst);
-    if (t2.err) { std_fs_File_deinit(&r); return t2.err; }   /* 第二个打开失败：只释放第一个 */
-    std_fs_File w = t2.value;
-    bs_err t3 = std_io_copy(&w, &r);
-    std_fs_File_deinit(&w);                                  /* 倒序 */
-    std_fs_File_deinit(&r);
-    return t3;
-}
-
-static bs_res_usize app_unique_count(bs_Allocator a, bs_slice_const_bs_slice_const_u8 words) {
-    std_HashMap_bs_slice_const_u8_void seen = { 0 };
-    for (size_t i = 0; i < words.len; i++) {
-        bs_slice_const_u8 w = words.ptr[i];
-        bs_err t1 = std_HashMap_bs_slice_const_u8_void_put(&seen, a, w);
-        if (t1) { std_HashMap_bs_slice_const_u8_void_deinit(&seen, a); return (bs_res_usize){ .err = t1 }; }
+var counter = sync.Locked(u32){ .value = 9 };
+counter.with_lock(|count| {
+    if count.* >= 10 {
+        return;
     }
-    const size_t t2 = std_HashMap_bs_slice_const_u8_void_count(&seen);   /* 返回值先算好，再释放 */
-    std_HashMap_bs_slice_const_u8_void_deinit(&seen, a);
-    return (bs_res_usize){ .value = t2 };
-}
+    count.* += 1;
+});
+
+mutex.with_lock(|| { update(); });
+counter.with_lock(|_| { record_visit(); });
 ```
 
-- `defer` / `errdefer` 每个出口前倒序抄一遍，等价的 C 就是上面这样；释放时的错误没地方交，要处理的显式调（`grp.wait() catch |err| return err;`）。
-- 交出去就是按值给出去（返回、当实参、放进容器、`var b = a;`），之后由拿到的那边放，编译器不跟踪（同 Zig）；只交出一个字段也一样，剩下的字段自己放：
-  `defer conn.sock.deinit(); return conn.buf;`。
-- 想早点释放就套一个普通的块：`{ var f = fs.open(p) catch |err| return err; defer f.deinit(); … }`。
-- 协程里的 `defer`：挂起的协程被销毁（取消）时，跑它已经登记的 `defer`（LLVM 协程的销毁路径带着这些清理块，第 19.1 节）。
-- 编译器帮着查的几条（safety.md 第 3 节；都不改生成的代码）：
+`||` 表示没有回调参数，`|_|` 表示收到一个参数但不用它。读写分别用 `RwLocked(T).with_read` 和 `with_write`。回调不能跳到外层循环。需要影响外层流程时，先保存结果，解锁后再判断。
 
-  | 编号 | 级别 | 什么时候报 |
-  |---|---|---|
-  | S022 | 错误 | `defer x.deinit(…)` 还活着就 `return x`：调用方拿到放掉了的（Zig 的老毛病）；能返回错误的函数一键改成 `errdefer` |
-  | S106 | 警告 | 新拿到的资源没放也没交出去 |
-  | S110 | 警告 | 声明和释放（隔着几句的 `defer`、手动的 `x.deinit(…)`）之间有会跳过它的 `return`：漏放；中间没别的 `defer` 时一键把 `defer` 挪到声明后面 |
-  | S111 | 弱警告 | `defer` 隔着几句才写（还没漏，以后加个 `return` 就漏）；同样一键挪上去 |
-  | S112 | 警告 | 从字段、元素、`*p`、联合的载荷、全局变量里按值复制出资源（还归原处管，放了就放两次）：用指针，或者 `clone`；要拿走用 `mem.replace(&x.field, .{})` |
-  | S113 | 警告 | `_ = f();` 或者不接返回值，丢掉了新拿到的资源 |
+文件和内存可以分别用 `io.with_open`、`mem.with_buffer` 和 `mem.with_arena`。文件操作沿用文件系统的错误联合，回调返回错误时也先关文件。具体例子见 [锁的用例](../tests/cases/run/paired_locks.bsl) 和 [资源的用例](../tests/cases/run/paired_resources.bsl)。
 
-- std 跟着这几条做：容器的 `get` 遇到有 `deinit` 的元素是编译错误（拷出来的还归容器管，用 `get_ptr`）；锁有不要守卫的 `lock_raw` / `read_raw` / `write_raw`
-  （和 `unlock` 配对，给 C 的钩子这类自己配对的地方用）。
-- 弱警告在编辑器里显示（LSP 的 Hint），命令行加 `--hints` 才显示，不算警告的个数，`--deny-warnings` 不管它。
+需要手动管理时，把可能提前退出的逻辑放进普通函数。拿到结果后先清理再返回。多次申请时只释放已取得的资源，成功时交给调用者的资源不能在这里释放。
+
+```zig
+fn process(mutex: *sync.Mutex) u32 | !ReadError {
+    mutex.lock_raw();
+    const result = process_locked();
+    mutex.unlock();
+    return result;
+}
+```
 
 ### 10.2 错误返回追踪
 

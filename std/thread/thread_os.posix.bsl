@@ -7,12 +7,12 @@ import std.sys.posix;
 pub fn os_spawn(B: type, b: *B, stack: usize) ?usize {
     const entry: *fn (?*anyopaque) ?*anyopaque = B.posix_entry;
     var attr: PthreadAttr = undefined;
-    _ = pthread_attr_init(&attr);
-    defer _ = pthread_attr_destroy(&attr);
+    if (pthread_attr_init(&attr) != 0) return null;
     _ = pthread_attr_setstacksize(&attr, stack);
     var t: usize = 0;
-    if (pthread_create(&t, &attr, entry, b) != 0) return null;
-    return t;
+    const status = pthread_create(&t, &attr, entry, b);
+    _ = pthread_attr_destroy(&attr);
+    return if (status == 0) t else null;
 }
 
 pub fn os_join(handle: usize) void {

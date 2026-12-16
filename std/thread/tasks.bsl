@@ -2,7 +2,7 @@
 任务池（std.md 第 3.1 节，自己写的工作窃取，参考 enkiTS、Chase-Lev、Rayon）：
 
     var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 等的时候调用的线程也干活
-    defer pool.deinit();
+    // 退出前显式调用 pool.deinit()。
     try tasks.group(&pool, |g| {                 // 块结束时全部做完；块里出错时没开始的不跑了
         const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });   // 函数 + 参数元组，参数拷进去
         lv.mesh = try mesh.wait();
@@ -144,35 +144,55 @@ pub const Pool = struct {
     quarantine: sync.Locked(collections.Deque(Owned)) = .{ .value = .{} }, // debug 档：组结束了的 Future 先放这里留一阵（再用就 panic）
 
     pub fn init(a: mem.Allocator, opts: Options) Error!*Pool {
-        const self = mem.create(a, Pool) catch |err| return err;
-        errdefer mem.destroy(a, self);
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        self.* = .{ .a, .workers = mem.alloc(a, Worker, opts.threads) catch |err| return err, .threads = mem.alloc(a, thread.Thread(void), opts.threads) catch |err| return err, .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
-        for (self.workers, 0..) |*w, i| w.* = .{ .pool = self, .index = i, .deque = .{ .buf = mem.alloc(a, ?*Task, cap) catch |err| return err, .mask = (cap - 1) as i64 } };
-        for (self.threads, 0..) |*t, i| t.* = thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&self.workers[i]}) catch |err| return err;
+        const workers = mem.alloc(a, Worker, opts.threads) catch |err| return err;
+        const threads = mem.alloc(a, thread.Thread(void), opts.threads) catch |err| {
+            mem.free(a, workers);
+            return err;
+        };
+        const self = mem.create(a, Pool) catch |err| {
+            mem.free(a, threads);
+            mem.free(a, workers);
+            return err;
+        };
+        self.* = .{ .a, .workers, .threads, .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
+        for (workers, 0..) |*w, i| {
+            const buf = mem.alloc(a, ?*Task, cap) catch |err| {
+                self.shutdown(i, 0);
+                return err;
+            };
+            w.* = .{ .pool = self, .index = i, .deque = .{ .buf, .mask = (cap - 1) as i64 } };
+        }
+        for (threads, 0..) |*t, i| {
+            t.* = thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&workers[i]}) catch |err| {
+                self.shutdown(workers.len, i);
+                return err;
+            };
+        }
         return self;
     }
 
     // 等正在跑的做完、停掉线程（排着队的不跑了）
     pub fn deinit(self: *Pool) void {
+        self.shutdown(self.workers.len, self.threads.len);
+    }
+
+    // 初始化中途失败时只等待已启动的线程，只释放已有队列的缓冲区。必须等工作线程退出后才释放 workers。
+    fn shutdown(self: *Pool, ready: usize, started: usize) void {
         self.stopping.store(true, .release);
-        self.wake.release(self.threads.len as u32 + 1);
-        for (self.threads) |*t| t.join();
-        for (self.workers) |*w| mem.free(self.a, w.deque.buf);
+        self.wake.release(started as u32 + 1);
+        for (self.threads[0..started]) |*t| t.join();
+        for (self.workers[0..ready]) |*w| mem.free(self.a, w.deque.buf);
         mem.free(self.a, self.workers);
         mem.free(self.a, self.threads);
-        var g = self.inject.lock();
-        g.value.deinit(self.a);
-        g.deinit();
+        self.inject.with_lock(|queue| queue.deinit(self.a));
         for (&self.prio) |*q| q.deinit(self.a);
         self.main_q.deinit(self.a);
-        {
-            var q = self.quarantine.lock();
-            defer q.deinit();
-            while (q.value.pop_front()) |o| o.free(o.p, self.a);
-            q.value.deinit(self.a);
-        }
+        self.quarantine.with_lock(|queue| {
+            while (queue.pop_front()) |o| o.free(o.p, self.a);
+            queue.deinit(self.a);
+        });
         mem.destroy(self.a, self);
     }
 
@@ -194,16 +214,16 @@ pub const Pool = struct {
             return;
         }
         o.kill(o.p);
-        var q = self.quarantine.lock();
-        defer q.deinit();
-        q.value.push_back(self.a, o) catch {
-            o.free(o.p, self.a);
-            return;
-        };
-        if (q.value.len() > quarantine_size) {
-            const old = q.value.pop_front().?;
-            old.free(old.p, self.a);
-        }
+        self.quarantine.with_lock(|queue| {
+            queue.push_back(self.a, o) catch {
+                o.free(o.p, self.a);
+                return;
+            };
+            if (queue.len() > quarantine_size) {
+                const old = queue.pop_front().?;
+                old.free(old.p, self.a);
+            }
+        });
     }
 
     // 放进队列（.normal）：池子的线程放自己的队列，别的放公共队列；满了返回 false（调用方直接跑）
@@ -215,11 +235,12 @@ pub const Pool = struct {
                 return true;
             }
         }
-        {
-            var g = self.inject.lock();
-            defer g.deinit();
-            g.value.push_back(self.a, t) catch return false;
-        }
+        var queued = false;
+        self.inject.with_lock(|queue| {
+            queue.push_back(self.a, t) catch return;
+            queued = true;
+        });
+        if (!queued) return false;
         self.notify();
         return true;
     }
@@ -247,11 +268,9 @@ pub const Pool = struct {
                 if (w.deque.pop()) |t| return t;
             }
         }
-        {
-            var g = self.inject.lock();
-            defer g.deinit();
-            if (g.value.pop_front()) |t| return t;
-        }
+        var injected: ?*Task = null;
+        self.inject.with_lock(|queue| { injected = queue.pop_front(); });
+        if (injected) |t| return t;
         const n = self.workers.len;
         const start = self.rr.fetch_add(1, .relaxed) as usize;
         for (0..n) |k| {
@@ -291,26 +310,27 @@ const PrioQueue = struct {
     count: atomic.Atomic(u32) = .{},
 
     fn push(self: *PrioQueue, a: mem.Allocator, t: *Task) bool {
-        var g = self.q.lock();
-        defer g.deinit();
-        g.value.push_back(a, t) catch return false;
-        _ = self.count.fetch_add(1, .release);
-        return true;
+        var queued = false;
+        self.q.with_lock(|queue| {
+            queue.push_back(a, t) catch return;
+            _ = self.count.fetch_add(1, .release);
+            queued = true;
+        });
+        return queued;
     }
 
     fn pop(self: *PrioQueue) ?*Task {
         if (self.count.load(.acquire) == 0) return null;
-        var g = self.q.lock();
-        defer g.deinit();
-        const t = g.value.pop_front() orelse return null;
-        _ = self.count.fetch_sub(1, .release);
-        return t;
+        var result: ?*Task = null;
+        self.q.with_lock(|queue| {
+            result = queue.pop_front();
+            if (result != null) _ = self.count.fetch_sub(1, .release);
+        });
+        return result;
     }
 
     fn deinit(self: *PrioQueue, a: mem.Allocator) void {
-        var g = self.q.lock();
-        defer g.deinit();
-        g.value.deinit(a);
+        self.q.with_lock(|queue| queue.deinit(a));
     }
 };
 
@@ -443,13 +463,14 @@ pub const Group = struct {
         const fut = mem.create(a, Future(F, A)) catch |err| return err;
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
         fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f, .args, .result = undefined, .group = self };
-        {
-            var g = self.owned.lock();
-            defer g.deinit();
-            g.value.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved, .kill = Future(F, A).kill }) catch |e| {
-                mem.destroy(a, fut);
-                return e;
-            };
+        var registered = false;
+        self.owned.with_lock(|list| {
+            list.push(a, .{ .p = fut, .free = Future(F, A).destroy, .unobserved = Future(F, A).unobserved, .kill = Future(F, A).kill }) catch return;
+            registered = true;
+        });
+        if (!registered) {
+            mem.destroy(a, fut);
+            return error.out_of_memory;
         }
         if (self.is_canceled()) {
             #atomic_store(&fut.done, 1, .release);
@@ -488,14 +509,14 @@ pub const Group = struct {
         while (#atomic_load(&self.pending.pending, .acquire) != 0) {
             if (!self.pool.help()) thread.yield_now();
         }
-        var g = self.owned.lock();
-        defer g.deinit();
-        for (g.value.items) |o| {
-            if (o.unobserved(o.p)) self.unobserved = true;
-            self.pool.retire(o);
-        }
-        g.value.deinit(self.pool.a);
-        g.value.* = .{};
+        self.owned.with_lock(|list| {
+            for (list.items) |o| {
+                if (o.unobserved(o.p)) self.unobserved = true;
+                self.pool.retire(o);
+            }
+            list.deinit(self.pool.a);
+            list.* = .{};
+        });
     }
 };
 
@@ -503,9 +524,11 @@ pub const Group = struct {
 // 有任务返回了错误、没人 wait 它时交出 error.task_failed。在任务里起的组以那个任务的组为父
 pub fn group(pool: *Pool, body: Fn(*Group) anyerror!void) anyerror!void {
     var g = Group{ .pool, .parent = current_group };
-    defer g.wait();
-    errdefer g.cancel();
-    body(&g) catch |err| return err;
+    body(&g) catch |err| {
+        g.cancel();
+        g.wait();
+        return err;
+    };
     g.wait();
     if (g.unobserved) return error.task_failed;
 }
@@ -551,7 +574,6 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
         return;
     }
     const cs = got catch unreachable;
-    defer mem.free(pool.a, cs);
     var left = sync.WaitGroup{};
     left.add(chunks as u32);
     for (cs, 0..) |*c, i| {
@@ -562,6 +584,7 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
     while (#atomic_load(&left.pending, .acquire) != 0) {
         if (!pool.help()) thread.yield_now();
     }
+    mem.free(pool.a, cs);
 }
 
 // 并行的聚合（第十五批：取代查询写法的 .par()，自己定的，见 syntax.md 第 14.1 节）：[0, n) 照 parallel_for 切块，每块从 init 起各自聚合进
@@ -585,11 +608,11 @@ pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: 
         body(.{ .start = 0, .end = n }, &out);
         return out;
     };
-    defer mem.free(pool.a, parts);
     for (parts) |*p| p.* = init;
     parallel_for(pool, chunks, .{ .min_range = 1 }, |cr| {
         for (cr.start..cr.end) |ci| body(.{ .start = ci * step, .end = #min(n, (ci + 1) * step) }, &parts[ci]);
     });
     for (parts) |p| merge(&out, p);
+    mem.free(pool.a, parts);
     return out;
 }

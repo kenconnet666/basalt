@@ -147,7 +147,7 @@ std_thread_Thread_deinit(&t);        /* defer 跑到：join */
 
 ### 2.2 锁 `std.thread.sync`
 
-锁按用途分四族；**都是全 0 就是没上锁**（`= .{}`，不用 `init` / `deinit`），都返回守卫，紧跟着写 `defer g.deinit()`，都有 `try_lock()`、`lock_timeout(dur)`、`lock_until(deadline)`。
+锁按用途分四族，默认值 `.{ }` 表示未上锁。用 `mutex.with_lock(|| { … });` 限定临界区，正常返回和提前返回都由库解锁。需要手动控制时，`lock()` 返回的守卫用 `guard.deinit()` 释放。
 慢路径都建在 `WaitOnAddress`（Windows，能等 1 / 2 / 4 / 8 字节）和 futex（Linux，只认 4 字节）上，不用 `SRWLOCK` 和 `pthread_mutex`：
 它们不保证偏向、不能放 1 字节、也接不上我们的调试检查和 Tracy。
 
@@ -235,8 +235,7 @@ for (;;) {
 
 #### 2.2.4 带数据的锁
 
-`Locked(T)`、`RwLocked(T)`：锁和它保护的数据放在一起，拿到守卫才碰得到 `g.value`。锁的种类是第二个参数，默认 `Mutex` / `RwLock`：
-`sync.Locked(Stats, sync.SpinLock)`、`sync.RwLocked(Table, sync.FairRwLock)`。守卫放掉（`deinit`）以后再用 `g.value` 是用的人的错（编译器不查，同 Zig）。
+把数据和锁放在一起时，`sync.Locked(T).with_lock` 给回调一个 `*T`，`sync.RwLocked(T).with_read` 给 `*const T`，`with_write` 给 `*T`。这些指针只在回调执行期间有效。第二个类型参数指定锁的实现，例如 `sync.Locked(Stats, sync.SpinLock)`。文件和内存的成对操作见 [语法第 10.1 节](syntax.md#101-用普通回调配对资源操作)。
 
 #### 2.2.5 无锁结构
 
