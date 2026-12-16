@@ -26,7 +26,7 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
     d.macho_uuid = img.uuid;
     d.lo = img.text_vmaddr;
     d.hi = #checked_add(img.text_vmaddr, img.text_size) orelse return error.no_symbols;
-    if (loaded) |image| try relocate_macho(d, image);
+    if (loaded) |image| (relocate_macho(d, image) catch |err| return err);
     d.dwarf = Dwarf.open(a, dsym.dwarf_sections()) catch return error.no_symbols;
 }
 
@@ -54,7 +54,7 @@ fn add_library(d: *Debugger, image: *const remote_protocol.LoadedImage) DebugErr
     errdefer mem.destroy(a, lib);
     lib.* = .{ .a };
     errdefer lib.deinit();
-    try load_macho(lib, image.pathname, image);
+    load_macho(lib, image.pathname, image) catch |err| return err;
     d.libraries.push(d.a, lib) catch return error.out_of_memory;
 }
 
@@ -93,32 +93,32 @@ test "Mach-O：按 UUID 识别动态库，忽略残缺快照，移除同址换�
         \\  {"load_address":4096,"mach_header":{"filetype":2}}
         \\]}
     ;
-    const loaded = try remote_protocol.images(arena.allocator(), raw);
+    const loaded = remote_protocol.images(arena.allocator(), raw) catch |err| return err;
     const exe = remote_protocol.executable(loaded) orelse return error.no_symbols;
-    try #expect(exe.load_address == 4096 and !exe.library());
+    #expect(exe.load_address == 4096 and !exe.library()) catch |err| return err;
     var d = Debugger{ .a, .primary = .{ .a, .lo = 4096, .hi = 8192 }, .done = true };
     defer d.deinit();
-    const lib = try mem.create(a, Symbols);
+    const lib = mem.create(a, Symbols) catch |err| return err;
     lib.* = .{ .a, .lo = 0, .hi = 1024 };
-    try d.libraries.push(a, lib);
+    d.libraries.push(a, lib) catch |err| return err;
     for (0..16) |i| lib.macho_uuid[i] = i as u8;
-    try relocate_macho(lib, &loaded[0]);
-    try #expect(lib.lo == 8192 and lib.hi == 9216 and lib.base == 8192);
-    try d.bps.push(a, .{ .id = 1, .addr = 8192, .inserted = false, .saved = 0 });
-    try d.bps.push(a, .{ .id = 2, .addr = 9216, .inserted = false, .saved = 0 });
+    relocate_macho(lib, &loaded[0]) catch |err| return err;
+    #expect(lib.lo == 8192 and lib.hi == 9216 and lib.base == 8192) catch |err| return err;
+    d.bps.push(a, .{ .id = 1, .addr = 8192, .inserted = false, .saved = 0 }) catch |err| return err;
+    d.bps.push(a, .{ .id = 2, .addr = 9216, .inserted = false, .saved = 0 }) catch |err| return err;
     refresh_macho(&d, loaded);
-    try #expect(d.libraries.items.len == 1 and d.bps.items.len == 2);
+    #expect(d.libraries.items.len == 1 and d.bps.items.len == 2) catch |err| return err;
     refresh_macho(&d, &.{});
-    try #expect(d.libraries.items.len == 1);
+    #expect(d.libraries.items.len == 1) catch |err| return err;
     var changed = loaded[0];
     changed.uuid = "00010203-0405-0607-0809-0a0b0c0d0e00";
-    try #expect(!changed.matches(&lib.macho_uuid));
+    #expect(!changed.matches(&lib.macho_uuid)) catch |err| return err;
     changed.uuid = "00010203-0405-0607-0809-0a0b0c0d0e0f";
-    try #expect(changed.matches(&lib.macho_uuid));
+    #expect(changed.matches(&lib.macho_uuid)) catch |err| return err;
     changed.uuid = "broken";
-    try #expect(!changed.matches(&lib.macho_uuid));
+    #expect(!changed.matches(&lib.macho_uuid)) catch |err| return err;
     changed.uuid = "00010203-0405-0607-0809-0a0b0c0d0e00";
-    try #expect_error(error.no_symbols, relocate_macho(lib, &changed));
+    #expect_error(error.no_symbols, relocate_macho(lib, &changed)) catch |err| return err;
     refresh_macho(&d, &.{ changed, exe.* });
-    try #expect(d.libraries.items.len == 0 and d.break_addr(1) == null and d.break_addr(2).? == 9216);
+    #expect(d.libraries.items.len == 0 and d.break_addr(1) == null and d.break_addr(2).? == 9216) catch |err| return err;
 }

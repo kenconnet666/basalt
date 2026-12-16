@@ -27,22 +27,22 @@ fn writer(fs: io.Io, dir: []const u8, seen: *Seen) void {
 
 fn write_steps(fs: io.Io, dir: []const u8, seen: *Seen) anyerror!void {
     var buf: [256]u8 = undefined;
-    const a = try path(&buf, dir, "a.txt");
-    try io.write_file(fs, a, "one");
-    var f = try fs.open(a, .{ .write = true, .append = true });
-    try f.write_all(fs, " two");
+    const a = path(&buf, dir, "a.txt") catch |err| return err;
+    io.write_file(fs, a, "one") catch |err| return err;
+    var f = fs.open(a, .{ .write = true, .append = true }) catch |err| return err;
+    f.write_all(fs, " two") catch |err| return err;
     f.close(fs);
     var buf2: [256]u8 = undefined;
-    const b = try path(&buf2, dir, "b.txt");
-    try fs.rename(a, b);
+    const b = path(&buf2, dir, "b.txt") catch |err| return err;
+    fs.rename(a, b) catch |err| return err;
     var buf3: [256]u8 = undefined;
-    try fs.make_dir(try path(&buf3, dir, "sub"));
+    fs.make_dir(path(&buf3, dir, "sub") catch |err| return err) catch |err| return err;
     seen.sub_ready.wait(fs);
     var buf4: [256]u8 = undefined;
-    try io.write_file(fs, try path(&buf4, dir, "sub/c.txt"), "c");
-    try fs.delete(b);
+    io.write_file(fs, path(&buf4, dir, "sub/c.txt") catch |err| return err, "c") catch |err| return err;
+    fs.delete(b) catch |err| return err;
     var buf5: [256]u8 = undefined;
-    try io.write_file(fs, try path(&buf5, dir, "done.txt"), "");
+    io.write_file(fs, path(&buf5, dir, "done.txt") catch |err| return err, "") catch |err| return err;
 }
 
 fn path(buf: *[256]u8, dir: []const u8, name: []const u8) anyerror![]const u8 {
@@ -62,13 +62,13 @@ fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) anyerror!void {
     fs.make_dir("basalt-out") catch {}; // 临时目录放在 basalt-out 下面（已经被 git 忽略）
     clean(fs, dir);
     fs.make_dir(dir) catch {};
-    var w = try io.Watcher.init(fs, a, dir, .{ .recursive = true });
+    var w = io.Watcher.init(fs, a, dir, .{ .recursive = true }) catch |err| return err;
     defer w.deinit(fs);
     var seen: Seen = .{};
     var g = io.Group.init(fs, a);
-    try g.spawn(writer, .{ fs, dir, &seen });
+    g.spawn(writer, .{ fs, dir, &seen }) catch |err| return err;
     while (true) {
-        const c = try w.next(fs);
+        const c = w.next(fs) catch |err| return err;
         if (c.kind == .created and c.path == "done.txt") break;
         if (c.kind == .created and c.path == "a.txt") seen.created_a = true;
         if (c.kind == .modified and (c.path == "a.txt" or c.path == "b.txt")) seen.modified = true;
@@ -82,13 +82,13 @@ fn exercise(fs: io.Io, a: mem.Allocator, dir: []const u8) anyerror!void {
         if (c.kind == .deleted and c.path == "b.txt") seen.deleted_b = true;
     }
     g.wait();
-    try #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b);
-    try #expect(seen.created_sub and seen.created_c and seen.deleted_b);
+    #expect(seen.created_a and seen.modified and seen.renamed_from_a and seen.renamed_to_b) catch |err| return err;
+    #expect(seen.created_sub and seen.created_c and seen.deleted_b) catch |err| return err;
     clean(fs, dir);
 }
 
 test "阻塞版" {
-    try exercise(io.blocking(), testing.allocator(), "basalt-out/watch_blocking.tmp");
+    exercise(io.blocking(), testing.allocator(), "basalt-out/watch_blocking.tmp") catch |err| return err;
 }
 
 fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
@@ -99,9 +99,9 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 
 test "事件版" {
     const a = testing.allocator();
-    var ev = try io.Evented.init(a, .{});
+    var ev = io.Evented.init(a, .{}) catch |err| return err;
     defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    try #expect(!failed);
+    #expect(!failed) catch |err| return err;
 }

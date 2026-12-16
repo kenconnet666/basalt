@@ -341,7 +341,7 @@ pub const SimIo = struct {
             }
         } else {
             if (!opts.create) return error.not_found;
-            try self.parent_ok(key);
+            self.parent_ok(key) catch |cause| return cause;
             self.add_node(key, false);
             n = self.nodes.get(key);
         }
@@ -424,11 +424,11 @@ pub const SimIo = struct {
         defer mem.free(a, dst);
         const n = self.nodes.get(src) orelse return error.not_found;
         if (src == dst) return;
-        try self.parent_ok(dst);
+        self.parent_ok(dst) catch |cause| return cause;
         if (self.nodes.get(dst)) |old| {
             if (old.is_dir != n.is_dir) return if (old.is_dir) error.is_dir else error.not_dir;
             if (old.is_dir and self.has_children(dst)) return error.not_empty;
-            try self.delete(to);
+            self.delete(to) catch |cause| return cause;
         }
         var moving: List([]const u8) = .{}; // 它和它下面的（按旧的键）
         defer moving.deinit(a);
@@ -451,7 +451,7 @@ pub const SimIo = struct {
         const key = norm(self.a, path);
         defer mem.free(self.a, key);
         if (is_root(key) or self.nodes.contains(key)) return error.already_exists;
-        try self.parent_ok(key);
+        self.parent_ok(key) catch |cause| return cause;
         self.add_node(key, true);
     }
 

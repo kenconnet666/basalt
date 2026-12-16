@@ -85,8 +85,8 @@ test "裸机的链接脚本：内存、向量表、没有处理的异常指到 D
     const al = arena.allocator();
     const t = platform.parse("thumbv7em-none").?;
     const ld = linker_script(al, t, &.{ .{ .name = "FLASH", .origin = 0, .length = 262144 }, .{ .name = "RAM", .origin = 0x2000_0000, .length = 65536 } }, &.{ "UART0", "", "TIMER0" });
-    try #expect(ld.index_of("EXTERN(__INTERRUPTS);") != null and ld.index_of("PROVIDE(TIMER0 = DefaultHandler);") != null and ld.index_of("PROVIDE( = ") == null);
-    try #expect(ld.index_of("  RAM : ORIGIN = 0x20000000, LENGTH = 65536\n") != null);
-    try #expect(ld.index_of("PROVIDE(SysTick = DefaultHandler);") != null);
-    try #expect(ld.index_of("KEEP(*(.vector_table.exceptions));") != null and ld.index_of("> RAM AT > FLASH") != null);
+    #expect(ld.index_of("EXTERN(__INTERRUPTS);") != null and ld.index_of("PROVIDE(TIMER0 = DefaultHandler);") != null and ld.index_of("PROVIDE( = ") == null) catch |err| return err;
+    #expect(ld.index_of("  RAM : ORIGIN = 0x20000000, LENGTH = 65536\n") != null) catch |err| return err;
+    #expect(ld.index_of("PROVIDE(SysTick = DefaultHandler);") != null) catch |err| return err;
+    #expect(ld.index_of("KEEP(*(.vector_table.exceptions));") != null and ld.index_of("> RAM AT > FLASH") != null) catch |err| return err;
 }

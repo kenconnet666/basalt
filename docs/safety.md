@@ -11,16 +11,16 @@
 
 ```zig
 fn finish(a: mem.Allocator) anyerror!List(u8) {
-    var conn = try Conn.open(a);
+    var conn = Conn.open(a) catch |err| return err;
     defer conn.sock.deinit();      // 只交出 buf：剩下的字段自己放
-    try conn.flush();
+    conn.flush() catch |err| return err;
     return conn.buf;
 }
 
 fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
-    var m = try Model.init(a);
+    var m = Model.init(a) catch |err| return err;
     errdefer m.deinit(a);          // 造好再交出去：只在出错时放
-    try m.read(path);
+    m.read(path) catch |err| return err;
     return m;
 }
 ```
@@ -65,7 +65,7 @@ fn load(a: mem.Allocator, path: []const u8) anyerror!Model {
 |---|---|---|---|
 | S022 | 错误 | `defer x.deinit(…)` 还活着就 `return x`：调用方拿到放掉了的 | 能返回错误的函数一键改成 `errdefer`；不能的去掉 `defer` |
 | S106 | 警告 | 新拿到的资源没放也没交出去（从别处复制来的不算，归 S112） | 紧跟着声明加 `defer x.deinit(…)` |
-| S110 | 警告 | 声明和释放（隔着几句的 `defer`、手动的 `x.deinit(…)`）之间有会跳过它的 `return` / `try`：漏放 | 中间没别的 `defer` 时一键把 `defer` 挪到声明后面 |
+| S110 | 警告 | 声明和释放（隔着几句的 `defer`、手动的 `x.deinit(…)`）之间有会跳过它的 `return`：漏放 | 中间没别的 `defer` 时一键把 `defer` 挪到声明后面 |
 | S111 | 弱警告 | `defer x.deinit(…)` 隔着几句才写（还没漏） | 同上 |
 | S112 | 警告 | 从字段、元素、`*p`、联合的载荷、全局变量里按值复制出资源：还归原处管，放了就放两次 | 用指针，或者 `clone`；要拿走用 `mem.replace(&x.field, .{})`（原处换成新的） |
 | S113 | 警告 | `_ = f();`、不接返回值：丢掉了新拿到的资源 | 接住、放掉 |

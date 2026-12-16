@@ -29,52 +29,52 @@ pub fn main() anyerror!void {
     }
     io.println("");
 
-    const nfc = try text.normalize(a, "e\u{301}", .nfc); // → é（U+00E9）
+    const nfc = text.normalize(a, "e\u{301}", .nfc) catch |err| return err; // → é（U+00E9）
     defer mem.free(a, nfc);
-    const nfd = try text.normalize(a, "\u{E9}", .nfd); // → e + U+0301
+    const nfd = text.normalize(a, "\u{E9}", .nfd) catch |err| return err; // → e + U+0301
     defer mem.free(a, nfd);
-    const jamo = try text.normalize(a, "\u{D55C}\u{AE00}", .nfd); // 한글 → 六个字母
+    const jamo = text.normalize(a, "\u{D55C}\u{AE00}", .nfd) catch |err| return err; // 한글 → 六个字母
     defer mem.free(a, jamo);
-    const back = try text.normalize(a, jamo, .nfc);
+    const back = text.normalize(a, jamo, .nfc) catch |err| return err;
     defer mem.free(a, back);
     io.println($"nfc {nfc.len} {nfd.len} nfd {jamo.len} {text.count(jamo)} hangul {back == "\u{D55C}\u{AE00}"}");
 
-    const up = try text.to_upper(a, "stra\u{DF}e");
+    const up = text.to_upper(a, "stra\u{DF}e") catch |err| return err;
     defer mem.free(a, up);
-    const low = try text.to_lower(a, "\u{130}");
+    const low = text.to_lower(a, "\u{130}") catch |err| return err;
     defer mem.free(a, low);
     const f1 = text.eql_fold("Stra\u{DF}e", "STRASSE");
     const f2 = text.eql_fold("\u{3A3}\u{391}\u{3A3}", "\u{3C3}\u{3B1}\u{3C2}"); // ΣΑΣ / σας
     const f3 = text.eql_fold("abc", "abd");
     io.println($"case {up} \u{130}→{low} {low.len} fold {f1} {f2} {f3}");
     // 词尾的 Σ 小写是 ς（前面有字母、后面没有），单独的、词中间的是 σ；撇号不算断开
-    const sg = try text.to_lower(a, "\u{39F}\u{394}\u{39F}\u{3A3} \u{3A3}\u{391}\u{3A3} \u{3A3}");
+    const sg = text.to_lower(a, "\u{39F}\u{394}\u{39F}\u{3A3} \u{3A3}\u{391}\u{3A3} \u{3A3}") catch |err| return err;
     defer mem.free(a, sg);
-    const ap = try text.to_lower(a, "\u{3A3}'\u{3A3}");
+    const ap = text.to_lower(a, "\u{3A3}'\u{3A3}") catch |err| return err;
     defer mem.free(a, ap);
     io.println($"sigma {sg} {ap}");
     // 兼容的规范化：连字 ﬃ、全角的数字、上标换成普通的；NFKC 把半角的カ和浊点合成ガ，NFKD 拆成两个
-    const k1 = try text.normalize(a, "\u{FB03}\u{FF12}\u{FF15}", .nfkc);
+    const k1 = text.normalize(a, "\u{FB03}\u{FF12}\u{FF15}", .nfkc) catch |err| return err;
     defer mem.free(a, k1);
-    const k2 = try text.normalize(a, "\u{B2}", .nfc);
+    const k2 = text.normalize(a, "\u{B2}", .nfc) catch |err| return err;
     defer mem.free(a, k2);
-    const k3 = try text.normalize(a, "\u{B2}", .nfkc);
+    const k3 = text.normalize(a, "\u{B2}", .nfkc) catch |err| return err;
     defer mem.free(a, k3);
-    const k4 = try text.normalize(a, "\u{FF76}\u{FF9E}", .nfkc);
+    const k4 = text.normalize(a, "\u{FF76}\u{FF9E}", .nfkc) catch |err| return err;
     defer mem.free(a, k4);
-    const k5 = try text.normalize(a, "\u{FF76}\u{FF9E}", .nfkd);
+    const k5 = text.normalize(a, "\u{FF76}\u{FF9E}", .nfkd) catch |err| return err;
     defer mem.free(a, k5);
     io.println($"nfkc {k1} {k2} {k3} {k4} nfkd {text.count(k5) + 1}");
     // 土耳其语：I → ı、İ → i、I 加 U+0307 → i（隔着不是 0 / 230 类的不算）、i → İ；通用的规则里 I → i
-    const t1 = try text.to_lower_turkic(a, "Istanbul");
+    const t1 = text.to_lower_turkic(a, "Istanbul") catch |err| return err;
     defer mem.free(a, t1);
-    const t2 = try text.to_lower_turkic(a, "\u{130}stanbul");
+    const t2 = text.to_lower_turkic(a, "\u{130}stanbul") catch |err| return err;
     defer mem.free(a, t2);
-    const t3 = try text.to_lower_turkic(a, "I\u{307}\u{301}");
+    const t3 = text.to_lower_turkic(a, "I\u{307}\u{301}") catch |err| return err;
     defer mem.free(a, t3);
-    const t4 = try text.to_upper_turkic(a, "izin");
+    const t4 = text.to_upper_turkic(a, "izin") catch |err| return err;
     defer mem.free(a, t4);
-    const t5 = try text.to_lower(a, "I");
+    const t5 = text.to_lower(a, "I") catch |err| return err;
     defer mem.free(a, t5);
     io.println($"turkic {t1} {t2} {t3} {t4} general {t5}");
 

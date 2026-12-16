@@ -59,7 +59,7 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     var n: usize = 0;
     while (w[n] != 0) n += 1;
     const len = WideCharToMultiByte(65001, 0, w, n as i32, null, 0, null, null);
-    const line = try mem.alloc(a, u8, len as usize);
+    const line = mem.alloc(a, u8, len as usize) catch |err| return err;
     defer mem.free(a, line);
     _ = WideCharToMultiByte(65001, 0, w, n as i32, line.ptr, len, null, null);
     return split_command_line(a, line);
@@ -87,7 +87,7 @@ pub fn os_set_cwd(path: []const u8) ProcessError!void {
     const a = heap.gpa();
     var w: List(u16) = .{};
     defer w.deinit(a);
-    try append_wide(a, path, &w, true);
+    append_wide(a, path, &w, true) catch |err| return err;
     if (SetCurrentDirectoryW(w.items.ptr) == 0) return error.not_found;
 }
 
@@ -106,7 +106,7 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
     var w: [32768]u16 = undefined;
     const n = GetModuleFileNameW(null, &w, w.len as u32);
     if (n == 0 or n >= w.len) return null;
-    return try utf8_of(a, w[0..n]);
+    return utf8_of(a, w[0..n]) catch |err| return err;
 }
 
 // ---------------------------------------------------------------- 接口：环境变量
@@ -114,7 +114,7 @@ pub fn os_exe_path(a: mem.Allocator) mem.Error!?[]u8 {
 pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     if (name.len > 32767 * 3) return null; // UTF-16 的一个码元至多占三个 UTF-8 字节
     var local: [256]u16 = undefined;
-    const wname = if (name.len < local.len) local[0..] else try mem.alloc(a, u16, name.len + 1);
+    const wname = if (name.len < local.len) local[0..] else mem.alloc(a, u16, name.len + 1) catch |err| return err;
     defer if (name.len >= local.len) mem.free(a, wname);
     const n = MultiByteToWideChar(65001, 8, name.ptr, name.len as i32, wname.ptr, (wname.len - 1) as i32);
     if (n <= 0) return null;
@@ -125,20 +125,20 @@ pub fn os_env_var(a: mem.Allocator, name: []const u8) mem.Error!?[]u8 {
     const len = GetEnvironmentVariableW(wname.ptr, &wval, wval.len as u32);
     if (len == 0) {
         if (GetLastError() != 0) return null;
-        return try mem.alloc(a, u8, 0);
+        return mem.alloc(a, u8, 0) catch |err| return err;
     }
     if (len >= wval.len) return null;
-    return try utf8_of(a, wval[0..len]);
+    return utf8_of(a, wval[0..len]) catch |err| return err;
 }
 
 pub fn os_set_env(name: []const u8, value: ?[]const u8) ProcessError!void {
     const a = heap.gpa();
     var wname: List(u16) = .{};
     defer wname.deinit(a);
-    try append_wide(a, name, &wname, true);
+    append_wide(a, name, &wname, true) catch |err| return err;
     var wval: List(u16) = .{};
     defer wval.deinit(a);
-    if (value) |v| try append_wide(a, v, &wval, true);
+    if (value) |v| (append_wide(a, v, &wval, true) catch |err| return err);
     if (SetEnvironmentVariableW(wname.items.ptr, if (value != null) wval.items.ptr else null) == 0) {
         const e = GetLastError();
         if (e == 203 and value == null) return; // 已经不存在，与 unsetenv 一致
@@ -159,11 +159,11 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Er
         if (block[i] != '=') {
             const len = WideCharToMultiByte(65001, 0, block + i, n as i32, null, 0, null, null);
             const start = bytes.items.len;
-            try bytes.ensure_capacity(a, start + len as usize);
+            bytes.ensure_capacity(a, start + len as usize) catch |err| return err;
             _ = WideCharToMultiByte(65001, 0, block + i, n as i32, bytes.items.ptr + start, len, null, null);
             bytes.items = bytes.items.ptr[0 .. start + len as usize];
-            try ends.push(a, start);
-            try ends.push(a, bytes.items.len);
+            ends.push(a, start) catch |err| return err;
+            ends.push(a, bytes.items.len) catch |err| return err;
         }
         i += n + 1;
     }
@@ -172,7 +172,7 @@ pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) mem.Er
 // UTF-16 → 新分配的 UTF-8
 fn utf8_of(a: mem.Allocator, w: []const u16) mem.Error![]u8 {
     const len = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, null, 0, null, null);
-    const out = try mem.alloc(a, u8, len as usize);
+    const out = mem.alloc(a, u8, len as usize) catch |err| return err;
     _ = WideCharToMultiByte(65001, 0, w.ptr, w.len as i32, out.ptr, len, null, null);
     return out;
 }
@@ -213,13 +213,13 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
     const a = heap.gpa();
     var line: List(u16) = .{};
     defer line.deinit(a);
-    try command_line(a, cmd.argv, &line);
+    command_line(a, cmd.argv, &line) catch |err| return err;
     var dir_w: List(u16) = .{};
     defer dir_w.deinit(a);
-    if (cmd.cwd) |d| try append_wide(a, d, &dir_w, true);
+    if (cmd.cwd) |d| (append_wide(a, d, &dir_w, true) catch |err| return err);
     var app_w: List(u16) = .{};
     defer app_w.deinit(a);
-    if (cmd.program) |p| try append_wide(a, p, &app_w, true);
+    if (cmd.program) |p| (append_wide(a, p, &app_w, true) catch |err| return err);
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
     defer for (0..3) |i| {
         if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
@@ -228,7 +228,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
         if (ends[i].parent) |h| _ = CloseHandle(h);
     };
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
-    for (0..3) |i| ends[i] = try std_end(modes[i], i, overlapped);
+    for (0..3) |i| ends[i] = std_end(modes[i], i, overlapped) catch |err| return err;
     // 只让子进程继承这几个句柄
     var handles: [3]?*anyopaque = .{ null, null, null };
     var count: usize = 0;
@@ -370,8 +370,8 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
 fn command_line(a: mem.Allocator, argv: []const []const u8, out: *List(u16)) ProcessError!void {
     var line: List(u8) = .{};
     defer line.deinit(a);
-    try append_command_line(a, argv, &line);
-    try append_wide(a, line.items, out, true);
+    append_command_line(a, argv, &line) catch |err| return err;
+    append_wide(a, line.items, out, true) catch |err| return err;
 }
 
 // UTF-8 → UTF-16 接到 out 后面（zero：再接一个 0）

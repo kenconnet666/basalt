@@ -32,108 +32,108 @@ fn trim(s: []const u8) []const u8 {
 fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     // run：输出、错误、退出码
     var argv = shell("echo hello& echo oops 1>&2& exit /b 3", "echo hello; echo oops 1>&2; exit 3");
-    var out = try io.process.run(fs, a, .{ .argv = &argv });
+    var out = io.process.run(fs, a, .{ .argv = &argv }) catch |cause| return cause;
     defer out.deinit(a);
-    try #expect(trim(out.stdout) == "hello");
-    try #expect(trim(out.stderr) == "oops");
-    try #expect(out.code == 3);
+    #expect(trim(out.stdout) == "hello") catch |cause| return cause;
+    #expect(trim(out.stderr) == "oops") catch |cause| return cause;
+    #expect(out.code == 3) catch |cause| return cause;
 
     // 输出很多：两个管道一起读，不会卡住
     var big = shell("for /l %i in (1,1,3000) do @echo line %i& echo err %i 1>&2", "i=0; while [ $i -lt 3000 ]; do echo line $i; echo err $i 1>&2; i=$((i+1)); done");
-    var lots = try io.process.run(fs, a, .{ .argv = &big });
+    var lots = io.process.run(fs, a, .{ .argv = &big }) catch |cause| return cause;
     defer lots.deinit(a);
-    try #expect(lots.code == 0 and lots.stdout.len > 20000 and lots.stderr.len > 15000);
+    #expect(lots.code == 0 and lots.stdout.len > 20000 and lots.stderr.len > 15000) catch |cause| return cause;
 
     // 限时：睡很久的到时间连子进程一起结束、马上回来；快的不等到限时
     const t0 = time.Instant.now();
     var sleeper = shell("ping -n 30 127.0.0.1 >nul", "sleep 30");
-    var cut = try io.process.run_with(fs, a, .{ .argv = &sleeper }, .{ .timeout = time.Duration.from_ms(300) });
+    var cut = io.process.run_with(fs, a, .{ .argv = &sleeper }, .{ .timeout = time.Duration.from_ms(300) }) catch |cause| return cause;
     defer cut.deinit(a);
-    try #expect(cut.timed_out and cut.code != 0);
+    #expect(cut.timed_out and cut.code != 0) catch |cause| return cause;
     var quick = shell("echo hi", "echo hi");
-    var fast = try io.process.run_with(fs, a, .{ .argv = &quick }, .{ .timeout = time.Duration.from_ms(20000) });
+    var fast = io.process.run_with(fs, a, .{ .argv = &quick }, .{ .timeout = time.Duration.from_ms(20000) }) catch |cause| return cause;
     defer fast.deinit(a);
-    try #expect(!fast.timed_out and fast.code == 0);
-    try #expect(t0.elapsed().ms() < 10000);
+    #expect(!fast.timed_out and fast.code == 0) catch |cause| return cause;
+    #expect(t0.elapsed().ms() < 10000) catch |cause| return cause;
 
     // stdin 接管道：写进去、关掉，子进程原样写回来
     const cat: []const []const u8 = if (builtin.os == .windows) &.{ "findstr", "^" } else &.{"cat"};
-    var child = try io.process.spawn(fs, .{ .argv = cat, .stdin = .pipe, .stdout = .pipe });
-    try child.stdin.?.write_all(fs, "piped text\n");
+    var child = io.process.spawn(fs, .{ .argv = cat, .stdin = .pipe, .stdout = .pipe }) catch |cause| return cause;
+    child.stdin.?.write_all(fs, "piped text\n") catch |cause| return cause;
     fs.close(child.stdin.?);
     child.stdin = null;
     var buf: [256]u8 = undefined;
     var got: usize = 0;
     while (true) {
-        const n = try child.stdout.?.read(fs, buf[got..]);
+        const n = child.stdout.?.read(fs, buf[got..]) catch |cause| return cause;
         if (n == 0) break;
         got += n;
     }
     fs.close(child.stdout.?);
-    try #expect(child.wait(fs) == 0);
-    try #expect(trim(buf[0..got]) == "piped text");
+    #expect(child.wait(fs) == 0) catch |cause| return cause;
+    #expect(trim(buf[0..got]) == "piped text") catch |cause| return cause;
 
     // cwd：在指定的目录里跑
     const dir = if (builtin.os == .windows) "C:\\Windows" else "/tmp";
     var pwd = shell("cd", "pwd");
-    var here = try io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir });
+    var here = io.process.run(fs, a, .{ .argv = &pwd, .cwd = dir }) catch |cause| return cause;
     defer here.deinit(a);
-    try #expect(trim(here.stdout) == dir);
+    #expect(trim(here.stdout) == dir) catch |cause| return cause;
 
     // program：起的是它，argv[0] 只是名字（Linux 的 sh -c 里 $0 就是它）
     const named: []const []const u8 = if (builtin.os == .windows) &.{ "not-a-program", "/c", "echo named" } else &.{ "named", "-c", "echo $0" };
-    var other = try io.process.run(fs, a, .{ .argv = named, .program = if (builtin.os == .windows) "C:\\Windows\\System32\\cmd.exe" else "/bin/sh" });
+    var other = io.process.run(fs, a, .{ .argv = named, .program = if (builtin.os == .windows) "C:\\Windows\\System32\\cmd.exe" else "/bin/sh" }) catch |cause| return cause;
     defer other.deinit(a);
-    try #expect(trim(other.stdout) == "named");
+    #expect(trim(other.stdout) == "named") catch |cause| return cause;
 
     // 两个管道同时灌满（读 stderr 的在另一个线程上），收的分配器是 Arena（不能几个线程同时用）：两边各是各的，不串。
     // 撞上要两个线程恰好同时要内存，这里不一定每次都撞得上（run_with 修之前用例的流水线偶尔撞上过）
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     var flood = shell("for /L %i in (1,1,3000) do @(echo out%i& echo err%i 1>&2)", "i=0; while [ $i -lt 3000 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done");
-    var both = try io.process.run(fs, arena.allocator(), .{ .argv = &flood });
+    var both = io.process.run(fs, arena.allocator(), .{ .argv = &flood }) catch |cause| return cause;
     defer both.deinit(arena.allocator());
     var outs: usize = 0;
     var lines = both.stdout.lines();
     while (lines.next()) |ln| {
-        try #expect(trim(ln).starts_with("out"));
+        #expect(trim(ln).starts_with("out")) catch |cause| return cause;
         outs += 1;
     }
     var errs: usize = 0;
     lines = both.stderr.lines();
     while (lines.next()) |ln| {
-        try #expect(trim(ln).starts_with("err"));
+        #expect(trim(ln).starts_with("err")) catch |cause| return cause;
         errs += 1;
     }
-    try #expect(outs == 3000 and errs == 3000);
+    #expect(outs == 3000 and errs == 3000) catch |cause| return cause;
 
     // set_env：子进程继承；try_wait 不等（跑完以前是 null）
-    try io.process.set_env("BASALT_PROCESS_CASE", "from parent");
+    io.process.set_env("BASALT_PROCESS_CASE", "from parent") catch |cause| return cause;
     defer io.process.set_env("BASALT_PROCESS_CASE", null) catch {};
     var echo = shell("echo %BASALT_PROCESS_CASE%", "echo $BASALT_PROCESS_CASE");
-    var got_env = try io.process.run(fs, a, .{ .argv = &echo });
+    var got_env = io.process.run(fs, a, .{ .argv = &echo }) catch |cause| return cause;
     defer got_env.deinit(a);
-    try #expect(trim(got_env.stdout) == "from parent");
+    #expect(trim(got_env.stdout) == "from parent") catch |cause| return cause;
     var nap = shell("ping -n 2 127.0.0.1 >nul", "sleep 1");
-    var napping = try io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore });
-    try #expect(napping.try_wait() == null);
+    var napping = io.process.spawn(fs, .{ .argv = &nap, .stdout = .ignore }) catch |cause| return cause;
+    #expect(napping.try_wait() == null) catch |cause| return cause;
     var waited: ?u32 = null;
     while (waited == null) {
-        try fs.sleep(.from_ms(20));
+        fs.sleep(.from_ms(20)) catch |cause| return cause;
         waited = napping.try_wait();
     }
-    try #expect(waited.? == 0);
+    #expect(waited.? == 0) catch |cause| return cause;
 
     // kill：子进程起的孙进程（Windows 的 ping、Linux 的 sleep）一起结束，wait 马上回来
     var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
-    var long = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });
+    var long = io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore }) catch |cause| return cause;
     long.kill(fs);
     const code = long.wait(fs);
-    try #expect(code != 0);
+    #expect(code != 0) catch |cause| return cause;
 }
 
 test "阻塞版" {
-    try exercise(io.blocking(), testing.allocator());
+    exercise(io.blocking(), testing.allocator()) catch |cause| return cause;
 }
 
 fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
@@ -144,32 +144,32 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 
 test "事件版" {
     const a = testing.allocator();
-    var ev = try io.Evented.init(a, .{});
+    var ev = io.Evented.init(a, .{}) catch |cause| return cause;
     defer ev.deinit();
     var failed = false;
     ev.run(evented_main, .{ &ev, a, &failed });
-    try #expect(!failed);
+    #expect(!failed) catch |cause| return cause;
 }
 
 test "找不到的程序" {
     const fs = io.blocking();
-    try #expect_error(error.not_found, io.process.spawn(fs, .{ .argv = &.{"no-such-program-basalt-test"} }));
-    try #expect_error(error.invalid_argument, io.process.spawn(fs, .{ .argv = &.{} }));
+    #expect_error(error.not_found, io.process.spawn(fs, .{ .argv = &.{"no-such-program-basalt-test"} })) catch |cause| return cause;
+    #expect_error(error.invalid_argument, io.process.spawn(fs, .{ .argv = &.{} })) catch |cause| return cause;
 }
 
 test "环境变量、程序自己的路径" {
     const a = testing.allocator();
-    const path = (try io.process.env_var(a, "PATH")) orelse return error.no_path;
+    const path = (io.process.env_var(a, "PATH") catch |cause| return cause) orelse return error.no_path;
     defer mem.free(a, path);
-    try #expect(path.len > 0);
-    try #expect(try io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42") == null);
-    try #expect(try io.process.env_var(a, "") == null);
+    #expect(path.len > 0) catch |cause| return cause;
+    #expect((io.process.env_var(a, "BASALT_NO_SUCH_VARIABLE_42") catch |cause| return cause) == null) catch |cause| return cause;
+    #expect((io.process.env_var(a, "") catch |cause| return cause) == null) catch |cause| return cause;
     // 这个程序自己的全路径（找放在旁边的库、配置用）
-    const self = (try io.process.exe_path(a)) orelse return error.no_exe_path;
+    const self = (io.process.exe_path(a) catch |cause| return cause) orelse return error.no_exe_path;
     defer mem.free(a, self);
     const sep = self.index_of_byte('/') != null or self.index_of_byte('\\') != null;
-    try #expect(self.len > 0 and sep);
+    #expect(self.len > 0 and sep) catch |cause| return cause;
     var blk = io.blocking();
-    const st = try blk.stat(self);
-    try #expect(st.size > 0);
+    const st = blk.stat(self) catch |cause| return cause;
+    #expect(st.size > 0) catch |cause| return cause;
 }

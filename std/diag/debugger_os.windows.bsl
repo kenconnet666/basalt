@@ -239,9 +239,9 @@ fn thread_handle(d: *Debugger) isize {
 pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
-    const ctx = try ctx_buf(arena.allocator());
+    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
     const h = thread_handle(d);
-    try get_ctx(d, h, ctx);
+    get_ctx(d, h, ctx) catch |err| return err;
     return switch (r) {
         .rax => rd64(ctx, 0x78),
         .rcx => rd64(ctx, 0x80),
@@ -264,8 +264,8 @@ pub fn os_mem_read(d: *Debugger, addr: u64, buf: []u8) bool {
 pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
-    const ctx = try ctx_buf(arena.allocator());
-    try get_ctx(d, thread_handle(d), ctx);
+    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
+    get_ctx(d, thread_handle(d), ctx) catch |err| return err;
     var r = unwind.Regs.init();
     r.rip = rd64(ctx, 0xf8);
     // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
@@ -286,8 +286,8 @@ pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![
 fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) DebugError!void {
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
-    const ctx = try ctx_buf(arena.allocator());
-    try get_ctx(d, h, ctx);
+    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
+    get_ctx(d, h, ctx) catch |err| return err;
     wr64(ctx, 0xf8, rip);
     if (trap) |t| {
         const fl = rd32(ctx, 0x44);
@@ -341,14 +341,14 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (cur) |idx| {
         const bp = &d.bps.items[idx];
         os_remove(d, bp);
-        try set_rip(d, thread_handle(d), bp.addr, true);
+        set_rip(d, thread_handle(d), bp.addr, true) catch |err| return err;
         d.stepping_over = bp.addr;
         const ev = block: {
             defer release_peers(d);
             for (d.tids.items, 0..) |t, i| {
-                if (t != d.tid) try park_thread(d, t, d.thandles.items[i]);
+                if (t != d.tid) (park_thread(d, t, d.thandles.items[i]) catch |err| return err);
             }
-            break :block try wait_for(d, status);
+            break :block (wait_for(d, status) catch |err| return err);
         };
         status = dbg_continue;
         if (d.stepping_over) |_| {} // wait_for 里处理了单步异常、重新插回
@@ -358,10 +358,10 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
             else => return ev,
         }
     } else if (single) {
-        try set_rip(d, thread_handle(d), try os_reg(d, .rip), true);
-        return try wait_for(d, status);
+        set_rip(d, thread_handle(d), os_reg(d, .rip) catch |err| return err, true) catch |err| return err;
+        return wait_for(d, status) catch |err| return err;
     }
-    return try wait_for(d, status);
+    return wait_for(d, status) catch |err| return err;
 }
 
 // 继续进程、等下一个事件；返回要报告的，中途的无关事件（加载 DLL、起线程、系统的第一个断点）自己处理掉
@@ -399,7 +399,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     if (bp_at(d, addr)) |i| {
                         const bp = &d.bps.items[i];
                         os_remove(d, bp);
-                        try set_rip(d, thread_handle(d), bp.addr, null);
+                        set_rip(d, thread_handle(d), bp.addr, null) catch |err| return err;
                         d.at_bp = bp.addr;
                         return .{ .breakpoint = bp.id };
                     }
@@ -414,7 +414,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                     if (d.stepping_over) |stopped| { // 越过断点：插回去
                         d.stepping_over = null;
                         for (d.bps.items) |*b| {
-                            if (b.addr == stopped) try os_insert(d, b);
+                            if (b.addr == stopped) (os_insert(d, b) catch |err| return err);
                         }
                     }
                     if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
@@ -427,7 +427,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 const tid = rd32(&ev, 8);
                 d.tids.push(d.a, tid) catch return error.out_of_memory;
                 d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16))) catch return error.out_of_memory;
-                if (d.stepping_over != null) try park_thread(d, tid, d.thandles.items[^1]);
+                if (d.stepping_over != null) (park_thread(d, tid, d.thandles.items[^1]) catch |err| return err);
                 const was = d.tid;
                 d.tid = tid;
                 for (d.watches.items) |w| set_watch_thread(d, w, true, d.thandles.items[^1]) catch {}; // 新线程也要盯着
@@ -564,7 +564,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
         const loaded = unwind.load_module(d.a, m, base) orelse unwind.Module{ .base, .size = 0, .pdata = &.{} };
         d.mods.push(d.a, loaded) catch return error.out_of_memory;
     }
-    var regs = try os_regs(d);
+    var regs = os_regs(d) catch |err| return err;
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out: List(StackFrame) = .{};
     errdefer out.deinit(a);
@@ -599,7 +599,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         if (l.reg) |code| {
             if (!current) continue; // 外层帧里易失寄存器的旧值不可恢复
             const ri = cv_register(code) orelse continue;
-            if (regs == null) regs = try os_regs(d);
+            if (regs == null) regs = os_regs(d) catch |err| return err;
             const value = register_value(d, s, out, l.name, l.is_param, ti, l.type_index, regs.?.r[ri]) orelse continue;
             vals.push(out, value) catch return error.out_of_memory;
             continue;
@@ -614,7 +614,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 base = rbp;
             } else {
                 if (!current) continue;
-                if (regs == null) regs = try os_regs(d);
+                if (regs == null) regs = os_regs(d) catch |err| return err;
                 base = regs.?.r[ri];
             }
         } else {
@@ -652,14 +652,14 @@ pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
 
 // 观察点：DR0～3 放地址，DR7 开这一个槽（本地启用位 2*slot、条件和长度在 16 + 4*slot 起的四位）
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
-    for (d.thandles.items) |h| try set_watch_thread(d, w, on, h);
+    for (d.thandles.items) |h| (set_watch_thread(d, w, on, h) catch |err| return err);
 }
 
 fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) DebugError!void {
     var arena = mem.Arena.init(d.a);
     defer arena.deinit();
-    const ctx = try ctx_buf(arena.allocator());
-    try get_ctx(d, h, ctx);
+    const ctx = ctx_buf(arena.allocator()) catch |err| return err;
+    get_ctx(d, h, ctx) catch |err| return err;
     const dr_at: usize = 0x48 + (if (w.slot < 4) w.slot as usize * 8 else 0); // Dr0..Dr3 在 0x48、0x50、0x58、0x60
     var dr7 = rd64(ctx, 0x70);
     const shift: u6 = #trunc(u6, 16 + 4 * w.slot as u32);

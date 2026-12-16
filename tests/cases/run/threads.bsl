@@ -133,20 +133,20 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var s = Shared{};
     var ts: [4]thread.Thread(u64) = undefined;
-    for (0..4) |i| ts[i] = try thread.spawn(a, .{ .name = "count" }, count, .{ &s, 10000 as u64 });
+    for (0..4) |i| ts[i] = thread.spawn(a, .{ .name = "count" }, count, .{ &s, 10000 as u64 }) catch |err| return err;
     var sum: u64 = 0;
     for (&ts) |*t| sum += t.join();
     io.println($"atomic {s.hits.load(.seq_cst)} sum {sum}");
     io.println($"mutex {s.plain} locked {s.stats.value} spin {s.spun}");
 
     {
-        var r1 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        var r1 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
         defer r1.deinit();
-        var r2 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        var r2 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
         defer r2.deinit();
-        var r3 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        var r3 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
         defer r3.deinit();
-        var r4 = try thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 });
+        var r4 = thread.spawn(a, .{}, rw_work, .{ &s, 4000 as u32 }) catch |err| return err;
         defer r4.deinit();
     }
     const ok: []const u8 = if (s.bad_reads.load(.seq_cst) == 0) "ok" else "BAD";
@@ -154,9 +154,9 @@ pub fn main() anyerror!void {
 
     var q = Queue{};
     {
-        var c = try thread.spawn(a, .{}, consumer, .{&q});
+        var c = thread.spawn(a, .{}, consumer, .{&q}) catch |err| return err;
         defer c.deinit();
-        var p = try thread.spawn(a, .{}, producer, .{&q});
+        var p = thread.spawn(a, .{}, producer, .{&q}) catch |err| return err;
         defer p.deinit();
     }
     var g = Gate{};
@@ -164,19 +164,19 @@ pub fn main() anyerror!void {
     defer gate_for_once = null; // 函数返回以后全局里不能留着局部的地址（S031）
     g.wg.add(8);
     for (0..8) |_| {
-        var t = try thread.spawn(a, .{}, gated, .{&g});
+        var t = thread.spawn(a, .{}, gated, .{&g}) catch |err| return err;
         t.detach();
     }
     g.wg.wait();
     io.println($"cond {q.taken} sem max<=2 {g.max.load(.seq_cst) <= 2}");
     for (0..3) |_| {
-        var t = try thread.spawn(a, .{}, at_barrier, .{&g});
+        var t = thread.spawn(a, .{}, at_barrier, .{&g}) catch |err| return err;
         t.detach();
     }
     g.latch.wait();
     var e = sync.Event{};
     {
-        var t = try thread.spawn(a, .{}, set_later, .{&e});
+        var t = thread.spawn(a, .{}, set_later, .{&e}) catch |err| return err;
         defer t.deinit();
         e.wait();
     }

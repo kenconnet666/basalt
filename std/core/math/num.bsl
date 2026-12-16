@@ -173,41 +173,41 @@ fn float(T: type) void {
 
 test "整除方向、精确商和边界" {
     const x: i32 = -7;
-    try #expect(x.div_floor(3) == -3 and x.div_ceil(3) == -2 and x.div_trunc(3) == -2);
-    try #expect(x.div_ceil(-3) == 3 and x.div_floor(-3) == 2 and (7 as i32).div_floor(-3) == -3);
-    try #expect(x.div_exact(3) == null and x.div_exact(0) == null and x.div_exact(-1).? == 7);
+    #expect(x.div_floor(3) == -3 and x.div_ceil(3) == -2 and x.div_trunc(3) == -2) catch |err| return err;
+    #expect(x.div_ceil(-3) == 3 and x.div_floor(-3) == 2 and (7 as i32).div_floor(-3) == -3) catch |err| return err;
+    #expect(x.div_exact(3) == null and x.div_exact(0) == null and x.div_exact(-1).? == 7) catch |err| return err;
     const low: i8 = -128;
-    try #expect(low.div_exact(-1) == null and low.div_exact(2).? == -64);
+    #expect(low.div_exact(-1) == null and low.div_exact(2).? == -64) catch |err| return err;
     const top: u64 = 0xffffffffffffffff;
-    try #expect(top.div_ceil(2) == 0x8000000000000000 and top.div_floor(2) == top / 2);
-    try #expect(top.is_multiple_of(3) and !top.is_multiple_of(2) and top.div_ceil(top) == 1);
+    #expect(top.div_ceil(2) == 0x8000000000000000 and top.div_floor(2) == top / 2) catch |err| return err;
+    #expect(top.is_multiple_of(3) and !top.is_multiple_of(2) and top.div_ceil(top) == 1) catch |err| return err;
 }
 
 test "数的方法：掩码、检查算术、旋转和位计数" {
     const x: u8 = 0x81;
-    try #expect(x.has_all(0) and !x.has_any(0) and x.has_all(0x81) and x.has_any(3) and !x.has_all(3));
-    try #expect(x.checked_add(127) == null and x.checked_sub(130) == null and x.checked_mul(2) == null);
-    try #expect(x.checked_add(1).? == 130 and x.checked_sub(1).? == 128 and x.checked_mul(1).? == x);
-    try #expect(x.rotate_left(9) == 3 and x.rotate_right(1) == 0xc0 and x.count_ones() == 2);
-    try #expect((0 as u8).leading_zeros() == 8 and (8 as u16).trailing_zeros() == 3);
-    try #expect((1 as u8).reverse_bits() == 128 and (0xff00 as u16).swap_bytes() == 255);
+    #expect(x.has_all(0) and !x.has_any(0) and x.has_all(0x81) and x.has_any(3) and !x.has_all(3)) catch |err| return err;
+    #expect(x.checked_add(127) == null and x.checked_sub(130) == null and x.checked_mul(2) == null) catch |err| return err;
+    #expect(x.checked_add(1).? == 130 and x.checked_sub(1).? == 128 and x.checked_mul(1).? == x) catch |err| return err;
+    #expect(x.rotate_left(9) == 3 and x.rotate_right(1) == 0xc0 and x.count_ones() == 2) catch |err| return err;
+    #expect((0 as u8).leading_zeros() == 8 and (8 as u16).trailing_zeros() == 3) catch |err| return err;
+    #expect((1 as u8).reverse_bits() == 128 and (0xff00 as u16).swap_bytes() == 255) catch |err| return err;
 }
 
 test "数的方法：next_multiple_of" {
     const x: u64 = 17;
-    try #expect(x.next_multiple_of(8) == 24 and (24 as u64).next_multiple_of(8) == 24 and (0 as u32).next_multiple_of(4) == 0);
+    #expect(x.next_multiple_of(8) == 24 and (24 as u64).next_multiple_of(8) == 24 and (0 as u32).next_multiple_of(4) == 0) catch |err| return err;
     const big: u8 = 250;
-    try #expect(big.next_multiple_of(5) == 250 and (3 as usize).next_multiple_of(10) == 10);
+    #expect(big.next_multiple_of(5) == 250 and (3 as usize).next_multiple_of(10) == 10) catch |err| return err;
 }
 
 test "数的方法：clamp / abs / min / max / sign / lerp / is_nan / is_finite" {
     const x: i32 = -7;
-    try #expect(x.clamp(-5, 5) == -5 and x.abs() == 7 and x.sign() == -1 and x.max(3) == 3 and x.min(3) == -7);
+    #expect(x.clamp(-5, 5) == -5 and x.abs() == 7 and x.sign() == -1 and x.max(3) == 3 and x.min(3) == -7) catch |err| return err;
     const u: u8 = 200;
-    try #expect(u.clamp(0, 100) == 100 and u.sign() == 1);
+    #expect(u.clamp(0, 100) == 100 and u.sign() == 1) catch |err| return err;
     const f: f64 = 0.25;
-    try #expect(f.lerp(1.0, 0.5) == 0.625 and (-f).abs() == 0.25 and (-f).sign() == -1.0);
+    #expect(f.lerp(1.0, 0.5) == 0.625 and (-f).abs() == 0.25 and (-f).sign() == -1.0) catch |err| return err;
     const zero: f64 = 0.0;
     const n = zero / zero;
-    try #expect(n.is_nan() and !n.is_finite() and f.is_finite());
+    #expect(n.is_nan() and !n.is_finite() and f.is_finite()) catch |err| return err;
 }

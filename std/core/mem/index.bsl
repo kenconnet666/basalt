@@ -88,7 +88,7 @@ pub fn destroy(a: Allocator, p: *const $T) void {
 
 // 拷一份到分配器里
 pub fn dupe(a: Allocator, T: type, s: []const T) Error![]T {
-    const out = try alloc(a, T, s.len);
+    const out = alloc(a, T, s.len) catch |err| return err;
     for (s, 0..) |x, i| out[i] = x;
     return out;
 }
@@ -102,7 +102,7 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
     }
     const size = #checked_mul(n, #size_of(T)) orelse return error.out_of_memory;
     if (a.resize(s.ptr as [*]u8, s.len * #size_of(T), size, #align_of(T))) return s.ptr[0..n];
-    const out = try alloc(a, T, n);
+    const out = alloc(a, T, n) catch |err| return err;
     const keep = if (n < s.len) n else s.len;
     for (0..keep) |i| out[i] = s[i];
     free(a, s);
@@ -214,11 +214,11 @@ pub fn align_forward(n: usize, align: usize) usize {
 test "mem.read / mem.write：不对齐的地址、小端和大端、有符号的" {
     var buf = [_]u8{ 0xAA, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0xBB };
     const p: [*]u8 = &buf;
-    try #expect(read(u32, p + 1, .little) == 0x0403_0201 and read(u32, p + 1, .big) == 0x0102_0304);
-    try #expect(read(u64, p + 1, .little) == 0x0807_0605_0403_0201 and read(u16, p + 7, .big) == 0x0708);
-    try #expect(read(u32, p + 1, native) == (if (native == .little) 0x0403_0201 else 0x0102_0304));
+    #expect(read(u32, p + 1, .little) == 0x0403_0201 and read(u32, p + 1, .big) == 0x0102_0304) catch |err| return err;
+    #expect(read(u64, p + 1, .little) == 0x0807_0605_0403_0201 and read(u16, p + 7, .big) == 0x0708) catch |err| return err;
+    #expect(read(u32, p + 1, native) == (if (native == .little) 0x0403_0201 else 0x0102_0304)) catch |err| return err;
     write(u32, p + 3, 0xDEAD_BEEF, .big);
-    try #expect(buf[3] == 0xDE and buf[6] == 0xEF and buf[2] == 0x02 and buf[7] == 0x07);
+    #expect(buf[3] == 0xDE and buf[6] == 0xEF and buf[2] == 0x02 and buf[7] == 0x07) catch |err| return err;
     write(i16, p + 8, -2, .little);
-    try #expect(buf[8] == 0xFE and buf[9] == 0xFF and read(i16, p + 8, .little) == -2);
+    #expect(buf[8] == 0xFE and buf[9] == 0xFF and read(i16, p + 8, .little) == -2) catch |err| return err;
 }

@@ -51,40 +51,40 @@ pub const Cursor = struct {
 fn displacement(out: *Bytes, reg: u8, base: u8, offset: i32) Error!void {
     const short = offset >= -128 and offset <= 127;
     const mode: u8 = if (short) 0x40 else 0x80;
-    try out.byte(mode | ((reg & 7) << 3) | (base & 7));
-    if ((base & 7) == rsp) try out.byte(0x24); // rsp 要 SIB
-    if (short) try out.byte(#trunc(u8, offset)) else try out.dword(#bit_cast(u32, offset));
+    out.byte(mode | ((reg & 7) << 3) | (base & 7)) catch |err| return err;
+    if ((base & 7) == rsp) (out.byte(0x24) catch |err| return err); // rsp 要 SIB
+    if (short) (out.byte(#trunc(u8, offset)) catch |err| return err) else out.dword(#bit_cast(u32, offset)) catch |err| return err;
 }
 
 fn prefix(out: *Bytes, reg: u8, base: u8, wide: bool, force: bool) Error!void {
     const rex: u8 = 0x40 | (if (wide) 8 else 0) | (if (reg >= 8) 4 else 0) | (if (base >= 8) 1 else 0);
-    if (rex != 0x40 or force) try out.byte(rex);
+    if (rex != 0x40 or force) (out.byte(rex) catch |err| return err);
 }
 
 // 读到整数寄存器，窄值按调用约定扩展。写入 eax 等 32 位寄存器时高位自动清零。
 pub fn load(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32, signed: bool) Error!void {
-    try prefix(out, reg, base, width == 8 or signed, false);
+    prefix(out, reg, base, width == 8 or signed, false) catch |err| return err;
     switch (width) {
-        1 => try out.add(&.{ 0x0f, if (signed) 0xbe else 0xb6 }),
-        2 => try out.add(&.{ 0x0f, if (signed) 0xbf else 0xb7 }),
-        4 => try out.byte(if (signed) 0x63 else 0x8b),
-        8 => try out.byte(0x8b),
+        1 => out.add(&.{ 0x0f, if (signed) 0xbe else 0xb6 }) catch |err| return err,
+        2 => out.add(&.{ 0x0f, if (signed) 0xbf else 0xb7 }) catch |err| return err,
+        4 => out.byte(if (signed) 0x63 else 0x8b) catch |err| return err,
+        8 => out.byte(0x8b) catch |err| return err,
         else => return error.invalid_object,
     }
-    try displacement(out, reg, base, offset);
+    displacement(out, reg, base, offset) catch |err| return err;
 }
 
 pub fn store(out: *Bytes, reg: u8, base: u8, offset: i32, width: u32) Error!void {
-    if (width == 2) try out.byte(0x66);
-    try prefix(out, reg, base, width == 8, width == 1 and reg >= 4);
-    try out.byte(if (width == 1) 0x88 else 0x89);
-    try displacement(out, reg, base, offset);
+    if (width == 2) (out.byte(0x66) catch |err| return err);
+    prefix(out, reg, base, width == 8, width == 1 and reg >= 4) catch |err| return err;
+    out.byte(if (width == 1) 0x88 else 0x89) catch |err| return err;
+    displacement(out, reg, base, offset) catch |err| return err;
 }
 
 fn address(out: *Bytes, reg: u8, base: u8, offset: i32) Error!void {
-    try prefix(out, reg, base, true, false);
-    try out.byte(0x8d);
-    try displacement(out, reg, base, offset);
+    prefix(out, reg, base, true, false) catch |err| return err;
+    out.byte(0x8d) catch |err| return err;
+    displacement(out, reg, base, offset) catch |err| return err;
 }
 
 fn chunk(left: u32) u32 {
@@ -94,8 +94,8 @@ fn chunk(left: u32) u32 {
 // mov reg, [base + r10 + offset] 或反方向。REX.X 固定选 r10，SIB 的倍率为 1。
 fn indexed(out: *Bytes, write: bool, reg: u8, base: u8, offset: i32) Error!void {
     const rex: u8 = 0x4a | (if (reg >= 8) 4 else 0) | (if (base >= 8) 1 else 0);
-    try out.add(&.{ rex, if (write) 0x89 else 0x8b, 0x84 | ((reg & 7) << 3), 0x10 | (base & 7) });
-    try out.dword(#bit_cast(u32, offset));
+    out.add(&.{ rex, if (write) 0x89 else 0x8b, 0x84 | ((reg & 7) << 3), 0x10 | (base & 7) }) catch |err| return err;
+    out.dword(#bit_cast(u32, offset)) catch |err| return err;
 }
 
 // ABI 的源和目标互不重叠。大块按八字节倒序循环，剩余尾部与小对象一样只读写实际字节。
@@ -105,32 +105,32 @@ fn copy(out: *Bytes, to: u8, dest: i32, from: u8, src: i32, size: u32) Error!voi
         // 隐藏返回地址在 rax，栈上传入的间接指针在 r11。只用空闲的那一个搬数据。
         const tmp = if (to == rax or from == rax) r11 else rax;
         i = size & 0xfffffff8;
-        try out.add(&.{ 0x41, 0xba }); // mov r10d, i
-        try out.dword(i);
+        out.add(&.{ 0x41, 0xba }) catch |err| return err; // mov r10d, i
+        out.dword(i) catch |err| return err;
         const loop = out.pos();
-        try out.add(&.{ 0x49, 0x83, 0xea, 8 }); // sub r10, 8，随后的 mov 保留零标志
-        try indexed(out, false, tmp, from, src);
-        try indexed(out, true, tmp, to, dest);
-        try out.jne_back(loop);
+        out.add(&.{ 0x49, 0x83, 0xea, 8 }) catch |err| return err; // sub r10, 8，随后的 mov 保留零标志
+        indexed(out, false, tmp, from, src) catch |err| return err;
+        indexed(out, true, tmp, to, dest) catch |err| return err;
+        out.jne_back(loop) catch |err| return err;
     }
     while (i < size) {
         const width = chunk(size - i);
-        try load(out, r10, from, src + i as i32, width, false);
-        try store(out, r10, to, dest + i as i32, width);
+        load(out, r10, from, src + i as i32, width, false) catch |err| return err;
+        store(out, r10, to, dest + i as i32, width) catch |err| return err;
         i += width;
     }
 }
 
 // 进入内联调用时把实参放进自己的帧槽，返回时把结果送回调用方。两端都已分配。
 pub fn move_local(out: *Bytes, types: []const schema.Layout, dst: Local, src: Local) Error!void {
-    const size = (try dst.storage(types)).bytes;
-    if ((try src.storage(types)).bytes != size or #max(dst.slot, src.slot) - #min(dst.slot, src.slot) < size) return error.invalid_object;
-    try copy(out, rbp, -(dst.slot as i32), rbp, -(src.slot as i32), size);
+    const size = (dst.storage(types) catch |err| return err).bytes;
+    if ((src.storage(types) catch |err| return err).bytes != size or #max(dst.slot, src.slot) - #min(dst.slot, src.slot) < size) return error.invalid_object;
+    copy(out, rbp, -(dst.slot as i32), rbp, -(src.slot as i32), size) catch |err| return err;
 }
 
 fn shift(out: *Bytes, reg: u8, left: bool, n: u32) Error!void {
-    try prefix(out, 0, reg, true, false);
-    try out.add(&.{ 0xc1, (if (left) 0xe0 else 0xe8) | (reg & 7), (n * 8) as u8 });
+    prefix(out, 0, reg, true, false) catch |err| return err;
+    out.add(&.{ 0xc1, (if (left) 0xe0 else 0xe8) | (reg & 7), (n * 8) as u8 }) catch |err| return err;
 }
 
 // 从一个最多 8 字节的参数块写入帧。寄存器已经消费，可以右移取出剩下的字节。
@@ -138,9 +138,9 @@ fn unpack(out: *Bytes, reg: u8, dest: i32, size: u32) Error!void {
     var i: u32 = 0;
     while (i < size) {
         const width = chunk(size - i);
-        try store(out, reg, rbp, dest + i as i32, width);
+        store(out, reg, rbp, dest + i as i32, width) catch |err| return err;
         i += width;
-        if (i < size) try shift(out, reg, false, width);
+        if (i < size) (shift(out, reg, false, width) catch |err| return err);
     }
 }
 
@@ -152,32 +152,32 @@ fn pack(out: *Bytes, reg: u8, src: i32, size: u32, signed: bool) Error!void {
         const width = left & ((0 as u32) -% left);
         left -= width;
         if (first) {
-            try load(out, reg, rbp, src + left as i32, width, signed);
+            load(out, reg, rbp, src + left as i32, width, signed) catch |err| return err;
             first = false;
         } else {
-            try shift(out, reg, true, width);
-            try load(out, r10, rbp, src + left as i32, width, false);
-            try prefix(out, r10, reg, true, false);
-            try out.add(&.{ 0x09, 0xc0 | ((r10 & 7) << 3) | (reg & 7) });
+            shift(out, reg, true, width) catch |err| return err;
+            load(out, r10, rbp, src + left as i32, width, false) catch |err| return err;
+            prefix(out, r10, reg, true, false) catch |err| return err;
+            out.add(&.{ 0x09, 0xc0 | ((r10 & 7) << 3) | (reg & 7) }) catch |err| return err;
         }
     }
 }
 
 pub fn save_hidden(out: *Bytes, reg: u8, slot: u32) Error!void {
-    try store(out, reg, rbp, -(slot as i32), 8);
+    store(out, reg, rbp, -(slot as i32), 8) catch |err| return err;
 }
 
 pub fn receive(out: *Bytes, place: Place, slot: u32) Error!void {
     const dest = -(slot as i32);
     const incoming = 16 + place.stack as i32;
     if (place.indirect) {
-        if (place.first == null) try load(out, r11, rbp, incoming, 8, false);
-        try copy(out, rbp, dest, place.first orelse r11, 0, place.size);
+        if (place.first == null) (load(out, r11, rbp, incoming, 8, false) catch |err| return err);
+        copy(out, rbp, dest, place.first orelse r11, 0, place.size) catch |err| return err;
     } else if (place.first) |reg| {
-        try unpack(out, reg, dest, #min(8, place.size));
-        if (place.second) |high| try unpack(out, high, dest + 8, place.size - 8);
+        unpack(out, reg, dest, #min(8, place.size)) catch |err| return err;
+        if (place.second) |high| (unpack(out, high, dest + 8, place.size - 8) catch |err| return err);
     } else {
-        try copy(out, rbp, dest, rbp, incoming, place.size);
+        copy(out, rbp, dest, rbp, incoming, place.size) catch |err| return err;
     }
 }
 
@@ -185,75 +185,75 @@ pub fn receive(out: *Bytes, place: Place, slot: u32) Error!void {
 pub fn send_result(out: *Bytes, slot: u32, size: u32, hidden_slot: ?u32) Error!void {
     const src = -(slot as i32);
     if (hidden_slot) |hidden| {
-        try load(out, rax, rbp, -(hidden as i32), 8, false);
-        try copy(out, rax, 0, rbp, src, size);
+        load(out, rax, rbp, -(hidden as i32), 8, false) catch |err| return err;
+        copy(out, rax, 0, rbp, src, size) catch |err| return err;
     } else {
-        try pack(out, rax, src, #min(size, 8), false);
-        if (size > 8) try pack(out, rdx, src + 8, size - 8, false);
+        pack(out, rax, src, #min(size, 8), false) catch |err| return err;
+        if (size > 8) (pack(out, rdx, src + 8, size - 8, false) catch |err| return err);
     }
 }
 
 // 把帧槽中的实参交给外部 C 函数。返回的 Call 和正文一起传给 Function，
 // 多个调用复用最大的一块传出区。所有实参都已求值，不会在摆放参数期间调用其他函数。
 pub fn invoke(out: *Bytes, windows: bool, types: []const schema.Layout, symbol: u32, args: []const Local, result: Local) Error!Call {
-    const size = try result.storage(types);
+    const size = result.storage(types) catch |err| return err;
     var top = result.slot;
     var cursor = Cursor.init(windows, size.bytes);
     // 第一遍算完整个栈参数区。Win64 的每一份间接实参副本必须单独 16 字节对齐。
     for (args) |v| {
         top = #max(top, v.slot);
-        _ = cursor.next((try v.storage(types)).bytes);
+        _ = cursor.next((v.storage(types) catch |err| return err).bytes);
         if (cursor.stack > max_stack) return error.invalid_object;
     }
     var space = cursor.stack;
     cursor = Cursor.init(windows, size.bytes);
-    if (cursor.hidden) |reg| try address(out, reg, rbp, -(result.slot as i32));
+    if (cursor.hidden) |reg| (address(out, reg, rbp, -(result.slot as i32)) catch |err| return err);
     for (args) |v| {
-        const part = cursor.next((try v.storage(types)).bytes);
+        const part = cursor.next((v.storage(types) catch |err| return err).bytes);
         const src = -(v.slot as i32);
         if (part.indirect) {
             space = (space + 15) & 0xfffffff0;
             if (space + part.size > max_stack) return error.invalid_object;
-            try copy(out, rsp, space as i32, rbp, src, part.size);
-            try address(out, part.first orelse r11, rsp, space as i32);
-            if (part.first == null) try store(out, r11, rsp, part.stack as i32, 8);
+            copy(out, rsp, space as i32, rbp, src, part.size) catch |err| return err;
+            address(out, part.first orelse r11, rsp, space as i32) catch |err| return err;
+            if (part.first == null) (store(out, r11, rsp, part.stack as i32, 8) catch |err| return err);
             space += part.size;
         } else if (part.first) |reg| {
             const signed = !windows and v.ty != .composite and part.size < 4 and v.ty.signed();
-            try pack(out, reg, src, #min(part.size, 8), signed);
-            if (part.second) |high| try pack(out, high, src + 8, part.size - 8, false);
+            pack(out, reg, src, #min(part.size, 8), signed) catch |err| return err;
+            if (part.second) |high| (pack(out, high, src + 8, part.size - 8, false) catch |err| return err);
         } else {
-            try copy(out, rsp, part.stack as i32, rbp, src, part.size);
+            copy(out, rsp, part.stack as i32, rbp, src, part.size) catch |err| return err;
         }
     }
     const offset = out.pos();
-    try out.add(&.{ 0xe8, 0, 0, 0, 0 });
+    out.add(&.{ 0xe8, 0, 0, 0, 0 }) catch |err| return err;
     if (cursor.hidden == null) {
         const dest = -(result.slot as i32);
-        try unpack(out, rax, dest, #min(8, size.bytes));
-        if (size.bytes > 8) try unpack(out, rdx, dest + 8, size.bytes - 8);
+        unpack(out, rax, dest, #min(8, size.bytes)) catch |err| return err;
+        if (size.bytes > 8) (unpack(out, rdx, dest + 8, size.bytes - 8) catch |err| return err);
     }
     return .{ .offset, .symbol, .stack = space, .top };
 }
 
 test "目标文件写出：间接返回、寄存器不足与整块转栈" {
     var win = Cursor.init(true, 7);
-    try #expect(win.hidden.? == 1);
-    try #expect(win.next(8).first.? == rdx);
-    try #expect(win.next(12).indirect);
-    try #expect(win.next(4).first.? == 9);
+    #expect(win.hidden.? == 1) catch |err| return err;
+    #expect(win.next(8).first.? == rdx) catch |err| return err;
+    #expect(win.next(12).indirect) catch |err| return err;
+    #expect(win.next(4).first.? == 9) catch |err| return err;
     const last = win.next(16);
-    try #expect(last.indirect and last.first == null and last.stack == 32 and win.stack == 40);
+    #expect(last.indirect and last.first == null and last.stack == 32 and win.stack == 40) catch |err| return err;
 
     var sysv = Cursor.init(false, 16);
-    try #expect(sysv.hidden == null);
-    for (0..5) |_| try #expect(sysv.next(8).first != null);
+    #expect(sysv.hidden == null) catch |err| return err;
+    for (0..5) |_| (#expect(sysv.next(8).first != null) catch |err| return err);
     const pair = sysv.next(16);
-    try #expect(pair.first == null and !pair.indirect and pair.stack == 0);
-    try #expect(sysv.next(8).first.? == 9 and sysv.stack == 16);
+    #expect(pair.first == null and !pair.indirect and pair.stack == 0) catch |err| return err;
+    #expect(sysv.next(8).first.? == 9 and sysv.stack == 16) catch |err| return err;
     sysv = Cursor.init(false, 17);
-    try #expect(sysv.hidden.? == 7);
-    try #expect(sysv.next(17).first == null and sysv.stack == 24);
+    #expect(sysv.hidden.? == 7) catch |err| return err;
+    #expect(sysv.next(17).first == null and sysv.stack == 24) catch |err| return err;
     const split = sysv.next(9);
-    try #expect(split.first.? == 6 and split.second.? == rdx);
+    #expect(split.first.? == 6 and split.second.? == rdx) catch |err| return err;
 }

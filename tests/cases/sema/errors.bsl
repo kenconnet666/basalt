@@ -7,11 +7,11 @@ fn f1() F!u32 => 2;
 
 fn g(maybe: ?u32) E!u32 {
     _ = maybe catch 0; // #error(S002): use 'orelse' to handle null
-    _ = try maybe; // #error(S002): use 'orelse' or 'if' to handle null
+    _ = maybe catch |cause| return cause; // #error(S002): use 'orelse' to handle null
     _ = e1() orelse 0; // #error(S002): handle the error first
     _ = e1(); // #error(S002): cannot discard
-    _ = try e1();
-    const x = try f1(); // #error(S002): error.c is not in E
+    _ = e1() catch |cause| return cause;
+    const x = f1() catch |cause| return cause; // #error(S002): error.c is not in E
     if (maybe) |v| _ = v else |e| _ = e; // #error(S002): 'else |e|' needs an error union
     if (e1()) |v| _ = v; // #error(S002): needs 'else |e|'
     switch (e1() catch |err| return err) {

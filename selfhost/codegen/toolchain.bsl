@@ -179,6 +179,6 @@ test "工具链：找得到 clang 和运行时" {
     const al = arena.allocator();
     const dir = compiler_dir(al) orelse return; // 不经 basalt 跑时没有
     const tc = find(al, dir).?;
-    try #expect(io.exists(io.blocking(), tc.clang));
-    try #expect(tc.runtime.ends_with("runtime"));
+    #expect(io.exists(io.blocking(), tc.clang)) catch |err| return err;
+    #expect(tc.runtime.ends_with("runtime")) catch |err| return err;
 }

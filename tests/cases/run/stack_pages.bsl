@@ -17,24 +17,24 @@ pub fn main() anyerror!void {
             bs_stack_free(p, n);
             return error.bad_size;
         }
-        try #expect(n == request);
+        #expect(n == request) catch |err| return err;
     }
     if (co.spawn(.{ .stack_size = max }, noop, .{})) |value| {
         var unexpected = value;
         unexpected.deinit();
         return error.wrapped_size;
-    } else |e| try #expect(e == error.out_of_memory);
+    } else |e| (#expect(e == error.out_of_memory) catch |err| return err);
 
     var page: usize = 1;
     const first = bs_stack_alloc(&page) orelse return error.no_page;
     defer bs_stack_free(first, page);
-    try #expect(page > 1 and #int_from_ptr(first) % page == 0);
+    #expect(page > 1 and #int_from_ptr(first) % page == 0) catch |err| return err;
     var size = page + 1;
     const p = bs_stack_alloc(&size) orelse return error.no_stack;
     defer bs_stack_free(p, size);
-    try #expect(size == 2 * page and #int_from_ptr(p) % page == 0);
+    #expect(size == 2 * page and #int_from_ptr(p) % page == 0) catch |err| return err;
     p[0] = 17;
     p[size - 1] = 29;
-    try #expect(p[0] == 17 and p[size - 1] == 29);
+    #expect(p[0] == 17 and p[size - 1] == 29) catch |err| return err;
     io.println("stack pages ok");
 }

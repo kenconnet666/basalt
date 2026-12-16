@@ -240,13 +240,13 @@ pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
 
 // ASCII 的字母换成小写 / 大写（别的字节原样；完整的大小写映射在 std.core.text）；结果从 a 分配
 pub fn to_lower_ascii(s: []const u8, a: mem.Allocator) mem.Error![]u8 {
-    const out = try mem.alloc(a, u8, s.len);
+    const out = mem.alloc(a, u8, s.len) catch |err| return err;
     for (s, 0..) |c, i| out[i] = if (c >= 'A' and c <= 'Z') c + 32 else c;
     return out;
 }
 
 pub fn to_upper_ascii(s: []const u8, a: mem.Allocator) mem.Error![]u8 {
-    const out = try mem.alloc(a, u8, s.len);
+    const out = mem.alloc(a, u8, s.len) catch |err| return err;
     for (s, 0..) |c, i| out[i] = if (c >= 'a' and c <= 'z') c - 32 else c;
     return out;
 }
@@ -255,7 +255,7 @@ pub fn to_upper_ascii(s: []const u8, a: mem.Allocator) mem.Error![]u8 {
 pub fn replace(s: []const u8, a: mem.Allocator, old: []const u8, new: []const u8) mem.Error![]u8 {
     if (old.len == 0) #panic("str.replace: the text to replace is empty");
     const n = count(s, old);
-    const out = try mem.alloc(a, u8, s.len - n * old.len + n * new.len);
+    const out = mem.alloc(a, u8, s.len - n * old.len + n * new.len) catch |err| return err;
     var from: usize = 0;
     var to: usize = 0;
     while (index_of(s[from..], old)) |at| {
@@ -271,7 +271,7 @@ pub fn replace(s: []const u8, a: mem.Allocator, old: []const u8, new: []const u8
 
 // 重复 n 次；结果从 a 分配
 pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) mem.Error![]u8 {
-    const out = try mem.alloc(a, u8, s.len * n);
+    const out = mem.alloc(a, u8, s.len * n) catch |err| return err;
     for (0..n) |i| mem.copy(out[i * s.len .. (i + 1) * s.len], s);
     return out;
 }
@@ -281,28 +281,28 @@ pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) mem.Error![]u8 {
 import std.core.testing;
 
 test "去空白、前后缀" {
-    try #expect(trim("  a b \r\n") == "a b");
-    try #expect(trim_start("\t x ") == "x ");
-    try #expect(trim_end(" x \n") == " x");
-    try #expect(trim_chars("--x--", "-") == "x");
-    try #expect(starts_with("hello", "he") and !starts_with("he", "hello"));
-    try #expect(ends_with("hello", "lo"));
-    try #expect(strip_prefix("v1.2", "v").? == "1.2" and strip_prefix("1.2", "v") == null);
-    try #expect(strip_suffix("a.bsl", ".bsl").? == "a");
+    #expect(trim("  a b \r\n") == "a b") catch |err| return err;
+    #expect(trim_start("\t x ") == "x ") catch |err| return err;
+    #expect(trim_end(" x \n") == " x") catch |err| return err;
+    #expect(trim_chars("--x--", "-") == "x") catch |err| return err;
+    #expect(starts_with("hello", "he") and !starts_with("he", "hello")) catch |err| return err;
+    #expect(ends_with("hello", "lo")) catch |err| return err;
+    #expect(strip_prefix("v1.2", "v").? == "1.2" and strip_prefix("1.2", "v") == null) catch |err| return err;
+    #expect(strip_suffix("a.bsl", ".bsl").? == "a") catch |err| return err;
 }
 
 test "找：一个字节、一段、从后面找、数" {
-    try #expect(index_of_byte("a=b=c", '=').? == 1);
-    try #expect(index_of("a==b", "==").? == 1);
-    try #expect(last_index_of("a=b=c", "=").? == 3);
-    try #expect(last_index_of("ab ab", "ab").? == 3);
-    try #expect(index_of_byte("abc", 'x') == null and !contains("abc", "cd") and contains("abc", "bc"));
-    try #expect(count("a,b,,c", ",") == 3 and count("aaaa", "aa") == 2);
-    try #expect(index_of("GET / HTTP/1.1\r\n\r\nbody", "\r\n\r\n").? == 14 and index_of("aaab", "ab").? == 2);
-    try #expect(index_of("abc", "").? == 0 and index_of("abc", "abcd") == null and index_of("abc", "x") == null);
-    try #expect(trim_chars("  x y \t", " \t") == "x y" and trim_chars(" \t ", " \t") == "");
-    try #expect(starts_with("Content-Length", "Content") and !starts_with("Con", "Content"));
-    try #expect(ends_with("a.tar.gz", ".gz") and !ends_with("gz", ".gz"));
+    #expect(index_of_byte("a=b=c", '=').? == 1) catch |err| return err;
+    #expect(index_of("a==b", "==").? == 1) catch |err| return err;
+    #expect(last_index_of("a=b=c", "=").? == 3) catch |err| return err;
+    #expect(last_index_of("ab ab", "ab").? == 3) catch |err| return err;
+    #expect(index_of_byte("abc", 'x') == null and !contains("abc", "cd") and contains("abc", "bc")) catch |err| return err;
+    #expect(count("a,b,,c", ",") == 3 and count("aaaa", "aa") == 2) catch |err| return err;
+    #expect(index_of("GET / HTTP/1.1\r\n\r\nbody", "\r\n\r\n").? == 14 and index_of("aaab", "ab").? == 2) catch |err| return err;
+    #expect(index_of("abc", "").? == 0 and index_of("abc", "abcd") == null and index_of("abc", "x") == null) catch |err| return err;
+    #expect(trim_chars("  x y \t", " \t") == "x y" and trim_chars(" \t ", " \t") == "") catch |err| return err;
+    #expect(starts_with("Content-Length", "Content") and !starts_with("Con", "Content")) catch |err| return err;
+    #expect(ends_with("a.tar.gz", ".gz") and !ends_with("gz", ".gz")) catch |err| return err;
 }
 
 // 按向量筛的和逐个位置比的一样：长短跨过几个向量、首尾字节一样的、重叠的、找不到的
@@ -327,48 +327,48 @@ test "找一段：按向量筛和逐个比一样" {
                     }
                 }
             }
-            try #expect((index_of(t, nd) orelse 9999) == (first orelse 9999));
-            try #expect((last_index_of(t, nd) orelse 9999) == (last orelse 9999));
+            #expect((index_of(t, nd) orelse 9999) == (first orelse 9999)) catch |err| return err;
+            #expect((last_index_of(t, nd) orelse 9999) == (last orelse 9999)) catch |err| return err;
         }
     }
-    try #expect(last_index_of("abc", "").? == 3);
-    try #expect(line_end("ab\ncd", 0) == 2 and line_end("ab\ncd", 3) == 5 and line_end("ab\n", 2) == 2 and line_end("", 0) == 0);
+    #expect(last_index_of("abc", "").? == 3) catch |err| return err;
+    #expect(line_end("ab\ncd", 0) == 2 and line_end("ab\ncd", 3) == 5 and line_end("ab\n", 2) == 2 and line_end("", 0) == 0) catch |err| return err;
 }
 
 test "切开：按分隔符、行、切一次" {
     var it = split("a,,b,", ",");
-    try #expect(it.next().? == "a");
-    try #expect(it.next().? == "");
-    try #expect(it.next().? == "b");
-    try #expect(it.next().? == "");
-    try #expect(it.next() == null);
+    #expect(it.next().? == "a") catch |err| return err;
+    #expect(it.next().? == "") catch |err| return err;
+    #expect(it.next().? == "b") catch |err| return err;
+    #expect(it.next().? == "") catch |err| return err;
+    #expect(it.next() == null) catch |err| return err;
     var it2 = split("x, y, z", ", ");
-    try #expect(it2.next().? == "x" and it2.next().? == "y" and it2.next().? == "z" and it2.next() == null);
+    #expect(it2.next().? == "x" and it2.next().? == "y" and it2.next().? == "z" and it2.next() == null) catch |err| return err;
     var ls = lines("one\r\ntwo\n\nthree");
-    try #expect(ls.next().? == "one" and ls.next().? == "two" and ls.next().? == "" and ls.next().? == "three" and ls.next() == null);
+    #expect(ls.next().? == "one" and ls.next().? == "two" and ls.next().? == "" and ls.next().? == "three" and ls.next() == null) catch |err| return err;
     var ls2 = lines("a\n");
-    try #expect(ls2.next().? == "a" and ls2.next() == null);
+    #expect(ls2.next().? == "a" and ls2.next() == null) catch |err| return err;
     const kv = split_once("k=v=w", "=").?;
-    try #expect(kv.head == "k" and kv.tail == "v=w");
-    try #expect(split_once("kv", "=") == null);
+    #expect(kv.head == "k" and kv.tail == "v=w") catch |err| return err;
+    #expect(split_once("kv", "=") == null) catch |err| return err;
 }
 
 test "要分配的：大小写、替换、重复、接起来" {
     const a = testing.allocator();
-    const up = try to_upper_ascii("abc 中", a);
+    const up = to_upper_ascii("abc 中", a) catch |err| return err;
     defer mem.free(a, up);
-    try #expect(up == "ABC 中");
-    const low = try to_lower_ascii("ABC", a);
+    #expect(up == "ABC 中") catch |err| return err;
+    const low = to_lower_ascii("ABC", a) catch |err| return err;
     defer mem.free(a, low);
-    try #expect(low == "abc");
-    const r = try replace("a-b-c", a, "-", "--");
+    #expect(low == "abc") catch |err| return err;
+    const r = replace("a-b-c", a, "-", "--") catch |err| return err;
     defer mem.free(a, r);
-    try #expect(r == "a--b--c");
-    const rep = try repeat("ab", a, 3);
+    #expect(r == "a--b--c") catch |err| return err;
+    const rep = repeat("ab", a, 3) catch |err| return err;
     defer mem.free(a, rep);
-    try #expect(rep == "ababab");
+    #expect(rep == "ababab") catch |err| return err;
     const parts = [_][]const u8{ "x", "y", "z" };
-    const j = try (&parts).join(a, ", ");
+    const j = (&parts).join(a, ", ") catch |err| return err;
     defer mem.free(a, j);
-    try #expect(j == "x, y, z");
+    #expect(j == "x, y, z") catch |err| return err;
 }

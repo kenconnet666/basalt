@@ -39,7 +39,7 @@ pub fn main() anyerror!void {
     // 切片 → filter → map → collect
     const users = [_]User{ .{ .name = "ann", .age = 30 }, .{ .name = "bob", .age = 12 }, .{ .name = "cid", .age = 18 } };
     const min_age: u32 = 18;
-    var names = try seq.items(users[0..]).filter(|u| u.age >= min_age).map(|u| u.name).collect(a);
+    var names = seq.items(users[0..]).filter(|u| u.age >= min_age).map(|u| u.name).collect(a) catch |err| return err;
     defer names.deinit(a);
     io.print("adults");
     for (names.as_slice()) |n| io.print($" {n}");
@@ -108,9 +108,9 @@ pub fn main() anyerror!void {
     // 容器的迭代器；range
     var m: HashMap(u32, u32) = .{};
     defer m.deinit(a);
-    try m.put(a, 1, 10);
-    try m.put(a, 2, 20);
-    try m.put(a, 3, 30);
+    m.put(a, 1, 10) catch |err| return err;
+    m.put(a, 2, 20) catch |err| return err;
+    m.put(a, 3, 30) catch |err| return err;
     io.print($"map keys {seq.of(m.iter()).count()} | range {seq.range(0, 6).sum()}\n");
 
     // 跑完的方法走各节的 each：take 拿够了还接着给 chain 的后一段；生成器没有 each，退回 next()

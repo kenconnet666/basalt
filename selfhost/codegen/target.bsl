@@ -135,7 +135,7 @@ pub fn optimize(api: *const llvm.Api, m: *llvm.Module, tm: *llvm.TargetMachine, 
     const san = if (p.sanitize == 1) "asan," else if (p.sanitize == 2) "tsan-module,function(tsan)," else "";
     var buf: [96]u8 = undefined;
     if (p.instrument) |f| {
-        try run_pipeline(api, m, tm, base);
+        run_pipeline(api, m, tm, base) catch |cause| return cause;
         f(m);
         return run_pipeline(api, m, tm, fmt.buf_print(&buf, $"{san}globaldce") catch return error.passes_failed);
     }
@@ -228,8 +228,8 @@ fn instructions(api: *const llvm.Api, f: *llvm.Value) u32 {
 // 优化和插桩结束后、直接出目标文件之前，按系统 ABI 发出注册表。保留优先级和关联的 COMDAT，
 // 同一插桩函数在多个编译单元里的记录必须一起去重。ThinLTO 的位码留给链接器处理。
 pub fn elf_init_arrays(api: *const llvm.Api, m: *llvm.Module) Error!void {
-    try init_array(api, m, "llvm.global_ctors", ".init_array");
-    try init_array(api, m, "llvm.global_dtors", ".fini_array");
+    init_array(api, m, "llvm.global_ctors", ".init_array") catch |cause| return cause;
+    init_array(api, m, "llvm.global_dtors", ".fini_array") catch |cause| return cause;
 }
 
 fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, section: []const u8) Error!void {
@@ -286,12 +286,12 @@ import std.diag.sym.elf;
 @tag(.serial)
 test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保留去重分组" {
     const a = testing.allocator();
-    var l = try emit.Llvm.open(a);
+    var l = emit.Llvm.open(a) catch |cause| return cause;
     defer l.deinit();
     const api = &l.api;
     init(api);
     const t = Target{ .arch = .x86_64, .os = .linux };
-    const tm = try machine(api, t, t.cpu(), false);
+    const tm = machine(api, t, t.cpu(), false) catch |cause| return cause;
     defer api.dispose_target_machine(tm);
     const ctx = api.context_create();
     defer api.context_dispose(ctx);
@@ -307,28 +307,28 @@ test "目标：Linux 插桩初始化和清理按优先级进入 ELF 数组，保
     defer api.dispose_builder(builder);
     api.position_builder_at_end(builder, api.append_basic_block_in_context(ctx, f, "entry"));
     _ = api.build_ret_void(builder);
-    try optimize(api, m, tm, .{ .release = false, .sanitize = 1, .instrument = l.ext.fuzzer_coverage });
-    try elf_init_arrays(api, m);
+    optimize(api, m, tm, .{ .release = false, .sanitize = 1, .instrument = l.ext.fuzzer_coverage }) catch |cause| return cause;
+    elf_init_arrays(api, m) catch |cause| return cause;
     const ir = api.print_module_to_string(m).?;
     defer api.dispose_message(ir);
-    try #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null);
-    const obj = try emit_object(api, a, m, tm);
+    #expect(c.span(ir).index_of("section \".init_array.2\", comdat") != null) catch |cause| return cause;
+    const obj = emit_object(api, a, m, tm) catch |cause| return cause;
     defer mem.free(a, obj);
-    const img = try elf.parse(obj);
-    try #expect((try img.section(".init_array.1")).len == 8);
-    try #expect((try img.section(".init_array.2")).len == 8);
-    try #expect((try img.section(".fini_array.1")).len == 8);
-    try #expect((try img.section(".ctors.65533")).len == 0);
+    const img = elf.parse(obj) catch |cause| return cause;
+    #expect((img.section(".init_array.1") catch |cause| return cause).len == 8) catch |cause| return cause;
+    #expect((img.section(".init_array.2") catch |cause| return cause).len == 8) catch |cause| return cause;
+    #expect((img.section(".fini_array.1") catch |cause| return cause).len == 8) catch |cause| return cause;
+    #expect((img.section(".ctors.65533") catch |cause| return cause).len == 0) catch |cause| return cause;
 }
 
 @tag(.serial) // LLVM 登记目标不是线程安全的（同 emit.bsl 的 TestJit）
 test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const a = testing.allocator();
-    var l = try emit.Llvm.open(a);
+    var l = emit.Llvm.open(a) catch |cause| return cause;
     defer l.deinit();
     const api = &l.api;
     init(api);
-    const tm = try machine(api, platform.host, platform.host.cpu(), true);
+    const tm = machine(api, platform.host, platform.host.cpu(), true) catch |cause| return cause;
     defer api.dispose_target_machine(tm);
     const ctx = api.context_create();
     defer api.context_dispose(ctx);
@@ -345,16 +345,16 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
     const slot = api.build_alloca(b, i64_t, "x");
     _ = api.build_store(b, api.get_param(f, 0), slot);
     _ = api.build_ret(b, api.build_load2(b, i64_t, slot, ""));
-    try optimize(api, m, tm, .{ .release = true });
+    optimize(api, m, tm, .{ .release = true }) catch |cause| return cause;
     const ir = api.print_module_to_string(m).?;
     defer api.dispose_message(ir);
-    try #expect(c.span(ir).index_of("alloca") == null); // 栈槽消掉了
-    const obj = try emit_object(api, a, m, tm);
+    #expect(c.span(ir).index_of("alloca") == null) catch |cause| return cause; // 栈槽消掉了
+    const obj = emit_object(api, a, m, tm) catch |cause| return cause;
     defer mem.free(a, obj);
     const arm = platform.host.arch == .aarch64;
     switch (platform.host.os) {
-        .windows => try #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)), // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
-        .macos => try #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)), // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
+        .windows => #expect(obj.len > 4 and obj[0] == 0x64 and obj[1] == (if (arm) 0xaa else 0x86)) catch |cause| return cause, // COFF 的 Machine：ARM64 0xaa64、AMD64 0x8664
+        .macos => #expect(obj.len > 8 and obj[0..4] == "\xcf\xfa\xed\xfe" and obj[4] == (if (arm) 0x0c else 0x07)) catch |cause| return cause, // 64 位 Mach-O；cputype：ARM64 12、X86_64 7
         else => {
             const e_machine: u16 = switch (platform.host.arch) {
                 .x86_64 => 62, // EM_X86_64
@@ -371,7 +371,7 @@ test "目标：宿主的目标机器、O2 的管线、出目标文件" {
             const big = obj.len > 6 and obj[5] == 2; // EI_DATA：2 是大端
             const at = obj[18..20].ptr;
             const got = if (big) mem.read(u16, at, .big) else mem.read(u16, at, .little);
-            try #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine);
+            #expect(obj.len > 20 and obj[0..4] == "\x7fELF" and got == e_machine) catch |cause| return cause;
         },
     }
 }

@@ -89,7 +89,7 @@ fn lookup(items: []const u32, i: usize) Problem!u32 {
 
 @inline(.never)
 fn relay_error(items: []const u32, i: usize) Problem!u32 {
-    const value = try lookup(items, i);
+    const value = lookup(items, i) catch |cause| return cause;
     return value + 1;
 }
 
@@ -105,7 +105,7 @@ fn ensure(present: bool) Problem!void {
 
 @inline(.never)
 fn forward(present: bool) Problem!void {
-    try ensure(present);
+    ensure(present) catch |cause| return cause;
 }
 
 @inline(.never)
@@ -139,7 +139,7 @@ fn recover(items: []const u32, i: usize) ?u32 {
 
 pub fn main() anyerror!void {
     const alloc = mem.c_allocator();
-    var args = try io.process.args(alloc);
+    var args = io.process.args(alloc) catch |cause| return cause;
     defer args.deinit(alloc);
     const n = args.list.len;
     var packet = Packet{ .tag = 5, .count = 35 };
@@ -153,12 +153,12 @@ pub fn main() anyerror!void {
     if (raw(items.ptr, 4) != 6 or at(items, 4) != 6) return error.raw;
     if (maybe(12, false)) |_| return error.none;
     if (unwrap(maybe(42, true)) != 42 or read_ptr(&items[1]) != 9) return error.some;
-    if (narrow(99) != 99 or try relay_error(items, 1) != 10) return error.normal;
+    if (narrow(99) != 99 or (relay_error(items, 1) catch |cause| return cause) != 10) return error.normal;
     if (relay_error(items, 5)) |_| return error.unexpected else |err| {
         if (err != error.missing) return error.wrong;
     }
     if (force(items, 2) != 3 or !absent(null) or absent(1)) return error.condition;
-    try forward(true);
+    forward(true) catch |cause| return cause;
     if (forward(false)) |_| return error.success else |err| {
         if (err != error.missing) return error.wrong;
     }
@@ -173,6 +173,6 @@ pub fn main() anyerror!void {
     if (n == 4) io.println($"optional {unwrap(null)}");
     if (n == 5) io.println($"pointer {read_ptr(null)}");
     if (n == 6) io.println($"cast {narrow(256)}");
-    if (n == 7) _ = try relay_error(items, 10);
+    if (n == 7) _ = relay_error(items, 10) catch |cause| return cause;
     if (n == 8) io.println($"force {force(items, 10)}");
 }

@@ -34,39 +34,39 @@ fn pipe_input() anyerror!void {
     if (n != 6) return error.write_failed;
     var buf: [32]u8 = undefined;
     const reader = io.stdin();
-    try reader.read_exact(buf[0..2]);
-    try #expect(try reader.read(buf[2..]) == 4);
-    try #expect(buf[0..6] == data[0..]);
-    try #expect(try reader.read(&buf) == 0);
+    reader.read_exact(buf[0..2]) catch |err| return err;
+    #expect((reader.read(buf[2..]) catch |err| return err) == 4) catch |err| return err;
+    #expect(buf[0..6] == data[0..]) catch |err| return err;
+    #expect((reader.read(&buf) catch |err| return err) == 0) catch |err| return err;
 }
 
 pub fn main() anyerror!void {
-    try pipe_input();
+    pipe_input() catch |err| return err;
     const a = mem.c_allocator();
     const name = "BASALT_ENV_ROUNDTRIP";
-    try io.process.set_env(name, "A=B");
-    var snapshot = try io.process.environ(a);
+    io.process.set_env(name, "A=B") catch |err| return err;
+    var snapshot = io.process.environ(a) catch |err| return err;
     defer snapshot.deinit(a);
-    try io.process.set_env(name, "");
-    const empty = (try io.process.env_var(a, name)) orelse return error.missing_empty;
+    io.process.set_env(name, "") catch |err| return err;
+    const empty = (io.process.env_var(a, name) catch |err| return err) orelse return error.missing_empty;
     defer mem.free(a, empty);
-    try #expect(empty.len == 0);
-    try io.process.set_env(name, null);
-    try #expect(try io.process.env_var(a, name) == null);
+    #expect(empty.len == 0) catch |err| return err;
+    io.process.set_env(name, null) catch |err| return err;
+    #expect((io.process.env_var(a, name) catch |err| return err) == null) catch |err| return err;
     var found = false;
     for (snapshot.list) |s| if (s == "BASALT_ENV_ROUNDTRIP=A=B") found = true;
-    try #expect(found);
+    #expect(found) catch |err| return err;
 
     var long: [320]u8 = undefined;
     mem.set(&long, 'X');
-    try io.process.set_env(&long, "long");
+    io.process.set_env(&long, "long") catch |err| return err;
     defer io.process.set_env(&long, null) catch {};
-    const value = (try io.process.env_var(a, &long)) orelse return error.missing_long;
+    const value = (io.process.env_var(a, &long) catch |err| return err) orelse return error.missing_long;
     defer mem.free(a, value);
-    try #expect(value == "long");
-    try #expect_error(error.invalid_argument, io.process.set_env("", "bad"));
-    try #expect_error(error.invalid_argument, io.process.set_env("a=b", "bad"));
-    try #expect_error(error.invalid_argument, io.process.set_env("a\x00b", "bad"));
-    try #expect_error(error.invalid_argument, io.process.set_env(name, "x\x00y"));
+    #expect(value == "long") catch |err| return err;
+    #expect_error(error.invalid_argument, io.process.set_env("", "bad")) catch |err| return err;
+    #expect_error(error.invalid_argument, io.process.set_env("a=b", "bad")) catch |err| return err;
+    #expect_error(error.invalid_argument, io.process.set_env("a\x00b", "bad")) catch |err| return err;
+    #expect_error(error.invalid_argument, io.process.set_env(name, "x\x00y")) catch |err| return err;
     io.println("stdin and environment ok");
 }

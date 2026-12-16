@@ -14,20 +14,20 @@ fn boom() void {
 
 fn count(n: u32) co.Error!u32 {
     var i: u32 = 0;
-    while (i < n) : (i += 1) try co.yield_now();
+    while (i < n) : (i += 1) (co.yield_now() catch |err| return err);
     return n;
 }
 
 test "协程里 panic" {
-    var c = try co.spawn(.{}, boom, .{});
+    var c = co.spawn(.{}, boom, .{}) catch |err| return err;
     defer c.deinit();
     c.resume();
 }
 
 test "之后的测试照跑，协程也照常用" {
-    try #expect(!co.in_coroutine());
-    var c = try co.spawn(.{}, count, .{3 as u32});
+    #expect(!co.in_coroutine()) catch |err| return err;
+    var c = co.spawn(.{}, count, .{3 as u32}) catch |err| return err;
     defer c.deinit();
     while (!c.is_done()) c.resume();
-    try #expect(try c.result() == 3);
+    #expect((c.result() catch |err| return err) == 3) catch |err| return err;
 }

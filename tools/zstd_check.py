@@ -32,16 +32,16 @@ import std.compress;
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
-    var args = try process.args(a);
+    var args = process.args(a) catch |err| return err;
     defer args.deinit(a);
     const dir = args.list[1];
-    const list = try io.read_file(fs, a, try fmt.alloc_print(a, $"{dir}/list.txt"));
+    const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
     var start: usize = 0;
     for (list, 0..) |ch, i| {
         if (ch != '\n') continue;
         const name = list[start..i];
         start = i + 1;
-        const z = try io.read_file(fs, a, try fmt.alloc_print(a, $"{dir}/{name}.zst"));
+        const z = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.zst") catch |err| return err) catch |err| return err;
         if (name == "bench") {
             const t0 = time.Instant.now();
             var size: usize = 0;

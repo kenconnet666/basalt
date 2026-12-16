@@ -90,13 +90,13 @@ fn stack_worker() void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
 
-    mpmc = try sync.MpmcQueue(u64).init(a, 1000); // 取整到 1024
+    mpmc = sync.MpmcQueue(u64).init(a, 1000) catch |err| return err; // 取整到 1024
     defer mpmc.deinit(a);
     var ts: [8]thread.Thread(void) = undefined;
-    for (0..4) |i| ts[i] = try thread.spawn(a, .{}, mpmc_producer, .{i as u64});
-    for (4..8) |i| ts[i] = try thread.spawn(a, .{}, mpmc_consumer, .{});
+    for (0..4) |i| ts[i] = thread.spawn(a, .{}, mpmc_producer, .{i as u64}) catch |err| return err;
+    for (4..8) |i| ts[i] = thread.spawn(a, .{}, mpmc_consumer, .{}) catch |err| return err;
     for (&ts) |*t| t.join();
-    var small = try sync.MpmcQueue(u64).init(a, 2);
+    var small = sync.MpmcQueue(u64).init(a, 2) catch |err| return err;
     defer small.deinit(a);
     _ = small.push(1);
     _ = small.push(2);
@@ -105,17 +105,17 @@ pub fn main() anyerror!void {
     _ = small.pop();
     io.println($"mpmc {popped} sum {popped_sum} full {full} empty {small.pop() == null}");
 
-    ring = try sync.SpscRing(u32).init(a, 64);
+    ring = sync.SpscRing(u32).init(a, 64) catch |err| return err;
     defer ring.deinit(a);
-    var p = try thread.spawn(a, .{}, spsc_producer, .{});
-    var c = try thread.spawn(a, .{}, spsc_consumer, .{});
+    var p = thread.spawn(a, .{}, spsc_producer, .{}) catch |err| return err;
+    var c = thread.spawn(a, .{}, spsc_consumer, .{}) catch |err| return err;
     p.join();
     c.join();
     io.println($"spsc {received} in order {in_order}");
 
     mpsc.init();
     var ps: [4]thread.Thread(void) = undefined;
-    for (&ps, 0..) |*t, i| t.* = try thread.spawn(a, .{}, mpsc_producer, .{i});
+    for (&ps, 0..) |*t, i| t.* = thread.spawn(a, .{}, mpsc_producer, .{i}) catch |err| return err;
     var got: u64 = 0;
     var sum: u64 = 0;
     while (got < 40000) {
@@ -132,7 +132,7 @@ pub fn main() anyerror!void {
         stack.push(n);
     }
     var ws: [4]thread.Thread(void) = undefined;
-    for (&ws) |*t| t.* = try thread.spawn(a, .{}, stack_worker, .{});
+    for (&ws) |*t| t.* = thread.spawn(a, .{}, stack_worker, .{}) catch |err| return err;
     for (&ws) |*t| t.join();
     var count: u32 = 0;
     var total: u32 = 0;

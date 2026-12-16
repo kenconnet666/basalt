@@ -33,7 +33,7 @@ pub fn main() anyerror!void {
     const names = [_][*:0]const u8{ "", "missing" };
     io.redirect_output(sink, null);
     bs_err_trace(true, "outer.bsl", 3, "outer");
-    var t = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
+    var t = thread.spawn(mem.c_allocator(), .{}, worker, .{}) catch |err| return err;
     t.join();
     const code = bs_report_error(1, &names);
     io.redirect_output(null, null);

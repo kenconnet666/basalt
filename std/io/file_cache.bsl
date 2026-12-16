@@ -115,14 +115,14 @@ pub const FileCache = struct {
             if (fresh(e.seen)) return e.text;
         }
         const seen = self.now(path); // 先记代数再 stat：中途来了变化，下次就重新看
-        const st = try io.stat(path);
+        const st = io.stat(path) catch |err| return err;
         if (old) |e| {
             if (e.size == st.size and e.modified_ns == st.modified_ns) {
                 e.seen = seen;
                 return e.text;
             }
         }
-        const text = try read_file(io, self.a, path);
+        const text = read_file(io, self.a, path) catch |err| return err;
         if (old) |e| {
             self.retired.push(self.a, e.text) catch return error.out_of_memory;
             e.* = .{ .size = st.size, .modified_ns = st.modified_ns, .text, .seen };
@@ -173,7 +173,7 @@ pub const FileCache = struct {
             if (fresh(l.seen)) return l.entries;
         }
         const seen = self.now(dir);
-        const entries = try io.read_dir(self.a, dir);
+        const entries = io.read_dir(self.a, dir) catch |err| return err;
         if (old) |l| {
             self.retired_dirs.push(self.a, l.entries) catch return error.out_of_memory;
             l.* = .{ .entries, .seen };
@@ -226,7 +226,7 @@ fn watch_loop(r: *FileCache.Root, w: *Watcher) void {
 
 // 比较用的写法：/ 分隔，Windows 上小写（路径不分大小写），去掉结尾的 /
 fn comparable(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
-    const out = try mem.dupe(a, u8, p);
+    const out = mem.dupe(a, u8, p) catch |err| return err;
     for (out) |*c| {
         if (c.* == '\\') c.* = '/';
         if (case_insensitive and c.* >= 'A' and c.* <= 'Z') c.* += 'a' - 'A';
@@ -251,39 +251,39 @@ fn under(path: []const u8, dir: []const u8) bool {
 test "文件缓存：没变给同一份；改了重读（监视着的目录等通知，没监视的 stat 看到）；不存在也记下，建出来以后看得到" {
     const a = heap.gpa(); // 监视的线程跟着进程、拿着它的 Root：不用查泄漏的测试分配器
     const fs = blocking();
-    const tmp = try temp_dir(a);
+    const tmp = temp_dir(a) catch |err| return err;
     defer mem.free(a, tmp);
-    const dir = try fmt.alloc_print(a, $"{tmp}/basalt-file-cache-test");
+    const dir = fmt.alloc_print(a, $"{tmp}/basalt-file-cache-test") catch |err| return err;
     defer mem.free(a, dir);
     blocking().make_path(dir) catch {};
-    const f = try fmt.alloc_print(a, $"{dir}/a.txt");
+    const f = fmt.alloc_print(a, $"{dir}/a.txt") catch |err| return err;
     defer mem.free(a, f);
-    const g = try fmt.alloc_print(a, $"{dir}/b.txt");
+    const g = fmt.alloc_print(a, $"{dir}/b.txt") catch |err| return err;
     defer mem.free(a, g);
-    try write_file(fs, f, "one");
+    write_file(fs, f, "one") catch |err| return err;
     blocking().delete(g) catch {};
     var c = FileCache.init(a);
     defer c.deinit();
     c.watch(fs, dir);
-    const t1 = try c.read(fs, f);
-    try #expect(t1 == "one");
-    try #expect((try c.read(fs, f)).ptr == t1.ptr); // 没变：同一块
-    try write_file(fs, f, "three");
-    var got = try c.read(fs, f);
+    const t1 = c.read(fs, f) catch |err| return err;
+    #expect(t1 == "one") catch |err| return err;
+    #expect((c.read(fs, f) catch |err| return err).ptr == t1.ptr) catch |err| return err; // 没变：同一块
+    write_file(fs, f, "three") catch |err| return err;
+    var got = c.read(fs, f) catch |err| return err;
     var waited: u32 = 0;
     while (got != "three" and waited < 3000) : (waited += 10) { // 变化通知是异步来的
         thread.sleep(time.Duration.from_ms(10));
-        got = try c.read(fs, f);
+        got = c.read(fs, f) catch |err| return err;
     }
-    try #expect(got == "three");
-    try #expect(!c.is_file(fs, g));
-    try write_file(fs, g, "x");
+    #expect(got == "three") catch |err| return err;
+    #expect(!c.is_file(fs, g)) catch |err| return err;
+    write_file(fs, g, "x") catch |err| return err;
     var seen = c.is_file(fs, g);
     waited = 0;
     while (!seen and waited < 3000) : (waited += 10) {
         thread.sleep(time.Duration.from_ms(10));
         seen = c.is_file(fs, g);
     }
-    try #expect(seen);
+    #expect(seen) catch |err| return err;
     c.sweep();
 }

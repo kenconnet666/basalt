@@ -268,7 +268,7 @@ pub fn yield_now() Error!void {
 
 // 让出 n 次（按帧推进的脚本：每帧 resume 一次）
 pub fn wait_frames(n: u32) Error!void {
-    for (0..n) |_| try yield_now();
+    for (0..n) |_| (yield_now() catch |err| return err);
 }
 
 // 现在在不在有栈协程里
@@ -373,6 +373,6 @@ fn call_raw(start: *fn (?*anyopaque) void, ctx: ?*anyopaque) void {
 
 // 起一个不分类型的有栈协程跑 start(ctx)（调度器用；做完以后 destroy 它）
 pub fn spawn_raw(opts: Options, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) mem.Error!*Fiber {
-    var c = try spawn(opts, call_raw, .{ start, ctx });
+    var c = spawn(opts, call_raw, .{ start, ctx }) catch |err| return err;
     return c.into_fiber();
 }

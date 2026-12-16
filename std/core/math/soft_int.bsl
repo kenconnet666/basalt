@@ -182,14 +182,14 @@ test "软件的整数运算：clz、ctz、popcount、64 位的乘和移位，同
         const x = s >> ((i % 64) as u6); // 各种长度
         const y = s *% 0x2545_f491_4f6c_dd1d;
         const w = #trunc(u32, x);
-        try #expect(clz32(w) == #clz(w) and ctz32(w) == #ctz(w) and popcount32(w) == #pop_count(w));
-        try #expect(clz64(x) == #clz(x) and ctz64(x) == #ctz(x) and popcount64(x) == #pop_count(x));
-        try #expect(mul64(x, y) == x *% y and mul32_wide(w, #trunc(u32, y)) == (w as u64) * (#trunc(u32, y) as u64));
+        #expect(clz32(w) == #clz(w) and ctz32(w) == #ctz(w) and popcount32(w) == #pop_count(w)) catch |err| return err;
+        #expect(clz64(x) == #clz(x) and ctz64(x) == #ctz(x) and popcount64(x) == #pop_count(x)) catch |err| return err;
+        #expect(mul64(x, y) == x *% y and mul32_wide(w, #trunc(u32, y)) == (w as u64) * (#trunc(u32, y) as u64)) catch |err| return err;
         const n = (i % 64) as u32;
-        try #expect(shl64(y, n) == y << (n as u6) and shr64(y, n) == y >> (n as u6));
-        try #expect(sar64(#bit_cast(i64, y), n) == #bit_cast(i64, y) >> (n as u6));
+        #expect(shl64(y, n) == y << (n as u6) and shr64(y, n) == y >> (n as u6)) catch |err| return err;
+        #expect(sar64(#bit_cast(i64, y), n) == #bit_cast(i64, y) >> (n as u6)) catch |err| return err;
     }
-    try #expect(clz32(0) == 32 and ctz64(0) == 64 and clz64(1) == 63);
+    #expect(clz32(0) == 32 and ctz64(0) == 64 and clz64(1) == 63) catch |err| return err;
 }
 
 test "软件的整数运算：32、64 位的有符号、无符号除法和余数，同硬件一样" {
@@ -202,21 +202,21 @@ test "软件的整数运算：32、64 位的有符号、无符号除法和余数
         var d = (s *% 0x9e37_79b9_7f4a_7c15) >> (((i / 64) % 64) as u6);
         if (d == 0) d = 1;
         var r64: u64 = 0;
-        try #expect(udivmod(u64, n, d, &r64) == n / d and r64 == n % d);
+        #expect(udivmod(u64, n, d, &r64) == n / d and r64 == n % d) catch |err| return err;
         const n32 = #trunc(u32, n);
         const d32 = #max(#trunc(u32, d), 1);
         var r32: u32 = 0;
-        try #expect(udivmod(u32, n32, d32, &r32) == n32 / d32 and r32 == n32 % d32);
+        #expect(udivmod(u32, n32, d32, &r32) == n32 / d32 and r32 == n32 % d32) catch |err| return err;
         const sn = #bit_cast(i64, n);
         const sd = #bit_cast(i64, d);
         var sr: i64 = 0;
-        try #expect(sdivmod(i64, sn, sd, &sr) == sn / sd and sr == sn % sd); // 同 C：向 0 截断，余数的符号同被除数
+        #expect(sdivmod(i64, sn, sd, &sr) == sn / sd and sr == sn % sd) catch |err| return err; // 同 C：向 0 截断，余数的符号同被除数
         const sn32 = #bit_cast(i32, n32);
         const sd32 = #bit_cast(i32, d32);
         var sr32: i32 = 0;
-        try #expect(sdivmod(i32, sn32, sd32, &sr32) == sn32 / sd32 and sr32 == sn32 % sd32);
+        #expect(sdivmod(i32, sn32, sd32, &sr32) == sn32 / sd32 and sr32 == sn32 % sd32) catch |err| return err;
     }
     // 最小值除以 -1：回绕（basalt 的 / 也是这样定的）
     var r: i32 = 1;
-    try #expect(sdivmod(i32, -2147483647 - 1, -1, &r) == -2147483647 - 1 and r == 0);
+    #expect(sdivmod(i32, -2147483647 - 1, -1, &r) == -2147483647 - 1 and r == 0) catch |err| return err;
 }

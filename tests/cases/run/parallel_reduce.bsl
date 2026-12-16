@@ -10,10 +10,10 @@ import std.core.collections.{List};
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var pool = try tasks.Pool.init(a, .{ .threads = 3 });
+    var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
     defer pool.deinit();
 
-    const xs = try mem.alloc(a, u64, 1000000);
+    const xs = mem.alloc(a, u64, 1000000) catch |err| return err;
     defer mem.free(a, xs);
     for (xs, 0..) |*x, i| x.* = i as u64;
     const total = tasks.parallel_reduce(pool, xs.len, .{ .min_range = 1000 }, 0 as u64, |r, acc| {
@@ -39,7 +39,7 @@ pub fn main() anyerror!void {
     for (got.items, 0..) |v, i| ordered = ordered and v == (i * 3) as u32;
     io.println($"collect {got.items.len} first {got.items[0]} last {got.items[^1]} ordered {ordered}");
 
-    var solo = try tasks.Pool.init(a, .{ .threads = 0 });
+    var solo = tasks.Pool.init(a, .{ .threads = 0 }) catch |err| return err;
     defer solo.deinit();
     const s = tasks.parallel_reduce(solo, 100, .{}, 0 as u32, |r, acc| {
         for (r.start..r.end) |i| acc.* += i as u32;

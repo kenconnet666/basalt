@@ -7,6 +7,6 @@ import std.thread.sync;
 var snap: sync.Snapshot(u32) = .{};
 
 pub fn main() anyerror!void {
-    try snap.publish(mem.c_allocator(), 7);
+    snap.publish(mem.c_allocator(), 7) catch |err| return err;
     _ = snap.load();
 }

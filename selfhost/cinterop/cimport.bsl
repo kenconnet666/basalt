@@ -965,7 +965,7 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
     const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}").!, "-DSHIM_FACTOR=2" };
     const r = import_module(a, &cl.api, .{ .clang_exe = tc.clang, .triple = c.span(platform.host.triple()), .headers = &.{"geo.h"}, .flags = &flags, .strip_prefix = &.{ "geo_", "GEO_" } });
     if (r.failure) |f| io.eprintln(f);
-    try #expect(r.failure == null);
+    #expect(r.failure == null) catch |err| return err;
     const want = [_][]const u8{
         "pub const vec = struct { x: f64, y: f64 };",
         "pub const color = u32;",
@@ -999,9 +999,9 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
         }
     }
     if (missing != 0) io.eprintln(r.source);
-    try #expect(missing == 0);
-    try #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null);
-    try #expect(r.headers_read.len != 0);
+    #expect(missing == 0) catch |err| return err;
+    #expect(r.wrappers.index_of("__bs_w_geo_twice") != null and r.wrappers.index_of("__bs_get_geo_flags_kind") != null) catch |err| return err;
+    #expect(r.headers_read.len != 0) catch |err| return err;
 }
 
 // runtime/ 的上一层是仓库（工具链给的路径规整过，分隔符是 /）

@@ -9,7 +9,7 @@ extern fn bs_stop_in_debugger() void;
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = try process.args(a);
+    var args = process.args(a) catch |err| return err;
     defer args.deinit(a);
     if (args.list.len == 2 and args.list[1] == "debugging") {
         const present = bs_debugger_present();
@@ -19,7 +19,7 @@ pub fn main() anyerror!void {
     }
     if (args.list.len == 2 and args.list[1] == "wait") {
         io.println("ready");
-        try io.stdout().flush();
+        io.stdout().flush() catch |err| return err;
         for (0..300) |_| thread.sleep(.from_ms(100));
         return;
     }

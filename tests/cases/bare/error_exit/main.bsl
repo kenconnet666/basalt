@@ -10,5 +10,5 @@ fn check(n: u32) E!u32 {
 }
 
 pub fn main() anyerror!void {
-    _ = try check(#black_box(11 as u32));
+    _ = check(#black_box(11 as u32)) catch |err| return err;
 }

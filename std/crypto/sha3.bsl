@@ -175,16 +175,16 @@ import .kdf.{unhex};
 test "SHA-3 / SHAKE：和 hashlib 一样（定长的、挤两次和一次挤完一样）" {
     var b: [128]u8 = undefined;
     const d1 = Hash256.hash("abc");
-    try #expect(d1[0..] == unhex(&b, "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"));
+    #expect(d1[0..] == unhex(&b, "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532")) catch |err| return err;
     const d2 = Hash512.hash("");
-    try #expect(d2[0..] == unhex(&b, "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26"));
+    #expect(d2[0..] == unhex(&b, "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26")) catch |err| return err;
     var x = Shake128.init();
     var out: [64]u8 = undefined;
     x.squeeze(out[0..10]);
     x.squeeze(out[10..32]);
-    try #expect(out[0..32] == unhex(&b, "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"));
+    #expect(out[0..32] == unhex(&b, "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26")) catch |err| return err;
     var y = Shake256.init();
     y.update("abc");
     y.squeeze(&out);
-    try #expect(out[0..] == unhex(&b, "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4"));
+    #expect(out[0..] == unhex(&b, "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4")) catch |err| return err;
 }

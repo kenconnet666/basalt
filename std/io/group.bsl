@@ -49,7 +49,7 @@ pub const Group = struct {
 
     // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void；是 async fn 时返回 co.Task(void)，当无栈任务跑
     pub fn spawn(self: *Group, f: $F, args: $A) SpawnError!void {
-        _ = try self.spawn_unit(f, args);
+        _ = self.spawn_unit(f, args) catch |err| return err;
     }
 
     // 同 spawn，另外给出这个单元的票：cancel_unit 只取消它（JSON-RPC 的 $/cancelRequest 取消一个请求）。
@@ -338,7 +338,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usi
     for (items, 0..) |it, i| {
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }
-    const w = try mem.create(a, SelectWord);
+    const w = mem.create(a, SelectWord) catch |err| return err;
     w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a };
     for (items) |it| {
         if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null) #panic("io.select: a future is already in another select");
@@ -476,7 +476,7 @@ pub fn with_timeout(io: Io, a: mem.Allocator, d: time.Duration, f: $F, args: $A)
     if (#return_type(F) != void) #compile_error("io.with_timeout: the function must return void");
     var st = TimeoutState{ .done = false, .timed_out = false };
     var g = Group.init(io, a);
-    try g.spawn(Finish(F, A).run, .{ f, args, &g, &st });
+    g.spawn(Finish(F, A).run, .{ f, args, &g, &st }) catch |err| return err;
     g.spawn(timer_then_cancel, .{ io, d, &g, &st }) catch |e| {
         g.wait();
         return e;

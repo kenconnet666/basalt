@@ -116,7 +116,6 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .enum_lit => |name| return enum_lit(b, n, name, expected),
         .unwrap => |base| return unwrap(b, n, base),
         .unwrap_error => |base| return unwrap_error(b, n, base),
-        .try_expr => |v| return try_expr(b, n, v, expected),
         .catch_expr => |c| return catch_expr(b, n, c, expected),
         .error_lit => |name| return error_lit(b, n, name, expected),
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => return diverging(b, n),
@@ -576,7 +575,6 @@ fn piped(a: mem.Allocator, lhs: *ast.Node, rhs: *ast.Node, span: ast.Span) ?*ast
     switch (rhs.data) {
         .call => |c| node.* = .{ .span, .data = .{ .call = .{ .callee = c.callee, .args = with_first(a, lhs, c.args) } } },
         .builtin_call => |c| node.* = .{ .span, .data = .{ .builtin_call = .{ .name = c.name, .args = with_first(a, lhs, c.args), .keep = c.keep, .has_keep = c.has_keep } } },
-        .try_expr => |v| node.* = .{ .span, .data = .{ .try_expr = piped(a, lhs, v, span) orelse return null } }, // x |> try f()：try f(x)
         .ident, .field => node.* = .{ .span, .data = .{ .call = .{ .callee = rhs, .args = with_first(a, lhs, &.{}) } } },
         else => return null,
     }
@@ -2250,51 +2248,8 @@ fn body_ret(b: *Body) *Type {
     return fn_body_ret(b.func.?);
 }
 
-// try x：x 出错时把错误交给调用方（函数要返回 anyerror!T），不出错时是 x 的值
 fn is_fn_box(n: *const ast.Node) bool {
     return n.data == .builtin_call and n.data.builtin_call.name == "fn_box";
-}
-
-fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Expr {
-    const a = check(b, value, if (is_fn_box(value)) expected else null); // try #fn_box(…)：它要知道是哪种 Fn
-    if (a.ty.data != .error_union) {
-        if (!is_err(a.ty)) {
-            const hint = if (a.ty.data == .optional) ": use 'orelse' or 'if' to handle null" else if (a.ty.data == .union_ and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives" else "";
-            rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}{hint}");
-        }
-        return error_expr(b, n.span);
-    }
-    const eu = a.ty.data.error_union;
-    const tt = b.tt();
-    const pf = b.paste; // fn 里的 try：出错时写结果、跳出贴进来的代码（跑它的 errdefer）
-    const ret = if (pf) |p| p.func.ty.?.data.function.ret else body_ret(b);
-    if (ret.data != .error_union and !is_err(ret)) {
-        const which = if (pf != null) "inline " else "";
-        rep(b, "S020", n.span, $"'try' passes the error on: the {which}function must return an error union ('anyerror!T')");
-    }
-    if (b.defer_depth > 0) rep(b, "S013", n.span, $"'try' can't leave a defer block");
-    const tmp = hidden_local(b, "__res", a.ty, value.span);
-    const pre = new_block(b, n.span);
-    pre.stmts.push(b.al(), var_stmt(b, value.span, tmp, a)).!;
-    if (ret.data == .error_union) {
-        const fu = ret.data.error_union;
-        const code = coerce(b, mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, value.span) }), fu.set);
-        const up = new_block(b, n.span);
-        up.stmts.push(b.al(), st(b, n.span, .{ .err_trace = false })).!;
-        if (pf != null and pf.?.result != null) {
-            const r = pf.?.result.?;
-            up.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, r, n.span), .rhs = mk(b, ret, n.span, .{ .err_wrap_err = code }) } })).!;
-            const br = hir.Break{ .target = pf.?.exit, .path = .err, .code = mk(b, fu.set, n.span, .{ .err_code = local_ref(b, r, n.span) }) };
-            up.stmts.push(b.al(), st(b, n.span, .{ .break_ = br })).!;
-        } else {
-            up.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = mk(b, ret, n.span, .{ .err_wrap_err = code }), .path = .err } })).!;
-        }
-        // 出错往上交的那一路标成不太会走（同 Zig 的 try）：热的代码排在一起、不跳
-        const is_e = hinted(b, mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, value.span) }), .unlikely, .none, n.span);
-        pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = is_e, .then = st(b, n.span, .{ .block = up }), .otherwise = null } })).!;
-    }
-    const v = if (eu.payload.data == .void_) mk(b, tt.void_t, n.span, .undef) else mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, value.span) });
-    return stmt_expr(b, eu.payload, n.span, pre, v);
 }
 
 // x orelse y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T 时是 []const T
@@ -2327,11 +2282,14 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     pre.stmts.push(b.al(), var_stmt(b, c.lhs.span, tmp, a)).!;
     const is_e = mk(b, tt.bool_t, n.span, .{ .err_is_err = local_ref(b, tmp, c.lhs.span) });
     const code = mk(b, eu.set, n.span, .{ .err_code = local_ref(b, tmp, c.lhs.span) });
-    const hint = branch_hint(b, c.rhs); // catch 的块第一句的 #branch_hint：出错那边
-    if (eu.payload.data == .void_) {
+    // 显式返回的失败支没有合流值。照语句检查捕获和 return，成功支只读一次临时结果。
+    const exits = c.rhs.data == .return_expr;
+    const hint: hir.Hint = if (exits and c.capture != null) .unlikely else branch_hint(b, c.rhs);
+    if (eu.payload.data == .void_ or exits) {
         const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, code) }) else branch(b, c.rhs);
         pre.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = hinted(b, is_e, hint, .none, c.op_span), .then = eb, .otherwise = null } })).!;
-        return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
+        const value = if (eu.payload.data == .void_) mk(b, tt.void_t, n.span, .undef) else mk(b, eu.payload, n.span, .{ .err_value = local_ref(b, tmp, c.lhs.span) });
+        return stmt_expr(b, eu.payload, n.span, pre, value);
     }
     b.push_scope();
     const eb = new_block(b, c.rhs.span);
@@ -2357,7 +2315,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const a = check(b, bin.lhs, null);
     if (a.ty.data != .optional) {
         if (!is_err(a.ty)) {
-            const hint = if (a.ty.data == .error_union) ": handle the error first with 'try' or 'catch'" else "";
+            const hint = if (a.ty.data == .error_union) ": handle the error first with 'catch'" else "";
             rep(b, "S002", bin.op_span, $"'orelse' needs an optional on the left, found {tname(b, a.ty)}{hint}");
         }
         shadow_expr(b, bin.rhs);

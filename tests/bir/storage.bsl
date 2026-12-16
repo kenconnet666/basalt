@@ -34,7 +34,7 @@ fn from_import() u32 {
 
 pub fn main() anyerror!void {
     if (reference.bump(6) != 16) return error.initial;
-    var t = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
+    var t = thread.spawn(mem.c_allocator(), .{}, worker, .{}) catch |err| return err;
     t.join();
     if (totals.first != 11 or totals.next != 13 or reference.bump(1) != 17) return error.tls;
     if (from_import() != 42 or reference.shared_value != 42) return error.imported;

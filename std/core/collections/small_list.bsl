@@ -47,11 +47,11 @@ pub const SmallList(T: type, comptime n: usize) = struct {
             return;
         }
         if (self.heap.len == 0) { // 搬到堆上
-            const heap = try mem.alloc(a, T, n * 2 + 1);
+            const heap = mem.alloc(a, T, n * 2 + 1) catch |err| return err;
             for (0..self.count) |i| heap[i] = self.inline_buf[i];
             self.heap = heap;
         } else if (self.count == self.heap.len) {
-            self.heap = try mem.realloc(a, self.heap, self.heap.len * 2);
+            self.heap = mem.realloc(a, self.heap, self.heap.len * 2) catch |err| return err;
         }
         self.heap[self.count] = x;
         self.count += 1;

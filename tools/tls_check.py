@@ -37,7 +37,7 @@ import std.tls;
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
-    var args = try process.args(a);
+    var args = process.args(a) catch |err| return err;
     defer args.deinit(a);
     if (args.list[1] == "serve") return serve(a, fs, args.list[2], args.list[3]);
     var port: u16 = 0;
@@ -47,14 +47,14 @@ pub fn main() anyerror!void {
     defer store.deinit();
     if (args.list[3] == "system") {
         store.deinit();
-        store = try tls.RootStore.system(a);
+        store = tls.RootStore.system(a) catch |err| return err;
     } else {
-        const pem = try io.read_file(fs, a, args.list[3]);
-        _ = try store.add_pem(pem);
+        const pem = io.read_file(fs, a, args.list[3]) catch |err| return err;
+        _ = store.add_pem(pem) catch |err| return err;
     }
     const roots = store.roots();
-    const addrs = try io.lookup(fs, a, args.list[4], port);
-    const s = try io.TcpStream.connect(fs, addrs[0]);
+    const addrs = io.lookup(fs, a, args.list[4], port) catch |err| return err;
+    const s = io.TcpStream.connect(fs, addrs[0]) catch |err| return err;
     defer s.close(fs);
     var conn = io.stream(s, fs);
     var diag = tls.Diagnostics{};
@@ -69,8 +69,8 @@ pub fn main() anyerror!void {
     };
     defer t.deinit();
     var req: [256]u8 = undefined;
-    const line = try fmt.buf_print(&req, $"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
-    try t.writer().write(line);
+    const line = fmt.buf_print(&req, $"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n") catch |err| return err;
+    t.writer().write(line) catch |err| return err;
     var buf: [65536]u8 = undefined;
     var got: usize = 0;
     while (got < buf.len) {
@@ -86,13 +86,13 @@ pub fn main() anyerror!void {
 
 // 服务器：证书（DER）和私钥（PEM），接一个连接、回一个 HTTP 的响应
 fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u8) anyerror!void {
-    const cert = try io.read_file(fs, a, cert_path);
-    const pem = try io.read_file(fs, a, key_path);
-    const key = try tls.ServerKey.from_pem(pem);
-    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
-    io.println($"port {try l.port()}");
-    try io.stdout().flush();
-    const s = try l.accept(fs);
+    const cert = io.read_file(fs, a, cert_path) catch |err| return err;
+    const pem = io.read_file(fs, a, key_path) catch |err| return err;
+    const key = tls.ServerKey.from_pem(pem) catch |err| return err;
+    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    io.println($"port {l.port() catch |err| return err}");
+    io.stdout().flush() catch |err| return err;
+    const s = l.accept(fs) catch |err| return err;
     defer s.close(fs);
     var conn = io.stream(s, fs);
     const chain = [1][]const u8{cert};
@@ -105,11 +105,11 @@ fn serve(a: mem.Allocator, fs: io.Io, cert_path: []const u8, key_path: []const u
     var buf: [4096]u8 = undefined;
     var got: usize = 0;
     while (mem.index_of_slice(buf[0..got], "\r\n\r\n") == null) {
-        const n = try t.read(buf[got..]);
+        const n = t.read(buf[got..]) catch |err| return err;
         if (n == 0) break;
         got += n;
     }
-    try t.write("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nserved by basalt");
+    t.write("HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nserved by basalt") catch |err| return err;
     t.close();
     io.println("server ok");
 }

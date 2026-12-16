@@ -40,21 +40,21 @@ fn err_name(p: []const u8) []const u8 {
 pub fn main() anyerror!void {
     const a = heap.gpa();
 
-    var one = try regex.compile(a, "^.$");
+    var one = regex.compile(a, "^.$") catch |err| return err;
     defer one.deinit();
     const bad = [_]u8{0xFF};
     io.println($"dot {one.matches("é")} {one.matches("ab")} {one.matches(bad[0..])}");
 
-    var greek = try regex.compile(a, "[α-ω]+");
+    var greek = regex.compile(a, "[α-ω]+") catch |err| return err;
     defer greek.deinit();
     io.println($"range {show(greek.find("abc αβγ!"), "abc αβγ!")}");
 
     const mixed = "Hello 世界 Привет";
-    var han = try regex.compile(a, "\\p{Han}+");
+    var han = regex.compile(a, "\\p{Han}+") catch |err| return err;
     defer han.deinit();
-    var cyr = try regex.compile(a, "\\p{cyrillic}+");
+    var cyr = regex.compile(a, "\\p{cyrillic}+") catch |err| return err;
     defer cyr.deinit();
-    var word = try regex.compile(a, "\\pL+");
+    var word = regex.compile(a, "\\pL+") catch |err| return err;
     defer word.deinit();
     var words: usize = 0;
     var at: usize = 0;
@@ -64,44 +64,44 @@ pub fn main() anyerror!void {
     }
     io.println($"scripts {show(han.find(mixed), mixed)} {show(cyr.find(mixed), mixed)} {words}");
 
-    var upper_digit = try regex.compile(a, "\\p{Lu}\\p{Nd}");
+    var upper_digit = regex.compile(a, "\\p{Lu}\\p{Nd}") catch |err| return err;
     defer upper_digit.deinit();
-    var not_letter = try regex.compile(a, "[^\\p{L}\\s]+");
+    var not_letter = regex.compile(a, "[^\\p{L}\\s]+") catch |err| return err;
     defer not_letter.deinit();
-    var any = try regex.compile(a, "^\\p{Any}*$");
+    var any = regex.compile(a, "^\\p{Any}*$") catch |err| return err;
     defer any.deinit();
     io.println($"props {show(upper_digit.find("xA1y"), "xA1y")} {show(not_letter.find("hé !? ok"), "hé !? ok")} {any.matches("任何\n东西")}");
 
-    var cp = try regex.compile(a, "\\x{4E2D}\\xE9");
+    var cp = regex.compile(a, "\\x{4E2D}\\xE9") catch |err| return err;
     defer cp.deinit();
-    var esc = try regex.compile(a, "\\$\\.\\(");
+    var esc = regex.compile(a, "\\$\\.\\(") catch |err| return err;
     defer esc.deinit();
     io.println($"hex {cp.matches("中é")} {esc.matches("$.(")}");
 
-    var neg = try regex.compile(a, "[^a-z]+");
+    var neg = regex.compile(a, "[^a-z]+") catch |err| return err;
     defer neg.deinit();
     io.println($"neg {show(neg.find("abcéf"), "abcéf")}");
 
-    var rep = try regex.compile(a, "é{2}");
+    var rep = regex.compile(a, "é{2}") catch |err| return err;
     defer rep.deinit();
     const half = [_]u8{ 0xC3, 0xA9, 0xA9 }; // é 再跟一个续字节：重复的是整个码点，不是最后一个字节
     io.println($"repeat {rep.matches("éé")} {rep.matches(half[0..])}");
 
-    var mail = try regex.compile(a, "(\\p{L}+)@(\\p{L}+)\\.com");
+    var mail = regex.compile(a, "(\\p{L}+)@(\\p{L}+)\\.com") catch |err| return err;
     defer mail.deinit();
     const addr = "to: ünïcode@cödé.com";
     const m = mail.find(addr) orelse return error.no_match;
     io.println($"groups {m.group(addr, 1) orelse "?"} {m.group(addr, 2) orelse "?"}");
 
-    var tail = try regex.compile(a, "\\d+$");
+    var tail = regex.compile(a, "\\d+$") catch |err| return err;
     defer tail.deinit();
-    var cat = try regex.compile(a, "\\bcat\\b");
+    var cat = regex.compile(a, "\\bcat\\b") catch |err| return err;
     defer cat.deinit();
     io.println($"anchors {tail.find("a1 b22") != null} {cat.find("concatenate") != null} {cat.find("the cat!") != null}");
 
-    var needle = try regex.compile(a, "z[0-9]{3}z");
+    var needle = regex.compile(a, "z[0-9]{3}z") catch |err| return err;
     defer needle.deinit();
-    const hay = try mem.alloc(a, u8, 100000);
+    const hay = mem.alloc(a, u8, 100000) catch |err| return err;
     defer mem.free(a, hay);
     mem.set(hay, 'y');
     hay[77777] = 'z';
@@ -114,9 +114,9 @@ pub fn main() anyerror!void {
     io.println($"errors {err_name("\\p{Nope}")} {err_name("\\q")} {err_name("\\x{110000}")} {err_name("[\\p{L")}");
 
     // 倒数第 16 个是 a：DFA 的状态有 2^16 个，50 万个字节里缓存清太多次（实测清到第 9 次），改用 Pike VM
-    var blow = try regex.compile(a, "[ab]*a[ab]{15}$");
+    var blow = regex.compile(a, "[ab]*a[ab]{15}$") catch |err| return err;
     defer blow.deinit();
-    const ab = try mem.alloc(a, u8, 500000);
+    const ab = mem.alloc(a, u8, 500000) catch |err| return err;
     defer mem.free(a, ab);
     var x: u32 = 7;
     for (ab) |*c| {
@@ -127,31 +127,31 @@ pub fn main() anyerror!void {
     const bm = blow.find(ab) orelse return error.no_match;
     io.println($"blowup {bm.start == 0 and bm.end == ab.len} {bm.end - bm.start - (ab.len - 16)}");
 
-    var st = try regex.compile_static(a, "(\\p{Greek}+)-(\\d+)");
+    var st = regex.compile_static(a, "(\\p{Greek}+)-(\\d+)") catch |err| return err;
     defer st.deinit();
     const id = "id: ωμέγα-42!";
     const sm = st.find(id) orelse return error.no_match;
     io.println($"static {sm.group(id, 1) orelse "?"} {sm.group(id, 2) orelse "?"} {st.is_match("α-1")}");
 
     // (?i)：一对一的大小写折叠（k 也认开尔文符号 U+212A，σ 也认 ς Σ），字符类、取反的也一样；只管到所在的组结尾
-    var ci = try regex.compile(a, "(?i)straße|k[a-c]+|σ");
+    var ci = regex.compile(a, "(?i)straße|k[a-c]+|σ") catch |err| return err;
     defer ci.deinit();
     io.println($"fold {ci.matches("STRAßE")} {ci.matches("\u{212A}ABC")} {ci.matches("ς")} {ci.matches("STRASSE")}");
-    var part = try regex.compile(a, "a(?i:b)c|x(?i)y");
+    var part = regex.compile(a, "a(?i:b)c|x(?i)y") catch |err| return err;
     defer part.deinit();
     io.println($"scoped {part.matches("aBc")} {part.matches("ABc")} {part.matches("xY")} {part.matches("XY")}");
-    var negc = try regex.compile(a, "(?i)[^k]");
+    var negc = regex.compile(a, "(?i)[^k]") catch |err| return err;
     defer negc.deinit();
     io.println($"negfold {negc.matches("K")} {negc.matches("\u{212A}")} {negc.matches("j")}");
 
     // 命名的分组：(?P<name> ) 和 (?<name> )；名字重了、(?<= 是写法错
-    var named = try regex.compile(a, "(?P<user>[a-z]+)@(?<host>[a-z.]+)");
+    var named = regex.compile(a, "(?P<user>[a-z]+)@(?<host>[a-z.]+)") catch |err| return err;
     defer named.deinit();
     const contact = "mail bob@example.org now";
     const nm = named.find(contact) orelse return error.no_match;
     io.println($"named {nm.group(contact, named.group_index("user").?) orelse "?"} {nm.group(contact, named.group_index("host").?) orelse "?"} {named.group_index("nope") == null}");
     io.println($"named errors {err_name("(?<a>x)(?<a>y)")} {err_name("(?<=a)b")} {err_name("(?<1x>a)")} {err_name("(?i")}");
-    var sn = try regex.compile_static(a, "(?i)(?<word>héllo)");
+    var sn = regex.compile_static(a, "(?i)(?<word>héllo)") catch |err| return err;
     defer sn.deinit();
     const hi = "say HÉLLO";
     const snm = sn.find(hi) orelse return error.no_match;

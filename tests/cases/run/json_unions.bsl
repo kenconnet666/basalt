@@ -56,30 +56,30 @@ pub fn main() anyerror!void {
     defer arena.deinit();
     const a = arena.allocator();
 
-    const n = try json.parse(Any, a, "42", .{});
-    const t = try json.parse(Any, a, "\"hi\"", .{});
-    const z = try json.parse(Any, a, "null", .{});
-    const l = try json.parse(Any, a, "[1.5, 2]", .{});
+    const n = json.parse(Any, a, "42", .{}) catch |cause| return cause;
+    const t = json.parse(Any, a, "\"hi\"", .{}) catch |cause| return cause;
+    const z = json.parse(Any, a, "null", .{}) catch |cause| return cause;
+    const l = json.parse(Any, a, "[1.5, 2]", .{}) catch |cause| return cause;
     var buf: List(u8) = .{};
     defer buf.deinit(a);
     var w = io.ListWriter{ .list = &buf, .a };
-    try json.write(w.writer(), l);
+    json.write(w.writer(), l) catch |cause| return cause;
     io.println($"untagged {n.number} | {t.text} | {show_any(z)} | {buf.items}");
 
     // 标签放在哪都行：先找标签、再按那个变体读（载荷的结构体不报多出来的标签）
-    const c = try json.parse(Shape, a, "{\"r\": 2, \"kind\": \"circle\"}", .{});
-    const r = try json.parse(Shape, a, "{\"kind\": \"rect\", \"w\": 3, \"h\": 4}", .{ .ignore_unknown = false });
-    const e = try json.parse(Shape, a, "{\"kind\": \"empty\"}", .{});
+    const c = json.parse(Shape, a, "{\"r\": 2, \"kind\": \"circle\"}", .{}) catch |cause| return cause;
+    const r = json.parse(Shape, a, "{\"kind\": \"rect\", \"w\": 3, \"h\": 4}", .{ .ignore_unknown = false }) catch |cause| return cause;
+    const e = json.parse(Shape, a, "{\"kind\": \"empty\"}", .{}) catch |cause| return cause;
     io.println($"tagged {#tag_name(c)} {c.circle.r} | {#tag_name(r)} {r.rect.w}x{r.rect.h} | {#tag_name(e)}");
 
     var out: List(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
-    try json.write(ow.writer(), c);
-    try ow.writer().write(" ");
-    try json.write(ow.writer(), Shape.empty);
-    try ow.writer().write(" ");
-    try json.write(ow.writer(), Plain{ .square = 7 });
+    json.write(ow.writer(), c) catch |cause| return cause;
+    ow.writer().write(" ") catch |cause| return cause;
+    json.write(ow.writer(), Shape.empty) catch |cause| return cause;
+    ow.writer().write(" ") catch |cause| return cause;
+    json.write(ow.writer(), Plain{ .square = 7 }) catch |cause| return cause;
     io.println($"write {out.items}");
 
     const missing: []const u8 = if (json.parse(Shape, a, "{\"r\": 1}", .{})) |_| "ok" else |err| #error_name(err);

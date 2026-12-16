@@ -27,28 +27,28 @@ fn err_name(p: []const u8) []const u8 {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
 
-    var email = try regex.compile(a, "([a-z]+)@([a-z]+)\\.com");
+    var email = regex.compile(a, "([a-z]+)@([a-z]+)\\.com") catch |err| return err;
     defer email.deinit();
     const text = "mail: bob@example.com!";
     const m = email.find(text) orelse return error.no_match;
     io.println($"email {m.group(text, 1) orelse "?"} {m.group(text, 2) orelse "?"}");
 
-    var full = try regex.compile(a, "a|ab");
+    var full = regex.compile(a, "a|ab") catch |err| return err;
     defer full.deinit();
-    var digits = try regex.compile(a, "\\d+");
+    var digits = regex.compile(a, "\\d+") catch |err| return err;
     defer digits.deinit();
-    var empty = try regex.compile(a, "x*");
+    var empty = regex.compile(a, "x*") catch |err| return err;
     defer empty.deinit();
     io.println($"full {full.matches("ab")} {full.matches("abc")} {digits.matches("0042")} {empty.matches("")}");
 
-    var greedy = try regex.compile(a, "<.+>");
+    var greedy = regex.compile(a, "<.+>") catch |err| return err;
     defer greedy.deinit();
-    var lazy = try regex.compile(a, "<.+?>");
+    var lazy = regex.compile(a, "<.+?>") catch |err| return err;
     defer lazy.deinit();
     const tags = "<a><b>";
     io.println($"greedy {show(greedy.find(tags), tags)} lazy {show(lazy.find(tags), tags)}");
 
-    var num = try regex.compile(a, "[0-9]+");
+    var num = regex.compile(a, "[0-9]+") catch |err| return err;
     defer num.deinit();
     const nums = "1 22 333";
     var count: usize = 0;
@@ -59,7 +59,7 @@ pub fn main() anyerror!void {
         last = x.end - x.start;
         at = x.end;
     }
-    var rep = try regex.compile(a, "^(ab){2,3}$");
+    var rep = regex.compile(a, "^(ab){2,3}$") catch |err| return err;
     defer rep.deinit();
     var hits: usize = 0;
     for ([_][]const u8{ "ab", "abab", "ababab", "abababab" }) |s| {
@@ -67,20 +67,20 @@ pub fn main() anyerror!void {
     }
     io.println($"count {count} {last} {hits - 1}");
 
-    var date = try regex.compile(a, "\\d{4}-\\d\\d-[0-9]{2}");
+    var date = regex.compile(a, "\\d{4}-\\d\\d-[0-9]{2}") catch |err| return err;
     defer date.deinit();
     const log = "at 2024-12-10: ok";
-    var word = try regex.compile(a, "\\bcat\\b");
+    var word = regex.compile(a, "\\bcat\\b") catch |err| return err;
     defer word.deinit();
     io.println($"class {show(date.find(log), log)} word={word.find("a cat.") != null} nob={word.find("concat") != null}");
 
-    var alt = try regex.compile(a, "(?:cat|dog)s?");
+    var alt = regex.compile(a, "(?:cat|dog)s?") catch |err| return err;
     defer alt.deinit();
     io.println($"alt {show(alt.find("my cat"), "my cat")} {show(alt.find("dog!"), "dog!")} {show(alt.find("bird"), "bird")}");
 
-    var opt = try regex.compile(a, "colou?r");
+    var opt = regex.compile(a, "colou?r") catch |err| return err;
     defer opt.deinit();
-    var neg = try regex.compile(a, "[^ ]+$");
+    var neg = regex.compile(a, "[^ ]+$") catch |err| return err;
     defer neg.deinit();
     const end = "the end1234";
     const nm = neg.find(end) orelse return error.no_match;
@@ -89,9 +89,9 @@ pub fn main() anyerror!void {
     io.println($"errors {err_name("(ab")} {err_name("*a")} {err_name("[z-a]")}");
 
     // (a*)*b 对一长串 a：回溯的引擎指数级，Pike VM 线性
-    var evil = try regex.compile(a, "(a*)*b");
+    var evil = regex.compile(a, "(a*)*b") catch |err| return err;
     defer evil.deinit();
-    const many = try mem.alloc(a, u8, 5000);
+    const many = mem.alloc(a, u8, 5000) catch |err| return err;
     defer mem.free(a, many);
     mem.set(many, 'a');
     io.println($"linear {evil.find(many) == null}");

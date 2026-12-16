@@ -48,12 +48,12 @@ pub const Mutex = struct {
     }
 
     pub fn try_lock(self: *Mutex, io: Io) ?Guard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         return Guard{ .m = self, .io };
     }
 
@@ -245,7 +245,7 @@ pub const Queue(T: type) = struct {
     // 最多放 capacity 个（capacity > 0）
     pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
         if (capacity == 0) #panic("io.Queue.init: the capacity must be at least 1");
-        return .{ .items = try mem.alloc(a, T, capacity) };
+        return .{ .items = mem.alloc(a, T, capacity) catch |err| return err };
     }
 
     // 还在里面的值不管（有要放的东西的话先取完）

@@ -144,13 +144,13 @@ pub const Pool = struct {
     quarantine: sync.Locked(collections.Deque(Owned)) = .{ .value = .{} }, // debug 档：组结束了的 Future 先放这里留一阵（再用就 panic）
 
     pub fn init(a: mem.Allocator, opts: Options) Error!*Pool {
-        const self = try mem.create(a, Pool);
+        const self = mem.create(a, Pool) catch |err| return err;
         errdefer mem.destroy(a, self);
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
-        self.* = .{ .a, .workers = try mem.alloc(a, Worker, opts.threads), .threads = try mem.alloc(a, thread.Thread(void), opts.threads), .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
-        for (self.workers, 0..) |*w, i| w.* = .{ .pool = self, .index = i, .deque = .{ .buf = try mem.alloc(a, ?*Task, cap), .mask = (cap - 1) as i64 } };
-        for (self.threads, 0..) |*t, i| t.* = try thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&self.workers[i]});
+        self.* = .{ .a, .workers = mem.alloc(a, Worker, opts.threads) catch |err| return err, .threads = mem.alloc(a, thread.Thread(void), opts.threads) catch |err| return err, .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
+        for (self.workers, 0..) |*w, i| w.* = .{ .pool = self, .index = i, .deque = .{ .buf = mem.alloc(a, ?*Task, cap) catch |err| return err, .mask = (cap - 1) as i64 } };
+        for (self.threads, 0..) |*t, i| t.* = thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&self.workers[i]}) catch |err| return err;
         return self;
     }
 
@@ -440,7 +440,7 @@ pub const Group = struct {
     // 同 spawn，带选项（优先级）
     pub fn spawn_with(self: *Group, opts: SpawnOptions, f: $F, args: $A) mem.Error!*Future(F, A) {
         const a = self.pool.a;
-        const fut = try mem.create(a, Future(F, A));
+        const fut = mem.create(a, Future(F, A)) catch |err| return err;
         // 整个初始化（mem.create 不填字段的默认值：一个个赋值会漏掉后加的字段）
         fut.* = .{ .task = .{ .run = Future(F, A).exec, .finish = Future(F, A).publish, .data = fut }, .f, .args, .result = undefined, .group = self };
         {
@@ -505,7 +505,7 @@ pub fn group(pool: *Pool, body: Fn(*Group) anyerror!void) anyerror!void {
     var g = Group{ .pool, .parent = current_group };
     defer g.wait();
     errdefer g.cancel();
-    try body(&g);
+    body(&g) catch |err| return err;
     g.wait();
     if (g.unobserved) return error.task_failed;
 }

@@ -12,9 +12,9 @@ fn worker() i32 {
 }
 
 pub fn main() anyerror!void {
-    try #expect(check_stack() == 0);
-    var t = try thread.spawn(mem.c_allocator(), .{}, worker, .{});
-    try #expect(t.join() == 0);
-    if (builtin.os != .windows) try #expect(check_native_thread() == 0);
+    #expect(check_stack() == 0) catch |err| return err;
+    var t = thread.spawn(mem.c_allocator(), .{}, worker, .{}) catch |err| return err;
+    #expect(t.join() == 0) catch |err| return err;
+    if (builtin.os != .windows) (#expect(check_native_thread() == 0) catch |err| return err);
     io.println("thread stacks ok");
 }

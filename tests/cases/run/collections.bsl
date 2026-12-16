@@ -20,67 +20,67 @@ test "list" {
     const a = testing.allocator();
     var xs: List(u32) = .{};
     defer xs.deinit(a);
-    for (0..100) |i| try xs.push(a, i as u32);
-    try #expect(xs.len() == 100);
-    try #expect(xs.items[42] == 42);
-    try #expect(xs.pop().? == 99);
-    try xs.insert(a, 0, 1000);
-    try #expect(xs.items[0] == 1000 and xs.items[1] == 0);
-    try #expect(xs.remove(0) == 1000);
-    try #expect(xs.swap_remove(0) == 0 and xs.items[0] == 98);
-    try xs.append_slice(a, &.{});
+    for (0..100) |i| (xs.push(a, i as u32) catch |err| return err);
+    #expect(xs.len() == 100) catch |err| return err;
+    #expect(xs.items[42] == 42) catch |err| return err;
+    #expect(xs.pop().? == 99) catch |err| return err;
+    xs.insert(a, 0, 1000) catch |err| return err;
+    #expect(xs.items[0] == 1000 and xs.items[1] == 0) catch |err| return err;
+    #expect(xs.remove(0) == 1000) catch |err| return err;
+    #expect(xs.swap_remove(0) == 0 and xs.items[0] == 98) catch |err| return err;
+    xs.append_slice(a, &.{}) catch |err| return err;
     const extra = [_]u32{ 7, 8 };
-    try xs.append_slice(a, extra[0..]);
-    try #expect(xs.last().? == 8);
-    var copy = try xs.clone(a);
+    xs.append_slice(a, extra[0..]) catch |err| return err;
+    #expect(xs.last().? == 8) catch |err| return err;
+    var copy = xs.clone(a) catch |err| return err;
     defer copy.deinit(a);
-    try #expect(copy.len() == xs.len());
+    #expect(copy.len() == xs.len()) catch |err| return err;
     var taken = mem.replace(&copy, .{}); // 拿走：原处是空的，拿走的归这里放（测试分配器查漏放、放两次）
     defer taken.deinit(a);
-    try #expect(copy.is_empty() and taken.len() == xs.len());
+    #expect(copy.is_empty() and taken.len() == xs.len()) catch |err| return err;
     xs.clear();
-    try #expect(xs.is_empty() and xs.pop() == null);
+    #expect(xs.is_empty() and xs.pop() == null) catch |err| return err;
 }
 
 test "hash map" {
     const a = testing.allocator();
     var ages: HashMap([]const u8, u32) = .{};
     defer ages.deinit(a);
-    try ages.put(a, "ada", 36);
-    try ages.put(a, "linus", 54);
-    try ages.put(a, "ada", 37); // 换掉值
-    try #expect(ages.len() == 2);
-    try #expect(ages.get("ada").? == 37);
-    try #expect(ages.get("grace") == null);
+    ages.put(a, "ada", 36) catch |err| return err;
+    ages.put(a, "linus", 54) catch |err| return err;
+    ages.put(a, "ada", 37) catch |err| return err; // 换掉值
+    #expect(ages.len() == 2) catch |err| return err;
+    #expect(ages.get("ada").? == 37) catch |err| return err;
+    #expect(ages.get("grace") == null) catch |err| return err;
     ages.get_ptr("linus").?.* += 1;
-    try #expect(ages.get("linus").? == 55);
-    try #expect(ages.remove("ada").? == 37);
-    try ages.put(a, "ada", 38);
+    #expect(ages.get("linus").? == 55) catch |err| return err;
+    #expect(ages.remove("ada").? == 37) catch |err| return err;
+    ages.put(a, "ada", 38) catch |err| return err;
     const gone = ages.remove_entry("ada").?;
-    try #expect(gone.key == "ada" and gone.value == 38 and ages.remove_entry("ada") == null);
-    try #expect(!ages.contains("ada") and ages.len() == 1);
+    #expect(gone.key == "ada" and gone.value == 38 and ages.remove_entry("ada") == null) catch |err| return err;
+    #expect(!ages.contains("ada") and ages.len() == 1) catch |err| return err;
     var sum: u32 = 0;
     var it = ages.iter();
     while (it.next()) |e| sum += e.value;
-    try #expect(sum == 55);
+    #expect(sum == 55) catch |err| return err;
 }
 
 test "很多键" {
     const a = testing.allocator();
     var m: HashMap(u64, u64) = .{};
     defer m.deinit(a);
-    for (0..10_000) |i| try m.put(a, i * 7, i);
-    try #expect(m.len() == 10_000);
-    for (0..10_000) |i| try #expect(m.get(i * 7).? == i);
+    for (0..10_000) |i| (m.put(a, i * 7, i) catch |err| return err);
+    #expect(m.len() == 10_000) catch |err| return err;
+    for (0..10_000) |i| (#expect(m.get(i * 7).? == i) catch |err| return err);
     for (0..10_000) |i| {
         if (i % 3 == 0) _ = m.remove(i * 7);
     }
-    try #expect(m.len() == 6666);
-    try #expect(m.get(3 * 7) == null and m.get(4 * 7).? == 4);
-    for (0..5000) |i| try m.put(a, i * 7, i + 1); // 删过的格子再用
-    try #expect(m.len() == 8333);
+    #expect(m.len() == 6666) catch |err| return err;
+    #expect(m.get(3 * 7) == null and m.get(4 * 7).? == 4) catch |err| return err;
+    for (0..5000) |i| (m.put(a, i * 7, i + 1) catch |err| return err); // 删过的格子再用
+    #expect(m.len() == 8333) catch |err| return err;
     m.clear();
-    try #expect(m.is_empty() and m.get(7) == null);
+    #expect(m.is_empty() and m.get(7) == null) catch |err| return err;
 }
 
 @derive(.eq, .hash)
@@ -90,57 +90,57 @@ test "结构体当键" {
     const a = testing.allocator();
     var grid: HashMap(Cell, []const u8) = .{};
     defer grid.deinit(a);
-    try grid.put(a, .{ .x = 1, .y = 2 }, "tree");
-    try #expect(grid.get(.{ .x = 1, .y = 2 }).? == "tree");
-    try #expect(grid.get(.{ .x = 2, .y = 1 }) == null);
+    grid.put(a, .{ .x = 1, .y = 2 }, "tree") catch |err| return err;
+    #expect(grid.get(.{ .x = 1, .y = 2 }).? == "tree") catch |err| return err;
+    #expect(grid.get(.{ .x = 2, .y = 1 }) == null) catch |err| return err;
 }
 
 test "set" {
     const a = testing.allocator();
     var seen: Set([]const u8) = .{};
     defer seen.deinit(a);
-    try #expect(!try seen.put(a, "a"));
-    try #expect(try seen.put(a, "a"));
-    _ = try seen.put(a, "b");
-    try #expect(seen.len() == 2 and seen.contains("b"));
-    try #expect(seen.remove("a") and !seen.contains("a"));
-    const owned = try mem.dupe(a, u8, "own"); // 自己的一份当键：take 还回来、放掉
-    _ = try seen.put(a, owned);
+    #expect(!(seen.put(a, "a") catch |err| return err)) catch |err| return err;
+    #expect(seen.put(a, "a") catch |err| return err) catch |err| return err;
+    _ = seen.put(a, "b") catch |err| return err;
+    #expect(seen.len() == 2 and seen.contains("b")) catch |err| return err;
+    #expect(seen.remove("a") and !seen.contains("a")) catch |err| return err;
+    const owned = mem.dupe(a, u8, "own") catch |err| return err; // 自己的一份当键：take 还回来、放掉
+    _ = seen.put(a, owned) catch |err| return err;
     const back = seen.take("own").?;
-    try #expect(back.ptr == owned.ptr and seen.take("own") == null);
+    #expect(back.ptr == owned.ptr and seen.take("own") == null) catch |err| return err;
     mem.free(a, back);
     var n: usize = 0;
     var it = seen.iter();
     while (it.next()) |k| n += k.len;
-    try #expect(n == 1);
+    #expect(n == 1) catch |err| return err;
 }
 
 test "保序的" {
     const a = testing.allocator();
     var m: ArrayHashMap([]const u8, u32) = .{};
     defer m.deinit(a);
-    try m.put(a, "c", 3);
-    try m.put(a, "a", 1);
-    try m.put(a, "b", 2);
-    try m.put(a, "a", 10);
-    try #expect(m.items()[1].value == 10);
-    try #expect(m.remove("c").? == 3);
-    try #expect(m.items()[0].key == "a" and m.get("b").? == 2);
-    try m.put(a, "d", 4);
-    try #expect(m.swap_remove("a").? == 10);
-    try #expect(m.items()[0].key == "d" and m.get("d").? == 4 and m.len() == 2);
+    m.put(a, "c", 3) catch |err| return err;
+    m.put(a, "a", 1) catch |err| return err;
+    m.put(a, "b", 2) catch |err| return err;
+    m.put(a, "a", 10) catch |err| return err;
+    #expect(m.items()[1].value == 10) catch |err| return err;
+    #expect(m.remove("c").? == 3) catch |err| return err;
+    #expect(m.items()[0].key == "a" and m.get("b").? == 2) catch |err| return err;
+    m.put(a, "d", 4) catch |err| return err;
+    #expect(m.swap_remove("a").? == 10) catch |err| return err;
+    #expect(m.items()[0].key == "d" and m.get("d").? == 4 and m.len() == 2) catch |err| return err;
 }
 
 test "遍历时改了会 panic" {
     const a = testing.allocator();
     var m: HashMap(u32, u32) = .{};
     defer m.deinit(a);
-    try m.put(a, 1, 1);
+    m.put(a, 1, 1) catch |err| return err;
     var it = m.iter();
     while (it.next()) |e| e.value += 1;
-    try #expect(m.get(1).? == 2);
+    #expect(m.get(1).? == 2) catch |err| return err;
     it = m.iter();
     _ = it.next();
-    try m.put(a, 2, 2);
+    m.put(a, 2, 2) catch |err| return err;
     _ = it.next();
 }

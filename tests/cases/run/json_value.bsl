@@ -27,18 +27,18 @@ fn run() anyerror!void {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const a = arena.allocator();
-    const env = try json.parse(Envelope, a, "{ \"id\": 7, \"method\": \"hover\", \"params\": { \"line\": 3, \"col\": 10 } }", .{});
+    const env = json.parse(Envelope, a, "{ \"id\": 7, \"method\": \"hover\", \"params\": { \"line\": 3, \"col\": 10 } }", .{}) catch |err| return err;
     io.print($"id {env.id.integer} method {env.method} params {env.params.text}\n");
-    const pos = try json.parse(Pos, a, env.params.text, .{});
+    const pos = json.parse(Pos, a, env.params.text, .{}) catch |err| return err;
     io.print($"line {pos.line} col {pos.col}\n");
 
-    const all = try json.parse(json.Value, a, "[null, true, -12, 2.5, \"a\\\"b\", [1], {\"k\": \"v\"}]", .{});
+    const all = json.parse(json.Value, a, "[null, true, -12, 2.5, \"a\\\"b\", [1], {\"k\": \"v\"}]", .{}) catch |err| return err;
     io.print("kinds:");
     for (all.array) |v| io.print($" {#tag_name(v)}");
     io.print("\n");
     var buf: [256]u8 = undefined;
     var w = io.FixedWriter.init(buf[0..]);
-    try json.write(w.writer(), all);
+    json.write(w.writer(), all) catch |err| return err;
     io.print($"back: {w.written()}\n");
     const k = all.array[6].get("k") orelse return error.missing;
     io.print($"get k = {k.string}\n");

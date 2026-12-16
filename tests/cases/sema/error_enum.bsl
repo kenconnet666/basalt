@@ -36,6 +36,6 @@ fn missing(v: u32 | !FileError) void {
     }
 }
 
-fn cannot_try(v: u32 | !FileError) void {
-    _ = try v; // #error(S002): use 'switch' or 'if ... is ...'
+fn plain_result(v: u32 | !FileError) void {
+    _ = v catch |err| return err; // #error(S002): use 'switch' or 'if ... is ...'
 }

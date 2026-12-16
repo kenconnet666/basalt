@@ -123,7 +123,7 @@ fn repeat(n: u32) u32 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = try io.process.args(a);
+    var args = io.process.args(a) catch |err| return err;
     defer args.deinit(a);
     const n = args.list.len;
     if (n == 2) _ = to_unsigned(-1);

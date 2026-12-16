@@ -47,7 +47,7 @@ pub const Edits = struct {
     // 原文 [start, end) 换成 text
     pub fn replace(self: *Edits, a: mem.Allocator, start: usize, end: usize, text: []const u8) EditsError!void {
         if (start > end or end > self.src.len) return error.out_of_range;
-        try self.list.push(a, .{ .start, .end, .text, .seq = self.list.len() });
+        self.list.push(a, .{ .start, .end, .text, .seq = self.list.len() }) catch |err| return err;
     }
 
     // 删掉原文 [start, end)
@@ -69,7 +69,7 @@ pub const Edits = struct {
             if (i > 0 and e.start < es[i - 1].end) return error.overlap;
             n = n - (e.end - e.start) + e.text.len;
         }
-        const out = try mem.alloc(a, u8, n);
+        const out = mem.alloc(a, u8, n) catch |err| return err;
         var from: usize = 0; // 原文拷到哪了
         var to: usize = 0;
         for (es) |e| {
@@ -118,25 +118,25 @@ test "改动：替换、插入、删除一次应用，位置都按原文" {
     const src = "var x = 1;\nvar y = 2;\n";
     var e = Edits.init(src);
     defer e.deinit(a);
-    try e.replace(a, 0, 3, "const");
-    try e.replace(a, 11, 14, "const");
-    try e.insert(a, 0, "// 生成的\n");
-    try e.insert(a, 0, "// 第二行\n"); // 同一处：按插的先后
-    try e.remove(a, 9, 10); // 第一行的分号
-    const out = try e.apply(a);
+    e.replace(a, 0, 3, "const") catch |err| return err;
+    e.replace(a, 11, 14, "const") catch |err| return err;
+    e.insert(a, 0, "// 生成的\n") catch |err| return err;
+    e.insert(a, 0, "// 第二行\n") catch |err| return err; // 同一处：按插的先后
+    e.remove(a, 9, 10) catch |err| return err; // 第一行的分号
+    const out = e.apply(a) catch |err| return err;
     defer mem.free(a, out);
-    try #expect(out == "// 生成的\n// 第二行\nconst x = 1\nconst y = 2;\n");
+    #expect(out == "// 生成的\n// 第二行\nconst x = 1\nconst y = 2;\n") catch |err| return err;
     // 原文的 y（第 15 个字节）：前面插了两行、两个 var 变成 const（各 +2）、删了一个分号（-1）
-    try #expect(e.new_pos(15) == 15 + "// 生成的\n// 第二行\n".len + 2 + 2 - 1);
-    try #expect(e.new_pos(1) == "// 生成的\n// 第二行\n".len + "const".len); // 被替换的范围里：算到替换后的后面
+    #expect(e.new_pos(15) == 15 + "// 生成的\n// 第二行\n".len + 2 + 2 - 1) catch |err| return err;
+    #expect(e.new_pos(1) == "// 生成的\n// 第二行\n".len + "const".len) catch |err| return err; // 被替换的范围里：算到替换后的后面
 }
 
 test "改动：重叠的报错，越界的报错" {
     const a = testing.allocator();
     var e = Edits.init("abcdef");
     defer e.deinit(a);
-    try e.replace(a, 1, 4, "x");
-    try e.insert(a, 2, "y"); // 落在 [1, 4) 中间
-    try #expect_error(error.overlap, e.apply(a));
-    try #expect_error(error.out_of_range, e.replace(a, 5, 9, ""));
+    e.replace(a, 1, 4, "x") catch |err| return err;
+    e.insert(a, 2, "y") catch |err| return err; // 落在 [1, 4) 中间
+    #expect_error(error.overlap, e.apply(a)) catch |err| return err;
+    #expect_error(error.out_of_range, e.replace(a, 5, 9, "")) catch |err| return err;
 }

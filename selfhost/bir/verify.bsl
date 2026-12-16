@@ -39,20 +39,20 @@ const Check = struct {
     fn graph(self: *Check) anyerror!void {
         for (self.f.blocks.items, 0..) |*b, bb| {
             if (b.scope > self.f.scopes.items.len) return error.scope;
-            for (b.params.items) |id| try self.define(id, bb, 0);
-            for (b.body.items, 0..) |id, i| try self.define(id, bb, i + 1);
+            for (b.params.items) |id| (self.define(id, bb, 0) catch |cause| return cause);
+            for (b.body.items, 0..) |id, i| (self.define(id, bb, i + 1) catch |cause| return cause);
             switch (b.end) {
                 .open => return error.unterminated,
                 .ret, .ret_void, .panic_error, .missing_case, .unreachable_ => {},
                 .switch_ => |sw| {
-                    for (sw.cases) |cs| try self.edge(bb, .{ .target = cs.target });
-                    try self.edge(bb, .{ .target = sw.otherwise });
+                    for (sw.cases) |cs| (self.edge(bb, .{ .target = cs.target }) catch |cause| return cause);
+                    self.edge(bb, .{ .target = sw.otherwise }) catch |cause| return cause;
                 },
-                .jump => |e| try self.edge(bb, e),
+                .jump => |e| (self.edge(bb, e) catch |cause| return cause),
                 .branch => |c| {
                     if (c.yes.target == c.no.target) return error.duplicate_edge;
-                    try self.edge(bb, c.yes);
-                    try self.edge(bb, c.no);
+                    self.edge(bb, c.yes) catch |cause| return cause;
+                    self.edge(bb, c.no) catch |cause| return cause;
                 },
             }
         }
@@ -143,18 +143,18 @@ const Check = struct {
     }
 
     fn use(self: *Check, id: Id, at: Site) anyerror!*Type {
-        const value = try self.definition(id, at);
+        const value = self.definition(id, at) catch |cause| return cause;
         if (value.op == .address or value.ty.data == .void_) return error.operand;
         return value.ty;
     }
 
     fn access(self: *Check, id: Id, at: Site, writing: bool) anyerror!*Type {
-        const addr = try self.definition(id, at);
+        const addr = self.definition(id, at) catch |cause| return cause;
         if (addr.op != .address) return error.address;
         switch (addr.op.address.base) {
             .global => |g| if (writing and !g.is_mut) return error.read_only,
             .value => |base_id| {
-                const base = try self.use(base_id, at);
+                const base = self.use(base_id, at) catch |cause| return cause;
                 if (ir.element(base) == null) return error.address;
                 if (writing and ir.read_only(base)) return error.read_only;
             },
@@ -170,11 +170,11 @@ const Check = struct {
                 elem = g.ty.?;
             },
             .value => |base_id| {
-                const base = try self.use(base_id, at);
+                const base = self.use(base_id, at) catch |cause| return cause;
                 elem = ir.element(base) orelse return error.address;
                 if (a.index) |i| {
                     if (base.data == .pointer and !base.data.pointer.many) return error.address;
-                    if (!ir.is_usize(try self.use(i, at))) return error.index;
+                    if (!ir.is_usize(self.use(i, at) catch |cause| return cause)) return error.index;
                 } else if (base.data != .pointer or base.data.pointer.many) return error.address;
             },
         }
@@ -197,7 +197,7 @@ const Check = struct {
     fn arguments(self: *Check, e: ir.Edge, at: Site) anyerror!void {
         const params = self.f.blocks.items[e.target].params.items;
         for (e.args, 0..) |id, i| {
-            if (try self.use(id, at) != self.f.values.items[params[i]].ty) return error.argument_type;
+            if ((self.use(id, at) catch |cause| return cause) != self.f.values.items[params[i]].ty) return error.argument_type;
         }
     }
 
@@ -213,90 +213,90 @@ const Check = struct {
             .bool_ => if (v.ty.data != .bool_) return error.type,
             .layout => if (!ir.is_usize(v.ty)) return error.type,
             .bytes => if (!is_string(v.ty) or !v.ty.data.slice.is_const) return error.type,
-            .address => |a| try self.address(a, at, v.ty),
+            .address => |a| (self.address(a, at, v.ty) catch |cause| return cause),
             .ref => |id0| {
                 if (v.ty.data != .pointer or v.ty.data.pointer.many) return error.type;
                 const p = v.ty.data.pointer;
-                if (try self.access(id0, at, !p.is_const) != p.elem) return error.type;
+                if ((self.access(id0, at, !p.is_const) catch |cause| return cause) != p.elem) return error.type;
                 const base = self.f.values.items[id0].op.address.base;
                 if (base == .value and ir.volatile_access(self.f.values.items[base.value].ty) and !p.is_volatile) return error.type;
             },
-            .load => |addr| if (try self.access(addr, at, false) != v.ty) return error.type,
+            .load => |addr| if ((self.access(addr, at, false) catch |cause| return cause) != v.ty) return error.type,
             .store => |s| {
-                if (v.ty.data != .void_ or try self.access(s.address, at, true) != try self.use(s.value, at)) return error.type;
+                if (v.ty.data != .void_ or (self.access(s.address, at, true) catch |cause| return cause) != (self.use(s.value, at) catch |cause| return cause)) return error.type;
             },
-            .len => |src| if (!ir.is_usize(v.ty) or (try self.use(src, at)).data != .slice) return error.type,
+            .len => |src| if (!ir.is_usize(v.ty) or (self.use(src, at) catch |cause| return cause).data != .slice) return error.type,
             .ptr => |src| {
-                const t = try self.use(src, at);
+                const t = self.use(src, at) catch |cause| return cause;
                 if (t.data != .slice or v.ty.data != .pointer or !v.ty.data.pointer.many) return error.type;
-                try self.view(t, v.ty);
+                self.view(t, v.ty) catch |cause| return cause;
             },
             .slice => |s| {
-                const t = try self.use(s.base, at);
-                if (v.ty.data != .slice or !ir.is_usize(try self.use(s.lo, at))) return error.type;
-                try self.view(t, v.ty);
+                const t = self.use(s.base, at) catch |cause| return cause;
+                if (v.ty.data != .slice or !ir.is_usize(self.use(s.lo, at) catch |cause| return cause)) return error.type;
+                self.view(t, v.ty) catch |cause| return cause;
                 if (t.data == .pointer and (!t.data.pointer.many or s.hi == null)) return error.index;
-                if (s.hi) |h| if (!ir.is_usize(try self.use(h, at))) return error.index;
+                if (s.hi) |h| if (!ir.is_usize(self.use(h, at) catch |cause| return cause)) return error.index;
             },
             .freeze => |src| {
-                const t = try self.use(src, at);
-                try self.view(t, v.ty);
+                const t = self.use(src, at) catch |cause| return cause;
+                self.view(t, v.ty) catch |cause| return cause;
                 if (t.data == .slice) {
                     if (v.ty.data != .slice) return error.type;
                 } else if (v.ty.data != .pointer or t.data.pointer.many != v.ty.data.pointer.many) return error.type;
             },
             .resize => |c| {
-                const from = try self.use(c.value, at);
+                const from = self.use(c.value, at) catch |cause| return cause;
                 if (!ir.integer(v.ty) or (!ir.integer(from) and !ir.enumeration(from))) return error.type;
             },
-            .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(try self.use(c.value, at))) return error.type,
+            .enum_cast => |c| if (!ir.enumeration(v.ty) or !ir.integer(self.use(c.value, at) catch |cause| return cause)) return error.type,
             .enum_view => |id0| {
-                const from = try self.use(id0, at);
+                const from = self.use(id0, at) catch |cause| return cause;
                 if (!ir.enumeration(v.ty) or !ir.enumeration(from) or (from.error_base != v.ty and v.ty.error_base != from)) return error.type;
             },
             .enum_name => |id0| {
-                if (!is_string(v.ty) or !v.ty.data.slice.is_const or !ir.enumeration(try self.use(id0, at))) return error.type;
+                if (!is_string(v.ty) or !v.ty.data.slice.is_const or !ir.enumeration(self.use(id0, at) catch |cause| return cause)) return error.type;
             },
-            .some => |src| if (v.ty.data != .optional or v.ty.data.optional != try self.use(src, at)) return error.type,
+            .some => |src| if (v.ty.data != .optional or v.ty.data.optional != (self.use(src, at) catch |cause| return cause)) return error.type,
             .none => if (v.ty.data != .optional) return error.type,
-            .has => |src| if (v.ty.data != .bool_ or (try self.use(src, at)).data != .optional) return error.type,
+            .has => |src| if (v.ty.data != .bool_ or (self.use(src, at) catch |cause| return cause).data != .optional) return error.type,
             .unwrap => |u| {
-                const t = try self.use(u.value, at);
+                const t = self.use(u.value, at) catch |cause| return cause;
                 if (t.data != .optional or t.data.optional != v.ty) return error.type;
             },
             .unit => if (v.ty.data != .void_) return error.type,
             .error_text => |id0| {
-                if ((try self.use(id0, at)).data != .error_set or v.ty.data != .slice) return error.type;
+                if ((self.use(id0, at) catch |cause| return cause).data != .error_set or v.ty.data != .slice) return error.type;
                 const elem = v.ty.data.slice.elem;
                 if (!v.ty.data.slice.is_const or !ir.integer(elem) or elem.data.int.bits != 8 or elem.data.int.is_signed) return error.type;
             },
             .error_name => |name| if (v.ty.data != .error_set or name.len == 0) return error.type,
-            .widen_error => |src| if (v.ty.data != .error_set or (try self.use(src, at)).data != .error_set) return error.type,
+            .widen_error => |src| if (v.ty.data != .error_set or (self.use(src, at) catch |cause| return cause).data != .error_set) return error.type,
             .success => |value| {
                 if (v.ty.data != .error_union) return error.type;
                 const payload = v.ty.data.error_union.payload;
                 if (value) |src| {
-                    if (try self.use(src, at) != payload) return error.type;
+                    if ((self.use(src, at) catch |cause| return cause) != payload) return error.type;
                 } else if (payload.data != .void_) return error.type;
             },
-            .failure => |src| if (v.ty.data != .error_union or (try self.use(src, at)).data != .error_set) return error.type,
-            .is_error => |src| if (v.ty.data != .bool_ or (try self.use(src, at)).data != .error_union) return error.type,
+            .failure => |src| if (v.ty.data != .error_union or (self.use(src, at) catch |cause| return cause).data != .error_set) return error.type,
+            .is_error => |src| if (v.ty.data != .bool_ or (self.use(src, at) catch |cause| return cause).data != .error_union) return error.type,
             .error_code => |src| {
-                const t = try self.use(src, at);
+                const t = self.use(src, at) catch |cause| return cause;
                 if (t.data != .error_union or t.data.error_union.set != v.ty) return error.type;
             },
             .payload => |src| {
-                const t = try self.use(src, at);
+                const t = self.use(src, at) catch |cause| return cause;
                 if (t.data != .error_union or t.data.error_union.payload != v.ty or v.ty.data == .void_) return error.type;
             },
             .record => |args| {
                 if (v.ty.data != .struct_) return error.type;
                 const fields = v.ty.data.struct_.fields.items;
                 if (args.len != fields.len) return error.arity;
-                for (args, 0..) |arg, i| if (try self.use(arg, at) != fields[i].ty) return error.field;
+                for (args, 0..) |arg, i| if ((self.use(arg, at) catch |cause| return cause) != fields[i].ty) return error.field;
             },
             .field => |field| {
-                const base = try self.use(field.base, at);
+                const base = self.use(field.base, at) catch |cause| return cause;
                 if (base.data != .struct_) return error.type;
                 const fields = base.data.struct_.fields.items;
                 if (field.index >= fields.len or fields[field.index].ty != v.ty) return error.field;
@@ -305,22 +305,22 @@ const Check = struct {
                 if (v.ty.data != .union_ or u.index >= v.ty.data.union_.variants.items.len) return error.variant;
                 const pt = v.ty.data.union_.variants.items[u.index].payload;
                 if (u.value) |src| {
-                    if (pt.data == .void_ or try self.use(src, at) != pt) return error.type;
+                    if (pt.data == .void_ or (self.use(src, at) catch |cause| return cause) != pt) return error.type;
                 } else if (pt.data != .void_) return error.type;
             },
             .tag => |src| {
-                const base = try self.use(src, at);
+                const base = self.use(src, at) catch |cause| return cause;
                 if (base.data != .union_ or base.data.union_.tag != v.ty) return error.type;
             },
             .project => |p| {
-                const base = try self.use(p.base, at);
+                const base = self.use(p.base, at) catch |cause| return cause;
                 if (base.data != .union_ or p.index >= base.data.union_.variants.items.len) return error.variant;
                 if (v.ty.data == .void_ or base.data.union_.variants.items[p.index].payload != v.ty) return error.type;
             },
             .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
-            .expect => |hint| if (v.ty.data != .bool_ or try self.use(hint.cond, at) != v.ty) return error.type,
+            .expect => |hint| if (v.ty.data != .bool_ or (self.use(hint.cond, at) catch |cause| return cause) != v.ty) return error.type,
             .unary => |u| {
-                const ty = try self.use(u.operand, at);
+                const ty = self.use(u.operand, at) catch |cause| return cause;
                 if (ty != v.ty) return error.type;
                 if (u.op == .not) {
                     if (ty.data != .bool_) return error.type;
@@ -337,7 +337,7 @@ const Check = struct {
                 switch (c.target) {
                     .direct => |f| if (f.ty == null or f.ty.? != c.sig or f.variadic) return error.signature,
                     .indirect => |ptr| {
-                        const sig = ir.callback(try self.use(ptr, at)) orelse return error.callback;
+                        const sig = ir.callback(self.use(ptr, at) catch |cause| return cause) orelse return error.callback;
                         if (sig != c.sig) return error.signature;
                     },
                 }
@@ -345,15 +345,15 @@ const Check = struct {
                 if (v.ty != ft.ret) return error.return_type;
                 if (c.args.len != ft.params.len) return error.arity;
                 for (c.args, 0..) |arg, i| {
-                    if (try self.use(arg, at) != ft.params[i]) return error.argument_type;
+                    if ((self.use(arg, at) catch |cause| return cause) != ft.params[i]) return error.argument_type;
                 }
             },
             .bind => |b| {
-                if (try self.use(b.value, at) != v.ty or b.local.ty != v.ty) return error.type;
+                if ((self.use(b.value, at) catch |cause| return cause) != v.ty or b.local.ty != v.ty) return error.type;
             },
             .binary => |s| {
-                const lhs = try self.use(s.lhs, at);
-                const rhs = try self.use(s.rhs, at);
+                const lhs = self.use(s.lhs, at) catch |cause| return cause;
+                const rhs = self.use(s.rhs, at) catch |cause| return cause;
                 if (s.checked) {
                     if (s.op != .add and s.op != .sub and s.op != .mul) return error.type;
                     if (v.ty.data != .optional or v.ty.data.optional != lhs) return error.type;
@@ -369,15 +369,15 @@ const Check = struct {
                 }
             },
             .cmp => |c| {
-                const ty = try self.use(c.lhs, at);
-                if (!ir.comparable(ty, c.op) or try self.use(c.rhs, at) != ty or v.ty.data != .bool_) return error.type;
+                const ty = self.use(c.lhs, at) catch |cause| return cause;
+                if (!ir.comparable(ty, c.op) or (self.use(c.rhs, at) catch |cause| return cause) != ty or v.ty.data != .bool_) return error.type;
             },
         }
     }
 
     // 按闭区间排序后检查重叠和空洞，不枚举大区间里的每个整数。
     fn dispatch(self: *Check, sw: ir.Switch, at: Site) anyerror!void {
-        const t = try self.use(sw.subject, at);
+        const t = self.use(sw.subject, at) catch |cause| return cause;
         if (!ir.switch_key(t)) return error.switch_key;
         const exhaustive = self.f.blocks.items[sw.otherwise].end == .missing_case;
         const a = self.f.a;
@@ -441,11 +441,11 @@ const Check = struct {
 
     fn body(self: *Check, bb: Id) anyerror!void {
         const b = &self.f.blocks.items[bb];
-        for (b.body.items) |id| try self.instruction(id);
+        for (b.body.items) |id| (self.instruction(id) catch |cause| return cause);
         const at = Site{ .block = bb, .index = b.body.items.len + 1 };
         switch (b.end) {
             .open => return error.unterminated,
-            .switch_ => |sw| try self.dispatch(sw, at),
+            .switch_ => |sw| (self.dispatch(sw, at) catch |cause| return cause),
             .unreachable_ => {},
             .missing_case => {
                 if (self.nodes[bb].pred.items.len == 0) return error.target;
@@ -455,16 +455,16 @@ const Check = struct {
                 }
             },
             .panic_error => |id| {
-                _ = try self.use(id, at);
+                _ = self.use(id, at) catch |cause| return cause;
                 if (self.f.values.items[id].op != .error_text) return error.type;
             },
             .ret_void => if (self.f.ret.data != .void_) return error.return_type,
-            .ret => |id| if (try self.use(id, at) != self.f.ret) return error.return_type,
-            .jump => |e| try self.arguments(e, at),
+            .ret => |id| if ((self.use(id, at) catch |cause| return cause) != self.f.ret) return error.return_type,
+            .jump => |e| (self.arguments(e, at) catch |cause| return cause),
             .branch => |c| {
-                if ((try self.use(c.cond, at)).data != .bool_) return error.condition;
-                try self.arguments(c.yes, at);
-                try self.arguments(c.no, at);
+                if ((self.use(c.cond, at) catch |cause| return cause).data != .bool_) return error.condition;
+                self.arguments(c.yes, at) catch |cause| return cause;
+                self.arguments(c.no, at) catch |cause| return cause;
             },
         }
     }
@@ -480,9 +480,9 @@ pub fn verify(f: *const Function) anyerror![]Id {
     var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len).!, .nodes = mem.alloc(f.a, Node, f.blocks.items.len).! };
     for (check.sites) |*s| s.* = null;
     for (check.nodes) |*n| n.* = .{};
-    try check.graph();
-    const rpo = try check.order();
-    for (rpo) |bb| try check.body(bb);
+    check.graph() catch |cause| return cause;
+    const rpo = check.order() catch |cause| return cause;
+    for (rpo) |bb| (check.body(bb) catch |cause| return cause);
     return rpo;
 }
 
@@ -508,28 +508,28 @@ test "BIR：聚合构造、标签和投影必须符合声明，空分支没有�
     const payload = f.put(bb, pair, .{}, .{ .project = .{ .base = value, .index = 0, .checked = true } });
     const result = f.put(bb, t, .{}, .{ .field = .{ .base = payload, .index = 1 } });
     f.finish(bb, .{}, .{ .ret = result });
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     const vs = f.values.items;
     vs[result].op.field.index = 2;
-    try #expect_error(error.field, verify(&f));
+    #expect_error(error.field, verify(&f)) catch |cause| return cause;
     vs[result].op.field.index = 1;
     vs[payload].op.project.index = 2;
-    try #expect_error(error.variant, verify(&f));
+    #expect_error(error.variant, verify(&f)) catch |cause| return cause;
     vs[payload].op.project.index = 1;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     vs[payload].op.project.index = 0;
     vs[tag].op.tag = rec;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     vs[tag].op.tag = value;
     vs[value].op.variant.index = 1;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     vs[value].op.variant.value = null;
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     vs[value].op.variant.index = 0;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     vs[value].op.variant.value = rec;
     vs[rec].op.record = fields[0..1];
-    try #expect_error(error.arity, verify(&f));
+    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用、同块自引用和错误出口" {
@@ -554,35 +554,35 @@ test "BIR：循环回边在前驱末尾取值，拒绝漏传、跨分支使用�
     f.finish(head, .{}, .{ .branch = .{ .cond, .yes = .{ .target = body }, .no = .{ .target = exit } } });
     f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{next} } });
     f.finish(exit, .{}, .{ .ret = i });
-    const order = try verify(&f);
-    try #expect(order.len == 4 and order[0] == entry and order[1] == head);
+    const order = verify(&f) catch |cause| return cause;
+    #expect(order.len == 4 and order[0] == entry and order[1] == head) catch |cause| return cause;
 
     f.finish(exit, .{}, .{ .ret = next });
-    try #expect_error(error.dominance, verify(&f));
+    #expect_error(error.dominance, verify(&f)) catch |cause| return cause;
     f.finish(exit, .{}, .{ .ret = cond });
-    try #expect_error(error.return_type, verify(&f));
+    #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
     f.finish(exit, .{}, .open);
-    try #expect_error(error.unterminated, verify(&f));
+    #expect_error(error.unterminated, verify(&f)) catch |cause| return cause;
     f.finish(exit, .{}, .{ .ret = i });
     f.values.items[next].op.binary.rhs = next;
-    try #expect_error(error.before_definition, verify(&f));
+    #expect_error(error.before_definition, verify(&f)) catch |cause| return cause;
     f.values.items[next].op.binary.rhs = one;
     f.values.items[one].ty = tt.int_t(32, false, false);
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     f.values.items[one].ty = t;
     f.blocks.items[head].end.branch.cond = i;
-    try #expect_error(error.condition, verify(&f));
+    #expect_error(error.condition, verify(&f)) catch |cause| return cause;
     f.blocks.items[head].end.branch.cond = cond;
     f.finish(body, .{}, .{ .jump = .{ .target = head } });
-    try #expect_error(error.arity, verify(&f));
+    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
     f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{cond} } });
-    try #expect_error(error.argument_type, verify(&f));
+    #expect_error(error.argument_type, verify(&f)) catch |cause| return cause;
     f.finish(body, .{}, .{ .jump = .{ .target = entry } });
-    try #expect_error(error.target, verify(&f));
+    #expect_error(error.target, verify(&f)) catch |cause| return cause;
     f.finish(body, .{}, .{ .jump = .{ .target = head, .args = &.{next} } });
     const dead = f.block();
     f.finish(dead, .{}, .{ .ret = zero });
-    try #expect_error(error.unreachable_block, verify(&f));
+    #expect_error(error.unreachable_block, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量、错误编号和重复定义" {
@@ -598,23 +598,23 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
     const lit = f.put(entry, t, .{}, .{ .int = -128 });
     const sum = f.put(entry, f.ret, .{}, .{ .binary = .{ .op = .add, .checked = true, .lhs = arg, .rhs = lit } });
     f.finish(entry, .{}, .{ .ret = sum });
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     f.values.items[sum].ty = t;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     f.values.items[sum].ty = f.ret;
     f.values.items[sum].op.binary.op = .add_wrap;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     f.values.items[sum].op.binary.op = .add;
     f.values.items[lit].op.int = 128;
-    try #expect_error(error.range, verify(&f));
+    #expect_error(error.range, verify(&f)) catch |cause| return cause;
     f.values.items[lit].op.int = 127;
     f.values.items[sum].op.binary.lhs = 100;
-    try #expect_error(error.operand, verify(&f));
+    #expect_error(error.operand, verify(&f)) catch |cause| return cause;
     f.values.items[sum].op.binary.lhs = arg;
     f.values.items[arg].ty = tt.int_t(8, false, false);
-    try #expect_error(error.signature, verify(&f));
+    #expect_error(error.signature, verify(&f)) catch |cause| return cause;
     f.blocks.items[entry].body.push(f.a, sum).!;
-    try #expect_error(error.definition, verify(&f));
+    #expect_error(error.definition, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：回调的函数指针和实参都要受定义支配，签名、个数、符号和返回值必须相符" {
@@ -634,25 +634,25 @@ test "BIR：回调的函数指针和实参都要受定义支配，签名、个�
     const other = f.put(entry, u, .{}, .param);
     const id = f.put(entry, t, .{}, .{ .call = .{ .target = .{ .indirect = cb }, .sig, .args = &.{arg} } });
     f.finish(entry, .{}, .{ .ret = id });
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     const call = &f.values.items[id].op.call;
     call.args = &.{};
-    try #expect_error(error.arity, verify(&f));
+    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
     call.args = &.{other};
-    try #expect_error(error.argument_type, verify(&f));
+    #expect_error(error.argument_type, verify(&f)) catch |cause| return cause;
     call.args = &.{id};
-    try #expect_error(error.before_definition, verify(&f));
+    #expect_error(error.before_definition, verify(&f)) catch |cause| return cause;
     call.args = &.{arg};
     call.target.indirect = id;
-    try #expect_error(error.before_definition, verify(&f));
+    #expect_error(error.before_definition, verify(&f)) catch |cause| return cause;
     call.target.indirect = arg;
-    try #expect_error(error.callback, verify(&f));
+    #expect_error(error.callback, verify(&f)) catch |cause| return cause;
     call.target.indirect = cb;
     call.sig = tt.function(&.{u}, t);
-    try #expect_error(error.signature, verify(&f));
+    #expect_error(error.signature, verify(&f)) catch |cause| return cause;
     call.sig = sig;
     f.values.items[id].ty = u;
-    try #expect_error(error.return_type, verify(&f));
+    #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：切片地址必须受类型和读写权限约束，地址和写入本身不能充当数据" {
@@ -674,33 +674,33 @@ test "BIR：切片地址必须受类型和读写权限约束，地址和写入�
     const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .value = items }, .index = i } });
     const write = f.put(bb, tt.void_t, .{}, .{ .store = .{ .address = addr, .value } });
     f.finish(bb, .{}, .ret_void);
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     const loc = &f.values.items[addr].op.address;
     const store = &f.values.items[write].op.store;
     loc.base = .{ .value = frozen };
-    try #expect_error(error.read_only, verify(&f));
+    #expect_error(error.read_only, verify(&f)) catch |cause| return cause;
     loc.base = .{ .value = items };
     loc.index = value;
-    try #expect_error(error.index, verify(&f));
+    #expect_error(error.index, verify(&f)) catch |cause| return cause;
     loc.index = null;
-    try #expect_error(error.address, verify(&f));
+    #expect_error(error.address, verify(&f)) catch |cause| return cause;
     loc.index = i;
     loc.fields = &.{0};
-    try #expect_error(error.field, verify(&f));
+    #expect_error(error.field, verify(&f)) catch |cause| return cause;
     loc.fields = &.{};
     store.address = value;
-    try #expect_error(error.address, verify(&f));
+    #expect_error(error.address, verify(&f)) catch |cause| return cause;
     store.address = addr;
     store.value = addr;
-    try #expect_error(error.operand, verify(&f));
+    #expect_error(error.operand, verify(&f)) catch |cause| return cause;
     store.value = i;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     store.value = value;
     f.finish(bb, .{}, .{ .ret = write });
-    try #expect_error(error.operand, verify(&f));
+    #expect_error(error.operand, verify(&f)) catch |cause| return cause;
     f.finish(bb, .{}, .ret_void);
     f.ret = t;
-    try #expect_error(error.return_type, verify(&f));
+    #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：子切片不能恢复写权限，错误联合不能当可选值解包" {
@@ -721,12 +721,12 @@ test "BIR：子切片不能恢复写权限，错误联合不能当可选值解�
     const sub = f.put(bb, list, .{}, .{ .slice = .{ .base = items, .lo = i, .hi = null } });
     const load = f.put(bb, t, .{}, .{ .payload = result });
     f.finish(bb, .{}, .{ .ret = load });
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     f.values.items[sub].ty = tt.slice(t, false);
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     f.values.items[sub].ty = list;
     f.values.items[load].op = .{ .unwrap = .{ .value = result, .checked = true } };
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：全局地址不能跨过只读限制，字符串常量不能当成可写切片" {
@@ -743,20 +743,20 @@ test "BIR：全局地址不能跨过只读限制，字符串常量不能当成�
     const addr = f.put(bb, t, .{}, .{ .address = .{ .base = .{ .global = &g } } });
     const p = f.put(bb, ptr, .{}, .{ .ref = addr });
     f.finish(bb, .{}, .{ .ret = p });
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     g.is_mut = false;
-    try #expect_error(error.read_only, verify(&f));
+    #expect_error(error.read_only, verify(&f)) catch |cause| return cause;
     g.ty = tt.bool_t;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     g.ty = t;
     g.is_mut = true;
     g.shared = true;
-    try #expect_error(error.address, verify(&f));
+    #expect_error(error.address, verify(&f)) catch |cause| return cause;
     g.shared = false;
     const bytes = f.put(bb, tt.slice(t, false), .{}, .{ .bytes = "abc" });
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     f.values.items[bytes].ty = tt.slice(t, true);
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
 }
 
 test "BIR：位数和指数允许更宽的无符号数，普通运算保持两边类型一致" {
@@ -777,16 +777,16 @@ test "BIR：位数和指数允许更宽的无符号数，普通运算保持两�
     for ([_]hir.BinOp{ .shl, .shr, .shl_sat, .pow }) |op| {
         bin.op = op;
         bin.rhs = amount;
-        _ = try verify(&f);
+        _ = verify(&f) catch |cause| return cause;
         bin.rhs = x;
-        try #expect_error(error.type, verify(&f));
+        #expect_error(error.type, verify(&f)) catch |cause| return cause;
     }
     bin.op = .mul;
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     bin.rhs = amount;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     f.values.items[out].op = .{ .unary = .{ .op = .not, .operand = x } };
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：多路分派拒绝越界、重叠、遗漏和错误分支入口" {
@@ -810,22 +810,22 @@ test "BIR：多路分派拒绝越界、重叠、遗漏和错误分支入口" {
     f.finish(left, .{}, .{ .ret = x });
     f.finish(right, .{}, .{ .ret = x });
     f.finish(invalid, .{}, .missing_case);
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     cases[0].values = &.{64};
-    try #expect_error(error.overlap, verify(&f));
+    #expect_error(error.overlap, verify(&f)) catch |cause| return cause;
     cases[0].values = &.{-1};
-    try #expect_error(error.range, verify(&f));
+    #expect_error(error.range, verify(&f)) catch |cause| return cause;
     cases[0].values = &.{};
-    try #expect_error(error.incomplete, verify(&f));
+    #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
     cases[0].values = &.{0};
     cases[1].ranges = &.{.{ .lo = 65, .hi = 64 }};
-    try #expect_error(error.range, verify(&f));
+    #expect_error(error.range, verify(&f)) catch |cause| return cause;
     cases[1].ranges = &.{.{ .lo = 64, .hi = 255 }};
     cases[1].target = 100;
-    try #expect_error(error.target, verify(&f));
+    #expect_error(error.target, verify(&f)) catch |cause| return cause;
     cases[1].target = right;
     _ = f.put(right, t, .{}, .param);
-    try #expect_error(error.arity, verify(&f));
+    #expect_error(error.arity, verify(&f)) catch |cause| return cause;
 }
 
 test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝混用" {
@@ -849,21 +849,21 @@ test "BIR：错误集合按名字判重，枚举按实际标签穷尽，拒绝�
     f.finish(entry, .{}, .{ .switch_ = .{ .subject = err, .cases = &cases, .otherwise = invalid } });
     f.finish(branch, .{}, .ret_void);
     f.finish(invalid, .{}, .missing_case);
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     cases[0].errors = &.{ "one", "one" };
-    try #expect_error(error.overlap, verify(&f));
+    #expect_error(error.overlap, verify(&f)) catch |cause| return cause;
     cases[0].errors = &.{"one"};
-    try #expect_error(error.incomplete, verify(&f));
+    #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
     cases[0].errors = &.{"absent"};
-    try #expect_error(error.error_name, verify(&f));
+    #expect_error(error.error_name, verify(&f)) catch |cause| return cause;
     f.blocks.items[entry].end.switch_.subject = key;
-    try #expect_error(error.type, verify(&f));
+    #expect_error(error.type, verify(&f)) catch |cause| return cause;
     cases[0] = .{ .target = branch, .values = &.{ -1, 511 } };
-    _ = try verify(&f);
+    _ = verify(&f) catch |cause| return cause;
     cases[0].values = &.{-1};
-    try #expect_error(error.incomplete, verify(&f));
+    #expect_error(error.incomplete, verify(&f)) catch |cause| return cause;
     cases[0].values = &.{ -1, 255 };
-    try #expect_error(error.range, verify(&f));
+    #expect_error(error.range, verify(&f)) catch |cause| return cause;
     tag.data.enum_.flags = true;
-    try #expect_error(error.switch_key, verify(&f));
+    #expect_error(error.switch_key, verify(&f)) catch |cause| return cause;
 }

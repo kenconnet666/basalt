@@ -133,24 +133,24 @@ pub const Mutex = struct {
 
     // 不等、不要守卫：拿到给 true（自己和 unlock 配对；C 的钩子、RecursiveMutex 用）
     pub fn try_lock_raw(self: *Mutex) bool {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return false;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         set_owner(&self.owner);
         return true;
     }
 
     // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *Mutex, d: time.Duration) ?Guard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         if (#atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         set_owner(&self.owner);
         return Guard{ .m = self };
     }
@@ -216,12 +216,12 @@ pub const SpinLock = struct {
     }
 
     pub fn try_lock(self: *SpinLock) ?Guard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         if (#atomic_cmpxchg(&self.state, unlocked, locked, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         set_owner(&self.owner);
         return Guard{ .l = self };
     }
@@ -266,13 +266,13 @@ pub const TicketLock = struct {
 
     // 现在没人拿着、也没人排队时才拿到（不取号排队）
     pub fn try_lock(self: *TicketLock) ?Guard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         const s = #atomic_load(&self.serving, .relaxed);
         if (#atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         set_owner(&self.owner);
         return Guard{ .l = self };
     }
@@ -394,24 +394,24 @@ pub const ByteLock = struct {
     }
 
     pub fn try_lock(self: *ByteLock) ?Guard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         const s = #atomic_load(&self.state, .relaxed);
         if (s & byte_locked != 0 or #atomic_cmpxchg(&self.state, s, s | byte_locked, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         return Guard{ .l = self };
     }
 
     // 等到 d 还没拿到就放弃
     pub fn lock_timeout(self: *ByteLock, d: time.Duration) ?Guard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         if (#atomic_cmpxchg_weak(&self.state, 0, byte_locked, .acquire, .relaxed) != null and !self.lock_slow(deadline_after(d))) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         return Guard{ .l = self };
     }
 
@@ -472,22 +472,22 @@ pub const BitLock(T: type, bit: u8) = struct {
     }
 
     pub fn try_lock(word: *T) ?Guard {
-        lockhooks.pre_lock(word, lockhooks.try_);
+        lockhooks.pre_lock(word, lockhooks.try_lock);
         if (#atomic_rmw(word, .or_, mask, .acquire) & mask != 0) {
-            lockhooks.post_lock(word, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(word, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(word, lockhooks.try_);
+        lockhooks.post_lock(word, lockhooks.try_lock);
         return Guard{ .word = word };
     }
 
     pub fn lock_timeout(word: *T, d: time.Duration) ?Guard {
-        lockhooks.pre_lock(word, lockhooks.try_);
+        lockhooks.pre_lock(word, lockhooks.try_lock);
         if (!lock_word(word, deadline_after(d))) {
-            lockhooks.post_lock(word, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(word, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(word, lockhooks.try_);
+        lockhooks.post_lock(word, lockhooks.try_lock);
         return Guard{ .word = word };
     }
 
@@ -560,13 +560,13 @@ pub const QueueLock = struct {
 
     // 没人拿着、也没人排队时才拿到
     pub fn try_lock(self: *QueueLock, n: *Node) ?Guard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         n.* = .{};
         if (#atomic_cmpxchg(&self.tail, 0, #int_from_ptr(n), .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         return Guard{ .l = self, .n };
     }
 
@@ -648,13 +648,13 @@ pub const RwLockOf(prefer_writers: bool) = struct {
     }
 
     pub fn try_read(self: *Self) ?ReadGuard {
-        lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_lock);
         const s = #atomic_load(&self.state, .relaxed);
         if (s & writer != 0 or (prefer_writers and #atomic_load(&self.writers_waiting, .relaxed) != 0) or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.read | lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock);
         return ReadGuard{ .l = self };
     }
 
@@ -688,12 +688,12 @@ pub const RwLockOf(prefer_writers: bool) = struct {
     }
 
     pub fn try_write(self: *Self) ?WriteGuard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         if (#atomic_cmpxchg(&self.state, 0, writer, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         set_owner(&self.owner);
         return WriteGuard{ .l = self };
     }
@@ -755,15 +755,15 @@ pub const FairRwLock = struct {
 
     // 没人排队时才拿到
     pub fn try_read(self: *FairRwLock) ?ReadGuard {
-        lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_lock);
         const s = #atomic_load(&self.serving, .relaxed);
         if (#atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.read | lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
         _ = #atomic_rmw(&self.readers, .add, 1, .acquire);
         self.call_next();
-        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock);
         return ReadGuard{ .l = self };
     }
 
@@ -790,13 +790,13 @@ pub const FairRwLock = struct {
 
     // 没人排队、里面也没读者时才拿到
     pub fn try_write(self: *FairRwLock) ?WriteGuard {
-        lockhooks.pre_lock(self, lockhooks.try_);
+        lockhooks.pre_lock(self, lockhooks.try_lock);
         const s = #atomic_load(&self.serving, .relaxed);
         if (#atomic_load(&self.readers, .acquire) != 0 or #atomic_cmpxchg(&self.next, s, s +% 1, .acquire, .relaxed) != null) {
-            lockhooks.post_lock(self, lockhooks.try_ | lockhooks.try_failed);
+            lockhooks.post_lock(self, lockhooks.try_lock | lockhooks.try_failed);
             return null;
         }
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         set_owner(&self.owner);
         return WriteGuard{ .l = self };
     }
@@ -926,13 +926,13 @@ pub const UpgradableRwLock = struct {
     pub fn try_read(self: *UpgradableRwLock) ?ReadGuard {
         const s = #atomic_load(&self.state, .relaxed);
         if (s & up_writer != 0 or #atomic_cmpxchg(&self.state, s, s + 1, .acquire, .relaxed) != null) return null;
-        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.read | lockhooks.try_lock);
         return ReadGuard{ .l = self };
     }
 
     pub fn try_write(self: *UpgradableRwLock) ?WriteGuard {
         if (#atomic_cmpxchg(&self.state, 0, up_writer, .acquire, .relaxed) != null) return null;
-        lockhooks.post_lock(self, lockhooks.try_);
+        lockhooks.post_lock(self, lockhooks.try_lock);
         return WriteGuard{ .l = self };
     }
 };
@@ -1146,7 +1146,7 @@ pub const Snapshot(T: type) = struct {
 
     // 换上新版本（v 拷进新分配的一份）；顺手放掉已经没人用的旧版本
     pub fn publish(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
-        const ver = try mem.create(a, Version);
+        const ver = mem.create(a, Version) catch |err| return err;
         ver.* = .{ .value = v, .a = a };
         var g = self.lock.lock();
         defer g.deinit();

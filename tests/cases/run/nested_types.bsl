@@ -16,7 +16,7 @@ const Stack = struct {
     const Cell = struct { value: u32, below: ?*Cell };
 
     pub fn push(self: *Stack, a: mem.Allocator, v: u32) anyerror!void {
-        const c = try mem.create(a, Cell);
+        const c = mem.create(a, Cell) catch |err| return err;
         c.* = .{ .value = v, .below = self.top };
         self.top = c;
         self.size += 1;
@@ -104,9 +104,9 @@ pub fn main() anyerror!void {
     const a = heap.gpa();
     var s = Stack{};
     defer s.deinit(a);
-    try s.push(a, 1);
-    try s.push(a, 2);
-    try s.push(a, 3);
+    s.push(a, 1) catch |err| return err;
+    s.push(a, 2) catch |err| return err;
+    s.push(a, 3) catch |err| return err;
     io.println($"list {s.size} {s.top.?.below.?.value}");
     var w = Stack.Walker{};
     io.println($"walk {s.bottom()} 2 3 total {w.sum(&s)}");

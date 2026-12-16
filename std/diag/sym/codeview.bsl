@@ -160,17 +160,17 @@ pub fn position(data: []const u8, initial: Position, pc: u32) ?Position {
 test "CodeView：内联行号变化、文件切换、空洞和截断" {
     const start = Position{ .file = 8, .line = 12 };
     const rows = "\x0b\x2a\x05\x00\x06\x05\x03\x04\x04\x02\x0b\x03\x04\x04\x00";
-    try #expect(position(rows, start, 9) == null);
+    #expect(position(rows, start, 9) == null) catch |err| return err;
     const first = position(rows, start, 13).?;
-    try #expect(first.line == 13 and first.file == 8);
+    #expect(first.line == 13 and first.file == 8) catch |err| return err;
     const second = position(rows, start, 14).?;
-    try #expect(second.line == 11 and second.file == 0);
-    try #expect(position(rows, start, 16) == null);
-    try #expect(position(rows, start, 19).?.line == 11);
-    try #expect(position(rows, start, 23) == null);
-    try #expect(position("\x0c\x80\x80\xc0\x00\x80\x00", start, 32768).?.line == 12);
-    try #expect(position("\x0b\x2a\x04\xc0\x01", start, 10) == null);
-    try #expect(position("\x03\xe0", start, 0) == null);
+    #expect(second.line == 11 and second.file == 0) catch |err| return err;
+    #expect(position(rows, start, 16) == null) catch |err| return err;
+    #expect(position(rows, start, 19).?.line == 11) catch |err| return err;
+    #expect(position(rows, start, 23) == null) catch |err| return err;
+    #expect(position("\x0c\x80\x80\xc0\x00\x80\x00", start, 32768).?.line == 12) catch |err| return err;
+    #expect(position("\x0b\x2a\x04\xc0\x01", start, 10) == null) catch |err| return err;
+    #expect(position("\x03\xe0", start, 0) == null) catch |err| return err;
 }
 
 test "CodeView：标注写出和读取跨越压缩边界，拒绝溢出" {
@@ -183,11 +183,11 @@ test "CodeView：标注写出和读取跨越压缩边界，拒绝溢出" {
             for (change.bytes[0..change.len], 0..) |v, i| data[i] = v;
             for (last.bytes[0..last.len], 0..) |v, i| data[change.len + i] = v;
             const stream = data[0 .. change.len + last.len];
-            try #expect(position(stream, start, offset).?.line == line);
-            try #expect(position(stream, start, offset + 16) == null);
+            #expect(position(stream, start, offset).?.line == line) catch |err| return err;
+            #expect(position(stream, start, offset + 16) == null) catch |err| return err;
         }
     }
-    try #expect(Annotation.row(0x20000000, 1, 2) == null);
-    try #expect(Annotation.row(0, 1, 0x1000000) == null);
-    try #expect(Annotation.finish(0) == null and Annotation.finish(0x20000000) == null);
+    #expect(Annotation.row(0x20000000, 1, 2) == null) catch |err| return err;
+    #expect(Annotation.row(0, 1, 0x1000000) == null) catch |err| return err;
+    #expect(Annotation.finish(0) == null and Annotation.finish(0x20000000) == null) catch |err| return err;
 }

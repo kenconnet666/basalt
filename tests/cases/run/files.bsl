@@ -31,44 +31,44 @@ pub fn main() anyerror!void {
     fs.delete("basalt-files-test/b.txt") catch {};
     fs.delete("basalt-files-test/文件.txt") catch {};
     fs.delete(dir) catch {};
-    try fs.make_dir(dir);
+    fs.make_dir(dir) catch |err| return err;
 
-    try io.write_file(fs, "basalt-files-test/a.txt", "hello world");
-    const text = try io.read_file(fs, a, "basalt-files-test/a.txt");
+    io.write_file(fs, "basalt-files-test/a.txt", "hello world") catch |err| return err;
+    const text = io.read_file(fs, a, "basalt-files-test/a.txt") catch |err| return err;
     defer mem.free(a, text);
     io.println($"read {text} {text.len}");
 
-    const f = try fs.open("basalt-files-test/a.txt", .{ .write = true });
-    _ = try fs.write_at(f, "!", 11);
+    const f = fs.open("basalt-files-test/a.txt", .{ .write = true }) catch |err| return err;
+    _ = fs.write_at(f, "!", 11) catch |err| return err;
     var buf: [32]u8 = undefined;
-    const n = try fs.read_at(f, &buf, 6);
+    const n = fs.read_at(f, &buf, 6) catch |err| return err;
     fs.close(f);
     io.println($"at {buf[0..n]} 12");
 
-    const g = try fs.open("basalt-files-test/a.txt", .{ .read = false, .append = true });
-    try g.write_all(fs, " more");
+    const g = fs.open("basalt-files-test/a.txt", .{ .read = false, .append = true }) catch |err| return err;
+    g.write_all(fs, " more") catch |err| return err;
     g.close(fs);
-    const t2 = try io.read_file(fs, a, "basalt-files-test/a.txt");
+    const t2 = io.read_file(fs, a, "basalt-files-test/a.txt") catch |err| return err;
     defer mem.free(a, t2);
     io.println($"append {t2} {t2.len}");
 
-    const st = try fs.stat("basalt-files-test/a.txt");
-    const ds = try fs.stat(dir);
+    const st = fs.stat("basalt-files-test/a.txt") catch |err| return err;
+    const ds = fs.stat(dir) catch |err| return err;
     io.println($"stat {st.size} {st.is_dir} {ds.is_dir and st.modified_ns > 0}");
-    try fs.touch("basalt-files-test/a.txt"); // 只改修改时间：不早于原来的，内容不动
-    const st2 = try fs.stat("basalt-files-test/a.txt");
+    fs.touch("basalt-files-test/a.txt") catch |err| return err; // 只改修改时间：不早于原来的，内容不动
+    const st2 = fs.stat("basalt-files-test/a.txt") catch |err| return err;
     io.println($"touch {st2.modified_ns >= st.modified_ns} {st2.size}");
 
-    try io.write_file(fs, "basalt-files-test/b.txt", "old");
-    try io.write_atomic(fs, a, "basalt-files-test/b.txt", "new contents");
-    const t3 = try io.read_file(fs, a, "basalt-files-test/b.txt");
+    io.write_file(fs, "basalt-files-test/b.txt", "old") catch |err| return err;
+    io.write_atomic(fs, a, "basalt-files-test/b.txt", "new contents") catch |err| return err;
+    const t3 = io.read_file(fs, a, "basalt-files-test/b.txt") catch |err| return err;
     defer mem.free(a, t3);
     io.println($"atomic {t3}");
 
-    try io.write_file(fs, "basalt-files-test/文件.txt", "中文");
-    const entries = try fs.read_dir(a, dir);
+    io.write_file(fs, "basalt-files-test/文件.txt", "中文") catch |err| return err;
+    const entries = fs.read_dir(a, dir) catch |err| return err;
     defer io.free_dir(a, entries);
-    try sort.sort_by(a, entries, less);
+    sort.sort_by(a, entries, less) catch |err| return err;
     io.println($"dir {entries.len} {entries[0].name} {entries[1].name} {entries[2].name}");
 
     const e1 = if (fs.open("basalt-files-test/none.txt", .{})) |_| "opened" else |e| #error_name(e);
@@ -76,44 +76,44 @@ pub fn main() anyerror!void {
     const e3 = if (fs.stat("basalt-files-test/none.txt")) |_| "found" else |e| #error_name(e);
     io.println($"errors {e1} {e2} {e3}");
 
-    try fs.rename("basalt-files-test/文件.txt", "basalt-files-test/c.txt");
-    try fs.delete("basalt-files-test/a.txt");
-    try fs.delete("basalt-files-test/b.txt");
-    try fs.delete("basalt-files-test/c.txt");
-    try fs.delete(dir);
+    fs.rename("basalt-files-test/文件.txt", "basalt-files-test/c.txt") catch |err| return err;
+    fs.delete("basalt-files-test/a.txt") catch |err| return err;
+    fs.delete("basalt-files-test/b.txt") catch |err| return err;
+    fs.delete("basalt-files-test/c.txt") catch |err| return err;
+    fs.delete(dir) catch |err| return err;
     const gone = if (fs.stat(dir)) |_| "still there" else |e| #error_name(e);
     io.println($"cleaned {gone}");
 
     // 绝对路径里的 . 和 ..、混着的 / 和 \：同一个文件（Windows 上加了 \\?\ 以后系统不管，要 std 自己去掉）
-    const cwd = try process.cwd(a);
+    const cwd = process.cwd(a) catch |err| return err;
     defer mem.free(a, cwd);
     var cut: usize = 0;
     for (cwd, 0..) |ch, i| {
         if (ch == '/' or ch == '\\') cut = i;
     }
-    try io.write_file(fs, "basalt-files-dots.txt", "dots");
+    io.write_file(fs, "basalt-files-dots.txt", "dots") catch |err| return err;
     defer fs.delete("basalt-files-dots.txt") catch {};
-    const odd = try fmt.alloc_print(a, $"{cwd}/./../{cwd[cut + 1 ..]}//basalt-files-dots.txt");
+    const odd = fmt.alloc_print(a, $"{cwd}/./../{cwd[cut + 1 ..]}//basalt-files-dots.txt") catch |err| return err;
     defer mem.free(a, odd);
-    const t4 = try io.read_file(fs, a, odd);
+    const t4 = io.read_file(fs, a, odd) catch |err| return err;
     defer mem.free(a, t4);
     io.println($"dots {t4 == "dots"}");
 
     // make_path 连着建几层（已经有了不算错）、delete_tree 删整棵树（不在了不算错）
-    try fs.make_path("basalt-files-tree/x/y/z");
-    try fs.make_path("basalt-files-tree/x/y");
-    try io.write_file(fs, "basalt-files-tree/x/y/z/deep.txt", "deep");
-    try io.write_file(fs, "basalt-files-tree/x/top.txt", "top");
-    const made = (try fs.stat("basalt-files-tree/x/y/z")).is_dir;
-    try fs.make_path("basalt-files-tree/x/.hidden");
-    try io.write_file(fs, "basalt-files-tree/x/.hidden/skip.txt", "skip");
-    const all = try io.walk(fs, a, "basalt-files-tree", null); // 相对的路径、按字节排好
+    fs.make_path("basalt-files-tree/x/y/z") catch |err| return err;
+    fs.make_path("basalt-files-tree/x/y") catch |err| return err;
+    io.write_file(fs, "basalt-files-tree/x/y/z/deep.txt", "deep") catch |err| return err;
+    io.write_file(fs, "basalt-files-tree/x/top.txt", "top") catch |err| return err;
+    const made = (fs.stat("basalt-files-tree/x/y/z") catch |err| return err).is_dir;
+    fs.make_path("basalt-files-tree/x/.hidden") catch |err| return err;
+    io.write_file(fs, "basalt-files-tree/x/.hidden/skip.txt", "skip") catch |err| return err;
+    const all = io.walk(fs, a, "basalt-files-tree", null) catch |err| return err; // 相对的路径、按字节排好
     defer io.free_walk(a, all);
-    const shown = try io.walk(fs, a, "basalt-files-tree", |e| e.is_dir and e.name.starts_with(".")); // . 开头的文件夹不进去
+    const shown = io.walk(fs, a, "basalt-files-tree", |e| e.is_dir and e.name.starts_with(".")) catch |err| return err; // . 开头的文件夹不进去
     defer io.free_walk(a, shown);
     const kinds = [_]bool{ io.exists(fs, "basalt-files-tree/x"), io.is_dir(fs, "basalt-files-tree/x"), io.is_file(fs, "basalt-files-tree/x"), io.exists(fs, "basalt-files-tree/none") };
     io.println($"walk {all.len} {all[0]} {all[^1]} {shown.len} {kinds[0]} {kinds[1]} {kinds[2]} {kinds[3]}");
-    try fs.delete_tree(a, "basalt-files-tree");
+    fs.delete_tree(a, "basalt-files-tree") catch |err| return err;
     const tree_gone = if (fs.stat("basalt-files-tree")) |_| "still there" else |e| #error_name(e);
     const again = if (fs.delete_tree(a, "basalt-files-tree")) |_| "ok" else |e| #error_name(e);
     io.println($"tree {made} {tree_gone} {again}");

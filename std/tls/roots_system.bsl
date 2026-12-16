@@ -16,7 +16,7 @@ pub fn add_system(roots: *RootStore) mem.Error!void {
     for (paths) |p| {
         const pem = io.read_file(io.blocking(), roots.a, p) catch continue;
         defer mem.free(roots.a, pem);
-        _ = try roots.add_pem(pem);
+        _ = roots.add_pem(pem) catch |err| return err;
         if (roots.certs.items.len > 0) break;
     }
 }

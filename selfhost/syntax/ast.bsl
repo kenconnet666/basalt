@@ -264,7 +264,6 @@ pub const Data = union(enum) {
     unwrap: *Node,
     unwrap_error: *Node, // x.!：取 E!T 的值，出错就 panic
     error_lit: []const u8,
-    try_expr: *Node,
     catch_expr: Catch,
     call: Call,
     builtin_call: BuiltinCall,
@@ -342,166 +341,166 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
     switch (n.data) {
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
         .enum_lit, .error_lit, .infer_type, .error_set_type, .import_decl, .unsupported, .error_node => {},
-        .continue_expr => |x| try add(a, out, x.value),
-        .istring => |parts| for (parts) |p| try add(a, out, p.expr),
-        .anon_init => |its| for (its) |it| try add(a, out, it.value),
+        .continue_expr => |x| (add(a, out, x.value) catch |err| return err),
+        .istring => |parts| for (parts) |p| (add(a, out, p.expr) catch |err| return err),
+        .anon_init => |its| for (its) |it| (add(a, out, it.value) catch |err| return err),
         .typed_init => |x| {
-            try out.push(a, x.ty);
-            for (x.items) |it| try add(a, out, it.value);
+            out.push(a, x.ty) catch |err| return err;
+            for (x.items) |it| (add(a, out, it.value) catch |err| return err);
         },
-        .field => |x| try out.push(a, x.base),
+        .field => |x| (out.push(a, x.base) catch |err| return err),
         .index => |x| {
-            try out.push(a, x.base);
-            try out.push(a, x.index);
-            try out.append_slice(a, x.more);
+            out.push(a, x.base) catch |err| return err;
+            out.push(a, x.index) catch |err| return err;
+            out.append_slice(a, x.more) catch |err| return err;
         },
         .slice => |x| {
-            try out.push(a, x.base);
-            try out.push(a, x.lo);
-            try add(a, out, x.hi);
+            out.push(a, x.base) catch |err| return err;
+            out.push(a, x.lo) catch |err| return err;
+            add(a, out, x.hi) catch |err| return err;
         },
-        .deref, .unwrap, .unwrap_error, .try_expr, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .error_enum_type, .use_decl => |b| try out.push(a, b),
+        .deref, .unwrap, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .error_enum_type, .use_decl => |b| (out.push(a, b) catch |err| return err),
         .catch_expr => |x| {
-            try out.push(a, x.lhs);
-            try out.push(a, x.rhs);
+            out.push(a, x.lhs) catch |err| return err;
+            out.push(a, x.rhs) catch |err| return err;
         },
         .call => |x| {
-            try out.push(a, x.callee);
-            try out.append_slice(a, x.args);
+            out.push(a, x.callee) catch |err| return err;
+            out.append_slice(a, x.args) catch |err| return err;
         },
-        .builtin_call => |x| try out.append_slice(a, x.args),
+        .builtin_call => |x| (out.append_slice(a, x.args) catch |err| return err),
         .binary => |x| {
-            try out.push(a, x.lhs);
-            try out.push(a, x.rhs);
+            out.push(a, x.lhs) catch |err| return err;
+            out.push(a, x.rhs) catch |err| return err;
         },
-        .unary => |x| try out.push(a, x.operand),
+        .unary => |x| (out.push(a, x.operand) catch |err| return err),
         .as_expr => |x| {
-            try out.push(a, x.value);
-            try out.push(a, x.ty);
+            out.push(a, x.value) catch |err| return err;
+            out.push(a, x.ty) catch |err| return err;
         },
         .in_expr => |x| {
-            try out.push(a, x.value);
-            try out.push(a, x.set);
+            out.push(a, x.value) catch |err| return err;
+            out.push(a, x.set) catch |err| return err;
         },
         .lambda => |x| {
-            for (x.params) |p| try add(a, out, p.ty);
-            try add(a, out, x.body);
+            for (x.params) |p| (add(a, out, p.ty) catch |err| return err);
+            add(a, out, x.body) catch |err| return err;
         },
         .fn_type => |x| {
-            try out.append_slice(a, x.params);
-            try add(a, out, x.ret);
+            out.append_slice(a, x.params) catch |err| return err;
+            add(a, out, x.ret) catch |err| return err;
         },
         .query => |q| {
             for (q.clauses) |c| {
-                try add(a, out, c.expr);
-                try add(a, out, c.key_l);
-                try add(a, out, c.key_r);
-                for (c.keys) |k| try out.push(a, k.expr);
+                add(a, out, c.expr) catch |err| return err;
+                add(a, out, c.key_l) catch |err| return err;
+                add(a, out, c.key_r) catch |err| return err;
+                for (c.keys) |k| (out.push(a, k.expr) catch |err| return err);
             }
-            try add(a, out, q.select);
-            try add(a, out, q.group_key);
-            try add(a, out, q.alloc);
+            add(a, out, q.select) catch |err| return err;
+            add(a, out, q.group_key) catch |err| return err;
+            add(a, out, q.alloc) catch |err| return err;
         },
         .if_expr => |x| {
-            try out.push(a, x.cond);
-            try out.push(a, x.then);
-            try add(a, out, x.otherwise);
+            out.push(a, x.cond) catch |err| return err;
+            out.push(a, x.then) catch |err| return err;
+            add(a, out, x.otherwise) catch |err| return err;
         },
-        .block => |x| try out.append_slice(a, x.stmts),
+        .block => |x| (out.append_slice(a, x.stmts) catch |err| return err),
         .while_loop => |x| {
-            try attr_args(a, out, x.attrs);
-            try out.push(a, x.cond);
-            try add(a, out, x.cont);
-            try out.push(a, x.body);
+            attr_args(a, out, x.attrs) catch |err| return err;
+            out.push(a, x.cond) catch |err| return err;
+            add(a, out, x.cont) catch |err| return err;
+            out.push(a, x.body) catch |err| return err;
         },
         .for_loop => |x| {
-            try attr_args(a, out, x.attrs);
-            try out.append_slice(a, x.operands);
-            try out.push(a, x.body);
+            attr_args(a, out, x.attrs) catch |err| return err;
+            out.append_slice(a, x.operands) catch |err| return err;
+            out.push(a, x.body) catch |err| return err;
         },
         .range, .switch_range => |x| {
-            try add(a, out, x.lo);
-            try add(a, out, x.hi);
+            add(a, out, x.lo) catch |err| return err;
+            add(a, out, x.hi) catch |err| return err;
         },
         .switch_expr => |x| {
-            try out.push(a, x.operand);
+            out.push(a, x.operand) catch |err| return err;
             for (x.prongs) |p| {
-                try out.append_slice(a, p.items);
-                try add(a, out, p.guard);
-                try add(a, out, p.body);
+                out.append_slice(a, p.items) catch |err| return err;
+                add(a, out, p.guard) catch |err| return err;
+                add(a, out, p.body) catch |err| return err;
             }
         },
-        .return_expr => |v| try add(a, out, v),
-        .break_expr => |x| try add(a, out, x.value),
-        .ptr_type => |x| try out.push(a, x.elem),
-        .slice_type => |x| try out.push(a, x.elem),
+        .return_expr => |v| (add(a, out, v) catch |err| return err),
+        .break_expr => |x| (add(a, out, x.value) catch |err| return err),
+        .ptr_type => |x| (out.push(a, x.elem) catch |err| return err),
+        .slice_type => |x| (out.push(a, x.elem) catch |err| return err),
         .array_type => |x| {
-            try out.push(a, x.len);
-            try out.push(a, x.elem);
+            out.push(a, x.len) catch |err| return err;
+            out.push(a, x.elem) catch |err| return err;
         },
         .container_type => |x| {
-            try add(a, out, x.tag);
-            try field_children(a, out, x.fields);
-            try out.append_slice(a, x.decls);
+            add(a, out, x.tag) catch |err| return err;
+            field_children(a, out, x.fields) catch |err| return err;
+            out.append_slice(a, x.decls) catch |err| return err;
         },
         .interface_type => |x| {
-            try out.append_slice(a, x.methods);
-            try out.append_slice(a, x.uses);
-            try field_children(a, out, x.assoc);
+            out.append_slice(a, x.methods) catch |err| return err;
+            out.append_slice(a, x.uses) catch |err| return err;
+            field_children(a, out, x.assoc) catch |err| return err;
         },
         .error_union_type => |x| {
-            try out.push(a, x.set);
-            try out.push(a, x.payload);
+            out.push(a, x.set) catch |err| return err;
+            out.push(a, x.payload) catch |err| return err;
         },
         .var_decl => |v| {
-            try attr_args(a, out, v.attrs);
-            try param_children(a, out, v.params);
-            try add(a, out, v.ty);
-            try add(a, out, v.value);
+            attr_args(a, out, v.attrs) catch |err| return err;
+            param_children(a, out, v.params) catch |err| return err;
+            add(a, out, v.ty) catch |err| return err;
+            add(a, out, v.value) catch |err| return err;
         },
         .fn_decl => |f| {
-            try attr_args(a, out, f.attrs);
-            try param_children(a, out, f.params);
+            attr_args(a, out, f.attrs) catch |err| return err;
+            param_children(a, out, f.params) catch |err| return err;
             for (f.where) |w| {
-                try add(a, out, w.subject);
-                try add(a, out, w.iface);
+                add(a, out, w.subject) catch |err| return err;
+                add(a, out, w.iface) catch |err| return err;
             }
-            try add(a, out, f.ret);
-            try add(a, out, f.body);
+            add(a, out, f.ret) catch |err| return err;
+            add(a, out, f.body) catch |err| return err;
         },
         .test_decl => |t| {
-            for (t.fuzz) |p| try add(a, out, p.ty);
-            try add(a, out, t.table orelse t.body);
+            for (t.fuzz) |p| (add(a, out, p.ty) catch |err| return err);
+            add(a, out, t.table orelse t.body) catch |err| return err;
         },
-        .defer_stmt => |x| try out.push(a, x.body),
+        .defer_stmt => |x| (out.push(a, x.body) catch |err| return err),
         .assign => |x| {
-            try out.push(a, x.lhs);
-            try out.push(a, x.rhs);
+            out.push(a, x.lhs) catch |err| return err;
+            out.push(a, x.rhs) catch |err| return err;
         },
     }
 }
 
 fn add(a: mem.Allocator, out: *List(*Node), n: ?*Node) mem.Error!void {
-    if (n) |x| try out.push(a, x);
+    if (n) |x| (out.push(a, x) catch |err| return err);
 }
 
 fn attr_args(a: mem.Allocator, out: *List(*Node), list: []Attr) mem.Error!void {
-    for (list) |at| try out.append_slice(a, at.args);
+    for (list) |at| (out.append_slice(a, at.args) catch |err| return err);
 }
 
 fn param_children(a: mem.Allocator, out: *List(*Node), list: []Param) mem.Error!void {
     for (list) |p| {
-        try attr_args(a, out, p.attrs);
-        try add(a, out, p.ty);
-        try add(a, out, p.value);
+        attr_args(a, out, p.attrs) catch |err| return err;
+        add(a, out, p.ty) catch |err| return err;
+        add(a, out, p.value) catch |err| return err;
     }
 }
 
 fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) mem.Error!void {
     for (list) |f| {
-        try attr_args(a, out, f.attrs);
-        try add(a, out, f.ty);
-        try add(a, out, f.value);
+        attr_args(a, out, f.attrs) catch |err| return err;
+        add(a, out, f.ty) catch |err| return err;
+        add(a, out, f.value) catch |err| return err;
     }
 }
 
@@ -511,17 +510,17 @@ pub fn walk(a: mem.Allocator, n: *Node, out: *List(*Node)) mem.Error!void {
     defer stack.deinit(a);
     var kids: List(*Node) = .{};
     defer kids.deinit(a);
-    try stack.push(a, n);
+    stack.push(a, n) catch |err| return err;
     while (stack.items.len > 0) {
         const x = stack.items[^1];
         stack.items = stack.items[0..^1];
-        try out.push(a, x);
+        out.push(a, x) catch |err| return err;
         kids.clear();
-        try children(a, x, &kids);
+        children(a, x, &kids) catch |err| return err;
         var i = kids.items.len;
         while (i > 0) {
             i -= 1;
-            try stack.push(a, kids.items[i]); // 倒着压，先出来的是第一个
+            stack.push(a, kids.items[i]) catch |err| return err; // 倒着压，先出来的是第一个
         }
     }
 }
@@ -534,7 +533,7 @@ const Dumper = struct {
     out: *List(u8),
 
     fn put(self: *Dumper, s: []const u8) mem.Error!void {
-        try self.out.append_slice(self.a, s);
+        self.out.append_slice(self.a, s) catch |err| return err;
     }
 
     fn num(self: *Dumper, v: u32) mem.Error!void {
@@ -547,548 +546,548 @@ const Dumper = struct {
             x /= 10;
             if (x == 0) break;
         }
-        try self.put(buf[16 - n ..]);
+        self.put(buf[16 - n ..]) catch |err| return err;
     }
 
     fn span(self: *Dumper, s: Span) mem.Error!void {
-        try self.num(s.begin);
-        try self.put("-");
-        try self.num(s.end);
+        self.num(s.begin) catch |err| return err;
+        self.put("-") catch |err| return err;
+        self.num(s.end) catch |err| return err;
     }
 
     // 带引号：" 和 \ 前面加 \，控制字符写成 \xNN
     fn q(self: *Dumper, s: []const u8) mem.Error!void {
         const hex = "0123456789abcdef";
-        try self.put("\"");
+        self.put("\"") catch |err| return err;
         for (s) |c| {
             if (c == '"' or c == '\\') {
-                try self.out.push(self.a, '\\');
-                try self.out.push(self.a, c);
+                self.out.push(self.a, '\\') catch |err| return err;
+                self.out.push(self.a, c) catch |err| return err;
             } else if (c < 0x20 or c == 0x7f) {
-                try self.put("\\x");
-                try self.out.push(self.a, hex[c >> 4]);
-                try self.out.push(self.a, hex[c & 15]);
+                self.put("\\x") catch |err| return err;
+                self.out.push(self.a, hex[c >> 4]) catch |err| return err;
+                self.out.push(self.a, hex[c & 15]) catch |err| return err;
             } else {
-                try self.out.push(self.a, c);
+                self.out.push(self.a, c) catch |err| return err;
             }
         }
-        try self.put("\"");
+        self.put("\"") catch |err| return err;
     }
 
     // 一行的开头：缩进和角色（内容由调用方接着写，最后 end）
     fn begin(self: *Dumper, d: u32, role: []const u8) mem.Error!void {
-        for (0 .. d * 2) |_| try self.out.push(self.a, ' ');
-        try self.put(role);
+        for (0 .. d * 2) |_| (self.out.push(self.a, ' ') catch |err| return err);
+        self.put(role) catch |err| return err;
     }
 
     fn end(self: *Dumper) mem.Error!void {
-        try self.out.push(self.a, '\n');
+        self.out.push(self.a, '\n') catch |err| return err;
     }
 
     // “ 名字 起-止”（前面带空格）
     fn name_at(self: *Dumper, name: []const u8, s: Span) mem.Error!void {
-        try self.put(" ");
-        try self.q(name);
-        try self.put(" ");
-        try self.span(s);
+        self.put(" ") catch |err| return err;
+        self.q(name) catch |err| return err;
+        self.put(" ") catch |err| return err;
+        self.span(s) catch |err| return err;
     }
 
     fn flag(self: *Dumper, on: bool, name: []const u8) mem.Error!void {
         if (!on) return;
-        try self.put(" ");
-        try self.put(name);
+        self.put(" ") catch |err| return err;
+        self.put(name) catch |err| return err;
     }
 
     fn attrs(self: *Dumper, d: u32, list: []Attr) mem.Error!void {
         for (list) |at| {
-            try self.begin(d, "attr");
-            try self.name_at(at.name, at.span);
-            try self.end();
-            for (at.args) |x| try self.node(d + 1, "arg", x);
+            self.begin(d, "attr") catch |err| return err;
+            self.name_at(at.name, at.span) catch |err| return err;
+            self.end() catch |err| return err;
+            for (at.args) |x| (self.node(d + 1, "arg", x) catch |err| return err);
         }
     }
 
     fn capture(self: *Dumper, d: u32, role: []const u8, c: ?*const Capture) mem.Error!void {
         const cp = c orelse return;
-        try self.begin(d, role);
-        try self.name_at(cp.name, cp.span);
-        try self.flag(cp.by_ref, "ref");
-        try self.flag(cp.destructure, "destructure");
-        try self.flag(cp.positional, "positional");
-        try self.end();
+        self.begin(d, role) catch |err| return err;
+        self.name_at(cp.name, cp.span) catch |err| return err;
+        self.flag(cp.by_ref, "ref") catch |err| return err;
+        self.flag(cp.destructure, "destructure") catch |err| return err;
+        self.flag(cp.positional, "positional") catch |err| return err;
+        self.end() catch |err| return err;
         for (cp.fields) |f| {
-            try self.begin(d + 1, "patfield");
-            try self.name_at(f.name, f.span);
-            try self.end();
-            try self.capture(d + 2, "sub", f.sub);
+            self.begin(d + 1, "patfield") catch |err| return err;
+            self.name_at(f.name, f.span) catch |err| return err;
+            self.end() catch |err| return err;
+            self.capture(d + 2, "sub", f.sub) catch |err| return err;
         }
     }
 
     fn params(self: *Dumper, d: u32, list: []Param) mem.Error!void {
         for (list) |p| {
-            try self.begin(d, "param");
-            try self.name_at(p.name, p.span);
-            try self.flag(p.is_comptime, "comptime");
-            try self.flag(p.is_noalias, "noalias");
-            try self.end();
-            try self.attrs(d + 1, p.attrs);
-            try self.opt(d + 1, "type", p.ty);
-            try self.opt(d + 1, "value", p.value);
+            self.begin(d, "param") catch |err| return err;
+            self.name_at(p.name, p.span) catch |err| return err;
+            self.flag(p.is_comptime, "comptime") catch |err| return err;
+            self.flag(p.is_noalias, "noalias") catch |err| return err;
+            self.end() catch |err| return err;
+            self.attrs(d + 1, p.attrs) catch |err| return err;
+            self.opt(d + 1, "type", p.ty) catch |err| return err;
+            self.opt(d + 1, "value", p.value) catch |err| return err;
         }
     }
 
     fn fields(self: *Dumper, d: u32, role: []const u8, list: []FieldDecl) mem.Error!void {
         for (list) |f| {
-            try self.begin(d, role);
-            try self.name_at(f.name, f.span);
-            try self.end();
-            try self.attrs(d + 1, f.attrs);
-            try self.opt(d + 1, "type", f.ty);
-            try self.opt(d + 1, "value", f.value);
+            self.begin(d, role) catch |err| return err;
+            self.name_at(f.name, f.span) catch |err| return err;
+            self.end() catch |err| return err;
+            self.attrs(d + 1, f.attrs) catch |err| return err;
+            self.opt(d + 1, "type", f.ty) catch |err| return err;
+            self.opt(d + 1, "value", f.value) catch |err| return err;
         }
     }
 
     fn items(self: *Dumper, d: u32, list: []InitItem) mem.Error!void {
         for (list) |it| {
-            try self.begin(d, "item");
-            try self.name_at(it.name, it.name_span);
-            try self.flag(it.spread, "spread");
-            try self.end();
-            try self.opt(d + 1, "value", it.value);
+            self.begin(d, "item") catch |err| return err;
+            self.name_at(it.name, it.name_span) catch |err| return err;
+            self.flag(it.spread, "spread") catch |err| return err;
+            self.end() catch |err| return err;
+            self.opt(d + 1, "value", it.value) catch |err| return err;
         }
     }
 
     fn nodes(self: *Dumper, d: u32, role: []const u8, list: []*Node) mem.Error!void {
-        for (list) |n| try self.node(d, role, n);
+        for (list) |n| (self.node(d, role, n) catch |err| return err);
     }
 
     fn opt(self: *Dumper, d: u32, role: []const u8, n: ?*Node) mem.Error!void {
-        if (n) |x| try self.node(d, role, x);
+        if (n) |x| (self.node(d, role, x) catch |err| return err);
     }
 
     // 一行只有角色和一段文字（lparam、key、where……）
     fn plain(self: *Dumper, d: u32, role: []const u8, text: []const u8) mem.Error!void {
-        try self.begin(d, role);
+        self.begin(d, role) catch |err| return err;
         if (text.len > 0) {
-            try self.put(" ");
-            try self.put(text);
+            self.put(" ") catch |err| return err;
+            self.put(text) catch |err| return err;
         }
-        try self.end();
+        self.end() catch |err| return err;
     }
 
     fn node(self: *Dumper, d: u32, role: []const u8, n: *const Node) mem.Error!void {
-        try self.begin(d, role);
-        try self.put(" ");
-        try self.put(#tag_name(n.data));
-        try self.put(" ");
-        try self.span(n.span);
+        self.begin(d, role) catch |err| return err;
+        self.put(" ") catch |err| return err;
+        self.put(#tag_name(n.data)) catch |err| return err;
+        self.put(" ") catch |err| return err;
+        self.span(n.span) catch |err| return err;
         const c = d + 1;
         switch (n.data) {
             .ident, .enum_lit, .error_lit, .infer_type => |name| {
-                try self.put(" ");
-                try self.q(name);
-                try self.end();
+                self.put(" ") catch |err| return err;
+                self.q(name) catch |err| return err;
+                self.end() catch |err| return err;
             },
             .int_lit, .float_lit => |text| {
-                try self.put(" ");
-                try self.put(text);
-                try self.end();
+                self.put(" ") catch |err| return err;
+                self.put(text) catch |err| return err;
+                self.end() catch |err| return err;
             },
             .char_lit => |cp| {
-                try self.put(" ");
-                try self.num(cp);
-                try self.end();
+                self.put(" ") catch |err| return err;
+                self.num(cp) catch |err| return err;
+                self.end() catch |err| return err;
             },
             .string_lit => |v| {
-                try self.put(" ");
-                try self.q(v);
-                try self.end();
+                self.put(" ") catch |err| return err;
+                self.q(v) catch |err| return err;
+                self.end() catch |err| return err;
             },
             .istring => |parts| {
-                try self.end();
+                self.end() catch |err| return err;
                 for (parts) |p| {
                     if (p.expr) |e| {
-                        try self.begin(c, "hole ");
-                        try self.span(p.span);
+                        self.begin(c, "hole ") catch |err| return err;
+                        self.span(p.span) catch |err| return err;
                         if (p.spec.len > 0) {
-                            try self.put(" ");
-                            try self.q(p.spec);
+                            self.put(" ") catch |err| return err;
+                            self.q(p.spec) catch |err| return err;
                         }
-                        try self.end();
-                        try self.node(c + 1, "expr", e);
+                        self.end() catch |err| return err;
+                        self.node(c + 1, "expr", e) catch |err| return err;
                     } else {
-                        try self.begin(c, "text ");
-                        try self.q(p.text);
-                        try self.put(" ");
-                        try self.span(p.span);
-                        try self.end();
+                        self.begin(c, "text ") catch |err| return err;
+                        self.q(p.text) catch |err| return err;
+                        self.put(" ") catch |err| return err;
+                        self.span(p.span) catch |err| return err;
+                        self.end() catch |err| return err;
                     }
                 }
             },
             .bool_lit => |v| {
-                try self.put(if (v) " true" else " false");
-                try self.end();
+                self.put(if (v) " true" else " false") catch |err| return err;
+                self.end() catch |err| return err;
             },
             .anon_init => |its| {
-                try self.end();
-                try self.items(c, its);
+                self.end() catch |err| return err;
+                self.items(c, its) catch |err| return err;
             },
             .typed_init => |x| {
-                try self.end();
-                try self.node(c, "type", x.ty);
-                try self.items(c, x.items);
+                self.end() catch |err| return err;
+                self.node(c, "type", x.ty) catch |err| return err;
+                self.items(c, x.items) catch |err| return err;
             },
             .field => |x| {
-                try self.name_at(x.name, x.name_span);
-                try self.flag(x.opt, "opt");
-                try self.end();
-                try self.node(c, "base", x.base);
+                self.name_at(x.name, x.name_span) catch |err| return err;
+                self.flag(x.opt, "opt") catch |err| return err;
+                self.end() catch |err| return err;
+                self.node(c, "base", x.base) catch |err| return err;
             },
             .index => |x| {
-                try self.end();
-                try self.node(c, "base", x.base);
-                try self.node(c, "index", x.index);
-                try self.nodes(c, "more", x.more);
+                self.end() catch |err| return err;
+                self.node(c, "base", x.base) catch |err| return err;
+                self.node(c, "index", x.index) catch |err| return err;
+                self.nodes(c, "more", x.more) catch |err| return err;
             },
             .slice => |x| {
-                try self.end();
-                try self.node(c, "base", x.base);
-                try self.node(c, "lo", x.lo);
-                try self.opt(c, "hi", x.hi);
+                self.end() catch |err| return err;
+                self.node(c, "base", x.base) catch |err| return err;
+                self.node(c, "lo", x.lo) catch |err| return err;
+                self.opt(c, "hi", x.hi) catch |err| return err;
             },
             .deref, .unwrap, .unwrap_error, .distinct_type => |b| {
-                try self.end();
-                try self.node(c, "base", b);
+                self.end() catch |err| return err;
+                self.node(c, "base", b) catch |err| return err;
             },
-            .try_expr, .comptime_expr, .yield_expr, .await_expr => |v| {
-                try self.end();
-                try self.node(c, "value", v);
+            .comptime_expr, .yield_expr, .await_expr => |v| {
+                self.end() catch |err| return err;
+                self.node(c, "value", v) catch |err| return err;
             },
             .catch_expr => |x| {
-                try self.put(" ");
-                try self.span(x.op_span);
-                try self.end();
-                try self.capture(c, "capture", x.capture);
-                try self.node(c, "lhs", x.lhs);
-                try self.node(c, "rhs", x.rhs);
+                self.put(" ") catch |err| return err;
+                self.span(x.op_span) catch |err| return err;
+                self.end() catch |err| return err;
+                self.capture(c, "capture", x.capture) catch |err| return err;
+                self.node(c, "lhs", x.lhs) catch |err| return err;
+                self.node(c, "rhs", x.rhs) catch |err| return err;
             },
             .call => |x| {
-                try self.end();
-                try self.node(c, "callee", x.callee);
-                try self.nodes(c, "arg", x.args);
+                self.end() catch |err| return err;
+                self.node(c, "callee", x.callee) catch |err| return err;
+                self.nodes(c, "arg", x.args) catch |err| return err;
             },
             .builtin_call => |x| {
-                try self.put(" ");
-                try self.q(x.name);
-                try self.flag(x.has_keep, "keep");
-                try self.end();
+                self.put(" ") catch |err| return err;
+                self.q(x.name) catch |err| return err;
+                self.flag(x.has_keep, "keep") catch |err| return err;
+                self.end() catch |err| return err;
                 for (x.keep) |k| {
-                    try self.begin(c, "keep");
-                    try self.name_at(k.name, k.span);
-                    try self.end();
+                    self.begin(c, "keep") catch |err| return err;
+                    self.name_at(k.name, k.span) catch |err| return err;
+                    self.end() catch |err| return err;
                 }
-                try self.nodes(c, "arg", x.args);
+                self.nodes(c, "arg", x.args) catch |err| return err;
             },
             .binary => |x| {
-                try self.put(" ");
-                try self.put(#tag_name(x.op));
-                try self.put(" ");
-                try self.span(x.op_span);
-                try self.end();
-                try self.node(c, "lhs", x.lhs);
-                try self.node(c, "rhs", x.rhs);
+                self.put(" ") catch |err| return err;
+                self.put(#tag_name(x.op)) catch |err| return err;
+                self.put(" ") catch |err| return err;
+                self.span(x.op_span) catch |err| return err;
+                self.end() catch |err| return err;
+                self.node(c, "lhs", x.lhs) catch |err| return err;
+                self.node(c, "rhs", x.rhs) catch |err| return err;
             },
             .unary => |x| {
-                try self.put(" ");
-                try self.put(#tag_name(x.op));
-                try self.end();
-                try self.node(c, "operand", x.operand);
+                self.put(" ") catch |err| return err;
+                self.put(#tag_name(x.op)) catch |err| return err;
+                self.end() catch |err| return err;
+                self.node(c, "operand", x.operand) catch |err| return err;
             },
             .as_expr => |x| {
-                try self.end();
-                try self.node(c, "value", x.value);
-                try self.node(c, "type", x.ty);
+                self.end() catch |err| return err;
+                self.node(c, "value", x.value) catch |err| return err;
+                self.node(c, "type", x.ty) catch |err| return err;
             },
             .in_expr => |x| {
-                try self.put(if (x.negated) " not " else " ");
-                try self.span(x.op_span);
-                try self.end();
-                try self.node(c, "value", x.value);
-                try self.node(c, "set", x.set);
+                self.put(if (x.negated) " not " else " ") catch |err| return err;
+                self.span(x.op_span) catch |err| return err;
+                self.end() catch |err| return err;
+                self.node(c, "value", x.value) catch |err| return err;
+                self.node(c, "set", x.set) catch |err| return err;
             },
             .lambda => |x| {
-                try self.end();
+                self.end() catch |err| return err;
                 for (x.params) |p| {
-                    try self.plain(c, "lparam", "");
-                    try self.capture(c + 1, "pattern", p.pattern);
-                    try self.opt(c + 1, "type", p.ty);
+                    self.plain(c, "lparam", "") catch |err| return err;
+                    self.capture(c + 1, "pattern", p.pattern) catch |err| return err;
+                    self.opt(c + 1, "type", p.ty) catch |err| return err;
                 }
-                try self.opt(c, "body", x.body);
+                self.opt(c, "body", x.body) catch |err| return err;
             },
             .fn_type => |x| {
-                try self.flag(x.closure, "closure");
-                try self.end();
-                try self.nodes(c, "param", x.params);
-                try self.opt(c, "ret", x.ret);
+                self.flag(x.closure, "closure") catch |err| return err;
+                self.end() catch |err| return err;
+                self.nodes(c, "param", x.params) catch |err| return err;
+                self.opt(c, "ret", x.ret) catch |err| return err;
             },
             .query => |x| {
-                try self.put(" ");
-                try self.put(#tag_name(x.into));
-                try self.put(" ");
-                try self.span(x.select_span);
-                try self.put(" ");
-                try self.span(x.into_span);
-                try self.end();
+                self.put(" ") catch |err| return err;
+                self.put(#tag_name(x.into)) catch |err| return err;
+                self.put(" ") catch |err| return err;
+                self.span(x.select_span) catch |err| return err;
+                self.put(" ") catch |err| return err;
+                self.span(x.into_span) catch |err| return err;
+                self.end() catch |err| return err;
                 for (x.clauses) |qc| {
-                    try self.begin(c, "clause ");
-                    try self.put(#tag_name(qc.kind));
-                    try self.name_at(qc.name, qc.name_span);
-                    try self.put(" ");
-                    try self.span(qc.span);
-                    try self.end();
-                    try self.opt(c + 1, "expr", qc.expr);
-                    try self.opt(c + 1, "key_l", qc.key_l);
-                    try self.opt(c + 1, "key_r", qc.key_r);
+                    self.begin(c, "clause ") catch |err| return err;
+                    self.put(#tag_name(qc.kind)) catch |err| return err;
+                    self.name_at(qc.name, qc.name_span) catch |err| return err;
+                    self.put(" ") catch |err| return err;
+                    self.span(qc.span) catch |err| return err;
+                    self.end() catch |err| return err;
+                    self.opt(c + 1, "expr", qc.expr) catch |err| return err;
+                    self.opt(c + 1, "key_l", qc.key_l) catch |err| return err;
+                    self.opt(c + 1, "key_r", qc.key_r) catch |err| return err;
                     for (qc.keys) |k| {
-                        try self.plain(c + 1, "key", if (k.desc) "desc" else "");
-                        try self.node(c + 2, "expr", k.expr);
+                        self.plain(c + 1, "key", if (k.desc) "desc" else "") catch |err| return err;
+                        self.node(c + 2, "expr", k.expr) catch |err| return err;
                     }
                 }
-                try self.opt(c, "select", x.select);
-                try self.opt(c, "group_key", x.group_key);
-                try self.opt(c, "alloc", x.alloc);
+                self.opt(c, "select", x.select) catch |err| return err;
+                self.opt(c, "group_key", x.group_key) catch |err| return err;
+                self.opt(c, "alloc", x.alloc) catch |err| return err;
             },
             .if_expr => |x| {
-                try self.end();
-                try self.capture(c, "capture", x.capture);
-                try self.capture(c, "else_capture", x.else_capture);
-                try self.node(c, "cond", x.cond);
-                try self.node(c, "then", x.then);
-                try self.opt(c, "else", x.otherwise);
+                self.end() catch |err| return err;
+                self.capture(c, "capture", x.capture) catch |err| return err;
+                self.capture(c, "else_capture", x.else_capture) catch |err| return err;
+                self.node(c, "cond", x.cond) catch |err| return err;
+                self.node(c, "then", x.then) catch |err| return err;
+                self.opt(c, "else", x.otherwise) catch |err| return err;
             },
             .block => |x| {
-                try self.put(" ");
-                try self.q(x.label);
-                try self.end();
-                try self.nodes(c, "stmt", x.stmts);
+                self.put(" ") catch |err| return err;
+                self.q(x.label) catch |err| return err;
+                self.end() catch |err| return err;
+                self.nodes(c, "stmt", x.stmts) catch |err| return err;
             },
             .while_loop => |x| {
-                try self.put(" ");
-                try self.q(x.label);
-                try self.end();
-                try self.attrs(c, x.attrs);
-                try self.capture(c, "capture", x.capture);
-                try self.node(c, "cond", x.cond);
-                try self.opt(c, "cont", x.cont);
-                try self.node(c, "body", x.body);
+                self.put(" ") catch |err| return err;
+                self.q(x.label) catch |err| return err;
+                self.end() catch |err| return err;
+                self.attrs(c, x.attrs) catch |err| return err;
+                self.capture(c, "capture", x.capture) catch |err| return err;
+                self.node(c, "cond", x.cond) catch |err| return err;
+                self.opt(c, "cont", x.cont) catch |err| return err;
+                self.node(c, "body", x.body) catch |err| return err;
             },
             .for_loop => |x| {
-                try self.put(" ");
-                try self.q(x.label);
-                try self.flag(x.comptime_source, "comptime");
-                try self.flag(x.is_await, "await");
-                try self.end();
-                try self.attrs(c, x.attrs);
-                try self.nodes(c, "operand", x.operands);
-                for (x.captures) |*cp| try self.capture(c, "capture", cp);
-                try self.node(c, "body", x.body);
+                self.put(" ") catch |err| return err;
+                self.q(x.label) catch |err| return err;
+                self.flag(x.comptime_source, "comptime") catch |err| return err;
+                self.flag(x.is_await, "await") catch |err| return err;
+                self.end() catch |err| return err;
+                self.attrs(c, x.attrs) catch |err| return err;
+                self.nodes(c, "operand", x.operands) catch |err| return err;
+                for (x.captures) |*cp| (self.capture(c, "capture", cp) catch |err| return err);
+                self.node(c, "body", x.body) catch |err| return err;
             },
             .range, .switch_range => |x| {
                 if (x.math) {
-                    try self.put(if (x.open_left) " (" else " [");
-                    try self.put(if (x.inclusive) "..]" else "..)");
-                } else if (n.data == .range and x.inclusive) try self.put(" inclusive");
-                try self.end();
-                try self.opt(c, "lo", x.lo);
-                try self.opt(c, "hi", x.hi);
+                    self.put(if (x.open_left) " (" else " [") catch |err| return err;
+                    self.put(if (x.inclusive) "..]" else "..)") catch |err| return err;
+                } else if (n.data == .range and x.inclusive) (self.put(" inclusive") catch |err| return err);
+                self.end() catch |err| return err;
+                self.opt(c, "lo", x.lo) catch |err| return err;
+                self.opt(c, "hi", x.hi) catch |err| return err;
             },
             .switch_expr => |x| {
                 if (x.label.len > 0) {
-                    try self.put(" ");
-                    try self.q(x.label);
+                    self.put(" ") catch |err| return err;
+                    self.q(x.label) catch |err| return err;
                 }
-                try self.end();
-                try self.node(c, "operand", x.operand);
+                self.end() catch |err| return err;
+                self.node(c, "operand", x.operand) catch |err| return err;
                 for (x.prongs) |p| {
-                    try self.begin(c, "prong ");
-                    try self.span(p.span);
-                    try self.flag(p.is_else, "else");
-                    try self.end();
-                    try self.nodes(c + 1, "item", p.items);
-                    for (p.captures) |*cp| try self.capture(c + 1, "capture", cp);
-                    try self.opt(c + 1, "guard", p.guard);
-                    try self.opt(c + 1, "body", p.body);
+                    self.begin(c, "prong ") catch |err| return err;
+                    self.span(p.span) catch |err| return err;
+                    self.flag(p.is_else, "else") catch |err| return err;
+                    self.end() catch |err| return err;
+                    self.nodes(c + 1, "item", p.items) catch |err| return err;
+                    for (p.captures) |*cp| (self.capture(c + 1, "capture", cp) catch |err| return err);
+                    self.opt(c + 1, "guard", p.guard) catch |err| return err;
+                    self.opt(c + 1, "body", p.body) catch |err| return err;
                 }
             },
             .return_expr => |v| {
-                try self.end();
-                try self.opt(c, "value", v);
+                self.end() catch |err| return err;
+                self.opt(c, "value", v) catch |err| return err;
             },
             .break_expr => |x| {
-                try self.put(" ");
-                try self.q(x.label);
-                try self.end();
-                try self.opt(c, "value", x.value);
+                self.put(" ") catch |err| return err;
+                self.q(x.label) catch |err| return err;
+                self.end() catch |err| return err;
+                self.opt(c, "value", x.value) catch |err| return err;
             },
             .continue_expr => |x| {
-                try self.put(" ");
-                try self.q(x.label);
-                try self.end();
-                try self.opt(c, "value", x.value);
+                self.put(" ") catch |err| return err;
+                self.q(x.label) catch |err| return err;
+                self.end() catch |err| return err;
+                self.opt(c, "value", x.value) catch |err| return err;
             },
             .ptr_type => |x| {
                 // 旗标之间一个空格，第一个前面也是一个（同 C++ 的 flags(…).substr(1) 再接在空格后面）
-                try self.flag(x.is_const, "const");
-                try self.flag(x.is_volatile, "volatile");
-                try self.flag(x.many, "many");
-                try self.flag(x.zero_end, "zero_end");
-                try self.end();
-                try self.node(c, "elem", x.elem);
+                self.flag(x.is_const, "const") catch |err| return err;
+                self.flag(x.is_volatile, "volatile") catch |err| return err;
+                self.flag(x.many, "many") catch |err| return err;
+                self.flag(x.zero_end, "zero_end") catch |err| return err;
+                self.end() catch |err| return err;
+                self.node(c, "elem", x.elem) catch |err| return err;
             },
             .slice_type => |x| {
-                try self.flag(x.is_const, "const");
-                try self.flag(x.zero_end, "zero_end");
-                try self.end();
-                try self.node(c, "elem", x.elem);
+                self.flag(x.is_const, "const") catch |err| return err;
+                self.flag(x.zero_end, "zero_end") catch |err| return err;
+                self.end() catch |err| return err;
+                self.node(c, "elem", x.elem) catch |err| return err;
             },
             .array_type => |x| {
-                try self.end();
-                try self.node(c, "len", x.len);
-                try self.node(c, "elem", x.elem);
+                self.end() catch |err| return err;
+                self.node(c, "len", x.len) catch |err| return err;
+                self.node(c, "elem", x.elem) catch |err| return err;
             },
             .optional_type, .error_enum_type => |e| {
-                try self.end();
-                try self.node(c, "elem", e);
+                self.end() catch |err| return err;
+                self.node(c, "elem", e) catch |err| return err;
             },
             .container_type => |x| {
-                try self.put(switch (x.kind) {
+                self.put(switch (x.kind) {
                     .struct_ => " struct",
                     .enum_ => " enum",
                     .union_ => " union",
-                });
-                try self.flag(x.tag_enum, "tag_enum");
-                try self.flag(x.packed, "packed");
-                try self.end();
-                try self.opt(c, "tag", x.tag);
-                try self.fields(c, "field", x.fields);
-                try self.nodes(c, "decl", x.decls);
+                }) catch |err| return err;
+                self.flag(x.tag_enum, "tag_enum") catch |err| return err;
+                self.flag(x.packed, "packed") catch |err| return err;
+                self.end() catch |err| return err;
+                self.opt(c, "tag", x.tag) catch |err| return err;
+                self.fields(c, "field", x.fields) catch |err| return err;
+                self.nodes(c, "decl", x.decls) catch |err| return err;
             },
             .interface_type => |x| {
-                try self.end();
-                try self.nodes(c, "method", x.methods);
-                try self.nodes(c, "use", x.uses);
-                try self.fields(c, "assoc", x.assoc);
+                self.end() catch |err| return err;
+                self.nodes(c, "method", x.methods) catch |err| return err;
+                self.nodes(c, "use", x.uses) catch |err| return err;
+                self.fields(c, "assoc", x.assoc) catch |err| return err;
             },
             .error_set_type => |names| {
-                try self.end();
+                self.end() catch |err| return err;
                 for (names) |ns| {
-                    try self.begin(c, "name");
-                    try self.name_at(ns.name, ns.span);
-                    try self.end();
+                    self.begin(c, "name") catch |err| return err;
+                    self.name_at(ns.name, ns.span) catch |err| return err;
+                    self.end() catch |err| return err;
                 }
             },
             .error_union_type => |x| {
-                try self.end();
-                try self.node(c, "set", x.set);
-                try self.node(c, "payload", x.payload);
+                self.end() catch |err| return err;
+                self.node(c, "set", x.set) catch |err| return err;
+                self.node(c, "payload", x.payload) catch |err| return err;
             },
             .var_decl => |x| {
-                try self.name_at(x.name, x.name_span);
-                try self.flag(x.is_const, "const");
-                try self.flag(x.is_pub, "pub");
-                try self.flag(x.is_threadlocal, "threadlocal");
-                try self.flag(x.is_extern, "extern");
-                try self.flag(x.is_ctor, "ctor");
-                try self.flag(x.is_test, "test");
-                try self.flag(x.is_comptime, "comptime");
-                try self.end();
-                try self.attrs(c, x.attrs);
-                try self.params(c, x.params);
-                try self.capture(c, "pattern", x.pattern);
-                try self.opt(c, "type", x.ty);
-                try self.opt(c, "value", x.value);
+                self.name_at(x.name, x.name_span) catch |err| return err;
+                self.flag(x.is_const, "const") catch |err| return err;
+                self.flag(x.is_pub, "pub") catch |err| return err;
+                self.flag(x.is_threadlocal, "threadlocal") catch |err| return err;
+                self.flag(x.is_extern, "extern") catch |err| return err;
+                self.flag(x.is_ctor, "ctor") catch |err| return err;
+                self.flag(x.is_test, "test") catch |err| return err;
+                self.flag(x.is_comptime, "comptime") catch |err| return err;
+                self.end() catch |err| return err;
+                self.attrs(c, x.attrs) catch |err| return err;
+                self.params(c, x.params) catch |err| return err;
+                self.capture(c, "pattern", x.pattern) catch |err| return err;
+                self.opt(c, "type", x.ty) catch |err| return err;
+                self.opt(c, "value", x.value) catch |err| return err;
             },
             .fn_decl => |x| {
-                try self.name_at(x.name, x.name_span);
-                try self.flag(x.is_pub, "pub");
-                try self.flag(x.is_export, "export");
-                try self.flag(x.is_extern, "extern");
-                try self.flag(x.is_arrow, "arrow");
-                try self.flag(x.is_async, "async");
-                try self.flag(x.is_test, "test");
-                try self.flag(x.is_variadic, "variadic");
-                try self.end();
-                try self.attrs(c, x.attrs);
-                try self.params(c, x.params);
-                try self.opt(c, "ret", x.ret);
+                self.name_at(x.name, x.name_span) catch |err| return err;
+                self.flag(x.is_pub, "pub") catch |err| return err;
+                self.flag(x.is_export, "export") catch |err| return err;
+                self.flag(x.is_extern, "extern") catch |err| return err;
+                self.flag(x.is_arrow, "arrow") catch |err| return err;
+                self.flag(x.is_async, "async") catch |err| return err;
+                self.flag(x.is_test, "test") catch |err| return err;
+                self.flag(x.is_variadic, "variadic") catch |err| return err;
+                self.end() catch |err| return err;
+                self.attrs(c, x.attrs) catch |err| return err;
+                self.params(c, x.params) catch |err| return err;
+                self.opt(c, "ret", x.ret) catch |err| return err;
                 for (x.where) |w| {
-                    try self.begin(c, "where ");
-                    try self.span(w.span);
-                    try self.end();
-                    try self.opt(c + 1, "subject", w.subject);
-                    try self.opt(c + 1, "iface", w.iface);
+                    self.begin(c, "where ") catch |err| return err;
+                    self.span(w.span) catch |err| return err;
+                    self.end() catch |err| return err;
+                    self.opt(c + 1, "subject", w.subject) catch |err| return err;
+                    self.opt(c + 1, "iface", w.iface) catch |err| return err;
                 }
-                try self.opt(c, "body", x.body);
+                self.opt(c, "body", x.body) catch |err| return err;
             },
             .use_decl => |t| {
-                try self.end();
-                try self.node(c, "target", t);
+                self.end() catch |err| return err;
+                self.node(c, "target", t) catch |err| return err;
             },
             .test_decl => |x| {
-                try self.name_at(x.name, x.name_span);
-                try self.flag(x.is_bench, "bench");
-                try self.end();
-                try self.attrs(c, x.attrs);
+                self.name_at(x.name, x.name_span) catch |err| return err;
+                self.flag(x.is_bench, "bench") catch |err| return err;
+                self.end() catch |err| return err;
+                self.attrs(c, x.attrs) catch |err| return err;
                 for (x.fuzz) |p| {
-                    try self.capture(c, "fuzz", p.pattern);
-                    try self.opt(c + 1, "type", p.ty);
+                    self.capture(c, "fuzz", p.pattern) catch |err| return err;
+                    self.opt(c + 1, "type", p.ty) catch |err| return err;
                 }
-                if (x.table) |t| try self.node(c, "table", t) else try self.opt(c, "body", x.body);
+                if (x.table) |t| (self.node(c, "table", t) catch |err| return err) else self.opt(c, "body", x.body) catch |err| return err;
             },
             .import_decl => |x| {
-                try self.put(" ");
-                try self.num(x.dots);
-                try self.put(" \"");
+                self.put(" ") catch |err| return err;
+                self.num(x.dots) catch |err| return err;
+                self.put(" \"") catch |err| return err;
                 for (x.path, 0..) |seg, i| {
-                    if (i > 0) try self.put(".");
-                    try self.put(seg);
+                    if (i > 0) (self.put(".") catch |err| return err);
+                    self.put(seg) catch |err| return err;
                 }
-                try self.put("\" ");
-                try self.span(x.path_span);
-                try self.flag(x.is_pub, "pub");
-                try self.flag(x.is_auto, "auto");
-                try self.flag(x.glob, "glob");
+                self.put("\" ") catch |err| return err;
+                self.span(x.path_span) catch |err| return err;
+                self.flag(x.is_pub, "pub") catch |err| return err;
+                self.flag(x.is_auto, "auto") catch |err| return err;
+                self.flag(x.glob, "glob") catch |err| return err;
                 if (x.alias.len > 0) {
-                    try self.put(" as");
-                    try self.name_at(x.alias, x.alias_span);
+                    self.put(" as") catch |err| return err;
+                    self.name_at(x.alias, x.alias_span) catch |err| return err;
                 }
-                try self.end();
+                self.end() catch |err| return err;
                 for (x.items) |it| {
-                    try self.begin(c, "item");
-                    try self.name_at(it.name, it.span);
-                    try self.end();
+                    self.begin(c, "item") catch |err| return err;
+                    self.name_at(it.name, it.span) catch |err| return err;
+                    self.end() catch |err| return err;
                 }
-                try self.attrs(c, x.attrs);
+                self.attrs(c, x.attrs) catch |err| return err;
             },
             .defer_stmt => |x| {
-                try self.flag(x.on_error, "errdefer");
-                try self.end();
-                try self.capture(c, "capture", x.capture);
-                try self.node(c, "body", x.body);
+                self.flag(x.on_error, "errdefer") catch |err| return err;
+                self.end() catch |err| return err;
+                self.capture(c, "capture", x.capture) catch |err| return err;
+                self.node(c, "body", x.body) catch |err| return err;
             },
             .assign => |x| {
-                try self.put(" ");
-                try self.put(#tag_name(x.op));
-                try self.end();
-                try self.node(c, "lhs", x.lhs);
-                try self.node(c, "rhs", x.rhs);
+                self.put(" ") catch |err| return err;
+                self.put(#tag_name(x.op)) catch |err| return err;
+                self.end() catch |err| return err;
+                self.node(c, "lhs", x.lhs) catch |err| return err;
+                self.node(c, "rhs", x.rhs) catch |err| return err;
             },
             .unsupported => |what| {
-                try self.put(" ");
-                try self.q(what);
-                try self.end();
+                self.put(" ") catch |err| return err;
+                self.q(what) catch |err| return err;
+                self.end() catch |err| return err;
             },
-            .null_lit, .undefined_lit, .unreachable_lit, .self_type, .error_node => try self.end(),
+            .null_lit, .undefined_lit, .unreachable_lit, .self_type, .error_node => self.end() catch |err| return err,
         }
     }
 };
@@ -1096,22 +1095,22 @@ const Dumper = struct {
 // 整个文件：一行一个声明（角色 decl）和它的子树，最后一行上下文关键字的位置；out 从 a 分配
 pub fn dump(a: mem.Allocator, out: *List(u8), m: *const Module) mem.Error!void {
     var d = Dumper{ .a, .out };
-    for (m.decls) |n| try d.node(0, "decl", n);
-    try d.put("keywords");
+    for (m.decls) |n| (d.node(0, "decl", n) catch |err| return err);
+    d.put("keywords") catch |err| return err;
     for (m.keywords) |s| {
-        try d.put(" ");
-        try d.span(s);
+        d.put(" ") catch |err| return err;
+        d.span(s) catch |err| return err;
     }
-    try d.end();
+    d.end() catch |err| return err;
 }
 
 // 一个字符串当带引号的写（诊断的改法也用）
 pub fn quote(a: mem.Allocator, out: *List(u8), s: []const u8) mem.Error!void {
     var d = Dumper{ .a, .out };
-    try d.q(s);
+    d.q(s) catch |err| return err;
 }
 
 pub fn put_span(a: mem.Allocator, out: *List(u8), s: Span) mem.Error!void {
     var d = Dumper{ .a, .out };
-    try d.span(s);
+    d.span(s) catch |err| return err;
 }

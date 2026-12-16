@@ -6,7 +6,7 @@ import std.core.collections.{List};
 
 // 开始监视：给根目录（递归时连它下面的）加 inotify 的监视
 pub fn watch_start(w: *Watcher) FsError!void {
-    try add_dir(w, "");
+    add_dir(w, "") catch |err| return err;
 }
 
 // 从 w.buf 里解析一个 inotify_event：路径放进 w.path，给出哪种变化；不报的给 null
@@ -60,7 +60,7 @@ fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
         full.push(w.a, '/') catch return error.out_of_memory;
         full.append_slice(w.a, rel) catch return error.out_of_memory;
     }
-    const wd = try watch_add_path(w.handle, full.items);
+    const wd = watch_add_path(w.handle, full.items) catch |err| return err;
     if (w.dirs.get(wd) == null) {
         const copy = mem.dupe(w.a, u8, rel) catch return error.out_of_memory;
         w.dirs.put(w.a, wd, copy) catch {
@@ -69,7 +69,7 @@ fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
         };
     }
     if (!w.recursive) return;
-    const entries = try read_dir_path(w.a, full.items);
+    const entries = read_dir_path(w.a, full.items) catch |err| return err;
     defer free_dir(w.a, entries);
     for (entries) |e| {
         if (!e.is_dir) continue;
@@ -78,7 +78,7 @@ fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
         sub.append_slice(w.a, rel) catch return error.out_of_memory;
         if (rel.len > 0) sub.push(w.a, '/') catch return error.out_of_memory;
         sub.append_slice(w.a, e.name) catch return error.out_of_memory;
-        try add_dir(w, sub.items);
+        add_dir(w, sub.items) catch |err| return err;
     }
 }
 

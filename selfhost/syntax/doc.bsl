@@ -479,37 +479,37 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
 
 fn dump_doc(a: mem.Allocator, out: *List(u8), d: ?DocComment) mem.Error!void {
     const doc = d orelse {
-        try out.append_slice(a, "  none\n");
+        out.append_slice(a, "  none\n") catch |err| return err;
         return;
     };
-    try out.append_slice(a, "  span ");
-    try ast.put_span(a, out, doc.span);
-    try out.append_slice(a, "\n  summary ");
-    try ast.quote(a, out, doc.summary);
-    try out.append_slice(a, "\n  body ");
-    try ast.quote(a, out, doc.body);
-    try out.append_slice(a, "\n");
+    out.append_slice(a, "  span ") catch |err| return err;
+    ast.put_span(a, out, doc.span) catch |err| return err;
+    out.append_slice(a, "\n  summary ") catch |err| return err;
+    ast.quote(a, out, doc.summary) catch |err| return err;
+    out.append_slice(a, "\n  body ") catch |err| return err;
+    ast.quote(a, out, doc.body) catch |err| return err;
+    out.append_slice(a, "\n") catch |err| return err;
     for (doc.tags) |t| {
-        try out.append_slice(a, "  tag ");
-        try ast.quote(a, out, t.tag);
-        try out.append_slice(a, " ");
-        try ast.quote(a, out, t.name);
-        try out.append_slice(a, " ");
-        try ast.quote(a, out, t.text);
-        try out.append_slice(a, " ");
-        try ast.put_span(a, out, t.span);
-        try out.append_slice(a, "\n");
+        out.append_slice(a, "  tag ") catch |err| return err;
+        ast.quote(a, out, t.tag) catch |err| return err;
+        out.append_slice(a, " ") catch |err| return err;
+        ast.quote(a, out, t.name) catch |err| return err;
+        out.append_slice(a, " ") catch |err| return err;
+        ast.quote(a, out, t.text) catch |err| return err;
+        out.append_slice(a, " ") catch |err| return err;
+        ast.put_span(a, out, t.span) catch |err| return err;
+        out.append_slice(a, "\n") catch |err| return err;
     }
-    try out.append_slice(a, "  markdown ");
-    try ast.quote(a, out, doc.markdown(a));
-    try out.append_slice(a, "\n");
+    out.append_slice(a, "  markdown ") catch |err| return err;
+    ast.quote(a, out, doc.markdown(a)) catch |err| return err;
+    out.append_slice(a, "\n") catch |err| return err;
 }
 
 // “种类 名字 起”一行
 fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, begin: u32) mem.Error!void {
-    try out.append_slice(a, what);
-    try out.append_slice(a, " ");
-    try ast.quote(a, out, name);
+    out.append_slice(a, what) catch |err| return err;
+    out.append_slice(a, " ") catch |err| return err;
+    ast.quote(a, out, name) catch |err| return err;
     var buf: [16]u8 = undefined;
     var n: usize = 0;
     var x = begin;
@@ -519,15 +519,15 @@ fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, be
         x /= 10;
         if (x == 0) break;
     }
-    try out.append_slice(a, " ");
-    try out.append_slice(a, buf[16 - n ..]);
-    try out.append_slice(a, "\n");
+    out.append_slice(a, " ") catch |err| return err;
+    out.append_slice(a, buf[16 - n ..]) catch |err| return err;
+    out.append_slice(a, "\n") catch |err| return err;
 }
 
 fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *List(u8), fs: []FieldDecl) mem.Error!void {
     for (fs) |fd| {
-        try head(a, out, "field", fd.name, fd.span.begin);
-        try dump_doc(a, out, doc_before(a, f, fd.span.begin));
+        head(a, out, "field", fd.name, fd.span.begin) catch |err| return err;
+        dump_doc(a, out, doc_before(a, f, fd.span.begin)) catch |err| return err;
     }
 }
 
@@ -542,33 +542,33 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     const f = LineIndex.init(al, text).!;
     var out: List(u8) = .{};
     defer out.deinit(al);
-    try out.append_slice(al, "module\n");
-    try dump_doc(al, &out, module_doc(al, &f));
+    out.append_slice(al, "module\n") catch |err| return err;
+    dump_doc(al, &out, module_doc(al, &f)) catch |err| return err;
     var nodes: List(*Node) = .{};
     defer nodes.deinit(al);
-    for (m.decls) |d| try ast.walk(al, d, &nodes);
+    for (m.decls) |d| (ast.walk(al, d, &nodes) catch |err| return err);
     for (nodes.items) |n| {
         switch (n.data) {
             .fn_decl => |fd| {
-                try head(al, &out, "fn", fd.name, n.span.begin);
-                try dump_doc(al, &out, doc_before(al, &f, n.span.begin));
+                head(al, &out, "fn", fd.name, n.span.begin) catch |err| return err;
+                dump_doc(al, &out, doc_before(al, &f, n.span.begin)) catch |err| return err;
                 var ps: List([2]u32) = .{};
                 defer ps.deinit(al);
                 const sig = fn_signature(al, text, fd, &ps);
-                try out.append_slice(al, "  signature ");
-                try ast.quote(al, &out, sig);
+                out.append_slice(al, "  signature ") catch |err| return err;
+                ast.quote(al, &out, sig) catch |err| return err;
                 for (ps.items) |p| {
-                    try out.append_slice(al, " ");
-                    try ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] });
+                    out.append_slice(al, " ") catch |err| return err;
+                    ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] }) catch |err| return err;
                 }
-                try out.append_slice(al, "\n");
+                out.append_slice(al, "\n") catch |err| return err;
             },
             .var_decl => |vd| {
-                try head(al, &out, "var", vd.name, n.span.begin);
-                try dump_doc(al, &out, doc_before(al, &f, n.span.begin));
+                head(al, &out, "var", vd.name, n.span.begin) catch |err| return err;
+                dump_doc(al, &out, doc_before(al, &f, n.span.begin)) catch |err| return err;
             },
-            .container_type => |c| try field_docs(al, &f, &out, c.fields),
-            .interface_type => |i| try field_docs(al, &f, &out, i.assoc),
+            .container_type => |c| (field_docs(al, &f, &out, c.fields) catch |err| return err),
+            .interface_type => |i| (field_docs(al, &f, &out, i.assoc) catch |err| return err),
             else => {},
         }
     }
@@ -590,26 +590,26 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     const text = "// 版权说明\n\n//*\n几何。\n第二行\n*//\n\nimport std.core.io;\n\n// 算面积。\n//\n// 详细的说明，\n// 跨两行。\n// ```\n// @not_a_tag\n// ```\n// @param w - 宽度（像素）\n// @param h: 高度\n//   接着上一行\n// @returns 面积\n// @error overflow 太大了\n// @example\n//     const a = area(3, 4);\n// @see Rect.area\n@inline(.always)\npub fn area(w: u32, h: u32) anyerror!u32 { return w * h; }\n    //*\n    算周长。\n      @param w 宽\n      //*\n      嵌套的块\n      *//\n    *//\nfn perimeter(w: u32) u32 { return w * 4; }\n// 隔了空行，不是文档\n\nfn plain() void {}\n";
     const f = LineIndex.init(a, text).!;
     const d = doc_before(a, &f, find(text, "pub fn")) orelse unreachable;
-    try #expect(d.summary == "算面积。");
-    try #expect(d.body.index_of("跨两行") != null and d.body.index_of("@not_a_tag") != null);
-    try #expect(d.tags.len == 6);
-    try #expect(d.param("w").?.text == "宽度（像素）");
-    try #expect(d.param("h").?.text == "高度\n接着上一行");
-    try #expect(d.first("return").?.text == "面积");
-    try #expect(d.first("error").?.name == "overflow" and d.first("example").?.text == "const a = area(3, 4);");
-    try #expect(d.first("see").?.name == "Rect.area");
-    try #expect(f.line_of(d.param("w").?.span.begin) == 17);
+    #expect(d.summary == "算面积。") catch |err| return err;
+    #expect(d.body.index_of("跨两行") != null and d.body.index_of("@not_a_tag") != null) catch |err| return err;
+    #expect(d.tags.len == 6) catch |err| return err;
+    #expect(d.param("w").?.text == "宽度（像素）") catch |err| return err;
+    #expect(d.param("h").?.text == "高度\n接着上一行") catch |err| return err;
+    #expect(d.first("return").?.text == "面积") catch |err| return err;
+    #expect(d.first("error").?.name == "overflow" and d.first("example").?.text == "const a = area(3, 4);") catch |err| return err;
+    #expect(d.first("see").?.name == "Rect.area") catch |err| return err;
+    #expect(f.line_of(d.param("w").?.span.begin) == 17) catch |err| return err;
     const md = d.markdown(a);
-    try #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null);
+    #expect(md.index_of("**Parameters**\n- `w` — 宽度（像素）") != null and md.index_of("- `error.overflow` — 太大了") != null) catch |err| return err;
     const p = doc_before(a, &f, find(text, "fn perimeter")) orelse unreachable;
-    try #expect(p.summary == "算周长。" and p.param("w").?.text.starts_with("宽"));
-    try #expect(text[p.span.begin..p.span.end].trim().starts_with("//*"));
-    try #expect(doc_before(a, &f, find(text, "fn plain")) == null);
+    #expect(p.summary == "算周长。" and p.param("w").?.text.starts_with("宽")) catch |err| return err;
+    #expect(text[p.span.begin..p.span.end].trim().starts_with("//*")) catch |err| return err;
+    #expect(doc_before(a, &f, find(text, "fn plain")) == null) catch |err| return err;
     const m = module_doc(a, &f) orelse unreachable;
-    try #expect(m.summary == "几何。\n第二行");
+    #expect(m.summary == "几何。\n第二行") catch |err| return err;
     const g_text = "// 只是 f 的\npub fn f() void {}\n"; // 文件开头的注释紧贴着声明：是那个声明的，没有模块说明
     const g = LineIndex.init(a, g_text).!;
-    try #expect(module_doc(a, &g) == null and doc_before(a, &g, find(g_text, "pub fn")) != null);
+    #expect(module_doc(a, &g) == null and doc_before(a, &g, find(g_text, "pub fn")) != null) catch |err| return err;
 }
 
 test "文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段（C++ 的用例照搬）" {
@@ -619,12 +619,12 @@ test "文档注释：行首的 @词 只有认识的和像拼错了的算标签�
     const text = "// 版权\n//*\n模块说明\n*//\n\n//*\n读文件。\n@param path 路径\n*//\n// @derive 的说明，是正文\n// @parm n 拼错了\n// @Throws 别的语言的写法\nfn load(path: []const u8, n: u32) void {}\n";
     const f = LineIndex.init(a, text).!;
     const d = doc_before(a, &f, find(text, "fn load")) orelse unreachable;
-    try #expect(d.summary == "读文件。" and d.param("path") != null);
-    try #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws");
-    try #expect(d.param("path").?.text.index_of("@derive") != null);
-    try #expect(text[d.span.begin..d.span.end].starts_with("//*\n读文件"));
-    try #expect(suggest_doc_tag("parm") == "param" and suggest_doc_tag("Throws") == "error" and suggest_doc_tag("retrun") == "return");
-    try #expect(suggest_doc_tag("derive").len == 0 and suggest_doc_tag("todo").len == 0 and suggest_doc_tag("param").len == 0);
+    #expect(d.summary == "读文件。" and d.param("path") != null) catch |err| return err;
+    #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws") catch |err| return err;
+    #expect(d.param("path").?.text.index_of("@derive") != null) catch |err| return err;
+    #expect(text[d.span.begin..d.span.end].starts_with("//*\n读文件")) catch |err| return err;
+    #expect(suggest_doc_tag("parm") == "param" and suggest_doc_tag("Throws") == "error" and suggest_doc_tag("retrun") == "return") catch |err| return err;
+    #expect(suggest_doc_tag("derive").len == 0 and suggest_doc_tag("todo").len == 0 and suggest_doc_tag("param").len == 0) catch |err| return err;
     const m = module_doc(a, &f) orelse unreachable;
-    try #expect(m.summary == "版权\n模块说明");
+    #expect(m.summary == "版权\n模块说明") catch |err| return err;
 }

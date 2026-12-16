@@ -24,7 +24,7 @@ pub fn watch_take(w: *Watcher) FsError!?ChangeKind {
         5 => .renamed_to,
         else => return null, // 别的动作不报
     };
-    try set_path_wide(w, p + 12, (name_bytes / 2) as usize);
+    set_path_wide(w, p + 12, (name_bytes / 2) as usize) catch |err| return err;
     return kind;
 }
 

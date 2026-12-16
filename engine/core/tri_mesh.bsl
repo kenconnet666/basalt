@@ -37,16 +37,16 @@ pub const TriMesh = struct {
 
     pub fn add_vertex(self: *TriMesh, a: mem.Allocator, p: RVec3) mem.Error!void {
         const xyz = [_]f64{ p.x, p.y, p.z };
-        try self.positions.append_slice(a, xyz[0..]);
+        self.positions.append_slice(a, xyz[0..]) catch |err| return err;
     }
 
     // 加一个三角形；tag 不是 0（或者已经有标记）时补齐前面的标记
     pub fn add_triangle(self: *TriMesh, a: mem.Allocator, x: u32, y: u32, z: u32, tag: u32) mem.Error!void {
         const tri = [_]u32{ x, y, z };
-        try self.indices.append_slice(a, tri[0..]);
+        self.indices.append_slice(a, tri[0..]) catch |err| return err;
         if (self.tags.items.len > 0 or tag != 0) {
-            while (self.tags.items.len < self.triangle_count() - 1) try self.tags.push(a, 0);
-            try self.tags.push(a, tag);
+            while (self.tags.items.len < self.triangle_count() - 1) (self.tags.push(a, 0) catch |err| return err);
+            self.tags.push(a, tag) catch |err| return err;
         }
     }
 
@@ -62,7 +62,7 @@ pub const TriMesh = struct {
 
     // 相对原点的 f32 坐标（x y z 扁平，调用方 mem.free）；给了任务池、顶点多时并行转换
     pub fn positions_local(self: *const TriMesh, a: mem.Allocator, pool: ?*tasks.Pool, origin: RVec3) mem.Error![]f32 {
-        const out = try mem.alloc(a, f32, self.positions.items.len);
+        const out = mem.alloc(a, f32, self.positions.items.len) catch |err| return err;
         const src = self.positions.items;
         const n = self.vertex_count();
         const each: Fn(tasks.Range) void = |r| {
@@ -109,7 +109,7 @@ pub const TriMesh = struct {
         for (0..self.triangle_count()) |t| {
             for (0..3) |k| {
                 const e = edge_key(ix[3 * t + k], ix[3 * t + (k + 1) % 3]);
-                if (edges.get_ptr(e)) |n| n.* += 1 else try edges.put(a, e, 1);
+                if (edges.get_ptr(e)) |n| n.* += 1 else edges.put(a, e, 1) catch |err| return err;
             }
         }
         var it = edges.iter();

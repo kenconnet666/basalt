@@ -942,7 +942,7 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
 
 fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     switch (e.ty.data) {
-        .error_union => rep(b, "S002", span, $"the error of this call is ignored: handle it with 'try', 'catch' or 'if ... else |err|'"),
+        .error_union => rep(b, "S002", span, $"the error of this call is ignored: handle it with 'catch' or 'if ... else |err|'"),
         .void_, .noreturn, .error_ => {},
         else => {
             if (e.data == .call) {
@@ -1077,7 +1077,7 @@ fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (a.lhs.data == .ident and a.lhs.data.ident == "_" and a.op == .eq) {
         var e = check(b, a.rhs, null);
         if (e.ty.data == .error_union) {
-            rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'try', 'catch' or 'if ... else |err|'");
+            rep(b, "S002", a.rhs.span, $"cannot discard {tname(b, e.ty)} with '_ =': handle the error with 'catch' or 'if ... else |err|'");
         }
         if (resource_type(e.ty) and copied_from(e) == null) {
             warn(b, "S113", a.rhs.span, $"this {tname(b, e.ty)} has a 'deinit', and '_ =' drops it without releasing it (a leak): bind it with 'var' and release it with 'defer'");
@@ -1301,11 +1301,11 @@ fn deinit_call(n: *ast.Node, name: []const u8) ?*ast.Node {
     return n;
 }
 
-// n 里有没有放 name 之前就提前离开的 return / try（会跳过后面手动的 deinit）：块里先放了的、后面的出口不算；不进 lambda 的体
+// n 里有没有放 name 之前就提前离开的 return（会跳过后面手动的 deinit）：块里先放了的、后面的出口不算；不进 lambda 的体
 fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
     switch (n.data) {
         .lambda => return false,
-        .return_expr, .try_expr => return true,
+        .return_expr => return true,
         .block => |blk| {
             for (blk.stmts) |s| {
                 if (deinit_call(s, name) != null) return false;
@@ -1367,7 +1367,7 @@ fn warn_release_hints(b: *Body) void {
         if (h.early) {
             const call = n_text(b, h.call.span);
             const what = if (h.manual) fmt.alloc_print(b.al(), $"'{call}'").! else "'defer'";
-            warn(b, "S110", h.decl.name_span, $"a 'return' or 'try' between '{x}' and its {what} skips the release (a leak): write 'defer {call};' right after the declaration (syntax.md section 10.1)");
+            warn(b, "S110", h.decl.name_span, $"a 'return' between '{x}' and its {what} skips the release (a leak): write 'defer {call};' right after the declaration (syntax.md section 10.1)");
         } else {
             b.x.c.hint("S111", b.at(h.decl.name_span), fmt.alloc_print(b.al(), $"'{x}' is released by a 'defer' a few lines down: put it right after the declaration, where it can't be skipped").!);
         }

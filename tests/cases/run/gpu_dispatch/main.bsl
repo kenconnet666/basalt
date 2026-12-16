@@ -17,44 +17,44 @@ const spv = #gpu_module("kernels/scale.bsl");
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var dev = try gpu.Device.init(a);
+    var dev = gpu.Device.init(a) catch |err| return err;
     defer dev.deinit();
-    var src = try dev.buffer(f32, n);
+    var src = dev.buffer(f32, n) catch |err| return err;
     defer src.deinit();
     for (src.items, 0..) |*x, i| x.* = i as f32;
-    var out = try dev.buffer(f32, n);
+    var out = dev.buffer(f32, n) catch |err| return err;
     defer out.deinit();
     const groups = [3]u32{ (n / 64) as u32, 1, 1 };
 
-    var scale = try dev.kernel(spv, "scale_add");
+    var scale = dev.kernel(spv, "scale_add") catch |err| return err;
     defer scale.deinit();
-    try scale.dispatch(.{ out, src }, groups);
+    scale.dispatch(.{ out, src }, groups) catch |err| return err;
     report("scale_add", out.items, |i| (i as f32) * 2 + 1);
 
     // 同一个 .spv 的另一个入口：组内倒过来（共享内存、屏障）
-    var rev = try dev.kernel(spv, "reverse_tiles");
+    var rev = dev.kernel(spv, "reverse_tiles") catch |err| return err;
     defer rev.deinit();
-    try rev.dispatch(.{ out, src }, groups);
+    rev.dispatch(.{ out, src }, groups) catch |err| return err;
     report("reverse_tiles", out.items, |i| ((i / 64) * 64 + 63 - i % 64) as f32);
 
     // 再下发一次：管线照用，输入改了结果跟着变（元组里放缓冲的指针也行）
     for (src.items) |*x| x.* += 1;
-    try scale.dispatch(.{ &out, &src }, groups);
+    scale.dispatch(.{ &out, &src }, groups) catch |err| return err;
     report("again", out.items, |i| (i as f32 + 1) * 2 + 1);
 
     // 数参数经 push constant：out = 3 * src + out，只算前 200 个（后面的不动）
-    var axpy = try dev.kernel(spv, "axpy");
+    var axpy = dev.kernel(spv, "axpy") catch |err| return err;
     defer axpy.deinit();
-    try axpy.dispatch(.{ out, src, 3.0 as f32, 200 as u32 }, groups);
+    axpy.dispatch(.{ out, src, 3.0 as f32, 200 as u32 }, groups) catch |err| return err;
     report("axpy", out.items, |i| if (i < 200) (i as f32 + 1) * 5 + 1 else (i as f32 + 1) * 2 + 1);
 
     // 结构体元素：粒子按速度挪一步（宿主和计算核两边的 Particle 都是 std430）
-    var ps = try dev.buffer(Particle, n);
+    var ps = dev.buffer(Particle, n) catch |err| return err;
     defer ps.deinit();
     for (ps.items, 0..) |*p, i| p.* = .{ .pos = Vec2{ i as f32, 0 }, .vel = Vec2{ 1, 2 }, .mass = 1, .id = i as u32 };
-    var step = try dev.kernel(spv, "step");
+    var step = dev.kernel(spv, "step") catch |err| return err;
     defer step.deinit();
-    try step.dispatch(.{ ps, 0.5 as f32 }, groups);
+    step.dispatch(.{ ps, 0.5 as f32 }, groups) catch |err| return err;
     var bad: usize = 0;
     for (ps.items, 0..) |p, i| {
         if (p.pos.x != i as f32 + 0.5 or p.pos.y != 1 or p.mass != 1 or p.id != (i + 1000) as u32) bad += 1;
@@ -62,12 +62,12 @@ pub fn main() anyerror!void {
     io.println($"step {if (bad == 0) "ok" else "wrong"} {bad}");
 
     // 原子操作：0..255 按值落进 16 个桶（src 现在是 i + 1），每个桶 16 个
-    var counts = try dev.buffer(u32, 16);
+    var counts = dev.buffer(u32, 16) catch |err| return err;
     defer counts.deinit();
     for (counts.items) |*c| c.* = 0;
-    var hist = try dev.kernel(spv, "histogram");
+    var hist = dev.kernel(spv, "histogram") catch |err| return err;
     defer hist.deinit();
-    try hist.dispatch(.{ counts, src }, groups);
+    hist.dispatch(.{ counts, src }, groups) catch |err| return err;
     var wrong: usize = 0;
     for (counts.items) |c| {
         if (c != 16) wrong += 1;

@@ -29,23 +29,23 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) anyerr
     var log = Log{};
     {
         var g = io.Group.init(fs, a);
-        try g.spawn(sleeper, .{ fs, 10 as u64, 1 as u32, &log });
-        try g.spawn(sleeper, .{ fs, 90 as u64, 2 as u32, &log });
-        try g.spawn(sleeper, .{ fs, 40 as u64, 3 as u32, &log });
+        g.spawn(sleeper, .{ fs, 10 as u64, 1 as u32, &log }) catch |err| return err;
+        g.spawn(sleeper, .{ fs, 90 as u64, 2 as u32, &log }) catch |err| return err;
+        g.spawn(sleeper, .{ fs, 40 as u64, 3 as u32, &log }) catch |err| return err;
         g.wait();
     }
     const path = "evented_case.tmp";
     {
-        const f = try fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true });
+        const f = fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true }) catch |err| return err;
         defer fs.close(f);
         var g = io.Group.init(fs, a);
-        try g.spawn(writer, .{ fs, f, 0 as u64, "hello " });
-        try g.spawn(writer, .{ fs, f, 6 as u64, "evented" });
+        g.spawn(writer, .{ fs, f, 0 as u64, "hello " }) catch |err| return err;
+        g.spawn(writer, .{ fs, f, 6 as u64, "evented" }) catch |err| return err;
         g.wait();
     }
-    const text = try io.read_file(fs, a, path);
+    const text = io.read_file(fs, a, path) catch |err| return err;
     defer mem.free(a, text);
-    try fs.delete(path);
+    fs.delete(path) catch |err| return err;
     if (!ordered) { // 只查都醒了：三个排好
         for (0..2) |i| {
             for (0..2 - i) |j| {
@@ -68,7 +68,7 @@ fn nap(fs: io.Io, count: *u32) void {
 fn many(fs: io.Io, a: mem.Allocator) anyerror!u32 {
     var count: u32 = 0;
     var g = io.Group.init(fs, a);
-    for (0..1000) |_| try g.spawn(nap, .{ fs, &count });
+    for (0..1000) |_| (g.spawn(nap, .{ fs, &count }) catch |err| return err);
     g.wait();
     io.print($"many: {count}");
     return 7;
@@ -76,11 +76,11 @@ fn many(fs: io.Io, a: mem.Allocator) anyerror!u32 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    try exercise(io.blocking(), a, "blocking", false);
+    exercise(io.blocking(), a, "blocking", false) catch |err| return err;
 
-    var ev = try io.Evented.init(a, .{ .stack_size = 128 * 1024 });
+    var ev = io.Evented.init(a, .{ .stack_size = 128 * 1024 }) catch |err| return err;
     defer ev.deinit();
-    try ev.run(exercise, .{ ev.io(), a, "evented", true });
-    const r = try ev.run(many, .{ ev.io(), a });
+    ev.run(exercise, .{ ev.io(), a, "evented", true }) catch |err| return err;
+    const r = ev.run(many, .{ ev.io(), a }) catch |err| return err;
     io.print($" | result {r}\n");
 }

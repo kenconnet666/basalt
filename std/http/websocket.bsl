@@ -88,7 +88,7 @@ pub const WebSocket = struct {
         body[1] = #trunc(u8, code);
         const n = #min(reason.len, 123);
         mem.copy(body[2 .. 2 + n], reason[0..n]);
-        try self.send_frame(8, body[0 .. 2 + n]);
+        self.send_frame(8, body[0 .. 2 + n]) catch |err| return err;
         self.sent_close = true;
     }
 
@@ -149,7 +149,7 @@ pub const WebSocket = struct {
         var kind: ?Kind = null;
         while (true) {
             var head: [2]u8 = undefined;
-            try self.read_full(&head);
+            self.read_full(&head) catch |err| return err;
             const fin = head[0] & 0x80 != 0;
             if (head[0] & 0x70 != 0) return error.protocol_error; // 保留位（没谈扩展）
             const opcode = head[0] & 0x0f;
@@ -158,27 +158,27 @@ pub const WebSocket = struct {
             var len: u64 = head[1] & 0x7f;
             if (len == 126) {
                 var b: [2]u8 = undefined;
-                try self.read_full(&b);
+                self.read_full(&b) catch |err| return err;
                 len = (b[0] as u64) << 8 | b[1];
                 if (len < 126) return error.protocol_error;
             } else if (len == 127) {
                 var b: [8]u8 = undefined;
-                try self.read_full(&b);
+                self.read_full(&b) catch |err| return err;
                 len = 0;
                 for (b) |x| len = len << 8 | x;
                 if (len <= 0xffff or len >> 63 != 0) return error.protocol_error;
             }
             var mask: [4]u8 = .{ 0, 0, 0, 0 };
-            if (masked) try self.read_full(&mask);
+            if (masked) (self.read_full(&mask) catch |err| return err);
             if (opcode >= 8) {
                 // 控制帧：不分片、最多 125 个字节，可以夹在一个消息的分片中间
                 if (!fin or len > 125) return error.protocol_error;
                 var body: [125]u8 = undefined;
                 const b = body[0 .. (len as usize)];
-                try self.read_full(b);
+                self.read_full(b) catch |err| return err;
                 for (0..b.len) |i| b[i] ^= mask[i & 3];
                 if (opcode == 9) {
-                    if (!self.sent_close) try self.send_frame(10, b);
+                    if (!self.sent_close) (self.send_frame(10, b) catch |err| return err);
                 } else if (opcode == 8) {
                     if (b.len == 1) return error.protocol_error;
                     self.close_code = if (b.len >= 2) (b[0] as u16) << 8 | b[1] else 1005;
@@ -207,7 +207,7 @@ pub const WebSocket = struct {
             const start = data.items.len;
             data.ensure_capacity(self.a, start + (len as usize)) catch return error.out_of_memory;
             data.items = data.items.ptr[0 .. start + (len as usize)];
-            try self.read_full(data.items[start..]);
+            self.read_full(data.items[start..]) catch |err| return err;
             if (masked) {
                 for (start..data.items.len) |i| data.items[i] ^= mask[(i - start) & 3];
             }
@@ -235,33 +235,33 @@ test "WebSocket 的帧：分片、夹在中间的 ping、掩码、16 位的长�
     defer input.deinit(a);
     const mask = [4]u8{ 1, 2, 3, 4 };
     // 第一片 "Hel"（文字、没完）
-    try input.append_slice(a, &.{ 0x01, 0x83, 1, 2, 3, 4 });
-    for ("Hel", 0..) |c, i| try input.push(a, c ^ mask[i & 3]);
+    input.append_slice(a, &.{ 0x01, 0x83, 1, 2, 3, 4 }) catch |err| return err;
+    for ("Hel", 0..) |c, i| (input.push(a, c ^ mask[i & 3]) catch |err| return err);
     // ping "p"
-    try input.append_slice(a, &.{ 0x89, 0x81, 1, 2, 3, 4, 'p' ^ 1 });
+    input.append_slice(a, &.{ 0x89, 0x81, 1, 2, 3, 4, 'p' ^ 1 }) catch |err| return err;
     // 最后一片 "lo"
-    try input.append_slice(a, &.{ 0x80, 0x82, 1, 2, 3, 4 });
-    for ("lo", 0..) |c, i| try input.push(a, c ^ mask[i & 3]);
+    input.append_slice(a, &.{ 0x80, 0x82, 1, 2, 3, 4 }) catch |err| return err;
+    for ("lo", 0..) |c, i| (input.push(a, c ^ mask[i & 3]) catch |err| return err);
     // 300 个字节的二进制（16 位长度）
-    try input.append_slice(a, &.{ 0x82, 0x80 | 126, 0x01, 0x2c, 1, 2, 3, 4 });
-    for (0..300) |i| try input.push(a, #trunc(u8, i) ^ mask[i & 3]);
+    input.append_slice(a, &.{ 0x82, 0x80 | 126, 0x01, 0x2c, 1, 2, 3, 4 }) catch |err| return err;
+    for (0..300) |i| (input.push(a, #trunc(u8, i) ^ mask[i & 3]) catch |err| return err);
     // 关闭 1000
-    try input.append_slice(a, &.{ 0x88, 0x82, 1, 2, 3, 4, 0x03 ^ 1, 0xe8 ^ 2 });
+    input.append_slice(a, &.{ 0x88, 0x82, 1, 2, 3, 4, 0x03 ^ 1, 0xe8 ^ 2 }) catch |err| return err;
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
     var ws = WebSocket{ .a, .r = src.reader(), .w = w.writer(), .client = false };
     defer ws.deinit();
-    const m1 = (try ws.receive()).?;
+    const m1 = (ws.receive() catch |err| return err).?;
     defer m1.deinit(a);
-    try #expect(m1.kind == .text and m1.data == "Hello");
-    const m2 = (try ws.receive()).?;
+    #expect(m1.kind == .text and m1.data == "Hello") catch |err| return err;
+    const m2 = (ws.receive() catch |err| return err).?;
     defer m2.deinit(a);
-    try #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299));
-    try #expect((try ws.receive()) == null and ws.close_code.? == 1000);
+    #expect(m2.kind == .binary and m2.data.len == 300 and m2.data[299] == #trunc(u8, 299)) catch |err| return err;
+    #expect((ws.receive() catch |err| return err) == null and ws.close_code.? == 1000) catch |err| return err;
     // 回的：pong "p"、关闭 1000（服务器发的不加掩码）
-    try #expect(out.items == "\x8a\x01p\x88\x02\x03\xe8");
+    #expect(out.items == "\x8a\x01p\x88\x02\x03\xe8") catch |err| return err;
 }
 
 test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧报错" {
@@ -274,9 +274,9 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     defer ws.deinit();
     var big: List(u8) = .{};
     defer big.deinit(a);
-    for (0..70000) |i| try big.push(a, #trunc(u8, i * 7));
-    try ws.send_binary(big.items);
-    try #expect(out.items[0] == 0x82 and out.items[1] == 0x80 | 127 and out.items.len == 2 + 8 + 4 + 70000);
+    for (0..70000) |i| (big.push(a, #trunc(u8, i * 7)) catch |err| return err);
+    ws.send_binary(big.items) catch |err| return err;
+    #expect(out.items[0] == 0x82 and out.items[1] == 0x80 | 127 and out.items.len == 2 + 8 + 4 + 70000) catch |err| return err;
     // 服务器一边读回来一样
     var src2 = io.BytesReader.init(out.items);
     var out2: List(u8) = .{};
@@ -284,17 +284,17 @@ test "WebSocket 的帧：客户端发的加掩码、64 位的长度；坏的帧�
     var w2 = io.ListWriter{ .list = &out2, .a };
     var server = WebSocket{ .a, .r = src2.reader(), .w = w2.writer(), .client = false };
     defer server.deinit();
-    const m = (try server.receive()).?;
+    const m = (server.receive() catch |err| return err).?;
     defer m.deinit(a);
-    try #expect(m.data == big.items);
+    #expect(m.data == big.items) catch |err| return err;
     // 没加掩码的客户端帧、保留位、太长的控制帧、文字不是 UTF-8
     const bads = [_][]const u8{ "\x81\x01a", "\xc1\x81\x00\x00\x00\x00a", "\x89\xfe\x00\x7e\x00\x00\x00\x00", "\x81\x81\x00\x00\x00\x00\xff" };
     for (bads) |b| {
         var s3 = io.BytesReader.init(b);
         var ws3 = WebSocket{ .a, .r = s3.reader(), .w = w2.writer(), .client = false };
         defer ws3.deinit();
-        try #expect(if (ws3.receive()) |_| false else |_| true);
+        #expect(if (ws3.receive()) |_| false else |_| true) catch |err| return err;
     }
     var key_out: [28]u8 = undefined;
-    try #expect(accept_key(&key_out, "dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="); // RFC 6455 第 1.3 节的例子
+    #expect(accept_key(&key_out, "dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") catch |err| return err; // RFC 6455 第 1.3 节的例子
 }

@@ -33,14 +33,14 @@ pub fn main() anyerror!void {
         \\{ "name": "ada", "age": 36, "admin": true, "extra": {"x": [1, {"y": null}]},
         \\  "tags": ["rust", "c"], "level": "high", "score": 9.5, "nums": [1, 2, 3] }
     ;
-    const u = try json.parse(User, a, text, .{});
+    const u = json.parse(User, a, text, .{}) catch |err| return err;
     defer json.free(User, a, u);
     io.println($"user {u.name} {u.age} admin={u.admin} tags={u.tags.len} {u.tags[0]},{u.tags[1]} note={u.note == null} level={u.level} score={u.score} nums={u.nums[0]}+{u.nums[1]}+{u.nums[2]}");
-    const s = try json.parse([]const u8, a, "\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\"\"", .{});
+    const s = json.parse([]const u8, a, "\"caf\\u00e9 \\ud83d\\ude00 \\\"q\\\"\"", .{}) catch |err| return err;
     defer mem.free(a, s);
     io.println($"text {s}");
     io.print("out ");
-    try json.write(io.stdout(), u);
+    json.write(io.stdout(), u) catch |err| return err;
     io.println("");
     const e1 = err_name(json.parse(Small, a, "{}", .{}));
     const e2 = err_name(json.parse(Small, a, "{\"v\": 300}", .{}));

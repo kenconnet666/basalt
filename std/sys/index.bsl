@@ -64,7 +64,7 @@ pub const Library = struct {
     // Linux 的 dlopen 带 RTLD_NOW：缺符号这时就报（依赖照 RUNPATH / LD_LIBRARY_PATH 找）
     pub fn open(path: []const u8) LibraryError!Library {
         if (path.len == 0 or path.len >= 2048) return error.invalid_path;
-        return .{ .handle = try os_lib_open(path) };
+        return .{ .handle = os_lib_open(path) catch |err| return err };
     }
 
     // 上一次 open 为什么失败：dlerror 的说明（缺哪个依赖的库、哪个符号）；Windows 是 GetLastError 的编号（126 是缺依赖的 DLL）。

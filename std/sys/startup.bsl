@@ -182,6 +182,6 @@ extern fn _time64(out: ?*i64) i64;
 extern fn __time64(out: ?*i64) i64;
 
 test "进程哈希用的 SplitMix64 固定向量" {
-    try #expect(mix(0) == 0xe220a8397b1dcdaf);
-    try #expect(mix(step) == 0x6e789e6aa1b965f4);
+    #expect(mix(0) == 0xe220a8397b1dcdaf) catch |err| return err;
+    #expect(mix(step) == 0x6e789e6aa1b965f4) catch |err| return err;
 }

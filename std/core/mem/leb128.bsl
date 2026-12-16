@@ -72,40 +72,40 @@ test "LEB128：逐位边界、最短编码和正负数往返" {
         for (values) |v| {
             var at: usize = 0;
             const n = encode_unsigned(&buf, v);
-            try #expect(decode_unsigned(buf[0..n], &at).? == v and at == n);
+            #expect(decode_unsigned(buf[0..n], &at).? == v and at == n) catch |err| return err;
             const s = #bit_cast(i64, v);
             at = 0;
             const m = encode_signed(&buf, s);
-            try #expect(decode_signed(buf[0..m], &at).? == s and at == m);
+            #expect(decode_signed(buf[0..m], &at).? == s and at == m) catch |err| return err;
         }
     }
-    try #expect(encode_unsigned(&buf, 624485) == 3 and buf[0..3] == "\xe5\x8e\x26");
-    try #expect(encode_signed(&buf, -624485) == 3 and buf[0..3] == "\x9b\xf1\x59");
-    try #expect(encode_signed(&buf, -64) == 1 and encode_signed(&buf, -65) == 2);
-    try #expect(encode_signed(&buf, 63) == 1 and encode_signed(&buf, 64) == 2);
+    #expect(encode_unsigned(&buf, 624485) == 3 and buf[0..3] == "\xe5\x8e\x26") catch |err| return err;
+    #expect(encode_signed(&buf, -624485) == 3 and buf[0..3] == "\x9b\xf1\x59") catch |err| return err;
+    #expect(encode_signed(&buf, -64) == 1 and encode_signed(&buf, -65) == 2) catch |err| return err;
+    #expect(encode_signed(&buf, 63) == 1 and encode_signed(&buf, 64) == 2) catch |err| return err;
 }
 
 test "LEB128：截断、超出 64 位和符号填充" {
     var at: usize = 0;
-    try #expect(decode_unsigned("\x80", &at) == null and at == 1);
-    try #expect(decode_signed("", &at) == null);
+    #expect(decode_unsigned("\x80", &at) == null and at == 1) catch |err| return err;
+    #expect(decode_signed("", &at) == null) catch |err| return err;
     var bytes = [_]u8{ 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2, 0 };
     at = 0;
-    try #expect(decode_unsigned(&bytes, &at) == null and at == 10);
+    #expect(decode_unsigned(&bytes, &at) == null and at == 10) catch |err| return err;
     bytes[9] = 1;
     at = 0;
-    try #expect(decode_signed(&bytes, &at) == null);
+    #expect(decode_signed(&bytes, &at) == null) catch |err| return err;
     bytes[9] = 0x80;
     at = 0;
-    try #expect(decode_unsigned(&bytes, &at).? == 0 and at == 11);
+    #expect(decode_unsigned(&bytes, &at).? == 0 and at == 11) catch |err| return err;
     bytes[10] = 1;
     at = 0;
-    try #expect(decode_unsigned(&bytes, &at) == null);
+    #expect(decode_unsigned(&bytes, &at) == null) catch |err| return err;
     bytes[9] = 0xff;
     bytes[10] = 0;
     at = 0;
-    try #expect(decode_signed(&bytes, &at) == null);
+    #expect(decode_signed(&bytes, &at) == null) catch |err| return err;
     bytes[10] = 0x7f;
     at = 0;
-    try #expect(decode_signed(&bytes, &at).? == #bit_cast(i64, (1 as u64) << 63) and at == 11);
+    #expect(decode_signed(&bytes, &at).? == #bit_cast(i64, (1 as u64) << 63) and at == 11) catch |err| return err;
 }

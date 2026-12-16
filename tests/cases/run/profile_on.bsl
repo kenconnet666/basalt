@@ -27,7 +27,7 @@ pub fn main() anyerror!void {
     log.info("logged to tracy too");
     prof.thread_name("main");
     const a = heap.gpa();
-    const xs = try mem.alloc(a, u32, 100);
+    const xs = mem.alloc(a, u32, 100) catch |err| return err;
     defer mem.free(a, xs);
     var s: u32 = 0;
     {
@@ -36,7 +36,7 @@ pub fn main() anyerror!void {
         for (xs, 0..) |*x, i| x.* = i as u32;
         for (xs) |x| s += x;
     }
-    var t = try thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32});
+    var t = thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32}) catch |err| return err;
     const r = t.join();
     prof.plot("sum", s as f64);
     prof.message("done");
@@ -67,7 +67,7 @@ pub fn main() anyerror!void {
     io.print($"locks {n} {reading}\n");
 
     var steps: u32 = 0;
-    var c = try co.spawn(.{}, walker, .{&steps});
+    var c = co.spawn(.{}, walker, .{&steps}) catch |err| return err;
     defer c.deinit();
     while (!c.is_done()) {
         var z = prof.zone(#src(), "frame"); // resume 这边的区段：和协程里的各算各的
@@ -82,6 +82,6 @@ fn walker(steps: *u32) co.Error!void {
     defer z.deinit();
     for (0..3) |_| {
         steps.* += 1;
-        try co.yield_now();
+        co.yield_now() catch |err| return err;
     }
 }

@@ -34,12 +34,12 @@ fn meet() anyerror!void {
 }
 
 test "并行 甲" {
-    try meet();
+    meet() catch |err| return err;
     io.println("并行的两个碰上了");
 }
 
 test "并行 乙" {
-    try meet();
+    meet() catch |err| return err;
 }
 
 test "panic 的测试" {
@@ -48,14 +48,14 @@ test "panic 的测试" {
 
 test "漏了内存" {
     const a = testing.allocator();
-    _ = try mem.alloc(a, u8, 16);
+    _ = mem.alloc(a, u8, 16) catch |err| return err;
 }
 
 test "别的测试照跑" for ([3]i32{ 1, 2, 3 }) |x| {
-    try #expect(x > 0);
+    #expect(x > 0) catch |err| return err;
 }
 
 @tag(.serial)
 test "@serial 的单独跑" {
-    try #expect(#atomic_load(&running, .seq_cst) == 0);
+    #expect(#atomic_load(&running, .seq_cst) == 0) catch |err| return err;
 }

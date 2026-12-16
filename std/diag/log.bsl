@@ -244,18 +244,18 @@ const Escaped = struct {
         var start: usize = 0;
         for (bytes, 0..) |c, i| {
             if (c != '"' and c != '\\' and c >= 0x20) continue;
-            if (i > start) try self.w.write(bytes[start..i]);
+            if (i > start) (self.w.write(bytes[start..i]) catch |cause| return cause);
             switch (c) {
-                '"' => try self.w.write("\\\""),
-                '\\' => try self.w.write("\\\\"),
-                '\n' => try self.w.write("\\n"),
-                '\r' => try self.w.write("\\r"),
-                '\t' => try self.w.write("\\t"),
-                else => try self.w.print($"\\u{c as u32:04x}"),
+                '"' => self.w.write("\\\"") catch |cause| return cause,
+                '\\' => self.w.write("\\\\") catch |cause| return cause,
+                '\n' => self.w.write("\\n") catch |cause| return cause,
+                '\r' => self.w.write("\\r") catch |cause| return cause,
+                '\t' => self.w.write("\\t") catch |cause| return cause,
+                else => self.w.print($"\\u{c as u32:04x}") catch |cause| return cause,
             }
             start = i + 1;
         }
-        if (start < bytes.len) try self.w.write(bytes[start..]);
+        if (start < bytes.len) (self.w.write(bytes[start..]) catch |cause| return cause);
     }
 };
 

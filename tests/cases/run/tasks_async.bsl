@@ -33,7 +33,7 @@ async fn maybe(ok: bool) co.Task(Error!u32) {
 
 // anyerror!u32：任何错误（类型实参里的 anyerror!T 解析成逻辑非，检查时当类型）
 async fn checked(ok: bool) co.Task(anyerror!u32) {
-    const v = try await maybe(ok);
+    const v = await maybe(ok) catch |cause| return cause;
     return v;
 }
 

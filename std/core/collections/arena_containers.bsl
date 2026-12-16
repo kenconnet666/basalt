@@ -103,17 +103,17 @@ test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     var xs = arena.list(u32);
-    for (0..100) |i| try xs.push(i as u32);
+    for (0..100) |i| (xs.push(i as u32) catch |err| return err);
     const more = [_]u32{ 7, 8 };
-    try xs.append_slice(&more);
-    try #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().? == 8);
+    xs.append_slice(&more) catch |err| return err;
+    #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().? == 8) catch |err| return err;
     var m = arena.map([]const u8, u32);
-    try m.put("a", 1);
-    try m.put("b", 2);
-    try m.put("a", 3);
-    try #expect(m.len() == 2 and m.get("a").? == 3 and m.contains("b") and m.remove("b").? == 2);
+    m.put("a", 1) catch |err| return err;
+    m.put("b", 2) catch |err| return err;
+    m.put("a", 3) catch |err| return err;
+    #expect(m.len() == 2 and m.get("a").? == 3 and m.contains("b") and m.remove("b").? == 2) catch |err| return err;
     var total: u32 = 0;
     var it = m.iter();
     while (it.next()) |e| total += e.value;
-    try #expect(total == 3);
+    #expect(total == 3) catch |err| return err;
 }

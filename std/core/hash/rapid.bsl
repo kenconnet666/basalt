@@ -117,12 +117,12 @@ test "rapidhash V3：短键、长块余数、不同种子和非对齐输入" {
     fill(&data);
     for (lengths, 0..) |n, i| {
         const off = i % 8;
-        try #expect(rapidhash(data[off .. off + n], step *% i) == expected[i]);
+        #expect(rapidhash(data[off .. off + n], step *% i) == expected[i]) catch |err| return err;
     }
     const abc = comptime rapidhash("abc", 0);
-    try #expect(abc == 0xcb475beafa9c0da2);
+    #expect(abc == 0xcb475beafa9c0da2) catch |err| return err;
     const long = comptime long_sample();
-    try #expect(long == 0xe199d392f213883f);
+    #expect(long == 0xe199d392f213883f) catch |err| return err;
 }
 
 @tag(.slow)
@@ -139,6 +139,6 @@ test "rapidhash V3：上游 0 到 4096 字节八种地址偏移的校验值" {
             const h = rapidhash(data[off .. off + n], step *% n +% off);
             sum = (sum *% 0x100000001b3) ^ h;
         }
-        try #expect(sum == want);
+        #expect(sum == want) catch |err| return err;
     }
 }

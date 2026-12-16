@@ -80,11 +80,11 @@ fn u64_at(b: []const u8, off: usize) Error!u64 {
 // 解析整个文件（字符串指回 data：data 要活得比结果久）
 pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
     if (data.len < 32) return error.bad_macho;
-    const magic = try u32_at(data, 0);
+    const magic = u32_at(data, 0) catch |err| return err;
     if (magic == 0xbebafeca or magic == 0xcafebabe) return error.unsupported; // 通用二进制
     if (magic != 0xfeedfacf) return error.bad_macho; // 只认 64 位小端
-    const ncmds = try u32_at(data, 16);
-    const command_end = 32 + (try u32_at(data, 20) as usize);
+    const ncmds = u32_at(data, 16) catch |err| return err;
+    const command_end = 32 + ((u32_at(data, 20) catch |err| return err) as usize);
     if (command_end > data.len) return error.bad_macho;
     var secs: List(Section) = .{};
     errdefer secs.deinit(a);
@@ -92,23 +92,23 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
     var at: usize = 32;
     var i: u32 = 0;
     while (i < ncmds) : (i += 1) {
-        const cmd = try u32_at(data, at);
-        const size = try u32_at(data, at + 4) as usize;
+        const cmd = u32_at(data, at) catch |err| return err;
+        const size = (u32_at(data, at + 4) catch |err| return err) as usize;
         if (size < 8 or at + size > command_end) return error.bad_macho;
         if (cmd == 0x19) { // LC_SEGMENT_64
             if (size < 72) return error.bad_macho;
             var seg: [16]u8 = undefined;
             for (0..16) |k| seg[k] = data[at + 8 + k];
-            const vmaddr = try u64_at(data, at + 24);
-            const nsects = try u32_at(data, at + 64) as usize;
+            const vmaddr = u64_at(data, at + 24) catch |err| return err;
+            const nsects = (u32_at(data, at + 64) catch |err| return err) as usize;
             if (cstr(&seg) == "__TEXT") {
                 out.text_vmaddr = vmaddr;
-                out.text_size = try u64_at(data, at + 32);
+                out.text_size = u64_at(data, at + 32) catch |err| return err;
             }
             var s = at + 72;
             for (0..nsects) |_| {
                 if (s + 80 > at + size) return error.bad_macho;
-                var sec = Section{ .segment = seg, .name = undefined, .addr = try u64_at(data, s + 32), .size = try u64_at(data, s + 40), .offset = try u32_at(data, s + 48) };
+                var sec = Section{ .segment = seg, .name = undefined, .addr = u64_at(data, s + 32) catch |err| return err, .size = u64_at(data, s + 40) catch |err| return err, .offset = u32_at(data, s + 48) catch |err| return err };
                 for (0..16) |k| sec.name[k] = data[s + k];
                 var sg: [16]u8 = undefined;
                 for (0..16) |k| sg[k] = data[s + 16 + k];
@@ -208,23 +208,23 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     put32(&f, a, 24);
     for (0..16) |i| f.push(a, #trunc(u8, 0xa0 + i)) catch {};
     for ("ABCD") |c| f.push(a, c) catch {};
-    var m = try parse(a, f.items);
+    var m = parse(a, f.items) catch |err| return err;
     defer m.deinit(a);
-    try #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000);
-    try #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf);
-    try #expect(m.sections.len == 2);
-    var other = try parse(a, f.items);
+    #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000) catch |err| return err;
+    #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf) catch |err| return err;
+    #expect(m.sections.len == 2) catch |err| return err;
+    var other = parse(a, f.items) catch |err| return err;
     defer other.deinit(a);
-    try #expect(m.matches(&other));
+    #expect(m.matches(&other)) catch |err| return err;
     other.uuid[4] ^= 1;
-    try #expect(!m.matches(&other));
-    try #expect(m.section("__DWARF", "__debug_info") == "ABCD");
-    try #expect(m.section("__DWARF", "__debug_line").len == 0);
-    try #expect(m.dwarf_sections().info == "ABCD");
+    #expect(!m.matches(&other)) catch |err| return err;
+    #expect(m.section("__DWARF", "__debug_info") == "ABCD") catch |err| return err;
+    #expect(m.section("__DWARF", "__debug_line").len == 0) catch |err| return err;
+    #expect(m.dwarf_sections().info == "ABCD") catch |err| return err;
     // 不是 Mach-O
     if (parse(a, "not a mach-o file, just text........")) |_| {
-        try #expect(false);
+        #expect(false) catch |err| return err;
     } else |e| {
-        try #expect(e == error.bad_macho);
+        #expect(e == error.bad_macho) catch |err| return err;
     }
 }

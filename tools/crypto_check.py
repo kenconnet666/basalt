@@ -31,7 +31,7 @@ import std.io.process;
 import std.crypto;
 
 fn unhex(a: mem.Allocator, s: []const u8) ![]u8 {
-    const out = try mem.alloc(a, u8, s.len / 2);
+    const out = mem.alloc(a, u8, s.len / 2) catch |err| return err;
     for (0..out.len) |i| out[i] = nibble(s[2 * i]) << 4 | nibble(s[2 * i + 1]);
     return out;
 }
@@ -48,9 +48,9 @@ fn arr(comptime N: usize, s: []const u8) [N]u8 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = try process.args(a);
+    var args = process.args(a) catch |err| return err;
     defer args.deinit(a);
-    const list = try io.read_file(io.blocking(), a, args.list[1]);
+    const list = io.read_file(io.blocking(), a, args.list[1]) catch |err| return err;
     var start: usize = 0;
     var out: [8192]u8 = undefined;
     for (list, 0..) |ch, li| {
@@ -66,7 +66,7 @@ pub fn main() anyerror!void {
             if (j == line.len or line[j] == ' ') {
                 const w = line[s..j];
                 if (name.len == 0) name = w else if (op.len == 0) op = w else {
-                    parts[np] = try unhex(a, if (w == "-") "" else w);
+                    parts[np] = unhex(a, if (w == "-") "" else w) catch |err| return err;
                     np += 1;
                 }
                 s = j + 1;
@@ -118,11 +118,11 @@ pub fn main() anyerror!void {
             res = out[0..96];
         } else if (op == "ecdh256" or op == "ecdh384") {
             if (op == "ecdh256") {
-                const sh = try crypto.P256.ecdh(arr(32, parts[0]), try crypto.P256.PublicKey.from_sec1(parts[1]));
+                const sh = crypto.P256.ecdh(arr(32, parts[0]), crypto.P256.PublicKey.from_sec1(parts[1]) catch |err| return err) catch |err| return err;
                 mem.copy(out[0..32], &sh);
                 res = out[0..32];
             } else {
-                const sh = try crypto.P384.ecdh(arr(48, parts[0]), try crypto.P384.PublicKey.from_sec1(parts[1]));
+                const sh = crypto.P384.ecdh(arr(48, parts[0]), crypto.P384.PublicKey.from_sec1(parts[1]) catch |err| return err) catch |err| return err;
                 mem.copy(out[0..48], &sh);
                 res = out[0..48];
             }
@@ -130,17 +130,17 @@ pub fn main() anyerror!void {
             var ok = false;
             if (op == "ecdsa256") {
                 if (crypto.P256.Signature.from_der(parts[2])) |sig| {
-                    ok = if (crypto.P256.verify(parts[1], sig, try crypto.P256.PublicKey.from_sec1(parts[0]))) |_| true else |_| false;
+                    ok = if (crypto.P256.verify(parts[1], sig, crypto.P256.PublicKey.from_sec1(parts[0]) catch |err| return err)) |_| true else |_| false;
                 } else |_| {}
             } else {
                 if (crypto.P384.Signature.from_der(parts[2])) |sig| {
-                    ok = if (crypto.P384.verify(parts[1], sig, try crypto.P384.PublicKey.from_sec1(parts[0]))) |_| true else |_| false;
+                    ok = if (crypto.P384.verify(parts[1], sig, crypto.P384.PublicKey.from_sec1(parts[0]) catch |err| return err)) |_| true else |_| false;
                 } else |_| {}
             }
             out[0] = if (ok) 1 else 0;
             res = out[0..1];
         } else if (mem.starts_with(op, "rsa")) {
-            const pk = try crypto.RsaPublicKey.from_pkcs1_der(parts[0]);
+            const pk = crypto.RsaPublicKey.from_pkcs1_der(parts[0]) catch |err| return err;
             const sig = parts[2];
             const d = parts[1];
             const r = if (op == "rsa15_256") crypto.verify_pkcs1v15(crypto.Sha256, sig, d, &pk)

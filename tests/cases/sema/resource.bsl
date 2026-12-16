@@ -23,7 +23,7 @@ fn step() anyerror!void {}
 fn released_then_returned() anyerror!Res {
     var r = make();
     defer r.deinit();
-    try step();
+    step() catch |err| return err;
     return r; // #error(S022): use 'errdefer'
 }
 
@@ -34,15 +34,15 @@ fn released_then_returned_plain() Res {
 }
 
 fn early_manual(c: bool) anyerror!void {
-    var r = make(); // #error(S110): a 'return' or 'try' between 'r' and its 'r.deinit()'
-    try step();
+    var r = make(); // #error(S110): a 'return' between 'r' and its 'r.deinit()'
+    step() catch |err| return err;
     if (c) return;
     r.deinit();
 }
 
 fn early_defer() anyerror!void {
-    var r = make(); // #error(S110): a 'return' or 'try' between 'r' and its 'defer'
-    try step();
+    var r = make(); // #error(S110): a 'return' between 'r' and its 'defer'
+    step() catch |err| return err;
     defer r.deinit();
 }
 
@@ -70,7 +70,7 @@ fn drops() void {
 fn build() anyerror!Res {
     var r = make();
     errdefer r.deinit();
-    try step();
+    step() catch |err| return err;
     return r;
 }
 

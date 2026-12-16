@@ -55,7 +55,7 @@ pub fn main() anyerror!void {
     io.println("");
 
     const a = mem.c_allocator();
-    var adults = try from u in users where u.age >= 18 select u.age into list(a);
+    var adults = from u in users where u.age >= 18 select u.age into list(a) catch |err| return err;
     defer adults.deinit(a);
     io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
     io.print("again:");
@@ -64,7 +64,7 @@ pub fn main() anyerror!void {
 
     var seen: collections.Set(u32) = .{};
     defer seen.deinit(a);
-    for (from c in Countdown{ .n = 4 } where c > 0 select c) |left| _ = try seen.put(a, left);
+    for (from c in Countdown{ .n = 4 } where c > 0 select c) |left| _ = seen.put(a, left) catch |err| return err;
     var total: u32 = 0;
     for (from k in seen select k * 2) |d| total += d;
     io.println($"set: {seen.len()} sum {total}");
@@ -91,9 +91,9 @@ pub fn main() anyerror!void {
     const many = [_]u32{ 5, 6, 7, 8, 9 };
     if (collect_big(fb.allocator(), &many)) |_| io.println("full: fits") else |e| io.println($"full: error.{e}");
 
-    var names = try from u in users where u.age >= 18 orderby u.name select u.name into list(a);
+    var names = from u in users where u.age >= 18 orderby u.name select u.name into list(a) catch |err| return err;
     defer names.deinit(a);
-    var old_first = try from u in users let years = u.age orderby years descending, u.name select u.name into list(a);
+    var old_first = from u in users let years = u.age orderby years descending, u.name select u.name into list(a) catch |err| return err;
     defer old_first.deinit(a);
     io.println($"sorted: {names.items[0]} {names.items[1]} / {old_first.items[0]} {old_first.items[1]} {old_first.items[2]}");
 
@@ -102,7 +102,7 @@ pub fn main() anyerror!void {
     for (from u in users join o in orders on u.name equals o.user select .{ u.name, o.item }) |p| io.print($" {p.0}:{p.1}");
     io.println("");
 
-    var by_city = try from u in users group u.name by u.city into map(a);
+    var by_city = from u in users group u.name by u.city into map(a) catch |err| return err;
     defer {
         var it = by_city.iter();
         while (it.next()) |e| e.value.deinit(a);
@@ -122,7 +122,7 @@ pub fn main() anyerror!void {
     const any_kid = from u in users select u.age < 18 into any;
     const all_kids = from u in users select u.age < 18 into all;
     const mean = from u in users select u.age into avg;
-    var cities = try from u in users select u.city into set(a);
+    var cities = from u in users select u.city into set(a) catch |err| return err;
     defer cities.deinit(a);
     io.println($"agg: {n_adults} {age_sum} {youngest.?} {oldest.?} {nobody == null} {first_l.?} {last_l.?} {any_kid} {all_kids} {mean.?:.1} {cities.len()}");
 }

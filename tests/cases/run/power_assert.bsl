@@ -18,16 +18,16 @@ test "两边和里面的值" {
     const price: f64 = 12.5;
     const qty: i32 = 3;
     const total: f64 = 36;
-    try #expect(total == price * (qty as f64));
+    #expect(total == price * (qty as f64)) catch |err| return err;
 }
 
 test "and 的左边" {
     const a: i32 = 4;
     const name: []const u8 = "abc";
-    try #expect(twice(a + 1) - 3 < a and name.len == 3);
+    #expect(twice(a + 1) - 3 < a and name.len == 3) catch |err| return err;
 }
 
 test "不是比较" {
     const s: []const u8 = "hello";
-    try #expect(s.starts_with("xy"));
+    #expect(s.starts_with("xy")) catch |err| return err;
 }

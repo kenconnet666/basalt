@@ -2118,15 +2118,15 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     const root = io.path.parent(tc.runtime);
     const out_dir = io.path.join(al, root, "basalt-out/selfhost-stage2").!;
     const r = build(a, io.path.join(al, root, "selfhost/main.bsl").!, .{ .out_dir });
-    try #expect(r.ok);
+    #expect(r.ok) catch |cause| return cause;
     defer mem.free(a, r.exe);
     // 第二级：编、跑 run/concat（编译期拼字符串、数组）；它找 libLLVM 照 BASALT_LIB（basalt 跑测试前设好，子进程照样有）
     const case = io.path.join(al, root, "tests/cases/run/concat.bsl").!;
-    var res = try process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe });
+    var res = process.run(io.blocking(), al, .{ .argv = &.{ r.exe, "run", case }, .stdout = .pipe, .stderr = .pipe }) catch |cause| return cause;
     defer res.deinit(al);
     if (res.code != 0) io.eprintln($"{res.stdout}{res.stderr}");
-    try #expect(res.code == 0);
-    try #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null);
+    #expect(res.code == 0) catch |cause| return cause;
+    #expect(res.stdout.index_of("hello, world! 17") != null and res.stdout.index_of("1 2 3 4 5 (5)") != null) catch |cause| return cause;
 }
 
 test "构建：#embed_file 读进来的文件改了，不再走“整个程序没变、用上次的目标文件”那条快路" {
@@ -2135,19 +2135,19 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
     defer arena.deinit();
     const al = arena.allocator();
     if (toolchain.compiler_dir(al) == null) return; // 不经 basalt 跑时没有工具链
-    var tmp = try io.TempDir.create(a, "basalt-embed-test");
+    var tmp = io.TempDir.create(a, "basalt-embed-test") catch |cause| return cause;
     defer tmp.deinit();
-    const main_path = try tmp.file(al, "main.bsl");
-    const msg = try tmp.file(al, "msg.txt");
-    try io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n");
-    const opts = Options{ .out_dir = try tmp.file(al, "out"), .quiet = true };
+    const main_path = tmp.file(al, "main.bsl") catch |cause| return cause;
+    const msg = tmp.file(al, "msg.txt") catch |cause| return cause;
+    io.write_file(io.blocking(), main_path, "import std.io;\n\npub fn main() void {\n    io.print(#embed_file(\"msg.txt\"));\n}\n") catch |cause| return cause;
+    const opts = Options{ .out_dir = tmp.file(al, "out") catch |cause| return cause, .quiet = true };
     for ([_][]const u8{ "one", "two" }) |text| {
-        try io.write_file(io.blocking(), msg, text);
+        io.write_file(io.blocking(), msg, text) catch |cause| return cause;
         const r = build(a, main_path, opts);
         defer free_result(a, r);
-        try #expect(r.ok);
-        var res = try process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe });
+        #expect(r.ok) catch |cause| return cause;
+        var res = process.run(io.blocking(), al, .{ .argv = &.{r.exe}, .stdout = .pipe, .stderr = .pipe }) catch |cause| return cause;
         defer res.deinit(al);
-        try #expect(res.stdout == text);
+        #expect(res.stdout == text) catch |cause| return cause;
     }
 }

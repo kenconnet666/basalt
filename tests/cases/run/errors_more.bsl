@@ -27,7 +27,7 @@ fn with_undo(s: []const u8) anyerror!usize {
         io.print("undo ");
         if (e == error.empty) io.println("empty") else io.println("too_long");
     }
-    return try check_len(s);
+    return check_len(s) catch |err| return err;
 }
 
 fn order() anyerror!void {

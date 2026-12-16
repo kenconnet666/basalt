@@ -95,10 +95,10 @@ pub const Complex(T: type) = struct {
     pub fn format(self: Self, w: io.Writer, spec: fmt.Spec) io.Error!void {
         var plain = spec;
         plain.width = 0;
-        try fmt.write_float(w, self.re, plain);
+        fmt.write_float(w, self.re, plain) catch |err| return err;
         const neg = self.im < 0 or (self.im == 0 and 1 / self.im < 0);
-        if (!neg and self.im == self.im) try w.write("+");
-        try fmt.write_float(w, self.im, plain);
+        if (!neg and self.im == self.im) (w.write("+") catch |err| return err);
+        fmt.write_float(w, self.im, plain) catch |err| return err;
         return w.write("i");
     }
 };
@@ -110,15 +110,15 @@ const C = Complex(f64);
 test "复数：四则、和实数混算、abs / arg / sqrt / exp、写法" {
     const z = C{ .re = 3, .im = 4 };
     const w = z * z + 1;
-    try #expect(w == C{ .re = -6, .im = 24 } and z.abs() == 5 and z.conj() == C{ .re = 3, .im = -4 });
-    try #expect((2 * z) == C{ .re = 6, .im = 8 } and (z - 3) == C{ .re = 0, .im = 4 } and -z == C{ .re = -3, .im = -4 });
+    #expect(w == C{ .re = -6, .im = 24 } and z.abs() == 5 and z.conj() == C{ .re = 3, .im = -4 }) catch |err| return err;
+    #expect((2 * z) == C{ .re = 6, .im = 8 } and (z - 3) == C{ .re = 0, .im = 4 } and -z == C{ .re = -3, .im = -4 }) catch |err| return err;
     const q = (C{ .re = 1, .im = 2 }) / (C{ .re = 3, .im = 4 }); // (1+2i)/(3+4i) = 0.44+0.08i
-    try #expect(#abs(q.re - 0.44) < 1e-15 and #abs(q.im - 0.08) < 1e-15);
+    #expect(#abs(q.re - 0.44) < 1e-15 and #abs(q.im - 0.08) < 1e-15) catch |err| return err;
     const s = (C{ .re = -4, .im = 0 }).sqrt();
-    try #expect(s == C{ .re = 0, .im = 2 } and (C{ .re = 3, .im = 4 }).sqrt() == C{ .re = 2, .im = 1 });
+    #expect(s == C{ .re = 0, .im = 2 } and (C{ .re = 3, .im = 4 }).sqrt() == C{ .re = 2, .im = 1 }) catch |err| return err;
     const e = (C{ .re = 0, .im = 3.141592653589793 }).exp(); // e^(iπ) = -1
-    try #expect(#abs(e.re + 1) < 1e-15 and #abs(e.im) < 1e-15);
-    try #expect(#abs((C{ .re = 1e300, .im = 1e300 }).abs() - 1.4142135623730951e300) < 1e285); // 不溢出
+    #expect(#abs(e.re + 1) < 1e-15 and #abs(e.im) < 1e-15) catch |err| return err;
+    #expect(#abs((C{ .re = 1e300, .im = 1e300 }).abs() - 1.4142135623730951e300) < 1e285) catch |err| return err; // 不溢出
     var buf: [64]u8 = undefined;
-    try #expect(fmt.buf_print(&buf, $"{z} {z.conj()} {C{ .re = 0.5 }}").! == "3+4i 3-4i 0.5+0i");
+    #expect(fmt.buf_print(&buf, $"{z} {z.conj()} {C{ .re = 0.5 }}").! == "3+4i 3-4i 0.5+0i") catch |err| return err;
 }

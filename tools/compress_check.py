@@ -39,10 +39,10 @@ fn container_of(s: []const u8) compress.Container {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     const fs = io.blocking();
-    var args = try process.args(a);
+    var args = process.args(a) catch |err| return err;
     defer args.deinit(a);
     const dir = args.list[1];
-    const list = try io.read_file(fs, a, try fmt.alloc_print(a, $"{dir}/list.txt"));
+    const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
     var start: usize = 0;
     for (list, 0..) |ch, i| {
         if (ch != '\n') continue;
@@ -64,15 +64,15 @@ pub fn main() anyerror!void {
         var level: u8 = 0;
         for (parts[2]) |d| level = level * 10 + (d - '0');
         if (name == "bench") {
-            const plain = try io.read_file(fs, a, try fmt.alloc_print(a, $"{dir}/bench.in"));
-            const packed = try io.read_file(fs, a, try fmt.alloc_print(a, $"{dir}/bench.z"));
+            const plain = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/bench.in") catch |err| return err) catch |err| return err;
+            const packed = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/bench.z") catch |err| return err) catch |err| return err;
             var t0 = time.Instant.now();
-            for (0..5) |_| mem.free(a, try compress.decompress(a, packed, .raw));
+            for (0..5) |_| mem.free(a, compress.decompress(a, packed, .raw) catch |err| return err);
             const dt_in = t0.elapsed().ns;
             t0 = time.Instant.now();
             var size: usize = 0;
             for (0..3) |_| {
-                const out = try compress.compress(a, plain, .{ .level = level });
+                const out = compress.compress(a, plain, .{ .level = level }) catch |err| return err;
                 size = out.len;
                 mem.free(a, out);
             }
@@ -80,7 +80,7 @@ pub fn main() anyerror!void {
             io.println($"bench {plain.len} {dt_in / 5} {dt_de / 3} {size}");
             continue;
         }
-        const z = try io.read_file(fs, a, try fmt.alloc_print(a, $"{dir}/{name}.z"));
+        const z = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.z") catch |err| return err) catch |err| return err;
         defer mem.free(a, z);
         if (compress.decompress(a, z, c)) |out| {
             io.println($"{name} ok {out.len} {hash.crc32(out)}");
@@ -88,10 +88,10 @@ pub fn main() anyerror!void {
         } else |e| {
             io.println($"{name} error {#error_name(e)}");
         }
-        const plain_path = try fmt.alloc_print(a, $"{dir}/{name}.in");
+        const plain_path = fmt.alloc_print(a, $"{dir}/{name}.in") catch |err| return err;
         if (io.read_file(fs, a, plain_path)) |plain| {
-            const mine = try compress.compress(a, plain, .{ .level = level, .container = c });
-            try io.write_file(fs, try fmt.alloc_print(a, $"{dir}/{name}.mine"), mine);
+            const mine = compress.compress(a, plain, .{ .level = level, .container = c }) catch |err| return err;
+            io.write_file(fs, fmt.alloc_print(a, $"{dir}/{name}.mine") catch |err| return err, mine) catch |err| return err;
             mem.free(a, mine);
             mem.free(a, plain);
         } else |_| {}

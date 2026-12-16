@@ -9,11 +9,11 @@ fn forty_two() u32 {
 }
 
 pub fn main() anyerror!void {
-    var pool = try tasks.Pool.init(mem.c_allocator(), .{ .threads = 1 });
+    var pool = tasks.Pool.init(mem.c_allocator(), .{ .threads = 1 }) catch |err| return err;
     defer pool.deinit();
     var kept: ?*tasks.Future(#TypeOf(forty_two), #TypeOf(.{})) = null;
-    try tasks.group(pool, |g| {
-        kept = try g.spawn(forty_two, .{});
-    });
+    tasks.group(pool, |g| {
+        kept = g.spawn(forty_two, .{}) catch |err| return err;
+    }) catch |err| return err;
     _ = kept.?.wait();
 }

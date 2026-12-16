@@ -14,25 +14,25 @@ const Button = struct {
 };
 
 fn setup(a: mem.Allocator, b: *Button, base: u32, scale: u32) mem.Error!void {
-    b.on_click = try #fn_box(a, [base, scale] |x| base + x * scale);
+    b.on_click = #fn_box(a, [base, scale] |x| base + x * scale) catch |err| return err;
 }
 
 test "存起来以后再调" {
     const a = testing.allocator();
     var b = Button{};
-    try setup(a, &b, 100, 2);
-    try #expect(b.on_click(5) == 110);
-    try #expect(b.on_click(0) == 100);
+    setup(a, &b, 100, 2) catch |err| return err;
+    #expect(b.on_click(5) == 110) catch |err| return err;
+    #expect(b.on_click(0) == 100) catch |err| return err;
     #fn_free(a, b.on_click);
 }
 
 test "拷的是值" {
     const a = testing.allocator();
     var n: u32 = 1;
-    const f: Fn() u32 = try #fn_box(a, [n] || n * 10);
+    const f: Fn() u32 = #fn_box(a, [n] || n * 10) catch |err| return err;
     defer #fn_free(a, f);
     n = 7;
-    try #expect(f() == 10);
+    #expect(f() == 10) catch |err| return err;
 }
 
 test "要不到内存" {
@@ -40,7 +40,7 @@ test "要不到内存" {
     var fb = mem.FixedBuffer.init(&buf);
     const label: []const u8 = "hello";
     const r: mem.Error!Fn() usize = #fn_box(fb.allocator(), [label] || label.len);
-    try #expect_error(error.out_of_memory, r);
+    #expect_error(error.out_of_memory, r) catch |err| return err;
 }
 
 fn call_with(f: Fn(u32) u32, x: u32) u32 {
@@ -56,5 +56,5 @@ test "lambda 里的 #fn_box 和 lambda" {
         defer #fn_free(a, f);
         return f(x);
     }, 2);
-    try #expect(r == 42);
+    #expect(r == 42) catch |err| return err;
 }

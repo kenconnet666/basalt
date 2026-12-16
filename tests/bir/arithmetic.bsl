@@ -92,7 +92,7 @@ fn mix(x: i32, y: i32) i32 {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var args = try io.process.args(a);
+    var args = io.process.args(a) catch |err| return err;
     defer args.deinit(a);
     const n = args.list.len as u32;
     const min: i32 = -2147483648;

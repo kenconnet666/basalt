@@ -292,7 +292,7 @@ pub const Dwarf = struct {
                 asz = cur.u8_();
             }
             if (cur.bad or version < 2 or version > 5) return error.bad_dwarf;
-            var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = try parse_abbrevs(a, s.abbrev, abbrev_off as usize) };
+            var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = parse_abbrevs(a, s.abbrev, abbrev_off as usize) catch |err| return err };
             errdefer free_abbrevs(a, u.abbrevs);
             read_root(&u, s);
             units.push(a, u) catch return error.out_of_memory;
@@ -310,7 +310,7 @@ pub const Dwarf = struct {
     pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *List(Frame)) Error!bool {
         for (self.units) |*u| {
             if (!self.unit_contains(u, addr)) continue;
-            if (try self.lookup_unit(out, u, addr, frames)) return true;
+            if (self.lookup_unit(out, u, addr, frames) catch |err| return err) return true;
         }
         return false;
     }
@@ -521,12 +521,12 @@ pub const Dwarf = struct {
         for (best.items) |m| {
             if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch return error.out_of_memory;
         }
-        const lh = try self.line_header(out, u);
+        const lh = self.line_header(out, u) catch |err| return err;
         var loc_file: []const u8 = "";
         var loc_line: u32 = 0;
         if (lh) |h| {
-            if (try self.line_row(h, addr)) |r| {
-                loc_file = try h.path(out, u, r.file);
+            if (self.line_row(h, addr) catch |err| return err) |r| {
+                loc_file = h.path(out, u, r.file) catch |err| return err;
                 loc_line = r.line;
             }
         }
@@ -548,7 +548,7 @@ pub const Dwarf = struct {
                 .inlined = m.die.tag == tag_inlined_subroutine,
             }) catch return error.out_of_memory;
             if (m.die.tag == tag_inlined_subroutine) {
-                loc_file = if (lh) |h| try h.path(out, u, m.die.call_file) else "";
+                loc_file = if (lh) |h| (h.path(out, u, m.die.call_file) catch |err| return err) else "";
                 loc_line = m.die.call_line as u32;
             }
         }
@@ -591,8 +591,8 @@ pub const Dwarf = struct {
         var dirs: List([]const u8) = .{};
         var files: List(LineFile) = .{};
         if (version >= 5) {
-            try entries(out, &c, u, self.s, &dirs, null);
-            try entries(out, &c, u, self.s, null, &files);
+            entries(out, &c, u, self.s, &dirs, null) catch |err| return err;
+            entries(out, &c, u, self.s, null, &files) catch |err| return err;
         } else {
             while (true) {
                 const d = c.cstr();
@@ -902,7 +902,7 @@ pub const Dwarf = struct {
                 },
                 0x13, 0x02, 0x17 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .aggregate }, // structure、class、union
                 0x04 => return .{ .name = mem.dupe(out, u8, d.name) catch return error.out_of_memory, .size = #trunc(u32, d.byte_size), .kind = .enumeration }, // enumeration_type
-                0x01 => return .{ .name = "array", .size = try self.array_bytes(at), .kind = .array, .target = if (d.type_ref) |t| #trunc(u32, t) else 0 },
+                0x01 => return .{ .name = "array", .size = self.array_bytes(at) catch |err| return err, .kind = .array, .target = if (d.type_ref) |t| #trunc(u32, t) else 0 },
                 else => break,
             }
         }
@@ -950,7 +950,7 @@ pub const Dwarf = struct {
         var best: ?u64 = null;
         for (self.units) |*u| {
             if (!self.unit_contains(u, addr)) continue;
-            const h = (try self.line_header(out, u)) orelse continue;
+            const h = (self.line_header(out, u) catch |err| return err) orelse continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             while (next_row(h, &c, &st)) |e| {
@@ -1009,7 +1009,7 @@ pub const Dwarf = struct {
     fn group_line(self: *const Dwarf, a: mem.Allocator, u: *const Unit, hits: *List(u64), start: usize) Error!void {
         const addresses = hits.items[start..];
         if (addresses.len < 2) return;
-        const owners = try mem.alloc(a, usize, addresses.len);
+        const owners = mem.alloc(a, usize, addresses.len) catch |err| return err;
         defer mem.free(a, owners);
         for (owners) |*owner| owner.* = 0;
         var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
@@ -1049,7 +1049,7 @@ pub const Dwarf = struct {
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
         for (self.units) |*u| {
-            const h = (try self.line_header(out, u)) orelse continue;
+            const h = (self.line_header(out, u) catch |err| return err) orelse continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
@@ -1061,7 +1061,7 @@ pub const Dwarf = struct {
                 if (ln < line or ln > best_line) continue;
                 while (matches.items.len <= e.file as usize) matches.push(out, null) catch return error.out_of_memory;
                 if (matches.items[e.file as usize] == null) {
-                    const path = try h.path(out, u, e.file);
+                    const path = h.path(out, u, e.file) catch |err| return err;
                     matches.items[e.file as usize] = path_ends_with(path, file_suffix);
                 }
                 if (!matches.items[e.file as usize].?) continue;
@@ -1077,7 +1077,7 @@ pub const Dwarf = struct {
                     best = e.address;
                 }
             }
-            if (all) |items| try self.group_line(out, u, items, start);
+            if (all) |items| (self.group_line(out, u, items, start) catch |err| return err);
         }
         return best;
     }
@@ -1397,13 +1397,13 @@ fn read_root(u: *Unit, s: Sections) void {
 
 test "DWARF：大端的三字节索引、位置列表和不受字节序影响的变长整数" {
     var c = Cursor{ .order = .big, .b = "\x12\x34\x56\xe5\x8e\x26" };
-    try #expect(c.uint(3) == 0x123456);
-    try #expect(c.uleb() == 624485 and !c.bad);
+    #expect(c.uint(3) == 0x123456) catch |err| return err;
+    #expect(c.uleb() == 624485 and !c.bad) catch |err| return err;
     const old = "\x00\x00\x00\x04\x00\x00\x00\x08\x00\x01\x50";
-    try #expect(location_at(old, 0, 4, 0x1000, 0x1004, .big) == "\x50");
+    #expect(location_at(old, 0, 4, 0x1000, 0x1004, .big) == "\x50") catch |err| return err;
     const current = "\x07\x00\x00\x10\x04\x00\x00\x10\x08\x01\x50\x00";
-    try #expect(location_v5(current, 0, 4, 0, 0x1007, .big) == "\x50");
-    try #expect(location_v5(current, 0, 4, 0, 0x1008, .big).len == 0);
+    #expect(location_v5(current, 0, 4, 0, 0x1007, .big) == "\x50") catch |err| return err;
+    #expect(location_v5(current, 0, 4, 0, 0x1008, .big).len == 0) catch |err| return err;
 }
 
 test "DWARF：按指令地址选取变量位置，识别基址切换、缺口和截断" {
@@ -1413,38 +1413,38 @@ test "DWARF：按指令地址选取变量位置，识别基址切换、缺口和
         4, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0x91, 0x7c,
         0, 0, 0, 0, 0, 0, 0, 0,
     };
-    try #expect(location_at(&list, 0, 4, 0x1000, 0x1000)[0] == 0x50);
-    try #expect(location_at(&list, 0, 4, 0x1000, 0x1004).len == 0);
-    try #expect(location_at(&list, 0, 4, 0x1000, 0x2007)[0] == 0x91);
-    try #expect(location_at(&list, 0, 4, 0x1000, 0x2008).len == 0);
-    try #expect(location_at(list[0..30], 0, 4, 0x1000, 0x2007).len == 0);
-    try #expect(location_at(&list, 0xffffffffffffffff, 8, 0, 1).len == 0);
+    #expect(location_at(&list, 0, 4, 0x1000, 0x1000)[0] == 0x50) catch |err| return err;
+    #expect(location_at(&list, 0, 4, 0x1000, 0x1004).len == 0) catch |err| return err;
+    #expect(location_at(&list, 0, 4, 0x1000, 0x2007)[0] == 0x91) catch |err| return err;
+    #expect(location_at(&list, 0, 4, 0x1000, 0x2008).len == 0) catch |err| return err;
+    #expect(location_at(list[0..30], 0, 4, 0x1000, 0x2007).len == 0) catch |err| return err;
+    #expect(location_at(&list, 0xffffffffffffffff, 8, 0, 1).len == 0) catch |err| return err;
 }
 
 test "DWARF：区分寄存器值、帧偏移和寄存器相对地址" {
     var v = Dwarf.Var{ .name = "b", .type_ref = 1, .is_param = true };
     // Apple arm64 的 hello.add：a 在 fp - 4，b 在 sp + 8。
-    try #expect(v.decode_in_frame(&.{ 0x91, 0x7c }, &.{0x9c}) and v.frame_cfa and v.fbreg == -4);
-    try #expect(v.decode_in_frame(&.{ 0x91, 0x7c }, &.{0x56}) and !v.frame_cfa and v.base_reg.? == 6);
-    try #expect(!v.decode_in_frame(&.{ 0x91, 0x7c }, &.{ 0x9c, 0x06 }));
-    try #expect(v.decode(&.{ 0x91, 0x7c }) and v.reg == null and v.base_reg == null and v.address(0x1010).? == 0x100c);
-    try #expect(v.decode(&.{ 0x8f, 8 }) and v.reg == null and v.base_reg.? == 31 and v.address(0x1000).? == 0x1008);
-    try #expect(v.decode(&.{0x6d}) and v.reg.? == 29 and v.base_reg == null);
-    try #expect(v.decode(&.{ 0x92, 29, 0xff, 0x7e }) and v.base_reg.? == 29 and v.fbreg == -129);
-    try #expect(v.address(128) == null);
-    try #expect(v.decode(&.{ 0x77, 1 }) and v.address(0xffffffffffffffff) == null);
-    try #expect(!v.decode(&.{0x8f}) and !v.decode(&.{ 0x8f, 0x80 }) and !v.decode(&.{ 0x8f, 8, 0x9f }));
-    try #expect(!v.decode(&.{ 0x90, 32 }) and !v.decode(&.{ 0x8f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 }));
+    #expect(v.decode_in_frame(&.{ 0x91, 0x7c }, &.{0x9c}) and v.frame_cfa and v.fbreg == -4) catch |err| return err;
+    #expect(v.decode_in_frame(&.{ 0x91, 0x7c }, &.{0x56}) and !v.frame_cfa and v.base_reg.? == 6) catch |err| return err;
+    #expect(!v.decode_in_frame(&.{ 0x91, 0x7c }, &.{ 0x9c, 0x06 })) catch |err| return err;
+    #expect(v.decode(&.{ 0x91, 0x7c }) and v.reg == null and v.base_reg == null and v.address(0x1010).? == 0x100c) catch |err| return err;
+    #expect(v.decode(&.{ 0x8f, 8 }) and v.reg == null and v.base_reg.? == 31 and v.address(0x1000).? == 0x1008) catch |err| return err;
+    #expect(v.decode(&.{0x6d}) and v.reg.? == 29 and v.base_reg == null) catch |err| return err;
+    #expect(v.decode(&.{ 0x92, 29, 0xff, 0x7e }) and v.base_reg.? == 29 and v.fbreg == -129) catch |err| return err;
+    #expect(v.address(128) == null) catch |err| return err;
+    #expect(v.decode(&.{ 0x77, 1 }) and v.address(0xffffffffffffffff) == null) catch |err| return err;
+    #expect(!v.decode(&.{0x8f}) and !v.decode(&.{ 0x8f, 0x80 }) and !v.decode(&.{ 0x8f, 8, 0x9f })) catch |err| return err;
+    #expect(!v.decode(&.{ 0x90, 32 }) and !v.decode(&.{ 0x8f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 })) catch |err| return err;
 }
 
 test "DWARF：帧指针间接位置、截断和额外操作" {
     var v = Dwarf.Var{ .name = "current", .type_ref = 1, .is_param = false };
-    try #expect(v.decode_in_frame(&.{ 0x91, 0x78, 0x06, 0x23, 0x80, 2 }, &.{0x56}));
-    try #expect(v.base_reg.? == 6 and v.address(0x1000).? == 0xff8 and v.indirect.? == 256);
-    try #expect(v.decode(&.{ 0x77, 8, 6 }) and v.indirect.? == 0);
-    try #expect(v.decode(&.{ 0x91, 0 }) and v.indirect == null);
-    try #expect(!v.decode(&.{ 0x91, 0, 6, 0x23 }));
-    try #expect(!v.decode(&.{ 0x91, 0, 6, 0x23, 0x80 }));
-    try #expect(!v.decode(&.{ 0x91, 0, 6, 0x23, 5, 6 }));
-    try #expect(!v.decode(&.{ 0x56, 6 }));
+    #expect(v.decode_in_frame(&.{ 0x91, 0x78, 0x06, 0x23, 0x80, 2 }, &.{0x56})) catch |err| return err;
+    #expect(v.base_reg.? == 6 and v.address(0x1000).? == 0xff8 and v.indirect.? == 256) catch |err| return err;
+    #expect(v.decode(&.{ 0x77, 8, 6 }) and v.indirect.? == 0) catch |err| return err;
+    #expect(v.decode(&.{ 0x91, 0 }) and v.indirect == null) catch |err| return err;
+    #expect(!v.decode(&.{ 0x91, 0, 6, 0x23 })) catch |err| return err;
+    #expect(!v.decode(&.{ 0x91, 0, 6, 0x23, 0x80 })) catch |err| return err;
+    #expect(!v.decode(&.{ 0x91, 0, 6, 0x23, 5, 6 })) catch |err| return err;
+    #expect(!v.decode(&.{ 0x56, 6 })) catch |err| return err;
 }

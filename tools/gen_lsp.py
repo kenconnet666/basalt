@@ -228,7 +228,7 @@ class Gen:
         for vn, vt in variants[:-1]:
             lines.append('        if (p.read(%s)) |v| return %s{ .%s = v } else |_| p.reset(m);' % (vt, name, vn))
         vn, vt = variants[-1]
-        lines.append('        return %s{ .%s = try p.read(%s) };' % (name, vn, vt))
+        lines.append('        return %s{ .%s = p.read(%s) catch |err| return err };' % (name, vn, vt))
         lines.append('    }')
         lines.append('};')
         self.extra.append(lines)

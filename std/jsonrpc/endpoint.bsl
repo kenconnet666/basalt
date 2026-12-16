@@ -183,8 +183,8 @@ pub const Endpoint = struct {
     pub fn run(self: *Endpoint, h: Handler) Error!void {
         defer self.group.wait();
         while (#atomic_load(&self.stopping, .acquire) == 0) {
-            const body = (try self.reader.next(self.a, self.kind)) orelse break;
-            try self.dispatch(h, body);
+            const body = (self.reader.next(self.a, self.kind) catch |cause| return cause) orelse break;
+            self.dispatch(h, body) catch |cause| return cause;
         }
     }
 
@@ -215,7 +215,7 @@ pub const Endpoint = struct {
         defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
-        try self.send(body.items);
+        self.send(body.items) catch |cause| return cause;
         wt.done.wait(self.fs);
         defer mem.free(self.a, wt.result);
         defer mem.free(self.a, wt.message);
@@ -362,39 +362,39 @@ fn serve(ep: *Endpoint, h: Handler, req: *Request) void {
 }
 
 fn write_reply(w: io.Writer, id: json.Raw, result: $T, opts: json.Options) io.Error!void {
-    try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
-    try w.write(id.text);
-    try w.write(",\"result\":");
-    try json.write_with(w, result, opts);
+    w.write("{\"jsonrpc\":\"2.0\",\"id\":") catch |cause| return cause;
+    w.write(id.text) catch |cause| return cause;
+    w.write(",\"result\":") catch |cause| return cause;
+    json.write_with(w, result, opts) catch |cause| return cause;
     return w.write("}");
 }
 
 fn write_error_data(w: io.Writer, id: json.Raw, code: i64, message: []const u8, data: $D, opts: json.Options) io.Error!void {
-    try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
-    try w.write(id.text);
-    try w.print($",\"error\":{{\"code\":{code},\"message\":");
-    try json.write_string(w, message);
-    try w.write(",\"data\":");
-    try json.write_with(w, data, opts);
+    w.write("{\"jsonrpc\":\"2.0\",\"id\":") catch |cause| return cause;
+    w.write(id.text) catch |cause| return cause;
+    w.print($",\"error\":{{\"code\":{code},\"message\":") catch |cause| return cause;
+    json.write_string(w, message) catch |cause| return cause;
+    w.write(",\"data\":") catch |cause| return cause;
+    json.write_with(w, data, opts) catch |cause| return cause;
     return w.write("}}");
 }
 
 fn write_error(w: io.Writer, id: json.Raw, code: i64, message: []const u8) io.Error!void {
-    try w.write("{\"jsonrpc\":\"2.0\",\"id\":");
-    try w.write(id.text);
-    try w.print($",\"error\":{{\"code\":{code},\"message\":");
-    try json.write_string(w, message);
+    w.write("{\"jsonrpc\":\"2.0\",\"id\":") catch |cause| return cause;
+    w.write(id.text) catch |cause| return cause;
+    w.print($",\"error\":{{\"code\":{code},\"message\":") catch |cause| return cause;
+    json.write_string(w, message) catch |cause| return cause;
     return w.write("}}");
 }
 
 // 请求（id 不空）或通知
 fn write_call(w: io.Writer, id: ?i64, method: []const u8, params: $P, opts: json.Options) io.Error!void {
-    try w.write("{\"jsonrpc\":\"2.0\",");
-    if (id) |n| try w.print($"\"id\":{n},");
-    try w.write("\"method\":");
-    try json.write_string(w, method);
-    try w.write(",\"params\":");
-    try json.write_with(w, params, opts);
+    w.write("{\"jsonrpc\":\"2.0\",") catch |cause| return cause;
+    if (id) |n| (w.print($"\"id\":{n},") catch |cause| return cause);
+    w.write("\"method\":") catch |cause| return cause;
+    json.write_string(w, method) catch |cause| return cause;
+    w.write(",\"params\":") catch |cause| return cause;
+    json.write_with(w, params, opts) catch |cause| return cause;
     return w.write("}");
 }
 
@@ -447,12 +447,12 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     var input: List(u8) = .{};
     defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}");
-    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}");
-    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"nope\"}");
-    try framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"add\",\"params\":{\"a\":1}}");
-    try framing.write(iw.writer(), .content_length, "{not json");
-    try framing.write(iw.writer(), .content_length, "[1,2]");
+    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"add\",\"params\":{\"a\":2,\"b\":3}}") catch |cause| return cause;
+    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"method\":\"log\",\"params\":{\"text\":\"hi\"}}") catch |cause| return cause;
+    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"nope\"}") catch |cause| return cause;
+    framing.write(iw.writer(), .content_length, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"add\",\"params\":{\"a\":1}}") catch |cause| return cause;
+    framing.write(iw.writer(), .content_length, "{not json") catch |cause| return cause;
+    framing.write(iw.writer(), .content_length, "[1,2]") catch |cause| return cause;
     var src = io.BytesReader.init(input.items);
     var output: List(u8) = .{};
     defer output.deinit(a);
@@ -460,8 +460,8 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     var calc = Calc{};
     var ep = Endpoint.init(fs, a, src.reader(), ow.writer(), .content_length);
     defer ep.deinit();
-    try ep.run(&calc as Handler);
-    try #expect(calc.logged[0..calc.logged_len] == "hi");
+    ep.run(&calc as Handler) catch |cause| return cause;
+    #expect(calc.logged[0..calc.logged_len] == "hi") catch |cause| return cause;
 
     var arena = mem.Arena.init(a);
     defer arena.deinit();
@@ -472,16 +472,16 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
     var sum: i64 = 0;
     var codes: [8]i64 = undefined;
     var ncodes: usize = 0;
-    while (try r.next(a, .content_length)) |body| {
-        const s = try json.parse(Seen, al, body, .{});
+    while (r.next(a, .content_length) catch |cause| return cause) |body| {
+        const s = json.parse(Seen, al, body, .{}) catch |cause| return cause;
         if (s.result) |res| sum += res.integer;
         if (s.error_) |e| {
             codes[ncodes] = e.code;
             ncodes += 1;
         }
     }
-    try #expect(sum == 5);
-    try #expect(ncodes == 4);
+    #expect(sum == 5) catch |cause| return cause;
+    #expect(ncodes == 4) catch |cause| return cause;
     var want = [_]bool{ false, false, false, false };
     for (codes[0..ncodes]) |c| {
         if (c == method_not_found) want[0] = true;
@@ -489,7 +489,7 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
         if (c == parse_error) want[2] = true;
         if (c == invalid_request) want[3] = true;
     }
-    try #expect(want[0] and want[1] and want[2] and want[3]);
+    #expect(want[0] and want[1] and want[2] and want[3]) catch |cause| return cause;
 }
 
 // 测 call 用的对面：收到 double 的请求就把参数翻倍回过来（写进 back，ep 从 back 读）
@@ -556,7 +556,7 @@ fn run_ep(ep: *Endpoint, h: Handler) void {
 test "call：发请求等回复（结果和对面的错误）；call_detached 不等，回复丢掉" {
     const a = testing.allocator();
     const fs = io.blocking();
-    var q = try io.Queue([]u8).init(a, 16);
+    var q = io.Queue([]u8).init(a, 16) catch |cause| return cause;
     defer q.deinit(a);
     var echo = Echo{ .fs, .a, .back = &q };
     defer echo.pending.deinit(a);
@@ -565,15 +565,15 @@ test "call：发请求等回复（结果和对面的错误）；call_detached �
     var ep = Endpoint.init(fs, a, &qr as io.Reader, &echo as io.Writer, .content_length);
     defer ep.deinit();
     var g = io.Group.init(fs, a);
-    try g.spawn(run_ep, .{ &ep, &calc as Handler });
-    const r1 = try ep.call(a, "double", 21 as i64, i64);
-    try #expect(r1 == .ok and r1.ok == 42);
-    const r2 = try ep.call(a, "triple", 1 as i64, i64);
-    try #expect(r2 == .err and r2.err.code == method_not_found);
+    g.spawn(run_ep, .{ &ep, &calc as Handler }) catch |cause| return cause;
+    const r1 = ep.call(a, "double", 21 as i64, i64) catch |cause| return cause;
+    #expect(r1 == .ok and r1.ok == 42) catch |cause| return cause;
+    const r2 = ep.call(a, "triple", 1 as i64, i64) catch |cause| return cause;
+    #expect(r2 == .err and r2.err.code == method_not_found) catch |cause| return cause;
     if (r2 == .err) mem.free(a, r2.err.message);
-    try ep.call_detached("double", 5 as i64); // 回复到了丢掉，不打乱后面的
-    const r3 = try ep.call(a, "double", 7 as i64, i64);
-    try #expect(r3 == .ok and r3.ok == 14);
+    ep.call_detached("double", 5 as i64) catch |cause| return cause; // 回复到了丢掉，不打乱后面的
+    const r3 = ep.call(a, "double", 7 as i64, i64) catch |cause| return cause;
+    #expect(r3 == .ok and r3.ok == 14) catch |cause| return cause;
     q.close(fs);
     g.wait();
 }

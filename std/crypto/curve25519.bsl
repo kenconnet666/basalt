@@ -482,34 +482,34 @@ fn h32(s: []const u8) [32]u8 {
 
 test "Curve25519：常数（d、2d、√-1）对；X25519（RFC 7748 的 Alice 和 Bob）；Ed25519（RFC 8032 的第一个例子、长一点的消息），改了的签名验不过" {
     // d·121666 = -121665、2d = d + d、√-1 的平方是 -1
-    try #expect(fe_eq(fe_mul_small(ed_d, 121666), fe_neg(fe_mul_small(fe_one, 121665))));
-    try #expect(fe_eq(ed_d2, fe_add(ed_d, ed_d)));
-    try #expect(fe_eq(fe_sq(sqrt_m1), fe_neg(fe_one)));
+    #expect(fe_eq(fe_mul_small(ed_d, 121666), fe_neg(fe_mul_small(fe_one, 121665)))) catch |err| return err;
+    #expect(fe_eq(ed_d2, fe_add(ed_d, ed_d))) catch |err| return err;
+    #expect(fe_eq(fe_sq(sqrt_m1), fe_neg(fe_one))) catch |err| return err;
     var b: [64]u8 = undefined;
     const alice = h32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
     const bob = h32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
     const apub = X25519.public_key(alice);
     const bpub = X25519.public_key(bob);
-    try #expect(apub[0..] == unhex(&b, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"));
-    try #expect(bpub[0..] == unhex(&b, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"));
-    const s1 = try X25519.shared(alice, bpub);
-    const s2 = try X25519.shared(bob, apub);
-    try #expect(s1[0..] == unhex(&b, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742") and s1[0..] == s2[0..]);
-    try #expect(if (X25519.shared(alice, #zero([32]u8))) |_| false else |_| true); // 小子群里的点
+    #expect(apub[0..] == unhex(&b, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")) catch |err| return err;
+    #expect(bpub[0..] == unhex(&b, "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")) catch |err| return err;
+    const s1 = X25519.shared(alice, bpub) catch |err| return err;
+    const s2 = X25519.shared(bob, apub) catch |err| return err;
+    #expect(s1[0..] == unhex(&b, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742") and s1[0..] == s2[0..]) catch |err| return err;
+    #expect(if (X25519.shared(alice, #zero([32]u8))) |_| false else |_| true) catch |err| return err; // 小子群里的点
     const kp = Ed25519.KeyPair.from_seed(h32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"));
-    try #expect(kp.public_key[0..] == unhex(&b, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"));
+    #expect(kp.public_key[0..] == unhex(&b, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")) catch |err| return err;
     var sig = kp.sign("");
-    try #expect(sig[0..] == unhex(&b, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"));
-    try Ed25519.verify(sig, "", kp.public_key);
+    #expect(sig[0..] == unhex(&b, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")) catch |err| return err;
+    Ed25519.verify(sig, "", kp.public_key) catch |err| return err;
     var seed2: [32]u8 = undefined;
     for (0..32) |i| seed2[i] = i as u8;
     const kp2 = Ed25519.KeyPair.from_seed(seed2);
     const msg = "basalt std.crypto ed25519 test messagebasalt std.crypto ed25519 test messagebasalt std.crypto ed25519 test message";
     const sig2 = kp2.sign(msg);
-    try #expect(kp2.public_key[0..] == unhex(&b, "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"));
-    try #expect(sig2[0..] == unhex(&b, "8291f77b86d61fedc694cdd209ffb87b905c94d8f72dbdc80dd8e8870e721ecb32f9ef9c5932eaa323663b63e619c710e7b4a61078f759f9093426b250de6705"));
-    try Ed25519.verify(sig2, msg, kp2.public_key);
-    try #expect(if (Ed25519.verify(sig2, "basalt", kp2.public_key)) |_| false else |_| true);
+    #expect(kp2.public_key[0..] == unhex(&b, "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8")) catch |err| return err;
+    #expect(sig2[0..] == unhex(&b, "8291f77b86d61fedc694cdd209ffb87b905c94d8f72dbdc80dd8e8870e721ecb32f9ef9c5932eaa323663b63e619c710e7b4a61078f759f9093426b250de6705")) catch |err| return err;
+    Ed25519.verify(sig2, msg, kp2.public_key) catch |err| return err;
+    #expect(if (Ed25519.verify(sig2, "basalt", kp2.public_key)) |_| false else |_| true) catch |err| return err;
     sig[40] ^= 1;
-    try #expect(if (Ed25519.verify(sig, "", kp.public_key)) |_| false else |_| true);
+    #expect(if (Ed25519.verify(sig, "", kp.public_key)) |_| false else |_| true) catch |err| return err;
 }

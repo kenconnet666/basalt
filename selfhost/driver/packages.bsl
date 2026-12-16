@@ -347,37 +347,37 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
     defer arena.deinit();
     const al = arena.allocator();
     var blk = io.blocking();
-    const cwd = try process.cwd(al);
+    const cwd = process.cwd(al) catch |err| return err;
     const tmp = io.path.join(al, cwd, fmt.alloc_print(al, $"basalt-out/pkg-test-{time.Instant.now().ns}").!).!;
     defer blk.delete_tree(al, tmp) catch {};
     const src = io.path.join(al, tmp, "src").!;
-    try blk.make_path(io.path.join(al, src, "geo-1.0").!);
-    try io.write_file(blk, io.path.join(al, src, "geo-1.0/package.jsonc").!, "{ \"name\": \"geo\" }\n");
-    try io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl").!, "pub fn two() i32 { return 2; }\n");
+    blk.make_path(io.path.join(al, src, "geo-1.0").!) catch |err| return err;
+    io.write_file(blk, io.path.join(al, src, "geo-1.0/package.jsonc").!, "{ \"name\": \"geo\" }\n") catch |err| return err;
+    io.write_file(blk, io.path.join(al, src, "geo-1.0/index.bsl").!, "pub fn two() i32 { return 2; }\n") catch |err| return err;
     var why: []const u8 = "";
     const archive = io.path.join(al, src, "geo.tar.gz").!;
-    try #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why));
+    #expect(run_tool(al, &.{ tool(al, "tar"), "-czf", archive, "-C", src, "geo-1.0" }, "tar", &why)) catch |err| return err;
     const store = io.path.join(al, tmp, "store").!;
-    try blk.make_path(store);
+    blk.make_path(store) catch |err| return err;
     const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}").! else fmt.alloc_print(al, $"file:///{archive}").!;
     const hash = fetch(al, store, url, "", &why) orelse return error.fetch_failed;
-    try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
+    #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64) catch |err| return err;
     const dir = hash_dir(al, store, hash);
-    try #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl").!)); // 顶层的 geo-1.0/ 去掉了
-    try #expect(tree_hash(al, dir) == hash);
-    try #expect((fetch(al, store, "file:///nowhere", hash, &why) orelse "") == hash); // 已经在仓库里：不下载
+    #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl").!)) catch |err| return err; // 顶层的 geo-1.0/ 去掉了
+    #expect(tree_hash(al, dir) == hash) catch |err| return err;
+    #expect((fetch(al, store, "file:///nowhere", hash, &why) orelse "") == hash) catch |err| return err; // 已经在仓库里：不下载
     const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0").!;
-    try #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null);
+    #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null) catch |err| return err;
 }
 
 test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值的后面（注释、字符串里的括号和引号不算）" {
     const t1 = "// a { comment\n{\n  \"name\": \"x{\", /* } \" */\n  \"deps\": {\n    \"y\": { \"path\": \"../y\" },\n  },\n}\n";
     const at = top_key_object(t1, "deps").?;
-    try #expect(t1[at] == '{' and t1[at - 8 .. at - 2] == "\"deps\"");
-    try #expect(top_key_object(t1, "name") == null); // 值是字符串
-    try #expect(top_key_object("{ \"x\": { \"deps\": {} } }", "deps") == null); // 不在最外层
+    #expect(t1[at] == '{' and t1[at - 8 .. at - 2] == "\"deps\"") catch |err| return err;
+    #expect(top_key_object(t1, "name") == null) catch |err| return err; // 值是字符串
+    #expect(top_key_object("{ \"x\": { \"deps\": {} } }", "deps") == null) catch |err| return err; // 不在最外层
     const t2 = "{\n  \"name\": \"x\" // 收尾的 } 在注释里\n}\n";
-    try #expect(t2[0..last_value_end(t2)].ends_with("\"x\""));
+    #expect(t2[0..last_value_end(t2)].ends_with("\"x\"")) catch |err| return err;
     const t3 = "{ \"a\": [1, 2] /* ] */ }";
-    try #expect(t3[0..last_value_end(t3)].ends_with("[1, 2]"));
+    #expect(t3[0..last_value_end(t3)].ends_with("[1, 2]")) catch |err| return err;
 }

@@ -156,7 +156,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
     if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
     if (d.mem_fd < 0) return error.launch_failed;
-    d.primary.base = if (d.primary.elf_dyn) (try main_map_base(a, d.pid, exe)) else 0;
+    d.primary.base = if (d.primary.elf_dyn) (main_map_base(a, d.pid, exe) catch |err| return err) else 0;
 }
 
 fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
@@ -286,7 +286,7 @@ fn get_regs(d: *Debugger, regs: *[27]u64) DebugError!void {
 
 fn set_rip(d: *Debugger, rip: u64) DebugError!void {
     var regs: [27]u64 = undefined;
-    try get_regs(d, &regs);
+    get_regs(d, &regs) catch |err| return err;
     regs[r_rip] = rip;
     if (ptrace(pt_setregs, d.tid as i32, 0, #int_from_ptr(&regs)) != 0) return error.system_error;
 }
@@ -294,7 +294,7 @@ fn set_rip(d: *Debugger, rip: u64) DebugError!void {
 pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
     if (posix.darwin) return error.unsupported;
     var regs: [27]u64 = undefined;
-    try get_regs(d, &regs);
+    get_regs(d, &regs) catch |err| return err;
     return switch (r) {
         .rax => regs[r_rax],
         .rbx => regs[r_rbx],
@@ -380,7 +380,7 @@ fn park_peers(d: *Debugger) DebugError!void {
         if ((status >> 8) & 0xff == 19) {
             _ = remove_tid(&d.stop_sent, id);
             if (remove_tid(&d.fresh_tids, id)) {
-                for (d.watches.items) |w| try set_watch_thread(id as i32, w, true);
+                for (d.watches.items) |w| (set_watch_thread(id as i32, w, true) catch |err| return err);
             }
             d.parked.push(d.a, id) catch return error.out_of_memory;
         } else {
@@ -437,7 +437,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             }
             if (single) {
                 d.tid = tid as u32;
-                try park_peers(d);
+                park_peers(d) catch |err| return err;
                 return .stepped;
             }
             _ = ptrace(pt_cont, tid, 0, 0);
@@ -455,7 +455,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             for (d.fresh_tids.items, 0..) |t, i| {
                 if (t == tid as u32) {
                     _ = d.fresh_tids.swap_remove(i);
-                    for (d.watches.items) |w| try set_watch_thread(tid, w, true);
+                    for (d.watches.items) |w| (set_watch_thread(tid, w, true) catch |err| return err);
                     _ = ptrace(pt_cont, tid, 0, 0);
                     continue :wait;
                 }
@@ -466,11 +466,11 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             continue;
         }
         d.tid = tid as u32;
-        try park_peers(d);
+        park_peers(d) catch |err| return err;
         if (sig_here == 19 and #atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
         const sig = sig_here;
         var regs: [27]u64 = undefined;
-        try get_regs(d, &regs);
+        get_regs(d, &regs) catch |err| return err;
         const rip = regs[r_rip];
         if (sig == sigtrap) {
             if (watch_hit(d)) |wid| return .{ .watchpoint = wid };
@@ -478,7 +478,7 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
                 const bp = &d.bps.items[i];
                 if (bp.inserted) {
                     os_remove(d, bp);
-                    try set_rip(d, bp.addr);
+                    set_rip(d, bp.addr) catch |err| return err;
                     d.at_bp = bp.addr;
                     return .{ .breakpoint = bp.id };
                 }
@@ -510,10 +510,10 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         os_remove(d, &d.bps.items[idx]); // 已经拿掉了（命中时），再拿一次无害
         if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
         sig = 0;
-        const ev = try wait_event(d, true);
+        const ev = wait_event(d, true) catch |err| return err;
         if (!d.done) {
             for (d.bps.items) |*b| {
-                if (b.addr == stopped) try os_insert(d, b);
+                if (b.addr == stopped) (os_insert(d, b) catch |err| return err);
             }
         }
         if (single) return ev;
@@ -523,11 +523,11 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         }
     } else if (single) {
         if (ptrace(pt_singlestep, d.tid as i32, 0, sig) != 0) return error.system_error;
-        return try wait_event(d, true);
+        return wait_event(d, true) catch |err| return err;
     }
-    try release_peers(d);
+    release_peers(d) catch |err| return err;
     if (ptrace(pt_cont, d.tid as i32, 0, sig) != 0) return error.system_error;
-    return try wait_event(d, false);
+    return wait_event(d, false) catch |err| return err;
 }
 
 // ---------------------------------------------------------------- 符号（DWARF）和栈
@@ -678,7 +678,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
     if (posix.darwin) return error.unsupported;
     os_refresh(d);
     var raw: [27]u64 = undefined;
-    try get_regs(d, &raw);
+    get_regs(d, &raw) catch |err| return err;
     var regs = eh_frame.Regs{ .rip = raw[r_rip], .rsp = raw[r_rsp], .rbp = raw[r_rbp] };
     const m = unwind.Mem{ .ctx = d, .read = mem_callback };
     var out: List(StackFrame) = .{};
@@ -774,7 +774,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 base = rsp;
             } else {
                 if (!current) continue;
-                if (!loaded) try get_regs(d, &raw);
+                if (!loaded) (get_regs(d, &raw) catch |err| return err);
                 loaded = true;
                 base = raw[indices[code]];
             }
@@ -792,7 +792,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
 
 pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     var regs: [27]u64 = undefined;
-    try get_regs(d, &regs);
+    get_regs(d, &regs) catch |err| return err;
     var r = unwind.Regs.init();
     r.rip = regs[r_rip];
     r.r[4] = regs[r_rsp];
@@ -816,9 +816,9 @@ const dr_base: u64 = 848;
 
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
     if (posix.darwin) return error.unsupported;
-    try set_watch_thread(d.tid as i32, w, on); // 停着的这个线程必须成功
+    set_watch_thread(d.tid as i32, w, on) catch |err| return err; // 停着的这个线程必须成功
     for (d.tids.items) |t| {
-        if (t != d.tid) try set_watch_thread(t as i32, w, on);
+        if (t != d.tid) (set_watch_thread(t as i32, w, on) catch |err| return err);
     }
 }
 

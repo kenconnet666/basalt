@@ -43,7 +43,7 @@ fn run() anyerror!void {
     // 4 个线程各写 100 行：每行都完整（没有交错）
     buf.clear();
     var ts: [4]thread.Thread(void) = undefined;
-    for (&ts, 0..) |*t, i| t.* = try thread.spawn(a, .{}, spam, .{i});
+    for (&ts, 0..) |*t, i| t.* = thread.spawn(a, .{}, spam, .{i}) catch |cause| return cause;
     for (&ts) |*t| t.join();
     var lines: usize = 0;
     var good = true;

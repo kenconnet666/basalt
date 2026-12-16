@@ -39,7 +39,7 @@ pub const Reader = interface {
     pub fn read_exact(self: *Self, buf: []u8) Error!void {
         var got: usize = 0;
         while (got < buf.len) {
-            const n = try self.read(buf[got..]);
+            const n = self.read(buf[got..]) catch |err| return err;
             if (n == 0) return error.end_of_stream;
             got += n;
         }

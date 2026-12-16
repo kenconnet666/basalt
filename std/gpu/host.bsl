@@ -68,18 +68,18 @@ pub const Device = struct {
         const app = vk.ApplicationInfo{ .application_name = "basalt", .engine_name = "basalt" };
         const r = f.create_instance(&.{ .application_info = &app }, null, &d.instance);
         if (r == vk.error_incompatible_driver or r == vk.error_initialization_failed) return error.no_gpu; // 有加载器、没有驱动
-        try check(r);
-        try d.pick();
+        check(r) catch |err| return err;
+        d.pick() catch |err| return err;
         f.get_physical_device_memory_properties(d.physical, &d.memory);
         const priority: f32 = 1;
         const queue_info = vk.DeviceQueueCreateInfo{ .queue_family_index = d.family, .queue_priorities = (&priority) as [*]const f32 };
-        try check(f.create_device(d.physical, &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo }, null, &d.device));
+        check(f.create_device(d.physical, &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo }, null, &d.device)) catch |err| return err;
         f.get_device_queue(d.device, d.family, 0, &d.queue);
-        try check(f.create_command_pool(d.device, &.{ .queue_family_index = d.family }, null, &d.commands));
-        try check(f.allocate_command_buffers(d.device, &.{ .command_pool = d.commands }, &d.cmd));
-        try check(f.create_fence(d.device, &.{}, null, &d.fence));
+        check(f.create_command_pool(d.device, &.{ .queue_family_index = d.family }, null, &d.commands)) catch |err| return err;
+        check(f.allocate_command_buffers(d.device, &.{ .command_pool = d.commands }, &d.cmd)) catch |err| return err;
+        check(f.create_fence(d.device, &.{}, null, &d.fence)) catch |err| return err;
         const sizes = vk.DescriptorPoolSize{ .descriptor_count = max_bindings };
-        try check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors));
+        check(f.create_descriptor_pool(d.device, &.{ .max_sets = 1, .pool_sizes = (&sizes) as [*]const vk.DescriptorPoolSize }, null, &d.descriptors)) catch |err| return err;
         return d;
     }
 
@@ -123,15 +123,15 @@ pub const Device = struct {
         const size: u64 = #max(n * #size_of(T), 4) as u64;
         var b = DeviceBuffer(T){ .dev = self, .handle = 0, .memory = 0, .items = &.{} };
         errdefer b.deinit();
-        try check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle));
+        check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle)) catch |err| return err;
         var req = vk.MemoryRequirements{};
         f.get_buffer_memory_requirements(self.device, b.handle, &req);
         const want = vk.memory_host_visible | vk.memory_host_coherent;
         const kind = self.memory_type(req.memory_type_bits, want) orelse return error.out_of_memory;
-        try check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory));
-        try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
+        check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory)) catch |err| return err;
+        check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0)) catch |err| return err;
         var mapped: ?*anyopaque = null;
-        try check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped));
+        check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped)) catch |err| return err;
         b.items = (mapped.? as [*]T)[0..n];
         return b;
     }
@@ -152,7 +152,7 @@ pub const Device = struct {
         mem.copy((words.ptr as [*]u8)[0..spv.len], spv);
         var k = Kernel{ .dev = self, .module = 0, .entry = c.dupe_z(self.a, entry) catch return error.out_of_memory };
         errdefer k.deinit();
-        try check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module));
+        check(self.f.create_shader_module(self.device, &.{ .code_size = spv.len, .code = words.ptr }, null, &k.module)) catch |err| return err;
         return k;
     }
 };
@@ -210,7 +210,7 @@ pub const Kernel = struct {
         const d = self.dev.device;
         var bindings: [max_bindings]vk.DescriptorSetLayoutBinding = undefined;
         for (0..n) |i| bindings[i] = .{ .binding = i as u32 };
-        try check(f.create_descriptor_set_layout(d, &.{ .binding_count = n, .bindings = &bindings }, null, &self.set_layout));
+        check(f.create_descriptor_set_layout(d, &.{ .binding_count = n, .bindings = &bindings }, null, &self.set_layout)) catch |err| return err;
         const push = vk.PushConstantRange{ .stage_flags = vk.stage_compute, .offset = 0, .size = max_push };
         const layout_info = vk.PipelineLayoutCreateInfo{
             .set_layout_count = 1,
@@ -218,9 +218,9 @@ pub const Kernel = struct {
             .push_constant_range_count = 1,
             .push_constant_ranges = (&push) as [*]const vk.PushConstantRange,
         };
-        try check(f.create_pipeline_layout(d, &layout_info, null, &self.layout));
+        check(f.create_pipeline_layout(d, &layout_info, null, &self.layout)) catch |err| return err;
         const info = vk.ComputePipelineCreateInfo{ .stage = .{ .module = self.module, .name = self.entry.ptr }, .layout = self.layout };
-        try check(f.create_compute_pipelines(d, 0, 1, &info, null, &self.pipeline));
+        check(f.create_compute_pipelines(d, 0, 1, &info, null, &self.pipeline)) catch |err| return err;
         self.bindings = n;
     }
 
@@ -253,13 +253,13 @@ pub const Kernel = struct {
 
     fn submit(self: *Kernel, buffers: []const u64, push: []const u8, groups: [3]u32) Error!void {
         const n = buffers.len as u32;
-        if (self.pipeline == 0 or self.bindings != n) try self.build(n);
+        if (self.pipeline == 0 or self.bindings != n) (self.build(n) catch |err| return err);
         const dev = self.dev;
         const f = &dev.f;
         const d = dev.device;
-        try check(f.reset_descriptor_pool(d, dev.descriptors, 0));
+        check(f.reset_descriptor_pool(d, dev.descriptors, 0)) catch |err| return err;
         var set: u64 = 0;
-        try check(f.allocate_descriptor_sets(d, &.{ .descriptor_pool = dev.descriptors, .set_layouts = (&self.set_layout) as [*]const u64 }, &set));
+        check(f.allocate_descriptor_sets(d, &.{ .descriptor_pool = dev.descriptors, .set_layouts = (&self.set_layout) as [*]const u64 }, &set)) catch |err| return err;
         var infos: [max_bindings]vk.DescriptorBufferInfo = undefined;
         var writes: [max_bindings]vk.WriteDescriptorSet = undefined;
         for (buffers, 0..) |b, i| {
@@ -267,16 +267,16 @@ pub const Kernel = struct {
             writes[i] = .{ .dst_set = set, .dst_binding = i as u32, .buffer_info = &infos[i] };
         }
         f.update_descriptor_sets(d, n, &writes, 0, null);
-        try check(f.reset_command_buffer(dev.cmd, 0));
-        try check(f.begin_command_buffer(dev.cmd, &.{}));
+        check(f.reset_command_buffer(dev.cmd, 0)) catch |err| return err;
+        check(f.begin_command_buffer(dev.cmd, &.{})) catch |err| return err;
         f.cmd_bind_pipeline(dev.cmd, vk.pipeline_bind_point_compute, self.pipeline);
         f.cmd_bind_descriptor_sets(dev.cmd, vk.pipeline_bind_point_compute, self.layout, 0, 1, &set, 0, null);
         if (push.len != 0) f.cmd_push_constants(dev.cmd, self.layout, vk.stage_compute, 0, push.len as u32, push.ptr as *const anyopaque);
         f.cmd_dispatch(dev.cmd, groups[0], groups[1], groups[2]);
-        try check(f.end_command_buffer(dev.cmd));
-        try check(f.reset_fences(d, 1, &dev.fence));
-        try check(f.queue_submit(dev.queue, 1, &.{ .command_buffers = (&dev.cmd) as [*]const vk.Handle }, dev.fence));
-        try check(f.wait_for_fences(d, 1, &dev.fence, 1, 0xFFFF_FFFF_FFFF_FFFF));
+        check(f.end_command_buffer(dev.cmd)) catch |err| return err;
+        check(f.reset_fences(d, 1, &dev.fence)) catch |err| return err;
+        check(f.queue_submit(dev.queue, 1, &.{ .command_buffers = (&dev.cmd) as [*]const vk.Handle }, dev.fence)) catch |err| return err;
+        check(f.wait_for_fences(d, 1, &dev.fence, 1, 0xFFFF_FFFF_FFFF_FFFF)) catch |err| return err;
     }
 };
 

@@ -55,9 +55,9 @@ pub const ArrayHashMap(K: type, V: type) = struct {
             self.entries.items[i].value = v;
             return;
         }
-        try self.entries.push(a, .{ .key = k, .value = v });
+        self.entries.push(a, .{ .key = k, .value = v }) catch |err| return err;
         errdefer _ = self.entries.pop();
-        try self.index.put(a, k, self.entries.items.len - 1);
+        self.index.put(a, k, self.entries.items.len - 1) catch |err| return err;
     }
 
     // 拿掉，后面的往前挪（保序，O(n)）；返回它的值，没有是 null

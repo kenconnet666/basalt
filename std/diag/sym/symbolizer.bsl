@@ -134,11 +134,11 @@ test "符号化：自己的一个函数的地址查出函数名、源文件和�
     defer frames.deinit(a);
     const fp: *fn () u64 = marker;
     // 给的是返回地址：函数开头 + 1 落在这个函数里
-    try #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames));
-    try #expect(frames.items.len >= 1);
-    try #expect(frames.items[0].func.contains("marker"));
-    try #expect(frames.items[0].file.ends_with("symbolizer.bsl"));
-    try #expect(frames.items[0].line != 0);
+    #expect(sym.lookup(a, #int_from_ptr(fp) + 1, &frames)) catch |err| return err;
+    #expect(frames.items.len >= 1) catch |err| return err;
+    #expect(frames.items[0].func.contains("marker")) catch |err| return err;
+    #expect(frames.items[0].file.ends_with("symbolizer.bsl")) catch |err| return err;
+    #expect(frames.items[0].line != 0) catch |err| return err;
 }
 
 test "符号化：整个映像里取样的地址都能查（坏地址不 panic）" {
@@ -160,7 +160,7 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
         frames.clear();
         if (sym.lookup(a, (base + i) as usize, &frames)) found += 1;
     }
-    try #expect(found > 10);
+    #expect(found > 10) catch |err| return err;
     // 映像外面的、边界上的地址
     for ([_]u64{ 0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
         frames.clear();
@@ -174,26 +174,26 @@ test "PDB 反向：函数名和源文件行号找回地址（Windows，调试器
     defer arena.deinit();
     const a = arena.allocator();
     const exe = os_read_exe(a).?;
-    var image = try pe.parse(a, exe);
+    var image = pe.parse(a, exe) catch |err| return err;
     defer image.deinit(a);
     const bytes = os_read_file(a, image.pdb_path).?;
-    var db = try Pdb.open(a, bytes);
+    var db = Pdb.open(a, bytes) catch |err| return err;
     defer db.deinit();
     const fp: *fn () u64 = marker;
     const want = #int_from_ptr(fp) - os_main_base().?;
     // 函数名（带或不带包前缀）→ 地址
-    const spot = (try db.find_function("symbolizer.marker")).?;
-    try #expect(image.rva_of(spot.isect, spot.off).? == #trunc(u32, want));
-    const spot2 = (try db.find_function("marker")).?;
-    try #expect(spot2.off == spot.off);
-    try #expect((try db.find_function("no_such_function_here")) == null);
+    const spot = (db.find_function("symbolizer.marker") catch |err| return err).?;
+    #expect(image.rva_of(spot.isect, spot.off).? == #trunc(u32, want)) catch |err| return err;
+    const spot2 = (db.find_function("marker") catch |err| return err).?;
+    #expect(spot2.off == spot.off) catch |err| return err;
+    #expect((db.find_function("no_such_function_here") catch |err| return err) == null) catch |err| return err;
     // 地址 → 行 → 地址：同一行的最低地址不比原来的高，查回来还是这一行
-    const f = (try db.lookup(a, spot.isect, spot.off + 1)).?;
-    try #expect(f.line != 0);
-    const back = (try db.find_line("sym/symbolizer.bsl", f.line)).?;
-    try #expect(back.isect == spot.isect and back.off <= spot.off + 1);
-    const g = (try db.lookup(a, back.isect, back.off)).?;
-    try #expect(g.line == f.line);
+    const f = (db.lookup(a, spot.isect, spot.off + 1) catch |err| return err).?;
+    #expect(f.line != 0) catch |err| return err;
+    const back = (db.find_line("sym/symbolizer.bsl", f.line) catch |err| return err).?;
+    #expect(back.isect == spot.isect and back.off <= spot.off + 1) catch |err| return err;
+    const g = (db.lookup(a, back.isect, back.off) catch |err| return err).?;
+    #expect(g.line == f.line) catch |err| return err;
 }
 
 test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器下断点用）" {
@@ -202,24 +202,24 @@ test "DWARF 反向：函数名和源文件行号找回地址（Linux，调试器
     defer arena.deinit();
     const a = arena.allocator();
     const exe = os_read_exe(a).?;
-    const img = try elf.parse(exe);
-    var dw = try Dwarf.open(a, try img.dwarf_sections());
+    const img = elf.parse(exe) catch |err| return err;
+    var dw = Dwarf.open(a, img.dwarf_sections() catch |err| return err) catch |err| return err;
     defer dw.deinit();
     const fp: *fn () u64 = marker;
     const bias = os_main_base().?;
     const want = #int_from_ptr(fp) - bias;
-    const at = (try dw.find_function("symbolizer.marker")).?;
-    try #expect(at == want);
-    try #expect((try dw.find_function("marker")).? == want);
-    try #expect((try dw.find_function("no_such_function_here")) == null);
+    const at = (dw.find_function("symbolizer.marker") catch |err| return err).?;
+    #expect(at == want) catch |err| return err;
+    #expect((dw.find_function("marker") catch |err| return err).? == want) catch |err| return err;
+    #expect((dw.find_function("no_such_function_here") catch |err| return err) == null) catch |err| return err;
     // 地址 → 行 → 地址
     var frames: List(Frame) = .{};
     defer frames.deinit(a);
-    try #expect(try dw.lookup(a, at + 1, &frames));
+    #expect(dw.lookup(a, at + 1, &frames) catch |err| return err) catch |err| return err;
     const line = frames.items[0].line;
-    const back = (try dw.find_line(a, "sym/symbolizer.bsl", line)).?;
-    try #expect(back <= at + 1);
+    const back = (dw.find_line(a, "sym/symbolizer.bsl", line) catch |err| return err).?;
+    #expect(back <= at + 1) catch |err| return err;
     frames.clear();
-    try #expect(try dw.lookup(a, back, &frames));
-    try #expect(frames.items[0].line == line);
+    #expect(dw.lookup(a, back, &frames) catch |err| return err) catch |err| return err;
+    #expect(frames.items[0].line == line) catch |err| return err;
 }

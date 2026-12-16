@@ -12,7 +12,7 @@
 | 声明与模块 | `const var fn import pub export extern inline threadlocal volatile` |
 | 类型与值 | `struct union enum interface distinct opaque Self error true false null undefined` |
 | 控制流 | `if else switch for while break continue return unreachable` |
-| 条件、转换、失败处理和清理 | `and or as try catch orelse defer errdefer` |
+| 条件、转换、失败处理和清理 | `and or as catch orelse defer errdefer` |
 | 编译期与异步 | `comptime async await yield` |
 
 还有按语法位置识别的词，如 `in`、`where`、`from`、`select`、`operator`、`test`、`bench`、`fuzz`。`not` 只在 `not in` 组合中有特殊含义，不占用全局名称。
@@ -32,7 +32,7 @@
 | 幂 | `**`（也可为其他类型定义） | — |
 | 组合 | — | `∘` |
 
-- **前后缀**。`- -% ! ~ &`、`try await comptime`；`as T` 转换；`x.*` 解引用，`x.?` 取可选载荷，`x.!` 在错误时停，`x?.field` 做可选链。`?T` 和 `E!T` 属于类型语法。`||` 用于空参数捕获，布尔短路写 `and` / `or`。
+- **前后缀**。`- -% ! ~ &`、`await comptime`；`as T` 转换；`x.*` 解引用，`x.?` 取可选载荷，`x.!` 在错误时停，`x?.field` 做可选链。`?T` 和 `E!T` 属于类型语法。`||` 用于空参数捕获，布尔短路写 `and` / `or`。
 - **下标与区间**。`a[i]`、`g[x,y]`、`a[lo..hi]`、`a[^1]`、`a[lo..^2]`。`..` 不含上界，`..=` 含上界，用于循环和成员判断；切片不收闭区间。`p ± n` 只允许多元素指针按元素偏移。
 - **赋值语句**。`=`、`+= -= *= /= %=`、`+%= -%= *%=`、`+|= -|= *|=`、`&= |= ^= <<= >>= <<|=`。没有自增、自减或幂赋值。`++` 只拼编译期已知的字符串或数组。
 - **修饰语义**。算术后的 `%` 指回绕，`|` 指饱和；检查失败返回可选值的写法已有 `#checked_add`、`#checked_sub`、`#checked_mul`。`x &~ y` 今天就能解析成 `x & (~y)`，不需要专门的记号。
@@ -53,12 +53,12 @@
 ```zig
 const item = read_item() orelse return null;
 const count = read_count() orelse 0;
-const file = try open_file();
+const file = open_file() catch |err| return err;
 defer file.close();
 ```
 
 - `orelse return null` 写出退出点和返回值。需要退出无返回值的函数就写 `orelse return;`。需要后备值就写 `orelse value`，右侧只在空值时执行。
-- `try` 只传播错误。函数返回 `E!?T` 时，`try` 之后仍是 `?T`。需要两步控制流时可以分成两句，分别写 `const maybe = try lookup();` 和 `const item = maybe orelse return null;`。空值返回会执行 `defer`，不会触发只在错误时运行的 `errdefer`。
+- 旧错误联合 `E!?T` 可分两步处理，先写 `const maybe = lookup() catch |err| return err;`，再写 `const item = maybe orelse return null;`。新接口用 `T | !E | null` 和普通分支。
 - `if (node == null) node = find();` 保留条件、调用和写入位置。复杂的可写位置需要只求值一次时，先显式绑定地址。维持现有 `.?` 和 `.!` 的失败行为，不把它们改为提前返回。
 
 ### 条件和分类
@@ -102,10 +102,10 @@ if ("name" in text) use(text);
 
 ### 与 Zig 0.17.1 的对照
 
-对照本机 Zig 0.17.1 的 `doc/langref.html.in` 和[官方语言参考](https://ziglang.org/documentation/master/#Errors)。两门语言都可用 `E!?T` 表达三种结果。成功且有值、成功但为空都不会触发 `errdefer`。出现错误时，`try` 传播它，`catch` 允许就地处理。两门语言都拒绝对单独的 `?T` 使用 `try`，也拒绝 `_ = fallible();` 直接丢弃错误联合。只丢成功值写 `_ = try fallible();`。
+参考 [Zig 错误处理](https://ziglang.org/documentation/master/#Errors)。Zig 的 `try` 会在错误时退出当前函数。Basalt 只通过源码中的 `return` 交还错误。旧接口的 `catch` 可以就地处理或显式退出。
 
 ```zig
-const maybe = try find_user(id);
+const maybe = find_user(id) catch |err| return err;
 const user = maybe orelse return error.user_not_found;
 ```
 

@@ -52,7 +52,7 @@ pub const SelectionSet = struct {
 
     pub fn one(a: mem.Allocator, s: Selection) mem.Error!SelectionSet {
         var set = SelectionSet{};
-        try set.list.push(a, s);
+        set.list.push(a, s) catch |err| return err;
         return set;
     }
 
@@ -61,13 +61,13 @@ pub const SelectionSet = struct {
         if (sels.len == 0) return init(a);
         var set = SelectionSet{ .primary = sels.len - 1 };
         errdefer set.deinit(a);
-        try set.list.append_slice(a, sels);
-        try set.normalize(a);
+        set.list.append_slice(a, sels) catch |err| return err;
+        set.normalize(a) catch |err| return err;
         return set;
     }
 
     pub fn clone(self: *const SelectionSet, a: mem.Allocator) mem.Error!SelectionSet {
-        return .{ .list = try self.list.clone(a), .primary = self.primary };
+        return .{ .list = self.list.clone(a) catch |err| return err, .primary = self.primary };
     }
 
     pub fn deinit(self: *SelectionSet, a: mem.Allocator) void {
@@ -101,9 +101,9 @@ pub const SelectionSet = struct {
 
     // 加一个选区并设为主选区（和已有的重叠就合并）
     pub fn add(self: *SelectionSet, a: mem.Allocator, s: Selection) mem.Error!void {
-        try self.list.push(a, s);
+        self.list.push(a, s) catch |err| return err;
         self.primary = self.list.items.len - 1;
-        try self.normalize(a);
+        self.normalize(a) catch |err| return err;
     }
 
     // 换成一个选区
@@ -116,7 +116,7 @@ pub const SelectionSet = struct {
     // 改第 i 个（改完重新排序合并）
     pub fn replace(self: *SelectionSet, a: mem.Allocator, i: usize, s: Selection) mem.Error!void {
         self.list.items[i] = s;
-        try self.normalize(a);
+        self.normalize(a) catch |err| return err;
     }
 
     // 经补丁变换：两端都按 bias 映射（right：在光标处打的字跑到光标前面，被替换的选区缩成替换文字之后的光标）
@@ -126,7 +126,7 @@ pub const SelectionSet = struct {
             s.anchor = patch.map(s.anchor, bias);
             s.head = patch.map(s.head, bias);
         }
-        try self.normalize(a);
+        self.normalize(a) catch |err| return err;
     }
 
     // 夹到 [0, size]
@@ -135,14 +135,14 @@ pub const SelectionSet = struct {
             s.anchor = #min(s.anchor, size);
             s.head = #min(s.head, size);
         }
-        try self.normalize(a);
+        self.normalize(a) catch |err| return err;
     }
 
     // 按起点排好（稳定），重叠或相接的就地合并：方向跟着主选区（主选区不在里面就跟着前一个），主选区跟着合进去的那个走
     fn normalize(self: *SelectionSet, a: mem.Allocator) mem.Error!void {
         self.primary = #min(self.primary, self.list.items.len - 1);
         const p = self.list.items[self.primary];
-        try sort.sort_by(a, self.list.items, by_range);
+        sort.sort_by(a, self.list.items, by_range) catch |err| return err;
         const xs = self.list.items;
         var n: usize = 0;
         for (xs) |s| {

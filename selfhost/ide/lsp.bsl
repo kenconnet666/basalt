@@ -459,20 +459,20 @@ pub const Server = struct {
 
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
     fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) anyerror!void {
-        const path = try lsp.uri_to_path(a, uri);
-        const doc = (try srv.docs.get(a, uri)) orelse return;
+        const path = lsp.uri_to_path(a, uri) catch |cause| return cause;
+        const doc = (srv.docs.get(a, uri) catch |cause| return cause) orelse return;
         const an = an: {
             var g = self.session_lock.lock(self.fs);
             defer g.deinit();
-            try self.session.set_file(path, doc.text.bytes);
-            break :an try self.session.analyze(path);
+            self.session.set_file(path, doc.text.bytes) catch |cause| return cause;
+            break :an (self.session.analyze(path) catch |cause| return cause);
         };
         const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch |err| {
             an.destroy();
             return err;
         };
-        try self.install(path, an, doc.version);
-        try self.diags.analyzed(srv, a, diags);
+        self.install(path, an, doc.version) catch |cause| return cause;
+        self.diags.analyzed(srv, a, diags) catch |cause| return cause;
     }
 
     // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
@@ -486,11 +486,11 @@ pub const Server = struct {
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
     fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) mem.Error!void {
         errdefer an.destroy();
-        const e = try mem.create(self.a, Entry);
+        const e = mem.create(self.a, Entry) catch |cause| return cause;
         errdefer mem.destroy(self.a, e);
-        e.* = .{ .path = try mem.dupe(self.a, u8, path), .an, .version };
+        e.* = .{ .path = mem.dupe(self.a, u8, path) catch |cause| return cause, .an, .version };
         errdefer mem.free(self.a, e.path);
-        try self.replace(path, e);
+        self.replace(path, e) catch |cause| return cause;
     }
 
     // 随便哪个开着的文档的分析（按名字找符号用；引用加一，用完 release）
@@ -560,7 +560,7 @@ pub const Server = struct {
         var g = self.table_lock.lock(self.fs);
         defer g.deinit();
         const old = self.analyses.remove(path);
-        if (e) |n| try self.analyses.put(self.a, n.path, n);
+        if (e) |n| (self.analyses.put(self.a, n.path, n) catch |cause| return cause);
         if (old) |o| {
             if (#atomic_rmw(&o.refs, .sub, 1, .acq_rel) == 1) self.free_entry(o);
         }
@@ -660,7 +660,7 @@ const Diagnostics = struct {
         var g = self.lock.lock(self.fs);
         defer g.deinit();
         for (files) |f| {
-            if (f.path.len != 0) try self.set(srv, tmp, f.path, .found, try json_text(tmp, f.items.items));
+            if (f.path.len != 0) (self.set(srv, tmp, f.path, .found, json_text(tmp, f.items.items) catch |cause| return cause) catch |cause| return cause);
         }
     }
 
@@ -675,24 +675,24 @@ const Diagnostics = struct {
                 for (files) |x| {
                     if (x.path == f) still = true;
                 }
-                if (!still) try self.set(srv, tmp, f, .remarks, "[]");
+                if (!still) (self.set(srv, tmp, f, .remarks, "[]") catch |cause| return cause);
             }
         }
-        const t = try mem.create(self.a, Touched);
+        const t = mem.create(self.a, Touched) catch |cause| return cause;
         t.* = .{ .doc = mem.dupe(self.a, u8, doc) catch |e| {
             mem.destroy(self.a, t);
             return e;
         } };
         errdefer self.free_touched(t);
         for (files) |m| {
-            try self.set(srv, tmp, m.path, .remarks, try json_text(tmp, m.items.items));
-            const copy = try mem.dupe(self.a, u8, m.path);
+            self.set(srv, tmp, m.path, .remarks, json_text(tmp, m.items.items) catch |cause| return cause) catch |cause| return cause;
+            const copy = mem.dupe(self.a, u8, m.path) catch |cause| return cause;
             t.files.push(self.a, copy) catch |e| {
                 mem.free(self.a, copy);
                 return e;
             };
         }
-        try self.remark_files.put(self.a, t.doc, t);
+        self.remark_files.put(self.a, t.doc, t) catch |cause| return cause;
     }
 
     // 关了文档：它收的备注清掉（涉及的别的文件重发），它自己的两样一起清、发一次空的
@@ -716,7 +716,7 @@ const Diagnostics = struct {
         const empty = items.len <= 2; // "[]"
         const f = self.files.get(path) orelse f: {
             if (empty) return; // 没东西、以前也没发过
-            const n = try mem.create(self.a, File);
+            const n = mem.create(self.a, File) catch |cause| return cause;
             n.* = .{ .path = mem.dupe(self.a, u8, path) catch |e| {
                 mem.destroy(self.a, n);
                 return e;
@@ -730,15 +730,15 @@ const Diagnostics = struct {
         const slot = if (kind == .found) &f.found else &f.remarks;
         if (slot.*) |old| mem.free(self.a, old);
         slot.* = null;
-        if (!empty) slot.* = try mem.dupe(self.a, u8, items);
-        const uri = try lsp.path_to_uri(tmp, path);
+        if (!empty) slot.* = mem.dupe(self.a, u8, items) catch |cause| return cause;
+        const uri = lsp.path_to_uri(tmp, path) catch |cause| return cause;
         if (f.found == null and f.remarks == null) {
             _ = self.files.remove(path);
             self.free_file(f);
-            try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } });
+            srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } }) catch |cause| return cause;
             return;
         }
-        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = try merge(tmp, f.found, f.remarks) } });
+        srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = merge(tmp, f.found, f.remarks) catch |cause| return cause } }) catch |cause| return cause;
     }
 
     fn free_file(self: *Diagnostics, f: *File) void {
@@ -800,44 +800,44 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     defer arena.deinit();
     const al = arena.allocator();
     // 分析要入口在磁盘上（内容用编辑器给的那份）：临时目录里放一个旧的 main.bsl
-    var tmp = try io.TempDir.create(a, "basalt-lsp-test");
+    var tmp = io.TempDir.create(a, "basalt-lsp-test") catch |cause| return cause;
     defer tmp.deinit();
     const dir = tmp.path;
-    const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
-    try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
-    const uri = try lsp.path_to_uri(al, path);
+    const path = fmt.alloc_print(al, $"{dir}/main.bsl") catch |cause| return cause;
+    io.write_file(io.blocking(), path, "pub fn main() void {}\n") catch |cause| return cause;
+    const uri = lsp.path_to_uri(al, path) catch |cause| return cause;
     const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\nconst Pair = struct {\\n    x: u32,\\n};\\n\\nfn mk(p: Pair) Pair {\\n    return p;\\n}\\n\\nfn each(T: type, k: u32, v: T) void {\\n    for (v) |x| _ = add(k, 1);\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{text}\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":9,\"character\":0}}}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/signatureHelp\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":4,\"character\":15}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/prepareRename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{text}\"}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":3,\"character\":15}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/documentSymbol\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"options\":{{\"tabSize\":4,\"insertSpaces\":true}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":0,\"character\":0}},\"end\":{{\"line\":9,\"character\":0}}}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/signatureHelp\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":4,\"character\":15}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/prepareRename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"reply\"}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/rename\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":7}},\"newName\":\"has space\"}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/codeAction\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":3,\"character\":14}},\"end\":{{\"line\":3,\"character\":27}}}},\"context\":{{\"diagnostics\":[]}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"textDocument/hover\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":14,\"character\":4}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":15,\"method\":\"textDocument/inlayHint\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}},\"range\":{{\"start\":{{\"line\":17,\"character\":0}},\"end\":{{\"line\":20,\"character\":0}}}}}}}}") catch |cause| return cause,
         "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
     var input: List(u8) = .{};
     defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
+    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |cause| return cause);
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
     defer srv.deinit();
-    try #expect(try server.serve(&srv) == 0);
+    #expect((server.serve(&srv) catch |cause| return cause) == 0) catch |cause| return cause;
 
     var diag_seen = false;
     var results: [16]?[]const u8 = undefined;
@@ -847,8 +847,8 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     defer r.deinit(a);
-    while (try r.next(a, .content_length)) |body| {
-        const s = try json.parse(Seen, al, body, .{});
+    while (r.next(a, .content_length) catch |cause| return cause) |body| {
+        const s = json.parse(Seen, al, body, .{}) catch |cause| return cause;
         if (s.method) |m| {
             if (m == "textDocument/publishDiagnostics" and s.params.?.text.contains("nope")) diag_seen = true;
         } else if (s.id) |id| {
@@ -856,23 +856,23 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
             if (s.error_) |e| failures[id as usize] = e.text;
         }
     }
-    try #expect(diag_seen);
-    try #expect(results[1].?.contains("semanticTokensProvider") and results[1].?.contains("tokenTypes") and results[1].?.contains("prepareProvider"));
-    try #expect(results[6].?.contains("\"data\":[")); // 着色
-    try #expect(results[7].?.contains("[")); // 类型提示（x 的类型推不出来：可以是空的）
-    try #expect(results[8].?.contains("p: u32") and results[8].?.contains("\"activeParameter\":1")); // add(x, 2) 的第二个参数
-    try #expect(results[9].?.contains("\"placeholder\":\"answer\""));
-    try #expect(results[10].?.contains("\"changes\"") and results[10].?.contains("reply"));
-    try #expect(failures[11] != null and failures[11].?.contains("-32803")); // 名字不合法：RequestFailed
-    try #expect(results[12].?.contains("["));
-    try #expect(results[2].?.contains("u32")); // 悬停在 answer 上
-    try #expect(results[2].?.contains("[basalt.declaration]: file:") and results[2].?.contains("#L1,7")); // 它的声明：插件的“去源码”
-    try #expect(results[14].?.contains("fn mk(p: Pair) Pair") and results[14].?.contains("[Pair]: file:") and results[14].?.contains("#L11,7")); // 签名里的类型名：插件做成链接
-    try #expect(results[14].?.contains("[p]: file:") and results[14].?.contains("parameter declaration")); // 参数也记着种类：插件照编辑器的语义着色上色
-    try #expect(results[15].?.contains("\"p:\"") and results[15].?.contains("\"q:\"")); // 没人实例化的泛型里，序列是占位类型的 for 体照样标参数名（体要试查）
-    try #expect(results[3].?.contains("\"line\":0")); // 跳到第 0 行的声明
-    try #expect(results[4].?.contains("answer") and results[4].?.contains("main"));
-    try #expect(results[5].?.contains("pub fn main()")); // 格式化：两个空格并成一个
+    #expect(diag_seen) catch |cause| return cause;
+    #expect(results[1].?.contains("semanticTokensProvider") and results[1].?.contains("tokenTypes") and results[1].?.contains("prepareProvider")) catch |cause| return cause;
+    #expect(results[6].?.contains("\"data\":[")) catch |cause| return cause; // 着色
+    #expect(results[7].?.contains("[")) catch |cause| return cause; // 类型提示（x 的类型推不出来：可以是空的）
+    #expect(results[8].?.contains("p: u32") and results[8].?.contains("\"activeParameter\":1")) catch |cause| return cause; // add(x, 2) 的第二个参数
+    #expect(results[9].?.contains("\"placeholder\":\"answer\"")) catch |cause| return cause;
+    #expect(results[10].?.contains("\"changes\"") and results[10].?.contains("reply")) catch |cause| return cause;
+    #expect(failures[11] != null and failures[11].?.contains("-32803")) catch |cause| return cause; // 名字不合法：RequestFailed
+    #expect(results[12].?.contains("[")) catch |cause| return cause;
+    #expect(results[2].?.contains("u32")) catch |cause| return cause; // 悬停在 answer 上
+    #expect(results[2].?.contains("[basalt.declaration]: file:") and results[2].?.contains("#L1,7")) catch |cause| return cause; // 它的声明：插件的“去源码”
+    #expect(results[14].?.contains("fn mk(p: Pair) Pair") and results[14].?.contains("[Pair]: file:") and results[14].?.contains("#L11,7")) catch |cause| return cause; // 签名里的类型名：插件做成链接
+    #expect(results[14].?.contains("[p]: file:") and results[14].?.contains("parameter declaration")) catch |cause| return cause; // 参数也记着种类：插件照编辑器的语义着色上色
+    #expect(results[15].?.contains("\"p:\"") and results[15].?.contains("\"q:\"")) catch |cause| return cause; // 没人实例化的泛型里，序列是占位类型的 for 体照样标参数名（体要试查）
+    #expect(results[3].?.contains("\"line\":0")) catch |cause| return cause; // 跳到第 0 行的声明
+    #expect(results[4].?.contains("answer") and results[4].?.contains("main")) catch |cause| return cause;
+    #expect(results[5].?.contains("pub fn main()")) catch |cause| return cause; // 格式化：两个空格并成一个
 }
 
 test "selfhost 的语言服务器：改动记下、等安静了在后台查，查到改好的就发空的诊断" {
@@ -885,35 +885,35 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var tmp = try io.TempDir.create(a, "basalt-lsp-test2");
+    var tmp = io.TempDir.create(a, "basalt-lsp-test2") catch |cause| return cause;
     defer tmp.deinit();
     const dir = tmp.path;
-    const path = try fmt.alloc_print(al, $"{dir}/main.bsl");
-    try io.write_file(io.blocking(), path, "pub fn main() void {}\n");
-    const uri = try lsp.path_to_uri(al, path);
+    const path = fmt.alloc_print(al, $"{dir}/main.bsl") catch |cause| return cause;
+    io.write_file(io.blocking(), path, "pub fn main() void {}\n") catch |cause| return cause;
+    const uri = lsp.path_to_uri(al, path) catch |cause| return cause;
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn main() void {{ _ = nope; }}\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"pub fn main() void {{}}\"}}]}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn main() void {{ _ = nope; }}\"}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"version\":2}},\"contentChanges\":[{{\"text\":\"pub fn main() void {{}}\"}}]}}}}") catch |cause| return cause,
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
     var in1: List(u8) = .{};
     defer in1.deinit(a);
     var w1 = io.ListWriter{ .list = &in1, .a };
-    for (msgs[0..4]) |m| try framing.write(w1.writer(), .content_length, m);
+    for (msgs[0..4]) |m| (framing.write(w1.writer(), .content_length, m) catch |cause| return cause);
     var in2: List(u8) = .{};
     defer in2.deinit(a);
     var w2 = io.ListWriter{ .list = &in2, .a };
-    for (msgs[4..]) |m| try framing.write(w2.writer(), .content_length, m);
+    for (msgs[4..]) |m| (framing.write(w2.writer(), .content_length, m) catch |cause| return cause);
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server }; // 改动后台查完再 shutdown
     var out: List(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     defer srv.deinit();
-    try #expect(try server.serve(&srv) == 0);
+    #expect((server.serve(&srv) catch |cause| return cause) == 0) catch |cause| return cause;
 
     var first_has_error = false;
     var last_for_file: []const u8 = "";
@@ -921,8 +921,8 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     defer r.deinit(a);
-    while (try r.next(a, .content_length)) |body| {
-        const s = try json.parse(Seen, al, body, .{});
+    while (r.next(a, .content_length) catch |cause| return cause) |body| {
+        const s = json.parse(Seen, al, body, .{}) catch |cause| return cause;
         if (s.method) |m| {
             if (m != "textDocument/publishDiagnostics" or !s.params.?.text.contains("main.bsl")) continue;
             if (seen == 0) first_has_error = s.params.?.text.contains("nope");
@@ -930,8 +930,8 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
             seen += 1;
         }
     }
-    try #expect(first_has_error);
-    try #expect(seen >= 2 and last_for_file.contains("\"diagnostics\":[]"));
+    #expect(first_has_error) catch |cause| return cause;
+    #expect(seen >= 2 and last_for_file.contains("\"diagnostics\":[]")) catch |cause| return cause;
 }
 
 test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发" {
@@ -944,33 +944,33 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var tmp = try io.TempDir.create(a, "basalt-lsp-test3");
+    var tmp = io.TempDir.create(a, "basalt-lsp-test3") catch |cause| return cause;
     defer tmp.deinit();
     const dir = tmp.path;
-    const main_path = try fmt.alloc_print(al, $"{dir}/main.bsl");
-    const dep_path = try fmt.alloc_print(al, $"{dir}/dep.bsl");
-    try io.write_file(io.blocking(), main_path, "import .dep;\n\npub fn main() void {\n    _ = dep.f();\n}\n");
-    try io.write_file(io.blocking(), dep_path, "pub fn f() u32 {\n    return nope;\n}\n");
-    const main_uri = try lsp.path_to_uri(al, main_path);
-    const dep_uri = try lsp.path_to_uri(al, dep_path);
+    const main_path = fmt.alloc_print(al, $"{dir}/main.bsl") catch |cause| return cause;
+    const dep_path = fmt.alloc_print(al, $"{dir}/dep.bsl") catch |cause| return cause;
+    io.write_file(io.blocking(), main_path, "import .dep;\n\npub fn main() void {\n    _ = dep.f();\n}\n") catch |cause| return cause;
+    io.write_file(io.blocking(), dep_path, "pub fn f() u32 {\n    return nope;\n}\n") catch |cause| return cause;
+    const main_uri = lsp.path_to_uri(al, main_path) catch |cause| return cause;
+    const dep_uri = lsp.path_to_uri(al, dep_path) catch |cause| return cause;
     const first = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"workspace\":{\"didChangeWatchedFiles\":{\"dynamicRegistration\":true}}}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{main_uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"import .dep;\\n\\npub fn main() void {{\\n    _ = dep.f();\\n}}\\n\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{main_uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"import .dep;\\n\\npub fn main() void {{\\n    _ = dep.f();\\n}}\\n\"}}}}}}") catch |cause| return cause,
     };
     const second = [_][]const u8{
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{dep_uri}\",\"type\":2}}]}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"workspace/didChangeWatchedFiles\",\"params\":{{\"changes\":[{{\"uri\":\"{dep_uri}\",\"type\":2}}]}}}}") catch |cause| return cause,
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
     var in1: List(u8) = .{};
     defer in1.deinit(a);
     var w1 = io.ListWriter{ .list = &in1, .a };
-    for (first) |m| try framing.write(w1.writer(), .content_length, m);
+    for (first) |m| (framing.write(w1.writer(), .content_length, m) catch |cause| return cause);
     var in2: List(u8) = .{};
     defer in2.deinit(a);
     var w2 = io.ListWriter{ .list = &in2, .a };
-    for (second) |m| try framing.write(w2.writer(), .content_length, m);
+    for (second) |m| (framing.write(w2.writer(), .content_length, m) catch |cause| return cause);
     // 第一段读完（都处理完了才会再读）时把 dep.bsl 改好，再给第二段
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .path = dep_path, .fixed = "pub fn f() u32 {\n    return 1;\n}\n" };
     var out: List(u8) = .{};
@@ -978,7 +978,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, &src as io.Reader, ow.writer());
     defer srv.deinit();
-    try #expect(try server.serve(&srv) == 0);
+    #expect((server.serve(&srv) catch |cause| return cause) == 0) catch |cause| return cause;
 
     var registered = false;
     var dep_seen: List([]const u8) = .{};
@@ -987,23 +987,23 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     defer r.deinit(a);
-    while (try r.next(a, .content_length)) |body| {
-        const m = try json.parse(Seen, al, body, .{});
+    while (r.next(a, .content_length) catch |cause| return cause) |body| {
+        const m = json.parse(Seen, al, body, .{}) catch |cause| return cause;
         const method = m.method orelse continue;
         if (method == "client/registerCapability") {
             registered = m.params.?.text.contains("workspace/didChangeWatchedFiles") and m.params.?.text.contains("**/*.bsl");
         } else if (method == "textDocument/publishDiagnostics") {
-            if (m.params.?.text.contains("dep.bsl")) try dep_seen.push(al, m.params.?.text) else others += 1;
+            if (m.params.?.text.contains("dep.bsl")) (dep_seen.push(al, m.params.?.text) catch |cause| return cause) else others += 1;
         }
     }
-    try #expect(registered);
-    try #expect(others == 0); // main.bsl 和 std 的文件没诊断、以前也没发过：不发
-    try #expect(dep_seen.items.len == 2 and dep_seen.items[0].contains("nope") and dep_seen.items[1].contains("\"diagnostics\":[]"));
+    #expect(registered) catch |cause| return cause;
+    #expect(others == 0) catch |cause| return cause; // main.bsl 和 std 的文件没诊断、以前也没发过：不发
+    #expect(dep_seen.items.len == 2 and dep_seen.items[0].contains("nope") and dep_seen.items[1].contains("\"diagnostics\":[]")) catch |cause| return cause;
 }
 
 test "selfhost 的语言服务器：打开时收优化备注（向量化了的循环），和分析的诊断分开存、合起来发，关掉时清掉" {
     const a = testing.allocator();
-    const lib = try process.env_var(a, "BASALT_LIB");
+    const lib = process.env_var(a, "BASALT_LIB") catch |cause| return cause;
     if (lib == null) return; // 不是 basalt test 起的（找不到 LLVM 的库）：跳过
     mem.free(a, lib.?);
     var server = Server.init(io.blocking(), a);
@@ -1013,49 +1013,49 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var tmp = try io.TempDir.create(a, "basalt-lsp-test4");
+    var tmp = io.TempDir.create(a, "basalt-lsp-test4") catch |cause| return cause;
     defer tmp.deinit();
     const dir = tmp.path;
-    const path = try fmt.alloc_print(al, $"{dir}/vec.bsl");
+    const path = fmt.alloc_print(al, $"{dir}/vec.bsl") catch |cause| return cause;
     // 第 2 行的 for 会向量化（备注）；测试块里的 Two 不是 snake_case（分析的警告）：两样合在一条里发
-    try io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for (xs) |*x| x.* *= k;\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for (&buf) |*b| b.* = 1;\n    scale(&buf, Two);\n    try #expect(buf[3] == 2);\n}\n");
-    const uri = try lsp.path_to_uri(al, path);
+    io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for (xs) |*x| x.* *= k;\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for (&buf) |*b| b.* = 1;\n    scale(&buf, Two);\n    #expect(buf[3] == 2) catch |err| return err;\n}\n") catch |cause| return cause;
+    const uri = lsp.path_to_uri(al, path) catch |cause| return cause;
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for (xs) |*x| x.* *= k;\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for (&buf) |*b| b.* = 1;\\n    scale(&buf, Two);\\n    try #expect(buf[3] == 2);\\n}}\\n\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for (xs) |*x| x.* *= k;\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for (&buf) |*b| b.* = 1;\\n    scale(&buf, Two);\\n    #expect(buf[3] == 2) catch |err| return err;\\n}}\\n\"}}}}}}") catch |cause| return cause,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}") catch |cause| return cause,
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
     var input: List(u8) = .{};
     defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
+    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |cause| return cause);
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     defer out.deinit(a);
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = lsp.Server.init(io.blocking(), a, src.reader(), ow.writer());
     defer srv.deinit();
-    try #expect(try server.serve(&srv) == 0);
+    #expect((server.serve(&srv) catch |cause| return cause) == 0) catch |cause| return cause;
 
     var seen: List([]const u8) = .{};
     defer seen.deinit(al);
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     defer r.deinit(a);
-    while (try r.next(a, .content_length)) |body| {
-        const m = try json.parse(Seen, al, body, .{});
+    while (r.next(a, .content_length) catch |cause| return cause) |body| {
+        const m = json.parse(Seen, al, body, .{}) catch |cause| return cause;
         if (m.method) |name| {
-            if (name == "textDocument/publishDiagnostics" and m.params.?.text.contains("vec.bsl")) try seen.push(al, m.params.?.text);
+            if (name == "textDocument/publishDiagnostics" and m.params.?.text.contains("vec.bsl")) (seen.push(al, m.params.?.text) catch |cause| return cause);
         }
     }
     // 打开：分析的警告 → 备注到了和警告合在一条里（备注是提示级、带 pass 的名字）→ 关掉发一次空的
-    try #expect(seen.items.len == 3);
-    try #expect(seen.items[0].contains("snake_case") and !seen.items[0].contains("vectorized"));
-    try #expect(seen.items[1].contains("snake_case") and seen.items[1].contains("vectorized loop") and seen.items[1].contains("\"severity\":4") and seen.items[1].contains("basalt optimizer"));
-    try #expect(seen.items[2].contains("\"diagnostics\":[]"));
+    #expect(seen.items.len == 3) catch |cause| return cause;
+    #expect(seen.items[0].contains("snake_case") and !seen.items[0].contains("vectorized")) catch |cause| return cause;
+    #expect(seen.items[1].contains("snake_case") and seen.items[1].contains("vectorized loop") and seen.items[1].contains("\"severity\":4") and seen.items[1].contains("basalt optimizer")) catch |cause| return cause;
+    #expect(seen.items[2].contains("\"diagnostics\":[]")) catch |cause| return cause;
 }
 
 // 先读完 first（都处理完了才会再读），等后台做完（settle）、把 path 写成 fixed，再读 second
@@ -1069,7 +1069,7 @@ const Staged = struct {
 
     pub fn read(self: *Staged, buf: []u8) io.Error!usize {
         if (!self.switched) {
-            const n = try self.first.read(buf);
+            const n = self.first.read(buf) catch |cause| return cause;
             if (n > 0) return n;
             self.switched = true;
             if (self.settle) |sv| sv.settle();

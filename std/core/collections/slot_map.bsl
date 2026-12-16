@@ -49,7 +49,7 @@ pub const SlotMap(T: type) = struct {
             return .{ .index = i, .generation = s.generation };
         }
         // 代数从 1 起：全 0 的句柄永远无效
-        try self.slots.push(a, .{ .value = x, .generation = 1, .occupied = true });
+        self.slots.push(a, .{ .value = x, .generation = 1, .occupied = true }) catch |err| return err;
         self.count += 1;
         return .{ .index = (self.slots.items.len - 1) as u32, .generation = 1 };
     }

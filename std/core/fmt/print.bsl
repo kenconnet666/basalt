@@ -8,7 +8,7 @@ import std.core.collections.list.{List};
 // 写进调用方给的缓冲，返回写了的那段：fmt.buf_print(&buf, $"{x},{y}")；放不下是 error.no_space
 pub fn buf_print(buf: []u8, s: Interp) io.Error![]u8 {
     var w = io.FixedWriter.init(buf);
-    try #write(&w, s);
+    #write(&w, s) catch |err| return err;
     return w.written();
 }
 

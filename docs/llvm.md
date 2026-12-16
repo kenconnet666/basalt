@@ -167,7 +167,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 照 clang 生成的 IR 写；用和库同一版本的 clang | 已经这样：协程、调用约定都是先看 clang 的输出；clang 和库都是 LLVM 23.1.7 |
 | 模块要有 data layout 和 triple | 有（`new_module` 里设） |
 | 链接属性尽量私有（`internal` / `private` / `linkonce_odr`） | 不 `pub` 的 `internal`，泛型实例和函数表 `linkonce_odr`；开发档为了热补丁留外部名字（只在开发档） |
-| 别有前驱几十上百个的基本块（统一的返回块除外） | `try` 的各个出错出口跳到统一的返回块（允许的例外）；`defer` 每个出口各抄一份，不做一个大家共用的清理块 |
+| 别有前驱几十上百个的基本块（统一的返回块除外） | 显式返回错误的各个出错出口跳到统一的返回块（允许的例外）；`defer` 每个出口各抄一份，不做一个大家共用的清理块 |
 | alloca 放入口块开头、在任何调用之前 | 序言里建所有局部变量的槽（块里的也提上来），配 `lifetime.start` / `end` |
 | 别造聚合类型的值（整个 load / store 结构体、`insertvalue` / `extractvalue`） | 切片、`?T`、`E!T` 的 LLVM 结构体类型只用来排布局和 GEP，值拆成单独的标量（切片就是两个 SSA 值）；例外照用：多个返回值放寄存器返回（`{ T, i16 }`）、`with.overflow` 的结果 |
 | 别 load / store 不整字节的类型 | `bool` 在内存里是 `i8`；`u3` 这类任意位宽在内存里扩成整字节（同 clang 的 `_BitInt`）；`packed struct` 的字段在底下的整数上移位、掩码 |
@@ -176,7 +176,7 @@ LLVM 的 [Performance Tips for Frontend Authors](https://llvm.org/docs/Frontend/
 | 对齐都写上；原子操作必须写 | 每个 load / store 带类型的对齐 |
 | 别用特别宽的整数 | 任意位宽到 64 位为止（另有 `i128`） |
 | 少用 `ptrtoint` / `inttoptr` | 只在用户写了指针和整数互转时生成 |
-| 用分支权重标冷路径 | 检查失败（1 : 2^20 − 1）、`try` 出错往上交的那一路（`llvm.expect`）、`@cold`、`#unlikely` / `#branch_hint`、协程让出点的 switch（第 2 节踩过）；panic、越界走 `unreachable` 和 `cold` 的运行时函数，BranchProbabilityInfo 本来就当冷的 |
+| 用分支权重标冷路径 | 检查失败（1 : 2^20 − 1）、`catch \|err\| return err` 出错往上交的那一路（`llvm.expect`）、`@cold`、`#unlikely` / `#branch_hint`、协程让出点的 switch（第 2 节踩过）；panic、越界走 `unreachable` 和 `cold` 的运行时函数，BranchProbabilityInfo 本来就当冷的 |
 | 少直接发算术内建（含溢出内建），除非语言要求 | release 档溢出就是 `add nsw`（不发内建）；debug 档的溢出检查用 `with.overflow`（不优化的档）；`#checked_add`、`+\|` 是语言要求的语义（InstCombine 自己也会把比较 + 选择合成 `.sat`） |
 | 少用 `llvm.assume` | 编译器自己不发 `assume`：能用属性 / 元数据说的（`nonnull`、`dereferenceable`、`range`、`align`）都用属性；`#assume` 只是给用户的口子，文档里写"少用" |
 | 加 `nsw` / `nuw`；合法时加 fast-math | 溢出是非法行为 → `nsw` / `nuw`；fast-math 只在 `@float_mode(.fast)` 里 |

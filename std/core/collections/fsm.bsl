@@ -243,15 +243,15 @@ const DoorMachine = Machine(Door, DoorEvent, &.{
 
 test "状态机：平的转移表，不合法的事件报错、状态不变" {
     var d = DoorMachine.init(.closed);
-    const t = try d.fire(.open);
-    try #expect(t.from == .closed and t.to == .opened and d.state == .opened);
-    try #expect(!d.can(.lock) and d.can(.close));
-    try #expect_error(error.invalid_transition, d.fire(.lock));
-    try #expect(d.state == .opened);
-    _ = try d.fire(.close);
-    _ = try d.fire(.lock);
-    try #expect(d.state == .locked and DoorMachine.next_of(.locked, .open) == null);
-    try #expect(DoorMachine.next(.locked, .unlock) == .closed);
+    const t = d.fire(.open) catch |err| return err;
+    #expect(t.from == .closed and t.to == .opened and d.state == .opened) catch |err| return err;
+    #expect(!d.can(.lock) and d.can(.close)) catch |err| return err;
+    #expect_error(error.invalid_transition, d.fire(.lock)) catch |err| return err;
+    #expect(d.state == .opened) catch |err| return err;
+    _ = d.fire(.close) catch |err| return err;
+    _ = d.fire(.lock) catch |err| return err;
+    #expect(d.state == .locked and DoorMachine.next_of(.locked, .open) == null) catch |err| return err;
+    #expect(DoorMachine.next(.locked, .unlock) == .closed) catch |err| return err;
 }
 
 // 层次：moving 有 walk、run 两个子状态；stop 写在 moving 上，两个子状态都能用；进 moving 落到 walk
@@ -292,13 +292,13 @@ const Log = struct {
 test "状态机：层次——子状态继承父状态的转移，进复合状态落到第一个子状态，exit / enter 按 UML 的顺序" {
     var m = BodyMachine.init(.idle);
     var log = Log{};
-    _ = try m.fire_with(.go, &log); // idle → moving（落到 walk）：-idle +moving +walk
-    try #expect(m.state == .walk and m.is_in(.moving) and !m.is_in(.idle));
-    _ = try m.fire_with(.faster, &log); // walk → run：-walk +run（不退 moving）
-    _ = try m.fire_with(.faster, &log); // run → run：自己转到自己，退出再进入
-    _ = try m.fire_with(.stop, &log); // stop 写在 moving 上：-run -moving +idle
+    _ = m.fire_with(.go, &log) catch |err| return err; // idle → moving（落到 walk）：-idle +moving +walk
+    #expect(m.state == .walk and m.is_in(.moving) and !m.is_in(.idle)) catch |err| return err;
+    _ = m.fire_with(.faster, &log) catch |err| return err; // walk → run：-walk +run（不退 moving）
+    _ = m.fire_with(.faster, &log) catch |err| return err; // run → run：自己转到自己，退出再进入
+    _ = m.fire_with(.stop, &log) catch |err| return err; // stop 写在 moving 上：-run -moving +idle
     const want = [_][]const u8{ "-idle", "+moving", "+walk", "-walk", "+run", "-run", "+run", "-run", "-moving", "+idle" };
-    try #expect(log.n == want.len);
-    for (want, 0..) |w, i| try #expect(log.buf[i] == w);
-    try #expect(BodyMachine.init(.moving).state == .walk);
+    #expect(log.n == want.len) catch |err| return err;
+    for (want, 0..) |w, i| (#expect(log.buf[i] == w) catch |err| return err);
+    #expect(BodyMachine.init(.moving).state == .walk) catch |err| return err;
 }

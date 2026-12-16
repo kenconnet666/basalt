@@ -698,5 +698,5 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const cfg = Config{ .by_tag = &every };
     const t = run_all(a, "tests/cases", files.items, &cfg);
     io.println($"selfhost test-cases: {t.passed} passed, {t.failed} failed, {t.skipped} skipped");
-    try #expect(t.failed == 0);
+    #expect(t.failed == 0) catch |cause| return cause;
 }

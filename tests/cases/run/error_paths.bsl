@@ -14,19 +14,19 @@ fn lookup(mode: u8, state: *u32) E!?u32 {
         if (err != error.failed) #panic("unexpected error");
         state.* += 10;
     }
-    const result = try read(mode);
+    const result = read(mode) catch |cause| return cause;
     const value = result orelse return null;
     return value;
 }
 
 fn require(mode: u8, rollback: *bool) E!u32 {
     errdefer rollback.* = true;
-    return (try read(mode)) orelse return error.missing;
+    return (read(mode) catch |cause| return cause) orelse return error.missing;
 }
 
 pub fn main() anyerror!void {
     var state: u32 = 0;
-    if ((try lookup(0, &state)) != null or state != 1) #panic("null");
+    if ((lookup(0, &state) catch |cause| return cause) != null or state != 1) #panic("null");
     if (lookup(1, &state)) |_| {
         #panic("missing error");
     } else |err| {

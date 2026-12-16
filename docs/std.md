@@ -110,9 +110,9 @@
 ### 2.1 线程 `std.thread`
 
 ```zig
-var t = try thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths });
+var t = thread.spawn(a, .{ .name = "loader", .stack_size = 1 << 20 }, load_all, .{ &queue, paths }) catch |err| return err;
 defer t.deinit();
-// 块结束（defer t.deinit()）时 join（等它做完）；要拿返回值写 const r = try t.join();；不等它就 t.detach()
+// 块结束（defer t.deinit()）时 join（等它做完）；要拿返回值写 const r = t.join() catch |err| return err;；不等它就 t.detach()
 
 thread.sleep(.ms(5));                // .ms(5)：Duration.ms(5)（syntax.md 第 5.4 节的"声明字面量"）
 const n = thread.cpu_count();
@@ -136,7 +136,7 @@ std_thread_Thread_deinit(&t);        /* defer 跑到：join */
 |---|---|
 | 起线程失败（资源不够） | 返回 `error.system_resources` |
 | `join` 两次、`join` 已经 `detach` 的 | `Thread` 只能 `join` 或 `detach` 一次：用过以后再用，debug 档 panic；忘了两样都没做，`deinit`（`defer`）时会 `join` |
-| 线程函数返回了错误、没人 `join` 取 | `detach` 的线程返回错误时打一行日志；`deinit` 自动 `join` 时错误交给所在的函数不了（`deinit` 是 `void`），debug 档打警告——要处理就显式 `try t.join()` |
+| 线程函数返回了错误、没人 `join` 取 | `detach` 的线程返回错误时打一行日志；`deinit` 自动 `join` 时错误交给所在的函数不了（`deinit` 是 `void`），debug 档打警告——要处理就显式 `t.join() catch \|err\| return err` |
 | 主线程返回时还有 `detach` 的线程在跑 | 进程结束，系统直接停掉它们（它们的 `defer` 不跑），文档写明 |
 | 线程退出时还拿着锁 | debug 档 panic，打出是哪把锁、在哪拿的 |
 | 线程名太长 | Linux 只留前 15 个字节（`pthread` 的限制），Windows 完整；`thread.name()` 返回实际设上的 |
@@ -190,8 +190,8 @@ fn find_or_load(a: mem.Allocator, id: u64) anyerror!Mesh {
     if (r.value.get(id)) |m| return m;
     var w = r.upgrade();                // 升级成写锁；块结束降回去
     defer w.deinit();
-    const m = try load(a, id);
-    try w.value.put(a, id, m);
+    const m = load(a, id) catch |err| return err;
+    w.value.put(a, id, m) catch |err| return err;
     return m;
 }
 
@@ -202,7 +202,7 @@ cam.store(new_cam);
 var levels: sync.Snapshot(LevelTable) = .{};
 sync.register_reader();                   // 读者线程先登记（退出前 sync.unregister_reader()）
 const lv = levels.load().?;               // *const LevelTable，到这个线程下一次 sync.quiescent() 之前都有效
-try levels.publish(a, new_table);         // 换新版本；旧的过了静止点再放
+levels.publish(a, new_table) catch |err| return err;         // 换新版本；旧的过了静止点再放
 ```
 
 ```c
@@ -307,24 +307,24 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 ### 3.1 任务池 `std.thread.tasks`（自己写的工作窃取，参考 enkiTS）
 
 ```zig
-var pool = try tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 });   // 主线程也干活
+var pool = tasks.Pool.init(a, .{ .threads = thread.cpu_count() - 1 }) catch |err| return err;   // 主线程也干活
 defer pool.deinit();
 
 // 结构化的任务组：块结束时全部做完；一个出错就取消其余的、返回第一个错误
-try tasks.group(&pool, |g| {
-    const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });     // 函数 + 参数元组，参数拷进组里
-    const tex  = try g.spawn(load_texture, .{ a, "level.png" });
-    lv.mesh = try mesh.wait();
-    lv.tex = try tex.wait();
-});
+tasks.group(&pool, |g| {
+    const mesh = g.spawn(load_mesh, .{ a, "level.mesh" }) catch |err| return err;     // 函数 + 参数元组，参数拷进组里
+    const tex  = g.spawn(load_texture, .{ a, "level.png" }) catch |err| return err;
+    lv.mesh = mesh.wait() catch |err| return err;
+    lv.tex = tex.wait() catch |err| return err;
+}) catch |err| return err;
 
 // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
-try tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
+tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| {
     for (r.start..r.end) |i| pixels[i] = shade(i);
-});
+}) catch |err| return err;
 
 // 钉在主线程上（比如只能在主线程调的图形 API）：主线程（建池子的线程）等的时候、或者每帧调 pool.run_main() 时跑
-const f = try g.spawn_with(.{ .on = .main }, upload_texture, .{ &tex });
+const f = g.spawn_with(.{ .on = .main }, upload_texture, .{ &tex }) catch |err| return err;
 ```
 
 ```c
@@ -336,7 +336,7 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
-- `group` 接收 `Fn(*Group) anyerror!void`。回调中的 `try` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
+- `group` 接收 `Fn(*Group) anyerror!void`。回调中的 `catch |err| return err` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
 - `parallel_reduce(pool, n, opts, init, |r, acc| { … }, |acc, part| { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
 - 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
@@ -362,14 +362,14 @@ std_tasks_parallel_for(&pool, pixels.len, (std_tasks_ForOptions){ .min_range = 1
 // 按帧推进的脚本：每帧 resume 一次；让出写在多深的普通函数里都行
 fn patrol(e: *Enemy) co.Error!void {
     while (true) {
-        e.walk_to(.{ .x = 0 });  try co.wait_frames(60);   // 让出 60 次；被取消时返回 error.canceled
-        e.walk_to(.{ .x = 10 }); try co.wait_frames(60);
+        e.walk_to(.{ .x = 0 });  co.wait_frames(60) catch |err| return err;   // 让出 60 次；被取消时返回 error.canceled
+        e.walk_to(.{ .x = 10 }); co.wait_frames(60) catch |err| return err;
     }
 }
-var c = try co.spawn(.{}, patrol, .{ &enemy });   // 函数 + 参数元组（同 thread.spawn），先不跑
+var c = co.spawn(.{}, patrol, .{ &enemy }) catch |err| return err;   // 函数 + 参数元组（同 thread.spawn），先不跑
 defer c.deinit();
 c.resume();                                          // 跑到下一次让出或者做完；c.is_done()、c.result()
-// 块结束（defer c.deinit()）：还挂着就取消它（让出返回 error.canceled，try 一路退出去、defer 照跑），再放掉栈
+// 块结束（defer c.deinit()）：还挂着就取消它（让出返回 error.canceled，显式返回并退出去、defer 照跑），再放掉栈
 
 // 生成器写成无栈的：async fn count_to(n: u32) co.Gen(u32) { for (0..n) |i| yield i as u32; }
 ```
@@ -390,8 +390,8 @@ c.resume();                                          // 跑到下一次让出或
 
 | 情况 | 怎么办 |
 |---|---|
-| 销毁一个挂着的协程 | `c.deinit()`（`defer` 跑到）先 `c.cancel()`：把它叫醒、让它正在等的让出返回 `error.canceled`，`try` 一路退出，`defer` 都跑；取消以后再让出也立刻返回 `error.canceled`；取消了还不做完（把错吞了）panic；没开始的不跑，直接放（第七批，自己定的：比“直接销毁挂着的 panic”好用，`defer c.deinit()` 就够） |
-| 让出的函数 | 都返回 `error{canceled}!void`，所以要 `try`：取消靠它一路退出来 |
+| 销毁一个挂着的协程 | `c.deinit()`（`defer` 跑到）先 `c.cancel()`：把它叫醒、让它正在等的让出返回 `error.canceled`，`catch \|err\| return err` 一路退出，`defer` 都跑；取消以后再让出也立刻返回 `error.canceled`；取消了还不做完（把错吞了）panic；没开始的不跑，直接放（第七批，自己定的：比“直接销毁挂着的 panic”好用，`defer c.deinit()` 就够） |
+| 让出的函数 | 都返回 `error{canceled}!void`，所以要 `catch \|err\| return err`：取消靠它一路退出来 |
 | 协程栈溢出 | 栈的末尾放一页保护页（按页分配栈，两个档都有），溢出就崩；Linux 的崩溃处理报 stack overflow 和调用栈；Windows 溢出到保护页时没有栈给系统派发异常，可能一声不响地退出（还没做：给协程留一段报错用的栈、报是哪个协程）；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（要换线程的用无栈任务） |
 | 拿着线程锁让出 | debug 档 panic |
@@ -453,7 +453,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
   `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲，写标准错误前先刷新标准输出。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。
   `io.process.env_var(a, "NAME")` 读环境变量并返回副本，空值给空切片，名称无效或变量不存在给 `null`。`set_env(name, null)` 删除变量，空名称、含等号的名称和内嵌零字节返回 `invalid_argument`。`environ(a)` 给独立快照。改动环境和读环境不要并发执行。
-  命令行参数：`var args = try io.process.args(a); defer args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
+  命令行参数：`var args = io.process.args(a) catch |err| return err; defer args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
   结束本进程：`io.process.exit(code)`（C 的 `exit`，还没跑的 `defer` 不跑，同 Zig；`main` 只能是 `void` / `anyerror!void`，要别的退出码就收尾以后调它；用例 `run/process_exit`）。
@@ -513,16 +513,16 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 
 ```zig
 fn serve(io: Io, a: mem.Allocator) anyerror!void {
-    var l = try io.listen_tcp(.{ .port = 8080 });
+    var l = io.listen_tcp(.{ .port = 8080 }) catch |err| return err;
     defer l.deinit();
     var limit: io.Semaphore = .{ .permits = 1000 };            // 最多 1000 个连接同时处理
-    try io.group(.{}) |g| {
+    return io.group(.{}, |g| {
         while (true) {
-            const conn = try l.accept(io);
-            try limit.acquire(io);
+            const conn = l.accept(io) catch |err| return err;
+            limit.acquire(io) catch |err| return err;
             _ = g.spawn(handle, .{ io, a, conn, &limit });     // 每个连接一个协程（阻塞版是一个线程）
         }
-    };
+    });
 }
 
 fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) anyerror!void {
@@ -531,9 +531,9 @@ fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) an
     defer c.deinit();
     var buf: [4096]u8 = undefined;
     while (true) {
-        const r = try io.select(.{ .data = c.read_op(&buf), .idle = io.sleep_op(.seconds(30)) });
+        const r = io.select(.{ .data = c.read_op(&buf), .idle = io.sleep_op(.seconds(30)) }) catch |err| return err;
         switch (r) {
-            .data => |n| { if (n == 0) return; try c.write_all(io, buf[0..n]); },
+            .data => |n| { if (n == 0) return; c.write_all(io, buf[0..n]) catch |err| return err; },
             .idle => return,                                  // 30 秒没动静就断开
         }
     }
@@ -542,9 +542,9 @@ fn handle(io: Io, a: mem.Allocator, conn: io.TcpStream, limit: *io.Semaphore) an
 pub fn main() anyerror!void {
     var gpa = heap.Gpa.init();
     defer gpa.deinit();
-    var loop = try io.Evented.init(gpa.allocator());
+    var loop = io.Evented.init(gpa.allocator()) catch |err| return err;
     defer loop.deinit();
-    try serve(loop.io(), gpa.allocator());
+    serve(loop.io(), gpa.allocator()) catch |err| return err;
 }
 ```
 
@@ -561,7 +561,7 @@ case std_io_Select_app_anon_3_idle: return 0;
 }
 ```
 
-- **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`try` 一路交上去，`defer` 照常释放。
+- **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，`defer` 照常释放。
 - **超时**：`io.group(.{ .timeout = .seconds(5) }) |g| { … }`（整组的截止时间），或者单个操作 `io.with_timeout(.seconds(5), fetch, .{ … })`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节）。`Writer.flush()`
   把缓冲着的一路推到底（默认什么都不做；`BufferedWriter` 写给里面的再让里面的 flush；标准输出经 C 的 stdio，接到管道、文件时
@@ -743,7 +743,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
 
 | 包 | 内容 | 底层 | 许可 |
 |---|---|---|---|
-| `http` | HTTP/1.1 客户端和服务器、WebSocket（跑在 `Io` 上；只收字节流，HTTPS 是把 `tls` 的流交进来）。第十三批做了（`std/http/`，依赖 `std.compress`）：`head`（请求行、状态行、头字段的解析不分配、切片指在缓冲里；行尾认 CRLF 和单独的 LF；折行、名字后面带空白、值里的 CR / NUL、请求里 Transfer-Encoding 和 Content-Length 都有、几个 Content-Length 不一样都报错——两边分帧不一致就是走私；`http_date`）、`body`（`Input` 带缓冲的读，头钉在缓冲前面到下一个请求才放开；`BodyReader` 按长度 / 分块 / 读到关为止，自己是 `io.Reader`；`BodyWriter` 按长度或者分块写，`finish`）、`server`（一个连接上的：`while (try srv.next()) \|req\| …`，接受连接和并发归调用方；自动回 400 / 431 / 505、Date、分帧的头、要关时的 Connection: close，HEAD 只回头，Expect: 100-continue 在第一次读正文时回 100，没读完的正文替它读掉（64 KiB 以上就关连接），没回的回 500；分帧的头由它写，调用方给了是 `bad_header`）、`client`（`Client.fetch(url, .{ .method, .headers, .body })` 给出 `*Response`、正文边读边给，gzip / deflate / zstd 自动解开（发 `Accept-Encoding: gzip, deflate, zstd`；Facebook 的首页回的是 zstd，取过），跟着重定向走（303、301 / 302 的 POST 改成 GET），`get` 一次读完；https 的经 `std.tls`（系统的根证书，`FetchOptions.roots` 换成自己的；握手失败的细节在 `FetchOptions.tls_diagnostics`；服务器一边把 `tls.Conn.accept` 的读写交给 `http.Server` 就是 HTTPS），取过 Google、GitHub、Cloudflare 这些真的网站；给了 `http.Pool`（`Client{ .pool = &pool }`）就复用连接：对面说了 keep-alive、正文读完了（剩得不多的替它读掉）就放回池里，按（http / https、主机、端口）配，池里的连接对面已经关了（写不出去、一个字节都没回）就换新连的再发一次；不给池照旧一个请求一个连接（Connection: close）。真的网站上第二遍快 4～6 倍（省了 TCP 和 TLS 的握手）。套接字经 `std.core.io` 新加的 `io.stream(s, fs)` 包成 `io.Reader` / `io.Writer`。测试：头的解析和注入、服务器的连发 / 分块 / HEAD / 流着回 / 坏请求 / 1.0 / 100-continue（输出逐字节比）、本机 TCP 上客户端连自己的服务器；手动对照过 Python 的 `http.server`（1.0、读到关为止）、curl（100 KB 的 POST 带 100-continue）、Python 的 `http.client`（keep-alive、分块上传、1.0 的 HEAD）。WebSocket（RFC 6455，`websocket`）也做了：`Client.websocket("ws://…" / "wss://…", …)`、服务器一边 `req.websocket(子协议)`（查握手、回 101，之后连接归它）；收发文字 / 二进制的消息（分片拼起来、ping 自动回 pong、关闭握手、文字查 UTF-8、`max_message` 上限），客户端的帧加掩码；测试：手写的帧（分片中间夹 ping、掩码、16 / 64 位长度、坏帧）、RFC 6455 的 accept 例子、本机 TCP 上两边自己连；手动对照过 Python 的 websockets（两个方向）和公共的 wss://echo.websocket.org | 自己写（用户 2026-12-11 定；参考 llhttp 的解析、Zig 的 `std.http`、hyper） | 我们的 |
+| `http` | HTTP/1.1 客户端和服务器、WebSocket（跑在 `Io` 上；只收字节流，HTTPS 是把 `tls` 的流交进来）。第十三批做了（`std/http/`，依赖 `std.compress`）：`head`（请求行、状态行、头字段的解析不分配、切片指在缓冲里；行尾认 CRLF 和单独的 LF；折行、名字后面带空白、值里的 CR / NUL、请求里 Transfer-Encoding 和 Content-Length 都有、几个 Content-Length 不一样都报错——两边分帧不一致就是走私；`http_date`）、`body`（`Input` 带缓冲的读，头钉在缓冲前面到下一个请求才放开；`BodyReader` 按长度 / 分块 / 读到关为止，自己是 `io.Reader`；`BodyWriter` 按长度或者分块写，`finish`）、`server`（一个连接上的：`while (srv.next() catch \|err\| return err) \|req\| …`，接受连接和并发归调用方；自动回 400 / 431 / 505、Date、分帧的头、要关时的 Connection: close，HEAD 只回头，Expect: 100-continue 在第一次读正文时回 100，没读完的正文替它读掉（64 KiB 以上就关连接），没回的回 500；分帧的头由它写，调用方给了是 `bad_header`）、`client`（`Client.fetch(url, .{ .method, .headers, .body })` 给出 `*Response`、正文边读边给，gzip / deflate / zstd 自动解开（发 `Accept-Encoding: gzip, deflate, zstd`；Facebook 的首页回的是 zstd，取过），跟着重定向走（303、301 / 302 的 POST 改成 GET），`get` 一次读完；https 的经 `std.tls`（系统的根证书，`FetchOptions.roots` 换成自己的；握手失败的细节在 `FetchOptions.tls_diagnostics`；服务器一边把 `tls.Conn.accept` 的读写交给 `http.Server` 就是 HTTPS），取过 Google、GitHub、Cloudflare 这些真的网站；给了 `http.Pool`（`Client{ .pool = &pool }`）就复用连接：对面说了 keep-alive、正文读完了（剩得不多的替它读掉）就放回池里，按（http / https、主机、端口）配，池里的连接对面已经关了（写不出去、一个字节都没回）就换新连的再发一次；不给池照旧一个请求一个连接（Connection: close）。真的网站上第二遍快 4～6 倍（省了 TCP 和 TLS 的握手）。套接字经 `std.core.io` 新加的 `io.stream(s, fs)` 包成 `io.Reader` / `io.Writer`。测试：头的解析和注入、服务器的连发 / 分块 / HEAD / 流着回 / 坏请求 / 1.0 / 100-continue（输出逐字节比）、本机 TCP 上客户端连自己的服务器；手动对照过 Python 的 `http.server`（1.0、读到关为止）、curl（100 KB 的 POST 带 100-continue）、Python 的 `http.client`（keep-alive、分块上传、1.0 的 HEAD）。WebSocket（RFC 6455，`websocket`）也做了：`Client.websocket("ws://…" / "wss://…", …)`、服务器一边 `req.websocket(子协议)`（查握手、回 101，之后连接归它）；收发文字 / 二进制的消息（分片拼起来、ping 自动回 pong、关闭握手、文字查 UTF-8、`max_message` 上限），客户端的帧加掩码；测试：手写的帧（分片中间夹 ping、掩码、16 / 64 位长度、坏帧）、RFC 6455 的 accept 例子、本机 TCP 上两边自己连；手动对照过 Python 的 websockets（两个方向）和公共的 wss://echo.websocket.org | 自己写（用户 2026-12-11 定；参考 llhttp 的解析、Zig 的 `std.http`、hyper） | 我们的 |
 | `crypto` | 密码学：哈希（SHA-2 / SHA-3 / BLAKE2）、HMAC / HKDF、AEAD（AES-GCM、ChaCha20-Poly1305）、X25519 / P-256、Ed25519 / ECDSA / RSA 验签、系统的随机数。第十三批做了（`std/crypto/`）：SHA-224 / 256 / 384 / 512（两个泛型的核 `Sha32(V)` / `Sha64(V)`）、`Hmac(H)` / `Hkdf(H)`（对哪个哈希都行）、`timing_safe_eql`、`Sha1`（只给 WebSocket 握手这种不靠它防伪造的地方）、`random_bytes`（就是 `std.core.io.random_bytes`：Windows 的 RtlGenRandom、Linux / 安卓的 getrandom、macOS 的 getentropy）、ChaCha20-Poly1305（Poly1305 照 donna 的 44 位拆法）、AES-128 / 256-GCM（AES-NI 和无进位乘：编译器为它加了 `#aes_*` / `#clmul` 内建，syntax.md 第 11 节；没有这两组指令的机器 panic，不换成可能按秘密查表的软件实现）、X25519（结果全 0 报错，TLS 要查）、Ed25519（签名、验签；域按 51 位拆、点用扩展坐标，签名时的标量乘常数时间）；`mont`：奇数模的 Montgomery 运算（CIOS，常数时间，最多 4096 位：Ed25519 的标量、P-256 / P-384、RSA 用）；P-256 / P-384（ECDH、SEC 1 的点含压缩的、ECDSA 验签和严格的 DER 签名；射影坐标 + Renes–Costello–Batina 2016 的完备公式，标量乘常数时间）、RSA 验签（PKCS#1 v1.5、PSS（盐长等于哈希长，同 TLS 1.3），SHA-256 / 384 / 512，1024～4096 位，PKCS#1 的公钥 DER）。测试：各家的官方例子（FIPS 180 / 197、RFC 4231 / 5869 / 8439 / 7748 / 8032）；`tools/crypto_check.py`（不进 CI，要 `pip install cryptography`）随机的 3400 个用例（含改过的签名、压缩的点、比阶长的哈希、1024～4096 位的 RSA）和 OpenSSL 逐个一样。SHA-3 / SHAKE（`crypto.sha3.Hash256` 这些，Keccak-f[1600]）、BLAKE2b / BLAKE2s（带密钥、输出长度可选）也做了，对照工具里加了它们（和 hashlib 逐个一样）。ECDSA 签名（P-256 / P-384，RFC 6979 的确定性 k，和 cryptography 的确定性签名逐字节一样；`Signature.to_der`）也做了。RSA 的签名（PKCS#1 v1.5、PSS；私钥读 PKCS#1 / PKCS#8 的 DER；CRT、4 位一窗的常数时间幂，签完用公钥验一遍防 Bellcore 攻击；v1.5 的和 OpenSSL 逐字节一样）也做了 | 自己写（`tls` 要它，自己定的拆成单独的包：别的地方也用；参考 Zig 的 `std.crypto`、BoringSSL / ring，常数时间、向量化） | 我们的 |
 | `tls` | TLS 1.3 和 1.2 的客户端和服务器、X.509 证书链、系统的根证书。第十三批做了 TLS 1.3 的客户端和服务器（`std/tls/`，依赖 `std.crypto`）：`conn`（`Conn.connect` 是客户端、`Conn.accept` 是服务器，握完以后两边一样；服务器：私钥是 ECDSA P-256 / P-384、Ed25519 或者 RSA（`ServerKey.from_pem` 读 PKCS#8、SEC 1、PKCS#1 的 PEM；RSA 用 rsa_pss_rsae_sha256），客户端没给认的密钥时回 HelloRetryRequest，ALPN 按服务器的偏好挑；客户端：三个套件、X25519 / P-256 的密钥都在 ClientHello 里、P-384 走 HelloRetryRequest，ECDSA / RSA-PSS / Ed25519 的 CertificateVerify，兼容中间设备的 ChangeCipherSpec，KeyUpdate 照做、NewSessionTicket 丢掉，服务器要客户端证书时回空的；握手失败的细节经 `Options.diagnostics`；`Conn.version()` 给出谈成的版本）。TLS 1.2（RFC 5246）两边都做了，只做 ECDHE + AEAD 的六个套件（ECDHE_ECDSA / ECDHE_RSA × AES-128-GCM、AES-256-GCM、ChaCha20-Poly1305，同 Mozilla 的 intermediate 配置；自己定的：没有前向保密的 RSA 密钥交换、CBC、DHE 都不做，只有它们的老服务器连不上）：客户端的 ClientHello 同时给 1.3 和 1.2（`Options.tls12 = false` 只要 1.3），对面回 1.2 就走 1.2 的握手（ServerKeyExchange 的签名认 PKCS#1 v1.5、PSS、ECDSA、Ed25519，扩展主密钥 RFC 7627——对面不给时照 RFC 5246 算，安全的重协商 RFC 5746——不重协商、HelloRequest 不理），随机数里有降级的标记（RFC 8446 第 4.1.3 节）报 `illegal_parameter`；服务器在客户端不说 1.3（或者没有共同的 1.3 套件）时走 1.2，套件按私钥的种类挑、RSA 的客户端不认 PSS 时签 PKCS#1 v1.5，客户端的 supported_groups 不认证书的曲线时不谈（RFC 8422 第 5.1 节，OpenSSL 会报 wrong curve），说 1.3 却谈成 1.2 时随机数里放降级的标记（`ServerOptions.tls12` / `tls13` 能关一边；关了 1.3 不放标记，测试用）。记录层：1.2 的 AES-GCM 带 8 字节的显式 nonce（发的用序号）、附加数据是序号、类型、版本、长度连起来，ChangeCipherSpec 以后才开读 / 写的加密。另外：`x509``x509`（严格的 DER、RSA PKCS#1 v1.5 / PSS、ECDSA、Ed25519 的签名，链里的中间证书顺序不限、查 CA 和 keyCertSign 和路径长、有效期，主机名只看 subjectAltName（通配只配最左一段），不认的关键扩展报错）、`roots`（Windows 的 ROOT 存储经 crypt32，Linux 各发行版的 CA 包，PEM 经新加的 `std.core.base64`）。测试：X.509 用 testdata 里的三张证书，记录保护和 HKDF-Expand-Label 对 cryptography，1.2 的 PRF 对 Python 的 hmac，ServerHello 的降级标记；`tools/tls_check.py`（不进 CI）本机的 OpenSSL 服务器 1.3 的 13 种情况（四种叶子的公钥、中间证书、只给 P-256 / 只给 P-384 逼出 HelloRetryRequest、IP、要客户端证书；主机名不对、过期、不信任的根要报错）和只到 1.2 的 13 种（六个套件、P-384 / Ed25519 / RSA 的叶子、组、不给扩展主密钥、要客户端证书、中间证书；只有 CBC 的要报错），OpenSSL 的客户端连我们的服务器 1.3 的 6 种、1.2 的 9 种（四种私钥、指定套件、组；客户端不认证书的曲线要谈不成），真的网站（含只说 1.2 的 tls-v1-2.badssl.com:1012）都过；本机我们的客户端连我们的服务器（四种私钥 × 1.3 / 1.2）进了 CI。没做的：会话恢复（1.3 的 PSK、0-RTT，1.2 的会话 ID 和票据）、客户端证书、1.2 的重协商；Windows 只读本机存储里现有的根（系统按需下载的还没在的会报找不到签发人，OpenSSL 一样） | 自己写（用户 2026-12-11 定；状态机参考 rustls，参考 Zig 的 `std.crypto.tls`） | 我们的 |
 | `sqlite` | 数据库（`db.exec("…{x}…", .{ … })` 编译期拆 SQL，syntax.md 第 16.1 节） | SQLite | 公有领域 |
@@ -864,7 +864,7 @@ bs_res_usize ZSTD_bs_compress(bs_Allocator a, bs_slice_u8 dst, bs_slice_const_u8
 pub const ZstdError = error { dst_too_small, corrupted, out_of_memory };
 
 // 用的地方（package.jsonc 里 strip_prefix: ["ZSTD_bs_"]）
-const n = try zstd.compress(a, buf, data, 3);
+const n = zstd.compress(a, buf, data, 3) catch |err| return err;
 ```
 
 ```c

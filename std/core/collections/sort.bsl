@@ -15,7 +15,7 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) boo
         insertion(items, less);
         return;
     }
-    const buf = try mem.alloc(a, T, items.len);
+    const buf = mem.alloc(a, T, items.len) catch |err| return err;
     defer mem.free(a, buf);
     var start: usize = 0;
     while (start < items.len) : (start += run) insertion(items[start..#min(start + run, items.len)], less);

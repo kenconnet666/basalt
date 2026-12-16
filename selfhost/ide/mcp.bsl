@@ -42,7 +42,7 @@ pub const Tools = struct {
         for (dir) |*ch| {
             if (ch.* == '\\') ch.* = '/';
         }
-        const self_exe = (process.exe_path(a) catch null) orelse try mem.dupe(a, u8, "basalt");
+        const self_exe = (process.exe_path(a) catch null) orelse (mem.dupe(a, u8, "basalt") catch |err| return err);
         return .{ .a, .fs, .exe = self_exe, .cwd = dir };
     }
 
@@ -528,7 +528,7 @@ pub const Tools = struct {
     // 相对当前目录的换成绝对的；分隔符都换成 /
     fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) mem.Error![]u8 {
         const abs = (file.len > 0 and (file[0] == '/' or file[0] == '\\')) or (file.len > 1 and file[1] == ':');
-        const out = if (abs) try mem.dupe(a, u8, file) else try fmt.alloc_print(a, $"{self.cwd}/{file}");
+        const out = if (abs) (mem.dupe(a, u8, file) catch |err| return err) else fmt.alloc_print(a, $"{self.cwd}/{file}") catch |err| return err;
         for (out) |*ch| {
             if (ch.* == '\\') ch.* = '/';
         }
@@ -1089,17 +1089,17 @@ const Seen = struct {
 
 test "selfhost 的 MCP 服务器：check / definition / references / symbols / types / rename 查分析（输出同 C++ 版），explain 起 basalt" {
     const a = testing.allocator();
-    var tools = try Tools.init(io.blocking(), a);
+    var tools = Tools.init(io.blocking(), a) catch |err| return err;
     defer tools.deinit();
     // 直接启动 build --test 产物时没有 BASALT_LIB。这里只在能定位独立编译器时发送 explain，
     // 否则 Tools.init 保留的测试程序路径会让子进程再次运行这组测试。
-    const lib = try process.env_var(a, "BASALT_LIB");
+    const lib = process.env_var(a, "BASALT_LIB") catch |err| return err;
     defer if (lib) |x| mem.free(a, x);
     var can_explain = false;
     if (lib) |x| {
-        const name = try fmt.alloc_print(a, $"basalt{io.path.exe_suffix}");
+        const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}") catch |err| return err;
         defer mem.free(a, name);
-        const compiler = try io.path.sibling(a, x, name);
+        const compiler = io.path.sibling(a, x, name) catch |err| return err;
         can_explain = compiler != tools.exe and x.len != 0;
         mem.free(a, tools.exe);
         tools.exe = compiler; // 归 tools（deinit 放）
@@ -1108,31 +1108,31 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var tmp = try io.TempDir.create(a, "basalt-mcp-test");
+    var tmp = io.TempDir.create(a, "basalt-mcp-test") catch |err| return err;
     defer tmp.deinit();
     const dir = tmp.path; // 分隔符是 /：直接放进 JSON 的字符串里
-    const file = try fmt.alloc_print(al, $"{dir}/main.bsl");
-    try io.write_file(io.blocking(), file, "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n");
-    const file2 = try fmt.alloc_print(al, $"{dir}/clean.bsl"); // 没有错的：types、rename 用
-    try io.write_file(io.blocking(), file2, "const answer: u32 = 42;\n\npub fn main() void {\n    const y = answer + 1;\n    _ = y;\n}\n");
+    const file = fmt.alloc_print(al, $"{dir}/main.bsl") catch |err| return err;
+    io.write_file(io.blocking(), file, "const answer: u32 = 42;\n\npub fn main() void {\n    const x = answer + nope;\n    _ = x;\n}\n") catch |err| return err;
+    const file2 = fmt.alloc_print(al, $"{dir}/clean.bsl") catch |err| return err; // 没有错的：types、rename 用
+    io.write_file(io.blocking(), file2, "const answer: u32 = 42;\n\npub fn main() void {\n    const y = answer + 1;\n    _ = y;\n}\n") catch |err| return err;
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"check\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| return err,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"answer\"}}}}}}") catch |err| return err,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"references\",\"arguments\":{{\"file\":\"{file}\",\"line\":1,\"name\":\"answer\"}}}}}}") catch |err| return err,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"symbols\",\"arguments\":{{\"file\":\"{file}\"}}}}}}") catch |err| return err,
         if (can_explain) "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"explain\",\"arguments\":{\"code\":\"S001\"}}}" else "",
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}"),
-        try fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}"),
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{{\"name\":\"definition\",\"arguments\":{{\"file\":\"{file}\",\"line\":4,\"name\":\"missing\"}}}}}}") catch |err| return err,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{{\"name\":\"types\",\"arguments\":{{\"file\":\"{file2}\",\"line\":4}}}}}}") catch |err| return err,
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}") catch |err| return err,
     };
     var input: List(u8) = .{};
     defer input.deinit(a);
     for (msgs) |m| {
         if (m.len == 0) continue;
-        try input.append_slice(a, m);
-        try input.push(a, '\n');
+        input.append_slice(a, m) catch |err| return err;
+        input.push(a, '\n') catch |err| return err;
     }
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
@@ -1140,115 +1140,115 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var ow = io.ListWriter{ .list = &out, .a };
     var srv = mcp.Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "basalt (selfhost)", .version = "test" });
     defer srv.deinit();
-    try srv.run(&tools as mcp.Handler);
+    srv.run(&tools as mcp.Handler) catch |err| return err;
 
     var got: [12]?json.Value = undefined;
     for (&got) |*g| g.* = null;
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     defer r.deinit(a);
-    while (try r.next(a, .newline)) |body| {
-        const s = try json.parse(Seen, al, body, .{});
+    while (r.next(a, .newline) catch |err| return err) |body| {
+        const s = json.parse(Seen, al, body, .{}) catch |err| return err;
         got[s.id as usize] = s.result;
     }
     const check = mcp.protocol.result_text(got[2].?);
-    try #expect(mcp.protocol.result_is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope"));
+    #expect(mcp.protocol.result_is_error(got[2].?) and check.contains("main.bsl:4:") and check.contains("error[S001]") and check.contains("nope")) catch |err| return err;
     const def = mcp.protocol.result_text(got[3].?);
-    try #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32"));
+    #expect(def.contains("main.bsl:1:") and def.contains("const answer: u32 = 42;") and def.contains("u32")) catch |err| return err;
     const refs = mcp.protocol.result_text(got[4].?);
-    try #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:"));
+    #expect(refs.contains("main.bsl:1:") and refs.contains("main.bsl:4:")) catch |err| return err;
     const syms = mcp.protocol.result_text(got[5].?);
-    try #expect(syms.contains("1: const answer") and syms.contains("3: fn main"));
+    #expect(syms.contains("1: const answer") and syms.contains("3: fn main")) catch |err| return err;
     if (can_explain) {
-        try #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name"));
-    } else try #expect(got[6] == null);
-    try #expect(mcp.protocol.result_is_error(got[7].?) and mcp.protocol.result_text(got[7].?).contains("no 'missing' on line 4"));
-    try #expect(mcp.protocol.result_text(got[8].?).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].?).contains("y: u32"));
-    try #expect(mcp.protocol.result_text(got[9].?).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;"));
+        #expect(!mcp.protocol.result_is_error(got[6].?) and mcp.protocol.result_text(got[6].?).contains("Unknown name")) catch |err| return err;
+    } else #expect(got[6] == null) catch |err| return err;
+    #expect(mcp.protocol.result_is_error(got[7].?) and mcp.protocol.result_text(got[7].?).contains("no 'missing' on line 4")) catch |err| return err;
+    #expect(mcp.protocol.result_text(got[8].?).contains("4:     const y = answer + 1;") and mcp.protocol.result_text(got[8].?).contains("y: u32")) catch |err| return err;
+    #expect(mcp.protocol.result_text(got[9].?).contains("would rename 2 place(s) to 'reply'") and mcp.protocol.result_text(got[9].?).contains("clean.bsl:1:7: const answer: u32 = 42;")) catch |err| return err;
 
     // 真改：再开一个会话跑不带 dry_run 的 rename，文件写回
     const done = mcp_rename_direct(&tools, al, file2);
-    try #expect(done.contains("renamed 2 place(s) to 'reply'"));
-    const after = try io.read_file(io.blocking(), al, file2);
-    try #expect(after.contains("const reply: u32 = 42;") and after.contains("const y = reply + 1;"));
+    #expect(done.contains("renamed 2 place(s) to 'reply'")) catch |err| return err;
+    const after = io.read_file(io.blocking(), al, file2) catch |err| return err;
+    #expect(after.contains("const reply: u32 = 42;") and after.contains("const y = reply + 1;")) catch |err| return err;
 }
 
 test "给代理的命令行：位置的写法；actions 列出快速修复和重构、按编号套上；complete" {
     const p = parse_place("C:/a b/x-y.bsl:12:5-14:9").?;
-    try #expect(p.file == "C:/a b/x-y.bsl" and p.line == 12 and p.column.? == 5 and p.end_line.? == 14 and p.end_column.? == 9);
+    #expect(p.file == "C:/a b/x-y.bsl" and p.line == 12 and p.column.? == 5 and p.end_line.? == 14 and p.end_column.? == 9) catch |err| return err;
     const q = parse_place("x.bsl:3").?;
-    try #expect(q.file == "x.bsl" and q.line == 3 and q.column == null and q.end_line == null);
+    #expect(q.file == "x.bsl" and q.line == 3 and q.column == null and q.end_line == null) catch |err| return err;
     const r = parse_place("my-file.bsl:3-7").?;
-    try #expect(r.file == "my-file.bsl" and r.line == 3 and r.end_line.? == 7 and r.end_column == null);
-    try #expect(parse_place("x.bsl") == null);
+    #expect(r.file == "my-file.bsl" and r.line == 3 and r.end_line.? == 7 and r.end_column == null) catch |err| return err;
+    #expect(parse_place("x.bsl") == null) catch |err| return err;
 
     const a = testing.allocator();
-    var tools = try Tools.init(io.blocking(), a);
+    var tools = Tools.init(io.blocking(), a) catch |err| return err;
     defer tools.deinit();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var tmp = try io.TempDir.create(a, "basalt-actions-test");
+    var tmp = io.TempDir.create(a, "basalt-actions-test") catch |err| return err;
     defer tmp.deinit();
-    const file = try tmp.file(al, "act.bsl");
-    try io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n");
+    const file = tmp.file(al, "act.bsl") catch |err| return err;
+    io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n") catch |err| return err;
     // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
     var listed = Lines{ .a = al, .unlimited = true };
     tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20 }, &listed);
-    try #expect(!listed.failed and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'") and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\""));
+    #expect(!listed.failed and listed.text().contains("1. [refactor.extract] Extract into a constant 'value'") and listed.text().contains("act.bsl:2:15: replace \"1 + 2\" with \"value\"")) catch |err| return err;
     var applied = Lines{ .a = al };
     tools.actions(al, .{ .file, .line = 2, .column = 15, .end_column = 20, .apply = 1 }, &applied);
-    try #expect(!applied.failed and applied.text().contains("applied: Extract into a constant 'value'"));
-    const after = try io.read_file(io.blocking(), al, file);
-    try #expect(after.contains("    const value = 1 + 2;\n    const x = value;"));
+    #expect(!applied.failed and applied.text().contains("applied: Extract into a constant 'value'")) catch |err| return err;
+    const after = io.read_file(io.blocking(), al, file) catch |err| return err;
+    #expect(after.contains("    const value = 1 + 2;\n    const x = value;")) catch |err| return err;
     var bad = Lines{ .a = al };
     tools.actions(al, .{ .file, .line = 2, .apply = 9 }, &bad);
-    try #expect(bad.failed and bad.text().contains("apply one of"));
+    #expect(bad.failed and bad.text().contains("apply one of")) catch |err| return err;
     // 第 4 行 `_ = x;` 的 x 后面：补全里有 x
     var done = Lines{ .a = al, .unlimited = true };
     tools.complete(al, .{ .file, .line = 4, .column = 10 }, &done);
     var found = false;
     var it = done.text().lines();
     while (it.next()) |l| found = found or l.starts_with("x  ");
-    try #expect(found);
+    #expect(found) catch |err| return err;
 }
 
 test "给代理的命令行：search 按名字找、context 列出同文件夹不用 import 的名字、api 列出模块的接口（同 gopls 的 MCP）" {
     const a = testing.allocator();
-    var tools = try Tools.init(io.blocking(), a);
+    var tools = Tools.init(io.blocking(), a) catch |err| return err;
     defer tools.deinit();
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    var tmp = try io.TempDir.create(a, "basalt-context-test");
+    var tmp = io.TempDir.create(a, "basalt-context-test") catch |err| return err;
     defer tmp.deinit();
-    try io.write_file(io.blocking(), try tmp.file(al, "package.jsonc"), "{ \"name\": \"ctx\" }\n");
-    const lib = try tmp.file(al, "shapes.bsl");
-    try io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n");
-    const user = try tmp.file(al, "main.bsl");
-    try io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n");
+    io.write_file(io.blocking(), tmp.file(al, "package.jsonc") catch |err| return err, "{ \"name\": \"ctx\" }\n") catch |err| return err;
+    const lib = tmp.file(al, "shapes.bsl") catch |err| return err;
+    io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n") catch |err| return err;
+    const user = tmp.file(al, "main.bsl") catch |err| return err;
+    io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n") catch |err| return err;
     // context：两个都来自同文件夹的 shapes.bsl，不用 import；字段不单列
     var ctx = Lines{ .a = al, .unlimited = true };
     tools.context(al, .{ .file = user }, &ctx);
     const c = ctx.text();
-    try #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {"));
-    try #expect(!c.contains(" w: u32"));
+    #expect(!ctx.failed and c.contains("shapes.bsl (same folder: no import needed)") and c.contains("  2: pub fn area_of(s: Shape) u32 {") and c.contains("  7: pub const Shape = struct {")) catch |err| return err;
+    #expect(!c.contains(" w: u32")) catch |err| return err;
     // search：开头对上的排在含着的前面
     var found = Lines{ .a = al, .unlimited = true };
     tools.search(al, .{ .file = user, .query = "area" }, &found);
     var hits = found.text().lines(); // 只比文件名：macOS 的临时目录 /var 是 /private/var 的链接，分析里记的是解开的路径
-    try #expect(!found.failed and hits.next().?.contains("shapes.bsl:2:8: fn area_of"));
+    #expect(!found.failed and hits.next().?.contains("shapes.bsl:2:8: fn area_of")) catch |err| return err;
     // api：签名和文档的第一句、字段；不 pub 的方法不列
     var listed = Lines{ .a = al, .unlimited = true };
     tools.api(al, .{ .module = lib }, &listed);
     const l = listed.text();
-    try #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden"));
+    #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden")) catch |err| return err;
     var std_api = Lines{ .a = al, .unlimited = true };
     tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
-    try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void"));
+    #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void")) catch |err| return err;
     var missing = Lines{ .a = al };
     tools.api(al, .{ .module = "std.nope" }, &missing);
-    try #expect(missing.failed);
+    #expect(missing.failed) catch |err| return err;
 }
 
 // 新开一个会话、经协议跑一次 rename（不是 dry_run），给回写出去的所有消息

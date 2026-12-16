@@ -27,29 +27,29 @@ fn parse(s: []const u8) E!u32 {
 }
 
 test "加法" {
-    try #expect(add(2, 3) == 5);
+    #expect(add(2, 3) == 5) catch |err| return err;
 }
 
 test "私有的函数也能测" {
-    const r = try parse("x");
-    try #expect(r == 1);
+    const r = parse("x") catch |err| return err;
+    #expect(r == 1) catch |err| return err;
 }
 
 test "失败的比较" {
-    try #expect(add(2, 2) == 5);
+    #expect(add(2, 2) == 5) catch |err| return err;
 }
 
 test "字符串的比较" {
     const name: []const u8 = "basalt";
-    try #expect(name == "basalt!");
+    #expect(name == "basalt!") catch |err| return err;
 }
 
 test "解析报错" {
-    try #expect_error(error.empty, parse(""));
+    #expect_error(error.empty, parse("")) catch |err| return err;
 }
 
 test "没接住的错误" {
-    _ = try parse("");
+    _ = parse("") catch |err| return err;
 }
 
 test "会 panic 的测试" {
@@ -59,5 +59,5 @@ test "会 panic 的测试" {
 }
 
 test "panic 之后的测试照跑" {
-    try #expect(true);
+    #expect(true) catch |err| return err;
 }

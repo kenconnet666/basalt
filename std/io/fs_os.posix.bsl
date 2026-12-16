@@ -59,7 +59,7 @@ pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
 pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
     _ = overlapped;
     var z: ZPath = undefined;
-    const p = try z_path(path, &z);
+    const p = z_path(path, &z) catch |err| return err;
     var flags: i32 = posix.o_cloexec;
     if (opts.read and (opts.write or opts.append)) flags |= 2 else if (opts.write or opts.append) flags |= 1; // O_RDWR / O_WRONLY（两边一样）
     if (opts.create) flags |= posix.o_creat;
@@ -76,7 +76,7 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsErr
 
 pub fn os_stat_path(path: []const u8) FsError!Stat {
     var z: ZPath = undefined;
-    const p = try z_path(path, &z);
+    const p = z_path(path, &z) catch |err| return err;
     var st: posix.Stat = undefined;
     if (posix.stat_path(p, &st) != 0) return posix_error(errno());
     return Stat{ .size = st.size, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_ns };
@@ -84,13 +84,13 @@ pub fn os_stat_path(path: []const u8) FsError!Stat {
 
 pub fn os_touch_path(path: []const u8) FsError!void {
     var z: ZPath = undefined;
-    const p = try z_path(path, &z);
+    const p = z_path(path, &z) catch |err| return err;
     if (posix.touch_path(p) != 0) return posix_error(errno());
 }
 
 pub fn os_delete_path(path: []const u8) FsError!void {
     var z: ZPath = undefined;
-    const p = try z_path(path, &z);
+    const p = z_path(path, &z) catch |err| return err;
     if (unlink(p) == 0) return;
     const e = errno();
     // 是目录：Linux 给 EISDIR，macOS 给 EPERM（POSIX 允许）——EPERM 时试一下 rmdir，不是目录（真的没权限）报原来的
@@ -103,14 +103,14 @@ pub fn os_delete_path(path: []const u8) FsError!void {
 pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
     var zf: ZPath = undefined;
     var zt: ZPath = undefined;
-    const a = try z_path(from, &zf);
-    const b = try z_path(to, &zt);
+    const a = z_path(from, &zf) catch |err| return err;
+    const b = z_path(to, &zt) catch |err| return err;
     if (rename(a, b) != 0) return posix_error(errno());
 }
 
 pub fn os_make_dir_path(path: []const u8) FsError!void {
     var z: ZPath = undefined;
-    const p = try z_path(path, &z);
+    const p = z_path(path, &z) catch |err| return err;
     if (mkdir(p, 0o777) != 0) return posix_error(errno());
 }
 
@@ -131,7 +131,7 @@ pub fn os_watch_add_path(fd: i64, path: []const u8) FsError!i32 {
         return error.unsupported;
     } else {
         var z: ZPath = undefined;
-        const p = try z_path(path, &z);
+        const p = z_path(path, &z) catch |err| return err;
         const wd = inotify_add_watch(fd as i32, p, 0x2 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x01000000); // … | IN_ONLYDIR
         if (wd < 0) return posix_error(errno());
         return wd;
@@ -150,7 +150,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
         out.deinit(a);
     }
     var z: ZPath = undefined;
-    const p = try z_path(path, &z);
+    const p = z_path(path, &z) catch |err| return err;
     const d = posix.dir_open(p) orelse return posix_error(errno());
     defer posix.dir_close(d);
     var dir_flag: i32 = 0;

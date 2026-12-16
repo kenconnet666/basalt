@@ -72,7 +72,7 @@ pub const Server = struct {
     // 跑到 exit（或者输入完了）；返回进程的退出码
     pub fn run(self: *Server, h: Handler) jsonrpc.Error!u8 {
         self.h = h;
-        try self.ep.run(self as jsonrpc.Handler);
+        self.ep.run(self as jsonrpc.Handler) catch |err| return err;
         return if (#atomic_load(&self.state, .acquire) == shut_down) 0 else 1;
     }
 
@@ -240,7 +240,7 @@ fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8
     var input: List(u8) = .{};
     defer input.deinit(a);
     var iw = io.ListWriter{ .list = &input, .a };
-    for (msgs) |m| try framing.write(iw.writer(), .content_length, m);
+    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |err| return err);
     var src = io.BytesReader.init(input.items);
     var ow = io.ListWriter{ .list = out, .a };
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
@@ -254,8 +254,8 @@ fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Se
     var back = io.BytesReader.init(out);
     var r = framing.Reader{ .r = back.reader() };
     defer r.deinit(a);
-    while (try r.next(a, .content_length)) |body| {
-        const s = try json.parse(Seen, al, body, .{});
+    while (r.next(a, .content_length) catch |err| return err) |body| {
+        const s = json.parse(Seen, al, body, .{}) catch |err| return err;
         got[s.id as usize] = s;
     }
     return got;
@@ -266,7 +266,7 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
     var out: List(u8) = .{};
     defer out.deinit(a);
     var echo = Echo{};
-    const code = try session(a, &.{
+    const code = session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{\"general\":{\"positionEncodings\":[\"utf-16\",\"utf-8\"]}}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///a\",\"languageId\":\"x\",\"version\":1,\"text\":\"héllo\\nworld\"}}}",
@@ -276,22 +276,22 @@ test "生命周期：initialize 协商 UTF-8 和增量同步、文档表跟着 d
         "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
         "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
-    }, &echo as Handler, &out);
-    try #expect(code == 0);
-    try #expect(echo.notes == 3); // initialized、didOpen、didChange
+    }, &echo as Handler, &out) catch |err| return err;
+    #expect(code == 0) catch |err| return err;
+    #expect(echo.notes == 3) catch |err| return err; // initialized、didOpen、didChange
 
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
-    const got = try replies(al, a, out.items);
-    const init = try json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options);
-    try #expect(init.capabilities.position_encoding.? == "utf-8");
-    try #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental);
-    try #expect(init.capabilities.hover_provider.?.boolean);
-    try #expect(try json.parse([]const u8, al, got[2].?.result.?.text, .{}) == "hello\nworld"); // é 是 2 个字节：UTF-8 的列 1～3
-    try #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null); // shutdown 回 null
-    try #expect(got[4].?.error_.?.code == jsonrpc.invalid_request);
-    try #expect(got[5] == null); // exit 以后不再读
+    const got = replies(al, a, out.items) catch |err| return err;
+    const init = json.parse(protocol.InitializeResult, al, got[1].?.result.?.text, json_options) catch |err| return err;
+    #expect(init.capabilities.position_encoding.? == "utf-8") catch |err| return err;
+    #expect(init.capabilities.text_document_sync.?.text_document_sync_options.change.? == .incremental) catch |err| return err;
+    #expect(init.capabilities.hover_provider.?.boolean) catch |err| return err;
+    #expect((json.parse([]const u8, al, got[2].?.result.?.text, .{}) catch |err| return err) == "hello\nworld") catch |err| return err; // é 是 2 个字节：UTF-8 的列 1～3
+    #expect(got[3] != null and got[3].?.error_ == null and got[3].?.result == null) catch |err| return err; // shutdown 回 null
+    #expect(got[4].?.error_.?.code == jsonrpc.invalid_request) catch |err| return err;
+    #expect(got[5] == null) catch |err| return err; // exit 以后不再读
 }
 
 test "生命周期：initialize 以前的请求回 server_not_initialized、通知丢掉；没 shutdown 就 exit 是退出码 1" {
@@ -299,15 +299,15 @@ test "生命周期：initialize 以前的请求回 server_not_initialized、通�
     var out: List(u8) = .{};
     defer out.deinit(a);
     var echo = Echo{};
-    const code = try session(a, &.{
+    const code = session(a, &.{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"test/text\",\"params\":{\"uri\":\"file:///a\"}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
-    }, &echo as Handler, &out);
-    try #expect(code == 1);
-    try #expect(echo.notes == 0);
+    }, &echo as Handler, &out) catch |err| return err;
+    #expect(code == 1) catch |err| return err;
+    #expect(echo.notes == 0) catch |err| return err;
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    const got = try replies(arena.allocator(), a, out.items);
-    try #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized);
+    const got = replies(arena.allocator(), a, out.items) catch |err| return err;
+    #expect(got[1].?.error_.?.code == protocol.ErrorCodes.server_not_initialized) catch |err| return err;
 }

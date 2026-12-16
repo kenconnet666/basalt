@@ -23,7 +23,7 @@ pub const Patch = struct {
     // edits 要按旧坐标排好、互不重叠，新坐标和旧坐标一致（每段之间不变的部分一样长）；debug 档查
     pub fn init(a: mem.Allocator, edits: []const Edit) mem.Error!Patch {
         var p = Patch{};
-        for (edits) |e| try p.push(a, e);
+        for (edits) |e| (p.push(a, e) catch |err| return err);
         return p;
     }
 
@@ -43,7 +43,7 @@ pub const Patch = struct {
         } else if (e.old_start != e.new_start) {
             #panic("patch: the first edit's unchanged prefix differs");
         }
-        try self.edits.push(a, e);
+        self.edits.push(a, e) catch |err| return err;
     }
 
     // 旧坐标 → 新坐标。落在被换掉的区间里（含起点、不含终点）或纯插入的位置上时：left 到换上的开头，right 到结尾
@@ -87,12 +87,12 @@ pub const Patch = struct {
                     grew = true;
                 }
             }
-            try out.edits.push(a, .{
+            out.edits.push(a, .{
                 .old_start = ((start as i64) - start_dx) as usize,
                 .old_end = ((end as i64) - dx) as usize,
                 .new_start = ((start as i64) + start_dy) as usize,
                 .new_end = ((end as i64) + dy) as usize,
-            });
+            }) catch |err| return err;
         }
         return out;
     }
@@ -101,8 +101,8 @@ pub const Patch = struct {
     pub fn invert(self: *const Patch, a: mem.Allocator) mem.Error!Patch {
         var out = Patch{};
         errdefer out.deinit(a);
-        try out.edits.ensure_capacity(a, self.edits.len());
-        for (self.edits.items) |e| try out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end });
+        out.edits.ensure_capacity(a, self.edits.len()) catch |err| return err;
+        for (self.edits.items) |e| (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end }) catch |err| return err);
         return out;
     }
 };

@@ -135,7 +135,7 @@ pub const Evented = struct {
             .in_flight = 0,
             .seq = 0,
             .cur_task = null,
-            .os = try ev_init(a),
+            .os = ev_init(a) catch |err| return err,
             .remote_lock = .{},
             .remote = .{},
             .remote_wakes = .{},
@@ -338,15 +338,15 @@ pub const Evented = struct {
 
     // 监听、绑定的套接字交给后端（Windows 接到完成端口上），接不上关掉
     pub fn tcp_listen(self: *Evented, addr: Address) NetError!Socket {
-        return self.adopt(try tcp_listen_sync(addr), addr.v6);
+        return self.adopt(tcp_listen_sync(addr) catch |err| return err, addr.v6);
     }
 
     pub fn local_listen(self: *Evented, path: []const u8) NetError!Socket {
-        return self.adopt(try local_listen_sync(path), false);
+        return self.adopt(local_listen_sync(path) catch |err| return err, false);
     }
 
     pub fn udp_bind(self: *Evented, addr: Address) NetError!Socket {
-        return self.adopt(try udp_bind_sync(addr), addr.v6);
+        return self.adopt(udp_bind_sync(addr) catch |err| return err, addr.v6);
     }
 
     fn adopt(self: *Evented, s: Socket, v6: bool) NetError!Socket {

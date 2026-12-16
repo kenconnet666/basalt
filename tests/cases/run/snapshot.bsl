@@ -36,11 +36,11 @@ fn reader() void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var ts: [3]thread.Thread(void) = undefined;
-    for (&ts) |*t| t.* = try thread.spawn(a, .{}, reader, .{});
+    for (&ts) |*t| t.* = thread.spawn(a, .{}, reader, .{}) catch |err| return err;
     for (1..2001) |i| {
         var t = Table{ .a = i as i64, .b = -(i as i64), .data = undefined };
         for (&t.data) |*d| d.* = (i & 0xFF) as u8;
-        try snap.publish(a, t);
+        snap.publish(a, t) catch |err| return err;
     }
     #atomic_store(&stop, 1, .release);
     for (&ts) |*t| t.join();

@@ -72,7 +72,7 @@ const Payload = struct {
     body: Body,
     pub fn json_write(self: Payload, w: io.Writer, opts: json.Options) io.Error!void {
         _ = opts;
-        try json.write_with(w, self.body, .{ .case = .camel, .omit_null = true });
+        json.write_with(w, self.body, .{ .case = .camel, .omit_null = true }) catch |err| return err;
     }
 };
 
@@ -336,12 +336,12 @@ const Session = struct {
             if (args.filter == "named") return &.{};
             return d.elements(t, parent, args.start, args.count);
         }
-        const names = try d.children(t, parent);
+        const names = d.children(t, parent) catch |err| return err;
         const head = named_page(names, args);
         if (args.filter == "named" or parent.count == 0 or (args.count != 0 and head.len == args.count)) return head;
         const start = args.start -| names.len;
         const count = if (args.count == 0) #min(parent.count, 4096) as usize else args.count - head.len;
-        const tail = try d.elements(t, parent, start, count);
+        const tail = d.elements(t, parent, start, count) catch |err| return err;
         if (head.len == 0) return tail;
         if (tail.len == 0) return head;
         const result = mem.alloc(t, debugger.LocalValue, head.len + tail.len).!;

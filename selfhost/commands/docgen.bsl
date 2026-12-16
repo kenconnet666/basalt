@@ -293,14 +293,14 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
         \\
     ;
     const file = fmt.alloc_print(al, $"{dir}/geo.bsl").!;
-    try io.write_file(io.blocking(), file, src);
+    io.write_file(io.blocking(), file, src) catch |err| return err;
     const out = fmt.alloc_print(al, $"{dir}/doc").!;
-    try #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={out}").! }) == 0);
-    const t = try io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{out}/geo.md").!);
-    try #expect(t.starts_with("# geo\n\n平面几何。"));
-    try #expect(t.index_of("## struct Vec2\n\n```basalt\npub const Vec2\n```\n\n二维的点") != null);
-    try #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null);
-    try #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null);
-    try #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null);
-    try #expect(t.index_of("hidden") == null);
+    #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={out}").! }) == 0) catch |err| return err;
+    const t = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{out}/geo.md").!) catch |err| return err;
+    #expect(t.starts_with("# geo\n\n平面几何。")) catch |err| return err;
+    #expect(t.index_of("## struct Vec2\n\n```basalt\npub const Vec2\n```\n\n二维的点") != null) catch |err| return err;
+    #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null) catch |err| return err;
+    #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null) catch |err| return err;
+    #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null) catch |err| return err;
+    #expect(t.index_of("hidden") == null) catch |err| return err;
 }

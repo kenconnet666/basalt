@@ -123,7 +123,7 @@ fn digits_or_null(s: []const u8) ?u32 {
 
 fn maybe_digits(s: []const u8) ParseError!?u32 {
     if (s.len == 0) return null;
-    return try digits(s);
+    return digits(s) catch |err| return err;
 }
 
 // E!Color 上 if 的两支直接写 .red / .green（落到 Color 再包）

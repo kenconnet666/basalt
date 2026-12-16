@@ -54,7 +54,7 @@ pub const SoA(T: type) = struct {
     }
 
     pub fn push(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
-        if (self.len == self.cap) try self.grow(a, if (self.cap == 0) 8 else self.cap * 2);
+        if (self.len == self.cap) (self.grow(a, if (self.cap == 0) 8 else self.cap * 2) catch |err| return err);
         self.len += 1;
         self.set(self.len - 1, v);
     }
@@ -90,7 +90,7 @@ pub const SoA(T: type) = struct {
             }
         }
         for (#fields(T)) |f| {
-            #field(fresh, f.name) = try mem.alloc(a, f.type, cap);
+            #field(fresh, f.name) = mem.alloc(a, f.type, cap) catch |err| return err;
             got += 1;
         }
         for (#fields(T)) |f| {
@@ -113,22 +113,22 @@ test "SoA：按列放、按列改、拼回来、拿走" {
     const a = testing.allocator();
     var ps: SoA(Particle) = .{};
     defer ps.deinit(a);
-    for (0..20) |i| try ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 });
-    try #expect(ps.len == 20 and ps.cap >= 20);
+    for (0..20) |i| (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 }) catch |err| return err);
+    #expect(ps.len == 20 and ps.cap >= 20) catch |err| return err;
     for (ps.items("x"), ps.items("vx")) |*x, v| x.* += v; // 只碰 x、vx 两列
     const p = ps.get(3);
-    try #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive);
+    #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive) catch |err| return err;
     ps.set(0, .{ .x = -1, .y = 9, .vx = 0, .alive = false });
-    try #expect(ps.items("y")[0] == 9);
+    #expect(ps.items("y")[0] == 9) catch |err| return err;
     const gone = ps.swap_remove(0); // 最后一个（19）挪到 0
-    try #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5);
+    #expect(gone.x == -1 and ps.len == 19 and ps.items("x")[0] == 19.5) catch |err| return err;
     const last = ps.pop().?;
-    try #expect(last.x == 18.5 and ps.len == 18);
+    #expect(last.x == 18.5 and ps.len == 18) catch |err| return err;
     var alive: usize = 0;
     for (ps.items("alive")) |b| {
         if (b) alive += 1;
     }
-    try #expect(alive == 8); // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
+    #expect(alive == 8) catch |err| return err; // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18
     ps.clear();
-    try #expect(ps.pop() == null);
+    #expect(ps.pop() == null) catch |err| return err;
 }

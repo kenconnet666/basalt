@@ -38,13 +38,13 @@ pub const RootStore = struct {
 
     // 加一份 DER 的证书（拷一份）；解析不了的不加、返回假
     pub fn add_der(self: *RootStore, der: []const u8) mem.Error!bool {
-        const copy = try mem.dupe(self.a, u8, der);
+        const copy = mem.dupe(self.a, u8, der) catch |err| return err;
         const cert = x509.Certificate.parse(copy) catch {
             mem.free(self.a, copy);
             return false;
         };
-        try self.blobs.push(self.a, copy);
-        try self.certs.push(self.a, cert);
+        self.blobs.push(self.a, copy) catch |err| return err;
+        self.certs.push(self.a, cert) catch |err| return err;
         return true;
     }
 
@@ -61,9 +61,9 @@ pub const RootStore = struct {
             const e = rest[body_start..].index_of(end) orelse break;
             const body = rest[body_start .. body_start + e];
             rest = rest[body_start + e + end.len ..];
-            try buf.ensure_capacity(self.a, base64.max_decoded_len(body.len));
+            buf.ensure_capacity(self.a, base64.max_decoded_len(body.len)) catch |err| return err;
             const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
-            if (try self.add_der(buf.items.ptr[0..n])) added += 1;
+            if (self.add_der(buf.items.ptr[0..n]) catch |err| return err) added += 1;
         }
         return added;
     }
@@ -72,7 +72,7 @@ pub const RootStore = struct {
     pub fn system(a: mem.Allocator) Error!RootStore {
         var self = RootStore.init(a);
         errdefer self.deinit();
-        try add_system(&self); // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
+        add_system(&self) catch |err| return err; // 按系统：roots_system.windows.bsl（证书库）、roots_system.bsl（各发行版的 PEM 包）
         if (self.certs.items.len == 0) return error.no_roots;
         return self;
     }
@@ -81,7 +81,7 @@ pub const RootStore = struct {
 import std.core.testing;
 
 test "系统的根证书：读得到、解析得了的有几十个以上" {
-    var store = try RootStore.system(testing.allocator());
+    var store = RootStore.system(testing.allocator()) catch |err| return err;
     defer store.deinit();
-    try #expect(store.certs.items.len >= 20);
+    #expect(store.certs.items.len >= 20) catch |err| return err;
 }

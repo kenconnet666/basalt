@@ -40,7 +40,7 @@ pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
     const gap = if (spec.width > width) spec.width - width else 0;
     const fill_char: u8 = if (spec.fill == 0) ' ' else spec.fill;
     const before: usize = if (spec.align == '>') gap else if (spec.align == '^') gap / 2 else 0;
-    try fill(w, fill_char, before);
+    fill(w, fill_char, before) catch |err| return err;
     const digits = if (spec.upper) "0123456789ABCDEF" else "0123456789abcdef";
     var chunk: [64]u8 = undefined;
     var i: usize = 0;
@@ -50,7 +50,7 @@ pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
             chunk[2 * k] = digits[body[i + k] >> 4];
             chunk[2 * k + 1] = digits[body[i + k] & 0xf];
         }
-        try w.write(chunk[0 .. 2 * n]);
+        w.write(chunk[0 .. 2 * n]) catch |err| return err;
         i += n;
     }
     return fill(w, fill_char, gap - before);
@@ -323,21 +323,21 @@ pub fn write_numeric(w: io.Writer, sign: []const u8, body: []const u8, spec: Spe
 fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bool) io.Error!void {
     const len = sign.len + body.len;
     if (spec.width <= len) {
-        if (sign.len > 0) try w.write(sign);
+        if (sign.len > 0) (w.write(sign) catch |err| return err);
         return w.write(body);
     }
     const gap = spec.width - len;
     if (numeric and spec.zero and spec.align == 0) {
-        if (sign.len > 0) try w.write(sign);
-        try fill(w, '0', gap);
+        if (sign.len > 0) (w.write(sign) catch |err| return err);
+        fill(w, '0', gap) catch |err| return err;
         return w.write(body);
     }
     const fill_char: u8 = if (spec.fill == 0) ' ' else spec.fill;
     const align: u8 = if (spec.align != 0) spec.align else if (numeric) '>' else '<';
     const before: usize = if (align == '<') 0 else if (align == '^') gap / 2 else gap;
-    try fill(w, fill_char, before);
-    if (sign.len > 0) try w.write(sign);
-    try w.write(body);
+    fill(w, fill_char, before) catch |err| return err;
+    if (sign.len > 0) (w.write(sign) catch |err| return err);
+    w.write(body) catch |err| return err;
     return fill(w, fill_char, gap - before);
 }
 
@@ -347,7 +347,7 @@ fn fill(w: io.Writer, c: u8, n: usize) io.Error!void {
     var left = n;
     while (left > 0) {
         const k = if (left < chunk.len) left else chunk.len;
-        try w.write(chunk[0..k]);
+        w.write(chunk[0..k]) catch |err| return err;
         left -= k;
     }
 }

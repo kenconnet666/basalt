@@ -70,7 +70,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     var scratch = mem.Arena.init(mem.c_allocator());
     defer scratch.deinit();
     const a = scratch.allocator();
-    const tool = try server_path(a);
+    const tool = server_path(a) catch |err| return err;
     const line = fmt.alloc_print(a, $"_ {args}") catch return error.out_of_memory;
     var parsed = process.split_command_line(a, line) catch return error.out_of_memory;
     defer parsed.deinit(a);
@@ -89,9 +89,9 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     }
     // 已连接的 fd 上，debugserver 启动目标后的第一个请求应为 qLaunchSuccess。
     // 先读启动错误，避免把后续的断开连接误报为查不到进程号。
-    _ = try handshake(s, a, "qLaunchSuccess");
-    _ = try handshake(s, a, "qSupported:");
-    const info = try handshake(s, a, "qProcessInfo");
+    _ = handshake(s, a, "qLaunchSuccess") catch |err| return err;
+    _ = handshake(s, a, "qSupported:") catch |err| return err;
+    const info = handshake(s, a, "qProcessInfo") catch |err| return err;
     const pid = remote_protocol.field(info, "pid") orelse {
         io.eprintln("error: debugserver qProcessInfo returned no process id");
         return error.launch_failed;
@@ -100,12 +100,12 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
         io.eprintln("error: debugserver qProcessInfo returned an invalid process id");
         return error.launch_failed;
     };
-    const stop = try handshake(s, a, "?");
-    try threads_at_stop(d, a, stop);
+    const stop = handshake(s, a, "?") catch |err| return err;
+    threads_at_stop(d, a, stop) catch |err| return err;
     d.main_tid = d.tid;
-    const loaded = try loaded_images(s, a);
+    const loaded = loaded_images(s, a) catch |err| return err;
     const exe_image = remote_protocol.executable(loaded) orelse return error.no_symbols;
-    try relocate_macho(&d.primary, exe_image);
+    relocate_macho(&d.primary, exe_image) catch |err| return err;
     refresh_macho(d, loaded);
 }
 
@@ -196,9 +196,9 @@ pub fn os_reg(d: *Debugger, r: Reg) DebugError!u64 {
 
 pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     var regs = unwind.Regs.init();
-    regs.rip = try read_reg(d, 32);
-    regs.r[4] = try read_reg(d, 31);
-    regs.r[5] = try read_reg(d, 29);
+    regs.rip = read_reg(d, 32) catch |err| return err;
+    regs.r[4] = read_reg(d, 31) catch |err| return err;
+    regs.r[5] = read_reg(d, 29) catch |err| return err;
     return regs;
 }
 
@@ -211,7 +211,7 @@ fn change(d: *Debugger, set: bool, kind: u8, addr: u64, size: u8) DebugError!voi
 }
 
 pub fn os_insert(d: *Debugger, bp: *Breakpoint) DebugError!void {
-    try change(d, true, 0, bp.addr, 4);
+    change(d, true, 0, bp.addr, 4) catch |err| return err;
     bp.inserted = true;
 }
 
@@ -237,9 +237,9 @@ fn advance_remote(d: *Debugger, single: bool) DebugError!Event {
         d.done = true;
         return .{ .exited = if (reply[0] == 'X') 128 + code else code };
     }
-    try threads_at_stop(d, t, reply);
+    threads_at_stop(d, t, reply) catch |err| return err;
     if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
-    const pc = try d.pc();
+    const pc = d.pc() catch |err| return err;
     if (code == 5) {
         for (d.bps.items) |*bp| {
             if (bp.addr == pc and bp.inserted) {
@@ -268,7 +268,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.done) return error.bad_state;
     if (d.pending_exception) {
         // 等继续时再改 PC，检查堆栈时仍能看到真正的停点。read_reg 选择事件线程。
-        const pc = try read_reg(d, 32);
+        const pc = read_reg(d, 32) catch |err| return err;
         const next = #checked_add(pc, 4) orelse return error.bad_state;
         d.remote.?.write_pc(d.a, 32, next) catch return error.system_error;
         d.pending_exception = false;
@@ -276,9 +276,9 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     if (d.at_bp) |stopped| {
         d.at_bp = null;
         if (d.break_at(stopped) != null) {
-            const ev = try advance_remote(d, true);
+            const ev = advance_remote(d, true) catch |err| return err;
             if (!d.done) {
-                for (d.bps.items) |*bp| if (bp.addr == stopped) try os_insert(d, bp);
+                for (d.bps.items) |*bp| if (bp.addr == stopped) (os_insert(d, bp) catch |err| return err);
             }
             if (single or ev != .stepped) return ev;
         }
@@ -288,7 +288,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
 
 // arm64 帧记录是上一帧的 x29 和返回地址。只在对齐、地址递增时继续，避开损坏的帧链。
 pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFrame {
-    const regs = try os_regs(d);
+    const regs = os_regs(d) catch |err| return err;
     var cur = StackFrame{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5] };
     var stack: List(StackFrame) = .{};
     defer stack.deinit(a);

@@ -10,6 +10,6 @@ test "表格" {
     const a = mem.c_allocator();
     const s = fmt.alloc_print(a, $"name  qty\npen   {3}\nink   {12}").!;
     defer mem.free(a, s);
-    try #expect_snapshot(s);
-    try #expect_snapshot(42 * 2);
+    #expect_snapshot(s) catch |err| return err;
+    #expect_snapshot(42 * 2) catch |err| return err;
 }

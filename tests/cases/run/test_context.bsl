@@ -12,10 +12,10 @@ const rounds = #zero([130]u8);
 test "关闭的测试状态不会被复用" for (rounds) |round| {
     _ = round;
     const state = bs_test_alloc_state();
-    try #expect(bs_test_alloc_state() == state);
+    #expect(bs_test_alloc_state() == state) catch |err| return err;
     if (previous) |old| {
-        try #expect(old != state);
-        try #expect(bs_test_alloc(old, 7, 8) == null);
+        #expect(old != state) catch |err| return err;
+        #expect(bs_test_alloc(old, 7, 8) == null) catch |err| return err;
     }
     const p = bs_test_alloc(state, 7, 8) orelse return error.out_of_memory;
     bs_test_free(state, p, 7, 8);

@@ -274,21 +274,21 @@ fn copy_slots(dst: []usize, src: []const usize) void {
 pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
     var b = Builder.init(a);
     defer b.deinit();
-    try b.build(pattern);
-    const prog = try b.prog.to_owned();
+    b.build(pattern) catch |err| return err;
+    const prog = b.prog.to_owned() catch |err| return err;
     errdefer mem.free(a, prog);
-    const rprog = try b.rprog.to_owned();
+    const rprog = b.rprog.to_owned() catch |err| return err;
     errdefer mem.free(a, rprog);
-    const classes = try b.classes.to_owned();
+    const classes = b.classes.to_owned() catch |err| return err;
     errdefer mem.free(a, classes);
-    const names = try mem.alloc(a, GroupName, b.parser.names.len());
+    const names = mem.alloc(a, GroupName, b.parser.names.len()) catch |err| return err;
     var copied: usize = 0;
     errdefer {
         for (names[0..copied]) |n| mem.free(a, n.name);
         mem.free(a, names);
     }
     for (b.parser.names.items, 0..) |n, i| {
-        names[i] = .{ .name = try mem.dupe(a, u8, n.name), .index = n.index };
+        names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| return err, .index = n.index };
         copied += 1;
     }
     return from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
@@ -352,9 +352,9 @@ fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, class
     const n = prog.len;
     const groups = ngroups as usize;
     const ns = 2 * groups;
-    const ints = try mem.alloc(a, u32, 3 * n + 2 * n + 2);
+    const ints = mem.alloc(a, u32, 3 * n + 2 * n + 2) catch |err| return err;
     errdefer mem.free(a, ints);
-    const slots = try mem.alloc(a, usize, 2 * n * ns + ns + (2 * n + 3) * ns);
+    const slots = mem.alloc(a, usize, 2 * n * ns + ns + (2 * n + 3) * ns) catch |err| return err;
     return Regex{
         .a,
         .prog,
@@ -400,14 +400,14 @@ const Vec(T: type) = struct {
 
     fn push(self: *Self, x: T) Error!void {
         const n = self.items.len;
-        if (n == self.cap) try self.grow(n + 1);
+        if (n == self.cap) (self.grow(n + 1) catch |err| return err);
         self.items = self.items.ptr[0 .. n + 1];
         self.items[n] = x;
     }
 
     fn append(self: *Self, xs: []const T) Error!void {
         const n = self.items.len;
-        if (n + xs.len > self.cap) try self.grow(n + xs.len);
+        if (n + xs.len > self.cap) (self.grow(n + xs.len) catch |err| return err);
         self.items = self.items.ptr[0 .. n + xs.len];
         for (xs, 0..) |x, i| self.items[n + i] = x;
     }
@@ -427,7 +427,7 @@ const Vec(T: type) = struct {
         const a = self.a orelse return error.too_big;
         var cap = if (self.cap < 16) 16 else self.cap * 2;
         if (cap < need) cap = need;
-        const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
+        const grown = mem.realloc(a, self.items.ptr[0..self.cap], cap) catch |err| return err;
         self.items = grown[0..self.items.len];
         self.cap = cap;
     }
@@ -435,7 +435,7 @@ const Vec(T: type) = struct {
     // 交出装着的（按长度重新分配）；之后是空的
     fn to_owned(self: *Self) Error![]T {
         const a = self.a orelse return error.too_big;
-        const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
+        const out = mem.realloc(a, self.items.ptr[0..self.cap], self.items.len) catch |err| return err;
         self.items = &.{};
         self.cap = 0;
         return out;
@@ -482,18 +482,18 @@ const Builder = struct {
     // 解析，编正着的（save 0、树、save 1、match）和倒着的（倒着的树、match）
     fn build(self: *Builder, pattern: []const u8) Error!void {
         self.parser.p = pattern;
-        const root = try self.parser.alt();
+        const root = self.parser.alt() catch |err| return err;
         if (self.parser.i != pattern.len) return error.syntax;
-        try self.emit_program(root, false, &self.prog);
-        try self.emit_program(root, true, &self.rprog);
+        self.emit_program(root, false, &self.prog) catch |err| return err;
+        self.emit_program(root, true, &self.rprog) catch |err| return err;
     }
 
     fn emit_program(self: *Builder, root: u32, reverse: bool, out: *Vec(Inst)) Error!void {
         var e = Emitter{ .nodes = self.parser.nodes.items, .kids = self.parser.kids.items, .ranges = self.parser.ranges.items, .reverse, .prog = out, .classes = &self.classes, .trie = &self.trie, .leaves = &self.leaves };
-        if (!reverse) try e.inst(.{ .op = .save, .a = 0 });
-        try e.emit(root);
-        if (!reverse) try e.inst(.{ .op = .save, .a = 1 });
-        try e.inst(.{ .op = .match });
+        if (!reverse) (e.inst(.{ .op = .save, .a = 0 }) catch |err| return err);
+        e.emit(root) catch |err| return err;
+        if (!reverse) (e.inst(.{ .op = .save, .a = 1 }) catch |err| return err);
+        e.inst(.{ .op = .match }) catch |err| return err;
     }
 };
 
@@ -530,14 +530,14 @@ const Parser = struct {
     }
 
     fn node(self: *Parser, n: Node) Error!u32 {
-        try self.nodes.push(n);
+        self.nodes.push(n) catch |err| return err;
         return (self.nodes.len() - 1) as u32;
     }
 
     // scratch[from..] 搬进 kids：返回在 kids 里的起点
     fn take_kids(self: *Parser, from: usize) Error!u32 {
         const at = self.kids.len() as u32;
-        try self.kids.append(self.scratch.items[from..]);
+        self.kids.append(self.scratch.items[from..]) catch |err| return err;
         self.scratch.truncate(from);
         return at;
     }
@@ -545,35 +545,35 @@ const Parser = struct {
     // a|b|c
     fn alt(self: *Parser) Error!u32 {
         const from = self.scratch.len();
-        const first = try self.concat();
-        try self.scratch.push(first);
+        const first = self.concat() catch |err| return err;
+        self.scratch.push(first) catch |err| return err;
         while (self.i < self.p.len and self.p[self.i] == '|') {
             self.i += 1;
-            const next = try self.concat();
-            try self.scratch.push(next);
+            const next = self.concat() catch |err| return err;
+            self.scratch.push(next) catch |err| return err;
         }
         const n = self.scratch.len() - from;
         if (n == 1) return self.scratch.pop().?;
-        const at = try self.take_kids(from);
+        const at = self.take_kids(from) catch |err| return err;
         return self.node(.{ .kind = .alt, .a = at, .b = n as u32 });
     }
 
     fn concat(self: *Parser) Error!u32 {
         const from = self.scratch.len();
         while (self.i < self.p.len and self.p[self.i] != '|' and self.p[self.i] != ')') {
-            const x = try self.repeat();
-            try self.scratch.push(x);
+            const x = self.repeat() catch |err| return err;
+            self.scratch.push(x) catch |err| return err;
         }
         const n = self.scratch.len() - from;
         if (n == 0) return self.node(.{ .kind = .empty });
         if (n == 1) return self.scratch.pop().?;
-        const at = try self.take_kids(from);
+        const at = self.take_kids(from) catch |err| return err;
         return self.node(.{ .kind = .concat, .a = at, .b = n as u32 });
     }
 
     // 一个原子加上后面的 * + ? {m,n}
     fn repeat(self: *Parser) Error!u32 {
-        var x = try self.atom();
+        var x = self.atom() catch |err| return err;
         while (self.i < self.p.len) {
             const c = self.p[self.i];
             var lo: u32 = 0;
@@ -593,7 +593,7 @@ const Parser = struct {
             }
             const lazy = self.i < self.p.len and self.p[self.i] == '?';
             if (lazy) self.i += 1;
-            x = try self.node(.{ .kind = .repeat, .a = x, .b = lo, .c = hi, .lazy });
+            x = self.node(.{ .kind = .repeat, .a = x, .b = lo, .c = hi, .lazy }) catch |err| return err;
         }
         return x;
     }
@@ -637,10 +637,10 @@ const Parser = struct {
             const outer = self.fold; // 组里的 (?i) 只管到组的结尾
             if (self.i < self.p.len and self.p[self.i] == '?') {
                 self.i += 1;
-                if (try self.group_name()) |name| {
+                if (self.group_name() catch |err| return err) |name| {
                     self.groups += 1;
                     g = self.groups;
-                    try self.names.push(.{ .name, .index = g });
+                    self.names.push(.{ .name, .index = g }) catch |err| return err;
                 } else {
                     // (?:  (?i)  (?-i)  (?i:  (?-i:
                     var on = true;
@@ -670,7 +670,7 @@ const Parser = struct {
                 self.groups += 1;
                 g = self.groups;
             }
-            const inner = try self.alt();
+            const inner = self.alt() catch |err| return err;
             self.fold = outer;
             if (self.i >= self.p.len or self.p[self.i] != ')') return error.syntax;
             self.i += 1;
@@ -680,8 +680,8 @@ const Parser = struct {
         self.i += 1;
         if (c == '.') { // 除了 \n 的码点
             self.tmp.truncate(0);
-            try self.tmp.push(.{ .lo = 0, .hi = 9 });
-            try self.tmp.push(.{ .lo = 11, .hi = max_cp });
+            self.tmp.push(.{ .lo = 0, .hi = 9 }) catch |err| return err;
+            self.tmp.push(.{ .lo = 11, .hi = max_cp }) catch |err| return err;
             return self.class_from_tmp(false);
         }
         if (c == '^') return self.node(.{ .kind = .bol });
@@ -689,7 +689,7 @@ const Parser = struct {
         if (c == '[') return self.bracket();
         if (c == '\\') return self.escape();
         self.i -= 1;
-        return self.lit(try self.next_cp());
+        return self.lit(self.next_cp() catch |err| return err);
     }
 
     // 字面：(?i) 时换成和它折叠成同一个的那几个
@@ -699,7 +699,7 @@ const Parser = struct {
             const n = text.case_orbit(cp, &buf);
             if (n > 1) {
                 self.tmp.truncate(0);
-                for (buf[0..n]) |x| try self.tmp.push(.{ .lo = x, .hi = x });
+                for (buf[0..n]) |x| (self.tmp.push(.{ .lo = x, .hi = x }) catch |err| return err);
                 return self.class_from_tmp(false);
             }
         }
@@ -738,8 +738,8 @@ const Parser = struct {
             return self.node(.{ .kind = .word_b });
         }
         self.tmp.truncate(0);
-        if (try self.class_escape()) return self.class_from_tmp(false);
-        return self.lit(try self.char_escape());
+        if (self.class_escape() catch |err| return err) return self.class_from_tmp(false);
+        return self.lit(self.char_escape() catch |err| return err);
     }
 
     // \d \w \s（只算 ASCII）、大写的反面、\p{…} \P{…}：区间加进 tmp；不是这些返回 false（什么都没读）
@@ -762,13 +762,13 @@ const Parser = struct {
             n = 2;
         } else if (c == 'p' or c == 'P') {
             self.i += 1;
-            try self.unicode_class(c == 'P');
+            self.unicode_class(c == 'P') catch |err| return err;
             return true;
         } else {
             return false;
         }
         self.i += 1;
-        if (c >= 'A' and c <= 'Z') try push_complement(buf[0..n], &self.tmp) else try self.tmp.append(buf[0..n]);
+        if (c >= 'A' and c <= 'Z') (push_complement(buf[0..n], &self.tmp) catch |err| return err) else self.tmp.append(buf[0..n]) catch |err| return err;
         return true;
     }
 
@@ -791,21 +791,21 @@ const Parser = struct {
             var next: u32 = 0; // 表里下一个没讲到的码点（要 Cn 时空隙就是）
             var it = text.category_table();
             while (it.next()) |r| {
-                if (mask & 1 != 0 and r.lo > next) try add_merged(&self.set, next, r.lo - 1);
-                if (mask & ((1 as u32) << r.value) != 0) try add_merged(&self.set, r.lo, r.hi);
+                if (mask & 1 != 0 and r.lo > next) (add_merged(&self.set, next, r.lo - 1) catch |err| return err);
+                if (mask & ((1 as u32) << r.value) != 0) (add_merged(&self.set, r.lo, r.hi) catch |err| return err);
                 next = r.hi + 1;
             }
-            if (mask & 1 != 0 and next <= max_cp) try add_merged(&self.set, next, max_cp);
+            if (mask & 1 != 0 and next <= max_cp) (add_merged(&self.set, next, max_cp) catch |err| return err);
         } else if (text.ascii.eql_ignore_case(name, "any")) {
-            try self.set.push(.{ .lo = 0, .hi = max_cp });
+            self.set.push(.{ .lo = 0, .hi = max_cp }) catch |err| return err;
         } else {
             const id = text.script_id(name) orelse return error.syntax;
             var it = text.script_table();
             while (it.next()) |r| {
-                if (r.value == id) try add_merged(&self.set, r.lo, r.hi);
+                if (r.value == id) (add_merged(&self.set, r.lo, r.hi) catch |err| return err);
             }
         }
-        if (neg) try push_complement(self.set.items, &self.tmp) else try self.tmp.append(self.set.items);
+        if (neg) (push_complement(self.set.items, &self.tmp) catch |err| return err) else self.tmp.append(self.set.items) catch |err| return err;
     }
 
     // 单个字符的转义：\n \t \r、\xHH、\x{H…}、标点和非 ASCII 的照字面；别的字母、数字留着以后用，算写法错
@@ -865,10 +865,10 @@ const Parser = struct {
             if (self.p[self.i] == '\\') {
                 self.i += 1;
                 if (self.i >= self.p.len) return error.syntax;
-                if (try self.class_escape()) continue;
-                lo = try self.char_escape();
+                if (self.class_escape() catch |err| return err) continue;
+                lo = self.char_escape() catch |err| return err;
             } else {
-                lo = try self.next_cp();
+                lo = self.next_cp() catch |err| return err;
             }
             var hi = lo;
             if (self.i + 1 < self.p.len and self.p[self.i] == '-' and self.p[self.i + 1] != ']') {
@@ -876,13 +876,13 @@ const Parser = struct {
                 if (self.p[self.i] == '\\') {
                     self.i += 1;
                     if (self.i >= self.p.len) return error.syntax;
-                    hi = try self.char_escape();
+                    hi = self.char_escape() catch |err| return err;
                 } else {
-                    hi = try self.next_cp();
+                    hi = self.next_cp() catch |err| return err;
                 }
                 if (hi < lo) return error.syntax;
             }
-            try self.tmp.push(.{ .lo, .hi });
+            self.tmp.push(.{ .lo, .hi }) catch |err| return err;
         }
         self.i += 1; // ]
         return self.class_from_tmp(neg);
@@ -916,14 +916,14 @@ const Parser = struct {
                     const to_in = in_ranges(self.tmp.items[0..n], pr[1]);
                     if (from_in != to_in) {
                         const x = if (from_in) pr[1] else pr[0];
-                        try self.tmp.push(.{ .lo = x, .hi = x });
+                        self.tmp.push(.{ .lo = x, .hi = x }) catch |err| return err;
                     }
                 }
                 n = self.merge_tmp();
             }
         }
         const at = self.ranges.len() as u32;
-        if (neg) try push_complement(self.tmp.items[0..n], &self.ranges) else try self.ranges.append(self.tmp.items[0..n]);
+        if (neg) (push_complement(self.tmp.items[0..n], &self.ranges) catch |err| return err) else self.ranges.append(self.tmp.items[0..n]) catch |err| return err;
         return self.node(.{ .kind = .class, .a = at, .b = self.ranges.len() as u32 - at });
     }
 };
@@ -960,17 +960,17 @@ fn add_merged(out: *Vec(Range), lo: u32, hi: u32) Error!void {
         out.items[n - 1].hi = hi;
         return;
     }
-    try out.push(.{ .lo, .hi });
+    out.push(.{ .lo, .hi }) catch |err| return err;
 }
 
 // set（排好、不重叠）在 [0, max_cp] 里的补集，加到 out 后面
 fn push_complement(set: []const Range, out: *Vec(Range)) Error!void {
     var next: u32 = 0;
     for (set) |r| {
-        if (r.lo > next) try out.push(.{ .lo = next, .hi = r.lo - 1 });
+        if (r.lo > next) (out.push(.{ .lo = next, .hi = r.lo - 1 }) catch |err| return err);
         next = r.hi + 1;
     }
-    if (next <= max_cp) try out.push(.{ .lo = next, .hi = max_cp });
+    if (next <= max_cp) (out.push(.{ .lo = next, .hi = max_cp }) catch |err| return err);
 }
 
 // 一般类别的名字 → text.category_ranges 要的位：两个字母的是一类；一个字母的是这一大类全部（C 不含没分配的 Cn，同 RE2 / Go）
@@ -1008,7 +1008,7 @@ const Emitter = struct {
 
     fn inst(self: *Emitter, in: Inst) Error!void {
         if (self.prog.len() >= max_inst) return error.too_big;
-        try self.prog.push(in);
+        self.prog.push(in) catch |err| return err;
     }
 
     // 一串 jmp 用 a 串成的链（nil 结尾）：都改成跳到 target
@@ -1035,14 +1035,14 @@ const Emitter = struct {
                 const len = text.encode(n.a, &buf);
                 for (0..len) |j| {
                     const k = if (self.reverse) len - 1 - j else j;
-                    try self.inst(.{ .op = .byte, .a = buf[k] as u32 });
+                    self.inst(.{ .op = .byte, .a = buf[k] as u32 }) catch |err| return err;
                 }
             },
-            .class => try self.class(self.ranges[n.a as usize .. (n.a + n.b) as usize]),
+            .class => self.class(self.ranges[n.a as usize .. (n.a + n.b) as usize]) catch |err| return err,
             .concat => {
                 for (0 .. n.b as usize) |j| {
                     const k = if (self.reverse) n.b as usize - 1 - j else j;
-                    try self.emit(self.kids[n.a as usize + k]);
+                    self.emit(self.kids[n.a as usize + k]) catch |err| return err;
                 }
             },
             .alt => { // split L1, L2; L1: 第一个; jmp END; L2: split …；最后一个不要 split
@@ -1050,47 +1050,47 @@ const Emitter = struct {
                 for (0 .. n.b as usize) |j| {
                     const last = j + 1 == n.b as usize;
                     const s = self.here();
-                    if (!last) try self.inst(.{ .op = .split, .a = s + 1 });
-                    try self.emit(self.kids[n.a as usize + j]);
+                    if (!last) (self.inst(.{ .op = .split, .a = s + 1 }) catch |err| return err);
+                    self.emit(self.kids[n.a as usize + j]) catch |err| return err;
                     if (!last) {
                         const jp = self.here();
-                        try self.inst(.{ .op = .jmp, .a = chain });
+                        self.inst(.{ .op = .jmp, .a = chain }) catch |err| return err;
                         chain = jp;
                         self.prog.items[s as usize].b = self.here();
                     }
                 }
                 self.patch(chain, self.here());
             },
-            .repeat => try self.repeat(n),
+            .repeat => self.repeat(n) catch |err| return err,
             .group => {
-                if (n.b > 0 and !self.reverse) try self.inst(.{ .op = .save, .a = 2 * n.b });
-                try self.emit(n.a);
-                if (n.b > 0 and !self.reverse) try self.inst(.{ .op = .save, .a = 2 * n.b + 1 });
+                if (n.b > 0 and !self.reverse) (self.inst(.{ .op = .save, .a = 2 * n.b }) catch |err| return err);
+                self.emit(n.a) catch |err| return err;
+                if (n.b > 0 and !self.reverse) (self.inst(.{ .op = .save, .a = 2 * n.b + 1 }) catch |err| return err);
             },
-            .bol => try self.inst(.{ .op = if (self.reverse) Op.eol else Op.bol }),
-            .eol => try self.inst(.{ .op = if (self.reverse) Op.bol else Op.eol }),
-            .word_b => try self.inst(.{ .op = .word_b }),
+            .bol => self.inst(.{ .op = if (self.reverse) Op.eol else Op.bol }) catch |err| return err,
+            .eol => self.inst(.{ .op = if (self.reverse) Op.bol else Op.eol }) catch |err| return err,
+            .word_b => self.inst(.{ .op = .word_b }) catch |err| return err,
         }
     }
 
     // 先铺 lo 份，再是可选的：不限时是循环，限了是一串嵌套的可选（跳过一份就跳过剩下的全部）
     fn repeat(self: *Emitter, n: Node) Error!void {
         var k: u32 = 0;
-        while (k < n.b) : (k += 1) try self.emit(n.a);
+        while (k < n.b) : (k += 1) (self.emit(n.a) catch |err| return err);
         if (n.c == inf) { // L: split body, END; body; jmp L
             const l = self.here();
-            try self.inst(.{ .op = .split });
-            try self.emit(n.a);
-            try self.inst(.{ .op = .jmp, .a = l });
+            self.inst(.{ .op = .split }) catch |err| return err;
+            self.emit(n.a) catch |err| return err;
+            self.inst(.{ .op = .jmp, .a = l }) catch |err| return err;
             self.set_split(l, l + 1, self.here(), n.lazy);
             return;
         }
         var chain: u32 = nil; // 可选份的 split 用 b 串起来，最后一起填
         while (k < n.c) : (k += 1) {
             const l = self.here();
-            try self.inst(.{ .op = .split, .b = chain });
+            self.inst(.{ .op = .split, .b = chain }) catch |err| return err;
             chain = l;
-            try self.emit(n.a);
+            self.emit(n.a) catch |err| return err;
         }
         const end = self.here();
         while (chain != nil) {
@@ -1108,7 +1108,7 @@ const Emitter = struct {
         var hi1: u32 = 0;
         self.trie.truncate(0);
         self.leaves.truncate(0);
-        try self.trie.push(.{}); // 根
+        self.trie.push(.{}) catch |err| return err; // 根
         for (rs) |r| {
             if (r.lo < 0x80) {
                 const h = if (r.hi < 0x80) r.hi else 0x7F;
@@ -1117,7 +1117,7 @@ const Emitter = struct {
                 lo1 = r.lo;
                 hi1 = h;
             }
-            if (r.hi >= 0x80) try self.utf8_ranges(if (r.lo < 0x80) 0x80 else r.lo, r.hi);
+            if (r.hi >= 0x80) (self.utf8_ranges(if (r.lo < 0x80) 0x80 else r.lo, r.hi) catch |err| return err);
         }
         var ains: ?Inst = null;
         if (nascii == 1 and lo1 == hi1) {
@@ -1125,25 +1125,25 @@ const Emitter = struct {
         } else if (nascii == 1) {
             ains = Inst{ .op = .range, .a = lo1, .b = hi1 };
         } else if (nascii > 1) {
-            try self.classes.push(ascii);
+            self.classes.push(ascii) catch |err| return err;
             ains = Inst{ .op = .class, .a = (self.classes.len() - 1) as u32 };
         }
         const first = self.trie.items[0].first;
         if (first == nil) { // 只有 ASCII 的（或者空的：什么都不匹配）
-            try self.inst(ains orelse Inst{ .op = .range, .a = 1, .b = 0 });
+            self.inst(ains orelse Inst{ .op = .range, .a = 1, .b = 0 }) catch |err| return err;
             return;
         }
         var chain: u32 = nil;
         if (ains) |x| {
             const s = self.here();
-            try self.inst(.{ .op = .split, .a = s + 1 });
-            try self.inst(x);
+            self.inst(.{ .op = .split, .a = s + 1 }) catch |err| return err;
+            self.inst(x) catch |err| return err;
             const jp = self.here();
-            try self.inst(.{ .op = .jmp, .a = chain });
+            self.inst(.{ .op = .jmp, .a = chain }) catch |err| return err;
             chain = jp;
             self.prog.items[s as usize].b = self.here();
         }
-        try self.alts(first, &chain);
+        self.alts(first, &chain) catch |err| return err;
         self.patch(chain, self.here());
     }
 
@@ -1154,7 +1154,7 @@ const Emitter = struct {
             const t = self.trie.items[k as usize];
             const last = t.next == nil;
             const s = self.here();
-            if (!last) try self.inst(.{ .op = .split, .a = s + 1 });
+            if (!last) (self.inst(.{ .op = .split, .a = s + 1 }) catch |err| return err);
             if (t.first == nil) {
                 const key = (t.lo as u32) << 8 | t.hi as u32;
                 var shared: u32 = nil;
@@ -1165,18 +1165,18 @@ const Emitter = struct {
                 if (shared != nil and !last) {
                     self.prog.items[s as usize].a = shared;
                 } else if (shared != nil) {
-                    try self.inst(.{ .op = .jmp, .a = shared });
+                    self.inst(.{ .op = .jmp, .a = shared }) catch |err| return err;
                 } else {
-                    try self.leaves.push(key);
-                    try self.leaves.push(self.here());
-                    try self.byte_range(t.lo, t.hi);
+                    self.leaves.push(key) catch |err| return err;
+                    self.leaves.push(self.here()) catch |err| return err;
+                    self.byte_range(t.lo, t.hi) catch |err| return err;
                     const jp = self.here();
-                    try self.inst(.{ .op = .jmp, .a = chain.* });
+                    self.inst(.{ .op = .jmp, .a = chain.* }) catch |err| return err;
                     chain.* = jp;
                 }
             } else {
-                try self.byte_range(t.lo, t.hi);
-                try self.alts(t.first, chain);
+                self.byte_range(t.lo, t.hi) catch |err| return err;
+                self.alts(t.first, chain) catch |err| return err;
             }
             if (!last) self.prog.items[s as usize].b = self.here();
             k = t.next;
@@ -1249,7 +1249,7 @@ const Emitter = struct {
             var at: u32 = 0; // 根
             for (0..n) |j| {
                 const k = if (self.reverse) n - 1 - j else j;
-                at = try self.child(at, lb[k], hb[k]);
+                at = self.child(at, lb[k], hb[k]) catch |err| return err;
             }
         }
     }
@@ -1266,7 +1266,7 @@ const Emitter = struct {
             }
         }
         const idx = self.trie.len() as u32;
-        try self.trie.push(.{ .lo, .hi });
+        self.trie.push(.{ .lo, .hi }) catch |err| return err;
         if (last == nil) self.trie.items[at as usize].first = idx else self.trie.items[last as usize].next = idx;
         self.trie.items[at as usize].last = idx;
         return idx;
@@ -1350,16 +1350,16 @@ const Dfa = struct {
     // 从 from 往后跑，返回匹配的结尾（leftmost_first 时是最左、优先级最高的那个；不然是最后一个），没有是 none。
     // anchored 时只从 from 开始；first 时碰到第一个匹配就返回（只问有没有）
     fn forward(self: *Dfa, a: mem.Allocator, s: []const u8, from: usize, anchored: bool, first: bool) DfaError!usize {
-        try self.prepare(a);
+        self.prepare(a) catch |err| return err;
         var flags: u8 = if (anchored) 0 else searching;
         if (from == 0) flags |= at_start;
         if (from > 0 and is_word(s[from - 1])) flags |= prev_word;
         var start: [1]u32 = .{0};
-        var si = try self.intern(a, if (anchored) start[0..1] else start[0..0], flags);
+        var si = self.intern(a, if (anchored) start[0..1] else start[0..0], flags) catch |err| return err;
         var last: usize = none;
         var p = from;
         while (p < s.len) : (p += 1) {
-            si = try self.go(a, si, s[p]);
+            si = self.go(a, si, s[p]) catch |err| return err;
             const st = self.states.items[si as usize];
             if (st.flags & matched != 0) {
                 last = p;
@@ -1367,22 +1367,22 @@ const Dfa = struct {
             }
             if (st.len == 0 and st.flags & searching == 0) return last; // 死了：后面不会再有
         }
-        if (try self.eof_match(a, si)) last = s.len;
+        if (self.eof_match(a, si) catch |err| return err) last = s.len;
         return last;
     }
 
     // 倒着的程序从 end 往回跑到 lo，返回最小的开头（[开头, end) 匹配），没有是 none
     fn backward(self: *Dfa, a: mem.Allocator, s: []const u8, end: usize, lo: usize) DfaError!usize {
-        try self.prepare(a);
+        self.prepare(a) catch |err| return err;
         var flags: u8 = 0;
         if (end == s.len) flags |= at_start; // 倒着的“开头”是正着的结尾（倒着的程序里 $ 编成了 bol）
         if (end < s.len and is_word(s[end])) flags |= prev_word;
         var start: [1]u32 = .{0};
-        var si = try self.intern(a, start[0..1], flags);
+        var si = self.intern(a, start[0..1], flags) catch |err| return err;
         var best: usize = none;
         var q = end;
         while (q > lo) {
-            si = try self.go(a, si, s[q - 1]);
+            si = self.go(a, si, s[q - 1]) catch |err| return err;
             const st = self.states.items[si as usize];
             if (st.flags & matched != 0) best = q;
             q -= 1;
@@ -1390,9 +1390,9 @@ const Dfa = struct {
         }
         // 到了 lo：lo 这里结不结束要看 lo 前面那个字节（倒着跑的“下一个”）；lo 是 0 时就是结尾
         if (lo == 0) {
-            if (try self.eof_match(a, si)) best = 0;
+            if (self.eof_match(a, si) catch |err| return err) best = 0;
         } else {
-            const t = try self.go(a, si, s[lo - 1]);
+            const t = self.go(a, si, s[lo - 1]) catch |err| return err;
             if (self.states.items[t as usize].flags & matched != 0) best = lo;
         }
         return best;
@@ -1401,7 +1401,7 @@ const Dfa = struct {
     fn prepare(self: *Dfa, a: mem.Allocator) DfaError!void {
         self.clears = 0;
         if (self.mark.len == 0) {
-            self.mark = try mem.alloc(a, u32, self.prog.len);
+            self.mark = mem.alloc(a, u32, self.prog.len) catch |err| return err;
             for (self.mark) |*m| m.* = 0;
         }
     }
@@ -1412,15 +1412,15 @@ const Dfa = struct {
         const idx = (si * self.nclass + self.byte_class[c] as u32) as usize;
         const t = self.trans.items[idx];
         if (t != unknown) return t;
-        if (self.bytes() > budget) si = try self.reset(a, si);
-        const next = try self.step(a, si, c as u32);
+        if (self.bytes() > budget) si = self.reset(a, si) catch |err| return err;
+        const next = self.step(a, si, c as u32) catch |err| return err;
         self.trans.items[(si * self.nclass + self.byte_class[c] as u32) as usize] = next;
         return next;
     }
 
     fn eof_match(self: *Dfa, a: mem.Allocator, si: u32) DfaError!bool {
         if (self.states.items[si as usize].eof == 0) {
-            const m = try self.closure(a, si, eof);
+            const m = self.closure(a, si, eof) catch |err| return err;
             self.states.items[si as usize].eof = if (m) 2 else 1;
         }
         return self.states.items[si as usize].eof == 2;
@@ -1429,10 +1429,10 @@ const Dfa = struct {
     // 吃 c：先按上下文走完 ε（碰到 match 记下），再让要吃字节的指令吃 c
     fn step(self: *Dfa, a: mem.Allocator, si: u32, c: u32) DfaError!u32 {
         const flags = self.states.items[si as usize].flags;
-        const m = try self.closure(a, si, c);
+        const m = self.closure(a, si, c) catch |err| return err;
         self.nxt.clear();
         for (self.cons.items) |pc| {
-            if (accepts(self.prog[pc as usize], self.classes, c as u8)) try self.nxt.push(a, pc + 1);
+            if (accepts(self.prog[pc as usize], self.classes, c as u8)) (self.nxt.push(a, pc + 1) catch |err| return err);
         }
         var nf: u8 = 0;
         if (flags & searching != 0 and !(m and self.leftmost_first)) nf |= searching;
@@ -1457,34 +1457,34 @@ const Dfa = struct {
         while (k < total) : (k += 1) {
             const pc0 = if (k < st.len) self.pcs.items[(st.start + k) as usize] else 0;
             self.work.clear();
-            try self.work.push(a, pc0);
+            self.work.push(a, pc0) catch |err| return err;
             while (self.work.pop()) |pc| {
                 if (self.mark[pc as usize] == self.round) continue;
                 self.mark[pc as usize] = self.round;
                 const ins = self.prog[pc as usize];
                 switch (ins.op) {
-                    .jmp => try self.work.push(a, ins.a),
+                    .jmp => self.work.push(a, ins.a) catch |err| return err,
                     .split => {
-                        try self.work.push(a, ins.b);
-                        try self.work.push(a, ins.a);
+                        self.work.push(a, ins.b) catch |err| return err;
+                        self.work.push(a, ins.a) catch |err| return err;
                     },
-                    .save => try self.work.push(a, pc + 1),
+                    .save => self.work.push(a, pc + 1) catch |err| return err,
                     .bol => {
-                        if (st.flags & at_start != 0) try self.work.push(a, pc + 1);
+                        if (st.flags & at_start != 0) (self.work.push(a, pc + 1) catch |err| return err);
                     },
                     .eol => {
-                        if (c == eof) try self.work.push(a, pc + 1);
+                        if (c == eof) (self.work.push(a, pc + 1) catch |err| return err);
                     },
                     .word_b => {
                         const before = st.flags & prev_word != 0;
                         const after = c != eof and is_word(c as u8);
-                        if (before != after) try self.work.push(a, pc + 1);
+                        if (before != after) (self.work.push(a, pc + 1) catch |err| return err);
                     },
                     .match => {
                         found = true;
                         if (self.leftmost_first) return true;
                     },
-                    else => try self.cons.push(a, pc),
+                    else => self.cons.push(a, pc) catch |err| return err,
                 }
             }
         }
@@ -1493,7 +1493,7 @@ const Dfa = struct {
 
     // 找一样的状态（标记、指令列表都一样），没有就加一个
     fn intern(self: *Dfa, a: mem.Allocator, list: []const u32, flags: u8) DfaError!u32 {
-        if ((self.states.len() + 1) * 2 > self.table.len) try self.grow(a);
+        if ((self.states.len() + 1) * 2 > self.table.len) (self.grow(a) catch |err| return err);
         var h: u64 = 0xcbf29ce484222325 ^ (flags as u64);
         for (list) |x| h = (h ^ (x as u64)) *% 0x100000001b3;
         const mask = self.table.len - 1;
@@ -1503,10 +1503,10 @@ const Dfa = struct {
             if (self.same(si, list, flags)) return si;
         }
         const si = self.states.len() as u32;
-        try self.states.push(a, .{ .start = self.pcs.len() as u32, .len = list.len as u32, .flags });
-        try self.pcs.append_slice(a, list);
-        try self.trans.ensure_capacity(a, self.trans.len() + self.nclass as usize);
-        for (0 .. self.nclass as usize) |_| try self.trans.push(a, unknown);
+        self.states.push(a, .{ .start = self.pcs.len() as u32, .len = list.len as u32, .flags }) catch |err| return err;
+        self.pcs.append_slice(a, list) catch |err| return err;
+        self.trans.ensure_capacity(a, self.trans.len() + self.nclass as usize) catch |err| return err;
+        for (0 .. self.nclass as usize) |_| (self.trans.push(a, unknown) catch |err| return err);
         self.table[i] = si + 1;
         return si;
     }
@@ -1520,7 +1520,7 @@ const Dfa = struct {
 
     fn grow(self: *Dfa, a: mem.Allocator) DfaError!void {
         const n = if (self.table.len == 0) 64 else self.table.len * 2;
-        const t = try mem.alloc(a, u32, n);
+        const t = mem.alloc(a, u32, n) catch |err| return err;
         for (t) |*x| x.* = 0;
         if (self.table.len > 0) mem.free(a, self.table);
         self.table = t;
@@ -1543,7 +1543,7 @@ const Dfa = struct {
         if (self.clears > 8) return error.gave_up;
         const st = self.states.items[keep as usize];
         self.saved.clear();
-        try self.saved.append_slice(a, self.pcs.items[st.start as usize .. (st.start + st.len) as usize]);
+        self.saved.append_slice(a, self.pcs.items[st.start as usize .. (st.start + st.len) as usize]) catch |err| return err;
         self.states.clear();
         self.pcs.clear();
         self.trans.clear();

@@ -58,15 +58,15 @@ fn fast(fs: io.Io, hits: *u32) void {
 
 fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var log = Log{};
-    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
     defer l.close(fs);
     {
         var g = io.Group.init(fs, a);
-        try g.spawn(long_sleep, .{ fs, &log });
-        try g.spawn(waits_accept, .{ fs, l, &log });
+        g.spawn(long_sleep, .{ fs, &log }) catch |err| return err;
+        g.spawn(waits_accept, .{ fs, l, &log }) catch |err| return err;
         // 取消的那个不在组里（不然它把自己也取消了）：自己再起一个组
         var killer = io.Group.init(fs, a);
-        try killer.spawn(canceller, .{ fs, &g });
+        killer.spawn(canceller, .{ fs, &g }) catch |err| return err;
         g.wait();
         killer.wait();
     }
@@ -78,14 +78,14 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
         slow_result = if (e == error.timed_out) "timed_out" else "error?";
     };
     var hits: u32 = 0;
-    try io.with_timeout(fs, a, .from_secs(30), fast, .{ fs, &hits });
+    io.with_timeout(fs, a, .from_secs(30), fast, .{ fs, &hits }) catch |err| return err;
     const took = t0.elapsed().ms();
     io.print($"timeout: slow {slow_result} | fast ok {hits}{if (took > 10000) " (waited for the timer?)" else ""}\n");
 }
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var ev = try io.Evented.init(a, .{});
+    var ev = io.Evented.init(a, .{}) catch |err| return err;
     defer ev.deinit();
-    try ev.run(exercise, .{ ev.io(), a });
+    ev.run(exercise, .{ ev.io(), a }) catch |err| return err;
 }

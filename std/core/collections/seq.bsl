@@ -141,7 +141,7 @@ pub const Seq(I: type) = struct {
         defer s.deinit();
         var out: List(T) = .{};
         errdefer out.deinit(a);
-        while (s.next()) |x| try out.push(a, x);
+        while (s.next()) |x| (out.push(a, x) catch |err| return err);
         return out;
     }
 

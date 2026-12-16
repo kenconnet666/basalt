@@ -118,19 +118,19 @@ pub const DateTime = struct {
     pub fn parse(s: []const u8) ParseError!DateTime {
         var p = DateParser{ .s };
         var d = DateTime{ .year = 0, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
-        d.year = (try p.digits(4)) as i32;
-        try p.expect('-');
-        d.month = (try p.digits(2)) as u8;
-        try p.expect('-');
-        d.day = (try p.digits(2)) as u8;
+        d.year = (p.digits(4) catch |err| return err) as i32;
+        p.expect('-') catch |err| return err;
+        d.month = (p.digits(2) catch |err| return err) as u8;
+        p.expect('-') catch |err| return err;
+        d.day = (p.digits(2) catch |err| return err) as u8;
         if (d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in_month(d.year, d.month)) return error.syntax;
         if (p.done()) return d;
         if (!p.eat('T') and !p.eat('t') and !p.eat(' ')) return error.syntax;
-        d.hour = (try p.digits(2)) as u8;
-        try p.expect(':');
-        d.minute = (try p.digits(2)) as u8;
-        try p.expect(':');
-        d.second = (try p.digits(2)) as u8;
+        d.hour = (p.digits(2) catch |err| return err) as u8;
+        p.expect(':') catch |err| return err;
+        d.minute = (p.digits(2) catch |err| return err) as u8;
+        p.expect(':') catch |err| return err;
+        d.second = (p.digits(2) catch |err| return err) as u8;
         if (d.hour > 23 or d.minute > 59 or d.second > 60) return error.syntax; // 60：闰秒
         if (d.second == 60) d.second = 59;
         if (p.eat('.')) {
@@ -141,9 +141,9 @@ pub const DateTime = struct {
             d.offset = 0;
         } else if (!p.done()) {
             const sign: i32 = if (p.eat('+')) 1 else if (p.eat('-')) -1 else return error.syntax;
-            const oh = try p.digits(2);
-            try p.expect(':');
-            const om = try p.digits(2);
+            const oh = p.digits(2) catch |err| return err;
+            p.expect(':') catch |err| return err;
+            const om = p.digits(2) catch |err| return err;
             if (oh > 23 or om > 59) return error.syntax;
             d.offset = sign * ((oh * 3600 + om * 60) as i32);
         }
@@ -153,7 +153,7 @@ pub const DateTime = struct {
 
     pub fn format(self: DateTime, w: io.Writer, spec: fmt.Spec) io.Error!void {
         _ = spec;
-        try w.print($"{self.year:04}-{self.month:02}-{self.day:02}T{self.hour:02}:{self.minute:02}:{self.second:02}");
+        w.print($"{self.year:04}-{self.month:02}-{self.day:02}T{self.hour:02}:{self.minute:02}:{self.second:02}") catch |err| return err;
         if (self.offset == 0) return w.write("Z");
         const a = if (self.offset < 0) -self.offset else self.offset;
         const sign: []const u8 = if (self.offset < 0) "-" else "+";
@@ -574,8 +574,8 @@ test "模拟时间只影响 Instant，运行器仍能读取系统时钟" {
     defer virtual_clock = saved;
     const fake: u64 = 0xffffffffffffffff;
     virtual_clock = &fake;
-    try #expect(Instant.now().ns == fake);
-    try #expect(monotonic_ns() != fake);
+    #expect(Instant.now().ns == fake) catch |err| return err;
+    #expect(monotonic_ns() != fake) catch |err| return err;
 }
 
 test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不对的是 null" {
@@ -593,6 +593,6 @@ test "安卓的 tzdata：按名字找到那一段 TZif，没有的、格式不�
     mem.write(u32, d[116..].ptr, 4, .big); // 起点 4、长度 4
     mem.write(u32, d[120..].ptr, 4, .big);
     mem.copy(d[data .. data + 8], "TZifTZif");
-    try #expect(android_tzdata_entry(&d, "Asia/Shanghai").? == "TZif" and android_tzdata_entry(&d, "America/New_York").? == "TZif");
-    try #expect(android_tzdata_entry(&d, "Europe/Paris") == null and android_tzdata_entry("not tzdata at all, not tzdata", "UTC") == null);
+    #expect(android_tzdata_entry(&d, "Asia/Shanghai").? == "TZif" and android_tzdata_entry(&d, "America/New_York").? == "TZif") catch |err| return err;
+    #expect(android_tzdata_entry(&d, "Europe/Paris") == null and android_tzdata_entry("not tzdata at all, not tzdata", "UTC") == null) catch |err| return err;
 }

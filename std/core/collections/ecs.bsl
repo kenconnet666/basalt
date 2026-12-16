@@ -54,9 +54,9 @@ pub const Store(C: type) = struct {
             self.data.items[k] = v;
             return;
         }
-        while (self.sparse.items.len <= e) try self.sparse.push(a, 0);
-        try self.entities.push(a, e);
-        try self.data.push(a, v);
+        while (self.sparse.items.len <= e) (self.sparse.push(a, 0) catch |err| return err);
+        self.entities.push(a, e) catch |err| return err;
+        self.data.push(a, v) catch |err| return err;
         self.sparse.items[e] = self.data.items.len as u32;
     }
 
@@ -124,11 +124,11 @@ pub const World(comptime components: $T) = struct {
             self.alive_at.items[i] = true;
         } else {
             e = .{ .index = self.gens.items.len as u32, .gen = 0 };
-            try self.gens.push(a, 0);
-            try self.alive_at.push(a, true);
+            self.gens.push(a, 0) catch |err| return err;
+            self.alive_at.push(a, true) catch |err| return err;
         }
         self.live += 1;
-        for (#fields(C)) |f| try self.add(a, e, #field(comps, f.name));
+        for (#fields(C)) |f| (self.add(a, e, #field(comps, f.name)) catch |err| return err);
         return e;
     }
 
@@ -139,7 +139,7 @@ pub const World(comptime components: $T) = struct {
         self.gens.items[e.index] += 1;
         self.alive_at.items[e.index] = false;
         self.live -= 1;
-        try self.free.push(a, e.index);
+        self.free.push(a, e.index) catch |err| return err;
     }
 
     pub fn alive(self: *const Self, e: Entity) bool {
@@ -154,7 +154,7 @@ pub const World(comptime components: $T) = struct {
     // 加上（有了就换掉）；实体失效了是 error.dead_entity
     pub fn add(self: *Self, a: mem.Allocator, e: Entity, v: $V) anyerror!void {
         if (!self.alive(e)) return error.dead_entity;
-        try self.store(V).put(a, e.index, v);
+        self.store(V).put(a, e.index, v) catch |err| return err;
     }
 
     // 去掉；没有这个组件（或者实体失效了）是 false
@@ -294,36 +294,36 @@ test "ecs：加组件、查询（指针能改、拷贝不改）、排除、取�
     const a = testing.allocator();
     var w = Game{};
     defer w.deinit(a);
-    const e1 = try w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
-    const e2 = try w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} });
-    const e3 = try w.spawn(a, .{Position{ .x = 100 }});
-    try w.add(a, e3, Health{ .hp = 3 });
+    const e1 = w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } }) catch |err| return err;
+    const e2 = w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} }) catch |err| return err;
+    const e3 = w.spawn(a, .{Position{ .x = 100 }}) catch |err| return err;
+    w.add(a, e3, Health{ .hp = 3 }) catch |err| return err;
     for (0..3) |_| {
         for (w.query(.{ *Position, Velocity })) |.{ p, v }| p.x += v.dx;
     }
-    try #expect(w.get(e1, Position).?.x == 3 and w.get(e2, Position).?.x == 16 and w.get(e3, Position).?.x == 100);
+    #expect(w.get(e1, Position).?.x == 3 and w.get(e2, Position).?.x == 16 and w.get(e3, Position).?.x == 100) catch |err| return err;
     var moved: usize = 0;
     for (w.query_without(.{*Position}, .{Frozen})) |.{ p }| {
         p.x = 0;
         moved += 1;
     }
-    try #expect(moved == 2 and w.get(e2, Position).?.x == 16);
-    for (w.query(.{ Entity, Health })) |.{ id, h }| try #expect(id.index == e3.index and h.hp == 3);
-    try #expect(w.count(Position) == 3 and w.has(e3, Health) and !w.has(e1, Health));
+    #expect(moved == 2 and w.get(e2, Position).?.x == 16) catch |err| return err;
+    for (w.query(.{ Entity, Health })) |.{ id, h }| (#expect(id.index == e3.index and h.hp == 3) catch |err| return err);
+    #expect(w.count(Position) == 3 and w.has(e3, Health) and !w.has(e1, Health)) catch |err| return err;
 }
 
 test "ecs：despawn 以后句柄失效，下标重用、代数加一；去掉组件时挪动的那个还找得到" {
     const a = testing.allocator();
     var w = Game{};
     defer w.deinit(a);
-    const e1 = try w.spawn(a, .{Health{ .hp = 1 }});
-    const e2 = try w.spawn(a, .{Health{ .hp = 2 }});
-    const e3 = try w.spawn(a, .{Health{ .hp = 3 }});
-    try #expect(w.remove(e1, Health)); // e3 挪到 e1 的位置上
-    try #expect(w.get(e3, Health).?.hp == 3 and w.get(e2, Health).?.hp == 2 and w.get(e1, Health) == null);
-    try w.despawn(a, e2);
-    try #expect(!w.alive(e2) and w.len() == 2 and w.get(e2, Health) == null);
-    try #expect_error(error.dead_entity, w.add(a, e2, Health{ .hp = 9 }));
-    const e4 = try w.spawn(a, .{});
-    try #expect(e4.index == e2.index and e4.gen == e2.gen + 1 and w.alive(e4) and !w.alive(e2));
+    const e1 = w.spawn(a, .{Health{ .hp = 1 }}) catch |err| return err;
+    const e2 = w.spawn(a, .{Health{ .hp = 2 }}) catch |err| return err;
+    const e3 = w.spawn(a, .{Health{ .hp = 3 }}) catch |err| return err;
+    #expect(w.remove(e1, Health)) catch |err| return err; // e3 挪到 e1 的位置上
+    #expect(w.get(e3, Health).?.hp == 3 and w.get(e2, Health).?.hp == 2 and w.get(e1, Health) == null) catch |err| return err;
+    w.despawn(a, e2) catch |err| return err;
+    #expect(!w.alive(e2) and w.len() == 2 and w.get(e2, Health) == null) catch |err| return err;
+    #expect_error(error.dead_entity, w.add(a, e2, Health{ .hp = 9 })) catch |err| return err;
+    const e4 = w.spawn(a, .{}) catch |err| return err;
+    #expect(e4.index == e2.index and e4.gen == e2.gen + 1 and w.alive(e4) and !w.alive(e2)) catch |err| return err;
 }

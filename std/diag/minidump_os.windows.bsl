@@ -164,7 +164,7 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
         d.system.minor = rd32(vi, 8);
         d.system.build = rd32(vi, 12);
     }
-    d.modules = try collect_modules(a);
+    d.modules = collect_modules(a) catch |err| return err;
     // 异常：EXCEPTION_POINTERS { EXCEPTION_RECORD *, CONTEXT * }
     var fault_tid: u32 = 0;
     var fault_ctx: []const u8 = "";
@@ -202,11 +202,11 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
         if (tid == fault_tid and fault_ctx.len != 0) {
             add_thread(a, &t, fault_ctx);
         } else if (tid == me) {
-            const ctx = try aligned_context(a);
+            const ctx = aligned_context(a) catch |err| return err;
             RtlCaptureContext(ctx.ptr);
             add_thread(a, &t, ctx);
         } else {
-            const ctx = try aligned_context(a);
+            const ctx = aligned_context(a) catch |err| return err;
             const was = SuspendThread(h);
             if (was != 0xffffffff) {
                 _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）

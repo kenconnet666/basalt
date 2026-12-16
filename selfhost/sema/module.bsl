@@ -435,29 +435,29 @@ pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     defer out.deinit(al);
     for (w.mods, 0..) |*m, i| {
         const prefix = p.units.items[i].prefix;
-        try out.append_slice(al, try fmt.alloc_print(al, $"unit {i} {prefix}\n"));
+        out.append_slice(al, fmt.alloc_print(al, $"unit {i} {prefix}\n") catch |cause| return cause) catch |cause| return cause;
         for (m.symbols.items) |s| {
             const kind = kind_names[s.kind as usize];
-            try out.append_slice(al, try fmt.alloc_print(al, $"  {s.name} {kind}"));
-            if (s.is_pub) try out.append_slice(al, " pub");
-            if (s.is_auto) try out.append_slice(al, " auto");
-            if (s.is_import) try out.append_slice(al, " import");
-            if (s.generic) try out.append_slice(al, " generic");
-            if (s.state == .done) try out.append_slice(al, " done");
-            if (s.unit != no_unit) try out.append_slice(al, try fmt.alloc_print(al, $" unit={s.unit}"));
-            if (s.member.len != 0) try out.append_slice(al, try fmt.alloc_print(al, $" member={s.member}"));
-            try out.append_slice(al, try fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n"));
+            out.append_slice(al, fmt.alloc_print(al, $"  {s.name} {kind}") catch |cause| return cause) catch |cause| return cause;
+            if (s.is_pub) (out.append_slice(al, " pub") catch |cause| return cause);
+            if (s.is_auto) (out.append_slice(al, " auto") catch |cause| return cause);
+            if (s.is_import) (out.append_slice(al, " import") catch |cause| return cause);
+            if (s.generic) (out.append_slice(al, " generic") catch |cause| return cause);
+            if (s.state == .done) (out.append_slice(al, " done") catch |cause| return cause);
+            if (s.unit != no_unit) (out.append_slice(al, fmt.alloc_print(al, $" unit={s.unit}") catch |cause| return cause) catch |cause| return cause);
+            if (s.member.len != 0) (out.append_slice(al, fmt.alloc_print(al, $" member={s.member}") catch |cause| return cause) catch |cause| return cause);
+            out.append_slice(al, fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n") catch |cause| return cause) catch |cause| return cause;
         }
         for (m.globs.items) |g| {
-            const unit = if (g.unit == no_unit) "-" else try fmt.alloc_print(al, $"{g.unit}");
-            try out.append_slice(al, try fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n"));
+            const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}") catch |cause| return cause;
+            out.append_slice(al, fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n") catch |cause| return cause) catch |cause| return cause;
         }
-        if (m.ct_decls.items.len != 0) try out.append_slice(al, try fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n"));
+        if (m.ct_decls.items.len != 0) (out.append_slice(al, fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n") catch |cause| return cause) catch |cause| return cause);
     }
     for (w.diags.items) |d| {
         const sev = severity_names[d.severity as usize];
-        try out.append_slice(al, try fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n"));
-        for (d.notes.items) |n| try out.append_slice(al, try fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n"));
+        out.append_slice(al, fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n") catch |cause| return cause) catch |cause| return cause;
+        for (d.notes.items) |n| (out.append_slice(al, fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n") catch |cause| return cause) catch |cause| return cause);
     }
     return mem.dupe(a, u8, out.items);
 }
@@ -470,14 +470,14 @@ test "命名约定：改好的名字（C++ 的用例照搬）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
-    try #expect(conventional_name(a, "bad_type", true) == "BadType");
-    try #expect(conventional_name(a, "HTTPServer", true) == "HttpServer");
-    try #expect(conventional_name(a, "Vec2", true) == "Vec2");
-    try #expect(conventional_name(a, "T", true) == "T");
-    try #expect(conventional_name(a, "maxDepth", false) == "max_depth");
-    try #expect(conventional_name(a, "parseURL", false) == "parse_url");
-    try #expect(conventional_name(a, "utf8Decode", false) == "utf8_decode");
-    try #expect(conventional_name(a, "value_2", false) == "value_2");
-    try #expect(conventional_name(a, "_ctx", false) == "_ctx");
-    try #expect(conventional_name(a, "__initValue", false) == "__init_value");
+    #expect(conventional_name(a, "bad_type", true) == "BadType") catch |cause| return cause;
+    #expect(conventional_name(a, "HTTPServer", true) == "HttpServer") catch |cause| return cause;
+    #expect(conventional_name(a, "Vec2", true) == "Vec2") catch |cause| return cause;
+    #expect(conventional_name(a, "T", true) == "T") catch |cause| return cause;
+    #expect(conventional_name(a, "maxDepth", false) == "max_depth") catch |cause| return cause;
+    #expect(conventional_name(a, "parseURL", false) == "parse_url") catch |cause| return cause;
+    #expect(conventional_name(a, "utf8Decode", false) == "utf8_decode") catch |cause| return cause;
+    #expect(conventional_name(a, "value_2", false) == "value_2") catch |cause| return cause;
+    #expect(conventional_name(a, "_ctx", false) == "_ctx") catch |cause| return cause;
+    #expect(conventional_name(a, "__initValue", false) == "__init_value") catch |cause| return cause;
 }

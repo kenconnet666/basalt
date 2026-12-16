@@ -42,21 +42,21 @@ fn client(fs: io.Io, port: u16, msg: []const u8, total: *u32) void {
 }
 
 fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
-    const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+    const l = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
     defer l.close(fs);
-    const port = try l.port();
+    const port = l.port() catch |err| return err;
     var total: u32 = 0;
     {
         var g = io.Group.init(fs, a);
-        for (0..3) |_| try g.spawn(serve_one, .{ fs, l });
-        try g.spawn(client, .{ fs, port, "hello!", &total });
-        try g.spawn(client, .{ fs, port, "basalt", &total });
-        try g.spawn(client, .{ fs, port, "echo..", &total });
+        for (0..3) |_| (g.spawn(serve_one, .{ fs, l }) catch |err| return err);
+        g.spawn(client, .{ fs, port, "hello!", &total }) catch |err| return err;
+        g.spawn(client, .{ fs, port, "basalt", &total }) catch |err| return err;
+        g.spawn(client, .{ fs, port, "echo..", &total }) catch |err| return err;
         g.wait();
     }
     // 没人听的端口（刚才的监听关了以后再连）
-    const l2 = try io.TcpListener.listen(fs, io.Address.localhost(0));
-    const dead = try l2.port();
+    const l2 = io.TcpListener.listen(fs, io.Address.localhost(0)) catch |err| return err;
+    const dead = l2.port() catch |err| return err;
     l2.close(fs);
     var refused = false;
     if (io.TcpStream.connect(fs, io.Address.localhost(dead))) |c| {
@@ -67,7 +67,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     io.print($"{name}: 3 clients echoed {total} bytes | {if (refused) "refused" else "connected?"}\n");
 
     // DNS：localhost 解析到回环地址（端口填上）；.invalid 保证查不到
-    const addrs = try io.lookup(fs, a, "localhost", 7);
+    const addrs = io.lookup(fs, a, "localhost", 7) catch |err| return err;
     defer mem.free(a, addrs);
     var loopback = addrs.len > 0;
     for (addrs) |x| loopback = loopback and x.port == 7 and ((!x.v6 and x.ip[0] == 127) or (x.v6 and x.ip[15] == 1));
@@ -81,42 +81,42 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     var ticks: u32 = 0;
     var stop = false;
     var tg = io.Group.init(fs, a);
-    try tg.spawn(ticker, .{ fs, &ticks, &stop });
+    tg.spawn(ticker, .{ fs, &ticks, &stop }) catch |err| return err;
     const sum = io.run_blocking(fs, slow_add, .{ 2 as u32, 3 as u32 });
     stop = true;
     tg.wait();
     io.print($"{name}: localhost {loopback} | .invalid {missing} | run_blocking {sum}, others ran {ticks > 0}\n");
 
     // UDP：a 发 ping 给 b，b 照发来的地址回 pong；缓冲小了只收前面那截
-    const ua = try io.UdpSocket.bind(fs, io.Address.localhost(0));
+    const ua = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| return err;
     defer ua.close(fs);
-    const ub = try io.UdpSocket.bind(fs, io.Address.localhost(0));
+    const ub = io.UdpSocket.bind(fs, io.Address.localhost(0)) catch |err| return err;
     defer ub.close(fs);
-    const pa = try ua.port();
-    const pb = try ub.port();
-    _ = try ua.send_to(fs, "ping", io.Address.localhost(pb));
+    const pa = ua.port() catch |err| return err;
+    const pb = ub.port() catch |err| return err;
+    _ = ua.send_to(fs, "ping", io.Address.localhost(pb)) catch |err| return err;
     var ubuf: [64]u8 = undefined;
-    const d1 = try ub.recv_from(fs, &ubuf);
+    const d1 = ub.recv_from(fs, &ubuf) catch |err| return err;
     const ping_ok = ubuf[0..d1.len] == "ping" and d1.from.port == pa;
-    _ = try ub.send_to(fs, "pong", d1.from);
-    const d2 = try ua.recv_from(fs, &ubuf);
+    _ = ub.send_to(fs, "pong", d1.from) catch |err| return err;
+    const d2 = ua.recv_from(fs, &ubuf) catch |err| return err;
     const pong_ok = ubuf[0..d2.len] == "pong" and d2.from.port == pb;
-    _ = try ua.send_to(fs, "0123456789", io.Address.localhost(pb));
+    _ = ua.send_to(fs, "0123456789", io.Address.localhost(pb)) catch |err| return err;
     var small: [4]u8 = undefined;
-    const d3 = try ub.recv_from(fs, &small);
+    const d3 = ub.recv_from(fs, &small) catch |err| return err;
     io.print($"{name}: udp ping from {if (ping_ok) "a" else "?"} | pong from {if (pong_ok) "b" else "?"} | truncated {d3.len}\n");
 
     // 本地套接字（AF_UNIX）：按路径监听、连上、回显；关掉时套接字文件删掉
     var pbuf: [64]u8 = undefined;
-    const sock_path = try fmt.buf_print(&pbuf, $"basalt-out/net_{name}.sock");
+    const sock_path = fmt.buf_print(&pbuf, $"basalt-out/net_{name}.sock") catch |err| return err;
     fs.make_dir("basalt-out") catch {};
     fs.delete(sock_path) catch {};
-    const ll = try io.LocalListener.listen(fs, sock_path);
+    const ll = io.LocalListener.listen(fs, sock_path) catch |err| return err;
     var echoed: u32 = 0;
     {
         var g = io.Group.init(fs, a);
-        try g.spawn(serve_local, .{ fs, ll });
-        try g.spawn(local_client, .{ fs, sock_path, &echoed });
+        g.spawn(serve_local, .{ fs, ll }) catch |err| return err;
+        g.spawn(local_client, .{ fs, sock_path, &echoed }) catch |err| return err;
         g.wait();
     }
     ll.close(fs);
@@ -171,8 +171,8 @@ pub fn main() anyerror!void {
     io.print($" | bad {io.Address.parse("1.2.3:80") != null} {io.Address.parse("1.2.3.4:99999") != null} {io.Address.parse("[::1]") != null}\n");
 
     const a = mem.c_allocator();
-    try exercise(io.blocking(), a, "blocking");
-    var ev = try io.Evented.init(a, .{});
+    exercise(io.blocking(), a, "blocking") catch |err| return err;
+    var ev = io.Evented.init(a, .{}) catch |err| return err;
     defer ev.deinit();
-    try ev.run(exercise, .{ ev.io(), a, "evented" });
+    ev.run(exercise, .{ ev.io(), a, "evented" }) catch |err| return err;
 }

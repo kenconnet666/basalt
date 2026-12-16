@@ -89,18 +89,18 @@ fn b(o: *List(u8), a: mem.Allocator, v: u8) Error!void {
 }
 
 fn u16le(o: *List(u8), a: mem.Allocator, v: u16) Error!void {
-    try b(o, a, #trunc(u8, v));
-    try b(o, a, #trunc(u8, v >> 8));
+    b(o, a, #trunc(u8, v)) catch |err| return err;
+    b(o, a, #trunc(u8, v >> 8)) catch |err| return err;
 }
 
 fn u32le(o: *List(u8), a: mem.Allocator, v: u32) Error!void {
-    try u16le(o, a, #trunc(u16, v));
-    try u16le(o, a, #trunc(u16, v >> 16));
+    u16le(o, a, #trunc(u16, v)) catch |err| return err;
+    u16le(o, a, #trunc(u16, v >> 16)) catch |err| return err;
 }
 
 fn u64le(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
-    try u32le(o, a, #trunc(u32, v));
-    try u32le(o, a, #trunc(u32, v >> 32));
+    u32le(o, a, #trunc(u32, v)) catch |err| return err;
+    u32le(o, a, #trunc(u32, v >> 32)) catch |err| return err;
 }
 
 fn uleb(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
@@ -117,12 +117,12 @@ fn sleb(o: *List(u8), a: mem.Allocator, v: i64) Error!void {
 
 fn cstr(o: *List(u8), a: mem.Allocator, s: []const u8) Error!void {
     o.append_slice(a, s) catch return error.out_of_memory;
-    try b(o, a, 0);
+    b(o, a, 0) catch |err| return err;
 }
 
 fn attr(o: *List(u8), a: mem.Allocator, at: u8, form: u8) Error!void {
-    try uleb(o, a, at);
-    try uleb(o, a, form);
+    uleb(o, a, at) catch |err| return err;
+    uleb(o, a, form) catch |err| return err;
 }
 
 // 三个段（调用方用 a 释放每一个）
@@ -139,17 +139,17 @@ pub const Fixup = struct {
 // 无返回类型的函数保留原缩写 2 / 4。16 / 17 带结果类型，引用与变量共用的类型表。
 fn function_abbrev(abbrev: *List(u8), a: mem.Allocator, id: u8) Error!void {
     const children = id == 4 or id == 17;
-    try uleb(abbrev, a, id);
-    try uleb(abbrev, a, tag_subprogram);
-    try b(abbrev, a, if (children) 1 else 0);
-    try attr(abbrev, a, at_name, form_string);
-    if (id >= 16) try attr(abbrev, a, at_type, form_ref4);
-    try attr(abbrev, a, at_decl_file, form_udata);
-    try attr(abbrev, a, at_decl_line, form_udata);
-    try attr(abbrev, a, at_low_pc, form_addr);
-    try attr(abbrev, a, at_high_pc, form_data8);
-    if (children) try attr(abbrev, a, at_frame_base, form_exprloc);
-    try attr(abbrev, a, 0, 0);
+    uleb(abbrev, a, id) catch |err| return err;
+    uleb(abbrev, a, tag_subprogram) catch |err| return err;
+    b(abbrev, a, if (children) 1 else 0) catch |err| return err;
+    attr(abbrev, a, at_name, form_string) catch |err| return err;
+    if (id >= 16) (attr(abbrev, a, at_type, form_ref4) catch |err| return err);
+    attr(abbrev, a, at_decl_file, form_udata) catch |err| return err;
+    attr(abbrev, a, at_decl_line, form_udata) catch |err| return err;
+    attr(abbrev, a, at_low_pc, form_addr) catch |err| return err;
+    attr(abbrev, a, at_high_pc, form_data8) catch |err| return err;
+    if (children) (attr(abbrev, a, at_frame_base, form_exprloc) catch |err| return err);
+    attr(abbrev, a, 0, 0) catch |err| return err;
 }
 
 pub fn encode(a: mem.Allocator, u: *const Unit) Error!Sections {
@@ -161,130 +161,130 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     // 缩写表：1 编译单元（有子项）、2 函数
     var abbrev: List(u8) = .{};
     errdefer abbrev.deinit(a);
-    try uleb(&abbrev, a, 1);
-    try uleb(&abbrev, a, tag_compile_unit);
-    try b(&abbrev, a, 1); // DW_CHILDREN_yes
-    try attr(&abbrev, a, at_producer, form_string);
-    try attr(&abbrev, a, at_language, form_data2);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_comp_dir, form_string);
-    try attr(&abbrev, a, at_stmt_list, form_sec_offset);
-    try attr(&abbrev, a, at_low_pc, form_addr);
-    try attr(&abbrev, a, at_high_pc, form_data8); // 长度
-    try attr(&abbrev, a, 0, 0);
-    try function_abbrev(&abbrev, a, 2);
-    try uleb(&abbrev, a, 3); // 基本类型
-    try uleb(&abbrev, a, tag_base_type);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_byte_size, form_udata);
-    try attr(&abbrev, a, at_encoding, form_udata);
-    try attr(&abbrev, a, 0, 0);
-    try function_abbrev(&abbrev, a, 4);
-    try uleb(&abbrev, a, 5); // 形参
-    try uleb(&abbrev, a, tag_formal_parameter);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_type, form_ref4);
-    try attr(&abbrev, a, at_location, form_exprloc);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 6); // 局部变量
-    try uleb(&abbrev, a, tag_variable);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_type, form_ref4);
-    try attr(&abbrev, a, at_location, form_exprloc);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 7); // 指针
-    try uleb(&abbrev, a, tag_pointer_type);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_byte_size, form_udata);
-    try attr(&abbrev, a, at_type, form_ref4);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 8); // 结构体（有子项：成员）
-    try uleb(&abbrev, a, tag_structure_type);
-    try b(&abbrev, a, 1);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_byte_size, form_udata);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 9); // 成员
-    try uleb(&abbrev, a, tag_member);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_type, form_ref4);
-    try attr(&abbrev, a, at_data_member_location, form_udata);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 10); // 数组（有子项：范围）
-    try uleb(&abbrev, a, tag_array_type);
-    try b(&abbrev, a, 1);
-    try attr(&abbrev, a, at_type, form_ref4);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 11); // 数组的范围
-    try uleb(&abbrev, a, tag_subrange_type);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_count, form_udata);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 12); // 枚举（有子项：枚举值）
-    try uleb(&abbrev, a, tag_enumeration_type);
-    try b(&abbrev, a, 1);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_byte_size, form_udata);
-    try attr(&abbrev, a, at_type, form_ref4);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 13); // 枚举值
-    try uleb(&abbrev, a, tag_enumerator);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_const_value, form_sdata);
-    try attr(&abbrev, a, 0, 0);
+    uleb(&abbrev, a, 1) catch |err| return err;
+    uleb(&abbrev, a, tag_compile_unit) catch |err| return err;
+    b(&abbrev, a, 1) catch |err| return err; // DW_CHILDREN_yes
+    attr(&abbrev, a, at_producer, form_string) catch |err| return err;
+    attr(&abbrev, a, at_language, form_data2) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_comp_dir, form_string) catch |err| return err;
+    attr(&abbrev, a, at_stmt_list, form_sec_offset) catch |err| return err;
+    attr(&abbrev, a, at_low_pc, form_addr) catch |err| return err;
+    attr(&abbrev, a, at_high_pc, form_data8) catch |err| return err; // 长度
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    function_abbrev(&abbrev, a, 2) catch |err| return err;
+    uleb(&abbrev, a, 3) catch |err| return err; // 基本类型
+    uleb(&abbrev, a, tag_base_type) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_byte_size, form_udata) catch |err| return err;
+    attr(&abbrev, a, at_encoding, form_udata) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    function_abbrev(&abbrev, a, 4) catch |err| return err;
+    uleb(&abbrev, a, 5) catch |err| return err; // 形参
+    uleb(&abbrev, a, tag_formal_parameter) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+    attr(&abbrev, a, at_location, form_exprloc) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 6) catch |err| return err; // 局部变量
+    uleb(&abbrev, a, tag_variable) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+    attr(&abbrev, a, at_location, form_exprloc) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 7) catch |err| return err; // 指针
+    uleb(&abbrev, a, tag_pointer_type) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_byte_size, form_udata) catch |err| return err;
+    attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 8) catch |err| return err; // 结构体（有子项：成员）
+    uleb(&abbrev, a, tag_structure_type) catch |err| return err;
+    b(&abbrev, a, 1) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_byte_size, form_udata) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 9) catch |err| return err; // 成员
+    uleb(&abbrev, a, tag_member) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+    attr(&abbrev, a, at_data_member_location, form_udata) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 10) catch |err| return err; // 数组（有子项：范围）
+    uleb(&abbrev, a, tag_array_type) catch |err| return err;
+    b(&abbrev, a, 1) catch |err| return err;
+    attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 11) catch |err| return err; // 数组的范围
+    uleb(&abbrev, a, tag_subrange_type) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_count, form_udata) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 12) catch |err| return err; // 枚举（有子项：枚举值）
+    uleb(&abbrev, a, tag_enumeration_type) catch |err| return err;
+    b(&abbrev, a, 1) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_byte_size, form_udata) catch |err| return err;
+    attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 13) catch |err| return err; // 枚举值
+    uleb(&abbrev, a, tag_enumerator) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_const_value, form_sdata) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
     for ([_]u8{ tag_formal_parameter, tag_variable }, 0..) |tag, i| {
-        try uleb(&abbrev, a, 14 + i);
-        try uleb(&abbrev, a, tag);
-        try b(&abbrev, a, 0);
-        try attr(&abbrev, a, at_name, form_string);
-        try attr(&abbrev, a, at_type, form_ref4);
-        try attr(&abbrev, a, at_location, form_sec_offset);
-        try attr(&abbrev, a, 0, 0);
+        uleb(&abbrev, a, 14 + i) catch |err| return err;
+        uleb(&abbrev, a, tag) catch |err| return err;
+        b(&abbrev, a, 0) catch |err| return err;
+        attr(&abbrev, a, at_name, form_string) catch |err| return err;
+        attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+        attr(&abbrev, a, at_location, form_sec_offset) catch |err| return err;
+        attr(&abbrev, a, 0, 0) catch |err| return err;
     }
-    try function_abbrev(&abbrev, a, 16);
-    try function_abbrev(&abbrev, a, 17);
-    try uleb(&abbrev, a, 18);
-    try uleb(&abbrev, a, 0x0b); // DW_TAG_lexical_block
-    try b(&abbrev, a, 1);
-    try attr(&abbrev, a, at_low_pc, form_addr);
-    try attr(&abbrev, a, at_high_pc, form_data8);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 19);
-    try uleb(&abbrev, a, 0x17); // DW_TAG_union_type
-    try b(&abbrev, a, 1);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_byte_size, form_udata);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 20); // 被内联函数的抽象定义，多个调用点共享
-    try uleb(&abbrev, a, tag_subprogram);
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_type, form_ref4);
-    try attr(&abbrev, a, at_decl_file, form_udata);
-    try attr(&abbrev, a, at_decl_line, form_udata);
-    try attr(&abbrev, a, 0x20, form_udata); // DW_AT_inline
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 21);
-    try uleb(&abbrev, a, 0x1d); // DW_TAG_inlined_subroutine
-    try b(&abbrev, a, 1);
-    try attr(&abbrev, a, 0x31, form_ref4); // DW_AT_abstract_origin
-    try attr(&abbrev, a, 0x58, form_udata); // DW_AT_call_file
-    try attr(&abbrev, a, 0x59, form_udata); // DW_AT_call_line
-    try attr(&abbrev, a, at_low_pc, form_addr);
-    try attr(&abbrev, a, at_high_pc, form_data8);
-    try attr(&abbrev, a, 0, 0);
-    try uleb(&abbrev, a, 22);
-    try uleb(&abbrev, a, 0x0a); // DW_TAG_label
-    try b(&abbrev, a, 0);
-    try attr(&abbrev, a, at_name, form_string);
-    try attr(&abbrev, a, at_low_pc, form_addr);
-    try attr(&abbrev, a, 0, 0);
-    try b(&abbrev, a, 0); // 表结束
+    function_abbrev(&abbrev, a, 16) catch |err| return err;
+    function_abbrev(&abbrev, a, 17) catch |err| return err;
+    uleb(&abbrev, a, 18) catch |err| return err;
+    uleb(&abbrev, a, 0x0b) catch |err| return err; // DW_TAG_lexical_block
+    b(&abbrev, a, 1) catch |err| return err;
+    attr(&abbrev, a, at_low_pc, form_addr) catch |err| return err;
+    attr(&abbrev, a, at_high_pc, form_data8) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 19) catch |err| return err;
+    uleb(&abbrev, a, 0x17) catch |err| return err; // DW_TAG_union_type
+    b(&abbrev, a, 1) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_byte_size, form_udata) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 20) catch |err| return err; // 被内联函数的抽象定义，多个调用点共享
+    uleb(&abbrev, a, tag_subprogram) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_type, form_ref4) catch |err| return err;
+    attr(&abbrev, a, at_decl_file, form_udata) catch |err| return err;
+    attr(&abbrev, a, at_decl_line, form_udata) catch |err| return err;
+    attr(&abbrev, a, 0x20, form_udata) catch |err| return err; // DW_AT_inline
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 21) catch |err| return err;
+    uleb(&abbrev, a, 0x1d) catch |err| return err; // DW_TAG_inlined_subroutine
+    b(&abbrev, a, 1) catch |err| return err;
+    attr(&abbrev, a, 0x31, form_ref4) catch |err| return err; // DW_AT_abstract_origin
+    attr(&abbrev, a, 0x58, form_udata) catch |err| return err; // DW_AT_call_file
+    attr(&abbrev, a, 0x59, form_udata) catch |err| return err; // DW_AT_call_line
+    attr(&abbrev, a, at_low_pc, form_addr) catch |err| return err;
+    attr(&abbrev, a, at_high_pc, form_data8) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    uleb(&abbrev, a, 22) catch |err| return err;
+    uleb(&abbrev, a, 0x0a) catch |err| return err; // DW_TAG_label
+    b(&abbrev, a, 0) catch |err| return err;
+    attr(&abbrev, a, at_name, form_string) catch |err| return err;
+    attr(&abbrev, a, at_low_pc, form_addr) catch |err| return err;
+    attr(&abbrev, a, 0, 0) catch |err| return err;
+    b(&abbrev, a, 0) catch |err| return err; // 表结束
 
     // 编译单元覆盖的地址范围
     var lo: u64 = 0xffffffffffffffff;
@@ -298,21 +298,21 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
 
     var info: List(u8) = .{};
     errdefer info.deinit(a);
-    try u32le(&info, a, 0); // 单元长度（最后回填）
-    try u16le(&info, a, 5); // 版本
-    try b(&info, a, 1); // DW_UT_compile
-    try b(&info, a, 8); // 地址宽度
+    u32le(&info, a, 0) catch |err| return err; // 单元长度（最后回填）
+    u16le(&info, a, 5) catch |err| return err; // 版本
+    b(&info, a, 1) catch |err| return err; // DW_UT_compile
+    b(&info, a, 8) catch |err| return err; // 地址宽度
     if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .abbrev }) catch return error.out_of_memory;
-    try u32le(&info, a, 0); // 缩写表的偏移
-    try uleb(&info, a, 1);
-    try cstr(&info, a, u.producer);
-    try u16le(&info, a, 0x1d); // DW_LANG_C11：DWARF 5 里还没有 basalt 的编号，借 C 的（调试器不挑）
-    try cstr(&info, a, u.name);
-    try cstr(&info, a, u.comp_dir);
+    u32le(&info, a, 0) catch |err| return err; // 缩写表的偏移
+    uleb(&info, a, 1) catch |err| return err;
+    cstr(&info, a, u.producer) catch |err| return err;
+    u16le(&info, a, 0x1d) catch |err| return err; // DW_LANG_C11：DWARF 5 里还没有 basalt 的编号，借 C 的（调试器不挑）
+    cstr(&info, a, u.name) catch |err| return err;
+    cstr(&info, a, u.comp_dir) catch |err| return err;
     if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .line }) catch return error.out_of_memory;
-    try u32le(&info, a, 0); // 行号表在 .debug_line 的开头
-    try address(&info, a, fixups, .info, lo);
-    try u64le(&info, a, hi - lo);
+    u32le(&info, a, 0) catch |err| return err; // 行号表在 .debug_line 的开头
+    address(&info, a, fixups, .info, lo) catch |err| return err;
+    u64le(&info, a, hi - lo) catch |err| return err;
     // 基本类型放在最前面：变量的类型引用是从单元开头算的偏移（info 缓冲区从单元头开始，位置就是偏移）
     // 类型之间会互相引用（指针指着后面的类型、结构体里有指向自己的指针）：先量一遍每个类型占多少字节（引用都是固定的 4 字节）得到偏移，再真的写
     const unit_head = info.items.len as u32;
@@ -326,7 +326,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         tb.clear();
         for (u.types, 0..) |ty, i| {
             type_at.items[i] = unit_head + (tb.items.len as u32);
-            try write_type(&tb, a, ty, type_at.items);
+            write_type(&tb, a, ty, type_at.items) catch |err| return err;
         }
     }
     var lists: List(u8) = .{};
@@ -338,75 +338,75 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         for (f.inlinees) |origin| {
             if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) return error.invalid_type;
             origins.push(a, info.items.len as u32) catch return error.out_of_memory;
-            try uleb(&info, a, 20);
-            try cstr(&info, a, origin.name);
-            try u32le(&info, a, type_at.items[origin.result_type]);
+            uleb(&info, a, 20) catch |err| return err;
+            cstr(&info, a, origin.name) catch |err| return err;
+            u32le(&info, a, type_at.items[origin.result_type]) catch |err| return err;
             if (origin.file >= #max(u.files.len, 1)) return error.invalid_range;
-            try uleb(&info, a, origin.file);
-            try uleb(&info, a, origin.line);
-            try uleb(&info, a, 3); // DW_INL_declared_inlined
+            uleb(&info, a, origin.file) catch |err| return err;
+            uleb(&info, a, origin.line) catch |err| return err;
+            uleb(&info, a, 3) catch |err| return err; // DW_INL_declared_inlined
         }
         const children = f.vars.len != 0 or f.labels.len != 0;
         const code: u8 = if (f.result_type == null) (if (children) 4 else 2) else (if (children) 17 else 16);
-        try uleb(&info, a, code);
-        try cstr(&info, a, f.name);
+        uleb(&info, a, code) catch |err| return err;
+        cstr(&info, a, f.name) catch |err| return err;
         if (f.result_type) |idx| {
             if (idx >= type_at.items.len) return error.invalid_type;
-            try u32le(&info, a, type_at.items[idx]);
+            u32le(&info, a, type_at.items[idx]) catch |err| return err;
         }
-        try uleb(&info, a, f.file);
-        try uleb(&info, a, f.line);
-        try address(&info, a, fixups, .info, f.low);
-        try u64le(&info, a, f.size);
+        uleb(&info, a, f.file) catch |err| return err;
+        uleb(&info, a, f.line) catch |err| return err;
+        address(&info, a, fixups, .info, f.low) catch |err| return err;
+        u64le(&info, a, f.size) catch |err| return err;
         if (!children) {
             if (f.blocks.len != 0) return error.invalid_range;
             continue;
         }
-        try uleb(&info, a, 1); // 帧基址：DW_OP_call_frame_cfa
-        try b(&info, a, 0x9c);
+        uleb(&info, a, 1) catch |err| return err; // 帧基址：DW_OP_call_frame_cfa
+        b(&info, a, 0x9c) catch |err| return err;
         for (f.labels) |label| {
             if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) return error.invalid_range;
-            try uleb(&info, a, 22);
-            try cstr(&info, a, label.name);
-            try address(&info, a, fixups, .info, f.low + label.offset);
+            uleb(&info, a, 22) catch |err| return err;
+            cstr(&info, a, label.name) catch |err| return err;
+            address(&info, a, fixups, .info, f.low + label.offset) catch |err| return err;
         }
-        var scopes = try Scopes.init(f.blocks, f.size);
-        const scope_files = try mem.alloc(a, u32, f.blocks.len + 1);
+        var scopes = Scopes.init(f.blocks, f.size) catch |err| return err;
+        const scope_files = mem.alloc(a, u32, f.blocks.len + 1) catch |err| return err;
         defer mem.free(a, scope_files);
         scope_files[0] = f.file;
         for (f.vars) |v| {
             if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) return error.invalid_range;
-            while (try scopes.next(v.scope)) |event| {
+            while (scopes.next(v.scope) catch |err| return err) |event| {
                 switch (event) {
                     .enter => |block| {
                         scope_files[scopes.active] = scope_files[block.parent];
                         if (block.site) |site| {
                             if (site.origin >= origins.items.len) return error.invalid_range;
-                            try uleb(&info, a, 21);
-                            try u32le(&info, a, origins.items[site.origin]);
-                            try uleb(&info, a, scope_files[block.parent]);
-                            try uleb(&info, a, site.call_line);
+                            uleb(&info, a, 21) catch |err| return err;
+                            u32le(&info, a, origins.items[site.origin]) catch |err| return err;
+                            uleb(&info, a, scope_files[block.parent]) catch |err| return err;
+                            uleb(&info, a, site.call_line) catch |err| return err;
                             scope_files[scopes.active] = f.inlinees[site.origin].file;
-                        } else try uleb(&info, a, 18);
-                        try address(&info, a, fixups, .info, f.low + block.begin);
-                        try u64le(&info, a, block.end - block.begin);
+                        } else uleb(&info, a, 18) catch |err| return err;
+                        address(&info, a, fixups, .info, f.low + block.begin) catch |err| return err;
+                        u64le(&info, a, block.end - block.begin) catch |err| return err;
                     },
-                    .leave => try b(&info, a, 0),
+                    .leave => b(&info, a, 0) catch |err| return err,
                 }
             }
             const first: u64 = if (v.live == null) 5 else 14;
-            try uleb(&info, a, if (v.is_param) first else first + 1);
-            try cstr(&info, a, v.name);
+            uleb(&info, a, if (v.is_param) first else first + 1) catch |err| return err;
+            cstr(&info, a, v.name) catch |err| return err;
             if (v.type_index >= type_at.items.len) return error.invalid_type;
-            try u32le(&info, a, type_at.items[v.type_index]);
+            u32le(&info, a, type_at.items[v.type_index]) catch |err| return err;
             var loc: List(u8) = .{}; // DW_OP_fbreg 偏移
             defer loc.deinit(a);
-            try b(&loc, a, 0x91);
-            try sleb(&loc, a, v.frame_offset);
+            b(&loc, a, 0x91) catch |err| return err;
+            sleb(&loc, a, v.frame_offset) catch |err| return err;
             if (v.indirect) |offset| {
-                try b(&loc, a, 0x06); // DW_OP_deref
-                try b(&loc, a, 0x23); // DW_OP_plus_uconst
-                try uleb(&loc, a, offset);
+                b(&loc, a, 0x06) catch |err| return err; // DW_OP_deref
+                b(&loc, a, 0x23) catch |err| return err; // DW_OP_plus_uconst
+                uleb(&loc, a, offset) catch |err| return err;
             }
             if (v.live) |span| {
                 if (span.begin >= span.end or span.end > f.size) return error.invalid_range;
@@ -415,34 +415,34 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
                     if (span.begin < block.begin or span.end > block.end) return error.invalid_range;
                 }
                 if (lists.items.len == 0) {
-                    try u32le(&lists, a, 0);
-                    try u16le(&lists, a, 5);
-                    try b(&lists, a, 8);
-                    try b(&lists, a, 0);
-                    try u32le(&lists, a, 0); // DW_FORM_sec_offset 直接指向列表，不另建索引
+                    u32le(&lists, a, 0) catch |err| return err;
+                    u16le(&lists, a, 5) catch |err| return err;
+                    b(&lists, a, 8) catch |err| return err;
+                    b(&lists, a, 0) catch |err| return err;
+                    u32le(&lists, a, 0) catch |err| return err; // DW_FORM_sec_offset 直接指向列表，不另建索引
                 }
                 if (fixups) |list| list.push(a, .{ .section = .info, .offset = info.items.len, .target = .loclists, .addend = lists.items.len }) catch return error.out_of_memory;
-                try u32le(&info, a, if (fixups == null) lists.items.len as u32 else 0);
-                try b(&lists, a, 4); // DW_LLE_offset_pair 相对编译单元的 low_pc
-                try uleb(&lists, a, f.low - lo + span.begin);
-                try uleb(&lists, a, f.low - lo + span.end);
-                try uleb(&lists, a, loc.items.len);
+                u32le(&info, a, if (fixups == null) lists.items.len as u32 else 0) catch |err| return err;
+                b(&lists, a, 4) catch |err| return err; // DW_LLE_offset_pair 相对编译单元的 low_pc
+                uleb(&lists, a, f.low - lo + span.begin) catch |err| return err;
+                uleb(&lists, a, f.low - lo + span.end) catch |err| return err;
+                uleb(&lists, a, loc.items.len) catch |err| return err;
                 lists.append_slice(a, loc.items) catch return error.out_of_memory;
-                try b(&lists, a, 0);
+                b(&lists, a, 0) catch |err| return err;
             } else {
-                try uleb(&info, a, loc.items.len);
+                uleb(&info, a, loc.items.len) catch |err| return err;
                 info.append_slice(a, loc.items) catch return error.out_of_memory;
             }
         }
-        while (try scopes.next(null)) |_| try b(&info, a, 0);
-        try b(&info, a, 0); // 函数的子项结束
+        while (scopes.next(null) catch |err| return err) |_| (b(&info, a, 0) catch |err| return err);
+        b(&info, a, 0) catch |err| return err; // 函数的子项结束
     }
-    try b(&info, a, 0); // 编译单元的子项结束
+    b(&info, a, 0) catch |err| return err; // 编译单元的子项结束
     patch32(info.items, 0, (info.items.len - 4) as u32);
 
     var line: List(u8) = .{};
     errdefer line.deinit(a);
-    try line_program(&line, a, u, fixups);
+    line_program(&line, a, u, fixups) catch |err| return err;
     if (lists.items.len != 0) patch32(lists.items, 0, (lists.items.len - 4) as u32);
     const ab = abbrev.to_owned_slice(a) catch return error.out_of_memory;
     errdefer mem.free(a, ab);
@@ -461,47 +461,47 @@ fn type_ref(refs: []const u32, i: u32) Error!u32 {
 fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error!void {
     switch (ty.kind) {
         .base => {
-            try uleb(o, a, 3);
-            try cstr(o, a, ty.name);
-            try uleb(o, a, ty.size);
-            try uleb(o, a, ty.encoding);
+            uleb(o, a, 3) catch |err| return err;
+            cstr(o, a, ty.name) catch |err| return err;
+            uleb(o, a, ty.size) catch |err| return err;
+            uleb(o, a, ty.encoding) catch |err| return err;
         },
         .pointer => {
-            try uleb(o, a, 7);
-            try uleb(o, a, 8);
-            try u32le(o, a, try type_ref(refs, ty.target));
+            uleb(o, a, 7) catch |err| return err;
+            uleb(o, a, 8) catch |err| return err;
+            u32le(o, a, type_ref(refs, ty.target) catch |err| return err) catch |err| return err;
         },
         .structure, .overlay => {
-            try uleb(o, a, if (ty.kind == .structure) 8 else 19);
-            try cstr(o, a, ty.name);
-            try uleb(o, a, ty.size);
+            uleb(o, a, if (ty.kind == .structure) 8 else 19) catch |err| return err;
+            cstr(o, a, ty.name) catch |err| return err;
+            uleb(o, a, ty.size) catch |err| return err;
             for (ty.members) |m| {
                 if (ty.kind == .overlay and m.offset != 0) return error.invalid_type;
-                try uleb(o, a, 9);
-                try cstr(o, a, m.name);
-                try u32le(o, a, try type_ref(refs, m.type_index));
-                try uleb(o, a, m.offset);
+                uleb(o, a, 9) catch |err| return err;
+                cstr(o, a, m.name) catch |err| return err;
+                u32le(o, a, type_ref(refs, m.type_index) catch |err| return err) catch |err| return err;
+                uleb(o, a, m.offset) catch |err| return err;
             }
-            try b(o, a, 0);
+            b(o, a, 0) catch |err| return err;
         },
         .enumeration => {
-            try uleb(o, a, 12);
-            try cstr(o, a, ty.name);
-            try uleb(o, a, ty.size);
-            try u32le(o, a, try type_ref(refs, ty.target)); // 底层整数类型
+            uleb(o, a, 12) catch |err| return err;
+            cstr(o, a, ty.name) catch |err| return err;
+            uleb(o, a, ty.size) catch |err| return err;
+            u32le(o, a, type_ref(refs, ty.target) catch |err| return err) catch |err| return err; // 底层整数类型
             for (ty.enumerators) |e| {
-                try uleb(o, a, 13);
-                try cstr(o, a, e.name);
-                try sleb(o, a, e.value);
+                uleb(o, a, 13) catch |err| return err;
+                cstr(o, a, e.name) catch |err| return err;
+                sleb(o, a, e.value) catch |err| return err;
             }
-            try b(o, a, 0);
+            b(o, a, 0) catch |err| return err;
         },
         .array => {
-            try uleb(o, a, 10);
-            try u32le(o, a, try type_ref(refs, ty.target));
-            try uleb(o, a, 11);
-            try uleb(o, a, ty.count);
-            try b(o, a, 0);
+            uleb(o, a, 10) catch |err| return err;
+            u32le(o, a, type_ref(refs, ty.target) catch |err| return err) catch |err| return err;
+            uleb(o, a, 11) catch |err| return err;
+            uleb(o, a, ty.count) catch |err| return err;
+            b(o, a, 0) catch |err| return err;
         },
     }
 }
@@ -516,43 +516,43 @@ fn patch32(buf: []u8, at: usize, v: u32) void {
 fn address(o: *List(u8), a: mem.Allocator, fixups: ?*List(Fixup), section: Fixup.Section, value: u64) Error!void {
     if (fixups) |list| {
         list.push(a, .{ .section, .offset = o.items.len, .target = .text, .addend = value }) catch return error.out_of_memory;
-        try u64le(o, a, 0);
-    } else try u64le(o, a, value);
+        u64le(o, a, 0) catch |err| return err;
+    } else u64le(o, a, value) catch |err| return err;
 }
 
 // 行号程序（DWARF 5）：每个序列设一次地址，后续行和序列结束只记录增量。
 fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup)) Error!void {
-    try u32le(o, a, 0); // 单元长度（回填）
-    try u16le(o, a, 5);
-    try b(o, a, 8); // 地址宽度
-    try b(o, a, 0); // 段选择符宽度
-    try u32le(o, a, 0); // 头长度（回填）
+    u32le(o, a, 0) catch |err| return err; // 单元长度（回填）
+    u16le(o, a, 5) catch |err| return err;
+    b(o, a, 8) catch |err| return err; // 地址宽度
+    b(o, a, 0) catch |err| return err; // 段选择符宽度
+    u32le(o, a, 0) catch |err| return err; // 头长度（回填）
     const hdr_start = o.items.len;
-    try b(o, a, 1); // 最小指令长度
-    try b(o, a, 1); // 每条指令的操作数
-    try b(o, a, 1); // 默认 is_stmt
-    try b(o, a, 0xfb); // line_base = -5
-    try b(o, a, 14); // line_range
-    try b(o, a, 13); // 标准操作码 1..12，后面的特殊操作码从 13 起
-    for ([_]u8{ 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 }) |n| try b(o, a, n);
-    try b(o, a, 1); // 目录的格式：一对
-    try uleb(o, a, 1); // DW_LNCT_path
-    try uleb(o, a, form_string);
-    try uleb(o, a, #max(u.dirs.len, 1));
-    if (u.dirs.len == 0) try cstr(o, a, u.comp_dir) else for (u.dirs) |d| try cstr(o, a, d);
-    try b(o, a, 2); // 文件的格式：路径、目录号
-    try uleb(o, a, 1);
-    try uleb(o, a, form_string);
-    try uleb(o, a, 2); // DW_LNCT_directory_index
-    try uleb(o, a, form_udata);
-    try uleb(o, a, #max(u.files.len, 1));
+    b(o, a, 1) catch |err| return err; // 最小指令长度
+    b(o, a, 1) catch |err| return err; // 每条指令的操作数
+    b(o, a, 1) catch |err| return err; // 默认 is_stmt
+    b(o, a, 0xfb) catch |err| return err; // line_base = -5
+    b(o, a, 14) catch |err| return err; // line_range
+    b(o, a, 13) catch |err| return err; // 标准操作码 1..12，后面的特殊操作码从 13 起
+    for ([_]u8{ 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 }) |n| (b(o, a, n) catch |err| return err);
+    b(o, a, 1) catch |err| return err; // 目录的格式：一对
+    uleb(o, a, 1) catch |err| return err; // DW_LNCT_path
+    uleb(o, a, form_string) catch |err| return err;
+    uleb(o, a, #max(u.dirs.len, 1)) catch |err| return err;
+    if (u.dirs.len == 0) (cstr(o, a, u.comp_dir) catch |err| return err) else for (u.dirs) |d| (cstr(o, a, d) catch |err| return err);
+    b(o, a, 2) catch |err| return err; // 文件的格式：路径、目录号
+    uleb(o, a, 1) catch |err| return err;
+    uleb(o, a, form_string) catch |err| return err;
+    uleb(o, a, 2) catch |err| return err; // DW_LNCT_directory_index
+    uleb(o, a, form_udata) catch |err| return err;
+    uleb(o, a, #max(u.files.len, 1)) catch |err| return err;
     if (u.files.len == 0) {
-        try cstr(o, a, u.name);
-        try uleb(o, a, 0);
+        cstr(o, a, u.name) catch |err| return err;
+        uleb(o, a, 0) catch |err| return err;
     } else {
         for (u.files) |f| {
-            try cstr(o, a, f.name);
-            try uleb(o, a, f.dir);
+            cstr(o, a, f.name) catch |err| return err;
+            uleb(o, a, f.dir) catch |err| return err;
         }
     }
     patch32(o.items, 8, (o.items.len - hdr_start) as u32); // 头长度：从“最小指令长度”到头结束
@@ -562,37 +562,37 @@ fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(F
     var in_seq = false;
     for (u.rows) |r| {
         if (!in_seq) { // 一个序列开头：设地址
-            try b(o, a, 0);
-            try uleb(o, a, 9);
-            try b(o, a, 2); // DW_LNE_set_address
-            try address(o, a, fixups, .line, r.addr);
+            b(o, a, 0) catch |err| return err;
+            uleb(o, a, 9) catch |err| return err;
+            b(o, a, 2) catch |err| return err; // DW_LNE_set_address
+            address(o, a, fixups, .line, r.addr) catch |err| return err;
             cur_addr = r.addr;
             in_seq = true;
         } else if (r.addr != cur_addr) {
-            try b(o, a, 2); // DW_LNS_advance_pc
-            try uleb(o, a, r.addr - cur_addr);
+            b(o, a, 2) catch |err| return err; // DW_LNS_advance_pc
+            uleb(o, a, r.addr - cur_addr) catch |err| return err;
             cur_addr = r.addr;
         }
         if (r.end_sequence) {
-            try b(o, a, 0);
-            try uleb(o, a, 1);
-            try b(o, a, 1); // DW_LNE_end_sequence
+            b(o, a, 0) catch |err| return err;
+            uleb(o, a, 1) catch |err| return err;
+            b(o, a, 1) catch |err| return err; // DW_LNE_end_sequence
             in_seq = false;
             cur_line = 1;
             cur_file = 1;
             continue;
         }
         if (r.file != cur_file) {
-            try b(o, a, 4); // DW_LNS_set_file
-            try uleb(o, a, r.file);
+            b(o, a, 4) catch |err| return err; // DW_LNS_set_file
+            uleb(o, a, r.file) catch |err| return err;
             cur_file = r.file;
         }
         if (r.line as i64 != cur_line) {
-            try b(o, a, 3); // DW_LNS_advance_line
-            try sleb(o, a, r.line as i64 - cur_line);
+            b(o, a, 3) catch |err| return err; // DW_LNS_advance_line
+            sleb(o, a, r.line as i64 - cur_line) catch |err| return err;
             cur_line = r.line as i64;
         }
-        try b(o, a, 1); // DW_LNS_copy：记一行
+        b(o, a, 1) catch |err| return err; // DW_LNS_copy：记一行
     }
     patch32(o.items, 0, (o.items.len - 4) as u32);
 }
@@ -607,43 +607,43 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
     var out: List(u8) = .{};
     errdefer out.deinit(a);
     // ELF 头（64 字节）
-    for ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) |x| try b(&out, a, x);
-    try u64le(&out, a, 0);
-    try u16le(&out, a, 1); // ET_REL
-    try u16le(&out, a, 62); // EM_X86_64
-    try u32le(&out, a, 1);
-    try u64le(&out, a, 0); // 入口
-    try u64le(&out, a, 0); // 程序头表
+    for ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) |x| (b(&out, a, x) catch |err| return err);
+    u64le(&out, a, 0) catch |err| return err;
+    u16le(&out, a, 1) catch |err| return err; // ET_REL
+    u16le(&out, a, 62) catch |err| return err; // EM_X86_64
+    u32le(&out, a, 1) catch |err| return err;
+    u64le(&out, a, 0) catch |err| return err; // 入口
+    u64le(&out, a, 0) catch |err| return err; // 程序头表
     const shoff_at = out.items.len;
-    try u64le(&out, a, 0); // 节表的偏移（回填）
-    try u32le(&out, a, 0);
-    try u16le(&out, a, 64);
-    try u16le(&out, a, 0);
-    try u16le(&out, a, 0);
-    try u16le(&out, a, 64);
-    try u16le(&out, a, (bodies.len + 1) as u16);
-    try u16le(&out, a, 4); // 节名表是第 4 节
+    u64le(&out, a, 0) catch |err| return err; // 节表的偏移（回填）
+    u32le(&out, a, 0) catch |err| return err;
+    u16le(&out, a, 64) catch |err| return err;
+    u16le(&out, a, 0) catch |err| return err;
+    u16le(&out, a, 0) catch |err| return err;
+    u16le(&out, a, 64) catch |err| return err;
+    u16le(&out, a, (bodies.len + 1) as u16) catch |err| return err;
+    u16le(&out, a, 4) catch |err| return err; // 节名表是第 4 节
     var offs: [5]u64 = undefined;
     for (bodies, 0..) |body, i| {
         offs[i] = out.items.len as u64;
         out.append_slice(a, body) catch return error.out_of_memory;
     }
-    while (out.items.len % 8 != 0) try b(&out, a, 0);
+    while (out.items.len % 8 != 0) (b(&out, a, 0) catch |err| return err);
     const sh = out.items.len;
     out.items[shoff_at] = 0; // 回填节表偏移（文件不大：低 4 字节够）
     patch32(out.items, shoff_at, sh as u32);
-    for (0..64) |_| try b(&out, a, 0); // 第 0 节：空
+    for (0..64) |_| (b(&out, a, 0) catch |err| return err); // 第 0 节：空
     for (bodies, 0..) |body, i| {
-        try u32le(&out, a, name_at[i]);
-        try u32le(&out, a, if (i == 3) 3 else 1); // SHT_STRTAB / SHT_PROGBITS
-        try u64le(&out, a, 0); // 标志（调试段不加载）
-        try u64le(&out, a, 0);
-        try u64le(&out, a, offs[i]);
-        try u64le(&out, a, body.len as u64);
-        try u32le(&out, a, 0);
-        try u32le(&out, a, 0);
-        try u64le(&out, a, 1);
-        try u64le(&out, a, 0);
+        u32le(&out, a, name_at[i]) catch |err| return err;
+        u32le(&out, a, if (i == 3) 3 else 1) catch |err| return err; // SHT_STRTAB / SHT_PROGBITS
+        u64le(&out, a, 0) catch |err| return err; // 标志（调试段不加载）
+        u64le(&out, a, 0) catch |err| return err;
+        u64le(&out, a, offs[i]) catch |err| return err;
+        u64le(&out, a, body.len as u64) catch |err| return err;
+        u32le(&out, a, 0) catch |err| return err;
+        u32le(&out, a, 0) catch |err| return err;
+        u64le(&out, a, 1) catch |err| return err;
+        u64le(&out, a, 0) catch |err| return err;
     }
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
@@ -695,11 +695,11 @@ fn sample() Unit {
 fn expect_frame(a: mem.Allocator, d: *const Dwarf, addr: u64, func: []const u8, file: []const u8, line: u32) anyerror!void {
     var frames: List(Frame) = .{};
     defer frames.deinit(a);
-    try #expect(try d.lookup(a, addr, &frames));
-    try #expect(frames.items.len == 1);
-    try #expect(frames.items[0].func == func);
-    try #expect(frames.items[0].file == file);
-    try #expect(frames.items[0].line == line);
+    #expect(d.lookup(a, addr, &frames) catch |err| return err) catch |err| return err;
+    #expect(frames.items.len == 1) catch |err| return err;
+    #expect(frames.items[0].func == func) catch |err| return err;
+    #expect(frames.items[0].file == file) catch |err| return err;
+    #expect(frames.items[0].line == line) catch |err| return err;
 }
 
 test "DWARF 写出：拒绝悬空类型引用和带偏移的联合成员" {
@@ -712,10 +712,10 @@ test "DWARF 写出：拒绝悬空类型引用和带偏移的联合成员" {
         .{ .kind = .overlay, .name = "Payload", .size = 4, .members = &members },
     };
     const u = Unit{ .name = "types.bsl", .types = &types };
-    try #expect_error(error.invalid_type, encode(a, &u));
+    #expect_error(error.invalid_type, encode(a, &u)) catch |err| return err;
     members[0].offset = 0;
     members[0].type_index = 2;
-    try #expect_error(error.invalid_type, encode(a, &u));
+    #expect_error(error.invalid_type, encode(a, &u)) catch |err| return err;
 }
 
 test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
@@ -725,12 +725,12 @@ test "DWARF 写出：无参函数的结果类型必须指向有效条目" {
     var funcs = [_]Func{.{ .name = "answer", .low = 0x1000, .size = 16, .result_type = 0 }};
     const types = [_]Type{.{ .name = "i32", .size = 4, .encoding = enc_signed }};
     const unit = Unit{ .name = "answer.bsl", .funcs = &funcs, .types = &types };
-    const sections = try encode(a, &unit);
-    var reader = try Dwarf.open(a, .{ .info = sections.info, .abbrev = sections.abbrev, .line = sections.line });
+    const sections = encode(a, &unit) catch |err| return err;
+    var reader = Dwarf.open(a, .{ .info = sections.info, .abbrev = sections.abbrev, .line = sections.line }) catch |err| return err;
     defer reader.deinit();
-    try #expect((try reader.find_function("answer")).? == 0x1000);
+    #expect((reader.find_function("answer") catch |err| return err).? == 0x1000) catch |err| return err;
     funcs[0].result_type = 1;
-    try #expect_error(error.invalid_type, encode(a, &unit));
+    #expect_error(error.invalid_type, encode(a, &unit)) catch |err| return err;
 }
 
 test "DWARF 写出：第二个函数的变量只在存活区间可见" {
@@ -743,16 +743,16 @@ test "DWARF 写出：第二个函数的变量只在存活区间可见" {
         .{ .name = "second", .low = 0x1100, .size = 32, .vars = &vars },
     };
     const unit = Unit{ .name = "vars.bsl", .funcs = &funcs, .types = &sample_types };
-    const s = try encode(a, &unit);
-    var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists });
+    const s = encode(a, &unit) catch |err| return err;
+    var d = Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists }) catch |err| return err;
     defer d.deinit();
     for ([_]u64{ 8, 9, 19, 20 }) |off| {
-        const found = try d.locals_at(a, 0x1100 + off);
-        try #expect(found.len == (if (off >= 9 and off < 20) 1 else 0));
-        if (found.len != 0) try #expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v");
+        const found = d.locals_at(a, 0x1100 + off) catch |err| return err;
+        #expect(found.len == (if (off >= 9 and off < 20) 1 else 0)) catch |err| return err;
+        if (found.len != 0) (#expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v") catch |err| return err);
     }
     vars[0].live = .{ .begin = 10, .end = 33 };
-    try #expect_error(error.invalid_range, encode(a, &unit));
+    #expect_error(error.invalid_range, encode(a, &unit)) catch |err| return err;
 }
 
 test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、文件、行都对" {
@@ -760,34 +760,34 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     defer arena.deinit();
     const a = arena.allocator();
     const u = sample();
-    const s = try encode(a, &u);
+    const s = encode(a, &u) catch |err| return err;
     // 把 .text、缩写表、行表都放在偏移零，应用重定位后应该与直接编码逐字节一致。
     var fixups: List(Fixup) = .{};
     defer fixups.deinit(a);
-    const obj = try encode_relocatable(a, &u, &fixups);
-    try #expect(fixups.items.len == 6);
+    const obj = encode_relocatable(a, &u, &fixups) catch |err| return err;
+    #expect(fixups.items.len == 6) catch |err| return err;
     for (fixups.items) |rel| {
         const dest = if (rel.section == .line) obj.line else obj.info;
         if (rel.target == .text) {
-            try #expect(mem.read(u64, dest[rel.offset..].ptr, .little) == 0);
+            #expect(mem.read(u64, dest[rel.offset..].ptr, .little) == 0) catch |err| return err;
             mem.write(u64, dest[rel.offset..].ptr, rel.addend, .little);
         }
     }
-    try #expect(s.info == obj.info and s.line == obj.line and s.abbrev == obj.abbrev);
-    var d = try Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line });
+    #expect(s.info == obj.info and s.line == obj.line and s.abbrev == obj.abbrev) catch |err| return err;
+    var d = Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line }) catch |err| return err;
     defer d.deinit();
-    const vars = try d.locals_at(a, 0x1000);
-    try #expect(vars.len == sample_vars.len);
-    const grid = try d.type_info(a, vars[3].type_ref);
-    try #expect(grid.kind == .array and grid.size == 16);
-    const item = try d.type_info(a, grid.target);
-    try #expect(item.kind == .signed and item.size == 4 and item.name == "i32");
-    try expect_frame(a, &d, 0x1000, "app.main", "/proj/main.bsl", 10);
-    try expect_frame(a, &d, 0x1012, "app.main", "/proj/main.bsl", 11);
-    try expect_frame(a, &d, 0x103f, "app.main", "/proj/main.bsl", 9);
-    try expect_frame(a, &d, 0x1040, "app.util.helper", "/proj/util.bsl", 3);
-    try expect_frame(a, &d, 0x106f, "app.util.helper", "/proj/util.bsl", 300);
+    const vars = d.locals_at(a, 0x1000) catch |err| return err;
+    #expect(vars.len == sample_vars.len) catch |err| return err;
+    const grid = d.type_info(a, vars[3].type_ref) catch |err| return err;
+    #expect(grid.kind == .array and grid.size == 16) catch |err| return err;
+    const item = d.type_info(a, grid.target) catch |err| return err;
+    #expect(item.kind == .signed and item.size == 4 and item.name == "i32") catch |err| return err;
+    expect_frame(a, &d, 0x1000, "app.main", "/proj/main.bsl", 10) catch |err| return err;
+    expect_frame(a, &d, 0x1012, "app.main", "/proj/main.bsl", 11) catch |err| return err;
+    expect_frame(a, &d, 0x103f, "app.main", "/proj/main.bsl", 9) catch |err| return err;
+    expect_frame(a, &d, 0x1040, "app.util.helper", "/proj/util.bsl", 3) catch |err| return err;
+    expect_frame(a, &d, 0x106f, "app.util.helper", "/proj/util.bsl", 300) catch |err| return err;
     var frames: List(Frame) = .{};
     defer frames.deinit(a);
-    try #expect(!(try d.lookup(a, 0x2000, &frames)));
+    #expect(!(d.lookup(a, 0x2000, &frames) catch |err| return err)) catch |err| return err;
 }

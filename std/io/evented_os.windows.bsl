@@ -96,7 +96,7 @@ pub fn ev_cancel(b: *Backend, e: *EvOp) void {
 // ---------------------------------------------------------------- 句柄：接到完成端口上
 
 pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) FsError!File {
-    const f = try open_file(path, opts, true);
+    const f = open_file(path, opts, true) catch |cause| return cause;
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
     if (CreateIoCompletionPort(h, b.port, 0, 0) == null) {
         _ = CloseHandle(h);
@@ -134,7 +134,7 @@ fn drop_socket(b: *Backend, s: Socket) void {
 
 // overlapped 地打开目录、接完成端口
 pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
-    const h = try watch_open_path(path, true);
+    const h = watch_open_path(path, true) catch |cause| return cause;
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, h as usize), b.port, 0, 0) == null) {
         _ = CloseHandle(#ptr_from_int(*anyopaque, h as usize));
         return error.access_denied;
@@ -144,7 +144,7 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
 
 // 父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
 pub fn ev_process_spawn(b: *Backend, cmd: *const Command) ProcessError!Child {
-    var c = try spawn_child(cmd, true);
+    var c = spawn_child(cmd, true) catch |cause| return cause;
     const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
     for (ends) |end| {
         const f = end orelse continue;

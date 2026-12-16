@@ -235,24 +235,24 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
                 probe.member = false;
                 probe.types_only = false;
                 if (an) |x| x.destroy();
-                const probed = try fmt.alloc_print(a, $"{text[0..start]}{probe.name}{suffix}{text[end..]}");
-                an = try s.probe(path, probed, &probe);
+                const probed = fmt.alloc_print(a, $"{text[0..start]}{probe.name}{suffix}{text[end..]}") catch |err| return err;
+                an = s.probe(path, probed, &probe) catch |err| return err;
                 if (probe.hit) break;
             }
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
             for (probe.items.items, 0..) |it, i| {
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
                 const docs = if (probe.hit and an != null and an.?.known(it.decl)) doc_of(an.?, a, it.decl, it.kind, it.label) else "";
-                out.add(it.label, item_kind(it.kind), it.detail, try fmt.alloc_print(a, $"0{i:05}"), docs); // 里层的先（探针记的先后）
+                out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}") catch |err| return err, docs); // 里层的先（探针记的先后）
             }
             if (place == .names and !probe.member) {
                 if (!probe.types_only) {
-                    for (lexer.keywords) |k| out.add(k.text, .keyword, "", try fmt.alloc_print(a, $"9{k.text}"), "");
-                    for (context_words) |w| out.add(w, .keyword, "", try fmt.alloc_print(a, $"9{w}"), "");
+                    for (lexer.keywords) |k| out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}") catch |err| return err, "");
+                    for (context_words) |w| out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| return err, "");
                 } else {
-                    for (type_words) |w| out.add(w, .keyword, "", try fmt.alloc_print(a, $"9{w}"), "");
+                    for (type_words) |w| out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| return err, "");
                 }
-                for (primitives) |w| out.add(w, .type_parameter, "", try fmt.alloc_print(a, $"8{w}"), "");
+                for (primitives) |w| out.add(w, .type_parameter, "", fmt.alloc_print(a, $"8{w}") catch |err| return err, "");
             }
         },
     }
@@ -278,38 +278,38 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     var arena = mem.Arena.init(ga);
     defer arena.deinit();
     const a = arena.allocator();
-    var tmp = try io.TempDir.create(ga, "basalt-completion-test");
+    var tmp = io.TempDir.create(ga, "basalt-completion-test") catch |err| return err;
     defer tmp.deinit();
-    const path = try tmp.file(a, "app.bsl");
+    const path = tmp.file(a, "app.bsl") catch |err| return err;
     const text = "const Point = struct {\n    x: f32,\n    y: f32,\n};\nconst Color = enum { red, green };\n\n@inl\nfn add(p: Point, q: u32) f32 {\n    const c: Color = .re;\n    _ = c;\n    _ = \"ad\";\n    // ad\n    _ = #sq;\n    return p.x + ad;\n}\n";
-    try io.write_file(io.blocking(), path, text);
+    io.write_file(io.blocking(), path, text) catch |err| return err;
     var s = Session.init(ga);
     defer s.deinit();
     const at: Fn([]const u8, u32) u32 = |needle, delta| text.index_of(needle).? as u32 + delta;
-    const fields = labels(a, try completion(&s, a, path, text, at("x + ad", 0)));
-    try #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null);
-    const members = labels(a, try completion(&s, a, path, text, at(".re;", 3)));
-    try #expect(members == "red ");
-    const names = labels(a, try completion(&s, a, path, text, at("ad;", 2)));
-    try #expect(names.index_of("add ") != null and names.index_of("and ") == null); // 前缀 ad：add，关键字 and 不是 ad 开头
-    const scope = labels(a, try completion(&s, a, path, text, at("ad;", 0)));
-    try #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null);
-    try #expect(labels(a, try completion(&s, a, path, text, at("@inl", 4))) == "inline ");
-    try #expect(labels(a, try completion(&s, a, path, text, at("#sq", 3))) == "sqrt ");
-    try #expect(labels(a, try completion(&s, a, path, text, at("\"ad\"", 3))).len == 0);
-    try #expect(labels(a, try completion(&s, a, path, text, at("// ad", 5))).len == 0);
+    const fields = labels(a, completion(&s, a, path, text, at("x + ad", 0)) catch |err| return err);
+    #expect(fields.index_of("x ") != null and fields.index_of("y ") != null and fields.index_of("add ") == null) catch |err| return err;
+    const members = labels(a, completion(&s, a, path, text, at(".re;", 3)) catch |err| return err);
+    #expect(members == "red ") catch |err| return err;
+    const names = labels(a, completion(&s, a, path, text, at("ad;", 2)) catch |err| return err);
+    #expect(names.index_of("add ") != null and names.index_of("and ") == null) catch |err| return err; // 前缀 ad：add，关键字 and 不是 ad 开头
+    const scope = labels(a, completion(&s, a, path, text, at("ad;", 0)) catch |err| return err);
+    #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null) catch |err| return err;
+    #expect(labels(a, completion(&s, a, path, text, at("@inl", 4)) catch |err| return err) == "inline ") catch |err| return err;
+    #expect(labels(a, completion(&s, a, path, text, at("#sq", 3)) catch |err| return err) == "sqrt ") catch |err| return err;
+    #expect(labels(a, completion(&s, a, path, text, at("\"ad\"", 3)) catch |err| return err).len == 0) catch |err| return err;
+    #expect(labels(a, completion(&s, a, path, text, at("// ad", 5)) catch |err| return err).len == 0) catch |err| return err;
 }
 
 test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉；字符串里、不是 \\ 后面不补）" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
-    const doc = try Text.init(a, "const m = a \\otim");
+    const doc = Text.init(a, "const m = a \\otim") catch |err| return err;
     const l = symbols(a, doc, 17, .utf16).?;
-    try #expect(l.items.len == 1 and l.items[0].text_edit.?.text_edit.new_text == "⊗");
+    #expect(l.items.len == 1 and l.items[0].text_edit.?.text_edit.new_text == "⊗") catch |err| return err;
     const r = l.items[0].text_edit.?.text_edit.range;
-    try #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17);
-    try #expect(symbols(a, try Text.init(a, "x \\sub"), 6, .utf16).?.items.len == 2); // subset、subseteq
-    try #expect(symbols(a, try Text.init(a, "const s = \"a\\nam\";"), 16, .utf16) == null); // 字符串里的 \\n 后面
-    try #expect(symbols(a, try Text.init(a, "const otim"), 10, .utf16) == null);
+    #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17) catch |err| return err;
+    #expect(symbols(a, Text.init(a, "x \\sub") catch |err| return err, 6, .utf16).?.items.len == 2) catch |err| return err; // subset、subseteq
+    #expect(symbols(a, Text.init(a, "const s = \"a\\nam\";") catch |err| return err, 16, .utf16) == null) catch |err| return err; // 字符串里的 \\n 后面
+    #expect(symbols(a, Text.init(a, "const otim") catch |err| return err, 10, .utf16) == null) catch |err| return err;
 }

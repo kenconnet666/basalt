@@ -42,7 +42,7 @@ pub const Server = struct {
     scratch: List(u8) = .{}, // 拼响应头
 
     pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) mem.Error!Server {
-        const buf = try mem.alloc(a, u8, opts.max_head);
+        const buf = mem.alloc(a, u8, opts.max_head) catch |err| return err;
         return .{ .a, .in = .{ .r, .buf }, .out = w, .opts };
     }
 
@@ -55,13 +55,13 @@ pub const Server = struct {
     pub fn next(self: *Server) Error!?*Request {
         if (self.active) {
             self.active = false;
-            try self.req.wrap_up();
+            self.req.wrap_up() catch |err| return err;
             if (!self.req.keep_alive) self.closed = true;
         }
         if (self.closed) return null;
         const text_opt = self.in.read_head() catch |e| {
             self.closed = true;
-            if (e == error.head_too_large) try self.reject(431);
+            if (e == error.head_too_large) (self.reject(431) catch |err| return err);
             if (e == error.read_failed) return e;
             return null;
         };
@@ -71,7 +71,7 @@ pub const Server = struct {
         };
         parse_request(head_text, &self.head) catch |e| {
             self.closed = true;
-            try self.reject(if (e == error.bad_version) 505 else if (e == error.too_many_headers) 431 else 400);
+            self.reject(if (e == error.bad_version) 505 else if (e == error.too_many_headers) 431 else 400) catch |err| return err;
             return null;
         };
         const framing: Framing = if (self.head.chunked) .chunked else if (self.head.content_length != null) .length else .none;
@@ -108,7 +108,7 @@ pub const Request = struct {
     }
 
     pub fn read(self: *Request, out: []u8) io.Error!usize {
-        try self.send_continue();
+        self.send_continue() catch |err| return err;
         return self.body.read(out);
     }
 
@@ -121,13 +121,13 @@ pub const Request = struct {
     fn send_continue(self: *Request) io.Error!void {
         if (!self.head.expect_continue or self.continue_sent or self.responded or self.body.done) return;
         self.continue_sent = true;
-        try self.srv.out.write("HTTP/1.1 100 Continue\r\n\r\n");
-        try self.srv.out.flush();
+        self.srv.out.write("HTTP/1.1 100 Continue\r\n\r\n") catch |err| return err;
+        self.srv.out.flush() catch |err| return err;
     }
 
     // 回一个整个的响应（自动加 Date、Content-Length；HEAD 只回头）
     pub fn respond(self: *Request, status: u16, headers: []const Header, data: []const u8) Error!void {
-        try self.start(status, headers, if (status_has_body(status)) .length else .none, data.len);
+        self.start(status, headers, if (status_has_body(status)) .length else .none, data.len) catch |err| return err;
         if (status_has_body(status) and self.head.method != .head) self.srv.out.write(data) catch return error.write_failed;
         self.srv.out.flush() catch return error.write_failed;
     }
@@ -136,7 +136,7 @@ pub const Request = struct {
     pub fn respond_stream(self: *Request, status: u16, headers: []const Header) Error!*BodyWriter {
         const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none else if (self.head.version == .http11) .chunked else .until_close;
         if (framing == .until_close) self.keep_alive = false;
-        try self.start(status, headers, framing, 0);
+        self.start(status, headers, framing, 0) catch |err| return err;
         self.stream = .{ .w = self.srv.out, .framing };
         self.streaming = true;
         return &self.stream;
@@ -156,7 +156,7 @@ pub const Request = struct {
         const now = time.DateTime.now_utc().to_unix();
         lw.print($"HTTP/1.1 {status} {reason(status)}\r\nDate: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n") catch return error.out_of_memory;
         for (headers) |h| {
-            try check_header(h);
+            check_header(h) catch |err| return err;
             if (text.ascii.eql_ignore_case(h.name, "content-length") or text.ascii.eql_ignore_case(h.name, "transfer-encoding") or text.ascii.eql_ignore_case(h.name, "connection")) return error.bad_header;
             lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory;
         }
@@ -180,18 +180,18 @@ pub const Request = struct {
     // 不是合法的握手：回 400（版本不对回 426 带上 13）、报 bad_header
     pub fn websocket(self: *Request, protocol: ?[]const u8) Error!WebSocket {
         if (!self.is_websocket() or self.responded) {
-            try self.respond(400, &.{}, "");
+            self.respond(400, &.{}, "") catch |err| return err;
             return error.bad_header;
         }
         if (!((self.head.get("sec-websocket-version") orelse "") == "13")) {
-            try self.respond(426, &.{.{ .name = "Sec-WebSocket-Version", .value = "13" }}, "");
+            self.respond(426, &.{.{ .name = "Sec-WebSocket-Version", .value = "13" }}, "") catch |err| return err;
             return error.bad_header;
         }
         const key = self.head.get("sec-websocket-key") orelse "";
         var raw: [32]u8 = undefined;
         const n = base64.decode(&raw, key) catch 0;
         if (n != 16) {
-            try self.respond(400, &.{}, "");
+            self.respond(400, &.{}, "") catch |err| return err;
             return error.bad_header;
         }
         var acc: [28]u8 = undefined;
@@ -199,7 +199,7 @@ pub const Request = struct {
         const w = self.srv.out;
         w.print($"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n") catch return error.write_failed;
         if (protocol) |p| {
-            try check_header(.{ .name = "Sec-WebSocket-Protocol", .value = p });
+            check_header(.{ .name = "Sec-WebSocket-Protocol", .value = p }) catch |err| return err;
             w.print($"Sec-WebSocket-Protocol: {p}\r\n") catch return error.write_failed;
         }
         w.write("\r\n") catch return error.write_failed;
@@ -214,7 +214,7 @@ pub const Request = struct {
     fn wrap_up(self: *Request) Error!void {
         if (!self.responded) {
             self.keep_alive = false;
-            try self.respond(500, &.{}, "");
+            self.respond(500, &.{}, "") catch |err| return err;
         }
         if (self.streaming) self.stream.finish() catch return error.write_failed;
         if (self.keep_alive and !self.body.drain(self.srv.opts.drain_limit)) self.keep_alive = false;
@@ -231,11 +231,11 @@ fn normalize(a: mem.Allocator, s: []const u8) anyerror![]u8 {
     errdefer out.deinit(a);
     var rest = s;
     while (rest.index_of("Date: ")) |i| {
-        try out.append_slice(a, rest[0 .. i + 6]);
-        try out.append_slice(a, "-");
+        out.append_slice(a, rest[0 .. i + 6]) catch |err| return err;
+        out.append_slice(a, "-") catch |err| return err;
         rest = rest[i + 6 + 29 ..];
     }
-    try out.append_slice(a, rest);
+    out.append_slice(a, rest) catch |err| return err;
     return out.to_owned_slice(a);
 }
 
@@ -245,27 +245,27 @@ fn serve(a: mem.Allocator, input: []const u8) anyerror![]u8 {
     var out: List(u8) = .{};
     defer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
-    var srv = try Server.init(a, src.reader(), w.writer(), .{});
+    var srv = Server.init(a, src.reader(), w.writer(), .{}) catch |err| return err;
     defer srv.deinit();
-    while (try srv.next()) |req| {
+    while (srv.next() catch |err| return err) |req| {
         if (req.head.target == "/stream") {
-            const bw = try req.respond_stream(200, &.{});
-            try bw.write("part1,");
-            try bw.write("part2");
-            try bw.finish();
+            const bw = req.respond_stream(200, &.{}) catch |err| return err;
+            bw.write("part1,") catch |err| return err;
+            bw.write("part2") catch |err| return err;
+            bw.finish() catch |err| return err;
             continue;
         }
         if (req.head.target == "/ignore") {
-            try req.respond(204, &.{}, "");
+            req.respond(204, &.{}, "") catch |err| return err;
             continue;
         }
-        const data = try req.read_all(a, 1 << 20);
+        const data = req.read_all(a, 1 << 20) catch |err| return err;
         defer mem.free(a, data);
         var reply: List(u8) = .{};
         defer reply.deinit(a);
         var rw = io.ListWriter{ .list = &reply, .a };
-        try rw.writer().print($"{req.head.method_text} {req.head.target} {data}");
-        try req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items);
+        rw.writer().print($"{req.head.method_text} {req.head.target} {data}") catch |err| return err;
+        req.respond(200, &.{.{ .name = "X-T", .value = "1" }}, reply.items) catch |err| return err;
     }
     return normalize(a, out.items);
 }
@@ -273,32 +273,32 @@ fn serve(a: mem.Allocator, input: []const u8) anyerror![]u8 {
 test "http 服务器：连着发的请求、按长度和分块的正文、没读的正文读掉、HEAD、流着回" {
     const a = testing.allocator();
     const input = "GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /b HTTP/1.1\r\nContent-Length: 5\r\n\r\nhelloPOST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3;ext=1\r\nabc\r\n2\r\nde\r\n0\r\nTrailer: x\r\n\r\nPOST /ignore HTTP/1.1\r\nContent-Length: 3\r\n\r\nxyzHEAD /h HTTP/1.1\r\n\r\nGET /stream HTTP/1.1\r\n\r\nGET /last HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n";
-    const got = try serve(a, input);
+    const got = serve(a, input) catch |err| return err;
     defer mem.free(a, got);
     const want = "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\n\r\nGET /a HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /b helloHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /c abcdeHTTP/1.1 204 No Content\r\nDate: -\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 8\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nTransfer-Encoding: chunked\r\n\r\n6\r\npart1,\r\n5\r\npart2\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 10\r\nConnection: close\r\n\r\nGET /last ";
-    try #expect(got == want);
+    #expect(got == want) catch |err| return err;
 }
 
 test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完就关；100-continue" {
     const a = testing.allocator();
-    const bad = try serve(a, "GET / HTTP/1.1\r\nBad Header: x\r\n\r\nGET /next HTTP/1.1\r\n\r\n");
+    const bad = serve(a, "GET / HTTP/1.1\r\nBad Header: x\r\n\r\nGET /next HTTP/1.1\r\n\r\n") catch |err| return err;
     defer mem.free(a, bad);
-    try #expect(bad == "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    const v2 = try serve(a, "GET / HTTP/2.0\r\n\r\n");
+    #expect(bad == "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch |err| return err;
+    const v2 = serve(a, "GET / HTTP/2.0\r\n\r\n") catch |err| return err;
     defer mem.free(a, v2);
-    try #expect(v2.starts_with("HTTP/1.1 505 "));
+    #expect(v2.starts_with("HTTP/1.1 505 ")) catch |err| return err;
     var big: List(u8) = .{};
     defer big.deinit(a);
-    try big.append_slice(a, "GET / HTTP/1.1\r\nX: ");
-    for (0..20000) |_| try big.push(a, 'a');
-    try big.append_slice(a, "\r\n\r\n");
-    const huge = try serve(a, big.items);
+    big.append_slice(a, "GET / HTTP/1.1\r\nX: ") catch |err| return err;
+    for (0..20000) |_| (big.push(a, 'a') catch |err| return err);
+    big.append_slice(a, "\r\n\r\n") catch |err| return err;
+    const huge = serve(a, big.items) catch |err| return err;
     defer mem.free(a, huge);
-    try #expect(huge.starts_with("HTTP/1.1 431 "));
-    const old = try serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n");
+    #expect(huge.starts_with("HTTP/1.1 431 ")) catch |err| return err;
+    const old = serve(a, "GET /x HTTP/1.0\r\n\r\nGET /y HTTP/1.0\r\n\r\n") catch |err| return err;
     defer mem.free(a, old);
-    try #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ");
-    const cont = try serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    #expect(old == "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\nConnection: close\r\n\r\nGET /x ") catch |err| return err;
+    const cont = serve(a, "PUT /p HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok") catch |err| return err;
     defer mem.free(a, cont);
-    try #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok"));
+    #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok")) catch |err| return err;
 }

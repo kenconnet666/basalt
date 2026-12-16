@@ -217,15 +217,15 @@ import std.core.time;
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。
 // clean：改完的文件查一遍没有错
 fn run_fix(a: mem.Allocator, al: mem.Allocator, before: []const u8, clean: bool) anyerror![]const u8 {
-    const dir = try fmt.alloc_print(al, $"basalt-out/fix-test-{time.Instant.now().ns}");
-    try io.blocking().make_path(dir);
-    const file = try fmt.alloc_print(al, $"{dir}/app.bsl");
-    try io.write_file(io.blocking(), file, before);
-    try #expect(fix_cmd(a, &.{ "--check", file }) == 1);
-    try #expect(fix_cmd(a, &.{file}) == 0);
-    const after = try io.read_file(io.blocking(), al, file);
-    try #expect(fix_cmd(a, &.{ "--check", file }) == 0); // 改完没有要改的了
-    if (clean) try #expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok);
+    const dir = fmt.alloc_print(al, $"basalt-out/fix-test-{time.Instant.now().ns}") catch |err| return err;
+    io.blocking().make_path(dir) catch |err| return err;
+    const file = fmt.alloc_print(al, $"{dir}/app.bsl") catch |err| return err;
+    io.write_file(io.blocking(), file, before) catch |err| return err;
+    #expect(fix_cmd(a, &.{ "--check", file }) == 1) catch |err| return err;
+    #expect(fix_cmd(a, &.{file}) == 0) catch |err| return err;
+    const after = io.read_file(io.blocking(), al, file) catch |err| return err;
+    #expect(fix_cmd(a, &.{ "--check", file }) == 0) catch |err| return err; // 改完没有要改的了
+    if (clean) (#expect(build.build(a, file, .{ .check_only = true, .quiet = true }).ok) catch |err| return err);
     io.blocking().delete_tree(al, dir) catch {};
     return after;
 }
@@ -265,7 +265,7 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
         \\}
         \\
     ;
-    try #expect((try run_fix(a, arena.allocator(), before, false)) == after);
+    #expect((run_fix(a, arena.allocator(), before, false) catch |err| return err) == after) catch |err| return err;
 }
 
 // 意图明确的错误也带改法：改完这个文件就没有错了（缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来）
@@ -373,5 +373,5 @@ test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|�
         \\}
         \\
     ;
-    try #expect((try run_fix(a, arena.allocator(), before, true)) == after);
+    #expect((run_fix(a, arena.allocator(), before, true) catch |err| return err) == after) catch |err| return err;
 }

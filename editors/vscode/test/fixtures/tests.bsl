@@ -1,7 +1,7 @@
 test "addition works" {
-    try #expect(1 + 1 == 2);
+    #expect(1 + 1 == 2) catch |err| return err;
 }
 
 test "this one fails" {
-    try #expect(1 + 1 == 3);
+    #expect(1 + 1 == 3) catch |err| return err;
 }

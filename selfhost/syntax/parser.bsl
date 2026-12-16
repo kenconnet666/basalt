@@ -957,11 +957,6 @@ const Parser = struct {
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .unary = .{ .op, .operand = e } });
             },
-            .kw_try => {
-                _ = self.advance();
-                const e = self.prefix(flags);
-                return self.make(self.since(start), .{ .try_expr = e });
-            },
             .kw_comptime => { // comptime f(…)：编译期算
                 _ = self.advance();
                 const e = self.prefix(flags);
@@ -2028,19 +2023,19 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     const m = parse(arena.allocator(), text, &diags);
     var out: List(u8) = .{};
     errdefer out.deinit(a);
-    try ast.dump(a, &out, &m);
+    ast.dump(a, &out, &m) catch |cause| return cause;
     for (diags.list.items) |d| {
-        const line = try fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n");
+        const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause;
         defer mem.free(a, line);
-        try out.append_slice(a, line);
+        out.append_slice(a, line) catch |cause| return cause;
         if (d.fix) |f| {
-            try out.append_slice(a, "  fix ");
-            try ast.quote(a, &out, f.title);
-            try out.append_slice(a, " ");
-            try ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end });
-            try out.append_slice(a, " ");
-            try ast.quote(a, &out, f.text);
-            try out.append_slice(a, "\n");
+            out.append_slice(a, "  fix ") catch |cause| return cause;
+            ast.quote(a, &out, f.title) catch |cause| return cause;
+            out.append_slice(a, " ") catch |cause| return cause;
+            ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end }) catch |cause| return cause;
+            out.append_slice(a, " ") catch |cause| return cause;
+            ast.quote(a, &out, f.text) catch |cause| return cause;
+            out.append_slice(a, "\n") catch |cause| return cause;
         }
     }
     return out.to_owned_slice(a);

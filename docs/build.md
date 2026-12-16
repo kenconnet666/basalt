@@ -150,17 +150,18 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 
 ```zig
 test "解析数字" {
-    try #expect(parse("42") == 42);              // 失败时打印原文和两边的值
+    #expect(parse("42") == 42) catch |err| return err;              // 失败时打印原文和两边的值
 }
 
 test "空字符串报错" {
-    try #expect_error(error.empty, parse(""));
+    #expect_error(error.empty, parse("")) catch |err| return err;
 }
 
 const parse_cases = [_]Case{ .{ .text = "1", .want = 1 }, .{ .text = "42", .want = 42 } };
 
 test "解析几组" for (parse_cases) |.{ .text, .want }| {   // 表测试：每组单独跑、单独报（"解析几组[1]"）
-    try #expect(try parse(text) == want);
+    const parsed = parse(text) catch |err| return err;
+    #expect(parsed == want) catch |err| return err;
 }
 
 bench "解析一万个数" {
@@ -201,7 +202,7 @@ bench "解析一万个数" {
   `{"type":"suite","event":"finished","passed","failed","skipped"}`（`skipped` 是标签没选上的）；测试自己的输出、`#expect` 和 panic 的说明照旧是文字、夹在 started 和结果之间
   （读的一方把它们算在正在跑的测试上）。并行跑时一个测试的 started、输出、结果在它跑完后一起打出来，按测试的先后。用例 `run/test_events`。
 - 只给测试用的声明写 `test const` / `test var` / `test fn`（从存档的规格带过来，2026-12-10 自己定的）：只在测试构建里有（普通构建里没有它，也就不报"没用到"）；只在文件顶层，不能 `pub`（P001）。
-- `#expect(条件)` 的值是 `error{expect_failed}!void`（配 `try` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。
+- `#expect(条件)` 的值是 `error{expect_failed}!void`（配 `catch |err| return err` 用），哪里都能写（测试调的辅助函数里也行）；一个参数的是这个，两三个参数的是给优化器的提示（syntax.md 第 11 节）。
   断言失败由 `std.diag.expect` 写入当前测试的输出。浮点按 17 位有效数字显示，字符串从首处差异前最多 40 字节开始，最多展示 120 字节，控制字符按字节转义。长串另报两边长度和首处差异的字节下标。
   `#expect_error(error.x, e)`：`e` 要是错误 `x`，失败时打出拿到的（`got error.y` / `got no error`）；`e` 的错误集里没有 `x` 时是编译错误（反正一定失败）。
   `#expect_snapshot(v)`（第十五批，做法自己定的，同 Rust 的 insta、Jest）：`v` 写成文字（`{v}`）和存着的快照比，快照在测试文件旁边的
@@ -340,11 +341,11 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 
 - **编号**：每种报错有固定的编号（`S` 语义、`P` 语法、`L` 词法、`C` C 头文件、`B` 构建），`basalt explain S0123` 打出详细说明和例子；编号不复用。
 - **一次报完**：出错后接着检查（语法错从下一个语句、声明接着来），同一个根因只报一次（比如一个类型写错，用到它的地方不再连环报），最多报 50 条。
-- **位置**：泛型实例里出错带"从哪里实例化"的整条链；C 头文件里的错指到头文件的那一行；`try` 出错的路径在运行时另有错误返回追踪（syntax.md 第 10.2 节）。
+- **位置**：泛型实例里出错带"从哪里实例化"的整条链；C 头文件里的错指到头文件的那一行；`catch |err| return err` 出错的路径在运行时另有错误返回追踪（syntax.md 第 10.2 节）。
 - **改法**：能确定怎么改的带上改法；编辑器里一键应用，命令行 `basalt fix` 全部应用。自己定的：只给意图明确、只有一种改法、改了不会悄悄变意思的——
   警告：删没用的 import、没用的局部变量改成 `_名字`、没用的返回值加 `_ = `；错误（第十二批）：语句末尾缺的 `;`（下一个记号另起一行时）、
   不是可选的值上的 `?.` 改成 `.`、已经是指针的可选值和错误联合上的 `|*x|` 改成 `|x|`、不是调用的值没用上加 `_ = `、
-  没有载荷的变体写成了 `U{ .x = … }` 改成 `U.x`、从能取地址的值造接口值加 `&`。要猜意图的不给（字面量该是什么类型、丢掉的错误该 `try` 还是 `catch`、
+  没有载荷的变体写成了 `U{ .x = … }` 改成 `U.x`、从能取地址的值造接口值加 `&`。要猜意图的不给（字面量该是什么类型、丢掉的错误怎样显式处理、
   名字拼错了像哪个）：说明里写着怎么改，人来挑。语法错恢复时同一个函数里后面的错可能下一遍才报出来，`basalt fix` 跑两遍。
 - **机器读的格式**（第十二批做了）：`run` / `build` / `test` / `bench` / `fuzz` 加 `--format=json`，诊断写成一行一个对象（stderr）：
   `severity`、`code`（有的话）、`file`、`line` / `col`、`end_line` / `end_col`（从 1 数，列按码点、同文字的；end 是结尾的后一列）、`message`、
@@ -365,7 +366,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 命名不合约定（S107，`naming`，syntax.md 第 1.1 节） | 照 C 起名的写 `@allow(.naming)`；整个包都这样就在包里关掉这一种 |
 | 函数的返回值没用（S101，`unused_result`） | `_ = f();` |
 | 文档注释的块标签不对（S108，`doc`，syntax.md 第 1.2 节） | 改对标签 |
-| 资源的声明和释放之间有会跳过它的 `return` / `try`（S110，`deinit`，syntax.md 第 10.1 节） | 紧跟着声明写 `defer x.deinit(…)`（中间没别的 `defer` 时 `basalt fix`、编辑器一键挪） |
+| 资源的声明和释放之间有会跳过它的 `return`（S110，`deinit`，syntax.md 第 10.1 节） | 紧跟着声明写 `defer x.deinit(…)`（中间没别的 `defer` 时 `basalt fix`、编辑器一键挪） |
 | 资源的 `defer` 隔着几句才写（S111，`deinit`，弱警告：编辑器里显示，命令行 `--hints` 才显示） | 同上 |
 | 从字段、元素、`*p`、载荷、全局变量按值复制出资源（S112，`deinit`） | 用指针，或者 `clone`；拿走用 `mem.replace` |
 | 丢掉了新拿到的资源（`_ = f();`、不接返回值，S113，`deinit`） | 接住、放掉 |

@@ -21,9 +21,9 @@ import std.core.collections.{List};
 pub fn line_starts(a: mem.Allocator, s: []const u8) mem.Error![]u32 {
     var out: List(u32) = .{};
     errdefer out.deinit(a);
-    try out.push(a, 0);
+    out.push(a, 0) catch |err| return err;
     for (s, 0..) |c, i| {
-        if (c == '\n') try out.push(a, (i + 1) as u32);
+        if (c == '\n') (out.push(a, (i + 1) as u32) catch |err| return err);
     }
     return out.to_owned_slice(a);
 }
@@ -34,7 +34,7 @@ pub const LineIndex = struct {
 
     // 行表从 a 分配
     pub fn init(a: mem.Allocator, s: []const u8) mem.Error!LineIndex {
-        return .{ .text = s, .starts = try line_starts(a, s) };
+        return .{ .text = s, .starts = line_starts(a, s) catch |err| return err };
     }
 
     pub fn count(self: LineIndex) u32 {
@@ -83,15 +83,15 @@ import std.core.testing;
 test "text.LineIndex：偏移和行列互换" {
     const a = testing.allocator();
     const src = "ab\r\n中文x\n\nend";
-    const ix = try LineIndex.init(a, src);
+    const ix = LineIndex.init(a, src) catch |err| return err;
     defer mem.free(a, ix.starts);
-    try #expect(ix.count() == 4 and ix.starts[1] == 4);
-    try #expect(ix.line_of(0) == 1 and ix.line_of(3) == 1 and ix.line_of(4) == 2 and ix.line_of(1000) == 4);
-    try #expect(ix.col_of(10) == 3); // “中文”两个码点之后
-    try #expect(ix.line_text(1) == "ab" and ix.line_text(2) == "中文x" and ix.line_text(3) == "" and ix.line_text(4) == "end");
-    try #expect(ix.line_text(0) == "" and ix.line_text(5) == "");
-    try #expect(ix.line_start(3) == 12 and ix.line_start(9) == src.len);
-    const one = try LineIndex.init(a, "");
+    #expect(ix.count() == 4 and ix.starts[1] == 4) catch |err| return err;
+    #expect(ix.line_of(0) == 1 and ix.line_of(3) == 1 and ix.line_of(4) == 2 and ix.line_of(1000) == 4) catch |err| return err;
+    #expect(ix.col_of(10) == 3) catch |err| return err; // “中文”两个码点之后
+    #expect(ix.line_text(1) == "ab" and ix.line_text(2) == "中文x" and ix.line_text(3) == "" and ix.line_text(4) == "end") catch |err| return err;
+    #expect(ix.line_text(0) == "" and ix.line_text(5) == "") catch |err| return err;
+    #expect(ix.line_start(3) == 12 and ix.line_start(9) == src.len) catch |err| return err;
+    const one = LineIndex.init(a, "") catch |err| return err;
     defer mem.free(a, one.starts);
-    try #expect(one.count() == 1 and one.line_of(0) == 1 and one.line_text(1) == "");
+    #expect(one.count() == 1 and one.line_of(0) == 1 and one.line_text(1) == "") catch |err| return err;
 }

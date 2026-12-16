@@ -19,5 +19,5 @@ fuzz "parse：不崩" |data| {
 }
 
 test "parse 认得 FUZ" {
-    try #expect(parse("FUZ1") == 2);
+    #expect(parse("FUZ1") == 2) catch |err| return err;
 }

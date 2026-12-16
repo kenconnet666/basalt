@@ -11,18 +11,18 @@ import std.core.fmt;
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var fs = io.blocking();
-    const dir = try process.cwd(a);
+    const dir = process.cwd(a) catch |err| return err;
     defer mem.free(a, dir);
-    const path = try fmt.alloc_print(a, $"{dir}/basalt-file-lock-test.tmp");
+    const path = fmt.alloc_print(a, $"{dir}/basalt-file-lock-test.tmp") catch |err| return err;
     defer mem.free(a, path);
-    try io.write_file(fs, path, "x");
+    io.write_file(fs, path, "x") catch |err| return err;
     defer fs.delete(path) catch {};
-    const f1 = try fs.open(path, .{ .read = true, .write = true });
+    const f1 = fs.open(path, .{ .read = true, .write = true }) catch |err| return err;
     defer fs.close(f1);
-    const f2 = try fs.open(path, .{ .read = true, .write = true });
+    const f2 = fs.open(path, .{ .read = true, .write = true }) catch |err| return err;
     defer fs.close(f2);
 
-    try f1.lock(fs, .exclusive);
+    f1.lock(fs, .exclusive) catch |err| return err;
     const ex = f2.try_lock(fs, .exclusive);
     const sh = f2.try_lock(fs, .shared);
     io.println($"exclusive held: other exclusive {ex} shared {sh}");
@@ -33,7 +33,7 @@ pub fn main() anyerror!void {
 
     const s1 = f1.try_lock(fs, .shared);
     const s2 = f2.try_lock(fs, .shared);
-    const f3 = try fs.open(path, .{ .read = true });
+    const f3 = fs.open(path, .{ .read = true }) catch |err| return err;
     defer fs.close(f3);
     const blocked = f3.try_lock(fs, .exclusive);
     f1.unlock(fs);

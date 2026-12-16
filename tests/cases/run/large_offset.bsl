@@ -8,26 +8,26 @@ import std.sys.posix;
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var dir = try io.TempDir.create(a, "basalt-offset");
+    var dir = io.TempDir.create(a, "basalt-offset") catch |err| return err;
     defer dir.deinit();
-    const path = try dir.file(a, "sparse");
+    const path = dir.file(a, "sparse") catch |err| return err;
     defer mem.free(a, path);
     var fs = io.blocking();
     const offset: u64 = 0x100000011;
     {
-        const f = try fs.open(path, .{ .read = true, .write = true, .create = true, .exclusive = true });
+        const f = fs.open(path, .{ .read = true, .write = true, .create = true, .exclusive = true }) catch |err| return err;
         defer fs.close(f);
-        if (try fs.write_at(f, "a", 17) != 1 or try fs.write_at(f, "b", offset) != 1) return error.short_write;
+        if ((fs.write_at(f, "a", 17) catch |err| return err) != 1 or (fs.write_at(f, "b", offset) catch |err| return err) != 1) return error.short_write;
     }
-    if ((try fs.stat(path)).size != offset + 1) return error.wrong_size;
-    const f = try fs.open(path, .{ .read = true });
+    if ((fs.stat(path) catch |err| return err).size != offset + 1) return error.wrong_size;
+    const f = fs.open(path, .{ .read = true }) catch |err| return err;
     defer fs.close(f);
     var data: [1]u8 = undefined;
-    if (try fs.read_at(f, &data, 17) != 1 or data[0] != 'a') return error.overwritten;
-    if (try fs.read_at(f, &data, offset) != 1 or data[0] != 'b') return error.wrong_offset;
+    if ((fs.read_at(f, &data, 17) catch |err| return err) != 1 or data[0] != 'a') return error.overwritten;
+    if ((fs.read_at(f, &data, offset) catch |err| return err) != 1 or data[0] != 'b') return error.wrong_offset;
     const fd = f.handle as i32;
     if (posix.lseek(fd, offset as i64, 0) != offset as i64) return error.seek_failed;
-    if (try fs.read(f, &data) != 1 or data[0] != 'b') return error.wrong_position;
+    if ((fs.read(f, &data) catch |err| return err) != 1 or data[0] != 'b') return error.wrong_position;
     // 文件尾的页从 4 GiB 开始。若映射偏移被截断，这里会读到文件头的 'a'。
     const base = posix.mmap(null, 4096, 1, 2, fd, 0x100000000); // PROT_READ、MAP_PRIVATE
     if (base == ~(0 as usize)) return error.map_failed;

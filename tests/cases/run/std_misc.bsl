@@ -31,14 +31,14 @@ pub fn main() anyerror!void {
     log.info($"x = {x}");
     log.debug($"not shown");
     const a = mem.c_allocator();
-    const z = try c.dupe_z(a, "abc");
+    const z = c.dupe_z(a, "abc") catch |err| return err;
     defer c.free_z(a, z);
     const back = c.span(z.ptr);
     const n: c.c_int = 4;
     io.println($"c {back} {strlen(z.ptr)} {n}");
     const s = "a中文e\u{301}😀!"; // a、中、文、e、组合的重音、emoji、!
     const bad = [_]u8{ 'a', 'b', 'c', 0xFF, 'd' };
-    const low = try "HeLLo".to_lower_ascii(a);
+    const low = "HeLLo".to_lower_ascii(a) catch |err| return err;
     defer mem.free(a, low);
     var buf: [4]u8 = undefined;
     const k = text.encode(0x1F600, &buf);

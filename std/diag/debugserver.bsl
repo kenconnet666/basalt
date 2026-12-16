@@ -33,12 +33,12 @@ fn digit(ch: u8) ProtocolError!u8 {
 }
 
 fn byte(hi: u8, lo: u8) ProtocolError!u8 {
-    return (try digit(hi)) * 16 + (try digit(lo));
+    return (digit(hi) catch |err| return err) * 16 + (digit(lo) catch |err| return err);
 }
 
 pub fn decode(data: []const u8, dst: []u8) ProtocolError!void {
     if (data.len != dst.len * 2) return error.protocol;
-    for (dst, 0..) |*v, i| v.* = try byte(data[2 * i], data[2 * i + 1]);
+    for (dst, 0..) |*v, i| v.* = byte(data[2 * i], data[2 * i + 1]) catch |err| return err;
 }
 
 // debugserver 的 jGetLoadedDynamicLibrariesInfos。主程序、动态库和 bundle 不依赖返回顺序。
@@ -96,21 +96,21 @@ fn encode(a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
     const hex = "0123456789abcdef";
     var buf: List(u8) = .{};
     defer buf.deinit(a);
-    try buf.push(a, '$');
+    buf.push(a, '$') catch |err| return err;
     var sum: u8 = 0;
     for (body) |ch| {
         const escape = ch == '$' or ch == '#' or ch == '}' or ch == '*';
         if (escape) {
-            try buf.push(a, '}');
+            buf.push(a, '}') catch |err| return err;
             sum +%= '}';
         }
         const b = if (escape) ch ^ 32 else ch;
-        try buf.push(a, b);
+        buf.push(a, b) catch |err| return err;
         sum +%= b;
     }
-    try buf.push(a, '#');
-    try buf.push(a, hex[sum >> 4]);
-    try buf.push(a, hex[sum & 15]);
+    buf.push(a, '#') catch |err| return err;
+    buf.push(a, hex[sum >> 4]) catch |err| return err;
+    buf.push(a, hex[sum & 15]) catch |err| return err;
     return buf.to_owned_slice(a);
 }
 
@@ -135,12 +135,12 @@ pub const Session = struct {
         defer peer.close(io.blocking());
         var argv: List([]const u8) = .{};
         defer argv.deinit(a);
-        const fd = try fmt.alloc_print(a, $"{fds[1]}");
+        const fd = fmt.alloc_print(a, $"{fds[1]}") catch |err| return err;
         defer mem.free(a, fd);
-        try argv.push(a, server);
-        if (!posix.darwin) try argv.push(a, "gdbserver");
-        try argv.append_slice(a, &.{ "--fd", fd, "--", exe });
-        try argv.append_slice(a, args);
+        argv.push(a, server) catch |err| return err;
+        if (!posix.darwin) (argv.push(a, "gdbserver") catch |err| return err);
+        argv.append_slice(a, &.{ "--fd", fd, "--", exe }) catch |err| return err;
+        argv.append_slice(a, args) catch |err| return err;
         var child = process.spawn(io.blocking(), .{ .argv = argv.items, .stdin = .ignore, .stdout = .ignore }) catch return error.launch_failed;
         errdefer {
             child.kill(io.blocking());
@@ -181,36 +181,36 @@ pub const Session = struct {
         var sum: u8 = 0;
         while (true) {
             if (buf.items.len > 16 * 1024 * 1024) return error.protocol;
-            const ch = try self.get();
+            const ch = self.get() catch |err| return err;
             if (ch == '#') break;
             sum +%= ch;
             if (ch == '}') {
-                const escaped = try self.get();
+                const escaped = self.get() catch |err| return err;
                 sum +%= escaped;
-                try buf.push(a, escaped ^ 32);
+                buf.push(a, escaped ^ 32) catch |err| return err;
             } else if (ch == '*') {
-                const n = try self.get();
+                const n = self.get() catch |err| return err;
                 sum +%= n;
                 if (n < 32 or n > 126 or buf.items.len == 0) return error.protocol;
                 const last = buf.items[^1];
-                for (0 .. n - 29) |_| try buf.push(a, last);
-            } else try buf.push(a, ch);
+                for (0 .. n - 29) |_| (buf.push(a, last) catch |err| return err);
+            } else buf.push(a, ch) catch |err| return err;
         }
-        const first = try self.get();
-        const expected = try byte(first, try self.get());
+        const first = self.get() catch |err| return err;
+        const expected = byte(first, self.get() catch |err| return err) catch |err| return err;
         if (sum != expected) return error.protocol;
         self.socket.write_all(io.blocking(), "+") catch return error.disconnected;
     }
 
     pub fn request(self: *Session, a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
-        const frame = try encode(a, body);
+        const frame = encode(a, body) catch |err| return err;
         defer mem.free(a, frame);
         self.socket.write_all(io.blocking(), frame) catch return error.disconnected;
         var reply: List(u8) = .{};
         defer reply.deinit(a);
         var retries: usize = 0;
         while (true) {
-            const ch = try self.get();
+            const ch = self.get() catch |err| return err;
             if (ch == '+') continue;
             if (ch == '-' and retries < 2) {
                 retries += 1;
@@ -218,11 +218,11 @@ pub const Session = struct {
                 continue;
             }
             if (ch != '$') return error.protocol;
-            try self.packet(a, &reply);
+            self.packet(a, &reply) catch |err| return err;
             const msg = reply.items;
             if (msg.len > 0 and msg[0] == 'O' and msg != "OK") {
                 const n = (msg.len - 1) / 2;
-                try decode(msg[1..], msg[0..n]);
+                decode(msg[1..], msg[0..n]) catch |err| return err;
                 if (self.output) |f| {
                     f.write_all(io.blocking(), msg[0..n]) catch return error.disconnected;
                 } else {
@@ -239,13 +239,13 @@ pub const Session = struct {
     // x86_64 和 Apple ARM64 都用小端。寄存器编号按整数写，值按目标内存字节顺序写。
     pub fn write_pc(self: *Session, a: mem.Allocator, index: u32, pc: u64) ProtocolError!void {
         const le = #byte_swap(pc);
-        const packet = try fmt.alloc_print(a, $"P{index:x}={le:016x}");
+        const packet = fmt.alloc_print(a, $"P{index:x}={le:016x}") catch |err| return err;
         defer mem.free(a, packet);
-        try self.ok(a, packet);
+        self.ok(a, packet) catch |err| return err;
     }
 
     pub fn ok(self: *Session, a: mem.Allocator, body: []const u8) ProtocolError!void {
-        const reply = try self.request(a, body);
+        const reply = self.request(a, body) catch |err| return err;
         defer mem.free(a, reply);
         if (reply != "OK") return error.unsupported;
     }
@@ -255,17 +255,17 @@ import std.core.testing;
 
 test "调试协议：特殊字节转义和十六进制字段" {
     const a = testing.allocator();
-    const packet = try encode(a, "qSupported:");
+    const packet = encode(a, "qSupported:") catch |err| return err;
     defer mem.free(a, packet);
-    try #expect(packet == "$qSupported:#71");
-    const escaped = try encode(a, "}$#*");
+    #expect(packet == "$qSupported:#71") catch |err| return err;
+    const escaped = encode(a, "}$#*") catch |err| return err;
     defer mem.free(a, escaped);
-    try #expect(escaped.len == 12);
-    try #expect(try number(field("pid:2a;ppid:1;", "pid").?) == 42);
+    #expect(escaped.len == 12) catch |err| return err;
+    #expect((number(field("pid:2a;ppid:1;", "pid").?) catch |err| return err) == 42) catch |err| return err;
 }
 
 test "调试服务子程序 rsp_fixture" {
-    try #expect(7 * 6 == 42);
+    #expect(7 * 6 == 42) catch |err| return err;
 }
 
 test "调试协议：与真实的调试服务握手、读取线程、继续并收退出码" {
@@ -273,34 +273,34 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
-    const server = (try process.env_var(a, "BASALT_TEST_DEBUGSERVER")) orelse return;
-    const path = (try process.exe_path(a)).?;
-    var s = try Session.launch(a, server, path, &.{"rsp_fixture"});
+    const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| return err) orelse return;
+    const path = (process.exe_path(a) catch |err| return err).?;
+    var s = Session.launch(a, server, path, &.{"rsp_fixture"}) catch |err| return err;
     defer s.deinit();
-    if (posix.darwin) try s.ok(a, "qLaunchSuccess");
-    _ = try s.request(a, "qSupported:");
-    const info = try s.request(a, "qProcessInfo");
-    try #expect(try number(field(info, "pid").?) > 0);
-    const stop = try s.request(a, "?");
-    try #expect(stop.starts_with("T") or stop.starts_with("S"));
-    const ids = try s.request(a, "qfThreadInfo");
-    try #expect(ids.starts_with("m") and ids.len > 1);
+    if (posix.darwin) (s.ok(a, "qLaunchSuccess") catch |err| return err);
+    _ = s.request(a, "qSupported:") catch |err| return err;
+    const info = s.request(a, "qProcessInfo") catch |err| return err;
+    #expect((number(field(info, "pid").?) catch |err| return err) > 0) catch |err| return err;
+    const stop = s.request(a, "?") catch |err| return err;
+    #expect(stop.starts_with("T") or stop.starts_with("S")) catch |err| return err;
+    const ids = s.request(a, "qfThreadInfo") catch |err| return err;
+    #expect(ids.starts_with("m") and ids.len > 1) catch |err| return err;
     // 读调试服务返回的 PC 和指向的指令。区分寄存器编号，不能假定协议的字节串就是十六进制整数。
     if (builtin.arch == "x86_64" or builtin.arch == "aarch64") {
         const pc_index: u32 = if (builtin.arch == "aarch64") 32 else 16;
-        const descriptor = try s.request(a, try fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}"));
-        try #expect(field(descriptor, "generic").? == "pc");
+        const descriptor = s.request(a, fmt.alloc_print(a, $"qRegisterInfo{pc_index:x}") catch |err| return err) catch |err| return err;
+        #expect(field(descriptor, "generic").? == "pc") catch |err| return err;
         var buf: [8]u8 = undefined;
-        try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
+        decode(s.request(a, fmt.alloc_print(a, $"p{pc_index:x}") catch |err| return err) catch |err| return err, &buf) catch |err| return err;
         const pc = mem.read(u64, &buf, .little);
-        try #expect(pc != 0);
+        #expect(pc != 0) catch |err| return err;
         // 写回原值后再读一次，确认编号、字节序和前导零。子程序仍需正常运行至退出。
-        try s.write_pc(a, pc_index, pc);
-        try decode(try s.request(a, try fmt.alloc_print(a, $"p{pc_index:x}")), &buf);
-        try #expect(mem.read(u64, &buf, .little) == pc);
-        const memory = try s.request(a, try fmt.alloc_print(a, $"m{pc:x},4"));
-        try decode(memory, buf[0..4]);
+        s.write_pc(a, pc_index, pc) catch |err| return err;
+        decode(s.request(a, fmt.alloc_print(a, $"p{pc_index:x}") catch |err| return err) catch |err| return err, &buf) catch |err| return err;
+        #expect(mem.read(u64, &buf, .little) == pc) catch |err| return err;
+        const memory = s.request(a, fmt.alloc_print(a, $"m{pc:x},4") catch |err| return err) catch |err| return err;
+        decode(memory, buf[0..4]) catch |err| return err;
     }
-    const end = try s.request(a, "c");
-    try #expect(end.starts_with("W00"));
+    const end = s.request(a, "c") catch |err| return err;
+    #expect(end.starts_with("W00")) catch |err| return err;
 }

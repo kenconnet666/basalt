@@ -34,7 +34,7 @@ fn overflow() co.Error!void {
 
 pub fn main() anyerror!void {
     var sum: u32 = 0;
-    var c = try co.spawn(.{}, run_deep, .{&sum});
+    var c = co.spawn(.{}, run_deep, .{&sum}) catch |err| return err;
     defer c.deinit();
     var rounds: u32 = 0;
     while (!c.is_done()) {
@@ -42,7 +42,7 @@ pub fn main() anyerror!void {
         rounds += 1;
     }
     io.println($"depth 30 sum {sum} rounds {rounds}");
-    var bad = try co.spawn(.{}, overflow, .{});
+    var bad = co.spawn(.{}, overflow, .{}) catch |err| return err;
     defer bad.deinit();
     bad.resume();
     bad.resume();

@@ -57,16 +57,16 @@ const Harness(L: type) = struct {
 
     fn run(self: *Self, a: mem.Allocator) anyerror!void {
         var ts: [4]thread.Thread(void) = undefined;
-        for (&ts) |*t| t.* = try thread.spawn(a, .{}, Self.worker, .{self});
+        for (&ts) |*t| t.* = thread.spawn(a, .{}, Self.worker, .{self}) catch |err| return err;
         for (&ts) |*t| t.join();
     }
 };
 
 fn check(L: type, name: []const u8, a: mem.Allocator) anyerror!void {
-    const h = try mem.create(a, Harness(L));
+    const h = mem.create(a, Harness(L)) catch |err| return err;
     defer mem.destroy(a, h);
     h.* = .{};
-    try h.run(a);
+    h.run(a) catch |err| return err;
     if (L == sync.ShardedRwLock) {
         io.println($"{name} writes {h.writes} torn {h.torn} size {#size_of(L)}");
     } else {
@@ -113,21 +113,21 @@ fn lazy_user() void {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    try check(sync.RwLock, "RwLock", a);
-    try check(sync.ReaderRwLock, "ReaderRwLock", a);
-    try check(sync.FairRwLock, "FairRwLock", a);
-    try check(sync.UpgradableRwLock, "UpgradableRwLock", a);
-    try check(sync.ShardedRwLock, "ShardedRwLock", a);
+    check(sync.RwLock, "RwLock", a) catch |err| return err;
+    check(sync.ReaderRwLock, "ReaderRwLock", a) catch |err| return err;
+    check(sync.FairRwLock, "FairRwLock", a) catch |err| return err;
+    check(sync.UpgradableRwLock, "UpgradableRwLock", a) catch |err| return err;
+    check(sync.ShardedRwLock, "ShardedRwLock", a) catch |err| return err;
 
-    var w = try thread.spawn(a, .{}, seq_writer, .{});
+    var w = thread.spawn(a, .{}, seq_writer, .{}) catch |err| return err;
     var rs: [3]thread.Thread(void) = undefined;
-    for (&rs) |*t| t.* = try thread.spawn(a, .{}, seq_reader, .{});
+    for (&rs) |*t| t.* = thread.spawn(a, .{}, seq_reader, .{}) catch |err| return err;
     w.join();
     for (&rs) |*t| t.join();
     io.println($"seqlock torn {seq_torn} last {seq.load().x}");
 
     var ls: [4]thread.Thread(void) = undefined;
-    for (&ls) |*t| t.* = try thread.spawn(a, .{}, lazy_user, .{});
+    for (&ls) |*t| t.* = thread.spawn(a, .{}, lazy_user, .{}) catch |err| return err;
     for (&ls) |*t| t.join();
     io.println($"lazy {lazy_sum / 4} made {made}");
 

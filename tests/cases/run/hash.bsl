@@ -16,14 +16,14 @@ import std.core.testing;
 const TextKey = struct { text: []const u8 };
 
 test "rapidhash 和 crc32" {
-    try #expect(hash.crc32("123456789") == 0xcbf43926);
-    try #expect(hash.crc32_update(hash.crc32("1234"), "56789") == 0xcbf43926);
-    try #expect(hash.rapidhash("abc", 0) == 0xcb475beafa9c0da2);
+    #expect(hash.crc32("123456789") == 0xcbf43926) catch |err| return err;
+    #expect(hash.crc32_update(hash.crc32("1234"), "56789") == 0xcbf43926) catch |err| return err;
+    #expect(hash.rapidhash("abc", 0) == 0xcb475beafa9c0da2) catch |err| return err;
     const key: []const u8 = "abc";
     const wrapped = TextKey{ .text = key };
-    try #expect(wrapped.hash() == #hash(key));
-    try #expect(#hash(key) == hash.rapidhash(key, 0x2d358dccaa6c78a5));
-    try #expect(hash.rapidhash("abc", 0) != hash.rapidhash("abc", 1));
+    #expect(wrapped.hash() == #hash(key)) catch |err| return err;
+    #expect(#hash(key) == hash.rapidhash(key, 0x2d358dccaa6c78a5)) catch |err| return err;
+    #expect(hash.rapidhash("abc", 0) != hash.rapidhash("abc", 1)) catch |err| return err;
 }
 
 const Vector = struct { len: usize, hash: []const u8, keyed: []const u8, derive: []const u8 };
@@ -53,44 +53,44 @@ const long_1025 = "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8
 
 // 官方向量的输入：第 i 个字节是 i % 251
 fn input(a: mem.Allocator, n: usize) anyerror![]u8 {
-    const buf = try mem.alloc(a, u8, n);
+    const buf = mem.alloc(a, u8, n) catch |err| return err;
     for (0..n) |i| buf[i] = #trunc(u8, i % 251);
     return buf;
 }
 
 fn expect_hex(got: []const u8, want: []const u8) anyerror!void {
     var buf: [512]u8 = undefined;
-    const s = try fmt.buf_print(&buf, $"{got:x}");
-    try #expect(s == want);
+    const s = fmt.buf_print(&buf, $"{got:x}") catch |err| return err;
+    #expect(s == want) catch |err| return err;
 }
 
 test "blake3 的官方向量" {
     const a = testing.allocator();
-    const data = try input(a, 102400);
+    const data = input(a, 102400) catch |err| return err;
     defer mem.free(a, data);
     var key: [32]u8 = undefined;
     mem.copy(&key, "whats the Elvish word for friend");
     for (vectors) |v| {
         const d = hash.blake3(data[0..v.len]);
-        try expect_hex(&d, v.hash);
+        expect_hex(&d, v.hash) catch |err| return err;
 
         var k = hash.Blake3.init_keyed(&key);
         k.update(data[0..v.len]);
         var mac: [32]u8 = undefined;
         k.final(&mac);
-        try expect_hex(&mac, v.keyed);
+        expect_hex(&mac, v.keyed) catch |err| return err;
 
         var dk = hash.Blake3.init_derive_key("BLAKE3 2019-12-27 16:29:52 test vectors context");
         dk.update(data[0..v.len]);
         var derived: [32]u8 = undefined;
         dk.final(&derived);
-        try expect_hex(&derived, v.derive);
+        expect_hex(&derived, v.derive) catch |err| return err;
     }
 }
 
 test "分几次喂、任意长的输出、final 以后接着喂" {
     const a = testing.allocator();
-    const data = try input(a, 102400);
+    const data = input(a, 102400) catch |err| return err;
     defer mem.free(a, data);
     // 1025 字节按 1、63、64、897 几段喂：和一次喂的一样；131 字节的输出整段对上
     var h = hash.Blake3.init();
@@ -100,24 +100,24 @@ test "分几次喂、任意长的输出、final 以后接着喂" {
     h.update(data[128..1025]);
     var long: [131]u8 = undefined;
     h.final(&long);
-    try expect_hex(&long, long_1025);
+    expect_hex(&long, long_1025) catch |err| return err;
     var short: [10]u8 = undefined; // 短的是长的前缀
     h.final(&short);
-    try expect_hex(&short, long_1025[0..20]);
+    expect_hex(&short, long_1025[0..20]) catch |err| return err;
     // final 不改状态：接着喂到 102400 字节，等于一次算的
     var rest = h;
     var at: usize = 1025;
     while (at < data.len) : (at += 7000) rest.update(data[at..#min(at + 7000, data.len)]);
     var whole: [32]u8 = undefined;
     rest.final(&whole);
-    try expect_hex(&whole, vectors[^1].hash);
+    expect_hex(&whole, vectors[^1].hash) catch |err| return err;
 }
 
 test "{s:x} 写字节的十六进制" {
     var buf: [64]u8 = undefined;
     const bytes = [4]u8{ 0x00, 0xab, 0x7f, 0x10 };
-    try #expect((try fmt.buf_print(&buf, $"{bytes:x}")) == "00ab7f10");
-    try #expect((try fmt.buf_print(&buf, $"{bytes:X}")) == "00AB7F10");
-    try #expect((try fmt.buf_print(&buf, $"[{bytes:>10x}]")) == "[  00ab7f10]");
-    try #expect((try fmt.buf_print(&buf, $"{bytes[0..2]:x}|{"hi":x}|{bytes:.1x}")) == "00ab|6869|00");
+    #expect((fmt.buf_print(&buf, $"{bytes:x}") catch |err| return err) == "00ab7f10") catch |err| return err;
+    #expect((fmt.buf_print(&buf, $"{bytes:X}") catch |err| return err) == "00AB7F10") catch |err| return err;
+    #expect((fmt.buf_print(&buf, $"[{bytes:>10x}]") catch |err| return err) == "[  00ab7f10]") catch |err| return err;
+    #expect((fmt.buf_print(&buf, $"{bytes[0..2]:x}|{"hi":x}|{bytes:.1x}") catch |err| return err) == "00ab|6869|00") catch |err| return err;
 }

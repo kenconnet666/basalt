@@ -8,7 +8,7 @@ fn parse(s: []const u8) E!u32 {
 }
 
 fn plain() u32 {
-    const n = try parse("1"); // #error(S020): the function must return an error union
+    const n = parse("1") catch |err| return err; // #error(S002): expected u32, found E
     return n;
 }
 

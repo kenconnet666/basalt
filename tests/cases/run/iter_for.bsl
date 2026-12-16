@@ -54,10 +54,10 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var dq = collections.Deque(u32){};
     defer dq.deinit(a);
-    try dq.push_back(a, 20);
-    try dq.push_back(a, 30);
-    try dq.push_front(a, 10);
-    var bits = try collections.BitSet.init(a, 16);
+    dq.push_back(a, 20) catch |err| return err;
+    dq.push_back(a, 30) catch |err| return err;
+    dq.push_front(a, 10) catch |err| return err;
+    var bits = collections.BitSet.init(a, 16) catch |err| return err;
     defer bits.deinit(a);
     bits.set(1);
     bits.set(9);

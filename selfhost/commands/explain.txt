@@ -161,9 +161,8 @@ A compile-time constant is needed here (switch prongs, enum values, global initi
 comptime arguments, array lengths).
 
 @@ S020
-'try' needs the function to return an error union (E!T or anyerror!T).
-
-    fn load(path: []const u8) anyerror!Data { const f = try open(path); … }
+Legacy diagnostic. Write the exit explicitly, e.g. 'open(path) catch |err| return err'.
+For an ordinary union, match each result with 'if ... is ...' or 'switch'.
 
 @@ S021
 The switch isn't exhaustive: handle every enum member / union variant / error, or add 'else'.
@@ -174,9 +173,9 @@ A variable is returned while a 'defer x.deinit(…)' is still pending: the defer
 caller gets a released value (syntax.md section 10.1). To hand over something you built, release it only when
 returning an error: 'errdefer'. When the function can't fail, drop the defer (the caller releases it).
 
-    var r = try fs.open(src);
+    var r = fs.open(src) catch |err| return err;
     errdefer r.deinit();     // not 'defer'
-    try r.check();
+    r.check() catch |err| return err;
     return r;                // the caller owns it now
 
 @@ S023
@@ -262,13 +261,13 @@ Only fresh values count (from a call, a literal, a parameter); a copy read out o
     return value;                         // handing it out is fine too
 
 @@ S110
-Warning: a 'return' or 'try' between a resource's declaration and its release ('defer x.deinit(…)' further down, or a
+Warning: a 'return' between a resource's declaration and its release ('defer x.deinit(…)' further down, or a
 manual 'x.deinit(…)') leaves without releasing it: a leak. Write the defer right after the declaration (Zig's habit),
 so every exit runs it. When the release is a 'defer' with no other defer in between, the fix moves it up.
 
     var list: List(u8) = .{};
-    defer list.deinit(a);                 // here, not after the 'try'
-    try read_into(&list);
+    defer list.deinit(a);                 // here, not after the next call
+    read_into(&list) catch |err| return err;
 
 @@ S111
 Weak warning (shown in the editor, and on the command line with --hints): a resource's 'defer x.deinit(…)' is a few
@@ -287,7 +286,7 @@ Warning: a fresh value with a 'deinit' (returned by a call) is thrown away with 
 so it's never released: a leak. Keep it and release it, or hand it on. APIs that pair acquire / release by hand
 offer a variant without the resource (Mutex.lock_raw with unlock).
 
-    var f = try fs.open(p);
+    var f = fs.open(p) catch |err| return err;
     defer f.deinit();
 
 @@ S032

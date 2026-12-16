@@ -35,7 +35,7 @@ pub fn span(p: [*:0]const u8) [:0]const u8 {
 
 // 切片 → 新分配的、后面跟着 0 的一份（.ptr 是 [*:0]u8，交给 C）；用完 free_z
 pub fn dupe_z(a: mem.Allocator, s: []const u8) mem.Error![:0]u8 {
-    const buf = try mem.alloc(a, u8, s.len + 1);
+    const buf = mem.alloc(a, u8, s.len + 1) catch |err| return err;
     mem.copy(buf[0..s.len], s);
     buf[s.len] = 0;
     return buf[0..s.len] as [:0]u8;
@@ -48,5 +48,5 @@ pub fn free_z(a: mem.Allocator, s: [:0]const u8) void {
 
 test "C 的 long 按数据模型：Windows、32 位的目标 4 字节，别的 64 位 Unix 8 字节" {
     const want: usize = if (builtin.os == .windows) 4 else #size_of(usize);
-    try #expect(#size_of(c_long) == want and #size_of(c_ulong) == want);
+    #expect(#size_of(c_long) == want and #size_of(c_ulong) == want) catch |err| return err;
 }

@@ -34,7 +34,7 @@ pub const MpmcQueue(T: type) = struct {
     pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
         var cap: usize = 2;
         while (cap < capacity) cap *= 2;
-        const cells = try mem.alloc(a, Cell, cap);
+        const cells = mem.alloc(a, Cell, cap) catch |err| return err;
         for (cells, 0..) |*c, i| c.seq = i;
         return .{ .cells = cells, .mask = cap - 1 };
     }
@@ -96,7 +96,7 @@ pub const SpscRing(T: type) = struct {
     pub fn init(a: mem.Allocator, capacity: usize) mem.Error!Self {
         var cap: usize = 2;
         while (cap < capacity) cap *= 2;
-        return .{ .buf = try mem.alloc(a, T, cap), .mask = cap - 1 };
+        return .{ .buf = mem.alloc(a, T, cap) catch |err| return err, .mask = cap - 1 };
     }
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {

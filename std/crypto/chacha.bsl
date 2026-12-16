@@ -265,7 +265,7 @@ test "ChaCha20-Poly1305：RFC 8439 的例子（2.5.2 的 Poly1305、2.8.2 的 AE
     var tag: [16]u8 = undefined;
     _ = unhex(&kb, "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
     Poly1305.create(&tag, "Cryptographic Forum Research Group", &kb);
-    try #expect(tag[0..] == unhex(&b, "a8061dc1305136c6c22b8baf0c0127a9"));
+    #expect(tag[0..] == unhex(&b, "a8061dc1305136c6c22b8baf0c0127a9")) catch |err| return err;
     var key: [32]u8 = undefined;
     for (0..32) |i| key[i] = 0x80 + (i as u8);
     var nonce: [12]u8 = undefined;
@@ -275,14 +275,14 @@ test "ChaCha20-Poly1305：RFC 8439 的例子（2.5.2 的 Poly1305、2.8.2 的 AE
     const pt = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
     var ct: [pt.len]u8 = undefined;
     ChaCha20Poly1305.encrypt(&ct, &tag, pt, ad, nonce, key);
-    try #expect(ct[0..] == unhex(&b, "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116"));
-    try #expect(tag[0..] == unhex(&b, "1ae10b594f09e26a7e902ecbd0600691"));
+    #expect(ct[0..] == unhex(&b, "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116")) catch |err| return err;
+    #expect(tag[0..] == unhex(&b, "1ae10b594f09e26a7e902ecbd0600691")) catch |err| return err;
     var back: [pt.len]u8 = undefined;
-    try ChaCha20Poly1305.decrypt(&back, &ct, tag, ad, nonce, key);
-    try #expect(back[0..] == pt);
+    ChaCha20Poly1305.decrypt(&back, &ct, tag, ad, nonce, key) catch |err| return err;
+    #expect(back[0..] == pt) catch |err| return err;
     tag[3] ^= 1;
-    try #expect(if (ChaCha20Poly1305.decrypt(&back, &ct, tag, ad, nonce, key)) |_| false else |_| true);
+    #expect(if (ChaCha20Poly1305.decrypt(&back, &ct, tag, ad, nonce, key)) |_| false else |_| true) catch |err| return err;
     tag[3] ^= 1;
     ct[50] ^= 0x80;
-    try #expect(if (ChaCha20Poly1305.decrypt(&back, &ct, tag, ad, nonce, key)) |_| false else |_| true);
+    #expect(if (ChaCha20Poly1305.decrypt(&back, &ct, tag, ad, nonce, key)) |_| false else |_| true) catch |err| return err;
 }

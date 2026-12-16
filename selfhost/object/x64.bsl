@@ -24,15 +24,15 @@ pub const Local = struct {
     scope: u32 = 0,
 
     pub fn storage(self: Local, types: []const schema.Layout) Error!schema.Size {
-        const size = try self.ty.layout(types);
+        const size = self.ty.layout(types) catch |err| return err;
         if (self.slot < size.bytes or self.slot > max_stack or self.slot % size.alignment != 0) return error.invalid_object;
         return size;
     }
 
     pub fn load_rax(self: Local, out: *Bytes) Error!void {
         if (self.ty == .composite) return error.invalid_object;
-        const size = try self.storage(&.{});
-        try abi.load(out, 0, 5, -(self.slot as i32), size.bytes, self.ty.signed());
+        const size = self.storage(&.{}) catch |err| return err;
+        abi.load(out, 0, 5, -(self.slot as i32), size.bytes, self.ty.signed()) catch |err| return err;
     }
 };
 
@@ -79,7 +79,7 @@ pub const Coroutine = struct {
         }
         var end: u32 = (#size_of(CoroHeader) as u32) + 8; // 帧头之后先放 u64 的让出值
         for (self.fields) |field| {
-            const size = try field.ty.layout(types);
+            const size = field.ty.layout(types) catch |err| return err;
             if (!schema.valid_name(field.name) or field.offset < end or field.offset > self.bytes or field.offset % size.alignment != 0 or
                 size.bytes > self.bytes - field.offset or field.start >= f.body.len or (field.param and field.start != 0)) return error.invalid_object;
             end = field.offset + size.bytes;
@@ -106,7 +106,7 @@ pub const Function = struct {
 
     fn validate(self: *const Function, types: []const schema.Layout, extent: u32, occupied: []u16) Error!void {
         if (self.result == .composite) {
-            _ = try self.result.layout(types);
+            _ = self.result.layout(types) catch |err| return err;
             const idx = self.result_local orelse return error.invalid_object;
             if (idx >= self.locals.len or self.types[self.result.composite] == .array) return error.invalid_object;
             const src = self.locals[idx];
@@ -126,8 +126,8 @@ pub const Function = struct {
         for (self.inlinees) |origin| {
             if (origin.file > self.other_sources.len) return error.invalid_object;
             if (!schema.valid_name(origin.name) or origin.line == 0 or origin.line > 0xffffff or origin.params.len > 16382) return error.invalid_object;
-            _ = try origin.result.layout(types);
-            for (origin.params) |ty| _ = try ty.layout(types);
+            _ = origin.result.layout(types) catch |err| return err;
+            for (origin.params) |ty| _ = ty.layout(types) catch |err| return err;
         }
         var row: usize = 0;
         for (self.blocks) |block| {
@@ -140,7 +140,7 @@ pub const Function = struct {
         var param_index: usize = 0;
         var params: []const Type = &.{};
         for (self.locals) |v| {
-            const size = try v.storage(types);
+            const size = v.storage(types) catch |err| return err;
             if (v.param and v.ty == .composite and self.types[v.ty.composite] == .array) return error.invalid_object;
             if (v.scope < scope or v.scope > self.blocks.len) return error.invalid_object;
             if (scope != v.scope) {
@@ -194,12 +194,12 @@ pub const Function = struct {
     }
 
     pub fn layout(self: *const Function, arena: *mem.Arena, windows: bool) Error!Frame {
-        const types = try schema.resolve(arena, self.types);
+        const types = schema.resolve(arena, self.types) catch |err| return err;
         if (self.body.len > 65535) return error.invalid_object;
         // CodeView 每个变量、块和两处过程记录各有一对节重定位，COFF 普通节计数是 16 位。
         var records = self.locals.len + self.blocks.len;
         if (self.coroutine) |co| {
-            try co.validate(self, types);
+            co.validate(self, types) catch |err| return err;
             records += co.fields.len + co.states.len;
         }
         if (windows and records > 32765) return error.invalid_object;
@@ -212,7 +212,7 @@ pub const Function = struct {
             space = #max(space, call.stack);
         }
         if (top > max_stack or space > max_stack) return error.invalid_object;
-        const size = try self.result.layout(types);
+        const size = self.result.layout(types) catch |err| return err;
         var cursor = abi.Cursor.init(windows, size.bytes);
         var hidden: ?u32 = null;
         if (cursor.hidden != null) {
@@ -225,33 +225,33 @@ pub const Function = struct {
         var result_code = Bytes.init(arena);
         if (self.result_local) |idx| {
             if (idx >= self.locals.len or size.bytes > max_stack) return error.invalid_object;
-            try abi.send_result(&result_code, self.locals[idx].slot, size.bytes, hidden);
+            abi.send_result(&result_code, self.locals[idx].slot, size.bytes, hidden) catch |err| return err;
         }
         const extent = (self.body.len as u32) + result_code.pos();
-        try self.validate(types, extent, try mem.alloc(arena.allocator(), u16, top));
-        try out.byte(0x55); // push rbp
+        self.validate(types, extent, mem.alloc(arena.allocator(), u16, top) catch |err| return err) catch |err| return err;
+        out.byte(0x55) catch |err| return err; // push rbp
         const early_fp = !windows and n >= page;
-        if (early_fp) try out.add(&.{ 0x48, 0x89, 0xe5 }); // mov rbp, rsp
+        if (early_fp) (out.add(&.{ 0x48, 0x89, 0xe5 }) catch |err| return err); // mov rbp, rsp
         var fp_end = out.pos() as u8;
-        if (n >= page) try probe_stack(&out, n, windows) else try adjust_stack(&out, n, false);
+        if (n >= page) (probe_stack(&out, n, windows) catch |err| return err) else adjust_stack(&out, n, false) catch |err| return err;
         const alloc_end = out.pos() as u8;
         if (!early_fp) {
             if (n <= 127) {
-                try out.add(&.{ 0x48, 0x8d, 0x6c, 0x24, n as u8 });
+                out.add(&.{ 0x48, 0x8d, 0x6c, 0x24, n as u8 }) catch |err| return err;
             } else {
-                try out.add(&.{ 0x48, 0x8d, 0xac, 0x24 });
-                try out.dword(n);
+                out.add(&.{ 0x48, 0x8d, 0xac, 0x24 }) catch |err| return err;
+                out.dword(n) catch |err| return err;
             }
             fp_end = out.pos() as u8;
         }
         const prologue = out.pos() as u8;
-        if (cursor.hidden) |reg| try abi.save_hidden(&out, reg, hidden.?);
-        const ranges = try mem.alloc(arena.allocator(), Range, self.locals.len);
+        if (cursor.hidden) |reg| (abi.save_hidden(&out, reg, hidden.?) catch |err| return err);
+        const ranges = mem.alloc(arena.allocator(), Range, self.locals.len) catch |err| return err;
         var params: u16 = 0;
         for (self.locals, 0..) |v, i| {
             if (!v.param or v.scope != 0) break;
-            const loc = cursor.next((try v.ty.layout(types)).bytes);
-            try abi.receive(&out, loc, v.slot);
+            const loc = cursor.next((v.ty.layout(types) catch |err| return err).bytes);
+            abi.receive(&out, loc, v.slot) catch |err| return err;
             ranges[i].begin = out.pos();
             params += 1;
         }
@@ -261,16 +261,16 @@ pub const Function = struct {
             if (!v.param or v.scope != 0) ranges[i].begin = body_at + v.start;
             ranges[i].end = body_at + self.live_end(v, extent);
         }
-        const blocks = try mem.dupe(arena.allocator(), Block, self.blocks);
+        const blocks = mem.dupe(arena.allocator(), Block, self.blocks) catch |err| return err;
         for (blocks) |*block| {
             block.begin += body_at;
             block.end += body_at;
         }
-        try out.add(self.body);
-        try out.add(result_code.data());
+        out.add(self.body) catch |err| return err;
+        out.add(result_code.data()) catch |err| return err;
         const epilogue_at = out.pos();
-        try adjust_stack(&out, n, true);
-        try out.add(&.{ 0x5d, 0xc3 }); // pop rbp；ret
+        adjust_stack(&out, n, true) catch |err| return err;
+        out.add(&.{ 0x5d, 0xc3 }) catch |err| return err; // pop rbp；ret
         if (out.pos() > 65535) return error.invalid_object;
         return .{ .code = out.data(), .stack = n, .alloc_end, .fp_end, .prologue, .epilogue_at, .body_at, .ranges, .blocks, .params, .types };
     }
@@ -280,36 +280,36 @@ pub const Function = struct {
 // Linux 在循环前固定 rbp，逐页移动 rsp 并访问新栈顶。两边的参数寄存器都保持原值。
 fn probe_stack(out: *Bytes, n: u32, windows: bool) Error!void {
     const rest = n % page;
-    if (windows) try out.add(&.{ 0x49, 0x89, 0xe3 }); // mov r11, rsp
-    try out.add(&.{ 0x48, 0x8d, 0x84, 0x24 }); // lea rax, [rsp - 完整页数 * 4096]
-    try out.dword(#bit_cast(u32, -((n - rest) as i32)));
+    if (windows) (out.add(&.{ 0x49, 0x89, 0xe3 }) catch |err| return err); // mov r11, rsp
+    out.add(&.{ 0x48, 0x8d, 0x84, 0x24 }) catch |err| return err; // lea rax, [rsp - 完整页数 * 4096]
+    out.dword(#bit_cast(u32, -((n - rest) as i32))) catch |err| return err;
     const loop = out.pos();
     if (windows) {
-        try out.add(&.{ 0x49, 0x81, 0xeb }); // sub r11, 4096
-        try out.dword(page);
-        try out.add(&.{ 0x41, 0x85, 0x03 }); // test [r11], eax
-        try out.add(&.{ 0x49, 0x39, 0xc3 }); // cmp r11, rax
+        out.add(&.{ 0x49, 0x81, 0xeb }) catch |err| return err; // sub r11, 4096
+        out.dword(page) catch |err| return err;
+        out.add(&.{ 0x41, 0x85, 0x03 }) catch |err| return err; // test [r11], eax
+        out.add(&.{ 0x49, 0x39, 0xc3 }) catch |err| return err; // cmp r11, rax
     } else {
-        try adjust_stack(out, page, false);
-        try out.add(&.{ 0x85, 0x04, 0x24 }); // test [rsp], eax
-        try out.add(&.{ 0x48, 0x39, 0xc4 }); // cmp rsp, rax
+        adjust_stack(out, page, false) catch |err| return err;
+        out.add(&.{ 0x85, 0x04, 0x24 }) catch |err| return err; // test [rsp], eax
+        out.add(&.{ 0x48, 0x39, 0xc4 }) catch |err| return err; // cmp rsp, rax
     }
-    try out.jne_back(loop);
+    out.jne_back(loop) catch |err| return err;
     if (windows) {
         if (rest != 0) {
-            try out.add(&.{ 0x41, 0x85, 0x83 }); // test [r11 - rest], eax
-            try out.dword(#bit_cast(u32, -(rest as i32)));
+            out.add(&.{ 0x41, 0x85, 0x83 }) catch |err| return err; // test [r11 - rest], eax
+            out.dword(#bit_cast(u32, -(rest as i32))) catch |err| return err;
         }
-        try adjust_stack(out, n, false);
+        adjust_stack(out, n, false) catch |err| return err;
     } else if (rest != 0) {
-        try adjust_stack(out, rest, false);
-        try out.add(&.{ 0x85, 0x04, 0x24 });
+        adjust_stack(out, rest, false) catch |err| return err;
+        out.add(&.{ 0x85, 0x04, 0x24 }) catch |err| return err;
     }
 }
 
 fn adjust_stack(out: *Bytes, n: u32, release: bool) Error!void {
-    try out.add(&.{ 0x48, if (n <= 127) 0x83 else 0x81, if (release) 0xc4 else 0xec });
-    if (n <= 127) try out.byte(n as u8) else try out.dword(n);
+    out.add(&.{ 0x48, if (n <= 127) 0x83 else 0x81, if (release) 0xc4 else 0xec }) catch |err| return err;
+    if (n <= 127) (out.byte(n as u8) catch |err| return err) else out.dword(n) catch |err| return err;
 }
 
 // 统一写小端整数，不依赖宿主的结构体布局或非对齐指针。回填位置只保存下标。
@@ -330,49 +330,49 @@ pub const Bytes = struct {
 
     pub fn byte(self: *Bytes, v: u8) Error!void {
         if (self.buf.len() == 0xffffffff) return error.invalid_object;
-        try self.buf.push(v);
+        self.buf.push(v) catch |err| return err;
     }
 
     pub fn add(self: *Bytes, s: []const u8) Error!void {
         if (s.len > 0xffffffff - self.buf.len()) return error.invalid_object;
-        try self.buf.append_slice(s);
+        self.buf.append_slice(s) catch |err| return err;
     }
 
     pub fn z(self: *Bytes, s: []const u8) Error!void {
-        try self.add(s);
-        try self.byte(0);
+        self.add(s) catch |err| return err;
+        self.byte(0) catch |err| return err;
     }
 
     pub fn zeros(self: *Bytes, n: usize) Error!void {
-        for (0..n) |_| try self.byte(0);
+        for (0..n) |_| (self.byte(0) catch |err| return err);
     }
 
     pub fn pad(self: *Bytes, alignment: u32) Error!void {
-        while (self.pos() % alignment != 0) try self.byte(0);
+        while (self.pos() % alignment != 0) (self.byte(0) catch |err| return err);
     }
 
     pub fn word(self: *Bytes, v: u16) Error!void {
         var b: [2]u8 = undefined;
         mem.write(u16, &b, v, .little);
-        try self.add(&b);
+        self.add(&b) catch |err| return err;
     }
 
     pub fn dword(self: *Bytes, v: u32) Error!void {
         var b: [4]u8 = undefined;
         mem.write(u32, &b, v, .little);
-        try self.add(&b);
+        self.add(&b) catch |err| return err;
     }
 
     pub fn quad(self: *Bytes, v: u64) Error!void {
         var b: [8]u8 = undefined;
         mem.write(u64, &b, v, .little);
-        try self.add(&b);
+        self.add(&b) catch |err| return err;
     }
 
     pub fn jne_back(self: *Bytes, target: u32) Error!void {
         const here = self.pos();
         if (target > here or here - target > 126) return error.invalid_object;
-        try self.add(&.{ 0x75, (254 - (here - target)) as u8 });
+        self.add(&.{ 0x75, (254 - (here - target)) as u8 }) catch |err| return err;
     }
 
     pub fn set32(self: *Bytes, at: u32, v: u32) void {

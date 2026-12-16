@@ -11,7 +11,7 @@ pub fn add_system(roots: *RootStore) mem.Error!void {
         ctx = CertEnumCertificatesInStore(store, ctx);
         const c = ctx orelse break;
         if (c.encoding & 1 == 0) continue; // X509_ASN_ENCODING
-        _ = try roots.add_der(c.encoded[0..c.len]);
+        _ = roots.add_der(c.encoded[0..c.len]) catch |err| return err;
     }
 }
 

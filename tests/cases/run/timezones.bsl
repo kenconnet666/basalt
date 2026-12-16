@@ -15,20 +15,20 @@ import std.core.time;
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    var sh = try io.time_zone(a, "Asia/Shanghai");
+    var sh = io.time_zone(a, "Asia/Shanghai") catch |err| return err;
     defer sh.deinit();
     io.println($"shanghai {sh.at(1704067200)}");
 
-    var ny = try io.time_zone(a, "America/New_York");
+    var ny = io.time_zone(a, "America/New_York") catch |err| return err;
     defer ny.deinit();
     io.println($"new_york {ny.offset_at(1705320000)} {ny.offset_at(1719835200)} 2100 {ny.offset_at(4118126400)}");
     io.println($"switch {ny.offset_at(1710054000 - 1)} {ny.offset_at(1710054000)} at {ny.at(1710054000)}");
 
-    var syd = try io.time_zone(a, "Australia/Sydney");
+    var syd = io.time_zone(a, "Australia/Sydney") catch |err| return err;
     defer syd.deinit();
-    var lon = try io.time_zone(a, "Europe/London");
+    var lon = io.time_zone(a, "Europe/London") catch |err| return err;
     defer lon.deinit();
-    var utc = try io.time_zone(a, "UTC");
+    var utc = io.time_zone(a, "UTC") catch |err| return err;
     defer utc.deinit();
     io.println($"sydney {syd.offset_at(1705320000)} {syd.offset_at(1719835200)} london {lon.offset_at(1717200000)} utc {utc.offset_at(1717200000)}");
 

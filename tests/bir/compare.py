@@ -344,7 +344,7 @@ def check_memory(compiler, root, release):
                    stdin=f"b {loop}\nc\np rest.len\np rest[0]\nc\np rest.len\np rest[0]\ndelete 1\nc\n")
         require(re.findall(r"rest\.len: \w+ = (\d+)", stop) == ["2", "1"], stop)
         require(re.findall(r"rest\[0\]: u32 = (\d+)", stop) == ["9", "3"], stop)
-        for fragment in ("if (i >= items.len) return error.missing;", "const value = try lookup", "_ = try relay_error"):
+        for fragment in ("if (i >= items.len) return error.missing;", "const value = lookup", "_ = relay_error"):
             require(line(fragment) in propagated, propagated)
         for count, (message, stmt) in enumerate((
                 ("index 5 is out of bounds for length 5", "return items[i];"),

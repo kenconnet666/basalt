@@ -60,7 +60,7 @@ pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) FsError!usize {
 
 pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsError!File {
     var wide: WidePath = undefined;
-    const w = try wide_path(path, &wide);
+    const w = wide_path(path, &wide) catch |err| return err;
     var access: u32 = 0;
     if (opts.read) access |= 0x80000000; // GENERIC_READ
     if (opts.append) access |= 0x0004 else if (opts.write) access |= 0x40000000; // FILE_APPEND_DATA / GENERIC_WRITE
@@ -83,7 +83,7 @@ pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) FsErr
 
 pub fn os_stat_path(path: []const u8) FsError!Stat {
     var wide: WidePath = undefined;
-    const w = try wide_path(path, &wide);
+    const w = wide_path(path, &wide) catch |err| return err;
     var d: FileAttributeData = undefined;
     if (GetFileAttributesExW(w, 0, &d) == 0) return win_error();
     const ft = ((d.write_high as u64) << 32) | (d.write_low as u64); // 1601 年起的 100 纳秒
@@ -92,7 +92,7 @@ pub fn os_stat_path(path: []const u8) FsError!Stat {
 
 pub fn os_touch_path(path: []const u8) FsError!void {
     var wide: WidePath = undefined;
-    const w = try wide_path(path, &wide);
+    const w = wide_path(path, &wide) catch |err| return err;
     // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
     const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) orelse return win_error();
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
@@ -104,7 +104,7 @@ pub fn os_touch_path(path: []const u8) FsError!void {
 
 pub fn os_delete_path(path: []const u8) FsError!void {
     var wide: WidePath = undefined;
-    const w = try wide_path(path, &wide);
+    const w = wide_path(path, &wide) catch |err| return err;
     if (DeleteFileW(w) != 0) return;
     const e = GetLastError();
     if (e != 5) return win_error_code(e);
@@ -116,8 +116,8 @@ pub fn os_delete_path(path: []const u8) FsError!void {
 pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
     var wf: WidePath = undefined;
     var wt: WidePath = undefined;
-    const a = try wide_path(from, &wf);
-    const b = try wide_path(to, &wt);
+    const a = wide_path(from, &wf) catch |err| return err;
+    const b = wide_path(to, &wt) catch |err| return err;
     // REPLACE_EXISTING（同 Rust 的 fs::rename、C 版的 os_rename）。不加 WRITE_THROUGH：它等改名落到磁盘才返回，一次几十毫秒
     // （2026-12-14 量的：编译器把每个模块的目标文件换进缓存时一个多 40 ms）；POSIX 的 rename 也不刷盘，要落盘的另外 sync
     if (MoveFileExW(a, b, 1) == 0) return win_error();
@@ -125,13 +125,13 @@ pub fn os_rename_path(from: []const u8, to: []const u8) FsError!void {
 
 pub fn os_make_dir_path(path: []const u8) FsError!void {
     var wide: WidePath = undefined;
-    const w = try wide_path(path, &wide);
+    const w = wide_path(path, &wide) catch |err| return err;
     if (CreateDirectoryW(w, null) == 0) return win_error();
 }
 
 pub fn os_watch_open_path(path: []const u8, overlapped: bool) FsError!i64 {
     var wide: WidePath = undefined;
-    const w = try wide_path(path, &wide);
+    const w = wide_path(path, &wide) catch |err| return err;
     var flags: u32 = 0x02000000; // FILE_FLAG_BACKUP_SEMANTICS：打开目录
     if (overlapped) flags |= 0x40000000;
     const h = CreateFileW(w, 1, 7, null, 3, flags, null) orelse return win_error(); // FILE_LIST_DIRECTORY，共享读写删，OPEN_EXISTING
@@ -163,7 +163,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     pat[path.len] = '\\';
     pat[path.len + 1] = '*';
     var wide: WidePath = undefined;
-    const w = try wide_path(pat[0 .. path.len + 2], &wide);
+    const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| return err;
     var fd: FindData = undefined;
     const h = FindFirstFileW(w, &fd) orelse return win_error();
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();

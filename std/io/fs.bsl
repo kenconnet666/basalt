@@ -57,7 +57,7 @@ pub const File = struct {
 
     pub fn write_all(self: File, io: Io, data: []const u8) FsError!void {
         var done: usize = 0;
-        while (done < data.len) done += try io.write(self, data[done..]);
+        while (done < data.len) done += (io.write(self, data[done..]) catch |err| return err);
     }
 
     // 能 await 的写法（任务里用：const n = try await f.read_op(io, &buf)）
@@ -94,7 +94,7 @@ pub const File = struct {
 
     pub async fn write_all_op(self: File, io: Io, data: []const u8) co.Task(FsError!void) {
         var done: usize = 0;
-        while (done < data.len) done += try await self.write_op(io, data[done..]);
+        while (done < data.len) done += (await self.write_op(io, data[done..]) catch |err| return err);
     }
 
     pub fn close(self: File, io: Io) void {
@@ -234,12 +234,12 @@ pub const Io = interface {
         defer free_dir(a, entries);
         for (entries) |e| {
             const sep = if (path.ends_with("/") or path.ends_with("\\")) "" else "/";
-            const child = try mem.alloc(a, u8, path.len + sep.len + e.name.len);
+            const child = mem.alloc(a, u8, path.len + sep.len + e.name.len) catch |err| return err;
             defer mem.free(a, child);
             mem.copy(child, path);
             mem.copy(child[path.len..], sep);
             mem.copy(child[path.len + sep.len ..], e.name);
-            if (e.is_dir) try self.delete_tree(a, child) else try self.delete(child);
+            if (e.is_dir) (self.delete_tree(a, child) catch |err| return err) else self.delete(child) catch |err| return err;
         }
         self.delete(path) catch |e| {
             if (e != error.not_found) return e;
@@ -394,9 +394,9 @@ pub const Pending(R: type) = struct {
         } else if (R == NetError!Socket) {
             return r.sock;
         } else if (R == NetError!TcpStream) {
-            return TcpStream{ .sock = try r.sock };
+            return TcpStream{ .sock = r.sock catch |err| return err };
         } else if (R == NetError!LocalStream) {
-            return LocalStream{ .sock = try r.sock };
+            return LocalStream{ .sock = r.sock catch |err| return err };
         } else if (R == NetError!Datagram) {
             return r.dgram;
         } else if (R == u32) {
@@ -522,13 +522,13 @@ const Blocked(F: type, A: type) = struct {
 
 // 整个文件读进来（从 a 分配）
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
-    const f = try io.open(path, .{});
+    const f = io.open(path, .{}) catch |err| return err;
     defer io.close(f);
     var out: collections.List(u8) = .{};
     errdefer out.deinit(a);
     var buf: [65536]u8 = undefined;
     while (true) {
-        const n = try io.read(f, &buf);
+        const n = io.read(f, &buf) catch |err| return err;
         if (n == 0) break;
         out.append_slice(a, buf[0..n]) catch return error.out_of_memory;
     }
@@ -537,9 +537,9 @@ pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) FsError![]u8 {
 
 // 写整个文件（没有就建、有就清空）
 pub fn write_file(io: Io, path: []const u8, data: []const u8) FsError!void {
-    const f = try io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true });
+    const f = io.open(path, .{ .read = false, .write = true, .create = true, .truncate = true }) catch |err| return err;
     defer io.close(f);
-    try f.write_all(io, data);
+    f.write_all(io, data) catch |err| return err;
 }
 
 // 路径在不在 / 是不是目录 / 是不是文件：stat 不出来的都当不在（要分清没有和没权限、读不了的直接用 io.stat）
@@ -574,7 +574,7 @@ pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) b
         for (out.items) |p| mem.free(a, p);
         out.deinit(a);
     }
-    try walk_into(io, a, root, "", skip, &out);
+    walk_into(io, a, root, "", skip, &out) catch |err| return err;
     out.items.sort();
     return out.to_owned_slice(a) catch return error.out_of_memory;
 }
@@ -585,7 +585,7 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
 }
 
 fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8)) FsError!void {
-    const dir = if (rel.len == 0) try mem.dupe(a, u8, root) else join_rel(a, root, rel) catch return error.out_of_memory;
+    const dir = if (rel.len == 0) (mem.dupe(a, u8, root) catch |err| return err) else join_rel(a, root, rel) catch return error.out_of_memory;
     defer mem.free(a, dir);
     const entries = io.read_dir(a, dir) catch |e| {
         if (rel.len == 0) return e;
@@ -602,7 +602,7 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
         }
         if (e.is_dir) {
             defer mem.free(a, path);
-            try walk_into(io, a, root, path, skip, out);
+            walk_into(io, a, root, path, skip, out) catch |err| return err;
         } else {
             out.push(a, path) catch {
                 mem.free(a, path);
@@ -613,7 +613,7 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
 }
 
 fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) mem.Error![]u8 {
-    const out = try mem.alloc(a, u8, x.len + 1 + y.len);
+    const out = mem.alloc(a, u8, x.len + 1 + y.len) catch |err| return err;
     mem.copy(out, x);
     out[x.len] = '/';
     mem.copy(out[x.len + 1 ..], y);
@@ -634,7 +634,7 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     mem.copy(tmp[path.len..], suffix);
     for (0..16) |k| tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize];
     const tmp_path = tmp[0..];
-    try write_file(io, tmp_path, data);
+    write_file(io, tmp_path, data) catch |err| return err;
     io.rename(tmp_path, path) catch |e| {
         io.delete(tmp_path) catch {};
         return e;
@@ -670,7 +670,7 @@ pub const Blocking = struct {
     // 一个新线程（跑完自己收拾）；没有取消用的句柄
     pub fn spawn(self: *Blocking, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
-        var t = try thread.spawn(heap.gpa(), .{}, call_start, .{ start, ctx });
+        var t = thread.spawn(heap.gpa(), .{}, call_start, .{ start, ctx }) catch |err| return err;
         t.detach();
         return null;
     }
@@ -678,7 +678,7 @@ pub const Blocking = struct {
     // 一个新线程把任务跑完：阻塞版里 await 一个操作就地做完、不挂起，一次恢复就跑到底
     pub fn spawn_task(self: *Blocking, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) SpawnError!?*anyopaque {
         _ = self;
-        var t = try thread.spawn(heap.gpa(), .{}, run_task, .{ frame, done, ctx });
+        var t = thread.spawn(heap.gpa(), .{}, run_task, .{ frame, done, ctx }) catch |err| return err;
         t.detach();
         return null;
     }
@@ -821,7 +821,7 @@ pub const TempDir = struct {
         for (path) |*ch| {
             if (ch.* == '\\') ch.* = '/';
         }
-        try make_dir_path(path);
+        make_dir_path(path) catch |err| return err;
         return .{ .a, .path };
     }
 

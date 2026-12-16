@@ -167,7 +167,7 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Add
     name[host.len] = 0;
     var out: List(Address) = .{};
     errdefer out.deinit(a);
-    try sock_lookup(a, &name, port, &out); // 按系统：sock.windows.bsl / sock.posix.bsl（getaddrinfo）
+    sock_lookup(a, &name, port, &out) catch |err| return err; // 按系统：sock.windows.bsl / sock.posix.bsl（getaddrinfo）
     if (out.items.len == 0) return error.address_not_available;
     return out.to_owned_slice(a) catch return error.system_resources;
 }
@@ -203,12 +203,12 @@ pub const TcpListener = struct {
 
     // 在 addr 上监听（端口给 0 时系统挑一个）
     pub fn listen(io: Io, addr: Address) NetError!TcpListener {
-        return .{ .sock = try io.tcp_listen(addr) };
+        return .{ .sock = io.tcp_listen(addr) catch |err| return err };
     }
 
     // 等一个连进来的
     pub fn accept(self: TcpListener, io: Io) NetError!TcpStream {
-        return .{ .sock = try io.tcp_accept(self.sock) };
+        return .{ .sock = io.tcp_accept(self.sock) catch |err| return err };
     }
 
     // 能 await 的 accept（任务里用）
@@ -240,12 +240,12 @@ pub const LocalListener = struct {
         var l = LocalListener{ .sock = undefined, .path = #zero([108]u8), .path_len = path.len };
         if (path.len == 0 or path.len >= 108) return error.address_not_available;
         for (path, 0..) |c, i| l.path[i] = c;
-        l.sock = try io.local_listen(path);
+        l.sock = io.local_listen(path) catch |err| return err;
         return l;
     }
 
     pub fn accept(self: LocalListener, io: Io) NetError!LocalStream {
-        return .{ .sock = try io.local_accept(self.sock) };
+        return .{ .sock = io.local_accept(self.sock) catch |err| return err };
     }
 
     pub fn accept_op(self: LocalListener, io: Io) Pending(NetError!LocalStream) {
@@ -263,7 +263,7 @@ pub const LocalStream = struct {
     sock: Socket,
 
     pub fn connect(io: Io, path: []const u8) NetError!LocalStream {
-        return .{ .sock = try io.local_connect(path) };
+        return .{ .sock = io.local_connect(path) catch |err| return err };
     }
 
     // 收进 buf，返回收了几个；0 是对方关了
@@ -277,7 +277,7 @@ pub const LocalStream = struct {
 
     pub fn write_all(self: LocalStream, io: Io, data: []const u8) NetError!void {
         var done: usize = 0;
-        while (done < data.len) done += try io.sock_send(self.sock, data[done..]);
+        while (done < data.len) done += (io.sock_send(self.sock, data[done..]) catch |err| return err);
     }
 
     // 能 await 的写法（任务里用）
@@ -295,7 +295,7 @@ pub const LocalStream = struct {
 
     pub async fn write_all_op(self: LocalStream, io: Io, data: []const u8) co.Task(NetError!void) {
         var done: usize = 0;
-        while (done < data.len) done += try await self.write_op(io, data[done..]);
+        while (done < data.len) done += (await self.write_op(io, data[done..]) catch |err| return err);
     }
 
     pub fn close(self: LocalStream, io: Io) void {
@@ -323,8 +323,8 @@ pub fn new_local_socket() NetError!Socket {
 }
 
 pub fn local_listen_sync(path: []const u8) NetError!Socket {
-    var u = try unix_sockaddr(path);
-    const s = try new_local_socket();
+    var u = unix_sockaddr(path) catch |err| return err;
+    const s = new_local_socket() catch |err| return err;
     errdefer close_sock(s);
     if (sock_bind(s, &u.bytes, u.len) != 0) return last_error();
     if (sock_listen(s, 128) != 0) return last_error();
@@ -340,8 +340,8 @@ pub fn local_accept_sync(l: Socket) NetError!Socket {
 }
 
 pub fn local_connect_sync(path: []const u8) NetError!Socket {
-    var u = try unix_sockaddr(path);
-    const s = try new_local_socket();
+    var u = unix_sockaddr(path) catch |err| return err;
+    const s = new_local_socket() catch |err| return err;
     errdefer close_sock(s);
     while (true) {
         if (sock_connect(s, &u.bytes, u.len) == 0) return s;
@@ -358,7 +358,7 @@ pub const UdpSocket = struct {
     sock: Socket,
 
     pub fn bind(io: Io, addr: Address) NetError!UdpSocket {
-        return .{ .sock = try io.udp_bind(addr) };
+        return .{ .sock = io.udp_bind(addr) catch |err| return err };
     }
 
     // 发一个数据报给 to，返回发了几个字节
@@ -394,7 +394,7 @@ pub const TcpStream = struct {
     sock: Socket,
 
     pub fn connect(io: Io, addr: Address) NetError!TcpStream {
-        return .{ .sock = try io.tcp_connect(addr) };
+        return .{ .sock = io.tcp_connect(addr) catch |err| return err };
     }
 
     // 收进 buf，返回收了几个；0 是对方关了
@@ -409,7 +409,7 @@ pub const TcpStream = struct {
 
     pub fn write_all(self: TcpStream, io: Io, data: []const u8) NetError!void {
         var done: usize = 0;
-        while (done < data.len) done += try io.sock_send(self.sock, data[done..]);
+        while (done < data.len) done += (io.sock_send(self.sock, data[done..]) catch |err| return err);
     }
 
     // 能 await 的写法（任务里用：const n = try await s.read_op(io, &buf)）
@@ -427,7 +427,7 @@ pub const TcpStream = struct {
 
     pub async fn write_all_op(self: TcpStream, io: Io, data: []const u8) co.Task(NetError!void) {
         var done: usize = 0;
-        while (done < data.len) done += try await self.write_op(io, data[done..]);
+        while (done < data.len) done += (await self.write_op(io, data[done..]) catch |err| return err);
     }
 
     pub fn close(self: TcpStream, io: Io) void {
@@ -513,9 +513,9 @@ pub fn new_socket_af(af: i32, kind: i32, proto: i32) NetError!Socket {
 
 // 建 UDP 套接字、绑地址
 pub fn udp_bind_sync(addr: Address) NetError!Socket {
-    const s = try new_socket_af(ip_family(addr.v6), sock_dgram, 17); // IPPROTO_UDP
+    const s = new_socket_af(ip_family(addr.v6), sock_dgram, 17) catch |err| return err; // IPPROTO_UDP
     errdefer close_sock(s);
-    try bind_sock(s, addr);
+    bind_sock(s, addr) catch |err| return err;
     sock_udp_setup(s); // Windows：关掉 SIO_UDP_CONNRESET
     return s;
 }
@@ -552,7 +552,7 @@ pub fn set_nodelay(s: Socket) void {
 }
 
 pub fn tcp_listen_sync(addr: Address) NetError!Socket {
-    const s = try new_socket(addr.v6);
+    const s = new_socket(addr.v6) catch |err| return err;
     errdefer close_sock(s);
     sock_listen_setup(s); // POSIX：SO_REUSEADDR
     var sa = to_sockaddr(addr);
@@ -574,7 +574,7 @@ pub fn tcp_accept_sync(l: Socket) NetError!Socket {
 }
 
 pub fn tcp_connect_sync(addr: Address) NetError!Socket {
-    const s = try new_socket(addr.v6);
+    const s = new_socket(addr.v6) catch |err| return err;
     errdefer close_sock(s);
     var sa = to_sockaddr(addr);
     while (sock_connect(s, &sa.bytes, sa.len) != 0) {

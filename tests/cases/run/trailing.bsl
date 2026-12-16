@@ -66,14 +66,14 @@ fn transaction(fail: bool, body: Fn(*Tx) void) TxError!void {
     io.print("begin ");
     errdefer tx.rollback();
     body(&tx);
-    try tx.commit();
+    tx.commit() catch |err| return err;
 }
 
 fn transfer(fail: bool) TxError!void {
-    try transaction(fail, |tx| {
+    transaction(fail, |tx| {
         _ = tx;
         io.print("exec ");
-    });
+    }) catch |err| return err;
 }
 
 // 不在 try 后面：结果是整个错误联合，出错时跑着 errdefer 跳出

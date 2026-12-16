@@ -48,7 +48,7 @@ pub const Watcher = struct {
         errdefer mem.free(a, root);
         var w = Watcher{
             .a,
-            .handle = try io.watch_open(dir),
+            .handle = io.watch_open(dir) catch |err| return err,
             .recursive = opts.recursive,
             .buf,
             .have = 0,
@@ -86,19 +86,19 @@ pub const Watcher = struct {
     pub fn next(self: *Watcher, io: Io) FsError!Change {
         while (true) {
             if (self.at < self.have) {
-                if (try self.take()) |c| return c;
+                if (self.take() catch |err| return err) |c| return c;
                 continue;
             }
             self.at = 0;
             self.last_kind = .overflow; // 新的一批：不跟上一批去重
-            self.have = try io.watch_read(self.handle, #ptr_from_int([*]u8, #int_from_ptr(self.buf.ptr))[0 .. self.buf.len * 8], self.recursive);
+            self.have = io.watch_read(self.handle, #ptr_from_int([*]u8, #int_from_ptr(self.buf.ptr))[0 .. self.buf.len * 8], self.recursive) catch |err| return err;
             if (self.have == 0) return Change{ .kind = .overflow, .path = "" }; // 系统的缓冲满了，之前的变化丢了
         }
     }
 
     // 从 buf 里取一个事件（跳过的返回 null）：按系统解析（watch_events.*.bsl 填好 path、给出哪种变化），这里去重
     fn take(self: *Watcher) FsError!?Change {
-        const kind = (try watch_take(self)) orelse return null;
+        const kind = (watch_take(self) catch |err| return err) orelse return null;
         if (kind == .overflow) return Change{ .kind = .overflow, .path = "" };
         return self.emit(kind);
     }

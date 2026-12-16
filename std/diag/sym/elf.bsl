@@ -25,9 +25,9 @@ pub const Elf = struct {
     pub fn section(self: *const Elf, name: []const u8) Error![]const u8 {
         for (0..self.shnum) |i| {
             const at = self.shoff + i * self.shentsize;
-            const name_off = try self.u32_at(at);
+            const name_off = self.u32_at(at) catch |err| return err;
             if (cstr(self.names, name_off) != name) continue;
-            const sh = try self.header_fields(at);
+            const sh = self.header_fields(at) catch |err| return err;
             if (sh.flags & 0x800 != 0) return error.unsupported; // SHF_COMPRESSED
             if (sh.kind == 8) return ""; // SHT_NOBITS
             if (sh.offset > self.data.len or sh.size > self.data.len - sh.offset) return error.bad_elf;
@@ -40,9 +40,9 @@ pub const Elf = struct {
     pub fn section_addr(self: *const Elf, name: []const u8) Error!?u64 {
         for (0..self.shnum) |i| {
             const at = self.shoff + i * self.shentsize;
-            const name_off = try self.u32_at(at);
+            const name_off = self.u32_at(at) catch |err| return err;
             if (cstr(self.names, name_off) != name) continue;
-            return if (self.is64) try self.u64_at(at + 16) else try self.u32_at(at + 12) as u64;
+            return if (self.is64) (self.u64_at(at + 16) catch |err| return err) else (self.u32_at(at + 12) catch |err| return err) as u64;
         }
         return null;
     }
@@ -50,17 +50,17 @@ pub const Elf = struct {
     pub fn dwarf_sections(self: *const Elf) Error!dwarf.Sections {
         return .{
             .order = self.order,
-            .info = try self.section(".debug_info"),
-            .abbrev = try self.section(".debug_abbrev"),
-            .str = try self.section(".debug_str"),
-            .line = try self.section(".debug_line"),
-            .line_str = try self.section(".debug_line_str"),
-            .loc = try self.section(".debug_loc"),
-            .loclists = try self.section(".debug_loclists"),
-            .ranges = try self.section(".debug_ranges"),
-            .rnglists = try self.section(".debug_rnglists"),
-            .addr = try self.section(".debug_addr"),
-            .str_offsets = try self.section(".debug_str_offsets"),
+            .info = self.section(".debug_info") catch |err| return err,
+            .abbrev = self.section(".debug_abbrev") catch |err| return err,
+            .str = self.section(".debug_str") catch |err| return err,
+            .line = self.section(".debug_line") catch |err| return err,
+            .line_str = self.section(".debug_line_str") catch |err| return err,
+            .loc = self.section(".debug_loc") catch |err| return err,
+            .loclists = self.section(".debug_loclists") catch |err| return err,
+            .ranges = self.section(".debug_ranges") catch |err| return err,
+            .rnglists = self.section(".debug_rnglists") catch |err| return err,
+            .addr = self.section(".debug_addr") catch |err| return err,
+            .str_offsets = self.section(".debug_str_offsets") catch |err| return err,
         };
     }
 
@@ -68,9 +68,9 @@ pub const Elf = struct {
     pub fn load_bias(self: *const Elf, ehdr_addr: u64) Error!u64 {
         for (0..self.phnum) |i| {
             const at = self.phoff + i * self.phentsize;
-            if (try self.u32_at(at) != 1) continue; // PT_LOAD
-            const vaddr = if (self.is64) try self.u64_at(at + 16) else try self.u32_at(at + 8) as u64;
-            const offset = if (self.is64) try self.u64_at(at + 8) else try self.u32_at(at + 4) as u64;
+            if ((self.u32_at(at) catch |err| return err) != 1) continue; // PT_LOAD
+            const vaddr = if (self.is64) (self.u64_at(at + 16) catch |err| return err) else (self.u32_at(at + 8) catch |err| return err) as u64;
+            const offset = if (self.is64) (self.u64_at(at + 8) catch |err| return err) else (self.u32_at(at + 4) catch |err| return err) as u64;
             if (offset == 0) return ehdr_addr -% vaddr;
         }
         return error.bad_elf;
@@ -92,8 +92,8 @@ pub const Elf = struct {
     }
 
     fn header_fields(self: *const Elf, at: usize) Error!Sh {
-        if (self.is64) return .{ .kind = try self.u32_at(at + 4), .flags = try self.u64_at(at + 8), .offset = try self.u64_at(at + 24) as usize, .size = try self.u64_at(at + 32) as usize };
-        return .{ .kind = try self.u32_at(at + 4), .flags = try self.u32_at(at + 8) as u64, .offset = try self.u32_at(at + 16) as usize, .size = try self.u32_at(at + 20) as usize };
+        if (self.is64) return .{ .kind = self.u32_at(at + 4) catch |err| return err, .flags = self.u64_at(at + 8) catch |err| return err, .offset = (self.u64_at(at + 24) catch |err| return err) as usize, .size = (self.u64_at(at + 32) catch |err| return err) as usize };
+        return .{ .kind = self.u32_at(at + 4) catch |err| return err, .flags = (self.u32_at(at + 8) catch |err| return err) as u64, .offset = (self.u32_at(at + 16) catch |err| return err) as usize, .size = (self.u32_at(at + 20) catch |err| return err) as usize };
     }
 };
 
@@ -112,28 +112,28 @@ pub fn parse(data: []const u8) Error!Elf {
     const is64 = data[4] == 2;
     if (!is64 and data[4] != 1) return error.bad_elf;
     var e = Elf{ .data, .is64, .order, .machine = 0, .shoff = 0, .shnum = 0, .shentsize = 0, .phoff = 0, .phnum = 0, .phentsize = 0, .is_pie = false };
-    e.machine = try e.u16_at(18);
-    e.is_pie = try e.u16_at(16) == 3;
+    e.machine = e.u16_at(18) catch |err| return err;
+    e.is_pie = (e.u16_at(16) catch |err| return err) == 3;
     var shstrndx: usize = 0;
     if (is64) {
-        e.phoff = try e.u64_at(0x20) as usize;
-        e.shoff = try e.u64_at(0x28) as usize;
-        e.phentsize = try e.u16_at(0x36) as usize;
-        e.phnum = try e.u16_at(0x38) as usize;
-        e.shentsize = try e.u16_at(0x3a) as usize;
-        e.shnum = try e.u16_at(0x3c) as usize;
-        shstrndx = try e.u16_at(0x3e) as usize;
+        e.phoff = (e.u64_at(0x20) catch |err| return err) as usize;
+        e.shoff = (e.u64_at(0x28) catch |err| return err) as usize;
+        e.phentsize = (e.u16_at(0x36) catch |err| return err) as usize;
+        e.phnum = (e.u16_at(0x38) catch |err| return err) as usize;
+        e.shentsize = (e.u16_at(0x3a) catch |err| return err) as usize;
+        e.shnum = (e.u16_at(0x3c) catch |err| return err) as usize;
+        shstrndx = (e.u16_at(0x3e) catch |err| return err) as usize;
     } else {
-        e.phoff = try e.u32_at(0x1c) as usize;
-        e.shoff = try e.u32_at(0x20) as usize;
-        e.phentsize = try e.u16_at(0x2a) as usize;
-        e.phnum = try e.u16_at(0x2c) as usize;
-        e.shentsize = try e.u16_at(0x2e) as usize;
-        e.shnum = try e.u16_at(0x30) as usize;
-        shstrndx = try e.u16_at(0x32) as usize;
+        e.phoff = (e.u32_at(0x1c) catch |err| return err) as usize;
+        e.shoff = (e.u32_at(0x20) catch |err| return err) as usize;
+        e.phentsize = (e.u16_at(0x2a) catch |err| return err) as usize;
+        e.phnum = (e.u16_at(0x2c) catch |err| return err) as usize;
+        e.shentsize = (e.u16_at(0x2e) catch |err| return err) as usize;
+        e.shnum = (e.u16_at(0x30) catch |err| return err) as usize;
+        shstrndx = (e.u16_at(0x32) catch |err| return err) as usize;
     }
     if (e.shnum == 0 or shstrndx >= e.shnum or e.shentsize < (if (is64) 64 else 40) or e.shoff > data.len or e.shnum > (data.len - e.shoff) / e.shentsize) return error.bad_elf;
-    const f = try e.header_fields(e.shoff + shstrndx * e.shentsize);
+    const f = e.header_fields(e.shoff + shstrndx * e.shentsize) catch |err| return err;
     if (f.offset > data.len or f.size > data.len - f.offset) return error.bad_elf;
     e.shstr = f.offset;
     e.names = data[f.offset .. f.offset + f.size];
@@ -155,10 +155,10 @@ test "DWARF：大端 ELF 的节名、目标架构和文件范围" {
     mem.write(u64, data[216..].ptr, 269, .big);
     mem.write(u64, data[224..].ptr, 5, .big);
     mem.copy(data[256..], "\x00.debug_info\x00hello");
-    const image = try parse(&data);
-    const sections = try image.dwarf_sections();
-    try #expect(image.machine == 22 and sections.order == .big and sections.info == "hello");
-    try #expect_error(error.bad_elf, parse(data[0..267]));
+    const image = parse(&data) catch |err| return err;
+    const sections = image.dwarf_sections() catch |err| return err;
+    #expect(image.machine == 22 and sections.order == .big and sections.info == "hello") catch |err| return err;
+    #expect_error(error.bad_elf, parse(data[0..267])) catch |err| return err;
     data[5] = 0;
-    try #expect_error(error.bad_elf, parse(&data));
+    #expect_error(error.bad_elf, parse(&data)) catch |err| return err;
 }

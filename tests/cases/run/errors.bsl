@@ -25,7 +25,7 @@ fn parse(s: []const u8) ParseError!u32 {
 }
 
 fn total(a: []const u8, b: []const u8) anyerror!u32 {
-    const x = try parse(a);
+    const x = parse(a) catch |err| return err;
     const y = parse(b) catch 0;
     return x + y;
 }
@@ -39,10 +39,10 @@ fn step(fail: bool) anyerror!void {
 
 pub fn main() anyerror!void {
     io.print("parse 42 = ");
-    io.print($"{try parse("42")}");
+    io.print($"{parse("42") catch |err| return err}");
     io.println("");
     io.print("total = ");
-    io.print($"{try total("42", "x")}");
+    io.print($"{total("42", "x") catch |err| return err}");
     io.println("");
     if (parse("4x")) |v| {
         io.print($"{v}");
@@ -55,6 +55,6 @@ pub fn main() anyerror!void {
     };
     if (r != 7) io.println("wrong catch");
     step(true) catch {};
-    try step(false);
-    _ = try total("1x", "2");
+    step(false) catch |err| return err;
+    _ = total("1x", "2") catch |err| return err;
 }

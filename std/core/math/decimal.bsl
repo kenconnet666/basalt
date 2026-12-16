@@ -590,24 +590,24 @@ fn dec(text0: []const u8) u64 {
 }
 
 test "十进制：四则、小数位数、舍入、溢出" {
-    try #expect(same(u64, add_bits(u64, dec("12.50"), dec("0.25")), .{}, "12.75"));
-    try #expect(same(u64, mul_bits(u64, dec("1.5"), dec("1.5")), .{}, "2.25"));
-    try #expect(same(u64, div_bits(u64, dec("6.00"), dec("3")), .{}, "2") and same(u64, div_bits(u64, dec("1"), dec("4")), .{}, "0.25"));
-    try #expect(same(u64, div_bits(u64, dec("1"), dec("3")), .{}, "0.33333333333333333")); // 有效数字占满：17 位（3 开头的 17 位数小于 2^56）
-    try #expect(same(u64, div_bits(u64, dec("2"), dec("3")), .{}, "0.66666666666666667"));
-    try #expect(same(u64, rem_bits(u64, dec("-7.5"), dec("2")), .{}, "-1.5"));
-    try #expect(cmp_bits(u64, dec("2.50"), dec("2.5")) == 0 and cmp_bits(u64, dec("-0.1"), dec("0")) < 0);
-    try #expect(checked_mul_bits(u64, dec("10000000000"), dec("10000000000")) == null); // 1e20：16 位有效数字放不下
-    try #expect(same(u64, add_bits(u64, dec("1"), dec("1e-100")), .{}, "1.0000000000000000")); // 后面那个舍掉了，小数位数照大的那边去掉最少的
+    #expect(same(u64, add_bits(u64, dec("12.50"), dec("0.25")), .{}, "12.75")) catch |err| return err;
+    #expect(same(u64, mul_bits(u64, dec("1.5"), dec("1.5")), .{}, "2.25")) catch |err| return err;
+    #expect(same(u64, div_bits(u64, dec("6.00"), dec("3")), .{}, "2") and same(u64, div_bits(u64, dec("1"), dec("4")), .{}, "0.25")) catch |err| return err;
+    #expect(same(u64, div_bits(u64, dec("1"), dec("3")), .{}, "0.33333333333333333")) catch |err| return err; // 有效数字占满：17 位（3 开头的 17 位数小于 2^56）
+    #expect(same(u64, div_bits(u64, dec("2"), dec("3")), .{}, "0.66666666666666667")) catch |err| return err;
+    #expect(same(u64, rem_bits(u64, dec("-7.5"), dec("2")), .{}, "-1.5")) catch |err| return err;
+    #expect(cmp_bits(u64, dec("2.50"), dec("2.5")) == 0 and cmp_bits(u64, dec("-0.1"), dec("0")) < 0) catch |err| return err;
+    #expect(checked_mul_bits(u64, dec("10000000000"), dec("10000000000")) == null) catch |err| return err; // 1e20：16 位有效数字放不下
+    #expect(same(u64, add_bits(u64, dec("1"), dec("1e-100")), .{}, "1.0000000000000000")) catch |err| return err; // 后面那个舍掉了，小数位数照大的那边去掉最少的
 }
 
 test "十进制：转换和写法" {
-    try #expect(same(u64, from_f64_bits(u64, 0.1), .{}, "0.1") and same(u64, from_f64_bits(u64, 1e-130), .{}, "0"));
-    try #expect(to_f64_bits(u64, dec("0.1")) == 0.1 and to_int_bits(u64, i64, dec("-12.9")) == -12);
-    try #expect(checked_from_f64_bits(u64, 1e17) == null and checked_to_int_bits(u64, u8, dec("256")) == null);
-    try #expect(same(u64, dec("2.5"), .{ .precision = 0, .has_precision = true }, "2") and same(u64, dec("3.5"), .{ .precision = 0, .has_precision = true }, "4"));
-    try #expect(same(u64, dec("1.5"), .{ .precision = 3, .has_precision = true }, "1.500") and same(u64, dec("-0.004"), .{ .precision = 2, .has_precision = true }, "0.00"));
-    try #expect(same(u64, dec("12.5"), .{ .width = 8, .zero = true }, "000012.5") and same(u64, dec("7"), .{ .plus = true }, "+7"));
-    try #expect(parse_bits(u64, "1.2.3") == null and parse_bits(u64, "1e") == null and parse_bits(u64, "99999999999999999999") == null);
-    try #expect(same(u128, resize_bits(u64, u128, dec("-3.25")), .{}, "-3.25"));
+    #expect(same(u64, from_f64_bits(u64, 0.1), .{}, "0.1") and same(u64, from_f64_bits(u64, 1e-130), .{}, "0")) catch |err| return err;
+    #expect(to_f64_bits(u64, dec("0.1")) == 0.1 and to_int_bits(u64, i64, dec("-12.9")) == -12) catch |err| return err;
+    #expect(checked_from_f64_bits(u64, 1e17) == null and checked_to_int_bits(u64, u8, dec("256")) == null) catch |err| return err;
+    #expect(same(u64, dec("2.5"), .{ .precision = 0, .has_precision = true }, "2") and same(u64, dec("3.5"), .{ .precision = 0, .has_precision = true }, "4")) catch |err| return err;
+    #expect(same(u64, dec("1.5"), .{ .precision = 3, .has_precision = true }, "1.500") and same(u64, dec("-0.004"), .{ .precision = 2, .has_precision = true }, "0.00")) catch |err| return err;
+    #expect(same(u64, dec("12.5"), .{ .width = 8, .zero = true }, "000012.5") and same(u64, dec("7"), .{ .plus = true }, "+7")) catch |err| return err;
+    #expect(parse_bits(u64, "1.2.3") == null and parse_bits(u64, "1e") == null and parse_bits(u64, "99999999999999999999") == null) catch |err| return err;
+    #expect(same(u128, resize_bits(u64, u128, dec("-3.25")), .{}, "-3.25")) catch |err| return err;
 }
