@@ -8,6 +8,12 @@ pub const Frame = struct {
     inlined: bool = false, // 这一层是内联进去的函数（它的位置在 file:line，它的调用者在下一帧）
 };
 
+// 地址加带符号的字节偏移。调试记录可能来自损坏的文件，禁止回绕到地址空间另一端。
+pub fn offset_address(base: u64, delta: i64) ?u64 {
+    if (delta < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, delta));
+    return #checked_add(base, delta as u64);
+}
+
 // 类型的描述（PDB 的 TPI、DWARF 的类型 DIE 都给这个；调试器按它显示变量的值）
 pub const TypeKind = enum { signed, unsigned, float, boolean, pointer, aggregate, array, enumeration, other };
 pub const TypeInfo = struct { name: []const u8, size: u32, kind: TypeKind, target: u32 = 0 };

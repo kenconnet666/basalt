@@ -688,14 +688,14 @@ pub const Dwarf = struct {
         name: []const u8,
         type_ref: u32,
         is_param: bool,
+        indirect: ?i64 = null, // 先从内存槽读指针，再加这个偏移
         fbreg: i64 = 0, // 内存位置的有符号偏移，未指定 base_reg 时相对帧基址
         reg: ?u8 = null, // DW_OP_reg：寄存器里就是值
         frame_cfa: bool = false, // DW_OP_fbreg 相对调用帧地址，而非栈帧寄存器
         base_reg: ?u8 = null, // DW_OP_breg：寄存器里是基址，偏移后还要读内存
 
         pub fn address(self: *const Var, base: u64) ?u64 {
-            if (self.fbreg < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, self.fbreg));
-            return #checked_add(base, self.fbreg as u64);
+            return frame.offset_address(base, self.fbreg);
         }
 
         // 词法块继承函数的帧基址。只有 DW_OP_fbreg 相对于它，寄存器自身和 DW_OP_breg 不叠加基址。
@@ -713,7 +713,7 @@ pub const Dwarf = struct {
             return true;
         }
 
-        // 只接受单条位置指令。截断、超长或带尾随操作的表达式都不能当成一个地址。
+        // 只接受已知的寄存器和内存位置。协程帧、捕获变量可追加一次解引用和常量偏移。
         fn decode(self: *Var, loc: []const u8) bool {
             if (loc.len == 0) return false;
             var c = Cursor{ .b = loc, .at = 1 };
@@ -734,7 +734,19 @@ pub const Dwarf = struct {
                 if (c.bad or c.at - start > 10) return false;
                 if (c.at - start == 10 and loc[c.at - 1] != 0 and loc[c.at - 1] != 0x7f) return false;
             }
-            if (!c.eof()) return false;
+            var indirect: ?i64 = null;
+            if (!c.eof()) {
+                if (value or c.u8_() != 0x06) return false; // DW_OP_deref
+                indirect = 0;
+                if (!c.eof()) {
+                    if (c.u8_() != 0x23) return false; // DW_OP_plus_uconst
+                    const start = c.at;
+                    const delta = c.uleb();
+                    if (c.bad or c.at - start > 10 or delta > 0x7fffffffffffffff or !c.eof()) return false;
+                    indirect = delta as i64;
+                }
+            }
+            self.indirect = indirect;
             self.reg = if (value) reg else null;
             self.base_reg = if (value) null else reg;
             self.fbreg = offset;
@@ -1362,4 +1374,16 @@ test "DWARF：区分寄存器值、帧偏移和寄存器相对地址" {
     try #expect(v.decode(&.{ 0x77, 1 }) and v.address(0xffffffffffffffff) == null);
     try #expect(!v.decode(&.{0x8f}) and !v.decode(&.{ 0x8f, 0x80 }) and !v.decode(&.{ 0x8f, 8, 0x9f }));
     try #expect(!v.decode(&.{ 0x90, 32 }) and !v.decode(&.{ 0x8f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 2 }));
+}
+
+test "DWARF：帧指针间接位置、截断和额外操作" {
+    var v = Dwarf.Var{ .name = "current", .type_ref = 1, .is_param = false };
+    try #expect(v.decode_in_frame(&.{ 0x91, 0x78, 0x06, 0x23, 0x80, 2 }, &.{0x56}));
+    try #expect(v.base_reg.? == 6 and v.address(0x1000).? == 0xff8 and v.indirect.? == 256);
+    try #expect(v.decode(&.{ 0x77, 8, 6 }) and v.indirect.? == 0);
+    try #expect(v.decode(&.{ 0x91, 0 }) and v.indirect == null);
+    try #expect(!v.decode(&.{ 0x91, 0, 6, 0x23 }));
+    try #expect(!v.decode(&.{ 0x91, 0, 6, 0x23, 0x80 }));
+    try #expect(!v.decode(&.{ 0x91, 0, 6, 0x23, 5, 6 }));
+    try #expect(!v.decode(&.{ 0x56, 6 }));
 }

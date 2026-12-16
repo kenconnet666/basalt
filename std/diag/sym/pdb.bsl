@@ -352,7 +352,7 @@ pub const Pdb = struct {
     }
 
     // 一个局部变量 / 形参：名字、类型号、相对帧指针的偏移、有效的地址范围（[lo, hi) 段内偏移）
-    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32, reg: ?u16 = null };
+    pub const Local = struct { name: []const u8, type_index: u32, is_param: bool, offset: i32, lo: u32, hi: u32, reg: ?u16 = null, base_reg: ?u16 = null, indirect: ?i64 = null };
     // 函数的帧：局部变量相对哪个寄存器（CodeView 编号：x64 的 RSP = 1、RBP = 2、R13 = 3 是 S_FRAMEPROC 里的编码）
     pub const Locals = struct { items: []Local, local_base: u8, param_base: u8 };
 
@@ -429,13 +429,18 @@ pub const Pdb = struct {
                     items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)) catch return error.out_of_memory, .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 }) catch return error.out_of_memory;
                     cur = items.items.len - 1;
                     cur_ok = false;
-                } else if ((kind == 0x1142 or kind == 0x1141) and d.len >= 12 and cur != null and !cur_ok) {
-                    // S_DEFRANGE_FRAMEPOINTER_REL 和 S_DEFRANGE_REGISTER 的地址区间相同；扣掉中间失效的空洞。
-                    const lo = try u32_at(d, 4);
-                    const rseg = try u16_at(d, 8);
-                    const rlen = try u16_at(d, 10) as u32;
+                } else if ((kind == 0x1142 or kind == 0x1141 or kind == 0x1145 or kind == 0x1177) and cur != null and !cur_ok) {
+                    // S_DEFRANGE_REGISTER_REL 和带间接寻址的 INDIR 多出偏移字段。
+                    // 仅接受完整变量，保留所有位置记录共用的有效区间与空洞检查。
+                    const relative = kind == 0x1145 or kind == 0x1177;
+                    const header: usize = if (kind == 0x1177) 12 else if (relative) 8 else 4;
+                    if (d.len < header + 8) return error.bad_pdb;
+                    const lo = try u32_at(d, header);
+                    const rseg = try u16_at(d, header + 4);
+                    const rlen = try u16_at(d, header + 6) as u32;
                     var valid = rseg == isect and off >= lo and off - lo < rlen;
-                    var gap: usize = 12;
+                    if (relative and (try u16_at(d, 2) & 1) != 0) valid = false;
+                    var gap = header + 8;
                     while (valid and gap + 4 <= d.len) : (gap += 4) {
                         const start = try u16_at(d, gap) as u32;
                         const size = try u16_at(d, gap + 2) as u32;
@@ -443,7 +448,11 @@ pub const Pdb = struct {
                     }
                     if (valid) {
                         const l = &items.items[cur.?];
-                        if (kind == 0x1141) l.reg = try u16_at(d, 0) else l.offset = #bit_cast(i32, try u32_at(d, 0));
+                        if (relative) {
+                            l.base_reg = try u16_at(d, 0);
+                            l.offset = #bit_cast(i32, try u32_at(d, 4));
+                            if (kind == 0x1177) l.indirect = #bit_cast(i32, try u32_at(d, 8)) as i64;
+                        } else if (kind == 0x1141) l.reg = try u16_at(d, 0) else l.offset = #bit_cast(i32, try u32_at(d, 0));
                         l.lo = lo;
                         l.hi = lo +% rlen;
                         cur_ok = true;

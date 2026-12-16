@@ -12,7 +12,7 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import .sym.frame.{Frame, TypeInfo};
+import .sym.frame.{Frame, TypeInfo, offset_address};
 import .sym.pe;
 import .sym.pdb.{Pdb};
 import .sym.dwarf.{Dwarf};
@@ -791,6 +791,18 @@ fn array_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo) ?ArrayInfo {
     const element = os_type_info(symbols, out, ti.target) catch return null;
     if (element.size == 0 or ti.size % element.size != 0) return null;
     return .{ .element, .count = ti.size / element.size };
+}
+
+// DWARF 的 deref + plus_uconst 和 CodeView 的寄存器间接位置共用此路径。
+// 读的是被调试进程的指针。指针不可读、为空或偏移越界时，不把槽地址当成变量值。
+pub fn local_address(d: *Debugger, base: u64, offset: i64, indirect: ?i64) ?u64 {
+    const slot = offset_address(base, offset) orelse return null;
+    const delta = indirect orelse return slot;
+    var bytes: [8]u8 = undefined;
+    if (!os_mem_read(d, slot, &bytes)) return null;
+    const ptr = mem.read(u64, &bytes, .little);
+    if (ptr == 0) return null;
+    return offset_address(ptr, delta);
 }
 
 pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []const u8, param: bool, addr: u64, ti: TypeInfo, index: u32) LocalValue {

@@ -82,6 +82,9 @@ fn current_slot(e: *Emitter) ?*llvm.Value {
     if (api.get_named_global(e.m, "bs_coro_current")) |g| return g;
     const g = api.add_global(e.m, e.ptr_t(), "bs_coro_current");
     api.set_thread_local(g, 1);
+    // COFF 的 ThinLTO 会把弱 TLS 定义和运行时的强定义一起交给链接器。
+    // Windows 宿主固定由 basalt_rt.c 提供存储，协程模块只引用同一份线程局部变量。
+    if (e.opts.platform.is_windows()) return g;
     // 弱定义：运行时（basalt_rt.c）里有同名的强定义，链接时用它；没带运行时那份的目标（安卓的 CI 上链接报 undefined symbol）也有定义
     api.set_initializer(g, e.null_ptr());
     api.set_linkage(g, .weak_any);
@@ -135,6 +138,7 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     e.coro = .{ .frame, .promise = at(e, frame, promise_offset(e, pt)), .task = f.promise, .start = e.new_block("coro.start"), .cleanup = e.new_block("coro.cleanup"), .placeholder = e.new_block("coro.placeholder"), .size };
     const c = &e.coro.?;
     e.at_end(c.cleanup); // 还帧（带着大小，同 clang 的 operator delete(p, size)）
+    debug.at(e, .{}); // 编译器生成的清理调用用第 0 行，ThinLTO 内联时需要所属的作用域。
     _ = frame_call(e, e.w.frame_free.?, &.{ frame, api.build_load2(e.b, e.usize_t(), size, "") });
     ret_none(e);
     e.at_end(c.placeholder);
@@ -485,6 +489,8 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
         api.add_case(sw, e.i32_const(2 * k + 1), p.destroy_bb);
     }
     api.instruction_erase_from_parent(br);
+    api.position_builder_before(e.b, sw);
+    debug.bind_coro(e, c.frame, offsets);
     e.at_end(bad);
     _ = api.build_unreachable(e.b);
     return num.next_multiple_of(cur, frame_align);

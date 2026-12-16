@@ -1,0 +1,38 @@
+// 两个实例交错恢复，地址各自独立。回调暂停时还要能从调用者帧读到它们。
+import std.core.co;
+
+@inline(.never)
+fn bump(value: u32) u32 {
+    return value + 10;
+}
+
+async fn pairs(seed: u32) co.Gen(u32) {
+    var current = seed + 1;
+    yield current;
+    current = bump(current);
+    yield current;
+}
+
+async fn child(x: u32) co.Task(u32) {
+    return x + 1;
+}
+
+async fn parent(start: u32) co.Task(u32) {
+    const before = start + 2;
+    const received = await child(before);
+    return before + received;
+}
+
+pub fn main() !void {
+    var a = pairs(41);
+    defer a.deinit();
+    var b = pairs(100);
+    defer b.deinit();
+    const one = a.next() orelse return error.empty;
+    const two = b.next() orelse return error.empty;
+    const three = a.next() orelse return error.empty;
+    const four = b.next() orelse return error.empty;
+    if (one != 42 or two != 101 or three != 52 or four != 111) return error.bad;
+    var task = parent(18);
+    if (task.run() != 41) return error.bad;
+}

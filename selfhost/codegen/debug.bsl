@@ -26,6 +26,9 @@ const InlineCtx = struct { scope: ?*Md, inlined_at: ?*Md, unit: u32 };
 @derive(.eq, .hash)
 const FileScope = struct { scope: *Md, unit: u32 };
 
+// 协程中的槽要等活跃分析决定放在恢复函数栈上还是协程帧里。先固定源码作用域和行列。
+const Pending = struct { slot: *llvm.Value, variable: *Md, loc: *Md, block: *llvm.BasicBlock };
+
 pub const Debug = struct {
     di: *llvm.DiBuilder,
     cu: *Md,
@@ -38,6 +41,7 @@ pub const Debug = struct {
     inlined_at: ?*Md = null,
     unit: u32 = 0, // 这一层（函数或者贴进来的 inline fn）写在哪个文件
     stack: List(InlineCtx) = .{},
+    pending: List(Pending) = .{},
     call_count: usize = 0, // 一次初始化前后比对，识别期间发生的调用
 };
 
@@ -74,6 +78,7 @@ pub fn finish(e: *Emitter) void {
     d.inline_sps.deinit(e.a);
     d.file_scopes.deinit(e.a);
     d.stack.deinit(e.a);
+    d.pending.deinit(e.a);
     e.dbg = null;
 }
 
@@ -203,7 +208,48 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
     else
         api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, f, ln, ty, 1, 0, 0);
     const loc = api.di_builder_create_debug_location(e.ctx, ln, col(e, l.span), sc, d.inlined_at);
-    _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
+    if (e.coro != null) {
+        d.pending.push(e.a, .{ .slot, .variable = v, .loc, .block = api.get_insert_block(e.b).? }).!;
+    } else {
+        _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, api.di_builder_create_expression(d.di, null, 0), loc, api.get_insert_block(e.b));
+    }
+}
+
+// 被挪走的 alloca 只作为偏移表的键，不能再交给 LLVM。调试档每次进入恢复函数只保存
+// 一份帧指针，所有跨挂起点的变量共用它。优化档直接描述参数地址，不为调试增加栈槽。
+pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value, u64)) void {
+    const d = e.dbg orelse return;
+    defer d.pending.clear();
+    const api = e.api;
+    var saved: ?*llvm.Value = null;
+    for (d.pending.items) |item| {
+        var slot = item.slot;
+        var ops = [_]u64{ 0x06, 0x23, 0 }; // DW_OP_deref、DW_OP_plus_uconst、字段偏移
+        var expr = ops[0..0];
+        if (offsets.get(slot)) |off| {
+            ops[2] = off;
+            if (e.opts.checks) {
+                if (saved == null) {
+                    no_location(e);
+                    const base = api.build_alloca(e.b, e.ptr_t(), "coro.base");
+                    _ = api.build_store(e.b, frame, base);
+                    saved = base;
+                }
+                slot = saved.?;
+                expr = ops[0..];
+            } else {
+                slot = frame;
+                expr = ops[1..];
+            }
+        }
+        const loc = api.di_builder_create_expression(d.di, expr.ptr, expr.len);
+        // 对称转移的 musttail 与 ret 之间不放调试记录，ARM64 会把跳转后的记录丢掉。
+        var before = api.get_basic_block_terminator(item.block).?;
+        if (api.get_previous_instruction(before)) |prev| {
+            if (api.get_instruction_opcode(prev) == .call and api.get_tail_call_kind(prev) == .must_tail) before = prev;
+        }
+        _ = api.di_builder_insert_declare_record_before(d.di, slot, item.variable, loc, item.loc, before);
+    }
 }
 
 // lambda 抓到的外层变量在调试器里按原名看（同 C++ 版的 captured_vars）：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，

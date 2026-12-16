@@ -391,6 +391,33 @@ def object_files(basalt, clang, tool):
               r'object_branch.*object\.bsl:7.*x = 7\s+\([^)]+\) next = 10.*frame #1: .*main.*object\.c:.*exited with status = 0')
 
 
+def coroutine_debug(basalt, tool):
+    """交错恢复两个生成器，在调用者帧和 await 返回后回读跨挂起点的变量。"""
+    source = 'tests/debug/coroutine.bsl'
+    exe = build(basalt, source)
+    # 经过完整 ThinLTO 链接，捕获清理调用缺失调试位置和 COFF 弱 TLS 重复定义。
+    release = os.path.join(OUT, 'coroutine-release' + ('.exe' if sys.platform == 'win32' else ''))
+    subprocess.run([basalt, 'build', source, '--release', '-o', release], cwd=ROOT, check=True, timeout=180)
+    subprocess.run([release], cwd=ROOT, check=True, timeout=20)
+    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 33)]
+    cmds += ['c', 'locals', 'c', 'locals', 'c', 'locals', 'c', 'bt', 'frame 1', 'locals', 'c', 'locals',
+             'c', 'frame 1', 'locals', 'c', 'locals', 'c', 'locals', 'delete 4', 'c']
+    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                  input='\n'.join(cmds) + '\n', encoding='utf-8', errors='replace', timeout=60)
+    assert re.findall(r'param seed: u32 = (\d+)', out) == ['41', '100', '41', '41', '100', '100'], out
+    assert re.findall(r'local current: u32 = (\d+)', out) == ['42', '101', '42', '52', '101', '111'], out
+    check('调用者中的协程帧和交错恢复后的等待结果', out,
+          r'local one: u32 = 42.*local two: u32 = 101.*#0 coroutine\.bump .*#1 coroutine\.pairs [^\n]*:12.*'
+          r'coroutine\.parent [^\n]*:23.*param start: u32 = 18.*local before: u32 = 20.*'
+          r'local received: u32 = 21.*exited with code 0')
+    dap(basalt, exe, coroutine=True)
+    if not old_lldb:
+        trace = lldb(tool, exe, 'coroutine', ['b coroutine.bsl:13', 'run', 'frame variable seed current',
+                                             'continue', 'frame variable seed current', 'continue'])
+        check('LLDB 从各自的协程帧读取形参和局部量', trace,
+              r'seed = 41\b.*current = 52\b.*seed = 100\b.*current = 111\b.*exited with status = 0')
+
+
 def inline_source(basalt):
     """从内联体里的行号反查地址，调用结果只在赋值后可见。"""
     exe = build(basalt, 'tests/debug/inline_stack.bsl')
@@ -484,7 +511,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, objects=False, inlined=None):
+def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -546,6 +573,34 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None):
             return
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
+        if coroutine:
+            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'coroutine.bsl')}
+            lines = (11, 6, 13, 23)
+            bps = request('setBreakpoints', source=src, breakpoints=[{'line': n} for n in lines])['breakpoints']
+            assert [b['line'] for b in bps if b['verified']] == list(lines), bps
+            request('configurationDone')
+            for line, seed, current in [(11, 41, 42), (11, 100, 101), (6, 41, 42),
+                                        (13, 41, 52), (6, 100, 101), (13, 100, 111), (23, 18, 21)]:
+                tid = event('stopped')['threadId']
+                frames = request('stackTrace', threadId=tid, levels=2)['stackFrames']
+                assert frames[0]['line'] == line, frames
+                selected = frames[1] if line == 6 else frames[0]
+                assert selected['name'] == ('coroutine.parent' if line == 23 else 'coroutine.pairs'), frames
+                expected = {'start': seed, 'before': 20, 'received': current} if line == 23 else {'seed': seed, 'current': current}
+                ref = request('scopes', frameId=selected['id'])['scopes'][0]['variablesReference']
+                values = request('variables', variablesReference=ref)['variables']
+                for name, value in expected.items():
+                    assert [v['value'] for v in values if v['name'] == name] == [str(value)], values
+                    assert request('evaluate', frameId=selected['id'], expression=name)['result'] == str(value)
+                if line == 23:
+                    request('setBreakpoints', source=src, breakpoints=[])
+                request('continue', threadId=tid)
+            assert event('exited')['exitCode'] == 0
+            event('terminated')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   DAP 交错恢复、回调切帧和 await 后的局部变量')
+            return
         if inlined == 'cross':
             src = {'path': os.path.join(ROOT, 'tests', 'debug', 'aggregate_inner.bsl')}
             bp = request('setBreakpoints', source=src, breakpoints=[{'line': 7}])['breakpoints'][0]
@@ -750,6 +805,7 @@ def main():
             sys.exit('native debugger missing from basalt env')
         before = failed
         inline_source(basalt)
+        coroutine_debug(basalt, tool)
         if x64:
             object_files(basalt, env['clang'], tool)
             inline_debug(basalt, env['clang'], tool)

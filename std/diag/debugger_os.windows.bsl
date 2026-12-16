@@ -604,13 +604,28 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
             vals.push(out, value) catch return error.out_of_memory;
             continue;
         }
-        const base_kind = if (l.is_param) found.param_base else found.local_base;
-        const base = switch (base_kind) {
-            1 => rsp,
-            2 => rbp,
-            else => return error.not_found, // 帧寄存器是 R13 或者没有：这一版不认
-        };
-        const addr = base +% #bit_cast(u64, l.offset as i64);
+        var base: u64 = 0;
+        if (l.base_reg) |code| {
+            if (code < 328 or code >= 344) continue; // 地址只接受 64 位通用寄存器
+            const ri = cv_register(code) orelse continue;
+            if (ri == 4) {
+                base = rsp;
+            } else if (ri == 5) {
+                base = rbp;
+            } else {
+                if (!current) continue;
+                if (regs == null) regs = try os_regs(d);
+                base = regs.?.r[ri];
+            }
+        } else {
+            const base_kind = if (l.is_param) found.param_base else found.local_base;
+            base = switch (base_kind) {
+                1 => rsp,
+                2 => rbp,
+                else => continue,
+            };
+        }
+        const addr = local_address(d, base, l.offset, l.indirect) orelse continue;
         vals.push(out, read_value(d, s, out, l.name, l.is_param, addr, ti, l.type_index)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;

@@ -328,7 +328,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                     base = read_reg(d, reg) catch continue;
                 }
             }
-            const addr = v.address(base) orelse continue;
+            const addr = local_address(d, base, v.fbreg, v.indirect) orelse continue;
             vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch return error.out_of_memory;
         }
     }
