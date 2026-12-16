@@ -28,10 +28,7 @@ pub const Elf = struct {
             const name_off = self.u32_at(at) catch |err| return err;
             if (cstr(self.names, name_off) != name) continue;
             const sh = self.header_fields(at) catch |err| return err;
-            if (sh.flags & 0x800 != 0) return error.unsupported; // SHF_COMPRESSED
-            if (sh.kind == 8) return ""; // SHT_NOBITS
-            if (sh.offset > self.data.len or sh.size > self.data.len - sh.offset) return error.bad_elf;
-            return self.data[sh.offset .. sh.offset + sh.size];
+            return self.section_bytes(sh);
         }
         return "";
     }
@@ -45,6 +42,112 @@ pub const Elf = struct {
             return if (self.is64) (self.u64_at(at + 16) catch |err| return err) else (self.u32_at(at + 12) catch |err| return err) as u64;
         }
         return null;
+    }
+
+    // 跳过其他映像、非代码段和段间空洞，避免每个动态库地址都扫一遍主程序的符号表。
+    pub fn contains_code(self: *const Elf, addr: u64) bool {
+        for i in [0..self.phnum) {
+            const at = self.phoff + i * self.phentsize;
+            if ((self.u32_at(at) catch return false) != 1) continue;
+            const flags = self.u32_at(at + (if (self.is64) 4 else 24)) catch return false;
+            if (flags & 1 == 0) continue;
+            const start = self.word(at + (if (self.is64) 16 else 8)) catch return false;
+            const len = self.word(at + (if (self.is64) 40 else 20)) catch return false;
+            if (addr >= start and addr - start < len) return true;
+        }
+        return false;
+    }
+
+    // 先查完整符号表，再查动态符号表。addr 是扣除加载偏移后的虚拟地址，
+    // 返回值借用映像文件。用 sh_link 找各自的字符串表，不依赖节名。
+    pub fn function_at(self: *const Elf, addr: u64) ?[]const u8 {
+        const kind = self.u16_at(16) catch return null;
+        if (kind != 2 and kind != 3) return null; // ET_EXEC / ET_DYN
+        for wanted in ([_]u32{ 2, 11 }) {
+            for i in [0..self.shnum) {
+                const at = self.shoff + i * self.shentsize;
+                if ((self.u32_at(at + 4) catch continue) != wanted) continue;
+                if (self.table_function(at, addr) catch continue) |name| return name;
+            }
+        }
+        return null;
+    }
+
+    fn table_function(self: *const Elf, at: usize, addr: u64) Error!?[]const u8 {
+        const table = self.header_fields(at) catch |err| return err;
+        const stride: usize = if (self.is64) 24 else 16;
+        const entsize = self.word(at + (if (self.is64) 56 else 36)) catch |err| return err;
+        if (entsize != stride or table.size % stride != 0) return error.bad_elf;
+        const link = self.u32_at(at + (if (self.is64) 40 else 24)) catch |err| return err;
+        if (link >= self.shnum) return error.bad_elf;
+        const strings = self.header_fields(self.shoff + link * self.shentsize) catch |err| return err;
+        if (strings.kind != 3) return error.bad_elf; // SHT_STRTAB
+        const names = self.section_bytes(strings) catch |err| return err;
+        const data = self.section_bytes(table) catch |err| return err;
+        var best: ?[]const u8 = null;
+        var start: u64 = 0;
+        var offset: usize = 0;
+        while (offset < data.len) : (offset += stride) {
+            const entry = table.offset + offset;
+            const ty = data[offset + (if (self.is64) 4 else 12)] & 15;
+            if (ty != 2 and ty != 10) continue; // STT_FUNC / STT_GNU_IFUNC
+            const index = self.u16_at(entry + (if (self.is64) 6 else 14)) catch |err| return err;
+            if (index == 0 or index >= self.shnum) continue;
+            var value = self.word(entry + (if (self.is64) 8 else 4)) catch |err| return err;
+            if (self.machine == 40) value &= ~(1 as u64); // ARM Thumb 函数入口的最低位是状态位
+            if (addr < value or value < start) continue;
+            const size = self.word(entry + (if (self.is64) 16 else 8)) catch |err| return err;
+            if (addr != value and addr - value >= size) continue;
+            const section_at = self.shoff + index * self.shentsize;
+            const section = self.header_fields(section_at) catch |err| return err;
+            if (section.flags & 6 != 6) continue; // SHF_ALLOC | SHF_EXECINSTR
+            const base = self.word(section_at + (if (self.is64) 16 else 12)) catch |err| return err;
+            if (value < base or addr - base >= section.size or size > section.size - (value - base)) continue;
+            const name_off = self.u32_at(entry) catch |err| return err;
+            const name = cstr(names, name_off);
+            if (name.len == 0 or name_off + name.len >= names.len) continue;
+            if (best == null or value > start) {
+                start = value;
+                best = name;
+            }
+        }
+        return best;
+    }
+
+    fn section_bytes(self: *const Elf, sh: Sh) Error![]const u8 {
+        if (sh.flags & 0x800 != 0) return error.unsupported; // SHF_COMPRESSED
+        if (sh.kind == 8) return ""; // SHT_NOBITS
+        if (sh.offset > self.data.len or sh.size > self.data.len - sh.offset) return error.bad_elf;
+        return self.data[sh.offset .. sh.offset + sh.size];
+    }
+
+    fn word(self: *const Elf, off: usize) Error!u64 {
+        if (self.is64) return self.u64_at(off);
+        return (self.u32_at(off) catch |err| return err) as u64;
+    }
+
+    fn file_size(self: *const Elf, off: usize) Error!usize {
+        const n = self.word(off) catch |err| return err;
+        if (n > ~(0 as usize)) return error.bad_elf;
+        return n as usize;
+    }
+
+    pub fn debug_link(self: *const Elf) ?DebugLink {
+        const bytes = self.section(".gnu_debuglink") catch return null;
+        if (bytes.len < 8 or bytes.len % 4 != 0) return null;
+        const name = cstr(bytes, 0);
+        if (name.len == 0 or name.len >= bytes.len - 4 or name.len < bytes.len - 8) return null;
+        if (name == "." or name == "..") return null;
+        for c in name { if (c == '/' or c == '\\') return null; }
+        return .{ .name, .crc = mem.read_ordered(u32, bytes[bytes.len - 4 ..].ptr, self.order) };
+    }
+
+    pub fn build_id(self: *const Elf) []const u8 {
+        const b = self.section(".note.gnu.build-id") catch return "";
+        if (b.len < 16 or mem.read_ordered(u32, b.ptr, self.order) != 4 or b[12..16] != "GNU\x00") return "";
+        const len = mem.read_ordered(u32, b[4..].ptr, self.order);
+        if (len < 2 or len > b.len - 16 or mem.read_ordered(u32, b[8..].ptr, self.order) != 3) return "";
+        return b[16 .. 16 + len];
     }
 
     pub fn dwarf_sections(self: *const Elf) Error!dwarf.Sections {
@@ -92,10 +195,38 @@ pub const Elf = struct {
     }
 
     fn header_fields(self: *const Elf, at: usize) Error!Sh {
-        if (self.is64) return .{ .kind = self.u32_at(at + 4) catch |err| return err, .flags = self.u64_at(at + 8) catch |err| return err, .offset = (self.u64_at(at + 24) catch |err| return err) as usize, .size = (self.u64_at(at + 32) catch |err| return err) as usize };
-        return .{ .kind = self.u32_at(at + 4) catch |err| return err, .flags = (self.u32_at(at + 8) catch |err| return err) as u64, .offset = (self.u32_at(at + 16) catch |err| return err) as usize, .size = (self.u32_at(at + 20) catch |err| return err) as usize };
+        return .{
+            .kind = self.u32_at(at + 4) catch |err| return err,
+            .flags = self.word(at + 8) catch |err| return err,
+            .offset = self.file_size(at + (if (self.is64) 24 else 16)) catch |err| return err,
+            .size = self.file_size(at + (if (self.is64) 32 else 20)) catch |err| return err,
+        };
     }
 };
+
+pub const DebugLink = struct { name: []const u8, crc: u32 };
+
+// GNU build-id 的前一个字节构成目录，其余字节构成文件名。
+pub fn debug_path(buf: []u8, id: []const u8) ?[]const u8 {
+    const prefix = "/usr/lib/debug/.build-id/";
+    const suffix = ".debug";
+    const fixed = prefix.len + 1 + suffix.len;
+    if (id.len < 2 or buf.len < fixed or id.len > (buf.len - fixed) / 2) return null;
+    mem.copy(buf, prefix);
+    const digits = "0123456789abcdef";
+    var at: usize = prefix.len;
+    for byte, i in id, [0..) {
+        if (i == 1) {
+            buf[at] = '/';
+            at += 1;
+        }
+        buf[at] = digits[byte >> 4];
+        buf[at + 1] = digits[byte & 15];
+        at += 2;
+    }
+    mem.copy(buf[at..], suffix);
+    return buf[0 .. at + suffix.len];
+}
 
 const Sh = struct { kind: u32, flags: u64, offset: usize, size: usize };
 
@@ -116,8 +247,8 @@ pub fn parse(data: []const u8) Error!Elf {
     e.is_pie = (e.u16_at(16) catch |err| return err) == 3;
     var shstrndx: usize = 0;
     if (is64) {
-        e.phoff = (e.u64_at(0x20) catch |err| return err) as usize;
-        e.shoff = (e.u64_at(0x28) catch |err| return err) as usize;
+        e.phoff = e.file_size(0x20) catch |err| return err;
+        e.shoff = e.file_size(0x28) catch |err| return err;
         e.phentsize = (e.u16_at(0x36) catch |err| return err) as usize;
         e.phnum = (e.u16_at(0x38) catch |err| return err) as usize;
         e.shentsize = (e.u16_at(0x3a) catch |err| return err) as usize;
@@ -133,6 +264,7 @@ pub fn parse(data: []const u8) Error!Elf {
         shstrndx = (e.u16_at(0x32) catch |err| return err) as usize;
     }
     if (e.shnum == 0 or shstrndx >= e.shnum or e.shentsize < (if (is64) 64 else 40) or e.shoff > data.len or e.shnum > (data.len - e.shoff) / e.shentsize) return error.bad_elf;
+    if (e.phnum != 0 and (e.phentsize < (if (is64) 56 else 32) or e.phoff > data.len or e.phnum > (data.len - e.phoff) / e.phentsize)) return error.bad_elf;
     const f = e.header_fields(e.shoff + shstrndx * e.shentsize) catch |err| return err;
     if (f.offset > data.len or f.size > data.len - f.offset) return error.bad_elf;
     e.shstr = f.offset;
@@ -160,5 +292,81 @@ test "DWARF：大端 ELF 的节名、目标架构和文件范围" {
     #expect(image.machine == 22 and sections.order == .big and sections.info == "hello") catch |err| return err;
     #expect_error(error.bad_elf, parse(data[0..267])) catch |err| return err;
     data[5] = 0;
+    #expect_error(error.bad_elf, parse(&data)) catch |err| return err;
+}
+
+test "ELF：独立调试文件的构建标识、路径和校验字段" {
+    var data = #zero([84]u8);
+    var img = Elf{ .data = &data, .is64 = true, .order = .little, .machine = 62,
+        .shoff = 0, .shnum = 1, .shentsize = 64, .names = "\x00.note.gnu.build-id\x00",
+        .phoff = 0, .phnum = 0, .phentsize = 0, .is_pie = true };
+    mem.write(u32, data[0..].ptr, 1, .little);
+    mem.write(u64, data[24..].ptr, 64, .little);
+    mem.write(u64, data[32..].ptr, 20, .little);
+    mem.write(u32, data[64..].ptr, 4, .little);
+    mem.write(u32, data[68..].ptr, 4, .little);
+    mem.write(u32, data[72..].ptr, 3, .little);
+    mem.copy(data[76..], "GNU\x00\x01\xab\x0c\xff");
+    var buf: [64]u8 = undefined;
+    const path = debug_path(&buf, img.build_id()) orelse "";
+    #expect(path == "/usr/lib/debug/.build-id/01/ab0cff.debug") catch |err| return err;
+    #expect(debug_path(buf[0 .. path.len - 1], img.build_id()) == null) catch |err| return err;
+    data[68] = 5;
+    #expect(img.build_id().len == 0) catch |err| return err;
+    img.names = "\x00.gnu_debuglink\x00";
+    mem.write(u64, data[32..].ptr, 12, .little);
+    mem.copy(data[64..], "a.debug\x00\x78\x56\x34\x12");
+    const link = img.debug_link() orelse unreachable;
+    #expect(link.name == "a.debug" and link.crc == 0x12345678) catch |err| return err;
+    mem.copy(data[64..], "../file");
+    #expect(img.debug_link() == null) catch |err| return err;
+    data[32] = 11;
+    #expect(img.debug_link() == null) catch |err| return err;
+}
+
+test "ELF：大端符号表按节关联字符串，拒绝越界、未定义和非代码符号" {
+    // ELF64，四个节头从 64 开始，依次为空、代码、字符串、符号表。
+    var data = #zero([384]u8);
+    mem.copy(&data, "\x7fELF\x02\x02\x01");
+    mem.write(u16, data[16..].ptr, 3, .big);
+    mem.write(u64, data[40..].ptr, 64, .big);
+    mem.write(u16, data[58..].ptr, 64, .big);
+    mem.write(u16, data[60..].ptr, 4, .big);
+    mem.write(u16, data[62..].ptr, 2, .big);
+    mem.write(u32, data[132..].ptr, 1, .big);
+    mem.write(u64, data[136..].ptr, 6, .big);
+    mem.write(u64, data[144..].ptr, 0x1000, .big);
+    mem.write(u64, data[160..].ptr, 16, .big);
+    mem.write(u32, data[196..].ptr, 3, .big);
+    mem.write(u64, data[216..].ptr, 320, .big);
+    mem.write(u64, data[224..].ptr, 6, .big);
+    mem.copy(data[320..], "\x00mark\x00");
+    mem.write(u32, data[260..].ptr, 2, .big);
+    mem.write(u64, data[280..].ptr, 336, .big);
+    mem.write(u64, data[288..].ptr, 48, .big);
+    mem.write(u32, data[296..].ptr, 2, .big);
+    mem.write(u64, data[312..].ptr, 24, .big);
+    mem.write(u32, data[360..].ptr, 1, .big);
+    data[364] = 2;
+    mem.write(u16, data[366..].ptr, 1, .big);
+    mem.write(u64, data[368..].ptr, 0x1004, .big);
+    mem.write(u64, data[376..].ptr, 8, .big);
+    const image = parse(&data) catch |err| return err;
+    #expect(image.function_at(0x1003) == null and image.function_at(0x100c) == null) catch |err| return err;
+    #expect((image.function_at(0x1004) orelse "") == "mark") catch |err| return err;
+    mem.write(u32, data[260..].ptr, 11, .big);
+    #expect((image.function_at(0x100b) orelse "") == "mark") catch |err| return err;
+    // 每次只破坏一个字节，恢复之后再验证下一个条件。
+    for i in ([_]usize{ 143, 287, 295, 299, 319, 325, 363, 364, 367, 383 }) {
+        const saved = data[i];
+        data[i] = if (i == 325) 1 else 0;
+        #expect(image.function_at(0x1005) == null) catch |err| return err;
+        data[i] = saved;
+    }
+    mem.write(u64, data[376..].ptr, ~(0 as u64), .big);
+    #expect(image.function_at(0x1004) == null) catch |err| return err;
+    mem.write(u16, data[54..].ptr, 56, .big);
+    mem.write(u16, data[56..].ptr, 1, .big);
+    mem.write(u64, data[32..].ptr, 380, .big);
     #expect_error(error.bad_elf, parse(&data)) catch |err| return err;
 }

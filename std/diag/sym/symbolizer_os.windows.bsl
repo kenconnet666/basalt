@@ -10,6 +10,13 @@ extern fn ReadFile(h: isize, buf: [*]u8, n: u32, got: *u32, ov: ?*anyopaque) i32
 extern fn CloseHandle(h: isize) i32;
 extern fn GetFileSizeEx(h: isize, size: *i64) i32;
 
+// Windows 不使用 ELF 加载表。
+pub fn os_shared_image(pc: u64, buffer: []u8) ?Mapping {
+    _ = pc;
+    _ = buffer;
+    return null;
+}
+
 // 主程序映像在内存里的基址
 pub fn os_main_base() ?u64 {
     const h = GetModuleHandleW(null) orelse return null;

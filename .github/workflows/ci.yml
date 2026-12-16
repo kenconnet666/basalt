@@ -185,7 +185,7 @@ jobs:
               if [ "$package" = core ]; then
                 filters=(LEB128 '软浮点：格式' '软件的整数运算')
               else
-                filters=(DWARF)
+                filters=(DWARF ELF)
               fi
               for filter in "${filters[@]}"; do
                 "${emulator[@]}" "$probe" "$filter" | tee "$probe.log"

@@ -276,8 +276,8 @@ pub const Dwarf = struct {
             }
             if (cur.bad) { rollback(); return error.bad_dwarf; };
             const body = cur.at;
+            if (len < 4 or len > s.info.len - body) { rollback(); return error.bad_dwarf; };
             const end = body + len as usize;
-            if (end > s.info.len or len < 4) { rollback(); return error.bad_dwarf; };
             const version = cur.u16_();
             var asz: u8 = 0;
             var abbrev_off: u64 = 0;
@@ -291,7 +291,7 @@ pub const Dwarf = struct {
                 abbrev_off = cur.offset(osz);
                 asz = cur.u8_();
             }
-            if (cur.bad or version < 2 or version > 5) { rollback(); return error.bad_dwarf; };
+            if (cur.bad or cur.at > end or version < 2 or version > 5 or abbrev_off > s.abbrev.len) { rollback(); return error.bad_dwarf; };
             var u = Unit{ .off, .end, .version, .addr_size = asz, .offset_size = osz, .die_start = cur.at, .abbrevs = parse_abbrevs(a, s.abbrev, abbrev_off as usize) catch |err| { rollback(); return err; } };
             read_root(&u, s);
             units.push(a, u) catch { free_abbrevs(a, u.abbrevs); rollback(); return error.out_of_memory; };
@@ -1410,6 +1410,12 @@ fn read_root(u: *Unit, s: Sections) void {
             }
         }
     }
+}
+
+test "DWARF：拒绝溢出的单元长度和跨单元的头" {
+    const a = mem.c_allocator();
+    #expect_error(error.bad_dwarf, Dwarf.open(a, .{ .info = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" })) catch |err| return err;
+    #expect_error(error.bad_dwarf, Dwarf.open(a, .{ .info = "\x04\x00\x00\x00\x05\x00\x01\x08\x00\x00\x00\x00" })) catch |err| return err;
 }
 
 test "DWARF：大端的三字节索引、位置列表和不受字节序影响的变长整数" {

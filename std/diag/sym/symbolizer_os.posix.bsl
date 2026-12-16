@@ -4,18 +4,24 @@ import std.core.mem;
 import std.sys.posix;
 import std.core.collections.{List};
 
-const DlInfo = struct { addr: usize, name: [*]const u8 };
+// dl_iterate_phdr 的记录由加载器持有。回调只核对可执行段、复制路径和版本号，不在加载器锁内读文件。
+const Phdr64 = struct { kind: u32, flags: u32, offset: u64, vaddr: u64, paddr: u64, filesz: u64, memsz: u64, alignment: u64 };
+const Phdr32 = struct { kind: u32, offset: u32, vaddr: u32, paddr: u32, filesz: u32, memsz: u32, flags: u32, alignment: u32 };
+const Phdr = if (#size_of(usize) == 8) Phdr64 else Phdr32;
+const DlInfo = struct { addr: usize, name: ?[*]const u8, phdr: ?[*]const Phdr, count: u16, adds: u64, subs: u64 };
+const ImageSearch = struct { pc: u64, buffer: []u8, result: ?Mapping = null };
 
-extern fn dl_iterate_phdr(cb: *fn (*DlInfo, usize, *usize) i32, data: *usize) i32;
+extern fn dl_iterate_phdr(cb: *fn (*DlInfo, usize, *anyopaque) i32, data: *anyopaque) i32;
 extern fn read(fd: i32, buf: [*]u8, n: usize) isize;
 extern fn close(fd: i32) i32;
 extern fn _NSGetExecutablePath(buf: [*]u8, size: *u32) i32;
 extern fn _dyld_get_image_vmaddr_slide(index: u32) isize;
 extern fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize;
 
-fn first(info: *DlInfo, size: usize, data: *usize) i32 {
+fn first(info: *DlInfo, size: usize, data: *anyopaque) i32 {
     _ = size;
-    data.* = info.addr;
+    const bias = data as *usize;
+    bias.* = info.addr;
     return 1; // 第一项就是主程序
 }
 
@@ -25,6 +31,37 @@ pub fn os_main_base() ?u64 {
     var bias: usize = 0;
     if (dl_iterate_phdr(first, &bias) == 0) return null;
     return bias as u64;
+}
+
+fn locate(info: *DlInfo, size: usize, raw: *anyopaque) i32 {
+    const search = raw as *ImageSearch;
+    if (size < #offset_of(DlInfo, "count") + 2 or search.pc < info.addr) return 0;
+    const name = info.name orelse return 0;
+    if (name[0] == 0) return 0;
+    const headers = info.phdr orelse return 0;
+    const relative = search.pc - info.addr;
+    for *ph in headers[0..info.count] {
+        if (ph.kind != 1 or ph.flags & 1 == 0) continue; // PT_LOAD 且 PF_X
+        if (relative < ph.vaddr or relative - ph.vaddr >= ph.memsz) continue;
+        var n: usize = 0;
+        while (n < search.buffer.len and name[n] != 0) : (n += 1) search.buffer[n] = name[n];
+        if (n == search.buffer.len) return 1;
+        var mapped = Mapping{ .path = search.buffer[0..n], .bias = info.addr };
+        if (size >= #offset_of(DlInfo, "subs") + 8) {
+            mapped.adds = info.adds;
+            mapped.subs = info.subs;
+        }
+        search.result = mapped;
+        return 1;
+    }
+    return 0;
+}
+
+pub fn os_shared_image(pc: u64, buffer: []u8) ?Mapping {
+    if (posix.darwin) return null;
+    var search = ImageSearch{ .pc, .buffer };
+    _ = dl_iterate_phdr(locate, &search);
+    return search.result;
 }
 
 // 整个文件读进来：能问出大小（普通文件）就一次分配好、直接读进去；问不出的（/proc 下的）按块追加。
@@ -78,13 +115,8 @@ fn read_z(a: mem.Allocator, z: [*:0]const u8) ?[]u8 {
 }
 
 pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
-    const path = mem.alloc(a, u8, 4096) catch return null;
-    const n = readlink("/proc/self/exe", path.ptr, 4095);
-    if (n <= 0) { mem.free(a, path); return null; };
-    path[n as usize] = 0;
-    const outcome: ?[]u8 = read_z(a, path.ptr as [*:0]const u8);
-    mem.free(a, path);
-    return outcome;
+    // 直接打开正在运行的映像。文件被原子替换或删除后，原路径可能已指向别的程序。
+    return read_z(a, "/proc/self/exe");
 }
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
@@ -107,7 +139,9 @@ pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
         }
         var n: usize = 0;
         while (n < buf.len and buf[n] != 0) n += 1;
-        return buf[0..n];
+        const result = mem.dupe(a, u8, buf[0..n]) catch null;
+        mem.free(a, buf);
+        return result;
     }
     const path = mem.alloc(a, u8, 4096) catch return null;
     const n = readlink("/proc/self/exe", path.ptr, 4095);
@@ -115,5 +149,7 @@ pub fn os_exe_path(a: mem.Allocator) ?[]u8 {
         mem.free(a, path);
         return null;
     }
-    return path[0 .. n as usize];
+    const copy = mem.dupe(a, u8, path[0 .. n as usize]) catch null;
+    mem.free(a, path);
+    return copy;
 }

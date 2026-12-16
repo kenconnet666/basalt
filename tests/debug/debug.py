@@ -14,6 +14,7 @@ import tempfile
 import platform
 import re
 import subprocess
+import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -538,6 +539,55 @@ def inline_debug(basalt, clang, tool):
     dap(basalt, exe, inlined='c')
 
 
+def elf_runtime(basalt, clang):
+    """直接核对自研入口，平台后备即使可用也不能代替这些检查。"""
+    exe = build(basalt, 'tests/debug/elf_lookup.bsl')
+    strip = os.path.join(os.path.dirname(clang), 'llvm-strip')
+    objcopy = os.path.join(os.path.dirname(clang), 'llvm-objcopy')
+    with tempfile.TemporaryDirectory(prefix='elf-', dir=OUT) as temp:
+        def command(*args):
+            subprocess.run(args, cwd=temp, check=True, timeout=60)
+
+        def separate(image, folder):
+            name = os.path.basename(image) + '.debug'
+            command(objcopy, '--only-keep-debug', image, name)
+            command(strip, '--strip-debug', image)
+            command(objcopy, '--add-gnu-debuglink=' + name, image)
+            if folder:
+                os.replace(os.path.join(temp, name), os.path.join(temp, '.debug', name))
+
+        for name in ('first', 'second'):
+            src = name + '.c'
+            with open(os.path.join(temp, src), 'w', encoding='utf-8') as f:
+                f.write(f'unsigned long long {name}_probe(void) {{ return 47; }}\n')
+            command(clang, '-fPIC', '-shared', '-g', '-gdwarf-5', src, '-o', name + '.so')
+        command(strip, '--strip-all', 'second.so')
+        stripped = os.path.join(temp, 'stripped')
+        command(strip, '--strip-debug', '-o', stripped, exe)
+        compressed = os.path.join(temp, 'compressed')
+        command(objcopy, '--compress-debug-sections=zlib', exe, compressed)
+        split = os.path.join(temp, 'split')
+        os.mkdir(os.path.join(temp, '.debug'))
+        shutil.copy2(exe, split)
+        separate(split, True)
+        for case, binary, args in (('full', exe, []), ('names', stripped, ['stripped']),
+                                   ('compressed', compressed, ['compressed']),
+                                   ('split', split, []), ('bad-crc', split, ['bad-crc'])):
+            for name, dest in (('first', 'probe.so'), ('second', 'replacement.so')):
+                shutil.copyfile(os.path.join(temp, name + '.so'), os.path.join(temp, dest))
+            if binary == split:
+                separate('probe.so', False)
+            if case == 'bad-crc':
+                # DWARF 仍可解析，但与映像记录的校验值不一致。
+                for name in ('.debug/split.debug', 'probe.so.debug'):
+                    with open(os.path.join(temp, name), 'ab') as f:
+                        f.write(b'changed')
+            result = subprocess.run([binary, *args], cwd=temp, text=True, capture_output=True, timeout=30)
+            if result.returncode or result.stdout.strip() != 'ELF symbols ok':
+                raise RuntimeError(f"ELF lookup {case}: {result.returncode}\n{result.stdout}{result.stderr}")
+    print('ok   ELF 主程序与动态库重载、符号表、独立 DWARF 和校验失败回退')
+
+
 def native(basalt, hello, clang, probe):
     def session(args, script, expected=0):
         r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
@@ -942,6 +992,8 @@ def main():
             object_files(basalt, env['clang'], tool)
             inline_debug(basalt, env['clang'], tool)
         probe = build(basalt, 'tests/debug/arguments.bsl')
+        if sys.platform == 'linux' and x64 and env['target'].endswith('-gnu'):
+            elf_runtime(basalt, env['clang'])
         native(basalt, hello, env['clang'], probe)
         dap(basalt, hello)
         dap(basalt, probe, interrupt=True)
