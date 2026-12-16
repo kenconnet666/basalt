@@ -637,9 +637,13 @@ pub const Pdb = struct {
             0x1002 => { // LF_POINTER：目标类型、属性（大小在 13～18 位）
                 const attrs = u32_at(d, 4) catch |err| return err;
                 const sz = (attrs >> 13) & 0x3f;
-                const target = self.type_info(out, u32_at(d, 0) catch |err| return err) catch |err| return err;
-                const nm = std_concat(out, "*", target.name) orelse return error.out_of_memory;
-                return .{ .name = nm, .size = if (sz == 0) 8 else sz, .kind = .pointer, .target = u32_at(d, 0) catch |err| return err };
+                // CodeView 的 PointerMode 占 5～7 位。只折叠左值和右值引用，保留普通指针和成员指针。
+                const mode = (attrs >> 5) & 7;
+                const is_reference = mode == 1 or mode == 4;
+                const index = u32_at(d, 0) catch |err| return err;
+                const target = self.type_info(out, index) catch |err| return err;
+                const nm = std_concat(out, if (is_reference) "&" else "*", target.name) orelse return error.out_of_memory;
+                return .{ .name = nm, .size = if (sz == 0) 8 else sz, .kind = .pointer, .target = index, .is_reference };
             },
             0x1504, 0x1505, 0x1506 => { // LF_CLASS / LF_STRUCTURE / LF_UNION
                 const start: usize = if (kind == 0x1506) 8 else 16; // 联合没有派生类和虚表

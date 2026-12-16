@@ -621,12 +621,18 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     var vals: List(LocalValue) = .{};
     var regs: ?unwind.Regs = null;
     for (found.items) |l| {
-        const ti = db.type_info(out, l.type_index) catch return error.no_symbols;
+        const info = db.type_info(out, l.type_index) catch return error.no_symbols;
+        // 闭包捕获的外部变量在 CodeView 中是引用。后续显示、字段展开和表达式都使用实际地址。
+        const ref = info.is_reference and info.size == 8;
+        const index = if (ref) info.target else l.type_index;
+        const ti = if (ref) db.type_info(out, index) catch return error.no_symbols else info;
         if (l.reg) |code| {
             if (!current) continue; // 外层帧里易失寄存器的旧值不可恢复
             const ri = cv_register(code) orelse continue;
             if (regs == null) regs = os_regs(d) catch |err| return err;
-            const value = register_value(d, s, out, l.name, l.is_param, ti, l.type_index, regs.?.r[ri]) orelse continue;
+            const bits = regs.?.r[ri];
+            if (ref and bits == 0) continue;
+            const value = if (ref) read_value(d, s, out, l.name, l.is_param, bits, ti, index) else register_value(d, s, out, l.name, l.is_param, ti, index, bits) orelse continue;
             vals.push(out, value) catch return error.out_of_memory;
             continue;
         }
@@ -651,8 +657,9 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 else => continue,
             };
         }
-        const addr = local_address(d, base, l.offset, l.indirect) orelse continue;
-        vals.push(out, read_value(d, s, out, l.name, l.is_param, addr, ti, l.type_index)) catch return error.out_of_memory;
+        const slot = local_address(d, base, l.offset, l.indirect) orelse continue;
+        const addr = if (ref) local_address(d, slot, 0, 0) orelse continue else slot;
+        vals.push(out, read_value(d, s, out, l.name, l.is_param, addr, ti, index)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;
 }
