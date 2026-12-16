@@ -235,7 +235,7 @@ def check_error_trace(compiler, root, release):
         require(f"bir fn error_trace.{name} ->" in log, name)
     require(run(exe) == "trace ok\n", "error trace")
 
-    def check_chain(chain, frames):
+    def check_chain(chain, frames, error_name="unavailable", origin=()):
         for bir in (False, True):
             route = "bir" if bir else "direct"
             dest = root / (f"{chain.stem}-{mode}-{route}" + (".exe" if os.name == "nt" else ""))
@@ -246,16 +246,22 @@ def check_error_trace(compiler, root, release):
                     require(f"bir fn {chain.stem}.{name} ->" in log, name)
             output = run(dest, code=1)
             lines = output.splitlines()
-            expected = [] if release else frames
-            require(len(lines) == 1 + len(expected) and lines[0] == "error.unavailable", output)
-            for line, (number, name) in zip(lines[1:], expected):
-                require(line.endswith(f"{chain.name}:{number}  {name}"), output)
+            expected = [] if release else [*origin, *(f"{chain.name}:{number}  {name}" for number, name in frames)]
+            require(len(lines) == 1 + len(expected) and lines[0] == f"error.{error_name}", output)
+            for line, suffix in zip(lines[1:], expected):
+                require(line.endswith(suffix), output)
 
     check_chain(source.with_name("error_chain.bsl"),
                 [(10, "allocate"), (14, "load"), (18, "dispatch"), (23, "main")])
     check_chain(SOURCE.with_name("error_callback.bsl"),
                 [(6, "allocate"), (21, "serve.l1"), (10, "run"), (21, "serve"), (26, "main")])
-    print(f"BIR {mode}: marked errors, callbacks, recovery and forwarding agree")
+    mem = SOURCE.parents[2] / "std/core/mem/index.bsl"
+    allocation = "a.alloc(#size_of(T), #align_of(T)) orelse return error.out_of_memory"
+    line = next(i for i, text in enumerate(mem.read_text(encoding="utf-8").splitlines(), 1) if allocation in text)
+    check_chain(SOURCE.with_name("error_allocation.bsl"),
+                [(7, "setup"), (13, "serve"), (19, "main")], "out_of_memory",
+                (f"index.bsl:{line}  create(Arena)",))
+    print(f"BIR {mode}: marked errors, callbacks, allocation failure and forwarding agree")
 
 
 def check_expansion(compiler, root, release):

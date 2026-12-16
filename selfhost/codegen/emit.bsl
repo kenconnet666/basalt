@@ -1635,24 +1635,6 @@ pub const Emitter = struct {
         }
     }
 
-    // 分配器的 alloc(self, n, align) / free(self, p, n, align)：优化器认得出分配和释放（同 C++ 版，LLVM 的 allockind / allocsize）
-    fn alloc_attrs(self: *Emitter, func: *llvm.Value, kind: hir.AllocKind, first: []const u32) void {
-        const alloc_kind_alloc: u64 = 1; // llvm::AllocFnKind
-        const alloc_kind_free: u64 = 4;
-        const alloc_kind_uninitialized: u64 = 8;
-        const alloc_kind_aligned: u64 = 32;
-        if (kind == .alloc) {
-            self.api.add_attribute_at_index(func, attribute_function_index, self.int_attr("allockind", alloc_kind_alloc | alloc_kind_uninitialized | alloc_kind_aligned));
-            // allocsize(n)：高 32 位是大小的参数，低 32 位是个数的参数（没有是 0xFFFFFFFF）
-            self.api.add_attribute_at_index(func, attribute_function_index, self.int_attr("allocsize", (first[1] as u64) << 32 | 0xFFFF_FFFF));
-            self.api.add_attribute_at_index(func, first[2] + 1, self.enum_attr("allocalign"));
-        } else {
-            self.api.add_attribute_at_index(func, attribute_function_index, self.int_attr("allockind", alloc_kind_free));
-            self.api.add_attribute_at_index(func, first[1] + 1, self.enum_attr("allocptr"));
-        }
-        self.str_attr(func, "alloc-family", "bs.Allocator");
-    }
-
     pub fn call_rt(self: *Emitter, f: RtFn, args: []const ?*llvm.Value) *llvm.Value {
         return self.api.build_call2(self.b, f.ty, f.func, #const_cast(args.ptr), args.len as u32, "");
     }
@@ -1829,7 +1811,12 @@ pub const Emitter = struct {
         if (self.w.prog.units.items[f.unit].runtime) self.str_attr(func, "no-builtins", ""); // 运行时的模块：循环不换成调库函数（load.Unit.runtime）
         if (f.section.len != 0) self.api.set_section(func, self.z(f.section));
         if (f.target_features.len != 0) self.str_attr(func, "target-features", f.target_features); // @target("avx512f")：已经是 +avx512f 的样子
-        if (f.alloc_kind != .none) self.alloc_attrs(func, f.alloc_kind, first.items);
+        if (f.allocator_alloc) {
+            // allockind 允许 LLVM 把有限容量的分配替换成始终成功的虚拟分配。
+            // 只描述非空结果的大小和对齐。allocsize 的低 32 位全 1 表示没有个数参数。
+            self.api.add_attribute_at_index(func, attribute_function_index, self.int_attr("allocsize", (first.items[1] as u64) << 32 | 0xFFFF_FFFF));
+            self.api.add_attribute_at_index(func, first.items[2] + 1, self.enum_attr("allocalign"));
+        }
         self.param_attrs(func, false, f, sret, first.items);
         self.fns.put(self.a, f, .{ .func, .ty = fty, .sret, .first = first.to_owned_slice(self.names.allocator()).! }).!;
         return self.fns.get_ptr(f).?;

@@ -4,7 +4,7 @@
 import std.core.mem;
 import std.io;
 
-// 通过原始 ABI 测拒绝路径。LLVM 可以消去 Allocator 接口上未使用的一对分配和释放。
+// 原始 ABI 和 Allocator 接口都要拒绝过大的请求。
 extern fn bs_sys_alloc(size: usize, align: usize) ?[*]u8;
 extern fn bs_sys_free(p: ?[*]u8, size: usize, align: usize) void;
 
@@ -21,9 +21,7 @@ fn check(a: mem.Allocator, size: usize, align: usize) anyerror!void {
 
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
-    // 同时验证接口调用。若拿到指针就输出地址，不能让优化器把返回值当成只和 null 比较。
     if (a.alloc(~(0 as usize), 64)) |ptr| {
-        io.println($"unexpected allocation at {#int_from_ptr(ptr)}");
         a.free(ptr, ~(0 as usize), 64);
         return error.wrapped_allocation;
     }
