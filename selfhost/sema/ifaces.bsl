@@ -24,6 +24,15 @@ pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     return exit_value;
 }
 
+// 运行时接口仅允许 self 使用 Self。签名在检查期驻留，生成器和 BIR 验证器都只读。
+pub fn iface_slot_sig(w: *World, it: *types.InterfaceInfo, index: usize) *Type {
+    const method = it.methods.items[index];
+    if (method.slot_sig) |sig| return sig;
+    const sig = iface_sig(w, it, method, w.types.u8_t());
+    it.methods.items[index].slot_sig = sig;
+    return sig;
+}
+
 // 两个签名对不对得上：接口写 *Self 时，收 *const T 的方法也算
 fn same_sig(have: *Type, want: *Type) bool {
     const h = have.data.function;
@@ -213,6 +222,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
             slots.push(b.al(), null).!;
             continue;
         }
+        _ = iface_slot_sig(b.x.c.w, it, i);
         const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) orelse iface_default(b, it, i, t);
         if (it.name == "std.core.mem.Allocator") { // 分配器的 alloc / free（同 C++ 版）
             if (m.name == "alloc") f.alloc_kind = .alloc;
@@ -257,7 +267,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         const self = coerce(b, addr_of(b, place, n.span), isig.data.function.params[0]);
         return with_pre(b, pre, paste_call(b, n, inst, self, c, &.{}), n.span);
     }
-    const sig = iface_sig(b.x.c.w, it, m, b.tt().u8_t());
+    const sig = iface_slot_sig(b.x.c.w, it, i);
     const ps = sig.data.function.params;
     if (args.len + 1 != ps.len) {
         rep(b, "S010", n.span, $"'{it.display}.{f.name}' takes {ps.len - 1} arguments, got {args.len}");
@@ -445,7 +455,7 @@ pub fn open_chain(b: *Body, w0: *hir.Expr, w_span: ast.Span, at: ast.Span) ?Writ
         const it = it_t.data.interface_;
         if (it.method_index("write")) |i| {
             slot = i as u32;
-            sig = iface_sig(b.x.c.w, it, it.methods.items[i], b.tt().u8_t());
+            sig = iface_slot_sig(b.x.c.w, it, i);
         }
     } else if (wt) |t| {
         if (method_of(b.x.c.w, t, "write")) |m| {

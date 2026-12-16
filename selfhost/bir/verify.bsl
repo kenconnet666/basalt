@@ -15,6 +15,27 @@ const Node = struct {
     parent: ?Id = null,
 };
 
+// 对象方法和闭包的首参都是隐藏的单指针。其余参数和结果必须逐一匹配。
+fn has_context(sig: *Type) bool {
+    if (sig.data != .function or sig.data.function.params.len == 0) return false;
+    const first = sig.data.function.params[0];
+    return first.data == .pointer and !first.data.pointer.many;
+}
+
+fn matches_bound(bound: *Type, args: []const *Type, ret: *Type) bool {
+    if (!has_context(bound)) return false;
+    const ft = bound.data.function;
+    if (ft.ret != ret or ft.params.len != args.len + 1) return false;
+    for (ft.params[1..], args) |p, a| if (p != a) return false;
+    return true;
+}
+
+fn matches_closure(t: *Type, sig: *Type) bool {
+    if (t.data != .closure or t.data.closure.data != .function) return false;
+    const ft = t.data.closure.data.function;
+    return matches_bound(sig, ft.params, ft.ret);
+}
+
 const Check = struct {
     f: *const Function,
     sites: []?Site,
@@ -395,6 +416,34 @@ const Check = struct {
                     if (u.op != .bnot) return error.type;
                 } else if (!ir.integer(ty) or (u.op == .neg and !ty.data.int.is_signed)) return error.type;
             },
+            .iface => |it| {
+                if (v.ty.data != .interface_ or it.table.len == 0) return error.interface_value;
+                const context = self.use(it.context, at) catch |cause| return cause;
+                if (context.data != .pointer or context.data.pointer.many or context.data.pointer.elem.data == .interface_) return error.context;
+                const methods = v.ty.data.interface_.methods.items;
+                if (it.slots.len != methods.len) return error.slot;
+                for (it.slots, methods) |slot, method| {
+                    // 只在调用处展开的方法没有函数指针，也不允许从表中调用。
+                    const sig = method.slot_sig orelse {
+                        if (slot != null) return error.slot;
+                        continue;
+                    };
+                    const impl = slot orelse return error.slot;
+                    const actual = impl.ty orelse return error.signature;
+                    if (impl.variadic or !has_context(sig) or !matches_bound(actual, sig.data.function.params[1..], sig.data.function.ret)) return error.signature;
+                    const declared = sig.data.function.params[0].data.pointer;
+                    const receiver = actual.data.function.params[0].data.pointer;
+                    if (receiver.elem != context.data.pointer.elem or (declared.is_const and !receiver.is_const) or
+                        (context.data.pointer.is_const and !declared.is_const)) return error.context;
+                }
+            },
+            .closure => |c| {
+                const sig = c.func.ty orelse return error.signature;
+                if (c.func.variadic or !matches_closure(v.ty, sig)) return error.signature;
+                if (c.context) |ctx| {
+                    if ((self.use(ctx, at) catch |cause| return cause) != sig.data.function.params[0]) return error.context;
+                } else if (!c.func.nullable_context or c.func.captured.len != 0) return error.context;
+            },
             .fn_ref => |f| {
                 const sig = ir.callback(v.ty) orelse return error.callback;
                 if (f.variadic or f.ty == null or f.ty.? != sig) return error.callback;
@@ -407,12 +456,25 @@ const Check = struct {
                         const sig = ir.callback(self.use(ptr, at) catch |cause| return cause) orelse return error.callback;
                         if (sig != c.sig) return error.signature;
                     },
+                    .method => |m| {
+                        const t = self.use(m.receiver, at) catch |cause| return cause;
+                        if (t.data != .interface_) return error.interface_value;
+                        const methods = t.data.interface_.methods.items;
+                        if (m.slot >= methods.len) return error.slot;
+                        const sig = methods[m.slot].slot_sig orelse return error.slot;
+                        if (sig != c.sig or !has_context(sig)) return error.signature;
+                    },
+                    .closure => |id0| {
+                        const t = self.use(id0, at) catch |cause| return cause;
+                        if (!matches_closure(t, c.sig)) return error.signature;
+                    },
                 }
                 const ft = c.sig.data.function;
                 if (v.ty != ft.ret) return error.return_type;
-                if (c.args.len != ft.params.len) return error.arity;
-                for (c.args, 0..) |arg, i| {
-                    if ((self.use(arg, at) catch |cause| return cause) != ft.params[i]) return error.argument_type;
+                const params = if (c.target == .method or c.target == .closure) ft.params[1..] else ft.params;
+                if (c.args.len != params.len) return error.arity;
+                for (c.args, params) |arg, param| {
+                    if ((self.use(arg, at) catch |cause| return cause) != param) return error.argument_type;
                 }
             },
             .bind => |b| {
@@ -815,6 +877,65 @@ test "BIR：检查加法必须保留可选结果及符号，拒绝越界常量�
     tt.deinit();
     arena.deinit();
     if (failed_with) |failure_value| return failure_value;
+}
+
+import ..syntax.ast;
+
+test "BIR：接口表、方法接收者和闭包上下文必须与签名匹配" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_dynamic(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_dynamic(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const t = tt.int_t(32, false, false);
+    const ctx = tt.pointer(t, false, false, false);
+    const erased = tt.pointer(tt.u8_t(), false, false, false);
+    const sig = tt.function(&.{ erased, t }, t);
+    const cb = tt.closure(tt.function(&.{t}, t));
+    const iface = tt.new_interface();
+    var decl = ast.FnDecl{ .name = "add", .name_span = .{} };
+    var impl = hir.Function{ .decl = &decl, .display = "Adder.add", .symbol = "Adder.add", .unit = 0, .ty = tt.function(&.{ ctx, t }, t) };
+    iface.data.interface_.methods.push(a, .{ .name = "add", .decl = &decl, .slot_sig = sig }).!;
+    var f = Function{ .a, .name = "dynamic", .args = &.{ ctx, t }, .ret = t };
+    const entry = f.block();
+    const ptr = f.put(entry, ctx, .{}, .param);
+    const arg = f.put(entry, t, .{}, .param);
+    const recv = f.put(entry, iface, .{}, .{ .iface = .{ .context = ptr, .table = "I.for(Adder)", .slots = &.{&impl} } });
+    const first = f.put(entry, t, .{}, .{ .call = .{ .target = .{ .method = .{ .receiver = recv, .slot = 0 } }, .sig, .args = &.{arg} } });
+    const bound = f.put(entry, cb, .{}, .{ .closure = .{ .func = &impl, .context = ptr } });
+    const last = f.put(entry, t, .{}, .{ .call = .{ .target = .{ .closure = bound }, .sig, .args = &.{first} } });
+    f.finish(entry, .{}, .{ .ret = last });
+    _ = verify(&f) catch |err| return err;
+    const slots = &f.values.items[recv].op.iface;
+    slots.slots = &.{null};
+    #expect_error(error.slot, verify(&f)) catch |err| return err;
+    slots.slots = &.{&impl};
+    slots.context = arg;
+    #expect_error(error.context, verify(&f)) catch |err| return err;
+    slots.context = ptr;
+    const method = &f.values.items[first].op.call;
+    method.target.method.slot = 1;
+    #expect_error(error.slot, verify(&f)) catch |err| return err;
+    method.target.method.slot = 0;
+    method.target.method.receiver = ptr;
+    #expect_error(error.interface_value, verify(&f)) catch |err| return err;
+    method.target.method.receiver = recv;
+    method.sig = tt.function(&.{erased}, t);
+    #expect_error(error.signature, verify(&f)) catch |err| return err;
+    method.sig = sig;
+    f.values.items[bound].op.closure.context = null;
+    #expect_error(error.context, verify(&f)) catch |err| return err;
+    f.values.items[bound].op.closure.context = last;
+    #expect_error(error.before_definition, verify(&f)) catch |err| return err;
+    f.values.items[bound].op.closure.context = arg;
+    #expect_error(error.context, verify(&f)) catch |err| return err;
+    f.values.items[bound].op.closure.context = ptr;
+    f.values.items[last].op.call.sig = tt.function(&.{ erased, ctx }, t);
+    #expect_error(error.signature, verify(&f)) catch |err| return err;
 }
 
 test "BIR：回调的函数指针和实参都要受定义支配，签名、个数、符号和返回值必须相符" {

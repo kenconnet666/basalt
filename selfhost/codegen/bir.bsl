@@ -89,17 +89,22 @@ const Output = struct {
         return .{ .values = args };
     }
 
-    fn native_call(self: *Output, c: ir.Call, ty: *llvm.Type, callee: *llvm.Value, sret: bool) Val {
+    fn native_call(self: *Output, c: ir.Call, ty: *llvm.Type, callee: *llvm.Value, sret: bool, context: ?*llvm.Value) Val {
         const e = self.e;
         const ft = c.sig.data.function;
-        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len * 2 + 1).!;
+        const args = mem.alloc(self.f.a, ?*llvm.Value, c.args.len * 2 + 2).!;
         var n: usize = 0;
         const dst: ?*llvm.Value = if (sret) e.new_slot(ft.ret, "ret") else null;
         if (sret) {
             args[0] = dst;
             n += 1;
         }
-        for (c.args, ft.params) |id, t| {
+        if (context) |ptr| {
+            args[n] = ptr;
+            n += 1;
+        }
+        const explicit = if (context != null) ft.params[1..] else ft.params;
+        for (c.args, explicit) |id, t| {
             const arg = self.values[id];
             if (e.cat(t) == .aggregate) {
                 // Basalt 参数有 noalias 约定，即使传入两次同一个值也要各有副本。
@@ -123,16 +128,29 @@ const Output = struct {
             .direct => |f| {
                 const info = e.declare(f).*;
                 if (info.c) |l| return cabi.c_call(e, l, ft, info.func, self.c_args(c), null);
-                const result = self.native_call(c, info.ty, info.func, info.sret);
-                e.param_attrs(e.last_call.?, true, ft, false, info.first);
+                const result = self.native_call(c, info.ty, info.func, info.sret, null);
+                e.param_attrs(e.last_call.?, true, f, info.sret, info.first);
                 return result;
+            },
+            .method => |m| {
+                const receiver = self.values[m.receiver];
+                const ptr = exprs.iface_method(e, receiver.b.?, m.slot);
+                var sret = false;
+                const ty = e.lower_fn(ft, &sret, null);
+                return self.native_call(c, ty, ptr, sret, receiver.a.?);
+            },
+            .closure => |id| {
+                const callback = self.values[id];
+                var sret = false;
+                const ty = e.lower_fn(ft, &sret, null);
+                return self.native_call(c, ty, callback.a.?, sret, callback.b.?);
             },
             .indirect => |id| {
                 const ptr = self.values[id].a.?;
                 if (cabi.lower(e, c.sig, false)) |l| return cabi.c_call(e, l, ft, ptr, self.c_args(c), null);
                 var sret = false;
                 const ty = e.lower_fn(ft, &sret, null);
-                return self.native_call(c, ty, ptr, sret);
+                return self.native_call(c, ty, ptr, sret, null);
             },
         }
     }
@@ -311,6 +329,8 @@ const Output = struct {
             .bool_ => |x| return .{ .a = e.bool_const(x) },
             .unary => |u| return .{ .a = exprs.unary(e, u.op, v.ty, self.values[u.operand].a.?, v.span) },
             .fn_ref => |f| return .{ .a = cabi.c_fn_ptr(e, f, ir.callback(v.ty).?) },
+            .iface => |it| return exprs.iface_value(e, self.values[it.context].a, it.table, it.slots),
+            .closure => |c| return .{ .a = e.declare(c.func).func, .b = if (c.context) |ctx| self.values[ctx].a else e.null_ptr() },
             .call => |c| return self.call(c),
             .binary => |s| {
                 const lhs = self.values[s.lhs].a.?;

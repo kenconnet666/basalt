@@ -130,10 +130,24 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     if (p.checked) w.write(" checked").!;
                 },
                 .fn_ref => |fn_| w.print($"fn_ref {fn_.symbol}").!,
+                .iface => |it| {
+                    w.print($"iface %{it.context} {it.table}(").!;
+                    for (it.slots, 0..) |slot, i| {
+                        if (i != 0) w.write(", ").!;
+                        w.write(if (slot) |fn_| fn_.symbol else "_").!;
+                    }
+                    w.write(")").!;
+                },
+                .closure => |c| {
+                    w.print($"closure {c.func.symbol}").!;
+                    if (c.context) |id0| w.print($" %{id0}").!;
+                },
                 .call => |c| {
                     switch (c.target) {
                         .direct => |fn_| w.print($"call {fn_.symbol}(").!,
                         .indirect => |id0| w.print($"call %{id0}(").!,
+                        .method => |m| w.print($"method %{m.receiver}.{m.slot}(").!,
+                        .closure => |id0| w.print($"invoke %{id0}(").!,
                     }
                     arguments(w, c.args);
                 },

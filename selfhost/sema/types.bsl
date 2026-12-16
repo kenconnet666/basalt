@@ -163,6 +163,7 @@ pub const InterfaceMethod = struct {
     name: []const u8,
     decl: *ast.FnDecl,
     owner_unit: u32 = 0, // 声明它的模块
+    slot_sig: ?*Type = null, // 运行时调用使用的签名，首参抹去具体接收者类型
 };
 
 pub const InterfaceInfo = struct {

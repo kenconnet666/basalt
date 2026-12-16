@@ -438,7 +438,7 @@ pub fn value(e: *Emitter, x: *hir.Expr) Val {
             if (fn_sig(x.ty)) |sig| return .{ .a = cabi.c_fn_ptr(e, f, sig) };
             return .{ .a = e.declare(f).func };
         },
-        .make_iface => |m| return make_iface(e, m),
+        .make_iface => |m| return iface_value(e, value(e, m.ptr).a, m.table, m.slots),
         .size_of => |s| return layout_value(e, s),
         .if_expr => |i| return if_value(e, x, i),
         .array_init => |elems| {
@@ -563,13 +563,12 @@ pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
 }
 
 // 接口值：（指针, 函数表）。函数表 linkonce_odr：哪个模块转换就在哪个模块里放一份，链接时只留一份
-fn make_iface(e: *Emitter, m: *hir.MakeIface) Val {
-    const p = value(e, m.ptr).a;
-    const name = e.z(m.table);
+pub fn iface_value(e: *Emitter, p: ?*llvm.Value, symbol: []const u8, methods: []const ?*hir.Function) Val {
+    const name = e.z(symbol);
     var table = e.api.get_named_global(e.m, name);
     if (table == null) {
-        const slots = mem.alloc(e.names.allocator(), ?*llvm.Value, m.slots.len).!;
-        for (m.slots, 0..) |f, i| slots[i] = if (f) |fp| e.declare(fp).func else e.null_ptr(); // 空的槽：只贴在调用处的方法（收 fmt.Interp 的）
+        const slots = mem.alloc(e.names.allocator(), ?*llvm.Value, methods.len).!;
+        for (methods, 0..) |f, i| slots[i] = if (f) |fp| e.declare(fp).func else e.null_ptr(); // 空的槽：只贴在调用处的方法（收 fmt.Interp 的）
         const init = e.api.const_array2(e.ptr_t(), slots.ptr, slots.len);
         const g = e.api.add_global(e.m, e.api.type_of(init), name);
         e.api.set_initializer(g, init);
@@ -628,8 +627,16 @@ pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
     const info = e.declare(c.callee).*; // 拷一份：生成实参时会声明别的函数，表长了就挪地方
     if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.?.data.function, info.func, .{ .expressions = c.args }, dst);
     const r = call_with(e, info.ty, info.func, info.sret, c.callee.ty.?.data.function.ret, c.args, null, dst);
-    if (e.last_call) |ci| e.param_attrs(ci, true, c.callee.ty.?.data.function, info.sret, info.first); // 同 C++ 版：调用上带着函数的属性
+    if (e.last_call) |ci| e.param_attrs(ci, true, c.callee, info.sret, info.first); // 同 C++ 版：调用上带着函数的属性
     return r;
+}
+
+// 方法表是指针数组。32 位目标的奇数槽不保证有 8 字节对齐。
+pub fn iface_method(e: *Emitter, table: *llvm.Value, index: u32) *llvm.Value {
+    const slot = gep1(e, e.ptr_t(), table, e.usize_const(index));
+    const fp = e.api.build_load2(e.b, e.ptr_t(), slot, "");
+    e.api.set_alignment(fp, e.api.abi_alignment_of_type(e.dl, e.ptr_t()));
+    return fp;
 }
 
 // s.name()：从函数表里取出槽，第一个实参是接口值的上下文
@@ -638,9 +645,7 @@ fn iface_call(e: *Emitter, c: *hir.IfaceCall, dst: ?*llvm.Value) Val {
     const v = value(e, c.iface);
     var sret = false;
     const fty = e.lower_fn(c.sig.data.function, &sret, null);
-    const slot = gep1(e, e.ptr_t(), v.b.?, e.usize_const(c.slot));
-    const fp = e.api.build_load2(e.b, e.ptr_t(), slot, "");
-    e.api.set_alignment(fp, 8);
+    const fp = iface_method(e, v.b.?, c.slot);
     return call_with(e, fty, fp, sret, c.sig.data.function.ret, c.args, v.a, dst);
 }
 

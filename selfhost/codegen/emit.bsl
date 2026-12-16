@@ -1524,7 +1524,8 @@ pub const Emitter = struct {
     // basalt 之间的调用约定给优化器的保证（同 C++ 版）：sret 不和别的重叠；标量都有值（noundef）、指针不为空且指着整个值、bool 是 zext；
     // 传地址的结构体等是调用方拷的一份——只读、不重叠、不被存起来
     // on_call：标在调用上（同 C++ 版直接调用时带上函数的属性表；优化器有的地方只看调用上的）
-    pub fn param_attrs(self: *Emitter, subject: *llvm.Value, on_call: bool, ft: types.FnInfo, sret: bool, first: []const u32) void {
+    pub fn param_attrs(self: *Emitter, subject: *llvm.Value, on_call: bool, callee: *const hir.Function, sret: bool, first: []const u32) void {
+        const ft = callee.ty.?.data.function;
         const put: Fn(u32, *llvm.Attribute) void = |at, attr| if (on_call) self.api.add_call_site_attribute(subject, at, attr) else self.api.add_attribute_at_index(subject, at, attr);
         if (sret) {
             put(1, self.type_attr("sret", self.mem_type(ft.ret)));
@@ -1536,6 +1537,7 @@ pub const Emitter = struct {
             switch (self.cat(pt)) {
                 .scalar => {
                     put(at, self.enum_attr("noundef"));
+                    if (i == 0 and callee.nullable_context) continue;
                     if (pt.data == .pointer and !pt.data.pointer.many and self.cat(pt.data.pointer.elem) != .none) {
                         const elem = pt.data.pointer.elem;
                         put(at, self.enum_attr("nonnull"));
@@ -1760,7 +1762,7 @@ pub const Emitter = struct {
         if (f.section.len != 0) self.api.set_section(func, self.z(f.section));
         if (f.target_features.len != 0) self.str_attr(func, "target-features", f.target_features); // @target("avx512f")：已经是 +avx512f 的样子
         if (f.alloc_kind != .none) self.alloc_attrs(func, f.alloc_kind, first.items);
-        self.param_attrs(func, false, ft, sret, first.items);
+        self.param_attrs(func, false, f, sret, first.items);
         self.fns.put(self.a, f, .{ .func, .ty = fty, .sret, .first = first.to_owned_slice(self.names.allocator()).! }).!;
         return self.fns.get_ptr(f).?;
     }

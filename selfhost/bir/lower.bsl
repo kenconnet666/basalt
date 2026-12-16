@@ -227,6 +227,14 @@ const Builder = struct {
                 if (!ir.arithmetic(x.ty)) return error.unary;
                 break :blk .{ .unary = .{ .op = u.op, .operand = self.expr(u.operand) catch |cause| return cause } };
             },
+            .make_iface => |m| .{ .iface = .{ .context = self.expr(m.ptr) catch |cause| return cause, .table = m.table, .slots = m.slots } },
+            .make_closure => |m| .{ .closure = .{ .func = m.func, .context = if (m.ctx) |ctx| self.expr(ctx) catch |cause| return cause else null } },
+            .iface_call => |c| blk: {
+                if (!ir.callable(c.sig)) return error.call;
+                const receiver = self.expr(c.iface) catch |cause| return cause;
+                const target = ir.Target{ .method = .{ .receiver, .slot = c.slot } };
+                break :blk .{ .call = .{ .target, .sig = c.sig, .args = self.arguments(c.args) catch |cause| return cause } };
+            },
             .fn_ref => |f| blk: {
                 if (f.variadic or ir.callback(x.ty) == null or ir.callback(x.ty).? != f.ty.?) return error.callback;
                 break :blk .{ .fn_ref = f };
@@ -237,11 +245,10 @@ const Builder = struct {
                 break :blk .{ .call = .{ .target = .{ .direct = c.callee }, .sig, .args = self.arguments(c.args) catch |cause| return cause } };
             },
             .call_value => |c| blk: {
-                if (c.tail or c.closure or !ir.callable(c.lowered)) return error.callback;
-                const sig = ir.callback(c.callee.ty) orelse return error.callback;
-                if (c.lowered != sig) return error.callback;
+                if (c.tail or !ir.callable(c.lowered)) return error.callback;
                 const id = self.expr(c.callee) catch |cause| return cause;
-                break :blk .{ .call = .{ .target = .{ .indirect = id }, .sig, .args = self.arguments(c.args) catch |cause| return cause } };
+                const target: ir.Target = if (c.closure) .{ .closure = id } else .{ .indirect = id };
+                break :blk .{ .call = .{ .target, .sig = c.lowered, .args = self.arguments(c.args) catch |cause| return cause } };
             },
             .binary => |b| blk: {
                 if (!ir.arithmetic(x.ty)) return error.operation;
@@ -575,7 +582,7 @@ const Builder = struct {
 
 pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable) anyerror!ir.Function {
     const sig = src.ty.?.data.function;
-    if (!ir.result(sig.ret) or src.naked or src.variadic or src.captured.len != 0 or src.yields != null or src.promise != null) return error.signature;
+    if (!ir.result(sig.ret) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math orelse false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types };
     for (src.params) |p| {

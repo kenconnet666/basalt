@@ -1035,6 +1035,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
         finish_body(&inner, func, n.span, errors);
         func.captured = mem.dupe(b.al(), *hir.Local, frame.captured.items).!; // 调试信息：抓到的变量按原名看（生成时 debug.captured_vars）
         func.captured_by_value = frame.boxed;
+        func.nullable_context = !c_ptr and frame.captured.items.len == 0;
         c.w.functions.push(c.w.a, func).!;
         if (c_ptr) break :finish mk(b, expected, n.span, .{ .fn_ref = func });
         if (box_ctx) |out| {
@@ -1131,7 +1132,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
         if (is_err(made.ty) or made.data != .make_closure) break :finish error_expr(b, s);
         const it = ai.?.data.interface_;
         const alloc_slot = it.method_index("alloc") orelse break :finish error_expr(b, s);
-        const alloc_sig = iface_sig(w, it, it.methods.items[alloc_slot], tt.u8_t());
+        const alloc_sig = iface_slot_sig(w, it, alloc_slot);
         const eut = tt.error_union(err.?, fn_t);
         const size = types.type_size(&tt.layout, ctx_t);
         const align = #max(types.type_align(&tt.layout, ctx_t), 16);
@@ -1196,7 +1197,7 @@ pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     }
     const it = ai.?.data.interface_;
     const free_slot = it.method_index("free") orelse return error_expr(b, s);
-    const free_sig = iface_sig(w, it, it.methods.items[free_slot], tt.u8_t());
+    const free_sig = iface_slot_sig(w, it, free_slot);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
     const pre = new_block(b, s);
     const av = hoist(b, a, pre, "__alloc");
@@ -1282,6 +1283,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
         args.push(b.al(), mk_at(b, pt, ctx.span, .{ .local = l })).!;
     }
     fn_.ty = tt.function(ps.items, sig.ret);
+    fn_.nullable_context = true;
     fn_.params = params.to_owned_slice(b.al()).!;
     const call_e = mk_at(b, sig.ret, ctx.span, .{ .call = .{ .callee = f, .args = args.to_owned_slice(b.al()).! } });
     const blk = mem.create(b.al(), hir.Block).!;

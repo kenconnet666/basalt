@@ -7,11 +7,17 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 11;
+pub const cache_version: u32 = 12;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
-pub const Target = union(enum) { direct: *hir.Function, indirect: Id };
+// 接口的接收者、闭包的上下文都占签名的第一个参数，实际调用时由目标补入。
+pub const Target = union(enum) {
+    direct: *hir.Function,
+    indirect: Id,
+    method: struct { receiver: Id, slot: u32 },
+    closure: Id,
+};
 pub const Call = struct { target: Target, sig: *Type, args: []const Id };
 // 普通、回绕、饱和沿用 HIR 运算符。只有三个检查内建产生 ?T。
 pub const Binary = struct {
@@ -106,6 +112,8 @@ pub const Op = union(enum) {
     binary: Binary,
     unary: Unary,
     fn_ref: *hir.Function,
+    iface: struct { context: Id, table: []const u8, slots: []const ?*hir.Function },
+    closure: struct { func: *hir.Function, context: ?Id },
     call: Call,
     cmp: Compare,
     bind: Bind,
@@ -227,7 +235,7 @@ pub fn passable(t: *Type) bool {
         .array => true,
         .struct_ => |s| s.backing == null,
         .union_ => |u| u.tag != null and enumeration(u.tag.?) and u.variants.items.len == u.tag.?.data.enum_.members.items.len,
-        .slice => true,
+        .slice, .interface_, .closure => true,
         .optional => |inner| scalar(inner),
         .error_union => |u| scalar(u.payload) or u.payload.data == .void_,
         else => scalar(t),

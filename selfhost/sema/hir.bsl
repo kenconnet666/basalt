@@ -88,6 +88,7 @@ pub const Function = struct {
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
     captured: []*Local = &.{}, // lambda 抓到的外层变量（上下文的第 j 个字段对应第 j 个）：调试器里按原名看
     captured_by_value: bool = false, // #fn_box：上下文的字段就是值（不是地址）
+    nullable_context: bool = false, // 无捕获 lambda 和具名函数的 Fn 转接允许空上下文
     alloc_kind: AllocKind = .none, // 放进 std.core.mem.Allocator 函数表的 alloc / free：生成时标分配函数的属性（优化器认得出分配和释放）
     site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
     made_in: ?*Function = null, // 造它（第一次调它）的那个函数：它也是实例时报错的附注一层层往外指，直到用的人自己的代码

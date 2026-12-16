@@ -95,6 +95,56 @@ def check(compiler, root, release):
     return diagnostic
 
 
+def check_dynamic(compiler, root, release):
+    source = SOURCE.with_name("dynamic.bsl")
+    expected = set(re.findall(r"^fn (\w+)\(", source.read_text(encoding="utf-8"), re.M))
+    expected.update(("Up.read", "Up.add", "Down.read", "Down.add", "Down.twice",
+                     "Counter.twice(dynamic.Up)", "increment.fn", "captured.lambda", "uncaptured.lambda", "via_lambda.lambda"))
+    mode = "release" if release else "debug"
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"dynamic-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, "--emit-llvm",
+                  f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = {re.sub(r"\.l\d+$", ".lambda", name)
+                         for name in re.findall(r"^bir fn dynamic\.(\S+) ->", log, re.M)}
+            require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+            for token in ("iface %", "method %", "invoke %", "closure dynamic.captured.l",
+                          "closure dynamic.increment.fn", "closure dynamic.via_lambda.l"):
+                require(" = " + token in log, token)
+        if not release:
+            ir = (out / "obj" / mode / "dynamic.ll").read_text(encoding="utf-8")
+            for name in (r"increment\.fn", r"uncaptured\.l\d+"):
+                # 调用时传 null 的隐藏上下文不能承诺非空或可解引用。
+                decl = re.search(rf"^define [^\n]*@dynamic\.{name}\(([^,]+),", ir, re.M)
+                require(decl and "nonnull" not in decl[1] and "dereferenceable" not in decl[1], name)
+            captured = re.search(r"^define [^\n]*@dynamic\.captured\.l\d+\(([^,]+),", ir, re.M)
+            require(captured and "nonnull" in captured[1], "captured context lost its pointer attributes")
+            lines = source.read_text(encoding="utf-8").splitlines()
+            pointer = next(i for i, line in enumerate(lines, 1) if "return if (first) up as" in line)
+            capture = next(i for i, line in enumerate(lines, 1) if line.strip() == "return total;")
+            stop = run(compiler, "debug", "--exe", exe, "--batch",
+                       stdin=f"b dynamic.bsl:{pointer}\nb dynamic.bsl:{capture}\nc\np up\ndelete 1\nc\np total\nc\np total\nc\n")
+            require(re.search(r"param up: \*[^\n]* = 0x[0-9a-f]+", stop), stop)
+            require(re.findall(r"local total: u32 = (\d+)", stop) == ["5", "10"], stop)
+        output = run(exe)
+        require(output == "dynamic ok\n", output)
+        # 再用标准库的真实分配器和文件回调验证跨模块调用及异常出口。
+        resources = SOURCE.parents[1] / "cases/run/paired_resources.bsl"
+        probe = exe.with_name("resources-" + exe.name)
+        report = run(compiler, "build", resources, *opts, f"--out-dir={out}",
+                     f"--cache-dir={root / 'cache'}", "-o", probe)
+        if bir:
+            for token in ("bir fn paired_resources.allocations ->", "bir fn paired_resources.files ->",
+                          "std.core.mem.Allocator.for(paired_resources.Budget)", "bir fn std.core.mem.with_arena ->"):
+                require(token in report, token)
+        output = run(probe)
+        require(output == "resources ok\n", output)
+    print(f"BIR {mode}: {len(expected)} interface and closure functions, receivers and captures agree")
+
+
 def check_calls(compiler, root, release):
     source = SOURCE.parent / "calls" / "main.bsl"
     mode = "release" if release else "debug"
@@ -524,6 +574,7 @@ if __name__ == "__main__":
             check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)
             check_floating(sys.argv[1], Path(tmp), optimized)
+            check_dynamic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)
             check_storage(sys.argv[1], Path(tmp), optimized)
             check_slots(sys.argv[1], Path(tmp), optimized)
