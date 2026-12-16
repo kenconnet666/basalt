@@ -162,6 +162,7 @@
 | | 多对象链接与调试 | ✅ | [调试测试](../tests/debug/debug.py) 在两平台各链接五个独立对象和同一 C 调用者，8 组边界输入与 LLVM 编译的 [源文件](../tests/debug/object.bsl) 分别通过。LLVM 工具、LLDB、自研 CLI、DAP 核对函数、行、变量和跨 C 调用栈。Linux 按 CFI 计算 DW_OP_call_frame_cfa，修复固定按 rbp 读取导致的错值；CodeView 与 .debug_loclists 都验证变量赋值前不可见。VS Code 1.151.0 加载 Basalt 0.2.2 扩展实测，PDB 反查修复盘符大小写差异后，停在第二份对象第 13 行，x = 7、next = 10，调用者位于 object.c。 |
 | | 整数签名和作用域 | ✅ | Win64 和 System V AMD64 的 8 种整数参数及返回类型已写到 CodeView 和 DWARF。四组混合输入对拍 C 与 LLVM，80 / 48 字节的栈分配与展开表一致。CLI、DAP、LLDB 和 Windows VS Code 检查寄存器及栈传参，观察到 `total = -706214349`。自研调试器与 LLDB 在第 27、32、34 行核对嵌套块、同级块复用栈槽以及退出后的完整变量集合。 |
 | | 聚合局部变量与调试 | ✅ | [对象布局](../selfhost/object/schema.bsl) 统一计算自然对齐结构、定长数组和联合的大小及偏移。实测 Packet 大小 28，字段偏移 0 / 4 / 8 / 14 / 20。C 按独立定义读取自研与 LLVM 两种对象，Windows、Linux 的自研 CLI、DAP 和 LLDB 均核对嵌套字段、数组和联合。PDB 读取器补上前向声明解析，修复 LLVM 生成的嵌套类型显示为 0 字节。Windows VS Code 1.151.0 和 Basalt 扩展 0.2.2 在第 44 行验证数组分页、字段和调用栈。 |
+| | 联合常量的切片 | ✅ | [用例](../tests/cases/run/union_slice.bsl) 复现 ThinLTO 读回结构体初值类型不符。切片底层数组与具名全局现在统一按数据布局放置变体载荷。Windows / Linux 各自的 Debug 和 Release 写出器对照中，10 份 ELF / COFF 输出逐字节相同。Linux 自举测试的 237 份 Release 位码均由 llvm-dis 成功读取。 |
 | | 无入口对象 | ✅ | `build --objects` 区分纯导出模块和自举程序。对照样例由 Windows 142 / Linux 141 个对象减至各 1 个，只需样例中声明的两个外部函数。可执行程序仍要求入口，带 main 的自举保留宿主模块。 |
 | | 第三阶段　BIR 与增量编译 | ⬜ | 用户 2026-12-15 定名 BIR；表示和接口评审后，先接 LLVM 对拍。参考 [.NET、JVM、JavaScript 等源码](backend-references.md)。 |
 | | 第四阶段　快速后端、JIT 和热重载 | ⬜ | x86_64 双 ABI 优先，逐函数差分，复用目标文件和内存装载的生成结果。 |

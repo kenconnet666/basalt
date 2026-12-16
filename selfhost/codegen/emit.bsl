@@ -773,10 +773,11 @@ pub const Emitter = struct {
         return g;
     }
 
-    // 编译期算出来的切片的元素：一个私有的常量全局（同一个节点只生成一份）
+    // 切片的底层数组也是独立全局，必须和具名全局一样按实际载荷布局。
+    // 否则含联合的元素会把 packed 常量塞进不匹配的 LLVM 结构体，ThinLTO 读回时拒绝。
     pub fn const_array(self: *Emitter, cs: *hir.Expr) *llvm.Value {
         if (self.const_arrays.get(cs)) |g| return g;
-        const g = self.private_const(self.constant(cs, cs.ty), "slice", self.align_of(cs.ty));
+        const g = self.private_const(self.laid_out(cs, cs.ty), "slice", self.align_of(cs.ty));
         self.const_arrays.put(self.a, cs, g).!;
         return g;
     }
@@ -1091,7 +1092,7 @@ pub const Emitter = struct {
         var gv = gv0;
         self.api.set_initializer(gv, self.api.const_null(self.mem_type(t)));
         if (g.init) |x| {
-            const init = if (contains_union(t)) self.laid_out(x, t) else self.constant(x, t);
+            const init = self.laid_out(x, t);
             if (self.api.type_of(init) != self.api.global_get_value_type(gv)) gv = self.retype_global(g, gv, self.api.type_of(init));
             self.api.set_initializer(gv, init);
         }
@@ -1826,7 +1827,7 @@ pub fn fn_sig(t: *Type) ?*Type {
     return null;
 }
 
-// t 里有没有联合（含联合的常量要按偏移拼：还没移植）
+// 这里只递归内嵌的值；切片指向的底层数组由 const_array 单独布局。
 fn contains_union(t: *Type) bool {
     return switch (t.data) {
         .union_ => true,
