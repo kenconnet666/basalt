@@ -28,7 +28,7 @@ const Loop = struct {
     capture_scope: Id = 0,
 };
 // 每次离开作用域时才降低清理体。记录声明位置的词法范围，变量值取退出时的 SSA 绑定。
-const Cleanup = struct { action: *hir.Stmt, scope: Id };
+const Cleanup = struct { action: *hir.Stmt, on_error: bool, scope: Id };
 const Binding = struct { local: *hir.Local, id: Id };
 const Builder = struct {
     f: *ir.Function,
@@ -434,14 +434,21 @@ const Builder = struct {
     }
 
     // 清理体可以再开作用域或循环，期间列表可能扩容。只保存下标，倒序处理进入时已有的项。
-    fn cleanup(self: *Builder, start: usize) anyerror!void {
+    fn cleanup(self: *Builder, start: usize, errors: hir.ErrExit) anyerror!void {
         const scope = self.f.scope;
         var i = self.cleanups.items.len;
         while (i > start and self.open()) {
             i -= 1;
             const item = self.cleanups.items[i];
+            if (item.on_error and errors == .no) continue;
             self.f.scope = item.scope;
-            self.scoped(item.action) catch |cause| {
+            var guard: hir.Stmt = undefined;
+            var action = item.action;
+            if (item.on_error and errors == .when) {
+                guard = .{ .span = action.span, .data = .{ .if_ = .{ .cond = errors.when, .then = action, .otherwise = null } } };
+                action = &guard;
+            }
+            self.scoped(action) catch |cause| {
                 self.f.scope = scope;
                 return cause;
             };
@@ -455,7 +462,7 @@ const Builder = struct {
             const value = (self.evaluate(x) catch |cause| return cause) orelse return;
             if (x.ty.data != .void_) result = value;
         }
-        self.cleanup(0) catch |cause| return cause;
+        self.cleanup(0, r.errors) catch |cause| return cause;
         if (self.open()) self.f.finish(self.bb, span, if (result) |id| .{ .ret = id } else .ret_void);
     }
 
@@ -465,7 +472,7 @@ const Builder = struct {
         const start = self.cleanups.items.len;
         const run_scoped: Fn() anyerror!void = || => {
             self.stmt(s) catch |cause| return cause;
-            if (self.open()) (self.cleanup(start) catch |cause| return cause);
+            if (self.open()) (self.cleanup(start, .no) catch |cause| return cause);
         };
         const result = run_scoped();
         self.cleanups.items = self.cleanups.items[0..start];
@@ -563,7 +570,7 @@ const Builder = struct {
         while (i != 0) {
             i -= 1;
             if (self.loops.items[i].target != target) continue;
-            self.cleanup(self.loops.items[i].cleanup_start) catch |cause| return cause;
+            self.cleanup(self.loops.items[i].cleanup_start, .no) catch |cause| return cause;
             if (!self.open()) return;
             const active = &self.loops.items[i];
             if (!is_break and (active.in_step or target.once)) return error.continue_target;
@@ -649,7 +656,7 @@ const Builder = struct {
             if (!self.open()) break;
             self.stmt(s) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; };
         }
-        if (self.open()) (self.cleanup(start) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; });
+        if (self.open()) (self.cleanup(start, .no) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; });
         self.cleanups.items = self.cleanups.items[0..start];
     }
 
@@ -664,7 +671,7 @@ const Builder = struct {
                 _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .same_len = .{ .first, .other } });
             },
             .err_trace => |begin| _ = self.f.put(self.bb, self.types.void_t, s.span, .{ .trace = begin }),
-            .scope_exit => |d| self.cleanups.push(self.f.a, .{ .action = d, .scope = self.f.scope }).!,
+            .scope_exit => |d| self.cleanups.push(self.f.a, .{ .action = d.action, .on_error = d.on_error, .scope = self.f.scope }).!,
             .return_ => |r| (self.return_stmt(s.span, r) catch |cause| return cause),
             .block => |blk| {
                 const scope = self.f.scope;

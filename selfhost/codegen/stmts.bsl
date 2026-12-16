@@ -32,7 +32,7 @@ pub fn block(e: *Emitter, blk: *hir.Block) void {
         // 最大值算，从下一条的开头算的话那行还套在外面的区域里，走不到也算跑过
         if (coverage.exits(e) != exits and i + 1 < items.len) coverage.count(e, &items[i + 1], .{ .unit = s.span.unit, .begin = s.span.end, .end = s.span.end }, blk.span);
     }
-    if (!e.terminated()) run_cleanups(e, e.scopes.items.len - 1);
+    if (!e.terminated()) run_cleanups(e, e.scopes.items.len - 1, .no);
     pop_scope(e);
     debug.restore(e, saved);
 }
@@ -53,21 +53,28 @@ pub fn stmt_scoped(e: *Emitter, s: *hir.Stmt) void {
     }
     push_scope(e);
     stmt(e, s);
-    if (!e.terminated()) run_cleanups(e, e.scopes.items.len - 1);
+    if (!e.terminated()) run_cleanups(e, e.scopes.items.len - 1, .no);
     pop_scope(e);
 }
 
-// 按离开作用域的次序执行迭代器释放和帧关闭回调。
-pub fn run_cleanups(e: *Emitter, from: usize) void {
+// 按离开作用域的次序倒着执行 defer / errdefer、迭代器释放和帧关闭回调（每个出口各抄一份）；errdefer 只在出错返回时做
+pub fn run_cleanups(e: *Emitter, from: usize, errors: hir.ErrExit) void {
     if (from >= e.scopes.items.len) return;
     const start = e.scopes.items[from];
     var i = e.cleanups.items.len;
     while (i > start) {
         i -= 1;
-        const action = e.cleanups.items[i];
+        const item = e.cleanups.items[i];
+        const action = item.action;
+        if (item.on_error and errors == .no) continue;
         if (e.terminated()) e.dead_block();
         coverage.count_at(e, action, action.span);
-        stmt(e, action);
+        if (item.on_error and errors == .when) {
+            var guard = hir.Stmt{ .span = action.span, .data = .{ .if_ = .{ .cond = errors.when, .then = action, .otherwise = null } } };
+            stmt(e, &guard);
+        } else {
+            stmt(e, action);
+        }
     }
 }
 
@@ -129,7 +136,7 @@ pub fn stmt(e: *Emitter, s: *hir.Stmt) void {
             coverage.exit(e);
             return_stmt(e, s, r);
         },
-        .scope_exit => |action| e.cleanups.push(e.a, action).!,
+        .scope_exit => |x| e.cleanups.push(e.a, x).!,
         .unreachable_ => {
             coverage.exit(e);
             if (e.opts.checks) e.panic("reached unreachable code", s.span);
@@ -264,7 +271,7 @@ fn jump(e: *Emitter, target: *hir.While, is_break: bool) void {
         i -= 1;
         const l = e.loops.items[i];
         if (l.w != target) continue;
-        run_cleanups(e, l.depth);
+        run_cleanups(e, l.depth, .no);
         if (!e.terminated()) e.br(if (is_break) l.brk else l.cont);
         return;
     }
@@ -292,7 +299,7 @@ fn return_stmt(e: *Emitter, s: *hir.Stmt, r: hir.Return) void {
         if (task and e.cat(x.ty) != .aggregate) e.store(out.?, x.ty, v);
     }
     const rt = f.ty.?.data.function.ret;
-    run_cleanups(e, 0);
+    run_cleanups(e, 0, r.errors);
     if (e.terminated()) return;
     // 返回的表达式走不到后面（noreturn 的调用、break）：生成在没有前驱的块里，值用 poison 占位
     if (v.a == null and (e.cat(rt) == .scalar or e.cat(rt) == .pair)) v = exprs.poison(e, rt);

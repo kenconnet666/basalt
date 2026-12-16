@@ -78,7 +78,8 @@ const Frame = struct {
     func: ?*hir.Function = null,
     call: Span = .{},
     locals: HashMap(*hir.Local, *Val) = .{},
-    cleanups: List(*hir.Stmt) = .{},
+    cleanups: List(hir.ScopeExit) = .{},
+    failing: bool = false, // 正在出错返回（errdefer 做）
     ret: Val = .void_,
 };
 
@@ -1585,6 +1586,11 @@ const Interp = struct {
                 const v = if (r.value) |e| self.copy(self.eval(e)) else Val.void_;
                 if (self.stop()) return self.take_flow(); // 值里面又 return 了（x orelse return 0）
                 self.frame().ret = v;
+                self.frame().failing = switch (r.errors) {
+                    .no => false,
+                    .yes => true,
+                    .when => |x| self.is_true(x),
+                };
                 return .ret;
             },
             .scope_exit => |d| {
@@ -1621,12 +1627,18 @@ const Interp = struct {
         return self.run_cleanups(mark, f);
     }
 
+    fn is_true(self: *Interp, x: *hir.Expr) bool {
+        const v = self.eval(x);
+        return v == .bool_ and v.bool_;
+    }
+
     fn run_cleanups(self: *Interp, mark: usize, f: Flow) Flow {
         const saved_target = self.target;
         while (self.frame().cleanups.items.len > mark and !self.failed) {
             const d = self.frame().cleanups.pop().?;
+            if (d.on_error and (f != .ret or !self.frame().failing)) continue;
             const saved_ret = self.frame().ret;
-            _ = self.exec(d);
+            _ = self.exec(d.action);
             self.frame().ret = saved_ret;
         }
         const ds = &self.frame().cleanups;

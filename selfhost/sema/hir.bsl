@@ -524,7 +524,7 @@ pub const While = struct {
 };
 
 pub const Break = struct { target: *While };
-pub const Return = struct { value: ?*Expr };
+pub const Return = struct { value: ?*Expr, errors: ErrExit = .no };
 pub const Var = struct { local: *Local, init: ?*Expr }; // 没有初值：undefined（debug 档填 0xAA）
 pub const Assign = struct { lhs: *Expr, rhs: *Expr };
 pub const CompoundAssign = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
@@ -556,13 +556,19 @@ pub const StmtData = union(enum) {
     break_: Break,
     continue_: *While,
     return_: Return,
-    scope_exit: *Stmt, // 编译器生成的迭代器释放或协程生命周期回调
+    scope_exit: ScopeExit, // defer / errdefer，以及编译器生成的迭代器释放、协程生命周期回调
     unreachable_,
     same_len: SameLen,
     switch_: Switch,
     err_trace: bool, // 错误返回追踪：begin（return error.x 从头记）或接着记（try 往上交）
     yield_: *Expr,
 };
+
+// 离开作用域时做的事；on_error 的（errdefer）只在出错返回时做
+pub const ScopeExit = struct { action: *Stmt, on_error: bool = false };
+
+// 这次返回是不是出错返回（errdefer 做不做）：不是、是、运行时按 when 判
+pub const ErrExit = union(enum) { no, yes, when: *Expr };
 
 pub const Stmt = struct {
     span: Span,

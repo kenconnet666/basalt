@@ -248,6 +248,7 @@ pub const Data = union(enum) {
     istring: []IStringPart,
     bool_lit: bool,
     null_lit,
+    defer_stmt: Defer,
     undefined_lit,
     unreachable_lit,
     self_type,
@@ -305,6 +306,8 @@ pub const Data = union(enum) {
     error_node,
 };
 
+pub const Defer = struct { body: *Node, on_error: bool = false };
+
 pub const Node = struct {
     span: Span,
     data: Data,
@@ -357,6 +360,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             add(a, out, x.hi) catch |err| return err;
         },
         .deref, .unwrap, .unwrap_error, .distinct_type, .comptime_expr, .yield_expr, .await_expr, .optional_type, .error_enum_type, .use_decl => |b| (out.push(a, b) catch |err| return err),
+        .defer_stmt => |x| (out.push(a, x.body) catch |err| return err),
         .catch_expr => |x| {
             out.push(a, x.lhs) catch |err| return err;
             out.push(a, x.rhs) catch |err| return err;
@@ -761,6 +765,11 @@ const Dumper = struct {
             .comptime_expr, .yield_expr, .await_expr => |v| {
                 self.end() catch |err| return err;
                 self.node(c, "value", v) catch |err| return err;
+            },
+            .defer_stmt => |x| {
+                if (x.on_error) (self.put(" errdefer") catch |err| return err);
+                self.end() catch |err| return err;
+                self.node(c, "body", x.body) catch |err| return err;
             },
             .catch_expr => |x| {
                 self.put(" ") catch |err| return err;

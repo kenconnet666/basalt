@@ -35,7 +35,7 @@ const Scoped = struct {
 
 // 只有不可变局部量的标签在分支内保持不变。多个提前退出可逐一排除分支。
 const ChoiceFact = struct { local: *hir.Local, variant: u32, matches: bool };
-const ScopeMark = struct { names: usize, facts: usize };
+const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u32 };
 
 // 查一段代码（函数体；以后还有全局变量的初值、默认值）时的状态
 pub const Body = struct {
@@ -56,6 +56,9 @@ pub const Body = struct {
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     ct_vars: HashMap(*hir.Local, u32) = .{}, // comptime var：声明时套在几层运行时的循环 / 分支里（更深处改它是错）
     runtime_depth: u32 = 0, // 现在套在几层运行时的循环 / 分支里
+    defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
+    live_defers: u32 = 0, // 现在的作用域里登记了的 defer / errdefer（return #tail 不能越过）
+    live_errdefers: u32 = 0,
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
@@ -84,13 +87,15 @@ pub const Body = struct {
     }
 
     pub fn push_scope(self: *Body) void {
-        self.marks.push(self.al(), .{ .names = self.names.items.len, .facts = self.facts.items.len }).!;
+        self.marks.push(self.al(), .{ .names = self.names.items.len, .facts = self.facts.items.len, .defers = self.live_defers, .errdefers = self.live_errdefers }).!;
     }
 
     pub fn pop_scope(self: *Body) void {
         const mark = self.marks.pop().?;
         self.names.items = self.names.items[0..mark.names];
         self.facts.items = self.facts.items[0..mark.facts];
+        self.live_defers = mark.defers; // 块里的 defer 出了块就做完了
+        self.live_errdefers = mark.errdefers;
     }
 
     pub fn assume_choice(self: *Body, cond: *hir.Expr, yes: bool) void {
@@ -512,7 +517,7 @@ fn register_close(b: *Body, blk: *hir.Block, n: *ast.Node, stmts: []*ast.Node) v
     const cv = mem.create(b.al(), hir.CallValue).!;
     cv.* = .{ .callee = local_ref(b, saved, n.span), .args = &.{}, .closure = true, .lowered = with_ctx(b, sig) };
     const invoke = mk(b, tt.void_t, n.span, .{ .call_value = cv });
-    blk.stmts.push(b.al(), st(b, n.span, .{ .scope_exit = st(b, n.span, .{ .expr = invoke }) })).!;
+    blk.stmts.push(b.al(), st(b, n.span, .{ .scope_exit = .{ .action = st(b, n.span, .{ .expr = invoke }) } })).!;
 }
 
 // 编译期就知道走不到、不查的代码（编译期的 if 没走的那支、走到的那支走不下去以后的语句、编译期的 switch 没走到的分支）：
@@ -600,6 +605,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         .var_decl => |v| return local_var(b, n, v),
         .assign => |a| return assign(b, n, a),
         .block => |blk| return st(b, n.span, .{ .block = block(b, n, blk.stmts) }),
+        .defer_stmt => |d| return defer_stmt(b, n, d),
         .if_expr => |i| {
             if (i.capture != null or i.else_capture != null) return if_capture(b, n, i);
             const then_hint = branch_hint(b, i.then); // 先认下两边的 #branch_hint（编译期就知道走哪支时也要：查那支时不报）
@@ -772,7 +778,29 @@ pub fn empty_return(b: *Body, ret: *Type, at: ast.Span) ?*hir.Expr {
     return null;
 }
 
+// defer 语句 / errdefer 语句：体登记到现在的作用域，离开时倒着做。体里不能 return、yield，break / continue 只能对体里自己的循环
+fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
+    if (d.on_error and b.func != null and !can_fail(fn_body_ret(b.func.?))) rep(b, "S002", n.span, $"'errdefer' only runs when the function returns an error, and this one can't");
+    if (d.on_error and b.paste != null) rep(b, "S013", n.span, $"'errdefer' isn't possible inside a specialized function's pasted body");
+    const floor = b.loop_floor;
+    b.loop_floor = b.loops.items.len;
+    b.defer_depth += 1;
+    if (d.on_error) b.runtime_depth += 1; // 做不做运行时才知道
+    const body = branch(b, d.body);
+    if (d.on_error) b.runtime_depth -= 1;
+    b.defer_depth -= 1;
+    b.loop_floor = floor;
+    b.live_defers += 1;
+    if (d.on_error) b.live_errdefers += 1;
+    return st(b, n.span, .{ .scope_exit = .{ .action = body, .on_error = d.on_error } });
+}
+
+fn can_fail(ret: *Type) bool {
+    return ret.data == .error_union or ret.has_error_branch() or is_err(ret);
+}
+
 fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
+    if (b.defer_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'defer' block");
     if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'return' can't leave a 'comptime {{ … }}' block");
     if (b.paste) |pf| return paste_return(b, pf, n, value); // fn 里的 return：跳出贴进来的代码
     const func = b.func.?;
@@ -804,6 +832,7 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     }
     const func = b.func.?;
     if (func.decl.is_async) return tail_fail(b, bn, span, "can't bypass coroutine completion");
+    if (b.live_defers > 0) return tail_fail(b, bn, span, "can't bypass a 'defer'; use an ordinary return");
     for loop in b.loops.items {
         if (loop.owns_iterator) return tail_fail(b, bn, span, "can't bypass iterator cleanup; use an ordinary return");
     }
@@ -897,22 +926,26 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     if (trace_origin(v)) |begin| {
         const blk = new_block(b, span);
         blk.stmts.push(b.al(), st(b, span, .{ .err_trace = begin and b.catch_depth == 0 })).!;
-        blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = v } })).!;
+        blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = v, .errors = .yes } })).!;
         return st(b, span, .{ .block = blk });
     }
     // 直接转交调用或已保存的结果时，先求值，再检查实际标签。成功和 null 都不记录。
-    if (!b.x.c.w.opts.release and v.data != .err_wrap_ok and v.data != .union_init and v.data != .undef and
-        (v.ty.data == .error_union or v.ty.has_error_branch())) {
-            const blk = new_block(b, span);
-            const saved = hidden_local(b, "__returned", v.ty, span);
-            blk.stmts.push(b.al(), var_stmt(b, span, saved, v)).!;
-            const ref = local_ref(b, saved, span);
+    const forwards = v.data != .err_wrap_ok and v.data != .union_init and v.data != .undef and
+        (v.ty.data == .error_union or v.ty.has_error_branch());
+    if (forwards and (!b.x.c.w.opts.release or b.live_errdefers > 0)) {
+        const blk = new_block(b, span);
+        const saved = hidden_local(b, "__returned", v.ty, span);
+        blk.stmts.push(b.al(), var_stmt(b, span, saved, v)).!;
+        const ref = local_ref(b, saved, span);
+        const failed = failure_test(b, ref);
+        if (!b.x.c.w.opts.release) {
             const append = st(b, span, .{ .err_trace = false });
-            const failed = failure_test(b, ref);
             blk.stmts.push(b.al(), st(b, span, .{ .if_ = .{ .cond = failed, .then = append, .otherwise = null } })).!;
-            blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = ref } })).!;
-            return st(b, span, .{ .block = blk });
         }
+        const errors: hir.ErrExit = if (b.live_errdefers > 0) .{ .when = failure_test(b, ref) } else .no;
+        blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = ref, .errors } })).!;
+        return st(b, span, .{ .block = blk });
+    }
     return st(b, span, .{ .return_ = .{ .value = v } });
 }
 
@@ -2495,7 +2528,7 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
                 if (method_call(b, local_ref(b, it, s), "deinit", &.{}, s)) |d| {
                     owns_iterator = true;
                     if (src.data == .local) src.data.local.released = true;
-                    outer.stmts.push(b.al(), st(b, s, .{ .scope_exit = st(b, s, .{ .expr = d }) })).!;
+                    outer.stmts.push(b.al(), st(b, s, .{ .scope_exit = .{ .action = st(b, s, .{ .expr = d }) } })).!;
                 }
             }
         }
@@ -2792,7 +2825,7 @@ fn await_for(b: *Body, n: *ast.Node, f: *ast.For, outer: *hir.Block) ?*hir.Stmt 
     outer.stmts.push(b.al(), var_stmt(b, s, sl, src)).!;
     const ht = src.ty.data.struct_.fields.items[0].ty;
     const destroy = coro_intr(b, tt.void_t, s, .coro_destroy, sl, ht);
-    outer.stmts.push(b.al(), st(b, s, .{ .scope_exit = st(b, s, .{ .expr = destroy }) })).!;
+    outer.stmts.push(b.al(), st(b, s, .{ .scope_exit = .{ .action = st(b, s, .{ .expr = destroy }) } })).!;
     const loop = new_while(b);
     loop_attrs(b, loop, f.attrs, n.span);
     const body = new_block(b, f.body.span);

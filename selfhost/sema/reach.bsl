@@ -105,7 +105,7 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
         .return_ => |r| {
             if (r.value) |v| walk_expr(k, v);
         },
-        .scope_exit => |action| walk_stmt(k, action),
+        .scope_exit => |x| walk_stmt(k, x.action),
         .switch_ => |sw| {
             walk_expr(k, sw.subject);
             for c in sw.cases {

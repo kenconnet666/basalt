@@ -810,6 +810,13 @@ const Parser = struct {
         const start = self.pos;
         switch (self.cur()) {
             .kw_const, .kw_var => return self.var_decl(start, false, &.{}, false),
+            .kw_defer, .kw_errdefer => {
+                const on_error = self.cur() == .kw_errdefer;
+                _ = self.advance();
+                const body = self.branch();
+                if (!ends_with_block(body)) _ = self.expect(.semicolon);
+                return self.make(self.since(start), .{ .defer_stmt = .{ .body, .on_error } });
+            },
             .semicolon => {
                 _ = self.advance();
                 return null;

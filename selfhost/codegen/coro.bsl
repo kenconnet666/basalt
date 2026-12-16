@@ -253,7 +253,7 @@ pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may
     c.points.push(e.a, .{ .term = sw, .resume_bb = resume, .destroy_bb = destroy, .next }).!;
     if (last) return;
     e.at_end(destroy); // 被销毁：先跑这里登记着的 清理操作，再还帧
-    stmts.run_cleanups(e, 0);
+    stmts.run_cleanups(e, 0, .no);
     if (!e.terminated()) e.br(c.cleanup);
     e.at_end(resume.?);
 }
