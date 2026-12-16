@@ -10,6 +10,7 @@ Windows 读 PDB，Linux 和 macOS 读 DWARF。自研 CLI 和 DAP 共用断点、
 import os
 import json
 import threading
+import tempfile
 import platform
 import re
 import subprocess
@@ -70,6 +71,76 @@ def check(what, text, pattern):
             print('---- what lldb printed:\n' + '\n'.join(text.splitlines()[-40:]) + '\n----')
 
 
+def object_files(basalt, clang, tool):
+    """独立写出的对象和 clang 编译的调用者链接；两份对象可检出调试段合并时遗漏的重定位。"""
+    windows = sys.platform == 'win32'
+    suffix = '.obj' if windows else '.o'
+    llvm = os.path.dirname(clang)
+
+    def inspect(program, *args):
+        exe = os.path.join(llvm, program + ('.exe' if windows else ''))
+        return subprocess.check_output([exe, *args], cwd=ROOT, text=True, encoding='utf-8',
+                                       errors='replace', timeout=60)
+
+    with tempfile.TemporaryDirectory(prefix='objects-', dir=OUT) as dest:
+        env = dict(os.environ, BASALT_OBJECT_TEST_DIR=dest, BASALT_DAEMON='0')
+        subprocess.run([basalt, 'test', 'selfhost', '--', '目标文件写出'], cwd=ROOT, env=env, check=True, timeout=240)
+        objects = [os.path.join(dest, name + suffix) for name in ('object_branch', 'object_second')]
+        exe = os.path.join(dest, 'probe.exe' if windows else 'probe')
+        flags = ['-g', '-O0', '-fno-omit-frame-pointer', '-fuse-ld=lld']
+        if windows:
+            pdb = os.path.join(dest, 'probe.pdb')
+            flags += ['-gcodeview', '-Wl,--strip-debug', '-Wl,--pdb=' + pdb]
+        subprocess.run([clang, *flags, 'tests/debug/object.c', *objects, '-o', exe], cwd=ROOT, check=True, timeout=60)
+        # 同一份源文件另走 LLVM，用同一份 C 调用方验证两条路径。纯导出模块应能独立链接。
+        baseline = os.path.join(dest, 'llvm')
+        control = os.path.join(dest, 'control.exe' if windows else 'control')
+        source = 'tests/debug/object.bsl'
+        missing = subprocess.run([basalt, 'build', source, '-o', control], cwd=ROOT, capture_output=True, timeout=60)
+        assert missing.returncode != 0 and b"has no 'pub fn main()" in missing.stderr, missing
+        subprocess.run([basalt, 'build', source, '--objects=' + baseline], cwd=ROOT, check=True, timeout=90)
+        assert os.listdir(baseline) == ['000.o'], os.listdir(baseline)
+        subprocess.run([clang, '-fuse-ld=lld', 'tests/debug/object.c', os.path.join(baseline, '000.o'),
+                        '-o', control], cwd=ROOT, check=True, timeout=60)
+        result = subprocess.check_output([exe], cwd=ROOT, timeout=15)
+        assert result == subprocess.check_output([control], cwd=ROOT, timeout=15)
+        check('两个目标文件的分支、外部调用与溢出回绕', result.decode('ascii'), r'^objects ok\s*$')
+        for obj in objects:
+            rel = inspect('llvm-readobj', '--relocations', obj)
+            if windows:
+                check('COFF 调用、展开和调试重定位', rel,
+                      r'IMAGE_REL_AMD64_REL32 object_external.*ADDR32NB.*SECREL.*SECTION')
+                check('Windows 展开指令', inspect('llvm-readobj', '--unwind', obj),
+                      r'SET_FPREG.*ALLOC_SMALL size=48.*PUSH_NONVOL reg=RBP')
+            else:
+                check('ELF 调用、展开和调试重定位', rel,
+                      r'R_X86_64_PLT32 object_external.*R_X86_64_PC32.*R_X86_64_32 .debug_abbrev.*R_X86_64_32 .debug_line.*R_X86_64_64 .text')
+                inspect('llvm-dwarfdump', '--verify', obj)
+        if windows:
+            symbols = inspect('llvm-pdbutil', 'dump', '-symbols', pdb)
+            for name in ('object_branch', 'object_second'):
+                check('PDB 中的函数和栈变量 ' + name, symbols, rf'S_GPROC32 [^\n]*{name}.*S_LOCAL [^\n]*`next`')
+        else:
+            inspect('llvm-dwarfdump', '--verify', exe)
+        commands = ['b object.bsl:5', 'b object.bsl:7', 'b object.bsl:13', 'c', 'locals', 'delete 1']
+        for bp in (2, 3):
+            commands += ['c', 'p x', 'p next', 'bt', f'delete {bp}']
+        commands.append('c')
+        out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                      input='\n'.join(commands) + '\n', encoding='utf-8', errors='replace', timeout=60)
+        check('赋值前只显示已经保存的形参', out, r'breakpoint 1, object_branch [^\n]*object\.bsl:5\s+param x: i32 = 7\s+ok\s+breakpoint 2,')
+        for bp, name, line in ((2, 'object_branch', 7), (3, 'object_second', 13)):
+            check('自研读取器核对源码行、参数、局部变量和调用者 ' + name, out,
+                  rf'breakpoint {bp}, {name} [^\n]*object\.bsl:{line}\s+param x: i32 = 7\s+local next: i32 = 10\s+#0 {name} [^\n]*\s+#1 main [^\n]*object\.c:')
+        check('自研目标文件正常退出', out, r'exited with code 0')
+        dap(basalt, exe, objects=True)
+        text = lldb(tool, exe, 'objects', [
+            'breakpoint set --file object.bsl --line 7', 'run', 'frame variable x next', 'bt',
+            'breakpoint disable', 'continue'])
+        check('LLDB 交叉核对源码、栈变量和回溯', text,
+              r'object_branch.*object\.bsl:7.*x = 7\s+\([^)]+\) next = 10.*frame #1: .*main.*object\.c:.*exited with status = 0')
+
+
 def native(basalt, hello, clang, probe):
     def session(args, script, expected=0):
         r = subprocess.run([basalt, 'debug', *args], input=script, capture_output=True, cwd=ROOT,
@@ -120,7 +191,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False):
+def dap(basalt, hello, interrupt=False, objects=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -182,6 +253,27 @@ def dap(basalt, hello, interrupt=False):
             return
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
+        if objects:
+            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'object.bsl')}
+            bp = request('setBreakpoints', source=src, breakpoints=[{'line': 13}])['breakpoints'][0]
+            assert bp['verified'] and bp['line'] == 13, bp
+            request('configurationDone')
+            stop = event('stopped')
+            assert stop['reason'] == 'breakpoint' and stop['hitBreakpointIds'] == [bp['id']], stop
+            tid = stop['threadId']
+            frames = request('stackTrace', threadId=tid, levels=2)['stackFrames']
+            assert frames[0]['line'] == 13 and frames[0]['source']['name'] == 'object.bsl', frames
+            assert frames[1]['source']['name'] == 'object.c', frames
+            for name, value in [('x', '7'), ('next', '10')]:
+                assert request('evaluate', expression=name, frameId=frames[0]['id'])['result'] == value
+            request('setBreakpoints', source=src, breakpoints=[])
+            request('continue', threadId=tid)
+            assert event('exited')['exitCode'] == 0
+            event('terminated')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   DAP 读取第二个自研对象的源码、调用者和栈变量')
+            return
         src = {'path': os.path.join(ROOT, 'tests', 'debug', 'hello.bsl')}
         bp = request('setBreakpoints', source=src, breakpoints=[{'line': 12}])['breakpoints'][0]
         assert bp['verified'] and bp['line'] == 12, bp
@@ -259,6 +351,8 @@ def main():
         if not env.get('dap'):
             sys.exit('native debugger missing from basalt env')
         before = failed
+        if x64:
+            object_files(basalt, env['clang'], tool)
         probe = build(basalt, 'tests/debug/arguments.bsl')
         native(basalt, hello, env['clang'], probe)
         dap(basalt, hello)

@@ -56,6 +56,10 @@ Windows 先写 COFF 的 CodeView，交给 lld 合并成 PDB；Linux 写 ELF、DW
 逐项增加数组、联合、函数类型、词法块、内联帧、变量位置区间和协程帧。构建时的类型、源码行与机器码范围要能反向定位。
 用自研读取器回读，并用 `llvm-readobj`、`llvm-dwarfdump --verify`、`llvm-pdbutil`、LLDB 和实际 IDE 交叉验证。能解析自己写的文件仅是第一道检查。
 
+首个对象测试用 [同一份函数描述](../selfhost/object/x64.bsl) 传入正文指令、调用位置、符号和栈槽。自己定的边界是每份对象一个函数，先固定 x64 的单个 i32 形参、i32 返回值和帧布局，单独检验文件格式。指令样例放在 [测试](../selfhost/object/test.bsl)，不从源码名称猜机器码。调试记录和展开表共用入口、正文、尾声的偏移。写入器留在编译器内部，通用 DWARF 编解码留在 `std.diag.sym`。
+
+用 `basalt test selfhost -- 目标文件写出` 运行结构和边界测试。指定环境变量 `BASALT_OBJECT_TEST_DIR` 为已有的空目录可保留两种格式的样例。两平台完整构建测试还会分别链接两份对象，用 [同一 C 调用者](../tests/debug/object.c) 检验分支、回绕与外部调用次数，并与 LLVM 的输出对照。参考 [COFF 规范](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[Windows x64 展开记录](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64)、[ELF 重定位](https://refspecs.linuxfoundation.org/elf/gabi4+/ch4.reloc.html) 与 [DWARF 5](https://dwarfstd.org/dwarf5std.html)。
+
 ### 第三阶段　BIR 和增量编译
 
 建议流水线为 `源码 → AST → HIR → BIR → LLVM IR 或目标机器表示`。BIR 的具体语义、文本格式和接口在跨模块改动前评审。

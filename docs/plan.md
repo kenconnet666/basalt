@@ -157,7 +157,9 @@
 | | 宿主错误追踪和 panic 文本 | 🟡 | 宿主端 `std/diag/runtime` 已接手线程局部的 32 项错误追踪、错误名与编号、5 个 panic 消息入口、失败报告头和调用栈打印。去掉 C 可变参数格式化和长行的临时堆分配。Windows / Linux 各对照 6 个程序，stderr 逐字节一致，panic 退出 101、崩溃退出 102。`run/failure_output` 核对长路径、回调内符号化、重复帧、测试名和内联层容量边界。12 个 Linux 目标定向回归 118 项通过、LoongArch 2 项跳过。C 保留 `bs_panic` 断点、平台上下文采集、非局部返回和终止。`run/error_trace` 核对线程隔离、回绕、长路径和输出回调重入；Windows / Linux 各过 15 个定向用例、18 个生成与 JIT 测试，i686 / AArch64 / s390x 各过 4 项。Windows LLJIT 使用模拟 TLS，暂不生成运行时内部 TLS 变量的 CodeView 记录（会引用不存在的原始 TLS 符号），普通编译保留。 |
 | | 异步调用栈 | ✅ | 异步帧遍历和输出在 `std/diag/runtime/coro.bsl`，编译器按同一份 `CoroHeader` 布局生成帧。已完成任务的销毁槽固定在偏移 8，`run/async_trace_done` 在 Windows、Linux、i686、ARMv7、AArch64 和 s390x 验证。协程帧和模糊测试依赖按语法触发；惰性查询作为值时也要帧，直接遍历和 `into` 聚合不额外引入堆。 |
 | | 断言输出 | ✅ | `std/diag/expect.bsl` 提供 9 个 `bs_expect*` 入口，复用栈缓冲和 `std.core.fmt` 的精确舍入。按有效断言加载，普通构建跳过测试块，优化提示不引入测试库。Windows / Linux 各自对照旧 C 实现，含 4096 组伪随机浮点对、10 种边界值、指针及 300 个字节串差异位置，输出文件 SHA-256 各自一致。用例 `run/expect_runtime` 覆盖有符号最小值、无符号最大值、次正规数、负零、控制字符、长串窗口和错误名。 |
-| | 第二阶段　二进制和调试信息 | ⬜ | 先 COFF / CodeView、ELF / DWARF 和展开表，先用 lld 验收。 |
+| | 第二阶段　二进制和调试信息 | 🟡 | [x64 对象写出](../selfhost/object/x64.bsl) 支持单函数的外部调用重定位、Win64 COFF / CodeView / .pdata / .xdata 与 Linux ELF / DWARF 5 / .eh_frame。使用手写的指令样例隔离写出器，日常编译继续走 LLVM。下一步扩展类型、作用域和内联记录，接入代码生成并在 IDE 验证。 |
+| | 双对象链接与调试 | ✅ | [调试测试](../tests/debug/debug.py) 在两平台各链接两个独立对象和同一 C 调用者，8 组边界输入与 LLVM 编译的 [源文件](../tests/debug/object.bsl) 分别通过。LLVM 工具、LLDB、自研 CLI、DAP 核对函数、行、变量和跨 C 调用栈。Linux 按 CFI 计算 DW_OP_call_frame_cfa，修复固定按 rbp 读取导致的错值；CodeView 与 .debug_loclists 都验证变量赋值前不可见。 |
+| | 无入口对象 | ✅ | `build --objects` 区分纯导出模块和自举程序。对照样例由 Windows 142 / Linux 141 个对象减至各 1 个，只需外部函数 `object_external`。可执行程序仍要求入口，带 main 的自举保留宿主模块。 |
 | | 第三阶段　BIR 与增量编译 | ⬜ | 用户 2026-12-15 定名 BIR；表示和接口评审后，先接 LLVM 对拍。参考 [.NET、JVM、JavaScript 等源码](backend-references.md)。 |
 | | 第四阶段　快速后端、JIT 和热重载 | ⬜ | x86_64 双 ABI 优先，逐函数差分，复用目标文件和内存装载的生成结果。 |
 | | 第五阶段　链接与独立自举 | ⬜ | 干净环境检验基础安装，追踪所有子进程和链接依赖。 |
