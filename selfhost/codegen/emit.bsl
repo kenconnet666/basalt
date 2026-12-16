@@ -343,7 +343,7 @@ pub const Emitter = struct {
         } else if (self.w.main) |m| {
             self.main_wrapper(m);
         }
-        if (self.opts.debug_info and self.opts.checks) self.debug_tables();
+        if (self.opts.debug_info and self.opts.checks and !self.w.prog.object_library) self.debug_tables();
     }
 
     fn emit_defs(self: *Emitter, unit: u32) void {

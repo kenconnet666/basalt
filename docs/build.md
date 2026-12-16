@@ -413,7 +413,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 |---|---|
 | 纯 Basalt 检查、手写 `extern fn` / `export fn` | 不要求 clang、LLVM 或 C 运行时源码。指定 `--cpu=native` 或 `--time-trace` 时需 LLVM |
 | 导入 C 头模块 | 首次真实导入时查找配套 clang 与 libclang，Android 同时需要 NDK 的 sysroot。缺组件报 C001 |
-| `build --objects`、`dump llvm` | 目标文件和 IR 需要 LLVM 与适配库，无需链接驱动或 `basalt_rt.c` |
+| `build --objects`、`dump llvm` | 目标文件和 IR 需要 LLVM 与适配库，无需链接驱动或 `basalt_rt.c`。`build --objects=目录` 可以只导出函数，由最终链接方提供 `main`。没有 `main` 时不自动引入启动代码、符号化模块或进程级错误名表；函数用到的外部符号（包括运行时检查）仍需最终链接方提供。普通可执行文件构建仍检查入口 |
 | 链接程序 | 需 clang 驱动。宿主程序还要运行时源码，裸机用目标自己的启动代码，热补丁复用主程序符号 |
 | `debug --exe` | 自研调试器直接读取已有程序的符号，macOS 还用 Xcode debugserver。显式 `--lldb` 单独找 LLDB，有格式化脚本时才导入 |
 

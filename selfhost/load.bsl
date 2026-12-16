@@ -458,6 +458,7 @@ pub const Program = struct {
     tests: bool = false, // 测试构建：根包的 .bsl 都读进来（build.md 第 3 节：测试块写在哪个文件里都跑）
     test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
     bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
+    object_library: bool = false, // --objects 只导出库时，启动入口与整程序的符号化表交给最终链接方
     hosted_runtime: bool = false, // 宿主运行时的系统分配、错误返回追踪和 panic 消息；裸机由各包实现
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
@@ -975,6 +976,19 @@ pub const Program = struct {
         const entry = self.module(input, .{}, 0, true);
         if (entry == no_unit) return false;
         self.units.items[entry].requested = true;
+        if (self.object_library) {
+            // 和语义检查的 find_main 一样只看入口模块。带 main 的交叉自举仍要完整运行时。
+            for (self.units.items[entry].module.decls) |decl| {
+                if (decl.data == .fn_decl and !decl.data.fn_decl.is_test and decl.data.fn_decl.name == "main") {
+                    self.object_library = false;
+                    break;
+                }
+            }
+            if (self.object_library) {
+                self.hosted_runtime = false;
+                self.symbolizer = false;
+            }
+        }
         if (self.tests and !self.packages.items[0].implicit) {
             for (self.package_files(self.packages.items[0].dir)) |f| _ = self.module(f, .{}, 0, false);
         }
@@ -1734,6 +1748,25 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
         try #expect(u.prefix != "std.diag.runner" and u.prefix != "std.core.hash.rapid");
     }
     try #expect(allocators == 1 and startups == 1 and mapping == 1);
+}
+
+test "未链接的库对象不自带宿主入口，带 main 的自举保留运行时" {
+    const a = testing.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-object");
+    defer tmp.deinit();
+    const source = try tmp.file(a, "object.bsl");
+    defer mem.free(a, source);
+    for ([_]bool{ true, false }) |library| {
+        try io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}");
+        var p = Program.init(a);
+        defer p.deinit();
+        p.hosted_runtime = true;
+        p.symbolizer = true;
+        p.object_library = true;
+        try #expect(p.load(source) and p.diags.items.len == 0);
+        try #expect(p.object_library == library and p.hosted_runtime != library and p.symbolizer != library);
+        if (library) try #expect(p.units.items.len == 1);
+    }
 }
 
 test "普通构建和基准不把测试运行器的导出当成根" {

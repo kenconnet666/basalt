@@ -289,7 +289,7 @@ const Builder = struct {
         return true;
     }
 
-    // 装模块、检查、报诊断；check 到这里就完了，别的要有 main（测试构建不要）
+    // 装模块、检查、报诊断。生成可执行程序才要求入口；测试和 GPU 各自处理。
     fn load_and_check(self: *Builder) bool {
         const al = self.al();
         const opts = self.opts;
@@ -300,6 +300,7 @@ const Builder = struct {
         // 能自己符号化的目标（PE + PDB、ELF + DWARF）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的），不用 DbgHelp / libbacktrace
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
+        p.object_library = opts.objects_to.len != 0 and p.hosted_runtime and !p.tests;
         p.soft_f128 = opts.target.soft_f128() and !opts.check_only;
         p.bare_runtime = opts.target.bare_runtime(); // 裸机：std 的嵌入式包代替 C 运行时（syntax.md 第 19.3 节）
         p.target = opts.target; // 按它挑 名字.标签.bsl 的变体
@@ -361,7 +362,7 @@ const Builder = struct {
                 io.eprintln($"error: {self.input} has no '@kernel' function (a GPU module's entry point)");
                 return false;
             }
-        } else if (!p.tests and w.main == null) {
+        } else if (!p.tests and w.main == null and opts.objects_to.len == 0) { // --objects 的入口可以由最终链接方提供
             io.eprintln($"error: {self.input} has no 'pub fn main() void'");
             return false;
         }
@@ -1243,7 +1244,7 @@ fn copy_objects(al: mem.Allocator, objs: []const []const u8, dir: []const u8) bo
             return false;
         };
     }
-    io.println($"{objs.len} object files in {dir}");
+    io.println($"{objs.len} object file{if (objs.len == 1) "" else "s"} in {dir}");
     return true;
 }
 
