@@ -196,6 +196,7 @@
 | | 第四阶段　快速后端、JIT 和热重载 | ⬜ | x86_64 双 ABI 优先，逐函数差分，复用目标文件和内存装载的生成结果。 |
 | | 第五阶段　链接与独立自举 | ⬜ | 干净环境检验基础安装，追踪所有子进程和链接依赖。 |
 | | 第六阶段　优化和新目标 | ⬜ | 按实测逐项决定优化及后续架构，保留 LLVM、clang 选择。 |
+| | 半精度转换复用 | ✅ | 编译期的 f16 / bf16 舍入和位模式转换复用 std 的 `Soft(f64)`。修复 f32 与 bf16 指数相同时把次正规数当作含隐含位的问题。标准库遍历全部 65,536 种 bf16 位模式，QEMU 11.1.3 七个 Linux 目标各通过 3 项格式测试。 |
 | | 系统 API 与标准库整理 | 🟡 | 用户 2026-12-15 定底层能力更优时优先使用。按 [std.md 第 0 节](std.md) 比较接口和语义，整理可复用库，随每批工作验收。 |
 | | QEMU 上的标准库回归 | ✅ | 在 7 个 Linux 模拟目标分别编译链接 `std.core` 和 `std.diag` 测试程序，QEMU 11.1.3 实跑 LEB128、半精度互转、DWARF 每目标 2 + 2 + 10 项，合计 98 过。整包扫描不再无条件加入四精度 ABI，避免 s390x、PowerPC64LE、MIPS64EL 编译无关的 bf16 入口失败。这三者与 LoongArch64 按需使用 [半精度转换](../std/core/math/soft_f16_abi.bsl)，保持 f16 签名以选对寄存器。ARMv7 Linux 用 [RTABI 入口](../std/core/math/soft_f16_abi.linux-armv7.bsl) 补齐双精度到半精度的直接舍入。 |
 | | CI 的 QEMU | ✅ | 用户 2026-12-15 要求升级。7 个 Linux 用户态目标用 SHA-256 固定的 Debian QEMU 11.1.3 和显式 `--runner`；裸机在 Debian 13 容器安装 backports 的 qemu-system-arm，两类任务都查最低版本 11.1.3。[原任务](https://github.com/kenconnet666/basalt/actions/runs/49619602401/job/152817662516) 的 QEMU 8.2.2 配 glibc 2.39，ARM64 工作线程栈溢出三次内部 SIGSEGV，10.2.1 又丢 PowerPC64LE 主线程回溯。11.1.3 恢复 ARM64 主线程用例，本地 7 架构定向合计 47 过。完整交叉测试按 AArch64、RISC-V、LoongArch、PowerPC64LE、s390x、MIPS64EL、ARMv7 分别通过 267、266、264、265、266、265、265 项（合计 1858；PowerPC64LE 宿主进程异常后隔离重跑通过），LoongArch 两项原有跳过仍然无法展开信号帧；容器裸机 7 过。[远端实跑](https://github.com/kenconnet666/basalt/actions/runs/49668349746) 的 7 个用户态任务合计 1928 项通过、256 项跳过，裸机 7 项通过，八个任务日志均为 11.1.3。 |

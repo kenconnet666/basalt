@@ -298,11 +298,14 @@ pub const FloatKind = enum {
     }
 };
 
+const Double = math.soft_float.Soft(f64);
+
 // 编译期的浮点值（按 f64 存，eval.bsl）舍入到 k 的精度：f64 / f80 / f128 原样（f80 / f128 的值都是 f64 装得下的）
 pub fn round_float(k: FloatKind, z: f64) f64 {
     return switch (k) {
         .f32 => (z as f32) as f64,
-        .f16, .bf16 => round_narrow(z, k),
+        .f16 => Double.from_rep(Double.extend(f16, Double.trunc(f16, Double.rep(z)))),
+        .bf16 => Double.from_rep(Double.extend(bf16, Double.trunc(bf16, Double.rep(z)))),
         else => z,
     };
 }
@@ -312,37 +315,13 @@ pub fn pow2(n: i32) f64 {
     return #bit_cast(f64, ((n + 1023) as u64) << 52);
 }
 
-// x 舍入到 f16 / bf16（就近、一样近取偶；超出范围的是无穷，太小的是带符号的 0）：按这一档的 ulp 缩放、取整、再放回去（都是精确的）
-fn round_narrow(x: f64, k: FloatKind) f64 {
-    if (x != x or x == 0) return x;
-    const neg = x < 0;
-    const a = if (neg) -x else x;
-    const inf = #bit_cast(f64, (0x7ff0_0000_0000_0000 as u64));
-    if (a == inf) return x;
-    const p = k.precision() as i32;
-    const emax: i32 = (1 << ((k.exponent_bits() - 1) as u5)) - 1;
-    const emin = 1 - emax;
-    const biased = ((#bit_cast(u64, a) >> 52) & 0x7ff) as i32;
-    if (biased == 0) return if (neg) -0.0 else 0.0; // f64 的次正规数比 f16 / bf16 的最小值还小得多
-    const e = biased - 1023;
-    if (e > emax) return if (neg) -inf else inf;
-    const q = #max(e, emin) - (p - 1); // 这一档的 ulp 是 2^q
-    const scaled = a * pow2(-q);
-    var r = #floor(scaled);
-    const frac = scaled - r;
-    if (frac > 0.5 or (frac == 0.5 and ((r as u64) & 1) == 1)) r += 1;
-    const y = r * pow2(q);
-    const max = (2.0 - pow2(1 - p)) * pow2(emax);
-    const z = if (y > max) inf else y;
-    return if (neg) -z else z;
-}
-
-// x（k 能精确表示的值）在 k 里的位模式；NaN 给安静的 NaN
+// f64 转换为目标格式的位模式。窄格式直接舍入，宽格式精确扩展。
 pub fn float_bits(x: f64, k: FloatKind) u128 {
     switch (k) {
         .f64 => return #bit_cast(u64, x),
         .f32 => return #bit_cast(u32, x as f32),
-        .bf16 => return #bit_cast(u32, x as f32) >> 16, // bf16 就是 f32 的高 16 位
+        .f16 => return Double.trunc(f16, Double.rep(x)),
+        .bf16 => return Double.trunc(bf16, Double.rep(x)),
         else => {},
     }
     const p = k.precision();
@@ -370,19 +349,10 @@ pub fn float_bits(x: f64, k: FloatKind) u128 {
     }
     const top = 63 - (#clz(m) as i32); // m 的最高位
     const ex = e + top; // a = 1.xxx × 2^ex
-    const emin = 1 - emax;
-    if (ex >= emin) { // 正规数：最高位对到整数位（f80）或隐含位
-        const mant = shifted(m, frac_bits as i32 - top);
-        const field = if (k == .f80) mant else mant & (((1 as u128) << (frac_bits as u7)) - 1);
-        return sign | (((ex + emax) as u128) << exp_shift) | field;
-    }
-    // 次正规数（只有 f16 走到这：k 能精确表示 x）：按最小的 ulp 2^(emin - frac_bits) 数
-    return sign | shifted(m, e - (emin - frac_bits as i32));
-}
-
-// m 左移 n 位（n 是负的右移；右移掉的都是 0：值是精确的）
-fn shifted(m: u64, n: i32) u128 {
-    return if (n >= 0) (m as u128) << (n as u7) else (m >> ((-n) as u6)) as u128;
+    // 这里只剩 f80 和 f128。即使是最小的非零 f64，扩大后也能用规格化数精确表示。
+    const mant = (m as u128) << ((frac_bits as i32 - top) as u7);
+    const field = if (k == .f80) mant else mant & (((1 as u128) << (frac_bits as u7)) - 1);
+    return sign | (((ex + emax) as u128) << exp_shift) | field;
 }
 
 // k 的位模式 → 值；f64 装不下时（f80 / f128）是 null
@@ -390,7 +360,8 @@ pub fn float_from_bits(raw: u128, k: FloatKind) ?f64 {
     switch (k) {
         .f64 => return #bit_cast(f64, #trunc(u64, raw)),
         .f32 => return #bit_cast(f32, #trunc(u32, raw)) as f64,
-        .bf16 => return #bit_cast(f32, #trunc(u32, raw) << 16) as f64,
+        .f16 => return Double.from_rep(Double.extend(f16, #trunc(u16, raw))),
+        .bf16 => return Double.from_rep(Double.extend(bf16, #trunc(u16, raw))),
         else => {},
     }
     const p = k.precision();
@@ -1683,6 +1654,10 @@ test "浮点的种类：舍入到 f16 / bf16、位模式" {
     #expect(round_float(.f16, 0.1) == 0.0999755859375 and round_float(.bf16, 0.1) == 0.10009765625) catch |err| return err;
     #expect(round_float(.f16, 65519.0) == 65504.0 and round_float(.f16, 65520.0) == inf) catch |err| return err; // 一样近取偶：65504 的尾数是奇数
     #expect(round_float(.f16, 1e-9) == 0.0 and round_float(.f16, pow2(-24)) == pow2(-24)) catch |err| return err; // 最小的次正规数
+    #expect(float_bits(pow2(-134), .bf16) == 0 and float_bits(pow2(-133), .bf16) == 1) catch |err| return err;
+    #expect(float_from_bits(0x8001, .bf16).? == -pow2(-133) and float_bits(-0.0, .f16) == 0x8000) catch |err| return err;
+    // 先舍入到 f32 会落在中点，丢失最后一位。
+    #expect(float_bits(1.0 + pow2(-8) + pow2(-52), .bf16) == 0x3f81) catch |err| return err;
     #expect(float_bits(1.0, .f80) == 0x3fff_8000_0000_0000_0000 and float_bits(-2.5, .f128) == 0xc000_4000_0000_0000_0000_0000_0000_0000) catch |err| return err;
     #expect(float_bits(pow2(-24), .f16) == 1 and float_bits(round_float(.bf16, 0.1), .bf16) == 0x3dcd) catch |err| return err; // 给的值要是它能精确表示的
     #expect(float_from_bits(0x3fff_8000_0000_0000_0000, .f80).? == 1.0 and float_from_bits(1, .f16).? == pow2(-24)) catch |err| return err;

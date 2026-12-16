@@ -283,6 +283,8 @@ pub const Soft(F: type) = struct {
         const e: u32 = #bits(Src) - 1 - m;
         const src_bias: i32 = ((1 as i32) << ((e - 1) as u5)) - 1;
         const a = x as Rep;
+        // bf16 和 f32 的指数范围相同，次正规数扩展后仍是次正规数。
+        if (bias == src_bias) return shl(a, sig_bits - m);
         const src_min_normal: Rep = (1 as Rep) << (m as Sh);
         const src_inf: Rep = (((1 as Rep) << (e as Sh)) - 1) << (m as Sh);
         const src_sign: Rep = (1 as Rep) << ((#bits(Src) - 1) as Sh);
@@ -313,7 +315,8 @@ pub const Soft(F: type) = struct {
         const underflow = ((bias + 1 - dst_bias) as Rep) << (sig_bits as Sh); // 结果最小的规格化数
         const overflow = ((bias + (dst_inf_exp as i32) - dst_bias) as Rep) << (sig_bits as Sh); // 结果的无穷
         var r: Rep = 0; // 结果的位模式在低位
-        if (a_abs -% underflow < a_abs -% overflow) { // 结果是规格化数
+        // 指数相同的格式直接舍入尾数，包括零和次正规数，不能补隐含整数位。
+        if (a_abs < overflow and (bias == dst_bias or a_abs >= underflow)) {
             var x = shr(a_abs, sig_bits - m) - (((bias - dst_bias) as Rep) << (m as Sh));
             const round_bits = a_abs & round_mask;
             if (round_bits > halfway) x += 1;
@@ -503,6 +506,24 @@ test "软浮点：格式转换保留半精度的符号、次正规数、最大�
     #expect(half_widths(0xbe00, 0xbfc00000, 0xbff8000000000000)) catch |err| return err;
     #expect(half_widths(0x7bff, 0x477fe000, 0x40effc0000000000)) catch |err| return err;
     #expect(half_widths(0x7c00, 0x7f800000, 0x7ff0000000000000)) catch |err| return err;
+}
+
+test "软浮点：格式 bf16 和 f32 的次正规数、舍入与 NaN" {
+    const S = Soft(f32);
+    #expect(S.trunc(bf16, 0x00008000) == 0) catch |err| return err;
+    #expect(S.trunc(bf16, 0x00008001) == 1) catch |err| return err;
+    #expect(S.trunc(bf16, 0x807f8000) == 0x8080) catch |err| return err;
+    #expect(S.trunc(bf16, 0x3f808000) == 0x3f80) catch |err| return err;
+    #expect(S.trunc(bf16, 0x3f818000) == 0x3f82) catch |err| return err;
+    #expect(S.trunc(bf16, 0x7f7fffff) == 0x7f80) catch |err| return err;
+    #expect(S.trunc(bf16, 0xff800001) == 0xffc0) catch |err| return err;
+    for (0..65536) |i| {
+        const bits = i as u16;
+        const wide = S.extend(bf16, bits);
+        #expect(wide == (bits as u32) << 16) catch |err| return err;
+        const expected = if (S.is_nan(wide)) bits | 0x40 else bits;
+        #expect(S.trunc(bf16, wide) == expected) catch |err| return err;
+    }
 }
 
 test "软浮点：格式之间互转、和整数互转（同宿主的转换比）" {
