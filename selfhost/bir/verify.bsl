@@ -244,7 +244,9 @@ const Check = struct {
             if (st.backing != null or index >= st.fields.items.len) return error.field;
             elem = st.fields.items[index].ty;
         }
-        if (t != elem or !ir.passable(t)) return error.type;
+        if (t != elem) return error.type;
+        if (t.data == .void_ and a.fields.len != 0) return;
+        if (!ir.passable(t)) return error.type;
     }
 
     fn view(_self: *Check, base: *Type, dest: *Type) anyerror!void {
@@ -377,7 +379,7 @@ const Check = struct {
                 }
             },
             .atomic => |a| (self.atomic(a, at, v.ty) catch |cause| return cause),
-            .load => |addr| if ((self.access(addr, at, false) catch |cause| return cause) != v.ty) return error.type,
+            .load => |addr| if (v.ty.data == .void_ or (self.access(addr, at, false) catch |cause| return cause) != v.ty) return error.type,
             .store => |s| {
                 if (v.ty.data != .void_ or (self.access(s.address, at, true) catch |cause| return cause) != (self.use(s.value, at) catch |cause| return cause)) return error.type;
             },
@@ -931,17 +933,29 @@ fn check_static_slices(a: mem.Allocator, tt: *TypeTable) anyerror!void {
     var data = [_]*hir.Expr{&literal};
     var array = hir.Expr{ .ty = tt.array(elem, 1), .span = .{}, .data = .{ .array_init = &data } };
     var empty = hir.Expr{ .ty = tt.array(elem, 0), .span = .{}, .data = .{ .array_init = &.{} } };
-    var f = Function{ .a, .name = "slices", .args = &.{}, .ret = tt.void_t };
+    const owner = tt.tuple(&.{ view, tt.void_t });
+    const ptr = tt.pointer(owner, true, false, false);
+    var f = Function{ .a, .name = "slices", .args = &.{ptr}, .ret = tt.void_t };
     const bb = f.block();
+    const base = f.put(bb, ptr, .{}, .param);
+    const field = f.put(bb, tt.void_t, .{}, .{ .address = .{ .base = .{ .value = base }, .fields = &.{1} } });
+    const addr = f.put(bb, tt.pointer(tt.void_t, true, false, false), .{}, .{ .ref = field });
     const frozen = f.put(bb, view, .{}, .{ .static_slice = &array });
     const initial = f.put(bb, writable, .{}, .{ .static_slice = &empty });
     const unit = f.put(bb, tt.void_t, .{}, .unit);
     const effect = f.put(bb, tt.void_t, .{}, .{ .atomic = .{ .op = .spin_hint, .args = &.{} } });
     const hole = f.put(bb, view, .{}, .uninitialized);
-    const row = f.put(bb, tt.tuple(&.{ view, tt.void_t }), .{}, .{ .record = &.{ frozen, unit } });
+    const row = f.put(bb, owner, .{}, .{ .record = &.{ frozen, unit } });
     f.finish(bb, .{}, .ret_void);
     _ = verify(&f) catch |err| return err;
     const vs = f.values.items;
+    const ref = vs[addr];
+    vs[addr].ty = tt.pointer(tt.void_t, false, false, false);
+    #expect_error(error.read_only, verify(&f)) catch |err| return err;
+    vs[addr].ty = tt.void_t;
+    vs[addr].op = .{ .load = field };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    vs[addr] = ref;
     vs[initial].ty = tt.slice_z(elem, true, true);
     #expect_error(error.type, verify(&f)) catch |err| return err;
     vs[initial].ty = writable;

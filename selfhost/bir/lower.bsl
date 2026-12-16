@@ -97,8 +97,9 @@ const Builder = struct {
         return self.f.put(self.bb, x.ty, span, .{ .address = loc });
     }
 
-    fn address(self: *Builder, x: *hir.Expr) anyerror!Id {
-        if (!ir.passable(x.ty)) return error.place;
+    fn address(self: *Builder, x: *hir.Expr, for_ref: bool = false) anyerror!Id {
+        // Thread(void) 仍保存结果字段的地址。只取址，不读取 void 作为值。
+        if (!ir.passable(x.ty) and !(for_ref and x.ty.data == .void_ and x.data == .field)) return error.place;
         var p = x;
         var depth: usize = 0;
         while (p.data == .field) {
@@ -211,7 +212,7 @@ const Builder = struct {
                 }
                 return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause });
             },
-            .addr_of => |src| return self.emit_op(x, .{ .ref = self.address(src) catch |cause| return cause }),
+            .addr_of => |src| return self.emit_op(x, .{ .ref = self.address(src, true) catch |cause| return cause }),
             .str => |s| return self.emit_op(x, .{ .bytes = s }),
             .deref, .index => return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause }),
             .array_init => |items| return self.emit_op(x, .{ .array = self.arguments(items, true) catch |cause| return cause }),

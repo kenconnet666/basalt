@@ -65,8 +65,20 @@ fn empty_fields() Marker {
     return .{ .left = 10, .owner = #zero(void), .right = 20 };
 }
 
+@inline(.never)
+fn owner_slot(p: *Marker) *void {
+    return &p.owner;
+}
+
+@inline(.never)
+fn readonly_slot(p: *const Marker) *const void {
+    return &p.owner;
+}
+
 pub fn main() void {
-    const pair = markers(13);
+    var pair = markers(13);
+    const addr = #int_from_ptr(&pair) + #offset_of(Marker, "owner");
+    if (#int_from_ptr(owner_slot(&pair)) != addr or #int_from_ptr(readonly_slot(&pair)) != addr) #panic("owner slot");
     const fixed = empty_fields();
     if (visits != 1 or pair.left != 13 or pair.right != 14 or fixed.left != 10 or fixed.right != 20) #panic("unit");
     const a = words();

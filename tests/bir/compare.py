@@ -580,6 +580,8 @@ def check_atomics(compiler, root, release):
         if bir:
             functions = set(re.findall(r"^bir fn atomics\.(\w+) ->", log, re.M))
             require(not expected - functions, f"{mode}: missing {expected - functions}")
+            require(re.search(r"^bir fn std\.thread\.thread\.spawn\(.* -> Error!Thread\(void\)$", log, re.M),
+                    "spawn with a void result did not use BIR")
             for op in ("atomic.load.acquire", "atomic.store.release", "atomic.rmw.add.relaxed",
                        "atomic.cmpxchg.weak.release.relaxed", "atomic.spin_hint()", "atomic.fence.seq_cst()"):
                 require(op in log, op)
@@ -658,6 +660,9 @@ def check_static_slices(compiler, root, release):
             require(" = static_slice " not in writable and " = slot " in writable, writable)
         if not release:
             ir = (out / "obj" / mode / "static_slices.ll").read_text(encoding="utf-8")
+            for name in ("owner_slot", "readonly_slot"):
+                body = re.search(rf"^define [^\n]*@static_slices\.{name}\(.*?^\}}", ir, re.M | re.S)
+                require(body and "getelementptr" in body[0] and "load i8" not in body[0], name)
             for size in (0, 3):
                 require(re.search(rf"private unnamed_addr constant \[{size} x i32\].*align 4", ir), size)
         require(run(exe) == "static slices ok\n", mode)
