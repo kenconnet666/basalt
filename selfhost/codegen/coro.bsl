@@ -163,6 +163,7 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     e.scopes.clear();
     e.br(c.start);
     e.at_end(c.start);
+    debug.coro_state(e, 0, null);
     coverage.begin(e, f);
     coverage.count_at(e, f.body.?, f.body.?.span);
     stmts.block(e, f.body.?);
@@ -229,7 +230,8 @@ pub fn suspend(e: *Emitter, last: bool, via: ?Callee, awaiter: ?*llvm.Value, may
     const api = e.api;
     const c = &e.coro.?;
     const k = c.points.items.len + 1;
-    _ = api.build_store(e.b, e.i32_const(k as u32), at(e, c.frame, state_at));
+    const store = api.build_store(e.b, e.i32_const(k as u32), at(e, c.frame, state_at));
+    if (!last) debug.coro_state(e, k as u32, store);
     if (last) _ = api.build_store(e.b, e.null_ptr(), at(e, c.frame, resume_at));
     const resume = if (last) null else e.new_block("coro.resume");
     var next: ?*llvm.Value = null;
@@ -490,7 +492,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     }
     api.instruction_erase_from_parent(br);
     api.position_builder_before(e.b, sw);
-    debug.bind_coro(e, c.frame, offsets);
+    debug.bind_coro(e, c.frame, offsets, sw, state_at);
     e.at_end(bad);
     _ = api.build_unreachable(e.b);
     return num.next_multiple_of(cur, frame_align);

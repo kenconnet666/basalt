@@ -19,6 +19,7 @@ import .sym.dwarf.{Dwarf};
 import .sym.unwind;
 import .sym.eh_frame;
 import .debugserver;
+import .debugger_coro.{Suspension, suspended_locals};
 
 pub const DebugError = error{ out_of_memory, unsupported, launch_failed, no_symbols, not_found, bad_state, system_error };
 
@@ -679,16 +680,27 @@ pub const Debugger = struct {
 
     // 按调试信息里的偏移和类型读字段，不解析展示给人的字符串。
     pub fn children(self: *Debugger, out: mem.Allocator, parent: ValueRef) DebugError![]LocalValue {
+        if (parent.coro_pc != 0) return suspended_locals(self, out, parent);
         if (parent.count != 0) return self.elements(out, parent, 0, 0);
         const fields = try os_fields(parent.symbols, out, parent.type_index);
         var values: List(LocalValue) = .{};
         defer values.deinit(out);
-        for (fields) |field| {
+        var has_frame = false;
+        var has_handle = false;
+        for (fields, 0..) |field, i| {
+            if (field.name == "frame") has_frame = true;
             const ti = os_type_info(parent.symbols, out, field.type_index) catch continue;
             if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
             const addr = parent.address +% field.offset;
             if (addr < parent.address) continue;
+            if (i == 0 and field.offset == 0 and field.name == "handle" and ti.kind == .pointer and ti.size == 8) has_handle = true;
             values.push(out, read_value(self, parent.symbols, out, field.name, false, addr, ti, field.type_index)) catch return error.out_of_memory;
+        }
+        // 与 async fn 的句柄布局一致，真实字段优先于调试器的虚拟字段。
+        if (has_handle and !has_frame) {
+            if (Suspension.read(self, parent.address)) |info| {
+                if (info.view(self, out, self.symbols(info.entry))) |child| values.push(out, child) catch return error.out_of_memory;
+            }
         }
         return values.to_owned_slice(out) catch return error.out_of_memory;
     }
@@ -727,7 +739,7 @@ pub const Debugger = struct {
 };
 
 // 只有地址和类型号可以跨请求保存；名字、格式化后的文字都在这一次请求的分配器里。
-pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32, element: u32 = 0, count: u32 = 0 };
+pub const ValueRef = struct { symbols: *Symbols, address: u64, type_index: u32, size: u32, element: u32 = 0, count: u32 = 0, coro_pc: u64 = 0, initial: bool = false };
 
 const ValuePath = struct {
     rest: []const u8,

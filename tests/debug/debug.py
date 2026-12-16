@@ -399,7 +399,7 @@ def coroutine_debug(basalt, tool):
     release = os.path.join(OUT, 'coroutine-release' + ('.exe' if sys.platform == 'win32' else ''))
     subprocess.run([basalt, 'build', source, '--release', '-o', release], cwd=ROOT, check=True, timeout=180)
     subprocess.run([release], cwd=ROOT, check=True, timeout=20)
-    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 33, 47, 49)]
+    cmds = [f'b coroutine.bsl:{n}' for n in (11, 13, 6, 23, 33, 57, 59)]
     cmds += ['c', 'locals', 'c', 'locals', 'c', 'locals', 'c', 'bt', 'frame 1', 'locals', 'c', 'locals',
              'c', 'frame 1', 'locals', 'c', 'locals', 'c', 'locals',
              'c', 'p base.values[1]', 'p current.values[1]', 'c', 'p base.values[1]', 'p current.values[1]', 'c']
@@ -411,10 +411,32 @@ def coroutine_debug(basalt, tool):
           r'local one: u32 = 42.*local two: u32 = 101.*#0 coroutine\.bump .*#1 coroutine\.pairs [^\n]*:12.*'
           r'coroutine\.parent [^\n]*:23.*param start: u32 = 18.*local before: u32 = 20.*'
           r'local received: u32 = 21.*exited with code 0')
-    assert re.findall(r'breakpoint \d+, coroutine\.records [^\n]*:(\d+)', out) == ['47', '49'], out
+    assert re.findall(r'breakpoint \d+, coroutine\.records [^\n]*:(\d+)', out) == ['57', '59'], out
     assert re.findall(r'base\.values\[1\]: u64 = (\d+)', out) == ['20', '20'], out
     assert re.findall(r'current\.values\[1\]: u64 = (\d+)', out) == ['20', '27'], out
+    assert '__basalt_coro_v1' not in out, out
+    cmds = [f'b coroutine.bsl:{n}' for n in (31, 33, 34, 35, 40, 41, 42, 44, 47, 49)]
+    cmds += ['c', 'p a.frame', 'p a.frame.seed', 'p b.frame.seed']
+    for _ in range(3):
+        cmds += ['c', 'p a.frame', 'p b.frame', 'p a.frame.current', 'p b.frame.current']
+    cmds += ['c', 'p g.frame.base.values[1]', 'c', 'p g.frame.current.values[1]',
+             'c', 'p g.frame.current.values[1]', 'c', 'p a.frame', 'p g.frame',
+             'c', 'p pending.frame', 'p pending.frame.before', 'c', 'p pending.frame', 'c']
+    out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                  input='\n'.join(cmds) + '\n', encoding='utf-8', errors='replace', timeout=60)
+    check('从句柄查看初始参数、挂起位置和完成状态', out,
+          r'coroutine\.pairs \(initial\).*a\.frame\.seed: u32 = 41.*b\.frame\.seed: u32 = 100.*'
+          r'coroutine\.pairs \(state 1 at [^\n]*coroutine\.bsl:11\).*'
+          r'coroutine\.pairs \(state 2 at [^\n]*coroutine\.bsl:13\).*'
+          r'coroutine\.pairs \(completed\).*coroutine\.records \(completed\).*'
+          r'coroutine\.blocked \(state 1 at [^\n]*coroutine\.bsl:78\).*pending\.frame\.before: u32 = 12.*'
+          r'coroutine\.blocked \(completed\).*exited with code 0')
+    assert re.findall(r'a\.frame\.current: u32 = (\d+)', out) == ['42', '52', '52'], out
+    assert re.findall(r'b\.frame\.current: u32 = (\d+)', out) == ['101', '101', '111'], out
+    assert 'g.frame.base.values[1]: u64 = 20' in out, out
+    assert re.findall(r'g\.frame\.current\.values\[1\]: u64 = (\d+)', out) == ['20', '27'], out
     dap(basalt, exe, coroutine=True)
+    dap(basalt, exe, suspended=True)
     if not old_lldb:
         trace = lldb(tool, exe, 'coroutine', ['b coroutine.bsl:13', 'run', 'frame variable seed current',
                                              'continue', 'frame variable seed current', 'continue'])
@@ -515,7 +537,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=False):
+def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=False, suspended=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -577,6 +599,46 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=None, coroutine=F
             return
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
+        if suspended:
+            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'coroutine.bsl')}
+            cases = [(31, 'a', {'seed': '41'}), (33, 'a', {'seed': '41', 'current': '42'}),
+                     (34, 'b', {'seed': '100', 'current': '101'}), (35, 'b', {'seed': '100', 'current': '111'}),
+                     (44, 'a', {}), (47, 'pending', {'seed': '7', 'before': '12'}), (49, 'pending', {})]
+            bps = request('setBreakpoints', source=src, breakpoints=[{'line': row[0]} for row in cases])['breakpoints']
+            assert all(b['verified'] for b in bps), bps
+            request('configurationDone')
+            old_ref = 0
+            for line, var, expected in cases:
+                tid = event('stopped')['threadId']
+                top = request('stackTrace', threadId=tid, levels=1)['stackFrames'][0]
+                assert top['line'] == line, top
+                if old_ref:
+                    request('variables', ok=False, variablesReference=old_ref)
+                value = request('evaluate', frameId=top['id'], expression=var)
+                fields = request('variables', variablesReference=value['variablesReference'])['variables']
+                assert [v['name'] for v in fields] == ['handle', 'frame'], fields
+                frame = fields[1]
+                ref = frame['variablesReference']
+                assert request('evaluate', frameId=top['id'], expression=var + '.frame')['variablesReference'] == ref
+                if expected:
+                    assert ref > 0, frame
+                    items = request('variables', variablesReference=ref)['variables']
+                    assert {v['name']: v['value'] for v in items} == expected, items
+                    for key, val in expected.items():
+                        assert request('evaluate', frameId=top['id'], expression=var + '.frame.' + key)['result'] == val
+                    old_ref = ref
+                else:
+                    assert ref == 0 and '(completed)' in frame['value'], frame
+                if line in (31, 44, 47, 49):
+                    key = 'current' if var == 'a' else 'received'
+                    request('evaluate', ok=False, frameId=top['id'], expression=var + '.frame.' + key)
+                request('continue', threadId=tid)
+            assert event('exited')['exitCode'] == 0
+            event('terminated')
+            request('disconnect')
+            assert p.wait(timeout=5) == 0
+            print('ok   DAP 展开挂起句柄、检查初始化范围、完成状态和旧引用失效')
+            return
         if coroutine:
             src = {'path': os.path.join(ROOT, 'tests', 'debug', 'coroutine.bsl')}
             lines = (11, 6, 13, 23)

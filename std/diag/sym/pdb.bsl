@@ -234,18 +234,51 @@ pub const Pdb = struct {
         return frames.items[0];
     }
 
-    pub fn lookup_frames(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, frames: *List(Frame)) Error!bool {
-        var f = Frame{};
-        var imod: ?usize = null;
+    fn module_at(self: *const Pdb, isect: u16, off: u32) ?Module {
         for (self.contribs) |c| {
-            if (c.isect == isect and off >= c.off and off - c.off < c.size) {
-                imod = c.imod;
-                break;
+            if (c.isect != isect or off < c.off or off - c.off >= c.size) continue;
+            if (c.imod >= self.modules.len or self.modules[c.imod].stream == 0xffff) return null;
+            return self.modules[c.imod];
+        }
+        return null;
+    }
+
+    // 编译器用只覆盖状态写入指令的 S_LOCAL 标记挂起点。标记必须属于给定的恢复函数，
+    // 并且是完整的间接位置；不能把普通局部量或其他函数的同名记录当成挂起点。
+    pub fn coro_site(self: *const Pdb, isect: u16, entry: u32, label: []const u8) Error!?Spot {
+        const m = self.module_at(isect, entry) orelse return null;
+        const ms = try self.cached_stream(m.stream);
+        if (m.sym_bytes > ms.len) return error.bad_pdb;
+        var at: usize = 4;
+        var end = m.sym_bytes as usize;
+        var size: u32 = 0;
+        var matched = false;
+        while (at + 4 <= end) {
+            const len = try u16_at(ms, at) as usize;
+            const kind = try u16_at(ms, at + 2);
+            if (len < 2 or len + 2 > end - at) return error.bad_pdb;
+            const rec = ms[at + 4 .. at + 2 + len];
+            at += 2 + len;
+            if (kind == 0x1110 or kind == 0x110f or kind == 0x1147 or kind == 0x1146) {
+                if (size != 0) break;
+                if (rec.len < 35 or try u16_at(rec, 32) != isect or try u32_at(rec, 28) != entry) continue;
+                size = try u32_at(rec, 12);
+                end = try u32_at(rec, 4) as usize;
+                if (end < at or end > m.sym_bytes) return error.bad_pdb;
+            } else if (size != 0) {
+                if (matched and kind == 0x1177 and rec.len >= 20 and try u16_at(rec, 2) == 0) {
+                    const addr = try u32_at(rec, 12);
+                    if (try u16_at(rec, 16) == isect and addr >= entry and addr - entry < size and try u16_at(rec, 18) != 0) return .{ .isect, .off = addr };
+                }
+                matched = kind == 0x113e and rec.len > 6 and cstr_at(rec, 6) == label;
             }
         }
-        if (imod) |mi| {
-            if (mi < self.modules.len and self.modules[mi].stream != 0xffff) try self.in_module(out, self.modules[mi], isect, off, &f, frames);
-        }
+        return null;
+    }
+
+    pub fn lookup_frames(self: *Pdb, out: mem.Allocator, isect: u16, off: u32, frames: *List(Frame)) Error!bool {
+        var f = Frame{};
+        if (self.module_at(isect, off)) |m| try self.in_module(out, m, isect, off, &f, frames);
         if (f.func.len == 0) try self.in_publics(out, isect, off, &f);
         if (f.func.len == 0 and f.line == 0) return false;
         frames.push(out, f) catch return error.out_of_memory;
@@ -358,16 +391,7 @@ pub const Pdb = struct {
 
     // 段号:偏移 所在函数的、这个地址上有效的局部变量和形参（S_LOCAL + S_DEFRANGE_FRAMEPOINTER_REL / S_DEFRANGE_REGISTER_REL 里相对 RBP / RSP 的）
     pub fn locals_at(self: *const Pdb, out: mem.Allocator, isect: u16, off: u32, site: usize = 0) Error!?Locals {
-        var imod: ?usize = null;
-        for (self.contribs) |c| {
-            if (c.isect == isect and off >= c.off and off - c.off < c.size) {
-                imod = c.imod;
-                break;
-            }
-        }
-        const mi = imod orelse return null;
-        if (mi >= self.modules.len or self.modules[mi].stream == 0xffff) return null;
-        const m = self.modules[mi];
+        const m = self.module_at(isect, off) orelse return null;
         const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
         var items: List(Local) = .{};
@@ -425,6 +449,11 @@ pub const Pdb = struct {
                     local_base = #trunc(u8, (flags >> 14) & 3);
                     param_base = #trunc(u8, (flags >> 16) & 3);
                 } else if (kind == 0x113e and d.len >= 7 and (if (sites.items.len == 0) 0 else sites.items[^1]) == site) { // S_LOCAL：类型号、标志（低位 1 是形参）、名字
+                    if (cstr_at(d, 6).starts_with(frame.coro_marker)) {
+                        cur = null;
+                        at += 2 + len;
+                        continue;
+                    }
                     const flags = try u16_at(d, 4);
                     items.push(out, .{ .name = mem.dupe(out, u8, cstr_at(d, 6)) catch return error.out_of_memory, .type_index = try u32_at(d, 0), .is_param = (flags & 1) != 0, .offset = 0, .lo = 0, .hi = 0 }) catch return error.out_of_memory;
                     cur = items.items.len - 1;

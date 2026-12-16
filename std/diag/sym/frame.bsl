@@ -1,5 +1,8 @@
 // 调用栈里的一帧（符号读取的统一结果：PDB、DWARF 都给这个）
 
+// 只存在于调试信息里。状态号的作用域是对应协程的恢复函数。
+pub const coro_marker = "__basalt_coro_v1$";
+
 pub const Frame = struct {
     func: []const u8 = "",
     file: []const u8 = "",
