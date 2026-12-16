@@ -620,10 +620,7 @@ fn slice(e: *Emitter, x: *hir.Expr, s: hir.SliceOf) Val {
 // ---------------------------------------------------------------- 调用
 
 pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
-    // 普通 inline fn 交给 LLVM 展开，不经过贴入块的 enter_block。
-    if (c.callee.inline_always) {
-        if (e.dbg) |d| d.inline_count += 1;
-    }
+    if (e.dbg) |d| d.call_count += 1;
     const info = e.declare(c.callee).*; // 拷一份：生成实参时会声明别的函数，表长了就挪地方
     if (info.c) |l| return cabi.c_call(e, l, c.callee.ty.?.data.function, info.func, c.args, dst);
     const r = call_with(e, info.ty, info.func, info.sret, c.callee.ty.?.data.function.ret, c.args, null, dst);
@@ -633,6 +630,7 @@ pub fn call(e: *Emitter, c: hir.Call, dst: ?*llvm.Value) Val {
 
 // s.name()：从函数表里取出槽，第一个实参是接口值的上下文
 fn iface_call(e: *Emitter, c: *hir.IfaceCall, dst: ?*llvm.Value) Val {
+    if (e.dbg) |d| d.call_count += 1;
     const v = value(e, c.iface);
     var sret = false;
     const fty = e.lower_fn(c.sig.data.function, &sret, null);
@@ -644,6 +642,7 @@ fn iface_call(e: *Emitter, c: *hir.IfaceCall, dst: ?*llvm.Value) Val {
 
 // 调一个值：Fn（函数指针是前一半，上下文是后一半、排在实参前面）或者 *fn（就是函数指针）
 fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
+    if (e.dbg) |d| d.call_count += 1;
     const v = value(e, c.callee);
     if (!c.closure) { // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
         if (cabi.lower(e, c.lowered, false)) |l| return cabi.c_call(e, l, c.lowered.data.function, v.a.?, c.args, dst);

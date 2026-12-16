@@ -38,7 +38,7 @@ pub const Debug = struct {
     inlined_at: ?*Md = null,
     unit: u32 = 0, // 这一层（函数或者贴进来的 inline fn）写在哪个文件
     stack: List(InlineCtx) = .{},
-    inline_count: usize = 0, // 一次初始化前后比对，识别期间内联进来的调用
+    call_count: usize = 0, // 一次初始化前后比对，识别期间发生的调用
 };
 
 const dw_ate_boolean: u32 = 0x02;
@@ -175,13 +175,13 @@ fn fn_span(e: *Emitter, f: *hir.Function) Span {
     return .{ .unit = f.unit, .begin = s.begin, .end = s.end };
 }
 
-// dbg_declare 本身没有生效起点。初始化期间执行内联函数时，用初始化之后的词法范围
-// 描述接收结果的变量，防止在内联函数里停下时读到调用者尚未写入的帧槽。
+// dbg_declare 本身没有生效起点。初始化期间执行函数时，用初始化之后的词法范围
+// 描述接收结果的变量，防止在被调函数里停下时读到调用者尚未写入的帧槽。
 pub fn initialized(e: *Emitter, l: *hir.Local, slot: *llvm.Value, before: usize) void {
     const d = e.dbg orelse return;
     const sc = d.scope orelse return;
     if (l.hidden or l.name == "_" or e.terminated()) return;
-    if (before != d.inline_count and l.span.unit < e.w.prog.units.items.len) {
+    if (before != d.call_count and l.span.unit < e.w.prog.units.items.len) {
         d.scope = e.api.di_builder_create_lexical_block(d.di, scope_for(e, sc, l.span.unit), file(e, l.span.unit), e.line(l.span), col(e, l.span));
     }
     variable(e, l, slot, 0);
@@ -254,7 +254,7 @@ pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
     if (blk.inlined) |inl| {
         d.stack.push(e.a, .{ .scope = d.scope, .inlined_at = d.inlined_at, .unit = d.unit }).!;
         saved.pushed = true;
-        d.inline_count += 1;
+        d.call_count += 1;
         const site = blk.call_site;
         d.inlined_at = api.di_builder_create_debug_location(e.ctx, e.line(site), col(e, site), scope_for(e, sc, site.unit), d.inlined_at);
         d.scope = inline_subprogram(e, inl);
