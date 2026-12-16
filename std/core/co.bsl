@@ -163,7 +163,7 @@ pub const Options = struct {
     stack_size: usize = 56 * 1024, // 能用的栈（取整到页；另外有一页保护页）
 };
 
-const State = enum(u8) { created, running, suspended, done };
+const State = enum(u8) { created, running, suspended, done, never_started };
 
 // 不分返回类型的有栈协程（在交接的那一块的最前面）：Coroutine(R) 包着它；调度器（事件版 Io）直接管一群它
 pub const Fiber = struct {
@@ -184,7 +184,7 @@ pub const Fiber = struct {
 
     // 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic；debug 档在别的线程上 resume 也 panic）
     pub fn resume(self: *Fiber) void {
-        if (self.state == .done) #panic("co: resumed a finished coroutine");
+        if (self.is_done()) #panic("co: resumed a finished coroutine");
         if (self.state == .running) #panic("co: resumed a running coroutine (from inside itself?)");
         if (builtin.mode == .debug and self.owner != #int_from_ptr(&thread_mark))
             #panic("co: resumed a coroutine on another thread (a coroutine stays on the thread that made it: its thread-locals and the current coroutine are per thread)");
@@ -192,15 +192,15 @@ pub const Fiber = struct {
     }
 
     pub fn is_done(self: *const Fiber) bool {
-        return self.state == .done;
+        return self.state == .done or self.state == .never_started;
     }
 
     // 取消：叫醒它，它正在等的让出返回 error.canceled（没开始的就不跑了）
     pub fn cancel(self: *Fiber) void {
-        if (self.state == .done) return;
+        if (self.is_done()) return;
         self.canceled = true;
         if (self.state == .created) {
-            self.state = .done;
+            self.state = .never_started;
             return;
         }
         if (self.state == .suspended) switch_in(self);
@@ -210,7 +210,7 @@ pub const Fiber = struct {
     pub fn destroy(self: *Fiber) void {
         if (self.state == .running) #panic("co: destroyed a running coroutine");
         self.cancel();
-        if (self.state != .done) #panic("co: a coroutine was canceled but kept going (an error.canceled was swallowed?)");
+        if (!self.is_done()) #panic("co: a coroutine was canceled but kept going (an error.canceled was swallowed?)");
         bs_stack_free(self.lo, self.size);
     }
 };
@@ -333,9 +333,11 @@ pub const Coroutine(R: type) = struct {
         return f.is_done();
     }
 
-    // 做完以后的返回值
+    // 只有入口实际运行完才写入结果。未启动就取消、已交出或已释放时都不能读取旧栈。
     pub fn result(self: *const Self) R {
-        if (!self.is_done()) #panic("co.Coroutine.result: it hasn't finished");
+        const f = self.fiber orelse #panic("co.Coroutine.result: already released");
+        if (f.state == .never_started) #panic("co.Coroutine.result: canceled before start");
+        if (f.state != .done) #panic("co.Coroutine.result: it hasn't finished");
         return self.out.*;
     }
 

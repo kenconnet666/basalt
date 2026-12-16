@@ -70,6 +70,7 @@ threadlocal var owned_stack: SignalStack = .{};
 threadlocal var previous_stack: SignalStack = .{ .flags = disabled };
 
 export fn bs_thread_init() void {
+    pages.stack_thread_init();
     if (builtin.os == .windows) {
         // 崩溃过滤器还要在原线程上创建报告线程。
         var guarantee: u32 = 64 * 1024;
@@ -99,6 +100,7 @@ export fn bs_thread_init() void {
 }
 
 export fn bs_thread_exit() void {
+    pages.stack_thread_exit();
     if (alternate) {
         const p = owned_stack.sp orelse return;
         var current: SignalStack = .{};

@@ -373,8 +373,11 @@ c.deinit(); // 还挂着就取消它，让出点返回 error.canceled，等它�
 
 - 第七批做了（自己定的细节）：当前协程按线程记，让出的函数不用收 `*Coroutine`（`co.yield_now()` / `co.wait_frames(n)`，事件版 `Io` 在普通函数里等 IO 时就是这样让的）；
   协程里可以再 resume 别的协程（它让出时回到 resume 它的地方）；`co.Coroutine(R)` 的 R 是函数的返回值。
-- 栈大小可配（`.stack_size`，默认 56 KB，同 minicoro 的默认）。改了做法（自己定的）：栈不从分配器拿，按页向系统要（`VirtualAlloc` / `mmap`），
+- 栈大小可配（`.stack_size`），手动 `co.spawn` 默认 56 KiB，`io.Evented` 和 `io.SimIo` 的子协程默认 256 KiB。栈按页向系统申请（`VirtualAlloc` / `mmap`），
   函数、参数和结果放在栈的最上面，最低的一页不可访问。`std.sys.pages` 为 Windows 栈保留地址后只提交可用部分，POSIX 先映射再保护最低页。栈大小加交接块、向上取整或预留保护页时溢出，或者保护设置失败，都返回 `out_of_memory`。调试器里每个协程是一段独立的栈。
+- 自己定的做法是只在未启用消毒器的 Release 中缓存栈。已登记的线程按实际页数复用同尺寸栈，避免反复映射、设置保护页和解除映射。只复用已经释放的栈，重新初始化上下文，挂起的协程仍独占原栈。未启动就取消或交出、释放句柄后不能取结果。
+- 每线程只缓存一种尺寸，单块可用区不超过 512 KiB，连保护页最多保留 12 MiB 且不超过 256 块。最后一块在用栈归还时清空缓存，最多保留刚归还的一块不超过 128 KiB 的小栈。线程退出时清空。POSIX 信号备用栈独立分配、注册和释放。缩小 `.stack_size` 可以减少并发占用，须先测最深调用、递归和 C 回调的栈需求。
+- [协程基准](../spikes/coroutines/bench.py)用 `python spikes/coroutines/bench.py <编译器> --csv <输出文件>` 运行，`--baseline-std <旧版标准库目录>` 可加入对照。计时不含构建和进程启动。内存按任务挂起、完成、事件循环关闭三个阶段相对主协程就绪时的读数统计，Windows 另报私有提交量，Linux 另报虚拟地址空间。
 - 切栈是运行时里的一小段汇编（`bs_ctx_switch`，Win64 和 SysV 各一份）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，
   Windows 上连 xmm6～15、TEB 里的栈范围（StackBase / StackLimit / DeallocationStack）和 FiberData 一起换（C++ 异常、SEH 展开看它们）；
   入口的跳板带展开信息（Linux `.cfi_undefined rip`、Windows 的 SEH、返回地址是 0），协程里 panic 的回溯到协程的入口停住。别的都是 basalt。

@@ -65,17 +65,92 @@ fn page_size() usize {
     return n;
 }
 
-pub const reserve_stack = bs_stack_alloc;
-pub const release_stack = bs_stack_free;
+// 同一线程只缓存一种页数的向下增长栈。链表放在已经用过的栈顶，不触碰下方的新页或保护页。
+// Debug 和消毒器仍直接归还映射，便于及时发现释放后访问。未登记的外部线程没有清理点，不缓存。
+const reuse = builtin.mode == .release and builtin.sanitize == .none;
+const max_cache_bytes = 12 * 1024 * 1024;
+const max_cached_stacks = 256;
+const max_stack_bytes = 512 * 1024;
+const idle_stack_bytes = 128 * 1024;
+const Link = struct { next: ?[*]u8 };
+const StackCache = struct {
+    enabled: bool = false,
+    live: usize = 0,
+    size: usize = 0,
+    count: usize = 0,
+    head: ?[*]u8 = null,
+
+    fn link(lo: [*]u8, size: usize) *Link {
+        return #ptr_from_int(*Link, #int_from_ptr(lo) + size - #size_of(Link));
+    }
+
+    fn pop(self: *StackCache) [*]u8 {
+        const lo = self.head.?;
+        self.head = StackCache.link(lo, self.size).next;
+        self.count -= 1;
+        return lo;
+    }
+
+    fn trim(self: *StackCache) void {
+        while (self.head != null) release_stack(self.pop(), self.size);
+    }
+
+    fn put(self: *StackCache, lo: [*]u8, size: usize, page: usize) bool {
+        if (self.live == 0) return false;
+        self.live -= 1;
+        // 退出最后一个协程（含事件循环的主栈）时只留一块小栈给连续的 spawn。
+        if (self.live == 0) self.trim();
+        if (page == 0 or size == 0 or size > max_stack_bytes or size % page != 0) return false;
+        if (self.live == 0 and size > idle_stack_bytes) return false;
+        if (self.count >= max_cached_stacks or (self.count + 1) * (size + page) > max_cache_bytes) return false;
+        if (self.count != 0 and self.size != size) return false;
+        self.size = size;
+        StackCache.link(lo, size).next = self.head;
+        self.head = lo;
+        self.count += 1;
+        return true;
+    }
+};
+
+threadlocal var stacks: StackCache = .{};
+
+pub fn stack_thread_init() void {
+    if (reuse) stacks.enabled = true;
+}
+
+pub fn stack_thread_exit() void {
+    if (!reuse) return;
+    stacks.trim();
+    stacks = .{};
+}
+
+// 信号备用栈有独立的注册和撤销过程，直接向系统申请，不参与协程栈复用。
+pub fn reserve_stack(size: *usize) ?[*]u8 {
+    return allocate_stack(size, false);
+}
+
+export fn bs_stack_alloc(size: *usize) ?[*]u8 {
+    return allocate_stack(size, reuse and stacks.enabled);
+}
+
+export fn bs_stack_free(lo: [*]u8, size: usize) void {
+    if (reuse and stacks.enabled and stacks.put(lo, size, page_size())) return;
+    release_stack(lo, size);
+}
 
 // 只在保护页就绪后写回可用长度。页取整、加保护页和地址计算都必须能表示。
-export fn bs_stack_alloc(size: *usize) ?[*]u8 {
+fn allocate_stack(size: *usize, cached: bool) ?[*]u8 {
     const page = page_size();
     if (page == 0 or size.* == 0) return null;
     const rounded = #checked_add(size.*, page - 1) orelse return null;
     const usable = rounded / page * page;
     const total = #checked_add(usable, page) orelse return null;
     if (total > (~(0 as usize) >> 1)) return null;
+    if (cached and stacks.head != null and stacks.size == usable) {
+        size.* = usable;
+        stacks.live += 1;
+        return stacks.pop();
+    }
     var lo: [*]u8 = undefined;
     if (windows) {
         // 先保留整段地址，再只提交可用页。最低的一页保持不可访问。
@@ -94,11 +169,12 @@ export fn bs_stack_alloc(size: *usize) ?[*]u8 {
         }
         lo = #ptr_from_int([*]u8, base + page);
     } else return null;
+    if (cached) stacks.live += 1;
     size.* = usable;
     return lo;
 }
 
-export fn bs_stack_free(lo: [*]u8, size: usize) void {
+pub fn release_stack(lo: [*]u8, size: usize) void {
     const page = page_size();
     if (page == 0) return;
     const base = #checked_sub(#int_from_ptr(lo), page) orelse return;
