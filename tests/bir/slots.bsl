@@ -154,6 +154,23 @@ fn make_row(calls: *usize) Row {
 }
 
 @inline(.never)
+fn returned_item(start: usize) u32 {
+    var calls = start;
+    const v = make_row(&calls)[next(&calls)];
+    return v * 10 + calls as u32;
+}
+
+@inline(.never)
+fn pair_array(n: u32) [2]Pair {
+    return .{ .{ .x = 2, .y = n }, .{ .x = n, .y = 9 } };
+}
+
+@inline(.never)
+fn returned_field(n: u32, index: usize) u32 {
+    return pair_array(n)[index].x;
+}
+
+@inline(.never)
 fn row_length(rows: []const Row, index: usize) usize {
     return rows[index].len;
 }
@@ -194,6 +211,8 @@ pub fn main() anyerror!void {
     }
     var rows = [_]Row{.{ 7, 8, 9 }};
     if (n == 4) { _ = row_length(&rows, 1); }
+    if (n == 5) { _ = returned_item(2); }
+    if (returned_item(0) != 52 or returned_item(1) != 63 or returned_field(44, 1) != 44) return error.returned_array;
     var calls: usize = 0;
     if (volatile_length(&rows as [*]volatile Row, &calls) != 3 or calls != 1) return error.volatile_length;
     const compile_length = comptime lengths();

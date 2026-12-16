@@ -675,6 +675,7 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
         }
     }
     const exit_value: Val = call_ready(e, fty, callee, ret_type, args.items, sret, dst);
+    if (ret_type.data == .noreturn) e.dead_block();
     args.deinit(e.a);
     return exit_value;
 }
@@ -687,7 +688,6 @@ pub fn call_ready(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, ret_type: *
     e.last_call = ci;
     if (ret_type.data == .noreturn) {
         _ = e.api.build_unreachable(e.b);
-        e.dead_block();
         return .{};
     }
     switch (e.cat(ret_type)) {

@@ -725,7 +725,12 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         const inner = new_block(b, w.body.span);
         b.push_scope();
         bind_capture(b, cap, payload, inner);
-        if (w.cont) |c| s.cont = stmt(b, c);
+        if (w.cont) |c| {
+            for decl in inner.stmts.items {
+                if (decl.data == .var_ and !decl.data.var_.local.hidden) decl.data.var_.local.step_capture = true;
+            }
+            s.cont = stmt(b, c);
+        }
         if (w.body.data == .block) {
             push_stmts(b, inner, w.body.data.block.stmts);
         } else if (stmt(b, w.body)) |x| {

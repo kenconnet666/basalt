@@ -304,6 +304,11 @@ const Output = struct {
                 }
                 return .{ .a = dst };
             },
+            .array_item => |item| {
+                const t = self.f.values.items[item.base].ty;
+                const ptr = exprs.array_element(e, t, self.values[item.base].a.?, self.values[item.index].a.?, item.checked, v.span);
+                return e.load(ptr, v.ty);
+            },
             .array_view => |id| {
                 const base = self.f.values.items[id].ty;
                 const t = if (base.data == .pointer) base.data.pointer.elem else base;
@@ -505,6 +510,7 @@ const Output = struct {
                 const has_else = self.f.blocks.items[sw.otherwise].end != .missing_case;
                 stmts.switch_dispatch(e, self.values[sw.subject].a.?, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
             },
+            .call_exit => |c| _ = self.call(c),
             .trap => intrinsics.trap(e),
             .panic => |id| intrinsics.stop(e, self.values[id], false, b.span),
             .panic_error => |id| intrinsics.stop(e, self.values[id], true, b.span),

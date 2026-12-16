@@ -167,6 +167,40 @@ fn cleanup() u64 {
 }
 
 @inline(.never)
+fn next_item(n: u32) ?u32 {
+    if (n >= 5) return null;
+    return n + 1;
+}
+
+// 内外层均使用捕获步进。带标签的 continue 只能执行外层步进。
+@inline(.never)
+fn captures() u32 {
+    var cursor: ?u32 = 1;
+    var sum: u32 = 0;
+    outer: while (cursor) |row| : (cursor = next_item(row)) {
+        if (row == 2) continue;
+        var inner: ?u32 = 1;
+        while (inner) |column| : (inner = next_item(column)) {
+            if (column == 2) continue;
+            if (column == 4) continue :outer;
+            sum += row * 10 + column;
+        }
+    }
+    return sum;
+}
+
+@inline(.never)
+fn branch_exit(n: u8) u8 {
+    return switch (n) {
+        0 => 3,
+        else => {
+            if (n == 1) return 5;
+            return 7;
+        },
+    };
+}
+
+@inline(.never)
 fn paired(xs: []const u32, ys: []const u32) u32 {
     var sum: u32 = 0;
     for x, y in xs, ys {
@@ -181,12 +215,43 @@ fn stop_if(mode: usize, message: []const u8) void {
     if (mode == 4) #trap();
 }
 
+@inline(.never)
+fn may_fail(fail: bool) Problem!void {
+    if (fail) return error.bad;
+}
+
+@inline(.never)
+fn counted_failures(flag: bool) u32 {
+    var count: u32 = 0;
+    for i in [0..4) {
+        may_fail(i == 2) catch { count += 10; };
+        if (flag) may_fail(i != 0) catch { count += 1; };
+    }
+    return count;
+}
+
+@inline(.never)
+fn exit_code(code: u8) noreturn {
+    io.process.exit(code);
+}
+
+@inline(.never)
+fn choose_exit(mode: usize, stop: *fn (u8) noreturn) u8 {
+    if (mode == 6) stop(38);
+    const item: ?u8 = if (mode == 5) null else 7;
+    return item orelse exit_code(37);
+}
+
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
     const n = args.list.len;
     args.deinit(a);
     stop_if(n, "explicit panic");
+    if (choose_exit(n, exit_code) != 7) return error.choose_exit;
+    if (captures() != 276) return error.captures;
+    if (counted_failures(false) != 10 or counted_failures(true) != 13) return error.changed;
+    if (branch_exit(0) != 3 or branch_exit(1) != 5 or branch_exit(2) != 7) return error.branch_exit;
     const left = [_]u32{ 1, 2 };
     const right = [_]u32{ 4, 5, 6 };
     // 首个序列较短，关闭长度检查时仍在两个数组的范围内。

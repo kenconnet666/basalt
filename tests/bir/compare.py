@@ -323,6 +323,22 @@ def check_expansion(compiler, root, release):
     print(f"BIR {mode}: nested expansions, argument order, early exit and scope restoration agree")
 
 
+def check_selfhost(compiler, root):
+    # 用测试构建覆盖编译器自身和验证器的负例。标准库仍有汇编、向量等单独跟进的回退。
+    source = SOURCE.parents[2] / "selfhost" / "main.bsl"
+    exe = root / ("selfhost-tests.exe" if os.name == "nt" else "selfhost-tests")
+    log = run(compiler, "build", source, "--test", "--bir", f"--out-dir={root / 'selfhost'}",
+              f"--cache-dir={root / 'cache'}", "-o", exe)
+    fallback = re.findall(r"^llvm fn basalt_selfhost\.(.+)$", log, re.M)
+    require(not fallback, f"selfhost fell back to direct code generation: {fallback[:12]}")
+    selected = re.findall(r"^bir fn basalt_selfhost\.(.*?) -> ", log, re.M)
+    for key in ("main.main", "bir.lower.lower", "bir.verify.verify", "codegen.bir.generate", "commands.rewrite.fmt_cmd"):
+        require(key in selected, f"selfhost BIR log missing {key}")
+    tests = run(exe, "BIR：")
+    require(re.search(r"^[1-9]\d* passed, 0 failed", tests, re.M), tests[-500:])
+    print(f"BIR selfhost: {len(selected)} compiler functions, no fallback, verifier tests passed")
+
+
 def check_assertions(compiler, root, release):
     mode = "release" if release else "debug"
     for name in ("expect_runtime", "power_assert"):
@@ -374,8 +390,12 @@ def check_flow(compiler, root, release):
             require((" = same_len " in paired) == (not release), paired)
             stop_if = log.split("bir fn flow.stop_if ", 1)[1].split("\nbir fn ", 1)[0]
             require("  panic %" in stop_if and "  trap " in stop_if, stop_if)
+            choose = log.split("bir fn flow.choose_exit ", 1)[1].split("\nbir fn ", 1)[0]
+            require("noreturn call flow.exit_code(" in choose and "noreturn call %" in choose, choose)
         value = run(exe)
         require(value == "flow ok\n", value)
+        for count, code in ((4, 37), (5, 38)):
+            run(exe, *(["x"] * count), code=code)
         stop_line = next(i for i, text in enumerate(lines, 1) if "#panic(message)" in text)
         panic = run(exe, "x", "x", code=101)
         require("explicit panic" in panic and f"flow.bsl:{stop_line}" in panic, panic)
@@ -824,7 +844,7 @@ def check_slots(compiler, root, release):
             functions = set(re.findall(r"^bir fn slots\.(\w+) ", log, re.M))
             require(expected == functions, f"{mode}: missing {expected - functions}, extra {functions - expected}")
             for token in ("slot total align 64", "slot input param const", "slot offset const",
-                          "slot result, undefined", "array_view ", "address array ", "address slot ", "array_len "):
+                          "slot result, undefined", "array_view ", "address array ", "address slot ", "array_len ", "array_item "):
                 require(token in log, token)
             loop = log.split("bir fn slots.iterations ", 1)[1].split("bir fn ", 1)[0]
             require("slot counter," in loop and "bind sum," in loop and "slot sum," not in loop, loop)
@@ -844,7 +864,8 @@ def check_slots(compiler, root, release):
         for count, (msg, fragment) in enumerate((
                 ("index 3 is out of bounds for length 3", "return data[i];"),
                 ("slice [1..6] is out of bounds for length 5", "return data[1..end].len;"),
-                ("index 1 is out of bounds for length 1", "return rows[index].len;")), 1):
+                ("index 1 is out of bounds for length 1", "return rows[index].len;"),
+                ("index 3 is out of bounds for length 3", "make_row(&calls)[next(&calls)]")), 1):
             panic = run(exe, *(["bad"] * count), code=101)
             require(msg in panic and f"slots.bsl:{line(fragment)}\n" in panic, panic)
         stop = run(compiler, "debug", "--exe", exe, "--batch",
@@ -1043,6 +1064,7 @@ if __name__ == "__main__":
         release = check(sys.argv[1], Path(tmp), True)
         require(debug == release, "BIR changed with optimization level")
         check_target_ir(sys.argv[1], Path(tmp) / "cross")
+        check_selfhost(sys.argv[1], Path(tmp))
         for optimized in (False, True):
             check_aggregates(sys.argv[1], Path(tmp), optimized)
             check_error_trace(sys.argv[1], Path(tmp), optimized)

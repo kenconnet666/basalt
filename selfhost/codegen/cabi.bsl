@@ -1506,7 +1506,8 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
         e.last_call = ci;
         if (ret_type.data == .noreturn) {
             _ = api.build_unreachable(e.b);
-            e.dead_block();
+            // BIR 直接终止基本块，按表达式递归生成时才需要继续插入死代码。
+            if (input == .expressions) e.dead_block();
             return .{};
         }
         if (e.cat(ret_type) == .none) return .{};

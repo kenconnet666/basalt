@@ -17,6 +17,16 @@ fn arguments(w: io.Writer, args: []const ir.Id) void {
     w.write(")").!;
 }
 
+fn call(w: io.Writer, c: ir.Call) void {
+    switch (c.target) {
+        .direct => |fn_| w.print($"call {fn_.symbol}(").!,
+        .indirect => |id0| w.print($"call %{id0}(").!,
+        .method => |m| w.print($"method %{m.receiver}.{m.slot}(").!,
+        .closure => |id0| w.print($"invoke %{id0}(").!,
+    }
+    arguments(w, c.args);
+}
+
 pub fn dump(w: io.Writer, f: *const ir.Function) void {
     w.print($"bir fn {f.name} -> {types.type_name(f.a, f.ret)}\n").!;
     for scope, i in f.scopes.items, [0..) {
@@ -158,6 +168,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.write("array(").!;
                     arguments(w, args);
                 },
+                .array_item => |item| w.print($"array_item %{item.base}[%{item.index}] checked={item.checked}").!,
                 .array_view => |src| w.print($"array_view %{src}").!,
                 .record => |args| {
                     w.write("record(").!;
@@ -186,15 +197,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.print($"closure {c.func.symbol}").!;
                     if (c.context) |id0| w.print($" %{id0}").!;
                 },
-                .call => |c| {
-                    switch (c.target) {
-                        .direct => |fn_| w.print($"call {fn_.symbol}(").!,
-                        .indirect => |id0| w.print($"call %{id0}(").!,
-                        .method => |m| w.print($"method %{m.receiver}.{m.slot}(").!,
-                        .closure => |id0| w.print($"invoke %{id0}(").!,
-                    }
-                    arguments(w, c.args);
-                },
+                .call => |c| call(w, c),
                 .bind => |d| w.print($"bind {d.local.name}, %{d.value}").!,
             }
             w.print($" @{v.span.begin}\n").!;
@@ -215,6 +218,10 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 }
                 w.print($"\n    default -> bb{sw.otherwise}").!;
                 if (sw.otherwise_hint != .none) w.print($" {#tag_name(sw.otherwise_hint)}").!;
+            },
+            .call_exit => |c| {
+                w.write("  noreturn ").!;
+                call(w, c);
             },
             .trap => w.write("  trap").!,
             .panic => |id| w.print($"  panic %{id}").!,

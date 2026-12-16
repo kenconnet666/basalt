@@ -10,7 +10,12 @@ import .ir.{Id};
 
 // 检查器给 switch 表达式建的隐藏结果在各分支赋值。未赋值时不能生成可读的 SSA 值。
 const unbound: Id = ~(0 as Id);
-const Exit = struct { block: Id, values: []Id };
+const Exit = struct {
+    block: Id,
+    values: []Id,
+    result: ?Id = null,
+    short: ?bool = null, // 短路时直接使用原条件分支的边
+};
 // 跳转按 HIR 已解析的目标收集。快照只保留目标可见的绑定，不能把内层临时量带给外层。
 const Loop = struct {
     cleanup_start: usize,
@@ -19,6 +24,8 @@ const Loop = struct {
     breaks: List(Exit) = .{},
     continues: List(Exit) = .{},
     in_step: bool = false,
+    captures: List(Binding) = .{},
+    capture_scope: Id = 0,
 };
 // 每次离开作用域时才降低清理体。记录声明位置的词法范围，变量值取退出时的 SSA 绑定。
 const Cleanup = struct { action: *hir.Stmt, scope: Id };
@@ -55,39 +62,41 @@ const Builder = struct {
         return ids;
     }
 
-    fn edge(self: *Builder, target: Id, value: Id) ir.Edge {
-        return .{ .target, .args = mem.dupe(self.f.a, Id, &.{value}).! };
-    }
-
-    // 省去的一侧直接把条件值传给合流块，只有实际走到另一侧时才求值。
+    // 表达式的值与被改写的外层局部量共同合流。每支只看见条件求值后的绑定。
     fn choose(self: *Builder, x: *hir.Expr, test: *hir.Expr, yes: ?*hir.Expr, no: ?*hir.Expr) anyerror!Id {
         if (!ir.passable(x.ty)) return error.condition_type;
         const cond = self.expr(test) catch |cause| return cause;
+        const origin = self.bb;
+        const before = self.snapshot();
         const join = self.f.block();
-        const left: ir.Edge = if (yes != null) .{ .target = self.f.block() } else self.edge(join, cond);
-        const right: ir.Edge = if (no != null) .{ .target = self.f.block() } else self.edge(join, cond);
-        self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = left, .no = right } });
-        const left_live = self.arm(yes, left, join) catch |cause| return cause;
-        const right_live = self.arm(no, right, join) catch |cause| return cause;
-        if (!left_live and !right_live) return error.terminating_expression;
-        self.bb = join;
-        return self.f.put(join, x.ty, x.span, .param);
-    }
-
-    // orelse return 和 catch return 在退出一侧没有合流实参。
-    fn arm(self: *Builder, side: ?*hir.Expr, entry: ir.Edge, join: Id) anyerror!bool {
-        const x = side orelse return true;
-        self.bb = entry.target;
-        const value = if (x.data == .stmt_expr) (self.sequence(x) catch |cause| return cause) orelse return false else self.expr(x) catch |cause| return cause;
-        self.f.finish(self.bb, x.span, .{ .jump = self.edge(join, value) });
-        return true;
+        const left = if (yes != null) self.f.block() else join;
+        const right = if (no != null) self.f.block() else join;
+        self.f.finish(origin, test.span, .{ .branch = .{ .cond, .yes = .{ .target = left }, .no = .{ .target = right } } });
+        var exits: [2]Exit = undefined;
+        var count: usize = 0;
+        for side, i in ([_]?*hir.Expr{ yes, no }), [0..) {
+            if (side) |expr| {
+                self.restore(before);
+                self.bb = if (i == 0) left else right;
+                const result = (self.evaluate(expr) catch |cause| return cause) orelse continue;
+                exits[count] = .{ .block = self.bb, .values = self.snapshot(), .result };
+            } else {
+                exits[count] = .{ .block = origin, .values = before, .result = cond, .short = i == 0 };
+            }
+            count += 1;
+        }
+        if (count == 0) return error.terminating_expression;
+        const result = self.f.put(join, x.ty, x.span, .param);
+        self.merge(exits[0..count], x.span, join) catch |cause| return cause;
+        return result;
     }
 
     // 沿字段和可选载荷回到存储根。纯 SSA 的临时值不能借用其地址。
     fn stored(x: *hir.Expr) bool {
         return switch (x.data) {
             .local => |l| l.needs_storage,
-            .global, .deref, .index => true,
+            .global, .deref => true,
+            .index => |ix| ix.base.ty.data != .array or stored(ix.base),
             .field => |f| stored(f.base),
             .opt_value => |o| o.opt.ty.data.optional.data != .pointer and stored(o.opt),
             else => false,
@@ -151,28 +160,20 @@ const Builder = struct {
         _ = self.f.put(self.bb, self.types.void_t, span, .{ .store = .{ .address = address_id, .value } });
     }
 
-    // 显式解包和提前返回在 HIR 中展开成临时量和条件分支。
-    // 只允许读外层的 SSA 绑定，拒绝可能在某个表达式分支改写外层变量的块。
+    // 保留仍可见变量的新值，只撤销表达式内部的声明和词法作用域。
     fn sequence(self: *Builder, x: *hir.Expr) anyerror!?Id {
         const se = x.data.stmt_expr;
         const scope = self.f.scope;
         const count = self.locals.items.len;
-        const saved = self.snapshot();
-        const release: Fn() void = || => {
-            self.locals.items = self.locals.items[0..count];
-            self.restore(saved);
-        };
         const run_sequence: Fn() anyerror!?Id = || => {
             self.block(se.body) catch |cause| return cause;
             if (!self.open()) return null;
-            for id, i in saved, [0..) { if (self.locals.items[i].id != id) return error.expression_assignment; }
-            if (se.value) |value| return self.expr(value) catch |cause| return cause;
-            // #fn_free 等语句表达式只含副作用，完成后不需要读取结果。
+            if (se.value) |value| return self.evaluate(value);
             if (x.ty.data == .void_) return self.f.put(self.bb, x.ty, x.span, .unit);
             return error.empty_expression;
         };
         const outcome = run_sequence();
-        release();
+        self.locals.items = self.locals.items[0..count];
         self.f.scope = scope;
         return outcome;
     }
@@ -187,6 +188,51 @@ const Builder = struct {
         }
         if (!ir.arithmetic(ty)) return error.operation;
         return self.f.put(self.bb, ty, span, .{ .binary = .{ .op, .lhs, .rhs } });
+    }
+
+    fn call(self: *Builder, x: *hir.Expr) anyerror!ir.Call {
+        switch (x.data) {
+            .iface_call => |c| {
+                if (!ir.callable(c.sig)) return error.call;
+                const receiver = self.expr(c.iface) catch |cause| return cause;
+                const target = ir.Target{ .method = .{ .receiver, .slot = c.slot } };
+                return .{ .target, .sig = c.sig, .args = self.arguments(c.args) catch |cause| return cause };
+            },
+            .call => |c| {
+                const sig = c.callee.ty.?;
+                if (c.tail or c.callee.variadic or !ir.callable(sig)) return error.call;
+                return .{ .target = .{ .direct = c.callee }, .sig, .args = self.arguments(c.args) catch |cause| return cause };
+            },
+            .call_value => |c| {
+                if (c.tail or !ir.callable(c.lowered)) return error.callback;
+                const id = self.expr(c.callee) catch |cause| return cause;
+                const target: ir.Target = if (c.closure) .{ .closure = id } else .{ .indirect = id };
+                return .{ .target, .sig = c.lowered, .args = self.arguments(c.args) catch |cause| return cause };
+            },
+            else => return error.call,
+        }
+    }
+
+    // 只有继续执行的路径才能向合流块交值。noreturn 调用本身是终止指令。
+    fn evaluate(self: *Builder, x: *hir.Expr) anyerror!?Id {
+        if (x.data == .stmt_expr) return self.sequence(x);
+        if (x.ty.data != .noreturn) return self.expr(x) catch |cause| return cause;
+        switch (x.data) {
+            .iface_call, .call, .call_value => {
+                const target = self.call(x) catch |cause| return cause;
+                self.f.finish(self.bb, x.span, .{ .call_exit = target });
+            },
+            .intrinsic => |i| switch (i.op) {
+                .panic, .panic_error => {
+                    const message = self.expr(i.args[0]) catch |cause| return cause;
+                    self.f.finish(self.bb, x.span, if (i.op == .panic) .{ .panic = message } else .{ .panic_error = message });
+                },
+                .trap => self.f.finish(self.bb, x.span, .trap),
+                else => return error.intrinsic,
+            },
+            else => return error.terminating_expression,
+        }
+        return null;
     }
 
     fn expr(self: *Builder, x: *hir.Expr) anyerror!Id {
@@ -215,7 +261,14 @@ const Builder = struct {
             },
             .addr_of => |src| return self.emit_op(x, .{ .ref = self.address(src, true) catch |cause| return cause }),
             .str => |s| return self.emit_op(x, .{ .bytes = s }),
-            .deref, .index => return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause }),
+            .deref => return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause }),
+            .index => |ix| {
+                if (stored(x)) return self.emit_op(x, .{ .load = self.address(x) catch |cause| return cause });
+                // 先算返回数组的调用，再算下标。读取临时值不授予取址或写入权限。
+                const base = self.expr(ix.base) catch |cause| return cause;
+                const index = self.expr(ix.index) catch |cause| return cause;
+                return self.emit_op(x, .{ .array_item = .{ .base, .index, .checked = ix.checked } });
+            },
             .array_init => |items| return self.emit_op(x, .{ .array = self.arguments(items, true) catch |cause| return cause }),
             .struct_init => |fields| return self.emit_op(x, .{ .record = self.arguments(fields, true) catch |cause| return cause }),
             .field => |field| {
@@ -297,26 +350,10 @@ const Builder = struct {
             },
             .make_iface => |m| return self.emit_op(x, .{ .iface = .{ .context = self.expr(m.ptr) catch |cause| return cause, .table = m.table, .slots = m.slots } }),
             .make_closure => |m| return self.emit_op(x, .{ .closure = .{ .func = m.func, .context = if (m.ctx) |ctx| self.expr(ctx) catch |cause| return cause else null } }),
-            .iface_call => |c| {
-                if (!ir.callable(c.sig)) return error.call;
-                const receiver = self.expr(c.iface) catch |cause| return cause;
-                const target = ir.Target{ .method = .{ .receiver, .slot = c.slot } };
-                return self.emit_op(x, .{ .call = .{ .target, .sig = c.sig, .args = self.arguments(c.args) catch |cause| return cause } });
-            },
+            .iface_call, .call, .call_value => return self.emit_op(x, .{ .call = self.call(x) catch |cause| return cause }),
             .fn_ref => |f| {
                 if (f.variadic or ir.callback(x.ty) == null or ir.callback(x.ty).? != f.ty.?) return error.callback;
                 return self.emit_op(x, .{ .fn_ref = f });
-            },
-            .call => |c| {
-                const sig = c.callee.ty.?;
-                if (c.tail or c.callee.variadic or !ir.callable(sig)) return error.call;
-                return self.emit_op(x, .{ .call = .{ .target = .{ .direct = c.callee }, .sig, .args = self.arguments(c.args) catch |cause| return cause } });
-            },
-            .call_value => |c| {
-                if (c.tail or !ir.callable(c.lowered)) return error.callback;
-                const id = self.expr(c.callee) catch |cause| return cause;
-                const target: ir.Target = if (c.closure) .{ .closure = id } else .{ .indirect = id };
-                return self.emit_op(x, .{ .call = .{ .target, .sig = c.lowered, .args = self.arguments(c.args) catch |cause| return cause } });
             },
             .binary => |b| {
                 const lhs = self.expr(b.lhs) catch |cause| return cause;
@@ -415,7 +452,7 @@ const Builder = struct {
         // 返回值先求值，再执行编译器生成的作用域出口。
         var result: ?Id = null;
         if (r.value) |x| {
-            const value = self.expr(x) catch |cause| return cause;
+            const value = (self.evaluate(x) catch |cause| return cause) orelse return;
             if (x.ty.data != .void_) result = value;
         }
         self.cleanup(0) catch |cause| return cause;
@@ -445,14 +482,15 @@ const Builder = struct {
         if (self.open()) exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot() }).!;
     }
 
-    fn merge(self: *Builder, exits: []const Exit, span: Span) anyerror!void {
+    fn merge(self: *Builder, exits: []const Exit, span: Span, result_block: ?Id = null) anyerror!void {
         if (exits.len == 0) return;
         self.restore(exits[0].values);
-        if (exits.len == 1) {
+        if (exits.len == 1 and result_block == null) {
             self.bb = exits[0].block;
             return;
         }
-        const join = self.f.block();
+        const join = result_block orelse self.f.block();
+        const offset: usize = if (result_block == null) 0 else 1;
         var changed: List(usize) = .{};
         for *b, i in self.locals.items, [0..) {
             for other in exits[1..] {
@@ -464,12 +502,16 @@ const Builder = struct {
             }
         }
         for exit in exits {
-            const args = mem.alloc(self.f.a, Id, changed.items.len).!;
+            const args = mem.alloc(self.f.a, Id, changed.items.len + offset).!;
+            if (exit.result) |id| args[0] = id;
             for i, j in changed.items, [0..) {
                 if (exit.values[i] == unbound) { changed.deinit(self.f.a); return error.undefined_local; };
-                args[j] = exit.values[i];
+                args[j + offset] = exit.values[i];
             }
-            self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
+            if (exit.short) |yes| {
+                const br = &self.f.blocks.items[exit.block].end.branch;
+                if (yes) br.yes.args = args else br.no.args = args;
+            } else self.f.finish(exit.block, span, .{ .jump = .{ .target = join, .args } });
         }
         self.bb = join;
         changed.deinit(self.f.a);
@@ -575,7 +617,19 @@ const Builder = struct {
         if (self.loops.items[slot].continues.items.len != 0) {
             self.merge(self.loops.items[slot].continues.items, span) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
             self.loops.items[slot].in_step = true;
-            if (w.cont) |step| (self.scoped(step) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; });
+            if (w.cont) |step| {
+                // 每轮的捕获都在所有 continue 之前定义。只给步进恢复它们，不能把体内局部量带到下一轮。
+                const count = self.locals.items.len;
+                const scope = self.f.scope;
+                const captures = self.loops.items[slot].captures.items;
+                if (captures.len != 0) {
+                    self.locals.append_slice(self.f.a, captures).!;
+                    self.f.scope = self.loops.items[slot].capture_scope;
+                }
+                self.scoped(step) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; };
+                self.locals.items = self.locals.items[0..count];
+                self.f.scope = scope;
+            }
             if (self.open()) {
                 const back = mem.alloc(self.f.a, Id, carried.items.len).!;
                 for index, k in carried.items, [0..) { back[k] = self.locals.items[index].id; }
@@ -601,21 +655,7 @@ const Builder = struct {
 
     fn stmt(self: *Builder, s: *hir.Stmt) anyerror!void {
         switch (s.data) {
-            .expr => |x| {
-                if (x.data == .intrinsic) {
-                    const op = x.data.intrinsic.op;
-                    if (op == .panic or op == .panic_error) {
-                        const message = self.expr(x.data.intrinsic.args[0]) catch |cause| return cause;
-                        self.f.finish(self.bb, x.span, if (op == .panic) .{ .panic = message } else .{ .panic_error = message });
-                        return;
-                    }
-                    if (op == .trap) {
-                        self.f.finish(self.bb, x.span, .trap);
-                        return;
-                    }
-                }
-                _ = self.expr(x) catch |cause| return cause;
-            },
+            .expr => |x| _ = self.evaluate(x) catch |cause| return cause,
             .same_len => |x| {
                 // 不检查时不求值额外的长度表达式，和直接生成路径保持相同的副作用。
                 if (!self.checks) return;
@@ -654,6 +694,12 @@ const Builder = struct {
                     self.bind(&b, id, true, s.span);
                 } else if (!l.hidden) return error.undefined_local;
                 self.locals.push(self.f.a, b).!;
+                if (l.step_capture) {
+                    if (self.loops.items.len == 0 or l.is_mut) return error.loop;
+                    const loop = &self.loops.items[^1];
+                    loop.captures.push(self.f.a, b).!;
+                    loop.capture_scope = self.f.scope;
+                }
             },
             .assign => |x| {
                 if (x.lhs.data != .local or x.lhs.data.local.needs_storage) {
@@ -680,7 +726,7 @@ const Builder = struct {
 
 pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool) anyerror!ir.Function {
     const sig = src.ty.?.data.function;
-    if (!ir.result(sig.ret) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
+    if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math orelse false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks };
     for p in src.params {

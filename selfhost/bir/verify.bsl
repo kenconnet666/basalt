@@ -66,7 +66,7 @@ const Check = struct {
             for id, i in b.body.items, [0..) { (self.define(id, bb, i + 1) catch |cause| return cause); }
             switch (b.end) {
                 .open => return error.unterminated,
-                .ret, .ret_void, .panic, .panic_error, .trap, .missing_case, .unreachable_ => {},
+                .ret, .ret_void, .call_exit, .panic, .panic_error, .trap, .missing_case, .unreachable_ => {},
                 .switch_ => |sw| {
                     for cs in sw.cases { (self.edge(bb, .{ .target = cs.target }) catch |cause| return cause); }
                     self.edge(bb, .{ .target = sw.otherwise }) catch |cause| return cause;
@@ -298,6 +298,38 @@ const Check = struct {
         }
     }
 
+    fn call(self: *Check, c: ir.Call, at: Site, result: ?*Type) anyerror!void {
+        if (!ir.callable(c.sig)) return error.signature;
+        switch (c.target) {
+            .direct => |f| if (f.ty == null or f.ty.? != c.sig or f.variadic) return error.signature,
+            .indirect => |ptr| {
+                const sig = ir.callback(self.use(ptr, at) catch |cause| return cause) orelse return error.callback;
+                if (sig != c.sig) return error.signature;
+            },
+            .method => |m| {
+                const t = self.use(m.receiver, at) catch |cause| return cause;
+                if (t.data != .interface_) return error.interface_value;
+                const methods = t.data.interface_.methods.items;
+                if (m.slot >= methods.len) return error.slot;
+                const sig = methods[m.slot].slot_sig orelse return error.slot;
+                if (sig != c.sig or !has_context(sig)) return error.signature;
+            },
+            .closure => |id0| {
+                const t = self.use(id0, at) catch |cause| return cause;
+                if (!matches_closure(t, c.sig)) return error.signature;
+            },
+        }
+        const ft = c.sig.data.function;
+        if (result) |t| {
+            if (t != ft.ret or ft.ret.data == .noreturn) return error.return_type;
+        } else if (ft.ret.data != .noreturn) return error.return_type;
+        const params = if (c.target == .method or c.target == .closure) ft.params[1..] else ft.params;
+        if (c.args.len != params.len) return error.arity;
+        for arg, param in c.args, params {
+            if ((self.use(arg, at) catch |cause| return cause) != param) return error.argument_type;
+        }
+    }
+
     fn instruction(self: *Check, id: Id) anyerror!void {
         const at = self.sites[id].?;
         const v = &self.f.values.items[id];
@@ -520,6 +552,11 @@ const Check = struct {
                 if (a.len != args.len) return error.arity;
                 for arg in args { if (!(self.initializer(arg, at, a.elem) catch |cause| return cause)) return error.type; }
             },
+            .array_item => |item| {
+                const base = self.use(item.base, at) catch |cause| return cause;
+                if (base.data != .array or v.ty != base.data.array.elem) return error.type;
+                if (!ir.is_usize(self.use(item.index, at) catch |cause| return cause)) return error.index;
+            },
             .array_view => |src| {
                 if (v.ty.data != .slice) return error.type;
                 const t = v.ty.data.slice;
@@ -634,35 +671,7 @@ const Check = struct {
                 const sig = ir.callback(v.ty) orelse return error.callback;
                 if (f.variadic or f.ty == null or f.ty.? != sig) return error.callback;
             },
-            .call => |c| {
-                if (!ir.callable(c.sig)) return error.signature;
-                switch (c.target) {
-                    .direct => |f| if (f.ty == null or f.ty.? != c.sig or f.variadic) return error.signature,
-                    .indirect => |ptr| {
-                        const sig = ir.callback(self.use(ptr, at) catch |cause| return cause) orelse return error.callback;
-                        if (sig != c.sig) return error.signature;
-                    },
-                    .method => |m| {
-                        const t = self.use(m.receiver, at) catch |cause| return cause;
-                        if (t.data != .interface_) return error.interface_value;
-                        const methods = t.data.interface_.methods.items;
-                        if (m.slot >= methods.len) return error.slot;
-                        const sig = methods[m.slot].slot_sig orelse return error.slot;
-                        if (sig != c.sig or !has_context(sig)) return error.signature;
-                    },
-                    .closure => |id0| {
-                        const t = self.use(id0, at) catch |cause| return cause;
-                        if (!matches_closure(t, c.sig)) return error.signature;
-                    },
-                }
-                const ft = c.sig.data.function;
-                if (v.ty != ft.ret) return error.return_type;
-                const params = if (c.target == .method or c.target == .closure) ft.params[1..] else ft.params;
-                if (c.args.len != params.len) return error.arity;
-                for arg, param in c.args, params {
-                    if ((self.use(arg, at) catch |cause| return cause) != param) return error.argument_type;
-                }
-            },
+            .call => |c| self.call(c, at, v.ty) catch |cause| return cause,
             .bind => |b| {
                 if ((self.use(b.value, at) catch |cause| return cause) != v.ty or b.local.ty != v.ty) return error.type;
             },
@@ -772,6 +781,7 @@ const Check = struct {
             .open => return error.unterminated,
             .switch_ => |sw| (self.dispatch(sw, at) catch |cause| return cause),
             .unreachable_, .trap => {},
+            .call_exit => |c| self.call(c, at, null) catch |cause| return cause,
             .missing_case => {
                 if (self.nodes[bb].pred.items.len == 0) return error.target;
                 for pred in self.nodes[bb].pred.items {
@@ -1235,9 +1245,18 @@ test "BIR：栈槽不能充当普通值，嵌套数组不能越过只读和易�
         const view = f.put(bb, tt.slice(t, false), .{}, .{ .array_view = line });
         const result = f.put(bb, t, .{}, .{ .load = cell });
         const size = f.put(bb, tt.usize_t(), .{}, .{ .array_len = line });
+        const item = f.put(bb, t, .{}, .{ .array_item = .{ .base = elems, .index = i, .checked = true } });
         f.finish(bb, .{}, .{ .ret = result });
         _ = verify(&f) catch |err| return err;
         const vs = f.values.items;
+        vs[item].op.array_item.index = n;
+        #expect_error(error.index, verify(&f)) catch |err| return err;
+        vs[item].op.array_item.index = i;
+        vs[item].op.array_item.base = addr;
+        #expect_error(error.operand, verify(&f)) catch |err| return err;
+        vs[item].op.array_item.base = grid;
+        #expect_error(error.type, verify(&f)) catch |err| return err;
+        vs[item].op.array_item.base = elems;
         vs[size].op.array_len = elems;
         _ = verify(&f) catch |err| return err;
         vs[size].op.array_len = slot;
@@ -1587,6 +1606,10 @@ test "BIR：回调的函数指针和实参都要受定义支配，签名、个�
         call.sig = tt.function(&.{u}, t);
         #expect_error(error.signature, verify(&f)) catch |cause| return cause;
         call.sig = sig;
+        // 参数正确也不能用有返回值的调用结束基本块。
+        f.finish(entry, .{}, .{ .call_exit = call.* });
+        #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
+        f.finish(entry, .{}, .{ .ret = id });
         f.values.items[id].ty = u;
         #expect_error(error.return_type, verify(&f)) catch |cause| return cause;
     };

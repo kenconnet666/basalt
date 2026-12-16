@@ -7,7 +7,7 @@ import ..sema.types.{Type, int_repr, is_string, max_int_bits};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 29;
+pub const cache_version: u32 = 30;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -116,6 +116,7 @@ pub const Op = union(enum) {
     // 聚合值的构造和投影不产生可写地址，标签编号是类型内的变体下标，不是枚举值。
     record: []const Id,
     array: []const Id,
+    array_item: struct { base: Id, index: Id, checked: bool },
     array_view: Id, // 固定数组的位置或指向固定数组的单指针
     field: struct { base: Id, index: u32 },
     variant: struct { index: u32, value: ?Id },
@@ -165,7 +166,7 @@ pub const Case = struct {
     hint: hir.Hint = .none,
 };
 pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, otherwise_hint: hir.Hint = .none };
-pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, panic: Id, panic_error: Id, trap };
+pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, call_exit: Call, panic: Id, panic_error: Id, trap };
 
 pub const Block = struct {
     params: List(Id) = .{},
@@ -261,7 +262,9 @@ pub fn callback(t: *Type) ?*Type {
 }
 
 pub fn callable(sig: *Type) bool {
-    if (sig.data != .function or !result(sig.data.function.ret)) return false;
+    if (sig.data != .function) return false;
+    const ret = sig.data.function.ret;
+    if (!result(ret) and ret.data != .noreturn) return false;
     for p in sig.data.function.params { if (!passable(p)) return false; }
     return true;
 }
