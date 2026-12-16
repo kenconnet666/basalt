@@ -386,6 +386,16 @@ const Output = struct {
                 if (e.cat(t) == .aggregate) return e.load(e.part_addr(t, self.values[id].a.?, 0), v.ty);
                 return .{ .a = self.values[id].a };
             },
+            .assertion => |ex| {
+                const ok = self.values[ex.ok].a.?;
+                if (ex.marked) |m| {
+                    const ty = self.f.values.items[m.result].ty;
+                    return .{ .a = exprs.marked_assertion(e, v.span, ex.text, ok, ty, self.values[m.result].a.?, m.want) };
+                }
+                if (ex.kind == .plain) return .{ .a = exprs.emit_assertion(e, v.span, ex.text, ex.kind, .eq, ok, .{}, .{}) };
+                const cmp = self.f.values.items[ex.ok].op.cmp;
+                return .{ .a = exprs.emit_assertion(e, v.span, ex.text, ex.kind, cmp.op, ok, self.values[cmp.lhs], self.values[cmp.rhs]) };
+            },
             .same_len => |l| {
                 stmts.same_len(e, self.values[l.first].a.?, self.values[l.other].a.?, v.span);
                 return .{};

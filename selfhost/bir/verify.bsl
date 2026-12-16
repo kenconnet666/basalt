@@ -5,7 +5,7 @@ import std.core.collections.{List, Set};
 import ..sema.hir;
 import ..sema.body.{is_constant};
 import ..sema.checker.{no_unit};
-import ..sema.types.{Type, is_string, fits, int_repr, can_requalify, max_int_bits};
+import ..sema.types.{Type, is_string, fits, int_repr, can_requalify, max_int_bits, expect_kind};
 import .ir;
 import .ir.{Id, Function};
 
@@ -564,6 +564,26 @@ const Check = struct {
                 if (base.data != .union_ or p.index >= base.data.union_.variants.items.len) return error.variant;
                 if (v.ty.data == .void_ or base.data.union_.variants.items[p.index].payload != v.ty) return error.type;
             },
+            .assertion => |ex| {
+                if (v.ty.data != .error_union or v.ty.data.error_union.payload.data != .void_) return error.type;
+                if (v.ty.data.error_union.set.data != .error_set) return error.type;
+                const errors = v.ty.data.error_union.set.data.error_set;
+                if (errors.any or errors.names.len != 1 or errors.names[0] != "expect_failed") return error.type;
+                if ((self.use(ex.ok, at) catch |cause| return cause).data != .bool_) return error.type;
+                if (ex.marked) |m| {
+                    const result = self.use(m.result, at) catch |cause| return cause;
+                    if (ex.kind != .plain or result.data != .union_ or !result.has_error_branch()) return error.type;
+                    if (m.want.len != 0 and result.error_member(m.want) == .missing) return error.error_name;
+                } else if (ex.kind != .plain) {
+                    const op = &self.f.values.items[ex.ok].op;
+                    if (op.* != .cmp) return error.type;
+                    const lhs = self.use(op.cmp.lhs, at) catch |cause| return cause;
+                    const kind = expect_kind(lhs);
+                    if (ex.kind == .error_union) {
+                        if (kind != .error_ or op.cmp.op != .eq) return error.type;
+                    } else if (kind != ex.kind) return error.type;
+                }
+            },
             .same_len => |lengths| {
                 const first = self.use(lengths.first, at) catch |cause| return cause;
                 const other = self.use(lengths.other, at) catch |cause| return cause;
@@ -865,6 +885,49 @@ fn check_pointer_casts(a: mem.Allocator, tt: *TypeTable) anyerror!void {
     #expect_error(error.type, verify(&f)) catch |err| return err;
     vs[p].op.ptr_from_int = addr;
     vs[addr].ty = elem;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+}
+
+test "BIR：断言检查比较的类型、来源、失败结果和支配关系" {
+    var arena = mem.Arena.init(testing.allocator());
+    var tt = TypeTable.init(testing.allocator());
+    const result = check_assertions(arena.allocator(), &tt);
+    tt.deinit();
+    arena.deinit();
+    return result;
+}
+
+fn check_assertions(a: mem.Allocator, tt: *TypeTable) anyerror!void {
+    const word = tt.int_t(32, true, false);
+    const failed = tt.error_union(tt.error_literal("expect_failed"), tt.void_t);
+    var f = Function{ .a, .name = "assertions", .args = &.{word}, .ret = failed };
+    const bb = f.block();
+    const n = f.put(bb, word, .{}, .param);
+    const ok = f.put(bb, tt.bool_t, .{}, .{ .cmp = .{ .op = .lt, .lhs = n, .rhs = n } });
+    const flag = f.put(bb, tt.bool_t, .{}, .{ .bool_ = false });
+    const result = f.put(bb, failed, .{}, .{ .assertion = .{ .ok, .kind = .i64_, .text = "n < n" } });
+    const later = f.put(bb, tt.bool_t, .{}, .{ .bool_ = true });
+    f.finish(bb, .{}, .{ .ret = result });
+    _ = verify(&f) catch |err| return err;
+    const v = &f.values.items[result];
+    v.op.assertion.kind = .u64_;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    v.op.assertion.kind = .error_union;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    v.op.assertion.kind = .bool_;
+    v.op.assertion.ok = flag;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    v.op.assertion.kind = .plain;
+    _ = verify(&f) catch |err| return err;
+    v.op.assertion.ok = later;
+    #expect_error(error.before_definition, verify(&f)) catch |err| return err;
+    v.op.assertion.ok = n;
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    v.op.assertion.ok = flag;
+    v.op.assertion.marked = .{ .result = n, .want = "missing" };
+    #expect_error(error.type, verify(&f)) catch |err| return err;
+    v.op.assertion.marked = null;
+    v.ty = tt.error_union(tt.error_literal("other"), tt.void_t);
     #expect_error(error.type, verify(&f)) catch |err| return err;
 }
 

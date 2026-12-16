@@ -115,6 +115,11 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.write("success").!;
                     if (x) |n| w.print($" %{n}").!;
                 },
+                .assertion => |ex| {
+                    if (ex.marked) |m| {
+                        w.print($"assertion.marked_error %{ex.ok}, %{m.result}").!;
+                    } else w.print($"assertion.{#tag_name(ex.kind)} %{ex.ok}").!;
+                },
                 .same_len => |l| w.print($"same_len %{l.first}, %{l.other}").!,
                 .trace => |begin| w.print($"trace begin={begin}").!,
                 .expect => |h| w.print($"expect %{h.cond}, {h.likely}").!,

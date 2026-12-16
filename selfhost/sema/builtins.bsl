@@ -1760,24 +1760,11 @@ fn doc_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
     return error_expr(b, s);
 }
 
-// 测试里的 #expect 的结果：失败时是 error.expect_failed（测试函数里 try 掉，syntax.md 第 18 节）
+// #expect 失败时返回 error.expect_failed，调用方显式处理。
 fn expect_type(b: *Body) *Type {
     const tt = b.tt();
     b.x.c.w.note_error("expect_failed");
     return tt.error_union(tt.error_literal("expect_failed"), tt.void_t);
-}
-
-// 打值用哪个运行时函数：整数（枚举按标签）、浮点、bool、字符串、错误、指针；别的只打原文
-fn expect_kind(t: *Type) hir.ExpectKind {
-    if (types.int_repr(t)) |it| {
-        if (it.data.int.bits <= 64) return if (it.data.int.is_signed) .i64_ else .u64_;
-    }
-    if (t.is_float()) return .f64_;
-    if (t.data == .bool_) return .bool_;
-    if (types.is_string(t)) return .str;
-    if (t.data == .error_set) return .error_;
-    if (t.data == .pointer) return .ptr;
-    return .plain;
 }
 
 // #expect(cond)：cond 是一个比较时两边各算一次、存进隐藏变量，失败时打出两边的值
@@ -1792,9 +1779,9 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     // power assert：条件里能打出来的子表达式按算的先后存进隐藏变量，失败时一个个打出值（运行器的 expect_note；只在测试构建里有）
     var parts: List(Part) = .{};
     const notes = std_decl(b.x.c.w, "std.diag.runner", "expect_note") != null;
-    if (c.data == .compare and expect_kind(c.data.compare.lhs.ty) != .plain) {
+    if (c.data == .compare and types.expect_kind(c.data.compare.lhs.ty) != .plain) {
         const cmp = &c.data.compare;
-        x.kind = expect_kind(cmp.lhs.ty);
+        x.kind = types.expect_kind(cmp.lhs.ty);
         // 左边整个算完（存进隐藏变量）再碰右边：右边可能看左边改过的状态（reader.read(37) == text[37..reader.end()]）
         if (notes) cmp.lhs = hoist_parts(b, cmp.lhs, pre, &parts);
         cmp.lhs = hoist_side(b, cmp.lhs, pre);
@@ -1947,7 +1934,14 @@ fn expect_error(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
         const same = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = payload, .rhs = member } });
         const ok = mk(b, tt.bool_t, s, .{ .logical = .{ .is_and = true, .lhs = matches, .rhs = same } });
         const info = mem.create(b.al(), hir.Expect).!;
-        info.* = .{ .ok, .text = n_text(b, args[0].span.to(args[1].span)) };
+        // 只取静态成员的名字。动态期望值已经参与短路比较，报告失败时不能再求值。
+        var name: []const u8 = "";
+        if (member.data == .int) {
+            for m in member.ty.data.enum_.members.items {
+                if (m.value == member.data.int) { name = m.name; break; }
+            }
+        }
+        info.* = .{ .ok, .text = n_text(b, args[0].span.to(args[1].span)), .marked = .{ .result = ref, .want = name } };
         return stmt_expr(b, rt, s, pre, mk(b, rt, s, .{ .expect = info }));
     }
     if (args[0].data != .error_lit) {

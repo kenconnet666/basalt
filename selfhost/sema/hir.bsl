@@ -211,9 +211,11 @@ pub const StmtExpr = struct { body: *Block, value: ?*Expr };
 
 // #expect(cond) / #expect_error(error.x, e)：不成立时运行时打原文和两边的值
 pub const ExpectKind = enum { plain, i64_, u64_, f64_, bool_, str, error_, ptr, error_union };
+pub const MarkedExpectation = struct { result: *Expr, want: []const u8 };
 pub const Expect = struct {
     ok: *Expr,
     kind: ExpectKind = .plain,
+    marked: ?MarkedExpectation = null,
     lhs: ?*Expr = null,
     rhs: ?*Expr = null,
     op: CmpOp = .eq,
@@ -461,6 +463,7 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         },
         .expect => |x| {
             f(x.ok);
+            if (x.marked) |m| f(m.result);
             if (x.lhs) |v| f(v);
             if (x.rhs) |v| f(v);
         },

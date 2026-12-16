@@ -358,7 +358,20 @@ const Builder = struct {
                 const other: ?Id = if (h.b) |rhs| self.expr(rhs) catch |cause| return cause else null;
                 return self.emit_op(x, .{ .hash = .{ .kind = h.kind, .input, .other } });
             },
-            .expect => return error.assertion,
+            .expect => |ex| {
+                var ok = self.expr(ex.ok) catch |cause| return cause;
+                if (ex.marked) |m| {
+                    const result = self.expr(m.result) catch |cause| return cause;
+                    return self.emit_op(x, .{ .assertion = .{ .ok, .kind = .plain, .text = ex.text, .marked = .{ .result, .want = m.want } } });
+                }
+                if (ex.kind != .plain) {
+                    // 测试构建会先保存比较结果，在失败分支打印子表达式，最后才报告整个断言。
+                    const op = &self.f.values.items[ok].op;
+                    if (op.* == .bind and op.bind.local.hidden) ok = op.bind.value;
+                    if (self.f.values.items[ok].op != .cmp) return error.assertion;
+                }
+                return self.emit_op(x, .{ .assertion = .{ .ok, .kind = ex.kind, .text = ex.text } });
+            },
             .await_ => return error.await_expression,
             .asm => return error.assembly,
             .rat, .type_value, .make_type => return error.compile_time,

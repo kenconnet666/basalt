@@ -10,6 +10,11 @@
 // #output: failed: got error.busy, want error.missing
 // #output: failed: left "\r\n\t\x00\x7f\"\\", right "ok" (==)
 // #output: (lengths 200 and 200, first difference at byte 80)
+// #output: failed: left 1, right 2 (>=)
+// #output: #expect_error(error.missing, read_item(1)) failed: got error.busy, want error.missing
+// #output: #expect_error(error.missing, read_item(2)) failed: got no error, want error.missing
+// #output: #expect_error(error.missing, read_item(3)) failed: got error.offline, want error.missing
+// #output: #expect_error(error.missing, read_item(4)) failed: got no error, want error.missing
 const E = error{ missing, busy };
 
 fn result(fail: bool) E!u32 {
@@ -23,6 +28,24 @@ fn failed(r: error{expect_failed}!void) void {
     } else |e| {
         if (e != error.expect_failed) #panic("wrong error code");
     }
+}
+
+const ReadError = enum(i16) { missing = -20, busy = 0 };
+const NetworkError = enum(u32) { offline = 90000 };
+var calls: u32 = 0;
+
+fn record(n: u32) u32 {
+    calls = calls * 10 + n;
+    return n;
+}
+
+fn read_item(n: u32) u32 | !ReadError | !NetworkError | null {
+    _ = record(n);
+    if (n == 0) return error.missing;
+    if (n == 1) return error.busy;
+    if (n == 3) return error.offline;
+    if (n == 4) return null;
+    return n;
 }
 
 pub fn main() anyerror!void {
@@ -49,4 +72,14 @@ pub fn main() anyerror!void {
     const b = a;
     a[80] = 'x';
     failed(#expect(a[0..] == b[0..]));
+    // 失败后打印的值仍是第一次比较时的值，短路右侧也不能为报告而执行。
+    failed(#expect(record(1) >= record(2)));
+    #expect(calls == 12 or record(3) != 0) catch |err| return err;
+    #expect(&a != &b) catch |err| return err;
+    #expect_error(error.missing, read_item(0)) catch |err| return err;
+    failed(#expect_error(error.missing, read_item(1)));
+    failed(#expect_error(error.missing, read_item(2)));
+    failed(#expect_error(error.missing, read_item(3)));
+    failed(#expect_error(error.missing, read_item(4)));
+    if (calls != 1201234) #panic("assertion evaluated an operand twice or out of order");
 }

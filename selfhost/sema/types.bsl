@@ -1398,6 +1398,19 @@ pub fn elems_inline(t: *const Type) bool {
     return t.data == .array or t.data == .vector;
 }
 
+// 打值用哪个运行时函数：整数（枚举按标签）、浮点、bool、字符串、错误、指针；别的只打原文
+pub fn expect_kind(t: *Type) hir.ExpectKind {
+    if (int_repr(t)) |it| {
+        if (it.data.int.bits <= 64) return if (it.data.int.is_signed) .i64_ else .u64_;
+    }
+    if (t.is_float()) return .f64_;
+    if (t.data == .bool_) return .bool_;
+    if (is_string(t)) return .str;
+    if (t.data == .error_set) return .error_;
+    if (t.data == .pointer) return .ptr;
+    return .plain;
+}
+
 // []const u8 或 []u8
 pub fn is_string(t: *const Type) bool {
     return switch (t.data) {

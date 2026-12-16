@@ -201,7 +201,9 @@ export fn bs_expect_error(ok: bool, code: u16, text: Z, got: u16, want: u16, nam
     site.start(&out, "#expect_error");
     out.text(": got ");
     if (got == 0) out.text("no error") else value(&out, ErrorName{ .name = names[got] });
-    out.text(", want ");
-    value(&out, ErrorName{ .name = names[want] });
+    if (want != 0) {
+        out.text(", want ");
+        value(&out, ErrorName{ .name = names[want] });
+    }
     return site.finish(&out, "#expect_error");
 }

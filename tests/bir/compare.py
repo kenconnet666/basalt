@@ -323,6 +323,38 @@ def check_expansion(compiler, root, release):
     print(f"BIR {mode}: nested expansions, argument order, early exit and scope restoration agree")
 
 
+def check_assertions(compiler, root, release):
+    mode = "release" if release else "debug"
+    for name in ("expect_runtime", "power_assert"):
+        source = SOURCE.parent.parent / "cases" / "run" / (name + ".bsl")
+        lines = source.read_text(encoding="utf-8").splitlines()
+        expected = [line.removeprefix("// #output: ") for line in lines if line.startswith("// #output: ")]
+        testing = name == "power_assert"
+        for bir in (False, True):
+            exe = root / (f"{name}-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+            opts = (["--release"] if release else []) + (["--bir"] if bir else []) + (["--test"] if testing else [])
+            log = run(compiler, "build", source, *opts, f"--out-dir={root / 'out'}", f"--cache-dir={root / 'cache'}", "-o", exe)
+            if bir:
+                require(f"llvm fn {name}." not in log, f"{name}: fallback")
+                if testing:
+                    require(len(re.findall(r"^bir fn power_assert\.test\.", log, re.M)) == 3, "missing assertion tests")
+                else:
+                    require("bir fn expect_runtime.main ->" in log, "missing assertion entry")
+                    for kind in ("plain", "i64_", "u64_", "f64_", "bool_", "str", "error_", "ptr", "error_union", "marked_error"):
+                        require(f"assertion.{kind} %" in log, kind)
+            output = run(exe, "--test-threads=1", code=1) if testing else run(exe)
+            for text in expected:
+                require(text in output, (text, output[:1200]))
+            for row, line in enumerate(lines, 1):
+                if "failed(#expect" in line or (testing and "#expect(" in line and not line.startswith("//")):
+                    require(f"{name}.bsl:{row}: #expect" in output, (row, output[:1200]))
+            if not bir:
+                baseline = output
+            else:
+                require(output == baseline, f"{name} {mode}: assertion diagnostics differ\n{output[:1200]}")
+    print(f"BIR {mode}: assertions, marked errors, short circuit and source locations agree")
+
+
 def check_flow(compiler, root, release):
     source = SOURCE.with_name("flow.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -1015,6 +1047,7 @@ if __name__ == "__main__":
             check_aggregates(sys.argv[1], Path(tmp), optimized)
             check_error_trace(sys.argv[1], Path(tmp), optimized)
             check_expansion(sys.argv[1], Path(tmp), optimized)
+            check_assertions(sys.argv[1], Path(tmp), optimized)
             check_flow(sys.argv[1], Path(tmp), optimized)
             check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)
