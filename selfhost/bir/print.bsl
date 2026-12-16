@@ -107,6 +107,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
         }
         switch (b.end) {
             .open => unreachable,
+            .unreachable_ => w.write("  unreachable").!,
             .missing_case => w.write("  missing_case").!,
             .switch_ => |sw| {
                 w.print($"  switch %{sw.subject}").!;

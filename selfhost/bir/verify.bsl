@@ -23,6 +23,7 @@ const Check = struct {
     fn define(self: *Check, id: Id, bb: Id, pos: usize) !void {
         if (id >= self.sites.len or self.sites[id] != null) return error.definition;
         const v = &self.f.values.items[id];
+        if (v.scope > self.f.scopes.items.len) return error.scope;
         if ((v.op == .param) != (pos == 0)) return error.parameter;
         if (pos == 0 and !ir.passable(v.ty)) return error.parameter;
         if (!ir.result(v.ty)) return error.type;
@@ -37,11 +38,12 @@ const Check = struct {
 
     fn graph(self: *Check) !void {
         for (self.f.blocks.items, 0..) |*b, bb| {
+            if (b.scope > self.f.scopes.items.len) return error.scope;
             for (b.params.items) |id| try self.define(id, bb, 0);
             for (b.body.items, 0..) |id, i| try self.define(id, bb, i + 1);
             switch (b.end) {
                 .open => return error.unterminated,
-                .ret, .ret_void, .panic_error, .missing_case => {},
+                .ret, .ret_void, .panic_error, .missing_case, .unreachable_ => {},
                 .switch_ => |sw| {
                     for (sw.cases) |cs| try self.edge(bb, .{ .target = cs.target });
                     try self.edge(bb, .{ .target = sw.otherwise });
@@ -97,8 +99,11 @@ const Check = struct {
                     for (sw.cases) |cs| stack.push(a, .{ .id = cs.target }).!;
                 },
                 .branch => |c| {
-                    stack.push(a, .{ .id = c.no.target }).!;
-                    stack.push(a, .{ .id = c.yes.target }).!;
+                    // 逆后序优先把分支体排在出口之前。空跳转（如 continue）让有源码的另一侧紧跟条件。
+                    const yes = &self.f.blocks.items[c.yes.target];
+                    const jump_only = yes.body.items.len == 0 and yes.end == .jump;
+                    stack.push(a, .{ .id = if (jump_only) c.no.target else c.yes.target }).!;
+                    stack.push(a, .{ .id = if (jump_only) c.yes.target else c.no.target }).!;
                 },
                 else => {},
             }
@@ -409,6 +414,7 @@ const Check = struct {
         switch (b.end) {
             .open => return error.unterminated,
             .switch_ => |sw| try self.dispatch(sw, at),
+            .unreachable_ => {},
             .missing_case => {
                 if (self.nodes[bb].pred.items.len == 0) return error.target;
                 for (self.nodes[bb].pred.items) |pred| {
@@ -438,6 +444,7 @@ fn less_range(x: *const hir.Range, y: *const hir.Range) bool {
 
 pub fn verify(f: *const Function) ![]Id {
     if (f.blocks.items.len == 0) return error.entry;
+    for (f.scopes.items, 0..) |scope, i| if (scope.parent > i) return error.scope;
     var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len).!, .nodes = mem.alloc(f.a, Node, f.blocks.items.len).! };
     for (check.sites) |*s| s.* = null;
     for (check.nodes) |*n| n.* = .{};

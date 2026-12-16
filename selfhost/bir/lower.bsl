@@ -11,13 +11,21 @@ import .ir.{Id};
 // 检查器给 switch 表达式建的隐藏结果在各分支赋值。未赋值时不能生成可读的 SSA 值。
 const unbound: Id = ~(0 as Id);
 const Exit = struct { block: Id, values: []Id };
+// 跳转按 HIR 已解析的目标收集。快照只保留目标可见的绑定，不能把内层临时量带给外层。
+const Loop = struct {
+    target: *hir.While,
+    count: usize,
+    breaks: List(Exit) = .{},
+    continues: List(Exit) = .{},
+    in_step: bool = false,
+};
 const Binding = struct { local: *hir.Local, id: Id };
 const Builder = struct {
     f: *ir.Function,
     bb: Id,
     void_t: *Type,
     locals: List(Binding) = .{},
-    calls: usize = 0,
+    loops: List(Loop) = .{},
 
     fn find(self: *Builder, l: *hir.Local) !*Binding {
         for (self.locals.items) |*b| if (b.local == l) return b;
@@ -27,7 +35,6 @@ const Builder = struct {
     fn arguments(self: *Builder, args: []*hir.Expr) ![]Id {
         const ids = mem.alloc(self.f.a, Id, args.len).!;
         for (args, 0..) |x, i| ids[i] = try self.expr(x);
-        self.calls += 1;
         return ids;
     }
 
@@ -98,13 +105,15 @@ const Builder = struct {
     // try 和显式解包的检查在 HIR 已经展开为隐藏临时量和条件返回。
     // 只允许读外层的 SSA 绑定，拒绝可能在某个表达式分支改写外层变量的块。
     fn sequence(self: *Builder, se: hir.StmtExpr) !?Id {
+        const scope = self.f.scope;
+        defer self.f.scope = scope;
         const count = self.locals.items.len;
         const saved = self.snapshot();
         defer {
             self.locals.items = self.locals.items[0..count];
             self.restore(saved);
         }
-        try self.block(se.body, false);
+        try self.block(se.body);
         if (!self.open()) return null;
         for (saved, 0..) |id, i| if (self.locals.items[i].id != id) return error.expression_assignment;
         return try self.expr(se.value orelse return error.empty_expression);
@@ -209,12 +218,12 @@ const Builder = struct {
         return self.f.put(self.bb, x.ty, x.span, op);
     }
 
-    fn bind(self: *Builder, b: *Binding, id: Id, initial: bool, calls: bool, span: Span) void {
-        b.id = self.f.put(self.bb, b.local.ty, span, .{ .bind = .{ .local = b.local, .value = id, .initial, .calls } });
+    fn bind(self: *Builder, b: *Binding, id: Id, initial: bool, span: Span) void {
+        b.id = self.f.put(self.bb, b.local.ty, span, .{ .bind = .{ .local = b.local, .value = id, .initial } });
     }
 
     fn open(self: *Builder) bool {
-        return self.f.blocks.items[self.bb].end == .open;
+        return self.bb != unbound and self.f.blocks.items[self.bb].end == .open;
     }
 
     fn snapshot(self: *Builder) []Id {
@@ -229,8 +238,10 @@ const Builder = struct {
 
     fn scoped(self: *Builder, s: *hir.Stmt) !void {
         const count = self.locals.items.len;
+        const scope = self.f.scope;
+        defer self.f.scope = scope;
         defer self.locals.items = self.locals.items[0..count];
-        try self.stmt(s, false);
+        try self.stmt(s);
     }
 
     // 每一支从同一组绑定开始，只有仍可继续的出口才参与合流。
@@ -311,46 +322,82 @@ const Builder = struct {
         try self.merge(exits.items, span);
     }
 
+    // 一个跳转的目标可能有多个前驱，等所有路径都走过后再由 merge 写出边和块参数。
+    fn jump(self: *Builder, target: *hir.While, is_break: bool) !void {
+        var i = self.loops.items.len;
+        while (i != 0) {
+            i -= 1;
+            const active = &self.loops.items[i];
+            if (active.target != target) continue;
+            if (!is_break and (active.in_step or target.once)) return error.continue_target;
+            const exits = if (is_break) &active.breaks else &active.continues;
+            exits.push(self.f.a, .{ .block = self.bb, .values = self.snapshot()[0..active.count] }).!;
+            self.bb = unbound;
+            return;
+        }
+        return error.jump_target;
+    }
+
     fn loop(self: *Builder, w: *hir.While, span: Span) !void {
-        if (w.once or w.cond == null or w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent or w.float_mode != 0) return error.loop;
+        if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent or w.float_mode != 0) return error.loop;
+        const body = w.body orelse return error.loop;
+        const slot = self.loops.items.len;
+        self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len }).!;
+        defer _ = self.loops.pop();
+        // 带标签的块，以及字符串和带守卫的 switch，只有出口，没有回边。
+        if (w.once) {
+            if (w.cond != null or w.cont != null) return error.loop;
+            try self.scoped(body);
+            if (self.open()) try self.jump(w, true);
+            try self.merge(self.loops.items[slot].breaks.items, span);
+            return;
+        }
         const head = self.f.block();
         var entry: List(Id) = .{};
-        for (self.locals.items) |*b| {
-            if (!b.local.is_mut) continue;
-            if (b.id == unbound) return error.undefined_local;
+        var carried: List(usize) = .{};
+        defer carried.deinit(self.f.a);
+        for (self.locals.items, 0..) |*b, i| {
+            // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
+            if (!b.local.is_mut or b.id == unbound) continue;
             entry.push(self.f.a, b.id).!;
+            carried.push(self.f.a, i).!;
             b.id = self.f.put(head, b.local.ty, span, .param);
         }
         self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = entry.to_owned_slice(self.f.a).! } });
         self.bb = head;
-        const values = self.snapshot();
-        const cond = try self.expr(w.cond.?);
-        const body = self.f.block();
-        const exit = self.f.block();
-        self.f.finish(self.bb, w.cond.?.span, .{ .branch = .{ .cond, .yes = .{ .target = body }, .no = .{ .target = exit } } });
-        self.bb = body;
-        try self.scoped(w.body orelse return error.loop);
-        if (self.open()) {
-            if (w.cont) |s| try self.scoped(s);
+        if (w.cond) |test| {
+            const cond = try self.expr(test);
+            const enter = self.f.block();
+            const leave = self.f.block();
+            self.f.finish(self.bb, test.span, .{ .branch = .{ .cond, .yes = .{ .target = enter }, .no = .{ .target = leave } } });
+            self.loops.items[slot].breaks.push(self.f.a, .{ .block = leave, .values = self.snapshot() }).!;
+            self.bb = enter;
         }
-        if (self.open()) {
-            var back: List(Id) = .{};
-            for (self.locals.items) |b| if (b.local.is_mut) back.push(self.f.a, b.id).!;
-            self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back.to_owned_slice(self.f.a).! } });
+        try self.scoped(body);
+        if (self.open()) try self.jump(w, false);
+        // 正常走完和显式 continue 都要恰好执行一次步进，包括闭区间的末次检查。
+        if (self.loops.items[slot].continues.items.len != 0) {
+            try self.merge(self.loops.items[slot].continues.items, span);
+            self.loops.items[slot].in_step = true;
+            if (w.cont) |step| try self.scoped(step);
+            if (self.open()) {
+                const back = mem.alloc(self.f.a, Id, carried.items.len).!;
+                for (carried.items, 0..) |index, k| back[k] = self.locals.items[index].id;
+                self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
+            }
         }
-        self.restore(values);
-        self.bb = exit;
+        try self.merge(self.loops.items[slot].breaks.items, span);
     }
 
-    fn block(self: *Builder, blk: *hir.Block, outer: bool) !void {
+    fn block(self: *Builder, blk: *hir.Block) !void {
         if (blk.inlined != null or blk.back_to_caller) return error.inline_block;
         for (blk.stmts.items) |s| {
             if (!self.open()) break;
-            try self.stmt(s, outer);
+            try self.stmt(s);
         }
     }
 
-    fn stmt(self: *Builder, s: *hir.Stmt, outer: bool) !void {
+    fn stmt(self: *Builder, s: *hir.Stmt) !void {
         switch (s.data) {
             .expr => |x| {
                 if (x.data == .intrinsic and x.data.intrinsic.op == .panic_error) {
@@ -366,24 +413,33 @@ const Builder = struct {
                 } else self.f.finish(self.bb, s.span, .ret_void);
             },
             .block => |blk| {
+                const scope = self.f.scope;
+                defer self.f.scope = scope;
                 const count = self.locals.items.len;
                 defer self.locals.items = self.locals.items[0..count];
-                try self.block(blk, false);
+                try self.block(blk);
             },
             .switch_ => |sw| try self.dispatch(sw, s.span),
             .if_ => |x| try self.branch(x, s.span),
             .while_ => |w| try self.loop(w, s.span),
+            .break_ => |br| {
+                if (br.path != .ok or br.code != null) return error.inline_exit;
+                try self.jump(br.target, true);
+            },
+            .continue_ => |w| try self.jump(w, false),
+            .unreachable_ => self.f.finish(self.bb, s.span, .unreachable_),
             .var_ => |v| {
-                if ((!outer and !v.local.hidden) or !ir.passable(v.local.ty) or v.local.align != 0) return error.local;
+                if (!ir.passable(v.local.ty) or v.local.align != 0) return error.local;
                 if (v.init == null) {
                     if (!v.local.hidden) return error.undefined_local;
                     self.locals.push(self.f.a, .{ .local = v.local, .id = unbound }).!;
                     return;
                 }
-                const before = self.calls;
                 const id = try self.expr(v.init.?);
                 var b = Binding{ .local = v.local, .id };
-                self.bind(&b, id, true, self.calls != before, s.span);
+                // 初始化求值期间尚不能读取接收变量。先求值，再打开它的词法范围。
+                if (!v.local.hidden and v.local.name != "_") self.f.enter(v.local.span);
+                self.bind(&b, id, true, s.span);
                 self.locals.push(self.f.a, b).!;
             },
             .assign => |x| {
@@ -393,7 +449,7 @@ const Builder = struct {
                     return;
                 }
                 const rhs = try self.expr(x.rhs);
-                self.bind(try self.find(x.lhs.data.local), rhs, false, false, s.span);
+                self.bind(try self.find(x.lhs.data.local), rhs, false, s.span);
             },
             .compound_assign => |x| {
                 if (!ir.integer(x.lhs.ty) and x.lhs.ty.data != .bool_ and !ir.flags(x.lhs.ty)) return error.operation;
@@ -403,7 +459,7 @@ const Builder = struct {
                 const lhs = if (local) dst else self.f.put(self.bb, x.lhs.ty, x.lhs.span, .{ .load = dst });
                 const operation = ir.Binary{ .op = x.op, .lhs, .rhs = try self.expr(x.rhs) };
                 const value = self.f.put(self.bb, x.lhs.ty, s.span, .{ .binary = operation });
-                if (local) self.bind(try self.find(x.lhs.data.local), value, false, false, s.span) else self.write(dst, value, s.span);
+                if (local) self.bind(try self.find(x.lhs.data.local), value, false, s.span) else self.write(dst, value, s.span);
             },
             else => return error.statement,
         }
@@ -420,7 +476,7 @@ pub fn lower(a: mem.Allocator, src: *hir.Function, void_t: *Type) !ir.Function {
         const id = f.put(0, p.ty, p.span, .param);
         builder.locals.push(a, .{ .local = p, .id }).!;
     }
-    try builder.block(src.body.?, true);
+    try builder.block(src.body.?);
     if (builder.open()) {
         if (sig.ret.data != .void_) return error.fallthrough;
         f.finish(builder.bb, src.body.?.span, .ret_void);

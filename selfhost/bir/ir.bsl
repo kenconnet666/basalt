@@ -7,7 +7,7 @@ import ..sema.types.{Type, is_string};
 import ..sema.checker.{Span};
 
 // 持久化结果的命名空间。更改 BIR 语义或降低规则时递增，诊断文本变动不需要修改。
-pub const cache_version: u32 = 5;
+pub const cache_version: u32 = 6;
 
 pub const Id = usize;
 // 直接调用保留检查器解析出的具体实例。间接调用的目标本身是 SSA 值，必须先于实参求值。
@@ -39,7 +39,7 @@ pub const Binary = struct {
 pub const Unary = struct { op: hir.UnOp, operand: Id };
 pub const Compare = struct { op: hir.CmpOp, lhs: Id, rhs: Id };
 // 记录源变量的位置变化，供调试器使用。计算仍只读 SSA 值。
-pub const Bind = struct { local: *hir.Local, value: Id, initial: bool, calls: bool = false };
+pub const Bind = struct { local: *hir.Local, value: Id, initial: bool };
 // 地址只供 load / store 消费，ty 表示所指的值。索引、字段选择、检查都在右侧表达式之前完成。
 // 基址的类型决定只读和 volatile 属性，结构体本身的布局决定字段对齐。
 pub const Base = union(enum) { value: Id, global: *hir.Global };
@@ -91,7 +91,9 @@ pub const Op = union(enum) {
     cmp: Compare,
     bind: Bind,
 };
-pub const Value = struct { ty: *Type, span: Span, op: Op };
+// 指令发射顺序与源码顺序不同。作用域零是整个函数，其他编号在 scopes 中从一开始。
+pub const Scope = struct { parent: Id, span: Span };
+pub const Value = struct { ty: *Type, span: Span, op: Op, scope: Id };
 pub const Edge = struct { target: Id, args: []const Id = &.{} };
 pub const Branch = struct { cond: Id, yes: Edge, no: Edge };
 // 同一组常量或闭区间共用一个分支入口。入口不接收块参数，在分支末尾向合流块传值。
@@ -103,12 +105,13 @@ pub const Case = struct {
     hint: hir.Hint = .none,
 };
 pub const Switch = struct { subject: Id, cases: []const Case, otherwise: Id, otherwise_hint: hir.Hint = .none };
-pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, ret: Id, ret_void, panic_error: Id };
+pub const Term = union(enum) { open, jump: Edge, branch: Branch, switch_: Switch, missing_case, unreachable_, ret: Id, ret_void, panic_error: Id };
 
 pub const Block = struct {
     params: List(Id) = .{},
     body: List(Id) = .{},
     end: Term = .open,
+    scope: Id = 0,
     span: Span = .{},
 };
 
@@ -119,6 +122,13 @@ pub const Function = struct {
     ret: *Type,
     blocks: List(Block) = .{},
     values: List(Value) = .{},
+    scopes: List(Scope) = .{},
+    scope: Id = 0,
+
+    pub fn enter(self: *Function, span: Span) void {
+        self.scopes.push(self.a, .{ .parent = self.scope, .span }).!;
+        self.scope = self.scopes.items.len;
+    }
 
     pub fn block(self: *Function) Id {
         const id = self.blocks.items.len;
@@ -128,7 +138,7 @@ pub const Function = struct {
 
     pub fn put(self: *Function, bb: Id, ty: *Type, span: Span, op: Op) Id {
         const id = self.values.items.len;
-        self.values.push(self.a, .{ .ty, .span, .op }).!;
+        self.values.push(self.a, .{ .ty, .span, .op, .scope = self.scope }).!;
         const b = &self.blocks.items[bb];
         if (op == .param) b.params.push(self.a, id).! else b.body.push(self.a, id).!;
         return id;
@@ -137,6 +147,7 @@ pub const Function = struct {
     pub fn finish(self: *Function, bb: Id, span: Span, end: Term) void {
         self.blocks.items[bb].span = span;
         self.blocks.items[bb].end = end;
+        self.blocks.items[bb].scope = self.scope;
     }
 };
 

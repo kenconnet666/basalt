@@ -37,11 +37,20 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     var w = io.ListWriter{ .list = e.opts.bir.?, .a = e.a };
     print.dump(w.writer(), &f);
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len).!, .values = mem.alloc(a, Val, f.values.items.len).! };
+    const func_scope = if (e.dbg) |d| d.scope else null;
+    defer if (e.dbg) |d| d.scope = func_scope;
+    if (func_scope) |root| {
+        out.scopes = mem.alloc(a, *llvm.Metadata, f.scopes.items.len + 1).!;
+        out.scopes[0] = root;
+        for (f.scopes.items, 0..) |scope, i| out.scopes[i + 1] = debug.lexical(e, out.scopes[scope.parent], scope.span);
+    }
     out.blocks[0] = e.api.get_insert_block(e.b).?;
     for (src.params, 0..) |p, i| {
         out.values[f.blocks.items[0].params.items[i]] = e.load(e.locals.get(p).?, p.ty);
     }
-    for (f.blocks.items[1..], 1..) |*b, bb| {
+    // 以 CFG 的逆后序布置 LLVM 块，避免把循环出口插入尚未结束的局部变量作用域。
+    for (order[1..]) |bb| {
+        const b = &f.blocks.items[bb];
         out.blocks[bb] = e.new_block("bir");
         e.at_end(out.blocks[bb]);
         for (b.params.items) |id| {
@@ -61,6 +70,7 @@ const Output = struct {
     f: *const ir.Function,
     blocks: []*llvm.BasicBlock,
     values: []Val,
+    scopes: []*llvm.Metadata = &.{},
 
     fn c_args(self: *Output, c: ir.Call) cabi.CallArgs {
         const args = mem.alloc(self.f.a, Val, c.args.len).!;
@@ -145,6 +155,7 @@ const Output = struct {
 
     fn instruction(self: *Output, v: *const ir.Value) Val {
         const e = self.e;
+        if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[v.scope];
         debug.at(e, v.span);
         switch (v.op) {
             .param => unreachable,
@@ -225,7 +236,7 @@ const Output = struct {
                     e.store(slot, v.ty, value);
                     if (d.initial) {
                         e.locals.put(e.a, d.local, slot).!;
-                        debug.initialized_after(e, d.local, slot, d.calls);
+                        debug.variable(e, d.local, slot, 0);
                     }
                 }
                 return value;
@@ -255,9 +266,14 @@ const Output = struct {
         const b = &self.f.blocks.items[bb];
         e.at_end(self.blocks[bb]);
         for (b.body.items) |id| self.values[id] = self.instruction(&self.f.values.items[id]);
+        if (self.scopes.len != 0) e.dbg.?.scope = self.scopes[b.scope];
         if (b.end == .jump) debug.artificial(e) else debug.at(e, b.span);
         switch (b.end) {
             .open => unreachable,
+            .unreachable_ => {
+                if (e.opts.checks) e.panic("reached unreachable code", b.span);
+                _ = e.api.build_unreachable(e.b);
+            },
             .missing_case => stmts.missing_case(e, b.span),
             .switch_ => |sw| {
                 const targets = mem.alloc(self.f.a, *llvm.BasicBlock, sw.cases.len).!;

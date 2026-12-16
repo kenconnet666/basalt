@@ -134,6 +134,37 @@ def check_calls(compiler, root, release):
     print(f"BIR {mode}: packages, generic functions, C callbacks and short-circuit evaluation agree")
 
 
+def check_flow(compiler, root, release):
+    source = SOURCE.with_name("flow.bsl")
+    lines = source.read_text(encoding="utf-8").splitlines()
+    expected = set(re.findall(r"^fn (\w+)\(", "\n".join(lines), re.M))
+    mode = "release" if release else "debug"
+    body = next(i for i, text in enumerate(lines, 1) if "sum += item;" in text)
+    after = next(i for i, text in enumerate(lines, 1) if "return sum + n;" in text)
+    for bir in (False, True):
+        out = root / ("bir" if bir else "direct")
+        exe = root / (f"flow-{mode}-{int(bir)}" + (".exe" if os.name == "nt" else ""))
+        opts = (["--release"] if release else []) + (["--bir"] if bir else [])
+        log = run(compiler, "build", source, *opts, f"--out-dir={out}", f"--cache-dir={root / 'cache'}", "-o", exe)
+        if bir:
+            functions = set(re.findall(r"^bir fn flow\.(\w+) ", log, re.M))
+            require(functions == expected, f"{mode}: missing {expected - functions}, extra {functions - expected}")
+        value = run(exe)
+        require(value == "flow ok\n", value)
+        if release:
+            continue
+        commands = (f"b one_more\nb flow.bsl:{body}\nb flow.bsl:{after}\nc\nbt\nframe 1\nlocals\ndelete 1\n"
+                    "c\nlocals\nc\nlocals\ndelete 2\nc\nlocals\ndelete 3\nc\n")
+        stop = run(compiler, "debug", "--exe", exe, "--batch", stdin=commands)
+        frames = re.split(r"breakpoint \d+, ", stop)[1:]
+        require(len(frames) == 4 and "exited with code 0" in stop, stop)
+        require("flow.scoped_values" in frames[0] and "local item:" not in frames[0], stop)
+        for frame, value in zip(frames[1:3], (1, 3)):
+            require(f"flow.bsl:{body}" in frame and f"local item: u32 = {value}" in frame, stop)
+        require(f"flow.bsl:{after}" in frames[3] and "local item:" not in frames[3], stop)
+    print(f"BIR {mode}: {len(expected)} flow functions, labeled exits, step and scope agree")
+
+
 def check_dispatch(compiler, root, release):
     source = SOURCE.with_name("dispatch.bsl")
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -376,6 +407,7 @@ if __name__ == "__main__":
         release = check(sys.argv[1], Path(tmp), True)
         require(debug == release, "BIR changed with optimization level")
         for optimized in (False, True):
+            check_flow(sys.argv[1], Path(tmp), optimized)
             check_dispatch(sys.argv[1], Path(tmp), optimized)
             check_arithmetic(sys.argv[1], Path(tmp), optimized)
             check_calls(sys.argv[1], Path(tmp), optimized)

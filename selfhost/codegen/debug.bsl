@@ -191,21 +191,20 @@ fn fn_span(e: *Emitter, f: *hir.Function) Span {
     return .{ .unit = f.unit, .begin = s.begin, .end = s.end };
 }
 
+pub fn lexical(e: *Emitter, parent: *Md, span: Span) *Md {
+    if (span.unit >= e.w.prog.units.items.len) return parent;
+    return e.api.di_builder_create_lexical_block(e.dbg.?.di, scope_for(e, parent, span.unit), file(e, span.unit), e.line(span), col(e, span));
+}
+
 // dbg_declare 本身没有生效起点。初始化期间执行函数时，用初始化之后的词法范围
 // 描述接收结果的变量，防止在被调函数里停下时读到调用者尚未写入的帧槽。
 pub fn initialized(e: *Emitter, l: *hir.Local, slot: *llvm.Value, before: usize) void {
     const d = e.dbg orelse return;
-    initialized_after(e, l, slot, before != d.call_count);
-}
-
-pub fn initialized_after(e: *Emitter, l: *hir.Local, slot: *llvm.Value, called: bool) void {
-    const d = e.dbg orelse return;
+    const called = before != d.call_count;
     const sc = d.scope orelse return;
     if (l.hidden or l.name == "_" or e.terminated()) return;
     // 协程的挂起点按词法范围筛选帧变量，哪怕初始化没有调用也要排除后面才声明的量。
-    if ((called or (e.coro != null and e.opts.checks)) and l.span.unit < e.w.prog.units.items.len) {
-        d.scope = e.api.di_builder_create_lexical_block(d.di, scope_for(e, sc, l.span.unit), file(e, l.span.unit), e.line(l.span), col(e, l.span));
-    }
+    if (called or (e.coro != null and e.opts.checks)) d.scope = lexical(e, sc, l.span);
     variable(e, l, slot, 0);
 }
 
@@ -382,7 +381,7 @@ pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
         d.unit = c.unit;
     }
     if (blk.inlined == null and !is_body and blk.span.unit < e.w.prog.units.items.len) {
-        d.scope = api.di_builder_create_lexical_block(d.di, scope_for(e, d.scope.?, blk.span.unit), file(e, blk.span.unit), e.line(blk.span), col(e, blk.span));
+        d.scope = lexical(e, d.scope.?, blk.span);
         if (blk.span.unit != d.unit) d.unit = blk.span.unit;
     }
     return saved;
