@@ -134,7 +134,7 @@ pub fn read(T: type, p: [*]const u8, comptime order: Endian) T {
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     var v: U = 0;
-    for (0..n) |i| {
+    for (comptime 0..n) |i| {
         const shift = if (order == .little) i * 8 else (n - 1 - i) * 8;
         v |= (p[i] as U) << shift;
     }
@@ -154,7 +154,7 @@ pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     const v = #bit_cast(U, x);
-    for (0..n) |i| {
+    for (comptime 0..n) |i| {
         const shift = if (order == .little) i * 8 else (n - 1 - i) * 8;
         p[i] = #trunc(u8, v >> shift);
     }
