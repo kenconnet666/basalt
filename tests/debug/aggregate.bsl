@@ -74,3 +74,26 @@ export fn abi_deep(k: u64) u64 {
     const result = c_check(value);
     return result;
 }
+
+// 同一个叶函数展开两次，第一次还有中间层。用外部调用保留各层可观察的同名局部量。
+extern fn c_advance(value: u64) u64;
+extern fn c_capture(value: u64) u64;
+
+inline fn leaf(x: u64) u64 {
+    const same = c_advance(x);
+    const seen = c_capture(same);
+    return seen;
+}
+
+inline fn middle(x: u64) u64 {
+    const same = c_advance(x);
+    const seen = leaf(same);
+    return seen;
+}
+
+export fn abi_inline(input: u64) u64 {
+    const same = c_advance(input);
+    const first = middle(same);
+    const second = leaf(first);
+    return second;
+}

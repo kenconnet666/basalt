@@ -22,7 +22,8 @@ pub const BaseType = Type;
 // 形参 / 局部变量：在帧里的位置（相对帧基址 DW_OP_call_frame_cfa 的偏移）和类型（Unit.types 的下标）
 pub const Lifetime = struct { begin: u64, end: u64 }; // 相对函数入口，左闭右开
 pub const Var = struct { name: []const u8, type_index: u32 = 0, frame_offset: i64, is_param: bool = false, live: ?Lifetime = null, scope: u32 = 0 };
-pub const Func = struct { name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
+pub const Inlinee = struct { name: []const u8, line: u32, result_type: u32 };
+pub const Func = struct { inlinees: []const Inlinee = &.{}, name: []const u8, low: u64, size: u64, file: u32 = 0, line: u32 = 0, result_type: ?u32 = null, vars: []const Var = &.{}, blocks: []const Block = &.{} };
 
 // DW_ATE_*
 pub const enc_boolean: u8 = 2;
@@ -258,6 +259,24 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     try attr(&abbrev, a, at_name, form_string);
     try attr(&abbrev, a, at_byte_size, form_udata);
     try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 20); // 被内联函数的抽象定义，多个调用点共享
+    try uleb(&abbrev, a, tag_subprogram);
+    try b(&abbrev, a, 0);
+    try attr(&abbrev, a, at_name, form_string);
+    try attr(&abbrev, a, at_type, form_ref4);
+    try attr(&abbrev, a, at_decl_file, form_udata);
+    try attr(&abbrev, a, at_decl_line, form_udata);
+    try attr(&abbrev, a, 0x20, form_udata); // DW_AT_inline
+    try attr(&abbrev, a, 0, 0);
+    try uleb(&abbrev, a, 21);
+    try uleb(&abbrev, a, 0x1d); // DW_TAG_inlined_subroutine
+    try b(&abbrev, a, 1);
+    try attr(&abbrev, a, 0x31, form_ref4); // DW_AT_abstract_origin
+    try attr(&abbrev, a, 0x58, form_udata); // DW_AT_call_file
+    try attr(&abbrev, a, 0x59, form_udata); // DW_AT_call_line
+    try attr(&abbrev, a, at_low_pc, form_addr);
+    try attr(&abbrev, a, at_high_pc, form_data8);
+    try attr(&abbrev, a, 0, 0);
     try b(&abbrev, a, 0); // 表结束
 
     // 编译单元覆盖的地址范围
@@ -307,6 +326,18 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     errdefer lists.deinit(a);
     info.append_slice(a, tb.items) catch return error.out_of_memory;
     for (u.funcs) |f| {
+        var origins: List(u32) = .{};
+        defer origins.deinit(a);
+        for (f.inlinees) |origin| {
+            if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) return error.invalid_type;
+            origins.push(a, info.items.len as u32) catch return error.out_of_memory;
+            try uleb(&info, a, 20);
+            try cstr(&info, a, origin.name);
+            try u32le(&info, a, type_at.items[origin.result_type]);
+            try uleb(&info, a, f.file);
+            try uleb(&info, a, origin.line);
+            try uleb(&info, a, 3); // DW_INL_declared_inlined
+        }
         const code: u8 = if (f.result_type == null) (if (f.vars.len == 0) 2 else 4) else (if (f.vars.len == 0) 16 else 17);
         try uleb(&info, a, code);
         try cstr(&info, a, f.name);
@@ -326,11 +357,17 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         try b(&info, a, 0x9c);
         var scopes = try Scopes.init(f.blocks, f.size);
         for (f.vars) |v| {
-            if (v.is_param and v.scope != 0) return error.invalid_range;
+            if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) return error.invalid_range;
             while (try scopes.next(v.scope)) |event| {
                 switch (event) {
                     .enter => |block| {
-                        try uleb(&info, a, 18);
+                        if (block.site) |site| {
+                            if (site.origin >= origins.items.len) return error.invalid_range;
+                            try uleb(&info, a, 21);
+                            try u32le(&info, a, origins.items[site.origin]);
+                            try uleb(&info, a, f.file);
+                            try uleb(&info, a, site.call_line);
+                        } else try uleb(&info, a, 18);
                         try address(&info, a, fixups, .info, f.low + block.begin);
                         try u64le(&info, a, block.end - block.begin);
                     },

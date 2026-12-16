@@ -15,17 +15,20 @@ pub const Field = struct { name: []const u8, type_index: u32, offset: u32 };
 
 // 词法块按先序排列，编号从 1 开始，0 是函数本身。坐标相对函数起点，右端不含。
 // 变量按块号分组。DWARF 和 CodeView 按同一顺序开闭作用域，不需要递归遍历。
-pub const Block = struct { parent: u32 = 0, begin: u64, end: u64 };
+// site 指向函数内去重的被内联函数表。同一函数展开多次，各有独立的块和调用行。
+pub const InlineSite = struct { origin: u32, call_line: u32 };
+pub const Block = struct { parent: u32 = 0, begin: u64, end: u64, site: ?InlineSite = null };
 pub const Scopes = struct {
     blocks: []const Block,
     active: u32 = 0,
     seen: u32 = 0,
 
-    pub const Event = union(enum) { enter: Block, leave };
+    pub const Event = union(enum) { enter: Block, leave: Block };
 
     pub fn init(blocks: []const Block, extent: u64) error{invalid_range}!Scopes {
         var active: u32 = 0;
         for (blocks, 0..) |block, i| {
+            if (block.site) |site| if (site.call_line == 0) return error.invalid_range;
             if (block.parent > i or block.begin >= block.end or block.end > extent) return error.invalid_range;
             while (active != block.parent) {
                 if (active == 0) return error.invalid_range;
@@ -57,7 +60,8 @@ pub const Scopes = struct {
             if (self.seen != self.blocks.len) return error.invalid_range;
             if (self.active == 0) return null;
         }
-        self.active = self.blocks[self.active - 1].parent;
-        return .leave;
+        const last = self.blocks[self.active - 1];
+        self.active = last.parent;
+        return .{ .leave = last };
     }
 };

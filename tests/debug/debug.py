@@ -134,15 +134,47 @@ def check_packet(basalt, control, generated):
               r'packet.cell.payload.halves\[0\]: u16 = 22136.*packet.samples\[2\] \+ 9: i64 = 42')
 
 
+def inline_objects(basalt, tool, generated, control):
+    """同一个 leaf 有两个调用点，检查内联断点、C 回调、离开内联层及初始化前后的变量。"""
+    commands = ['b aggregate.bsl:84', 'b c_capture', 'c', 'bt', 'delete 1',
+                'c', 'bt', 'frame 1', 'locals', 'frame 2', 'locals', 'frame 3', 'locals',
+                'c', 'bt', 'frame 1', 'locals', 'frame 2', 'locals', 'c']
+    for label, exe in [('自研', generated), ('LLVM', control)]:
+        out = subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                      input='\n'.join(commands) + '\n', encoding='utf-8', errors='replace', timeout=60)
+        check(label + ' 对象内联行断点及两次回调的调用链', out,
+              r'#0 aggregate\.leaf [^\n]*aggregate\.bsl:84 \[inlined\].*?#1 aggregate\.middle [^\n]*:90 .*?'
+              r'#2 abi_inline [^\n]*:96.*?#0 c_capture [^\n]*\s+#1 aggregate\.leaf [^\n]*:84 \[inlined\]\s+'
+              r'#2 aggregate\.middle [^\n]*:90 \[inlined\]\s+#3 abi_inline [^\n]*:96.*?'
+              r'#0 c_capture [^\n]*\s+#1 aggregate\.leaf [^\n]*:84 \[inlined\]\s+#2 abi_inline [^\n]*:97.*exited with code 0')
+        values = re.findall(r'^(?:param|local) (\w+): u64 = (\d+)', out, re.M)
+        assert values == [('x', '4'), ('same', '5'), ('x', '3'), ('same', '4'), ('input', '2'), ('same', '3'),
+                          ('x', '15'), ('same', '16'), ('input', '2'), ('same', '3'), ('first', '15')], out
+    dap(basalt, generated, inlined='aggregate')
+    if not old_lldb:
+        trace = lldb(tool, generated, 'inline_objects', ['b c_capture', 'run', 'bt', 'frame select 1',
+                                                        'frame variable same', 'frame select 2', 'frame variable same',
+                                                        'continue', 'bt'])
+        check('LLDB 读取自研写出的内联调用点和同名变量', trace,
+              r'frame #1: [^\n]*aggregate\.leaf[^\n]*aggregate\.bsl:84\b.*'
+              r'frame #2: [^\n]*aggregate\.middle[^\n]*aggregate\.bsl:90\b.*'
+              r'frame #3: [^\n]*abi_inline[^\n]*aggregate\.bsl:96\b.*same = 5\b.*same = 4\b.*'
+              r'frame #1: [^\n]*aggregate\.leaf[^\n]*aggregate\.bsl:84\b.*'
+              r'frame #2: [^\n]*abi_inline[^\n]*aggregate\.bsl:97\b')
+
+
 def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
     """自研路径和 LLVM 分别编译同一份源文件，C 同时充当调用方和被调用方。"""
     windows = suffix == '.obj'
-    names = ('small', 'odd', 'triple', 'pressure', 'wide', 'finish', 'large', 'identity', 'pages', 'deep')
+    names = ('small', 'odd', 'triple', 'pressure', 'wide', 'finish', 'large', 'identity', 'pages', 'deep', 'inline')
     objects = {name: os.path.join(dest, 'abi_' + name + suffix) for name in names}
     for obj in objects.values():
         assert os.path.isfile(obj), obj
     # 在交给链接器前核对类型索引和展开记录，避免类型意外自引用。
     if windows:
+        sites = inspect('llvm-readobj', '--codeview', objects['inline'])
+        assert sites.count('Kind: S_INLINESITE (') == sites.count('Kind: S_INLINESITE_END (') == 3, sites
+        assert sites.count('TypeLeafKind: LF_FUNC_ID (') == 2, sites
         cv = inspect('llvm-readobj', '--codeview', objects['triple'])
         check('CodeView 按值传入和返回结构体', cv,
               r'FieldList: .*?\(0x1000\).*ArgType: aggregate.Triple \(0x1001\).*'
@@ -160,6 +192,9 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
         check('Linux 大帧按指令位置更新 CFA', inspect('llvm-dwarfdump', '--eh-frame', objects['large']),
               r'CFA=RSP\+992:.*CFA=RBP\+16:.*CFA=RSP\+8:')
 
+        sites = inspect('llvm-dwarfdump', '--debug-info', objects['inline'])
+        assert sites.count('DW_TAG_inlined_subroutine') == 3 and sites.count('DW_AT_inline\t') == 2, sites
+        assert re.findall(r'DW_AT_call_line\s+\((\d+)\)', sites) == ['96', '90', '97'], sites
         check('Linux 在逐页探测前固定 CFA', inspect('llvm-dwarfdump', '--eh-frame', objects['deep']),
               r'0x4: CFA=RBP\+16:.*CFA=RSP\+8:')
 
@@ -176,6 +211,8 @@ def aggregate_objects(basalt, tool, dest, suffix, link, inspect):
     output = subprocess.check_output([exe], cwd=ROOT, timeout=15)
     assert output == subprocess.check_output([control], cwd=ROOT, timeout=15)
     check('聚合参数、寄存器不足、间接返回和独立副本', output.decode('ascii'), r'^aggregate ABI ok\s*$')
+
+    inline_objects(basalt, tool, exe, control)
 
     commands = ['b aggregate.bsl:30', 'b c_large', 'b aggregate.bsl:51', 'b c_check', 'b aggregate.bsl:75',
                 'c', 'p input.b', 'p changed.b', 'delete 1',
@@ -358,7 +395,7 @@ def inline_debug(basalt, clang, tool):
         check('LLDB 对照两层内联的调用位置', trace,
               r'frame #1: [^\n]*leaf[^\n]*inline\.c:9\b.*frame #2: [^\n]*middle[^\n]*inline\.c:14\b.*'
               r'frame #3: [^\n]*outer[^\n]*inline\.c:19\b')
-    dap(basalt, exe, inlined=True)
+    dap(basalt, exe, inlined='c')
 
 
 def native(basalt, hello, clang, probe):
@@ -411,7 +448,7 @@ def native(basalt, hello, clang, probe):
     check('动态库里的源码行断点和局部变量', out, r'bridge\.c:10.*increment: (i32|int) = 2.*exited with code 0')
 
 
-def dap(basalt, hello, interrupt=False, objects=False, inlined=False):
+def dap(basalt, hello, interrupt=False, objects=False, inlined=None):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -474,16 +511,28 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=False):
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
         if inlined:
-            request('setFunctionBreakpoints', breakpoints=[{'name': 'capture'}])
+            if inlined == 'aggregate':
+                name = 'c_capture'
+                expected = [('aggregate.leaf', 84), ('aggregate.middle', 90), ('abi_inline', 96)]
+                same = ('5', '4', '3')
+                second = [('aggregate.leaf', 84), ('abi_inline', 97)]
+                later = ('16', '3')
+            else:
+                name = 'capture'
+                expected = [('leaf', 9), ('middle', 14), ('outer', 19)]
+                same = ('7', '4', '2')
+                second = [('outer', 20)]
+                later = ('2',)
+            request('setFunctionBreakpoints', breakpoints=[{'name': name}])
             request('configurationDone')
             tid = event('stopped')['threadId']
             page = request('stackTrace', threadId=tid, startFrame=1, levels=3)
             frames = page['stackFrames']
             stack = request('stackTrace', threadId=tid)
             assert page['totalFrames'] == stack['totalFrames'] and frames == stack['stackFrames'][1:4], stack
-            assert [(f['name'], f['line']) for f in frames] == [('leaf', 9), ('middle', 14), ('outer', 19)], stack
+            assert [(f['name'], f['line']) for f in frames] == expected, stack
             assert len({f['id'] for f in frames}) == 3 and len({f['instructionPointerReference'] for f in frames}) == 1
-            for frame, value in zip(frames, ('7', '4', '2')):
+            for frame, value in zip(frames, same):
                 fid = frame['id']
                 ref = request('scopes', frameId=fid)['scopes'][0]['variablesReference']
                 locals_ = request('variables', variablesReference=ref)['variables']
@@ -492,9 +541,10 @@ def dap(basalt, hello, interrupt=False, objects=False, inlined=False):
             request('continue', threadId=tid)
             tid = event('stopped')['threadId']
             request('evaluate', ok=False, expression='same', frameId=frames[0]['id'])
-            caller = request('stackTrace', threadId=tid, startFrame=1, levels=1)['stackFrames'][0]
-            assert (caller['name'], caller['line']) == ('outer', 20), caller
-            assert request('evaluate', expression='same', frameId=caller['id'])['result'] == '2'
+            callers = request('stackTrace', threadId=tid, startFrame=1, levels=len(second))['stackFrames']
+            assert [(f['name'], f['line']) for f in callers] == second, callers
+            for caller, value in zip(callers, later):
+                assert request('evaluate', expression='same', frameId=caller['id'])['result'] == value
             request('continue', threadId=tid)
             assert event('exited')['exitCode'] == 0
             event('terminated')

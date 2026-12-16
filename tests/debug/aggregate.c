@@ -1,4 +1,4 @@
-// 同一调用方分别链接自研写出的十个对象和 LLVM 的一个对象。每次跨语言调用都检查实参顺序与返回值。
+// 同一调用方分别链接自研写出的十一个对象和 LLVM 的一个对象。每次跨语言调用都检查实参顺序与返回值。
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -84,6 +84,16 @@ static uint64_t sample(void) {
     return state;
 }
 
+extern uint64_t abi_inline(uint64_t);
+
+uint64_t c_advance(uint64_t value) {
+    return value + 1;
+}
+
+uint64_t c_capture(uint64_t value) {
+    return value + 10;
+}
+
 int main(void) {
     for (unsigned trial = 0; trial < 4096; ++trial) {
         uint64_t k = trial == 0 ? 7 : sample();
@@ -125,6 +135,7 @@ int main(void) {
             if (result.bytes[i] != (pages.bytes[i] ^ (uint8_t)(k+i))) return 11;
         }
     }
+    if (abi_inline(2) != 26) return 12;
     puts("aggregate ABI ok");
     return 0;
 }

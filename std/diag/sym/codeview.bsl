@@ -1,5 +1,58 @@
 // CodeView 的内联标注流（S_INLINESITE）。整数按前缀长度编码，和 DWARF 的 LEB128 不同。
 // 参考 LLVM SymbolRecord.h 的 BinaryAnnotationIterator、MCCodeView.cpp 的行表生成。
+// 一次行号变化最多两个操作码和两个四字节操作数。调用方决定把字节拼到哪个记录。
+pub const Annotation = struct {
+    bytes: [10]u8 = undefined,
+    len: usize = 0,
+
+    fn byte(self: *Annotation, value: u8) void {
+        self.bytes[self.len] = value;
+        self.len += 1;
+    }
+
+    // 前缀标识 1、2、4 个字节，按高字节在前写入。
+    fn number(self: *Annotation, value: u32) void {
+        if (value < 0x80) {
+            self.byte(value as u8);
+            return;
+        }
+        if (value < 0x4000) {
+            self.byte(0x80 | (value >> 8) as u8);
+        } else {
+            self.byte(0xc0 | (value >> 24) as u8);
+            self.byte(#trunc(u8, value >> 16));
+            self.byte(#trunc(u8, value >> 8));
+        }
+        self.byte(#trunc(u8, value));
+    }
+
+    pub fn row(advance: u32, from: u32, to: u32) ?Annotation {
+        if (advance >= 0x20000000 or from > 0xffffff or to > 0xffffff) return null;
+        var out = Annotation{};
+        const delta = if (to >= from) (to - from) * 2 else (from - to) * 2 + 1;
+        if (advance < 16 and delta < 8) {
+            out.byte(11); // ChangeCodeOffsetAndLineOffset
+            out.byte(((delta << 4) | advance) as u8);
+        } else {
+            if (delta != 0) {
+                out.byte(6); // ChangeLineOffset
+                out.number(delta);
+            }
+            out.byte(3); // ChangeCodeOffset
+            out.number(advance);
+        }
+        return out;
+    }
+
+    pub fn finish(length: u32) ?Annotation {
+        if (length == 0 or length >= 0x20000000) return null;
+        var out = Annotation{};
+        out.byte(4); // ChangeCodeLength
+        out.number(length);
+        return out;
+    }
+};
+
 const Reader = struct {
     data: []const u8,
     at: usize = 0,
@@ -118,4 +171,23 @@ test "CodeView：内联行号变化、文件切换、空洞和截断" {
     try #expect(position("\x0c\x80\x80\xc0\x00\x80\x00", start, 32768).?.line == 12);
     try #expect(position("\x0b\x2a\x04\xc0\x01", start, 10) == null);
     try #expect(position("\x03\xe0", start, 0) == null);
+}
+
+test "CodeView：标注写出和读取跨越压缩边界，拒绝溢出" {
+    const start = Position{ .file = 0, .line = 12000 };
+    for ([_]u32{ 0, 15, 16, 127, 128, 16383, 16384, 0x1fffffff }) |offset| {
+        for ([_]u32{ 1, 11997, 12000, 12003, 12004, 0xffffff }) |line| {
+            const change = Annotation.row(offset, start.line, line).?;
+            const last = Annotation.finish(16).?;
+            var data: [15]u8 = undefined;
+            for (change.bytes[0..change.len], 0..) |v, i| data[i] = v;
+            for (last.bytes[0..last.len], 0..) |v, i| data[change.len + i] = v;
+            const stream = data[0 .. change.len + last.len];
+            try #expect(position(stream, start, offset).?.line == line);
+            try #expect(position(stream, start, offset + 16) == null);
+        }
+    }
+    try #expect(Annotation.row(0x20000000, 1, 2) == null);
+    try #expect(Annotation.row(0, 1, 0x1000000) == null);
+    try #expect(Annotation.finish(0) == null and Annotation.finish(0x20000000) == null);
 }

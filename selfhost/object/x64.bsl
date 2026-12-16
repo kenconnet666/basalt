@@ -9,6 +9,7 @@ import .abi;
 pub const Error = schema.Error;
 pub const Type = schema.Type;
 
+pub const Inlinee = struct { name: []const u8, line: u32, result: Type, params: []const Type };
 pub const Call = struct { offset: u32, symbol: u32, stack: u32 = 0, top: u32 = 0 };
 pub const Line = struct { offset: u32, line: u32 };
 // [rbp - slot]。参数按签名顺序排在最前面，起点由保存指令决定。其余位置相对正文，右端不含。
@@ -68,6 +69,7 @@ pub const Function = struct {
     calls: []const Call = &.{},
     lines: []const Line,
     locals: []const Local = &.{},
+    inlinees: []const Inlinee = &.{},
     blocks: []const Block = &.{}, // 块的边界相对正文，布局后统一移到函数坐标
 
     fn validate(self: *const Function, types: []const schema.Layout, extent: u32, occupied: []u16) Error!void {
@@ -88,26 +90,58 @@ pub const Function = struct {
         for (occupied) |*last| last.* = 0;
         var local_seen = false;
         _ = Scopes.init(self.blocks, self.body.len) catch return error.invalid_object;
+        for (self.inlinees) |origin| {
+            if (!schema.valid_name(origin.name) or origin.line == 0 or origin.line > 0xffffff or origin.params.len > 16382) return error.invalid_object;
+            _ = try origin.result.layout(types);
+            for (origin.params) |ty| _ = try ty.layout(types);
+        }
+        var row: usize = 0;
+        for (self.blocks) |block| {
+            const site = block.site orelse continue;
+            if (site.origin >= self.inlinees.len or site.call_line > 0xffffff) return error.invalid_object;
+            while (row < self.lines.len and self.lines[row].offset < block.begin) row += 1;
+            if (row == self.lines.len or self.lines[row].offset != block.begin) return error.invalid_object;
+        }
         var scope: u32 = 0;
+        var param_index: usize = 0;
+        var params: []const Type = &.{};
         for (self.locals) |v| {
             const size = try v.storage(types);
             if (v.param and v.ty == .composite and self.types[v.ty.composite] == .array) return error.invalid_object;
-            if (v.scope < scope or v.scope > self.blocks.len or (v.param and v.scope != 0)) return error.invalid_object;
-            scope = v.scope;
+            if (v.scope < scope or v.scope > self.blocks.len) return error.invalid_object;
+            if (scope != v.scope) {
+                if (param_index != params.len) return error.invalid_object;
+                // 中间可以有不含变量的词法块，但不能漏掉内联函数签名要求的形参。
+                for (self.blocks[scope .. v.scope - 1]) |skipped| {
+                    if (skipped.site) |site| if (self.inlinees[site.origin].params.len != 0) return error.invalid_object;
+                }
+                scope = v.scope;
+                local_seen = false;
+                param_index = 0;
+                params = if (self.blocks[scope - 1].site) |site| self.inlinees[site.origin].params else &.{};
+            }
             const end = self.live_end(v, extent);
             if (scope != 0) {
                 const block = self.blocks[scope - 1];
                 if (v.start < block.begin or end > block.end) return error.invalid_object;
             }
             if (!schema.valid_name(v.name)) return error.invalid_object;
-            if (v.start >= end or end > extent or (v.param and (local_seen or v.start != 0))) return error.invalid_object;
-            if (!v.param) local_seen = true;
+            if (v.start >= end or end > extent) return error.invalid_object;
+            if (v.param) {
+                if (local_seen or v.start != (if (scope == 0) 0 else self.blocks[scope - 1].begin as u32)) return error.invalid_object;
+                if (scope != 0) {
+                    if (param_index >= params.len) return error.invalid_object;
+                    const ty = params[param_index];
+                    if (#tag_name(ty) != #tag_name(v.ty) or (ty == .composite and ty.composite != v.ty.composite)) return error.invalid_object;
+                    param_index += 1;
+                }
+            } else local_seen = true;
             for (occupied[v.slot - size.bytes .. v.slot]) |*last| {
                 if (last.* > v.start) return error.invalid_object;
                 last.* = end as u16;
             }
         }
-        if (scope != self.blocks.len) return error.invalid_object;
+        if (scope != self.blocks.len or param_index != params.len) return error.invalid_object;
         for (self.imports) |name| if (!schema.valid_name(name) or name == self.name) return error.invalid_object;
         var end: u32 = 0;
         for (self.calls) |call| {
@@ -176,7 +210,7 @@ pub const Function = struct {
         const ranges = try mem.alloc(arena.allocator(), Range, self.locals.len);
         var params: u16 = 0;
         for (self.locals, 0..) |v, i| {
-            if (!v.param) break;
+            if (!v.param or v.scope != 0) break;
             const loc = cursor.next((try v.ty.layout(types)).bytes);
             try abi.receive(&out, loc, v.slot);
             ranges[i].begin = out.pos();
@@ -185,7 +219,7 @@ pub const Function = struct {
         const body_at = out.pos();
         if (body_at + extent > 65535) return error.invalid_object;
         for (self.locals, 0..) |v, i| {
-            if (!v.param) ranges[i].begin = body_at + v.start;
+            if (!v.param or v.scope != 0) ranges[i].begin = body_at + v.start;
             ranges[i].end = body_at + self.live_end(v, extent);
         }
         const blocks = try mem.dupe(arena.allocator(), Block, self.blocks);

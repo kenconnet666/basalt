@@ -331,3 +331,37 @@ test "目标文件写出：分支、调用、调试位置和展开表" {
         }
     }
 }
+
+test "目标文件写出：内联的来源、调用行、形参和地址范围" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const params = [_]x64.Type{ .u64 };
+    const origins = [_]x64.Inlinee{.{ .name = "helper", .line = 2, .result = .u64, .params = &params }};
+    var blocks = [_]Block{.{ .begin = 1, .end = 2, .site = .{ .origin = 0, .call_line = 10 } }};
+    var locals = [_]x64.Local{.{ .name = "x", .ty = .u64, .slot = 8, .param = true, .scope = 1, .start = 1 }};
+    const lines = [_]x64.Line{ .{ .offset = 0, .line = 10 }, .{ .offset = 1, .line = 3 }, .{ .offset = 2, .line = 11 } };
+    var f = x64.Function{ .name = "caller", .source = "inlined.bsl", .line = 9, .body = "\x90\x90\x31\xc0", .locals = &locals, .lines = &lines, .blocks = &blocks, .inlinees = &origins };
+    for ([_]bool{ false, true }) |win| {
+        // 第一项是内联函数的形参，不消耗外层函数的传参寄存器。
+        const frame = try f.layout(&arena, win);
+        try #expect(frame.params == 0 and frame.ranges[0].begin == frame.body_at + 1 and frame.ranges[0].end == frame.body_at + 2);
+        f.inlinees = &.{};
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        f.inlinees = &origins;
+        locals[0].ty = .i64;
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        locals[0].ty = .u64;
+        locals[0].param = false;
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        locals[0].param = true;
+        locals[0].start = 0;
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        locals[0].start = 1;
+        blocks[0].site = .{ .origin = 0, .call_line = 0 };
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        blocks[0].site = .{ .origin = 0, .call_line = 10 };
+        f.lines = lines[0..1];
+        try #expect_error(error.invalid_object, f.layout(&arena, win));
+        f.lines = &lines;
+    }
+}

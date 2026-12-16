@@ -1,8 +1,9 @@
-// 用已通过语义检查的直线函数验证自研对象写出与 C ABI。这里只处理形参、外部调用
+// 用已通过语义检查的直线函数验证自研对象写出与 C ABI。这里只处理形参、外部或内联调用
 // 初始化的局部量以及从局部量返回；不支持的 HIR 整体报错，不允许跳过语句或补默认值。
 import std.core.mem;
 import std.core.collections.{ArenaList, ArenaMap};
 import std.core.text.{LineIndex};
+import std.diag.sym.frame.{Block};
 import ..sema.hir;
 import ..sema.types;
 import ..platform;
@@ -16,7 +17,10 @@ const Context = struct {
     arena: *mem.Arena,
     defs: ArenaList(schema.Definition),
     ids: ArenaMap(*types.Type, u32),
-    slots: ArenaMap(*hir.Local, u32),
+    lines: *const LineIndex,
+    blocks: ArenaList(Block),
+    origins: ArenaMap(*hir.Function, u32),
+    inlinees: ArenaList(x64.Inlinee),
     locals: ArenaList(x64.Local),
     top: u32 = 0,
 
@@ -56,11 +60,11 @@ const Context = struct {
         return .{ .composite = id };
     }
 
-    fn declare(self: *Context, local: *hir.Local) Error!void {
-        if (local.align != 0 or local.hidden or local.ty.data == .array or self.slots.contains(local)) return error.unsupported;
+    fn declare(self: *Context, instance: *Instance, local: *hir.Local) Error!void {
+        if (local.align != 0 or local.hidden or local.ty.data == .array or instance.slots.contains(local)) return error.unsupported;
         const ty = try self.describe(local.ty);
-        try self.slots.put(local, self.locals.len() as u32);
-        try self.locals.push(.{ .name = local.name, .param = local.is_param, .ty, .slot = 0 });
+        try instance.slots.put(local, self.locals.len() as u32);
+        try self.locals.push(.{ .name = local.name, .param = local.is_param, .ty, .slot = 0, .scope = instance.scope });
     }
 
     // 用 rbp 向下的正距离标记各槽。先量完类型，再统一分配，避免按源文件重复计算布局。
@@ -73,79 +77,156 @@ const Context = struct {
         }
     }
 
-    fn index(self: *Context, x: *hir.Expr, limit: usize) Error!u32 {
+    // 一个定义只写一次。形参和局部变量随调用点分配，不复用上一次展开的 HIR 指针映射。
+    fn origin(self: *Context, f: *hir.Function) Error!u32 {
+        if (self.origins.get(f)) |id| return id;
+        const sig = (f.ty orelse return error.unsupported).data.function;
+        const params = try mem.alloc(self.arena.allocator(), schema.Type, sig.params.len);
+        for (sig.params, 0..) |ty, i| params[i] = try self.describe(ty);
+        const id = self.inlinees.len() as u32;
+        try self.inlinees.push(.{ .name = f.symbol, .line = self.lines.line_of(f.decl.name_span.begin), .params, .result = try self.describe(sig.ret) });
+        try self.origins.put(f, id);
+        return id;
+    }
+
+    fn prepare(self: *Context, f: *hir.Function, scope: u32, depth: usize) Error!*Instance {
+        if (depth > 64 or f.is_extern or f.has_errors or f.variadic or f.naked or f.promise != null or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
+        if (f.kernel != null or f.comptime_only or f.version_of != null or f.versions.items.len != 0) return error.unsupported;
+        const sig = (f.ty orelse return error.unsupported).data.function;
+        const stmts = (f.body orelse return error.unsupported).stmts.items;
+        if (stmts.len == 0 or stmts[^1].data != .return_ or stmts[^1].span.unit != f.unit) return error.unsupported;
+        const ret = stmts[^1].data.return_.value orelse return error.unsupported;
+        if (ret.ty != sig.ret or f.params.len != sig.params.len) return error.unsupported;
+        const body = stmts[0..^1];
+        if (self.locals.len() + f.params.len + body.len > 65535) return error.unsupported;
+        const a = self.arena.allocator();
+        const instance = try mem.create(a, Instance);
+        instance.* = .{
+            .scope, .base = self.locals.len(), .params = f.params.len, .slots = self.arena.map(*hir.Local, u32),
+            .calls = try mem.alloc(a, CallSite, body.len), .result = 0, .return_line = self.lines.line_of(stmts[^1].span.begin),
+        };
+        for (f.params, 0..) |v, i| {
+            if (!v.is_param or v.ty != sig.params[i]) return error.unsupported;
+            try self.declare(instance, v);
+        }
+        for (body, 0..) |s, i| {
+            if (s.data != .var_ or s.span.unit != f.unit) return error.unsupported;
+            const init = s.data.var_.init orelse return error.unsupported;
+            if (init.data != .call or init.ty != s.data.var_.local.ty) return error.unsupported;
+            const call = init.data.call;
+            const callee = call.callee;
+            if (callee.variadic or callee.has_errors or call.tail) return error.unsupported;
+            if (!callee.is_extern and (!callee.inline_always or callee.unit != f.unit)) return error.unsupported;
+            const signature = (callee.ty orelse return error.unsupported).data.function;
+            if (signature.ret != init.ty or signature.params.len != call.args.len) return error.unsupported;
+            const args = try mem.alloc(a, u32, call.args.len);
+            for (call.args, 0..) |arg, j| {
+                if (arg.ty != signature.params[j]) return error.unsupported;
+                args[j] = try instance.index(arg);
+            }
+            instance.calls[i] = .{ .callee, .line = self.lines.line_of(s.span.begin), .args };
+            try self.declare(instance, s.data.var_.local);
+        }
+        instance.result = try instance.index(ret);
+        // 按先序编号，先收齐本层的所有变量再下降。重复调用同一函数也分配独立的块。
+        for (instance.calls) |*call| {
+            if (call.callee.is_extern) continue;
+            const id = try self.origin(call.callee);
+            try self.blocks.push(.{ .parent = scope, .begin = 0, .end = 0, .site = .{ .origin = id, .call_line = call.line } });
+            call.child = try self.prepare(call.callee, self.blocks.len() as u32, depth + 1);
+        }
+        return instance;
+    }
+};
+
+const CallSite = struct { callee: *hir.Function, args: []const u32, line: u32, child: ?*Instance = null };
+
+const Instance = struct {
+    scope: u32,
+    base: usize,
+    params: usize,
+    slots: ArenaMap(*hir.Local, u32),
+    calls: []CallSite,
+    result: u32,
+    return_line: u32,
+
+    fn index(self: *Instance, x: *hir.Expr) Error!u32 {
         if (x.data != .local) return error.unsupported;
-        const i = self.slots.get(x.data.local) orelse return error.unsupported;
-        if (i >= limit) return error.unsupported;
-        return i;
+        return self.slots.get(x.data.local) orelse return error.unsupported;
+    }
+};
+
+const Generator = struct {
+    windows: bool,
+    shapes: []const schema.Layout,
+    locals: []x64.Local,
+    blocks: []Block,
+    code: x64.Bytes,
+    imports: ArenaList([]const u8),
+    calls: ArenaList(x64.Call),
+    rows: ArenaList(x64.Line),
+    args: ArenaList(x64.Local),
+
+    fn row(self: *Generator, line: u32) Error!void {
+        const offset = self.code.pos();
+        if (offset >= 65535) return error.unsupported;
+        // 无参内联展开在调用行上没有传参指令，实际执行行采用最内层的位置。
+        if (self.rows.len() != 0 and self.rows.items()[^1].offset == offset) {
+            const rows = self.rows.items();
+            rows[^1].line = line;
+        } else try self.rows.push(.{ .offset, .line });
+    }
+
+    fn emit(self: *Generator, instance: *Instance) Error!void {
+        for (instance.calls, 0..) |call, i| {
+            try self.row(call.line);
+            const dst = &self.locals[instance.base + instance.params + i];
+            if (call.child) |child| {
+                for (call.args, 0..) |arg, j| try abi.move_local(&self.code, self.shapes, self.locals[child.base + j], self.locals[arg]);
+                const block = &self.blocks[child.scope - 1];
+                block.begin = self.code.pos();
+                for (self.locals[child.base .. child.base + child.params]) |*param| param.start = self.code.pos();
+                try self.emit(child);
+                try abi.move_local(&self.code, self.shapes, dst.*, self.locals[child.result]);
+                block.end = self.code.pos();
+            } else {
+                self.args.clear();
+                for (call.args) |arg| try self.args.push(self.locals[arg]);
+                var id: usize = 0;
+                while (id < self.imports.len() and self.imports.items()[id] != call.callee.symbol) id += 1;
+                if (id == self.imports.len()) try self.imports.push(call.callee.symbol);
+                try self.calls.push(try abi.invoke(&self.code, self.windows, self.shapes, id as u32, self.args.items(), dst.*));
+            }
+            dst.start = self.code.pos();
+        }
+        try self.row(instance.return_line);
     }
 };
 
 // 借用 HIR 的名字和源文件路径，产物必须在所属 World 释放前写完。
 pub fn lower(arena: *mem.Arena, target: platform.Target, f: *hir.Function, path: []const u8, lines: *const LineIndex) Error!x64.Function {
-    if (target.arch != .x86_64 or (target.os != .windows and target.os != .linux)) return error.unsupported;
-    if (!f.is_export or f.is_extern or f.has_errors or f.variadic or f.naked or f.promise != null or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
-    if (f.kernel != null or f.comptime_only or f.version_of != null or f.versions.items.len != 0) return error.unsupported;
-    const sig = f.ty orelse return error.unsupported;
-    const stmts = (f.body orelse return error.unsupported).stmts.items;
-    if (stmts.len == 0 or stmts[^1].data != .return_) return error.unsupported;
-    const ret = stmts[^1].data.return_.value orelse return error.unsupported;
-    if (ret.ty != sig.data.function.ret or f.params.len != sig.data.function.params.len) return error.unsupported;
+    if (target.arch != .x86_64 or (target.os != .windows and target.os != .linux) or !f.is_export) return error.unsupported;
     var ctx = Context{
-        .arena,
-        .defs = arena.list(schema.Definition),
-        .ids = arena.map(*types.Type, u32),
-        .slots = arena.map(*hir.Local, u32),
+        .arena, .lines, .defs = arena.list(schema.Definition), .ids = arena.map(*types.Type, u32),
+        .blocks = arena.list(Block), .origins = arena.map(*hir.Function, u32), .inlinees = arena.list(x64.Inlinee),
         .locals = arena.list(x64.Local),
     };
-    for (f.params, 0..) |v, i| {
-        if (!v.is_param or v.ty != sig.data.function.params[i]) return error.unsupported;
-        try ctx.declare(v);
-    }
-    const body = stmts[0..^1];
-    for (body) |s| {
-        if (s.data != .var_ or s.span.unit != f.unit) return error.unsupported;
-        try ctx.declare(s.data.var_.local);
-    }
+    const root = try ctx.prepare(f, 0, 0);
     const shapes = try schema.resolve(arena, ctx.defs.items());
     try ctx.allocate(shapes);
-    var code = x64.Bytes.init(arena);
-    var imports = arena.list([]const u8);
-    var calls = arena.list(x64.Call);
-    var rows = arena.list(x64.Line);
-    var args = arena.list(x64.Local);
-    const locals = ctx.locals.items();
-    for (body, 0..) |s, k| {
-        const dst = f.params.len + k;
-        const init = s.data.var_.init orelse return error.unsupported;
-        if (init.data != .call or init.ty != s.data.var_.local.ty) return error.unsupported;
-        const call = init.data.call;
-        const callee = call.callee;
-        if (!callee.is_extern or callee.variadic or callee.has_errors or call.tail) return error.unsupported;
-        const signature = (callee.ty orelse return error.unsupported).data.function;
-        if (signature.ret != init.ty) return error.unsupported;
-        const params = signature.params;
-        if (params.len != call.args.len) return error.unsupported;
-        args.clear();
-        for (call.args, 0..) |x, i| {
-            if (x.ty != params[i]) return error.unsupported;
-            try args.push(locals[try ctx.index(x, dst)]);
-        }
-        var id: usize = 0;
-        while (id < imports.len() and imports.items()[id] != callee.symbol) id += 1;
-        if (id == imports.len()) try imports.push(callee.symbol);
-        try rows.push(.{ .offset = code.pos(), .line = lines.line_of(s.span.begin) });
-        try calls.push(try abi.invoke(&code, target.os == .windows, shapes, id as u32, args.items(), locals[dst]));
-        locals[dst].start = code.pos();
-    }
-    const result = try ctx.index(ret, locals.len);
-    try rows.push(.{ .offset = code.pos(), .line = lines.line_of(stmts[^1].span.begin) });
-    const aggregate = locals[result].ty == .composite;
-    if (!aggregate) try locals[result].load_rax(&code);
+    var gen = Generator{
+        .windows = target.os == .windows, .shapes, .locals = ctx.locals.items(), .blocks = ctx.blocks.items(),
+        .code = x64.Bytes.init(arena), .imports = arena.list([]const u8), .calls = arena.list(x64.Call),
+        .rows = arena.list(x64.Line), .args = arena.list(x64.Local),
+    };
+    try gen.emit(root);
+    const result = gen.locals[root.result];
+    if (result.ty != .composite) try result.load_rax(&gen.code);
     return .{
         .name = f.symbol, .source = path, .line = lines.line_of(f.decl.name_span.begin),
-        .body = code.data(), .locals, .imports = imports.items(), .calls = calls.items(), .lines = rows.items(),
-        .result = locals[result].ty, .result_local = if (aggregate) result else null, .types = ctx.defs.items(),
+        .body = gen.code.data(), .locals = gen.locals, .imports = gen.imports.items(), .calls = gen.calls.items(), .lines = gen.rows.items(),
+        .result = result.ty, .result_local = if (result.ty == .composite) root.result else null,
+        .types = ctx.defs.items(), .blocks = gen.blocks, .inlinees = ctx.inlinees.items(),
     };
 }
 
@@ -190,7 +271,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
             try io.write_file(io.blocking(), try fmt.alloc_print(al, $"{dest}/{fun.name}.{ext}"), bytes);
         }
     }
-    try #expect(count == (if (reject) 5 else 10));
+    try #expect(count == (if (reject) 5 else 11));
 }
 
 test "目标文件写出：从检查后的聚合函数生成双平台对象" {

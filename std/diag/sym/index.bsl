@@ -3,6 +3,7 @@
 pub import .frame;
 pub import .pe;
 pub import .pdb;
+pub import .codeview;
 pub import .dwarf;
 pub import .elf;
 pub import .symbolizer;

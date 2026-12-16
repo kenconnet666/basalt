@@ -1,7 +1,9 @@
 // CodeView C13。过程签名、形参、栈槽和变量有效区间与代码共用同一份布局。
 import std.core.mem;
+import std.core.collections.{ArenaList};
 import std.diag.sym.frame.{Scopes};
-import .x64.{Bytes, Error, Function, Frame, Type};
+import std.diag.sym.codeview.{Annotation};
+import .x64.{Bytes, Error, Function, Frame, Type, Line};
 
 fn index_of(ty: Type, ids: []const u32) u32 {
     return switch (ty) {
@@ -31,7 +33,7 @@ fn numeric(o: *Bytes, value: u32) Error!void {
     }
 }
 
-pub const Types = struct { data: []const u8, ids: []const u32, procedure: u32 };
+pub const Types = struct { data: []const u8, ids: []const u32, procedure: u32, inline_ids: []const u32 };
 
 pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!Types {
     var o = Bytes.init(arena);
@@ -73,6 +75,7 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
         next += 1;
     }
     // 参数表和过程记录放在聚合之后，只引用已经定义的类型。
+    if (layout.params > 16382) return error.invalid_object;
     try o.word(6 + 4 * layout.params);
     try o.word(0x1201); // LF_ARGLIST
     try o.dword(layout.params);
@@ -84,12 +87,34 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
     try o.word(layout.params);
     try o.dword(next);
 
-    return .{ .data = o.data(), .ids, .procedure = next + 1 };
+    const procedure = next + 1;
+    next += 2;
+    const inline_ids = try mem.alloc(arena.allocator(), u32, f.inlinees.len);
+    for (f.inlinees, 0..) |origin, i| {
+        const args = try record(&o, 0x1201); // LF_ARGLIST
+        try o.dword(origin.params.len as u32);
+        for (origin.params) |ty| try o.dword(index_of(ty, ids));
+        try end_type(&o, args);
+        const proc = try record(&o, 0x1008); // LF_PROCEDURE
+        try o.dword(index_of(origin.result, ids));
+        try o.word(0);
+        try o.word(origin.params.len as u16);
+        try o.dword(next);
+        try end_type(&o, proc);
+        const id = try record(&o, 0x1601); // LF_FUNC_ID，链接时移入 IPI 流
+        try o.dword(0);
+        try o.dword(next + 1);
+        try o.z(origin.name);
+        try end_type(&o, id);
+        inline_ids[i] = next + 2;
+        next += 3;
+    }
+    return .{ .data = o.data(), .ids, .procedure, .inline_ids };
 }
 
-fn end_scope(o: *Bytes) Error!void {
+fn end_scope(o: *Bytes, inlined: bool) Error!void {
     try o.word(2);
-    try o.word(6); // S_END
+    try o.word(if (inlined) 0x114e else 6); // S_INLINESITE_END / S_END
 }
 
 fn subsection(o: *Bytes, kind: u32) Error!u32 {
@@ -112,6 +137,7 @@ fn record(o: *Bytes, kind: u16) Error!u32 {
 
 fn end_record(o: *Bytes, start: u32) Error!void {
     try o.pad(4);
+    if (o.pos() - start - 2 > 65535) return error.invalid_object;
     mem.write(u16, o.data()[start .. start + 2].ptr, (o.pos() - start - 2) as u16, .little);
 }
 
@@ -127,6 +153,49 @@ fn location(o: *Bytes, rel: *Bytes, sym: u32, offset: u32) Error!void {
     try o.word(0);
 }
 
+// CodeView 行表把内联体投影为外层的调用行，每个 S_INLINESITE 单独保存内层行号。
+// 行和块都按地址前进，每层只记录自己执行的行和直接调用点，普通词法块沿用所属函数。
+fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error![]ArenaList(Line) {
+    const blocks = layout.blocks;
+    const lists = try mem.alloc(arena.allocator(), ArenaList(Line), blocks.len + 1);
+    const owners = try mem.alloc(arena.allocator(), u32, lists.len);
+    for (lists) |*list| list.* = arena.list(Line);
+    owners[0] = 0;
+    var active: u32 = 0;
+    var seen: u32 = 0;
+    for (f.lines) |row| {
+        const offset = layout.body_at + row.offset;
+        while (seen < blocks.len and blocks[seen].begin <= offset) {
+            const block = blocks[seen];
+            seen += 1;
+            const parent = owners[block.parent];
+            if (block.site) |site| {
+                try lists[parent].push(.{ .offset, .line = site.call_line });
+                owners[seen] = seen;
+            } else owners[seen] = parent;
+            active = seen;
+        }
+        while (active != 0 and blocks[active - 1].end <= offset) active = blocks[active - 1].parent;
+        try lists[owners[active]].push(.{ .offset, .line = row.line });
+    }
+    return lists;
+}
+
+fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) Error!void {
+    if (rows.len == 0) return error.invalid_object;
+    var line = initial;
+    var addr: u32 = 0; // 相对实体函数入口，嵌套调用也不改变基址
+    for (rows) |row| {
+        if (row.offset < addr or row.offset >= end) return error.invalid_object;
+        const step = Annotation.row(row.offset - addr, line, row.line) orelse return error.invalid_object;
+        try out.add(step.bytes[0..step.len]);
+        addr = row.offset;
+        line = row.line;
+    }
+    const last = Annotation.finish(end - addr) orelse return error.invalid_object;
+    try out.add(last.bytes[0..last.len]);
+}
+
 pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, table: Types, sym: u32, rel: *Bytes) Error![]const u8 {
     var o = Bytes.init(arena);
     try o.dword(4);
@@ -139,6 +208,17 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     try end_record(&o, compile);
     try finish(&o, header);
 
+    const rows = try split_lines(arena, f, layout);
+    if (f.inlinees.len != 0) {
+        const inlinees = try subsection(&o, 0xf6); // DEBUG_S_INLINEELINES
+        try o.dword(0); // 不带附加文件表
+        for (f.inlinees, 0..) |origin, i| {
+            try o.dword(table.inline_ids[i]);
+            try o.dword(0); // 主文件在校验和子节中的偏移
+            try o.dword(origin.line);
+        }
+        try finish(&o, inlinees);
+    }
     const scope = try subsection(&o, 0xf1);
     const proc = try record(&o, 0x1110); // S_GPROC32
     try o.zeros(12);
@@ -161,6 +241,14 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
         while (scopes.next(v.scope) catch return error.invalid_object) |event| {
             switch (event) {
                 .enter => |block| {
+                    if (block.site) |site| {
+                        const at = try record(&o, 0x114d); // S_INLINESITE
+                        try o.zeros(8);
+                        try o.dword(table.inline_ids[site.origin]);
+                        try annotate(&o, rows[scopes.active].items(), f.inlinees[site.origin].line, block.end as u32);
+                        try end_record(&o, at);
+                        continue;
+                    }
                     const at = try record(&o, 0x1103); // S_BLOCK32
                     try o.zeros(8); // 链接器填写父记录和结束记录的偏移
                     try o.dword((block.end - block.begin) as u32);
@@ -168,7 +256,7 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
                     try o.byte(0);
                     try end_record(&o, at);
                 },
-                .leave => try end_scope(&o),
+                .leave => |block| try end_scope(&o, block.site != null),
             }
         }
         const live = layout.ranges[i];
@@ -183,8 +271,8 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
         try o.word((live.end - live.begin) as u16);
         try end_record(&o, range);
     }
-    while (scopes.next(null) catch return error.invalid_object) |_| try end_scope(&o);
-    try end_scope(&o);
+    while (scopes.next(null) catch return error.invalid_object) |event| try end_scope(&o, event.leave.site != null);
+    try end_scope(&o, false);
     try finish(&o, scope);
 
     const lines = try subsection(&o, 0xf2);
@@ -192,13 +280,13 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     try o.word(0);
     try o.dword(layout.size());
     try o.dword(0); // 文件校验表中的偏移
-    const count = (f.lines.len as u32) + 1;
+    const count = (rows[0].len() as u32) + 1;
     try o.dword(count);
     try o.dword(12 + count * 8);
     try o.dword(0);
     try o.dword(f.line | 0x80000000);
-    for (f.lines) |row| {
-        try o.dword(layout.body_at + row.offset);
+    for (rows[0].items()) |row| {
+        try o.dword(row.offset);
         try o.dword(row.line | 0x80000000);
     }
     try finish(&o, lines);

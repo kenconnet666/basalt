@@ -121,6 +121,13 @@ fn copy(out: *Bytes, to: u8, dest: i32, from: u8, src: i32, size: u32) Error!voi
     }
 }
 
+// 进入内联调用时把实参放进自己的帧槽，返回时把结果送回调用方。两端都已分配。
+pub fn move_local(out: *Bytes, types: []const schema.Layout, dst: Local, src: Local) Error!void {
+    const size = (try dst.storage(types)).bytes;
+    if ((try src.storage(types)).bytes != size or #max(dst.slot, src.slot) - #min(dst.slot, src.slot) < size) return error.invalid_object;
+    try copy(out, rbp, -(dst.slot as i32), rbp, -(src.slot as i32), size);
+}
+
 fn shift(out: *Bytes, reg: u8, left: bool, n: u32) Error!void {
     try prefix(out, 0, reg, true, false);
     try out.add(&.{ 0xc1, (if (left) 0xe0 else 0xe8) | (reg & 7), (n * 8) as u8 });

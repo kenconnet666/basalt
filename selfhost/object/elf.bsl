@@ -116,7 +116,9 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
         const live = layout.ranges[i];
         try vars.push(.{ .name = v.name, .type_index = types.intern(v.ty), .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .scope = v.scope, .live = .{ .begin = live.begin, .end = live.end } });
     }
-    const funcs = [_]dw.Func{.{ .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
+    var origins = arena.list(dw.Inlinee);
+    for (f.inlinees) |origin| try origins.push(.{ .name = origin.name, .line = origin.line, .result_type = types.intern(origin.result) });
+    const funcs = [_]dw.Func{.{ .inlinees = origins.items(), .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
     var rows = arena.list(dw.Row);
     try rows.push(.{ .addr = 0, .line = f.line });
     for (f.lines) |row| try rows.push(.{ .addr = layout.body_at + row.offset, .line = row.line });
