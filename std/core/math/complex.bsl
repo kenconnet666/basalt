@@ -64,18 +64,18 @@ pub const Complex(T: type) = struct {
 
     // ------------------------------------------------------------ 运算符（和 T 混着写：两边都有）
 
-    pub fn operator+(a: Self, b: Self) Self => .{ .re = a.re + b.re, .im = a.im + b.im };
-    pub fn operator+(a: Self, k: T) Self => .{ .re = a.re + k, .im = a.im };
-    pub fn operator+(k: T, a: Self) Self => .{ .re = k + a.re, .im = a.im };
-    pub fn operator-(a: Self, b: Self) Self => .{ .re = a.re - b.re, .im = a.im - b.im };
-    pub fn operator-(a: Self, k: T) Self => .{ .re = a.re - k, .im = a.im };
-    pub fn operator-(k: T, a: Self) Self => .{ .re = k - a.re, .im = -a.im };
-    pub fn operator-(a: Self) Self => .{ .re = -a.re, .im = -a.im };
-    pub fn operator*(a: Self, b: Self) Self => .{ .re = a.re * b.re - a.im * b.im, .im = a.re * b.im + a.im * b.re };
-    pub fn operator*(a: Self, k: T) Self => .{ .re = a.re * k, .im = a.im * k };
-    pub fn operator*(k: T, a: Self) Self => .{ .re = k * a.re, .im = k * a.im };
-    pub fn operator/(a: Self, k: T) Self => .{ .re = a.re / k, .im = a.im / k };
-    pub fn operator/(k: T, a: Self) Self => (Self{ .re = k }) / a;
+    pub fn operator+(a: Self, b: Self) Self { return .{ .re = a.re + b.re, .im = a.im + b.im }; }
+    pub fn operator+(a: Self, k: T) Self { return .{ .re = a.re + k, .im = a.im }; }
+    pub fn operator+(k: T, a: Self) Self { return .{ .re = k + a.re, .im = a.im }; }
+    pub fn operator-(a: Self, b: Self) Self { return .{ .re = a.re - b.re, .im = a.im - b.im }; }
+    pub fn operator-(a: Self, k: T) Self { return .{ .re = a.re - k, .im = a.im }; }
+    pub fn operator-(k: T, a: Self) Self { return .{ .re = k - a.re, .im = -a.im }; }
+    pub fn operator-(a: Self) Self { return .{ .re = -a.re, .im = -a.im }; }
+    pub fn operator*(a: Self, b: Self) Self { return .{ .re = a.re * b.re - a.im * b.im, .im = a.re * b.im + a.im * b.re }; }
+    pub fn operator*(a: Self, k: T) Self { return .{ .re = a.re * k, .im = a.im * k }; }
+    pub fn operator*(k: T, a: Self) Self { return .{ .re = k * a.re, .im = k * a.im }; }
+    pub fn operator/(a: Self, k: T) Self { return .{ .re = a.re / k, .im = a.im / k }; }
+    pub fn operator/(k: T, a: Self) Self { return (Self{ .re = k }) / a; }
 
     // Smith 的算法：先按 |c| >= |d| 还是反过来分开，除以大的那个
     pub fn operator/(a: Self, b: Self) Self {
@@ -89,7 +89,7 @@ pub const Complex(T: type) = struct {
         return .{ .re = (a.re * r + a.im) / den, .im = (a.im * r - a.re) / den };
     }
 
-    pub fn operator==(a: Self, b: Self) bool => a.re == b.re and a.im == b.im;
+    pub fn operator==(a: Self, b: Self) bool { return a.re == b.re and a.im == b.im; }
 
     // a+bi / a-bi（实部、虚部按 T 的写法；{z:.3} 两边都按这个精度）
     pub fn format(self: Self, w: io.Writer, spec: fmt.Spec) io.Error!void {

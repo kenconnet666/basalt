@@ -209,24 +209,24 @@ pub const RatBig = struct {
 
     // ------------------------------------------------------------ 运算符（和 i64 混着写：两边都有）
 
-    pub fn operator+(a: RatBig, b: RatBig) RatBig => a.add(b);
-    pub fn operator+(a: RatBig, b: i64) RatBig => a.add(a.of(b));
-    pub fn operator+(a: i64, b: RatBig) RatBig => b.of(a).add(b);
-    pub fn operator-(a: RatBig, b: RatBig) RatBig => a.sub(b);
-    pub fn operator-(a: RatBig, b: i64) RatBig => a.sub(a.of(b));
-    pub fn operator-(a: i64, b: RatBig) RatBig => b.of(a).sub(b);
-    pub fn operator-(a: RatBig) RatBig => a.negate();
-    pub fn operator*(a: RatBig, b: RatBig) RatBig => a.mul(b);
-    pub fn operator*(a: RatBig, b: i64) RatBig => a.mul(a.of(b));
-    pub fn operator*(a: i64, b: RatBig) RatBig => b.of(a).mul(b);
-    pub fn operator/(a: RatBig, b: RatBig) RatBig => a.div(b);
-    pub fn operator/(a: RatBig, b: i64) RatBig => a.div(a.of(b));
-    pub fn operator/(a: i64, b: RatBig) RatBig => b.of(a).div(b);
-    pub fn operator==(a: RatBig, b: RatBig) bool => a.cmp(b) == 0;
-    pub fn operator==(a: RatBig, b: i64) bool => a.cmp(a.of(b)) == 0;
-    pub fn operator<(a: RatBig, b: RatBig) bool => a.cmp(b) < 0;
-    pub fn operator<(a: RatBig, b: i64) bool => a.cmp(a.of(b)) < 0;
-    pub fn operator<(a: i64, b: RatBig) bool => b.of(a).cmp(b) < 0;
+    pub fn operator+(a: RatBig, b: RatBig) RatBig { return a.add(b); }
+    pub fn operator+(a: RatBig, b: i64) RatBig { return a.add(a.of(b)); }
+    pub fn operator+(a: i64, b: RatBig) RatBig { return b.of(a).add(b); }
+    pub fn operator-(a: RatBig, b: RatBig) RatBig { return a.sub(b); }
+    pub fn operator-(a: RatBig, b: i64) RatBig { return a.sub(a.of(b)); }
+    pub fn operator-(a: i64, b: RatBig) RatBig { return b.of(a).sub(b); }
+    pub fn operator-(a: RatBig) RatBig { return a.negate(); }
+    pub fn operator*(a: RatBig, b: RatBig) RatBig { return a.mul(b); }
+    pub fn operator*(a: RatBig, b: i64) RatBig { return a.mul(a.of(b)); }
+    pub fn operator*(a: i64, b: RatBig) RatBig { return b.of(a).mul(b); }
+    pub fn operator/(a: RatBig, b: RatBig) RatBig { return a.div(b); }
+    pub fn operator/(a: RatBig, b: i64) RatBig { return a.div(a.of(b)); }
+    pub fn operator/(a: i64, b: RatBig) RatBig { return b.of(a).div(b); }
+    pub fn operator==(a: RatBig, b: RatBig) bool { return a.cmp(b) == 0; }
+    pub fn operator==(a: RatBig, b: i64) bool { return a.cmp(a.of(b)) == 0; }
+    pub fn operator<(a: RatBig, b: RatBig) bool { return a.cmp(b) < 0; }
+    pub fn operator<(a: RatBig, b: i64) bool { return a.cmp(a.of(b)) < 0; }
+    pub fn operator<(a: i64, b: RatBig) bool { return b.of(a).cmp(b) < 0; }
 
     // ------------------------------------------------------------ 变成二进制浮点
 

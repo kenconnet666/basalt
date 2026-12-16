@@ -297,15 +297,7 @@ debug builds don't check). The message lists LLVM's reasons; the usual fixes:
 basalt build --release --remarks prints every vectorization decision.
 
 @@ S114
-Warning (kind 'style'): this isn't the usual way to write it (syntax.md section 24 lists one way per idea).
-The fix writes it the usual way ('basalt fix' applies them all):
-
-    .{ .x = x }            ->  .{ .x }
-    var p: P = P{ .x }     ->  var p: P = .{ .x }
-    f() catch oom()        ->  f().!          (a noreturn helper of your own)
-    a.trim()  instead of   str.trim(a)     (std's functions on slices and strings are written as methods)
-
-To keep a spot as it is, write @allow(.style) in front of it.
+Retired style warning. Explicit field names, type names, indices and ordinary calls are allowed.
 
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).

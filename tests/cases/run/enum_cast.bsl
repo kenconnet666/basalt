@@ -7,7 +7,7 @@ import std.io;
 
 const Color = enum(u8) { red = 1, green = 2, blue = 4 };
 
-fn color(n: u32) Color => n as Color;
+fn color(n: u32) Color { return n as Color; }
 
 pub fn main() void {
     if (color(2) == .green) io.println("green");

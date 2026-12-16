@@ -5,7 +5,7 @@
     路径是文件或文件夹（在文件夹里递归找 .bsl，跳过 basalt-out、node_modules、. 开头的）；不给路径就是当前文件夹。
     --check：不改文件，列出要改的，有就退出码 1（CI 用）。
 
-  - fix [--check] [--only=S114,…] [路径…]：查一遍（同 check：文件夹当包），把诊断里带的改法（只给改了不会变意思的）改进文件；只改用户自己的包；
+  - fix [--check] [--only=S102,…] [路径…]：查一遍（同 check：文件夹当包），把诊断里带的改法（只给改了不会变意思的）改进文件；只改用户自己的包；
     --only 只改这几种编号的（批量改写法时用：别的警告的改法——比如没用到的变量加 _——不跟着改）
     （std、下载的包、C 头文件生成的不动）；同一处改法只改一次，和前一处重叠的不改（再跑一遍接着改）。--check：列出要改的、有就退出码 1。
 *//
@@ -234,6 +234,43 @@ fn fix_test_dir(al: mem.Allocator, stamp: u64) anyerror![]const u8 {
     }
 }
 
+test "basalt fix：具名函数写出函数体，保留显式字段、类型、下标和 lambda 箭头" {
+    var arena = mem.Arena.init(testing.allocator());
+    const before =
+        \\const P = struct { x: u32 };
+        \\fn next(x: u32) u32 => x + 1;
+        \\fn save(p: *P, x: u32) void => apply(p, |n| => n + x);
+        \\fn apply(p: *P, f: Fn(u32) u32) void { p.x = f(p.x); }
+        \\pub fn main() void {
+        \\    const xs = [_]u32{ 1, 2 };
+        \\    const x = xs[xs.len - 1];
+        \\    var p: P = P{ .x = x };
+        \\    save(&p, next(x));
+        \\}
+        \\
+    ;
+    const after =
+        \\const P = struct { x: u32 };
+        \\fn next(x: u32) u32 { return x + 1; }
+        \\fn save(p: *P, x: u32) void { apply(p, |n| => n + x); }
+        \\fn apply(p: *P, f: Fn(u32) u32) void { p.x = f(p.x); }
+        \\pub fn main() void {
+        \\    const xs = [_]u32{ 1, 2 };
+        \\    const x = xs[xs.len - 1];
+        \\    var p: P = P{ .x = x };
+        \\    save(&p, next(x));
+        \\}
+        \\
+    ;
+    const got = run_fix(testing.allocator(), arena.allocator(), before, true) catch |err| {
+        arena.deinit();
+        return err;
+    };
+    const ok = got == after;
+    arena.deinit();
+    #expect(ok) catch |err| return err;
+}
+
 test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
@@ -343,7 +380,7 @@ test "basalt fix：没用的 import 删掉、没用的局部变量改成 _名字
 }
 
 // 意图明确的错误也带改法：改完这个文件就没有错了（缺 ';' 的放在单独的函数里：语法错恢复时同一个函数里后面的错可能要下一遍才报出来）
-test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、没用的值、没有载荷的变体、接口值取地址、同名字段写成 .x）" {
+test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|、没用的值、没有载荷的变体、接口值取地址、保留显式字段名）" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     const before =
@@ -433,7 +470,7 @@ test "basalt fix：意图明确的错误的改法（行尾的 ';'、'?.'、|*x|�
         \\
         \\pub fn main() void {
         \\    const x = three();
-        \\    const p: P = .{ .x };
+        \\    const p: P = .{ .x = x };
         \\    _ = p.x;
         \\    _ = x + 1;
         \\    const k = Kind.none;

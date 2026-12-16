@@ -31,8 +31,7 @@ async fn multiples(step: u32) co.Gen(u32) {
     while (true) : (x += step) yield x;
 }
 
-// 查的就是 seq 自己：能写成查询的链（S114）也照写
-@allow(.style)
+// 查询和普通方法链都可以使用。
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
 

@@ -744,10 +744,20 @@ const Parser = struct {
             }
             f.where = items.to_owned_slice(self.a).!;
         }
-        if (self.accept(.fat_arrow)) {
-            f.is_arrow = true;
-            f.body = self.expr(0);
-            _ = self.expect(.semicolon);
+        if (self.cur() == .fat_arrow) {
+            const arrow = self.cur_span();
+            _ = self.advance();
+            _ = self.expr(0);
+            const end = self.cur_span();
+            if (self.expect(.semicolon) and !self.silenced) {
+                self.report(arrow, mem.dupe(self.diags.a, u8, "a named function needs a body; use '{ return value; }'").!);
+                if (f.ret) |ret| {
+                    const body = self.src[arrow.end..end.end];
+                    const prefix = if (ret.data == .ident and ret.data.ident == "void") "{ " else "{ return ";
+                    const text = fmt.alloc_print(self.diags.a, $"{prefix}{body.trim_start()} }}").!;
+                    self.diags.list.items[^1].fix = Fix{ .title = "write the function body explicitly", .begin = arrow.begin, .end = end.end, .text };
+                }
+            }
         } else if (self.cur() == .l_brace) {
             f.body = self.block();
         } else {

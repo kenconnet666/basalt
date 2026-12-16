@@ -2,8 +2,8 @@
 const E = error{ a, b };
 const F = error{ a, c };
 
-fn e1() E!u32 => 1;
-fn f1() F!u32 => 2;
+fn e1() E!u32 { return 1; }
+fn f1() F!u32 { return 2; }
 
 fn g(maybe: ?u32) E!u32 {
     _ = maybe catch 0; // #error(S002): use 'orelse' to handle null

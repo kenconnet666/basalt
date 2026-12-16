@@ -11,5 +11,5 @@ pub const Rect = struct {
         return d.x * d.y;
     }
 
-    pub fn width(self: Rect) i32 => self.max.x - self.min.x;
+    pub fn width(self: Rect) i32 { return self.max.x - self.min.x; }
 };

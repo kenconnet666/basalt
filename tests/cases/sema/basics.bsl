@@ -6,7 +6,7 @@ import std.no_such_pkg; // #error(S004): unknown standard package 'std.no_such_p
 const P = struct {
     x: i32,
     y: i32 = 0,
-    pub fn get(self: P) i32 => self.x;
+    pub fn get(self: P) i32 { return self.x; }
     pub fn set(self: *P, v: i32) void { self.x = v; }
 };
 

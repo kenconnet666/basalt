@@ -207,7 +207,6 @@ pub const FnDecl = struct {
     is_pub: bool = false,
     is_export: bool = false,
     is_extern: bool = false,
-    is_arrow: bool = false,
     is_async: bool = false,
     is_test: bool = false,
     is_variadic: bool = false,
@@ -1008,7 +1007,6 @@ const Dumper = struct {
                 self.flag(x.is_pub, "pub") catch |err| return err;
                 self.flag(x.is_export, "export") catch |err| return err;
                 self.flag(x.is_extern, "extern") catch |err| return err;
-                self.flag(x.is_arrow, "arrow") catch |err| return err;
                 self.flag(x.is_async, "async") catch |err| return err;
                 self.flag(x.is_test, "test") catch |err| return err;
                 self.flag(x.is_variadic, "variadic") catch |err| return err;

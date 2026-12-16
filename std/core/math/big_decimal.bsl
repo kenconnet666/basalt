@@ -208,24 +208,24 @@ pub const DecimalBig = struct {
 
     // ------------------------------------------------------------ 运算符（和 i64 混着写：两边都有）
 
-    pub fn operator+(a: DecimalBig, b: DecimalBig) DecimalBig => a.add(b);
-    pub fn operator+(a: DecimalBig, b: i64) DecimalBig => a.add(a.of(b));
-    pub fn operator+(a: i64, b: DecimalBig) DecimalBig => b.of(a).add(b);
-    pub fn operator-(a: DecimalBig, b: DecimalBig) DecimalBig => a.sub(b);
-    pub fn operator-(a: DecimalBig, b: i64) DecimalBig => a.sub(a.of(b));
-    pub fn operator-(a: i64, b: DecimalBig) DecimalBig => b.of(a).sub(b);
-    pub fn operator-(a: DecimalBig) DecimalBig => a.negate();
-    pub fn operator*(a: DecimalBig, b: DecimalBig) DecimalBig => a.mul(b);
-    pub fn operator*(a: DecimalBig, b: i64) DecimalBig => a.mul(a.of(b));
-    pub fn operator*(a: i64, b: DecimalBig) DecimalBig => b.of(a).mul(b);
-    pub fn operator/(a: DecimalBig, b: DecimalBig) DecimalBig => a.div(b);
-    pub fn operator/(a: DecimalBig, b: i64) DecimalBig => a.div(a.of(b));
-    pub fn operator/(a: i64, b: DecimalBig) DecimalBig => b.of(a).div(b);
-    pub fn operator==(a: DecimalBig, b: DecimalBig) bool => a.cmp(b) == 0;
-    pub fn operator==(a: DecimalBig, b: i64) bool => a.cmp(a.of(b)) == 0;
-    pub fn operator<(a: DecimalBig, b: DecimalBig) bool => a.cmp(b) < 0;
-    pub fn operator<(a: DecimalBig, b: i64) bool => a.cmp(a.of(b)) < 0;
-    pub fn operator<(a: i64, b: DecimalBig) bool => b.of(a).cmp(b) < 0;
+    pub fn operator+(a: DecimalBig, b: DecimalBig) DecimalBig { return a.add(b); }
+    pub fn operator+(a: DecimalBig, b: i64) DecimalBig { return a.add(a.of(b)); }
+    pub fn operator+(a: i64, b: DecimalBig) DecimalBig { return b.of(a).add(b); }
+    pub fn operator-(a: DecimalBig, b: DecimalBig) DecimalBig { return a.sub(b); }
+    pub fn operator-(a: DecimalBig, b: i64) DecimalBig { return a.sub(a.of(b)); }
+    pub fn operator-(a: i64, b: DecimalBig) DecimalBig { return b.of(a).sub(b); }
+    pub fn operator-(a: DecimalBig) DecimalBig { return a.negate(); }
+    pub fn operator*(a: DecimalBig, b: DecimalBig) DecimalBig { return a.mul(b); }
+    pub fn operator*(a: DecimalBig, b: i64) DecimalBig { return a.mul(a.of(b)); }
+    pub fn operator*(a: i64, b: DecimalBig) DecimalBig { return b.of(a).mul(b); }
+    pub fn operator/(a: DecimalBig, b: DecimalBig) DecimalBig { return a.div(b); }
+    pub fn operator/(a: DecimalBig, b: i64) DecimalBig { return a.div(a.of(b)); }
+    pub fn operator/(a: i64, b: DecimalBig) DecimalBig { return b.of(a).div(b); }
+    pub fn operator==(a: DecimalBig, b: DecimalBig) bool { return a.cmp(b) == 0; }
+    pub fn operator==(a: DecimalBig, b: i64) bool { return a.cmp(a.of(b)) == 0; }
+    pub fn operator<(a: DecimalBig, b: DecimalBig) bool { return a.cmp(b) < 0; }
+    pub fn operator<(a: DecimalBig, b: i64) bool { return a.cmp(a.of(b)) < 0; }
+    pub fn operator<(a: i64, b: DecimalBig) bool { return b.of(a).cmp(b) < 0; }
 
     // ------------------------------------------------------------ 写
 

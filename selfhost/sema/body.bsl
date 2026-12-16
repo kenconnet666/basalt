@@ -365,15 +365,9 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     const f = func.decl;
     const body = f.body.?;
     const blk = new_block(&b, body.span);
-    const ret = func.ty.?.data.function.ret;
     if (f.is_async) async_fn(&b, func);
     if (func.naked) naked_body(&b, func, body);
-    if (f.is_arrow) {
-        const v = expr(&b, body, if (ret.data == .void_) null else ret);
-        blk.stmts.push(c.al(), if (ret.data == .void_) st(&b, body.span, .{ .expr = v }) else make_return(&b, body.span, v)).!;
-    } else {
-        push_stmts(&b, blk, body.data.block.stmts);
-    }
+    push_stmts(&b, blk, body.data.block.stmts);
     func.body = blk;
     finish_body(&b, func, body.span, errors);
     if (b.ct_error_mark) |m| c.w.drop_since(m.diags, c.at(.{ .begin = f.name_span.begin, .end = body.span.end }));
@@ -953,7 +947,6 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         } else {
             const e = expr(b, value, t);
             init = e;
-            if (t != null) same_type_twice(b.x.c, v);
             if (t == null) {
                 var it = e.ty;
                 if (it.is_untyped() and v.is_const) { // const n = 4;：不生成变量，用到的地方直接是这个常量
@@ -2609,9 +2602,9 @@ pub fn need_frames(b: *Body, at: ast.Span) void {
 // 有 Item = T 和同样的 Promise 的是流（体里既 yield 又 await、return; 结束）
 fn async_fn(b: *Body, func: *hir.Function) void {
     const f = func.decl;
-    if (f.is_extern or f.is_export or f.is_arrow) {
+    if (f.is_extern or f.is_export) {
         rep(b, "S002", f.name_span, $"an async fn has a block body and can't be extern or export");
-        if (f.is_extern or f.is_arrow) return;
+        if (f.is_extern) return;
     }
     need_frames(b, f.name_span);
     const ret = func.ty.?.data.function.ret;
@@ -3512,7 +3505,6 @@ pub fn const_int_of(x: Ctx, n: *ast.Node, want: ?*Type) ConstInt {
 // 别的常量算出来的（const m = n * 2）编译期直接算（check_outside 里折好了）
 pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: ?*Type) void {
     var e = check_outside(x, val, t0);
-    if (t0 != null) same_type_twice(x.c, v);
     var t = t0;
     const c = x.c;
     if (t == null) {

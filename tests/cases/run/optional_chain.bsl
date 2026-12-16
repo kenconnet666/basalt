@@ -35,7 +35,7 @@ fn pair_or(p: ?Pair, other: ?Pair) ?Pair {
     return p orelse other;
 }
 
-fn half(x: u32) ?u32 => if (x % 2 == 0) x / 2 else null;
+fn half(x: u32) ?u32 { return if (x % 2 == 0) x / 2 else null; }
 
 fn count_up(n: *u32, max: u32) ?u32 {
     if (n.* >= max) return null;

@@ -145,7 +145,7 @@ fn usage(self_name: []const u8) u8 {
         \\  env                                         the toolchain's paths (JSON)
         \\  clean [--out-dir=dir]                       remove the output folder
         \\  fmt [--check] [path…]                       format .bsl files (only whitespace; --check lists them)
-        \\  fix [--check] [--only=S114,…] [path…]       apply the fixes the diagnostics carry (--check lists them; --only: just these codes)
+        \\  fix [--check] [--only=S102,…] [path…]       apply the fixes the diagnostics carry (--check lists them; --only: just these codes)
         \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
         \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
         \\  test-cases [--slow] [--target=t] [path-part…] run tests/cases (lex, syntax, sema, run) and check their expectations

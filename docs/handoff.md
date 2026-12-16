@@ -12,7 +12,7 @@
 - **Linux 的 `waitpid(-1)` 会偷同一个进程里别的调试器的事件**，几个调试器测试并行时互相卡死。被调试的子进程 `setpgid(0,0)` 自己一个进程组，按组等 `waitpid(-pgid, __WALL)`；关闭时要把所有被跟踪的线程都收掉，线程组长的退出才会报告。卡住时按进程和工作树核对所属任务，避免误停其他测试。
 - **Windows 的文件操作贵**（杀毒的文件过滤）：建一个文件 1.5 ms、写临时文件再改名 3.4 ms，stat 0.3 ms；少建文件、不改名、别在循环里反复开关。
 - **启动时的动态加载贵**：`rand_s`、`LoadLibrary` 都会过文件过滤，空程序里别碰。
-- `basalt fmt` 会改写法（`x[x.len - 1]` → `x[^1]`），用字符串替换改文件时先看 fmt 之后的样子；`basalt fix` 再 `fmt` 再提交；`std/diag` 的 CI 检查带 `--deny-warnings`（`S106` 没释放、`S110` 释放会被跳过、`S114` 可以简写、`S102` 没用的 import）。
+- `basalt fmt` 负责排版。`basalt fix` 按诊断提供迁移，不缩写显式字段、下标或类型。`std/diag` 的 CI 使用 `--deny-warnings`，注意 S106、S110 和 S102。
 - 含反斜杠的编辑用 Python 脚本或带引号的 heredoc；python heredoc 会吃掉一层转义。basalt 写法：`4 as u32`（没有 `@as`）、`#bit_cast`、`catch return error.x`、匿名结构体不能当返回类型、元组 `.{0} ** 15` 不行（写循环）。
 - 工具输出常常**晚一轮才到**：长命令放后台，用输出文件读结果，不要重复起同一条命令。
 - 参考实现在 `C:\code\refs`（见记忆 `debug-tooling-refs`）：`raddebugger`（最贴近）、`gimli`、`delve`、`microsoft-pdb`、`breakpad`、`zig`、`llvm-project`。

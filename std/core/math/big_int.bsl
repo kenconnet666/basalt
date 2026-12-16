@@ -254,29 +254,29 @@ pub const IntBig = struct {
 
     // ------------------------------------------------------------ 运算符（和 i64 混着写：两边都有）
 
-    pub fn operator+(a: IntBig, b: IntBig) IntBig => a.add(b);
-    pub fn operator+(a: IntBig, b: i64) IntBig => a.add(a.of(b));
-    pub fn operator+(a: i64, b: IntBig) IntBig => b.of(a).add(b);
-    pub fn operator-(a: IntBig, b: IntBig) IntBig => a.sub(b);
-    pub fn operator-(a: IntBig, b: i64) IntBig => a.sub(a.of(b));
-    pub fn operator-(a: i64, b: IntBig) IntBig => b.of(a).sub(b);
-    pub fn operator-(a: IntBig) IntBig => a.negate();
-    pub fn operator*(a: IntBig, b: IntBig) IntBig => a.mul(b);
-    pub fn operator*(a: IntBig, b: i64) IntBig => a.mul(a.of(b));
-    pub fn operator*(a: i64, b: IntBig) IntBig => b.of(a).mul(b);
-    pub fn operator/(a: IntBig, b: IntBig) IntBig => a.divmod(b).q;
-    pub fn operator/(a: IntBig, b: i64) IntBig => a.divmod(a.of(b)).q;
-    pub fn operator%(a: IntBig, b: IntBig) IntBig => a.divmod(b).r;
-    pub fn operator%(a: IntBig, b: i64) IntBig => a.divmod(a.of(b)).r;
-    pub fn operator<<(a: IntBig, s: u64) IntBig => a.shl(s);
-    pub fn operator>>(a: IntBig, s: u64) IntBig => a.shr(s);
-    pub fn operator==(a: IntBig, b: IntBig) bool => a.cmp(b) == 0;
-    pub fn operator==(a: IntBig, b: i64) bool => a.cmp(a.of(b)) == 0;
-    pub fn operator==(a: i64, b: IntBig) bool => b.cmp(b.of(a)) == 0;
-    pub fn operator<(a: IntBig, b: IntBig) bool => a.cmp(b) < 0;
-    pub fn operator<(a: IntBig, b: i64) bool => a.cmp(a.of(b)) < 0;
-    pub fn operator<(a: i64, b: IntBig) bool => b.of(a).cmp(b) < 0;
-    pub fn operator**(a: IntBig, n: u64) IntBig => a.pow(n); // syntax.md 第 6.4 节的符号运算符
+    pub fn operator+(a: IntBig, b: IntBig) IntBig { return a.add(b); }
+    pub fn operator+(a: IntBig, b: i64) IntBig { return a.add(a.of(b)); }
+    pub fn operator+(a: i64, b: IntBig) IntBig { return b.of(a).add(b); }
+    pub fn operator-(a: IntBig, b: IntBig) IntBig { return a.sub(b); }
+    pub fn operator-(a: IntBig, b: i64) IntBig { return a.sub(a.of(b)); }
+    pub fn operator-(a: i64, b: IntBig) IntBig { return b.of(a).sub(b); }
+    pub fn operator-(a: IntBig) IntBig { return a.negate(); }
+    pub fn operator*(a: IntBig, b: IntBig) IntBig { return a.mul(b); }
+    pub fn operator*(a: IntBig, b: i64) IntBig { return a.mul(a.of(b)); }
+    pub fn operator*(a: i64, b: IntBig) IntBig { return b.of(a).mul(b); }
+    pub fn operator/(a: IntBig, b: IntBig) IntBig { return a.divmod(b).q; }
+    pub fn operator/(a: IntBig, b: i64) IntBig { return a.divmod(a.of(b)).q; }
+    pub fn operator%(a: IntBig, b: IntBig) IntBig { return a.divmod(b).r; }
+    pub fn operator%(a: IntBig, b: i64) IntBig { return a.divmod(a.of(b)).r; }
+    pub fn operator<<(a: IntBig, s: u64) IntBig { return a.shl(s); }
+    pub fn operator>>(a: IntBig, s: u64) IntBig { return a.shr(s); }
+    pub fn operator==(a: IntBig, b: IntBig) bool { return a.cmp(b) == 0; }
+    pub fn operator==(a: IntBig, b: i64) bool { return a.cmp(a.of(b)) == 0; }
+    pub fn operator==(a: i64, b: IntBig) bool { return b.cmp(b.of(a)) == 0; }
+    pub fn operator<(a: IntBig, b: IntBig) bool { return a.cmp(b) < 0; }
+    pub fn operator<(a: IntBig, b: i64) bool { return a.cmp(a.of(b)) < 0; }
+    pub fn operator<(a: i64, b: IntBig) bool { return b.of(a).cmp(b) < 0; }
+    pub fn operator**(a: IntBig, n: u64) IntBig { return a.pow(n); } // syntax.md 第 6.4 节的符号运算符
 
     // ------------------------------------------------------------ 写
 

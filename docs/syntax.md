@@ -341,7 +341,7 @@ uint32_t basalt_version(void) { return 1; }
   `export` / `extern`、`*fn` 函数指针、给 C 的回调走 C 的调用约定（按 clang 算的，[daemon.md](daemon.md) 第 2.2 节）。语言没有异常：所有函数都是 `nounwind`。
 - `noalias` 参数：`fn axpy(noalias dst: []f32, src: []const f32, a: f32) void`，调用方保证不重叠（不查）；IR 里就是 `noalias`。语言不按类型假设不重叠（没有 TBAA）。
 - 多个返回值用结构体：`fn bounds(xs: []const f32) struct { lo: f32, hi: f32 }` → 返回一个生成的结构体 `geo_bounds_Result`，配第 3 节的解构用。
-- 只有一个表达式的函数可以写 `=>`（自己提的语法糖，用户 2026-12-09 同意）：`pub fn len2(self: Vec2) f32 => self.x * self.x + self.y * self.y;`，就是 `{ return …; }`。
+- 具名函数和方法写成 `fn square(x: u32) u32 { return x * x; }`。`void` 函数直接执行语句。旧的 `fn … => …;` 报 P001，`basalt fix` 可以展开函数体。lambda 和 `switch` 分支保留 `=>`。
 
 参数默认值：**在调用处补上**，函数本身还是全部参数：
 
@@ -763,7 +763,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `const F8 = #Vector(8, f32);`、`F8{ 1, 2, … }`、`#Vector(4, i32){ … }`、`.{ … }` | 类型的别名、按位置初始化（常量的是常量向量，别的是一串 `insertelement`） |
 | `a * b + c`、`v * 2.0`、`2.0 * v`、`v +% w`、`v << 3`、`-v`、`v += w` | 逐个分量的 `fmul` / `fadd` / `add` / `shl`……（另一边是标量时广播）；规则和标量一样：整数 `+ - *` debug 档查溢出（哪个分量溢出都停）、除以 0 都查；移位的位数是和分量一样宽的无符号数（或这样的向量） |
 | `a < b`、`v == w` | 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \| ^ !` |
-| `v.x`、`v.xy`、`v.zyx`、`v.x = 1` | 分量（用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：按 `x y z w` 编号，一个字母是那个分量（能赋值，就是 `v[0]`），几个是 `shufflevector` 出来的新向量（只读）；超出向量的分量是 S012。常量下标写 `v[0]` 报 S114（写法总表） |
+| `v.x`、`v.xy`、`v.zyx`、`v.x = 1` | 分量（用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：按 `x y z w` 编号，一个字母是那个分量（能赋值，就是 `v[0]`），几个是 `shufflevector` 出来的新向量（只读）；超出向量的分量是 S012。可直接使用常量下标 `v[0]` |
 | `v[i]`、`v[i] = x` | 一个分量（按分量的大小算地址，SROA 换成 `extractelement` / `insertelement`）；常量下标编译期查，运行时的 debug 档查 |
 | `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转；标量不能 `as` 成向量（写 `#splat`） |
 | `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查 |
@@ -1710,7 +1710,7 @@ pub const Widget = struct {
     dirty: bool = true,
     pub fn invalidate(self: *Widget) void { self.dirty = true; }
     pub fn resize(self: *Widget, w: f32, h: f32) void { … }
-    pub fn rect(self: *const Widget) Rect => self.bounds;
+    pub fn rect(self: *const Widget) Rect { return self.bounds; }
 };
 
 pub const Layoutable = interface {
@@ -2023,7 +2023,7 @@ const total = from o in orders select o.amount into sum;
 const oldest = from u in users select u.age into max;           // ?T：没有元素时是 null
 const any_admin = from u in users select u.is_admin into any;
 
-// 3) 方法链（std.core.seq）：只写查询写不了的——zip、take_while、enumerate、chain……；filter / map 接 collect 这样的写查询（S114）
+// 3) 方法链和查询均可使用。zip、take_while 等组合由库提供。
 const pairs = seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a) catch |err| return err;
 
 // 4) 异步序列
@@ -3108,38 +3108,27 @@ trait / `impl` / `dyn`（改成按结构满足的 `interface`，第 12.1 节）�
     只有一个表达式的函数写 `=>`（第 4 节）；解构赋给已有的变量 `.{ a, b } = .{ b, a };`（第 3 节）。不加 `operator()`、`operator.`、`<=>`、赋值重载。
 18. **组合代替继承的两处补充**（用户 2026-12-09）：字段上写 `@delegate` 生成转发方法（第 12.2 节）；接口的默认实现能被类型覆盖（第 12.1 节）。仍不做继承、抽象类、字段平铺。
 
-## 24. 写法总表：一个概念一个正写法
+## 24. 显式写法、简写与迁移
 
-用户 2026-12-11 问“一致性、新写法上来以后的冲突、多种范式怎么收束”，按建议定的做法（规矩、工具、弃用流程是自己提的）。
+新增语法先检查能否通过普通函数或标准库完成。相同的写法在不同位置应能从语法或期望类型区分。每次改动都要检查自举、标准库、引擎和用户程序，再对照迁移前后的结果。
 
-**加写法之前的清单**（每条新写法在这一节登记，和实现同一个提交）：
+保留显式表达类型、来源和计算步骤的写法。`basalt fmt` 处理排版，`basalt fix` 和编辑器快速修复不把下面的显式写法改成缩写。淘汰旧语法时提供定位明确的诊断，在能确定语义时提供修复。
 
-1. 一个概念一个正写法：新写法要么取代旧的（旧的走下面的弃用流程），要么写明是谁的糖、什么时候用哪个；不收“两种都行、看喜好”。
-2. 能放进 std 的不进语言；进语言的要说得清生成什么（本文每一节都有等价的 C）。
-3. 同一个记号在不同地方意思不同的，单靠位置或期望的类型就能分开，记进下面的歧义表，各有一组用例（语法、检查两层）。
-4. 改语法时仓库里全部 `.bsl` 当语料：C++ 和自举的语法层逐个节点对照（第十三批的对照测试），不能有一个文件变了解析结果而没人发现。
-
-**工具兜底**：不是正写法的报风格警告 S114（种类 `.style`，`@allow(.style)` 能就地留着），带改法（LSP 的灯泡、`basalt fix` 一次改完）；
-CI 数弃用写法的个数，要是 0。
-
-**弃用流程**（1.0 以前没有外部用户，所以短）：加上新的正写法 → 旧写法报 S114 带改法 → 同一批里 `basalt fix` 把仓库全改掉、CI 量到 0 →
-下一批删掉旧写法（解析器留一个版本的“已删，改成……”的报错）。1.0 以后按 edition 走（同 Rust）。
-
-| 概念 | 正写法 | 别的写法 |
+| 概念 | 写法 | 说明 |
 |---|---|---|
-| 遍历 | `for`、查询写法（第 14 节） | `seq` 的方法链只留查询写不了的（`zip`、`take_while`、`enumerate`、`chain`……）；只有 `filter` / `map`、收尾是查询的 `into` 也有的（`collect`、`count`、`sum`……）报 S114（第十五批做了；自己定的：查询当值照旧是生成器——当场消费时 LLVM 把帧消掉、和手写循环一样，只有生成器套生成器才多一层，等量出问题再改成按 seq 的适配器展开） |
+| 遍历 | `for`、LINQ、`seq` 方法链 | 查询见第 14 节，方法链也可直接写 `filter`、`map` 和 `collect`。管道 `\|>` 继续支持。 |
 | 类型参数 | `T: type` | `comptime T: type`（同一个意思）第十五批删了（S115，改法去掉 `comptime`） |
 | 整个模块的名字 | index.bsl 里的 `pub import x.*`（转出） | 普通文件里的 `import x.*` 第十五批删了（S115），写 `import x.{a, b}` |
-| 字符串、切片的操作 | 方法：`s.trim()`、`xs.contains(x)`（std 给内建类型挂的） | `str.trim(s)` 是同一个函数，报 S114 |
-| 从末尾数的下标 | `xs[^1]`、`xs[a..^2]`（第十五批） | `xs[xs.len - 1]`、`xs[a..xs.len - 2]`（两边写得一样的名字、字段）报 S114，`basalt fix --only=S114` 改（2026-12-13 加的；名字、字段上的 `[^k]` 能赋值、能取地址） |
-| 出错就停 | `x.!` | 自己写的 `catch oom()` 这类辅助报 S114；`catch unreachable` 留着，意思不同（“不会出错”，release 档不查） |
-| 同名字段 | `.{ .x, .y }` | `.x = x` 报 S114 |
-| 结构体字面量 | 有期望的类型写 `.{ … }`，没有才写 `T{ … }` | `var x: T = T{ … }` 报 S114 |
-| 向量的分量 | 常量下标写 `v.x` / `v.xyz`，运行时的写 `v[i]` | `v[0]`（四个分量以内）报 S114 |
+| 字符串、切片 | `str.trim(s)`、`s.trim()` | 调用同一个函数 |
+| 从末尾数 | `xs[xs.len - 1]`、`xs[^1]` | 长度来自同一个值时可以用倒数下标 |
+| 旧接口失败 | `catch oom()`、`.!` | 自定义处理和内建报错的行为可能不同，不自动替换 |
+| 同名字段 | `.x = x`、`.x` | 写出赋值可以区分字段与变量 |
+| 结构体字面量 | `var p: P = P{ .x = x };` | 期望类型已知时也可写 `.{ .x }` |
+| 向量的分量 | `v[0]`、`v.x` | 下标也能使用运行时的值 |
 | 常量 | `const n = 4`（编译期常量，没有地址）、`const n: u32 = 4`（有类型、有地址） | 意思不同，都留 |
 | 切片字面量 | `&.{ … }`（常量的放只读数据，别的放栈上，第 2.1 节） | — |
 | 函数当值 | 括号里的 lambda（栈上的上下文）、`#fn_box`（存起来）、`*fn`（C 的函数指针） | 语义不同、看位置分得出，都留（第 13 节） |
-| 可选、错误 | `orelse` / `catch`、`if (x) \|v\|`、`?.`、`.?` | 各管一件事，都留 |
+| 可选、错误 | `T \| null`、`T \| !E` | 用 `if` 或 `switch`，明确写出提前返回。旧接口迁移见第 9、10 节。 |
 
 **歧义表**：
 

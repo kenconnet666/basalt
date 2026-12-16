@@ -15,11 +15,13 @@ const Value = union(Kind) {
     num: i64,
     empty,
 
-    pub fn kind_code(self: Value) u8 => switch (self) {
-        .num => 1,
-        .text => 2,
-        .empty => 0,
-    };
+    pub fn kind_code(self: Value) u8 {
+        return switch (self) {
+            .num => 1,
+            .text => 2,
+            .empty => 0,
+        };
+    }
 };
 
 const Color = enum(u8) {
@@ -27,11 +29,13 @@ const Color = enum(u8) {
     green,
     blue,
 
-    pub fn next(self: Color) Color => switch (self) {
-        .red => .green,
-        .green => .blue,
-        .blue => .red,
-    };
+    pub fn next(self: Color) Color {
+        return switch (self) {
+            .red => .green,
+            .green => .blue,
+            .blue => .red,
+        };
+    }
 };
 
 const Shape = union(enum) {

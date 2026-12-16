@@ -143,7 +143,6 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     rep(b, "S011", c.callee.span, $"this is not a function, so it can't be called");
                     return call_failed(b, n, c);
                 }
-                method_form_style(b, s, n, c);
                 if (s.generic) return generic_call(b, n, s.decl.?.data.fn_decl, s.owner, null, c, null);
                 const func = s.func orelse return call_failed(b, n, c);
                 return call_direct(b, n, func, null, c);
@@ -159,7 +158,6 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 };
                 return call_direct(b, n, func, null, c);
             }
-            seq_chain_style(b, n, f);
             const base = field_base(b, c.callee, f);
             if (is_err(base.ty)) return call_failed(b, n, c);
             if (base.ty.data == .interface_) return iface_method_call(b, n, base.ty, base, f, c); // 经函数表调
@@ -1546,16 +1544,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
         // 体的位置在 fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（同 C++ 版：位置带着文件）
         const fbody = f.body.?;
         const inner = new_block(&ib, fbody.span);
-        if (f.is_arrow) {
-            const v = expr(&ib, fbody, if (ret.data == .void_) null else ret);
-            if (pf.result) |r| {
-                inner.stmts.push(b.al(), st(&ib, fbody.span, .{ .assign = .{ .lhs = local_ref(&ib, r, fbody.span), .rhs = v } })).!;
-            } else {
-                inner.stmts.push(b.al(), st(&ib, fbody.span, .{ .expr = v })).!;
-            }
-        } else {
-            push_stmts(&ib, inner, fbody.data.block.stmts);
-        }
+        push_stmts(&ib, inner, fbody.data.block.stmts);
         // anyerror!void 走到末尾：结果是没错
         const whole = hir.Stmt{ .span = ib.at(fbody.span), .data = .{ .block = inner } };
         if (ret.data == .error_union and ret.data.error_union.payload.data == .void_ and !terminates(&whole)) {

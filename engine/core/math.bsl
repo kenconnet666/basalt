@@ -82,8 +82,8 @@ pub const Vec3T(T: type) = struct {
     }
 
     // 点积、叉积也写成运算符（同 std.core.math 的 ⋅ ×，syntax.md 第 6.4 节；和 * 同一级、从左往右）：a ⋅ (b × c)
-    pub fn operator⋅(a: Self, b: Self) T => a.dot(b);
-    pub fn operator×(a: Self, b: Self) Self => a.cross(b);
+    pub fn operator⋅(a: Self, b: Self) T { return a.dot(b); }
+    pub fn operator×(a: Self, b: Self) Self { return a.cross(b); }
 
     pub fn length(a: Self) T {
         return #sqrt(a ⋅ a);

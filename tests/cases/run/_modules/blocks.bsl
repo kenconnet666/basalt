@@ -5,7 +5,7 @@ fn note() void {
     calls += 1;
 }
 
-pub fn count() u32 => calls;
+pub fn count() u32 { return calls; }
 
 // 每个元素交给块
 pub fn each(xs: []const i32, body: Fn(i32) void) void {

@@ -170,24 +170,24 @@ pub const FloatBig = struct {
 
     // ------------------------------------------------------------ 运算符（和 i64 混着写：两边都有；i64 按另一边的精度）
 
-    pub fn operator+(a: FloatBig, b: FloatBig) FloatBig => a.add(b);
-    pub fn operator+(a: FloatBig, b: i64) FloatBig => a.add(a.of(b));
-    pub fn operator+(a: i64, b: FloatBig) FloatBig => b.of(a).add(b);
-    pub fn operator-(a: FloatBig, b: FloatBig) FloatBig => a.sub(b);
-    pub fn operator-(a: FloatBig, b: i64) FloatBig => a.sub(a.of(b));
-    pub fn operator-(a: i64, b: FloatBig) FloatBig => b.of(a).sub(b);
-    pub fn operator-(a: FloatBig) FloatBig => a.negate();
-    pub fn operator*(a: FloatBig, b: FloatBig) FloatBig => a.mul(b);
-    pub fn operator*(a: FloatBig, b: i64) FloatBig => a.mul(a.of(b));
-    pub fn operator*(a: i64, b: FloatBig) FloatBig => b.of(a).mul(b);
-    pub fn operator/(a: FloatBig, b: FloatBig) FloatBig => a.div(b);
-    pub fn operator/(a: FloatBig, b: i64) FloatBig => a.div(a.of(b));
-    pub fn operator/(a: i64, b: FloatBig) FloatBig => b.of(a).div(b);
-    pub fn operator==(a: FloatBig, b: FloatBig) bool => a.cmp(b) == 0;
-    pub fn operator==(a: FloatBig, b: i64) bool => a.cmp(a.of(b)) == 0;
-    pub fn operator<(a: FloatBig, b: FloatBig) bool => a.cmp(b) < 0;
-    pub fn operator<(a: FloatBig, b: i64) bool => a.cmp(a.of(b)) < 0;
-    pub fn operator<(a: i64, b: FloatBig) bool => b.of(a).cmp(b) < 0;
+    pub fn operator+(a: FloatBig, b: FloatBig) FloatBig { return a.add(b); }
+    pub fn operator+(a: FloatBig, b: i64) FloatBig { return a.add(a.of(b)); }
+    pub fn operator+(a: i64, b: FloatBig) FloatBig { return b.of(a).add(b); }
+    pub fn operator-(a: FloatBig, b: FloatBig) FloatBig { return a.sub(b); }
+    pub fn operator-(a: FloatBig, b: i64) FloatBig { return a.sub(a.of(b)); }
+    pub fn operator-(a: i64, b: FloatBig) FloatBig { return b.of(a).sub(b); }
+    pub fn operator-(a: FloatBig) FloatBig { return a.negate(); }
+    pub fn operator*(a: FloatBig, b: FloatBig) FloatBig { return a.mul(b); }
+    pub fn operator*(a: FloatBig, b: i64) FloatBig { return a.mul(a.of(b)); }
+    pub fn operator*(a: i64, b: FloatBig) FloatBig { return b.of(a).mul(b); }
+    pub fn operator/(a: FloatBig, b: FloatBig) FloatBig { return a.div(b); }
+    pub fn operator/(a: FloatBig, b: i64) FloatBig { return a.div(a.of(b)); }
+    pub fn operator/(a: i64, b: FloatBig) FloatBig { return b.of(a).div(b); }
+    pub fn operator==(a: FloatBig, b: FloatBig) bool { return a.cmp(b) == 0; }
+    pub fn operator==(a: FloatBig, b: i64) bool { return a.cmp(a.of(b)) == 0; }
+    pub fn operator<(a: FloatBig, b: FloatBig) bool { return a.cmp(b) < 0; }
+    pub fn operator<(a: FloatBig, b: i64) bool { return a.cmp(a.of(b)) < 0; }
+    pub fn operator<(a: i64, b: FloatBig) bool { return b.of(a).cmp(b) < 0; }
 
     // ------------------------------------------------------------ 写
 

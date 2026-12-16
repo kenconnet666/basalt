@@ -4,7 +4,7 @@ import .shapes;
 pub const Vec2 = struct {
     x: i32,
     y: i32,
-    pub fn sub(self: Vec2, o: Vec2) Vec2 => Vec2{ .x = self.x - o.x, .y = self.y - o.y };
+    pub fn sub(self: Vec2, o: Vec2) Vec2 { return Vec2{ .x = self.x - o.x, .y = self.y - o.y }; }
 };
 
 pub var counter: i32 = 0;
@@ -19,7 +19,7 @@ pub fn unit_area() i32 {
     return r.width() * hidden();
 }
 
-fn hidden() i32 => 1;
+fn hidden() i32 { return 1; }
 
 pub fn at(xs: []const i32, i: usize) i32 {
     return xs[i];

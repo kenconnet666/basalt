@@ -1766,7 +1766,6 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
         const e = base.ty.data.pointer.elem;
         if (e.data == .array or e.data == .vector or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });
     }
-    if (ix.more.len == 0 and (base.ty.data == .array or base.ty.data == .slice)) from_end_style(b, ix.base, ix.index); // xs[xs.len - 1] → xs[^1]
     const t = base.ty;
     if (t.data == .vector) return vector_index(b, base, n, ix); // v[i]、m[r, c]
     if (t.named() != null) return op_index(b, t, base, n, ix); // operator[]
@@ -1808,9 +1807,6 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     if (base.ty.data == .pointer and !base.ty.data.pointer.many) {
         const e = base.ty.data.pointer.elem;
         if (e.data == .array or e.named() != null) base = mk_at(b, e, base.span, .{ .deref = base });
-    }
-    if (se.hi) |hi| {
-        if (base.ty.data == .array or base.ty.data == .slice) from_end_style(b, se.base, hi); // xs[a..xs.len - 1] → xs[a..^1]
     }
     const t = base.ty;
     if (t.named() != null) return op_slice(b, t, base, n, se); // operator[..]
@@ -2048,7 +2044,6 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             rep(b, "S012", it.name_span, $"'{nd.display}' has no field '{it.name}'");
             continue;
         };
-        same_name_field(b, it);
         member_use(b, it.name_span, t, it.name, value.data == .ident and value.span.begin == it.name_span.begin);
         if (fields[i] != null) {
             rep(b, "S003", it.name_span, $"field '{it.name}' is initialized twice");
@@ -2165,7 +2160,6 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
             bad = true;
             continue;
         }
-        same_name_field(b, it);
         if (named) {
             var dup = false;
             for (names.items) |x| dup = dup or x == it.name;
@@ -2276,7 +2270,6 @@ fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
 // e catch b / e catch |err| b
 fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {
     b.runtime_depth += 1;
-    catch_noreturn_style(b, c);
     const tt = b.tt();
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     if (a.ty.data != .error_union) {

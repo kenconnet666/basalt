@@ -79,11 +79,11 @@ fn runtime_only() void {
     }
 }
 
-// 分量：x y z w；超出向量的分量、别的字母报错；常量下标写成 v.x（风格警告）
+// 分量：x y z w；超出向量的分量、别的字母报错；常量下标也可以显式书写
 fn swizzle_errors(v: #Vector(2, f32)) void {
     _ = v.z; // #error(S012): 'z' is lane 2
     _ = v.q; // #error(S012): has no field 'q'
-    _ = v[1]; // #error(S114): of a vector is written 'v.y'
+    _ = v[1];
     _ = "a" ++ v; // #error(S002): '++' joins strings and arrays known when compiling
 }
 
