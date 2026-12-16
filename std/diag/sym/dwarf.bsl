@@ -164,6 +164,7 @@ const tag_subprogram: u64 = 0x2e;
 const at_sibling: u64 = 0x01;
 const at_name: u64 = 0x03;
 const at_location: u64 = 0x02;
+const at_frame_base: u64 = 0x40;
 const at_byte_size: u64 = 0x0b;
 const at_type: u64 = 0x49;
 const at_encoding: u64 = 0x3e;
@@ -241,6 +242,7 @@ const Die = struct {
     origin: ?usize = null, // abstract_origin / specification：.debug_info 里的绝对偏移
     call_file: u64 = 0,
     call_line: u64 = 0,
+    frame_base: []const u8 = "",
     loc: []const u8 = "", // DW_AT_location 的表达式字节（exprloc）
     loc_offset: ?u64 = null, // DWARF 4 的 .debug_loc 列表
     type_ref: ?usize = null, // DW_AT_type：.debug_info 里的绝对偏移
@@ -419,6 +421,7 @@ pub const Dwarf = struct {
                 at_abstract_origin, at_specification => d.origin = v.num as usize,
                 at_call_file => d.call_file = v.num,
                 at_call_line => d.call_line = v.num,
+                at_frame_base => d.frame_base = v.str,
                 at_location => {
                     if (u.version == 4 and v.form == 0x17) d.loc_offset = v.num else d.loc = v.str;
                 },
@@ -676,11 +679,27 @@ pub const Dwarf = struct {
         is_param: bool,
         fbreg: i64 = 0, // 内存位置的有符号偏移，未指定 base_reg 时相对帧基址
         reg: ?u8 = null, // DW_OP_reg：寄存器里就是值
+        frame_cfa: bool = false, // DW_OP_fbreg 相对调用帧地址，而非栈帧寄存器
         base_reg: ?u8 = null, // DW_OP_breg：寄存器里是基址，偏移后还要读内存
 
         pub fn address(self: *const Var, base: u64) ?u64 {
             if (self.fbreg < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, self.fbreg));
             return #checked_add(base, self.fbreg as u64);
+        }
+
+        // 词法块继承函数的帧基址。只有 DW_OP_fbreg 相对于它，寄存器自身和 DW_OP_breg 不叠加基址。
+        fn decode_in_frame(self: *Var, expr: []const u8, base: []const u8) bool {
+            if (!self.decode(expr)) return false;
+            self.frame_cfa = false;
+            if (expr[0] != 0x91 or base.len == 0) return true;
+            if (base.len == 1 and base[0] == 0x9c) {
+                self.frame_cfa = true;
+                return true;
+            }
+            var reg = Var{ .name = "", .type_ref = 0, .is_param = false };
+            if (!reg.decode(base) or reg.reg == null) return false;
+            self.base_reg = reg.reg;
+            return true;
         }
 
         // 只接受单条位置指令。截断、超长或带尾随操作的表达式都不能当成一个地址。
@@ -718,7 +737,8 @@ pub const Dwarf = struct {
         errdefer vars.deinit(out);
         for (self.units) |*u| {
             if (!self.unit_contains(u, addr)) continue;
-            var scopes: List(u32) = .{}; // 进过的、盖着 addr 的函数 / 词法块的深度
+            const Scope = struct { depth: u32, base: []const u8 };
+            var scopes: List(Scope) = .{};
             defer scopes.deinit(out);
             var cur = Cursor{ .b = self.s.info, .at = u.die_start };
             var depth: u32 = 0;
@@ -733,7 +753,7 @@ pub const Dwarf = struct {
                     if (skip_depth) |sd| {
                         if (depth <= sd) skip_depth = null;
                     }
-                    while (scopes.items.len != 0 and scopes.items[^1] >= depth) _ = scopes.pop();
+                    while (scopes.items.len != 0 and scopes.items[^1].depth >= depth) _ = scopes.pop();
                     continue;
                 }
                 if (first) {
@@ -753,13 +773,14 @@ pub const Dwarf = struct {
                         }
                         continue;
                     }
-                    scopes.push(out, depth) catch return error.out_of_memory;
+                    const base = if (d.tag == tag_subprogram or scopes.items.len == 0) d.frame_base else scopes.items[^1].base;
+                    scopes.push(out, .{ .depth, .base }) catch return error.out_of_memory;
                     if (d.children) depth += 1;
-                } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1] + 1 == depth) {
+                } else if ((d.tag == tag_formal_parameter or d.tag == tag_variable) and scopes.items.len != 0 and scopes.items[^1].depth + 1 == depth) {
                     if (d.type_ref) |type_index| {
                         var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
                         const expr = if (d.loc_offset) |off| location_at(self.s.loc, off, u.addr_size, u.low_pc, addr) else d.loc;
-                        if (v.decode(expr)) {
+                        if (v.decode_in_frame(expr, scopes.items[^1].base)) {
                             v.name = mem.dupe(out, u8, self.name_of(u, d, 0)) catch return error.out_of_memory;
                             vars.push(out, v) catch return error.out_of_memory;
                         }
@@ -1204,6 +1225,9 @@ test "DWARF：按指令地址选取变量位置，识别基址切换、缺口和
 test "DWARF：区分寄存器值、帧偏移和寄存器相对地址" {
     var v = Dwarf.Var{ .name = "b", .type_ref = 1, .is_param = true };
     // Apple arm64 的 hello.add：a 在 fp - 4，b 在 sp + 8。
+    try #expect(v.decode_in_frame(&.{ 0x91, 0x7c }, &.{0x9c}) and v.frame_cfa and v.fbreg == -4);
+    try #expect(v.decode_in_frame(&.{ 0x91, 0x7c }, &.{0x56}) and !v.frame_cfa and v.base_reg.? == 6);
+    try #expect(!v.decode_in_frame(&.{ 0x91, 0x7c }, &.{ 0x9c, 0x06 }));
     try #expect(v.decode(&.{ 0x91, 0x7c }) and v.reg == null and v.base_reg == null and v.address(0x1010).? == 0x100c);
     try #expect(v.decode(&.{ 0x8f, 8 }) and v.reg == null and v.base_reg.? == 31 and v.address(0x1000).? == 0x1008);
     try #expect(v.decode(&.{0x6d}) and v.reg.? == 29 and v.base_reg == null);

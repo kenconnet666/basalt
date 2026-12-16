@@ -743,7 +743,18 @@ pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
     return d.dwarf.?.fields(out, ti) catch return error.no_symbols;
 }
 
-// 局部变量：帧基址用 rbp，DW_OP_bregN 的基址按 AMD64 psABI 的 DWARF 编号取。
+// pc_now 已由上层把非顶帧的返回地址移回调用指令，查展开规则时不再减一。
+fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
+    os_refresh(d);
+    for (d.eh_mods.items) |em| {
+        if (pc_now >= em.lo and pc_now < em.hi) {
+            return eh_frame.frame_address(em.section orelse return null, .{ .rip = pc_now, .rsp, .rbp });
+        }
+    }
+    return null;
+}
+
+// 帧基址按 DW_AT_frame_base 选择，寄存器按 AMD64 psABI 的 DWARF 编号取。
 pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp: u64, rbp: u64, current: bool) DebugError![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;
@@ -752,11 +763,15 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     var vals: List(LocalValue) = .{};
     var raw: [27]u64 = undefined;
     var loaded = false;
+    var cfa: ?u64 = null;
     const indices = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
     for (vars) |v| {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
         var base = rbp;
-        if (v.reg orelse v.base_reg) |code| {
+        if (v.frame_cfa) {
+            if (cfa == null) cfa = locals_cfa(d, pc_now, rsp, rbp);
+            base = cfa orelse continue;
+        } else if (v.reg orelse v.base_reg) |code| {
             if (code >= indices.len) continue;
             if (code == 6) {
                 base = rbp;

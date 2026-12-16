@@ -271,9 +271,9 @@ fn restore(r: *Rules, reg: u64, init_rules: ?*const Rules) void {
     }
 }
 
-// 映像里（没加偏移的地址 pc_rel）所在 FDE 的 CFI 算出调用者的寄存器；没有 FDE 或者规则不认返回 false
-pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
-    const pc_rel = (if (is_return_addr) regs.rip - 1 else regs.rip) -% s.bias;
+// 查找覆盖给定 PC 的 CFI，供调用栈和 DW_OP_call_frame_cfa 共用。
+fn rules_at(s: Section, pc: u64) ?Rules {
+    const pc_rel = pc -% s.bias;
     var at: usize = 0;
     while (at + 4 <= s.data.len) {
         var c = Cursor{ .b = s.data, .at };
@@ -286,13 +286,13 @@ pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
         }
         const body = at + hdr;
         const end = body + len as usize;
-        if (end > s.data.len) return false;
+        if (end > s.data.len) return null;
         const id_at = c.at;
         const id = c.uint(4);
         at = end;
         if (id == 0) continue; // CIE
         // FDE：id 是回到 CIE 的字节数（从 id 字段起往回）
-        if (id as usize > id_at) return false;
+        if (id as usize > id_at) return null;
         const cie_at = id_at - id as usize;
         var cc = Cursor{ .b = s.data, .at = cie_at };
         var clen = cc.uint(4);
@@ -302,39 +302,56 @@ pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
             chdr = 12;
         }
         const cie_body = cie_at + chdr + 4; // 跳过长度和 CIE 的 id
-        const cie = parse_cie(s, cie_body, cie_at + chdr + clen as usize) orelse return false;
+        const cie = parse_cie(s, cie_body, cie_at + chdr + clen as usize) orelse return null;
         const enc = cie.fde_enc;
         const pc_begin = c.encoded(enc, s.addr + c.at as u64);
         const pc_range = c.encoded(enc & 0x0f, 0);
-        if (c.bad) return false;
+        if (c.bad) return null;
         if (pc_rel < pc_begin or pc_rel >= pc_begin +% pc_range) continue;
         if (cie.has_z) {
             const alen = c.uleb() as usize;
             c.at += alen;
         }
-        if (c.bad or c.at > end) return false;
+        if (c.bad or c.at > end) return null;
         // 先跑 CIE 的初始指令，再跑 FDE 的到 pc
         var rules = Rules{};
         run_program(cie.init, cie, pc_begin, pc_begin, &rules, null);
         const init_rules = rules;
         run_program(s.data[c.at..end], cie, pc_begin, pc_rel, &rules, &init_rules);
-        if (!rules.ok) return false;
-        const base = switch (rules.cfa_reg) {
-            7 => regs.rsp,
-            6 => regs.rbp,
-            else => return false, // CFA 用别的寄存器：不认
-        };
-        const cfa = base +% #bit_cast(u64, rules.cfa_off);
-        if (!rules.ra_saved) return false;
-        const ra = read64(m, cfa +% #bit_cast(u64, rules.ra_off)) orelse return false;
-        var nrbp = regs.rbp;
-        if (rules.rbp_saved) nrbp = read64(m, cfa +% #bit_cast(u64, rules.rbp_off)) orelse return false;
-        regs.rip = ra;
-        regs.rsp = cfa;
-        regs.rbp = nrbp;
-        return ra != 0;
+        if (!rules.ok) return null;
+        return rules;
     }
-    return false;
+    return null;
+}
+
+fn canonical(rules: *const Rules, regs: *const Regs) ?u64 {
+    const base = switch (rules.cfa_reg) {
+        7 => regs.rsp,
+        6 => regs.rbp,
+        else => return null,
+    };
+    if (rules.cfa_off < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, rules.cfa_off));
+    return #checked_add(base, rules.cfa_off as u64);
+}
+
+// 局部变量只需要 CFA，不必读取调用者的返回地址。
+pub fn frame_address(s: Section, regs: Regs) ?u64 {
+    const rules = rules_at(s, regs.rip) orelse return null;
+    return canonical(&rules, &regs);
+}
+
+pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
+    if (regs.rip == 0) return false;
+    const rules = rules_at(s, if (is_return_addr) regs.rip - 1 else regs.rip) orelse return false;
+    const cfa = canonical(&rules, regs) orelse return false;
+    if (!rules.ra_saved) return false;
+    const ra = read64(m, cfa +% #bit_cast(u64, rules.ra_off)) orelse return false;
+    var nrbp = regs.rbp;
+    if (rules.rbp_saved) nrbp = read64(m, cfa +% #bit_cast(u64, rules.rbp_off)) orelse return false;
+    regs.rip = ra;
+    regs.rsp = cfa;
+    regs.rbp = nrbp;
+    return ra != 0;
 }
 
 fn read64(m: Mem, addr: u64) ?u64 {
