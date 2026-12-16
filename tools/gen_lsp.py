@@ -20,7 +20,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'std', 'lsp', 'protocol.bsl')
-KEYWORDS = set(re.findall(r'X\(kw_\w+, "(\w+)"\)', open(os.path.join(ROOT, 'compiler', 'syntax', 'token.h'), encoding='utf-8').read()))
+# 和 LSP 覆盖检查读取同一份关键字表，避免退回旧 C++ 词法器的保留字。
+with open(os.path.join(ROOT, 'selfhost', 'syntax', 'lexer.bsl'), encoding='utf-8') as lexer:
+    KEYWORDS = set(re.findall(r'\.text = "(\w+)", \.kind = \.kw_', lexer.read()))
+if not KEYWORDS.issuperset({'fn', 'return', 'switch'}):
+    raise RuntimeError('could not read the Basalt keyword table')
 # 基本类型名、编译器认的名字：字段、成员撞上也加 _
 RESERVED = KEYWORDS | {'type', 'bool', 'void', 'noreturn', 'anyopaque', 'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f32', 'f64', 'usize', 'isize'}
 
