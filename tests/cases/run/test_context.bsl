@@ -9,7 +9,7 @@ var previous: ?*anyopaque = null;
 const rounds = #zero([130]u8);
 
 @tag(.serial)
-test "关闭的测试状态不会被复用" for (rounds) |round| {
+test "关闭的测试状态不会被复用" for round in rounds {
     _ = round;
     const state = bs_test_alloc_state();
     #expect(bs_test_alloc_state() == state) catch |err| return err;

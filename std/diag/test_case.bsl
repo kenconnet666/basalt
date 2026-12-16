@@ -48,7 +48,7 @@ pub const Test = struct {
 // 名字里含任一个片段才跑（没有片段时全跑）
 pub fn selected(name: []const u8, filters: []const []const u8) bool {
     if (filters.len == 0) return true;
-    for (filters) |f| {
+    for f in filters {
         if (name.index_of(f) != null) return true;
     }
     return false;

@@ -67,7 +67,7 @@ const Counter = struct {
 };
 
 fn each(xs: []const i32, body: Fn(i32) void) void {
-    for (xs) |x| body(x);
+    for x in xs { body(x); }
 }
 
 fn parse(x: i32) error{bad}!i32 {

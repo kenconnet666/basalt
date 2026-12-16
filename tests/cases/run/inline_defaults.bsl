@@ -10,7 +10,7 @@ fn tagged(x: u32, label: []const u8 = "n", at: builtin.Src = #src()) void {
 }
 
 fn times(body: Fn() void, n: u32 = 3) void {
-    for (0..n) |_| body();
+    for _ in [0..n) { body(); }
 }
 
 pub fn main() void {

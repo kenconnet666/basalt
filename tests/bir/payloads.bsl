@@ -56,7 +56,7 @@ fn choose(a: ?Item, b: ?Item, first: bool) ?Item {
 fn swap(a: ?Item, b: ?Item, count: u32) ?Item {
     var left = a;
     var right = b;
-    for (0..count) |_| {
+    for _ in [0..count) {
         const old = left;
         left = right;
         right = old;
@@ -113,8 +113,8 @@ fn bridge(n: u32) Reply {
 @inline(.never)
 fn classify(n: u32) u32 {
     const reply = bridge(n);
-    if reply is Item { return reply.id; }
-    if reply is !Reason { return 100; }
+    if (reply is Item) { return reply.id; }
+    if (reply is !Reason) { return 100; }
     return 200;
 }
 
@@ -157,19 +157,19 @@ fn edit_pointer(n: u32) u32 {
 // 普通联合的类型分支既能按值读取，也能在分支里显式操作原对象。
 @inline(.never)
 fn lookup(found: bool) []const u8 | null {
-    if !found { return null; }
+    if (!found) { return null; }
     return "";
 }
 
 @inline(.never)
 fn rename(id: u32) u32 {
     var reply = bridge(id);
-    switch reply {
+    switch (reply) {
         Item => |*item| { item.id += 10; },
         !Reason => return 100,
         null => return 200,
     }
-    return switch reply {
+    return switch (reply) {
         Item item => item.id,
         !Reason => 0,
         null => 0,
@@ -179,7 +179,7 @@ fn rename(id: u32) u32 {
 @inline(.never)
 fn release_list(source: List(u32) | null, a: mem.Allocator) usize {
     var owned = source;
-    switch owned {
+    switch (owned) {
         List(u32) => |*list| {
             const count = list.items.len;
             list.deinit(a);
@@ -225,7 +225,7 @@ pub fn main() anyerror!void {
     borrow_volatile(&original);
     if (original.?.id != 5 or borrow_word(4) != 8 or edit_pointer(5) != 12) return error.alias;
     const found = lookup(true);
-    if found == null { return error.lost; }
+    if (found == null) { return error.lost; }
     if (found.len != 0 or lookup(false) != null) return error.lookup;
     if (rename(3) != 12 or rename(0) != 200 or rename(1) != 100) return error.branch;
     var list: List(u32) = .{};

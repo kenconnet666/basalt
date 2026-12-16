@@ -37,7 +37,7 @@ fn switch_once(ctx: ?*anyopaque, fd: i32, data: [*]const u8, size: usize) void {
 }
 
 fn alternate() void {
-    for (0..2000) |_| {
+    for _ in [0..2000) {
         io.redirect_output(sink_left, &left);
         io.redirect_output(sink_right, &right);
     }
@@ -74,7 +74,7 @@ pub fn main() anyerror!void {
         #expect(bs_capture_end(&n) == null and n == 0) catch |err| return err;
 
         var t = thread.spawn(mem.c_allocator(), .{}, alternate, .{}) catch |err| return err;
-        for (0..2000) |_| send();
+        for _ in [0..2000) { send(); }
         t.join();
         io.redirect_output(null, null);
         #expect(calls == 4004 and bad == 0 and !bs_output_redirected()) catch |err| return err;

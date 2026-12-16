@@ -241,13 +241,13 @@ pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
 // ASCII 的字母换成小写 / 大写（别的字节原样；完整的大小写映射在 std.core.text）；结果从 a 分配
 pub fn to_lower_ascii(s: []const u8, a: mem.Allocator) mem.Error![]u8 {
     const out = mem.alloc(a, u8, s.len) catch |err| return err;
-    for (s, 0..) |c, i| out[i] = if (c >= 'A' and c <= 'Z') c + 32 else c;
+    for c, i in s, [0..) { out[i] = if (c >= 'A' and c <= 'Z') c + 32 else c; }
     return out;
 }
 
 pub fn to_upper_ascii(s: []const u8, a: mem.Allocator) mem.Error![]u8 {
     const out = mem.alloc(a, u8, s.len) catch |err| return err;
-    for (s, 0..) |c, i| out[i] = if (c >= 'a' and c <= 'z') c - 32 else c;
+    for c, i in s, [0..) { out[i] = if (c >= 'a' and c <= 'z') c - 32 else c; }
     return out;
 }
 
@@ -272,7 +272,7 @@ pub fn replace(s: []const u8, a: mem.Allocator, old: []const u8, new: []const u8
 // 重复 n 次；结果从 a 分配
 pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) mem.Error![]u8 {
     const out = mem.alloc(a, u8, s.len * n) catch |err| return err;
-    for (0..n) |i| mem.copy(out[i * s.len .. (i + 1) * s.len], s);
+    for i in [0..n) { mem.copy(out[i * s.len .. (i + 1) * s.len], s); }
     return out;
 }
 
@@ -309,18 +309,18 @@ test "找：一个字节、一段、从后面找、数" {
 test "找一段：按向量筛和逐个比一样" {
     var text: [700]u8 = undefined;
     var x: u32 = 1;
-    for (&text) |*c| {
+    for *c in &text {
         x = x *% 1103515245 +% 12345;
         c.* = "abcab "[(x >> 16) % 6];
     }
     const needles = [_][]const u8{ "ab", "aba", "abcab", "a a", "  ", "cabca", "bb bb b", "abcabcabcabcabcabcabcabcabcabcabcabc", "z", "a" };
-    for (needles) |nd| {
-        for ([_]usize{ 0, 1, 15, 16, 17, 31, 33, 63, 65, 200, 700 }) |n| {
+    for nd in needles {
+        for n in ([_]usize{ 0, 1, 15, 16, 17, 31, 33, 63, 65, 200, 700 }) {
             const t = text[700 - n ..];
             var first: ?usize = null;
             var last: ?usize = null;
             if (nd.len <= t.len) {
-                for (0 .. t.len - nd.len + 1) |i| {
+                for i in [0 .. t.len - nd.len + 1) {
                     if (t[i .. i + nd.len] == nd) {
                         if (first == null) first = i;
                         last = i;

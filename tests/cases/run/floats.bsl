@@ -91,7 +91,7 @@ test "f32 的最短写法" {
 test "随机的位：写出来读回来一样" {
     var x: u64 = 0x9e3779b97f4a7c15;
     var buf: [64]u8 = undefined;
-    for (0..20000) |_| {
+    for _ in [0..20000) {
         x ^= x << 13; // xorshift64
         x ^= x >> 7;
         x ^= x << 17;
@@ -149,7 +149,7 @@ test "解析：最近的那个、一样近取偶数、f32 直接舍入" {
     // 一个很远的非零位也会改变恰好一半的结果。
     var long: [2048]u8 = undefined;
     const prefix = "1.000000059604644775390625";
-    for (0..long.len) |i| long[i] = if (i < prefix.len) prefix[i] else '0';
+    for i in [0..long.len) { long[i] = if (i < prefix.len) prefix[i] else '0'; }
     #expect((bits32(&long) catch |err| return err) == 0x3f800000) catch |err| return err;
     long[^1] = '1';
     #expect((bits32(&long) catch |err| return err) == 0x3f800001) catch |err| return err;
@@ -175,7 +175,7 @@ test "定点小数按精确的二进制值舍入" {
     const text = fmt.buf_print(&large, $"{max_finite:.300}") catch |err| return err;
     #expect(text.len == large.len and text[309] == '.') catch |err| return err;
     #expect((bits64(text) catch |err| return err) == 0x7fefffffffffffff) catch |err| return err;
-    for (text[310..]) |digit| (#expect(digit == '0') catch |err| return err);
+    for digit in text[310..] { (#expect(digit == '0') catch |err| return err); }
     const c: f64 = 1e300;
     expect_text(fmt.buf_print(&buf, $"{c / c:.1} {-c * c:.2} {c * c:>6}") catch |err| return err, "1.0 -inf    inf") catch |err| return err;
 }

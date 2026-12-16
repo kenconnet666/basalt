@@ -23,7 +23,7 @@ fn increment(p: *u32) u32 {
 
 @inline(.never)
 fn worker() void {
-    for (0..1000) |_| {
+    for _ in [0..1000) {
         _ = increment(&shared_count);
     }
 }

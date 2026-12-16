@@ -33,7 +33,7 @@ fn odd(a: Odd, b: Odd) void {
     _ = a * 1.5; // #error(S012): has no 'operator*' taking float literal
     _ = a[0]; // #error(S002): can't index Odd
     _ = 3 in a; // #error(S012): 'in' calls 'contains'
-    _ = 3 in 0..; // #error(S002): 'in' needs both ends of the range
+    _ = 3 in [0..); // 省略的右端必须开放。
 }
 
 fn operator+(a: i32, b: i32) i32 { // #error(S005): goes inside a struct

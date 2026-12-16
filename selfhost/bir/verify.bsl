@@ -26,7 +26,7 @@ fn matches_bound(bound: *Type, args: []const *Type, ret: *Type) bool {
     if (!has_context(bound)) return false;
     const ft = bound.data.function;
     if (ft.ret != ret or ft.params.len != args.len + 1) return false;
-    for (ft.params[1..], args) |p, a| if (p != a) return false;
+    for p, a in ft.params[1..], args { if (p != a) return false; }
     return true;
 }
 
@@ -58,15 +58,15 @@ const Check = struct {
     }
 
     fn graph(self: *Check) anyerror!void {
-        for (self.f.blocks.items, 0..) |*b, bb| {
+        for *b, bb in self.f.blocks.items, [0..) {
             if (b.scope > self.f.scopes.items.len) return error.scope;
-            for (b.params.items) |id| (self.define(id, bb, 0) catch |cause| return cause);
-            for (b.body.items, 0..) |id, i| (self.define(id, bb, i + 1) catch |cause| return cause);
+            for id in b.params.items { (self.define(id, bb, 0) catch |cause| return cause); }
+            for id, i in b.body.items, [0..) { (self.define(id, bb, i + 1) catch |cause| return cause); }
             switch (b.end) {
                 .open => return error.unterminated,
                 .ret, .ret_void, .panic_error, .missing_case, .unreachable_ => {},
                 .switch_ => |sw| {
-                    for (sw.cases) |cs| (self.edge(bb, .{ .target = cs.target }) catch |cause| return cause);
+                    for cs in sw.cases { (self.edge(bb, .{ .target = cs.target }) catch |cause| return cause); }
                     self.edge(bb, .{ .target = sw.otherwise }) catch |cause| return cause;
                 },
                 .jump => |e| (self.edge(bb, e) catch |cause| return cause),
@@ -77,10 +77,10 @@ const Check = struct {
                 },
             }
         }
-        for (self.sites) |s| if (s == null) return error.definition;
+        for s in self.sites { if (s == null) return error.definition; }
         const entry = self.f.blocks.items[0].params.items;
         if (entry.len != self.f.args.len) return error.arity;
-        for (entry, 0..) |id, i| {
+        for id, i in entry, [0..) {
             if (self.f.values.items[id].ty != self.f.args[i]) return error.signature;
         }
     }
@@ -116,7 +116,7 @@ const Check = struct {
                 .jump => |e| stack.push(a, .{ .id = e.target }).!,
                 .switch_ => |sw| {
                     stack.push(a, .{ .id = sw.otherwise }).!;
-                    for (sw.cases) |cs| stack.push(a, .{ .id = cs.target }).!;
+                    for cs in sw.cases { stack.push(a, .{ .id = cs.target }).!; }
                 },
                 .branch => |c| {
                     // 逆后序优先把分支体排在出口之前。空跳转（如 continue）让有源码的另一侧紧跟条件。
@@ -133,10 +133,10 @@ const Check = struct {
         var changed = true;
         while (changed) {
             changed = false;
-            for (rpo[1..]) |bb| {
+            for bb in rpo[1..] {
                 const node = &self.nodes[bb];
                 var parent: ?Id = null;
-                for (node.pred.items) |p| {
+                for p in node.pred.items {
                     if (self.nodes[p].parent == null) continue;
                     parent = if (parent) |old| self.intersect(old, p) else p;
                 }
@@ -228,7 +228,7 @@ const Check = struct {
                 } else if (base.data != .pointer or base.data.pointer.many) return error.address;
             },
         }
-        for (a.fields) |index| {
+        for index in a.fields {
             if (elem.data != .struct_) return error.field;
             const st = elem.data.struct_;
             if (st.backing != null or index >= st.fields.items.len) return error.field;
@@ -246,7 +246,7 @@ const Check = struct {
 
     fn arguments(self: *Check, e: ir.Edge, at: Site) anyerror!void {
         const params = self.f.blocks.items[e.target].params.items;
-        for (e.args, 0..) |id, i| {
+        for id, i in e.args, [0..) {
             if ((self.use(id, at) catch |cause| return cause) != self.f.values.items[params[i]].ty) return error.argument_type;
         }
     }
@@ -263,7 +263,7 @@ const Check = struct {
         const elem = t.data.pointer.elem;
         if (!ir.passable(elem) or !hir.atomic_type(elem)) return error.type;
         if (a.op != .load and t.data.pointer.is_const) return error.read_only;
-        for (a.args[1..]) |id| {
+        for id in a.args[1..] {
             if ((self.use(id, at) catch |cause| return cause) != elem) return error.argument_type;
         }
         switch (a.op) {
@@ -422,7 +422,7 @@ const Check = struct {
                 if (v.ty.data != .array) return error.type;
                 const a = v.ty.data.array;
                 if (a.len != args.len) return error.arity;
-                for (args) |arg| if ((self.use(arg, at) catch |cause| return cause) != a.elem) return error.type;
+                for arg in args { if ((self.use(arg, at) catch |cause| return cause) != a.elem) return error.type; }
             },
             .array_view => |src| {
                 if (v.ty.data != .slice) return error.type;
@@ -444,7 +444,7 @@ const Check = struct {
                 if (v.ty.data != .struct_) return error.type;
                 const fields = v.ty.data.struct_.fields.items;
                 if (args.len != fields.len) return error.arity;
-                for (args, 0..) |arg, i| if ((self.use(arg, at) catch |cause| return cause) != fields[i].ty) return error.field;
+                for arg, i in args, [0..) { if ((self.use(arg, at) catch |cause| return cause) != fields[i].ty) return error.field; }
             },
             .field => |field| {
                 const base = self.use(field.base, at) catch |cause| return cause;
@@ -487,7 +487,7 @@ const Check = struct {
                 if (context.data != .pointer or context.data.pointer.many or context.data.pointer.elem.data == .interface_) return error.context;
                 const methods = v.ty.data.interface_.methods.items;
                 if (it.slots.len != methods.len) return error.slot;
-                for (it.slots, methods) |slot, method| {
+                for slot, method in it.slots, methods {
                     // 只在调用处展开的方法没有函数指针，也不允许从表中调用。
                     const sig = method.slot_sig orelse {
                         if (slot != null) return error.slot;
@@ -538,7 +538,7 @@ const Check = struct {
                 if (v.ty != ft.ret) return error.return_type;
                 const params = if (c.target == .method or c.target == .closure) ft.params[1..] else ft.params;
                 if (c.args.len != params.len) return error.arity;
-                for (c.args, params) |arg, param| {
+                for arg, param in c.args, params {
                     if ((self.use(arg, at) catch |cause| return cause) != param) return error.argument_type;
                 }
             },
@@ -585,19 +585,19 @@ const Check = struct {
         var ranges: List(hir.Range) = .{};
         var names: Set([]const u8) = .{};
         const run_dispatch: Fn() anyerror!void = || => {
-            for (sw.cases) |cs| {
+            for cs in sw.cases {
                 if (self.f.blocks.items[cs.target].end == .missing_case) return error.target;
                 if (cs.values.len == 0 and cs.ranges.len == 0 and cs.errors.len == 0) return error.empty_case;
                 if (t.data == .error_set) {
                     if (cs.values.len != 0 or cs.ranges.len != 0) return error.type;
-                    for (cs.errors) |name| {
+                    for name in cs.errors {
                         if (name.len == 0 or !t.data.error_set.has(name)) return error.error_name;
                         if (names.put(a, name).!) return error.overlap;
                     }
                     continue;
                 }
                 if (cs.errors.len != 0 or (cs.ranges.len != 0 and t.data != .int)) return error.type;
-                for (cs.values) |n| ranges.push(a, .{ .lo = n, .hi = n }).!;
+                for n in cs.values { ranges.push(a, .{ .lo = n, .hi = n }).!; }
                 ranges.append_slice(a, cs.ranges).!;
             }
             if (t.data == .error_set) {
@@ -605,7 +605,7 @@ const Check = struct {
                 return;
             }
             ranges.items.sort_by(less_range);
-            for (ranges.items, 0..) |range, i| {
+            for range, i in ranges.items, [0..) {
                 if (range.lo > range.hi) return error.range;
                 if (i != 0 and ranges.items[i - 1].hi >= range.lo) return error.overlap;
                 if (t.data == .bool_) {
@@ -618,8 +618,8 @@ const Check = struct {
             if (t.data == .enum_) {
                 // 已按标签宽度检查常量。同值别名只需要覆盖一次，避免对每个成员重新扫描全部分支。
                 var tags: Set(u64) = .{};
-                for (t.data.enum_.members.items) |m| _ = tags.put(a, #trunc(u64, m.value)).!;
-                for (ranges.items) |range| if (!tags.contains(#trunc(u64, range.lo))) { tags.deinit(a); return error.range; };
+                for m in t.data.enum_.members.items { _ = tags.put(a, #trunc(u64, m.value)).!; }
+                for range in ranges.items { if (!tags.contains(#trunc(u64, range.lo))) { tags.deinit(a); return error.range; }; }
                 if (exhaustive and ranges.items.len != tags.len()) { tags.deinit(a); return error.incomplete; };
                 tags.deinit(a);
                 return;
@@ -632,7 +632,7 @@ const Check = struct {
             const it = t.data.int;
             const top = (1 as i512) << ((it.bits - (if (it.is_signed) 1 else 0)) as u9);
             var next: i512 = if (it.is_signed) -top else 0;
-            for (ranges.items) |range| {
+            for range in ranges.items {
                 if (range.lo != next) return error.incomplete;
                 next = range.hi + 1;
             }
@@ -646,7 +646,7 @@ const Check = struct {
 
     fn body(self: *Check, bb: Id) anyerror!void {
         const b = &self.f.blocks.items[bb];
-        for (b.body.items) |id| (self.instruction(id) catch |cause| return cause);
+        for id in b.body.items { (self.instruction(id) catch |cause| return cause); }
         const at = Site{ .block = bb, .index = b.body.items.len + 1 };
         switch (b.end) {
             .open => return error.unterminated,
@@ -654,7 +654,7 @@ const Check = struct {
             .unreachable_ => {},
             .missing_case => {
                 if (self.nodes[bb].pred.items.len == 0) return error.target;
-                for (self.nodes[bb].pred.items) |pred| {
+                for pred in self.nodes[bb].pred.items {
                     const end = self.f.blocks.items[pred].end;
                     if (end != .switch_ or end.switch_.otherwise != bb) return error.target;
                 }
@@ -681,13 +681,13 @@ fn less_range(x: *const hir.Range, y: *const hir.Range) bool {
 
 pub fn verify(f: *const Function) anyerror![]Id {
     if (f.blocks.items.len == 0) return error.entry;
-    for (f.scopes.items, 0..) |scope, i| if (scope.parent > i) return error.scope;
+    for scope, i in f.scopes.items, [0..) { if (scope.parent > i) return error.scope; }
     var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len).!, .nodes = mem.alloc(f.a, Node, f.blocks.items.len).! };
-    for (check.sites) |*s| s.* = null;
-    for (check.nodes) |*n| n.* = .{};
+    for *s in check.sites { s.* = null; }
+    for *n in check.nodes { n.* = .{}; }
     check.graph() catch |cause| return cause;
     const rpo = check.order() catch |cause| return cause;
-    for (rpo) |bb| (check.body(bb) catch |cause| return cause);
+    for bb in rpo { (check.body(bb) catch |cause| return cause); }
     return rpo;
 }
 
@@ -1293,7 +1293,7 @@ test "BIR：位数和指数允许更宽的无符号数，普通运算保持两�
         const out = f.put(entry, t, .{}, .{ .binary = .{ .op = .shl, .lhs = x, .rhs = amount } });
         f.finish(entry, .{}, .{ .ret = out });
         const bin = &f.values.items[out].op.binary;
-        for ([_]hir.BinOp{ .shl, .shr, .shl_sat, .pow }) |op| {
+        for op in ([_]hir.BinOp{ .shl, .shr, .shl_sat, .pow }) {
             bin.op = op;
             bin.rhs = amount;
             _ = verify(&f) catch |cause| return cause;

@@ -1,4 +1,4 @@
-// 表测试（build.md 第 3 节）：test "名字" for (cases) |c| { … }，每组单独跑、单独报（名字后面带 [第几组]）；
+// 表测试（build.md 第 3 节）：test "名字" for c in cases { … }，每组单独跑、单独报（名字后面带 [第几组]）；
 // 捕获可以解构；cases 是数组（组数编译期就知道）
 // #test
 // #exit: 1
@@ -28,15 +28,15 @@ fn sq(x: i32) i32 {
     return x * x;
 }
 
-test "平方" for (squares) |c| {
+test "平方" for c in squares {
     #expect(sq(c.input) == c.want) catch |err| return err;
 }
 
-test "解构" for (squares) |.{ .input, .want = expected }| {
+test "解构" for .{ .input, .want = expected } in squares {
     #expect(sq(input) == expected) catch |err| return err;
 }
 
-test "指针" for (&words) |*w| {
+test "指针" for *w in &words {
     #expect(w.*.len > 0) catch |err| return err;
 }
 

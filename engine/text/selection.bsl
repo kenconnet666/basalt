@@ -94,7 +94,7 @@ pub const SelectionSet = struct {
     // 两个集合一样（选区一个个相等、主选区一样）
     pub fn eql(self: *const SelectionSet, other: *const SelectionSet) bool {
         if (self.primary != other.primary or self.len() != other.len()) return false;
-        for (self.list.items, 0..) |s, i| {
+        for s, i in self.list.items, [0..) {
             if (s != other.list.items[i]) return false;
         }
         return true;
@@ -123,7 +123,7 @@ pub const SelectionSet = struct {
     // 经补丁变换：两端都按 bias 映射（right：在光标处打的字跑到光标前面，被替换的选区缩成替换文字之后的光标）
     pub fn transform(self: *SelectionSet, a: mem.Allocator, patch: *const Patch, bias: Bias) mem.Error!void {
         if (patch.is_empty()) return;
-        for (self.list.items) |*s| {
+        for *s in self.list.items {
             s.anchor = patch.map(s.anchor, bias);
             s.head = patch.map(s.head, bias);
         }
@@ -132,7 +132,7 @@ pub const SelectionSet = struct {
 
     // 夹到 [0, size]
     pub fn clamp(self: *SelectionSet, a: mem.Allocator, size: usize) mem.Error!void {
-        for (self.list.items) |*s| {
+        for *s in self.list.items {
             s.anchor = #min(s.anchor, size);
             s.head = #min(s.head, size);
         }
@@ -146,7 +146,7 @@ pub const SelectionSet = struct {
         sort.sort_by(a, self.list.items, by_range) catch |err| return err;
         const xs = self.list.items;
         var n: usize = 0;
-        for (xs) |s| {
+        for s in xs {
             if (n == 0 or s.start() > xs[n - 1].end()) {
                 xs[n] = s;
                 n += 1;
@@ -160,7 +160,7 @@ pub const SelectionSet = struct {
         }
         self.list.items = xs[0..n];
         self.primary = 0;
-        for (self.list.items, 0..) |s, i| {
+        for s, i in self.list.items, [0..) {
             if (p.start() >= s.start() and p.end() <= s.end()) {
                 self.primary = i;
                 break;

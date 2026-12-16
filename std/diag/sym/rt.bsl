@@ -15,7 +15,7 @@ var global: ?Symbolizer = null;
 fn put(dst: [*]u8, cap: usize, s: []const u8) void {
     if (cap == 0) return;
     const n = #min(s.len, cap - 1);
-    for (0..n) |i| dst[i] = s[i];
+    for i in [0..n) { dst[i] = s[i]; }
     dst[n] = 0;
 }
 
@@ -34,12 +34,12 @@ export fn bs_sym_lookup_frames(pc: usize, out: [*]FrameInfo, max: u32) u32 {
     var found = lookup(arena.allocator(), pc);
     const frames = found.items;
     const n = #min(frames.len, max as usize);
-    for (frames[0..n], 0..) |f, i| {
+    for f, i in frames[0..n], [0..) {
         const dst = &out[i];
         dst.* = #zero(FrameInfo);
         put(&dst.func, dst.func.len, f.func);
         put(&dst.file, dst.file.len, f.file);
-        for (dst.file[0..]) |*ch| {
+        for *ch in dst.file[0..] {
             if (ch.* == 0) break;
             if (ch.* == '\\') ch.* = '/';
         }

@@ -66,10 +66,10 @@ pub fn decode_signed(bytes: []const u8, at: *usize) ?i64 {
 
 test "LEB128：逐位边界、最短编码和正负数往返" {
     var buf: Buffer = undefined;
-    for (0..64) |i| {
+    for i in [0..64) {
         const bit = (1 as u64) << (i as u6);
         const values = [_]u64{ bit - 1, bit, bit + 1, ~bit, ~(bit - 1) };
-        for (values) |v| {
+        for v in values {
             var at: usize = 0;
             const n = encode_unsigned(&buf, v);
             #expect(decode_unsigned(buf[0..n], &at).? == v and at == n) catch |err| return err;

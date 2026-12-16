@@ -29,7 +29,7 @@ pub const Xxh64 = struct {
     }
 
     fn stripe(self: *Xxh64, b: []const u8) void {
-        for (0..4) |i| self.v[i] = round(self.v[i], mem.read(u64, b[8 * i .. 8 * i + 8].ptr, .little));
+        for i in [0..4) { self.v[i] = round(self.v[i], mem.read(u64, b[8 * i .. 8 * i + 8].ptr, .little)); }
     }
 
     pub fn update(self: *Xxh64, data: []const u8) void {
@@ -37,7 +37,7 @@ pub const Xxh64 = struct {
         self.total += p.len;
         if (self.buf_len > 0) {
             const n = #min(32 - self.buf_len, p.len);
-            for (0..n) |i| self.buf[self.buf_len + i] = p[i];
+            for i in [0..n) { self.buf[self.buf_len + i] = p[i]; }
             self.buf_len += n;
             p = p[n..];
             if (self.buf_len < 32) return;
@@ -49,7 +49,7 @@ pub const Xxh64 = struct {
             self.stripe(p[0..32]);
             p = p[32..];
         }
-        for (0..p.len) |i| self.buf[i] = p[i];
+        for i in [0..p.len) { self.buf[i] = p[i]; }
         self.buf_len = p.len;
     }
 
@@ -57,7 +57,7 @@ pub const Xxh64 = struct {
         var h: u64 = 0;
         if (self.total >= 32) {
             h = #rotl(self.v[0], 1) +% #rotl(self.v[1], 7) +% #rotl(self.v[2], 12) +% #rotl(self.v[3], 18);
-            for (0..4) |i| h = merge(h, self.v[i]);
+            for i in [0..4) { h = merge(h, self.v[i]); }
         } else {
             h = self.seed +% p5;
         }
@@ -73,7 +73,7 @@ pub const Xxh64 = struct {
             h = #rotl(h, 23) *% p2 +% p3;
             p = p[4..];
         }
-        for (p) |b| {
+        for b in p {
             h ^= (b as u64) *% p5;
             h = #rotl(h, 11) *% p1;
         }
@@ -98,7 +98,7 @@ test "XXH64：官方的值（空的、短的、过 32 字节的）、分段接�
     #expect(xxh64("abc", 0) == 0x44bc2cf5ad770999) catch |err| return err;
     #expect(xxh64("Nobody inspects the spammish repetition", 0) == 0xfbcea83c8a378bf1) catch |err| return err;
     var big: [1000]u8 = undefined;
-    for (0..1000) |i| big[i] = #trunc(u8, i * 31);
+    for i in [0..1000) { big[i] = #trunc(u8, i * 31); }
     var h = Xxh64.init(7);
     h.update(big[0..13]);
     h.update(big[13..600]);

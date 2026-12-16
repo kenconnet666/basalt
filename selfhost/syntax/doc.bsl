@@ -29,14 +29,14 @@ pub const DocComment = struct {
     tags: []DocTag = &.{},
 
     pub fn param(self: *const DocComment, name: []const u8) ?*const DocTag {
-        for (self.tags) |*t| {
+        for *t in self.tags {
             if (t.tag == "param" and t.name == name) return t;
         }
         return null;
     }
 
     pub fn first(self: *const DocComment, tag: []const u8) ?*const DocTag {
-        for (self.tags) |*t| {
+        for *t in self.tags {
             if (t.tag == tag) return t;
         }
         return null;
@@ -57,7 +57,7 @@ pub const DocComment = struct {
             put(a, &out, r.text);
         }
         self.list(a, &out, "error", "Errors", "error.");
-        for (self.tags) |t| {
+        for t in self.tags {
             if (!(t.tag == "example")) continue;
             section(a, &out);
             put(a, &out, "**Example**\n```basalt\n");
@@ -65,7 +65,7 @@ pub const DocComment = struct {
             put(a, &out, "\n```");
         }
         var see: List(u8) = .{};
-        for (self.tags) |t| {
+        for t in self.tags {
             if (!(t.tag == "see")) continue;
             if (see.items.len > 0) put(a, &see, ", ");
             put(a, &see, "`");
@@ -87,7 +87,7 @@ pub const DocComment = struct {
 
     fn list(self: *const DocComment, a: mem.Allocator, out: *List(u8), tag: []const u8, title: []const u8, prefix: []const u8) void {
         var s: List(u8) = .{};
-        for (self.tags) |t| {
+        for t in self.tags {
             if (!(t.tag == tag)) continue;
             put(a, &s, "\n- `");
             put(a, &s, prefix);
@@ -143,7 +143,7 @@ fn trim_trailing_blank_lines(s: []const u8) []const u8 {
 fn split_lines(a: mem.Allocator, s: []const u8) [][]const u8 {
     var out: List([]const u8) = .{};
     var start: usize = 0;
-    for (s, 0..) |c, i| {
+    for c, i in s, [0..) {
         if (c != '\n') continue;
         out.push(a, s[start..i]).!;
         start = i + 1;
@@ -156,13 +156,13 @@ fn split_lines(a: mem.Allocator, s: []const u8) [][]const u8 {
 fn dedent(a: mem.Allocator, s: []const u8) []const u8 {
     const lines = split_lines(a, s);
     var common: usize = ~(0 as usize);
-    for (lines) |l| {
+    for l in lines {
         if (l.trim().len == 0) continue;
         common = #min(common, l.len - ltrim_spaces(l).len);
     }
     if (common == 0 or common == ~(0 as usize)) return s;
     var out: List(u8) = .{};
-    for (lines, 0..) |l, i| {
+    for l, i in lines, [0..) {
         if (i > 0) put(a, &out, "\n");
         put(a, &out, if (l.len >= common) l[common..] else ltrim_spaces(l));
     }
@@ -172,7 +172,7 @@ fn dedent(a: mem.Allocator, s: []const u8) []const u8 {
 // 认识的标签（@returns 当 @return）；不认识的给空
 fn known_tag(w: []const u8) []const u8 {
     if (w == "returns") return "return";
-    for ([_][]const u8{ "param", "return", "error", "example", "see", "deprecated" }) |k| {
+    for k in ([_][]const u8{ "param", "return", "error", "example", "see", "deprecated" }) {
         if (w == k) return k;
     }
     return "";
@@ -183,14 +183,14 @@ fn edit_distance(x: []const u8, y: []const u8) u32 {
     var prev: [64]u32 = undefined;
     var row: [64]u32 = undefined;
     if (y.len + 1 > 64) return 99;
-    for (0 .. y.len + 1) |j| prev[j] = j as u32;
-    for (x, 0..) |cx, i| {
+    for j in [0 .. y.len + 1) { prev[j] = j as u32; }
+    for cx, i in x, [0..) {
         row[0] = (i + 1) as u32;
-        for (y, 0..) |cy, j| {
+        for cy, j in y, [0..) {
             const sub = prev[j] + (if (cx == cy) 0 else 1);
             row[j + 1] = #min(#min(prev[j + 1] + 1, row[j] + 1), sub);
         }
-        for (0 .. y.len + 1) |j| prev[j] = row[j];
+        for j in [0 .. y.len + 1) { prev[j] = row[j]; }
     }
     return prev[y.len];
 }
@@ -200,17 +200,17 @@ pub fn suggest_doc_tag(word: []const u8) []const u8 {
     if (word.len == 0 or known_tag(word).len > 0) return "";
     var lower_buf: [64]u8 = undefined;
     if (word.len > lower_buf.len) return "";
-    for (word, 0..) |c, i| lower_buf[i] = if (c >= 'A' and c <= 'Z') c + 32 else c;
+    for c, i in word, [0..) { lower_buf[i] = if (c >= 'A' and c <= 'Z') c + 32 else c; }
     const lower = lower_buf[0..word.len];
     const aliases = [_][2][]const u8{ // 别的语言的写法
         .{ "arg", "param" },     .{ "argument", "param" }, .{ "parameter", "param" },  .{ "throws", "error" },
         .{ "throw", "error" },   .{ "raises", "error" },   .{ "exception", "error" },  .{ "examples", "example" },
         .{ "seealso", "see" },   .{ "result", "return" },
     };
-    for (aliases) |p| {
+    for p in aliases {
         if (lower == p[0]) return p[1];
     }
-    for ([_][]const u8{ "param", "return", "error", "example", "see" }) |k| { // 编辑距离：短的差 1 个字，长的差 2 个
+    for k in ([_][]const u8{ "param", "return", "error", "example", "see" }) { // 编辑距离：短的差 1 个字，长的差 2 个
         const limit: u32 = if (k.len >= 6) 2 else 1;
         if (edit_distance(lower, k) <= limit) return k;
     }
@@ -232,7 +232,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     var tags: List(DocTag) = .{};
     var texts: List(List(u8)) = .{}; // 每个标签的说明，最后再定（同上，只放外层）
     var fence = false; // ``` 围起来的代码块里
-    for (lines) |l| {
+    for l in lines {
         const t = l.text;
         const trimmed = t.trim();
         if (trimmed.starts_with("```")) fence = !fence;
@@ -278,7 +278,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
         if (p.items.len > 0) put(a, p, "\n");
         put(a, p, if (fence) t else trimmed);
     }
-    for (tags.items, 0..) |*t, i| {
+    for *t, i in tags.items, [0..) {
         t.text = trim_trailing_blank_lines(texts.items[i].items);
         if (t.tag == "example") t.text = dedent(a, t.text);
     }
@@ -287,7 +287,7 @@ fn parse(a: mem.Allocator, lines: []DocLine) DocComment {
     if (paragraphs.items[np - 1].items.len == 0) np -= 1;
     if (np > 0) d.summary = paragraphs.items[0].items;
     var body: List(u8) = .{};
-    for (1..np) |i| {
+    for i in [1..np) {
         if (i > 1) put(a, &body, "\n\n");
         put(a, &body, paragraphs.items[i].items);
     }
@@ -358,7 +358,7 @@ fn block_open(f: *const LineIndex, close: u32) ?u32 {
 fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     var parts: List(List(DocLine)) = .{}; // 从下往上
     const release: Fn() void = || => {
-        for (parts.items) |*p| p.deinit(a);
+        for *p in parts.items { p.deinit(a); }
     };
     var top = line;
     var l: u32 = line - 1;
@@ -442,7 +442,7 @@ pub fn module_doc(a: mem.Allocator, f: *const LineIndex) ?DocComment {
 pub fn collapsed(a: mem.Allocator, s: []const u8, out: *List(u8)) void {
     const start = out.items.len;
     var space = false;
-    for (s) |c| {
+    for c in s {
         if (c == ' ' or c == '\t' or c == '\r' or c == '\n') {
             space = out.items.len > start;
             continue;
@@ -461,7 +461,7 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
     put(a, &s, "fn ");
     put(a, &s, fd.name);
     put(a, &s, "(");
-    for (fd.params, 0..) |p, i| {
+    for p, i in fd.params, [0..) {
         if (i > 0) put(a, &s, ", ");
         const begin = s.items.len as u32;
         const last = p.value orelse p.ty;
@@ -491,7 +491,7 @@ fn dump_doc(a: mem.Allocator, out: *List(u8), d: ?DocComment) mem.Error!void {
     out.append_slice(a, "\n  body ") catch |err| return err;
     ast.quote(a, out, doc.body) catch |err| return err;
     out.append_slice(a, "\n") catch |err| return err;
-    for (doc.tags) |t| {
+    for t in doc.tags {
         out.append_slice(a, "  tag ") catch |err| return err;
         ast.quote(a, out, t.tag) catch |err| return err;
         out.append_slice(a, " ") catch |err| return err;
@@ -527,7 +527,7 @@ fn head(a: mem.Allocator, out: *List(u8), what: []const u8, name: []const u8, be
 }
 
 fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *List(u8), fs: []FieldDecl) mem.Error!void {
-    for (fs) |fd| {
+    for fd in fs {
         head(a, out, "field", fd.name, fd.span.begin) catch |err| return err;
         dump_doc(a, out, doc_before(a, f, fd.span.begin)) catch |err| return err;
     }
@@ -545,8 +545,8 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     dump_doc(al, &out, module_doc(al, &f)) catch |err| { out.deinit(al); diags.deinit(); arena.deinit(); return err; };
     var nodes: List(*Node) = .{};
     const run_dump: Fn() mem.Error![]u8 = || => {
-        for (m.decls) |d| (ast.walk(al, d, &nodes) catch |err| return err);
-        for (nodes.items) |n| {
+        for d in m.decls { (ast.walk(al, d, &nodes) catch |err| return err); }
+        for n in nodes.items {
             switch (n.data) {
                 .fn_decl => |fd| {
                     head(al, &out, "fn", fd.name, n.span.begin) catch |err| return err;
@@ -555,7 +555,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
                     const sig = fn_signature(al, text, fd, &ps);
                     out.append_slice(al, "  signature ") catch |err| { ps.deinit(al); return err; };
                     ast.quote(al, &out, sig) catch |err| { ps.deinit(al); return err; };
-                    for (ps.items) |p| {
+                    for p in ps.items {
                         out.append_slice(al, " ") catch |err| { ps.deinit(al); return err; };
                         ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] }) catch |err| { ps.deinit(al); return err; };
                     }

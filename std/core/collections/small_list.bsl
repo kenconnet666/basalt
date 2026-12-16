@@ -5,7 +5,7 @@
     var xs: SmallList(u32, 4) = .{};
     // 用完后调用 xs.deinit(a)，提前返回也要释放。
     try xs.push(a, 1);
-    for (xs.items()) |x| …
+    for x in xs.items() { … }
 *//
 
 import std.core.mem;
@@ -48,7 +48,7 @@ pub const SmallList(T: type, comptime n: usize) = struct {
         }
         if (self.heap.len == 0) { // 搬到堆上
             const heap = mem.alloc(a, T, n * 2 + 1) catch |err| return err;
-            for (0..self.count) |i| heap[i] = self.inline_buf[i];
+            for i in [0..self.count) { heap[i] = self.inline_buf[i]; }
             self.heap = heap;
         } else if (self.count == self.heap.len) {
             self.heap = mem.realloc(a, self.heap, self.heap.len * 2) catch |err| return err;

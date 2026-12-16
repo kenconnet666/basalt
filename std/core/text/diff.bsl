@@ -191,8 +191,8 @@ const Histogram = struct {
     fn init(a: mem.Allocator, n_tokens: usize) mem.Error!Histogram {
         const head = mem.alloc(a, u32, n_tokens) catch |err| return err;
         const count = mem.alloc(a, u32, n_tokens) catch |err| { mem.free(a, head); return err; };
-        for (head) |*h| h.* = none;
-        for (count) |*c| c.* = 0;
+        for *h in head { h.* = none; }
+        for *c in count { c.* = 0; }
         return .{ .head, .count, .a };
     }
 
@@ -256,7 +256,7 @@ const Histogram = struct {
     }
 
     fn clear(self: *Histogram, a: []const u32) void {
-        for (a) |t| {
+        for t in a {
             self.head[t] = none;
             self.count[t] = 0;
         }
@@ -352,8 +352,8 @@ pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorit
             myers(a, before, after, removed, added) catch |err| return err;
         } else {
             var n: u32 = 0;
-            for (before) |t| n = #max(n, t + 1);
-            for (after) |t| n = #max(n, t + 1);
+            for t in before { n = #max(n, t + 1); }
+            for t in after { n = #max(n, t + 1); }
             var h = Histogram.init(a, n as usize) catch |err| return err;
             h.run(before, after, removed, added) catch |err| { h.deinit(); return err; };
             h.deinit();
@@ -372,7 +372,7 @@ pub fn tokens(a: mem.Allocator, before: []const u32, after: []const u32, algorit
 fn line_starts(a: mem.Allocator, s: []const u8) mem.Error!List(usize) {
     var out: List(usize) = .{};
     out.push(a, 0) catch |err| { out.deinit(a); return err; };
-    for (s, 0..) |c, i| if (c == '\n') (out.push(a, i + 1) catch |err| { out.deinit(a); return err; });
+    for c, i in s, [0..) { if (c == '\n') (out.push(a, i + 1) catch |err| { out.deinit(a); return err; }); }
     if (out.last().? != s.len) (out.push(a, s.len) catch |err| { out.deinit(a); return err; });
     const outcome: mem.Error!List(usize) = out;
     if (outcome) |_| {} else |_| { out.deinit(a); }
@@ -434,7 +434,7 @@ fn trim_lines(a: []const u8, b: []const u8) LineTrim {
         if (q < a.len) q += 1;
     }
     var nl: u32 = 0;
-    for (a[0..p]) |c| if (c == '\n') nl += 1;
+    for c in a[0..p] { if (c == '\n') nl += 1; }
     return .{ .prefix = p, .suffix = a.len - q, .prefix_lines = nl };
 }
 
@@ -447,7 +447,7 @@ pub fn lines(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     var ly = line_starts(a, y) catch |err| { lx.deinit(a); return err; };
     var ids = intern(a, x, y, lx.items, ly.items) catch |err| { ly.deinit(a); lx.deinit(a); return err; };
     const hunks = tokens(a, ids.a.items, ids.b.items, algorithm) catch |err| { ids.b.deinit(a); ids.a.deinit(a); ly.deinit(a); lx.deinit(a); return err; };
-    for (hunks) |*h| {
+    for *h in hunks {
         h.old_start += t.prefix_lines;
         h.old_end += t.prefix_lines;
         h.new_start += t.prefix_lines;
@@ -467,7 +467,7 @@ pub fn edits(a: mem.Allocator, before: []const u8, after: []const u8, algorithm:
     var lx = line_starts(a, before) catch |err| { mem.free(a, hunks); return err; }; // 去掉的公共的头停在行首：两边的行号对得上整个文字的行
     var ly = line_starts(a, after) catch |err| { lx.deinit(a); mem.free(a, hunks); return err; };
     const out = mem.alloc(a, Edit, hunks.len) catch |err| { ly.deinit(a); lx.deinit(a); mem.free(a, hunks); return err; };
-    for (hunks, 0..) |h, i| {
+    for h, i in hunks, [0..) {
         out[i] = .{ .old_start = lx.items[h.old_start], .old_end = lx.items[h.old_end], .new_start = ly.items[h.new_start], .new_end = ly.items[h.new_end] };
     }
     const outcome: mem.Error![]Edit = out;
@@ -500,7 +500,7 @@ pub fn unified(a: mem.Allocator, before: []const u8, after: []const u8, context:
             const head = fmt_range(a, old_lo, old_hi, new_lo, new_hi) catch |err| return err;
             out.append_slice(a, head) catch |err| { mem.free(a, head); return err; };
             var at = old_lo;
-            for (hunks[i .. j + 1]) |h| {
+            for h in hunks[i .. j + 1] {
                 put_lines(a, &out, ' ', before, lx.items, at, h.old_start as usize) catch |err| { mem.free(a, head); return err; };
                 put_lines(a, &out, '-', before, lx.items, h.old_start as usize, h.old_end as usize) catch |err| { mem.free(a, head); return err; };
                 put_lines(a, &out, '+', after, ly.items, h.new_start as usize, h.new_end as usize) catch |err| { mem.free(a, head); return err; };
@@ -526,7 +526,7 @@ fn fmt_range(a: mem.Allocator, old_lo: usize, old_hi: usize, new_lo: usize, new_
 
 // s 的第 from..to 行（starts 是 line_starts 给的），每行前面加 mark
 fn put_lines(a: mem.Allocator, out: *List(u8), mark: u8, s: []const u8, starts: []const usize, from: usize, to: usize) mem.Error!void {
-    for (from..to) |k| {
+    for k in [from..to) {
         const l = s[starts[k]..starts[k + 1]];
         out.push(a, mark) catch |err| return err;
         out.append_slice(a, l) catch |err| return err;

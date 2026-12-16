@@ -4,9 +4,9 @@
 无栈的：async fn 的返回类型决定是哪种。
 
     async fn count(n: u32) co.Gen(u32) {          // 生成器：yield 出值
-        for (0..n) |i| yield i as u32;
+        for i in [0..n) { yield i as u32; }
     }
-    for (count(10)) |x| sum += x;                  // 直接接 for（不停 next() 到 null，结束时放掉帧）
+    for x in count(10) { sum += x; }                  // 直接接 for（不停 next() 到 null，结束时放掉帧）
 
     async fn fetch(id: u32) co.Task(u32) { … }    // 任务：return 结果
     async fn both() co.Task(u32) {
@@ -38,7 +38,7 @@
 边界：协程绑在创建它的线程上（debug 档换线程 resume 会 panic）；取消以后再让出也立刻返回 error.canceled（好逐层返回错误）；
 取消以后还不做完（把 error.canceled 吞了又接着跑……又让出）的在 deinit 里 panic；栈默认 56 KB，按用途配。
     async fn lines(path: []const u8) co.Stream([]const u8) { … yield line; … }   // 异步序列：既 yield 又 await
-    for await (lines("a.txt")) |l| n += 1;          // 只在任务 / 流里；不在 async fn 里用 next() / for
+    for await l in lines("a.txt") { n += 1; }          // 只在任务 / 流里；不在 async fn 里用 next() / for
 还没做：co.all / any、结构化并发和取消（第十批）。
 *//
 
@@ -125,7 +125,7 @@ pub const Task(T: type) = struct {
 };
 
 //*
-异步序列：async fn 返回它、体里既 yield 出 T 又 await 别的任务、return; 结束。在任务 / 流里用 for await (s) |x| 接
+异步序列：async fn 返回它、体里既 yield 出 T 又 await 别的任务、return; 结束。在任务 / 流里用 for await x in s 接
 （yield 时对称转移回等它的），不在 async fn 里用 next() / for 一个个拿。编译器认的约定：第一个字段是句柄、
 有 pub const Item = T 和 pub const Promise（字段 0 放最近 yield 的值、字段 1 是等它的协程）
 *//
@@ -277,7 +277,7 @@ pub fn yield_now() Error!void {
 
 // 让出 n 次（按帧推进的脚本：每帧 resume 一次）
 pub fn wait_frames(n: u32) Error!void {
-    for (0..n) |_| (yield_now() catch |err| return err);
+    for _ in [0..n) { (yield_now() catch |err| return err); }
 }
 
 // 现在在不在有栈协程里

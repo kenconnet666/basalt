@@ -121,7 +121,7 @@ pub const Analysis = struct {
             self.w.adjust_warnings();
         }
         self.lines = mem.alloc(al, []u32, p.units.items.len).!;
-        for (p.units.items, 0..) |u, i| self.lines[i] = line_starts(al, u.text).!;
+        for u, i in p.units.items, [0..) { self.lines[i] = line_starts(al, u.text).!; }
         return self;
     }
 
@@ -155,7 +155,7 @@ pub const Analysis = struct {
     // path 是分析里的哪个模块（按文件的键比，写法不同也认）
     pub fn unit_of(self: *const Analysis, tmp: mem.Allocator, path: []const u8) ?u32 {
         const key = io.path.absolute(tmp, path).!;
-        for (self.prog.units.items, 0..) |u, i| {
+        for u, i in self.prog.units.items, [0..) {
             if (u.key == key) return i as u32;
         }
         return null;
@@ -199,8 +199,8 @@ pub const FileDiagnostics = struct {
 // 按文件分好的诊断：装模块时的（语法错、import 找不到）和检查的；从 a 分配
 pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Error![]FileDiagnostics {
     var files: List(FileDiagnostics) = .{};
-    for (0..an.unit_count()) |u| (files.push(a, .{ .path = an.path_of(u as u32) }) catch |err| return err); // C 头文件翻出来的模块没有路径（是空的）：不发
-    for (an.prog.diags.items) |d| {
+    for u in [0..an.unit_count()) { (files.push(a, .{ .path = an.path_of(u as u32) }) catch |err| return err); } // C 头文件翻出来的模块没有路径（是空的）：不发
+    for d in an.prog.diags.items {
         const unit = unit_by_display(an, d.file);
         if (unit) |u| {
             files.items[u].items.push(a, .{ .range = an.range(.{ .unit = u, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } }) catch |err| return err;
@@ -208,7 +208,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Err
             const text = io.read_file(io.blocking(), a, d.file) catch "";
             const t = Text.init(a, text) catch |err| return err;
             var at: ?usize = null;
-            for (files.items, 0..) |f, i| {
+            for f, i in files.items, [0..) {
                 if (f.path == d.file) at = i;
             }
             var i: usize = undefined;
@@ -219,7 +219,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Err
             files.items[i].items.push(a, .{ .range = .{ .start = t.position_of(d.begin, enc), .end = t.position_of(d.end, enc) }, .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } }) catch |err| return err;
         }
     }
-    for (an.w.diags.items) |*d| {
+    for *d in an.w.diags.items {
         if (d.severity == .note or !an.known(d.span)) continue;
         files.items[d.span.unit].items.push(a, diagnostic(an, a, d, enc) catch |err| return err) catch |err| return err;
     }
@@ -229,7 +229,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) mem.Err
 // 检查的一条诊断 → LSP 的（附注成 relatedInformation）
 pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: Encoding) mem.Error!protocol.Diagnostic {
     var related: List(protocol.DiagnosticRelatedInformation) = .{};
-    for (d.notes.items) |n| {
+    for n in d.notes.items {
         if (!an.known(n.span)) continue;
         related.push(a, .{ .location = an.location(a, n.span, enc) catch |err| return err, .message = n.message }) catch |err| return err;
     }
@@ -249,7 +249,7 @@ pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: En
 }
 
 fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
-    for (an.prog.units.items, 0..) |u, i| {
+    for u, i in an.prog.units.items, [0..) {
         if (u.path == file) return i as u32;
     }
     return null;
@@ -266,9 +266,9 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
     if (!r.ok) { const exit_value: []FileDiagnostics = &.{}; build.free_result(gpa, r); return exit_value; };
     var files: List(FileDiagnostics) = .{};
     var texts: List(Text) = .{}; // 和 files 一一对应
-    for (r.remarks) |x| {
+    for x in r.remarks {
         var at: ?usize = null;
-        for (files.items, 0..) |f, i| {
+        for f, i in files.items, [0..) {
             if (f.path == x.file) at = i;
         }
         var i: usize = undefined;
@@ -307,7 +307,7 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");
-    for (an.prog.diags.items) |d| io.println($"! {d.file}: {d.code} {d.message}");
+    for d in an.prog.diags.items { io.println($"! {d.file}: {d.code} {d.message}"); }
     const unit = an.unit_of(al, path) orelse {
         io.println($"{path} isn't a module of the analysis");
         arena.deinit();
@@ -316,16 +316,16 @@ pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
         return 1;
     };
     const where: Fn(Span) []const u8 = |sp| => if (!an.known(sp)) "-" else fmt.alloc_print(al, $"{io.path.file_name(an.path_of(sp.unit))}:{an.position(sp.unit, sp.begin, .utf8).line + 1}:{an.position(sp.unit, sp.begin, .utf8).character + 1}").!;
-    for (an.index.refs.items) |r| {
+    for r in an.index.refs.items {
         if (r.use.unit != unit) continue;
         const b = an.position(unit, r.use.begin, .utf8);
         const e = an.position(unit, r.use.end, .utf8);
         io.println($"{b.line + 1}:{b.character + 1}-{e.line + 1}:{e.character + 1} {#tag_name(r.kind)} {r.detail} -> {where(r.decl)}");
     }
-    for (an.index.decls.items) |d| {
+    for d in an.index.decls.items {
         if (d.name.unit == unit) io.println($"decl {where(d.name)} {#tag_name(d.kind)}");
     }
-    for (an.index.hints.items) |h| {
+    for h in an.index.hints.items {
         if (h.at.unit == unit) io.println($"hint {where(h.at)} {h.label}");
     }
     arena.deinit();

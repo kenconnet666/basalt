@@ -19,7 +19,7 @@ import std.core.mem;
 test "list" {
     const a = testing.allocator();
     var xs: List(u32) = .{};
-    for (0..100) |i| (xs.push(a, i as u32) catch |err| { xs.deinit(a); return err; });
+    for i in [0..100) { (xs.push(a, i as u32) catch |err| { xs.deinit(a); return err; }); }
     #expect(xs.len() == 100) catch |err| { xs.deinit(a); return err; };
     #expect(xs.items[42] == 42) catch |err| { xs.deinit(a); return err; };
     #expect(xs.pop().? == 99) catch |err| { xs.deinit(a); return err; };
@@ -77,15 +77,15 @@ test "很多键" {
     const a = testing.allocator();
     var m: HashMap(u64, u64) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        for (0..10_000) |i| (m.put(a, i * 7, i) catch |err| return err);
+        for i in [0..10_000) { (m.put(a, i * 7, i) catch |err| return err); }
         #expect(m.len() == 10_000) catch |err| return err;
-        for (0..10_000) |i| (#expect(m.get(i * 7).? == i) catch |err| return err);
-        for (0..10_000) |i| {
+        for i in [0..10_000) { (#expect(m.get(i * 7).? == i) catch |err| return err); }
+        for i in [0..10_000) {
             if (i % 3 == 0) _ = m.remove(i * 7);
         }
         #expect(m.len() == 6666) catch |err| return err;
         #expect(m.get(3 * 7) == null and m.get(4 * 7).? == 4) catch |err| return err;
-        for (0..5000) |i| (m.put(a, i * 7, i + 1) catch |err| return err); // 删过的格子再用
+        for i in [0..5000) { (m.put(a, i * 7, i + 1) catch |err| return err); } // 删过的格子再用
         #expect(m.len() == 8333) catch |err| return err;
         m.clear();
         #expect(m.is_empty() and m.get(7) == null) catch |err| return err;

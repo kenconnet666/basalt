@@ -17,7 +17,7 @@ import std.thread.sync;
 
 fn sum_to(n: u64) u64 {
     var s: u64 = 0;
-    for (0 .. n + 1) |i| s += i;
+    for i in [0 .. n + 1) { s += i; }
     return s;
 }
 
@@ -77,7 +77,7 @@ pub fn main() anyerror!void {
     var touched: atomic.Atomic(u64) = .{};
     tasks.parallel_for(pool, n, .{ .min_range = 1000 }, |r| => {
         var s: u64 = 0;
-        for (r.start..r.end) |i| s += i as u64;
+        for i in [r.start..r.end) { s += i as u64; }
         _ = total.fetch_add(s, .relaxed);
         _ = touched.fetch_add((r.end - r.start) as u64, .relaxed);
     });
@@ -155,17 +155,17 @@ fn main_thread(a: mem.Allocator) anyerror!void {
     main_addr = #int_from_ptr(&mark_here);
     var pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err;
     tasks.group(pool, |g| => {
-        for (0..10) |i| _ = g.spawn_with(.{ .on = .main }, pinned, .{i as u32}) catch |err| return err;
+        for i in [0..10) { _ = g.spawn_with(.{ .on = .main }, pinned, .{i as u32}) catch |err| return err; }
         _ = g.spawn(worker_asks_main, .{pool}) catch |err| return err;
     }) catch |err| { pool.deinit(); return err; };
     var in_order = true;
-    for (0..10) |i| {
+    for i in [0..10) {
         if (main_order[i] != i as u32) in_order = false;
     }
     // 不等：排着，主线程自己 run_main 跑掉
     var queued: usize = 0;
     tasks.group(pool, |g| => {
-        for (0..3) |i| _ = g.spawn_with(.{ .on = .main }, pinned, .{(10 + i) as u32}) catch |err| return err;
+        for i in [0..3) { _ = g.spawn_with(.{ .on = .main }, pinned, .{(10 + i) as u32}) catch |err| return err; }
         queued = pool.run_main();
     }) catch {};
     io.println($"main-thread {main_seen - 3} on main {on_main.load(.seq_cst) - 3} in order {in_order} from worker {from_worker} run_main {queued}");

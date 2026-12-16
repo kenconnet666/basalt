@@ -30,10 +30,10 @@ pub fn attached() bool {
         while (true) {
             const n = descriptors.read_retry(fd, &bytes, bytes.len);
             if (n <= 0) { _ = close(fd); return false; };
-            for (bytes[0 .. n as usize]) |ch| {
+            for ch in bytes[0 .. n as usize] {
                 if (ch == '\n') {
                     if (used >= 10 and line[0..10] == "TracerPid:") {
-                        for (line[10..used]) |c| {
+                        for c in line[10..used] {
                             if (c != ' ' and c != '\t') { const exit_value: bool = c >= '1' and c <= '9'; _ = close(fd); return exit_value; };
                         }
                         _ = close(fd);

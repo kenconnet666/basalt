@@ -131,7 +131,7 @@ pub fn main() anyerror!void {
 
         // 很多个（栈按页要、用完就还）
         var total: u32 = 0;
-        for (0..100000) |_| {
+        for _ in [0..100000) {
             var c = co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total}) catch |err| return err;
             c.resume();
             c.deinit();

@@ -46,7 +46,7 @@ pub fn main() anyerror!void {
 fn run(a: mem.Allocator, fs: io.Io, args: *process.Args) anyerror!void {
     if (args.list[1] == "serve") return serve(a, fs, args.list[2], args.list[3]);
     var port: u16 = 0;
-    for (args.list[1]) |d| port = port * 10 + (d - '0');
+    for d in args.list[1] { port = port * 10 + (d - '0'); }
     const host = args.list[2];
     var store = if (args.list[3] == "system") tls.RootStore.system(a) catch |err| return err else tls.RootStore.init(a);
     const result = request(a, fs, &store, args.list, host, port);

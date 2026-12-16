@@ -39,7 +39,7 @@ const FwdBits = struct {
     fn read(self: *FwdBits, n: u32) Error!u32 {
         if (self.pos + n > self.s.len * 8) return error.corrupt;
         var v: u32 = 0;
-        for (0..n) |i| {
+        for i in [0..n) {
             const b = self.pos + i;
             v |= ((self.s[b / 8] >> ((b % 8) as u3)) & 1) as u32 << (i as u5);
         }
@@ -49,7 +49,7 @@ const FwdBits = struct {
 
     fn peek(self: *const FwdBits, n: u32) u32 {
         var v: u32 = 0;
-        for (0..n) |i| {
+        for i in [0..n) {
             const b = self.pos + i;
             if (b < self.s.len * 8) v |= ((self.s[b / 8] >> ((b % 8) as u3)) & 1) as u32 << (i as u5);
         }
@@ -74,7 +74,7 @@ const RevBits = struct {
             r.ptr = s.len - 8;
             r.bits = mem.read(u64, s.ptr + r.ptr, .little);
         } else {
-            for (s, 0..) |b, i| r.bits |= (b as u64) << ((8 * i) as u6);
+            for b, i in s, [0..) { r.bits |= (b as u64) << ((8 * i) as u6); }
             r.used = ((8 - s.len) * 8) as u32; // 不够 8 个字节：当前面补了 0 的字节
         }
         r.used += #clz(s[^1] as u32) - 23; // 最后一个字节最高的 1 和它上面的 0 是补位
@@ -141,7 +141,7 @@ fn build_fse(t: *Fse, counts: []const i16, log: u32) Error!void {
     t.log = log;
     var high = size - 1;
     var next: [256]u32 = undefined;
-    for (counts, 0..) |c, s| {
+    for c, s in counts, [0..) {
         if (c == -1) {
             t.entries[high] = .{ .symbol = s as u8 };
             if (high == 0) return error.corrupt;
@@ -154,16 +154,16 @@ fn build_fse(t: *Fse, counts: []const i16, log: u32) Error!void {
     const step = (size >> 1) + (size >> 3) + 3;
     const mask = size - 1;
     var pos: usize = 0;
-    for (counts, 0..) |c, s| {
+    for c, s in counts, [0..) {
         if (c <= 0) continue;
-        for (0 .. (c as usize)) |_| {
+        for _ in [0 .. (c as usize)) {
             t.entries[pos].symbol = s as u8;
             pos = (pos + step) & mask;
             while (pos > high) pos = (pos + step) & mask;
         }
     }
     if (pos != 0) return error.corrupt;
-    for (0..size) |i| {
+    for i in [0..size) {
         const s = t.entries[i].symbol;
         const x = next[s];
         next[s] += 1;
@@ -203,7 +203,7 @@ fn read_fse(t: *Fse, src: []const u8, max_symbol: u32, max_log: u32) Error!usize
             // 后面跟着“再有几个 0”的标记：每次 2 位，3 是还有
             while (true) {
                 const rep = b.read(2) catch |err| return err;
-                for (0..rep) |_| {
+                for _ in [0..rep) {
                     if (s > max_symbol) return error.corrupt;
                     counts[s] = 0;
                     s += 1;
@@ -254,7 +254,7 @@ const Huffman = struct {
 fn build_huffman(h: *Huffman, weights: []u8) Error!void {
     if (weights.len == 0 or weights.len > 255) return error.corrupt;
     var sum: u32 = 0;
-    for (weights) |w| {
+    for w in weights {
         if (w > 11) return error.corrupt;
         if (w > 0) sum += (1 as u32) << ((w - 1) as u5);
     }
@@ -264,17 +264,17 @@ fn build_huffman(h: *Huffman, weights: []u8) Error!void {
     if (rest & (rest - 1) != 0) return error.corrupt; // 最后一个符号的权重要让它正好是 2 的幂
     const last_w = (32 - #clz(rest)) as u8;
     var all: [256]u8 = undefined;
-    for (weights, 0..) |w, i| all[i] = w;
+    for w, i in weights, [0..) { all[i] = w; }
     all[weights.len] = last_w;
     const n = weights.len + 1;
     h.max_bits = max_bits;
     var pos: usize = 0;
-    for (1 .. max_bits + 1) |w| {
-        for (0..n) |s| {
+    for w in [1 .. max_bits + 1) {
+        for s in [0..n) {
             if (all[s] != w) continue;
             const len = (1 as usize) << ((w - 1) as u6);
             const e = HufEntry{ .symbol = s as u8, .nbits = #trunc(u8, max_bits + 1 - w) };
-            for (pos .. pos + len) |k| h.table[k] = e;
+            for k in [pos .. pos + len) { h.table[k] = e; }
             pos += len;
         }
     }
@@ -291,7 +291,7 @@ fn read_huffman(h: *Huffman, src: []const u8) Error!usize {
         n = header - 127;
         const bytes = n.div_ceil(2);
         if (src.len < 1 + bytes) return error.corrupt;
-        for (0..n) |i| {
+        for i in [0..n) {
             const b = src[1 + i / 2];
             weights[i] = if (i % 2 == 0) b >> 4 else b & 15;
         }
@@ -342,7 +342,7 @@ fn decode_stream(h: *const Huffman, src: []const u8, out: []u8) Error!void {
     // 四个一组，一组 reload 一次：四个符号最多 44 位
     while (i + 4 <= out.len) : (i += 4) {
         bits.reload();
-        for (0..4) |k| {
+        for k in [0..4) {
             const e = h.table[bits.peek(mb)];
             bits.skip(e.nbits);
             out[i + k] = e.symbol;
@@ -515,7 +515,7 @@ pub const Decompressor = struct {
         var fb = #zero([8]u8);
         self.read_full(fb[0..fcs_bytes]) catch |err| return err;
         var fcs: u64 = 0;
-        for (0..fcs_bytes) |i| fcs |= (fb[i] as u64) << ((8 * i) as u6);
+        for i in [0..fcs_bytes) { fcs |= (fb[i] as u64) << ((8 * i) as u6); }
         if (fcs_bytes == 2) fcs += 256;
         if (single) window = fcs;
         self.content_size = if (fcs_bytes > 0) fcs else null;
@@ -564,7 +564,7 @@ pub const Decompressor = struct {
                 const at = self.win.items.len;
                 self.win.ensure_capacity(self.a, at + size) catch return error.out_of_memory;
                 self.win.items = self.win.items.ptr[0 .. at + size];
-                for (self.win.items[at..]) |*x| x.* = b[0];
+                for *x in self.win.items[at..] { x.* = b[0]; }
             },
             2 => {
                 if (size > limit) return error.corrupt;
@@ -612,7 +612,7 @@ pub const Decompressor = struct {
             var x: u64 = 0;
             const hb: usize = if (fmt < 2) 3 else if (fmt == 2) 4 else 5;
             if (src.len < hb) return error.corrupt;
-            for (0..hb) |i| x |= (src[i] as u64) << ((8 * i) as u6);
+            for i in [0..hb) { x |= (src[i] as u64) << ((8 * i) as u6); }
             x >>= 4;
             const bits: u6 = if (fmt < 2) 10 else if (fmt == 2) 14 else 18;
             const mask = ((1 as u64) << bits) - 1;
@@ -633,7 +633,7 @@ pub const Decompressor = struct {
             },
             1 => {
                 if (src.len < header + 1) return error.corrupt;
-                for (out) |*o| o.* = src[header];
+                for *o in out { o.* = src[header]; }
                 return header + 1;
             },
             else => {
@@ -658,7 +658,7 @@ pub const Decompressor = struct {
                     if (part * 3 > regen) return error.corrupt;
                     var p: usize = 6;
                     const sizes = [4]usize{ s1, s2, s3, data.len - 6 - s1 - s2 - s3 };
-                    for (0..4) |i| {
+                    for i in [0..4) {
                         const lo = i * part;
                         const hi = if (i == 3) regen else lo + part;
                         decode_stream(&self.huf, data[p .. p + sizes[i]], out[lo..hi]) catch |err| return err;
@@ -727,7 +727,7 @@ pub const Decompressor = struct {
             var ll_state = bits.read(self.ll.log);
             var of_state = bits.read(self.of.log);
             var ml_state = bits.read(self.ml.log);
-            for (0..n) |i| {
+            for i in [0..n) {
                 bits.reload();
                 const lle = self.ll.entries[ll_state];
                 const mle = self.ml.entries[ml_state];
@@ -816,7 +816,7 @@ const fixtures = [_]Fixture{
 
 test "zstd 解压：libzstd 压的各个级别、原样 / RLE 的块、空的、几个帧夹着 skippable 帧、流式没写内容长度、几块复用表、1 KiB 的窗口" {
     const a = testing.allocator();
-    for (fixtures) |f| {
+    for f in fixtures {
         const out = decompress(a, f.data) catch |err| return err;
         #expect(out.len == f.len) catch |err| { mem.free(a, out); return err; };
         #expect(hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); return err; };
@@ -829,7 +829,7 @@ test "zstd 解压：当 Reader 一次读一个字节、一次读 7 个，和一�
     const f = fixtures[6];
     const whole = decompress(a, f.data) catch |err| return err;
     const run_checks: Fn() anyerror!void = || => {
-        for ([_]usize{ 1, 7 }) |step| {
+        for step in ([_]usize{ 1, 7 }) {
             var src = io.BytesReader.init(f.data);
             var d = Decompressor.init(a, src.reader());
             var got: List(u8) = .{};
@@ -886,7 +886,7 @@ test "zstd 解压：带校验的帧里每个字节改一位，不崩；解得出
     bad.append_slice(a, f.data) catch |err| { bad.deinit(a); return err; };
     // 只改第一个帧（带校验）：后面那个帧没有校验，改了字面量是查不出来的
     const first = f.data.index_of(&.{ 0x5e, 0x2a, 0x4d, 0x18 }) orelse unreachable;
-    for (0..first) |i| {
+    for i in [0..first) {
         bad.items[i] ^= (1 as u8) << ((i % 8) as u3);
         const out = decompress(a, bad.items) catch { bad.items[i] ^= (1 as u8) << ((i % 8) as u3); continue; };
         #expect(out.len == f.len and hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); bad.items[i] ^= (1 as u8) << ((i % 8) as u3); bad.deinit(a);

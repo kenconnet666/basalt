@@ -107,7 +107,7 @@ fn collect_modules(a: mem.Allocator) Error![]Module {
         var n: usize = 0;
         while (n + 1 < path.len and (path[n] != 0 or path[n + 1] != 0)) n += 2;
         const name = mem.alloc(a, u16, n / 2) catch { _ = CloseHandle(snap); return error.out_of_memory; };
-        for (0 .. n / 2) |k| name[k] = (path[2 * k] as u16) | ((path[2 * k + 1] as u16) << 8);
+        for k in [0 .. n / 2) { name[k] = (path[2 * k] as u16) | ((path[2 * k + 1] as u16) << 8); }
         m.name = name;
         image_info(a, &m);
         mods.push(a, m) catch { _ = CloseHandle(snap); return error.out_of_memory; };
@@ -178,7 +178,7 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) Error!Dump {
         fault_ctx = ctx;
         const np = #min(rd32(rec, 24), 15) as usize;
         const params = mem.alloc(a, u64, np) catch return error.out_of_memory;
-        for (0..np) |k| params[k] = rd64(rec, 32 + 8 * k);
+        for k in [0..np) { params[k] = rd64(rec, 32 + 8 * k); }
         d.exception = .{ .thread_id = fault_tid, .code = rd32(rec, 0), .flags = rd32(rec, 4), .record = rd64(rec, 8), .address = rd64(rec, 16), .params, .context = ctx };
     }
     // 线程

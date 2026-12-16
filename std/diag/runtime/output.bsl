@@ -20,7 +20,7 @@ pub const Buffer = struct {
     }
 
     pub fn text(self: *Buffer, s: []const u8) void {
-        for (s) |c| self.byte(c);
+        for c in s { self.byte(c); }
     }
 
     pub fn string(self: *Buffer, s: [*:0]const u8) void {

@@ -108,7 +108,7 @@ fn run() anyerror!void {
         w.writer().write(" ") catch |err| return err;
         json.write(w.writer(), Contents.none) catch |err| return err;
         io.print($"{out.items}\n");
-        for ([_][]const u8{ "\"plain\"", "{\"kind\":\"markdown\",\"value\":\"**x**\"}", "null" }) |text| {
+        for text in ([_][]const u8{ "\"plain\"", "{\"kind\":\"markdown\",\"value\":\"**x**\"}", "null" }) {
             switch (json.parse(Contents, a, text, .{}) catch |err| return err) {
                 .text => |s| io.print($"text {s}\n"),
                 .markup => |m| io.print($"markup {m.kind} {m.value}\n"),

@@ -174,7 +174,7 @@ pub const Server = struct {
         var enc = Encoding.utf16;
         if (p.capabilities.general) |g| {
             if (g.position_encodings) |names| {
-                for (names) |n| {
+                for n in names {
                     if (Encoding.from_name(n)) |e| {
                         if (e == .utf8) enc = .utf8;
                     }
@@ -239,7 +239,7 @@ const Seen = struct {
 fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8)) anyerror!u8 {
     var input: List(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
-    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |err| { input.deinit(a); return err; });
+    for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |err| { input.deinit(a); return err; }); }
     var src = io.BytesReader.init(input.items);
     var ow = io.ListWriter{ .list = out, .a };
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer());
@@ -251,7 +251,7 @@ fn session(a: mem.Allocator, msgs: []const []const u8, h: Handler, out: *List(u8
 
 fn replies(al: mem.Allocator, a: mem.Allocator, out: []const u8) anyerror![8]?Seen {
     var got: [8]?Seen = undefined;
-    for (&got) |*g| g.* = null;
+    for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out);
     var r = framing.Reader{ .r = back.reader() };
     while (r.next(a, .content_length) catch |err| { r.deinit(a); return err; }) |body| {

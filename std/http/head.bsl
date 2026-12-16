@@ -66,7 +66,7 @@ pub const Head = struct {
 
     // 第一个叫 name 的头字段的值（名字不分大小写）
     pub fn get(self: *const Head, name: []const u8) ?[]const u8 {
-        for (self.headers[0..self.nheaders]) |h| {
+        for h in self.headers[0..self.nheaders] {
             if (text.ascii.eql_ignore_case(h.name, name)) return h.value;
         }
         return null;
@@ -95,7 +95,7 @@ fn is_tchar(c: u8) bool {
 
 fn is_token(s: []const u8) bool {
     if (s.len == 0) return false;
-    for (s) |c| {
+    for c in s {
         if (!is_tchar(c)) return false;
     }
     return true;
@@ -121,7 +121,7 @@ fn parse_version(s: []const u8) Error!Version {
 fn method_of(s: []const u8) Method {
     const names = [_][]const u8{ "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH" };
     const methods = [_]Method{ .get, .head, .post, .put, .delete, .connect, .options, .trace, .patch };
-    for (names, 0..) |n, i| {
+    for n, i in names, [0..) {
         if (s == n) return methods[i];
     }
     return .other;
@@ -148,7 +148,7 @@ pub fn parse_request(text_in: []const u8, head: *Head) Error!void {
     head.method_text = line[0..sp1];
     head.target = rest[0..sp2];
     if (!is_token(head.method_text) or head.target.len == 0) return error.bad_request_line;
-    for (head.target) |c| {
+    for c in head.target {
         if (c <= ' ' or c == 0x7f) return error.bad_request_line;
     }
     head.method = method_of(head.method_text);
@@ -164,7 +164,7 @@ pub fn parse_response(text_in: []const u8, head: *Head) Error!void {
     if (line.len < 12 or line[8] != ' ') return error.bad_request_line;
     head.version = parse_version(line[0..8]) catch |err| return err;
     var status: u16 = 0;
-    for (line[9..12]) |c| {
+    for c in line[9..12] {
         if (c < '0' or c > '9') return error.bad_request_line;
         status = status * 10 + (c - '0');
     }
@@ -186,7 +186,7 @@ fn parse_fields(s: []const u8, pos: *usize, head: *Head, is_request: bool) Error
         const name = line[0..colon];
         if (!is_token(name)) return error.bad_header; // 名字后面不能有空白
         const value = line[colon + 1 ..].trim_chars(" \t");
-        for (value) |c| {
+        for c in value {
             if (c == '\r' or c == 0 or c == '\n') return error.bad_header;
         }
         if (head.nheaders == max_headers) return error.too_many_headers;
@@ -249,7 +249,7 @@ fn last_comma(s: []const u8) ?usize {
 fn parse_length(s: []const u8) ?u64 {
     if (s.len == 0 or s.len > 19) return null;
     var n: u64 = 0;
-    for (s) |c| {
+    for c in s {
         if (c < '0' or c > '9') return null;
         n = n * 10 + (c - '0');
     }
@@ -279,7 +279,7 @@ pub fn status_has_body(status: u16) bool {
 // 头字段写出去之前查一下：名字是 token、值里没有 CR / LF / NUL（不然对面会当成另一个头，是注入）
 pub fn check_header(h: Header) Error!void {
     if (!is_token(h.name)) return error.bad_header;
-    for (h.value) |c| {
+    for c in h.value {
         if (c == '\r' or c == '\n' or c == 0) return error.bad_header;
     }
 }
@@ -331,7 +331,7 @@ fn two(dst: []u8, v: u64) void {
 // 写一个请求头（headers 里写了 Host 就不再补）
 pub fn write_request_head(w: io.Writer, method: []const u8, target: []const u8, headers: []const Header) io.Error!void {
     w.print($"{method} {target} HTTP/1.1\r\n") catch |err| return err;
-    for (headers) |h| (w.print($"{h.name}: {h.value}\r\n") catch |err| return err);
+    for h in headers { (w.print($"{h.name}: {h.value}\r\n") catch |err| return err); }
     w.write("\r\n") catch |err| return err;
 }
 

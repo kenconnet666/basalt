@@ -47,7 +47,7 @@ extern fn SetConsoleOutputCP(codepage: u32) i32;
 // UCRT 文本模式会把输入中的 Ctrl-Z 当 EOF、折叠 CRLF，也会在输出的 LF 前插入 CR。
 // 没有控制台或只重定向部分标准流时，_fileno 可能返回负值。
 fn prepare_stdio() void {
-    for (0..3) |index| {
+    for index in [0..3) {
         const fd = _fileno(__acrt_iob_func(index as u32));
         if (fd >= 0) _ = _setmode(fd, 0x8000); // _O_BINARY
     }

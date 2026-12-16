@@ -5,7 +5,7 @@
     // 用完后调用 dev.deinit()，提前返回也要释放。
     var src = try dev.buffer(f32, n);
     // 用完后调用 src.deinit()，提前返回也要释放。
-    for (src.items, 0..) |*x, i| x.* = i as f32;
+    for *x, i in src.items, [0..) { x.* = i as f32; }
     var out = try dev.buffer(f32, n);
     // 用完后调用 out.deinit()，提前返回也要释放。
     var k = try dev.kernel(#gpu_module("kernels.bsl"), "reverse_scale");
@@ -90,11 +90,11 @@ pub const Device = struct {
         var devices: [16]vk.Handle = undefined;
         const r = self.f.enumerate_physical_devices(self.instance, &n, &devices);
         if (r != vk.success and r != vk.incomplete) return error.vulkan; // incomplete：多于 16 个，看前 16 个
-        for (devices[0..n]) |pd| {
+        for pd in devices[0..n] {
             var qn: u32 = 32;
             var families: [32]vk.QueueFamilyProperties = undefined;
             self.f.get_physical_device_queue_family_properties(pd, &qn, &families);
-            for (families[0..qn], 0..) |q, i| {
+            for q, i in families[0..qn], [0..) {
                 if (q.queue_flags & vk.queue_compute != 0) {
                     self.physical = pd;
                     self.family = i as u32;
@@ -142,7 +142,7 @@ pub const Device = struct {
     }
 
     fn memory_type(self: *const Device, allowed: u32, want: u32) ?u32 {
-        for (0..self.memory.memory_type_count) |i| {
+        for i in [0..self.memory.memory_type_count) {
             if (allowed & ((1 as u32) << (i as u5)) != 0 and self.memory.memory_types[i].property_flags & want == want) return i as u32;
         }
         return null;
@@ -215,7 +215,7 @@ pub const Kernel = struct {
         const f = &self.dev.f;
         const d = self.dev.device;
         var bindings: [max_bindings]vk.DescriptorSetLayoutBinding = undefined;
-        for (0..n) |i| bindings[i] = .{ .binding = i as u32 };
+        for i in [0..n) { bindings[i] = .{ .binding = i as u32 }; }
         check(f.create_descriptor_set_layout(d, &.{ .binding_count = n, .bindings = &bindings }, null, &self.set_layout)) catch |err| return err;
         const push = vk.PushConstantRange{ .stage_flags = vk.stage_compute, .offset = 0, .size = max_push };
         const layout_info = vk.PipelineLayoutCreateInfo{
@@ -242,7 +242,7 @@ pub const Kernel = struct {
         var words: [max_push / 8]u64 = undefined; // 按 8 字节对齐的一块
         const push = (&words) as [*]u8;
         var used: usize = 0;
-        for (#fields(A)) |fd| {
+        for fd in #fields(A) {
             if (comptime is_buffer(fd.type)) {
                 handles[n] = #field(args, fd.name).handle;
                 n += 1;
@@ -268,7 +268,7 @@ pub const Kernel = struct {
         check(f.allocate_descriptor_sets(d, &.{ .descriptor_pool = dev.descriptors, .set_layouts = (&self.set_layout) as [*]const u64 }, &set)) catch |err| return err;
         var infos: [max_bindings]vk.DescriptorBufferInfo = undefined;
         var writes: [max_bindings]vk.WriteDescriptorSet = undefined;
-        for (buffers, 0..) |b, i| {
+        for b, i in buffers, [0..) {
             infos[i] = .{ .buffer = b };
             writes[i] = .{ .dst_set = set, .dst_binding = i as u32, .buffer_info = &infos[i] };
         }
@@ -301,7 +301,7 @@ fn check_number(T: type) void {
 // 元组里有几个缓冲
 fn buffer_count(A: type) usize {
     var n: usize = 0;
-    for (#fields(A)) |fd| {
+    for fd in #fields(A) {
         if (is_buffer(fd.type)) n += 1;
     }
     return n;
@@ -310,7 +310,7 @@ fn buffer_count(A: type) usize {
 // 元组里的数排进 push constant 一共几个字节（各按自己的大小对齐）
 fn push_bytes(A: type) usize {
     var used: usize = 0;
-    for (#fields(A)) |fd| {
+    for fd in #fields(A) {
         if (!is_buffer(fd.type)) used = used.next_multiple_of(#size_of(fd.type)) + #size_of(fd.type);
     }
     return used;

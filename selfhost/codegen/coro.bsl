@@ -147,7 +147,7 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     e.fast = f.fast_math orelse false;
     // 参数：栈槽（拆完在帧里），入口往那里写；体里和局部变量一样用
     var params: List(?*llvm.Value) = .{};
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         if (e.cat(p.ty) == .none) {
             params.push(e.a, null).!;
             continue;
@@ -175,7 +175,7 @@ pub fn define(e: *Emitter, f: *hir.Function) void {
     api.set_initializer(size, api.const_int(e.usize_t(), frame_size, 0));
     debug.end_function(e);
     var slots: List(?u64) = .{};
-    for (params.items) |s| slots.push(e.a, if (s) |v| offsets.get(v) else null).!;
+    for s in params.items { slots.push(e.a, if (s) |v| offsets.get(v) else null).!; }
     ramp(e, f, info, rf, pt, frame_size, slots.items);
     e.coro.?.points.deinit(e.a);
     e.coro = null;
@@ -203,7 +203,7 @@ fn ramp(e: *Emitter, f: *hir.Function, info: FnInfo, rf: *llvm.Value, pt: *Type,
     if (f.promise) |t| waiter_off = promise_offset(e, pt) + api.offset_of_element(e.dl, e.struct_type(t), e.field_slot(t, 1));
     _ = api.build_store(e.b, e.i32_const(#trunc(u32, waiter_off)), at(e, frame, waiter_at_at));
     if (f.promise) |t| _ = api.build_store(e.b, e.null_ptr(), api.build_struct_gep2(e.b, e.struct_type(t), at(e, frame, promise_offset(e, pt)), e.field_slot(t, 1), "")); // 还没人等它
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         const off = slots[i] orelse continue;
         const k = info.first[i];
         const v: Val = switch (e.cat(p.ty)) {
@@ -442,7 +442,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
         if (api.get_instruction_opcode(i) == .alloca) allocas.push(e.a, i).!;
     }
     var cross = Crossing.init(e, rf, c.points.items);
-    for (allocas.items) |slot| {
+    for slot in allocas.items {
         if (!params.contains(slot) and !cross.needs_frame(e, slot)) continue;
         const ty = api.get_allocated_type(slot);
         const al = #min(#max(api.get_alignment(slot), api.abi_alignment_of_type(e.dl, ty)), frame_align) as u64;
@@ -455,7 +455,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
         offsets.put(e.a, slot, off).!;
     }
     // 占位的 switch：记过状态号了，返回（对称转移的先 musttail 调下一个的恢复函数；蹦床的目标上把它返回给 #coro_resume 的循环）
-    for (c.points.items) |p| {
+    for p in c.points.items {
         api.position_builder_before(e.b, p.term);
         if (p.next) |n| {
             if (trampoline(e)) {
@@ -483,7 +483,7 @@ fn split(e: *Emitter, rf: *llvm.Value, pt: *Type, offsets: *HashMap(*llvm.Value,
     const sw = api.build_switch(e.b, idx, bad, (2 + 2 * c.points.items.len) as u32);
     api.add_case(sw, e.i32_const(0), c.start);
     api.add_case(sw, e.i32_const(1), c.cleanup);
-    for (c.points.items, 0..) |p, i| {
+    for p, i in c.points.items, [0..) {
         const k = (i + 1) as u32;
         if (p.resume_bb) |r| api.add_case(sw, e.i32_const(2 * k), r);
         api.add_case(sw, e.i32_const(2 * k + 1), p.destroy_bb);
@@ -522,19 +522,19 @@ const Crossing = struct {
         const n = blocks.items.len;
         const succ = mem.alloc(al, List(u32), n).!;
         const pred = mem.alloc(al, List(u32), n).!;
-        for (0..n) |i| {
+        for i in [0..n) {
             succ[i] = .{};
             pred[i] = .{};
         }
-        for (blocks.items, 0..) |b, i| {
+        for b, i in blocks.items, [0..) {
             const t = api.get_basic_block_terminator(b) orelse continue;
-            for (0 .. api.get_num_successors(t) as usize) |k| {
+            for k in [0 .. api.get_num_successors(t) as usize) {
                 const j = x.index.get(api.get_successor(t, k as u32)).?;
                 succ[i].push(al, j).!;
                 pred[j].push(al, i as u32).!;
             }
         }
-        for (points) |p| {
+        for p in points {
             const s = x.index.get(api.get_instruction_parent(p.term).?).?;
             x.pre.push(al, closure(al, pred, &.{s})).!;
             const d = x.index.get(p.destroy_bb).?;
@@ -553,11 +553,11 @@ const Crossing = struct {
     fn needs_frame(self: *Crossing, e: *Emitter, slot: *llvm.Value) bool {
         var used: List(u32) = .{};
         if (!self.accesses(e, slot, &used)) { used.deinit(self.arena.allocator()); return true; }; // 地址逃出去了
-        for (self.pre.items, 0..) |pre, k| {
+        for pre, k in self.pre.items, [0..) {
             const post = self.post.items[k];
             var before = false;
             var after = false;
-            for (used.items) |u| {
+            for u in used.items {
                 before = before or pre[u];
                 after = after or post[u];
             }
@@ -595,15 +595,15 @@ const Crossing = struct {
 // from 这几个块顺着 adj 走得到的块（含它们自己）
 fn closure(al: mem.Allocator, adj: []List(u32), from: []const u32) []bool {
     const seen = mem.alloc(al, bool, adj.len).!;
-    for (seen) |*s| s.* = false;
+    for *s in seen { s.* = false; }
     var work: List(u32) = .{};
-    for (from) |f| {
+    for f in from {
         if (seen[f]) continue;
         seen[f] = true;
         work.push(al, f).!;
     }
     while (work.pop()) |i| {
-        for (adj[i].items) |j| {
+        for j in adj[i].items {
             if (seen[j]) continue;
             seen[j] = true;
             work.push(al, j).!;
@@ -625,10 +625,10 @@ fn demote_phis(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
             if (api.get_instruction_opcode(i) == .phi) phis.push(e.a, i).!;
         }
     }
-    for (phis.items) |p| {
+    for p in phis.items {
         const ty = api.type_of(p);
         const slot = entry_slot(e, entry, ty);
-        for (0 .. api.count_incoming(p) as usize) |k| {
+        for k in [0 .. api.count_incoming(p) as usize) {
             api.position_builder_before(e.b, api.get_basic_block_terminator(api.get_incoming_block(p, k as u32)).?);
             _ = api.build_store(e.b, api.get_incoming_value(p, k as u32), slot);
         }
@@ -657,7 +657,7 @@ fn demote_values(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
         }
     }
     var users: List(*llvm.Value) = .{};
-    for (vals.items) |v| {
+    for v in vals.items {
         const home = api.get_instruction_parent(v).?;
         const ty = api.type_of(v);
         users.clear();
@@ -669,10 +669,10 @@ fn demote_values(e: *Emitter, rf: *llvm.Value, entry: *llvm.BasicBlock) void {
         const slot = entry_slot(e, entry, ty);
         api.position_builder_before(e.b, api.get_next_instruction(v).?);
         _ = api.build_store(e.b, v, slot);
-        for (users.items) |user| {
+        for user in users.items {
             api.position_builder_before(e.b, user);
             const l = api.build_load2(e.b, ty, slot, "");
-            for (0 .. api.get_num_operands(user) as usize) |k| {
+            for k in [0 .. api.get_num_operands(user) as usize) {
                 if (api.get_operand(user, k as u32) == v) api.set_operand(user, k as u32, l);
             }
         }

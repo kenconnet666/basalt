@@ -27,7 +27,7 @@ pub const RootStore = struct {
     }
 
     pub fn deinit(self: *RootStore) void {
-        for (self.blobs.items) |b| mem.free(self.a, b);
+        for b in self.blobs.items { mem.free(self.a, b); }
         self.blobs.deinit(self.a);
         self.certs.deinit(self.a);
     }

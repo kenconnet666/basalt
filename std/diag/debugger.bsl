@@ -56,7 +56,7 @@ const Expression = struct {
         if (self.take("-")) return #checked_sub(0 as i64, self.atom(depth + 1) catch |err| return err) orelse return error.bad_state;
         if (self.take("+")) return self.atom(depth + 1);
         var i: usize = 0;
-        for (self.rest) |ch| {
+        for ch in self.rest {
             if (!(ch >= '0' and ch <= '9' or ch >= 'a' and ch <= 'z' or ch >= 'A' and ch <= 'Z' or ch == '_' or ch == '.' or ch == '[' or ch == ']' or ch >= 128)) break;
             i += 1;
         }
@@ -184,7 +184,7 @@ pub const Symbols = struct {
         if (self.pdb) |*p| p.deinit();
         if (self.dwarf) |*w| w.deinit();
         if (self.image) |*i| i.deinit(self.a);
-        for (self.files.items) |f| mem.free(self.a, f);
+        for f in self.files.items { mem.free(self.a, f); }
         self.files.deinit(self.a);
     }
 };
@@ -230,12 +230,12 @@ pub const Debugger = struct {
         os_close(self);
         if (self.output) |f| f.close(io.blocking());
         self.primary.deinit();
-        for (self.libraries.items) |lib| {
+        for lib in self.libraries.items {
             lib.deinit();
             mem.destroy(lib.a, lib);
         }
         self.libraries.deinit(self.a);
-        for (self.bps.items) |b| {
+        for b in self.bps.items {
             if (b.condition.len != 0) mem.free(self.a, b.condition);
         }
         self.bps.deinit(self.a);
@@ -246,19 +246,19 @@ pub const Debugger = struct {
         self.parked.deinit(self.a);
         self.delayed.deinit(self.a);
         self.stop_sent.deinit(self.a);
-        for (self.eh_mods.items) |mod| {
+        for mod in self.eh_mods.items {
             mem.free(mem.c_allocator(), mod.bytes);
             mem.free(mem.c_allocator(), mod.path);
         }
         self.eh_mods.deinit(self.a);
-        for (self.mods.items) |*m| m.deinit(self.a);
+        for *m in self.mods.items { m.deinit(self.a); }
         self.mods.deinit(self.a);
         self.module_bases.deinit(self.a);
     }
 
     fn symbols(self: *Debugger, pc_now: u64) *Symbols {
         if (builtin.os == .macos and !self.eh_loaded and (pc_now < self.primary.lo or pc_now >= self.primary.hi)) os_refresh(self);
-        for (self.libraries.items) |lib| {
+        for lib in self.libraries.items {
             if (lib.lo <= pc_now and pc_now < lib.hi) return lib;
         }
         return &self.primary;
@@ -267,7 +267,7 @@ pub const Debugger = struct {
     fn find_function(self: *Debugger, name: []const u8) DebugError!u64 {
         if (os_find_function(&self.primary, name) catch |err| return err) |addr| return addr;
         os_refresh(self);
-        for (self.libraries.items) |lib| {
+        for lib in self.libraries.items {
             if (os_find_function(lib, name) catch null) |addr| return addr;
         }
         return error.not_found;
@@ -276,7 +276,7 @@ pub const Debugger = struct {
     fn find_line(self: *Debugger, a: mem.Allocator, file: []const u8, line: u32, all: *List(u64)) DebugError!u64 {
         if (os_find_line(&self.primary, file, line, a, all) catch |err| return err) |addr| return addr;
         os_refresh(self);
-        for (self.libraries.items) |lib| {
+        for lib in self.libraries.items {
             all.clear();
             if (os_find_line(lib, file, line, a, all) catch null) |addr| return addr;
         }
@@ -309,10 +309,10 @@ pub const Debugger = struct {
         var chain: List(Frame) = .{};
         var result: List(SourceFrame) = .{};
         const run_source_stack: Fn() DebugError![]SourceFrame = || => {
-            for (physical, 0..) |state, i| {
+            for state, i in physical, [0..) {
                 self.locations(out, state.source_pc(i), &chain);
                 if (chain.items.len == 0) result.push(out, .{ .state, .physical = i }) catch return error.out_of_memory;
-                for (chain.items) |loc| {
+                for loc in chain.items {
                     result.push(out, .{ .state, .physical = i, .loc }) catch return error.out_of_memory;
                     if (result.items.len == max) break;
                 }
@@ -343,7 +343,7 @@ pub const Debugger = struct {
         var expr = Expression{ .d = self, .a = self.a, .vars = null, .rest = text };
         const left = expr.sum(0) catch |err| return err;
         if ((expr.comparison(left) catch |err| return err) == null) return error.bad_state;
-        for (self.bps.items) |*b| {
+        for *b in self.bps.items {
             if (b.id != id or b.secondary) continue;
             const copy = mem.dupe(self.a, u8, text) catch return error.out_of_memory;
             if (b.condition.len != 0) mem.free(self.a, b.condition);
@@ -360,7 +360,7 @@ pub const Debugger = struct {
         var slot: u8 = 0;
         while (slot < 4) : (slot += 1) {
             var used = false;
-            for (self.watches.items) |w| used = used or w.slot == slot;
+            for w in self.watches.items { used = used or w.slot == slot; }
             if (!used) break;
         }
         if (slot == 4) return error.bad_state;
@@ -373,7 +373,7 @@ pub const Debugger = struct {
     }
 
     pub fn clear_watch(self: *Debugger, id: u32) void {
-        for (self.watches.items, 0..) |w, i| {
+        for w, i in self.watches.items, [0..) {
             if (w.id != id) continue;
             os_set_watch(self, w, false) catch {};
             _ = self.watches.swap_remove(i);
@@ -392,7 +392,7 @@ pub const Debugger = struct {
 
     // 切换查看的线程；继续和单步仍须应答原来的事件
     pub fn select_thread(self: *Debugger, tid: u32) DebugError!void {
-        for (self.tids.items) |t| {
+        for t in self.tids.items {
             if (t == tid) {
                 self.tid = tid;
                 return;
@@ -403,7 +403,7 @@ pub const Debugger = struct {
 
     // 前 n 次命中不停
     pub fn set_ignore(self: *Debugger, id: u32, n: u32) void {
-        for (self.bps.items) |*b| {
+        for *b in self.bps.items {
             if (b.id == id and !b.secondary) b.ignore = n;
         }
     }
@@ -415,7 +415,7 @@ pub const Debugger = struct {
         const addr = self.find_line(arena.allocator(), file, line, &all) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
         if (self.break_at(addr)) |id| { const exit_value = id; all.deinit(arena.allocator()); arena.deinit(); return exit_value; };
         const id = self.add_break(addr) catch |err| { all.deinit(arena.allocator()); arena.deinit(); return err; };
-        for (all.items) |other| {
+        for other in all.items {
             if (other == addr or self.break_at(other) != null) continue;
             self.insert_break(other, id, true) catch |err| { self.clear_break(id); all.deinit(arena.allocator()); arena.deinit(); return err; };
         }
@@ -427,7 +427,7 @@ pub const Debugger = struct {
     }
 
     pub fn break_at(self: *const Debugger, addr: u64) ?u32 {
-        for (self.bps.items) |b| if (b.addr == addr) return b.id;
+        for b in self.bps.items { if (b.addr == addr) return b.id; }
         return null;
     }
 
@@ -451,7 +451,7 @@ pub const Debugger = struct {
     // 映像已被卸载，原地址可能重用；丢掉断点时不能再向原地址写保存的指令。
     pub fn forget_range(self: *Debugger, lo: u64, hi: u64) void {
         // 同一映像内的多个落点可能一起失效，先把它们全部标为已卸载。
-        for (self.bps.items) |*b| if (b.addr >= lo and b.addr < hi) b.inserted = false;
+        for *b in self.bps.items { if (b.addr >= lo and b.addr < hi) b.inserted = false; }
         var i: usize = 0;
         while (i < self.bps.items.len) {
             const b = self.bps.items[i];
@@ -477,7 +477,7 @@ pub const Debugger = struct {
     }
 
     pub fn break_addr(self: *const Debugger, id: u32) ?u64 {
-        for (self.bps.items) |b| if (b.id == id and !b.secondary) return b.addr;
+        for b in self.bps.items { if (b.id == id and !b.secondary) return b.addr; }
         return null;
     }
 
@@ -505,7 +505,7 @@ pub const Debugger = struct {
 
     fn should_stop(self: *Debugger, id: u32) DebugError!bool {
         var idx: ?usize = null;
-        for (self.bps.items, 0..) |b, i| {
+        for b, i in self.bps.items, [0..) {
             if (b.id == id and !b.secondary) idx = i;
         }
         const bp = &self.bps.items[idx orelse return true];
@@ -599,7 +599,7 @@ pub const Debugger = struct {
         var scratch = mem.Arena.init(mem.c_allocator());
         const run_source_step: Fn() DebugError!Event = || => {
             const t = scratch.allocator();
-            for (0..1000000) |_| {
+            for _ in [0..1000000) {
                 scratch.reset();
                 const before = self.pc() catch |err| return err;
                 const sp = self.reg(.rsp) catch |err| return err;
@@ -648,7 +648,7 @@ pub const Debugger = struct {
     pub fn backtrace(self: *Debugger, a: mem.Allocator, max: usize) DebugError![]u64 {
         const frames = self.stack(a, max) catch |err| return err;
         const pcs = mem.alloc(a, u64, frames.len) catch { mem.free(a, frames); return error.out_of_memory; };
-        for (frames, 0..) |f, i| pcs[i] = f.pc;
+        for f, i in frames, [0..) { pcs[i] = f.pc; }
         const outcome: DebugError![]u64 = pcs;
         mem.free(a, frames);
         return outcome;
@@ -698,7 +698,7 @@ pub const Debugger = struct {
         if (n > 4096) return error.bad_state;
         const view = self.indexed(out, parent) catch |err| return err;
         const values = mem.alloc(out, LocalValue, n) catch return error.out_of_memory;
-        for (values, 0..) |*v, i| v.* = view.read(self, out, parent.symbols, start + i) catch |err| { mem.free(out, values); return err; };
+        for *v, i in values, [0..) { v.* = view.read(self, out, parent.symbols, start + i) catch |err| { mem.free(out, values); return err; }; }
         const outcome: DebugError![]LocalValue = values;
         if (outcome) |_| {} else |_| { mem.free(out, values); }
         return outcome;
@@ -712,7 +712,7 @@ pub const Debugger = struct {
         var values: List(LocalValue) = .{};
         var has_frame = false;
         var has_handle = false;
-        for (fields, 0..) |field, i| {
+        for field, i in fields, [0..) {
             if (field.name == "frame") has_frame = true;
             const ti = os_type_info(parent.symbols, out, field.type_index) catch continue;
             if (field.offset > parent.size or ti.size > parent.size - field.offset) continue;
@@ -752,7 +752,7 @@ pub const Debugger = struct {
                         scope = self.children(out, parent.ref) catch |err| return err;
                     }
                     current = null;
-                    for (scope) |v| {
+                    for v in scope {
                         if (v.name == name) {
                             current = v;
                             break;
@@ -789,7 +789,7 @@ const ValuePath = struct {
                 const close = self.rest.index_of_byte(']') orelse return error.bad_state;
                 const digits = self.rest[1..close];
                 if (digits.len == 0) return error.bad_state;
-                for (digits) |c| if (c < '0' or c > '9') return error.bad_state;
+                for c in digits { if (c < '0' or c > '9') return error.bad_state; }
                 const index = fmt.parse_int(usize, digits, 10) catch return error.bad_state;
                 self.rest = std_trim(self.rest[close + 1 ..]);
                 return .{ .index = index };
@@ -798,7 +798,7 @@ const ValuePath = struct {
             self.rest = std_trim(self.rest[1..]);
         }
         var end: usize = 0;
-        for (self.rest) |ch| {
+        for ch in self.rest {
             if (ch == '.' or ch == '[') break;
             if (ch == ']') return error.bad_state;
             end += 1;
@@ -900,7 +900,7 @@ pub fn read_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, name: []c
 
 fn le_u64(b: []const u8) u64 {
     var v: u64 = 0;
-    for (b, 0..) |x, i| {
+    for x, i in b, [0..) {
         if (i >= 8) break;
         v |= (x as u64) << #trunc(u6, i * 8);
     }
@@ -933,7 +933,7 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                     const count = #min(#min(array.count as usize, 8), b.len / width);
                     var text: List(u8) = .{};
                     text.push(out, '[') catch { const exit_value = empty; text.deinit(out); return exit_value; };
-                    for (0..count) |i| {
+                    for i in [0..count) {
                         if (i != 0) text.append_slice(out, ", ") catch { const exit_value = empty; text.deinit(out); return exit_value; };
                         const item = format_value(d, symbols, out, array.element, ti.target, b[i * width .. (i + 1) * width], depth + 1);
                         text.append_slice(out, item) catch { const exit_value = empty; text.deinit(out); return exit_value; };
@@ -962,7 +962,7 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
                 if (fs.len != 0) {
                     var txt: List(u8) = .{};
                     txt.append_slice(out, "{ ") catch { const exit_value = empty; txt.deinit(out); return exit_value; };
-                    for (fs, 0..) |f, i| {
+                    for f, i in fs, [0..) {
                         const fti = os_type_info(symbols, out, f.type_index) catch continue;
                         const lo = f.offset as usize;
                         const hi = #min(lo + fti.size as usize, b.len);
@@ -980,7 +980,7 @@ fn format_value(d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInf
             }
             var hex: List(u8) = .{};
             const shown = #min(b.len, 16);
-            for (b[0..shown]) |x| {
+            for x in b[0..shown] {
                 const digits = "0123456789abcdef";
                 hex.push(out, digits[x >> 4]) catch { const exit_value = empty; hex.deinit(out); return exit_value; };
                 hex.push(out, digits[x & 15]) catch { const exit_value = empty; hex.deinit(out); return exit_value; };
@@ -1043,7 +1043,7 @@ test "调试器：字段和定长数组下标只接受非负十进制整数" {
     #expect((path.next() catch |err| return err).?.index == 0) catch |err| return err;
     #expect((path.next() catch |err| return err).?.name == "id") catch |err| return err;
     #expect((path.next() catch |err| return err) == null) catch |err| return err;
-    for ([_][]const u8{ "x[-1]", "x[]", "x[3", "x.[1]", "x..y", "x[18446744073709551616]" }) |text| {
+    for text in ([_][]const u8{ "x[-1]", "x[]", "x[3", "x.[1]", "x..y", "x[18446744073709551616]" }) {
         var invalid = ValuePath{ .rest = text };
         _ = invalid.next() catch |err| return err;
         #expect_error(error.bad_state, invalid.next()) catch |err| return err;
@@ -1092,7 +1092,7 @@ fn run_in_thread() anyerror!void {
 
 fn repeat_marker(seed: u32) u32 {
     var sum: u32 = 0;
-    for (0..6) |i| sum += debuggee_thread(seed + i as u32);
+    for i in [0..6) { sum += debuggee_thread(seed + i as u32); }
     return sum;
 }
 
@@ -1118,10 +1118,10 @@ test "调试器：两个线程重复经过同一断点不漏报" {
     const run_checks: Fn() anyerror!void = || => {
         const id = d.break_function_body("debuggee_thread") catch |err| return err;
         var seen: u32 = 0;
-        for (0..12) |_| {
+        for _ in [0..12) {
             const ev = d.resume() catch |err| return err;
             #expect(ev == .breakpoint and ev.breakpoint == id) catch |err| return err;
-            for (d.locals(a) catch |err| return err) |v| {
+            for v in (d.locals(a) catch |err| return err) {
                 if (v.name == "x") {
                     const x = fmt.parse_int(u32, v.text, 10) catch return error.invalid_number;
                     #expect(x <= 16) catch |err| return err;
@@ -1185,7 +1185,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
         const vars = d.locals(a) catch |err| return err;
         var found_x = false;
         var found_y = false;
-        for (vars) |v| {
+        for v in vars {
             if (v.name == "x") {
                 found_x = true;
                 #expect(v.is_param) catch |err| return err;
@@ -1198,7 +1198,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
             }
         }
         #expect(found_x and found_y) catch |err| return err;
-        for (vars) |v| {
+        for v in vars {
             if (v.name == "tag") (#expect(v.text.contains("dbg-tag") and v.text.contains("len=7")) catch |err| return err);
             if (v.name == "half") (#expect(v.text == "2.5") catch |err| return err);
             if (v.name == "pair") {
@@ -1260,7 +1260,7 @@ test "调试器：条件断点和忽略次数（Windows、Linux）" {
         #expect(hit_event == .breakpoint) catch |err| { hit.deinit(); return err; };
         const vars = hit.locals(a) catch |err| { hit.deinit(); return err; };
         var got = false;
-        for (vars) |v| {
+        for v in vars {
             if (v.name == "x") {
                 got = true;
                 #expect(v.text == "2") catch |err| { hit.deinit(); return err; };
@@ -1293,13 +1293,13 @@ test "调试器：观察点（Windows、Linux）" {
         #expect(ev == .breakpoint) catch |err| return err;
         // 找局部变量 acc 的地址，盯住它的写
         var addr: u64 = 0;
-        for (d.locals(a) catch |err| return err) |v| {
+        for v in (d.locals(a) catch |err| return err) {
             if (v.name == "acc") addr = v.address;
         }
         #expect(addr != 0) catch |err| return err;
         const wid = d.watch(addr, 4, .write) catch |err| return err;
         // 断点在函数体开头（var acc = 0 之前）：之后 acc 被写三次：0、x + 10（15）、acc + 1（16）
-        for ([_]u8{ 0, 15, 16 }) |want| {
+        for want in ([_]u8{ 0, 15, 16 }) {
             const evw = d.resume() catch |err| return err;
             #expect(evw == .watchpoint) catch |err| return err;
             #expect(evw.watchpoint == wid) catch |err| return err;
@@ -1333,7 +1333,7 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
         const here = d.location(a).?;
         #expect(here.func.contains("debuggee_thread")) catch |err| return err;
         var found = false;
-        for (d.locals(a) catch |err| return err) |v| {
+        for v in (d.locals(a) catch |err| return err) {
             if (v.name == "x") {
                 found = true;
                 #expect(v.text == "4") catch |err| return err;

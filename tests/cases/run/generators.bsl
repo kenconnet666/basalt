@@ -11,7 +11,7 @@ import std.io;
 import std.core.co;
 
 async fn count(n: u32) co.Gen(u32) {
-    for (0..n) |i| yield i as u32;
+    for i in [0..n) { yield i as u32; }
 }
 
 async fn down(from: u32) co.Gen(u32) {
@@ -69,14 +69,14 @@ async fn lazy() co.Gen(u32) {
 
 fn total() u64 {
     var sum: u64 = 0;
-    for (count(10)) |x| sum += x;
+    for x in count(10) { sum += x; }
     return sum;
 }
 
 pub fn main() void {
     var sum: u32 = 0;
     io.print("count");
-    for (count(5)) |x| {
+    for x in count(5) {
         io.print($" {x}");
         sum += x;
     }
@@ -84,14 +84,14 @@ pub fn main() void {
 
     var g = down(3);
     io.print("manual");
-    for (0..5) |_| {
+    for _ in [0..5) {
         if (g.next()) |v| io.print($" {v}") else io.print(" null");
     }
     io.println("");
 
     io.print("fib");
     var n: u32 = 0;
-    for (fib()) |x| {
+    for x in fib() {
         io.print($" {x}");
         n += 1;
         if (n == 10) break;
@@ -99,14 +99,14 @@ pub fn main() void {
     io.println("");
 
     io.print("early");
-    for (guarded()) |x| {
+    for x in guarded() {
         if (x > 2) break;
         io.print($" {x}");
     }
     io.println($" cleanup {cleanups}");
 
     io.print("points");
-    for (line(3)) |p| io.print($" ({p.x},{p.y})");
+    for p in line(3) { io.print($" ({p.x},{p.y})"); }
     var l = lazy();
     io.println($" | lazy {started}");
     l.deinit();

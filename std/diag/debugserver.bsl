@@ -38,7 +38,7 @@ fn byte(hi: u8, lo: u8) ProtocolError!u8 {
 
 pub fn decode(data: []const u8, dst: []u8) ProtocolError!void {
     if (data.len != dst.len * 2) return error.protocol;
-    for (dst, 0..) |*v, i| v.* = byte(data[2 * i], data[2 * i + 1]) catch |err| return err;
+    for *v, i in dst, [0..) { v.* = byte(data[2 * i], data[2 * i + 1]) catch |err| return err; }
 }
 
 // debugserver 的 jGetLoadedDynamicLibrariesInfos。主程序、动态库和 bundle 不依赖返回顺序。
@@ -58,7 +58,7 @@ pub const LoadedImage = struct {
     pub fn matches(self: *const LoadedImage, id: *const [16]u8) bool {
         if (self.uuid.len != 36) return false;
         var at: usize = 0;
-        for (0..16) |i| {
+        for i in [0..16) {
             if (i == 4 or i == 6 or i == 8 or i == 10) {
                 if (self.uuid[at] != '-') return false;
                 at += 1;
@@ -80,7 +80,7 @@ pub fn images(a: mem.Allocator, raw: []const u8) ProtocolError![]const LoadedIma
 }
 
 pub fn executable(loaded: []const LoadedImage) ?*const LoadedImage {
-    for (loaded) |*image| {
+    for *image in loaded {
         if (image.mach_header) |h| {
             if (h.filetype == 2) return image;
         }
@@ -98,7 +98,7 @@ fn encode(a: mem.Allocator, body: []const u8) ProtocolError![]u8 {
     const run_encode: Fn() ProtocolError![]u8 = || => {
         buf.push(a, '$') catch |err| return err;
         var sum: u8 = 0;
-        for (body) |ch| {
+        for ch in body {
             const escape = ch == '$' or ch == '#' or ch == '}' or ch == '*';
             if (escape) {
                 buf.push(a, '}') catch |err| return err;
@@ -199,7 +199,7 @@ pub const Session = struct {
                 sum +%= n;
                 if (n < 32 or n > 126 or buf.items.len == 0) return error.protocol;
                 const last = buf.items[^1];
-                for (0 .. n - 29) |_| (buf.push(a, last) catch |err| return err);
+                for _ in [0 .. n - 29) { (buf.push(a, last) catch |err| return err); }
             } else buf.push(a, ch) catch |err| return err;
         }
         const first = self.get() catch |err| return err;

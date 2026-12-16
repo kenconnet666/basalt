@@ -78,7 +78,7 @@ pub const IntBig = struct {
         var mul: u64 = 1;
         var count: usize = 0;
         var any = false;
-        for (s) |ch| {
+        for ch in s {
             if (ch == '_') continue;
             const d: u64 = if (ch >= '0' and ch <= '9') ch - '0' else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10 else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10 else 99;
             if (d >= base) return null;
@@ -329,7 +329,7 @@ fn trimmed(m: []const u64) []const u64 {
 fn dup(arena: *mem.Arena, m: []const u64) []const u64 {
     if (m.len == 0) return &.{};
     const out = mem.alloc(arena.allocator(), u64, m.len).!;
-    for (m, 0..) |x, i| out[i] = x;
+    for x, i in m, [0..) { out[i] = x; }
     return out;
 }
 
@@ -339,7 +339,7 @@ fn nat_bits(m: []const u64) u64 {
 }
 
 fn nat_is_pow2(m: []const u64) bool {
-    for (m[0..^1]) |x| {
+    for x in m[0..^1] {
         if (x != 0) return false;
     }
     return #pop_count(m[^1]) == 1;
@@ -357,7 +357,7 @@ fn nat_bits_at(m: []const u64, at: u64) u64 {
 // 第 at 位以下（不含）有没有 1
 fn nat_any_below(m: []const u64, at: u64) bool {
     const w = (at / 64) as usize; // 位位置是 u64，字的下标是 usize
-    for (0..#min(w, m.len)) |i| {
+    for i in [0..#min(w, m.len)) {
         if (m[i] != 0) return true;
     }
     const s = at % 64;
@@ -379,7 +379,7 @@ fn nat_add(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
     const short = if (a.len >= b.len) b else a;
     const out = mem.alloc(arena.allocator(), u64, long.len + 1).!;
     var carry: u64 = 0;
-    for (long, 0..) |x, i| {
+    for x, i in long, [0..) {
         const s = (x as u128) + (if (i < short.len) short[i] else 0) + carry;
         out[i] = #trunc(u64, s);
         carry = #trunc(u64, s >> 64);
@@ -392,7 +392,7 @@ fn nat_add(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
 fn nat_sub(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
     const out = mem.alloc(arena.allocator(), u64, a.len).!;
     var borrow: u64 = 0;
-    for (a, 0..) |x, i| {
+    for x, i in a, [0..) {
         const y = if (i < b.len) b[i] else 0;
         const d = x -% y -% borrow;
         borrow = if (x < y or (x == y and borrow == 1)) 1 else 0;
@@ -404,11 +404,11 @@ fn nat_sub(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
 fn nat_mul(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
     if (a.len == 0 or b.len == 0) return &.{};
     const out = mem.alloc(arena.allocator(), u64, a.len + b.len).!;
-    for (out) |*x| x.* = 0;
-    for (a, 0..) |x, i| {
+    for *x in out { x.* = 0; }
+    for x, i in a, [0..) {
         if (x == 0) continue;
         var carry: u64 = 0;
-        for (b, 0..) |y, j| {
+        for y, j in b, [0..) {
             const p = (x as u128) * y + out[i + j] + carry;
             out[i + j] = #trunc(u64, p);
             carry = #trunc(u64, p >> 64);
@@ -423,8 +423,8 @@ fn nat_shl(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
     const words = (s / 64) as usize;
     const bits: u6 = #trunc(u6, s % 64);
     const out = mem.alloc(arena.allocator(), u64, a.len + words + 1).!;
-    for (out) |*x| x.* = 0;
-    for (a, 0..) |x, i| {
+    for *x in out { x.* = 0; }
+    for x, i in a, [0..) {
         out[i + words] |= x << bits;
         if (bits != 0) out[i + words + 1] = x >> ((64 - (bits as u32)) as u6);
     }
@@ -436,7 +436,7 @@ fn nat_shr(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
     if (words >= a.len) return &.{};
     const bits: u6 = #trunc(u6, s % 64);
     const out = mem.alloc(arena.allocator(), u64, a.len - words).!;
-    for (out, 0..) |*x, i| {
+    for *x, i in out, [0..) {
         var v = a[i + words] >> bits;
         if (bits != 0 and i + words + 1 < a.len) v |= a[i + words + 1] << ((64 - (bits as u32)) as u6);
         x.* = v;
@@ -486,7 +486,7 @@ fn nat_divmod(arena: *mem.Arena, u: []const u64, v: []const u64) QuotRem {
         // un[j .. j+n+1] -= qhat × vn；借位了说明大了 1，加回去
         var borrow: u64 = 0;
         var carry: u64 = 0;
-        for (0..n) |i| {
+        for i in [0..n) {
             const p = (qhat as u128) * vn[i] + carry;
             carry = #trunc(u64, p >> 64);
             const lo = #trunc(u64, p);
@@ -500,7 +500,7 @@ fn nat_divmod(arena: *mem.Arena, u: []const u64, v: []const u64) QuotRem {
         if (top < carry or (top == carry and borrow == 1)) {
             qhat -= 1;
             var c: u64 = 0;
-            for (0..n) |i| {
+            for i in [0..n) {
                 const sum = (un[i + j] as u128) + vn[i] + c;
                 un[i + j] = #trunc(u64, sum);
                 c = #trunc(u64, sum >> 64);
@@ -511,7 +511,7 @@ fn nat_divmod(arena: *mem.Arena, u: []const u64, v: []const u64) QuotRem {
     }
     // 余数：un 的低 n 段右移回去
     const r = mem.alloc(al, u64, n).!;
-    for (0..n) |i| {
+    for i in [0..n) {
         var x = un[i] >> s;
         if (s != 0) x |= un[i + 1] << ((64 - (s as u32)) as u6);
         r[i] = x;
@@ -558,7 +558,7 @@ const Nat = struct {
     fn copy(arena: *mem.Arena, m: []const u64) Nat {
         var n = Nat{ .arena };
         n.reserve(m.len);
-        for (m, 0..) |x, i| n.buf[i] = x;
+        for x, i in m, [0..) { n.buf[i] = x; }
         n.len = m.len;
         return n;
     }
@@ -566,14 +566,14 @@ const Nat = struct {
     fn reserve(self: *Nat, want: usize) void {
         if (want <= self.buf.len) return;
         const nb = mem.alloc(self.arena.allocator(), u64, #max(want, self.buf.len * 2)).!;
-        for (0..self.len) |i| nb[i] = self.buf[i];
+        for i in [0..self.len) { nb[i] = self.buf[i]; }
         self.buf = nb;
     }
 
     // self = self × k + add
     fn mul_add(self: *Nat, k: u64, add: u64) void {
         var carry: u64 = add;
-        for (0..self.len) |i| {
+        for i in [0..self.len) {
             const p = (self.buf[i] as u128) * k + carry;
             self.buf[i] = #trunc(u64, p);
             carry = #trunc(u64, p >> 64);

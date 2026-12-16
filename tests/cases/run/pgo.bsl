@@ -12,7 +12,7 @@ fn step(x: u64) u64 {
 pub fn main() void {
     var s: u64 = 0;
     var x: u64 = 1;
-    for (0..1000000) |_| {
+    for _ in [0..1000000) {
         x = step(x) % 1000003;
         s +%= x;
     }

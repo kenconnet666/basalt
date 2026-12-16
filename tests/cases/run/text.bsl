@@ -120,7 +120,7 @@ const Line = struct {
             self.buf[self.len] = '|';
             self.len += 1;
         }
-        for (s) |c| {
+        for c in s {
             self.buf[self.len] = c;
             self.len += 1;
         }

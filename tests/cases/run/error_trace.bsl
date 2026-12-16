@@ -59,7 +59,7 @@ pub fn main() anyerror!void {
 
     used = 0;
     io.redirect_output(sink, null);
-    for (0..37) |i| bs_err_trace(i == 0, "x", i as i32, "f");
+    for i in [0..37) { bs_err_trace(i == 0, "x", i as i32, "f"); }
     _ = bs_report_error(65535, null);
     io.redirect_output(null, null);
     if (!buf[0..used].starts_with("error #65535\n  … (5 earlier)\n  x:5  f\n  x:6  f\n") or !buf[0..used].ends_with("  x:36  f\n")) #panic("trace ring");

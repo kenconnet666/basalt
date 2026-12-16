@@ -4,7 +4,7 @@
 
     var names = seq.items(users).filter(|u| => u.age >= 18).map(|u| => u.name).collect(a) catch |err| return err;
     names.deinit(a);
-    for (seq.of(m.iter()).take(3)) |e| …
+    for e in seq.of(m.iter()).take(3) { … }
     const n = seq.of(count(100)).filter(|x| => x % 3 == 0).count();   // 生成器也行：结束时放掉它的帧
 
 每一节都是带 next() 的结构体，lambda 是存在里面的 Fn 值：release 档内联以后就是一个循环（没有间接调用、没有分配）。
@@ -14,7 +14,7 @@ filter 这样的不再是循环套循环，能向量化（Rust 的 try_fold 一�
 边界：
 - Seq 拿走它包的迭代器（生成器归它管），每个适配器拿走前面那一截；跑完（collect / count ……）、for 结束或提前 break、deinit 时放掉整条链。
 - 带捕获的 lambda 的上下文在写它的函数的栈上：链要在这个函数里用完，不要把链返回出去、存进活得更久的地方。
-- 迭代器给的是值（切片的元素拷一份）；要改元素用 for (xs) |*x|。
+- 迭代器给的是值（切片的元素拷一份）；要改元素用 for *x in xs。
 *//
 
 import std.core.mem;

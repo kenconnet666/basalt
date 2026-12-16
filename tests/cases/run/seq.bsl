@@ -40,24 +40,24 @@ pub fn main() anyerror!void {
     const min_age: u32 = 18;
     var names = seq.items(users[0..]).filter(|u| => u.age >= min_age).map(|u| => u.name).collect(a) catch |err| return err;
     io.print("adults");
-    for (names.as_slice()) |n| io.print($" {n}");
+    for n in names.as_slice() { io.print($" {n}"); }
     io.print("\n");
 
     // map 推出结果类型；sum / count
     const xs = [_]i64{ 0, 1, 2, 3, 4 };
     io.print("squares");
-    for (seq.items(xs[0..]).map(|x| => x * x)) |y| io.print($" {y}");
+    for y in seq.items(xs[0..]).map(|x| => x * x) { io.print($" {y}"); }
     io.print($" | sum {seq.items(xs[0..]).map(|x| => x * x).take(4).sum()}");
     io.print($" | count {seq.items(xs[0..]).filter(|x| => x % 2 == 0).count()}\n");
 
     // 生成器：无穷的序列 take 几个；跑完放掉帧（关闭回调 跑了）
     io.print("gen");
-    for (seq.of(multiples(3)).skip(1).filter(|x| => x % 2 == 0).take(3)) |x| io.print($" {x}");
+    for x in seq.of(multiples(3)).skip(1).filter(|x| => x % 2 == 0).take(3) { io.print($" {x}"); }
     io.print($" | dropped {dropped}\n");
 
     // 提前 break：链也放掉
     io.print("break");
-    for (seq.of(multiples(1))) |x| {
+    for x in seq.of(multiples(1)) {
         if (x == 3) break;
         io.print($" {x}");
     }
@@ -65,25 +65,25 @@ pub fn main() anyerror!void {
 
     // skip + take、take_while、skip_while
     io.print("window");
-    for (seq.range(0, 10).skip(3).take(3)) |i| io.print($" {i}");
+    for i in seq.range(0, 10).skip(3).take(3) { io.print($" {i}"); }
     const ys = [_]u32{ 1, 2, 3, 4, 5, 1 };
     io.print(" | while");
-    for (seq.items(ys[0..]).take_while(|y| => y < 4)) |y| io.print($" {y}");
+    for y in seq.items(ys[0..]).take_while(|y| => y < 4) { io.print($" {y}"); }
     io.print(" | after");
-    for (seq.items(ys[0..]).skip_while(|y| => y < 4)) |y| io.print($" {y}");
+    for y in seq.items(ys[0..]).skip_while(|y| => y < 4) { io.print($" {y}"); }
     io.print("\n");
 
     // enumerate、zip
     const letters = [_][]const u8{ "a", "b", "c" };
     io.print("enum");
-    for (seq.items(letters[0..]).enumerate()) |e| io.print($" {e.index}:{e.value}");
+    for e in seq.items(letters[0..]).enumerate() { io.print($" {e.index}:{e.value}"); }
     io.print(" | zip");
-    for (seq.range(1, 10).zip(seq.items(letters[0..2]))) |p| io.print($" {p.a}{p.b}");
+    for p in seq.range(1, 10).zip(seq.items(letters[0..2])) { io.print($" {p.a}{p.b}"); }
     io.print("\n");
 
     // chain：两段接起来（另一段可以是别的迭代器）
     io.print("chain");
-    for (seq.range(1, 4).chain(seq.range(10, 12))) |i| io.print($" {i}");
+    for i in seq.range(1, 4).chain(seq.range(10, 12)) { io.print($" {i}"); }
     io.print("\n");
 
     // fold / any / all

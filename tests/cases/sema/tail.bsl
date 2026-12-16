@@ -8,7 +8,7 @@ async fn single() co.Gen(u32) {
 }
 
 fn in_loop(n: u32) u32 {
-    for (single()) |v| {
+    for v in single() {
         if (n >= v) return #tail in_loop(n - v); // #error(S011): can't bypass iterator cleanup
     }
     return n;

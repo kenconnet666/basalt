@@ -64,7 +64,7 @@ pub const Address = struct {
         var part: usize = 0;
         var value: u32 = 0;
         var digits: u32 = 0;
-        for (s[0..colon]) |c| {
+        for c in s[0..colon] {
             if (c == '.') {
                 if (digits == 0 or part >= 3) return null;
                 a.ip[part] = value as u8;
@@ -88,7 +88,7 @@ pub const Address = struct {
 fn parse_port(s: []const u8) ?u16 {
     if (s.len == 0 or s.len > 5) return null;
     var v: u32 = 0;
-    for (s) |c| {
+    for c in s {
         if (c < '0' or c > '9') return null;
         v = v * 10 + (c - '0');
     }
@@ -133,14 +133,14 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
     var full: [8]u16 = #zero([8]u16);
     if (gap) |g| {
         if (n >= 8) return false;
-        for (0..g) |k| full[k] = groups[k];
+        for k in [0..g) { full[k] = groups[k]; }
         const tail = n - g;
-        for (0..tail) |k| full[8 - tail + k] = groups[g + k];
+        for k in [0..tail) { full[8 - tail + k] = groups[g + k]; }
     } else {
         if (n != 8) return false;
         full = groups;
     }
-    for (0..8) |k| {
+    for k in [0..8) {
         out[k * 2] = (full[k] >> 8) as u8;
         out[k * 2 + 1] = (full[k] & 0xFF) as u8;
     }
@@ -160,7 +160,7 @@ pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16) NetError![]
 pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) NetError![]Address {
     if (host.len == 0 or host.len >= 256) return error.address_not_available;
     var name: [256]u8 = undefined;
-    for (host, 0..) |c, i| {
+    for c, i in host, [0..) {
         if (c == 0) return error.address_not_available;
         name[i] = c;
     }
@@ -187,11 +187,11 @@ pub fn sockaddr_address(b: *const [28]u8) ?Address {
     const port = mem.read(u16, b[2..].ptr, .big);
     var ip = #zero([16]u8);
     if (family == 2) {
-        for (0..4) |k| ip[k] = b[4 + k];
+        for k in [0..4) { ip[k] = b[4 + k]; }
         return Address{ .v6 = false, .ip, .port };
     }
     if (family == (ip_family(true) as u16)) {
-        for (0..16) |k| ip[k] = b[8 + k];
+        for k in [0..16) { ip[k] = b[8 + k]; }
         return Address{ .v6 = true, .ip, .port };
     }
     return null;
@@ -240,7 +240,7 @@ pub const LocalListener = struct {
     pub fn listen(io: Io, path: []const u8) NetError!LocalListener {
         var l = LocalListener{ .sock = undefined, .path = #zero([108]u8), .path_len = path.len };
         if (path.len == 0 or path.len >= 108) return error.address_not_available;
-        for (path, 0..) |c, i| l.path[i] = c;
+        for c, i in path, [0..) { l.path[i] = c; }
         l.sock = io.local_listen(path) catch |err| return err;
         return l;
     }
@@ -311,7 +311,7 @@ pub fn unix_sockaddr(path: []const u8) NetError!UnixAddr {
     if (path.len == 0 or path.len >= sun_path_max) return error.address_not_available;
     var u = UnixAddr{ .bytes = #zero([110]u8), .len = (path.len as i32) + 3 };
     sock_set_family(u.bytes[0..], 1, u.len as u8); // AF_UNIX
-    for (path, 0..) |c, i| {
+    for c, i in path, [0..) {
         if (c == 0) return error.address_not_available;
         u.bytes[2 + i] = c;
     }
@@ -489,9 +489,9 @@ pub fn to_sockaddr(a: Address) SockAddr {
     s.bytes[2] = (a.port >> 8) as u8;
     s.bytes[3] = (a.port & 0xFF) as u8;
     if (a.v6) {
-        for (0..16) |k| s.bytes[8 + k] = a.ip[k];
+        for k in [0..16) { s.bytes[8 + k] = a.ip[k]; }
     } else {
-        for (0..4) |k| s.bytes[4 + k] = a.ip[k];
+        for k in [0..4) { s.bytes[4 + k] = a.ip[k]; }
     }
     return s;
 }

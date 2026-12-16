@@ -32,7 +32,7 @@ pub fn main() anyerror!void {
         return error.wrapped_size;
     }
     if (bs_sys_alloc(1, 0) != null or bs_sys_alloc(1, 3) != null) return error.invalid_alignment;
-    for ([_]usize{ 1, 2, 4, 8, 16, 32, 64, 4096 }) |align| {
+    for align in ([_]usize{ 1, 2, 4, 8, 16, 32, 64, 4096 }) {
         check(a, 0, align) catch |err| return err;
         check(a, 1, align) catch |err| return err;
         check(a, align + 1, align) catch |err| return err;

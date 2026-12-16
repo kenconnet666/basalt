@@ -78,11 +78,11 @@ fn sym_entry(comptime code: Code, sym: u32) u32 {
 // 码超额都不行；不完整的只在全空（距离码全是 0）、或者只有一个长 1 的码时可以，而且码长的码不行（同 zlib）
 fn build(comptime code: Code, table: []u32, lens: []const u8, bits: u32) Error!void {
     var count = #zero([16]u32);
-    for (lens) |l| count[l] += 1;
+    for l in lens { count[l] += 1; }
     count[0] = 0;
     var left: i32 = 1;
     var max_len: u32 = 0;
-    for (1..16) |l| {
+    for l in [1..16) {
         left = left * 2 - (count[l] as i32);
         if (left < 0) return error.bad_code_lengths;
         if (count[l] != 0) max_len = l as u32;
@@ -90,13 +90,13 @@ fn build(comptime code: Code, table: []u32, lens: []const u8, bits: u32) Error!v
     const main_len = (1 as usize) << (bits as u6);
     if (left > 0) {
         if (code == .precode or max_len > 1) return error.bad_code_lengths;
-        for (table[0..main_len]) |*t| t.* = entry(k_bad, 0, 1, 0); // 全空，或者一个长 1 的码占一半
+        for *t in table[0..main_len] { t.* = entry(k_bad, 0, 1, 0); } // 全空，或者一个长 1 的码占一半
     }
     // 按（码长，符号）排好：范式码就是按这个顺序一个个加一
     var offs = #zero([17]u32);
-    for (1..16) |l| offs[l + 1] = offs[l] + count[l];
+    for l in [1..16) { offs[l + 1] = offs[l] + count[l]; }
     var sorted: [288]u16 = undefined;
-    for (lens, 0..) |l, sym| {
+    for l, sym in lens, [0..) {
         if (l != 0) {
             sorted[offs[l]] = sym as u16;
             offs[l] += 1;
@@ -110,7 +110,7 @@ fn build(comptime code: Code, table: []u32, lens: []const u8, bits: u32) Error!v
     var sub_bits: u32 = 0;
     var next_free = main_len as u32;
     const n = (count[1] + count[2] + count[3] + count[4] + count[5] + count[6] + count[7] + count[8] + count[9] + count[10] + count[11] + count[12] + count[13] + count[14] + count[15]);
-    for (sorted[0..n]) |sym16| {
+    for sym16 in sorted[0..n] {
         const sym = sym16 as u32;
         const len = lens[sym] as u32;
         if (cur_len != 0) codeword += 1;
@@ -357,14 +357,14 @@ pub const Decompressor = struct {
     fn gzip_header(self: *Decompressor) Error!void {
         var crc: u32 = 0;
         var head: [10]u8 = undefined;
-        for (0..10) |i| head[i] = self.byte() catch |err| return err;
+        for i in [0..10) { head[i] = self.byte() catch |err| return err; }
         crc = hash.crc32_update(crc, &head);
         if (head[0] != 0x1f or head[1] != 0x8b or head[2] != 8 or head[3] & 0xe0 != 0) return error.bad_header;
         const flags = head[3];
         var one: [1]u8 = undefined; // 头里后面的字节一个个读、一个个算进校验
         if (flags & gzip_fextra != 0) {
             var n: u32 = 0;
-            for (0..2) |i| {
+            for i in [0..2) {
                 one[0] = self.byte() catch |err| return err;
                 crc = hash.crc32_update(crc, &one);
                 n |= (one[0] as u32) << ((8 * i) as u5);
@@ -374,7 +374,7 @@ pub const Decompressor = struct {
                 crc = hash.crc32_update(crc, &one);
             }
         }
-        for ([_]u8{ gzip_fname, gzip_fcomment }) |f| {
+        for f in ([_]u8{ gzip_fname, gzip_fcomment }) {
             if (flags & f != 0) {
                 while (true) {
                     one[0] = self.byte() catch |err| return err;
@@ -398,14 +398,14 @@ pub const Decompressor = struct {
             .raw => {},
             .zlib => {
                 var want: u32 = 0;
-                for (0..4) |_| want = want << 8 | ((self.byte() catch |err| return err) as u32);
+                for _ in [0..4) { want = want << 8 | ((self.byte() catch |err| return err) as u32); }
                 if (want != self.check) return error.checksum_mismatch;
             },
             .gzip => {
                 var crc: u32 = 0;
                 var size: u32 = 0;
-                for (0..4) |i| crc |= ((self.byte() catch |err| return err) as u32) << ((8 * i) as u5);
-                for (0..4) |i| size |= ((self.byte() catch |err| return err) as u32) << ((8 * i) as u5);
+                for i in [0..4) { crc |= ((self.byte() catch |err| return err) as u32) << ((8 * i) as u5); }
+                for i in [0..4) { size |= ((self.byte() catch |err| return err) as u32) << ((8 * i) as u5); }
                 if (crc != self.check) return error.checksum_mismatch;
                 if (size != #trunc(u32, self.member_out)) return error.size_mismatch;
             },
@@ -453,7 +453,7 @@ pub const Decompressor = struct {
                     const lens = fixed_litlen_lens();
                     build(.litlen, &self.tables.litlen, &lens, litlen_bits) catch |err| return err;
                     var dlens: [32]u8 = undefined;
-                    for (&dlens) |*l| l.* = 5;
+                    for *l in &dlens { l.* = 5; }
                     build(.dist, &self.tables.dist, &dlens, dist_bits) catch |err| return err;
                     self.fixed_built = true;
                 }
@@ -474,7 +474,7 @@ pub const Decompressor = struct {
         const npre = 4 + (self.bits(4) catch |err| return err);
         if (nlit > 286 or ndist > 30) return error.bad_code_lengths;
         var pre = #zero([19]u8);
-        for (0..npre) |i| pre[precode_order[i]] = (self.bits(3) catch |err| return err) as u8;
+        for i in [0..npre) { pre[precode_order[i]] = (self.bits(3) catch |err| return err) as u8; }
         build(.precode, &self.tables.precode, &pre, precode_bits) catch |err| return err;
         var lens = #zero([320]u8);
         const total = nlit + ndist;
@@ -500,7 +500,7 @@ pub const Decompressor = struct {
                     rep = 11 + self.take(7);
                 }
                 if (i + rep > total) return error.bad_code_lengths;
-                for (lens[i .. i + rep]) |*l| l.* = val;
+                for *l in lens[i .. i + rep] { l.* = val; }
                 i += rep;
             }
             self.check_overread() catch |err| return err;
@@ -745,7 +745,7 @@ const fixtures = [_]Fixture{
 
 test "解压：zlib 压的固定码、动态码、不压缩、只有霍夫曼的块，三种容器，带全部字段的 gzip 头，两个成员" {
     const a = testing.allocator();
-    for (fixtures) |f| {
+    for f in fixtures {
         const out = decompress(a, f.data, f.container) catch |err| return err;
         #expect(out.len == f.len) catch |err| { mem.free(a, out); return err; };
         #expect(hash.crc32(out) == f.crc) catch |err| { mem.free(a, out); return err; };
@@ -757,7 +757,7 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     const a = testing.allocator();
     const f = fixtures[9];
     const whole = decompress(a, f.data, .gzip) catch |err| return err;
-    for ([_]usize{ 1, 7 }) |step| {
+    for step in ([_]usize{ 1, 7 }) {
         var src = io.BytesReader.init(f.data);
         var d = Decompressor.init(a, src.reader(), .gzip) catch |err| { mem.free(a, whole); return err; };
         var got: List(u8) = .{};
@@ -824,7 +824,7 @@ test "解压：坏数据报对原因" {
 // 任意字节当三种容器解都不崩（坏数据报错就行），测试分配器里不漏
 fuzz "解压：任意字节不崩" |data| {
     const a = testing.allocator();
-    for ([_]Container{ .raw, .zlib, .gzip }) |c| {
+    for c in ([_]Container{ .raw, .zlib, .gzip }) {
         const out = decompress(a, data, c) catch continue;
         mem.free(a, out);
     }

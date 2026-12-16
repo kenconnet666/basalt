@@ -15,7 +15,7 @@ import .code_index;
 
 // 调用查不下去（找不到函数、模块没读进来）：实参不查了，但里面用到的变量照样算用过（不连带报“没用过”）
 fn call_failed(b: *Body, n: *ast.Node, c: ast.Call) *hir.Expr {
-    for (c.args) |x| mark_used_in(b, x);
+    for x in c.args { mark_used_in(b, x); }
     return error_expr(b, n.span);
 }
 
@@ -29,7 +29,7 @@ pub const wait_forms = [_]WaitForm{
 };
 
 fn named_wait(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8) ?*hir.Expr {
-    for (wait_forms) |form| {
+    for form in wait_forms {
         if (name != form.name) continue;
         if (!can_await(b, n, name)) return call_failed(b, n, c);
         if (c.args.len != form.arity) {
@@ -66,7 +66,7 @@ fn wait_args(b: *Body, name: []const u8, last: ?*hir.Expr, at: ast.Span) bool {
         return false;
     }
     var first: ?*Type = null;
-    for (t.data.struct_.fields.items, 0..) |f, i| {
+    for f, i in t.data.struct_.fields.items, [0..) {
         const output = joined_output(b.x.c.w, f.ty) orelse {
             rep(b, "S002", at, $"'{name}' item {i} needs a task 'co.Task(T)', found {tname(b, f.ty)}");
             return false;
@@ -277,7 +277,7 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
     const e = recv.data.slice.elem;
     const bytes = e.data == .int and e.data.int.bits == 8 and !e.data.int.is_signed;
     const mods = [_][]const u8{ "std.core.text.str", "std.core.collections.slice" };
-    for (mods) |mod| {
+    for mod in mods {
         if (!bytes and mod == "std.core.text.str") continue;
         const s = std_decl(b.x.c.w, mod, name) orelse continue;
         if (s.kind == .fn_ and s.is_pub) return s;
@@ -300,7 +300,7 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
     const self = self_value(b, recv, ps[0], t, at, name) orelse return null;
     var all: List(*hir.Expr) = .{};
     all.push(b.al(), self).!;
-    for (args, 0..) |a, i| {
+    for a, i in args, [0..) {
         if (i + 1 < ps.len) all.push(b.al(), coerce(b, a, ps[i + 1])).!;
     }
     return mk(b, sig.?.data.function.ret, at, .{ .call = .{ .callee = func.?, .args = all.to_owned_slice(b.al()).! } });
@@ -373,10 +373,10 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
     const params = sig.data.function.params;
     // 编译期的参数、类型参数的函数按泛型调（generic_call 造实例）；走到这里的是经值、经接口这类拿不到实参的调法
     var ct_param = func.comptime_only;
-    for (func.decl.params) |p| ct_param = ct_param or p.is_comptime or is_type_kw(p.ty);
+    for p in func.decl.params { ct_param = ct_param or p.is_comptime or is_type_kw(p.ty); }
     if (ct_param) {
         rep(b, "S005", n.span, $"'{func.display}' takes compile-time arguments: call it by its name ('{func.decl.name}(…)'), not through a value");
-        for (args) |x| mark_used_in(b, x);
+        for x in args { mark_used_in(b, x); }
         return error_expr(b, n.span);
     }
     const want = params.len - first;
@@ -391,14 +391,14 @@ fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, ar
     }
     var out: List(*hir.Expr) = .{};
     if (self_arg) |s| out.push(b.al(), s).!;
-    for (args, 0..) |a, i| {
+    for a, i in args, [0..) {
         if (first + i >= params.len) { // extern fn 的 ... 部分
             out.push(b.al(), c_vararg(b, a)).!;
             continue;
         }
         out.push(b.al(), expr(b, a, params[first + i])).!;
     }
-    for (first + args.len .. params.len) |i| {
+    for i in [first + args.len .. params.len) {
         const d = call_default(b, func, i, i, n.span) orelse return error_expr(b, n.span); // 默认值报过错
         out.push(b.al(), d).!;
     }
@@ -456,13 +456,13 @@ pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void
         .optional_type, .error_enum_type => |e| infer_vars(e, out, a),
         .error_union_type => |u| infer_vars(u.payload, out, a),
         .call => |c| {
-            for (c.args) |x| infer_vars(x, out, a);
+            for x in c.args { infer_vars(x, out, a); }
         },
         .builtin_call => |c| {
-            for (c.args) |x| infer_vars(x, out, a);
+            for x in c.args { infer_vars(x, out, a); }
         },
         .fn_type => |ft| {
-            for (ft.params) |x| infer_vars(x, out, a);
+            for x in ft.params { infer_vars(x, out, a); }
             infer_vars(ft.ret, out, a);
         },
         else => {},
@@ -501,7 +501,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
         .fn_type => |ft| { // Fn(A) $R 对上 Fn(i32) u8：参数、结果按位置
             if (t.data != .closure) return;
             const sig = t.data.closure.data.function;
-            for (ft.params, 0..) |p, i| {
+            for p, i in ft.params, [0..) {
                 if (i < sig.params.len) infer(b, p, sig.params[i], env, vars);
             }
             infer(b, ft.ret, sig.ret, env, vars);
@@ -514,7 +514,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
             const dims: usize = if (matrix) 2 else 1;
             if (c.args.len != dims + 1) return;
             const lens = if (matrix) [2]u32{ v.rows, v.len / v.rows } else [2]u32{ v.len, 1 };
-            for (0..dims) |i| {
+            for i in [0..dims) {
                 const arg = c.args[i];
                 if (arg.data != .infer_type) continue; // 写的是常量、已经绑了的名字：造实例时照常查
                 const name = arg.data.infer_type;
@@ -526,7 +526,7 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
             const nd = t.named() orelse return;
             const ctor = nd.ctor orelse return;
             const te = nd.env orelse return;
-            for (c.args, 0..) |a, i| {
+            for a, i in c.args, [0..) {
                 if (i >= ctor.params.len) break;
                 const v = te.get(ctor.params[i].name) orelse continue;
                 if (v == .ty) infer(b, a, v.ty, env, vars);
@@ -562,14 +562,14 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
     const lams = mem.alloc(b.al(), ?*ast.Node, np).!; // lambda 实参：推 Fn(T) $R 的 $R 时试查它的体
     const recheck = mem.alloc(b.al(), bool, np).!; // 只拿来推断、实例定了再照参数的类型重新查的实参
-    for (0..np) |i| {
+    for i in [0..np) {
         checked[i] = null;
         fixed[i] = null;
         lams[i] = null;
         recheck[i] = false;
     }
     if (self_arg) |s| checked[0] = s;
-    for (c.args, 0..) |a, k| {
+    for a, k in c.args, [0..) {
         const i = k + first;
         const p = f.params[i];
         if (is_type_kw(p.ty)) {
@@ -619,7 +619,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span);
     if (wants_paste(b, inst)) {
         var pre: List(?*hir.Expr) = .{};
-        for (f.params, 0..) |p, i| {
+        for p, i in f.params, [0..) {
             if (!compile_time_param(p)) pre.push(b.al(), if (i < first or recheck[i]) null else checked[i]).!;
         }
         const exit_value: *hir.Expr = paste_call(b, n, inst, self_arg, c, pre.items);
@@ -628,7 +628,7 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
     }
     var args: List(*hir.Expr) = .{};
     var rt: usize = 0; // 实例里第几个运行时参数（编译期的不传）
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         if (compile_time_param(p)) continue;
         const pt = sig.data.function.params[rt];
         if (checked[i] != null and !recheck[i]) {
@@ -669,7 +669,7 @@ fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
 // 体走下去只有一句 return：它的值。编译期就知道条件的 if / switch（查的时候换成了 if (true) { 走到的那支 }）照走进去，
 // 空的跳过；有别的语句是 null
 fn sole_return(stmts: []*hir.Stmt) ?*hir.Expr {
-    for (stmts) |s| {
+    for s in stmts {
         if (empty_stmt(s)) continue;
         return returned(s);
     }
@@ -691,7 +691,7 @@ fn returned(s: *hir.Stmt) ?*hir.Expr {
 fn empty_stmt(s: *const hir.Stmt) bool {
     switch (s.data) {
         .block => |blk| {
-            for (blk.stmts.items) |x| {
+            for x in blk.stmts.items {
                 if (!empty_stmt(x)) return false;
             }
             return true;
@@ -710,7 +710,7 @@ fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
     const mark = w.mark();
     const fns = w.functions.items.len;
     b.push_scope();
-    for (lam.params, 0..) |lp, i| {
+    for lp, i in lam.params, [0..) {
         const cap = lp.pattern;
         if (cap.destructure or cap.name == "_") continue;
         b.names.push(b.al(), .{ .name = cap.name, .local = hidden_local(b, cap.name, ps[i], cap.span) }).!;
@@ -721,7 +721,7 @@ fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
     if (b.func) |of| {
         const pre = fmt.alloc_print(b.al(), $"{of.symbol}.").!;
         var k = fns;
-        for (w.functions.items[fns..]) |x| {
+        for x in w.functions.items[fns..] {
             if (x.symbol.starts_with(pre)) continue;
             w.functions.items[k] = x;
             k += 1;
@@ -778,15 +778,15 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         }
     }
     var vars: List([]const u8) = .{};
-    for (f.params) |p| infer_vars(p.ty, &vars, a);
+    for p in f.params { infer_vars(p.ty, &vars, a); }
     const tpl = Ctx{ .c = m, .owner, .env };
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         const v = fixed[i] orelse continue;
         var x = v;
         if (x == .int) x = .{ .int = .{ .v = x.int.v, .ty = resolve_type(tpl, p.ty) } }; // 落到参数的类型上
         env.put(a, p.name, x).!;
     }
-    for (f.params, 0..) |p, i| { // 按位置推；第一个实参推不出时后面写 T 的实参也能推
+    for p, i in f.params, [0..) { // 按位置推；第一个实参推不出时后面写 T 的实参也能推
         if (checked[i]) |c| {
             infer(b, p.ty, c.ty, env, vars.items);
         } else if (fixed[i]) |v| {
@@ -794,7 +794,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         }
     }
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         const ln = lams[i] orelse continue;
         const pt = p.ty orelse continue;
         if (pt.data != .fn_type or !pt.data.fn_type.closure or pt.data.fn_type.ret == null) continue;
@@ -802,12 +802,12 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         var rv: List([]const u8) = .{};
         infer_vars(ft.ret, &rv, a);
         var known = true;
-        for (rv.items) |v| known = known and env.contains(v);
+        for v in rv.items { known = known and env.contains(v); }
         if (known) { rv.deinit(a); continue; };
         const mark = m.w.mark();
         var ps: List(*Type) = .{};
         var ok = true;
-        for (ft.params) |q| {
+        for q in ft.params {
             const qt = resolve_type(tpl, q);
             ok = ok and !is_err(qt);
             ps.push(a, qt).!;
@@ -821,9 +821,9 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     }
     // where T: Shape：在调用处查满足没有；记在实例上（T 没有的方法用接口的默认实现）
     var unbound = false;
-    for (vars.items) |v| unbound = unbound or !env.contains(v);
+    for v in vars.items { unbound = unbound or !env.contains(v); }
     var bounds: List(hir.Bound) = .{};
-    for (f.where) |wi| {
+    for wi in f.where {
         if (unbound) break;
         const st = resolve_type(tpl, wi.subject);
         const it_t = resolve_type(tpl, wi.iface);
@@ -839,9 +839,9 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
             }
         }
         // where T: A + B：拼起来的接口里同名的方法用哪个的默认实现看不出来，报错
-        for (bounds.items) |prev| {
+        for prev in bounds.items {
             if (prev.ty != st or prev.iface == it_t.data.interface_) continue;
-            for (it_t.data.interface_.methods.items) |mm| {
+            for mm in it_t.data.interface_.methods.items {
                 if (prev.iface.method_index(mm.name) != null) {
                     m.err("S027", m.at(wi.iface.?.span), fmt.alloc_print(a, $"'{tname(b, st)}' is constrained by two interfaces that both have a method '{mm.name}': which default to use is unclear; drop one, or put the method in one interface that uses the other").!);
                 }
@@ -853,26 +853,26 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     if (vars.items.len != 0) {
         var in_blocks: List([]const u8) = .{};
         var elsewhere: List([]const u8) = .{};
-        for (f.params) |p| {
+        for p in f.params {
             if (p.ty != null and p.ty.?.data == .fn_type and p.ty.?.data.fn_type.closure) {
-                for (p.ty.?.data.fn_type.params) |q| infer_vars(q, &in_blocks, a);
+                for q in p.ty.?.data.fn_type.params { infer_vars(q, &in_blocks, a); }
                 infer_vars(p.ty.?.data.fn_type.ret, &elsewhere, a);
             } else {
                 infer_vars(p.ty, &elsewhere, a);
             }
         }
         infer_vars(f.ret, &elsewhere, a);
-        for (in_blocks.items) |v| {
+        for v in in_blocks.items {
             if (!env.contains(v) and !elsewhere.items.contains(v)) env.put(a, v, .{ .ty = b.tt().per_paste() }).!;
         }
         elsewhere.deinit(a);
         in_blocks.deinit(a);
     }
     var key_args: List(hir.Value) = .{};
-    for (vars.items) |v| {
+    for v in vars.items {
         const bound_v = env.get(v) orelse {
             var who: []const u8 = v;
-            for (f.params) |p| {
+            for p in f.params {
                 var mine: List([]const u8) = .{};
                 infer_vars(p.ty, &mine, a);
                 if (mine.items.contains(v)) {
@@ -889,10 +889,10 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         };
         key_args.push(a, bound_v).!;
     }
-    for (f.params) |p| {
+    for p in f.params {
         if (p.is_comptime or is_type_kw(p.ty)) key_args.push(a, env.get(p.name) orelse { key_args.deinit(a); vars.deinit(a); return null; }).!;
     }
-    for (key_args.items) |k| {
+    for k in key_args.items {
         if (k == .ty and types.has_error(k.ty)) { key_args.deinit(a); vars.deinit(a); return null; }; // 实参里带着报过错的类型：不造实例（错报过了）
     }
     const shown = args_text(a, key_args.items, false);
@@ -945,7 +945,7 @@ pub fn has_outer(b: *const Body, name: []const u8) bool {
 
 // 这一段自己作用域里有没有 l
 fn owns(b: *const Body, l: *const hir.Local) bool {
-    for (b.names.items) |e| {
+    for e in b.names.items {
         if (e.local == l) return true;
     }
     return false;
@@ -1054,7 +1054,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
         ps.push(b.al(), ctx.ty).!;
         frame = .{ .ctx, .ctx_type = ctx_t, .boxed = boxed != null };
         if (boxed) |keep| {
-            for (keep) |l| {
+            for l in keep {
                 frame.captured.push(b.al(), l).!;
                 ctx_t.data.struct_.fields.push(b.al(), .{ .name = l.name, .ty = l.ty, .span = .{} }).!;
             }
@@ -1064,7 +1064,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     var inner = Body{ .x = b.x, .func, .parent = b, .frame = &frame };
     inner.push_scope();
     var patterns: List(ParamPattern) = .{};
-    for (lam.params, 0..) |lp, i| {
+    for lp, i in lam.params, [0..) {
         const t = want.params[i];
         if (lp.ty) |tn| {
             const w2 = resolve_type(b.ctx(), tn);
@@ -1087,7 +1087,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     func.params = params.to_owned_slice(b.al()).!;
     const body_node = lam.body orelse { const outcome: *hir.Expr = error_expr(b, n.span); patterns.deinit(b.al()); ps.deinit(b.al()); return outcome; };
     const blk = new_block(&inner, body_node.span);
-    for (patterns.items) |pp| destructure(&inner, pp.cap, local_ref(&inner, pp.local, pp.cap.span), blk, false);
+    for pp in patterns.items { destructure(&inner, pp.cap, local_ref(&inner, pp.local, pp.cap.span), blk, false); }
     if (body_node.data == .block) {
         push_stmts(&inner, blk, body_node.data.block.stmts);
     } else if (want.ret.data == .void_) {
@@ -1113,7 +1113,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
     const ctx_t = frame.ctx_type.?;
     var inits: List(*hir.Expr) = .{};
-    for (frame.captured.items, 0..) |l, j| {
+    for l, j in frame.captured.items, [0..) {
         const place = place_in(b, l, n.span);
         inits.push(b.al(), coerce(b, addr_of(b, place, n.span), ctx_t.data.struct_.fields.items[j].ty)).!;
     }
@@ -1184,7 +1184,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     var keep: List(*hir.Local) = .{};
     // lambda 的帧拷了一份
     var vals: List(*hir.Expr) = .{};
-    for (bc.keep) |k| {
+    for k in bc.keep {
         const l = any_local(b, k.name) orelse {
             rep(b, "S001", k.span, $"unknown local '{k.name}' in the list of #fn_box (it keeps values of local variables)");
             const outcome: *hir.Expr = error_expr(b, s);
@@ -1342,7 +1342,7 @@ fn thunk_for(b: *Body, f: *hir.Function) *hir.Function {
     params.push(b.al(), ctx).!;
     ps.push(b.al(), ctx.ty).!;
     var args: List(*hir.Expr) = .{};
-    for (sig.params, 0..) |pt, i| {
+    for pt, i in sig.params, [0..) {
         const l = mem.create(b.al(), hir.Local).!;
         l.* = .{ .name = fmt.alloc_print(b.al(), $"a{i}").!, .ty = pt, .span = ctx.span, .is_param = true, .hidden = true, .param_index = ps.items.len as u32 };
         params.push(b.al(), l).!;
@@ -1389,7 +1389,7 @@ fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir
         return error_expr(b, n.span);
     }
     var out: List(*hir.Expr) = .{};
-    for (args, 0..) |a, i| out.push(b.al(), expr(b, a, if (want.params[i] == tt.per_paste()) null else want.params[i])).!;
+    for a, i in args, [0..) { out.push(b.al(), expr(b, a, if (want.params[i] == tt.per_paste()) null else want.params[i])).!; }
     const lowered = if (closure) with_ctx(b, s) else s;
     const cv = mem.create(b.al(), hir.CallValue).!;
     cv.* = .{ .callee, .lowered, .closure, .args = out.to_owned_slice(b.al()).! };
@@ -1409,7 +1409,7 @@ pub const Paste = struct {
 };
 
 pub fn find_pasted(pf: *Paste, name: []const u8) ?*PastedBody {
-    for (pf.bodies.items) |*pb| {
+    for *pb in pf.bodies.items {
         if (pb.name == name) return pb;
     }
     return null;
@@ -1417,13 +1417,13 @@ pub fn find_pasted(pf: *Paste, name: []const u8) ?*PastedBody {
 
 fn generic_callback(b: *Body, t: *Type) bool {
     if (t.data != .closure) return false;
-    for (t.data.closure.data.function.params) |pt| if (pt == b.tt().per_paste()) return true;
+    for pt in t.data.closure.data.function.params { if (pt == b.tt().per_paste()) return true; }
     return false;
 }
 
 fn wants_paste(b: *Body, func: *hir.Function) bool {
     if (!func.comptime_only or func.ty == null or func.decl.body == null) return false;
-    for (func.ty.?.data.function.params) |p| if (is_interp(p) or generic_callback(b, p)) return true;
+    for p in func.ty.?.data.function.params { if (is_interp(p) or generic_callback(b, p)) return true; }
     return false;
 }
 
@@ -1449,7 +1449,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     var rparams: List(*ast.Param) = .{};
     var rargs: List(?*ast.Node) = .{};
     var rdecl: List(usize) = .{}; // 运行时参数在声明里是第几个（取默认值用）
-    for (f.params, 0..) |*p, k| {
+    for *p, k in f.params, [0..) {
         if (compile_time_param(p.*)) continue;
         rparams.push(b.al(), p).!;
         rdecl.push(b.al(), k).!;
@@ -1457,7 +1457,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     }
     const total = self_n + c.args.len;
     var missing_ok = total <= f.params.len;
-    for (f.params[#min(total, f.params.len)..]) |p| missing_ok = missing_ok and p.value != null;
+    for p in f.params[#min(total, f.params.len)..] { missing_ok = missing_ok and p.value != null; }
     if (!missing_ok) {
         rep(b, "S010", n.span, $"'{func.display}' takes {f.params.len - self_n} arguments, got {total - self_n}");
         const exit_value: *hir.Expr = error_expr(b, n.span);
@@ -1475,7 +1475,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
     blk.call_site = b.at(n.span);
     var binds: List(*hir.Local) = .{};
     const run_paste_call: Fn() *hir.Expr = || => {
-        for (sig.params, 0..) |pt, i| {
+        for pt, i in sig.params, [0..) {
             const arg = rargs.items[i];
             const p = rparams.items[i];
             if (is_interp(pt) and arg != null) { // fmt.Interp：插值字符串留着等 #write 展开（洞到时候回到这里查），别的要是一个字符串
@@ -1540,7 +1540,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
         // fn 的体：在它所在的模块里、带着它的绑定查；作用域只有参数，没有循环
         var ib = Body{ .x = .{ .c = &b.x.c.w.mods[func.unit], .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func = b.func, .paste = &pf };
         ib.push_scope();
-        for (binds.items) |l| ib.names.push(b.al(), .{ .name = l.name, .local = l }).!;
+        for l in binds.items { ib.names.push(b.al(), .{ .name = l.name, .local = l }).!; }
         // 体的位置在 fn 自己的模块里（经 ib 换算：b 的是调用方的模块）——覆盖率的区域、调试信息记在它的文件里（同 C++ 版：位置带着文件）
         const fbody = f.body.?;
         const inner = new_block(&ib, fbody.span);
@@ -1570,7 +1570,7 @@ fn retarget(b: *Body, first: usize, func: *hir.Function, at: ast.Span) void {
     const fb = func.decl.body orelse return;
     const w = b.x.c.w;
     const to = b.at(at);
-    for (w.diags.items[first..]) |*d| {
+    for *d in w.diags.items[first..] {
         if (d.span.unit != func.unit or d.span.begin < func.decl.name_span.begin or d.span.end > fb.span.end) continue;
         d.span = to;
         d.message = fmt.alloc_print(w.a, $"'{func.display}' can't be pasted here: {d.message}").!;
@@ -1587,7 +1587,7 @@ fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*ast.
     const tt = b.tt();
     const values = mem.alloc(b.al(), *hir.Expr, args.len).!;
     const params = mem.alloc(b.al(), *Type, args.len).!;
-    for (args, 0..) |a, i| {
+    for a, i in args, [0..) {
         const want: ?*Type = if (sig.params[i] == tt.per_paste()) null else sig.params[i];
         const v = expr(b, a, want);
         if (v.ty.is_untyped()) {

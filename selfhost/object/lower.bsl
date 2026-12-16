@@ -58,7 +58,7 @@ const Context = struct {
             .struct_ => |st| {
                 if (st.backing != null or st.byte_packed or st.gpu != 0 or st.align != 0 or st.structural()) return error.unsupported;
                 const fields = mem.alloc(self.arena.allocator(), schema.Member, st.fields.items.len) catch |err| return err;
-                for (st.fields.items, 0..) |field, i| {
+                for field, i in st.fields.items, [0..) {
                     if (field.align != 0) return error.unsupported;
                     fields[i] = .{ .name = field.name, .ty = self.describe(field.ty) catch |err| return err };
                 }
@@ -85,7 +85,7 @@ const Context = struct {
 
     // 用 rbp 向下的正距离标记各槽。先量完类型，再统一分配，避免按源文件重复计算布局。
     fn allocate(self: *Context, shapes: []const schema.Layout) Error!void {
-        for (self.locals.items()) |*v| {
+        for *v in self.locals.items() {
             const size = v.ty.layout(shapes) catch |err| return err;
             if (size.bytes > x64.max_stack - self.top) return error.unsupported;
             self.top = mem.align_forward(self.top + size.bytes, size.alignment) as u32;
@@ -98,7 +98,7 @@ const Context = struct {
         if (self.origins.get(f)) |id| return id;
         const sig = (f.ty orelse return error.unsupported).data.function;
         const params = mem.alloc(self.arena.allocator(), schema.Type, sig.params.len) catch |err| return err;
-        for (sig.params, 0..) |ty, i| params[i] = self.describe(ty) catch |err| return err;
+        for ty, i in sig.params, [0..) { params[i] = self.describe(ty) catch |err| return err; }
         const id = self.inlinees.len() as u32;
         const src = self.source(f.unit) catch |err| return err;
         self.inlinees.push(.{ .name = f.symbol, .file = src.id, .line = src.lines.line_of(f.decl.name_span.begin), .params, .result = self.describe(sig.ret) catch |err| return err }) catch |err| return err;
@@ -123,11 +123,11 @@ const Context = struct {
             .scope, .base = self.locals.len(), .params = f.params.len, .slots = self.arena.map(*hir.Local, u32),
             .calls = mem.alloc(a, CallSite, body.len) catch |err| return err, .result = 0, .return_line = src.lines.line_of(stmts[^1].span.begin),
         };
-        for (f.params, 0..) |v, i| {
+        for v, i in f.params, [0..) {
             if (!v.is_param or v.ty != sig.params[i]) return error.unsupported;
             self.declare(instance, v) catch |err| return err;
         }
-        for (body, 0..) |s, i| {
+        for s, i in body, [0..) {
             if (s.data != .var_ or s.span.unit != f.unit) return error.unsupported;
             const init = s.data.var_.init orelse return error.unsupported;
             if (init.data != .call or init.ty != s.data.var_.local.ty) return error.unsupported;
@@ -138,7 +138,7 @@ const Context = struct {
             const signature = (callee.ty orelse return error.unsupported).data.function;
             if (signature.ret != init.ty or signature.params.len != call.args.len) return error.unsupported;
             const args = mem.alloc(a, u32, call.args.len) catch |err| return err;
-            for (call.args, 0..) |arg, j| {
+            for arg, j in call.args, [0..) {
                 if (arg.ty != signature.params[j]) return error.unsupported;
                 args[j] = instance.index(arg) catch |err| return err;
             }
@@ -147,7 +147,7 @@ const Context = struct {
         }
         instance.result = instance.index(ret) catch |err| return err;
         // 按先序编号，先收齐本层的所有变量再下降。重复调用同一函数也分配独立的块。
-        for (instance.calls) |*call| {
+        for *call in instance.calls {
             if (call.callee.is_extern) continue;
             const id = self.origin(call.callee) catch |err| return err;
             self.blocks.push(.{ .parent = scope, .begin = 0, .end = 0, .site = .{ .origin = id, .call_line = call.line } }) catch |err| return err;
@@ -196,20 +196,20 @@ const Generator = struct {
     }
 
     fn emit(self: *Generator, instance: *Instance) Error!void {
-        for (instance.calls, 0..) |call, i| {
+        for call, i in instance.calls, [0..) {
             self.row(call.line) catch |err| return err;
             const dst = &self.locals[instance.base + instance.params + i];
             if (call.child) |child| {
-                for (call.args, 0..) |arg, j| (abi.move_local(&self.code, self.shapes, self.locals[child.base + j], self.locals[arg]) catch |err| return err);
+                for arg, j in call.args, [0..) { (abi.move_local(&self.code, self.shapes, self.locals[child.base + j], self.locals[arg]) catch |err| return err); }
                 const block = &self.blocks[child.scope - 1];
                 block.begin = self.code.pos();
-                for (self.locals[child.base .. child.base + child.params]) |*param| param.start = self.code.pos();
+                for *param in self.locals[child.base .. child.base + child.params] { param.start = self.code.pos(); }
                 self.emit(child) catch |err| return err;
                 abi.move_local(&self.code, self.shapes, dst.*, self.locals[child.result]) catch |err| return err;
                 block.end = self.code.pos();
             } else {
                 self.args.clear();
-                for (call.args) |arg| (self.args.push(self.locals[arg]) catch |err| return err);
+                for arg in call.args { (self.args.push(self.locals[arg]) catch |err| return err); }
                 var id: usize = 0;
                 while (id < self.imports.len() and self.imports.items()[id] != call.callee.symbol) id += 1;
                 if (id == self.imports.len()) (self.imports.push(call.callee.symbol) catch |err| return err);
@@ -276,7 +276,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
         #expect(world.errors == 0) catch |err| return err;
         const lines = LineIndex.init(al, p.units.items[0].text) catch |err| return err;
         var count: usize = 0;
-        for (world.functions.items) |f| {
+        for f in world.functions.items {
             if (f.unit != 0) continue;
             const is_generator = sample == .generator or sample == .reject_generators;
             if (is_generator) {

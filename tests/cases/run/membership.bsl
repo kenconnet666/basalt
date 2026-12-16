@@ -30,19 +30,19 @@ fn update(x: *i32) i32 {
 }
 
 fn outside(x: i32) bool {
-    return x not in 2..=5;
+    return x not in [2..5];
 }
 
 pub fn main() void {
     const not: i32 = 2;
     const in: i32 = 5;
-    if (not not in not..in or in in not..in or in not in not..=in) #panic("contextual names");
+    if (not not in [not..in) or in in [not..in) or in not in [not..in]) #panic("contextual names");
     if (comptime outside(5) or !outside(6)) #panic("inclusive end");
-    if (value not in mark(1, 0)..mark(2, 10) or calls != 12) #panic("range order");
+    if (value not in [mark(1, 0)..mark(2, 10)) or calls != 12) #panic("range order");
     var local: i32 = 5;
-    if (!(local in update(&local)..10) or local != 20) #panic("local snapshot");
+    if (!(local in [update(&local)..10)) or local != 20) #panic("local snapshot");
     calls = 0;
-    if (mark(1, 3) in mark(2, 4)..mark(3, 5) or calls != 12) #panic("short circuit");
+    if (mark(1, 3) in [mark(2, 4)..mark(3, 5)) or calls != 12) #panic("short circuit");
     value = 5;
     calls = 0;
     if (value not in changed() or calls != 2) #panic("container snapshot");

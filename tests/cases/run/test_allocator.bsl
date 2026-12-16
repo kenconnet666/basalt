@@ -19,11 +19,11 @@ import std.thread;
 test "记录扩容、乱序释放和容量溢出" {
     const a = testing.allocator();
     var blocks: [193][*]u8 = undefined;
-    for (&blocks, 0..) |*p, i| {
+    for *p, i in &blocks, [0..) {
         p.* = a.alloc(i + 1, 32) orelse return error.out_of_memory;
         p.*[i] = 1;
     }
-    for (0..blocks.len) |i| {
+    for i in [0..blocks.len) {
         const k = (i * 67) % blocks.len;
         #expect(blocks[k][k] == 1) catch |err| return err;
         a.free(blocks[k], k + 1, 32);
@@ -46,7 +46,7 @@ test "线程之间交还同一批块" {
 }
 
 test "泄漏报告只列十项" {
-    for (1..13) |n| _ = mem.alloc(testing.allocator(), u8, n) catch |err| return err;
+    for n in [1..13) { _ = mem.alloc(testing.allocator(), u8, n) catch |err| return err; }
 }
 
 test "错误大小" {

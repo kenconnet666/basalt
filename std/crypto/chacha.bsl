@@ -20,7 +20,7 @@ fn le64(b: []const u8) u64 {
 }
 
 fn put_le64(out: []u8, v: u64) void {
-    for (0..8) |i| out[i] = #trunc(u8, v >> ((8 * i) as u6));
+    for i in [0..8) { out[i] = #trunc(u8, v >> ((8 * i) as u6)); }
 }
 
 // 一个 64 字节的密钥流块
@@ -30,11 +30,11 @@ fn chacha_block(out: *[64]u8, key: *const [32]u8, counter: u32, nonce: *const [1
     s[1] = 0x3320646e;
     s[2] = 0x79622d32;
     s[3] = 0x6b206574;
-    for (0..8) |i| s[4 + i] = le32(key[4 * i .. 4 * i + 4]);
+    for i in [0..8) { s[4 + i] = le32(key[4 * i .. 4 * i + 4]); }
     s[12] = counter;
-    for (0..3) |i| s[13 + i] = le32(nonce[4 * i .. 4 * i + 4]);
+    for i in [0..3) { s[13 + i] = le32(nonce[4 * i .. 4 * i + 4]); }
     var x = s;
-    for (0..10) |_| {
+    for _ in [0..10) {
         quarter(&x, 0, 4, 8, 12);
         quarter(&x, 1, 5, 9, 13);
         quarter(&x, 2, 6, 10, 14);
@@ -44,9 +44,9 @@ fn chacha_block(out: *[64]u8, key: *const [32]u8, counter: u32, nonce: *const [1
         quarter(&x, 2, 7, 8, 13);
         quarter(&x, 3, 4, 9, 14);
     }
-    for (0..16) |i| {
+    for i in [0..16) {
         const v = x[i] +% s[i];
-        for (0..4) |j| out[4 * i + j] = #trunc(u8, v >> ((8 * j) as u5));
+        for j in [0..4) { out[4 * i + j] = #trunc(u8, v >> ((8 * j) as u5)); }
     }
 }
 
@@ -70,7 +70,7 @@ pub fn chacha20_xor(out: []u8, in: []const u8, key: [32]u8, counter: u32, nonce:
         chacha_block(&block, &key, c, &nonce);
         c +%= 1;
         const n = #min(64, in.len - i);
-        for (0..n) |k| out[i + k] = in[i + k] ^ block[k];
+        for k in [0..n) { out[i + k] = in[i + k] ^ block[k]; }
         i += n;
     }
 }
@@ -128,7 +128,7 @@ pub const Poly1305 = struct {
         var p = data;
         if (self.buf_len > 0) {
             const n = #min(16 - self.buf_len, p.len);
-            for (0..n) |i| self.buf[self.buf_len + i] = p[i];
+            for i in [0..n) { self.buf[self.buf_len + i] = p[i]; }
             self.buf_len += n;
             p = p[n..];
             if (self.buf_len < 16) return;
@@ -140,7 +140,7 @@ pub const Poly1305 = struct {
             self.block(p[0..16], 1);
             p = p[16..];
         }
-        for (0..p.len) |i| self.buf[i] = p[i];
+        for i in [0..p.len) { self.buf[i] = p[i]; }
         self.buf_len = p.len;
     }
 
@@ -154,7 +154,7 @@ pub const Poly1305 = struct {
     pub fn final(self: *Poly1305) [16]u8 {
         if (self.buf_len > 0) {
             var last = #zero([16]u8);
-            for (0..self.buf_len) |i| last[i] = self.buf[i];
+            for i in [0..self.buf_len) { last[i] = self.buf[i]; }
             last[self.buf_len] = 1;
             self.block(&last, 0);
         }
@@ -228,7 +228,7 @@ pub const ChaCha20Poly1305 = struct {
         var block0: [64]u8 = undefined;
         chacha_block(&block0, &key, 0, &nonce);
         var otk: [32]u8 = undefined;
-        for (0..32) |i| otk[i] = block0[i];
+        for i in [0..32) { otk[i] = block0[i]; }
         var mac = Poly1305.init(&otk);
         mac.update(ad);
         mac.pad16();
@@ -267,7 +267,7 @@ test "ChaCha20-Poly1305：RFC 8439 的例子（2.5.2 的 Poly1305、2.8.2 的 AE
     Poly1305.create(&tag, "Cryptographic Forum Research Group", &kb);
     #expect(tag[0..] == unhex(&b, "a8061dc1305136c6c22b8baf0c0127a9")) catch |err| return err;
     var key: [32]u8 = undefined;
-    for (0..32) |i| key[i] = 0x80 + (i as u8);
+    for i in [0..32) { key[i] = 0x80 + (i as u8); }
     var nonce: [12]u8 = undefined;
     _ = unhex(&nonce, "070000004041424344454647");
     var adb: [12]u8 = undefined;

@@ -32,13 +32,13 @@ const Builder = struct {
     loops: List(Loop) = .{},
 
     fn find(self: *Builder, l: *hir.Local) anyerror!*Binding {
-        for (self.locals.items) |*b| if (b.local == l) return b;
+        for *b in self.locals.items { if (b.local == l) return b; }
         return error.local;
     }
 
     fn arguments(self: *Builder, args: []*hir.Expr) anyerror![]Id {
         const ids = mem.alloc(self.f.a, Id, args.len).!;
-        for (args, 0..) |x, i| ids[i] = self.expr(x) catch |cause| return cause;
+        for x, i in args, [0..) { ids[i] = self.expr(x) catch |cause| return cause; }
         return ids;
     }
 
@@ -150,7 +150,7 @@ const Builder = struct {
         const run_sequence: Fn() anyerror!?Id = || => {
             self.block(se.body) catch |cause| return cause;
             if (!self.open()) return null;
-            for (saved, 0..) |id, i| if (self.locals.items[i].id != id) return error.expression_assignment;
+            for id, i in saved, [0..) { if (self.locals.items[i].id != id) return error.expression_assignment; }
             return self.expr(se.value orelse return error.empty_expression) catch |cause| return cause;
         };
         const outcome = run_sequence();
@@ -319,12 +319,12 @@ const Builder = struct {
 
     fn snapshot(self: *Builder) []Id {
         const ids = mem.alloc(self.f.a, Id, self.locals.items.len).!;
-        for (self.locals.items, 0..) |b, i| ids[i] = b.id;
+        for b, i in self.locals.items, [0..) { ids[i] = b.id; }
         return ids;
     }
 
     fn restore(self: *Builder, ids: []const Id) void {
-        for (self.locals.items, 0..) |*b, i| b.id = ids[i];
+        for *b, i in self.locals.items, [0..) { b.id = ids[i]; }
     }
 
     // 清理体可以再开作用域或循环，期间列表可能扩容。只保存下标，倒序处理进入时已有的项。
@@ -385,8 +385,8 @@ const Builder = struct {
         }
         const join = self.f.block();
         var changed: List(usize) = .{};
-        for (self.locals.items, 0..) |*b, i| {
-            for (exits[1..]) |other| {
+        for *b, i in self.locals.items, [0..) {
+            for other in exits[1..] {
                 if (b.id == other.values[i]) continue;
                 if (b.id == unbound or other.values[i] == unbound) { changed.deinit(self.f.a); return error.undefined_local; };
                 changed.push(self.f.a, i).!;
@@ -394,9 +394,9 @@ const Builder = struct {
                 break;
             }
         }
-        for (exits) |exit| {
+        for exit in exits {
             const args = mem.alloc(self.f.a, Id, changed.items.len).!;
-            for (changed.items, 0..) |i, j| {
+            for i, j in changed.items, [0..) {
                 if (exit.values[i] == unbound) { changed.deinit(self.f.a); return error.undefined_local; };
                 args[j] = exit.values[i];
             }
@@ -429,13 +429,13 @@ const Builder = struct {
         const subject = self.expr(sw.subject) catch |cause| return cause;
         const before = self.snapshot();
         const cases = mem.alloc(self.f.a, ir.Case, sw.cases.len).!;
-        for (sw.cases, 0..) |cs, i| {
+        for cs, i in sw.cases, [0..) {
             cases[i] = .{ .target = self.f.block(), .values = cs.values, .errors = cs.errors, .ranges = cs.ranges, .hint = cs.hint };
         }
         const otherwise = self.f.block();
         self.f.finish(self.bb, span, .{ .switch_ = .{ .subject, .cases, .otherwise, .otherwise_hint = sw.otherwise_hint } });
         var exits: List(Exit) = .{};
-        for (sw.cases, 0..) |cs, i| (self.path(cases[i].target, cs.body, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; });
+        for cs, i in sw.cases, [0..) { (self.path(cases[i].target, cs.body, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; }); }
         if (sw.otherwise) |s| {
             self.path(otherwise, s, before, &exits) catch |cause| { exits.deinit(self.f.a); return cause; };
         } else {
@@ -483,7 +483,7 @@ const Builder = struct {
         const head = self.f.block();
         var entry: List(Id) = .{};
         var carried: List(usize) = .{};
-        for (self.locals.items, 0..) |*b, i| {
+        for *b, i in self.locals.items, [0..) {
             // 分派表达式的隐藏结果只在 break 路径赋值，不能当成初始值带进循环。
             if (!b.local.is_mut or b.local.needs_storage or b.id == unbound) continue;
             entry.push(self.f.a, b.id).!;
@@ -509,7 +509,7 @@ const Builder = struct {
             if (w.cont) |step| (self.scoped(step) catch |cause| { self.f.fast = outer_fast; carried.deinit(self.f.a); _ = self.loops.pop(); return cause; });
             if (self.open()) {
                 const back = mem.alloc(self.f.a, Id, carried.items.len).!;
-                for (carried.items, 0..) |index, k| back[k] = self.locals.items[index].id;
+                for index, k in carried.items, [0..) { back[k] = self.locals.items[index].id; }
                 self.f.finish(self.bb, span, .{ .jump = .{ .target = head, .args = back } });
             }
         }
@@ -522,7 +522,7 @@ const Builder = struct {
     fn block(self: *Builder, blk: *hir.Block) anyerror!void {
         if (blk.inlined != null) return error.inline_block;
         const start = self.cleanups.items.len;
-        for (blk.stmts.items) |s| {
+        for s in blk.stmts.items {
             if (!self.open()) break;
             self.stmt(s) catch |cause| { self.cleanups.items = self.cleanups.items[0..start]; return cause; };
         }
@@ -599,7 +599,7 @@ pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable) anye
     if (!ir.result(sig.ret) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
     var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math orelse false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types };
-    for (src.params) |p| {
+    for p in src.params {
         if (!ir.passable(p.ty)) return error.parameter;
         const id = f.put(0, p.ty, p.span, .param);
         const binding = if (p.needs_storage) f.put(0, p.ty, p.span, .{ .slot = .{ .local = p, .init = id } }) else id;

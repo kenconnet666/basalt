@@ -146,7 +146,7 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) FsError!i64 {
 pub fn ev_process_spawn(b: *Backend, cmd: *const Command) ProcessError!Child {
     var c = spawn_child(cmd, true) catch |cause| return cause;
     const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
-    for (ends) |end| {
+    for end in ends {
         const f = end orelse continue;
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         var ok = CreateIoCompletionPort(h, b.port, 0, 0) != null;
@@ -154,7 +154,7 @@ pub fn ev_process_spawn(b: *Backend, cmd: *const Command) ProcessError!Child {
             ok = false;
         };
         if (!ok) { // 接不上：收拾掉这个子进程
-            for (ends) |x| {
+            for x in ends {
                 if (x) |y| {
                     ev_forget(b, y.handle);
                     close_file(y);

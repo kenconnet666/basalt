@@ -37,7 +37,7 @@ fn unmarked() u32 | FileError {
 }
 
 fn missing(v: u32 | !FileError) void {
-    switch v { // #error(S021): doesn't handle !FileError
+    switch (v) { // #error(S021): doesn't handle !FileError
         u32 => {},
     }
 }

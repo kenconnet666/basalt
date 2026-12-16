@@ -8,12 +8,12 @@ import std.core.simd;
 @target(.{"dotprod"})
 fn sum(xs: []const u32) u32 {
     var s: u32 = 0;
-    for (xs) |x| s += x;
+    for x in xs { s += x; }
     return s;
 }
 
 pub fn main() void {
     var xs: [16]u32 = undefined;
-    for (&xs, 0..) |*x, i| x.* = (i + 1) as u32;
+    for *x, i in &xs, [0..) { x.* = (i + 1) as u32; }
     io.println($"sum {sum(&xs)} has neon {simd.has("neon")}");
 }

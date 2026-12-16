@@ -39,7 +39,7 @@ fn param_addr(v: Pair) *const u32 {
 
 fn array_slice(n: usize) []const u8 {
     var buf: [16]u8 = undefined;
-    for (&buf) |*c| c.* = 'x';
+    for *c in &buf { c.* = 'x'; }
     return buf[0..n]; // #error(S031): points into 'buf'
 }
 
@@ -66,7 +66,7 @@ fn to_global() void {
 
 fn to_caller(out: *Holder) void {
     var buf: [8]u8 = undefined;
-    for (&buf) |*c| c.* = 'y';
+    for *c in &buf { c.* = 'y'; }
     out.s = buf[0..]; // #error(S031): points into 'buf'
     const x: u32 = 1;
     out.p = &x; // #error(S031): points into 'x'
@@ -96,7 +96,7 @@ fn cleared() void {
 // 只在编译期跑（comptime 调）：局部数组的切片在编译期求值时是常量，不报
 fn letters(n: usize) []const u8 {
     var buf: [8]u8 = undefined;
-    for (&buf, 0..) |*c, i| c.* = 'a' + i as u8;
+    for *c, i in &buf, [0..) { c.* = 'a' + i as u8; }
     return buf[0..n];
 }
 

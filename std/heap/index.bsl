@@ -76,7 +76,7 @@ fn new_arena() ?*Arena {
 
 // 在 ar 里找一页没分出去的（committed_only：只要提交着的）；找到就标上、该提交的提交（拿着锁调）
 fn find_page(ar: *Arena, committed_only: bool) ?*Page {
-    for (0..arena_words) |i| {
+    for i in [0..arena_words) {
         var cand = ~ar.used[i];
         if (committed_only) cand &= ar.committed[i];
         if (cand == 0) continue;
@@ -343,13 +343,13 @@ fn check_free(pg: *Page, p: [*]u8, size: usize) void {
     const b = p as *FreeBlock;
     if (b.check == #int_from_ptr(p) ^ check_key) #panic("Gpa: block freed twice");
     b.check = #int_from_ptr(p) ^ check_key;
-    for (p[#size_of(FreeBlock)..pg.block_size]) |*x| x.* = freed_byte;
+    for *x in p[#size_of(FreeBlock)..pg.block_size] { x.* = freed_byte; }
 }
 
 // debug 档：从空闲链表再分出去的块，放回以后没人写过
 fn check_reuse(pg: *Page, b: *FreeBlock) void {
     const bytes = b as [*]u8;
-    for (bytes[#size_of(FreeBlock)..pg.block_size]) |x| if (x != freed_byte) #panic("Gpa: a block was written after it was freed (use after free)");
+    for x in bytes[#size_of(FreeBlock)..pg.block_size] { if (x != freed_byte) #panic("Gpa: a block was written after it was freed (use after free)"); }
     b.check = 0;
 }
 
@@ -401,7 +401,7 @@ std.core.thread 起的线程、经钩子 bs_thread_leave 的 C 线程自己会�
 pub fn gpa_thread_exit() void {
     const h = local_heap orelse return;
     local_heap = null;
-    for (0..classes) |c| {
+    for c in [0..classes) {
         var it = h.pages[c];
         while (it) |pg| {
             it = pg.next;

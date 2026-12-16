@@ -17,7 +17,7 @@ pub fn crc32_update(crc: u32, data: []const u8) u32 {
             crc_tables[3][hi & 0xff] ^ crc_tables[2][(hi >> 8) & 0xff] ^ crc_tables[1][(hi >> 16) & 0xff] ^ crc_tables[0][hi >> 24];
         p = p[8..];
     }
-    for (p) |b| c = crc_tables[0][(c ^ b) & 0xff] ^ (c >> 8);
+    for b in p { c = crc_tables[0][(c ^ b) & 0xff] ^ (c >> 8); }
     return ~c;
 }
 
@@ -27,13 +27,13 @@ const crc_tables = comptime make_crc_tables();
 
 fn make_crc_tables() [8][256]u32 {
     var t: [8][256]u32 = undefined;
-    for (0..256) |i| {
+    for i in [0..256) {
         var c = i as u32;
-        for (0..8) |_| c = if (c & 1 != 0) 0xedb88320 ^ (c >> 1) else c >> 1;
+        for _ in [0..8) { c = if (c & 1 != 0) 0xedb88320 ^ (c >> 1) else c >> 1; }
         t[0][i] = c;
     }
-    for (1..8) |k| {
-        for (0..256) |i| t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 0xff];
+    for k in [1..8) {
+        for i in [0..256) { t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 0xff]; }
     }
     return t;
 }
@@ -50,7 +50,7 @@ pub fn adler32_update(adler: u32, data: []const u8) u32 {
     var p = data;
     while (p.len > 0) {
         const n = #min(p.len, 5552);
-        for (p[0..n]) |x| {
+        for x in p[0..n] {
             s1 += x;
             s2 += s1;
         }
@@ -70,6 +70,6 @@ test "CRC32 和 Adler-32：已知的值、分段接着算一样" {
     #expect(adler32("Wikipedia") == 0x11e60398) catch |err| return err;
     #expect(adler32_update(adler32("Wiki"), "pedia") == 0x11e60398) catch |err| return err;
     var big: [20000]u8 = undefined;
-    for (0..big.len) |i| big[i] = 0xff;
+    for i in [0..big.len) { big[i] = 0xff; }
     #expect(adler32(&big) == adler32_update(adler32(big[0..7000]), big[7000..])) catch |err| return err;
 }

@@ -75,7 +75,7 @@ def generate():
         out.append('')
     out.append('// 名字 → 它的出处（没有的是 null）')
     out.append('pub fn find(list: []const Doc, name: []const u8) ?Doc {')
-    out.append('    for (list) |d| {')
+    out.append('    for d in list {')
     out.append('        if (d.name == name) return d;')
     out.append('    }')
     out.append('    return null;')

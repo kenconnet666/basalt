@@ -45,11 +45,11 @@ pub const Sha1 = struct {
         var pad = #zero([72]u8);
         pad[0] = 0x80;
         const n = if (self.buf_len < 56) 56 - self.buf_len else 120 - self.buf_len;
-        for (0..8) |i| pad[n + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6));
+        for i in [0..8) { pad[n + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6)); }
         self.update(pad[0 .. n + 8]);
         var out: [20]u8 = undefined;
-        for (0..5) |i| {
-            for (0..4) |j| out[4 * i + j] = #trunc(u8, self.h[i] >> ((24 - 8 * j) as u5));
+        for i in [0..5) {
+            for j in [0..4) { out[4 * i + j] = #trunc(u8, self.h[i] >> ((24 - 8 * j) as u5)); }
         }
         return out;
     }
@@ -63,14 +63,14 @@ pub const Sha1 = struct {
 
 fn compress(h: *[5]u32, block: []const u8) void {
     var w: [80]u32 = undefined;
-    for (0..16) |i| w[i] = (block[4 * i] as u32) << 24 | (block[4 * i + 1] as u32) << 16 | (block[4 * i + 2] as u32) << 8 | (block[4 * i + 3] as u32);
-    for (16..80) |i| w[i] = #rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    for i in [0..16) { w[i] = (block[4 * i] as u32) << 24 | (block[4 * i + 1] as u32) << 16 | (block[4 * i + 2] as u32) << 8 | (block[4 * i + 3] as u32); }
+    for i in [16..80) { w[i] = #rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1); }
     var a = h[0];
     var b = h[1];
     var c = h[2];
     var d = h[3];
     var e = h[4];
-    for (0..80) |i| {
+    for i in [0..80) {
         var f: u32 = 0;
         var k: u32 = 0;
         if (i < 20) {
@@ -109,8 +109,8 @@ test "SHA-1：FIPS 180 的例子（abc、448 位、一百万个 a）" {
     #expect(d2[0..] == want_448[0..]) catch |err| return err;
     var h = Sha1.init();
     var chunk: [1000]u8 = undefined;
-    for (&chunk) |*c| c.* = 'a';
-    for (0..1000) |_| h.update(&chunk);
+    for *c in &chunk { c.* = 'a'; }
+    for _ in [0..1000) { h.update(&chunk); }
     const want_m = [_]u8{ 0x34, 0xaa, 0x97, 0x3c, 0xd4, 0xc4, 0xda, 0xa4, 0xf6, 0x1e, 0xeb, 0x2b, 0xdb, 0xad, 0x27, 0x31, 0x65, 0x34, 0x01, 0x6f };
     const d3 = h.final();
     #expect(d3[0..] == want_m[0..]) catch |err| return err;

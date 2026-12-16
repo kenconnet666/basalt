@@ -31,8 +31,8 @@ pub fn delegates(x: Ctx, t: *Type) void {
     var b = Body{ .x };
     var plans: List(Forward) = .{};
     var conflicted: List([]const u8) = .{};
-    for (decl.data.container_type.fields) |fd| {
-        for (fd.attrs) |*a| {
+    for fd in decl.data.container_type.fields {
+        for *a in fd.attrs {
             if (a.name != "delegate") continue;
             const fi = info.field_index(fd.name) orelse continue;
             var ft = info.fields.items[fi].ty;
@@ -45,7 +45,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
             var names: List(Target) = .{};
             const it_t: ?*Type = if (a.args.len == 1 and a.args[0].data != .anon_init) as_type_name(x, a.args[0]) else null;
             if (a.args.len == 1 and a.args[0].data == .anon_init) { // .{ .set_tint }：只转发点名的
-                for (a.args[0].data.anon_init) |item| {
+                for item in a.args[0].data.anon_init {
                     const v = item.value;
                     if (item.name.len != 0 or v.data != .enum_lit) {
                         rep(&b, "S025", v.span, $"'@delegate(.{{ … }})' lists method names: '.{{ .name, … }}'");
@@ -60,7 +60,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
                 }
             } else if (it_t != null and it_t.?.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
                 const it = it_t.?.data.interface_;
-                for (it.methods.items, 0..) |im, k| {
+                for im, k in it.methods.items, [0..) {
                     if (method_of(w, ft, im.name)) |m| {
                         names.push(b.al(), .{ .name = im.name, .func = m }).!;
                     } else if (im.decl.body != null) {
@@ -74,10 +74,10 @@ pub fn delegates(x: Ctx, t: *Type) void {
                 names.deinit(b.al());
                 continue;
             }
-            for (names.items) |nm| {
+            for nm in names.items {
                 if (nd.methods.contains(nm.name) or conflicted.items.contains(nm.name)) continue; // 自己写了：不生成
                 var other: ?Forward = null;
-                for (plans.items) |p| {
+                for p in plans.items {
                     if (p.name == nm.name) other = p;
                 }
                 if (other) |o| {
@@ -92,7 +92,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
             names.deinit(b.al());
         }
     }
-    for (plans.items) |p| {
+    for p in plans.items {
         if (!conflicted.items.contains(p.name)) forward_fn(&b, t, p.field, p.name, p.target);
     }
     conflicted.deinit(b.al());
@@ -115,7 +115,7 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     const tt = b.tt();
     var params: List(ParamSpec) = .{};
     params.push(b.al(), .{ .name = "self", .ty = if (sp) tt.pointer(t, self0.?.data.pointer.is_const, false, false) else t }).!;
-    for (1..sig.params.len) |k| {
+    for k in [1..sig.params.len) {
         const pname = if (k < target.params.len) target.params[k].name else fmt.alloc_print(b.al(), $"arg{k}").!;
         params.push(b.al(), .{ .name = pname, .ty = sig.params[k] }).!;
     }
@@ -135,7 +135,7 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     }
     var args: List(*hir.Expr) = .{};
     args.push(b.al(), arg0).!;
-    for (f.params[1..]) |l| args.push(b.al(), local_ref(b, l, s)).!;
+    for l in f.params[1..] { args.push(b.al(), local_ref(b, l, s)).!; }
     const call = mk(b, sig.ret, s, .{ .call = .{ .callee = target, .args = args.to_owned_slice(b.al()).! } });
     const blk = new_block(b, s);
     blk.stmts.push(b.al(), st(b, s, if (sig.ret.data == .void_) .{ .expr = call } else .{ .return_ = .{ .value = call } })).!;
@@ -155,7 +155,7 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
         return;
     }
     const tt = b.tt();
-    for (a.args) |arg| {
+    for arg in a.args {
         const what: []const u8 = if (arg.data == .enum_lit) arg.data.enum_lit else "";
         if (what == "eq") {
             if (nd.ops.contains("operator==")) continue; // 手写了的用手写的
@@ -215,11 +215,11 @@ fn synth_fn(b: *Body, t: *Type, name: []const u8, params: []const ParamSpec, ret
     const w = b.x.c.w;
     const decl = mem.create(a, ast.FnDecl).!;
     const ps = mem.alloc(a, ast.Param, params.len).!;
-    for (params, 0..) |p, i| ps[i] = .{ .name = p.name, .span = nd.span };
+    for p, i in params, [0..) { ps[i] = .{ .name = p.name, .span = nd.span }; }
     decl.* = .{ .name, .name_span = nd.name_span, .params = ps, .is_pub = true };
     const locals = mem.alloc(a, *hir.Local, params.len).!;
     const tys = mem.alloc(a, *Type, params.len).!;
-    for (params, 0..) |p, i| {
+    for p, i in params, [0..) {
         const l = mem.create(a, hir.Local).!;
         l.* = .{ .name = p.name, .ty = p.ty, .span = b.at(nd.span), .is_param = true, .used = true, .param_index = i as u32 };
         locals[i] = l;
@@ -276,12 +276,12 @@ fn derive_deinit(b: *Body, t: *Type) void {
     if (dfs.items.len > 0) { // 参数名照第一个字段的 deinit
         const first = dfs.items[0];
         const fps = first.ty.?.data.function.params;
-        for (1..fps.len) |k| params.push(b.al(), .{ .name = first.params[k].name, .ty = fps[k] }).!;
-        for (dfs.items, 0..) |df, k| {
+        for k in [1..fps.len) { params.push(b.al(), .{ .name = first.params[k].name, .ty = fps[k] }).!; }
+        for df, k in dfs.items, [0..) {
             const ps = df.ty.?.data.function.params;
             var same = ps.len == fps.len;
             if (same) {
-                for (1..ps.len) |m| same = same and ps[m] == fps[m];
+                for m in [1..ps.len) { same = same and ps[m] == fps[m]; }
             }
             if (!same) {
                 const fd = si.fields.items[owned.items[k]];
@@ -293,7 +293,7 @@ fn derive_deinit(b: *Body, t: *Type) void {
     const span = nd.span;
     const body = new_block(b, span);
     const self = mk(b, t, span, .{ .deref = param_ref(b, f, 0) });
-    for (owned.items, 0..) |fi, k| {
+    for fi, k in owned.items, [0..) {
         const df = dfs.items[k];
         const sig = df.ty.?.data.function;
         const field = mk(b, si.fields.items[fi].ty, span, .{ .field = .{ .base = self, .index = fi as u32 } });
@@ -333,7 +333,7 @@ fn derive_format(b: *Body, t: *Type) void {
     var c = open_chain(b, param_ref(b, f, 1), span, span) orelse return;
     const si = t.data.struct_;
     chain_text(b, &c, fmt.alloc_print(b.al(), $"{nd.display}{if (si.fields.items.len == 0) "{}" else "{ "}").!, span);
-    for (si.fields.items, 0..) |fd, i| {
+    for fd, i in si.fields.items, [0..) {
         chain_text(b, &c, fmt.alloc_print(b.al(), $"{if (i != 0) ", ." else "."}{fd.name} = ").!, span);
         const v = mk(b, fd.ty, span, .{ .field = .{ .base = param_ref(b, f, 0), .index = i as u32 } });
         const quoted = types.is_string(fd.ty);

@@ -42,8 +42,8 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) anyerr
     const text = io.read_file(fs, a, path) catch |err| return err;
     fs.delete(path) catch |err| { mem.free(a, text); return err; };
     if (!ordered) { // 只查都醒了：三个排好
-        for (0..2) |i| {
-            for (0 .. 2 - i) |j| {
+        for i in [0..2) {
+            for j in [0 .. 2 - i) {
                 if (log.order[j] > log.order[j + 1]) {
                     const t = log.order[j];
                     log.order[j] = log.order[j + 1];
@@ -64,7 +64,7 @@ fn nap(fs: io.Io, count: *u32) void {
 fn many(fs: io.Io, a: mem.Allocator) anyerror!u32 {
     var count: u32 = 0;
     var g = io.Group.init(fs, a);
-    for (0..1000) |_| (g.spawn(nap, .{ fs, &count }) catch |err| return err);
+    for _ in [0..1000) { (g.spawn(nap, .{ fs, &count }) catch |err| return err); }
     g.wait();
     io.print($"many: {count}");
     return 7;

@@ -35,7 +35,7 @@ pub fn main() anyerror!void {
     var full: []u8 = undefined;
     if (builtin.os == .windows) {
         const root = (process.env_var(a, "SystemRoot") catch |err| { lib.deinit(); return err; }) orelse (mem.dupe(a, u8, "C:\\Windows") catch |err| { lib.deinit(); return err; });
-        for (root) |*ch| {
+        for *ch in root {
             if (ch.* == '\\') ch.* = '/';
         }
         const exit_value = (fmt.alloc_print(a, $"{root}/System32/kernel32.dll") catch |err| { mem.free(a, root); lib.deinit(); return err; });

@@ -22,7 +22,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     if (it.atomic_op()) |op| {
         var args: [3]Val = undefined;
         const n = op.arity();
-        for (it.args[0..n], 0..) |arg, i| args[i] = exprs.emit(e, arg);
+        for arg, i in it.args[0..n], [0..) { args[i] = exprs.emit(e, arg); }
         return emit_atomic(e, x.span, x.ty, if (n == 0) null else it.args[0].ty, op, args[0..n]);
     }
     switch (it.op) {
@@ -32,7 +32,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
     }
     // 结构体的实参（#bit_cast）是地址；#shuffle 的掩码是常量，直接拿来用、不生成
     var vs: [6]Val = undefined;
-    for (it.args, 0..) |a, i| vs[i] = if (it.op == .shuffle and i == it.args.len - 1) .{} else exprs.emit(e, a);
+    for a, i in it.args, [0..) { vs[i] = if (it.op == .shuffle and i == it.args.len - 1) .{} else exprs.emit(e, a); }
     const v = vs[0..it.args.len];
     const api = e.api;
     const t0: ?*Type = if (it.args.len == 0) null else types.scalar_of(it.args[0].ty); // #min / #abs / #sqrt ……对向量逐个分量
@@ -150,7 +150,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
                 else => "llvm.spv.num.workgroups",
             };
             var vec = api.get_poison(api.vector_type(e.int_t(32), 3));
-            for (0..3) |d| {
+            for d in [0..3) {
                 const c = e.call_intrinsic(name, &.{e.int_t(32)}, &.{e.i32_const(d as u32)});
                 vec = api.build_insert_element(e.b, vec, c, e.i32_const(d as u32), "");
             }
@@ -550,7 +550,7 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
         .shuffle => {
             const lanes = it.args[^1].data.array_init;
             const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, lanes.len).!;
-            for (lanes, 0..) |l, i| ms[i] = e.i32_const(#trunc(u32, l.data.int));
+            for l, i in lanes, [0..) { ms[i] = e.i32_const(#trunc(u32, l.data.int)); }
             const a = v[0].a.?;
             const b = if (it.args.len == 3) v[1].a.? else api.get_poison(api.type_of(a));
             return .{ .a = api.build_shuffle_vector(e.b, a, b, api.const_vector(ms.ptr, ms.len as u32), "") };
@@ -561,7 +561,7 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
             var m = v[0].a.?;
             if (e.opts.platform.big_endian()) {
                 const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, n).!;
-                for (0..n) |k| ms[k] = e.i32_const((n - 1 - k) as u32);
+                for k in [0..n) { ms[k] = e.i32_const((n - 1 - k) as u32); }
                 m = api.build_shuffle_vector(e.b, m, api.get_undef(api.type_of(m)), api.const_vector(ms.ptr, n as u32), "");
             }
             return .{ .a = api.build_bit_cast(e.b, m, e.int_t(n), "") };
@@ -571,8 +571,8 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
             const mt = it.args[0].ty.data.vector;
             const cols = mt.len / mt.rows;
             const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, mt.len).!;
-            for (0..mt.rows) |r| {
-                for (0..cols) |c| ms[r * cols + c] = e.i32_const((c * mt.rows + r) as u32);
+            for r in [0..mt.rows) {
+                for c in [0..cols) { ms[r * cols + c] = e.i32_const((c * mt.rows + r) as u32); }
             }
             return .{ .a = api.build_shuffle_vector(e.b, v[0].a, api.get_poison(api.type_of(v[0].a)), api.const_vector(ms.ptr, mt.len), "") };
         },
@@ -683,7 +683,7 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
     const et = e.mem_type(vi.elem);
     const tmp = e.new_slot(vt, "strided");
     if (!load) e.store_vector(tmp, vt, v[1].a.?, e.align_of(vt));
-    for (0..cols) |j| {
+    for j in [0..cols) {
         var ci = [_]?*llvm.Value{api.build_mul(e.b, stride, e.usize_const(j), "")};
         const col = api.build_in_bounds_gep2(e.b, et, p, &ci, 1, "");
         var pi = [_]?*llvm.Value{e.usize_const(j * rows)};
@@ -747,7 +747,7 @@ fn with_align(e: *Emitter, call: *llvm.Value, k: u32, al: u32) *llvm.Value {
 // <0, 1, …, n-1>（i64）
 fn iota(e: *Emitter, n: u32) *llvm.Value {
     const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, n).!;
-    for (xs, 0..) |*p, i| p.* = e.usize_const(i);
+    for *p, i in xs, [0..) { p.* = e.usize_const(i); }
     return e.api.const_vector(xs.ptr, n);
 }
 
@@ -757,9 +757,9 @@ fn iota(e: *Emitter, n: u32) *llvm.Value {
 fn mat_multiply(e: *Emitter, rt: *Type, a: *llvm.Value, b: *llvm.Value, r: u32, k: u32, c: u32, fl: bool) *llvm.Value {
     const api = e.api;
     var out = api.get_poison(e.value_type(rt));
-    for (0..c) |j| {
+    for j in [0..c) {
         var acc: ?*llvm.Value = null;
-        for (0..k) |q| {
+        for q in [0..k) {
             const aq = column(e, a, r, q as u32);
             const bqj = e.splat(api.build_extract_element(e.b, b, e.i32_const((j * k + q) as u32), ""), r);
             if (acc) |s| {
@@ -768,7 +768,7 @@ fn mat_multiply(e: *Emitter, rt: *Type, a: *llvm.Value, b: *llvm.Value, r: u32, 
                 acc = if (fl) api.build_f_mul(e.b, aq, bqj, "") else api.build_mul(e.b, aq, bqj, "");
             }
         }
-        for (0..r) |i| out = api.build_insert_element(e.b, out, api.build_extract_element(e.b, acc, e.i32_const(i as u32), ""), e.i32_const((j * r + i) as u32), "");
+        for i in [0..r) { out = api.build_insert_element(e.b, out, api.build_extract_element(e.b, acc, e.i32_const(i as u32), ""), e.i32_const((j * r + i) as u32), ""); }
     }
     return out;
 }
@@ -776,7 +776,7 @@ fn mat_multiply(e: *Emitter, rt: *Type, a: *llvm.Value, b: *llvm.Value, r: u32, 
 // 按列主序的 m 的第 j 列（rows 个分量）
 fn column(e: *Emitter, m: *llvm.Value, rows: u32, j: u32) *llvm.Value {
     const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, rows).!;
-    for (ms, 0..) |*p, i| p.* = e.i32_const(j * rows + i as u32);
+    for *p, i in ms, [0..) { p.* = e.i32_const(j * rows + i as u32); }
     return e.api.build_shuffle_vector(e.b, m, e.api.get_poison(e.api.type_of(m)), e.api.const_vector(ms.ptr, rows), "");
 }
 
@@ -806,7 +806,7 @@ fn arm_aes(e: *Emitter, op: hir.Intr, s: *llvm.Value, k: ?*llvm.Value) *llvm.Val
             const words = api.build_bit_cast(e.b, s, v4, "");
             const rcon = api.build_z_ext(e.b, k.?, e.int_t(32), "");
             var out = api.get_undef(v4);
-            for ([_]u32{ 1, 3 }, 0..) |lane, i| {
+            for lane, i in ([_]u32{ 1, 3 }), [0..) {
                 var mask = [_]?*llvm.Value{ e.i32_const(lane), e.i32_const(lane), e.i32_const(lane), e.i32_const(lane) };
                 const dup = api.build_shuffle_vector(e.b, words, api.get_undef(v4), api.const_vector(&mask, 4), "");
                 const sub = e.call_intrinsic("llvm.aarch64.crypto.aese", &.{}, &.{ api.build_bit_cast(e.b, dup, v16, ""), zero });

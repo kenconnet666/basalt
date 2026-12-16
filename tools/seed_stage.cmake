@@ -1,4 +1,4 @@
-# 只在旧种子编第一级时还原它认识的插值函数、反射循环和 lambda 写法。
+# 旧种子只读兼容副本，还原插值、循环、lambda 和已迁移的标准库接口。
 # 新种子直接读仓库。下次更新 tools/seed.txt 后删掉此适配并恢复直接调用。
 cmake_minimum_required(VERSION 3.22)
 get_filename_component(root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
@@ -14,7 +14,10 @@ execute_process(COMMAND "${SEED}" dump ast "${dir}/seed-lambda.bsl"
 file(WRITE "${dir}/seed-result.bsl" "const E = enum { bad };\nfn value() u32 | !E { return error.bad; }\npub fn use() u32 { return value() catch 0; }\n")
 execute_process(COMMAND "${SEED}" check "${dir}/seed-result.bsl"
                 RESULT_VARIABLE result_status OUTPUT_QUIET ERROR_QUIET)
-if(tokens MATCHES "kw_inline" OR NOT lambda_status EQUAL 0 OR NOT result_status EQUAL 0)
+file(WRITE "${dir}/seed-loop.bsl" "fn probe() void { for x in [0..2) { _ = x; } }\n")
+execute_process(COMMAND "${SEED}" dump ast "${dir}/seed-loop.bsl"
+                RESULT_VARIABLE loop_status OUTPUT_QUIET ERROR_QUIET)
+if(tokens MATCHES "kw_inline" OR NOT lambda_status EQUAL 0 OR NOT result_status EQUAL 0 OR NOT loop_status EQUAL 0)
     set(src "${dir}/seed-input")
     file(GLOB_RECURSE inputs RELATIVE "${root}" "${root}/selfhost/*" "${root}/std/*")
     foreach(path IN LISTS inputs)
@@ -42,17 +45,21 @@ if(tokens MATCHES "kw_inline" OR NOT lambda_status EQUAL 0 OR NOT result_status 
             endif()
             if(tokens MATCHES "kw_inline")
                 string(REGEX REPLACE "(^|\n)([ \t]*(pub )?)fn ([^\n(]+\\([^\n]*: (fmt\\.)?Interp[,)])" "\\1\\2inline fn \\4" code "${code}")
-                string(REGEX REPLACE "(^|\n)([ \t]*)for \\((#(fields|decls|params|parts)\\()" "\\1\\2inline for (\\3" code "${code}")
-                string(REPLACE "for (comptime " "inline for (" code "${code}")
-                if(path STREQUAL "std/io/group.bsl")
-                    string(REPLACE "for (fs) |f|" "inline for (fs) |f|" code "${code}")
-                endif()
             endif()
             file(WRITE "${src}/${path}" "${code}")
         else()
             file(COPY_FILE "${root}/${path}" "${src}/${path}" ONLY_IF_DIFFERENT)
         endif()
     endforeach()
+    if(NOT loop_status EQUAL 0)
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        set(mode plain)
+        if(tokens MATCHES "kw_inline")
+            set(mode inline)
+        endif()
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/seed_loops.py"
+                        "${SEED}" "${src}" "${mode}" COMMAND_ERROR_IS_FATAL ANY)
+    endif()
 endif()
 set(ENV{BASALT_STD} "${src}/std/core")
 execute_process(COMMAND "${SEED}" build "${src}/selfhost/main.bsl" --release -o "${dest}"

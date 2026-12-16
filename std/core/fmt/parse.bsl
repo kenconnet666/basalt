@@ -30,7 +30,7 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) T | !ParseError {
     const unsigned = ~(0 as T) > 0;
     var v: T = 0;
     var prev_sep = false;
-    for (digits) |c| {
+    for c in digits {
         if (c == '_') {
             if (prev_sep) return error.invalid_number;
             prev_sep = true;

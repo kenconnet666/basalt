@@ -29,12 +29,12 @@ fn make_x(x: u32) P {
 
 fn total(xs: []const u32) u32 {
     var s: u32 = 0;
-    for (xs) |x| s += x;
+    for x in xs { s += x; }
     return s;
 }
 
 fn bump(xs: []u32) u32 {
-    for (xs) |*x| x.* += 1;
+    for *x in xs { x.* += 1; }
     return total(xs);
 }
 

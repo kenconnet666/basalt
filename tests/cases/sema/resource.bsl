@@ -127,8 +127,8 @@ fn drop_copy(h: *Holder) void {
 }
 
 pub fn main() void {
-    for (managed()) |value| _ = value;
-    for (conditional(true)) |value| _ = value;
+    for value in managed() { _ = value; }
+    for value in conditional(true) { _ = value; }
     if (released_then_returned()) |r| _ = r.n else |_| {}
     _ = released_then_returned_plain().n;
     early_manual(true) catch {};

@@ -71,7 +71,7 @@ fn add_dir(w: *Watcher, rel: []const u8) FsError!void {
     if (!w.recursive) { full.deinit(w.a); return; };
     const entries = read_dir_path(w.a, full.items) catch |err| { full.deinit(w.a); return err; };
     const run_add_dir: Fn() FsError!void = || => {
-        for (entries) |e| {
+        for e in entries {
             if (!e.is_dir) continue;
             var sub: List(u8) = .{};
             sub.append_slice(w.a, rel) catch { sub.deinit(w.a); return error.out_of_memory; };

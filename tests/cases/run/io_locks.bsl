@@ -23,7 +23,7 @@ const Shared = struct {
 
 // 拿着锁时让出一下：没有锁的话别的协程会在中间插进来，加丢
 fn bump(fs: io.Io, s: *Shared) void {
-    for (0..20) |_| {
+    for _ in [0..20) {
         var g = s.m.lock(fs);
         const v = s.count;
         fs.sleep(.from_ns(1000)) catch {};
@@ -66,7 +66,7 @@ const Board = struct {
 };
 
 fn rw_writer(fs: io.Io, s: *Board) void {
-    for (0..20) |_| {
+    for _ in [0..20) {
         var g = s.rw.write(fs);
         s.a += 1;
         fs.sleep(.from_ns(1000)) catch {};
@@ -76,7 +76,7 @@ fn rw_writer(fs: io.Io, s: *Board) void {
 }
 
 fn rw_reader(fs: io.Io, s: *Board) void {
-    for (0..20) |_| {
+    for _ in [0..20) {
         var g = s.rw.read(fs);
         const x = s.a;
         fs.sleep(.from_ns(1000)) catch {};
@@ -93,7 +93,7 @@ fn cond_waiter(fs: io.Io, s: *Board) void {
 }
 
 fn at_barrier(fs: io.Io, s: *Board) void {
-    for (0..3) |_| { // 三轮
+    for _ in [0..3) { // 三轮
         if (s.bar.wait(fs) == 0) {
             var g = s.m.lock(fs);
             s.last += 1;
@@ -103,7 +103,7 @@ fn at_barrier(fs: io.Io, s: *Board) void {
 }
 
 fn producer(fs: io.Io, q: *io.Queue(u32), from: u32) void {
-    for (0..100) |i| q.put(fs, from + (i as u32)) catch return;
+    for i in [0..100) { q.put(fs, from + (i as u32)) catch return; }
 }
 
 fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
@@ -117,17 +117,17 @@ fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
 fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     var s: Shared = .{};
     var counters = io.Group.init(fs, a);
-    for (0..5) |_| (counters.spawn(bump, .{ fs, &s }) catch |err| return err);
+    for _ in [0..5) { (counters.spawn(bump, .{ fs, &s }) catch |err| return err); }
     counters.wait();
     #expect(s.count == 100) catch |err| return err;
 
     var limited_group = io.Group.init(fs, a);
-    for (0..10) |_| (limited_group.spawn(limited, .{ fs, &s }) catch |err| return err);
+    for _ in [0..10) { (limited_group.spawn(limited, .{ fs, &s }) catch |err| return err); }
     limited_group.wait();
     #expect(s.most >= 1 and s.most <= 3) catch |err| return err;
 
     var waiters = io.Group.init(fs, a);
-    for (0..4) |_| (waiters.spawn(waiter, .{ fs, &s }) catch |err| return err);
+    for _ in [0..4) { (waiters.spawn(waiter, .{ fs, &s }) catch |err| return err); }
     fs.sleep(.from_ms(5)) catch {};
     #expect(s.released == 0) catch |err| return err;
     s.go.set(fs);
@@ -137,12 +137,12 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     // 读写锁：写的中间让出也没有读者读到一半；条件变量的 broadcast；屏障三轮、每轮一个拿到 0
     var bd: Board = .{};
     var rw_group = io.Group.init(fs, a);
-    for (0..2) |_| (rw_group.spawn(rw_writer, .{ fs, &bd }) catch |err| return err);
-    for (0..3) |_| (rw_group.spawn(rw_reader, .{ fs, &bd }) catch |err| return err);
+    for _ in [0..2) { (rw_group.spawn(rw_writer, .{ fs, &bd }) catch |err| return err); }
+    for _ in [0..3) { (rw_group.spawn(rw_reader, .{ fs, &bd }) catch |err| return err); }
     rw_group.wait();
     #expect(!bd.torn and bd.a == 40 and bd.b == 40) catch |err| return err;
     var cond_group = io.Group.init(fs, a);
-    for (0..3) |_| (cond_group.spawn(cond_waiter, .{ fs, &bd }) catch |err| return err);
+    for _ in [0..3) { (cond_group.spawn(cond_waiter, .{ fs, &bd }) catch |err| return err); }
     fs.sleep(.from_ms(5)) catch {};
     var mg = bd.m.lock(fs);
     bd.ready = true;
@@ -151,7 +151,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
     cond_group.wait();
     #expect(bd.woke == 3) catch |err| return err;
     var barrier_group = io.Group.init(fs, a);
-    for (0..4) |_| (barrier_group.spawn(at_barrier, .{ fs, &bd }) catch |err| return err);
+    for _ in [0..4) { (barrier_group.spawn(at_barrier, .{ fs, &bd }) catch |err| return err); }
     barrier_group.wait();
     #expect(bd.last == 3) catch |err| return err;
 
@@ -161,9 +161,9 @@ fn exercise(fs: io.Io, a: mem.Allocator) anyerror!void {
         var sum: u64 = 0;
         var sm: io.Mutex = .{};
         var consumers = io.Group.init(fs, a);
-        for (0..2) |_| (consumers.spawn(consumer, .{ fs, &q, &sum, &sm }) catch |err| return err);
+        for _ in [0..2) { (consumers.spawn(consumer, .{ fs, &q, &sum, &sm }) catch |err| return err); }
         var producers = io.Group.init(fs, a);
-        for (0..3) |k| (producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 }) catch |err| return err);
+        for k in [0..3) { (producers.spawn(producer, .{ fs, &q, (k as u32) * 1000 }) catch |err| return err); }
         producers.wait();
         q.close(fs);
         consumers.wait();
@@ -190,7 +190,7 @@ fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {
 // 一个普通的线程往队列里放（它的 futex_wake 请循环的线程去叫），循环里的协程取
 fn thread_producer(fs: io.Io, q: *io.Queue(u32)) void {
     thread.sleep(.from_ms(20));
-    for (0..50) |i| q.put(fs, i as u32) catch return;
+    for i in [0..50) { q.put(fs, i as u32) catch return; }
     q.close(fs);
 }
 

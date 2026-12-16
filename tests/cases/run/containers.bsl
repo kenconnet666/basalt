@@ -15,7 +15,7 @@ test "deque" {
     const a = testing.allocator();
     var q: Deque(u32) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        for (0..20) |i| (q.push_back(a, i as u32) catch |err| return err);
+        for i in [0..20) { (q.push_back(a, i as u32) catch |err| return err); }
         q.push_front(a, 100) catch |err| return err;
         #expect(q.len() == 21 and q.front().? == 100 and q.back().? == 19) catch |err| return err;
         #expect(q.pop_front().? == 100 and q.pop_back().? == 19) catch |err| return err;
@@ -41,7 +41,7 @@ test "priority queue" {
     var q = PriorityQueue(i32).init(smaller);
     const run_checks: Fn() anyerror!void = || => {
         const xs = [_]i32{ 5, -1, 9, 3, 3, 0, 12, -7 };
-        for (xs) |x| (q.push(a, x) catch |err| return err);
+        for x in xs { (q.push(a, x) catch |err| return err); }
         #expect(q.peek().? == -7) catch |err| return err;
         var prev: i32 = -100;
         var n: u32 = 0;
@@ -90,11 +90,11 @@ test "small list" {
     const a = testing.allocator();
     var xs: SmallList(u32, 4) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        for (0..4) |i| (xs.push(a, i as u32) catch |err| return err);
+        for i in [0..4) { (xs.push(a, i as u32) catch |err| return err); }
         #expect(xs.is_inline() and xs.len() == 4) catch |err| return err;
         xs.push(a, 4) catch |err| return err;
         #expect(!xs.is_inline() and xs.items()[4] == 4 and xs.items()[0] == 0) catch |err| return err;
-        for (5..40) |i| (xs.push(a, i as u32) catch |err| return err);
+        for i in [5..40) { (xs.push(a, i as u32) catch |err| return err); }
         #expect(xs.len() == 40 and xs.pop().? == 39) catch |err| return err;
     };
     const result = run_checks();

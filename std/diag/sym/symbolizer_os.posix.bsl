@@ -89,7 +89,7 @@ pub fn os_read_exe(a: mem.Allocator) ?[]u8 {
 
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     const z = mem.alloc(a, u8, path.len + 1) catch return null;
-    for (path, 0..) |c, i| z[i] = c;
+    for c, i in path, [0..) { z[i] = c; }
     z[path.len] = 0;
     const exit_value: ?[]u8 = read_z(a, z.ptr as [*:0]const u8);
     mem.free(a, z);

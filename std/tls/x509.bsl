@@ -53,7 +53,7 @@ pub const Der = struct {
             const n = len & 0x7f;
             if (n == 0 or n > 4 or s.len < 2 + n or s[2] == 0) return error.bad_certificate;
             len = 0;
-            for (0..n) |i| len = len << 8 | s[2 + i];
+            for i in [0..n) { len = len << 8 | s[2 + i]; }
             if (len < 0x80) return error.bad_certificate;
             at = 2 + n;
         }
@@ -226,7 +226,7 @@ pub const Certificate = struct {
             if (bc.optional(0x02) catch |err| return err) |n| {
                 if (n.len == 0 or n.len > 2 or n[0] & 0x80 != 0) return error.bad_certificate;
                 var x: u32 = 0;
-                for (n) |byte| x = x << 8 | byte;
+                for byte in n { x = x << 8 | byte; }
                 self.path_len = x;
             }
         } else if (id == oid_key_usage) {
@@ -234,8 +234,8 @@ pub const Certificate = struct {
             if (bits.len < 2) return error.bad_certificate;
             // BIT STRING 的第 0 位是第一个字节的最高位
             var u: u16 = 0;
-            for (0..#min(bits.len - 1, 2)) |i| {
-                for (0..8) |b| {
+            for i in [0..#min(bits.len - 1, 2)) {
+                for b in [0..8) {
                     if ((bits[1 + i] >> ((7 - b) as u3)) & 1 == 1) u |= (1 as u16) << ((8 * i + b) as u4);
                 }
             }
@@ -294,7 +294,7 @@ fn parse_time(e: Element) Error!i64 {
 
 fn digits(s: []const u8) Error!i64 {
     var v: i64 = 0;
-    for (s) |c| {
+    for c in s {
         if (c < '0' or c > '9') return error.bad_certificate;
         v = v * 10 + ((c - '0') as i64);
     }
@@ -329,7 +329,7 @@ fn dns_match(pattern_in: []const u8, host_in: []const u8) bool {
 
 fn eql_ascii_nocase(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
-    for (0..a.len) |i| {
+    for i in [0..a.len) {
         const x = if (a[i] >= 'A' and a[i] <= 'Z') a[i] + 32 else a[i];
         const y = if (b[i] >= 'A' and b[i] <= 'Z') b[i] + 32 else b[i];
         if (x != y) return false;
@@ -343,7 +343,7 @@ fn parse_ip(s: []const u8, out: *[16]u8) usize {
         var tmp: [64]u8 = undefined;
         if (s.len + 4 > tmp.len) return 0;
         tmp[0] = '[';
-        for (0..s.len) |i| tmp[1 + i] = s[i];
+        for i in [0..s.len) { tmp[1 + i] = s[i]; }
         tmp[1 + s.len] = ']';
         tmp[2 + s.len] = ':';
         tmp[3 + s.len] = '1';
@@ -354,7 +354,7 @@ fn parse_ip(s: []const u8, out: *[16]u8) usize {
     var parts: u32 = 0;
     var v: u32 = 0;
     var have = false;
-    for (s) |c| {
+    for c in s {
         if (c == '.') {
             if (!have or parts == 3) return 0;
             out[parts] = v as u8;
@@ -449,7 +449,7 @@ pub const Roots = struct {
 
     // 签 cert 的根（名字对得上、签名验得过）
     fn find_issuer(self: *const Roots, cert: *const Certificate) ?*const Certificate {
-        for (self.certs) |*r| {
+        for *r in self.certs {
             if (r.subject == cert.issuer) {
                 if (cert.verify_signed_by(r)) |_| return r else |_| {}
             }
@@ -472,7 +472,7 @@ pub fn verify_chain(chain: []const Certificate, roots: *const Roots, host: []con
         }
         // 从服务器给的里找签它的中间证书
         var issuer: ?*const Certificate = null;
-        for (chain[1..]) |*c| {
+        for *c in chain[1..] {
             if (c == cur or !(c.subject == cur.issuer)) continue;
             if (cur.verify_signed_by(c)) |_| {
                 issuer = c;

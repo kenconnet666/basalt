@@ -52,7 +52,7 @@ fn path(buf: *[256]u8, dir: []const u8, name: []const u8) anyerror![]const u8 {
 // 收拾临时目录（开始前也收拾一遍：上次被杀掉时留下的 sub 会让写的一方建不了它、一直等）
 fn clean(fs: io.Io, dir: []const u8) void {
     var buf: [256]u8 = undefined;
-    for ([_][]const u8{ "sub/c.txt", "sub", "a.txt", "b.txt", "done.txt" }) |name| {
+    for name in ([_][]const u8{ "sub/c.txt", "sub", "a.txt", "b.txt", "done.txt" }) {
         fs.delete(path(&buf, dir, name) catch return) catch {};
     }
     fs.delete(dir) catch {};

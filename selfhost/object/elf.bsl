@@ -81,7 +81,7 @@ const TypeTable = struct {
     fn intern(self: *TypeTable, ty: Type) u32 {
         if (ty == .composite) return self.ids[ty.composite];
         const name = #tag_name(ty);
-        for (self.data[0..self.len], 0..) |existing, i| if (existing.kind == .base and existing.name == name) return i as u32;
+        for existing, i in self.data[0..self.len], [0..) { if (existing.kind == .base and existing.name == name) return i as u32; }
         const index = self.len;
         self.data[index] = .{ .name, .size = ty.width(), .encoding = if (ty.signed()) dw.enc_signed else dw.enc_unsigned };
         self.len += 1;
@@ -92,7 +92,7 @@ const TypeTable = struct {
 fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_rel: *Bytes, line_rel: *Bytes) Error!dw.Sections {
     const a = arena.allocator();
     var types = TypeTable{ .data = mem.alloc(a, dw.Type, f.types.len + 8) catch |cause| return cause, .ids = mem.alloc(a, u32, f.types.len) catch |cause| return cause };
-    for (f.types, 0..) |def, i| {
+    for def, i in f.types, [0..) {
         const shape = layout.types[i];
         var ty = dw.Type{ .size = shape.size.bytes };
         if (def == .array) {
@@ -102,7 +102,7 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
         } else {
             const rec = if (def == .structure) def.structure else def.overlay;
             const fields = mem.alloc(a, dw.Member, rec.fields.len) catch |cause| return cause;
-            for (rec.fields, 0..) |field, j| {
+            for field, j in rec.fields, [0..) {
                 fields[j] = .{ .name = field.name, .type_index = types.intern(field.ty), .offset = shape.offsets[j] };
             }
             ty.kind = if (def == .structure) .structure else .overlay;
@@ -117,38 +117,38 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
     var labels = arena.list(dw.Label);
     if (f.coroutine) |co| {
         const base = -16 - (f.locals[0].slot as i64);
-        for (co.fields) |field| {
+        for field in co.fields {
             vars.push(.{ .name = field.name, .type_index = types.intern(field.ty), .frame_offset = base,
                 .is_param = field.param, .indirect = field.offset,
                 .live = .{ .begin = layout.body_at + field.start, .end = layout.epilogue_at } }) catch |cause| return cause;
         }
-        for (co.states, 0..) |at, i| {
+        for at, i in co.states, [0..) {
             labels.push(.{ .name = fmt.alloc_print(a, $"{coro_marker}{i}") catch |cause| return cause, .offset = layout.body_at + at }) catch |cause| return cause;
         }
     }
-    for (f.locals, 0..) |v, i| {
+    for v, i in f.locals, [0..) {
         if (f.coroutine != null and i < 2) continue;
         const live = layout.ranges[i];
         vars.push(.{ .name = v.name, .type_index = types.intern(v.ty), .frame_offset = -16 - (v.slot as i64), .is_param = v.param, .scope = v.scope, .live = .{ .begin = live.begin, .end = live.end } }) catch |cause| return cause;
     }
     var origins = arena.list(dw.Inlinee);
-    for (f.inlinees) |origin| (origins.push(.{ .name = origin.name, .file = origin.file, .line = origin.line, .result_type = types.intern(origin.result) }) catch |cause| return cause);
+    for origin in f.inlinees { (origins.push(.{ .name = origin.name, .file = origin.file, .line = origin.line, .result_type = types.intern(origin.result) }) catch |cause| return cause); }
     const funcs = [_]dw.Func{.{ .labels = labels.items(), .inlinees = origins.items(), .name = f.name, .low = 0, .size = layout.size(), .line = f.line, .result_type = if (f.coroutine != null) null else types.intern(f.result), .vars = vars.items(), .blocks = layout.blocks }};
     var rows = arena.list(dw.Row);
     rows.push(.{ .addr = 0, .line = f.line }) catch |cause| return cause;
     // 行号属于最内层的内联函数。离开它后，恢复外层的文件而不是继续沿用上一行。
     const owners = mem.alloc(a, u32, f.blocks.len + 1) catch |cause| return cause;
     owners[0] = 0;
-    for (f.blocks, 1..) |block, id| owners[id] = if (block.site) |site| f.inlinees[site.origin].file else owners[block.parent];
+    for block, id in f.blocks, [1..) { owners[id] = if (block.site) |site| f.inlinees[site.origin].file else owners[block.parent]; }
     var scopes = Scopes.init(f.blocks, f.body.len) catch return error.invalid_object;
-    for (f.lines) |row| {
+    for row in f.lines {
         const active = scopes.at(row.offset);
         rows.push(.{ .addr = layout.body_at + row.offset, .file = owners[active], .line = row.line }) catch |cause| return cause;
     }
     rows.push(.{ .addr = layout.size(), .line = 0, .end_sequence = true }) catch |cause| return cause;
     var files = arena.list(dw.File);
     files.push(.{ .name = f.source }) catch |cause| return cause;
-    for (f.other_sources) |path| (files.push(.{ .name = path }) catch |cause| return cause);
+    for path in f.other_sources { (files.push(.{ .name = path }) catch |cause| return cause); }
     const unit = dw.Unit{ .name = f.source, .files = files.items(), .types = types.data[0..types.len], .funcs = &funcs, .rows = rows.items() };
     var refs: List(dw.Fixup) = .{};
     const sections = dw.encode_relocatable(a, &unit, &refs) catch |err| {
@@ -156,7 +156,7 @@ fn debug_info(arena: *mem.Arena, f: *const Function, layout: *const Frame, info_
         refs.deinit(a);
         return error.out_of_memory;
     };
-    for (refs.items) |r| {
+    for r in refs.items {
         const target: u32 = switch (r.target) { .text => 1, .abbrev => 2, .line => 3, .loclists => 4 };
         // R_X86_64_64 写运行地址，R_X86_64_32 写合并后调试段的节内偏移。
         rela(if (r.section == .info) info_rel else line_rel, r.offset, target, if (r.target == .text) 1 else 10, r.addend as i64) catch |cause| { refs.deinit(a); return cause; };
@@ -180,16 +180,16 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
         var strings = Bytes.init(&arena);
         strings.byte(0) catch |cause| return cause;
         symbols.zeros(24) catch |cause| return cause;
-        for ([_]u16{ 1, 3, 5, 12 }) |idx| (symbol(&symbols, 0, 3, idx, 0) catch |cause| return cause);
+        for idx in ([_]u16{ 1, 3, 5, 12 }) { (symbol(&symbols, 0, 3, idx, 0) catch |cause| return cause); }
         symbol(&symbols, strings.pos(), 0x12, 1, layout.size()) catch |cause| return cause;
         strings.z(f.name) catch |cause| return cause;
-        for (f.imports) |name| {
+        for name in f.imports {
             symbol(&symbols, strings.pos(), 0x10, 0, 0) catch |cause| return cause;
             strings.z(name) catch |cause| return cause;
         }
         var calls = Bytes.init(&arena);
         // R_X86_64_PLT32 的 P 是位移首字节，而 call 的基准在位移之后。
-        for (f.calls) |call| (rela(&calls, layout.body_at + call.offset + 1, 6 + call.symbol, 4, -4) catch |cause| return cause);
+        for call in f.calls { (rela(&calls, layout.body_at + call.offset + 1, 6 + call.symbol, 4, -4) catch |cause| return cause); }
         var eh_rel = Bytes.init(&arena);
         const eh = unwind(&arena, &layout, &eh_rel) catch |cause| return cause;
         var info_rel = Bytes.init(&arena);
@@ -213,7 +213,7 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
         };
         var names = Bytes.init(&arena);
         names.byte(0) catch |cause| return cause;
-        for (sections) |s| (names.z(s.name) catch |cause| return cause);
+        for s in sections { (names.z(s.name) catch |cause| return cause); }
         var out = Bytes.init(&arena);
         out.add(&.{ 0x7f, 'E', 'L', 'F', 2, 1, 1 }) catch |cause| return cause;
         out.zeros(9) catch |cause| return cause;
@@ -229,7 +229,7 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
         var headers = Bytes.init(&arena);
         headers.zeros(64) catch |cause| return cause;
         var key: u32 = 1;
-        for (sections, 0..) |s, i| {
+        for s, i in sections, [0..) {
             const body = if (i + 1 == sections.len) names.data() else s.body;
             out.pad(s.alignment as u32) catch |cause| return cause;
             headers.dword(key) catch |cause| return cause;

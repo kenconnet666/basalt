@@ -54,11 +54,11 @@ fn rd64(b: []const u8, at: usize) u64 {
 }
 
 fn wr32(b: []u8, at: usize, v: u32) void {
-    for (0..4) |i| b[at + i] = #trunc(u8, v >> #trunc(u5, i * 8));
+    for i in [0..4) { b[at + i] = #trunc(u8, v >> #trunc(u5, i * 8)); }
 }
 
 fn wr64(b: []u8, at: usize, v: u64) void {
-    for (0..8) |i| b[at + i] = #trunc(u8, v >> #trunc(u6, i * 8));
+    for i in [0..8) { b[at + i] = #trunc(u8, v >> #trunc(u6, i * 8)); }
 }
 
 fn wide(a: mem.Allocator, s: []const u8) ?[]u16 {
@@ -109,7 +109,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     }
     const wcmd = wide(a, cmd.items) orelse { cmd.deinit(a); return error.launch_failed; };
     var si: [112]u8 = undefined; // STARTUPINFOEXW
-    for (&si) |*x| x.* = 0;
+    for *x in &si { x.* = 0; }
     wr32(&si, 0, 104);
     var pi: [24]u8 = undefined; // PROCESS_INFORMATION
     var writer: isize = 0;
@@ -239,7 +239,7 @@ fn get_ctx(d: *Debugger, h: isize, ctx: []u8) DebugError!void {
 
 // 停下的线程的句柄（主线程用建进程时的，别的线程现开）
 fn thread_handle(d: *Debugger) isize {
-    for (d.tids.items, 0..) |t, i| {
+    for t, i in d.tids.items, [0..) {
         if (t == d.tid) return d.thandles.items[i];
     }
     return d.thread;
@@ -278,7 +278,7 @@ pub fn os_regs(d: *Debugger) DebugError!unwind.Regs {
     var r = unwind.Regs.init();
     r.rip = rd64(ctx, 0xf8);
     // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15（0x78 起每个 8 字节），正好是硬件编号的顺序
-    for (0..16) |i| r.r[i] = rd64(ctx, 0x78 + i * 8);
+    for i in [0..16) { r.r[i] = rd64(ctx, 0x78 + i * 8); }
     const outcome: DebugError!unwind.Regs = r;
     arena.deinit();
     return outcome;
@@ -308,7 +308,7 @@ fn set_rip(d: *Debugger, h: isize, rip: u64, trap: ?bool) DebugError!void {
 }
 
 fn bp_at(d: *Debugger, addr: u64) ?usize {
-    for (d.bps.items, 0..) |b, i| if (b.addr == addr) return i;
+    for b, i in d.bps.items, [0..) { if (b.addr == addr) return i; }
     return null;
 }
 
@@ -330,7 +330,7 @@ fn park_thread(d: *Debugger, id: u32, h: isize) DebugError!void {
 
 fn release_peers(d: *Debugger) void {
     while (d.parked.pop()) |id| {
-        for (d.tids.items, 0..) |t, i| {
+        for t, i in d.tids.items, [0..) {
             if (id == t) _ = ResumeThread(d.thandles.items[i]);
         }
     }
@@ -344,7 +344,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     // 停在断点的地址上：先拿掉 int3 单步越过它，再插回去，然后才是真正的继续
     var cur: ?usize = null; // 停着的断点现在在 bps 里的位置（中间可能删过别的断点、下标变了：按地址找）
     if (d.at_bp) |stopped| {
-        for (d.bps.items, 0..) |b, i| {
+        for b, i in d.bps.items, [0..) {
             if (b.addr == stopped) cur = i;
         }
     }
@@ -354,7 +354,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         os_remove(d, bp);
         set_rip(d, thread_handle(d), bp.addr, true) catch |err| return err;
         d.stepping_over = bp.addr;
-        for (d.tids.items, 0..) |t, i| {
+        for t, i in d.tids.items, [0..) {
             if (t != d.tid) (park_thread(d, t, d.thandles.items[i]) catch |err| { release_peers(d); return err; });
         }
         const ev = (wait_for(d, status) catch |err| { release_peers(d); return err; });
@@ -423,7 +423,7 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 if (code == exc_single_step) {
                     if (d.stepping_over) |stopped| { // 越过断点：插回去
                         d.stepping_over = null;
-                        for (d.bps.items) |*b| {
+                        for *b in d.bps.items {
                             if (b.addr == stopped) (os_insert(d, b) catch |err| return err);
                         }
                     }
@@ -440,12 +440,12 @@ fn wait_for(d: *Debugger, first_status: u32) DebugError!Event {
                 if (d.stepping_over != null) (park_thread(d, tid, d.thandles.items[^1]) catch |err| return err);
                 const was = d.tid;
                 d.tid = tid;
-                for (d.watches.items) |w| set_watch_thread(d, w, true, d.thandles.items[^1]) catch {}; // 新线程也要盯着
+                for w in d.watches.items { set_watch_thread(d, w, true, d.thandles.items[^1]) catch {}; } // 新线程也要盯着
                 d.tid = was;
             },
             4 => { // EXIT_THREAD
                 const tid = rd32(&ev, 8);
-                for (d.tids.items, 0..) |t, i| {
+                for t, i in d.tids.items, [0..) {
                     if (t == tid) {
                         _ = d.tids.swap_remove(i);
                         _ = d.thandles.swap_remove(i);
@@ -484,7 +484,7 @@ fn load_dll(d: *Debugger, file: isize, base: u64) void {
     var keep = false;
     ;
     os_load_symbols(lib, path[0 .. size as usize]) catch { if (!keep) { lib.deinit(); mem.destroy(a, lib); } return; };
-    for (lib.image.?.sections) |s| lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size));
+    for s in lib.image.?.sections { lib.hi = #max(lib.hi, base + s.rva + #max(s.vsize, s.raw_size)); }
     d.libraries.push(d.a, lib) catch { if (!keep) { lib.deinit(); mem.destroy(a, lib); } return; };
     keep = true;
     if (!keep) {
@@ -494,7 +494,7 @@ fn load_dll(d: *Debugger, file: isize, base: u64) void {
 }
 
 fn unload_dll(d: *Debugger, base: u64) void {
-    for (d.module_bases.items, 0..) |b, i| {
+    for b, i in d.module_bases.items, [0..) {
         if (b != base) continue;
         _ = d.module_bases.remove(i);
         if (i < d.mods.items.len) {
@@ -503,7 +503,7 @@ fn unload_dll(d: *Debugger, base: u64) void {
         }
         break;
     }
-    for (d.libraries.items, 0..) |lib, i| {
+    for lib, i in d.libraries.items, [0..) {
         if (lib.base != base) continue;
         d.forget_range(lib.lo, lib.hi);
         _ = d.libraries.swap_remove(i);
@@ -527,7 +527,7 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) DebugError!void {
     d.pdb = Pdb.open(a, pdb_bytes) catch return error.no_symbols;
     // 同名的旧 PDB 会给出另一次构建的地址，绝不能据此改写断点。
     if (d.pdb.?.age != d.image.?.age) return error.no_symbols;
-    for (0..16) |i| if (d.pdb.?.guid[i] != d.image.?.guid[i]) return error.no_symbols;
+    for i in [0..16) { if (d.pdb.?.guid[i] != d.image.?.guid[i]) return error.no_symbols; }
 }
 
 pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Frame)) bool {
@@ -555,7 +555,7 @@ pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, 
     if (d.pdb == null) return error.no_symbols;
     var spots: List(Spot) = .{};
     const spot = (d.pdb.?.line_spots(file, line, a, &spots) catch { spots.deinit(a); return error.no_symbols; }) orelse { spots.deinit(a); return null; };
-    for (spots.items) |item| {
+    for item in spots.items {
         if (addr_of(d, item.isect, item.off)) |addr| all.push(a, addr) catch { spots.deinit(a); return error.out_of_memory; };
     }
     const outcome: DebugError!?u64 = addr_of(d, spot.isect, spot.off);
@@ -607,7 +607,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     const found = (db.locals_at(out, spot.isect, spot.off, site) catch return error.no_symbols) orelse return error.not_found;
     var vals: List(LocalValue) = .{};
     var regs: ?unwind.Regs = null;
-    for (found.items) |l| {
+    for l in found.items {
         const info = db.type_info(out, l.type_index) catch return error.no_symbols;
         // 闭包捕获的外部变量在 CodeView 中是引用。后续显示、字段展开和表达式都使用实际地址。
         const ref = info.is_reference and info.size == 8;
@@ -672,7 +672,7 @@ pub fn os_body_addr(d: *Symbols, entry: u64) DebugError!?u64 {
 
 // 观察点：DR0～3 放地址，DR7 开这一个槽（本地启用位 2*slot、条件和长度在 16 + 4*slot 起的四位）
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
-    for (d.thandles.items) |h| (set_watch_thread(d, w, on, h) catch |err| return err);
+    for h in d.thandles.items { (set_watch_thread(d, w, on, h) catch |err| return err); }
 }
 
 fn set_watch_thread(d: *Debugger, w: Watch, on: bool, h: isize) DebugError!void {
@@ -710,7 +710,7 @@ fn watch_hit(d: *Debugger) ?u32 {
     get_ctx(d, h, ctx) catch { arena.deinit(); return null; };
     const dr6 = rd64(ctx, 0x68);
     var found: ?u32 = null;
-    for (d.watches.items) |w| {
+    for w in d.watches.items {
         if ((dr6 >> w.slot) & 1 == 1) found = w.id;
     }
     if (found != null) {

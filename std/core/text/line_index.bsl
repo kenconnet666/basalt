@@ -21,7 +21,7 @@ import std.core.collections.{List};
 pub fn line_starts(a: mem.Allocator, s: []const u8) mem.Error![]u32 {
     var out: List(u32) = .{};
     out.push(a, 0) catch |err| { out.deinit(a); return err; };
-    for (s, 0..) |c, i| {
+    for c, i in s, [0..) {
         if (c == '\n') (out.push(a, (i + 1) as u32) catch |err| { out.deinit(a); return err; });
     }
     const outcome: mem.Error![]u32 = out.to_owned_slice(a);
@@ -57,7 +57,7 @@ pub const LineIndex = struct {
     pub fn col_of(self: LineIndex, offset: u32) u32 {
         const begin = self.starts[self.line_of(offset) - 1];
         var col: u32 = 1;
-        for (self.text[begin..#min(offset as usize, self.text.len)]) |c| {
+        for c in self.text[begin..#min(offset as usize, self.text.len)] {
             if (c & 0xC0 != 0x80) col += 1;
         }
         return col;

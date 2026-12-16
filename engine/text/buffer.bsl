@@ -59,8 +59,8 @@ const Step = struct {
     inserted: List([]u8) = .{},
 
     fn deinit(self: *Step, a: mem.Allocator) void {
-        for (self.removed.items) |s| mem.free(a, s);
-        for (self.inserted.items) |s| mem.free(a, s);
+        for s in self.removed.items { mem.free(a, s); }
+        for s in self.inserted.items { mem.free(a, s); }
         self.edits.deinit(a);
         self.removed.deinit(a);
         self.inserted.deinit(a);
@@ -77,7 +77,7 @@ const Transaction = struct {
     closed: bool,
 
     fn deinit(self: *Transaction, a: mem.Allocator) void {
-        for (self.steps.items) |*s| s.deinit(a);
+        for *s in self.steps.items { s.deinit(a); }
         self.steps.deinit(a);
         if (self.before) |*s| s.deinit(a);
         if (self.after) |*s| s.deinit(a);
@@ -130,9 +130,9 @@ pub const Buffer = struct {
         self.last.deinit(a);
         self.history.deinit(a);
         self.starts.deinit(a);
-        for (self.undo_stack.items) |*t| t.deinit(a);
+        for *t in self.undo_stack.items { t.deinit(a); }
         self.undo_stack.deinit(a);
-        for (self.redo_stack.items) |*t| t.deinit(a);
+        for *t in self.redo_stack.items { t.deinit(a); }
         self.redo_stack.deinit(a);
     }
 
@@ -177,7 +177,7 @@ pub const Buffer = struct {
     pub fn edit(self: *Buffer, edits: []const TextEdit, options: EditOptions) mem.Error!*const Patch {
         const a = self.a;
         var any = false;
-        for (edits) |e| {
+        for e in edits {
             if (e.start != e.end or e.text.len != 0) any = true;
         }
         if (!any) {
@@ -189,7 +189,7 @@ pub const Buffer = struct {
         const run_edit: Fn() mem.Error!*const Patch = || => {
             _ = self.apply(edits, &step) catch |err| return err;
             const now = if (options.time_ms != 0) options.time_ms else time.Instant.now().ns / 1000000;
-            for (self.redo_stack.items) |*t| t.deinit(a);
+            for *t in self.redo_stack.items { t.deinit(a); }
             self.redo_stack.clear();
             if (!(self.try_merge(&step, options, now) catch |err| return err)) {
                 var t = Transaction{ .id = self.next_transaction, .time_ms = now, .kind = options.kind, .closed = options.kind == .other };
@@ -234,7 +234,7 @@ pub const Buffer = struct {
         const hunks = diff.edits(a, old, new_text, .histogram) catch |err| { mem.free(a, old); normalized.deinit(a); return err; };
         var edits: List(TextEdit) = .{};
         const run_reload: Fn() mem.Error!*const Patch = || => {
-            for (hunks) |e| (edits.push(a, .{ .start = e.old_start, .end = e.old_end, .text = new_text[e.new_start..e.new_end] }) catch |err| return err);
+            for e in hunks { (edits.push(a, .{ .start = e.old_start, .end = e.old_end, .text = new_text[e.new_start..e.new_end] }) catch |err| return err); }
             self.close_transaction();
             const p = self.edit(edits.items, .{}) catch |err| return err;
             self.close_transaction();
@@ -312,7 +312,7 @@ pub const Buffer = struct {
             k -= 1;
             const step = &t.steps.items[k];
             inverse.clear();
-            for (step.edits.items, 0..) |e, i| (inverse.push(a, .{ .start = e.new_start, .end = e.new_end, .text = step.removed.items[i] }) catch |err| { inverse.deinit(a); t.deinit(a); return err; });
+            for e, i in step.edits.items, [0..) { (inverse.push(a, .{ .start = e.new_start, .end = e.new_end, .text = step.removed.items[i] }) catch |err| { inverse.deinit(a); t.deinit(a); return err; }); }
             _ = self.apply(inverse.items, null) catch |err| { inverse.deinit(a); t.deinit(a); return err; };
         }
         self.close_transaction(); // 撤销后再打字不并进下面那一步
@@ -331,9 +331,9 @@ pub const Buffer = struct {
         const a = self.a;
         var t = self.redo_stack.pop() orelse return null;
         var forward: List(TextEdit) = .{};
-        for (t.steps.items) |*step| {
+        for *step in t.steps.items {
             forward.clear();
-            for (step.edits.items, 0..) |e, i| (forward.push(a, .{ .start = e.old_start, .end = e.old_end, .text = step.inserted.items[i] }) catch |err| { forward.deinit(a); t.deinit(a); return err; });
+            for e, i in step.edits.items, [0..) { (forward.push(a, .{ .start = e.old_start, .end = e.old_end, .text = step.inserted.items[i] }) catch |err| { forward.deinit(a); t.deinit(a); return err; }); }
             _ = self.apply(forward.items, null) catch |err| { forward.deinit(a); t.deinit(a); return err; };
         }
         var restore = if (t.after) |*s| (s.clone(a) catch |err| { forward.deinit(a); t.deinit(a); return err; }) else cursor_at(a, &t.steps.items[^1], true) catch |err| { forward.deinit(a); t.deinit(a); return err; };
@@ -376,7 +376,7 @@ pub const Buffer = struct {
         const run_apply: Fn() mem.Error!*const Patch = || => {
             var delta: i64 = 0;
             var prev_end: usize = 0;
-            for (edits) |e| {
+            for e in edits {
                 if (e.start > e.end or e.end > self.rope.size() or e.start < prev_end) #panic("buffer: edits out of order or out of the text");
                 prev_end = e.end;
                 if (e.start == e.end and e.text.len == 0) continue;
@@ -420,7 +420,7 @@ pub const Buffer = struct {
             if (prev.len == 0 or next.len == 0 or (is_word(next[0]) and !is_word(prev[^1]))) return false;
         }
         // 每个光标都要接着上一步的位置（新的段的旧坐标 = 上一步的新坐标）
-        for (step.edits.items, 0..) |n, i| {
+        for n, i in step.edits.items, [0..) {
             const l = last.edits.items[i];
             const ok = if (options.kind == .typing) n.old_start == n.old_end and n.old_start == l.new_end else n.new_len() == 0 and l.new_len() == 0 and (n.old_end == l.new_start or n.old_start == l.new_start);
             if (!ok) return false;
@@ -460,7 +460,7 @@ fn join_into(a: mem.Allocator, slot: *[]u8, x: []const u8, y: []const u8) mem.Er
 // 撤销 / 重做没记选区时：每段编辑前（after = false）/ 后的位置各一个光标
 fn cursor_at(a: mem.Allocator, step: *const Step, after: bool) mem.Error!SelectionSet {
     var list: List(Selection) = .{};
-    for (step.edits.items) |e| (list.push(a, Selection.cursor(if (after) e.new_end else e.old_end)) catch |err| { list.deinit(a); return err; });
+    for e in step.edits.items { (list.push(a, Selection.cursor(if (after) e.new_end else e.old_end)) catch |err| { list.deinit(a); return err; }); }
     const outcome: mem.Error!SelectionSet = SelectionSet.of(a, list.items);
     list.deinit(a);
     return outcome;

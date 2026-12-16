@@ -39,7 +39,7 @@ fn sum(xs: []const f32) f32 {
 
 pub fn main() void {
     var xs: [16]f32 = undefined;
-    for (0..16) |i| xs[i] = (i + 1) as f32;
+    for i in [0..16) { xs[i] = (i + 1) as f32; }
     io.println($"sum {sum(&xs)}");
     const want: usize = if (#cpu_supports("avx512f")) 16 else #lanes(f32); // 默认版本照目标的基线（安卓 x86_64 的 v2 是 4 个）
     if (lanes_here() == want) io.println("picked the version this machine supports");

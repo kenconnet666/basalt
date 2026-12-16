@@ -56,7 +56,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
 
     fn all_states() [ns]S {
         var xs: [ns]S = undefined;
-        for (#fields(S), 0..) |f, i| xs[i] = #field(S, f.name);
+        for f, i in #fields(S), [0..) { xs[i] = #field(S, f.name); }
         return xs;
     }
 
@@ -140,14 +140,14 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
     }
 
     fn index(s: S) usize {
-        for (#fields(S), 0..) |f, i| {
+        for f, i in #fields(S), [0..) {
             if (s == #field(S, f.name)) return i;
         }
         unreachable;
     }
 
     fn event_index(e: E) usize {
-        for (#fields(E), 0..) |f, i| {
+        for f, i in #fields(E), [0..) {
             if (e == #field(E, f.name)) return i;
         }
         unreachable;
@@ -173,21 +173,21 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
         p.at_s = 0;
         p.at_e = 0;
         var first_child: [ns]usize = undefined;
-        for (0..ns) |i| { // 先都填上：查出问题提前返回时表也是完整的（报了错，后面用到它的不再连带报错）
+        for i in [0..ns) { // 先都填上：查出问题提前返回时表也是完整的（报了错，后面用到它的不再连带报错）
             p.parent[i] = none;
             first_child[i] = none;
             p.depth[i] = 0;
             p.leaf[i] = i;
-            for (0..ne) |j| p.next[i][j] = 0;
+            for j in [0..ne) { p.next[i][j] = 0; }
         }
-        for (parents) |pc| {
+        for pc in parents {
             const .{ child, par } = pc;
             const c = index(child);
             if (p.parent[c] != none) return fail(p, .two_parents, c, 0);
             p.parent[c] = index(par);
             if (first_child[index(par)] == none) first_child[index(par)] = c;
         }
-        for (0..ns) |i| {
+        for i in [0..ns) {
             var d: usize = 0;
             var j = p.parent[i];
             while (j != none) : (j = p.parent[j]) {
@@ -196,24 +196,24 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
             }
             p.depth[i] = d;
         }
-        for (0..ns) |i| {
+        for i in [0..ns) {
             var l = i;
             while (first_child[l] != none) l = first_child[l];
             p.leaf[i] = l;
         }
         var own: [ns][ne]usize = undefined;
-        for (0..ns) |i| {
-            for (0..ne) |j| own[i][j] = 0;
+        for i in [0..ns) {
+            for j in [0..ne) { own[i][j] = 0; }
         }
-        for (edges) |edge| {
+        for edge in edges {
             const .{ from, ev, to } = edge;
             const i = index(from);
             const j = event_index(ev);
             if (own[i][j] != 0) return fail(p, .duplicate, i, j);
             own[i][j] = p.leaf[index(to)] + 1;
         }
-        for (0..ns) |i| {
-            for (0..ne) |j| {
+        for i in [0..ns) {
+            for j in [0..ne) {
                 var s = i;
                 p.next[i][j] = 0;
                 while (s != none) : (s = p.parent[s]) {
@@ -303,6 +303,6 @@ test "状态机：层次——子状态继承父状态的转移，进复合状�
     _ = m.fire_with(.stop, &log) catch return error.invalid_transition; // stop 写在 moving 上：-run -moving +idle
     const want = [_][]const u8{ "-idle", "+moving", "+walk", "-walk", "+run", "-run", "+run", "-run", "-moving", "+idle" };
     #expect(log.n == want.len) catch |err| return err;
-    for (want, 0..) |w, i| (#expect(log.buf[i] == w) catch |err| return err);
+    for w, i in want, [0..) { (#expect(log.buf[i] == w) catch |err| return err); }
     #expect(BodyMachine.init(.moving).state == .walk) catch |err| return err;
 }

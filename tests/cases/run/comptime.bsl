@@ -32,9 +32,9 @@ const k: u32 = (m + 8) as u32;
 // CRC32 的表（前 4 项）
 fn make_table() [4]u32 {
     var t: [4]u32 = undefined;
-    for (0..4) |i| {
+    for i in [0..4) {
         var c: u32 = i as u32;
-        for (0..8) |_| {
+        for _ in [0..8) {
             c = if (c & 1 != 0) 0xedb88320 ^ (c >> 1) else c >> 1;
         }
         t[i] = c;
@@ -74,7 +74,7 @@ const ParseError = error{bad};
 
 fn parse(s: []const u8) ParseError!u32 {
     var v: u32 = 0;
-    for (s) |ch| {
+    for ch in s {
         if (ch < '0' or ch > '9') return error.bad;
         v = v * 10 + (ch - '0');
     }
@@ -82,7 +82,7 @@ fn parse(s: []const u8) ParseError!u32 {
 }
 
 fn first_even(xs: []const u32) ?u32 {
-    for (xs) |x| {
+    for x in xs {
         if (x % 2 == 0) return x;
     }
     return null;
@@ -95,7 +95,7 @@ fn biggest(a: $T, b: T) T {
 fn count_words(s: []const u8) u32 {
     var words: u32 = 0;
     var inside = false;
-    for (s) |ch| {
+    for ch in s {
         if (ch == ' ') {
             inside = false;
             continue;

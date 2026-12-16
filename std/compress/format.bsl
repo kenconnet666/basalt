@@ -44,7 +44,7 @@ pub const precode_order = [19]u8{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3
 // 固定码（块类型 1）的码长：字面量 / 长度 0..143 是 8、144..255 是 9、256..279 是 7、280..287 是 8；距离都是 5
 pub fn fixed_litlen_lens() [288]u8 {
     var lens: [288]u8 = undefined;
-    for (0..288) |i| lens[i] = if (i < 144) 8 else if (i < 256) 9 else if (i < 280) 7 else 8;
+    for i in [0..288) { lens[i] = if (i < 144) 8 else if (i < 256) 9 else if (i < 280) 7 else 8; }
     return lens;
 }
 

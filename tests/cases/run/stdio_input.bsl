@@ -52,7 +52,7 @@ pub fn main() anyerror!void {
     io.process.set_env(name, null) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
     #expect((io.process.env_var(a, name) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; }) == null) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
     var found = false;
-    for (snapshot.list) |s| if (s == "BASALT_ENV_ROUNDTRIP=A=B") found = true;
+    for s in snapshot.list { if (s == "BASALT_ENV_ROUNDTRIP=A=B") found = true; }
     #expect(found) catch |err| { mem.free(a, empty); snapshot.deinit(a); return err; };
 
     var long: [320]u8 = undefined;

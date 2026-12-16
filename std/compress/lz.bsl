@@ -19,7 +19,7 @@ pub fn copy_match(out: [*]u8, wpos: usize, dist: usize, len: usize) void {
         var k: usize = 0;
         @unroll(1) while (k < len) : (k += 16) #store(dst + k, v);
     } else {
-        @vectorize(false) @unroll(1) for (0..len) |k| dst[k] = src[k];
+        @vectorize(false) @unroll(1) for k in [0..len) { dst[k] = src[k]; }
     }
 }
 

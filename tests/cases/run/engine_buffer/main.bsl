@@ -86,9 +86,9 @@ test "连续打字按 300 ms 和同一个词合并成一步撤销，撤销恢复
     var b = Buffer.init(a, "") catch |err| return err;
     var sel = SelectionSet.one(a, Selection.cursor(0)) catch |err| { b.deinit(); return err; };
     var t: u64 = 1000;
-    for ("hello") |c| (type_char(a, &b, &sel, &t, c) catch |err| { sel.deinit(a); b.deinit(); return err; });
+    for c in "hello" { (type_char(a, &b, &sel, &t, c) catch |err| { sel.deinit(a); b.deinit(); return err; }); }
     type_text(a, &b, &sel, &t, " ") catch |err| { sel.deinit(a); b.deinit(); return err; };
-    for ("world") |c| (type_char(a, &b, &sel, &t, c) catch |err| { sel.deinit(a); b.deinit(); return err; }); // 新词：另起一步
+    for c in "world" { (type_char(a, &b, &sel, &t, c) catch |err| { sel.deinit(a); b.deinit(); return err; }); } // 新词：另起一步
     #expect(b.text().equals("hello world")) catch |err| { sel.deinit(a); b.deinit(); return err; };
     #expect(b.modified()) catch |err| { sel.deinit(a); b.deinit(); return err; };
     var s1 = (b.undo() catch |err| { sel.deinit(a); b.deinit(); return err; }).?;
@@ -201,15 +201,15 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
     var b = Buffer.init(a, "seed text\n") catch |err| return err;
     var past: List([]u8) = .{}; // 每一步的文字（自己的一份）
     const release: Fn() void = || => {
-        for (past.items) |s| mem.free(a, s);
+        for s in past.items { mem.free(a, s); }
     };
     var future: List([]u8) = .{};
     const release_next: Fn() void = || => {
-        for (future.items) |s| mem.free(a, s);
+        for s in future.items { mem.free(a, s); }
     };
     const run_checks: Fn() anyerror!void = || => {
         past.push(a, b.text().to_string(a)) catch |err| return err;
-        for (0..400) |_| {
+        for _ in [0..400) {
             const op = rng.below(10);
             if (op < 6) {
                 const n = b.size();
@@ -217,14 +217,14 @@ test "随机编辑、撤销、重做和每一步的文字快照一致" {
                 const end = #min(n, at + rng.below(5));
                 var ins: [2]u8 = undefined;
                 var k = rng.below(3);
-                for (0..k) |j| ins[j] = 'a' + (rng.below(26) as u8);
+                for j in [0..k) { ins[j] = 'a' + (rng.below(26) as u8); }
                 if (at == end and k == 0) {
                     ins[0] = 'z';
                     k = 1;
                 }
                 _ = b.edit_one(at, end, ins[0..k], .{}) catch |err| return err;
                 past.push(a, b.text().to_string(a)) catch |err| return err;
-                for (future.items) |s| mem.free(a, s);
+                for s in future.items { mem.free(a, s); }
                 future.clear();
             } else if (op < 8) {
                 const got = b.undo() catch |err| return err;

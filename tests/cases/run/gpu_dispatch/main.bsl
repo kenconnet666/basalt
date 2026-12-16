@@ -19,7 +19,7 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var dev = gpu.Device.init(a) catch |err| return err;
     var src = dev.buffer(f32, n) catch |err| { dev.deinit(); return err; };
-    for (src.items, 0..) |*x, i| x.* = i as f32;
+    for *x, i in src.items, [0..) { x.* = i as f32; }
     var out = dev.buffer(f32, n) catch |err| { src.deinit(); dev.deinit(); return err; };
     const groups = [3]u32{ (n / 64) as u32, 1, 1 };
 
@@ -33,7 +33,7 @@ pub fn main() anyerror!void {
     report("reverse_tiles", out.items, |i| => ((i / 64) * 64 + 63 - i % 64) as f32);
 
     // 再下发一次：管线照用，输入改了结果跟着变（元组里放缓冲的指针也行）
-    for (src.items) |*x| x.* += 1;
+    for *x in src.items { x.* += 1; }
     scale.dispatch(.{ &out, &src }, groups) catch |err| { rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
     report("again", out.items, |i| => (i as f32 + 1) * 2 + 1);
 
@@ -44,22 +44,22 @@ pub fn main() anyerror!void {
 
     // 结构体元素：粒子按速度挪一步（宿主和计算核两边的 Particle 都是 std430）
     var ps = dev.buffer(Particle, n) catch |err| { axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
-    for (ps.items, 0..) |*p, i| p.* = .{ .pos = Vec2{ i as f32, 0 }, .vel = Vec2{ 1, 2 }, .mass = 1, .id = i as u32 };
+    for *p, i in ps.items, [0..) { p.* = .{ .pos = Vec2{ i as f32, 0 }, .vel = Vec2{ 1, 2 }, .mass = 1, .id = i as u32 }; }
     var step = dev.kernel(spv, "step") catch |err| { ps.deinit(); axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
     step.dispatch(.{ ps, 0.5 as f32 }, groups) catch |err| { step.deinit(); ps.deinit(); axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
     var bad: usize = 0;
-    for (ps.items, 0..) |p, i| {
+    for p, i in ps.items, [0..) {
         if (p.pos.x != i as f32 + 0.5 or p.pos.y != 1 or p.mass != 1 or p.id != (i + 1000) as u32) bad += 1;
     }
     io.println($"step {if (bad == 0) "ok" else "wrong"} {bad}");
 
     // 原子操作：0..255 按值落进 16 个桶（src 现在是 i + 1），每个桶 16 个
     var counts = dev.buffer(u32, 16) catch |err| { step.deinit(); ps.deinit(); axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
-    for (counts.items) |*c| c.* = 0;
+    for *c in counts.items { c.* = 0; }
     var hist = dev.kernel(spv, "histogram") catch |err| { counts.deinit(); step.deinit(); ps.deinit(); axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
     hist.dispatch(.{ counts, src }, groups) catch |err| { hist.deinit(); counts.deinit(); step.deinit(); ps.deinit(); axpy.deinit(); rev.deinit(); scale.deinit(); out.deinit(); src.deinit(); dev.deinit(); return err; };
     var wrong: usize = 0;
-    for (counts.items) |c| {
+    for c in counts.items {
         if (c != 16) wrong += 1;
     }
     io.println($"histogram {if (wrong == 0) "ok" else "wrong"} {wrong}");
@@ -82,7 +82,7 @@ const Particle = struct { pos: Vec2, vel: Vec2, mass: f32, id: u32 };
 
 fn report(name: []const u8, got: []const f32, want: *fn (usize) f32) void {
     var bad: usize = 0;
-    for (got, 0..) |x, i| {
+    for x, i in got, [0..) {
         if (x == want(i)) continue;
         if (bad == 0) io.println($"{name}: [{i}] is {x}, want {want(i)}"); // 不对时：第一处
         bad += 1;

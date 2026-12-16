@@ -96,7 +96,7 @@ pub const StructInfo = struct {
     }
 
     pub fn field_index(self: *const StructInfo, n: []const u8) ?usize {
-        for (self.fields.items, 0..) |f, i| {
+        for f, i in self.fields.items, [0..) {
             if (f.name == n) return i;
         }
         return null;
@@ -110,7 +110,7 @@ pub const EnumInfo = struct {
     flags: bool = false, // @flags
 
     pub fn member_index(self: *const EnumInfo, n: []const u8) ?usize {
-        for (self.members.items, 0..) |m, i| {
+        for m, i in self.members.items, [0..) {
             if (m.name == n) return i;
         }
         return null;
@@ -124,7 +124,7 @@ pub const UnionInfo = struct {
     variants: List(UnionVariant) = .{},
 
     pub fn variant_index(self: *const UnionInfo, n: []const u8) ?usize {
-        for (self.variants.items, 0..) |v, i| {
+        for v, i in self.variants.items, [0..) {
             if (v.name == n) return i;
         }
         return null;
@@ -152,7 +152,7 @@ pub const ErrorSetInfo = struct {
     pub fn subset_of(self: *const ErrorSetInfo, other: *const ErrorSetInfo) bool {
         if (other.any) return true;
         if (self.any) return false;
-        for (self.names) |n| {
+        for n in self.names {
             if (!other.has(n)) return false;
         }
         return true;
@@ -176,7 +176,7 @@ pub const InterfaceInfo = struct {
     resolved: bool = false,
 
     pub fn method_index(self: *const InterfaceInfo, n: []const u8) ?usize {
-        for (self.methods.items, 0..) |m, i| {
+        for m, i in self.methods.items, [0..) {
             if (m.name == n) return i;
         }
         return null;
@@ -481,7 +481,7 @@ pub const Type = struct {
         if (self.error_base != null) return if (self.data.enum_.member_index(name) != null) .{ .found = self } else .missing;
         if (self.data != .union_ or !self.data.union_.choice) return .missing;
         var selected: ErrorMatch = .missing;
-        for (self.data.union_.variants.items) |v| {
+        for v in self.data.union_.variants.items {
             if (v.payload.error_base == null or v.payload.data.enum_.member_index(name) == null) continue;
             if (selected == .found) return .ambiguous;
             selected = .{ .found = v.payload };
@@ -493,7 +493,7 @@ pub const Type = struct {
     pub fn has_error_branch(self: *const Type) bool {
         if (self.error_base != null) return true;
         if (self.data != .union_ or !self.data.union_.choice) return false;
-        for (self.data.union_.variants.items) |v| {
+        for v in self.data.union_.variants.items {
             if (v.payload.error_base != null) return true;
         }
         return false;
@@ -628,9 +628,9 @@ pub const TypeTable = struct {
         t.meta_t = t.make(.meta);
         t.anyval_t = t.make(.anyval);
         const kinds = [6]FloatKind{ .f16, .bf16, .f32, .f64, .f80, .f128 };
-        for (kinds, 0..) |k, i| t.floats[i] = t.make(.{ .float = k });
+        for k, i in kinds, [0..) { t.floats[i] = t.make(.{ .float = k }); }
         const dkinds = [4]DecimalKind{ .d64, .d128, .d256, .d512 };
-        for (dkinds, 0..) |k, i| t.decimals[i] = t.make(.{ .decimal = k });
+        for k, i in dkinds, [0..) { t.decimals[i] = t.make(.{ .decimal = k }); }
         t.any_error_t = t.make(.{ .error_set = any });
         return t;
     }
@@ -768,7 +768,7 @@ pub const TypeTable = struct {
     // 声明的错误集（按声明各是各的）：名字排好序、去重
     pub fn new_error_set(self: *TypeTable, names: []const []const u8, display: []const u8) *Type {
         const items = mem.alloc(self.al(), []const u8, names.len).!;
-        for (names, 0..) |nm, i| items[i] = self.dup(nm);
+        for nm, i in names, [0..) { items[i] = self.dup(nm); }
         // 插入排序（错误集都不大）
         var i: usize = 1;
         while (i < items.len) : (i += 1) {
@@ -778,7 +778,7 @@ pub const TypeTable = struct {
             items[j] = x;
         }
         var n: usize = 0;
-        for (items, 0..) |x, k| {
+        for x, k in items, [0..) {
             if (k > 0 and x == items[n - 1]) continue;
             items[n] = x;
             n += 1;
@@ -813,7 +813,7 @@ pub const TypeTable = struct {
     // 一串类型的地址连成键
     fn addr_key(self: *TypeTable, types: []const *Type, extra: ?*Type) []const u8 {
         var k: List(u8) = .{};
-        for (types) |t| put_addr(self.al(), &k, t);
+        for t in types { put_addr(self.al(), &k, t); }
         if (extra) |t| {
             k.push(self.al(), '>').!;
             put_addr(self.al(), &k, t);
@@ -886,7 +886,7 @@ pub const TypeTable = struct {
         e.named.name = name;
         e.named.display = name;
         e.tag = self.int_t(8, false, false);
-        for (members, 0..) |m, i| e.members.push(self.al(), .{ .name = m, .value = i as i128 }).!;
+        for m, i in members, [0..) { e.members.push(self.al(), .{ .name = m, .value = i as i128 }).!; }
         e.named.state = .resolved;
         return t;
     }
@@ -1056,7 +1056,7 @@ pub const TypeTable = struct {
         s.named.state = .resolved;
         var key: List(u8) = .{};
         var shown: List(u8) = .{};
-        for (elems, 0..) |e, i| {
+        for e, i in elems, [0..) {
             const name = fmt.alloc_print(self.al(), $"{i}").!;
             s.fields.push(self.al(), .{ .name, .ty = e }).!;
             if (i > 0) {
@@ -1078,7 +1078,7 @@ pub const TypeTable = struct {
     // 没写类型的结构体字面量：字段名和类型一样就是同一个对象
     pub fn anon_struct(self: *TypeTable, names: []const []const u8, types: []const *Type) *Type {
         var kb: List(u8) = .{};
-        for (names) |n| {
+        for n in names {
             kb.append_slice(self.al(), n).!;
             kb.push(self.al(), 0).!;
         }
@@ -1091,7 +1091,7 @@ pub const TypeTable = struct {
         s.named.state = .resolved;
         var key: List(u8) = .{};
         var shown: List(u8) = .{};
-        for (names, 0..) |n, i| {
+        for n, i in names, [0..) {
             s.fields.push(self.al(), .{ .name = self.dup(n), .ty = types[i] }).!;
             if (i > 0) {
                 key.push(self.al(), ',').!;
@@ -1140,7 +1140,7 @@ pub const TypeTable = struct {
         if (name.len >= 2 and (name[0] == 'u' or name[0] == 'i')) {
             if (name[1] == '0') return null;
             var bits: u32 = 0;
-            for (name[1..]) |c| {
+            for c in name[1..] {
                 if (c < '0' or c > '9') return null;
                 bits = bits * 10 + (c - '0');
                 if (bits > max_int_bits) return null;
@@ -1182,7 +1182,7 @@ pub fn float_kind(name: []const u8) ?FloatKind {
 
 fn put_addr(a: mem.Allocator, k: *List(u8), t: *Type) void {
     const v: u64 = #int_from_ptr(t);
-    for (0..8) |i| k.push(a, #trunc(u8, v >> ((8 * i) as u6))).!;
+    for i in [0..8) { k.push(a, #trunc(u8, v >> ((8 * i) as u6))).!; }
 }
 
 // ---------------------------------------------------------------- 名字
@@ -1309,7 +1309,7 @@ fn write_name(a: mem.Allocator, out: *List(u8), t: *const Type, key: bool) void 
 
 fn write_fn(a: mem.Allocator, out: *List(u8), f: *const FnInfo, key: bool, open: []const u8) void {
     put(a, out, open);
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         if (i > 0) put(a, out, if (key) "," else ", ");
         write_name(a, out, p, key);
     }
@@ -1332,14 +1332,14 @@ pub fn has_error(t: ?*const Type) bool {
         .closure => |sig| return has_error(sig),
         .function => |f| {
             if (has_error(f.ret)) return true;
-            for (f.params) |p| {
+            for p in f.params {
                 if (has_error(p)) return true;
             }
             return false;
         },
         .struct_ => |s| { // 元组、没写类型的结构体字面量：按字段的类型
             if (!s.structural()) return false;
-            for (s.fields.items) |f| {
+            for f in s.fields.items {
                 if (has_error(f.ty)) return true;
             }
             return false;
@@ -1402,7 +1402,7 @@ pub fn comptime_only(t: *const Type) bool {
         .pointer => |p| return comptime_only(p.elem),
         .optional => |e| return comptime_only(e),
         .struct_ => |s| {
-            for (s.fields.items) |f| {
+            for f in s.fields.items {
                 if (f.ty.data == .meta or f.ty.data == .anyval) return true;
             }
             return false;
@@ -1472,7 +1472,7 @@ pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
     var off: u64 = 0;
     var al: u64 = 1;
     var at: u64 = 0;
-    for (s.fields.items, 0..) |f, i| {
+    for f, i in s.fields.items, [0..) {
         const g = gpu_slot(f.ty, s.gpu);
         off = round_up(off, g.align);
         if (index != null and index.? == i) at = off;
@@ -1505,13 +1505,13 @@ pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
             if (s.backing) |b| return type_size(lay, b);
             if (s.gpu != 0) return gpu_layout(s, null).size;
             var off: u64 = 0;
-            for (s.fields.items, 0..) |f, i| off = round_up(off, field_align(lay, s, i)) + type_size(lay, f.ty);
+            for f, i in s.fields.items, [0..) { off = round_up(off, field_align(lay, s, i)) + type_size(lay, f.ty); }
             return round_up(off, type_align(lay, t));
         },
         .union_ => |u| {
             var payload: u64 = 0;
             var pa: u64 = 1;
-            for (u.variants.items) |v| {
+            for v in u.variants.items {
                 payload = #max(payload, type_size(lay, v.payload));
                 pa = #max(pa, type_align(lay, v.payload));
             }
@@ -1538,7 +1538,7 @@ pub fn field_align(lay: *const platform.Layout, s: *const StructInfo, index: usi
 pub fn field_offset(lay: *const platform.Layout, s: *const StructInfo, index: usize) u64 {
     if (s.gpu != 0) return gpu_layout(s, index).offset;
     var off: u64 = 0;
-    for (s.fields.items, 0..) |f, i| {
+    for f, i in s.fields.items, [0..) {
         off = round_up(off, field_align(lay, s, i));
         if (i == index) return off;
         off += type_size(lay, f.ty);
@@ -1569,12 +1569,12 @@ pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
             if (s.byte_packed) return 1;
             if (s.gpu != 0) return gpu_layout(s, null).align;
             var al: u64 = #max(1, s.align as u64);
-            for (0..s.fields.items.len) |i| al = #max(al, field_align(lay, s, i));
+            for i in [0..s.fields.items.len) { al = #max(al, field_align(lay, s, i)); }
             return al;
         },
         .union_ => |u| {
             var al = type_align(lay, u.tag.?);
-            for (u.variants.items) |v| al = #max(al, type_align(lay, v.payload));
+            for v in u.variants.items { al = #max(al, type_align(lay, v.payload)); }
             return al;
         },
         .optional => |e| return if (e.data == .pointer) lay.ptr else type_align(lay, e),

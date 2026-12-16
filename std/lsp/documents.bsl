@@ -199,7 +199,7 @@ pub const Documents = struct {
     pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) mem.Error!void {
         var g = self.lock.lock(self.fs);
         const d = self.map.get_ptr(p.text_document.uri) orelse { g.deinit(); return; };
-        for (p.content_changes) |c| (d.apply(self.a, c, self.encoding) catch |err| { g.deinit(); return err; });
+        for c in p.content_changes { (d.apply(self.a, c, self.encoding) catch |err| { g.deinit(); return err; }); }
         d.version = p.text_document.version;
         g.deinit();
     }
@@ -244,7 +244,7 @@ pub const Documents = struct {
         const out = mem.alloc(a, []u8, self.map.len()) catch |err| { g.deinit(); return err; };
         var n: usize = 0;
         const rollback: Fn() void = || => {
-            for (out[0..n]) |u| mem.free(a, u);
+            for u in out[0..n] { mem.free(a, u); }
             mem.free(a, out);
         };
         var it = self.map.iter();
@@ -302,7 +302,7 @@ pub fn path_to_uri(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     const run_path_to_uri: Fn() mem.Error![]u8 = || => {
         out.append_slice(a, if (path.len > 0 and path[0] == '/') "file://" else "file:///") catch |err| return err;
         const digits = "0123456789ABCDEF";
-        for (path) |c0| {
+        for c0 in path {
             const c = if (c0 == '\\') '/' else c0;
             const plain = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '/' or c == '.' or c == '_' or c == '-' or c == '~' or c == ':';
             if (plain) {

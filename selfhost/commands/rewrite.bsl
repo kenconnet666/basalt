@@ -28,7 +28,7 @@ fn expand_workspace(al: mem.Allocator, paths: *List([]const u8)) void {
     if (paths.items.len == 0) paths.push(al, dir).!;
     const ms = workspace.members(al, dir) orelse return;
     paths.clear();
-    for (ms) |m| paths.push(al, io.path.join(al, dir, m).!).!;
+    for m in ms { paths.push(al, io.path.join(al, dir, m).!).!; }
 }
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
@@ -36,17 +36,17 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const al = arena.allocator();
     var check = false;
     var paths: List([]const u8) = .{};
-    for (args) |x| {
+    for x in args {
         if (x == "--check") check = true else paths.push(al, x).!;
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
     var files: List([]const u8) = .{};
-    for (paths.items) |p| collect(al, p, &files);
+    for p in paths.items { collect(al, p, &files); }
     files.items.sort();
     var changed: usize = 0;
     var failed: usize = 0;
     var blk = io.blocking();
-    for (files.items) |f| {
+    for f in files.items {
         const text = io.read_file(blk, al, f) catch {
             io.eprintln($"error: can't read {f}");
             failed += 1;
@@ -82,11 +82,11 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var check = false;
     var paths: List([]const u8) = .{};
     var only: List([]const u8) = .{};
-    for (args) |x| {
+    for x in args {
         if (x == "--check") {
             check = true;
         } else if (x.strip_prefix("--only=")) |codes| {
-            for (codes.split(",")) |code| {
+            for code in codes.split(",") {
                 if (code.len != 0) only.push(al, code).!;
             }
         } else {
@@ -95,18 +95,18 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     }
     expand_workspace(al, &paths); // 不写路径、或者路径是工作区的根：换成它的每个成员（同 C++ 版）
     var got = Fixes{ .al, .only = only.items };
-    for (paths.items) |p| {
+    for p in paths.items {
         _ = build.build(a, p, .{ .check_only = true, .quiet = true, .on_checked = .{ .ctx = &got, .f = collect_fixes } });
     }
     var failed = false;
     var files: usize = 0;
     var applied: usize = 0;
     var blk = io.blocking();
-    for (got.files.items) |*f| {
+    for *f in got.files.items {
         // 按位置排、同样的只留一处；和前一处重叠的不改
         f.edits.items.sort_by(|x, y| => x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
         var keep: List(FileEdit) = .{};
-        for (f.edits.items) |e| {
+        for e in f.edits.items {
             if (keep.items.len != 0) {
                 const last = keep.items[^1];
                 if (last.begin == e.begin and last.end == e.end and last.text == e.text) continue; // 同样的
@@ -116,13 +116,13 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
         if (keep.items.len == 0) { keep.deinit(al); continue; };
         var ed = Edits.init(f.text); // 一次套上（排好、不重叠的）
-        for (keep.items) |e| ed.replace(al, e.begin, e.end, e.text).!;
+        for e in keep.items { ed.replace(al, e.begin, e.end, e.text).!; }
         const text = ed.apply(al).!;
         files += 1;
         applied += keep.items.len;
         const shown = io.path.display(al, f.path).!;
         if (check) {
-            for (keep.items) |e| io.println($"{shown}: {e.title}");
+            for e in keep.items { io.println($"{shown}: {e.title}"); }
         } else {
             io.write_atomic(blk, al, f.path, text) catch {
                 io.eprintln($"error: can't write {shown}");
@@ -158,7 +158,7 @@ const Fixes = struct {
     }
 
     fn file(self: *Fixes, path: []const u8, text: []const u8) *FileFixes {
-        for (self.files.items) |*f| {
+        for *f in self.files.items {
             if (f.path == path) return f;
         }
         self.files.push(self.al, .{ .path = mem.dupe(self.al, u8, path).!, .text = mem.dupe(self.al, u8, text).! }).!;
@@ -176,21 +176,21 @@ const Fixes = struct {
 fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     const self = ctx as *Fixes;
     const mine: Fn(u32) bool = |unit| => unit < p.units.items.len and !p.units.items[unit].is_c and !p.packages.items[p.units.items[unit].package].external;
-    for (p.diags.items) |d| { // 语法报的（缺的 ';'）
+    for d in p.diags.items { // 语法报的（缺的 ';'）
         const f = d.fix orelse continue;
         if (!self.wants(d.code)) continue;
-        for (p.units.items) |u| {
+        for u in p.units.items {
             if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external) self.add(u.path, u.text, f.begin, f.end, f.text, f.title);
         }
     }
     const world = w orelse return;
-    for (world.diags.items) |d| {
+    for d in world.diags.items {
         if (!self.wants(d.code)) continue;
-        for (d.fixes.items) |f| {
+        for f in d.fixes.items {
             var ok = true;
-            for (f.edits) |e| ok = ok and mine(e.span.unit);
+            for e in f.edits { ok = ok and mine(e.span.unit); }
             if (!ok) continue;
-            for (f.edits) |e| {
+            for e in f.edits {
                 const u = &p.units.items[e.span.unit];
                 self.add(u.path, u.text, e.span.begin, e.span.end, e.text, f.title);
             }
@@ -205,7 +205,7 @@ fn collect(al: mem.Allocator, p: []const u8, out: *List([]const u8)) void {
         return;
     };
     const base = if (p.starts_with("./")) p[2..] else p; // 显示时不带开头的 ./
-    for (files) |rel| out.push(al, if (base == "." or base.len == 0) rel else io.path.join(al, base, rel).!).!;
+    for rel in files { out.push(al, if (base == "." or base.len == 0) rel else io.path.join(al, base, rel).!).!; }
 }
 
 fn skip_in_tree(e: io.WalkEntry) bool {
@@ -279,7 +279,7 @@ test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" 
         \\    const f: Fn(u32) u32 = |n| n + 1;
         \\    const zero: Fn() u32 = ||{ return 0; };
         \\    const label = "|x| x"; // |n| n
-        \\    for (label) |c| _ = f(c + zero());
+        \\    for c in label { _ = f(c + zero()); }
         \\}
         \\
     ;
@@ -288,7 +288,7 @@ test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" 
         \\    const f: Fn(u32) u32 = |n| => n + 1;
         \\    const zero: Fn() u32 = || => { return 0; };
         \\    const label = "|x| x"; // |n| n
-        \\    for (label) |c| _ = f(c + zero());
+        \\    for c in label { _ = f(c + zero()); }
         \\}
         \\
     ;

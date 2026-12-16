@@ -24,27 +24,27 @@ fn rotl(x: u64, n: u32) u64 {
 }
 
 pub fn keccak_f(s: *[25]u64) void {
-    for (0..24) |round| {
+    for round in [0..24) {
         // θ
         var c: [5]u64 = undefined;
-        for (0..5) |x| c[x] = s[x] ^ s[x + 5] ^ s[x + 10] ^ s[x + 15] ^ s[x + 20];
-        for (0..5) |x| {
+        for x in [0..5) { c[x] = s[x] ^ s[x + 5] ^ s[x + 10] ^ s[x + 15] ^ s[x + 20]; }
+        for x in [0..5) {
             const d = c[(x + 4) % 5] ^ rotl(c[(x + 1) % 5], 1);
-            for (0..5) |y| s[x + 5 * y] ^= d;
+            for y in [0..5) { s[x + 5 * y] ^= d; }
         }
         // ρ 和 π
         var t = s[1];
-        for (0..24) |i| {
+        for i in [0..24) {
             const j = piln[i];
             const tmp = s[j];
             s[j] = rotl(t, rotc[i]);
             t = tmp;
         }
         // χ
-        for (0..5) |y| {
+        for y in [0..5) {
             var row: [5]u64 = undefined;
-            for (0..5) |x| row[x] = s[x + 5 * y];
-            for (0..5) |x| s[x + 5 * y] = row[x] ^ (~row[(x + 1) % 5] & row[(x + 2) % 5]);
+            for x in [0..5) { row[x] = s[x + 5 * y]; }
+            for x in [0..5) { s[x + 5 * y] = row[x] ^ (~row[(x + 1) % 5] & row[(x + 2) % 5]); }
         }
         // ι
         s[0] ^= rc[round];
@@ -72,7 +72,7 @@ pub const Sponge(V: type) = struct {
     }
 
     pub fn update(self: *Self, data: []const u8) void {
-        for (data) |b| {
+        for b in data {
             self.xor_byte(self.pos, b);
             self.pos += 1;
             if (self.pos == V.rate) {
@@ -93,7 +93,7 @@ pub const Sponge(V: type) = struct {
     // 挤出 out.len 个字节（第一次挤之前补位；之后能接着挤）
     pub fn squeeze(self: *Self, out: []u8) void {
         if (!self.squeezing) self.finish_absorb();
-        for (out) |*o| {
+        for *o in out {
             if (self.pos == V.rate) {
                 keccak_f(&self.s);
                 self.pos = 0;

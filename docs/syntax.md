@@ -303,7 +303,7 @@ float h = size.h;
 - 只解构结构体的具名字段；没写的字段不管。`..rest`（剩下的字段成一个新类型）要在解构的地方造类型，不做；真要那个类型，写类型函数 `Omit(T, …)`（第 16.2 节）。
 - 位置元组按位置解构：`const .{ n, name } = pair;`（不带点，第 5.3 节）。
 - 可以套：`const .{ .pos = .{ .x, .y }, .size } = rect;`。右边是变量（和它的字段、元素）时直接读，别的先存进临时变量（只算一次）。
-- 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for (pairs) |.{ k, v }|`、lambda 的 `|.{ .x, .y }| => x + y`（要拆开的参数先进临时变量，体前面拆）。
+- 捕获和参数也能这样写，规则一样：`if (opt) |.{ .a, .b }|`、`.rect => |.{ .x, .y }|`、`for .{ k, v } in pairs`、lambda 的 `|.{ .x, .y }| => x + y`（要拆开的参数先进临时变量，体前面拆）。
 - 解构也能赋给已有的变量（自己提的，用户 2026-12-09 同意）：`.{ a, b } = .{ b, a };`（交换）、`.{ .lo, .hi } = bounds(xs);`——右边先整个算出来放进临时变量，再逐个赋。
 - `undefined` 的变量：release 档不写初值；debug 档填 `0xAA`（同 Zig），帮着查读了没初始化的值。把没初始化的值传进函数是非法行为
   （自己定的，同 C；IR 里参数都标 `noundef`，[llvm.md](llvm.md) 第 7 节）。IR 要点：块里的局部变量发 `llvm.lifetime.start` / `end`，栈槽能复用。
@@ -423,7 +423,7 @@ const Settings = struct {
     speed: f32 = 0.5,
 };
 
-for (#fields(Settings)) |f| {
+for f in #fields(Settings) {
     if (#attr(f, ui.Range)) |r| slider(f.name, r.min, r.max);   // 编译期读出来
 }
 ```
@@ -684,7 +684,7 @@ acc += v;
 - **复合赋值单独重载**：写了 `operator+=`（第一个参数是 `*T`、返回 `void`，不是这个样子报 S002）就用它，矩阵、大向量、字符串拼接不用拷；没写就照旧 `a = a + b`（左边不是变量时先取地址存进隐藏的变量，只算一次）。
 - **多个下标**：`operator[]` 可以收几个参数，`g[x, y]`（图像、网格、矩阵）；返回指针时能赋值、取地址，同一个下标。
 - **切片**：`operator[..]` 让容器也能写 `xs[lo..hi]`、`xs[lo..]`（缺的那一边传 `0` / 长度，长度取容器的 `len()`）。
-- **成员判断 `in` / `not in`**（用户 2026-12-15 同意）：`x in xs` 调 `xs.contains(x)`。有地址的数组、指向数组的指针和切片沿用普通方法查找，字节切片优先用字符串的 `contains` 查子串。先保存左操作数的值，再算容器，各一次。区间 `x in lo..hi` 先取一次 `x`，再算下界，满足下界才算上界；`..` 不含上界，`..=` 含上界。`x not in xs` 等价于 `!(x in xs)`，区间同理。两个词同左操作数的结尾写在一行，按上下文识别，`not` 和 `in` 仍能用作名字。两种成员判断和比较同一级，不能连写。查询的 `from u in` 仍用原语法（第 14 节）。
+- **成员判断 `in` / `not in`**（用户 2026-12-15 同意）：`x in xs` 调 `xs.contains(x)`。有地址的数组、指向数组的指针和切片沿用普通方法查找，字节切片优先用字符串的 `contains` 查子串。先保存左操作数的值，再算容器，各一次。区间 `x in [lo..hi)` 先取一次 `x`，再算下界，满足下界才算上界；`[lo..hi)` 不含上界，`[lo..hi]` 含上界。`x not in xs` 等价于 `!(x in xs)`，区间同理。两个词同左操作数的结尾写在一行，按上下文识别，`not` 和 `in` 仍能用作名字。两种成员判断和比较同一级，不能连写。查询的 `from u in` 仍用原语法（第 14 节）。
 - 不加的：`operator()`（看不出调了什么，用方法）、`operator.`（同理）、三路比较 `<=>`（`==` + `<` 和 `@derive(.order)` 够用）、赋值 `=` 重载、隐式转换运算符。
 
 ### 6.1 表达式式的 DSL
@@ -910,7 +910,7 @@ static float geo_area(geo_Shape s) {
 }
 ```
 
-- `switch` 必须穷尽（编译期查），没有贯穿；区间 `1...5 =>` → `case 1 ... 5:`（clang 的扩展）。IR 要点：穷尽过的 `switch` 的默认分支是 `unreachable`（debug 档 panic）。
+- `switch` 必须穷尽（编译期查），没有贯穿；区间 `[1..5] =>` → `case 1 ... 5:`（clang 的扩展）。IR 要点：穷尽过的 `switch` 的默认分支是 `unreachable`（debug 档 panic）。
 - 守卫、嵌套模式、元组（用户 2026-12-09 按建议加）：
 
   ```zig
@@ -1022,7 +1022,7 @@ fn example() u32 {
 ```zig
 fn sum(xs: []const i32) i64 {
     var total: i64 = 0;
-    for (xs) |x| total += x;
+    for x in xs { total += x; }
     return total;
 }
 
@@ -1094,20 +1094,20 @@ const ReadError = enum { bad };
 const Result = u32 | bool | ReadError | null;
 
 fn read(mode: u32) Result {
-    if mode == 0 {
+    if (mode == 0) {
         return 7;
     }
-    if mode == 1 {
+    if (mode == 1) {
         return true;
     }
-    if mode == 2 {
+    if (mode == 2) {
         return ReadError.bad;
     }
     return null;
 }
 
 fn show(v: null | ReadError | bool | u32) u32 {
-    return switch v {
+    return switch (v) {
         u32 n => n,
         bool ok => if (ok) 8 else 0,
         ReadError err => if (err == ReadError.bad) 9 else 0,
@@ -1117,7 +1117,7 @@ fn show(v: null | ReadError | bool | u32) u32 {
 ```
 
 - `switch` 用 `类型 名字 => …` 绑定该分支的值。无需使用时可以省略名字。遗漏分支报 S021，写了 `else` 才接收其余情况。被检查的调用只执行一次。
-- `if v is T { … }` 依据运行时标签判断。空值可写 `v == null` 或 `v != null`。只对不可变的局部变量和参数缩小类型。单个判断成立时可直接使用该类型的值，提前退出后在剩余路径排除该分支。条件合流后不保留分支里的假设。对可能变化的值用 `switch` 绑定当时的值。
+- `if (v is T) { … }` 依据运行时标签判断。空值可写 `v == null` 或 `v != null`。只对不可变的局部变量和参数缩小类型。单个判断成立时可直接使用该类型的值，提前退出后在剩余路径排除该分支。条件合流后不保留分支里的假设。对可能变化的值用 `switch` 绑定当时的值。
 - `void | ReadError` 中，`return;` 选择 `void`，`return ReadError.bad;` 选择 `ReadError`。空值要单独列出并写 `return null;`。在 `|` 里，错误枚举和普通结构体一样按类型分支。按结果选择的清理操作写在对应的分支。
 - 类型别名展开后各项必须不同。顺序不影响类型，字段相同的两个独立结构体仍然能区分。已定类型的值按该类型装入，整数等字面量不能在多个候选中猜选，例如返回 `u8 | u32` 时写 `return 7 as u8;`。值表达式里的 `a | b` 仍是按位或。
 - 自己定用现有带标签联合表示，普通类型按类型键排序，`null` 放最后且没有载荷。内部标签不作为跨语言 ABI。迁移期间 `T | null` 和 `T | !E` 各有独立类型，旧的 `?T`、`E!T` 保留各自表示和控制流，不自动互转。
@@ -1129,7 +1129,7 @@ const ReadError = enum { bad };
 
 fn lookup(ok: bool, count: *u32) u32 | ReadError | null {
     count.* += 1;
-    if !ok {
+    if (!ok) {
         return ReadError.bad;
     }
     return null;
@@ -1137,10 +1137,10 @@ fn lookup(ok: bool, count: *u32) u32 | ReadError | null {
 
 fn forward(ok: bool, count: *u32) u32 | ReadError | null {
     const result = lookup(ok, count);
-    if result is ReadError {
+    if (result is ReadError) {
         return result;
     }
-    if result == null {
+    if (result == null) {
         return null;
     }
     return result;
@@ -1155,16 +1155,16 @@ fn forward(ok: bool, count: *u32) u32 | ReadError | null {
 const ParseError = enum { empty, bad_digit, overflow };
 
 fn parse(text: []const u8) u32 | !ParseError {
-    if text.len == 0 {
+    if (text.len == 0) {
         return error.empty;
     }
     var value: u32 = 0;
     for c in text {
-        if c not in ['0'..'9'] {
+        if (c not in ['0'..'9']) {
             return error.bad_digit;
         }
         const digit: u32 = c - '0';
-        if value > (4294967295 - digit) / 10 {
+        if (value > (4294967295 - digit) / 10) {
             return error.overflow;
         }
         value = value * 10 + digit;
@@ -1173,7 +1173,7 @@ fn parse(text: []const u8) u32 | !ParseError {
 }
 
 fn describe(text: []const u8) []const u8 {
-    return switch parse(text) {
+    return switch (parse(text)) {
         u32 => "ok",
         !ParseError err => #error_name(err),
     };
@@ -1190,14 +1190,14 @@ const NetworkError = enum { timeout, denied };
 const Outcome = u32 | !FileError | !NetworkError | null;
 
 fn open(mode: u32) Outcome {
-    if mode == 0 { return error.missing; }
-    if mode == 1 { return error.timeout; }
-    if mode == 2 { return null; }
+    if (mode == 0) { return error.missing; }
+    if (mode == 1) { return error.timeout; }
+    if (mode == 2) { return null; }
     return 42;
 }
 
 fn explain(v: Outcome) []const u8 {
-    return switch v {
+    return switch (v) {
         u32 => "ok",
         !FileError e => #error_name(e),
         !NetworkError e => #error_name(e),
@@ -1252,7 +1252,7 @@ fn read_count(text: []const u8) u32 | !ParseError {
 
 ```zig
 fn find(xs: []const i32, want: i32) ?usize {
-    for (xs, 0..) |x, i| {
+    for x, i in xs, [0..) {
         if (x == want) return i;
     }
     return null;
@@ -1349,7 +1349,7 @@ fn copy_text(path: []const u8) anyerror!void {
 ```zig
 var counter = sync.Locked(u32){ .value = 9 };
 counter.with_lock(|count| => {
-    if count.* >= 10 {
+    if (count.* >= 10) {
         return;
     }
     count.* += 1;
@@ -1406,7 +1406,7 @@ error.bad_digit
 
 ## 11. 控制流
 
-条件后面直接跟块时写 `if ready { … } else { … }`、`while i < n { … }`、`switch value { … }`。循环把变量放在数据源前，例如 `for item in items { … }` 和 `for item, i in items, [0..) { … }`。
+条件和分派对象统一加圆括号，写 `if (ready) { … } else { … }`、`while (i < n) { … }`、`switch (value) { … }`。循环体用花括号，变量写在数据源前，例如 `for item in items { … }` 和 `for item, i in items, [0..) { … }`。
 
 `for i in`、成员测试（`in` / `not in`、`∈` / `∉`）和 `switch` 的区间模式都按两端各自的括号读。方括号包含端点，圆括号排除端点。
 
@@ -1417,7 +1417,7 @@ error.bad_digit
 | `(1..5]` | 2、3、4、5 |
 | `[1..5]` | 1、2、3、4、5 |
 
-`temperature in (..0)` 等价于 `temperature < 0`。缺失端必须开着，至少给一端。遍历必须有起点，省略终点时要由并排的数据源确定长度。升序遍历空区间执行零次，包含整数上界时在最后一次迭代后停止，不回绕。切片 `xs[1..5]` 的方括号属于下标，仍取下标 1 到 4。下面兼容的 `for (1..5) |i|` 的圆括号属于循环头，也仍取 1 到 4。
+`temperature in (..0)` 等价于 `temperature < 0`。缺失端必须开着，至少给一端。遍历必须有起点，省略终点时要由并排的数据源确定长度。升序遍历空区间执行零次，包含整数上界时在最后一次迭代后停止，不回绕。切片 `xs[1..5]` 的方括号属于下标，仍取下标 1 到 4。循环写 `for i in [1..5) { … }`，两端的括号只表示端点是否包含。
 
 ```zig
 const sign: i32 = if (x < 0) -1 else 1;      // if 是表达式（两支都是字面量：要写类型）
@@ -1425,14 +1425,14 @@ const sign: i32 = if (x < 0) -1 else 1;      // if 是表达式（两支都是�
 var i: usize = 0;
 while (i < n) : (i += 1) { … }               // 带继续表达式
 
-for (0..n) |k| { … }                          // 区间（不包括 n）
-for (1..=n) |k| { … }                         // 闭区间（包括 n；用户 2026-12-09 按建议加）
-for (xs, ys) |x, y| { … }                     // 几个切片一起（等长）
-for (xs, 0..) |x, k| { … }                    // 带下标
-for (set) |k| { … }                           // 迭代器：有 next() ?T 的值、有 iter() 的容器、生成器（第 19.1 节）
+for k in [0..n) { … }                          // 区间（不包括 n）
+for k in [1..n] { … }                         // 闭区间（包括 n；用户 2026-12-09 按建议加）
+for x, y in xs, ys { … }                     // 几个切片一起（等长）
+for x, k in xs, [0..) { … }                    // 带下标
+for k in set { … }                           // 迭代器：有 next() ?T 的值、有 iter() 的容器、生成器（第 19.1 节）
 
-outer: for (rows) |row| {
-    for (row) |cell| {
+outer: for row in rows {
+    for cell in row {
         if (cell == 0) continue :outer;
         if (cell < 0) break :outer;
     }
@@ -1483,7 +1483,7 @@ while (it) |c| : (it = c.next) { … } // 继续表达式看得见捕获（走�
 
 - 以块结尾的语句（`for` / `while` / `if` / `switch` / `{ … }`）后面换了行，下一行是新的语句，不接成二元运算（第十一批：`for` 块后面另起一行的 `in.x = 1` 以前被当成 `for … in …`）。
 
-- `for (it) |x|`（第七批）：只有一个操作数、它的类型有 `next(self: *Self) ?T`（或者有 `iter()` 给出这样的迭代器）时，就是不停地 `next()` 到 `null`；
+- `for x in it`（第七批）：只有一个操作数、它的类型有 `next(self: *Self) ?T`（或者有 `iter()` 给出这样的迭代器）时，就是不停地 `next()` 到 `null`；
   变量里的迭代器经它的地址走（循环完了接着用），临时的（`for (xs.iter())`、`for (count(10))`）归这个循环，有 `deinit` 的在循环结束时调（`break` / `return` 出去也调）；捕获按值。
 
 ```c
@@ -1659,13 +1659,13 @@ pub const Shape = interface {
 // 编译期：泛型约束，只检查、不生成东西
 fn total_area(xs: []const $T) f32 where T: Shape {
     var s: f32 = 0;
-    for (xs) |*x| s += x.area();
+    for *x in xs { s += x.area(); }
     return s;
 }
 
 // 运行时：接口值是胖指针，转换要显式写 as
 fn draw_all(shapes: []const Shape) void {
-    for (shapes) |s| io.print($"{s.name()}\n");
+    for s in shapes { io.print($"{s.name()}\n"); }
 }
 const s = &circle as Shape;
 ```
@@ -1793,7 +1793,7 @@ const increment: Fn(u32) u32 = |n| => { return n + 1; };
 const zero: Fn() u32 = || => 0;
 const fixed: Fn(u32) u32 = |_| => 7;
 
-for (items) |n| {
+for n in items {
     io.println($"{twice(n)}");
 }
 ```
@@ -1807,7 +1807,7 @@ for (items) |n| {
 ```zig
 fn each_positive(xs: []const i32, body: Fn(i32) void) void {
     for x in xs {
-        if x > 0 {
+        if (x > 0) {
             body(x);
         }
     }
@@ -1815,7 +1815,7 @@ fn each_positive(xs: []const i32, body: Fn(i32) void) void {
 
 fn find(xs: []const i32) i32 {
     for x in xs {
-        if x > 10 {
+        if (x > 10) {
             return x;
         }
     }
@@ -1825,7 +1825,7 @@ fn find(xs: []const i32) i32 {
 fn last_match(xs: []const i32) i32 {
     var last: i32 = 0;
     each_positive(xs, |x| => {
-        if x > 10 {
+        if (x > 10) {
             last = x;
             return;
         }
@@ -1968,7 +1968,7 @@ static bs_err app_setup(bs_Allocator a, ui_Button *button, bs_slice_const_u8 lab
 
 ```zig
 // 1) 接 for：一个循环，什么都不分配
-for (from u in users where u.age >= 18 select u.name) |name| {
+for name in (from u in users where u.age >= 18 select u.name) {
     io.print($"{name}\n");
 }
 
@@ -2024,7 +2024,7 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
 
 - 数据源：数组、切片、`lo..hi`、`List`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
 - `where` → `if`；`let v = e`、`select e into y` → 循环体里的局部变量；几个 `from` 是几层循环。范围变量在 `for` 的体里也看得见，不能和捕获同名（不许遮蔽，第 3 节）。
-- `for (查询) |y|` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
+- `for y in (查询)` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
 - `into list(a)` 的结果是 `mem.Error!List(T)`（`T` 是 `select` 的值的类型）：`push` 出错时跳出、放掉已经收的、交出错误。`List` 来自 `std.core.collections`（用了 std 就有）。
 - `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `into list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
 - `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
@@ -2039,7 +2039,7 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
 fn adults(users: []const User) co.Gen([]const u8) {
     return from u in users where u.age >= 18 select u.name;
 }
-for (adults(users)) |name| io.println($"{name}");
+for name in adults(users) { io.println($"{name}"); }
 
 // 2) 聚合也用 into，不分配
 const n = from u in users where u.age >= 18 select u into count;
@@ -2051,7 +2051,7 @@ const any_admin = from u in users select u.is_admin into any;
 const pairs = seq.items(names).zip(seq.items(ages)).take_while(|p| => p.1 < 65).collect(a) catch |err| return err;
 
 // 4) 异步序列
-for await (conn.messages()) |msg| handle(msg) catch |err| return err;
+for await msg in conn.messages() { handle(msg) catch |err| return err; }
 
 // 5) 数据源是数据库的表：编译期翻成 SQL（ORM 那批）
 const rows = from u in db.users
@@ -2074,7 +2074,7 @@ const rows = from u in db.users
   跑完的方法走内部迭代：每一节有 `each(f)`，循环在源头里（同 Rust 的 `try_fold`），`filter` 不再是循环套循环。同一个模块里量过：`items(xs).filter(…).map(…).sum()` 和手写的循环
   release 档生成得一样（都向量化，88 条指令）；只用 `next()`（不走 `each`）时是 30 条、不向量化。跨模块（用户的代码 → std）内联要等 release 档的 ThinLTO。
   边界：`Seq` 拿走它包的迭代器（生成器归链管，跑完、`for` 结束或 `break`、`deinit` 时放掉）；带捕获的 lambda 的上下文在写它的函数的栈上，链要在这个函数里用完。
-- **异步序列（第七批做了，第 19.1 节）**：`for await (s) |x|`，`s` 是 `co.Stream(T)`（里面既 `yield` 又 `await` 的 `async fn`），只能写在任务 / 流里；
+- **异步序列（第七批做了，第 19.1 节）**：`for await x in s`，`s` 是 `co.Stream(T)`（里面既 `yield` 又 `await` 的 `async fn`），只能写在任务 / 流里；
   不在 async fn 里用 `s.next()` / `for`。还没做：查询写法的数据源是流。
 - **翻成 SQL**：数据源的类型提供一个编译期的翻译函数 `pub fn translate(comptime q: #QueryExpr) #QueryPlan`（名字和形状做时再定）时，查询不展开成循环，
   而是把整个查询的表达式树在编译期交给它（像 C# 的 IQueryable，但在编译期）：库用 `comptime` 翻成 SQL 和绑定参数，`select` 推出结果的类型，写错列名是编译错误。放到 ORM 那批做。
@@ -2117,7 +2117,7 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
   洞照旧在最初的调用处算，每展开一次算一次；用例 `run/interp`）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
 - 富文本插值（第十六批，用户 2026-12-12 定做、不加语法；2026-12-13 做的，记录的样子自己定的）：同一个 `fmt.Interp` 参数，`#parts(s)` 是它编译期的段——`#Part` 的数组
   `.{ .text, .hole, .spec }`（字面的一段 `.hole` 是 `false`；洞的 `.text` 是它的源码、`.spec` 是冒号后面的格式；空的字面段不算），`#hole(s, i)` 是第 `i` 段那个洞的值（`i` 编译期就知道，`for` 的下标）。
-  库按段排成行内元素：`$"按 {Kbd("Ctrl K")} 搜索"` 交给界面库收 `fmt.Interp` 的 `fn`，`for (#parts(s), 0..) |p, i|` 里文字一段、按洞的类型（`#TypeOf(#hole(s, i)) == Kbd`，只查不算）排组件。
+  库按段排成行内元素：`$"按 {Kbd("Ctrl K")} 搜索"` 交给界面库收 `fmt.Interp` 的 `fn`，`for p, i in #parts(s), [0..)` 里文字一段、按洞的类型（`#TypeOf(#hole(s, i)) == Kbd`，只查不算）排组件。
   `#hole(s, i)` 在写插值字符串的那一处算，每写一次算一次（同 `#write` 每展开一次算一次），要用几次先存进 `const`；交来的是算好的字符串时：常量是一段文字，运行时的是一个洞。
   错误（第 `i` 段是文字、没有第 `i` 段、下标不是编译期的）贴进来时报，报在调用处；用例 `run/interp_parts`、`sema/interp_parts`。
 - `#write(w, s)` 的 `w`：接口值（字面的一段调它的槽 `w.vt->write(w.ctx, …)`），或者指向有 `write(self, bytes: []const u8) E!void` 方法的类型的指针（直接调方法）；洞交给 `std.core.fmt` 的函数，它们收 `io.Writer`，`w` 不是的话转一下（`&x as Writer`，洞多于一个时先存临时变量）。
@@ -2136,7 +2136,7 @@ const crc_table = comptime make_table();     // 编译期跑函数，结果是�
 fn make_table() [256]u32 { … }
 
 fn print_fields(p: Point) void {
-    for (#fields(Point)) |f| {         // 编译期展开
+    for f in #fields(Point) {         // 编译期展开
         io.print($"{f.name} = {#field(p, f.name)}\n");
     }
 }
@@ -2200,11 +2200,11 @@ static void geo_print_fields(geo_Point p) {
 pub fn exec(tx: *Tx, comptime sql: []const u8, args: $A) anyerror!void {
     const plan = comptime parse_sql(sql);        // 编译期拆成文本和 {名字} 占位符（写错的返回出错的位置）
     if (plan.bad_at != none) #compile_error_at(sql, plan.bad_at, plan.message);
-    for (comptime plan.params) |p| {
+    for p in comptime plan.params {
         if (!#has_field(A, p.name)) #compile_error_at(sql, p.offset, $"参数 {p.name} 没给");
     }
     var stmt = tx.prepare(plan.text) catch |err| return err;         // "update acct set bal = bal - ? where id = ?"
-    for (comptime plan.params, 0..) |p, i| {
+    for p, i in comptime plan.params, [0..) {
         stmt.bind(i, #field(args, p.name)) catch |err| {
             stmt.finish();
             return err;
@@ -2252,13 +2252,13 @@ static const std_regex_Regex app_re = { .states = { app_re_states, 9 } };
 ```zig
 pub fn Partial(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = ?f.type, .default = null };
+    for f, i in #fields(T), [0..) { fs[i] = .{ .name = f.name, .type = ?f.type, .default = null }; }
     return #Struct(&fs);
 }
 
 pub fn apply(base: $T, patch: Partial(T)) T {                  // 只覆盖写了的字段
     var out = base;
-    for (#fields(T)) |f| {
+    for f in #fields(T) {
         if (#field(patch, f.name)) |v| #field(out, f.name) = v;
     }
     return out;
@@ -2766,7 +2766,7 @@ async fn numbers() co.Gen(u32) {
 }
 
 async fn doubled() co.Stream(u32) {
-    for (numbers()) |n| {
+    for n in numbers() {
         const value = await double(n);
         yield value;
     }
@@ -2774,7 +2774,7 @@ async fn doubled() co.Stream(u32) {
 
 async fn sum() co.Task(u32) {
     var total: u32 = 0;
-    for await (doubled()) |n| {
+    for await n in doubled() {
         io.print($"收到 {n}\n");
         total += n;
     }
@@ -2821,7 +2821,7 @@ async fn receive(fs: io.Io, listener: io.TcpListener) co.Task(void) {
 - **三种**：返回类型决定——`co.Gen(T)` 生成器（`yield`）、`co.Task(T)` 任务（`await`）、`co.Stream(T)` 异步序列（两样都有，`for await` 消费，第 14.1 节）。都写 `async fn`，看得出哪里会挂起。
 - **流（第七批做了）**：编译器认的约定是 `pub const Item = T` 加和任务一样的 `Promise`（字段 0 放最近 yield 的值、字段 1 是等它的协程）；
   体里 `yield x` 写进 promise 再对称转移回等它的（没人等就回到 resume 它的），`await` 同任务，`return;` 走唯一的 final。
-  `for await (s) |x| body` 在检查时展开：流存进隐藏变量 里放帧；每圈“只恢复的 await”（把自己记进流的 promise、转去跑它，不取结果、不放帧），
+  `for await x in s { body }` 在检查时展开：流存进隐藏变量 里放帧；每圈“只恢复的 await”（把自己记进流的 promise、转去跑它，不取结果、不放帧），
   做完了就跳出，不然从 promise 取值。`break` / `return` 提前离开时流的帧放掉、它登记的关闭回调 照跑。
 - **生成器（第七批做了）**：调用不跑体（先挂起），`next()` 跑到下一个 `yield`；`return;`（不带值）或者体走完就结束；接 `for` 时循环结束就放掉帧，
   提前 `break` / `deinit` 挂起着的生成器会跑它里面已经登记的关闭回调。编译器不认 `co.Gen` 这个名字，认约定（自己定的）：
@@ -2858,7 +2858,7 @@ async fn example(fs: io.Io) co.Task(void) {
     const first = await_any(fs, .{ read_later(fs), read_later(fs) });
     const result = await_timeout(fs, .from_secs(2), read_later(fs));
     io.println($"总和 {a + b}，先完成 {first.index}");
-    switch result.status {
+    switch (result.status) {
         .completed => io.println($"结果 {result.value}"),
         .timed_out => io.println("超时"),
         .canceled => io.println("等待被取消"),

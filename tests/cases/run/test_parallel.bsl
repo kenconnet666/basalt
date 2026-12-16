@@ -51,7 +51,7 @@ test "漏了内存" {
     _ = mem.alloc(a, u8, 16) catch |err| return err;
 }
 
-test "别的测试照跑" for ([3]i32{ 1, 2, 3 }) |x| {
+test "别的测试照跑" for x in ([3]i32{ 1, 2, 3 }) {
     #expect(x > 0) catch |err| return err;
 }
 

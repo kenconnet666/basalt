@@ -32,7 +32,7 @@ pub fn main() void {
     const v = F4{ 2, 0, -1, 3 };
     const wide = #Vector(16, i32){ 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9 };
     var text: [32]u8 = undefined;
-    for (&text, 0..) |*c, i| c.* = if (i == 2 or i == 29) '\n' else 'a';
+    for *c, i in &text, [0..) { c.* = if (i == 2 or i == 29) '\n' else 'a'; }
     const nl = #bitmask(#load(B32, text[0..]) == #splat(B32, '\n')); // 一次比 32 个字节，换行的位置成位图
     io.println($"mask 0x{bitmask_of(v):x} {#pop_count(#bitmask(wide == #splat(#Vector(16, i32), 0)))} 0x{#bitmask(wide != #splat(#Vector(16, i32), 0)):x} bytes 0x{nl:x}");
 

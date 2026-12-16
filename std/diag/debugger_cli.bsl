@@ -64,8 +64,8 @@ pub const Cli = struct {
             self.putf("continue (c)   step (s, instruction)   into (i)   next (n)   finish (f)   quit (q)");
             self.putf("bt (where)   frame N   list   locals (l)   print EXPR (p)   watch NAME   threads   thread TID   reg NAME");
         } else if (cmd == "breaks") {
-            for (self.d.bps.items) |b| if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch "");
-            for (self.d.watches.items) |w| self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch "");
+            for b in self.d.bps.items { if (!b.secondary) self.putf(fmt.alloc_print(t, $"breakpoint {b.id} at 0x{b.addr:x}, hits {b.hits}, ignore {b.ignore}") catch ""); }
+            for w in self.d.watches.items { self.putf(fmt.alloc_print(t, $"watchpoint {w.id} at 0x{w.addr:x}, {w.len} bytes") catch ""); }
             if (self.d.bps.items.len + self.d.watches.items.len == 0) self.putf("no breakpoints");
         } else if (cmd == "break" or cmd == "b") {
             self.cmd_break(t, arg);
@@ -151,7 +151,7 @@ pub const Cli = struct {
             return;
         }
         var colon: ?usize = null;
-        for (arg, 0..) |c, i| {
+        for c, i in arg, [0..) {
             if (c == ':' and i > 1) colon = i; // 跳过 C:\ 这样的盘符
         }
         var id: DebugError!u32 = undefined;
@@ -209,7 +209,7 @@ pub const Cli = struct {
             self.putf("error: can't unwind the stack");
             return;
         };
-        for (frames, 0..) |f, i| self.show_frame(t, i, f);
+        for f, i in frames, [0..) { self.show_frame(t, i, f); }
     }
 
     fn show_frame(self: *Cli, t: mem.Allocator, i: usize, frame: SourceFrame) void {
@@ -272,7 +272,7 @@ pub const Cli = struct {
             self.putf(fmt.alloc_print(t, $"{kind} {name}: {v.type_name} = {v.text}") catch "");
             return;
         }
-        for (vars) |v| {
+        for v in vars {
             const kind = if (v.is_param) "param" else "local";
             self.putf(fmt.alloc_print(t, $"{kind} {v.name}: {v.type_name} = {v.text}") catch "");
         }
@@ -290,7 +290,7 @@ pub const Cli = struct {
     fn cmd_threads(self: *Cli, t: mem.Allocator) void {
         const ids = self.d.threads(t) catch return;
         const cur = self.d.current_thread();
-        for (ids) |id| {
+        for id in ids {
             const mark = if (id == cur) "*" else " ";
             self.putf(fmt.alloc_print(t, $"{mark} {id}") catch "");
         }

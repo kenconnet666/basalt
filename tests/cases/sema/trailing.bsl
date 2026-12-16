@@ -7,7 +7,7 @@ fn test_boundaries() u32 {
     apply(|| => {
         return 1; // #error(S002): returns void
     });
-    while true {
+    while (true) {
         apply(|| => {
             break; // #error(S013): outside
         });

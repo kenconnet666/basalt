@@ -64,7 +64,7 @@ test "SVG 路径：半圆的圆弧切成两段三次曲线，终点准确、中�
     const run_checks: Fn() anyerror!void = || => {
         svg_path.parse_path(a, "M2 12a10 10 0 0120 0", &packed, null) catch |err| return err;
         #expect(packed.items.len == c.items.len) catch |err| return err;
-        for (packed.items, 0..) |x, i| (#expect(x == c.items[i]) catch |err| return err);
+        for x, i in packed.items, [0..) { (#expect(x == c.items[i]) catch |err| return err); }
     };
     const result = run_checks();
     packed.deinit(a);
@@ -95,10 +95,10 @@ test "SVG 图形：圆、带圆角的矩形、折线和多边形、线段按文�
 test "三角网格：立方体的体积、面积、封闭、相对原点转 f32、缩放" {
     const a = testing.allocator();
     var m = TriMesh{};
-    for (0..8) |i| (m.add_vertex(a, .{ .x = ((i & 1) * 2) as f64, .y = (((i >> 1) & 1) * 2) as f64, .z = (((i >> 2) & 1) * 2) as f64 }) catch |err| { m.deinit(a); return err; });
+    for i in [0..8) { (m.add_vertex(a, .{ .x = ((i & 1) * 2) as f64, .y = (((i >> 1) & 1) * 2) as f64, .z = (((i >> 2) & 1) * 2) as f64 }) catch |err| { m.deinit(a); return err; }); }
     // 六个面，从外面看逆时针
     const f = [12][3]u32{ .{ 0, 2, 1 }, .{ 1, 2, 3 }, .{ 4, 5, 6 }, .{ 5, 7, 6 }, .{ 0, 1, 4 }, .{ 1, 5, 4 }, .{ 2, 6, 3 }, .{ 3, 6, 7 }, .{ 0, 4, 2 }, .{ 2, 4, 6 }, .{ 1, 3, 5 }, .{ 3, 7, 5 } };
-    for (f) |t| (m.add_triangle(a, t[0], t[1], t[2], 0) catch |err| { m.deinit(a); return err; });
+    for t in f { (m.add_triangle(a, t[0], t[1], t[2], 0) catch |err| { m.deinit(a); return err; }); }
     #expect(approx(m.volume(), 8)) catch |err| { m.deinit(a); return err; };
     #expect(approx(m.area(), 24)) catch |err| { m.deinit(a); return err; };
     #expect(m.is_closed(a) catch |err| { m.deinit(a); return err; }) catch |err| { m.deinit(a); return err; };

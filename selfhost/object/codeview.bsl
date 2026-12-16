@@ -41,7 +41,7 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
     o.dword(4) catch |err| return err;
     const ids = mem.alloc(arena.allocator(), u32, f.types.len) catch |err| return err;
     var next: u32 = 0x1000; // 第一条用户类型记录，参数表和过程签名在末尾追加
-    for (f.types, 0..) |def, i| {
+    for def, i in f.types, [0..) {
         const shape = layout.types[i];
         if (def == .array) {
             const at = record(&o, 0x1503) catch |err| return err; // LF_ARRAY
@@ -53,7 +53,7 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
         } else {
             const rec = if (def == .structure) def.structure else def.overlay;
             const list = record(&o, 0x1203) catch |err| return err; // LF_FIELDLIST
-            for (rec.fields, 0..) |field, j| {
+            for field, j in rec.fields, [0..) {
                 o.word(0x150d) catch |err| return err; // LF_MEMBER
                 o.word(3) catch |err| return err;
                 o.dword(index_of(field.ty, ids[0..i])) catch |err| return err;
@@ -80,7 +80,7 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
     o.word(6 + 4 * layout.params) catch |err| return err;
     o.word(0x1201) catch |err| return err; // LF_ARGLIST
     o.dword(layout.params) catch |err| return err;
-    for (f.locals[0..layout.params], 0..) |v, i| (o.dword(if (f.coroutine != null and i == 0) 0x603 else index_of(v.ty, ids)) catch |err| return err); // T_64PVOID
+    for v, i in f.locals[0..layout.params], [0..) { (o.dword(if (f.coroutine != null and i == 0) 0x603 else index_of(v.ty, ids)) catch |err| return err); } // T_64PVOID
     o.word(14) catch |err| return err;
     o.word(0x1008) catch |err| return err; // LF_PROCEDURE
     o.dword(if (f.coroutine != null) 3 else index_of(f.result, ids)) catch |err| return err; // 恢复函数返回 void
@@ -93,10 +93,10 @@ pub fn types(arena: *mem.Arena, f: *const Function, layout: *const Frame) Error!
     function_id(&o, f.name, next + 1) catch |err| return err;
     next += 3;
     const inline_ids = mem.alloc(arena.allocator(), u32, f.inlinees.len) catch |err| return err;
-    for (f.inlinees, 0..) |origin, i| {
+    for origin, i in f.inlinees, [0..) {
         const args = record(&o, 0x1201) catch |err| return err; // LF_ARGLIST
         o.dword(origin.params.len as u32) catch |err| return err;
-        for (origin.params) |ty| (o.dword(index_of(ty, ids)) catch |err| return err);
+        for ty in origin.params { (o.dword(index_of(ty, ids)) catch |err| return err); }
         end_type(&o, args) catch |err| return err;
         const proc = record(&o, 0x1008) catch |err| return err; // LF_PROCEDURE
         o.dword(index_of(origin.result, ids)) catch |err| return err;
@@ -166,14 +166,14 @@ fn split_lines(arena: *mem.Arena, f: *const Function, layout: *const Frame) Erro
     const blocks = layout.blocks;
     const lists = mem.alloc(arena.allocator(), ArenaList(Line), blocks.len + 1) catch |err| return err;
     const owners = mem.alloc(arena.allocator(), u32, lists.len) catch |err| return err;
-    for (lists) |*list| list.* = arena.list(Line);
+    for *list in lists { list.* = arena.list(Line); }
     owners[0] = 0;
     var scopes = Scopes.init(blocks, layout.size()) catch return error.invalid_object;
-    for (f.lines) |row| {
+    for row in f.lines {
         const offset = layout.body_at + row.offset;
         const before = scopes.seen;
         const active = scopes.at(offset);
-        for (blocks[before..scopes.seen], before + 1 ..) |block, seen| {
+        for block, seen in blocks[before..scopes.seen], [before + 1 ..) {
             const parent = owners[block.parent];
             if (block.site) |site| {
                 lists[parent].push(.{ .offset, .line = site.call_line }) catch |err| return err;
@@ -189,7 +189,7 @@ fn annotate(out: *Bytes, rows: []const Line, initial: u32, end: u32) Error!void 
     if (rows.len == 0) return error.invalid_object;
     var line = initial;
     var addr: u32 = 0; // 相对实体函数入口，嵌套调用也不改变基址
-    for (rows) |row| {
+    for row in rows {
         if (row.offset < addr or row.offset >= end) return error.invalid_object;
         const step = Annotation.row(row.offset - addr, line, row.line) orelse return error.invalid_object;
         out.add(step.bytes[0..step.len]) catch |err| return err;
@@ -234,7 +234,7 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     if (f.inlinees.len != 0) {
         const inlinees = subsection(&o, 0xf6) catch |err| return err; // DEBUG_S_INLINEELINES
         o.dword(0) catch |err| return err; // 不带附加文件表
-        for (f.inlinees, 0..) |origin, i| {
+        for origin, i in f.inlinees, [0..) {
             o.dword(table.inline_ids[i]) catch |err| return err;
             o.dword(origin.file * 8) catch |err| return err; // 每条无校验和的文件记录占八字节
             o.dword(origin.line) catch |err| return err;
@@ -260,11 +260,11 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     end_record(&o, frame) catch |err| return err;
     if (f.coroutine) |co| {
         const slot = f.locals[0].slot;
-        for (co.fields) |field| {
+        for field in co.fields {
             saved_variable(&o, rel, sym, slot, field.name, field.param, index_of(field.ty, table.ids),
                 field.offset, layout.body_at + field.start, layout.epilogue_at) catch |err| return err;
         }
-        for (co.states, 0..) |at, i| {
+        for at, i in co.states, [0..) {
             // 直接写有名标签，不必像 LLVM 的 CodeView 路径那样借用调试变量。
             const label = record(&o, 0x1105) catch |err| return err; // S_LABEL32
             location(&o, rel, sym, layout.body_at + at) catch |err| return err;
@@ -274,7 +274,7 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
         }
     }
     var scopes = Scopes.init(layout.blocks, layout.size()) catch return error.invalid_object;
-    for (f.locals, 0..) |v, i| {
+    for v, i in f.locals, [0..) {
         if (f.coroutine != null and i < 2) continue;
         while (scopes.next(v.scope) catch return error.invalid_object) |event| {
             switch (event) {
@@ -324,14 +324,14 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     o.dword(12 + count * 8) catch |err| return err;
     o.dword(0) catch |err| return err;
     o.dword(f.line | 0x80000000) catch |err| return err;
-    for (rows[0].items()) |row| {
+    for row in rows[0].items() {
         o.dword(row.offset) catch |err| return err;
         o.dword(row.line | 0x80000000) catch |err| return err;
     }
     finish(&o, lines) catch |err| return err;
     const checksum = subsection(&o, 0xf4) catch |err| return err;
     var name_at: u32 = 1;
-    for (0 .. f.other_sources.len + 1) |i| {
+    for i in [0 .. f.other_sources.len + 1) {
         o.dword(name_at) catch |err| return err;
         o.dword(0) catch |err| return err; // 无校验和
         const path = if (i == 0) f.source else f.other_sources[i - 1];
@@ -342,7 +342,7 @@ pub fn symbols(arena: *mem.Arena, f: *const Function, layout: *const Frame, tabl
     const strings = subsection(&o, 0xf3) catch |err| return err;
     o.byte(0) catch |err| return err;
     o.z(f.source) catch |err| return err;
-    for (f.other_sources) |path| (o.z(path) catch |err| return err);
+    for path in f.other_sources { (o.z(path) catch |err| return err); }
     finish(&o, strings) catch |err| return err;
     return o.data();
 }

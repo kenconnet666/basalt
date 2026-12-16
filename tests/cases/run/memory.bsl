@@ -56,7 +56,7 @@ test "arena" {
     const run_checks: Fn() anyerror!void = || => {
         const a = arena.allocator();
         var total: usize = 0;
-        for (0..1000) |i| {
+        for i in [0..1000) {
             const xs = mem.alloc(a, u64, i % 7 + 1) catch |err| return err;
             xs[0] = i;
             total += xs.len;
@@ -92,7 +92,7 @@ test "对象池" {
     var pool = mem.Pool(Point).init(testing.allocator());
     const run_checks: Fn() anyerror!void = || => {
         var last: *Point = pool.create() catch |err| return err;
-        for (0..200) |i| {
+        for i in [0..200) {
             last = pool.create() catch |err| return err;
             last.* = .{ .x = i as i32, .y = 0 };
         }

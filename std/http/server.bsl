@@ -155,7 +155,7 @@ pub const Request = struct {
         var date: [29]u8 = undefined;
         const now = time.DateTime.now_utc().to_unix();
         lw.print($"HTTP/1.1 {status} {reason(status)}\r\nDate: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n") catch return error.out_of_memory;
-        for (headers) |h| {
+        for h in headers {
             check_header(h) catch |err| return err;
             if (text.ascii.eql_ignore_case(h.name, "content-length") or text.ascii.eql_ignore_case(h.name, "transfer-encoding") or text.ascii.eql_ignore_case(h.name, "connection")) return error.bad_header;
             lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory;
@@ -292,7 +292,7 @@ test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完�
     #expect(v2.starts_with("HTTP/1.1 505 ")) catch |err| { mem.free(a, v2); mem.free(a, bad); return err; };
     var big: List(u8) = .{};
     big.append_slice(a, "GET / HTTP/1.1\r\nX: ") catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
-    for (0..20000) |_| (big.push(a, 'a') catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; });
+    for _ in [0..20000) { (big.push(a, 'a') catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; }); }
     big.append_slice(a, "\r\n\r\n") catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
     const huge = serve(a, big.items) catch |err| { big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };
     #expect(huge.starts_with("HTTP/1.1 431 ")) catch |err| { mem.free(a, huge); big.deinit(a); mem.free(a, v2); mem.free(a, bad); return err; };

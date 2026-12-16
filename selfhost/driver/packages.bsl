@@ -34,7 +34,7 @@ pub fn store_dir(a: mem.Allocator) []const u8 {
 // 哈希 → 仓库里的目录；哈希的样子不对是空串
 pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u8 {
     if (!hash.starts_with(hash_prefix) or hash.len != hash_prefix.len + 64) return "";
-    for (hash[hash_prefix.len..]) |c| {
+    for c in hash[hash_prefix.len..] {
         if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return "";
     }
     return io.path.join(a, store, hash[hash_prefix.len..]).!;
@@ -44,10 +44,10 @@ pub fn hash_dir(a: mem.Allocator, store: []const u8, hash: []const u8) []const u
 pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
     const rel = io.walk(io.blocking(), al, dir, null) catch &.{}; // 相对路径、按字节排好
     var h = crypto.Sha256.init();
-    for (rel) |r| {
+    for r in rel {
         const text = io.read_file(io.blocking(), al, io.path.join(al, dir, r).!) catch "";
         var head: [9]u8 = #zero([9]u8);
-        for (0..8) |k| head[1 + k] = #trunc(u8, (text.len as u64) >> (8 * k as u6));
+        for k in [0..8) { head[1 + k] = #trunc(u8, (text.len as u64) >> (8 * k as u6)); }
         h.update(r);
         h.update(&head);
         h.update(text);
@@ -55,7 +55,7 @@ pub fn tree_hash(al: mem.Allocator, dir: []const u8) []const u8 {
     const digest = h.final();
     var out: List(u8) = .{};
     out.append_slice(al, hash_prefix).!;
-    for (digest) |b| out.append_slice(al, fmt.alloc_print(al, $"{b:02x}").!).!;
+    for b in digest { out.append_slice(al, fmt.alloc_print(al, $"{b:02x}").!).!; }
     return out.to_owned_slice(al).!;
 }
 
@@ -82,7 +82,7 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     var dirs: usize = 0;
     var files: usize = 0;
     var only: []const u8 = "";
-    for (blk.read_dir(al, unpacked) catch &.{}) |e| {
+    for e in (blk.read_dir(al, unpacked) catch &.{}) {
         if (e.is_dir) {
             dirs += 1;
             only = io.path.join(al, unpacked, e.name).!;
@@ -163,7 +163,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         var url: []const u8 = "";
         var name: []const u8 = "";
         var sub: []const u8 = "";
-        for (args) |x| {
+        for x in args {
             if (x.starts_with("--dir=")) {
                 sub = x[6..];
             } else if (url.len == 0) {

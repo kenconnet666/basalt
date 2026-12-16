@@ -34,7 +34,7 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: *fn (*const T, *const T) boo
         dst = t;
     }
     if (src.ptr != items.ptr) {
-        for (src, 0..) |x, i| items[i] = x;
+        for x, i in src, [0..) { items[i] = x; }
     }
     mem.free(a, buf);
 }

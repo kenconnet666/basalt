@@ -53,7 +53,7 @@ pub fn make(U: type, neg: bool, scale: u32, coef: U) U {
 // 10^k（X 要装得下；fixed.bsl 也用）
 pub fn pow10(X: type, k: u32) X {
     var p: X = 1;
-    for (0..k) |_| p *= 10;
+    for _ in [0..k) { p *= 10; }
     return p;
 }
 
@@ -358,7 +358,7 @@ pub fn write_bits(U: type, w: io.Writer, x: U, spec: fmt.Spec) io.Error!void {
     const sign = if (is_neg(U, x) and c != 0) "-" else if (spec.plus) "+" else "";
     var buf: [520]u8 = undefined; // 至多 152 位数字、小数点、补的 200 个 0、前面的 0
     var at: usize = buf.len;
-    for (0..pad) |_| {
+    for _ in [0..pad) {
         at -= 1;
         buf[at] = '0';
     }

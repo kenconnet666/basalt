@@ -46,7 +46,7 @@ pub fn write_str(w: io.Writer, s: []const u8, spec: Spec) io.Error!void {
     var i: usize = 0;
     while (i < body.len) { // 一次写 32 个字节
         const n = #min(body.len - i, chunk.len / 2);
-        for (0..n) |k| {
+        for k in [0..n) {
             chunk[2 * k] = digits[body[i + k] >> 4];
             chunk[2 * k + 1] = digits[body[i + k] & 0xf];
         }
@@ -265,11 +265,11 @@ fn layout_digits(buf: []u8, ds: []const u8, exp: i32, comptime diagnostic: bool)
     if (fixed) {
         if (point <= 0) { // 0.000ddd
             at = put(buf, at, "0.");
-            for (0 .. (-point) as usize) |_| at = put(buf, at, "0");
+            for _ in [0 .. (-point) as usize) { at = put(buf, at, "0"); }
             at = put(buf, at, ds);
         } else if (point as usize >= n) { // ddd000
             at = put(buf, at, ds);
-            for (0 .. (point as usize) - n) |_| at = put(buf, at, "0");
+            for _ in [0 .. (point as usize) - n) { at = put(buf, at, "0"); }
         } else { // dd.ddd
             at = put(buf, at, ds[0 .. point as usize]);
             at = put(buf, at, ".");
@@ -294,7 +294,7 @@ fn layout_digits(buf: []u8, ds: []const u8, exp: i32, comptime diagnostic: bool)
 // 数的文字最多几十个字节：不向量化（aarch64 上向量化出 32 字节一轮的主循环，长度的上界第二遍 O2 才看出来、再删掉它，--o2-again 报）
 fn put(buf: []u8, at: usize, s: []const u8) usize {
     @vectorize(false)
-    for (0..s.len) |i| buf[at + i] = s[i];
+    for i in [0..s.len) { buf[at + i] = s[i]; }
     return at + s.len;
 }
 
@@ -343,7 +343,7 @@ fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bo
 
 fn fill(w: io.Writer, c: u8, n: usize) io.Error!void {
     var chunk: [16]u8 = undefined;
-    for (0..chunk.len) |i| chunk[i] = c;
+    for i in [0..chunk.len) { chunk[i] = c; }
     var left = n;
     while (left > 0) {
         const k = if (left < chunk.len) left else chunk.len;

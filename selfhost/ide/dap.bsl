@@ -135,7 +135,7 @@ const Wire = struct {
             if (i != 0) self.event("output", .{ .category = "stdout", .output = buf[0..i] });
             if (n == 0) { file.close(io.blocking()); return; };
             keep = end - i;
-            for (0..keep) |j| buf[j] = buf[i + j];
+            for j in [0..keep) { buf[j] = buf[i + j]; }
         }
     }
 };
@@ -174,7 +174,7 @@ const Session = struct {
         if (args.cwd.len != 0) process.set_cwd(args.cwd) catch { w.fail(req, "invalid working directory"); return; };
         if (args.env) |env| {
             if (env != .object) { w.fail(req, "env must be an object"); return; }
-            for (env.object) |pair| {
+            for pair in env.object {
                 if (pair.value != .string and pair.value != .nil) { w.fail(req, "expected a string or null in env"); return; }
                 process.set_env(pair.key, if (pair.value == .string) pair.value.string else null) catch { w.fail(req, "invalid environment"); return; };
             }
@@ -210,12 +210,12 @@ const Session = struct {
         }
         const result = mem.alloc(t, Break, args.breakpoints.len).!;
         const key = mem.dupe(self.a, u8, file).!;
-        for (args.breakpoints, 0..) |bp, j| {
+        for bp, j in args.breakpoints, [0..) {
             result[j] = .{ .message = "no executable code found" };
             if ((funcs and bp.name.len == 0) or (!funcs and bp.line == 0)) continue;
             const id = (if (funcs) d.break_function_body(bp.name) else d.break_line(file, bp.line)) catch continue;
             var duplicate = false;
-            for (self.bindings.items) |other| duplicate = duplicate or other.id == id;
+            for other in self.bindings.items { duplicate = duplicate or other.id == id; }
             if (duplicate) {
                 result[j].message = "this instruction already has a breakpoint";
                 continue;
@@ -247,7 +247,7 @@ const Session = struct {
 
     // 同一次暂停里翻页、刷新调用栈都用同一个编号。继续后丢掉快照，旧编号不能指到新变量。
     fn save_frame(self: *Session, tid: u32, index: usize, frame: debugger.SourceFrame) u32 {
-        for (self.saved_frames.items, 0..) |f, i| {
+        for f, i in self.saved_frames.items, [0..) {
             if (f.tid == tid and f.index == index) return self.frame_base + #trunc(u32, i);
         }
         const id = self.frame_base + #trunc(u32, self.saved_frames.items.len);
@@ -265,7 +265,7 @@ const Session = struct {
         const start = #min(args.start_frame, pcs.len);
         const count = if (args.levels == 0) pcs.len - start else #min(pcs.len - start, args.levels);
         const frames = mem.alloc(t, Frame, count).!;
-        for (frames, start..) |*f, i| {
+        for *f, i in frames, [start..) {
             const pc = pcs[i].state.pc;
             const addr = fmt.alloc_print(t, $"0x{pc:x}").!;
             f.* = .{ .id = self.save_frame(d.tid, i, pcs[i]), .name = addr, .instruction_pointer_reference = addr };
@@ -347,8 +347,8 @@ const Session = struct {
         if (head.len == 0) return tail;
         if (tail.len == 0) return head;
         const result = mem.alloc(t, debugger.LocalValue, head.len + tail.len).!;
-        for (head, 0..) |v, i| result[i] = v;
-        for (tail, 0..) |v, i| result[head.len + i] = v;
+        for v, i in head, [0..) { result[i] = v; }
+        for v, i in tail, [0..) { result[head.len + i] = v; }
         return result;
     }
 
@@ -364,7 +364,7 @@ const Session = struct {
 
     fn reference(self: *Session, v: debugger.LocalValue) u32 {
         if (!v.expandable) return 0;
-        for (self.values.items, 0..) |saved, i| {
+        for saved, i in self.values.items, [0..) {
             if (saved.symbols == v.ref.symbols and saved.address == v.address and saved.type_index == v.ref.type_index) return self.value_base + #trunc(u32, i);
         }
         const id = self.value_base + #trunc(u32, self.values.items.len);
@@ -374,7 +374,7 @@ const Session = struct {
 
     fn variables(self: *Session, t: mem.Allocator, req: Request, locals: []const debugger.LocalValue) void {
         const vars = mem.alloc(t, Variable, locals.len).!;
-        for (locals, 0..) |v, i| {
+        for v, i in locals, [0..) {
             vars[i] = .{ .name = v.name, .value = v.text, .type_ = v.type_name, .variables_reference = self.reference(v), .named_variables = named_count(v), .indexed_variables = if (v.ref.count == 0) null else v.ref.count };
         }
         self.wire.reply(req, .{ .variables = vars });
@@ -415,7 +415,7 @@ const Session = struct {
                 if ((self.entry orelse 0) == id) {
                     self.entry = null;
                     var keep = false;
-                    for (self.bindings.items) |b| keep = keep or b.id == id;
+                    for b in self.bindings.items { keep = keep or b.id == id; }
                     if (!keep) d.clear_break(id);
                     stop.reason = "entry";
                 } else {
@@ -458,7 +458,7 @@ const Session = struct {
         if (cmd == "setExceptionBreakpoints") { w.reply(req, .{}); return; }
         if (cmd == "threads") {
             const threads = mem.alloc(t, Thread, d.tids.items.len).!;
-            for (d.tids.items, 0..) |id, i| threads[i] = .{ .id, .name = fmt.alloc_print(t, $"Thread {id}").! };
+            for id, i in d.tids.items, [0..) { threads[i] = .{ .id, .name = fmt.alloc_print(t, $"Thread {id}").! }; }
             w.reply(req, .{ .threads });
             return;
         }

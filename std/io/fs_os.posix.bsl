@@ -146,7 +146,7 @@ pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) FsError!usize {
 pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) FsError![]DirEntry {
     var out: collections.List(DirEntry) = .{};
     const rollback: Fn() void = || => {
-        for (out.items) |e| mem.free(a, e.name);
+        for e in out.items { mem.free(a, e.name); }
         out.deinit(a);
     };
     var z: ZPath = undefined;
@@ -185,7 +185,7 @@ fn z_path(path: []const u8, buf: *ZPath) FsError![*:0]const u8 {
     if (path.len == 0 or path.len >= buf.len) return error.invalid_path;
     mem.copy(buf[0..path.len], path);
     buf[path.len] = 0;
-    for (path) |c| if (c == 0) return error.invalid_path;
+    for c in path { if (c == 0) return error.invalid_path; }
     return buf[0..].ptr as [*:0]const u8;
 }
 

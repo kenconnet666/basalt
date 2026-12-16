@@ -31,8 +31,8 @@ pub fn main() anyerror!void {
     const xs = mem.alloc(a, u32, 100) catch |err| return err;
     var s: u32 = 0;
     var sum_zone = prof.zone(#src(), "sum");
-    for (xs, 0..) |*x, i| x.* = i as u32;
-    for (xs) |x| s += x;
+    for *x, i in xs, [0..) { x.* = i as u32; }
+    for x in xs { s += x; }
     sum_zone.deinit();
     var t = thread.spawn(a, .{ .name = "worker" }, child, .{21 as u32}) catch |err| { mem.free(a, xs); return err; };
     const r = t.join();
@@ -74,7 +74,7 @@ pub fn main() anyerror!void {
 
 fn walker(steps: *u32) co.Error!void {
     var z = prof.zone(#src(), "walk"); // 跨过让出的区段
-    for (0..3) |_| {
+    for _ in [0..3) {
         steps.* += 1;
         co.yield_now() catch |err| { z.deinit(); return err; };
     }

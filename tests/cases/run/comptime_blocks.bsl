@@ -11,7 +11,7 @@ fn twice(x: usize) usize {
 comptime { // 顶层的：断言布局
     if (#size_of(Point) != (if (#align_of(i64) == 8) 24 else 16)) #compile_error("Point's layout changed"); // i386 的 SysV 上 i64 按 4 对齐
     var total: usize = 0;
-    for (0..4) |i| total += i;
+    for i in [0..4) { total += i; }
     if (total != 6) #compile_error("never");
 }
 
@@ -32,11 +32,11 @@ pub fn main() void {
         while (i < 8) : (i += 1) squares[i] = (i * i) as u32;
     }
     comptime var ints: usize = 0;
-    for (#fields(Point)) |f| {
+    for f in #fields(Point) {
         if (f.type == i32) ints += 1;
     }
     var sum: u32 = 0;
-    for (squares) |q| sum += q;
+    for q in squares { sum += q; }
     // 局部 const 的初值编译期能算（k 是 反射循环 的下标）：comptime 里也能读
     var shifted: usize = 0;
     for k in comptime [0..3) {

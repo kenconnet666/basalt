@@ -23,7 +23,7 @@ const Type = types.Type;
 // std.core.decimal 里叫 name 的泛型函数，前面的类型参数是 tys（from_int(T, v) 的 T），后面的实参是 args：按类型展开、调它
 pub fn decimal_call(b: *Body, name: []const u8, tys: []const *Type, args: []const *hir.Expr, at: Span) *hir.Expr {
     var ct: [2]hir.Value = undefined;
-    for (tys, 0..) |t, k| ct[k] = .{ .ty = t };
+    for t, k in tys, [0..) { ct[k] = .{ .ty = t }; }
     return call_std(b, "std.core.math.decimal", name, ct[0..tys.len], args, at);
 }
 

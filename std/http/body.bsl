@@ -180,7 +180,7 @@ pub const BodyReader = struct {
         const digits = line[0..semi].trim_chars(" \t");
         if (digits.len == 0 or digits.len > 15) return error.bad_chunk;
         var n: u64 = 0;
-        for (digits) |c| {
+        for c in digits {
             const d = (ascii.hex_value(c) orelse return error.bad_chunk) as u64;
             n = n * 16 + d;
         }

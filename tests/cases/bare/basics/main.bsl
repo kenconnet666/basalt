@@ -17,7 +17,7 @@ var reg: u32 = 0;
 
 fn sum(xs: []const u32) u32 {
     var s: u32 = 0;
-    for (xs) |x| s += x;
+    for x in xs { s += x; }
     return s;
 }
 

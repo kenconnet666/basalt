@@ -81,7 +81,7 @@ fn update(values: []f32, index: usize) f32 {
 fn strict_outer(xs: []const f32, seed: f32) f32 {
     var total = seed;
     @float_mode(.fast)
-    for (xs) |x| total += x;
+    for x in xs { total += x; }
     return total / seed;
 }
 
@@ -90,7 +90,7 @@ fn strict_outer(xs: []const f32, seed: f32) f32 {
 fn fast_outer(xs: []const f32, seed: f32) f32 {
     var total = seed;
     @float_mode(.strict)
-    for (xs) |x| total += x;
+    for x in xs { total += x; }
     return total / seed;
 }
 
@@ -139,7 +139,7 @@ pub fn main() anyerror!void {
     if (#bit_cast(u16, encode(#bit_cast(f32, 0x3f808000 as u32))) != 0x3f80) return error.tie_even;
     if (#bit_cast(u16, encode(#bit_cast(f32, 0x3f818000 as u32))) != 0x3f82) return error.tie_odd;
     if (#bit_cast(u16, encode(#bit_cast(f32, 0x7f7fffff as u32))) != 0x7f80) return error.round_inf;
-    for (0..65536) |i| {
+    for i in [0..65536) {
         const bits = i as u16;
         const x = #bit_cast(bf16, bits);
         const y = roundtrip(x) orelse return error.lost;

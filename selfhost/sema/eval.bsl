@@ -255,7 +255,7 @@ const Interp = struct {
 
     fn cells(self: *Interp, n: u64) []Val {
         const xs = mem.alloc(self.a, Val, if (n == 0) 1 else n as usize).!;
-        for (xs) |*x| x.* = .undef;
+        for *x in xs { x.* = .undef; }
         return xs[0 .. n as usize];
     }
 
@@ -274,7 +274,7 @@ const Interp = struct {
 
     fn str(self: *Interp, s: []const u8) Val {
         const xs = self.cells(s.len);
-        for (s, 0..) |ch, i| xs[i] = .{ .int = ch };
+        for ch, i in s, [0..) { xs[i] = .{ .int = ch }; }
         return .{ .slice = .{ .at = xs.ptr, .len = s.len, .room = s.len } };
     }
 
@@ -283,7 +283,7 @@ const Interp = struct {
         if (v != .slice) return "?";
         const r = v.slice;
         const out = mem.alloc(self.a, u8, r.len as usize).!;
-        for (0 .. r.len as usize) |i| {
+        for i in [0 .. r.len as usize) {
             const c = r.at.?[i];
             out[i] = if (c == .int) #trunc(u8, c.int) else '?';
         }
@@ -294,7 +294,7 @@ const Interp = struct {
     fn copy(self: *Interp, v: Val) Val {
         if (v != .agg) return v;
         const xs = self.cells(v.agg.len);
-        for (v.agg, 0..) |x, i| xs[i] = self.copy(x);
+        for x, i in v.agg, [0..) { xs[i] = self.copy(x); }
         return .{ .agg = xs };
     }
 
@@ -304,12 +304,12 @@ const Interp = struct {
             .struct_ => |st| {
                 if (st.backing != null) return .undef;
                 const xs = self.cells(st.fields.items.len);
-                for (st.fields.items, 0..) |f, i| xs[i] = self.undef_of(f.ty);
+                for f, i in st.fields.items, [0..) { xs[i] = self.undef_of(f.ty); }
                 return .{ .agg = xs };
             },
             .array => |at| {
                 const xs = self.cells(at.len);
-                for (xs) |*x| x.* = self.undef_of(at.elem);
+                for *x in xs { x.* = self.undef_of(at.elem); }
                 return .{ .agg = xs };
             },
             .optional => |e| return if (pointer_like(e)) .undef else self.agg2(.undef, .undef),
@@ -332,7 +332,7 @@ const Interp = struct {
     // 向量、矩阵在编译期就是一串分量（同数组）：逐个分量算；标量的一边当每个分量都是它
     fn lanes(self: *Interp, n: u64, f: Fn(u64) Val) Val {
         const xs = self.cells(n);
-        for (0 .. n as usize) |i| {
+        for i in [0 .. n as usize) {
             xs[i] = f(i as u64);
             if (self.stop()) return .undef;
         }
@@ -557,7 +557,7 @@ const Interp = struct {
                     return .undef;
                 }
                 const out = self.cells(xs.len);
-                for (xs, 0..) |x, i| {
+                for x, i in xs, [0..) {
                     out[i] = self.copy(self.eval(x));
                     if (self.stop()) return .undef;
                 }
@@ -643,7 +643,7 @@ const Interp = struct {
             .enum_name => |x| {
                 const v = self.eval(x);
                 if (self.stop() or !self.need(v == .int, v, e.span)) return .undef;
-                for (x.ty.data.enum_.members.items) |m| {
+                for m in x.ty.data.enum_.members.items {
                     if (fit(m.value as i512, x.ty) == v.int) return self.str(m.name);
                 }
                 return self.str("?");
@@ -700,7 +700,7 @@ const Interp = struct {
                 .struct_ => {
                     var fields: List(types.StructField) = .{};
                     var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
-                    for (items, 0..) |f, i| {
+                    for f, i in items, [0..) {
                         if (!self.need(f == .agg, f, span)) return .undef;
                         const nm = self.made_name(f, "field", &seen, span) orelse return .undef;
                         if (f.agg[1] != .ty) {
@@ -714,7 +714,7 @@ const Interp = struct {
                     }
                     if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
                         var elems: List(*Type) = .{};
-                        for (fields.items) |f| elems.push(self.a, f.ty).!;
+                        for f in fields.items { elems.push(self.a, f.ty).!; }
                         const exit_value: Val = .{ .ty = tt.tuple(elems.items) };
                         elems.deinit(self.a);
                         return exit_value;
@@ -730,12 +730,12 @@ const Interp = struct {
                     const et = t.data.enum_;
                     var lo: i128 = 0;
                     var hi: i128 = 0;
-                    for (items) |f| {
+                    for f in items {
                         if (!self.need(f == .agg, f, span)) return .undef;
                         const nm = self.made_name(f, "member", &seen, span) orelse return .undef;
                         if (!self.need(f.agg[1] == .int, f.agg[1], span)) return .undef;
                         const v = f.agg[1].int as i128;
-                        for (et.members.items) |x| {
+                        for x in et.members.items {
                             if (x.value == v) {
                                 self.fail(span, fmt.alloc_print(self.a, $"members '{x.name}' and '{nm}' have the same value ({v})").!);
                                 return .undef;
@@ -747,7 +747,7 @@ const Interp = struct {
                     }
                     const sg = lo < 0;
                     const widths = [_]u32{ 8, 16, 32, 64 };
-                    for (widths) |bits| {
+                    for bits in widths {
                         et.tag = tt.int_t(bits, sg, false);
                         if (lo >= lo_of(bits, sg) as i128 and hi <= hi_of(bits, sg) as i128) break;
                     }
@@ -766,7 +766,7 @@ const Interp = struct {
                     const n = items.len;
                     tag.data.enum_.tag = tt.int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
                     const ut = t.data.union_;
-                    for (items, 0..) |f, i| {
+                    for f, i in items, [0..) {
                         if (!self.need(f == .agg, f, span)) return .undef;
                         const nm = self.made_name(f, "variant", &seen, span) orelse return .undef;
                         const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
@@ -1116,7 +1116,7 @@ const Interp = struct {
                 const z = wrap(exact, bits, sg);
                 if (c.kind == .int_to_enum and c.checked and to.data == .enum_) {
                     var found = false;
-                    for (to.data.enum_.members.items) |m| found = found or fit(m.value as i512, to) == z;
+                    for m in to.data.enum_.members.items { found = found or fit(m.value as i512, to) == z; }
                     if (!found) {
                         self.failf(s, fmt.alloc_print(self.a, $"{exact} isn't a value of a member of {self.tname(to)}").!);
                         return .undef;
@@ -1176,7 +1176,7 @@ const Interp = struct {
 
     fn intrinsic(self: *Interp, x: hir.Intrinsic, rt: *Type, s: Span) Val {
         const vs = self.cells(x.args.len);
-        for (x.args, 0..) |a, i| {
+        for a, i in x.args, [0..) {
             vs[i] = self.eval(a);
             if (self.stop()) return .undef;
         }
@@ -1187,7 +1187,7 @@ const Interp = struct {
             const e0 = if (t0) |t| types.scalar_of(t) else null;
             return self.lanes(vt.len, |i| => {
                 const one = self.cells(vs.len);
-                for (vs, 0..) |v, k| one[k] = lane(v, i);
+                for v, k in vs, [0..) { one[k] = lane(v, i); }
                 return self.scalar_intrinsic(x.op, one, e0, vt.elem, s);
             });
         }
@@ -1200,7 +1200,7 @@ const Interp = struct {
             .splat => return self.lanes(rt.data.vector.len, |_| => self.copy(v[0])),
             .bitmask => { // bool 向量 → 每个分量一位
                 var bits: i512 = 0;
-                for (v[0].agg, 0..) |c, i| {
+                for c, i in v[0].agg, [0..) {
                     if (c == .bool_ and c.bool_) bits |= (1 as i512) << (i as u9);
                 }
                 return .{ .int = fit(bits, rt) };
@@ -1248,7 +1248,7 @@ const Interp = struct {
                 const et = x.args[0].ty.data.vector.elem;
                 const fl = et.is_float();
                 var acc = self.copy(v[0].agg[0]);
-                for (v[0].agg[1..]) |y| {
+                for y in v[0].agg[1..] {
                     if (self.stop()) break;
                     switch (x.op) {
                         .reduce_add => acc = self.binop(if (fl) .add else .add_wrap, et, acc, y, s),
@@ -1374,7 +1374,7 @@ const Interp = struct {
                 return .{ .float = float_fn(.pow, &pv, k) };
             },
             .sqrt, .floor, .ceil, .trunc, .round, .fma, .sin, .cos, .tan, .asin, .acos, .atan, .exp, .exp2, .log, .log2, .log10, .atan2, .pow => {
-                for (v) |x| {
+                for x in v {
                     if (x != .float) return .undef;
                 }
                 const k = kind_of(t0.?);
@@ -1387,12 +1387,12 @@ const Interp = struct {
                 const m = pattern(v[0].int, bits);
                 var out: i512 = 0;
                 if (op == .bit_reverse) {
-                    for (0..bits) |i| {
+                    for i in [0..bits) {
                         if ((m >> (i as u9)) & 1 != 0) out |= (1 as i512) << ((bits - 1 - i) as u9);
                     }
                 } else {
                     const n = bits / 8;
-                    for (0..n) |i| out |= ((m >> ((i * 8) as u9)) & 0xff) << (((n - 1 - i) * 8) as u9);
+                    for i in [0..n) { out |= ((m >> ((i * 8) as u9)) & 0xff) << (((n - 1 - i) * 8) as u9); }
                 }
                 return .{ .int = fit(out, t0.?) };
             },
@@ -1403,7 +1403,7 @@ const Interp = struct {
                 const mask = pattern(v[1].int, bits);
                 var out: i512 = 0;
                 var k: u9 = 0;
-                for (0..bits) |b| {
+                for b in [0..bits) {
                     if ((mask >> (b as u9)) & 1 == 0) continue;
                     if (op == .deposit_bits) {
                         if ((src >> k) & 1 != 0) out |= (1 as i512) << (b as u9);
@@ -1420,7 +1420,7 @@ const Interp = struct {
                 const a = pattern(v[0].int, bits);
                 const b = pattern(v[1].int, bits);
                 var out: i512 = 0;
-                for (0..bits) |i| {
+                for i in [0..bits) {
                     if ((a >> (i as u9)) & 1 != 0) out ^= pattern(b << (i as u9), bits);
                 }
                 return .{ .int = fit(out, t0.?) };
@@ -1479,7 +1479,7 @@ const Interp = struct {
     }
 
     fn ints(self: *Interp, v: []Val, s: Span) bool {
-        for (v) |x| {
+        for x in v {
             if (!self.need(x == .int, x, s)) return false;
         }
         return true;
@@ -1495,7 +1495,7 @@ const Interp = struct {
             return .undef;
         }
         const args = self.cells(c.args.len);
-        for (c.args, 0..) |a, i| {
+        for a, i in c.args, [0..) {
             args[i] = self.copy(self.eval(a));
             if (self.stop()) return .undef;
         }
@@ -1512,7 +1512,7 @@ const Interp = struct {
             return .undef;
         }
         self.frames.push(self.a, .{ .func, .call = s }).!;
-        for (func.params, 0..) |p, i| {
+        for p, i in func.params, [0..) {
             if (i < args.len) self.frame().locals.put(self.a, p, &args[i]).!;
         }
         if (self.frames.items.len % new_stack_every == 0) { // 同 C++ 版的 runOnNewStack：在一个新栈上的协程里跑完
@@ -1613,7 +1613,7 @@ const Interp = struct {
     fn exec_block(self: *Interp, b: *hir.Block) Flow {
         const mark = self.frame().cleanups.items.len;
         var f: Flow = .normal;
-        for (b.stmts.items) |s| {
+        for s in b.stmts.items {
             f = self.exec(s);
             if (self.failed or f != .normal) break;
         }
@@ -1669,13 +1669,13 @@ const Interp = struct {
             .bool_ => |b| if (b) 1 else 0,
             else => 0,
         };
-        for (sw.cases) |c| {
+        for c in sw.cases {
             var hit = false;
             if (v == .err) {
-                for (c.errors) |n| hit = hit or (v.err != null and v.err.? == n);
+                for n in c.errors { hit = hit or (v.err != null and v.err.? == n); }
             } else {
-                for (c.values) |k| hit = hit or k == x;
-                for (c.ranges) |r| hit = hit or (r.lo <= x and x <= r.hi);
+                for k in c.values { hit = hit or k == x; }
+                for r in c.ranges { hit = hit or (r.lo <= x and x <= r.hi); }
             }
             if (hit) return self.exec(c.body.?);
         }
@@ -1709,7 +1709,7 @@ const Interp = struct {
                 const items = if (r.at) |p| p[0 .. r.len as usize] else &.{};
                 if (types.is_string(t)) {
                     const bytes = mem.alloc(self.w.a, u8, items.len).!;
-                    for (items, 0..) |c, i| bytes[i] = if (c == .int) #trunc(u8, c.int) else 0;
+                    for c, i in items, [0..) { bytes[i] = if (c == .int) #trunc(u8, c.int) else 0; }
                     return self.mk(t, s, .{ .str = bytes });
                 }
                 // 元素做成常量数组，切片指着它（生成时是一个私有的常量全局）
@@ -1725,7 +1725,7 @@ const Interp = struct {
             .agg => |items| switch (t.data) {
                 .struct_ => |st| {
                     const fs = mem.alloc(self.w.a, *hir.Expr, #min(st.fields.items.len, items.len)).!;
-                    for (fs, 0..) |*f, i| f.* = self.to_hir(items[i], st.fields.items[i].ty, s) orelse return null;
+                    for *f, i in fs, [0..) { f.* = self.to_hir(items[i], st.fields.items[i].ty, s) orelse return null; }
                     return self.mk(t, s, .{ .struct_init = fs });
                 },
                 .array => |at| return self.array_of(items, at.elem, t, s),
@@ -1743,7 +1743,7 @@ const Interp = struct {
                 },
                 .union_ => |ut| {
                     const tag = ut.tag.?;
-                    for (ut.variants.items, 0..) |vr, k| {
+                    for vr, k in ut.variants.items, [0..) {
                         if (items[0] == .int and fit(tag.data.enum_.members.items[k].value as i512, tag) == fit(items[0].int, tag)) {
                             const p = if (vr.payload.data == .void_) null else (self.to_hir(items[1], vr.payload, s) orelse return null);
                             return self.mk(t, s, .{ .union_init = .{ .variant = k as u32, .payload = p } });
@@ -1762,7 +1762,7 @@ const Interp = struct {
 
     fn array_of(self: *Interp, items: []Val, elem: *Type, t: *Type, s: Span) ?*hir.Expr {
         const es = mem.alloc(self.w.a, *hir.Expr, items.len).!;
-        for (items, 0..) |x, i| es[i] = self.to_hir(x, elem, s) orelse return null;
+        for x, i in items, [0..) { es[i] = self.to_hir(x, elem, s) orelse return null; }
         return self.mk(t, s, .{ .array_init = es });
     }
 };
@@ -1783,7 +1783,7 @@ fn lane(v: Val, i: u64) Val {
 
 fn bytes_equal(a: Ref, b: Ref) bool {
     if (a.len != b.len) return false;
-    for (0 .. a.len as usize) |i| {
+    for i in [0 .. a.len as usize) {
         const x = a.at.?[i];
         const y = b.at.?[i];
         if (x != .int or y != .int or x.int != y.int) return false;

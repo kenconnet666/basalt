@@ -5,7 +5,7 @@
 // #output: fuzz: minimized the corpus of 'fuzz "parse numbers"':
 fn parse(data: []const u8) u32 {
     var n: u32 = 0;
-    for (data) |c| {
+    for c in data {
         if (c >= '0' and c <= '9') n = n *% 10 +% (c - '0') else if (c == '-') n = 0;
     }
     return n;

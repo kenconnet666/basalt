@@ -20,7 +20,7 @@ pub fn main() void {
         return;
     };
     w.add(a, e, Other{}) catch {}; // #error(S029): 'Other' isn't one of its components
-    for (w.query(.{ *Position, Missing })) |.{ p, o }| { // #error(S029): 'Missing' isn't one of its components
+    for .{ p, o } in (w.query(.{ *Position, Missing })) { // #error(S029): 'Missing' isn't one of its components
         _ = p;
         _ = o;
     }

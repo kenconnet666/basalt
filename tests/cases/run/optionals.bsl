@@ -18,7 +18,7 @@
 import std.io;
 
 fn find(xs: []const i32, want: i32) ?usize {
-    for (xs, 0..) |x, i| {
+    for x, i in xs, [0..) {
         if (x == want) return i;
     }
     return null;
@@ -36,7 +36,7 @@ const Counter = struct {
 };
 
 fn first_even(xs: []const i32) i32 {
-    for (xs) |x| {
+    for x in xs {
         const half = if (x % 2 == 0) x else continue;
         return half;
     }
@@ -135,7 +135,7 @@ const ParseError = error{bad};
 
 fn digits(s: []const u8) ParseError!u32 {
     var n: u32 = 0;
-    for (s) |ch| {
+    for ch in s {
         if (ch < '0' or ch > '9') return error.bad;
         n = n * 10 + (ch - '0');
     }
@@ -145,7 +145,7 @@ fn digits(s: []const u8) ParseError!u32 {
 // 走不到末尾的块经 break / continue 出去
 fn count_until_bad(xs: []const []const u8) u32 {
     var n: u32 = 0;
-    for (xs) |s| {
+    for s in xs {
         _ = digits(s) catch {
             n += 0;
             break;

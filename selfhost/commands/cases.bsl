@@ -33,7 +33,7 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var by_tag = TagFilter{};
     var cfg = Config{ .by_tag = &by_tag };
     var filters: List([]const u8) = .{};
-    for (args) |x| {
+    for x in args {
         if (by_tag.arg(al, x)) { // --tags=…、--slow
         } else if (x == "--o2-again") {
             cfg.o2 = true;
@@ -63,9 +63,9 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var files: List([]const u8) = .{};
     collect_cases(al, root, &files);
     var picked: List([]const u8) = .{};
-    for (files.items) |f| {
+    for f in files.items {
         var hit = filters.items.len == 0;
-        for (filters.items) |x| hit = hit or f.index_of(x) != null;
+        for x in filters.items { hit = hit or f.index_of(x) != null; }
         if (hit) picked.push(al, f).!;
     }
     picked.items.sort();
@@ -109,7 +109,7 @@ fn collect_cases(al: mem.Allocator, dir: []const u8, out: *List([]const u8)) voi
         if (blk.stat(main)) |_| out.push(al, main).! else |_| {}
         return;
     } else |_| {}
-    for (blk.read_dir(al, dir) catch return) |e| {
+    for e in (blk.read_dir(al, dir) catch return) {
         if (e.name.starts_with("_")) continue;
         const p = io.path.join(al, dir, e.name).!;
         if (e.is_dir) {
@@ -130,7 +130,7 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
     const al = arena.allocator();
     var pooled: List(usize) = .{};
     var serial: List(usize) = .{};
-    for (files, 0..) |f, i| {
+    for f, i in files, [0..) {
         const text = io.read_file(io.blocking(), al, f) catch "";
         const alone = text.index_of("// #fuzz") != null or text.index_of("// #hot:") != null;
         if (alone) serial.push(al, i).! else pooled.push(al, i).!;
@@ -138,31 +138,31 @@ pub fn run_all(a: mem.Allocator, root: []const u8, files: []const []const u8, cf
     var jobs = thread.cpu_count();
     if (process.env_var(al, "BASALT_TEST_JOBS") catch null) |v| jobs = #max(1, fmt.parse_int(usize, v, 10) catch jobs);
     const results = mem.alloc(al, ?Outcome, files.len).!;
-    for (results) |*r| r.* = null;
+    for *r in results { r.* = null; }
     var pool = Pool{ .root, .files, .cfg, .order = pooled.items, .results };
     var threads: List(?thread.Thread(void)) = .{};
-    for (1..#min(jobs, #max(pooled.items.len, 1))) |_| threads.push(al, thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null).!;
+    for _ in [1..#min(jobs, #max(pooled.items.len, 1))) { threads.push(al, thread.spawn(a, .{ .name = "case" }, Pool.work, .{&pool}) catch null).!; }
     pool.work(); // 这个线程也干
-    for (threads.items) |*t| {
+    for *t in threads.items {
         if (t.*) |*x| x.join();
     }
-    for (serial.items) |i| {
+    for i in serial.items {
         results[i] = one(root, files[i], cfg);
         pool.show(results[i].?);
     }
     // 全跑的时候：最慢的几个（两秒以上的；看要不要标 // #slow）
     if (files.len > 20) {
         var order: List(Took) = .{};
-        for (results, 0..) |r, i| order.push(al, .{ .seconds = r.?.seconds, .i }).!;
+        for r, i in results, [0..) { order.push(al, .{ .seconds = r.?.seconds, .i }).!; }
         order.items.sort_by(|x, y| => x.seconds > y.seconds);
-        for (order.items[0..#min(10, order.items.len)]) |t| {
+        for t in order.items[0..#min(10, order.items.len)] {
             if (t.seconds < 2) break;
             const tenths = (t.seconds * 10) as u64;
             io.println($"slow {tenths / 10}.{tenths % 10} s  {rel_of(root, files[t.i])}");
         }
         order.deinit(al);
     }
-    for (results) |r| mem.free(heap.gpa(), r.?.text);
+    for r in results { mem.free(heap.gpa(), r.?.text); }
     const exit_value: Tally = pool.tally;
     threads.deinit(al);
     serial.deinit(al);
@@ -449,7 +449,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
         const dir = fmt.alloc_print(al, $"{case_dir(al, out_dir, path)}/bench").!;
         io.blocking().delete_tree(al, dir) catch {}; // 上一次留下的基线
         const at = fmt.alloc_print(al, $"--bench-dir={dir}").!;
-        for ([_][]const u8{ "--save=base", "--baseline=base" }) |which| {
+        for which in ([_][]const u8{ "--save=base", "--baseline=base" }) {
             var res = process.run_with(io.blocking(), al, .{ .argv = &.{ r.exe, "--time=0.02", at, which }, .stdout = .pipe, .stderr = .pipe }, .{ .timeout = time.Duration.from_secs(60) }) catch {
                 why.append_slice(al, "  can't run it\n").!;
                 build.free_result(a, r);
@@ -499,7 +499,7 @@ fn expect_output(al: mem.Allocator, sp: *const Spec, kind: []const u8, text: []c
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  {kind}: exit code {code}, want {sp.exit_code}\n").!).!;
     }
-    for (sp.outputs.items) |want| {
+    for want in sp.outputs.items {
         if (text.index_of(want) == null) {
             ok = false;
             why.append_slice(al, fmt.alloc_print(al, $"  {kind}: output lacks: {want}\n").!).!;
@@ -517,7 +517,7 @@ fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const S
         return false;
     }
     var ok = true;
-    for (sp.targets.items) |name| {
+    for name in sp.targets.items {
         const t = platform.parse(name) orelse {
             why.append_slice(al, fmt.alloc_print(al, $"  unknown target '{name}'\n").!).!;
             ok = false;
@@ -528,7 +528,7 @@ fn bare_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const S
             ok = false;
             continue;
         };
-        for ([_]bool{ false, true }) |release| {
+        for release in ([_]bool{ false, true }) {
             if (release and !sp.release) continue;
             const kind = fmt.alloc_print(al, $"{name} {if (release) "release" else "debug"}").!;
             const r = build.build(a, path, .{ .release, .target = t, .out_dir = case_dir(al, fmt.alloc_print(al, $"{out_dir}/{t.name()}").!, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").! });
@@ -629,7 +629,7 @@ fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *cons
         ok = false;
         why.append_slice(al, fmt.alloc_print(al, $"  hot: exit code {code}, want {sp.exit_code}{if (timed_out) " (timed out after 2 minutes)" else ""}\n").!).!;
     }
-    for (sp.outputs.items) |want| {
+    for want in sp.outputs.items {
         if (got.index_of(want) == null) {
             ok = false;
             why.append_slice(al, fmt.alloc_print(al, $"  hot: output lacks: {want}\n").!).!;
@@ -675,7 +675,7 @@ const Capture = struct {
     fn lines(self: *Capture) usize {
         var g = self.mu.lock();
         var n: usize = 0;
-        for (self.buf.items) |ch| {
+        for ch in self.buf.items {
             if (ch == '\n') n += 1;
         }
         const exit_value = n;

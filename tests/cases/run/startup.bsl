@@ -24,7 +24,7 @@ fn verify(seed: u64, text: []const u8) anyerror!void {
 pub fn main() anyerror!void {
     if (builtin.os == .windows) {
         // _setmode 返回切换前的模式，必须在测试自行重定向标准流之前查。
-        for (0..3) |index| {
+        for index in [0..3) {
             const fd = _fileno(__acrt_iob_func(index as u32));
             if (fd >= 0 and _setmode(fd, 0x8000) != 0x8000) return error.stdio_not_binary;
         }

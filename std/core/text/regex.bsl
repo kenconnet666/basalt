@@ -118,7 +118,7 @@ pub const Regex = struct {
             mem.free(a, self.prog);
             mem.free(a, self.rprog);
             mem.free(a, self.classes);
-            for (self.names) |n| mem.free(a, n.name);
+            for n in self.names { mem.free(a, n.name); }
             mem.free(a, self.names);
         }
         mem.free(a, self.ints);
@@ -127,7 +127,7 @@ pub const Regex = struct {
 
     // 命名的分组是第几组（m.group(s, i) 用）；没有这个名字是 null
     pub fn group_index(self: *const Regex, name: []const u8) ?usize {
-        for (self.names) |n| {
+        for n in self.names {
             if (n.name == name) return n.index as usize;
         }
         return null;
@@ -170,13 +170,13 @@ pub const Regex = struct {
         const ns = 2 * self.groups;
         var ncur: usize = 0;
         var found = false;
-        for (self.mark) |*m| m.* = 0xFFFFFFFF;
+        for *m in self.mark { m.* = 0xFFFFFFFF; }
         var pos = from;
         var step: u32 = 0;
         while (true) : (step += 1) {
             if (!found and (!anchored or pos == from)) { // 这个位置开始一个新线程（优先级最低）
                 const base = self.stack_slots[0..ns];
-                for (base) |*x| x.* = none;
+                for *x in base { x.* = none; }
                 ncur = self.add(self.cur, self.slots_cur, ncur, 0, base, s, pos, step);
             }
             if (ncur == 0) break;
@@ -267,7 +267,7 @@ pub const Regex = struct {
 };
 
 fn copy_slots(dst: []usize, src: []const usize) void {
-    for (src, 0..) |x, i| dst[i] = x;
+    for x, i in src, [0..) { dst[i] = x; }
 }
 
 // 编译一个正则；用完 deinit
@@ -280,10 +280,10 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) Error!Regex {
     const names = mem.alloc(a, GroupName, b.parser.names.len()) catch |err| { mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
     var copied: usize = 0;
     const rollback: Fn() void = || => {
-        for (names[0..copied]) |n| mem.free(a, n.name);
+        for n in names[0..copied] { mem.free(a, n.name); }
         mem.free(a, names);
     };
-    for (b.parser.names.items, 0..) |n, i| {
+    for n, i in b.parser.names.items, [0..) {
         names[i] = .{ .name = mem.dupe(a, u8, n.name) catch |err| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; }, .index = n.index };
         copied += 1;
     }
@@ -407,7 +407,7 @@ const Vec(T: type) = struct {
         const n = self.items.len;
         if (n + xs.len > self.cap) (self.grow(n + xs.len) catch |err| return err);
         self.items = self.items.ptr[0 .. n + xs.len];
-        for (xs, 0..) |x, i| self.items[n + i] = x;
+        for x, i in xs, [0..) { self.items[n + i] = x; }
     }
 
     fn pop(self: *Self) ?T {
@@ -697,7 +697,7 @@ const Parser = struct {
             const n = text.case_orbit(cp, &buf);
             if (n > 1) {
                 self.tmp.truncate(0);
-                for (buf[0..n]) |x| (self.tmp.push(.{ .lo = x, .hi = x }) catch |err| return err);
+                for x in buf[0..n] { (self.tmp.push(.{ .lo = x, .hi = x }) catch |err| return err); }
                 return self.class_from_tmp(false);
             }
         }
@@ -714,7 +714,7 @@ const Parser = struct {
         while (j < self.p.len and is_word(self.p[j])) : (j += 1) {}
         if (j == start or j >= self.p.len or self.p[j] != '>' or (self.p[start] >= '0' and self.p[start] <= '9')) return error.syntax;
         const name = self.p[start..j];
-        for (self.names.items) |n| {
+        for n in self.names.items {
             if (n.name == name) return error.syntax; // 重名
         }
         self.i = j + 1;
@@ -835,7 +835,7 @@ const Parser = struct {
             if (self.i >= self.p.len or digits == 0) return error.syntax;
             self.i += 1;
         } else {
-            for (0..2) |_| {
+            for _ in [0..2) {
                 if (self.i >= self.p.len) return error.syntax;
                 const d = (text.ascii.hex_value(self.p[self.i]) orelse return error.syntax) as u32;
                 v = v * 16 + d;
@@ -890,7 +890,7 @@ const Parser = struct {
     fn merge_tmp(self: *Parser) usize {
         sort_ranges(self.tmp.items);
         var n: usize = 0;
-        for (self.tmp.items) |r| {
+        for r in self.tmp.items {
             if (n > 0 and r.lo <= self.tmp.items[n - 1].hi +| 1) {
                 if (r.hi > self.tmp.items[n - 1].hi) self.tmp.items[n - 1].hi = r.hi;
             } else {
@@ -907,7 +907,7 @@ const Parser = struct {
         var n = self.merge_tmp();
         if (self.fold) {
             // 两遍：[K] 第一遍加进 k，第二遍才加得进同样折成 k 的开尔文符号
-            for (0..2) |_| {
+            for _ in [0..2) {
                 var it = text.fold_pairs();
                 while (it.next()) |pr| {
                     const from_in = in_ranges(self.tmp.items[0..n], pr[0]);
@@ -964,7 +964,7 @@ fn add_merged(out: *Vec(Range), lo: u32, hi: u32) Error!void {
 // set（排好、不重叠）在 [0, max_cp] 里的补集，加到 out 后面
 fn push_complement(set: []const Range, out: *Vec(Range)) Error!void {
     var next: u32 = 0;
-    for (set) |r| {
+    for r in set {
         if (r.lo > next) (out.push(.{ .lo = next, .hi = r.lo - 1 }) catch |err| return err);
         next = r.hi + 1;
     }
@@ -1031,21 +1031,21 @@ const Emitter = struct {
             .lit => {
                 var buf: [4]u8 = undefined;
                 const len = text.encode(n.a, &buf);
-                for (0..len) |j| {
+                for j in [0..len) {
                     const k = if (self.reverse) len - 1 - j else j;
                     self.inst(.{ .op = .byte, .a = buf[k] as u32 }) catch |err| return err;
                 }
             },
             .class => self.class(self.ranges[n.a as usize .. (n.a + n.b) as usize]) catch |err| return err,
             .concat => {
-                for (0 .. n.b as usize) |j| {
+                for j in [0 .. n.b as usize) {
                     const k = if (self.reverse) n.b as usize - 1 - j else j;
                     self.emit(self.kids[n.a as usize + k]) catch |err| return err;
                 }
             },
             .alt => { // split L1, L2; L1: 第一个; jmp END; L2: split …；最后一个不要 split
                 var chain: u32 = nil;
-                for (0 .. n.b as usize) |j| {
+                for j in [0 .. n.b as usize) {
                     const last = j + 1 == n.b as usize;
                     const s = self.here();
                     if (!last) (self.inst(.{ .op = .split, .a = s + 1 }) catch |err| return err);
@@ -1107,7 +1107,7 @@ const Emitter = struct {
         self.trie.truncate(0);
         self.leaves.truncate(0);
         self.trie.push(.{}) catch |err| return err; // 根
-        for (rs) |r| {
+        for r in rs {
             if (r.lo < 0x80) {
                 const h = if (r.hi < 0x80) r.hi else 0x7F;
                 ascii.range(r.lo as u8, h as u8);
@@ -1245,7 +1245,7 @@ const Emitter = struct {
             }
             if (split) continue;
             var at: u32 = 0; // 根
-            for (0..n) |j| {
+            for j in [0..n) {
                 const k = if (self.reverse) n - 1 - j else j;
                 at = self.child(at, lb[k], hb[k]) catch |err| return err;
             }
@@ -1307,7 +1307,7 @@ const Dfa = struct {
 
     fn init(prog: []const Inst, classes: []const Class, leftmost_first: bool) Dfa {
         var cut: [257]bool = #zero([257]bool);
-        for (prog) |ins| {
+        for ins in prog {
             if (ins.op == .byte) {
                 cut[ins.a as usize] = true;
                 cut[ins.a as usize + 1] = true;
@@ -1315,18 +1315,18 @@ const Dfa = struct {
                 cut[ins.a as usize] = true;
                 cut[ins.b as usize + 1] = true;
             } else if (ins.op == .class) {
-                for (1..256) |b| if (classes[ins.a as usize].has(b as u8) != classes[ins.a as usize].has((b - 1) as u8)) {
+                for b in [1..256) { if (classes[ins.a as usize].has(b as u8) != classes[ins.a as usize].has((b - 1) as u8)) {
                     cut[b] = true;
-                };
+                }; }
             } else if (ins.op == .word_b) {
-                for (1..256) |b| if (is_word(b as u8) != is_word((b - 1) as u8)) {
+                for b in [1..256) { if (is_word(b as u8) != is_word((b - 1) as u8)) {
                     cut[b] = true;
-                };
+                }; }
             }
         }
         var bc: [256]u8 = undefined;
         var k: u32 = 0;
-        for (0..256) |b| {
+        for b in [0..256) {
             if (b > 0 and cut[b]) k += 1;
             bc[b] = k as u8;
         }
@@ -1400,7 +1400,7 @@ const Dfa = struct {
         self.clears = 0;
         if (self.mark.len == 0) {
             self.mark = mem.alloc(a, u32, self.prog.len) catch |err| return err;
-            for (self.mark) |*m| m.* = 0;
+            for *m in self.mark { m.* = 0; }
         }
     }
 
@@ -1429,7 +1429,7 @@ const Dfa = struct {
         const flags = self.states.items[si as usize].flags;
         const m = self.closure(a, si, c) catch |err| return err;
         self.nxt.clear();
-        for (self.cons.items) |pc| {
+        for pc in self.cons.items {
             if (accepts(self.prog[pc as usize], self.classes, c as u8)) (self.nxt.push(a, pc + 1) catch |err| return err);
         }
         var nf: u8 = 0;
@@ -1445,7 +1445,7 @@ const Dfa = struct {
         const st = self.states.items[si as usize];
         self.round +%= 1;
         if (self.round == 0) { // 转了一圈：清掉标记重来
-            for (self.mark) |*x| x.* = 0;
+            for *x in self.mark { x.* = 0; }
             self.round = 1;
         }
         self.cons.clear();
@@ -1493,7 +1493,7 @@ const Dfa = struct {
     fn intern(self: *Dfa, a: mem.Allocator, list: []const u32, flags: u8) DfaError!u32 {
         if ((self.states.len() + 1) * 2 > self.table.len) (self.grow(a) catch |err| return err);
         var h: u64 = 0xcbf29ce484222325 ^ (flags as u64);
-        for (list) |x| h = (h ^ (x as u64)) *% 0x100000001b3;
+        for x in list { h = (h ^ (x as u64)) *% 0x100000001b3; }
         const mask = self.table.len - 1;
         var i = #trunc(usize, h) & mask;
         while (self.table[i] != 0) : (i = (i + 1) & mask) {
@@ -1504,7 +1504,7 @@ const Dfa = struct {
         self.states.push(a, .{ .start = self.pcs.len() as u32, .len = list.len as u32, .flags }) catch |err| return err;
         self.pcs.append_slice(a, list) catch |err| return err;
         self.trans.ensure_capacity(a, self.trans.len() + self.nclass as usize) catch |err| return err;
-        for (0 .. self.nclass as usize) |_| (self.trans.push(a, unknown) catch |err| return err);
+        for _ in [0 .. self.nclass as usize) { (self.trans.push(a, unknown) catch |err| return err); }
         self.table[i] = si + 1;
         return si;
     }
@@ -1512,19 +1512,19 @@ const Dfa = struct {
     fn same(self: *Dfa, si: u32, list: []const u32, flags: u8) bool {
         const st = self.states.items[si as usize];
         if (st.flags != flags or st.len != list.len as u32) return false;
-        for (list, 0..) |x, j| if (self.pcs.items[st.start as usize + j] != x) return false;
+        for x, j in list, [0..) { if (self.pcs.items[st.start as usize + j] != x) return false; }
         return true;
     }
 
     fn grow(self: *Dfa, a: mem.Allocator) DfaError!void {
         const n = if (self.table.len == 0) 64 else self.table.len * 2;
         const t = mem.alloc(a, u32, n) catch |err| return err;
-        for (t) |*x| x.* = 0;
+        for *x in t { x.* = 0; }
         if (self.table.len > 0) mem.free(a, self.table);
         self.table = t;
-        for (self.states.items, 0..) |st, si| { // 重新插一遍
+        for st, si in self.states.items, [0..) { // 重新插一遍
             var h: u64 = 0xcbf29ce484222325 ^ (st.flags as u64);
-            for (self.pcs.items[st.start as usize .. (st.start + st.len) as usize]) |x| h = (h ^ (x as u64)) *% 0x100000001b3;
+            for x in self.pcs.items[st.start as usize .. (st.start + st.len) as usize] { h = (h ^ (x as u64)) *% 0x100000001b3; }
             var i = #trunc(usize, h) & (n - 1);
             while (t[i] != 0) i = (i + 1) & (n - 1);
             t[i] = si as u32 + 1;
@@ -1545,7 +1545,7 @@ const Dfa = struct {
         self.states.clear();
         self.pcs.clear();
         self.trans.clear();
-        for (self.table) |*x| x.* = 0;
+        for *x in self.table { x.* = 0; }
         return self.intern(a, self.saved.items, st.flags);
     }
 };

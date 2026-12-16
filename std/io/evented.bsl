@@ -161,7 +161,7 @@ pub const Evented = struct {
         self.pool_stop = true;
         g.deinit();
         self.pool_sem.release(self.pool_threads.items.len as u32);
-        for (self.pool_threads.items) |*t| t.join();
+        for *t in self.pool_threads.items { t.join(); }
         self.pool_threads.deinit(self.a);
         self.pool_jobs.deinit(self.a);
         ev_deinit(&self.os);
@@ -561,11 +561,11 @@ pub const Evented = struct {
         wakes.append_slice(self.a, self.remote_wakes.items) catch #panic("io.Evented: out of memory");
         self.remote_wakes.clear();
         g.deinit();
-        for (finished.items) |e| { // 放了锁再叫
+        for e in finished.items { // 放了锁再叫
             self.in_flight -= 1;
             self.complete(e);
         }
-        for (wakes.items) |w| self.futex_wake_local(w.addr, w.all);
+        for w in wakes.items { self.futex_wake_local(w.addr, w.all); }
         wakes.deinit(self.a);
         finished.deinit(self.a);
     }

@@ -41,7 +41,7 @@ pub fn main() anyerror!void {
 fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) anyerror!void {
     const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
     var start: usize = 0;
-    for (list, 0..) |ch, i| {
+    for ch, i in list, [0..) {
         if (ch != '\n') continue;
         const name = list[start..i];
         start = i + 1;
@@ -49,7 +49,7 @@ fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) anyerror!void {
         if (name == "bench") {
             const t0 = time.Instant.now();
             var size: usize = 0;
-            for (0..5) |_| {
+            for _ in [0..5) {
                 const out = compress.zstd.decompress(a, z) catch |e| {
                     io.println($"bench error {#error_name(e)}");
                     break;

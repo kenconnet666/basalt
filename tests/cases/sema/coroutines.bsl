@@ -107,12 +107,12 @@ async fn stream() co.Stream(u32) {
 }
 
 fn sync_for_await() void {
-    for await (stream()) |x| _ = x; // #error(S013): 'for await' is only inside an async fn that returns a task or a stream
+    for await x in stream() { _ = x; } // #error(S013): 'for await' is only inside an async fn that returns a task or a stream
 }
 
 async fn await_not_stream() co.Task(u32) {
     const xs = [_]u32{1};
-    for await (xs) |x| _ = x; // #error(S002): 'for await' takes a stream 'co.Stream(T)', found [1]u32
+    for await x in xs { _ = x; } // #error(S002): 'for await' takes a stream 'co.Stream(T)', found [1]u32
     return 0;
 }
 
@@ -123,7 +123,7 @@ async fn stream_returns() co.Stream(u32) {
 fn use() void {
     var a = not_gen();
     _ = a;
-    for (ok()) |x| _ = x;
+    for x in ok() { _ = x; }
     plain();
     var b = returns_value();
     b.deinit();

@@ -14,11 +14,11 @@ pub fn main() void {
     const ignore: Fn(u32) u32 = |_| => 3;
     const inc: Fn(u32) u32 = |n| => { return n + 1; };
     var sum: u32 = 0;
-    for (data) |n| {
+    for n in data {
         sum += apply(n, |v| => v.xx);
     }
     const flag = sum == 9;
-    const selected: Fn(u32) u32 = switch flag {
+    const selected: Fn(u32) u32 = switch (flag) {
         true => |n| => n + 2,
         false => |n| => n * 2,
     };

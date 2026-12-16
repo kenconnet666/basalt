@@ -94,7 +94,7 @@ pub const Deque(T: type) = struct {
     fn grow(self: *Self, a: mem.Allocator) mem.Error!void {
         const cap: usize = if (self.buf.len == 0) 8 else self.buf.len * 2;
         const buf = mem.alloc(a, T, cap) catch |err| return err;
-        for (0..self.count) |i| buf[i] = self.buf[(self.head + i) & (self.buf.len - 1)];
+        for i in [0..self.count) { buf[i] = self.buf[(self.head + i) & (self.buf.len - 1)]; }
         mem.free(a, self.buf);
         self.buf = buf;
         self.head = 0;

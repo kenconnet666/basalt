@@ -40,7 +40,7 @@ var scope_count: usize = 0;
 
 // 模块 name（scoped 的名字）用 lv，不管 log.level；同一个模块再设是改
 pub fn set_scope_level(name: []const u8, lv: Level) void {
-    for (scope_levels[0..scope_count]) |*s| {
+    for *s in scope_levels[0..scope_count] {
         if (s.name == name) {
             s.level = lv;
             return;
@@ -53,7 +53,7 @@ pub fn set_scope_level(name: []const u8, lv: Level) void {
 
 fn level_of(scope: ?[]const u8) Level {
     if (scope) |name| {
-        for (scope_levels[0..scope_count]) |s| {
+        for s in scope_levels[0..scope_count] {
             if (s.name == name) return s.level;
         }
     }
@@ -185,7 +185,7 @@ const Entry = struct {
         _ = fields; // 没有字段时下面的 反射循环 一遍都不展开
         const w = &self.line as io.Writer;
         if (self.json) w.write("\"") catch {};
-        for (#fields(F)) |f| {
+        for f in #fields(F) {
             if (self.json) {
                 w.write(",") catch {};
                 json.write_string(w, f.name) catch {};
@@ -242,7 +242,7 @@ const Escaped = struct {
 
     pub fn write(self: *Escaped, bytes: []const u8) io.Error!void {
         var start: usize = 0;
-        for (bytes, 0..) |c, i| {
+        for c, i in bytes, [0..) {
             if (c != '"' and c != '\\' and c >= 0x20) continue;
             if (i > start) (self.w.write(bytes[start..i]) catch |cause| return cause);
             switch (c) {

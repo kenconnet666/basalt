@@ -35,7 +35,7 @@ pub const BitSet = struct {
         if (want != self.words.len) {
             const old = self.words.len;
             self.words = mem.realloc(a, self.words, want) catch |err| return err;
-            for (old..want) |w| self.words[w] = 0;
+            for w in [old..want) { self.words[w] = 0; }
         }
         if (n < self.bits and n % 64 != 0) self.words[n / 64] &= ((1 as u64) << ((n % 64) as u32)) - 1; // 去掉的位清成 0
         self.bits = n;
@@ -69,13 +69,13 @@ pub const BitSet = struct {
     // 设了几位
     pub fn count(self: *const BitSet) usize {
         var n: usize = 0;
-        for (self.words) |w| n += #pop_count(w) as usize;
+        for w in self.words { n += #pop_count(w) as usize; }
         return n;
     }
 
     // 全部清成 0
     pub fn clear_all(self: *BitSet) void {
-        for (0..self.words.len) |w| self.words[w] = 0;
+        for w in [0..self.words.len) { self.words[w] = 0; }
     }
 
     // 设了的位从小到大：while (it.next()) |i| …
@@ -102,7 +102,7 @@ pub const BitSet = struct {
     }
 
     fn subset(a: BitSet, b: BitSet) bool {
-        for (a.words, 0..) |w, i| {
+        for w, i in a.words, [0..) {
             const other: u64 = if (i < b.words.len) b.words[i] else 0;
             if (w & ~other != 0) return false;
         }

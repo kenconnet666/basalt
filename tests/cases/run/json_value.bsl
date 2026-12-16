@@ -34,7 +34,7 @@ fn run() anyerror!void {
 
         const all = json.parse(json.Value, a, "[null, true, -12, 2.5, \"a\\\"b\", [1], {\"k\": \"v\"}]", .{}) catch |err| return err;
         io.print("kinds:");
-        for (all.array) |v| io.print($" {#tag_name(v)}");
+        for v in all.array { io.print($" {#tag_name(v)}"); }
         io.print("\n");
         var buf: [256]u8 = undefined;
         var w = io.FixedWriter.init(buf[0..]);

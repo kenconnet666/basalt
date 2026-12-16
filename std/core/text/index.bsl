@@ -76,7 +76,7 @@ pub fn decode(s: []const u8) Decoded {
         return bad;
     }
     if (#unlikely(s.len < n)) return bad;
-    for (1..n) |i| {
+    for i in [1..n) {
         const b = s[i] as u32;
         if (#unlikely(b & 0xC0 != 0x80)) return bad;
         cp = (cp << 6) | (b & 0x3F);
@@ -217,7 +217,7 @@ pub fn script(cp: u32) []const u8 {
 fn script_name(k: u32) ?[]const u8 {
     var line: u32 = 0;
     var start: usize = 0;
-    for (script_names, 0..) |c, i| {
+    for c, i in script_names, [0..) {
         if (c != 10) continue; // 换行
         if (line == k) return script_names[start..i];
         line += 1;
@@ -260,7 +260,7 @@ pub fn script_table() TableIter {
 pub fn script_id(name: []const u8) ?u32 {
     var k: u32 = 0;
     var start: usize = 0;
-    for (script_names, 0..) |c, i| { // 一行一个，走一遍
+    for c, i in script_names, [0..) { // 一行一个，走一遍
         if (c != 10) continue;
         if (ascii.eql_ignore_case(script_names[start..i], name)) return k + 1;
         k += 1;
@@ -619,7 +619,7 @@ fn lb_unit(s: []const u8, at: usize, opts: LineBreakOptions) LbUnit {
 }
 
 fn lb_in(c: Lb, set: []const Lb) bool {
-    for (set) |x| {
+    for x in set {
         if (c == x) return true;
     }
     return false;
@@ -799,13 +799,13 @@ fn decompose_into(a: mem.Allocator, out: *collections.List(u32), cp: u32, compat
     }
     if (compat and cp >= 0xA0) { // 最小的是 U+00A0（不换行的空格 → 空格）
         if (map_lookup(kdecomp_table, cp)) |seq| {
-            for (0..seq.len) |k| (out.push(a, seq.at(k)) catch |err| return err);
+            for k in [0..seq.len) { (out.push(a, seq.at(k)) catch |err| return err); }
             return;
         }
     }
     if (cp >= 0xC0) {
         if (map_lookup(decomp_table, cp)) |seq| {
-            for (0..seq.len) |k| (out.push(a, seq.at(k)) catch |err| return err);
+            for k in [0..seq.len) { (out.push(a, seq.at(k)) catch |err| return err); }
             return;
         }
     }
@@ -833,7 +833,7 @@ fn compose(first: u32, second: u32) ?u32 {
 pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
     const compat = form == .nfkc or form == .nfkd;
     var all_ascii = true;
-    for (s) |b| if (b >= 0x80) all_ascii = false;
+    for b in s { if (b >= 0x80) all_ascii = false; }
     if (all_ascii) return mem.dupe(a, u8, s);
     var cps: collections.List(u32) = .{};
     var it = chars(s);
@@ -854,14 +854,14 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
     var out: collections.List(u8) = .{};
     const run_normalize: Fn() mem.Error![]u8 = || => {
         if (form == .nfd or form == .nfkd) {
-            for (xs) |cp| (push_utf8(a, &out, cp) catch |err| return err);
+            for cp in xs { (push_utf8(a, &out, cp) catch |err| return err); }
             return out.to_owned_slice(a);
         }
         // 规范合成：起始字符和后面没被挡住的字符能合成就合成（中间有组合类 0 或不小于它的字符就挡住了）
         var n: usize = 0; // 合成后的放在 xs 的前面
         var starter: ?usize = null;
         var last_ccc: u32 = 0;
-        for (xs) |cp| {
+        for cp in xs {
             const c = ccc(cp);
             if (starter) |st| {
                 const adjacent = n == st + 1;
@@ -877,7 +877,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) mem.Error![]u8 {
             xs[n] = cp;
             n += 1;
         }
-        for (xs[0..n]) |cp| (push_utf8(a, &out, cp) catch |err| return err);
+        for cp in xs[0..n] { (push_utf8(a, &out, cp) catch |err| return err); }
         return out.to_owned_slice(a);
     };
     const outcome = run_normalize();
@@ -925,7 +925,7 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
                 const b = cp as u8;
                 out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b) catch |err| return err;
             } else if (map_lookup(t, cp)) |seq| {
-                for (0..seq.len) |k| (push_utf8(a, &out, seq.at(k)) catch |err| return err);
+                for k in [0..seq.len) { (push_utf8(a, &out, seq.at(k)) catch |err| return err); }
             } else {
                 push_utf8(a, &out, cp) catch |err| return err;
             }

@@ -35,10 +35,10 @@ fn run(entry: Resume) anyerror!void {
     io.println($"series {a} {b} {c}");
     g.deinit();
     if (slot.destroy != null or slot.guard != 123456789) return error.corrupt;
-    for (0..4) |limit| {
+    for limit in [0..4) {
         var early = init(&slot, entry, 0xffffffffffffffff);
         const expected = [_]u64{ 0, 10, 20 };
-        for (0..limit) |i| {
+        for i in [0..limit) {
             const value = early.next() orelse { early.deinit(); return error.empty; };
             if (value != expected[i]) { early.deinit(); return error.value; };
         }

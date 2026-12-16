@@ -87,14 +87,14 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
     }
     const u = c.src();
     if (pick_exported(c, u.siblings.items, name, at, "declare")) |s| return s;
-    for (u.index_chain.items) |idx| {
+    for idx in u.index_chain.items {
         if (auto_symbol(&c.w.mods[idx], name)) |s| return s;
     }
     if (c.globs.items.len == 0) return null;
     var units: List(u32) = .{};
-    for (c.globs.items) |g| units.push(c.al(), g.unit).!;
+    for g in c.globs.items { units.push(c.al(), g.unit).!; }
     const s = pick_exported(c, units.items, name, at, "export") orelse { units.deinit(c.al()); return null; };
-    for (c.globs.items) |*g| {
+    for *g in c.globs.items {
         if (g.unit == no_unit) continue;
         if (export_symbol(&c.w.mods[g.unit], name, at, true, "")) |e| {
             if (e == s) g.used = true;
@@ -109,7 +109,7 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
 fn pick_exported(c: *Checker, units: []const u32, name: []const u8, at: Span, verb: []const u8) ?*Symbol {
     var hit: ?*Symbol = null;
     var hit_unit: u32 = no_unit;
-    for (units) |u| {
+    for u in units {
         if (u == no_unit) continue;
         const s = export_symbol(&c.w.mods[u], name, at, true, "") orelse continue;
         if (hit) |h| {
@@ -156,7 +156,7 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
 fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     if (m.exporting_globs) return null;
     var units: List(u32) = .{};
-    for (m.globs.items) |g| {
+    for g in m.globs.items {
         if (g.decl.is_pub) units.push(m.al(), g.unit).!;
     }
     if (units.items.len == 0) { units.deinit(m.al()); return null; };
@@ -242,7 +242,7 @@ pub fn member_here(x: Ctx, name: []const u8) ?*Symbol {
         t = cur.named().?.outer;
     }
     const it = x.iface orelse return null;
-    for (it.assoc.items) |a| {
+    for a in it.assoc.items {
         if (a == name) {
             const st = x.self_t orelse return null;
             return if (st.named() != null) type_member(x.c.w, st, name) else null;
@@ -255,7 +255,7 @@ pub fn member_here(x: Ctx, name: []const u8) ?*Symbol {
 
 // 这个模块的全部声明（三步的第二步：所有模块都收完名字以后）
 pub fn resolve_decls(c: *Checker) void {
-    for (c.symbols.items) |*s| resolve(c, s);
+    for *s in c.symbols.items { resolve(c, s); }
     name_module_ops(c);
 }
 
@@ -759,7 +759,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         .error_set_type => |names| {
             var display: List(u8) = .{};
             display.append_slice(x.al(), "error{").!;
-            for (names, 0..) |nm, i| {
+            for nm, i in names, [0..) {
                 if (i != 0) display.append_slice(x.al(), ", ").!;
                 display.append_slice(x.al(), nm.name).!;
             }
@@ -851,7 +851,7 @@ const Alternatives = struct {
             return true;
         };
         if (ty.data == .union_ and ty.data.union_.choice) {
-            for (ty.data.union_.variants.items) |v| {
+            for v in ty.data.union_.variants.items {
                 if (!self.add(x, if (v.name == "null") null else v.payload, at)) return false;
             }
             return true;
@@ -863,7 +863,7 @@ const Alternatives = struct {
         }
         const id = types.type_key(x.al(), ty);
         var i = self.values.items.len;
-        for (self.values.items, 0..) |other, j| {
+        for other, j in self.values.items, [0..) {
             if (ty == other) return false;
             if (mem.less(id, types.type_key(x.al(), other))) {
                 i = j;
@@ -929,7 +929,7 @@ fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
 
 fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     var ps: List(*Type) = .{};
-    for (ft.params) |p| ps.push(x.al(), resolve_type(x, p)).!;
+    for p in ft.params { ps.push(x.al(), resolve_type(x, p)).!; }
     const ret = if (ft.ret) |r| resolve_type(x, r) else x.tt().void_t;
     const exit_value: *Type = x.tt().function(ps.items, ret);
     ps.deinit(x.al());
@@ -1020,7 +1020,7 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         return x.error_t();
     }
     var lens = [2]u32{ 1, 1 };
-    for (0..dims) |i| {
+    for i in [0..dims) {
         // 长度能写常量的名字（函数体里也能写局部常量：const n = #lanes(f32); #Vector(n, f32)），同数组的长度：usize；
         // 泛型函数的参数里写 $N：按实参推出来的（calls.bsl 的 infer）
         var got: i512 = 0;
@@ -1138,7 +1138,7 @@ pub fn instantiate_type(x: Ctx, s: *Symbol, args: []*ast.Node, at: ast.Span) *Ty
     const env = mem.create(x.al(), hir.Env).!;
     env.* = .{};
     const decl_ctx = Ctx{ .c = &x.c.w.mods[s.owner], .env };
-    for (args, 0..) |arg, i| {
+    for arg, i in args, [0..) {
         const p = v.params[i];
         if (is_type_kw(p.ty)) {
             x.c.w.shallow_args += 1;
@@ -1213,7 +1213,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
     const env = mem.create(m.al(), hir.Env).!;
     env.* = .{};
     const x = Ctx{ .c = m, .env };
-    for (v.params, 0..) |p, i| {
+    for p, i in v.params, [0..) {
         var b: hir.Value = undefined;
         if (i < given.items.len) {
             b = given.items[i];
@@ -1235,7 +1235,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
         env.put(m.al(), p.name, b).!;
     }
     // 实参里带着报过错的类型不造实例：错报过了，造出来里面的错一层层放大
-    for (given.items) |b| {
+    for b in given.items {
         if (b == .ty and types.has_error(b.ty)) return tt.error_t;
     }
     const key_args = args_text(m.al(), given.items, true);
@@ -1263,7 +1263,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *List(hir.Value), at: 
 pub fn args_text(a: mem.Allocator, args: []const hir.Value, key: bool) []const u8 {
     var out: List(u8) = .{};
     out.push(a, '(').!;
-    for (args, 0..) |b, i| {
+    for b, i in args, [0..) {
         if (i != 0) out.append_slice(a, ", ").!;
         out.append_slice(a, value_text(a, b, key)).!;
     }
@@ -1316,7 +1316,7 @@ pub fn const_key(a: mem.Allocator, e: *const hir.Expr) ?[]const u8 {
             var out: List(u8) = .{};
             out.append_slice(a, types.type_key(a, e.ty)).!;
             out.push(a, '{').!;
-            for (xs, 0..) |x, i| {
+            for x, i in xs, [0..) {
                 if (i != 0) out.push(a, ',').!;
                 out.append_slice(a, const_key(a, x) orelse return null).!;
             }
@@ -1385,7 +1385,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
     if (nd.decl) |d| { // 类型里的 comptime { … }：排上，函数体都查完以后跑（run_type_blocks）
         if (d.data == .container_type) {
             var k: usize = 0;
-            for (d.data.container_type.decls) |n| {
+            for n in d.data.container_type.decls {
                 if (n.data != .comptime_expr) continue;
                 c.w.type_blocks.push(c.w.a, .{ .ty = t, .node = n, .index = k }).!;
                 k += 1;
@@ -1399,7 +1399,7 @@ fn resolve_named(c: *Checker, t: *Type) void {
 fn apply_type_attrs(x: Ctx, t: *Type) void {
     const nd = t.named().?;
     var udas: List(*hir.Expr) = .{};
-    for (nd.attrs) |a| {
+    for a in nd.attrs {
         if (a.name == "derive") {
             derive(x, t, a);
         } else if (a.name == "flags") {
@@ -1422,13 +1422,13 @@ fn gpu_layout_attr(x: Ctx, t: *Type, rule: u8, at: ast.Span) void {
     const st = t.data.struct_;
     const name = if (rule == 1) "std430" else if (rule == 2) "std140" else "scalar";
     var aligned = st.align != 0;
-    for (st.fields.items) |f| aligned = aligned or f.align != 0;
+    for f in st.fields.items { aligned = aligned or f.align != 0; }
     if (aligned) {
         report(x, "S025", at, $"'@layout(.{name})' places every field by the GPU's rules; '@align' doesn't apply to it or its fields");
         return;
     }
     var ok = true;
-    for (st.fields.items) |f| {
+    for f in st.fields.items {
         if (gpu_why(x, f.ty, rule, name)) |w| {
             report(x, "S002", f.span, $"'{f.name}' in a '@layout(.{name})' struct: {w}");
             ok = false;
@@ -1486,12 +1486,12 @@ fn layout_attr(x: Ctx, t: *Type, a: ast.Attr) void {
     const st = t.data.struct_;
     var ok = true;
     var aligned = st.align != 0;
-    for (st.fields.items) |f| aligned = aligned or f.align != 0;
+    for f in st.fields.items { aligned = aligned or f.align != 0; }
     if (aligned) {
         report(x, "S025", nd.span, $"'@layout(.packed)' packs bytes without padding; '@align' doesn't apply to it or its fields");
         ok = false;
     }
-    for (st.fields.items) |f| {
+    for f in st.fields.items {
         if (!byte_packable(f.ty)) {
             report(x, "S002", f.span, $"a '@layout(.packed)' struct's field is a number, bool, enum, pointer, array or another packed struct; '{f.name}' is {x.name(f.ty)}");
             ok = false;
@@ -1525,7 +1525,7 @@ pub fn has_member(t: *Type, n: []const u8) bool {
 // pub const capacity: usize = 4; pub const Item = T; pub const Guard = struct { … };：先登记，用到时解析
 fn register_member_vars(x: Ctx, t: *Type) void {
     const nd = t.named().?;
-    for (container(t).decls) |d| {
+    for d in container(t).decls {
         if (d.data != .var_decl) continue;
         const v = d.data.var_decl;
         if (t.data == .enum_) {
@@ -1544,7 +1544,7 @@ fn register_member_vars(x: Ctx, t: *Type) void {
 }
 
 fn member_declared(t: *Type, name: []const u8) bool {
-    for (t.named().?.members.items) |m| {
+    for m in t.named().?.members.items {
         if (m.name == name) return true;
     }
     return false;
@@ -1554,7 +1554,7 @@ fn member_declared(t: *Type, name: []const u8) bool {
 pub fn type_member(w: *World, t: *Type, name: []const u8) ?*Symbol {
     const nd = t.named() orelse return null;
     named_ready(w, t); // 同 method_of：T.Summary 的 T 可能还只是对象
-    for (nd.members.items) |*s| {
+    for *s in nd.members.items {
         if (s.name == name) {
             resolve_member(w, t, s);
             return s;
@@ -1601,10 +1601,10 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
 fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
     const nd = t.named().?;
     const decl = container(t);
-    for (nd.attrs) |a| { // 类型上的 @align(n)：布局算大小时就要
+    for a in nd.attrs { // 类型上的 @align(n)：布局算大小时就要
         if (a.name == "align") st.align = attr_align(x, a);
     }
-    for (decl.fields) |f| {
+    for f in decl.fields {
         if (st.field_index(f.name) != null) {
             report(x, "S003", f.span, $"field '{f.name}' is declared twice");
             continue;
@@ -1616,7 +1616,7 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
             sf.ty = x.error_t();
         }
         var udas: List(*hir.Expr) = .{};
-        for (f.attrs) |a| {
+        for a in f.attrs {
             if (a.name == "deprecated") {
                 sf.deprecated = deprecation(x, a);
             } else if (a.name == "bits") {
@@ -1631,14 +1631,14 @@ fn resolve_fields(x: Ctx, t: *Type, st: *types.StructInfo) void {
         st.fields.push(x.al(), sf).!;
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .field, false);
     }
-    for (decl.fields, 0..) |f, i| { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
+    for f, i in decl.fields, [0..) { // 默认值：类型都定了再查（默认值里可能用到别的结构体）
         const dv = f.value orelse continue;
         if (i >= st.fields.items.len) break;
         field_default(x, &st.fields.items[i], dv);
     }
     if (decl.packed) {
         var aligned = st.align != 0;
-        for (st.fields.items) |f| aligned = aligned or f.align != 0;
+        for f in st.fields.items { aligned = aligned or f.align != 0; }
         if (aligned) report(x, "S025", nd.span, $"a 'packed struct(…)' is laid out by bits; '@align' doesn't apply to it or its fields");
         packed_layout(x, t, st);
     }
@@ -1655,7 +1655,7 @@ fn packed_layout(x: Ctx, t: *Type, st: *types.StructInfo) void {
     }
     var off: u32 = 0;
     var ok = true;
-    for (st.fields.items) |f| {
+    for f in st.fields.items {
         const n = packed_bits(f.ty);
         if (n == 0) {
             if (!is_error(f.ty)) report(x, "S002", f.span, $"a packed struct's field is an integer, bool, enum or another packed struct; '{f.name}' is {x.name(f.ty)}");
@@ -1690,13 +1690,13 @@ fn contains_by_value(t: *Type, target: *Type) bool {
         .array => |a| return contains_by_value(a.elem, target),
         .struct_ => |s| {
             if (s.named.state == .resolving) return false;
-            for (s.fields.items) |f| {
+            for f in s.fields.items {
                 if (contains_by_value(f.ty, target)) return true;
             }
         },
         .union_ => |u| {
             if (u.named.state == .resolving) return false;
-            for (u.variants.items) |v| {
+            for v in u.variants.items {
                 if (contains_by_value(v.payload, target)) return true;
             }
         },
@@ -1709,7 +1709,7 @@ fn contains_by_value(t: *Type, target: *Type) bool {
 fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
     const nd = t.named().?;
     const decl = container(t);
-    for (nd.attrs) |a| et.flags = et.flags or a.name == "flags"; // @flags：每个成员是一位（syntax.md 第 7.1 节）
+    for a in nd.attrs { et.flags = et.flags or a.name == "flags"; } // @flags：每个成员是一位（syntax.md 第 7.1 节）
     var tag: ?*Type = null;
     if (decl.tag) |tg| {
         const ty = resolve_type(x, tg);
@@ -1728,7 +1728,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
         }
     }
     var next: i128 = 0;
-    for (decl.fields) |f| {
+    for f in decl.fields {
         check_name(x.c, f.name, x.c.at(f.span), "enum member", false);
         if (f.ty) |ft| report(x, "S002", ft.span, $"an enum member has no type (a union's variants carry values)");
         const ma = member_attrs(x, f.attrs, "an enum member");
@@ -1749,7 +1749,7 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
             report(x, "S003", f.span, $"'{f.name}' is declared twice in '{nd.display}'");
             continue;
         }
-        for (et.members.items) |m| {
+        for m in et.members.items {
             if (m.value == v) {
                 report(x, "S003", f.span, $"'{f.name}' has the same value ({v}) as '{m.name}'");
                 break;
@@ -1773,23 +1773,23 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
             tag = x.tt().int_t(if (n <= 8) 8 else if (n <= 16) 16 else if (n <= 32) 32 else 64, false, false);
         }
         et.tag = tag;
-        for (et.members.items) |*m| m.value = wrap(m.value, tag.?);
+        for *m in et.members.items { m.value = wrap(m.value, tag.?); }
         return;
     }
     if (tag == null) {
         var lo: i128 = 0;
         var hi: i128 = 0;
-        for (et.members.items) |m| {
+        for m in et.members.items {
             lo = #min(lo, m.value);
             hi = #max(hi, m.value);
         }
-        for ([_]u16{ 8, 16, 32, 64 }) |bits| {
+        for bits in ([_]u16{ 8, 16, 32, 64 }) {
             tag = x.tt().int_t(bits, lo < 0, false);
             if (types.fits(lo, tag.?) and types.fits(hi, tag.?)) break;
         }
     }
     et.tag = tag;
-    for (et.members.items) |*m| {
+    for *m in et.members.items {
         if (!types.fits(m.value, tag.?)) report(x, "S007", m.span, $"'{m.name}' = {m.value} doesn't fit in {x.name(tag.?)}");
         m.value = wrap(m.value, tag.?);
     }
@@ -1830,7 +1830,7 @@ const MemberAttrs = struct { dep: ?[]const u8 = null, udas: []*hir.Expr = &.{} }
 fn member_attrs(x: Ctx, attrs: []ast.Attr, site: []const u8) MemberAttrs {
     var out = MemberAttrs{};
     var udas: List(*hir.Expr) = .{};
-    for (attrs) |a| {
+    for a in attrs {
         if (a.name == "deprecated") {
             out.dep = deprecation(x, a);
         } else if (user_attr(x, a, site)) |v| {
@@ -1919,17 +1919,17 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         x.c.unsupported(x.c.at(nd.span), "basalt's unions carry their tag: write 'union(enum) { … }' (or 'union(Tag)' with your own enum); C's untagged unions come in through C headers");
     }
     var vars: List(types.UnionVariant) = .{};
-    for (decl.fields) |f| {
+    for f in decl.fields {
         check_name(x.c, f.name, x.c.at(f.span), "union variant", false);
         var dup = false;
-        for (vars.items) |v| dup = dup or v.name == f.name;
+        for v in vars.items { dup = dup or v.name == f.name; }
         if (dup) {
             report(x, "S003", f.span, $"'{f.name}' is declared twice in '{nd.display}'");
             continue;
         }
         if (f.value) |fv| report(x, "S002", fv.span, $"a union variant has no value; write its payload type: '{f.name}: T'");
         var vudas: List(*hir.Expr) = .{};
-        for (f.attrs) |a| {
+        for a in f.attrs {
             if (user_attr(x, a, "a union variant")) |uv| vudas.push(x.al(), uv).!;
         }
         var pt = x.tt().void_t;
@@ -1954,9 +1954,9 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         // 按枚举成员的顺序排；对不上的报
         const et = tt.data.enum_;
         var ordered: List(types.UnionVariant) = .{};
-        for (et.members.items) |m| {
+        for m in et.members.items {
             var found: ?types.UnionVariant = null;
-            for (vars.items) |v| {
+            for v in vars.items {
                 if (v.name == m.name) found = v;
             }
             if (found) |v| {
@@ -1966,7 +1966,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
                 ordered.push(x.al(), .{ .name = m.name, .payload = x.tt().void_t, .span = m.span }).!;
             }
         }
-        for (vars.items) |v| {
+        for v in vars.items {
             if (et.member_index(v.name) == null) report(x, "S012", v.span, $"'{et.named.display}' has no member '{v.name}'");
         }
         vars = ordered;
@@ -1981,7 +1981,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         et.named.state = .resolved;
         const n = vars.items.len;
         et.tag = x.tt().int_t(if (n <= 0x100) 8 else if (n <= 0x10000) 16 else 32, false, false);
-        for (vars.items, 0..) |v, i| et.members.push(x.al(), .{ .name = v.name, .value = i as i128, .span = v.span }).!;
+        for v, i in vars.items, [0..) { et.members.push(x.al(), .{ .name = v.name, .value = i as i128, .span = v.span }).!; }
         tag = e;
     }
     ut.tag = tag;
@@ -1992,7 +1992,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
 fn resolve_type_decls(x: Ctx, t: *Type) void {
     const nd = t.named().?;
     const decl = container(t);
-    for (decl.decls) |d| {
+    for d in decl.decls {
         switch (d.data) {
             .fn_decl => |f| {
                 if (is_operator_name(f.name)) {
@@ -2005,7 +2005,7 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 }
                 // 泛型的方法：签名里的类型要等实参，调用时造
                 var generic = false;
-                for (f.params) |p| generic = generic or compile_time_param(p) or has_infer(p.ty);
+                for p in f.params { generic = generic or compile_time_param(p) or has_infer(p.ty); }
                 if (generic) {
                     nd.generic_fns.put(x.al(), f.name, f).!;
                     continue;
@@ -2048,7 +2048,7 @@ fn op_import(x: Ctx, s: *Symbol) void {
 
 fn op_target(w: *World, m: *Checker, name: []const u8, depth: u32) ?*Symbol {
     const list = m.ops.get_ptr(name) orelse return null;
-    for (list.items) |i| {
+    for i in list.items {
         const s = &m.symbols.items[i];
         if (!s.is_pub) continue;
         if (s.kind == .fn_) return s;
@@ -2064,17 +2064,17 @@ fn name_module_ops(c: *Checker) void {
     var it = c.ops.iter();
     while (it.next()) |e| {
         var n: usize = 0;
-        for (e.value.items) |i| {
+        for i in e.value.items {
             const s = &c.symbols.items[i];
             if (s.kind == .fn_ and s.func != null) n += 1;
         }
         if (n < 2) continue;
-        for (e.value.items) |i| {
+        for i in e.value.items {
             const s = &c.symbols.items[i];
             if (s.kind != .fn_) continue;
             const func = s.func orelse continue;
             var k: List(u8) = .{};
-            for (func.ty.?.data.function.params, 0..) |p, j| {
+            for p, j in func.ty.?.data.function.params, [0..) {
                 if (j != 0) k.push(c.al(), ',').!;
                 k.append_slice(c.al(), types.type_key(c.al(), p)).!;
             }
@@ -2116,7 +2116,7 @@ const symbol_ops = [_]OpWord{
 };
 
 pub fn symbol_op(op: []const u8) bool {
-    for (symbol_ops) |e| {
+    for e in symbol_ops {
         if (e.op == op) return true;
     }
     return false;
@@ -2125,10 +2125,10 @@ pub fn symbol_op(op: []const u8) bool {
 // operator 后面的写法 → 它是哪种运算（复合赋值的以 _assign 结尾）；不能重载的给 null
 fn op_word(op: []const u8, nparams: usize) ?[]const u8 {
     if (op == "-" and nparams == 1) return "neg";
-    for (op_words) |e| {
+    for e in op_words {
         if (e.op == op) return e.word;
     }
-    for (symbol_ops) |e| {
+    for e in symbol_ops {
         if (e.op == op) return e.word;
     }
     return null;
@@ -2167,7 +2167,7 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
     }
     if (nd.ops.get_ptr(f.name) == null) nd.ops.put(x.al(), f.name, .{}).!;
     const list = nd.ops.get_ptr(f.name).?;
-    for (list.items) |g| {
+    for g in list.items {
         if (same_types(g.ty.?.data.function.params, sig.params)) {
             report(x, "S003", f.name_span, $"'{f.name}' with these parameter types is declared twice in '{nd.display}'");
             x.c.note(x.c.at(g.decl.name_span), "the other one is here");
@@ -2179,7 +2179,7 @@ fn add_operator(x: Ctx, t: *Type, f: *ast.FnDecl) void {
 
 fn same_types(l: []*Type, r: []*Type) bool {
     if (l.len != r.len) return false;
-    for (l, r) |a, b| {
+    for a, b in l, r {
         if (a != b) return false;
     }
     return true;
@@ -2190,9 +2190,9 @@ fn name_overloads(x: Ctx, t: *Type) void {
     var it = t.named().?.ops.iter();
     while (it.next()) |e| {
         if (e.value.items.len < 2) continue;
-        for (e.value.items) |func| {
+        for func in e.value.items {
             var k: List(u8) = .{};
-            for (func.ty.?.data.function.params, 0..) |p, i| {
+            for p, i in func.ty.?.data.function.params, [0..) {
                 if (i != 0) k.push(x.al(), ',').!;
                 k.append_slice(x.al(), types.type_key(x.al(), p)).!;
             }
@@ -2211,21 +2211,21 @@ fn new_interface(x: Ctx, node: *ast.Node, ie: ast.Interface, name: []const u8) *
     it.display = name;
     it.name = prefixed(x.c, name);
     it.span = node.span;
-    for (ie.uses) |u| {
+    for u in ie.uses {
         const ut = resolve_type(x, u);
         if (ut.data != .interface_) {
             if (!is_error(ut)) report(x, "S027", u.span, $"'use' takes an interface, found {x.name(ut)}");
             continue;
         }
-        for (ut.data.interface_.methods.items) |m| add_iface_method(x, it, m, u.span);
-        for (ut.data.interface_.assoc.items) |a| it.assoc.push(x.al(), a).!;
+        for m in ut.data.interface_.methods.items { add_iface_method(x, it, m, u.span); }
+        for a in ut.data.interface_.assoc.items { it.assoc.push(x.al(), a).!; }
     }
-    for (ie.methods) |mn| {
+    for mn in ie.methods {
         const f = mn.data.fn_decl;
         add_iface_method(x, it, .{ .name = f.name, .decl = f, .owner_unit = x.c.unit }, f.name_span);
         code_index.index_sig_params(x.c, f); // 没有体的方法的参数也着色、悬停（有体的默认实现按具体的类型展开时另记）
     }
-    for (ie.assoc) |a| it.assoc.push(x.al(), a.name).!;
+    for a in ie.assoc { it.assoc.push(x.al(), a.name).!; }
     return t;
 }
 
@@ -2242,7 +2242,7 @@ fn add_iface_method(x: Ctx, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
 // error { a, b }：查重、查命名约定（整个程序每个名字只查一次）
 fn error_set(x: Ctx, names: []ast.NameSpan, display: []const u8) *Type {
     var seen: List([]const u8) = .{};
-    for (names) |e| {
+    for e in names {
         if (e.name.len == 0) continue;
         if (seen.items.contains(e.name)) {
             report(x, "S003", e.span, $"'{e.name}' is listed twice in the error set");
@@ -2267,7 +2267,7 @@ fn symbol_name(c: *Checker, name: []const u8, owner: ?*Type) []const u8 {
 }
 
 fn has_attr(attrs: []ast.Attr, name: []const u8) bool {
-    for (attrs) |a| {
+    for a in attrs {
         if (a.name == name) return true;
     }
     return false;
@@ -2352,10 +2352,10 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     var params: List(*Type) = .{};
     var locals: List(*hir.Local) = .{};
     const defaults = mem.alloc(x.al(), ?*hir.Expr, f.params.len).!;
-    for (defaults) |*d| d.* = null;
+    for *d in defaults { d.* = null; }
     var seen_default = false;
-    for (f.params, 0..) |p, ci| {
-        for (p.attrs) |a| report(x, "S025", a.span, $"attributes don't go on parameters");
+    for p, ci in f.params, [0..) {
+        for a in p.attrs { report(x, "S025", a.span, $"attributes don't go on parameters"); }
         if (compile_time_param(p)) continue;
         var t = x.error_t();
         if (p.ty != null and p.ty.?.data == .container_type) {
@@ -2372,7 +2372,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         if (!f.is_extern and func.env == null) check_name(x.c, p.name, x.c.at(p.span), "parameter", false);
         if (is_interp(t)) func.comptime_only = true; // 插值按调用处展开，签名已经给出所需信息
         if (t.data == .closure) {
-            for (t.data.closure.data.function.params) |pt| {
+            for pt in t.data.closure.data.function.params {
                 if (pt == x.tt().per_paste()) func.comptime_only = true;
             }
         }
@@ -2428,10 +2428,10 @@ fn make_versions(x: Ctx, func: *hir.Function) void {
         c.bodies.push(x.al(), func).!;
         return;
     }
-    for (func.version_checks) |checks| {
+    for checks in func.version_checks {
         var features: List(u8) = .{};
         var tag: List(u8) = .{};
-        for (checks, 0..) |ft, i| {
+        for ft, i in checks, [0..) {
             features.append_slice(x.al(), if (i == 0) "+" else ",+").!;
             features.append_slice(x.al(), llvm_feature(c.w.opts.target.arch, ft)).!; // aarch64 有几个 LLVM 的叫法不一样（fp16 是 fullfp16……）
             if (i != 0) tag.append_slice(x.al(), "_").!;
@@ -2451,7 +2451,7 @@ fn add_version(x: Ctx, func: *hir.Function, features: []const u8, tag: []const u
     const v = mem.create(x.al(), hir.Function).!;
     v.* = func.*;
     const ps = mem.alloc(x.al(), *hir.Local, func.params.len).!;
-    for (func.params, 0..) |p, i| {
+    for p, i in func.params, [0..) {
         const l = mem.create(x.al(), hir.Local).!;
         l.* = p.*;
         ps[i] = l;
@@ -2492,7 +2492,7 @@ fn attr_section(x: Ctx, a: ast.Attr) ?[]const u8 {
 // 函数声明上的属性（同 C++ 的 fn_attrs）
 fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
     var udas: List(*hir.Expr) = .{};
-    for (f.attrs) |a| {
+    for a in f.attrs {
         const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
         const n = a.name;
         if (n == "inline") {
@@ -2543,7 +2543,7 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "target" and a.args.len == 1 and a.args[0].data == .anon_init) { // @target(.{ "avx512f", "avx2,fma" })：多版本
             const items = a.args[0].data.anon_init;
             var versions: List([]const []const u8) = .{};
-            for (items) |item| {
+            for item in items {
                 if (item.name.len != 0) {
                     report(x, "S025", item.name_span, $"'@target(.{{ … }})' lists the versions' CPU features as strings: .{{ \"avx512f\", \"avx2,fma\" }}");
                     continue;
@@ -2609,7 +2609,7 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
         return;
     }
     var sizes = [3]u32{ 1, 1, 1 };
-    for (a.args, 0..) |d, i| {
+    for d, i in a.args, [0..) {
         const r = const_int_of(x, d, x.tt().int_t(32, false, false));
         const v = r.v orelse {
             if (!r.failed) report(x, "S019", d.span, $"the workgroup size must be a compile-time constant");
@@ -2624,7 +2624,7 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     if (!f.is_pub) report(x, "S025", f.name_span, $"a kernel is pub (the host loads it by name)");
     const sig = func.ty.?.data.function;
     var push: u64 = 0;
-    for (sig.params, 0..) |p, i| {
+    for p, i in sig.params, [0..) {
         if (p.data == .gpu_buffer) continue;
         const at = if (i < f.params.len) f.params[i].span else f.name_span;
         const size = push_size(p) orelse {
@@ -2646,7 +2646,7 @@ pub fn push_size(t: *Type) ?u64 {
 
 // 全局变量的属性（同 C++ 的 global_attrs）
 fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
-    for (v.attrs) |a| {
+    for a in v.attrs {
         if (a.name == "shared") { // @shared var tile: [64]f32;：GPU 的工作组共享内存
             if (!x.c.w.opts.target.is_gpu()) {
                 report(x, "S025", a.span, $"'@shared' is workgroup memory of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)");
@@ -2698,7 +2698,7 @@ pub fn is_src_call(n: *ast.Node) bool {
 // 参数的默认值按运行时的参数排（编译期的参数在实例的绑定里、不传）
 fn compact_defaults(x: Ctx, f: *ast.FnDecl, all: []?*hir.Expr) []?*hir.Expr {
     var out: List(?*hir.Expr) = .{};
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         if (!compile_time_param(p)) out.push(x.al(), all[i]).!;
     }
     return out.to_owned_slice(x.al()).!;

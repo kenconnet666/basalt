@@ -216,7 +216,7 @@ pub const Io = interface {
 
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
     pub fn make_path(self: *Self, path: []const u8) FsError!void {
-        for (0 .. path.len + 1) |i| {
+        for i in [0 .. path.len + 1) {
             if (i == 0 or !(i == path.len or path[i] == '/' or path[i] == '\\')) continue;
             if (path[i - 1] == ':') continue; // C: 这样的盘符
             self.make_dir(path[0..i]) catch |e| {
@@ -241,7 +241,7 @@ pub const Io = interface {
     }
 
     fn delete_entries(self: *Self, a: mem.Allocator, path: []const u8, entries: []DirEntry) FsError!void {
-        for (entries) |e| {
+        for e in entries {
             const child = join_rel(a, path, e.name) catch return error.out_of_memory;
             const removed = if (e.is_dir) self.delete_tree(a, child) else self.delete(child);
             mem.free(a, child);
@@ -596,12 +596,12 @@ pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?*fn (WalkEntry) b
 }
 
 fn discard_walk(a: mem.Allocator, out: *collections.List([]u8)) void {
-    for (out.items) |p| mem.free(a, p);
+    for p in out.items { mem.free(a, p); }
     out.deinit(a);
 }
 
 pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
-    for (paths) |p| mem.free(a, p);
+    for p in paths { mem.free(a, p); }
     mem.free(a, paths);
 }
 
@@ -619,7 +619,7 @@ fn walk_into(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: 
 }
 
 fn walk_entries(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?*fn (WalkEntry) bool, out: *collections.List([]u8), entries: []DirEntry) FsError!void {
-    for (entries) |e| {
+    for e in entries {
         const path = (if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name)) catch return error.out_of_memory;
         if (skip) |f| {
             if (f(.{ .path, .name = e.name, .is_dir = e.is_dir })) {
@@ -660,7 +660,7 @@ pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8
     const tmp = mem.alloc(a, u8, path.len + suffix.len + 16) catch return error.out_of_memory;
     mem.copy(tmp[0..path.len], path);
     mem.copy(tmp[path.len..], suffix);
-    for (0..16) |k| tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize];
+    for k in [0..16) { tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize]; }
     const result = replace_file(io, tmp, path, data);
     mem.free(a, tmp);
     return result;
@@ -676,7 +676,7 @@ fn replace_file(io: Io, tmp_path: []const u8, path: []const u8, data: []const u8
 
 // 放掉 read_dir 给的
 pub fn free_dir(a: mem.Allocator, entries: []DirEntry) void {
-    for (entries) |e| mem.free(a, e.name);
+    for e in entries { mem.free(a, e.name); }
     mem.free(a, entries);
 }
 
@@ -847,11 +847,11 @@ pub const TempDir = struct {
         var bytes: [8]u8 = undefined;
         random_bytes(&bytes);
         var tag: u64 = 0;
-        for (bytes) |b| tag = (tag << 8) | b;
+        for b in bytes { tag = (tag << 8) | b; }
         const made = fmt.alloc_print(a, $"{base}/{prefix}-{tag:016x}");
         mem.free(a, base);
         const path = made catch return error.out_of_memory;
-        for (path) |*ch| {
+        for *ch in path {
             if (ch.* == '\\') ch.* = '/';
         }
         make_dir_path(path) catch |err| {

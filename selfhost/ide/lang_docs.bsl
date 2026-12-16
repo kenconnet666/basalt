@@ -180,7 +180,7 @@ pub const builtins = [_]Doc{
 
 // 名字 → 它的出处（没有的是 null）
 pub fn find(list: []const Doc, name: []const u8) ?Doc {
-    for (list) |d| {
+    for d in list {
         if (d.name == name) return d;
     }
     return null;

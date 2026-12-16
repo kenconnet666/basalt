@@ -109,7 +109,7 @@ fn decode_char(a: mem.Allocator, raw: []const u8) u32 {
     if (n == 0 or n > s.len) return 0xfffd;
     if (n == 1) return c;
     var cp: u32 = (c as u32) & (0xff >> ((n + 1) as u5));
-    for (1..n) |i| {
+    for i in [1..n) {
         if (s[i] & 0xc0 != 0x80) return 0xfffd;
         cp = (cp << 6) | ((s[i] & 0x3f) as u32);
     }
@@ -406,7 +406,7 @@ const Parser = struct {
             const sp = self.since(start);
             var at = Attr{ .name = self.src[sp.begin + 1 .. sp.end], .span = sp };
             if (self.cur() == .l_paren and !self.newline_before()) at.args = self.args();
-            for (at.args) |x| { // .always、.eq：名字的位置记下来（着色）
+            for x in at.args { // .always、.eq：名字的位置记下来（着色）
                 if (x.data != .enum_lit) continue;
                 if (at.name == "derive" and x.data.enum_lit == "hash") self.needs.hash = true;
                 self.attr_args.push(self.a, .{ .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }).!;
@@ -902,16 +902,8 @@ const Parser = struct {
                     self.keyword();
                 }
                 const op_span = self.since(op_start);
-                const rs = self.pos;
-                var set = if (self.interval_ahead()) self.interval(false) else self.binary(prec_cmp + 1, flags);
-                if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
-                    const inclusive = self.cur() == .dot2_eq;
-                    _ = self.advance();
-                    const nk = self.cur();
-                    const open = nk == .semicolon or nk == .r_paren or nk == .comma or nk == .r_bracket or nk == .r_brace;
-                    const hi: ?*Node = if (open) null else self.binary(prec_cmp + 1, flags); // lo..：检查报要两头
-                    set = self.make(self.since(rs), .{ .range = .{ .lo = set, .hi, .inclusive } });
-                }
+                const set = if (self.interval_ahead()) self.interval(false) else self.binary(prec_cmp + 1, flags);
+                self.check_interval_end();
                 if (set.data != .range) self.needs.contains = true;
                 if (symbolic and set.data != .range) {
                     // 既有类型和模块仍可重载数学符号。区间不是普通值，直接走成员判断。
@@ -1301,15 +1293,21 @@ const Parser = struct {
         return false;
     }
 
-    // 无括号的条件必须接花括号。禁止把后续代码块吃成字面量或尾随块。
+    // if、while 和 switch 的条件统一用圆括号，缺失时给一次完整的修复。
     fn condition(self: *Parser) *Node {
         if (self.accept(.l_paren)) {
             const cond = self.expr(0);
             _ = self.expect(.r_paren);
             return cond;
         }
+        const start = self.pos;
         const cond = self.expr(no_init);
-        if (self.cur() != .l_brace) _ = self.error_expected("a braced body after the condition");
+        if (!self.silenced) {
+            const span = self.since(start);
+            self.report(span, mem.dupe(self.diags.a, u8, "enclose the condition in parentheses").!);
+            const text = fmt.alloc_print(self.diags.a, $"({self.src[span.begin..span.end]})").!;
+            self.diags.list.items[^1].fix = Fix{ .title = "add parentheses around the condition", .begin = span.begin, .end = span.end, .text };
+        }
         return cond;
     }
 
@@ -1426,20 +1424,21 @@ const Parser = struct {
         return self.make(self.since(start), if (pattern) .{ .switch_range = range } else .{ .range = range });
     }
 
-    // 数据源：表达式或者 lo..hi / lo..=hi
-    fn range_or_expr(self: *Parser) *Node {
-        const s = self.pos;
-        var e = self.expr(0);
+    fn check_interval_end(self: *Parser) void {
         if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
-            const inclusive = self.cur() == .dot2_eq;
-            _ = self.advance();
-            const hi = self.expr(0);
-            e = self.make(self.since(s), .{ .range = .{ .lo = e, .hi, .inclusive } });
+            self.error_at(self.cur_span(), "write an interval with explicit endpoints, e.g. '[lo..hi)' or '[lo..hi]'");
         }
-        return e;
     }
 
-    // switch 的一个分支项：常量、.名字、区间 a...b，或者元组的模式 .{ p0, p1, … }
+    // LINQ 的数据源和普通 for 使用同一种区间。
+    fn range_or_expr(self: *Parser) *Node {
+        if (self.interval_ahead()) return self.interval(false);
+        const value = self.expr(0);
+        self.check_interval_end();
+        return value;
+    }
+
+    // switch 的分支项包括常量、.名字、区间和元组模式。
     fn prong_item(self: *Parser) *Node {
         if (self.interval_ahead()) return self.interval(true);
         const is = self.pos;
@@ -1453,17 +1452,14 @@ const Parser = struct {
             _ = self.expect(.r_brace);
             return self.make(self.since(is), .{ .anon_init = elems.to_owned_slice(self.a).! });
         }
-        var item = self.expr(0);
-        if (self.accept(.dot3)) {
-            const hi = self.expr(0);
-            item = self.make(self.since(is), .{ .switch_range = .{ .lo = item, .hi, .inclusive = true } });
-        }
+        const item = self.expr(0);
+        if (self.cur() == .dot3) self.error_at(self.cur_span(), "write a closed interval as '[lo..hi]'");
         return item;
     }
 
     // 下一个词是不是查询的子句（into 后面的名字后面跟着子句时是续接，不是聚合）
     fn clause_next(self: *const Parser) bool {
-        for ([_][]const u8{ "from", "let", "where", "join", "orderby", "select", "group" }) |w| {
+        for w in ([_][]const u8{ "from", "let", "where", "join", "orderby", "select", "group" }) {
             if (self.is_ident_at(1, w)) return true;
         }
         return false;
@@ -1483,7 +1479,7 @@ const Parser = struct {
         }
         const aggs = [_]Into{ .count, .sum, .min, .max, .first, .last, .any, .all, .avg };
         if (self.cur() == .identifier and !self.clause_next()) {
-            for (aggs) |k| {
+            for k in aggs {
                 if (what == #tag_name(k)) {
                     q.into = k;
                     _ = self.advance();
@@ -1584,64 +1580,43 @@ const Parser = struct {
 
     fn for_loop(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // for
-        const is_await = self.accept(.kw_await); // for await (s) |x|
+        const is_await = self.accept(.kw_await);
+        if (self.cur() == .l_paren) {
+            return self.reject_block(start, "write 'for item in items { ... }' or 'for i in [lo..hi) { ... }'");
+        }
         var caps: List(Capture) = .{};
         var operands: List(*Node) = .{};
-        if (self.cur() != .l_paren) {
-            while (true) {
-                var cap = Capture{};
-                self.capture_item(&cap);
-                caps.push(self.a, cap).!;
-                if (!self.accept(.comma)) break;
-            }
-            if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
-            const comptime_source = self.accept(.kw_comptime);
-            while (true) {
-                const item = if (self.interval_ahead()) self.interval(false) else self.expr(no_init);
-                operands.push(self.a, item).!;
-                if (!self.accept(.comma)) break;
-            }
-            const blk = self.block();
-            const loop = mem.create(self.a, For).!;
-            loop.* = .{ .operands = operands.to_owned_slice(self.a).!, .captures = caps.to_owned_slice(self.a).!, .body = blk, .label, .comptime_source, .is_await };
-            return self.make(self.since(start), .{ .for_loop = loop });
-        }
-        _ = self.advance();
-        const comptime_source = self.accept(.kw_comptime);
-        while (self.cur() != .r_paren and self.cur() != .eof) {
-            const s = self.pos;
-            if (self.is_ident("from") and self.peek(1) == .identifier and self.is_ident_at(2, "in")) {
-                operands.push(self.a, self.query(s)).!;
-                break;
-            }
-            var e = self.expr(0);
-            if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
-                const inclusive = self.cur() == .dot2_eq;
-                _ = self.advance();
-                const hi: ?*Node = if (self.cur() != .r_paren and self.cur() != .comma) self.expr(0) else null;
-                e = self.make(self.since(s), .{ .range = .{ .lo = e, .hi, .inclusive } });
-            }
-            operands.push(self.a, e).!;
+        while (true) {
+            var cap = Capture{};
+            self.capture_item(&cap);
+            caps.push(self.a, cap).!;
             if (!self.accept(.comma)) break;
         }
-        _ = self.expect(.r_paren);
-        if (self.accept(.pipe)) {
-            while (self.cur() != .pipe and self.cur() != .eof) {
-                var c = Capture{};
-                self.capture_item(&c);
-                caps.push(self.a, c).!;
-                if (!self.accept(.comma)) break;
+        if (self.is_ident("in")) self.keyword() else _ = self.error_expected("'in' after the loop variable");
+        const comptime_source = self.accept(.kw_comptime);
+        while (true) {
+            // 直接消费的查询没有生成器帧，圆括号将查询的末尾和循环体分开。
+            if (self.cur() == .l_paren and self.is_ident_at(1, "from") and self.peek(2) == .identifier and self.is_ident_at(3, "in")) {
+                _ = self.advance();
+                operands.push(self.a, self.query(self.pos)).!;
+                _ = self.expect(.r_paren);
+                break;
             }
-            _ = self.expect(.pipe);
+            const item = if (self.interval_ahead()) self.interval(false) else self.expr(no_init);
+            self.check_interval_end();
+            operands.push(self.a, item).!;
+            if (!self.accept(.comma)) break;
         }
-        const ops = operands.to_owned_slice(self.a).!;
-        const cs = caps.to_owned_slice(self.a).!;
-        const body = self.branch();
+        if (self.cur() != .l_brace) {
+            _ = self.error_expected("a braced loop body");
+            return self.make(self.since(start), .error_node);
+        }
+        const body = self.block();
         if (self.cur() == .kw_else) {
             return self.unsupported(start, "'for … else' isn't part of basalt: use a function and return the result after the loop");
         }
         const f = mem.create(self.a, For).!;
-        f.* = .{ .operands = ops, .captures = cs, .body, .label, .comptime_source, .is_await };
+        f.* = .{ .operands = operands.to_owned_slice(self.a).!, .captures = caps.to_owned_slice(self.a).!, .body, .label, .comptime_source, .is_await };
         return self.make(self.since(start), .{ .for_loop = f });
     }
 
@@ -2057,7 +2032,7 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var out: List(u8) = .{};
     const run_dump: Fn() mem.Error![]u8 = || => {
         ast.dump(a, &out, &m) catch |cause| return cause;
-        for (diags.list.items) |d| {
+        for d in diags.list.items {
             const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause;
             out.append_slice(a, line) catch |cause| { mem.free(a, line); return cause; };
             if (d.fix) |f| {

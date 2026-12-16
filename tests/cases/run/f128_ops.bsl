@@ -29,7 +29,7 @@ pub fn main() void {
     io.println($"conv {(f as f128) as f32} {i} {(big as f128) as f64} {(7 as i32) as f128} {(u as f128) as u8} {(wide as f128) as i128}");
     var p: f128 = 2;
     var q: f128 = 1;
-    for (0..10) |_| q *= p;
+    for _ in [0..10) { q *= p; }
     p = 0.5;
     io.println($"powi {q} {p * p * p * p}");
 }

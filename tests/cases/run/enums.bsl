@@ -28,8 +28,8 @@ const Shape = union(enum) {
 
 fn grade(score: u32) u8 {
     return switch (score) {
-        90...100 => 'A',
-        70...89 => 'C',
+        [90..100] => 'A',
+        [70..89] => 'C',
         else => 'F',
     };
 }
@@ -45,12 +45,12 @@ fn name(c: Color) []const u8 {
 pub fn main() void {
     io.println($"green = {Color.green as u8}");
     const shapes: [3]Shape = .{ Shape{ .rect = .{ .x = 3, .y = 4 } }, Shape{ .circle = 1 }, .none };
-    for (shapes) |s| {
+    for s in shapes {
         io.println($"area = {s.area() as i64}");
     }
     io.print("grade ");
     const scores: [3]u32 = .{ 95, 12, 75 };
-    for (scores, 0..) |sc, i| {
+    for sc, i in scores, [0..) {
         if (i > 0) io.print(" ");
         const g = [1]u8{grade(sc)};
         io.print(&g);
@@ -58,7 +58,7 @@ pub fn main() void {
     io.println("");
     io.print("names");
     const all: [3]Color = .{ .red, .green, .blue };
-    for (all) |col| {
+    for col in all {
         io.print(" ");
         io.print(name(col));
     }

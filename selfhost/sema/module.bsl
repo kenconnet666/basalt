@@ -42,12 +42,12 @@ pub fn conventional_name(a: mem.Allocator, name: []const u8, pascal: bool) []con
     while (lead < name.len and name[lead] == '_') lead += 1;
     if (lead == name.len) return name;
     var out: List(u8) = .{};
-    for (0..lead) |_| out.push(a, '_').!;
+    for _ in [0..lead) { out.push(a, '_').!; }
     var words: List([]const u8) = .{};
     name_words(a, name[lead..], &words);
-    for (words.items) |w| {
+    for w in words.items {
         if (!pascal and out.items.len > lead) out.push(a, '_').!;
-        for (w, 0..) |c, i| {
+        for c, i in w, [0..) {
             const x = if (pascal and i == 0) (if (ascii.is_lower(c)) c - 32 else c) else (if (ascii.is_upper(c)) c + 32 else c);
             out.push(a, x).!;
         }
@@ -70,8 +70,8 @@ pub fn collect_names(c: *Checker) void {
 fn collect_allows(c: *Checker) void {
     var lines: ?LineIndex = null;
     var nodes: List(*ast.Node) = .{};
-    for (c.src().module.decls) |d| ast.walk(c.al(), d, &nodes).!;
-    for (nodes.items) |n| {
+    for d in c.src().module.decls { ast.walk(c.al(), d, &nodes).!; }
+    for n in nodes.items {
         switch (n.data) {
             .fn_decl => |f| add_allow(c, &lines, f.attrs, n.span.begin, n.span.end),
             .var_decl => |v| add_allow(c, &lines, v.attrs, n.span.begin, n.span.end),
@@ -79,7 +79,7 @@ fn collect_allows(c: *Checker) void {
             .test_decl => |t| add_allow(c, &lines, t.attrs, n.span.begin, n.span.end),
             .while_loop => |w| add_allow(c, &lines, w.attrs, n.span.begin, n.span.end),
             .for_loop => |l| add_allow(c, &lines, l.attrs, n.span.begin, n.span.end),
-            .container_type => |ct| for (ct.fields) |fd| {
+            .container_type => |ct| for fd in ct.fields {
                 var e = fd.span.end;
                 if (fd.ty) |t| e = #max(e, t.span.end);
                 if (fd.value) |v| e = #max(e, v.span.end);
@@ -93,9 +93,9 @@ fn collect_allows(c: *Checker) void {
 
 fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32, end: u32) void {
     var kinds: u32 = 0;
-    for (attrs) |a| {
+    for a in attrs {
         if (a.name != "allow") continue;
-        for (a.args) |x| {
+        for x in a.args {
             switch (x.data) {
                 .enum_lit => |name| if (kind_index(name)) |k| {
                     kinds |= (1 as u32) << (k as u5);
@@ -106,7 +106,7 @@ fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32
     }
     if (kinds == 0) return;
     var begin = decl_begin;
-    for (attrs) |a| begin = #min(begin, a.span.begin);
+    for a in attrs { begin = #min(begin, a.span.begin); }
     if (lines.* == null) lines.* = LineIndex.init(c.al(), c.src().text).!;
     if (doc.doc_before(c.al(), &lines.*.?, begin)) |d| begin = #min(begin, d.span.begin);
     c.w.allows[c.unit].push(c.al(), .{ .begin, .end, .kinds }).!;
@@ -114,7 +114,7 @@ fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32
 
 fn collect(c: *Checker) void {
     const opts = c.w.opts;
-    for (c.src().module.decls) |n| {
+    for n in c.src().module.decls {
         switch (n.data) {
             .var_decl => |v| {
                 if (v.is_test and !opts.tests) continue; // test const：只在测试构建里有
@@ -136,10 +136,10 @@ fn collect(c: *Checker) void {
             .import_decl => |imp| import_one(c, n, imp),
             .comptime_expr => c.ct_decls.push(c.al(), n).!,
             .test_decl => |t| {
-                for (t.attrs) |a| { // 认 @allow、@tag(.名字, …)（slow、serial 是运行器认的标签）
+                for a in t.attrs { // 认 @allow、@tag(.名字, …)（slow、serial 是运行器认的标签）
                     if (a.name == "tag") {
                         var names = a.args.len != 0;
-                        for (a.args) |x| names = names and x.data == .enum_lit;
+                        for x in a.args { names = names and x.data == .enum_lit; }
                         if (!names) c.err("S025", c.at(a.span), "'@tag' takes tag names: '@tag(.ci, .net)'");
                     } else if (a.name == "slow" or a.name == "serial") { // 用户 2026-12-12 定统一成 @tag
                         c.err("S025", c.at(a.span), fmt.alloc_print(c.al(), $"'@{a.name}' is a tag now: write '@tag(.{a.name})'").!);
@@ -211,7 +211,7 @@ pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
 pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, want_pascal: bool) void {
     if (name.len == 0 or name == "_") return;
     if (c.w.prog.units.items[c.unit].is_c) return; // C 头文件翻出来的：名字照 C 的
-    for (name) |b| {
+    for b in name {
         if (b >= 0x80) return;
     }
     // 撞上关键字、基本类型名的后面加 _（error_、type_）
@@ -228,7 +228,7 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
 // 泛型函数：有 $T、comptime 参数或者类型参数（T: type）——同 C++ 的 is_generic_fn
 pub fn is_generic_fn(f: *const ast.FnDecl) bool {
     if (is_type_kw(f.ret)) return true;
-    for (f.params) |p| {
+    for p in f.params {
         if (p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty)) return true;
     }
     return false;
@@ -252,20 +252,20 @@ pub fn has_infer(n0: ?*ast.Node) bool {
         .optional_type, .error_enum_type => |e| return has_infer(e),
         .error_union_type => |eu| return has_infer(eu.payload),
         .call => |x| {
-            for (x.args) |a| {
+            for a in x.args {
                 if (has_infer(a)) return true;
             }
             return false;
         },
         .builtin_call => |x| { // #Vector($N, $T)
-            for (x.args) |a| {
+            for a in x.args {
                 if (has_infer(a)) return true;
             }
             return false;
         },
         .fn_type => |ft| {
             if (has_infer(ft.ret)) return true;
-            for (ft.params) |a| {
+            for a in ft.params {
                 if (has_infer(a)) return true;
             }
             return false;
@@ -277,7 +277,7 @@ pub fn has_infer(n0: ?*ast.Node) bool {
 // import 的一条（build.md 第 1 节）：绑一个模块、模块里的声明（别名），或者记下 x.*；auto import 绑进这个文件夹的自动导入
 // （只在 index.bsl 里），pub import 是转出。同 C++ 的 Checker::import
 fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
-    for (imp.attrs) |a| other_attr(c, a, "an import"); // 只认 @allow
+    for a in imp.attrs { other_attr(c, a, "an import"); } // 只认 @allow
     if (imp.path.len == 0 or imp.path[^1].len == 0) return; // 语法错，报过了
     const u = c.src();
     if (imp.is_auto and !u.is_index) {
@@ -298,7 +298,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
         return;
     }
     var target = load.ImportTarget{};
-    for (u.imports.items) |e| {
+    for e in u.imports.items {
         if (e.decl == imp) target = e.target;
     }
     const member = target.member;
@@ -316,7 +316,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
             c.err("S004", c.at(imp.path_span), fmt.alloc_print(c.al(), $"'{member}' is a declaration; '.{{ … }}' picks names from a module").!);
             return;
         }
-        for (imp.items) |item| {
+        for item in imp.items {
             const at = c.at(item.span);
             if (is_operator_name(item.name)) { // import sets.{operator∪}：用到 ∪ 时也到那个模块的运算符里挑
                 if (in_auto) {
@@ -374,7 +374,7 @@ fn add_symbol(c: *Checker, in_auto: bool, name: []const u8, span: Span, given: S
 // ---------------------------------------------------------------- 属性（C++ 的 attrs.cpp 里收名字用到的几个）
 
 pub fn known_attr(name: []const u8) bool {
-    for (attribute_names) |n| {
+    for n in attribute_names {
         if (n == name) return true;
     }
     return false;
@@ -397,7 +397,7 @@ pub fn other_attr(c: *Checker, a: ast.Attr, site: []const u8) void {
 // @allow(.unused, .naming)：实参是警告的种类（同 package.jsonc 的 "warnings"）
 fn allow_attr(c: *Checker, a: ast.Attr) void {
     var ok = a.args.len > 0;
-    for (a.args) |x| {
+    for x in a.args {
         switch (x.data) {
             .enum_lit => |name| ok = ok and kind_index(name) != null,
             else => ok = false,
@@ -405,7 +405,7 @@ fn allow_attr(c: *Checker, a: ast.Attr) void {
     }
     if (ok) return;
     var kinds: List(u8) = .{};
-    for (warning_kinds) |k| {
+    for k in warning_kinds {
         kinds.append_slice(c.al(), if (kinds.items.len == 0) "." else ", .").!;
         kinds.append_slice(c.al(), k).!;
     }
@@ -428,13 +428,13 @@ pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     var tt = TypeTable.init(al);
     var w = World{ .a = al, .prog = &p, .types = &tt };
     w.setup();
-    for (w.mods) |*m| collect_names(m);
+    for *m in w.mods { collect_names(m); }
     var out: List(u8) = .{};
     const run_names_dump: Fn() mem.Error![]u8 = || => {
-        for (w.mods, 0..) |*m, i| {
+        for *m, i in w.mods, [0..) {
             const prefix = p.units.items[i].prefix;
             out.append_slice(al, fmt.alloc_print(al, $"unit {i} {prefix}\n") catch |cause| return cause) catch |cause| return cause;
-            for (m.symbols.items) |s| {
+            for s in m.symbols.items {
                 const kind = kind_names[s.kind as usize];
                 out.append_slice(al, fmt.alloc_print(al, $"  {s.name} {kind}") catch |cause| return cause) catch |cause| return cause;
                 if (s.is_pub) (out.append_slice(al, " pub") catch |cause| return cause);
@@ -446,16 +446,16 @@ pub fn names_dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
                 if (s.member.len != 0) (out.append_slice(al, fmt.alloc_print(al, $" member={s.member}") catch |cause| return cause) catch |cause| return cause);
                 out.append_slice(al, fmt.alloc_print(al, $" {s.span.begin}-{s.span.end}\n") catch |cause| return cause) catch |cause| return cause;
             }
-            for (m.globs.items) |g| {
+            for g in m.globs.items {
                 const unit = if (g.unit == no_unit) "-" else fmt.alloc_print(al, $"{g.unit}") catch |cause| return cause;
                 out.append_slice(al, fmt.alloc_print(al, $"  glob {unit}{if (g.decl.is_pub) " pub" else ""}\n") catch |cause| return cause) catch |cause| return cause;
             }
             if (m.ct_decls.items.len != 0) (out.append_slice(al, fmt.alloc_print(al, $"  comptime {m.ct_decls.items.len}\n") catch |cause| return cause) catch |cause| return cause);
         }
-        for (w.diags.items) |d| {
+        for d in w.diags.items {
             const sev = severity_names[d.severity as usize];
             out.append_slice(al, fmt.alloc_print(al, $"! {sev} {d.code} {d.span.begin} {d.span.end} {d.message}\n") catch |cause| return cause) catch |cause| return cause;
-            for (d.notes.items) |n| (out.append_slice(al, fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n") catch |cause| return cause) catch |cause| return cause);
+            for n in d.notes.items { (out.append_slice(al, fmt.alloc_print(al, $"  note {n.span.begin} {n.span.end} {n.message}\n") catch |cause| return cause) catch |cause| return cause); }
         }
         return mem.dupe(a, u8, out.items);
     };

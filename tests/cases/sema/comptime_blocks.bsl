@@ -7,7 +7,7 @@ comptime {
 
 fn runtime_changes(xs: []const u32) void {
     comptime var n: usize = 0;
-    for (xs) |x| {
+    for x in xs {
         n += 1; // #error(S028): 'n' is a comptime var
     }
     if (xs.len > 2) n = 5; // #error(S028): 'n' is a comptime var

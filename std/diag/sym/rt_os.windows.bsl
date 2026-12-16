@@ -25,7 +25,7 @@ fn ensure_module(addr: u64, m: unwind.Mem) void {
     var h: ?*anyopaque = null;
     if (GetModuleHandleExW(0x6, addr as usize, &h) == 0) return; // FROM_ADDRESS | UNCHANGED_REFCOUNT
     const base = #int_from_ptr(h.?) as u64;
-    for (modules.items) |md| {
+    for md in modules.items {
         if (md.base == base) return;
     }
     const loaded = unwind.load_module(mem.c_allocator(), m, base) orelse unwind.Module{ .base, .size = 0, .pdata = &.{} };
@@ -38,7 +38,7 @@ pub fn os_unwind(ctx: [*]const u8, pcs: [*]usize, max: u32) u32 {
     var regs = unwind.Regs.init();
     regs.rip = rd64(ctx, 0xf8);
     // CONTEXT 里 rax 起依次是 rax rcx rdx rbx rsp rbp rsi rdi r8…r15，每个 8 字节，从 0x78 起：正好是硬件编号的顺序
-    for (0..16) |i| regs.r[i] = rd64(ctx, 0x78 + i * 8);
+    for i in [0..16) { regs.r[i] = rd64(ctx, 0x78 + i * 8); }
     var n: u32 = 0;
     while (n < max) {
         pcs[n] = regs.rip as usize;

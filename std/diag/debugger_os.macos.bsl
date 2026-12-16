@@ -40,12 +40,12 @@ fn server_path(a: mem.Allocator) DebugError![]const u8 {
     } else |_| {}
     var sdk = process.run(fs, a, .{ .argv = &.{ "/usr/bin/xcode-select", "-p" }, .stdout = .pipe, .stderr = .pipe }) catch return error.unsupported;
     if (sdk.code != 0) { sdk.deinit(a); return error.unsupported; };
-    for ([_][]const u8{
+    for rel in ([_][]const u8{
         "../SharedFrameworks/LLDB.framework/Versions/A/Resources/debugserver",
         "../SharedFrameworks/LLDB.framework/Resources/debugserver",
         "Library/PrivateFrameworks/LLDB.framework/Resources/debugserver",
         "usr/libexec/debugserver",
-    }) |rel| {
+    }) {
         const path = fmt.alloc_print(a, $"{sdk.stdout.trim()}/{rel}") catch { sdk.deinit(a); return error.out_of_memory; };
         if (io.exists(fs, path)) { const outcome: DebugError![]const u8 = path; sdk.deinit(a); return outcome; };
     }
@@ -247,7 +247,7 @@ fn advance_remote(d: *Debugger, single: bool) DebugError!Event {
         if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
         const pc = d.pc() catch |err| return err;
         if (code == 5) {
-            for (d.bps.items) |*bp| {
+            for *bp in d.bps.items {
                 if (bp.addr == pc and bp.inserted) {
                     os_remove(d, bp);
                     if (bp.inserted) return error.system_error;
@@ -257,7 +257,7 @@ fn advance_remote(d: *Debugger, single: bool) DebugError!Event {
             }
             if (remote_protocol.field(reply[3..], "watch")) |raw| {
                 const at = remote_protocol.number(raw) catch return error.system_error;
-                for (d.watches.items) |w| {
+                for w in d.watches.items {
                     if (at >= w.addr and at - w.addr < w.len) return .{ .watchpoint = w.id };
                 }
             }
@@ -288,7 +288,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         if (d.break_at(stopped) != null) {
             const ev = advance_remote(d, true) catch |err| return err;
             if (!d.done) {
-                for (d.bps.items) |*bp| if (bp.addr == stopped) (os_insert(d, bp) catch |err| return err);
+                for *bp in d.bps.items { if (bp.addr == stopped) (os_insert(d, bp) catch |err| return err); }
             }
             if (single or ev != .stepped) return ev;
         }
@@ -320,7 +320,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const vars = s.dwarf.?.locals_at(out, pc_now - s.base, site) catch return error.no_symbols;
     var vals: List(LocalValue) = .{};
-    for (vars) |v| {
+    for v in vars {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
         if (v.reg) |code| {
             if (!current) continue;
@@ -361,7 +361,7 @@ pub fn os_find_function(d: *Symbols, name: []const u8) DebugError!?u64 {
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) DebugError!?u64 {
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.?.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
-    for (all.items) |*addr| addr.* += d.base;
+    for *addr in all.items { addr.* += d.base; }
     return at + d.base;
 }
 

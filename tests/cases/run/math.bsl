@@ -45,8 +45,8 @@ pub fn main() void {
     const inv = math.inverse4(m) orelse unreachable;
     const back = inv * m;
     var ok = true;
-    for (0..4) |i| {
-        for (0..4) |j| {
+    for i in [0..4) {
+        for j in [0..4) {
             const want: f32 = if (i == j) 1 else 0;
             if (!math.approx_eq(back[i, j], want, 1e-5)) ok = false;
         }

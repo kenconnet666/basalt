@@ -113,7 +113,7 @@ const Clicker = struct {
 
 fn total_area(xs: []const $T) f32 where T: Shape {
     var s: f32 = 0;
-    for (xs) |*x| s += x.area();
+    for *x in xs { s += x.area(); }
     return s;
 }
 
@@ -123,7 +123,7 @@ fn show(x: *const $T) void where T: Shape {
 }
 
 fn draw_all(shapes: []const Shape) void {
-    for (shapes, 0..) |s, i| {
+    for s, i in shapes, [0..) {
         if (i > 0) io.print(" / ");
         io.print(s.name());
         io.print($" {s.area()}");

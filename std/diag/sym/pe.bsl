@@ -32,7 +32,7 @@ pub const Pe = struct {
 
     // rva → (段号从 1 数, 段内偏移)；不在任何节里的是 null
     pub fn locate(self: *const Pe, rva: u32) ?Spot {
-        for (self.sections, 0..) |s, i| {
+        for s, i in self.sections, [0..) {
             if (rva >= s.rva and rva - s.rva < #max(s.vsize, s.raw_size)) return .{ .isect = (i + 1) as u16, .off = rva - s.rva };
         }
         return null;
@@ -92,9 +92,9 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!Pe {
 }
 
 fn read_sections(data: []const u8, sec_at: usize, secs: []Section) Error!void {
-    for (secs, 0..) |*s, i| {
+    for *s, i in secs, [0..) {
         const at = sec_at + i * 40;
-        for (0..8) |k| s.name[k] = data[at + k];
+        for k in [0..8) { s.name[k] = data[at + k]; }
         s.vsize = u32_at(data, at + 8) catch |err| return err;
         s.rva = u32_at(data, at + 12) catch |err| return err;
         s.raw_size = u32_at(data, at + 16) catch |err| return err;
@@ -117,7 +117,7 @@ fn read_codeview(data: []const u8, dirs: usize, out: *Pe) Error!void {
                 if ((u32_at(data, e + 12) catch |err| return err) != 2) continue;
                 const raw = (u32_at(data, e + 24) catch |err| return err) as usize;
                 if (raw + 24 > data.len or data[raw] != 'R' or data[raw + 1] != 'S' or data[raw + 2] != 'D' or data[raw + 3] != 'S') continue;
-                for (0..16) |k| out.guid[k] = data[raw + 4 + k];
+                for k in [0..16) { out.guid[k] = data[raw + 4 + k]; }
                 out.age = u32_at(data, raw + 20) catch |err| return err;
                 var end = raw + 24;
                 while (end < data.len and data[end] != 0) end += 1;
@@ -130,7 +130,7 @@ fn read_codeview(data: []const u8, dirs: usize, out: *Pe) Error!void {
 }
 
 fn file_offset(secs: []const Section, rva: u32) ?usize {
-    for (secs) |s| {
+    for s in secs {
         if (rva >= s.rva and rva - s.rva < s.raw_size) return s.raw_ptr as usize + (rva - s.rva) as usize;
     }
     return null;

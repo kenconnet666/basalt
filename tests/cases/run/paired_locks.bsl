@@ -6,7 +6,7 @@ import std.thread.sync;
 
 fn increment(counter: *sync.Locked(u32)) void {
     counter.with_lock(|count| => {
-        if count.* >= 10 {
+        if (count.* >= 10) {
             return;
         }
         count.* += 1;
@@ -17,7 +17,7 @@ pub fn main() anyerror!void {
     var counter = sync.Locked(u32){ .value = 9 };
     increment(&counter);
     increment(&counter);
-    if !counter.l.try_lock_raw() {
+    if (!counter.l.try_lock_raw()) {
         return error.locked;
     }
     counter.l.unlock();
@@ -30,7 +30,7 @@ pub fn main() anyerror!void {
         seen += 1;
         return;
     });
-    if !mutex.try_lock_raw() {
+    if (!mutex.try_lock_raw()) {
         return error.locked;
     }
     mutex.unlock();
@@ -58,7 +58,7 @@ pub fn main() anyerror!void {
         queue.with_lock(|| => { visits += 1; });
         sync.BitLock(u32, 31).with_lock(&flags, || => { visits += 1; });
     }
-    if flags != 0 or counter.value != 10 or seen != 2 or visits != 14 {
+    if (flags != 0 or counter.value != 10 or seen != 2 or visits != 14) {
         return error.count;
     }
     io.println($"locks {counter.value} {seen} {visits}");

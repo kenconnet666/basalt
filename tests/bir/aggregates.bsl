@@ -10,10 +10,10 @@ const Value = union(Kind) { text: []const u8, point: Pair, empty };
 
 @inline(.never)
 fn make(n: i32) Result {
-    if n == 0 {
+    if (n == 0) {
         return null;
     }
-    if n < 0 {
+    if (n < 0) {
         return error.missing;
     }
     return Pair{ .a = n, .b = n + 1 };
@@ -21,7 +21,7 @@ fn make(n: i32) Result {
 
 @inline(.never)
 fn decode(r: Result) i32 {
-    return switch r {
+    return switch (r) {
         !Failure e => if (e == error.missing) -1 else -2,
         null => 0,
         Pair p => p.a + p.b,
@@ -36,7 +36,7 @@ fn repeat(n: u32) i32 {
         const saved = x;
         x = y;
         y = saved;
-        if i == 3 {
+        if (i == 3) {
             continue;
         }
     }
@@ -69,10 +69,10 @@ fn snapshot(p: *Result) i32 {
 
 @inline(.never)
 fn tagged(n: i32) Value {
-    if n == 0 {
+    if (n == 0) {
         return .empty;
     }
-    if n < 0 {
+    if (n < 0) {
         return Value{ .text = "abc" };
     }
     return Value{ .point = .{ .a = n, .b = 4 } };
@@ -80,7 +80,7 @@ fn tagged(n: i32) Value {
 
 @inline(.never)
 fn measure(v: Value) i32 {
-    return switch v {
+    return switch (v) {
         .empty => 0,
         .point => |p| p.a * p.b,
         .text => |s| s.len as i32,
@@ -105,30 +105,30 @@ fn indirect(f: *fn (Pair) Pair, p: Pair) i32 {
 }
 
 pub fn main() anyerror!void {
-    if indirect(swap, .{ .a = 2, .b = 7 }) != 72 {
+    if (indirect(swap, .{ .a = 2, .b = 7 }) != 72) {
         return error.callback;
     }
     const a = mem.c_allocator();
     var args = io.process.args(a) catch |err| return err;
-    if args.list.len > 1 {
+    if (args.list.len > 1) {
         _ = checked(tagged(0));
     }
-    if decode(select(5)) != 11 or decode(select(0)) != 0 or decode(select(1)) != -1 {
+    if (decode(select(5)) != 11 or decode(select(0)) != 0 or decode(select(1)) != -1) {
         args.deinit(a);
         return error.choice;
     }
     var slot = make(2);
-    if snapshot(&slot) != 23 or decode(replace(&slot)) != 13 or decode(slot) != -1 {
+    if (snapshot(&slot) != 23 or decode(replace(&slot)) != 13 or decode(slot) != -1) {
         args.deinit(a);
         return error.alias;
     }
-    if checked(tagged(6)) != 6 or measure(tagged(-1)) != 3 or measure(tagged(4)) != 16 or measure(tagged(0)) != 0 {
+    if (checked(tagged(6)) != 6 or measure(tagged(-1)) != 3 or measure(tagged(4)) != 16 or measure(tagged(0)) != 0) {
         args.deinit(a);
         return error.tag;
     }
     for n in [0..64] {
         const want: i32 = if (n % 2 == 0) 311 else 1103;
-        if repeat(n as u32) != want {
+        if (repeat(n as u32) != want) {
             args.deinit(a);
             return error.swap;
         }

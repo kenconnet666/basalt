@@ -15,7 +15,7 @@ pub fn zone_source(a: mem.Allocator, name: []const u8) time.ZoneError!time.Zone 
     const get = lib.symbol(*fn (*anyopaque, i32, *i32) i32, "ucal_get") orelse { lib.deinit(); return error.not_found; };
     const next = lib.symbol(*fn (*anyopaque, i32, *f64, *i32) i8, "ucal_getTimeZoneTransitionDate") orelse { lib.deinit(); return error.not_found; };
     var wname: [65]u16 = undefined;
-    for (name, 0..) |ch, i| wname[i] = ch as u16; // 名字只有 ASCII（zone_name_ok 查过）
+    for ch, i in name, [0..) { wname[i] = ch as u16; } // 名字只有 ASCII（zone_name_ok 查过）
     wname[name.len] = 0;
     var status: i32 = 0;
     var canon: [128]u16 = undefined;

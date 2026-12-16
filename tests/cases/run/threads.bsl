@@ -26,7 +26,7 @@ const Shared = struct {
 
 fn count(s: *Shared, n: u64) u64 {
     var sum: u64 = 0;
-    for (0..n) |i| {
+    for i in [0..n) {
         _ = s.hits.fetch_add(1, .relaxed);
         sum += i;
         var count_guard = s.m.lock();
@@ -43,7 +43,7 @@ fn count(s: *Shared, n: u64) u64 {
 }
 
 fn rw_work(s: *Shared, n: u32) void {
-    for (0..n) |i| {
+    for i in [0..n) {
         if (i % 4 == 0) {
             var w = s.rw.write();
             w.value.* += 1;
@@ -65,7 +65,7 @@ const Queue = struct {
 };
 
 fn producer(q: *Queue) void {
-    for (0..10) |_| {
+    for _ in [0..10) {
         var g = q.m.lock();
         q.items += 1;
         q.c.signal();
@@ -113,7 +113,7 @@ fn gated(g: *Gate) void {
 }
 
 fn at_barrier(g: *Gate) void {
-    for (0..3) |_| _ = g.barrier.wait();
+    for _ in [0..3) { _ = g.barrier.wait(); }
     _ = g.rounds.fetch_add(1, .relaxed);
     g.latch.count_down();
 }
@@ -127,9 +127,9 @@ pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var s = Shared{};
     var ts: [4]thread.Thread(u64) = undefined;
-    for (0..4) |i| ts[i] = thread.spawn(a, .{ .name = "count" }, count, .{ &s, 10000 as u64 }) catch |err| return err;
+    for i in [0..4) { ts[i] = thread.spawn(a, .{ .name = "count" }, count, .{ &s, 10000 as u64 }) catch |err| return err; }
     var sum: u64 = 0;
-    for (&ts) |*t| sum += t.join();
+    for *t in &ts { sum += t.join(); }
     io.println($"atomic {s.hits.load(.seq_cst)} sum {sum}");
     io.println($"mutex {s.plain} locked {s.stats.value} spin {s.spun}");
 
@@ -153,13 +153,13 @@ pub fn main() anyerror!void {
     gate_for_once = &g;
     // 函数返回以后全局里不能留着局部的地址（S031）
     g.wg.add(8);
-    for (0..8) |_| {
+    for _ in [0..8) {
         var t = thread.spawn(a, .{}, gated, .{&g}) catch |err| { gate_for_once = null; return err; };
         t.detach();
     }
     g.wg.wait();
     io.println($"cond {q.taken} sem max<=2 {g.max.load(.seq_cst) <= 2}");
-    for (0..3) |_| {
+    for _ in [0..3) {
         var t = thread.spawn(a, .{}, at_barrier, .{&g}) catch |err| { gate_for_once = null; return err; };
         t.detach();
     }

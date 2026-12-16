@@ -121,11 +121,11 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
 // 换成客户端的环境变量：先删光再设（Windows 上 "=C:" 这类记各个盘当前目录的隐藏项 environ 不列，不动它们）
 fn use_env(al: mem.Allocator, vars: []const []const u8) void {
     var mine = process.environ(al) catch return;
-    for (mine.list) |x| {
+    for x in mine.list {
         const eq = x.index_of("=") orelse continue;
         process.set_env(x[0..eq], null) catch {};
     }
-    for (vars) |x| {
+    for x in vars {
         const eq = x.index_of("=") orelse continue;
         process.set_env(x[0..eq], x[eq + 1 ..]) catch {};
     }

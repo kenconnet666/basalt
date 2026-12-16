@@ -19,16 +19,16 @@ const Shape = union(enum) {
 
 // 生成器：调用不跑体，for 一个个取
 async fn squares(n: u32) co.Gen(u32) {
-    for (0..n) |i| yield (i * i) as u32;
+    for i in [0..n) { yield (i * i) as u32; }
 }
 
 pub fn main() void {
     const shapes = [_]Shape{ .{ .circle = 1.0 }, .{ .rect = .{ .w = 2, .h = 3 } } };
     var total: f32 = 0;
-    for (shapes) |s| total += s.area();
+    for s in shapes { total += s.area(); }
     io.println($"total area {total}");
     var sum: u32 = 0;
-    for (squares(5)) |x| sum += x;
+    for x in squares(5) { sum += x; }
     io.println($"sum of squares {sum}");
 }
 ```
@@ -39,7 +39,7 @@ pub fn main() void {
 - **性能**：直接生成 LLVM IR，默认目标 x86-64-v3（AVX2）。`#Vector` / `#Matrix` 上的运算符原样就是 SIMD 运算；`@target` 多版本按这台机器的 CPU 特性自动挑；
   `@layout(.std430)` 的结构体和 GPU 缓冲的布局一致。无栈协程由编译器生成状态机。
 - **错误处理**用普通 `enum` 声明，返回类型写 `T | !ParseError`。`return error.empty;` 由签名确定来源，调用方用 `catch`、`switch` 或 `if (result is !ParseError)` 显式处理。旧接口 `E!T` 保留迁移期支持。资源优先用普通回调配对，也可以手动释放。
-- **回调**统一写成 `|n| => n.xx` 或 `|n| => { … }`，无参数用 `|| => …`。循环仍写 `for (items) |n| { … }`。
+- **回调**统一写成 `|n| => n.xx` 或 `|n| => { … }`，无参数用 `|| => …`。循环写 `for n in items { … }`。
 - **编译期**：编译期求值、类型函数、`#Struct` 这类反射、泛型和 `where` 约束。
 - **接口**：同一个接口既能静态分派也能当接口值动态分派；`@derive(.eq, .hash, .format)`、运算符重载。
 - **写 DSL** 用括号内的 lambda、查询和普通方法组合界面、事务与表格测试。

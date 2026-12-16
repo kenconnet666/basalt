@@ -17,7 +17,7 @@ const groups = [_]Group{.{ .entries = &items }};
 @inline(.never)
 fn verify(entries: []const Entry) anyerror!void {
     if (entries.len != 4) return error.length;
-    for (entries, 0..) |v, i| {
+    for v, i in entries, [0..) {
         if (v.before != i + 1 or v.after != 1000 + i) return error.adjacent;
         const ok = switch (v.value) {
             .empty => i == 3,

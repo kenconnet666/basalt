@@ -43,11 +43,11 @@ fn parse(s: []const u8) Plan {
 fn exec(comptime sql: []const u8, args: $A) void {
     const plan = comptime parse(sql);
     if (plan.bad_at != none) #compile_error_at(sql, plan.bad_at, "this '{' isn't closed");
-    for (comptime plan.params) |p| {
+    for p in comptime plan.params {
         if (!#has_field(A, p.name)) #compile_error_at(sql, p.offset, $"no argument named '{p.name}'");
     }
     io.print($"{plan.text} <-");
-    for (comptime plan.params, 0..) |p, i| {
+    for p, i in comptime plan.params, [0..) {
         io.print($"{if (i == 0) " " else ", "}{#field(args, p.name)}");
     }
     io.println("");

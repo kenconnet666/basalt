@@ -7,7 +7,7 @@ import std.io;
 
 fn dot(xs: []const i32, ys: []const i32) i32 {
     var sum: i32 = 0;
-    for (xs, ys, 0..) |x, y, i| {
+    for x, y, i in xs, ys, [0..) {
         sum += x * y;
         _ = i;
     }

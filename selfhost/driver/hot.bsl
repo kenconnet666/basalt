@@ -95,7 +95,7 @@ const Session = struct {
             const before = files;
             files = stamps(self.al, self.watched);
             var c_changed: ?[]const u8 = null;
-            for (self.c_sources) |cs| {
+            for cs in self.c_sources {
                 if (!same_file(before, files, cs)) c_changed = cs;
             }
             if (c_changed) |cs| {
@@ -106,7 +106,7 @@ const Session = struct {
             // 新 import 的文件也看；已有的以开始编之前的那份为准（编的时候又存了盘的，下一圈接着补）
             var more: List(Stamp) = .{};
             more.append_slice(self.al, files).!;
-            for (stamps(self.al, self.watched)) |st| {
+            for st in stamps(self.al, self.watched) {
                 if (find(files, st.path) == null) more.push(self.al, st).!;
             }
             files = more.to_owned_slice(self.al).!;
@@ -115,10 +115,10 @@ const Session = struct {
 
     fn take_sources(self: *Session, r: build.Result) void {
         var all: List([]const u8) = .{};
-        for (r.watched) |w| all.push(self.al, mem.dupe(self.al, u8, w).!).!;
+        for w in r.watched { all.push(self.al, mem.dupe(self.al, u8, w).!).!; }
         self.watched = all.to_owned_slice(self.al).!;
         var cs: List([]const u8) = .{};
-        for (r.c_sources) |w| cs.push(self.al, mem.dupe(self.al, u8, w).!).!;
+        for w in r.c_sources { cs.push(self.al, mem.dupe(self.al, u8, w).!).!; }
         self.c_sources = cs.to_owned_slice(self.al).!;
     }
 
@@ -146,7 +146,7 @@ const Session = struct {
             return;
         }
         var revert: List([]const u8) = .{};
-        for (self.applied.items) |n| {
+        for n in self.applied.items {
             if (!self.changed.contains(n) and self.base.contains(n)) revert.push(self.al, n).!;
         }
         const changed = sorted(self.al, &self.changed);
@@ -159,8 +159,8 @@ const Session = struct {
         var req: List(u8) = .{};
         const run_patch: Fn() void = || => {
             if (r.exe.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"dll {r.exe}\n").!).!;
-            for (changed) |n| req.append_slice(self.al, fmt.alloc_print(self.al, $"fn {n}\n").!).!;
-            for (revert.items) |n| req.append_slice(self.al, fmt.alloc_print(self.al, $"revert {n}\n").!).!;
+            for n in changed { req.append_slice(self.al, fmt.alloc_print(self.al, $"fn {n}\n").!).!; }
+            for n in revert.items { req.append_slice(self.al, fmt.alloc_print(self.al, $"revert {n}\n").!).!; }
             if (r.on_reload.len != 0) req.append_slice(self.al, fmt.alloc_print(self.al, $"reload {r.on_reload}\n").!).!;
             const txt = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.txt").!;
             const done = fmt.alloc_print(self.al, $"{self.dir}/patch-{no}.done").!;
@@ -269,7 +269,7 @@ const Row = struct {
 fn stamps(al: mem.Allocator, files: []const []const u8) []Stamp {
     const out = mem.alloc(al, Stamp, files.len).!;
     var blk = io.blocking();
-    for (files, 0..) |f, i| {
+    for f, i in files, [0..) {
         out[i] = .{ .path = f };
         if (blk.stat(f)) |st| {
             out[i].size = st.size;
@@ -280,7 +280,7 @@ fn stamps(al: mem.Allocator, files: []const []const u8) []Stamp {
 }
 
 fn find(list: []const Stamp, path: []const u8) ?Stamp {
-    for (list) |s| {
+    for s in list {
         if (s.path == path) return s;
     }
     return null;
@@ -294,7 +294,7 @@ fn same_file(a: []const Stamp, b: []const Stamp, path: []const u8) bool {
 
 fn same(a: []const Stamp, b: []const Stamp) bool {
     if (a.len != b.len) return false;
-    for (a) |s| {
+    for s in a {
         if (!same_file(a, b, s.path)) return false;
     }
     return true;

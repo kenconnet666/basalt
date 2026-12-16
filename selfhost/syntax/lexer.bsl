@@ -73,7 +73,7 @@ pub const Diags = struct {
     list: List(Diag) = .{},
 
     pub fn deinit(self: *Diags) void {
-        for (self.list.items) |d| mem.free(self.a, d.message);
+        for d in self.list.items { mem.free(self.a, d.message); }
         self.list.deinit(self.a);
     }
 
@@ -126,7 +126,7 @@ pub const keywords = [_]Keyword{
 
 // 记号的显示文字（报错里用）：同 C++ 的 tok_text（"("、"identifier"、"fn"）
 pub fn tok_text(k: Tok) []const u8 {
-    for (keywords) |kw| {
+    for kw in keywords {
         if (kw.kind == k) return kw.text;
     }
     return switch (k) {
@@ -242,7 +242,7 @@ pub fn tok_text(k: Tok) []const u8 {
 }
 
 pub fn keyword_kind(word: []const u8) Tok {
-    for (keywords) |k| {
+    for k in keywords {
         if (k.text.len == word.len and k.text[0] == word[0] and k.text == word) return k.kind;
     }
     return .identifier;
@@ -845,10 +845,10 @@ pub fn dump(a: mem.Allocator, text: []const u8) mem.Error![]u8 {
     var out: List(u8) = .{};
     const run_dump: Fn() mem.Error![]u8 = || => {
         var w = io.ListWriter{ .list = &out, .a };
-        for (toks) |t| {
+        for t in toks {
             w.writer().print($"{t.kind} {t.begin} {t.end}{if (t.newline_before) " nl" else ""}\n") catch return error.out_of_memory;
         }
-        for (diags.list.items) |d| {
+        for d in diags.list.items {
             w.writer().print($"! {d.code} {d.begin} {d.end} {d.message}\n") catch return error.out_of_memory;
         }
         return out.to_owned_slice(a);

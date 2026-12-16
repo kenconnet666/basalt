@@ -106,13 +106,13 @@ fn h(@cold x: u32) void { // #error(S025): don't go on parameters
 
 // 循环的属性：@unroll / @unroll(n) / @vectorize / @vectorize(false) / @vectorize(n)
 fn loops(xs: []u32) void {
-    @unroll(4) for (xs) |*x| x.* += 1;
-    @vectorize(false) @unroll(1) for (xs) |*x| x.* *= 2;
-    @vectorize(8) for (xs) |*x| x.* -= 1;
+    @unroll(4) for *x in xs { x.* += 1; }
+    @vectorize(false) @unroll(1) for *x in xs { x.* *= 2; }
+    @vectorize(8) for *x in xs { x.* -= 1; }
     var i: usize = 0;
     @unroll while (i < 4) : (i += 1) xs[i] = 0;
-    @unroll(0) for (xs) |*x| x.* = 1; // #error(S025): '@unroll' takes nothing
-    @cold for (xs) |*x| x.* = 2; // #error(S025): '@cold' doesn't apply to a loop
+    @unroll(0) for *x in xs { x.* = 1; } // #error(S025): '@unroll' takes nothing
+    @cold for *x in xs { x.* = 2; } // #error(S025): '@cold' doesn't apply to a loop
 }
 
 // GPU 布局：字段在我们这边的样子要和 GPU 上的一样

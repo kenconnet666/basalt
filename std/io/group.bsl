@@ -104,7 +104,7 @@ pub const Group = struct {
     // 取消组里还在跑的（它们等的操作返回 error.canceled）；之后再 spawn 的也是取消了的
     pub fn cancel(self: *Group) void {
         self.canceled = true;
-        for (self.units.items) |u| {
+        for u in self.units.items {
             if (u) |x| self.io.cancel(x);
         }
     }
@@ -328,18 +328,18 @@ pub const SelectWord = struct {
 // 等 items 里任何一个做完，返回它的下标（不拿结果：之后对它 wait 马上返回）；已经有做完的就是最前面那个。
 // 同一个 Future 同时只能在一个 select 里；等的时候不响应取消
 pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usize {
-    for (items, 0..) |it, i| {
+    for it, i in items, [0..) {
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }
     const w = mem.create(a, SelectWord) catch |err| return err;
     w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a };
-    for (items) |it| {
+    for it in items {
         if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null) #panic("io.select: a future is already in another select");
     }
     var found: usize = 0;
     outer: while (true) {
         const seen = #atomic_load(&w.seq, .acquire);
-        for (items, 0..) |it, i| {
+        for it, i in items, [0..) {
             if (#atomic_load(it.done, .seq_cst) != 0) {
                 found = i;
                 break :outer;
@@ -347,7 +347,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usi
         }
         io.futex_wait(&w.seq, seen);
     }
-    for (items) |it| { // 没被做完的那边拿走的引用收回来
+    for it in items { // 没被做完的那边拿走的引用收回来
         if (#atomic_rmw(it.notify, .xchg, null, .seq_cst) != null) w.release();
     }
     w.release();
@@ -359,7 +359,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) mem.Error!usi
 // 任务元组 Ts 的结果元组：每项是对应任务的结果（错误照原样）
 pub fn Outputs(Ts: type) type {
     comptime var fs: [#fields(Ts).len]#StructField = undefined;
-    for (#fields(Ts), 0..) |f, i| fs[i] = .{ .name = f.name, .type = co.TaskOutput(f.type) };
+    for f, i in #fields(Ts), [0..) { fs[i] = .{ .name = f.name, .type = co.TaskOutput(f.type) }; }
     return #Struct(&fs);
 }
 
@@ -373,7 +373,7 @@ pub const First(T: type) = struct {
 pub fn FirstOf(Ts: type) type {
     const fs = #fields(Ts);
     if (fs.len == 0) #compile_error("await_any requires at least one task");
-    for (fs) |f| {
+    for f in fs {
         if (co.TaskOutput(f.type) != co.TaskOutput(fs[0].type)) #compile_error("io.any: the tasks must all give the same type");
     }
     return First(co.TaskOutput(fs[0].type));
@@ -395,7 +395,7 @@ const JoinState = struct {
 
     // 取消还没做完的（事件版；阻塞版的线程打不断，取消只是记下）
     fn cancel_rest(self: *JoinState) void {
-        for (self.slots) |s| {
+        for s in self.slots {
             if (s.unit) |u| self.io.cancel(u);
         }
     }
@@ -434,7 +434,7 @@ fn start_joined(j: *JoinState, index: usize, task: $T) bool {
 }
 
 fn join_all(j: *JoinState, tasks: $Ts) co.Task(void) {
-    for (#fields(Ts), 0..) |f, i| _ = start_joined(j, i, #field(tasks, f.name));
+    for f, i in #fields(Ts), [0..) { _ = start_joined(j, i, #field(tasks, f.name)); }
     return wait_joined(j);
 }
 
@@ -457,7 +457,7 @@ pub async fn all(io: Io, tasks: $Ts) co.Task(Outputs(Ts)) {
     var j = JoinState{ .io = io, .pending = #fields(Ts).len as u32, .first = no_index, .failed = 0, .race = false, .slots = &slots };
     await join_all(&j, tasks);
     var out: Outputs(Ts) = undefined;
-    for (#fields(Ts), 0..) |f, i| {
+    for f, i in #fields(Ts), [0..) {
         if (co.TaskOutput(f.type) != void) #field(out, f.name) = #coro_promise(slots[i].frame, co.TaskPromise(co.TaskOutput(f.type))).result;
         #coro_destroy(slots[i].frame);
     }
@@ -473,7 +473,7 @@ pub async fn any(io: Io, tasks: $Ts) co.Task(FirstOf(Ts)) {
     var r: FirstOf(Ts) = undefined;
     r.index = j.first;
     if (Output != void) r.value = #coro_promise(slots[j.first].frame, co.TaskPromise(Output)).result;
-    for (slots) |s| #coro_destroy(s.frame);
+    for s in slots { #coro_destroy(s.frame); }
     return r;
 }
 

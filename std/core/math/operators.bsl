@@ -30,7 +30,7 @@ pub fn operator≈(a: #Vector($N, $T), b: #Vector(N, T)) bool {
     var equal = true;
     var finite = true;
     var scale: T = 0;
-    for (0..N) |i| {
+    for i in [0..N) {
         if (a[i] != b[i]) equal = false;
         if (a[i] - a[i] != 0 or b[i] - b[i] != 0) finite = false;
         scale = #max(scale, #max(#abs(a[i]), #abs(b[i])));

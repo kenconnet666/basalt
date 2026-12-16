@@ -41,7 +41,7 @@ fn name(x: u32) []const u8 {
 
 fn sum_indices() u32 {
     var sum: u32 = 0;
-    for (0..4) |i| sum += i as u32;
+    for i in [0..4) { sum += i as u32; }
     return sum;
 }
 

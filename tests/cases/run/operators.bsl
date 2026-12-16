@@ -198,9 +198,9 @@ pub fn main() void {
     const n: i32 = 7;
     const evens = Evens{};
     io.print("in:");
-    yes(n in 0..10);
-    yes(n in 0..7);
-    yes(n in 0..=7);
+    yes(n in [0..10));
+    yes(n in [0..7));
+    yes(n in [0..7]);
     io.print(" |");
     yes(n + 1 in evens);
     yes(n in evens);

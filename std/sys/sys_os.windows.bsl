@@ -51,7 +51,7 @@ pub fn os_lib_error(buf: []u8) []const u8 {
     const head = "Windows error ";
     if (buf.len < head.len + n) return "";
     mem.copy(buf[0..head.len], head);
-    for (0..n) |k| buf[head.len + k] = digits[n - 1 - k];
+    for k in [0..n) { buf[head.len + k] = digits[n - 1 - k]; }
     return buf[0 .. head.len + n];
 }
 

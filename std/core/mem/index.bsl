@@ -103,7 +103,7 @@ pub fn destroy(a: Allocator, p: *const $T) void {
 // 拷一份到分配器里
 pub fn dupe(a: Allocator, T: type, s: []const T) Error![]T {
     const out = alloc(a, T, s.len) catch |err| return err;
-    for (s, 0..) |x, i| out[i] = x;
+    for x, i in s, [0..) { out[i] = x; }
     return out;
 }
 
@@ -118,7 +118,7 @@ pub fn realloc(a: Allocator, s: []$T, n: usize) Error![]T {
     if (a.resize(s.ptr as [*]u8, s.len * #size_of(T), size, #align_of(T))) return s.ptr[0..n];
     const out = alloc(a, T, n) catch |err| return err;
     const keep = if (n < s.len) n else s.len;
-    for (0..keep) |i| out[i] = s[i];
+    for i in [0..keep) { out[i] = s[i]; }
     free(a, s);
     return out;
 }
@@ -148,7 +148,7 @@ pub fn read(T: type, p: [*]const u8, comptime order: Endian) T {
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     var v: U = 0;
-    for (comptime 0..n) |i| {
+    for i in comptime [0..n) {
         const shift = if (order == .little) i * 8 else (n - 1 - i) * 8;
         v |= (p[i] as U) << shift;
     }
@@ -168,7 +168,7 @@ pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     const v = #bit_cast(U, x);
-    for (comptime 0..n) |i| {
+    for i in comptime [0..n) {
         const shift = if (order == .little) i * 8 else (n - 1 - i) * 8;
         p[i] = #trunc(u8, v >> shift);
     }
@@ -177,13 +177,13 @@ pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
 // 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）
 pub fn copy(dest: []u8, src: []const u8) void {
     _ = dest[0..src.len];
-    for (src, 0..) |b, i| dest[i] = b;
+    for b, i in src, [0..) { dest[i] = b; }
 }
 
 // 一串元素拷到另一串（一样长，debug 档查）：能重叠，只要 dest 在 src 前面（同一个数组里往前挪），从前往后拷（同 Zig 的 copyForwards）
 pub fn copy_forwards(dest: []$T, src: []const T) void {
     _ = dest[0..src.len];
-    for (src, 0..) |x, i| dest[i] = x;
+    for x, i in src, [0..) { dest[i] = x; }
 }
 
 // 同上，dest 在 src 后面（同一个数组里往后挪，比如腾出一格插入）：从后往前拷
@@ -199,7 +199,7 @@ pub fn copy_backwards(dest: []$T, src: []const T) void {
 // 按字节比（字典序）：a 排在 b 前面（查询写法的 orderby 比字符串用它）
 pub fn less(a: []const u8, b: []const u8) bool {
     const n = if (a.len < b.len) a.len else b.len;
-    for (0..n) |i| {
+    for i in [0..n) {
         if (a[i] != b[i]) return a[i] < b[i];
     }
     return a.len < b.len;
@@ -215,7 +215,7 @@ pub fn replace(p: *$T, v: T) T {
 
 // 每个字节都设成 value
 pub fn set(dest: []u8, value: u8) void {
-    for (0..dest.len) |i| dest[i] = value;
+    for i in [0..dest.len) { dest[i] = value; }
 }
 
 // 把 n 往上取到 align 的整数倍（align 是 2 的幂）

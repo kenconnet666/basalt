@@ -238,14 +238,14 @@ pub const DecimalBig = struct {
         if (v.scale <= 0) { // 整数：系数后面补 -scale 个 0
             var out: List8 = .{};
             out.append(a, ds);
-            for (0 .. (-v.scale) as usize) |_| out.push(a, '0');
+            for _ in [0 .. (-v.scale) as usize) { out.push(a, '0'); }
             return fmt.write_numeric(w, sign_text, out.items(), spec);
         }
         const s = v.scale as usize;
         var out: List8 = .{};
         if (ds.len <= s) { // 0.00ddd
             out.append(a, "0.");
-            for (0 .. s - ds.len) |_| out.push(a, '0');
+            for _ in [0 .. s - ds.len) { out.push(a, '0'); }
             out.append(a, ds);
         } else {
             out.append(a, ds[0 .. ds.len - s]);
@@ -288,7 +288,7 @@ const List8 = struct {
     fn push(self: *List8, a: *mem.Arena, c: u8) void {
         if (self.len == self.buf.len) {
             const nb = mem.alloc(a.allocator(), u8, #max(16, self.buf.len * 2)).!;
-            for (0..self.len) |i| nb[i] = self.buf[i];
+            for i in [0..self.len) { nb[i] = self.buf[i]; }
             self.buf = nb;
         }
         self.buf[self.len] = c;
@@ -296,7 +296,7 @@ const List8 = struct {
     }
 
     fn append(self: *List8, a: *mem.Arena, s: []const u8) void {
-        for (s) |c| self.push(a, c);
+        for c in s { self.push(a, c); }
     }
 
     fn items(self: *const List8) []const u8 {

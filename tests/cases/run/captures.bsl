@@ -32,7 +32,7 @@ const Bad = error{bad};
 const Rect = struct { pos: Vec2, w: i32, h: i32 };
 
 fn find(xs: []const Vec2, x: i32) ?Vec2 {
-    for (xs) |v| {
+    for v in xs {
         if (v.x == x) return v;
     }
     return null;
@@ -43,7 +43,7 @@ fn apply(v: Vec2, f: Fn(Vec2) i32) i32 {
 }
 
 fn each_pair(xs: []const Vec2, body: Fn(Vec2) void) void {
-    for (xs) |v| body(v);
+    for v in xs { body(v); }
 }
 
 fn work(fail: bool) Bad!void {
@@ -62,14 +62,14 @@ pub fn main() void {
 
     const ids = [_]u32{ 1, 2, 3 };
     const vals = [_]u32{ 10, 20, 30 };
-    for (ids, vals, 0..) |id, v, i| {
+    for id, v, i in ids, vals, [0..) {
         if (i > 0) io.print(" ");
         io.print($"{id}:{v}");
     }
     io.println("");
     var nums = [_]i32{ 1, 2, 3 };
-    for (nums) |*n| n.* *= 2;
-    for (nums, 0..) |n, i| {
+    for *n in nums { n.* *= 2; }
+    for n, i in nums, [0..) {
         if (i > 0) io.print(" ");
         io.print($"{n}");
     }
@@ -82,7 +82,7 @@ pub fn main() void {
 
     io.print("patterns:");
     const kvs = [_]Vec2{ .{ .x = 1, .y = 2 }, .{ .x = 3, .y = 4 } };
-    for (kvs) |.{ .x = k, .y = v }| io.print($" {k}={v}");
+    for .{ .x = k, .y = v } in kvs { io.print($" {k}={v}"); }
     const .{ n, .{ .x = nx, .y = _ } } = .{ 5 as i32, kvs[1] }; // 元组里套结构体
     io.print($" {n}:{nx}");
     const rect = Rect{ .pos = .{ .x = 1, .y = 2 }, .w = 4, .h = 5 };

@@ -245,7 +245,7 @@ pub const Soft(F: type) = struct {
         // 逐位的长除法：尾数连隐含位再多 3 位，余数不是 0 时并成粘滞位
         var rem = a_sig;
         var q: Rep = 0;
-        for (0 .. sig_bits + 4) |_| {
+        for _ in [0 .. sig_bits + 4) {
             q <<= 1;
             if (rem >= b_sig) {
                 rem -= b_sig;
@@ -433,7 +433,7 @@ fn sample(F: type, i: usize, s: *u64) Soft(F).Rep {
     const special = [_]R{ 0, S.sign_bit, S.inf_rep, S.inf_rep | S.sign_bit, S.qnan_rep, S.one, S.one | S.sign_bit, 1, S.sig_mask, S.implicit_bit, S.inf_rep - 1, S.implicit_bit | 1 };
     if (i < special.len) return special[i];
     var r: R = 0;
-    for (0 .. (#bits(F) + 63) / 64) |_| {
+    for _ in [0 .. (#bits(F) + 63) / 64) {
         s.* ^= s.* << 13;
         s.* ^= s.* >> 7;
         s.* ^= s.* << 17;
@@ -463,7 +463,7 @@ fn check_ops(F: type, rounds: usize) anyerror!void {
     const S = Soft(F);
     var s: u64 = 0x9e3779b97f4a7c15;
     var t: u64 = 0x2545f4914f6cdd1d;
-    for (0..rounds) |i| {
+    for i in [0..rounds) {
         const ar = sample(F, i % 12 + (if (i < 144) 0 else 12), &s);
         const br = sample(F, (i / 12) % 12 + (if (i < 144) 0 else 12), &t);
         const a = S.from_rep(ar);
@@ -517,7 +517,7 @@ test "软浮点：格式 bf16 和 f32 的次正规数、舍入与 NaN" {
     #expect(S.trunc(bf16, 0x3f818000) == 0x3f82) catch |err| return err;
     #expect(S.trunc(bf16, 0x7f7fffff) == 0x7f80) catch |err| return err;
     #expect(S.trunc(bf16, 0xff800001) == 0xffc0) catch |err| return err;
-    for (0..65536) |i| {
+    for i in [0..65536) {
         const bits = i as u16;
         const wide = S.extend(bf16, bits);
         #expect(wide == (bits as u32) << 16) catch |err| return err;
@@ -530,7 +530,7 @@ test "软浮点：格式之间互转、和整数互转（同宿主的转换比�
     const S32 = Soft(f32);
     const S64 = Soft(f64);
     var s: u64 = 0x1234567887654321;
-    for (0..20000) |i| {
+    for i in [0..20000) {
         const d = S64.from_rep(sample(f64, i, &s));
         const f = d as f32;
         // f64 ↔ f32 ↔ f16
@@ -562,7 +562,7 @@ test "软浮点 f128：和 f16 / f32 / f64 互转、和整数互转（同 C 运�
     if (!(builtin.arch == "x86_64")) return;
     const S = Soft(f128);
     var s: u64 = 0x1234567887654321;
-    for (0..3000) |i| {
+    for i in [0..3000) {
         const ar = sample(f128, i, &s);
         const a = S.from_rep(ar);
         const d: f64 = a as f64;

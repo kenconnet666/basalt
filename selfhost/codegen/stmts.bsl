@@ -21,7 +21,7 @@ pub fn block(e: *Emitter, blk: *hir.Block) void {
     // lambda跑的次数和外面不一样（在 fn 的循环里）；贴进来的 fn 本身不算（体由只转一圈的循环体计）
     push_scope(e);
     const items = blk.stmts.items;
-    for (items, 0..) |s, i| {
+    for s, i in items, [0..) {
         // return / break / continue 以后剩下的语句走不到（没有 goto）：不生成（同 clang 跳过 return 后面没有标号的代码）。
         // 生成的话里面调的函数还是链接的依赖：`if (builtin.os == .windows) return …;` 后面的 Linux 调用会在 Windows 上链接不过。
         // 覆盖率不受影响：跳出以后的区域在下面登记过、计数永远是 0
@@ -351,24 +351,24 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     var big: List(BigRange) = .{};
     // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）
     var hinted = fallback_hint != .none;
-    for (cases) |cs| hinted = hinted or cs.hint != .none;
+    for cs in cases { hinted = hinted or cs.hint != .none; }
     var unpredictable = fallback_hint == .unpredictable;
     const dflt_w: u32 = if (has_else) hint_weight(fallback_hint) else 0;
     var weights: List(u32) = .{};
     weights.push(e.a, dflt_w).!;
-    for (cases, 0..) |cs, i| {
+    for cs, i in cases, [0..) {
         const bb = targets[i];
         const w = hint_weight(cs.hint);
         if (cs.hint == .unpredictable) unpredictable = true;
-        for (cs.values) |v| {
+        for v in cs.values {
             e.api.add_case(inst, e.int_const(kt, v), bb);
             weights.push(e.a, w).!;
         }
-        for (cs.errors) |name| {
+        for name in cs.errors {
             e.api.add_case(inst, e.api.const_int(kt, e.error_code(name), 0), bb);
             weights.push(e.a, w).!;
         }
-        for (cs.ranges) |r| {
+        for r in cs.ranges {
             // i512 的闭区间可能横跨整个有符号域，差值回绕为负时一定是大区间。
             const distance = r.hi -% r.lo;
             if (distance < 0 or distance >= 64) {
@@ -390,7 +390,7 @@ pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []
     const first = e.new_block("switch.range");
     e.api.set_successor(inst, 0, first);
     e.at_end(first);
-    for (big.items, 0..) |x, i| {
+    for x, i in big.items, [0..) {
         const lo = e.api.build_i_cmp(e.b, if (sg) .sge else .uge, key, e.int_const(kt, x.r.lo), "");
         const hi = e.api.build_i_cmp(e.b, if (sg) .sle else .ule, key, e.int_const(kt, x.r.hi), "");
         const next = if (i + 1 == big.items.len) dflt else e.new_block("switch.range");
@@ -412,9 +412,9 @@ fn switch_stmt(e: *Emitter, span: Span, sw: hir.Switch) void {
     const dflt = e.new_block("switch.default");
     const end = e.new_block("switch.end");
     const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len).!;
-    for (targets) |*bb| bb.* = e.new_block("switch.case");
+    for *bb in targets { bb.* = e.new_block("switch.case"); }
     switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
-    for (sw.cases, 0..) |cs, i| {
+    for cs, i in sw.cases, [0..) {
         e.at_end(targets[i]);
         if (cs.body) |b| {
             coverage.count_at(e, b, b.span);

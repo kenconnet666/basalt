@@ -22,7 +22,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
     if (bytes.len < 20 or bytes.len % 4 != 0) return mem.dupe(a, u8, bytes);
     const n = bytes.len / 4;
     const words = mem.alloc(a, u32, n) catch |err| return err;
-    for (0..n) |i| words[i] = mem.read(u32, bytes.ptr + 4 * i, .little);
+    for i in [0..n) { words[i] = mem.read(u32, bytes.ptr + 4 * i, .little); }
     if (words[0] != magic) { const exit_value: mem.Error![]u8 = mem.dupe(a, u8, bytes); mem.free(a, words); return exit_value; };
 
     var arena = mem.Arena.init(a);
@@ -46,7 +46,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
             func = null;
         } else if (func) |f| {
             if (op == op_function_call and count >= 4) _ = calls.get(f).?.put(al, w[3]) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
-            for (ids(op, w)) |id| {
+            for id in ids(op, w) {
                 if (globals.contains(id)) _ = uses.get(f).?.put(al, id) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; };
             }
         } else if (op == op_variable and count >= 4) {
@@ -79,7 +79,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
             var reach = reachable_uses(al, w[2], &uses, &calls) catch |err| return err;
             const start = out.items.len;
             out.append_slice(a, w[0..name_end]) catch |err| { reach.deinit(al); return err; };
-            for (w[name_end..]) |id| {
+            for id in w[name_end..] {
                 if (!globals.contains(id) or reach.contains(id)) (out.push(a, id) catch |err| { reach.deinit(al); return err; });
             }
             const len = out.items.len - start;
@@ -88,7 +88,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) mem.Error![]u8 {
             reach.deinit(al);
         }
         const result = mem.alloc(a, u8, out.items.len * 4) catch |err| return err;
-        for (out.items, 0..) |x, i| mem.write(u32, result.ptr + 4 * i, x, .little);
+        for x, i in out.items, [0..) { mem.write(u32, result.ptr + 4 * i, x, .little); }
         return result;
     };
     const outcome = run_trim_interfaces();
@@ -178,10 +178,10 @@ test "SPIR-V：入口的接口只留调用树里用到的变量" {
         (1 << 16) | op_function_end,
     };
     var bytes: [words.len * 4]u8 = undefined;
-    for (words, 0..) |x, i| mem.write(u32, bytes[4 * i ..].ptr, x, .little);
+    for x, i in words, [0..) { mem.write(u32, bytes[4 * i ..].ptr, x, .little); }
     const out = trim_interfaces(a, &bytes) catch |err| return err;
     var got: [words.len]u32 = undefined;
-    for (0 .. out.len / 4) |i| got[i] = mem.read(u32, out[4 * i ..].ptr, .little);
+    for i in [0 .. out.len / 4) { got[i] = mem.read(u32, out[4 * i ..].ptr, .little); }
     // 入口 1：%10（经函数 3；它读的 %12 本来就没列，不加）；入口 2：%11（Aligned 10 不算）
     #expect(got[5] == ((5 << 16) | op_entry_point) and got[9] == 10) catch |err| { mem.free(a, out); return err; };
     #expect(got[10] == ((5 << 16) | op_entry_point) and got[14] == 11) catch |err| { mem.free(a, out); return err; };

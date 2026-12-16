@@ -63,7 +63,7 @@ pub fn parse_url(s: []const u8) Error!Url {
     if (url.host.len == 0) return error.bad_url;
     if (port_text.len > 0) {
         var p: u32 = 0;
-        for (port_text) |c| {
+        for c in port_text {
             if (c < '0' or c > '9') return error.bad_url;
             p = p * 10 + (c - '0');
             if (p > 65535) return error.bad_url;
@@ -76,7 +76,7 @@ pub fn parse_url(s: []const u8) Error!Url {
 }
 
 fn index_of_any(s: []const u8, chars: []const u8) ?usize {
-    for (s, 0..) |c, i| {
+    for c, i in s, [0..) {
         if (chars.index_of_byte(c) != null) return i;
     }
     return null;
@@ -169,7 +169,7 @@ pub const Client = struct {
     fn send(self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions) Error!*Response {
         const https = text.ascii.eql_ignore_case(url.scheme, "https");
         if (!https and !text.ascii.eql_ignore_case(url.scheme, "http")) return error.unsupported_scheme;
-        for (opts.headers) |h| (check_header(h) catch |err| return err);
+        for h in opts.headers { (check_header(h) catch |err| return err); }
         const upgrade = opts.websocket_key.len > 0;
         // 先用池里的连接；对面在空闲时关了（写不出去、一个字节都没回）就换一个新连的再发一次
         if (self.pool) |pool| {
@@ -201,7 +201,7 @@ pub const Client = struct {
         if (url.host.len > 255) return error.bad_url;
         const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
         var sock: ?io.TcpStream = null;
-        for (addrs) |addr| {
+        for addr in addrs {
             sock = io.TcpStream.connect(self.io, addr) catch continue;
             break;
         }
@@ -274,7 +274,7 @@ pub const Client = struct {
         const cw = if (resp.tls) |*t| t.writer() else resp.conn.writer();
         resp.stale = true; // 写失败、一个字节都没回之前算对面关了
         cw.write(hw.written()) catch return error.write_failed;
-        for (opts.headers) |h| cw.print($"{h.name}: {h.value}\r\n") catch return error.write_failed;
+        for h in opts.headers { cw.print($"{h.name}: {h.value}\r\n") catch return error.write_failed; }
         cw.write("\r\n") catch return error.write_failed;
         if (body) |b| cw.write(b) catch return error.write_failed;
         cw.flush() catch return error.write_failed;
@@ -317,7 +317,7 @@ pub const Pool = struct {
 
     // 关掉所有空闲的连接
     pub fn deinit(self: *Pool) void {
-        for (self.idle.items) |r| {
+        for r in self.idle.items {
             r.pool = null;
             r.deinit();
         }
@@ -363,7 +363,7 @@ fn release_response(p: *anyopaque) void {
 }
 
 fn has(headers: []const Header, name: []const u8) bool {
-    for (headers) |h| {
+    for h in headers {
         if (text.ascii.eql_ignore_case(h.name, name)) return true;
     }
     return false;
@@ -612,7 +612,7 @@ test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB �
     const m1 = (ws.receive() catch |err| { ws.deinit(); release(); t.join(); l.close(fs); return err; }).?;
     #expect(m1.kind == .text and m1.data == "hello websocket") catch |err| { m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     var big: List(u8) = .{};
-    for (0..100000) |i| (big.push(a, #trunc(u8, i * 13)) catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; });
+    for i in [0..100000) { (big.push(a, #trunc(u8, i * 13)) catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }); }
     ws.ping("are you there") catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     ws.send_binary(big.items) catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; };
     const m2 = (ws.receive() catch |err| { big.deinit(a); m1.deinit(a); ws.deinit(); release(); t.join(); l.close(fs); return err; }).?; // 对面的 pong 跳过了
@@ -714,7 +714,7 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
         var c = Client{ .io = fs, .a, .pool = &pool };
         var ub: [64]u8 = undefined;
         const url = fmt.buf_print(&ub, $"https://localhost:{port}/hello") catch |err| return err;
-        for (0..2) |_| {
+        for _ in [0..2) {
             const r = c.fetch(url, .{ .roots = &roots }) catch |err| return err;
             #expect(r.head.status == 200) catch |err| { r.deinit(); return err; };
             const body = r.read_all(a, 1024) catch |err| { r.deinit(); return err; };

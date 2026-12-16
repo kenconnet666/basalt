@@ -36,7 +36,7 @@ fn command(cmd: []const u8) []const u8 {
 
 fn classify(n: i32) u8 {
     switch (n) {
-        0...9 => {},
+        [0..9] => {},
         else => {},
     }
     return switch (n) {
@@ -66,23 +66,23 @@ fn first_num(x: Opt, y: Opt) i32 {
 fn grid(x: u32, y: u32) []const u8 {
     return switch (.{ x, y }) {
         .{ 0, 0 } => "origin",
-        .{ 1...8, 1...8 } => where (x == y) "diag",
-        .{ 1...8, 1...8 } => "mid",
+        .{ [1..8], [1..8] } => where (x == y) "diag",
+        .{ [1..8], [1..8] } => "mid",
         else => "edge",
     };
 }
 
 fn guard_order(n: u32) u32 {
     return switch (n) {
-        1...9 => where (n < 2) 1,
-        1...9 => where (n < 5) 2,
+        [1..9] => where (n < 2) 1,
+        [1..9] => where (n < 5) 2,
         else => 3,
     };
 }
 
 pub fn main() void {
     const shapes: [5]Shape = .{ Shape{ .rect = .{ .x = 2, .y = 2 } }, Shape{ .circle = 3 }, Shape{ .circle = 30 }, Shape{ .rect = .{ .x = 1, .y = 5 } }, .none };
-    for (shapes, 0..) |s, i| {
+    for s, i in shapes, [0..) {
         if (i > 0) io.print(" ");
         io.print(label(s));
     }
@@ -93,7 +93,7 @@ pub fn main() void {
     io.println($"run {command("r")} {command("build")} {command("x")} ");
     const pts: [3]Vec2 = .{ .{ .x = 1, .y = 2 }, .{ .x = 3, .y = 4 }, .{ .x = 5, .y = 6 } };
     var sum: i32 = 0;
-    for (pts) |.{ .x, .y }| sum += x + y;
+    for .{ .x, .y } in pts { sum += x + y; }
     const sw = Vec2{ .x = 1, .y = 2 };
     const swapped = switch (Shape{ .rect = sw }) {
         .rect => |.{ .x = first, .y = second }| Vec2{ .x = second, .y = first },
@@ -101,7 +101,7 @@ pub fn main() void {
     };
     io.println($"sum {sum} swapped {swapped.x} {swapped.y}");
     var t: i32 = 0;
-    for (pts) |pt| t += pt.x * 2;
+    for pt in pts { t += pt.x * 2; }
     const total = t + 12;
     const neg: i32 = if (total < 0) 1 else -1;
     io.println($"block {total} neg {neg}");

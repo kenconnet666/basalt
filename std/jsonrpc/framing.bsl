@@ -127,7 +127,7 @@ pub fn write(w: io.Writer, framing: Framing, body: []const u8) io.Error!void {
         w.write(body) catch |err| return err;
     } else {
         var from: usize = 0;
-        for (body, 0..) |c, i| {
+        for c, i in body, [0..) {
             if (c == '\n' or c == '\r') {
                 w.write(body[from..i]) catch |err| return err;
                 w.write(" ") catch |err| return err;
@@ -151,7 +151,7 @@ fn trim(s: []const u8) []const u8 {
 // s 开头不分大小写是 prefix（prefix 写小写）
 fn starts_with_lower(s: []const u8, prefix: []const u8) bool {
     if (s.len < prefix.len) return false;
-    for (prefix, 0..) |c, i| {
+    for c, i in prefix, [0..) {
         const x = s[i];
         const l = if (x >= 'A' and x <= 'Z') x + 32 else x;
         if (l != c) return false;

@@ -77,7 +77,7 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
     switch (x.data) {
         .struct_init => |fields| {
             const decl = x.ty.data.struct_.fields.items;
-            for (fields, 0..) |f, i| {
+            for f, i in fields, [0..) {
                 // anyval 的字段（#StructField 的 .default）运行时只占一个字节的位置：不存（以前按值自己的类型存，u32 的默认值写出了界、
                 // 在 MIPS 上是不对齐的存储，qemu 里 SIGBUS）
                 if (decl[i].ty.data == .anyval) continue;
@@ -86,7 +86,7 @@ pub fn emit_into(e: *Emitter, x: *hir.Expr, dst: *llvm.Value) void {
         },
         .array_init => |elems| {
             const lt = e.mem_type(x.ty);
-            for (elems, 0..) |el, i| emit_into(e, el, gep2(e, lt, dst, 0, i));
+            for el, i in elems, [0..) { emit_into(e, el, gep2(e, lt, dst, 0, i)); }
         },
         .call => |c| {
             debug.at(e, x.span);
@@ -455,13 +455,13 @@ pub fn error_text(e: *Emitter, ty: *Type, code: *llvm.Value) Val {
 fn vector_init(e: *Emitter, x: *hir.Expr, elems: []*hir.Expr) *llvm.Value {
     const xs = mem.alloc(e.names.allocator(), ?*llvm.Value, elems.len).!;
     var all_const = true;
-    for (elems, 0..) |el, i| {
+    for el, i in elems, [0..) {
         xs[i] = value(e, el).a;
         all_const = all_const and e.api.is_constant(xs[i]) != 0;
     }
     if (all_const) return e.api.const_vector(xs.ptr, xs.len as u32);
     var v = e.api.get_poison(e.value_type(x.ty));
-    for (xs, 0..) |el, i| v = e.api.build_insert_element(e.b, v, el, e.usize_const(i), ""); // 下标同 C++ 版用 i64（LLVM 规范化的写法）
+    for el, i in xs, [0..) { v = e.api.build_insert_element(e.b, v, el, e.usize_const(i), ""); } // 下标同 C++ 版用 i64（LLVM 规范化的写法）
     return v;
 }
 
@@ -525,7 +525,7 @@ pub fn enum_name(e: *Emitter, ty: *Type, v: *llvm.Value) Val {
     var lens: List(?*llvm.Value) = .{};
     var from: List(?*llvm.BasicBlock) = .{};
     var seen: List(i128) = .{};
-    for (et.members.items) |m| {
+    for m in et.members.items {
         if (seen.items.contains(m.value)) continue;
         seen.push(e.a, m.value).!;
         const bb = e.new_block("enum.name");
@@ -556,7 +556,7 @@ pub fn iface_value(e: *Emitter, p: ?*llvm.Value, symbol: []const u8, methods: []
     var table = e.api.get_named_global(e.m, name);
     if (table == null) {
         const slots = mem.alloc(e.names.allocator(), ?*llvm.Value, methods.len).!;
-        for (methods, 0..) |f, i| slots[i] = if (f) |fp| e.declare(fp).func else e.null_ptr(); // 空的槽：只贴在调用处的方法（收 fmt.Interp 的）
+        for f, i in methods, [0..) { slots[i] = if (f) |fp| e.declare(fp).func else e.null_ptr(); } // 空的槽：只贴在调用处的方法（收 fmt.Interp 的）
         const init = e.api.const_array2(e.ptr_t(), slots.ptr, slots.len);
         const g = e.api.add_global(e.m, e.api.type_of(init), name);
         e.api.set_initializer(g, init);
@@ -658,7 +658,7 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
         args.push(e.a, sret).!;
     }
     if (leading) |l| args.push(e.a, l).!;
-    for (call_args) |a| {
+    for a in call_args {
         switch (e.cat(a.ty)) {
             .scalar => args.push(e.a, value(e, a).a).!,
             .pair => {
@@ -1025,7 +1025,7 @@ pub fn enum_cast(e: *Emitter, operand: *llvm.Value, from: *Type, to: *Type, chec
     const et = to.data.enum_;
     if (checked and e.opts.checks) {
         var ok = e.bool_const(false);
-        for (et.members.items) |m| {
+        for m in et.members.items {
             if (!types.fits(m.value, source)) continue;
             const member = e.int_const(api.type_of(operand), m.value);
             ok = api.build_or(e.b, ok, api.build_i_cmp(e.b, .eq, operand, member, ""), "");
@@ -1111,7 +1111,7 @@ fn expect(e: *Emitter, x: *hir.Expr, ex: *hir.Expect) *llvm.Value {
     debug.at(e, x.span);
     const f = e.runtime(name, t16, ps.items, false);
     const ci = e.call_rt(f, vs.items);
-    for (ps.items, 0..) |t, k| {
+    for t, k in ps.items, [0..) {
         if (t == t1 or t == t16) {
             e.zext_param(f.func, k as u32);
             e.zext_arg(ci, k as u32);
@@ -1218,7 +1218,7 @@ fn inline_asm(e: *Emitter, x: *hir.Expr, a: hir.Asm) Val {
     const al = e.names.allocator();
     const ps = mem.alloc(al, ?*llvm.Type, a.args.len).!;
     const vs = mem.alloc(al, ?*llvm.Value, a.args.len).!;
-    for (a.args, 0..) |arg, i| {
+    for arg, i in a.args, [0..) {
         vs[i] = value(e, arg).a.?;
         ps[i] = e.value_type(arg.ty);
     }
@@ -1250,6 +1250,6 @@ fn saturate_float_to_int(e: *Emitter, x: *llvm.Value, it: *llvm.Type, bits: u32,
 // 2 的 n 次方（浮点里精确）
 fn pow2(n: u32) f64 {
     var p: f64 = 1;
-    for (0..n) |_| p *= 2;
+    for _ in [0..n) { p *= 2; }
     return p;
 }

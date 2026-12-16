@@ -14,17 +14,17 @@ fn with_lock(mutex: *sync.Mutex, body: Fn() Result) Result {
 }
 
 fn with_text(text: []const u8 | null, body: Fn([]const u8) Result) Result {
-    if text == null {
+    if (text == null) {
         return error.missing;
     }
     return body(text);
 }
 
 fn parse_digit(text: []const u8) Result {
-    if text.len != 1 {
+    if (text.len != 1) {
         return error.bad_digit;
     }
-    if text[0] not in ['0'..'9'] {
+    if (text[0] not in ['0'..'9']) {
         return error.bad_digit;
     }
     return (text[0] - '0') as u32;
@@ -40,7 +40,7 @@ fn next_digit(mutex: *sync.Mutex, text: []const u8 | null) Result {
 }
 
 fn show(mutex: *sync.Mutex, text: []const u8 | null) void {
-    switch next_digit(mutex, text) {
+    switch (next_digit(mutex, text)) {
         u32 n => io.print($"{n}"),
         !ReadError err => io.print(#error_name(err)),
     }

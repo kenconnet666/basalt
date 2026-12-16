@@ -115,7 +115,7 @@ pub const Array(S: type) = struct {
     pub fn reason(self: *const Self, v: []const S.Out) ?[]const u8 {
         if (v.len < self.min_len) return "too few items";
         if (self.max_len) |m| if (v.len > m) return "too many items";
-        for (v) |x| if (self.inner.reason(x)) |why| return why;
+        for x in v { if (self.inner.reason(x)) |why| return why; }
         return null;
     }
 };
@@ -172,7 +172,7 @@ pub const Object(F: type, T: type) = struct {
     // 换掉几个字段的 schema（.{ .name = str().min(1) }）；换上的描述的类型要和原来的一样
     pub fn with(self: Self, overrides: $G) Object(Merged(F, G), T) {
         var fs: Merged(F, G) = undefined;
-        for (#fields(F)) |f| {
+        for f in #fields(F) {
             if (#has_field(G, f.name)) {
                 #field(fs, f.name) = #field(overrides, f.name);
             } else {
@@ -185,7 +185,7 @@ pub const Object(F: type, T: type) = struct {
     // 不对的字段有几个；前 out.len 个记进 out
     pub fn check(self: *const Self, v: *const T, out: []Issue) usize {
         var n: usize = 0;
-        for (#fields(F)) |f| {
+        for f in #fields(F) {
             if (#field(self.fields, f.name).reason(#field(v, f.name))) |why| {
                 if (n < out.len) out[n] = .{ .field = f.name, .reason = why };
                 n += 1;
@@ -243,7 +243,7 @@ pub fn object(fields: $F) Object(F, Shape(F)) {
 // 别的切片 array、枚举 Any、?X 是 X 的 optional、嵌套的结构体递归 of；别的类型编译错。加限制用 with
 pub fn of(T: type) Object(SchemasOf(T), T) {
     var fs: SchemasOf(T) = undefined;
-    for (#fields(T)) |f| #field(fs, f.name) = default_for(f.type);
+    for f in #fields(T) { #field(fs, f.name) = default_for(f.type); }
     return .{ .fields = fs };
 }
 
@@ -281,19 +281,19 @@ fn default_for(T: type) SchemaFor(T) {
 // T 的字段换成各自的 schema 类型
 fn SchemasOf(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = SchemaFor(f.type) };
+    for f, i in #fields(T), [0..) { fs[i] = .{ .name = f.name, .type = SchemaFor(f.type) }; }
     return #Struct(&fs);
 }
 
 // with 之后的字段：G 里有的用 G 的（描述的类型要一样），没有的照旧；G 里多出来的字段报错
 fn Merged(F: type, G: type) type {
-    for (#fields(G)) |g| {
+    for g in #fields(G) {
         if (!#has_field(F, g.name)) #compile_error("schema.with: no such field");
     }
     comptime var fs: [#fields(F).len]#StructField = undefined;
-    for (#fields(F), 0..) |f, i| {
+    for f, i in #fields(F), [0..) {
         fs[i] = .{ .name = f.name, .type = f.type };
-        for (#fields(G)) |g| {
+        for g in #fields(G) {
             if (g.name == f.name) {
                 if (OutOf(g.type) != OutOf(f.type)) #compile_error("schema.with: the new schema describes a different type than the field");
                 fs[i] = .{ .name = f.name, .type = g.type };
@@ -317,14 +317,14 @@ fn OutOf(S: type) type {
 // 对象的字段做成的结构体：同名的字段，类型是各自 schema 的 Out
 fn Shape(F: type) type {
     comptime var fs: [#fields(F).len]#StructField = undefined;
-    for (#fields(F), 0..) |f, i| fs[i] = .{ .name = f.name, .type = OutOf(f.type) };
+    for f, i in #fields(F), [0..) { fs[i] = .{ .name = f.name, .type = OutOf(f.type) }; }
     return #Struct(&fs);
 }
 
 // 像邮箱：有一个 @，前面不空，后面有点且不在头尾
 fn looks_like_email(v: []const u8) bool {
     var at: ?usize = null;
-    for (v, 0..) |c, i| {
+    for c, i in v, [0..) {
         if (c == '@') {
             if (at != null) return false;
             at = i;
@@ -333,6 +333,6 @@ fn looks_like_email(v: []const u8) bool {
     const a = at orelse return false;
     if (a == 0) return false;
     const host = v[a + 1 ..];
-    for (host, 0..) |c, i| if (c == '.' and i > 0 and i + 1 < host.len) return true;
+    for c, i in host, [0..) { if (c == '.' and i > 0 and i + 1 < host.len) return true; }
     return false;
 }

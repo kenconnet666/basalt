@@ -63,7 +63,7 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
         what == "fix" or what == "doc" or what == "explain" or what == "env" or what == "clean" or
         what == "def" or what == "refs" or what == "types" or what == "symbols" or what == "rename" or what == "actions" or what == "complete";
     if (!mine) return false;
-    for (argv[2..]) |x| {
+    for x in argv[2..] {
         if (x == "--") break;
         if (x == "--hot") return false; // 按函数打补丁的会话：看着文件、一直跑
     }
@@ -100,8 +100,8 @@ fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?
     var vars = process.environ(a) catch { mem.free(a, dir); return null; };
     const run_remote: Fn() ?u8 = || => {
         var ok = protocol.send(s, protocol.cwd, dir);
-        for (vars.list) |x| ok = ok and protocol.send(s, protocol.env, x);
-        for (argv[1..]) |x| ok = ok and protocol.send(s, protocol.arg, x);
+        for x in vars.list { ok = ok and protocol.send(s, protocol.env, x); }
+        for x in argv[1..] { ok = ok and protocol.send(s, protocol.arg, x); }
         ok = ok and protocol.send(s, protocol.go, "");
         if (!ok) return null;
         var reader = protocol.Reader{ .s };

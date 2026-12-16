@@ -13,7 +13,7 @@ pub fn add_system(roots: *RootStore) mem.Error!void {
         "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // CentOS / RHEL 7
         "/etc/ssl/cert.pem", // Alpine
     };
-    for (paths) |p| {
+    for p in paths {
         const pem = io.read_file(io.blocking(), roots.a, p) catch continue;
         _ = roots.add_pem(pem) catch |err| { mem.free(roots.a, pem); return err; };
         if (roots.certs.items.len > 0) { mem.free(roots.a, pem); break; };

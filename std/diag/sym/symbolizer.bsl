@@ -39,7 +39,7 @@ pub const Symbolizer = struct {
             w.image.deinit(self.a);
         }
         if (self.elf_img) |*e| e.dw.deinit();
-        for (self.files.items) |f| mem.free(self.a, f);
+        for f in self.files.items { mem.free(self.a, f); }
         self.files.deinit(self.a);
     }
 
@@ -92,15 +92,15 @@ pub const Symbolizer = struct {
         while (base > 0 and path[base - 1] != '/') base -= 1;
         const dsym = mem.alloc(self.a, u8, path.len + 32 + (path.len - base)) catch return error.out_of_memory;
         var n: usize = 0;
-        for (path) |c| {
+        for c in path {
             dsym[n] = c;
             n += 1;
         }
-        for (".dSYM/Contents/Resources/DWARF/") |c| {
+        for c in ".dSYM/Contents/Resources/DWARF/" {
             dsym[n] = c;
             n += 1;
         }
-        for (path[base..]) |c| {
+        for c in path[base..] {
             dsym[n] = c;
             n += 1;
         }
@@ -166,7 +166,7 @@ test "符号化：整个映像里取样的地址都能查（坏地址不 panic�
     }
     #expect(found > 10) catch |err| { frames.deinit(a); sym.deinit(); arena.deinit(); return err; };
     // 映像外面的、边界上的地址
-    for ([_]u64{ 0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) |x| {
+    for x in ([_]u64{ 0, 1, base -% 1, base +% 0xffffffff, base +% 0x100000000, base +% 0x7fffffffffff, 0xffffffffffffffff, 0x7ff800000000 }) {
         frames.clear();
         _ = sym.lookup(a, x as usize, &frames);
     }

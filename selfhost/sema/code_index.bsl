@@ -42,9 +42,9 @@ pub const CodeIndex = struct {
     hints: List(Hint) = .{},
 
     pub fn deinit(self: *CodeIndex) void {
-        for (self.types.items) |t| mem.free(self.a, t.ty);
-        for (self.refs.items) |r| mem.free(self.a, r.detail);
-        for (self.hints.items) |h| mem.free(self.a, h.label);
+        for t in self.types.items { mem.free(self.a, t.ty); }
+        for r in self.refs.items { mem.free(self.a, r.detail); }
+        for h in self.hints.items { mem.free(self.a, h.label); }
         self.types.deinit(self.a);
         self.refs.deinit(self.a);
         self.decls.deinit(self.a);
@@ -238,7 +238,7 @@ pub fn index_symbol(c: *Checker, s: *Symbol) void {
             .fn_, .alias => index_decl(c, s.span, s.name, .function, false),
             .ctor => { // 类型构造器：名字和参数（List(T: type, comptime n: usize) 的 T、n）
                 index_decl(c, s.span, s.name, ctor_kind(v), false);
-                for (v.params) |p| param_self(c, c.at_unit(s.owner, p.span), p);
+                for p in v.params { param_self(c, c.at_unit(s.owner, p.span), p); }
             },
             else => {},
         },
@@ -274,13 +274,13 @@ fn import_alias(c: *Checker, s: *Symbol) void {
 pub fn index_fn(c: *Checker, f: *ast.FnDecl, is_method: bool) void {
     if (c.w.opts.index == null) return;
     index_decl(c, c.at(f.name_span), f.name, if (is_method) .method else .function, false);
-    for (f.params) |p| index_decl(c, c.at(p.span), p.name, if (type_param(p)) .type_param else .param, false);
+    for p in f.params { index_decl(c, c.at(p.span), p.name, if (type_param(p)) .type_param else .param, false); }
 }
 
 // 只有签名的参数（接口的方法）：声明，悬停是源码里写的 名字: 类型
 pub fn index_sig_params(c: *Checker, f: *ast.FnDecl) void {
     if (c.w.opts.index == null) return;
-    for (f.params) |p| param_self(c, c.at(p.span), p);
+    for p in f.params { param_self(c, c.at(p.span), p); }
 }
 
 // 一个参数的声明 + 指向自己的引用（悬停显示 名字: 类型；用到它的地方各自另记）
@@ -327,7 +327,7 @@ pub fn index_import_path(c: *Checker, imp: *ast.Import, target: u32, last_is_mod
         var to = Span{ .unit = 0, .begin = 0, .end = 0 };
         var found = false;
         if (name.len != 0) {
-            for (units, 0..) |u, n| {
+            for u, n in units, [0..) {
                 if (u.prefix == name) {
                     to = .{ .unit = n as u32, .begin = 0, .end = 0 };
                     found = true;
@@ -445,7 +445,7 @@ fn param_decl(c: *Checker, use: Span, name: []const u8) ?Span {
 }
 
 fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Span {
-    for (decls) |n| {
+    for n in decls {
         if (use.begin < n.span.begin or use.end > n.span.end) continue;
         switch (n.data) {
             .fn_decl => |f| return param_named(use.unit, f.params, name),
@@ -464,7 +464,7 @@ fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Span
 }
 
 fn param_named(unit: u32, params: []ast.Param, name: []const u8) ?Span {
-    for (params) |p| {
+    for p in params {
         if (p.name == name) return .{ .unit, .begin = p.span.begin, .end = p.span.begin + name.len as u32 };
     }
     return null;
@@ -506,7 +506,7 @@ fn probe_add(c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u
     const p = c.w.opts.probe.?;
     // 探针自己、运算符方法（写不出 x.operator+）、编译器造的（名字里有 . 或 $）不列
     if (label.len == 0 or label == p.name or (label.starts_with("operator") and label.len > 8) or label.index_of(".") != null or label.index_of("$") != null) return;
-    for (p.items.items) |it| {
+    for it in p.items.items {
         if (it.label == label) return; // 里层的先加：同名的外层被遮住
     }
     p.items.push(p.a, .{ .label = mem.dupe(p.a, u8, label).!, .kind, .detail = mem.dupe(p.a, u8, detail).!, .decl = at }).!;
@@ -562,19 +562,19 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
     var owner = x.owner;
     while (owner) |t| {
         const nd = t.named() orelse break;
-        for (nd.members.items) |*m| probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m);
+        for *m in nd.members.items { probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m); }
         owner = nd.outer;
     }
     probe_table(c, c, &c.syms, false, false);
-    for (c.src().siblings.items) |s| probe_table(c, &c.w.mods[s], &c.w.mods[s].syms, true, true);
+    for s in c.src().siblings.items { probe_table(c, &c.w.mods[s], &c.w.mods[s].syms, true, true); }
     probe_table(c, c, &c.auto_syms, false, false);
-    for (c.globs.items) |g| {
+    for g in c.globs.items {
         if (g.unit != checker.no_unit) probe_table(c, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false);
     }
     // 普通声明优先；只有能挂起的函数才补全这些调用。
     if (b) |bd| {
         if (!types_only and bd.func != null and bd.func.?.promise != null and bd.ct_block_depth == 0 and bd.paste == null) {
-            for (calls.wait_forms) |form| probe_add(c, form.name, .function, form.signature, .{});
+            for form in calls.wait_forms { probe_add(c, form.name, .function, form.signature, .{}); }
         }
     }
 }
@@ -599,7 +599,7 @@ pub fn probe_errors(c: *Checker, result: *Type) void {
         probe_error_members(c, result, result);
         return;
     }
-    for (result.data.union_.variants.items) |variant| {
+    for variant in result.data.union_.variants.items {
         if (variant.payload.error_base != null) probe_error_members(c, result, variant.payload);
     }
 }
@@ -607,7 +607,7 @@ pub fn probe_errors(c: *Checker, result: *Type) void {
 fn probe_error_members(c: *Checker, result: *Type, t: *Type) void {
     const unit = info_unit(t);
     const detail = tname(c, t);
-    for (t.data.enum_.members.items) |m| {
+    for m in t.data.enum_.members.items {
         const unique = result.error_member(m.name);
         if (unique == .found and unique.found == t) probe_add(c, m.name, .enum_member, detail, c.at_unit(unit, m.span));
     }
@@ -628,21 +628,21 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
     switch (t.data) {
         .enum_ => |et| {
             if (on_type or et.flags) { // @flags 的值上一位是一个 bool 字段
-                for (et.members.items) |m| probe_add(c, m.name, if (on_type) .enum_member else .field, if (on_type) et.named.display else "bool", c.at_unit(unit, m.span));
+                for m in et.members.items { probe_add(c, m.name, if (on_type) .enum_member else .field, if (on_type) et.named.display else "bool", c.at_unit(unit, m.span)); }
             }
         },
         .union_ => |ut| {
-            for (ut.variants.items) |v| {
+            for v in ut.variants.items {
                 if (!on_type or v.payload.data == .void_) probe_add(c, v.name, if (on_type) .enum_member else .field, if (v.payload.data == .void_) "" else tname(c, v.payload), c.at_unit(unit, v.span));
             }
         },
         .struct_ => |st| {
             if (!on_type) {
-                for (st.fields.items) |f| probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(unit, f.span));
+                for f in st.fields.items { probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(unit, f.span)); }
             }
         },
         .interface_ => |it| {
-            for (it.methods.items) |m| probe_add(c, m.name, .method, "", .{});
+            for m in it.methods.items { probe_add(c, m.name, .method, "", .{}); }
         },
         .slice => |sl| {
             if (!on_type) {
@@ -664,7 +664,7 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool) void {
         if (on_type or (e.value.params.len != 0 and e.value.params[0].name == "self")) probe_add(c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span));
     }
     if (on_type) {
-        for (nd.members.items) |*m| probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m);
+        for *m in nd.members.items { probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m); }
     }
 }
 
@@ -678,7 +678,7 @@ import .resolve;
 // pub const field_decl: i32 = 6;）声明处没有着色、悬停。LSP 时打开的包的模块里的类型（连套着的）都解析一遍，报的错丢掉
 pub fn resolve_unused_members(m: *Checker) void {
     if (m.src().lazy) return; // 依赖包里的不管（只看打开的这个包）
-    for (m.symbols.items) |*s| {
+    for *s in m.symbols.items {
         if (s.kind != .type) continue;
         if (s.ty) |t| members_of(m, t, 0);
     }
@@ -687,7 +687,7 @@ pub fn resolve_unused_members(m: *Checker) void {
 fn members_of(m: *Checker, t: *Type, depth: u32) void {
     if (depth > 8) return;
     const nd = t.named() orelse return;
-    for (nd.members.items) |*ms| {
+    for *ms in nd.members.items {
         if (ms.owner != m.unit) continue;
         if (ms.state == .unresolved) resolve.resolve(m, ms);
         if (ms.kind == .type) {
@@ -738,13 +738,13 @@ fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
         }
     }
     const x = resolve.Ctx{ .c = m, .owner, .env };
-    for (f.params) |p| {
+    for p in f.params {
         if (!p.is_comptime and !module.is_type_kw(p.ty)) continue;
         if (placeholder_value(x, p)) |v| env.put(a, p.name, v).!;
     }
     var vars: List([]const u8) = .{};
-    for (f.params) |p| calls.infer_vars(p.ty, &vars, a);
-    for (vars.items) |v| {
+    for p in f.params { calls.infer_vars(p.ty, &vars, a); }
+    for v in vars.items {
         if (!env.contains(v)) env.put(a, v, .{ .ty = placeholder_type(m, v) }).!;
     }
     const fp: u64 = #int_from_ptr(f);
@@ -765,10 +765,10 @@ fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
     var names: List([]const u8) = .{};
     var it = nd.methods.iter();
     while (it.next()) |e| names.push(w.a, e.key).!;
-    for (names.items) |n| _ = resolve.method_of(w, t, n);
+    for n in names.items { _ = resolve.method_of(w, t, n); }
     names.clear();
-    for (nd.members.items) |mb| names.push(w.a, mb.name).!;
-    for (names.items) |n| {
+    for mb in nd.members.items { names.push(w.a, mb.name).!; }
+    for n in names.items {
         const s = resolve.type_member(w, t, n) orelse continue;
         if (s.kind != .type) continue;
         const inner = s.ty orelse continue;
@@ -793,7 +793,7 @@ pub fn instantiate_unused(m: *Checker) bool {
     while (fi.next()) |e| _ = made.put(a, #int_from_ptr(e.value.decl)).!;
     var any = false;
     var seen: Set(u64) = .{};
-    for (m.src().module.decls) |n| {
+    for n in m.src().module.decls {
         switch (n.data) {
             .var_decl => |v| {
                 const val = v.value orelse continue;
@@ -813,7 +813,7 @@ pub fn instantiate_unused(m: *Checker) bool {
                 }
                 var given: List(hir.Value) = .{};
                 var ok = true;
-                for (v.params) |p| {
+                for p in v.params {
                     const b = placeholder_value(.{ .c = m }, p) orelse {
                         ok = p.value != null; // 给不出的有默认值：它和后面的都用默认值
                         break;
@@ -838,19 +838,19 @@ pub fn instantiate_unused(m: *Checker) bool {
     var owners: List(*Type) = .{};
     var oi = m.instances.iter();
     while (oi.next()) |e| owners.push(a, e.value).!;
-    for (m.symbols.items) |*s| {
+    for *s in m.symbols.items {
         if (s.kind == .type and s.state == .done) {
             if (s.ty) |t| owners.push(a, t).!;
         }
     }
     // 接口的默认实现：哪个类型都没用到的按 Self = 接口本身展开一份（同 inline 的默认实现经接口值调时的做法）
     var b = body.Body{ .x = .{ .c = m } };
-    for (m.symbols.items) |*s| {
+    for *s in m.symbols.items {
         if (s.kind != .type) continue;
         const t = s.ty orelse continue;
         if (t.data != .interface_) continue;
         const it = t.data.interface_;
-        for (it.methods.items, 0..) |im, slot| {
+        for im, slot in it.methods.items, [0..) {
             if (im.owner_unit != m.unit or im.decl.body == null) continue;
             if (m.placeholder_done.put(a, #int_from_ptr(im.decl)).!) continue;
             if (default_made(m, im.decl)) continue;
@@ -858,7 +858,7 @@ pub fn instantiate_unused(m: *Checker) bool {
             any = true;
         }
     }
-    for (owners.items) |t| {
+    for t in owners.items {
         const nd = t.named() orelse continue;
         var gi = nd.generic_fns.iter();
         while (gi.next()) |e| {

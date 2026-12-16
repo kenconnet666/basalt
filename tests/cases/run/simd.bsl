@@ -43,7 +43,7 @@ fn at(m: M3, r: usize, c: usize) i32 {
 pub fn main() anyerror!void {
     var xs: [10]f32 = undefined;
     var ys: [10]f32 = undefined;
-    for (&xs, &ys, 0..) |*x, *y, i| {
+    for *x, *y, i in &xs, &ys, [0..) {
         x.* = i as f32;
         y.* = 1;
     }

@@ -20,8 +20,8 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
     const ix = an.lines_of(unit);
     var nodes: List(*ast.Node) = .{};
     const decls = an.prog.units.items[unit].module.decls;
-    for (decls) |d| ast.walk(a, d, &nodes).!;
-    for (nodes.items) |n| {
+    for d in decls { ast.walk(a, d, &nodes).!; }
+    for n in nodes.items {
         const foldable = switch (n.data) {
             .block, .container_type, .interface_type, .switch_expr, .anon_init, .typed_init => true,
             else => false,
@@ -76,7 +76,7 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
 
 // 同样的行范围只要一个（函数体和它的块、类型和它的声明是同一段）
 fn add(a: mem.Allocator, out: *List(protocol.FoldingRange), first: u32, last: u32, kind: ?[]const u8) void {
-    for (out.items) |f| {
+    for f in out.items {
         if (f.start_line == first and f.end_line == last) return;
     }
     out.push(a, .{ .start_line = first, .end_line = last, .kind }).!;
@@ -86,26 +86,26 @@ fn add(a: mem.Allocator, out: *List(protocol.FoldingRange), first: u32, last: u3
 // 每个位置给一串，从里往外经 parent 连着
 pub fn selection_ranges(an: *const Analysis, a: mem.Allocator, unit: u32, offsets: []const u32, enc: Encoding) []protocol.SelectionRange {
     var nodes: List(*ast.Node) = .{};
-    for (an.prog.units.items[unit].module.decls) |d| ast.walk(a, d, &nodes).!;
+    for d in an.prog.units.items[unit].module.decls { ast.walk(a, d, &nodes).!; }
     const text = an.text_of(unit).bytes;
     const out = mem.alloc(a, protocol.SelectionRange, offsets.len).!;
-    for (offsets, 0..) |off, k| {
+    for off, k in offsets, [0..) {
         // 从外往里：整个文件、包着它的节点（大的在前）、光标处的名字
         var spans: List([2]u32) = .{};
         spans.push(a, .{ 0, text.len as u32 }).!;
         var inside: List(*ast.Node) = .{};
-        for (nodes.items) |n| {
+        for n in nodes.items {
             if (n.span.begin <= off and off <= n.span.end and n.span.end > n.span.begin) inside.push(a, n).!;
         }
         inside.items.sort_by(|x, y| => (x.*.span.end - x.*.span.begin) > (y.*.span.end - y.*.span.begin));
-        for (inside.items) |n| push_span(a, &spans, n.span.begin, n.span.end);
+        for n in inside.items { push_span(a, &spans, n.span.begin, n.span.end); }
         var b = off;
         var e = off;
         while (b > 0 and word_byte(text[b - 1])) b -= 1;
         while (e < text.len and word_byte(text[e])) e += 1;
         if (e > b) push_span(a, &spans, b, e);
         var parent: ?*const protocol.SelectionRange = null;
-        for (spans.items, 0..) |s, i| {
+        for s, i in spans.items, [0..) {
             const r = protocol.SelectionRange{ .range = an.range(.{ .unit, .begin = s[0], .end = s[1] }, enc), .parent };
             if (i + 1 == spans.items.len) {
                 out[k] = r;
@@ -137,7 +137,7 @@ fn word_byte(c: u8) bool {
 // import 的路径点了去它指的模块文件（std.io 去 std/io/index.bsl，.geo 去旁边的 geo.bsl）；C 头文件翻成的模块不给
 pub fn document_links(an: *const Analysis, a: mem.Allocator, unit: u32, enc: Encoding) []protocol.DocumentLink {
     var out: List(protocol.DocumentLink) = .{};
-    for (an.prog.units.items[unit].imports.items) |imp| {
+    for imp in an.prog.units.items[unit].imports.items {
         const target = imp.target.unit;
         if (target == no_unit or an.prog.units.items[target].is_c) continue;
         const ps = imp.decl.path_span;

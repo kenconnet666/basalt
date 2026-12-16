@@ -93,19 +93,19 @@ pub const AesKey = struct {
 
     pub fn encrypt_block(self: *const AesKey, block: V2) V2 {
         var s = block ^ self.rk[0];
-        for (1..self.rounds) |i| s = #aes_round(s, self.rk[i]);
+        for i in [1..self.rounds) { s = #aes_round(s, self.rk[i]); }
         return #aes_last_round(s, self.rk[self.rounds]);
     }
 
     // 8 块一起（互不依赖，AES 单元的流水线能排满）
     fn encrypt8(self: *const AesKey, blocks: *[8]V2) void {
-        for (0..8) |j| blocks[j] ^= self.rk[0];
-        for (1..self.rounds) |i| {
+        for j in [0..8) { blocks[j] ^= self.rk[0]; }
+        for i in [1..self.rounds) {
             const k = self.rk[i];
-            for (0..8) |j| blocks[j] = #aes_round(blocks[j], k);
+            for j in [0..8) { blocks[j] = #aes_round(blocks[j], k); }
         }
         const last = self.rk[self.rounds];
-        for (0..8) |j| blocks[j] = #aes_last_round(blocks[j], last);
+        for j in [0..8) { blocks[j] = #aes_last_round(blocks[j], last); }
     }
 };
 
@@ -114,13 +114,13 @@ pub const AesKey = struct {
 // GCM 的块按位倒过来就是 GF(2^128) 里普通的多项式（第 i 位是 x^i 的系数）：大端读、整个按位反转
 fn to_poly(b: []const u8) u128 {
     var x: u128 = 0;
-    for (0..16) |i| x = x << 8 | (b[i] as u128);
+    for i in [0..16) { x = x << 8 | (b[i] as u128); }
     return #bit_reverse(x);
 }
 
 fn from_poly(out: []u8, p: u128) void {
     const x = #bit_reverse(p);
-    for (0..16) |i| out[i] = #trunc(u8, x >> ((120 - 8 * i) as u7));
+    for i in [0..16) { out[i] = #trunc(u8, x >> ((120 - 8 * i) as u7)); }
 }
 
 fn clmul64(a: u64, b: u64) u128 {
@@ -157,7 +157,7 @@ const Ghash = struct {
         }
         if (p.len > 0) {
             var last = #zero([16]u8);
-            for (0..p.len) |i| last[i] = p[i];
+            for i in [0..p.len) { last[i] = p[i]; }
             self.y = gf_mul(self.y ^ to_poly(&last), self.h);
         }
     }
@@ -191,11 +191,11 @@ pub const AesGcm(K: type) = struct {
     fn ctr(aes: *const AesKey, out: []u8, in: []const u8, nonce: [12]u8) void {
         var counter: u32 = 2;
         var block: [16]u8 = undefined;
-        for (0..12) |i| block[i] = nonce[i];
+        for i in [0..12) { block[i] = nonce[i]; }
         var i: usize = 0;
         var ks: [8]V2 = undefined;
         while (i < in.len) {
-            for (0..8) |j| {
+            for j in [0..8) {
                 const c = counter +% (j as u32);
                 block[12] = #trunc(u8, c >> 24);
                 block[13] = #trunc(u8, c >> 16);
@@ -206,9 +206,9 @@ pub const AesGcm(K: type) = struct {
             aes.encrypt8(&ks);
             counter +%= 8;
             var stream: [128]u8 = undefined;
-            for (0..8) |j| store_block(stream[16 * j .. 16 * j + 16], ks[j]);
+            for j in [0..8) { store_block(stream[16 * j .. 16 * j + 16], ks[j]); }
             const n = #min(128, in.len - i);
-            for (0..n) |k| out[i + k] = in[i + k] ^ stream[k];
+            for k in [0..n) { out[i + k] = in[i + k] ^ stream[k]; }
             i += n;
         }
     }
@@ -222,13 +222,13 @@ pub const AesGcm(K: type) = struct {
         var lens: [16]u8 = undefined;
         const abits = (ad.len as u64) * 8;
         const cbits = (ct.len as u64) * 8;
-        for (0..8) |i| {
+        for i in [0..8) {
             lens[i] = #trunc(u8, abits >> ((56 - 8 * i) as u6));
             lens[8 + i] = #trunc(u8, cbits >> ((56 - 8 * i) as u6));
         }
         g.update(&lens);
         var j0: [16]u8 = undefined;
-        for (0..12) |i| j0[i] = nonce[i];
+        for i in [0..12) { j0[i] = nonce[i]; }
         j0[12] = 0;
         j0[13] = 0;
         j0[14] = 0;
@@ -238,7 +238,7 @@ pub const AesGcm(K: type) = struct {
         var ek: [16]u8 = undefined;
         store_block(&ek, aes.encrypt_block(load_block(&j0)));
         var tag: [16]u8 = undefined;
-        for (0..16) |i| tag[i] = s[i] ^ ek[i];
+        for i in [0..16) { tag[i] = s[i] ^ ek[i]; }
         return tag;
     }
 
@@ -268,8 +268,8 @@ test "AES：FIPS 197 附录 C 的 AES-128 / AES-256；AES-GCM 和 cryptography�
     _ = unhex(&pt, "00112233445566778899aabbccddeeff");
     var k16: [16]u8 = undefined;
     var k32: [32]u8 = undefined;
-    for (0..32) |i| k32[i] = i as u8;
-    for (0..16) |i| k16[i] = i as u8;
+    for i in [0..32) { k32[i] = i as u8; }
+    for i in [0..16) { k16[i] = i as u8; }
     var out: [16]u8 = undefined;
     const a128 = AesKey.init128(&k16);
     store_block(&out, a128.encrypt_block(load_block(&pt)));
@@ -278,11 +278,11 @@ test "AES：FIPS 197 附录 C 的 AES-128 / AES-256；AES-GCM 和 cryptography�
     store_block(&out, a256.encrypt_block(load_block(&pt)));
     #expect(out[0..] == unhex(&b, "8ea2b7ca516745bfeafc49904b496089")) catch |err| return err;
     var key: [16]u8 = undefined;
-    for (0..16) |i| key[i] = 0x40 + (i as u8);
+    for i in [0..16) { key[i] = 0x40 + (i as u8); }
     var nonce: [12]u8 = undefined;
-    for (0..12) |i| nonce[i] = i as u8;
+    for i in [0..12) { nonce[i] = i as u8; }
     var msg: [300]u8 = undefined;
-    for (0..300) |i| msg[i] = #trunc(u8, i * 7 + 3);
+    for i in [0..300) { msg[i] = #trunc(u8, i * 7 + 3); }
     var ct: [300]u8 = undefined;
     var tag: [16]u8 = undefined;
     Aes128Gcm.encrypt(&ct, &tag, &msg, "header data", nonce, key);
@@ -294,7 +294,7 @@ test "AES：FIPS 197 附录 C 的 AES-128 / AES-256；AES-GCM 和 cryptography�
     ct[299] ^= 1;
     #expect(if (Aes128Gcm.decrypt(&back, &ct, tag, "header data", nonce, key)) |_| false else |_| true) catch |err| return err;
     var key2: [32]u8 = undefined;
-    for (0..32) |i| key2[i] = 0x60 + (i as u8);
+    for i in [0..32) { key2[i] = 0x60 + (i as u8); }
     Aes256Gcm.encrypt(ct[0..77], &tag, msg[0..77], "", nonce, key2);
     #expect(ct[0..77] == unhex(&b, "a7b9bdd2ac7f6824301377ee9c25f6bbc6fffb5995fb7e0714ca92d96c09b1fa0ddc32f679102ab086ec75536e434c8bd81cface0fd9f1aab3c458bdd2bc09283e8dd3b88bc4121948ba57907f")) catch |err| return err;
     #expect(tag[0..] == unhex(&b, "16933d111ad6c2fa1d8ce52f41149a53")) catch |err| return err;

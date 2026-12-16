@@ -84,7 +84,7 @@ pub const TextSummary = struct {
     pub fn of(text: []const u8) TextSummary {
         var s = TextSummary{};
         var row_chars: u32 = 0;
-        for (text) |b| {
+        for b in text {
             s.bytes += 1;
             if (b == '\n') {
                 if (s.lines.row == 0) s.first_line_chars = row_chars;
@@ -196,9 +196,9 @@ pub const Chunk = struct {
     pub fn make(s: []const u8) Chunk {
         if (s.len > chunk_capacity) #panic("rope: chunk too long");
         var c = Chunk{ .len = s.len as u8 };
-        for (s, 0..) |b, i| c.text[i] = b;
+        for b, i in s, [0..) { c.text[i] = b; }
         var four: u128 = 0;
-        for (0..4) |i| {
+        for i in [0..4) {
             const v = #load(B32, c.text[32 * i ..]);
             const at = 32 * i;
             c.newlines |= (#bitmask(v == #splat(B32, '\n')) as u128) << at;
@@ -298,7 +298,7 @@ const Scratch = struct {
 
     fn append(self: *Scratch, s: []const u8) void {
         if (self.big.len() == 0 and self.len + s.len <= self.small.len) {
-            for (s, 0..) |b, i| self.small[self.len + i] = b;
+            for b, i in s, [0..) { self.small[self.len + i] = b; }
         } else {
             if (self.big.len() == 0) self.big.append_slice(self.a, self.small[0..self.len]).!;
             self.big.append_slice(self.a, s).!;
@@ -653,7 +653,7 @@ pub const Rope = struct {
         const n = piece_count(s.len);
         if (n <= ChunkTraits.leaf_capacity) {
             var pieces: [ChunkTraits.leaf_capacity]Chunk = undefined;
-            for (0..n) |k| pieces[k] = Chunk.make(s[piece_cut(s, n, k)..piece_cut(s, n, k + 1)]);
+            for k in [0..n) { pieces[k] = Chunk.make(s[piece_cut(s, n, k)..piece_cut(s, n, k + 1)]); }
             const done = self.tree.replace_in_leaf(a, |e| => e.bytes > first, |before, items| => {
                 var pos = before.bytes;
                 var i: usize = 0;

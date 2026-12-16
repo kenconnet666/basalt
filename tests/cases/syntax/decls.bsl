@@ -47,7 +47,7 @@ fn area(s: Shape) f32 {
 
 fn loops(xs: []u32) u32 {
     var sum: u32 = 0;
-    outer: for (xs, 0..) |x, i| {
+    outer: for x, i in xs, [0..) {
         if (x == 0) continue :outer;
         sum += x * i as u32;
     }

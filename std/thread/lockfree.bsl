@@ -35,7 +35,7 @@ pub const MpmcQueue(T: type) = struct {
         var cap: usize = 2;
         while (cap < capacity) cap *= 2;
         const cells = mem.alloc(a, Cell, cap) catch |err| return err;
-        for (cells, 0..) |*c, i| c.seq = i;
+        for *c, i in cells, [0..) { c.seq = i; }
         return .{ .cells = cells, .mask = cap - 1 };
     }
 

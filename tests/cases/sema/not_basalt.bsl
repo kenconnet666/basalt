@@ -2,7 +2,7 @@
 pub fn main() void {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {} else {} // #error(S005): 'while … else' isn't part of basalt
-    for (0..3) | k | { _ = k; } else {} // #error(S005): 'for … else' isn't part of basalt
+    for k in [0..3) { _ = k; } else {} // #error(S005): 'for … else' isn't part of basalt
     inline while (i < 3) {} // #error(S005): 'inline while' isn't part of basalt
     _ = #nosuch(1); // #error(S001): unknown builtin '#nosuch'
 }

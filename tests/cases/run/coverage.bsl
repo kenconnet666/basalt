@@ -16,7 +16,7 @@ fn classify(x: i32) i32 {
 }
 
 fn first_negative(xs: []const i32) ?usize {
-    for (xs, 0..) |x, i| {
+    for x, i in xs, [0..) {
         if (x < 0) return i;
     }
     // 没有负数
@@ -33,7 +33,7 @@ pub fn main() void {
     const xs = [_]i32{ 3, 20, -1, 30, 5 };
     var big: u32 = 0;
     var small: u32 = 0;
-    for (xs) |x| {
+    for x in xs {
         if (classify(x) == 1 and x > 0) big += 1 else small += 1;
     }
     if (first_negative(&xs) == null) {

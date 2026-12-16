@@ -79,7 +79,7 @@ const Protection = struct {
 
     fn nonce(self: *const Protection) [12]u8 {
         var n = self.iv;
-        for (0..8) |i| n[4 + i] ^= #trunc(u8, self.seq >> ((56 - 8 * i) as u6));
+        for i in [0..8) { n[4 + i] ^= #trunc(u8, self.seq >> ((56 - 8 * i) as u6)); }
         return n;
     }
 
@@ -246,7 +246,7 @@ const Reader = struct {
     fn int(self: *Reader, comptime n: usize) Error!u32 {
         if (self.s.len < n) return error.decode_error;
         var v: u32 = 0;
-        for (0..n) |i| v = v << 8 | self.s[i];
+        for i in [0..n) { v = v << 8 | self.s[i]; }
         self.s = self.s[n..];
         return v;
     }
@@ -572,7 +572,7 @@ const Record = struct {
 
 // 1.2 的附加数据：序号（8）|| 类型 || 版本 3.3 || 明文长度（2）
 fn additional12(ad: *[13]u8, seq: u64, ctype: u8, len: usize) void {
-    for (0..8) |i| ad[i] = #trunc(u8, seq >> ((56 - 8 * i) as u6));
+    for i in [0..8) { ad[i] = #trunc(u8, seq >> ((56 - 8 * i) as u6)); }
     ad[8] = ctype;
     ad[9] = 3;
     ad[10] = 3;
@@ -702,7 +702,7 @@ const Handshake = struct {
         // key_share
         var shares: List(u8) = .{};
         const run_client_hello: Fn() Error!void = || => {
-            for (groups) |g| {
+            for g in groups {
                 put_int(&shares, a, g, 2) catch |err| return err;
                 if (g == group_x25519) {
                     const pk = crypto.X25519.public_key(self.x25519_secret);
@@ -727,7 +727,7 @@ const Handshake = struct {
             // ALPN
             if (self.opts.alpn.len > 0) {
                 var list: List(u8) = .{};
-                for (self.opts.alpn) |p| {
+                for p in self.opts.alpn {
                     list.push(a, #trunc(u8, p.len)) catch |err| { list.deinit(a); return err; };
                     list.append_slice(a, p) catch |err| { list.deinit(a); return err; };
                 }
@@ -1151,7 +1151,7 @@ const Handshake = struct {
 fn is_ip4(s: []const u8, out: *[16]u8) bool {
     _ = out;
     var dots: u32 = 0;
-    for (s) |c| {
+    for c in s {
         if (c == '.') dots += 1 else if (c < '0' or c > '9') return false;
     }
     return dots == 3;
@@ -1175,7 +1175,7 @@ fn verify_certificate_verify(msg: []const u8, hash: []const u8, algo: x509.KeyAl
     // ECDSA 的曲线要和签名算法配（P-256 配 SHA-256、P-384 配 SHA-384）
     if ((sa == .ecdsa_sha256 and algo != .ec_p256) or (sa == .ecdsa_sha384 and algo != .ec_p384) or sa == .ecdsa_sha512) return error.illegal_parameter;
     var content: [64 + 34 + 64]u8 = undefined;
-    for (0..64) |i| content[i] = 0x20;
+    for i in [0..64) { content[i] = 0x20; }
     const label = "TLS 1.3, server CertificateVerify";
     mem.copy(content[64 .. 64 + label.len], label);
     content[64 + label.len] = 0;
@@ -1440,8 +1440,8 @@ const ServerHandshake = struct {
                     var offered: List([]const u8) = .{};
                     while (list.s.len > 0) (offered.push(self.c.a, list.vec(1) catch |err| { offered.deinit(self.c.a); return err; }) catch |err| { offered.deinit(self.c.a); return err; });
                     // 按服务器的偏好挑第一个客户端也给了的
-                    outer: for (self.opts.alpn) |mine| {
-                        for (offered.items) |theirs| {
+                    outer: for mine in self.opts.alpn {
+                        for theirs in offered.items {
                             if (mine == theirs) {
                                 mem.copy(self.c.alpn_buf[0..mine.len], mine);
                                 self.alpn_len = mine.len;
@@ -1632,7 +1632,7 @@ const ServerHandshake = struct {
         // Certificate
         var cert: List(u8) = .{};
         var list: List(u8) = .{};
-        for (self.opts.cert_chain) |der| {
+        for der in self.opts.cert_chain {
             put_int(&list, a, der.len, 3) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
             list.append_slice(a, der) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
             put_int(&list, a, 0, 2) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
@@ -1646,7 +1646,7 @@ const ServerHandshake = struct {
         // CertificateVerify：签 64 个空格 || "TLS 1.3, server CertificateVerify" || 0 || 到 Certificate 为止的哈希
         const h_cert = self.base.transcript_hash(H);
         var content: [64 + 34 + 64]u8 = undefined;
-        for (0..64) |i| content[i] = 0x20;
+        for i in [0..64) { content[i] = 0x20; }
         const label = "TLS 1.3, server CertificateVerify";
         mem.copy(content[64 .. 64 + label.len], label);
         content[64 + label.len] = 0;
@@ -1749,7 +1749,7 @@ const ServerHandshake = struct {
         self.base.send_handshake(sh.items) catch |err| { sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
         // Certificate（1.2 的：只有证书）
         var list: List(u8) = .{};
-        for (self.opts.cert_chain) |der| {
+        for der in self.opts.cert_chain {
             put_int(&list, a, der.len, 3) catch |err| { list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
             list.append_slice(a, der) catch |err| { list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
         }
@@ -1864,7 +1864,7 @@ const ServerHandshake = struct {
 test "TLS 1.3 的 HKDF-Expand-Label 和 cryptography 算的一样；记录保护加密了解得开、序号对不上解不开" {
     var secret: [32]u8 = undefined;
     var ctx: [32]u8 = undefined;
-    for (0..32) |i| {
+    for i in [0..32) {
         secret[i] = i as u8;
         ctx[i] = (100 + i) as u8;
     }
@@ -1872,7 +1872,7 @@ test "TLS 1.3 的 HKDF-Expand-Label 和 cryptography 算的一样；记录保护
     expand_label(crypto.Sha256, &out, &secret, "c hs traffic", &ctx);
     const want = [_]u8{ 0x01, 0x46, 0xee, 0x68, 0x3f, 0xcc, 0xde, 0xd1, 0xbc, 0xf8, 0xf3, 0x5a, 0x3f, 0x8a, 0x55, 0x35, 0xc5, 0xa0, 0xc1, 0x10, 0xac, 0x25, 0x96, 0xc1, 0xa3, 0x8e, 0x8c, 0xb6, 0x62, 0xc7, 0x8b, 0xec };
     #expect(out[0..] == want[0..]) catch |err| return err;
-    for ([_]Suite{ .aes128_gcm_sha256, .aes256_gcm_sha384, .chacha20_poly1305_sha256 }) |suite| {
+    for suite in ([_]Suite{ .aes128_gcm_sha256, .aes256_gcm_sha384, .chacha20_poly1305_sha256 }) {
         var w = derive_protection(crypto.Sha256, suite, &secret);
         var r = derive_protection(crypto.Sha256, suite, &secret);
         var ct: [5]u8 = undefined;
@@ -1890,8 +1890,8 @@ test "TLS 1.3 的 HKDF-Expand-Label 和 cryptography 算的一样；记录保护
 test "TLS 1.2 的 PRF 和 Python 的 hmac 算的一样（SHA-256、SHA-384，输出比一个哈希长）" {
     var secret: [16]u8 = undefined;
     var seed: [32]u8 = undefined;
-    for (0..16) |i| secret[i] = i as u8;
-    for (0..32) |i| seed[i] = (100 + i) as u8;
+    for i in [0..16) { secret[i] = i as u8; }
+    for i in [0..32) { seed[i] = (100 + i) as u8; }
     var out: [100]u8 = undefined;
     prf(crypto.Sha256, &out, &secret, "test label", &seed);
     const want256 = [_]u8{ 0xe7, 0x04, 0x2c, 0x81, 0x0b, 0x49, 0xf2, 0x07, 0x3d, 0xaf, 0xe4, 0xc8, 0xf1, 0x8c, 0x63, 0x0d, 0x5e, 0xe8, 0x49, 0x3d, 0xb1, 0xc8, 0x90, 0xdb, 0xf3, 0x30, 0xec, 0x1c, 0x92, 0x5f, 0xf2, 0x77, 0x4a, 0x63, 0x87, 0x29, 0xd9, 0x02, 0x0f, 0x36, 0x96, 0x6b, 0x3e, 0x47, 0xcd, 0x2b, 0x97, 0x65, 0xbf, 0x12, 0x99, 0xc2, 0x3f, 0x1f, 0x88, 0x92, 0x4b, 0x51, 0x87, 0x11, 0xaf, 0xd6, 0x68, 0x45, 0xcd, 0xf3, 0x4a, 0x28, 0xba, 0x12, 0x4e, 0x9e, 0x24, 0x23, 0x41, 0x7f, 0xdd, 0xfe, 0x5c, 0x04, 0x3c, 0x01, 0xa8, 0xd4, 0xfe, 0x42, 0x94, 0xe9, 0xc0, 0x2e, 0xd0, 0x4c, 0xe0, 0x31, 0x19, 0xac, 0x70, 0x36, 0x7a, 0x1d };
@@ -1904,7 +1904,7 @@ test "TLS 1.2 的 PRF 和 Python 的 hmac 算的一样（SHA-256、SHA-384，输
 // ServerHello（1.2 的，没有扩展）：随机数最后 8 个字节给 tail
 fn hello12(out: *[44]u8, tail: []const u8) []const u8 {
     mem.copy(out[0..6], &.{ 2, 0, 0, 40, 3, 3 });
-    for (0..32) |i| out[6 + i] = (i * 7) as u8;
+    for i in [0..32) { out[6 + i] = (i * 7) as u8; }
     mem.copy(out[30..38], tail);
     mem.copy(out[38..44], &.{ 0, 0xc0, 0x2b, 0, 0, 0 });
     return out[0..44];
@@ -1986,7 +1986,7 @@ fn round_trip(cert: []const u8, key_pem: []const u8, tls13: bool) anyerror!void 
 }
 
 test "TLS 1.3 和 1.2：我们的客户端连我们的服务器（P-256 / P-384 / Ed25519 / RSA 的私钥，PKCS#8、SEC 1、PKCS#1 的 PEM），ALPN、来回、close_notify" {
-    for ([_]bool{ true, false }) |tls13| {
+    for tls13 in ([_]bool{ true, false }) {
         round_trip(#embed_file("testdata/server_p256.der"), #embed_file("testdata/server_p256.key"), tls13) catch |err| return err;
         round_trip(#embed_file("testdata/server_p384.der"), #embed_file("testdata/server_p384.key"), tls13) catch |err| return err;
         round_trip(#embed_file("testdata/server_ed25519.der"), #embed_file("testdata/server_ed25519.key"), tls13) catch |err| return err;

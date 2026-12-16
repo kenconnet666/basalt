@@ -76,7 +76,7 @@ export fn bs_bench_main(benches: [*]const Test, count: u32, argc: i32, argv: [*]
     if (old.len == 0 and against != "last") io.println($"no baseline '{against}' in {dir} yet (save one with --save={against})");
     var results: List(Result) = .{};
     var failed = false;
-    for (0..count) |i| {
+    for i in [0..count) {
         const t = &benches[i];
         const name = c.span(t.name);
         if (!selected(name, filters.items) or !by_tag.selects(c.span(t.tags))) continue;
@@ -143,7 +143,7 @@ fn stats(al: mem.Allocator, name: []const u8, xs: []f64, each: u64) Result {
     const med = quantile(xs, 0.5);
     const dev = mem.alloc(al, f64, n).!;
     var sum: f64 = 0;
-    for (xs, 0..) |x, i| {
+    for x, i in xs, [0..) {
         dev[i] = #abs(x - med);
         sum += x;
     }
@@ -152,7 +152,7 @@ fn stats(al: mem.Allocator, name: []const u8, xs: []f64, each: u64) Result {
     const q3 = quantile(xs, 0.75);
     const fence = 1.5 * (q3 - q1);
     var outliers: u32 = 0;
-    for (xs) |x| {
+    for x in xs {
         if (x < q1 - fence or x > q3 + fence) outliers += 1;
     }
     return .{ .name = mem.dupe(al, u8, name).!, .median = med, .mad = quantile(dev, 0.5), .mean = sum / (n as f64), .min = xs[0], .samples = n as u32, .runs = each, .outliers };
@@ -205,7 +205,7 @@ fn pct(al: mem.Allocator, x: f64) []const u8 {
 }
 
 fn find(xs: []const Result, name: []const u8) ?*const Result {
-    for (xs) |*x| {
+    for *x in xs {
         if (x.name == name) return x;
     }
     return null;
@@ -221,7 +221,7 @@ fn read_baseline(al: mem.Allocator, dir: []const u8, name: []const u8) []Result 
 // 这次的结果按名字合进 <目录>/<名字>.json（别的基准的照留）
 fn write_baseline(al: mem.Allocator, dir: []const u8, name: []const u8, now: []const Result) void {
     var all: List(Result) = .{};
-    for (read_baseline(al, dir, name)) |x| {
+    for x in read_baseline(al, dir, name) {
         if (find(now, x.name) == null) all.push(al, x).!;
     }
     all.append_slice(al, now).!;

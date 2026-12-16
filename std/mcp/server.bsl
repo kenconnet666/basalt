@@ -184,7 +184,7 @@ pub const Server = struct {
     fn initialize(self: *Server, req: *jsonrpc.Request) void {
         const p = req.params_or_fail(protocol.InitializeParams) orelse return;
         var version = protocol.versions[1]; // 不认的：回最新的旧版，客户端决定要不要接着用
-        for (protocol.versions[1..]) |v| {
+        for v in protocol.versions[1..] {
             if (v == p.protocol_version) version = v;
         }
         #atomic_store(&self.legacy, 1, .release);
@@ -197,7 +197,7 @@ pub const Server = struct {
         const v = if (meta) |m| m.get(protocol.meta_version) else null;
         if (v) |value| {
             const want = if (value == .string) value.string else "";
-            for (protocol.versions) |known| {
+            for known in protocol.versions {
                 if (known == want) return true;
             }
             req.fail_with(protocol.unsupported_version, "unsupported protocol version", VersionError{ .supported = &protocol.versions, .requested = want }) catch {};
@@ -210,7 +210,7 @@ pub const Server = struct {
 
     fn call_tool(self: *Server, req: *jsonrpc.Request) void {
         const p = req.params_or_fail(protocol.CallToolParams) orelse return;
-        for (self.h.?.tools()) |t| {
+        for t in self.h.?.tools() {
             if (t.name == p.name) {
                 var call = Call{ .req, .name = p.name, .arguments = p.arguments };
                 self.h.?.call_tool(&call);
@@ -222,7 +222,7 @@ pub const Server = struct {
 
     fn get_prompt(self: *Server, req: *jsonrpc.Request) void {
         const p = req.params_or_fail(protocol.GetPromptParams) orelse return;
-        for (self.h.?.prompts()) |pr| {
+        for pr in self.h.?.prompts() {
             if (pr.name == p.name) {
                 self.h.?.get_prompt(req, p);
                 return;
@@ -305,7 +305,7 @@ const Seen = struct {
 // 跑一遍：输入是一行一条的消息，给出按 id 排好的回复
 fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) anyerror![10]?Seen {
     var input: List(u8) = .{};
-    for (msgs) |m| {
+    for m in msgs {
         input.append_slice(a, m) catch |err| { input.deinit(a); return err; };
         input.push(a, '\n') catch |err| { input.deinit(a); return err; };
     }
@@ -316,7 +316,7 @@ fn session(a: mem.Allocator, al: mem.Allocator, msgs: []const []const u8) anyerr
     var srv = Server.init(io.blocking(), a, src.reader(), ow.writer(), .{ .name = "t", .version = "1" });
     srv.run(&tools as Handler) catch |err| { srv.deinit(); out.deinit(a); input.deinit(a); return err; };
     var got: [10]?Seen = undefined;
-    for (&got) |*g| g.* = null;
+    for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_session: Fn() anyerror![10]?Seen = || => {

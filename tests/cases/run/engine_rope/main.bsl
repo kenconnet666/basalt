@@ -28,13 +28,13 @@ fn is_char_start(c: u8) bool {
 
 fn brute_point(s: []const u8, o: usize) Point {
     var p = Point{};
-    for (s[0..o]) |c| p = if (c == '\n') Point{ .row = p.row + 1, .column = 0 } else Point{ .row = p.row, .column = p.column + 1 };
+    for c in s[0..o] { p = if (c == '\n') Point{ .row = p.row + 1, .column = 0 } else Point{ .row = p.row, .column = p.column + 1 }; }
     return p;
 }
 
 fn brute_utf16(s: []const u8, o: usize) usize {
     var u: usize = 0;
-    for (s[0..o]) |c| {
+    for c in s[0..o] {
         if (is_char_start(c)) u += if (c >= 0xF0) 2 else 1;
     }
     return u;
@@ -67,7 +67,7 @@ const alphabet = [_][]const u8{ "a", "b", "c", "x", " ", " ", "\n", "\t", "é", 
 // 随机文字：ASCII、换行、制表符、两三四字节的字
 fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) anyerror![]u8 {
     var s: List(u8) = .{};
-    for (0..pieces) |_| (s.append_slice(a, alphabet[rng.below(alphabet.len)]) catch |err| { s.deinit(a); return err; });
+    for _ in [0..pieces) { (s.append_slice(a, alphabet[rng.below(alphabet.len)]) catch |err| { s.deinit(a); return err; }); }
     const outcome: anyerror![]u8 = s.to_owned_slice(a);
     if (outcome) |_| {} else |_| { s.deinit(a); }
     return outcome;
@@ -87,16 +87,16 @@ fn check_all_positions(r: *const Rope, s: []const u8) anyerror!void {
     const a = testing.allocator();
     const run_check_all_positions: Fn() anyerror!void = || => {
         line_starts.push(a, 0) catch |err| return err;
-        for (s, 0..) |c, i| {
+        for c, i in s, [0..) {
             if (c == '\n') (line_starts.push(a, i + 1) catch |err| return err);
         }
         #expect(r.line_count() as usize == line_starts.len()) catch |err| return err;
-        for (line_starts.items, 0..) |st, row| {
+        for st, row in line_starts.items, [0..) {
             #expect(r.line_start(row as u32) == st) catch |err| return err;
             const e = if (row + 1 < line_starts.len()) line_starts.items[row + 1] - 1 else s.len;
             #expect(r.line_end(row as u32) == e) catch |err| return err;
         }
-        for (0 .. s.len + 1) |o| {
+        for o in [0 .. s.len + 1) {
             if (o < s.len and !is_char_start(s[o])) continue;
             const p = brute_point(s, o);
             #expect(r.offset_to_point(o) == p) catch |err| return err;
@@ -138,7 +138,7 @@ test "块的位图和摘要" {
 
 test "各种换算和照字面算的一致（ASCII、中文、表情、制表符、空行）" {
     const a = testing.allocator();
-    for ([_][]const u8{ "", "\n", "abc", "a\n\nb\n", "中文\t😀\n第二行𝄞x\n\n末行" }) |s| {
+    for s in ([_][]const u8{ "", "\n", "abc", "a\n\nb\n", "中文\t😀\n第二行𝄞x\n\n末行" }) {
         var r = Rope.from_text(a, null, s);
         #expect(r.check()) catch |err| { r.deinit(a); return err; };
         #expect(r.equals(s)) catch |err| { r.deinit(a); return err; };
@@ -166,7 +166,7 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
     ref.append_slice(a, start) catch |err| { ref.deinit(a); mem.free(a, start); return err; };
     var r = Rope.from_text(a, null, ref.items);
     #expect(r.check()) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
-    for (0..3000) |round| {
+    for round in [0..3000) {
         var lo = random_boundary(&rng, ref.items);
         var hi = random_boundary(&rng, ref.items);
         if (lo > hi) {
@@ -268,7 +268,7 @@ test "slice、append、按行和按块遍历" {
     var rng = Rng{ .s = 5 };
     const text = random_text(a, &rng, 5000) catch |err| return err;
     var r = Rope.from_text(a, null, text);
-    for (0..200) |_| {
+    for _ in [0..200) {
         var lo = random_boundary(&rng, text);
         var hi = random_boundary(&rng, text);
         if (lo > hi) {
@@ -368,7 +368,7 @@ test "大文本按格点并行建块，块都在 56～128 字节" {
         #expect(lo >= 56) catch |err| return err;
         #expect(hi <= 128) catch |err| return err;
         #expect(text.len / n >= 100) catch |err| return err; // 读入时块接近装满
-        for (0..1000) |_| {
+        for _ in [0..1000) {
             const o = random_boundary(&rng, text);
             #expect(r.point_to_offset(r.offset_to_point(o)) == o) catch |err| return err;
             #expect(r.utf16_to_offset(r.offset_to_utf16(o)) == o) catch |err| return err;

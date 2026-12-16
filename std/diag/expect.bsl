@@ -105,7 +105,7 @@ fn quote(out: *Buffer, w: Window) void {
     if (w.start != 0) out.text("…");
     out.byte('"');
     const digits = "0123456789abcdef";
-    for (w.start..end) |i| {
+    for i in [w.start..end) {
         const c = w.ptr[i];
         switch (c) {
             '\r' => out.text("\\r"),

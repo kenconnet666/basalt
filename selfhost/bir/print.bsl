@@ -10,7 +10,7 @@ fn edge(w: io.Writer, e: ir.Edge) void {
 }
 
 fn arguments(w: io.Writer, args: []const ir.Id) void {
-    for (args, 0..) |id, i| {
+    for id, i in args, [0..) {
         if (i != 0) w.write(", ").!;
         w.print($"%{id}").!;
     }
@@ -19,14 +19,14 @@ fn arguments(w: io.Writer, args: []const ir.Id) void {
 
 pub fn dump(w: io.Writer, f: *const ir.Function) void {
     w.print($"bir fn {f.name} -> {types.type_name(f.a, f.ret)}\n").!;
-    for (f.blocks.items, 0..) |*b, bb| {
+    for *b, bb in f.blocks.items, [0..) {
         w.print($"bb{bb}(").!;
-        for (b.params.items, 0..) |id, i| {
+        for id, i in b.params.items, [0..) {
             if (i != 0) w.write(", ").!;
             w.print($"%{id}: {types.type_name(f.a, f.values.items[id].ty)}").!;
         }
         w.write(")\n").!;
-        for (b.body.items) |id| {
+        for id in b.body.items {
             const v = &f.values.items[id];
             w.print($"  %{id}: {types.type_name(f.a, v.ty)} = ").!;
             if (v.fast and (v.op == .cmp and f.values.items[v.op.cmp.lhs].ty.data == .float or
@@ -71,7 +71,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                             if (ir.volatile_access(t)) w.write(" volatile").!;
                         },
                     }
-                    for (loc.fields) |i| w.print($".{i}").!;
+                    for i in loc.fields { w.print($".{i}").!; }
                 },
                 .atomic => |a| {
                     w.print($"atomic.{#tag_name(a.op)}").!;
@@ -150,7 +150,7 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                 .fn_ref => |fn_| w.print($"fn_ref {fn_.symbol}").!,
                 .iface => |it| {
                     w.print($"iface %{it.context} {it.table}(").!;
-                    for (it.slots, 0..) |slot, i| {
+                    for slot, i in it.slots, [0..) {
                         if (i != 0) w.write(", ").!;
                         w.write(if (slot) |fn_| fn_.symbol else "_").!;
                     }
@@ -179,11 +179,11 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
             .missing_case => w.write("  missing_case").!,
             .switch_ => |sw| {
                 w.print($"  switch %{sw.subject}").!;
-                for (sw.cases) |cs| {
+                for cs in sw.cases {
                     w.write("\n    case").!;
-                    for (cs.values) |n| w.print($" {n}").!;
-                    for (cs.ranges) |range| w.print($" {range.lo}...{range.hi}").!;
-                    for (cs.errors) |name| w.print($" error.{name}").!;
+                    for n in cs.values { w.print($" {n}").!; }
+                    for range in cs.ranges { w.print($" {range.lo}...{range.hi}").!; }
+                    for name in cs.errors { w.print($" error.{name}").!; }
                     w.print($" -> bb{cs.target}").!;
                     if (cs.hint != .none) w.print($" {#tag_name(cs.hint)}").!;
                 }

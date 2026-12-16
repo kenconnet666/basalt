@@ -16,13 +16,13 @@ pub fn max(a: $T, b: T) T {
 
 fn sum(xs: []const $T) T {
     var s: T = 0;
-    for (xs) |x| s += x;
+    for x in xs { s += x; }
     return s;
 }
 
 fn fill(comptime n: usize, v: i32) [n]i32 {
     var out: [n]i32 = undefined;
-    for (0..n) |i| out[i] = v;
+    for i in [0..n) { out[i] = v; }
     return out;
 }
 
@@ -90,7 +90,7 @@ pub fn main() void {
 
     const three = fill(3, 4);
     io.print("fill:");
-    for (three) |v| {
+    for v in three {
         io.print($" {v}");
     }
     io.println($" sum={sum(three[0..])}");

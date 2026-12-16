@@ -46,7 +46,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     const port = l.port() catch |err| { l.close(fs); return err; };
     var total: u32 = 0;
     var tcp_group = io.Group.init(fs, a);
-    for (0..3) |_| (tcp_group.spawn(serve_one, .{ fs, l }) catch |err| { l.close(fs); return err; });
+    for _ in [0..3) { (tcp_group.spawn(serve_one, .{ fs, l }) catch |err| { l.close(fs); return err; }); }
     tcp_group.spawn(client, .{ fs, port, "hello!", &total }) catch |err| { l.close(fs); return err; };
     tcp_group.spawn(client, .{ fs, port, "basalt", &total }) catch |err| { l.close(fs); return err; };
     tcp_group.spawn(client, .{ fs, port, "echo..", &total }) catch |err| { l.close(fs); return err; };
@@ -66,7 +66,7 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) anyerror!void {
     // DNS：localhost 解析到回环地址（端口填上）；.invalid 保证查不到
     const addrs = io.lookup(fs, a, "localhost", 7) catch |err| { l.close(fs); return err; };
     var loopback = addrs.len > 0;
-    for (addrs) |x| loopback = loopback and x.port == 7 and ((!x.v6 and x.ip[0] == 127) or (x.v6 and x.ip[15] == 1));
+    for x in addrs { loopback = loopback and x.port == 7 and ((!x.v6 and x.ip[0] == 127) or (x.v6 and x.ip[15] == 1)); }
     var missing = false;
     if (io.lookup(fs, a, "no-such-host.invalid", 80)) |xs| {
         mem.free(a, xs);

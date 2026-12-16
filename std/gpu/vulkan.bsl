@@ -313,7 +313,7 @@ pub const Fns = struct {
     // 一个个按 Vulkan 的名字取（名字表 names 和字段一一对应）；缺了哪个是 null
     pub fn load(lib: *const sys.Library) ?Fns {
         var f: Fns = undefined;
-        for (#fields(Fns), 0..) |fd, i| {
+        for fd, i in #fields(Fns), [0..) {
             #field(f, fd.name) = lib.symbol(fd.type, names[i]) orelse return null;
         }
         return f;

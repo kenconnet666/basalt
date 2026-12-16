@@ -46,11 +46,11 @@ pub const Setup = struct {
 
 pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var includes: List(u8) = .{};
-    for (s.headers) |h| includes.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!;
+    for h in s.headers { includes.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!; }
     var args: List([*:0]const u8) = .{};
     args.push(a, z(a, s.clang_exe)).!;
-    for ([_][]const u8{ fmt.alloc_print(a, $"--target={s.triple}").!, "-x", "c", "-std=gnu23", "-fms-extensions" }) |x| args.push(a, z(a, x)).!;
-    for (s.flags) |f| args.push(a, z(a, f)).!;
+    for x in ([_][]const u8{ fmt.alloc_print(a, $"--target={s.triple}").!, "-x", "c", "-std=gnu23", "-fms-extensions" }) { args.push(a, z(a, x)).!; }
+    for f in s.flags { args.push(a, z(a, f)).!; }
     var out = Import{};
     var tr = Tr{ .a, .api, .s };
     tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ").!}").!);
@@ -64,7 +64,7 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     const top = children(a, api, api.get_translation_unit_cursor(tu));
     tr.scan_typedef_names(top);
     var macros: List([]const u8) = .{};
-    for (top) |d| {
+    for d in top {
         if (d.kind == K.macro_definition) {
             if (!tr.in_module(d) or api.cursor_is_macro_builtin(d) != 0) continue;
             const n = tr.spelling(d);
@@ -83,7 +83,7 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     if (macros.items.len != 0) {
         var probes: List(u8) = .{};
         probes.append_slice(a, includes.items).!;
-        for (macros.items) |m| probes.append_slice(a, fmt.alloc_print(a, $"static const __auto_type __bs_m_{m} = ({m});\n").!).!;
+        for m in macros.items { probes.append_slice(a, fmt.alloc_print(a, $"static const __auto_type __bs_m_{m} = ({m});\n").!).!; }
         args.push(a, "-w").!;
         args.push(a, "-ferror-limit=0").!;
         var ignored: ?[]const u8 = null;
@@ -95,7 +95,7 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     }
     if (tr.skipped.items.len != 0) {
         tr.emit("\n// 跳过的（要用就在包里写几行 C 包成对得上的函数，syntax.md 第 17.2 节）：");
-        for (tr.skipped.items) |x| tr.emit(fmt.alloc_print(a, $"//   {x}").!);
+        for x in tr.skipped.items { tr.emit(fmt.alloc_print(a, $"//   {x}").!); }
     }
     out.source = tr.out.to_owned_slice(a).!;
     out.wrappers = tr.wrappers.to_owned_slice(a).!;
@@ -123,7 +123,7 @@ fn parse(a: mem.Allocator, api: *const clang.Api, idx: ?*anyopaque, args: []cons
         return null;
     }
     var errs: List(u8) = .{};
-    for (0..api.get_num_diagnostics(tu)) |i| {
+    for i in [0..api.get_num_diagnostics(tu)) {
         const d = api.get_diagnostic(tu, i as u32);
         if (api.get_diagnostic_severity(d) < 3) { api.dispose_diagnostic(d); continue; }; // 3 error、4 fatal
         if (errs.items.len != 0) errs.push(a, '\n').!;
@@ -177,11 +177,11 @@ fn on_inclusion(file: ?*anyopaque, stack: ?*clang.SourceLocation, depth: u32, da
 fn reserved(s: []const u8) bool {
     if (s.len == 0) return false;
     if (lexer.keyword_kind(s) != .identifier) return true;
-    for ([_][]const u8{ "void", "noreturn", "bool", "usize", "isize", "f32", "f64", "type", "anyerror", "anyopaque", "_" }) |w| {
+    for w in ([_][]const u8{ "void", "noreturn", "bool", "usize", "isize", "f32", "f64", "type", "anyerror", "anyopaque", "_" }) {
         if (s == w) return true;
     }
     if (s.len >= 2 and (s[0] == 'u' or s[0] == 'i')) {
-        for (s[1..]) |ch| {
+        for ch in s[1..] {
             if (ch < '0' or ch > '9') return false;
         }
         return true;
@@ -196,7 +196,7 @@ fn known_typedef(n: []const u8) ?[]const u8 {
         .{ "int8_t", "i8" },     .{ "int16_t", "i16" },    .{ "int32_t", "i32" },     .{ "int64_t", "i64" },    .{ "uint8_t", "u8" },
         .{ "uint16_t", "u16" },  .{ "uint32_t", "u32" },   .{ "uint64_t", "u64" },    .{ "intmax_t", "i64" },   .{ "uintmax_t", "u64" },
     };
-    for (pairs) |p| {
+    for p in pairs {
         if (p[0] == n) return p[1];
     }
     return null;
@@ -206,7 +206,7 @@ fn known_typedef(n: []const u8) ?[]const u8 {
 fn string_lit(a: mem.Allocator, s: []const u8) ?[]const u8 {
     var out: List(u8) = .{};
     out.push(a, '"').!;
-    for (s) |ch| {
+    for ch in s {
         if (ch == '"' or ch == '\\') {
             out.push(a, '\\').!;
             out.push(a, ch).!;
@@ -251,7 +251,7 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
                 'n' => out.push(a, '\n').!,
                 't' => out.push(a, '\t').!,
                 'r' => out.push(a, '\r').!,
-                '0'...'7' => { // 八进制，最多三位
+                ['0'..'7'] => { // 八进制，最多三位
                     var v: u32 = e - '0';
                     var k: u32 = 1;
                     while (k < 3 and i < src.len and src[i] >= '0' and src[i] <= '7') : (k += 1) {
@@ -289,7 +289,7 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
 
 fn slashes(a: mem.Allocator, s: []const u8) []const u8 {
     const out = mem.dupe(a, u8, s).!;
-    for (out) |*ch| {
+    for *ch in out {
         if (ch.* == '\\') ch.* = '/';
     }
     return out;
@@ -363,7 +363,7 @@ const Tr = struct {
         self.api.get_expansion_location(self.api.get_cursor_location(cur), &f, null, null, null);
         if (f == null) return false;
         const file = slashes(self.a, self.api.take(self.a, self.api.get_file_name(f)));
-        for (self.s.headers) |h0| {
+        for h0 in self.s.headers {
             const h = slashes(self.a, h0);
             if (file == h or file.ends_with(fmt.alloc_print(self.a, $"/{h}").!)) return true;
         }
@@ -373,7 +373,7 @@ const Tr = struct {
     // basalt 这边的名字：去掉 strip_prefix（剩下的不是合法的名字时不去），撞上关键字时加 _
     fn name_of(self: *Tr, cn: []const u8) []const u8 {
         var n = cn;
-        for (self.s.strip_prefix) |p| {
+        for p in self.s.strip_prefix {
             if (cn.starts_with(p) and cn.len > p.len and !(cn[p.len] >= '0' and cn[p.len] <= '9')) {
                 n = cn[p.len..];
                 break;
@@ -385,7 +385,7 @@ const Tr = struct {
 
     // typedef struct { … } Foo; 这类：匿名的结构体 / 枚举先记下给它起名的 typedef
     fn scan_typedef_names(self: *Tr, decls: []const Cursor) void {
-        for (decls) |d| {
+        for d in decls {
             if (d.kind == K.linkage_spec) {
                 self.scan_typedef_names(children(self.a, self.api, d));
                 continue;
@@ -493,7 +493,7 @@ const Tr = struct {
         var s: List(u8) = .{};
         s.append_slice(self.a, "?*fn (").!;
         const n = api.get_num_arg_types(fp);
-        for (0..non_neg(n)) |i| {
+        for i in [0..non_neg(n)) {
             const p = self.ty(api.get_arg_type(fp, i as u32), why) orelse return null;
             if (i != 0) s.append_slice(self.a, ", ").!;
             s.append_slice(self.a, p).!;
@@ -542,7 +542,7 @@ const Tr = struct {
         var natural = !is_union;
         var at: u64 = 0;
         var max_align: u64 = 1;
-        for (kids.list.items) |f| {
+        for f in kids.list.items {
             var fname = self.spelling(f);
             if (reserved(fname)) fname = fmt.alloc_print(a, $"{fname}_").!;
             const ft = if (fname.len == 0) "" else (self.ty(api.get_cursor_type(f), &why) orelse "");
@@ -564,7 +564,7 @@ const Tr = struct {
         if (natural and (at != size or max_align != align)) natural = false;
         if (natural) {
             var body: List(u8) = .{};
-            for (fields.items, 0..) |f, i| body.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) " " else ", "}{f.name}: {f.ty}").!).!;
+            for f, i in fields.items, [0..) { body.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) " " else ", "}{f.name}: {f.ty}").!).!; }
             if (body.items.len != 0) body.push(a, ' ').!;
             self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}}};").!);
             const exit_value = name;
@@ -584,7 +584,7 @@ const Tr = struct {
         const ctype = if (ts.index_of("(") == null) ts else if (cname.len != 0) cname else "";
         var not_reachable: List(u8) = .{};
         var methods: Set([]const u8) = .{};
-        for (fields.items) |f| {
+        for f in fields.items {
             if (f.name.len == 0) continue; // 匿名的嵌套结构体 / 联合
             const fty = api.get_cursor_type(f.cur);
             const arr = api.get_canonical_type(fty).kind == T.constant_array or api.get_canonical_type(fty).kind == T.incomplete_array;
@@ -690,7 +690,7 @@ const Tr = struct {
             self.emit(fmt.alloc_print(a, $"pub const {name} = {it};").!);
         }
         self.enums.put(a, k, name).!;
-        for (children(a, api, ed)) |cc| {
+        for cc in children(a, api, ed) {
             if (cc.kind != K.enum_constant_decl) continue;
             const ccn = self.spelling(cc);
             const n = self.name_of(ccn);
@@ -715,7 +715,7 @@ const Tr = struct {
         if (self.blobs.contains(self.key(def))) return true;
         var kids = Kids{ .a = self.a };
         _ = api.type_visit_fields(t, on_field, &kids as ?*anyopaque);
-        for (kids.list.items) |f| {
+        for f in kids.list.items {
             if (self.by_value_unsafe(api.get_cursor_type(f))) return true;
         }
         return false;
@@ -751,7 +751,7 @@ const Tr = struct {
         var ps: List(Param) = .{};
         var pnames: Set([]const u8) = .{};
         const np = api.get_num_arg_types(ft);
-        for (0..non_neg(np)) |i| {
+        for i in [0..non_neg(np)) {
             const pt = api.get_arg_type(ft, i as u32);
             const t = self.ty(pt, &why) orelse {
                 self.skip(cname, why);
@@ -767,7 +767,7 @@ const Tr = struct {
         }
         const ret_by_ptr = self.by_value_unsafe(rt);
         var by_ptr = ret_by_ptr;
-        for (ps.items) |p| by_ptr = by_ptr or p.by_ptr;
+        for p in ps.items { by_ptr = by_ptr or p.by_ptr; }
         const variadic = api.is_function_type_variadic(ft) != 0;
         if ((inline_def or by_ptr) and variadic) {
             self.skip(cname, if (inline_def) "a variadic inline function" else "a variadic function passing a packed / aligned struct by value");
@@ -784,7 +784,7 @@ const Tr = struct {
         }
         if (!inline_def and !by_ptr) { // 直接调
             var params: List(u8) = .{};
-            for (ps.items, 0..) |p, i| params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!;
+            for p, i in ps.items, [0..) { params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!; }
             if (variadic) params.append_slice(a, if (ps.items.len == 0) "..." else ", ...").!;
             const attr = if (cname != name) fmt.alloc_print(a, $"@link_name(\"{cname}\") ").! else "";
             self.emit(fmt.alloc_print(a, $"{attr}pub extern fn {name}({params.items}) {ret};").!);
@@ -806,7 +806,7 @@ const Tr = struct {
             xparams.append_slice(a, fmt.alloc_print(a, $"out: *{ret}").!).!;
             xargs.append_slice(a, "&out").!;
         }
-        for (ps.items, 0..) |p, i| {
+        for p, i in ps.items, [0..) {
             const sep = if (cparams.items.len == 0) "" else ", ";
             const xsep = if (xparams.items.len == 0) "" else ", ";
             if (i != 0) cargs.append_slice(a, ", ").!;
@@ -842,7 +842,7 @@ const Tr = struct {
         }
         self.extern_fns.append_slice(a, fmt.alloc_print(a, $"extern fn {sym}({xparams.items}) {if (ret_by_ptr) "void" else ret};\n").!).!;
         var params: List(u8) = .{};
-        for (ps.items, 0..) |p, i| params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!;
+        for p, i in ps.items, [0..) { params.append_slice(a, fmt.alloc_print(a, $"{if (i == 0) "" else ", "}{p.name}: {p.ty}").!).!; }
         const body = if (ret_by_ptr)
             fmt.alloc_print(a, $"{pre.items} var out: {ret} = undefined; {sym}({xargs.items}); return out;").!
         else
@@ -887,7 +887,7 @@ const Tr = struct {
 
     pub fn top(self: *Tr, d: Cursor) void {
         if (d.kind == K.linkage_spec) { // extern "C" { … }
-            for (children(self.a, self.api, d)) |x| self.top(x);
+            for x in children(self.a, self.api, d) { self.top(x); }
             return;
         }
         if (!self.in_module(d)) return;
@@ -908,7 +908,7 @@ const Tr = struct {
 
     // 初值是一个字符串字面量（外面可能套着括号、隐式转换）时它的内容
     fn string_in(self: *Tr, cur: Cursor) ?[]const u8 {
-        for (children(self.a, self.api, cur)) |k| {
+        for k in children(self.a, self.api, cur) {
             if (k.kind == K.string_literal) return c_string(self.a, self.spelling(k)); // libclang 不单独求字面量的值：照它的源码解
             if (self.string_in(k)) |s| return s;
         }
@@ -919,7 +919,7 @@ const Tr = struct {
     pub fn macros(self: *Tr, decls: []const Cursor) void {
         const api = self.api;
         const a = self.a;
-        for (decls) |vd| {
+        for vd in decls {
             if (vd.kind != K.var_decl) continue;
             const vn = self.spelling(vd);
             if (!vn.starts_with("__bs_m_")) continue;
@@ -1011,7 +1011,7 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
             "pub const VERSION: i32 = 3;",
         };
         var missing: u32 = 0;
-        for (want) |w| {
+        for w in want {
             if (r.source.index_of(w) == null) {
                 io.eprintln($"missing: {w}");
                 missing += 1;

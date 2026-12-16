@@ -39,7 +39,7 @@ fn sq(x: u32) u32 {
 @float_mode(.fast)
 fn sum(xs: []const f32) f32 {
     var s: f32 = 0;
-    for (xs) |x| s += x;
+    for x in xs { s += x; }
     return s;
 }
 
@@ -85,7 +85,7 @@ pub fn main() void {
     io.println($"fast: {sum(xs[0..])}");
 
     var cs: [3]Counters = undefined;
-    for (&cs, 0..) |*c, i| c.* = .{ .a = i as u32, .b = (i * 2 + 3) as u32 };
+    for *c, i in &cs, [0..) { c.* = .{ .a = i as u32, .b = (i * 2 + 3) as u32 }; }
     const on_line = #int_from_ptr(&cs[1].b) % 64 == 0 and #int_from_ptr(&cs[2]) % 64 == 0;
     var o = Outer{ .c = 1, .blk = .{ .x = 7 } };
     const opt: ?Counters = cs[0];

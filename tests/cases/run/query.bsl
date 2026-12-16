@@ -1,5 +1,5 @@
 // 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from 写成 for（数组、切片、lo..hi、List、有 next() / iter() 的），
-// where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for (查询) |y| 的 break 跳出整个、continue 到最里层的下一个；
+// where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for y in (查询) 的 break 跳出整个、continue 到最里层的下一个；
 // into list(a) 收进 List（mem.Error!List(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
 // join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, List(V))；into set(a) 收成 Set(T)；
 // 聚合 into count / sum / min / max / first / last / any / all / avg 不分配，min / max / first / last / avg 是 ?T
@@ -44,11 +44,11 @@ pub fn main() anyerror!void {
         .{ .name = "cy", .age = 70, .city = "london" },
     };
     io.print("adults:");
-    for (from u in users where u.age >= 18 select u.name) |name| io.print($" {name}");
+    for name in (from u in users where u.age >= 18 select u.name) { io.print($" {name}"); }
     io.println("");
 
     io.print("pairs:");
-    for (from i in 0..4 from j in 0..i let s = i + j where s % 2 == 0 select s * 10) |v| {
+    for v in (from i in [0..4) from j in [0..i) let s = i + j where s % 2 == 0 select s * 10) {
         if (v > 40) break;
         io.print($" {v}");
     }
@@ -58,17 +58,17 @@ pub fn main() anyerror!void {
     var adults = from u in users where u.age >= 18 select u.age into list(a) catch |err| return err;
     io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
     io.print("again:");
-    for (from n in adults select n + 1) |x| io.print($" {x}");
+    for x in (from n in adults select n + 1) { io.print($" {x}"); }
     io.println("");
 
     var seen: collections.Set(u32) = .{};
-    for (from c in Countdown{ .n = 4 } where c > 0 select c) |left| _ = seen.put(a, left) catch |err| { seen.deinit(a); adults.deinit(a); return err; };
+    for left in (from c in Countdown{ .n = 4 } where c > 0 select c) { _ = seen.put(a, left) catch |err| { seen.deinit(a); adults.deinit(a); return err; }; }
     var total: u32 = 0;
-    for (from k in seen select k * 2) |d| total += d;
+    for d in (from k in seen select k * 2) { total += d; }
     io.println($"set: {seen.len()} sum {total}");
 
     io.print("into:");
-    for (from x in [_]u32{ 1, 2, 3 } select x * 2 into y where y != 6 or true select y) |z| {
+    for z in (from x in [_]u32{ 1, 2, 3 } select x * 2 into y where y != 6 or true select y) {
         if (z == 6) {
             io.print(" more");
         }
@@ -77,7 +77,7 @@ pub fn main() anyerror!void {
     io.println("");
 
     io.print("labeled:");
-    outer: for (from i in 0..3 from j in 0..2 select .{ i, j }) |p| {
+    outer: for p in (from i in [0..3) from j in [0..2) select .{ i, j }) {
         if (p.0 == 1 and p.1 == 1) break :outer;
         if (p.0 == 2) continue;
         io.print($" {p.0}-{p.1}");
@@ -95,7 +95,7 @@ pub fn main() anyerror!void {
 
     const orders = [_]Order{ .{ .user = "ada", .item = "tea" }, .{ .user = "cy", .item = "map" }, .{ .user = "ada", .item = "pen" } };
     io.print("join:");
-    for (from u in users join o in orders on u.name equals o.user select .{ u.name, o.item }) |p| io.print($" {p.0}:{p.1}");
+    for p in (from u in users join o in orders on u.name equals o.user select .{ u.name, o.item }) { io.print($" {p.0}:{p.1}"); }
     io.println("");
 
     var by_city = from u in users group u.name by u.city into map(a) catch |err| { old_first.deinit(a); names.deinit(a); seen.deinit(a); adults.deinit(a); return err; };

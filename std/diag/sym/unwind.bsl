@@ -14,7 +14,7 @@ pub const Regs = struct {
 
     pub fn init() Regs {
         var x = Regs{};
-        for (0..16) |i| x.r[i] = 0;
+        for i in [0..16) { x.r[i] = 0; }
         return x;
     }
 };
@@ -93,7 +93,7 @@ fn find_func(mod: *const Module, rva: u32) ?Func {
 // 展开一层：regs 是这一帧的寄存器（rip、rsp、被保存的非易失寄存器），改成调用者的；没有可展开的（走到头、栈读不到）返回 false
 pub fn step(mods: []const Module, m: Mem, regs: *Regs) bool {
     var found: ?*const Module = null;
-    for (mods) |*md| {
+    for *md in mods {
         if (regs.rip >= md.base and regs.rip - md.base < md.size) found = md;
     }
     if (found) |md| {

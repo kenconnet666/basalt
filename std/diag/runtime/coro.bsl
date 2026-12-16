@@ -14,7 +14,7 @@ import .frames.{FrameInfo};
 // 等待者的地址从 promise 读，不假设对齐。逐字节拷入本机宽度的值，大小端均按目标布局。
 fn address(p: [*]const u8) usize {
     var bytes: [#size_of(usize)]u8 = undefined;
-    for (0..#size_of(usize)) |i| bytes[i] = p[i];
+    for i in [0..#size_of(usize)) { bytes[i] = p[i]; }
     return #bit_cast(usize, bytes);
 }
 
@@ -29,7 +29,7 @@ pub fn print(cur: [*]const u8) void {
     out.text("async stack (the tasks awaiting this one):\n");
     out.flush();
     var frame = cur;
-    for (0..32) |depth| {
+    for depth in [0..32) {
         const header = #ptr_from_int(*const CoroHeader, #int_from_ptr(frame));
         const pc = function_address(header);
         out.text("  #");

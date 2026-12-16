@@ -54,7 +54,7 @@ fn city_of(user: ?*User) []const u8 {
 fn bounds(xs: []const i32) struct { lo: i32, hi: i32 } {
     var lo = xs[0];
     var hi = xs[0];
-    for (xs) |x| {
+    for x in xs {
         if (x < lo) lo = x;
         if (x > hi) hi = x;
     }
@@ -74,7 +74,7 @@ pub fn main() void {
     draw_text(10, 20, 24);
     draw_text(1, 2, 3, .red);
     io.print(run("build"));
-    for ([_][]const u8{ "run", "r", "x" }) |cmd| {
+    for cmd in ([_][]const u8{ "run", "r", "x" }) {
         io.print(" ");
         io.print(run(cmd));
     }

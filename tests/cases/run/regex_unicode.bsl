@@ -100,7 +100,7 @@ pub fn main() anyerror!void {
     var blow = regex.compile(a, "[ab]*a[ab]{15}$") catch |err| { mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
     const ab = mem.alloc(a, u8, 500000) catch |err| { blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
     var x: u32 = 7;
-    for (ab) |*c| {
+    for *c in ab {
         x = x *% 1103515245 +% 12345;
         c.* = if ((x >> 16) & 1 == 0) 'a' else 'b';
     }

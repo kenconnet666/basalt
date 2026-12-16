@@ -36,7 +36,7 @@ pub const Scopes = struct {
 
     pub fn init(blocks: []const Block, extent: u64) error{invalid_range}!Scopes {
         var active: u32 = 0;
-        for (blocks, 0..) |block, i| {
+        for block, i in blocks, [0..) {
             if (block.site) |site| if (site.call_line == 0) return error.invalid_range;
             if (block.parent > i or block.begin >= block.end or block.end > extent) return error.invalid_range;
             while (active != block.parent) {

@@ -194,7 +194,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         if (after < before and (before - after) as u64 * 10 > before) {
             report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
             if (dump.len != 0) {
-                for ([_]?*llvm.Value{ fv, g }, 1..) |which, k| {
+                for which, k in ([_]?*llvm.Value{ fv, g }), [1..) {
                     const text = api.print_value_to_string(which orelse continue) orelse continue;
                     io.write_file(io.blocking(), fmt.alloc_print(a, $"{dump}/{name}.{k}.ll").!, c.span(text)) catch {};
                     api.dispose_message(text);
@@ -211,7 +211,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
 fn new_param_range(api: *const llvm.Api, f: *llvm.Value, g: *llvm.Value) bool {
     const kind = api.get_enum_attribute_kind_for_name("range".ptr, 5);
     if (kind == 0) return false;
-    for (0..api.count_params(f)) |i| {
+    for i in [0..api.count_params(f)) {
         const at = (i + 1) as u32; // 属性的下标：0 是返回值、1 起是参数
         if (api.get_enum_attribute_at_index(g, at, kind) != null and api.get_enum_attribute_at_index(f, at, kind) == null) return true;
     }
@@ -240,7 +240,7 @@ fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, sectio
     const table = api.get_named_global(m, name) orelse return;
     const entries = api.get_initializer(table) orelse return;
     const count = api.get_num_operands(entries);
-    for (0 .. count as usize) |i| {
+    for i in [0 .. count as usize) {
         const row = api.get_operand(entries, i as u32);
         const priority = api.const_int_get_z_ext_value(api.get_operand(row, 0));
         const func = api.get_operand(row, 1);

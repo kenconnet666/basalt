@@ -124,7 +124,7 @@ const CASES = [
   ['test "name" {}', [['test', 'keyword.other.test.basalt']]],
   // test const / test fn：只给测试用的声明（规格 S 16.4）；别处叫 test 的名字不算
   ['test const cases = 1;', [['test', 'keyword.other.test.basalt'], ['const', 'storage.type.basalt']]],
-  ['test "name" for (cases) |c| {}', [['test', 'keyword.other.test.basalt'], ['for', 'keyword.control.repeat.basalt']]],
+  ['test "name" for c in cases {}', [['test', 'keyword.other.test.basalt'], ['for', 'keyword.control.repeat.basalt']]],
   ['fuzz "parse" |data| {}', [['fuzz', 'keyword.other.test.basalt']]],
   ['pub const Shape = interface { fn area(self: Self) u32; };', [['interface', 'storage.type.basalt']]],
   ['const f = async work(); _ = await f;', [['async', 'keyword.control.flow.basalt'], ['await', 'keyword.control.flow.basalt']]],

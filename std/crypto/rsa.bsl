@@ -32,11 +32,11 @@ pub const RsaPublicKey = struct {
         if (n.len < 128 or n.len > 8 * max_limbs or n[^1] & 1 == 0) return error.unsupported_key; // 1024～4096 位、奇数
         if (e.len == 0 or e.len > 8) return error.unsupported_key;
         var pk = RsaPublicKey{ .n = #zero([max_limbs]u64), .e = 0, .limbs = (n.len + 7) / 8, .k = n.len };
-        for (0..n.len) |i| {
+        for i in [0..n.len) {
             const bit = 8 * i;
             pk.n[bit / 64] |= (n[n.len - 1 - i] as u64) << ((bit % 64) as u6);
         }
-        for (e) |b| pk.e = pk.e << 8 | b;
+        for b in e { pk.e = pk.e << 8 | b; }
         if (pk.e < 3 or pk.e & 1 == 0) return error.unsupported_key;
         return pk;
     }
@@ -65,7 +65,7 @@ const Der = struct {
             const n = len & 0x7f;
             if (n == 0 or n > 2 or self.s.len < 2 + n) return error.bad_encoding;
             len = 0;
-            for (0..n) |i| len = len << 8 | self.s[2 + i];
+            for i in [0..n) { len = len << 8 | self.s[2 + i]; }
             at = 2 + n;
         }
         if (self.s.len - at < len) return error.bad_encoding;
@@ -92,7 +92,7 @@ fn public_op(out: []u8, sig: []const u8, pk: *const RsaPublicKey) RsaError!void 
     if (sig.len != pk.k) return error.signature_verification_failed;
     const nl = pk.limbs;
     var s = #zero([max_limbs]u64);
-    for (0..sig.len) |i| {
+    for i in [0..sig.len) {
         const bit = 8 * i;
         s[bit / 64] |= (sig[sig.len - 1 - i] as u64) << ((bit % 64) as u6);
     }
@@ -117,7 +117,7 @@ fn public_op(out: []u8, sig: []const u8, pk: *const RsaPublicKey) RsaError!void 
     var one = #zero([max_limbs]u64);
     one[0] = 1;
     m.mul(t[0..nl], acc[0..nl], one[0..nl]);
-    for (0..pk.k) |i| {
+    for i in [0..pk.k) {
         const b = 8 * i;
         out[pk.k - 1 - i] = #trunc(u8, t[b / 64] >> ((b % 64) as u6));
     }
@@ -192,9 +192,9 @@ pub const RsaPrivateKey = struct {
         mp.mod_mul(h[0..hl], diff[0..hl], self.qinv[0..hl]);
         // m = m2 + h·q（不取模：小于 n）
         var res = #zero([max_limbs]u64);
-        for (0..hl) |i| {
+        for i in [0..hl) {
             var c: u64 = 0;
-            for (0..hl) |j| {
+            for j in [0..hl) {
                 const t = (res[i + j] as u128) + (h[i] as u128) * (self.q[j] as u128) + (c as u128);
                 res[i + j] = #trunc(u64, t);
                 c = #trunc(u64, t >> 64);
@@ -202,12 +202,12 @@ pub const RsaPrivateKey = struct {
             res[i + hl] = c;
         }
         var c: u64 = 0;
-        for (0..nl) |i| {
+        for i in [0..nl) {
             const t = (res[i] as u128) + (if (i < hl) m2[i] else 0) as u128 + (c as u128);
             res[i] = #trunc(u64, t);
             c = #trunc(u64, t >> 64);
         }
-        for (0..k) |i| {
+        for i in [0..k) {
             const b = 8 * i;
             out[k - 1 - i] = #trunc(u8, res[b / 64] >> ((b % 64) as u6));
         }
@@ -215,7 +215,7 @@ pub const RsaPrivateKey = struct {
         var back: [8 * max_limbs]u8 = undefined;
         public_op(back[0..k], out[0..k], &self.pk) catch return error.bad_encoding;
         var bad: u8 = 0;
-        for (0..k) |i| bad |= back[i] ^ m_bytes[i];
+        for i in [0..k) { bad |= back[i] ^ m_bytes[i]; }
         if (bad != 0) return error.bad_encoding;
     }
 };
@@ -230,16 +230,16 @@ fn strip(v: []const u8) []const u8 {
 fn load(out: []u64, be: []const u8) RsaError!void {
     const v = strip(be);
     if (v.len > 8 * out.len) return error.unsupported_key;
-    for (out) |*x| x.* = 0;
-    for (0..v.len) |i| {
+    for *x in out { x.* = 0; }
+    for i in [0..v.len) {
         const bit = 8 * i;
         out[bit / 64] |= (v[v.len - 1 - i] as u64) << ((bit % 64) as u6);
     }
 }
 
 fn load_be(out: []u64, be: []const u8) void {
-    for (out) |*x| x.* = 0;
-    for (0..be.len) |i| {
+    for *x in out { x.* = 0; }
+    for i in [0..be.len) {
         const bit = 8 * i;
         out[bit / 64] |= (be[be.len - 1 - i] as u64) << ((bit % 64) as u6);
     }
@@ -252,8 +252,8 @@ fn mod_exp_half(out: *[half_limbs]u64, m: *const [max_limbs]u64, nl: usize, p: *
     // m mod p：m = hi·R + lo（R = 2^(64·hl)），hi·R mod p = mul(hi, R²)
     var lo = #zero([half_limbs]u64);
     var hi = #zero([half_limbs]u64);
-    for (0..hl) |i| lo[i] = m[i];
-    for (0 .. nl - hl) |i| hi[i] = m[hl + i];
+    for i in [0..hl) { lo[i] = m[i]; }
+    for i in [0 .. nl - hl) { hi[i] = m[hl + i]; }
     var a = #zero([half_limbs]u64);
     var b = #zero([half_limbs]u64);
     mp.mul(a[0..hl], hi[0..hl], rr[0..hl]);
@@ -268,7 +268,7 @@ fn mod_exp_half(out: *[half_limbs]u64, m: *const [max_limbs]u64, nl: usize, p: *
     mp.mul(table[0][0..hl], one[0..hl], rr[0..hl]); // R mod p
     table[1] = #zero([half_limbs]u64);
     mp.mul(table[1][0..hl], base[0..hl], rr[0..hl]);
-    for (2..16) |i| {
+    for i in [2..16) {
         table[i] = #zero([half_limbs]u64);
         mp.mul(table[i][0..hl], table[i - 1][0..hl], table[1][0..hl]);
     }
@@ -277,16 +277,16 @@ fn mod_exp_half(out: *[half_limbs]u64, m: *const [max_limbs]u64, nl: usize, p: *
     var i: usize = hl * 16; // 4 位一窗，从最高的窗往下
     while (i > 0) {
         i -= 1;
-        for (0..4) |_| {
+        for _ in [0..4) {
             mp.mul(t[0..hl], acc[0..hl], acc[0..hl]);
             acc = t;
         }
         const w = (e[i / 16] >> ((4 * (i % 16)) as u6)) & 15;
         // 16 个都扫一遍，按掩码挑出第 w 个（不按秘密的指数查表）
         var sel = #zero([half_limbs]u64);
-        for (0..16) |j| {
+        for j in [0..16) {
             const mask = 0 -% (((j as u64) ^ w) == 0) as u64;
-            for (0..hl) |k| sel[k] |= table[j][k] & mask;
+            for k in [0..hl) { sel[k] |= table[j][k] & mask; }
         }
         mp.mul(t[0..hl], acc[0..hl], sel[0..hl]);
         acc = t;
@@ -305,10 +305,10 @@ pub fn sign_pkcs1v15(H: type, out: []u8, digest: []const u8, sk: *const RsaPriva
     em[0] = 0;
     em[1] = 1;
     const ps_end = k - t_len - 1;
-    for (2..ps_end) |i| em[i] = 0xff;
+    for i in [2..ps_end) { em[i] = 0xff; }
     em[ps_end] = 0;
-    for (0..info.len) |i| em[ps_end + 1 + i] = info[i];
-    for (0..H.digest_len) |i| em[k - H.digest_len + i] = digest[i];
+    for i in [0..info.len) { em[ps_end + 1 + i] = info[i]; }
+    for i in [0..H.digest_len) { em[k - H.digest_len + i] = digest[i]; }
     sk.private_op(out[0..k], em[0..k]) catch |err| return err;
     return out[0..k];
 }
@@ -336,11 +336,11 @@ pub fn sign_pss(H: type, out: []u8, digest: []const u8, sk: *const RsaPrivateKey
     const db_len = em_len - hlen - 1;
     // DB = 00…00 || 01 || 盐，异或上 MGF1(H)
     em[db_len - hlen - 1] = 1;
-    for (0..hlen) |i| em[db_len - hlen + i] = salt[i];
+    for i in [0..hlen) { em[db_len - hlen + i] = salt[i]; }
     mgf1_xor(H, em[0..db_len], &mh);
     const unused = (8 * em_len - em_bits) as u3;
     if (unused != 0) em[0] &= 0xff >> unused;
-    for (0..hlen) |i| em[db_len + i] = mh[i];
+    for i in [0..hlen) { em[db_len + i] = mh[i]; }
     em[em_len - 1] = 0xbc;
     sk.private_op(out[0..k], em_full[0..k]) catch |err| return err;
     return out[0..k];
@@ -363,10 +363,10 @@ pub fn verify_pkcs1v15(H: type, sig: []const u8, digest: []const u8, pk: *const 
     if (pk.k < t_len + 11) return error.signature_verification_failed;
     var bad: u8 = em[0] | (em[1] ^ 1);
     const ps_end = pk.k - t_len - 1;
-    for (2..ps_end) |i| bad |= em[i] ^ 0xff;
+    for i in [2..ps_end) { bad |= em[i] ^ 0xff; }
     bad |= em[ps_end];
-    for (0..info.len) |i| bad |= em[ps_end + 1 + i] ^ info[i];
-    for (0..H.digest_len) |i| bad |= em[pk.k - H.digest_len + i] ^ digest[i];
+    for i in [0..info.len) { bad |= em[ps_end + 1 + i] ^ info[i]; }
+    for i in [0..H.digest_len) { bad |= em[pk.k - H.digest_len + i] ^ digest[i]; }
     if (bad != 0) return error.signature_verification_failed;
 }
 
@@ -381,7 +381,7 @@ fn mgf1_xor(H: type, out: []u8, seed: []const u8) void {
         h.update(&c);
         const block = h.final();
         const n = #min(out.len - done, H.digest_len);
-        for (0..n) |i| out[done + i] ^= block[i];
+        for i in [0..n) { out[done + i] ^= block[i]; }
         done += n;
         counter += 1;
     }
@@ -407,13 +407,13 @@ pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPu
     const unused_bits = (8 * em_len - em_bits) as u3;
     if (unused_bits != 0 and em[0] >> ((8 - (unused_bits as u32)) as u3) != 0) return error.signature_verification_failed;
     var db: [8 * max_limbs]u8 = undefined;
-    for (0..db_len) |i| db[i] = em[i];
+    for i in [0..db_len) { db[i] = em[i]; }
     mgf1_xor(H, db[0..db_len], h_part);
     if (unused_bits != 0) db[0] &= 0xff >> unused_bits;
     // DB = 00…00 || 01 || 盐
     const ps_len = db_len - slen - 1;
     var bad: u8 = db[ps_len] ^ 1;
-    for (0..ps_len) |i| bad |= db[i];
+    for i in [0..ps_len) { bad |= db[i]; }
     if (bad != 0) return error.signature_verification_failed;
     var h = H.init();
     const zeros = #zero([8]u8);
@@ -421,7 +421,7 @@ pub fn verify_pss(H: type, sig: []const u8, digest: []const u8, pk: *const RsaPu
     h.update(digest);
     h.update(db[db_len - slen .. db_len]);
     const want = h.final();
-    for (0..hlen) |i| bad |= want[i] ^ h_part[i];
+    for i in [0..hlen) { bad |= want[i] ^ h_part[i]; }
     if (bad != 0) return error.signature_verification_failed;
 }
 
@@ -482,7 +482,7 @@ test "RSA 签名：PKCS#1 v1.5 的和 cryptography（OpenSSL）逐字节一样�
     verify_pss(Sha256, s2, &digest, &sk.pk) catch |err| return err;
     #expect(!(s1 == s2)) catch |err| return err;
     var d384: [48]u8 = undefined;
-    for (0..48) |i| d384[i] = #trunc(u8, i * 5);
+    for i in [0..48) { d384[i] = #trunc(u8, i * 5); }
     var p3: [512]u8 = undefined;
     verify_pss(Sha384, sign_pss(Sha384, &p3, &d384, &sk) catch |err| return err, &d384, &sk.pk) catch |err| return err;
 }

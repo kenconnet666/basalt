@@ -227,18 +227,18 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) ProcessE
     var app_w: List(u16) = .{};
     if (cmd.program) |p| (append_wide(a, p, &app_w, true) catch |err| { app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; });
     var ends: [3]Ends = .{ .{ .child = null, .parent = null }, .{ .child = null, .parent = null }, .{ .child = null, .parent = null } };
-    const release: Fn() void = || => { for (0..3) |i| {
+    const release: Fn() void = || => { for i in [0..3) {
         if (ends[i].child) |h| _ = CloseHandle(h); // 子进程那头：起完（或者失败）都不要了
     } };;
-    const rollback: Fn() void = || => { for (0..3) |i| {
+    const rollback: Fn() void = || => { for i in [0..3) {
         if (ends[i].parent) |h| _ = CloseHandle(h);
     } };;
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
-    for (0..3) |i| ends[i] = std_end(modes[i], i, overlapped) catch |err| { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; };
+    for i in [0..3) { ends[i] = std_end(modes[i], i, overlapped) catch |err| { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return err; }; }
     // 只让子进程继承这几个句柄
     var handles: [3]?*anyopaque = .{ null, null, null };
     var count: usize = 0;
-    for (0..3) |i| {
+    for i in [0..3) {
         if (ends[i].child) |h| {
             handles[count] = h;
             count += 1;
@@ -352,7 +352,7 @@ fn std_end(mode: Stdio, which: usize, overlapped: bool) ProcessError!Ends {
 fn pipe_name(buf: *[64]u16) void {
     const prefix = "\\\\.\\pipe\\basalt-";
     var n: usize = 0;
-    for (prefix) |ch| {
+    for ch in prefix {
         buf[n] = ch;
         n += 1;
     }

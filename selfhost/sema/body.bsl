@@ -23,7 +23,7 @@ const Loop = struct {
     owns_iterator: bool = false, // 离开循环前必须先释放临时迭代器。
     iter: ?*hir.While = null, // 反射循环 的这一遍：continue 跳出它
     dispatch: ?*hir.Local = null, // 带标签的 switch：continue :sw 值 写进它、再分派一次
-    cont: ?*hir.While = null, // for (查询) |x|：break 跳出整个（w），continue 到最里层的这一个循环
+    cont: ?*hir.While = null, // for x in (查询)：break 跳出整个（w），continue 到最里层的这一个循环
     used_break: bool = false,
     used_cont: bool = false,
 };
@@ -106,9 +106,9 @@ pub const Body = struct {
         if (self.facts.items.len == 0 or l.ty.data != .union_ or !l.ty.data.union_.choice) return null;
         var remaining: ?u32 = null;
         const variants = l.ty.data.union_.variants.items;
-        for (variants, 0..) |_, i| {
+        for _, i in variants, [0..) {
             var possible = true;
-            for (self.facts.items) |f| {
+            for f in self.facts.items {
                 if (f.local == l and (f.variant == i) != f.matches) {
                     possible = false;
                     break;
@@ -207,10 +207,10 @@ pub fn is_err(t: *const Type) bool {
 // first 以后的诊断里和前面一样的（编号、位置、说法）去掉
 fn drop_repeats(w: *World, first: usize) void {
     var kept = first;
-    for (first..w.diags.items.len) |i| {
+    for i in [first..w.diags.items.len) {
         const d = w.diags.items[i];
         var dup = false;
-        for (w.diags.items[0..first]) |e| dup = dup or (e.code == d.code and e.span.unit == d.span.unit and e.span.begin == d.span.begin and e.message == d.message);
+        for e in w.diags.items[0..first] { dup = dup or (e.code == d.code and e.span.unit == d.span.unit and e.span.begin == d.span.begin and e.message == d.message); }
         if (dup) {
             if (d.severity == .error_) w.errors -= 1;
             continue;
@@ -242,7 +242,7 @@ pub fn new_test(c: *Checker, t: *ast.TestDecl, index: usize) void {
     var ps: List(*Type) = .{};
     if (t.is_fuzz) { // 收输入的字节；带类型的参数在体的开头从字节切出来（fuzz_inputs）
         const typed = typed_fuzz(t);
-        for (t.fuzz) |p| {
+        for p in t.fuzz {
             const cap = p.pattern;
             if (cap.by_ref or cap.destructure) c.err("S005", c.at(cap.span), "a fuzz block's inputs are plain names: 'fuzz \"…\" |data| { … }' or 'fuzz \"…\" |n: u16, s: []const u8| { … }'");
             if (typed and p.ty == null) c.err("S005", c.at(cap.span), fmt.alloc_print(a, $"'{cap.name}' needs a type: when one input of a fuzz block has a type, every one does").!);
@@ -301,7 +301,7 @@ fn fuzz_inputs(b: *Body, func: *hir.Function, t: *ast.TestDecl, body: *hir.Block
     const s = t.name_span;
     const data = local_ref(b, func.params[0], s);
     body.stmts.push(a, st(b, s, .{ .expr = call_std(b, "std.diag.fuzz", "begin", &.{}, &.{data}, b.at(s)) })).!;
-    for (t.fuzz, 0..) |p, k| {
+    for p, k in t.fuzz, [0..) {
         const tn = p.ty orelse continue; // 报过了
         const ty = resolve_type(b.ctx(), tn);
         if (is_err(ty)) continue;
@@ -315,13 +315,13 @@ fn fuzz_inputs(b: *Body, func: *hir.Function, t: *ast.TestDecl, body: *hir.Block
     }
 }
 
-// 表测试的头 for (cases) |c|：cases 是数组或者指向数组的指针（组数编译期就知道，build.md 第 3 节），
+// 表测试的头 for c in cases：cases 是数组或者指向数组的指针（组数编译期就知道，build.md 第 3 节），
 // 捕获同 for 的（|c|、|*c|、解构）；返回组数
 fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u32 {
     const f = tb.data.for_loop;
     if (f.operands.len != 1 or f.captures.len != 1 or f.operands[0].data == .range) {
-        rep(b, "S002", tb.span, $"a table test takes one array of cases and one capture: 'test \"…\" for (cases) |c| {{ … }}'");
-        for (f.captures) |*cap| declare_failed(b, cap);
+        rep(b, "S002", tb.span, $"a table test takes one array of cases and one capture: 'test \"…\" for c in cases {{ … }}'");
+        for *cap in f.captures { declare_failed(b, cap); }
         return 0;
     }
     var xs = check(b, f.operands[0], null);
@@ -332,7 +332,7 @@ fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u3
     }
     if (t.data != .array) {
         if (!is_err(t)) rep(b, "S002", f.operands[0].span, $"a table test needs an array of cases (its length is known when compiling), found {tname(b, xs.ty)}");
-        for (f.captures) |*cap| declare_failed(b, cap);
+        for *cap in f.captures { declare_failed(b, cap); }
         return 0;
     }
     if (!is_place(xs)) {
@@ -354,7 +354,7 @@ fn check_body(c: *Checker, func: *hir.Function) void {
     func.checking = true;
     var b = Body{ .x = .{ .c, .owner = func.owner, .env = func.env, .self_t = func.self_t, .iface = func.iface, .bounds = func.bounds }, .func };
     b.push_scope();
-    for (func.params) |p| {
+    for p in func.params {
         if (p.name == "_") continue;
         if (b.find_local(p.name) != null) {
             c.err("S003", p.span, fmt.alloc_print(c.al(), $"parameter '{p.name}' is declared twice").!);
@@ -391,7 +391,7 @@ fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
     const ret = func.ty.?.data.function.ret;
     if (ret.data != .void_ and ret.data != .noreturn) rep(b, "S025", func.decl.name_span, $"a '@naked' function returns void or noreturn: its '#asm' puts the result in the registers itself");
     const stmts: []*ast.Node = if (body.data == .block) body.data.block.stmts else &.{body};
-    for (stmts) |s| {
+    for s in stmts {
         if (s.data == .builtin_call and s.data.builtin_call.name == "asm") continue;
         rep(b, "S025", s.span, $"a '@naked' function's body is only '#asm(…)' statements (it has no stack frame for locals, calls or a return value)");
         return;
@@ -417,10 +417,10 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         }
     }
     if (b.x.c.w.errors > errors) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
-    for (func.params) |p| unused(b, p, "parameter ");
-    for (b.locals.items) |l| unused(b, l, "");
+    for p in func.params { unused(b, p, "parameter "); }
+    for l in b.locals.items { unused(b, l, ""); }
     warn_release_hints(b);
-    for (b.owned.items) |l| {
+    for l in b.owned.items {
         if (!l.used or l.released) continue;
         b.x.c.warn("S106", l.span, fmt.alloc_print(b.al(), $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over").!);
     }
@@ -459,7 +459,7 @@ fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_mut: 
 // （同 Zig；别的实例、平台上走得到，所以也不报 S104）：同不查的那支，里面用到的名字记成用过、给 LSP 试着查一遍
 pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
     var dead = false;
-    for (stmts, 0..) |s, k| {
+    for s, k in stmts, [0..) {
         if (!dead and blk.stmts.items.len != 0 and diverges(blk.stmts.items[^1])) {
             warn(b, "S104", s.span, $"this code is never reached");
             dead = true;
@@ -502,7 +502,7 @@ fn register_close(b: *Body, blk: *hir.Block, n: *ast.Node, stmts: []*ast.Node) v
     const closure = if (callback.data == .stmt_expr) callback.data.stmt_expr.value orelse callback else callback;
     if (closure.data == .make_closure and args[0].data == .lambda) {
         if (args[0].data.lambda.body) |action| {
-            for (closure.data.make_closure.func.captured) |local| {
+            for local in closure.data.make_closure.func.captured {
                 if (close_release(b, action, local.name) != null) local.released = true;
             }
         }
@@ -799,7 +799,7 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     }
     const func = b.func.?;
     if (func.decl.is_async) return tail_fail(b, bn, span, "can't bypass coroutine completion");
-    for (b.loops.items) |loop| {
+    for loop in b.loops.items {
         if (loop.owns_iterator) return tail_fail(b, bn, span, "can't bypass iterator cleanup; use an ordinary return");
     }
     const me_t = func.ty.?;
@@ -827,15 +827,15 @@ fn tail_return(b: *Body, n: *ast.Node, bn: *ast.Node, bc: ast.BuiltinCall) *hir.
     const it = it_t.data.function;
     var same = it.ret == me.ret and it.params.len == me.params.len;
     if (same) {
-        for (me.params, 0..) |p, i| same = same and it.params[i] == p;
+        for p, i in me.params, [0..) { same = same and it.params[i] == p; }
     }
     if (!same) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"needs the callee to take and return the same types as '{func.display}' ({tname(b, me_t)}), found {tname(b, it_t)}").!);
-    for (me.params) |p| {
+    for p in me.params {
         if (in_memory(p)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"can't pass {tname(b, p)}: it goes by address into the caller's frame; pass a pointer").!);
     }
     if (in_memory(me.ret)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"can't return {tname(b, me.ret)}: it goes through the caller's memory").!);
     if (is_cv) { // 经 *fn：C 的约定，只认两边传法一样的标量
-        for (me.params) |p| {
+        for p in me.params {
             if (!c_plain(p)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"through a '*fn' can only pass scalars that C passes the same way (32- or 64-bit integers, floats, pointers, enums over those), found {tname(b, p)}").!);
         }
         if (!c_plain(me.ret)) return tail_fail(b, bn, span, fmt.alloc_print(b.al(), $"through a '*fn' can only return a scalar that C returns the same way, found {tname(b, me.ret)}").!);
@@ -999,12 +999,12 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         ty = b.tt().error_t;
     }
     if (types.comptime_only(ty) and !in_type_fn(b)) { // 类型、#fields 的项：类型函数以外不能存进变量
-        rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for (#fields(T)) |f|')");
+        rep(b, "S019", v.name_span, $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for f in #fields(T)')");
         ty = b.tt().error_t;
     }
     const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
     if (v.ty == null) code_index.index_hint(b.x.c, b.at(v.name_span), ty); // LSP 的行内提示：推出来的类型
-    for (v.attrs) |a| {
+    for a in v.attrs {
         if (a.name == "align") l.align = attr_align(b.x, a) else other_attr(b.x.c, a, "a local variable");
     }
     if (resource_type(ty)) {
@@ -1157,7 +1157,7 @@ fn diverges_in(s: *const hir.Stmt, here: bool) bool {
     switch (s.data) {
         .break_, .continue_ => return true,
         .block => |blk| {
-            for (blk.stmts.items) |x| {
+            for x in blk.stmts.items {
                 if (diverges_in(x, here)) return true;
             }
             return false;
@@ -1167,7 +1167,7 @@ fn diverges_in(s: *const hir.Stmt, here: bool) bool {
             return diverges_in(i.then, here) and diverges_in(i.otherwise.?, here);
         },
         .switch_ => |w| {
-            for (w.cases) |c| {
+            for c in w.cases {
                 if (!diverges_in(c.body.?, here)) return false;
             }
             return w.otherwise == null or diverges_in(w.otherwise.?, here);
@@ -1181,7 +1181,7 @@ pub fn terminates(s: *const hir.Stmt) bool {
     switch (s.data) {
         .return_, .unreachable_ => return true,
         .block => |blk| {
-            for (blk.stmts.items) |x| {
+            for x in blk.stmts.items {
                 if (terminates(x)) return true;
             }
             return false;
@@ -1196,7 +1196,7 @@ pub fn terminates(s: *const hir.Stmt) bool {
         },
         .expr => |e| return e.ty.data == .noreturn,
         .switch_ => |w| { // 没有 else 时穷尽过（检查过）：每个分支都走不到末尾就走不到
-            for (w.cases) |c| {
+            for c in w.cases {
                 if (!terminates(c.body.?)) return false;
             }
             return w.otherwise == null or terminates(w.otherwise.?);
@@ -1209,7 +1209,7 @@ fn has_break(s: *const hir.Stmt, target: *const hir.While) bool {
     return switch (s.data) {
         .break_ => |br| br.target == target,
         .block => |blk| {
-            for (blk.stmts.items) |x| {
+            for x in blk.stmts.items {
                 if (has_break(x, target)) return true;
             }
             return false;
@@ -1217,7 +1217,7 @@ fn has_break(s: *const hir.Stmt, target: *const hir.While) bool {
         .if_ => |i| has_break(i.then, target) or (i.otherwise != null and has_break(i.otherwise.?, target)),
         .while_ => |w| has_break(w.body.?, target) or (w.cont != null and has_break(w.cont.?, target)),
         .switch_ => |w| {
-            for (w.cases) |c| {
+            for c in w.cases {
                 if (has_break(c.body.?, target)) return true;
             }
             return w.otherwise != null and has_break(w.otherwise.?, target);
@@ -1232,7 +1232,7 @@ fn has_break(s: *const hir.Stmt, target: *const hir.While) bool {
 
 fn has_break_in(e: *hir.Expr, target: *const hir.While) bool {
     if (e.data == .stmt_expr) {
-        for (e.data.stmt_expr.body.stmts.items) |s| {
+        for s in e.data.stmt_expr.body.stmts.items {
             if (has_break(s, target)) return true;
         }
     }
@@ -1278,7 +1278,7 @@ fn deinit_call(n: *ast.Node, name: []const u8) ?*ast.Node {
 // 只认关闭回调中直接执行的释放。条件分支或提前返回之后的释放不能保证执行。
 fn close_release(b: *Body, action: *ast.Node, name: []const u8) ?*ast.Node {
     if (action.data != .block) return deinit_call(action, name);
-    for (action.data.block.stmts) |s| {
+    for s in action.data.block.stmts {
         if (deinit_call(s, name)) |call| return call;
         if (skips_release(b, s, name)) return null;
     }
@@ -1291,7 +1291,7 @@ fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
         .lambda => return false,
         .return_expr => return true,
         .block => |blk| {
-            for (blk.stmts) |s| {
+            for s in blk.stmts {
                 if (deinit_call(s, name) != null) return false;
                 if (skips_release(b, s, name)) return true;
             }
@@ -1301,7 +1301,7 @@ fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
     }
     var kids: List(*ast.Node) = .{};
     ast.children(b.al(), n, &kids).!;
-    for (kids.items) |k| {
+    for k in kids.items {
         if (skips_release(b, k, name)) { kids.deinit(b.al()); return true; };
     }
     kids.deinit(b.al());
@@ -1310,13 +1310,13 @@ fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
 
 // 同一作用域中的显式释放，检查前面的出口和紧随其后的错误转交。
 fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
-    for (stmts, 0..) |s, i| {
+    for s, i in stmts, [0..) {
         if (s.data != .var_decl) continue;
         const v = s.data.var_decl;
         if (v.pattern != null or v.is_comptime or v.name.len == 0 or v.name == "_") continue;
         const l = b.find_local(v.name) orelse continue;
         if (!resource_type(l.ty)) continue;
-        for (stmts[i + 1 ..], i + 1 ..) |sj, j| {
+        for sj, j in stmts[i + 1 ..], [i + 1 ..) {
             const call = deinit_call(sj, v.name) orelse continue;
             if (j + 1 < stmts.len and stmts[j + 1].data == .return_expr) {
                 if (stmts[j + 1].data.return_expr) |value| {
@@ -1326,7 +1326,7 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
                     }
                 }
             }
-            for (stmts[i + 1 .. j]) |x| {
+            for x in stmts[i + 1 .. j] {
                 if (!skips_release(b, x, v.name)) continue;
                 b.hints.push(b.al(), .{ .local = l, .decl = v, .call }).!;
                 break;
@@ -1337,7 +1337,7 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
 }
 
 fn warn_release_hints(b: *Body) void {
-    for (b.hints.items) |h| {
+    for h in b.hints.items {
         if (h.local.copied) continue;
         const call = n_text(b, h.call.span);
         warn(b, "S110", h.decl.name_span, $"a 'return' between '{h.decl.name}' and its '{call}' skips the release (a leak): release it before returning or use a scoped callback");
@@ -1455,7 +1455,7 @@ fn prong_body(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_varia
     const body_span = if (pr.body) |x| x.span else pr.span;
     const body = new_block(b, body_span);
     b.push_scope();
-    for (pr.captures) |*c| {
+    for *c in pr.captures {
         if (s.tup and pr.items.len != 1) {
             rep(b, "S002", c.span, $"a capture on a tuple's switch goes with a prong of one pattern");
             bind_capture(b, c, error_expr(b, c.span), body);
@@ -1501,7 +1501,7 @@ fn covers_all(b: *Body, seen: []SeenRange, t: *Type) bool {
     const sorted = mem.dupe(b.al(), SeenRange, seen).!;
     sorted.sort_by(less_range);
     var need = lo;
-    for (sorted) |r| {
+    for r in sorted {
         if (need < r.lo) return false; // 中间有空
         if (r.hi >= need) {
             if (r.hi == top) return true;
@@ -1526,7 +1526,7 @@ pub fn choice_index(b: *Body, u: *types.UnionInfo, item: *ast.Node) ?usize {
     }
     const t = resolve_type(b.ctx(), item);
     if (is_err(t)) return null;
-    for (u.variants.items, 0..) |v, i| {
+    for v, i in u.variants.items, [0..) {
         if (v.name != "null" and v.payload == t) return i;
     }
     rep(b, "S002", item.span, $"'{tname(b, t)}' is not an alternative of '{u.named.display}'");
@@ -1557,7 +1557,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         rep(b, "S002", sw.operand.span, $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them)");
     }
     var guarded_any = false;
-    for (sw.prongs) |pr| guarded_any = guarded_any or pr.guard != null;
+    for pr in sw.prongs { guarded_any = guarded_any or pr.guard != null; }
     // 被 switch 的值编译期就知道（builtin.os、#type_kind(T)、常量）：分支的项照常查（重复、穷尽），体只查走到的那个，
     // 别的不查也不生成（同 Zig，同编译期就知道条件的 if）。带标签的（运行时再分派）、有守卫的、按元组分的照常
     const ct: ?CtKey = if (usable and sw.label.len == 0 and !guarded_any and !tup) ct_key(b, subj, ut) else null;
@@ -1567,8 +1567,8 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     // 整个包在一个循环里；continue :sw y 把 y 写进去再分派一次，分支走完跳出循环
     var dispatch_loop: ?*hir.While = null;
     if (sw.label.len != 0) {
-        for (sw.prongs) |pr| {
-            for (pr.captures) |c| {
+        for pr in sw.prongs {
+            for c in pr.captures {
                 if (c.by_ref) rep(b, "S002", c.span, $"a labeled switch dispatches on its own copy of the value: capture by value ('|x|')");
             }
         }
@@ -1603,7 +1603,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     var typed = !untyped;
     const prongs = expand_prongs(b, sw, ut);
     var group_mark: usize = 0;
-    for (prongs, 0..) |*xp, pi| {
+    for *xp, pi in prongs, [0..) {
         const pr = &xp.prong;
         if (xp.group >= 0 and (pi == 0 or prongs[pi - 1].group != xp.group)) group_mark = w.diags.items.len;
         const guarded = pr.guard != null;
@@ -1619,7 +1619,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             if (pr.guard) |g| rep(b, "S002", g.span, $"the 'else' prong can't have a guard");
             has_else = true;
         }
-        for (pr.items) |item| {
+        for item in pr.items {
             if (!usable) break;
             if (tup) {
                 const m = tuple_match(b, item, sty, subj, &tuple_variants) orelse continue; // 一个模式时捕获用它
@@ -1749,7 +1749,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                 rep(b, "S021", n.span, $"switch on any error needs an 'else' prong");
             } else {
                 var missing: List(u8) = .{};
-                for (e.names) |name| {
+                for name in e.names {
                     if (seen_names.items.contains(name)) continue;
                     if (missing.items.len != 0) missing.append_slice(b.al(), ", ").!;
                     missing.append_slice(b.al(), "error.").!;
@@ -1761,9 +1761,9 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         } else if (ut != null or et != null) {
             const members = if (ut) |u| u.tag.?.data.enum_.members.items else et.?.members.items;
             var missing: List(u8) = .{};
-            for (members) |m| {
+            for m in members {
                 var hit = false;
-                for (seen.items) |r| hit = hit or (r.lo <= m.value and m.value <= r.hi);
+                for r in seen.items { hit = hit or (r.lo <= m.value and m.value <= r.hi); }
                 if (hit) continue;
                 if (missing.items.len != 0) missing.append_slice(b.al(), ", ").!;
                 missing.append_slice(b.al(), m.name).!;
@@ -1820,15 +1820,15 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
 // 别的分支的体同不查的那支（inline 展开的几个共用一个体：走到的那个体不再跳过、一个体只跳过一次）。没有对上的是 null
 fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result: ?*hir.Local, typed: *bool) ?*hir.Stmt {
     var taken: ?usize = null;
-    for (cps, 0..) |cp, i| {
+    for cp, i in cps, [0..) {
         if (taken == null and cp.hit) taken = i;
     }
-    for (cps, 0..) |cp, i| {
+    for cp, i in cps, [0..) {
         if (taken == null and prongs[cp.pi].prong.is_else) taken = i;
     }
     const chosen: ?*ast.Node = if (taken) |t| prongs[cps[t].pi].prong.body else null;
     var skipped: List(*ast.Node) = .{};
-    for (cps) |cp| {
+    for cp in cps {
         const body = prongs[cp.pi].prong.body orelse continue;
         if ((chosen != null and chosen.? == body) or skipped.items.contains(body)) continue;
         skipped.push(b.al(), body).!;
@@ -1851,13 +1851,13 @@ const Expanded = struct { prong: ast.Prong, group: i32 = -1, variant: ?usize = n
 
 fn expand_prongs(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo) []Expanded {
     var out: List(Expanded) = .{};
-    for (sw.prongs, 0..) |pr, gi| {
+    for pr, gi in sw.prongs, [0..) {
         if (ut == null or pr.captures.len == 0 or pr.items.len == 1) {
             out.push(b.al(), .{ .prong = pr }).!;
             continue;
         }
         if (!pr.is_else) {
-            for (pr.items, 0..) |_, j| {
+            for _, j in pr.items, [0..) {
                 var p = pr;
                 p.items = pr.items[j .. j + 1];
                 out.push(b.al(), .{ .prong = p, .group = gi as i32 }).!;
@@ -1866,16 +1866,16 @@ fn expand_prongs(b: *Body, sw: ast.Switch, ut: ?*types.UnionInfo) []Expanded {
         }
         const u = ut.?;
         const covered = mem.alloc(b.al(), bool, u.variants.items.len).!;
-        for (covered) |*flag| flag.* = false;
-        for (sw.prongs) |other| {
+        for *flag in covered { flag.* = false; }
+        for other in sw.prongs {
             if (other.is_else or other.guard != null) continue;
-            for (other.items) |item| {
+            for item in other.items {
                 const idx = if (u.choice) choice_index(b, u, item) else if (item.data == .enum_lit) u.variant_index(item.data.enum_lit) else null;
                 if (idx) |k| covered[k] = true;
             }
         }
         const start = out.items.len;
-        for (u.variants.items, 0..) |v, k| {
+        for v, k in u.variants.items, [0..) {
             if (covered[k]) continue;
             var p = pr;
             p.is_else = false;
@@ -1908,16 +1908,16 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
     const nf = info.fields.items.len;
     var ok = item.data == .anon_init and item.data.anon_init.len == nf;
     if (ok) {
-        for (item.data.anon_init) |x| ok = ok and x.name.len == 0 and !x.spread;
+        for x in item.data.anon_init { ok = ok and x.name.len == 0 and !x.spread; }
     }
     if (!ok) {
         rep(b, "S002", item.span, $"a prong on a tuple of {nf} is '.{{ p0, p1, … }}', one pattern per element ('_' matches anything)");
         return null;
     }
     variants.items = variants.items[0..0];
-    for (0..nf) |_| variants.push(b.al(), -1).!;
+    for _ in [0..nf) { variants.push(b.al(), -1).!; }
     var all: ?*hir.Expr = null;
-    for (item.data.anon_init, 0..) |x, i| {
+    for x, i in item.data.anon_init, [0..) {
         const p = x.value;
         if (p.data == .ident and p.data.ident == "_") continue;
         const et = info.fields.items[i].ty;
@@ -1969,7 +1969,7 @@ fn tuple_capture(b: *Body, c: *ast.Capture, tup: *Type, subj: *hir.Expr, variant
     const info = tup.data.struct_;
     var ts: List(*Type) = .{};
     var vs: List(*hir.Expr) = .{};
-    for (info.fields.items, 0..) |f, i| {
+    for f, i in info.fields.items, [0..) {
         var elem = mk(b, f.ty, c.span, .{ .field = .{ .base = subj, .index = i as u32 } });
         const k: i32 = if (i < variants.len) variants[i] else -1;
         if (k >= 0) {
@@ -1985,7 +1985,7 @@ fn tuple_capture(b: *Body, c: *ast.Capture, tup: *Type, subj: *hir.Expr, variant
 }
 
 fn mark_seen(b: *Body, seen: *List(SeenRange), lo: i512, hi: i512, span: ast.Span, what: []const u8, guarded: bool) bool {
-    for (seen.items) |r| {
+    for r in seen.items {
         if (!(hi < r.lo) and !(r.hi < lo)) {
             rep(b, "S003", span, $"{what} is already handled");
             return false;
@@ -2022,7 +2022,7 @@ fn capture_payload(b: *Body, c: *ast.Capture, ut: ?*types.UnionInfo, usable: boo
         return error_expr(b, c.span);
     }
     const pt = u.variants.items[variants[0]].payload;
-    for (variants) |i| {
+    for i in variants {
         if (u.variants.items[i].payload != pt) {
             rep(b, "S002", c.span, $"the variants of this prong carry different types; give each its own prong");
             return error_expr(b, c.span);
@@ -2062,11 +2062,11 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     }
     const seqs = mem.alloc(b.al(), List(*hir.Expr), f.operands.len).!;
     const open = mem.alloc(b.al(), ?i512, f.operands.len).!;
-    for (seqs) |*x| x.* = .{};
-    for (open) |*x| x.* = null;
+    for *x in seqs { x.* = .{}; }
+    for *x in open { x.* = null; }
     var count: ?usize = null;
     var ok = true;
-    for (f.operands, 0..) |op, k| {
+    for op, k in f.operands, [0..) {
         if (op.data == .range) {
             const r = op.data.range;
             const start = r.lo orelse {
@@ -2130,9 +2130,9 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         return st(b, n.span, .{ .block = outer });
     }
     const total = count.?;
-    for (open, 0..) |o, k| {
+    for o, k in open, [0..) {
         const from = o orelse continue;
-        for (0..total) |i| seqs[k].push(b.al(), mk(b, tt.usize_t(), f.operands[k].span, .{ .int = from + (i as i512) })).!;
+        for i in [0..total) { seqs[k].push(b.al(), mk(b, tt.usize_t(), f.operands[k].span, .{ .int = from + (i as i512) })).!; }
     }
     if (total == 0) { // 一遍都不转（空的 #fields、占位的类型）：体不查，里面的名字算用过；LSP 照样试查一遍要里面的名字（捕获的类型不知道）
         mark_used_in(b, f.body);
@@ -2143,14 +2143,14 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     const group = new_block(b, n.span);
     var used_break = false;
     const caps = mem.alloc(b.al(), List(*hir.Local), f.captures.len).!;
-    for (caps) |*x| x.* = .{};
+    for *x in caps { x.* = .{}; }
     const first_diag = b.x.c.w.diags.items.len;
-    for (0..total) |i| {
+    for i in [0..total) {
         const iter = new_while(b); // continue 的去处
         iter.once = true;
         const body = new_block(b, f.body.span);
         b.push_scope();
-        for (f.captures, 0..) |*cap, k| {
+        for *cap, k in f.captures, [0..) {
             if (k >= seqs.len) break;
             if (bind_inline_capture(b, cap, seqs[k].items[i], body)) |l| caps[k].push(b.al(), l).!;
         }
@@ -2168,10 +2168,10 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         }
     }
     b.x.c.w.dedupe(first_diag); // 同一个错每遍都报的只留一条
-    for (caps) |ls| { // 捕获在哪一遍用到就算用到了（编译期的 if 可能只在有的一遍里用）
+    for ls in caps { // 捕获在哪一遍用到就算用到了（编译期的 if 可能只在有的一遍里用）
         var used = false;
-        for (ls.items) |l| used = used or l.used;
-        for (ls.items) |l| l.used = used;
+        for l in ls.items { used = used or l.used; }
+        for l in ls.items { l.used = used; }
     }
     if (used_break) {
         all.body = st(b, n.span, .{ .block = group });
@@ -2191,7 +2191,7 @@ fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *Lis
     const t = e.ty;
     switch (e.data) {
         .str => |s| {
-            for (s) |ch| out.push(b.al(), mk(b, tt.u8_t(), at, .{ .int = ch })).!;
+            for ch in s { out.push(b.al(), mk(b, tt.u8_t(), at, .{ .int = ch })).!; }
             return true;
         },
         .array_init => |xs| {
@@ -2214,12 +2214,12 @@ fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *Lis
     }
     if (t.data == .array) {
         const base = hoist(b, e, pre, "__seq");
-        for (0..t.data.array.len) |i| out.push(b.al(), mk(b, t.data.array.elem, at, .{ .index = .{ .base, .index = mk(b, tt.usize_t(), at, .{ .int = i as i512 }), .checked = false } })).!;
+        for i in [0..t.data.array.len) { out.push(b.al(), mk(b, t.data.array.elem, at, .{ .index = .{ .base, .index = mk(b, tt.usize_t(), at, .{ .int = i as i512 }), .checked = false } })).!; }
         return true;
     }
     if (t.data == .struct_ and t.data.struct_.shape == .tuple) {
         const base = hoist(b, e, pre, "__seq");
-        for (t.data.struct_.fields.items, 0..) |fd, i| out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } })).!;
+        for fd, i in t.data.struct_.fields.items, [0..) { out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } })).!; }
         return true;
     }
     rep(b, "S019", at, $"'comptime' needs a sequence of known length (an array, a tuple, a string constant, #fields(T) or lo..hi), found {tname(b, t)}");
@@ -2249,13 +2249,13 @@ fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
     return mk(b, b.tt().usize_t(), span, .{ .int = v });
 }
 
-// for (xs, 0..) |x, i| body 拆成：
+// for x, i in xs, [0..) body 拆成：
 //   { const __n = xs.len; var __i: usize = 0; while (__i < __n) : (__i +%= 1) { const x = xs[__i]; const i = 0 + __i; body } }
-// 只有一个区间时下标就是区间的类型：for (lo..hi) |k| → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
+// 只有一个区间时下标就是区间的类型：for k in [lo..hi) → { var __k = lo; const __hi = hi; while (__k < __hi) : (__k +%= 1) { const k = __k; body } }
 fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     if (!f.is_await) {
         if (f.comptime_source) return specialized_for(b, n, f);
-        for (f.operands) |src| {
+        for src in f.operands {
             if (src.data == .builtin_call) {
                 const name = src.data.builtin_call.name;
                 if (name == "fields" or name == "decls" or name == "parts" or name == "params") return specialized_for(b, n, f);
@@ -2277,7 +2277,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     if (f.captures.len != f.operands.len and f.captures.len != 0)
         rep(b, "S010", n.span, $"for has {f.operands.len} sequences but {f.captures.len} captures");
     var open_ranges: u32 = 0;
-    for (f.operands) |op| {
+    for op in f.operands {
         if (op.data == .range and op.data.range.hi == null) {
             open_ranges += 1;
             if (open_ranges == 2) rep(b, "S005", op.span, $"a 'for' over several sequences counts with one '0..': the only range is one '0..'");
@@ -2286,7 +2286,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     var srcs: List(ForSource) = .{};
     const run_for_loop: Fn() ?*hir.Stmt = || => {
         var broken = false;
-        for (f.operands) |op| {
+        for op in f.operands {
             var s = ForSource{};
             switch (op.data) {
                 .range => |r| {
@@ -2391,7 +2391,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         } else {
             // 长度：每个有长度的（切片、数组、封顶的区间），第一个当循环的长度，别的在循环前查和它一样长
             var lens: List(*hir.Expr) = .{};
-            for (srcs.items) |s| {
+            for s in srcs.items {
                 if (s.seq) |seq| {
                     lens.push(b.al(), mk_at(b, tt.usize_t(), seq.span, .{ .len = seq })).!;
                 } else if (s.hi) |hi| {
@@ -2409,14 +2409,14 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 lens.deinit(b.al());
                 return null;
             }
-            for (srcs.items) |*s| {
+            for *s in srcs.items {
                 if (s.seq == null and s.lo != null) s.lo = coerce(b, s.lo.?, tt.usize_t());
             }
             counter = hidden_local(b, "__i", tt.usize_t(), n.span);
             counter.is_mut = true;
             const len_local = hidden_local(b, "__n", tt.usize_t(), n.span);
             outer.stmts.push(b.al(), var_stmt(b, n.span, len_local, lens.items[0])).!;
-            for (lens.items[1..]) |other| {
+            for other in lens.items[1..] {
                 outer.stmts.push(b.al(), st(b, n.span, .{ .same_len = .{ .a = local_ref(b, len_local, n.span), .b = other } })).!;
             }
             outer.stmts.push(b.al(), var_stmt(b, n.span, counter, usize_const(b, 0, n.span))).!;
@@ -2428,7 +2428,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         // 体：先绑上捕获
         const body = new_block(b, f.body.span);
         b.push_scope();
-        for (f.captures, 0..) |*c, k| {
+        for *c, k in f.captures, [0..) {
             if (k >= srcs.items.len) break;
             const s = srcs.items[k];
             const idx = local_ref(b, counter, c.span);
@@ -2459,7 +2459,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     return outcome;
 }
 
-// for (it) |x| body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
+// for x in it body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
 //   { var __it = it; while (true) { const __next = __it.next(); if (__next == null) break; const x = __next.?; body } }
 // 临时的迭代器（count(10)、xs.iter()）归这个循环：有 deinit 的在循环结束时调（生成器的帧放掉）；
 // 变量里的经它的地址走，不动它的主人。只有一个操作数；捕获按值（迭代器给的是值）
@@ -2533,7 +2533,7 @@ fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Bl
 
 // 循环的属性（llvm.md 第 5 节）：@unroll / @unroll(n)、@vectorize(…)、@float_mode(.fast / .strict)
 fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr, at: ast.Span) void {
-    for (attrs) |a| {
+    for a in attrs {
         if (a.name == "float_mode") {
             const el: []const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else "";
             if (el == "fast" or el == "strict") {
@@ -2562,7 +2562,7 @@ fn loop_attrs(b: *Body, w: *hir.While, attrs: []ast.Attr, at: ast.Span) void {
                 w.vectorize = 1;
                 const req = b.at(at);
                 var have = false;
-                for (b.x.c.w.vectorize_required.items) |x| {
+                for x in b.x.c.w.vectorize_required.items {
                     if (x.unit == req.unit and x.begin == req.begin) have = true; // 泛型实例、贴进来的同一处只记一次
                 }
                 if (!have) b.x.c.w.vectorize_required.push(b.x.c.w.a, req).!;
@@ -2756,7 +2756,7 @@ fn self_ptr(f: *hir.Function, nt: *Type) bool {
     return ps.len != 0 and ps[0].data == .pointer and !ps[0].data.pointer.many and ps[0].data.pointer.elem == nt;
 }
 
-// for await (s) |x| body（只在任务 / 流里）：s 是流，展开成
+// for await x in s body（只在任务 / 流里）：s 是流，展开成
 //   { var __s = s; // 循环退出时销毁 __s.handle
 //     while (true) { await 只恢复 __s; if (#coro_done(__s.handle)) break; const x = #coro_promise(__s.handle, P).value; body } }
 // 流归这个循环（结束、break、return 时放掉它的帧）
@@ -2922,7 +2922,7 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
         const v = b.ct_values.get(e.key) orelse continue;
         if (b.find_local(e.key.name) == e.key) vars.push(b.al(), .{ .local = e.key, .value = v }).!;
     }
-    for (vars.items) |x| _ = b.ct_values.remove(x.local);
+    for x in vars.items { _ = b.ct_values.remove(x.local); }
     const floor = b.loop_floor; // 块里的 break / continue 只找块里的循环
     b.loop_floor = b.loops.items.len;
     b.ct_block_depth += 1;
@@ -2931,13 +2931,13 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
     b.ct_block_depth -= 1;
     b.loop_floor = floor;
     var ok = w.errors == errs;
-    for (vars.items) |x| ok = ok and !is_err(x.value.ty);
+    for x in vars.items { ok = ok and !is_err(x.value.ty); }
     var r: ?*hir.Expr = null;
     if (ok) {
         const pre = new_block(b, at);
         var ts: List(*Type) = .{};
         var outs: List(*hir.Expr) = .{};
-        for (vars.items) |x| {
+        for x in vars.items {
             pre.stmts.push(b.al(), var_stmt(b, at, x.local, x.value)).!;
             ts.push(b.al(), x.local.ty).!;
             outs.push(b.al(), local_ref(b, x.local, at)).!;
@@ -2947,7 +2947,7 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
         r = ct_eval(b, e, b.at(at), false);
         ts.deinit(b.al());
     }
-    for (vars.items, 0..) |x, i| {
+    for x, i in vars.items, [0..) {
         var v = x.value;
         if (r != null and r.?.data == .struct_init and i < r.?.data.struct_init.len) v = r.?.data.struct_init[i];
         b.ct_values.put(b.al(), x.local, v).!;
@@ -3090,7 +3090,7 @@ fn declare_failed(b: *Body, c: *ast.Capture) void {
         if (c.name != "_" and c.name.len != 0) _ = declare_local(b, c.name, c.span, et, false);
         return;
     }
-    for (c.fields) |f| {
+    for f in c.fields {
         if (f.sub) |sub| declare_failed(b, sub) else _ = declare_local(b, f.name, f.span, et, false);
     }
 }
@@ -3112,7 +3112,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
     const is_struct = t.data == .struct_;
     if (c.positional) {
         var named = false;
-        for (c.fields) |f| named = named or f.name.len != 0;
+        for f in c.fields { named = named or f.name.len != 0; }
         if (named) {
             rep(b, "S002", c.span, $"a pattern names every field ('.{{ .x, .y }}') or none ('.{{ a, b }}' for a tuple)");
             declare_failed(b, c);
@@ -3140,7 +3140,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
         into.stmts.push(b.al(), var_stmt(b, c.span, tmp, base)).!;
         base = local_ref(b, tmp, c.span);
     }
-    for (c.fields, 0..) |f, k| {
+    for f, k in c.fields, [0..) {
         var i = k;
         if (!c.positional) {
             i = info.field_index(f.name) orelse {
@@ -3164,7 +3164,7 @@ pub fn destructure(b: *Body, c: *ast.Capture, v: ?*hir.Expr, into: *hir.Block, m
 // const .{ .x, .y } = p; / var .{ a, b } = pair;：右边算一次（不是变量时先存起来），拆出来的变量登记在这一层（syntax.md 第 3 节）
 fn destructure_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (v.ty) |tn| rep(b, "S002", tn.span, $"a destructuring declaration takes its types from the value; drop ': T'");
-    for (v.attrs) |a| rep(b, "S025", a.span, $"'@{a.name}' doesn't apply to a destructuring declaration");
+    for a in v.attrs { rep(b, "S025", a.span, $"'@{a.name}' doesn't apply to a destructuring declaration"); }
     var rhs: ?*hir.Expr = if (v.value) |x| expr(b, x, null) else null;
     if (rhs != null and rhs.?.ty.is_untyped()) {
         rep(b, "S006", v.value.?.span, $"this literal has no type to destructure");
@@ -3186,7 +3186,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         t = t.data.pointer.elem;
     }
     var positional = false;
-    for (pat) |it| positional = positional or (it.name.len == 0 and it.value.data != .enum_lit);
+    for it in pat { positional = positional or (it.name.len == 0 and it.value.data != .enum_lit); }
     if (t.data != .struct_ or (positional and t.data.struct_.shape != .tuple)) {
         const what = if (positional) "'.{ a, b } = …' destructures a tuple" else "'.{ .x, .y } = …' destructures a struct";
         rep(b, "S002", a.lhs.span, $"{what}, found {tname(b, t)}");
@@ -3200,7 +3200,7 @@ fn destructure_assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     const blk = new_block(b, n.span);
     const tmp = hidden_local(b, "__rhs", t, a.rhs.span);
     blk.stmts.push(b.al(), var_stmt(b, a.rhs.span, tmp, rhs)).!;
-    for (pat, 0..) |it, k| {
+    for it, k in pat, [0..) {
         const target = it.value;
         var i = k;
         if (!positional) { // .lo（赋给同名的变量）、.lo = x
@@ -3276,7 +3276,7 @@ pub fn is_constant(e: *const hir.Expr) bool {
     return switch (e.data) {
         .int, .float, .rat, .float_bits, .bool_, .str, .undef, .type_value, .opt_none, .error_const, .fn_ref => true,
         .struct_init, .array_init => |xs| {
-            for (xs) |x| {
+            for x in xs {
                 if (!is_constant(x)) return false;
             }
             return true;
@@ -3414,7 +3414,7 @@ fn ct_leaves(b: *Body, e: *hir.Expr) bool {
         .len, .opt_wrap => |x| return ct_leaves(b, x),
         .size_of => return true, // #size_of / #align_of：照生成时的布局算
         .struct_init, .array_init => |xs| { // .{ .x = -1e30, … }：字段都算得出就整个折掉
-            for (xs) |x| {
+            for x in xs {
                 if (!ct_leaves(b, x)) return false;
             }
             return true;
@@ -3453,11 +3453,11 @@ fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
         b.locals.items = b.locals.items[0..locals];
     };
     var queued: List(usize) = .{};
-    for (w.mods) |*m| queued.push(b.al(), m.bodies.items.len).!;
+    for *m in w.mods { queued.push(b.al(), m.bodies.items.len).!; }
     b.runtime_depth += 1;
     if (is_stmt) {
         b.push_scope();
-        for (caps) |*cap| {
+        for *cap in caps {
             if (!cap.destructure and cap.name != "_") _ = declare_local(b, cap.name, cap.span, b.tt().error_t, false);
         }
         const w0 = new_while(b); // 体里的 break / continue 有地方去
@@ -3471,7 +3471,7 @@ fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
     }
     w.rewind(mark);
     w.functions.items = w.functions.items[0..fns];
-    for (w.mods, 0..) |*m, i| {
+    for *m, i in w.mods, [0..) {
         if (m.bodies.items.len > queued.items[i]) m.bodies.items = m.bodies.items[0..#max(queued.items[i], m.next_body)];
     }
     b.runtime_depth -= 1;
@@ -3482,7 +3482,7 @@ fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {
     var nodes: List(*ast.Node) = .{};
     ast.walk(b.al(), n, &nodes).!;
-    for (nodes.items) |x| {
+    for x in nodes.items {
         if (x.data != .ident) continue;
         if (b.find_local(x.data.ident)) |l| {
             l.used = true;

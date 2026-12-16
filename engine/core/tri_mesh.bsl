@@ -56,7 +56,7 @@ pub const TriMesh = struct {
 
     pub fn bounds(self: *const TriMesh) Aabbd {
         var b = Aabbd{};
-        for (0..self.vertex_count()) |i| b.expand(self.vertex(i));
+        for i in [0..self.vertex_count()) { b.expand(self.vertex(i)); }
         return b;
     }
 
@@ -66,7 +66,7 @@ pub const TriMesh = struct {
         const src = self.positions.items;
         const n = self.vertex_count();
         const each: Fn(tasks.Range) void = |r| => {
-            for (r.start..r.end) |i| {
+            for i in [r.start..r.end) {
                 out[3 * i] = (src[3 * i] - origin.x) as f32;
                 out[3 * i + 1] = (src[3 * i + 1] - origin.y) as f32;
                 out[3 * i + 2] = (src[3 * i + 2] - origin.z) as f32;
@@ -78,13 +78,13 @@ pub const TriMesh = struct {
 
     // 每个顶点乘一个系数（毫米转米传 0.001）
     pub fn scale(self: *TriMesh, factor: f64) void {
-        for (self.positions.items) |*v| v.* *= factor;
+        for *v in self.positions.items { v.* *= factor; }
     }
 
     // 体积（封闭网格，散度定理）
     pub fn volume(self: *const TriMesh) f64 {
         var v: f64 = 0;
-        for (0..self.triangle_count()) |t| {
+        for t in [0..self.triangle_count()) {
             const c = self.corners(t);
             v += c[0] ⋅ (c[1] × c[2]);
         }
@@ -93,7 +93,7 @@ pub const TriMesh = struct {
 
     pub fn area(self: *const TriMesh) f64 {
         var s: f64 = 0;
-        for (0..self.triangle_count()) |t| {
+        for t in [0..self.triangle_count()) {
             const c = self.corners(t);
             s += ((c[1] - c[0]) × (c[2] - c[0])).length() / 2;
         }
@@ -105,8 +105,8 @@ pub const TriMesh = struct {
         // 有向边 (a, b) 出现一次，它的反向 (b, a) 也要正好出现一次
         var edges: HashMap(u64, u32) = .{};
         const ix = self.indices.items;
-        for (0..self.triangle_count()) |t| {
-            for (0..3) |k| {
+        for t in [0..self.triangle_count()) {
+            for k in [0..3) {
                 const e = edge_key(ix[3 * t + k], ix[3 * t + (k + 1) % 3]);
                 if (edges.get_ptr(e)) |n| n.* += 1 else edges.put(a, e, 1) catch |err| { edges.deinit(a); return err; };
             }

@@ -19,7 +19,7 @@ const mask51: u64 = (1 << 51) - 1;
 
 fn le64(b: []const u8) u64 {
     var x: u64 = 0;
-    for (0..8) |j| x |= (b[j] as u64) << ((8 * j) as u6);
+    for j in [0..8) { x |= (b[j] as u64) << ((8 * j) as u6); }
     return x;
 }
 
@@ -77,8 +77,8 @@ fn fe_to_bytes(f: Fe) [32]u8 {
     t[4] &= mask51;
     var out: [32]u8 = undefined;
     const w = [4]u64{ t[0] | t[1] << 51, t[1] >> 13 | t[2] << 38, t[2] >> 26 | t[3] << 25, t[3] >> 39 | t[4] << 12 };
-    for (0..4) |i| {
-        for (0..8) |j| out[8 * i + j] = #trunc(u8, w[i] >> ((8 * j) as u6));
+    for i in [0..4) {
+        for j in [0..8) { out[8 * i + j] = #trunc(u8, w[i] >> ((8 * j) as u6)); }
     }
     return out;
 }
@@ -127,14 +127,14 @@ fn fe_sq(a: Fe) Fe {
 
 fn fe_sqn(a: Fe, n: u32) Fe {
     var r = a;
-    for (0..n) |_| r = fe_sq(r);
+    for _ in [0..n) { r = fe_sq(r); }
     return r;
 }
 
 fn fe_mul_small(a: Fe, k: u64) Fe {
     var r: [5]u128 = undefined;
-    for (0..5) |i| r[i] = (a[i] as u128) * k;
-    for (0..4) |i| {
+    for i in [0..5) { r[i] = (a[i] as u128) * k; }
+    for i in [0..4) {
         r[i + 1] += r[i] >> 51;
         r[i] &= mask51;
     }
@@ -177,7 +177,7 @@ fn fe_eq(a: Fe, b: Fe) bool {
     const x = fe_to_bytes(a);
     const y = fe_to_bytes(b);
     var d: u8 = 0;
-    for (0..32) |i| d |= x[i] ^ y[i];
+    for i in [0..32) { d |= x[i] ^ y[i]; }
     return d == 0;
 }
 
@@ -188,7 +188,7 @@ fn fe_is_negative(a: Fe) u64 {
 // swap 是 1 时交换（常数时间）
 fn fe_cswap(a: *Fe, b: *Fe, swap: u64) void {
     const mask = 0 -% swap;
-    for (0..5) |i| {
+    for i in [0..5) {
         const t = mask & (a[i] ^ b[i]);
         a[i] ^= t;
         b[i] ^= t;
@@ -198,7 +198,7 @@ fn fe_cswap(a: *Fe, b: *Fe, swap: u64) void {
 fn fe_select(a: Fe, b: Fe, pick_b: u64) Fe {
     const mask = 0 -% pick_b;
     var r: Fe = undefined;
-    for (0..5) |i| r[i] = (a[i] & ~mask) | (b[i] & mask);
+    for i in [0..5) { r[i] = (a[i] & ~mask) | (b[i] & mask); }
     return r;
 }
 
@@ -264,7 +264,7 @@ pub const X25519 = struct {
     pub fn shared(secret: [32]u8, their_public: [32]u8) IdentityError![32]u8 {
         const s = scalarmult(secret, their_public);
         var acc: u8 = 0;
-        for (s) |b| acc |= b;
+        for b in s { acc |= b; }
         if (acc == 0) return error.identity_element;
         return s;
     }
@@ -340,7 +340,7 @@ fn pt_decode(b: *const [32]u8) ?Point {
     yb[31] &= 127;
     const y = fe_from_bytes(&yb);
     const canon = fe_to_bytes(y);
-    for (0..32) |i| {
+    for i in [0..32) {
         if (canon[i] != yb[i]) return null;
     }
     const yy = fe_sq(y);
@@ -361,7 +361,7 @@ fn pt_decode(b: *const [32]u8) ?Point {
 fn base_point() Point {
     var b = #zero([32]u8);
     b[0] = 0x58;
-    for (1..32) |i| b[i] = 0x66;
+    for i in [1..32) { b[i] = 0x66; }
     return pt_decode(&b).?;
 }
 
@@ -401,7 +401,7 @@ pub const Ed25519 = struct {
             const h = Sha512.hash(&seed);
             var a: [32]u8 = undefined;
             var prefix: [32]u8 = undefined;
-            for (0..32) |i| {
+            for i in [0..32) {
                 a[i] = h[i];
                 prefix[i] = h[32 + i];
             }
@@ -436,7 +436,7 @@ pub const Ed25519 = struct {
             m.mod_mul(&s, &k, &a);
             m.add(&s, &s, &r);
             var sig: [64]u8 = undefined;
-            for (0..32) |i| sig[i] = big_r[i];
+            for i in [0..32) { sig[i] = big_r[i]; }
             bytes_le(sig[32..64], &s);
             return sig;
         }
@@ -449,7 +449,7 @@ pub const Ed25519 = struct {
         if (!less(&s, &ell)) return error.bad_encoding;
         const a = pt_decode(&public_key) orelse return error.bad_encoding;
         var rbytes: [32]u8 = undefined;
-        for (0..32) |i| rbytes[i] = sig[i];
+        for i in [0..32) { rbytes[i] = sig[i]; }
         _ = pt_decode(&rbytes) orelse return error.bad_encoding;
         var h = Sha512.init();
         h.update(&rbytes);
@@ -461,11 +461,11 @@ pub const Ed25519 = struct {
         var kb: [32]u8 = undefined;
         bytes_le(&kb, &k);
         var sb: [32]u8 = undefined;
-        for (0..32) |i| sb[i] = sig[32 + i];
+        for i in [0..32) { sb[i] = sig[32 + i]; }
         const check = pt_add(pt_mul(base_point(), &sb), pt_neg(pt_mul(a, &kb)));
         const enc = pt_encode(check);
         var d: u8 = 0;
-        for (0..32) |i| d |= enc[i] ^ rbytes[i];
+        for i in [0..32) { d |= enc[i] ^ rbytes[i]; }
         if (d != 0) return error.signature_verification_failed;
     }
 };
@@ -502,7 +502,7 @@ test "Curve25519：常数（d、2d、√-1）对；X25519（RFC 7748 的 Alice �
     #expect(sig[0..] == unhex(&b, "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")) catch |err| return err;
     Ed25519.verify(sig, "", kp.public_key) catch |err| return err;
     var seed2: [32]u8 = undefined;
-    for (0..32) |i| seed2[i] = i as u8;
+    for i in [0..32) { seed2[i] = i as u8; }
     const kp2 = Ed25519.KeyPair.from_seed(seed2);
     const msg = "basalt std.crypto ed25519 test messagebasalt std.crypto ed25519 test messagebasalt std.crypto ed25519 test message";
     const sig2 = kp2.sign(msg);

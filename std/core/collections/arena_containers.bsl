@@ -103,7 +103,7 @@ test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() anyerror!void = || => {
         var xs = arena.list(u32);
-        for (0..100) |i| (xs.push(i as u32) catch |err| return err);
+        for i in [0..100) { (xs.push(i as u32) catch |err| return err); }
         const more = [_]u32{ 7, 8 };
         xs.append_slice(&more) catch |err| return err;
         #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().? == 8) catch |err| return err;

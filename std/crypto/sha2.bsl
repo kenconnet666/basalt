@@ -95,11 +95,11 @@ pub const Sha32(V: type) = struct {
         var pad = #zero([72]u8);
         pad[0] = 0x80;
         const n = if (self.buf_len < 56) 56 - self.buf_len else 120 - self.buf_len;
-        for (0..8) |i| pad[n + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6));
+        for i in [0..8) { pad[n + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6)); }
         self.update(pad[0 .. n + 8]);
         var out: [V.out]u8 = undefined;
-        for (0 .. V.out / 4) |i| {
-            for (0..4) |j| out[4 * i + j] = #trunc(u8, self.h[i] >> ((24 - 8 * j) as u5));
+        for i in [0 .. V.out / 4) {
+            for j in [0..4) { out[4 * i + j] = #trunc(u8, self.h[i] >> ((24 - 8 * j) as u5)); }
         }
         return out;
     }
@@ -117,8 +117,8 @@ fn rotr32(x: u32, n: u5) u32 {
 
 fn compress32(h: *[8]u32, block: []const u8) void {
     var w: [64]u32 = undefined;
-    for (0..16) |i| w[i] = (block[4 * i] as u32) << 24 | (block[4 * i + 1] as u32) << 16 | (block[4 * i + 2] as u32) << 8 | (block[4 * i + 3] as u32);
-    for (16..64) |i| {
+    for i in [0..16) { w[i] = (block[4 * i] as u32) << 24 | (block[4 * i + 1] as u32) << 16 | (block[4 * i + 2] as u32) << 8 | (block[4 * i + 3] as u32); }
+    for i in [16..64) {
         const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
         const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
         w[i] = w[i - 16] +% s0 +% w[i - 7] +% s1;
@@ -131,7 +131,7 @@ fn compress32(h: *[8]u32, block: []const u8) void {
     var f = h[5];
     var g = h[6];
     var hh = h[7];
-    for (0..64) |i| {
+    for i in [0..64) {
         const t1 = hh +% (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) +% ((e & f) ^ (~e & g)) +% k32[i] +% w[i];
         const t2 = (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) +% ((a & b) ^ (a & c) ^ (b & c));
         hh = g;
@@ -193,11 +193,11 @@ pub const Sha64(V: type) = struct {
         pad[0] = 0x80;
         const n = if (self.buf_len < 112) 112 - self.buf_len else 240 - self.buf_len;
         // 128 位的长度：高 64 位是 0
-        for (0..8) |i| pad[n + 8 + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6));
+        for i in [0..8) { pad[n + 8 + i] = #trunc(u8, bits >> ((56 - 8 * i) as u6)); }
         self.update(pad[0 .. n + 16]);
         var out: [V.out]u8 = undefined;
-        for (0 .. V.out / 8) |i| {
-            for (0..8) |j| out[8 * i + j] = #trunc(u8, self.h[i] >> ((56 - 8 * j) as u6));
+        for i in [0 .. V.out / 8) {
+            for j in [0..8) { out[8 * i + j] = #trunc(u8, self.h[i] >> ((56 - 8 * j) as u6)); }
         }
         return out;
     }
@@ -215,12 +215,12 @@ fn rotr64(x: u64, n: u6) u64 {
 
 fn compress64(h: *[8]u64, block: []const u8) void {
     var w: [80]u64 = undefined;
-    for (0..16) |i| {
+    for i in [0..16) {
         var x: u64 = 0;
-        for (0..8) |j| x = x << 8 | (block[8 * i + j] as u64);
+        for j in [0..8) { x = x << 8 | (block[8 * i + j] as u64); }
         w[i] = x;
     }
-    for (16..80) |i| {
+    for i in [16..80) {
         const s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
         const s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
         w[i] = w[i - 16] +% s0 +% w[i - 7] +% s1;
@@ -233,7 +233,7 @@ fn compress64(h: *[8]u64, block: []const u8) void {
     var f = h[5];
     var g = h[6];
     var hh = h[7];
-    for (0..80) |i| {
+    for i in [0..80) {
         const t1 = hh +% (rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41)) +% ((e & f) ^ (~e & g)) +% k64[i] +% w[i];
         const t2 = (rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39)) +% ((a & b) ^ (a & c) ^ (b & c));
         hh = g;

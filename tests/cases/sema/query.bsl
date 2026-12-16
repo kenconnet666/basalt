@@ -6,30 +6,30 @@ const P = struct { x: u32 };
 fn uses(a: mem.Allocator, xs: []const u32) void {
     var v = from x in xs select x; // 查询当值：惰性的序列 co.Gen(u32)
     v.deinit();
-    for (from x in xs select x into list(a)) |y| { // #error(S002): a loop takes the query itself
+    for y in (from x in xs select x into list(a)) { // #error(S002): a loop takes the query itself
         _ = y;
     }
-    for (from x in xs orderby x select x) |y| { // #error(S002): 'orderby' collects and sorts first: end the query with 'into list(a)'
+    for y in (from x in xs orderby x select x) { // #error(S002): 'orderby' collects and sorts first: end the query with 'into list(a)'
         _ = y;
     }
-    for (from p in P{ .x = 1 } select p) |y| { // #error(S002): a query takes an array, a slice
+    for y in (from p in P{ .x = 1 } select p) { // #error(S002): a query takes an array, a slice
         _ = y;
     }
-    for (from x in xs select 1) |y| { // #error(S006): give the selected value a type
+    for y in (from x in xs select 1) { // #error(S006): give the selected value a type
         _ = y;
         _ = x;
     }
-    for (from x in xs select x) |x| { // #error(S003): 'x' shadows a local
+    for x in (from x in xs select x) { // #error(S003): 'x' shadows a local
         _ = x;
     }
     const g = from x in xs group x by x into list(a); // #error(S002): 'group … by …' collects 'into map(a)'
     _ = g;
     const o = from p in [_]P{} orderby p select p.x into list(a); // #error(S012): P has no 'operator<'
     var sorted = o catch return;
-    for (from x in xs group x by x) |y| { // #error(S002): 'group … by …' ends the query with 'into map(a)'
+    for y in (from x in xs group x by x) { // #error(S002): 'group … by …' ends the query with 'into map(a)'
         _ = y;
     }
-    for (from x in xs join p in [_]P{} on x equals p select x) |y| { // #error(S002): operands don't match: u32 and P
+    for y in (from x in xs join p in [_]P{} on x equals p select x) { // #error(S002): operands don't match: u32 and P
         _ = y;
     }
     const s = from p in [_]P{} select p into sum; // #error(S002): 'into sum' adds numbers, found P

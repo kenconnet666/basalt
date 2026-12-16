@@ -57,7 +57,7 @@ pub fn take(T: type, comptime rest: bool) T {
     } else if (#type_kind(T) == .enum_) {
         const k = (int(u32) as usize) % #fields(T).len;
         var i: usize = 0;
-        for (#fields(T)) |m| {
+        for m in #fields(T) {
             if (i == k) return m.value as T;
             i += 1;
         }
@@ -71,7 +71,7 @@ pub fn take(T: type, comptime rest: bool) T {
         return p;
     } else if (#type_kind(T) == .array) {
         var out: T = undefined;
-        for (&out) |*x| x.* = take(#elem(T), false);
+        for *x in &out { x.* = take(#elem(T), false); }
         return out;
     } else if (#type_kind(T) == .slice) {
         const E = #elem(T);
@@ -84,16 +84,16 @@ pub fn take(T: type, comptime rest: bool) T {
             return mem.dupe(alloc(), u8, s).!;
         }
         const out = mem.alloc(alloc(), E, n).!;
-        for (out) |*x| x.* = take(E, false);
+        for *x in out { x.* = take(E, false); }
         return out;
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
-        for (#fields(T)) |f| #field(out, f.name) = take(f.type, false);
+        for f in #fields(T) { #field(out, f.name) = take(f.type, false); }
         return out;
     } else if (#type_kind(T) == .union_) {
         const k = (int(u32) as usize) % #fields(T).len;
         var i: usize = 0;
-        for (#fields(T)) |f| {
+        for f in #fields(T) {
             if (i == k) {
                 if (comptime f.type == void) return #union_init(T, f.name);
                 return #union_init(T, f.name, take(f.type, false));
@@ -117,7 +117,7 @@ fn byte() u8 {
 fn int(T: type) T {
     const n = (#bits(T) + 7) / 8;
     var bytes: [n]u8 = undefined;
-    for (&bytes) |*b| b.* = byte();
+    for *b in &bytes { b.* = byte(); }
     const all = mem.le(#bit_cast(#Int(.unsigned, n * 8), bytes));
     return #bit_cast(T, #trunc(#Int(.unsigned, #bits(T)), all));
 }

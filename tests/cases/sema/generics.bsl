@@ -13,7 +13,7 @@ pub fn max(a: $T, b: T) T {
 
 fn fill(comptime n: usize) [n]u8 {
     var out: [n]u8 = undefined;
-    for (0..n) |i| out[i] = 0;
+    for i in [0..n) { out[i] = 0; }
     return out;
 }
 

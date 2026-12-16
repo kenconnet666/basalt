@@ -65,14 +65,14 @@ pub const Edits = struct {
         self.sorted();
         const es = self.list.as_slice();
         var n = self.src.len;
-        for (es, 0..) |e, i| {
+        for e, i in es, [0..) {
             if (i > 0 and e.start < es[i - 1].end) return error.overlap;
             n = n - (e.end - e.start) + e.text.len;
         }
         const out = mem.alloc(a, u8, n) catch |err| return err;
         var from: usize = 0; // 原文拷到哪了
         var to: usize = 0;
-        for (es) |e| {
+        for e in es {
             mem.copy(out[to .. to + (e.start - from)], self.src[from..e.start]);
             to += e.start - from;
             mem.copy(out[to .. to + e.text.len], e.text);
@@ -88,7 +88,7 @@ pub const Edits = struct {
     pub fn new_pos(self: *Edits, old: usize) usize {
         self.sorted();
         var pos = old;
-        for (self.list.as_slice()) |e| {
+        for e in self.list.as_slice() {
             if (e.start > old) break;
             if (e.end <= old) {
                 pos = pos + e.text.len - (e.end - e.start);

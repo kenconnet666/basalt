@@ -85,11 +85,11 @@ pub fn os_args(a: mem.Allocator) mem.Error!Args {
     var argc: i32 = 0;
     const argv = bs_rt_args(&argc) orelse return .{ .list = &.{}, .bytes = &.{} };
     var total: usize = 0;
-    for (0 .. argc as usize) |i| total += span(argv[i]).len;
+    for i in [0 .. argc as usize) { total += span(argv[i]).len; }
     const bytes = mem.alloc(a, u8, total) catch |err| return err;
     const list = mem.alloc(a, []const u8, argc as usize) catch |err| { mem.free(a, bytes); return err; };
     var at: usize = 0;
-    for (0 .. argc as usize) |i| {
+    for i in [0 .. argc as usize) {
         const s = span(argv[i]);
         const dest = bytes[at .. at + s.len];
         mem.copy(dest, s);
@@ -181,24 +181,24 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
     var strings: List(u8) = .{};
     var offsets: List(usize) = .{};
-    for (cmd.argv) |arg| {
-        for (arg) |ch| if (ch == 0) { offsets.deinit(a); strings.deinit(a); return error.invalid_argument; };
+    for arg in cmd.argv {
+        for ch in arg { if (ch == 0) { offsets.deinit(a); strings.deinit(a); return error.invalid_argument; }; }
         offsets.push(a, strings.items.len) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
         strings.append_slice(a, arg) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
         strings.push(a, 0) catch { offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     }
     var argv: List(?[*:0]const u8) = .{};
-    for (offsets.items) |off| argv.push(a, (strings.items.ptr + off) as [*:0]const u8) catch { argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
+    for off in offsets.items { argv.push(a, (strings.items.ptr + off) as [*:0]const u8) catch { argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; }; }
     argv.push(a, null) catch { argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     var dir_z: List(u8) = .{};
     if (cmd.cwd) |d| {
-        for (d) |ch| if (ch == 0) { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; };
+        for ch in d { if (ch == 0) { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; }; }
         dir_z.append_slice(a, d) catch { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
         dir_z.push(a, 0) catch { dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     }
     var prog_z: List(u8) = .{};
     if (cmd.program) |p| {
-        for (p) |ch| if (ch == 0) { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; };
+        for ch in p { if (ch == 0) { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.invalid_argument; }; }
         prog_z.append_slice(a, p) catch { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
         prog_z.push(a, 0) catch { prog_z.deinit(a); dir_z.deinit(a); argv.deinit(a); offsets.deinit(a); strings.deinit(a); return error.out_of_memory; };
     }
@@ -215,18 +215,18 @@ fn spawn_posix(cmd: *const Command, detached: bool) ProcessError!Child {
     }
 
     var pipes: [3][2]i32 = .{ .{ -1, -1 }, .{ -1, -1 }, .{ -1, -1 } };
-    const release: Fn() void = || => { for (0..3) |i| {
+    const release: Fn() void = || => { for i in [0..3) {
         // 子进程那头起完就不要了（父进程这头交给 Child；失败时统一关闭）
         const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
         if (child_end >= 0) _ = close(child_end);
     } };;
-    const rollback: Fn() void = || => { for (0..3) |i| {
+    const rollback: Fn() void = || => { for i in [0..3) {
         const parent_end = if (i == 0) pipes[i][1] else pipes[i][0];
         if (parent_end >= 0) _ = close(parent_end);
     } };;
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
     const dev_null = "/dev/null";
-    for (0..3) |i| {
+    for i in [0..3) {
         switch (modes[i]) {
             .inherit => {},
             .ignore => {

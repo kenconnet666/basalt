@@ -23,7 +23,7 @@ fn reader() void {
     while (#atomic_load(&stop, .acquire) == 0) {
         if (snap.load()) |t| {
             var ok = t.a + t.b == 0;
-            for (t.data) |d| {
+            for d in t.data {
                 if (d != (t.a & 0xFF) as u8) ok = false;
             }
             if (!ok) _ = #atomic_rmw(&torn, .add, 1, .relaxed);
@@ -36,14 +36,14 @@ fn reader() void {
 pub fn main() anyerror!void {
     const a = mem.c_allocator();
     var ts: [3]thread.Thread(void) = undefined;
-    for (&ts) |*t| t.* = thread.spawn(a, .{}, reader, .{}) catch |err| return err;
-    for (1..2001) |i| {
+    for *t in &ts { t.* = thread.spawn(a, .{}, reader, .{}) catch |err| return err; }
+    for i in [1..2001) {
         var t = Table{ .a = i as i64, .b = -(i as i64), .data = undefined };
-        for (&t.data) |*d| d.* = (i & 0xFF) as u8;
+        for *d in &t.data { d.* = (i & 0xFF) as u8; }
         snap.publish(a, t) catch |err| return err;
     }
     #atomic_store(&stop, 1, .release);
-    for (&ts) |*t| t.join();
+    for *t in &ts { t.join(); }
     snap.collect(); // 读者都注销了：旧版本都能放
     sync.register_reader();
     last = snap.load().?.a;

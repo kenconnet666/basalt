@@ -23,7 +23,7 @@ const Harness(L: type) = struct {
     writes: u32 = 0,
 
     fn worker(self: *Self) void {
-        for (0..5000) |i| {
+        for i in [0..5000) {
             if (i % 10 == 0) {
                 self.write_once(i);
             } else {
@@ -50,15 +50,15 @@ const Harness(L: type) = struct {
 
     fn bump(self: *Self) void {
         self.a += 1;
-        for (0..20) |_| #spin_hint();
+        for _ in [0..20) { #spin_hint(); }
         self.b += 1;
         self.writes += 1;
     }
 
     fn run(self: *Self, a: mem.Allocator) anyerror!void {
         var ts: [4]thread.Thread(void) = undefined;
-        for (&ts) |*t| t.* = thread.spawn(a, .{}, Self.worker, .{self}) catch |err| return err;
-        for (&ts) |*t| t.join();
+        for *t in &ts { t.* = thread.spawn(a, .{}, Self.worker, .{self}) catch |err| return err; }
+        for *t in &ts { t.join(); }
     }
 };
 
@@ -85,7 +85,7 @@ var seq_torn: u32 = 0;
 var seq_done: u32 = 0;
 
 fn seq_writer() void {
-    for (1..20001) |i| seq.store(.{ .x = i as i64, .y = -(i as i64) });
+    for i in [1..20001) { seq.store(.{ .x = i as i64, .y = -(i as i64) }); }
     #atomic_store(&seq_done, 1, .release);
 }
 
@@ -100,7 +100,7 @@ var made: u32 = 0;
 
 fn make_answer() u64 {
     _ = #atomic_rmw(&made, .add, 1, .relaxed);
-    for (0..1000) |_| #spin_hint(); // 慢一点：别的线程赶上来一起等
+    for _ in [0..1000) { #spin_hint(); } // 慢一点：别的线程赶上来一起等
     return 42;
 }
 
@@ -121,14 +121,14 @@ pub fn main() anyerror!void {
 
     var w = thread.spawn(a, .{}, seq_writer, .{}) catch |err| return err;
     var rs: [3]thread.Thread(void) = undefined;
-    for (&rs) |*t| t.* = thread.spawn(a, .{}, seq_reader, .{}) catch |err| return err;
+    for *t in &rs { t.* = thread.spawn(a, .{}, seq_reader, .{}) catch |err| return err; }
     w.join();
-    for (&rs) |*t| t.join();
+    for *t in &rs { t.join(); }
     io.println($"seqlock torn {seq_torn} last {seq.load().x}");
 
     var ls: [4]thread.Thread(void) = undefined;
-    for (&ls) |*t| t.* = thread.spawn(a, .{}, lazy_user, .{}) catch |err| return err;
-    for (&ls) |*t| t.join();
+    for *t in &ls { t.* = thread.spawn(a, .{}, lazy_user, .{}) catch |err| return err; }
+    for *t in &ls { t.join(); }
     io.println($"lazy {lazy_sum / 4} made {made}");
 
     // 带数据的读写锁换成公平的；FairRwLock 的 try：拿着读锁时别的读者能进、写者不能

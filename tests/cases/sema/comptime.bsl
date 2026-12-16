@@ -63,10 +63,10 @@ fn uses(rt: u32) void {
     var name: []const u8 = "x";
     name = "x";
     _ = #field(p, name); // #error(S019): the name must be known at compile time
-    for (comptime name) |ch| { // #error(S019): 'comptime' needs a sequence of known length
+    for ch in comptime name { // #error(S019): 'comptime' needs a sequence of known length
         _ = ch;
     }
-    for (comptime 0..rt) |i| { // #error(S019): the range must be known at compile time
+    for i in comptime [0..rt) { // #error(S019): the range must be known at compile time
         _ = i;
     }
     const fs = #fields(P); // #error(S019): only exists at compile time
@@ -76,7 +76,7 @@ fn uses(rt: u32) void {
 
 fn Twice(T: type) type {
     comptime var fs: [2]#StructField = undefined;
-    for (comptime 0..2) |i| fs[i] = .{ .name = "x", .type = T };
+    for i in comptime [0..2) { fs[i] = .{ .name = "x", .type = T }; }
     return #Struct(&fs);
 }
 

@@ -27,13 +27,13 @@ const Pair = struct { n: u32, c: []const u8 };
 async fn squares_of_evens(limit: u32) co.Gen(u32) {
     const xs = [_]u32{ 1, 2, 3, 4, 5, 6 };
     const seq = from x in xs where x % 2 == 0 and x <= limit select x * x;
-    for (seq) |v| yield v;
+    for v in seq { yield v; }
 }
 
 pub fn main() void {
     const users = [_]User{ .{ .name = "ann", .age = 30 }, .{ .name = "bob", .age = 12 }, .{ .name = "cid", .age = 18 } };
     io.print("adults");
-    for (adults(users[0..])) |n| io.print($" {n}");
+    for n in adults(users[0..]) { io.print($" {n}"); }
     io.println("");
 
     const xs = [_]u32{ 1, 2, 3 };
@@ -53,11 +53,11 @@ pub fn main() void {
 
     const letters = [_][]const u8{ "a", "b" };
     io.print("pairs");
-    for (from n in 1..3 from c in letters select Pair{ .n = n as u32, .c }) |p| io.print($" ({p.n},{p.c})");
+    for p in (from n in [1..3) from c in letters select Pair{ .n = n as u32, .c }) { io.print($" ({p.n},{p.c})"); }
     io.println("");
 
     io.print("nested");
-    for (squares_of_evens(6)) |v| io.print($" {v}");
+    for v in squares_of_evens(6) { io.print($" {v}"); }
     io.println("");
     lz.deinit();
     g.deinit();

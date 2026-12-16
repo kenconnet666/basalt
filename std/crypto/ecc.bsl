@@ -46,9 +46,9 @@ pub const P384 = Curve(P384Params);
 fn from_be(b: []const u8) Fe {
     var out = #zero(Fe);
     const limbs = b.len / 8;
-    for (0..limbs) |i| {
+    for i in [0..limbs) {
         var x: u64 = 0;
-        for (0..8) |j| x = x << 8 | (b[b.len - 8 * (i + 1) + j] as u64);
+        for j in [0..8) { x = x << 8 | (b[b.len - 8 * (i + 1) + j] as u64); }
         out[i] = x;
     }
     return out;
@@ -56,21 +56,21 @@ fn from_be(b: []const u8) Fe {
 
 fn to_be(out: []u8, x: Fe) void {
     const limbs = out.len / 8;
-    for (0..limbs) |i| {
-        for (0..8) |j| out[out.len - 8 * (i + 1) + j] = #trunc(u8, x[i] >> ((56 - 8 * j) as u6));
+    for i in [0..limbs) {
+        for j in [0..8) { out[out.len - 8 * (i + 1) + j] = #trunc(u8, x[i] >> ((56 - 8 * j) as u6)); }
     }
 }
 
 fn select(a: Fe, b: Fe, pick_b: u64) Fe {
     const mask = 0 -% pick_b;
     var r: Fe = undefined;
-    for (0..6) |i| r[i] = (a[i] & ~mask) | (b[i] & mask);
+    for i in [0..6) { r[i] = (a[i] & ~mask) | (b[i] & mask); }
     return r;
 }
 
 fn is_zero(a: Fe) bool {
     var acc: u64 = 0;
-    for (a) |x| acc |= x;
+    for x in a { acc |= x; }
     return acc == 0;
 }
 
@@ -242,7 +242,7 @@ pub const Curve(C: type) = struct {
     // [k]p，k 是大端的 C.bytes 个字节（常数时间：每一位都加，再按位挑）
     fn mul_point(c: *const Ctx, p: Point, k: []const u8) Point {
         var r = Point{ .x = #zero(Fe), .y = c.one, .z = #zero(Fe) };
-        for (k) |byte| {
+        for byte in k {
             var bit: u32 = 8;
             while (bit > 0) {
                 bit -= 1;
@@ -298,12 +298,12 @@ pub const Curve(C: type) = struct {
                 // p ≡ 3 (mod 4)：√a = a^((p+1)/4)
                 var e = C.p;
                 var carry: u64 = 1;
-                for (0..L) |i| {
+                for i in [0..L) {
                     const s = (e[i] as u128) + (carry as u128);
                     e[i] = #trunc(u64, s);
                     carry = #trunc(u64, s >> 64);
                 }
-                for (0..L) |i| e[i] = (e[i] >> 2) | (if (i + 1 < L) e[i + 1] << 62 else carry << 62);
+                for i in [0..L) { e[i] = (e[i] >> 2) | (if (i + 1 < L) e[i + 1] << 62 else carry << 62); }
                 var ym = ctx.pow(&ctx.fp, yy, e, ctx.one);
                 const d = ctx.from_mont(ctx.sub(ctx.sq(ym), yy));
                 if (!is_zero(d)) return error.not_on_curve;
@@ -355,7 +355,7 @@ pub const Curve(C: type) = struct {
             ctx.init();
             var eb = #zero([C.bytes]u8);
             const take = #min(digest.len, C.bytes);
-            for (0..take) |i| eb[C.bytes - take + i] = digest[i];
+            for i in [0..take) { eb[C.bytes - take + i] = digest[i]; }
             var e = from_be(&eb);
             ctx.fq.reduce(e[0..L], e[0..L]);
             var eo: [C.bytes]u8 = undefined;
@@ -370,7 +370,7 @@ pub const Curve(C: type) = struct {
                 var r = big_r[0];
                 if (!less(r[0..L], C.n[0..L])) {
                     var borrow: u64 = 0;
-                    for (0..L) |i| {
+                    for i in [0..L) {
                         const x = (r[i] as u128) -% (C.n[i] as u128) -% (borrow as u128);
                         r[i] = #trunc(u64, x);
                         borrow = #trunc(u64, x >> 127);
@@ -409,11 +409,11 @@ pub const Curve(C: type) = struct {
 
         fn init(x: *const [C.bytes]u8, h: *const [C.bytes]u8) Rfc6979 {
             var self: Rfc6979 = undefined;
-            for (0..C.Hash.digest_len) |i| {
+            for i in [0..C.Hash.digest_len) {
                 self.v[i] = 1;
                 self.k[i] = 0;
             }
-            for ([_]u8{ 0, 1 }) |sep| {
+            for sep in ([_]u8{ 0, 1 }) {
                 var m = Hmac(C.Hash).init(&self.k);
                 m.update(&self.v);
                 const b = [1]u8{sep};
@@ -433,7 +433,7 @@ pub const Curve(C: type) = struct {
             while (got < C.bytes) {
                 Hmac(C.Hash).create(&self.v, &self.v, &self.k);
                 const n = #min(C.bytes - got, C.Hash.digest_len);
-                for (0..n) |i| t[got + i] = self.v[i];
+                for i in [0..n) { t[got + i] = self.v[i]; }
                 got += n;
             }
             // 下一次要的时候先换 K、V（RFC 6979 第 3.2 节的 h.3 最后一步）
@@ -466,7 +466,7 @@ pub const Curve(C: type) = struct {
         pub fn to_der(self: *const Signature, out: []u8) []u8 {
             var body: [2 * C.bytes + 6]u8 = undefined;
             var n: usize = 0;
-            for ([_]*const [C.bytes]u8{ &self.r, &self.s }) |x| {
+            for x in ([_]*const [C.bytes]u8{ &self.r, &self.s }) {
                 var v: []const u8 = x;
                 while (v.len > 1 and v[0] == 0) v = v[1..];
                 const pad: usize = if (v[0] & 0x80 != 0) 1 else 0;
@@ -477,7 +477,7 @@ pub const Curve(C: type) = struct {
                     body[n] = 0;
                     n += 1;
                 }
-                for (0..v.len) |i| body[n + i] = v[i];
+                for i in [0..v.len) { body[n + i] = v[i]; }
                 n += v.len;
             }
             var o: usize = 0;
@@ -490,7 +490,7 @@ pub const Curve(C: type) = struct {
                 out[1] = #trunc(u8, n);
                 o = 2;
             }
-            for (0..n) |i| out[o + i] = body[i];
+            for i in [0..n) { out[o + i] = body[i]; }
             return out[0 .. o + n];
         }
 
@@ -523,8 +523,8 @@ pub const Curve(C: type) = struct {
         if (v.len > 1 and v[0] == 0 and v[1] & 0x80 == 0) return error.bad_encoding; // 多余的前导 0
         if (v[0] == 0) v = v[1..];
         if (v.len > C.bytes) return error.bad_encoding;
-        for (out) |*b| b.* = 0;
-        for (0..v.len) |i| out[C.bytes - v.len + i] = v[i];
+        for *b in out { b.* = 0; }
+        for i in [0..v.len) { out[C.bytes - v.len + i] = v[i]; }
         return start + n;
     }
 
@@ -538,7 +538,7 @@ pub const Curve(C: type) = struct {
         // e：哈希的左边 C.bytes 个字节（短的前面补 0），模 n
         var eb = #zero([C.bytes]u8);
         const take = #min(digest.len, C.bytes);
-        for (0..take) |i| eb[C.bytes - take + i] = digest[i];
+        for i in [0..take) { eb[C.bytes - take + i] = digest[i]; }
         var e = from_be(&eb);
         ctx.fq.reduce(e[0..L], e[0..L]);
         // w = s⁻¹ = s^(n-2) mod n（Montgomery 形式里算）
@@ -566,14 +566,14 @@ pub const Curve(C: type) = struct {
         // x mod n（x < p，p 和 n 差不多大：减一次就够）
         if (!less(x[0..L], C.n[0..L])) {
             var borrow: u64 = 0;
-            for (0..L) |i| {
+            for i in [0..L) {
                 const d = (x[i] as u128) -% (C.n[i] as u128) -% (borrow as u128);
                 x[i] = #trunc(u64, d);
                 borrow = #trunc(u64, d >> 127);
             }
         }
         var diff: u64 = 0;
-        for (0..L) |i| diff |= x[i] ^ r[i];
+        for i in [0..L) { diff |= x[i] ^ r[i]; }
         if (diff != 0) return error.signature_verification_failed;
     }
 };
@@ -587,7 +587,7 @@ fn check_curve(K: type, apub: []const u8, bpub_c: []const u8, shared: []const u8
     var buf: [256]u8 = undefined;
     var sa: [K.scalar_len]u8 = undefined;
     var sb: [K.scalar_len]u8 = undefined;
-    for (0..K.scalar_len) |i| {
+    for i in [0..K.scalar_len) {
         sa[i] = #trunc(u8, i + 1);
         sb[i] = #trunc(u8, i + b_first);
     }

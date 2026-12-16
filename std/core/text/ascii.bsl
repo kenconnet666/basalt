@@ -62,7 +62,7 @@ pub fn hex_value(c: u8) ?u8 {
 // 不分 ASCII 大小写地比（HTTP 的头、URL 的协议名这类）
 pub fn eql_ignore_case(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
-    for (a, 0..) |x, i| {
+    for x, i in a, [0..) {
         if (to_lower(x) != to_lower(b[i])) return false;
     }
     return true;

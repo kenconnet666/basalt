@@ -94,7 +94,7 @@ fn scoped_values(n: u32) u32 {
 @inline(.never)
 fn inclusive(begin: u8, end: u8) u32 {
     var total: u32 = 0;
-    for (begin..=end) |i| {
+    for i in [begin..end] {
         if (i == 255) continue;
         total += i;
     }
@@ -104,7 +104,7 @@ fn inclusive(begin: u8, end: u8) u32 {
 @inline(.never)
 fn slice_sum(xs: []const u32) u32 {
     var sum: u32 = 0;
-    for (xs, 0..) |v, i| {
+    for v, i in xs, [0..) {
         if (i == 1) continue;
         if (v == 0) break;
         sum += v;

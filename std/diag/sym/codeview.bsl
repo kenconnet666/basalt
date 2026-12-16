@@ -66,7 +66,7 @@ const Reader = struct {
         const count: usize = if (head < 0xc0) 1 else 3;
         if (count > self.data.len - self.at) return null;
         var v: u32 = head & (if (count == 1) 0x3f else 0x1f);
-        for (self.data[self.at .. self.at + count]) |byte| v = (v << 8) | byte;
+        for byte in self.data[self.at .. self.at + count] { v = (v << 8) | byte; }
         self.at += count;
         return v;
     }
@@ -175,13 +175,13 @@ test "CodeView：内联行号变化、文件切换、空洞和截断" {
 
 test "CodeView：标注写出和读取跨越压缩边界，拒绝溢出" {
     const start = Position{ .file = 0, .line = 12000 };
-    for ([_]u32{ 0, 15, 16, 127, 128, 16383, 16384, 0x1fffffff }) |offset| {
-        for ([_]u32{ 1, 11997, 12000, 12003, 12004, 0xffffff }) |line| {
+    for offset in ([_]u32{ 0, 15, 16, 127, 128, 16383, 16384, 0x1fffffff }) {
+        for line in ([_]u32{ 1, 11997, 12000, 12003, 12004, 0xffffff }) {
             const change = Annotation.row(offset, start.line, line).?;
             const last = Annotation.finish(16).?;
             var data: [15]u8 = undefined;
-            for (change.bytes[0..change.len], 0..) |v, i| data[i] = v;
-            for (last.bytes[0..last.len], 0..) |v, i| data[change.len + i] = v;
+            for v, i in change.bytes[0..change.len], [0..) { data[i] = v; }
+            for v, i in last.bytes[0..last.len], [0..) { data[change.len + i] = v; }
             const stream = data[0 .. change.len + last.len];
             #expect(position(stream, start, offset).?.line == line) catch |err| return err;
             #expect(position(stream, start, offset + 16) == null) catch |err| return err;

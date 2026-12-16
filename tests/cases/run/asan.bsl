@@ -12,7 +12,7 @@ import std.io;
 pub fn main() void {
     const g = heap.gpa();
     const ys = mem.alloc(g, u8, 16) catch return;
-    for (ys, 0..) |*y, i| y.* = i as u8;
+    for *y, i in ys, [0..) { y.* = i as u8; }
     io.print($"gpa ok {ys.len}\n");
     mem.free(g, ys);
 

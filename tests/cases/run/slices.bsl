@@ -8,7 +8,7 @@ import std.io;
 
 fn sum(xs: []const i32) i64 {
     var total: i64 = 0;
-    for (xs) |x| {
+    for x in xs {
         total += x;
     }
     return total;
@@ -16,7 +16,7 @@ fn sum(xs: []const i32) i64 {
 
 fn count_over(xs: []const i32, limit: i32) usize {
     var n: usize = 0;
-    for (0..xs.len) |i| {
+    for i in [0..xs.len) {
         if (xs[i] > limit) n += 1;
     }
     return n;
@@ -37,7 +37,7 @@ pub fn main() void {
     io.println($"middle = {sum(a[1..3])}");
     a[0] = 9;
     const s: []i32 = a[0..];
-    for (s, 0..) |x, i| {
+    for x, i in s, [0..) {
         if (i > 0) io.print(" ");
         io.print($"{i}:{x}");
     }

@@ -8,7 +8,7 @@ fn add(a: i32, b: i32) i32 {
 pub fn main() void {
     const name = "basalt";
     var total: i32 = 0;
-    for (0..5) |i| {
+    for i in [0..5) {
         total = add(total, i as i32);
     }
     io.println($"hello, {name}: {total}");

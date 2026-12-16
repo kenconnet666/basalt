@@ -5,7 +5,7 @@
     var xs: List(u32) = .{};
     // 用完后调用 xs.deinit(a)，提前返回也要释放。
     try xs.push(a, 5);
-    for (xs.items) |x| …
+    for x in xs.items { … }
 *//
 
 import std.core.mem;
@@ -85,7 +85,7 @@ pub const List(T: type) = struct {
         const n = self.items.len;
         self.ensure_capacity(a, n + xs.len) catch |err| return err;
         self.items = self.items.ptr[0 .. n + xs.len];
-        for (xs, 0..) |x, i| self.items[n + i] = x;
+        for x, i in xs, [0..) { self.items[n + i] = x; }
     }
 
     // 拿掉最后一个；空的是 null
@@ -129,7 +129,7 @@ pub const List(T: type) = struct {
     pub fn remove(self: *Self, i: usize) T {
         const x = self.items[i];
         const n = self.items.len;
-        for (i .. n - 1) |k| self.items[k] = self.items[k + 1];
+        for k in [i .. n - 1) { self.items[k] = self.items[k + 1]; }
         self.items = self.items[0 .. n - 1];
         return x;
     }
@@ -152,7 +152,7 @@ pub const List(T: type) = struct {
     pub fn clone(self: *const Self, a: mem.Allocator) mem.Error!Self {
         var out = Self.init_capacity(a, self.items.len) catch |err| return err;
         out.items = out.items.ptr[0..self.items.len];
-        for (self.items, 0..) |x, i| out.items[i] = x;
+        for x, i in self.items, [0..) { out.items[i] = x; }
         return out;
     }
 };

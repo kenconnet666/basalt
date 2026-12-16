@@ -27,7 +27,7 @@ fn f(s: Shape, name: []const u8, n: u32) void {
     switch (n) {
         else => where (n > 1) {}, // #error(S002): the 'else' prong can't have a guard
     }
-    for ("ab") |.{ .x }| _ = x; // #error(S002): only a struct can be destructured
+    for .{ .x } in "ab" { _ = x; } // #error(S002): only a struct can be destructured
     break; // #error(S013): 'break' outside a loop
     const w = if (n == 1) { // #error(S002): a branch used as a value must provide an expression
         _ = n;

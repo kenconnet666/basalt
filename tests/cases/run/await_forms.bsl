@@ -20,7 +20,7 @@ async fn greeting(fs: io.Io) co.Task([]const u8) {
 }
 
 fn number_of(result: Result) u32 {
-    return switch result {
+    return switch (result) {
         u32 n => n,
         JobError => 0,
     };
@@ -39,7 +39,7 @@ async fn exercise(fs: io.Io) co.Task(void) {
     const slow = await_timeout(fs, .from_ms(3), later(fs, 30000, 1, &closed));
     if (slow.status != .timed_out) #panic("missed timeout");
     const late = slow.value;
-    if late is JobError {
+    if (late is JobError) {
         if (late != JobError.canceled) #panic("not canceled");
     } else {
         #panic("lost cancellation");
@@ -85,7 +85,7 @@ async fn stream(fs: io.Io) co.Stream(u32) {
 
 async fn consume(fs: io.Io) co.Task(u32) {
     var sum: u32 = 0;
-    for await (stream(fs)) |n| sum += n;
+    for await n in stream(fs) { sum += n; }
     return sum;
 }
 

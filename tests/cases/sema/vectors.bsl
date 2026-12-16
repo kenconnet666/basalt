@@ -90,9 +90,9 @@ fn swizzle_errors(v: #Vector(2, f32)) void {
 // 给优化器的写法写错了
 fn perf_errors(xs: []f32, p: *f32) void {
     @vectorize(.always) // #error(S025): .independent or .require
-    for (xs) |*x| x.* = 0;
+    for *x in xs { x.* = 0; }
     @float_mode(.quick) // #error(S025): takes .fast or .strict
-    for (xs) |*x| x.* = 1;
+    for *x in xs { x.* = 1; }
     #assume_aligned(p, 3); // #error(S007): a power of two
     #assume_aligned(1, 8); // #error(S002): takes a pointer or a slice
     #store(xs, #splat(#Vector(4, f32), 1.0), .{ .fast = true }); // #error(S010): '.{ .nontemporal = true }'

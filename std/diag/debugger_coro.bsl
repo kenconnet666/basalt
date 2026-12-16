@@ -74,11 +74,11 @@ pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) Debu
     const run_suspended_locals: Fn() DebugError![]LocalValue = || => {
         if (s.dwarf) |*dw| {
             const vars = dw.locals_at(out, pc) catch return error.no_symbols;
-            for (vars) |v| (append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect) catch |err| return err);
+            for v in vars { (append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect) catch |err| return err); }
         } else if (s.pdb != null and s.image != null and pc <= 0xffffffff) {
             const spot = s.image.?.locate(pc as u32) orelse return error.not_found;
             const vars = (s.pdb.?.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) orelse return error.not_found;
-            for (vars.items) |v| (append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect) catch |err| return err);
+            for v in vars.items { (append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect) catch |err| return err); }
         }
         return result.to_owned_slice(out) catch return error.out_of_memory;
     };

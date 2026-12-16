@@ -13,7 +13,7 @@ async fn value(x: u32) co.Task(u32) {
 
 async fn numbers(n: u32) co.Stream(u32) {
     #coro_on_close(|| => { io.print(" [done]"); });
-    for (0..n) |i| {
+    for i in [0..n) {
         const v = await value(i as u32);
         yield v + 1;
     }
@@ -21,7 +21,7 @@ async fn numbers(n: u32) co.Stream(u32) {
 
 async fn sum(n: u32) co.Task(u32) {
     var total: u32 = 0;
-    for await (numbers(n)) |x| {
+    for await x in numbers(n) {
         io.print($" {x}");
         total += x;
     }
@@ -30,7 +30,7 @@ async fn sum(n: u32) co.Task(u32) {
 
 async fn until_big() co.Task(u32) {
     var total: u32 = 0;
-    for await (numbers(100)) |x| {
+    for await x in numbers(100) {
         io.print($" {x}");
         total += x;
         if (x > 20) break;
@@ -40,12 +40,12 @@ async fn until_big() co.Task(u32) {
 
 // 流里接别的流
 async fn doubled(n: u32) co.Stream(u32) {
-    for await (numbers(n)) |x| yield x * 2;
+    for await x in numbers(n) { yield x * 2; }
 }
 
 async fn sum_doubled(n: u32) co.Task(u32) {
     var total: u32 = 0;
-    for await (doubled(n)) |x| {
+    for await x in doubled(n) {
         io.print($" {x}");
         total += x;
     }
@@ -70,6 +70,6 @@ pub fn main() void {
     while (s.next()) |x| io.print($" {x}");
     s.deinit();
     io.print(" | for");
-    for (numbers(4)) |x| io.print($" {x}");
+    for x in numbers(4) { io.print($" {x}"); }
     io.print("\n");
 }

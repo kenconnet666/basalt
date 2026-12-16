@@ -42,12 +42,12 @@ fn run() anyerror!void {
     // 4 个线程各写 100 行：每行都完整（没有交错）
     buf.clear();
     var ts: [4]thread.Thread(void) = undefined;
-    for (&ts, 0..) |*t, i| t.* = thread.spawn(a, .{}, spam, .{i}) catch |cause| { buf.deinit(a); return cause; };
-    for (&ts) |*t| t.join();
+    for *t, i in &ts, [0..) { t.* = thread.spawn(a, .{}, spam, .{i}) catch |cause| { buf.deinit(a); return cause; }; }
+    for *t in &ts { t.join(); }
     var lines: usize = 0;
     var good = true;
     var start: usize = 0;
-    for (buf.items, 0..) |c, i| {
+    for c, i in buf.items, [0..) {
         if (c != '\n') continue;
         const line = buf.items[start..i];
         if (line.len != "info(t0): 0123456789012345678901234567890123456789".len) good = false;
@@ -62,5 +62,5 @@ fn run() anyerror!void {
 fn spam(i: usize) void {
     const names = [_][]const u8{ "t0", "t1", "t2", "t3" };
     const lg = log.scoped(names[i]);
-    for (0..100) |_| lg.info($"0123456789012345678901234567890123456789");
+    for _ in [0..100) { lg.info($"0123456789012345678901234567890123456789"); }
 }

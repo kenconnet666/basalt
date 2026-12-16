@@ -36,7 +36,7 @@ const Settings = struct {
 
 pub fn main() void {
     io.print("decls Settings:");
-    for (#decls(Settings)) |d| io.print($" {d.name}:{#tag_name(d.kind)}");
+    for d in #decls(Settings) { io.print($" {d.name}:{#tag_name(d.kind)}"); }
     io.println("");
 
     const reset = #field(Settings, "reset");
@@ -44,7 +44,7 @@ pub fn main() void {
     io.println($"call reset {reset()} scale {scale(6, 2)} limit {#field(Settings, "limit")}");
 
     io.print("params scale:");
-    for (#params(Settings.scale), 0..) |p, i| {
+    for p, i in #params(Settings.scale), [0..) {
         const sep = if (i == 0) "" else " |";
         const def = if (comptime #is_constant(p.default)) "2" else "-";
         io.print($"{sep} {p.name} {#type_name(p.type)} {if (p.name == "k") def else "-"} {p.doc}");
@@ -54,7 +54,7 @@ pub fn main() void {
     io.println($"doc Settings: {#doc(Settings)} | volume: {#fields(Settings)[0].doc} | fast: {#fields(Settings.Mode)[0].doc}");
 
     io.print("module:");
-    for (#decls(cmds)) |d| io.print($" {d.name}:{#tag_name(d.kind)}{if (d.is_pub) ":pub" else ""}");
+    for d in #decls(cmds) { io.print($" {d.name}:{#tag_name(d.kind)}{if (d.is_pub) ":pub" else ""}"); }
     io.println("");
     io.println($"run hello {#field(cmds, "hello")("basal")} add {cmds.add(3, 4)}");
 }

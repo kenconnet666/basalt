@@ -35,7 +35,7 @@ const Line = struct {
 };
 
 fn rich(line: *Line, s: fmt.Interp) void {
-    for (#parts(s), 0..) |p, i| {
+    for p, i in #parts(s), [0..) {
         if (!p.hole) {
             line.text(p.text);
         } else if (#TypeOf(#hole(s, i)) == Kbd) { // #TypeOf 只查不算：洞不会多算一次
@@ -50,7 +50,7 @@ fn rich(line: *Line, s: fmt.Interp) void {
 // 段的样子：几段、每段是文字还是洞
 fn describe(s: fmt.Interp) void {
     io.print($"parts: {#parts(s).len}");
-    for (#parts(s)) |p| {
+    for p in #parts(s) {
         if (p.hole) {
             io.print($" | hole \"{p.text}\"");
             if (p.spec.len != 0) io.print($" spec \"{p.spec}\"");

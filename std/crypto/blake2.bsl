@@ -64,14 +64,14 @@ pub const Blake2(P: type) = struct {
         self.h[0] ^= 0x01010000 ^ ((key.len as P.W) << 8) ^ (out_len as P.W);
         if (key.len > 0) {
             var block = #zero([P.block]u8);
-            for (0..key.len) |i| block[i] = key[i];
+            for i in [0..key.len) { block[i] = key[i]; }
             self.update(&block);
         }
         return self;
     }
 
     pub fn update(self: *Self, data: []const u8) void {
-        for (data) |b| {
+        for b in data {
             // 最后一块要留到 final（最后一块的标志不一样）：满了、又来了字节才压
             if (self.buf_len == P.block) {
                 self.t += P.block;
@@ -85,29 +85,29 @@ pub const Blake2(P: type) = struct {
 
     pub fn final(self: *Self, out: []u8) void {
         self.t += self.buf_len;
-        for (self.buf_len..P.block) |i| self.buf[i] = 0;
+        for i in [self.buf_len..P.block) { self.buf[i] = 0; }
         self.compress(true);
         const wb: usize = #bits(P.W) / 8;
-        for (0..self.out_len) |i| out[i] = #trunc(u8, self.h[i / wb] >> ((8 * (i % wb)) as u6));
+        for i in [0..self.out_len) { out[i] = #trunc(u8, self.h[i / wb] >> ((8 * (i % wb)) as u6)); }
     }
 
     fn compress(self: *Self, last: bool) void {
         const wb: usize = #bits(P.W) / 8;
         var m: [16]P.W = undefined;
-        for (0..16) |i| {
+        for i in [0..16) {
             var x: P.W = 0;
-            for (0..wb) |j| x |= (self.buf[i * wb + j] as P.W) << ((8 * j) as u6);
+            for j in [0..wb) { x |= (self.buf[i * wb + j] as P.W) << ((8 * j) as u6); }
             m[i] = x;
         }
         var v: [16]P.W = undefined;
-        for (0..8) |i| {
+        for i in [0..8) {
             v[i] = self.h[i];
             v[i + 8] = P.iv[i];
         }
         v[12] ^= #trunc(P.W, self.t);
         v[13] ^= #trunc(P.W, self.t >> (#bits(P.W) as u7));
         if (last) v[14] = ~v[14];
-        for (0..P.rounds) |r| {
+        for r in [0..P.rounds) {
             const s = sigma[r % 10];
             g(&v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
             g(&v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
@@ -118,7 +118,7 @@ pub const Blake2(P: type) = struct {
             g(&v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
             g(&v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
         }
-        for (0..8) |i| self.h[i] ^= v[i] ^ v[i + 8];
+        for i in [0..8) { self.h[i] ^= v[i] ^ v[i + 8]; }
     }
 
     fn g(v: *[16]P.W, a: usize, b: usize, c: usize, d: usize, x: P.W, y: P.W) void {

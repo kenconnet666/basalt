@@ -11,7 +11,7 @@ fn noop() void {}
 
 pub fn main() anyerror!void {
     const max = ~(0 as usize);
-    for ([_]usize{ 0, max, max - 4095, max >> 1 }) |request| {
+    for request in ([_]usize{ 0, max, max - 4095, max >> 1 }) {
         var n = request;
         if (bs_stack_alloc(&n)) |p| {
             bs_stack_free(p, n);

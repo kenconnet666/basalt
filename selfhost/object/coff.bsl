@@ -42,7 +42,7 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
         const layout = f.layout(&arena, true) catch |err| return err;
         const proc: u32 = 5; // 五个节符号后是本函数
         var calls = Bytes.init(&arena);
-        for (f.calls) |call| (relocation(&calls, layout.body_at + call.offset + 1, proc + 1 + call.symbol, 4) catch |err| return err); // REL32
+        for call in f.calls { (relocation(&calls, layout.body_at + call.offset + 1, proc + 1 + call.symbol, 4) catch |err| return err); } // REL32
 
         // UNWIND_INFO 版本 1。展开操作逆序，尾部补齐四字节。
         const stack = layout.stack;
@@ -93,7 +93,7 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
         out.dword(proc + 1 + (f.imports.len as u32)) catch |err| return err;
         out.dword(0) catch |err| return err;
         var at: u32 = 20 + 40 * (sections.len as u32);
-        for (sections) |s| {
+        for s in sections {
             fixed(&out, s.name) catch |err| return err;
             out.zeros(8) catch |err| return err;
             out.dword(s.body.len as u32) catch |err| return err;
@@ -106,16 +106,16 @@ pub fn encode(a: mem.Allocator, f: *const Function) Error![]u8 {
             out.word(0) catch |err| return err;
             out.dword(s.flags) catch |err| return err;
         }
-        for (sections) |s| {
+        for s in sections {
             out.add(s.body) catch |err| return err;
             out.add(s.relocs) catch |err| return err;
         }
         out.set32(8, out.pos());
         var names = Bytes.init(&arena);
         names.dword(0) catch |err| return err;
-        for (sections, 0..) |s, i| (symbol(&out, &names, s.name, (i + 1) as u16, true) catch |err| return err);
+        for s, i in sections, [0..) { (symbol(&out, &names, s.name, (i + 1) as u16, true) catch |err| return err); }
         symbol(&out, &names, f.name, 1, false) catch |err| return err;
-        for (f.imports) |name| (symbol(&out, &names, name, 0, false) catch |err| return err);
+        for name in f.imports { (symbol(&out, &names, name, 0, false) catch |err| return err); }
         names.set32(0, names.pos());
         out.add(names.data()) catch |err| return err;
         return mem.dupe(a, u8, out.data()) catch return error.out_of_memory;

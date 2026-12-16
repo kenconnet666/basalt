@@ -28,7 +28,7 @@ pub fn main() anyerror!void {
     if (narrow(0x3f808000) != 0x3f80 or narrow(0x3f818000) != 0x3f82) return error.tie;
     if (narrow(0x00008000) != 0 or narrow(0x00008001) != 1) return error.tiny;
     if (narrow(0x7f7fffff) != 0x7f80 or (narrow(0xff800001) & 0x7fff) <= 0x7f80) return error.special;
-    for (0..65536) |i| {
+    for i in [0..65536) {
         const bits = i as u16;
         const wide = widen(bits);
         if ((bits & 0x7fff) > 0x7f80) {

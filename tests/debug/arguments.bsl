@@ -20,7 +20,7 @@ pub fn main() anyerror!void {
     if (args.list.len == 2 and args.list[1] == "wait") {
         io.println("ready");
         io.stdout().flush() catch |err| { args.deinit(a); return err; };
-        for (0..300) |_| thread.sleep(.from_ms(100));
+        for _ in [0..300) { thread.sleep(.from_ms(100)); }
         args.deinit(a);
         return;
     }

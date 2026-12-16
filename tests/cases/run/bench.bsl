@@ -9,7 +9,7 @@
 // #output:   vs base:
 
 fn sort(xs: []u32) void {
-    for (1..xs.len) |i| {
+    for i in [1..xs.len) {
         var k = i;
         while (k > 0 and xs[k - 1] > xs[k]) : (k -= 1) {
             const t = xs[k];

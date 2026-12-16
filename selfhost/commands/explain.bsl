@@ -16,7 +16,7 @@ const all = #embed_file("explain.txt");
 pub fn explain(a: mem.Allocator, code: []const u8) ?[]u8 {
     if (code.len != 4) return null;
     var up: [4]u8 = undefined;
-    for (code, 0..) |ch, i| up[i] = if (ch >= 'a' and ch <= 'z') ch - 32 else ch;
+    for ch, i in code, [0..) { up[i] = if (ch >= 'a' and ch <= 'z') ch - 32 else ch; }
     const body = find(up[0..]) orelse return null;
     const kind = checker.warning_kind(up[0..]) orelse return fmt.alloc_print(a, $"{body}\n").!;
     const k = checker.warning_kinds[kind];
@@ -56,7 +56,7 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
         const files = io.walk(io.blocking(), al, root, |e| => !e.is_dir and (!e.name.ends_with(".bsl") or e.name == "explain.bsl")) catch |err| return err;
         #expect(files.len > 40) catch |err| return err; // 找到了 selfhost 的源码（四十多个文件）
         var missing: u32 = 0;
-        for (files) |rel| {
+        for rel in files {
             const p = io.path.join(al, root, rel).!;
             const text = io.read_file(io.blocking(), al, p) catch continue;
             // "S012" 这样的字符串字面量
@@ -65,7 +65,7 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
                 if (text[k] != '"' or text[k + 5] != '"' or "LPSBC".index_of(text[k + 1 .. k + 2]) == null) continue;
                 const code = text[k + 1 .. k + 5];
                 var digits = true;
-                for (code[1..]) |ch| {
+                for ch in code[1..] {
                     if (ch < '0' or ch > '9') digits = false;
                 }
                 if (!digits or find(code) != null) continue;

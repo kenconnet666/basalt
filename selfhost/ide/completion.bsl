@@ -36,7 +36,7 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     const run_place_of: Fn() Place = || => {
         var prev: ?lexer.Token = null;
         var gap: u32 = 0; // 光标前最后一个记号的末尾
-        for (toks) |t| {
+        for t in toks {
             if (t.kind == .eof or t.begin >= start) break;
             const text_like = t.kind == .string_lit or t.kind == .char_lit or t.kind == .ml_string_line or t.kind == .istring_text or t.kind == .istring_begin;
             if (text_like and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) return .none; // 字符串行：停在行尾也算在里面
@@ -87,7 +87,7 @@ fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
 fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) void {
     var diags = Diags{ .a };
     const m = parser.parse(a, text, &diags);
-    for (m.decls) |d| {
+    for d in m.decls {
         if (d.data != .fn_decl or start < d.span.begin or start > d.span.end) continue;
         const fd = d.data.fn_decl;
         const body = fd.body orelse continue;
@@ -99,15 +99,15 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
             const n = nodes.items[i];
             if (n.data == .var_decl and n.span.end <= start) add(out, n.data.var_decl.name, .local);
         }
-        for (fd.params) |p| add(out, p.name, .param);
+        for p in fd.params { add(out, p.name, .param); }
         nodes.deinit(a);
     }
-    for (m.decls) |d| {
+    for d in m.decls {
         switch (d.data) {
             .fn_decl => |f| add(out, f.name, .function),
             .import_decl => |imp| {
                 if (imp.items.len != 0) {
-                    for (imp.items) |it| add(out, it.name, .module);
+                    for it in imp.items { add(out, it.name, .module); }
                 } else if (!imp.glob) {
                     add(out, if (imp.alias.len != 0) imp.alias else if (imp.path.len != 0) imp.path[^1] else "", .module);
                 }
@@ -129,7 +129,7 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
 
 fn add(out: *Probe, name: []const u8, kind: SymbolKind) void {
     if (name.len == 0) return;
-    for (out.items.items) |it| {
+    for it in out.items.items {
         if (it.label == name) return;
     }
     out.items.push(out.a, .{ .label = mem.dupe(out.a, u8, name).!, .kind }).!;
@@ -175,7 +175,7 @@ pub fn symbols(a: mem.Allocator, doc: Text, offset0: u32, enc: Encoding) ?protoc
     const prefix = text[start..offset];
     const range = protocol.Range{ .start = doc.position_of(start - 1, enc), .end = doc.position_of(offset, enc) };
     var items: List(protocol.CompletionItem) = .{};
-    for (math_symbols) |m| {
+    for m in math_symbols {
         if (!m.name.starts_with(prefix)) continue;
         items.push(a, .{
             .label = fmt.alloc_print(a, $"\\{m.name}").!,
@@ -225,15 +225,15 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
     const place = place_of(a, text, start);
     switch (place) {
         .none => {},
-        .attr => for (attribute_names) |n| out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}").!, ""),
-        .allow_kind => for (warning_kinds) |n| out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}").!, ""),
-        .builtin => for (builtin_names) |n| out.add(n, .function, "builtin", fmt.alloc_print(a, $"1{n}").!, ""),
+        .attr => for n in attribute_names { out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}").!, ""); },
+        .allow_kind => for n in warning_kinds { out.add(n, .enum_member, "kind of warning", fmt.alloc_print(a, $"1{n}").!, ""); },
+        .builtin => for n in builtin_names { out.add(n, .function, "builtin", fmt.alloc_print(a, $"1{n}").!, ""); },
         .member, .names => {
             // 半个名字换成探针再查；语句还没写完（后面紧跟着下一句）时补一个 ; 再试
             var probe = Probe{ .a, .name = "basalt_completion_probe_" };
             var an: ?*Analysis = null;
             const release: Fn() void = || => { if (an) |x| x.destroy(); };
-            for ([_][]const u8{ "", ";" }) |suffix| {
+            for suffix in ([_][]const u8{ "", ";" }) {
                 probe.items.clear();
                 probe.hit = false;
                 probe.member = false;
@@ -244,19 +244,19 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
                 if (probe.hit) break;
             }
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
-            for (probe.items.items, 0..) |it, i| {
+            for it, i in probe.items.items, [0..) {
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
                 const docs = if (probe.hit and an != null and an.?.known(it.decl)) doc_of(an.?, a, it.decl, it.kind, it.label) else "";
                 out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}") catch |err| { release(); probe.deinit(); return err; }, docs); // 里层的先（探针记的先后）
             }
             if (place == .names and !probe.member) {
                 if (!probe.types_only) {
-                    for (lexer.keywords) |k| out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}") catch |err| { release(); probe.deinit(); return err; }, "");
-                    for (context_words) |w| out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| { release(); probe.deinit(); return err; }, "");
+                    for k in lexer.keywords { out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}") catch |err| { release(); probe.deinit(); return err; }, ""); }
+                    for w in context_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| { release(); probe.deinit(); return err; }, ""); }
                 } else {
-                    for (type_words) |w| out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| { release(); probe.deinit(); return err; }, "");
+                    for w in type_words { out.add(w, .keyword, "", fmt.alloc_print(a, $"9{w}") catch |err| { release(); probe.deinit(); return err; }, ""); }
                 }
-                for (primitives) |w| out.add(w, .type_parameter, "", fmt.alloc_print(a, $"8{w}") catch |err| { release(); probe.deinit(); return err; }, "");
+                for w in primitives { out.add(w, .type_parameter, "", fmt.alloc_print(a, $"8{w}") catch |err| { release(); probe.deinit(); return err; }, ""); }
             }
             release();
             probe.deinit();
@@ -272,7 +272,7 @@ import std.core.testing;
 
 fn labels(a: mem.Allocator, l: protocol.CompletionList) []const u8 {
     var out: List(u8) = .{};
-    for (l.items) |it| {
+    for it in l.items {
         out.append_slice(a, it.label).!;
         out.push(a, ' ').!;
     }
@@ -300,7 +300,7 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     #expect(scope.index_of("await_all") == null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     const async_text = "import std.core.co;\nasync fn work() co.Task(void) { await_; }";
     const waits = labels(a, completion(&s, a, path, async_text, async_text.index_of("await_").? as u32 + 6) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
-    for (wait_forms) |form| (#expect(waits.index_of(form.name) != null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; });
+    for form in wait_forms { (#expect(waits.index_of(form.name) != null) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }); }
     #expect(labels(a, completion(&s, a, path, text, at("@inl", 4)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }) == "inline ") catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     #expect(labels(a, completion(&s, a, path, text, at("#sq", 3)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }) == "sqrt ") catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };
     #expect(labels(a, completion(&s, a, path, text, at("\"ad\"", 3)) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; }).len == 0) catch |err| { s.deinit(); tmp.deinit(); arena.deinit(); return err; };

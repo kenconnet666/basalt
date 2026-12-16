@@ -39,7 +39,7 @@ fn bits(T: type) u32 {
 // 反射循环 里的 continue：不是 u32 的字段后面的 += 不查
 fn sum_u32(s: S) u32 {
     var total: u32 = 0;
-    for (#fields(S)) |f| {
+    for f in #fields(S) {
         if (f.type != u32) continue;
         total += #field(s, f.name);
     }

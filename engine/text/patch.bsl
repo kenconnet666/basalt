@@ -23,7 +23,7 @@ pub const Patch = struct {
     // edits 要按旧坐标排好、互不重叠，新坐标和旧坐标一致（每段之间不变的部分一样长）；debug 档查
     pub fn init(a: mem.Allocator, edits: []const Edit) mem.Error!Patch {
         var p = Patch{};
-        for (edits) |e| (p.push(a, e) catch |err| return err);
+        for e in edits { (p.push(a, e) catch |err| return err); }
         return p;
     }
 
@@ -102,7 +102,7 @@ pub const Patch = struct {
     pub fn invert(self: *const Patch, a: mem.Allocator) mem.Error!Patch {
         var out = Patch{};
         out.edits.ensure_capacity(a, self.edits.len()) catch |err| { out.deinit(a); return err; };
-        for (self.edits.items) |e| (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end }) catch |err| { out.deinit(a); return err; });
+        for e in self.edits.items { (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end }) catch |err| { out.deinit(a); return err; }); }
         const outcome: mem.Error!Patch = out;
         if (outcome) |_| {} else |_| { out.deinit(a); }
         return outcome;

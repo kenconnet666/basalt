@@ -4,7 +4,7 @@ import std.io;
 
 pub fn main() void {
     var xs = [_]u32{ 1, 2, 3 };
-    for (&xs) |*x| x.* += 1;
+    for *x in &xs { x.* += 1; }
     io.print($"first {xs[0]}\n");
     var total: u32 = 0;
     total += xs[1];

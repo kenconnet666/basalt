@@ -70,7 +70,7 @@ fn round(V: type, s: *[16]V, m: *const [16]V) void {
 fn rounds(V: type, s: *[16]V, block: [16]V) void {
     var m = block;
     round(V, s, &m);
-    for (0..6) |_| {
+    for _ in [0..6) {
         m = .{ m[2], m[6], m[3], m[10], m[7], m[0], m[4], m[13], m[1], m[11], m[12], m[5], m[9], m[14], m[15], m[8] };
         round(V, s, &m);
     }
@@ -83,7 +83,7 @@ fn compress(cv: [8]u32, block: [16]u32, counter: u64, len: u32, flags: u32) [16]
         iv[0], iv[1], iv[2], iv[3], #trunc(u32, counter), #trunc(u32, counter >> 32), len, flags,
     };
     rounds(u32, &s, block);
-    for (0..8) |i| {
+    for i in [0..8) {
         s[i] ^= s[i + 8];
         s[i + 8] ^= cv[i];
     }
@@ -94,9 +94,9 @@ fn compress(cv: [8]u32, block: [16]u32, counter: u64, len: u32, flags: u32) [16]
 // （行 i 和 i + 2^k 配对，掩码编译期算），步数是 log2(par)；块小的先做——AVX2 / AVX-512 上前两步不跨 128 位的半边
 fn transpose(r: [par]Lanes) [par]Lanes {
     var x = r;
-    for (comptime 0..par_steps) |k| {
+    for k in comptime [0..par_steps) {
         const b: usize = 1 << k;
-        for (0..par) |i| {
+        for i in [0..par) {
             if (i & b == 0) {
                 const lo = #shuffle(x[i], x[i + b], comptime swap_mask(k, false));
                 const hi = #shuffle(x[i], x[i + b], comptime swap_mask(k, true));
@@ -112,7 +112,7 @@ fn transpose(r: [par]Lanes) [par]Lanes {
 fn swap_mask(k: usize, lower: bool) [par]u32 {
     const b = (1 as usize) << k;
     var m: [par]u32 = undefined;
-    for (0..par) |c| {
+    for c in [0..par) {
         if (!lower) {
             m[c] = (if (c & b == 0) c else par + c - b) as u32;
         } else {
@@ -125,20 +125,20 @@ fn swap_mask(k: usize, lower: bool) [par]u32 {
 // p 开始挨着的 par 个完整分块（编号从 counter 起，都不是根）一起压，得到它们各自的链接值
 fn compress_chunks(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [par][8]u32 {
     var cv: [8]Lanes = undefined;
-    for (0..8) |i| cv[i] = #splat(Lanes, key[i]);
+    for i in [0..8) { cv[i] = #splat(Lanes, key[i]); }
     var lo: Lanes = undefined;
     var hi: Lanes = undefined;
-    for (0..par) |l| {
+    for l in [0..par) {
         lo[l] = #trunc(u32, counter + l);
         hi[l] = #trunc(u32, (counter + l) >> 32);
     }
-    for (0..16) |b| {
+    for b in [0..16) {
         var m: [16]Lanes = undefined; // 第 b 块的字：第 l 个分块的放在分量 l
-        for (0 .. 16 / par) |part| { // 一块 16 个字分 16 / par 段：每个分块读一段（par 个字），再转置
+        for part in [0 .. 16 / par) { // 一块 16 个字分 16 / par 段：每个分块读一段（par 个字），再转置
             var rows: [par]Lanes = undefined;
-            for (0..par) |l| rows[l] = load_lanes(p + l * chunk_len + b * block_len + part * par * 4);
+            for l in [0..par) { rows[l] = load_lanes(p + l * chunk_len + b * block_len + part * par * 4); }
             const cols = transpose(rows);
-            for (0..par) |j| m[part * par + j] = cols[j];
+            for j in [0..par) { m[part * par + j] = cols[j]; }
         }
         const f = flags | (if (b == 0) chunk_start else 0) | (if (b == 15) chunk_end else 0);
         var s = [16]Lanes{
@@ -147,11 +147,11 @@ fn compress_chunks(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [par][
             lo, hi, #splat(Lanes, block_len as u32), #splat(Lanes, f),
         };
         rounds(Lanes, &s, m);
-        for (0..8) |i| cv[i] = s[i] ^ s[i + 8];
+        for i in [0..8) { cv[i] = s[i] ^ s[i + 8]; }
     }
     var out: [par][8]u32 = undefined;
-    for (0..par) |l| {
-        for (0..8) |i| out[l][i] = cv[i][l];
+    for l in [0..par) {
+        for i in [0..8) { out[l][i] = cv[i][l]; }
     }
     return out;
 }
@@ -163,14 +163,14 @@ fn first8(w: [16]u32) [8]u32 {
 // 4 × par 个小端的字节 → par 个字（大端的目标上每个分量换一下字节；小端上 mem.le 什么都不做，循环删掉）
 fn load_lanes(p: [*]const u8) Lanes {
     var v = #bit_cast(Lanes, #load(#Vector(4 * par, u8), p));
-    for (0..par) |k| v[k] = mem.le(v[k]);
+    for k in [0..par) { v[k] = mem.le(v[k]); }
     return v;
 }
 
 // 小端的字节 → 字（n 个字，b 里至少有 4n 个字节）
 fn load_words(comptime n: usize, b: [*]const u8) [n]u32 {
     var w: [n]u32 = undefined;
-    for (0..n) |i| w[i] = mem.read(u32, b + 4 * i, .little);
+    for i in [0..n) { w[i] = mem.read(u32, b + 4 * i, .little); }
     return w;
 }
 
@@ -193,7 +193,7 @@ const Output = struct {
         while (at < out.len) {
             const w = compress(self.cv, self.block, counter, self.len, self.flags | root);
             const n = #min(out.len - at, block_len);
-            for (0..n) |i| out[at + i] = #trunc(u8, w[i / 4] >> #trunc(u32, 8 * (i % 4)));
+            for i in [0..n) { out[at + i] = #trunc(u8, w[i / 4] >> #trunc(u32, 8 * (i % 4))); }
             at += n;
             counter += 1;
         }
@@ -202,7 +202,7 @@ const Output = struct {
 
 fn parent_output(left: [8]u32, right: [8]u32, key: [8]u32, flags: u32) Output {
     var block: [16]u32 = undefined;
-    for (0..8) |i| {
+    for i in [0..8) {
         block[i] = left[i];
         block[i + 8] = right[i];
     }
@@ -239,7 +239,7 @@ const ChunkState = struct {
                 rest = rest[block_len..];
             }
             const take = #min(block_len - self.block_len, rest.len);
-            for (0..take) |i| self.block[self.block_len + i] = rest[i];
+            for i in [0..take) { self.block[self.block_len + i] = rest[i]; }
             self.block_len += take;
             rest = rest[take..];
         }
@@ -307,7 +307,7 @@ pub const Blake3 = struct {
             // 分块是空的、后面还有超过 par 个分块：par 个一起压
             while (par_on and self.chunk.len() == 0 and rest.len > par * chunk_len) {
                 const cvs = compress_chunks(self.key, rest.ptr, self.chunk.counter, self.flags);
-                for (0..par) |l| self.add_chunk(cvs[l], self.chunk.counter + l + 1);
+                for l in [0..par) { self.add_chunk(cvs[l], self.chunk.counter + l + 1); }
                 self.chunk.counter += par;
                 rest = rest[par * chunk_len ..];
             }

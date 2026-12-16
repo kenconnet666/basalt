@@ -130,7 +130,7 @@ pub const SimIo = struct {
             mem.free(self.a, e.key);
         }
         self.nodes.deinit(self.a);
-        for (self.orphans.items) |n| self.free_node(n);
+        for n in self.orphans.items { self.free_node(n); }
         self.orphans.deinit(self.a);
     }
 
@@ -230,7 +230,7 @@ pub const SimIo = struct {
 
     // 注入的故障：匹配的第 after 次以后、times 次以内给 err
     fn fault(self: *SimIo, op: FaultOp, path: []const u8) ?FsError {
-        for (self.faults.items) |*f| {
+        for *f in self.faults.items {
             if (f.op != .any and f.op != op) continue;
             if (f.path.len > 0 and path.index_of(f.path) == null) continue;
             f.seen += 1;
@@ -374,7 +374,7 @@ pub const SimIo = struct {
         const n = h.node;
         mem.free(self.a, h.path);
         _ = self.handles.remove(f.handle);
-        for (self.orphans.items, 0..) |o, i| { // 删掉了的：最后一个句柄关了就放
+        for o, i in self.orphans.items, [0..) { // 删掉了的：最后一个句柄关了就放
             if (o != n or self.open_somewhere(n)) continue;
             _ = self.orphans.swap_remove(i);
             self.free_node(n);
@@ -444,7 +444,7 @@ pub const SimIo = struct {
         while (it.next()) |e| {
             if (e.key == src or (e.key.len > src.len and e.key.starts_with(src) and e.key[src.len] == '/')) moving.push(a, e.key).!;
         }
-        for (moving.items) |old_key| {
+        for old_key in moving.items {
             const e = self.nodes.remove_entry(old_key).?;
             const k = mem.alloc(a, u8, dst.len + old_key.len - src.len) catch #panic("io.SimIo: out of memory");
             mem.copy(k[0..dst.len], dst);
@@ -476,7 +476,7 @@ pub const SimIo = struct {
         }
         var out: List(DirEntry) = .{};
         const rollback: Fn() void = || => {
-            for (out.items) |d| mem.free(a, d.name);
+            for d in out.items { mem.free(a, d.name); }
             out.deinit(a);
         };
         var it = self.nodes.iter();
@@ -715,7 +715,7 @@ const sim_handles: i64 = 0x51_0000_0000;
 fn norm(a: mem.Allocator, path: []const u8) []u8 {
     var parts: List([]const u8) = .{};
     var start: usize = 0;
-    for (0 .. path.len + 1) |i| {
+    for i in [0 .. path.len + 1) {
         if (i < path.len and path[i] != '/' and path[i] != '\\') continue;
         const s = path[start..i];
         start = i + 1;
@@ -728,7 +728,7 @@ fn norm(a: mem.Allocator, path: []const u8) []u8 {
     }
     var out: List(u8) = .{};
     if (path.len > 0 and (path[0] == '/' or path[0] == '\\')) out.push(a, '/').!;
-    for (parts.items, 0..) |s, i| {
+    for s, i in parts.items, [0..) {
         if (i > 0) out.push(a, '/').!;
         out.append_slice(a, s).!;
     }

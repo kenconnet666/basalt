@@ -10,7 +10,7 @@
         return err;
     };
     tasks.parallel_for(&pool, pixels.len, .{ .min_range = 1024 }, |r| => {
-        for (r.start..r.end) |i| pixels[i] = shade(i);
+        for i in [r.start..r.end) { pixels[i] = shade(i); }
     });
     pool.deinit();
 
@@ -160,14 +160,14 @@ pub const Pool = struct {
             return err;
         };
         self.* = .{ .a, .workers, .threads, .inject = .{ .value = .{} }, .main_thread = this_thread(), .slow_task_ms = opts.slow_task_ms };
-        for (workers, 0..) |*w, i| {
+        for *w, i in workers, [0..) {
             const buf = mem.alloc(a, ?*Task, cap) catch |err| {
                 self.shutdown(i, 0);
                 return err;
             };
             w.* = .{ .pool = self, .index = i, .deque = .{ .buf, .mask = (cap - 1) as i64 } };
         }
-        for (threads, 0..) |*t, i| {
+        for *t, i in threads, [0..) {
             t.* = thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&workers[i]}) catch |err| {
                 self.shutdown(workers.len, i);
                 return err;
@@ -185,12 +185,12 @@ pub const Pool = struct {
     fn shutdown(self: *Pool, ready: usize, started: usize) void {
         self.stopping.store(true, .release);
         self.wake.release(started as u32 + 1);
-        for (self.threads[0..started]) |*t| t.join();
-        for (self.workers[0..ready]) |*w| mem.free(self.a, w.deque.buf);
+        for *t in self.threads[0..started] { t.join(); }
+        for *w in self.workers[0..ready] { mem.free(self.a, w.deque.buf); }
         mem.free(self.a, self.workers);
         mem.free(self.a, self.threads);
         self.inject.with_lock(|queue| => queue.deinit(self.a));
-        for (&self.prio) |*q| q.deinit(self.a);
+        for *q in &self.prio { q.deinit(self.a); }
         self.main_q.deinit(self.a);
         self.quarantine.with_lock(|queue| => {
             while (queue.pop_front()) |o| o.free(o.p, self.a);
@@ -276,7 +276,7 @@ pub const Pool = struct {
         if (injected) |t| return t;
         const n = self.workers.len;
         const start = self.rr.fetch_add(1, .relaxed) as usize;
-        for (0..n) |k| {
+        for k in [0..n) {
             const w = &self.workers[(start + k) % n];
             if (w.deque.steal()) |t| return t;
         }
@@ -513,7 +513,7 @@ pub const Group = struct {
             if (!self.pool.help()) thread.yield_now();
         }
         self.owned.with_lock(|list| => {
-            for (list.items) |o| {
+            for o in list.items {
                 if (o.unobserved(o.p)) self.unobserved = true;
                 self.pool.retire(o);
             }
@@ -579,7 +579,7 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
     const cs = got catch unreachable;
     var left = sync.WaitGroup{};
     left.add(chunks as u32);
-    for (cs, 0..) |*c, i| {
+    for *c, i in cs, [0..) {
         c.* = .{ .task = .{ .run = Chunk.exec, .finish = Chunk.publish, .data = c }, .body, .r = .{ .start = i * step, .end = #min(n, (i + 1) * step) }, .left = &left };
         if (i > 0 and !pool.submit(&c.task)) pool.execute(&c.task); // 第一块留给自己
     }
@@ -611,11 +611,11 @@ pub fn parallel_reduce(pool: *Pool, n: usize, opts: ForOptions, init: $R, body: 
         body(.{ .start = 0, .end = n }, &out);
         return out;
     };
-    for (parts) |*p| p.* = init;
+    for *p in parts { p.* = init; }
     parallel_for(pool, chunks, .{ .min_range = 1 }, |cr| => {
-        for (cr.start..cr.end) |ci| body(.{ .start = ci * step, .end = #min(n, (ci + 1) * step) }, &parts[ci]);
+        for ci in [cr.start..cr.end) { body(.{ .start = ci * step, .end = #min(n, (ci + 1) * step) }, &parts[ci]); }
     });
-    for (parts) |p| merge(&out, p);
+    for p in parts { merge(&out, p); }
     mem.free(pool.a, parts);
     return out;
 }

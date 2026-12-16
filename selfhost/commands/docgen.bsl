@@ -20,7 +20,7 @@ import ..syntax.doc;
 pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var input: []const u8 = ".";
     var out_dir: []const u8 = "basalt-out/doc";
-    for (args) |x| {
+    for x in args {
         if (x.starts_with("--out=")) out_dir = x[6..] else input = x;
     }
     var arena = mem.Arena.init(a);
@@ -40,7 +40,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         index.append_slice(al, fmt.alloc_print(al, $"# {root_name}\n\n").!).!;
         var n: usize = 0;
         var blk = io.blocking();
-        for (p.units.items) |u| {
+        for u in p.units.items {
             if (u.package != 0 or u.is_c) continue; // 只写根包（依赖、std 各有各的）
             const md = fmt.alloc_print(al, $"{module_markdown(al, &u)}\n").!;
             const file = fmt.alloc_print(al, $"{out_dir}/{u.prefix}.md").!;
@@ -76,7 +76,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
     var out: List(u8) = .{};
     out.append_slice(al, fmt.alloc_print(al, $"# {u.prefix}\n\n").!).!;
     append_doc(al, &out, doc.module_doc(al, &lines));
-    for (u.module.decls) |d| {
+    for d in u.module.decls {
         switch (d.data) {
             .fn_decl => |fd| {
                 if (!fd.is_pub or fd.is_test) continue;
@@ -91,7 +91,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
                 if (value) |x| switch (x.data) {
                     .container_type => |c| container(al, &out, text, &lines, v, &c),
                     .interface_type => |i| {
-                        for (i.methods) |mn| {
+                        for mn in i.methods {
                             const m = mn.data.fn_decl;
                             out.append_slice(al, fmt.alloc_print(al, $"### {v.name}.{m.name}\n\n{code(al, doc.fn_signature(al, text, m, null))}").!).!;
                             append_doc(al, &out, doc.doc_before(al, &lines, mn.span.begin));
@@ -116,7 +116,7 @@ pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
     var out: List(u8) = .{};
     const m = one_line(al, doc.module_doc(al, &lines));
     out.append_slice(al, fmt.alloc_print(al, $"module {u.prefix} ({u.path}){dash(al, m)}\n").!).!;
-    for (u.module.decls) |d| {
+    for d in u.module.decls {
         switch (d.data) {
             .import_decl => |im| {
                 if (im.is_pub) out.append_slice(al, fmt.alloc_print(al, $"{collapsed(al, text[d.span.begin..d.span.end])}\n").!).!;
@@ -131,15 +131,15 @@ pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
                 const value = v.value orelse continue;
                 switch (value.data) {
                     .container_type => |c| {
-                        for (c.fields) |f| {
+                        for f in c.fields {
                             const last = f.value orelse f.ty;
                             const shown = collapsed(al, text[f.span.begin..if (last) |l| l.span.end else f.span.end]);
                             out.append_slice(al, fmt.alloc_print(al, $"    {shown}{dash(al, one_line(al, doc.doc_before(al, &lines, f.span.begin)))}\n").!).!;
                         }
-                        for (c.decls) |dn| member_line(al, &out, text, &lines, dn, false);
+                        for dn in c.decls { member_line(al, &out, text, &lines, dn, false); }
                     },
                     .interface_type => |i| {
-                        for (i.methods) |mn| member_line(al, &out, text, &lines, mn, true);
+                        for mn in i.methods { member_line(al, &out, text, &lines, mn, true); }
                     },
                     else => {},
                 }
@@ -176,7 +176,7 @@ fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const 
     };
     if (c.fields.len != 0) {
         out.append_slice(al, fmt.alloc_print(al, $"**{what}**\n\n").!).!;
-        for (c.fields) |f| {
+        for f in c.fields {
             const last = f.value orelse f.ty;
             const shown = collapsed(al, text[f.span.begin..if (last) |l| l.span.end else f.span.end]);
             const d = one_line(al, doc.doc_before(al, lines, f.span.begin));
@@ -184,7 +184,7 @@ fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const 
         }
         out.append_slice(al, "\n").!;
     }
-    for (c.decls) |dn| { // pub 的方法和常量
+    for dn in c.decls { // pub 的方法和常量
         switch (dn.data) {
             .fn_decl => |fd| {
                 if (!fd.is_pub or fd.is_test) continue;
@@ -221,7 +221,7 @@ fn var_head(al: mem.Allocator, text: []const u8, v: *const ast.VarDecl) []const 
     s.append_slice(al, fmt.alloc_print(al, $"{if (v.is_pub) "pub " else ""}{if (v.is_const) "const " else "var "}{v.name}").!).!;
     if (v.is_ctor) {
         s.push(al, '(').!;
-        for (v.params, 0..) |pa, i| {
+        for pa, i in v.params, [0..) {
             if (i != 0) s.append_slice(al, ", ").!;
             s.append_slice(al, collapsed(al, text[pa.span.begin..if (pa.ty) |t| t.span.end else pa.span.end])).!;
         }
@@ -252,7 +252,7 @@ fn append_doc(al: mem.Allocator, out: *List(u8), d: ?doc.DocComment) void {
 fn one_line(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
     const x = d orelse return "";
     const s = if (x.body.len == 0) mem.dupe(al, u8, x.summary).! else fmt.alloc_print(al, $"{x.summary} {x.body}").!;
-    for (s) |*ch| {
+    for *ch in s {
         if (ch.* == '\n') ch.* = ' ';
     }
     return s;

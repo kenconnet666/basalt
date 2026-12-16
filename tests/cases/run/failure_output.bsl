@@ -50,7 +50,7 @@ fn verify_inline() anyerror!void {
     if (addr == 0) return error.no_frame;
     const pc = #ptr_from_int(*const anyopaque, addr);
     var frames = #zero([4]FrameInfo);
-    for (0..4) |cap| {
+    for cap in [0..4) {
         frames[cap].line = -1;
         const n = bs_symbolize_frames(pc, &frames, cap as u32);
         if (n > cap or frames[cap].line != -1 or (cap > 0 and n == 0)) return error.frame_limit;
@@ -58,7 +58,7 @@ fn verify_inline() anyerror!void {
         if (builtin.os == .linux and builtin.arch == "x86_64" and builtin.libc == "glibc") {
             if (n != cap) return error.inline_count;
             const names = [_][]const u8{ ".inner", ".middle", ".verify_inline" };
-            for (0..n) |i| {
+            for i in [0..n) {
                 if (frames[i].line <= 0 or !frames[i].func[0..].contains(names[i])) return error.inline_order;
             }
         }

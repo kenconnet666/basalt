@@ -23,7 +23,7 @@ pub const Elf = struct {
 
     // 名字叫 name 的节的内容（没有是空的）
     pub fn section(self: *const Elf, name: []const u8) Error![]const u8 {
-        for (0..self.shnum) |i| {
+        for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
             const name_off = self.u32_at(at) catch |err| return err;
             if (cstr(self.names, name_off) != name) continue;
@@ -38,7 +38,7 @@ pub const Elf = struct {
 
     // 节在运行时的地址（sh_addr，没加载偏移）；没有这个节是 null
     pub fn section_addr(self: *const Elf, name: []const u8) Error!?u64 {
-        for (0..self.shnum) |i| {
+        for i in [0..self.shnum) {
             const at = self.shoff + i * self.shentsize;
             const name_off = self.u32_at(at) catch |err| return err;
             if (cstr(self.names, name_off) != name) continue;
@@ -66,7 +66,7 @@ pub const Elf = struct {
 
     // 加载偏移：文件头在内存里的地址（ehdr）减去它所在的 PT_LOAD 段的 p_vaddr；用这个偏移把运行时地址换回文件里的地址
     pub fn load_bias(self: *const Elf, ehdr_addr: u64) Error!u64 {
-        for (0..self.phnum) |i| {
+        for i in [0..self.phnum) {
             const at = self.phoff + i * self.phentsize;
             if ((self.u32_at(at) catch |err| return err) != 1) continue; // PT_LOAD
             const vaddr = if (self.is64) (self.u64_at(at + 16) catch |err| return err) else (self.u32_at(at + 8) catch |err| return err) as u64;

@@ -70,7 +70,7 @@ fn first_size(s: Shape) i32 {
 
 fn sign(x: i32) i32 {
     const s = switch (x) {
-        -2147483648...-1 => -1 as i32,
+        [-2147483648..-1] => -1 as i32,
         0 => 0,
         else => 1,
     };
@@ -89,7 +89,7 @@ pub fn main() void {
     if (boxed.shape == .circle) io.println($"wrapped {boxed.id}");
     var c = Color.red;
     io.print("next");
-    for (0..3) |_| {
+    for _ in [0..3) {
         c = c.next();
         io.print(switch (c) {
             .red => " red",

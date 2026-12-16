@@ -35,7 +35,7 @@ pub fn main() anyerror!void {
     io.write_file(fs, file, "basalt") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
     if (symlink("sample", alias.ptr) != 0) { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return error.link_failed; };
     // 对比文件系统实际保存的精度。分别覆盖纪元以前和 2038 年以后的时间戳。
-    for ([_]i64{ -1, 2208988800 }) |sec| {
+    for sec in ([_]i64{ -1, 2208988800 }) {
         if (set_mtime(path.ptr, sec) != 0) { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return error.set_time_failed; };
         compare(path) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
         compare(alias) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };

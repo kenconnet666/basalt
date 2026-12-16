@@ -13,7 +13,7 @@ const Log = struct {
     n: usize = 0,
 
     fn add(self: *Log, s: []const u8) void {
-        for (s) |c| {
+        for c in s {
             self.text[self.n] = c;
             self.n += 1;
         }

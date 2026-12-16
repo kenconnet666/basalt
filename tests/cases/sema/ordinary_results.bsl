@@ -2,7 +2,7 @@
 const Failure = enum { bad };
 
 fn missing(v: u32 | Failure | null) void {
-    switch v { // #error(S021): doesn't handle null
+    switch (v) { // #error(S021): doesn't handle null
         u32 => {},
         Failure => {},
     }
@@ -17,7 +17,7 @@ fn ambiguous() u8 | u32 {
 }
 
 fn wrong(v: u32 | bool) void {
-    if v is Failure {} // #error(S002): is not an alternative
+    if (v is Failure) {} // #error(S002): is not an alternative
 }
 
 fn absent() u32 | Failure {
@@ -34,7 +34,7 @@ fn no_propagation(v: u32 | Failure) void {
 }
 
 fn no_leak(v: u32 | bool) u32 {
-    if v is u32 {
+    if (v is u32) {
         _ = v + 1;
     }
     return v; // #error(S002): expected u32

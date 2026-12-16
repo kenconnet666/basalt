@@ -8,7 +8,7 @@
     // 每帧：
     ui.begin();
     const open = ui.state(a, bool, false) catch |err| return err;          // 键是写它的这一行（加上压着的 id），指针跨帧不变
-    for (items, 0..) |it, i| {
+    for it, i in items, [0..) {
         ui.push_id(a, i) catch |err| return err;
         const current = ui.state(a, bool, false);
         ui.pop_id();
@@ -72,7 +72,7 @@ pub const Store = struct {
         while (it.next()) |e| {
             if (e.value.frame != self.frame) stale.push(a, e.key) catch { stale.deinit(a); return; }; // 内存不够就留到下一帧再放
         }
-        for (stale.items) |k| {
+        for k in stale.items {
             const s = self.slots.remove(k).?;
             s.free(s.p, a);
         }
@@ -165,13 +165,13 @@ test "ui_state：状态按调用处跨帧留着，循环里压 id 分开，没�
     const run_checks: Fn() anyerror!void = || => {
         ui.begin();
         #expect(checkbox(&ui, a, true) catch |err| return err) catch |err| return err; // checkbox 里那一行是键：同一个调用处
-        for (0..3) |i| _ = row(&ui, a, i) catch |err| return err; // 10、11、12
+        for i in [0..3) { _ = row(&ui, a, i) catch |err| return err; } // 10、11、12
         ui.end(a);
         #expect(ui.len() == 4) catch |err| return err;
         ui.begin();
         #expect(!(checkbox(&ui, a, true) catch |err| return err)) catch |err| return err; // 上一帧是 true，点一下变 false
         var sum: u32 = 0;
-        for (0..2) |i| sum += (row(&ui, a, i) catch |err| return err); // 只画了前两个（10、12）：第三个在 end 时放掉
+        for i in [0..2) { sum += (row(&ui, a, i) catch |err| return err); } // 只画了前两个（10、12）：第三个在 end 时放掉
         ui.end(a);
         #expect(sum == 22 and ui.len() == 3) catch |err| return err;
     };
@@ -191,7 +191,7 @@ test "ui_state：memo 依赖不变不重算，变了重算；id 的块写法" {
     const a = testing.allocator();
     var ui = Store{};
     var width: u32 = 2;
-    for (0..3) |frame| {
+    for frame in [0..3) {
         if (frame == 2) width = 3;
         ui.begin();
         ui.id(a, "row", || => {

@@ -233,7 +233,7 @@ pub fn callback(t: *Type) ?*Type {
 
 pub fn callable(sig: *Type) bool {
     if (sig.data != .function or !result(sig.data.function.ret)) return false;
-    for (sig.data.function.params) |p| if (!passable(p)) return false;
+    for p in sig.data.function.params { if (!passable(p)) return false; }
     return true;
 }
 

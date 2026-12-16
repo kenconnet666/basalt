@@ -262,7 +262,7 @@ pub const Dwarf = struct {
     pub fn open(a: mem.Allocator, s: Sections) Error!Dwarf {
         var units: List(Unit) = .{};
         const rollback: Fn() void = || => {
-            for (units.items) |u| free_abbrevs(a, u.abbrevs);
+            for u in units.items { free_abbrevs(a, u.abbrevs); }
             units.deinit(a);
         };
         var cur = Cursor{ .order = s.order, .b = s.info };
@@ -301,13 +301,13 @@ pub const Dwarf = struct {
     }
 
     pub fn deinit(self: *Dwarf) void {
-        for (self.units) |u| free_abbrevs(self.a, u.abbrevs);
+        for u in self.units { free_abbrevs(self.a, u.abbrevs); }
         mem.free(self.a, self.units);
     }
 
     // 地址 → 帧（最里面的在前；内联的每层一帧）。没有这个地址的信息是 false。字符串拷进 out
     pub fn lookup(self: *const Dwarf, out: mem.Allocator, addr: u64, frames: *List(Frame)) Error!bool {
-        for (self.units) |*u| {
+        for *u in self.units {
             if (!self.unit_contains(u, addr)) continue;
             if (self.lookup_unit(out, u, addr, frames) catch |err| return err) return true;
         }
@@ -400,7 +400,7 @@ pub const Dwarf = struct {
         const ab = u.abbrevs[code as usize - 1];
         d.tag = ab.tag;
         d.children = ab.children;
-        for (ab.attrs) |at| {
+        for at in ab.attrs {
             const v = read_form(cur, u, self.s, at.form, at.implicit);
             if (cur.bad) return d;
             switch (at.name) {
@@ -447,7 +447,7 @@ pub const Dwarf = struct {
     }
 
     fn unit_of(self: *const Dwarf, off: usize) ?*const Unit {
-        for (self.units) |*u| {
+        for *u in self.units {
             if (off >= u.off and off < u.end) return u;
         }
         return null;
@@ -515,7 +515,7 @@ pub const Dwarf = struct {
         // best 里：最外面的 subprogram、中间的 lexical_block 和 inlined_subroutine；每个内联进来的函数是一帧
         var funcs: List(Match) = .{};
         const run_lookup_unit: Fn() Error!bool = || => {
-            for (best.items) |m| {
+            for m in best.items {
                 if (m.die.tag != tag_lexical_block) funcs.push(out, m) catch return error.out_of_memory;
             }
             const lh = self.line_header(out, u) catch |err| return err;
@@ -676,7 +676,7 @@ pub const Dwarf = struct {
                     12 => _ = c.uleb(), // set_isa
                     else => { // 不认识的标准操作码：按头里写的参数个数跳过
                         const n = if (op as usize - 1 < h.std_lengths.len) h.std_lengths[op as usize - 1] else 0;
-                        for (0..n) |_| _ = c.uleb();
+                        for _ in [0..n) { _ = c.uleb(); }
                     },
                 }
             }
@@ -761,7 +761,7 @@ pub const Dwarf = struct {
     // 优化后的内联变量常把名字和类型留在抽象定义，具体实例只描述位置。
     fn variable_type(self: *const Dwarf, entry: Die) ?usize {
         var d = entry;
-        for (0..5) |_| {
+        for _ in [0..5) {
             if (d.type_ref) |ref| return ref;
             const off = d.origin orelse return null;
             const u = self.unit_of(off) orelse return null;
@@ -776,7 +776,7 @@ pub const Dwarf = struct {
     pub fn locals_at(self: *const Dwarf, out: mem.Allocator, addr: u64, site: usize = 0) Error![]Var {
         var vars: List(Var) = .{};
         const run_locals_at: Fn() Error![]Var = || => {
-            for (self.units) |*u| {
+            for *u in self.units {
                 if (!self.unit_contains(u, addr)) continue;
                 const Scope = struct { depth: u32, base: []const u8, site: usize };
                 var scopes: List(Scope) = .{};
@@ -852,7 +852,7 @@ pub const Dwarf = struct {
     fn array_bytes(self: *const Dwarf, off: usize) Error!u32 {
         var at = off;
         var count: u64 = 1;
-        for (0..32) |_| {
+        for _ in [0..32) {
             const unit = self.unit_of(at) orelse return 0;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const ty = self.read_die(unit, &cur);
@@ -960,7 +960,7 @@ pub const Dwarf = struct {
     // 行表里比 addr 大的最近一条（is_stmt）记录的地址：函数开头之后的第一条，就是函数体的开头（跳过序言）
     pub fn next_row_after(self: *const Dwarf, out: mem.Allocator, addr: u64) Error!?u64 {
         var best: ?u64 = null;
-        for (self.units) |*u| {
+        for *u in self.units {
             if (!self.unit_contains(u, addr)) continue;
             const h = (self.line_header(out, u) catch |err| return err) orelse continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
@@ -975,7 +975,7 @@ pub const Dwarf = struct {
 
     // 标签名按状态号生成，只有对应恢复函数内的标签可以用来定位帧。
     pub fn coro_site(self: *const Dwarf, entry: u64, label: []const u8) Error!?u64 {
-        for (self.units) |*u| {
+        for *u in self.units {
             if (!self.unit_contains(u, entry)) continue;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             var owner: ?Die = null;
@@ -1002,7 +1002,7 @@ pub const Dwarf = struct {
     // 反向：函数名（全名，或最后一段）→ 入口地址（映像里的，没加载偏移）；找不到是 null
     pub fn find_function(self: *const Dwarf, name: []const u8) Error!?u64 {
         var best: ?u64 = null;
-        for (self.units) |*u| {
+        for *u in self.units {
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
             while (cur.at < u.end and !cur.bad) {
                 const d = self.read_die(u, &cur);
@@ -1022,21 +1022,21 @@ pub const Dwarf = struct {
         const addresses = hits.items[start..];
         if (addresses.len < 2) return;
         const owners = mem.alloc(a, usize, addresses.len) catch |err| return err;
-        for (owners) |*owner| owner.* = 0;
+        for *owner in owners { owner.* = 0; }
         var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
         while (cur.at < u.end and !cur.bad) {
             const d = self.read_die(u, &cur);
             if (d.tag != tag_subprogram and d.tag != tag_inlined_subroutine) continue;
             // 内层在外层之后出现，覆盖时保留更具体的调用点。
-            for (addresses, 0..) |addr, i| if (self.die_contains(u, &d, addr)) owners[i] = d.off;
+            for addr, i in addresses, [0..) { if (self.die_contains(u, &d, addr)) owners[i] = d.off; }
         }
         if (cur.bad) { mem.free(a, owners); return error.bad_dwarf; };
         var kept: usize = 0;
-        for (addresses, 0..) |addr, i| {
+        for addr, i in addresses, [0..) {
             const owner = owners[i];
             var existing: ?usize = null;
             if (owner != 0) {
-                for (owners[0..kept], 0..) |other, j| {
+                for other, j in owners[0..kept], [0..) {
                     if (other == owner) {
                         existing = j;
                         break;
@@ -1060,7 +1060,7 @@ pub const Dwarf = struct {
         if (all) |items| items.clear();
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
-        for (self.units) |*u| {
+        for *u in self.units {
             const h = (self.line_header(out, u) catch |err| return err) orelse continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
@@ -1098,7 +1098,7 @@ pub const Dwarf = struct {
 fn path_ends_with(path: []const u8, suffix: []const u8) bool {
     if (path.len < suffix.len) return false;
     const tail = path[path.len - suffix.len ..];
-    for (tail, 0..) |c, i| {
+    for c, i in tail, [0..) {
         const x = if (c == '\\') '/' else c;
         const y = if (suffix[i] == '\\') '/' else suffix[i];
         if (x != y) return false;
@@ -1175,14 +1175,14 @@ fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*
     const nfmt = c.u8_() as usize;
     var fmts: [8]AbbrevAttr = undefined;
     if (nfmt > 8) return error.unsupported;
-    for (0..nfmt) |i| {
+    for i in [0..nfmt) {
         fmts[i] = .{ .name = c.uleb(), .form = c.uleb(), .implicit = 0 };
     }
     const n = c.uleb();
-    for (0..n) |_| {
+    for _ in [0..n) {
         var name: []const u8 = "";
         var dir: u64 = 0;
-        for (0..nfmt) |i| {
+        for i in [0..nfmt) {
             const v = read_form(c, u, s, fmts[i].form, 0);
             if (c.bad) return error.bad_dwarf;
             if (fmts[i].name == 1) name = v.str; // DW_LNCT_path
@@ -1194,7 +1194,7 @@ fn entries(out: mem.Allocator, c: *Cursor, u: *const Unit, s: Sections, dirs: ?*
 }
 
 fn free_abbrevs(a: mem.Allocator, abbrevs: []Abbrev) void {
-    for (abbrevs) |ab| mem.free(a, ab.attrs);
+    for ab in abbrevs { mem.free(a, ab.attrs); }
     mem.free(a, abbrevs);
 }
 
@@ -1202,7 +1202,7 @@ fn free_abbrevs(a: mem.Allocator, abbrevs: []Abbrev) void {
 fn parse_abbrevs(a: mem.Allocator, sec: []const u8, off: usize) Error![]Abbrev {
     var out: List(Abbrev) = .{};
     const rollback: Fn() void = || => {
-        for (out.items) |ab| mem.free(a, ab.attrs);
+        for ab in out.items { mem.free(a, ab.attrs); }
         out.deinit(a);
     };
     var cur = Cursor{ .b = sec, .at = off };
@@ -1383,7 +1383,7 @@ fn read_root(u: *Unit, s: Sections) void {
     var pass: u32 = 0;
     while (pass < 2) : (pass += 1) {
         var c = Cursor{ .order = s.order, .b = s.info, .at = cur.at };
-        for (ab.attrs) |at| {
+        for at in ab.attrs {
             const v = read_form(&c, u, s, at.form, at.implicit);
             if (c.bad) return;
             if (pass == 0) {

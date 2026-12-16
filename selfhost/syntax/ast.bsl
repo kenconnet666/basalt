@@ -338,11 +338,11 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .bool_lit, .null_lit, .undefined_lit, .unreachable_lit, .self_type,
         .enum_lit, .error_lit, .infer_type, .error_set_type, .import_decl, .unsupported, .break_expr, .error_node => {},
         .continue_expr => |x| (add(a, out, x.value) catch |err| return err),
-        .istring => |parts| for (parts) |p| (add(a, out, p.expr) catch |err| return err),
-        .anon_init => |its| for (its) |it| (add(a, out, it.value) catch |err| return err),
+        .istring => |parts| for p in parts { (add(a, out, p.expr) catch |err| return err); },
+        .anon_init => |its| for it in its { (add(a, out, it.value) catch |err| return err); },
         .typed_init => |x| {
             out.push(a, x.ty) catch |err| return err;
-            for (x.items) |it| (add(a, out, it.value) catch |err| return err);
+            for it in x.items { (add(a, out, it.value) catch |err| return err); }
         },
         .field => |x| (out.push(a, x.base) catch |err| return err),
         .index => |x| {
@@ -379,7 +379,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             out.push(a, x.set) catch |err| return err;
         },
         .lambda => |x| {
-            for (x.params) |p| (add(a, out, p.ty) catch |err| return err);
+            for p in x.params { (add(a, out, p.ty) catch |err| return err); }
             add(a, out, x.body) catch |err| return err;
         },
         .fn_type => |x| {
@@ -387,11 +387,11 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             add(a, out, x.ret) catch |err| return err;
         },
         .query => |q| {
-            for (q.clauses) |c| {
+            for c in q.clauses {
                 add(a, out, c.expr) catch |err| return err;
                 add(a, out, c.key_l) catch |err| return err;
                 add(a, out, c.key_r) catch |err| return err;
-                for (c.keys) |k| (out.push(a, k.expr) catch |err| return err);
+                for k in c.keys { (out.push(a, k.expr) catch |err| return err); }
             }
             add(a, out, q.select) catch |err| return err;
             add(a, out, q.group_key) catch |err| return err;
@@ -420,7 +420,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
         },
         .switch_expr => |x| {
             out.push(a, x.operand) catch |err| return err;
-            for (x.prongs) |p| {
+            for p in x.prongs {
                 out.append_slice(a, p.items) catch |err| return err;
                 add(a, out, p.guard) catch |err| return err;
                 add(a, out, p.body) catch |err| return err;
@@ -456,7 +456,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
         .fn_decl => |f| {
             attr_args(a, out, f.attrs) catch |err| return err;
             param_children(a, out, f.params) catch |err| return err;
-            for (f.where) |w| {
+            for w in f.where {
                 add(a, out, w.subject) catch |err| return err;
                 add(a, out, w.iface) catch |err| return err;
             }
@@ -464,7 +464,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) mem.Error!v
             add(a, out, f.body) catch |err| return err;
         },
         .test_decl => |t| {
-            for (t.fuzz) |p| (add(a, out, p.ty) catch |err| return err);
+            for p in t.fuzz { (add(a, out, p.ty) catch |err| return err); }
             add(a, out, t.table orelse t.body) catch |err| return err;
         },
         .assign => |x| {
@@ -479,11 +479,11 @@ fn add(a: mem.Allocator, out: *List(*Node), n: ?*Node) mem.Error!void {
 }
 
 fn attr_args(a: mem.Allocator, out: *List(*Node), list: []Attr) mem.Error!void {
-    for (list) |at| (out.append_slice(a, at.args) catch |err| return err);
+    for at in list { (out.append_slice(a, at.args) catch |err| return err); }
 }
 
 fn param_children(a: mem.Allocator, out: *List(*Node), list: []Param) mem.Error!void {
-    for (list) |p| {
+    for p in list {
         attr_args(a, out, p.attrs) catch |err| return err;
         add(a, out, p.ty) catch |err| return err;
         add(a, out, p.value) catch |err| return err;
@@ -491,7 +491,7 @@ fn param_children(a: mem.Allocator, out: *List(*Node), list: []Param) mem.Error!
 }
 
 fn field_children(a: mem.Allocator, out: *List(*Node), list: []FieldDecl) mem.Error!void {
-    for (list) |f| {
+    for f in list {
         attr_args(a, out, f.attrs) catch |err| return err;
         add(a, out, f.ty) catch |err| return err;
         add(a, out, f.value) catch |err| return err;
@@ -557,7 +557,7 @@ const Dumper = struct {
     fn q(self: *Dumper, s: []const u8) mem.Error!void {
         const hex = "0123456789abcdef";
         self.put("\"") catch |err| return err;
-        for (s) |c| {
+        for c in s {
             if (c == '"' or c == '\\') {
                 self.out.push(self.a, '\\') catch |err| return err;
                 self.out.push(self.a, c) catch |err| return err;
@@ -574,7 +574,7 @@ const Dumper = struct {
 
     // 一行的开头：缩进和角色（内容由调用方接着写，最后 end）
     fn begin(self: *Dumper, d: u32, role: []const u8) mem.Error!void {
-        for (0 .. d * 2) |_| (self.out.push(self.a, ' ') catch |err| return err);
+        for _ in [0 .. d * 2) { (self.out.push(self.a, ' ') catch |err| return err); }
         self.put(role) catch |err| return err;
     }
 
@@ -597,11 +597,11 @@ const Dumper = struct {
     }
 
     fn attrs(self: *Dumper, d: u32, list: []Attr) mem.Error!void {
-        for (list) |at| {
+        for at in list {
             self.begin(d, "attr") catch |err| return err;
             self.name_at(at.name, at.span) catch |err| return err;
             self.end() catch |err| return err;
-            for (at.args) |x| (self.node(d + 1, "arg", x) catch |err| return err);
+            for x in at.args { (self.node(d + 1, "arg", x) catch |err| return err); }
         }
     }
 
@@ -613,7 +613,7 @@ const Dumper = struct {
         self.flag(cp.destructure, "destructure") catch |err| return err;
         self.flag(cp.positional, "positional") catch |err| return err;
         self.end() catch |err| return err;
-        for (cp.fields) |f| {
+        for f in cp.fields {
             self.begin(d + 1, "patfield") catch |err| return err;
             self.name_at(f.name, f.span) catch |err| return err;
             self.end() catch |err| return err;
@@ -622,7 +622,7 @@ const Dumper = struct {
     }
 
     fn params(self: *Dumper, d: u32, list: []Param) mem.Error!void {
-        for (list) |p| {
+        for p in list {
             self.begin(d, "param") catch |err| return err;
             self.name_at(p.name, p.span) catch |err| return err;
             self.flag(p.is_comptime, "comptime") catch |err| return err;
@@ -635,7 +635,7 @@ const Dumper = struct {
     }
 
     fn fields(self: *Dumper, d: u32, role: []const u8, list: []FieldDecl) mem.Error!void {
-        for (list) |f| {
+        for f in list {
             self.begin(d, role) catch |err| return err;
             self.name_at(f.name, f.span) catch |err| return err;
             self.end() catch |err| return err;
@@ -646,7 +646,7 @@ const Dumper = struct {
     }
 
     fn items(self: *Dumper, d: u32, list: []InitItem) mem.Error!void {
-        for (list) |it| {
+        for it in list {
             self.begin(d, "item") catch |err| return err;
             self.name_at(it.name, it.name_span) catch |err| return err;
             self.flag(it.spread, "spread") catch |err| return err;
@@ -656,7 +656,7 @@ const Dumper = struct {
     }
 
     fn nodes(self: *Dumper, d: u32, role: []const u8, list: []*Node) mem.Error!void {
-        for (list) |n| (self.node(d, role, n) catch |err| return err);
+        for n in list { (self.node(d, role, n) catch |err| return err); }
     }
 
     fn opt(self: *Dumper, d: u32, role: []const u8, n: ?*Node) mem.Error!void {
@@ -703,7 +703,7 @@ const Dumper = struct {
             },
             .istring => |parts| {
                 self.end() catch |err| return err;
-                for (parts) |p| {
+                for p in parts {
                     if (p.expr) |e| {
                         self.begin(c, "hole ") catch |err| return err;
                         self.span(p.span) catch |err| return err;
@@ -779,7 +779,7 @@ const Dumper = struct {
                 self.q(x.name) catch |err| return err;
                 self.flag(x.has_keep, "keep") catch |err| return err;
                 self.end() catch |err| return err;
-                for (x.keep) |k| {
+                for k in x.keep {
                     self.begin(c, "keep") catch |err| return err;
                     self.name_at(k.name, k.span) catch |err| return err;
                     self.end() catch |err| return err;
@@ -815,7 +815,7 @@ const Dumper = struct {
             },
             .lambda => |x| {
                 self.end() catch |err| return err;
-                for (x.params) |p| {
+                for p in x.params {
                     self.plain(c, "lparam", "") catch |err| return err;
                     self.capture(c + 1, "pattern", p.pattern) catch |err| return err;
                     self.opt(c + 1, "type", p.ty) catch |err| return err;
@@ -836,7 +836,7 @@ const Dumper = struct {
                 self.put(" ") catch |err| return err;
                 self.span(x.into_span) catch |err| return err;
                 self.end() catch |err| return err;
-                for (x.clauses) |qc| {
+                for qc in x.clauses {
                     self.begin(c, "clause ") catch |err| return err;
                     self.put(#tag_name(qc.kind)) catch |err| return err;
                     self.name_at(qc.name, qc.name_span) catch |err| return err;
@@ -846,7 +846,7 @@ const Dumper = struct {
                     self.opt(c + 1, "expr", qc.expr) catch |err| return err;
                     self.opt(c + 1, "key_l", qc.key_l) catch |err| return err;
                     self.opt(c + 1, "key_r", qc.key_r) catch |err| return err;
-                    for (qc.keys) |k| {
+                    for k in qc.keys {
                         self.plain(c + 1, "key", if (k.desc) "desc" else "") catch |err| return err;
                         self.node(c + 2, "expr", k.expr) catch |err| return err;
                     }
@@ -885,7 +885,7 @@ const Dumper = struct {
                 self.end() catch |err| return err;
                 self.attrs(c, x.attrs) catch |err| return err;
                 self.nodes(c, "operand", x.operands) catch |err| return err;
-                for (x.captures) |*cp| (self.capture(c, "capture", cp) catch |err| return err);
+                for *cp in x.captures { (self.capture(c, "capture", cp) catch |err| return err); }
                 self.node(c, "body", x.body) catch |err| return err;
             },
             .range, .switch_range => |x| {
@@ -904,13 +904,13 @@ const Dumper = struct {
                 }
                 self.end() catch |err| return err;
                 self.node(c, "operand", x.operand) catch |err| return err;
-                for (x.prongs) |p| {
+                for p in x.prongs {
                     self.begin(c, "prong ") catch |err| return err;
                     self.span(p.span) catch |err| return err;
                     self.flag(p.is_else, "else") catch |err| return err;
                     self.end() catch |err| return err;
                     self.nodes(c + 1, "item", p.items) catch |err| return err;
-                    for (p.captures) |*cp| (self.capture(c + 1, "capture", cp) catch |err| return err);
+                    for *cp in p.captures { (self.capture(c + 1, "capture", cp) catch |err| return err); }
                     self.opt(c + 1, "guard", p.guard) catch |err| return err;
                     self.opt(c + 1, "body", p.body) catch |err| return err;
                 }
@@ -975,7 +975,7 @@ const Dumper = struct {
             },
             .error_set_type => |names| {
                 self.end() catch |err| return err;
-                for (names) |ns| {
+                for ns in names {
                     self.begin(c, "name") catch |err| return err;
                     self.name_at(ns.name, ns.span) catch |err| return err;
                     self.end() catch |err| return err;
@@ -1014,7 +1014,7 @@ const Dumper = struct {
                 self.attrs(c, x.attrs) catch |err| return err;
                 self.params(c, x.params) catch |err| return err;
                 self.opt(c, "ret", x.ret) catch |err| return err;
-                for (x.where) |w| {
+                for w in x.where {
                     self.begin(c, "where ") catch |err| return err;
                     self.span(w.span) catch |err| return err;
                     self.end() catch |err| return err;
@@ -1032,7 +1032,7 @@ const Dumper = struct {
                 self.flag(x.is_bench, "bench") catch |err| return err;
                 self.end() catch |err| return err;
                 self.attrs(c, x.attrs) catch |err| return err;
-                for (x.fuzz) |p| {
+                for p in x.fuzz {
                     self.capture(c, "fuzz", p.pattern) catch |err| return err;
                     self.opt(c + 1, "type", p.ty) catch |err| return err;
                 }
@@ -1042,7 +1042,7 @@ const Dumper = struct {
                 self.put(" ") catch |err| return err;
                 self.num(x.dots) catch |err| return err;
                 self.put(" \"") catch |err| return err;
-                for (x.path, 0..) |seg, i| {
+                for seg, i in x.path, [0..) {
                     if (i > 0) (self.put(".") catch |err| return err);
                     self.put(seg) catch |err| return err;
                 }
@@ -1056,7 +1056,7 @@ const Dumper = struct {
                     self.name_at(x.alias, x.alias_span) catch |err| return err;
                 }
                 self.end() catch |err| return err;
-                for (x.items) |it| {
+                for it in x.items {
                     self.begin(c, "item") catch |err| return err;
                     self.name_at(it.name, it.span) catch |err| return err;
                     self.end() catch |err| return err;
@@ -1083,9 +1083,9 @@ const Dumper = struct {
 // 整个文件：一行一个声明（角色 decl）和它的子树，最后一行上下文关键字的位置；out 从 a 分配
 pub fn dump(a: mem.Allocator, out: *List(u8), m: *const Module) mem.Error!void {
     var d = Dumper{ .a, .out };
-    for (m.decls) |n| (d.node(0, "decl", n) catch |err| return err);
+    for n in m.decls { (d.node(0, "decl", n) catch |err| return err); }
     d.put("keywords") catch |err| return err;
-    for (m.keywords) |s| {
+    for s in m.keywords {
         d.put(" ") catch |err| return err;
         d.span(s) catch |err| return err;
     }

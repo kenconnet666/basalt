@@ -16,7 +16,7 @@ var popped: u64 = 0;
 var popped_sum: u64 = 0;
 
 fn mpmc_producer(id: u64) void {
-    for (0..10000) |i| {
+    for i in [0..10000) {
         const v = id * 10000 + i as u64;
         while (!mpmc.push(v)) #spin_hint(); // 满了：等消费者
     }
@@ -39,7 +39,7 @@ var in_order = true;
 var received: u32 = 0;
 
 fn spsc_producer() void {
-    for (0..100000) |i| {
+    for i in [0..100000) {
         while (!ring.push(i as u32)) #spin_hint();
     }
 }
@@ -63,7 +63,7 @@ var mpsc: Q = undefined;
 var nodes: [4][10000]Q.Node = undefined;
 
 fn mpsc_producer(id: usize) void {
-    for (0..10000) |i| {
+    for i in [0..10000) {
         nodes[id][i] = .{ .value = (id * 10000 + i) as u64 };
         mpsc.push(&nodes[id][i]);
     }
@@ -92,9 +92,9 @@ pub fn main() anyerror!void {
 
     mpmc = sync.MpmcQueue(u64).init(a, 1000) catch |err| return err; // 取整到 1024
     var ts: [8]thread.Thread(void) = undefined;
-    for (0..4) |i| ts[i] = thread.spawn(a, .{}, mpmc_producer, .{i as u64}) catch |err| { mpmc.deinit(a); return err; };
-    for (4..8) |i| ts[i] = thread.spawn(a, .{}, mpmc_consumer, .{}) catch |err| { mpmc.deinit(a); return err; };
-    for (&ts) |*t| t.join();
+    for i in [0..4) { ts[i] = thread.spawn(a, .{}, mpmc_producer, .{i as u64}) catch |err| { mpmc.deinit(a); return err; }; }
+    for i in [4..8) { ts[i] = thread.spawn(a, .{}, mpmc_consumer, .{}) catch |err| { mpmc.deinit(a); return err; }; }
+    for *t in &ts { t.join(); }
     var small = sync.MpmcQueue(u64).init(a, 2) catch |err| { mpmc.deinit(a); return err; };
     _ = small.push(1);
     _ = small.push(2);
@@ -113,7 +113,7 @@ pub fn main() anyerror!void {
 
         mpsc.init();
         var ps: [4]thread.Thread(void) = undefined;
-        for (&ps, 0..) |*t, i| t.* = thread.spawn(a, .{}, mpsc_producer, .{i}) catch |err| return err;
+        for *t, i in &ps, [0..) { t.* = thread.spawn(a, .{}, mpsc_producer, .{i}) catch |err| return err; }
         var got: u64 = 0;
         var sum: u64 = 0;
         while (got < 40000) {
@@ -122,16 +122,16 @@ pub fn main() anyerror!void {
                 sum += n.value;
             }
         }
-        for (&ps) |*t| t.join();
+        for *t in &ps { t.join(); }
         io.println($"mpsc {got} sum {sum}");
 
-        for (&pool) |*n| {
+        for *n in &pool {
             n.* = .{ .value = 0 };
             stack.push(n);
         }
         var ws: [4]thread.Thread(void) = undefined;
-        for (&ws) |*t| t.* = thread.spawn(a, .{}, stack_worker, .{}) catch |err| return err;
-        for (&ws) |*t| t.join();
+        for *t in &ws { t.* = thread.spawn(a, .{}, stack_worker, .{}) catch |err| return err; }
+        for *t in &ws { t.join(); }
         var count: u32 = 0;
         var total: u32 = 0;
         while (stack.pop()) |n| {

@@ -156,8 +156,8 @@ const Formatter = struct {
     fn run(self: *Formatter, m: *const Module) mem.Error![]u8 {
         var nodes: List(*Node) = .{};
         const run_run: Fn() mem.Error![]u8 = || => {
-            for (m.decls) |d| (ast.walk(self.a, d, &nodes) catch |err| return err);
-            for (nodes.items) |n| self.mark(n);
+            for d in m.decls { (ast.walk(self.a, d, &nodes) catch |err| return err); }
+            for n in nodes.items { self.mark(n); }
             self.operator_names();
             var from: u32 = if (self.text.starts_with("\xEF\xBB\xBF")) 3 else 0; // BOM 不要
             var i: usize = 0;
@@ -310,20 +310,15 @@ const Formatter = struct {
                 self.mark_capture(x.capture);
             },
             .for_loop => |x| {
-                var k = self.first_from(b, .kw_for);
-                if (k != npos and k + 1 < self.t.len and self.kind(k + 1) == .kw_await) k += 1;
-                if (k != npos and k + 1 < self.t.len and self.kind(k + 1) == .l_paren) {
-                    _ = self.mark_cond(k + 1);
-                    if (x.captures.len > 0) self.mark_capture(&x.captures[0]);
-                } else if (x.operands.len > 0) {
-                    const first = self.lower_bound(x.operands[0].span.begin);
-                    if (first > 0) self.set(first - 1, .membership);
+                if (x.captures.len > 0 and x.operands.len > 0) {
+                    const after = self.lower_bound(x.captures[^1].span.end);
+                    if (after < self.t.len and self.kind(after) == .identifier) self.set(after, .membership);
                 }
             },
             .switch_expr => |x| {
                 const k = self.first_from(b, .kw_switch);
                 if (k != npos) _ = self.mark_cond(k + 1);
-                for (x.prongs) |p| {
+                for p in x.prongs {
                     if (p.captures.len > 0) self.mark_capture(&p.captures[0]);
                 }
             },
@@ -529,7 +524,7 @@ const Formatter = struct {
     }
 
     fn spaces(self: *Formatter, n: u32) mem.Error!void {
-        for (0..n) |_| (self.out.push(self.a, ' ') catch |err| return err);
+        for _ in [0..n) { (self.out.push(self.a, ' ') catch |err| return err); }
     }
 
     // 一个注释（原文里的 [begin, end)）：//* … *// 的块，后面的行跟着 //* 那一行挪了多少列就挪多少（只动开头的空格，
@@ -592,7 +587,7 @@ const Formatter = struct {
         var cs: List(Comment) = .{};
         const run_emit_gap: Fn() mem.Error!bool = || => {
             gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after) catch |err| return err;
-            for (cs.items) |c| {
+            for c in cs.items {
                 if (c.newlines == 0 and self.out.items.len > 0) {
                     self.spaces(#max(c.spaces, 1)) catch |err| return err; // 行尾注释：空格照原样（至少一个）
                 } else {
@@ -635,7 +630,7 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) mem.
     var kx: List(u8) = .{};
     var ky: List(u8) = .{};
     const run_same_code: Fn() mem.Error!bool = || => {
-        for (0..tx.len) |i| {
+        for i in [0..tx.len) {
             if (tx[i].kind != ty[i].kind or tx[i].newline_before != ty[i].newline_before) return false;
             if (!(xt[tx[i].begin..tx[i].end] == yt[ty[i].begin..ty[i].end])) return false;
             cx.clear();
@@ -645,7 +640,7 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) mem.
             gap_scan(a, xt, if (i > 0) tx[i - 1].end else 0, tx[i].begin, &cx, &ax) catch |err| return err;
             gap_scan(a, yt, if (i > 0) ty[i - 1].end else 0, ty[i].begin, &cy, &ay) catch |err| return err;
             if (cx.items.len != cy.items.len) return false;
-            for (0..cx.items.len) |k| { // 行尾注释还在行尾、单独一行的还单独（文件开头的总是单独一行）
+            for k in [0..cx.items.len) { // 行尾注释还在行尾、单独一行的还单独（文件开头的总是单独一行）
                 const x_trailing = cx.items[k].newlines == 0 and (i > 0 or k > 0);
                 const y_trailing = cy.items[k].newlines == 0 and (i > 0 or k > 0);
                 kx.clear();
@@ -676,9 +671,9 @@ pub fn format(a: mem.Allocator, text: []const u8) mem.Error!?[]u8 {
     const m = parser.parse_tokens(al, text, toks, &diags);
     if (diags.list.items.len > 0) { diags.deinit(); arena.deinit(); return null; }; // 语法错的不格式化
     const role = mem.alloc(al, Role, toks.len + 1) catch |err| { diags.deinit(); arena.deinit(); return err; };
-    for (role) |*r| r.* = .none;
+    for *r in role { r.* = .none; }
     const snug = mem.alloc(al, bool, toks.len + 1) catch |err| { diags.deinit(); arena.deinit(); return err; };
-    for (snug) |*s| s.* = false;
+    for *s in snug { s.* = false; }
     var f = Formatter{ .a, .text, .t = toks, .role, .snug };
     const run_format: Fn() mem.Error!?[]u8 = || => {
         const out = f.run(&m) catch |err| return err;
@@ -719,7 +714,7 @@ test "自举的格式化：记号之间的空格、缩进、空行、注释、�
         .{ "", "" },
         .{ "const x = ;", "<format failed>" },
     };
-    for (cases) |c| {
+    for c in cases {
         const got = fmt_text(a, c[0]) catch |err| return err;
         #expect(got == c[1]) catch |err| { mem.free(a, got); return err; };
         const again = fmt_text(a, got) catch |err| { mem.free(a, got); return err; };

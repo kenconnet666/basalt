@@ -76,7 +76,7 @@ test "目标文件写出：嵌套结构、联合、数组和字段对齐" {
         const packet = frame.types[5];
         #expect(packet.size.bytes == 28 and packet.size.alignment == 4) catch |err| return err;
         const expected = [_]u32{ 0, 4, 8, 14, 20 };
-        for (expected, 0..) |offset, i| (#expect(packet.offsets[i] == offset) catch |err| return err);
+        for offset, i in expected, [0..) { (#expect(packet.offsets[i] == offset) catch |err| return err); }
         #expect(frame.types[1].offsets[0] == 0 and frame.types[1].offsets[1] == 0) catch |err| return err;
         #expect(frame.types[2].offsets[1] == 4) catch |err| return err;
         const bytes = elf.encode(a, &f) catch |err| return err;
@@ -144,7 +144,7 @@ fn mixed(arena: *mem.Arena) anyerror!x64.Function {
     vars.append_slice(&params) catch |err| return err;
     var code = x64.Bytes.init(arena);
     code.add(&.{ 0x45, 0x31, 0xd2 }) catch |err| return err; // xor r10d, r10d
-    for (params) |v| {
+    for v in params {
         v.load_rax(&code) catch |err| return err;
         code.add(&.{ 0x49, 0x01, 0xc2 }) catch |err| return err; // add r10, rax
     }
@@ -253,7 +253,7 @@ test "目标文件写出：检查调用位移、符号下标、栈槽和行表�
         var f = sample(a, false, false) catch |err| return err;
         _ = f.layout(&arena, false) catch |err| return err;
         const invalid = [_]x64.Call{ .{ .offset = 16, .symbol = 0 }, .{ .offset = 12, .symbol = 1 }, .{ .offset = 11, .symbol = 0 } };
-        for (invalid, 0..) |_, i| {
+        for _, i in invalid, [0..) {
             f.calls = invalid[i .. i + 1];
             #expect_error(error.invalid_object, f.layout(&arena, false)) catch |err| return err;
         }
@@ -290,8 +290,8 @@ test "目标文件写出：检查调用位移、符号下标、栈槽和行表�
 }
 
 test "目标文件写出：跨页探测的起点、完整页和尾部" {
-    for ([_]bool{ false, true }) |win| {
-        for ([_]u32{ 4080, 4096, 4112, 8192, 12272, 524272, 524288 }) |n| {
+    for win in ([_]bool{ false, true }) {
+        for n in ([_]u32{ 4080, 4096, 4112, 8192, 12272, 524272, 524288 }) {
             var arena = mem.Arena.init(testing.allocator());
             const locals = [_]x64.Local{.{ .name = "bottom", .slot = if (win) n - 32 else n }};
             const lines = [_]x64.Line{.{ .offset = 0, .line = 1 }};
@@ -324,7 +324,7 @@ test "目标文件写出：分支、调用、调试位置和展开表" {
     const run_checks: Fn() anyerror!void = || => {
         const a = arena.allocator();
         const dir = process.env_var(a, "BASALT_OBJECT_TEST_DIR") catch |err| return err;
-        for (0..2) |i| {
+        for i in [0..2) {
             const f = sample(a, false, i != 0) catch |err| return err;
             const bytes = elf.encode(a, &f) catch |err| return err;
             const img = reader.parse(bytes) catch |err| return err;
@@ -362,7 +362,7 @@ test "目标文件写出：内联的来源、调用行、形参和地址范围" 
         var locals = [_]x64.Local{.{ .name = "x", .ty = .u64, .slot = 8, .param = true, .scope = 1, .start = 1 }};
         const lines = [_]x64.Line{ .{ .offset = 0, .line = 10 }, .{ .offset = 1, .line = 3 }, .{ .offset = 2, .line = 11 } };
         var f = x64.Function{ .name = "caller", .source = "inlined.bsl", .line = 9, .body = "\x90\x90\x31\xc0", .locals = &locals, .lines = &lines, .blocks = &blocks, .inlinees = &origins };
-        for ([_]bool{ false, true }) |win| {
+        for win in ([_]bool{ false, true }) {
             // 第一项是内联函数的形参，不消耗外层函数的传参寄存器。
             const frame = f.layout(&arena, win) catch |err| return err;
             #expect(frame.params == 0 and frame.ranges[0].begin == frame.body_at + 1 and frame.ranges[0].end == frame.body_at + 2) catch |err| return err;
@@ -406,14 +406,14 @@ test "目标文件写出：拒绝协程状态和字段的越界、错位与重�
         const lines = [_]x64.Line{ .{ .offset = 0, .line = 1 }, .{ .offset = 2, .line = 2 } };
         var f = x64.Function{ .name = "state", .source = "state.bsl", .line = 1, .locals = &params,
             .body = "\x90\x90\x90", .lines = &lines, .coroutine = .{ .bytes = 48, .states = &points, .fields = &fields } };
-        for ([_]bool{ false, true }) |win| {
+        for win in ([_]bool{ false, true }) {
             _ = f.layout(&arena, win) catch |err| return err;
-            for ([_]u32{ 0, 1, 3 }) |bad| {
+            for bad in ([_]u32{ 0, 1, 3 }) {
                 points[1] = bad;
                 #expect_error(error.invalid_object, f.layout(&arena, win)) catch |err| return err;
             }
             points[1] = 2;
-            for ([_]u32{ 24, 32, 36, 48 }) |bad| {
+            for bad in ([_]u32{ 24, 32, 36, 48 }) {
                 fields[1].offset = bad;
                 #expect_error(error.invalid_object, f.layout(&arena, win)) catch |err| return err;
             }

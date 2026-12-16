@@ -26,7 +26,7 @@ const PollFd = struct { fd: i32, events: i16, revents: i16 }; // struct pollfd
 // dlopen 带 RTLD_NOW：缺符号这时就报（依赖照 RUNPATH / LD_LIBRARY_PATH 找）
 pub fn os_lib_open(path: []const u8) LibraryError!*anyopaque {
     var z: [2048]u8 = undefined;
-    for (path, 0..) |b, i| z[i] = b;
+    for b, i in path, [0..) { z[i] = b; }
     z[path.len] = 0;
     return dlopen(&z, 2) orelse return error.not_found;
 }

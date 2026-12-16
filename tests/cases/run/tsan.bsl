@@ -10,7 +10,7 @@ import std.core.mem;
 var counter: u32 = 0;
 
 fn bump() void {
-    for (0..1000) |_| counter += 1;
+    for _ in [0..1000) { counter += 1; }
 }
 
 pub fn main() anyerror!void {

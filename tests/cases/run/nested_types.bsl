@@ -90,7 +90,7 @@ const Box = struct { x: [2]u32 = .{ 0, 0 } };
 
 fn fill(b: *Box) u32 {
     const in = b;
-    for (0..2) |i| {
+    for i in [0..2) {
         in.x[i] = i as u32 + 1;
     }
     if (in.x[1] > 0) {

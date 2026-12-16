@@ -215,11 +215,11 @@ pub fn args(a: mem.Allocator) mem.Error!Args {
 // argv 按 MSVC 运行时（CommandLineToArgvW）的规矩拼成一行：有空白、引号或者是空的参数加引号；
 // 引号前的反斜杠加倍再转义引号，结尾引号前的反斜杠加倍
 pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *List(u8)) ProcessError!void {
-    for (argv, 0..) |arg, i| {
-        for (arg) |ch| if (ch == 0) return error.invalid_argument;
+    for arg, i in argv, [0..) {
+        for ch in arg { if (ch == 0) return error.invalid_argument; }
         if (i > 0) arg8.push(a, ' ') catch return error.out_of_memory;
         var plain = arg.len > 0;
-        for (arg) |ch| {
+        for ch in arg {
             if (ch == ' ' or ch == '\t' or ch == '\n' or ch == 0x0b or ch == '"') plain = false;
         }
         if (plain) {
@@ -228,17 +228,17 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Li
         }
         arg8.push(a, '"') catch return error.out_of_memory;
         var slashes: usize = 0;
-        for (arg) |ch| {
+        for ch in arg {
             if (ch == '\\') {
                 slashes += 1;
                 continue;
             }
             const times = if (ch == '"') slashes * 2 + 1 else slashes;
-            for (0..times) |_| arg8.push(a, '\\') catch return error.out_of_memory;
+            for _ in [0..times) { arg8.push(a, '\\') catch return error.out_of_memory; }
             slashes = 0;
             arg8.push(a, ch) catch return error.out_of_memory;
         }
-        for (0 .. slashes * 2) |_| arg8.push(a, '\\') catch return error.out_of_memory;
+        for _ in [0 .. slashes * 2) { arg8.push(a, '\\') catch return error.out_of_memory; }
         arg8.push(a, '"') catch return error.out_of_memory;
     }
 }
@@ -283,7 +283,7 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
                     while (k < line.len and line[k] == '\\') k += 1;
                     const slashes = k - i;
                     if (k < line.len and line[k] == '"') {
-                        for (0 .. slashes / 2) |_| {
+                        for _ in [0 .. slashes / 2) {
                             bytes[out] = '\\';
                             out += 1;
                         }
@@ -295,7 +295,7 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
                             i = k; // 引号下一轮当进出
                         }
                     } else {
-                        for (0..slashes) |_| {
+                        for _ in [0..slashes) {
                             bytes[out] = '\\';
                             out += 1;
                         }
@@ -320,7 +320,7 @@ pub fn split_command_line(a: mem.Allocator, line: []const u8) mem.Error!Args {
             ends.push(a, out) catch |cause| return cause;
         }
         const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| return cause;
-        for (0..list.len) |k| list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]];
+        for k in [0..list.len) { list[k] = bytes[ends.items[2 * k]..ends.items[2 * k + 1]]; }
         return .{ .list, .bytes };
     };
     const outcome = run_split_command_line();
@@ -401,7 +401,7 @@ pub fn environ(a: mem.Allocator) mem.Error!Args {
     os_environ(a, &bytes, &ends) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
     const all = bytes.to_owned_slice(a) catch |cause| { ends.deinit(a); bytes.deinit(a); return cause; };
     const list = mem.alloc(a, []const u8, ends.items.len / 2) catch |cause| { mem.free(a, all); ends.deinit(a); bytes.deinit(a); return cause; };
-    for (0..list.len) |k| list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]];
+    for k in [0..list.len) { list[k] = all[ends.items[2 * k]..ends.items[2 * k + 1]]; }
     const outcome: mem.Error!Args = .{ .list, .bytes = all };
     if (outcome) |_| {} else |_| { mem.free(a, all); }
     ends.deinit(a);

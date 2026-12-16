@@ -110,11 +110,11 @@ pub const SumTree(T: type) = struct {
             const n = level.len;
             const parents = (n + fanout - 1) / fanout;
             const up = mem.alloc(a, *Node, parents).!;
-            for (0..parents) |k| {
+            for k in [0..parents) {
                 const first = split_point(n, parents, k);
                 const last = split_point(n, parents, k + 1);
                 const inr = new_inner(a, level[first].height + 1);
-                for (first..last) |i| push_kid(inr, level[i]);
+                for i in [first..last) { push_kid(inr, level[i]); }
                 up[k] = &inr.head;
             }
             mem.free(a, level);
@@ -126,12 +126,12 @@ pub const SumTree(T: type) = struct {
     }
 
     fn build_leaves(a: mem.Allocator, count: usize, level: []*Node, make: Fn(usize, *T.Item) void, begin: usize, end: usize) void {
-        for (begin..end) |k| {
+        for k in [begin..end) {
             const first = split_point(count, level.len, k);
             const last = split_point(count, level.len, k + 1);
             const l = new_leaf(a);
             l.head.count = (last - first) as u8;
-            for (first..last) |i| {
+            for i in [first..last) {
                 make(i, &l.items[i - first]);
                 l.sums[i - first] = T.summarize(&l.items[i - first]);
             }
@@ -327,7 +327,7 @@ pub const SumTree(T: type) = struct {
             if (k == count_of(n)) { // 都不为真：最后一个孩子
                 k = count_of(n) - 1;
                 e_acc = acc;
-                for (inr.sums[0..k]) |*s| e_acc.add(s);
+                for *s in inr.sums[0..k] { e_acc.add(s); }
             }
             acc = e_acc;
             index[depth] = k;
@@ -360,7 +360,7 @@ pub const SumTree(T: type) = struct {
             mem.copy_backwards(lf.items[to .. to + tail], lf.items[e.end..old]);
             mem.copy_backwards(lf.sums[to .. to + tail], lf.sums[e.end..old]);
         }
-        for (0..e.with.len) |i| {
+        for i in [0..e.with.len) {
             lf.items[e.begin + i] = e.with[i];
             lf.sums[e.begin + i] = T.summarize(&e.with[i]);
         }
@@ -392,7 +392,7 @@ pub const SumTree(T: type) = struct {
             if (leaf_depth.* >= 0 and leaf_depth.* != depth) return false;
             leaf_depth.* = depth;
             const l = leaf_of(n);
-            for (0..count_of(n)) |i| {
+            for i in [0..count_of(n)) {
                 const s = T.summarize(&l.items[i]);
                 if (!eq(&s, &l.sums[i])) return false;
                 out.add(&l.sums[i]);
@@ -400,7 +400,7 @@ pub const SumTree(T: type) = struct {
             return true;
         }
         const inr = inner_of(n);
-        for (0..count_of(n)) |i| {
+        for i in [0..count_of(n)) {
             if (inr.kids[i].height + 1 != n.height) return false;
             var s: T.Summary = .{};
             if (!check_node(inr.kids[i], depth + 1, false, leaf_depth, &s, eq) or !eq(&s, &inr.sums[i])) return false;
@@ -460,7 +460,7 @@ pub const SumTree(T: type) = struct {
         const x = n orelse return;
         if (#atomic_rmw(&x.refs, .sub, 1, .acq_rel) != 1) return;
         if (x.height > 0) {
-            for (inner_of(x).kids[0..count_of(x)]) |k| release(a, k);
+            for k in inner_of(x).kids[0..count_of(x)] { release(a, k); }
         }
         free_node(a, x);
     }
@@ -475,7 +475,7 @@ pub const SumTree(T: type) = struct {
         const src = leaf_of(n);
         const c = new_leaf(a);
         c.head.count = n.count;
-        for (0..count_of(n)) |i| {
+        for i in [0..count_of(n)) {
             c.sums[i] = src.sums[i];
             c.items[i] = src.items[i];
         }
@@ -488,7 +488,7 @@ pub const SumTree(T: type) = struct {
         const src = inner_of(n);
         const c = new_inner(a, n.height);
         c.head.count = n.count;
-        for (0..count_of(n)) |i| {
+        for i in [0..count_of(n)) {
             c.sums[i] = src.sums[i];
             c.kids[i] = src.kids[i];
             retain(src.kids[i]);
@@ -503,7 +503,7 @@ pub const SumTree(T: type) = struct {
 
     fn node_summary(n: *Node) T.Summary {
         var s: T.Summary = .{};
-        for (sums_of(n)) |*x| s.add(x);
+        for *x in sums_of(n) { s.add(x); }
         return s;
     }
 
@@ -652,7 +652,7 @@ pub const SumTree(T: type) = struct {
         if (lo == hi) return null;
         if (hi - lo == 1) return n.kids[lo];
         const inr = new_inner(a, n.head.height);
-        for (lo..hi) |i| {
+        for i in [lo..hi) {
             inr.sums[i - lo] = n.sums[i];
             inr.kids[i - lo] = n.kids[i];
         }

@@ -77,10 +77,10 @@ const warning_codes = [_]CodeKind{
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
 pub fn warning_kind(code_or_name: []const u8) ?u32 {
-    for (warning_kinds, 0..) |k, i| {
+    for k, i in warning_kinds, [0..) {
         if (k == code_or_name) return i as u32;
     }
-    for (warning_codes) |c| {
+    for c in warning_codes {
         if (c.code == code_or_name) return c.kind;
     }
     return null;
@@ -94,7 +94,7 @@ pub const attribute_names = [_][]const u8{
 
 // 警告的种类的名字（@allow(.unused)）→ 下标；不是种类是 null
 pub fn kind_index(name: []const u8) ?u32 {
-    for (warning_kinds, 0..) |k, i| {
+    for k, i in warning_kinds, [0..) {
         if (k == name) return i as u32;
     }
     return null;
@@ -182,12 +182,12 @@ fn run_type_blocks(w: *World) void {
 
 // 整个程序：收名字、解析声明、查排着的函数体（查的时候会排上新的，排到没有为止）
 pub fn check_world(w: *World) void {
-    for (w.mods) |*m| collect_names(m);
-    for (w.mods) |*m| resolve_decls(m);
+    for *m in w.mods { collect_names(m); }
+    for *m in w.mods { resolve_decls(m); }
     settle_pending(w); // 当泛型实参只建了对象的类型（一般外层的声明解析完就补上了）
     drain(w);
-    for (w.mods) |*m| { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
-        for (m.ct_decls.items, 0..) |n, i| run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}").!, null);
+    for *m in w.mods { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
+        for n, i in m.ct_decls.items, [0..) { run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}").!, null); }
     }
     drain(w);
     run_type_blocks(w);
@@ -199,19 +199,19 @@ pub fn check_world(w: *World) void {
     // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
     if (w.opts.index != null or w.opts.probe != null) {
         const mark = w.mark();
-        for (w.mods) |*m| code_index.resolve_unused_members(m); // 类型里没人用到的 const / var 也解析（声明处着色、悬停）
+        for *m in w.mods { code_index.resolve_unused_members(m); } // 类型里没人用到的 const / var 也解析（声明处着色、悬停）
         drain(w);
         var made = true;
         while (made) {
             made = false;
-            for (w.mods) |*m| {
+            for *m in w.mods {
                 if (code_index.instantiate_unused(m)) made = true;
             }
             drain(w);
         }
         w.rewind(mark);
     }
-    for (w.mods) |*m| finish_module(m); // 没用到的 import、文档注释的标签、删掉的写法
+    for *m in w.mods { finish_module(m); } // 没用到的 import、文档注释的标签、删掉的写法
     if (w.mods.len != 0) find_main(&w.mods[0]);
     if (w.opts.target.is_gpu()) gpu_live(w);
 }
@@ -220,7 +220,7 @@ pub fn check_world(w: *World) void {
 fn main_result(t: *types.Type) bool {
     if (!t.has_error_branch()) return false;
     var success = false;
-    for (t.data.union_.variants.items) |v| {
+    for v in t.data.union_.variants.items {
         if (v.payload.error_base != null) continue;
         if (v.name != "void") return false;
         success = true;
@@ -251,7 +251,7 @@ fn drain(w: *World) void {
     var more = true;
     while (more) {
         more = false;
-        for (w.mods) |*m| {
+        for *m in w.mods {
             if (m.next_body < m.bodies.items.len) {
                 more = true;
                 check_bodies(m);
@@ -446,7 +446,7 @@ pub const World = struct {
         const n = self.prog.units.items.len;
         self.allows = mem.alloc(self.a, List(Allow), n).!;
         self.mods = mem.alloc(self.a, Checker, n).!;
-        for (0..n) |i| {
+        for i in [0..n) {
             self.allows[i] = .{};
             self.mods[i] = .{ .w = self, .unit = i as u32 };
         }
@@ -471,7 +471,7 @@ pub const World = struct {
 
     // first 以后报的每一条都加这条附注
     pub fn note_since(self: *World, first: usize, span: Span, message: []const u8) void {
-        for (self.diags.items[first..]) |*d| d.notes.push(self.a, .{ .span, .message }).!;
+        for *d in self.diags.items[first..] { d.notes.push(self.a, .{ .span, .message }).!; }
     }
 
     pub fn note(self: *World, span: Span, message: []const u8) void {
@@ -482,7 +482,7 @@ pub const World = struct {
     // 查完：警告按它所在的包调（同 C++ 的驱动，build.md 第 4.5 节）——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
     pub fn adjust_warnings(self: *World) void {
         var kept: List(Diag) = .{};
-        for (self.diags.items) |d| {
+        for d in self.diags.items {
             var x = d;
             if (d.severity == .warning or d.severity == .hint) {
                 if (d.span.unit != no_unit) {
@@ -522,7 +522,7 @@ pub const World = struct {
         while (i < self.diags.items.len) : (i += 1) {
             const d = self.diags.items[i];
             var dup = false;
-            for (self.diags.items[first..kept]) |k| {
+            for k in self.diags.items[first..kept] {
                 if (k.severity == d.severity and k.code == d.code and k.span.unit == d.span.unit and k.span.begin == d.span.begin and k.span.end == d.span.end and k.message == d.message) {
                     dup = true;
                     break;
@@ -542,7 +542,7 @@ pub const World = struct {
     // first 以后报在 within 里的去掉（#compile_error 以后这个函数里连带的错不报，同 Zig）；别处的留着
     pub fn drop_since(self: *World, first: usize, within: Span) void {
         var kept: usize = first;
-        for (self.diags.items[first..]) |d| {
+        for d in self.diags.items[first..] {
             const inside = d.span.unit == within.unit and d.span.begin >= within.begin and d.span.end <= within.end;
             if (inside) {
                 if (d.severity == .error_) self.errors -= 1;
@@ -559,7 +559,7 @@ pub const World = struct {
     pub fn allowed(self: *const World, code: []const u8, span: Span) bool {
         const k = warning_kind(code) orelse return false;
         if (span.unit == no_unit) return false;
-        for (self.allows[span.unit].items) |x| {
+        for x in self.allows[span.unit].items {
             if ((x.kinds >> (k as u5)) & 1 != 0 and x.begin <= span.begin and span.begin < x.end) return true;
         }
         return false;

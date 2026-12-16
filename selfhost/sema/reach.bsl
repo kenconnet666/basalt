@@ -68,7 +68,7 @@ pub fn reach_globals(w: *World) void {
 }
 
 fn walk_block(k: *const Walk, b: *hir.Block) void {
-    for (b.stmts.items) |s| walk_stmt(k, s);
+    for s in b.stmts.items { walk_stmt(k, s); }
 }
 
 fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
@@ -106,7 +106,7 @@ fn walk_stmt(k: *const Walk, s: *hir.Stmt) void {
         .scope_exit => |action| walk_stmt(k, action),
         .switch_ => |sw| {
             walk_expr(k, sw.subject);
-            for (sw.cases) |c| {
+            for c in sw.cases {
                 if (c.body) |x| walk_stmt(k, x);
             }
             if (sw.otherwise) |o| walk_stmt(k, o);
@@ -128,7 +128,7 @@ fn walk_expr(k: *const Walk, e: *hir.Expr) void {
         .make_closure => |m| use_fn(k, m.func),
         .fn_ref => |f| use_fn(k, f),
         .make_iface => |m| {
-            for (m.slots) |f| {
+            for f in m.slots {
                 if (f) |x| use_fn(k, x);
             }
         },
@@ -171,7 +171,7 @@ pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
         .union_init => |u| return if (u.payload) |p| escaping_local(p) else null,
         .stmt_expr => |x| return if (x.value) |v| escaping_local(v) else null,
         .struct_init, .array_init => |xs| {
-            for (xs) |x| {
+            for x in xs {
                 if (escaping_local(x)) |l| return l;
             }
             return null;
@@ -263,7 +263,7 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     const l = escaping_local(v) orelse {
         if (key.len == 0) return;
         var kept: usize = 0;
-        for (w.escapes.items) |e| {
+        for e in w.escapes.items {
             if (e.func == func and e.key == key) continue;
             w.escapes.items[kept] = e;
             kept += 1;
@@ -291,13 +291,13 @@ pub fn report_escapes(w: *World) void {
             work.push(w.a, f).!;
         }
     } };
-    for (w.functions.items) |f| {
+    for f in w.functions.items {
         if (f.is_export or f.decl.is_pub or f.decl.name == "main" or f.test_decl != null) walk.visit(f);
     }
     while (work.pop()) |f| {
         if (f.body) |bd| walk_block(&walk, bd);
     }
-    for (w.escapes.items) |e| {
+    for e in w.escapes.items {
         if (e.func.ct_called and !live.contains(e.func)) continue;
         w.add(.error_, "S031", e.at, e.message);
         if (e.decl) |d| w.note(d, fmt.alloc_print(w.a, $"'{e.name}' is declared here").!);
@@ -317,7 +317,7 @@ pub fn gpu_live(w: *World) void {
             work.push(w.a, f).!;
         }
     } };
-    for (w.functions.items) |f| {
+    for f in w.functions.items {
         if (f.kernel != null) walk.visit(f);
     }
     while (work.pop()) |f| {

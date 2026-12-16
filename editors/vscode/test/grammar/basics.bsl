@@ -148,7 +148,7 @@ test const cases = 1;
 // <---- keyword.other.test.basalt
 //   ^^^^^ storage.type.basalt
 
-test "name" for (cases) |c| {}
+test "name" for c in cases {}
 // <---- keyword.other.test.basalt
 //          ^^^ keyword.control.repeat.basalt
 

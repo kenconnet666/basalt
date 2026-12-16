@@ -93,7 +93,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     const abs = rest.len > 0 and is_sep(rest[0]);
     var parts: List([]const u8) = .{};
     var start: usize = 0;
-    for (0 .. rest.len + 1) |i| {
+    for i in [0 .. rest.len + 1) {
         if (i < rest.len and !is_sep(rest[i])) continue;
         const seg = rest[start..i];
         start = i + 1;
@@ -116,7 +116,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
             out.push(a, ':') catch |err| return err;
         }
         if (abs) (out.push(a, '/') catch |err| return err);
-        for (parts.items, 0..) |seg, i| {
+        for seg, i in parts.items, [0..) {
             if (i != 0) (out.push(a, '/') catch |err| return err);
             out.append_slice(a, seg) catch |err| return err;
         }
@@ -154,7 +154,7 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) mem.Error![]u8 {
     while (n > 0 and (name[n - 1] == '.' or name[n - 1] == ' ')) n -= 1;
     if (n == 0) return mem.dupe(a, u8, "_");
     const out = mem.alloc(a, u8, n) catch |err| return err;
-    for (name[0..n], 0..) |ch, i| {
+    for ch, i in name[0..n], [0..) {
         const bad = ch < 0x20 or ch == '/' or ch == '\\' or ch == ':' or ch == '*' or ch == '?' or ch == '"' or ch == '<' or ch == '>' or ch == '|';
         out[i] = if (bad) '_' else ch;
     }
@@ -196,7 +196,7 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) mem.Error!?[]u8 
 // 显示用：分隔符统一成 /、去掉开头的 ./
 pub fn display(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     const out = mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p) catch |err| return err;
-    for (out) |*c| {
+    for *c in out {
         if (c.* == '\\') c.* = '/';
     }
     return out;

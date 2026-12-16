@@ -111,17 +111,17 @@ pub const Math(T: type) = struct {
     pub fn invert(comptime N: usize, a: *[N * N]T) bool {
         var w: [N][2 * N]f64 = undefined; // 行主序的增广矩阵，算的时候用 f64
         var big: f64 = 0;
-        for (0..N) |r| {
-            for (0..N) |c| {
+        for r in [0..N) {
+            for c in [0..N) {
                 w[r][c] = a[c * N + r] as f64;
                 w[r][N + c] = if (r == c) 1 else 0;
                 big = #max(big, #abs(w[r][c]));
             }
         }
         if (big == 0) return false;
-        for (0..N) |col| {
+        for col in [0..N) {
             var p = col; // 这一列里绝对值最大的那行当主元
-            for (col + 1 .. N) |r| {
+            for r in [col + 1 .. N) {
                 if (#abs(w[r][col]) > #abs(w[p][col])) p = r;
             }
             if (#abs(w[p][col]) <= 1e-12 * big) return false;
@@ -131,16 +131,16 @@ pub const Math(T: type) = struct {
                 w[col] = t;
             }
             const inv_p = 1.0 / w[col][col];
-            for (0 .. 2 * N) |c| w[col][c] *= inv_p;
-            for (0..N) |r| {
+            for c in [0 .. 2 * N) { w[col][c] *= inv_p; }
+            for r in [0..N) {
                 if (r == col) continue;
                 const f = w[r][col];
                 if (f == 0) continue;
-                for (0 .. 2 * N) |c| w[r][c] -= f * w[col][c];
+                for c in [0 .. 2 * N) { w[r][c] -= f * w[col][c]; }
             }
         }
-        for (0..N) |r| {
-            for (0..N) |c| a[c * N + r] = w[r][N + c] as T;
+        for r in [0..N) {
+            for c in [0..N) { a[c * N + r] = w[r][N + c] as T; }
         }
         return true;
     }
@@ -148,13 +148,13 @@ pub const Math(T: type) = struct {
     // 列主序的 N×N 的行列式：部分选主元的消元，主元的积（换一次行变一次号）
     pub fn determinant(comptime N: usize, a: *const [N * N]T) T {
         var w: [N][N]f64 = undefined;
-        for (0..N) |r| {
-            for (0..N) |c| w[r][c] = a[c * N + r] as f64;
+        for r in [0..N) {
+            for c in [0..N) { w[r][c] = a[c * N + r] as f64; }
         }
         var det: f64 = 1;
-        for (0..N) |col| {
+        for col in [0..N) {
             var p = col;
-            for (col + 1 .. N) |r| {
+            for r in [col + 1 .. N) {
                 if (#abs(w[r][col]) > #abs(w[p][col])) p = r;
             }
             if (w[p][col] == 0) return 0;
@@ -165,9 +165,9 @@ pub const Math(T: type) = struct {
                 det = -det;
             }
             det *= w[col][col];
-            for (col + 1 .. N) |r| {
+            for r in [col + 1 .. N) {
                 const f = w[r][col] / w[col][col];
-                for (col..N) |c| w[r][c] -= f * w[col][c];
+                for c in [col..N) { w[r][c] -= f * w[col][c]; }
             }
         }
         return det as T;

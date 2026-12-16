@@ -59,9 +59,9 @@ fn reset() void {
     // .data 从 FLASH 拷到 RAM、.bss 清零（链接脚本按 4 字节对齐过）；经 volatile 写，免得这两段循环被认成 memcpy、memset 的调用
     const data = &__sdata as [*]volatile u32;
     const init = &__sidata as [*]const u32;
-    for (0 .. (#int_from_ptr(&__edata) - #int_from_ptr(&__sdata)) / 4) |i| data[i] = init[i];
+    for i in [0 .. (#int_from_ptr(&__edata) - #int_from_ptr(&__sdata)) / 4) { data[i] = init[i]; }
     const bss = &__sbss as [*]volatile u32;
-    for (0 .. (#int_from_ptr(&__ebss) - #int_from_ptr(&__sbss)) / 4) |i| bss[i] = 0;
+    for i in [0 .. (#int_from_ptr(&__ebss) - #int_from_ptr(&__sbss)) / 4) { bss[i] = 0; }
     semihosting.exit(bs_main());
 }
 
@@ -80,7 +80,7 @@ fn eprint_dec(n0: usize) void {
     var buf: [10]u8 = undefined;
     var len: usize = 0;
     var n = n0;
-    for (pows) |p| {
+    for p in pows {
         var d: u8 = 0;
         while (n >= p) {
             n -= p;

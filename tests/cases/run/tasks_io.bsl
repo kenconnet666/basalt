@@ -56,7 +56,7 @@ async fn seven(fs: io.Io) co.Task(u32) {
 // 任务里起一组、等它（wait_op），再起一个 Future、等它
 async fn parent(fs: io.Io, a: mem.Allocator, naps: u32, count: *u32, fut_out: *u32) co.Task(void) {
     var g = io.Group.init(fs, a);
-    for (0..naps) |_| g.spawn(nap, .{ fs, count }) catch return;
+    for _ in [0..naps) { g.spawn(nap, .{ fs, count }) catch return; }
     await g.wait_op();
     const fut = io.future(fs, a, seven, .{fs}) catch return;
     fut_out.* = await fut.wait_op();

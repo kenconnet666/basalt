@@ -417,7 +417,7 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         },
         .len, .deref, .addr_of, .tag_of, .opt_wrap, .opt_has, .err_wrap_err, .err_is_err, .err_code, .err_value, .const_slice, .enum_name, .error_name => |x| f(x),
         .call => |x| {
-            for (x.args) |a| f(a);
+            for a in x.args { f(a); }
         },
         .binary => |x| {
             f(x.lhs);
@@ -434,7 +434,7 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         .unary => |x| f(x.operand),
         .cast => |x| f(x.value),
         .struct_init, .array_init => |xs| {
-            for (xs) |a| f(a);
+            for a in xs { f(a); }
         },
         .if_expr => |x| {
             f(x.cond);
@@ -457,22 +457,22 @@ pub fn each_child(e: *Expr, f: Fn(*Expr) void) void {
         .make_iface => |x| f(x.ptr),
         .iface_call => |x| {
             f(x.iface);
-            for (x.args) |a| f(a);
+            for a in x.args { f(a); }
         },
         .make_closure => |x| {
             if (x.ctx) |c| f(c);
         },
         .make_type => |x| f(x.list),
         .intrinsic => |x| {
-            for (x.args) |a| f(a);
+            for a in x.args { f(a); }
         },
         .asm => |x| {
-            for (x.args) |a| f(a);
+            for a in x.args { f(a); }
         },
         .await_ => |x| f(x.task),
         .call_value => |x| {
             f(x.callee);
-            for (x.args) |a| f(a);
+            for a in x.args { f(a); }
         },
         .hash => |x| {
             f(x.a);

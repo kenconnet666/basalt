@@ -15,7 +15,7 @@ import std.io;
 import std.core.time;
 
 pub fn main() void {
-    for ([_]i64{ 0, 951827405, -1 }) |t| {
+    for t in ([_]i64{ 0, 951827405, -1 }) {
         const d = time.DateTime.from_unix(t);
         io.println($"{d} {d.to_unix()}");
     }
@@ -25,7 +25,7 @@ pub fn main() void {
     const west = utc.in_offset(-(5 * 3600 + 30 * 60));
     io.println($"{west} {west.to_unix()}");
 
-    for ([_][]const u8{ "2024-05-06T07:08:09+02:00", "2024-05-06", "2024-05-06 07:08:09.123456", "1999-12-31T23:59:59-01:00" }) |s| {
+    for s in ([_][]const u8{ "2024-05-06T07:08:09+02:00", "2024-05-06", "2024-05-06 07:08:09.123456", "1999-12-31T23:59:59-01:00" }) {
         if (time.DateTime.parse(s)) |d| {
             io.println($"parse {d} {d.to_unix()}");
         } else |e| {
@@ -33,7 +33,7 @@ pub fn main() void {
         }
     }
     io.print("bad");
-    for ([_][]const u8{ "2024-13-01", "2024-02-30", "2024-05-06T25:00:00", "2024-05-06T07:08", "2024-05-06T07:08:09+0200", "2024-05-06x" }) |s| {
+    for s in ([_][]const u8{ "2024-13-01", "2024-02-30", "2024-05-06T25:00:00", "2024-05-06T07:08", "2024-05-06T07:08:09+0200", "2024-05-06x" }) {
         if (time.DateTime.parse(s)) |_| {
             io.print(" ok");
         } else |e| {

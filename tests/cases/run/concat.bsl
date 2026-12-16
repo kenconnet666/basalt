@@ -10,6 +10,6 @@ const all = lows ++ [_]u32{ 3, 4, 5 };
 
 pub fn main() void {
     io.println($"{banner} {banner.len + 4}");
-    for (all) |x| io.print($"{x} ");
+    for x in all { io.print($"{x} "); }
     io.println($"({all.len})");
 }

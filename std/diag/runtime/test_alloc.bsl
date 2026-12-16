@@ -47,7 +47,7 @@ const Block = struct {
     fn describe(self: *const Block, out: *Buffer) void {
         var frame = #zero(FrameInfo);
         var name: []const u8 = "?";
-        for (self.pcs[0..self.depth]) |pc| {
+        for pc in self.pcs[0..self.depth] {
             if (pc == 0) continue;
             frame.resolve(pc);
             name = frame.function();
@@ -106,7 +106,7 @@ const Ledger = struct {
             out.number(self.bytes);
             out.text(" bytes) not freed\n");
         }
-        for (items[0..self.count], 0..) |*b, i| {
+        for *b, i in items[0..self.count], [0..) {
             if (report and i < 10) b.describe(&out);
             bs_sys_free(b.ptr, b.size, b.alignment);
         }

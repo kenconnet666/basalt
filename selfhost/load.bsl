@@ -230,7 +230,7 @@ pub fn target_of_file(a: mem.Allocator, path: []const u8, base: platform.Target)
     const prefix = name[0..^3]; // 名字.
     var tags: List([]const u8) = .{};
     const dir = io.path.parent(path);
-    for (read_dir(a, if (dir.len == 0) "." else dir)) |e| {
+    for e in read_dir(a, if (dir.len == 0) "." else dir) {
         if (e.is_dir or !e.name.starts_with(prefix)) continue;
         const tag = variant_tag(e.name) orelse continue;
         if (e.name.len == prefix.len + tag.len + 4) tags.push(a, tag).!; // 名字.标签.bsl（不是 名字.别的.标签.bsl）
@@ -249,21 +249,21 @@ pub fn target_of_file(a: mem.Allocator, path: []const u8, base: platform.Target)
 
 // 目标 t 上不带标签的那份生效：哪个变体的标签都对不上它
 fn uses_untagged(tags: []const []const u8, t: platform.Target) bool {
-    for (tags) |tag| {
+    for tag in tags {
         if (tag_score(tag, t) != null) return false;
     }
     return true;
 }
 
 fn os_named(s: []const u8) ?platform.Os {
-    for (#fields(platform.Os)) |f| {
+    for f in #fields(platform.Os) {
         if (s == f.name) return #field(platform.Os, f.name);
     }
     return null;
 }
 
 fn arch_named(s: []const u8) ?platform.Arch {
-    for (#fields(platform.Arch)) |f| {
+    for f in #fields(platform.Arch) {
         if (s == f.name) return #field(platform.Arch, f.name);
     }
     return null;
@@ -283,14 +283,14 @@ const windows = builtin.os == .windows;
 pub fn name_part(a: mem.Allocator, s: []const u8) []const u8 {
     var out: List(u8) = .{};
     if (s.len == 0 or ascii.is_digit(s[0])) out.push(a, '_').!;
-    for (s) |c| out.push(a, if (ascii.is_alpha(c) or ascii.is_digit(c) or c == '_') c else '_').!;
+    for c in s { out.push(a, if (ascii.is_alpha(c) or ascii.is_digit(c) or c == '_') c else '_').!; }
     return out.to_owned_slice(a).!;
 }
 
 // 能当代码里的名字（字母、数字、_，不以数字开头）
 fn good_name(s: []const u8) bool {
     if (s.len == 0 or ascii.is_digit(s[0])) return false;
-    for (s) |c| {
+    for c in s {
         if (!(ascii.is_alpha(c) or ascii.is_digit(c) or c == '_')) return false;
     }
     return true;
@@ -299,7 +299,7 @@ fn good_name(s: []const u8) bool {
 // 包名：一段或者几段名字用 . 连起来
 fn good_package_name(s: []const u8) bool {
     var start: usize = 0;
-    for (0 .. s.len + 1) |i| {
+    for i in [0 .. s.len + 1) {
         if (i < s.len and s[i] != '.') continue;
         if (!good_name(s[start..i])) return false;
         start = i + 1;
@@ -311,7 +311,7 @@ fn good_package_name(s: []const u8) bool {
 pub fn good_subdir(s: []const u8) bool {
     if (s.len == 0 or io.path.is_absolute(s) or io.path.is_sep(s[0])) return false;
     var start: usize = 0;
-    for (0 .. s.len + 1) |i| {
+    for i in [0 .. s.len + 1) {
         if (i < s.len and !io.path.is_sep(s[i])) continue;
         if (s[start..i] == "..") return false;
         start = i + 1;
@@ -321,7 +321,7 @@ pub fn good_subdir(s: []const u8) bool {
 
 // 不分 ASCII 大小写地在 list 里（不分大小写的文件系统上找文件）
 fn contains_fold(list: []const []const u8, s: []const u8) bool {
-    for (list) |x| {
+    for x in list {
         if (ascii.eql_ignore_case(x, s)) return true;
     }
     return false;
@@ -440,7 +440,7 @@ pub const ParseCache = struct {
 
     // 放掉文件变了以后换下来的旧结果
     pub fn sweep(self: *ParseCache) void {
-        for (self.retired.items) |p| {
+        for p in self.retired.items {
             p.arena.deinit();
             mem.destroy(self.a, p);
         }
@@ -509,7 +509,7 @@ pub const Program = struct {
     // 语法的诊断（连同改法）记下来
     fn parse_diags(self: *Program, shown: []const u8, diags: *const Diags) void {
         const a = self.al();
-        for (diags.list.items) |d| {
+        for d in diags.list.items {
             self.err(d.code, shown, d.begin, d.end, mem.dupe(a, u8, d.message).!);
             if (d.fix) |f| {
                 const ds = self.diags.items;
@@ -585,7 +585,7 @@ pub const Program = struct {
     // dir 里的包；同一个目录只读一次。from：要它的那个依赖
     fn load_package(self: *Program, dir: []const u8, root: bool, from: Span) u32 {
         const a = self.al();
-        for (self.packages.items, 0..) |p, i| {
+        for p, i in self.packages.items, [0..) {
             if (p.implicit or !(p.dir == dir)) continue;
             if (p.state == 1) {
                 self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir).!})").!);
@@ -616,15 +616,15 @@ pub const Program = struct {
             self.err("B001", shown, 0, 0, "\"warnings\" must be an object");
             return;
         }
-        for (wv.object) |m| {
+        for m in wv.object {
             var k: ?usize = null;
-            for (warning_kind_names, 0..) |name, i| {
+            for name, i in warning_kind_names, [0..) {
                 if (name == m.key) k = i;
             }
             const level: ?u8 = if (!(m.value == .string)) null else if (m.value.string == "warn") 0 else if (m.value.string == "error") 1 else if (m.value.string == "off") 2 else null;
             if (k == null) {
                 var kinds: List(u8) = .{};
-                for (warning_kind_names, 0..) |name, i| {
+                for name, i in warning_kind_names, [0..) {
                     if (i != 0) kinds.append_slice(a, ", ").!;
                     kinds.append_slice(a, name).!;
                 }
@@ -671,7 +671,7 @@ pub const Program = struct {
                 pk.prefix = v.string;
             }
         }
-        for (self.packages.items, 0..) |q, k| { // 符号名靠前缀分开：两个包撞了就撞名
+        for q, k in self.packages.items, [0..) { // 符号名靠前缀分开：两个包撞了就撞名
             if (k != id and q.prefix == pk.prefix) {
                 self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {io.path.display(a, q.dir).!} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc").!);
             }
@@ -701,7 +701,7 @@ pub const Program = struct {
             self.err("B001", shown, 0, 0, "\"deps\" must be an object");
             return;
         }
-        for (deps.object) |m| {
+        for m in deps.object {
             const ov: ?json.Value = if (self.overrides) |o| o.get(m.key) else null; // 根包选定的那个
             const d = if (ov) |spec| self.dep(id, m.key, spec, self.overrides_dir, self.overrides_file) else self.dep(id, m.key, m.value, self.packages.items[id].dir, shown);
             if (d != no_unit) self.packages.items[id].deps.push(a, .{ .name = m.key, .index = d }).!;
@@ -717,7 +717,7 @@ pub const Program = struct {
             return;
         }
         if (v.array.len > 480) self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"interrupts\" has {v.array.len} entries; the NVIC has at most 480 (ARMv6-M 32)").!); // 按架构的上限构建时查
-        for (v.array) |x| {
+        for x in v.array {
             const name = if (x == .string) x.string else "?";
             if (name.len != 0 and (!good_name(name) or platform.cortex_m_exceptions[0..].contains(name) or name == "DefaultHandler" or name == "Reset")) {
                 self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"interrupt name '{name}' must be a name usable in code and not a core exception's (\"\" leaves a number unused)").!);
@@ -736,7 +736,7 @@ pub const Program = struct {
             self.err("B001", shown, 0, 0, usage);
             return;
         }
-        for (m.object) |r| {
+        for r in m.object {
             const origin = if (r.value == .object) (if (r.value.get("origin")) |v| mem_number(v) else null) else null;
             const length = if (r.value == .object) (if (r.value.get("length")) |v| mem_number(v) else null) else null;
             if (!good_name(r.key) or origin == null or length == null) {
@@ -747,7 +747,7 @@ pub const Program = struct {
         }
         var flash = false;
         var ram = false;
-        for (self.memory.items) |r| {
+        for r in self.memory.items {
             flash = flash or r.name == "FLASH";
             ram = ram or r.name == "RAM";
         }
@@ -776,7 +776,7 @@ pub const Program = struct {
             self.err("B001", shown, 0, 0, "\"modules\" must be an object: { \"name\": { \"headers\": […] } }");
             return;
         }
-        for (ms.object) |m| {
+        for m in ms.object {
             if (!(m.value == .object) or !good_name(m.key)) {
                 self.err("B001", shown, 0, 0, "a C module is \"name\": { \"headers\": […] } with a name usable in code");
                 continue;
@@ -800,7 +800,7 @@ pub const Program = struct {
             self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings").!);
             return &.{};
         }
-        for (v.array) |x| {
+        for x in v.array {
             if (!(x == .string)) {
                 self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings").!);
                 continue;
@@ -819,7 +819,7 @@ pub const Program = struct {
             return &.{};
         }
         var out: List([]const u8) = .{};
-        for (d.object) |e| {
+        for e in d.object {
             const val = switch (e.value) {
                 .string => |x| x,
                 .boolean => |x| if (x) "1" else "0",
@@ -856,8 +856,8 @@ pub const Program = struct {
         }
         const source: []const u8 = if (url) |u| (if (sub) |s| fmt.alloc_print(a, $"{u.string}#{s.string}").! else u.string) else "";
         var ddir: []const u8 = if (p) |v| io.path.absolute(a, io.path.join(a, base, v.string).!).! else "";
-        for (self.packages.items) |q| {
-            for (q.deps.items) |qd| {
+        for q in self.packages.items {
+            for qd in q.deps.items {
                 const d = &self.packages.items[qd.index];
                 const same_one = if (url != null) (d.external and d.source == source) else d.dir == ddir;
                 if (!(qd.name == dname) or same_one) continue;
@@ -905,8 +905,8 @@ pub const Program = struct {
         todo.push(a, dir).!;
         while (todo.pop()) |d| {
             const here = self.list_dir(d); // 逻辑名：对不上目标的变体不在里面，module() 换成挑中的那份
-            for (here.bsl.items) |n| out.push(a, io.path.join(a, d, n).!).!;
-            for (here.dirs.items) |n| {
+            for n in here.bsl.items { out.push(a, io.path.join(a, d, n).!).!; }
+            for n in here.dirs.items {
                 const p = io.path.join(a, d, n).!;
                 if (!n.starts_with(".") and n != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc").!)) todo.push(a, p).!;
             }
@@ -924,7 +924,7 @@ pub const Program = struct {
         d.* = .{};
         const entries = read_dir(a, if (dir.len == 0) "." else dir);
         var tagged: List([]const u8) = .{};
-        for (entries) |e| {
+        for e in entries {
             if (e.is_dir) {
                 d.dirs.push(a, e.name).!;
             } else if (variant_tag(e.name) != null) {
@@ -934,11 +934,11 @@ pub const Program = struct {
             }
         }
         // 名字.标签.bsl：按逻辑名（名字.bsl）分组，每组留对目标最贴切的；不带标签的那份是别的目标都用的
-        for (tagged.items) |name| {
+        for name in tagged.items {
             const tag = variant_tag(name).?;
             const logical = fmt.alloc_print(a, $"{name[0 .. name.len - tag.len - 5]}.bsl").!;
             var v: ?*Variants = null;
-            for (d.variants.items) |*x| {
+            for *x in d.variants.items {
                 if (x.logical == logical) v = x;
             }
             if (v == null) {
@@ -948,10 +948,10 @@ pub const Program = struct {
             }
             v.?.files.push(a, name).!;
         }
-        for (d.variants.items) |*v| {
+        for *v in d.variants.items {
             var best: []const u8 = "";
             var best_score: u8 = 0;
-            for (v.files.items) |f| {
+            for f in v.files.items {
                 const tag = variant_tag(f) orelse continue;
                 const s = tag_score(tag, self.target) orelse continue;
                 if (s > best_score) {
@@ -966,7 +966,7 @@ pub const Program = struct {
             d.real.put(a, v.logical, best).!;
             if (!d.files.items.contains(v.logical)) d.files.push(a, v.logical).!;
         }
-        for (d.files.items) |f| {
+        for f in d.files.items {
             // 软浮点 ABI 只由目标按需点名加载。整包测试和同目录查找都不能自动引入，
             // 否则会覆盖宿主实现，还会让不支持 bf16 的后端去编 __trunctfbf2。
             if (self.std_package >= 0 and (f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl")) {
@@ -989,7 +989,7 @@ pub const Program = struct {
         self.units.items[entry].requested = true;
         if (self.object_library) {
             // 和语义检查的 find_main 一样只看入口模块。带 main 的交叉自举仍要完整运行时。
-            for (self.units.items[entry].module.decls) |decl| {
+            for decl in self.units.items[entry].module.decls {
                 if (decl.data == .fn_decl and !decl.data.fn_decl.is_test and decl.data.fn_decl.name == "main") {
                     self.object_library = false;
                     break;
@@ -1001,14 +1001,14 @@ pub const Program = struct {
             }
         }
         if (self.tests and !self.packages.items[0].implicit) {
-            for (self.package_files(self.packages.items[0].dir)) |f| _ = self.module(f, .{}, 0, false);
+            for f in self.package_files(self.packages.items[0].dir) { _ = self.module(f, .{}, 0, false); }
         }
         // 有包写了 "c": { "hooks": true }：把 std.hooks 读进来
         var any_hooks = false;
-        for (self.packages.items) |p| any_hooks = any_hooks or p.hooks;
+        for p in self.packages.items { any_hooks = any_hooks or p.hooks; }
         if (any_hooks) self.hooks = self.std_module("hooks", "index.bsl") != no_unit;
         if (self.bare_runtime.len != 0) { // 裸机：启动代码（rt.bsl）和 LLVM 要调的运行时函数（builtins.bsl：除法、软浮点、memcpy）
-            for ([_][]const u8{ "rt.bsl", "builtins.bsl" }) |f| {
+            for f in ([_][]const u8{ "rt.bsl", "builtins.bsl" }) {
                 const u = self.std_module(self.bare_runtime, f);
                 if (u == no_unit) {
                     self.failure = fmt.alloc_print(a, $"can't read std.{self.bare_runtime}'s {f} (the runtime of this bare-metal target)").!;
@@ -1029,7 +1029,7 @@ pub const Program = struct {
             // 生成的代码和运行时目标文件都能引用这些符号，不能依靠链接器消去未用段。
             if (!self.runtime_leaf("core", "mem/system.bsl")) return false;
             // startup 的相对依赖也要独立加载，否则沿 std.sys 的目录索引引入整个堆和测试运行器。
-            for ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl" }) |file| {
+            for file in ([_][]const u8{ "pages.bsl", "descriptors.bsl", "debugging.bsl", "startup.bsl" }) {
                 if (!self.runtime_leaf("sys", file)) return false;
             }
             const u = self.std_module("diag", "runtime/index.bsl");
@@ -1051,7 +1051,7 @@ pub const Program = struct {
         var i: usize = 0;
         while (i < self.units.items.len) : (i += 1) {
             const decls = self.units.items[i].module.decls;
-            for (decls) |n| {
+            for n in decls {
                 switch (n.data) {
                     .import_decl => |imp| {
                         const t = self.resolve(i as u32, imp, self.units.items[i].path);
@@ -1135,7 +1135,7 @@ pub const Program = struct {
         const rel = key[skip..];
         var parts: List([]const u8) = .{};
         var start: usize = 0;
-        for (0 .. rel.len + 1) |k| {
+        for k in [0 .. rel.len + 1) {
             if (k < rel.len and !io.path.is_sep(rel[k])) continue;
             if (k > start) parts.push(a, rel[start..k]).!;
             start = k + 1;
@@ -1148,7 +1148,7 @@ pub const Program = struct {
         }
         var out: List(u8) = .{};
         out.append_slice(a, pk.prefix).!;
-        for (parts.items) |s| {
+        for s in parts.items {
             out.push(a, '.').!;
             out.append_slice(a, name_part(a, s)).!;
         }
@@ -1211,7 +1211,7 @@ pub const Program = struct {
         const a = self.al();
         const name = io.path.file_name(file);
         const d = self.list_dir(io.path.parent(file));
-        for (d.variants.items) |v| {
+        for v in d.variants.items {
             if (v.logical == name and v.clash.len != 0) {
                 const why = fmt.alloc_print(a, $"{d.real.get(name).?} and {v.clash} both fit {self.target.name()}: give one of them a more specific target ('linux-aarch64')").!;
                 if (entry) self.failure = why else self.err_at("B006", from, why);
@@ -1237,20 +1237,20 @@ pub const Program = struct {
         var it = self.dirs.iter();
         while (it.next()) |e| {
             const dir = e.key;
-            for (e.value.variants.items) |v| {
+            for v in e.value.variants.items {
                 const chosen = e.value.real.get(v.logical) orelse v.logical;
                 const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen).!)) orelse continue; // 没读进来：不查
                 if (seen.put(a, unit).!) continue; // 查过了
                 const u = &self.units.items[unit];
                 const mine = pub_sigs(a, u.module, u.text);
-                for (v.files.items) |f| {
+                for f in v.files.items {
                     if (f == chosen) continue;
                     const text = read_source(a, io.path.join(a, dir, f).!) catch continue;
                     var diags = Diags{ .a };
                     const m = parser.parse(a, text, &diags);
                     if (diags.list.items.len != 0) { diags.deinit(); continue; }; // 别的变体自己有语法错：在它的平台上报
                     const theirs = pub_sigs(a, m, text);
-                    for (mine) |s| {
+                    for s in mine {
                         const at = Span{ .file = u.path, .begin = s.begin, .end = s.end };
                         if (find_sig(theirs, s.name)) |t| {
                             if (!(t.sig == s.sig)) self.err_at("B006", at, fmt.alloc_print(a, $"'{s.name}' is declared differently in {f}: '{s.sig}' here, '{t.sig}' there (the variants of {v.logical} are one interface)").!);
@@ -1258,7 +1258,7 @@ pub const Program = struct {
                             self.err_at("B006", at, fmt.alloc_print(a, $"'{s.name}' is missing from {f} (the variants of {v.logical} declare the same pub names)").!);
                         }
                     }
-                    for (theirs) |t| {
+                    for t in theirs {
                         if (find_sig(mine, t.name) == null) self.err_at("B006", .{ .file = u.path }, fmt.alloc_print(a, $"{f} declares pub '{t.name}' that {chosen} doesn't (the variants of {v.logical} declare the same pub names)").!);
                     }
                     diags.deinit();
@@ -1286,9 +1286,9 @@ pub const Program = struct {
         var flags: List([]const u8) = .{};
         flags.append_slice(a, r.flags).!;
         flags.push(a, fmt.alloc_print(a, $"-I{pk.dir}").!).!;
-        for (pk.c.include) |x| flags.push(a, fmt.alloc_print(a, $"-I{x}").!).!;
-        for (pk.c.defines) |x| flags.push(a, fmt.alloc_print(a, $"-D{x}").!).!;
-        for (m.defines) |x| flags.push(a, fmt.alloc_print(a, $"-D{x}").!).!;
+        for x in pk.c.include { flags.push(a, fmt.alloc_print(a, $"-I{x}").!).!; }
+        for x in pk.c.defines { flags.push(a, fmt.alloc_print(a, $"-D{x}").!).!; }
+        for x in m.defines { flags.push(a, fmt.alloc_print(a, $"-D{x}").!).!; }
         const ci = cimport.import_module(a, lib_api, .{ .clang_exe = r.clang_exe, .triple = r.triple, .headers = m.headers, .flags = flags.items, .strip_prefix = m.strip_prefix });
         if (ci.failure) |why| {
             self.err_at("C001", span, fmt.alloc_print(a, $"reading the headers of C module '{m.name}' failed:\n{why}").!);
@@ -1305,7 +1305,7 @@ pub const Program = struct {
         self.c_units.push(a, id).!;
         if (ci.wrappers.len != 0) {
             var text: List(u8) = .{};
-            for (m.headers) |h| text.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!;
+            for h in m.headers { text.append_slice(a, fmt.alloc_print(a, $"#include \"{h}\"\n").!).!; }
             text.append_slice(a, ci.wrappers).!;
             self.c_wraps.push(a, .{ .name = m.name, .text = text.to_owned_slice(a).!, .flags = flags.to_owned_slice(a).! }).!;
         }
@@ -1326,7 +1326,7 @@ pub const Program = struct {
             var units: List(u32) = .{};
             var chain: List(u32) = .{};
             const names = mem.dupe(a, []const u8, here.bsl.items).!; // module() 里可能再列别的文件夹
-            for (names) |n| {
+            for n in names {
                 const u = self.module(io.path.join(a, dir, n).!, .{}, pkg, false);
                 if (u == no_unit) continue;
                 if (here.runtime_root) self.units.items[u].runtime = true;
@@ -1347,7 +1347,7 @@ pub const Program = struct {
             here.chain = chain;
         }
         var sibs: List(u32) = .{};
-        for (here.units.items) |u| {
+        for u in here.units.items {
             if (u != i) sibs.push(a, u).!;
         }
         self.units.items[i].siblings = sibs;
@@ -1358,7 +1358,7 @@ pub const Program = struct {
     fn name_prefix(path: [][]const u8, name: []const u8) usize {
         var n: usize = 0;
         var start: usize = 0;
-        for (0 .. name.len + 1) |k| {
+        for k in [0 .. name.len + 1) {
             if (k < name.len and name[k] != '.') continue;
             if (n >= path.len or !(path[n] == name[start..k])) return 0;
             n += 1;
@@ -1397,7 +1397,7 @@ pub const Program = struct {
                 }
                 return t;
             }
-            for (pk.c_modules.items) |cm| { // 包里起了名字的 C 头文件模块
+            for cm in pk.c_modules.items { // 包里起了名字的 C 头文件模块
                 if (!(head == cm.name)) continue;
                 if (imp.path.len > 1) {
                     self.err_at("S004", span, fmt.alloc_print(a, $"a C module is imported whole: 'import {head};'").!);
@@ -1406,7 +1406,7 @@ pub const Program = struct {
                 }
                 return t;
             }
-            for (pk.deps.items) |d| { // 依赖的包：只看得见它的 index.bsl 导出的
+            for d in pk.deps.items { // 依赖的包：只看得见它的 index.bsl 导出的
                 const n = name_prefix(imp.path, d.name);
                 if (n > 0) {
                     _ = self.exports(d.index, imp.path[n..], span, &t);
@@ -1495,9 +1495,9 @@ pub const Program = struct {
         }
         var m = self.module(idx, span, pkg, false);
         if (m == no_unit) return false;
-        for (parts, 0..) |part, i| {
+        for part, i in parts, [0..) {
             var hit: ?*ast.Import = null;
-            for (self.units.items[m].module.decls) |n| {
+            for n in self.units.items[m].module.decls {
                 switch (n.data) {
                     .import_decl => |imp| {
                         const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
@@ -1529,7 +1529,7 @@ pub const Program = struct {
     fn walk(self: *Program, start_dir: []const u8, parts: [][]const u8, span: Span, pkg: u32, out: *ImportTarget) bool {
         const a = self.al();
         var dir = start_dir;
-        for (parts, 0..) |part, i| {
+        for part, i in parts, [0..) {
             const name = fmt.alloc_print(a, $"{part}.bsl").!;
             const file = io.path.join(a, dir, name).!;
             const sub = io.path.join(a, dir, part).!;
@@ -1579,7 +1579,7 @@ const PubSig = struct { name: []const u8, sig: []const u8, begin: u32, end: u32 
 // 模块里 pub 的函数、常量、变量、类型和转出的 import（接口检查比这些）
 fn pub_sigs(a: mem.Allocator, m: ast.Module, text: []const u8) []PubSig {
     var out: List(PubSig) = .{};
-    for (m.decls) |n| {
+    for n in m.decls {
         switch (n.data) {
             .fn_decl => |f| {
                 if (!f.is_pub) continue;
@@ -1599,7 +1599,7 @@ fn pub_sigs(a: mem.Allocator, m: ast.Module, text: []const u8) []PubSig {
 }
 
 fn find_sig(xs: []const PubSig, name: []const u8) ?PubSig {
-    for (xs) |x| {
+    for x in xs {
         if (x.name == name) return x;
     }
     return null;
@@ -1609,7 +1609,7 @@ fn find_sig(xs: []const PubSig, name: []const u8) ?PubSig {
 fn squash(a: mem.Allocator, s: []const u8) []const u8 {
     var out: List(u8) = .{};
     var space = false;
-    for (s.trim()) |c| {
+    for c in s.trim() {
         if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
             space = true;
             continue;
@@ -1645,7 +1645,7 @@ fn put_list(a: mem.Allocator, out: *List(u8), what: []const u8, xs: []const u32)
     if (xs.len == 0) return;
     out.append_slice(a, "  ") catch |cause| return cause;
     out.append_slice(a, what) catch |cause| return cause;
-    for (xs) |x| (out.append_slice(a, fmt.alloc_print(a, $" {x}") catch |cause| return cause) catch |cause| return cause);
+    for x in xs { (out.append_slice(a, fmt.alloc_print(a, $" {x}") catch |cause| return cause) catch |cause| return cause); }
     out.append_slice(a, "\n") catch |cause| return cause;
 }
 
@@ -1656,21 +1656,21 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
     var out: List(u8) = .{};
     const run_dump: Fn() mem.Error![]u8 = || => {
         if (!p.load(path)) (out.append_slice(al, "failed\n") catch |cause| return cause);
-        for (p.packages.items, 0..) |pk, i| {
+        for pk, i in p.packages.items, [0..) {
             out.append_slice(al, fmt.alloc_print(al, $"package {i} {pk.name} prefix={pk.prefix}") catch |cause| return cause) catch |cause| return cause;
             if (pk.implicit) (out.append_slice(al, " implicit") catch |cause| return cause);
             if (pk.external) (out.append_slice(al, " external") catch |cause| return cause);
-            for (pk.deps.items) |d| (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}") catch |cause| return cause) catch |cause| return cause);
+            for d in pk.deps.items { (out.append_slice(al, fmt.alloc_print(al, $" dep={d.name}:{d.index}") catch |cause| return cause) catch |cause| return cause); }
             out.append_slice(al, "\n") catch |cause| return cause;
         }
-        for (p.units.items, 0..) |u, i| {
+        for u, i in p.units.items, [0..) {
             out.append_slice(al, fmt.alloc_print(al, $"unit {i} {u.prefix} pkg={u.package}") catch |cause| return cause) catch |cause| return cause;
             if (u.is_index) (out.append_slice(al, " index") catch |cause| return cause);
             if (u.lazy) (out.append_slice(al, " lazy") catch |cause| return cause);
             out.append_slice(al, fmt.alloc_print(al, $" {u.path}\n") catch |cause| return cause) catch |cause| return cause;
-            for (u.imports.items) |imp| {
+            for imp in u.imports.items {
                 var at: u32 = 0;
-                for (u.module.decls) |n| { // import 语句的起点（ImportEntry 只记了声明）
+                for n in u.module.decls { // import 语句的起点（ImportEntry 只记了声明）
                     switch (n.data) {
                         .import_decl => |d| {
                             if (d == imp.decl) at = n.span.begin;
@@ -1685,7 +1685,7 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
             put_list(al, &out, "siblings", u.siblings.items) catch |cause| return cause;
             put_list(al, &out, "chain", u.index_chain.items) catch |cause| return cause;
         }
-        for (p.diags.items) |d| (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
+        for d in p.diags.items { (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n") catch |cause| return cause) catch |cause| return cause); }
         return mem.dupe(a, u8, out.items);
     };
     const outcome = run_dump();
@@ -1698,7 +1698,7 @@ pub fn dump(a: mem.Allocator, path: []const u8) mem.Error![]u8 {
 
 // 源码里有没有 d64 / d128 / d256 / d512 这几个名字（前后不连着字母、数字、_）
 fn mentions_decimal(text: []const u8) bool {
-    for ([_][]const u8{ "d64", "d128", "d256", "d512" }) |w| {
+    for w in ([_][]const u8{ "d64", "d128", "d256", "d512" }) {
         if (text.contains_word(w)) return true;
     }
     return false;
@@ -1760,7 +1760,7 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
         var allocators: usize = 0;
         var startups: usize = 0;
         var mapping: usize = 0;
-        for (p.units.items) |u| {
+        for u in p.units.items {
             if (u.prefix == "std.core.mem.system" and u.requested) allocators += 1;
             if (u.prefix == "std.sys.startup" and u.requested) startups += 1;
             if (u.prefix == "std.sys.pages" and u.requested) mapping += 1;
@@ -1785,7 +1785,7 @@ test "未链接的库对象不自带宿主入口，带 main 的自举保留运�
     var tmp = io.TempDir.create(a, "basalt-object") catch |cause| return cause;
     const source = tmp.file(a, "object.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
-        for ([_]bool{ true, false }) |library| {
+        for library in ([_]bool{ true, false }) {
             io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}") catch |cause| return cause;
             var p = Program.init(a);
             p.hosted_runtime = true;
@@ -1808,14 +1808,14 @@ test "半精度转换运行时只在匹配目标和类型时加载一次" {
     var tmp = io.TempDir.create(a, "basalt-half") catch |cause| return cause;
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
-        for (0..3) |mode| {
+        for mode in [0..3) {
             io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }") catch |cause| return cause;
             var p = Program.init(a);
             p.target = .{ .os = .linux, .arch = if (mode == 2) .x86_64 else .s390x };
             p.soft_f16 = p.target.soft_f16();
             #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
             var count: usize = 0;
-            for (p.units.items) |u| {
+            for u in p.units.items {
                 if (u.prefix == "std.core.math.soft_f16_abi") {
                     #expect(u.runtime) catch |cause| { p.deinit(); return cause; };
                     count += 1;
@@ -1837,7 +1837,7 @@ test "普通构建和基准不把测试运行器的导出当成根" {
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         io.write_file(io.blocking(), main, "pub fn main() void {}") catch |cause| return cause;
-        for (0..3) |mode| {
+        for mode in [0..3) {
             var p = Program.init(a);
             p.hosted_runtime = true;
             p.symbolizer = true;
@@ -1847,7 +1847,7 @@ test "普通构建和基准不把测试运行器的导出当成根" {
             #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
             var runner = false;
             var bench = false;
-            for (p.units.items) |u| {
+            for u in p.units.items {
                 if (u.prefix == "std.diag.runner") runner = u.requested;
                 if (u.prefix == "std.diag.bench") bench = u.requested;
             }
@@ -1873,14 +1873,14 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
             "fn f() anyerror!void { #expect(true) catch |err| return err; }",
             "fn f() anyerror!void { #expect_error(error.bad, g()) catch |err| return err; }",
         };
-        for (sources, 0..) |src, i| {
+        for src, i in sources, [0..) {
             io.write_file(io.blocking(), main, src) catch |cause| return cause;
             var p = Program.init(a);
             p.hosted_runtime = true;
             p.tests = i == 2;
             #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
             var requested = false;
-            for (p.units.items) |u| {
+            for u in p.units.items {
                 if (u.prefix == "std.diag.expect") requested = u.requested;
             }
             #expect(requested == (i >= 2)) catch |cause| { p.deinit(); return cause; };
@@ -1899,11 +1899,11 @@ test "只有作为值的惰性查询才隐式引入协程帧" {
     const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
     const run_checks: Fn() anyerror!void = || => {
         const sources = [_][]const u8{
-            "fn f(xs: []u32) void { for (from x in xs select x) |v| _ = v; }",
+            "fn f(xs: []u32) void { for v in (from x in xs select x) { _ = v; } }",
             "fn f(xs: []u32) void { _ = from x in xs select x into count; }",
             "fn f(xs: []u32) void { var g = from x in xs select x; g.deinit(); }",
         };
-        for (sources, 0..) |src, i| {
+        for src, i in sources, [0..) {
             io.write_file(io.blocking(), main, src) catch |cause| return cause;
             var p = Program.init(a);
             #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); return cause; };
@@ -1939,12 +1939,12 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
     const main = tmp.file(al, "main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     const targets = [_][]const u8{ "x86_64-windows", "aarch64-linux", "aarch64-macos", "thumbv7m-none" };
     const picked = [_][]const u8{ "backend.windows.bsl", "backend.posix.bsl", "backend.posix.bsl", "backend.bsl" };
-    for (targets, 0..) |t, i| {
+    for t, i in targets, [0..) {
         var p = Program.init(a);
         p.target = platform.parse(t).?;
         #expect(p.load(main) and p.diags.items.len == 0) catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };
         var backends: usize = 0;
-        for (p.units.items) |u| {
+        for u in p.units.items {
             if (!io.path.file_name(u.path).starts_with("backend")) continue;
             backends += 1;
             #expect(io.path.file_name(u.path) == picked[i] and u.prefix == "vt.backend") catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };
@@ -1970,7 +1970,7 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
     p.target = platform.parse("x86_64-windows").?;
     _ = p.load(main);
     var b006: usize = 0;
-    for (p.diags.items) |d| {
+    for d in p.diags.items {
         if (d.code == "B006") b006 += 1;
     }
     #expect(b006 == 2) catch |cause| { p.deinit(); tmp.deinit(); arena.deinit(); return cause; };

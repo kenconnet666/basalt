@@ -217,7 +217,7 @@ pub const SpinLock = struct {
         var backoff: u32 = 1;
         while (true) {
             if (#atomic_load(&self.state, .relaxed) == unlocked and #atomic_cmpxchg_weak(&self.state, unlocked, locked, .acquire, .relaxed) == null) break;
-            for (0..backoff) |_| #spin_hint();
+            for _ in [0..backoff) { #spin_hint(); }
             if (backoff < 1024) backoff *= 2 else sys.yield_cpu();
         }
         set_owner(&self.owner);
@@ -1033,7 +1033,7 @@ pub const ShardedRwLock = struct {
     }
 
     pub fn write(self: *ShardedRwLock) WriteGuard {
-        for (&self.shards) |*sh| sh.value.write_raw();
+        for *sh in &self.shards { sh.value.write_raw(); }
         return .{ .l = self };
     }
 };
@@ -1073,7 +1073,7 @@ pub const SeqLock(T: type) = struct {
                 continue;
             }
             var buf: [n]Word = undefined;
-            for (0..n) |i| buf[i] = #atomic_load(&self.words[i], .relaxed);
+            for i in [0..n) { buf[i] = #atomic_load(&self.words[i], .relaxed); }
             #fence(.acquire);
             if (#atomic_load(&self.seq, .relaxed) == v1) return (&buf as *T).*;
         }
@@ -1086,7 +1086,7 @@ pub const SeqLock(T: type) = struct {
             const s = #atomic_load(&self.seq, .relaxed);
             #atomic_store(&self.seq, s + 1, .relaxed);
             #fence(.release);
-            for (0..n) |i| #atomic_store(&self.words[i], buf[i], .relaxed);
+            for i in [0..n) { #atomic_store(&self.words[i], buf[i], .relaxed); }
             #atomic_store(&self.seq, s + 2, .release);
         });
     }

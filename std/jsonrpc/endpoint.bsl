@@ -528,7 +528,7 @@ test "分发：请求的结果、参数不对、没有这个方法、坏的 JSON
         #expect(sum == 5) catch |cause| return cause;
         #expect(ncodes == 4) catch |cause| return cause;
         var want = [_]bool{ false, false, false, false };
-        for (codes[0..ncodes]) |c| {
+        for c in codes[0..ncodes] {
             if (c == method_not_found) want[0] = true;
             if (c == invalid_params) want[1] = true;
             if (c == parse_error) want[2] = true;

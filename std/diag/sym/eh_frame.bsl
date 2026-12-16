@@ -38,7 +38,7 @@ const Cursor = struct {
             return 0;
         }
         var v: u64 = 0;
-        for (0..n) |i| v |= (self.b[self.at + i] as u64) << #trunc(u6, i * 8);
+        for i in [0..n) { v |= (self.b[self.at + i] as u64) << #trunc(u6, i * 8); }
         self.at += n;
         return v;
     }
@@ -105,7 +105,7 @@ fn parse_cie(s: Section, at: usize, end: usize) ?Cie {
         cie.has_z = true;
         const len = c.uleb() as usize;
         const aug_end = c.at + len;
-        for (aug[1..]) |ch| {
+        for ch in aug[1..] {
             switch (ch) {
                 'R' => cie.fde_enc = c.u8_(),
                 'L' => _ = c.u8_(),

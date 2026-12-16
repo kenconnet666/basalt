@@ -17,7 +17,7 @@ pub fn main() void {
     const xs = [_]u32{ 1, 2 };
     if (1 ∉ xs or 2 not in xs or "a" ∉ "ab") #panic("contains");
     const i: u32 = 4;
-    if (i ∉ 3..=4 or i ∈ 0..4) #panic("range");
+    if (i ∉ [3..4] or i ∈ [0..4)) #panic("range");
     const both: Mask = .{ .read, .write };
     const more: Mask = .{ .write, .execute };
     if ((both ∩ more) != .write or (both ∪ more) != .{ .read, .write, .execute }) #panic("set");

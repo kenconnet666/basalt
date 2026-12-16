@@ -84,7 +84,7 @@ test "种子：0 是先来先跑，同一个种子每次一样" {
     const fifo = run_order(0) catch |cause| return cause;
     #expect(fifo[0..] == "abcd") catch |cause| return cause;
     var differs = false;
-    for (1..20) |seed| {
+    for seed in [1..20) {
         const first = run_order(seed) catch |cause| return cause;
         const again = run_order(seed) catch |cause| return cause;
         #expect(again[0..] == first[0..]) catch |cause| return cause;

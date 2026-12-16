@@ -87,7 +87,7 @@ fn put64(o: *List(u8), a: mem.Allocator, v: u64) Error!void {
 }
 
 fn zeros(o: *List(u8), a: mem.Allocator, n: usize) Error!void {
-    for (0..n) |_| o.push(a, 0) catch return error.out_of_memory;
+    for _ in [0..n) { o.push(a, 0) catch return error.out_of_memory; }
 }
 
 // 数据区：放定长的流放不下的东西（名字、记录、上下文、内存）；返回它在文件里的位置
@@ -100,7 +100,7 @@ const Data = struct {
 
     fn add(self: *Data, a: mem.Allocator, b: []const u8) Error!u32 {
         const key = #int_from_ptr(b.ptr);
-        for (self.seen.items) |s| if (s.ptr == key and s.len == b.len) return s.at;
+        for s in self.seen.items { if (s.ptr == key and s.len == b.len) return s.at; }
         while (self.bytes.items.len % 8 != 0) self.bytes.push(a, 0) catch return error.out_of_memory;
         const at = self.start + (self.bytes.items.len as u32);
         self.bytes.append_slice(a, b) catch return error.out_of_memory;
@@ -112,7 +112,7 @@ const Data = struct {
     fn add_string(self: *Data, a: mem.Allocator, s: []const u16) Error!u32 {
         var t: List(u8) = .{};
         put32(&t, a, (s.len * 2) as u32) catch |err| { t.deinit(a); return err; };
-        for (s) |c| (put16(&t, a, c) catch |err| { t.deinit(a); return err; });
+        for c in s { (put16(&t, a, c) catch |err| { t.deinit(a); return err; }); }
         put16(&t, a, 0) catch |err| { t.deinit(a); return err; };
         const outcome: Error!u32 = self.add(a, t.items);
         t.deinit(a);
@@ -126,8 +126,8 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
     if (d.exception == null) streams -= 1;
     // 内存表：每个线程的栈 + 额外的区域，按地址排
     var mems: List(Region) = .{};
-    for (d.threads) |t| if (t.stack.len != 0) mems.push(a, .{ .base = t.stack_base, .data = t.stack }) catch { mems.deinit(a); return error.out_of_memory; };
-    for (d.regions) |r| mems.push(a, r) catch { mems.deinit(a); return error.out_of_memory; };
+    for t in d.threads { if (t.stack.len != 0) mems.push(a, .{ .base = t.stack_base, .data = t.stack }) catch { mems.deinit(a); return error.out_of_memory; }; }
+    for r in d.regions { mems.push(a, r) catch { mems.deinit(a); return error.out_of_memory; }; }
     var i: usize = 1;
     while (i < mems.items.len) : (i += 1) { // 插入排序（几十项）
         var j = i;
@@ -199,7 +199,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
         zeros(&out, a, 24) catch |err| return err; // CPU 信息
         // 线程表
         put32(&out, a, d.threads.len as u32) catch |err| return err;
-        for (d.threads) |t| {
+        for t in d.threads {
             put32(&out, a, t.id) catch |err| return err;
             put32(&out, a, 0) catch |err| return err; // 挂起计数、优先级类和优先级
             put32(&out, a, 0) catch |err| return err;
@@ -213,7 +213,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
         }
         // 模块表
         put32(&out, a, d.modules.len as u32) catch |err| return err;
-        for (d.modules) |m| {
+        for m in d.modules {
             put64(&out, a, m.base) catch |err| return err;
             put32(&out, a, m.size) catch |err| return err;
             put32(&out, a, m.checksum) catch |err| return err;
@@ -226,7 +226,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
         }
         // 内存表（栈已经加进数据区过一份：同一块内存只写一次，所以栈那块按地址和长度认出来）
         put32(&out, a, mems.items.len as u32) catch |err| return err;
-        for (mems.items) |r| {
+        for r in mems.items {
             put64(&out, a, r.base) catch |err| return err;
             put32(&out, a, r.data.len as u32) catch |err| return err;
             put32(&out, a, data.add(a, r.data) catch |err| return err) catch |err| return err;
@@ -246,7 +246,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) Error![]u8 {
             put64(&out, a, e.address) catch |err| return err;
             put32(&out, a, #min(e.params.len, 15) as u32) catch |err| return err;
             put32(&out, a, 0) catch |err| return err;
-            for (0..15) |k| (put64(&out, a, if (k < e.params.len) e.params[k] else 0) catch |err| return err);
+            for k in [0..15) { (put64(&out, a, if (k < e.params.len) e.params[k] else 0) catch |err| return err); }
             put32(&out, a, e.context.len as u32) catch |err| return err;
             put32(&out, a, if (e.context.len != 0) (data.add(a, e.context) catch |err| return err) else 0) catch |err| return err;
         }
@@ -296,7 +296,7 @@ fn u64_at(b: []const u8, at: usize) u64 {
 fn find_stream(b: []const u8, kind: u32) ?[2]u32 {
     const n = u32_at(b, 8);
     const dir = u32_at(b, 12) as usize;
-    for (0 .. n as usize) |i| {
+    for i in [0 .. n as usize) {
         if (u32_at(b, dir + i * 12) == kind) return .{ u32_at(b, dir + i * 12 + 8), u32_at(b, dir + i * 12 + 4) };
     }
     return null;
@@ -305,7 +305,7 @@ fn find_stream(b: []const u8, kind: u32) ?[2]u32 {
 test "minidump：编码的头、流目录、线程、模块、异常都在原位" {
     const a = testing.allocator();
     var ctx: [32]u8 = undefined;
-    for (0..32) |i| ctx[i] = 7;
+    for i in [0..32) { ctx[i] = 7; }
     const stack = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
     const name = [_]u16{ 'a', '.', 'e', 'x', 'e' };
     const threads = [_]Thread{.{ .id = 77, .teb = 0x1000, .stack_base = 0x7000, .stack = &stack, .context = &ctx }};
@@ -324,7 +324,7 @@ test "minidump：编码的头、流目录、线程、模块、异常都在原位
         #expect(u64_at(b, t0 + 16) == 0x1000) catch |err| return err;
         #expect(u64_at(b, t0 + 24) == 0x7000) catch |err| return err;
         const stack_rva = u32_at(b, t0 + 36) as usize;
-        for (stack, 0..) |x, i| (#expect(b[stack_rva + i] == x) catch |err| return err);
+        for x, i in stack, [0..) { (#expect(b[stack_rva + i] == x) catch |err| return err); }
         const mm = find_stream(b, 5).?; // 内存表里的栈和线程表指向同一份数据
         #expect(u32_at(b, mm[0] as usize + 4 + 12) as usize == stack_rva) catch |err| return err;
         const md = find_stream(b, 4).?;
@@ -358,7 +358,7 @@ test "minidump：写自己这个进程的转储（Windows），线程、模块�
         #expect(u32_at(bytes, md[0] as usize) >= 2) catch |err| return err; // 主程序、ntdll、kernel32……
         // 每个线程的栈都不空、上下文是 1232 字节
         var with_stack: u32 = 0;
-        for (0 .. nthreads as usize) |i| {
+        for i in [0 .. nthreads as usize) {
             const e = th[0] as usize + 4 + i * 48;
             if (u32_at(bytes, e + 32) != 0) with_stack += 1;
             #expect(u32_at(bytes, e + 40) == 1232) catch |err| return err;

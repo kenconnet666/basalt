@@ -38,7 +38,7 @@ pub const Tools = struct {
 
     pub fn init(fs: io.Io, a: mem.Allocator) mem.Error!Tools {
         const dir = process.cwd(a) catch return error.out_of_memory;
-        for (dir) |*ch| {
+        for *ch in dir {
             if (ch.* == '\\') ch.* = '/';
         }
         const self_exe = (process.exe_path(a) catch null) orelse (mem.dupe(a, u8, "basalt") catch |err| { mem.free(a, dir); return err; });
@@ -98,13 +98,13 @@ pub const Tools = struct {
         const an = o.an;
         var count: usize = 0;
         var errors: usize = 0;
-        for (an.prog.diags.items) |d| { // 装模块时报的（语法错、import 找不到）都是错误
+        for d in an.prog.diags.items { // 装模块时报的（语法错、import 找不到）都是错误
             count += 1;
             errors += 1;
             out.add($"{self.where_file(a, an, d.file, d.begin)}: error[{d.code}]: {d.message}");
             if (d.fix) |f| out.add($"  fix: {f.title} (basalt fix applies it)");
         }
-        for (an.w.diags.items) |*d| {
+        for *d in an.w.diags.items {
             if (d.severity == .note or !an.known(d.span)) continue;
             count += 1;
             const sev: []const u8 = switch (d.severity) {
@@ -118,10 +118,10 @@ pub const Tools = struct {
             } else {
                 out.add($"{self.where(a, an, d.span)}: {sev}: {d.message}");
             }
-            for (d.notes.items) |n| {
+            for n in d.notes.items {
                 if (an.known(n.span)) out.add($"  note: {self.where(a, an, n.span)}: {n.message}");
             }
-            for (d.fixes.items) |f| out.add($"  fix: {f.title} (basalt fix applies it)");
+            for f in d.fixes.items { out.add($"  fix: {f.title} (basalt fix applies it)"); }
         }
         if (count == 0) out.add($"no problems in {self.shown(a, o.path)} and what it imports");
         out.failed = errors > 0;
@@ -141,7 +141,7 @@ pub const Tools = struct {
             };
             const r = queries.ref_at(an, o.unit, at);
             var detail: []const u8 = if (r) |x| x.detail else "";
-            for (an.index.refs.items) |x| { // 在声明上：拿用到它的那些里的说法
+            for x in an.index.refs.items { // 在声明上：拿用到它的那些里的说法
                 if (detail.len == 0 and x.decl.unit == decl.unit and x.decl.begin == decl.begin) detail = x.detail;
             }
             var b = at; // 光标上的名字（文档里按名字找 @param 这些）
@@ -164,7 +164,7 @@ pub const Tools = struct {
             };
             out.add($"{self.where(a, an, decl)}: (declaration) {trimmed_line(an, decl)}");
             const uses = queries.uses_of(an, a, decl, true)[1..]; // 第一个是声明自己
-            for (uses) |x| out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}");
+            for x in uses { out.add($"{self.where(a, an, x)}: {trimmed_line(an, x)}"); }
             if (uses.len == 0) out.add($"(no uses in {self.shown(a, o.path)} and what it imports)");
         }
         o.deinit();
@@ -182,7 +182,7 @@ pub const Tools = struct {
         }
         var hits: List(Hit) = .{};
         var seen: Set(u64) = .{};
-        for (an.index.decls.items) |d| {
+        for d in an.index.decls.items {
             if (d.kind == .local or d.kind == .param or d.kind == .type_param or d.kind == .module or d.kind == .operator) continue;
             if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
             if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin).!) continue; // 同一个声明（泛型的实例）只列一次
@@ -191,7 +191,7 @@ pub const Tools = struct {
             hits.push(a, .{ .rank, .len = name.len, .d }).!;
         }
         hits.items.sort_by(Hit.less);
-        for (hits.items[0..#min(hits.items.len, 100)]) |h| {
+        for h in hits.items[0..#min(hits.items.len, 100)] {
             out.add($"{self.where(a, an, h.d.name)}: {queries.kind_word(h.d.kind)} {an.span_text(h.d.name)}  | {trimmed_line(an, h.d.name)}");
         }
         if (hits.items.len > 100) out.add($"(… {hits.items.len - 100} more; narrow the query)");
@@ -210,8 +210,8 @@ pub const Tools = struct {
         const me = &an.prog.units.items[o.unit];
         var seen: Set(u64) = .{};
         var by_unit: List(List(Span)) = .{}; // 下标是模块
-        for (0..an.prog.units.items.len) |_| by_unit.push(a, .{}).!;
-        for (an.index.refs.items) |r| {
+        for _ in [0..an.prog.units.items.len) { by_unit.push(a, .{}).!; }
+        for r in an.index.refs.items {
             if (r.use.unit != o.unit or r.decl.unit == o.unit or !an.known(r.decl)) continue;
             if (r.kind == .field or r.kind == .method or r.kind == .enum_member or r.kind == .local or r.kind == .param or r.kind == .module) continue; // 成员跟着类型
             const u = &an.prog.units.items[r.decl.unit];
@@ -220,15 +220,15 @@ pub const Tools = struct {
             by_unit.items[r.decl.unit].push(a, r.decl).!;
         }
         var groups: usize = 0;
-        for (by_unit.items, 0..) |decls, unit| {
+        for decls, unit in by_unit.items, [0..) {
             if (decls.items.len == 0) continue;
             groups += 1;
             const u = &an.prog.units.items[unit];
             out.add($"== {self.shown(a, an.path_of(unit as u32))} ({how_visible(me, unit as u32, u)})");
             decls.items.sort_by(|x, y| => x.begin < y.begin);
-            for (decls.items) |d| out.add($"  {an.lines_of(d.unit).line_of(d.begin)}: {trimmed_line(an, d)}");
+            for d in decls.items { out.add($"  {an.lines_of(d.unit).line_of(d.begin)}: {trimmed_line(an, d)}"); }
         }
-        for (by_unit.items) |*l| l.deinit(a);
+        for *l in by_unit.items { l.deinit(a); }
         if (groups == 0) out.add($"{self.shown(a, o.path)} uses nothing declared in other modules of its package{if (args.all) "" else " (all: true lists other packages and std too)"}");
         by_unit.deinit(a);
         seen.deinit(a);
@@ -265,7 +265,7 @@ pub const Tools = struct {
             const root = io.path.parent(load.std_dir(a)); // std.core 的上一级
             if (root.len == 0) return null;
             const sub = mem.dupe(a, u8, m[#min(m.len, 4)..]).!; // std.io.fs → io/fs
-            for (sub) |*ch| {
+            for *ch in sub {
                 if (ch.* == '.') ch.* = '/';
             }
             const rel = fmt.alloc_print(a, $"{root}/{sub}").!;
@@ -303,13 +303,13 @@ pub const Tools = struct {
         while (n <= last) : (n += 1) {
             out.add($"{n}: {o.lines.line_text(n as u32)}");
             var names = Joined{ .a };
-            for (an.index.hints.items) |h| { // 没写类型的变量、捕获推出来的：名字接上 ": T"
+            for h in an.index.hints.items { // 没写类型的变量、捕获推出来的：名字接上 ": T"
                 if (h.at.unit != o.unit or line_of_off(h.at.begin) != n) continue;
                 var b = h.at.begin;
                 while (b > 0 and ascii.is_ident(o.text[b - 1])) b -= 1;
                 names.add(fmt.alloc_print(a, $"{o.text[b..h.at.begin]}{h.label}") catch continue);
             }
-            for (an.index.refs.items) |r| {
+            for r in an.index.refs.items {
                 if (r.use.unit == o.unit and line_of_off(r.use.begin) == n) names.add(r.detail);
             }
             if (names.text.items.len > 0) out.add($"    {names.text.items}");
@@ -331,8 +331,8 @@ pub const Tools = struct {
             .edits => |x| x,
         };
         // 按文件分好（文件按装进来的先后）
-        for (0..an.unit_count()) |u| {
-            for (edits) |e| {
+        for u in [0..an.unit_count()) {
+            for e in edits {
                 if (e.at.unit == u) out.add($"{self.where(a, an, e.at)}: {trimmed_line(an, e.at)}");
             }
         }
@@ -374,15 +374,15 @@ pub const Tools = struct {
                 return;
             }
             const c = list[(k - 1) as usize];
-            for (c.edits) |e| out.add($"{self.where(a, an, e.at)}: {describe(an, a, e)}");
+            for e in c.edits { out.add($"{self.where(a, an, e.at)}: {describe(an, a, e)}"); }
             self.apply_edits(a, an, c.edits, out);
             if (!out.failed) out.add($"applied: {c.title}");
             o.deinit();
             return;
         }
-        for (list, 1..) |c, i| {
+        for c, i in list, [1..) {
             out.add($"{i}. [{c.kind}] {c.title}");
-            for (c.edits) |e| out.add($"    {self.where(a, an, e.at)}: {describe(an, a, e)}");
+            for e in c.edits { out.add($"    {self.where(a, an, e.at)}: {describe(an, a, e)}"); }
         }
         if (list.len == 0) out.add($"(no fixes or refactorings here)");
         o.deinit();
@@ -406,7 +406,7 @@ pub const Tools = struct {
             s.deinit();
             return;
         };
-        for (list.items) |it| {
+        for it in list.items {
             const kind: []const u8 = if (it.kind) |k| #tag_name(k) else "";
             out.add($"{it.label}  {kind}  {it.detail orelse ""}");
         }
@@ -416,9 +416,9 @@ pub const Tools = struct {
 
     // 改动按文件分好、一个文件一次套上写回（文件按装进来的先后）；写不了的记下出错
     fn apply_edits(self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, edits: []const queries.RenameEdit, out: *Lines) void {
-        for (0..an.unit_count()) |u| {
+        for u in [0..an.unit_count()) {
             var mine: List(queries.RenameEdit) = .{};
-            for (edits) |e| {
+            for e in edits {
                 if (e.at.unit == u) mine.push(a, e) catch { mine.deinit(a); return; };
             }
             if (mine.items.len == 0) { mine.deinit(a); continue; };
@@ -432,7 +432,7 @@ pub const Tools = struct {
     fn write_edits(self: *Tools, a: mem.Allocator, path: []const u8, edits: []const queries.RenameEdit) bool {
         const src = io.read_file(self.fs, a, path) catch return false;
         var ed = Edits.init(src);
-        for (edits) |e| ed.replace(a, e.at.begin, e.at.end, e.text) catch { ed.deinit(a); return false; };
+        for e in edits { ed.replace(a, e.at.begin, e.at.end, e.text) catch { ed.deinit(a); return false; }; }
         const out = ed.apply(a) catch { ed.deinit(a); return false; };
         io.write_file(self.fs, path, out) catch { ed.deinit(a); return false; };
         ed.deinit(a);
@@ -469,7 +469,7 @@ pub const Tools = struct {
                 if (args.filter) |f| {
                     if (f == .string) extra.push(a, f.string) catch { extra.deinit(a); argv.deinit(a); return; };
                     if (f == .array) {
-                        for (f.array) |x| {
+                        for x in f.array {
                             if (x == .string) extra.push(a, x.string) catch { extra.deinit(a); argv.deinit(a); return; };
                         }
                     }
@@ -546,7 +546,7 @@ pub const Tools = struct {
     fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) mem.Error![]u8 {
         const abs = (file.len > 0 and (file[0] == '/' or file[0] == '\\')) or (file.len > 1 and file[1] == ':');
         const out = if (abs) (mem.dupe(a, u8, file) catch |err| return err) else fmt.alloc_print(a, $"{self.cwd}/{file}") catch |err| return err;
-        for (out) |*ch| {
+        for *ch in out {
             if (ch.* == '\\') ch.* = '/';
         }
         return out;
@@ -568,7 +568,7 @@ pub const Tools = struct {
 
     // 装模块时报的：文件是显示的路径（是模块的按它的文字算行列，不是的从磁盘读）
     fn where_file(self: *const Tools, a: mem.Allocator, an: *const analysis.Analysis, file: []const u8, begin: u32) []const u8 {
-        for (an.prog.units.items, 0..) |u, i| {
+        for u, i in an.prog.units.items, [0..) {
             if (u.path == file) return self.where (a, an, .{ .unit = i as u32, .begin, .end = begin });
         }
         const text = io.read_file(self.fs, a, file) catch "";
@@ -660,7 +660,7 @@ const Joined = struct {
     text: List(u8) = .{},
 
     fn add(self: *Joined, s: []const u8) void {
-        for (self.seen.items) |x| {
+        for x in self.seen.items {
             if (x == s) return;
         }
         self.seen.push(self.a, s) catch return;
@@ -735,7 +735,7 @@ fn match_rank(name: []const u8, q: []const u8) ?u8 {
         if (ascii.eql_ignore_case(name[i .. i + q.len], q)) return 2;
     }
     var at: usize = 0; // 按字的先后
-    for (q) |c| {
+    for c in q {
         while (at < name.len and ascii.to_lower(name[at]) != ascii.to_lower(c)) at += 1;
         if (at == name.len) return null;
         at += 1;
@@ -745,10 +745,10 @@ fn match_rank(name: []const u8, q: []const u8) ?u8 {
 
 // 别的模块里的声明在 me 里是怎么看得见的
 fn how_visible(me: *const load.Unit, unit: u32, u: *const load.Unit) []const u8 {
-    for (me.imports.items) |im| {
+    for im in me.imports.items {
         if (im.target.unit == unit) return "imported";
     }
-    for (me.siblings.items) |x| {
+    for x in me.siblings.items {
         if (x == unit) return if (u.is_index) "the folder's index.bsl" else "same folder: no import needed";
     }
     return "through an import or an auto import";
@@ -895,7 +895,7 @@ fn abs_diff(x: u32, y: i64) i64 {
 // 路径前缀一样（Windows 上不分大小写）
 fn same_prefix(x: []const u8, y: []const u8) bool {
     if (x.len != y.len) return false;
-    for (x, 0..) |c, i| {
+    for c, i in x, [0..) {
         if (c == y[i]) continue;
         if (builtin.os != .windows) return false;
         if (ascii.to_lower(c) != ascii.to_lower(y[i])) return false;
@@ -918,7 +918,7 @@ fn kind_name(k: protocol.SymbolKind) []const u8 {
 }
 
 fn walk_symbols(out: *Lines, list: []const protocol.DocumentSymbol, depth: u32) void {
-    for (list) |sym| {
+    for sym in list {
         const pad = "                                        ";
         const indent = pad[0..#min(depth * 2, pad.len)];
         out.add($"{indent}{sym.selection_range.start.line + 1}: {kind_name(sym.kind)} {sym.name}");
@@ -955,7 +955,7 @@ fn describe(an: *const analysis.Analysis, a: mem.Allocator, e: queries.RenameEdi
 fn short(a: mem.Allocator, s: []const u8) []const u8 {
     var out: List(u8) = .{};
     out.push(a, '"') catch return s;
-    for (s, 0..) |c, i| {
+    for c, i in s, [0..) {
         if (i >= 120) {
             out.append_slice(a, "…") catch {};
             break;
@@ -970,7 +970,7 @@ fn short(a: mem.Allocator, s: []const u8) []const u8 {
 
 // basalt 的这几个命令由 cli 做（main.bsl 按它分派；客户端交给常驻进程）
 pub fn is_command(what: []const u8) bool {
-    for ([_][]const u8{ "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api" }) |c| {
+    for c in ([_][]const u8{ "def", "refs", "types", "symbols", "rename", "actions", "complete", "search", "context", "api" }) {
         if (c == what) return true;
     }
     return false;
@@ -1038,7 +1038,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         var dry_run = false;
         var all = false;
         var apply: ?i64 = null;
-        for (argv) |x| {
+        for x in argv {
             if (x == "--dry-run") {
                 dry_run = true;
             } else if (x == "--all") {
@@ -1146,7 +1146,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
         fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{{\"name\":\"rename\",\"arguments\":{{\"file\":\"{file2}\",\"line\":1,\"name\":\"answer\",\"new_name\":\"reply\",\"dry_run\":true}}}}}}") catch |err| { tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; },
     };
     var input: List(u8) = .{};
-    for (msgs) |m| {
+    for m in msgs {
         if (m.len == 0) continue;
         input.append_slice(a, m) catch |err| { input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
         input.push(a, '\n') catch |err| { input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
@@ -1158,7 +1158,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     srv.run(&tools as mcp.Handler) catch |err| { srv.deinit(); out.deinit(a); input.deinit(a); tmp.deinit(); arena.deinit(); release_value(); tools.deinit(); return err; };
 
     var got: [12]?json.Value = undefined;
-    for (&got) |*g| g.* = null;
+    for *g in &got { g.* = null; }
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() anyerror!void = || => {

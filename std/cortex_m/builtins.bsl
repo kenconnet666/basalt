@@ -21,13 +21,13 @@ const D = Soft(f64);
 // ---------------------------------------------------------------- 内存（结构体的拷贝、清零；ARM 的 EABI 先叫 __aeabi_* 这些）
 
 export fn memcpy(dst: [*]u8, src: [*]const u8, n: usize) [*]u8 {
-    for (0..n) |i| dst[i] = src[i];
+    for i in [0..n) { dst[i] = src[i]; }
     return dst;
 }
 
 export fn memmove(dst: [*]u8, src: [*]const u8, n: usize) [*]u8 {
     if (#int_from_ptr(dst) <= #int_from_ptr(src)) {
-        for (0..n) |i| dst[i] = src[i];
+        for i in [0..n) { dst[i] = src[i]; }
     } else {
         var i = n;
         while (i > 0) {
@@ -40,12 +40,12 @@ export fn memmove(dst: [*]u8, src: [*]const u8, n: usize) [*]u8 {
 
 export fn memset(dst: [*]u8, byte: i32, n: usize) [*]u8 {
     const b = #trunc(u8, byte);
-    for (0..n) |i| dst[i] = b;
+    for i in [0..n) { dst[i] = b; }
     return dst;
 }
 
 export fn memcmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
-    for (0..n) |i| {
+    for i in [0..n) {
         if (a[i] != b[i]) return a[i] as i32 - b[i] as i32;
     }
     return 0;
@@ -53,7 +53,7 @@ export fn memcmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
 
 // 只比相不相等（LLVM 把 memcmp(...) == 0 换成它）
 export fn bcmp(a: [*]const u8, b: [*]const u8, n: usize) i32 {
-    for (0..n) |i| {
+    for i in [0..n) {
         if (a[i] != b[i]) return 1;
     }
     return 0;

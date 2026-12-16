@@ -121,8 +121,8 @@ pub const Remote = struct {
         var g = self.lock.lock();
         if (self.gone) { g.deinit(); vars.deinit(a); return null; };
         var ok = send(self.s, run, "");
-        for (argv) |x| ok = ok and send(self.s, arg, x);
-        for (vars.list) |x| ok = ok and send(self.s, env, x);
+        for x in argv { ok = ok and send(self.s, arg, x); }
+        for x in vars.list { ok = ok and send(self.s, env, x); }
         ok = ok and send(self.s, go, "");
         if (!ok) {
             self.gone = true;

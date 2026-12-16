@@ -1,0 +1,15 @@
+// 旧循环头不能把排除左端点的 (1..5) 误读成包含 1 的区间。
+fn legacy(items: []u8, n: u32) void {
+    if n > 0 {} // #error(P001): enclose the condition in parentheses
+    while n > 0 { break; } // #error(P001): enclose the condition in parentheses
+    switch n { else => {} } // #error(P001): enclose the condition in parentheses
+    for (items) |x| { use(x); } // #error(P001): write 'for item in items
+    for (1..5) |i| { use(i); } // #error(P001): write 'for item in items
+    _ = n in 0..5; // #error(P001): write an interval with explicit endpoints
+    _ = n in 0..=5; // #error(P001): write an interval with explicit endpoints
+    for x in items use(x); // #error(P001): a braced loop body
+    for x in items { use(x); }
+    for i in (1..5) { use(i); }
+    for i in [1..5) { use(i); }
+    switch (n) { [1..5] => {}, else => {} }
+}

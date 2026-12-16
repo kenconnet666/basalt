@@ -79,7 +79,7 @@ fn ordered(first: Counter, second: Counter) u32 {
 @inline(.never)
 fn fold(counters: []const Counter) u32 {
     var sum: u32 = 0;
-    for (counters) |counter| sum += counter.read();
+    for counter in counters { sum += counter.read(); }
     return sum;
 }
 

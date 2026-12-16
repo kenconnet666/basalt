@@ -59,7 +59,7 @@ const r_rsp = 19;
 pub fn os_read_file(a: mem.Allocator, path: []const u8) ?[]u8 {
     if (posix.darwin) return null;
     const z = mem.alloc(a, u8, path.len + 1) catch return null;
-    for (path, 0..) |c, i| z[i] = c;
+    for c, i in path, [0..) { z[i] = c; }
     z[path.len] = 0;
     const fd = posix.open(z.ptr as [*:0]const u8, 0, 0);
     if (fd < 0) { mem.free(a, z); return null; };
@@ -128,7 +128,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
     const path_z = dup_z(t, exe) orelse { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
     const argv = mem.alloc(t, ?[*:0]const u8, parsed.list.len + 1) catch { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
     argv[0] = path_z;
-    for (parsed.list[1..], 1..) |arg, k| argv[k] = dup_z(t, arg) orelse { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
+    for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) orelse { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; }; }
     argv[parsed.list.len] = null;
     var fds: [2]i32 = .{ -1, -1 };
     if (d.capture) {
@@ -173,7 +173,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) DebugError!voi
 
 fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
     const z = mem.alloc(a, u8, s.len + 1) catch return null;
-    for (s, 0..) |c, i| z[i] = c;
+    for c, i in s, [0..) { z[i] = c; }
     z[s.len] = 0;
     return z.ptr as [*:0]const u8;
 }
@@ -224,7 +224,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) DebugError!u64 {
         var dash: usize = 0;
         while (dash < line.len and line[dash] != '-') dash += 1;
         var v: u64 = 0;
-        for (line[0..dash]) |c| v = v * 16 + hex_val(c);
+        for c in line[0..dash] { v = v * 16 + hex_val(c); }
         if (best == null or v < best.?) best = v;
     }
     const outcome: DebugError!u64 = best orelse { mem.free(a, maps); p.deinit(a); return error.launch_failed; };
@@ -333,7 +333,7 @@ pub fn os_read(d: *Debugger, a: mem.Allocator, addr: u64, n: usize) DebugError![
 }
 
 fn bp_at(d: *Debugger, addr: u64) ?usize {
-    for (d.bps.items, 0..) |b, i| if (b.addr == addr) return i;
+    for b, i in d.bps.items, [0..) { if (b.addr == addr) return i; }
     return null;
 }
 
@@ -343,7 +343,7 @@ pub fn os_interrupt(d: *Debugger) bool {
 }
 
 fn remove_tid(ids: *List(u32), tid: u32) bool {
-    for (ids.items, 0..) |id, i| {
+    for id, i in ids.items, [0..) {
         if (id == tid) {
             _ = ids.swap_remove(i);
             return true;
@@ -367,16 +367,16 @@ fn park_peers(d: *Debugger) DebugError!void {
     while (i < d.tids.items.len) {
         const id = d.tids.items[i];
         var held = id == d.tid;
-        for (d.parked.items) |t| held = held or t == id;
-        for (d.delayed.items) |s| held = held or s.tid == id;
+        for t in d.parked.items { held = held or t == id; }
+        for s in d.delayed.items { held = held or s.tid == id; }
         if (held) {
             i += 1;
             continue;
         }
         var fresh = false;
-        for (d.fresh_tids.items) |t| fresh = fresh or t == id;
+        for t in d.fresh_tids.items { fresh = fresh or t == id; }
         var sent = false;
-        for (d.stop_sent.items) |t| sent = sent or t == id;
+        for t in d.stop_sent.items { sent = sent or t == id; }
         if (!fresh and !sent) {
             if (syscall(sys_tgkill, d.pid as isize, id as isize, 19 as isize) == 0) {
                 d.stop_sent.push(d.a, id) catch return error.out_of_memory;
@@ -394,7 +394,7 @@ fn park_peers(d: *Debugger) DebugError!void {
         if ((status >> 8) & 0xff == 19) {
             _ = remove_tid(&d.stop_sent, id);
             if (remove_tid(&d.fresh_tids, id)) {
-                for (d.watches.items) |w| (set_watch_thread(id as i32, w, true) catch |err| return err);
+                for w in d.watches.items { (set_watch_thread(id as i32, w, true) catch |err| return err); }
             }
             d.parked.push(d.a, id) catch return error.out_of_memory;
         } else {
@@ -443,11 +443,11 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             _ = ptrace(pt_geteventmsg, tid, 0, #int_from_ptr(&msg));
             const nt = #trunc(u32, msg);
             var known = false;
-            for (d.tids.items) |t| known = known or t == nt;
+            for t in d.tids.items { known = known or t == nt; }
             if (!known) {
                 d.tids.push(d.a, nt) catch return error.out_of_memory;
                 d.fresh_tids.push(d.a, nt) catch return error.out_of_memory; // 它的初始 SIGSTOP 还没到
-                for (d.watches.items) |w| set_watch_thread(nt as i32, w, true) catch {};
+                for w in d.watches.items { set_watch_thread(nt as i32, w, true) catch {}; }
             }
             if (single) {
                 d.tid = tid as u32;
@@ -458,18 +458,18 @@ fn wait_event(d: *Debugger, single: bool) DebugError!Event {
             continue;
         }
         var is_new = true; // 新线程初始的 SIGSTOP（有可能比 clone 事件先到）
-        for (d.tids.items) |t| is_new = is_new and t != tid as u32;
+        for t in d.tids.items { is_new = is_new and t != tid as u32; }
         if (sig_here == 19 and is_new) { // SIGSTOP
             d.tids.push(d.a, tid as u32) catch return error.out_of_memory;
-            for (d.watches.items) |w| set_watch_thread(tid, w, true) catch {};
+            for w in d.watches.items { set_watch_thread(tid, w, true) catch {}; }
             _ = ptrace(pt_cont, tid, 0, 0);
             continue;
         }
         if (sig_here == 19) { // clone 事件先到过的新线程，它初始的 SIGSTOP 现在才到：放行
-            for (d.fresh_tids.items, 0..) |t, i| {
+            for t, i in d.fresh_tids.items, [0..) {
                 if (t == tid as u32) {
                     _ = d.fresh_tids.swap_remove(i);
-                    for (d.watches.items) |w| (set_watch_thread(tid, w, true) catch |err| return err);
+                    for w in d.watches.items { (set_watch_thread(tid, w, true) catch |err| return err); }
                     _ = ptrace(pt_cont, tid, 0, 0);
                     continue :wait;
                 }
@@ -514,7 +514,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
     d.pending_exception = false;
     var cur: ?usize = null; // 停着的断点：先拿掉 int3 单步越过它，再插回去
     if (d.at_bp) |stopped| {
-        for (d.bps.items, 0..) |b, i| {
+        for b, i in d.bps.items, [0..) {
             if (b.addr == stopped) cur = i;
         }
     }
@@ -526,7 +526,7 @@ pub fn os_resume(d: *Debugger, single: bool) DebugError!Event {
         sig = 0;
         const ev = wait_event(d, true) catch |err| return err;
         if (!d.done) {
-            for (d.bps.items) |*b| {
+            for *b in d.bps.items {
                 if (b.addr == stopped) (os_insert(d, b) catch |err| return err);
             }
         }
@@ -563,7 +563,7 @@ pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, 
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
     const at = (d.dwarf.?.find_line(a, file, line, all) catch return error.no_symbols) orelse return null;
-    for (all.items) |*addr| addr.* += d.base;
+    for *addr in all.items { addr.* += d.base; }
     return at + d.base;
 }
 
@@ -582,7 +582,7 @@ pub fn os_refresh(d: *Debugger) void {
     push_num(&p, a, d.pid) catch { p.deinit(a); return; };
     p.append_slice(a, "/maps") catch { p.deinit(a); return; };
     const maps = os_read_file(a, p.items) orelse { p.deinit(a); return; };
-    for (d.eh_mods.items) |*mod| mod.live = false;
+    for *mod in d.eh_mods.items { mod.live = false; }
     var seen: List([]const u8) = .{}; // 已经处理过的路径（切片指回 maps）
     var it: usize = 0;
     while (it < maps.len) {
@@ -596,7 +596,7 @@ pub fn os_refresh(d: *Debugger) void {
         if (slash >= line.len) continue; // [stack]、[vdso]、匿名映射
         const path = line[slash..];
         var dup = false;
-        for (seen.items) |sp| {
+        for sp in seen.items {
             if (sp == path) dup = true;
         }
         if (dup) continue;
@@ -618,15 +618,15 @@ pub fn os_refresh(d: *Debugger) void {
             while (sp < l2.len and l2[sp] != ' ') sp += 1;
             if (sp + 3 < l2.len and l2[sp + 3] == 'x') executable = true;
             var s0: u64 = 0;
-            for (l2[0..dash]) |c| s0 = s0 * 16 + hex_val(c);
+            for c in l2[0..dash] { s0 = s0 * 16 + hex_val(c); }
             var e0: u64 = 0;
-            for (l2[dash + 1 .. sp]) |c| e0 = e0 * 16 + hex_val(c);
+            for c in l2[dash + 1 .. sp] { e0 = e0 * 16 + hex_val(c); }
             if (s0 < lo) lo = s0;
             if (e0 > hi) hi = e0;
         }
         if (!executable) continue;
         var known = false;
-        for (d.eh_mods.items) |*m| {
+        for *m in d.eh_mods.items {
             if (m.lo == lo and m.path == path) {
                 m.live = true;
                 known = true;
@@ -643,7 +643,7 @@ pub fn os_refresh(d: *Debugger) void {
         }
         const old = d.eh_mods.swap_remove(i);
         d.forget_range(old.lo, old.hi);
-        for (d.libraries.items, 0..) |lib, j| {
+        for lib, j in d.libraries.items, [0..) {
             if (lib.lo == old.lo) {
                 _ = d.libraries.swap_remove(j);
                 lib.deinit();
@@ -700,7 +700,7 @@ pub fn os_stack(d: *Debugger, a: mem.Allocator, max: usize) DebugError![]StackFr
         if (out.items.len == max) break;
         var ok = false;
         const probe = if (first) regs.rip else regs.rip - 1;
-        for (d.eh_mods.items) |em| {
+        for em in d.eh_mods.items {
             if (probe >= em.lo and probe < em.hi) {
                 if (em.section) |section| ok = eh_frame.step(section, m, &regs, !first);
                 break;
@@ -754,7 +754,7 @@ pub fn os_fields(d: *Symbols, out: mem.Allocator, ti: u32) DebugError![]Field {
 // pc_now 已由上层把非顶帧的返回地址移回调用指令，查展开规则时不再减一。
 fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
     os_refresh(d);
-    for (d.eh_mods.items) |em| {
+    for em in d.eh_mods.items {
         if (pc_now >= em.lo and pc_now < em.hi) {
             return eh_frame.frame_address(em.section orelse return null, .{ .rip = pc_now, .rsp, .rbp });
         }
@@ -773,7 +773,7 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
     var loaded = false;
     var cfa: ?u64 = null;
     const indices = [_]usize{ r_rax, r_rdx, r_rcx, r_rbx, r_rsi, r_rdi, r_rbp, r_rsp, 9, 8, 7, 6, 3, 2, 1, 0 };
-    for (vars) |v| {
+    for v in vars {
         const ti = os_type_info(s, out, v.type_ref) catch continue;
         var base = rbp;
         if (v.frame_cfa) {
@@ -831,7 +831,7 @@ const dr_base: u64 = 848;
 pub fn os_set_watch(d: *Debugger, w: Watch, on: bool) DebugError!void {
     if (posix.darwin) return error.unsupported;
     set_watch_thread(d.tid as i32, w, on) catch |err| return err; // 停着的这个线程必须成功
-    for (d.tids.items) |t| {
+    for t in d.tids.items {
         if (t != d.tid) (set_watch_thread(t as i32, w, on) catch |err| return err);
     }
 }
@@ -864,7 +864,7 @@ fn watch_hit(d: *Debugger) ?u32 {
     const pid = d.tid as i32;
     const dr6 = #bit_cast(u64, ptrace(pt_peekuser, pid, dr_base + 6 * 8, 0));
     var found: ?u32 = null;
-    for (d.watches.items) |w| {
+    for w in d.watches.items {
         if ((dr6 >> w.slot) & 1 == 1) found = w.id;
     }
     if (found != null) _ = ptrace(pt_pokeuser, pid, dr_base + 6 * 8, 0);

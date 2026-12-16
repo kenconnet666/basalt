@@ -57,10 +57,10 @@ const len_code = comptime make_len_code();
 
 fn make_len_code() [256]u8 {
     var t: [256]u8 = undefined;
-    for (0..29) |c| {
+    for c in [0..29) {
         const base = length_base[c] - 3;
         const n = (1 as u32) << (length_extra[c] as u5);
-        for (0..n) |k| {
+        for k in [0..n) {
             if (base + k < 256) t[base + k] = c as u8;
         }
     }
@@ -114,7 +114,7 @@ pub const Compressor = struct {
         const prev = mem.alloc(a, u16, window_len) catch |err| { mem.free(a, head); mem.free(a, win); return err; };
         const syms = mem.alloc(a, u32, max_syms + 1) catch |err| { mem.free(a, prev); mem.free(a, head); mem.free(a, win); return err; };
         const pending = mem.alloc(a, u8, pending_cap) catch |err| { mem.free(a, syms); mem.free(a, prev); mem.free(a, head); mem.free(a, win); return err; };
-        for (head) |*h| h.* = 0;
+        for *h in head { h.* = 0; }
         mem.set(win, 0);
         return .{
             .a, .dst, .level, .cfg = configs[level], .container = opts.container,
@@ -178,7 +178,7 @@ pub const Compressor = struct {
         switch (self.container) {
             .raw => {},
             .zlib => {
-                for (0..4) |i| (self.put((self.check >> ((24 - 8 * i) as u5)) & 0xff, 8) catch |err| return err);
+                for i in [0..4) { (self.put((self.check >> ((24 - 8 * i) as u5)) & 0xff, 8) catch |err| return err); }
             },
             .gzip => {
                 self.put(self.check, 32) catch |err| return err;
@@ -224,8 +224,8 @@ pub const Compressor = struct {
         self.strstart -= window_len;
         self.match_start -|= window_len;
         self.block_start -= window_len as i64;
-        for (self.head) |*h| h.* = if (h.* >= half) h.* - half else 0;
-        for (self.prev) |*p| p.* = if (p.* >= half) p.* - half else 0;
+        for *h in self.head { h.* = if (h.* >= half) h.* - half else 0; }
+        for *p in self.prev { p.* = if (p.* >= half) p.* - half else 0; }
     }
 
     fn hash_at(self: *const Compressor, p: usize) usize {
@@ -307,7 +307,7 @@ pub const Compressor = struct {
                 full = self.tally_match((self.strstart - self.match_start) as u32, len);
                 self.lookahead -= len;
                 if (len <= self.cfg.lazy and self.lookahead >= min_match) {
-                    for (1..len) |_| {
+                    for _ in [1..len) {
                         self.strstart += 1;
                         _ = self.insert(self.strstart);
                     }
@@ -408,7 +408,7 @@ pub const Compressor = struct {
         const dyn_bits = 3 + hdr.bits + self.data_bits(&lit.lens, &dist.lens);
         const fixed_lit = fixed_litlen_lens();
         var fixed_dist: [30]u8 = undefined;
-        for (&fixed_dist) |*l| l.* = 5;
+        for *l in &fixed_dist { l.* = 5; }
         const fixed_bits = 3 + self.data_bits(fixed_lit[0..286], &fixed_dist);
         const can_store = self.block_start >= 0;
         // 不压缩：每 65535 个字节一块，每块 3 位的头、对齐（最多 7 位）、LEN 和 NLEN
@@ -421,7 +421,7 @@ pub const Compressor = struct {
             var fl = Code{};
             mem.copy(&fl.lens, &fixed_lit);
             var fd = Code{};
-            for (fd.lens[0..32]) |*l| l.* = 5;
+            for *l in fd.lens[0..32] { l.* = 5; }
             self.emit_syms(&fl, &fd) catch |err| return err;
         } else {
             self.put(bfinal | 2 << 1, 3) catch |err| return err;
@@ -438,11 +438,11 @@ pub const Compressor = struct {
     // 这一块的符号用这两套码长要多少位（不含块头）
     fn data_bits(self: *const Compressor, lit: []const u8, dist: []const u8) u64 {
         var n: u64 = 0;
-        for (0..286) |s| {
+        for s in [0..286) {
             const extra: u64 = if (s >= 257) length_extra[s - 257] else 0;
             n += (self.litfreq[s] as u64) * ((lit[s] as u64) + extra);
         }
-        for (0..30) |d| n += (self.distfreq[d] as u64) * ((dist[d] as u64) + dist_extra[d]);
+        for d in [0..30) { n += (self.distfreq[d] as u64) * ((dist[d] as u64) + dist_extra[d]); }
         return n;
     }
 
@@ -465,7 +465,7 @@ pub const Compressor = struct {
     fn emit_syms(self: *Compressor, lit: *Code, dist: *Code) io.Error!void {
         lit.make_codes();
         dist.make_codes();
-        for (self.syms[0..self.nsyms]) |s| {
+        for s in self.syms[0..self.nsyms] {
             const d = s >> 16;
             if (d == 0) {
                 self.put(lit.codes[s & 0xff], lit.lens[s & 0xff]) catch |err| return err;
@@ -544,15 +544,15 @@ const Code = struct {
     // 范式码，反过来（流里先出码的高位）
     fn make_codes(self: *Code) void {
         var count = #zero([16]u32);
-        for (self.lens) |l| count[l] += 1;
+        for l in self.lens { count[l] += 1; }
         count[0] = 0;
         var next = #zero([16]u32);
         var code: u32 = 0;
-        for (1..16) |l| {
+        for l in [1..16) {
             code = (code + count[l - 1]) << 1;
             next[l] = code;
         }
-        for (self.lens, 0..) |l, s| {
+        for l, s in self.lens, [0..) {
             if (l != 0) {
                 self.codes[s] = #bit_reverse(next[l]) >> ((32 - l) as u5);
                 next[l] += 1;
@@ -616,7 +616,7 @@ const Header = struct {
         self.npre = 19;
         while (self.npre > 4 and self.pre.lens[precode_order[self.npre - 1]] == 0) self.npre -= 1;
         self.bits = 5 + 5 + 4 + 3 * (self.npre as u64);
-        for (0..19) |s| self.bits += (freq[s] as u64) * (self.pre.lens[s] as u64);
+        for s in [0..19) { self.bits += (freq[s] as u64) * (self.pre.lens[s] as u64); }
         self.bits += (freq[16] as u64) * 2 + (freq[17] as u64) * 3 + (freq[18] as u64) * 7;
     }
 
@@ -630,9 +630,9 @@ const Header = struct {
         c.put(self.nlit - 257, 5) catch |err| return err;
         c.put(self.ndist - 1, 5) catch |err| return err;
         c.put(self.npre - 4, 4) catch |err| return err;
-        for (0..self.npre) |k| (c.put(self.pre.lens[precode_order[k]], 3) catch |err| return err);
+        for k in [0..self.npre) { (c.put(self.pre.lens[precode_order[k]], 3) catch |err| return err); }
         self.pre.make_codes();
-        for (self.items[0..self.nitems]) |it| {
+        for it in self.items[0..self.nitems] {
             const sym = (it & 0xff) as u32;
             const extra = (it >> 8) as u32;
             c.put(self.pre.codes[sym], self.pre.lens[sym]) catch |err| return err;
@@ -645,10 +645,10 @@ const Header = struct {
 // 量出深度，超长的按 miniz 的办法调整（截到 max_len 再从短的里挪出码空间）。没有用到的符号码长是 0；
 // 只用了一个符号（或者一个都没有，距离码）时给它长 1（解压的两边都认这种不完整的码）
 fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
-    for (lens) |*l| l.* = 0;
+    for *l in lens { l.* = 0; }
     var syms: [288]u16 = undefined;
     var n: usize = 0;
-    for (freq, 0..) |f, s| {
+    for f, s in freq, [0..) {
         if (f != 0) {
             syms[n] = s as u16;
             n += 1;
@@ -659,7 +659,7 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
         return;
     }
     // 按频率从小到大（插入排序：最多 286 个，几乎排好的居多）
-    for (1..n) |i| {
+    for i in [1..n) {
         const s = syms[i];
         var j = i;
         while (j > 0 and freq[syms[j - 1]] > freq[s]) : (j -= 1) syms[j] = syms[j - 1];
@@ -667,13 +667,13 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
     }
     var weight: [576]u64 = undefined;
     var parent: [576]u16 = undefined;
-    for (0..n) |i| weight[i] = freq[syms[i]];
+    for i in [0..n) { weight[i] = freq[syms[i]]; }
     var leaf: usize = 0;
     var inner = n;
     var next = n;
     while (next < 2 * n - 1) : (next += 1) {
         var pick: [2]usize = undefined;
-        for (0..2) |k| {
+        for k in [0..2) {
             if (leaf < n and (inner >= next or weight[leaf] <= weight[inner])) {
                 pick[k] = leaf;
                 leaf += 1;
@@ -696,13 +696,13 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
     }
     // 每种码长几个；超过 max_len 的先算成 max_len，再从短的里挪码空间直到刚好铺满
     var num = #zero([33]u32);
-    for (0..n) |i| num[#min(depth[i], 32)] += 1;
-    for (max_len + 1 .. 33) |l| {
+    for i in [0..n) { num[#min(depth[i], 32)] += 1; }
+    for l in [max_len + 1 .. 33) {
         num[max_len] += num[l];
         num[l] = 0;
     }
     var total: u64 = 0;
-    for (1 .. max_len + 1) |l| total += (num[l] as u64) << ((max_len - l) as u6);
+    for l in [1 .. max_len + 1) { total += (num[l] as u64) << ((max_len - l) as u6); }
     const full = (1 as u64) << (max_len as u6);
     while (total > full) {
         num[max_len] -= 1;
@@ -718,7 +718,7 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
     }
     // 频率高的给短的码长：从排好的最后一个往前
     var k = n;
-    for (1 .. max_len + 1) |l| {
+    for l in [1 .. max_len + 1) {
         var c = num[l];
         while (c > 0) : (c -= 1) {
             k -= 1;
@@ -766,7 +766,7 @@ fn words(a: mem.Allocator, n: usize, seed: u64) mem.Error![]u8 {
 fn noise(a: mem.Allocator, n: usize) mem.Error![]u8 {
     const out = mem.alloc(a, u8, n) catch |err| return err;
     var x: u64 = 12345;
-    for (out) |*b| {
+    for *b in out {
         x = x *% 6364136223846793005 +% 1442695040888963407;
         b.* = (x >> 56) as u8;
     }
@@ -803,11 +803,11 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
     const big = words(a, 300000, 2) catch |err| { mem.free(a, text); return err; };
     const rnd = noise(a, 70000) catch |err| { mem.free(a, big); mem.free(a, text); return err; };
     var runs: [9000]u8 = undefined;
-    for (0..runs.len) |i| runs[i] = if (i < 3000) 'a' else if (i < 6000) "ab"[i % 2] else (i % 256) as u8;
+    for i in [0..runs.len) { runs[i] = if (i < 3000) 'a' else if (i < 6000) "ab"[i % 2] else (i % 256) as u8; }
     const inputs = [_][]const u8{ "", "x", text, big, rnd, &runs };
-    for (0..10) |level| {
-        for ([_]Container{ .raw, .zlib, .gzip }) |c| {
-            for (inputs) |data| _ = round_trip(a, data, .{ .level = level as u8, .container = c }) catch |err| { mem.free(a, rnd); mem.free(a, big); mem.free(a, text); return err; };
+    for level in [0..10) {
+        for c in ([_]Container{ .raw, .zlib, .gzip }) {
+            for data in inputs { _ = round_trip(a, data, .{ .level = level as u8, .container = c }) catch |err| { mem.free(a, rnd); mem.free(a, big); mem.free(a, text); return err; }; }
         }
     }
     // 压得不比 zlib 差太多（同一段文字 zlib 9 级是 4833 字节，tools/compress_fixtures.py）；随机的数据不变大多少
@@ -828,7 +828,7 @@ test "压缩：流式写（零碎的长度、中间 flush 几次），解回来�
     const a = testing.allocator();
     const data = words(a, 100000, 3) catch |err| return err;
     const run_checks: Fn() anyerror!void = || => {
-        for ([_]u8{ 0, 1, 6, 9 }) |level| {
+        for level in ([_]u8{ 0, 1, 6, 9 }) {
             var out: List(u8) = .{};
             var w = io.ListWriter{ .list = &out, .a };
             var c = Compressor.init(a, w.writer(), .{ .level, .container = .zlib }) catch |err| { out.deinit(a); return err; };

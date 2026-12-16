@@ -19,9 +19,9 @@ pub const Modulus = struct {
     pub fn init(m: []const u64, rr: []u64) Modulus {
         var self = Modulus{ .m, .n0 = 0 -% inverse64(m[0]), .rr };
         // R^2 mod m：从 1 开始翻倍 2·64·n 次（m 是公开的，这里不怕慢）
-        for (rr) |*x| x.* = 0;
+        for *x in rr { x.* = 0; }
         rr[0] = 1;
-        for (0 .. 2 * 64 * m.len) |_| self.add(rr, rr, rr);
+        for _ in [0 .. 2 * 64 * m.len) { self.add(rr, rr, rr); }
         return self;
     }
 
@@ -29,10 +29,10 @@ pub const Modulus = struct {
     pub fn mul(self: *const Modulus, out: []u64, a: []const u64, b: []const u64) void {
         const n = self.m.len;
         var t = #zero([max_limbs + 2]u64);
-        for (0..n) |i| {
+        for i in [0..n) {
             var c: u64 = 0;
             const bi = b[i] as u128;
-            for (0..n) |j| {
+            for j in [0..n) {
                 const s = (t[j] as u128) + (a[j] as u128) * bi + (c as u128);
                 t[j] = #trunc(u64, s);
                 c = #trunc(u64, s >> 64);
@@ -43,7 +43,7 @@ pub const Modulus = struct {
             const q = t[0] *% self.n0;
             var s2 = (t[0] as u128) + (q as u128) * (self.m[0] as u128);
             c = #trunc(u64, s2 >> 64);
-            for (1..n) |j| {
+            for j in [1..n) {
                 s2 = (t[j] as u128) + (q as u128) * (self.m[j] as u128) + (c as u128);
                 t[j - 1] = #trunc(u64, s2);
                 c = #trunc(u64, s2 >> 64);
@@ -77,7 +77,7 @@ pub const Modulus = struct {
         const n = self.m.len;
         var t = #zero([max_limbs]u64);
         var c: u64 = 0;
-        for (0..n) |i| {
+        for i in [0..n) {
             const s = (a[i] as u128) + (b[i] as u128) + (c as u128);
             t[i] = #trunc(u64, s);
             c = #trunc(u64, s >> 64);
@@ -90,7 +90,7 @@ pub const Modulus = struct {
         const n = self.m.len;
         var borrow: u64 = 0;
         var t = #zero([max_limbs]u64);
-        for (0..n) |i| {
+        for i in [0..n) {
             const d = (a[i] as u128) -% (b[i] as u128) -% (borrow as u128);
             t[i] = #trunc(u64, d);
             borrow = #trunc(u64, d >> 127);
@@ -98,7 +98,7 @@ pub const Modulus = struct {
         // 借位了就加回 m
         const mask = 0 -% borrow;
         var c: u64 = 0;
-        for (0..n) |i| {
+        for i in [0..n) {
             const s = (t[i] as u128) + ((self.m[i] & mask) as u128) + (c as u128);
             out[i] = #trunc(u64, s);
             c = #trunc(u64, s >> 64);
@@ -110,7 +110,7 @@ pub const Modulus = struct {
         const n = self.m.len;
         var d = #zero([max_limbs]u64);
         var borrow: u64 = 0;
-        for (0..n) |i| {
+        for i in [0..n) {
             const x = (t[i] as u128) -% (self.m[i] as u128) -% (borrow as u128);
             d[i] = #trunc(u64, x);
             borrow = #trunc(u64, x >> 127);
@@ -118,21 +118,21 @@ pub const Modulus = struct {
         // hi 是 1：一定够减；hi 是 0：没借位才够减
         const take_d = hi | (borrow ^ 1);
         const mask = 0 -% take_d;
-        for (0..n) |i| out[i] = (d[i] & mask) | (t[i] & ~mask);
+        for i in [0..n) { out[i] = (d[i] & mask) | (t[i] & ~mask); }
     }
 };
 
 // x⁻¹ mod 2^64（x 是奇数）：牛顿迭代，每次精度翻倍
 fn inverse64(x: u64) u64 {
     var inv: u64 = 1;
-    for (0..6) |_| inv *%= 2 -% x *% inv;
+    for _ in [0..6) { inv *%= 2 -% x *% inv; }
     return inv;
 }
 
 // a < b（常数时间；长度一样）
 pub fn less(a: []const u64, b: []const u64) bool {
     var borrow: u64 = 0;
-    for (0..a.len) |i| {
+    for i in [0..a.len) {
         const x = (a[i] as u128) -% (b[i] as u128) -% (borrow as u128);
         borrow = #trunc(u64, x >> 127);
     }
@@ -141,15 +141,15 @@ pub fn less(a: []const u64, b: []const u64) bool {
 
 // 32 个字节（小端）↔ 4 个字
 pub fn limbs_le(out: []u64, b: []const u8) void {
-    for (0..out.len) |i| {
+    for i in [0..out.len) {
         var x: u64 = 0;
-        for (0..8) |j| x |= (b[8 * i + j] as u64) << ((8 * j) as u6);
+        for j in [0..8) { x |= (b[8 * i + j] as u64) << ((8 * j) as u6); }
         out[i] = x;
     }
 }
 
 pub fn bytes_le(out: []u8, x: []const u64) void {
-    for (0..x.len) |i| {
-        for (0..8) |j| out[8 * i + j] = #trunc(u8, x[i] >> ((8 * j) as u6));
+    for i in [0..x.len) {
+        for j in [0..8) { out[8 * i + j] = #trunc(u8, x[i] >> ((8 * j) as u6)); }
     }
 }

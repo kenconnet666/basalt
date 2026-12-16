@@ -9,7 +9,7 @@ const Budget = struct {
     outstanding: u32 = 0,
 
     pub fn alloc(self: *Budget, size: usize, align: usize) ?[*]u8 {
-        if self.available == 0 {
+        if (self.available == 0) {
             return null;
         }
         self.available -= 1;
@@ -37,25 +37,25 @@ fn allocations() anyerror!void {
             pool.deinit();
             reached_success = true;
         } else |err| {
-            if err != error.out_of_memory {
+            if (err != error.out_of_memory) {
                 return err;
             }
         }
-        if budget.outstanding != 0 {
+        if (budget.outstanding != 0) {
             return error.leak;
         }
-        if reached_success {
+        if (reached_success) {
             break;
         }
     }
-    if !reached_success {
+    if (!reached_success) {
         return error.init;
     }
     var state = Budget{ .available = 0 };
     const a = &state as mem.Allocator;
     var count: u32 = 0;
     mem.with_buffer(a, u8, 8, |_| => { count += 1; }) catch {};
-    if count != 0 {
+    if (count != 0) {
         return error.callback_on_failure;
     }
     state.available = 2;
@@ -69,7 +69,7 @@ fn allocations() anyerror!void {
         items[0] = 3;
         count += items[0];
     });
-    if state.outstanding != 0 or count != 8 {
+    if (state.outstanding != 0 or count != 8) {
         return error.buffer;
     }
 }
@@ -78,7 +78,7 @@ fn files(sim: *io.SimIo) anyerror!void {
     const fs = sim.io();
     var visits: u32 = 0;
     io.with_open(fs, "missing", .{}, |_| => { visits += 1; }) catch {};
-    if visits != 0 {
+    if (visits != 0) {
         return error.missing;
     }
     io.write_file(fs, "item", "abc") catch |err| return err;
@@ -87,7 +87,7 @@ fn files(sim: *io.SimIo) anyerror!void {
         return error.read_failed;
     });
     if (failed) |_| return error.expected else |err| {
-        if err != error.read_failed {
+        if (err != error.read_failed) {
             return err;
         }
     }
@@ -95,7 +95,7 @@ fn files(sim: *io.SimIo) anyerror!void {
         visits += 1;
         return;
     }) catch |err| return err;
-    if visits != 2 or sim.handles.count != 0 {
+    if (visits != 2 or sim.handles.count != 0) {
         return error.handle;
     }
 }

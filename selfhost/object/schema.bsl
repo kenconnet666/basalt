@@ -58,7 +58,7 @@ pub fn resolve(arena: *mem.Arena, defs: []const Definition) Error![]const Layout
     const a = arena.allocator();
     const types = mem.alloc(a, Layout, defs.len) catch |err| return err;
     var names = arena.map([]const u8, bool);
-    for (defs, 0..) |def, i| {
+    for def, i in defs, [0..) {
         if (def == .array) {
             const elem = def.array.element.layout(types[0..i]) catch |err| return err;
             const bytes = #checked_mul(elem.bytes, def.array.count) orelse return error.invalid_object;
@@ -71,7 +71,7 @@ pub fn resolve(arena: *mem.Arena, defs: []const Definition) Error![]const Layout
         const offsets = mem.alloc(a, u32, record.fields.len) catch |err| return err;
         var size = Size{ .bytes = 0, .alignment = 1 };
         names.clear();
-        for (record.fields, 0..) |field, j| {
+        for field, j in record.fields, [0..) {
             if (!valid_name(field.name) or names.contains(field.name)) return error.invalid_object;
             names.put(field.name, true) catch |err| return err;
             const part = field.ty.layout(types[0..i]) catch |err| return err;

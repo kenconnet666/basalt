@@ -126,7 +126,7 @@ pub const HashMap(K: type, V: type) = struct {
 
     // 清空（留着分配的）
     pub fn clear(self: *Self) void {
-        for (0..self.ctrl.len) |g| self.ctrl[g] = msbs;
+        for g in [0..self.ctrl.len) { self.ctrl[g] = msbs; }
         self.count = 0;
         self.growth_left = max_load(self.slots.len);
         self.version +%= 1;
@@ -197,14 +197,14 @@ pub const HashMap(K: type, V: type) = struct {
         if (cap != 0) want = if (self.count * 2 < max_load(cap)) cap else cap * 2;
         const ctrl = mem.alloc(a, u64, want >> 3) catch |err| return err;
         const slots = mem.alloc(a, Entry(K, V), want) catch |err| { mem.free(a, ctrl); return err; };
-        for (0..ctrl.len) |g| ctrl[g] = msbs;
+        for g in [0..ctrl.len) { ctrl[g] = msbs; }
         const old_ctrl = self.ctrl;
         const old_slots = self.slots;
         self.ctrl = ctrl;
         self.slots = slots;
         self.count = 0;
         self.growth_left = max_load(want);
-        for (old_slots, 0..) |*e, i| {
+        for *e, i in old_slots, [0..) {
             if (old_ctrl[i >> 3] >> ((i & 7) << 3) & 0x80 == 0) self.insert_new(e.key, e.value, #hash(e.key));
         }
         mem.free(a, old_ctrl);

@@ -5,7 +5,7 @@
 import std.io;
 
 fn find(xs: []const u8, want: u8) ?usize {
-    for (xs, 0..) |x, i| {
+    for x, i in xs, [0..) {
         if (x == want) return i;
     }
     return find_none();

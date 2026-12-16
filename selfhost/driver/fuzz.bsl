@@ -21,7 +21,7 @@ import ..codegen.toolchain;
 // 选模糊测试块：名字里有 part 的那一个（part 空的时只能有一个）；没有或者有几个时报错、列出来
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {
     var found: List(*hir.Function) = .{};
-    for (w.functions.items) |f| {
+    for f in w.functions.items {
         const t = f.test_decl orelse continue;
         if (t.is_fuzz and t.name.index_of(part) != null) found.push(al, f).!;
     }
@@ -30,7 +30,7 @@ pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?
     var msg: List(u8) = .{};
     msg.append_slice(al, fmt.alloc_print(al, $"error: {if (found.items.len == 0) "no fuzz block" else "more than one fuzz block"} in {input}{has}").!).!;
     if (found.items.len != 0) msg.append_slice(al, "; pick one with -- <part of its name>:").!;
-    for (found.items) |f| msg.append_slice(al, fmt.alloc_print(al, $"\n  fuzz \"{f.test_decl.?.name}\"").!).!;
+    for f in found.items { msg.append_slice(al, fmt.alloc_print(al, $"\n  fuzz \"{f.test_decl.?.name}\"").!).!; }
     io.eprintln(msg.items);
     msg.deinit(al);
     found.deinit(al);
@@ -45,7 +45,7 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *List([]const 
     }
     const clang_dir = io.path.sibling(al, io.path.parent(tc.clang), "lib/clang").!; // <工具链>/bin/ 旁边的 lib/clang
     const versions = io.blocking().read_dir(al, clang_dir) catch &.{};
-    for (versions) |v| {
+    for v in versions {
         const lib = fmt.alloc_print(al, $"{clang_dir}/{v.name}/lib/windows/libclang_rt.fuzzer-x86_64.a").!;
         if (io.exists(io.blocking(), lib)) {
             out.append_slice(al, &.{ lib, "--driver-mode=g++" }).!;
@@ -67,7 +67,7 @@ pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const
     argv.append_slice(al, extra).!;
     const rc = run_child(al, null, argv.items, null, capture);
     if (rc == -1) { const outcome: i32 = rc; argv.deinit(al); return outcome; };
-    for (blk.read_dir(al, artifacts) catch &.{}) |e| {
+    for e in (blk.read_dir(al, artifacts) catch &.{}) {
         if (e.is_dir) continue;
         const to = fmt.alloc_print(al, $"{corpus}/{e.name}").!;
         if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}").!, to)) continue;
@@ -92,7 +92,7 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     var rel = if (abs_exe.starts_with(fmt.alloc_print(al, $"{out_abs}/").!)) fmt.alloc_print(al, $"../{abs_exe[out_abs.len + 1 ..]}").! else abs_exe;
     if (builtin.os == .windows) { // Windows 上子进程经 cmd.exe 起：正斜杠会被当成开关
         const back = mem.dupe(al, u8, rel).!;
-        for (back) |*ch| {
+        for *ch in back {
             if (ch.* == '/') ch.* = '\\';
         }
         rel = back;
@@ -111,7 +111,7 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
         io.blocking().delete_tree(al, in_dir) catch {};
         io.blocking().delete_tree(al, out) catch {};
     };
-    for (before) |f| _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!);
+    for f in before { _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}").!, fmt.alloc_print(al, $"{in_dir}/{f}").!); }
     const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
     const after = files_in(al, out);
     if (rc != 0 or after.len == 0) {
@@ -123,8 +123,8 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     }
     // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
     var blk = io.blocking();
-    for (before) |f| blk.delete(fmt.alloc_print(al, $"{corpus}/{f}").!) catch {};
-    for (after) |f| _ = copy(al, fmt.alloc_print(al, $"{out}/{f}").!, fmt.alloc_print(al, $"{corpus}/{f}").!);
+    for f in before { blk.delete(fmt.alloc_print(al, $"{corpus}/{f}").!) catch {}; }
+    for f in after { _ = copy(al, fmt.alloc_print(al, $"{out}/{f}").!, fmt.alloc_print(al, $"{corpus}/{f}").!); }
     note(al, capture, fmt.alloc_print(al, $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n").!);
     release();
     return 0;
@@ -156,7 +156,7 @@ fn note(al: mem.Allocator, capture: ?*List(u8), text: []const u8) void {
 // 目录里的文件名（不含子目录；从 al 分配，跟着 arena 走）
 fn files_in(al: mem.Allocator, dir: []const u8) [][]const u8 {
     var names: List([]const u8) = .{};
-    for (io.blocking().read_dir(al, dir) catch &.{}) |e| {
+    for e in (io.blocking().read_dir(al, dir) catch &.{}) {
         if (!e.is_dir) names.push(al, e.name).!;
     }
     return names.to_owned_slice(al).!;

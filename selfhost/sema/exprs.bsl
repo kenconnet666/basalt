@@ -35,7 +35,7 @@ pub fn check(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     if ((c.w.opts.index != null or c.w.opts.probe != null) and is_err(e.ty) and n.data == .call and c.fallback_depth < 3) {
         c.fallback_depth += 1;
         index_callee(b, n.data.call.callee);
-        for (n.data.call.args) |arg| shadow_expr(b, arg);
+        for arg in n.data.call.args { shadow_expr(b, arg); }
         c.fallback_depth -= 1;
     }
     return e;
@@ -207,7 +207,7 @@ fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
     }
     var v: i512 = 0;
     var ok = true;
-    for (digits) |ch| {
+    for ch in digits {
         if (ch == '_') continue;
         const d: i512 = if (ch >= '0' and ch <= '9') ch - '0' else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10 else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10 else 0;
         const m = #checked_mul(v, base) orelse {
@@ -583,7 +583,7 @@ fn piped(a: mem.Allocator, lhs: *ast.Node, rhs: *ast.Node, span: ast.Span) ?*ast
 fn with_first(a: mem.Allocator, first: *ast.Node, rest: []*ast.Node) []*ast.Node {
     const out = mem.alloc(a, *ast.Node, rest.len + 1).!;
     out[0] = first;
-    for (rest, 0..) |r, i| out[i + 1] = r;
+    for r, i in rest, [0..) { out[i + 1] = r; }
     return out;
 }
 
@@ -1231,7 +1231,7 @@ fn literal_like(n: *ast.Node) bool {
         .unary => |u| return literal_like(u.operand),
         .if_expr => |i| return i.otherwise != null and literal_like(i.then) and literal_like(i.otherwise.?),
         .switch_expr => |sw| {
-            for (sw.prongs) |p| {
+            for p in sw.prongs {
                 if (p.body == null or !literal_like(p.body.?)) return false;
             }
             return true;
@@ -1286,7 +1286,7 @@ fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     if (to.data == .enum_ and (from.is_int() or from.data == .untyped_int)) { // 整数 → 枚举：常量在编译期查是不是一个成员的值，别的 debug 档查
         const et = to.data.enum_;
         if (const_int(e)) |v| {
-            for (et.members.items) |m| {
+            for m in et.members.items {
                 if (m.value as i512 == v) return mk(b, to, n.span, .{ .int = v });
             }
             rep(b, "S007", a.value.span, $"{v} is not a value of {et.named.display}");
@@ -1468,7 +1468,7 @@ fn packed_value(b: *Body, t: *Type, fields: []*hir.Expr, s: ast.Span) *hir.Expr 
     var folded: i512 = 0;
     var all_const = true;
     var acc: ?*hir.Expr = null;
-    for (fields, 0..) |f, i| {
+    for f, i in fields, [0..) {
         if (is_err(f.ty)) return error_expr(b, s);
         const off = si.bit_offset.items[i];
         const n = packed_bits(si.fields.items[i].ty);
@@ -1490,7 +1490,7 @@ fn packed_value(b: *Body, t: *Type, fields: []*hir.Expr, s: ast.Span) *hir.Expr 
 fn flags_value(b: *Body, t: *Type, items: []ast.InitItem, s: ast.Span) *hir.Expr {
     const et = t.data.enum_;
     var v: i512 = 0;
-    for (items) |it| {
+    for it in items {
         const el = it.value;
         if (it.name.len != 0 or it.spread or el.data != .enum_lit) {
             const first = if (et.members.items.len == 0) "a" else et.members.items[0].name;
@@ -1509,7 +1509,7 @@ fn flags_value(b: *Body, t: *Type, items: []ast.InitItem, s: ast.Span) *hir.Expr
 // 所有成员的位（~a 只留定义了的位）
 fn all_flags(t: *Type) i512 {
     var all: i512 = 0;
-    for (t.data.enum_.members.items) |m| all |= m.value as i512;
+    for m in t.data.enum_.members.items { all |= m.value as i512; }
     return all;
 }
 
@@ -1620,7 +1620,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         const et = t.data.enum_;
         const i = et.member_index(name) orelse {
             var names: List(u8) = .{};
-            for (et.members.items, 0..) |m, k| {
+            for m, k in et.members.items, [0..) {
                 if (k != 0) names.append_slice(b.al(), ", ").!;
                 names.append_slice(b.al(), m.name).!;
             }
@@ -1969,7 +1969,7 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
         },
         .array => |arr| {
             var elems: List(*hir.Expr) = .{};
-            for (items) |it| {
+            for it in items {
                 if (it.name.len != 0 or it.spread) {
                     rep(b, "S002", it.name_span, $"an array is initialized by position: '.{{ 1, 2, 3 }}'");
                     return error_expr(b, n.span);
@@ -1985,7 +1985,7 @@ fn init_value(b: *Body, n: *ast.Node, t: *Type, items: []ast.InitItem) *hir.Expr
         },
         .vector => |v| { // 向量、矩阵按列主序写（一列一列，和内存里的样子一样）
             const elems = mem.alloc(b.al(), *hir.Expr, items.len).!;
-            for (items, 0..) |it, i| {
+            for it, i in items, [0..) {
                 if (it.name.len != 0 or it.spread) {
                     rep(b, "S002", it.name_span, $"a vector is initialized by position: '.{{ 1, 2, 3 }}'");
                     return error_expr(b, n.span);
@@ -2015,12 +2015,12 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
     const nd = t.named().?;
     const items = shorthand(b, items0);
     const fields = mem.alloc(b.al(), ?*hir.Expr, si.fields.items.len).!;
-    for (fields) |*f| f.* = null;
+    for *f in fields { f.* = null; }
     const pre = new_block(b, n.span);
     var base: ?*hir.Expr = null; // ..x：没写的字段照它的（它先算，存进隐藏变量）
     var const_base: ?[]*hir.Expr = null; // x 是常量结构体：直接拿它的字段（全局变量的初值要合成一个常量）
     var had_spread = false;
-    for (items, 0..) |it, k| {
+    for it, k in items, [0..) {
         if (it.spread) {
             had_spread = true;
             if (k != 0) rep(b, "S002", it.name_span, $"'..x' goes first in the literal");
@@ -2059,7 +2059,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
     }
     var out: List(*hir.Expr) = .{};
     const decl_fields: []ast.FieldDecl = if (nd.decl) |d| d.data.container_type.fields else &.{};
-    for (fields, 0..) |f, i| {
+    for f, i in fields, [0..) {
         if (f) |v| {
             out.push(b.al(), v).!;
             continue;
@@ -2096,7 +2096,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
 // .{ .x }：字段同名的简写（语法上是枚举字面量的元组）换成 .{ .x = x }
 fn shorthand(b: *Body, items: []ast.InitItem) []ast.InitItem {
     const out = mem.dupe(b.al(), ast.InitItem, items).!;
-    for (out) |*it| {
+    for *it in out {
         if (it.name.len != 0 or it.spread) continue;
         const v = it.value;
         if (v.data != .enum_lit) continue;
@@ -2125,7 +2125,7 @@ pub fn n_span(b: *Body, e: *hir.Expr) ast.Span {
 
 // 元组：按位置，个数要对上，元素按它的类型查
 fn tuple_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items: []ast.InitItem) *hir.Expr {
-    for (items) |it| {
+    for it in items {
         if (it.name.len != 0 or it.spread) {
             rep(b, "S002", it.name_span, $"a tuple is initialized by position: '.{{ a, b }}'");
             return error_expr(b, n.span);
@@ -2136,7 +2136,7 @@ fn tuple_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, items: []
         return error_expr(b, n.span);
     }
     const elems = mem.alloc(b.al(), *hir.Expr, items.len).!;
-    for (items, 0..) |it, i| elems[i] = expr(b, it.value, si.fields.items[i].ty);
+    for it, i in items, [0..) { elems[i] = expr(b, it.value, si.fields.items[i].ty); }
     return mk(b, t, n.span, .{ .struct_init = elems });
 }
 
@@ -2148,7 +2148,7 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
     var names: List([]const u8) = .{};
     var vals: List(*hir.Expr) = .{};
     var bad = false;
-    for (items) |it| {
+    for it in items {
         if (it.spread) {
             rep(b, "S006", it.name_span, $"'..x' needs the literal's type: write 'T{{ ..x, … }}' or give the variable a type");
             bad = true;
@@ -2162,7 +2162,7 @@ fn anon_literal(b: *Body, n: *ast.Node, items0: []ast.InitItem) *hir.Expr {
         }
         if (named) {
             var dup = false;
-            for (names.items) |x| dup = dup or x == it.name;
+            for x in names.items { dup = dup or x == it.name; }
             if (dup) {
                 rep(b, "S003", it.name_span, $"field '{it.name}' is given twice");
                 bad = true;
@@ -2269,7 +2269,7 @@ fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
 
 // 根据类型和空值身份对应标签。子集会重新编号，不能按原联合的编号读取新联合。
 fn result_index(to: *Type, payload: *Type, absent: bool) ?u32 {
-    for (to.data.union_.variants.items, 0..) |v, i| {
+    for v, i in to.data.union_.variants.items, [0..) {
         if (v.payload == payload and (v.name == "null") == absent) return i as u32;
     }
     return null;
@@ -2285,7 +2285,7 @@ pub fn tag_matches(b: *Body, value: *hir.Expr, i: usize) *hir.Expr {
 // value 已经存入临时变量。只在选中的一侧读取载荷，范围由调用方的分支条件保证。
 fn select_result(b: *Body, value: *hir.Expr, to: *Type, errors: ?bool) ?*hir.Expr {
     var result: ?*hir.Expr = null;
-    for (value.ty.data.union_.variants.items, 0..) |v, i| {
+    for v, i in value.ty.data.union_.variants.items, [0..) {
         if (errors) |wanted| {
             if ((v.payload.error_base != null) != wanted) continue;
         }
@@ -2320,7 +2320,7 @@ pub fn failure_test(b: *Body, ref: *hir.Expr) *hir.Expr {
     if (ref.ty.data == .error_union) return mk_at(b, tt.bool_t, ref.span, .{ .err_is_err = ref });
     if (ref.ty.error_base != null) return mk_at(b, tt.bool_t, ref.span, .{ .bool_ = true });
     var failed: ?*hir.Expr = null;
-    for (ref.ty.data.union_.variants.items, 0..) |v, i| {
+    for v, i in ref.ty.data.union_.variants.items, [0..) {
         if (v.payload.error_base == null) continue;
         const test = tag_matches(b, ref, i);
         failed = if (failed) |prev| mk_at(b, tt.bool_t, ref.span, .{ .logical = .{ .is_and = false, .lhs = prev, .rhs = test } }) else test;
@@ -2345,7 +2345,7 @@ fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
     var ns: usize = 0;
     var ne: usize = 0;
     var nullable = false;
-    for (variants) |v| {
+    for v in variants {
         if (v.payload.error_base != null) {
             ne += 1;
         } else if (v.name == "null") {
@@ -2361,7 +2361,7 @@ fn catch_parts(b: *Body, ref: *hir.Expr) ?CatchParts {
     }
     const success = if (ns == 1 and !nullable) scratch[0] else tt.choice(scratch[0..ns], nullable);
     var i = ns;
-    for (variants) |v| {
+    for v in variants {
         if (v.payload.error_base != null) {
             scratch[i] = v.payload;
             i += 1;
@@ -2517,7 +2517,7 @@ fn error_set_to(b: *Body, e: *hir.Expr, to: *Type, ts: *types.ErrorSetInfo) *hir
         missing.append_slice(b.al(), "any error").!;
         n = 1;
     } else {
-        for (fs.names) |name| {
+        for name in fs.names {
             if (ts.has(name)) continue;
             if (n != 0) missing.append_slice(b.al(), ", ").!;
             missing.append_slice(b.al(), "error.").!;
@@ -2602,7 +2602,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         if (from.data == .union_ and from.data.union_.choice) return widen_choice(b, e, to);
         var match: ?u32 = null;
         var marked: ?u32 = null;
-        for (to.data.union_.variants.items, 0..) |v, i| {
+        for v, i in to.data.union_.variants.items, [0..) {
             if (v.name == "null" or v.payload.data == .void_) continue;
             if (v.payload.error_base == from) marked = i as u32;
             if (v.payload != from and !(from.data == .untyped_int and v.payload.is_int()) and !(from.data == .untyped_float and v.payload.is_float())) continue;

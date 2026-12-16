@@ -1,6 +1,6 @@
 //*
 查询写法（syntax.md 第 14 节，同 C++ 的 check/query.cpp）：整个查询展开成循环——from / join 是一层循环，where 是 if，
-let / select … into y 是局部变量；for (查询) |y| 的体放在最里层（break 跳出整个、continue 到最里层的下一个）；
+let / select … into y 是局部变量；for y in (查询) 的体放在最里层（break 跳出整个、continue 到最里层的下一个）；
 into list(a) 收进 List（出错时放掉收了的、交出错误）；orderby 先把当时的范围变量收成记录、用 std.core.sort.sort_by 排好（稳定）
 再接着查；group … by … into map(a) 收成 HashMap(K, List(V))；聚合（into count / sum / min …）展开成循环里的累加；
 不收的查询当值是一个惰性的序列（生成器）。
@@ -32,7 +32,7 @@ fn std_instance(b: *Body, module: []const u8, name: []const u8, args: []const *T
         return null;
     }
     var given: List(hir.Value) = .{};
-    for (args) |t| given.push(b.al(), .{ .ty = t }).!;
+    for t in args { given.push(b.al(), .{ .ty = t }).!; }
     const t = type_instance(&w.mods[s.?.owner], s.?.decl.?.data.var_decl, &given, b.at(at));
     const exit_value: ?*Type = if (is_err(t)) null else t;
     given.deinit(b.al());
@@ -216,7 +216,7 @@ fn query_clauses(b: *Body, r: *QueryRun, i: usize, last: usize, out: *hir.Block)
     }
 }
 
-// for (查询) |y| 体：查询展开成循环、体在最里层；break（带标签的同样）跳出整个，continue 到最里层的下一个
+// for y in (查询) 体：查询展开成循环、体在最里层；break（带标签的同样）跳出整个，continue 到最里层的下一个
 pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir.Stmt {
     if (q.into != .none) {
         rep(b, "S002", q.into_span, $"a loop takes the query itself: drop 'into …' (or store the list and loop over it)");
@@ -227,7 +227,7 @@ pub fn query_for(b: *Body, n: *ast.Node, f: *ast.For, q: *const ast.Query) ?*hir
         return null;
     }
     if (f.captures.len > 1) {
-        rep(b, "S010", n.span, $"a query gives one value per round: 'for (query) |x|'");
+        rep(b, "S010", n.span, $"a query gives one value per round: 'for x in query'");
         return null;
     }
     const all = new_while(b); // 包住整个查询：break 跳出它
@@ -343,7 +343,7 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     func.body = body;
     c.w.functions.push(c.w.a, func).!;
     var inits: List(*hir.Expr) = .{}; // 外层这一帧里去拿（外层也是 lambda / 生成器时经它的上下文）
-    for (frame.captured.items) |l| inits.push(b.al(), place_in(b, l, s)).!;
+    for l in frame.captured.items { inits.push(b.al(), place_in(b, l, s)).!; }
     const args = mem.alloc(b.al(), *hir.Expr, 1).!;
     args[0] = mk(b, ctx_t, s, .{ .struct_init = inits.to_owned_slice(b.al()).! });
     return mk(b, gen, s, .{ .call = .{ .callee = func, .args } });
@@ -354,7 +354,7 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
 fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const s = n.span;
     const tt = b.tt();
-    for (q.clauses) |c| {
+    for c in q.clauses {
         if (c.kind == .orderby) {
             rep(b, "S002", c.span, $"'orderby' collects and sorts first: it goes with 'into list(a)'");
             return error_expr(b, s);
@@ -543,7 +543,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         query_step(b, body, method_call(b, local_ref(b, coll.?, s), if (set) "put" else "push", &.{ av, v }, s), res, all, s);
     };
     var order_at = q.clauses.len;
-    for (q.clauses, 0..) |c, i| {
+    for c, i in q.clauses, [0..) {
         if (c.kind != .orderby) continue;
         if (order_at != q.clauses.len) rep(b, "S002", c.span, $"one 'orderby' per query (list all the keys in it)") else order_at = i;
     }
@@ -562,7 +562,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             var vals: List(*hir.Expr) = .{};
             names.items = names.items[0..0];
             spans.items = spans.items[0..0];
-            for (run.vars.items) |l| { // 收进记录就是用到了（只在 orderby 的键里用的也不报 S103）
+            for l in run.vars.items { // 收进记录就是用到了（只在 orderby 的键里用的也不报 S103）
                 l.used = true;
                 names.push(b.al(), l.name).!;
                 spans.push(b.al(), .{ .begin = l.span.begin, .end = l.span.end }).!;
@@ -597,7 +597,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
                 const checked = mem.alloc(b.al(), ?*hir.Expr, np).!;
                 const lams = mem.alloc(b.al(), ?*ast.Node, np).!;
-                for (0..np) |k| {
+                for k in [0..np) {
                     fixed[k] = null;
                     checked[k] = if (k < args.len) args[k] else null;
                     lams[k] = null;
@@ -605,7 +605,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                 if (fn_instance(b, &w.mods[ss.?.owner], sf, null, fixed, checked, lams, s)) |inst| {
                     var call_args: List(*hir.Expr) = .{};
                     const ips = inst.ty.?.data.function.params;
-                    for (args, 0..) |x, k| {
+                    for x, k in args, [0..) {
                         if (k < ips.len) call_args.push(b.al(), coerce(b, x, ips[k])).!;
                     }
                     query_step(b, top, mk(b, inst.ty.?.data.function.ret, s, .{ .call = .{ .callee = inst, .args = call_args.to_owned_slice(b.al()).! } }), res, all, s);
@@ -627,7 +627,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             const rec = mk(b, rec_t.?, s, .{ .index = .{ .base = items, .index = local_ref(b, i, s), .checked = false } });
             b.push_scope();
             var r2 = QueryRun{ .q, .all, .inner = loop, .tail = final_tail };
-            for (names.items, 0..) |nm, k| {
+            for nm, k in names.items, [0..) {
                 const ft = rec_t.?.data.struct_.fields.items[k].ty;
                 const l = declare_query_var(b, nm, spans.items[k], ft);
                 l.used = true; // 编译器重新绑的（用户写的那个已经查过）
@@ -718,7 +718,7 @@ fn order_fn(b: *Body, oc: *const ast.QueryClause, rec_t: *Type, names: []const [
     func.* = .{ .decl, .display = decl.name, .symbol = fmt.alloc_print(b.al(), $"{outer_fn.symbol}.order{id}").!, .unit = c.unit };
     const rp = tt.pointer(rec_t, true, false, false);
     const params = mem.alloc(b.al(), *hir.Local, 2).!;
-    for (0..2) |k| {
+    for k in [0..2) {
         const l = mem.create(b.al(), hir.Local).!;
         l.* = .{ .name = if (k == 1) "__y" else "__x", .ty = rp, .span = b.at(s), .is_param = true, .used = true, .param_index = k as u32 };
         params[k] = l;
@@ -730,12 +730,12 @@ fn order_fn(b: *Body, oc: *const ast.QueryClause, rec_t: *Type, names: []const [
     const body = new_block(&inner, s);
     const ms = std_decl(w, "std.core.mem", "less");
     var ok = true;
-    for (oc.keys) |key| {
+    for key in oc.keys {
         var side: [2]*hir.Expr = undefined;
-        for (0..2) |k| { // 一边的键：范围变量绑成这条记录的字段
+        for k in [0..2) { // 一边的键：范围变量绑成这条记录的字段
             inner.push_scope();
             const rec = mk(&inner, rec_t, s, .{ .deref = local_ref(&inner, params[k], s) });
-            for (names, 0..) |nm, f| {
+            for nm, f in names, [0..) {
                 const ft = rec_t.data.struct_.fields.items[f].ty;
                 const l = declare_query_var(&inner, nm, spans[f], ft);
                 l.used = true;

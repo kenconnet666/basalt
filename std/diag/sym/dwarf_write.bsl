@@ -236,7 +236,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     attr(&abbrev, a, at_name, form_string) catch |err| { abbrev.deinit(a); return err; };
     attr(&abbrev, a, at_const_value, form_sdata) catch |err| { abbrev.deinit(a); return err; };
     attr(&abbrev, a, 0, 0) catch |err| { abbrev.deinit(a); return err; };
-    for ([_]u8{ tag_formal_parameter, tag_variable }, 0..) |tag, i| {
+    for tag, i in ([_]u8{ tag_formal_parameter, tag_variable }), [0..) {
         uleb(&abbrev, a, 14 + i) catch |err| { abbrev.deinit(a); return err; };
         uleb(&abbrev, a, tag) catch |err| { abbrev.deinit(a); return err; };
         b(&abbrev, a, 0) catch |err| { abbrev.deinit(a); return err; };
@@ -288,7 +288,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     // 编译单元覆盖的地址范围
     var lo: u64 = 0xffffffffffffffff;
     var hi: u64 = 0;
-    for (u.funcs) |f| {
+    for f in u.funcs {
         lo = #min(lo, f.low);
         const end = #checked_add(f.low, f.size) orelse { abbrev.deinit(a); return error.invalid_range; };
         hi = #max(hi, end);
@@ -315,21 +315,21 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
     // 类型之间会互相引用（指针指着后面的类型、结构体里有指向自己的指针）：先量一遍每个类型占多少字节（引用都是固定的 4 字节）得到偏移，再真的写
     const unit_head = info.items.len as u32;
     var type_at: List(u32) = .{};
-    for (0..u.types.len) |_| type_at.push(a, 0) catch { type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
+    for _ in [0..u.types.len) { type_at.push(a, 0) catch { type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; }; }
     var tb: List(u8) = .{};
     var pass: u32 = 0;
     while (pass < 2) : (pass += 1) {
         tb.clear();
-        for (u.types, 0..) |ty, i| {
+        for ty, i in u.types, [0..) {
             type_at.items[i] = unit_head + (tb.items.len as u32);
             write_type(&tb, a, ty, type_at.items) catch |err| { tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
         }
     }
     var lists: List(u8) = .{};
     info.append_slice(a, tb.items) catch { lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
-    for (u.funcs) |f| {
+    for f in u.funcs {
         var origins: List(u32) = .{};
-        for (f.inlinees) |origin| {
+        for origin in f.inlinees {
             if (origin.name.len == 0 or origin.line == 0 or origin.result_type >= type_at.items.len) { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_type; };
             origins.push(a, info.items.len as u32) catch { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.out_of_memory; };
             uleb(&info, a, 20) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
@@ -359,7 +359,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         }
         uleb(&info, a, 1) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }; // 帧基址：DW_OP_call_frame_cfa
         b(&info, a, 0x9c) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
-        for (f.labels) |label| {
+        for label in f.labels {
             if (label.offset >= f.size or label.name.len == 0 or label.name.index_of_byte(0) != null) { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
             uleb(&info, a, 22) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
             cstr(&info, a, label.name) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
@@ -368,7 +368,7 @@ pub fn encode_relocatable(a: mem.Allocator, u: *const Unit, fixups: ?*List(Fixup
         var scopes = Scopes.init(f.blocks, f.size) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
         const scope_files = mem.alloc(a, u32, f.blocks.len + 1) catch |err| { origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; };
         scope_files[0] = f.file;
-        for (f.vars) |v| {
+        for v in f.vars {
             if (v.scope > f.blocks.len or (v.is_param and v.scope != 0 and f.blocks[v.scope - 1].site == null)) { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return error.invalid_range; };
             while (scopes.next(v.scope) catch |err| { mem.free(a, scope_files); origins.deinit(a); lists.deinit(a); tb.deinit(a); type_at.deinit(a); info.deinit(a); abbrev.deinit(a); return err; }) |event| {
                 switch (event) {
@@ -472,7 +472,7 @@ fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error
             uleb(o, a, if (ty.kind == .structure) 8 else 19) catch |err| return err;
             cstr(o, a, ty.name) catch |err| return err;
             uleb(o, a, ty.size) catch |err| return err;
-            for (ty.members) |m| {
+            for m in ty.members {
                 if (ty.kind == .overlay and m.offset != 0) return error.invalid_type;
                 uleb(o, a, 9) catch |err| return err;
                 cstr(o, a, m.name) catch |err| return err;
@@ -486,7 +486,7 @@ fn write_type(o: *List(u8), a: mem.Allocator, ty: Type, refs: []const u32) Error
             cstr(o, a, ty.name) catch |err| return err;
             uleb(o, a, ty.size) catch |err| return err;
             u32le(o, a, type_ref(refs, ty.target) catch |err| return err) catch |err| return err; // 底层整数类型
-            for (ty.enumerators) |e| {
+            for e in ty.enumerators {
                 uleb(o, a, 13) catch |err| return err;
                 cstr(o, a, e.name) catch |err| return err;
                 sleb(o, a, e.value) catch |err| return err;
@@ -531,12 +531,12 @@ fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(F
     b(o, a, 0xfb) catch |err| return err; // line_base = -5
     b(o, a, 14) catch |err| return err; // line_range
     b(o, a, 13) catch |err| return err; // 标准操作码 1..12，后面的特殊操作码从 13 起
-    for ([_]u8{ 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 }) |n| (b(o, a, n) catch |err| return err);
+    for n in ([_]u8{ 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1 }) { (b(o, a, n) catch |err| return err); }
     b(o, a, 1) catch |err| return err; // 目录的格式：一对
     uleb(o, a, 1) catch |err| return err; // DW_LNCT_path
     uleb(o, a, form_string) catch |err| return err;
     uleb(o, a, #max(u.dirs.len, 1)) catch |err| return err;
-    if (u.dirs.len == 0) (cstr(o, a, u.comp_dir) catch |err| return err) else for (u.dirs) |d| (cstr(o, a, d) catch |err| return err);
+    if (u.dirs.len == 0) (cstr(o, a, u.comp_dir) catch |err| return err) else for d in u.dirs { (cstr(o, a, d) catch |err| return err); }
     b(o, a, 2) catch |err| return err; // 文件的格式：路径、目录号
     uleb(o, a, 1) catch |err| return err;
     uleb(o, a, form_string) catch |err| return err;
@@ -547,7 +547,7 @@ fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(F
         cstr(o, a, u.name) catch |err| return err;
         uleb(o, a, 0) catch |err| return err;
     } else {
-        for (u.files) |f| {
+        for f in u.files {
             cstr(o, a, f.name) catch |err| return err;
             uleb(o, a, f.dir) catch |err| return err;
         }
@@ -557,7 +557,7 @@ fn line_program(o: *List(u8), a: mem.Allocator, u: *const Unit, fixups: ?*List(F
     var cur_line: i64 = 1;
     var cur_file: u32 = 1; // DWARF 5 的默认文件号是 1
     var in_seq = false;
-    for (u.rows) |r| {
+    for r in u.rows {
         if (!in_seq) { // 一个序列开头：设地址
             b(o, a, 0) catch |err| return err;
             uleb(o, a, 9) catch |err| return err;
@@ -604,7 +604,7 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
     var out: List(u8) = .{};
     const run_to_elf: Fn() Error![]u8 = || => {
         // ELF 头（64 字节）
-        for ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) |x| (b(&out, a, x) catch |err| return err);
+        for x in ([_]u8{ 0x7f, 'E', 'L', 'F', 2, 1, 1, 0 }) { (b(&out, a, x) catch |err| return err); }
         u64le(&out, a, 0) catch |err| return err;
         u16le(&out, a, 1) catch |err| return err; // ET_REL
         u16le(&out, a, 62) catch |err| return err; // EM_X86_64
@@ -621,7 +621,7 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
         u16le(&out, a, (bodies.len + 1) as u16) catch |err| return err;
         u16le(&out, a, 4) catch |err| return err; // 节名表是第 4 节
         var offs: [5]u64 = undefined;
-        for (bodies, 0..) |body, i| {
+        for body, i in bodies, [0..) {
             offs[i] = out.items.len as u64;
             out.append_slice(a, body) catch return error.out_of_memory;
         }
@@ -629,8 +629,8 @@ pub fn to_elf(a: mem.Allocator, s: *const Sections) Error![]u8 {
         const sh = out.items.len;
         out.items[shoff_at] = 0; // 回填节表偏移（文件不大：低 4 字节够）
         patch32(out.items, shoff_at, sh as u32);
-        for (0..64) |_| (b(&out, a, 0) catch |err| return err); // 第 0 节：空
-        for (bodies, 0..) |body, i| {
+        for _ in [0..64) { (b(&out, a, 0) catch |err| return err); } // 第 0 节：空
+        for body, i in bodies, [0..) {
             u32le(&out, a, name_at[i]) catch |err| return err;
             u32le(&out, a, if (i == 3) 3 else 1) catch |err| return err; // SHT_STRTAB / SHT_PROGBITS
             u64le(&out, a, 0) catch |err| return err; // 标志（调试段不加载）
@@ -754,7 +754,7 @@ test "DWARF 写出：第二个函数的变量只在存活区间可见" {
     const s = encode(a, &unit) catch |err| { arena.deinit(); return err; };
     var d = Dwarf.open(a, .{ .info = s.info, .abbrev = s.abbrev, .line = s.line, .loclists = s.loclists }) catch |err| { arena.deinit(); return err; };
     const run_checks: Fn() anyerror!void = || => {
-        for ([_]u64{ 8, 9, 19, 20 }) |off| {
+        for off in ([_]u64{ 8, 9, 19, 20 }) {
             const found = d.locals_at(a, 0x1100 + off) catch |err| return err;
             #expect(found.len == (if (off >= 9 and off < 20) 1 else 0)) catch |err| return err;
             if (found.len != 0) (#expect(found[0].frame_cfa and found[0].fbreg == -24 and found[0].name == "v") catch |err| return err);
@@ -777,7 +777,7 @@ test "DWARF 写出：编出来的三个段用 dwarf.bsl 读回来，函数名、
     var fixups: List(Fixup) = .{};
     const obj = encode_relocatable(a, &u, &fixups) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
     #expect(fixups.items.len == 6) catch |err| { fixups.deinit(a); arena.deinit(); return err; };
-    for (fixups.items) |rel| {
+    for rel in fixups.items {
         const dest = if (rel.section == .line) obj.line else obj.info;
         if (rel.target == .text) {
             #expect(mem.read(u64, dest[rel.offset..].ptr, .little) == 0) catch |err| { fixups.deinit(a); arena.deinit(); return err; };

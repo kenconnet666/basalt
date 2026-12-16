@@ -17,7 +17,7 @@ pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     const x = Ctx{ .c = &w.mods[m.owner_unit], .self_t = t, .iface = it };
     const tt = w.types;
     var ps: List(*Type) = .{};
-    for (m.decl.params) |p| ps.push(w.a, resolve_type(x, p.ty)).!;
+    for p in m.decl.params { ps.push(w.a, resolve_type(x, p.ty)).!; }
     const ret = if (m.decl.ret) |r| resolve_type(x, r) else tt.void_t;
     const exit_value: *Type = tt.function(ps.items, ret);
     ps.deinit(w.a);
@@ -38,7 +38,7 @@ fn same_sig(have: *Type, want: *Type) bool {
     const h = have.data.function;
     const wn = want.data.function;
     if (h.params.len != wn.params.len or h.ret != wn.ret) return false;
-    for (h.params, wn.params, 0..) |hp, wp, i| {
+    for hp, wp, i in h.params, wn.params, [0..) {
         if (hp == wp) continue;
         if (i == 0 and hp.data == .pointer and wp.data == .pointer and hp.data.pointer.elem == wp.data.pointer.elem and hp.data.pointer.is_const and !wp.data.pointer.is_const) continue;
         return false;
@@ -51,17 +51,17 @@ fn same_sig(have: *Type, want: *Type) bool {
 pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
     const w = b.x.c.w;
     const nd = t.named();
-    for (it.assoc.items) |a| { // 先查关联的：方法的签名里要用
+    for a in it.assoc.items { // 先查关联的：方法的签名里要用
         if (nd == null or type_member(w, t, a) == null) return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no 'pub const {a}'").!;
     }
     if (nd != null) named_ready(w, t); // @derive 合成的运算符
-    for (it.methods.items) |m| {
+    for m in it.methods.items {
         const want = iface_sig(w, it, m, t);
         var f: ?*hir.Function = null;
         if (nd != null and is_operator_name(m.name)) { // 运算符：在重载里找签名对得上的
             if (nd.?.ops.get_ptr(m.name)) |fs| {
                 if (fs.items.len != 0) f = fs.items[0];
-                for (fs.items) |g| {
+                for g in fs.items {
                     if (g.ty != null and same_sig(g.ty.?, want)) f = g;
                 }
             }
@@ -91,7 +91,7 @@ fn mentions_self(n0: ?*ast.Node) bool {
         .optional_type, .error_enum_type => |e| mentions_self(e),
         .error_union_type => |u| mentions_self(u.payload),
         .call => |c| {
-            for (c.args) |a| {
+            for a in c.args {
                 if (mentions_self(a)) return true;
             }
             return false;
@@ -103,16 +103,16 @@ fn mentions_self(n0: ?*ast.Node) bool {
 // 能不能当运行时的接口值：方法只能收 *Self / *const Self，别处不能有 Self，不能是泛型的，不带关联类型；不能时给说明
 fn runtime_problem(b: *Body, it: *types.InterfaceInfo) ?[]const u8 {
     if (it.assoc.items.len != 0) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: it has associated types or constants").!;
-    for (it.methods.items) |m| {
+    for m in it.methods.items {
         const f = m.decl;
         const p0 = if (f.params.len != 0) f.params[0].ty else null;
         const self_ptr = p0 != null and p0.?.data == .ptr_type and p0.?.data.ptr_type.elem.data == .self_type;
         var other = mentions_self(f.ret);
-        for (f.params[1..]) |p| other = other or mentions_self(p.ty);
+        for p in f.params[1..] { other = other or mentions_self(p.ty); }
         if (!self_ptr) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' doesn't take self as '*Self' or '*const Self'").!;
         if (other) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' uses Self outside self").!;
         var generic = is_type_kw(f.ret);
-        for (f.params) |p| generic = generic or p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty);
+        for p in f.params { generic = generic or p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty); }
         if (generic) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' is generic").!;
     }
     return null;
@@ -144,7 +144,7 @@ pub fn default_for(b: *Body, t: *Type, name: []const u8) ?*hir.Function {
             if (default_in(b, b.x.iface.?, t, name)) |f| return f;
         }
     }
-    for (b.x.bounds) |bd| {
+    for bd in b.x.bounds {
         if (bd.ty != t) continue;
         if (default_in(b, bd.iface, t, name)) |f| return f;
     }
@@ -212,7 +212,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
         return error_expr(b, span);
     }
     var slots: List(?*hir.Function) = .{};
-    for (it.methods.items, 0..) |m, i| {
+    for m, i in it.methods.items, [0..) {
         const self_const = m.decl.params[0].ty.?.data.ptr_type.is_const;
         if (pt.is_const and !self_const) {
             rep(b, "S027", span, $"a pointer to const can't become {it.display}: its method '{m.name}' changes self");
@@ -237,7 +237,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
 
 // s.name()：经函数表调（运行时的接口里 Self 只在 self 上，签名里的 Self 拿 u8 占位，self 按指针传）
 fn takes_interp(decl: *ast.FnDecl) bool {
-    for (decl.params) |p| {
+    for p in decl.params {
         const node = p.ty orelse continue;
         if (node.data == .field and node.data.field.name == "Interp") return true;
     }
@@ -274,7 +274,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         return error_expr(b, n.span);
     }
     var out: List(*hir.Expr) = .{};
-    for (args, 0..) |a, k| out.push(b.al(), expr(b, a, ps[k + 1])).!;
+    for a, k in args, [0..) { out.push(b.al(), expr(b, a, ps[k + 1])).!; }
     const ic = mem.create(b.al(), hir.IfaceCall).!;
     ic.* = .{ .iface = v, .slot = i as u32, .sig, .args = out.to_owned_slice(b.al()).! };
     return mk(b, sig.data.function.ret, n.span, .{ .iface_call = ic });
@@ -291,7 +291,7 @@ pub const InterpArg = struct {
 };
 
 pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
-    for (pf.interps.items) |*ia| {
+    for *ia in pf.interps.items {
         if (ia.name == name) return ia;
     }
     return null;
@@ -299,7 +299,7 @@ pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
 
 // std 里的一个声明（格式化要 std.core.fmt 的 write_* 和 Spec、std.core.io 的 Writer）
 pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
-    for (w.mods, 0..) |*m, i| {
+    for *m, i in w.mods, [0..) {
         if (w.prog.units.items[i].prefix != module) continue;
         const s = own_symbol(m, name) orelse return null;
         resolve(m, s);
@@ -322,7 +322,7 @@ pub fn call_std(b: *Body, module: []const u8, name: []const u8, ct: []const hir.
     const fixed = mem.alloc(al, ?hir.Value, np).!;
     const checked = mem.alloc(al, ?*hir.Expr, np).!;
     const lams = mem.alloc(al, ?*ast.Node, np).!;
-    for (0..np) |k| {
+    for k in [0..np) {
         fixed[k] = if (k < ct.len) ct[k] else null;
         checked[k] = if (k >= ct.len and k - ct.len < args.len) args[k - ct.len] else null;
         lams[k] = null;
@@ -331,7 +331,7 @@ pub fn call_std(b: *Body, module: []const u8, name: []const u8, ct: []const hir.
     const inst = fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, span) orelse return mk_at(b, b.tt().error_t, at, .undef);
     const sig = (inst.ty orelse return mk_at(b, b.tt().error_t, at, .undef)).data.function;
     var xs: List(*hir.Expr) = .{};
-    for (args, 0..) |x, k| { // 实例的参数里编译期的不占位置（同 generic_call）
+    for x, k in args, [0..) { // 实例的参数里编译期的不占位置（同 generic_call）
         if (k < sig.params.len) xs.push(al, coerce(b, x, sig.params[k])).!;
     }
     return mk_at(b, sig.ret, at, .{ .call = .{ .callee = inst, .args = xs.to_owned_slice(al).! } });
@@ -401,7 +401,7 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
     const t = s.ty orelse return error_expr(b, at);
     if (t.data != .struct_) return error_expr(b, at);
     var fields: List(*hir.Expr) = .{};
-    for (t.data.struct_.fields.items) |f| {
+    for f in t.data.struct_.fields.items {
         const v: hir.ExprData = if (f.name == "width") .{ .int = ps.width as i512 } else if (f.name == "precision") .{ .int = if (ps.precision < 0) 0 else ps.precision as i512 } else if (f.name == "has_precision") .{ .bool_ = ps.precision >= 0 } else if (f.name == "fill") .{ .int = ps.fill as i512 } else if (f.name == "align") .{ .int = ps.align as i512 } else if (f.name == "base") .{ .int = if (ps.radix == 'x' or ps.radix == 'X') 16 else if (ps.radix == 'b') 2 else if (ps.radix == 'o') 8 else 0 } else if (f.name == "upper") .{ .bool_ = ps.radix == 'X' } else if (f.name == "plus") .{ .bool_ = ps.plus } else if (f.name == "zero") .{ .bool_ = ps.zero } else .undef;
         if (v == .undef and f.default != null) {
             fields.push(b.al(), f.default.?).!;
@@ -630,7 +630,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
             const checked = mem.alloc(b.al(), ?*hir.Expr, np).!;
             const lams = mem.alloc(b.al(), ?*ast.Node, np).!;
-            for (0..np) |k| {
+            for k in [0..np) {
                 fixed[k] = null;
                 checked[k] = if (k < xs.len) xs[k] else null;
                 lams[k] = null;
@@ -638,7 +638,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             const inst = fn_instance(hb, &b.x.c.w.mods[fs.?.owner], f, null, fixed, checked, lams, at) orelse return;
             const isig = inst.ty orelse return;
             var args: List(*hir.Expr) = .{};
-            for (xs, 0..) |x, k| {
+            for x, k in xs, [0..) {
                 if (k < isig.data.function.params.len) args.push(b.al(), coerce(b, x, isig.data.function.params[k])).!;
             }
             chain_step(b, c, mk(hb, isig.data.function.ret, at, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } }));
@@ -699,7 +699,7 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     if (arg.value) |v| {
         chain_bytes(b, &c, v);
     } else if (arg.parts) |parts| {
-        for (parts) |part| {
+        for part in parts {
             const hole = part.expr orelse {
                 if (part.text.len != 0) chain_bytes(b, &c, mk(b, b.tt().slice(b.tt().u8_t(), true), part.span, .{ .str = part.text }));
                 continue;
@@ -738,7 +738,7 @@ const InterpPart = struct {
 fn interp_parts(b: *Body, ia: *InterpArg) List(InterpPart) {
     var out: List(InterpPart) = .{};
     if (ia.parts) |parts| {
-        for (parts) |p| {
+        for p in parts {
             if (p.expr != null or p.text.len != 0) out.push(b.al(), .{ .text = p.text, .hole = p.expr, .spec = p.spec }).!;
         }
     } else if (ia.value) |v| {
@@ -765,7 +765,7 @@ pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     if (interp_param(b, bc.args[0], "#parts")) |ia| {
         const home = ia.at orelse b.paste.?.caller;
         var parts = interp_parts(b, ia);
-        for (parts.items) |p| {
+        for p in parts.items {
             const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
             const text = if (p.hole) |h| home.x.c.span_text(home.at(h.span)) else if (p.value != null) "" else p.text;
             xs[0] = mk(b, tt.slice(tt.u8_t(), true), n.span, .{ .str = text });

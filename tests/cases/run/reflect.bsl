@@ -31,7 +31,7 @@ const Shape = union(enum) {
 
 fn print_fields(p: Point) void {
     io.print("fields:");
-    for (#fields(Point)) |f| {
+    for f in #fields(Point) {
         io.print($" {f.name}={#field(p, f.name)}");
     }
     io.println("");
@@ -39,7 +39,7 @@ fn print_fields(p: Point) void {
 
 fn sum_ints(p: Point) i64 {
     var total: i64 = 0;
-    for (#fields(Point)) |f| {
+    for f in #fields(Point) {
         if (f.type == i32) total += #field(p, f.name);
     }
     return total;
@@ -47,7 +47,7 @@ fn sum_ints(p: Point) i64 {
 
 // 同名字段逐个拷过来（Partial 那种合并的样子）
 fn copy_from(dst: *Point, src: Point) void {
-    for (#fields(Point)) |f| {
+    for f in #fields(Point) {
         #field(dst, f.name) = #field(src, f.name);
     }
 }
@@ -63,7 +63,7 @@ pub fn main() void {
     io.println($"methods: {#has_method(List(u8), "push")} {#has_method(List(u8), "deinit")} {#has_method(List(u8), "x")} {#has_method(Point, "x")} {#has_method(u32, "deinit")}");
 
     io.print("shape:");
-    for (#fields(Shape), 0..) |f, i| {
+    for f, i in #fields(Shape), [0..) {
         if (i > 0) io.print(" /");
         io.print($" {f.name}");
         if (f.type == f32) io.print($" {if (i == 0) "radius" else "side"} f32") else io.print(" void");
@@ -71,23 +71,23 @@ pub fn main() void {
     io.println("");
 
     io.print("range: ");
-    for (0..3) |i| {
+    for i in [0..3) {
         if (i == 1) continue;
         io.print($"[{i}]");
     }
     io.print(" tuple:");
-    for (.{ 1 as u8, "two", true }, 0..) |v, i| {
+    for v, i in (.{ 1 as u8, "two", true }), [0..) {
         io.print($" {i}:{v}");
     }
     io.println("");
 
     io.print("array: ");
-    for ([_]u32{ 5, 6, 7 }) |v| {
+    for v in ([_]u32{ 5, 6, 7 }) {
         if (v == 7) break;
         io.print($"{v} ");
     }
     io.print("end string: ");
-    for ("abc", 0..) |ch, i| {
+    for ch, i in "abc", [0..) {
         if (i > 0) io.print("-");
         const one = [_]u8{ch};
         io.print(&one);

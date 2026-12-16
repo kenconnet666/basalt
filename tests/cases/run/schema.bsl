@@ -34,7 +34,7 @@ pub fn main() anyerror!void {
     const bad = User{ .name = "", .age = 200, .email = "nope" };
     const n = user_schema.check(&bad, &issues);
     io.println($"bad: {n} {issues[0].field} {issues[0].reason} / {issues[1].field} {issues[1].reason} / {issues[2].field} {issues[2].reason}");
-    for (#fields(User)) |f| {
+    for f in #fields(User) {
         if (f.name[0] == 'n') io.print($"type: {f.type}") else io.print($" {f.type}");
     }
     io.println("");

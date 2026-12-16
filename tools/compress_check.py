@@ -48,14 +48,14 @@ pub fn main() anyerror!void {
 fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) anyerror!void {
     const list = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/list.txt") catch |err| return err) catch |err| return err;
     var start: usize = 0;
-    for (list, 0..) |ch, i| {
+    for ch, i in list, [0..) {
         if (ch != '\n') continue;
         const line = list[start..i];
         start = i + 1;
         var parts: [3][]const u8 = undefined;
         var np: usize = 0;
         var s: usize = 0;
-        for (line, 0..) |c2, j| {
+        for c2, j in line, [0..) {
             if (c2 == ' ') {
                 parts[np] = line[s..j];
                 np += 1;
@@ -66,16 +66,16 @@ fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) anyerror!void {
         const name = parts[0];
         const c = container_of(parts[1]);
         var level: u8 = 0;
-        for (parts[2]) |d| level = level * 10 + (d - '0');
+        for d in parts[2] { level = level * 10 + (d - '0'); }
         if (name == "bench") {
             const plain = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/bench.in") catch |err| return err) catch |err| return err;
             const packed = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/bench.z") catch |err| return err) catch |err| return err;
             var t0 = time.Instant.now();
-            for (0..5) |_| mem.free(a, compress.decompress(a, packed, .raw) catch |err| return err);
+            for _ in [0..5) { mem.free(a, compress.decompress(a, packed, .raw) catch |err| return err); }
             const dt_in = t0.elapsed().ns;
             t0 = time.Instant.now();
             var size: usize = 0;
-            for (0..3) |_| {
+            for _ in [0..3) {
                 const out = compress.compress(a, plain, .{ .level }) catch |err| return err;
                 size = out.len;
                 mem.free(a, out);

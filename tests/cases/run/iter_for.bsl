@@ -39,7 +39,7 @@ fn naturals() Naturals {
 }
 
 fn first_over(limit: u32) u32 {
-    for (naturals()) |x| {
+    for x in naturals() {
         if (x > limit) return x;
     }
     return 0;
@@ -48,7 +48,7 @@ fn first_over(limit: u32) u32 {
 pub fn main() anyerror!void {
     var c = Countdown{ .n = 5 };
     io.print("countdown");
-    for (c) |x| io.print($" {x}");
+    for x in c { io.print($" {x}"); }
     io.println($" | after {c.n}");
 
     const a = mem.c_allocator();
@@ -61,13 +61,13 @@ pub fn main() anyerror!void {
     bits.set(9);
     bits.set(5);
     io.print("deque");
-    for (dq) |x| io.print($" {x}");
+    for x in dq { io.print($" {x}"); }
     io.print(" | bits");
-    for (bits) |i| io.print($" {i}");
+    for i in bits { io.print($" {i}"); }
     io.println("");
 
     io.print("early");
-    for (naturals()) |x| {
+    for x in naturals() {
         if (x > 3) break;
         io.print($" {x}");
     }

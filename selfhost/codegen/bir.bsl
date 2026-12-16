@@ -44,18 +44,18 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
     if (func_scope) |root| {
         out.scopes = mem.alloc(a, *llvm.Metadata, f.scopes.items.len + 1).!;
         out.scopes[0] = root;
-        for (f.scopes.items, 0..) |scope, i| out.scopes[i + 1] = debug.lexical(e, out.scopes[scope.parent], scope.span);
+        for scope, i in f.scopes.items, [0..) { out.scopes[i + 1] = debug.lexical(e, out.scopes[scope.parent], scope.span); }
     }
     out.blocks[0] = e.api.get_insert_block(e.b).?;
-    for (src.params, 0..) |p, i| {
+    for p, i in src.params, [0..) {
         out.values[f.blocks.items[0].params.items[i]] = e.load(e.locals.get(p).?, p.ty);
     }
     // 以 CFG 的逆后序布置 LLVM 块，避免把循环出口插入尚未结束的局部变量作用域。
-    for (order[1..]) |bb| {
+    for bb in order[1..] {
         const b = &f.blocks.items[bb];
         out.blocks[bb] = e.new_block("bir");
         e.at_end(out.blocks[bb]);
-        for (b.params.items) |id| {
+        for id in b.params.items {
             const ty = f.values.items[id].ty;
             if (e.cat(ty) == .aggregate) {
                 // 块入口先接收整组旧值，再更新各自的槽。循环中交换两个聚合值也不会相互覆盖。
@@ -68,7 +68,7 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         }
     }
     const saved_fast = e.fast;
-    for (order) |bb| out.block(bb);
+    for bb in order { out.block(bb); }
     e.fast = saved_fast;
     release();
     arena.deinit();
@@ -85,7 +85,7 @@ const Output = struct {
 
     fn c_args(self: *Output, c: ir.Call) cabi.CallArgs {
         const args = mem.alloc(self.f.a, Val, c.args.len).!;
-        for (c.args, 0..) |id, i| args[i] = self.values[id];
+        for id, i in c.args, [0..) { args[i] = self.values[id]; }
         return .{ .values = args };
     }
 
@@ -104,7 +104,7 @@ const Output = struct {
             n += 1;
         }
         const explicit = if (context != null) ft.params[1..] else ft.params;
-        for (c.args, explicit) |id, t| {
+        for id, t in c.args, explicit {
             const arg = self.values[id];
             if (e.cat(t) == .aggregate) {
                 // Basalt 参数有 noalias 约定，即使传入两次同一个值也要各有副本。
@@ -195,7 +195,7 @@ const Output = struct {
                 }
             },
         }
-        for (loc.fields) |n| {
+        for n in loc.fields {
             ptr = e.field_addr(elem, ptr, n);
             elem = elem.data.struct_.fields.items[n].ty;
         }
@@ -244,7 +244,7 @@ const Output = struct {
             .param => unreachable,
             .atomic => |a| {
                 var args: [3]Val = undefined;
-                for (a.args, 0..) |id, i| args[i] = self.values[id];
+                for id, i in a.args, [0..) { args[i] = self.values[id]; }
                 const ptr = if (a.args.len == 0) null else self.f.values.items[a.args[0]].ty;
                 return intrinsics.emit_atomic(e, v.span, v.ty, ptr, a.op, args[0..a.args.len]);
             },
@@ -274,7 +274,7 @@ const Output = struct {
             },
             .array => |args| {
                 const dst = result orelse e.new_slot(v.ty, "array");
-                for (args, 0..) |id, i| {
+                for id, i in args, [0..) {
                     const ptr = exprs.array_element(e, v.ty, dst, e.usize_const(i), false, v.span);
                     e.store(ptr, v.ty.data.array.elem, self.values[id]);
                 }
@@ -287,7 +287,7 @@ const Output = struct {
             },
             .record => |args| {
                 const dst = result orelse e.new_slot(v.ty, "record");
-                for (args, 0..) |id, i| e.store(e.field_addr(v.ty, dst, i), self.f.values.items[id].ty, self.values[id]);
+                for id, i in args, [0..) { e.store(e.field_addr(v.ty, dst, i), self.f.values.items[id].ty, self.values[id]); }
                 return .{ .a = dst };
             },
             .field => |p| {
@@ -403,7 +403,7 @@ const Output = struct {
         // Debug 的溢出检查会分裂原块，必须取检查通过后实际发出跳转的块。
         var from = [_]?*llvm.BasicBlock{e.api.get_insert_block(e.b)};
         const params = self.f.blocks.items[dest.target].params.items;
-        for (dest.args, 0..) |id, i| {
+        for id, i in dest.args, [0..) {
             if (self.incoming.get(params[i])) |slot| {
                 e.store(slot, self.f.values.items[id].ty, self.values[id]);
                 continue;
@@ -423,10 +423,10 @@ const Output = struct {
         const e = self.e;
         const b = &self.f.blocks.items[bb];
         e.at_end(self.blocks[bb]);
-        for (b.params.items) |id| {
+        for id in b.params.items {
             if (self.incoming.get(id)) |slot| e.copy(self.values[id].a.?, slot, self.f.values.items[id].ty);
         }
-        for (b.body.items, 0..) |id, i| {
+        for id, i in b.body.items, [0..) {
             // 最后构造后直接返回的聚合值可写入调用方的返回槽。
             // 所有 alloca 都在入口，不能为每个提前返回分支单独留一份大型载荷。
             const result = if (b.end == .ret and b.end.ret == id and i + 1 == b.body.items.len) e.sret else null;
@@ -443,7 +443,7 @@ const Output = struct {
             .missing_case => stmts.missing_case(e, b.span),
             .switch_ => |sw| {
                 const targets = mem.alloc(self.f.a, *llvm.BasicBlock, sw.cases.len).!;
-                for (sw.cases, 0..) |cs, i| targets[i] = self.blocks[cs.target];
+                for cs, i in sw.cases, [0..) { targets[i] = self.blocks[cs.target]; }
                 const has_else = self.f.blocks.items[sw.otherwise].end != .missing_case;
                 stmts.switch_dispatch(e, self.values[sw.subject].a.?, self.f.values.items[sw.subject].ty, sw.cases, targets, self.blocks[sw.otherwise], has_else, sw.otherwise_hint);
             },

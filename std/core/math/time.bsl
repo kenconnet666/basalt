@@ -227,7 +227,7 @@ pub const Zone = struct {
         var found: [3]i64 = undefined;
         var n: usize = 0;
         const tries = [3]i32{ self.offset_at(guess - 86400), self.offset_at(guess), self.offset_at(guess + 86400) };
-        for (tries) |o| {
+        for o in tries {
             const t = guess - o;
             if (self.offset_at(t) != o) continue;
             const dup = (n > 0 and found[0] == t) or (n > 1 and found[1] == t); // 最多三个：直接比（写成循环会被向量化、再过一遍 O2 又拆掉）
@@ -302,7 +302,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
     if (typecnt == 0 or at + 44 + body > d.len) return error.bad_data;
     var p = at + 44;
     const times = mem.alloc(a, i64, timecnt) catch return error.out_of_memory;
-    for (0..timecnt) |i| {
+    for i in [0..timecnt) {
         if (size == 8) {
             times[i] = #bit_cast(i64, (be32(d, p) as u64) << 32 | (be32(d, p + 4) as u64)); // 带号的（很早的是负的）
         } else {
@@ -315,7 +315,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) ZoneError!Zone {
     const types = d[p .. p + typecnt * 6];
     const offsets = mem.alloc(a, i32, timecnt + 1) catch { mem.free(a, times); return error.out_of_memory; };
     offsets[0] = #bit_cast(i32, be32(types, 0)); // 第一次转换以前的按第 0 种（RFC 8536 第 3.2 节）；西边的是负的
-    for (0..timecnt) |i| {
+    for i in [0..timecnt) {
         const k = idx[i] as usize;
         if (k >= typecnt) { mem.free(a, offsets); mem.free(a, times); return error.bad_data; };
         offsets[i + 1] = #bit_cast(i32, be32(types, k * 6));
@@ -543,7 +543,7 @@ const DateParser = struct {
     fn digits(self: *DateParser, n: usize) ParseError!u32 {
         if (self.i + n > self.s.len) return error.syntax;
         var v: u32 = 0;
-        for (self.s[self.i .. self.i + n]) |c| {
+        for c in self.s[self.i .. self.i + n] {
             if (!ascii.is_digit(c)) return error.syntax;
             v = v * 10 + (c - '0') as u32;
         }

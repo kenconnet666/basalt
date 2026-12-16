@@ -76,7 +76,7 @@ fn decode_with(out: []u8, text: []const u8, url: bool) Error!usize {
     var o: usize = 0;
     var pads: usize = 0;
     var count: usize = 0; // 有效字符（不算空白）
-    for (text) |c| {
+    for c in text {
         if (c == ' ' or c == '\t' or c == '\r' or c == '\n') continue;
         if (c == '=') {
             pads += 1;
@@ -115,7 +115,7 @@ pub fn decode_url(out: []u8, text: []const u8) Error!usize {
 test "base64：RFC 4648 的例子、URL 的字母表、空白、写错的" {
     var buf: [64]u8 = undefined;
     const cases = [_][2][]const u8{ .{ "", "" }, .{ "f", "Zg==" }, .{ "fo", "Zm8=" }, .{ "foo", "Zm9v" }, .{ "foob", "Zm9vYg==" }, .{ "fooba", "Zm9vYmE=" }, .{ "foobar", "Zm9vYmFy" } };
-    for (cases) |c| {
+    for c in cases {
         #expect(encode(&buf, c[0]) == c[1]) catch |err| return err;
         var back: [16]u8 = undefined;
         const n = decode(&back, c[1]) catch |err| return err;

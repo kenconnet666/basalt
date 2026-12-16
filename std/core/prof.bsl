@@ -53,7 +53,7 @@ pub fn thread_name(name: []const u8) void {
     if (builtin.profile) {
         var buf: [64]u8 = undefined;
         const n = #min(name.len, 63);
-        for (0..n) |i| buf[i] = name[i];
+        for i in [0..n) { buf[i] = name[i]; }
         buf[n] = 0;
         ___tracy_set_thread_name(&buf); // Tracy 拷一份
     }
@@ -85,7 +85,7 @@ pub fn fiber_name() [*:0]const u8 {
     const n = #atomic_rmw(&fiber_count, .add, 1, .relaxed) + 1;
     const slot = &fiber_names[(n & (fiber_slots - 1)) as usize];
     var at: usize = 0;
-    for ("co ") |c| {
+    for c in "co " {
         slot[at] = c;
         at += 1;
     }

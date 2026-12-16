@@ -31,7 +31,7 @@ pub fn write(comptime F: u32, w: io.Writer, raw: $T, spec: fmt.Spec) io.Error!vo
     }
     var buf: [900]u8 = undefined;
     var at: usize = buf.len;
-    for (0..pad) |_| {
+    for _ in [0..pad) {
         at -= 1;
         buf[at] = '0';
     }

@@ -8,9 +8,9 @@
     // 用完后调用 w.deinit(a)，提前返回也要释放。
     const e = try w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
     try w.add(a, e, Health{ .hp = 3 });
-    for (w.query(.{ *Position, Velocity })) |.{ p, v }| p.x += v.dx;   // *C 给指针（能改），C 给一份拷贝
-    for (w.query(.{ ecs.Entity, Health })) |.{ id, h }| …              // ecs.Entity 给实体的句柄
-    for (w.query_without(.{*Position}, .{Frozen})) |.{p}| …            // 排除有 Frozen 的
+    for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }   // *C 给指针（能改），C 给一份拷贝
+    for .{ id, h } in (w.query(.{ ecs.Entity, Health })) { … }              // ecs.Entity 给实体的句柄
+    for .{p} in (w.query_without(.{*Position}, .{Frozen})) { … }            // 排除有 Frozen 的
 
 实体是下标加代数：despawn 以后下标重用、代数加一，旧的句柄 alive() 是 false，在它上面 add / get 报错或者给 null。
 遍历时别增删正在查的那几种组件（删一个会把最后一个挪到它的位置上）：要删的先记下来，遍历完再删。只给一个线程用。
@@ -74,14 +74,14 @@ pub const Store(C: type) = struct {
 // 每种组件一个 Store，字段名同元组的 "0"、"1"……
 fn Stores(comptime cs: $T) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = Store(#field(cs, f.name)), .default = .{} };
+    for f, i in #fields(T), [0..) { fs[i] = .{ .name = f.name, .type = Store(#field(cs, f.name)), .default = .{} }; }
     return #Struct(&fs);
 }
 
 // 查询的一行：和查询一样样子的元组
 fn Row(comptime q: $Q) type {
     comptime var fs: [#fields(Q).len]#StructField = undefined;
-    for (#fields(Q), 0..) |f, i| fs[i] = .{ .name = f.name, .type = #field(q, f.name) };
+    for f, i in #fields(Q), [0..) { fs[i] = .{ .name = f.name, .type = #field(q, f.name) }; }
     return #Struct(&fs);
 }
 
@@ -101,15 +101,15 @@ pub const World(comptime components: $T) = struct {
     const n = #fields(T).len;
 
     comptime {
-        for (#fields(T), 0..) |f, i| {
-            for (#fields(T), 0..) |g, j| {
+        for f, i in #fields(T), [0..) {
+            for g, j in #fields(T), [0..) {
                 if (i < j and #field(components, f.name) == #field(components, g.name)) #compile_error($"ecs.World: component '{#type_name(#field(components, f.name))}' is listed twice");
             }
         }
     }
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {
-        for (#fields(T)) |f| #field(self.stores, f.name).deinit(a);
+        for f in #fields(T) { #field(self.stores, f.name).deinit(a); }
         self.gens.deinit(a);
         self.alive_at.deinit(a);
         self.free.deinit(a);
@@ -128,14 +128,14 @@ pub const World(comptime components: $T) = struct {
             self.alive_at.push(a, true) catch |err| return err;
         }
         self.live += 1;
-        for (#fields(C)) |f| (self.add(a, e, #field(comps, f.name)) catch |err| return err);
+        for f in #fields(C) { (self.add(a, e, #field(comps, f.name)) catch |err| return err); }
         return e;
     }
 
     // 删掉实体和它的组件；句柄已经失效的什么也不做
     pub fn despawn(self: *Self, a: mem.Allocator, e: Entity) anyerror!void {
         if (!self.alive(e)) return;
-        for (#fields(T)) |f| _ = #field(self.stores, f.name).remove(e.index);
+        for f in #fields(T) { _ = #field(self.stores, f.name).remove(e.index); }
         self.gens.items[e.index] += 1;
         self.alive_at.items[e.index] = false;
         self.live -= 1;
@@ -197,7 +197,7 @@ pub const World(comptime components: $T) = struct {
     }
 
     fn index_of(C: type) usize {
-        for (#fields(T), 0..) |f, i| {
+        for f, i in #fields(T), [0..) {
             if (#field(components, f.name) == C) return i;
         }
         return n;
@@ -215,7 +215,7 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
     pub fn start(w: *W) Self {
         var it = Self{ .w, .driver = m };
         var best: usize = 0;
-        for (#fields(Q), 0..) |f, k| {
+        for f, k in #fields(Q), [0..) {
             const A = #field(q, f.name);
             if (A != Entity) {
                 const c = w.count(Base(A));
@@ -230,7 +230,7 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
     }
 
     pub fn next(self: *Self) ?Row(q) {
-        for (#fields(Q), 0..) |f, k| {
+        for f, k in #fields(Q), [0..) {
             const A = #field(q, f.name);
             if (A != Entity) {
                 if (self.driver == k) return self.step(Base(A));
@@ -250,13 +250,13 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
     }
 
     fn matches(self: *Self, e: u32) bool {
-        for (#fields(Q)) |f| {
+        for f in #fields(Q) {
             const A = #field(q, f.name);
             if (A != Entity) {
                 if (self.w.store(Base(A)).pos(e) == null) return false;
             }
         }
-        for (#fields(N)) |f| {
+        for f in #fields(N) {
             if (self.w.store(#field(not, f.name)).pos(e) != null) return false;
         }
         return true;
@@ -264,7 +264,7 @@ pub const Query(W: type, comptime q: $Q, comptime not: $N) = struct {
 
     fn row(self: *Self, e: u32) Row(q) {
         var r: Row(q) = undefined;
-        for (#fields(Q)) |f| {
+        for f in #fields(Q) {
             const A = #field(q, f.name);
             if (A == Entity) {
                 #field(r, f.name) = Entity{ .index = e, .gen = self.w.gens.items[e] };
@@ -298,17 +298,17 @@ test "ecs：加组件、查询（指针能改、拷贝不改）、排除、取�
         const e2 = w.spawn(a, .{ Position{ .x = 10 }, Velocity{ .dx = 2 }, Frozen{} }) catch |err| return err;
         const e3 = w.spawn(a, .{Position{ .x = 100 }}) catch |err| return err;
         w.add(a, e3, Health{ .hp = 3 }) catch |err| return err;
-        for (0..3) |_| {
-            for (w.query(.{ *Position, Velocity })) |.{ p, v }| p.x += v.dx;
+        for _ in [0..3) {
+            for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }
         }
         #expect(w.get(e1, Position).?.x == 3 and w.get(e2, Position).?.x == 16 and w.get(e3, Position).?.x == 100) catch |err| return err;
         var moved: usize = 0;
-        for (w.query_without(.{*Position}, .{Frozen})) |.{ p }| {
+        for .{ p } in (w.query_without(.{*Position}, .{Frozen})) {
             p.x = 0;
             moved += 1;
         }
         #expect(moved == 2 and w.get(e2, Position).?.x == 16) catch |err| return err;
-        for (w.query(.{ Entity, Health })) |.{ id, h }| (#expect(id.index == e3.index and h.hp == 3) catch |err| return err);
+        for .{ id, h } in (w.query(.{ Entity, Health })) { (#expect(id.index == e3.index and h.hp == 3) catch |err| return err); }
         #expect(w.count(Position) == 3 and w.has(e3, Health) and !w.has(e1, Health)) catch |err| return err;
     };
     const result = run_checks();

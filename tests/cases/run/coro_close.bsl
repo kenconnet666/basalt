@@ -26,6 +26,6 @@ pub fn main() void {
     });
     io.print($"early {log}\n");
     log = 0;
-    for (values()) |x| _ = x;
+    for x in values() { _ = x; }
     io.print($"done {log}\n");
 }

@@ -17,7 +17,7 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerro
     const run_check_hunks: Fn() anyerror!usize = || => {
         var pos: usize = 0;
         var changed: usize = 0;
-        for (hunks) |h| {
+        for h in hunks {
             #expect(h.old_start as usize >= pos) catch |err| return err;
             #expect((h.old_start as usize) - pos == (h.new_start as usize) - out.len()) catch |err| return err;
             out.append_slice(al, a[pos..h.old_start]) catch |err| return err;
@@ -27,7 +27,7 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) anyerro
         }
         out.append_slice(al, a[pos..]) catch |err| return err;
         #expect(out.len() == b.len) catch |err| return err;
-        for (b, 0..) |t, i| (#expect(out.items[i] == t) catch |err| return err);
+        for t, i in b, [0..) { (#expect(out.items[i] == t) catch |err| return err); }
         return changed;
     };
     const outcome = run_check_hunks();
@@ -40,10 +40,10 @@ fn edit_distance(a: []const u32, b: []const u32) anyerror!usize {
     const al = testing.allocator();
     var prev = mem.alloc(al, usize, b.len + 1) catch |err| return err;
     var cur = mem.alloc(al, usize, b.len + 1) catch |err| { mem.free(al, prev); return err; };
-    for (0 .. b.len + 1) |j| prev[j] = j;
-    for (1 .. a.len + 1) |i| {
+    for j in [0 .. b.len + 1) { prev[j] = j; }
+    for i in [1 .. a.len + 1) {
         cur[0] = i;
-        for (1 .. b.len + 1) |j| cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] else #min(prev[j], cur[j - 1]) + 1;
+        for j in [1 .. b.len + 1) { cur[j] = if (a[i - 1] == b[j - 1]) prev[j - 1] else #min(prev[j], cur[j - 1]) + 1; }
         const t = prev;
         prev = cur;
         cur = t;
@@ -69,11 +69,11 @@ const Rng = struct {
 test "随机序列上 Myers 最短、histogram 正确" {
     const al = testing.allocator();
     var rng = Rng{ .s = 17 };
-    for (0..400) |_| {
+    for _ in [0..400) {
         var a: List(u32) = .{};
-        for (0 .. rng.next() % 60) |_| (a.push(al, rng.next() % 8) catch |err| { a.deinit(al); return err; });
+        for _ in [0 .. rng.next() % 60) { (a.push(al, rng.next() % 8) catch |err| { a.deinit(al); return err; }); }
         var b = a.clone(al) catch |err| { a.deinit(al); return err; };
-        for (0 .. rng.next() % 6) |_| { // 在 a 上做几处增删改
+        for _ in [0 .. rng.next() % 6) { // 在 a 上做几处增删改
             const at: usize = if (b.len() == 0) 0 else rng.next() % (b.len() as u32);
             const op = rng.next() % 3;
             if (op == 0) {
@@ -115,21 +115,21 @@ test "按行：改动集中在真正改了的行" {
     #expect(e3.len == 0) catch |err| { mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; };
     // 公共头尾按字节去掉后行号、偏移照样对
     var head: List(u8) = .{};
-    for (0..1000) |_| (head.push(al, 'h') catch |err| { head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
+    for _ in [0..1000) { (head.push(al, 'h') catch |err| { head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
     head.push(al, '\n') catch |err| { head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; };
     var tail: List(u8) = .{};
-    for (0..1000) |_| (tail.push(al, 't') catch |err| { tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
+    for _ in [0..1000) { (tail.push(al, 't') catch |err| { tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
     var x: List(u8) = .{};
     var y: List(u8) = .{};
-    for ([_][]const u8{ head.items, head.items, "old\n", tail.items }) |part| (x.append_slice(al, part) catch |err| { y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
-    for ([_][]const u8{ head.items, head.items, "new\n", tail.items }) |part| (y.append_slice(al, part) catch |err| { y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
+    for part in ([_][]const u8{ head.items, head.items, "old\n", tail.items }) { (x.append_slice(al, part) catch |err| { y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
+    for part in ([_][]const u8{ head.items, head.items, "new\n", tail.items }) { (y.append_slice(al, part) catch |err| { y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
     const big = diff.lines(al, x.items, y.items, .histogram) catch |err| { y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; };
     #expect(big.len == 1) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; };
     #expect(big[0] == diff.Hunk{ .old_start = 2, .old_end = 3, .new_start = 2, .new_end = 3 }) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; };
     x.clear();
     y.clear();
-    for ([_][]const u8{ head.items, "abc", tail.items }) |part| (x.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
-    for ([_][]const u8{ head.items, "abd", tail.items }) |part| (y.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; });
+    for part in ([_][]const u8{ head.items, "abc", tail.items }) { (x.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
+    for part in ([_][]const u8{ head.items, "abd", tail.items }) { (y.append_slice(al, part) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }); }
     const bp = diff.edits(al, x.items, y.items, .histogram) catch |err| { mem.free(al, big); y.deinit(al); x.deinit(al); tail.deinit(al); head.deinit(al); mem.free(al, e3); mem.free(al, e2); mem.free(al, e1); mem.free(al, p); mem.free(al, hunks); return err; }; // 同一行里的改动：整行换
     const run_checks: Fn() anyerror!void = || => {
         #expect(bp.len == 1) catch |err| return err;
@@ -155,7 +155,7 @@ test "重复很多的行和改动很多也正确" {
     const a = mem.alloc(al, u32, 5000) catch |err| return err;
     const b = mem.alloc(al, u32, 5000) catch |err| { mem.free(al, a); return err; };
     var rng = Rng{ .s = 23 };
-    for (0..a.len) |i| {
+    for i in [0..a.len) {
         a[i] = rng.next() % 3; // 每个记号出现上千次：histogram 退回 Myers，Myers 碰到代价上限
         b[i] = rng.next() % 3;
     }

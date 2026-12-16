@@ -29,7 +29,7 @@ pub const MachO = struct {
 
     // 段名 + 节名（"__DWARF" "__debug_info"）取内容；没有是空的
     pub fn section(self: *const MachO, segment: []const u8, name: []const u8) []const u8 {
-        for (self.sections) |s| {
+        for s in self.sections {
             if (cstr(&s.segment) != segment or cstr(&s.name) != name) continue;
             const off = s.offset as usize;
             if (off > self.data.len or s.size > (self.data.len - off) as u64) return "";
@@ -41,7 +41,7 @@ pub const MachO = struct {
     // dSYM 和可执行文件必须来自同一次链接。
     pub fn matches(self: *const MachO, other: *const MachO) bool {
         if (!self.has_uuid or !other.has_uuid) return false;
-        for (0..16) |i| if (self.uuid[i] != other.uuid[i]) return false;
+        for i in [0..16) { if (self.uuid[i] != other.uuid[i]) return false; }
         return true;
     }
 
@@ -98,7 +98,7 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
             if (cmd == 0x19) { // LC_SEGMENT_64
                 if (size < 72) return error.bad_macho;
                 var seg: [16]u8 = undefined;
-                for (0..16) |k| seg[k] = data[at + 8 + k];
+                for k in [0..16) { seg[k] = data[at + 8 + k]; }
                 const vmaddr = u64_at(data, at + 24) catch |err| return err;
                 const nsects = (u32_at(data, at + 64) catch |err| return err) as usize;
                 if (cstr(&seg) == "__TEXT") {
@@ -106,18 +106,18 @@ pub fn parse(a: mem.Allocator, data: []const u8) Error!MachO {
                     out.text_size = u64_at(data, at + 32) catch |err| return err;
                 }
                 var s = at + 72;
-                for (0..nsects) |_| {
+                for _ in [0..nsects) {
                     if (s + 80 > at + size) return error.bad_macho;
                     var sec = Section{ .segment = seg, .name = undefined, .addr = u64_at(data, s + 32) catch |err| return err, .size = u64_at(data, s + 40) catch |err| return err, .offset = u32_at(data, s + 48) catch |err| return err };
-                    for (0..16) |k| sec.name[k] = data[s + k];
+                    for k in [0..16) { sec.name[k] = data[s + k]; }
                     var sg: [16]u8 = undefined;
-                    for (0..16) |k| sg[k] = data[s + 16 + k];
+                    for k in [0..16) { sg[k] = data[s + 16 + k]; }
                     sec.segment = sg; // 节自己记着所在段的名字
                     secs.push(a, sec) catch return error.out_of_memory;
                     s += 80;
                 }
             } else if (cmd == 0x1b and size >= 24) { // LC_UUID
-                for (0..16) |k| out.uuid[k] = data[at + 8 + k];
+                for k in [0..16) { out.uuid[k] = data[at + 8 + k]; }
                 out.has_uuid = true;
             }
             at += size;
@@ -136,7 +136,7 @@ import std.core.testing;
 import std.core.collections.{List};
 
 fn put32(o: *List(u8), a: mem.Allocator, v: u32) void {
-    for (0..4) |i| o.push(a, #trunc(u8, v >> #trunc(u5, i * 8))) catch {};
+    for i in [0..4) { o.push(a, #trunc(u8, v >> #trunc(u5, i * 8))) catch {}; }
 }
 
 fn put64(o: *List(u8), a: mem.Allocator, v: u64) void {
@@ -145,7 +145,7 @@ fn put64(o: *List(u8), a: mem.Allocator, v: u64) void {
 }
 
 fn put_name(o: *List(u8), a: mem.Allocator, s: []const u8) void {
-    for (0..16) |i| o.push(a, if (i < s.len) s[i] else 0) catch {};
+    for i in [0..16) { o.push(a, if (i < s.len) s[i] else 0) catch {}; }
 }
 
 test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字取" {
@@ -204,12 +204,12 @@ test "Mach-O：手搭的头、__TEXT 的地址、UUID、__DWARF 的节按名字�
     put64(&f, a, 0x100010000);
     put64(&f, a, 4);
     put32(&f, a, body_at);
-    for (0..7) |_| put32(&f, a, 0);
+    for _ in [0..7) { put32(&f, a, 0); }
     // UUID
     put32(&f, a, 0x1b);
     put32(&f, a, 24);
-    for (0..16) |i| f.push(a, #trunc(u8, 0xa0 + i)) catch {};
-    for ("ABCD") |c| f.push(a, c) catch {};
+    for i in [0..16) { f.push(a, #trunc(u8, 0xa0 + i)) catch {}; }
+    for c in "ABCD" { f.push(a, c) catch {}; }
     var m = parse(a, f.items) catch |err| { f.deinit(a); arena.deinit(); return err; };
     #expect(m.text_vmaddr == 0x100000000 and m.text_size == 0x4000) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };
     #expect(m.has_uuid and m.uuid[0] == 0xa0 and m.uuid[15] == 0xaf) catch |err| { m.deinit(a); f.deinit(a); arena.deinit(); return err; };

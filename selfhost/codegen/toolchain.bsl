@@ -41,7 +41,7 @@ pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
     // 编译器旁边的、BASALT_TOOLCHAIN_DIR、用户的数据目录里的（tools/toolchain.ps1 / .sh 装的地方）
     var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain").!, process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
     if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain").!;
-    for (bases) |b| {
+    for b in bases {
         const base = b orelse continue;
         if (base.len == 0) continue;
         const path = fmt.alloc_print(a, $"{base}/{name}/bin/{tool}{io.path.exe_suffix}").!;
@@ -137,9 +137,9 @@ pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
         if (sysroot) |r| { // Alpine：usr/lib/gcc/<三元组>/<版本>/libgcc.a
             const gcc = fmt.alloc_print(g, $"{r}/usr/lib/gcc").!;
             const triples = blk.read_dir(g, gcc) catch &.{};
-            for (triples) |td| {
+            for td in triples {
                 const vers = blk.read_dir(g, fmt.alloc_print(g, $"{gcc}/{td.name}").!) catch continue;
-                for (vers) |vd| {
+                for vd in vers {
                     const p = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc.a").!;
                     if (blk.stat(p)) |_| builtins = p else |_| {}
                     const eh = fmt.alloc_print(g, $"{gcc}/{td.name}/{vd.name}/libgcc_eh.a").!;

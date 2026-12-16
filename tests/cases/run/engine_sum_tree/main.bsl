@@ -82,20 +82,20 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
     const a = testing.allocator();
     var rng = Rng{ .s = 7 };
     var ref: List(u32) = .{};
-    for (0..300) |i| (ref.push(a, i as u32) catch |err| { ref.deinit(a); return err; });
+    for i in [0..300) { (ref.push(a, i as u32) catch |err| { ref.deinit(a); return err; }); }
     var tree = IntTree.from_items(a, null, ref.items);
     #expect(valid(&tree)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
     #expect(equals(&tree, ref.items)) catch |err| { tree.deinit(a); ref.deinit(a); return err; };
     var snaps: List(Snapshot) = .{};
     const release: Fn() void = || => {
-        for (snaps.items) |*sn| {
+        for *sn in snaps.items {
             sn.tree.deinit(a);
             mem.free(a, sn.items);
         }
     };
     const run_checks: Fn() anyerror!void = || => {
         var ins: [12]u32 = undefined;
-        for (0..2000) |round| {
+        for round in [0..2000) {
             var lo = rng.below(ref.len() + 1);
             var hi = rng.below(ref.len() + 1);
             if (lo > hi) {
@@ -104,7 +104,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
                 hi = t;
             }
             const n_ins = rng.below(12);
-            for (0..n_ins) |i| ins[i] = rng.next() % 1000;
+            for i in [0..n_ins) { ins[i] = rng.next() % 1000; }
             const with = ins[0..n_ins];
             const kind = rng.below(3);
             if (kind == 0) { // 切成三段，换掉中间
@@ -132,7 +132,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
             if (round % 50 == 0) (#expect(equals(&tree, ref.items)) catch |err| return err);
         }
         #expect(equals(&tree, ref.items)) catch |err| return err;
-        for (snaps.items) |*sn| {
+        for *sn in snaps.items {
             #expect(valid(&sn.tree)) catch |err| return err;
             #expect(equals(&sn.tree, sn.items)) catch |err| return err;
         }
@@ -176,7 +176,7 @@ test "大量项并行建树，高度是对数级" {
     const a = testing.allocator();
     const pool = tasks.Pool.init(a, .{ .threads = 3 }) catch |err| return err; // 真开线程：叶子分块在几个线程上建
     const ref = mem.alloc(a, u32, 100000) catch |err| { pool.deinit(); return err; };
-    for (ref, 0..) |*x, i| x.* = (i * 3) as u32;
+    for *x, i in ref, [0..) { x.* = (i * 3) as u32; }
     var t = IntTree.from_items(a, pool, ref);
     const run_checks: Fn() anyerror!void = || => {
         #expect(valid(&t)) catch |err| return err;

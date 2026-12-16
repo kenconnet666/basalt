@@ -90,7 +90,7 @@
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（查询写法的 `orderby` 用它） | 自己写 | — |
 | `std.core.seq` | 序列适配器的方法链：`seq.items(xs).filter(…).map(…).collect(a)`（syntax.md 第 14 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Rust 的 `Iterator`） | — |
 | `std.core.fsm` | 有限状态机（含层次的）：`fsm.Machine(State, Event, &.{ .{ .closed, .open, .opened }, … }, &.{ .{ 子, 父 } })`，转移表编译期查好、`fire` 查一次表（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 Boost.SML、QP 的状态层次） | — |
-| `std.core.ecs` | 实体组件系统：`ecs.World(.{ Position, Velocity })`，每种组件一个稀疏集合、实体是下标加代数，`for (w.query(.{ *Position, Velocity })) \|.{ p, v }\|` 编译期展开（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 EnTT 的稀疏集合、Bevy 的查询写法） | — |
+| `std.core.ecs` | 实体组件系统：`ecs.World(.{ Position, Velocity })`，每种组件一个稀疏集合、实体是下标加代数，`for .{ p, v } in (w.query(.{ *Position, Velocity }))` 编译期展开（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 EnTT 的稀疏集合、Bevy 的查询写法） | — |
 | `std.core.ui_state` | 立即模式界面的状态和记忆化：`ui.state(a, T, init)`、`ui.memo(a, deps, \|\| f(x))`、`ui.push_id(a, i)` / `ui.id(a, i) \|\| { … }`，按“调用处 + id 栈”存，这一帧没用到的在 `end` 时放掉（第 5 节；第十六批） | 自己写（照 egui 的 id 栈） | — |
 | `std.core.text` | UTF-8 迭代、大小写、规范化、显示宽度、按字素 / 词切、换行的位置、一般类别和文字；`text.Edits`（一批改动按原文的位置记下、一次应用、位置换算，照 magic-string，第十五批）；`text.diff`（按行 / 按记号的差异：histogram（默认，同 git）和 Myers，`unified` 写成 `diff -u` 的段——测试运行器的快照不一样时打它；2026-12-14 从引擎挪来）；切片的 `s.contains_word(w)`（完整的词，前后不连着名字里的字）；`text.LineIndex` / `line_starts`（行表：偏移和行、列互换，行列从 1 数、列按码点；不带 deinit 的看的东西，`std.lsp.Text` 也用它；2026-12-13 从编译器里抽出来的）；`text.ascii`（单个字节的分类和大小写：`is_digit` / `is_hex` / `is_alpha` / `is_alnum` / `is_ident` / `is_space` / `to_upper` / `to_lower` / `hex_value`，和 `eql_ignore_case`；照 Zig 的 `std.ascii`，2026-12-13 把编译器和 std 里十几处自己写的收拢来）；按字节的字符串操作在 `std.core.str`（写方法 `s.trim()`） | 自己写（Unicode 的表从 UCD 生成，参考 utf8proc） | — |
 | `std.core.fmt` | 插值字符串的实现、格式说明、数字打印和解析 | 自己写（浮点的最短写法照 Ryu；定点小数与浮点解析共用精确整数运算） | — |
@@ -320,7 +320,7 @@ tasks.group(pool, |g| => {
 
 // 按范围切开并行算：切块放进各线程的队列，空了的线程去偷
 tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| => {
-    for (r.start..r.end) |i| pixels[i] = shade(i);
+    for i in [r.start..r.end) { pixels[i] = shade(i); }
 }) catch |err| return err;
 }
 ```
@@ -368,7 +368,7 @@ var c = co.spawn(.{}, patrol, .{ &enemy }) catch |err| return err;   // 函数 +
 c.resume();                                          // 跑到下一次让出或者做完；c.is_done()、c.result()
 c.deinit(); // 还挂着就取消它，让出点返回 error.canceled，等它退出后释放栈。
 
-// 生成器写成无栈的：async fn count_to(n: u32) co.Gen(u32) { for (0..n) |i| yield i as u32; }
+// 生成器写成无栈的：async fn count_to(n: u32) co.Gen(u32) { for i in [0..n) { yield i as u32; } }
 ```
 
 - 第七批做了（自己定的细节）：当前协程按线程记，让出的函数不用收 `*Coroutine`（`co.yield_now()` / `co.wait_frames(n)`，事件版 `Io` 在普通函数里等 IO 时就是这样让的）；
@@ -656,7 +656,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。C
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希的进程种子由 `std.sys.startup` 生成。Windows 混合计数器、系统时间、进程与线程编号和地址，Linux 使用 `getrandom`，macOS 使用 `getentropy`，Android 使用 `arc4random_buf`。测试和模糊测试固定种子。这里的进程种子只供哈希使用；需要密码学随机数用 `io.random_bytes`。
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `*fn (*const T, *const T) bool`。
 - **`std.core.fsm`**（`collections/fsm.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：状态、事件是两个枚举，转移表是类型构造器的编译期实参，在类型里的 `comptime` 块里查（同一个状态同一个事件两条、两个父状态、父状态成环是编译错误，报在造实例的地方），查好是一张 `[状态][事件]` 的表：`fire(e)` 和 `fire_with(e, &h)` 返回 `Transition | !Error`，`next_of(s, e)` 返回 `S | null`。`fire(e)` 查一次表（不合法是 `error.invalid_transition`、状态不变），`can(e)`、`next_of(s, e)`，`next(s, e)` 两个都是编译期的、不合法是编译错误。层次状态机：子状态没写的事件交给父状态（算表时就继承好，运行时不往上找），转到复合状态时落到它第一个写的子状态，当前状态总是叶子，`is_in(s)` 问在不在某个复合状态里；`fire_with(e, &h)` 按 UML 的顺序调 `h.exit(s)` / `h.enter(s)`（往上退到和目标共同的祖先、换状态、往下进到目标；自己转到自己是退出再进入；没写哪个方法就不调，`#has_method`）。
-- **`std.core.ecs`**（`collections/ecs.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：`ecs.World(.{ Position, Velocity, Health })`——组件的种类是类型构造器的编译期实参（一个类型的元组，写了两遍是编译错误），每种组件一个稀疏集合（密的组件数组 + 实体下标到位置的表，同 EnTT）；实体是下标加代数（`despawn` 以后下标重用、代数加一，旧的句柄 `alive()` 是 `false`）；`spawn(a, .{ 组件… })`、`add` / `remove` / `get` / `has` / `count`；查询是编译期展开的循环：`for (w.query(.{ *Position, Velocity })) |.{ p, v }| p.x += v.dx;`——一行是和查询一样样子的元组（`*C` 给指针、`C` 给拷贝、`ecs.Entity` 给句柄），开始时挑查的几种里最少的那列走、别的按表查有没有，`query_without(q, .{ Frozen })` 排除；用了不是这个 World 的组件是编译错误。遍历时别增删正在查的那几种组件（删一个会把最后一个挪过来）；只给一个线程用。
+- **`std.core.ecs`**（`collections/ecs.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：`ecs.World(.{ Position, Velocity, Health })`——组件的种类是类型构造器的编译期实参（一个类型的元组，写了两遍是编译错误），每种组件一个稀疏集合（密的组件数组 + 实体下标到位置的表，同 EnTT）；实体是下标加代数（`despawn` 以后下标重用、代数加一，旧的句柄 `alive()` 是 `false`）；`spawn(a, .{ 组件… })`、`add` / `remove` / `get` / `has` / `count`；查询是编译期展开的循环：`for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }`——一行是和查询一样样子的元组（`*C` 给指针、`C` 给拷贝、`ecs.Entity` 给句柄），开始时挑查的几种里最少的那列走、别的按表查有没有，`query_without(q, .{ Frozen })` 排除；用了不是这个 World 的组件是编译错误。遍历时别增删正在查的那几种组件（删一个会把最后一个挪过来）；只给一个线程用。
 - **`std.core.ui_state`**（`collections/ui_state.bsl`；第十六批，用户 2026-12-12 定做成库、不加语法，样子自己定的）：立即模式的界面每帧把画的代码重新跑一遍，控件的状态和算过的东西按“调用处 + 压着的 id”存在 `Store` 里：`state(a, T, init)` 给 `*T`（第一次是 `init`、之后是上一帧留下的，指针跨帧不变），`memo(a, deps, || => f(x))` 在 `deps` 的 `#hash` 变了（或者第一次）才调 `f`，结果按值存；键是 `#src()` 当默认参数拿到的调用处（文件、行、函数）和 id 栈顶混起来，循环里同一行调几次先 `push_id(a, i)`（或者 `id(a, i, || => { … })`），同 egui 的 `push_id`；`begin` / `end` 包一帧，这一帧没用到的在 `end` 时放掉；同一个键换了类型时放掉旧的重建。界面库本身照旧以后再做（用户定：先语言和标准库）；用户 2026-12-13 定：`ui_state`、`ecs`、`fsm` 只是基础的数据类型，完整的界面组合、ECS 框架以后在独立的仓库做。
 - **`std.core.text`**：`[]const u8` 就是 UTF-8；`text.chars(s)`（码点）、`text.graphemes(s)`（字素，照 UAX #29）、`text.words(s)`（词边界，UAX #29；`is_word` 筛出词）、
   `text.line_breaks(s)`（能换行的地方和必须换行的，UAX #14 的默认规则，不分配：往前的上下文记在状态里、往后最多看两个单位；`line_breaks_with(s, .{ .cj_loose = true, .keep_hangul = true })` 按语言定制：小假名前面能断（CSS 的 line-break: loose）、韩文只在空格断（word-break: keep-all））、`text.width(s)`（终端显示宽度）、大小写（完整的映射、词尾的 Σ；

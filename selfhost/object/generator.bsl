@@ -95,13 +95,13 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
     if (!word(f.yields orelse return error.unsupported)) return error.unsupported;
     const body = (f.body orelse return error.unsupported).stmts.items;
     var yields: usize = 0;
-    for (body) |stmt| if (stmt.data == .yield_) yields += 1;
+    for stmt in body { if (stmt.data == .yield_) yields += 1; }
     if (yields == 0 or body.len > 65535 or f.params.len > 65535) return error.unsupported;
     var ctx = Context{
         .code = x64.Bytes.init(arena), .fields = arena.list(x64.Saved), .offsets = arena.map(*hir.Local, u32),
         .lines = arena.list(x64.Line), .states = arena.list(u32), .exits = arena.list(u32),
     };
-    for (f.params) |param| _ = ctx.declare(param) catch |err| return err;
+    for param in f.params { _ = ctx.declare(param) catch |err| return err; }
     const name_line = lines.line_of(f.decl.name_span.begin);
     ctx.lines.push(.{ .offset = 0, .line = name_line }) catch |err| return err;
     ctx.states.push(0) catch |err| return err;
@@ -112,14 +112,14 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
     const destroy = ctx.branch(&.{ 0x0f, 0x85 }) catch |err| return err;
     abi.load(code, rax, frame, state as i32, 4, false) catch |err| return err;
     const jumps = mem.alloc(arena.allocator(), u32, yields + 1) catch |err| return err;
-    for (jumps, 0..) |*target, i| {
+    for *target, i in jumps, [0..) {
         code.byte(0x3d) catch |err| return err; // cmp eax, state
         code.dword(i as u32) catch |err| return err;
         target.* = ctx.branch(&.{ 0x0f, 0x84 }) catch |err| return err;
     }
     code.add(&.{ 0x0f, 0x0b }) catch |err| return err; // 非法状态不能落入生成器正文
     ctx.patch(jumps[0]);
-    for (body, 0..) |stmt, index| {
+    for stmt, index in body, [0..) {
         if (stmt.span.unit != f.unit or code.pos() >= 65535) return error.unsupported;
         const offset = code.pos();
         ctx.lines.push(.{ .offset, .line = lines.line_of(stmt.span.begin) }) catch |err| return err;
@@ -161,7 +161,7 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
     ctx.patch(finished);
     code.add(&.{ 0x31, 0xc0 }) catch |err| return err;
     ctx.save(#offset_of(CoroHeader, "resume") as u32) catch |err| return err;
-    for (ctx.exits.items()) |jump| ctx.patch(jump);
+    for jump in ctx.exits.items() { ctx.patch(jump); }
     const locals = mem.alloc(arena.allocator(), x64.Local, 2) catch |err| return err;
     locals[0] = .{ .name = "frame", .ty = .u64, .param = true, .slot = ptr_slot };
     locals[1] = .{ .name = "mode", .ty = .u32, .param = true, .slot = mode_slot };

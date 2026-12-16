@@ -12,7 +12,7 @@ const Style = struct { bg: u32, fg: u32, radius: f32 };
 
 pub fn Partial(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = ?f.type, .default = null };
+    for f, i in #fields(T), [0..) { fs[i] = .{ .name = f.name, .type = ?f.type, .default = null }; }
     return #Struct(&fs);
 }
 
@@ -20,7 +20,7 @@ pub fn Partial(T: type) type {
 pub fn Pick(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
     comptime var n: usize = 0;
-    for (#fields(T)) |f| {
+    for f in #fields(T) {
         if (f.type == u32) {
             fs[n] = .{ .name = f.name, .type = f.type };
             n += 1;
@@ -36,14 +36,14 @@ fn Same(T: type) type {
 // 字段名做成的枚举（同 Zig 的 std.meta.FieldEnum）：#fields 给 #StructField，#Enum 收 #EnumField
 pub fn FieldEnum(T: type) type {
     comptime var ms: [#fields(T).len]#EnumField = undefined;
-    for (#fields(T), 0..) |f, i| ms[i] = .{ .name = f.name, .value = i as i64 };
+    for f, i in #fields(T), [0..) { ms[i] = .{ .name = f.name, .value = i as i64 }; }
     return #Enum(&ms);
 }
 
 // 每个字段一个变体，再加一个没有载荷的 none（#Union 的变体也是 #StructField，void 是没有载荷）
 pub fn OneOf(T: type) type {
     comptime var vs: [#fields(T).len + 1]#StructField = undefined;
-    for (#fields(T), 0..) |f, i| vs[i] = .{ .name = f.name, .type = f.type };
+    for f, i in #fields(T), [0..) { vs[i] = .{ .name = f.name, .type = f.type }; }
     vs[#fields(T).len] = .{ .name = "none", .type = void };
     return #Union(&vs);
 }
@@ -61,7 +61,7 @@ fn show(v: OneOf(Value)) void {
 // 只覆盖写了的字段
 pub fn apply(base: $T, patch: Partial(T)) T {
     var out = base;
-    for (#fields(T)) |f| {
+    for f in #fields(T) {
         if (#field(patch, f.name)) |v| #field(out, f.name) = v;
     }
     return out;
@@ -82,7 +82,7 @@ pub fn main() void {
     io.println($"same: {Partial(Style) == Partial(Style)} {x}");
 
     io.print("enum:");
-    for (#fields(FieldEnum(Style))) |e| io.print($" {e.name}");
+    for e in #fields(FieldEnum(Style)) { io.print($" {e.name}"); }
     const which: FieldEnum(Style) = .radius;
     io.println($" {#fields(FieldEnum(Style)).len} | {which}={which as i64}");
 

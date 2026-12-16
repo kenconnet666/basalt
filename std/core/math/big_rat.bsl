@@ -316,8 +316,8 @@ pub const RatBig = struct {
         const width = #max(ds.len, (places as usize) + 1);
         const out = mem.alloc(a.allocator(), u8, width + 1).!;
         const pad_zeros = width - ds.len;
-        for (0..pad_zeros) |k| out[k] = '0';
-        for (ds, 0..) |ch, k| out[pad_zeros + k] = ch;
+        for k in [0..pad_zeros) { out[k] = '0'; }
+        for ch, k in ds, [0..) { out[pad_zeros + k] = ch; }
         const int_len = width - places;
         var k = width;
         while (k > int_len) : (k -= 1) out[k] = out[k - 1];
@@ -367,7 +367,7 @@ fn shift_cmp(n: IntBig, d: IntBig, e: i64) i32 {
 fn push_digits(arena: *mem.Arena, acc: IntBig, ds: []const u8, base: u64) IntBig {
     var v: u64 = 0;
     var mul: i64 = 1;
-    for (ds) |ch| {
+    for ch in ds {
         const d: u64 = if (ch >= '0' and ch <= '9') ch - '0' else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10 else ch - 'A' + 10;
         v = v * base + d;
         mul *= base as i64;

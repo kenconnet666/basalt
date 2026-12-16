@@ -16,7 +16,7 @@ import .types;
 pub fn op_type(t: *Type, names: []const []const u8) ?*Type {
     const nd = t.named() orelse return null;
     if (t.data == .enum_) {
-        for (names) |n| {
+        for n in names {
             if (nd.ops.contains(n)) return t;
         }
         return null;
@@ -44,7 +44,7 @@ fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.
     const fs = t.named().?.ops.get_ptr(name) orelse return null;
     var best: ?*hir.Function = null;
     var best_score: usize = 0;
-    for (fs.items) |f| {
+    for f in fs.items {
         const sc = match_score(b, f, args) orelse continue;
         if (best == null or sc > best_score) {
             best = f;
@@ -61,7 +61,7 @@ fn match_score(b: *Body, f: *hir.Function, args: []const *hir.Expr) ?usize {
     const ps = sig.data.function.params;
     if (ps.len != args.len) return null;
     var n: usize = 0;
-    for (args, 0..) |a, i| {
+    for a, i in args, [0..) {
         if (ps[i] == a.ty or ptr_to(ps[i], a.ty)) {
             n += 1;
         } else if (!converts(b, a, ps[i])) {
@@ -84,10 +84,10 @@ fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*
 fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
     const list = c.ops.get_ptr(name) orelse return null;
     var cands: List(OpCand) = .{};
-    for (list.items) |i| gather_ops(c.w, c, i, null, &cands, 0);
+    for i in list.items { gather_ops(c.w, c, i, null, &cands, 0); }
     var best: ?OpCand = null;
     var best_score: usize = 0;
-    for (cands.items) |cd| { // 普通的：一模一样的实参多的先
+    for cd in cands.items { // 普通的：一模一样的实参多的先
         const s = cd.sym;
         if (s.generic) continue;
         resolve(c, s);
@@ -103,7 +103,7 @@ fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr
         cands.deinit(b.al());
         return outcome;
     }
-    for (cands.items) |cd| { // 再找泛型的
+    for cd in cands.items { // 再找泛型的
         if (!cd.sym.generic or !generic_fits(b, cd.sym, args)) continue;
         const f = instantiate(b, cd.sym, args, at) orelse continue;
         if (cd.via) |v| v.used = true;
@@ -127,7 +127,7 @@ fn gather_ops(w: *World, m: *Checker, i: u32, via: ?*Symbol, out: *List(OpCand),
             if (s.unit == no_unit or depth >= 8) return;
             const t = &w.mods[s.unit];
             const l = t.ops.get_ptr(s.member) orelse return;
-            for (l.items) |j| gather_ops(w, t, j, via orelse s, out, depth + 1);
+            for j in l.items { gather_ops(w, t, j, via orelse s, out, depth + 1); }
         },
         else => {},
     }
@@ -140,20 +140,20 @@ fn generic_fits(b: *Body, s: *Symbol, args: []const *hir.Expr) bool {
     if (f.params.len != args.len) return false;
     const a = b.al();
     var vars: List([]const u8) = .{};
-    for (f.params) |p| {
+    for p in f.params {
         if (compile_time_param(p)) { vars.deinit(a); return false; }; // 编译期的参数没法从运算符的两边得到
         infer_vars(p.ty, &vars, a);
     }
     const env = mem.create(a, hir.Env).!;
     env.* = .{};
-    for (f.params, 0..) |p, i| infer(b, p.ty, args[i].ty, env, vars.items);
-    for (vars.items) |v| {
+    for p, i in f.params, [0..) { infer(b, p.ty, args[i].ty, env, vars.items); }
+    for v in vars.items {
         if (!env.contains(v)) { vars.deinit(a); return false; };
     }
     const tpl = Ctx{ .c = &w.mods[s.owner], .env };
     const m = w.mark();
     var ok = true;
-    for (f.params, 0..) |p, i| {
+    for p, i in f.params, [0..) {
         if (!ok) break;
         const pt = resolve_type(tpl, p.ty);
         ok = !is_err(pt) and (pt == args[i].ty or ptr_to(pt, args[i].ty) or converts(b, args[i], pt));
@@ -174,7 +174,7 @@ fn instantiate(b: *Body, s: *Symbol, args: []const *hir.Expr, at: ast.Span) ?*hi
     const fixed = mem.alloc(al, ?hir.Value, np).!;
     const checked = mem.alloc(al, ?*hir.Expr, np).!;
     const lams = mem.alloc(al, ?*ast.Node, np).!;
-    for (0..np) |k| {
+    for k in [0..np) {
         fixed[k] = null;
         checked[k] = args[k];
         lams[k] = null;
@@ -186,7 +186,7 @@ fn instantiate(b: *Body, s: *Symbol, args: []const *hir.Expr, at: ast.Span) ?*hi
 fn only_param(t: *Type, name: []const u8, n: usize, i: usize) ?*Type {
     const fs = t.named().?.ops.get_ptr(name) orelse return null;
     var r: ?*Type = null;
-    for (fs.items) |f| {
+    for f in fs.items {
         const sig = f.ty orelse continue;
         if (sig.data.function.params.len != n) continue;
         if (r != null) return null;
@@ -204,7 +204,7 @@ fn op_operand(b: *Body, n: *ast.Node, t: *Type, name: []const u8, nargs: usize, 
 fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) *hir.Expr {
     const sig = f.ty.?.data.function;
     const xs = mem.alloc(b.al(), *hir.Expr, args.len).!;
-    for (args, 0..) |a, i| {
+    for a, i in args, [0..) {
         const p = sig.params[i];
         var x: *hir.Expr = undefined;
         const owner = f.owner;
@@ -336,8 +336,8 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
     args.push(b.al(), base).!;
     const nargs = 2 + ix.more.len;
     args.push(b.al(), op_operand(b, ix.index, t, "operator[]", nargs, 1)).!;
-    for (ix.more, 0..) |m, i| args.push(b.al(), op_operand(b, m, t, "operator[]", nargs, i + 2)).!;
-    for (args.items) |x| {
+    for m, i in ix.more, [0..) { args.push(b.al(), op_operand(b, m, t, "operator[]", nargs, i + 2)).!; }
+    for x in args.items {
         if (is_err(x.ty)) { const outcome: *hir.Expr = error_expr(b, n.span); args.deinit(b.al()); return outcome; };
     }
     const f = pick_op(b, t, "operator[]", args.items) orelse {
@@ -478,7 +478,7 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
     }
     if (t.data == .array and t.data.array.len <= 64) { // 数组逐个元素（不大，展开写）
         var all: ?*hir.Expr = null;
-        for (0..t.data.array.len) |i| {
+        for i in [0..t.data.array.len) {
             const idx = mk(b, tt.usize_t(), span, .{ .int = i as i512 });
             const ex = mk(b, t.data.array.elem, span, .{ .index = .{ .base = x, .index = idx, .checked = false } });
             const ey = mk(b, t.data.array.elem, span, .{ .index = .{ .base = y, .index = idx, .checked = false } });
@@ -500,7 +500,7 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
 pub fn fields_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
     const tt = b.tt();
     var all: ?*hir.Expr = null;
-    for (t.data.struct_.fields.items, 0..) |f, i| {
+    for f, i in t.data.struct_.fields.items, [0..) {
         const fx = mk(b, f.ty, span, .{ .field = .{ .base = x, .index = i as u32 } });
         const fy = mk(b, f.ty, span, .{ .field = .{ .base = y, .index = i as u32 } });
         const e = value_eq(b, fx, fy, span) orelse {

@@ -175,7 +175,7 @@ pub fn sdivmod(T: type, n: T, d: T, rem: ?*T) T {
 
 test "软件的整数运算：clz、ctz、popcount、64 位的乘和移位，同硬件一样" {
     var s: u64 = 0x9e3779b97f4a7c15;
-    for (0..20000) |i| {
+    for i in [0..20000) {
         s ^= s << 13;
         s ^= s >> 7;
         s ^= s << 17;
@@ -194,7 +194,7 @@ test "软件的整数运算：clz、ctz、popcount、64 位的乘和移位，同
 
 test "软件的整数运算：32、64 位的有符号、无符号除法和余数，同硬件一样" {
     var s: u64 = 0x1234567887654321;
-    for (0..20000) |i| {
+    for i in [0..20000) {
         s ^= s << 13;
         s ^= s >> 7;
         s ^= s << 17;

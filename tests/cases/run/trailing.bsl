@@ -33,12 +33,12 @@ pub fn window(title: []const u8, body: Fn() void) void {
 }
 
 fn each(xs: []const i32, body: Fn(i32) void) void {
-    for (xs) |x| body(x);
+    for x in xs { body(x); }
 }
 
 // 第一个大于 limit 的；没有是 -1（fn 自己的 return：跳出贴进来的代码）
 fn scan(xs: []const i32, limit: i32, body: Fn(i32) void) i32 {
-    for (xs) |x| {
+    for x in xs {
         if (x > limit) return x;
         body(x);
     }
@@ -85,24 +85,24 @@ fn guarded(fail: bool, body: Fn() void) TxError!u32 {
 // 表达式 lambda 也有自己的返回边界。
 fn count_if(xs: []const u32, pred: Fn(u32) bool) usize {
     var n: usize = 0;
-    for (xs) |x| {
+    for x in xs {
         if (pred(x)) n += 1;
     }
     return n;
 }
 
 fn each_u32(xs: []const u32, f: Fn(u32) void) void {
-    for (xs) |x| f(x);
+    for x in xs { f(x); }
 }
 
 // 泛型的 fn：实例带着推出来的 T 贴进来
 fn each_of(xs: []const $T, f: Fn(T) void) void {
-    for (xs) |x| f(x);
+    for x in xs { f(x); }
 }
 
 fn sum_by(xs: []const $T, f: Fn(T) i64) i64 {
     var s: i64 = 0;
-    for (xs) |x| s += f(x);
+    for x in xs { s += f(x); }
     return s;
 }
 
@@ -123,9 +123,9 @@ fn group(name: []const u8, body: Fn() void) void {
 
 fn first_big(xs: []const i32) i32 {
     const open = begin("first");
-    if open {
+    if (open) {
         for x in xs {
-            if x > 1 {
+            if (x > 1) {
                 const outcome: i32 = x;
                 end();
                 return outcome;
@@ -159,7 +159,7 @@ pub fn main() void {
 
     io.print("break:");
     for x in xs {
-        if x == 3 {
+        if (x == 3) {
             break;
         }
         io.print($" {x}");

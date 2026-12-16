@@ -20,8 +20,8 @@ fn f(s: Shape, xs: []const i32, opt: ?i32) void {
         .circle => |.{ .x }| _ = x, // #error(S002): only a struct can be destructured, found i32
         .rect => {},
     }
-    for (xs) |*x| x.* = 0; // #error(S009): can't assign through a constant
-    for (xs, 0.., 0..) |x, i, j| { // #error(S005): the only range is one '0..'
+    for *x in xs { x.* = 0; } // #error(S009): can't assign through a constant
+    for x, i, j in xs, [0..), [0..) { // #error(S005): the only range is one '0..'
         _ = x;
         _ = i;
         _ = j;
@@ -35,10 +35,10 @@ fn apply(v: Vec2, g: Fn(Vec2) i32) i32 {
 
 // 模式：捕获、lambda 的参数和解构同一套检查
 fn patterns(ps: []const Vec2) void {
-    for (ps) |.{ a, b }| { // #error(S002): '.{ a, b }' destructures a tuple, found Vec2
+    for .{ a, b } in ps { // #error(S002): '.{ a, b }' destructures a tuple, found Vec2
         _ = a + b;
     }
-    for (ps, 0..) |.{ .x, .w }, i| { // #error(S012): has no field 'w'
+    for .{ .x, .w }, i in ps, [0..) { // #error(S012): has no field 'w'
         _ = x + w;
         _ = i;
     }

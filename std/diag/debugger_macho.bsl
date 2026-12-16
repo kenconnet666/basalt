@@ -46,14 +46,14 @@ pub fn relocate_macho(d: *Symbols, image: *const remote_protocol.LoadedImage) De
 }
 
 fn still_loaded(lib: *const Symbols, loaded: []const remote_protocol.LoadedImage) bool {
-    for (loaded) |*image| {
+    for *image in loaded {
         if (image.load_address == lib.lo and image.library() and image.matches(&lib.macho_uuid)) return true;
     }
     return false;
 }
 
 fn add_library(d: *Debugger, image: *const remote_protocol.LoadedImage) DebugError!void {
-    for (d.libraries.items) |lib| if (lib.lo == image.load_address) return;
+    for lib in d.libraries.items { if (lib.lo == image.load_address) return; }
     const a = mem.c_allocator();
     const lib = mem.create(a, Symbols) catch return error.out_of_memory;
     lib.* = .{ .a };
@@ -78,7 +78,7 @@ pub fn refresh_macho(d: *Debugger, loaded: []const remote_protocol.LoadedImage) 
         lib.deinit();
         mem.destroy(lib.a, lib);
     }
-    for (loaded) |*image| {
+    for *image in loaded {
         if (image.library() and image.uuid.len != 0) add_library(d, image) catch continue;
     }
     d.eh_loaded = true;
@@ -103,7 +103,7 @@ test "Mach-O：按 UUID 识别动态库，忽略残缺快照，移除同址换�
         const lib = mem.create(a, Symbols) catch |err| return err;
         lib.* = .{ .a, .lo = 0, .hi = 1024 };
         d.libraries.push(a, lib) catch |err| return err;
-        for (0..16) |i| lib.macho_uuid[i] = i as u8;
+        for i in [0..16) { lib.macho_uuid[i] = i as u8; }
         relocate_macho(lib, &loaded[0]) catch |err| return err;
         #expect(lib.lo == 8192 and lib.hi == 9216 and lib.base == 8192) catch |err| return err;
         d.bps.push(a, .{ .id = 1, .addr = 8192, .inserted = false, .saved = 0 }) catch |err| return err;

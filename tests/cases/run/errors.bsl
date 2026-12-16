@@ -17,7 +17,7 @@ const ParseError = error{ empty, bad_digit };
 fn parse(s: []const u8) ParseError!u32 {
     if (s.len == 0) return error.empty;
     var n: u32 = 0;
-    for (s) |ch| {
+    for ch in s {
         if (ch < '0' or ch > '9') return error.bad_digit;
         n = n * 10 + (ch - '0');
     }

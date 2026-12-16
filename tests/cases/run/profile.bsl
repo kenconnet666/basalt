@@ -8,7 +8,7 @@ import std.core.prof;
 fn work(n: u32) u32 {
     var z = prof.zone(#src(), "work");
     var s: u32 = 0;
-    for (0..n) |i| s += i as u32;
+    for i in [0..n) { s += i as u32; }
     const exit_value = s;
     z.deinit();
     return exit_value;

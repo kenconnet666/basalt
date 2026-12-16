@@ -85,7 +85,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) any
 // 测试文件旁边的 __snapshots__/<文件名去掉 .bsl>
 fn snapshot_dir(a: mem.Allocator, key: []const u8) []u8 {
     var cut: usize = 0;
-    for (key, 0..) |ch, i| {
+    for ch, i in key, [0..) {
         if (ch == '/' or ch == '\\') cut = i + 1;
     }
     var stem = key[cut..];
@@ -251,7 +251,7 @@ const Runner = struct {
             if (naps < 25) return;
             const now = time.monotonic_ns();
             var g = self.mu.lock();
-            for (self.jobs) |*j| {
+            for *j in self.jobs {
                 const s = #atomic_load(&j.started, .acquire);
                 if (s == 0 or j.done or now < s) continue;
                 const secs = (now - s) / 1000000000;
@@ -304,12 +304,12 @@ fn add_corpus(a: mem.Allocator, jobs: *List(Job), t: *const Test, name: []const 
     const dir = if (t.corpus) |p| c.span(p) else "";
     const entries = fs.read_dir_path(a, dir) catch &.{};
     const release_value: Fn() void = || => {
-        for (entries) |e| mem.free(a, e.name);
+        for e in entries { mem.free(a, e.name); }
         mem.free(a, entries);
     };
     sort.sort_by(a, entries, by_name).!;
     var any = false;
-    for (entries) |e| {
+    for e in entries {
         if (e.is_dir or e.name.len == 0 or e.name[0] == '.') continue;
         any = true;
         var buf: [512]u8 = undefined;
@@ -359,14 +359,14 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     }
     var jobs: List(Job) = .{};
     const release_value: Fn() void = || => {
-        for (jobs.items) |j| {
+        for j in jobs.items {
             c.free_z(a, j.name);
             mem.free(a, j.data);
             mem.free(a, j.unreadable);
         }
     };
     var skipped: u32 = 0;
-    for (0..count) |i| {
+    for i in [0..count) {
         const t = &tests[i];
         const name = c.span(t.name);
         if (!by_tag.selects(c.span(t.tags))) {
@@ -379,7 +379,7 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
             continue;
         }
         const runs: usize = if (t.each != null) t.cases else 1;
-        for (0..runs) |k| {
+        for k in [0..runs) {
             var buf: [512]u8 = undefined;
             const full = if (t.each != null) fmt.buf_print(&buf, $"{name}[{k}]") catch name else name;
             if (!selected(full, filters.items)) continue;
@@ -389,14 +389,14 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     // 先后：并行的按测试表的先后，再是 @serial 的
     const order = mem.alloc(a, usize, jobs.items.len).!;
     var n: usize = 0;
-    for (jobs.items, 0..) |j, i| {
+    for j, i in jobs.items, [0..) {
         if (!j.serial) {
             order[n] = i;
             n += 1;
         }
     }
     const parallel = n;
-    for (jobs.items, 0..) |j, i| {
+    for j, i in jobs.items, [0..) {
         if (j.serial) {
             order[n] = i;
             n += 1;
@@ -415,8 +415,8 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
         pool.push(a, th).!;
     }
     r.work();
-    for (pool.items) |*th| th.join();
-    for (order[parallel..]) |k| { // @serial 的：并行的都跑完了，一个个在主线程上跑
+    for *th in pool.items { th.join(); }
+    for k in order[parallel..] { // @serial 的：并行的都跑完了，一个个在主线程上跑
         r.run(&r.jobs[k]);
         r.finish(&r.jobs[k]);
     }

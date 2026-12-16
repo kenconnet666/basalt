@@ -77,7 +77,7 @@ pub fn count(xs: []const $T, x: T) usize {
 // 一样长、每个元素 ==
 pub fn eql(xs: []const $T, ys: []const T) bool {
     if (xs.len != ys.len) return false;
-    for (xs, ys) |x, y| {
+    for x, y in xs, ys {
         if (x != y) return false;
     }
     return true;
@@ -95,7 +95,7 @@ pub fn reverse(xs: []$T) void {
 }
 
 pub fn fill(xs: []$T, v: T) void {
-    for (xs) |*x| x.* = v;
+    for *x in xs { x.* = v; }
 }
 
 pub fn swap(xs: []$T, i: usize, j: usize) void {
@@ -108,7 +108,7 @@ pub fn swap(xs: []$T, i: usize, j: usize) void {
 pub fn min(xs: []const $T) ?T {
     if (xs.len == 0) return null;
     var m = xs[0];
-    for (xs[1..]) |x| {
+    for x in xs[1..] {
         if (before(x, m)) m = x;
     }
     return m;
@@ -117,7 +117,7 @@ pub fn min(xs: []const $T) ?T {
 pub fn max(xs: []const $T) ?T {
     if (xs.len == 0) return null;
     var m = xs[0];
-    for (xs[1..]) |x| {
+    for x in xs[1..] {
         if (before(m, x)) m = x;
     }
     return m;
@@ -126,12 +126,12 @@ pub fn max(xs: []const $T) ?T {
 // 加起来（空的是 0；整数溢出同 +）
 pub fn sum(xs: []const $T) T {
     var s: T = 0;
-    for (xs) |x| s += x;
+    for x in xs { s += x; }
     return s;
 }
 
 pub fn is_sorted(xs: []const $T) bool {
-    for (1..xs.len) |i| {
+    for i in [1..xs.len) {
         if (before(xs[i], xs[i - 1])) return false;
     }
     return true;
@@ -162,10 +162,10 @@ pub fn sort_by(xs: []$T, less: *fn (*const T, *const T) bool) void {
 // 几段字符串用 sep 接起来：parts.join(a, ", ")；结果从 a 分配（以前是 str.join(a, sep, parts)，分配器在前当不了方法）
 pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) mem.Error![]u8 {
     var n: usize = 0;
-    for (parts, 0..) |p, i| n += p.len + (if (i > 0) sep.len else 0);
+    for p, i in parts, [0..) { n += p.len + (if (i > 0) sep.len else 0); }
     const out = mem.alloc(a, u8, n) catch |err| return err;
     var at: usize = 0;
-    for (parts, 0..) |p, i| {
+    for p, i in parts, [0..) {
         if (i > 0) {
             mem.copy(out[at .. at + sep.len], sep);
             at += sep.len;
@@ -218,7 +218,7 @@ fn depth_limit(n: usize) u32 {
 }
 
 fn insertion(T: type, C: type, xs: []T, c: C) void {
-    for (1..xs.len) |i| {
+    for i in [1..xs.len) {
         const v = xs[i];
         var j = i;
         while (j > 0 and c.less(&v, &xs[j - 1])) : (j -= 1) xs[j] = xs[j - 1];
@@ -352,7 +352,7 @@ test "排序：大的、全一样的、已经排好的、倒着的（走到快�
     const xs = mem.alloc(a, u64, n) catch |err| return err;
     const run_checks: Fn() anyerror!void = || => {
         var seed: u64 = 12345;
-        for (xs) |*x| {
+        for *x in xs {
             seed = seed *% 6364136223846793005 +% 1442695040888963407;
             x.* = seed >> 40;
         }
@@ -361,7 +361,7 @@ test "排序：大的、全一样的、已经排好的、倒着的（走到快�
         fill(xs, 4);
         sort(xs);
         #expect(is_sorted(xs)) catch |err| return err;
-        for (xs, 0..) |*x, i| x.* = i;
+        for *x, i in xs, [0..) { x.* = i; }
         sort(xs);
         #expect(is_sorted(xs)) catch |err| return err;
         reverse(xs);

@@ -11,7 +11,7 @@ const Html = struct {
     count: u32 = 0,
 
     fn put(self: *Html, s: []const u8) void {
-        for (s) |ch| {
+        for ch in s {
             self.buf[self.len] = ch;
             self.len += 1;
         }

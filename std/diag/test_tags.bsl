@@ -45,10 +45,10 @@ pub const TagFilter = struct {
     pub fn selects(self: *const TagFilter, tags: []const u8) bool {
         if (self.include.items.len > 0) {
             var hit = false;
-            for (self.include.items) |t| hit = hit or has(tags, t);
+            for t in self.include.items { hit = hit or has(tags, t); }
             if (!hit) return false;
         }
-        for (self.exclude.items) |t| {
+        for t in self.exclude.items {
             if (has(tags, t)) return false;
         }
         if (!self.explicit and !self.all and has(tags, "slow")) return false;

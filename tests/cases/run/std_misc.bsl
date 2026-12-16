@@ -20,7 +20,7 @@ pub fn main() anyerror!void {
     io.println($"dates {d0} {d1} {d2}");
     const t0 = time.Instant.now();
     var x: u64 = 0;
-    for (0..100000) |i| x +%= i;
+    for i in [0..100000) { x +%= i; }
     const el = t0.elapsed();
     const now = time.DateTime.now_utc();
     const mono: []const u8 = if (el.ns < 60000000000) "ok" else "bad";

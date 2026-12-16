@@ -40,7 +40,7 @@ const not_ported = [_][]const u8{
 };
 
 fn ported(code: []const u8) bool {
-    for (not_ported) |c| {
+    for c in not_ported {
         if (c == code) return false;
     }
     return true;
@@ -89,9 +89,9 @@ pub fn dump_check(a: mem.Allocator, path: []const u8) mem.Error!void {
     w.setup();
     check_world(&w);
     w.adjust_warnings();
-    for (w.diags.items) |d| {
+    for d in w.diags.items {
         io.println($"{place(&p, d.span)}: {d.code} {d.message}");
-        for (d.notes.items) |n| io.println($"    note {place(&p, n.span)}: {n.message}");
+        for n in d.notes.items { io.println($"    note {place(&p, n.span)}: {n.message}"); }
     }
     tt.deinit();
     expects.deinit(al);
@@ -125,14 +125,14 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
     w.adjust_warnings();
 
     var r = CaseResult{};
-    for (w.functions.items) |f| {
+    for f in w.functions.items {
         if (f.body != null) r.checked_fns += 1;
     }
 
     // 比：诊断对期望（同 C++ 的 match_diags）；装模块时报的（import 找不到、语法错）也算
     var why: List(u8) = .{};
     const run_check_case: Fn() mem.Error!CaseResult = || => {
-        for (p.diags.items) |d| {
+        for d in p.diags.items {
             if (!ported(d.code)) continue;
             if (d.file != p.units.items[0].path) {
                 why.append_slice(al, fmt.alloc_print(al, $"  unexpected: {d.file}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause;
@@ -141,13 +141,13 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
             const line = line_of(text, d.begin);
             if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
         }
-        for (w.diags.items) |d| {
+        for d in w.diags.items {
             if (!ported(d.code) or (!hints and d.severity == .hint)) continue;
             var line: u32 = 0;
             if (d.span.unit == 0) {
                 line = line_of(text, d.span.begin);
             } else {
-                for (d.notes.items) |n| { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
+                for n in d.notes.items { // 别的模块里报的（泛型实例）：算在附注里第一个落在用例文件里的那行
                     if (n.span.unit == 0) {
                         line = line_of(text, n.span.begin);
                         break;
@@ -161,7 +161,7 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) mem.Error!Cas
             }
             if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
         }
-        for (expects.items) |e| {
+        for e in expects.items {
             if (e.code.len != 0 and !ported(e.code)) {
                 r.skipped += 1;
                 continue;
@@ -198,11 +198,11 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) mem.Error!Ca
     }
     var why: List(u8) = .{};
     const run_syntax_case: Fn() mem.Error!CaseResult = || => {
-        for (diags.list.items) |d| {
+        for d in diags.list.items {
             const line = line_of(text, d.begin);
             if (!match(expects.items, line, d.code, d.message)) (why.append_slice(al, fmt.alloc_print(al, $"  unexpected: line {line}: {d.code} {d.message}\n") catch |cause| return cause) catch |cause| return cause);
         }
-        for (expects.items) |e| {
+        for e in expects.items {
             if (!e.matched) (why.append_slice(al, fmt.alloc_print(al, $"  missing: line {e.line}: {e.code} {e.text}\n") catch |cause| return cause) catch |cause| return cause);
         }
         return .{ .ok = why.items.len == 0, .why = mem.dupe(a, u8, why.items) catch |cause| return cause, .compared = expects.items.len as u32 };
@@ -236,7 +236,7 @@ fn directive(l: []const u8) ?[]const u8 {
 
 // 一条诊断对上一条还没对上的期望（同一行、编号一样或者没写、说法里有写的那段）
 fn match(expects: []Expect, line: u32, code: []const u8, message: []const u8) bool {
-    for (expects) |*e| {
+    for *e in expects {
         if (e.matched or e.line != line) continue;
         if (e.code.len != 0 and e.code != code) continue;
         if (e.text.len != 0 and message.index_of(e.text) == null) continue;
@@ -258,7 +258,7 @@ fn run_cases(dir: []const u8, hints: bool) anyerror!Tally {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var t = Tally{};
-    for (io.blocking().read_dir(al, dir) catch |cause| { arena.deinit(); return cause; }) |e| {
+    for e in (io.blocking().read_dir(al, dir) catch |cause| { arena.deinit(); return cause; }) {
         if (e.name[0] == '_') continue;
         const full = io.path.join(al, dir, e.name).!;
         const path = if (e.is_dir) io.path.join(al, full, "main.bsl").! else if (e.name.ends_with(".bsl")) full else continue;

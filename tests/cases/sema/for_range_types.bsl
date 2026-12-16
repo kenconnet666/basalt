@@ -3,6 +3,6 @@ pub fn main() void {
     const x: f64 = 3.0;
     const a: u8 = 1;
     const b: i64 = 2;
-    for (0..x) |_| {} // #error(S002): a range needs integers, found f64
-    for (a..b) |_| {} // #error(S008): signed and unsigned integers don't mix
+    for _ in [0..x) {} // #error(S002): a range needs integers, found f64
+    for _ in [a..b) {} // #error(S008): signed and unsigned integers don't mix
 }

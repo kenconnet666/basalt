@@ -36,10 +36,10 @@ fn run(d: u64, steps: u64) u64 {
 
 pub fn main() void {
     const steps: u64 = 2000000;
-    for ([_]u64{ 0, 1, 4, 16, 64 }) |d| {
+    for d in ([_]u64{ 0, 1, 4, 16, 64 }) {
         var best: f64 = 1e30;
         var r: u64 = 0;
-        for (0..5) |_| {
+        for _ in [0..5) {
             const t0 = time.Instant.now();
             r = run(d, steps);
             const ns = time.Instant.now().since(t0).ns as f64 / steps as f64;

@@ -173,7 +173,7 @@ fn arc(a: mem.Allocator, out: *List(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot
     const k = 4.0 / 3.0 * #tan(step / 4);
     const e = Ellipse{ .cx, .cy, .rx, .ry, .cp, .sp };
     var t0 = theta1;
-    for (0..n) |i| {
+    for i in [0..n) {
         const last = i + 1 == n;
         const t1 = if (last) theta1 + dtheta else t0 + step;
         const a0 = e.point_at(t0);

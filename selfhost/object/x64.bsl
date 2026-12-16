@@ -72,13 +72,13 @@ pub const Coroutine = struct {
         if (f.locals.len > 2 and f.locals[2].scope == 0 and f.locals[2].param) return error.invalid_object;
         if (self.states.len == 0 or self.states[0] != 0 or self.bytes % 16 != 0 or self.bytes < #size_of(CoroHeader)) return error.invalid_object;
         var row: usize = 0;
-        for (self.states, 0..) |off, i| {
+        for off, i in self.states, [0..) {
             if (off >= f.body.len or (i != 0 and self.states[i - 1] >= off)) return error.invalid_object;
             while (row < f.lines.len and f.lines[row].offset < off) row += 1;
             if (row == f.lines.len or f.lines[row].offset != off) return error.invalid_object;
         }
         var end: u32 = (#size_of(CoroHeader) as u32) + 8; // 帧头之后先放 u64 的让出值
-        for (self.fields) |field| {
+        for field in self.fields {
             const size = field.ty.layout(types) catch |err| return err;
             if (!schema.valid_name(field.name) or field.offset < end or field.offset > self.bytes or field.offset % size.alignment != 0 or
                 size.bytes > self.bytes - field.offset or field.start >= f.body.len or (field.param and field.start != 0)) return error.invalid_object;
@@ -114,23 +114,23 @@ pub const Function = struct {
         } else if (self.result_local != null) return error.invalid_object;
         if (!schema.valid_name(self.name) or !schema.valid_name(self.source) or extent == 0 or extent > 65535) return error.invalid_object;
         if (self.line == 0 or self.line > 0xffffff or self.lines.len == 0 or self.lines[0].offset != 0 or self.imports.len > 65535) return error.invalid_object;
-        for (self.lines, 0..) |row, i| {
+        for row, i in self.lines, [0..) {
             if (row.line == 0 or row.line > 0xffffff or row.offset >= extent) return error.invalid_object;
             if (i != 0 and row.offset <= self.lines[i - 1].offset) return error.invalid_object;
         }
         // 按字节记录最后占用位置，避免把同一槽的不同宽度误判为互不相交。
-        for (occupied) |*last| last.* = 0;
+        for *last in occupied { last.* = 0; }
         var local_seen = false;
         _ = Scopes.init(self.blocks, self.body.len) catch return error.invalid_object;
-        for (self.other_sources) |path| if (!schema.valid_name(path)) return error.invalid_object;
-        for (self.inlinees) |origin| {
+        for path in self.other_sources { if (!schema.valid_name(path)) return error.invalid_object; }
+        for origin in self.inlinees {
             if (origin.file > self.other_sources.len) return error.invalid_object;
             if (!schema.valid_name(origin.name) or origin.line == 0 or origin.line > 0xffffff or origin.params.len > 16382) return error.invalid_object;
             _ = origin.result.layout(types) catch |err| return err;
-            for (origin.params) |ty| _ = ty.layout(types) catch |err| return err;
+            for ty in origin.params { _ = ty.layout(types) catch |err| return err; }
         }
         var row: usize = 0;
-        for (self.blocks) |block| {
+        for block in self.blocks {
             const site = block.site orelse continue;
             if (site.origin >= self.inlinees.len or site.call_line > 0xffffff) return error.invalid_object;
             while (row < self.lines.len and self.lines[row].offset < block.begin) row += 1;
@@ -139,14 +139,14 @@ pub const Function = struct {
         var scope: u32 = 0;
         var param_index: usize = 0;
         var params: []const Type = &.{};
-        for (self.locals) |v| {
+        for v in self.locals {
             const size = v.storage(types) catch |err| return err;
             if (v.param and v.ty == .composite and self.types[v.ty.composite] == .array) return error.invalid_object;
             if (v.scope < scope or v.scope > self.blocks.len) return error.invalid_object;
             if (scope != v.scope) {
                 if (param_index != params.len) return error.invalid_object;
                 // 中间可以有不含变量的词法块，但不能漏掉内联函数签名要求的形参。
-                for (self.blocks[scope .. v.scope - 1]) |skipped| {
+                for skipped in self.blocks[scope .. v.scope - 1] {
                     if (skipped.site) |site| if (self.inlinees[site.origin].params.len != 0) return error.invalid_object;
                 }
                 scope = v.scope;
@@ -170,15 +170,15 @@ pub const Function = struct {
                     param_index += 1;
                 }
             } else local_seen = true;
-            for (occupied[v.slot - size.bytes .. v.slot]) |*last| {
+            for *last in occupied[v.slot - size.bytes .. v.slot] {
                 if (last.* > v.start) return error.invalid_object;
                 last.* = end as u16;
             }
         }
         if (scope != self.blocks.len or param_index != params.len) return error.invalid_object;
-        for (self.imports) |name| if (!schema.valid_name(name) or name == self.name) return error.invalid_object;
+        for name in self.imports { if (!schema.valid_name(name) or name == self.name) return error.invalid_object; }
         var end: u32 = 0;
-        for (self.calls) |call| {
+        for call in self.calls {
             if (call.stack > max_stack or call.top > max_stack) return error.invalid_object;
             const at = call.offset;
             if (at < end or at >= self.body.len or self.body.len - at < 5 or call.symbol >= self.imports.len) return error.invalid_object;
@@ -205,9 +205,9 @@ pub const Function = struct {
         if (windows and records > 32765) return error.invalid_object;
         var out = Bytes.init(arena);
         var top: u32 = 1;
-        for (self.locals) |v| top = #max(top, v.slot);
+        for v in self.locals { top = #max(top, v.slot); }
         var space: u32 = if (windows) 32 else 0;
-        for (self.calls) |call| {
+        for call in self.calls {
             top = #max(top, call.top);
             space = #max(space, call.stack);
         }
@@ -248,7 +248,7 @@ pub const Function = struct {
         if (cursor.hidden) |reg| (abi.save_hidden(&out, reg, hidden.?) catch |err| return err);
         const ranges = mem.alloc(arena.allocator(), Range, self.locals.len) catch |err| return err;
         var params: u16 = 0;
-        for (self.locals, 0..) |v, i| {
+        for v, i in self.locals, [0..) {
             if (!v.param or v.scope != 0) break;
             const loc = cursor.next((v.ty.layout(types) catch |err| return err).bytes);
             abi.receive(&out, loc, v.slot) catch |err| return err;
@@ -257,12 +257,12 @@ pub const Function = struct {
         }
         const body_at = out.pos();
         if (body_at + extent > 65535) return error.invalid_object;
-        for (self.locals, 0..) |v, i| {
+        for v, i in self.locals, [0..) {
             if (!v.param or v.scope != 0) ranges[i].begin = body_at + v.start;
             ranges[i].end = body_at + self.live_end(v, extent);
         }
         const blocks = mem.dupe(arena.allocator(), Block, self.blocks) catch |err| return err;
-        for (blocks) |*block| {
+        for *block in blocks {
             block.begin += body_at;
             block.end += body_at;
         }
@@ -344,7 +344,7 @@ pub const Bytes = struct {
     }
 
     pub fn zeros(self: *Bytes, n: usize) Error!void {
-        for (0..n) |_| (self.byte(0) catch |err| return err);
+        for _ in [0..n) { (self.byte(0) catch |err| return err); }
     }
 
     pub fn pad(self: *Bytes, alignment: u32) Error!void {

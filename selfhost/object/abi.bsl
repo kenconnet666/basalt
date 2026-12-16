@@ -200,7 +200,7 @@ pub fn invoke(out: *Bytes, windows: bool, types: []const schema.Layout, symbol: 
     var top = result.slot;
     var cursor = Cursor.init(windows, size.bytes);
     // 第一遍算完整个栈参数区。Win64 的每一份间接实参副本必须单独 16 字节对齐。
-    for (args) |v| {
+    for v in args {
         top = #max(top, v.slot);
         _ = cursor.next((v.storage(types) catch |err| return err).bytes);
         if (cursor.stack > max_stack) return error.invalid_object;
@@ -208,7 +208,7 @@ pub fn invoke(out: *Bytes, windows: bool, types: []const schema.Layout, symbol: 
     var space = cursor.stack;
     cursor = Cursor.init(windows, size.bytes);
     if (cursor.hidden) |reg| (address(out, reg, rbp, -(result.slot as i32)) catch |err| return err);
-    for (args) |v| {
+    for v in args {
         const part = cursor.next((v.storage(types) catch |err| return err).bytes);
         const src = -(v.slot as i32);
         if (part.indirect) {
@@ -247,7 +247,7 @@ test "目标文件写出：间接返回、寄存器不足与整块转栈" {
 
     var sysv = Cursor.init(false, 16);
     #expect(sysv.hidden == null) catch |err| return err;
-    for (0..5) |_| (#expect(sysv.next(8).first != null) catch |err| return err);
+    for _ in [0..5) { (#expect(sysv.next(8).first != null) catch |err| return err); }
     const pair = sysv.next(16);
     #expect(pair.first == null and !pair.indirect and pair.stack == 0) catch |err| return err;
     #expect(sysv.next(8).first.? == 9 and sysv.stack == 16) catch |err| return err;

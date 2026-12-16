@@ -41,7 +41,7 @@ pub fn main() void {
     var steps: u32 = 0;
     var k: u32 = 0;
     run: switch (k) {
-        0...5 => {
+        [0..5] => {
             steps += 1;
             k += 1;
             continue :run k;

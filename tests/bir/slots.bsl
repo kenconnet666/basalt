@@ -34,7 +34,7 @@ fn aliases(n: u32) u32 {
 @inline(.never)
 fn branch(flag: bool) u32 {
     var current: u32 = 2;
-    if flag {
+    if (flag) {
         add(&current, 8);
     } else {
         current = 19;
@@ -47,7 +47,7 @@ fn iterations(n: u32) u32 {
     var counter: u32 = 5;
     var sum: u32 = 0;
     for i in [0..n) {
-        if i % 2 == 0 {
+        if (i % 2 == 0) {
             add(&counter, 4);
             continue;
         }
@@ -159,36 +159,36 @@ pub fn main() anyerror!void {
     var args = io.process.args(a) catch |err| return err;
     const n = args.list.len;
     args.deinit(a);
-    if n == 2 {
+    if (n == 2) {
         _ = in_bounds(3);
     }
-    if args.list.len == 3 {
+    if (args.list.len == 3) {
         _ = view_length(6);
     }
     var packet = Packet{ .header = 42, .data = .{ 5, 6 } };
     volatile_array(&packet, 1);
-    if packet.header != 42 or packet.data[1] != 7 {
+    if (packet.header != 42 or packet.data[1] != 7) {
         return error.packed_value;
     }
-    if matrix(1) != 546 or ordered() != 1102 or view_length(4) != 3 or in_bounds(1) != 2 {
+    if (matrix(1) != 546 or ordered() != 1102 or view_length(4) != 3 or in_bounds(1) != 2) {
         return error.array;
     }
-    if aliases(4) != 46 or branch(true) != 11 or branch(false) != 20 {
+    if (aliases(4) != 46 or branch(true) != 11 or branch(false) != 20) {
         return error.alias;
     }
-    if iterations(0) != 5 or iterations(5) != 3123 {
+    if (iterations(0) != 5 or iterations(5) != 3123) {
         return error.loop;
     }
-    if record(2) != 7117 or fields(10) != 13 or assigned(53) != 53 {
+    if (record(2) != 7117 or fields(10) != 13 or assigned(53) != 53) {
         return error.record;
     }
     var got: u32 = 0;
     const value = leave(&got, false) catch |err| return err;
-    if value != 13 or got != 20 {
+    if (value != 13 or got != 20) {
         return error.saved_value;
     }
     if (leave(&got, true)) |_| return error.expected else |_| {}
-    if got != 22 {
+    if (got != 22) {
         return error.cleanup;
     }
     io.println("slots ok");

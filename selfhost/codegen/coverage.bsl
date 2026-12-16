@@ -145,7 +145,7 @@ pub fn end(e: *Emitter) void {
     if (st.regions.items.len == 0) { release(); return; };
     const items = st.regions.items;
     const digest = hash.xxh64((items.ptr as [*]const u8)[0 .. items.len * #size_of(Region)], 0) | 1; // Region 全是 u32，没有空隙
-    for (st.incs.items) |call| {
+    for call in st.incs.items {
         e.api.set_operand(call, 1, e.api.const_int(e.int_t(64), digest, 0)); // 哈希是 i64（和目标无关）
         e.api.set_operand(call, 2, e.i32_const(st.counters));
     }

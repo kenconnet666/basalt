@@ -20,13 +20,13 @@ pub const Hmac(H: type) = struct {
         var k = #zero([H.block_len]u8);
         if (key.len > H.block_len) {
             const d = H.hash(key);
-            for (0..d.len) |i| k[i] = d[i];
+            for i in [0..d.len) { k[i] = d[i]; }
         } else {
-            for (0..key.len) |i| k[i] = key[i];
+            for i in [0..key.len) { k[i] = key[i]; }
         }
         var ipad: [H.block_len]u8 = undefined;
         var opad: [H.block_len]u8 = undefined;
-        for (0..H.block_len) |i| {
+        for i in [0..H.block_len) {
             ipad[i] = k[i] ^ 0x36;
             opad[i] = k[i] ^ 0x5c;
         }
@@ -79,7 +79,7 @@ pub const Hkdf(H: type) = struct {
             t = m.final();
             t_len = H.digest_len;
             const n = #min(out.len - done, H.digest_len);
-            for (0..n) |i| out[done + i] = t[i];
+            for i in [0..n) { out[done + i] = t[i]; }
             done += n;
             counter +%= 1;
         }
@@ -90,7 +90,7 @@ pub const Hkdf(H: type) = struct {
 pub fn timing_safe_eql(a: []const u8, b: []const u8) bool {
     if (a.len != b.len) return false;
     var diff: u8 = 0;
-    for (0..a.len) |i| diff |= a[i] ^ b[i];
+    for i in [0..a.len) { diff |= a[i] ^ b[i]; }
     return #black_box(diff) == 0;
 }
 
@@ -105,9 +105,9 @@ import .sha2.{Sha224, Sha256, Sha384, Sha512};
 
 // 测试用：十六进制解成字节，放进 buf
 pub fn unhex(buf: []u8, s: []const u8) []u8 {
-    for (0 .. s.len / 2) |i| {
+    for i in [0 .. s.len / 2) {
         var v: u8 = 0;
-        for (0..2) |k| {
+        for k in [0..2) {
             const c = s[2 * i + k];
             v = v * 16 + (if (c <= '9') c - '0' else (c | 0x20) - 'a' + 10);
         }
@@ -133,10 +133,10 @@ test "SHA-2：FIPS 180 的例子（空的、abc、448 位、一百万个 a）" {
     const long512 = Sha512.hash("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu");
     #expect(long512[0..] == unhex(&b, "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909")) catch |err| return err;
     var chunk: [1000]u8 = undefined;
-    for (&chunk) |*c| c.* = 'a';
+    for *c in &chunk { c.* = 'a'; }
     var h = Sha256.init();
     var h5 = Sha512.init();
-    for (0..1000) |_| {
+    for _ in [0..1000) {
         h.update(&chunk);
         h5.update(chunk[0..999]);
         h5.update(chunk[0..1]);
@@ -150,18 +150,18 @@ test "SHA-2：FIPS 180 的例子（空的、abc、448 位、一百万个 a）" {
 test "HMAC（RFC 4231）和 HKDF（RFC 5869）" {
     var b: [64]u8 = undefined;
     var key = #zero([131]u8);
-    for (key[0..20]) |*k| k.* = 0x0b;
+    for *k in key[0..20] { k.* = 0x0b; }
     var mac: [32]u8 = undefined;
     Hmac(Sha256).create(&mac, "Hi There", key[0..20]);
     #expect(mac[0..] == unhex(&b, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")) catch |err| return err;
     var mac5: [64]u8 = undefined;
     Hmac(Sha512).create(&mac5, "Hi There", key[0..20]);
     #expect(mac5[0..] == unhex(&b, "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854")) catch |err| return err;
-    for (&key) |*k| k.* = 0xaa; // 比块长的密钥先哈希
+    for *k in &key { k.* = 0xaa; } // 比块长的密钥先哈希
     Hmac(Sha256).create(&mac, "Test Using Larger Than Block-Size Key - Hash Key First", &key);
     #expect(mac[0..] == unhex(&b, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")) catch |err| return err;
     var ikm: [22]u8 = undefined;
-    for (&ikm) |*k| k.* = 0x0b;
+    for *k in &ikm { k.* = 0x0b; }
     var sb: [13]u8 = undefined;
     var ib: [10]u8 = undefined;
     const prk = Hkdf(Sha256).extract(unhex(&sb, "000102030405060708090a0b0c"), &ikm);

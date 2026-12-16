@@ -83,7 +83,7 @@ pub fn main() anyerror!void {
     // 绝对路径里的 . 和 ..、混着的 / 和 \：同一个文件（Windows 上加了 \\?\ 以后系统不管，要 std 自己去掉）
     const cwd = process.cwd(a) catch |err| { io.free_dir(a, entries); mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };
     var cut: usize = 0;
-    for (cwd, 0..) |ch, i| {
+    for ch, i in cwd, [0..) {
         if (ch == '/' or ch == '\\') cut = i;
     }
     io.write_file(fs, "basalt-files-dots.txt", "dots") catch |err| { mem.free(a, cwd); io.free_dir(a, entries); mem.free(a, t3); mem.free(a, t2); mem.free(a, text); return err; };

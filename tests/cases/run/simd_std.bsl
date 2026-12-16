@@ -50,7 +50,7 @@ pub fn main() void {
     // each：y = x * a + y，19 个（两批 8 个、尾部 3 个）；each_mut：就地平方；块里用 #reduce_add 按批加起来
     var xs: [19]f32 = undefined;
     var ys: [19]f32 = undefined;
-    for (0..19) |i| {
+    for i in [0..19) {
         xs[i] = i as f32;
         ys[i] = 2;
     }
@@ -59,7 +59,7 @@ pub fn main() void {
         y.* = x.* * a + y.*;
     });
     var sq: [11]i32 = undefined;
-    for (0..11) |i| sq[i] = i as i32;
+    for i in [0..11) { sq[i] = i as i32; }
     sq[10] = 10;
     var sum: i32 = 0;
     var batches: u32 = 0;

@@ -32,7 +32,7 @@ import std.crypto;
 
 fn unhex(a: mem.Allocator, s: []const u8) anyerror![]u8 {
     const out = mem.alloc(a, u8, s.len / 2) catch |err| return err;
-    for (0..out.len) |i| out[i] = nibble(s[2 * i]) << 4 | nibble(s[2 * i + 1]);
+    for i in [0..out.len) { out[i] = nibble(s[2 * i]) << 4 | nibble(s[2 * i + 1]); }
     return out;
 }
 
@@ -42,7 +42,7 @@ fn nibble(c: u8) u8 {
 
 fn arr(comptime N: usize, s: []const u8) [N]u8 {
     var out: [N]u8 = undefined;
-    for (0..N) |i| out[i] = s[i];
+    for i in [0..N) { out[i] = s[i]; }
     return out;
 }
 
@@ -58,7 +58,7 @@ fn run(a: mem.Allocator, path: []const u8) anyerror!void {
     const list = io.read_file(io.blocking(), a, path) catch |err| return err;
     var start: usize = 0;
     var out: [8192]u8 = undefined;
-    for (list, 0..) |ch, li| {
+    for ch, li in list, [0..) {
         if (ch != '\n') continue;
         const line = list[start..li];
         start = li + 1;
@@ -67,7 +67,7 @@ fn run(a: mem.Allocator, path: []const u8) anyerror!void {
         var s: usize = 0;
         var name: []const u8 = "";
         var op: []const u8 = "";
-        for (0..line.len + 1) |j| {
+        for j in [0..line.len + 1) {
             if (j == line.len or line[j] == ' ') {
                 const w = line[s..j];
                 if (name.len == 0) name = w else if (op.len == 0) op = w else {

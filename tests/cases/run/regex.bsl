@@ -54,7 +54,7 @@ pub fn main() anyerror!void {
     }
     var rep = regex.compile(a, "^(ab){2,3}$") catch |err| { num.deinit(); lazy.deinit(); greedy.deinit(); empty.deinit(); digits.deinit(); full.deinit(); email.deinit(); return err; };
     var hits: usize = 0;
-    for ([_][]const u8{ "ab", "abab", "ababab", "abababab" }) |s| {
+    for s in ([_][]const u8{ "ab", "abab", "ababab", "abababab" }) {
         if (rep.find(s) != null) hits += 1;
     }
     io.println($"count {count} {last} {hits - 1}");

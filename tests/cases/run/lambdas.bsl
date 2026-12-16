@@ -26,12 +26,12 @@ fn apply(f: Fn(i32, i32) i32, a: i32, b: i32) i32 {
 }
 
 fn each(xs: []const i32, f: Fn(i32) void) void {
-    for (xs) |x| f(x);
+    for x in xs { f(x); }
 }
 
 // 插入排序：比较交给调用方
 fn sort(xs: []i32, less: Fn(i32, i32) bool) void {
-    for (1..xs.len) |i| {
+    for i in [1..xs.len) {
         var k = i;
         while (k > 0 and less(xs[k], xs[k - 1])) : (k -= 1) {
             const t = xs[k];
@@ -52,7 +52,7 @@ const Counter = struct {
 };
 
 fn map_all(xs: []$T, f: Fn(T) T) void {
-    for (xs) |*x| x.* = f(x.*);
+    for *x in xs { x.* = f(x.*); }
 }
 
 pub fn main() void {
@@ -75,7 +75,7 @@ pub fn main() void {
     var ys = [_]i32{ 5, 2, 8, 1, 3 };
     sort(&ys, |a, b| => a < b);
     io.print("sort:");
-    for (ys) |y| {
+    for y in ys {
         io.print($" {y}");
     }
     io.println("");
@@ -89,7 +89,7 @@ pub fn main() void {
     const step: u32 = 1;
     map_all(&zs, |z| => z + step);
     io.print("generic:");
-    for (zs) |z| {
+    for z in zs {
         io.print($" {z}");
     }
     io.println("");

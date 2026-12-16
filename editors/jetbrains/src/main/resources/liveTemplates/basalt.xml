@@ -26,12 +26,12 @@
     <variable name="NAME" expression="" defaultValue="&quot;Name&quot;" alwaysStopAt="true"/>
     <context><option name="BASALT" value="true"/></context>
   </template>
-  <template name="for" value="for ($XS$) |$X$| {&#10;    $END$&#10;}" description="for over a slice" toReformat="true" toShortenFQNames="false">
+  <template name="for" value="for $X$ in $XS$ {&#10;    $END$&#10;}" description="for over a slice" toReformat="true" toShortenFQNames="false">
     <variable name="XS" expression="" defaultValue="&quot;xs&quot;" alwaysStopAt="true"/>
     <variable name="X" expression="" defaultValue="&quot;x&quot;" alwaysStopAt="true"/>
     <context><option name="BASALT" value="true"/></context>
   </template>
-  <template name="fori" value="for (0..$N$) |$I$| {&#10;    $END$&#10;}" description="for over 0..n" toReformat="true" toShortenFQNames="false">
+  <template name="fori" value="for $I$ in [0..$N$) {&#10;    $END$&#10;}" description="for over [0..n)" toReformat="true" toShortenFQNames="false">
     <variable name="N" expression="" defaultValue="&quot;n&quot;" alwaysStopAt="true"/>
     <variable name="I" expression="" defaultValue="&quot;i&quot;" alwaysStopAt="true"/>
     <context><option name="BASALT" value="true"/></context>
@@ -74,7 +74,7 @@
     <variable name="COND" expression="" defaultValue="&quot;true&quot;" alwaysStopAt="true"/>
     <context><option name="BASALT" value="true"/></context>
   </template>
-  <template name="FOR" value="for ($XS$) |$X$| {&#10;$SELECTION$&#10;}" description="surround with for" toReformat="true" toShortenFQNames="false">
+  <template name="FOR" value="for $X$ in $XS$ {&#10;$SELECTION$&#10;}" description="surround with for" toReformat="true" toShortenFQNames="false">
     <variable name="XS" expression="" defaultValue="&quot;xs&quot;" alwaysStopAt="true"/>
     <variable name="X" expression="" defaultValue="&quot;x&quot;" alwaysStopAt="true"/>
     <context><option name="BASALT" value="true"/></context>

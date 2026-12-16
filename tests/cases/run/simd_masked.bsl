@@ -33,7 +33,7 @@ pub fn main() void {
 
     // 求和：整段按向量，尾巴用 masked_load
     var data: [10]i32 = undefined;
-    for (&data, 0..) |*d, i| d.* = i as i32;
+    for *d, i in &data, [0..) { d.* = i as i32; }
     var acc = #splat(I4, 0);
     var i: usize = 0;
     while (i < data.len) : (i += 4) {

@@ -164,7 +164,7 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
     const ft = f.ty.?.data.function;
     var sig: List(?*Md) = .{};
     sig.push(e.a, if (e.cat(ft.ret) == .none) null else di_type(e, ft.ret)).!;
-    for (ft.params) |p| sig.push(e.a, di_type(e, p)).!;
+    for p in ft.params { sig.push(e.a, di_type(e, p)).!; }
     const df = file(e, f.unit);
     const sty = api.di_builder_create_subroutine_type(d.di, df, sig.items.ptr, sig.items.len as u32, 0);
     const span = fn_span(e, f);
@@ -289,11 +289,11 @@ pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value,
         saved = save_frame(e, frame);
         var ops = [_]u64{ 0x06, 0x23, state_offset };
         const expr = api.di_builder_create_expression(d.di, &ops, ops.len);
-        for (d.states.items) |s| {
+        for s in d.states.items {
             _ = api.di_builder_insert_declare_record_before(d.di, saved.?, s.variable, expr, s.loc, s.store orelse dispatch);
         }
     }
-    for (d.pending.items) |item| {
+    for item in d.pending.items {
         var slot = item.slot;
         var ops = [_]u64{ 0x06, 0x23, 0 }; // DW_OP_deref、DW_OP_plus_uconst、字段偏移
         var expr = ops[0..0];
@@ -336,7 +336,7 @@ pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
     const ctx = api.build_load2(e.b, e.ptr_t(), cslot, "");
     const lt = e.struct_type(ct);
     const fields = ct.data.struct_.fields.items.len;
-    for (f.captured, 0..) |l, j| {
+    for l, j in f.captured, [0..) {
         if (j >= fields or l.hidden or l.name == "_") continue;
         const field = api.build_struct_gep2(e.b, lt, ctx, e.field_slot(ct, j), "");
         const addr = if (f.captured_by_value) field else api.build_load2(e.b, e.ptr_t(), field, "");
@@ -428,7 +428,7 @@ fn decimal_md(e: *Emitter, t: *Type) *Md {
     var els: [8]?*Md = undefined;
     const n = bits / 64;
     const names = [8][]const u8{ "w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7" };
-    for (0..n) |i| els[i] = member(e, fwd, names[i], 64, 64, (i as u64) * 64, word);
+    for i in [0..n) { els[i] = member(e, fwd, names[i], 64, 64, (i as u64) * 64, word); }
     const md = struct_md(e, name, 0, 0, t, els[0..n]);
     e.api.metadata_replace_all_uses_with(fwd, md);
     return md;
@@ -499,7 +499,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         .error_set => |es| {
             // 枚举类型：成员是 error.名字 = 全程序的编号（anyerror 列出程序里所有的错误），调试器不用格式化器就显示名字
             var els: List(?*Md) = .{};
-            for (e.error_list[1..], 1..) |en, code| { // 按编号的顺序（哈希表的顺序每次跑不一样，目标文件按内容缓存要每次一样）
+            for en, code in e.error_list[1..], [1..) { // 按编号的顺序（哈希表的顺序每次跑不一样，目标文件按内容缓存要每次一样）
                 if (!es.any and !es.has(en)) continue;
                 const n = fmt.alloc_print(e.names.allocator(), $"error.{en}").!;
                 els.push(e.a, api.di_builder_create_enumerator(d.di, n.ptr, n.len, code as i64, 1)).!;
@@ -529,7 +529,7 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
         .enum_ => |et| {
             var els: List(?*Md) = .{};
             const tag = et.tag.?.data.int;
-            for (et.members.items) |m| els.push(e.a, api.di_builder_create_enumerator(d.di, m.name.ptr, m.name.len, #trunc(i64, m.value), if (tag.is_signed) 0 else 1)).!;
+            for m in et.members.items { els.push(e.a, api.di_builder_create_enumerator(d.di, m.name.ptr, m.name.len, #trunc(i64, m.value), if (tag.is_signed) 0 else 1)).!; }
             const span = named_span(et.named);
             const f = file(e, span.unit);
             md = api.di_builder_create_enumeration_type(d.di, f, et.named.name.ptr, et.named.name.len, f, e.line(span), e.size_of(t) * 8, e.align_of(t) * 8, els.items.ptr, els.items.len as u32, di_type(e, et.tag.?));
@@ -579,7 +579,7 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
     const ln = e.line(span);
     var els: List(?*Md) = .{};
     if (st.backing) |bt| { // packed struct：位域（同 C 的位域记录，调试器里按字段看）
-        for (st.fields.items, 0..) |fd, i| {
+        for fd, i in st.fields.items, [0..) {
             const n: u64 = switch (fd.ty.data) {
                 .bool_ => 1,
                 .int => |it| it.bits,
@@ -600,7 +600,7 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
     const fwd = api.di_builder_create_replaceable_composite_type(d.di, dw_tag_structure_type, name.ptr, name.len, f, f, ln, 0, 0, 0, 0, "", 0);
     d.types.put(e.a, t, fwd).!;
     const lt = e.struct_type(t);
-    for (st.fields.items, 0..) |fd, i| {
+    for fd, i in st.fields.items, [0..) {
         const fs = Span{ .unit = span.unit, .begin = fd.span.begin, .end = fd.span.end };
         const off = api.offset_of_element(e.dl, lt, e.field_slot(t, i)) * 8;
         els.push(e.a, api.di_builder_create_member_type(d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0, di_type(e, fd.ty))).!;
@@ -627,7 +627,7 @@ fn union_md(e: *Emitter, t: *Type) *Md {
     var vars: List(?*Md) = .{};
     var bits: u64 = 0;
     var align: u64 = 8;
-    for (ut.variants.items) |v| {
+    for v in ut.variants.items {
         if (v.payload.data == .void_ or v.payload.data == .error_) continue;
         bits = #max(bits, e.size_of(v.payload) * 8);
         align = #max(align, e.align_of(v.payload) * 8);

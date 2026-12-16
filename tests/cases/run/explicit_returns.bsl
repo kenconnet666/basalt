@@ -8,7 +8,7 @@ var trace: u32 = 0;
 
 fn step(n: u32, fail: bool) Failure!u32 {
     trace = trace * 10 + n;
-    if fail {
+    if (fail) {
         return error.stop;
     }
     return n;
@@ -37,11 +37,11 @@ pub fn main() anyerror!void {
     if (nested(true)) |_| {
         return error.expected;
     } else |err| {
-        if err != error.stop {
+        if (err != error.stop) {
             return error.wrong;
         }
     }
-    if sum != 3 or ok != 123 or trace != 1243 {
+    if (sum != 3 or ok != 123 or trace != 1243) {
         return error.order;
     }
     io.println($"paths {ok} {trace}");

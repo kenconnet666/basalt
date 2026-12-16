@@ -6,7 +6,7 @@
     // 用完后调用 ps.deinit(a)，提前返回也要释放。
     try ps.push(a, .{ .x = 1, .y = 2, .vx = 0.5, .vy = 0 });
     const xs = ps.items("x");                    // []f32：x 这一列（增删以后要重新拿：可能搬了家）
-    for (xs, ps.items("vx")) |*x, v| x.* += v;   // 只碰两列
+    for *x, v in xs, ps.items("vx") { x.* += v; }   // 只碰两列
     const p = ps.get(0);                         // 拼回一个 Particle
 *//
 
@@ -15,13 +15,13 @@ import std.core.mem;
 // 每个字段一列：[]字段的类型（长度是容量；空的是 &.{}，切片不能是全 0）
 pub fn Columns(T: type) type {
     comptime var fs: [#fields(T).len]#StructField = undefined;
-    for (#fields(T), 0..) |f, i| fs[i] = .{ .name = f.name, .type = []f.type, .default = &.{} };
+    for f, i in #fields(T), [0..) { fs[i] = .{ .name = f.name, .type = []f.type, .default = &.{} }; }
     return #Struct(&fs);
 }
 
 // 名字是 name 的那一列的切片类型
 pub fn Column(T: type, comptime name: []const u8) type {
-    for (#fields(T)) |f| {
+    for f in #fields(T) {
         if (f.name == name) return []f.type;
     }
     #compile_error("SoA: the struct has no field with this name");
@@ -33,7 +33,7 @@ pub const SoA(T: type) = struct {
     cap: usize = 0, // 每一列的长度
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {
-        for (#fields(T)) |f| mem.free(a, #field(self.cols, f.name));
+        for f in #fields(T) { mem.free(a, #field(self.cols, f.name)); }
         self.* = .{};
     }
 
@@ -45,12 +45,12 @@ pub const SoA(T: type) = struct {
     // 第 i 个拼回一个 T
     pub fn get(self: *const Self, i: usize) T {
         var out: T = undefined;
-        for (#fields(T)) |f| #field(out, f.name) = #field(self.cols, f.name)[0..self.len][i];
+        for f in #fields(T) { #field(out, f.name) = #field(self.cols, f.name)[0..self.len][i]; }
         return out;
     }
 
     pub fn set(self: *Self, i: usize, v: T) void {
-        for (#fields(T)) |f| #field(self.cols, f.name)[0..self.len][i] = #field(v, f.name);
+        for f in #fields(T) { #field(self.cols, f.name)[0..self.len][i] = #field(v, f.name); }
     }
 
     pub fn push(self: *Self, a: mem.Allocator, v: T) mem.Error!void {
@@ -84,18 +84,18 @@ pub const SoA(T: type) = struct {
         var got: usize = 0;
         const rollback: Fn() void = || => {
             var k: usize = 0;
-            for (#fields(T)) |f| {
+            for f in #fields(T) {
                 if (k < got) mem.free(a, #field(fresh, f.name));
                 k += 1;
             }
         };
-        for (#fields(T)) |f| {
+        for f in #fields(T) {
             #field(fresh, f.name) = mem.alloc(a, f.type, cap) catch |err| { rollback(); return err; };
             got += 1;
         }
-        for (#fields(T)) |f| {
+        for f in #fields(T) {
             const old = #field(self.cols, f.name);
-            for (0..self.len) |i| #field(fresh, f.name)[i] = old[i];
+            for i in [0..self.len) { #field(fresh, f.name)[i] = old[i]; }
             mem.free(a, old);
         }
         self.cols = fresh;
@@ -113,9 +113,9 @@ test "SoA：按列放、按列改、拼回来、拿走" {
     const a = testing.allocator();
     var ps: SoA(Particle) = .{};
     const run_checks: Fn() anyerror!void = || => {
-        for (0..20) |i| (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 }) catch |err| return err);
+        for i in [0..20) { (ps.push(a, .{ .x = i as f32, .y = 0, .vx = 0.5, .alive = i % 2 == 0 }) catch |err| return err); }
         #expect(ps.len == 20 and ps.cap >= 20) catch |err| return err;
-        for (ps.items("x"), ps.items("vx")) |*x, v| x.* += v; // 只碰 x、vx 两列
+        for *x, v in ps.items("x"), ps.items("vx") { x.* += v; } // 只碰 x、vx 两列
         const p = ps.get(3);
         #expect(p.x == 3.5 and p.vx == 0.5 and !p.alive) catch |err| return err;
         ps.set(0, .{ .x = -1, .y = 9, .vx = 0, .alive = false });
@@ -125,7 +125,7 @@ test "SoA：按列放、按列改、拼回来、拿走" {
         const last = ps.pop().?;
         #expect(last.x == 18.5 and ps.len == 18) catch |err| return err;
         var alive: usize = 0;
-        for (ps.items("alive")) |b| {
+        for b in ps.items("alive") {
             if (b) alive += 1;
         }
         #expect(alive == 8) catch |err| return err; // 偶数的活着：10 个，set(0) 改掉一个、pop 拿走 18

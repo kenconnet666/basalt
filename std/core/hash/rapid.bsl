@@ -62,14 +62,14 @@ pub fn rapidhash(data: []const u8, seed: u64) u64 {
         if (n > 112) {
             var lanes: [7]u64 = .{ state, state, state, state, state, state, state };
             while (n > 112) {
-                for (0..7) |i| lanes[i] = lane(cursor + i * 16, secret[i], lanes[i]);
+                for i in [0..7) { lanes[i] = lane(cursor + i * 16, secret[i], lanes[i]); }
                 cursor = cursor + 112;
                 n -= 112;
             }
             state = lanes[0] ^ lanes[1] ^ lanes[2] ^ lanes[3] ^ lanes[4] ^ lanes[5] ^ lanes[6];
         }
         const tail_keys = [6]u64{ secret[2], secret[2], secret[1], secret[1], secret[2], secret[1] };
-        for (0..6) |i| {
+        for i in [0..6) {
             if (n > (i + 1) * 16) state = lane(cursor + i * 16, tail_keys[i], state);
         }
         // 最后 16 字节可能跨越上一整块，必须相对原始输入的末尾取，n 仍为本轮余长。
@@ -91,7 +91,7 @@ export fn bs_hash_bytes(p: [*]const u8, n: usize) u64 {
 const step: u64 = 0x9e3779b97f4a7c15;
 
 fn fill(data: []u8) void {
-    for (data, 0..) |*b, i| b.* = #trunc(u8, (i * 131 + 17) ^ (i >> 3));
+    for *b, i in data, [0..) { b.* = #trunc(u8, (i * 131 + 17) ^ (i >> 3)); }
 }
 
 fn long_sample() u64 {
@@ -115,7 +115,7 @@ test "rapidhash V3：短键、长块余数、不同种子和非对齐输入" {
     };
     var data: [4104]u8 = undefined;
     fill(&data);
-    for (lengths, 0..) |n, i| {
+    for n, i in lengths, [0..) {
         const off = i % 8;
         #expect(rapidhash(data[off .. off + n], step *% i) == expected[i]) catch |err| return err;
     }
@@ -133,9 +133,9 @@ test "rapidhash V3：上游 0 到 4096 字节八种地址偏移的校验值" {
     };
     var data: [4104]u8 = undefined;
     fill(&data);
-    for (sums, 0..) |want, off| {
+    for want, off in sums, [0..) {
         var sum: u64 = 0;
-        for (0..4097) |n| {
+        for n in [0..4097) {
             const h = rapidhash(data[off .. off + n], step *% n +% off);
             sum = (sum *% 0x100000001b3) ^ h;
         }

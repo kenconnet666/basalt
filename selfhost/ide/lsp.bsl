@@ -42,7 +42,7 @@ const TraceFile = struct {
         if (io.fs.read_dir_path(al, dir)) |entries| {
             var old: List(io.Stat) = .{};
             var paths: List([]const u8) = .{};
-            for (entries) |e| {
+            for e in entries {
                 const p = io.path.join(al, dir, e.name).!;
                 if (io.fs.stat_path(p)) |st| {
                     old.push(al, st).!;
@@ -51,7 +51,7 @@ const TraceFile = struct {
             }
             while (paths.items.len >= 8) { // 删最旧的
                 var k: usize = 0;
-                for (old.items, 0..) |st, i| {
+                for st, i in old.items, [0..) {
                     if (st.modified_ns < old.items[k].modified_ns) k = i;
                 }
                 io.blocking().delete(paths.items[k]) catch {};
@@ -113,9 +113,9 @@ pub const Server = struct {
 
     pub fn deinit(self: *Server) void {
         self.stop();
-        for (self.dirty.items) |u| mem.free(self.a, u);
+        for u in self.dirty.items { mem.free(self.a, u); }
         self.dirty.deinit(self.a);
-        for (self.remarks_due.items) |u| mem.free(self.a, u);
+        for u in self.remarks_due.items { mem.free(self.a, u); }
         self.remarks_due.deinit(self.a);
         self.diags.deinit();
         var it = self.analyses.iter();
@@ -194,7 +194,7 @@ pub const Server = struct {
             self.want_remarks(srv, msg.a, id.text_document.uri);
         } else if (m == "workspace/didChangeWatchedFiles") { // 磁盘上的变了：开着的都重查（编辑器里改的照旧用没存盘的那份）
             const uris = srv.docs.uris(msg.a) catch return;
-            for (uris) |u| self.changed(srv, msg.a, u);
+            for u in uris { self.changed(srv, msg.a, u); }
         } else if (m == "textDocument/didClose") {
             const id = msg.params(UriOnly) catch return;
             const path = lsp.uri_to_path(msg.a, id.text_document.uri) catch return;
@@ -286,7 +286,7 @@ pub const Server = struct {
             } else if (m == "textDocument/selectionRange") {
                 const p = req.params_or_fail(lsp.protocol.SelectionRangeParams) orelse return;
                 const offs = mem.alloc(a, u32, p.positions.len).!;
-                for (p.positions, 0..) |pos, i| offs[i] = an.offset(unit, pos, enc);
+                for pos, i in p.positions, [0..) { offs[i] = an.offset(unit, pos, enc); }
                 req.reply(structure.selection_ranges(an, a, unit, offs, enc)) catch {};
             } else if (m == "textDocument/documentLink") {
                 req.reply(structure.document_links(an, a, unit, enc)) catch {};
@@ -361,7 +361,7 @@ pub const Server = struct {
     fn enqueue(self: *Server, q: *List([]u8), uri: []const u8, touch: bool) void {
         var g = self.queue_lock.lock(self.fs);
         var have = false;
-        for (q.items) |u| {
+        for u in q.items {
             if (u == uri) have = true;
         }
         if (!have) {
@@ -396,7 +396,7 @@ pub const Server = struct {
                 if (#atomic_load(&self.stopping, .acquire)) return;
                 if (self.wait_quiet()) |todo| {
                     var list = todo;
-                    for (list.items) |uri| {
+                    for uri in list.items {
                         var arena = mem.Arena.init(self.a);
                         self.reanalyze(self.srv.?, arena.allocator(), uri) catch |e| log.warn($"analyzing {uri} failed: {#error_name(e)}");
                         mem.free(self.a, uri);
@@ -515,7 +515,7 @@ pub const Server = struct {
             table_guard.deinit();
             var queue_guard = self.queue_lock.lock(self.fs);
             var queued = #atomic_load(&self.busy, .acquire) != 0;
-            for (self.dirty.items) |u| queued = queued or u == uri;
+            for u in self.dirty.items { queued = queued or u == uri; }
             if (!queued) { queue_guard.deinit(); return; };
             queue_guard.deinit();
             thread.sleep(time.Duration.from_ms(5));
@@ -655,7 +655,7 @@ const Diagnostics = struct {
     // 一次分析的结果（分析里的每个文件都有）；tmp 是临时的分配器
     fn analyzed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, files: []const analysis.FileDiagnostics) anyerror!void {
         var g = self.lock.lock(self.fs);
-        for (files) |f| {
+        for f in files {
             if (f.path.len != 0) (self.set(srv, tmp, f.path, .found, json_text(tmp, f.items.items) catch |cause| { g.deinit(); return cause; }) catch |cause| { g.deinit(); return cause; });
         }
         g.deinit();
@@ -665,9 +665,9 @@ const Diagnostics = struct {
     fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) anyerror!void {
         var g = self.lock.lock(self.fs);
         if (self.remark_files.remove_entry(doc)) |old| { // 上次涉及、这次没有的清掉
-            for (old.value.files.items) |f| {
+            for f in old.value.files.items {
                 var still = false;
-                for (files) |x| {
+                for x in files {
                     if (x.path == f) still = true;
                 }
                 if (!still) (self.set(srv, tmp, f, .remarks, "[]") catch |cause| { self.free_touched(old.value); g.deinit(); return cause; });
@@ -680,7 +680,7 @@ const Diagnostics = struct {
             g.deinit();
             return e;
         } };
-        for (files) |m| {
+        for m in files {
             self.set(srv, tmp, m.path, .remarks, json_text(tmp, m.items.items) catch |cause| { self.free_touched(t); g.deinit(); return cause; }) catch |cause| { self.free_touched(t); g.deinit(); return cause; };
             const copy = mem.dupe(self.a, u8, m.path) catch |cause| { self.free_touched(t); g.deinit(); return cause; };
             t.files.push(self.a, copy) catch |e| {
@@ -698,7 +698,7 @@ const Diagnostics = struct {
     fn closed(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8) void {
         var g = self.lock.lock(self.fs);
         if (self.remark_files.remove_entry(doc)) |old| {
-            for (old.value.files.items) |f| {
+            for f in old.value.files.items {
                 if (f != doc) self.set(srv, tmp, f, .remarks, "[]") catch {};
             }
             self.free_touched(old.value);
@@ -749,7 +749,7 @@ const Diagnostics = struct {
     }
 
     fn free_touched(self: *Diagnostics, t: *Touched) void {
-        for (t.files.items) |x| mem.free(self.a, x);
+        for x in t.files.items { mem.free(self.a, x); }
         t.files.deinit(self.a);
         mem.free(self.a, t.doc);
         mem.destroy(self.a, t);
@@ -804,7 +804,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     const path = fmt.alloc_print(al, $"{dir}/main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     io.write_file(io.blocking(), path, "pub fn main() void {}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const uri = lsp.path_to_uri(al, path) catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
-    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\nconst Pair = struct {\\n    x: u32,\\n};\\n\\nfn mk(p: Pair) Pair {\\n    return p;\\n}\\n\\nfn each(T: type, k: u32, v: T) void {\\n    for (v) |x| _ = add(k, 1);\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
+    const text = "const answer: u32 = 42;\\n\\npub fn  main() void {\\n    const x = answer + nope;\\n    _ = add(x, 2);\\n}\\n\\nfn add(p: u32, q: u32) u32 {\\n    return p + q;\\n}\\nconst Pair = struct {\\n    x: u32,\\n};\\n\\nfn mk(p: Pair) Pair {\\n    return p;\\n}\\n\\nfn each(T: type, k: u32, v: T) void {\\n    for x in v { _ = add(k, 1); }\\n}\\n"; // 放进 JSON 的字符串里：\n 写成转义
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
@@ -827,7 +827,7 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
     };
     var input: List(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
-    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |cause| { input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; });
+    for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |cause| { input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
@@ -836,9 +836,9 @@ test "selfhost 的语言服务器：打开带错的文档发诊断，悬停、�
 
     var diag_seen = false;
     var results: [16]?[]const u8 = undefined;
-    for (&results) |*r| r.* = null;
+    for *r in &results { r.* = null; }
     var failures: [16]?[]const u8 = undefined;
-    for (&failures) |*f| f.* = null;
+    for *f in &failures { f.* = null; }
     var back = io.BytesReader.init(out.items);
     var r = framing.Reader{ .r = back.reader() };
     const run_checks: Fn() anyerror!void = || => {
@@ -903,10 +903,10 @@ test "selfhost 的语言服务器：改动记下、等安静了在后台查，�
     };
     var in1: List(u8) = .{};
     var w1 = io.ListWriter{ .list = &in1, .a };
-    for (msgs[0..4]) |m| (framing.write(w1.writer(), .content_length, m) catch |cause| { in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; });
+    for m in msgs[0..4] { (framing.write(w1.writer(), .content_length, m) catch |cause| { in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var in2: List(u8) = .{};
     var w2 = io.ListWriter{ .list = &in2, .a };
-    for (msgs[4..]) |m| (framing.write(w2.writer(), .content_length, m) catch |cause| { in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; });
+    for m in msgs[4..] { (framing.write(w2.writer(), .content_length, m) catch |cause| { in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .settle = &server }; // 改动后台查完再 shutdown
     var out: List(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };
@@ -971,10 +971,10 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     };
     var in1: List(u8) = .{};
     var w1 = io.ListWriter{ .list = &in1, .a };
-    for (first) |m| (framing.write(w1.writer(), .content_length, m) catch |cause| { in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; });
+    for m in first { (framing.write(w1.writer(), .content_length, m) catch |cause| { in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var in2: List(u8) = .{};
     var w2 = io.ListWriter{ .list = &in2, .a };
-    for (second) |m| (framing.write(w2.writer(), .content_length, m) catch |cause| { in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; });
+    for m in second { (framing.write(w2.writer(), .content_length, m) catch |cause| { in2.deinit(a); in1.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     // 第一段读完（都处理完了才会再读）时把 dep.bsl 改好，再给第二段
     var src = Staged{ .first = io.BytesReader.init(in1.items), .second = io.BytesReader.init(in2.items), .path = dep_path, .fixed = "pub fn f() u32 {\n    return 1;\n}\n" };
     var out: List(u8) = .{};
@@ -1028,19 +1028,19 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     const dir = tmp.path;
     const path = fmt.alloc_print(al, $"{dir}/vec.bsl") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     // 第 2 行的 for 会向量化（备注）；测试块里的 Two 不是 snake_case（分析的警告）：两样合在一条里发
-    io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for (xs) |*x| x.* *= k;\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for (&buf) |*b| b.* = 1;\n    scale(&buf, Two);\n    #expect(buf[3] == 2) catch |err| return err;\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
+    io.write_file(io.blocking(), path, "pub fn scale(xs: []f32, k: f32) void {\n    for *x in xs { x.* *= k; }\n}\n\ntest \"scale\" {\n    const Two: f32 = 2;\n    var buf: [64]f32 = undefined;\n    for *b in &buf { b.* = 1; }\n    scale(&buf, Two);\n    #expect(buf[3] == 2) catch |err| return err;\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const uri = lsp.path_to_uri(al, path) catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; };
     const msgs = [_][]const u8{
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}",
-        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for (xs) |*x| x.* *= k;\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for (&buf) |*b| b.* = 1;\\n    scale(&buf, Two);\\n    #expect(buf[3] == 2) catch |err| return err;\\n}}\\n\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
+        fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"pub fn scale(xs: []f32, k: f32) void {{\\n    for *x in xs {{ x.* *= k; }}\\n}}\\n\\ntest \\\"scale\\\" {{\\n    const Two: f32 = 2;\\n    var buf: [64]f32 = undefined;\\n    for *b in &buf {{ b.* = 1; }}\\n    scale(&buf, Two);\\n    #expect(buf[3] == 2) catch |err| return err;\\n}}\\n\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
         fmt.alloc_print(al, $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\"}}}}}}") catch |cause| { tmp.deinit(); arena.deinit(); server.deinit(); return cause; },
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}",
         "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}",
     };
     var input: List(u8) = .{};
     var iw = io.ListWriter{ .list = &input, .a };
-    for (msgs) |m| (framing.write(iw.writer(), .content_length, m) catch |cause| { input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; });
+    for m in msgs { (framing.write(iw.writer(), .content_length, m) catch |cause| { input.deinit(a); tmp.deinit(); arena.deinit(); server.deinit(); return cause; }); }
     var src = io.BytesReader.init(input.items);
     var out: List(u8) = .{};
     var ow = io.ListWriter{ .list = &out, .a };

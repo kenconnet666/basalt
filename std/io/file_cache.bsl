@@ -188,9 +188,9 @@ pub const FileCache = struct {
 
     // 放掉文件变了以后换下来的旧内容、旧的目录条目
     pub fn sweep(self: *FileCache) void {
-        for (self.retired.items) |t| mem.free(self.a, t);
+        for t in self.retired.items { mem.free(self.a, t); }
         self.retired.clear();
-        for (self.retired_dirs.items) |d| free_dir(self.a, d);
+        for d in self.retired_dirs.items { free_dir(self.a, d); }
         self.retired_dirs.clear();
     }
 
@@ -201,7 +201,7 @@ pub const FileCache = struct {
 
     // path 在哪个监视的目录下（按比较用的写法比前缀，到分隔符为止）
     fn root_of(self: *FileCache, path: []const u8) ?*Root {
-        for (self.roots.items) |r| {
+        for r in self.roots.items {
             if (#atomic_load(&r.alive, .acquire) and under(path, r.dir)) return r;
         }
         return null;
@@ -229,7 +229,7 @@ fn watch_loop(r: *FileCache.Root, w: *Watcher) void {
 // 比较用的写法：/ 分隔，Windows 上小写（路径不分大小写），去掉结尾的 /
 fn comparable(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
     const out = mem.dupe(a, u8, p) catch |err| return err;
-    for (out) |*c| {
+    for *c in out {
         if (c.* == '\\') c.* = '/';
         if (case_insensitive and c.* >= 'A' and c.* <= 'Z') c.* += 'a' - 'A';
     }
@@ -241,7 +241,7 @@ fn comparable(a: mem.Allocator, p: []const u8) mem.Error![]u8 {
 // path 是不是 dir（比较用的写法）本身或者它下面的
 fn under(path: []const u8, dir: []const u8) bool {
     if (path.len < dir.len) return false;
-    for (dir, 0..) |d, i| {
+    for d, i in dir, [0..) {
         var c = path[i];
         if (c == '\\') c = '/';
         if (case_insensitive and c >= 'A' and c <= 'Z') c += 'a' - 'A';

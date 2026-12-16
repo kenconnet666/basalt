@@ -227,7 +227,7 @@ const Big = struct {
 
     fn mul_small(self: *Big, k: u32) void {
         var carry: u64 = 0;
-        for (0..self.n) |i| {
+        for i in [0..self.n) {
             const p = (self.d[i] as u64) * k + carry;
             self.d[i] = #trunc(u32, p);
             carry = p >> 32;
@@ -272,7 +272,7 @@ const Big = struct {
     // 第 i 位以下（不含）有没有 1
     fn any_below(self: *const Big, i: u64) bool {
         const w = (i / 32) as usize; // 位位置是 u64，字的下标是 usize
-        for (0..#min(w, self.n)) |k| {
+        for k in [0..#min(w, self.n)) {
             if (self.d[k] != 0) return true;
         }
         if (w < self.n and (i % 32) != 0 and (self.d[w] & ((1 << ((i % 32) as u5)) - 1)) != 0) return true;
@@ -292,7 +292,7 @@ const Big = struct {
             if (bits != 0) self.d[i + words + 1] |= v >> ((32 - (bits as u32)) as u5);
             self.d[i + words] = if (bits != 0) v << bits else v;
         }
-        for (0..words) |k| self.d[k] = 0;
+        for k in [0..words) { self.d[k] = 0; }
         top += 1;
         while (top > 0 and self.d[top - 1] == 0) top -= 1;
         self.n = top;
@@ -309,7 +309,7 @@ const Big = struct {
         } else {
             const bits: u5 = (s % 32) as u5;
             const left = self.n - words;
-            for (0..left) |k| {
+            for k in [0..left) {
                 var v = self.d[k + words];
                 if (bits != 0) {
                     v >>= bits;
@@ -332,7 +332,7 @@ const Big = struct {
         }
         if (left == 0) return;
         var k: u32 = 1;
-        for (0..left) |_| k *= 5;
+        for _ in [0..left) { k *= 5; }
         self.mul_small(k);
     }
 
@@ -402,7 +402,7 @@ fn fixed_into(out: []u8, words: []u32, bits: u128, f: Format, precision: u32) []
     if (precision == 0) return out[at..];
     // 小数点插在倒数第 precision 位前：前面的整数部分往前挪一格
     const int_len = count - precision;
-    for (0..int_len) |k| out[at - 1 + k] = out[at + k];
+    for k in [0..int_len) { out[at - 1 + k] = out[at + k]; }
     out[at - 1 + int_len] = '.';
     return out[at - 1 ..];
 }
@@ -429,12 +429,12 @@ pub fn significant17(raw: u64) Decimal {
     const ds = exact_digits(&buf, m, e);
     const keep = #min(ds.len, 17);
     var v: u64 = 0;
-    for (ds[0..keep]) |c| v = v * 10 + (c - '0');
+    for c in ds[0..keep] { v = v * 10 + (c - '0'); }
     if (ds.len > keep) {
         var up = ds[keep] > '5';
         if (ds[keep] == '5') {
             up = (v & 1) != 0;
-            for (ds[keep + 1 ..]) |c| {
+            for c in ds[keep + 1 ..] {
                 if (c != '0') {
                     up = true;
                     break;
@@ -460,7 +460,7 @@ pub fn above_midpoint(s: []const u8, point: i64, m: u64, e: i32, lower_odd: bool
     const mid_point = (digits.len as i64) + #min(e, 0);
     if (point != mid_point) return point > mid_point;
     var i: usize = 0;
-    for (s) |c| {
+    for c in s {
         if (c == 'e' or c == 'E') break;
         if (c == '.' or c == '+' or c == '-' or (i == 0 and c == '0')) continue;
         const digit: u8 = if (i < digits.len) digits[i] else '0';

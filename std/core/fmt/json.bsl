@@ -44,7 +44,7 @@ pub const Value = union(enum) {
     pub fn get(self: Value, key: []const u8) ?Value {
         if (self != .object) return null;
         var found: ?Value = null;
-        for (self.object) |m| {
+        for m in self.object {
             if (m.key == key) found = m.value;
         }
         return found;
@@ -95,7 +95,7 @@ pub const Diagnostic = struct {
     }
 
     fn append(self: *Diagnostic, s: []const u8) void {
-        for (s) |c| {
+        for c in s {
             if (self.len == self.buf.len) return;
             self.buf[self.len] = c;
             self.len += 1;
@@ -107,7 +107,7 @@ pub const Diagnostic = struct {
         self.offset = #min(at, text.len);
         var line: u32 = 1;
         var bol: usize = 0;
-        for (text[0..self.offset], 0..) |c, i| {
+        for c, i in text[0..self.offset], [0..) {
             if (c == '\n') {
                 line += 1;
                 bol = i + 1;
@@ -140,11 +140,11 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
         switch (v) {
             .string => |x| mem.free(a, x),
             .array => |xs| {
-                for (xs) |x| free(Value, a, x);
+                for x in xs { free(Value, a, x); }
                 mem.free(a, xs);
             },
             .object => |ms| {
-                for (ms) |m| {
+                for m in ms {
                     mem.free(a, m.key);
                     free(Value, a, m.value);
                 }
@@ -153,7 +153,7 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
             else => {},
         }
     } else if (#type_kind(T) == .slice) {
-        if (#elem(T) != u8) for (v) |x| free(#elem(T), a, x);
+        if (#elem(T) != u8) for x in v { free(#elem(T), a, x); }
         mem.free(a, v);
     } else if (#type_kind(T) == .optional) {
         if (v) |x| free(#elem(T), a, x);
@@ -161,9 +161,9 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
         free(#elem(T), a, v.*);
         mem.destroy(a, v);
     } else if (#type_kind(T) == .array) {
-        for (v) |x| free(#elem(T), a, x);
+        for x in v { free(#elem(T), a, x); }
     } else if (#type_kind(T) == .struct_) {
-        for (#fields(T)) |f| free(f.type, a, #field(v, f.name));
+        for f in #fields(T) { free(f.type, a, #field(v, f.name)); }
     }
 }
 
@@ -426,7 +426,7 @@ pub const Parser = struct {
     fn hex4(self: *Parser) Error!u32 {
         if (self.s.len - self.i < 4) return self.fail(error.unexpected_end);
         var v: u32 = 0;
-        for (self.s[self.i .. self.i + 4]) |c| {
+        for c in self.s[self.i .. self.i + 4] {
             const d = (ascii.hex_value(c) orelse return self.fail(error.invalid_string)) as u32;
             v = v * 16 + d;
         }
@@ -502,7 +502,7 @@ fn any(p: *Parser) Error!Value {
     if (p.word("false")) return .{ .boolean = false };
     const tok = p.number() catch |err| return err;
     var integral = true;
-    for (tok) |ch| {
+    for ch in tok {
         if (ch == '.' or ch == 'e' or ch == 'E') integral = false;
     }
     if (integral) {
@@ -567,7 +567,7 @@ fn value(T: type, p: *Parser) Error!T {
         var out: T = undefined;
         p.expect('[') catch |err| return err;
         p.enter() catch |err| return err;
-        for (&out, 0..) |*x, i| {
+        for *x, i in &out, [0..) {
             if (i > 0) (p.expect(',') catch |err| return err);
             const at = p.push_index(i);
             x.* = value(#elem(T), p) catch |err| return err;
@@ -582,13 +582,13 @@ fn value(T: type, p: *Parser) Error!T {
         if (p.i < p.s.len and (ascii.is_digit(p.s[p.i]) or p.s[p.i] == '-')) { // 写成值的（enums = .numbers）
             const tok = p.number() catch |err| return err;
             const n = fmt.parse_int(i64, tok, 10) catch return p.fail(error.invalid_number);
-            for (#fields(T)) |m| {
+            for m in #fields(T) {
                 if (n == m.value) return m.value as T;
             }
             return p.fail(error.wrong_type);
         }
         const s = p.string() catch |err| return err;
-        for (#fields(T)) |m| {
+        for m in #fields(T) {
             if (s == m.name) { const exit_value: Error!T = m.value as T; mem.free(p.a, s); return exit_value; };
         }
         const exit_value: Error!T = p.fail(error.wrong_type);
@@ -597,7 +597,7 @@ fn value(T: type, p: *Parser) Error!T {
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
         var seen: [#fields(T).len]bool = undefined;
-        for (&seen) |*x| x.* = false;
+        for *x in &seen { x.* = false; }
         const skip_tag = p.skip_key; // 只管这一层（载荷里套着的对象有同名的键照常读）
         p.skip_key = "";
         p.expect('{') catch |err| return err;
@@ -608,7 +608,7 @@ fn value(T: type, p: *Parser) Error!T {
                 p.expect(':') catch |err| { mem.free(p.a, key); return err; };
                 var hit = skip_tag.len > 0 and key == skip_tag;
                 if (hit) (p.skip() catch |err| { mem.free(p.a, key); return err; });
-                for (#fields(T), 0..) |f, i| {
+                for f, i in #fields(T), [0..) {
                     if (!hit and key_eq(key, f.name, p.opts.case)) {
                         const at = p.push_key(key);
                         #field(out, f.name) = value(f.type, p) catch |err| { mem.free(p.a, key); return err; };
@@ -627,7 +627,7 @@ fn value(T: type, p: *Parser) Error!T {
             }
         }
         p.depth -= 1;
-        for (#fields(T), 0..) |f, i| {
+        for f, i in #fields(T), [0..) {
             if (!seen[i]) {
                 if (#has_default(T, f.name)) {
                     #field(out, f.name) = f.default;
@@ -651,7 +651,7 @@ fn value(T: type, p: *Parser) Error!T {
 // 不带标签的联合：按声明的先后挨个试，第一个读得成的（没有载荷的变体认 null）
 fn union_untagged(T: type, p: *Parser) Error!T {
     const m = p.mark();
-    for (#fields(T)) |f| {
+    for f in #fields(T) {
         if (comptime f.type == void) {
             if (p.word("null")) return #union_init(T, f.name);
         } else {
@@ -688,7 +688,7 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) Error!T {
             return p.fail(error.missing_field);
         };
         p.reset(m);
-        for (#fields(T)) |f| {
+        for f in #fields(T) {
             if (tag == f.name) {
                 if (comptime f.type == void) {
                     p.skip() catch |err| return err;
@@ -728,7 +728,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
             .string => |str| return write_string(w, str),
             .array => |xs| {
                 w.write("[") catch |err| return err;
-                for (xs, 0..) |x, i| {
+                for x, i in xs, [0..) {
                     if (i > 0) (w.write(",") catch |err| return err);
                     write_with(w, x, opts) catch |err| return err;
                 }
@@ -736,7 +736,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
             },
             .object => |ms| {
                 w.write("{") catch |err| return err;
-                for (ms, 0..) |m, i| {
+                for m, i in ms, [0..) {
                     if (i > 0) (w.write(",") catch |err| return err);
                     write_string(w, m.key) catch |err| return err;
                     w.write(":") catch |err| return err;
@@ -756,7 +756,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
         return write_with(w, v.*, opts);
     } else if (#type_kind(T) == .enum_) {
         if (opts.enums == .numbers) {
-            for (#fields(T)) |m| {
+            for m in #fields(T) {
                 if (v == m.value as T) return w.print($"{m.value}");
             }
         }
@@ -764,7 +764,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
     } else if (#type_kind(T) == .slice or #type_kind(T) == .array) {
         if (#elem(T) == u8) return write_string(w, v);
         w.write("[") catch |err| return err;
-        for (v, 0..) |x, i| {
+        for x, i in v, [0..) {
             if (i > 0) (w.write(",") catch |err| return err);
             write_with(w, x, opts) catch |err| return err;
         }
@@ -776,7 +776,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
     } else if (#type_kind(T) == .union_) {
         if (comptime #has_method(T, "json_tag")) { // 带标签：{"type":"变体名", 载荷的字段…}
             const key = comptime T.json_tag();
-            for (#fields(T)) |f| {
+            for f in #fields(T) {
                 if (#tag_name(v) == f.name) {
                     w.write("{") catch |err| return err;
                     write_string(w, key) catch |err| return err;
@@ -788,7 +788,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
             }
         }
         // 只写载荷（没有载荷的变体写 null）：读回来要类型自己的 json_parse 认是哪个变体
-        for (#fields(T)) |f| {
+        for f in #fields(T) {
             if (#tag_name(v) == f.name) {
                 if (comptime f.type == void) {
                     return w.write("null");
@@ -806,7 +806,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) io.Error!void {
 // 结构体的字段（不带花括号）；first 是 false 时前面已经写过东西了、先写逗号
 fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) io.Error!void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
     var first = first_in;
-    for (#fields(T)) |f| {
+    for f in #fields(T) {
         var emit = true;
         if (comptime #type_kind(f.type) == .optional) {
             if (opts.omit_null and #field(v, f.name) == null) emit = false;
@@ -825,7 +825,7 @@ fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) io.
 pub fn write_string(w: io.Writer, s: []const u8) io.Error!void {
     w.write("\"") catch |err| return err;
     var start: usize = 0;
-    for (s, 0..) |c, i| {
+    for c, i in s, [0..) {
         if (c != '"' and c != '\\' and c >= 0x20) continue;
         if (i > start) (w.write(s[start..i]) catch |err| return err);
         switch (c) {

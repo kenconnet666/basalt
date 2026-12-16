@@ -8,7 +8,7 @@ import ._modules.blocks;
 
 fn first_big(xs: []const i32) i32 {
     for x in xs {
-        if x > 1 {
+        if (x > 1) {
             return x;
         }
     }

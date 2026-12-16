@@ -51,7 +51,7 @@ pub const Msf = struct {
         const ndir = dir_bytes.div_ceil(bs);
         // 目录自己也散在几个块里，块号写在块表那一块里
         const dir = mem.alloc(a, u8, ndir * bs) catch return error.out_of_memory;
-        for (0..ndir) |i| {
+        for i in [0..ndir) {
             const blk = (u32_at(data, map_block * bs + i * 4) catch |err| { mem.free(a, dir); return err; }) as usize;
             if ((blk + 1) * bs > data.len) { mem.free(a, dir); return error.bad_pdb; };
             mem.copy(dir[i * bs .. (i + 1) * bs], data[blk * bs .. (blk + 1) * bs]);
@@ -61,7 +61,7 @@ pub const Msf = struct {
         const sizes = mem.alloc(a, u32, n) catch { mem.free(a, dir); return error.out_of_memory; };
         const starts = mem.alloc(a, u32, n + 1) catch { mem.free(a, sizes); mem.free(a, dir); return error.out_of_memory; };
         var total: usize = 0;
-        for (0..n) |i| {
+        for i in [0..n) {
             var sz = u32_at(dir, 4 + i * 4) catch |err| { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return err; };
             if (sz == 0xffffffff) sz = 0; // 删掉的流
             sizes[i] = sz;
@@ -71,7 +71,7 @@ pub const Msf = struct {
         starts[n] = total as u32;
         if (4 + n * 4 + total * 4 > dir_bytes) { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return error.bad_pdb; };
         const blocks = mem.alloc(a, u32, total) catch { mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return error.out_of_memory; };
-        for (0..total) |i| blocks[i] = u32_at(dir, 4 + n * 4 + i * 4) catch |err| { mem.free(a, blocks); mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return err; };
+        for i in [0..total) { blocks[i] = u32_at(dir, 4 + n * 4 + i * 4) catch |err| { mem.free(a, blocks); mem.free(a, starts); mem.free(a, sizes); mem.free(a, dir); return err; }; }
         const outcome: Error!Msf = .{ .data, .block_size = bs, .sizes, .starts, .blocks };
         if (outcome) |_| {} else |_| { mem.free(a, blocks); mem.free(a, starts); mem.free(a, sizes); }
         mem.free(a, dir);
@@ -147,7 +147,7 @@ pub const Pdb = struct {
         const info = msf.stream(a, 1) catch |err| { msf.deinit(a); return err; };
         var guid: [16]u8 = undefined;
         if (info.len < 28) { mem.free(a, info); msf.deinit(a); return error.bad_pdb; };
-        for (0..16) |i| guid[i] = info[12 + i];
+        for i in [0..16) { guid[i] = info[12 + i]; }
         const age = u32_at(info, 8) catch |err| { mem.free(a, info); msf.deinit(a); return err; };
         const names_idx = named_stream(info, "/names") catch |err| { mem.free(a, info); msf.deinit(a); return err; };
         const names = if (names_idx) |ni| (msf.stream(a, ni) catch |err| { mem.free(a, info); msf.deinit(a); return err; }) else mem.alloc(a, u8, 0) catch { mem.free(a, info); msf.deinit(a); return error.out_of_memory; };
@@ -208,7 +208,7 @@ pub const Pdb = struct {
         mem.free(self.a, self.names);
         if (self.syms) |s| mem.free(self.a, s);
         if (self.tpi) |s| mem.free(self.a, s);
-        for (self.streams.items) |s| mem.free(self.a, s.data);
+        for s in self.streams.items { mem.free(self.a, s.data); }
         self.streams.deinit(self.a);
         if (self.tpi_index) |s| mem.free(self.a, s);
         if (self.ipi_index) |s| mem.free(self.a, s);
@@ -218,7 +218,7 @@ pub const Pdb = struct {
     // 一条流的内容，读过的缓存着（借用：不要放它，Pdb.deinit 一起放）
     fn cached_stream(self: *const Pdb, i: usize) Error![]const u8 {
         const me: *Pdb = #const_cast(self);
-        for (me.streams.items) |s| {
+        for s in me.streams.items {
             if (s.index == i) return s.data;
         }
         const data = self.msf.stream(self.a, i) catch |err| return err;
@@ -239,7 +239,7 @@ pub const Pdb = struct {
     }
 
     fn module_at(self: *const Pdb, isect: u16, off: u32) ?Module {
-        for (self.contribs) |c| {
+        for c in self.contribs {
             if (c.isect != isect or off < c.off or off - c.off >= c.size) continue;
             if (c.imod >= self.modules.len or self.modules[c.imod].stream == 0xffff) return null;
             return self.modules[c.imod];
@@ -331,7 +331,7 @@ pub const Pdb = struct {
             stop = close;
         }
         const nested = frames.items[first..];
-        for (0 .. nested.len / 2) |i| {
+        for i in [0 .. nested.len / 2) {
             const other = nested.len - 1 - i;
             const tmp = nested[i];
             nested[i] = nested[other];
@@ -500,7 +500,7 @@ pub const Pdb = struct {
             if (!in_proc) return null;
             // 只留有有效范围的（不支持的位置或这个地址上已经死了的变量不显示）
             var keep: List(Local) = .{};
-            for (items.items) |l| {
+            for l in items.items {
                 if (l.hi != 0) keep.push(out, l) catch return error.out_of_memory;
             }
             return .{ .items = keep.to_owned_slice(out) catch return error.out_of_memory, .local_base, .param_base };
@@ -542,7 +542,7 @@ pub const Pdb = struct {
         if (end < begin or header < 56 or header > s.len or bytes > s.len - header or end - begin > bytes / 4) return error.bad_pdb;
         const idx = mem.alloc(a, u32, (end - begin) as usize) catch return error.out_of_memory;
         var at = header;
-        for (idx) |*slot| {
+        for *slot in idx {
             if (at + 4 > header + bytes) { mem.free(a, idx); return error.bad_pdb; };
             const len = (u16_at(s, at) catch |err| { mem.free(a, idx); return err; }) as usize;
             if (len < 2 or len + 2 > header + bytes - at) { mem.free(a, idx); return error.bad_pdb; };
@@ -573,7 +573,7 @@ pub const Pdb = struct {
         const begin = u32_at(s, 8) catch |err| { mem.free(self.a, s); return err; };
         const idx = record_index(self.a, s) catch |err| { mem.free(self.a, s); return err; };
         var definitions: HashMap(TypeName, u32) = .{};
-        for (idx) |offset| {
+        for offset in idx {
             const at = offset as usize;
             if (aggregate_name(s, at, false) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; }) |key| {
                 if (definitions.get_ptr(key)) |value| {
@@ -585,7 +585,7 @@ pub const Pdb = struct {
         }
         // LLVM 的 LF_MEMBER 可指向零大小的前向记录。只重定向本地偏移索引，
         // 保留原类型号，读取大小和枚举字段就会落到同一个完整定义。
-        for (idx) |*slot| {
+        for *slot in idx {
             const key = (aggregate_name(s, slot.*, true) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; }) orelse continue;
             const full = definitions.get(key) orelse continue;
             if (full != 0) slot.* = full;
@@ -712,7 +712,7 @@ pub const Pdb = struct {
     pub fn find_function(self: *const Pdb, name: []const u8) Error!?Spot {
         var best: ?Spot = null;
         var exact = false;
-        for (self.modules) |m| {
+        for m in self.modules {
             if (m.stream == 0xffff) continue;
             const ms = self.cached_stream(m.stream) catch |err| return err;
             if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) continue;
@@ -806,7 +806,7 @@ pub const Pdb = struct {
     pub fn line_spots(self: *const Pdb, file_suffix: []const u8, line: u32, a: mem.Allocator, all: ?*List(Spot)) Error!?Spot {
         var best = LineMatch{ .a, .all };
         if (all) |items| items.clear();
-        for (self.modules) |m| {
+        for m in self.modules {
             if (m.stream == 0xffff or m.c13_bytes == 0) continue;
             const ms = self.cached_stream(m.stream) catch |err| return err;
             const base = m.sym_bytes as usize + m.c11_bytes as usize;
@@ -834,7 +834,7 @@ pub const Pdb = struct {
                             var q = p + 12;
                             // 每个函数的行表只保留目标源码行的第一段，内联点由 find_inline 独立收集。
                             var first_line: u32 = 0xffffffff;
-                            for (0..n) |_| {
+                            for _ in [0..n) {
                                 if (q + 8 > p + bsz) break;
                                 const lo = reloc_off + (u32_at(d, q) catch |err| return err);
                                 const ln = (u32_at(d, q + 4) catch |err| return err) & 0xffffff;
@@ -857,7 +857,7 @@ pub const Pdb = struct {
     // 函数 / 行表里，比（段号:偏移）靠后的最近一条行记录的偏移（跳过函数的序言：第二条行记录就是函数体的开头）；同一个模块的、同一个段内
     pub fn next_row_after(self: *const Pdb, isect: u16, off: u32) Error!?u32 {
         var imod: ?usize = null;
-        for (self.contribs) |c| {
+        for c in self.contribs {
             if (c.isect == isect and off >= c.off and off - c.off < c.size) {
                 imod = c.imod;
                 break;
@@ -886,7 +886,7 @@ pub const Pdb = struct {
                         const bsz = (u32_at(d, p + 8) catch |err| return err) as usize;
                         if (bsz < 12 or p + bsz > d.len) break;
                         var q = p + 12;
-                        for (0..n) |_| {
+                        for _ in [0..n) {
                             if (q + 8 > p + bsz) break;
                             const lo = reloc_off + (u32_at(d, q) catch |err| return err);
                             if (lo > off and (best == null or lo < best.?)) best = lo;
@@ -909,7 +909,7 @@ pub const Pdb = struct {
         const nm = cstr_at(self.names, 12 + name_off as usize);
         if (nm.len < suffix.len) return false;
         const tail = nm[nm.len - suffix.len ..];
-        for (tail, 0..) |c, i| {
+        for c, i in tail, [0..) {
             const x = if (c == '\\') '/' else c;
             const y = if (suffix[i] == '\\') '/' else suffix[i];
             if (x == y) continue;
@@ -997,7 +997,7 @@ pub const Pdb = struct {
                         const bsz = (u32_at(d, p + 8) catch |err| return err) as usize;
                         if (bsz < 12 or p + bsz > d.len) break;
                         var q = p + 12;
-                        for (0..n) |_| {
+                        for _ in [0..n) {
                             if (q + 8 > p + bsz) break;
                             const lo = reloc_off + (u32_at(d, q) catch |err| return err);
                             const word = u32_at(d, q + 4) catch |err| return err;
@@ -1024,8 +1024,8 @@ pub const Pdb = struct {
 
 fn std_concat(a: mem.Allocator, x: []const u8, y: []const u8) ?[]u8 {
     const r = mem.alloc(a, u8, x.len + y.len) catch return null;
-    for (x, 0..) |c, i| r[i] = c;
-    for (y, 0..) |c, i| r[x.len + i] = c;
+    for c, i in x, [0..) { r[i] = c; }
+    for c, i in y, [0..) { r[x.len + i] = c; }
     return r;
 }
 
@@ -1073,7 +1073,7 @@ fn named_stream(info: []const u8, name: []const u8) Error!?usize {
     const deleted_words = (u32_at(info, at) catch |err| return err) as usize;
     at += 4 + deleted_words * 4;
     var left = size;
-    for (0 .. present_words * 32) |bit| {
+    for bit in [0 .. present_words * 32) {
         if (left == 0) break;
         const w = u32_at(info, present + (bit / 32) * 4) catch |err| return err;
         if ((w >> ((bit % 32) as u5)) & 1 == 0) continue;

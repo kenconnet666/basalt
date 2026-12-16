@@ -100,7 +100,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
 fn daemon_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
     var path: ?[]const u8 = null;
     var idle: u32 = 600; // 闲 10 分钟自己退（用户 2026-12-13 定）
-    for (rest) |x| {
+    for x in rest {
         if (x.starts_with("--socket=")) {
             path = x["--socket=".len..];
         } else if (x.starts_with("--idle=")) {
@@ -206,7 +206,7 @@ fn env_cmd(a: mem.Allocator) u8 {
 // "名字": "路径"（本机的分隔符、按 JSON 转义）
 fn json_field(al: mem.Allocator, out: *List(u8), name: []const u8, value: []const u8, last: bool) void {
     out.append_slice(al, fmt.alloc_print(al, $"  \"{name}\": \"").!).!;
-    for (value) |ch0| {
+    for ch0 in value {
         const ch = if (builtin.os == .windows and ch0 == '/') '\\' else ch0;
         if (ch == '\\' or ch == '"') out.push(al, '\\').!;
         out.push(al, ch).!;
@@ -217,7 +217,7 @@ fn json_field(al: mem.Allocator, out: *List(u8), name: []const u8, value: []cons
 // 删产物目录（默认同 build 的 out_dir）
 fn clean_cmd(a: mem.Allocator, rest: []const []const u8) u8 {
     var dir = (build.Options{}).out_dir;
-    for (rest) |x| {
+    for x in rest {
         if (!x.starts_with("--out-dir=")) return usage("basalt");
         dir = x[10..];
     }
@@ -241,12 +241,12 @@ fn tokens(a: mem.Allocator, path: []const u8) u8 {
     var diags = lexer.Diags{ .a };
     const toks = lexer.lex(a, text, &diags) catch { diags.deinit(); mem.free(a, text); return 1; };
     var at = Cursor{ .text };
-    for (toks) |t| {
+    for t in toks {
         at.seek(t.begin);
         if (t.end > t.begin) io.println($"{at.line}:{at.col} {t.kind} {text[t.begin..t.end]}") else io.println($"{at.line}:{at.col} {t.kind}");
     }
     var where = Cursor{ .text };
-    for (diags.list.items) |d| {
+    for d in diags.list.items {
         where.seek(d.begin);
         io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
     }
@@ -271,7 +271,7 @@ fn syntax_tree(a: mem.Allocator, path: []const u8) u8 {
         ast.dump(a, &out, &m) catch return 1;
         io.stdout().write(out.items) catch return 1;
         var where = Cursor{ .text };
-        for (diags.list.items) |d| {
+        for d in diags.list.items {
             where = Cursor{ .text };
             where.seek(d.begin);
             io.stderr().print($"{path}:{where.line}:{where.col}: error[{d.code}]: {d.message}\n") catch {};
@@ -463,7 +463,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     if (!r.ok) { fuzz_args.deinit(a); pass.deinit(a); return 1; };
     if (what == "check") { build.free_result(a, r); fuzz_args.deinit(a); pass.deinit(a); return 0; };
     if (what == "build") {
-        for (r.remarks) |x| io.eprintln($"{io.path.display(a, x.file).!}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}");
+        for x in r.remarks { io.eprintln($"{io.path.display(a, x.file).!}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}"); }
         if (opts.pgo_gen) io.eprintln($"note: run it on typical work; it writes its counts into {opts.out_dir}/pgo, then build with --pgo-use={opts.out_dir}/pgo");
         io.println(r.exe);
         build.free_result(a, r);

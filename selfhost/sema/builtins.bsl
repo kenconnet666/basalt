@@ -47,7 +47,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
             cons.deinit(b.al());
             return outcome;
         }
-        for (args[1].data.anon_init) |it| {
+        for it in args[1].data.anon_init {
             const v = it.value;
             if (it.name == "out") { // .{ "=r", u32 }
                 const pair = asm_pair(b, v, usage) orelse { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
@@ -76,7 +76,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                     cons.deinit(b.al());
                     return outcome;
                 }
-                for (v.data.anon_init) |x| {
+                for x in v.data.anon_init {
                     const pair = asm_pair(b, x.value, usage) orelse { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
                     var a = check(b, pair.v, null);
                     if (is_err(a.ty)) { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
@@ -107,7 +107,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
                     cons.deinit(b.al());
                     return outcome;
                 }
-                for (v.data.anon_init) |x| {
+                for x in v.data.anon_init {
                     const c = ct_known(expr(b, x.value, tt.slice(tt.u8_t(), true)));
                     if (c.data != .str) {
                         if (!is_err(c.ty)) rep(b, "S019", x.value.span, $"a clobber is a string known at compile time: \"memory\", \"cc\", \"r0\"");
@@ -146,7 +146,7 @@ fn inline_asm(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     }
     const operands = ins.items.len + (if (out.data == .void_) 0 else 1);
     const template = asm_template(b, t.data.str, operands, args[0].span) orelse { const outcome: *hir.Expr = error_expr(b, s); clobbers.deinit(b.al()); cons.deinit(b.al()); return outcome; };
-    for (clobbers.items) |c| cons.push(b.al(), c).!;
+    for c in clobbers.items { cons.push(b.al(), c).!; }
     const constraints = cons.items.join(b.al(), ",").!;
     const outcome: *hir.Expr = mk(b, out, s, .{ .asm = .{ .template, .constraints, .args = ins.to_owned_slice(b.al()).!, .side_effects = !no_effects } });
     clobbers.deinit(b.al());
@@ -272,7 +272,7 @@ pub fn builtin_call(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Typ
     // LSP：出错的内建常是一个实参不对就返回了、后面的没查（占位的实例里最常见）：实参都试查一遍，里面的名字照样着色、能跳
     const w = b.x.c.w;
     if ((w.opts.index != null or w.opts.probe != null) and is_err(e.ty)) {
-        for (bc.args) |x| {
+        for x in bc.args {
             if (x.data == .enum_lit) { // .xchg、.acquire：没有期望的类型时查不出是谁的成员，照内建的名字着色
                 if (w.opts.index != null) code_index.index_builtin(b.x.c, .{ .unit = b.x.c.unit, .begin = x.span.end - x.data.enum_lit.len as u32, .end = x.span.end }, fmt.alloc_print(b.al(), $".{x.data.enum_lit} (#{bc.name})").!, .enum_member, .{});
             } else {
@@ -325,7 +325,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             // 编译期就知道的成员（comptime 参数、常量）：直接是名字的字符串常量（#compile_error 的插值、编译期的 if 都认）
             const av = ct_value(b, a);
             if (av.data == .int) {
-                for (a.ty.data.enum_.members.items) |m| {
+                for m in a.ty.data.enum_.members.items {
                     if (m.value == av.data.int) return mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = m.name });
                 }
             }
@@ -609,7 +609,7 @@ fn float_fn(name: []const u8) ?FloatFn {
         .{ .name = "exp", .op = .exp, .arity = 1 },     .{ .name = "exp2", .op = .exp2, .arity = 1 },   .{ .name = "log", .op = .log, .arity = 1 },
         .{ .name = "log2", .op = .log2, .arity = 1 },   .{ .name = "log10", .op = .log10, .arity = 1 }, .{ .name = "pow", .op = .pow, .arity = 2 },
     };
-    for (table) |e| {
+    for e in table {
         if (e.name == name) return e;
     }
     return null;
@@ -621,7 +621,7 @@ fn float_math(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, op: h
     if (!takes(b, n, name, args.len, arity)) return error_expr(b, s);
     var xs: List(*hir.Expr) = .{};
     var ft: ?*Type = null;
-    for (args) |arg| {
+    for arg in args {
         var x = check(b, arg, ft);
         if (is_err(x.ty)) return error_expr(b, s);
         if (ft == null) {
@@ -682,7 +682,7 @@ fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
         .bool_ => return mk(b, t, s, .{ .bool_ = false }),
         .optional => return mk(b, t, s, .opt_none),
         .enum_ => |et| {
-            for (et.members.items) |m| {
+            for m in et.members.items {
                 if (m.value == 0) return mk(b, t, s, .{ .int = 0 });
             }
             rep(b, "S002", s, $"#zero({tname(b, t)}): the enum has no member with the value 0");
@@ -694,7 +694,7 @@ fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
                 return error_expr(b, s);
             }
             const fs = mem.alloc(b.al(), *hir.Expr, si.fields.items.len).!;
-            for (si.fields.items, 0..) |f, i| {
+            for f, i in si.fields.items, [0..) {
                 fs[i] = zero_value(b, f.ty, s);
                 if (is_err(fs[i].ty)) return fs[i];
             }
@@ -702,7 +702,7 @@ fn zero_value(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
         },
         .array => |at| {
             const es = mem.alloc(b.al(), *hir.Expr, at.len as usize).!;
-            for (es) |*e| {
+            for *e in es {
                 e.* = zero_value(b, at.elem, s);
                 if (is_err(e.*.ty)) return e.*;
             }
@@ -726,7 +726,7 @@ pub fn src_value(b: *Body, s: ast.Span) *hir.Expr {
     const str = tt.slice(tt.u8_t(), true);
     const u = b.x.c.src();
     var line: u32 = 1;
-    for (u.text[0..#min(s.begin as usize, u.text.len)]) |ch| {
+    for ch in u.text[0..#min(s.begin as usize, u.text.len)] {
         if (ch == '\n') line += 1;
     }
     const func: []const u8 = if (b.func) |f| f.display else "";
@@ -750,7 +750,7 @@ fn member_name(b: *Body, n: *ast.Node, builtin_name: []const u8) []const u8 {
     }
     const c = ct_value(b, check(b, n, null));
     if (c.data == .int and c.ty.data == .enum_) {
-        for (c.ty.data.enum_.members.items) |m| {
+        for m in c.ty.data.enum_.members.items {
             if (m.value as i512 == c.data.int) return m.name;
         }
     }
@@ -759,7 +759,7 @@ fn member_name(b: *Body, n: *ast.Node, builtin_name: []const u8) []const u8 {
 
 fn order_of(b: *Body, n: *ast.Node, builtin_name: []const u8) ?u8 {
     const nm = member_name(b, n, builtin_name);
-    for (#fields(Order), 0..) |field, i| {
+    for field, i in #fields(Order), [0..) {
         if (field.name == nm) return i as u8;
     }
     rep(b, "S002", n.span, $"a memory order is one of .relaxed, .acquire, .release, .acq_rel, .seq_cst (known at compile time)");
@@ -819,7 +819,7 @@ fn atomic_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
         const t = p.ty.data.pointer.elem;
         const opn = member_name(b, args[1], name);
         var op: ?u8 = null;
-        for (#fields(hir.Rmw), 0..) |field, i| {
+        for field, i in #fields(hir.Rmw), [0..) {
             if (field.name == opn) op = i as u8;
         }
         const k = op orelse {
@@ -874,7 +874,7 @@ pub fn ct_string(b: *Body, n: *ast.Node, what: []const u8) ?[]const u8 {
 // 洞都是编译期就知道的插值字符串（$"no argument named '{p.name}'"）：拼成一个字符串常量；有不知道的洞时报 S019
 pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const u8 {
     var out: List(u8) = .{};
-    for (parts) |part| {
+    for part in parts {
         const hole = part.expr orelse {
             out.append_slice(b.al(), part.text).!;
             continue;
@@ -1036,7 +1036,7 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 rep(b, "S010", args[1].span, $"{usage}");
                 return error_expr(b, s);
             }
-            for (args[1].data.anon_init) |it| {
+            for it in args[1].data.anon_init {
                 const v = it.value;
                 const el: []const u8 = if (v.data == .enum_lit) v.data.enum_lit else "";
                 const k: ?i512 = if (it.name == "locality") const_int(ct_known(check(b, v, tt.u8_t()))) else null;
@@ -1149,7 +1149,7 @@ pub const loongarch_features = [_][]const u8{ "64bit", "f", "d", "ual", "lsx", "
 
 // aarch64 的特性在运行时的表里是第几个（runtime/basalt_rt.c 的 bs_cpu_has_arm 照同一个次序：Linux 读 AT_HWCAP、macOS 问 sysctl）
 pub fn arm_feature_index(name: []const u8) ?u32 {
-    for (arm_features, 0..) |f, i| {
+    for f, i in arm_features, [0..) {
         if (f == name) return i as u32;
     }
     return null;
@@ -1175,7 +1175,7 @@ pub fn llvm_feature(arch: platform.Arch, name: []const u8) []const u8 {
 
 // 特性在 __cpu_model / __cpu_features2 里是第几位（表的顺序就是 LLVM 的 ProcessorFeatures，同 getCpuSupportsMask）
 pub fn cpu_feature_bit(name: []const u8) ?u32 {
-    for (cpu_features, 0..) |f, i| {
+    for f, i in cpu_features, [0..) {
         if (f == name) return i as u32;
     }
     return null;
@@ -1242,7 +1242,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (is_err(want)) return error_expr(b, s);
         const list = udas_of(b, args[0]) orelse return error_expr(b, s);
         var hits: List(*hir.Expr) = .{};
-        for (list) |v| {
+        for v in list {
             if (v.ty == want) hits.push(b.al(), v).!;
         }
         if (name == "attr") {
@@ -1568,7 +1568,7 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     if (t.data == .enum_) {
         const ef = tt.enum_field_t();
         const unit = t.data.enum_.named.unit;
-        for (t.data.enum_.members.items) |m| {
+        for m in t.data.enum_.members.items {
             const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
             xs[0] = mk(b, str_t, s, .{ .str = m.name });
             xs[1] = mk(b, tt.int_t(64, true, false), s, .{ .int = m.value as i512 });
@@ -1583,10 +1583,10 @@ fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
     switch (t.data) {
         .struct_ => |si| { // 写出来的结构体：字段前面的文档注释（元组、编译器造的没有）
             const declared = !si.structural();
-            for (si.fields.items) |fd| items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s)).!;
+            for fd in si.fields.items { items.push(b.al(), field_item(b, sf, fd.name, fd.ty, fd.default, fd.udas, if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s)).!; }
         },
         .union_ => |ut| {
-            for (ut.variants.items) |v| items.push(b.al(), field_item(b, sf, v.name, v.payload, null, v.udas, if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s)).!;
+            for v in ut.variants.items { items.push(b.al(), field_item(b, sf, v.name, v.payload, null, v.udas, if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s)).!; }
         },
         else => {
             rep(b, "S002", arg, $"#fields takes a struct, a tagged union, an enum or a tuple type, found {tname(b, t)}");
@@ -1641,7 +1641,7 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
         if (ms.unit >= w.mods.len) return error_expr(b, s);
         const m = &w.mods[ms.unit];
         const own = ms.unit == b.x.c.unit;
-        for (m.symbols.items) |*sym| {
+        for *sym in m.symbols.items {
             if (!own and !sym.is_pub) continue;
             const node = sym.decl orelse continue;
             var udas: []*hir.Expr = &.{};
@@ -1673,7 +1673,7 @@ fn decls_of(b: *Body, arg: *ast.Node, s: ast.Span) *hir.Expr {
     named_ready(w, t);
     const decl = nd.decl orelse return mk(b, tt.array(dt, 0), s, .{ .array_init = &.{} });
     if (decl.data != .container_type) return mk(b, tt.array(dt, 0), s, .{ .array_init = &.{} });
-    for (decl.data.container_type.decls) |node| {
+    for node in decl.data.container_type.decls {
         switch (node.data) {
             .fn_decl => |f| {
                 var udas: []*hir.Expr = &.{};
@@ -1728,7 +1728,7 @@ fn params_of(b: *Body, e: *hir.Expr, s: ast.Span, at: ast.Span) *hir.Expr {
     const pt = tt.param_t();
     const dc = doc_comment(b, f.unit, f.decl.name_span.begin);
     var items: List(*hir.Expr) = .{};
-    for (f.decl.params, 0..) |p, i| {
+    for p, i in f.decl.params, [0..) {
         if (i + off >= ps.len) break;
         const xs = mem.alloc(b.al(), *hir.Expr, 4).!;
         xs[0] = str_value(b, p.name, s);
@@ -1811,7 +1811,7 @@ fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
         const ok = hoist_side(b, c, pre);
         x.ok = ok;
         const notes_blk = new_block(b, s);
-        for (parts.items) |pt| {
+        for pt in parts.items {
             const text = mk(b, b.tt().slice(b.tt().u8_t(), true), s, .{ .str = pt.text });
             notes_blk.stmts.push(b.al(), st(b, s, .{ .expr = call_std(b, "std.diag.runner", "expect_note", &.{}, &.{ text, pt.value }, b.at(s)) })).!;
         }
@@ -1848,7 +1848,7 @@ fn hoist_parts(b: *Body, e: *hir.Expr, pre: *hir.Block, parts: *List(Part)) *hir
         .cast => |*x| x.value = hoist_next(b, x.value, pre, parts, &blocked),
         .logical => |*x| x.lhs = hoist_next(b, x.lhs, pre, parts, &blocked),
         .call => |*x| {
-            for (x.args) |*a| a.* = hoist_next(b, a.*, pre, parts, &blocked);
+            for *a in x.args { a.* = hoist_next(b, a.*, pre, parts, &blocked); }
         },
         else => {},
     }
@@ -1909,7 +1909,7 @@ fn expect_snapshot(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     if (v.ty.data == .untyped_float) v = coerce(b, v, tt.f64_t());
     const u = b.x.c.src();
     var line: u32 = 1;
-    for (u.text[0..#min(s.begin as usize, u.text.len)]) |ch| {
+    for ch in u.text[0..#min(s.begin as usize, u.text.len)] {
         if (ch == '\n') line += 1;
     }
     const str = tt.slice(tt.u8_t(), true);
@@ -2008,7 +2008,7 @@ fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Expr {
 pub fn fields_hash(b: *Body, t: *Type, x: *hir.Expr, span: ast.Span, pre: *hir.Block, bad: *?usize) ?*hir.Expr {
     const u64_t = b.tt().int_t(64, false, false);
     var h: ?*hir.Expr = null;
-    for (t.data.struct_.fields.items, 0..) |fd, i| {
+    for fd, i in t.data.struct_.fields.items, [0..) {
         const fh = hash_of(b, mk(b, fd.ty, span, .{ .field = .{ .base = x, .index = i as u32 } }), span, pre) orelse {
             if (bad.* == null) bad.* = i;
             continue;
@@ -2048,7 +2048,7 @@ fn call_builtin(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const tmp = hidden_local(b, "__args", t.ty, args[1].span);
     pre.stmts.push(b.al(), var_stmt(b, args[1].span, tmp, t)).!;
     const xs = mem.alloc(b.al(), *hir.Expr, params.len).!;
-    for (t.ty.data.struct_.fields.items, 0..) |fld, i| {
+    for fld, i in t.ty.data.struct_.fields.items, [0..) {
         const field_e = mk(b, fld.ty, args[1].span, .{ .field = .{ .base = local_ref(b, tmp, args[1].span), .index = i as u32 } });
         xs[i] = coerce(b, field_e, params[i]);
         if (is_err(xs[i].ty)) return error_expr(b, s);
@@ -2122,7 +2122,7 @@ fn splat_value(b: *Body, x: *hir.Expr, vt: *Type, s: ast.Span) *hir.Expr {
     const n = vt.data.vector.len;
     if (is_constant(x)) {
         const xs = mem.alloc(b.al(), *hir.Expr, n).!;
-        for (xs) |*e| e.* = x;
+        for *e in xs { e.* = x; }
         return mk(b, vt, s, .{ .array_init = xs });
     }
     return intrinsic(b, vt, s, .splat, &.{x});
@@ -2258,14 +2258,14 @@ fn array_like(a: *Type, v: *Type) bool {
 // 名字里有别的字母的不是分量：给 null，照旧报没有这个字段
 pub fn swizzle(b: *Body, base: *hir.Expr, vt: *Type, name: []const u8, name_span: ast.Span, span: ast.Span) ?*hir.Expr {
     if (name.len == 0 or name.len > 4) return null;
-    for (name) |ch| {
+    for ch in name {
         if (ch != 'x' and ch != 'y' and ch != 'z' and ch != 'w') return null;
     }
     const v = vt.data.vector;
     const tt = b.tt();
     const u32_t = tt.int_t(32, false, false);
     const idx = mem.alloc(b.al(), *hir.Expr, name.len).!;
-    for (name, 0..) |ch, k| {
+    for ch, k in name, [0..) {
         const i: u32 = if (ch == 'w') 3 else ch - 'x';
         if (i >= v.len) {
             rep(b, "S012", name_span, $"'{name[k..k + 1]}' is lane {i}, but {tname(b, vt)} has {v.len} lanes");
@@ -2347,7 +2347,7 @@ fn where_mask(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     const pre = new_block(b, s);
     const cond = hidden_local(b, "__where", mt, s);
     pre.stmts.push(b.al(), var_stmt(b, s, cond, m)).!;
-    for (args[1..], 1..) |blk, k| {
+    for blk, k in args[1..], [1..) {
         var mk_e = local_ref(b, cond, s);
         if (k == 2) mk_e = mk(b, mt, s, .{ .unary = .{ .op = .not, .operand = mk_e } });
         if (b.masks.items.len > 0) mk_e = mk(b, mt, s, .{ .binary = .{ .op = .band, .lhs = mk_e, .rhs = local_ref(b, b.masks.items[^1].local, s) } });
@@ -2472,8 +2472,8 @@ fn vector_builtin(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?
             return error_expr(b, s);
         }
         const es = mem.alloc(b.al(), *hir.Expr, mv.len).!;
-        for (0..cols_of(mv)) |c| {
-            for (0..mv.rows) |r| {
+        for c in [0..cols_of(mv)) {
+            for r in [0..mv.rows) {
                 const one = r == c;
                 es[c * mv.rows + r] = if (mv.elem.is_int()) mk(b, mv.elem, s, .{ .int = if (one) 1 else 0 }) else mk(b, mv.elem, s, .{ .float = if (one) 1.0 else 0.0 });
             }
@@ -2624,7 +2624,7 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
     var idx: List(*hir.Expr) = .{};
     var parts: List(*hir.Expr) = .{};
     if (mn.data == .anon_init) {
-        for (mn.data.anon_init) |it| parts.push(b.al(), check(b, it.value, u32_t)).!;
+        for it in mn.data.anon_init { parts.push(b.al(), check(b, it.value, u32_t)).!; }
     } else {
         const arr = ct_value(b, check(b, mn, null));
         if (arr.data != .array_init) {
@@ -2633,9 +2633,9 @@ fn shuffle(b: *Body, n: *ast.Node, args: []*ast.Node) *hir.Expr {
             parts.deinit(b.al());
             return outcome;
         }
-        for (arr.data.array_init) |e| parts.push(b.al(), e).!;
+        for e in arr.data.array_init { parts.push(b.al(), e).!; }
     }
-    for (parts.items) |e| {
+    for e in parts.items {
         const at = if (mn.data == .anon_init) n_span(b, e) else mn.span;
         const v = const_int(ct_value(b, e)) orelse {
             rep(b, "S007", at, $"the indices of '#shuffle' are constants");

@@ -81,7 +81,7 @@ pub const FrameInfo = struct {
 };
 
 fn terminated(bytes: []const u8) []const u8 {
-    for (bytes, 0..) |c, i| {
+    for c, i in bytes, [0..) {
         if (c == 0) return bytes[0..i];
     }
     return bytes;
@@ -125,9 +125,9 @@ const Trace = struct {
     @inline(.never)
     fn panic_frames(self: *Trace, pcs: []const usize) void {
         var entries: [16]FrameInfo = undefined;
-        for (pcs) |pc| {
+        for pc in pcs {
             const n = bs_symbolize_frames(#ptr_from_int(*const anyopaque, pc), &entries[0], 16);
-            for (entries[0..n]) |*frame| {
+            for *frame in entries[0..n] {
                 const name = frame.function();
                 if (frame.runtime()) continue;
                 self.write(frame);
@@ -139,7 +139,7 @@ const Trace = struct {
     fn crash_frames(self: *Trace, pcs: []const usize) void {
         var prev: FrameInfo = undefined;
         var repeats: u32 = 0;
-        for (pcs) |pc| {
+        for pc in pcs {
             var frame: FrameInfo = undefined;
             frame.resolve(pc);
             const name = frame.function();

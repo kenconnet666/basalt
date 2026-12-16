@@ -56,7 +56,7 @@ const Rng = struct {
 fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) anyerror!Patch {
     var cuts: [8]usize = undefined;
     const n = rng.below(5);
-    for (0 .. 2 * n) |k| cuts[k] = if (s.len() == 0) 0 else rng.below(s.len() + 1);
+    for k in [0 .. 2 * n) { cuts[k] = if (s.len() == 0) 0 else rng.below(s.len() + 1); }
     sort_small(cuts[0 .. 2 * n]);
     var p = Patch{};
     var out: List(u8) = .{};
@@ -71,7 +71,7 @@ fn random_edits(a: mem.Allocator, rng: *Rng, s: *List(u8)) anyerror!Patch {
             const ins = rng.below(4);
             const c = 'A' + (rng.below(26) as u8);
             const ns = out.len();
-            for (0..ins) |_| (out.push(a, c) catch |err| return err);
+            for _ in [0..ins) { (out.push(a, c) catch |err| return err); }
             p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() }) catch |err| return err;
             pos = hi;
         }
@@ -100,7 +100,7 @@ fn sort_small(xs: []usize) void {
 fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) anyerror!bool {
     var out: List(u8) = .{};
     var pos: usize = 0;
-    for (p.edits.items) |e| {
+    for e in p.edits.items {
         out.append_slice(a, old_text[pos..e.old_start]) catch |err| { out.deinit(a); return err; };
         out.append_slice(a, new_text[e.new_start..e.new_end]) catch |err| { out.deinit(a); return err; };
         pos = e.old_end;
@@ -114,9 +114,9 @@ fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []
 test "随机组合和逐个应用的结果一致" {
     const a = testing.allocator();
     var rng = Rng{ .s = 11 };
-    for (0..500) |_| {
+    for _ in [0..500) {
         var s0: List(u8) = .{};
-        for (0..rng.below(40)) |_| (s0.push(a, 'a' + (rng.below(26) as u8)) catch |err| { s0.deinit(a); return err; });
+        for _ in [0..rng.below(40)) { (s0.push(a, 'a' + (rng.below(26) as u8)) catch |err| { s0.deinit(a); return err; }); }
         var s1 = s0.clone(a) catch |err| { s0.deinit(a); return err; };
         var p1 = random_edits(a, &rng, &s1) catch |err| { s1.deinit(a); s0.deinit(a); return err; };
         #expect(applies(a, &p1, s0.items, s1.items) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; }) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
@@ -125,9 +125,9 @@ test "随机组合和逐个应用的结果一致" {
         var c = p1.compose(a, &p2) catch |err| { p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
         #expect(applies(a, &c, s0.items, s2.items) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; }) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
         // 段外的位置：组合后映射 = 先后映射
-        for (0 .. s0.len() + 1) |o| {
+        for o in [0 .. s0.len() + 1) {
             var touched = false;
-            for (c.edits.items) |e| touched = touched or (o >= e.old_start and o <= e.old_end);
+            for e in c.edits.items { touched = touched or (o >= e.old_start and o <= e.old_end); }
             if (!touched) (#expect(c.map(o, .left) == p2.map(p1.map(o, .left), .left)) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; });
         }
         c.deinit(a);

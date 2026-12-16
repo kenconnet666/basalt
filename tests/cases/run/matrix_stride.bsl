@@ -16,7 +16,7 @@ fn read_2x2(xs: []const i32, stride: usize) M2 {
 pub fn main() void {
     // 一列 5 个的缓冲，从第 1 列第 1 行起的 3×3：sub[r, c] = big[6 + 5c + r]
     var big: [25]i32 = undefined;
-    for (&big, 0..) |*x, i| x.* = i as i32;
+    for *x, i in &big, [0..) { x.* = i as i32; }
     const sub = #load(M3, big[6..], .{ .stride = 5 });
     io.println($"sub {sub[0, 0]} {sub[2, 0]} {sub[2, 2]} {sub[1, 2]}");
 

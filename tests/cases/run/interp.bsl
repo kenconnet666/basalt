@@ -38,7 +38,7 @@ const Buffer = struct {
 
     pub fn write(self: *Buffer, data: []const u8) io.Error!void {
         if (self.bytes.len - self.len < data.len) return error.write_failed;
-        for (data, 0..) |b, i| self.bytes[self.len + i] = b;
+        for b, i in data, [0..) { self.bytes[self.len + i] = b; }
         self.len += data.len;
     }
 
