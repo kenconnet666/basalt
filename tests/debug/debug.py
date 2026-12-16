@@ -254,7 +254,10 @@ def dap(basalt, hello, interrupt=False, objects=False):
         request('launch', program=hello, cwd=ROOT)
         event('initialized')
         if objects:
-            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'object.bsl')}
+            source = os.path.join(ROOT, 'tests', 'debug', 'object.bsl')
+            if sys.platform == 'win32' and source[1:2] == ':':
+                source = source[0].swapcase() + source[1:]  # 编辑器发来的盘符可能与编译目录相反
+            src = {'path': source}
             bp = request('setBreakpoints', source=src, breakpoints=[{'line': 13}])['breakpoints'][0]
             assert bp['verified'] and bp['line'] == 13, bp
             request('configurationDone')

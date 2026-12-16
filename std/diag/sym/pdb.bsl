@@ -640,7 +640,11 @@ pub const Pdb = struct {
         for (tail, 0..) |c, i| {
             const x = if (c == '\\') '/' else c;
             const y = if (suffix[i] == '\\') '/' else suffix[i];
-            if (x != y) return false;
+            if (x == y) continue;
+            // VS Code 的 file URI 会把盘符改为小写。目录和文件名仍按原字节比较，
+            // 保留启用大小写区分的目录中两个同名文件的区别。
+            if (i == 0 and suffix.len >= 2 and suffix[1] == ':' and (x | 32) >= 'a' and (x | 32) <= 'z' and (x | 32) == (y | 32)) continue;
+            return false;
         }
         return true;
     }
