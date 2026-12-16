@@ -491,8 +491,8 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
   事件版每种操作拆成 start（交给系统、挂计时器、记进 futex 的等待表、交给常驻线程）和 finish（在循环的线程上把系统的结果翻成 `op.res`），有栈协程和任务共用；
   就绪队列里放的是“叫醒谁”（协程，或者任务停着的帧和它的任务单元）。`io.Group.spawn` / `io.future` / `Evented.run` 收 async fn 时起一个任务单元
   （只占帧；取消、计数记在单元上），阻塞版一个任务一个线程跑完。任务里用同步的写法等会卡住整个循环：panic，要 await `_op`。
-  同时等几个任务：`await io.all(io, .{ a(), b() })` 全部做完、结果按位置放进元组（错误照原样），一项出错就取消其余的、照样等它们退出；`await io.any(io, .{ … })` 给出先做完的那个（结果类型一样的几个：第几个、它的结果），其余的取消。结构化的取消：在循环跑的任务里起的任务挂在它下面，取消它时一路往下取消（`Group.cancel`、`with_timeout` 也就管到了组里任务起的子任务）。
-  用例 `run/tasks_io`（事件版一万个任务同时睡、任务之间的 TCP、文件、`run_blocking_op`、任务里等组和 Future、取消；同一段代码跑在阻塞版上）、`run/tasks_join`（`all` / `any`、出错取消其余的、结构化的取消）、`run/awaiters`。
+  任务和流中可直接用 `await_sleep`、`await_all`、`await_any`、`await_timeout`，见[语法第 19.1 节](syntax.md#191-无栈协程async--await--yield)。任务组和 Future 则用 `await g.wait_op()`、`await future.wait_op()`。子任务挂在父任务下，父任务取消时一起取消。
+  [等待用例](../tests/cases/run/await_forms.bsl)覆盖虚拟时钟、实际事件循环、阻塞线程、返回普通错误枚举、流和父任务取消。[组合任务](../tests/cases/run/tasks_join.bsl)覆盖旧错误联合的失败传播。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
 - 还没做：组播和广播、双栈监听、shutdown、子进程的环境变量、终端、信号；Windows 的计时器是毫秒级的、协程的栈一次提交全部；任务里的 `select`、
   `with_timeout`、文件监视的 `_op`。
@@ -521,7 +521,7 @@ async fn serve_once(fs: io.Io, listener: io.TcpListener) co.Task(void) {
 监听器由外层管理，连接只归该任务。接收失败时没有要关闭的连接。成功取得连接后，关闭动作跨越读取和写入两个挂起点。阻塞版和事件版的完整例子见 [任务 IO](../tests/cases/run/tasks_io.bsl)。
 
 - **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，每层负责自己的资源。
-- **超时**：`io.group(.{ .timeout = .seconds(5) }, |g| => { … })`（整组的截止时间），或者单个操作 `io.with_timeout(.seconds(5), fetch, .{ … })`。
+- **超时**。无栈任务用 `await_timeout(fs, duration, task)`。事件版和模拟版先完成的一方会请求取消另一方，等待双方收尾后回收帧。任务先完成时 `status` 为 `.completed`，计时器先到期时为 `.timed_out`，计时器因外部取消先结束时为 `.canceled`。阻塞版不能打断线程，等任务退出后按实际耗时判断是否超时，不额外启动计时线程。超时不能保证在截止时刻立即返回。非 void 任务的 `value` 始终保留实际结果，即使超时后才拿到资源也要处理它。同步的 void 函数仍可用 `io.with_timeout(fs, a, duration, f, args)`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节）。`Writer.flush()`
   把缓冲着的一路推到底（默认什么都不做；`BufferedWriter` 写给里面的再让里面的 flush；标准输出经 C 的 stdio，接到管道、文件时
   整块缓冲，flush 调 `fflush`）：交互的协议每条消息写完要 flush（`jsonrpc.framing.write` 自己做了），不然对面一直等。

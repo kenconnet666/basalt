@@ -15,7 +15,7 @@ pub import .fs.{Op, Req, Res, Pending, pending, sleep_op, futex_wait_op, run_blo
 pub import .evented.{Evented, current};
 pub import .sim.{SimIo, Fault, FaultOp};
 pub import .net.{Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, NetError, lookup, Stream, stream};
-pub import .group.{Group, with_timeout, TimeoutError, Future, future, select, Selectable, all, any, Outputs, First};
+pub import .group.{Group, with_timeout, TimeoutError, Future, future, select, Selectable, all, any, Outputs, First, timed, Timed, TimedStatus};
 pub import .fs;
 pub import .process;
 pub import .path;

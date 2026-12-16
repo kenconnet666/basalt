@@ -37,13 +37,13 @@ pub fn main() void {
 
 - **贴近 IR、行为显式**：没有会丢信息的隐式转换，没有隐藏的分配和异常；整数溢出 debug 档就停在那一行、release 档当成不会发生。
 - **性能**：直接生成 LLVM IR，默认目标 x86-64-v3（AVX2）。`#Vector` / `#Matrix` 上的运算符原样就是 SIMD 运算；`@target` 多版本按这台机器的 CPU 特性自动挑；
-  `@layout(.std430)` 的结构体和 GPU 缓冲的布局一致；无栈协程走 LLVM 的协程优化（子任务的帧能放进调用方的帧，不用分配）。
+  `@layout(.std430)` 的结构体和 GPU 缓冲的布局一致。无栈协程由编译器生成状态机。
 - **错误处理**用普通枚举和 `T | ParseError` 表达结果。写 `return ParseError.empty;`，调用方用 `switch` 或 `if result is ParseError` 显式处理。旧接口的 `E!T` 用 `catch` 显式处理。资源优先使用普通回调配对，也可以手动释放。
 - **回调**统一写成 `|n| => n.xx` 或 `|n| => { … }`，无参数用 `|| => …`。循环仍写 `for (items) |n| { … }`。
 - **编译期**：编译期求值、类型函数、`#Struct` 这类反射、泛型和 `where` 约束。
 - **接口**：同一个接口既能静态分派也能当接口值动态分派；`@derive(.eq, .hash, .format)`、运算符重载。
-- **写 DSL**：尾随块、lambda、查询写法，界面、事务、测试表格写起来像专门的语言。
-- **协程**：生成器、任务、异步序列，`await` 是对称转移；同一份代码能跑在事件版的 IO（IOCP / io_uring）和阻塞版上。
+- **写 DSL** 用括号内的 lambda、查询和普通方法组合界面、事务与表格测试。
+- **协程** 用 `async fn` 声明，`await` 等结果，`yield` 逐个交出值。支持 `await_all`、`await_any`、`await_sleep` 和 `await_timeout`。见[等待用例](tests/cases/run/await_forms.bsl)。
 - **无缝调 C**：直接 import C 头文件，`export fn` 给 C 调；C / C++ 库经钩子和 basalt 共用内存、线程池、锁。
 - **编译期能查的不留到运行时**：局部变量的地址逃出函数、资源漏放或者按值复制出来放两次，这类在编译期报（[docs/safety.md](docs/safety.md)）。
 - **工具**：一个常驻进程管编译、测试、格式化、lint 和 LSP；并行编译；按函数热重载；内建测试（表测试、模糊测试、基准）；

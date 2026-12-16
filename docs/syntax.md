@@ -2792,9 +2792,37 @@ async fn receive(fs: io.Io, listener: io.TcpListener) co.Task(void) {
 - **await 的约定（awaiter）**：用户 2026-12-10 定 IO 操作也能 await（任务里等 IO 只占帧，[std.md](std.md) 第 3.3 节）；约定照 C++20 的 awaiter 是自己定的。
   任务以外，值的类型（或者它指着的）有 `await_suspend(self: *Self, h: *anyopaque) bool` 和 `await_resume(self: *Self) R` 就能 `await`：
   `await x` 把 x 放进帧（`await &x` 用 x 本身），存下恢复点，调 `x.await_suspend(自己的句柄)`——返回 true 就挂起（拿到句柄的一方之后 `#coro_resume(h)` 叫醒它），
-  false 不挂起、接着跑；`await` 的值是 `x.await_resume()`。编译器只认这两个方法名（不认类型名，同任务的约定）；std 的 IO 操作的 `_op` 版本、计时器、futex、
-  `io.all` / `any` 都是这样的值。生成时：先记下状态号，再调 `await_suspend(awaiter, 自己的帧)`，为真才挂起（同 clang 的顺序：别的线程拿到句柄马上恢复也对得上）。
-- **`await` 的写法**：`await t`、`await t catch …`；`await io.all(io, .{ … })` 等全部（结果是元组，一个出错就取消其余的）、`await io.any(io, .{ … })` 等先做完的（结果类型一样的几个，给出第几个和它的结果，其余的取消）。只能写在 `async fn` 里。原来写成 `co.all` / `co.any`：要真正同时跑得交给 Io 的循环，改成显式收 `io`（自己定的，同“要等 IO 的显式收 Io”，std 没有全局的调度器）；`co.any` 原来打算给带标签的联合，元组的元素没有名字、造不出变体名，先做结果类型一样的。
+  false 不挂起、接着跑。`await` 的值是 `x.await_resume()`。标准库的 IO 操作、计时器和 futex 使用这一约定。生成时先保存状态号，再调用 `await_suspend`。
+- **等待入口**。在返回任务或流的 `async fn` 中可以写 `await task` 或 `await(task)`。调用下列入口时已经包含一次等待，无需再写 `await`。导入 `std.io`，显式传入调度这些操作的 `fs: io.Io`。
+
+| 写法 | 行为 | 返回值 |
+|---|---|---|
+| `await_all(fs, .{ a(), b() })` | 同时启动，等待全部退出 | 按输入顺序排列的结果元组，元素类型可以不同 |
+| `await_any(fs, .{ a(), b() })` | 同时启动，选最先完成的一项，取消其余任务并等待它们退出 | `io.First(T)`，含从 0 开始的 `index` 和 `value`，各项的结果类型必须相同 |
+| `await_sleep(fs, .from_ms(20))` | 等 20 毫秒，取消时交给调用者处理 | 沿用 `io.sleep_op` 的 `io.Canceled!void` |
+| `await_timeout(fs, .from_secs(2), work())` | 任务与计时器竞争，超时请求取消，等待清理 | `io.Timed(T)`，含 `status` 和任务实际交回的 `value` |
+
+```zig
+async fn read_later(fs: io.Io) co.Task(u32) {
+    await_sleep(fs, .from_ms(5)) catch return 0;
+    return 42;
+}
+
+async fn example(fs: io.Io) co.Task(void) {
+    const .{ a, b } = await_all(fs, .{ read_later(fs), read_later(fs) });
+    const first = await_any(fs, .{ read_later(fs), read_later(fs) });
+    const result = await_timeout(fs, .from_secs(2), read_later(fs));
+    io.println($"总和 {a + b}，先完成 {first.index}");
+    switch result.status {
+        .completed => io.println($"结果 {result.value}"),
+        .timed_out => io.println("超时"),
+        .canceled => io.println("等待被取消"),
+    }
+}
+```
+
+- 这些名字只在未找到同名声明的直接调用位置生效。它们分别复用 `await io.all`、`await io.any`、`await io.sleep_op` 和 `await io.timed` 的类型检查与挂起路径。普通函数、生成器、普通 lambda 和编译期代码不能用这些入口暂停。
+- `await_all` 与 `await_any` 接受非空的任务元组。普通联合里的枚举是正常结果，由调用者判断。只有原有的 `E!T` 错误分支会触发 `await_all` 请求取消其他任务。需要拿回每项结果管理资源时用 `await_all`，`await_any` 只交出胜出的一项。
 - **任务句柄**只交给一个使用者。`await t` 或 `t.run()` 已消费它，不要再次释放。创建后不再需要的未启动任务显式调用 `t.deinit()`。取消 IO 后应先等操作结束，避免调度器再恢复已销毁的帧。
 - **热重载**：挂起的帧指着旧代码的恢复函数；旧代码不卸载（第 20 节），它们回旧代码跑完。
 - 有栈协程（`std.core.co` 的，自己写、切栈在运行时）照留：要在 C 回调里、会阻塞的 C 库里挂起时用；无栈的每个只占一个帧（几十到几百字节），适合几十万个轻量任务、生成器、按帧推进的脚本。

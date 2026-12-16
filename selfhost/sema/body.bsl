@@ -2683,13 +2683,36 @@ pub fn fn_body_ret(f: *hir.Function) *Type {
 // await t：只在任务 / 流里（不在 comptime、lambda、fn 的体里）；t 是任务（有 Output / Promise 的约定），
 // 值是它的结果；await 以后 t 的帧就放掉了（任务只有一个主人）。不是任务的：有 await_suspend / await_resume 的值
 pub fn await_expr(b: *Body, n: *ast.Node, value: *ast.Node) *hir.Expr {
+    if (!can_await(b, n, "await")) return error_expr(b, n.span);
+    return await_value(b, n, value, check(b, value, null));
+}
+
+// 普通 await 和命名等待入口使用相同的挂起边界，不允许在普通回调里挂起调用方。
+pub fn can_await(b: *Body, n: *ast.Node, name: []const u8) bool {
     if (b.func == null or b.func.?.promise == null) {
-        rep(b, "S013", n.span, $"'await' is only inside an async fn that returns a task 'co.Task(T)' or a stream 'co.Stream(T)'");
-        return error_expr(b, n.span);
+        rep(b, "S013", n.span, $"'{name}' is only inside an async fn that returns a task 'co.Task(T)' or a stream 'co.Stream(T)'");
+        return false;
     }
-    if (b.ct_block_depth > 0) rep(b, "S013", n.span, $"'await' can't be inside a 'comptime {{ … }}' block");
-    if (b.paste != null) rep(b, "S013", n.span, $"'await' can't be inside a specialized function's body (it would suspend the caller)");
-    const t = check(b, value, null);
+    if (b.ct_block_depth > 0) {
+        rep(b, "S013", n.span, $"'{name}' can't be inside a 'comptime {{ … }}' block");
+        return false;
+    }
+    if (b.paste != null) {
+        rep(b, "S013", n.span, $"'{name}' can't be inside a specialized function's body (it would suspend the caller)");
+        return false;
+    }
+    return true;
+}
+
+// 组合等待只收可交给 Io.spawn_task 的任务，不收普通 awaiter 或生成器。
+pub fn joined_output(w: *World, t: *Type) ?*Type {
+    if (t.data != .struct_ or t.data.struct_.fields.items.len == 0) return null;
+    const field = t.data.struct_.fields.items[0];
+    if (field.name != "handle" or field.ty.data != .pointer) return null;
+    return promise_of(member_type(w, t, "Promise"), member_type(w, t, "Output"));
+}
+
+pub fn await_value(b: *Body, n: *ast.Node, value: *ast.Node, t: *hir.Expr) *hir.Expr {
     if (is_err(t.ty)) return error_expr(b, n.span);
     const w = b.x.c.w;
     const handle = t.ty.data == .struct_ and t.ty.data.struct_.fields.items.len != 0 and t.ty.data.struct_.fields.items[0].ty.data == .pointer;

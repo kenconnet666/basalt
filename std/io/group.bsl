@@ -5,28 +5,21 @@ cancel / futex 上，阻塞版是一个函数一个线程、事件版是一个�
 任务里等组、等 Future 用 await g.wait_op() / await fut.wait_op()（同步的 wait 会卡住循环）。
 
     var g = io.Group.init(fs, a);
-    try g.spawn(load, .{ fs, "a.txt", &out[0] });     // 函数 + 参数元组（按值拷进去）
-    try g.spawn(load, .{ fs, "b.txt", &out[1] });
-    g.wait();                                          // 等两个都做完
-
-    io.with_timeout(fs, a, .from_secs(5), fetch, .{ fs, url, &body }) catch |e| …   // 超时：取消它，返回 error.timed_out
+    g.spawn(load, .{ fs, "a.txt", &out[0] }) catch |err| return err;
+    g.spawn(load, .{ fs, "b.txt", &out[1] }) catch |err| {
+        g.wait();
+        return err;
+    };
+    g.wait();
 
 取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（逐层显式清理并返回），已经做完的照常返回；
 wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下，函数照常跑完（with_timeout 等到函数做完、超过了照样报 timed_out）。
 边界：函数返回 void（要结果、错误的用 Future）；wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
 函数、参数放在从 a 分配的一块里，做完就放。
 
-Future：一个并发跑的函数和它的返回值（含错误）。select 等几个 Future 里先做完的那个：
-
-    const a = try io.future(fs, al, fetch, .{ fs, mirror1 });
-    const b = try io.future(fs, al, fetch, .{ fs, mirror2 });
-    const pick = [_]io.Selectable{ a.selectable(), b.selectable() };
-    const first = try io.select(fs, al, &pick);       // 0 或 1
-    if (first == 0) b.cancel();
-    const body = try a.wait();                         // wait 拿结果、放掉 Future（每个都要 wait 一次）
-    _ = b.wait() catch {};
-
-还没做：结构化的 try g.group(…) |g| { … } 写法；任务里的 select、with_timeout。
+无栈任务的等待入口：await_all(fs, tasks) 按输入顺序取回全部结果，await_any(fs, tasks) 取最先完成的下标和结果。
+await_timeout(fs, duration, task) 给出状态和任务最终交回的值。超时会请求取消并等待收尾，阻塞版等线程结束后判断耗时。
+Future 表示可稍后等待的并发操作，取结果时释放。每个 Future 都要等一次，包括取消的任务。
 *//
 
 import std.core.mem;
@@ -379,6 +372,7 @@ pub const First(T: type) = struct {
 // 几个结果类型一样的任务的 First
 pub fn FirstOf(Ts: type) type {
     const fs = #fields(Ts);
+    if (fs.len == 0) #compile_error("await_any requires at least one task");
     for (fs) |f| {
         if (co.TaskOutput(f.type) != co.TaskOutput(fs[0].type)) #compile_error("io.any: the tasks must all give the same type");
     }
@@ -412,26 +406,39 @@ const JoinDone(Out: type) = struct {
     fn done(p: ?*anyopaque) void {
         const slot = p.? as *JoinSlot;
         const j = slot.join;
-        slot.unit = null;
+        // 只有事件循环持有可取消的句柄。阻塞线程不读写其他任务的槽。
+        const cancellable = slot.unit != null;
+        if (cancellable) slot.unit = null;
         _ = #atomic_cmpxchg(&j.first, no_index, slot.index, .acq_rel, .acquire);
         if (#type_kind(Out) == .error_union) {
             if (#coro_promise(slot.frame, co.TaskPromise(Out)).result) |_| {} else |_| {
                 #atomic_store(&j.failed, 1, .release);
             }
         }
-        if (j.race or #atomic_load(&j.failed, .acquire) != 0) j.cancel_rest();
+        if (cancellable and (j.race or #atomic_load(&j.failed, .acquire) != 0)) j.cancel_rest();
         const io = j.io;
         if (#atomic_rmw(&j.pending, .sub, 1, .acq_rel) == 1) io.futex_wake(&j.pending, true);
     }
 };
 
-// 起 tasks 里的每一个（当无栈任务，在循环跑的任务里起的挂在它下面：它被取消时一起取消），等全部做完
-async fn join_all(j: *JoinState, tasks: $Ts) co.Task(void) {
-    for (#fields(Ts), 0..) |f, i| {
-        const t = #field(tasks, f.name);
-        j.slots[i] = .{ .join = j, .index = i, .frame = t.handle, .unit = null };
-        j.slots[i].unit = j.io.spawn_task(t.handle, JoinDone(co.TaskOutput(f.type)).done, &j.slots[i]) catch #panic("io.all / io.any: can't start a task (out of memory)");
+// 事件版在当前任务让出之后才会恢复子任务。阻塞版可能立即完成，且没有取消句柄。
+fn start_joined(j: *JoinState, index: usize, task: $T) bool {
+    const slot = &j.slots[index];
+    slot.* = .{ .join = j, .index, .frame = task.handle, .unit = null };
+    const unit = j.io.spawn_task(task.handle, JoinDone(co.TaskOutput(T)).done, slot) catch #panic("io: can't start a joined task (out of memory)");
+    if (unit) |handle| {
+        slot.unit = handle;
+        return true;
     }
+    return false;
+}
+
+fn join_all(j: *JoinState, tasks: $Ts) co.Task(void) {
+    for (#fields(Ts), 0..) |f, i| _ = start_joined(j, i, #field(tasks, f.name));
+    return wait_joined(j);
+}
+
+async fn wait_joined(j: *JoinState) co.Task(void) {
     while (true) {
         const n = #atomic_load(&j.pending, .acquire);
         if (n == 0) break;
@@ -462,9 +469,50 @@ pub async fn any(io: Io, tasks: $Ts) co.Task(FirstOf(Ts)) {
     var slots: [#fields(Ts).len]JoinSlot = undefined;
     var j = JoinState{ .io = io, .pending = #fields(Ts).len as u32, .first = no_index, .failed = 0, .race = true, .slots = &slots };
     await join_all(&j, tasks);
-    const r = FirstOf(Ts){ .index = j.first, .value = #coro_promise(slots[j.first].frame, co.TaskPromise(co.TaskOutput(#fields(Ts)[0].type))).result };
+    const Output = co.TaskOutput(#fields(Ts)[0].type);
+    var r: FirstOf(Ts) = undefined;
+    r.index = j.first;
+    if (Output != void) r.value = #coro_promise(slots[j.first].frame, co.TaskPromise(Output)).result;
     for (slots) |s| #coro_destroy(s.frame);
     return r;
+}
+
+// 超时只请求取消，等待双方退出后才回收帧。保留原任务的最终结果，让调用方能释放迟到的资源。
+pub const TimedStatus = enum { completed, timed_out, canceled };
+pub const Timed(T: type) = struct {
+    status: TimedStatus,
+    value: T,
+};
+
+async fn timeout_clock(io: Io, duration: time.Duration) co.Task(bool) {
+    await sleep_op(io, duration) catch return false;
+    return true;
+}
+
+pub async fn timed(io: Io, duration: time.Duration, task: $T) co.Task(Timed(co.TaskOutput(T))) {
+    const Output = co.TaskOutput(T);
+    var slots: [2]JoinSlot = undefined;
+    var join = JoinState{ .io, .pending = 2, .first = no_index, .failed = 0, .race = true, .slots = &slots };
+    const start = time.Instant.now();
+    const cancellable = start_joined(&join, 0, task);
+    if (cancellable) {
+        _ = start_joined(&join, 1, timeout_clock(io, duration));
+    } else {
+        // 阻塞线程不可中断。省去无法取消的计时线程，快速完成时无需再等整个超时时间。
+        _ = #atomic_rmw(&join.pending, .sub, 1, .acq_rel);
+    }
+    await wait_joined(&join);
+    var result: Timed(Output) = undefined;
+    if (!cancellable) {
+        result.status = if (start.elapsed().ns >= duration.ns) .timed_out else .completed;
+    } else {
+        const expired = #coro_promise(slots[1].frame, co.TaskPromise(bool)).result;
+        result.status = if (join.first == 0) .completed else if (expired) .timed_out else .canceled;
+        #coro_destroy(slots[1].frame);
+    }
+    if (Output != void) result.value = #coro_promise(slots[0].frame, co.TaskPromise(Output)).result;
+    #coro_destroy(slots[0].frame);
+    return result;
 }
 
 pub const TimeoutError = error{ timed_out, system_resources, out_of_memory };

@@ -17,6 +17,7 @@ import ..syntax.lexer.{Diags};
 import ..syntax.parser;
 import ..sema.checker.{warning_kinds, attribute_names};
 import ..sema.builtins.{builtin_names};
+import ..sema.calls.{wait_forms};
 import ..sema.code_index.{SymbolKind, Probe};
 import .analysis.{Session, Analysis};
 import .queries.{doc_of};
@@ -296,6 +297,10 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
         #expect(names.index_of("add ") != null and names.index_of("and ") == null) catch |err| break :finish err; // 前缀 ad：add，关键字 and 不是 ad 开头
         const scope = labels(a, completion(&s, a, path, text, at("ad;", 0)) catch |err| break :finish err);
         #expect(scope.index_of("p ") != null and scope.index_of("q ") != null and scope.index_of("c ") != null and scope.index_of("Point ") != null and scope.index_of("return ") != null and scope.index_of("u32 ") != null) catch |err| break :finish err;
+        #expect(scope.index_of("await_all") == null) catch |err| break :finish err;
+        const async_text = "import std.core.co;\nasync fn work() co.Task(void) { await_; }";
+        const waits = labels(a, completion(&s, a, path, async_text, async_text.index_of("await_").? as u32 + 6) catch |err| break :finish err);
+        for (wait_forms) |form| (#expect(waits.index_of(form.name) != null) catch |err| break :finish err);
         #expect(labels(a, completion(&s, a, path, text, at("@inl", 4)) catch |err| break :finish err) == "inline ") catch |err| break :finish err;
         #expect(labels(a, completion(&s, a, path, text, at("#sq", 3)) catch |err| break :finish err) == "sqrt ") catch |err| break :finish err;
         #expect(labels(a, completion(&s, a, path, text, at("\"ad\"", 3)) catch |err| break :finish err).len == 0) catch |err| break :finish err;

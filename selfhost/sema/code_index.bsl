@@ -573,6 +573,12 @@ pub fn probe_names(x: resolve.Ctx, b: ?*Body, types_only: bool) void {
     for (c.globs.items) |g| {
         if (g.unit != checker.no_unit) probe_table(c, &c.w.mods[g.unit], &c.w.mods[g.unit].syms, true, false);
     }
+    // 普通声明优先；只有能挂起的函数才补全这些调用。
+    if (b) |bd| {
+        if (!types_only and bd.func != null and bd.func.?.promise != null and bd.ct_block_depth == 0 and bd.paste == null) {
+            for (calls.wait_forms) |form| probe_add(c, form.name, .function, form.signature, .{});
+        }
+    }
 }
 
 // 模块.探针：它 pub 的声明（pub import 转出的也在里面）
