@@ -84,12 +84,38 @@ pub fn context_limit(sp: ?*anyopaque) ?[*]u8 {
     return #ptr_from_int([*]u8, s[slot_limit]);
 }
 
-// 协程最底下那层：x19 = fn，x20 = arg，x29 = 0（帧指针的回溯到这里停）
+// 协程最底下那层：x19 = fn，x20 = arg，x29 = 0（帧指针的回溯到这里停）。带 SEH 的处理（同 x64 那份、系统 CreateFiber 的 BaseFiberStart）：
+// 协程里出的事（栈溢出、访问违例）沿着它的栈找不到处理的，到这里交给顶层的过滤器（崩溃处理）——线程入口那层不在协程的栈上
+// （2026-12-17 之前没有：GitHub CI 的 run/co_stack_overflow 在 ARM64 上进程直接被杀，没有崩溃报告）。
+// 序言把 x29、x30 存成 0：展开到这一层再往上是 0，到头。导出：.seh_proc 要按名字指它自己；处理函数当 "X" 的输入，{0} 打出它的符号（AArch64 没有 x86 的 P 修饰）
 @naked
-fn bs_ctx_start() noreturn {
+export fn bs_ctx_start() noreturn {
     #asm(
+        \\.seh_proc bs_ctx_start
+        \\.seh_handler {0}, @except
+        \\mov x30, xzr
+        \\.seh_nop
+        \\stp x29, x30, [sp, #-16]!
+        \\.seh_save_fplr_x 16
+        \\.seh_endprologue
         \\mov x0, x20
         \\blr x19
         \\brk #0
-    );
+        \\.seh_endproc
+        , .{ .in = .{.{ "X", ctx_handler }} });
+}
+
+extern fn UnhandledExceptionFilter(pointers: *const [2]?*anyopaque) i32;
+
+const continue_search = 1; // ExceptionContinueSearch
+const unwinding = 0x6; // EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND
+
+// bs_ctx_start 的 SEH 处理：找处理时交给顶层的过滤器（它报崩溃），展开时不管。rec 是 EXCEPTION_RECORD（第二个字是 ExceptionFlags）
+fn ctx_handler(rec: *anyopaque, frame: ?*anyopaque, ctx: ?*anyopaque, dispatch: ?*anyopaque) i32 {
+    _ = frame;
+    _ = dispatch;
+    if ((rec as [*]const u32)[1] & unwinding != 0) return continue_search;
+    const pointers = [2]?*anyopaque{ rec, ctx };
+    _ = UnhandledExceptionFilter(&pointers);
+    return continue_search;
 }

@@ -91,8 +91,8 @@ pub const Ext = struct {
     hot_prepare: *fn (*llvm.Module) void,
     hot_fingerprints: *fn (*llvm.Module) ?[*:0]u8,
     hot_make_patch: *fn (*llvm.Module, [*:0]const u8) void,
-    // 优化备注：给模块的 context 装上收备注的处理（sink 为 null 时拿掉；include/basalt.h 的 bs_llvm_remarks）
-    remarks: *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void,
+    // 模块的 context 上的诊断处理：收优化备注（remark）、LLVM 报的错和警告（error，后端、内联汇编）；都为 null 时换回默认的（include/basalt.h）
+    diagnostics: *fn (*llvm.Module, ?RemarkSink, ?ErrorSink, ?*anyopaque) void,
     // --time-trace（LLVM 的 time trace；include/basalt.h）：每个线程 begin（1：这个线程是这次开始记的）、成对的 scope、线程退出前 thread_end、主线程 write
     time_trace_begin: *fn (u32, [*:0]const u8) i32,
     time_trace_scope_begin: *fn ([*:0]const u8, ?[*:0]const u8) void,
@@ -115,7 +115,7 @@ pub const Ext = struct {
             .hot_prepare = try llvm.need(&lib, *fn (*llvm.Module) void, "bs_hot_prepare"),
             .hot_fingerprints = try llvm.need(&lib, *fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints"),
             .hot_make_patch = try llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch"),
-            .remarks = try llvm.need(&lib, *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks"),
+            .diagnostics = try llvm.need(&lib, *fn (*llvm.Module, ?RemarkSink, ?ErrorSink, ?*anyopaque) void, "bs_llvm_diagnostics"),
             .lld_link = lib.symbol(*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32, "bs_lld_link"),
             .time_trace_begin = try llvm.need(&lib, *fn (u32, [*:0]const u8) i32, "bs_time_trace_begin"),
             .time_trace_scope_begin = try llvm.need(&lib, *fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin"),
@@ -128,6 +128,7 @@ pub const Ext = struct {
 
 // 优化备注的接收（user, kind：0 做了、1 没做、2 分析, pass, 文件, 行, 列, 说明；字符串只在调用里有效；几个线程同时调）
 pub const RemarkSink = *fn (?*anyopaque, i32, [*:0]const u8, [*:0]const u8, u32, u32, [*:0]const u8) void;
+pub const ErrorSink = *fn (?*anyopaque, i32, [*:0]const u8) void; // 严重程度（0 错、1 警告）、带位置的消息
 
 // 载 LLVM 失败的原因（报错时打）：试过的路径和系统给的说明，或者缺的函数
 pub var load_failure: []const u8 = "";

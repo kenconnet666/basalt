@@ -147,8 +147,17 @@ const RemarkList = struct {
     list: RawList(Remark) = .{},
 };
 
+// 一个模块的 LLVM 诊断（emit_module 装到它的 context 上）：错数下来，备注转给 remarks
+const LlvmDiag = struct { path: []const u8, remarks: ?*RemarkList, errors: u32 = 0 };
+
+fn on_llvm_error(user: ?*anyopaque, severity: i32, message: [*:0]const u8) void {
+    const d = user.! as *LlvmDiag;
+    if (severity == 0) d.errors += 1;
+    io.eprintln($"{if (severity == 0) "error" else "warning"}: {d.path}: {c.span(message)}");
+}
+
 fn on_remark(user: ?*anyopaque, kind: i32, pass: [*:0]const u8, file: [*:0]const u8, line: u32, col: u32, message: [*:0]const u8) void {
-    const r = user.! as *RemarkList;
+    const r = (user.! as *LlvmDiag).remarks.!;
     const p: []const u8 = c.span(pass);
     if (r.only.len != 0 and p != r.only) return;
     var g = r.lock.lock();
@@ -977,13 +986,16 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
         };
         return cached;
     }
-    if (work.remarks) |r| work.l.ext.remarks(m, on_remark, r);
+    // LLVM 报的错（后端、内联汇编）当这个模块的错：经 io 打出来（常驻进程转给客户端），这个模块不出目标文件
+    var diag = LlvmDiag{ .path, .remarks = work.remarks };
+    work.l.ext.diagnostics(m, if (work.remarks != null) on_remark else null, on_llvm_error, &diag);
+    defer work.l.ext.diagnostics(m, null, null, null); // 不再引用 diag
     const optimized = target.optimize(api, m, tm, .{ .release = opts.release, .thin_lto = work.thin, .sanitize = opts.sanitize, .instrument });
-    if (work.remarks != null) work.l.ext.remarks(m, null, null); // 不再引用 r
     optimized catch {
         io.eprintln($"error: {path}: the optimizer failed");
         return null;
     };
+    if (diag.errors != 0) return null;
     if (work.remarks_only) return "";
     if (opts.dump_ir) {
         const text = api.print_module_to_string(m) ?? return "";
@@ -1019,6 +1031,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     };
     defer work.tr.end();
     defer mem.free(a, bytes);
+    if (diag.errors != 0) return null;
     io.write_atomic(io.blocking(), al, cached, bytes) catch { // 同目录写临时文件再换掉：几个构建同时跑也读不到写了一半的
         // 换不上：别的构建同时放了同样的内容（键按内容算），它正被链接器打开着（Windows 上换不掉打开着的文件）——用那份
         if (opts.on_module == null and io.exists(io.blocking(), cached)) return cached;
@@ -2208,4 +2221,19 @@ test "构建：#embed_file 读进来的文件改了，不再走“整个程序�
         defer res.deinit(al);
         try #expect(res.stdout == text);
     }
+}
+
+test "构建：LLVM 报的错（内联汇编写错了）算这个模块的错，构建失败，不出可执行文件" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (toolchain.compiler_dir(al) == null) return; // 不经 basalt 跑时没有工具链
+    var tmp = try io.TempDir.create(a, "basalt-asm-error-test");
+    defer tmp.deinit();
+    const main_path = tmp.file(al, "main.bsl");
+    try io.write_file(io.blocking(), main_path, "@naked\nfn bad() noreturn {\n    #asm(\"not_an_instruction\");\n}\n\npub fn main() void {\n    const f: *fn () noreturn = bad;\n    _ = f;\n}\n");
+    const r = build(a, main_path, .{ .out_dir = tmp.file(al, "out"), .quiet = true });
+    defer free_result(a, r);
+    try #expect(!r.ok);
 }

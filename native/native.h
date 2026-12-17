@@ -36,9 +36,10 @@ struct Remark {
     std::string message;
 };
 using RemarkSink = std::function<void(Remark)>; // 几个模块在几个线程里同时优化：接的一方自己加锁
+using ErrorSink = std::function<void(int severity, const std::string &message)>; // 0 错、1 警告
 
-// 收优化备注的诊断处理（装到模块的 context 上）
-std::unique_ptr<llvm::DiagnosticHandler> remark_handler(RemarkSink sink);
+// 模块的 context 上的诊断处理：备注给 remark（空的不收），错和警告给 error（空的照 LLVM 默认的处理）
+std::unique_ptr<llvm::DiagnosticHandler> diagnostic_handler(RemarkSink remark, ErrorSink error);
 // ThinLTO 的“目标文件”：带模块摘要的 bitcode（同 clang -flto=thin -c 出的）
 void emit_bitcode(llvm::Module &m, llvm::SmallVectorImpl<char> &out);
 // basalt fuzz：libFuzzer 要的插桩（同 clang 的 -fsanitize=fuzzer）
