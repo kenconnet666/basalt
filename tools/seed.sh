@@ -3,7 +3,8 @@
 # 放在工具链的目录里：$BASALT_TOOLCHAIN_DIR/seed，没设时 ${XDG_DATA_HOME:-~/.local/share}/basalt/toolchain/seed（basalt 和旁边的 libbasalt.so）；
 # 发布的种子在 GitHub Releases，版本和 SHA-256 记在 tools/seed.txt，build.sh 没有种子时按它下载。
 #   tools/seed.sh --print                打出种子的目录
-#   tools/seed.sh --download             按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上
+#   tools/seed.sh --download             按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上（在种子目录里记下标签）
+#   tools/seed.sh --current              种子是 tools/seed.txt 写的那版：退出码 0，不是（或没有）1
 #   tools/seed.sh --update [目录]        把编好的 basalt 和 libbasalt.so 拷成新的种子（默认 build/linux-debug；CI 过了以后再换）
 #   tools/seed.sh --pack [目录] <包>     打发布用的包（.tar.gz：basalt、libbasalt.so），打出 SHA-256
 # 种子里的 basalt 是编译器本体（有 basalt-core 时拷它）：只拿来编第一级，不要小客户端和常驻进程
@@ -32,6 +33,9 @@ case "${1:-}" in
     --print)
         echo "$dir"
         ;;
+    --current) # 换了 seed.txt 以后旧的种子编不了新写法：标签对不上就要重新下载
+        [ -x "$dir/basalt" ] && [ -f "$dir/tag" ] && [ "$(cat "$dir/tag")" = "$(seed_txt tag)" ]
+        ;;
     --download)
         tag=$(seed_txt tag)
         want=$(seed_txt linux-x86_64)
@@ -46,6 +50,7 @@ case "${1:-}" in
         rm -rf "$dir.new"
         mkdir -p "$dir.new"
         tar -xzf "$tmp/$name" -C "$dir.new"
+        printf %s "$tag" > "$dir.new/tag"
         rm -rf "$tmp"
         install_seed "$dir.new"
         ;;

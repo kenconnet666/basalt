@@ -42,7 +42,9 @@ if ($LASTEXITCODE) { throw "构建失败" }
 Step 'build the thin layer'
 $SeedDir = if ($env:BASALT_SEED) { $env:BASALT_SEED } else { & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Print } # BASALT_SEED：用本地编的种子（还没发布时）
 $Seed = Join-Path $SeedDir 'basalt.exe'
-if (-not (Test-Path $Seed)) { # 没有种子：下载 tools/seed.txt 写的那版（GitHub Releases）
+$Fresh = [bool]$env:BASALT_SEED
+if (-not $Fresh) { & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Current; $Fresh = $LASTEXITCODE -eq 0 }
+if (-not (Test-Path $Seed) -or -not $Fresh) { # 没有种子、或者不是 tools/seed.txt 写的那版：下载（GitHub Releases）
     & (Join-Path $PSScriptRoot 'tools\seed.ps1') -Download
     if ($LASTEXITCODE -or -not (Test-Path $Seed)) { throw "没有种子 $Seed，也下载不到（用编好的 basalt：tools\seed.ps1 -Update -From <它的目录>）" }
 }

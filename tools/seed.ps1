@@ -3,7 +3,8 @@
 # 种子放在工具链的目录里（%LOCALAPPDATA%\basalt\toolchain\seed：basalt.exe 和它旁边的 DLL），本机的构建和 CI 的工作树共用；
 # 发布的种子在 GitHub Releases（用户同一天定），版本和 SHA-256 记在 tools/seed.txt，build.ps1 没有种子时按它下载。
 #   .\tools\seed.ps1 -Print                     打出种子的目录
-#   .\tools\seed.ps1 -Download                  按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上
+#   .\tools\seed.ps1 -Download                  按 tools/seed.txt 下载发布的种子、核对 SHA-256、换上（在种子目录里记下标签）
+#   .\tools\seed.ps1 -Current                   种子是 tools/seed.txt 写的那版：退出码 0，不是（或没有）1
 #   .\tools\seed.ps1 -Update [-From <目录>]     把编好的编译器和旁边的 DLL 拷成新的种子（默认 build\win-debug；CI 过了以后再换）
 #   .\tools\seed.ps1 -Pack [-From <目录>] -Out <zip>   打发布用的包（basalt.exe、basalt.dll 和 LLVM 的几个 DLL），打出 SHA-256
 # 种子里的 basalt.exe 是编译器本体（有 basalt-core.exe 时拷它）：只拿来编第一级，不要小客户端和常驻进程
@@ -11,6 +12,7 @@
 param(
     [switch]$Print,
     [switch]$Download,
+    [switch]$Current,
     [switch]$Update,
     [switch]$Pack,
     [string]$From = '',
@@ -48,6 +50,11 @@ if ($Print) {
     $Dir
     exit 0
 }
+if ($Current) { # 换了 seed.txt 以后旧的种子编不了新写法：标签对不上就要重新下载
+    $tagFile = Join-Path $Dir 'tag'
+    $ok = (Test-Path (Join-Path $Dir 'basalt.exe')) -and (Test-Path $tagFile) -and ((Get-Content $tagFile -Raw).Trim() -eq (Read-SeedTxt)['tag'])
+    exit $(if ($ok) { 0 } else { 1 })
+}
 if ($Download) {
     $txt = Read-SeedTxt
     $tag = $txt['tag']
@@ -66,6 +73,7 @@ if ($Download) {
     $unpacked = "$Dir.new"
     if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
     Expand-Archive $zip -DestinationPath $unpacked
+    Set-Content -NoNewline (Join-Path $unpacked 'tag') $tag
     Remove-Item -Recurse -Force $tmp
     Install-Seed $unpacked
     exit 0

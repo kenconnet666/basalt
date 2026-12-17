@@ -2294,7 +2294,10 @@ fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
         return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } }); // 可当左值，两档都查
     }
     if (a.ty.data != .error_union) {
-        if (!is_err(a.ty)) rep(b, "S002", n.span, $"'.!' needs an error union or an optional, found {tname(b, a.ty)}");
+        if (!is_err(a.ty)) {
+            rep(b, "S002", n.span, $"'.!' needs an error union or an optional, found {tname(b, a.ty)}");
+            fix(b, "drop the '.!' (this can't fail)", .{ .begin = base.span.end, .end = n.span.end }, "");
+        }
         return error_expr(b, n.span);
     }
     const eu = a.ty.data.error_union;
@@ -2426,7 +2429,16 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     if (parts == null) {
         if (!is_err(a.ty)) {
             const hint = if (a.ty.data == .optional) ": use '??' to handle null" else if (a.ty.data == .union_ and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives" else "";
-            rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
+            const is_try = c.op_span.begin == n.span.begin and c.op_span.end == n.span.end; // try x 就是 x catch |err| return err
+            if (is_try) {
+                rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}{hint}");
+            } else {
+                rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
+            }
+            if (hint.len == 0) { // 不会出错的值：删掉 try / catch 那一截
+                if (is_try) fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = c.lhs.span.begin }, "")
+                else fix(b, "drop the 'catch' (this can't fail)", .{ .begin = c.lhs.span.end, .end = n.span.end }, "");
+            }
         }
         shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳
         const outcome: *hir.Expr = error_expr(b, n.span);

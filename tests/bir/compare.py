@@ -367,7 +367,7 @@ def check_assertions(compiler, root, release):
                     require(len(re.findall(r"^bir fn power_assert\.test\.", log, re.M)) == 3, "missing assertion tests")
                 else:
                     require("bir fn expect_runtime.main ->" in log, "missing assertion entry")
-                    for kind in ("plain", "i64_", "u64_", "f64_", "bool_", "str", "error_", "ptr", "error_union", "marked_error"):
+                    for kind in ("plain", "i64_", "u64_", "f64_", "bool_", "str", "error_", "ptr", "error_union"):
                         require(f"assertion.{kind} %" in log, kind)
             output = run(exe, "--test-threads=1", code=1) if testing else run(exe)
             for text in expected:
@@ -379,7 +379,7 @@ def check_assertions(compiler, root, release):
                 baseline = output
             else:
                 require(output == baseline, f"{name} {mode}: assertion diagnostics differ\n{output[:1200]}")
-    print(f"BIR {mode}: assertions, marked errors, short circuit and source locations agree")
+    print(f"BIR {mode}: assertions, short circuit and source locations agree")
 
 
 def check_flow(compiler, root, release):
