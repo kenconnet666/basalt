@@ -58,6 +58,7 @@ pub const Options = struct {
     json_diags: bool = false, // --format=json：诊断一条一行 JSON（同 C++ 版：severity、code、file / line / col / end_line / end_col、message、notes、fixes）
     emit_llvm: bool = false, // 每个目标文件旁边写一份优化后的 IR（.ll），查后端的问题用
     bir: bool = false, // 按函数试走 BIR，打印分流及验证后的指令
+    bir_dump: bool = true, // --bir 时也打走了 BIR 的函数；false 只打退回老路径的（test-cases --bir 统计用）
     jobs: u32 = 0, // 几个模块同时生成；0 是按 CPU 的核数（最多 16）
     sanitize: u8 = 0, // --sanitize=address / thread：1、2（同 builtin.sanitize）；thread 只在 Linux
     profile: bool = false, // --profile：编进 Tracy 的客户端（std.core.prof 报过去；builtin.profile）
@@ -910,7 +911,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     const td = api.create_target_data_layout(tm);
     defer api.dispose_target_data(td);
     const gpu = opts.target.is_gpu(); // GPU：不做运行时检查（没地方报）、先不出调试信息
-    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
+    var e = emit.Emitter.init(api, a, w, m, td, .{ .bir = if (opts.bir) &work.bir_logs[unit] else null, .bir_dump = opts.bir_dump, .checks = !opts.release and !gpu, .debug_info = !gpu, .sanitize = opts.sanitize, .fuzz_target = work.fuzz_target, .coverage = work.cov.units, .hot = opts.hot, .benches = opts.benches, .platform = opts.target, .cpu = work.cpu });
     defer e.deinit();
     work.tr.begin(al, "emit IR", "");
     e.emit_unit(unit);

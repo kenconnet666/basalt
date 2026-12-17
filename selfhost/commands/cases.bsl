@@ -4,7 +4,8 @@ basalt test-cases [--tags=…] [--slow] [路径里的一段…]（docs/compiler.
 run/ 编出来跑，退出码和输出对上（// #exit、// #output；消毒器、--profile、覆盖率、fuzz、run --hot 的写法见 Spec）。
 期望的写法同 C++ 版（cases.cpp 的开头）；_ 开头的文件和目录是给别的用例 import 的，有 package.jsonc 的目录只有 main.bsl 是用例。
 按标签选（std.core.test_tags：// #tags: ci, net，每项开头的名字是标签、后面可以接说明；slow 的默认不跑；--tags=ci,!slow 选）；几个用例同时跑（线程数 BASALT_TEST_JOBS，不然逻辑核数），fuzz 和 --hot 的放在最后一个个跑，
-结果按名字的顺序打。--o2-again：只把 run/ 的按 release 编、每个模块优化完再过一遍 O2 不该再变小（llvm.md 第 7 节；不跑；
+结果按名字的顺序打。--bir：run/ 的照常编、跑，生成按函数走 BIR，退回老路径的函数打一行“llvm fn 名字 (原因)”（统计 BIR 还缺什么；
+插桩的、PGO 的照老路径）。--o2-again：只把 run/ 的按 release 编、每个模块优化完再过一遍 O2 不该再变小（llvm.md 第 7 节；不跑；
 插桩的不查，// #o2-again: skip 原因 的跳过）。
 *//
 
@@ -40,6 +41,8 @@ pub fn test_cases_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         if (by_tag.arg(al, x)) { // --tags=…、--slow
         } else if (x == "--o2-again") {
             cfg.o2 = true;
+        } else if (x == "--bir") {
+            cfg.bir = true;
         } else if (x.starts_with("--runner=")) {
             var parts = List([]const u8).init(al);
             var it = x["--runner=".len..].split(" ");
@@ -95,6 +98,7 @@ fn runner_timeout(value: ?[]const u8) u64 {
 pub const Config = struct {
     by_tag: *const TagFilter,
     o2: bool = false, // --o2-again：run/ 的只做 O2 的自查
+    bir: bool = false, // --bir：生成走 BIR，打出退回老路径的函数
     // --target=：交叉编译到这个平台再跑（Linux 上装了 qemu-user 的 binfmt、设了 QEMU_LD_PREFIX 时程序直接起得来；GitHub CI 的 aarch64 那一项）
     target: platform.Target = platform.host,
     // --runner="命令 参数"：用例的程序经它跑（命令后面接程序和它的参数；安卓经 adb 的包装，同 Cargo 的 target.runner）
@@ -434,7 +438,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
     const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) ?? return false) else "";
-    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null });
+    const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache"), .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null, .bir = cfg.bir and !sp.coverage and pgo_dir.len == 0, .bir_dump = false });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n"));
         return false;

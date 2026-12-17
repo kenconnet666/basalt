@@ -35,8 +35,10 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}: {#error_name(err)}"));
         return true;
     };
-    var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
-    print.dump(w.writer(), &f);
+    if (e.opts.bir_dump) {
+        var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
+        print.dump(w.writer(), &f);
+    }
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len), .values = mem.alloc(a, Val, f.values.items.len) };
     const root = debug.save(e);
     if (root.scope != null) {
