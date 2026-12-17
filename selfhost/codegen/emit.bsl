@@ -62,7 +62,7 @@ pub const Llvm = struct {
     pub fn open(a: mem.Allocator) !Llvm {
         const name = if (builtin.os == .windows) fmt.alloc_print(a, $"libLLVM-{llvm.version_major}.dll") catch return error.out_of_memory else mem.dupe(a, u8, platform.host.basalt_lib()) catch return error.out_of_memory;
         var l = find_lib(a, name) catch |cause| { mem.free(a, name); return cause; };
-        const api = llvm.Api.load(&l) orelse {
+        const api = llvm.Api.load(&l) catch {
             l.deinit();
             mem.free(a, name);
             return error.missing_symbol;
@@ -73,7 +73,7 @@ pub const Llvm = struct {
             mem.free(a, name);
             return err;
         };
-        const ext = Ext.load(ext_lib orelse l) orelse {
+        const ext = Ext.load(ext_lib orelse l) catch {
             if (ext_lib) |*x| x.deinit();
             l.deinit();
             mem.free(a, name);
@@ -118,26 +118,26 @@ pub const Ext = struct {
     // 进程内的 lld（argc, argv, 输出, 还能不能再调 → 退出码，-1 是库里没编进 lld）；旧的薄层没有这个函数时是 null
     lld_link: ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32,
 
-    fn load(lib: sys.Library) ?Ext {
+    fn load(lib: sys.Library) !Ext {
         return .{
-            .thin_bitcode = llvm.need(&lib, *fn (*llvm.Module) ?*llvm.MemoryBuffer, "bs_llvm_thin_bitcode") orelse return null,
-            .fuzzer_coverage = llvm.need(&lib, *fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage") orelse return null,
-            .coverage = llvm.need(&lib, *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage") orelse return null,
-            .coverage_report = llvm.need(&lib, *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report") orelse return null,
-            .pgo_generate = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_generate") orelse return null,
-            .pgo_use = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_use") orelse return null,
-            .pgo_merge = llvm.need(&lib, *fn ([*]const [*:0]const u8, usize, [*:0]const u8, *?[*:0]u8) i32, "bs_pgo_merge") orelse return null,
-            .free = llvm.need(&lib, *fn (?[*:0]u8) void, "bs_free") orelse return null,
-            .hot_prepare = llvm.need(&lib, *fn (*llvm.Module) void, "bs_hot_prepare") orelse return null,
-            .hot_fingerprints = llvm.need(&lib, *fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints") orelse return null,
-            .hot_make_patch = llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch") orelse return null,
-            .remarks = llvm.need(&lib, *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks") orelse return null,
-            .lld_link = llvm.need(&lib, *fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32, "bs_lld_link"),
-            .time_trace_begin = llvm.need(&lib, *fn (u32, [*:0]const u8) i32, "bs_time_trace_begin") orelse return null,
-            .time_trace_scope_begin = llvm.need(&lib, *fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin") orelse return null,
-            .time_trace_scope_end = llvm.need(&lib, *fn () void, "bs_time_trace_scope_end") orelse return null,
-            .time_trace_thread_end = llvm.need(&lib, *fn () void, "bs_time_trace_thread_end") orelse return null,
-            .time_trace_write = llvm.need(&lib, *fn ([*:0]const u8) i32, "bs_time_trace_write") orelse return null,
+            .thin_bitcode = try llvm.need(&lib, *fn (*llvm.Module) ?*llvm.MemoryBuffer, "bs_llvm_thin_bitcode"),
+            .fuzzer_coverage = try llvm.need(&lib, *fn (*llvm.Module) void, "bs_llvm_fuzzer_coverage"),
+            .coverage = try llvm.need(&lib, *fn (*llvm.Module, [*]const coverage.Function, usize, [*]const [*:0]const u8, usize, [*:0]const u8) void, "bs_llvm_coverage"),
+            .coverage_report = try llvm.need(&lib, *fn ([*:0]const u8, [*:0]const u8, [*]const [*:0]const u8, usize, *?[*:0]u8) ?[*:0]u8, "bs_coverage_report"),
+            .pgo_generate = try llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_generate"),
+            .pgo_use = try llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_llvm_pgo_use"),
+            .pgo_merge = try llvm.need(&lib, *fn ([*]const [*:0]const u8, usize, [*:0]const u8, *?[*:0]u8) i32, "bs_pgo_merge"),
+            .free = try llvm.need(&lib, *fn (?[*:0]u8) void, "bs_free"),
+            .hot_prepare = try llvm.need(&lib, *fn (*llvm.Module) void, "bs_hot_prepare"),
+            .hot_fingerprints = try llvm.need(&lib, *fn (*llvm.Module) ?[*:0]u8, "bs_hot_fingerprints"),
+            .hot_make_patch = try llvm.need(&lib, *fn (*llvm.Module, [*:0]const u8) void, "bs_hot_make_patch"),
+            .remarks = try llvm.need(&lib, *fn (*llvm.Module, ?RemarkSink, ?*anyopaque) void, "bs_llvm_remarks"),
+            .lld_link = lib.symbol(*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32, "bs_lld_link"),
+            .time_trace_begin = try llvm.need(&lib, *fn (u32, [*:0]const u8) i32, "bs_time_trace_begin"),
+            .time_trace_scope_begin = try llvm.need(&lib, *fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin"),
+            .time_trace_scope_end = try llvm.need(&lib, *fn () void, "bs_time_trace_scope_end"),
+            .time_trace_thread_end = try llvm.need(&lib, *fn () void, "bs_time_trace_thread_end"),
+            .time_trace_write = try llvm.need(&lib, *fn ([*:0]const u8) i32, "bs_time_trace_write"),
         };
     }
 };

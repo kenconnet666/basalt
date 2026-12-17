@@ -288,9 +288,12 @@ def main():
     out.append("import std.sys;\n")
     out.append("// 按名字取函数时第一个缺的（载 LLVM 失败时报它：库的版本不对、没露出这个符号）")
     out.append("pub var missing_symbol: []const u8 = \"\";\n")
-    out.append("pub fn need(lib: *const sys.Library, T: type, name: [:0]const u8) ?T {")
+    out.append("pub fn need(lib: *const sys.Library, T: type, name: [:0]const u8) !T {")
     out.append("    const p = lib.symbol(T, name);")
-    out.append("    if (p == null and missing_symbol.len == 0) missing_symbol = name;")
+    out.append("    if (p == null) {")
+    out.append("        if (missing_symbol.len == 0) missing_symbol = name;")
+    out.append("        throw error.missing_symbol;")
+    out.append("    }")
     out.append("    return p;")
     out.append("}\n")
     ver = re.search(r"llvm-sdk-(\d+)\.", os.path.abspath(inc))
@@ -321,14 +324,14 @@ def main():
     for n, ps, rt in fns:
         out.append("    %s: %s*fn (%s) %s," % (snake(n[4:]), "?" if n in optional else "", ", ".join(ps), rt))
     out.append("")
-    out.append("    // 从载进来的 libLLVM 里按名字取；缺哪个给 null（缺的名字记在 missing_symbol）；可选的目标取不到是 null")
-    out.append("    pub fn load(lib: *const sys.Library) ?Api {")
+    out.append("    // 从载进来的 libLLVM 里按名字取；缺哪个报 missing_symbol（名字记在 missing_symbol）；可选的目标取不到是 null")
+    out.append("    pub fn load(lib: *const sys.Library) !Api {")
     out.append("        return .{")
     for n, ps, rt in fns:
         if n in optional:
             out.append("            .%s = lib.symbol(*fn (%s) %s, \"%s\")," % (snake(n[4:]), ", ".join(ps), rt, n))
         else:
-            out.append("            .%s = need(lib, *fn (%s) %s, \"%s\") orelse return null," % (snake(n[4:]), ", ".join(ps), rt, n))
+            out.append("            .%s = try need(lib, *fn (%s) %s, \"%s\")," % (snake(n[4:]), ", ".join(ps), rt, n))
     out.append("        };")
     out.append("    }")
     out.append("};")

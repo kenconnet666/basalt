@@ -78,6 +78,13 @@ pub const Library = struct {
         return null;
     }
 
+    // 必须有的函数：库里没有就是 missing_symbol
+    pub fn require(self: *const Library, T: type, name: [:0]const u8) !T {
+        const p = self.symbol(T, name);
+        if (p == null) throw error.missing_symbol;
+        return p;
+    }
+
     pub fn deinit(self: *Library) void {
         os_lib_close(self.handle);
     }
