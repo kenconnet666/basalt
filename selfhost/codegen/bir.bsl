@@ -211,8 +211,14 @@ const Output = struct {
                 ptr = base.a.!;
                 if (loc.index) |index| {
                     const i = self.values[index].a.!;
-                    if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.!, v.span);
-                    ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
+                    if (t.data == .gpu_buffer) { // GPU 的缓冲：llvm.spv.resource.getpointer 给 StorageBuffer（addrspace(11)）里的地址，下标是 i32（同老路径）
+                        const i32_index = e.api.build_int_cast2(e.b, i, e.int_t(32), 0, "");
+                        const p11 = e.api.pointer_type_in_context(e.ctx, 11);
+                        ptr = e.call_intrinsic("llvm.spv.resource.getpointer", &.{ p11, e.api.type_of(ptr), e.int_t(32) }, &.{ ptr, i32_index });
+                    } else {
+                        if (loc.checked and e.opts.checks and t.data == .slice) exprs.bounds(e, i, base.b.!, v.span);
+                        ptr = exprs.gep1(e, e.mem_type(elem), ptr, i);
+                    }
                 }
             },
         }

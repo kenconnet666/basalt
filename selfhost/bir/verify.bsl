@@ -226,7 +226,7 @@ const Check = struct {
                 elem = src.ty;
             },
             .global => |g| {
-                if (a.index != null or g.shared or g.ty == null or g.ty.!.is_untyped()) return error.address;
+                if (a.index != null or g.ty == null or g.ty.!.is_untyped()) return error.address;
                 elem = g.ty.!;
             },
             .value => |base_id| {
@@ -1782,9 +1782,6 @@ test "BIR：全局地址不能跨过只读限制，字符串常量不能当成�
     try #expect_error(error.type, verify(&f));
     g.ty = t;
     g.is_mut = true;
-    g.shared = true;
-    try #expect_error(error.address, verify(&f));
-    g.shared = false;
     const bytes = f.put(bb, tt.slice(t, false), .{}, .{ .bytes = "abc" });
     try #expect_error(error.type, verify(&f));
     f.values.items[bytes].ty = tt.slice(t, true);

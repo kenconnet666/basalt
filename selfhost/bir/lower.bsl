@@ -145,7 +145,7 @@ const Builder = struct {
                 return self.emit_address(x, p.span, .{ .base = .{ .variant = .{ .parent, .index = pl.variant } }, .checked = pl.checked, .fields });
             },
             .global => |g| {
-                if (g.shared or g.ty == null or g.ty.!.is_untyped()) return error.global;
+                if (g.ty == null or g.ty.!.is_untyped()) return error.global; // @shared（GPU 的工作组内存）也是：生成时放在 addrspace(3)
                 return self.emit_address(x, p.span, .{ .base = .{ .global = g }, .fields });
             },
             .deref => |base| return self.emit_address(x, p.span, .{ .base = .{ .value = try self.expr(base) }, .fields }),

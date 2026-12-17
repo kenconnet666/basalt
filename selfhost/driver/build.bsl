@@ -93,7 +93,7 @@ fn gpu_module_hook(ctx: *anyopaque, path: []const u8, a: mem.Allocator) ?[]const
     const self = ctx as *Builder;
     const opts = self.opts;
     const cache = if (opts.cache_dir.len != 0) opts.cache_dir else fmt.alloc_print(self.al(), $"{opts.out_dir}/cache");
-    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags });
+    const r = build(self.a, path, .{ .release = opts.release, .target = platform.parse("spirv-vulkan").!, .check_only = opts.check_only, .deny_warnings = opts.deny_warnings, .out_dir = opts.out_dir, .cache_dir = cache, .quiet = opts.quiet, .json_diags = opts.json_diags, .bir = opts.bir, .bir_dump = opts.bir_dump });
     defer free_result(self.a, r);
     if (!r.ok) return null;
     if (opts.check_only) return "";
@@ -190,8 +190,8 @@ pub fn build(a: mem.Allocator, input: []const u8, options: Options) Result {
     if (opts.package_target) {
         if (load.package_target(a, input)) |t| opts.target = t;
     }
-    if (opts.bir and (opts.coverage or opts.target.is_gpu() or opts.pgo_gen or opts.pgo_use.len != 0)) {
-        io.eprintln("error: --bir requires a CPU target without coverage or PGO");
+    if (opts.bir and opts.coverage) {
+        io.eprintln("error: --bir doesn't take coverage yet");
         return .{ .ok = false };
     }
     var b = Builder{ .a, .input, .opts, .arena = mem.Arena.init(a), .p = load.Program.init(a), .reader = c_reader(opts.target) };

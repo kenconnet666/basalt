@@ -321,6 +321,7 @@ pub fn passable(t: *Type) bool {
         .optional => |inner| passable(inner),
         .error_union => |u| passable(u.payload) or u.payload.data == .void_,
         .vector => |v| scalar(v.elem), // 向量、矩阵：按值（SSA），分量是标量
+        .gpu_buffer => true, // GPU 的存储缓冲：句柄（target("spirv.VulkanBuffer")）
         .meta, .anyval => true, // type、anyval 的值：只在编译期有，运行时没有内容（展开的 for 里 #params 的项带着它）
         else => scalar(t),
     };
@@ -334,16 +335,22 @@ pub fn is_usize(t: *Type) bool {
     return integer(t) and t.data.int.is_size and !t.data.int.is_signed;
 }
 
+// 按下标取元素的：切片、指针、GPU 的存储缓冲
 pub fn element(t: *Type) ?*Type {
     return switch (t.data) {
         .slice => |s| s.elem,
         .pointer => |p| p.elem,
+        .gpu_buffer => |g| g.elem,
         else => null,
     };
 }
 
 pub fn read_only(t: *Type) bool {
-    return if (t.data == .slice) t.data.slice.is_const else t.data.pointer.is_const;
+    return switch (t.data) {
+        .slice => |s| s.is_const,
+        .gpu_buffer => |g| !g.writable,
+        else => t.data.pointer.is_const,
+    };
 }
 
 // 仅供验证过基址及支配关系的地址使用。数组元素继承整个存储的 volatile 属性。
