@@ -18,7 +18,7 @@ pub fn iface_sig(w: *World, it: *types.InterfaceInfo, m: types.InterfaceMethod, 
     const tt = w.types;
     var ps: List(*Type) = .{};
     for p in m.decl.params { ps.push(w.a, resolve_type(x, p.ty)).!; }
-    const ret = if (m.decl.ret) |r| resolve_type(x, r) else tt.void_t;
+    const ret = if (m.decl.ret) |r| return_type_of(x, r) else tt.void_t;
     const exit_value: *Type = tt.function(ps.items, ret);
     ps.deinit(w.a);
     return exit_value;

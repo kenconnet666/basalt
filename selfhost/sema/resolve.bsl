@@ -773,10 +773,10 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
-        .error_enum_type => |base| return bang_type(x, resolve_type(x, base), base.span),
+        .error_enum_type => |base| return bang_type(x, resolve_type(x, base), base, base.span),
         .error_union_type => |u| return error_union_type(x, u.set, u.payload),
         .unary => |u| { // !E 在表达式里也是逻辑非，只有类型位置才解释为错误枚举。
-            if (u.op == .bang) return bang_type(x, resolve_type(x, u.operand), u.operand.span);
+            if (u.op == .bang) return bang_type(x, resolve_type(x, u.operand), u.operand, u.operand.span);
             report(x, "S018", n.span, $"a type was expected here, found an expression");
             return x.error_t();
         },
@@ -881,13 +881,7 @@ const Alternatives = struct {
         if (n.data == .binary and n.data.binary.op == .pipe) {
             return self.collect(x, n.data.binary.lhs) and self.collect(x, n.data.binary.rhs);
         }
-        // 联合成员里的 !E 是错误分支；单独写的 !T 是“可能出错的 T”（bang_type）
-        const marked: ?*ast.Node = switch (n.data) {
-            .error_enum_type => |base| base,
-            .unary => |u| if (u.op == .bang) u.operand else null,
-            else => null,
-        };
-        const ty: ?*Type = if (n.data == .null_lit) null else if (marked) |base| error_enum_type(x, resolve_type(x, base), base.span) else resolve_type(x, n);
+        const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
         if (ty != null and is_error(ty.!)) return false;
         if (ty != null and ty.!.data == .error_set) {
             report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write '!{x.name(ty.!)}'");
@@ -918,15 +912,33 @@ pub fn error_enum_type(x: Ctx, base: *Type, span: ast.Span) *Type {
     return x.tt().error_enum(base);
 }
 
-// 单独写的 !T：“可能出错的 T”（联合成员里的 !E 在 Alternatives.collect 里处理）
-fn bang_type(x: Ctx, base: *Type, span: ast.Span) *Type {
+// !T：T 是写明的普通枚举时是联合里的错误分支（`u32 | !E`、`switch` 的分支、接住的错误值）；别的类型、泛型参数是“可能出错的 T”
+fn bang_type(x: Ctx, base: *Type, node: *const ast.Node, span: ast.Span) *Type {
     if (is_error(base)) return base;
+    const generic = node.data == .ident and bound(x, node.data.ident) != null;
     if (base.data == .enum_) named_ready(x.c.w, base);
+    if (base.data == .enum_ and base.error_base == null and !base.data.enum_.flags and !generic) return error_enum_type(x, base, span);
+    return any_error_of(x, base, span);
+}
+
+fn any_error_of(x: Ctx, base: *Type, span: ast.Span) *Type {
+    if (is_error(base)) return base;
     if (base.data == .noreturn or base.data == .error_union or base.data == .error_set) {
         report(x, "S002", span, $"'!{x.name(base)}' isn't a type");
         return x.error_t();
     }
-    return x.tt().error_union(x.tt().builtin("anyerror").!, base);
+    return x.tt().error_union(x.tt().builtin("anyerror").?, base);
+}
+
+// 返回类型位置的类型：直接写的 !T 一律是“可能出错的 T”（T 是枚举也一样）
+pub fn return_type_of(x: Ctx, n: *ast.Node) *Type {
+    const base: ?*ast.Node = switch (n.data) {
+        .error_enum_type => |b| b,
+        .unary => |u| if (u.op == .bang) u.operand else null,
+        else => null,
+    };
+    if (base == null) return resolve_type(x, n);
+    return any_error_of(x, resolve_type(x, base.?), base.?.span);
 }
 
 fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
@@ -947,7 +959,7 @@ fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {
 fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     var ps: List(*Type) = .{};
     for p in ft.params { ps.push(x.al(), resolve_type(x, p)).!; }
-    const ret = if (ft.ret) |r| resolve_type(x, r) else x.tt().void_t;
+    const ret = if (ft.ret) |r| return_type_of(x, r) else x.tt().void_t;
     const exit_value: *Type = x.tt().function(ps.items, ret);
     ps.deinit(x.al());
     return exit_value;
@@ -2409,7 +2421,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             ret.named().!.outer = func.owner;
             resolve_named(x.c, ret);
         } else {
-            ret = resolve_type(x, r);
+            ret = return_type_of(x, r);
         }
     }
     func.ty = x.tt().function(params.items, ret);
