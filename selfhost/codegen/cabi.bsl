@@ -1600,9 +1600,10 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     return cf;
 }
 
-// *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己；签名到不了 C 的照 basalt 之间的约定
+// *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己；签名到不了 C 的照 basalt 之间的约定。
+// 裸函数也是它自己：汇编本来就照平台的约定读参数（套一层转接就多了一个帧、返回地址也不对）
 pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
-    if (f.is_extern) return e.declare(f).func;
+    if (f.is_extern or f.naked) return e.declare(f).func;
     const l = lower(e, sig, false) ?? return e.declare(f).func;
     // 两边传法一样（每个参数、返回值都直接传、不是要扩展的小整数，IR 的原型也一样）：不用转接，直接给函数本身——
     // 经 *fn 的 #tail 一路尾调用下去要这样（转接函数里的那次调用不是尾调用）。只比原型不够：SysV 按值压栈的结构体在 IR 里也是 ptr

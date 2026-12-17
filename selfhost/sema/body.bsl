@@ -495,10 +495,19 @@ fn check_body(c: *Checker, func: *hir.Function) void {
 }
 
 // @naked 的函数（syntax.md 第 19.3 节）：没有栈帧，体里只能是 #asm 的语句（局部变量、调用、return 的值都要栈或者约定好的寄存器）；
-// 返回 void 或者 noreturn（返回值由汇编放进寄存器）；走到末尾是 unreachable（汇编自己 bx lr / 跳走）
+// 返回 void 或者 noreturn（返回值由汇编放进寄存器）；走到末尾是 unreachable（汇编自己 bx lr / 跳走）。
+// 参数只能是标量（整数、浮点、指针、bool）：按 C 的约定一个占一个寄存器，汇编照约定读（#asm 不能引用它们，builtins.bsl 查）
 fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
-    const ret = func.ty.!.data.function.ret;
+    const sig = func.ty.!.data.function;
+    const ret = sig.ret;
     if (ret.data != .void_ and ret.data != .noreturn) rep(b, "S025", func.decl.name_span, $"a '@naked' function returns void or noreturn: its '#asm' puts the result in the registers itself");
+    for p, i in sig.params, [0..) {
+        const ok = switch (p.data) {
+            .int, .float, .bool_, .pointer => true,
+            else => false,
+        };
+        if (!ok) rep(b, "S025", func.decl.params[i].span, $"a '@naked' function's parameters are integers, floats, bools or pointers: one register each under the C calling convention, found {tname(b, p)}");
+    }
     const stmts: []*ast.Node = if (body.data == .block) body.data.block.stmts else &.{body};
     for s in stmts {
         if (s.data == .builtin_call and s.data.builtin_call.name == "asm") continue;
@@ -526,7 +535,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
         }
     }
     if (b.x.c.w.errors > errors) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
-    for p in func.params { unused(b, p, "parameter "); }
+    if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
     for l in b.locals.items { unused(b, l, ""); }
     warn_release_hints(b);
     for l in b.owned.items {
