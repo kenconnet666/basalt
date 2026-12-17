@@ -420,9 +420,9 @@ const Check = struct {
                 }
             },
             .atomic => |a| (try self.atomic(a, at, v.ty)),
-            .vector => |vec| { // 各实参的形状由检查器查过：这里只查实参都在、结果能当值
-                if (!ir.vector_intrinsic(vec.op)) return error.type;
-                for id0 in vec.args { _ = try self.use(id0, at); }
+            .intrinsic => |it| { // 各实参的类型由检查器查过：这里只查实参都在、和常量对得上、结果能当值
+                if (it.consts.len != it.args.len) return error.arity;
+                for id0 in it.args { _ = try self.use(id0, at); }
                 if (!ir.result(v.ty)) return error.type;
             },
             .load => |addr| if (v.ty.data == .void_ or (try self.access(addr, at, false)) != v.ty) return error.type,

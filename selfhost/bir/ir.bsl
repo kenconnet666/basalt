@@ -69,9 +69,9 @@ pub const Address = struct {
 pub const Slice = struct { base: Id, lo: Id, hi: ?Id };
 pub const Checked = struct { value: Id, checked: bool };
 pub const Atomic = struct { op: hir.AtomicOp, args: []const Id };
-// 向量 / 矩阵的内建（#splat、#shuffle、#select、#reduce_*、#load / #store、#gather……）：实参按 HIR 的先后，
-// #load / #store 的标志那一格是常量（也照样是实参），flags 记它的值；#shuffle 的掩码不当实参，记在 mask
-pub const Vector = struct { op: hir.Intr, args: []const Id, flags: i512 = 0, mask: []const u32 = &.{} };
+// 别的内建（向量、定点、#prefetch、#black_box、#clmul……；生成同 intrinsics.emit）：实参按 HIR 的先后、只有要算的那些
+// （hir.evaluated_arg），consts 和它们一一对应（整数常量的值），mask 是 #shuffle 的掩码，text 是 #cpu_supports 的特性名
+pub const Intrinsic = struct { op: hir.Intr, args: []const Id, consts: []const ?i512, mask: []const u32 = &.{}, text: []const u8 = "" };
 pub const Op = union(enum) {
     param,
     int: i512,
@@ -86,7 +86,7 @@ pub const Op = union(enum) {
     load: Id,
     atomic: Atomic,
     numeric: struct { op: hir.Intr, args: []const Id },
-    vector: Vector,
+    intrinsic: Intrinsic,
     hash: struct { kind: hir.HashKind, input: Id, other: ?Id = null }, // 只有字段合并需要第二个 u64
     store: struct { address: Id, value: Id },
     len: Id,
@@ -281,15 +281,6 @@ pub fn lane(t: *Type) *Type {
 pub fn same_shape(a: *Type, b: *Type) bool {
     if (a.data != .vector or b.data != .vector) return a.data != .vector and b.data != .vector;
     return a.data.vector.len == b.data.vector.len and a.data.vector.rows == b.data.vector.rows;
-}
-
-// 走 Vector 那条指令的内建
-pub fn vector_intrinsic(op: hir.Intr) bool {
-    return switch (op) {
-        .splat, .vec_load, .vec_store, .masked_load, .masked_store, .gather, .scatter, .shuffle, .select,
-        .reduce_add, .reduce_mul, .reduce_min, .reduce_max, .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => true,
-        else => false,
-    };
 }
 
 // decimal（d64…）、fixed 的值是同宽的整数（运算在 std 里按位模式做）

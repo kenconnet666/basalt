@@ -186,6 +186,32 @@ const Builder = struct {
         return self.f.put(self.bb, ty, span, .{ .binary = .{ .op, .lhs, .rhs } });
     }
 
+    // 交给 intrinsics.emit 的内建：要算的实参（按先后）、它们是不是整数常量、#shuffle 的掩码、#cpu_supports 的名字
+    fn intrinsic(self: *Builder, i: hir.Intrinsic) !ir.Intrinsic {
+        var n: usize = 0;
+        for k in [0..i.args.len) {
+            if (hir.evaluated_arg(i.op, k, i.args.len)) n += 1;
+        }
+        const args = mem.alloc(self.f.a, Id, n);
+        const consts = mem.alloc(self.f.a, ?i512, n);
+        var j: usize = 0;
+        for arg, k in i.args, [0..) {
+            if (!hir.evaluated_arg(i.op, k, i.args.len)) continue;
+            consts[j] = if (arg.data == .int) arg.data.int else null;
+            args[j] = try self.expr(arg);
+            j += 1;
+        }
+        var out = ir.Intrinsic{ .op = i.op, .args, .consts };
+        if (i.op == .shuffle) {
+            const lanes = i.args[^1].data.array_init;
+            const mask = mem.alloc(self.f.a, u32, lanes.len);
+            for l, k in lanes, [0..) { mask[k] = #trunc(u32, l.data.int); }
+            out.mask = mask;
+        }
+        if (i.op == .cpu_supports) out.text = i.args[0].data.str;
+        return out;
+    }
+
     fn call(self: *Builder, x: *hir.Expr) !ir.Call {
         switch (x.data) {
             .iface_call => |c| {
@@ -374,25 +400,15 @@ const Builder = struct {
                 if (i.op == .expect and i.args.len == 2 and i.args[1].data == .bool_) {
                     return self.emit_op(x, .{ .expect = .{ .cond = try self.expr(i.args[0]), .likely = i.args[1].data.bool_ } });
                 }
-                if (ir.vector_intrinsic(i.op)) {
-                    // #shuffle 的掩码是常量：不当实参
-                    const n = if (i.op == .shuffle) i.args.len - 1 else i.args.len;
-                    var vec = ir.Vector{ .op = i.op, .args = try self.arguments(i.args[0..n]) };
-                    if (i.op == .vec_load or i.op == .vec_store) vec.flags = i.args[if (i.op == .vec_load) 1 else 2].data.int;
-                    if (i.op == .shuffle) {
-                        const lanes = i.args[^1].data.array_init;
-                        const mask = mem.alloc(self.f.a, u32, lanes.len);
-                        for l, k in lanes, [0..) { mask[k] = #trunc(u32, l.data.int); }
-                        vec.mask = mask;
-                    }
-                    return self.emit_op(x, .{ .vector = vec });
-                }
                 if (hir.numeric_arity(i.op) != 0) {
                     return self.emit_op(x, .{ .numeric = .{ .op = i.op, .args = try self.arguments(i.args) } });
                 }
-                const op = hir.checked_op(i.op) ?? return error.intrinsic;
-                const lhs = try self.expr(i.args[0]);
-                return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = try self.expr(i.args[1]), .checked = true } });
+                if (hir.checked_op(i.op)) |op| {
+                    const lhs = try self.expr(i.args[0]);
+                    return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = try self.expr(i.args[1]), .checked = true } });
+                }
+                if (i.op == .trap or i.op == .panic or i.op == .panic_error) return error.intrinsic; // 终止的在 evaluate 里
+                return self.emit_op(x, .{ .intrinsic = try self.intrinsic(i) });
             },
             .const_slice => |arr| {
                 if (x.ty.data != .slice or x.ty.data.slice.zero_end or arr.data != .array_init) return error.constant_slice;

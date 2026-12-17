@@ -278,14 +278,14 @@ const Output = struct {
                 for id, i in n.args, [0..) { args[i] = self.values[id]; }
                 return intrinsics.emit_numeric(e, n.op, self.f.values.items[n.args[0]].ty, args[0..n.args.len]);
             },
-            .vector => |vec| {
-                const vals = mem.alloc(e.names.allocator(), Val, vec.args.len);
-                const tys = mem.alloc(e.names.allocator(), *Type, vec.args.len);
-                for id, i in vec.args, [0..) {
+            .intrinsic => |it| {
+                const vals = mem.alloc(e.names.allocator(), Val, it.args.len);
+                const tys = mem.alloc(e.names.allocator(), *Type, it.args.len);
+                for id, i in it.args, [0..) {
                     vals[i] = self.values[id];
                     tys[i] = self.f.values.items[id].ty;
                 }
-                return intrinsics.vector_op(e, .{ .op = vec.op, .ty = v.ty, .args = tys, .flags = vec.flags, .mask = vec.mask, .span = v.span }, vals);
+                return intrinsics.emit(e, .{ .op = it.op, .ty = v.ty, .args = tys, .consts = it.consts, .mask = it.mask, .text = it.text, .span = v.span }, vals);
             },
             .atomic => |a| {
                 var args: [3]Val = undefined;
