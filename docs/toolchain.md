@@ -43,7 +43,7 @@
 |---|---|---|---|
 | ① BIR 成为默认路径 | 第三阶段收尾：自己的后端只接 BIR | 已做（2026-12-17）：`test-cases --bir` 统计退回补齐了向量 / 矩阵、decimal、fixed、packed 结构体、内建、`#asm` 和裸函数、强制尾调用、C 的变参调用、宽原子、循环属性、覆盖率、GPU 的计算核；函数体只经 BIR，HIR 直接生成 LLVM IR 的代码删了（stmts.bsl 并进 bir.bsl，exprs.bsl 只留运算的辅助、改名 ops.bsl）。多版本分派、C 的转接函数这些胶水还是直接造 LLVM，自己的后端时补 BIR 的写法 | 用例和 selfhost 都走 BIR、没有退回的函数，两个平台全过 |
 | ② C 的调用约定和 LLVM 脱钩 | [cabi.bsl](../selfhost/codegen/cabi.bsl) 用 basalt 算（照 clang 的 `X86_64ABIInfo` 等，11 套约定） | 已做：分类全按 basalt 自己的布局（`types.type_size` / `field_offset`，记录的元素照生成时的内存样子排），出中立的 `Coerce`（标量 / 短向量 / 填充 / 值本身，拼成结构体或数组），只有 `to_llvm` 换成 LLVM 的类型；自己的后端照 `Coerce` 分寄存器 | 和 clang 对拍的测试 12 个目标都一样（2026-12-17 过了），`c_abi`、`aggregate` 等用例两个平台、QEMU 目标都过 |
-| ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`（顺便做按需保存寄存器、call / ret 配对）；崩溃处理、平台初始化、热重载线程进 `std.sys` / `std.diag`；libbacktrace 换成 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
+| ③ 运行时的 C 改成 basalt | 第一阶段收尾：第 6 节清单里标 U 的几项 | 切栈、`jmp_save` / `jmp_restore` 用 `@naked` + `#asm`；panic、崩溃处理、CPU 特性、热重载线程进 `std.sys` / `std.diag`（2026-12-17 做完）；剩认不得映像格式的目标（macOS 的 Mach-O、s390x）上的 libbacktrace，换成 `std.diag.sym` | 不编任何 C 就能链出 basalt 程序 |
 | ④ 去掉 C 库 | 程序入口、libc 函数、compiler-rt | 自己的 `mainCRTStartup` / `_start`（参数、环境、TLS 进 `std.sys.startup`）；std 剩下的 libc 调用换成 OS 接口；memcpy、memset、`__chkstk`、浮点转换等内建用 basalt 写；先用 lld 链 | 链接命令里没有 UCRT、glibc、crt、compiler-rt，两个平台全过 |
 | ⑤ x86_64 后端（第四阶段） | BIR 到机器码 | 选指令、定栈帧；寄存器先全进栈槽、再线性扫描；接上 `selfhost/object` 的写出器；debug 档先切过来，release 仍用 LLVM；同一套用例和 LLVM 对拍 | debug 档的 selfhost 用自己的后端编自己，两个平台全过 |
 | ⑥ 自己的链接器（第五阶段） | 取代 lld | 先静态链自己的目标文件：PE 直接生成 kernel32 / ntdll 的导入表，Linux 出不依赖 libc 的静态 ELF；再补归档、TLS、弱符号、节回收、PDB；同一批目标文件和 lld 对比 | 链接不再需要 lld |
@@ -207,13 +207,13 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 128 位整数商和余数 | `__divti3`、`__modti3`、`__udivti3`、`__umodti3` | U/U | D/D | x86_64 Windows、Linux 宿主使用 [soft_int_abi](../std/core/math/soft_int_abi.bsl) 和 [soft_int](../std/core/math/soft_int.bsl)。按已定型的运算选择入口，单独导出的对象库由最终链接方提供。 |
 | 测试块 | `bs_test_alloc_state`、`bs_test_alloc`、`bs_test_resize`、`bs_test_free` | D/D | D/D | `core.testing` → `diag.runtime.test_alloc`，按测试记账，核对释放与处理异常回收 |
 | 栈分配 | `bs_stack_alloc`、`bs_stack_free` | D/D | D/D | `core.co` → `sys.pages`，按页检查大小、保护和复用，`sys.startup` 的信号备用栈绕过缓存 |
-| 上下文切换 | `bs_ctx_make`、`bs_ctx_switch`、`bs_ctx_stack_limit` | U/U | —/— | `core.co` → `core.context`：x86_64 是 basalt 的裸函数（Win64 的跳板 bs_ctx_start 按名字导出：`.seh_proc` 要指它自己；它的 SEH 处理当汇编的输入引用），其他架构还调 C 和汇编的这三个。布局按 ABI，切换过程不分配。Windows 上帧里带 TEB 的栈范围和保证量，协程做完时从最后的帧取回提交到哪（按需提交的栈缓存用） |
+| 上下文切换 | （不经 C 的入口） | —/— | —/— | `core.co` → `core.context`：各架构一份 basalt 的裸函数加汇编（x86_64、AArch64、RISC-V、LoongArch、PPC64LE、s390x、MIPS64、i686、ARMv7；Windows 的 x64、ARM64 另一份，帧里带 TEB 的栈范围、FiberData 和保证量，协程做完时从最后的帧取回提交到哪，按需提交的栈缓存用；Win64 的跳板 bs_ctx_start 带 SEH 的处理）。布局按 ABI，切换过程不分配。对不上的目标（裸机、GPU）用到就 panic |
 | 栈恢复 | `bs_co_after_panic` | D/D | D/D | `diag.runner` → `core.co`：测试接住 panic 后清掉“当前协程” |
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic`、`bs_exit_now`、`bs_panic_stack` | D/D | D/D | 诊断或生成的代码 → `diag.runtime`：头、调用栈（`diag.runtime.crash` 同崩溃处理按平台走栈）、调试器停点，在跑测试经运行器登记的 `test_abort` 切回，不然写出攒着的输出、`bs_exit_now(101)`（不跑 atexit 和析构） |
 | 崩溃处理 | `bs_crash_install` | D/D | D/D | `sys.startup` → `diag.runtime.crash`：Windows 的未处理异常过滤器（另起线程报，按 CONTEXT 用系统的 `RtlLookupFunctionEntry` / `RtlVirtualUnwind` 走栈，不用 DbgHelp）；POSIX 的 `sigaction`（备用栈上，先经展开器跨过信号帧，跨不过按出事时的帧指针走；信号上下文、`sigaction` 的布局按系统、架构、C 库列表）。开了消毒器时只把标准输出改成不缓冲 |
 | 宿主入口 | `bs_rt_init`、`bs_rt_args` | D/D | D/D | 生成的 main → `sys.startup`，保存参数并初始化哈希种子。Windows 的参数另读宽字符命令行 |
-| 平台启动 | `bs_platform_init` | U/U | U/U | `sys.startup` 准备 Windows 标准流、装崩溃处理以后调；C 里只剩 `basalt run --hot` 编的程序起热重载的线程 |
+| 热重载 | `bs_hot_start` | —/— | —/— | `basalt run --hot` 的构建才读进 `diag.hot`（`builtin.hot`），`sys.startup` 调：起等补丁的线程，按名字改函数入口的补丁位（页保护、原子地改跳转） |
 | 线程 | `bs_thread_init`、`bs_thread_exit` | D/D | D/D | 主线程、`thread` 和 C 钩子 → `sys.startup`，线程注册与备用栈释放 |
 | 环境 | `bs_environ` | D/D | D/D | `sys.startup`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
 | 诊断 | `bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程和重新进入的输出回调 |

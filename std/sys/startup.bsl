@@ -25,7 +25,7 @@ export fn bs_rt_init(argc: i32, argv: ?Argv) void {
         hash_seed = process_seed();
         if (builtin.os == .windows) prepare_stdio();
         bs_crash_install(); // std.diag.runtime.crash
-        bs_platform_init(); // C 运行时：热重载
+        if (builtin.hot) bs_hot_start(); // basalt run --hot 编的：起等补丁的线程（std.diag.hot）
     }
 }
 
@@ -40,7 +40,7 @@ export fn bs_test_init() void {
 }
 
 extern fn bs_crash_install() void;
-extern fn bs_platform_init() void;
+extern fn bs_hot_start() void;
 extern fn __acrt_iob_func(index: u32) *anyopaque;
 extern fn _fileno(file: *anyopaque) i32;
 extern fn _setmode(fd: i32, mode: i32) i32;

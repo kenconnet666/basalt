@@ -135,6 +135,13 @@ export fn bs_flush_stderr() void {
     if (!bs_output_redirected()) _ = fflush(stream(2));
 }
 
+// 标准输出不缓冲（消毒器的构建、热重载的开发档：中止前、改代码前写的都马上出去）
+pub fn unbuffer_stdout() void {
+    _ = setvbuf(stream(1), null, if (builtin.os == .windows) 4 else 2, 0); // _IONBF
+}
+
+extern fn setvbuf(file: *anyopaque, buf: ?[*]u8, mode: i32, size: usize) i32;
+
 // 退出前写出 C 所有的流（C 库写的也在里面）
 pub fn flush_all() void {
     _ = fflush(null);

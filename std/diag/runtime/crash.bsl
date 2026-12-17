@@ -16,13 +16,12 @@ extern fn bs_crash_header(what: [*:0]const u8, running: ?[*:0]const u8) void;
 extern fn bs_current_test() ?[*:0]const u8;
 extern fn bs_thread_init() void;
 extern fn _exit(code: i32) noreturn;
-extern fn setvbuf(file: *anyopaque, buf: ?[*]u8, mode: i32, size: usize) i32;
 
 // std.sys.startup 在进程开头调：装崩溃处理。开了消毒器时让给它的处理（报告更全），只把标准输出改成不缓冲：
 // 消毒器报了错直接中止进程，不刷 stdio 的缓冲，中止前写的都要在
 export fn bs_crash_install() void {
     if (builtin.sanitize != .none) {
-        _ = setvbuf(streams.stream(1), null, if (builtin.os == .windows) 4 else 2, 0); // _IONBF
+        streams.unbuffer_stdout();
         return;
     }
     bs_thread_init(); // 主线程的处理栈（Windows 是栈溢出时留的余量，POSIX 是备用栈）；别的线程起来时 std 调它

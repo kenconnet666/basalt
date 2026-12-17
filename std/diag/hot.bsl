@@ -21,12 +21,14 @@ import std.io;
 import std.io.process;
 import std.thread;
 import std.sys.{Library};
+import .runtime.streams;
 
 const nop: u16 = 0x9066; // 66 90：两字节的空指令（小端读成 0x9066）
 const jmp_back: u16 = 0xeeeb; // EB EE：跳到前面 16 字节
 const jmp_far = [8]u8{ 0xff, 0x25, 0x02, 0x00, 0x00, 0x00, 0xcc, 0xcc }; // jmp [rip+2]：读前面第 8 字节起的地址
 
 export fn bs_hot_start() void {
+    streams.unbuffer_stdout(); // 一边跑一边看：输出重定向到文件时也马上写出去
     const a = mem.c_allocator();
     const dir = (process.env_var(a, "BASALT_HOT") catch null) ?? return;
     var t = thread.spawn(a, .{ .name = "basalt-hot" }, serve, .{dir}) catch return;

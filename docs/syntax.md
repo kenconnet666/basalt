@@ -2820,7 +2820,7 @@ fn tick() void { … }
 - `@naked`（自己定的，同 Zig 的 `callconv(.naked)`）：没有栈帧的函数，体只能是 `#asm`——HardFault 的跳板（先看用的是 MSP 还是 PSP 再跳进处理函数）、
   按特殊约定返回的运行时函数（`__aeabi_uldivmod` 的商在 r0:r1、余数在 r2:r3）。汇编里要调别的函数时把它当 `"X"` 的输入（`.in = .{.{ "X", f }}`，模板里 `bl {0}`），
   LTO 看得见这个引用、不会把它删掉。参数只能是整数、浮点、`bool`、指针（按 C 的约定一个一个寄存器，汇编自己读；`#asm` 的输入只能是函数或常量，
-  不能引用参数，同 clang），返回 `void` 或 `noreturn`，走到末尾是 `unreachable`。带参数是为了用 basalt 写运行时的上下文切换（`bs_ctx_switch` 这些，自己定的）。
+  不能引用参数，同 clang），返回 `void` 或 `noreturn`，走到末尾是 `unreachable`。带参数是为了用 basalt 写有栈协程的上下文切换（`std.core.context` 各架构的 `context_switch`，自己定的）。
 - LLVM 在 Cortex-M 上要调的运行时函数（compiler-rt 的 builtins 那一份）用 basalt 写在 `std/cortex_m/builtins.bsl`（自己定的，同 Zig 的 compiler_rt），
   和 `rt.bsl` 一起总读进来、没用到的链接时删掉：`memcpy` 这几个、M0 的 32 位除法和 clz、64 位的除法（`@naked` 的 `__aeabi_uldivmod`）、M0 上 64 位的乘和移位、
   M0 / M3 的 f32 和除了 M33 的 f64（`std.core.math.soft_float` 的 `Soft(F)`、`soft_int`）。`__aeabi_*` 在硬浮点的 eabihf 上也按基本的约定调

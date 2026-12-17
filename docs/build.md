@@ -321,7 +321,7 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 
 写法和做法见 [syntax.md](syntax.md) 第 20 节：按函数打补丁（用户 2026-12-09 按建议定，取代早先的 cr.h 整个 DLL 换），第八批做了。和构建有关的：
 
-- `basalt run --hot` 的程序是开发档加三样：函数入口留补丁位、符号全导出（Windows 另出导入库 `<exe>.a` 给补丁链）、运行时带热重载的线程（`BS_HOT`）；
+- `basalt run --hot` 的程序是开发档加三样：函数入口留补丁位、符号全导出（Windows 另出导入库 `<exe>.a` 给补丁链）、带上 `std.diag.hot`（`builtin.hot` 为真，`std.sys.startup` 起热重载的线程）；
   目标文件放 `obj/debug_hot`，补丁的放 `obj/debug_patch`，补丁本身和请求在 exe 旁边的 `<exe>.hot/` 里。
 - 旧版本不卸载（用户 2026-12-09 定，同 Live++）：存着的函数指针指到旧入口，旧入口已经改成跳到新的；每个补丁多占一份 DLL 的内存。
 - 包里的 C / C++ 不热重载（改了提示重起）；它们和程序链在一起、全局变量只有一份，补丁照样按名字调它们。
