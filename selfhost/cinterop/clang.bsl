@@ -279,15 +279,13 @@ pub const Clang = struct {
             fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_macos}/lib/libclang.dylib")
         else
             fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so");
-        var lib = sys.Library.open(path) catch { mem.free(a, path); return null; };
+        defer mem.free(a, path);
+        var lib = sys.Library.open(path) catch return null;
         const api = Api.load(&lib) catch {
             lib.deinit();
-            mem.free(a, path);
             return null;
         };
-        const outcome: ?Clang = .{ .lib, .api };
-        mem.free(a, path);
-        return outcome;
+        return .{ .lib, .api };
     }
 
     pub fn deinit(self: *Clang) void {

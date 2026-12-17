@@ -6,13 +6,10 @@ selfhost、engine 的每个 .bsl 两边都切一遍，记号（种类、位置�
 洞里括号的深度。
 
     var diags = lexer.Diags{ .a = a };
-    const toks = lexer.lex(a, text, &diags) catch |err| {
-        diags.deinit();
-        return err;
-    };
+    defer diags.deinit();
+    const toks = try lexer.lex(a, text, &diags);
+    defer mem.free(a, toks);
     // 使用 toks 和诊断
-    mem.free(a, toks);
-    diags.deinit();
 *//
 
 import std.core.mem;

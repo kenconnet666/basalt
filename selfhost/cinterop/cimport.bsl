@@ -46,8 +46,10 @@ pub const Setup = struct {
 
 pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var includes = List(u8).init(a);
+    defer includes.deinit();
     for h in s.headers { includes.append_slice(fmt.alloc_print(a, $"#include \"{h}\"\n")); }
     var args = List([*:0]const u8).init(a);
+    defer args.deinit();
     args.push(z(a, s.clang_exe));
     for x in ([_][]const u8{ fmt.alloc_print(a, $"--target={s.triple}"), "-x", "c", "-std=gnu23", "-fms-extensions" }) { args.push(z(a, x)); }
     for f in s.flags { args.push(z(a, f)); }
@@ -55,16 +57,19 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     var tr = Tr{ .a, .api, .s };
     tr.emit(fmt.alloc_print(a, $"// 读 C 头文件生成的（selfhost/cinterop/cimport.bsl）：{s.headers.join(a, " ")}"));
     const idx = api.create_index(0, 0);
+    defer api.dispose_index(idx);
     // 第一趟：翻声明，记下模块头文件里的对象式宏（第二趟让 clang 求值）
     const tu = parse(a, api, idx, args.items, "basalt-c-import.c", includes.items, clang.tu_detailed_preprocessing_record, &out.failure);
-    if (tu == null) { const exit_value = out; api.dispose_index(idx); args.deinit(); includes.deinit(); return exit_value; } // 不跳过函数体：static inline 要看得到定义
-    if (out.failure != null) { const exit_value = out; api.dispose_translation_unit(tu); api.dispose_index(idx); args.deinit(); includes.deinit(); return exit_value; };
+    if (tu == null) return out; // 不跳过函数体：static inline 要看得到定义
+    defer api.dispose_translation_unit(tu);
+    if (out.failure != null) return out;
     var heads = Heads{ .a, .api };
     api.get_inclusions(tu, on_inclusion, &heads as ?*anyopaque);
     out.headers_read = heads.list.to_owned_slice(a);
     const top = children(a, api, api.get_translation_unit_cursor(tu));
     tr.scan_typedef_names(top);
     var macros: RawList([]const u8) = .{};
+    defer macros.deinit(a);
     for d in top {
         if (d.kind == K.macro_definition) {
             if (!tr.in_module(d) or api.cursor_is_macro_builtin(d) != 0) continue;
@@ -100,13 +105,7 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
     }
     out.source = tr.out.to_owned_slice(a);
     out.wrappers = tr.wrappers.to_owned_slice(a);
-    const exit_value = out;
-    macros.deinit(a);
-    api.dispose_translation_unit(tu);
-    api.dispose_index(idx);
-    args.deinit();
-    includes.deinit();
-    return exit_value;
+    return out;
 }
 
 fn z(a: mem.Allocator, s: []const u8) [*:0]const u8 {
@@ -539,6 +538,7 @@ const Tr = struct {
         var kids = Kids{ .a };
         _ = api.type_visit_fields(rt, on_field, &kids as ?*anyopaque);
         var fields: RawList(RecField) = .{};
+        defer fields.deinit(a);
         var why: []const u8 = "";
         var natural = !is_union;
         var at: u64 = 0;
@@ -565,13 +565,11 @@ const Tr = struct {
         if (natural and (at != size or max_align != align)) natural = false;
         if (natural) {
             var body = List(u8).init(a);
+            defer body.deinit();
             for f, i in fields.items, [0..) { body.append_slice(fmt.alloc_print(a, $"{if (i == 0) " " else ", "}{f.name}: {f.ty}")); }
             if (body.items.len != 0) body.push(' ');
             self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}}};"));
-            const exit_value = name;
-            body.deinit();
-            fields.deinit(a);
-            return exit_value;
+            return name;
         }
         // 布局不自然的（packed、aligned、位域、联合）：大小、对齐都对的一块，字段经 C 包装读写（x() / set_x(v)）：偏移、位域由 clang 算，
         // 这边不重新推布局；按值进出 C 函数时也经 C 包装（by_value_unsafe）
@@ -579,12 +577,15 @@ const Tr = struct {
         const unit = if (align >= 16) "u128" else if (align >= 8) "u64" else if (align >= 4) "u32" else if (align >= 2) "u16" else "u8";
         const ua: u64 = if (align >= 16) 16 else if (align >= 8) 8 else if (align >= 4) 4 else if (align >= 2) 2 else 1;
         var body = List(u8).init(a);
+        defer body.deinit();
         body.append_slice(fmt.alloc_print(a, $" _opaque: [{size / ua}]{unit},"));
         // C 包装里的类型照 clang 的拼写（struct geo_tight、typedef 起名的就是名字）；没有名字的写不出来，字段读写不了
         const ts = self.type_spelling(rt);
         const ctype = if (ts.index_of("(") == null) ts else if (cname.len != 0) cname else "";
         var not_reachable = List(u8).init(a);
+        defer not_reachable.deinit();
         var methods: Set([]const u8) = .{};
+        defer methods.deinit(a);
         for f in fields.items {
             if (f.name.len == 0) continue; // 匿名的嵌套结构体 / 联合
             const fty = api.get_cursor_type(f.cur);
@@ -613,12 +614,7 @@ const Tr = struct {
         const rest = if (not_reachable.items.len == 0) "" else fmt.alloc_print(a, $"; not accessible: {not_reachable.items}");
         const close = if (body.items[^1] == ',') " };" else "\n};";
         self.emit(fmt.alloc_print(a, $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}"));
-        const exit_value = name;
-        methods.deinit(a);
-        not_reachable.deinit();
-        body.deinit();
-        fields.deinit(a);
-        return exit_value;
+        return name;
     }
 
     // typedef：结构体 / 枚举没有自己名字时它们就用这个名字；别的是类型的别名。给出 basalt 里的名字（翻不了给空）

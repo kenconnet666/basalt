@@ -1471,14 +1471,14 @@ const Fixture = struct {
 
     fn init(a: mem.Allocator, name: []const u8, files: []const [2][]const u8, entry: []const u8) !Fixture {
         var arena = mem.Arena.init(a);
+        errdefer arena.deinit();
         const al = arena.allocator();
         var tmp = try io.TempDir.create(a, fmt.alloc_print(al, $"basalt-{name}"));
-        for f in files { (io.write_file(io.blocking(), tmp.file(al, f[0]), f[1]) catch |err| { tmp.deinit(); return err; }); }
+        errdefer tmp.deinit();
+        for f in files { try io.write_file(io.blocking(), tmp.file(al, f[0]), f[1]); }
         var s = analysis.Session.init(a);
-        const outcome: !Fixture = .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry)) };
-        s.deinit();
-        if (outcome) |_| {} else |_| { tmp.deinit(); }
-        return outcome;
+        defer s.deinit();
+        return .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry)) };
     }
 
     fn deinit(self: *Fixture) void {

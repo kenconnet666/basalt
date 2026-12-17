@@ -162,9 +162,8 @@ fn glob_export(m: *Checker, name: []const u8, at: Span) ?*Symbol {
     }
     if (units.items.len == 0) return null;
     m.exporting_globs = true;
-    const exit_value: ?*Symbol = pick_exported(m, units.items, name, at, "export");
-    m.exporting_globs = false;
-    return exit_value;
+    defer m.exporting_globs = false;
+    return pick_exported(m, units.items, name, at, "export");
 }
 
 // m（index.bsl）的 auto import

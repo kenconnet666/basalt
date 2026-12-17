@@ -131,8 +131,8 @@ pub fn musl(g: mem.Allocator, t: platform.Target, clang: []const u8) ?Musl {
     const res = fmt.alloc_print(g, $"{bin}/../lib/clang/{llvm.version_major}");
     var builtins: ?[]const u8 = fmt.alloc_print(g, $"{res}/lib/{arch_name}-unknown-linux-gnu/libclang_rt.builtins.a");
     var unwind: ?[]const u8 = fmt.alloc_print(g, $"{bin}/../lib/{arch_name}-unknown-linux-gnu/libunwind.a");
-    if (blk.stat(unwind.!)) |_| {} else |_| unwind = null;
-    if (blk.stat(builtins.!)) |_| {} else |_| {
+    if (!io.exists(blk, unwind.!)) unwind = null;
+    if (!io.exists(blk, builtins.!)) {
         builtins = null;
         if (sysroot) |r| { // Alpine：usr/lib/gcc/<三元组>/<版本>/libgcc.a
             const gcc = fmt.alloc_print(g, $"{r}/usr/lib/gcc");

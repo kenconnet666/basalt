@@ -127,12 +127,11 @@ pub const Server = struct {
     pub fn serve(self: *Server, srv: *lsp.Server) !u8 {
         // 每个请求、通知记一行到 basalt-out/lsp-trace/<进程号>.log（起服务的目录下：CLion、VS Code 都在项目的根上起）——查编辑器发了什么、
         // 哪个慢；几个服务同时跑各写各的，一天以前的删掉（2026-12-14 加的：用户的 CLion 里语义着色不出来、沙箱里好好的，要看真实的请求）
+        defer self.stop();
         var trace = TraceFile.open("basalt-out/lsp-trace");
+        defer trace.close();
         if (trace.file != null) srv.trace_to(&trace as io.Writer);
-        const exit_value: !u8 = srv.run(self as lsp.Handler);
-        trace.close();
-        self.stop();
-        return exit_value;
+        return srv.run(self as lsp.Handler);
     }
 
     // 停掉后台的线程（正在做的那一件做完；再调没事）
@@ -431,10 +430,9 @@ pub const Server = struct {
             if (#atomic_load(&self.stopping, .acquire)) return null;
         }
         var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
         #atomic_store(&self.busy, 1, .release);
-        const exit_value: ?RawList([]u8) = mem.replace(&self.dirty, .{});
-        g.deinit();
-        return exit_value;
+        return mem.replace(&self.dirty, .{});
     }
 
     // 拿走排在最前的一个要收备注的（busy 设上）
@@ -662,25 +660,25 @@ const Diagnostics = struct {
     // 一个文档收到的优化备注（只有带备注的文件）：换掉它上次的
     fn remarked(self: *Diagnostics, srv: *lsp.Server, tmp: mem.Allocator, doc: []const u8, files: []const analysis.FileDiagnostics) !void {
         var g = self.lock.lock(self.fs);
+        defer g.deinit();
         if (self.remark_files.remove_entry(doc)) |old| { // 上次涉及、这次没有的清掉
+            defer self.free_touched(old.value);
             for f in old.value.files.items {
                 var still = false;
                 for x in files {
                     if (x.path == f) still = true;
                 }
-                if (!still) (self.set(srv, tmp, f, .remarks, "[]") catch |cause| { self.free_touched(old.value); g.deinit(); return cause; });
+                if (!still) try self.set(srv, tmp, f, .remarks, "[]");
             }
-            self.free_touched(old.value);
         }
         const t = mem.create(self.a, Touched);
         t.* = .{ .doc = mem.dupe(self.a, u8, doc) };
+        errdefer self.free_touched(t);
         for m in files {
-            self.set(srv, tmp, m.path, .remarks, json_text(tmp, m.items.items) catch |cause| { self.free_touched(t); g.deinit(); return cause; }) catch |cause| { self.free_touched(t); g.deinit(); return cause; };
-            const copy = mem.dupe(self.a, u8, m.path);
-            t.files.push(self.a, copy);
+            try self.set(srv, tmp, m.path, .remarks, try json_text(tmp, m.items.items));
+            t.files.push(self.a, mem.dupe(self.a, u8, m.path));
         }
         self.remark_files.put(self.a, t.doc, t);
-        g.deinit();
     }
 
     // 关了文档：它收的备注清掉（涉及的别的文件重发），它自己的两样一起清、发一次空的

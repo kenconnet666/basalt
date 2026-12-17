@@ -76,23 +76,21 @@ pub fn init(api: *const llvm.Api) void {
 pub fn machine(api: *const llvm.Api, t: Target, cpu: [*:0]const u8, release: bool) !*llvm.TargetMachine {
     // 先 normalize：x86_64-linux-gnu 的第二段会被当成 vendor（C++ 版第八批踩过）
     const norm = api.normalize_target_triple(t.triple()).!;
+    defer api.dispose_message(norm);
     var lt: ?*llvm.Target = null;
     var why: ?[*:0]u8 = null;
     if (api.get_target_from_triple(norm, &lt, &why) != 0) {
         if (why) |w| api.dispose_message(w);
-        api.dispose_message(norm);
         return error.no_target;
     }
     const o = api.create_target_machine_options();
+    defer api.dispose_target_machine_options(o);
     api.target_machine_options_set_cpu(o, cpu);
     api.target_machine_options_set_features(o, t.features()); // riscv64 的 RV64GC、loongarch64 的 LA64（CPU 本身不带全）
     api.target_machine_options_set_abi(o, t.abi());
     api.target_machine_options_set_code_gen_opt_level(o, if (release) .default else .none);
     api.target_machine_options_set_reloc_mode(o, .pic);
-    const exit_value: !*llvm.TargetMachine = api.create_target_machine_with_options(lt, norm, o);
-    api.dispose_target_machine_options(o);
-    api.dispose_message(norm);
-    return exit_value;
+    return api.create_target_machine_with_options(lt, norm, o);
 }
 
 // run --hot：优化完留下来的、标了 basalt-hot 的内部函数改成外部可见（补丁按名字链到它们、热重载的线程按名字找）。

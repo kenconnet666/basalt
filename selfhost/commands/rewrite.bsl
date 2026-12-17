@@ -79,20 +79,20 @@ pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 
 pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
     var check = false;
     var target = platform.host; // --target=：只在那个平台上编的文件（*.posix.bsl、*.macos.bsl……）也能在这台机器上修
     var paths: RawList([]const u8) = .{};
+    defer paths.deinit(al);
     var only: RawList([]const u8) = .{};
+    defer only.deinit(al);
     for x in args {
         if (x == "--check") {
             check = true;
         } else if (x.strip_prefix("--target=")) |t| {
             target = platform.parse(t) ?? {
                 io.eprintln($"error: unknown target '{t}' (known: {platform.known}; or a triple like aarch64-linux-gnu)");
-                paths.deinit(al);
-                only.deinit(al);
-                arena.deinit();
                 return 2;
             };
         } else if (x.strip_prefix("--only=")) |codes| {
@@ -116,6 +116,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         // 按位置排、同样的只留一处；和前一处重叠的不改
         f.edits.items.sort_by(|x, y| => x.begin < y.begin or (x.begin == y.begin and (x.end < y.end or (x.end == y.end and mem.less(x.text, y.text)))));
         var keep = List(FileEdit).init(al);
+        defer keep.deinit();
         for e in f.edits.items {
             if (keep.items.len != 0) {
                 const last = keep.items[^1];
@@ -124,8 +125,9 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             }
             keep.push(e);
         }
-        if (keep.items.len == 0) { keep.deinit(); continue; };
+        if (keep.items.len == 0) continue;
         var ed = Edits.init(f.text); // 一次套上（排好、不重叠的）
+        defer ed.deinit(al);
         for e in keep.items { ed.replace(al, e.begin, e.end, e.text).!; }
         const text = ed.apply(al).!;
         files += 1;
@@ -137,21 +139,13 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             io.write_atomic(blk, al, f.path, text) catch {
                 io.eprintln($"error: can't write {shown}");
                 failed = true;
-                ed.deinit(al);
-                keep.deinit();
                 continue;
             };
             io.println($"fixed {keep.items.len} in {shown}");
         }
-        ed.deinit(al);
-        keep.deinit();
     }
     if (check and applied != 0) io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
-    const exit_value: u8 = if (failed or (check and applied != 0)) 1 else 0;
-    only.deinit(al);
-    paths.deinit(al);
-    arena.deinit();
-    return exit_value;
+    return if (failed or (check and applied != 0)) 1 else 0;
 }
 
 const FileEdit = struct { begin: usize, end: usize, text: []const u8, title: []const u8 };
@@ -246,6 +240,7 @@ fn fix_test_dir(al: mem.Allocator, stamp: u64) ![]const u8 {
 
 test "basalt fix：具名函数写出函数体，保留显式字段、类型、下标和 lambda 箭头" {
     var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
     const before =
         \\const P = struct { x: u32 };
         \\fn next(x: u32) u32 => x + 1;
@@ -272,18 +267,14 @@ test "basalt fix：具名函数写出函数体，保留显式字段、类型、�
         \\}
         \\
     ;
-    const got = run_fix(testing.allocator(), arena.allocator(), before, true) catch |err| {
-        arena.deinit();
-        return err;
-    };
-    const ok = got == after;
-    arena.deinit();
-    try #expect(ok);
+    const got = try run_fix(testing.allocator(), arena.allocator(), before, true);
+    try #expect(got == after);
 }
 
 test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const before =
         \\pub fn main() void {
         \\    const f: Fn(u32) u32 = |n| n + 1;
@@ -302,33 +293,20 @@ test "basalt fix：只给 lambda 补箭头，不改循环、注释和字符串" 
         \\}
         \\
     ;
-    const got = run_fix(a, arena.allocator(), before, true) catch |err| {
-        arena.deinit();
-        return err;
-    };
-    const ok = got == after;
-    arena.deinit();
-    try #expect(ok);
+    const got = try run_fix(a, arena.allocator(), before, true);
+    try #expect(got == after);
 }
 
 test "basalt fix：同一时钟刻度的两个用例各有独立目录" {
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     const al = arena.allocator();
-    const first = fix_test_dir(al, 0) catch |err| {
-        arena.deinit();
-        return err;
-    };
-    const second = fix_test_dir(al, 0) catch |err| {
-        io.blocking().delete(first) catch {};
-        arena.deinit();
-        return err;
-    };
-    const separate = first != second;
-    io.blocking().delete(first) catch {};
-    io.blocking().delete(second) catch {};
-    arena.deinit();
-    try #expect(separate);
+    const first = try fix_test_dir(al, 0);
+    defer io.blocking().delete(first) catch {};
+    const second = try fix_test_dir(al, 0);
+    defer io.blocking().delete(second) catch {};
+    try #expect(first != second);
 }
 
 // 用例文件写进临时文件夹：fix --check 有要改的（1）、fix 改好（0）、再 --check 没有要改的（0）；给出改完的文本。

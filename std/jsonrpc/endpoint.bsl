@@ -239,6 +239,12 @@ pub const Endpoint = struct {
         const arena = mem.create(self.a, mem.Arena);
         arena.* = mem.Arena.init(self.a);
         var handed = false; // 交给请求的任务了：任务做完再放
+        defer {
+            if (!handed) {
+                arena.deinit();
+                mem.destroy(self.a, arena);
+            }
+        }
 
         const al = arena.allocator();
         var env: Envelope = undefined;
@@ -246,12 +252,7 @@ pub const Endpoint = struct {
             env = v;
         } else |e| {
             const shape = e == error.wrong_type or e == error.missing_field;
-            const exit_value: !void = self.send_error(.{ .text = "null" }, if (shape) invalid_request else parse_error, if (shape) "invalid request" else "parse error");
-            if (!handed) {
-                arena.deinit();
-                mem.destroy(self.a, arena);
-            }
-            return exit_value;
+            return self.send_error(.{ .text = "null" }, if (shape) invalid_request else parse_error, if (shape) "invalid request" else "parse error");
         }
         if (env.method) |method| {
             const msg = Message{ .method, .params_raw = env.params, .a = al, .opts = self.json };
@@ -262,14 +263,11 @@ pub const Endpoint = struct {
                     req.in_order = true;
                     handed = true;
                     serve(self, h, req);
-                    if (!handed) {
-                        arena.deinit();
-                        mem.destroy(self.a, arena);
-                    }
                     return;
                 }
                 // 拿着 state_lock 起任务、记票：阻塞版的线程马上就跑，它做完以前要先拿这把锁（forget），req 不会在记票之前被放掉
                 var g = self.state_lock.lock(self.fs);
+                defer g.deinit();
                 self.running.put(self.a, id.text, req);
                 if (self.group.spawn_unit(serve, .{ self, h, req })) |t| {
                     req.ticket = t;
@@ -277,50 +275,23 @@ pub const Endpoint = struct {
                 } else |e| {
                     _ = self.running.remove(id.text);
                     mem.destroy(self.a, req);
-                    const exit_value: !void = if (e == error.out_of_memory) error.out_of_memory else error.system_resources;
-                    g.deinit();
-                    if (!handed) {
-                        arena.deinit();
-                        mem.destroy(self.a, arena);
-                    }
-                    return exit_value;
-                }
-                g.deinit();
-                if (!handed) {
-                    arena.deinit();
-                    mem.destroy(self.a, arena);
+                    return if (e == error.out_of_memory) error.out_of_memory else error.system_resources;
                 }
                 return;
             }
-            if (method == self.cancel_method) { const exit_value: !void = self.cancel_from(&msg); if (!handed) {
-                arena.deinit();
-                mem.destroy(self.a, arena);
-            } return exit_value; };
+            if (method == self.cancel_method) return self.cancel_from(&msg);
             h.notification(&msg);
-            if (!handed) {
-                arena.deinit();
-                mem.destroy(self.a, arena);
-            }
             return;
         }
         const id = env.id;
-        if (id == null) { if (!handed) {
-            arena.deinit();
-            mem.destroy(self.a, arena);
-        } return; } // 没有 id 也没有方法：不认识的，不回
-        const n = fmt.parse_int(i64, id.text, 10) catch { if (!handed) {
-            arena.deinit();
-            mem.destroy(self.a, arena);
-        } return; }; // 不是我们发的 id
+        if (id == null) return; // 没有 id 也没有方法：不认识的，不回
+        const n = fmt.parse_int(i64, id.text, 10) catch return; // 不是我们发的 id
         var waiter: ?*Waiter = null;
         var g = self.state_lock.lock(self.fs);
         waiter = self.pending.remove(n);
         g.deinit();
         const wt = waiter;
-        if (wt == null) { if (!handed) {
-            arena.deinit();
-            mem.destroy(self.a, arena);
-        } return; }
+        if (wt == null) return;
         if (env.error_) |eo| {
             wt.code = eo.code;
             wt.message = mem.dupe(self.a, u8, eo.message);
@@ -329,10 +300,6 @@ pub const Endpoint = struct {
             wt.result = mem.dupe(self.a, u8, text);
         }
         wt.done.set(self.fs);
-        if (!handed) {
-            arena.deinit();
-            mem.destroy(self.a, arena);
-        }
     }
 
     // 对面取消一个还在跑的请求：标上 canceled，事件版再停它的任务

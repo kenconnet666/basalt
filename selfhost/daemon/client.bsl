@@ -22,18 +22,16 @@ pub fn main() void {
 fn run() u8 {
     const a = mem.c_allocator();
     var args = process.args(a) catch return 1;
-    const core = core_path(a);
-    if (core == null) {
-        io.eprintln("basalt: can't find basalt-core next to this program");
-        args.deinit(a);
-        return 1;
-    }
-    if (!use_daemon(a, args.list)) { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
-    const path = protocol.socket_path(a, core) ?? { const exit_value: u8 = local(a, core, args.list); mem.free(a, core); args.deinit(a); return exit_value; };
-    const s = connect(a, path, core) ?? { const exit_value: u8 = local(a, core, args.list); mem.free(a, path); mem.free(a, core); args.deinit(a); return exit_value; };
     defer args.deinit(a);
+    const core = core_path(a) ?? {
+        io.eprintln("basalt: can't find basalt-core next to this program");
+        return 1;
+    };
     defer mem.free(a, core);
+    if (!use_daemon(a, args.list)) return local(a, core, args.list);
+    const path = protocol.socket_path(a, core) ?? return local(a, core, args.list);
     defer mem.free(a, path);
+    const s = connect(a, path, core) ?? return local(a, core, args.list);
     defer s.close(io.blocking());
     var ran: ?u8 = null;
     if (remote(a, s, args.list, &ran)) |code| return code;
@@ -64,13 +62,12 @@ fn use_daemon(a: mem.Allocator, argv: []const []const u8) bool {
         if (x == "--hot") return false; // 按函数打补丁的会话：看着文件、一直跑
     }
     if (process.env_var(a, "BASALT_DAEMON") catch null) |v| {
-        const exit_value: bool = v != "0";
-        mem.free(a, v);
-        return exit_value;
+        defer mem.free(a, v);
+        return v != "0";
     }
     if (process.env_var(a, "CI") catch null) |v| {
-        if (v.len != 0) { mem.free(a, v); return false; }; // CI：每次都是干净的机器，起常驻进程不划算，也不想留后台进程
-        mem.free(a, v);
+        defer mem.free(a, v);
+        if (v.len != 0) return false; // CI：每次都是干净的机器，起常驻进程不划算，也不想留后台进程
     }
     return true;
 }
@@ -109,9 +106,8 @@ fn remote(a: mem.Allocator, s: io.LocalStream, argv: []const []const u8, ran: *?
             protocol.stderr => io.stderr().write(f.data) catch {},
             protocol.exit => {
                 io.stdout().flush() catch {};
-                const exit_value: ?u8 = fmt.parse_int(u8, f.data, 10) catch 1;
-                mem.free(a, f.data);
-                return exit_value;
+                defer mem.free(a, f.data);
+                return fmt.parse_int(u8, f.data, 10) catch 1;
             },
             protocol.run => {
                 const code = run_here(a, &reader);

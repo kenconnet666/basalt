@@ -118,25 +118,25 @@ pub const Remote = struct {
 
     fn run(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {
         var vars = process.environ(a) catch return null;
+        defer vars.deinit(a);
+        if (!self.ask_run(argv, vars.list)) return null;
+        const f = self.reader.next(a) ?? return null; // 读回复不拿锁：客户端跑程序时别的线程还要打输出
+        defer mem.free(a, f.data);
+        if (f.kind != exit) return null;
+        return fmt.parse_int(u8, f.data, 10) catch null;
+    }
+
+    // 请客户端跑程序（命令行、环境变量、开始）：拿着锁一口气发完，发不出去就当客户端走了
+    fn ask_run(self: *Remote, argv: []const []const u8, vars: []const []const u8) bool {
         var g = self.lock.lock();
-        if (self.gone) { g.deinit(); vars.deinit(a); return null; };
+        defer g.deinit();
+        if (self.gone) return false;
         var ok = send(self.s, run, "");
         for x in argv { ok = ok and send(self.s, arg, x); }
-        for x in vars.list { ok = ok and send(self.s, env, x); }
+        for x in vars { ok = ok and send(self.s, env, x); }
         ok = ok and send(self.s, go, "");
-        if (!ok) {
-            self.gone = true;
-            g.deinit();
-            vars.deinit(a);
-            return null;
-        }
-        g.deinit();
-        const f = self.reader.next(a) ?? { vars.deinit(a); return null; };
-        if (f.kind != exit) { mem.free(a, f.data); vars.deinit(a); return null; };
-        const outcome = fmt.parse_int(u8, f.data, 10);
-        mem.free(a, f.data);
-        vars.deinit(a);
-        return outcome catch return null;
+        if (!ok) self.gone = true;
+        return ok;
     }
 };
 

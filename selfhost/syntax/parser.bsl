@@ -436,6 +436,7 @@ const Parser = struct {
         const at = self.attrs();
         if (self.test_only_ahead()) {
             self.test_context = true;
+            defer self.test_context = false;
             _ = self.advance(); // test
             if (self.cur() == .kw_pub) {
                 self.error_at(self.cur_span(), "a 'test' declaration is only for the tests in this file: it can't be 'pub'");
@@ -450,9 +451,7 @@ const Parser = struct {
                 }
             }
             if (self.silenced) self.recover_top();
-            const exit_value = d;
-            self.test_context = false;
-            return exit_value;
+            return d;
         }
         const is_pub = self.accept(.kw_pub);
         var n: ?*Node = null;

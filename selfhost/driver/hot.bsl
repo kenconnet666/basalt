@@ -34,15 +34,16 @@ pub fn run(a: mem.Allocator, input: []const u8, options: build.Options, args: []
         return 2;
     }
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     var s = Session{ .a, .al = arena.allocator(), .input, .opts = options };
+    defer {
+        mem.free(a, s.last_input);
+        s.clear_applied();
+        s.applied.deinit(a);
+        mem.free(a, s.files);
+    }
     s.opts.hot = true;
-    const exit_value: u8 = s.run(args);
-    mem.free(a, s.last_input);
-    s.clear_applied();
-    s.applied.deinit(a);
-    mem.free(a, s.files);
-    arena.deinit();
-    return exit_value;
+    return s.run(args);
 }
 
 // 同一目录共用一个等待中的请求。通知只负责唤醒，文件状态也在装好监视和定期补扫时检查。

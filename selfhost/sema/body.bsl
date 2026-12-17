@@ -3179,6 +3179,7 @@ pub fn capture_body(b: *Body, body: *ast.Node, c: *ast.Capture, payload: ?*hir.E
 // if (x) |v| A else |e| B（语句）
 fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
     b.runtime_depth += 1;
+    defer b.runtime_depth -= 1;
     const tt = b.tt();
     const outer = new_block(b, n.span);
     var payload: ?*hir.Expr = null;
@@ -3193,9 +3194,7 @@ fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
     }
     const cond = if (has != null) hinted(b, has, then_hint, else_hint, i.cond.span) else mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond, .then, .otherwise } }));
-    const exit_value: *hir.Stmt = st(b, n.span, .{ .block = outer });
-    b.runtime_depth -= 1;
-    return exit_value;
+    return st(b, n.span, .{ .block = outer });
 }
 
 // ---------------------------------------------------------------- 编译期的值、初值、默认值

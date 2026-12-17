@@ -164,31 +164,29 @@ const CTypes = struct {
             .struct_ => |st| {
                 if (st.backing) |b| return self.of(b, why); // packed struct：就是它底下的整数
                 var body = List(u8).init(a);
+                defer body.deinit();
                 for f, i in st.fields.items, [0..) {
                     if (f.ty.data == .void_) continue; // void 的字段不占地方
                     const fname = if (st.shape == .tuple) fmt.alloc_print(a, $"f{i}") else f.name;
                     const s = self.field(f.ty, fname, why);
-                    if (s.len == 0) { body.deinit(); return ""; };
+                    if (s.len == 0) return "";
                     body.append_slice(fmt.alloc_print(a, $"{s}; "));
                 }
-                const exit_value: []const u8 = self.def(t, mem.dupe(a, u8, body.items), st.byte_packed);
-                body.deinit();
-                return exit_value;
+                return self.def(t, mem.dupe(a, u8, body.items), st.byte_packed);
             },
             .union_ => |ut| { // { 标签, 载荷 }：载荷是各变体的 union
                 const tag = self.of(ut.tag.!, why);
                 if (tag.len == 0) return "";
                 var vs = List(u8).init(a);
+                defer vs.deinit();
                 for v, i in ut.variants.items, [0..) {
                     if (v.payload.data == .void_) continue;
                     const s = self.field(v.payload, fmt.alloc_print(a, $"v{i}"), why);
-                    if (s.len == 0) { vs.deinit(); return ""; };
+                    if (s.len == 0) return "";
                     vs.append_slice(fmt.alloc_print(a, $"{s}; "));
                 }
                 const pl = if (vs.items.len == 0) "" else fmt.alloc_print(a, $"union {{ {vs.items}}} payload;");
-                const exit_value: []const u8 = self.def(t, fmt.alloc_print(a, $"{tag} tag; {pl}"), false);
-                vs.deinit();
-                return exit_value;
+                return self.def(t, fmt.alloc_print(a, $"{tag} tag; {pl}"), false);
             },
             else => {},
         }

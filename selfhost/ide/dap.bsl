@@ -558,20 +558,20 @@ const Control = struct {
 
 pub fn run(a: mem.Allocator) u8 {
     var arena = mem.Arena.init(a);
+    defer arena.deinit();
     var control = Control{};
     var session = Session{ .a = arena.allocator(), .control = &control };
-    var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch { arena.deinit(); return 1; };
-    var input = framing.Reader{ .r = io.stdin() };
-    defer arena.deinit();
+    var owner = thread.spawn(a, .{ .name = "debug session" }, Control.serve, .{ &control, &session }) catch return 1;
     defer owner.join();
     defer control.shutdown(&session);
+    var input = framing.Reader{ .r = io.stdin() };
     defer input.deinit(a);
     while (true) {
         var scratch = mem.Arena.init(a);
-        const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; }) ?? { scratch.deinit(); break; };
-        const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); return 1; };
-        if (req.type_ == "request" and !control.submit(&session, req, body)) { scratch.deinit(); break; };
-        scratch.deinit();
+        defer scratch.deinit();
+        const body = (input.next(a, .content_length) catch return 1) ?? break;
+        const req = json.parse(Request, scratch.allocator(), body, .{}) catch return 1;
+        if (req.type_ == "request" and !control.submit(&session, req, body)) break;
     }
     return 0;
 }

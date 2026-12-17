@@ -648,6 +648,7 @@ fn call_value(e: *Emitter, c: *hir.CallValue, dst: ?*llvm.Value) Val {
 // 照调用约定排实参、调用、取结果；leading 是排在实参前面的一个（接口值、Fn 的上下文）
 fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, ret_type: *Type, call_args: []*hir.Expr, leading: ?*llvm.Value, dst: ?*llvm.Value) Val {
     var args = List(?*llvm.Value).init(e.a);
+    defer args.deinit();
     var sret: ?*llvm.Value = null;
     if (has_sret) {
         sret = dst ?? e.new_slot(ret_type, "ret");
@@ -670,10 +671,9 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
             .none => _ = emit(e, a),
         }
     }
-    const exit_value: Val = call_ready(e, fty, callee, ret_type, args.items, sret, dst);
+    const r = call_ready(e, fty, callee, ret_type, args.items, sret, dst);
     if (ret_type.data == .noreturn) e.dead_block();
-    args.deinit();
-    return exit_value;
+    return r;
 }
 
 // 实参已排好，按 Basalt 的调用约定生成调用和返回值。
