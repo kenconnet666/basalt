@@ -3,7 +3,8 @@
 // 函数体全部查完以后跑：返回值带不带错误要看类型，不能在语法树上猜。
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, HashMap, RawList};
+import std.core.collections.{List, HashMap, RawList, Set};
+import ..syntax.ast;
 import .hir;
 
 // 一处对任意错误的 switch，等函数体都查完再核对
@@ -25,6 +26,8 @@ const Walk = struct {
     // 正在扫的函数的返回值；函数里有认不出的出错出口时 hidden_exit
     returned: RawList(*hir.Expr) = .{},
     hidden_exit: bool = false,
+    refs: ?*Set(*hir.Function) = null, // 不为空时顺手记下当值用到的函数（check_infallible）
+    calls: ?*RawList(*hir.Function) = null, // 不为空时顺手记下错误会传出来的调用（return / try 到的）
 
     fn deinit(self: *Walk) void {
         self.inits.deinit(self.a);
@@ -88,6 +91,18 @@ const Walk = struct {
     }
 
     fn expr(self: *Walk, e: *hir.Expr) void {
+        if (self.refs) |r| { // 当值用到的函数（函数指针、Fn、接口表）：签名要和别处对得上
+            switch (e.data) {
+                .fn_ref => |f| _ = r.put(self.a, f),
+                .make_closure => |c| _ = r.put(self.a, c.func),
+                .make_iface => |m| {
+                    for s in m.slots {
+                        if (s) |f| _ = r.put(self.a, f);
+                    }
+                },
+                else => {},
+            }
+        }
         if (e.data == .stmt_expr) self.block(e.data.stmt_expr.body);
         if (e.data == .expect) self.hidden_exit = true; // 测试断言失败时从这里带错误返回
         hir.each_child(e, |c| => self.expr(c));
@@ -121,7 +136,10 @@ const Walk = struct {
         switch (e.data) {
             .err_wrap_ok, .undef => {},
             .err_wrap_err => |c| self.code(c),
-            .call => |c| self.function(c.callee),
+            .call => |c| {
+                if (self.calls) |cs| cs.push(self.a, c.callee); // 错误会传出来的调用（check_infallible 的不动点）
+                self.function(c.callee);
+            },
             .stmt_expr => |s| {
                 if (s.value) |v| self.result(v) else self.any = true;
             },
@@ -209,4 +227,120 @@ fn mismatch(w: *World, p: PendingSwitch, possible: []const []const u8) []const u
         missing = if (missing.len == 0) fmt.alloc_print(w.a, $"error.{name}") else fmt.alloc_print(w.a, $"{missing}, error.{name}");
     }
     return if (missing.len == 0) "" else fmt.alloc_print(w.a, $"switch doesn't handle {missing} (or add an 'else' prong)");
+}
+
+// S117：返回 !T，推断下来一种错误都不会出（只因分配失败才写 ! 的，用户 2026-12-17 定分配失败直接停以后就是这样）。
+// 不报的：测试块、main、extern / export、async；当值用过的（函数指针、Fn、接口表）、和接口方法同名的方法（签名要对得上）；
+// 体里有 errdefer 的；泛型按声明看所有实例，都推不出错误才报
+pub fn check_infallible(w: *World) void {
+    var refs: Set(*hir.Function) = .{};
+    defer refs.deinit(w.a);
+    var walk = Walk{ .a = w.a, .refs = &refs };
+    defer walk.deinit();
+    for f in w.functions.items {
+        if (f.body) |b| walk.block(b);
+    }
+    for g in w.globals.items {
+        if (g.init) |e| walk.expr(e);
+    }
+    var iface_methods: Set([]const u8) = .{};
+    defer iface_methods.deinit(w.a);
+    for *m in w.mods {
+        for d in m.src().module.decls { interface_methods(w, d, &iface_methods); }
+    }
+    var verdict: HashMap(*ast.FnDecl, bool) = .{}; // 声明 → 能报（所有实例都推不出错误）
+    defer verdict.deinit(w.a);
+    for f in w.functions.items {
+        const ok = may_drop_bang(w, f, &refs, &iface_methods);
+        if (verdict.get_ptr(f.decl)) |v| {
+            v.* = v.* and ok;
+        } else {
+            verdict.put(w.a, f.decl, ok);
+        }
+    }
+    // 错误会传出来的调用（return / try 到的）里有去不掉 ! 的，自己也去不掉：传到不再变
+    var callees: HashMap(*hir.Function, RawList(*hir.Function)) = .{};
+    defer {
+        var it = callees.iter();
+        while (it.next()) |e| e.value.deinit(w.a);
+        callees.deinit(w.a);
+    }
+    for f in w.functions.items {
+        if (!(verdict.get(f.decl) ?? false)) continue;
+        var cs: RawList(*hir.Function) = .{};
+        var cw = Walk{ .a = w.a, .calls = &cs };
+        cw.function(f);
+        cw.deinit();
+        callees.put(w.a, f, cs);
+    }
+    var changed = true;
+    while (changed) {
+        changed = false;
+        var it = callees.iter();
+        while (it.next()) |e| {
+            const v = verdict.get_ptr(e.key.decl).!;
+            if (!v.*) continue;
+            for g in e.value.items {
+                if (!(verdict.get(g.decl) ?? false)) {
+                    v.* = false;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    var reported: Set(*ast.FnDecl) = .{};
+    defer reported.deinit(w.a);
+    for f in w.functions.items {
+        if (!(verdict.get(f.decl) ?? false) or reported.put(w.a, f.decl)) continue;
+        const ret = f.decl.ret.!;
+        const c = &w.mods[f.unit];
+        c.warn("S117", c.at(f.decl.name_span), fmt.alloc_print(w.a, $"'{f.display}' can't return an error (nothing in it fails), so its return type doesn't need the '!'"));
+        c.fix("drop the '!' (callers then drop their 'try')", c.at(.{ .begin = ret.span.begin, .end = ret.span.begin + 1 }), "");
+    }
+}
+
+fn may_drop_bang(w: *World, f: *hir.Function, refs: *Set(*hir.Function), iface_methods: *Set([]const u8)) bool {
+    const ret = f.decl.ret ?? return false;
+    if (ret.data != .error_union_type) return false;
+    if (f.test_decl != null or f.is_extern or f.is_export or f.yields != null or f.promise != null or f.comptime_only) return false;
+    if (f.self_t != null or f.iface != null or f.version_of != null or f.versions.items.len != 0) return false;
+    if (f.owner == null and f.decl.name == "main") return false;
+    if (w.prog.units.items[f.unit].has_variants) return false; // 按平台各写一份的（x.bsl、x.windows.bsl）：签名要一样
+    if (f.pruned) return false; // if (builtin.os == …) 的另一支没查：别的目标上可能会出错
+    if (refs.contains(f)) return false;
+    if (f.owner != null and iface_methods.contains(f.decl.name)) return false;
+    const body = f.decl.body ?? return false;
+    if (has_errdefer(w, body)) return false;
+    const kinds = kinds_of(w, f) ?? return false;
+    return kinds.len == 0;
+}
+
+fn has_errdefer(w: *World, body: *ast.Node) bool {
+    var all: RawList(*ast.Node) = .{};
+    defer all.deinit(w.a);
+    ast.walk(w.a, body, &all) catch return true;
+    for n in all.items {
+        if (n.data is .defer_stmt d) {
+            if (d.on_error) return true;
+        }
+    }
+    return false;
+}
+
+// 接口里声明的方法名（实现它的类型的同名方法签名要对得上，不能改）
+fn interface_methods(w: *World, n: *ast.Node, out: *Set([]const u8)) void {
+    if (n.data != .var_decl) return;
+    const v = n.data.var_decl.value ?? return;
+    switch (v.data) {
+        .interface_type => |it| {
+            for m in it.methods {
+                if (m.data is .fn_decl fd) _ = out.put(w.a, fd.name);
+            }
+        },
+        .container_type => |ct| {
+            for d in ct.decls { interface_methods(w, d, out); }
+        },
+        else => {},
+    }
 }

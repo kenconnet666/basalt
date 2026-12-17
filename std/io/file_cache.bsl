@@ -82,7 +82,7 @@ pub const FileCache = struct {
             return;
         };
         const r = mem.create(self.a, Root);
-        r.* = .{ .dir = comparable(self.a, dir) catch return };
+        r.* = .{ .dir = comparable(self.a, dir) };
         var t = thread.spawn(self.a, .{ .name = "file watch" }, watch_loop, .{ r, w }) catch {
             r.alive = false;
             return;
@@ -227,7 +227,7 @@ fn watch_loop(r: *FileCache.Root, w: *Watcher) void {
 }
 
 // 比较用的写法：/ 分隔，Windows 上小写（路径不分大小写），去掉结尾的 /
-fn comparable(a: mem.Allocator, p: []const u8) ![]u8 {
+fn comparable(a: mem.Allocator, p: []const u8) []u8 {
     const out = mem.dupe(a, u8, p);
     for *c in out {
         if (c.* == '\\') c.* = '/';

@@ -48,7 +48,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) !vo
     const text = fmt.alloc_print(a, $"{v}");
     snapshots_taken += 1;
     const dir = snapshot_dir(a, key);
-    const name = io.path.safe_name(a, current_test).!;
+    const name = io.path.safe_name(a, current_test);
     const path = fmt.alloc_print(a, $"{dir}/{name}-{snapshots_taken}.txt");
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;

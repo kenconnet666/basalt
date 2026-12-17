@@ -71,14 +71,14 @@ pub fn extension(p: []const u8) []const u8 {
 }
 
 // 接起来（同 Python 的 os.path.join：y 是绝对路径时就是 y）
-pub fn join(a: mem.Allocator, x: []const u8, y: []const u8) ![]u8 {
+pub fn join(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
     if (is_absolute(y) or x.len == 0) return mem.dupe(a, u8, y);
     if (is_sep(x[^1])) return fmt.alloc_print(a, $"{x}{y}");
     return fmt.alloc_print(a, $"{x}/{y}");
 }
 
 // 和 file 在同一个文件夹里的 name（file 没有文件夹时就是 name）
-pub fn sibling(a: mem.Allocator, file: []const u8, name: []const u8) ![]u8 {
+pub fn sibling(a: mem.Allocator, file: []const u8, name: []const u8) []u8 {
     return join(a, parent(file), name);
 }
 
@@ -133,7 +133,7 @@ pub fn normalize(a: mem.Allocator, p: []const u8) ![]u8 {
 pub fn absolute(a: mem.Allocator, p: []const u8) ![]u8 {
     if (is_absolute(p)) return normalize(a, p);
     const here = try process.cwd(a);
-    const whole = join(a, here, p) catch |err| { mem.free(a, here); return err; };
+    const whole = join(a, here, p);
     const exit_value: ![]u8 = normalize(a, whole);
     mem.free(a, whole);
     mem.free(a, here);
@@ -149,7 +149,7 @@ pub fn inside(key: []const u8, dir: []const u8) bool {
 
 // 能当文件名的一份：控制字符和 Windows 不许的字符（/ \ : * ? " < > |）换成 _，去掉末尾的点和空格（Windows 不许），空的是 "_"；
 // 中文这些照原样。测试名、用例的路径当文件夹名用（快照、模糊测试的产物、各用例的输出目录）
-pub fn safe_name(a: mem.Allocator, name: []const u8) ![]u8 {
+pub fn safe_name(a: mem.Allocator, name: []const u8) []u8 {
     var n = name.len;
     while (n > 0 and (name[n - 1] == '.' or name[n - 1] == ' ')) n -= 1;
     if (n == 0) return mem.dupe(a, u8, "_");
@@ -169,12 +169,12 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) ![]u8 {
 // 没有 LOCALAPPDATA / HOME 时是 null。不建目录；分隔符是 /，从 a 分配
 pub const AppDir = enum { data, cache, runtime };
 
-pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) !?[]u8 {
+pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
     if (builtin.os == .windows) {
         const local = (process.env_var(a, "LOCALAPPDATA") catch null) ?? return null;
-        const exit_value: !?[]u8 = if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache")) else fmt.alloc_print(a, $"{local}/{app}");
+        const dir = if (kind == .cache) fmt.alloc_print(a, $"{local}/{app}/cache") else fmt.alloc_print(a, $"{local}/{app}");
         mem.free(a, local);
-        return exit_value;
+        return dir;
     }
     const xdg: []const u8 = switch (kind) {
         .data => "XDG_DATA_HOME",
@@ -182,19 +182,19 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) !?[]u8 {
         .runtime => "XDG_RUNTIME_DIR",
     };
     if (process.env_var(a, xdg) catch null) |d| {
-        if (d.len != 0) { const exit_value: !?[]u8 = fmt.alloc_print(a, $"{d}/{app}"); mem.free(a, d); return exit_value; };
+        if (d.len != 0) { const dir = fmt.alloc_print(a, $"{d}/{app}"); mem.free(a, d); return dir; }
         mem.free(a, d);
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
     const home = (process.env_var(a, "HOME") catch null) ?? return null;
     const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
-    const outcome: !?[]u8 = fmt.alloc_print(a, $"{home}/{sub}/{app}");
+    const dir = fmt.alloc_print(a, $"{home}/{sub}/{app}");
     mem.free(a, home);
-    return outcome;
+    return dir;
 }
 
 // 显示用：分隔符统一成 /、去掉开头的 ./
-pub fn display(a: mem.Allocator, p: []const u8) ![]u8 {
+pub fn display(a: mem.Allocator, p: []const u8) []u8 {
     const out = mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p);
     for *c in out {
         if (c.* == '\\') c.* = '/';
@@ -209,9 +209,9 @@ test "io.path：拆、接、规整" {
     try #expect(parent("a/b/c.bsl") == "a/b" and parent("/x") == "/" and parent("c.bsl") == "");
     try #expect(file_name("a/b/c.bsl") == "c.bsl" and stem("a/b/c.bsl") == "c" and extension("a/b/c.bsl") == ".bsl");
     try #expect(stem(".bsl") == ".bsl" and extension(".bsl") == "");
-    const j = try join(a, "src", "main.bsl");
+    const j = join(a, "src", "main.bsl");
     #expect(j == "src/main.bsl") catch |err| { mem.free(a, j); return err; };
-    const j2 = join(a, "src/", "/abs") catch |err| { mem.free(a, j); return err; };
+    const j2 = join(a, "src/", "/abs");
     #expect(j2 == "/abs") catch |err| { mem.free(a, j2); mem.free(a, j); return err; };
     const n = normalize(a, "a/./b/../c//d") catch |err| { mem.free(a, j2); mem.free(a, j); return err; };
     #expect(n == "a/c/d") catch |err| { mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
@@ -224,10 +224,10 @@ test "io.path：拆、接、规整" {
     #expect(n2 == "../../y") catch |err| { mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
     const n3 = normalize(a, "/a/../../b") catch |err| { mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
     #expect(n3 == "/b") catch |err| { mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    const s = sibling(a, "pkg/main.bsl", "util.bsl") catch |err| { mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    const s = sibling(a, "pkg/main.bsl", "util.bsl");
     #expect(s == "pkg/util.bsl") catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
     #expect(inside("/p/src/a.bsl", "/p/src") and !inside("/p/srcx", "/p/src")) catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
-    const d = display(a, "./a\\b") catch |err| { mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
+    const d = display(a, "./a\\b");
     #expect(d == "a/b") catch |err| { mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
     const abs = absolute(a, "x/../y.bsl") catch |err| { mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };
     #expect(is_absolute(abs) and abs.ends_with("/y.bsl")) catch |err| { mem.free(a, abs); mem.free(a, d); mem.free(a, s); mem.free(a, n3); mem.free(a, n2); mem.free(a, n); mem.free(a, j2); mem.free(a, j); return err; };

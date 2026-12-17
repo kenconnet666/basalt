@@ -32,7 +32,7 @@ fn record(n: *u32) void {
 }
 
 // !void 里 return 一个 void 的调用：调用要算（以前被丢掉）
-fn forward_void(n: *u32) !void {
+fn forward_void(n: *u32) void {
     return record(n);
 }
 
@@ -56,6 +56,6 @@ pub fn main() void {
     nothing(1) catch return;
     io.println("void ok");
     var hits: u32 = 0;
-    forward_void(&hits) catch {};
+    forward_void(&hits);
     io.println($"void call {hits}");
 }

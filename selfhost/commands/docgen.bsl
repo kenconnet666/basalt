@@ -48,7 +48,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
                 io.eprintln($"error: can't write {file}");
                 return 1;
             };
-            const lines = LineIndex.init(al, u.text).!;
+            const lines = LineIndex.init(al, u.text);
             const m = doc.module_doc(al, &lines);
             const summary = if (m != null and m.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}") else "";
             index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){summary}\n"));
@@ -72,7 +72,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
 // 一个模块的 Markdown
 fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
     const text = u.text;
-    const lines = LineIndex.init(al, text).!;
+    const lines = LineIndex.init(al, text);
     var out: RawList(u8) = .{};
     out.append_slice(al, fmt.alloc_print(al, $"# {u.prefix}\n\n"));
     append_doc(al, &out, doc.module_doc(al, &lines));
@@ -112,7 +112,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
 // 有文档的接上第一句。比 basalt doc 的 Markdown 紧：一屏看得完一个模块
 pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
     const text = u.text;
-    const lines = LineIndex.init(al, text).!;
+    const lines = LineIndex.init(al, text);
     var out: RawList(u8) = .{};
     const m = one_line(al, doc.module_doc(al, &lines));
     out.append_slice(al, fmt.alloc_print(al, $"module {u.prefix} ({u.path}){dash(al, m)}\n"));

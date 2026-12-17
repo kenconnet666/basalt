@@ -49,15 +49,15 @@ pub const Cli = struct {
     }
 
     // 执行一条命令；出错的命令把原因写进文本、不返回错误（命令行里敲错一条不该结束会话）
-    pub fn execute(self: *Cli, line: []const u8) !Result {
+    pub fn execute(self: *Cli, line: []const u8) Result {
         self.out.clear();
         var pos: usize = 0;
         const cmd = next_word(line, &pos);
         const arg = rest(line, pos);
         var arena = mem.Arena.init(self.a);
         const t = arena.allocator();
-        if (cmd.len == 0) { const outcome: !Result = .{ .text = "" }; arena.deinit(); return outcome; };
-        if (cmd == "quit" or cmd == "q") { const outcome: !Result = .{ .text = "", .quit = true }; arena.deinit(); return outcome; };
+        if (cmd.len == 0) { arena.deinit(); return .{ .text = "" }; }
+        if (cmd == "quit" or cmd == "q") { arena.deinit(); return .{ .text = "", .quit = true }; }
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE (b)   cond ID NAME >= N   ignore ID COUNT   delete ID (d)   breaks");
             self.putf("p NAME.frame   inspect a coroutine handle   p NAME.frame.LOCAL   read its saved variable");
@@ -127,9 +127,8 @@ pub const Cli = struct {
             self.put(cmd);
             self.putf("' (try help)");
         }
-        const outcome: !Result = .{ .text = self.out.items };
         arena.deinit();
-        return outcome;
+        return .{ .text = self.out.items };
     }
 
     fn cmd_ignore(self: *Cli, arg: []const u8) void {
@@ -289,7 +288,7 @@ pub const Cli = struct {
     }
 
     fn cmd_threads(self: *Cli, t: mem.Allocator) void {
-        const ids = self.d.threads(t) catch return;
+        const ids = self.d.threads(t);
         const cur = self.d.current_thread();
         for id in ids {
             const mark = if (id == cur) "*" else " ";
@@ -375,39 +374,39 @@ test "调试器命令行：下断点、运行、局部变量、调用栈、按�
     var d = launch(a, me, "debuggee target") catch |err| { arena.deinit(); return err; };
     var cli = Cli.init(a, &d);
     const run_checks: Fn() !void = || => {
-        try #expect(contains((try cli.execute("help")).text, "break FUNC"));
-        try #expect(contains((try cli.execute("delete 42")).text, "error:"));
-        try #expect(contains((try cli.execute("ignore 1 abc")).text, "error:"));
+        try #expect(contains((cli.execute("help")).text, "break FUNC"));
+        try #expect(contains((cli.execute("delete 42")).text, "error:"));
+        try #expect(contains((cli.execute("ignore 1 abc")).text, "error:"));
         // 错的命令不结束会话
-        try #expect(contains((try cli.execute("nonsense")).text, "unknown command"));
-        try #expect(contains((try cli.execute("break no_such_function_here")).text, "not found"));
+        try #expect(contains((cli.execute("nonsense")).text, "unknown command"));
+        try #expect(contains((cli.execute("break no_such_function_here")).text, "not found"));
         // 在 debuggee_two 的函数体开头下断点，加条件，运行：停在那里
-        try #expect(contains((try cli.execute("b debuggee_two")).text, "breakpoint 1 at 0x"));
-        try #expect(contains((try cli.execute("cond 1 x >= 2")).text, "ok"));
-        const stop = (try cli.execute("continue")).text;
+        try #expect(contains((cli.execute("b debuggee_two")).text, "breakpoint 1 at 0x"));
+        try #expect(contains((cli.execute("cond 1 x >= 2")).text, "ok"));
+        const stop = (cli.execute("continue")).text;
         try #expect(contains(stop, "breakpoint 1, "));
         try #expect(contains(stop, "debuggee_two"));
         try #expect(contains(stop, "debugger.bsl:"));
         // 形参、调用栈、线程
-        try #expect(contains((try cli.execute("locals")).text, "param x: u32 = 2"));
-        try #expect(contains((try cli.execute("p x")).text, "param x: u32 = 2"));
-        try #expect(contains((try cli.execute("breaks")).text, "hits 1"));
-        try #expect(contains((try cli.execute("p (x + 2) * 3")).text, "i64 = 12"));
-        try #expect(contains((try cli.execute("p x % 2 == 0")).text, "bool = true"));
-        try #expect(contains((try cli.execute("p x / 0")).text, "error:"));
-        const bt = (try cli.execute("bt")).text;
+        try #expect(contains((cli.execute("locals")).text, "param x: u32 = 2"));
+        try #expect(contains((cli.execute("p x")).text, "param x: u32 = 2"));
+        try #expect(contains((cli.execute("breaks")).text, "hits 1"));
+        try #expect(contains((cli.execute("p (x + 2) * 3")).text, "i64 = 12"));
+        try #expect(contains((cli.execute("p x % 2 == 0")).text, "bool = true"));
+        try #expect(contains((cli.execute("p x / 0")).text, "error:"));
+        const bt = (cli.execute("bt")).text;
         try #expect(contains(bt, "#0 "));
         try #expect(contains(bt, "debuggee_two"));
-        try #expect(contains((try cli.execute("threads")).text, "* "));
-        try #expect(contains((try cli.execute("reg rip")).text, "rip = 0x"));
+        try #expect(contains((cli.execute("threads")).text, "* "));
+        try #expect(contains((cli.execute("reg rip")).text, "rip = 0x"));
         // 按行单步：还在这个函数里
-        const nx = (try cli.execute("next")).text;
+        const nx = (cli.execute("next")).text;
         try #expect(contains(nx, "debugger.bsl:"));
         // 跑到结束
-        _ = try cli.execute("delete 1");
-        const end = (try cli.execute("c")).text;
+        _ = cli.execute("delete 1");
+        const end = (cli.execute("c")).text;
         try #expect(contains(end, "exited with code 0"));
-        try #expect((try cli.execute("quit")).quit);
+        try #expect((cli.execute("quit")).quit);
     };
     const result = run_checks();
     cli.deinit();

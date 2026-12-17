@@ -479,40 +479,40 @@ pub fn fn_signature(a: mem.Allocator, text: []const u8, fd: *const FnDecl, param
 
 // ---------------------------------------------------------------- 转储
 
-fn dump_doc(a: mem.Allocator, out: *RawList(u8), d: ?DocComment) !void {
+fn dump_doc(a: mem.Allocator, out: *RawList(u8), d: ?DocComment) void {
     const doc = d;
     if (doc == null) {
         out.append_slice(a, "  none\n");
         return;
     }
     out.append_slice(a, "  span ");
-    try ast.put_span(a, out, doc.span);
+    ast.put_span(a, out, doc.span);
     out.append_slice(a, "\n  summary ");
-    try ast.quote(a, out, doc.summary);
+    ast.quote(a, out, doc.summary);
     out.append_slice(a, "\n  body ");
-    try ast.quote(a, out, doc.body);
+    ast.quote(a, out, doc.body);
     out.append_slice(a, "\n");
     for t in doc.tags {
         out.append_slice(a, "  tag ");
-        try ast.quote(a, out, t.tag);
+        ast.quote(a, out, t.tag);
         out.append_slice(a, " ");
-        try ast.quote(a, out, t.name);
+        ast.quote(a, out, t.name);
         out.append_slice(a, " ");
-        try ast.quote(a, out, t.text);
+        ast.quote(a, out, t.text);
         out.append_slice(a, " ");
-        try ast.put_span(a, out, t.span);
+        ast.put_span(a, out, t.span);
         out.append_slice(a, "\n");
     }
     out.append_slice(a, "  markdown ");
-    try ast.quote(a, out, doc.markdown(a));
+    ast.quote(a, out, doc.markdown(a));
     out.append_slice(a, "\n");
 }
 
 // “种类 名字 起”一行
-fn head(a: mem.Allocator, out: *RawList(u8), what: []const u8, name: []const u8, begin: u32) !void {
+fn head(a: mem.Allocator, out: *RawList(u8), what: []const u8, name: []const u8, begin: u32) void {
     out.append_slice(a, what);
     out.append_slice(a, " ");
-    try ast.quote(a, out, name);
+    ast.quote(a, out, name);
     var buf: [16]u8 = undefined;
     var n: usize = 0;
     var x = begin;
@@ -527,10 +527,10 @@ fn head(a: mem.Allocator, out: *RawList(u8), what: []const u8, name: []const u8,
     out.append_slice(a, "\n");
 }
 
-fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *RawList(u8), fs: []FieldDecl) !void {
+fn field_docs(a: mem.Allocator, f: *const LineIndex, out: *RawList(u8), fs: []FieldDecl) void {
     for fd in fs {
-        try head(a, out, "field", fd.name, fd.span.begin);
-        try dump_doc(a, out, doc_before(a, f, fd.span.begin));
+        head(a, out, "field", fd.name, fd.span.begin);
+        dump_doc(a, out, doc_before(a, f, fd.span.begin));
     }
 }
 
@@ -540,35 +540,35 @@ pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     const al = arena.allocator(); // 树、文档、转储都在这里，最后拷一份给 a
     var diags = Diags{ .a };
     const m = parser.parse(al, text, &diags);
-    const f = LineIndex.init(al, text).!;
+    const f = LineIndex.init(al, text);
     var out: RawList(u8) = .{};
     out.append_slice(al, "module\n");
-    dump_doc(al, &out, module_doc(al, &f)) catch |err| { out.deinit(al); diags.deinit(); arena.deinit(); return err; };
+    dump_doc(al, &out, module_doc(al, &f));
     var nodes: RawList(*Node) = .{};
     const run_dump: Fn() ![]u8 = || => {
         for d in m.decls { (try ast.walk(al, d, &nodes)); }
         for n in nodes.items {
             switch (n.data) {
                 .fn_decl => |fd| {
-                    try head(al, &out, "fn", fd.name, n.span.begin);
-                    try dump_doc(al, &out, doc_before(al, &f, n.span.begin));
+                    head(al, &out, "fn", fd.name, n.span.begin);
+                    dump_doc(al, &out, doc_before(al, &f, n.span.begin));
                     var ps: RawList([2]u32) = .{};
                     const sig = fn_signature(al, text, fd, &ps);
                     out.append_slice(al, "  signature ");
-                    ast.quote(al, &out, sig) catch |err| { ps.deinit(al); return err; };
+                    ast.quote(al, &out, sig);
                     for p in ps.items {
                         out.append_slice(al, " ");
-                        ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] }) catch |err| { ps.deinit(al); return err; };
+                        ast.put_span(al, &out, .{ .begin = p[0], .end = p[1] });
                     }
                     out.append_slice(al, "\n");
                     ps.deinit(al);
                 },
                 .var_decl => |vd| {
-                    try head(al, &out, "var", vd.name, n.span.begin);
-                    try dump_doc(al, &out, doc_before(al, &f, n.span.begin));
+                    head(al, &out, "var", vd.name, n.span.begin);
+                    dump_doc(al, &out, doc_before(al, &f, n.span.begin));
                 },
-                .container_type => |c| (try field_docs(al, &f, &out, c.fields)),
-                .interface_type => |i| (try field_docs(al, &f, &out, i.assoc)),
+                .container_type => |c| (field_docs(al, &f, &out, c.fields)),
+                .interface_type => |i| (field_docs(al, &f, &out, i.assoc)),
                 else => {},
             }
         }
@@ -595,7 +595,7 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         const text = "// 版权说明\n\n//*\n几何。\n第二行\n*//\n\nimport std.core.io;\n\n// 算面积。\n//\n// 详细的说明，\n// 跨两行。\n// ```\n// @not_a_tag\n// ```\n// @param w - 宽度（像素）\n// @param h: 高度\n//   接着上一行\n// @returns 面积\n// @error overflow 太大了\n// @example\n//     const a = area(3, 4);\n// @see Rect.area\n@inline(.always)\npub fn area(w: u32, h: u32) !u32 { return w * h; }\n    //*\n    算周长。\n      @param w 宽\n      //*\n      嵌套的块\n      *//\n    *//\nfn perimeter(w: u32) u32 { return w * 4; }\n// 隔了空行，不是文档\n\nfn plain() void {}\n";
-        const f = LineIndex.init(a, text).!;
+        const f = LineIndex.init(a, text);
         const d = doc_before(a, &f, find(text, "pub fn")) ?? unreachable;
         try #expect(d.summary == "算面积。");
         try #expect(d.body.index_of("跨两行") != null and d.body.index_of("@not_a_tag") != null);
@@ -615,7 +615,7 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
         const m = module_doc(a, &f) ?? unreachable;
         try #expect(m.summary == "几何。\n第二行");
         const g_text = "// 只是 f 的\npub fn f() void {}\n"; // 文件开头的注释紧贴着声明：是那个声明的，没有模块说明
-        const g = LineIndex.init(a, g_text).!;
+        const g = LineIndex.init(a, g_text);
         try #expect(module_doc(a, &g) == null and doc_before(a, &g, find(g_text, "pub fn")) != null);
     };
     const result = run_checks();
@@ -628,7 +628,7 @@ test "文档注释：行首的 @词 只有认识的和像拼错了的算标签�
     const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         const text = "// 版权\n//*\n模块说明\n*//\n\n//*\n读文件。\n@param path 路径\n*//\n// @derive 的说明，是正文\n// @parm n 拼错了\n// @Throws 别的语言的写法\nfn load(path: []const u8, n: u32) void {}\n";
-        const f = LineIndex.init(a, text).!;
+        const f = LineIndex.init(a, text);
         const d = doc_before(a, &f, find(text, "fn load")) ?? unreachable;
         try #expect(d.summary == "读文件。" and d.param("path") != null);
         try #expect(d.tags.len == 3 and d.tags[1].tag == "parm" and d.tags[2].tag == "Throws");

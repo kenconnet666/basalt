@@ -2404,8 +2404,13 @@ fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir.Exp
         const f = b.func.!;
         const ret = fn_body_ret(f);
         if (ret.data != .error_union) {
-            rep(b, "S002", n.span, $"'try' passes the error to the caller, but '{f.display}' can't return one; handle it with 'catch'");
-            shadow_expr(b, value);
+            const v = check(b, value, expected);
+            if (!is_err(v.ty) and v.ty.data != .error_union) { // 不会出错的值：try 多余（给改法），值照常用
+                rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, v.ty)}");
+                fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = value.span.begin }, "");
+                return v;
+            }
+            if (!is_err(v.ty)) rep(b, "S002", n.span, $"'try' passes the error to the caller, but '{f.display}' can't return one; handle it with 'catch'");
             return error_expr(b, n.span);
         }
     }
@@ -2438,6 +2443,9 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
             if (hint.len == 0) { // 不会出错的值：删掉 try / catch 那一截
                 if (is_try) fix(b, "drop the 'try' (this can't fail)", .{ .begin = n.span.begin, .end = c.lhs.span.begin }, "")
                 else fix(b, "drop the 'catch' (this can't fail)", .{ .begin = c.lhs.span.end, .end = n.span.end }, "");
+            } else if (a.ty.data == .optional) { // !?T 改成 ?T 以后：try x、x catch …（catch null 也是）留下 ?T
+                if (is_try) fix(b, "drop the 'try' (this can't fail; it stays optional)", .{ .begin = n.span.begin, .end = c.lhs.span.begin }, "")
+                else fix(b, "drop the 'catch' (this can't fail; it stays optional)", .{ .begin = c.lhs.span.end, .end = n.span.end }, "");
             }
         }
         shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳

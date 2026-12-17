@@ -283,7 +283,7 @@ pub const Client = struct {
         if (opts.decompress and framing != .none) {
             switch (resp.head.encoding) {
                 .gzip, .deflate => {
-                    const d = compress.Decompressor.init(self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib) catch return error.out_of_memory;
+                    const d = compress.Decompressor.init(self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib);
                     resp.decomp = .{ .deflate = d };
                 },
                 .zstd => resp.decomp = .{ .zstd = compress.zstd.Decompressor.init(self.a, resp.body.reader()) },
@@ -479,7 +479,7 @@ fn test_server(l: io.TcpListener) void {
         const s = l.accept(fs) catch return;
         conn_no += 1;
         var conn = io.stream(s, fs);
-        var srv = Server.init(a, conn.reader(), conn.writer(), .{}) catch return;
+        var srv = Server.init(a, conn.reader(), conn.writer(), .{});
         while (srv.next() catch null) |req| {
             if (req.head.target == "/quit") quit = true;
             if (req.head.target == "/id") {
@@ -670,7 +670,7 @@ fn tls_server(l: io.TcpListener) void {
         var conn = io.stream(s, fs);
         if (tls.Conn.accept(a, conn.reader(), conn.writer(), .{ .cert_chain = &chain, .key, .alpn = &.{"http/1.1"} })) |t| {
             var tc = t;
-            var srv = Server.init(a, tc.reader(), tc.writer(), .{}) catch { tc.deinit(); return; };
+            var srv = Server.init(a, tc.reader(), tc.writer(), .{});
             while (srv.next() catch null) |req| {
                 if (req.head.target == "/quit") quit = true;
                 req.respond(200, &.{}, "secure hello") catch {};

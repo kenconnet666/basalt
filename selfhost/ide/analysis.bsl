@@ -46,7 +46,7 @@ pub const Session = struct {
     }
 
     // path 的文字换成 text（null 是回到磁盘上的）
-    pub fn set_file(self: *Session, path: []const u8, text: ?[]const u8) !void {
+    pub fn set_file(self: *Session, path: []const u8, text: ?[]const u8) void {
         var arena = mem.Arena.init(self.a);
         const key = io.path.absolute(arena.allocator(), path).!;
         if (self.overlay.remove_entry(key)) |old| {
@@ -61,7 +61,7 @@ pub const Session = struct {
     }
 
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（destroy 放掉）
-    pub fn analyze(self: *Session, path: []const u8) !*Analysis {
+    pub fn analyze(self: *Session, path: []const u8) *Analysis {
         return Analysis.run(self.a, path, &self.overlay, null);
     }
 
@@ -95,7 +95,7 @@ pub const Analysis = struct {
     loaded: bool = false,
     lines: [][]u32 = &.{}, // 每个模块每行开头的字节偏移
 
-    fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe) !*Analysis {
+    fn run(gpa: mem.Allocator, path: []const u8, overlay: *const HashMap([]const u8, []u8), probe: ?*Probe) *Analysis {
         const self = mem.create(gpa, Analysis);
         self.* = .{ .gpa, .arena = mem.Arena.init(gpa), .prog = load.Program.init(gpa), .tt = undefined, .w = undefined, .index = undefined, .path = "" };
         const al = self.arena.allocator();
@@ -121,7 +121,7 @@ pub const Analysis = struct {
             self.w.adjust_warnings();
         }
         self.lines = mem.alloc(al, []u32, p.units.items.len);
-        for u, i in p.units.items, [0..) { self.lines[i] = line_starts(al, u.text).!; }
+        for u, i in p.units.items, [0..) { self.lines[i] = line_starts(al, u.text); }
         return self;
     }
 
@@ -206,7 +206,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]File
             files.items[unit].items.push(a, .{ .range = an.range(.{ .unit = unit, .begin = d.begin, .end = d.end }, enc), .severity = .error_, .code = .{ .string = d.code }, .source = "basalt", .message = .{ .string = d.message } });
         } else { // 不是模块的文件（package.jsonc）：从磁盘读来换算位置
             const text = io.read_file(io.blocking(), a, d.file) catch "";
-            const t = try Text.init(a, text);
+            const t = Text.init(a, text);
             var at: ?usize = null;
             for f, i in files.items, [0..) {
                 if (f.path == d.file) at = i;
@@ -262,7 +262,7 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []FileDiagnostics {
     const tmp = process.temp_dir(a) catch "/tmp";
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
-    const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp").! });
+    const r = build.build(gpa, path, .{ .release = true, .tests = true, .compile_only = true, .remarks = true, .quiet = true, .out_dir = io.path.join(a, tmp, "basalt-lsp") });
     if (!r.ok) { const exit_value: []FileDiagnostics = &.{}; build.free_result(gpa, r); return exit_value; };
     var files: RawList(FileDiagnostics) = .{};
     var texts = List(Text).init(a); // 和 files 一一对应
@@ -275,7 +275,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding) []F
         if (at) |existing| i = existing else {
             const text = io.read_file(io.blocking(), a, x.file) catch continue;
             files.push(a, .{ .path = mem.dupe(a, u8, x.file) });
-            texts.push(Text.init(a, text).!);
+            texts.push(Text.init(a, text));
             i = files.items.len - 1;
         }
         const t = texts.items[i];
@@ -303,7 +303,7 @@ import std.io.process;
 // 「行:列-行:列 种类 说明 -> 文件:行:列」、每个声明一行「decl 行:列 种类」、行内提示「hint 行:列 文字」（行列从 1 数，列按 UTF-8 字节）
 pub fn dump_index(a: mem.Allocator, path: []const u8) u8 {
     var s = Session.init(a);
-    const an = s.analyze(path) catch { s.deinit(); return 1; };
+    const an = s.analyze(path);
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     io.println($"loaded {an.loaded}, {an.unit_count()} modules, {an.w.diags.items.len} diagnostics, {an.prog.diags.items.len} load diagnostics, {an.index.refs.items.len} refs");

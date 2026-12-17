@@ -8,7 +8,7 @@ pub fn add_system(roots: *RootStore) !void {
         ctx = CertEnumCertificatesInStore(store, ctx);
         const c = ctx ?? break;
         if (c.encoding & 1 == 0) continue; // X509_ASN_ENCODING
-        _ = roots.add_der(c.encoded[0..c.len]) catch |err| { _ = CertCloseStore(store, 0); return err; };
+        _ = roots.add_der(c.encoded[0..c.len]);
     }
     _ = CertCloseStore(store, 0);
 }

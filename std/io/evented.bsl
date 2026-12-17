@@ -279,7 +279,7 @@ pub const Evented = struct {
     // 一个任务单元（根帧放进就绪队列）；句柄是它的地址加 1（做完以前有效）。在这个循环跑的任务里起的挂在那个任务下面
     // （它被取消时一起取消；它已经取消了的话，起来的也是取消了的）
     pub fn spawn_task(self: *Evented, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
-        const t = TaskUnit.create(self.a, frame, done, ctx, if (self.on_loop()) self.cur_task else null) catch return error.out_of_memory;
+        const t = TaskUnit.create(self.a, frame, done, ctx, if (self.on_loop()) self.cur_task else null);
         self.live += 1;
         self.push_ready(.{ .frame, .task = t });
         return t.handle();

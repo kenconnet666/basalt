@@ -410,7 +410,7 @@ pub const Parser = struct {
                         } else if (cp >= 0xDC00 and cp < 0xE000) {
                             return self.fail(error.invalid_string);
                         }
-                        try utf8(self.a, &out, cp);
+                        utf8(self.a, &out, cp);
                     },
                     else => return self.fail(error.invalid_string),
                 }
@@ -901,19 +901,22 @@ fn ascii_upper(c: u8) u8 {
 }
 
 // 码点编成 UTF-8
-fn utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) !void {
-    if (cp < 0x80) return out.push(a, cp as u8);
+fn utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) void {
+    if (cp < 0x80) { out.push(a, cp as u8); return; }
     if (cp < 0x800) {
         out.push(a, (0xC0 | (cp >> 6)) as u8);
-        return out.push(a, (0x80 | (cp & 0x3F)) as u8);
+        out.push(a, (0x80 | (cp & 0x3F)) as u8);
+        return;
     }
     if (cp < 0x10000) {
         out.push(a, (0xE0 | (cp >> 12)) as u8);
         out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
-        return out.push(a, (0x80 | (cp & 0x3F)) as u8);
+        out.push(a, (0x80 | (cp & 0x3F)) as u8);
+        return;
     }
     out.push(a, (0xF0 | (cp >> 18)) as u8);
     out.push(a, (0x80 | ((cp >> 12) & 0x3F)) as u8);
     out.push(a, (0x80 | ((cp >> 6) & 0x3F)) as u8);
-    return out.push(a, (0x80 | (cp & 0x3F)) as u8);
+    out.push(a, (0x80 | (cp & 0x3F)) as u8);
+    return;
 }

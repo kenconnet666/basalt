@@ -103,7 +103,7 @@ pub const Watcher = struct {
     }
 
     // 和这一批里上一个报的一样就不报
-    fn emit(self: *Watcher, kind: ChangeKind) !?Change {
+    fn emit(self: *Watcher, kind: ChangeKind) ?Change {
         if (kind == self.last_kind and self.path.items == self.last_path.items) return null;
         self.last_kind = kind;
         self.last_path.clear();

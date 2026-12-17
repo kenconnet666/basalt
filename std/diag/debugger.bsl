@@ -380,7 +380,7 @@ pub const Debugger = struct {
     }
 
     // 进程里现在的线程（线程号）；停下的那个（最近一次事件的线程）是 current_thread
-    pub fn threads(self: *Debugger, a: mem.Allocator) ![]u32 {
+    pub fn threads(self: *Debugger, a: mem.Allocator) []u32 {
         return mem.dupe(a, u32, self.tids.items);
     }
 
@@ -490,7 +490,7 @@ pub const Debugger = struct {
         while (true) {
             const ev = try self.advance(false);
             switch (ev) {
-                .breakpoint => |id| if (!(try self.should_stop(id))) continue,
+                .breakpoint => |id| if (!(self.should_stop(id))) continue,
                 .watchpoint => {}, // 条件不成立 / 还在忽略的次数里：接着跑（os_resume 会先越过这个断点）
                 else => {},
             }
@@ -498,7 +498,7 @@ pub const Debugger = struct {
         }
     }
 
-    fn should_stop(self: *Debugger, id: u32) !bool {
+    fn should_stop(self: *Debugger, id: u32) bool {
         var idx: ?usize = null;
         for b, i in self.bps.items, [0..) {
             if (b.id == id and !b.secondary) idx = i;
@@ -511,9 +511,9 @@ pub const Debugger = struct {
         const vars = self.locals(arena.allocator()) catch { arena.deinit(); return true; }; // 读不到变量：停下，让人看
         var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
         const left = expr.sum(0) catch { arena.deinit(); return true; };
-        const outcome: !bool = (expr.comparison(left) catch { arena.deinit(); return true; }) ?? true;
+        const stop = (expr.comparison(left) catch { arena.deinit(); return true; }) ?? true;
         arena.deinit();
-        return outcome;
+        return stop;
     }
 
     pub fn expression(self: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !Evaluation {
@@ -1359,7 +1359,7 @@ test "调试器：别的线程里命中断点、切线程、局部变量和调�
         try #expect(bt.len >= 2);
         try #expect(d.locate(a, bt[0]).!.func.contains("debuggee_thread"));
         // 线程列表里有主线程和这个线程；切回主线程，再切回来
-        const tids = try d.threads(a);
+        const tids = d.threads(a);
         try #expect(tids.len >= 2);
         const worker = d.current_thread();
         try d.select_thread(d.main_tid);

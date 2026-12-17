@@ -36,7 +36,7 @@ fn check_hunks(a: []const u32, b: []const u32, hunks: []const diff.Hunk) !usize 
 }
 
 // 最短编辑距离（只有插入删除），O(nm) 的动态规划，给小例子对照 Myers 是不是最短
-fn edit_distance(a: []const u32, b: []const u32) !usize {
+fn edit_distance(a: []const u32, b: []const u32) usize {
     const al = testing.allocator();
     var prev = mem.alloc(al, usize, b.len + 1);
     var cur = mem.alloc(al, usize, b.len + 1);
@@ -48,10 +48,10 @@ fn edit_distance(a: []const u32, b: []const u32) !usize {
         prev = cur;
         cur = t;
     }
-    const exit_value: !usize = prev[b.len];
+    const dist = prev[b.len];
     mem.free(al, cur);
     mem.free(al, prev);
-    return exit_value;
+    return dist;
 }
 
 // 固定种子的伪随机数（xorshift64*）：结果和平台无关
@@ -85,7 +85,7 @@ test "随机序列上 Myers 最短、histogram 正确" {
             }
         }
         const hm = diff.tokens(al, a.items, b.items, .myers) catch |err| { b.deinit(al); a.deinit(al); return err; };
-        #expect((check_hunks(a.items, b.items, hm) catch |err| { mem.free(al, hm); b.deinit(al); a.deinit(al); return err; }) == (edit_distance(a.items, b.items) catch |err| { mem.free(al, hm); b.deinit(al); a.deinit(al); return err; })) catch |err| { mem.free(al, hm); b.deinit(al); a.deinit(al); return err; };
+        #expect((check_hunks(a.items, b.items, hm) catch |err| { mem.free(al, hm); b.deinit(al); a.deinit(al); return err; }) == (edit_distance(a.items, b.items))) catch |err| { mem.free(al, hm); b.deinit(al); a.deinit(al); return err; };
         const hh = diff.tokens(al, a.items, b.items, .histogram) catch |err| { mem.free(al, hm); b.deinit(al); a.deinit(al); return err; };
         _ = check_hunks(a.items, b.items, hh) catch |err| { mem.free(al, hh); mem.free(al, hm); b.deinit(al); a.deinit(al); return err; };
         mem.free(al, hh);

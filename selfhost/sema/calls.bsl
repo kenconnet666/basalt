@@ -1160,8 +1160,8 @@ fn any_local(b: *Body, name: []const u8) ?*hir.Local {
 }
 
 // #fn_box(a, [x, y] |e| => …)：要活得比这一帧长的 lambda。列出来的值按值拷进 a 分配的上下文，上下文前面 16 个字节的头
-// 记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；结果是 !Fn(…)，
-// 要知道是哪种 Fn（变量的类型、try / catch 前面的赋值）
+// 记大小和对齐（#fn_free 只拿到 Fn 也知道还多少）；lambda 里只能用列出来的外层变量；结果是 Fn(…)
+// （要知道是哪种：变量的类型、参数），分配失败停下（同 mem.create）
 pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hir.Expr {
     const s = n.span;
     if (bc.args.len != 2 or !bc.has_keep or bc.args[1].data != .lambda) {
@@ -1176,7 +1176,6 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const w = b.x.c.w;
     const tt = b.tt();
     const ai = mem_allocator(w);
-    const err = tt.any_error();
     const a = check(b, bc.args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
     if (ai == null or a.ty != ai) {
@@ -1210,7 +1209,6 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const it = ai.data.interface_;
     const alloc_slot = it.method_index("alloc") ?? { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(); return outcome; };
     const alloc_sig = iface_slot_sig(w, it, alloc_slot);
-    const eut = tt.error_union(fn_t);
     const size = types.type_size(&tt.layout, ctx_t);
     const align = #max(types.type_align(&tt.layout, ctx_t), 16);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
@@ -1221,30 +1219,23 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const alloc_args = [_]*hir.Expr{ num(b, s, 16 + size), num(b, s, align) };
     ic.* = .{ .iface = av, .slot = alloc_slot as u32, .sig = alloc_sig, .args = mem.dupe(b.al(), *hir.Expr, &alloc_args) };
     pre.stmts.push(b.al(), var_stmt(b, s, p, mk(b, alloc_sig.data.function.ret, s, .{ .iface_call = ic })));
-    const r = hidden_local(b, "__boxed", eut, s);
-    r.is_mut = true;
-    pre.stmts.push(b.al(), var_stmt(b, s, r, null));
-    // 要不到：error.out_of_memory
-    w.note_error("out_of_memory");
-    const none = new_block(b, s);
-    const oom = mk(b, eut, s, .{ .err_wrap_err = mk(b, err, s, .{ .error_const = "out_of_memory" }) });
-    none.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, r, s), .rhs = oom } }));
+    // 要不到：停下（同 mem.out_of_memory）
+    const why = mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = "out of memory" });
+    const stop = st(b, s, .{ .expr = intrinsic(b, tt.noreturn_t, s, .panic, &.{why}) });
+    const missing = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, p, s) }) } });
+    pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = missing, .then = stop, .otherwise = null } }));
     // 头：大小、对齐；上下文在头后面，放拷的值
-    const got = new_block(b, s);
     const raw = mk(b, bytes, s, .{ .opt_value = .{ .opt = local_ref(b, p, s), .checked = false } });
-    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = word_at(b, s, raw), .rhs = num(b, s, size) } }));
-    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = word_at(b, s, byte_at(b, s, raw, 8)), .rhs = num(b, s, align) } }));
+    pre.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = word_at(b, s, raw), .rhs = num(b, s, size) } }));
+    pre.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = word_at(b, s, byte_at(b, s, raw, 8)), .rhs = num(b, s, align) } }));
     const ctx_ptr = tt.pointer(ctx_t, false, false, false);
     const cl = hidden_local(b, "__ctx", ctx_ptr, s);
-    got.stmts.push(b.al(), var_stmt(b, s, cl, mk(b, ctx_ptr, s, .{ .cast = .{ .kind = .ptr_cast, .value = byte_at(b, s, raw, 16) } })));
+    pre.stmts.push(b.al(), var_stmt(b, s, cl, mk(b, ctx_ptr, s, .{ .cast = .{ .kind = .ptr_cast, .value = byte_at(b, s, raw, 16) } })));
     const whole = mk(b, ctx_t, s, .{ .deref = local_ref(b, cl, s) });
-    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = whole, .rhs = mk(b, ctx_t, s, .{ .struct_init = vals.to_owned_slice() }) } }));
+    pre.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = whole, .rhs = mk(b, ctx_t, s, .{ .struct_init = vals.to_owned_slice() }) } }));
     const cc = mk(b, tt.pointer(ctx_t, true, false, false), s, .{ .cast = .{ .kind = .slice_to_const, .value = local_ref(b, cl, s) } });
     const closure = mk(b, fn_t, s, .{ .make_closure = .{ .func = made.data.make_closure.func, .ctx = cc } });
-    got.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, r, s), .rhs = mk(b, eut, s, .{ .err_wrap_ok = closure }) } }));
-    const has = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, p, s) });
-    pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = has, .then = st(b, s, .{ .block = got }), .otherwise = st(b, s, .{ .block = none }) } }));
-    const res = stmt_expr(b, eut, s, pre, local_ref(b, r, s));
+    const res = stmt_expr(b, fn_t, s, pre, closure);
     const outcome: *hir.Expr = if (expected != null and expected.data == .error_union) coerce(b, res, expected) else res;
     keep.deinit();
     return outcome;

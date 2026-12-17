@@ -543,7 +543,7 @@ pub const SimIo = struct {
 
     // 句柄是任务单元的地址加 1（同事件版）；在模拟跑的任务里起的挂在那个任务下面
     pub fn spawn_task(self: *SimIo, frame: *anyopaque, done: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
-        const t = SimTask.create(self.a, frame, done, ctx, if (self.on_sim()) self.cur_task else null) catch return error.out_of_memory;
+        const t = SimTask.create(self.a, frame, done, ctx, if (self.on_sim()) self.cur_task else null);
         self.live += 1;
         self.push_ready(.{ .frame, .task = t });
         return t.handle();

@@ -40,7 +40,7 @@ pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
     const name = if (builtin.os == .windows) llvm_mingw else if (builtin.os == .macos) llvm_macos else llvm_linux;
     // 编译器旁边的、BASALT_TOOLCHAIN_DIR、用户的数据目录里的（tools/toolchain.ps1 / .sh 装的地方）
     var bases: [3]?[]const u8 = .{ fmt.alloc_print(a, $"{dir}/../toolchain"), process.env_var(a, "BASALT_TOOLCHAIN_DIR") catch null, null };
-    if (io.path.app_dir(a, .data, "basalt").!) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain");
+    if (io.path.app_dir(a, .data, "basalt")) |d| bases[2] = fmt.alloc_print(a, $"{d}/toolchain");
     for b in bases {
         const base = b ?? continue;
         if (base.len == 0) continue;

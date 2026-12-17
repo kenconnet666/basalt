@@ -84,7 +84,7 @@ pub const Store = struct {
         return self.slots.len();
     }
 
-    pub fn push_id(self: *Store, a: mem.Allocator, key: $K) !void {
+    pub fn push_id(self: *Store, a: mem.Allocator, key: $K) void {
         self.ids.push(a, #hash(.{ self.top(), #hash(key) }));
     }
 
@@ -93,22 +93,22 @@ pub const Store = struct {
     }
 
     // 块里压着 key：ui.id(a, i, || => { … })
-    pub fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) !void {
-        try self.push_id(a, key);
+    pub fn id(self: *Store, a: mem.Allocator, key: $K, body: Fn() void) void {
+        self.push_id(a, key);
         body();
         self.pop_id();
     }
 
     // 调用处的状态：第一次是 init，之后是上一帧留下的；指针在这份状态放掉以前一直有效
-    pub fn state(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src = #src()) !*T {
-        const c = try self.cell(a, T, init, at);
+    pub fn state(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src = #src()) *T {
+        const c = self.cell(a, T, init, at);
         return &c.value;
     }
 
     // 调用处记住的结果：deps 的 #hash 和上一次一样就直接给，不一样（或者第一次）才调 f
-    pub fn memo(self: *Store, a: mem.Allocator, deps: $D, f: Fn() $R, at: builtin.Src = #src()) !R {
+    pub fn memo(self: *Store, a: mem.Allocator, deps: $D, f: Fn() $R, at: builtin.Src = #src()) R {
         const h = #hash(deps);
-        const c = try self.cell(a, R, undefined, at);
+        const c = self.cell(a, R, undefined, at);
         if (!c.valid or c.deps != h) {
             c.value = f();
             c.deps = h;
@@ -121,7 +121,7 @@ pub const Store = struct {
         return if (self.ids.items.len == 0) 0 else self.ids.items[^1];
     }
 
-    fn cell(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src) !*Cell(T) {
+    fn cell(self: *Store, a: mem.Allocator, T: type, init: T, at: builtin.Src) *Cell(T) {
         const k = #hash(.{ self.top(), at.file, at.line, at.func });
         const tn = #type_name(T);
         if (self.slots.get_ptr(k)) |s| {
@@ -141,20 +141,20 @@ pub const Store = struct {
 
 import std.core.testing;
 
-fn checkbox(ui: *Store, a: mem.Allocator, click: bool) !bool {
-    const on = try ui.state(a, bool, false);
+fn checkbox(ui: *Store, a: mem.Allocator, click: bool) bool {
+    const on = ui.state(a, bool, false);
     if (click) on.* = !on.*;
     return on.*;
 }
 
 // 循环里的一行：压着 i，里面的 state 是同一个调用处
-fn row(ui: *Store, a: mem.Allocator, i: usize) !u32 {
-    try ui.push_id(a, i);
-    const n = ui.state(a, u32, 10) catch |err| { ui.pop_id(); return err; };
+fn row(ui: *Store, a: mem.Allocator, i: usize) u32 {
+    ui.push_id(a, i);
+    const n = ui.state(a, u32, 10);
     n.* += i as u32;
-    const outcome: !u32 = n.*;
+    const v = n.*;
     ui.pop_id();
-    return outcome;
+    return v;
 }
 
 test "ui_state：状态按调用处跨帧留着，循环里压 id 分开，没画的放掉" {
@@ -162,14 +162,14 @@ test "ui_state：状态按调用处跨帧留着，循环里压 id 分开，没�
     var ui = Store{};
     const run_checks: Fn() !void = || => {
         ui.begin();
-        try #expect(try checkbox(&ui, a, true)); // checkbox 里那一行是键：同一个调用处
-        for i in [0..3) { _ = try row(&ui, a, i); } // 10、11、12
+        try #expect(checkbox(&ui, a, true)); // checkbox 里那一行是键：同一个调用处
+        for i in [0..3) { _ = row(&ui, a, i); } // 10、11、12
         ui.end(a);
         try #expect(ui.len() == 4);
         ui.begin();
-        try #expect(!(try checkbox(&ui, a, true))); // 上一帧是 true，点一下变 false
+        try #expect(!(checkbox(&ui, a, true))); // 上一帧是 true，点一下变 false
         var sum: u32 = 0;
-        for i in [0..2) { sum += (try row(&ui, a, i)); } // 只画了前两个（10、12）：第三个在 end 时放掉
+        for i in [0..2) { sum += (row(&ui, a, i)); } // 只画了前两个（10、12）：第三个在 end 时放掉
         ui.end(a);
         try #expect(sum == 22 and ui.len() == 3);
     };
@@ -193,9 +193,9 @@ test "ui_state：memo 依赖不变不重算，变了重算；id 的块写法" {
         if (frame == 2) width = 3;
         ui.begin();
         ui.id(a, "row", || => {
-            const v = ui.memo(a, .{ "abc", width }, || => measure("abc", width)) catch 0;
+            const v = ui.memo(a, .{ "abc", width }, || => measure("abc", width));
             #expect(v == 3 * width) catch {};
-        }) catch |err| { ui.deinit(a); return err; };
+        });
         ui.end(a);
     }
     #expect(measured == 2) catch |err| { ui.deinit(a); return err; };

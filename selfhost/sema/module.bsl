@@ -107,7 +107,7 @@ fn add_allow(c: *Checker, lines: *?LineIndex, attrs: []ast.Attr, decl_begin: u32
     if (kinds == 0) return;
     var begin = decl_begin;
     for a in attrs { begin = #min(begin, a.span.begin); }
-    if (lines.* == null) lines.* = LineIndex.init(c.al(), c.src().text).!;
+    if (lines.* == null) lines.* = LineIndex.init(c.al(), c.src().text);
     if (doc.doc_before(c.al(), &lines.*.!, begin)) |d| begin = #min(begin, d.span.begin);
     c.w.allows[c.unit].push(c.al(), .{ .begin, .end, .kinds });
 }

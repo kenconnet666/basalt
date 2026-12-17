@@ -1213,7 +1213,9 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 
 - **错误** 写 `error.名字`，随写随有，不用声明；不带载荷，要细节写进调用方给的诊断结构体。全程序一张表里的编号（`uint16_t`，0 是没错）。没有错误集：签名里不列会出哪几种（`E!T`、`error{…}`、`T | !E` 都删了，用户 2026-12-16 定）。
 - **`!T`**：要么是 `T`，要么是一个错误 → `bs_res_T { T value; bs_err err; }`；`!void` → `bs_err`。又可能出错又可能没有值写 `!?T`（先 `try`，再 `??`）；`?!T` 编译报错。一个“错误值”本身的类型写 `anyerror`（字段、参数；用户 2026-12-16 定保留）。
-- **`try f()`**：出错就把错误交给调用方。**`catch |e| …`**、`if (f()) |v| … else |e| …`：就地处理。
+- **`try f()`**：出错就把错误交给调用方。**`catch |e| …`**、`if (f()) |v| … else |e| …`：就地处理。对不会出错的值写 `try` / `catch` / `.!` 报 S002、带删掉它的改法。
+- **用不着 `!` 的**：推得出一种错误都不会出（只分配，分配失败直接停，std.md 第 0.1 节）却返回 `!T` 的函数报 S117 警告、带删掉 `!` 的改法（`basalt fix --only=S117`；种类按第 10.3 节推）。不报的：当值用到的（函数指针、`Fn`、接口表，签名要对得上）、和接口方法同名的方法、`extern` / `export`、`main`、测试、生成器、有 `errdefer` 的、按平台各写一份的（`x.windows.bsl` 和它的兄弟，签名要一样）、有编译期就知道走不到的分支的（`if (builtin.os == …)` 的另一支，别的目标上可能出错），以及调到的还会出错的函数（按不动点传）。
+- **`void` 函数里 `return f();`**：`f()` 也是 `void` 时可以（先算它再返回，同 Zig、C++；自己定的：`!` 去掉以后 `return self.error_at(…)` 这样的写法照样成立）。
 - **结果必须处理**：`f();` 和 `_ = f();` 都报 S002。只丢成功值写 `_ = try f();`，明确忽略 `!void` 的错误写 `f() catch {};`。
 - **`x catch y`**：出错时取 `y`。`y` 可以是值（`f() catch 0`），也可以是离开语句（`catch return`），和 `??` 一个规矩、同 Zig（用户 2026-12-17 定）；`x catch null` 得到 `?T`。
 - **`switch` 错误**：种类按函数推断（第 10.3 节）。推得出时分支齐了可以不写 `else`，写了不可能出现的名字报错；推不出的必须写 `else`。
@@ -1308,7 +1310,7 @@ error.bad_digit
 - `catch` 里换成 `return error.y`：只算 `y`；
 - 别的来源一律是“任意”：函数指针、接口方法、`Fn` 值、C 函数、存进变量或字段再返回的错误、类型是 `anyerror` 的参数。
 
-互相递归的函数一起求不动点。泛型按实例分别算。集合里只要有“任意”，整个就是“任意”。
+互相递归的函数一起求不动点。泛型按实例分别算。集合里只要有“任意”，整个就是“任意”。集合是空的（推得出一种都不会出）就是 S117 报的“用不着 `!`”。
 
 **实现上**：函数体全部查完以后，在 HIR 上求不动点，再回头核对记下来的 `switch`；不能在语法树上猜，`return x` 带不带错误要看类型。漏掉一个来源会让没有 `else` 的 `switch` 在运行时走到不可达分支，所以默认是“任意”，认得出的才收窄；不可达分支在各档都停下来报错。
 
@@ -1846,8 +1848,8 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 事件回调、任务队列这类要活得比当前函数长的，显式列出捕获（按值拷贝）、显式给分配器（V 的闭包也要显式写捕获列表）：
 
 ```zig
-fn setup(a: mem.Allocator, button: *ui.Button, label: []const u8, id: u32) !void {
-    button.on_click = try #fn_box(a, [label, id] |e| => log.info($"{label} #{id} at {e.x}"));
+fn setup(a: mem.Allocator, button: *ui.Button, label: []const u8, id: u32) void {
+    button.on_click = #fn_box(a, [label, id] |e| => log.info($"{label} #{id} at {e.x}"));
 }
 // 不要了：#fn_free(a, button.on_click);
 ```
@@ -1858,23 +1860,16 @@ static void app_setup_l1(void *t1, ui_Event e) {
     const app_setup_l1_ctx *t2 = (const app_setup_l1_ctx *)t1;
     /* log.info($"…") 的展开同第 15 节，用 t2->label、t2->id */
 }
-static bs_err app_setup(bs_Allocator a, ui_Button *button, bs_slice_const_u8 label, uint32_t id) {
+static void app_setup(bs_Allocator a, ui_Button *button, bs_slice_const_u8 label, uint32_t id) {
     app_setup_l1_ctx *t1 = (app_setup_l1_ctx *)bs_fn_box(a, sizeof(app_setup_l1_ctx), alignof(app_setup_l1_ctx));
-    bs_res_bs_fn_ui_Event_void t2;
-    if (t1 != nullptr) {
-        *t1 = (app_setup_l1_ctx){ .label = label, .id = id };
-        t2 = (bs_res_bs_fn_ui_Event_void){ .value = (bs_fn_ui_Event_void){ app_setup_l1, t1 } };
-    } else {
-        t2 = (bs_res_bs_fn_ui_Event_void){ .err = BS_ERR_out_of_memory };
-    }
-    if (t2.err) return t2.err;
-    button->on_click = t2.value;
-    return 0;
+    if (t1 == nullptr) bs_panic("out of memory");      /* 同 mem.create */
+    *t1 = (app_setup_l1_ctx){ .label = label, .id = id };
+    button->on_click = (bs_fn_ui_Event_void){ app_setup_l1, t1 };
 }
 /* #fn_free(a, button.on_click) → bs_fn_free(a, button->on_click.ctx) */
 ```
 
-- `#fn_box(…)` 的结果是 `mem.Error!Fn(…)`；它要知道是哪种 `Fn`（`catch |err| return err` 前面的赋值、变量的类型）。
+- `#fn_box(…)` 的结果是 `Fn(…)`，分配失败停下（同 `mem.create`，std.md 第 0.1 节）；它要知道是哪种 `Fn`（赋值的左边、变量的类型、参数）。
 - 上下文前面放 16 个字节的头（大小、对齐，运行时的 `bs_fn_box`）：`#fn_free` 只拿到 `ctx` 也知道还多少（自己定的：分配器要给回大小）。
 - 拷的是值本身：`label` 是切片，拷的是指针和长度，指向的字符串谁管照 C 的规矩（要拷内容就先 `mem.dupe`）；拷进去的值在 lambda 里改不了（上下文是 `const` 的）。
 - 捕获列表只写在 `#fn_box` 里；没列的外层变量在 `#fn_box` 的 lambda 里用不了（编译错误）。
@@ -1890,15 +1885,15 @@ for name in (from u in users where u.age >= 18 select u.name) {
     io.print($"{name}\n");
 }
 
-// 2) 要结果：into list(a) 收进 List；orderby 先收再排
-const adults = try from u in users
+// 2) 要结果：into list(a) 收进 RawList；orderby 先收再排
+const adults = from u in users
     where u.age >= 18
     orderby u.name
     select u
     into list(a);
 
 // 3) group by：按键分组（运行时的哈希表）
-const by_city = try from u in users group u by u.city into map(a);
+const by_city = from u in users group u by u.city into map(a);
 ```
 
 ```c
@@ -1911,21 +1906,12 @@ for (size_t i1 = 0; i1 < users.len; i1++) {
     }
 }
 
-/* 2)（orderby 还没做；不带它的样子） */
-std_collections_list_List_app_User t1 = (std_collections_list_List_app_User){ 0 };
-bs_err t2 = 0;
+/* 2)（不带 orderby 的样子） */
+std_collections_list_RawList_app_User adults = (std_collections_list_RawList_app_User){ 0 };
 for (size_t i2 = 0; i2 < users.len; i2++) {
     app_User u = users.ptr[i2];
-    if (u.age >= 18) {
-        t2 = std_collections_list_List_app_User_push(&t1, a, u);
-        if (t2) break;                                   /* 几层 from 时跳出最外层 */
-    }
+    if (u.age >= 18) std_collections_list_RawList_app_User_push(&adults, a, u);   /* 分配失败停下 */
 }
-bs_res_std_collections_list_List_app_User t3;
-if (t2) { std_collections_list_List_app_User_deinit(&t1, a); t3 = (…){ .err = t2 }; }   /* 放掉收了的，交出错误 */
-else t3 = (…){ .value = t1 };
-if (t3.err) return t3.err;                               /* 显式处理错误 */
-std_collections_list_List_app_User adults = t3.value;
 
 /* 3) */
 std_HashMap_bs_slice_const_u8_std_List_app_User t4 = { 0 };
@@ -1933,20 +1919,18 @@ for (size_t i3 = 0; i3 < users.len; i3++) {
     app_User u = users.ptr[i3];
     bs_slice_const_u8 t5 = u.city;
     bs_opt_std_List_app_User_ptr t6 = std_HashMap_…_get_ptr(&t4, t5);
-    if (!t6.has) { t7 = std_HashMap_…_put(&t4, a, t5, (std_List_app_User){ 0 }); if (t7) break; t6 = std_HashMap_…_get_ptr(&t4, t5); }
-    t7 = std_List_app_User_push(t6.value, a, u);
-    if (t7) break;
+    if (!t6.has) { std_HashMap_…_put(&t4, a, t5, (std_List_app_User){ 0 }); t6 = std_HashMap_…_get_ptr(&t4, t5); }
+    std_List_app_User_push(t6.value, a, u);
 }
-/* 出错：每组的 List 和表都放掉，交出错误 */
 ```
 
 - 数据源：数组、切片、`lo..hi`、`List` / `RawList`（它的 `items`）、写了 `next(self: *Self) ?T` 方法的迭代器、写了 `iter()` 的容器（`Set`、`HashMap`：先拿迭代器）。按名字找方法，不要 trait。
 - `where` → `if`；`let v = e`、`select e into y` → 循环体里的局部变量；几个 `from` 是几层循环。范围变量在 `for` 的体里也看得见，不能和捕获同名（不许遮蔽，第 3 节）。
 - `for y in (查询)` 的 `break` 跳出整个查询（带标签的同样），`continue` 到最里层的下一个元素。
-- `into list(a)` 的结果是 `!RawList(T)`（`T` 是 `select` 的值的类型）：用 `try_push` 收，分配失败时跳出、放掉已经收的、交出 `error.out_of_memory`。`RawList` 来自 `std.core.collections`（用了 std 就有）。
+- `into list(a)` 的结果是 `RawList(T)`（`T` 是 `select` 的值的类型）：用 `push` 收，分配失败停下（同 `push`，std.md 第 0.1 节）。`RawList` 来自 `std.core.collections`（用了 std 就有）。
 - `orderby k [descending], …`：当时的范围变量收成记录（没写类型的结构体，第 5.3 节）先 push 进临时的 `List`，外层的循环完了用 `std.core.sort.sort_by` 排（稳定；比较函数是编译器造的 `外层_order1`，键按 `<` 比：数、枚举、`bool`、字符串按字节、有 `operator<` 的结构体），再一个个记录接着查，最后放掉临时的。要分配器，所以只在 `into list(a)` 的查询里（`for` 的查询里写是编译错误）；键里只能用范围变量（比较函数是另一个 C 函数）。一个查询一个 `orderby`。
 - `join y in ys on kx equals ky`：又一层循环，体里先比两边的键（`==` 同 `@derive(.eq)` 的规则）；现在是两层循环，以后给右边建哈希表。`join … into g`（分组的 join）还没做。
-- `group e by k into map(a)`：结果是 `!HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`try_push` 进去；出错时每组的列表和表都放掉。`group` 只能在查询的最后（接着 `into map(a)`）。
+- `group e by k into map(a)`：结果是 `HashMap(K, RawList(V))`——按键找组（没有就放一个空的 `RawList`），`push` 进去。`group` 只能在查询的最后（接着 `into map(a)`）。
 
 ### 14.1 查询当值、聚合、方法链、异步序列、翻成 SQL
 
@@ -1984,7 +1968,7 @@ const rows = try from u in db.users
   第七批做了：生成器是编译器造的 `所在函数.q序号`，用到的外层变量放进一个按值传的上下文结构体（调用时拷，造好以后外层改了不影响它）；
   `group … by` 和 `orderby` 只在 `into` 的查询里。
 - **聚合**：`into count` / `sum` / `min` / `max` / `first` / `last` / `any` / `all` / `avg`；`min` / `max` / `first` / `last` / `avg` 的结果是 `?T`。`into` 后面只能接这些和 `list(a)` / `map(a)` / `set(a)`。
-  做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`into set(a)` 是 `mem.Error!Set(T)`。
+  做法：展开成循环里的累加（不分配），`first` / `any` / `all` 知道结果就跳出；`sum` 的结果是 `select` 的类型，`avg` 是 `?f64`，`min` / `max` 按 `<` 比（同 `orderby`）；`into set(a)` 是 `Set(T)`。
   自己定的：聚合也要写 `select`（`select u into count`，和别的 `into` 一样）；`orderby` 不和聚合一起用（排序改不了结果，只是白分配）；`into` 后面的名字后面还有子句时是续接（`select x into count where …` 的 `count` 是名字）。
 - **方法链（第七批做了，`std.core.seq`）**：`seq.items(切片)` / `seq.of(迭代器)`（生成器、容器的 `iter()`、查询当值）/ `seq.range(lo, hi)` 包成 `Seq(I)`，
   接 `filter` / `map` / `take` / `skip` / `take_while` / `skip_while` / `enumerate` / `zip` / `chain`，最后 `for`，或者 `collect(a)` / `count` / `sum` / `fold` / `any` / `all` / `find` / `first` / `last` / `min` / `max` 跑完。

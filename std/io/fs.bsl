@@ -856,7 +856,7 @@ pub const TempDir = struct {
     }
 
     // 里面叫 name 的那个的路径（从 a 分配）
-    pub fn file(self: *const TempDir, a: mem.Allocator, name: []const u8) ![]u8 {
+    pub fn file(self: *const TempDir, a: mem.Allocator, name: []const u8) []u8 {
         return fmt.alloc_print(a, $"{self.path}/{name}");
     }
 };

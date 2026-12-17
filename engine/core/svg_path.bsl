@@ -26,7 +26,6 @@ pub const Cmd = struct {
     p: [3]Vec2d = .{ Vec2d{}, Vec2d{}, Vec2d{} }, // move / line：p[0]；cubic：两个控制点和终点
 };
 
-
 // 出错的地方：路径数据（或者 points 属性）里的字节位置
 pub const Problem = struct {
     at: usize = 0,
@@ -138,7 +137,7 @@ const Tokens = struct {
 };
 
 // SVG 圆弧（端点参数）→ 三次曲线（SVG 1.1 附录 F.6.5 / F.6.6）
-fn arc(a: mem.Allocator, out: *RawList(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, p1: Vec2d) !void {
+fn arc(a: mem.Allocator, out: *RawList(Cmd), p0: Vec2d, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, p1: Vec2d) void {
     var rx = #abs(rx_in);
     var ry = #abs(ry_in);
     if (rx == 0 or ry == 0 or p0 == p1) return out.push(a, line(p1));
@@ -209,7 +208,7 @@ const Ellipse = struct {
 };
 
 // 圆 / 椭圆：四段三次曲线，从最右边的点顺时针（y 向下）
-fn ellipse(a: mem.Allocator, out: *RawList(Cmd), cx: f64, cy: f64, rx: f64, ry: f64) !void {
+fn ellipse(a: mem.Allocator, out: *RawList(Cmd), cx: f64, cy: f64, rx: f64, ry: f64) void {
     const kx = rx * kappa;
     const ky = ry * kappa;
     out.push(a, move(v2(cx + rx, cy)));
@@ -240,7 +239,7 @@ fn number_attr(el: []const u8, name: []const u8) ?f64 {
 }
 
 // 矩形（可带圆角 rx / ry；只写一个时另一个取同值，同 SVG）
-fn rect(a: mem.Allocator, out: *RawList(Cmd), el: []const u8) !void {
+fn rect(a: mem.Allocator, out: *RawList(Cmd), el: []const u8) void {
     const x = number_attr(el, "x") ?? 0;
     const y = number_attr(el, "y") ?? 0;
     const w = number_attr(el, "width") ?? 0;
@@ -340,7 +339,7 @@ pub fn parse_path(a: mem.Allocator, d: []const u8, out: *RawList(Cmd), problem: 
                 const large = t.flag() ?? return bad(problem, t.i);
                 const sweep = t.flag() ?? return bad(problem, t.i);
                 const p = t.point(base) ?? return bad(problem, t.i);
-                try arc(a, out, cur, rx, ry, rot, large, sweep, p);
+                arc(a, out, cur, rx, ry, rot, large, sweep, p);
                 cur = p;
             },
             'Z' => {
@@ -374,9 +373,9 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *RawList(Cmd), probl
             if (attr(el, "d")) |d| (try parse_path(a, d, out, problem));
         } else if (tag == "circle") {
             const r = number_attr(el, "r") ?? 0;
-            try ellipse(a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, r, r);
+            ellipse(a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, r, r);
         } else if (tag == "ellipse") {
-            try ellipse(a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, number_attr(el, "rx") ?? 0, number_attr(el, "ry") ?? 0);
+            ellipse(a, out, number_attr(el, "cx") ?? 0, number_attr(el, "cy") ?? 0, number_attr(el, "rx") ?? 0, number_attr(el, "ry") ?? 0);
         } else if (tag == "line") {
             out.push(a, move(v2(number_attr(el, "x1") ?? 0, number_attr(el, "y1") ?? 0)));
             out.push(a, line(v2(number_attr(el, "x2") ?? 0, number_attr(el, "y2") ?? 0)));
@@ -395,7 +394,7 @@ pub fn parse_shapes(a: mem.Allocator, svg: []const u8, out: *RawList(Cmd), probl
             }
             if (tag == "polygon") (out.push(a, close()));
         } else if (tag == "rect") {
-            try rect(a, out, el);
+            rect(a, out, el);
         }
     }
 }

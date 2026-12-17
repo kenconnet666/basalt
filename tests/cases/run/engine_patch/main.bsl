@@ -15,7 +15,7 @@ const Edit = patch.Edit;
 test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     const a = testing.allocator();
     // 在 2 插 3 个字；把 [6, 9) 换成 1 个字
-    var p = try Patch.init(a, &.{ Edit{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 5 }, Edit{ .old_start = 6, .old_end = 9, .new_start = 9, .new_end = 10 } });
+    var p = Patch.init(a, &.{ Edit{ .old_start = 2, .old_end = 2, .new_start = 2, .new_end = 5 }, Edit{ .old_start = 6, .old_end = 9, .new_start = 9, .new_end = 10 } });
     #expect(p.map(1, .left) == 1) catch |err| { p.deinit(a); return err; };
     #expect(p.map(2, .left) == 2) catch |err| { p.deinit(a); return err; };
     #expect(p.map(2, .right) == 5) catch |err| { p.deinit(a); return err; };
@@ -25,7 +25,7 @@ test "映射的偏向（插入点、被换掉的区间、之后的位置）" {
     #expect(p.map(7, .left) == 9) catch |err| { p.deinit(a); return err; };
     #expect(p.map(9, .left) == 10) catch |err| { p.deinit(a); return err; };
     #expect(p.map(20, .right) == 21) catch |err| { p.deinit(a); return err; };
-    var inv = p.invert(a) catch |err| { p.deinit(a); return err; };
+    var inv = p.invert(a);
     const run_checks: Fn() !void = || => {
         try #expect(inv.map(5, .left) == 2);
         try #expect(inv.map(10, .left) == 9);
@@ -72,7 +72,7 @@ fn random_edits(a: mem.Allocator, rng: *Rng, s: *RawList(u8)) !Patch {
             const c = 'A' + (rng.below(26) as u8);
             const ns = out.len();
             for _ in [0..ins) { (out.push(c)); }
-            try p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() });
+            p.push(a, .{ .old_start = lo, .old_end = hi, .new_start = ns, .new_end = out.len() });
             pos = hi;
         }
         out.append_slice(s.items[pos..]);
@@ -97,7 +97,7 @@ fn sort_small(xs: []usize) void {
 }
 
 // 按补丁从旧文字和新文字拼出新文字，查补丁和文字对得上
-fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) !bool {
+fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []const u8) bool {
     var out = List(u8).init(a);
     var pos: usize = 0;
     for e in p.edits.items {
@@ -106,9 +106,9 @@ fn applies(a: mem.Allocator, p: *const Patch, old_text: []const u8, new_text: []
         pos = e.old_end;
     }
     out.append_slice(old_text[pos..]);
-    const outcome: !bool = out.items == new_text;
+    const same = out.items == new_text;
     out.deinit();
-    return outcome;
+    return same;
 }
 
 test "随机组合和逐个应用的结果一致" {
@@ -119,11 +119,11 @@ test "随机组合和逐个应用的结果一致" {
         for _ in [0..rng.below(40)) { s0.push(a, 'a' + (rng.below(26) as u8)); }
         var s1 = s0.clone(a);
         var p1 = random_edits(a, &rng, &s1) catch |err| { s1.deinit(a); s0.deinit(a); return err; };
-        #expect(applies(a, &p1, s0.items, s1.items) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; }) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
+        #expect(applies(a, &p1, s0.items, s1.items)) catch |err| { p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
         var s2 = s1.clone(a);
         var p2 = random_edits(a, &rng, &s2) catch |err| { s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
-        var c = p1.compose(a, &p2) catch |err| { p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
-        #expect(applies(a, &c, s0.items, s2.items) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; }) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
+        var c = p1.compose(a, &p2);
+        #expect(applies(a, &c, s0.items, s2.items)) catch |err| { c.deinit(a); p2.deinit(a); s2.deinit(a); p1.deinit(a); s1.deinit(a); s0.deinit(a); return err; };
         // 段外的位置：组合后映射 = 先后映射
         for o in [0 .. s0.len() + 1) {
             var touched = false;

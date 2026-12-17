@@ -130,7 +130,7 @@ pub fn encode(cp_in: u32, buf: *[4]u8) usize {
     return 4;
 }
 
-fn push_utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) !void {
+fn push_utf8(a: mem.Allocator, out: *collections.RawList(u8), cp: u32) void {
     var buf: [4]u8 = undefined;
     const n = encode(cp, &buf);
     out.append_slice(a, buf[0..n]);
@@ -789,7 +789,7 @@ fn ccc(cp: u32) u32 {
 }
 
 // 一个码点的规范（compat 时是兼容）分解（递归到底）追加到 out
-fn decompose_into(a: mem.Allocator, out: *collections.RawList(u32), cp: u32, compat: bool) !void {
+fn decompose_into(a: mem.Allocator, out: *collections.RawList(u32), cp: u32, compat: bool) void {
     if (cp >= s_base and cp < s_base + s_count) {
         const i = cp - s_base;
         out.push(a, l_base + i / n_count);
@@ -837,7 +837,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
     if (all_ascii) return mem.dupe(a, u8, s);
     var cps: collections.RawList(u32) = .{};
     var it = chars(s);
-    while (it.next()) |cp| (decompose_into(a, &cps, cp, compat) catch |err| { cps.deinit(a); return err; });
+    while (it.next()) |cp| (decompose_into(a, &cps, cp, compat));
     // 规范排序：连着的非起始字符按组合类稳定地排（插入排序，一段通常就一两个）
     const xs = cps.items;
     var i: usize = 1;
@@ -854,7 +854,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
     var out: collections.RawList(u8) = .{};
     const run_normalize: Fn() ![]u8 = || => {
         if (form == .nfd or form == .nfkd) {
-            for cp in xs { (try push_utf8(a, &out, cp)); }
+            for cp in xs { (push_utf8(a, &out, cp)); }
             return out.to_owned_slice(a);
         }
         // 规范合成：起始字符和后面没被挡住的字符能合成就合成（中间有组合类 0 或不小于它的字符就挡住了）
@@ -877,7 +877,7 @@ pub fn normalize(a: mem.Allocator, s: []const u8, form: Form) ![]u8 {
             xs[n] = cp;
             n += 1;
         }
-        for cp in xs[0..n] { (try push_utf8(a, &out, cp)); }
+        for cp in xs[0..n] { (push_utf8(a, &out, cp)); }
         return out.to_owned_slice(a);
     };
     const outcome = run_normalize();
@@ -899,13 +899,13 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
             const start = it.pos;
             const cp = it.next() ?? break;
             if (cp == 0x3A3 and lower and final_sigma(s, start, it.pos)) { // 词尾的 Σ 小写是 ς
-                try push_utf8(a, &out, 0x3C2);
+                push_utf8(a, &out, 0x3C2);
                 continue;
             }
             if (turkic) { // SpecialCasing.txt 里 tr / az 的几条
                 if (lower and cp == 'I') {
                     drop_dot = dot_follows(s, it.pos); // Before_Dot：İ 是 i，不然是 ı
-                    try push_utf8(a, &out, if (drop_dot) 'i' else 0x131);
+                    push_utf8(a, &out, if (drop_dot) 'i' else 0x131);
                     continue;
                 }
                 if (lower and cp == 0x307 and drop_dot) {
@@ -917,7 +917,7 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
                     continue;
                 }
                 if (!lower and cp == 'i') { // i → İ
-                    try push_utf8(a, &out, 0x130);
+                    push_utf8(a, &out, 0x130);
                     continue;
                 }
             }
@@ -925,9 +925,9 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
                 const b = cp as u8;
                 out.push(a, if (b >= ascii_lo and b <= ascii_hi) ((b as i32) + ascii_delta) as u8 else b);
             } else if (map_lookup(t, cp)) |seq| {
-                for k in [0..seq.len) { (try push_utf8(a, &out, seq.at(k))); }
+                for k in [0..seq.len) { (push_utf8(a, &out, seq.at(k))); }
             } else {
-                try push_utf8(a, &out, cp);
+                push_utf8(a, &out, cp);
             }
         }
         return out.to_owned_slice(a);

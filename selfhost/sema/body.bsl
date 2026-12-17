@@ -925,9 +925,16 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         if (ret.data != .void_ and !is_err(ret)) rep(b, "S002", n.span, $"'{func.display}' returns {tname(b, ret)}; 'return' needs a value");
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
-    if (ret.data == .void_) {
-        rep(b, "S002", v.span, $"'{func.display}' returns void; remove the value");
-        return st(b, n.span, .{ .return_ = .{ .value = null } });
+    if (ret.data == .void_) { // return f();（f 也是 void，同 Zig、C++）：先算它再返回
+        const e = expr(b, v, null);
+        if (!is_err(e.ty) and e.ty.data != .void_ and e.ty.data != .noreturn) {
+            rep(b, "S002", v.span, $"'{func.display}' returns void; remove the value");
+            return st(b, n.span, .{ .return_ = .{ .value = null } });
+        }
+        const blk = new_block(b, n.span);
+        blk.stmts.push(b.al(), st(b, v.span, .{ .expr = e }));
+        blk.stmts.push(b.al(), st(b, n.span, .{ .return_ = .{ .value = null } }));
+        return st(b, n.span, .{ .block = blk });
     }
     if (v.data == .builtin_call and v.data.builtin_call.name == "tail") return tail_return(b, n, v, v.data.builtin_call);
     return make_return(b, n.span, expr(b, v, ret));
@@ -1465,7 +1472,7 @@ fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
         else => {},
     }
     var kids: RawList(*ast.Node) = .{};
-    ast.children(b.al(), n, &kids).!;
+    ast.children(b.al(), n, &kids);
     for k in kids.items {
         if (skips_release(b, k, name)) { kids.deinit(b.al()); return true; };
     }
@@ -3657,6 +3664,7 @@ fn shadow_loop(b: *Body, n: *ast.Node, caps: []ast.Capture) void {
 
 fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
     const w = b.x.c.w;
+    if (b.func) |f| f.pruned = true;
     if (w.opts.index == null and w.opts.probe == null) return;
     const mark = w.mark();
     const fns = w.functions.items.len;

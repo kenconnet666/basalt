@@ -56,7 +56,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
         if (kind == "tokens") return tokens(a, file);
         if (kind == "ast") return syntax_tree(a, file);
         if (kind == "check") {
-            cases.dump_check(a, file) catch return 1;
+            cases.dump_check(a, file);
             return 0;
         }
         if (kind == "c-import") return build.dump_c_import(a, file);
@@ -193,7 +193,7 @@ fn env_cmd(a: mem.Allocator) u8 {
     if (debugger.supported) json_field(al, &out, "dap", exe, false);
     const dir = toolchain.install_dir(al);
     if (toolchain.runtime_dir(al, dir, "basalt_rt.c")) |rt| json_field(al, &out, "runtime", rt, false);
-    if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| json_field(al, &out, "lldb_formatters", io.path.join(al, rt, "basalt_lldb.py").!, false);
+    if (toolchain.runtime_dir(al, dir, "basalt_lldb.py")) |rt| json_field(al, &out, "lldb_formatters", io.path.join(al, rt, "basalt_lldb.py"), false);
     if (toolchain.binary(al, dir, "clang")) |cc| json_field(al, &out, "clang", cc.path, false);
     if (toolchain.lldb(al, dir, false)) |path| json_field(al, &out, "lldb", path, false);
     if (toolchain.lldb(al, dir, true)) |path| json_field(al, &out, "lldb_dap", path, false);
@@ -241,7 +241,7 @@ fn tokens(a: mem.Allocator, path: []const u8) u8 {
         return 1;
     };
     var diags = lexer.Diags{ .a };
-    const toks = lexer.lex(a, text, &diags) catch { diags.deinit(); mem.free(a, text); return 1; };
+    const toks = lexer.lex(a, text, &diags);
     var at = Cursor{ .text };
     for t in toks {
         at.seek(t.begin);
@@ -270,7 +270,7 @@ fn syntax_tree(a: mem.Allocator, path: []const u8) u8 {
     const m = parser.parse(arena.allocator(), text, &diags);
     var out: RawList(u8) = .{};
     const run_syntax_tree: Fn() u8 = || => {
-        ast.dump(a, &out, &m) catch return 1;
+        ast.dump(a, &out, &m);
         io.stdout().write(out.items) catch return 1;
         var where = Cursor{ .text };
         for d in diags.list.items {
@@ -467,7 +467,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
     if (!r.ok) { fuzz_args.deinit(); pass.deinit(a); return 1; };
     if (what == "check") { build.free_result(a, r); fuzz_args.deinit(); pass.deinit(a); return 0; };
     if (what == "build") {
-        for x in r.remarks { io.eprintln($"{io.path.display(a, x.file).!}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}"); }
+        for x in r.remarks { io.eprintln($"{io.path.display(a, x.file)}:{x.line}:{x.col}: remark[{x.pass}]: {x.message}"); }
         if (opts.pgo_gen) io.eprintln($"note: run it on typical work; it writes its counts into {opts.out_dir}/pgo, then build with --pgo-use={opts.out_dir}/pgo");
         io.println(r.exe);
         build.free_result(a, r);

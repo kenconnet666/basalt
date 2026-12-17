@@ -18,13 +18,13 @@ import .build;
 
 // dir 是工作区的根时给出成员（相对 dir 的文件夹）；不是工作区是 null；文件写错时报出来、给空的
 pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
-    const file = io.path.join(a, dir, "basalt.workspace.jsonc").!;
+    const file = io.path.join(a, dir, "basalt.workspace.jsonc");
     const text = io.read_file(io.blocking(), a, file) catch { mem.free(a, file); return null; };
     var arena = mem.Arena.init(a);
     const run_members: Fn() ?[][]const u8 = || => {
         const al = arena.allocator();
         const bad: Fn([]const u8) void = |why| => {
-            io.eprintln($"error: {io.path.display(al, file).!}: {why}");
+            io.eprintln($"error: {io.path.display(al, file)}: {why}");
         };
         const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch {
             bad("it isn't valid JSONC");
@@ -46,7 +46,7 @@ pub fn members(a: mem.Allocator, dir: []const u8) ?[][]const u8 {
                 free(a, out.to_owned_slice());
                 return &.{};
             }
-            const pj = io.path.join(al, io.path.join(al, dir, m.string).!, "package.jsonc").!;
+            const pj = io.path.join(al, io.path.join(al, dir, m.string), "package.jsonc");
             if (!(io.blocking().stat(pj) catch null != null)) {
                 bad(fmt.alloc_print(al, $"member '{m.string}' has no package.jsonc"));
                 free(a, out.to_owned_slice());
@@ -77,8 +77,8 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
         var rc: u8 = 0;
         for m in ms {
             io.println($"== {m}");
-            const mdir = io.path.join(al, dir, m).!;
-            const main_file = io.path.join(al, mdir, "main.bsl").!;
+            const mdir = io.path.join(al, dir, m);
+            const main_file = io.path.join(al, mdir, "main.bsl");
             const has_main = io.blocking().stat(main_file) catch null != null;
             var mo = opts;
             mo.tests = !has_main;
@@ -100,9 +100,9 @@ pub fn run(a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8
     var jobs: RawList(Member) = .{};
     for m in ms {
         var argv = List([]const u8).init(al);
-        argv.append_slice(&.{ self, what, io.path.join(al, dir, m).!, fmt.alloc_print(al, $"--jobs={per}") });
+        argv.append_slice(&.{ self, what, io.path.join(al, dir, m), fmt.alloc_print(al, $"--jobs={per}") });
         // 各用各的输出目录、共用缓存
-        const sub = io.path.safe_name(al, m).!;
+        const sub = io.path.safe_name(al, m);
         argv.push(fmt.alloc_print(al, $"--out-dir={opts.out_dir}/members/{sub}"));
         argv.push(fmt.alloc_print(al, $"--cache-dir={opts.out_dir}/cache"));
         for x in args {

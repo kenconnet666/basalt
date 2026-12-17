@@ -35,13 +35,13 @@ pub const TriMesh = struct {
         return .{ .x = p[3 * i], .y = p[3 * i + 1], .z = p[3 * i + 2] };
     }
 
-    pub fn add_vertex(self: *TriMesh, a: mem.Allocator, p: RVec3) !void {
+    pub fn add_vertex(self: *TriMesh, a: mem.Allocator, p: RVec3) void {
         const xyz = [_]f64{ p.x, p.y, p.z };
         self.positions.append_slice(a, xyz[0..]);
     }
 
     // 加一个三角形；tag 不是 0（或者已经有标记）时补齐前面的标记
-    pub fn add_triangle(self: *TriMesh, a: mem.Allocator, x: u32, y: u32, z: u32, tag: u32) !void {
+    pub fn add_triangle(self: *TriMesh, a: mem.Allocator, x: u32, y: u32, z: u32, tag: u32) void {
         const tri = [_]u32{ x, y, z };
         self.indices.append_slice(a, tri[0..]);
         if (self.tags.items.len > 0 or tag != 0) {
@@ -61,7 +61,7 @@ pub const TriMesh = struct {
     }
 
     // 相对原点的 f32 坐标（x y z 扁平，调用方 mem.free）；给了任务池、顶点多时并行转换
-    pub fn positions_local(self: *const TriMesh, a: mem.Allocator, pool: ?*tasks.Pool, origin: RVec3) ![]f32 {
+    pub fn positions_local(self: *const TriMesh, a: mem.Allocator, pool: ?*tasks.Pool, origin: RVec3) []f32 {
         const out = mem.alloc(a, f32, self.positions.items.len);
         const src = self.positions.items;
         const n = self.vertex_count();
@@ -101,7 +101,7 @@ pub const TriMesh = struct {
     }
 
     // 每条边都正好被两个三角形共用、方向相反（封闭、可定向）
-    pub fn is_closed(self: *const TriMesh, a: mem.Allocator) !bool {
+    pub fn is_closed(self: *const TriMesh, a: mem.Allocator) bool {
         // 有向边 (a, b) 出现一次，它的反向 (b, a) 也要正好出现一次
         var edges: HashMap(u64, u32) = .{};
         const ix = self.indices.items;
@@ -117,9 +117,9 @@ pub const TriMesh = struct {
             const back = edges.get(edge_key((en.key & 0xFFFFFFFF) as u32, (en.key >> 32) as u32)) ?? { edges.deinit(a); return false; };
             if (back != 1) { edges.deinit(a); return false; };
         }
-        const outcome: !bool = edges.len() > 0;
+        const closed = edges.len() > 0;
         edges.deinit(a);
-        return outcome;
+        return closed;
     }
 
     fn corners(self: *const TriMesh, t: usize) [3]RVec3 {

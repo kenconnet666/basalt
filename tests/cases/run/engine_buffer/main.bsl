@@ -18,15 +18,15 @@ import engine.buffer.{Buffer, TextEdit};
 
 test "读入时 \\r\\n 换成 \\n、记下多数的行尾，存盘换回" {
     const a = testing.allocator();
-    var b = try Buffer.init(a, "a\r\nb\r\nc\n");
+    var b = Buffer.init(a, "a\r\nb\r\nc\n");
     #expect(b.text().equals("a\nb\nc\n")) catch |err| { b.deinit(); return err; };
     #expect(b.line_ending == .crlf) catch |err| { b.deinit(); return err; };
     const saved = b.save_text(a) catch |err| { b.deinit(); return err; };
     #expect(saved == "a\r\nb\r\nc\r\n") catch |err| { mem.free(a, saved); b.deinit(); return err; };
-    var m = Buffer.init(a, "x\ny\nz\r\nold\rmac") catch |err| { mem.free(a, saved); b.deinit(); return err; };
+    var m = Buffer.init(a, "x\ny\nz\r\nold\rmac");
     #expect(m.line_ending == .lf) catch |err| { m.deinit(); mem.free(a, saved); b.deinit(); return err; };
     #expect(m.text().equals("x\ny\nz\nold\nmac")) catch |err| { m.deinit(); mem.free(a, saved); b.deinit(); return err; };
-    var plain = Buffer.init(a, "no newline") catch |err| { m.deinit(); mem.free(a, saved); b.deinit(); return err; };
+    var plain = Buffer.init(a, "no newline");
     const out = plain.save_text(a) catch |err| { plain.deinit(); m.deinit(); mem.free(a, saved); b.deinit(); return err; };
     #expect(out == "no newline") catch |err| { mem.free(a, out); plain.deinit(); m.deinit(); mem.free(a, saved); b.deinit(); return err; };
     mem.free(a, out);
@@ -38,7 +38,7 @@ test "读入时 \\r\\n 换成 \\n、记下多数的行尾，存盘换回" {
 
 test "多处编辑的补丁、锚点经补丁链懒变换（偏向、缓存）" {
     const a = testing.allocator();
-    var b = try Buffer.init(a, "0123456789");
+    var b = Buffer.init(a, "0123456789");
     const before5 = b.anchor(5, .left);
     const after5 = b.anchor(5, .right);
     const at8 = b.anchor(8, .left);
@@ -58,7 +58,7 @@ test "多处编辑的补丁、锚点经补丁链懒变换（偏向、缓存）" 
     #expect(b.rebase(&cached) == 8) catch |err| { b.deinit(); return err; };
     #expect(b.resolve(after5) == 8) catch |err| { b.deinit(); return err; };
     // 从最初版本到现在的组合补丁
-    var all = b.changes_since(a, 0) catch |err| { b.deinit(); return err; };
+    var all = b.changes_since(a, 0);
     #expect(all.map(5, .right) == 8) catch |err| { all.deinit(a); b.deinit(); return err; };
     all.deinit(a);
     b.deinit();
@@ -67,10 +67,10 @@ test "多处编辑的补丁、锚点经补丁链懒变换（偏向、缓存）" 
 // 在主选区的光标处打 s（打字、给定的时间），选区跟着走，时间往后 50 ms
 fn type_text(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, s: []const u8) !void {
     const at = sel.primary_selection().head;
-    var before = try sel.clone(a);
+    var before = sel.clone(a);
     _ = b.edit_one(at, at, s, .{ .kind = .typing, .before = &before, .time_ms = t.* }) catch |err| { before.deinit(a); return err; };
-    var p = b.changes_since(a, b.version - 1) catch |err| { before.deinit(a); return err; };
-    sel.transform(a, &p, .right) catch |err| { p.deinit(a); before.deinit(a); return err; };
+    var p = b.changes_since(a, b.version - 1);
+    sel.transform(a, &p, .right);
     t.* += 50;
     p.deinit(a);
     before.deinit(a);
@@ -83,8 +83,8 @@ fn type_char(a: mem.Allocator, b: *Buffer, sel: *SelectionSet, t: *u64, c: u8) !
 
 test "连续打字按 300 ms 和同一个词合并成一步撤销，撤销恢复选区，重做" {
     const a = testing.allocator();
-    var b = try Buffer.init(a, "");
-    var sel = SelectionSet.one(a, Selection.cursor(0)) catch |err| { b.deinit(); return err; };
+    var b = Buffer.init(a, "");
+    var sel = SelectionSet.one(a, Selection.cursor(0));
     var t: u64 = 1000;
     for c in "hello" { (type_char(a, &b, &sel, &t, c) catch |err| { sel.deinit(a); b.deinit(); return err; }); }
     type_text(a, &b, &sel, &t, " ") catch |err| { sel.deinit(a); b.deinit(); return err; };
@@ -129,7 +129,7 @@ test "连续打字按 300 ms 和同一个词合并成一步撤销，撤销恢复
 
 test "连续退格合并；关掉事务后不再合并；存盘点" {
     const a = testing.allocator();
-    var b = try Buffer.init(a, "abcdef");
+    var b = Buffer.init(a, "abcdef");
     const run_checks: Fn() !void = || => {
         var t: u64 = 0;
         var at: usize = 6;
@@ -159,13 +159,13 @@ test "连续退格合并；关掉事务后不再合并；存盘点" {
 
 test "外部修改按行差异合成一次编辑，没改的行上的锚点不动，可以撤销" {
     const a = testing.allocator();
-    var b = try Buffer.init(a, "line1\nline2\nline3\n");
+    var b = Buffer.init(a, "line1\nline2\nline3\n");
     const a3 = b.anchor(b.text().line_start(2), .left);
     _ = b.reload("line1\nchanged\nline3\nline4\r\n") catch |err| { b.deinit(); return err; };
     #expect(b.text().equals("line1\nchanged\nline3\nline4\n")) catch |err| { b.deinit(); return err; };
     #expect(b.resolve(a3) == 14) catch |err| { b.deinit(); return err; };
     #expect(b.line_ending == .lf) catch |err| { b.deinit(); return err; };
-    var last = b.changes_since(a, b.version - 1) catch |err| { b.deinit(); return err; };
+    var last = b.changes_since(a, b.version - 1);
     const run_checks: Fn() !void = || => {
         try #expect(last.edits.items.len == 2);
         var u = (try b.undo()).!;
@@ -198,7 +198,7 @@ const Rng = struct {
 test "随机编辑、撤销、重做和每一步的文字快照一致" {
     const a = testing.allocator();
     var rng = Rng{ .s = 77 };
-    var b = try Buffer.init(a, "seed text\n");
+    var b = Buffer.init(a, "seed text\n");
     var past = List([]u8).init(a); // 每一步的文字（自己的一份）
     const release: Fn() void = || => {
         for s in past.items { mem.free(a, s); }

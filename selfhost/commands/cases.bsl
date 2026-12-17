@@ -118,14 +118,14 @@ fn cases_out(al: mem.Allocator, cfg: *const Config) []const u8 {
 // root 下的用例：_ 开头的不算；有 package.jsonc 的目录只有 main.bsl 是用例
 fn collect_cases(al: mem.Allocator, dir: []const u8, out: *RawList([]const u8)) void {
     var blk = io.blocking();
-    if (blk.stat(io.path.join(al, dir, "package.jsonc").!)) |_| {
-        const main = io.path.join(al, dir, "main.bsl").!;
+    if (blk.stat(io.path.join(al, dir, "package.jsonc"))) |_| {
+        const main = io.path.join(al, dir, "main.bsl");
         if (blk.stat(main)) |_| out.push(al, main) else |_| {}
         return;
     } else |_| {}
     for e in (blk.read_dir(al, dir) catch return) {
         if (e.name.starts_with("_")) continue;
-        const p = io.path.join(al, dir, e.name).!;
+        const p = io.path.join(al, dir, e.name);
         if (e.is_dir) {
             collect_cases(al, p, out);
         } else if (e.name.ends_with(".bsl")) {
@@ -224,7 +224,7 @@ const Pool = struct {
 
 // 一个用例自己的输出目录：用例路径里的 / 这些换成 _
 fn case_dir(al: mem.Allocator, out_dir: []const u8, file: []const u8) []const u8 {
-    return fmt.alloc_print(al, $"{out_dir}/{io.path.safe_name(al, file).!}");
+    return fmt.alloc_print(al, $"{out_dir}/{io.path.safe_name(al, file)}");
 }
 
 fn rel_of(root: []const u8, file: []const u8) []const u8 {
@@ -595,7 +595,7 @@ fn on_path(al: mem.Allocator, name: []const u8) bool {
 // // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
 // 等它结束（至多 2 分钟）。起的是编译器所在目录的 basalt（build.ps1 / build.sh 编的）：没有时跳过
 fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *RawList(u8)) bool {
-    const self_exe = io.path.join(al, toolchain.compiler_dir(al) ?? "", fmt.alloc_print(al, $"basalt{io.path.exe_suffix}")).!;
+    const self_exe = io.path.join(al, toolchain.compiler_dir(al) ?? "", fmt.alloc_print(al, $"basalt{io.path.exe_suffix}"));
     if (!io.exists(io.blocking(), self_exe)) {
         io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
         return true;

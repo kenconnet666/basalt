@@ -57,7 +57,7 @@ fn trim_right(s: []const u8) []const u8 {
 }
 
 // 两个记号之间的空白和注释（注释不出记号）；after 是最后一个东西到下一个记号之间的换行数
-fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *RawList(Comment), after: *u32) !void {
+fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *RawList(Comment), after: *u32) void {
     var newlines: u32 = 0;
     var spaces: u32 = 0;
     var i = from;
@@ -94,7 +94,7 @@ fn gap_scan(a: mem.Allocator, text: []const u8, from: u32, to: u32, out: *RawLis
 }
 
 // 比较用的注释：各行去掉行尾空白，续行去掉缩进（多行的注释跟着代码重新缩进）
-fn comment_key(a: mem.Allocator, text: []const u8, out: *RawList(u8)) !void {
+fn comment_key(a: mem.Allocator, text: []const u8, out: *RawList(u8)) void {
     var first = true;
     var start: usize = 0;
     var i: usize = 0;
@@ -163,7 +163,7 @@ const Formatter = struct {
             while (i < self.t.len) : (i += 1) {
                 const fresh = try self.emit_gap(from, i);
                 if (self.kind(i) == .eof) break;
-                if (!fresh and self.last != npos) (try self.spaces(self.space_before(i)));
+                if (!fresh and self.last != npos) (self.spaces(self.space_before(i)));
                 const j = if (self.kind(i) == .istring_begin) self.istring_end(i) else i;
                 self.out.append_slice(self.a, self.text[self.t[i].begin..self.t[j].end]);
                 const k = self.kind(i);
@@ -512,13 +512,13 @@ const Formatter = struct {
         return base + (if (cont.*) 4 else 0);
     }
 
-    fn spaces(self: *Formatter, n: u32) !void {
+    fn spaces(self: *Formatter, n: u32) void {
         for _ in [0..n) { (self.out.push(self.a, ' ')); }
     }
 
     // 一个注释（原文里的 [begin, end)）：//* … *// 的块，后面的行跟着 //* 那一行挪了多少列就挪多少（只动开头的空格，
     // 写在最左边的正文不往左挪），各行去掉行尾空白
-    fn comment(self: *Formatter, begin: u32, end: u32) !void {
+    fn comment(self: *Formatter, begin: u32, end: u32) void {
         const body = self.text[begin..end];
         if (body.index_of_byte('\n') == null) {
             self.out.append_slice(self.a, trim_right(body));
@@ -540,7 +540,7 @@ const Formatter = struct {
                 var lead: usize = 0;
                 while (lead < l.len and l[lead] == ' ') lead += 1;
                 if (l.len > 0) {
-                    try self.spaces(#max((lead as i64) + shift, 0) as u32);
+                    self.spaces(#max((lead as i64) + shift, 0) as u32);
                     l = l[lead..];
                 }
             }
@@ -551,7 +551,7 @@ const Formatter = struct {
     }
 
     // 另起一行（newlines 是原文里的换行数，多的并成一个空行）；next 是这一行之后（或这一行开头）的记号
-    fn new_line(self: *Formatter, newlines: u32, next: usize, comment_line: bool) !void {
+    fn new_line(self: *Formatter, newlines: u32, next: usize, comment_line: bool) void {
         if (self.out.items.len > 0) { // 括号刚开的下一行、括号要关的上一行不留空行
             const blank = newlines >= 2 and !self.after_open and (comment_line or !is_close(self.kind(next)));
             self.out.append_slice(self.a, if (blank) "\n\n" else "\n");
@@ -567,7 +567,7 @@ const Formatter = struct {
             self.cont = cont;
             self.orig_indent = self.orig_indent_at(self.t[next].begin);
         }
-        try self.spaces(indent);
+        self.spaces(indent);
     }
 
     // 两个记号之间的注释和换行；返回下一个记号是不是另起一行
@@ -575,17 +575,17 @@ const Formatter = struct {
         var after: u32 = 0;
         var cs: RawList(Comment) = .{};
         const run_emit_gap: Fn() !bool = || => {
-            try gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after);
+            gap_scan(self.a, self.text, from, self.t[next].begin, &cs, &after);
             for c in cs.items {
                 if (c.newlines == 0 and self.out.items.len > 0) {
-                    try self.spaces(#max(c.spaces, 1)); // 行尾注释：空格照原样（至少一个）
+                    self.spaces(#max(c.spaces, 1)); // 行尾注释：空格照原样（至少一个）
                 } else {
-                    try self.new_line(c.newlines, next, true);
+                    self.new_line(c.newlines, next, true);
                 }
-                try self.comment(c.begin, c.end);
+                self.comment(c.begin, c.end);
             }
             if ((after == 0 and self.out.items.len > 0) or self.kind(next) == .eof) return false; // 文件尾：最后只补一个换行
-            try self.new_line(after, next, false);
+            self.new_line(after, next, false);
             return true;
         };
         const outcome = run_emit_gap();
@@ -612,7 +612,7 @@ const Formatter = struct {
 // 两份文本只差在空白：记号（种类、文字、前面有没有换行）和普通注释都一样
 fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) !bool {
     var d = Diags{ .a };
-    const ty = lexer.lex(a, yt, &d) catch |err| { d.deinit(); return err; };
+    const ty = lexer.lex(a, yt, &d);
     if (d.list.items.len > 0 or tx.len != ty.len) { mem.free(a, ty); d.deinit(); return false; };
     var cx: RawList(Comment) = .{};
     var cy: RawList(Comment) = .{};
@@ -626,16 +626,16 @@ fn same_code(a: mem.Allocator, xt: []const u8, tx: []Token, yt: []const u8) !boo
             cy.clear();
             var ax: u32 = 0;
             var ay: u32 = 0;
-            try gap_scan(a, xt, if (i > 0) tx[i - 1].end else 0, tx[i].begin, &cx, &ax);
-            try gap_scan(a, yt, if (i > 0) ty[i - 1].end else 0, ty[i].begin, &cy, &ay);
+            gap_scan(a, xt, if (i > 0) tx[i - 1].end else 0, tx[i].begin, &cx, &ax);
+            gap_scan(a, yt, if (i > 0) ty[i - 1].end else 0, ty[i].begin, &cy, &ay);
             if (cx.items.len != cy.items.len) return false;
             for k in [0..cx.items.len) { // 行尾注释还在行尾、单独一行的还单独（文件开头的总是单独一行）
                 const x_trailing = cx.items[k].newlines == 0 and (i > 0 or k > 0);
                 const y_trailing = cy.items[k].newlines == 0 and (i > 0 or k > 0);
                 kx.clear();
                 ky.clear();
-                try comment_key(a, xt[cx.items[k].begin..cx.items[k].end], &kx);
-                try comment_key(a, yt[cy.items[k].begin..cy.items[k].end], &ky);
+                comment_key(a, xt[cx.items[k].begin..cx.items[k].end], &kx);
+                comment_key(a, yt[cy.items[k].begin..cy.items[k].end], &ky);
                 if (!(kx.items == ky.items) or x_trailing != y_trailing) return false;
             }
         }
@@ -656,7 +656,7 @@ pub fn format(a: mem.Allocator, text: []const u8) !?[]u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
     var diags = Diags{ .a };
-    const toks = lexer.lex(al, text, &diags) catch |err| { diags.deinit(); arena.deinit(); return err; };
+    const toks = lexer.lex(al, text, &diags);
     const m = parser.parse_tokens(al, text, toks, &diags);
     if (diags.list.items.len > 0) { diags.deinit(); arena.deinit(); return null; }; // 语法错的不格式化
     const role = mem.alloc(al, Role, toks.len + 1);

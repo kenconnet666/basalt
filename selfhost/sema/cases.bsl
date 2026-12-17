@@ -79,7 +79,7 @@ fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8) bool {
 }
 
 // basalt dump check <file>：查一个文件（同用例的比法），打出诊断（带附注）
-pub fn dump_check(a: mem.Allocator, path: []const u8) !void {
+pub fn dump_check(a: mem.Allocator, path: []const u8) void {
     var p = load.Program.init(a);
     if (!load_case(&p, a, path)) {
         io.println($"failed to load {path}");
@@ -195,7 +195,7 @@ pub fn syntax_case(a: mem.Allocator, path: []const u8, parse: bool) !CaseResult 
     if (parse) {
         _ = parser.parse(al, text, &diags);
     } else {
-        if (lexer.lex(al, text, &diags)) |_| {} else |_| {} // 诊断进 diags
+        _ = lexer.lex(al, text, &diags); // 诊断进 diags
     }
     var why = List(u8).init(al);
     const run_syntax_case: Fn() !CaseResult = || => {
@@ -265,8 +265,8 @@ fn run_cases(dir: []const u8, hints: bool) !Tally {
     for e in entries {
         scratch.reset();
         if (e.name[0] == '_') continue;
-        const full = io.path.join(al, dir, e.name).!;
-        const path = if (e.is_dir) io.path.join(al, full, "main.bsl").! else if (e.name.ends_with(".bsl")) full else continue;
+        const full = io.path.join(al, dir, e.name);
+        const path = if (e.is_dir) io.path.join(al, full, "main.bsl") else if (e.name.ends_with(".bsl")) full else continue;
         if (load.other_platform(al, path)) continue; // // #only: 别的平台
         const r = check_case(al, path, hints) catch |cause| {
             scratch.deinit();
@@ -293,8 +293,8 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() !void = || => {
         const al = arena.allocator();
-        const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
-        const t = try run_cases(io.path.join(al, root, "tests/cases/sema").!, true);
+        const root = io.path.join(al, io.path.parent(#src().file), "../..");
+        const t = try run_cases(io.path.join(al, root, "tests/cases/sema"), true);
         try #expect(t.bad == 0);
         try #expect(t.cases > 30);
         try #expect(t.skipped == 0); // 期望全比
@@ -307,9 +307,9 @@ test "自举的检查器：检查的用例（sema/）报的诊断和用例里的
 test "自举的检查器：按测试模式加载快照和断言，检查回显服务的清理路径" {
     var arena = mem.Arena.init(testing.allocator());
     const a = arena.allocator();
-    const root = io.path.join(a, io.path.parent(#src().file), "../../tests/cases/run").!;
+    const root = io.path.join(a, io.path.parent(#src().file), "../../tests/cases/run");
     for file in ([_][]const u8{ "expect_snapshot.bsl", "power_assert.bsl", "net.bsl" }) {
-        const result = check_case(a, io.path.join(a, root, file).!, false) catch |err| { arena.deinit(); return err; };
+        const result = check_case(a, io.path.join(a, root, file), false) catch |err| { arena.deinit(); return err; };
         if (!result.ok) log.err($"{file}: {result.why}");
         #expect(result.loaded and result.ok and result.skipped == 0) catch |err| { arena.deinit(); return err; };
     }
@@ -321,8 +321,8 @@ test "自举的检查器：跑的用例（run/）查完没有意外的诊断（�
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() !void = || => {
         const al = arena.allocator();
-        const root = io.path.join(al, io.path.parent(#src().file), "../..").!;
-        const t = try run_cases(io.path.join(al, root, "tests/cases/run").!, false);
+        const root = io.path.join(al, io.path.parent(#src().file), "../..");
+        const t = try run_cases(io.path.join(al, root, "tests/cases/run"), false);
         try #expect(t.bad == 0);
         try #expect(t.skipped == 0);
     };

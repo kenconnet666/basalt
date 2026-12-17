@@ -69,22 +69,22 @@ pub const Dump = struct {
     exception: ?Exception = null,
 };
 
-fn put16(o: *RawList(u8), a: mem.Allocator, v: u16) !void {
+fn put16(o: *RawList(u8), a: mem.Allocator, v: u16) void {
     o.push(a, #trunc(u8, v));
     o.push(a, #trunc(u8, v >> 8));
 }
 
-fn put32(o: *RawList(u8), a: mem.Allocator, v: u32) !void {
-    try put16(o, a, #trunc(u16, v));
-    try put16(o, a, #trunc(u16, v >> 16));
+fn put32(o: *RawList(u8), a: mem.Allocator, v: u32) void {
+    put16(o, a, #trunc(u16, v));
+    put16(o, a, #trunc(u16, v >> 16));
 }
 
-fn put64(o: *RawList(u8), a: mem.Allocator, v: u64) !void {
-    try put32(o, a, #trunc(u32, v));
-    try put32(o, a, #trunc(u32, v >> 32));
+fn put64(o: *RawList(u8), a: mem.Allocator, v: u64) void {
+    put32(o, a, #trunc(u32, v));
+    put32(o, a, #trunc(u32, v >> 32));
 }
 
-fn zeros(o: *RawList(u8), a: mem.Allocator, n: usize) !void {
+fn zeros(o: *RawList(u8), a: mem.Allocator, n: usize) void {
     for _ in [0..n) { o.push(a, 0); }
 }
 
@@ -96,7 +96,7 @@ const Data = struct {
 
     const Seen = struct { ptr: usize, len: usize, at: u32 };
 
-    fn add(self: *Data, a: mem.Allocator, b: []const u8) !u32 {
+    fn add(self: *Data, a: mem.Allocator, b: []const u8) u32 {
         const key = #int_from_ptr(b.ptr);
         for s in self.seen.items { if (s.ptr == key and s.len == b.len) return s.at; }
         while (self.bytes.items.len % 8 != 0) self.bytes.push(a, 0);
@@ -107,14 +107,14 @@ const Data = struct {
     }
 
     // MINIDUMP_STRING：字节数（不含结尾）、UTF-16 字符、两个字节的 0
-    fn add_string(self: *Data, a: mem.Allocator, s: []const u16) !u32 {
+    fn add_string(self: *Data, a: mem.Allocator, s: []const u16) u32 {
         var t: RawList(u8) = .{};
-        put32(&t, a, (s.len * 2) as u32) catch |err| { t.deinit(a); return err; };
-        for c in s { (put16(&t, a, c) catch |err| { t.deinit(a); return err; }); }
-        put16(&t, a, 0) catch |err| { t.deinit(a); return err; };
-        const outcome: !u32 = self.add(a, t.items);
+        put32(&t, a, (s.len * 2) as u32);
+        for c in s { (put16(&t, a, c)); }
+        put16(&t, a, 0);
+        const at = self.add(a, t.items);
         t.deinit(a);
-        return outcome;
+        return at;
     }
 };
 
@@ -154,99 +154,99 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
     var out: RawList(u8) = .{};
     const run_encode: Fn() ![]u8 = || => {
         // 文件头
-        try put32(&out, a, 0x504d444d); // "MDMP"
-        try put32(&out, a, 0xa793); // 版本
-        try put32(&out, a, streams);
-        try put32(&out, a, dir_at);
-        try put32(&out, a, 0); // 校验和
-        try put32(&out, a, d.time);
-        try put64(&out, a, 0); // 标志（MiniDumpNormal）
+        put32(&out, a, 0x504d444d); // "MDMP"
+        put32(&out, a, 0xa793); // 版本
+        put32(&out, a, streams);
+        put32(&out, a, dir_at);
+        put32(&out, a, 0); // 校验和
+        put32(&out, a, d.time);
+        put64(&out, a, 0); // 标志（MiniDumpNormal）
         // 流目录
-        try put32(&out, a, stream_system_info);
-        try put32(&out, a, sys_len);
-        try put32(&out, a, sys_at);
-        try put32(&out, a, stream_thread_list);
-        try put32(&out, a, thr_len);
-        try put32(&out, a, thr_at);
-        try put32(&out, a, stream_module_list);
-        try put32(&out, a, mod_len);
-        try put32(&out, a, mod_at);
-        try put32(&out, a, stream_memory_list);
-        try put32(&out, a, mem_len);
-        try put32(&out, a, mem_at);
-        try put32(&out, a, stream_misc_info);
-        try put32(&out, a, misc_len);
-        try put32(&out, a, misc_at);
+        put32(&out, a, stream_system_info);
+        put32(&out, a, sys_len);
+        put32(&out, a, sys_at);
+        put32(&out, a, stream_thread_list);
+        put32(&out, a, thr_len);
+        put32(&out, a, thr_at);
+        put32(&out, a, stream_module_list);
+        put32(&out, a, mod_len);
+        put32(&out, a, mod_at);
+        put32(&out, a, stream_memory_list);
+        put32(&out, a, mem_len);
+        put32(&out, a, mem_at);
+        put32(&out, a, stream_misc_info);
+        put32(&out, a, misc_len);
+        put32(&out, a, misc_at);
         if (d.exception != null) {
-            try put32(&out, a, stream_exception);
-            try put32(&out, a, exc_len);
-            try put32(&out, a, exc_at);
+            put32(&out, a, stream_exception);
+            put32(&out, a, exc_len);
+            put32(&out, a, exc_at);
         }
         // 系统信息
-        try put16(&out, a, d.system.arch);
-        try put16(&out, a, 0); // 处理器的级别、型号
-        try put16(&out, a, 0);
+        put16(&out, a, d.system.arch);
+        put16(&out, a, 0); // 处理器的级别、型号
+        put16(&out, a, 0);
         out.push(a, d.system.cpus);
         out.push(a, 1); // 工作站
-        try put32(&out, a, d.system.major);
-        try put32(&out, a, d.system.minor);
-        try put32(&out, a, d.system.build);
-        try put32(&out, a, d.system.platform);
-        try put32(&out, a, 0); // 服务包的名字
-        try put32(&out, a, 0); // 套件和保留
-        try zeros(&out, a, 24); // CPU 信息
+        put32(&out, a, d.system.major);
+        put32(&out, a, d.system.minor);
+        put32(&out, a, d.system.build);
+        put32(&out, a, d.system.platform);
+        put32(&out, a, 0); // 服务包的名字
+        put32(&out, a, 0); // 套件和保留
+        zeros(&out, a, 24); // CPU 信息
         // 线程表
-        try put32(&out, a, d.threads.len as u32);
+        put32(&out, a, d.threads.len as u32);
         for t in d.threads {
-            try put32(&out, a, t.id);
-            try put32(&out, a, 0); // 挂起计数、优先级类和优先级
-            try put32(&out, a, 0);
-            try put32(&out, a, 0);
-            try put64(&out, a, t.teb);
-            try put64(&out, a, t.stack_base);
-            try put32(&out, a, t.stack.len as u32);
-            try put32(&out, a, if (t.stack.len != 0) (try data.add(a, t.stack)) else 0);
-            try put32(&out, a, t.context.len as u32);
-            try put32(&out, a, if (t.context.len != 0) (try data.add(a, t.context)) else 0);
+            put32(&out, a, t.id);
+            put32(&out, a, 0); // 挂起计数、优先级类和优先级
+            put32(&out, a, 0);
+            put32(&out, a, 0);
+            put64(&out, a, t.teb);
+            put64(&out, a, t.stack_base);
+            put32(&out, a, t.stack.len as u32);
+            put32(&out, a, if (t.stack.len != 0) (data.add(a, t.stack)) else 0);
+            put32(&out, a, t.context.len as u32);
+            put32(&out, a, if (t.context.len != 0) (data.add(a, t.context)) else 0);
         }
         // 模块表
-        try put32(&out, a, d.modules.len as u32);
+        put32(&out, a, d.modules.len as u32);
         for m in d.modules {
-            try put64(&out, a, m.base);
-            try put32(&out, a, m.size);
-            try put32(&out, a, m.checksum);
-            try put32(&out, a, m.timestamp);
-            try put32(&out, a, try data.add_string(a, m.name));
-            try zeros(&out, a, 52); // VS_FIXEDFILEINFO（没有版本信息）
-            try put32(&out, a, m.cv.len as u32);
-            try put32(&out, a, if (m.cv.len != 0) (try data.add(a, m.cv)) else 0);
-            try zeros(&out, a, 8 + 16); // 杂项记录、保留
+            put64(&out, a, m.base);
+            put32(&out, a, m.size);
+            put32(&out, a, m.checksum);
+            put32(&out, a, m.timestamp);
+            put32(&out, a, data.add_string(a, m.name));
+            zeros(&out, a, 52); // VS_FIXEDFILEINFO（没有版本信息）
+            put32(&out, a, m.cv.len as u32);
+            put32(&out, a, if (m.cv.len != 0) (data.add(a, m.cv)) else 0);
+            zeros(&out, a, 8 + 16); // 杂项记录、保留
         }
         // 内存表（栈已经加进数据区过一份：同一块内存只写一次，所以栈那块按地址和长度认出来）
-        try put32(&out, a, mems.items.len as u32);
+        put32(&out, a, mems.items.len as u32);
         for r in mems.items {
-            try put64(&out, a, r.base);
-            try put32(&out, a, r.data.len as u32);
-            try put32(&out, a, try data.add(a, r.data));
+            put64(&out, a, r.base);
+            put32(&out, a, r.data.len as u32);
+            put32(&out, a, data.add(a, r.data));
         }
         // 杂项：只写进程号（MINIDUMP_MISC1_PROCESS_ID）
-        try put32(&out, a, misc_len);
-        try put32(&out, a, 1);
-        try put32(&out, a, d.pid);
-        try zeros(&out, a, 12);
+        put32(&out, a, misc_len);
+        put32(&out, a, 1);
+        put32(&out, a, d.pid);
+        zeros(&out, a, 12);
         // 异常
         if (d.exception) |e| {
-            try put32(&out, a, e.thread_id);
-            try put32(&out, a, 0);
-            try put32(&out, a, e.code);
-            try put32(&out, a, e.flags);
-            try put64(&out, a, e.record);
-            try put64(&out, a, e.address);
-            try put32(&out, a, #min(e.params.len, 15) as u32);
-            try put32(&out, a, 0);
-            for k in [0..15) { (try put64(&out, a, if (k < e.params.len) e.params[k] else 0)); }
-            try put32(&out, a, e.context.len as u32);
-            try put32(&out, a, if (e.context.len != 0) (try data.add(a, e.context)) else 0);
+            put32(&out, a, e.thread_id);
+            put32(&out, a, 0);
+            put32(&out, a, e.code);
+            put32(&out, a, e.flags);
+            put64(&out, a, e.record);
+            put64(&out, a, e.address);
+            put32(&out, a, #min(e.params.len, 15) as u32);
+            put32(&out, a, 0);
+            for k in [0..15) { (put64(&out, a, if (k < e.params.len) e.params[k] else 0)); }
+            put32(&out, a, e.context.len as u32);
+            put32(&out, a, if (e.context.len != 0) (data.add(a, e.context)) else 0);
         }
         out.append_slice(a, data.bytes.items);
         return out.to_owned_slice(a);

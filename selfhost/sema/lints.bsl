@@ -98,7 +98,7 @@ fn glob_node(c: *Checker, imp: *ast.Import) ?*ast.Node {
 // @error 要是函数推得出的错误种类里有的（推不出的不查）；只有函数收 @param / @return / @error
 // （类型构造器的类型参数也收 @param）；拼错了的标签报出来
 fn warn_docs(c: *Checker) void {
-    var lines = LineIndex.init(c.al(), c.src().text).!;
+    var lines = LineIndex.init(c.al(), c.src().text);
     for d in c.src().module.decls { walk_docs(c, &lines, d); }
 }
 

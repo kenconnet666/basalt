@@ -325,7 +325,7 @@ pub const SelectWord = struct {
 
 // 等 items 里任何一个做完，返回它的下标（不拿结果：之后对它 wait 马上返回）；已经有做完的就是最前面那个。
 // 同一个 Future 同时只能在一个 select 里；等的时候不响应取消
-pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) !usize {
+pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) usize {
     for it, i in items, [0..) {
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }

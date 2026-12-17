@@ -308,6 +308,14 @@ Warning: '.!' on a variable that was already checked for null (and not reassigne
         p = p.parent;
     }
 
+@@ S117
+Warning: the function's return type is '!T', but nothing in it can fail (every error source was inferred away, e.g. it only
+allocated, and allocation failure now stops the program). Drop the '!'; callers then drop their 'try'. 'basalt fix' does both.
+
+    fn label(a: mem.Allocator, n: u32) []u8 {      // not '![]u8'
+        return fmt.alloc_print(a, $"#{n}");
+    }
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

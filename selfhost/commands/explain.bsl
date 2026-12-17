@@ -57,7 +57,7 @@ test "basalt explain：selfhost 的源码里出现的每个报错编号都有说
         try #expect(files.len > 40); // 找到了 selfhost 的源码（四十多个文件）
         var missing: u32 = 0;
         for rel in files {
-            const p = io.path.join(al, root, rel).!;
+            const p = io.path.join(al, root, rel);
             const text = io.read_file(io.blocking(), al, p) catch continue;
             // "S012" 这样的字符串字面量
             var k: usize = 0;

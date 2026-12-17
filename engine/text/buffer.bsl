@@ -106,7 +106,7 @@ pub const Buffer = struct {
     saved_transaction: u64 = 0, // 存盘时撤销栈顶的事务（0 = 空栈）
 
     // 读入：换行统一成 '\n'，记下行尾
-    pub fn init(a: mem.Allocator, text_in: []const u8) !Buffer {
+    pub fn init(a: mem.Allocator, text_in: []const u8) Buffer {
         var b = Buffer{ .a };
         b.starts.push(a, 0);
         if (text_in.index_of_byte('\r') == null) {
@@ -114,12 +114,10 @@ pub const Buffer = struct {
             return b;
         }
         var normalized: RawList(u8) = .{};
-        b.line_ending = normalize_line_endings(a, text_in, &normalized) catch |err| { normalized.deinit(a); b.deinit(); return err; };
+        b.line_ending = normalize_line_endings(a, text_in, &normalized);
         b.rope = Rope.from_text(a, null, normalized.items);
-        const outcome: !Buffer = b;
         normalized.deinit(a);
-        if (outcome) |_| {} else |_| { b.deinit(); }
-        return outcome;
+        return b;
     }
 
     pub fn deinit(self: *Buffer) void {
@@ -190,22 +188,22 @@ pub const Buffer = struct {
             const now = if (options.time_ms != 0) options.time_ms else time.Instant.now().ns / 1000000;
             for *t in self.redo_stack.items { t.deinit(a); }
             self.redo_stack.clear();
-            if (!(try self.try_merge(&step, options, now))) {
+            if (!(self.try_merge(&step, options, now))) {
                 var t = Transaction{ .id = self.next_transaction, .time_ms = now, .kind = options.kind, .closed = options.kind == .other };
                 self.next_transaction += 1;
-                if (options.before) |b| t.before = b.clone(a) catch |err| { t.deinit(a); return err; };
+                if (options.before) |b| t.before = b.clone(a);
                 t.steps.push(a, mem.replace(&step, .{})); // 步交给事务
                 self.undo_stack.push(a, t);
             }
             const t = &self.undo_stack.items[^1];
             if (options.after) |af| {
-                t.set_after(a, try af.clone(a));
+                t.set_after(a, af.clone(a));
             } else if (options.before) |b| {
-                var s = try b.clone(a);
-                s.transform(a, &self.last, .right) catch |err| { s.deinit(a); return err; };
+                var s = b.clone(a);
+                s.transform(a, &self.last, .right);
                 t.set_after(a, s);
             } else if (t.after) |*af| {
-                try af.transform(a, &self.last, .right);
+                af.transform(a, &self.last, .right);
             }
             return &self.last;
         };
@@ -226,7 +224,7 @@ pub const Buffer = struct {
         var new_text = new_text_in;
         var ending = LineEnding.lf;
         if (new_text.index_of_byte('\r') != null) {
-            ending = normalize_line_endings(a, new_text, &normalized) catch |err| { normalized.deinit(a); return err; };
+            ending = normalize_line_endings(a, new_text, &normalized);
             new_text = normalized.items;
         }
         const old = self.rope.to_string(a);
@@ -249,14 +247,13 @@ pub const Buffer = struct {
     }
 
     // 从 version 到现在的补丁（组合起来的，调用方 deinit）；version 太旧（历史被丢掉了）时给空
-    pub fn changes_since(self: *const Buffer, a: mem.Allocator, version: u64) !Patch {
+    pub fn changes_since(self: *const Buffer, a: mem.Allocator, version: u64) Patch {
         var acc = Patch{};
         if (version < self.base or version >= self.version) { return acc; };
         var v = version;
         while (v < self.version) : (v += 1) {
-            var step = Patch.init(a, self.edits_of(v)) catch |err| { acc.deinit(a); return err; };
-            const next = acc.compose(a, &step) catch |err| { step.deinit(a); acc.deinit(a);
-                return err; };
+            var step = Patch.init(a, self.edits_of(v));
+            const next = acc.compose(a, &step);
             acc.deinit(a);
             acc = next;
             step.deinit(a);
@@ -313,14 +310,11 @@ pub const Buffer = struct {
             _ = self.apply(inverse.items, null) catch |err| { inverse.deinit(); t.deinit(a); return err; };
         }
         self.close_transaction(); // 撤销后再打字不并进下面那一步
-        var restore = if (t.before) |*b| (b.clone(a) catch |err| { inverse.deinit(); t.deinit(a); return err; }) else cursor_at(a, &t.steps.items[0], false) catch |err| { inverse.deinit(); t.deinit(a); return err; };
+        var restore = if (t.before) |*b| (b.clone(a)) else cursor_at(a, &t.steps.items[0], false);
         t.closed = true;
         self.redo_stack.push(a, t);
-        const outcome: !?SelectionSet = restore;
-        if (outcome) |_| {} else |_| { restore.deinit(a); }
         inverse.deinit();
-        if (outcome) |_| {} else |_| { t.deinit(a); }
-        return outcome;
+        return restore;
     }
 
     // 重做一步，返回要恢复的选区（归调用方 deinit；没有可重做的是 null）
@@ -333,13 +327,10 @@ pub const Buffer = struct {
             for e, i in step.edits.items, [0..) { (forward.push(.{ .start = e.old_start, .end = e.old_end, .text = step.inserted.items[i] })); }
             _ = self.apply(forward.items, null) catch |err| { forward.deinit(); t.deinit(a); return err; };
         }
-        var restore = if (t.after) |*s| (s.clone(a) catch |err| { forward.deinit(); t.deinit(a); return err; }) else cursor_at(a, &t.steps.items[^1], true) catch |err| { forward.deinit(); t.deinit(a); return err; };
+        var restore = if (t.after) |*s| (s.clone(a)) else cursor_at(a, &t.steps.items[^1], true);
         self.undo_stack.push(a, t);
-        const outcome: !?SelectionSet = restore;
-        if (outcome) |_| {} else |_| { restore.deinit(a); }
         forward.deinit();
-        if (outcome) |_| {} else |_| { t.deinit(a); }
-        return outcome;
+        return restore;
     }
 
     pub fn can_undo(self: *const Buffer) bool {
@@ -404,7 +395,7 @@ pub const Buffer = struct {
     }
 
     // 能并进撤销栈顶的事务就并进去（step 交给它：多光标的另存一步，单个的接到上一步上、step 放掉），返回并了没有
-    fn try_merge(self: *Buffer, step: *Step, options: EditOptions, now: u64) !bool {
+    fn try_merge(self: *Buffer, step: *Step, options: EditOptions, now: u64) bool {
         const a = self.a;
         if (self.undo_stack.items.len == 0 or options.kind == .other) return false;
         const t = &self.undo_stack.items[^1];
@@ -431,13 +422,13 @@ pub const Buffer = struct {
         const n = step.edits.items[0];
         if (options.kind == .typing) {
             l.new_end = n.new_end;
-            try join_into(a, &last.inserted.items[0], last.inserted.items[0], step.inserted.items[0]);
+            join_into(a, &last.inserted.items[0], last.inserted.items[0], step.inserted.items[0]);
         } else if (n.old_end == l.new_start) { // 退格：删的在上一步前面
             l.* = .{ .old_start = n.old_start, .old_end = l.old_end, .new_start = n.old_start, .new_end = n.old_start };
-            try join_into(a, &last.removed.items[0], step.removed.items[0], last.removed.items[0]);
+            join_into(a, &last.removed.items[0], step.removed.items[0], last.removed.items[0]);
         } else { // 向后删：删的在上一步后面
             l.old_end += n.old_len();
-            try join_into(a, &last.removed.items[0], last.removed.items[0], step.removed.items[0]);
+            join_into(a, &last.removed.items[0], last.removed.items[0], step.removed.items[0]);
         }
         step.deinit(a);
         step.* = .{};
@@ -446,7 +437,7 @@ pub const Buffer = struct {
 };
 
 // slot 换成 x ++ y（新分配；原来的放掉）
-fn join_into(a: mem.Allocator, slot: *[]u8, x: []const u8, y: []const u8) !void {
+fn join_into(a: mem.Allocator, slot: *[]u8, x: []const u8, y: []const u8) void {
     const joined = mem.alloc(a, u8, x.len + y.len);
     mem.copy(joined[0..x.len], x);
     mem.copy(joined[x.len..], y);
@@ -455,12 +446,12 @@ fn join_into(a: mem.Allocator, slot: *[]u8, x: []const u8, y: []const u8) !void 
 }
 
 // 撤销 / 重做没记选区时：每段编辑前（after = false）/ 后的位置各一个光标
-fn cursor_at(a: mem.Allocator, step: *const Step, after: bool) !SelectionSet {
+fn cursor_at(a: mem.Allocator, step: *const Step, after: bool) SelectionSet {
     var list = List(Selection).init(a);
     for e in step.edits.items { (list.push(Selection.cursor(if (after) e.new_end else e.old_end))); }
-    const outcome: !SelectionSet = SelectionSet.of(a, list.items);
+    const set = SelectionSet.of(a, list.items);
     list.deinit();
-    return outcome;
+    return set;
 }
 
 // 打字合并时算“同一个词”：字母、数字、下划线和非 ASCII 的字
@@ -469,7 +460,7 @@ fn is_word(c: u8) bool {
 }
 
 // 换行统一成 '\n' 写进 out，返回原来多数用的行尾（读文件、粘贴时用）
-pub fn normalize_line_endings(a: mem.Allocator, in: []const u8, out: *RawList(u8)) !LineEnding {
+pub fn normalize_line_endings(a: mem.Allocator, in: []const u8, out: *RawList(u8)) LineEnding {
     out.clear();
     var crlf: usize = 0;
     var newlines: usize = 0;

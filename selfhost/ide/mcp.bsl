@@ -263,7 +263,7 @@ pub const Tools = struct {
     // 模块名 / 路径 → 文件：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 在 std 的根下找 a/b.bsl，没有再找 a/b/index.bsl
     fn module_path(self: *const Tools, a: mem.Allocator, m: []const u8) ?[]const u8 {
         const blk = io.blocking();
-        if (m.ends_with(".bsl")) return self.absolute(a, m) catch null;
+        if (m.ends_with(".bsl")) return self.absolute(a, m);
         if (m == "std" or m.starts_with("std.")) {
             const root = io.path.parent(load.std_dir(a)); // std.core 的上一级
             if (root.len == 0) return null;
@@ -278,7 +278,7 @@ pub const Tools = struct {
             if (blk.stat(index)) |_| return index else |_| {}
             return null;
         }
-        const dir = self.absolute(a, m) catch return null;
+        const dir = self.absolute(a, m);
         const index = fmt.alloc_print(a, $"{dir}/index.bsl");
         if (blk.stat(index)) |_| return index else |_| {}
         return null;
@@ -395,12 +395,12 @@ pub const Tools = struct {
 
     // 光标处能写的名字（同编辑器的补全）：一行一个「名字  种类  说明」
     fn complete(self: *Tools, a: mem.Allocator, args: PlaceArgs, out: *Lines) void {
-        const path = self.absolute(a, args.file) catch return;
+        const path = self.absolute(a, args.file);
         const text = io.read_file(self.fs, a, path) catch {
             out.fail($"error: can't read {self.shown(a, path)}");
             return;
         };
-        const lines = LineIndex.init(a, text) catch return;
+        const lines = LineIndex.init(a, text);
         const at = offset_at(&lines, args.line, args.column);
         if (at == null) {
             out.fail($"error: line {args.line} isn't in {self.shown(a, path)}");
@@ -512,21 +512,14 @@ pub const Tools = struct {
 
     // 把 file 当入口查一遍；读不了时记下出错、给 null
     fn open(self: *Tools, a: mem.Allocator, out: *Lines, file: []const u8) ?Opened {
-        const path = self.absolute(a, file) catch return null;
+        const path = self.absolute(a, file);
         const text = io.read_file(self.fs, a, path) catch {
             out.fail($"error: can't read {self.shown(a, path)}");
             return null;
         };
-        const lines = LineIndex.init(a, text) catch {
-            out.fail($"error: out of memory");
-            return null;
-        };
+        const lines = LineIndex.init(a, text);
         var s = analysis.Session.init(self.a);
-        const an = s.analyze(path) catch {
-            out.fail($"error: out of memory");
-            s.deinit();
-            return null;
-        };
+        const an = s.analyze(path);
         const unit = an.unit_of(a, path);
         if (unit == null) {
             an.destroy();
@@ -552,7 +545,7 @@ pub const Tools = struct {
     }
 
     // 相对当前目录的换成绝对的；分隔符都换成 /
-    fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) ![]u8 {
+    fn absolute(self: *const Tools, a: mem.Allocator, file: []const u8) []u8 {
         const abs = (file.len > 0 and (file[0] == '/' or file[0] == '\\')) or (file.len > 1 and file[1] == ':');
         const out = if (abs) (mem.dupe(a, u8, file)) else fmt.alloc_print(a, $"{self.cwd}/{file}");
         for *ch in out {
@@ -563,7 +556,7 @@ pub const Tools = struct {
 
     // 显示用：在当前目录下面的写成相对的
     fn shown(self: *const Tools, a: mem.Allocator, path: []const u8) []const u8 {
-        const p = self.absolute(a, path) catch return path;
+        const p = self.absolute(a, path);
         const base = self.cwd;
         if (p.len > base.len + 1 and p[base.len] == '/' and same_prefix(p[0..base.len], base)) return p[base.len + 1 ..];
         return p;
@@ -581,7 +574,7 @@ pub const Tools = struct {
             if (u.path == file) return self.where (a, an, .{ .unit = i as u32, .begin, .end = begin });
         }
         const text = io.read_file(self.fs, a, file) catch "";
-        const ix = LineIndex.init(a, text) catch return file;
+        const ix = LineIndex.init(a, text);
         return fmt.alloc_print(a, $"{self.shown(a, file)}:{ix.line_of(begin)}:{ix.col_of(begin)}");
     }
 };
@@ -1132,7 +1125,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     var can_explain = false;
     if (lib) |x| {
         const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}");
-        const compiler = io.path.sibling(a, x, name) catch |err| { mem.free(a, name); release_value(); tools.deinit(); return err; };
+        const compiler = io.path.sibling(a, x, name);
         can_explain = compiler != tools.exe and x.len != 0;
         mem.free(a, tools.exe);
         tools.exe = compiler; // 归 tools（deinit 放）
@@ -1228,7 +1221,7 @@ test "给代理的命令行：位置的写法；actions 列出快速修复和重
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-actions-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
     const run_checks: Fn() !void = || => {
-        const file = try tmp.file(al, "act.bsl");
+        const file = tmp.file(al, "act.bsl");
         try io.write_file(io.blocking(), file, "pub fn main() void {\n    const x = 1 + 2;\n    _ = x;\n}\n");
         // 第 2 行的 1 + 2（第 15 列起、第 20 列前）：能抽成常量
         var listed = Lines{ .a = al, .unlimited = true };
@@ -1264,10 +1257,10 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-context-test") catch |err| { arena.deinit(); tools.deinit(); return err; };
     const run_checks: Fn() !void = || => {
-        try io.write_file(io.blocking(), try tmp.file(al, "package.jsonc"), "{ \"name\": \"ctx\" }\n");
-        const lib = try tmp.file(al, "shapes.bsl");
+        try io.write_file(io.blocking(), tmp.file(al, "package.jsonc"), "{ \"name\": \"ctx\" }\n");
+        const lib = tmp.file(al, "shapes.bsl");
         try io.write_file(io.blocking(), lib, "// 面积\npub fn area_of(s: Shape) u32 {\n    return s.w * s.h;\n}\n\n// 一个矩形\npub const Shape = struct {\n    w: u32,\n    h: u32,\n    fn hidden(self: Shape) u32 {\n        return self.w;\n    }\n};\n");
-        const user = try tmp.file(al, "main.bsl");
+        const user = tmp.file(al, "main.bsl");
         try io.write_file(io.blocking(), user, "pub fn main() void {\n    const s = Shape{ .w = 2, .h = 3 };\n    _ = area_of(s);\n}\n");
         // context：两个都来自同文件夹的 shapes.bsl，不用 import；字段不单列
         var ctx = Lines{ .a = al, .unlimited = true };

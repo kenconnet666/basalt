@@ -110,7 +110,7 @@ pub fn main() !void {
     if (bm == null) { mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return error.no_match; }
     io.println($"blowup {bm.start == 0 and bm.end == ab.len} {bm.end - bm.start - (ab.len - 16)}");
 
-    var st = regex.compile_static(a, "(\\p{Greek}+)-(\\d+)") catch |err| { mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
+    var st = regex.compile_static(a, "(\\p{Greek}+)-(\\d+)");
     const id = "id: ωμέγα-42!";
     const sm = st.find(id);
     if (sm == null) { st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return error.no_match; }
@@ -131,7 +131,7 @@ pub fn main() !void {
     if (nm == null) { named.deinit(); negc.deinit(); part.deinit(); ci.deinit(); st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return error.no_match; }
     io.println($"named {nm.group(contact, named.group_index("user").!) ?? "?"} {nm.group(contact, named.group_index("host").!) ?? "?"} {named.group_index("nope") == null}");
     io.println($"named errors {err_name("(?<a>x)(?<a>y)")} {err_name("(?<=a)b")} {err_name("(?<1x>a)")} {err_name("(?i")}");
-    var sn = regex.compile_static(a, "(?i)(?<word>héllo)") catch |err| { named.deinit(); negc.deinit(); part.deinit(); ci.deinit(); st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return err; };
+    var sn = regex.compile_static(a, "(?i)(?<word>héllo)");
     const hi = "say HÉLLO";
     const snm = sn.find(hi);
     if (snm == null) { sn.deinit(); named.deinit(); negc.deinit(); part.deinit(); ci.deinit(); st.deinit(); mem.free(a, ab); blow.deinit(); mem.free(a, hay); needle.deinit(); cat.deinit(); tail.deinit(); mail.deinit(); rep.deinit(); neg.deinit(); esc.deinit(); cp.deinit(); any.deinit(); not_letter.deinit(); upper_digit.deinit(); word.deinit(); cyr.deinit(); han.deinit(); greek.deinit(); one.deinit(); return error.no_match; }

@@ -32,7 +32,7 @@ const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaqu
 // 光标前打了一半的名字从 start 开始：它在什么位置
 fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
     var diags = Diags{ .a };
-    const toks = lexer.lex(a, text, &diags).!;
+    const toks = lexer.lex(a, text, &diags);
     const run_place_of: Fn() Place = || => {
         var prev: ?lexer.Token = null;
         var gap: u32 = 0; // 光标前最后一个记号的末尾
@@ -284,7 +284,7 @@ test "LSP 的补全：值的字段、期望的枚举的成员、作用域里的�
     var arena = mem.Arena.init(ga);
     const a = arena.allocator();
     var tmp = io.TempDir.create(ga, "basalt-completion-test") catch |err| { arena.deinit(); return err; };
-    const path = tmp.file(a, "app.bsl") catch |err| { tmp.deinit(); arena.deinit(); return err; };
+    const path = tmp.file(a, "app.bsl");
     const text = "const Point = struct {\n    x: f32,\n    y: f32,\n};\nconst Color = enum { red, green };\n\n@inl\nfn add(p: Point, q: u32) f32 {\n    const c: Color = .re;\n    _ = c;\n    _ = \"ad\";\n    // ad\n    _ = #sq;\n    return p.x + ad;\n}\n";
     io.write_file(io.blocking(), path, text) catch |err| { tmp.deinit(); arena.deinit(); return err; };
     var s = Session.init(ga);
@@ -314,14 +314,14 @@ test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉�
     var arena = mem.Arena.init(testing.allocator());
     const run_checks: Fn() !void = || => {
         const a = arena.allocator();
-        const doc = try Text.init(a, "const m = a \\otim");
+        const doc = Text.init(a, "const m = a \\otim");
         const l = symbols(a, doc, 17, .utf16).!;
         try #expect(l.items.len == 1 and l.items[0].text_edit.!.text_edit.new_text == "⊗");
         const r = l.items[0].text_edit.!.text_edit.range;
         try #expect(r.start.line == 0 and r.start.character == 12 and r.end.character == 17);
-        try #expect(symbols(a, try Text.init(a, "x \\sub"), 6, .utf16).!.items.len == 2); // subset、subseteq
-        try #expect(symbols(a, try Text.init(a, "const s = \"a\\nam\";"), 16, .utf16) == null); // 字符串里的 \\n 后面
-        try #expect(symbols(a, try Text.init(a, "const otim"), 10, .utf16) == null);
+        try #expect(symbols(a, Text.init(a, "x \\sub"), 6, .utf16).!.items.len == 2); // subset、subseteq
+        try #expect(symbols(a, Text.init(a, "const s = \"a\\nam\";"), 16, .utf16) == null); // 字符串里的 \\n 后面
+        try #expect(symbols(a, Text.init(a, "const otim"), 10, .utf16) == null);
     };
     const result = run_checks();
     arena.deinit();

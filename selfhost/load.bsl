@@ -149,6 +149,7 @@ pub const Unit = struct {
     // 依赖包里这样的模块的 export fn 不当根、用到了才生成（不然 std.core.diag 的运行器会编进每个程序，resolve.bsl）
     requested: bool = false,
     standalone: bool = false, // 宿主运行时的独立模块：只解析显式依赖，不引入同目录和上层 index
+    has_variants: bool = false, // 按平台各写一份的模块（x.bsl 和 x.windows.bsl……）读进来的那份：pub 的签名各份要一样
     // 运行时的模块（裸机的 rt.bsl / builtins.bsl、f128 的 soft_f128_abi.bsl：LLVM 要调的函数在这里定义）：生成的函数带 "no-builtins"，
     // LLVM 不把里面的循环换成调 memcpy / strlen（换了就调回自己；同 Zig 的 compiler_rt 按 -fno-builtin 编）
     runtime: bool = false,
@@ -334,12 +335,12 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
         if (v.len > 0) return v;
     }
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
-        if (is_file(io.path.join(a, home, "std/core/index.bsl").!)) return io.path.join(a, home, "std/core").!;
+        if (is_file(io.path.join(a, home, "std/core/index.bsl"))) return io.path.join(a, home, "std/core");
     }
     const exe = (process.exe_path(a) catch null) ?? return "";
     var d = io.path.parent(exe);
     while (d.len > 0) {
-        if (is_file(io.path.join(a, d, "std/core/index.bsl").!)) return io.path.join(a, d, "std/core").!;
+        if (is_file(io.path.join(a, d, "std/core/index.bsl"))) return io.path.join(a, d, "std/core");
         const up = io.path.parent(d);
         if (up == d) break;
         d = up;
@@ -352,7 +353,7 @@ pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
     var dir: []const u8 = io.path.absolute(a, start).!;
     if (!is_dir(dir)) dir = io.path.parent(dir);
     while (true) {
-        if (is_file(io.path.join(a, dir, "package.jsonc").!)) return dir;
+        if (is_file(io.path.join(a, dir, "package.jsonc"))) return dir;
         const up = io.path.parent(dir);
         if (up.len == 0 or up == dir) return "";
         dir = up;
@@ -366,7 +367,7 @@ pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
     const al = arena.allocator();
     const dir = package_dir_of(al, entry);
     if (dir.len == 0) { arena.deinit(); return null; };
-    const text = read_source(al, io.path.join(al, dir, "package.jsonc").!) catch { arena.deinit(); return null; };
+    const text = read_source(al, io.path.join(al, dir, "package.jsonc")) catch { arena.deinit(); return null; };
     const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch { arena.deinit(); return null; };
     const t = j.get("target") ?? { arena.deinit(); return null; };
     const outcome: ?platform.Target = if (t == .string) platform.parse(t.string) else null;
@@ -541,7 +542,7 @@ pub const Program = struct {
                 self.failure = fmt.alloc_print(a, $"{input} isn't in a package (a folder with package.jsonc, or below one)");
                 return false;
             }
-            entry = io.path.join(a, input, "index.bsl").!;
+            entry = io.path.join(a, input, "index.bsl");
             if (!is_file(entry)) {
                 const all = self.package_files(self.packages.items[0].dir);
                 if (all.len == 0) {
@@ -589,16 +590,16 @@ pub const Program = struct {
         for p, i in self.packages.items, [0..) {
             if (p.implicit or !(p.dir == dir)) continue;
             if (p.state == 1) {
-                self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir).!})"));
+                self.err_at("B003", from, fmt.alloc_print(a, $"packages depend on each other in a cycle (through {io.path.display(a, dir)})"));
                 return no_unit;
             }
             return i as u32;
         }
         // 常驻进程监视包的目录（连子目录）：之后没改的构建不再一个个 stat 这里的文件
         if (file_cache) |fc| fc.watch(io.blocking(), dir);
-        const config = io.path.join(a, dir, "package.jsonc").!;
+        const config = io.path.join(a, dir, "package.jsonc");
         if (!is_file(config)) {
-            self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {io.path.display(a, dir).!}"));
+            self.err_at("B001", from, fmt.alloc_print(a, $"no package.jsonc in {io.path.display(a, dir)}"));
             return no_unit;
         }
         const n = name_part(a, io.path.file_name(dir)); // package.jsonc 读坏时用目录名
@@ -642,7 +643,7 @@ pub const Program = struct {
     // package.jsonc：name、prefix、warnings、deps、c；根包还有 overrides、target、memory
     fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
         const a = self.al();
-        const shown = io.path.display(a, config).!;
+        const shown = io.path.display(a, config);
         const text = read_source(a, config) catch |e| {
             self.err("B001", "", 0, 0, fmt.alloc_print(a, $"can't read {shown}: {#error_name(e)}"));
             return;
@@ -674,7 +675,7 @@ pub const Program = struct {
         }
         for q, k in self.packages.items, [0..) { // 符号名靠前缀分开：两个包撞了就撞名
             if (k != id and q.prefix == pk.prefix) {
-                self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {io.path.display(a, q.dir).!} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc"));
+                self.err("B005", shown, 0, 0, fmt.alloc_print(a, $"this package and the one in {io.path.display(a, q.dir)} both use the prefix '{pk.prefix}'; set a different \"prefix\" in one's package.jsonc"));
             }
         }
         if (j.get("c")) |c| self.c_config(id, shown, c);
@@ -806,7 +807,7 @@ pub const Program = struct {
                 self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings"));
                 continue;
             }
-            out.push(if (dir.len != 0) io.path.absolute(a, io.path.join(a, dir, x.string).!).! else x.string);
+            out.push(if (dir.len != 0) io.path.absolute(a, io.path.join(a, dir, x.string)).! else x.string);
         }
         return out.to_owned_slice();
     }
@@ -856,14 +857,14 @@ pub const Program = struct {
             }
         }
         const source: []const u8 = if (url != null) (if (sub != null) fmt.alloc_print(a, $"{url.string}#{sub.string}") else url.string) else "";
-        var ddir: []const u8 = if (p != null) io.path.absolute(a, io.path.join(a, base, p.string).!).! else "";
+        var ddir: []const u8 = if (p != null) io.path.absolute(a, io.path.join(a, base, p.string)).! else "";
         for q in self.packages.items {
             for qd in q.deps.items {
                 const d = &self.packages.items[qd.index];
                 const same_one = if (url != null) (d.external and d.source == source) else d.dir == ddir;
                 if (!(qd.name == dname) or same_one) continue;
-                const want = if (url != null) source else io.path.display(a, ddir).!;
-                self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {io.path.display(a, d.source).!}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\""));
+                const want = if (url != null) source else io.path.display(a, ddir);
+                self.err("B004", file, 0, 0, fmt.alloc_print(a, $"package '{dname}' is required in two versions: '{q.name}' wants {io.path.display(a, d.source)}, '{self.packages.items[owner].name}' wants {want}; pick one in the root package's \"overrides\""));
                 return qd.index;
             }
         }
@@ -880,7 +881,7 @@ pub const Program = struct {
                 }
                 ddir = packages.hash_dir(a, self.store, got);
             }
-            if (sub != null) ddir = io.path.join(a, ddir, sub.string).!;
+            if (sub != null) ddir = io.path.join(a, ddir, sub.string);
         }
         const d = self.load_package(ddir, false, .{ .file });
         if (d != no_unit and url != null) {
@@ -907,10 +908,10 @@ pub const Program = struct {
         todo.push(dir);
         while (todo.pop()) |d| {
             const here = self.list_dir(d); // 逻辑名：对不上目标的变体不在里面，module() 换成挑中的那份
-            for n in here.bsl.items { out.push(a, io.path.join(a, d, n).!); }
+            for n in here.bsl.items { out.push(a, io.path.join(a, d, n)); }
             for n in here.dirs.items {
-                const p = io.path.join(a, d, n).!;
-                if (!n.starts_with(".") and n != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc").!)) todo.push(p);
+                const p = io.path.join(a, d, n);
+                if (!n.starts_with(".") and n != "basalt-out" and !is_file(io.path.join(a, p, "package.jsonc"))) todo.push(p);
             }
         }
         std_sort(a, out.items);
@@ -972,7 +973,7 @@ pub const Program = struct {
             // 数值 ABI 由目标选择。普通目录导入不能把运行时入口带入库或其他架构。
             if (self.std_package >= 0 and (f == "soft_int_abi.bsl" or f == "soft_f128_abi.bsl" or f == "soft_f16_abi.bsl")) {
                 const core = self.packages.items[self.std_package as usize].source;
-                if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math").!)) continue;
+                if (self.key_of(dir) == self.key_of(io.path.join(a, core, "math"))) continue;
             }
             if (io.path.extension(f) == ".bsl") d.bsl.push(a, f);
         }
@@ -1115,7 +1116,7 @@ pub const Program = struct {
             if (!self.decimals and self.std_package >= 0 and mentions_decimal(self.units.items[i].text)) {
                 self.decimals = true;
                 const sp = &self.packages.items[self.std_package as usize];
-                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math").!, "decimal.bsl").!, self.std_package as u32);
+                _ = self.wanted(io.path.join(a, io.path.join(a, sp.source, "math"), "decimal.bsl"), self.std_package as u32);
             }
             if (!half_loaded and needs.half_float) {
                 const u = self.std_module("core", "math/soft_f16_abi.bsl");
@@ -1196,13 +1197,13 @@ pub const Program = struct {
         if (self.by_key.get(key)) |u| return u;
         const unsaved: ?[]const u8 = if (self.overlay) |o| (if (o.get(key)) |t| t as []const u8 else null) else null;
         const text = if (unsaved != null) unsaved else (read_source(a, file) catch |e| {
-            if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file).!}: {#error_name(e)}"));
+            if (!entry) self.err_at("S004", from, fmt.alloc_print(a, $"can't read {io.path.display(a, file)}: {#error_name(e)}"));
             if (entry) self.failure = fmt.alloc_print(a, $"can't read {file}: {#error_name(e)}");
             return no_unit;
         });
         const id = self.units.items.len as u32;
         self.by_key.put(a, key, id);
-        const shown = io.path.display(a, file).!;
+        const shown = io.path.display(a, file);
         var m: ast.Module = undefined;
         if (parse_cache != null and unsaved == null) {
             const p = parse_cache.!.get(key, text);
@@ -1241,10 +1242,10 @@ pub const Program = struct {
                 return null;
             }
         }
-        if (d.real.get(name)) |r| return io.path.sibling(a, file, r).!;
+        if (d.real.get(name)) |r| return io.path.sibling(a, file, r);
         if (variant_tag(name)) |tag| {
             if (tag_score(tag, self.target) == null) {
-                const why = fmt.alloc_print(a, $"{io.path.display(a, file).!} is the '{tag}' variant: it isn't built for {self.target.name()} (import '{logical_stem(io.path.stem(name))}', or build with a --target= it fits)");
+                const why = fmt.alloc_print(a, $"{io.path.display(a, file)} is the '{tag}' variant: it isn't built for {self.target.name()} (import '{logical_stem(io.path.stem(name))}', or build with a --target= it fits)");
                 if (entry) self.failure = why else self.err_at("B006", from, why);
                 return null;
             }
@@ -1262,14 +1263,15 @@ pub const Program = struct {
             const dir = e.key;
             for v in e.value.variants.items {
                 const chosen = e.value.real.get(v.logical) ?? v.logical;
-                const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen).!));
+                const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen)));
                 if (unit == null) continue; // 没读进来：不查
                 if (seen.put(a, unit)) continue; // 查过了
                 const u = &self.units.items[unit];
+                u.has_variants = true;
                 const mine = pub_sigs(a, u.module, u.text);
                 for f in v.files.items {
                     if (f == chosen) continue;
-                    const text = read_source(a, io.path.join(a, dir, f).!) catch continue;
+                    const text = read_source(a, io.path.join(a, dir, f)) catch continue;
                     var diags = Diags{ .a };
                     const m = parser.parse(a, text, &diags);
                     if (diags.list.items.len != 0) { diags.deinit(); continue; }; // 别的变体自己有语法错：在它的平台上报
@@ -1353,7 +1355,7 @@ pub const Program = struct {
             var chain: RawList(u32) = .{};
             const names = mem.dupe(a, []const u8, here.bsl.items); // module() 里可能再列别的文件夹
             for n in names {
-                const u = self.module(io.path.join(a, dir, n).!, .{}, pkg, false);
+                const u = self.module(io.path.join(a, dir, n), .{}, pkg, false);
                 if (u == no_unit) continue;
                 if (here.runtime_root) self.units.items[u].runtime = true;
                 units.push(a, u);
@@ -1361,7 +1363,7 @@ pub const Program = struct {
             var d = dir;
             while (true) {
                 if (self.list_dir(d).files.items.contains("index.bsl")) {
-                    const u = self.module(io.path.join(a, d, "index.bsl").!, .{}, pkg, false);
+                    const u = self.module(io.path.join(a, d, "index.bsl"), .{}, pkg, false);
                     if (u != no_unit) chain.push(a, u);
                 }
                 const key = self.key_of(if (d.len == 0) "." else d);
@@ -1483,11 +1485,11 @@ pub const Program = struct {
     fn std_package_of(self: *Program, name: []const u8, from: Span) u32 {
         if (self.std_root.len == 0 or !good_name(name)) return no_unit;
         const a = self.al();
-        const dir = io.path.join(a, self.std_root, name).!;
-        if (!is_file(io.path.join(a, dir, "package.jsonc").!)) return no_unit;
+        const dir = io.path.join(a, self.std_root, name);
+        if (!is_file(io.path.join(a, dir, "package.jsonc"))) return no_unit;
         const id = self.load_package(dir, false, from);
         if (id != no_unit and !(self.packages.items[id].name == fmt.alloc_print(a, $"std.{name}"))) {
-            self.err_at("B001", from, fmt.alloc_print(a, $"{io.path.display(a, dir).!}/package.jsonc must have \"name\": \"std.{name}\""));
+            self.err_at("B001", from, fmt.alloc_print(a, $"{io.path.display(a, dir)}/package.jsonc must have \"name\": \"std.{name}\""));
             return no_unit;
         }
         return id;
@@ -1508,13 +1510,13 @@ pub const Program = struct {
     fn std_module(self: *Program, pkg: []const u8, file: []const u8) u32 {
         const id = if (pkg == "core") (if (self.std_package >= 0) self.std_package as u32 else no_unit) else self.std_package_of(pkg, .{});
         if (id == no_unit) return no_unit;
-        return self.wanted(io.path.join(self.al(), self.packages.items[id].source, file).!, id);
+        return self.wanted(io.path.join(self.al(), self.packages.items[id].source, file), id);
     }
 
     // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
     fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
         const a = self.al();
-        const idx = io.path.join(a, self.packages.items[pkg].dir, "index.bsl").!;
+        const idx = io.path.join(a, self.packages.items[pkg].dir, "index.bsl");
         if (!is_file(idx)) {
             self.err_at("S004", span, fmt.alloc_print(a, $"package '{self.packages.items[pkg].name}' has no index.bsl to import from"));
             return false;
@@ -1557,15 +1559,15 @@ pub const Program = struct {
         var dir = start_dir;
         for part, i in parts, [0..) {
             const name = fmt.alloc_print(a, $"{part}.bsl");
-            const file = io.path.join(a, dir, name).!;
-            const sub = io.path.join(a, dir, part).!;
+            const file = io.path.join(a, dir, name);
+            const sub = io.path.join(a, dir, part);
             const last = i + 1 == parts.len;
             const here = self.list_dir(dir);
             const exact_file = here.files.items.contains(name);
             const exact_dir = here.dirs.items.contains(part);
             const has_file = exact_file or (windows and contains_fold(here.files.items, name)); // 不分大小写的文件系统
             const has_dir = exact_dir or (windows and contains_fold(here.dirs.items, part));
-            const index = io.path.join(a, dir, "index.bsl").!;
+            const index = io.path.join(a, dir, "index.bsl");
             if (last and i > 0 and !exact_file and !exact_dir and here.files.items.contains("index.bsl")) { // import .collections.List
                 out.* = .{ .unit = self.module(index, span, pkg, false), .member = part };
                 return out.unit != no_unit;
@@ -1582,7 +1584,7 @@ pub const Program = struct {
                 out.* = .{ .unit = self.module(file, span, pkg, false), .member = if (last) "" else parts[i + 1] };
                 return out.unit != no_unit;
             }
-            const sub_index = io.path.join(a, sub, "index.bsl").!;
+            const sub_index = io.path.join(a, sub, "index.bsl");
             if (last and exact_dir and self.list_dir(sub).files.items.contains("index.bsl")) { // 文件夹：它的 index.bsl
                 out.* = .{ .unit = self.module(sub_index, span, pkg, false) };
                 return out.unit != no_unit;
@@ -1591,8 +1593,8 @@ pub const Program = struct {
                 dir = sub;
                 continue;
             }
-            const alt = if (has_dir) "" else fmt.alloc_print(a, $" or {io.path.display(a, sub_index).!}");
-            self.err_at("S004", span, fmt.alloc_print(a, $"can't find module '{part}': no {io.path.display(a, file).!}{alt}"));
+            const alt = if (has_dir) "" else fmt.alloc_print(a, $" or {io.path.display(a, sub_index)}");
+            self.err_at("S004", span, fmt.alloc_print(a, $"can't find module '{part}': no {io.path.display(a, file)}{alt}"));
             return false;
         }
         return false;
@@ -1667,7 +1669,7 @@ fn std_sort(a: mem.Allocator, items: [][]const u8) void {
 
 // ---------------------------------------------------------------- 转储（同 C 接口的 bs_units）
 
-fn put_list(a: mem.Allocator, out: *RawList(u8), what: []const u8, xs: []const u32) !void {
+fn put_list(a: mem.Allocator, out: *RawList(u8), what: []const u8, xs: []const u32) void {
     if (xs.len == 0) return;
     out.append_slice(a, "  ");
     out.append_slice(a, what);
@@ -1708,8 +1710,8 @@ pub fn dump(a: mem.Allocator, path: []const u8) ![]u8 {
                 const member = if (imp.target.member.len == 0) "" else fmt.alloc_print(al, $" {imp.target.member}");
                 out.append_slice(al, fmt.alloc_print(al, $"  import {at} {target}{member}\n"));
             }
-            try put_list(al, &out, "siblings", u.siblings.items);
-            try put_list(al, &out, "chain", u.index_chain.items);
+            put_list(al, &out, "siblings", u.siblings.items);
+            put_list(al, &out, "chain", u.index_chain.items);
         }
         for d in p.diags.items { (out.append_slice(al, fmt.alloc_print(al, $"! {d.code} {d.begin} {d.end} {d.message}\n"))); }
         return mem.dupe(a, u8, out.items);
@@ -1771,7 +1773,7 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
     const a = testing.allocator();
     var arena = mem.Arena.init(a);
     var tmp = io.TempDir.create(a, "basalt-needs") catch |cause| { arena.deinit(); return cause; };
-    const main = tmp.file(arena.allocator(), "main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    const main = tmp.file(arena.allocator(), "main.bsl");
     io.write_file(io.blocking(), main,
         \\// async fn f() void, fuzz "text", #hash(data)
         \\pub fn main() void { _ = "async stack"; }
@@ -1809,7 +1811,7 @@ test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模�
 test "未链接的库对象不自带宿主入口，带 main 的自举保留运行时" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-object");
-    const source = tmp.file(a, "object.bsl") catch |cause| { tmp.deinit(); return cause; };
+    const source = tmp.file(a, "object.bsl");
     const run_checks: Fn() !void = || => {
         for library in ([_]bool{ true, false }) {
             try io.write_file(io.blocking(), source, if (library) "export fn f() i32 { return 1; } // pub fn main() void {}" else "pub fn main() void {}");
@@ -1832,7 +1834,7 @@ test "未链接的库对象不自带宿主入口，带 main 的自举保留运�
 test "半精度转换运行时只在匹配目标和类型时加载一次" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-half");
-    const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
+    const main = tmp.file(a, "main.bsl");
     const run_checks: Fn() !void = || => {
         for mode in [0..3) {
             try io.write_file(io.blocking(), main, if (mode == 0) "pub fn main() void { _ = \"f16\"; } // f16" else "export fn widen(x: f16) f32 { return x as f32; }");
@@ -1860,7 +1862,7 @@ test "半精度转换运行时只在匹配目标和类型时加载一次" {
 test "普通构建和基准不把测试运行器的导出当成根" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-runners");
-    const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
+    const main = tmp.file(a, "main.bsl");
     const run_checks: Fn() !void = || => {
         try io.write_file(io.blocking(), main, "pub fn main() void {}");
         for mode in [0..3) {
@@ -1890,7 +1892,7 @@ test "普通构建和基准不把测试运行器的导出当成根" {
 test "快照检查只在活动测试里引入运行器，普通断言和注释不引入" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-check-snapshot");
-    const main = tmp.file(a, "main.bsl") catch |err| { tmp.deinit(); return err; };
+    const main = tmp.file(a, "main.bsl");
     const result = check_snapshot_import(a, main);
     mem.free(a, main);
     tmp.deinit();
@@ -1917,7 +1919,7 @@ fn check_snapshot_import(a: mem.Allocator, path: []const u8) !void {
 test "断言运行时只由有效的单参数断言和错误断言引入" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-assertion-import");
-    const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
+    const main = tmp.file(a, "main.bsl");
     const run_checks: Fn() !void = || => {
         const sources = [_][]const u8{
             "fn hint(x: bool) bool { return #expect(x, true); }",
@@ -1949,7 +1951,7 @@ test "断言运行时只由有效的单参数断言和错误断言引入" {
 test "只有作为值的惰性查询才隐式引入协程帧" {
     const a = testing.allocator();
     var tmp = try io.TempDir.create(a, "basalt-query-frames");
-    const main = tmp.file(a, "main.bsl") catch |cause| { tmp.deinit(); return cause; };
+    const main = tmp.file(a, "main.bsl");
     const run_checks: Fn() !void = || => {
         const sources = [_][]const u8{
             "fn f(xs: []u32) void { for v in (from x in xs select x) { _ = v; } }",
@@ -1984,12 +1986,12 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
     const al = arena.allocator();
     var tmp = io.TempDir.create(a, "basalt-variants-test") catch |cause| { arena.deinit(); return cause; };
     const blk = io.blocking();
-    io.write_file(blk, tmp.file(al, "package.jsonc") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "{ \"name\": \"vt\" }\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "import .backend;\n\npub fn main() void {\n    _ = backend.name();\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "backend.windows.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub fn name() []const u8 {\n    return \"iocp\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "backend.posix.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub fn name() []const u8 {\n    return \"uring\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "backend.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub fn name() []const u8 {\n    return \"none\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    const main = tmp.file(al, "main.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "package.jsonc"), "{ \"name\": \"vt\" }\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "main.bsl"), "import .backend;\n\npub fn main() void {\n    _ = backend.name();\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "backend.windows.bsl"), "pub fn name() []const u8 {\n    return \"iocp\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name() []const u8 {\n    return \"uring\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "backend.bsl"), "pub fn name() []const u8 {\n    return \"none\";\n}\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    const main = tmp.file(al, "main.bsl");
     const targets = [_][]const u8{ "x86_64-windows", "aarch64-linux", "aarch64-macos", "thumbv7m-none" };
     const picked = [_][]const u8{ "backend.windows.bsl", "backend.posix.bsl", "backend.posix.bsl", "backend.bsl" };
     for t, i in targets, [0..) {
@@ -2006,19 +2008,19 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
         p.deinit();
     }
     // LSP 打开的文件按哪个目标查：变体照标签；被变体盖住的默认那份换一个用它的目标（只有 .windows 时是 Linux，.windows、.posix 都有时是裸机）
-    io.write_file(blk, tmp.file(al, "roots.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub const n: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    io.write_file(blk, tmp.file(al, "roots.windows.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub const n: u32 = 2;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "roots.bsl"), "pub const n: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "roots.windows.bsl"), "pub const n: u32 = 2;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     const win = platform.parse("x86_64-windows").!;
     const lin = platform.parse("x86_64-linux").!;
-    const roots = target_of_file(al, tmp.file(al, "roots.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, win);
+    const roots = target_of_file(al, tmp.file(al, "roots.bsl"), win);
     #expect(roots.os == .linux and roots.arch == .x86_64) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "roots.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, lin).os == .linux) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "backend.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, win).os == .none) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "backend.posix.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, win).os == .linux) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
-    #expect(target_of_file(al, tmp.file(al, "roots.windows.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, lin).os == .windows) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    #expect(target_of_file(al, tmp.file(al, "roots.bsl"), lin).os == .linux) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    #expect(target_of_file(al, tmp.file(al, "backend.bsl"), win).os == .none) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    #expect(target_of_file(al, tmp.file(al, "backend.posix.bsl"), win).os == .linux) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    #expect(target_of_file(al, tmp.file(al, "roots.windows.bsl"), lin).os == .windows) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     #expect(target_of_file(al, main, win).os == .windows) catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     // 别的变体的签名不一样、多一个 pub：在 Windows 上编也报出来
-    io.write_file(blk, tmp.file(al, "backend.posix.bsl") catch |cause| { tmp.deinit(); arena.deinit(); return cause; }, "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
+    io.write_file(blk, tmp.file(al, "backend.posix.bsl"), "pub fn name(x: u32) []const u8 {\n    _ = x;\n    return \"uring\";\n}\n\npub const extra: u32 = 1;\n") catch |cause| { tmp.deinit(); arena.deinit(); return cause; };
     var p = Program.init(a);
     p.target = platform.parse("x86_64-windows").!;
     _ = p.load(main);

@@ -43,7 +43,7 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *RawList([]con
         out.push(al, "-fsanitize=fuzzer");
         return;
     }
-    const clang_dir = io.path.sibling(al, io.path.parent(tc.clang), "lib/clang").!; // <工具链>/bin/ 旁边的 lib/clang
+    const clang_dir = io.path.sibling(al, io.path.parent(tc.clang), "lib/clang"); // <工具链>/bin/ 旁边的 lib/clang
     const versions = io.blocking().read_dir(al, clang_dir) catch &.{};
     for v in versions {
         const lib = fmt.alloc_print(al, $"{clang_dir}/{v.name}/lib/windows/libclang_rt.fuzzer-x86_64.a");
@@ -58,7 +58,7 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *RawList([]con
 // 跑：返回 libFuzzer 的退出码（找到崩溃是 77），起不来是 -1
 pub fn run(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8, extra: []const []const u8, capture: ?*RawList(u8)) i32 {
     var blk = io.blocking();
-    const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{io.path.safe_name(al, name).!}");
+    const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{io.path.safe_name(al, name)}");
     io.blocking().make_path(corpus) catch {};
     io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
     io.blocking().make_path(artifacts) catch {};

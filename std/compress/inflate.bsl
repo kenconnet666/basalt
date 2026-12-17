@@ -188,7 +188,7 @@ pub const Decompressor = struct {
     fixed_built: bool = false, // 表里现在是固定码的
     tables: *Tables,
 
-    pub fn init(a: mem.Allocator, src: io.Reader, container: Container) !Decompressor {
+    pub fn init(a: mem.Allocator, src: io.Reader, container: Container) Decompressor {
         const in_buf = mem.alloc(a, u8, in_len);
         const win = mem.alloc(a, u8, win_len);
         const tables = mem.create(a, Tables);
@@ -699,7 +699,7 @@ pub const Decompressor = struct {
 // 一次解完：data 整个是压缩的流，结果从 a 分配
 pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) ![]u8 {
     var src = io.BytesReader.init(data);
-    var d = try Decompressor.init(a, src.reader(), container);
+    var d = Decompressor.init(a, src.reader(), container);
     var out: RawList(u8) = .{};
     const run_decompress: Fn() ![]u8 = || => {
         while (true) {
@@ -759,7 +759,7 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     const whole = try decompress(a, f.data, .gzip);
     for step in ([_]usize{ 1, 7 }) {
         var src = io.BytesReader.init(f.data);
-        var d = Decompressor.init(a, src.reader(), .gzip) catch |err| { mem.free(a, whole); return err; };
+        var d = Decompressor.init(a, src.reader(), .gzip);
         var got = List(u8).init(a);
         var buf: [7]u8 = undefined;
         while (true) {
@@ -777,7 +777,7 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
     joined.append_slice(fixtures[6].data);
     joined.append_slice(tail);
     var src = io.BytesReader.init(joined.items);
-    var d = Decompressor.init(a, src.reader(), .raw) catch |err| { joined.deinit(); mem.free(a, whole); return err; };
+    var d = Decompressor.init(a, src.reader(), .raw);
     const run_checks: Fn() !void = || => {
         var sink: [8192]u8 = undefined;
         while ((try d.read(&sink)) != 0) {}

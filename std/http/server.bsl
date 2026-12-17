@@ -41,7 +41,7 @@ pub const Server = struct {
     closed: bool = false,
     scratch: RawList(u8) = .{}, // 拼响应头
 
-    pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) !Server {
+    pub fn init(a: mem.Allocator, r: io.Reader, w: io.Writer, opts: Options) Server {
         const buf = mem.alloc(a, u8, opts.max_head);
         return .{ .a, .in = .{ .r, .buf }, .out = w, .opts };
     }
@@ -61,7 +61,7 @@ pub const Server = struct {
         if (self.closed) return null;
         const text_opt = self.in.read_head() catch |e| {
             self.closed = true;
-            if (e == error.head_too_large) (try self.reject(431));
+            if (e == error.head_too_large) (self.reject(431));
             if (e == error.read_failed) return e;
             return null;
         };
@@ -72,7 +72,7 @@ pub const Server = struct {
         }
         parse_request(head_text, &self.head) catch |e| {
             self.closed = true;
-            try self.reject(if (e == error.bad_version) 505 else if (e == error.too_many_headers) 431 else 400);
+            self.reject(if (e == error.bad_version) 505 else if (e == error.too_many_headers) 431 else 400);
             return null;
         };
         const framing: Framing = if (self.head.chunked) .chunked else if (self.head.content_length != null) .length else .none;
@@ -87,7 +87,7 @@ pub const Server = struct {
     }
 
     // 坏的请求：回一个只有状态行的响应、关连接（写不出去就算了：反正要关）
-    fn reject(self: *Server, status: u16) !void {
+    fn reject(self: *Server, status: u16) void {
         self.out.print($"HTTP/1.1 {status} {reason(status)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") catch return;
         self.out.flush() catch return;
     }
@@ -227,7 +227,7 @@ pub const Request = struct {
 import std.core.testing;
 
 // 输出里的 Date 头换成 "Date: -"（时间每次不一样）
-fn normalize(a: mem.Allocator, s: []const u8) ![]u8 {
+fn normalize(a: mem.Allocator, s: []const u8) []u8 {
     var out = List(u8).init(a);
     var rest = s;
     while (rest.index_of("Date: ")) |i| {
@@ -244,7 +244,7 @@ fn serve(a: mem.Allocator, input: []const u8) ![]u8 {
     var src = io.BytesReader.init(input);
     var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
-    var srv = Server.init(a, src.reader(), w.writer(), .{}) catch |err| { out.deinit(a); return err; };
+    var srv = Server.init(a, src.reader(), w.writer(), .{});
     const run_serve: Fn() ![]u8 = || => {
         while (try srv.next()) |req| {
             if (req.head.target == "/stream") {

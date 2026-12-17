@@ -40,8 +40,8 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
         const w = words[at .. at + count];
         if (op == op_function and count >= 3) {
             func = w[2];
-            uses.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; });
-            calls.put(al, w[2], new_set(al) catch |err| { calls.deinit(al); uses.deinit(al); globals.deinit(al); arena.deinit(); mem.free(a, words); return err; });
+            uses.put(al, w[2], new_set(al));
+            calls.put(al, w[2], new_set(al));
         } else if (op == op_function_end) {
             func = null;
         } else if (func) |f| {
@@ -76,7 +76,7 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
                 at += count;
                 continue;
             }
-            var reach = try reachable_uses(al, w[2], &uses, &calls);
+            var reach = reachable_uses(al, w[2], &uses, &calls);
             const start = out.items.len;
             out.append_slice(w[0..name_end]);
             for id in w[name_end..] {
@@ -101,14 +101,14 @@ pub fn trim_interfaces(a: mem.Allocator, bytes: []const u8) ![]u8 {
     return outcome;
 }
 
-fn new_set(al: mem.Allocator) !*Set(u32) {
+fn new_set(al: mem.Allocator) *Set(u32) {
     const s = mem.create(al, Set(u32));
     s.* = .{};
     return s;
 }
 
 // 入口的调用树里用到的变量
-fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) !Set(u32) {
+fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)), calls: *HashMap(u32, *Set(u32))) Set(u32) {
     var out: Set(u32) = .{};
     var seen: Set(u32) = .{};
     var todo = List(u32).init(al);
@@ -124,10 +124,9 @@ fn reachable_uses(al: mem.Allocator, entry: u32, uses: *HashMap(u32, *Set(u32)),
             while (it.next()) |g| (todo.push(g));
         }
     }
-    const outcome: !Set(u32) = out;
     todo.deinit();
     seen.deinit(al);
-    return outcome;
+    return out;
 }
 
 // 函数体里一条指令的操作数中可能是 id 的那些字：带字面量操作数的几种只取 id 的位置（字面量可能碰巧等于某个变量的 id），

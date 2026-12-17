@@ -107,7 +107,7 @@ pub const Compressor = struct {
     pending: []u8,
     plen: usize = 0,
 
-    pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) !Compressor {
+    pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) Compressor {
         const level = #min(opts.level, 9);
         const win = mem.alloc(a, u8, win_cap + win_slack); // 找匹配时会读过头（见 win_slack）
         const head = mem.alloc(a, u16, hash_size);
@@ -731,7 +731,7 @@ fn build_lengths(freq: []const u32, max_len: u32, lens: []u8) void {
 pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
     var out: RawList(u8) = .{};
     var w = io.ListWriter{ .list = &out, .a };
-    var c = Compressor.init(a, w.writer(), opts) catch |err| { out.deinit(a); return err; };
+    var c = Compressor.init(a, w.writer(), opts);
     const run_compress: Fn() ![]u8 = || => {
         c.write(data) catch return error.out_of_memory; // 写进 List 只会缺内存
         c.finish() catch return error.out_of_memory;
@@ -749,7 +749,7 @@ import std.core.testing;
 import .inflate.{decompress, Decompressor};
 
 // 像文字的数据：小词表里按 LCG 挑词（重复多、远近都有），n 个字节
-fn words(a: mem.Allocator, n: usize, seed: u64) ![]u8 {
+fn words(a: mem.Allocator, n: usize, seed: u64) []u8 {
     const vocab = [_][]const u8{ "the ", "basalt ", "compiler ", "deflate ", "window ", "match ", "literal ", "huffman ", "block ", "编译器 ", "压缩 ", "stream ", "\n", ". ", "a ", "of " };
     var out: RawList(u8) = .{};
     var x = seed;
@@ -761,7 +761,7 @@ fn words(a: mem.Allocator, n: usize, seed: u64) ![]u8 {
     return out.to_owned_slice(a);
 }
 
-fn noise(a: mem.Allocator, n: usize) ![]u8 {
+fn noise(a: mem.Allocator, n: usize) []u8 {
     const out = mem.alloc(a, u8, n);
     var x: u64 = 12345;
     for *b in out {
@@ -797,9 +797,9 @@ fn round_trip(a: mem.Allocator, data: []const u8, opts: Options) !usize {
 
 test "压缩：各级别、三种容器，空的、一个字节、文字、随机、长的重复、超过窗口的大输入，解回来一样" {
     const a = testing.allocator();
-    const text = try words(a, 24000, 1);
-    const big = words(a, 300000, 2) catch |err| { mem.free(a, text); return err; };
-    const rnd = noise(a, 70000) catch |err| { mem.free(a, big); mem.free(a, text); return err; };
+    const text = words(a, 24000, 1);
+    const big = words(a, 300000, 2);
+    const rnd = noise(a, 70000);
     var runs: [9000]u8 = undefined;
     for i in [0..runs.len) { runs[i] = if (i < 3000) 'a' else if (i < 6000) "ab"[i % 2] else (i % 256) as u8; }
     const inputs = [_][]const u8{ "", "x", text, big, rnd, &runs };
@@ -809,7 +809,7 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
         }
     }
     // 压得不比 zlib 差太多（同一段文字 zlib 9 级是 4833 字节，tools/compress_fixtures.py）；随机的数据不变大多少
-    const t2 = words(a, 24000, 1) catch |err| { mem.free(a, rnd); mem.free(a, big); mem.free(a, text); return err; };
+    const t2 = words(a, 24000, 1);
     const run_checks: Fn() !void = || => {
         try #expect((try round_trip(a, t2, .{ .level = 9 })) < 24000 / 3);
         try #expect((try round_trip(a, rnd, .{ .level = 6 })) < rnd.len + rnd.len / 100);
@@ -824,12 +824,12 @@ test "压缩：各级别、三种容器，空的、一个字节、文字、随�
 
 test "压缩：流式写（零碎的长度、中间 flush 几次），解回来一样；flush 以后的部分对面能先解出来" {
     const a = testing.allocator();
-    const data = try words(a, 100000, 3);
+    const data = words(a, 100000, 3);
     const run_checks: Fn() !void = || => {
         for level in ([_]u8{ 0, 1, 6, 9 }) {
             var out: RawList(u8) = .{};
             var w = io.ListWriter{ .list = &out, .a };
-            var c = Compressor.init(a, w.writer(), .{ .level, .container = .zlib }) catch |err| { out.deinit(a); return err; };
+            var c = Compressor.init(a, w.writer(), .{ .level, .container = .zlib });
             var pos: usize = 0;
             var step: usize = 1;
             var flushed_at: usize = 0;
@@ -851,7 +851,7 @@ test "压缩：流式写（零碎的长度、中间 flush 几次），解回来�
             #expect(back == data) catch |err| { mem.free(a, back); c.deinit(); out.deinit(a); return err; };
             // 对面只发到 flush 为止、后面还没发（再读就是“得等”，这里当成出错）：到 flushed_at 为止的全部不用再读就解得出来
             var src = Gated{ .data = out.items[0..flushed_len] };
-            var d = Decompressor.init(a, &src as io.Reader, .zlib) catch |err| { mem.free(a, back); c.deinit(); out.deinit(a); return err; };
+            var d = Decompressor.init(a, &src as io.Reader, .zlib);
             var got: usize = 0;
             var buf: [4096]u8 = undefined;
             while (got < flushed_at) {

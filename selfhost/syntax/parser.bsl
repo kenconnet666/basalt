@@ -301,7 +301,7 @@ const Parser = struct {
     }
 
     fn report(self: *Parser, s: Span, msg: []u8) void {
-        self.diags.add("P001", s.begin, s.end, msg).!;
+        self.diags.add("P001", s.begin, s.end, msg);
     }
 
     // 报“expected …, found …”；记下的诊断的下标（这条语句报过了是 null）
@@ -2049,7 +2049,7 @@ const Parser = struct {
 
 // 分析 text：先切记号（词法的诊断也记进 diags），再出语法树。树从 a（用 Arena）分配；诊断的说法从 diags.a 分配
 pub fn parse(a: mem.Allocator, text: []const u8, diags: *Diags) Module {
-    const toks = lexer.lex(a, text, diags).!;
+    const toks = lexer.lex(a, text, diags);
     return parse_tokens(a, text, toks, diags);
 }
 
@@ -2066,17 +2066,17 @@ pub fn dump(a: mem.Allocator, text: []const u8) ![]u8 {
     const m = parse(arena.allocator(), text, &diags);
     var out: RawList(u8) = .{};
     const run_dump: Fn() ![]u8 = || => {
-        try ast.dump(a, &out, &m);
+        ast.dump(a, &out, &m);
         for d in diags.list.items {
             const line = fmt.alloc_print(a, $"! {d.code} {d.begin} {d.end} {d.message}\n");
             out.append_slice(a, line);
             if (d.fix) |f| {
                 out.append_slice(a, "  fix ");
-                ast.quote(a, &out, f.title) catch |cause| { mem.free(a, line); return cause; };
+                ast.quote(a, &out, f.title);
                 out.append_slice(a, " ");
-                ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end }) catch |cause| { mem.free(a, line); return cause; };
+                ast.put_span(a, &out, .{ .begin = f.begin, .end = f.end });
                 out.append_slice(a, " ");
-                ast.quote(a, &out, f.text) catch |cause| { mem.free(a, line); return cause; };
+                ast.quote(a, &out, f.text);
                 out.append_slice(a, "\n");
             }
             mem.free(a, line);

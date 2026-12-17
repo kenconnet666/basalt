@@ -1,6 +1,6 @@
 // 查询写法（syntax.md 第 14 节）：整个查询展开成循环——from 写成 for（数组、切片、lo..hi、List、有 next() / iter() 的），
 // where 写成 if，let / select … into 是局部变量（范围变量在体里也看得见，不能和捕获同名）；for y in (查询) 的 break 跳出整个、continue 到最里层的下一个；
-// into list(a) 收进 List（!RawList(T)，分配不了时放掉收了的、交出错误）；orderby 先收成记录、排好（稳定）再接着查；
+// into list(a) 收进 RawList(T)（分配失败停下，同 push）；orderby 先收成记录、排好（稳定）再接着查；
 // join 是又一层循环加比键；group … by … into map(a) 收成 HashMap(K, RawList(V))；into set(a) 收成 Set(T)；
 // 聚合 into count / sum / min / max / first / last / any / all / avg 不分配，min / max / first / last / avg 是 ?T
 // #output: adults: ada cy
@@ -10,7 +10,7 @@
 // #output: set: 3 sum 12
 // #output: into: 2 4 more 6
 // #output: labeled: 0-0 0-1 1-0
-// #output: full: error.out_of_memory
+// #output: big: 2 5 7
 // #output: sorted: ada cy / cy ada bob
 // #output: join: ada:tea ada:pen cy:map
 // #output: group: london 2 ada cy / paris 1 bob
@@ -33,7 +33,7 @@ const Countdown = struct {
     }
 };
 
-fn collect_big(a: mem.Allocator, xs: []const u32) !collections.RawList(u32) {
+fn collect_big(a: mem.Allocator, xs: []const u32) collections.RawList(u32) {
     return from x in xs where x > 1 select x into list(a);
 }
 
@@ -55,7 +55,7 @@ pub fn main() !void {
     io.println("");
 
     const a = mem.c_allocator();
-    var adults = try (from u in users where u.age >= 18 select u.age into list(a));
+    var adults = from u in users where u.age >= 18 select u.age into list(a);
     io.println($"list: {adults.items.len} {adults.items[0]} {adults.items[1]}");
     io.print("again:");
     for x in (from n in adults select n + 1) { io.print($" {x}"); }
@@ -84,13 +84,12 @@ pub fn main() !void {
     }
     io.println("");
 
-    var buf: [8]u8 = undefined;
-    var fb = mem.FixedBuffer.init(&buf);
-    const many = [_]u32{ 5, 6, 7, 8, 9 };
-    if (collect_big(fb.allocator(), &many)) |_| io.println("full: fits") else |e| io.println($"full: error.{e}");
+    var big = collect_big(a, &[_]u32{ 5, 1, 7 });
+    io.println($"big: {big.items.len} {big.items[0]} {big.items[1]}");
+    big.deinit(a);
 
-    var names = from u in users where u.age >= 18 orderby u.name select u.name into list(a) catch |err| { seen.deinit(a); adults.deinit(a); return err; };
-    var old_first = from u in users let years = u.age orderby years descending, u.name select u.name into list(a) catch |err| { names.deinit(a); seen.deinit(a); adults.deinit(a); return err; };
+    var names = from u in users where u.age >= 18 orderby u.name select u.name into list(a);
+    var old_first = from u in users let years = u.age orderby years descending, u.name select u.name into list(a);
     io.println($"sorted: {names.items[0]} {names.items[1]} / {old_first.items[0]} {old_first.items[1]} {old_first.items[2]}");
 
     const orders = [_]Order{ .{ .user = "ada", .item = "tea" }, .{ .user = "cy", .item = "map" }, .{ .user = "ada", .item = "pen" } };
@@ -98,7 +97,7 @@ pub fn main() !void {
     for p in (from u in users join o in orders on u.name equals o.user select .{ u.name, o.item }) { io.print($" {p.0}:{p.1}"); }
     io.println("");
 
-    var by_city = from u in users group u.name by u.city into map(a) catch |err| { old_first.deinit(a); names.deinit(a); seen.deinit(a); adults.deinit(a); return err; };
+    var by_city = from u in users group u.name by u.city into map(a);
     const release: Fn() void = || => {
         var it = by_city.iter();
         while (it.next()) |e| e.value.deinit(a);
@@ -117,7 +116,7 @@ pub fn main() !void {
     const any_kid = from u in users select u.age < 18 into any;
     const all_kids = from u in users select u.age < 18 into all;
     const mean = from u in users select u.age into avg;
-    var cities = from u in users select u.city into set(a) catch |err| { release(); by_city.deinit(a); old_first.deinit(a); names.deinit(a); seen.deinit(a); adults.deinit(a); return err; };
+    var cities = from u in users select u.city into set(a);
     io.println($"agg: {n_adults} {age_sum} {youngest.!} {oldest.!} {nobody == null} {first_l.!} {last_l.!} {any_kid} {all_kids} {mean.!:.1} {cities.len()}");
     cities.deinit(a);
     release(); by_city.deinit(a);

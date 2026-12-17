@@ -65,7 +65,7 @@ const Rng = struct {
 const alphabet = [_][]const u8{ "a", "b", "c", "x", " ", " ", "\n", "\t", "é", "中", "文", "😀", "𝄞" };
 
 // 随机文字：ASCII、换行、制表符、两三四字节的字
-fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) ![]u8 {
+fn random_text(a: mem.Allocator, rng: *Rng, pieces: usize) []u8 {
     var s = List(u8).init(a);
     for _ in [0..pieces) { (s.append_slice(alphabet[rng.below(alphabet.len)])); }
     return s.to_owned_slice();
@@ -159,7 +159,7 @@ test "各种换算和照字面算的一致（ASCII、中文、表情、制表符
 test "随机编辑（插入、删除、替换）和数组对照，结构和块都合规" {
     const a = testing.allocator();
     var rng = Rng{ .s = 1234 };
-    const start = try random_text(a, &rng, 3000);
+    const start = random_text(a, &rng, 3000);
     var ref: RawList(u8) = .{};
     ref.append_slice(a, start);
     var r = Rope.from_text(a, null, ref.items);
@@ -176,7 +176,7 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
             hi = #min(hi, lo + rng.below(8));
             while (hi < ref.len() and !is_char_start(ref.items[hi])) hi += 1;
         }
-        const ins = random_text(a, &rng, if (rng.below(20) == 0) rng.below(400) else rng.below(4)) catch |err| { r.deinit(a); ref.deinit(a); mem.free(a, start); return err; };
+        const ins = random_text(a, &rng, if (rng.below(20) == 0) rng.below(400) else rng.below(4));
         const with = if (rng.below(10) == 0) ins[0..0] else ins;
         r.replace(a, lo, hi, with);
         var next: RawList(u8) = .{};
@@ -216,7 +216,7 @@ test "随机编辑（插入、删除、替换）和数组对照，结构和块�
 test "快照和原文互不影响" {
     const a = testing.allocator();
     var rng = Rng{ .s = 99 };
-    const text = try random_text(a, &rng, 20000);
+    const text = random_text(a, &rng, 20000);
     var r = Rope.from_text(a, null, text);
     var snap = r.clone(); // O(1)
     #expect(snap.tree.same_root(&r.tree)) catch |err| { snap.deinit(a); r.deinit(a); mem.free(a, text); return err; };
@@ -264,7 +264,7 @@ test "快照和原文互不影响" {
 test "slice、append、按行和按块遍历" {
     const a = testing.allocator();
     var rng = Rng{ .s = 5 };
-    const text = try random_text(a, &rng, 5000);
+    const text = random_text(a, &rng, 5000);
     var r = Rope.from_text(a, null, text);
     for _ in [0..200) {
         var lo = random_boundary(&rng, text);
@@ -349,7 +349,7 @@ test "大文本按格点并行建块，块都在 56～128 字节" {
     const a = testing.allocator();
     const pool = try tasks.Pool.init(a, .{ .threads = 3 });
     var rng = Rng{ .s = 3 };
-    const text = random_text(a, &rng, 300000) catch |err| { pool.deinit(); return err; };
+    const text = random_text(a, &rng, 300000);
     var r = Rope.from_text(a, pool, text);
     #expect(r.check()) catch |err| { r.deinit(a); mem.free(a, text); pool.deinit(); return err; };
     #expect(r.equals(text)) catch |err| { r.deinit(a); mem.free(a, text); pool.deinit(); return err; };

@@ -13,7 +13,6 @@ fn square(x: u32) u32 {
     return x * x;
 }
 
-
 fn fail(fs: io.Io) !u32 {
     fs.sleep(.from_ms(1)) catch {};
     return error.boom;
@@ -35,11 +34,11 @@ fn exercise(fs: io.Io, a: mem.Allocator, evented: bool) !void {
     const slow = try io.future(fs, a, nap, .{ fs, 200 as u64, 1 as u32 });
     const fast = try io.future(fs, a, nap, .{ fs, 1 as u64, 2 as u32 });
     const pick = [_]io.Selectable{ slow.selectable(), fast.selectable() };
-    const first = try io.select(fs, a, &pick);
+    const first = io.select(fs, a, &pick);
     try #expect(first == 1);
     try #expect(fast.is_done());
     // 已经做完的：马上返回它
-    try #expect((try io.select(fs, a, &pick)) == 1);
+    try #expect((io.select(fs, a, &pick)) == 1);
     try #expect((try fast.wait()) == 2);
     if (evented) {
         slow.cancel(); // 事件版：正在睡的马上醒，拿到 error.canceled

@@ -69,8 +69,8 @@ pub const Text = struct {
     lines: []const u32, // 每行开头的字节偏移，第一个是 0（text.line_starts）
 
     // 行表从 a 分配；bytes 不拷
-    pub fn init(a: mem.Allocator, bytes: []const u8) !Text {
-        return .{ .bytes, .lines = try text.line_starts(a, bytes) };
+    pub fn init(a: mem.Allocator, bytes: []const u8) Text {
+        return .{ .bytes, .lines = text.line_starts(a, bytes) };
     }
 
     // 位置 → 字节偏移
@@ -142,13 +142,13 @@ const Doc = struct {
     }
 
     // 重算每行的开头
-    fn reindex(self: *Doc, a: mem.Allocator) !void {
-        const fresh = try text.line_starts(a, self.bytes.items);
+    fn reindex(self: *Doc, a: mem.Allocator) void {
+        const fresh = text.line_starts(a, self.bytes.items);
         mem.free(a, self.lines);
         self.lines = fresh;
     }
 
-    fn apply(self: *Doc, a: mem.Allocator, c: protocol.TextDocumentContentChangeEvent, enc: Encoding) !void {
+    fn apply(self: *Doc, a: mem.Allocator, c: protocol.TextDocumentContentChangeEvent, enc: Encoding) void {
         switch (c) {
             .text_document_content_change_partial => |p| {
                 const s = self.view().span_of(p.range, enc);
@@ -159,7 +159,7 @@ const Doc = struct {
                 self.bytes.append_slice(a, w.text);
             },
         }
-        try self.reindex(a);
+        self.reindex(a);
     }
 };
 
@@ -185,7 +185,7 @@ pub const Documents = struct {
         var d = Doc{ .uri = mem.dupe(self.a, u8, item.uri), .language_id = &.{}, .version = item.version };
         d.language_id = mem.dupe(self.a, u8, item.language_id);
         d.bytes.append_slice(self.a, item.text);
-        d.reindex(self.a) catch |err| { d.deinit(self.a); return err; };
+        d.reindex(self.a);
         var g = self.lock.lock(self.fs);
         if (self.map.remove(item.uri)) |old| {
             var o = old;
@@ -196,10 +196,10 @@ pub const Documents = struct {
     }
 
     // didChange：按顺序套上每一处改动（后一处的位置是按套完前一处的文字算的）；没开着的不管
-    pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) !void {
+    pub fn change(self: *Documents, p: protocol.DidChangeTextDocumentParams) void {
         var g = self.lock.lock(self.fs);
         const d = self.map.get_ptr(p.text_document.uri) ?? { g.deinit(); return; };
-        for c in p.content_changes { (d.apply(self.a, c, self.encoding) catch |err| { g.deinit(); return err; }); }
+        for c in p.content_changes { (d.apply(self.a, c, self.encoding)); }
         d.version = p.text_document.version;
         g.deinit();
     }
@@ -239,23 +239,17 @@ pub const Documents = struct {
     }
 
     // 开着的文档的 URI（各拷一份，从 a 分配）
-    pub fn uris(self: *Documents, a: mem.Allocator) ![][]u8 {
+    pub fn uris(self: *Documents, a: mem.Allocator) [][]u8 {
         var g = self.lock.lock(self.fs);
         const out = mem.alloc(a, []u8, self.map.len());
         var n: usize = 0;
-        const rollback: Fn() void = || => {
-            for u in out[0..n] { mem.free(a, u); }
-            mem.free(a, out);
-        };
         var it = self.map.iter();
         while (it.next()) |e| {
             out[n] = mem.dupe(a, u8, e.key);
             n += 1;
         }
-        const outcome: ![][]u8 = out;
-        if (outcome) |_| {} else |_| { rollback(); }
         g.deinit();
-        return outcome;
+        return out;
     }
 
     pub fn len(self: *Documents) usize {
@@ -269,7 +263,7 @@ pub const Documents = struct {
 // ---------------------------------------------------------------- 文件的 URI 和路径
 
 // file:///C:/x/y.bsl → C:/x/y.bsl（%xx 解开）；Linux 的 file:///home/x → /home/x
-pub fn uri_to_path(a: mem.Allocator, uri: []const u8) ![]u8 {
+pub fn uri_to_path(a: mem.Allocator, uri: []const u8) []u8 {
     var rest = uri;
     if (rest.len >= 7 and rest[0..7] == "file://") rest = rest[7..];
     // Windows 的 /C:/… 去掉打头的 /（VS Code 写成 /c%3A/…）
@@ -359,14 +353,14 @@ test "文档表：打开、增量改（跨行、插入、删除、整篇换）�
             .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 11), .end = at(1, 4) }, .text = " " } }, // 跨行删
             .{ .text_document_content_change_partial = .{ .range = .{ .start = at(0, 0), .end = at(0, 0) }, .text = "pub " } },
         };
-        try docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes });
+        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 2 }, .content_changes = &changes });
         const after = (try docs.get(arena.allocator(), "file:///a.bsl")).!;
         try #expect(after.version == 2);
         try #expect(after.text.bytes == "pub fn main() { y + 中;\n}\n");
         try #expect(after.text.lines.len == 3);
         try #expect(before.text.bytes == "fn main() {\n    x;\n}\n"); // 先拿的那份没变
         const whole = [_]protocol.TextDocumentContentChangeEvent{.{ .text_document_content_change_whole_document = .{ .text = "x" } }};
-        try docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole });
+        docs.change(.{ .text_document = .{ .uri = "file:///a.bsl", .version = 3 }, .content_changes = &whole });
         try #expect((try docs.get(arena.allocator(), "file:///a.bsl")).!.text.bytes == "x");
         docs.close("file:///a.bsl");
         try #expect(docs.len() == 0);
@@ -383,15 +377,15 @@ test "文件的 URI 和路径互换：%xx 解开、Windows 的盘符去掉打头
     const run_checks: Fn() !void = || => {
         const a = arena.allocator();
         if (io.path.drive_letters) {
-            try #expect((try uri_to_path(a, "file:///C:/x/a%20b.bsl")) == "C:/x/a b.bsl");
-            try #expect((try uri_to_path(a, "file:///c%3A/x/y.bsl")) == "C:/x/y.bsl");
-            try #expect((try uri_to_path(a, "file:///c:/x/y.bsl")) == "C:/x/y.bsl");
+            try #expect((uri_to_path(a, "file:///C:/x/a%20b.bsl")) == "C:/x/a b.bsl");
+            try #expect((uri_to_path(a, "file:///c%3A/x/y.bsl")) == "C:/x/y.bsl");
+            try #expect((uri_to_path(a, "file:///c:/x/y.bsl")) == "C:/x/y.bsl");
             try #expect((try path_to_uri(a, "C:\\x\\a b.bsl")) == "file:///C:/x/a%20b.bsl");
         } else {
-            try #expect((try uri_to_path(a, "file:///home/x/a%20b.bsl")) == "/home/x/a b.bsl");
+            try #expect((uri_to_path(a, "file:///home/x/a%20b.bsl")) == "/home/x/a b.bsl");
             try #expect((try path_to_uri(a, "/home/x/a b.bsl")) == "file:///home/x/a%20b.bsl");
         }
-        try #expect((try uri_to_path(a, "file:///%E4%B8%AD.bsl")) != "");
+        try #expect((uri_to_path(a, "file:///%E4%B8%AD.bsl")) != "");
     };
     const result = run_checks();
     arena.deinit();

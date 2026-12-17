@@ -480,7 +480,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             return error_expr(b, s);
         }
         const rel = pe.data.str;
-        const path = io.path.sibling(b.al(), b.x.c.src().path, rel).!; // 相对源文件；绝对路径照用
+        const path = io.path.sibling(b.al(), b.x.c.src().path, rel); // 相对源文件；绝对路径照用
         const text = io.read_file(io.blocking(), b.al(), path) catch |e| {
             rep(b, "S004", args[0].span, $"cannot read '{path}': {#error_name(e)}");
             return error_expr(b, s);
@@ -496,7 +496,7 @@ fn builtin_inner(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) 
             rep(b, "S019", args[0].span, $"the path must be known at compile time");
             return error_expr(b, s);
         }
-        const path = io.path.sibling(b.al(), b.x.c.src().path, pe.data.str).!; // 相对源文件；绝对路径照用
+        const path = io.path.sibling(b.al(), b.x.c.src().path, pe.data.str); // 相对源文件；绝对路径照用
         if (!io.exists(io.blocking(), path)) {
             rep(b, "S004", args[0].span, $"cannot read '{path}'");
             return error_expr(b, s);
@@ -1632,7 +1632,7 @@ fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
     if (unit >= w.prog.units.items.len) return null;
     var lines: LineIndex = undefined;
     if (w.doc_lines.get(unit)) |existing| lines = existing else {
-        const l = LineIndex.init(w.a, w.prog.units.items[unit].text).!;
+        const l = LineIndex.init(w.a, w.prog.units.items[unit].text);
         w.doc_lines.put(w.a, unit, l);
         lines = l;
     }

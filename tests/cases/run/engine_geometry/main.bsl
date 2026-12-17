@@ -95,22 +95,22 @@ test "SVG 图形：圆、带圆角的矩形、折线和多边形、线段按文�
 test "三角网格：立方体的体积、面积、封闭、相对原点转 f32、缩放" {
     const a = testing.allocator();
     var m = TriMesh{};
-    for i in [0..8) { (m.add_vertex(a, .{ .x = ((i & 1) * 2) as f64, .y = (((i >> 1) & 1) * 2) as f64, .z = (((i >> 2) & 1) * 2) as f64 }) catch |err| { m.deinit(a); return err; }); }
+    for i in [0..8) { (m.add_vertex(a, .{ .x = ((i & 1) * 2) as f64, .y = (((i >> 1) & 1) * 2) as f64, .z = (((i >> 2) & 1) * 2) as f64 })); }
     // 六个面，从外面看逆时针
     const f = [12][3]u32{ .{ 0, 2, 1 }, .{ 1, 2, 3 }, .{ 4, 5, 6 }, .{ 5, 7, 6 }, .{ 0, 1, 4 }, .{ 1, 5, 4 }, .{ 2, 6, 3 }, .{ 3, 6, 7 }, .{ 0, 4, 2 }, .{ 2, 4, 6 }, .{ 1, 3, 5 }, .{ 3, 7, 5 } };
-    for t in f { (m.add_triangle(a, t[0], t[1], t[2], 0) catch |err| { m.deinit(a); return err; }); }
+    for t in f { (m.add_triangle(a, t[0], t[1], t[2], 0)); }
     #expect(approx(m.volume(), 8)) catch |err| { m.deinit(a); return err; };
     #expect(approx(m.area(), 24)) catch |err| { m.deinit(a); return err; };
-    #expect(m.is_closed(a) catch |err| { m.deinit(a); return err; }) catch |err| { m.deinit(a); return err; };
+    #expect(m.is_closed(a)) catch |err| { m.deinit(a); return err; };
     #expect(m.bounds().max == RVec3{ .x = 2, .y = 2, .z = 2 }) catch |err| { m.deinit(a); return err; };
-    const local = m.positions_local(a, null, .{ .x = 1, .y = 1, .z = 1 }) catch |err| { m.deinit(a); return err; };
+    const local = m.positions_local(a, null, .{ .x = 1, .y = 1, .z = 1 });
     const run_checks: Fn() !void = || => {
         try #expect(local[0] == -1.0 and local[21] == 1.0);
         m.scale(0.001); // 毫米转米
         try #expect(approx(m.volume() * 1e9, 8));
         m.indices.items = m.indices.items[0..^3]; // 拿掉一个三角形：不封闭
-        try #expect(!(try m.is_closed(a)));
-        try m.add_triangle(a, 0, 1, 2, 7);
+        try #expect(!(m.is_closed(a)));
+        m.add_triangle(a, 0, 1, 2, 7);
         try #expect(m.tag(m.triangle_count() - 1) == 7);
         try #expect(m.tag(0) == 0);
     };

@@ -737,7 +737,7 @@ pub const Pdb = struct {
         a: mem.Allocator,
         all: ?*RawList(Spot),
 
-        fn offer(self: *LineMatch, isect: u16, off: u32, line: u32) !void {
+        fn offer(self: *LineMatch, isect: u16, off: u32, line: u32) void {
             if (self.all) |items| {
                 if (line < self.line) items.clear();
                 if (line <= self.line) items.push(self.a, .{ .isect, .off });
@@ -784,7 +784,7 @@ pub const Pdb = struct {
                 while (ranges.next()) |row| {
                     if (row.low >= size or row.pos.line < line or row.pos.line > best.line or row.pos.line >= site_line) continue;
                     if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
-                    try best.offer(seg, #checked_add(code, row.low) ?? continue, row.pos.line);
+                    best.offer(seg, #checked_add(code, row.low) ?? continue, row.pos.line);
                     site_line = row.pos.line;
                 }
             }
@@ -832,7 +832,7 @@ pub const Pdb = struct {
                                 const lo = reloc_off + (try u32_at(d, q));
                                 const ln = (try u32_at(d, q + 4)) & 0xffffff;
                                 if (ln >= line and ln < first_line) {
-                                    try best.offer(reloc_seg, lo, ln);
+                                    best.offer(reloc_seg, lo, ln);
                                     first_line = ln;
                                 }
                                 q += 8;

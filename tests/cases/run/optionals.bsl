@@ -100,7 +100,7 @@ pub fn main() void {
     io.println($"widen {n1} {n2} {n3}");
     const ro: ?[]const u8 = some_name; // ?[]u8 → ?[]const u8（只差 const，表示一样）
     io.println($"ro {ro.!}");
-    io.println($"picked {#tag_name(pick(true) catch .green)} {#tag_name(pick(false) catch .red)}");
+    io.println($"picked {#tag_name(pick(true))} {#tag_name(pick(false))}");
     io.println($"caught {digits_or_null("42") ?? 0} {if (digits_or_null("4x") == null) "null" else "?"} {(maybe_digits("7") catch null) ?? 0} {(maybe_digits("") catch null) ?? 9}");
 }
 
@@ -128,10 +128,9 @@ fn maybe_digits(s: []const u8) !?u32 {
 }
 
 // !Color 上 if 的两支直接写 .red / .green（落到 Color 再包）
-fn pick(warm: bool) !Color {
+fn pick(warm: bool) Color {
     return if (warm) .red else .green;
 }
-
 
 fn digits(s: []const u8) !u32 {
     var n: u32 = 0;

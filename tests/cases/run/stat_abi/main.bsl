@@ -27,9 +27,9 @@ pub fn main() !void {
     var dir = try io.TempDir.create(a, "basalt-stat");
     const base = c.dupe_z(a, dir.path);
     compare(base) catch |err| { c.free_z(a, base); dir.deinit(); return err; };
-    const file = dir.file(a, "sample") catch |err| { c.free_z(a, base); dir.deinit(); return err; };
+    const file = dir.file(a, "sample");
     const path = c.dupe_z(a, file);
-    const link = dir.file(a, "link") catch |err| { c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    const link = dir.file(a, "link");
     const alias = c.dupe_z(a, link);
     const fs = io.blocking();
     io.write_file(fs, file, "basalt") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
@@ -40,7 +40,7 @@ pub fn main() !void {
         compare(path) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
         compare(alias) catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
     }
-    const child = dir.file(a, "sample/child") catch |err| { c.free_z(a, alias); mem.free(a, link); c.free_z(a, path); mem.free(a, file); c.free_z(a, base); dir.deinit(); return err; };
+    const child = dir.file(a, "sample/child");
     const run_main: Fn() !void = || => {
         try #expect_error(error.not_dir, fs.stat(child));
         try fs.delete(file);

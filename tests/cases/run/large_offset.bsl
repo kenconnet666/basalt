@@ -9,7 +9,7 @@ import std.sys.posix;
 pub fn main() !void {
     const a = mem.c_allocator();
     var dir = try io.TempDir.create(a, "basalt-offset");
-    const path = dir.file(a, "sparse") catch |err| { dir.deinit(); return err; };
+    const path = dir.file(a, "sparse");
     var fs = io.blocking();
     const offset: u64 = 0x100000011;
     const writer = fs.open(path, .{ .read = true, .write = true, .create = true, .exclusive = true }) catch |err| { mem.free(a, path); dir.deinit(); return err; };

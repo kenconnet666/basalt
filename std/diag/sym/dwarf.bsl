@@ -523,8 +523,8 @@ pub const Dwarf = struct {
             var loc_file: []const u8 = "";
             var loc_line: u32 = 0;
             if (lh != null) {
-                if (try self.line_row(lh, addr)) |r| {
-                    loc_file = try lh.path(out, u, r.file);
+                if (self.line_row(lh, addr)) |r| {
+                    loc_file = lh.path(out, u, r.file);
                     loc_line = r.line;
                 }
             }
@@ -546,7 +546,7 @@ pub const Dwarf = struct {
                     .inlined = m.die.tag == tag_inlined_subroutine,
                 });
                 if (m.die.tag == tag_inlined_subroutine) {
-                    loc_file = if (lh != null) (try lh.path(out, u, m.die.call_file)) else "";
+                    loc_file = if (lh != null) (lh.path(out, u, m.die.call_file)) else "";
                     loc_line = m.die.call_line as u32;
                 }
             }
@@ -619,7 +619,7 @@ pub const Dwarf = struct {
     }
 
     // 跑行号程序：addr 落在哪一行（取地址不超过 addr、下一行比 addr 大的那行）
-    fn line_row(self: *const Dwarf, h: LineHeader, addr: u64) !?Row {
+    fn line_row(self: *const Dwarf, h: LineHeader, addr: u64) ?Row {
         var c = Cursor{ .order = self.s.order, .b = h.prog };
         var st = LineState{ .is_stmt = h.default_is_stmt };
         var prev: ?Row = null; // 上一行（地址已定，等下一行的地址来确定范围）
@@ -1092,7 +1092,7 @@ pub const Dwarf = struct {
                 if (ln < line or ln > best_line) continue;
                 while (matches.items.len <= e.file as usize) matches.push(null);
                 if (matches.items[e.file as usize] == null) {
-                    const path = h.path(out, u, e.file) catch |err| { matches.deinit(); return err; };
+                    const path = h.path(out, u, e.file);
                     matches.items[e.file as usize] = path_ends_with(path, file_suffix);
                 }
                 if (!matches.items[e.file as usize].!) continue;
@@ -1158,7 +1158,7 @@ const LineHeader = struct {
     }
 
     // 文件号 → 完整路径（相对的拼上目录和单元的 comp_dir；从 out 分配）
-    fn path(self: *const LineHeader, out: mem.Allocator, u: *const Unit, idx: u64) ![]const u8 {
+    fn path(self: *const LineHeader, out: mem.Allocator, u: *const Unit, idx: u64) []const u8 {
         var name: []const u8 = "";
         var dir: []const u8 = "";
         if (self.version >= 5) {

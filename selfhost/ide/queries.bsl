@@ -754,7 +754,7 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
     };
     // 新名字要是一个普通的名字（切出来只有一个 identifier，不是关键字）
     var diags = lexer.Diags{ .a };
-    const toks = lexer.lex(a, new_name, &diags).!;
+    const toks = lexer.lex(a, new_name, &diags);
     if (toks.len != 2 or toks[0].kind != .identifier or toks[0].begin != 0 or toks[0].end != new_name.len or diags.list.items.len != 0) {
         const exit_value: Renamed = .{ .why = fmt.alloc_print(a, $"'{new_name}' isn't a name") };
         diags.deinit();
@@ -1104,7 +1104,7 @@ fn find_path(a: mem.Allocator, n: *ast.Node, begin: u32, end: u32, path: *RawLis
         best.append_slice(a, path.items);
     }
     var kids: RawList(*ast.Node) = .{};
-    ast.children(a, n, &kids).!;
+    ast.children(a, n, &kids);
     for k in kids.items { find_path(a, k, begin, end, path, best); }
     _ = path.pop();
     kids.deinit(a);
@@ -1485,9 +1485,9 @@ const Fixture = struct {
         var arena = mem.Arena.init(a);
         const al = arena.allocator();
         var tmp = try io.TempDir.create(a, fmt.alloc_print(al, $"basalt-{name}"));
-        for f in files { (io.write_file(io.blocking(), tmp.file(al, f[0]) catch |err| { tmp.deinit(); return err; }, f[1]) catch |err| { tmp.deinit(); return err; }); }
+        for f in files { (io.write_file(io.blocking(), tmp.file(al, f[0]), f[1]) catch |err| { tmp.deinit(); return err; }); }
         var s = analysis.Session.init(a);
-        const outcome: !Fixture = .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry) catch |err| { s.deinit(); tmp.deinit(); return err; }) catch |err| { s.deinit(); tmp.deinit(); return err; } };
+        const outcome: !Fixture = .{ .arena, .tmp, .an = s.analyze(tmp.file(al, entry)) };
         s.deinit();
         if (outcome) |_| {} else |_| { tmp.deinit(); }
         return outcome;
@@ -1500,7 +1500,7 @@ const Fixture = struct {
     }
 
     fn unit(self: *Fixture, file: []const u8) u32 {
-        return self.an.unit_of(self.arena.allocator(), self.tmp.file(self.arena.allocator(), file).!).!;
+        return self.an.unit_of(self.arena.allocator(), self.tmp.file(self.arena.allocator(), file)).!;
     }
 
     // 文件里第一次出现 s 的偏移

@@ -36,7 +36,7 @@ fn race(fs: io.Io, a: mem.Allocator) !void {
     const slow = try io.future(fs, a, nap, .{ fs, 200 as u64, 1 as u32 });
     const fast = try io.future(fs, a, nap, .{ fs, 1 as u64, 2 as u32 });
     const pick = [_]io.Selectable{ slow.selectable(), fast.selectable() };
-    try #expect((try io.select(fs, a, &pick)) == 1);
+    try #expect((io.select(fs, a, &pick)) == 1);
     try #expect(time.Instant.now().since(t0).ns == 1_000_000); // 正好 1 ms 以后
     try #expect((try fast.wait()) == 2);
     slow.cancel(); // 正在睡的马上醒

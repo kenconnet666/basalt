@@ -43,7 +43,7 @@ const TraceFile = struct {
             var old = List(io.Stat).init(al);
             var paths = List([]const u8).init(al);
             for e in entries {
-                const p = io.path.join(al, dir, e.name).!;
+                const p = io.path.join(al, dir, e.name);
                 if (io.fs.stat_path(p)) |st| {
                     old.push(st);
                     paths.push(p);
@@ -193,15 +193,15 @@ pub const Server = struct {
             self.changed(srv, msg.a, id.text_document.uri);
             self.want_remarks(srv, msg.a, id.text_document.uri);
         } else if (m == "workspace/didChangeWatchedFiles") { // 磁盘上的变了：开着的都重查（编辑器里改的照旧用没存盘的那份）
-            const uris = srv.docs.uris(msg.a) catch return;
+            const uris = srv.docs.uris(msg.a);
             for u in uris { self.changed(srv, msg.a, u); }
         } else if (m == "textDocument/didClose") {
             const id = msg.params(UriOnly) catch return;
-            const path = lsp.uri_to_path(msg.a, id.text_document.uri) catch return;
+            const path = lsp.uri_to_path(msg.a, id.text_document.uri);
             var g = self.session_lock.lock(self.fs);
-            self.session.set_file(path, null) catch {};
+            self.session.set_file(path, null);
             g.deinit();
-            self.replace(path, null) catch {}; // 拿掉不分配
+            self.replace(path, null); // 拿掉不分配
             self.diags.closed(srv, msg.a, path);
         }
     }
@@ -212,7 +212,7 @@ pub const Server = struct {
         const enc = srv.docs.encoding;
         if (m == "textDocument/completion") { // 按文档现在的文字，当场再查
             const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
-            const path = lsp.uri_to_path(a, p.text_document.uri) catch return;
+            const path = lsp.uri_to_path(a, p.text_document.uri);
             const doc = (srv.docs.get(a, p.text_document.uri) catch null);
             if (doc == null) {
                 req.reply(json.Raw{ .text = "null" }) catch {};
@@ -247,12 +247,12 @@ pub const Server = struct {
         }
         if (m == "callHierarchy/incomingCalls" or m == "callHierarchy/outgoingCalls") { // 参数是上一步给的那一项：按它的文件和名字的位置找回来
             const p = req.params_or_fail(CallParams) ?? return;
-            const e = self.acquire(lsp.uri_to_path(a, p.item.uri) catch return);
+            const e = self.acquire(lsp.uri_to_path(a, p.item.uri));
             if (e == null) {
                 req.reply(json.Raw{ .text = "[]" }) catch {};
                 return;
             }
-            const unit = e.an.unit_of(a, lsp.uri_to_path(a, p.item.uri) catch { self.release(e); return; });
+            const unit = e.an.unit_of(a, lsp.uri_to_path(a, p.item.uri));
             if (unit == null) {
                 req.reply(json.Raw{ .text = "[]" }) catch {};
                 self.release(e);
@@ -264,7 +264,7 @@ pub const Server = struct {
             return;
         }
         const id = req.params_or_fail(UriOnly) ?? return;
-        const path = lsp.uri_to_path(a, id.text_document.uri) catch return;
+        const path = lsp.uri_to_path(a, id.text_document.uri);
         self.wait_fresh(srv, a, id.text_document.uri, path);
         const e = self.acquire(path) ?? self.acquire_including(a, path);
         if (e == null) {
@@ -462,34 +462,34 @@ pub const Server = struct {
 
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
     fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
-        const path = try lsp.uri_to_path(a, uri);
+        const path = lsp.uri_to_path(a, uri);
         const doc = (try srv.docs.get(a, uri)) ?? return;
         var g = self.session_lock.lock(self.fs);
-        self.session.set_file(path, doc.text.bytes) catch |cause| { g.deinit(); return cause; };
-        const an = (self.session.analyze(path) catch |cause| { g.deinit(); return cause; });
+        self.session.set_file(path, doc.text.bytes);
+        const an = (self.session.analyze(path));
         g.deinit();
 
         const diags = analysis.diagnostics(an, a, srv.docs.encoding) catch |err| {
             an.destroy();
             return err;
         };
-        try self.install(path, an, doc.version);
+        self.install(path, an, doc.version);
         try self.diags.analyzed(srv, a, diags);
     }
 
     // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
     fn collect_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
-        const path = lsp.uri_to_path(a, uri) catch return;
+        const path = lsp.uri_to_path(a, uri);
         const found = analysis.remark_diagnostics(a, path, srv.docs.encoding);
         if (!srv.docs.contains(uri)) return; // 收的时候关掉了
         self.diags.remarked(srv, a, path, found) catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
     }
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
-    fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) !void {
+    fn install(self: *Server, path: []const u8, an: *analysis.Analysis, version: i32) void {
         const e = mem.create(self.a, Entry);
         e.* = .{ .path = mem.dupe(self.a, u8, path), .an, .version };
-        self.replace(path, e) catch |cause| { mem.free(self.a, e.path); mem.destroy(self.a, e); an.destroy(); return cause; };
+        self.replace(path, e);
     }
 
     // 随便哪个开着的文档的分析（按名字找符号用；引用加一，用完 release）
@@ -555,7 +555,7 @@ pub const Server = struct {
     }
 
     // 表里 path 的分析换成 e（null 是拿掉）；换下来的那份还有请求在查的由最后一个查完的放
-    fn replace(self: *Server, path: []const u8, e: ?*Entry) !void {
+    fn replace(self: *Server, path: []const u8, e: ?*Entry) void {
         var g = self.table_lock.lock(self.fs);
         const old = self.analyses.remove(path);
         if (e != null) (self.analyses.put(self.a, e.path, e));
@@ -727,7 +727,7 @@ const Diagnostics = struct {
             try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } });
             return;
         }
-        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = try merge(tmp, f.found, f.remarks) } });
+        try srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = merge(tmp, f.found, f.remarks) } });
     }
 
     fn free_file(self: *Diagnostics, f: *File) void {
@@ -746,7 +746,7 @@ const Diagnostics = struct {
 };
 
 // 两个 Diagnostic[] 的 JSON 并成一个（null 是没有；至少一个不是 null）
-fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) ![]const u8 {
+fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) []const u8 {
     const p = x ?? return y.!;
     const q = y ?? return p;
     return fmt.alloc_print(a, $"[{p[1 .. ^1]},{q[1 .. ^1]}]");

@@ -465,25 +465,14 @@ fn zero_of(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
     return if (t.data == .float) mk(b, t, s, .{ .float = 0 }) else mk(b, t, s, .{ .int = 0 });
 }
 
-// 出错就跳出整个查询：算 call，错误记进 res（Set.try_put 是 !bool，只看错）；不会出错的（排序）照常算
-fn query_step(b: *Body, into: *hir.Block, call: ?*hir.Expr, res: *hir.Local, all: *hir.While, s: ast.Span) void {
+// 收进容器、排序的一步：当语句算（push / put 分配失败停下，同 std 的容器）
+fn query_step(b: *Body, into: *hir.Block, call: ?*hir.Expr, s: ast.Span) void {
     const c = call ?? return;
-    if (is_err(c.ty)) return;
-    if (c.ty.data != .error_union) {
-        into.stmts.push(b.al(), st(b, s, .{ .expr = c }));
-        return;
-    }
-    const step_t = res.ty;
-    const t = hidden_local(b, "__r", c.ty, s);
-    into.stmts.push(b.al(), var_stmt(b, s, t, c));
-    const bad = new_block(b, s);
-    const code = mk(b, b.tt().any_error(), s, .{ .err_code = local_ref(b, t, s) });
-    bad.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, res, s), .rhs = mk(b, step_t, s, .{ .err_wrap_err = code }) } }));
-    bad.stmts.push(b.al(), st(b, s, .{ .break_ = .{ .target = all } }));
-    into.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, b.tt().bool_t, s, .{ .err_is_err = local_ref(b, t, s) }), .then = st(b, s, .{ .block = bad }), .otherwise = null } }));
+    if (!is_err(c.ty)) into.stmts.push(b.al(), st(b, s, .{ .expr = c }));
 }
 
-// into list(a) / set(a) / group … by … into map(a)：收进 std 的容器，出错时放掉收了的、交出错误；
+// into list(a) / set(a) / group … by … into map(a)：收进 std 的容器（RawList(T) / Set(T) / HashMap(K, RawList(V))，
+// 分配失败停下，同 push）；
 // orderby 前面的子句展开时把范围变量收成记录（push 进临时的 List），排好以后一个个记录接着查后面的
 fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const s = n.span;
@@ -497,12 +486,8 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         rep(b, "S002", q.alloc.!.span, $"'into list(a)' takes a mem.Allocator, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
-    const step_t = tt.error_union(tt.void_t);
     const pre = new_block(b, s);
     const av = hoist(b, a, pre, "__alloc");
-    const res = hidden_local(b, "__step", step_t, s); // 每次 push 的结果：出错就跳出整个
-    res.is_mut = true;
-    pre.stmts.push(b.al(), var_stmt(b, s, res, mk(b, step_t, s, .{ .err_wrap_ok = null })));
     const all = new_while(b);
     all.once = true;
     const top = new_block(b, s);
@@ -529,12 +514,12 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             slot.is_mut = true;
             body.stmts.push(b.al(), var_stmt(b, s, slot, found));
             const fresh = new_block(b, s); // 没有这一组：放一个空的 List
-            query_step(b, fresh, method_call(b, local_ref(b, coll.!, s), "try_put", &.{ av, kk, empty_init(b, group_list.!, s) }, s), res, all, s);
+            query_step(b, fresh, method_call(b, local_ref(b, coll.!, s), "put", &.{ av, kk, empty_init(b, group_list.!, s) }, s), s);
             if (method_call(b, local_ref(b, coll.!, s), "get_ptr", &.{kk}, s)) |again| fresh.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, slot, s), .rhs = again } }));
             const missing = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, slot, s) }) } });
             body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = missing, .then = st(b, s, .{ .block = fresh }), .otherwise = null } }));
             const list = mk(b, found.ty.data.optional, s, .{ .opt_value = .{ .opt = local_ref(b, slot, s), .checked = false } });
-            query_step(b, body, method_call(b, list, "try_push", &.{ av, v }, s), res, all, s);
+            query_step(b, body, method_call(b, list, "push", &.{ av, v }, s), s);
             return;
         }
         const v = query_select(b, q);
@@ -544,7 +529,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             const lt = (if (set) std_instance(b, "std.core.collections.hash_map", "Set", &.{v.ty}, s) else std_instance(b, "std.core.collections.list", "RawList", &.{v.ty}, s)) ?? return;
             coll = coll_start(b, pre, lt, s);
         }
-        query_step(b, body, method_call(b, local_ref(b, coll.!, s), if (set) "try_put" else "try_push", &.{ av, v }, s), res, all, s);
+        query_step(b, body, method_call(b, local_ref(b, coll.!, s), if (set) "put" else "push", &.{ av, v }, s), s);
     };
     var order_at = q.clauses.len;
     for c, i in q.clauses, [0..) {
@@ -585,7 +570,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             rl.is_mut = true;
             recs = rl;
             pre.stmts.push(b.al(), var_stmt(b, s, rl, empty_init(b, rt, s))); // 在整个查询前面（出错跳出也放得掉）
-            query_step(b, body, method_call(b, local_ref(b, rl, s), "try_push", &.{ av, mk(b, rec_t.!, s, .{ .struct_init = vals.to_owned_slice() }) }, s), res, all, s);
+            query_step(b, body, method_call(b, local_ref(b, rl, s), "push", &.{ av, mk(b, rec_t.!, s, .{ .struct_init = vals.to_owned_slice() }) }, s), s);
         } };
         query_clauses(b, &r, 0, order_at, top);
         if (recs) |rl| {
@@ -613,7 +598,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     for x, k in args, [0..) {
                         if (k < ips.len) call_args.push(coerce(b, x, ips[k]));
                     }
-                    query_step(b, top, mk(b, inst.ty.!.data.function.ret, s, .{ .call = .{ .callee = inst, .args = call_args.to_owned_slice() } }), res, all, s);
+                    query_step(b, top, mk(b, inst.ty.!.data.function.ret, s, .{ .call = .{ .callee = inst, .args = call_args.to_owned_slice() } }), s);
                 }
             } else if (ss == null) {
                 rep(b, "S004", oc.span, $"'orderby' needs std.core.sort (import std.core.sort)");
@@ -649,49 +634,12 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     }
     all.body = st(b, s, .{ .block = top });
     pre.stmts.push(b.al(), st(b, s, .{ .while_ = all }));
-    if (recs) |rl| { // 排序的临时记录：不管成不成都放掉（放在整个查询后面）
+    if (recs) |rl| { // 排序的临时记录：放掉（放在整个查询后面）
         if (method_call(b, local_ref(b, rl, s), "deinit", &.{av}, s)) |free| pre.stmts.push(b.al(), st(b, s, .{ .expr = free }));
     }
     const cl = coll;
     if (cl == null) return error_expr(b, s); // 查出值的地方报过错了
-    const out_t = tt.error_union(cl.ty);
-    const out = hidden_local(b, "__query", out_t, s);
-    out.is_mut = true;
-    pre.stmts.push(b.al(), var_stmt(b, s, out, null));
-    // 出错：放掉收了的（组里的每个 List 和表），交出错误
-    const fail = new_block(b, s);
-    if (q.group_key != null) {
-        if (method_call(b, local_ref(b, cl, s), "iter", &.{}, s)) |it_v| {
-            const it = hidden_local(b, "__it", it_v.ty, s);
-            it.is_mut = true;
-            fail.stmts.push(b.al(), var_stmt(b, s, it, it_v));
-            const loop = new_while(b);
-            const body = new_block(b, s);
-            if (method_call(b, local_ref(b, it, s), "next", &.{}, s)) |nx| {
-                const ot = nx.ty;
-                const e = hidden_local(b, "__entry", ot, s);
-                body.stmts.push(b.al(), var_stmt(b, s, e, nx));
-                const empty = mk(b, tt.bool_t, s, .{ .unary = .{ .op = .not, .operand = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, e, s) }) } });
-                body.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = empty, .then = st(b, s, .{ .break_ = .{ .target = loop } }), .otherwise = null } }));
-                const ent = mk(b, ot.data.optional, s, .{ .opt_value = .{ .opt = local_ref(b, e, s), .checked = false } });
-                const et = ot.data.optional.data.pointer.elem;
-                if (et.data == .struct_) {
-                    if (et.data.struct_.field_index("value")) |vi| {
-                        const val = mk(b, et.data.struct_.fields.items[vi].ty, s, .{ .field = .{ .base = mk(b, et, s, .{ .deref = ent }), .index = vi as u32 } });
-                        if (method_call(b, val, "deinit", &.{av}, s)) |d| body.stmts.push(b.al(), st(b, s, .{ .expr = d }));
-                    }
-                }
-            }
-            loop.body = st(b, s, .{ .block = body });
-            fail.stmts.push(b.al(), st(b, s, .{ .while_ = loop }));
-        }
-    }
-    if (method_call(b, local_ref(b, cl, s), "deinit", &.{av}, s)) |d| fail.stmts.push(b.al(), st(b, s, .{ .expr = d }));
-    fail.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_err = mk(b, tt.any_error(), s, .{ .err_code = local_ref(b, res, s) }) }) } }));
-    const ok = new_block(b, s);
-    ok.stmts.push(b.al(), st(b, s, .{ .assign = .{ .lhs = local_ref(b, out, s), .rhs = mk(b, out_t, s, .{ .err_wrap_ok = local_ref(b, cl, s) }) } }));
-    pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = mk(b, tt.bool_t, s, .{ .err_is_err = local_ref(b, res, s) }), .then = st(b, s, .{ .block = fail }), .otherwise = st(b, s, .{ .block = ok }) } }));
-    return stmt_expr(b, out_t, s, pre, local_ref(b, out, s));
+    return stmt_expr(b, cl.ty, s, pre, local_ref(b, cl, s));
 }
 
 fn coll_start(b: *Body, pre: *hir.Block, t: *Type, s: ast.Span) *hir.Local {

@@ -4,8 +4,8 @@ import std.heap;
 import std.core.regex;
 
 pub fn main() !void {
-    var ok = try regex.compile_static(heap.gpa(), "[a-z]+");
+    var ok = regex.compile_static(heap.gpa(), "[a-z]+");
     ok.deinit();
-    var bad = try regex.compile_static(heap.gpa(), "ab(c"); // #error(S029): regex: bad pattern here
+    var bad = regex.compile_static(heap.gpa(), "ab(c"); // #error(S029): regex: bad pattern here
     bad.deinit();
 }

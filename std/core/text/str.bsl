@@ -239,20 +239,20 @@ pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
 }
 
 // ASCII 的字母换成小写 / 大写（别的字节原样；完整的大小写映射在 std.core.text）；结果从 a 分配
-pub fn to_lower_ascii(s: []const u8, a: mem.Allocator) ![]u8 {
+pub fn to_lower_ascii(s: []const u8, a: mem.Allocator) []u8 {
     const out = mem.alloc(a, u8, s.len);
     for c, i in s, [0..) { out[i] = if (c >= 'A' and c <= 'Z') c + 32 else c; }
     return out;
 }
 
-pub fn to_upper_ascii(s: []const u8, a: mem.Allocator) ![]u8 {
+pub fn to_upper_ascii(s: []const u8, a: mem.Allocator) []u8 {
     const out = mem.alloc(a, u8, s.len);
     for c, i in s, [0..) { out[i] = if (c >= 'a' and c <= 'z') c - 32 else c; }
     return out;
 }
 
 // 把每一处 old 换成 new（不重叠，从左往右）；old 不能是空的；结果从 a 分配
-pub fn replace(s: []const u8, a: mem.Allocator, old: []const u8, new: []const u8) ![]u8 {
+pub fn replace(s: []const u8, a: mem.Allocator, old: []const u8, new: []const u8) []u8 {
     if (old.len == 0) #panic("str.replace: the text to replace is empty");
     const n = count(s, old);
     const out = mem.alloc(a, u8, s.len - n * old.len + n * new.len);
@@ -270,7 +270,7 @@ pub fn replace(s: []const u8, a: mem.Allocator, old: []const u8, new: []const u8
 }
 
 // 重复 n 次；结果从 a 分配
-pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) ![]u8 {
+pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) []u8 {
     const out = mem.alloc(a, u8, s.len * n);
     for i in [0..n) { mem.copy(out[i * s.len .. (i + 1) * s.len], s); }
     return out;
@@ -355,13 +355,13 @@ test "切开：按分隔符、行、切一次" {
 
 test "要分配的：大小写、替换、重复、接起来" {
     const a = testing.allocator();
-    const up = try to_upper_ascii("abc 中", a);
+    const up = to_upper_ascii("abc 中", a);
     #expect(up == "ABC 中") catch |err| { mem.free(a, up); return err; };
-    const low = to_lower_ascii("ABC", a) catch |err| { mem.free(a, up); return err; };
+    const low = to_lower_ascii("ABC", a);
     #expect(low == "abc") catch |err| { mem.free(a, low); mem.free(a, up); return err; };
-    const r = replace("a-b-c", a, "-", "--") catch |err| { mem.free(a, low); mem.free(a, up); return err; };
+    const r = replace("a-b-c", a, "-", "--");
     #expect(r == "a--b--c") catch |err| { mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
-    const rep = repeat("ab", a, 3) catch |err| { mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
+    const rep = repeat("ab", a, 3);
     #expect(rep == "ababab") catch |err| { mem.free(a, rep); mem.free(a, r); mem.free(a, low); mem.free(a, up); return err; };
     const parts = [_][]const u8{ "x", "y", "z" };
     const j = (&parts).join(a, ", ");

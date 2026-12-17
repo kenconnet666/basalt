@@ -29,7 +29,7 @@ fn expand_workspace(al: mem.Allocator, paths: *RawList([]const u8)) void {
     if (paths.items.len == 0) paths.push(al, dir);
     const ms = workspace.members(al, dir) ?? return;
     paths.clear();
-    for m in ms { paths.push(al, io.path.join(al, dir, m).!); }
+    for m in ms { paths.push(al, io.path.join(al, dir, m)); }
 }
 
 pub fn fmt_cmd(a: mem.Allocator, args: []const []const u8) u8 {
@@ -131,7 +131,7 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         const text = ed.apply(al).!;
         files += 1;
         applied += keep.items.len;
-        const shown = io.path.display(al, f.path).!;
+        const shown = io.path.display(al, f.path);
         if (check) {
             for e in keep.items { io.println($"{shown}: {e.title}"); }
         } else {
@@ -216,7 +216,7 @@ fn collect(al: mem.Allocator, p: []const u8, out: *RawList([]const u8)) void {
         return;
     };
     const base = if (p.starts_with("./")) p[2..] else p; // 显示时不带开头的 ./
-    for rel in files { out.push(al, if (base == "." or base.len == 0) rel else io.path.join(al, base, rel).!); }
+    for rel in files { out.push(al, if (base == "." or base.len == 0) rel else io.path.join(al, base, rel)); }
 }
 
 fn skip_in_tree(e: io.WalkEntry) bool {

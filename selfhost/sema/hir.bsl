@@ -58,6 +58,7 @@ pub const Function = struct {
     variadic: bool = false,
     sig_pending: bool = false, // 泛型类型实例的方法：签名还没定（method_of 时定）
     comptime_only: bool = false, // 收插值字符串、每次贴时定的回调：只能贴进调用处，自己不生成
+    pruned: bool = false, // 体里有编译期就知道走不到、没查的代码（别的平台的那支）：错误种类随目标变，S117 不报
     inline_always: bool = false,
     // 属性（同 C++ 的 fn_attrs）：@inline(.never)、@cold / @hot、@section、@target 的特性（"+avx2,+fma"）、@float_mode
     inline_never: bool = false,

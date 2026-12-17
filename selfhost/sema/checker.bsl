@@ -72,7 +72,7 @@ const warning_codes = [_]CodeKind{
     .{ .code = "S101", .kind = 0 }, .{ .code = "S102", .kind = 1 }, .{ .code = "S103", .kind = 2 }, .{ .code = "S104", .kind = 3 },
     .{ .code = "S105", .kind = 4 }, .{ .code = "S106", .kind = 5 }, .{ .code = "S107", .kind = 6 }, .{ .code = "S108", .kind = 7 },
     .{ .code = "S110", .kind = 5 }, .{ .code = "S112", .kind = 5 }, .{ .code = "S113", .kind = 5 },
-    .{ .code = "S114", .kind = 8 }, .{ .code = "S116", .kind = 8 },
+    .{ .code = "S114", .kind = 8 }, .{ .code = "S116", .kind = 8 }, .{ .code = "S117", .kind = 8 },
 };
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
@@ -203,6 +203,7 @@ pub fn check_world(w: *World) void {
     }
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
+    check_infallible(w);
     // LSP：没人实例化的泛型按占位的类型参数再查一遍（code_index.bsl 的 instantiate_unused），只要索引，报的错丢掉。
     // 一轮造的实例里可能又有没人调的泛型方法，再来一轮；每个泛型最多造一次，轮数有限
     if (w.opts.index != null or w.opts.probe != null) {

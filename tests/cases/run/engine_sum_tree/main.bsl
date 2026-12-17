@@ -115,7 +115,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
                 try #expect(valid(&h2.right));
                 h2.left.deinit(a);
                 tree = IntTree.join(a, IntTree.join(a, h1.left, IntTree.from_items(a, null, with)), h2.right);
-                replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
+                replace(a, &ref, lo, hi, with);
             } else if (kind == 1) { // 就地改叶子：只在不跨叶子、不越界时成功
                 const n = hi - lo;
                 const ok = tree.replace_in_leaf(a, |s| => s.count > lo, |before, items| => {
@@ -123,7 +123,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
                     const i = lo - before.count;
                     return IntTree.LeafEdit{ .begin = i as usize, .end = (i + n) as usize, .with };
                 });
-                if (ok) replace(a, &ref, lo, hi, with) catch return error.out_of_memory;
+                if (ok) replace(a, &ref, lo, hi, with);
             } else if (snaps.len() < 20) { // 拍快照（以后查它没被改）
                 snaps.push(.{ .tree = tree.clone(), .items = mem.dupe(a, u32, ref.items) });
             }
@@ -163,7 +163,7 @@ test "随机切开、拼接、就地改叶子后和数组一致，结构合规�
 }
 
 // ref 里 [lo, hi) 换成 with
-fn replace(a: mem.Allocator, ref: *RawList(u32), lo: usize, hi: usize, with: []const u32) !void {
+fn replace(a: mem.Allocator, ref: *RawList(u32), lo: usize, hi: usize, with: []const u32) void {
     var out: RawList(u32) = .{};
     out.append_slice(a, ref.items[0..lo]);
     out.append_slice(a, with);

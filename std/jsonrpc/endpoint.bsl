@@ -344,7 +344,7 @@ pub const Endpoint = struct {
     }
 
     // 对面取消一个还在跑的请求：标上 canceled，事件版再停它的任务
-    fn cancel_from(self: *Endpoint, msg: *const Message) !void {
+    fn cancel_from(self: *Endpoint, msg: *const Message) void {
         const p = msg.params(CancelParams) catch return;
         const target = p.id ?? p.request_id ?? return;
         var g = self.state_lock.lock(self.fs);

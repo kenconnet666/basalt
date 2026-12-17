@@ -158,7 +158,7 @@ pub const Server = struct {
         if (m == "textDocument/didOpen") {
             if (msg.params(protocol.DidOpenTextDocumentParams)) |p| self.docs.open(p.text_document) catch {} else |_| {}
         } else if (m == "textDocument/didChange") {
-            if (msg.params(protocol.DidChangeTextDocumentParams)) |p| self.docs.change(p) catch {} else |_| {}
+            if (msg.params(protocol.DidChangeTextDocumentParams)) |p| self.docs.change(p) else |_| {}
         } else if (m == "textDocument/didClose") {
             if (msg.params(protocol.DidCloseTextDocumentParams)) |p| self.docs.close(p.text_document.uri) else |_| {}
         }

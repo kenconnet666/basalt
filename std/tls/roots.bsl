@@ -35,7 +35,7 @@ pub const RootStore = struct {
     }
 
     // 加一份 DER 的证书（拷一份）；解析不了的不加、返回假
-    pub fn add_der(self: *RootStore, der: []const u8) !bool {
+    pub fn add_der(self: *RootStore, der: []const u8) bool {
         const copy = mem.dupe(self.a, u8, der);
         const cert = x509.Certificate.parse(copy) catch {
             mem.free(self.a, copy);
@@ -47,7 +47,7 @@ pub const RootStore = struct {
     }
 
     // PEM 里的每个 CERTIFICATE；返回加了几个
-    pub fn add_pem(self: *RootStore, pem: []const u8) !usize {
+    pub fn add_pem(self: *RootStore, pem: []const u8) usize {
         const begin = "-----BEGIN CERTIFICATE-----";
         const end = "-----END CERTIFICATE-----";
         var rest = pem;
@@ -60,11 +60,10 @@ pub const RootStore = struct {
             rest = rest[body_start + e + end.len ..];
             buf.ensure_capacity(base64.max_decoded_len(body.len));
             const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
-            if (self.add_der(buf.items.ptr[0..n]) catch |err| { buf.deinit(); return err; }) added += 1;
+            if (self.add_der(buf.items.ptr[0..n])) added += 1;
         }
-        const outcome: !usize = added;
         buf.deinit();
-        return outcome;
+        return added;
     }
 
     // 系统的根证书；一个都没有是 no_roots

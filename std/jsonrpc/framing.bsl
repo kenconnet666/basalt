@@ -31,7 +31,7 @@ pub const Reader = struct {
 
     // 下一条消息的正文（指着缓冲里，下一次 next 以前有效）；流完了（不在一条的中间）是 null
     pub fn next(self: *Reader, a: mem.Allocator, framing: Framing) !?[]const u8 {
-        self.compact(a) catch return error.out_of_memory;
+        self.compact(a);
         if (framing == .newline) {
             while (true) {
                 const line = (try self.line(a)) ?? return null;
@@ -103,7 +103,7 @@ pub const Reader = struct {
     }
 
     // 交出去的部分不留：都交完了就清空，攒得多了把剩下的挪到新的缓冲里（之前交出去的正文到这里失效）
-    fn compact(self: *Reader, a: mem.Allocator) !void {
+    fn compact(self: *Reader, a: mem.Allocator) void {
         if (self.start == self.buf.items.len) {
             self.buf.clear();
             self.start = 0;

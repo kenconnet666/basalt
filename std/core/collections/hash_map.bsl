@@ -7,7 +7,7 @@
 
     var ages: HashMap([]const u8, u32) = .{};
     // 用完后调用 ages.deinit(a)，提前返回也要释放。
-    try ages.put(a, "ada", 36);
+    ages.put(a, "ada", 36);
     if (ages.get("ada")) |n| …
     var it = ages.iter();
     while (it.next()) |e| … e.key … e.value …
@@ -199,8 +199,9 @@ pub const HashMap(K: type, V: type) = struct {
         const cap = self.slots.len;
         var want: usize = 8;
         if (cap != 0) want = if (self.count * 2 < max_load(cap)) cap else cap * 2;
-        const ctrl = mem.alloc(a, u64, want >> 3);
-        const slots = mem.alloc(a, Entry(K, V), want);
+        const ctrl = try mem.try_alloc(a, u64, want >> 3); // try_put 要能交出 error.out_of_memory：这里用 try_ 版
+        errdefer mem.free(a, ctrl);
+        const slots = try mem.try_alloc(a, Entry(K, V), want);
         for g in [0..ctrl.len) { ctrl[g] = msbs; }
         const old_ctrl = self.ctrl;
         const old_slots = self.slots;

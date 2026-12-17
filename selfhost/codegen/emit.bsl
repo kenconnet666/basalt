@@ -41,7 +41,7 @@ const Type = types.Type;
 // 模糊测试块的语料：它所在的包的 fuzz/<名字>/（basalt test 拿里面的文件跑、basalt fuzz 把新找到的输入放进去；同 C++ 的驱动）
 pub fn corpus_of(a: mem.Allocator, prog: *const load.Program, unit: u32, name: []const u8) []const u8 {
     const dir = prog.packages.items[prog.units.items[unit].package].dir;
-    return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name).!}");
+    return fmt.alloc_print(a, $"{dir}/fuzz/{io.path.safe_name(a, name)}");
 }
 
 // ---------------------------------------------------------------- 载库
@@ -161,7 +161,7 @@ fn find_lib(a: mem.Allocator, name: []const u8) !sys.Library {
         const bases = [_]?[]u8{ near, self };
         for base in bases {
             const bp = base ?? continue;
-            const path = io.path.sibling(a, bp, name) catch return error.out_of_memory;
+            const path = io.path.sibling(a, bp, name);
             if (sys.Library.open(path)) |lib| { const exit_value = lib; mem.free(a, path); return exit_value; } else |_| note_failure(path);
             mem.free(a, path);
         }
@@ -1674,7 +1674,7 @@ pub const Emitter = struct {
     pub fn line(self: *Emitter, s: Span) u32 {
         if (s.unit >= self.w.prog.units.items.len) return 0;
         if (self.lines.get_ptr(s.unit)) |ls| return ls.line_of(s.begin);
-        self.lines.put(self.a, s.unit, LineIndex.init(self.names.allocator(), self.w.prog.units.items[s.unit].text).!);
+        self.lines.put(self.a, s.unit, LineIndex.init(self.names.allocator(), self.w.prog.units.items[s.unit].text));
         return self.lines.get_ptr(s.unit).!.line_of(s.begin);
     }
 
@@ -1971,7 +1971,7 @@ const Case = struct {
         self.arena = mem.Arena.init(a);
         const al = self.arena.allocator();
         self.tmp = io.TempDir.create(a, "basalt-emit-test") catch |cause| { self.arena.deinit(); mem.destroy(a, self); return cause; };
-        const path = self.tmp.file(al, fmt.alloc_print(al, $"{name}.bsl")) catch |cause| { self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return cause; };
+        const path = self.tmp.file(al, fmt.alloc_print(al, $"{name}.bsl"));
         io.write_file(io.blocking(), path, src) catch |cause| { self.tmp.deinit(); self.arena.deinit(); mem.destroy(a, self); return cause; };
         self.p = load.Program.init(a);
         self.p.tests = tests;
@@ -2703,7 +2703,7 @@ fn type_text(e: *Emitter, t: *llvm.Type, out: *RawList(u8)) void {
 }
 
 // s 里的 from 都换成 to（%struct.X 后面紧跟着名字里能有的字符时不算）
-fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8) ![]const u8 {
+fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8) []const u8 {
     var out = List(u8).init(a);
     var i: usize = 0;
     while (i < s.len) {
@@ -2815,7 +2815,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
                 if (!ln.starts_with("declare ")) continue;
                 if (clang_line(al, ln)) |x| {
                     var text = x[1];
-                    for nt in named.items { text = replace_all(al, text, nt[0], nt[1]) catch |cause| { named.deinit(); theirs.deinit(al); res.deinit(a); return cause; }; }
+                    for nt in named.items { text = replace_all(al, text, nt[0], nt[1]); }
                     theirs.put(al, x[0], text);
                 }
             }

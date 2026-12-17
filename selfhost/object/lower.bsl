@@ -32,7 +32,7 @@ const Context = struct {
         if (self.sources.get(unit)) |src| return src;
         if (unit >= self.program.units.items.len) return error.unsupported;
         const u = &self.program.units.items[unit];
-        const src = Source{ .id = self.files.len() as u32, .lines = try LineIndex.init(self.arena.allocator(), u.text) };
+        const src = Source{ .id = self.files.len() as u32, .lines = LineIndex.init(self.arena.allocator(), u.text) };
         self.files.push(u.key);
         self.sources.put(unit, src);
         return src;
@@ -271,7 +271,7 @@ fn exercise(a: mem.Allocator, path: []const u8, target: platform.Target, dir: ?[
         world.setup();
         checker.check_world(&world);
         try #expect(world.errors == 0);
-        const lines = try LineIndex.init(al, p.units.items[0].text);
+        const lines = LineIndex.init(al, p.units.items[0].text);
         var count: usize = 0;
         for f in world.functions.items {
             if (f.unit != 0) continue;
@@ -309,12 +309,12 @@ test "目标文件写出：从检查后的聚合函数生成双平台对象" {
     const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
-        const path = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/aggregate.bsl"));
+        const path = try io.path.absolute(al, io.path.join(al, root, "tests/debug/aggregate.bsl"));
         const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
         try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .calls);
         try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .calls);
         // 对照用的五个手写指令样例含分支、算术、嵌套作用域和取地址，不能误作直线调用。
-        const other = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/object.bsl"));
+        const other = try io.path.absolute(al, io.path.join(al, root, "tests/debug/object.bsl"));
         try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_calls);
     };
     const result = run_checks();
@@ -328,12 +328,12 @@ test "目标文件写出：从检查后的生成器写出恢复函数和状态�
     const run_checks: Fn() !void = || => {
         const al = arena.allocator();
         const root = io.path.parent(io.path.parent(io.path.parent(#src().file)));
-        const path = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/sequence.bsl"));
+        const path = try io.path.absolute(al, io.path.join(al, root, "tests/debug/sequence.bsl"));
         const dir = try process.env_var(al, "BASALT_OBJECT_TEST_DIR");
         try exercise(a, path, .{ .arch = .x86_64, .os = .windows }, dir, .generator);
         try exercise(a, path, .{ .arch = .x86_64, .os = .linux }, dir, .generator);
         // 任务、非 u64 形参和需要调用普通函数的生成器都不在这个后端的支持范围内。
-        const other = try io.path.absolute(al, try io.path.join(al, root, "tests/debug/coroutine.bsl"));
+        const other = try io.path.absolute(al, io.path.join(al, root, "tests/debug/coroutine.bsl"));
         try exercise(a, other, .{ .arch = .x86_64, .os = .linux }, null, .reject_generators);
     };
     const result = run_checks();

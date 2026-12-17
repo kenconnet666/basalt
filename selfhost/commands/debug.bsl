@@ -43,10 +43,7 @@ fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
             return 1;
         });
         if (command == null) return 0;
-        const result = cli.execute(command) catch |e| {
-            log.err($"debugger: {#error_name(e)}");
-            return 1;
-        };
+        const result = cli.execute(command);
         out.write(result.text) catch return 1;
         out.flush() catch return 1;
         if (opts.batch and result.text.starts_with("error:")) return 1;

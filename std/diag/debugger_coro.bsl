@@ -58,7 +58,7 @@ pub const Suspension = struct {
 };
 
 // 只取跨挂起点存放在帧里的值。恢复函数栈上的临时量和寄存器在这里都已失效。
-fn append(d: *Debugger, out: mem.Allocator, vars: *RawList(LocalValue), parent: ValueRef, name: []const u8, param: bool, ty: u32, indirect: ?i64) !void {
+fn append(d: *Debugger, out: mem.Allocator, vars: *RawList(LocalValue), parent: ValueRef, name: []const u8, param: bool, ty: u32, indirect: ?i64) void {
     const delta = indirect ?? return;
     if ((parent.initial and !param) or delta < (#size_of(CoroHeader) as i64)) return;
     const address = #checked_add(parent.address, delta as u64) ?? return;
@@ -74,11 +74,11 @@ pub fn suspended_locals(d: *Debugger, out: mem.Allocator, parent: ValueRef) ![]L
     const run_suspended_locals: Fn() ![]LocalValue = || => {
         if (s.dwarf) |*dw| {
             const vars = dw.locals_at(out, pc) catch return error.no_symbols;
-            for v in vars { (try append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect)); }
+            for v in vars { (append(d, out, &result, parent, v.name, v.is_param, v.type_ref, v.indirect)); }
         } else if (s.pdb != null and s.image != null and pc <= 0xffffffff) {
             const spot = s.image.!.locate(pc as u32) ?? return error.not_found;
             const vars = (s.pdb.!.locals_at(out, spot.isect, spot.off) catch return error.no_symbols) ?? return error.not_found;
-            for v in vars.items { (try append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect)); }
+            for v in vars.items { (append(d, out, &result, parent, v.name, v.is_param, v.type_index, v.indirect)); }
         }
         return result.to_owned_slice(out);
     };

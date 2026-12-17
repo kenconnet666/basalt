@@ -264,7 +264,7 @@ const Reader = struct {
     }
 };
 
-fn put_int(out: *RawList(u8), a: mem.Allocator, v: usize, n: usize) !void {
+fn put_int(out: *RawList(u8), a: mem.Allocator, v: usize, n: usize) void {
     var i = n;
     while (i > 0) {
         i -= 1;
@@ -636,7 +636,7 @@ const Handshake = struct {
             // HelloRetryRequest：第一个 ClientHello 在记录里换成它的哈希（message_hash），用服务器要的组再发一次
             if (info.group != group_x25519 and info.group != group_p256 and info.group != group_p384) { hello.deinit(self.c.a); return error.illegal_parameter; };
             if (info.group == group_p384) self.p384 = crypto.P384.KeyPair.generate();
-            self.replace_first_hello(info.suite) catch |err| { hello.deinit(self.c.a); return err; };
+            self.replace_first_hello(info.suite);
             hello.clear();
             const groups = [1]u32{info.group};
             self.client_hello(&hello, &groups, info.cookie) catch |err| { hello.deinit(self.c.a); return err; };
@@ -660,7 +660,7 @@ const Handshake = struct {
     fn client_hello(self: *Handshake, out: *RawList(u8), groups: []const u32, cookie: []const u8) !void {
         const a = self.c.a;
         var b: RawList(u8) = .{};
-        put_int(&b, a, 0x0303, 2) catch |err| { b.deinit(a); return err; };
+        put_int(&b, a, 0x0303, 2);
         b.append_slice(a, &self.random);
         b.push(a, 32);
         b.append_slice(a, &self.session_id);
@@ -675,11 +675,11 @@ const Handshake = struct {
         var ipb: [16]u8 = undefined;
         const host = self.opts.host;
         if (io.Address.parse(host) == null and !is_ip4(host, &ipb)) {
-            put_int(&ext, a, 0, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
-            put_int(&ext, a, host.len + 5, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
-            put_int(&ext, a, host.len + 3, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
+            put_int(&ext, a, 0, 2);
+            put_int(&ext, a, host.len + 5, 2);
+            put_int(&ext, a, host.len + 3, 2);
             ext.push(a, 0);
-            put_int(&ext, a, host.len, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
+            put_int(&ext, a, host.len, 2);
             ext.append_slice(a, host);
         }
         // supported_versions：1.3（和 1.2）
@@ -694,34 +694,34 @@ const Handshake = struct {
         ext.append_slice(a, &.{ 0, 10, 0, 8, 0, 6, 0, 0x1d, 0, 0x17, 0, 0x18 });
         // signature_algorithms
         const sigs = [_]u8{ 0x04, 0x03, 0x05, 0x03, 0x08, 0x07, 0x08, 0x04, 0x08, 0x05, 0x08, 0x06, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01 };
-        put_int(&ext, a, 13, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
-        put_int(&ext, a, sigs.len + 2, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
-        put_int(&ext, a, sigs.len, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
+        put_int(&ext, a, 13, 2);
+        put_int(&ext, a, sigs.len + 2, 2);
+        put_int(&ext, a, sigs.len, 2);
         ext.append_slice(a, &sigs);
         // key_share
         var shares: RawList(u8) = .{};
         const run_client_hello: Fn() !void = || => {
             for g in groups {
-                try put_int(&shares, a, g, 2);
+                put_int(&shares, a, g, 2);
                 if (g == group_x25519) {
                     const pk = crypto.X25519.public_key(self.x25519_secret);
-                    try put_int(&shares, a, 32, 2);
+                    put_int(&shares, a, 32, 2);
                     shares.append_slice(a, &pk);
                 } else if (g == group_p256) {
                     var pk: [65]u8 = undefined;
                     self.p256.public_key.to_sec1(&pk);
-                    try put_int(&shares, a, 65, 2);
+                    put_int(&shares, a, 65, 2);
                     shares.append_slice(a, &pk);
                 } else {
                     var pk: [97]u8 = undefined;
                     self.p384.public_key.to_sec1(&pk);
-                    try put_int(&shares, a, 97, 2);
+                    put_int(&shares, a, 97, 2);
                     shares.append_slice(a, &pk);
                 }
             }
-            try put_int(&ext, a, 51, 2);
-            try put_int(&ext, a, shares.items.len + 2, 2);
-            try put_int(&ext, a, shares.items.len, 2);
+            put_int(&ext, a, 51, 2);
+            put_int(&ext, a, shares.items.len + 2, 2);
+            put_int(&ext, a, shares.items.len, 2);
             ext.append_slice(a, shares.items);
             // ALPN
             if (self.opts.alpn.len > 0) {
@@ -730,22 +730,22 @@ const Handshake = struct {
                     list.push(#trunc(u8, p.len));
                     list.append_slice(p);
                 }
-                put_int(&ext, a, 16, 2) catch |err| { list.deinit(); return err; };
-                put_int(&ext, a, list.items.len + 2, 2) catch |err| { list.deinit(); return err; };
-                put_int(&ext, a, list.items.len, 2) catch |err| { list.deinit(); return err; };
+                put_int(&ext, a, 16, 2);
+                put_int(&ext, a, list.items.len + 2, 2);
+                put_int(&ext, a, list.items.len, 2);
                 ext.append_slice(a, list.items);
                 list.deinit();
             }
             if (cookie.len > 0) {
-                try put_int(&ext, a, 44, 2);
-                try put_int(&ext, a, cookie.len + 2, 2);
-                try put_int(&ext, a, cookie.len, 2);
+                put_int(&ext, a, 44, 2);
+                put_int(&ext, a, cookie.len + 2, 2);
+                put_int(&ext, a, cookie.len, 2);
                 ext.append_slice(a, cookie);
             }
-            try put_int(&b, a, ext.items.len, 2);
+            put_int(&b, a, ext.items.len, 2);
             b.append_slice(a, ext.items);
             out.push(a, 1);
-            try put_int(out, a, b.items.len, 3);
+            put_int(out, a, b.items.len, 3);
             out.append_slice(a, b.items);
         };
         const result = run_client_hello();
@@ -869,7 +869,7 @@ const Handshake = struct {
     }
 
     // HelloRetryRequest 以后：transcript 里第一个 ClientHello 换成 message_hash(它的哈希)
-    fn replace_first_hello(self: *Handshake, suite: Suite) !void {
+    fn replace_first_hello(self: *Handshake, suite: Suite) void {
         const a = self.c.a;
         const t = self.transcript.items;
         const ch_len = 4 + ((t[1] as usize) << 16 | (t[2] as usize) << 8 | t[3]);
@@ -1486,7 +1486,7 @@ const ServerHandshake = struct {
         // 客户端给的密钥里没有我们认的组：HelloRetryRequest 要一个（它说支持的里面挑）
         if (hello.x25519 == null and hello.p256 == null and hello.p384 == null) {
             const g: u32 = if (hello.groups & 1 != 0) group_x25519 else if (hello.groups & 2 != 0) group_p256 else if (hello.groups & 4 != 0) group_p384 else return error.handshake_failure;
-            try self.base.replace_first_hello(suite);
+            self.base.replace_first_hello(suite);
             var hrr: RawList(u8) = .{};
             self.server_hello(&hrr, &hrr_random, sid[0..sid_len], suite, g, "") catch |err| { hrr.deinit(self.c.a); return err; };
             self.base.send_handshake(hrr.items) catch |err| { hrr.deinit(self.c.a); return err; };
@@ -1560,7 +1560,7 @@ const ServerHandshake = struct {
     fn server_hello(self: *ServerHandshake, out: *RawList(u8), random: *const [32]u8, sid: []const u8, suite: Suite, group: u32, share: []const u8) !void {
         const a = self.c.a;
         var b: RawList(u8) = .{};
-        put_int(&b, a, 0x0303, 2) catch |err| { b.deinit(a); return err; };
+        put_int(&b, a, 0x0303, 2);
         b.append_slice(a, random);
         b.push(a, #trunc(u8, sid.len));
         b.append_slice(a, sid);
@@ -1568,25 +1568,25 @@ const ServerHandshake = struct {
             .aes128_gcm_sha256 => 0x1301,
             .aes256_gcm_sha384 => 0x1302,
             .chacha20_poly1305_sha256 => 0x1303,
-        }, 2) catch |err| { b.deinit(a); return err; };
+        }, 2);
         b.push(a, 0);
         var ext: RawList(u8) = .{};
         const run_server_hello: Fn() !void = || => {
             ext.append_slice(a, &.{ 0, 43, 0, 2, 3, 4 });
-            try put_int(&ext, a, 51, 2);
+            put_int(&ext, a, 51, 2);
             if (share.len == 0) { // HelloRetryRequest：只说要哪个组
-                try put_int(&ext, a, 2, 2);
-                try put_int(&ext, a, group, 2);
+                put_int(&ext, a, 2, 2);
+                put_int(&ext, a, group, 2);
             } else {
-                try put_int(&ext, a, share.len + 4, 2);
-                try put_int(&ext, a, group, 2);
-                try put_int(&ext, a, share.len, 2);
+                put_int(&ext, a, share.len + 4, 2);
+                put_int(&ext, a, group, 2);
+                put_int(&ext, a, share.len, 2);
                 ext.append_slice(a, share);
             }
-            try put_int(&b, a, ext.items.len, 2);
+            put_int(&b, a, ext.items.len, 2);
             b.append_slice(a, ext.items);
             out.push(a, 2);
-            try put_int(out, a, b.items.len, 3);
+            put_int(out, a, b.items.len, 3);
             out.append_slice(a, b.items);
         };
         const result = run_server_hello();
@@ -1617,29 +1617,29 @@ const ServerHandshake = struct {
         var ee: RawList(u8) = .{};
         var exts: RawList(u8) = .{};
         if (self.alpn_len > 0) {
-            put_int(&exts, a, 16, 2) catch |err| { exts.deinit(a); ee.deinit(a); return err; };
-            put_int(&exts, a, self.alpn_len + 3, 2) catch |err| { exts.deinit(a); ee.deinit(a); return err; };
-            put_int(&exts, a, self.alpn_len + 1, 2) catch |err| { exts.deinit(a); ee.deinit(a); return err; };
+            put_int(&exts, a, 16, 2);
+            put_int(&exts, a, self.alpn_len + 3, 2);
+            put_int(&exts, a, self.alpn_len + 1, 2);
             exts.push(a, #trunc(u8, self.alpn_len));
             exts.append_slice(a, c.alpn_buf[0..self.alpn_len]);
         }
         ee.push(a, 8);
-        put_int(&ee, a, exts.items.len + 2, 3) catch |err| { exts.deinit(a); ee.deinit(a); return err; };
-        put_int(&ee, a, exts.items.len, 2) catch |err| { exts.deinit(a); ee.deinit(a); return err; };
+        put_int(&ee, a, exts.items.len + 2, 3);
+        put_int(&ee, a, exts.items.len, 2);
         ee.append_slice(a, exts.items);
         self.base.send_handshake(ee.items) catch |err| { exts.deinit(a); ee.deinit(a); return err; };
         // Certificate
         var cert: RawList(u8) = .{};
         var list: RawList(u8) = .{};
         for der in self.opts.cert_chain {
-            put_int(&list, a, der.len, 3) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
+            put_int(&list, a, der.len, 3);
             list.append_slice(a, der);
-            put_int(&list, a, 0, 2) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
+            put_int(&list, a, 0, 2);
         }
         cert.push(a, 11);
-        put_int(&cert, a, list.items.len + 4, 3) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
+        put_int(&cert, a, list.items.len + 4, 3);
         cert.push(a, 0);
-        put_int(&cert, a, list.items.len, 3) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
+        put_int(&cert, a, list.items.len, 3);
         cert.append_slice(a, list.items);
         self.base.send_handshake(cert.items) catch |err| { list.deinit(a); cert.deinit(a); exts.deinit(a); ee.deinit(a); return err; };
         // CertificateVerify：签 64 个空格 || "TLS 1.3, server CertificateVerify" || 0 || 到 Certificate 为止的哈希
@@ -1657,9 +1657,9 @@ const ServerHandshake = struct {
         var cv: RawList(u8) = .{};
         const run_rest: Fn() !void = || => {
             cv.push(a, 15);
-            try put_int(&cv, a, sig.len + 4, 3);
-            try put_int(&cv, a, self.scheme(), 2);
-            try put_int(&cv, a, sig.len, 2);
+            put_int(&cv, a, sig.len + 4, 3);
+            put_int(&cv, a, self.scheme(), 2);
+            put_int(&cv, a, sig.len, 2);
             cv.append_slice(a, sig);
             try self.base.send_handshake(cv.items);
             // 服务器的 Finished
@@ -1718,7 +1718,7 @@ const ServerHandshake = struct {
         if (self.opts.tls13) mem.copy(random[24..32], "DOWNGRD\x01");
         // ServerHello
         var b: RawList(u8) = .{};
-        put_int(&b, a, 0x0303, 2) catch |err| { b.deinit(a); return err; };
+        put_int(&b, a, 0x0303, 2);
         b.append_slice(a, &random);
         b.push(a, 0); // 空的会话 ID：不缓存会话
         const suite_id: usize = switch (suite) {
@@ -1726,36 +1726,36 @@ const ServerHandshake = struct {
             .aes256_gcm_sha384 => if (rsa_key) 0xc030 else 0xc02c,
             .chacha20_poly1305_sha256 => if (rsa_key) 0xcca8 else 0xcca9,
         };
-        put_int(&b, a, suite_id, 2) catch |err| { b.deinit(a); return err; };
+        put_int(&b, a, suite_id, 2);
         b.push(a, 0);
         var ext: RawList(u8) = .{};
         ext.append_slice(a, &.{ 0, 11, 0, 2, 1, 0 }); // 点的格式：不压缩的
         if (hello.ems) (ext.append_slice(a, &.{ 0, 23, 0, 0 }));
         if (hello.reneg) (ext.append_slice(a, &.{ 0xff, 0x01, 0, 1, 0 }));
         if (self.alpn_len > 0) {
-            put_int(&ext, a, 16, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
-            put_int(&ext, a, self.alpn_len + 3, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
-            put_int(&ext, a, self.alpn_len + 1, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
+            put_int(&ext, a, 16, 2);
+            put_int(&ext, a, self.alpn_len + 3, 2);
+            put_int(&ext, a, self.alpn_len + 1, 2);
             ext.push(a, #trunc(u8, self.alpn_len));
             ext.append_slice(a, c.alpn_buf[0..self.alpn_len]);
         }
-        put_int(&b, a, ext.items.len, 2) catch |err| { ext.deinit(a); b.deinit(a); return err; };
+        put_int(&b, a, ext.items.len, 2);
         b.append_slice(a, ext.items);
         var sh: RawList(u8) = .{};
         sh.push(a, 2);
-        put_int(&sh, a, b.items.len, 3) catch |err| { sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
+        put_int(&sh, a, b.items.len, 3);
         sh.append_slice(a, b.items);
         self.base.send_handshake(sh.items) catch |err| { sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
         // Certificate（1.2 的：只有证书）
         var list: RawList(u8) = .{};
         for der in self.opts.cert_chain {
-            put_int(&list, a, der.len, 3) catch |err| { list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
+            put_int(&list, a, der.len, 3);
             list.append_slice(a, der);
         }
         var cert: RawList(u8) = .{};
         cert.push(a, 11);
-        put_int(&cert, a, list.items.len + 3, 3) catch |err| { cert.deinit(a); list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
-        put_int(&cert, a, list.items.len, 3) catch |err| { cert.deinit(a); list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
+        put_int(&cert, a, list.items.len + 3, 3);
+        put_int(&cert, a, list.items.len, 3);
         cert.append_slice(a, list.items);
         self.base.send_handshake(cert.items) catch |err| { cert.deinit(a); list.deinit(a); sh.deinit(a); ext.deinit(a); b.deinit(a); return err; };
         // ServerKeyExchange：挑一个组（x25519、P-256、P-384）、我们的公钥、签名
@@ -1795,10 +1795,10 @@ const ServerHandshake = struct {
         var ske: RawList(u8) = .{};
         const run_run12: Fn() !void = || => {
             ske.push(a, 12);
-            try put_int(&ske, a, 4 + plen + 4 + sig.len, 3);
+            put_int(&ske, a, 4 + plen + 4 + sig.len, 3);
             ske.append_slice(a, params[0 .. 4 + plen]);
-            try put_int(&ske, a, scheme_id, 2);
-            try put_int(&ske, a, sig.len, 2);
+            put_int(&ske, a, scheme_id, 2);
+            put_int(&ske, a, sig.len, 2);
             ske.append_slice(a, sig);
             try self.base.send_handshake(ske.items);
             try self.base.send_handshake(&.{ 14, 0, 0, 0 }); // ServerHelloDone

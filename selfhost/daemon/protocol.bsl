@@ -42,7 +42,7 @@ pub fn socket_path(a: mem.Allocator, core: []const u8) ?[]u8 {
 }
 
 fn daemon_dir(a: mem.Allocator) ?[]u8 {
-    const base = (io.path.app_dir(a, .runtime, "basalt") catch return null) ?? return null;
+    const base = (io.path.app_dir(a, .runtime, "basalt")) ?? return null;
     return fmt.alloc_print(a, $"{base}/daemon");
 }
 

@@ -18,7 +18,7 @@ import std.core.mem;
 import std.core.collections.{List};
 
 // 每行开头的字节偏移，第一个是 0
-pub fn line_starts(a: mem.Allocator, s: []const u8) ![]u32 {
+pub fn line_starts(a: mem.Allocator, s: []const u8) []u32 {
     var out = List(u32).init(a);
     out.push(0);
     for c, i in s, [0..) {
@@ -32,8 +32,8 @@ pub const LineIndex = struct {
     starts: []const u32, // line_starts 的结果
 
     // 行表从 a 分配
-    pub fn init(a: mem.Allocator, s: []const u8) !LineIndex {
-        return .{ .text = s, .starts = try line_starts(a, s) };
+    pub fn init(a: mem.Allocator, s: []const u8) LineIndex {
+        return .{ .text = s, .starts = line_starts(a, s) };
     }
 
     pub fn count(self: LineIndex) u32 {
@@ -82,14 +82,14 @@ import std.core.testing;
 test "text.LineIndex：偏移和行列互换" {
     const a = testing.allocator();
     const src = "ab\r\n中文x\n\nend";
-    const ix = try LineIndex.init(a, src);
+    const ix = LineIndex.init(a, src);
     #expect(ix.count() == 4 and ix.starts[1] == 4) catch |err| { mem.free(a, ix.starts); return err; };
     #expect(ix.line_of(0) == 1 and ix.line_of(3) == 1 and ix.line_of(4) == 2 and ix.line_of(1000) == 4) catch |err| { mem.free(a, ix.starts); return err; };
     #expect(ix.col_of(10) == 3) catch |err| { mem.free(a, ix.starts); return err; }; // “中文”两个码点之后
     #expect(ix.line_text(1) == "ab" and ix.line_text(2) == "中文x" and ix.line_text(3) == "" and ix.line_text(4) == "end") catch |err| { mem.free(a, ix.starts); return err; };
     #expect(ix.line_text(0) == "" and ix.line_text(5) == "") catch |err| { mem.free(a, ix.starts); return err; };
     #expect(ix.line_start(3) == 12 and ix.line_start(9) == src.len) catch |err| { mem.free(a, ix.starts); return err; };
-    const one = LineIndex.init(a, "") catch |err| { mem.free(a, ix.starts); return err; };
+    const one = LineIndex.init(a, "");
     #expect(one.count() == 1 and one.line_of(0) == 1 and one.line_text(1) == "") catch |err| { mem.free(a, one.starts); mem.free(a, ix.starts); return err; };
     mem.free(a, one.starts);
     mem.free(a, ix.starts);

@@ -294,10 +294,10 @@ fn free_names(a: mem.Allocator, names: []GroupName) void {
 写法是常量的正则：编译期编好（程序、字符类做成常量数组），写法错、太大是编译错误；跑的时候只分配匹配用的内存，用完照样 deinit。
 编译期的缓冲有上限（指令 8192 条一份、字符类的区间 4096 段），装不下时改用 compile
 *//
-pub fn compile_static(a: mem.Allocator, comptime pattern: []const u8) !Regex {
+pub fn compile_static(a: mem.Allocator, comptime pattern: []const u8) Regex {
     const sp = comptime static_program(pattern);
     if (sp.bad_at != none) #compile_error_at(pattern, sp.bad_at, if (sp.too_big) "regex: too big to compile at compile time (use regex.compile)" else "regex: bad pattern here");
-    return from_program(a, sp.prog, sp.rprog, sp.classes, sp.names, sp.groups, false) catch return error.out_of_memory;
+    return from_program(a, sp.prog, sp.rprog, sp.classes, sp.names, sp.groups, false);
 }
 
 // 编译期编好的程序（compile_static 用）；写法错时 bad_at 是出错的字节
@@ -344,7 +344,7 @@ fn static_program(pattern: []const u8) Static {
 }
 
 // 编好的程序 → Regex：分配 Pike VM 用的内存（两块：u32 的线程表 / 标记 / 栈，usize 的槽，再切成各部分）
-fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, names: []const GroupName, ngroups: u32, owned: bool) !Regex {
+fn from_program(a: mem.Allocator, prog: []const Inst, rprog: []const Inst, classes: []const Class, names: []const GroupName, ngroups: u32, owned: bool) Regex {
     const n = prog.len;
     const groups = ngroups as usize;
     const ns = 2 * groups;
@@ -1343,12 +1343,12 @@ const Dfa = struct {
     // 从 from 往后跑，返回匹配的结尾（leftmost_first 时是最左、优先级最高的那个；不然是最后一个），没有是 none。
     // anchored 时只从 from 开始；first 时碰到第一个匹配就返回（只问有没有）
     fn forward(self: *Dfa, a: mem.Allocator, s: []const u8, from: usize, anchored: bool, first: bool) !usize {
-        try self.prepare(a);
+        self.prepare(a);
         var flags: u8 = if (anchored) 0 else searching;
         if (from == 0) flags |= at_start;
         if (from > 0 and is_word(s[from - 1])) flags |= prev_word;
         var start: [1]u32 = .{0};
-        var si = try self.intern(a, if (anchored) start[0..1] else start[0..0], flags);
+        var si = self.intern(a, if (anchored) start[0..1] else start[0..0], flags);
         var last: usize = none;
         var p = from;
         while (p < s.len) : (p += 1) {
@@ -1360,18 +1360,18 @@ const Dfa = struct {
             }
             if (st.len == 0 and st.flags & searching == 0) return last; // 死了：后面不会再有
         }
-        if (try self.eof_match(a, si)) last = s.len;
+        if (self.eof_match(a, si)) last = s.len;
         return last;
     }
 
     // 倒着的程序从 end 往回跑到 lo，返回最小的开头（[开头, end) 匹配），没有是 none
     fn backward(self: *Dfa, a: mem.Allocator, s: []const u8, end: usize, lo: usize) !usize {
-        try self.prepare(a);
+        self.prepare(a);
         var flags: u8 = 0;
         if (end == s.len) flags |= at_start; // 倒着的“开头”是正着的结尾（倒着的程序里 $ 编成了 bol）
         if (end < s.len and is_word(s[end])) flags |= prev_word;
         var start: [1]u32 = .{0};
-        var si = try self.intern(a, start[0..1], flags);
+        var si = self.intern(a, start[0..1], flags);
         var best: usize = none;
         var q = end;
         while (q > lo) {
@@ -1383,7 +1383,7 @@ const Dfa = struct {
         }
         // 到了 lo：lo 这里结不结束要看 lo 前面那个字节（倒着跑的“下一个”）；lo 是 0 时就是结尾
         if (lo == 0) {
-            if (try self.eof_match(a, si)) best = 0;
+            if (self.eof_match(a, si)) best = 0;
         } else {
             const t = try self.go(a, si, s[lo - 1]);
             if (self.states.items[t as usize].flags & matched != 0) best = lo;
@@ -1391,7 +1391,7 @@ const Dfa = struct {
         return best;
     }
 
-    fn prepare(self: *Dfa, a: mem.Allocator) !void {
+    fn prepare(self: *Dfa, a: mem.Allocator) void {
         self.clears = 0;
         if (self.mark.len == 0) {
             self.mark = mem.alloc(a, u32, self.prog.len);
@@ -1406,23 +1406,23 @@ const Dfa = struct {
         const t = self.trans.items[idx];
         if (t != unknown) return t;
         if (self.bytes() > budget) si = try self.reset(a, si);
-        const next = try self.step(a, si, c as u32);
+        const next = self.step(a, si, c as u32);
         self.trans.items[(si * self.nclass + self.byte_class[c] as u32) as usize] = next;
         return next;
     }
 
-    fn eof_match(self: *Dfa, a: mem.Allocator, si: u32) !bool {
+    fn eof_match(self: *Dfa, a: mem.Allocator, si: u32) bool {
         if (self.states.items[si as usize].eof == 0) {
-            const m = try self.closure(a, si, eof);
+            const m = self.closure(a, si, eof);
             self.states.items[si as usize].eof = if (m) 2 else 1;
         }
         return self.states.items[si as usize].eof == 2;
     }
 
     // 吃 c：先按上下文走完 ε（碰到 match 记下），再让要吃字节的指令吃 c
-    fn step(self: *Dfa, a: mem.Allocator, si: u32, c: u32) !u32 {
+    fn step(self: *Dfa, a: mem.Allocator, si: u32, c: u32) u32 {
         const flags = self.states.items[si as usize].flags;
-        const m = try self.closure(a, si, c);
+        const m = self.closure(a, si, c);
         self.nxt.clear();
         for pc in self.cons.items {
             if (accepts(self.prog[pc as usize], self.classes, c as u8)) (self.nxt.push(a, pc + 1));
@@ -1436,7 +1436,7 @@ const Dfa = struct {
 
     // 从 si 的指令（按优先级；searching 时最后加上新开的线程）走 ε：要吃字节的按顺序收进 cons，碰到 match 返回 true。
     // leftmost_first 时碰到 match 就停（优先级更低的都丢掉）
-    fn closure(self: *Dfa, a: mem.Allocator, si: u32, c: u32) !bool {
+    fn closure(self: *Dfa, a: mem.Allocator, si: u32, c: u32) bool {
         const st = self.states.items[si as usize];
         self.round +%= 1;
         if (self.round == 0) { // 转了一圈：清掉标记重来
@@ -1485,8 +1485,8 @@ const Dfa = struct {
     }
 
     // 找一样的状态（标记、指令列表都一样），没有就加一个
-    fn intern(self: *Dfa, a: mem.Allocator, list: []const u32, flags: u8) !u32 {
-        if ((self.states.len() + 1) * 2 > self.table.len) (try self.grow(a));
+    fn intern(self: *Dfa, a: mem.Allocator, list: []const u32, flags: u8) u32 {
+        if ((self.states.len() + 1) * 2 > self.table.len) (self.grow(a));
         var h: u64 = 0xcbf29ce484222325 ^ (flags as u64);
         for x in list { h = (h ^ (x as u64)) *% 0x100000001b3; }
         const mask = self.table.len - 1;
@@ -1511,7 +1511,7 @@ const Dfa = struct {
         return true;
     }
 
-    fn grow(self: *Dfa, a: mem.Allocator) !void {
+    fn grow(self: *Dfa, a: mem.Allocator) void {
         const n = if (self.table.len == 0) 64 else self.table.len * 2;
         const t = mem.alloc(a, u32, n);
         for *x in t { x.* = 0; }
