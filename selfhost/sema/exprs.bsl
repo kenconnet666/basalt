@@ -1753,6 +1753,7 @@ fn builtin_member(b: *Body, name: []const u8, span: ast.Span, name_span: ast.Spa
     if (name == "sanitize") return mk(b, tt.sanitize_t(), span, .{ .int = opts.sanitize });
     if (name == "profile") return mk(b, tt.bool_t, span, .{ .bool_ = opts.profile });
     if (name == "hot") return mk(b, tt.bool_t, span, .{ .bool_ = opts.hot });
+    if (name == "counters") return mk(b, tt.bool_t, span, .{ .bool_ = opts.counters });
     if (name == "Src") return type_value(b, tt.src_t(), span);
     if (name == "Os") return type_value(b, tt.os_t(), span);
     if (name == "Mode") return type_value(b, tt.mode_t(), span);
