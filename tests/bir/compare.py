@@ -921,7 +921,7 @@ def check_payloads(compiler, root, release):
         require("error.missing" in trace, trace)
         if release:
             continue
-        for fragment in ("return maybe_view(bytes, ok) orelse", "const got = try require_view", "_ = try nested(&.{}, 2)"):
+        for fragment in ("return maybe_view(bytes, ok) ??", "const got = try require_view", "_ = try nested(&.{}, 2)"):
             require(location(fragment) in trace, trace)
         panic = run(exe, "x", code=101)
         require("unwrapped an empty optional" in panic and location("return view.!.len;") in panic, panic)

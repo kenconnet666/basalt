@@ -1,5 +1,5 @@
-// 可选（syntax.md 第 9 节）：?T、null、orelse（含 orelse return / continue）、if 和 while 的捕获、.?、== null、可以为空的指针、?*T 比地址；
-// ?E 上直接写 .red（落到 E 再包成可选）；catch / orelse 后面走不到末尾的块（{ …; return; }、{ …; break; }、{ …; continue; }）；[]u8 orelse / catch "字面量" 合成 []const u8
+// 可选（syntax.md 第 9 节）：?T、null、??（含 ?? return / continue）、if 和 while 的捕获、.?、== null、可以为空的指针、?*T 比地址；
+// ?E 上直接写 .red（落到 E 再包成可选）；catch / ?? 后面走不到末尾的块（{ …; return; }、{ …; break; }、{ …; continue; }）；[]u8 ?? / catch "字面量" 合成 []const u8
 // #output: find 7 = 2
 // #output: find 9 = none
 // #output: k = 0
@@ -65,7 +65,7 @@ pub fn main() void {
     io.print("find 9 = ");
     const nine = find(&xs, 9);
     if (nine == null) io.println("none");
-    const k = find(&xs, 9) orelse 0;
+    const k = find(&xs, 9) ?? 0;
     io.println($"k = {k}");
     var c = Counter{ .n = 0, .limit = 4 };
     var total: u32 = 0;
@@ -86,22 +86,22 @@ pub fn main() void {
     const none: ?*i32 = null;
     const ca: *const i32 = &answer;
     io.println($"same {pa == &answer} {pa == &other} {pa != none} {none == pa} {ca == &answer}"); // ?*T 和 *T、?*T、*const T 和 *T 比地址
-    const col = color_of("g") orelse .red;
+    const col = color_of("g") ?? .red;
     io.println($"color {#tag_name(col)} {if (color_of("x") == null) "none" else "some"}");
     io.println($"parsed {parse_or_log("12")} {if (parse_or_log("zz") == 0) "fallback" else "?"}");
     io.println($"until bad {count_until_bad(&.{ "1", "22", "3", "x", "5" })}, digits {sum_digits(&.{ "12", "no", "7" })}");
-    // ?[]u8 orelse "字面量"、E![]u8 catch "字面量"：结果是 []const u8（同 Zig 的合成类型）
+    // ?[]u8 ?? "字面量"、E![]u8 catch "字面量"：结果是 []const u8（同 Zig 的合成类型）
     var buf = [_]u8{ 'h', 'i' };
     const some_name: ?[]u8 = buf[0..];
     const no_name: ?[]u8 = null;
-    const n1 = some_name orelse "unknown";
-    const n2 = no_name orelse "unknown";
+    const n1 = some_name ?? "unknown";
+    const n2 = no_name ?? "unknown";
     const n3 = mutable_or_fail(false, buf[0..]) catch "failed";
     io.println($"widen {n1} {n2} {n3}");
     const ro: ?[]const u8 = some_name; // ?[]u8 → ?[]const u8（只差 const，表示一样）
     io.println($"ro {ro.!}");
     io.println($"picked {#tag_name(pick(true) catch .green)} {#tag_name(pick(false) catch .red)}");
-    io.println($"caught {digits_or_null("42") orelse 0} {if (digits_or_null("4x") == null) "null" else "?"} {(maybe_digits("7") catch null) orelse 0} {(maybe_digits("") catch null) orelse 9}");
+    io.println($"caught {digits_or_null("42") ?? 0} {if (digits_or_null("4x") == null) "null" else "?"} {(maybe_digits("7") catch null) ?? 0} {(maybe_digits("") catch null) ?? 9}");
 }
 
 fn mutable_or_fail(ok: bool, b: []u8) ![]u8 {

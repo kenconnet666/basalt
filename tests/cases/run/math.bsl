@@ -42,7 +42,7 @@ pub fn main() void {
     io.println($"det {r(math.determinant3(m2))} {r(math.determinant3(sing))} {r(math.determinant4(d4))}");
 
     const m = math.translation(.{ 1, 2, 3 }) * math.rotation(.{ 1, 1, 0 }, 0.7) * math.scaling(.{ 2, 1, 0.5 });
-    const inv = math.inverse4(m) orelse unreachable;
+    const inv = math.inverse4(m) ?? unreachable;
     const back = inv * m;
     var ok = true;
     for i in [0..4) {
@@ -51,7 +51,7 @@ pub fn main() void {
             if (!math.approx_eq(back[i, j], want, 1e-5)) ok = false;
         }
     }
-    const inv3 = math.inverse3(m2) orelse unreachable;
+    const inv3 = math.inverse3(m2) ?? unreachable;
     const back3 = inv3 * m2;
     const ok3 = math.approx_eq(back3[0, 0], 1, 1e-6) and math.approx_eq(back3[0, 1], 0, 1e-6) and math.approx_eq(back3[1, 1], 1, 1e-6);
     io.println($"inverse {if (ok) "ok" else "bad"} {if (ok3) "ok" else "bad"} {if (math.inverse3(sing) == null) "null" else "some"}");

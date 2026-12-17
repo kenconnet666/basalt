@@ -29,7 +29,7 @@ pub fn main() void {
     const huge: d64 = 9999999999999999;
     const h1 = #hash(price);
     const h2 = #hash(price * 1.00); // 12.5000：值一样，哈希一样
-    io.println($"checked {#checked_mul(huge, ten) == null} {#checked_add(total, 0) orelse 0} min {#min(total, tax)} max {#max(total, tax)} same-hash {h1 == h2}");
+    io.println($"checked {#checked_mul(huge, ten) == null} {#checked_add(total, 0) ?? 0} min {#min(total, tax)} max {#max(total, tax)} same-hash {h1 == h2}");
     const w: d256 = 123456789012345678901234567890.123456789;
     const tiny: d512 = 1e-52;
     io.println($"wide {w} {tiny}");
@@ -38,6 +38,6 @@ pub fn main() void {
     var m: HashMap(d64, u32) = .{}; // 键按值比、按值哈希：12.5 和 12.5000 是同一个键
     m.put(a, price, 1).!;
     m.put(a, price * 1.00, 2).!;
-    io.println($"comptime {c} rem {(-7.5 as d64) % 2} keys {m.count} {m.get(12.5) orelse 0}");
+    io.println($"comptime {c} rem {(-7.5 as d64) % 2} keys {m.count} {m.get(12.5) ?? 0}");
     m.deinit(a);
 }

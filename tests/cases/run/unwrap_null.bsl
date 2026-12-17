@@ -1,4 +1,4 @@
-// x.? 取没有值的可选：debug 档 panic，打出 .bsl 里的位置
+// x.! 取没有值的可选：debug 档 panic，打出 .bsl 里的位置
 // #exit: 101
 // #output: panic: unwrapped an empty optional ('.!')
 // #output: at tests/cases/run/unwrap_null.bsl:18

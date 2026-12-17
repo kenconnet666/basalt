@@ -25,7 +25,7 @@ fn check(pc: usize, name: []const u8, source: []const u8) void {
 
 fn library(symbol: [:0]const u8, source: []const u8) void {
     var lib = sys.Library.open("./probe.so") catch unreachable;
-    const f = lib.symbol(*fn () u64, symbol) orelse unreachable;
+    const f = lib.symbol(*fn () u64, symbol) ?? unreachable;
     if (f() != 47) unreachable;
     const pc = #int_from_ptr(f) + 1;
     check(pc, symbol, source);

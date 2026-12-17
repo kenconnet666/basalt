@@ -1243,10 +1243,6 @@ const Parser = struct {
                     _ = self.advance();
                     e = self.make(from.to(self.span_of(start)), .{ .deref = e });
                 },
-                .dot_question => {
-                    _ = self.advance();
-                    e = self.make(from.to(self.span_of(start)), .{ .unwrap = e });
-                },
                 .dot_bang => {
                     _ = self.advance();
                     e = self.make(from.to(self.span_of(start)), .{ .unwrap_error = e });

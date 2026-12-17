@@ -414,7 +414,7 @@ pub const Tools = struct {
         };
         for it in list.items {
             const kind: []const u8 = if (it.kind) |k| #tag_name(k) else "";
-            out.add($"{it.label}  {kind}  {it.detail orelse ""}");
+            out.add($"{it.label}  {kind}  {it.detail ?? ""}");
         }
         if (list.items.len == 0) out.add($"(nothing to complete here)");
         s.deinit();

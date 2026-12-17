@@ -3,7 +3,7 @@ const Point = struct { x: i32 };
 
 fn f(p: ?Point, n: i32, maybe: ?u8) void {
     const a = null; // #error(S006): 'null' needs a type to land on
-    _ = n orelse 0; // #error(S002): 'orelse' needs an optional on the left
+    _ = n ?? 0; // #error(S002): '??' needs an optional on the left
     _ = p.x; // #error(S002): write '?.x'
     _ = n?.x; // #error(S002): '?.' needs an optional on the left
     if (n) |v| _ = v; // #error(S002): a capture '|x|' needs an optional here
@@ -16,8 +16,8 @@ fn f(p: ?Point, n: i32, maybe: ?u8) void {
     _ = a;
     _ = b;
     _ = c;
-    const x: u8 = maybe orelse 0;
-    const y = p?.x orelse 0;
+    const x: u8 = maybe ?? 0;
+    const y = p?.x ?? 0;
     _ = x;
     _ = y;
 }

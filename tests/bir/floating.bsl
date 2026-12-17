@@ -133,7 +133,7 @@ pub fn main() !void {
     if (unsigned(nan) != 0 or unsigned(inf) != 4294967295 or unsigned(-1.0) != 0 or unsigned(4.75) != 4) return error.unsigned;
     if (convert(-1, 4294967295) != 4294967294.0) return error.convert;
     if (half(1.5) != 0x3e00 or bfloat(1.5) != 0x3fc0 or widen(1.5) != 1.5 or tiny() != 0x3c01) return error.half;
-    if (choose(-1, 9) != null or (choose(0, 9) orelse 0) != 9 or (choose(2, 9) orelse 0) != 2) return error.optional;
+    if (choose(-1, 9) != null or (choose(0, 9) ?? 0) != 9 or (choose(2, 9) ?? 0) != 2) return error.optional;
     if (roundtrip(null) != null) return error.tag;
     // 中点两侧、进位到无穷、小于最小规格化数和负零。
     if (#bit_cast(u16, encode(#bit_cast(f32, 0x3f808000 as u32))) != 0x3f80) return error.tie_even;

@@ -2,8 +2,8 @@
 任意精度的有理数 RatBig（docs/plan.md 第十五批的数的类型 ⑤；编译器的检查器拿它算没定类型的小数常量，第 ② 项）：
 分子、分母是同一块 arena 上的 IntBig，总是约到最简、分母是正的；同 IntBig，值不改、结果在 arena 里。
 
-    const r = math.RatBig.parse(&arena, "0.1").?;          // 精确的 1/10（不是最近的 f64）
-    const s = r * 3 - math.RatBig.parse(&arena, "3/10").?;
+    const r = math.RatBig.parse(&arena, "0.1").!;          // 精确的 1/10（不是最近的 f64）
+    const s = r * 3 - math.RatBig.parse(&arena, "3/10").!;
     io.println($"{s} {s.to_f64()} {r:.30}");              // 0  0  0.100000000000000000000000000000
 
 变成二进制浮点（to_float_bits，任何一种格式：f16 … f128）只舍入一次（就近、一样近取偶；太大的是无穷、太小的是次正规数或 0），

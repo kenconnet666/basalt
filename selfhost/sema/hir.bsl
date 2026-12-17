@@ -531,7 +531,7 @@ pub const CompoundAssign = struct { op: BinOp, lhs: *Expr, rhs: *Expr };
 pub const If = struct { cond: *Expr, then: *Stmt, otherwise: ?*Stmt };
 pub const SameLen = struct { a: *Expr, b: *Expr };
 
-// 分支体第一句的 #branch_hint(…)（syntax.md 第 11 节）：if / else、catch、orelse 的检查时换算到条件上（llvm.expect），switch 的记在分支上、生成时出权重
+// 分支体第一句的 #branch_hint(…)（syntax.md 第 11 节）：if / else、catch、?? 的检查时换算到条件上（llvm.expect），switch 的记在分支上、生成时出权重
 pub const Hint = enum { none, likely, unlikely, cold, unpredictable };
 
 // switch：按整数（枚举、联合的标签）分支；没有 else 时覆盖了全部的值（检查过）

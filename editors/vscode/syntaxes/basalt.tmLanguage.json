@@ -238,7 +238,7 @@
         { "name": "keyword.control.flow.basalt", "match": "\\b(?:break|continue|return|yield|async|await|unreachable)\\b" },
         { "name": "keyword.control.import.basalt", "match": "\\bimport\\b" },
         { "name": "keyword.control.exception.basalt", "match": "\\bcatch\\b" },
-        { "name": "keyword.operator.word.basalt", "match": "\\b(?:and|or|orelse|as)\\b" },
+        { "name": "keyword.operator.word.basalt", "match": "\\b(?:and|or|as)\\b|\\?\\?" },
         { "name": "storage.type.function.basalt", "match": "\\bfn\\b" },
         { "name": "storage.type.basalt", "match": "\\b(?:const|var|struct|enum|union|error|opaque|interface|distinct)\\b" },
         { "name": "storage.modifier.basalt", "match": "\\b(?:pub|extern|export|threadlocal|volatile|noalias|comptime|where|asm)\\b" },

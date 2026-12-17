@@ -59,7 +59,7 @@ pub const Body = struct {
     defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
     live_defers: u32 = 0, // 现在的作用域里登记了的 defer / errdefer（return #tail 不能越过）
     live_errdefers: u32 = 0,
-    keep_optional: bool = false, // 过渡期：.? / orelse / ?. / == null / 捕获的左边不缩小（删旧写法时去掉）
+    keep_optional: bool = false, // 过渡期：.? / ?? / ?. / == null / 捕获的左边不缩小（删旧写法时去掉）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     ct_block_depth: u32 = 0, // comptime { … } 里（变量是普通的变量，整块交给解释器跑）
     loop_floor: usize = 0, // break / continue 只找 loops 里这以后的（comptime { … } 跳不出去）
@@ -1398,7 +1398,7 @@ fn has_break(s: *const hir.Stmt, target: *const hir.While) bool {
             }
             return w.otherwise != null and has_break(w.otherwise.!, target);
         },
-        // 表达式里的 break（i + (x orelse break)、f(y catch break)）：break 在某一支的语句块里，那一支可能套在别的表达式里
+        // 表达式里的 break（i + (x ?? break)、f(y catch break)）：break 在某一支的语句块里，那一支可能套在别的表达式里
         .expr => |e| has_break_in(e, target),
         .var_ => |v| v.init != null and has_break_in(v.init.!, target),
         .assign => |a| has_break_in(a.rhs, target),
@@ -2640,7 +2640,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
 }
 
 // for x in it body：迭代器（有 next(self: *Self) ?T 的）、有 iter() 给出迭代器的容器、生成器 co.Gen(T)，拆成
-//   { var __it = it; while (true) { const __next = __it.next(); if (__next == null) break; const x = __next.?; body } }
+//   { var __it = it; while (true) { const __next = __it.next(); if (__next == null) break; const x = __next.!; body } }
 // 临时的迭代器（count(10)、xs.iter()）归这个循环：有 deinit 的在循环结束时调（生成器的帧放掉）；
 // 变量里的经它的地址走，不动它的主人。只有一个操作数；捕获按值（迭代器给的是值）
 fn iter_for(b: *Body, n: *ast.Node, f: *ast.For, src0: *hir.Expr, outer: *hir.Block) ?*hir.Stmt {

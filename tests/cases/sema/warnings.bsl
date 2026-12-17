@@ -45,7 +45,7 @@ fn forever() u32 {
     while (true) {}
 }
 
-// 只经 orelse break 出循环：后面的 return 走得到（不报 S104）
+// 只经 ?? break 出循环：后面的 return 走得到（不报 S104）
 fn first_none(xs: []const ?u32) u32 {
     var i: usize = 0;
     var sum: u32 = 0;
@@ -58,13 +58,13 @@ fn first_none(xs: []const ?u32) u32 {
     return sum;
 }
 
-// orelse break 套在别的表达式里（i + (… orelse break)、调用的实参）：也是出口，后面的 return 走得到（以前当成死循环：
+// ?? break 套在别的表达式里（i + (… ?? break)、调用的实参）：也是出口，后面的 return 走得到（以前当成死循环：
 // 报 S104，后面的代码也不生成，跑起来停不下来）
 fn after_nested_break(xs: []const ?u32) u32 {
     var i: usize = 0;
     var sum: u32 = 0;
     while (true) {
-        sum = sum + (xs[i] orelse break);
+        sum = sum + (xs[i] ?? break);
         i = #min(i + 1, xs.len - 1);
     }
     return sum;

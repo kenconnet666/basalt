@@ -40,7 +40,7 @@ pub fn main() !void {
     const low = "HeLLo".to_lower_ascii(a) catch |err| { c.free_z(a, z); return err; };
     var buf: [4]u8 = undefined;
     const k = text.encode(0x1F600, &buf);
-    const at = text.first_invalid(&bad) orelse 99;
+    const at = text.first_invalid(&bad) ?? 99;
     io.println($"text {text.count(s)} cps, width {text.width(s)}, bad at {at}, lower {low}, eq {text.ascii.eql_ignore_case("ABC", "abc")}, enc {k} {buf[0]:x}");
     mem.free(a, low);
     c.free_z(a, z);

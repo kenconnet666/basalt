@@ -6,9 +6,9 @@ fn e1() E!u32 { return 1; }
 fn f1() F!u32 { return 2; }
 
 fn g(maybe: ?u32) E!u32 {
-    _ = maybe catch 0; // #error(S002): use 'orelse' to handle null
-    _ = try maybe; // #error(S002): use 'orelse' to handle null
-    _ = e1() orelse 0; // #error(S002): handle the error first
+    _ = maybe catch 0; // #error(S002): use '??' to handle null
+    _ = try maybe; // #error(S002): use '??' to handle null
+    _ = e1() ?? 0; // #error(S002): handle the error first
     _ = e1(); // #error(S002): cannot discard
     _ = try e1();
     const x = try f1(); // #error(S002): error.c is not in E

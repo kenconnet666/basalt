@@ -134,7 +134,7 @@ pub fn main() !void {
     if (sign_words(0) != -1 or sign_words(1) != 0) return error.extended;
     const top: u128 = 0x80000000000000000000000000000000;
     const lowest = #bit_cast(i128, top);
-    if (wide_sum(top, top) != null or (wide_sum(top, top - 1) orelse 0) != ~(0 as u128)) return error.carry;
+    if (wide_sum(top, top) != null or (wide_sum(top, top - 1) ?? 0) != ~(0 as u128)) return error.carry;
     if (wide_signed(lowest, 1) != -0x8000000000000000 or wide_signed(-1, lowest) != 0x7fffffffffffffff) return error.high;
     if (wide_carry(0x1ffffffffffffffff) != 0 or wide_carry(0xffffffffffffffff) != 0x10000000000000000) return error.odd;
     if (wide_shift(-1) != -1 or wide_shift(-0x40000000000000000000000000000000) != -0x4000000000000000) return error.sign_ext;
@@ -143,7 +143,7 @@ pub fn main() !void {
     if (quotient(-19, 4) != -4 or remainder(-19, 4) != -3) return error.sign;
     if (negate(17) != -17 or inverse(min) != min or product(7, 6) != 42) return error.neg;
     if (checked_sub(0, 1) != null or checked_mul(32, 4) != null) return error.overflow;
-    if ((checked_sub(9, 7) orelse 0) != 2 or (checked_mul(-32, 4) orelse 0) != -128) return error.ok;
+    if ((checked_sub(9, 7) ?? 0) != 2 or (checked_mul(-32, 4) ?? 0) != -128) return error.ok;
     if (wrapped(1, 3) != 250 or clamped(-120, 10) != -128 or clamped(120, 5) != 127) return error.mode;
     if (bits(0x43, 2) != 423 or mix(42, 7) != 7) return error.bits;
     if (saturated(3, 256) != 255 or saturated(0, 256) != 0 or saturated(3, 1) != 6) return error.saturation;

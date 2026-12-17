@@ -5,8 +5,8 @@
   除法：商是有限小数时精确（取最短的写法），不然按有效数字舍入——div_digits(b, n) 给 n 位，运算符 / 用 34 和两边系数位数之和里大的那个；
   round(s) 舍入到 s 位小数；舍入都是就近、一样近取偶；比较按值（2.50 == 2.5）。和内建的 d64 … d512 的分工：那些宽度固定、按位模式算；这个按值长。
 
-    const price = math.DecimalBig.parse(&arena, "19.99").?;
-    const total = price * 3 - math.DecimalBig.parse(&arena, "0.97").?;   // 59.00
+    const price = math.DecimalBig.parse(&arena, "19.99").!;
+    const total = price * 3 - math.DecimalBig.parse(&arena, "0.97").!;   // 59.00
     io.println($"{total} {total / 7} {(total / 7).round(2)}");
 *//
 

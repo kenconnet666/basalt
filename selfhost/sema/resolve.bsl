@@ -933,7 +933,7 @@ fn any_error_of(x: Ctx, base: *Type, span: ast.Span) *Type {
         report(x, "S002", span, $"'!{x.name(base)}' isn't a type");
         return x.error_t();
     }
-    return x.tt().error_union(x.tt().builtin("anyerror").?, base);
+    return x.tt().error_union(x.tt().builtin("anyerror").!, base);
 }
 
 // 返回类型位置的类型：直接写的 !T 一律是“可能出错的 T”（T 是枚举也一样）
@@ -944,7 +944,7 @@ pub fn return_type_of(x: Ctx, n: *ast.Node) *Type {
         else => null,
     };
     if (base == null) return resolve_type(x, n);
-    return any_error_of(x, resolve_type(x, base.?), base.?.span);
+    return any_error_of(x, resolve_type(x, base.!), base.!.span);
 }
 
 fn error_union_type(x: Ctx, sn: *ast.Node, payload: *ast.Node) *Type {

@@ -302,7 +302,7 @@ pub fn poison(e: *Emitter, t: *Type) Val {
 
 // 取载荷地址时在同一位置检查标记，保留原对象的可写性和对齐。
 pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, checked: bool, vol: bool, span: Span) *llvm.Value {
-    if (checked) { // x.!（和过渡期的 x.?）：两档都查
+    if (checked) { // x.!（和过渡期的 x.!）：两档都查
         e.require(e.read_status(t, base, vol), || => {
             e.panic("unwrapped an empty optional ('.!')", span);
         });

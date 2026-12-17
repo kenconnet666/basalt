@@ -24,5 +24,5 @@ pub fn main() void {
     const p: ?*const i32 = null;
     const err: Boom = error.boom;
     io.print($"{name.len} {xs.len}\n");
-    io.print($"{some orelse 0} {none orelse 0} {good catch 0} {bad catch 0} {#tag_name(shape)} {#tag_name(empty)} {p == null} {err == error.boom}\n");
+    io.print($"{some ?? 0} {none ?? 0} {good catch 0} {bad catch 0} {#tag_name(shape)} {#tag_name(empty)} {p == null} {err == error.boom}\n");
 }

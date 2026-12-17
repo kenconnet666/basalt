@@ -15,5 +15,5 @@ const Color = enum { red, green, blue };
 fuzz "带类型的输入" |n: u16, flag: bool, p: Point, c: Color, o: ?u8, ws: []u16, s: []const u8| {
     var sum: u32 = 0;
     for w in ws { sum += w; }
-    io.println($"{n} {flag} {p.x} {p.y} {#tag_name(c)} {o orelse 0} {ws.len}/{sum} [{s}]");
+    io.println($"{n} {flag} {p.x} {p.y} {#tag_name(c)} {o ?? 0} {ws.len}/{sum} [{s}]");
 }

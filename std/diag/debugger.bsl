@@ -6,7 +6,7 @@ Windows / Linux x86_64 本地调试器。平台层负责进程控制、断点、
     // 用完后调用 d.deinit()，提前返回也要释放。
     _ = try d.break_function("main");
     const ev = try d.resume();   // .breakpoint：停在 main 的开头
-    const here = d.location(a).?; // 函数、源文件、行
+    const here = d.location(a).!; // 函数、源文件、行
 *//
 
 import std.core.mem;

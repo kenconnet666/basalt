@@ -78,7 +78,7 @@ fn check_map(a: mem.Allocator, key: Key) !void {
     var buf = [_]u8{ 65, 0, 66 };
     const got = map.get(Key{ .name = &buf, .age = key.age, .live = key.live });
     map.deinit(a);
-    if ((got orelse return error.no_key) != 42) return error.bad_value;
+    if ((got ?? return error.no_key) != 42) return error.bad_value;
 }
 
 // 对照值按无符号 128 位乘法的高低两半异或计算。

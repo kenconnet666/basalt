@@ -64,7 +64,7 @@ object BasaltTokens {
     val KEYWORDS: Set<String> = setOf(
         "and", "as", "async", "await", "break", "catch", "comptime", "const", "continue", "distinct", "else", "enum",
         "error", "export", "extern", "false", "fn", "for", "if", "import", "interface", "null", "opaque",
-        "or", "orelse", "pub", "return", "Self", "struct", "switch", "threadlocal", "true", "undefined", "union",
+        "or", "pub", "return", "Self", "struct", "switch", "threadlocal", "true", "undefined", "union",
         "unreachable", "var", "volatile", "while", "yield",
     )
 

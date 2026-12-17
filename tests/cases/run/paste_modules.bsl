@@ -25,7 +25,7 @@ pub fn main() void {
     io.println($"sum={sum}");
     const i = blocks.find(&xs, |x| => x == 3);
     const j = blocks.find(&xs, |x| => x > 10);
-    io.println($"found {i orelse 99} {if (j) |_| "some" else "none"}");
+    io.println($"found {i ?? 99} {if (j) |_| "some" else "none"}");
     io.println($"early {first_big(&xs)}");
     io.println($"calls {blocks.count()}");
 }

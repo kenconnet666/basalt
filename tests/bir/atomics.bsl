@@ -37,7 +37,7 @@ fn exchange(p: *u32, expected: u32, value: u32) ?u32 {
 fn weak_increment(p: *u32) void {
     var current = load(p);
     while (true) {
-        current = #atomic_cmpxchg_weak(p, current, current +% 1, .release, .relaxed) orelse break;
+        current = #atomic_cmpxchg_weak(p, current, current +% 1, .release, .relaxed) ?? break;
         #spin_hint();
     }
     #fence(.seq_cst);
@@ -115,7 +115,7 @@ pub fn main() !void {
     if (load(&shared_count) != 2000) return error.lost_update;
     var n: u32 = 0;
     store(&n, 10);
-    if ((exchange(&n, 9, 3) orelse return error.unexpected) != 10) return error.old;
+    if ((exchange(&n, 9, 3) ?? return error.unexpected) != 10) return error.old;
     if (exchange(&n, 10, 5) != null) return error.exchange;
     weak_increment(&n);
     if (n != 6) return error.weak;

@@ -31,7 +31,7 @@ pub fn main() !void {
     const text = "mail: bob@example.com!";
     const m = email.find(text);
     if (m == null) { email.deinit(); return error.no_match; }
-    io.println($"email {m.group(text, 1) orelse "?"} {m.group(text, 2) orelse "?"}");
+    io.println($"email {m.group(text, 1) ?? "?"} {m.group(text, 2) ?? "?"}");
 
     var full = regex.compile(a, "a|ab") catch |err| { email.deinit(); return err; };
     var digits = regex.compile(a, "\\d+") catch |err| { full.deinit(); email.deinit(); return err; };

@@ -55,7 +55,7 @@ fn loops(xs: []u32) u32 {
     while (i < xs.len) : (i += 1) sum +%= xs[i];
     const .{ lo, hi } = bounds(xs);
     .{ lo, hi } = .{ hi, lo };
-    return sum orelse 0;
+    return sum ?? 0;
 }
 
 @expect_error("a11y.role 由 Button 管理")

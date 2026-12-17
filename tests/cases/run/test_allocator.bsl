@@ -20,7 +20,7 @@ test "记录扩容、乱序释放和容量溢出" {
     const a = testing.allocator();
     var blocks: [193][*]u8 = undefined;
     for *p, i in &blocks, [0..) {
-        p.* = a.alloc(i + 1, 32) orelse return error.out_of_memory;
+        p.* = a.alloc(i + 1, 32) ?? return error.out_of_memory;
         p.*[i] = 1;
     }
     for i in [0..blocks.len) {

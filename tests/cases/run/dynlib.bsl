@@ -36,7 +36,7 @@ pub fn main() !void {
     const a = mem.c_allocator();
     var full: []u8 = undefined;
     if (builtin.os == .windows) {
-        const root = (process.env_var(a, "SystemRoot") catch |err| { lib.deinit(); return err; }) orelse (mem.dupe(a, u8, "C:\\Windows") catch |err| { lib.deinit(); return err; });
+        const root = (process.env_var(a, "SystemRoot") catch |err| { lib.deinit(); return err; }) ?? (mem.dupe(a, u8, "C:\\Windows") catch |err| { lib.deinit(); return err; });
         for *ch in root {
             if (ch.* == '\\') ch.* = '/';
         }

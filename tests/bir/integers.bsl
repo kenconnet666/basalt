@@ -78,7 +78,7 @@ pub fn main() !void {
     const inc = b as u32;
     if (unsigned_sat(41, inc) != 41 + inc) return error.sat;
     if (unsigned_checked(u, inc)) |_| return error.checked;
-    if ((unsigned_checked(41, inc) orelse return error.missing) != 41 + inc) return error.present;
+    if ((unsigned_checked(41, inc) ?? return error.missing) != 41 + inc) return error.present;
     io.println($"unsigned {unsigned_sat(u,inc)}");
     var n: i32 = -1;
     while (n < 128) : (n += 1) {

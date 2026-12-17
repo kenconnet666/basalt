@@ -16,7 +16,7 @@ fn handle() void {
     parse("1"); // #error(S002): the error of this call is ignored
     const x: u32 = null; // #error(S002): 'null' needs an optional type
     const y: u32 = 5;
-    _ = y orelse 0; // #error(S002): 'orelse' needs an optional
+    _ = y ?? 0; // #error(S002): '??' needs an optional
     _ = y.!; // #error(S002): '.!' needs an error union or an optional
     _ = x;
 }

@@ -1587,7 +1587,7 @@ const Interp = struct {
             },
             .return_ => |r| {
                 const v = if (r.value) |e| self.copy(self.eval(e)) else Val.void_;
-                if (self.stop()) return self.take_flow(); // 值里面又 return 了（x orelse return 0）
+                if (self.stop()) return self.take_flow(); // 值里面又 return 了（x ?? return 0）
                 self.frame().ret = v;
                 self.frame().failing = switch (r.errors) {
                     .no => false,

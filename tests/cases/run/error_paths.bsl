@@ -23,7 +23,7 @@ fn require(mode: u8, rollback: *bool) !u32 {
         rollback.* = true;
         return err;
     };
-    return value orelse {
+    return value ?? {
         rollback.* = true;
         return error.missing;
     };

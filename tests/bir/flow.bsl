@@ -239,7 +239,7 @@ fn exit_code(code: u8) noreturn {
 fn choose_exit(mode: usize, stop: *fn (u8) noreturn) u8 {
     if (mode == 6) stop(38);
     const item: ?u8 = if (mode == 5) null else 7;
-    return item orelse exit_code(37);
+    return item ?? exit_code(37);
 }
 
 pub fn main() !void {

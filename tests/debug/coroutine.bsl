@@ -34,8 +34,8 @@ pub fn main() !void {
     var task = parent(18);
     if (task.run() != 41) { b.deinit(); a.deinit(); return error.bad; };
     var g = records(.{ .count = 7, .values = .{ 10, 20, 30, 40 } });
-    if ((g.next() orelse 0) != 20) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
-    if ((g.next() orelse 0) != 27) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
+    if ((g.next() ?? 0) != 20) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
+    if ((g.next() ?? 0) != 27) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
     if (g.next() != null) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
     if (a.next() != null) { g.deinit(); b.deinit(); a.deinit(); return error.bad; };
     var pending = blocked(7);

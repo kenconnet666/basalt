@@ -49,7 +49,7 @@ pub fn member_use(b: *Body, name_span: ast.Span, t: *Type, name: []const u8, sho
 fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     switch (n.data) {
-        .field, .index, .slice, .deref, .unwrap, .unwrap_error, .call => {
+        .field, .index, .slice, .deref, .unwrap_error, .call => {
             if (pending_opt_link(b, n)) |link| return opt_chain(b, n, link);
         },
         else => {},
@@ -113,7 +113,6 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .field => |f| return field(b, n, f, expected),
         .index => |ix| return index(b, n, ix),
         .enum_lit => |name| return enum_lit(b, n, name, expected),
-        .unwrap => |base| return unwrap(b, n, base),
         .unwrap_error => |base| return unwrap_error(b, n, base),
         .catch_expr => |c| return catch_expr(b, n, c, expected),
         .try_expr => |v| return try_expr(b, n, v, expected),
@@ -790,7 +789,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (k == .pipe_gt) return pipe(b, n, bin, expected);
     if (k == .star_star) return power(b, n, bin, expected);
     const op = arith_op(k);
-    if (op == null) return symbol_binary(b, n, bin); // 比较、逻辑、移位、++、orelse 上面都处理了，剩下的是算术和新符号
+    if (op == null) return symbol_binary(b, n, bin); // 比较、逻辑、移位、++、?? 上面都处理了，剩下的是算术和新符号
     const hint: ?*Type = if (expected != null) (if (expected.is_int() or expected.is_float() or flags_enum(expected)) expected else null) else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
     var x = check(b, bin.lhs, operand_hint(bin.lhs, hint));
@@ -1572,7 +1571,7 @@ fn pending_opt_link(b: *Body, n0: *ast.Node) ?*ast.Node {
             .call => |c| n = c.callee,
             .index => |ix| n = ix.base,
             .slice => |se| n = se.base,
-            .unwrap, .deref, .unwrap_error => |x| n = x,
+            .deref, .unwrap_error => |x| n = x,
             else => return found,
         }
     }
@@ -1661,7 +1660,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
     var t = base.ty;
     if (is_err(t)) return error_expr(b, span);
     if (t.data == .optional) {
-        rep(b, "S002", name_span, $"this is {tname(b, t)}: write '?.{name}' (null when it's empty) or '.?.{name}'");
+        rep(b, "S002", name_span, $"this is {tname(b, t)}: write '?.{name}' (null when it's empty) or '.!.{name}'");
         return error_expr(b, span);
     }
     if (t.data == .pointer and !t.data.pointer.many) {
@@ -2276,7 +2275,6 @@ pub fn var_stmt(b: *Body, span: ast.Span, l: *hir.Local, init: ?*hir.Expr) *hir.
     return st(b, span, .{ .var_ = .{ .local = l, .init } });
 }
 
-// x.?：取可选的值，没有值就停（debug 档查）
 // 要的是可空值本身：这个名字即使判过空也不缩小
 pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
     if (n.data != .ident) return check(b, n, null);
@@ -2285,15 +2283,6 @@ pub fn check_optional(b: *Body, n: *ast.Node) *hir.Expr {
     const r = check(b, n, null);
     b.keep_optional = outer;
     return r;
-}
-
-fn unwrap(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
-    const o = check_optional(b, base);
-    if (o.ty.data != .optional) {
-        if (!is_err(o.ty)) rep(b, "S002", n.span, $"'.?' needs an optional, found {tname(b, o.ty)}");
-        return error_expr(b, n.span);
-    }
-    return mk(b, o.ty.data.optional, n.span, .{ .opt_value = .{ .opt = o } });
 }
 
 // x.!：取 E!T 的值，出错就停（所有档都查，先打错误返回追踪）
@@ -2329,7 +2318,7 @@ fn is_fn_box(n: *const ast.Node) bool {
     return n.data == .builtin_call and n.data.builtin_call.name == "fn_box";
 }
 
-// x orelse y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T 时是 []const T
+// x ?? y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T 时是 []const T
 fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
     if (payload.data != .slice or rhs.ty.data != .slice) return payload;
     const ps = payload.data.slice;
@@ -2479,7 +2468,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     const parts = catch_parts(b, local_ref(b, tmp, c.lhs.span));
     if (parts == null) {
         if (!is_err(a.ty)) {
-            const hint = if (a.ty.data == .optional) ": use 'orelse' to handle null" else if (a.ty.data == .union_ and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives" else "";
+            const hint = if (a.ty.data == .optional) ": use '??' to handle null" else if (a.ty.data == .union_ and a.ty.data.union_.choice) ": use 'switch' or 'if ... is ...' to handle the alternatives" else "";
             rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
         }
         shadow_expr(b, c.rhs); // LSP：左边不对（占位的类型）右边也试查，里面的名字要着色、能跳
@@ -2526,7 +2515,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     return outcome;
 }
 
-// a orelse b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
+// a ?? b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
 fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     b.runtime_depth += 1;
     const tt = b.tt();
@@ -2534,7 +2523,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     if (a.ty.data != .optional) {
         if (!is_err(a.ty)) {
             const hint = if (a.ty.data == .error_union) ": handle the error first with 'catch'" else "";
-            rep(b, "S002", bin.op_span, $"'orelse' needs an optional on the left, found {tname(b, a.ty)}{hint}");
+            rep(b, "S002", bin.op_span, $"'??' needs an optional on the left, found {tname(b, a.ty)}{hint}");
         }
         shadow_expr(b, bin.rhs);
         const outcome: *hir.Expr = error_expr(b, n.span);
@@ -2545,7 +2534,7 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     const tmp = hidden_local(b, "__opt", ot, bin.lhs.span);
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, a)).!;
-    const hint = branch_hint(b, bin.rhs); // orelse 的块第一句的 #branch_hint：没有值那边
+    const hint = branch_hint(b, bin.rhs); // ?? 的块第一句的 #branch_hint：没有值那边
     var y = check(b, bin.rhs, ot.data.optional);
     const has = hinted(b, mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, bin.lhs.span) }), .none, hint, bin.op_span);
     var res: *hir.Expr = undefined;
@@ -2587,7 +2576,7 @@ fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Ex
     return mk(b, b.tt().error_literal(name), n.span, .{ .error_const = name });
 }
 
-// return / break / continue / unreachable 当表达式（x orelse return null、catch break）：值是 noreturn
+// return / break / continue / unreachable 当表达式（x ?? return null、catch break）：值是 noreturn
 fn diverging(b: *Body, n: *ast.Node) *hir.Expr {
     const tt = b.tt();
     const blk = new_block(b, n.span);
@@ -2595,7 +2584,7 @@ fn diverging(b: *Body, n: *ast.Node) *hir.Expr {
     return stmt_expr(b, tt.noreturn_t, n.span, blk, mk(b, tt.noreturn_t, n.span, .undef));
 }
 
-// catch 和 orelse 等分支用作表达式时，语句体必须在产生值之前退出。
+// catch 和 ?? 等分支用作表达式时，语句体必须在产生值之前退出。
 fn branch_exit(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
     const body = block(b, n, blk.stmts);
     const whole = hir.Stmt{ .span = b.at(n.span), .data = .{ .block = body } };

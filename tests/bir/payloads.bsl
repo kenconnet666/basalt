@@ -21,7 +21,7 @@ fn freeze(view: ?[]u8) ?[]const u8 {
 
 @inline(.never)
 fn require_view(bytes: []u8, ok: bool) ![]u8 {
-    return maybe_view(bytes, ok) orelse return error.missing;
+    return maybe_view(bytes, ok) ?? return error.missing;
 }
 
 @inline(.never)
@@ -44,7 +44,7 @@ fn record(n: u32, name: []const u8) ?Item {
 
 @inline(.never)
 fn result(n: u32) !Item {
-    return record(n, "abc") orelse return error.missing;
+    return record(n, "abc") ?? return error.missing;
 }
 
 @inline(.never)

@@ -1438,7 +1438,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (!takes(b, n, name, args.len, 1)) return error_expr(b, s);
         _ = member_name(b, args[0], name); // 着色
         if (hint_named(args) == .none) rep(b, "S002", args[0].span, $"'#branch_hint' takes .likely, .unlikely, .cold or .unpredictable");
-        if (!b.branch_hints.items.contains(n)) rep(b, "S002", s, $"'#branch_hint' goes first in the block of an if / else, a switch prong, a 'catch' or an 'orelse'");
+        if (!b.branch_hints.items.contains(n)) rep(b, "S002", s, $"'#branch_hint' goes first in the block of an if / else, a switch prong, a 'catch' or an '??'");
         return mk(b, tt.void_t, s, .undef);
     }
     if (name == "expect" and args.len >= 2) { // #expect(x, v)、#expect(x, v, p)：x 多半是 v（一个参数的是测试里的 #expect）

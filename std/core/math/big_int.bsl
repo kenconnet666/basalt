@@ -4,7 +4,7 @@
 
     var arena = mem.Arena.init(mem.c_allocator());
     // 用完后调用 arena.deinit()，提前返回也要释放。
-    const a = math.IntBig.parse(&arena, "123456789012345678901234567890").?;
+    const a = math.IntBig.parse(&arena, "123456789012345678901234567890").!;
     const b = a * a + 7;                     // 运算符；和 i64 混着写
     io.println($"{b} {b % 1000} {b:x}");
 

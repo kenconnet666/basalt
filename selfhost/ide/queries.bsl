@@ -1089,7 +1089,7 @@ fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, 
 fn extractable(n: *const ast.Node) bool {
     return switch (n.data) {
         .ident, .int_lit, .float_lit, .char_lit, .string_lit, .istring, .bool_lit, .enum_lit, .anon_init, .typed_init, .field, .index, .slice, .deref,
-        .unwrap, .unwrap_error, .error_lit, .catch_expr, .call, .builtin_call, .binary, .unary, .as_expr, .in_expr, .lambda,
+        .unwrap_error, .error_lit, .catch_expr, .call, .builtin_call, .binary, .unary, .as_expr, .in_expr, .lambda,
         .comptime_expr, .query, .if_expr, .switch_expr => true,
         else => false,
     };
@@ -1111,7 +1111,7 @@ fn find_path(a: mem.Allocator, n: *ast.Node, begin: u32, end: u32, path: *List(*
 }
 
 // 抽成常量：选中的正好是一个表达式时，在它所在的语句前面加 const value = …;，原处换成 value。抽出去就是提前算一次，
-// 会改变行为的不抽：循环的条件 / 序列、短路的右边（and / or / orelse / catch）、if / switch 表达式的分支、表达式体的 lambda、
+// 会改变行为的不抽：循环的条件 / 序列、短路的右边（and / or / ?? / catch）、if / switch 表达式的分支、表达式体的 lambda、
 // 查询里（每个元素算一次）、赋值的左边和取地址的操作数（抽出去就是另一个地方了）
 fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32, end0: u32, out: *List(Change)) void {
     const text = an.text_of(unit).bytes;

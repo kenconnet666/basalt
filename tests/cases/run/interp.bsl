@@ -1,5 +1,5 @@
 // 插值字符串（syntax.md 第 15 节）：$"…" 交给 io.print / w.print 贴进来，展开成一串写入；格式 [[填充]对齐][+][0][宽度][.精度][x X b o]；
-// 洞：整数、浮点、bool、字符串、枚举（成员名）、错误（错误名）、写了 format 的结构体；自己写的 Writer；\n// 洞在写它的时候才算（try、orelse 的前置语句跟着它），前面的写出错了后面的洞不算
+// 洞：整数、浮点、bool、字符串、枚举（成员名）、错误（错误名）、写了 format 的结构体；自己写的 Writer；\n// 洞在写它的时候才算（try、?? 的前置语句跟着它），前面的写出错了后面的洞不算
 // #output: 共 42 项，平均 3.14，basalt
 // #output: [    42] [42    ] [  42  ] [000042] [2a] [###2A] [-7] [+5] [3.14159] [true]
 // #output: [ab   ] [  ab] [abc] [x] {x} q
@@ -89,7 +89,7 @@ pub fn main() void {
     const ok = if (w.print($"n={7}")) |_| true else |_| false;
     io.print($"buffer: {buf.text()} ok={ok}\n");
     const opt: ?u32 = null;
-    io.print($"holes: {opt orelse 5} ");
+    io.print($"holes: {opt ?? 5} ");
     show(true) catch {};
     if (show(false)) |_| {} else |e| io.print($"err {e}\n");
     io.println("plain");

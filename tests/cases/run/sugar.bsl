@@ -48,7 +48,7 @@ const Address = struct { city: []const u8 };
 const User = struct { address: ?*Address };
 
 fn city_of(user: ?*User) []const u8 {
-    return user?.address?.city orelse "未知";
+    return user?.address?.city ?? "未知";
 }
 
 fn bounds(xs: []const i32) struct { lo: i32, hi: i32 } {
@@ -92,7 +92,7 @@ pub fn main() void {
     io.print(city_of(null));
     const word: ?[]const u8 = "abc";
     const none: ?[]const u8 = null;
-    io.print($" {word?.len orelse 0}");
+    io.print($" {word?.len ?? 0}");
     io.println(if (none?.len) |_| " has" else " null");
     var xs = [_]i32{ 3, 1, 4, 2 };
     const .{ .lo, .hi = top } = bounds(xs[0..]);

@@ -2242,7 +2242,7 @@ test "生成：LLJIT 在独立片段和已导入 mem 的片段中都只定义一
     const a = testing.allocator();
     const body =
         \\pub fn alloc_check(n: usize) usize {
-        \\    const p = bs_sys_alloc(n, 64) orelse return 0;
+        \\    const p = bs_sys_alloc(n, 64) ?? return 0;
         \\    p[n - 1] = 42;
         \\    const value: usize = if (#int_from_ptr(p) % 64 == 0) p[n - 1] as usize else 0;
         \\    bs_sys_free(p, n, 64);
@@ -2410,7 +2410,7 @@ test "生成：可选值、错误联合、switch、枚举、联合" {
             \\}
             \\
             \\pub fn pick(x: i32) i32 {
-            \\    const h = half(x) orelse -1;
+            \\    const h = half(x) ?? -1;
             \\    const c = check(x) catch 0;
             \\    const s: Shape = if (x > 5) .{ .rect = .{ .w = x, .h = 2 } } else .{ .square = x };
             \\    return h * 10000 + c * 100 + area(s) + weight(if (x > 0) .blue else .green);
@@ -2435,8 +2435,8 @@ test "生成：内建（带溢出的运算、位运算、数学、原子、#bit_
         \\    var t: i64 = 0;
         \\    t += #ctz(x) + #clz(x) * 100 + #pop_count(x) * 10000; // x = 0b1100：2、28、2
         \\    t += #min(y, 3) + #max(y, -3) * 10 + #abs(y) * 1000; // y = -7：-7、-3、7
-        \\    const big = #checked_add(x, 0xFFFFFFF4) orelse 0; // 0xC + 0xFFFFFFF4 溢出
-        \\    const small = #checked_add(x, 1) orelse 0;
+        \\    const big = #checked_add(x, 0xFFFFFFF4) ?? 0; // 0xC + 0xFFFFFFF4 溢出
+        \\    const small = #checked_add(x, 1) ?? 0;
         \\    t += (big + small) as i64 * 1000000;
         \\    t += #rotl(x, 30) as i64 * 100000000; // 0b1100 转 30 位 = 0b11
         \\    var n: u32 = 5;
@@ -2800,7 +2800,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
         if (p[0] == '<' or p[0] == '{' or p[0] == '[') tlen = (p.index_of(if (p[0] == '<') ">" else if (p[0] == '[') "]" else "}") ?? p.len - 1) + 1;
         out.append_slice(a, p[0..tlen]).!;
         const rest = p[tlen..];
-        if (rest.index_of(" alignstack(")) |k| out.append_slice(a, fmt.alloc_print(a, $" alignstack({rest[k + 12 .. k + 12 + (rest[k + 12 ..].index_of(")") orelse 0)]})").!).!;
+        if (rest.index_of(" alignstack(")) |k| out.append_slice(a, fmt.alloc_print(a, $" alignstack({rest[k + 12 .. k + 12 + (rest[k + 12 ..].index_of(")") ?? 0)]})").!).!;
         if (rest.index_of(" signext") != null) out.append_slice(a, " signext").!;
         if (rest.index_of(" zeroext") != null) out.append_slice(a, " zeroext").!;
         if (rest.index_of(" inreg") != null) out.append_slice(a, " inreg").!;
@@ -3001,7 +3001,7 @@ test "生成：协程（生成器、for 接生成器、提前放掉时跑 清理
         \\    var s: u64 = 0;
         \\    for v in count(n) { s += v; }
         \\    var g = down(3);
-        \\    s += (g.next() orelse 0) * 100; // 拿一个就放掉：挂起着的跑 清理操作
+        \\    s += (g.next() ?? 0) * 100; // 拿一个就放掉：挂起着的跑 清理操作
         \\    g.deinit();
         \\    var t = total(n);
         \\    return s + cleanups * 1000 + t.run() * 10000;

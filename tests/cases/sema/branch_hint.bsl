@@ -1,4 +1,4 @@
-// #branch_hint 的位置和实参（syntax.md 第 11 节）：只能是 if / else、switch 的分支、catch、orelse 的块的第一句；
+// #branch_hint 的位置和实参（syntax.md 第 11 节）：只能是 if / else、switch 的分支、catch、?? 的块的第一句；
 // 实参是 .likely / .unlikely / .cold / .unpredictable；两边的提示不能说反了（都 likely、都 unlikely）
 fn f(x: i32) i32 {
     #branch_hint(.cold); // #error(S002): goes first in the block of an if / else
@@ -27,7 +27,7 @@ fn g(x: i32) !i32 {
     return x;
 }
 
-// 用得对的：if / else、switch 的分支、catch、orelse 的块，#unpredictable 当条件
+// 用得对的：if / else、switch 的分支、catch、?? 的块，#unpredictable 当条件
 fn ok(x: i32, o: ?i32) i32 {
     var r: i32 = 0;
     if (x > 100) {
