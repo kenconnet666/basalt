@@ -137,12 +137,11 @@ pub fn exits(e: *Emitter) u32 {
 pub fn end(e: *Emitter) void {
     var st = e.cov ?? return;
     e.cov = null;
-    const release: Fn() void = || => {
+    defer {
         st.ids.deinit(e.a);
         st.regions.deinit(e.a);
         st.incs.deinit(e.a);
-    };
-    defer release();
+    }
     if (st.regions.items.len == 0) return;
     const items = st.regions.items;
     const digest = hash.xxh64((items.ptr as [*]const u8)[0 .. items.len * #size_of(Region)], 0) | 1; // Region 全是 u32，没有空隙

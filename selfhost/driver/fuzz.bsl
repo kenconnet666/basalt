@@ -106,11 +106,10 @@ pub fn minimize(al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []
     io.blocking().delete_tree(al, out) catch {};
     io.blocking().make_path(in_dir) catch {};
     io.blocking().make_path(out) catch {};
-    const release: Fn() void = || => {
+    defer {
         io.blocking().delete_tree(al, in_dir) catch {};
         io.blocking().delete_tree(al, out) catch {};
-    };
-    defer release();
+    }
     for f in before { _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}"), fmt.alloc_print(al, $"{in_dir}/{f}")); }
     const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
     const after = files_in(al, out);

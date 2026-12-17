@@ -184,33 +184,40 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     const a = heap.gpa();
     // argv：以 0 结尾的副本，再一个以 null 结尾的指针表
     var strings = List(u8).init(a);
+    defer strings.deinit();
     var offsets = List(usize).init(a);
+    defer offsets.deinit();
     for arg in cmd.argv {
-        for ch in arg { if (ch == 0) { offsets.deinit(); strings.deinit(); return error.invalid_argument; }; }
+        for ch in arg { if (ch == 0) return error.invalid_argument; }
         offsets.push(strings.items.len);
         strings.append_slice(arg);
         strings.push(0);
     }
     var argv: RawList(?[*:0]const u8) = .{};
+    defer argv.deinit(a);
     for off in offsets.items { argv.push(a, (strings.items.ptr + off) as [*:0]const u8); }
     argv.push(a, null);
     var dir_z = List(u8).init(a);
+    defer dir_z.deinit();
     if (cmd.cwd) |d| {
-        for ch in d { if (ch == 0) { dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.invalid_argument; }; }
+        for ch in d { if (ch == 0) return error.invalid_argument; }
         dir_z.append_slice(d);
         dir_z.push(0);
     }
     var prog_z = List(u8).init(a);
+    defer prog_z.deinit();
     if (cmd.program) |p| {
-        for ch in p { if (ch == 0) { prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.invalid_argument; }; }
+        for ch in p { if (ch == 0) return error.invalid_argument; }
         prog_z.append_slice(p);
         prog_z.push(0);
     }
 
     var actions: [10]u64 = undefined; // posix_spawn_file_actions_t（glibc 上 80 字节）
     var attr: [42]u64 = undefined; // posix_spawnattr_t（336 字节）
-    if (posix_spawn_file_actions_init(&actions) != 0) { prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; };
-    if (posix_spawnattr_init(&attr) != 0) { _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; };
+    if (posix_spawn_file_actions_init(&actions) != 0) return error.out_of_memory;
+    defer _ = posix_spawn_file_actions_destroy(&actions);
+    if (posix_spawnattr_init(&attr) != 0) return error.out_of_memory;
+    defer _ = posix_spawnattr_destroy(&attr);
     if (detached) {
         _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80); // POSIX_SPAWN_SETSID：自己一个会话（不跟终端）
     } else {
@@ -219,41 +226,35 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     }
 
     var pipes: [3][2]i32 = .{ .{ -1, -1 }, .{ -1, -1 }, .{ -1, -1 } };
-    const release: Fn() void = || => { for i in [0..3) {
-        // 子进程那头起完就不要了（父进程这头交给 Child；失败时统一关闭）
-        const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
-        if (child_end >= 0) _ = close(child_end);
-    } };;
-    const rollback: Fn() void = || => { for i in [0..3) {
-        const parent_end = if (i == 0) pipes[i][1] else pipes[i][0];
-        if (parent_end >= 0) _ = close(parent_end);
-    } };;
+    defer {
+        for i in [0..3) { // 子进程那头起完就不要了（父进程这头交给 Child）
+            const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
+            if (child_end >= 0) _ = close(child_end);
+        }
+    }
+    errdefer {
+        for i in [0..3) { // 没起成：父进程这头也关掉
+            const parent_end = if (i == 0) pipes[i][1] else pipes[i][0];
+            if (parent_end >= 0) _ = close(parent_end);
+        }
+    }
     const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
     const dev_null = "/dev/null";
     for i in [0..3) {
         switch (modes[i]) {
             .inherit => {},
             .ignore => {
-                if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; }; // O_RDONLY / O_WRONLY
+                if (posix_spawn_file_actions_addopen(&actions, i as i32, dev_null.ptr as [*:0]const u8, if (i == 0) 0 else 1, 0) != 0) return error.out_of_memory; // O_RDONLY / O_WRONLY
             },
             .pipe => {
-                if (posix.pipe_cloexec(&pipes[i]) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.system_resources; }; // CLOEXEC：父进程这头不会漏给子进程
+                if (posix.pipe_cloexec(&pipes[i]) != 0) return error.system_resources; // CLOEXEC：父进程这头不会漏给子进程
                 const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
-                if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) { rollback(); release(); _ = posix_spawnattr_destroy(&attr); _ = posix_spawn_file_actions_destroy(&actions); prog_z.deinit(); dir_z.deinit(); argv.deinit(a); offsets.deinit(); strings.deinit(); return error.out_of_memory; };
+                if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) return error.out_of_memory;
             },
         }
     }
     var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].!;
     var sh_argv = List(?[*:0]const u8).init(a); // 安卓换目录时经 sh 起的那份
-    defer strings.deinit();
-    defer offsets.deinit();
-    defer argv.deinit(a);
-    defer dir_z.deinit();
-    defer prog_z.deinit();
-    defer _ = posix_spawn_file_actions_destroy(&actions);
-    defer _ = posix_spawnattr_destroy(&attr);
-    defer release();
-    errdefer rollback();
     defer sh_argv.deinit();
     if (cmd.cwd != null) {
         if (posix.bionic) {

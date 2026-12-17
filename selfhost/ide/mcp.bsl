@@ -1182,8 +1182,7 @@ test "selfhost 的 MCP 服务器：check / definition / references / symbols / t
     // 直接启动 build --test 产物时没有 BASALT_LIB。这里只在能定位独立编译器时发送 explain，
     // 否则 Tools.init 保留的测试程序路径会让子进程再次运行这组测试。
     const lib = try process.env_var(a, "BASALT_LIB");
-    const release_value: Fn() void = || => { if (lib) |x| mem.free(a, x); };
-    defer release_value();
+    defer { if (lib) |x| mem.free(a, x); }
     var can_explain = false;
     if (lib) |x| {
         const name = fmt.alloc_print(a, $"basalt{io.path.exe_suffix}");

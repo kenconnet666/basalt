@@ -2871,10 +2871,9 @@ pub fn run_comptime_block(x: Ctx, n: *ast.Node, symbol: []const u8, site: ?Span)
     c.w.functions.push(c.w.a, func);
     const errors = c.w.errors;
     const first_diag = c.w.diags.items.len;
-    const release_value: Fn() void = || => { if (site != null) {
+    defer { if (site != null) {
         if (c.w.diags.items.len > first_diag) c.w.note_since(first_diag, site, fmt.alloc_print(a, $"in the instance '{types.type_name(a, x.owner.!)}' made here"));
-    } };;
-    defer release_value();
+    } }
     var b = Body{ .x, .func, .ct_block_depth = 1 };
     b.push_scope();
     const body = new_block(&b, blk_n.span);
@@ -3376,10 +3375,10 @@ fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
     const fns = w.functions.items.len;
     const ct_mark = b.ct_error_mark; // 里面记的位置在去掉的诊断里：照原样恢复
     const locals = b.locals.items.len;
-    const release_value: Fn() void = || => {
+    defer {
         b.ct_error_mark = ct_mark;
         b.locals.items = b.locals.items[0..locals];
-    };
+    }
     var queued = List(usize).init(b.al());
     for *m in w.mods { queued.push(m.bodies.items.len); }
     b.runtime_depth += 1;
@@ -3404,7 +3403,6 @@ fn shadow(b: *Body, n: *ast.Node, is_stmt: bool, caps: []ast.Capture) void {
     }
     b.runtime_depth -= 1;
     queued.deinit();
-    release_value();
 }
 
 pub fn mark_used_in(b: *Body, n: *ast.Node) void {

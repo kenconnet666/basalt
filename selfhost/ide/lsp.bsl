@@ -269,75 +269,72 @@ pub const Server = struct {
             req.reply(json.Raw{ .text = "null" }) catch {};
             return;
         }
-        const run_request: Fn() void = || => {
-            const an = e.an;
-            const unit = an.unit_of(a, path);
-            if (unit == null) {
-                req.reply(json.Raw{ .text = "null" }) catch {};
-                return;
-            }
-            if (m == "textDocument/hover" or m == "textDocument/definition") {
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
-                const at = an.offset(unit, p.position, enc);
-                if (m == "textDocument/hover") req.reply(queries.hover(an, a, unit, at, enc)) catch {} else req.reply(queries.definition(an, a, unit, at, enc)) catch {};
-            } else if (m == "textDocument/references") {
-                const p = req.params_or_fail(lsp.protocol.ReferenceParams) ?? return;
-                req.reply(queries.references(an, a, unit, an.offset(unit, p.position, enc), p.context.include_declaration, enc)) catch {};
-            } else if (m == "textDocument/documentSymbol") {
-                req.reply(queries.document_symbols(an, a, unit, enc)) catch {};
-            } else if (m == "textDocument/foldingRange") {
-                req.reply(structure.folding_ranges(an, a, unit)) catch {};
-            } else if (m == "textDocument/selectionRange") {
-                const p = req.params_or_fail(lsp.protocol.SelectionRangeParams) ?? return;
-                const offs = mem.alloc(a, u32, p.positions.len);
-                for pos, i in p.positions, [0..) { offs[i] = an.offset(unit, pos, enc); }
-                req.reply(structure.selection_ranges(an, a, unit, offs, enc)) catch {};
-            } else if (m == "textDocument/documentLink") {
-                req.reply(structure.document_links(an, a, unit, enc)) catch {};
-            } else if (m == "textDocument/documentHighlight" or m == "textDocument/typeDefinition" or m == "textDocument/prepareCallHierarchy") {
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
-                const at = an.offset(unit, p.position, enc);
-                if (m == "textDocument/documentHighlight") {
-                    req.reply(queries.highlights(an, a, unit, at, enc)) catch {};
-                } else if (m == "textDocument/typeDefinition") {
-                    req.reply(queries.type_definition(an, a, unit, at, enc)) catch {};
-                } else {
-                    req.reply(queries.prepare_calls(an, a, unit, at, enc)) catch {};
-                }
-            } else if (m == "textDocument/inlineValue") {
-                const p = req.params_or_fail(lsp.protocol.InlineValueParams) ?? return;
-                req.reply(queries.inline_values(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), an.offset(unit, p.context.stopped_location.start, enc), enc)) catch {};
-            } else if (m == "textDocument/semanticTokens/full") {
-                req.reply(queries.semantic_tokens(an, a, unit, enc)) catch {};
-            } else if (m == "textDocument/inlayHint") {
-                const p = req.params_or_fail(lsp.protocol.InlayHintParams) ?? return;
-                req.reply(queries.inlay_hints(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
-            } else if (m == "textDocument/codeAction") {
-                const p = req.params_or_fail(lsp.protocol.CodeActionParams) ?? return;
-                req.reply(queries.code_actions(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
-            } else if (m == "textDocument/signatureHelp") { // 按文档现在的文字找调用（可能比分析新）
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
-                const doc = srv.docs.get(a, id.text_document.uri);
-                const text = if (doc) |d| d.text else an.text_of(unit);
-                req.reply(queries.signature_help(an, a, unit, text.bytes, text.offset_of(p.position, enc) as u32, enc)) catch {};
-            } else if (m == "textDocument/prepareRename") {
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
-                switch (queries.prepare_rename(an, a, unit, an.offset(unit, p.position, enc), enc)) {
-                    .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
-                    .ok => |o| req.reply(o) catch {},
-                }
-            } else if (m == "textDocument/rename") {
-                const p = req.params_or_fail(lsp.protocol.RenameParams) ?? return;
-                switch (queries.rename(an, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
-                    .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
-                    .edit => |x| req.reply(x) catch {},
-                }
+        defer self.release(e);
+        const an = e.an;
+        const unit = an.unit_of(a, path);
+        if (unit == null) {
+            req.reply(json.Raw{ .text = "null" }) catch {};
+            return;
+        }
+        if (m == "textDocument/hover" or m == "textDocument/definition") {
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
+            const at = an.offset(unit, p.position, enc);
+            if (m == "textDocument/hover") req.reply(queries.hover(an, a, unit, at, enc)) catch {} else req.reply(queries.definition(an, a, unit, at, enc)) catch {};
+        } else if (m == "textDocument/references") {
+            const p = req.params_or_fail(lsp.protocol.ReferenceParams) ?? return;
+            req.reply(queries.references(an, a, unit, an.offset(unit, p.position, enc), p.context.include_declaration, enc)) catch {};
+        } else if (m == "textDocument/documentSymbol") {
+            req.reply(queries.document_symbols(an, a, unit, enc)) catch {};
+        } else if (m == "textDocument/foldingRange") {
+            req.reply(structure.folding_ranges(an, a, unit)) catch {};
+        } else if (m == "textDocument/selectionRange") {
+            const p = req.params_or_fail(lsp.protocol.SelectionRangeParams) ?? return;
+            const offs = mem.alloc(a, u32, p.positions.len);
+            for pos, i in p.positions, [0..) { offs[i] = an.offset(unit, pos, enc); }
+            req.reply(structure.selection_ranges(an, a, unit, offs, enc)) catch {};
+        } else if (m == "textDocument/documentLink") {
+            req.reply(structure.document_links(an, a, unit, enc)) catch {};
+        } else if (m == "textDocument/documentHighlight" or m == "textDocument/typeDefinition" or m == "textDocument/prepareCallHierarchy") {
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
+            const at = an.offset(unit, p.position, enc);
+            if (m == "textDocument/documentHighlight") {
+                req.reply(queries.highlights(an, a, unit, at, enc)) catch {};
+            } else if (m == "textDocument/typeDefinition") {
+                req.reply(queries.type_definition(an, a, unit, at, enc)) catch {};
             } else {
-                req.fail(jsonrpc.method_not_found, "method not found") catch {};
+                req.reply(queries.prepare_calls(an, a, unit, at, enc)) catch {};
             }
-        };
-        run_request();
-        self.release(e);
+        } else if (m == "textDocument/inlineValue") {
+            const p = req.params_or_fail(lsp.protocol.InlineValueParams) ?? return;
+            req.reply(queries.inline_values(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), an.offset(unit, p.context.stopped_location.start, enc), enc)) catch {};
+        } else if (m == "textDocument/semanticTokens/full") {
+            req.reply(queries.semantic_tokens(an, a, unit, enc)) catch {};
+        } else if (m == "textDocument/inlayHint") {
+            const p = req.params_or_fail(lsp.protocol.InlayHintParams) ?? return;
+            req.reply(queries.inlay_hints(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
+        } else if (m == "textDocument/codeAction") {
+            const p = req.params_or_fail(lsp.protocol.CodeActionParams) ?? return;
+            req.reply(queries.code_actions(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
+        } else if (m == "textDocument/signatureHelp") { // 按文档现在的文字找调用（可能比分析新）
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
+            const doc = srv.docs.get(a, id.text_document.uri);
+            const text = if (doc) |d| d.text else an.text_of(unit);
+            req.reply(queries.signature_help(an, a, unit, text.bytes, text.offset_of(p.position, enc) as u32, enc)) catch {};
+        } else if (m == "textDocument/prepareRename") {
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
+            switch (queries.prepare_rename(an, a, unit, an.offset(unit, p.position, enc), enc)) {
+                .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
+                .ok => |o| req.reply(o) catch {},
+            }
+        } else if (m == "textDocument/rename") {
+            const p = req.params_or_fail(lsp.protocol.RenameParams) ?? return;
+            switch (queries.rename(an, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
+                .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
+                .edit => |x| req.reply(x) catch {},
+            }
+        } else {
+            req.fail(jsonrpc.method_not_found, "method not found") catch {};
+        }
     }
 
     // ------------------------------------------------------------ 后台：改动等安静了再查，优化备注排在后面

@@ -1112,52 +1112,49 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
     while (end > begin and ascii.is_space(text[end - 1])) end -= 1;
     if (begin >= end) return;
     var path: RawList(*ast.Node) = .{};
+    defer path.deinit(a);
     var best: RawList(*ast.Node) = .{};
-    const run_extract_action: Fn() void = || => {
-        for d in an.prog.units.items[unit].module.decls { find_path(a, d, begin, end, &path, &best); }
-        const nodes = best.items;
-        var stmt: usize = 0; // 最里面的「块里的一条语句」
-        for i in [1..nodes.len) {
-            if (nodes[i - 1].data == .block and nodes[i - 1].data.block.stmts.contains(nodes[i])) stmt = i;
-        }
-        if (stmt == 0 or stmt + 1 >= nodes.len) return; // 不在函数体里，或者选中的就是整条语句
-        const s = nodes[stmt];
-        switch (s.data) {
-            .while_loop, .for_loop => return,
+    defer best.deinit(a);
+    for d in an.prog.units.items[unit].module.decls { find_path(a, d, begin, end, &path, &best); }
+    const nodes = best.items;
+    var stmt: usize = 0; // 最里面的「块里的一条语句」
+    for i in [1..nodes.len) {
+        if (nodes[i - 1].data == .block and nodes[i - 1].data.block.stmts.contains(nodes[i])) stmt = i;
+    }
+    if (stmt == 0 or stmt + 1 >= nodes.len) return; // 不在函数体里，或者选中的就是整条语句
+    const s = nodes[stmt];
+    switch (s.data) {
+        .while_loop, .for_loop => return,
+        else => {},
+    }
+    for k in [stmt .. nodes.len - 1) {
+        const p = nodes[k];
+        const c = nodes[k + 1];
+        switch (p.data) {
+            .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .question2)) return,
+            .catch_expr => |ct| if (c == ct.rhs) return,
+            .if_expr => |i| if (c != i.cond) return,
+            .switch_expr => |sw| if (c != sw.operand) return,
+            .lambda, .query, .while_loop, .for_loop => return,
+            .assign => |asg| if (c == asg.lhs) return,
+            .unary => |u| if (u.op == .amp) return,
             else => {},
         }
-        for k in [stmt .. nodes.len - 1) {
-            const p = nodes[k];
-            const c = nodes[k + 1];
-            switch (p.data) {
-                .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .question2)) return,
-                .catch_expr => |ct| if (c == ct.rhs) return,
-                .if_expr => |i| if (c != i.cond) return,
-                .switch_expr => |sw| if (c != sw.operand) return,
-                .lambda, .query, .while_loop, .for_loop => return,
-                .assign => |asg| if (c == asg.lhs) return,
-                .unary => |u| if (u.op == .amp) return,
-                else => {},
-            }
-        }
-        // 名字：value，所在的声明里已经有这个词就加个数
-        const scope = text[nodes[0].span.begin..nodes[0].span.end];
-        var name: []const u8 = "value";
-        var n: u32 = 2;
-        while (scope.contains_word(name)) : (n += 1) name = fmt.alloc_print(a, $"value{n}");
-        const expr_text = text[begin..end];
-        var edits = List(RenameEdit).init(a);
-        if (line_indent(text, s.span.begin)) |li| {
-            edits.push(.{ .at = .{ .unit, .begin = li.bol, .end = li.bol }, .text = fmt.alloc_print(a, $"{li.indent}const {name} = {expr_text};\n") });
-        } else { // 语句前面同一行还有别的
-            edits.push(.{ .at = .{ .unit, .begin = s.span.begin, .end = s.span.begin }, .text = fmt.alloc_print(a, $"const {name} = {expr_text}; ") });
-        }
-        edits.push(.{ .at = .{ .unit, .begin, .end }, .text = name });
-        out.push(a, .{ .title = fmt.alloc_print(a, $"Extract into a constant '{name}'"), .kind = "refactor.extract", .edits = edits.to_owned_slice() });
-    };
-    run_extract_action();
-    best.deinit(a);
-    path.deinit(a);
+    }
+    // 名字：value，所在的声明里已经有这个词就加个数
+    const scope = text[nodes[0].span.begin..nodes[0].span.end];
+    var name: []const u8 = "value";
+    var n: u32 = 2;
+    while (scope.contains_word(name)) : (n += 1) name = fmt.alloc_print(a, $"value{n}");
+    const expr_text = text[begin..end];
+    var edits = List(RenameEdit).init(a);
+    if (line_indent(text, s.span.begin)) |li| {
+        edits.push(.{ .at = .{ .unit, .begin = li.bol, .end = li.bol }, .text = fmt.alloc_print(a, $"{li.indent}const {name} = {expr_text};\n") });
+    } else { // 语句前面同一行还有别的
+        edits.push(.{ .at = .{ .unit, .begin = s.span.begin, .end = s.span.begin }, .text = fmt.alloc_print(a, $"const {name} = {expr_text}; ") });
+    }
+    edits.push(.{ .at = .{ .unit, .begin, .end }, .text = name });
+    out.push(a, .{ .title = fmt.alloc_print(a, $"Extract into a constant '{name}'"), .kind = "refactor.extract", .edits = edits.to_owned_slice() });
 }
 
 // 警告的快速修复：在管它的最里面那个声明 / import / test / 局部变量 / 循环上加 @allow(.种类)（build.md 第 4.5 节）；

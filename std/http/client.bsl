@@ -672,11 +672,8 @@ test "https：我们的 HTTP 客户端经 TLS 连我们的 HTTP 服务器（自�
     var plain = Client{ .io = fs, .a };
     var qb: [64]u8 = undefined;
     const quit = try fmt.buf_print(&qb, $"https://localhost:{port}/quit");
-    const release: Fn() void = || => {
-        if (plain.fetch(quit, .{ .roots = &roots })) |r| r.deinit() else |_| {}
-    };
     defer {
-        release();
+        if (plain.fetch(quit, .{ .roots = &roots })) |r| r.deinit() else |_| {} // 叫测试的服务器退出
         t.join();
     }
     var pool = Pool.init(a);

@@ -56,8 +56,7 @@ pub fn expect_snapshot(key: []const u8, shown: []const u8, line: u32, v: $T) !vo
     defer mem.free(a, path);
     const fsio = io.blocking();
     const old: ?[]u8 = io.read_file(fsio, a, path) catch null;
-    const release_value: Fn() void = || => { if (old != null) mem.free(a, old); };
-    defer release_value();
+    defer { if (old != null) mem.free(a, old); }
     if (old != null and old.! == text) return;
     if (bless) {
         fsio.make_path(dir) catch {};
@@ -300,10 +299,10 @@ fn by_name(x: *const fs.DirEntry, y: *const fs.DirEntry) bool {
 fn add_corpus(a: mem.Allocator, jobs: *RawList(Job), t: *const Test, name: []const u8, filters: []const []const u8, serial: bool) void {
     const dir = if (t.corpus) |p| c.span(p) else "";
     const entries = fs.read_dir_path(a, dir) catch &.{};
-    const release_value: Fn() void = || => {
+    defer {
         for e in entries { mem.free(a, e.name); }
         mem.free(a, entries);
-    };
+    }
     sort.sort_by(a, entries, by_name);
     var any = false;
     for e in entries {
@@ -323,7 +322,6 @@ fn add_corpus(a: mem.Allocator, jobs: *RawList(Job), t: *const Test, name: []con
         jobs.push(a, j);
     }
     if (!any and selected(name, filters)) jobs.push(a, .{ .t, .name = c.dupe_z(a, name), .serial });
-    release_value();
 }
 
 // 生成的 main 调的：tests 是测试表，error_names 是按编号排的错误名
@@ -359,14 +357,13 @@ export fn bs_test_main(tests: [*]const Test, count: u32, argc: i32, argv: [*]con
     }
     var jobs: RawList(Job) = .{};
     defer jobs.deinit(a);
-    const release_value: Fn() void = || => {
+    defer {
         for j in jobs.items {
             c.free_z(a, j.name);
             mem.free(a, j.data);
             mem.free(a, j.unreadable);
         }
-    };
-    defer release_value();
+    }
     var skipped: u32 = 0;
     for i in [0..count) {
         const t = &tests[i];
