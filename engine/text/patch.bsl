@@ -93,7 +93,7 @@ pub const Patch = struct {
                 .new_end = ((end as i64) + dy) as usize,
             });
         }
-        return out catch |err| { out.deinit(a); return err; };
+        return out;
     }
 
     // 新 → 旧
@@ -101,7 +101,7 @@ pub const Patch = struct {
         var out = Patch{};
         out.edits.ensure_capacity(a, self.edits.len());
         for e in self.edits.items { (out.edits.push(a, .{ .old_start = e.new_start, .old_end = e.new_end, .new_start = e.old_start, .new_end = e.old_end })); }
-        return out catch |err| { out.deinit(a); return err; };
+        return out;
     }
 };
 

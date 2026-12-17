@@ -111,7 +111,7 @@ pub const Buffer = struct {
         b.starts.push(a, 0);
         if (text_in.index_of_byte('\r') == null) {
             b.rope = Rope.from_text(a, null, text_in);
-            return b catch |err| { b.deinit(); return err; };
+            return b;
         }
         var normalized: RawList(u8) = .{};
         b.line_ending = normalize_line_endings(a, text_in, &normalized) catch |err| { normalized.deinit(a); b.deinit(); return err; };
@@ -251,7 +251,7 @@ pub const Buffer = struct {
     // 从 version 到现在的补丁（组合起来的，调用方 deinit）；version 太旧（历史被丢掉了）时给空
     pub fn changes_since(self: *const Buffer, a: mem.Allocator, version: u64) !Patch {
         var acc = Patch{};
-        if (version < self.base or version >= self.version) { return acc catch |err| { acc.deinit(a); return err; }; };
+        if (version < self.base or version >= self.version) { return acc; };
         var v = version;
         while (v < self.version) : (v += 1) {
             var step = Patch.init(a, self.edits_of(v)) catch |err| { acc.deinit(a); return err; };
@@ -261,7 +261,7 @@ pub const Buffer = struct {
             acc = next;
             step.deinit(a);
         }
-        return acc catch |err| { acc.deinit(a); return err; };
+        return acc;
     }
 
     // 第 v 版到 v+1 版的段

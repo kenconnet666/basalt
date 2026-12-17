@@ -73,7 +73,7 @@ if ($Download) {
     $unpacked = "$Dir.new"
     if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
     Expand-Archive $zip -DestinationPath $unpacked
-    Set-Content -NoNewline (Join-Path $unpacked 'tag') $tag
+    Set-Content -NoNewline -Path (Join-Path $unpacked 'tag') -Value $tag
     Remove-Item -Recurse -Force $tmp
     Install-Seed $unpacked
     exit 0
