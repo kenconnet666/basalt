@@ -330,21 +330,38 @@ fn contains_fold(list: []const []const u8, s: []const u8) bool {
 // 标准库（std.core）的文件夹：BASALT_STD；不然 BASALT_HOME 的 std/core（同运行时，codegen/toolchain.bsl：种子编 selfhost/ 时指到仓库）；
 // 不然从可执行文件往上找有 std/core/index.bsl 的那层；都没有是空
 pub fn std_dir(a: mem.Allocator) []const u8 {
+    return std_dir_for(a, "");
+}
+
+// 同 std_dir，在环境变量之后先从 entry（要查的文件）往上找：在一份 basalt 仓库（或工作树）里的文件用那份仓库自己的 std，
+// 不用编译器旁边的——主目录编出来的语言服务、MCP 查工作树里的文件时，std 的改动要算数（自己定的，2026-12-17）。
+// 只给分析用（Program.std_near_entry）：构建要的运行时还在编译器旁边，std 和它得是同一份
+pub fn std_dir_for(a: mem.Allocator, entry: []const u8) []const u8 {
     if (process.env_var(a, "BASALT_STD") catch null) |v| {
         if (v.len > 0) return v;
     }
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
         if (is_file(io.path.join(a, home, "std/core/index.bsl"))) return io.path.join(a, home, "std/core");
     }
+    if (entry.len > 0) {
+        if (io.path.absolute(a, entry)) |abs| {
+            if (std_above(a, io.path.parent(abs))) |s| return s;
+        } else |_| {}
+    }
     const exe = (process.exe_path(a) catch null) ?? return "";
-    var d = io.path.parent(exe);
+    return std_above(a, io.path.parent(exe)) ?? "";
+}
+
+// 从 dir 往上找第一层有 std/core/index.bsl 的，给它的 std/core
+fn std_above(a: mem.Allocator, dir: []const u8) ?[]const u8 {
+    var d = dir;
     while (d.len > 0) {
         if (is_file(io.path.join(a, d, "std/core/index.bsl"))) return io.path.join(a, d, "std/core");
         const up = io.path.parent(d);
         if (up == d) break;
         d = up;
     }
-    return "";
+    return null;
 }
 
 // 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
@@ -461,6 +478,7 @@ pub const Program = struct {
     bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
     object_library: bool = false, // --objects 只导出库时，启动入口与整程序的符号化表交给最终链接方
     hosted_runtime: bool = false, // 宿主运行时的系统分配、错误返回追踪和 panic 消息；裸机由各包实现
+    std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
     symbolizer: bool = false, // 再读 std.diag.sym.rt（导出 bs_sym_lookup_frames：panic 的调用栈 / 崩溃报告 / 泄漏位置按地址查函数、文件、行，运行时调；PE + PDB、ELF + DWARF 的目标上）
     decimals: bool = false, // 读过 std.core.decimal 了（源码里用到 d64 … d512 时读进来，见 run）
     fuzz_input: bool = false, // 读过 std.diag.fuzz 了（测试构建里有模糊测试块时读进来，见 run）
@@ -562,7 +580,7 @@ pub const Program = struct {
     fn load_packages(self: *Program, entry: []const u8) void {
         const a = self.al();
         self.store = packages.store_dir(a);
-        const sd = std_dir(a);
+        const sd = if (self.std_near_entry) std_dir_for(a, entry) else std_dir(a);
         if (sd.len > 0) self.std_root = io.path.parent(io.path.absolute(a, sd).!);
         const dir = package_dir_of(a, entry);
         if (dir.len > 0) {
@@ -1997,4 +2015,21 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
         if (d.code == "B006") b006 += 1;
     }
     try #expect(b006 == 2);
+}
+
+test "分析用的 std：从要查的文件往上找到那份仓库自己的 std/core（环境变量指定了的照环境变量）" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (process.env_var(al, "BASALT_STD") catch null) |v| if (v.len > 0) return;
+    if ((process.env_var(al, "BASALT_HOME") catch null) != null) return;
+    var tmp = try io.TempDir.create(a, "basalt-std-near");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    try blk.make_path(tmp.file(al, "std/core"));
+    try blk.make_path(tmp.file(al, "app/src"));
+    try io.write_file(blk, tmp.file(al, "std/core/index.bsl"), "");
+    const found = std_dir_for(al, tmp.file(al, "app/src/main.bsl"));
+    try #expect(found == tmp.file(al, "std/core"));
 }

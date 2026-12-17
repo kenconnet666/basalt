@@ -105,6 +105,7 @@ pub const Analysis = struct {
         self.reader = build.c_reader(target);
         const p = &self.prog;
         p.tests = true; // test / bench / fuzz 块也查
+        p.std_near_entry = true; // 查工作树里的文件用那份工作树的 std
         p.target = target;
         p.overlay = overlay;
         p.c_reader = &self.reader;
