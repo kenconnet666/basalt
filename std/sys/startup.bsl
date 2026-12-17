@@ -24,7 +24,8 @@ export fn bs_rt_init(argc: i32, argv: ?Argv) void {
     if (hosted) {
         hash_seed = process_seed();
         if (builtin.os == .windows) prepare_stdio();
-        bs_platform_init();
+        bs_crash_install(); // std.diag.runtime.crash
+        bs_platform_init(); // C 运行时：热重载
     }
 }
 
@@ -38,6 +39,7 @@ export fn bs_test_init() void {
     hash_seed = fixed_seed;
 }
 
+extern fn bs_crash_install() void;
 extern fn bs_platform_init() void;
 extern fn __acrt_iob_func(index: u32) *anyopaque;
 extern fn _fileno(file: *anyopaque) i32;

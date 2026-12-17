@@ -1277,7 +1277,7 @@ fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targ
     // Tracy 是 C++：按 C++ 链、运行时静态链进去；它要的系统库
     link_args.append_slice(al, cxx_link_args(t));
     if (t.is_windows()) {
-        link_args.append_slice(al, &.{ "-lws2_32", "-ldbghelp", "-ladvapi32", "-luser32", "-lsecur32" });
+        link_args.append_slice(al, &.{ "-lws2_32", "-ldbghelp", "-ladvapi32", "-luser32", "-lsecur32" }); // DbgHelp：Tracy 的调用栈
     } else {
         link_args.append_slice(al, &.{ "-lpthread", "-ldl" });
     }
@@ -1407,8 +1407,7 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         if (san_flag(sanitize)) |f| argv.push(al, f); // 消毒时运行时也插桩
         if (hot) argv.push(al, "-DBS_HOT=1"); // 热重载的线程
         if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1"); // 符号化是 std.diag.sym.rt 的 bs_symbolize_frames（build.bsl 的 load_and_check 读进来）
-        if (t.sym_unwind()) argv.push(al, "-DBS_SYM_UNWIND=1"); // panic / 崩溃的栈展开走 std.diag.sym.unwind（Windows x64），DbgHelp 只是兜底
-        var h = headers;
+            var h = headers;
         for x in argv.items {
             h.update(x);
             h.update("\x00");
@@ -1762,8 +1761,8 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
         if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(&.{ "-isysroot", sdk });
     } else if (t.is_windows()) {
         argv.push(fmt.alloc_print(al, $"-Wl,--pdb={stand_in}.pdb"));
-        // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；DbgHelp 读 PDB（panic 的栈回溯）、WaitOnAddress、Winsock、根证书
-        argv.append_slice(&.{ "-Wl,--strip-debug", "-ldbghelp", "-lsynchronization", "-lws2_32", "-lcrypt32" });
+        // mingw 的 CRT 目标文件带 DWARF，留在 exe 里的话 lldb 只读它、不看 PDB；WaitOnAddress、Winsock、根证书
+        argv.append_slice(&.{ "-Wl,--strip-debug", "-lsynchronization", "-lws2_32", "-lcrypt32" });
     } else if (t.is_bare()) { // 裸机：不要 C 库、启动文件（std 的嵌入式包代替），链接脚本在 extra 里（driver/bare.bsl）
         argv.append_slice(&.{ "-fuse-ld=lld", "-nostdlib" });
         if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));

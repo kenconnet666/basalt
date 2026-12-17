@@ -2,6 +2,9 @@ import builtin;
 import .output.{Buffer};
 import .streams;
 
+pub const capture_stack = bs_capture_stack;
+pub const print_frames = bs_print_frames;
+
 // Windows 由系统抓返回地址。其他目标直接使用平台展开器，采集阶段不初始化符号库。
 // C ABI 的转接层与 .impl 都禁止内联和相互尾调，跳过这两帧后才是调用者。
 @inline(.never)
@@ -70,15 +73,21 @@ pub const FrameInfo = struct {
         return terminated(&self.func);
     }
 
+    // 运行时自己的帧：C 运行时和导出的入口（bs_ 开头）、这个文件夹里的函数（panic、崩溃处理）。
     // 无 import 的宿主程序也能打栈，不能依赖 std.core 的字符串扩展方法。
     pub fn runtime(self: *const FrameInfo) bool {
-        return self.func[0] == 'b' and self.func[1] == 's' and self.func[2] == '_';
+        const name = self.function();
+        return starts(name, "bs_") or starts(name, "std.diag.runtime.");
     }
 
     pub fn path(self: *const FrameInfo) []const u8 {
         return terminated(&self.file);
     }
 };
+
+fn starts(s: []const u8, prefix: []const u8) bool {
+    return s.len >= prefix.len and s[0..prefix.len] == prefix;
+}
 
 fn terminated(bytes: []const u8) []const u8 {
     for c, i in bytes, [0..) {

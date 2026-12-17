@@ -114,8 +114,3 @@ export fn bs_sym_lookup(pc: usize, idx: u32, func: [*]u8, func_cap: usize, file:
     line.* = f.line as i32;
     return n;
 }
-
-// Windows x64：从 CONTEXT 展开调用栈（pcs 里放每一帧的指令地址，返回帧数，0 是不能展开）；别的目标上返回 0，运行时用自己的
-export fn bs_sym_unwind(ctx: [*]const u8, pcs: [*]usize, max: u32) u32 {
-    return os_unwind(ctx, pcs, max);
-}

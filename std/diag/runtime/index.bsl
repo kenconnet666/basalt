@@ -4,9 +4,9 @@ import builtin;
 import .output.{Buffer};
 import .streams;
 import .trace;
+import .crash;
 
 extern fn bs_debugger_present() bool;
-extern fn bs_panic_stack() void; // C 运行时：按平台走当前的栈、打出来（同崩溃处理共用走栈的代码）
 extern fn __llvm_profile_write_file() i32; // 覆盖率的数据；没链 profile 运行时的程序用 C 运行时里的空的弱定义
 extern fn TerminateProcess(process: *anyopaque, code: u32) i32;
 extern fn GetCurrentProcess() *anyopaque;
@@ -28,7 +28,7 @@ export fn bs_current_test() ?[*:0]const u8 {
 // panic：消息和位置、调用栈，调试器挂着就停；在跑测试切回运行器，不然把攒着的输出写出去，退出码 101
 export fn bs_panic(msg: [*:0]const u8, file: [*:0]const u8, line: i32) noreturn {
     bs_panic_header(msg, file, line);
-    bs_panic_stack();
+    crash.panic_stack();
     streams.flush_stderr();
     bs_stop_in_debugger();
     if (test_abort) |back| back();

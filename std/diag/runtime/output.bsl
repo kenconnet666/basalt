@@ -46,6 +46,20 @@ pub const Buffer = struct {
         self.text(digits[i..]);
     }
 
+    pub fn hex(self: *Buffer, value: u64) void {
+        self.text("0x");
+        var digits: [16]u8 = undefined;
+        var i: usize = digits.len;
+        var n = value;
+        while (true) {
+            i -= 1;
+            digits[i] = "0123456789abcdef"[#trunc(usize, n & 15)];
+            n >>= 4;
+            if (n == 0) break;
+        }
+        self.text(digits[i..]);
+    }
+
     pub fn end_z(self: *Buffer) [*:0]const u8 {
         self.bytes[#min(self.len, self.bytes.len - 1)] = 0;
         return &self.bytes as [*]u8 as [*:0]u8;

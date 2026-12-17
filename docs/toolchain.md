@@ -210,9 +210,10 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 上下文切换 | `bs_ctx_make`、`bs_ctx_switch`、`bs_ctx_stack_limit` | U/U | —/— | `core.co` → `core.context`：x86_64 是 basalt 的裸函数（Win64 的跳板 bs_ctx_start 按名字导出：`.seh_proc` 要指它自己；它的 SEH 处理当汇编的输入引用），其他架构还调 C 和汇编的这三个。布局按 ABI，切换过程不分配。Windows 上帧里带 TEB 的栈范围和保证量，协程做完时从最后的帧取回提交到哪（按需提交的栈缓存用） |
 | 栈恢复 | `bs_co_after_panic` | D/D | D/D | `diag.runner` → `core.co`：测试接住 panic 后清掉“当前协程” |
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
-| 终止 | `bs_panic`、`bs_exit_now`、`bs_panic_stack` | D/D | D/D | 诊断或生成的代码 → `diag.runtime`：头、调用栈（`bs_panic_stack` 还是 C：同崩溃处理按平台走栈，跟着崩溃处理一起挪）、调试器停点，在跑测试经运行器登记的 `test_abort` 切回，不然写出攒着的输出、`bs_exit_now(101)`（不跑 atexit 和析构） |
+| 终止 | `bs_panic`、`bs_exit_now`、`bs_panic_stack` | D/D | D/D | 诊断或生成的代码 → `diag.runtime`：头、调用栈（`diag.runtime.crash` 同崩溃处理按平台走栈）、调试器停点，在跑测试经运行器登记的 `test_abort` 切回，不然写出攒着的输出、`bs_exit_now(101)`（不跑 atexit 和析构） |
+| 崩溃处理 | `bs_crash_install` | D/D | D/D | `sys.startup` → `diag.runtime.crash`：Windows 的未处理异常过滤器（另起线程报，按 CONTEXT 用系统的 `RtlLookupFunctionEntry` / `RtlVirtualUnwind` 走栈，不用 DbgHelp）；POSIX 的 `sigaction`（备用栈上，先经展开器跨过信号帧，跨不过按出事时的帧指针走；信号上下文、`sigaction` 的布局按系统、架构、C 库列表）。开了消毒器时只把标准输出改成不缓冲 |
 | 宿主入口 | `bs_rt_init`、`bs_rt_args` | D/D | D/D | 生成的 main → `sys.startup`，保存参数并初始化哈希种子。Windows 的参数另读宽字符命令行 |
-| 平台启动 | `bs_platform_init` | U/U | U/U | `sys.startup` 准备 Windows 标准流，C 安装崩溃处理、按构建开关设置缓冲和启动热重载 |
+| 平台启动 | `bs_platform_init` | U/U | U/U | `sys.startup` 准备 Windows 标准流、装崩溃处理以后调；C 里只剩 `basalt run --hot` 编的程序起热重载的线程 |
 | 线程 | `bs_thread_init`、`bs_thread_exit` | D/D | D/D | 主线程、`thread` 和 C 钩子 → `sys.startup`，线程注册与备用栈释放 |
 | 环境 | `bs_environ` | D/D | D/D | `sys.startup`，枚举和启动子进程前重新取当前环境表，Windows 经宽字符接口 |
 | 诊断 | `bs_trace_reset`、`bs_err_trace`、`bs_report_error` | D/D | D/D | 生成的错误路径及 C → `diag.runtime`，区分线程和重新进入的输出回调 |
@@ -220,7 +221,7 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 失败报告 | `bs_panic_header`、`bs_crash_header`、`bs_print_frames` | D/D | D/D | C → `diag.runtime`，先写头部，再展开内联或合并崩溃栈中的连续重复帧 |
 | 单帧查询 | `bs_symbolize` | D/D | D/D | `diag.runtime.frames` 提供兼容入口，异步帧及泄漏位置共用 |
 | 符号化 | `bs_symbolize_frames` | U/U | D/D | `diag.runtime.frames` → `diag.sym.rt`（自己的锁、去掉当前目录前缀，按容量填入 `BsFrameInfo`）。PE + PDB、ELF 主程序和共享库的 DWARF、独立调试文件与函数名都由 basalt 读，查不到的给 `?`；不再用 DbgHelp 的符号、Linux 不再编 libbacktrace。认不得映像格式的目标（macOS、s390x）运行时还带 libbacktrace 的那份 |
-| 反向查询 | `bs_sym_lookup_frames`、`bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，同一地址的内联层只查询一次，旧的单层入口仍返回总层数。C 运行时按编译开关调用，崩溃时不可递归展开 |
+| 反向查询 | `bs_sym_lookup_frames`、`bs_sym_lookup` | D/D | D/D | `diag.sym.rt`，同一地址的内联层只查询一次，旧的单层入口仍返回总层数 |
 | 测试入口 | `bs_test_main` | —/— | —/— | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试调度 | `bs_test_call` | —/— | —/— | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |
 | 测试边界 | `bs_test_invoke`、`bs_current_test` | —/— | —/— | `diag.runner`：测试跑在自己的栈上（`core.context` 的切换）；开始时把“切回运行器”“正在跑的测试名”设进 `diag.runtime`（panic 用；C 的崩溃报告调 `bs_current_test`），不用弱符号。不再要各架构一份的 `jmp_save` / `jmp_restore` |

@@ -1,14 +1,10 @@
-// basalt 的运行时（接口在 basalt_rt.h）：panic、初始化、错误追踪、测试 / 基准 / 模糊测试的 main、分配、有栈协程的切栈、标准输入输出。
-// 进程内的 clang 编好（按内容缓存）、和程序一起链。
-// panic 时打出调用栈：Windows 用 DbgHelp 读 PDB、Linux 用 libbacktrace 读 DWARF。
+// basalt 的运行时里还是 C 的部分（接口在 basalt_rt.h；别的都在 std 里，docs/toolchain.md 第 3 节的清单）：
+// 认不得映像格式的目标（macOS、s390x）上 libbacktrace 的符号化、aarch64 的 CPU 特性、
+// x86_64 以外的有栈协程切换、热重载（BS_HOT）。进程内的 clang 编好（按内容缓存）、和程序一起链。
 #ifndef _WIN32
-#define _GNU_SOURCE // 崩溃处理要 ucontext 的 REG_RSP（要在所有系统头文件之前）
+#define _GNU_SOURCE // dladdr、getauxval 这些（要在所有系统头文件之前）
 #define _FILE_OFFSET_BITS 64 // 32 位的 glibc 上也是 64 位的 off_t、time_t（64 位系统和 musl 默认如此）
 #define _TIME_BITS 64
-#ifdef __APPLE__
-#define _XOPEN_SOURCE 700 // macOS 只在定义了它时给 ucontext 的声明
-#define _DARWIN_C_SOURCE  // 其余的 BSD / Darwin 接口照常有
-#endif
 #endif
 #include "basalt_rt.h"
 
@@ -30,48 +26,22 @@
 #include <windows.h>
 #endif
 
-static void bs_install_crash_handler(void);
-
 #if BS_HOT
 static void bs_hot_start(void);
 #endif
 
-// std.sys.startup 已准备好参数、哈希种子和标准流。这里只处理崩溃接管和编译开关。
+// std.sys.startup 准备好参数、哈希种子、标准流，装好崩溃处理（std.diag.runtime.crash）以后调。这里只剩热重载
 void bs_platform_init(void) {
-#if !defined(__has_feature) || !(__has_feature(address_sanitizer) || __has_feature(thread_sanitizer))
-    bs_install_crash_handler(); // 访问违例、栈溢出时打出调用栈（下面）；开了消毒器时让给它的处理（报告更全）
-#else
-    setvbuf(stdout, nullptr, _IONBF, 0); // 消毒器报了错直接中止进程，不刷 stdio 的缓冲：不缓冲，中止前写的都在
-#endif
 #if BS_HOT
     setvbuf(stdout, nullptr, _IONBF, 0); // 一边跑一边看：输出重定向到文件时也马上写出去
     bs_hot_start();                      // basalt run --hot 编的：起等补丁的线程（文件末尾）
 #endif
 }
 
-// panic：打出消息和位置（带 #line 时是 .bsl 的行），退出码 101
-// ---------------------------------------------------------------- 栈回溯（panic 时打出调用栈、分配器记分配处，std.md 第 7 节）
-// 运行时自己的帧（bs_ 开头）不打，到 C 的 main 为止。符号化（bs_symbolize_frames）在能认映像格式的目标上是 std.diag.sym.rt
-// （basalt 写的 PDB / DWARF 读取，BS_SYM_BSL）；认不得的（macOS、s390x）用这里的 libbacktrace。
+// ---------------------------------------------------------------- 符号化（panic 的调用栈、崩溃报告、分配器记分配处，std.md 第 7 节）
+// 能认映像格式的目标上是 std.diag.sym.rt（basalt 写的 PDB / DWARF 读取，BS_SYM_BSL）；认不得的（macOS、s390x）和 JIT 用这里的 libbacktrace。
 
 static_assert(offsetof(BsFrameInfo, file) == 256 && offsetof(BsFrameInfo, line) == 768 && sizeof(BsFrameInfo) == 772, "BsFrameInfo must match std.diag.runtime.frames");
-
-// DbgHelp 只剩 StackWalk64（Windows ARM64 走栈；x64 走 std.diag.sym.unwind）：它的函数都只能一个线程用，调用方拿着这把锁
-#ifdef _WIN32
-#include <dbghelp.h>
-static SRWLOCK bs_sym_lock = SRWLOCK_INIT;
-static void bs_sym_acquire(void) { AcquireSRWLockExclusive(&bs_sym_lock); }
-static void bs_sym_release(void) { ReleaseSRWLockExclusive(&bs_sym_lock); }
-
-static bool bs_symbols_ready(void) {
-    static int state; // 0 没初始化、1 好了、2 不能用
-    if (!state) {
-        SymSetOptions(SYMOPT_DEFERRED_LOADS | SYMOPT_FAIL_CRITICAL_ERRORS);
-        state = SymInitialize(GetCurrentProcess(), nullptr, TRUE) ? 1 : 2;
-    }
-    return state == 1;
-}
-#endif
 
 #ifndef BS_SYM_BSL
 #include "third_party/libbacktrace/backtrace.h"
@@ -137,272 +107,7 @@ uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
 }
 #endif
 
-#ifdef _WIN32
-static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max);
-#endif
-
-// 打调用栈的时候（符号化本身出了 panic）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
-static _Thread_local bool bs_in_stack_trace;
-
-// panic（std.diag.runtime 的 bs_panic）打调用栈：同崩溃处理按平台走栈
-[[gnu::noinline]] void bs_panic_stack(void) {
-    if (bs_in_stack_trace) return;
-    bs_in_stack_trace = true;
-    void *pcs[64];
-#ifdef _WIN32
-    // 同崩溃处理按上下文走（StackWalk64）：Windows ARM64 上 CaptureStackBackTrace 跨过了生成的函数的帧（2026-12-13 CI 的 run/index_oob，
-    // 只剩运行时和 CRT 的帧；崩溃的那条路一直是对的）。从这里开始走，运行时自己的帧下面按名字去掉
-    CONTEXT ctx;
-    RtlCaptureContext(&ctx);
-    bs_sym_acquire();
-    uint32_t n = bs_walk_context(ctx, GetCurrentThread(), pcs, 64);
-    bs_sym_release();
-#else
-    uint32_t n = bs_capture_stack(pcs, 64, 1);
-#endif
-    bs_print_frames(pcs, n, true);
-    bs_in_stack_trace = false;
-}
-
-// ---------------------------------------------------------------- 崩溃处理（std.md 第 0.1 节）：访问违例、栈溢出……
-// 打出是什么、正在跑的测试（有的话）、调用栈，退出码 102（panic 是 101）。调试器挂着时不管（让调试器停在出事的地方）。
-
-
-static void bs_crash_frames(void **pcs, uint32_t n) {
-    if (bs_in_stack_trace) return;
-    bs_in_stack_trace = true;
-    bs_print_frames(pcs, n, false);
-    bs_in_stack_trace = false;
-}
-
-#ifdef _WIN32
-typedef struct BsCrash {
-    EXCEPTION_POINTERS *info;
-    HANDLE thread;
-    const char *test; // 出事的线程上正在跑的测试（测试名是按线程的）
-} BsCrash;
-
-// 在另一个线程里报（栈溢出时出事的线程没有栈可用了）：按出事时的寄存器走栈
-static DWORD WINAPI bs_crash_report(void *arg) {
-    BsCrash *c = arg;
-    EXCEPTION_RECORD *rec = c->info->ExceptionRecord;
-    char what[160];
-    switch (rec->ExceptionCode) {
-    case EXCEPTION_STACK_OVERFLOW: snprintf(what, sizeof what, "stack overflow"); break;
-    case EXCEPTION_ACCESS_VIOLATION:
-        snprintf(what, sizeof what, "access violation %s address 0x%llx", rec->ExceptionInformation[0] == 1 ? "writing" : rec->ExceptionInformation[0] == 8 ? "executing" : "reading",
-                 (unsigned long long)rec->ExceptionInformation[1]);
-        break;
-    case EXCEPTION_ILLEGAL_INSTRUCTION: snprintf(what, sizeof what, "illegal instruction"); break;
-    default: snprintf(what, sizeof what, "exception 0x%lx", (unsigned long)rec->ExceptionCode); break;
-    }
-    bs_crash_header(what, c->test);
-    void *pcs[64];
-    bs_sym_acquire();
-    uint32_t n = bs_walk_context(*c->info->ContextRecord, c->thread, pcs, 64);
-    bs_sym_release();
-    // 异常位置指向出错的指令，符号化入口按返回地址减一。
-    if (n) pcs[0] = (void *)((uintptr_t)pcs[0] + 1);
-    bs_crash_frames(pcs, n);
-    return 0;
-}
-
-// 按寄存器的上下文走栈（DbgHelp 的 StackWalk64，按机器类型）：崩溃时是出事时的、panic 时是当前的。拿着符号的锁调
-#if defined(BS_SYM_UNWIND)
-// basalt 写的 x64 栈展开（std.diag.sym.unwind：.pdata + UNWIND_INFO），代替 DbgHelp 的 StackWalk64；展开不了（返回 0）再退回 DbgHelp
-extern uint32_t bs_sym_unwind(const void *ctx, uintptr_t *pcs, uint32_t max);
-#endif
-
-static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t max) {
-#if defined(BS_SYM_UNWIND)
-    uint32_t own = bs_sym_unwind(&ctx, (uintptr_t *)pcs, max);
-    if (own) return own;
-#endif
-    if (!bs_symbols_ready()) return 0;
-    STACKFRAME64 sf = {};
-#if defined(_M_ARM64) || defined(__aarch64__)
-    const DWORD machine = IMAGE_FILE_MACHINE_ARM64;
-    sf.AddrPC.Offset = ctx.Pc, sf.AddrFrame.Offset = ctx.Fp, sf.AddrStack.Offset = ctx.Sp;
-#else
-    const DWORD machine = IMAGE_FILE_MACHINE_AMD64;
-    sf.AddrPC.Offset = ctx.Rip, sf.AddrFrame.Offset = ctx.Rbp, sf.AddrStack.Offset = ctx.Rsp;
-#endif
-    sf.AddrPC.Mode = sf.AddrFrame.Mode = sf.AddrStack.Mode = AddrModeFlat;
-    HANDLE proc = GetCurrentProcess();
-    uint32_t n = 0;
-    while (n < max && StackWalk64(machine, proc, thread, &sf, &ctx, nullptr, SymFunctionTableAccess64, SymGetModuleBase64, nullptr)) {
-        if (!sf.AddrPC.Offset) break;
-        pcs[n++] = (void *)(uintptr_t)sf.AddrPC.Offset;
-    }
-    return n;
-}
-
-static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
-    bs_capture_dump(); // 这个测试到出事为止的输出
-    BsCrash c = { info, nullptr, bs_current_test() };
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &c.thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
-    HANDLE t = CreateThread(nullptr, 1 << 20, bs_crash_report, &c, 0, nullptr);
-    if (t) WaitForSingleObject(t, 10000);
-    TerminateProcess(GetCurrentProcess(), 102);
-    return EXCEPTION_EXECUTE_HANDLER;
-}
-
-static void bs_install_crash_handler(void) {
-    SetUnhandledExceptionFilter(bs_crash_filter);
-    bs_thread_init(); // 主线程也留出处理栈溢出要的栈（别的线程起来时 std 调它）
-}
-#else
-#include <signal.h>
-#include <ucontext.h>
-#include <unistd.h>
-
-// 出事时的栈顶（判断是不是栈溢出）：各系统、各架构的信号上下文不一样
-static uintptr_t bs_signal_sp(const ucontext_t *uc) {
-#if defined(__APPLE__) && defined(__aarch64__)
-    return (uintptr_t)uc->uc_mcontext->__ss.__sp;
-#elif defined(__APPLE__)
-    return (uintptr_t)uc->uc_mcontext->__ss.__rsp;
-#elif defined(__aarch64__)
-    return (uintptr_t)uc->uc_mcontext.sp;
-#elif defined(__riscv)
-    return (uintptr_t)uc->uc_mcontext.__gregs[2]; // x2 是 sp（glibc 的 REG_SP）
-#elif defined(__loongarch__)
-    return (uintptr_t)uc->uc_mcontext.__gregs[3]; // r3 是 sp
-#elif defined(__powerpc64__)
-    return (uintptr_t)uc->uc_mcontext.gp_regs[1]; // r1 是 sp
-#elif defined(__s390x__)
-    return (uintptr_t)uc->uc_mcontext.gregs[15]; // r15 是 sp
-#elif defined(__mips__)
-    return (uintptr_t)uc->uc_mcontext.gregs[29]; // $29 是 sp
-#elif defined(__i386__)
-    return (uintptr_t)uc->uc_mcontext.gregs[REG_ESP];
-#elif defined(__arm__)
-    return (uintptr_t)uc->uc_mcontext.arm_sp;
-#else
-    return (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
-#endif
-}
-
-// 出事时的 PC 和帧指针，怎么往回走（kind）：
-//   BS_FP_ABOVE：帧指针指着 { 上一个 fp, 返回地址 }（x86_64、AArch64、i386；32 位 ARM 的 ARM 状态下 LLVM 的 r11 也是：push {r11, lr}; mov r11, sp）
-//   BS_FP_BELOW：帧指针指着保存区的上沿（RISC-V、LoongArch：ra 在 fp - 8、上一个 fp 在 fp - 16）
-//   BS_BACKCHAIN：PPC64 的回链——fp 是栈顶，0(sp) 是上一帧的栈顶，函数的返回地址存在上一帧的 16(sp)；lr 是出事时的 LR
-// 别的架构不走（返回 false）
-enum { BS_FP_ABOVE, BS_FP_BELOW, BS_BACKCHAIN };
-static bool bs_signal_pc_fp(const ucontext_t *uc, uintptr_t *pc, uintptr_t *fp, int *kind, uintptr_t *lr) {
-    *kind = BS_FP_ABOVE;
-    *lr = 0;
-#if defined(__APPLE__) && defined(__aarch64__)
-    *pc = (uintptr_t)uc->uc_mcontext->__ss.__pc, *fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
-#elif defined(__APPLE__) && defined(__x86_64__)
-    *pc = (uintptr_t)uc->uc_mcontext->__ss.__rip, *fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
-#elif defined(__aarch64__)
-    *pc = (uintptr_t)uc->uc_mcontext.pc, *fp = (uintptr_t)uc->uc_mcontext.regs[29];
-#elif defined(__x86_64__)
-    *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
-#elif defined(__i386__)
-    *pc = (uintptr_t)uc->uc_mcontext.gregs[REG_EIP], *fp = (uintptr_t)uc->uc_mcontext.gregs[REG_EBP];
-#elif defined(__arm__)
-    *pc = (uintptr_t)uc->uc_mcontext.arm_pc, *fp = (uintptr_t)uc->uc_mcontext.arm_fp;
-    *lr = (uintptr_t)uc->uc_mcontext.arm_lr;
-#elif defined(__riscv)
-    *pc = (uintptr_t)uc->uc_mcontext.__gregs[0], *fp = (uintptr_t)uc->uc_mcontext.__gregs[8], *kind = BS_FP_BELOW; // s0
-#elif defined(__loongarch__)
-    *pc = (uintptr_t)uc->uc_mcontext.__pc, *fp = (uintptr_t)uc->uc_mcontext.__gregs[22], *kind = BS_FP_BELOW; // fp（r22）
-#elif defined(__powerpc64__)
-    *pc = (uintptr_t)uc->uc_mcontext.gp_regs[32], *fp = (uintptr_t)uc->uc_mcontext.gp_regs[1], *kind = BS_BACKCHAIN; // NIP、r1
-    *lr = (uintptr_t)uc->uc_mcontext.gp_regs[36]; // LNK
-#else
-    (void)uc, (void)pc, (void)fp, (void)lr;
-    return false;
-#endif
-    return true;
-}
-
-// 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
-// 对不上就停（读到坏地址时崩溃处理再进来一次，按 bs_in_crash 直接退出，打了的那些留着）
-static uint32_t bs_walk_frames(const ucontext_t *uc, void **pcs, uint32_t max) {
-    uintptr_t pc, fp, lr;
-    int kind;
-    if (!bs_signal_pc_fp(uc, &pc, &fp, &kind, &lr)) return 0;
-    uint32_t n = 0;
-    pcs[n++] = (void *)(pc + 1); // 同返回地址的写法（bs_symbolize 统一减一）
-    if (kind == BS_BACKCHAIN) { // 出事时常在函数入口（栈溢出：stdu 还没建好自己的帧），返回地址在 LR 里；往后沿回链
-        if (lr != 0 && n < max) pcs[n++] = (void *)lr;
-        while (n < max && fp != 0 && (fp & 15) == 0) {
-            uintptr_t next = *(const uintptr_t *)fp;
-            if (next <= fp || next - fp > ((uintptr_t)1 << 24)) break;
-            uintptr_t ra = ((const uintptr_t *)next)[2];
-            if (ra == 0) break;
-            pcs[n++] = (void *)ra;
-            fp = next;
-        }
-        return n;
-    }
-    while (n < max && fp != 0 && (fp & (sizeof(uintptr_t) - 1)) == 0) {
-        const uintptr_t *f = (const uintptr_t *)(kind == BS_FP_BELOW ? fp - 16 : fp);
-        uintptr_t next = f[0], ra = f[1];
-        if (ra == 0) break;
-        pcs[n++] = (void *)ra;
-        if (next <= fp || next - fp > ((uintptr_t)1 << 24)) break;
-        fp = next;
-    }
-    return n;
-}
-
-static _Thread_local volatile sig_atomic_t bs_in_crash; // 这个线程正在报崩溃
-
-static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
-    // 报的时候又出事（栈不够、读调试信息出错）：SA_NODEFER 让它再进来，直接按崩溃退出——打了的那部分留着，退出码还是 102（不然内核杀掉是 139）
-    if (bs_in_crash) _exit(102);
-    bs_in_crash = 1;
-    ucontext_t *uc = uctx;
-    uintptr_t sp = bs_signal_sp(uc), addr = (uintptr_t)si->si_addr;
-    char what[160];
-    // 不对齐的访存（MIPS 这些不容忍的架构；qemu-user 不像内核那样代为模拟）：地址常在栈上，别报成栈溢出。
-    // 还要看地址真的不对齐：macOS 上线程碰到栈的保护页也报 SIGBUS / BUS_ADRALN（地址是对齐的）
-    if (sig == SIGBUS && si->si_code == BUS_ADRALN && (addr & 7) != 0) snprintf(what, sizeof what, "misaligned memory access at address 0x%llx", (unsigned long long)addr);
-    else if ((sig == SIGSEGV || sig == SIGBUS) && addr + 65536 > sp && addr < sp + 65536) snprintf(what, sizeof what, "stack overflow");
-    else if (sig == SIGSEGV) snprintf(what, sizeof what, "access violation at address 0x%llx", (unsigned long long)addr);
-    else if (sig == SIGBUS) snprintf(what, sizeof what, "bus error at address 0x%llx", (unsigned long long)addr);
-    else if (sig == SIGILL) snprintf(what, sizeof what, "illegal instruction");
-    else snprintf(what, sizeof what, "arithmetic exception (signal %d)", sig);
-    bs_capture_dump(); // 这个测试到出事为止的输出
-    bs_crash_header(what, bs_current_test());
-    void *pcs[64];
-    uint32_t n = bs_capture_stack(pcs, 64, 0); // 经信号帧往上走到出事的函数
-    // 展开器没跨过信号帧（静态链接的 musl：sigreturn 的跳板没有展开信息）：出事的 PC 不在里面，改按帧指针从出事时的上下文走
-    uintptr_t fault_pc = 0, fault_fp = 0, fault_lr = 0;
-    int kind;
-    if (bs_signal_pc_fp(uc, &fault_pc, &fault_fp, &kind, &fault_lr)) {
-        bool crossed = false;
-        for (uint32_t i = 0; i < n; i++) crossed = crossed || (uintptr_t)pcs[i] - 1 == fault_pc;
-        if (!crossed) {
-            uint32_t m = bs_walk_frames(uc, pcs, 64);
-            if (m != 0) n = m;
-        }
-    }
-    bs_crash_frames(pcs, n);
-    _exit(102);
-}
-
-static void bs_install_crash_handler(void) {
-    bs_thread_init(); // 主线程的备用栈：栈溢出时在另一块栈上处理
-    struct sigaction sa = {};
-    sa.sa_sigaction = bs_crash_signal;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
-    sigemptyset(&sa.sa_mask);
-    int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
-    for (unsigned i = 0; i < sizeof sigs / sizeof sigs[0]; i++) sigaction(sigs[i], &sa, nullptr);
-}
-#endif
-
-// ---------------------------------------------------------------- 系统分配
-// std.mem 的 c_allocator、mem.Gpa 的页和大块调的（参数都是标量，basalt 那边不用按 C 的规矩传结构体）。
-// 给 C / C++ 库的分配器钩子在 std.hooks（basalt_std.h 的 bs_alloc / bs_c_malloc……，std.md 第 9 节）
-
-// 对齐不超过 16 的走 malloc（x64 上本来就按 16 对齐；ASan 也只拦 malloc 这一族，Windows 的 _aligned_malloc 不拦），
-// 更大的走对齐的版本；free 按同样的 align 分得清是哪一种
+// ---------------------------------------------------------------- CPU 特性
 // aarch64 的 CPU 特性（#cpu_supports、simd.has、@target 的版本挑选）：编号是 selfhost/sema/builtins.bsl 的 arm_features 的下标，次序要一样
 #if defined(__aarch64__) && defined(__APPLE__)
 #include <sys/sysctl.h>
@@ -894,11 +599,8 @@ uint8_t *bs_ctx_stack_limit(void *sp) {
 // std.diag.runtime 的 bs_exit_now 自己写
 [[gnu::weak]] int __llvm_profile_write_file(void) { return 0; }
 
-// ---------------------------------------------------------------- basalt test（build.md 第 3 节）
-// std.diag.runner 导出 bs_test_main，负责筛选、并行调度、按先后报告结果、JSON 事件和语料。
-// 测试分配、输出捕获、接住 panic 都在 std.diag（runtime、runner），调试器检测归 std.sys。
-
-// 整个文件读进来（malloc 的，至少 1 字节）；读不了是空指针
+#if BS_HOT
+// 整个文件读进来（malloc 的，至少 1 字节）；读不了是空指针（热重载读补丁的请求）
 static uint8_t *bs_read_file(const char *path, size_t *size) {
 #ifdef _WIN32
     wchar_t w[1024];
@@ -921,6 +623,7 @@ static uint8_t *bs_read_file(const char *path, size_t *size) {
     *size = buf ? (size_t)n : 0;
     return buf;
 }
+#endif
 
 // ---------------------------------------------------------------- 热重载（basalt run --hot，syntax.md 第 20 节；BS_HOT 时才编进来）
 // 程序里一个线程等编译器送来的补丁（自己定的：不从外面注入——Windows 的远程线程、Linux 的 ptrace 都不要，两个平台一样）。
