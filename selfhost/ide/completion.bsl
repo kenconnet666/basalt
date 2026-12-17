@@ -114,11 +114,11 @@ fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) 
             },
             .var_decl => |v| {
                 const val: ?*ast.Node = v.value;
-                const k: SymbolKind = if (val != null and val.!.data == .container_type) switch (val.!.data.container_type.kind) {
+                const k: SymbolKind = if (val != null and val.data == .container_type) switch (val.data.container_type.kind) {
                     .enum_ => .enum_,
                     .union_ => .union_,
                     .struct_ => .struct_,
-                } else if (val != null and val.!.data == .interface_type) .interface_ else if (v.is_const) .constant else .variable;
+                } else if (val != null and val.data == .interface_type) .interface_ else if (v.is_const) .constant else .variable;
                 add(out, v.name, k);
             },
             else => {},
@@ -246,7 +246,7 @@ pub fn completion(s: *Session, a: mem.Allocator, path: []const u8, text: []const
             if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
             for it, i in probe.items.items, [0..) {
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
-                const docs = if (probe.hit and an != null and an.!.known(it.decl)) doc_of(an.!, a, it.decl, it.kind, it.label) else "";
+                const docs = if (probe.hit and an != null and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label) else "";
                 out.add(it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}") catch |err| { release(); probe.deinit(); return err; }, docs); // 里层的先（探针记的先后）
             }
             if (place == .names and !probe.member) {

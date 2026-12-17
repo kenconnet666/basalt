@@ -101,19 +101,19 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
         const bb = e.api.get_insert_block(e.b).!;
         return .{ bb, bb };
     }
-    const tc = st.!.counters;
-    st.!.counters += 2;
+    const tc = st.counters;
+    st.counters += 2;
     const p1 = pos(e, span.unit, span.begin);
     const p2 = pos(e, span.unit, span.end);
-    st.!.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
+    st.regions.push(e.a, .{ .counter = tc, .false_counter = tc + 1, .file = span.unit, .line1 = p1[0], .col1 = p1[1], .line2 = p2[0], .col2 = p2[1] }).!;
     const bt = e.new_block("cov.true");
     const bf = e.new_block("cov.false");
     hint(e, e.cond_br(c, bt, bf), cond);
     e.at_end(bt);
-    increment(e, st.!, tc);
+    increment(e, st, tc);
     e.br(yes);
     e.at_end(bf);
-    increment(e, st.!, tc + 1);
+    increment(e, st, tc + 1);
     e.br(no);
     return .{ bt, bf };
 }

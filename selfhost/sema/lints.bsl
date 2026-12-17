@@ -147,7 +147,7 @@ fn check_doc(c: *Checker, lines: *const LineIndex, begin: u32, params: []ast.Par
                 seen.push(c.al(), t.name).!;
             }
         } else if (t.tag == "return") {
-            const nothing = ret != null and ret.!.data == .ident and (ret.!.data.ident == "void" or ret.!.data.ident == "noreturn");
+            const nothing = ret != null and ret.data == .ident and (ret.data.ident == "void" or ret.data.ident == "noreturn");
             if (!is_fn) {
                 c.warn("S108", at, "only functions take '@return'");
             } else if (nothing) {

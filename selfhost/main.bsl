@@ -327,7 +327,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         }
         if (!x.starts_with("-")) {
             if (input != null) {
-                log.err($"more than one file: {input.!} and {x}");
+                log.err($"more than one file: {input} and {x}");
                 fuzz_args.deinit(a);
                 pass.deinit(a);
                 return 2;

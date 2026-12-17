@@ -67,8 +67,7 @@ const Context = struct {
 
     fn value(self: *Context, x: *hir.Expr) !void {
         if (!word(x.ty) and x.data != .int) return error.unsupported;
-        if (x.data == .binary) {
-            const b = x.data.binary;
+        if (x.data is .binary b) {
             try self.binary(b.op, b.lhs, b.rhs);
         } else try self.operand(x, rax);
     }

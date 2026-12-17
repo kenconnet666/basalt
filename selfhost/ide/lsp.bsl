@@ -1026,7 +1026,7 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     const a = testing.allocator();
     const lib = try process.env_var(a, "BASALT_LIB");
     if (lib == null) return; // 不是 basalt test 起的（找不到 LLVM 的库）：跳过
-    mem.free(a, lib.!);
+    mem.free(a, lib);
     var server = Server.init(io.blocking(), a);
     server.debounce_ms = 0; // 备注当场收：确定先后
 

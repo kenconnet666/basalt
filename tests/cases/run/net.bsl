@@ -163,7 +163,7 @@ fn ticker(fs: io.Io, ticks: *u32, stop: *bool) void {
 pub fn main() !void {
     const p1 = io.Address.parse("127.0.0.1:8080");
     const p2 = io.Address.parse("[::1]:443");
-    io.print($"parse 127.0.0.1:8080 {p1 != null and p1.!.port == 8080 and p1.!.ip[3] == 1} | [::1]:443 {p2 != null and p2.!.v6 and p2.!.ip[15] == 1}");
+    io.print($"parse 127.0.0.1:8080 {p1 != null and p1.port == 8080 and p1.ip[3] == 1} | [::1]:443 {p2 != null and p2.v6 and p2.ip[15] == 1}");
     io.print($" | bad {io.Address.parse("1.2.3:80") != null} {io.Address.parse("1.2.3.4:99999") != null} {io.Address.parse("[::1]") != null}\n");
 
     const a = mem.c_allocator();

@@ -986,7 +986,7 @@ pub const Dwarf = struct {
             while (next_row(h, &c, &st)) |e| {
                 if (e.end_seq or e.line <= 0 or e.address < addr or !self.die_contains(u, &proc, e.address)) continue;
                 if (e.prologue_end) return e.address;
-                if (e.is_stmt and e.address > addr and (best == null or e.address < best.!)) best = e.address;
+                if (e.is_stmt and e.address > addr and (best == null or e.address < best)) best = e.address;
             }
             return best;
         }
@@ -1103,7 +1103,7 @@ pub const Dwarf = struct {
                     }
                     all.push(out, e.address) catch { matches.deinit(out); return error.out_of_memory; };
                 }
-                if (ln < best_line or (best != null and e.address < best.!)) {
+                if (ln < best_line or (best != null and e.address < best)) {
                     best_line = ln;
                     best = e.address;
                 }

@@ -27,13 +27,13 @@ const QueryRun = struct {
 fn std_instance(b: *Body, module: []const u8, name: []const u8, args: []const *Type, at: ast.Span) ?*Type {
     const w = b.x.c.w;
     const s = std_decl(w, module, name);
-    if (s == null or s.!.kind != .ctor) {
+    if (s == null or s.kind != .ctor) {
         rep(b, "S004", at, $"this needs {module}.{name} (import std.core.collections)");
         return null;
     }
     var given: List(hir.Value) = .{};
     for t in args { given.push(b.al(), .{ .ty = t }).!; }
-    const t = type_instance(&w.mods[s.!.owner], s.!.decl.!.data.var_decl, &given, b.at(at));
+    const t = type_instance(&w.mods[s.owner], s.decl.!.data.var_decl, &given, b.at(at));
     const exit_value: ?*Type = if (is_err(t)) null else t;
     given.deinit(b.al());
     return exit_value;
@@ -107,10 +107,10 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
             loop.cont = st(b, s, .{ .compound_assign = .{ .op = .add_wrap, .lhs = local_ref(b, i, s), .rhs = mk(b, tt.usize_t(), s, .{ .int = 1 }) } });
             const et = if (t.data == .slice) t.data.slice.elem else t.data.array.elem;
             elem = mk(b, et, s, .{ .index = .{ .base = seq, .index = local_ref(b, i, s), .checked = false } });
-        } else if (nd != null and (nd.!.methods.contains("next") or nd.!.methods.contains("iter"))) {
+        } else if (nd != null and (nd.methods.contains("next") or nd.methods.contains("iter"))) {
             // 迭代器：next(self: *Self) ?T；容器先 iter() 拿迭代器
             var it_v = src;
-            if (!nd.!.methods.contains("next")) {
+            if (!nd.methods.contains("next")) {
                 if (!is_place(src)) src = hoist(b, src, out, "__src");
                 it_v = method_call(b, src, "iter", &.{}, s) ?? return false;
             }
@@ -370,7 +370,7 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     var cnt: ?*hir.Local = null;
     var r = QueryRun{ .q, .all, .tail = |body, _| => {
         const v: ?*hir.Expr = if (q.into == .count) null else query_select(b, q);
-        if (v != null and is_err(v.!.ty)) return;
+        if (v != null and is_err(v.ty)) return;
         switch (q.into) {
             .count => {
                 if (q.select) |sel| _ = check(b, sel, null); // 照样查（有没有写错）
@@ -486,10 +486,10 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const tt = b.tt();
     const w = b.x.c.w;
     const as_s = std_decl(w, "std.core.mem", "Allocator");
-    const ai: ?*Type = if (as_s != null and as_s.!.kind == .type and as_s.!.ty != null and as_s.!.ty.!.data == .interface_) as_s.!.ty else null;
+    const ai: ?*Type = if (as_s != null and as_s.kind == .type and as_s.ty != null and as_s.ty.!.data == .interface_) as_s.ty else null;
     const a = if (q.alloc) |x| check(b, x, null) else error_expr(b, s);
     if (is_err(a.ty)) return error_expr(b, s);
-    if (ai == null or a.ty != ai.!) {
+    if (ai == null or a.ty != ai) {
         rep(b, "S002", q.alloc.!.span, $"'into list(a)' takes a mem.Allocator, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
@@ -589,10 +589,10 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             const ii = items_t.field_index("items").!;
             const less = order_fn(b, oc, rec_t.!, names.items, spans.items);
             const ss = std_decl(w, "std.core.collections.sort", "sort_by");
-            if (less != null and ss != null and ss.!.kind == .fn_) {
-                const sf = ss.!.decl.!.data.fn_decl;
+            if (less != null and ss != null and ss.kind == .fn_) {
+                const sf = ss.decl.!.data.fn_decl;
                 const items = mk(b, items_t.fields.items[ii].ty, s, .{ .field = .{ .base = local_ref(b, rl, s), .index = ii as u32 } });
-                const fp = mk(b, tt.pointer(less.!.ty.!, false, false, false), s, .{ .fn_ref = less.! });
+                const fp = mk(b, tt.pointer(less.ty.!, false, false, false), s, .{ .fn_ref = less });
                 const args = [_]*hir.Expr{ av, items, fp };
                 const np = sf.params.len;
                 const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
@@ -603,7 +603,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
                     checked[k] = if (k < args.len) args[k] else null;
                     lams[k] = null;
                 }
-                if (fn_instance(b, &w.mods[ss.!.owner], sf, null, fixed, checked, lams, s)) |inst| {
+                if (fn_instance(b, &w.mods[ss.owner], sf, null, fixed, checked, lams, s)) |inst| {
                     var call_args: List(*hir.Expr) = .{};
                     const ips = inst.ty.!.data.function.params;
                     for x, k in args, [0..) {
@@ -777,11 +777,11 @@ fn order_fn(b: *Body, oc: *const ast.QueryClause, rec_t: *Type, names: []const [
 
 // 键的 <：字符串按字节（std.core.mem.less），别的照 <
 fn order_lt(b: *Body, x: *hir.Expr, y: *hir.Expr, ms: ?*Symbol, s: ast.Span) ?*hir.Expr {
-    if (types.is_string(x.ty) and ms != null and ms.!.kind == .fn_ and ms.!.func != null) {
+    if (types.is_string(x.ty) and ms != null and ms.kind == .fn_ and ms.func != null) {
         const args = mem.alloc(b.al(), *hir.Expr, 2).!;
         args[0] = x;
         args[1] = y;
-        return mk(b, b.tt().bool_t, s, .{ .call = .{ .callee = ms.!.func.!, .args } });
+        return mk(b, b.tt().bool_t, s, .{ .call = .{ .callee = ms.func.!, .args } });
     }
     return value_lt(b, x, y, s);
 }

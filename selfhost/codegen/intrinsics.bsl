@@ -334,7 +334,7 @@ fn widen(e: *Emitter, v: *llvm.Value, to: *llvm.Type, sg: bool) *llvm.Value {
 
 fn signed_int(t: *Type) bool {
     const it = types.int_repr(t);
-    return it != null and it.!.data.int.is_signed;
+    return it != null and it.data.int.is_signed;
 }
 
 // LLVM 的 bswap 只接受偶数字节。奇数个字节先在高位补零，交换后去掉低字节。
@@ -474,7 +474,7 @@ pub fn emit_atomic(e: *Emitter, span: Span, result: *Type, ptr: ?*Type, op: hir.
         });
     }
     const ir = types.int_repr(t);
-    const sg = ir != null and ir.!.data.int.is_signed;
+    const sg = ir != null and ir.data.int.is_signed;
     switch (op) {
         .load => |o| {
             const l = api.build_load2(e.b, mt, p, "");

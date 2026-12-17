@@ -1047,8 +1047,8 @@ fn builtin3(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) ?*hir.E
                 const k: ?i512 = if (it.name == "locality") const_int(ct_known(check(b, v, tt.u8_t()))) else null;
                 if (it.name == "rw" and (el == "read" or el == "write")) {
                     rw = if (el == "write") 1 else 0;
-                } else if (it.name == "locality" and k != null and k.! >= 0 and k.! <= 3) {
-                    locality = k.!;
+                } else if (it.name == "locality" and k != null and k >= 0 and k <= 3) {
+                    locality = k;
                 } else {
                     rep(b, "S010", v.span, $"{usage}");
                     return error_expr(b, s);
@@ -1464,8 +1464,7 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
         if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
         var p = check(b, args[0], null);
         if (is_err(p.ty)) return error_expr(b, s);
-        if (p.ty.data == .slice) {
-            const sl = p.ty.data.slice;
+        if (p.ty.data is .slice sl) {
             p = mk_at(b, tt.pointer(sl.elem, sl.is_const, true, false), p.span, .{ .cast = .{ .kind = .slice_ptr, .value = p } });
         }
         if (p.ty.data != .pointer) {
@@ -1473,11 +1472,11 @@ fn builtin2(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node, expecte
             return error_expr(b, s);
         }
         const k = const_int(ct_value(b, expr(b, args[1], tt.usize_t())));
-        if (k == null or k.! <= 0 or (k.! & (k.! - 1)) != 0 or k.! > 4096) {
+        if (k == null or k <= 0 or (k & (k - 1)) != 0 or k > 4096) {
             rep(b, "S007", args[1].span, $"'#assume_aligned' takes a power of two up to 4096, known when compiling");
             return error_expr(b, s);
         }
-        return intrinsic(b, tt.void_t, s, .assume_aligned, &.{ p, mk(b, tt.usize_t(), args[1].span, .{ .int = k.! }) });
+        return intrinsic(b, tt.void_t, s, .assume_aligned, &.{ p, mk(b, tt.usize_t(), args[1].span, .{ .int = k }) });
     }
     if (name == "trap" or name == "breakpoint") {
         if (!takes(b, n, name, args.len, 0)) return error_expr(b, s);
@@ -2063,8 +2062,8 @@ fn compile_error(b: *Body, n: *ast.Node, name: []const u8, args: []*ast.Node) *h
         // 编辑器也检查未选中的分支，偏移可能是查找失败的哨兵值。先用原位宽界定范围再缩窄。
         where = lit.span;
         const room = (lit.span.end as i512) - (lit.span.begin as i512) - 1;
-        if (off.! >= 0 and off.! < room) {
-            const begin = lit.span.begin + 1 + (off.! as u32);
+        if (off >= 0 and off < room) {
+            const begin = lit.span.begin + 1 + (off as u32);
             where = .{ .unit = lit.span.unit, .begin, .end = begin + 1 };
         }
     }
@@ -2495,8 +2494,7 @@ fn vec_what(matrix: i32) []const u8 {
 fn memory(b: *Body, n: *ast.Node, elem: *Type, write: bool) ?*hir.Expr {
     const p = check(b, n, null);
     if (is_err(p.ty)) return null;
-    if (p.ty.data == .pointer) {
-        const pt = p.ty.data.pointer;
+    if (p.ty.data is .pointer pt) {
         if (pt.many and pt.elem == elem and (!write or !pt.is_const)) return p;
     }
     const sl = coerce(b, p, b.tt().slice(elem, !write));

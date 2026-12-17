@@ -59,8 +59,8 @@ pub fn delegates(x: Ctx, t: *Type) void {
                         rep(&b, "S012", v.span, $"'{fnd.display}' has no method '{mname}' to delegate");
                     }
                 }
-            } else if (it_t != null and it_t.!.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
-                const it = it_t.!.data.interface_;
+            } else if (it_t != null and it_t.data == .interface_) { // 接口：它的方法都转发（字段的类型覆盖了默认实现就转到它的，没覆盖就是默认的）
+                const it = it_t.data.interface_;
                 for im, k in it.methods.items, [0..) {
                     if (method_of(w, ft, im.name)) |m| {
                         names.push(b.al(), .{ .name = im.name, .func = m }).!;
@@ -108,14 +108,14 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     const nt = if (fp) ft.data.pointer.elem else ft;
     const sig = (target.ty ?? return).data.function;
     const self0: ?*Type = if (sig.params.len != 0) sig.params[0] else null;
-    const sp = self0 != null and self0.!.data == .pointer and !self0.!.data.pointer.many and self0.!.data.pointer.elem == nt;
-    if (self0 == null or (self0.! != nt and !sp)) {
+    const sp = self0 != null and self0.data == .pointer and !self0.data.pointer.many and self0.data.pointer.elem == nt;
+    if (self0 == null or (self0 != nt and !sp)) {
         rep(b, "S012", fld.span, $"'{tname(b, nt)}.{name}' has no self parameter; only methods are delegated");
         return;
     }
     const tt = b.tt();
     var params: List(ParamSpec) = .{};
-    params.push(b.al(), .{ .name = "self", .ty = if (sp) tt.pointer(t, self0.!.data.pointer.is_const, false, false) else t }).!;
+    params.push(b.al(), .{ .name = "self", .ty = if (sp) tt.pointer(t, self0.data.pointer.is_const, false, false) else t }).!;
     for k in [1..sig.params.len) {
         const pname = if (k < target.params.len) target.params[k].name else fmt.alloc_print(b.al(), $"arg{k}").!;
         params.push(b.al(), .{ .name = pname, .ty = sig.params[k] }).!;
@@ -130,9 +130,9 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     if (!sp) {
         if (fp) arg0 = mk(b, nt, s, .{ .deref = field });
     } else if (fp) {
-        arg0 = coerce(b, field, self0.!); // 字段本来就是指针
+        arg0 = coerce(b, field, self0); // 字段本来就是指针
     } else {
-        arg0 = coerce(b, addr_of(b, field, s), self0.!); // 取字段的地址
+        arg0 = coerce(b, addr_of(b, field, s), self0); // 取字段的地址
     }
     var args: List(*hir.Expr) = .{};
     args.push(b.al(), arg0).!;
@@ -319,14 +319,14 @@ fn derive_format(b: *Body, t: *Type) void {
     const w = b.x.c.w;
     const ws = std_decl(w, "std.core.io", "Writer");
     const ss = std_decl(w, "std.core.fmt", "Spec");
-    const wi = if (ws != null and ws.!.kind == .type) ws.!.ty else null;
-    const spec = if (ss != null and ss.!.kind == .type) ss.!.ty else null;
-    if (wi == null or spec == null or wi.!.data != .interface_) {
+    const wi = if (ws != null and ws.kind == .type) ws.ty else null;
+    const spec = if (ss != null and ss.kind == .type) ss.ty else null;
+    if (wi == null or spec == null or wi.data != .interface_) {
         rep(b, "S004", nd.span, $"@derive(.format) needs std.core.fmt: import std.io (or std.core.fmt)");
         return;
     }
     const tt = b.tt();
-    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi.! }, .{ .name = "spec", .ty = spec.! } }, tt.error_union(tt.void_t));
+    const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi }, .{ .name = "spec", .ty = spec } }, tt.error_union(tt.void_t));
     nd.methods.put(b.al(), "format", f).!; // 先登记：字段里有自己类型的指针时也找得到
     const span = nd.span;
     var c = open_chain(b, param_ref(b, f, 1), span, span) ?? return;

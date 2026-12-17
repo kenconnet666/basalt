@@ -50,7 +50,7 @@ pub fn doc_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             };
             const lines = LineIndex.init(al, u.text).!;
             const m = doc.module_doc(al, &lines);
-            const summary = if (m != null and m.!.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}").! else "";
+            const summary = if (m != null and m.summary.len != 0) fmt.alloc_print(al, $" — {one_line(al, m)}").! else "";
             index.append_slice(al, fmt.alloc_print(al, $"- [{u.prefix}]({u.prefix}.md){summary}\n").!).!;
             n += 1;
         }

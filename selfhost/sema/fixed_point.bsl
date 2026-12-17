@@ -41,11 +41,11 @@ pub fn land_fixed(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
     const c = twice.cmp(r.den);
     if (c > 0 or (c == 0 and q.is_odd())) q = if (r.num.neg) q.sub(math.IntBig.init(a, 1 as i64)) else q.add(math.IntBig.init(a, 1 as i64));
     const v = q.to(i512);
-    if (v == null or !fits(v.!, f.int)) {
+    if (v == null or !fits(v, f.int)) {
         b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant doesn't fit in {tname(b, to)}").!);
         return mk_at(b, b.tt().error_t, e.span, .undef);
     }
-    return int_const(b, to, v.!, e.span);
+    return int_const(b, to, v, e.span);
 }
 
 // 隐式：只有没定类型的常量
@@ -148,8 +148,8 @@ fn fixed_pair(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?[2]*hir.Exp
         rep(b, "S008", span, $"{tname(b, x.ty)} and {tname(b, y.ty)} don't mix (convert with 'as')");
         return null;
     }
-    if (is_err(xs.!.ty) or is_err(ys.!.ty)) return null;
-    return .{ xs.!, ys.! };
+    if (is_err(xs.ty) or is_err(ys.ty)) return null;
+    return .{ xs, ys };
 }
 
 pub fn fixed_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {

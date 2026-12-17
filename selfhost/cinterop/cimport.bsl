@@ -943,15 +943,15 @@ const Tr = struct {
                 const kind = api.eval_result_get_kind(r);
                 var why: []const u8 = "";
                 const t = self.ty(api.get_cursor_type(vd), &why);
-                if (kind == clang.eval_int and t != null and t.! != "bool") {
+                if (kind == clang.eval_int and t != null and t != "bool") {
                     const v = if (api.eval_result_is_unsigned_int(r) != 0) fmt.alloc_print(a, $"{api.eval_result_get_as_unsigned(r)}").! else fmt.alloc_print(a, $"{api.eval_result_get_as_long_long(r)}").!;
-                    line = fmt.alloc_print(a, $"pub const {name}: {t.!} = {v};").!;
-                } else if (kind == clang.eval_float and t != null and (t.! == "f32" or t.! == "f64")) {
+                    line = fmt.alloc_print(a, $"pub const {name}: {t} = {v};").!;
+                } else if (kind == clang.eval_float and t != null and (t == "f32" or t == "f64")) {
                     const f = api.eval_result_get_as_double(r);
                     if (f == f and f - f == 0) { // 不是 nan / inf
                         var lit = fmt.alloc_print(a, $"{f}").!;
                         if (lit.index_of(".") == null and lit.index_of("e") == null) lit = fmt.alloc_print(a, $"{lit}.0").!;
-                        line = fmt.alloc_print(a, $"pub const {name}: {t.!} = {lit};").!;
+                        line = fmt.alloc_print(a, $"pub const {name}: {t} = {lit};").!;
                     }
                 }
             }

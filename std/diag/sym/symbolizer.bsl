@@ -65,7 +65,7 @@ const ElfImage = struct {
         const orig = &self.image.!;
         const debug = elf.parse(bytes) catch { mem.free(a, bytes); return false; };
         if (debug.machine != orig.machine or debug.is64 != orig.is64 or debug.order != orig.order or
-            (checksum != null and crc32(bytes) != checksum.!) or (id.len != 0 and debug.build_id() != id)) {
+            (checksum != null and crc32(bytes) != checksum) or (id.len != 0 and debug.build_id() != id)) {
                 mem.free(a, bytes);
                 return false;
             }

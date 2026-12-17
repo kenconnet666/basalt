@@ -587,7 +587,7 @@ pub const Emitter = struct {
 
     fn part_of(self: *Emitter, t: *Type) Part {
         const it = types.int_repr(t);
-        return .{ .mem = self.mem_type(t), .val = self.value_type(t), .sext = it != null and it.!.data.int.is_signed, .is_bool = t.data == .bool_ };
+        return .{ .mem = self.mem_type(t), .val = self.value_type(t), .sext = it != null and it.data.int.is_signed, .is_bool = t.data == .bool_ };
     }
 
     pub fn pair_mem_t(self: *Emitter, t: *Type) *llvm.Type {
@@ -650,8 +650,7 @@ pub const Emitter = struct {
     // GPU 布局的结构体里字段的存放类型：三个分量的向量是 [3 x T]（<3 x T> 按 16 字节占地方）；按 <3 x T> 读写只碰 12 字节。
     // 标量块布局（.scalar）里向量、矩阵只按分量对齐：都按分量的数组放（<4 x float> 的 16 字节对齐会让 LLVM 在前面补空）
     fn gpu_storage(self: *Emitter, t: *Type, rule: u8) *llvm.Type {
-        if (t.data == .vector) {
-            const v = t.data.vector;
+        if (t.data is .vector v) {
             const et = self.mem_type(v.elem);
             if (rule == 3) return self.api.array_type2(et, self.api.store_size_of_type(self.dl, self.mem_type(t)) / self.api.store_size_of_type(self.dl, et));
             if (v.rows == 0 and v.len == 3) return self.api.array_type2(et, 3);
@@ -1394,7 +1393,7 @@ pub const Emitter = struct {
                 var x = v.a.!;
                 if (self.api.type_of(x) != mt) {
                     const it = types.int_repr(t);
-                    x = if (it != null and it.!.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
+                    x = if (it != null and it.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
                 }
                 self.st(x, addr, self.align_at(addr, t));
             },
@@ -1428,7 +1427,7 @@ pub const Emitter = struct {
         var x = x0;
         if (self.api.type_of(x) != mt) {
             const it = types.int_repr(t.data.vector.elem);
-            x = if (it != null and it.!.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
+            x = if (it != null and it.data.int.is_signed) self.api.build_s_ext(self.b, x, mt, "") else self.api.build_z_ext(self.b, x, mt, "");
         }
         self.st(x, addr, al);
     }

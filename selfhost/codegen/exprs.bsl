@@ -767,7 +767,7 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         });
     }
     const it = types.int_repr(t); // 整数；@flags 的枚举按它的标签做 | & ^；bool 只有 & | ^（没有 it）
-    const sg = it != null and it.!.data.int.is_signed;
+    const sg = it != null and it.data.int.is_signed;
     const at = api.type_of(a);
     switch (op) {
         .add, .sub, .mul => {
@@ -888,7 +888,7 @@ pub fn scalar_compare(e: *Emitter, op: hir.CmpOp, t: *Type, a: *llvm.Value, d: *
         return e.fp(e.api.build_f_cmp(e.b, p, a, d, ""));
     }
     const it = types.int_repr(t);
-    const sg = it != null and it.!.data.int.is_signed;
+    const sg = it != null and it.data.int.is_signed;
     const p: llvm.IntPredicate = switch (op) {
         .eq => .eq,
         .ne => .ne,

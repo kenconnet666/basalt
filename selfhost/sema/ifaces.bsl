@@ -59,7 +59,7 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
         const want = iface_sig(w, it, m, t);
         var f: ?*hir.Function = null;
         if (nd != null and is_operator_name(m.name)) { // 运算符：在重载里找签名对得上的
-            if (nd.!.ops.get_ptr(m.name)) |fs| {
+            if (nd.ops.get_ptr(m.name)) |fs| {
                 if (fs.items.len != 0) f = fs.items[0];
                 for g in fs.items {
                     if (g.ty != null and same_sig(g.ty.!, want)) f = g;
@@ -71,10 +71,10 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
         if (f == null) {
             if (m.decl.body != null) continue;
             if (m.name.starts_with("operator") and t.is_numeric()) continue;
-        } else if (f.!.ty != null and same_sig(f.!.ty.!, want)) {
+        } else if (f.ty != null and same_sig(f.ty.!, want)) {
             continue;
         } else if (m.decl.body != null) {
-            return fmt.alloc_print(b.al(), $"{f.!.display} doesn't match the default in {it.display}: it should be {tname(b, want)}").!;
+            return fmt.alloc_print(b.al(), $"{f.display} doesn't match the default in {it.display}: it should be {tname(b, want)}").!;
         }
         return fmt.alloc_print(b.al(), $"{tname(b, t)} doesn't satisfy {it.display}: it has no method '{m.name}' of type {tname(b, want)}").!;
     }
@@ -105,7 +105,7 @@ fn runtime_problem(b: *Body, it: *types.InterfaceInfo) ?[]const u8 {
     for m in it.methods.items {
         const f = m.decl;
         const p0 = if (f.params.len != 0) f.params[0].ty else null;
-        const self_ptr = p0 != null and p0.!.data == .ptr_type and p0.!.data.ptr_type.elem.data == .self_type;
+        const self_ptr = p0 != null and p0.data == .ptr_type and p0.data.ptr_type.elem.data == .self_type;
         var other = mentions_self(f.ret);
         for p in f.params[1..] { other = other or mentions_self(p.ty); }
         if (!self_ptr) return fmt.alloc_print(b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' doesn't take self as '*Self' or '*const Self'").!;
@@ -463,7 +463,7 @@ pub fn open_chain(b: *Body, w0: *hir.Expr, w_span: ast.Span, at: ast.Span) ?Writ
             sig = m.ty;
         }
     }
-    const ok = sig != null and sig.!.data.function.ret.data == .error_union and sig.!.data.function.ret.data.error_union.payload.data == .void_;
+    const ok = sig != null and sig.data.function.ret.data == .error_union and sig.data.function.ret.data.error_union.payload.data == .void_;
     if (!ok) {
         rep(b, "S002", w_span, $"#write writes into an interface value or a pointer (to something with 'fn write(self, bytes: []const u8) !void'), found {tname(b, w0.ty)}");
         return null;
@@ -513,14 +513,14 @@ pub fn chain_bytes(b: *Body, c: *WriteChain, bytes: *hir.Expr) void {
 pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
     if (c.writer) |x| return x;
     const ws = std_decl(b.x.c.w, "std.core.io", "Writer");
-    const wi = if (ws != null and ws.!.kind == .type) ws.!.ty else null;
-    if (wi == null or wi.!.data != .interface_) {
+    const wi = if (ws != null and ws.kind == .type) ws.ty else null;
+    if (wi == null or wi.data != .interface_) {
         rep(b, "S004", c.at, $"formatting holes needs std.core.io.Writer (import std.io)");
         c.writer = error_expr(b, c.at);
         return c.writer.!;
     }
     if (c.iface) |it| {
-        if (it == wi.!) {
+        if (it == wi) {
             c.writer = c.w;
             return c.w;
         }
@@ -528,7 +528,7 @@ pub fn chain_writer(b: *Body, c: *WriteChain) *hir.Expr {
         c.writer = error_expr(b, c.at);
         return c.writer.!;
     }
-    const v = make_iface(b, c.w, wi.!, c.at, n_text(b, c.w_span));
+    const v = make_iface(b, c.w, wi, c.at, n_text(b, c.w_span));
     const tmp = hidden_local(b, "__writer", v.ty, c.at);
     c.pre.stmts.push(b.al(), var_stmt(b, c.at, tmp, v)).!;
     c.writer = local_ref(b, tmp, c.at);
@@ -623,8 +623,8 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     }
     if (name.len != 0) {
         const fs = std_decl(b.x.c.w, module, name);
-        if (fs != null and fs.!.kind == .fn_ and fs.!.generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例
-            const f = fs.!.decl.!.data.fn_decl;
+        if (fs != null and fs.kind == .fn_ and fs.generic) { // write_int_wide(w, v: $T, spec)：在 std 的模块里按 v 的类型造实例
+            const f = fs.decl.!.data.fn_decl;
             const xs = [_]*hir.Expr{ chain_writer(b, c), v, spec };
             const np = f.params.len;
             const fixed = mem.alloc(b.al(), ?hir.Value, np).!;
@@ -635,7 +635,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
                 checked[k] = if (k < xs.len) xs[k] else null;
                 lams[k] = null;
             }
-            const inst = fn_instance(hb, &b.x.c.w.mods[fs.!.owner], f, null, fixed, checked, lams, at) ?? return;
+            const inst = fn_instance(hb, &b.x.c.w.mods[fs.owner], f, null, fixed, checked, lams, at) ?? return;
             const isig = inst.ty ?? return;
             var args: List(*hir.Expr) = .{};
             for x, k in xs, [0..) {
@@ -644,8 +644,8 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
             chain_step(b, c, mk(hb, isig.data.function.ret, at, .{ .call = .{ .callee = inst, .args = args.to_owned_slice(b.al()).! } }));
             return;
         }
-        const func = if (fs != null and fs.!.kind == .fn_) fs.!.func else null;
-        if (func == null or func.!.ty == null) {
+        const func = if (fs != null and fs.kind == .fn_) fs.func else null;
+        if (func == null or func.ty == null) {
             rep(hb, "S004", at, $"formatting needs std.core.fmt.{name} (import std.core.fmt)");
             return;
         }
@@ -654,7 +654,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         args.push(b.al(), chain_writer(b, c)).!;
         args.push(b.al(), arg).!;
         args.push(b.al(), spec).!;
-        chain_step(b, c, mk(hb, func.!.ty.!.data.function.ret, at, .{ .call = .{ .callee = func.!, .args = args.to_owned_slice(b.al()).! } }));
+        chain_step(b, c, mk(hb, func.ty.!.data.function.ret, at, .{ .call = .{ .callee = func, .args = args.to_owned_slice(b.al()).! } }));
         return;
     }
     // 写了 format 的类型：p.format(w, spec)
@@ -689,14 +689,14 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     var c = open_chain(b, w, bc.args[0].span, n.span) ?? return error_expr(b, n.span);
     const id = if (bc.args[1].data == .ident) bc.args[1].data.ident else "";
     const pf = b.paste;
-    const ia = if (pf != null and id.len != 0) find_interp(pf.!, id) else null;
+    const ia = if (pf != null and id.len != 0) find_interp(pf, id) else null;
     if (ia == null) {
         // 不在贴入里（fn 自己的体按普通函数查）：只查 w，不展开
         const sv = check(b, bc.args[1], null);
         if (!is_interp(sv.ty) and !is_err(sv.ty)) rep(b, "S002", bc.args[1].span, $"#write's second argument is this function's fmt.Interp parameter");
         return mk(b, c.eu, n.span, .undef);
     }
-    const arg = ia.!;
+    const arg = ia;
     if (arg.value) |v| {
         chain_bytes(b, &c, v);
     } else if (arg.parts) |parts| {

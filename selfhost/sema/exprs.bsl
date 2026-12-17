@@ -181,7 +181,7 @@ fn float_lit(b: *Body, n: *ast.Node, text: []const u8, expected: ?*Type) *hir.Ex
         return error_expr(b, n.span);
     }
     const lit = rat_expr(b, b.at(n.span), r);
-    if (expected != null and expected.!.is_float()) return land_rat(b, lit, expected.!, r);
+    if (expected != null and expected.is_float()) return land_rat(b, lit, expected, r);
     return lit;
 }
 
@@ -392,7 +392,7 @@ fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Exp
 // .compact：类型里这个类型的常量
 fn decl_const(b: *Body, t: *Type, n: *ast.Node, name: []const u8) *hir.Expr {
     const m = type_member(b.x.c.w, t, name);
-    if (m != null and m.!.kind == .global and m.!.global != null and m.!.global.!.ty == t and (m.!.is_pub or m.!.owner == b.x.c.unit)) return global_ref(b, m.!.global.!, n.span);
+    if (m != null and m.kind == .global and m.global != null and m.global.!.ty == t and (m.is_pub or m.owner == b.x.c.unit)) return global_ref(b, m.global.!, n.span);
     rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub constant '{name}' of type {tname(b, t)}");
     return error_expr(b, n.span);
 }
@@ -411,13 +411,13 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
     if (t == null) {
         if (expected == null) {
             rep(b, "S006", n.span, $"'.{name}(…)' needs a type to land on: write 'Type.{name}(…)' or give the variable a type");
-        } else if (!is_err(expected.!)) {
-            rep(b, "S002", n.span, $"'.{name}(…)' calls a function of the expected type, and {tname(b, expected.!)} has none");
+        } else if (!is_err(expected)) {
+            rep(b, "S002", n.span, $"'.{name}(…)' calls a function of the expected type, and {tname(b, expected)} has none");
         }
         return null;
     }
     const f = method_of(b.x.c.w, t, name);
-    const ok = f != null and f.!.ty != null and yields(f.!.ty.!.data.function.ret, t) and (f.!.unit == b.x.c.unit or f.!.decl.is_pub);
+    const ok = f != null and f.ty != null and yields(f.ty.!.data.function.ret, t) and (f.unit == b.x.c.unit or f.decl.is_pub);
     if (!ok) {
         rep(b, "S012", n.span, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}");
         return null;
@@ -810,7 +810,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }
     const wrap = op == .add_wrap or op == .sub_wrap or op == .mul_wrap;
-    if (wrap and x.ty.data == .untyped_int and hint != null and hint.!.is_int()) x = coerce(b, x, hint.!);
+    if (wrap and x.ty.data == .untyped_int and hint != null and hint.is_int()) x = coerce(b, x, hint);
     if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) {
         mark_used_in(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
         return error_expr(b, n.span);
@@ -951,7 +951,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
     const o: ?*Type = if (x.ty.is_optional_pointer()) x.ty else if (y.ty.is_optional_pointer()) y.ty else null;
     if (eq_ne and o != null) {
-        const ot = o.!;
+        const ot = o;
         const same_x = x.ty == ot or x.ty == ot.data.optional;
         const same_y = y.ty == ot or y.ty == ot.data.optional;
         if (same_x and same_y) return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = coerce(b, x, ot), .rhs = coerce(b, y, ot) } });
@@ -1098,7 +1098,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     switch (u.op) {
         .bang => {
-            const v = check(b, u.operand, if (expected != null and expected.!.data == .vector) expected else tt.bool_t);
+            const v = check(b, u.operand, if (expected != null and expected.data == .vector) expected else tt.bool_t);
             if (v.data == .type_value) return type_value(b, error_union_of(b.ctx(), v.data.type_value, u.operand.span), n.span);
             if (v.ty.data == .vector and v.ty.data.vector.elem.data == .bool_) return mk(b, v.ty, n.span, .{ .unary = .{ .op = .not, .operand = v } }); // 掩码取反
             const e = coerce(b, v, tt.bool_t);
@@ -1143,8 +1143,8 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
         .tilde => {
             var e = check(b, u.operand, expected);
             if (e.ty.data == .untyped_int) {
-                if (expected != null and expected.!.is_int()) {
-                    e = coerce(b, e, expected.!);
+                if (expected != null and expected.is_int()) {
+                    e = coerce(b, e, expected);
                 } else if (e.data == .int) { // 没定类型的常量（同 Go 的 ^x）：按无限位的补码取反，~5 是 -6；落到哪个类型上再查装不装得下
                     return mk(b, e.ty, n.span, .{ .int = -e.data.int - 1 });
                 } else {
@@ -1168,10 +1168,10 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
             if (u.operand.data == .anon_init) {
                 // &.{} / &.{ 1, 2 }：常量的切片；要的是 ?[]T、![]T 时照里面的切片做（外面那层由调用方的 coerce 包上）
                 var want = expected;
-                if (want != null and want.!.data == .error_union) want = want.!.data.error_union.payload;
-                if (want != null and want.!.data == .optional) want = want.!.data.optional;
-                if (want != null and want.!.data == .slice) return slice_literal(b, u.operand, want.!, n.span);
-                if (want != null and want.!.data == .pointer and !want.!.data.pointer.many) return pointer_literal(b, u.operand, want.!, n.span);
+                if (want != null and want.data == .error_union) want = want.data.error_union.payload;
+                if (want != null and want.data == .optional) want = want.data.optional;
+                if (want != null and want.data == .slice) return slice_literal(b, u.operand, want, n.span);
+                if (want != null and want.data == .pointer and !want.data.pointer.many) return pointer_literal(b, u.operand, want, n.span);
                 rep(b, "S006", u.operand.span, $"'&.{{ … }}' needs to know what it points at: pass it where a '*T' or a slice is expected, or write '&T{{ … }}'");
                 return error_expr(b, n.span);
             }
@@ -1896,7 +1896,7 @@ fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
             return error_expr(b, n.span);
         },
     }
-    if (is_err(lo.ty) or (hi != null and is_err(hi.!.ty))) return error_expr(b, n.span);
+    if (is_err(lo.ty) or (hi != null and is_err(hi.ty))) return error_expr(b, n.span);
     return with_pre(b, pre, mk(b, result, n.span, .{ .slice = .{ .base, .lo, .hi } }), n.span);
 }
 
@@ -2456,7 +2456,7 @@ fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr 
     const eb = new_block(b, c.rhs.span);
     if (c.capture) |cap| bind_capture(b, cap, parts.failure, eb);
     // x catch null、要的是 ?T 的地方：结果是 ?T
-    const want_opt = expected != null and expected.!.data == .optional and expected.!.data.optional == payload;
+    const want_opt = expected != null and expected.data == .optional and expected.data.optional == payload;
     const to_opt = a.ty.data == .error_union and payload.data != .optional and (c.rhs.data == .null_lit or want_opt);
     b.catch_depth += 1;
     const bv = check(b, c.rhs, if (to_opt) tt.optional(payload) else payload);
@@ -2510,8 +2510,8 @@ fn orelse_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
 
 // error.x：随写随有，全程序一张表里的编号；类型是 anyerror
 fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
-    if (expected != null and (expected.!.data == .enum_ or (expected.!.data == .union_ and expected.!.data.union_.choice))) {
-        rep(b, "S002", n.span, $"'error.{name}' is an error, not a member of {tname(b, expected.!)}: return it from a '!T' function, or write '.{name}'");
+    if (expected != null and (expected.data == .enum_ or (expected.data == .union_ and expected.data.union_.choice))) {
+        rep(b, "S002", n.span, $"'error.{name}' is an error, not a member of {tname(b, expected)}: return it from a '!T' function, or write '.{name}'");
         return error_expr(b, n.span);
     }
     b.x.c.w.note_error(name);
@@ -2559,7 +2559,7 @@ fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
     const k = to.data.float;
     const bits = r.to_float_bits(k.format());
     const v = types.float_from_bits(bits, k);
-    if (v != null and v.! - v.! != 0) { // 无穷
+    if (v != null and v - v != 0) { // 无穷
         const p = k.precision() as i32;
         const emax: i32 = (1 << ((k.exponent_bits() - 1) as u5)) - 1;
         const largest = if (k.fits_f64()) (2.0 - types.pow2(1 - p)) * types.pow2(emax) else 0;

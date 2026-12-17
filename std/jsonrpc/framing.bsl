@@ -46,7 +46,7 @@ pub const Reader = struct {
                 if (any) return error.end_of_stream;
                 return null;
             }
-            const line = maybe.!;
+            const line = maybe;
             if (line.len == 0) {
                 if (!any) continue; // 消息之间多出来的空行
                 break;

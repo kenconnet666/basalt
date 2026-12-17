@@ -139,7 +139,7 @@ pub const Ranges = struct {
                 const high = #checked_add(self.offset, n) ?? return null;
                 if (n != 0) self.pending = .{ .low = self.offset, .high, .pos };
             }
-            if (previous != null and low != self.offset) return .{ .low, .high = self.offset, .pos = previous.! };
+            if (previous != null and low != self.offset) return .{ .low, .high = self.offset, .pos = previous };
             if (self.pending) |row| {
                 self.pending = null;
                 return row;

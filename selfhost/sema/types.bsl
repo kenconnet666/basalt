@@ -1402,7 +1402,7 @@ pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
     for f, i in s.fields.items, [0..) {
         const g = gpu_slot(f.ty, s.gpu);
         off = round_up(off, g.align);
-        if (index != null and index.! == i) at = off;
+        if (index != null and index == i) at = off;
         off += g.size;
         al = #max(al, g.align);
     }

@@ -118,7 +118,7 @@ pub const Client = struct {
                 return error.too_many_redirects;
             }
             redirects += 1;
-            const next = resolve(&location, url, loc.!) catch |e| {
+            const next = resolve(&location, url, loc) catch |e| {
                 resp.deinit();
                 return e;
             };

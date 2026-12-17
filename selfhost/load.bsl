@@ -634,7 +634,7 @@ pub const Program = struct {
             } else if (level == null) {
                 self.err("B001", shown, 0, 0, "a warning's level is \"warn\", \"error\" or \"off\"");
             } else {
-                self.packages.items[id].warn[k.!] = level.!;
+                self.packages.items[id].warn[k] = level;
             }
         }
     }
@@ -744,7 +744,7 @@ pub const Program = struct {
                 self.err("B001", shown, 0, 0, usage);
                 return;
             }
-            self.memory.push(a, .{ .name = r.key, .origin = origin.!, .length = length.! }).!;
+            self.memory.push(a, .{ .name = r.key, .origin = origin, .length = length }).!;
         }
         var flash = false;
         var ram = false;
@@ -845,7 +845,7 @@ pub const Program = struct {
             self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\"").!);
             return no_unit;
         }
-        if (url != null and (hash == null or !(hash.! == .string))) {
+        if (url != null and (hash == null or !(hash == .string))) {
             self.err("B001", file, 0, 0, fmt.alloc_print(a, $"dependency '{dname}' has a \"url\" but no \"hash\" (basalt add writes both)").!);
             return no_unit;
         }

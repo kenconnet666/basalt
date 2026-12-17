@@ -40,8 +40,7 @@ const Context = struct {
 
     fn describe(self: *Context, ty: *types.Type) !schema.Type {
         if (ty.distinct_name != null) return error.unsupported;
-        if (ty.data == .int) {
-            const n = ty.data.int;
+        if (ty.data is .int n) {
             return switch (n.bits) {
                 8 => if (n.is_signed) .i8 else .u8,
                 16 => if (n.is_signed) .i16 else .u16,

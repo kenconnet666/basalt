@@ -200,7 +200,7 @@ fn while_stmt(e: *Emitter, w: *hir.While) void {
     }
     if (!e.terminated()) {
         const back = e.api.build_br(e.b, if (w.once) end else cont);
-        if (md != null and w.cont == null and !w.once) set_loop(e, back, md.!); // 回到开头的那条边
+        if (md != null and w.cont == null and !w.once) set_loop(e, back, md); // 回到开头的那条边
     }
     if (w.cont) |cs| {
         e.at_end(cont);
@@ -357,7 +357,7 @@ fn hint_weight(h: hir.Hint) u32 {
 pub fn switch_dispatch(e: *Emitter, key: *llvm.Value, ty: *types.Type, cases: []const $Case, targets: []const *llvm.BasicBlock, dflt: *llvm.BasicBlock, has_else: bool, fallback_hint: hir.Hint) void {
     const kt = e.api.type_of(key);
     const it = types.int_repr(ty);
-    const sg = it != null and it.!.data.int.is_signed;
+    const sg = it != null and it.data.int.is_signed;
     const inst = e.api.build_switch(e.b, key, dflt, cases.len as u32);
     var big: List(BigRange) = .{};
     // 分支标了提示：每个去处一个权重（默认分支在前；没有 else 时默认分支走不到，算 0）

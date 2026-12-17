@@ -242,7 +242,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
         var updated: []const u8 = "";
         if (top_key_object(text, "deps")) |at| {
-            const empty = deps == null or !(deps.! == .object) or deps.!.object.len == 0;
+            const empty = deps == null or !(deps == .object) or deps.object.len == 0;
             updated = fmt.alloc_print(al, $"{text[0 .. at + 1]}\n        {entry}{if (empty) "" else ","}{text[at + 1 ..]}").!;
         } else {
             // 最外层的最后一个值后面补逗号（注释里的不算：// 名字 后面补就补进注释里了），"deps" 接在那一行的末尾（行尾的注释跟着原来的值）

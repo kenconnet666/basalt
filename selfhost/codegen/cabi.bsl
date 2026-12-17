@@ -177,8 +177,7 @@ fn field_align(e: *Emitter, f: Field) u64 {
 // 字节 [start, end) 里有没有用户的数据（clang 的 BitsContainNoUserData 反过来，按字节算）：t 在 off 处
 fn has_data(e: *Emitter, t: *Type, off: u64, start: u64, end: u64) bool {
     if (off >= end) return false;
-    if (t.data == .array) {
-        const a = t.data.array;
+    if (t.data is .array a) {
         const es = e.size_of(a.elem);
         for i in [0..a.len) {
             if (has_data(e, a.elem, off + i * es, start, end)) return true;
@@ -271,7 +270,7 @@ fn classify(e: *Emitter, t: *Type, off: u64, named: bool) Classes {
             } else if (size == 8) {
                 if (v.elem.data == .float and v.elem.data.float == .f64) return c; // gcc 把 <1 x double> 放内存里
                 const it = types.int_repr(v.elem);
-                put(&c, off, if (it != null and it.!.data.int.bits == 64) .integer else .sse);
+                put(&c, off, if (it != null and it.data.int.bits == 64) .integer else .sse);
                 if (off != 0 and off != 8) c.hi = c.lo;
             } else if (size == 16 or (named and size <= avx_bytes(e))) {
                 c.lo = .sse;
@@ -518,10 +517,10 @@ fn sysv_arg(e: *Emitter, t: *Type, free_int: u32, named: bool, need: *Needed) Ar
         return .{ .kind = .direct, .coerce = hi };
     }
     if (hi) |h| {
-        const ct = pair_type(e, lo.!, h);
+        const ct = pair_type(e, lo, h);
         return .{ .kind = .direct, .coerce = ct, .flatten = true };
     }
-    return direct_value(e, t, lo.!);
+    return direct_value(e, t, lo);
 }
 
 // 直接传：coerce 就是值本身的类型时照值的类型（bool 是 i1）
@@ -565,8 +564,8 @@ fn sysv_ret(e: *Emitter, t: *Type) Arg {
         e.todo("C 的返回值只有第二个八字节");
         return .{ .kind = .direct, .coerce = hi };
     }
-    if (hi) |h| return .{ .kind = .direct, .coerce = pair_type(e, lo.!, h) };
-    return direct_value(e, t, lo.!);
+    if (hi) |h| return .{ .kind = .direct, .coerce = pair_type(e, lo, h) };
+    return direct_value(e, t, lo);
 }
 
 // ---------------------------------------------------------------- Win64（clang 的 WinX86_64ABIInfo::classify）
@@ -607,8 +606,7 @@ fn aapcs(e: *Emitter, t: *Type, is_ret: bool, darwin: bool) Arg {
         else => {},
     }
     const size = e.size_of(t);
-    if (t.data == .vector) {
-        const v = t.data.vector;
+    if (t.data is .vector v) {
         const bits = size * 8;
         if (is_ret) return if (bits > 128) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
         const legal = (v.len & (v.len - 1)) == 0 and (bits == 64 or (bits == 128 and v.len != 1));
@@ -983,8 +981,7 @@ fn zarch(e: *Emitter, t: *Type, is_ret: bool) Arg {
     if (one.data == .vector and e.size_of(one) <= 16 and e.size_of(one) == size) return .{ .kind = .direct, .coerce = e.value_type(one) };
     if (size != 1 and size != 2 and size != 4 and size != 8) return .{ .kind = .indirect, .align = al };
     if (is_record(t)) {
-        if (one.data == .float) {
-            const k = one.data.float;
+        if (one.data is .float k) {
             if (k == .f16 and size == 2) return .{ .kind = .direct, .coerce = e.value_type(one) };
             if ((k == .f16 or k == .f32) and size == 4) return .{ .kind = .direct, .coerce = e.api.float_type_in_context(e.ctx) };
             if (k == .f16 or k == .f32 or k == .f64) return .{ .kind = .direct, .coerce = e.api.double_type_in_context(e.ctx) };
@@ -1461,7 +1458,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
     for _ in [0..api.count_param_types(l.fty)) { args.push(e.a, null).!; }
     var sret: ?*llvm.Value = null;
     if (l.sret) {
-        sret = if (dst != null and e.cat(ret_type) == .aggregate) dst.! else e.new_slot(ret_type, "ret");
+        sret = if (dst != null and e.cat(ret_type) == .aggregate) dst else e.new_slot(ret_type, "ret");
         args.items[0] = sret;
     }
     var vals: List(?*llvm.Value) = .{};
@@ -1540,7 +1537,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
     // 同一个模块里先按外部的声明过同名的（std 的嵌入式包导出 bs_panic，同一个模块里的检查也调它，emit.Emitter.runtime 先声明了）：
     // 原型一样就在那个声明上定义，不另加一个（LLVM 会改名成 bs_panic.1，声明的那个就链不上了）
     const old = api.get_named_function(e.m, e.z(name));
-    const cf = if (old != null and api.is_declaration(old) != 0 and api.global_get_value_type(old) == l.fty) old.! else api.add_function(e.m, e.z(name), l.fty);
+    const cf = if (old != null and api.is_declaration(old) != 0 and api.global_get_value_type(old) == l.fty) old else api.add_function(e.m, e.z(name), l.fty);
     e.common_attrs(cf);
     // @inline(.never) 的 C 入口也要保留。跨模块优化不能消去转接帧，否则 debug 和 release 的调用栈深度不同。
     if (!internal and f.inline_never) e.fn_attr(cf, "noinline");

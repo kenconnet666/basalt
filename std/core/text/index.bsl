@@ -1041,7 +1041,7 @@ pub fn eql_fold(x: []const u8, y: []const u8) bool {
         const b = fy.next();
         if (a == null and b == null) return true;
         if (a == null or b == null) return false;
-        if (a.! != b.!) return false;
+        if (a != b) return false;
     }
 }
 

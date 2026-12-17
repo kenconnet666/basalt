@@ -177,7 +177,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
         const name_z = c.dupe_z(a, name).!;
         const before = instructions(api, fv);
         const g = api.get_named_function(twice, name_z.ptr);
-        const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g.!) else 0;
+        const after = if (g != null and api.is_declaration(g) == 0) instructions(api, g) else 0;
         // 第二遍把它内联进了所有调用处、整个没了：第一遍推出的属性（nofree、writeonly……）让内联的代价变小，LLVM 的内联本来不保证一遍到位；
         // 第一遍以后没人用却还留着的才是漏了（GlobalDCE 跑早了这类），照报
         if (after == 0 and api.get_first_use(fv) != null) continue;

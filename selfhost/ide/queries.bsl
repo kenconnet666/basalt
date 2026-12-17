@@ -35,11 +35,11 @@ fn width(s: Span) u32 {
 pub fn ref_at(an: *const Analysis, unit: u32, offset: u32) ?*const Ref {
     var best: ?*const Ref = null;
     for *r in an.index.refs.items {
-        if (covers(r.use, unit, offset) and (best == null or width(r.use) < width(best.!.use))) best = r;
+        if (covers(r.use, unit, offset) and (best == null or width(r.use) < width(best.use))) best = r;
     }
     if (best != null) return best;
     for *r in an.index.refs.items {
-        if (r.decl.end > r.decl.begin and covers(r.decl, unit, offset) and (best == null or width(r.decl) < width(best.!.decl))) best = r;
+        if (r.decl.end > r.decl.begin and covers(r.decl, unit, offset) and (best == null or width(r.decl) < width(best.decl))) best = r;
     }
     return best;
 }
@@ -48,7 +48,7 @@ pub fn ref_at(an: *const Analysis, unit: u32, offset: u32) ?*const Ref {
 fn decl_entry_at(an: *const Analysis, unit: u32, offset: u32) ?*const Decl {
     var best: ?*const Decl = null;
     for *d in an.index.decls.items {
-        if (covers(d.name, unit, offset) and (best == null or width(d.name) < width(best.!.name))) best = d;
+        if (covers(d.name, unit, offset) and (best == null or width(d.name) < width(best.name))) best = d;
     }
     return best;
 }
@@ -228,7 +228,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     } else { // 别的表达式：最里面的那个的类型
         var best: ?usize = null;
         for t, i in an.index.types.items, [0..) {
-            if (covers(t.span, unit, offset) and (best == null or width(t.span) < width(an.index.types.items[best.!].span))) best = i;
+            if (covers(t.span, unit, offset) and (best == null or width(t.span) < width(an.index.types.items[best].span))) best = i;
         }
         const i = best ?? { regions.deinit(a); return null; };
         text = an.index.types.items[i].ty;
@@ -439,7 +439,7 @@ fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     if (lay != null) out.append_slice(a, fmt.alloc_print(a, $"// {lay.head}\n").!).!;
     out.append_slice(a, text[node.span.begin .. value.span.begin + brace + 1]).!; // pub const Color = enum(u8) {
     for l, i in lines.items[0..#min(lines.items.len, max)], [0..) {
-        const note: []const u8 = if (lay != null and i < lay.!.fields.len and lay.!.fields[i].len != 0) fmt.alloc_print(a, $"  // {lay.!.fields[i]}").! else "";
+        const note: []const u8 = if (lay != null and i < lay.fields.len and lay.fields[i].len != 0) fmt.alloc_print(a, $"  // {lay.fields[i]}").! else "";
         out.append_slice(a, fmt.alloc_print(a, $"\n    {l}{note}").!).!;
     }
     if (lines.items.len > max) out.append_slice(a, fmt.alloc_print(a, $"\n    // … {lines.items.len - max} more").!).!;
@@ -630,15 +630,15 @@ fn decl_symbols(an: *const Analysis, a: mem.Allocator, unit: u32, decls: []*ast.
             .var_decl => |v| {
                 if (v.name.len == 0) continue;
                 const val: ?*ast.Node = v.value;
-                if (val != null and val.!.data == .container_type) {
-                    const c = val.!.data.container_type;
+                if (val != null and val.data == .container_type) {
+                    const c = val.data.container_type;
                     var kids: List(protocol.DocumentSymbol) = .{};
                     for f in c.fields { kids.push(a, symbol(an, unit, f.name, if (c.kind == .enum_) .enum_member else .field, f.span, f.span, &.{}, enc)).!; }
                     kids.append_slice(a, decl_symbols(an, a, unit, c.decls, true, enc)).!;
                     out.push(a, symbol(an, unit, v.name, if (c.kind == .enum_) .enum_ else .struct_, n.span, v.name_span, kids.to_owned_slice(a).!, enc)).!;
-                } else if (val != null and val.!.data == .interface_type) {
+                } else if (val != null and val.data == .interface_type) {
                     var kids: List(protocol.DocumentSymbol) = .{};
-                    for m in val.!.data.interface_type.methods { kids.push(a, symbol(an, unit, m.data.fn_decl.name, .method, m.span, m.data.fn_decl.name_span, &.{}, enc)).!; }
+                    for m in val.data.interface_type.methods { kids.push(a, symbol(an, unit, m.data.fn_decl.name, .method, m.span, m.data.fn_decl.name_span, &.{}, enc)).!; }
                     out.push(a, symbol(an, unit, v.name, .interface_, n.span, v.name_span, kids.to_owned_slice(a).!, enc)).!;
                 } else {
                     out.push(a, symbol(an, unit, v.name, if (v.is_const) .constant else .variable, n.span, v.name_span, &.{}, enc)).!;
@@ -890,7 +890,7 @@ fn param_hints(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
             fnode = f;
         }
         const fd = fnode.data.fn_decl;
-        const skip: usize = if (base != null and fd.params.len != 0 and fd.params[0].name == "self" and !names_type(&refs, base.!)) 1 else 0; // x.f(…)：self 已经给了
+        const skip: usize = if (base != null and fd.params.len != 0 and fd.params[0].name == "self" and !names_type(&refs, base)) 1 else 0; // x.f(…)：self 已经给了
         const one = fd.params.len - skip == 1;
         var i: usize = 0;
         while (i < c.args.len and i + skip < fd.params.len) : (i += 1) {
@@ -1014,7 +1014,7 @@ pub fn semantic_tokens(an: *const Analysis, a: mem.Allocator, unit: u32, enc: En
     var col: u32 = 0;
     var last: ?u32 = null;
     for t in toks.items {
-        if (last != null and last.! == t.begin) continue;
+        if (last != null and last == t.begin) continue;
         last = t.begin;
         const b = an.position(unit, t.begin, enc);
         const e = an.position(unit, t.end, enc);
@@ -1446,7 +1446,7 @@ fn enclosing_fn(an: *const Analysis, a: mem.Allocator, use: Span) ?*ast.Node {
     var best: ?*ast.Node = null;
     for n in fn_nodes(an, a, use.unit) {
         if (n.span.begin <= use.begin and use.end <= n.span.end) {
-            if (best == null or n.span.end - n.span.begin < best.!.span.end - best.!.span.begin) best = n;
+            if (best == null or n.span.end - n.span.begin < best.span.end - best.span.begin) best = n;
         }
     }
     return best;

@@ -483,7 +483,7 @@ pub const Pdb = struct {
                             if (off - lo >= start and off - lo < start + size) valid = false;
                         }
                         if (valid) {
-                            const l = &items.items[cur.!];
+                            const l = &items.items[cur];
                             if (relative) {
                                 l.base_reg = try u16_at(d, 0);
                                 l.offset = #bit_cast(i32, try u32_at(d, 4));
@@ -892,7 +892,7 @@ pub const Pdb = struct {
                             const delta = try u32_at(d, q);
                             if (delta >= size or delta > 0xffffffff - reloc_off) break;
                             const lo = reloc_off + delta;
-                            if (lo > off and (best == null or lo < best.!)) best = lo;
+                            if (lo > off and (best == null or lo < best)) best = lo;
                             q += 8;
                         }
                         p += bsz;

@@ -522,8 +522,7 @@ const Interp = struct {
                 const l = self.eval(b.lhs);
                 const r = self.eval(b.rhs);
                 if (self.stop()) return .undef;
-                if (e.ty.data == .vector) {
-                    const vt = e.ty.data.vector;
+                if (e.ty.data is .vector vt) {
                     return self.lanes(vt.len, |i| => self.binop(b.op, vt.elem, lane(l, i), lane(r, i), e.span));
                 }
                 return self.binop(b.op, e.ty, l, r, e.span);
@@ -531,8 +530,7 @@ const Interp = struct {
             .unary => |u| {
                 const v = self.eval(u.operand);
                 if (self.stop()) return .undef;
-                if (e.ty.data == .vector) {
-                    const vt = e.ty.data.vector;
+                if (e.ty.data is .vector vt) {
                     return self.lanes(vt.len, |i| => self.unary(u.op, vt.elem, lane(v, i), e.span));
                 }
                 return self.unary(u.op, e.ty, v, e.span);
@@ -925,14 +923,14 @@ const Interp = struct {
             while (true) {
                 if (k & 1 != 0) {
                     const v = #checked_mul(acc, p);
-                    if (v == null or v.! < lo or v.! > hi) return self.overflow(t, s);
-                    acc = v.!;
+                    if (v == null or v < lo or v > hi) return self.overflow(t, s);
+                    acc = v;
                 }
                 k >>= 1;
                 if (k == 0) return .{ .int = acc };
                 const q = #checked_mul(p, p);
-                if (q == null or q.! < lo or q.! > hi) return self.overflow(t, s);
-                p = q.!;
+                if (q == null or q < lo or q > hi) return self.overflow(t, s);
+                p = q;
             }
         }
         // 移位的位数是另一个类型：按它的数值算
@@ -1099,8 +1097,7 @@ const Interp = struct {
         if (self.stop()) return .undef;
         const from = c.value.ty;
         if (c.kind == .array_vector or (c.kind == .reinterpret and to.data == .vector)) return v; // 表示一样
-        if (to.data == .vector) {
-            const vt = to.data.vector;
+        if (to.data is .vector vt) {
             const fe = types.scalar_of(from);
             return self.lanes(vt.len, |i| => self.convert(c, lane(v, i), fe, vt.elem, s));
         }

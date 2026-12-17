@@ -128,8 +128,8 @@ pub fn decimal_pair(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?[2]*h
         rep(b, "S008", span, $"{tname(b, tx)} and {tname(b, ty)} don't mix{hint}");
         return null;
     }
-    if (is_err(xs.!.ty) or is_err(ys.!.ty)) return null;
-    return .{ xs.!, ys.! };
+    if (is_err(xs.ty) or is_err(ys.ty)) return null;
+    return .{ xs, ys };
 }
 
 pub fn decimal_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {

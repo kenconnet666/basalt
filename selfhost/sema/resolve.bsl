@@ -870,8 +870,8 @@ const Alternatives = struct {
             return self.collect(x, n.data.binary.lhs) and self.collect(x, n.data.binary.rhs);
         }
         const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
-        if (ty != null and is_error(ty.!)) return false;
-        if (ty != null and ty.!.data == .error_set) {
+        if (ty != null and is_error(ty)) return false;
+        if (ty != null and ty.data == .error_set) {
             report(x, "S002", n.span, $"an error isn't a result alternative: write the return type as '!T'");
             return false;
         }
@@ -1002,11 +1002,11 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         if (b.args[i].data == .infer_type) {
             const name = b.args[i].data.infer_type;
             const bv = bound(x, name);
-            if (bv == null or bv.!.* != .int) {
+            if (bv == null or bv.* != .int) {
                 report(x, "S026", b.args[i].span, $"'${name}' only goes in a generic function's parameter types");
                 return x.error_t();
             }
-            got = bv.!.int.v;
+            got = bv.int.v;
         } else {
             const r = type_int(x, b.args[i], x.tt().usize_t());
             const found_got = r.v;
@@ -1153,7 +1153,7 @@ fn comptime_value(x: Ctx, n: *ast.Node, want: ?*Type) ?hir.Value {
         .string_lit => |s| return .{ .str = .{ .text = s, .at = x.c.at(n.span) } },
         else => {},
     }
-    if (want == null or want.!.is_int()) {
+    if (want == null or want.is_int()) {
         if (const_int(x, n, 0)) |v| return .{ .int = .{ .v, .ty = x.tt().untyped_int_t } };
     }
     const errors = x.c.w.errors;
@@ -1508,8 +1508,7 @@ fn register_member_vars(x: Ctx, t: *Type) void {
     for d in container(t).decls {
         if (d.data != .var_decl) continue;
         const v = d.data.var_decl;
-        if (t.data == .enum_) {
-            const et = t.data.enum_;
+        if (t.data is .enum_ et) {
             if (et.member_index(v.name)) |i| { // .red 就含糊了
                 report(x, "S003", et.members.items[i].span, $"'{v.name}' is both a member and a declaration of '{nd.display}' ('.{v.name}' would be ambiguous)");
                 continue;
@@ -2456,9 +2455,9 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
         const n = a.name;
         if (n == "inline") {
-            if (el != null and el.! == "always") {
+            if (el != null and el == "always") {
                 func.inline_always = true;
-            } else if (el != null and el.! == "never") {
+            } else if (el != null and el == "never") {
                 func.inline_never = true;
             } else {
                 report(x, "S025", a.span, $"'@inline' takes .always or .never");
@@ -2539,8 +2538,8 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
                 func.target_features = out.to_owned_slice(x.al()).!;
             }
         } else if (n == "float_mode") {
-            if (el != null and (el.! == "fast" or el.! == "strict")) {
-                func.fast_math = el.! == "fast";
+            if (el != null and (el == "fast" or el == "strict")) {
+                func.fast_math = el == "fast";
             } else if (el == null and a.args.len == 1 and a.args[0].data == .anon_init) {
                 x.c.unsupported(x.c.at(a.span), "'@float_mode' takes .fast or .strict, not a set of flags");
             } else {

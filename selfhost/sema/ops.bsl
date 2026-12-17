@@ -208,7 +208,7 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
         const p = sig.params[i];
         var x: *hir.Expr = undefined;
         const owner = f.owner;
-        if (ptr_to(p, a.ty) or (owner != null and ptr_to(p, owner.!) and a.ty.data == .pointer)) {
+        if (ptr_to(p, a.ty) or (owner != null and ptr_to(p, owner) and a.ty.data == .pointer)) {
             x = self_value(b, a, p, owner ?? a.ty, n_span(b, a), f.display) ?? return error_expr(b, span);
         } else {
             x = coerce(b, a, p);
@@ -223,7 +223,7 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
 fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) *hir.Expr {
     const display = t.named().!.display;
     if (t.named().!.ops.contains(name) and other != null) {
-        rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.!.ty)}");
+        rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.ty)}");
     } else if (name == "operator==" or name == "operator!=") {
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.eq)' or write 'operator=='");
     } else if (name == "operator<" or name == "operator>" or name == "operator<=" or name == "operator>=") {
@@ -282,8 +282,8 @@ pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Spa
     const tt = b.tt();
     const name = fmt.alloc_print(b.al(), $"operator{tok_text(k)}").!;
     const lt = op_type(x0.ty, &.{ name, "operator==", "operator<" });
-    if (lt == null or lt.!.named().!.ops.contains(name)) return op_binary(b, name, x0, rhs, null, span, op_span);
-    const t = lt.!;
+    if (lt == null or lt.named().!.ops.contains(name)) return op_binary(b, name, x0, rhs, null, span, op_span);
+    const t = lt;
     const ne = k == .bang_eq;
     const base: []const u8 = if (ne) "operator==" else if (k == .eq_eq) "" else "operator<";
     if (base.len == 0 or !t.named().!.ops.contains(base)) return no_op(b, t, name, op_span, null);
@@ -301,7 +301,7 @@ pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Spa
         y = z;
     }
     const f = pick_op(b, t, base, &.{ x, y });
-    if (f == null or f.!.ty.!.data.function.ret.data != .bool_) {
+    if (f == null or f.ty.!.data.function.ret.data != .bool_) {
         if (f != null) {
             rep(b, "S012", op_span, $"'{tok_text(k)}' is derived only from an '{base}' that returns bool; write '{name}'");
         } else {
@@ -309,7 +309,7 @@ pub fn op_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Spa
         }
         return error_expr(b, span);
     }
-    var r = call_op(b, f.!, &.{ x, y }, span);
+    var r = call_op(b, f, &.{ x, y }, span);
     if (is_err(r.ty)) return r;
     if (negate) r = mk(b, tt.bool_t, span, .{ .unary = .{ .op = .not, .operand = r } });
     return with_pre(b, pre, r, span);
@@ -552,8 +552,8 @@ pub fn fields_lt(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span,
         }
         const yes = mk(b, tt.bool_t, span, .{ .bool_ = true });
         const no = mk(b, tt.bool_t, span, .{ .bool_ = false });
-        const inner = mk(b, tt.bool_t, span, .{ .if_expr = .{ .cond = gt.!, .then = no, .otherwise = r } });
-        r = mk(b, tt.bool_t, span, .{ .if_expr = .{ .cond = lt.!, .then = yes, .otherwise = inner } });
+        const inner = mk(b, tt.bool_t, span, .{ .if_expr = .{ .cond = gt, .then = no, .otherwise = r } });
+        r = mk(b, tt.bool_t, span, .{ .if_expr = .{ .cond = lt, .then = yes, .otherwise = inner } });
     }
     return if (bad.* == null) r else null;
 }
@@ -571,8 +571,7 @@ fn membership_result(b: *Body, value: *hir.Expr, negated: bool, span: ast.Span) 
 
 fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     const tt = b.tt();
-    if (ie.set.data == .range) {
-        const r = ie.set.data.range;
+    if (ie.set.data is .range r) {
         if (!r.math and r.hi == null) {
             rep(b, "S002", ie.set.span, $"'in' needs both ends of the range: 'lo..hi'");
             return error_expr(b, n.span);

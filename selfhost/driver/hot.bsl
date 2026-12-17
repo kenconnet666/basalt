@@ -483,7 +483,7 @@ fn patch_module(ctx: *anyopaque, unit: u32, l: *const emit.Llvm, m: *llvm.Module
         const row = Row.parse(line) ?? continue;
         if (row.kind == "fn") {
             const was = self.base.get(row.name);
-            if (was != null and was.! == row.value) continue;
+            if (was != null and was == row.value) continue;
             const name = mem.dupe(batch.al, u8, row.name).!;
             batch.changed.put(batch.al, name, mem.dupe(batch.al, u8, row.value).!).!;
             // 已有入口仍指向上次装载的版本，其他补丁可经主程序调用它。

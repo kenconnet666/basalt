@@ -74,8 +74,8 @@ fn wait_args(b: *Body, name: []const u8, last: ?*hir.Expr, at: ast.Span) bool {
             rep(b, "S002", at, $"'{name}' item {i} needs a task 'co.Task(T)', found {tname(b, f.ty)}");
             return false;
         }
-        if (name == "await_any" and first != null and output != first.!) {
-            rep(b, "S002", at, $"'await_any' needs the same result type for every task, found {tname(b, first.!)} and {tname(b, output)}");
+        if (name == "await_any" and first != null and output != first) {
+            rep(b, "S002", at, $"'await_any' needs the same result type for every task, found {tname(b, first)} and {tname(b, output)}");
             return false;
         }
         first = output;
@@ -173,8 +173,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             var t = base.ty;
             if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
             const nd0 = t.named();
-            if (nd0 != null and nd0.!.generic_fns.get(f.name) != null) { // 泛型的方法：x 是 self（自动取地址同普通方法）
-                const nd = nd0.!;
+            if (nd0 != null and nd0.generic_fns.get(f.name) != null) { // 泛型的方法：x 是 self（自动取地址同普通方法）
+                const nd = nd0;
                 const gf = nd.generic_fns.get(f.name).!;
                 if (nd.unit != b.x.c.unit and !gf.is_pub) {
                     not_pub(b, c.callee.span, fmt.alloc_print(b.al(), $"{nd.display}.{f.name}").!, nd.unit, gf.name_span);
@@ -296,20 +296,20 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
     var t = recv.ty;
     if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
     const func = method_of(b.x.c.w, t, name);
-    const sig: ?*Type = if (func != null) func.!.ty else null;
-    if (sig == null or sig.!.data.function.params.len == 0) {
+    const sig: ?*Type = if (func != null) func.ty else null;
+    if (sig == null or sig.data.function.params.len == 0) {
         rep(b, "S012", at, $"{tname(b, recv.ty)} has no method '{name}'");
         return null;
     }
     note_first_call(b, func.!, at);
-    const ps = sig.!.data.function.params;
+    const ps = sig.data.function.params;
     const self = self_value(b, recv, ps[0], t, at, name) ?? return null;
     var all: List(*hir.Expr) = .{};
     all.push(b.al(), self).!;
     for a, i in args, [0..) {
         if (i + 1 < ps.len) all.push(b.al(), coerce(b, a, ps[i + 1])).!;
     }
-    return mk(b, sig.!.data.function.ret, at, .{ .call = .{ .callee = func.!, .args = all.to_owned_slice(b.al()).! } });
+    return mk(b, sig.data.function.ret, at, .{ .call = .{ .callee = func.!, .args = all.to_owned_slice(b.al()).! } });
 }
 
 // 泛型类型实例的方法第一次在哪里调、谁调的（方法体里报错时附注指到这里，再一层层往外：note_made_chain）
@@ -756,7 +756,7 @@ fn type_fn_result(b: *Body, inst: *hir.Function, at: ast.Span) *hir.Expr {
     const run = mk(b, tt.meta_t, at, .{ .call = .{ .callee = inst, .args = &.{} } });
     const r = ct_eval(b, run, b.at(at), false);
     inst.making = false;
-    const t = if (r != null and r.!.data == .type_value) r.!.data.type_value else tt.error_t;
+    const t = if (r != null and r.data == .type_value) r.data.type_value else tt.error_t;
     inst.type_result = t;
     return type_value(b, t, at);
 }
@@ -1179,7 +1179,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const err = tt.any_error();
     const a = check(b, bc.args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
-    if (ai == null or a.ty != ai.!) {
+    if (ai == null or a.ty != ai) {
         const hint = if (ai != null) "" else " (import std.core.mem)";
         rep(b, "S002", bc.args[0].span, $"#fn_box needs a mem.Allocator first, found {tname(b, a.ty)}{hint}");
         return error_expr(b, s);
@@ -1207,7 +1207,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     var ctx_t: *Type = tt.error_t;
     const made = lambda_with(b, bc.args[1], bc.args[1].data.lambda, fn_t, keep.items, &ctx_t);
     if (is_err(made.ty) or made.data != .make_closure) { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; };
-    const it = ai.!.data.interface_;
+    const it = ai.data.interface_;
     const alloc_slot = it.method_index("alloc") ?? { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; };
     const alloc_sig = iface_slot_sig(w, it, alloc_slot);
     const eut = tt.error_union(fn_t);
@@ -1245,7 +1245,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const has = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, p, s) });
     pre.stmts.push(b.al(), st(b, s, .{ .if_ = .{ .cond = has, .then = st(b, s, .{ .block = got }), .otherwise = st(b, s, .{ .block = none }) } })).!;
     const res = stmt_expr(b, eut, s, pre, local_ref(b, r, s));
-    const outcome: *hir.Expr = if (expected != null and expected.!.data == .error_union) coerce(b, res, expected.!) else res;
+    const outcome: *hir.Expr = if (expected != null and expected.data == .error_union) coerce(b, res, expected) else res;
     keep.deinit(b.al());
     return outcome;
 }
@@ -1263,7 +1263,7 @@ pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     const a = check(b, bc.args[0], null);
     const f = check(b, bc.args[1], null);
     if (is_err(a.ty) or is_err(f.ty)) return error_expr(b, s);
-    if (ai == null or a.ty != ai.!) {
+    if (ai == null or a.ty != ai) {
         rep(b, "S002", bc.args[0].span, $"#fn_free needs the mem.Allocator the Fn was boxed with, found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
@@ -1271,7 +1271,7 @@ pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
         rep(b, "S002", bc.args[1].span, $"#fn_free takes an Fn from #fn_box, found {tname(b, f.ty)}");
         return error_expr(b, s);
     }
-    const it = ai.!.data.interface_;
+    const it = ai.data.interface_;
     const free_slot = it.method_index("free") ?? return error_expr(b, s);
     const free_sig = iface_slot_sig(w, it, free_slot);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
@@ -1310,7 +1310,7 @@ fn word_at(b: *Body, s: ast.Span, p: *hir.Expr) *hir.Expr {
 pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span, expected0: ?*Type) *hir.Expr {
     const sig = f.ty ?? return error_expr(b, span);
     var expected = expected0;
-    if (expected != null and expected.!.data == .optional) expected = expected.!.data.optional;
+    if (expected != null and expected.data == .optional) expected = expected.data.optional;
     if (expected) |t| {
         if (is_err(t)) return error_expr(b, span);
         if (t.data == .closure) {
@@ -1489,7 +1489,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
             const arg = rargs.items[i];
             const p = rparams.items[i];
             if (is_interp(pt) and arg != null) { // fmt.Interp：插值字符串留着等 #write 展开（洞到时候回到这里查），别的要是一个字符串
-                const a = arg.!;
+                const a = arg;
                 if (a.data == .istring) {
                     pf.interps.push(b.al(), .{ .name = p.name, .parts = a.data.istring }).!;
                     continue;
@@ -1516,11 +1516,11 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
                 continue;
             }
             if (generic_callback(b, pt)) {
-                if (arg == null or arg.!.data != .lambda) {
+                if (arg == null or arg.data != .lambda) {
                     rep(b, "S026", n.span, $"'{p.name}' needs a lambda whose parameter types can be inferred at each call");
                     return error_expr(b, n.span);
                 }
-                pf.bodies.push(b.al(), .{ .name = p.name, .node = arg.!, .sig = pt.data.closure }).!;
+                pf.bodies.push(b.al(), .{ .name = p.name, .node = arg, .sig = pt.data.closure }).!;
                 continue;
             }
             const given = if (i < pre.len) pre[i] else null;
