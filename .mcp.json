@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "basalt": {
+      "command": "build\\win-debug\\basalt.exe",
+      "args": ["mcp"]
+    }
+  }
+}

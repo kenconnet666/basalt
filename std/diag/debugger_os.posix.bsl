@@ -155,7 +155,8 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     _ = ptrace(pt_setoptions, pid, 0, 0x100000 | 0x8); // PTRACE_O_EXITKILL：调试器没了子进程跟着死；PTRACE_O_TRACECLONE：新线程也被跟踪
     d.tids.push(a, d.pid);
     // /proc/<pid>/mem 读内存
-    const mp = mem_path(a, d.pid) ?? return error.out_of_memory;
+    var path_buf: [32]u8 = undefined; // /proc/<pid>/mem 和结尾的 0：放在栈上，不分配
+    const mp = (fmt.buf_print(&path_buf, $"/proc/{d.pid}/mem\x00") catch return error.out_of_memory).ptr as [*:0]const u8;
     d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
     if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
     if (d.mem_fd < 0) return error.launch_failed;
@@ -167,15 +168,6 @@ fn dup_z(a: mem.Allocator, s: []const u8) ?[*:0]const u8 {
     for c, i in s, [0..) { z[i] = c; }
     z[s.len] = 0;
     return z.ptr as [*:0]const u8;
-}
-
-fn mem_path(a: mem.Allocator, pid: u32) ?[*:0]const u8 {
-    var buf: RawList(u8) = .{};
-    defer buf.deinit(a);
-    buf.append_slice(a, "/proc/");
-    push_num(&buf, a, pid) catch return null;
-    buf.append_slice(a, "/mem");
-    return dup_z(a, buf.items);
 }
 
 fn push_num(buf: *RawList(u8), a: mem.Allocator, v: u32) !void {
