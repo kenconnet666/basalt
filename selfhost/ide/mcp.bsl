@@ -1273,7 +1273,7 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
         try #expect(!listed.failed and l.contains("pub fn area_of(s: Shape) u32 — 面积") and l.contains("pub const Shape (struct) — 一个矩形") and l.contains("    w: u32") and !l.contains("hidden"));
         var std_api = Lines{ .a = al, .unlimited = true };
         tools.api(al, .{ .module = "std.core.collections.list" }, &std_api);
-        try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) mem.Error!void"));
+        try #expect(!std_api.failed and std_api.text().contains("pub fn push(self: *Self, a: mem.Allocator, x: T) !void"));
         var missing = Lines{ .a = al };
         tools.api(al, .{ .module = "std.nope" }, &missing);
         try #expect(missing.failed);

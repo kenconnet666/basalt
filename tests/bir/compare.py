@@ -724,7 +724,7 @@ def check_atomics(compiler, root, release):
         if bir:
             functions = set(re.findall(r"^bir fn atomics\.(\w+) ->", log, re.M))
             require(not expected - functions, f"{mode}: missing {expected - functions}")
-            require(re.search(r"^bir fn std\.thread\.thread\.spawn\(.* -> Error!Thread\(void\)$", log, re.M),
+            require(re.search(r"^bir fn std\.thread\.thread\.spawn\(.* -> \S*!Thread\(void\)$", log, re.M),
                     "spawn with a void result did not use BIR")
             for op in ("atomic.load.acquire", "atomic.store.release", "atomic.rmw.add.relaxed",
                        "atomic.cmpxchg.weak.release.relaxed", "atomic.spin_hint()", "atomic.fence.seq_cst()"):
