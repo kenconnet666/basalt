@@ -70,7 +70,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   一份的组不做接口检查，别的平台上这个模块不存在——不让平台私有的东西混进几份共同的接口（自己定的）。
 - `builtin` 是编译器给的模块（`import builtin;`），都是编译期常量（`if (builtin.mode == .debug)` 只留走得到的那支，syntax.md 第 16 节）：
   `builtin.os`（`.windows` / `.linux` / `.macos` / `.android`）、`builtin.arch`（字符串：`"x86_64"`、`"aarch64"`、`"riscv64"`、`"loongarch64"`、`"powerpc64le"`、`"s390x"`）、
-  `builtin.libc`（目标 C 库名，`"glibc"`、`"musl"`、`"ucrt"`、`"libSystem"`、`"bionic"`，裸机和 GPU 为 `"none"`）、`builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`、`builtin.hot`（`basalt run --hot` 编的）。
+  `builtin.libc`（目标 C 库名，`"glibc"`、`"musl"`、`"ucrt"`、`"libSystem"`、`"bionic"`，裸机和 GPU 为 `"none"`）、`builtin.endian`（`"little"` / `"big"`；按字节读写整数用 `mem.le` / `mem.be` 换成本机的）、`builtin.mode`（`.debug` / `.release`）、`builtin.is_test`、`builtin.sanitize`、`builtin.profile`、`builtin.hot`（`basalt run --hot` 编的）、`builtin.counters`（编进了 LLVM 的计数：`--coverage`、`--pgo-gen`）。
 
 ### 1.1 落到 C 上
 
@@ -301,14 +301,12 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 - 链接（2026-12-13 加的，自己定的）：目标文件（缓存里按内容起名的只看路径，别的看大小和修改时间）、链接参数、输出的路径、编译器的指纹和上次一样、
   上次链出的 exe 没动过（`<exe>.link` 记着它的大小和修改时间），就不再链接；要链时直接起 lld：clang 驱动算出的 lld 命令（crt 文件、库的绝对路径）
   按“除目标文件以外的参数”缓存在 `cache/link/`，以后不再经驱动（它光探测文件、再起 lld 就要 0.25～0.6 s），参数写进响应文件 `<exe>.rsp`。
-  运行时的 C 源文件在另一个线程上和各模块同时编（冷的构建，Windows 上 `basalt_rt.c` 一个就要 1.5 s）。
+  运行时都在 std 里，没有要另编的 C（2026-12-17 以前 `basalt_rt.c` 在另一个线程上和各模块同时编，冷的构建 Windows 上它一个就要 1.5 s）。
   量过（2026-12-13，Windows，debug 档，用户把 `C:\code` 和工具链的目录加进了杀毒软件的信任区）：打印一行的小程序没改再 `run` 1.5 s → 0.41 s、改一行 1.5 s → 1.0 s；
   selfhost 没改再 `build` 3.0 s → 0.95 s、不用缓存 5.6 s → 3.8 s。剩下的大头：起进程、读和检查（小程序约 0.35 s）——常驻进程做（daemon.md 第 1.3 节），
   链接本身约 0.5 s，其中起 lld 进程、再载一遍 LLVM 的部分进程内的 lld 省掉了（小程序改一行 0.85 s → 0.70 s，daemon.md 第 1.1 节；
   编译器这次没载 LLVM（整个程序没变）时本来就不链；`BASALT_LLD_PROCESS=1` 退回起 lld 进程）。
-- 运行时的 C（`basalt_rt.c`、libbacktrace）：编出来的目标文件放在**全局的缓存**（`%LOCALAPPDATA%\basalt\cache\rt`、`$XDG_CACHE_HOME/basalt/rt` 或 `~/.cache/basalt/rt`，
-  `BASALT_CACHE` 可以改），所有项目共用；文件名带键：完整的编译命令、clang 的大小和修改时间、源码和运行时头文件的内容（2026-12-14 起；以前每个项目一份、
-  只比源码的修改时间，换了选项、编译器都不重编）。量过：新项目第一次编（打印一行的小程序，debug）2.09 s → 1.05 s。
+- `--profile` 带的 Tracy 客户端（C++）：编出来的目标文件放在**全局的缓存**（`%LOCALAPPDATA%\basalt\cache\<平台>tracy` 这类，`BASALT_CACHE` 可以改），所有项目共用。
 - 包里的 C / C++ 源文件：按内容和 clang 实际读到的头文件算（ccache 的 direct 模式，第五批）。
 - 读 C 头文件的结果（翻好的 basalt 源码、`static inline` 的包装；第十二批做了）：同上按 clang 实际读到的头文件缓存（`cinterop/clang.cpp` 的 `cache_lookup` / `cache_store`，
   和编 C 源文件共用一份），键是编译器自己、clang、目标、参数、头文件名和 `strip_prefix`，放 `cache/c-import/`（LSP、MCP 没有输出目录，用根包下的 `basalt-out/cache`）。
@@ -413,7 +411,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 |---|---|
 | 纯 Basalt 检查、手写 `extern fn` / `export fn` | 不要求 clang、LLVM 或 C 运行时源码。指定 `--cpu=native` 或 `--time-trace` 时需 LLVM |
 | 导入 C 头模块 | 首次真实导入时查找配套 clang 与 libclang，Android 同时需要 NDK 的 sysroot。缺组件报 C001 |
-| `build --objects`、`dump llvm` | 目标文件和 IR 需要 LLVM 与适配库，无需链接驱动或 `basalt_rt.c`。`build --objects=目录` 可以只导出函数，由最终链接方提供 `main`。没有 `main` 时不自动引入启动代码、符号化模块或进程级错误名表；函数用到的外部符号（包括运行时检查）仍需最终链接方提供。普通可执行文件构建仍检查入口 |
+| `build --objects`、`dump llvm` | 目标文件和 IR 需要 LLVM 与适配库，无需链接驱动。`build --objects=目录` 可以只导出函数，由最终链接方提供 `main`。没有 `main` 时不自动引入启动代码、符号化模块或进程级错误名表；函数用到的外部符号（包括运行时检查）仍需最终链接方提供。普通可执行文件构建仍检查入口 |
 | 链接程序 | 需 clang 驱动。宿主程序还要运行时源码，裸机用目标自己的启动代码，热补丁复用主程序符号 |
 | `debug --exe` | 自研调试器直接读取已有程序的符号，macOS 还用 Xcode debugserver。显式 `--lldb` 单独找 LLDB，有格式化脚本时才导入 |
 
@@ -425,7 +423,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
   - **Linux**：LLVM 官方发布的包（clang、lld、lldb、compiler-rt，和 Windows 同一个 LLVM 版本，`tools/toolchain.sh` 下载校验），链系统的 glibc；
     官方的 lldb 要 Python 3.14 的 libpython，配一份现成的 CPython 3.14（python-build-standalone），同 llvm-mingw 带着 `libpython3.14.dll`；
   - C++ 标准库两边都用 libc++（自己定的：两个平台行为一致）；libclang（读 C 头文件）用和 clang 同一个版本的；
-  - 运行时（`basalt_rt.c` / `.h` 和它带的 libbacktrace、有栈协程的切栈）、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
+  - 运行时的接口头文件（`basalt_rt.h`）、Tracy、调试器格式化脚本（natvis、lldb、gdb）随 basalt 一起装。
   - 编译器自己（Windows）用 mimalloc 换掉整个进程的 ucrt `malloc`（用户 2026-12-13 定换 LLVM 用的分配器）：`CMakeLists.txt` 按 v3.7.2 的源码包（钉了 SHA-256）编 `mimalloc.dll`、带上它自己的 `mimalloc-redirect.dll`，`build.ps1` 编 `basalt.exe` 时 `--preload=libmimalloc.dll.a:mi_version` 让它排在导入表的第一个（redirect 只接进程启动时就载上的，晚了不接；lld 按库的成员被拉进来的先后排导入表，`--preload` 在最前面放一个只引用那个符号的小目标文件、紧跟着导入库）。量过：selfhost 不用缓存的 debug 构建墙上 4.1 s → 3.4 s、CPU 少两成；release 档 CPU 少一成（release 档的大头是 lld 进程里的 ThinLTO，那边还没换）。
 - **只认 MSVC 的代码**（用户 2026-12-09 定）：有用的库只能用 MSVC 编（只有 `_MSC_VER` 分支、只有 `.vcxproj`、用了 ATL / C++/CX）时，
   fork 一份改成能用 llvm-mingw 编（第 5.1 节）。只给了 MSVC 预编译的 C++ 库的，只用它的 C / COM 接口。
@@ -455,7 +453,7 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 | VMA、HarfBuzz（C++ 引擎在用） | 直接调它们的 C 接口，经分配回调、锁宏、`hb_malloc_impl` 这些钩子接上 | 大；细节多（驱动的坑、文字整形） |
 | SQLite、mbedTLS、FreeType、zstd、miniaudio、Jolt……（官方包、用到时） | 直接调，经各自的钩子接上 | 大 / 安全相关 / 格式复杂 |
 
-- 运行时（`basalt_rt.c`、libbacktrace）照旧是 C。
+- 运行时都在 std 里（panic、崩溃处理、切栈、符号化、热重载、覆盖率计数的写出），链接 basalt 程序不编任何 C（2026-12-17）。
 - 还要 fork 的只有两种：只认 MSVC 的（第 5 节），和缺了非要不可的钩子的。fork 时照下表的规矩：
 
 | 规矩 | 做法 |

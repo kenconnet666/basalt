@@ -230,10 +230,10 @@ pub const Target = struct {
         };
     }
 
-    // 运行时的符号化（std.diag.sym：PE + PDB、小端 ELF + DWARF）认得它的映像格式：Windows、Linux、安卓（s390x 是大端、不认）；别的走运行时自带的 libbacktrace
+    // 运行时的符号化（std.diag.sym：PE + PDB、ELF + DWARF（大端小端都认）、Mach-O 的 dSYM）认得它的映像格式：宿主的系统都是
     pub fn symbolizable(self: Target) bool {
-        if (self.is_bare() or self.arch == .s390x or self.arch == .spirv) return false;
-        return self.os == .windows or self.os == .linux or self.os == .android;
+        if (self.is_bare() or self.arch == .spirv) return false;
+        return self.os == .windows or self.os == .linux or self.os == .android or self.os == .macos;
     }
 
     // Cortex-M（ARM 的 M 系列，只有 Thumb 指令）

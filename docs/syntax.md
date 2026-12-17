@@ -2865,7 +2865,7 @@ pub fn on_reload() void { … }          // 可选：每次打完补丁调（重
 运行时由 Basalt 标准库和 `runtime/` 下的 C 适配代码共同提供。生成的代码经固定 ABI 调用，下列声明节选自 `runtime/basalt_rt.h`。
 
 ```c
-[[noreturn]] void bs_panic(const char *msg, const char *file, int line);          /* 打消息和栈回溯（Windows 读 PDB、Linux 读 DWARF，libbacktrace） */
+[[noreturn]] void bs_panic(const char *msg, const char *file, int line);          /* 打消息和栈回溯（std.diag：Windows 读 PDB、Linux 读 DWARF、macOS 读 dSYM） */
 [[noreturn]] void bs_panic_index(size_t i, size_t len, const char *file, int line);   /* debug 档的检查失败：下标、切片、溢出、除以 0、读错变体…… */
 uint64_t bs_hash_bytes(const void *p, size_t n);                                    /* rapidhash */
 void bs_err_trace(bool begin, const char *file, int line, const char *func);

@@ -1955,7 +1955,7 @@ const Case = struct {
     }
 };
 
-// 测试的 JIT 跑整个程序要的：运行时（runtime/basalt_rt.c，用工具链的 clang 编成目标文件，按时间缓存在临时目录）、
+// 测试的 JIT 跑整个程序要的：查不到的符号化（jit_stubs，用工具链的 clang 编成目标文件，按内容缓存在临时目录）、
 // 编译器内建库（___chkstk_ms、emutls 的 __emutls_get_address）按静态库挂上，Windows 另外挂 mingw 的 libmingwex、libucrt（sincosf 这些静态的实现；
 // Linux 上 libc 的函数从测试程序自己里找，LLJIT 默认链进程的符号）。
 // ORC 没有平台的运行时、不认 TLS 的重定位，生成的代码用模拟的 TLS（JITTargetMachineBuilder 的默认）：运行时也按 -femulated-tls 编
@@ -1966,13 +1966,12 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     var blk = io.blocking();
     const tc = toolchain.find(al, toolchain.install_dir(al)) ?? return error.not_found;
     const rt_dir = tc.runtime;
-    const src = fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
     const tmp = try process.temp_dir(al);
     const dir = fmt.alloc_print(al, $"{tmp}/basalt-emit-test");
     blk.make_dir(dir) catch {};
     const inc = fmt.alloc_print(al, $"-I{rt_dir}");
-    // JIT 的程序不读 std.diag.sym.rt（它拖进线程局部变量这些，JIT 吃不下）：运行时带 C 里的符号化，libbacktrace 放空的，回溯就是空的
-    const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.h");
+    // 运行时都在 std 里；JIT 的程序不读 std.diag.sym.rt（它拖进线程局部变量这些，JIT 吃不下）：jit_stubs.c 给一个查不到的 bs_symbolize_frames，回溯里都是 ?
+    const stub = fmt.alloc_print(al, $"{dir}/jit_stubs.c");
     var argv = List([]const u8).init(al);
     defer argv.deinit();
     argv.append_slice(&.{ tc.clang, fmt.alloc_print(al, $"--target={c.span(platform.host.triple())}"), "-std=gnu23", "-O2", "-w", platform.host.march(), "-femulated-tls" });
@@ -1983,14 +1982,12 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     var key: u32 = 0;
     for x in argv.items { key = crc32_update(key, x); }
     key = crc32_update(key, jit_stubs);
-    for name in ([_][]const u8{ "basalt_rt.c", "basalt_rt.h" }) {
-        key = crc32_update(key, try io.read_file(blk, al, fmt.alloc_print(al, $"{rt_dir}/{name}")));
-    }
-    const obj = fmt.alloc_print(al, $"{dir}/basalt_rt.jit.{key:x}.o");
+    key = crc32_update(key, try io.read_file(blk, al, fmt.alloc_print(al, $"{rt_dir}/basalt_rt.h")));
+    const obj = fmt.alloc_print(al, $"{dir}/jit_stubs.{key:x}.o");
     const fresh = if (blk.stat(obj)) |_| true else |_| false;
     if (!fresh) {
         try io.write_file(blk, stub, jit_stubs);
-        argv.append_slice(&.{ inc, "-include", stub, "-c", src, "-o", obj });
+        argv.append_slice(&.{ inc, "-c", stub, "-o", obj });
         var res = try process.run(blk, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
         defer res.deinit(al);
         if (res.code != 0) {
@@ -2025,13 +2022,13 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
 }
 
 const jit_stubs =
-    \\#ifndef _WIN32
-    \\#define _GNU_SOURCE
-    \\#endif
-    \\#include "third_party/libbacktrace/backtrace.h"
-    \\struct backtrace_state *backtrace_create_state(const char *f, int t, backtrace_error_callback e, void *d) { return nullptr; }
-    \\int backtrace_pcinfo(struct backtrace_state *s, uintptr_t pc, backtrace_full_callback cb, backtrace_error_callback e, void *d) { return 0; }
-    \\int backtrace_syminfo(struct backtrace_state *s, uintptr_t pc, backtrace_syminfo_callback cb, backtrace_error_callback e, void *d) { return 0; }
+    \\#include "basalt_rt.h"
+    \\uint32_t bs_symbolize_frames(void *pc, BsFrameInfo *out, uint32_t max) {
+    \\    (void)pc;
+    \\    if (!max) return 0;
+    \\    *out = (BsFrameInfo){ .func = "?" };
+    \\    return 1;
+    \\}
     \\
 ;
 

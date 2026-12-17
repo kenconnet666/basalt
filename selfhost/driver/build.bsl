@@ -1,6 +1,6 @@
 //*
 构建（自举 ④ 的驱动，同 C++ 的 compiler/build/driver.cpp）：装模块 → 检查（诊断打出来）→ 每个模块一个 LLVM 模块，几个工作线程同时
-生成、优化、出目标文件（按内容缓存；release 档出 ThinLTO 的 bitcode）→ 运行时（runtime/basalt_rt.c，按时间缓存）、包里的 C / C++、
+生成、优化、出目标文件（按内容缓存；release 档出 ThinLTO 的 bitcode）→ 包里的 C / C++、
 export 的头文件 → 用工具链的 clang 当链接的驱动（lld）链成可执行文件。档：消毒器、--profile、--coverage（codegen/coverage.bsl）、
 fuzz（fuzz.bsl）、run --hot 和它的补丁（hot.bsl，on_module 钩子）。
 
@@ -252,9 +252,6 @@ const Builder = struct {
     pgo: Pgo = .{},
     cache: Cache = undefined,
     remarks: RemarkList = undefined,
-    rt: RuntimeJob = undefined,
-    rt_ok: bool = false,
-    rt_thread: ?thread.Thread(bool) = null,
     // generate
     plain: bool = false,
     fp_path: []const u8 = "",
@@ -272,13 +269,9 @@ const Builder = struct {
         return if (self.llvm_lib) |*x| &x.ext else null;
     }
 
-    // 收尾：放 LLVM → 等运行时的线程（中途返回时也等它做完）→ 各自的内存 → 写时间线
+    // 收尾：放 LLVM → 各自的内存 → 写时间线
     fn deinit(self: *Builder) void {
         if (self.llvm_lib) |*x| x.deinit();
-        if (self.rt_ok) {
-            if (self.rt_thread) |*t| _ = t.join();
-            self.rt.arena.deinit();
-        }
         self.objs.deinit(self.al());
         self.mine.deinit(self.al());
         if (self.tt_ok) self.tt.deinit();
@@ -310,7 +303,7 @@ const Builder = struct {
         p.tests = opts.tests or opts.benches or self.fuzzing or opts.check_only; // 基准块、模糊测试块也是 test 块，只是不要测试运行器；check 也查 test 块
         p.test_runner = opts.tests;
         p.bench_runner = opts.benches;
-        // 能自己符号化的目标（PE + PDB、ELF + DWARF）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的），不用 DbgHelp / libbacktrace
+        // 能自己符号化的目标（PE + PDB、ELF + DWARF、Mach-O 的 dSYM）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的）
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
         p.hot = !opts.check_only and opts.hot;
@@ -333,7 +326,7 @@ const Builder = struct {
         self.tt_ok = true;
         // 测试构建只要根包的 test 块（依赖包的是 lazy 的单元：std 和别的包自己的测试不跑、不查，同 C++ 的驱动）
         if (p.tests) for u in p.units.items { self.mine.push(al, !u.lazy); }
-        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .target = opts.target, .cpu = self.cpu } };
+        self.w = World{ .a = al, .prog = p, .types = &self.tt, .opts = .{ .tests = p.tests, .release = opts.release, .test_modules = self.mine.items, .sanitize = opts.sanitize, .profile = opts.profile, .hot = opts.hot, .counters = opts.coverage or opts.pgo_gen, .target = opts.target, .cpu = self.cpu } };
         // #gpu_module：只检查时不编计算核；GPU 的模块里不再套 GPU 的模块
         if (!opts.target.is_gpu()) self.w.opts.gpu_build = .{ .ctx = self, .f = gpu_module_hook };
         const w = &self.w;
@@ -438,13 +431,6 @@ const Builder = struct {
         }
         if (opts.compile_only or opts.dump_ir or opts.objects_to.len != 0 or opts.target.is_gpu()) return true;
         self.tc = link_toolchain(al, opts) ?? return false;
-        if (opts.patch.len != 0) return true;
-        // 运行时的 C 源文件在另一个线程上和各模块同时编（要链接的构建才要）
-        const rt_dir = fmt.alloc_print(al, $"{self.cache_root}/{self.plat}rt{san_suffix(opts.sanitize)}"); // 共用的缓存下：几个构建共用一份
-        io.blocking().make_path(rt_dir) catch {};
-        self.rt = RuntimeJob{ .arena = mem.Arena.init(self.a), .tc = self.tc, .t = opts.target, .cpu = self.cpu, .dir = rt_dir, .sanitize = opts.sanitize };
-        self.rt_ok = true;
-        if (!opts.target.is_bare()) self.rt_thread = thread.spawn(self.a, .{ .name = "runtime" }, RuntimeJob.run, .{&self.rt}) catch null;
         return true;
     }
 
@@ -511,15 +497,11 @@ const Builder = struct {
 
     const Linked = enum { linked, failed, stale }; // stale：上次的目标文件被缓存清理删掉了，要从头再来
 
-    // 运行时（等那个线程；起不了线程时就在这里编）、包里的 C / C++、链接；Windows 的 ASan 的 DLL 拷到程序旁边
+    // 包里的 C / C++、链接；Windows 的 ASan 的 DLL 拷到程序旁边（运行时都在 std 里，没有要编的 C）
     fn link_program(self: *Builder) Linked {
         const al = self.al();
         const opts = self.opts;
-        self.tr.begin(al, "runtime and C sources", "");
-        const rt_ok = if (self.rt_thread) |*t| t.join() else self.rt.run();
-        self.rt_thread = null;
-        if (!rt_ok) return .failed;
-        for o in self.rt.objs.items { self.objs.push(al, mem.dupe(al, u8, o)); }
+        self.tr.begin(al, "C sources", "");
         const name = self.p.units.items[0].prefix; // 入口模块的前缀（包里的是 包名.路径，散文件是文件名；同 C++ 的驱动）
         // 绝对路径：起它的时候不按 PATH 找、也不看当前目录怎么写
         const out = if (is_absolute(opts.out_dir)) opts.out_dir else fmt.alloc_print(al, $"{(process.cwd(al) catch ".")}/{opts.out_dir}");
@@ -544,7 +526,7 @@ const Builder = struct {
             bare.link_flags(al, script, self.cpu.flag, &link_args);
         }
         if (san_flag(opts.sanitize)) |f| link_args.push(al, f); // clang 驱动链上消毒器的运行时
-        if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, self.rt.dir, &self.objs, &link_args)) return .failed; // Tracy 的客户端
+        if (opts.profile and !profiler_objects(al, self.tc, opts.target, self.cpu, fmt.alloc_print(al, $"{self.cache_root}/{self.plat}tracy"), &self.objs, &link_args)) return .failed; // Tracy 的客户端
         if (self.fuzzing) fuzz.link_args(al, self.tc, &link_args); // ……和 libFuzzer（它带 main）
         if (opts.coverage) link_args.push(al, "-fprofile-instr-generate"); // ……和覆盖率的 profile 运行时
         if (opts.pgo_gen) link_args.push(al, "-fprofile-generate"); // PGO 的计数也是 profile 运行时写
@@ -1267,13 +1249,13 @@ fn write_ll(a: mem.Allocator, api: *const llvm.Api, m: *llvm.Module, obj: []cons
     mem.free(a, name);
 }
 
-// 运行时的目标文件（同 C++ 的 runtime_objects 的参数）：源文件比目标文件新才重编
 // --profile：Tracy 的客户端（runtime/third_party/tracy，C++；同 C++ 版的 profiler_objects），比目标文件新才重编。
 // TRACY_TIMER_FALLBACK：CPU 没有 invariant TSC（WSL 这类虚拟机）时换慢一点的计时器；TRACY_FIBERS：有栈协程切换时报纤程
 fn profiler_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, out: *RawList([]const u8), link_args: *RawList([]const u8)) bool {
     const src = fmt.alloc_print(al, $"{tc.runtime}/third_party/tracy/TracyClient.cpp");
     const obj = fmt.alloc_print(al, $"{dir}/TracyClient.o");
     var blk = io.blocking();
+    blk.make_path(dir) catch {};
     const src_t = (blk.stat(src) catch {
         io.eprintln($"error: can't read {src}");
         return false;
@@ -1381,65 +1363,6 @@ fn target_args(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, c
     if (t.arch == .loongarch64) argv.push(al, "-mno-relax");
     if (toolchain.darwin_sdk(t)) |sdk| argv.append_slice(al, &.{ "-isysroot", sdk });
     if (tc.musl) |m| argv.append_slice(al, &.{ "-nostdinc", "-isystem", m.include, "-isystem", m.clang_include }); // 只用 musl 的头文件
-}
-
-fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, out: *RawList([]const u8)) bool {
-    var sources = List([]const u8).init(al);
-    sources.push("basalt_rt.c");
-    if (!t.symbolizable()) { // std.diag.sym 认不得映像格式的（macOS、s390x）：panic 的栈回溯用 libbacktrace；可执行文件的格式各用各的那份
-        const format = if (t.os == .macos) "macho" else "elf";
-        for n in ([_][]const u8{ "atomic", "dwarf", format, "fileline", "mmap", "mmapio", "posix", "sort", "state" }) { sources.push(fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c")); }
-    }
-    var blk = io.blocking();
-    // 编出来的目标文件放在全局的缓存里（toolchain.cache_home 的 rt），所有项目共用：新项目第一次编不用再编一遍运行时
-    // （2026-12-14 量过：Windows 上 basalt_rt.c 一个就是 1.0 s，小程序第一次编的一半）。没有全局的目录时退回项目自己的 dir。
-    // 文件名带上键：完整的编译命令（clang、选项）、clang 的大小和修改时间、源码和运行时的头文件的内容——选项、编译器、
-    // 源码哪个变了都换一个文件（以前只比源码的修改时间：换了选项、编译器都不重编）
-    const cache = if (toolchain.cache_home(al)) |h| fmt.alloc_print(al, $"{h}/rt") else dir;
-    blk.make_path(cache) catch {};
-    var headers = hash.Blake3.init();
-    for hname in ([_][]const u8{ "basalt_rt.h", "third_party/libbacktrace/backtrace.h", "third_party/libbacktrace/backtrace-supported.h", "third_party/libbacktrace/config.h", "third_party/libbacktrace/filenames.h", "third_party/libbacktrace/internal.h" }) {
-        headers.update(io.read_file(blk, al, fmt.alloc_print(al, $"{tc.runtime}/{hname}")) catch "");
-    }
-    const cst = blk.stat(tc.clang) catch {
-        io.eprintln($"error: can't find {tc.clang}");
-        sources.deinit();
-        return false;
-    };
-    for s in sources.items {
-        const src = fmt.alloc_print(al, $"{tc.runtime}/{s}");
-        const text = io.read_file(blk, al, src) catch {
-            io.eprintln($"error: can't read {src}");
-            sources.deinit();
-            return false;
-        };
-        var argv: RawList([]const u8) = .{};
-        argv.append_slice(al, &.{ tc.clang, "-std=gnu23", "-O2", "-g", "-w", "-ffunction-sections", "-fdata-sections" });
-        target_args(al, tc, t, cpu, &argv);
-        argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}"));
-        argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace"));
-        if (san_flag(sanitize)) |f| argv.push(al, f); // 消毒时运行时也插桩
-        if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1"); // 符号化是 std.diag.sym.rt 的 bs_symbolize_frames（build.bsl 的 load_and_check 读进来）
-        var h = headers;
-        for x in argv.items {
-            h.update(x);
-            h.update("\x00");
-        }
-        h.update(fmt.alloc_print(al, $"{cst.size}:{cst.modified_ns}"));
-        h.update(text);
-        var d: [12]u8 = undefined;
-        h.final(&d);
-        var key = List(u8).init(al);
-        for byte in d { key.append_slice(fmt.alloc_print(al, $"{byte:02x}")); }
-        const obj = fmt.alloc_print(al, $"{cache}/{load.name_part(al, s)}-{key.items}.o");
-        if (!io.exists(blk, obj) and !compile_into(al, &argv, src, obj, "compiling the runtime")) { key.deinit(); argv.deinit(al); sources.deinit();
-            return false; };
-        out.push(al, obj);
-        key.deinit();
-        argv.deinit(al);
-    }
-    sources.deinit();
-    return true;
 }
 
 // 命令行里 exe 的替身换回真的路径（拼在别的参数里的也换：--pdb=、--out-implib=、-pdb:）
@@ -1717,23 +1640,6 @@ fn preload_stub(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, 
     return obj;
 }
 
-// 运行时的 C 源文件在另一个线程上编，和各模块同时（2026-12-13 量过：冷的构建、改了运行时以后，Windows 上 basalt_rt.c 一个就要 1.5 s，
-// 以前排在所有模块后面）。用自己的 arena（构建的 arena 不是线程安全的），编出来的路径回到主线程再拷
-const RuntimeJob = struct {
-    arena: mem.Arena,
-    tc: toolchain.Toolchain,
-    t: platform.Target,
-    cpu: platform.Cpu,
-    dir: []const u8,
-    sanitize: u8,
-    objs: RawList([]const u8) = .{},
-
-    fn run(self: *RuntimeJob) bool {
-        if (self.t.is_bare()) return true; // 裸机没有 C 的运行时：std 的嵌入式包代替（rt.bsl）
-        return runtime_objects(self.arena.allocator(), self.tc, self.t, self.cpu, self.dir, self.sanitize, &self.objs);
-    }
-};
-
 // clang -c src 编到 obj：先编进同目录的临时文件再换上去（几个构建同时编同一个时不会读到写了一半的；换不上时别的已经放好了，用它的）
 fn compile_into(al: mem.Allocator, argv: *RawList([]const u8), src: []const u8, obj: []const u8, what: []const u8) bool {
     const tmp = fmt.alloc_print(al, $"{obj}.tmp-{time.Instant.now().ns}-{thread.current_id()}.o");
@@ -1781,7 +1687,7 @@ fn link(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []
     } else if (t.is_musl()) { // musl：静态链接；C 库、编译器内建的函数（toolchain.musl）按路径给
         const m = tc.musl.!;
         argv.append_slice(&.{ "-fuse-ld=lld", "-static", "-nodefaultlibs", fmt.alloc_print(al, $"-L{m.lib}"), fmt.alloc_print(al, $"-B{m.lib}") });
-        if (m.unwind) |u| argv.push(u); // panic 的栈回溯（libbacktrace 要 _Unwind_Backtrace）
+        if (m.unwind) |u| argv.push(u); // panic 的栈回溯（std.diag.runtime.frames 要 _Unwind_Backtrace）
         argv.push("-lc");
         if (m.builtins) |b| argv.push(b);
         if (tc.lld) |p| argv.push(fmt.alloc_print(al, $"--ld-path={p}"));
@@ -2004,10 +1910,10 @@ fn link_toolchain(al: mem.Allocator, opts: Options) ?toolchain.Toolchain {
         }
         tc.musl = found_musl;
     }
-    if ((!opts.target.is_bare() and opts.patch.len == 0) or opts.profile) {
-        const found_runtime = toolchain.runtime_dir(al, dir, "basalt_rt.c");
+    if (opts.profile) { // 运行时都在 std 里，链接不要 runtime/；只有 --profile 要它带的 Tracy
+        const found_runtime = toolchain.runtime_dir(al, dir, "basalt_rt.h");
         if (found_runtime == null) {
-            io.eprintln("error: linking a hosted program needs runtime/basalt_rt.c (set BASALT_HOME)");
+            io.eprintln("error: --profile needs runtime/third_party/tracy (set BASALT_HOME)");
             return null;
         }
         tc.runtime = found_runtime;

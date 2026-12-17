@@ -1,5 +1,5 @@
 // 测试结果视图：basalt test 的运行配置用平台的测试控制台（SMTRunner：左边测试树、右边各自的输出，失败的标红、点开跳到 test 块）。
-// basalt test --format=json 时测试程序每个测试前后各打一行 JSON 事件（runtime/basalt_rt.c 的 bs_test_main，照 Rust 的 libtest --format json），
+// basalt test --format=json 时测试程序每个测试前后各打一行 JSON 事件（std.diag.runner 的 bs_test_main，照 Rust 的 libtest --format json），
 // 测试自己的输出、#expect 和 panic 的说明照旧是文字、夹在中间，平台把它们算在正在跑的那个测试上；编译器的诊断也是 JSON（build.md 第 4.5 节），
 // 这里换回 文件:行:列: error[编号]: 说明 的文字（输出里能点开）。做法照 Rust 插件的 CargoTestConsoleProperties / CargoTestEventsConverter。
 package basalt.intellij

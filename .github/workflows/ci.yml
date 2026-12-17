@@ -3,9 +3,7 @@
 # x86_64 Windows（同 `.\build.ps1 -Test`）。交叉编译的目标（qemu 用户态模拟的 aarch64 / riscv64 / loongarch64 / ppc64le / s390x / mips64el / armv7，
 # 本机跑的 i686、musl）、Cortex-M 的裸机（qemu-system-arm）各是一个并行的 job（用户 2026-12-14 要拆开并行）：编译器在 linux-build 里编一次、
 # 打成制品，它们下载来用，不各自重编；安卓、macOS 的种子也用它。编译器是 basalt 写的：构建脚本没有种子时按 tools/seed.txt 从 GitHub Releases 下载（docs/compiler.md 第 3 节）。
-# 自举版的后端加了别的三元组以后在这里各加一个 job：Linux arm64（ubuntu-24.04-arm）、Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）；
-# 公开仓库不收钱。在那之前 portability 这个 job 在这几台机器上用它们自带的 clang 编运行时，看还有哪些只认 x86-64 的地方
-# （不挡 CI：continue-on-error，结果在 job 的日志里）。只在 basalt 这边做（C++ 只留 native/ 的薄层，用户同一天定）。
+# Windows arm64（windows-11-arm）、macOS（macos-15，Apple Silicon）也各是一个 job（公开仓库不收钱）。只在 basalt 这边做（C++ 只留 native/ 的薄层，用户同一天定）。
 name: ci
 
 on:
@@ -349,18 +347,14 @@ jobs:
         with:
           name: mac-seed-objs
           path: mac-seed-objs
-      - name: 链种子（运行时用系统的 SDK 编）
+      - name: 链种子（用系统的 SDK）
         run: |
           llvm=$(bash tools/toolchain.sh --print)
           sdk=$(xcrun --show-sdk-path)
           flags=(--target=arm64-apple-macosx13.0 -isysroot "$sdk")
-          mkdir -p rt-objs
-          for f in runtime/basalt_rt.c runtime/third_party/libbacktrace/{atomic,backtrace,dwarf,macho,fileline,mmap,mmapio,posix,print,simple,sort,state}.c; do
-            "$llvm/bin/clang" "${flags[@]}" -std=gnu23 -O2 -g -w -mcpu=apple-m1 -Iruntime -Iruntime/third_party/libbacktrace -c "$f" -o "rt-objs/$(basename "$f" .c).o"
-          done
           seed=$(bash tools/seed.sh --print)
           mkdir -p "$seed"
-          "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o rt-objs/*.o -o "$seed/basalt"
+          "$llvm/bin/clang" "${flags[@]}" -g mac-seed-objs/*.o -o "$seed/basalt"
           cp build/macos-debug/libbasalt.dylib "$seed/"
           awk '!/^#/ && $1 == "tag" { printf "%s", $2 }' tools/seed.txt > "$seed/tag" # 按当前源码现编的：算 seed.txt 那版（build.sh 不再去下 Linux 的）
           BASALT_HOME="$PWD" "$seed/basalt" env
@@ -437,33 +431,3 @@ jobs:
           api-level: 34
           arch: x86_64
           script: BASALT_HOME="$PWD" ./build/linux-debug/basalt test-cases --target=x86_64-android --runner="bash tools/android_run.sh" | grep -v '^ok '
-
-  # 别的平台的探路：运行时（C）在那台机器上本地编得过没有。还没移植前会失败，不算整个 CI 失败
-  portability:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04-arm, name: linux-arm64 }
-          - { os: macos-15, name: macos-arm64 }
-          - { os: windows-11-arm, name: windows-arm64 }
-    name: portability (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-      - name: 编运行时
-        shell: bash
-        run: |
-          clang --version
-          mkdir -p out
-          status=0
-          clang -std=gnu23 -O2 -g -c runtime/basalt_rt.c -Iruntime -Iruntime/third_party/libbacktrace -o out/basalt_rt.o || status=1
-          # libbacktrace（读 DWARF 的栈回溯）只在 Linux 上用（同驱动）：Windows 读 PDB，macOS 以后接 Mach-O 的那份
-          if [ "$RUNNER_OS" = Linux ]; then
-            for n in atomic backtrace dwarf elf fileline mmap mmapio posix print simple sort state; do
-              clang -std=gnu23 -O2 -w -c runtime/third_party/libbacktrace/$n.c -Iruntime -Iruntime/third_party/libbacktrace -o out/bt_$n.o || { echo "libbacktrace/$n.c: failed"; status=1; }
-            done
-          fi
-          exit $status

@@ -1,6 +1,6 @@
 // 符号化的入口：panic 的调用栈、崩溃报告、分配器泄漏的位置（std.diag.runtime.frames 和运行时调 bs_symbolize_frames）。
 // 编译器在能符号化的目标上（Windows 的 PE + PDB、Linux / 安卓的 ELF + DWARF）总把这个模块读进来，
-// 不用 DbgHelp、libbacktrace；别的目标（macOS、s390x）运行时自己带 libbacktrace 的那份。
+// 不用 DbgHelp、libbacktrace；宿主的系统都走这里（PE + PDB、ELF + DWARF、macOS 的 dSYM）。
 // 全局的状态不是线程安全的：都经 bs_symbolize_frames 的锁。
 
 import builtin;

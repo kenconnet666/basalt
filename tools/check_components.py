@@ -74,7 +74,8 @@ def check(core, root):
         raise RuntimeError("clang discovery depends on runtime sources")
     if "runtime" not in json.loads(run("env", changes=with_runtime)):
         raise RuntimeError("runtime discovery depends on clang")
-    run("build", "simple.bsl", expected=1, contains="runtime/basalt_rt.c", changes=with_clang)
+    # 运行时都在 std 里，不再要 runtime/：只有 clang 时缺的是生成代码要的 LLVM 库（这个临时安装里没有）
+    run("build", "simple.bsl", expected=1, contains="can't load LLVM", changes=with_clang)
     run("check", "cheader/main.bsl", "--target=aarch64-android", expected=1,
         contains="ANDROID_NDK_HOME", changes=with_clang)
     if sys.platform != "darwin" and "dap" not in info:

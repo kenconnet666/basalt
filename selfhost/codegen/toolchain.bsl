@@ -1,6 +1,6 @@
 //*
 工具链（照 C++ 的 compiler/codegen/toolchain.cpp 的 find_toolchain_in）：编译器旁边或者装好的 llvm-mingw（Windows）/ LLVM 官方包（Linux）的 clang，
-运行时（runtime/basalt_rt.c：BASALT_HOME 的，或者从编译器所在的目录往上找）。不从 PATH 找 clang：PATH 上可能先是系统装的别的版本。
+运行时的头文件和 Tracy（runtime/basalt_rt.h：BASALT_HOME 的，或者从编译器所在的目录往上找）。不从 PATH 找 clang：PATH 上可能先是系统装的别的版本。
 版本和 tools/toolchain.ps1、tools/toolchain.sh 里的一样。
 *//
 
@@ -53,11 +53,11 @@ pub fn binary(a: mem.Allocator, dir0: []const u8, tool: []const u8) ?Tool {
 // JIT 运行时和完整工具链测试需要两部分。
 pub fn find(a: mem.Allocator, dir: []const u8) ?Toolchain {
     const cc = binary(a, dir, "clang") ?? return null;
-    const runtime = runtime_dir(a, dir, "basalt_rt.c") ?? return null;
+    const runtime = runtime_dir(a, dir, "basalt_rt.h") ?? return null;
     return .{ .clang = cc.path, .root = cc.root, .runtime };
 }
 
-// 全局的缓存目录（所有项目共用的东西：运行时的 C 编出来的目标文件）：BASALT_CACHE 指定的，不然是用户的缓存目录（io.path.app_dir）；
+// 全局的缓存目录（所有项目共用的东西：Tracy 的客户端编出来的目标文件）：BASALT_CACHE 指定的，不然是用户的缓存目录（io.path.app_dir）；
 // 都没有时是 null（调用方退回项目自己的缓存）
 pub fn cache_home(a: mem.Allocator) ?[]const u8 {
     if (process.env_var(a, "BASALT_CACHE") catch null) |d| {

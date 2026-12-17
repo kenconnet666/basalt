@@ -7,7 +7,7 @@ import .trace;
 import .crash;
 
 extern fn bs_debugger_present() bool;
-extern fn __llvm_profile_write_file() i32; // 覆盖率的数据；没链 profile 运行时的程序用 C 运行时里的空的弱定义
+extern fn __llvm_profile_write_file() i32; // 覆盖率 / PGO 的计数（profile 运行时的；只在 builtin.counters 的构建里引用）
 extern fn TerminateProcess(process: *anyopaque, code: u32) i32;
 extern fn GetCurrentProcess() *anyopaque;
 extern fn _exit(code: i32) noreturn;
@@ -47,7 +47,7 @@ export fn bs_exit_now(code: i32) noreturn {
 
 fn exit_now(code: i32) noreturn {
     streams.flush_all();
-    _ = __llvm_profile_write_file();
+    if (builtin.counters) _ = __llvm_profile_write_file(); // 它平时在 atexit 里写，这里不跑 atexit
     if (builtin.os == .windows) _ = TerminateProcess(GetCurrentProcess(), code as u32);
     _exit(code);
 }
