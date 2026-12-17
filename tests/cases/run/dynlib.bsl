@@ -43,7 +43,7 @@ pub fn main() !void {
         const exit_value = (fmt.alloc_print(a, $"{root}/System32/kernel32.dll"));
         mem.free(a, root);
         full = exit_value;
-    } else full = if (macos) (mem.dupe(a, u8, "/usr/lib/libSystem.B.dylib") catch |err| { lib.deinit(); return err; }) else if (android) (mem.dupe(a, u8, "/system/lib64/libc.so") catch |err| { lib.deinit(); return err; }) else fmt.alloc_print(a, $"/lib/{if (builtin.arch == "i686") "i386-linux-gnu" else if (builtin.arch == "armv7") "arm-linux-gnueabihf" else builtin.arch ++ "-linux-gnu"}/libc.so.6") catch |err| { lib.deinit(); return err; }; // Debian 的多架构布局（i686 的目录叫 i386、armhf 的叫 arm-linux-gnueabihf）
+    } else full = if (macos) (mem.dupe(a, u8, "/usr/lib/libSystem.B.dylib") catch |err| { lib.deinit(); return err; }) else if (android) (mem.dupe(a, u8, "/system/lib64/libc.so") catch |err| { lib.deinit(); return err; }) else fmt.alloc_print(a, $"/lib/{if (builtin.arch == "i686") "i386-linux-gnu" else if (builtin.arch == "armv7") "arm-linux-gnueabihf" else builtin.arch ++ "-linux-gnu"}/libc.so.6"); // Debian 的多架构布局（i686 的目录叫 i386、armhf 的叫 arm-linux-gnueabihf）
     const run_main: Fn() !void = || => {
         // 交叉编译到 aarch64、在 qemu 里跑时（QEMU_LD_PREFIX 指着交叉包的 /usr/aarch64-linux-gnu）C 库在它的 /lib 下
         // 在 x86_64 的机器上跑 i686 的（libc6-i386）：C 库在 /lib32

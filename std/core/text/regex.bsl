@@ -271,24 +271,23 @@ fn copy_slots(dst: []usize, src: []const usize) void {
 // 编译一个正则；用完 deinit
 pub fn compile(a: mem.Allocator, pattern: []const u8) !Regex {
     var b = Builder.init(a);
-    b.build(pattern) catch |err| { b.deinit(); return err; };
-    const prog = b.prog.to_owned() catch |err| { b.deinit(); return err; };
-    const rprog = b.rprog.to_owned() catch |err| { mem.free(a, prog); b.deinit(); return err; };
-    const classes = b.classes.to_owned() catch |err| { mem.free(a, rprog); mem.free(a, prog); b.deinit(); return err; };
+    defer b.deinit();
+    try b.build(pattern);
+    const prog = try b.prog.to_owned();
+    errdefer mem.free(a, prog);
+    const rprog = try b.rprog.to_owned();
+    errdefer mem.free(a, rprog);
+    const classes = try b.classes.to_owned();
+    errdefer mem.free(a, classes);
     const names = mem.alloc(a, GroupName, b.parser.names.len());
-    var copied: usize = 0;
-    const rollback: Fn() void = || => {
-        for n in names[0..copied] { mem.free(a, n.name); }
-        mem.free(a, names);
-    };
-    for n, i in b.parser.names.items, [0..) {
-        names[i] = .{ .name = mem.dupe(a, u8, n.name), .index = n.index };
-        copied += 1;
-    }
-    const outcome: !Regex = from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
-    if (outcome) |_| {} else |_| { rollback(); mem.free(a, classes); mem.free(a, rprog); mem.free(a, prog); }
-    b.deinit();
-    return outcome;
+    for n, i in b.parser.names.items, [0..) { names[i] = .{ .name = mem.dupe(a, u8, n.name), .index = n.index }; }
+    errdefer free_names(a, names);
+    return from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
+}
+
+fn free_names(a: mem.Allocator, names: []GroupName) void {
+    for n in names { mem.free(a, n.name); }
+    mem.free(a, names);
 }
 
 //*
