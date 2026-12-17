@@ -91,6 +91,16 @@ pub fn dump(w: io.Writer, f: *const ir.Function) void {
                     w.print($"numeric.{#tag_name(n.op)}(").!;
                     arguments(w, n.args);
                 },
+                .vector => |vec| {
+                    w.print($"vector.{#tag_name(vec.op)}").!;
+                    if (vec.flags != 0) w.print($".flags{vec.flags}").!;
+                    if (vec.mask.len != 0) {
+                        w.write(" mask").!;
+                        for m in vec.mask { w.print($" {m}").!; }
+                    }
+                    w.write("(").!;
+                    arguments(w, vec.args);
+                },
                 .atomic => |a| {
                     w.print($"atomic.{#tag_name(a.op)}").!;
                     switch (a.op) {

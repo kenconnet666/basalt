@@ -42,6 +42,7 @@ const Check = struct {
     f: *const Function,
     sites: []?Site,
     nodes: []Node,
+    current: ?Id = null, // 正在查的指令：出错时报给调用方
 
     fn define(self: *Check, id: Id, bb: Id, pos: usize) !void {
         if (id >= self.sites.len or self.sites[id] != null) return error.definition;
@@ -216,8 +217,8 @@ const Check = struct {
             },
             .array => |parent| {
                 const t0 = try self.access(parent, at, false);
-                if (t0.data != .array or a.index == null or !ir.is_usize(try self.use(a.index.!, at))) return error.index;
-                elem = t0.data.array.elem;
+                if ((t0.data != .array and t0.data != .vector) or a.index == null or !ir.is_usize(try self.use(a.index.!, at))) return error.index;
+                elem = if (t0.data == .array) t0.data.array.elem else t0.data.vector.elem; // 数组的元素、向量的分量
             },
             .slot => |id| {
                 const src = try self.definition(id, at);
@@ -335,7 +336,12 @@ const Check = struct {
         switch (v.op) {
             .param => return error.parameter,
             .int => |x| {
-                const t = int_repr(v.ty) ?? return error.type;
+                if (v.ty.data == .decimal) { // 位模式：有符号、无符号的写法都收
+                    const bits = v.ty.data.decimal.bits();
+                    if (bits < 512 and (x < -(1 as i512 << (bits - 1)) or x >= (1 as i512 << bits))) return error.range; // d512：i512 就装得下
+                    return;
+                }
+                const t = int_repr(if (v.ty.data == .fixed) v.ty.data.fixed.int else v.ty) ?? return error.type;
                 if (!fits(x, t)) return error.range;
             },
             .float_bits => |bits| {
@@ -379,23 +385,27 @@ const Check = struct {
             .numeric => |n| {
                 const arity = hir.numeric_arity(n.op);
                 if (arity == 0 or n.args.len != arity) return error.arity;
-                const t = try self.use(n.args[0], at);
+                const t0 = try self.use(n.args[0], at);
                 for id0 in n.args[1..] {
-                    const other = try self.use(id0, at);
+                    const other = ir.lane(try self.use(id0, at));
                     if (n.op == .powi) {
                         if (!ir.integer(other) or !other.data.int.is_signed or other.data.int.is_size or other.data.int.bits != 32) return error.type;
-                    } else if (t != other) return error.type;
+                    } else if (t0 != (try self.use(id0, at))) return error.type;
                 }
+                // 向量逐分量算：结果和第一个实参一样的形状，下面按分量查
+                if (!ir.same_shape(v.ty, t0)) return error.type;
+                const t = ir.lane(t0);
+                const r = ir.lane(v.ty);
                 switch (n.op) {
                     .ctz, .clz, .pop_count => {
-                        if (!ir.integer(t) or !ir.integer(v.ty) or v.ty.data.int.bits != 32 or v.ty.data.int.is_signed or v.ty.data.int.is_size) return error.type;
+                        if (!ir.integer(t) or !ir.integer(r) or r.data.int.bits != 32 or r.data.int.is_signed or r.data.int.is_size) return error.type;
                     },
                     .byte_swap, .bit_reverse, .rotl, .rotr => {
-                        if (!ir.integer(t) or v.ty != t) return error.type;
+                        if (!ir.integer(t) or r != t) return error.type;
                         if (n.op == .byte_swap and (t.data.int.bits < 16 or t.data.int.bits % 8 != 0)) return error.type;
                     },
-                    .min, .max, .abs => if (v.ty != t or (!ir.integer(t) and t.data != .float)) return error.type,
-                    else => if (v.ty != t or t.data != .float) return error.type,
+                    .min, .max, .abs => if (r != t or (!ir.integer(t) and t.data != .float)) return error.type,
+                    else => if (r != t or t.data != .float) return error.type,
                 }
             },
             .hash => |h| {
@@ -410,6 +420,11 @@ const Check = struct {
                 }
             },
             .atomic => |a| (try self.atomic(a, at, v.ty)),
+            .vector => |vec| { // 各实参的形状由检查器查过：这里只查实参都在、结果能当值
+                if (!ir.vector_intrinsic(vec.op)) return error.type;
+                for id0 in vec.args { _ = try self.use(id0, at); }
+                if (!ir.result(v.ty)) return error.type;
+            },
             .load => |addr| if (v.ty.data == .void_ or (try self.access(addr, at, false)) != v.ty) return error.type,
             .store => |s| {
                 if (v.ty.data != .void_ or (try self.access(s.address, at, true)) != (try self.use(s.value, at))) return error.type;
@@ -539,6 +554,11 @@ const Check = struct {
                 if (t.data != .error_union or t.data.error_union.payload != v.ty or v.ty.data == .void_) return error.type;
             },
             .array => |args| {
+                if (v.ty.data is .vector vt) { // 向量的字面量：每个分量一个实参
+                    if (vt.len != args.len) return error.arity;
+                    for arg in args { if ((try self.use(arg, at)) != vt.elem) return error.type; }
+                    return;
+                }
                 if (v.ty.data != .array) return error.type;
                 const a = v.ty.data.array;
                 if (a.len != args.len) return error.arity;
@@ -546,7 +566,8 @@ const Check = struct {
             },
             .array_item => |item| {
                 const base = try self.use(item.base, at);
-                if (base.data != .array or v.ty != base.data.array.elem) return error.type;
+                const elem = if (base.data == .array) base.data.array.elem else if (base.data == .vector) base.data.vector.elem else return error.type;
+                if (v.ty != elem) return error.type;
                 if (!ir.is_usize(try self.use(item.index, at))) return error.index;
             },
             .array_view => |src| {
@@ -614,8 +635,9 @@ const Check = struct {
             .trace => if (v.ty.data != .void_ or self.f.ret.data != .error_union) return error.type,
             .expect => |hint| if (v.ty.data != .bool_ or (try self.use(hint.cond, at)) != v.ty) return error.type,
             .unary => |u| {
-                const ty = try self.use(u.operand, at);
-                if (ty != v.ty) return error.type;
+                const whole = try self.use(u.operand, at);
+                if (whole != v.ty) return error.type;
+                const ty = ir.lane(whole);
                 if (u.op == .not) {
                     if (ty.data != .bool_) return error.type;
                 } else if (ty.data == .float) {
@@ -668,7 +690,11 @@ const Check = struct {
                     if (s.op != .add and s.op != .sub and s.op != .mul) return error.type;
                     if (v.ty.data != .optional or v.ty.data.optional != lhs) return error.type;
                 } else if (v.ty != lhs) return error.type;
-                if (lhs.data == .float) {
+                const shift = s.op == .shl or s.op == .shr or s.op == .shl_sat or s.op == .pow;
+                if (!ir.same_shape(lhs, rhs) and !(shift and rhs.data != .vector)) return error.type; // 移位的位数可以是一个标量
+                const l = ir.lane(lhs);
+                const rl = ir.lane(rhs);
+                if (l.data == .float) {
                     if (s.checked or lhs != rhs) return error.type;
                     switch (s.op) {
                         .add, .sub, .mul, .div => return,
@@ -677,17 +703,17 @@ const Check = struct {
                 }
                 switch (s.op) {
                     .shl, .shr, .shl_sat, .pow => {
-                        if (!ir.integer(lhs) or !ir.integer(rhs) or rhs.data.int.is_signed) return error.type;
+                        if (!ir.integer(l) or !ir.integer(rl) or rl.data.int.is_signed) return error.type;
                     },
                     .band, .bor, .bxor => {
-                        if (lhs != rhs or (!ir.integer(lhs) and lhs.data != .bool_ and !ir.flags(lhs))) return error.type;
+                        if (lhs != rhs or (!ir.integer(l) and l.data != .bool_ and !ir.flags(l))) return error.type;
                     },
-                    else => if (!ir.integer(lhs) or lhs != rhs) return error.type,
+                    else => if (!ir.integer(l) or lhs != rhs) return error.type,
                 }
             },
             .cmp => |c| {
                 const ty = try self.use(c.lhs, at);
-                if (!ir.comparable(ty, c.op) or (try self.use(c.rhs, at)) != ty or v.ty.data != .bool_) return error.type;
+                if (!ir.comparable(ir.lane(ty), c.op) or (try self.use(c.rhs, at)) != ty or ir.lane(v.ty).data != .bool_ or !ir.same_shape(v.ty, ty)) return error.type;
             },
         }
     }
@@ -757,7 +783,11 @@ const Check = struct {
 
     fn body(self: *Check, bb: Id) !void {
         const b = &self.f.blocks.items[bb];
-        for id in b.body.items { (try self.instruction(id)); }
+        for id in b.body.items {
+            self.current = id;
+            (try self.instruction(id));
+        }
+        self.current = null;
         const at = Site{ .block = bb, .index = b.body.items.len + 1 };
         switch (b.end) {
             .open => return error.unterminated,
@@ -792,7 +822,8 @@ fn less_range(x: *const hir.Range, y: *const hir.Range) bool {
     return x.lo < y.lo;
 }
 
-pub fn verify(f: *const Function) ![]Id {
+// culprit：出错时放进出错的那条指令（出在块的结尾、图上时是 null）
+pub fn verify(f: *const Function, culprit: ?*?Id = null) ![]Id {
     if (f.blocks.items.len == 0) return error.entry;
     for scope, i in f.scopes.items, [0..) {
         if (scope.parent > i) return error.scope;
@@ -802,6 +833,7 @@ pub fn verify(f: *const Function) ![]Id {
         }
     }
     var check = Check{ .f, .sites = mem.alloc(f.a, ?Site, f.values.items.len), .nodes = mem.alloc(f.a, Node, f.blocks.items.len) };
+    errdefer if (culprit) |c| { c.* = check.current; };
     for *s in check.sites { s.* = null; }
     for *n in check.nodes { n.* = .{}; }
     try check.graph();

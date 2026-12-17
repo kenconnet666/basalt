@@ -129,7 +129,7 @@ pub fn intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) Val {
             return .{ .a = e.call_intrinsic(name, &.{ty}, &.{ a0, b1, e.i32_const(scale) }) };
         },
         .splat, .vec_load, .vec_store, .shuffle, .select, .masked_load, .masked_store, .gather, .scatter, .reduce_add, .reduce_mul, .reduce_min, .reduce_max,
-        .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => return vector_intrinsic(e, x, it, v),
+        .reduce_and, .reduce_or, .reduce_xor, .transpose, .mat_mul, .bitmask => return vector_op(e, vec_call(e, x, it), v),
         .bounds => {
             if (e.opts.checks) exprs.bounds(e, a0.!, v[1].a.!, x.span);
             return v[0];
@@ -557,23 +557,33 @@ fn extern_global(e: *Emitter, t: *llvm.Type, name: []const u8) *llvm.Value {
 
 // ---------------------------------------------------------------- 向量 / 矩阵（C++ check/vectors.cpp 查的那些）
 
-fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
+// 一次向量 / 矩阵的内建：两条生成路径（HIR 的、BIR 的）都给算好的实参和这些。args 是各实参的类型（#shuffle 的掩码不算），
+// flags 是 #load / #store 的标志（1 aligned、2 nontemporal；它那一格的实参是常量，也在 args 里），mask 是 #shuffle 的掩码
+pub const VecCall = struct {
+    op: hir.Intr,
+    ty: *Type,
+    args: []const *Type,
+    flags: i512 = 0,
+    mask: []const u32 = &.{},
+    span: Span,
+};
+
+pub fn vector_op(e: *Emitter, c: VecCall, v: []Val) Val {
     const api = e.api;
-    switch (it.op) {
-        .splat => return .{ .a = e.splat(v[0].a.!, x.ty.data.vector.len) },
-        .vec_load, .vec_store => return load_store(e, x, it, v),
-        .masked_load, .masked_store, .gather, .scatter => return masked(e, x, it, v),
+    switch (c.op) {
+        .splat => return .{ .a = e.splat(v[0].a.!, c.ty.data.vector.len) },
+        .vec_load, .vec_store => return load_store(e, c, v),
+        .masked_load, .masked_store, .gather, .scatter => return masked(e, c, v),
         .shuffle => {
-            const lanes = it.args[^1].data.array_init;
-            const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, lanes.len);
-            for l, i in lanes, [0..) { ms[i] = e.i32_const(#trunc(u32, l.data.int)); }
+            const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, c.mask.len);
+            for l, i in c.mask, [0..) { ms[i] = e.i32_const(l); }
             const a = v[0].a.!;
-            const b = if (it.args.len == 3) v[1].a.! else api.get_poison(api.type_of(a));
+            const b = if (c.args.len == 2) v[1].a.! else api.get_poison(api.type_of(a));
             return .{ .a = api.build_shuffle_vector(e.b, a, b, api.const_vector(ms.ptr, ms.len as u32), "") };
         },
         .select => return .{ .a = api.build_select(e.b, v[0].a, v[1].a, v[2].a, "") },
         .bitmask => { // <N x i1> 直接 bitcast 成 iN（x86 上选成 movemsk）；大端上 bitcast 把第 0 个分量放在最高位：先倒过来，第 i 个分量总是第 i 位
-            const n = it.args[0].ty.data.vector.len;
+            const n = c.args[0].data.vector.len;
             var m = v[0].a.!;
             if (e.opts.platform.big_endian()) {
                 const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, n);
@@ -584,38 +594,38 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
         },
         .transpose => {
             // R × C → C × R：结果的第 r * C + c 个（按列主序是第 c 行第 r 列）取原来的第 c * R + r 个
-            const mt = it.args[0].ty.data.vector;
+            const mt = c.args[0].data.vector;
             const cols = mt.len / mt.rows;
             const ms = mem.alloc(e.names.allocator(), ?*llvm.Value, mt.len);
             for r in [0..mt.rows) {
-                for c in [0..cols) { ms[r * cols + c] = e.i32_const((c * mt.rows + r) as u32); }
+                for col in [0..cols) { ms[r * cols + col] = e.i32_const((col * mt.rows + r) as u32); }
             }
             return .{ .a = api.build_shuffle_vector(e.b, v[0].a, api.get_poison(api.type_of(v[0].a)), api.const_vector(ms.ptr, mt.len), "") };
         },
         .mat_mul => {
-            const va = it.args[0].ty.data.vector;
-            const vb = it.args[1].ty.data.vector;
+            const va = c.args[0].data.vector;
+            const vb = c.args[1].data.vector;
             const r = if (va.rows > 0) va.rows else 1;
             const k = if (va.rows > 0) va.len / va.rows else va.len;
-            const c = if (vb.rows > 0) vb.len / vb.rows else 1;
-            return .{ .a = mat_multiply(e, x.ty, v[0].a.!, v[1].a.!, r, k, c, va.elem.data == .float) };
+            const cols = if (vb.rows > 0) vb.len / vb.rows else 1;
+            return .{ .a = mat_multiply(e, c.ty, v[0].a.!, v[1].a.!, r, k, cols, va.elem.data == .float) };
         },
         else => {},
     }
     // #reduce_*：llvm.vector.reduce.*；浮点的加、乘不保证顺序（reassoc，按树形合并），min / max 同 #min：有 NaN 时取不是 NaN 的
-    const et = it.args[0].ty.data.vector.elem;
+    const et = c.args[0].data.vector.elem;
     const a = v[0].a.!;
     const vt = api.type_of(a);
     const fl = et.data == .float;
     const sg = signed_int(et);
-    if (fl and (it.op == .reduce_add or it.op == .reduce_mul)) {
+    if (fl and (c.op == .reduce_add or c.op == .reduce_mul)) {
         const st = api.get_element_type(vt).!;
-        const start = api.const_real(st, if (it.op == .reduce_add) -0.0 else 1.0);
-        const r = e.call_intrinsic(if (it.op == .reduce_add) "llvm.vector.reduce.fadd" else "llvm.vector.reduce.fmul", &.{vt}, &.{ start, a });
+        const start = api.const_real(st, if (c.op == .reduce_add) -0.0 else 1.0);
+        const r = e.call_intrinsic(if (c.op == .reduce_add) "llvm.vector.reduce.fadd" else "llvm.vector.reduce.fmul", &.{vt}, &.{ start, a });
         api.set_fast_math_flags(r, allow_reassoc);
         return .{ .a = r };
     }
-    const name = switch (it.op) {
+    const name = switch (c.op) {
         .reduce_add => "llvm.vector.reduce.add",
         .reduce_mul => "llvm.vector.reduce.mul",
         .reduce_min => if (fl) "llvm.vector.reduce.fmin" else if (sg) "llvm.vector.reduce.smin" else "llvm.vector.reduce.umin",
@@ -625,6 +635,23 @@ fn vector_intrinsic(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val 
         else => "llvm.vector.reduce.xor",
     };
     return .{ .a = e.call_intrinsic(name, &.{vt}, &.{a}) };
+}
+
+// 原路径的一次向量内建：实参的类型、#load / #store 的标志、#shuffle 的掩码都从 HIR 取
+fn vec_call(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic) VecCall {
+    const a = e.names.allocator();
+    const n = if (it.op == .shuffle) it.args.len - 1 else it.args.len;
+    const args = mem.alloc(a, *Type, n);
+    for *t, i in args, [0..) { t.* = it.args[i].ty; }
+    var c = VecCall{ .op = it.op, .ty = x.ty, .args, .span = x.span };
+    if (it.op == .vec_load or it.op == .vec_store) c.flags = it.args[if (it.op == .vec_load) 1 else 2].data.int;
+    if (it.op == .shuffle) {
+        const lanes = it.args[^1].data.array_init;
+        const mask = mem.alloc(a, u32, lanes.len);
+        for l, i in lanes, [0..) { mask[i] = #trunc(u32, l.data.int); }
+        c.mask = mask;
+    }
+    return c;
 }
 
 const allow_reassoc: u32 = 1; // LLVMFastMathAllowReassoc
@@ -637,23 +664,23 @@ fn pow2_ceil(n: u64) u32 {
 
 // #load / #store（和 _aligned）：切片 debug 档查长度够不够；按分量的对齐读写（不要求按向量对齐），_aligned 的按向量的大小取 2 的幂
 // （debug 档查地址）；.nontemporal 的写标 !nontemporal；矩阵带步长的走 strided
-fn load_store(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
+fn load_store(e: *Emitter, c: VecCall, v: []Val) Val {
     const api = e.api;
-    const load = it.op == .vec_load;
-    const vt = if (load) x.ty else it.args[1].ty;
+    const load = c.op == .vec_load;
+    const vt = if (load) c.ty else c.args[1];
     const vi = vt.data.vector;
-    const at: usize = if (load) 1 else 2; // aligned 在这里（第 1 位是 .nontemporal），后面可能跟着矩阵的 stride
-    const flags = it.args[at].data.int;
+    const at: usize = if (load) 1 else 2; // 标志在这一格（常量），后面可能跟着矩阵的 stride
+    const flags = c.flags;
     const aligned = flags & 1 != 0;
     const p = v[0].a.!;
-    if (it.args.len > at + 1) return strided(e, x, it, vt, v, v[at + 1].a.!, load, aligned);
-    if (it.args[0].ty.data == .slice and e.opts.checks) {
+    if (c.args.len > at + 1) return strided(e, c, vt, v, v[at + 1].a.!, load, aligned);
+    if (c.args[0].data == .slice and e.opts.checks) {
         e.require(api.build_i_cmp(e.b, .uge, v[0].b, e.usize_const(vi.len), ""), || => {
-            e.panic(if (load) "#load: the slice is shorter than the vector" else "#store: the slice is shorter than the vector", x.span);
+            e.panic(if (load) "#load: the slice is shorter than the vector" else "#store: the slice is shorter than the vector", c.span);
         });
     }
     const al = if (aligned) pow2_ceil(e.size_of(vi.elem) * vi.len) else e.align_of(vi.elem);
-    if (aligned) check_aligned(e, p, al, "the address isn't aligned for the vector (#load_aligned / #store_aligned)", x);
+    if (aligned) check_aligned(e, p, al, "the address isn't aligned for the vector (#load_aligned / #store_aligned)", c.span);
     if (load) return .{ .a = e.load_vector(p, vt, al) };
     e.store_vector(p, vt, v[1].a.!, al);
     if (flags & 2 != 0) { // .nontemporal
@@ -666,18 +693,18 @@ fn load_store(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
 }
 
 // debug 档查 p 按 al 对齐
-fn check_aligned(e: *Emitter, p: *llvm.Value, al: u32, msg: []const u8, x: *hir.Expr) void {
+fn check_aligned(e: *Emitter, p: *llvm.Value, al: u32, msg: []const u8, at: Span) void {
     if (!e.opts.checks) return;
     const api = e.api;
     const low = api.build_and(e.b, api.build_ptr_to_int(e.b, p, e.usize_t(), ""), e.usize_const(al - 1), "");
     e.require(api.build_i_cmp(e.b, .eq, low, e.usize_const(0), ""), || => {
-        e.panic(msg, x.span);
+        e.panic(msg, at);
     });
 }
 
 // 矩阵带步长的读写：一列 rows 个连着、列和列隔 stride 个分量。经一块按列主序连着放的临时内存逐列拷（SROA 会把它折掉）；
 // debug 档查 stride ≥ rows、切片够长（最后一列的末尾），_aligned 的查每一列的起点按列对齐
-fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, stride: *llvm.Value, load: bool, aligned: bool) Val {
+fn strided(e: *Emitter, c: VecCall, vt: *Type, v: []Val, stride: *llvm.Value, load: bool, aligned: bool) Val {
     const api = e.api;
     const vi = vt.data.vector;
     const rows: u64 = vi.rows;
@@ -686,12 +713,12 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
     const p = v[0].a.!;
     if (e.opts.checks) {
         e.require(api.build_i_cmp(e.b, .uge, stride, e.usize_const(rows), ""), || => {
-            e.panic("#load / #store: the stride is shorter than a column", x.span);
+            e.panic("#load / #store: the stride is shorter than a column", c.span);
         });
-        if (it.args[0].ty.data == .slice) {
+        if (c.args[0].data == .slice) {
             const need = api.build_add(e.b, api.build_mul(e.b, stride, e.usize_const(cols - 1), ""), e.usize_const(rows), "");
             e.require(api.build_i_cmp(e.b, .uge, v[0].b, need, ""), || => {
-                e.panic(if (load) "#load: the slice is shorter than the strided matrix" else "#store: the slice is shorter than the strided matrix", x.span);
+                e.panic(if (load) "#load: the slice is shorter than the strided matrix" else "#store: the slice is shorter than the strided matrix", c.span);
             });
         }
     }
@@ -704,7 +731,7 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
         const col = api.build_in_bounds_gep2(e.b, et, p, &ci, 1, "");
         var pi = [_]?*llvm.Value{e.usize_const(j * rows)};
         const contiguous = api.build_in_bounds_gep2(e.b, et, tmp, &pi, 1, "");
-        if (aligned) check_aligned(e, col, col_al, "a column's address isn't aligned (#load_aligned / #store_aligned with a stride)", x);
+        if (aligned) check_aligned(e, col, col_al, "a column's address isn't aligned (#load_aligned / #store_aligned with a stride)", c.span);
         const n = e.usize_const(rows * es);
         if (load) _ = api.build_mem_cpy(e.b, contiguous, e.align_of(vi.elem), col, col_al, n) else _ = api.build_mem_cpy(e.b, col, col_al, contiguous, e.align_of(vi.elem), n);
     }
@@ -713,11 +740,11 @@ fn strided(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, vt: *Type, v: []Val, st
 }
 
 // #masked_load / #masked_store / #gather / #scatter：LLVM 23 的 llvm.masked.* 不带对齐的参数，对齐标在指针参数的 align 上
-fn masked(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
+fn masked(e: *Emitter, c: VecCall, v: []Val) Val {
     const api = e.api;
-    const load = it.op == .masked_load or it.op == .gather;
-    const scattered = it.op == .gather or it.op == .scatter;
-    const vt = if (load) x.ty else it.args[if (scattered) 2 else 1].ty;
+    const load = c.op == .masked_load or c.op == .gather;
+    const scattered = c.op == .gather or c.op == .scatter;
+    const vt = if (load) c.ty else c.args[if (scattered) 2 else 1];
     const vi = vt.data.vector;
     const lt = e.value_type(vt);
     const et = e.mem_type(vi.elem); // 检查时只收内存和值一样的分量（不用截 / 扩）
@@ -728,23 +755,23 @@ fn masked(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     var ptrs: ?*llvm.Value = null; // 散着的：每个分量的地址
     var lanes: ?*llvm.Value = null; // 散着的：下标（usize：和切片的长度比）
     if (scattered) {
-        const ie = it.args[1].ty.data.vector.elem.data.int;
+        const ie = c.args[1].data.vector.elem.data.int;
         lanes = api.build_int_cast2(e.b, v[1].a, api.vector_type(e.usize_t(), vi.len), if (ie.is_signed) 1 else 0, "");
         var idx = [_]?*llvm.Value{lanes};
         ptrs = api.build_gep2(e.b, et, p, &idx, 1, "");
     }
     // 切片：debug 档查 mask 是的分量没越界（连着的看分量的编号、散着的看下标；负的下标当无符号数也越界）
-    if (it.args[0].ty.data == .slice and e.opts.checks) {
+    if (c.args[0].data == .slice and e.opts.checks) {
         const at = lanes ?? iota(e, vi.len);
         const oob = api.build_i_cmp(e.b, .uge, at, e.splat(v[0].b.!, vi.len), "");
         const bad = e.call_intrinsic("llvm.vector.reduce.or", &.{api.type_of(oob)}, &.{api.build_and(e.b, oob, mask, "")});
         e.require(api.build_not(e.b, bad, ""), || => {
-            e.panic(if (load) "#masked_load / #gather: an enabled element is past the end of the slice" else "#masked_store / #scatter: an enabled element is past the end of the slice", x.span);
+            e.panic(if (load) "#masked_load / #gather: an enabled element is past the end of the slice" else "#masked_store / #scatter: an enabled element is past the end of the slice", c.span);
         });
     }
     const pt = e.ptr_t();
     const vpt = api.vector_type(pt, vi.len);
-    switch (it.op) {
+    switch (c.op) {
         .masked_load => return .{ .a = with_align(e, e.call_intrinsic("llvm.masked.load", &.{ lt, pt }, &.{ p, mask, v[2].a }), 0, al) },
         .masked_store => _ = with_align(e, e.call_intrinsic("llvm.masked.store", &.{ lt, pt }, &.{ v[1].a, p, mask }), 1, al),
         .gather => return .{ .a = with_align(e, e.call_intrinsic("llvm.masked.gather", &.{ lt, vpt }, &.{ ptrs, mask, v[3].a }), 0, al) },

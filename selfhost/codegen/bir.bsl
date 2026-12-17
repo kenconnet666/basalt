@@ -31,12 +31,20 @@ pub fn generate(e: *Emitter, src: *hir.Function) bool {
         fallback(e, src, #error_name(err));
         return false;
     };
-    const order = verify.verify(&f) catch |err| {
-        e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}: {#error_name(err)}"));
+    var culprit: ?ir.Id = null;
+    const order = verify.verify(&f, &culprit) catch |err| {
+        const at = if (culprit) |id| fmt.alloc_print(a, $" at %{id} ({#tag_name(f.values.items[id].op)})") else "";
+        e.todo(fmt.alloc_print(e.names.allocator(), $"invalid BIR for {src.symbol}{at}: {#error_name(err)}"));
+        if (e.opts.bir_dump) { // 校验不过的也打出来（--bir）：看得到是哪条
+            var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
+            print.dump(w.writer(), &f);
+        }
         return true;
     };
-    var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
-    print.dump(w.writer(), &f);
+    if (e.opts.bir_dump) {
+        var w = io.ListWriter{ .list = e.opts.bir.!, .a = e.a };
+        print.dump(w.writer(), &f);
+    }
     var out = Output{ .e, .f = &f, .blocks = mem.alloc(a, *llvm.BasicBlock, f.blocks.items.len), .values = mem.alloc(a, Val, f.values.items.len) };
     const root = debug.save(e);
     if (root.scope != null) {
@@ -177,8 +185,15 @@ const Output = struct {
             },
             .array => |id| {
                 const t = self.f.values.items[id].ty;
-                elem = t.data.array.elem;
-                ptr = exprs.array_element(e, t, self.values[id].a.!, self.values[loc.index.!].a.!, loc.checked, v.span);
+                if (t.data == .vector) { // 存着的向量的一个分量：第 i 个在 i 倍分量大小的地方（同原路径）
+                    elem = t.data.vector.elem;
+                    const i = self.values[loc.index.!].a.!;
+                    if (loc.checked and e.opts.checks) exprs.bounds(e, i, e.usize_const(t.data.vector.len), v.span);
+                    ptr = exprs.gep1(e, e.mem_type(elem), self.values[id].a.!, i);
+                } else {
+                    elem = t.data.array.elem;
+                    ptr = exprs.array_element(e, t, self.values[id].a.!, self.values[loc.index.!].a.!, loc.checked, v.span);
+                }
             },
             .slot => |id| {
                 elem = self.f.values.items[id].ty;
@@ -263,6 +278,15 @@ const Output = struct {
                 for id, i in n.args, [0..) { args[i] = self.values[id]; }
                 return intrinsics.emit_numeric(e, n.op, self.f.values.items[n.args[0]].ty, args[0..n.args.len]);
             },
+            .vector => |vec| {
+                const vals = mem.alloc(e.names.allocator(), Val, vec.args.len);
+                const tys = mem.alloc(e.names.allocator(), *Type, vec.args.len);
+                for id, i in vec.args, [0..) {
+                    vals[i] = self.values[id];
+                    tys[i] = self.f.values.items[id].ty;
+                }
+                return intrinsics.vector_op(e, .{ .op = vec.op, .ty = v.ty, .args = tys, .flags = vec.flags, .mask = vec.mask, .span = v.span }, vals);
+            },
             .atomic => |a| {
                 var args: [3]Val = undefined;
                 for id, i in a.args, [0..) { args[i] = self.values[id]; }
@@ -295,6 +319,11 @@ const Output = struct {
                 return e.load_as(addr, v.ty, vol);
             },
             .array => |args| {
+                if (v.ty.data == .vector) { // 向量的字面量：逐个分量放进去
+                    var out = e.api.get_poison(e.value_type(v.ty));
+                    for id, i in args, [0..) { out = e.api.build_insert_element(e.b, out, self.values[id].a, e.i32_const(i as u32), ""); }
+                    return .{ .a = out };
+                }
                 const dst = result ?? e.new_slot(v.ty, "array");
                 for id, i in args, [0..) {
                     const ptr = exprs.array_element(e, v.ty, dst, e.usize_const(i), false, v.span);
@@ -304,6 +333,11 @@ const Output = struct {
             },
             .array_item => |item| {
                 const t = self.f.values.items[item.base].ty;
+                if (t.data == .vector) { // 向量值的一个分量：debug 档查下标，取出来
+                    const i = self.values[item.index].a.!;
+                    if (item.checked and e.opts.checks) exprs.bounds(e, i, e.usize_const(t.data.vector.len), v.span);
+                    return .{ .a = e.api.build_extract_element(e.b, self.values[item.base].a, i, "") };
+                }
                 const ptr = exprs.array_element(e, t, self.values[item.base].a.!, self.values[item.index].a.!, item.checked, v.span);
                 return e.load(ptr, v.ty);
             },
@@ -428,7 +462,7 @@ const Output = struct {
             .cmp => |c| {
                 const ty = self.f.values.items[c.lhs].ty;
                 if (ty.data == .slice) return .{ .a = exprs.str_equal(e, c.op, self.values[c.lhs], self.values[c.rhs]) };
-                return .{ .a = exprs.scalar_compare(e, c.op, ty, self.values[c.lhs].a.!, self.values[c.rhs].a.!) };
+                return .{ .a = exprs.scalar_compare(e, c.op, ir.lane(ty), self.values[c.lhs].a.!, self.values[c.rhs].a.!) }; // 向量逐分量比，得 <N x i1>
             },
             .bind => |d| {
                 const value = self.values[d.value];
