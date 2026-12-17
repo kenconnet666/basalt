@@ -25,6 +25,16 @@ fn writer(fs: io.Io, f: io.File, at: u64, text: []const u8) void {
     while (done < text.len) done += fs.write_at(f, text[done..], at + done) catch unreachable;
 }
 
+// 两个并发的写同一个文件的不同段
+fn write_both(fs: io.Io, a: mem.Allocator, path: []const u8) !void {
+    const f = try fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true });
+    defer fs.close(f);
+    var writers = io.Group.init(fs, a);
+    try writers.spawn(writer, .{ fs, f, 0 as u64, "hello " });
+    try writers.spawn(writer, .{ fs, f, 6 as u64, "evented" });
+    writers.wait();
+}
+
 fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) !void {
     var log = Log{};
     var sleepers = io.Group.init(fs, a);
@@ -33,14 +43,10 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) !void 
     try sleepers.spawn(sleeper, .{ fs, 40 as u64, 3 as u32, &log });
     sleepers.wait();
     const path = "evented_case.tmp";
-    const f = try fs.open(path, .{ .read = true, .write = true, .create = true, .truncate = true });
-    var writers = io.Group.init(fs, a);
-    writers.spawn(writer, .{ fs, f, 0 as u64, "hello " }) catch |err| { fs.close(f); return err; };
-    writers.spawn(writer, .{ fs, f, 6 as u64, "evented" }) catch |err| { fs.close(f); return err; };
-    writers.wait();
-    fs.close(f);
+    try write_both(fs, a, path);
     const text = try io.read_file(fs, a, path);
-    fs.delete(path) catch |err| { mem.free(a, text); return err; };
+    defer mem.free(a, text);
+    try fs.delete(path);
     if (!ordered) { // 只查都醒了：三个排好
         for i in [0..2) {
             for j in [0 .. 2 - i) {
@@ -53,7 +59,6 @@ fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) !void 
         }
     }
     io.print($"{name}: woke {log.order[0]} {log.order[1]} {log.order[2]} | file {text.len - 1} {text}\n");
-    mem.free(a, text);
 }
 
 fn nap(fs: io.Io, count: *u32) void {

@@ -37,9 +37,8 @@ fn order() !void {
 }
 
 fn pass_through(s: []const u8) !usize {
-    const exit_value: !usize = check_len(s);
-    if (exit_value) |_| {} else |_| { io.print("pass-through undo "); }
-    return exit_value;
+    errdefer io.print("pass-through undo ");
+    return check_len(s);
 }
 
 fn point(ok: bool) !Point {

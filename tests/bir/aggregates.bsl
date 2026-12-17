@@ -50,9 +50,9 @@ fn select(n: i32) Result {
 
 @inline(.never)
 fn replace(p: *Result) Result {
-    const exit_value: Result = p.*;
+    const old: Result = p.*;
     p.* = make(-1);
-    return exit_value;
+    return old;
 }
 
 @inline(.never)

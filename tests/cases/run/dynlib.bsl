@@ -38,12 +38,11 @@ pub fn main() !void {
     var full: []u8 = undefined;
     if (builtin.os == .windows) {
         const root = (try process.env_var(a, "SystemRoot")) ?? (mem.dupe(a, u8, "C:\\Windows"));
+        defer mem.free(a, root);
         for *ch in root {
             if (ch.* == '\\') ch.* = '/';
         }
-        const exit_value = (fmt.alloc_print(a, $"{root}/System32/kernel32.dll"));
-        mem.free(a, root);
-        full = exit_value;
+        full = fmt.alloc_print(a, $"{root}/System32/kernel32.dll");
     } else full = if (macos) (mem.dupe(a, u8, "/usr/lib/libSystem.B.dylib")) else if (android) (mem.dupe(a, u8, "/system/lib64/libc.so")) else fmt.alloc_print(a, $"/lib/{if (builtin.arch == "i686") "i386-linux-gnu" else if (builtin.arch == "armv7") "arm-linux-gnueabihf" else builtin.arch ++ "-linux-gnu"}/libc.so.6"); // Debian 的多架构布局（i686 的目录叫 i386、armhf 的叫 arm-linux-gnueabihf）
     defer mem.free(a, full);
     // 交叉编译到 aarch64、在 qemu 里跑时（QEMU_LD_PREFIX 指着交叉包的 /usr/aarch64-linux-gnu）C 库在它的 /lib 下

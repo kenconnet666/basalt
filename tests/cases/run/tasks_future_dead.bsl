@@ -10,10 +10,10 @@ fn forty_two() u32 {
 
 pub fn main() !void {
     var pool = try tasks.Pool.init(mem.c_allocator(), .{ .threads = 1 });
+    defer pool.deinit();
     var kept: ?*tasks.Future(#TypeOf(forty_two), #TypeOf(.{})) = null;
-    tasks.group(pool, |g| => {
+    try tasks.group(pool, |g| => {
         kept = try g.spawn(forty_two, .{});
-    }) catch |err| { pool.deinit(); return err; };
+    });
     _ = kept.!.wait();
-    pool.deinit();
 }

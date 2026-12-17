@@ -249,7 +249,9 @@ test "slice、append、按行和按块遍历" {
     const a = testing.allocator();
     var rng = Rng{ .s = 5 };
     const text = random_text(a, &rng, 5000);
+    defer mem.free(a, text);
     var r = Rope.from_text(a, null, text);
+    defer r.deinit(a);
     for _ in [0..200) {
         var lo = random_boundary(&rng, text);
         var hi = random_boundary(&rng, text);
@@ -259,59 +261,57 @@ test "slice、append、按行和按块遍历" {
             hi = t;
         }
         var s = r.slice(a, lo, hi);
-        #expect(s.check()) catch |err| { s.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-        #expect(s.equals(text[lo..hi])) catch |err| { s.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+        defer s.deinit(a);
+        try #expect(s.check());
+        try #expect(s.equals(text[lo..hi]));
         const got = r.text(a, lo, hi);
-        #expect(got == text[lo..hi]) catch |err| { mem.free(a, got); s.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-        mem.free(a, got);
-        s.deinit(a);
+        defer mem.free(a, got);
+        try #expect(got == text[lo..hi]);
     }
     // 拼回去
     const mid = r.clip_offset(1000, .left);
     var joined = r.slice(a, 0, mid);
+    defer joined.deinit(a);
     var rest = r.slice(a, mid, r.size());
+    defer rest.deinit(a);
     joined.append(a, &rest);
-    #expect(joined.check()) catch |err| { rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    #expect(joined.same_text(&r)) catch |err| { rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    try #expect(joined.check());
+    try #expect(joined.same_text(&r));
     // 按行：和照字面切的一样
     var lines = r.lines(0);
+    defer lines.deinit(a);
     var start: usize = 0;
     var row: u32 = 0;
     while (lines.next(a)) |l| : (row += 1) {
         var e = start;
         while (e < text.len and text[e] != '\n') e += 1;
-        #expect(l == text[start..e]) catch |err| { lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-        #expect(lines.last_row() == row) catch |err| { lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+        try #expect(l == text[start..e]);
+        try #expect(lines.last_row() == row);
         start = e + 1;
     }
-    #expect(row == r.line_count()) catch |err| { lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    try #expect(row == r.line_count());
     var from3 = r.lines(3);
+    defer from3.deinit(a);
     const l3 = from3.next(a);
-    if (l3 == null) { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return error.no_line; }
+    if (l3 == null) return error.no_line;
     const s3 = r.line_start(3);
-    #expect(l3 == text[s3..r.line_end(3)]) catch |err| { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
-    #expect(from3.last_row() == 3) catch |err| { from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    try #expect(l3 == text[s3..r.line_end(3)]);
+    try #expect(from3.last_row() == 3);
     // 按块：正着拼回原文、倒着走回开头；read 给 tree-sitter 用
     var forward = List(u8).init(a);
+    defer forward.deinit();
     var cs = r.chunks(0);
+    defer cs.deinit(a);
     while (cs.valid()) : (cs.next()) (forward.append_slice(cs.text()));
-    #expect(forward.items == text) catch |err| { cs.deinit(a); forward.deinit(); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    try #expect(forward.items == text);
     var back = r.chunks(r.size());
+    defer back.deinit(a);
     var pieces: usize = 0;
     while (back.valid()) : (back.prev()) pieces += 1;
-    #expect(pieces >= text.len / 128) catch |err| { back.deinit(a); cs.deinit(a); forward.deinit(); from3.deinit(a); lines.deinit(a); rest.deinit(a); joined.deinit(a); r.deinit(a); mem.free(a, text); return err; };
+    try #expect(pieces >= text.len / 128);
     var reader = r.chunks(0);
-    var read_all = List(u8).init(a);
-    defer mem.free(a, text);
-    defer r.deinit(a);
-    defer joined.deinit(a);
-    defer rest.deinit(a);
-    defer lines.deinit(a);
-    defer from3.deinit(a);
-    defer forward.deinit();
-    defer cs.deinit(a);
-    defer back.deinit(a);
     defer reader.deinit(a);
+    var read_all = List(u8).init(a);
     defer read_all.deinit();
     var o: usize = 0;
     while (o < r.size()) {
