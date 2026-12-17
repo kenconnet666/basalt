@@ -881,7 +881,13 @@ const Alternatives = struct {
         if (n.data == .binary and n.data.binary.op == .pipe) {
             return self.collect(x, n.data.binary.lhs) and self.collect(x, n.data.binary.rhs);
         }
-        const ty: ?*Type = if (n.data == .null_lit) null else resolve_type(x, n);
+        // 联合成员里的 !E 是错误分支；单独写的 !T 是“可能出错的 T”（bang_type）
+        const marked: ?*ast.Node = switch (n.data) {
+            .error_enum_type => |base| base,
+            .unary => |u| if (u.op == .bang) u.operand else null,
+            else => null,
+        };
+        const ty: ?*Type = if (n.data == .null_lit) null else if (marked) |base| error_enum_type(x, resolve_type(x, base), base.span) else resolve_type(x, n);
         if (ty != null and is_error(ty.!)) return false;
         if (ty != null and ty.!.data == .error_set) {
             report(x, "S002", n.span, $"a legacy error set is not a result alternative; declare an enum and write '!{x.name(ty.!)}'");
@@ -912,10 +918,10 @@ pub fn error_enum_type(x: Ctx, base: *Type, span: ast.Span) *Type {
     return x.tt().error_enum(base);
 }
 
-// !T：T 是普通枚举时是联合里的错误分支（迁移期的写法）；别的类型是“可能出错的 T”
+// 单独写的 !T：“可能出错的 T”（联合成员里的 !E 在 Alternatives.collect 里处理）
 fn bang_type(x: Ctx, base: *Type, span: ast.Span) *Type {
     if (is_error(base)) return base;
-    if (base.data == .enum_) return error_enum_type(x, base, span);
+    if (base.data == .enum_) named_ready(x.c.w, base);
     if (base.data == .noreturn or base.data == .error_union or base.data == .error_set) {
         report(x, "S002", span, $"'!{x.name(base)}' isn't a type");
         return x.error_t();
