@@ -41,7 +41,7 @@ pub const Tools = struct {
         for *ch in dir {
             if (ch.* == '\\') ch.* = '/';
         }
-        const self_exe = (process.exe_path(a) catch null) orelse (mem.dupe(a, u8, "basalt") catch |err| { mem.free(a, dir); return err; });
+        const self_exe = (process.exe_path(a) catch null) ?? (mem.dupe(a, u8, "basalt") catch |err| { mem.free(a, dir); return err; });
         return .{ .a, .fs, .exe = self_exe, .cwd = dir };
     }
 
@@ -94,9 +94,7 @@ pub const Tools = struct {
     // ------------------------------------------------------------ 查分析的
 
     fn check(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
-        const found_o = self.open(a, out, args.file);
-        if (found_o == null) return;
-        var o = found_o;
+        var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
         var count: usize = 0;
         var errors: usize = 0;
@@ -132,12 +130,9 @@ pub const Tools = struct {
 
     // definition：声明的位置和它的说法、声明那一行、文档；references：声明（标出来）和每一处用到的地方
     fn lookup(self: *Tools, a: mem.Allocator, definition: bool, args: NameArgs, out: *Lines) void {
-        const found_o2 = self.open(a, out, args.file);
-        if (found_o2 == null) return;
-        var o = found_o2;
+        var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
-        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column);
-        if (at == null) { o.deinit(); return; }
+        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) ?? { o.deinit(); return; };
         if (definition) {
             const decl = queries.decl_at(an, o.unit, at);
             if (decl == null) {
@@ -158,7 +153,7 @@ pub const Tools = struct {
             out.add($"    {trimmed_line(an, decl)}");
             var rest = queries.doc_of(an, a, decl, if (r != null) r.kind else .function, o.text[b..e]).trim_end();
             while (rest.len > 0) { // 文档的每一行（同 C++ 版：去掉末尾的空白再按 \n 分）
-                const cut_at = rest.index_of("\n") orelse rest.len;
+                const cut_at = rest.index_of("\n") ?? rest.len;
                 out.add($"    | {rest[0..cut_at]}");
                 rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
             }
@@ -180,9 +175,7 @@ pub const Tools = struct {
     // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
     // 枚举成员；一样的排前面，再是开头对上的、含着的、按字的先后对上的（不分大小写），最多 100 个
     fn search(self: *Tools, a: mem.Allocator, args: SearchArgs, out: *Lines) void {
-        const found_o3 = self.open(a, out, args.file);
-        if (found_o3 == null) return;
-        var o = found_o3;
+        var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
         if (args.query.len == 0) {
             out.fail($"error: give 'query' (a name or part of one)");
@@ -196,8 +189,7 @@ pub const Tools = struct {
             if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
             if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin).!) continue; // 同一个声明（泛型的实例）只列一次
             const name = an.span_text(d.name);
-            const rank = match_rank(name, args.query);
-            if (rank == null) continue;
+            const rank = match_rank(name, args.query) ?? continue;
             hits.push(a, .{ .rank, .len = name.len, .d }).!;
         }
         hits.items.sort_by(Hit.less);
@@ -215,9 +207,7 @@ pub const Tools = struct {
     // import 的、同文件夹（basalt 里同文件夹别的文件 pub 的不用 import，光看这个文件看不出来）、auto import 的；每个名字一行
     // （声明的那一行）。默认只列同一个包里的（别的包、std 看 api）；all 连它们一起列
     fn context(self: *Tools, a: mem.Allocator, args: ContextArgs, out: *Lines) void {
-        const found_o4 = self.open(a, out, args.file);
-        if (found_o4 == null) return;
-        var o = found_o4;
+        var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
         const me = &an.prog.units.items[o.unit];
         var seen: Set(u64) = .{};
@@ -263,7 +253,7 @@ pub const Tools = struct {
         }
         var rest = docgen.module_outline(a, &p.units.items[0]).trim_end();
         while (rest.len > 0) {
-            const cut_at = rest.index_of_byte('\n') orelse rest.len;
+            const cut_at = rest.index_of_byte('\n') ?? rest.len;
             out.add($"{rest[0..cut_at]}");
             rest = if (cut_at < rest.len) rest[cut_at + 1 ..] else rest[rest.len..];
         }
@@ -295,18 +285,14 @@ pub const Tools = struct {
     }
 
     fn symbols(self: *Tools, a: mem.Allocator, args: FileArgs, out: *Lines) void {
-        const found_o5 = self.open(a, out, args.file);
-        if (found_o5 == null) return;
-        var o = found_o5;
+        var o = self.open(a, out, args.file) ?? return;
         walk_symbols(out, queries.document_symbols(o.an, a, o.unit, .utf16), 0);
         o.deinit();
     }
 
     // 第 line～end_line 行（从 1 数，最多 100 行）：每行原样，下面是这行上推出来的类型和每个名字的说法（同一个只一次）
     fn types(self: *Tools, a: mem.Allocator, args: TypesArgs, out: *Lines) void {
-        const found_o6 = self.open(a, out, args.file);
-        if (found_o6 == null) return;
-        var o = found_o6;
+        var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
         const lines = o.lines.count() as i64;
         if (args.line < 1 or args.line > lines) {
@@ -314,7 +300,7 @@ pub const Tools = struct {
             o.deinit();
             return;
         }
-        const last = #min(#min(args.end_line orelse args.line, lines), args.line + 99);
+        const last = #min(#min(args.end_line ?? args.line, lines), args.line + 99);
         const line_of_off: Fn(u32) i64 = |off| => (an.position(o.unit, off, .utf8).line as i64) + 1;
         var n = args.line;
         while (n <= last) : (n += 1) {
@@ -336,12 +322,9 @@ pub const Tools = struct {
 
     // 改名：一个名字和用到它的地方都改成 new_name（一个文件一段，列出每一处），写回文件；dry_run 只列出来
     fn rename(self: *Tools, a: mem.Allocator, args: RenameArgs, out: *Lines) void {
-        const found_o7 = self.open(a, out, args.file);
-        if (found_o7 == null) return;
-        var o = found_o7;
+        var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
-        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column);
-        if (at == null) { o.deinit(); return; }
+        const at = self.name_or_fail(a, out, &o, args.line, args.name, args.column) ?? { o.deinit(); return; };
         const edits = switch (queries.rename_edits(an, a, o.unit, at, args.new_name)) {
             .why => |why| {
                 out.fail($"error: can't rename: {why}");
@@ -368,11 +351,9 @@ pub const Tools = struct {
     // 快速修复和重构（同编辑器的灯泡）：一段上能做的，编号、种类、标题，下面一行一处改动；apply 给编号时套上、写回文件。
     // 段是 line[:column] 到 end_line[:end_column]（不写列：整行）；抽成常量要正好选中一个表达式
     fn actions(self: *Tools, a: mem.Allocator, args: ActionArgs, out: *Lines) void {
-        const found_o8 = self.open(a, out, args.file);
-        if (found_o8 == null) return;
-        var o = found_o8;
+        var o = self.open(a, out, args.file) ?? return;
         const an = o.an;
-        const last = args.end_line orelse args.line;
+        const last = args.end_line ?? args.line;
         const begin = (if (args.column) |c| offset_at(&o.lines, args.line, c) else offset_at(&o.lines, args.line, 1));
         if (begin == null) {
             out.fail($"error: line {args.line} isn't in {self.shown(a, o.path)}");
@@ -564,7 +545,7 @@ pub const Tools = struct {
             out.fail($"error: give 'line' (1-based, inside the file) and 'name'");
             return null;
         }
-        return name_at(&o.lines, line as u32, name, column) orelse {
+        return name_at(&o.lines, line as u32, name, column) ?? {
             out.fail($"error: no '{name}' on line {line} of {self.shown(a, o.path)}");
             return null;
         };
@@ -661,7 +642,7 @@ const Lines = struct {
     fn raw(self: *Lines, s: []const u8) void {
         var rest = s.trim_end();
         while (rest.len > 0) {
-            const cut = rest.index_of("\n") orelse rest.len;
+            const cut = rest.index_of("\n") ?? rest.len;
             var l = rest[0..cut];
             if (l.len > 0 and l[^1] == '\r') l = l[0..^1];
             self.add($"{l}");
@@ -912,8 +893,7 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
             best = i;
         }
     }
-    const b = best;
-    if (b == null) return null;
+    const b = best ?? return null;
     return ix.line_start(line) + (b as u32);
 }
 
@@ -1035,10 +1015,8 @@ fn parse_place(s: []const u8) ?Place {
             end_column = r.column;
         }
     }
-    const c1 = head.last_index_of(":");
-    if (c1 == null) return null;
-    const n1 = number(head[c1 + 1 ..]);
-    if (n1 == null) return null;
+    const c1 = head.last_index_of(":") ?? return null;
+    const n1 = number(head[c1 + 1 ..]) ?? return null;
     const before = head[0..c1];
     if (before.last_index_of(":")) |c0| {
         if (number(before[c0 + 1 ..])) |n0| return .{ .file = before[0..c0], .line = n0, .column = n1, .end_line, .end_column };
@@ -1050,9 +1028,9 @@ const LineCol = struct { line: i64, column: ?i64 };
 
 fn line_col(s: []const u8) ?LineCol {
     if (s.index_of(":")) |c| {
-        return .{ .line = number(s[0..c]) orelse return null, .column = number(s[c + 1 ..]) orelse return null };
+        return .{ .line = number(s[0..c]) ?? return null, .column = number(s[c + 1 ..]) ?? return null };
     }
-    return .{ .line = number(s) orelse return null, .column = null };
+    return .{ .line = number(s) ?? return null, .column = null };
 }
 
 fn number(s: []const u8) ?i64 {

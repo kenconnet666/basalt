@@ -79,7 +79,7 @@ pub const Server = struct {
         self.req = .{
             .srv = self,
             .head = &self.head,
-            .body = BodyReader.init(&self.in, framing, self.head.content_length orelse 0),
+            .body = BodyReader.init(&self.in, framing, self.head.content_length ?? 0),
             .keep_alive = self.head.keep_alive,
         };
         self.active = true;
@@ -184,11 +184,11 @@ pub const Request = struct {
             try self.respond(400, &.{}, "");
             return error.bad_header;
         }
-        if (!((self.head.get("sec-websocket-version") orelse "") == "13")) {
+        if (!((self.head.get("sec-websocket-version") ?? "") == "13")) {
             try self.respond(426, &.{.{ .name = "Sec-WebSocket-Version", .value = "13" }}, "");
             return error.bad_header;
         }
-        const key = self.head.get("sec-websocket-key") orelse "";
+        const key = self.head.get("sec-websocket-key") ?? "";
         var raw: [32]u8 = undefined;
         const n = base64.decode(&raw, key) catch 0;
         if (n != 16) {

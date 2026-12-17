@@ -95,8 +95,7 @@ pub fn os_touch_path(path: []const u8) !void {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
-    const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null);
-    if (h == null) return win_error();
+    const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) ?? return win_error();
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
     var now: u64 = 0;
     GetSystemTimeAsFileTime(&now);
@@ -168,8 +167,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     var wide: WidePath = undefined;
     const w = wide_path(pat[0 .. path.len + 2], &wide) catch |err| { rollback(); return err; };
     var fd: FindData = undefined;
-    const h = FindFirstFileW(w, &fd);
-    if (h == null) { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; }
+    const h = FindFirstFileW(w, &fd) ?? { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) { const exit_value: ![]DirEntry = win_error(); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
     while (true) {
         var name: [1040]u8 = undefined;

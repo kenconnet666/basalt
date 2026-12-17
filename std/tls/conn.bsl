@@ -854,9 +854,7 @@ const Handshake = struct {
             if (!reneg_ok) return error.handshake_failure;
             h.retry = false;
             h.v12 = true;
-            const found_suite = suite12(suite_id, &h.rsa_auth);
-            if (found_suite == null) return error.illegal_parameter;
-            h.suite = found_suite;
+            h.suite = suite12(suite_id, &h.rsa_auth) ?? return error.illegal_parameter;
             return h;
         }
         if (version != 0x0304) return error.protocol_version;
@@ -1032,7 +1030,7 @@ const Handshake = struct {
                 try certs.push(self.c.a, cert);
             }
             if (certs.items.len == 0) return error.bad_certificate;
-            const now = self.opts.now orelse time.DateTime.now_utc().to_unix();
+            const now = self.opts.now ?? time.DateTime.now_utc().to_unix();
             x509.verify_chain(certs.items, self.opts.roots, self.opts.host, now) catch |e| {
                 self.c.cert_failure = e;
                 return error.bad_certificate;
@@ -1198,14 +1196,11 @@ pub const ServerKey = union(enum) {
     // PEM：PKCS#8 的 "PRIVATE KEY"（EC、Ed25519、RSA）、SEC 1 的 "EC PRIVATE KEY"、PKCS#1 的 "RSA PRIVATE KEY"
     pub fn from_pem(pem: []const u8) !ServerKey {
         var der_buf: [4096]u8 = undefined;
-        const begin = pem.index_of("-----BEGIN ");
-        if (begin == null) return error.decode_error;
-        const label_end = pem[begin + 11 ..].index_of("-----");
-        if (label_end == null) return error.decode_error;
+        const begin = pem.index_of("-----BEGIN ") ?? return error.decode_error;
+        const label_end = pem[begin + 11 ..].index_of("-----") ?? return error.decode_error;
         const label = pem[begin + 11 .. begin + 11 + label_end];
         const body_start = begin + 11 + label_end + 5;
-        const end = pem[body_start..].index_of("-----END");
-        if (end == null) return error.decode_error;
+        const end = pem[body_start..].index_of("-----END") ?? return error.decode_error;
         const n = base64.decode(&der_buf, pem[body_start .. body_start + end]) catch return error.decode_error;
         const der = der_buf[0..n];
         if (label == "EC PRIVATE KEY") return ec_private_key(der, null);
@@ -1243,8 +1238,7 @@ fn ec_private_key(der: []const u8, curve_outer: ?[]const u8) !ServerKey {
         var cd = x509.Der{ .s = c };
         curve = cd.expect(0x06) catch return error.decode_error;
     }
-    const oid = curve;
-    if (oid == null) return error.decode_error;
+    const oid = curve ?? return error.decode_error;
     if (oid == "\x2a\x86\x48\xce\x3d\x03\x01\x07" and secret.len == 32) {
         var s32: [32]u8 = undefined;
         mem.copy(&s32, secret);

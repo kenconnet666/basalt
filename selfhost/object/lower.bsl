@@ -96,7 +96,7 @@ const Context = struct {
     // 一个定义只写一次。形参和局部变量随调用点分配，不复用上一次展开的 HIR 指针映射。
     fn origin(self: *Context, f: *hir.Function) !u32 {
         if (self.origins.get(f)) |id| return id;
-        const sig = (f.ty orelse return error.unsupported).data.function;
+        const sig = (f.ty ?? return error.unsupported).data.function;
         const params = try mem.alloc(self.arena.allocator(), schema.Type, sig.params.len);
         for ty, i in sig.params, [0..) { params[i] = try self.describe(ty); }
         const id = self.inlinees.len() as u32;
@@ -109,11 +109,10 @@ const Context = struct {
     fn prepare(self: *Context, f: *hir.Function, scope: u32, depth: usize) !*Instance {
         if (depth > 64 or f.is_extern or f.has_errors or f.variadic or f.naked or f.promise != null or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
         if (f.kernel != null or f.comptime_only or f.version_of != null or f.versions.items.len != 0) return error.unsupported;
-        const sig = (f.ty orelse return error.unsupported).data.function;
-        const stmts = (f.body orelse return error.unsupported).stmts.items;
+        const sig = (f.ty ?? return error.unsupported).data.function;
+        const stmts = (f.body ?? return error.unsupported).stmts.items;
         if (stmts.len == 0 or stmts[^1].data != .return_ or stmts[^1].span.unit != f.unit) return error.unsupported;
-        const ret = stmts[^1].data.return_.value;
-        if (ret == null) return error.unsupported;
+        const ret = stmts[^1].data.return_.value ?? return error.unsupported;
         if (ret.ty != sig.ret or f.params.len != sig.params.len) return error.unsupported;
         const body = stmts[0..^1];
         if (self.locals.len() + f.params.len + body.len > 65535) return error.unsupported;
@@ -130,14 +129,13 @@ const Context = struct {
         }
         for s, i in body, [0..) {
             if (s.data != .var_ or s.span.unit != f.unit) return error.unsupported;
-            const init = s.data.var_.init;
-            if (init == null) return error.unsupported;
+            const init = s.data.var_.init ?? return error.unsupported;
             if (init.data != .call or init.ty != s.data.var_.local.ty) return error.unsupported;
             const call = init.data.call;
             const callee = call.callee;
             if (callee.variadic or callee.has_errors or call.tail) return error.unsupported;
             if (!callee.is_extern and !callee.inline_always) return error.unsupported;
-            const signature = (callee.ty orelse return error.unsupported).data.function;
+            const signature = (callee.ty ?? return error.unsupported).data.function;
             if (signature.ret != init.ty or signature.params.len != call.args.len) return error.unsupported;
             const args = try mem.alloc(a, u32, call.args.len);
             for arg, j in call.args, [0..) {
@@ -172,7 +170,7 @@ const Instance = struct {
 
     fn index(self: *Instance, x: *hir.Expr) !u32 {
         if (x.data != .local) return error.unsupported;
-        return self.slots.get(x.data.local) orelse return error.unsupported;
+        return self.slots.get(x.data.local) ?? return error.unsupported;
     }
 };
 

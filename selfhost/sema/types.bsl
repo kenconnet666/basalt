@@ -1335,8 +1335,7 @@ fn write_fn(a: mem.Allocator, out: *List(u8), f: *const FnInfo, key: bool, open:
 
 // 类型里有没有 <error>（具名类型不往里看）
 pub fn has_error(t: ?*const Type) bool {
-    const x = t;
-    if (x == null) return false;
+    const x = t ?? return false;
     switch (x.data) {
         .error_ => return true,
         .pointer => |p| return has_error(p.elem),

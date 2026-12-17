@@ -536,8 +536,7 @@ fn from_mem(e: *Emitter, m: *llvm.Value, mt: *llvm.Type, vt: *llvm.Type) *llvm.V
 pub fn cpu_supports(e: *Emitter, feature: []const u8) *llvm.Value {
     if (!e.opts.platform.is_x86() and e.opts.platform.arch != .aarch64) return e.bool_const(false); // 还没问 riscv_hwprobe / LoongArch 的 HWCAP（移植中）：基线以外的当没有
     if (e.opts.platform.arch == .aarch64) { // aarch64：问运行时（Linux / 安卓读 AT_HWCAP，macOS 问 sysctl；runtime/basalt_rt.c 的 bs_cpu_has_arm）
-        const id = arm_feature_index(feature);
-        if (id == null) return e.bool_const(false);
+        const id = arm_feature_index(feature) ?? return e.bool_const(false);
         const i32_t = e.int_t(32);
         const f = e.runtime("bs_cpu_has_arm", i32_t, &.{i32_t}, false);
         const r = e.call_rt(f, &.{e.i32_const(id)});
@@ -749,7 +748,7 @@ fn masked(e: *Emitter, x: *hir.Expr, it: hir.Intrinsic, v: []Val) Val {
     }
     // 切片：debug 档查 mask 是的分量没越界（连着的看分量的编号、散着的看下标；负的下标当无符号数也越界）
     if (it.args[0].ty.data == .slice and e.opts.checks) {
-        const at = lanes orelse iota(e, vi.len);
+        const at = lanes ?? iota(e, vi.len);
         const oob = api.build_i_cmp(e.b, .uge, at, e.splat(v[0].b.!, vi.len), "");
         const bad = e.call_intrinsic("llvm.vector.reduce.or", &.{api.type_of(oob)}, &.{api.build_and(e.b, oob, mask, "")});
         e.require(api.build_not(e.b, bad, ""), || => {

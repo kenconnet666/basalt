@@ -124,8 +124,7 @@ extern fn ___tracy_fiber_leave() void;
 // 开始等锁
 pub fn lock_wait(addr: *anyopaque, name: []const u8, shared: bool, read: bool) void {
     if (builtin.profile) {
-        const c = lockable(addr, name, shared);
-        if (c == null) return;
+        const c = lockable(addr, name, shared) ?? return;
         if (read) _ = ___tracy_before_lock_shared_shared_lockable_ctx(c) else if (shared) _ = ___tracy_before_lock_shared_lockable_ctx(c) else _ = ___tracy_before_lock_lockable_ctx(c);
     }
 }
@@ -133,8 +132,7 @@ pub fn lock_wait(addr: *anyopaque, name: []const u8, shared: bool, read: bool) v
 // 拿到锁了
 pub fn lock_got(addr: *anyopaque, name: []const u8, shared: bool, read: bool) void {
     if (builtin.profile) {
-        const c = lockable(addr, name, shared);
-        if (c == null) return;
+        const c = lockable(addr, name, shared) ?? return;
         if (read) ___tracy_after_lock_shared_shared_lockable_ctx(c) else if (shared) ___tracy_after_lock_shared_lockable_ctx(c) else ___tracy_after_lock_lockable_ctx(c);
     }
 }
@@ -142,8 +140,7 @@ pub fn lock_got(addr: *anyopaque, name: []const u8, shared: bool, read: bool) vo
 // 试着拿锁（不等）的结果
 pub fn lock_tried(addr: *anyopaque, name: []const u8, shared: bool, read: bool, acquired: bool) void {
     if (builtin.profile) {
-        const c = lockable(addr, name, shared);
-        if (c == null) return;
+        const c = lockable(addr, name, shared) ?? return;
         const got: i32 = if (acquired) 1 else 0;
         if (read) ___tracy_after_try_lock_shared_shared_lockable_ctx(c, got) else if (shared) ___tracy_after_try_lock_shared_lockable_ctx(c, got) else ___tracy_after_try_lock_lockable_ctx(c, got);
     }
@@ -152,8 +149,7 @@ pub fn lock_tried(addr: *anyopaque, name: []const u8, shared: bool, read: bool, 
 // 要放锁了
 pub fn lock_release(addr: *anyopaque, name: []const u8, shared: bool, read: bool) void {
     if (builtin.profile) {
-        const c = lockable(addr, name, shared);
-        if (c == null) return;
+        const c = lockable(addr, name, shared) ?? return;
         if (read) ___tracy_before_unlock_shared_shared_lockable_ctx(c) else if (shared) ___tracy_before_unlock_shared_lockable_ctx(c) else ___tracy_before_unlock_lockable_ctx(c);
     }
 }

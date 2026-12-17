@@ -36,13 +36,12 @@ pub const Url = struct {
 
 // scheme://[用户@]主机[:端口][/路径][?查询][#片段]；端口默认 http 80、https 443
 pub fn parse_url(s: []const u8) !Url {
-    const sep = s.index_of("://");
-    if (sep == null) return error.bad_url;
+    const sep = s.index_of("://") ?? return error.bad_url;
     const scheme = s[0..sep];
     if (scheme.len == 0) return error.bad_url;
     var rest = s[sep + 3 ..];
     if (rest.index_of_byte('#')) |h| rest = rest[0..h];
-    const path_at = index_of_any(rest, "/?") orelse rest.len;
+    const path_at = index_of_any(rest, "/?") ?? rest.len;
     var authority = rest[0..path_at];
     var target = rest[path_at..];
     if (target.len == 0) target = "/";
@@ -50,8 +49,7 @@ pub fn parse_url(s: []const u8) !Url {
     var url = Url{ .scheme, .host = authority, .port = 0, .target };
     var port_text: []const u8 = "";
     if (authority.len > 0 and authority[0] == '[') {
-        const close = authority.index_of_byte(']');
-        if (close == null) return error.bad_url;
+        const close = authority.index_of_byte(']') ?? return error.bad_url;
         url.host = authority[1..close];
         url.ipv6 = true;
         if (close + 1 < authority.len) {
@@ -150,7 +148,7 @@ pub const Client = struct {
         var acc: [28]u8 = undefined;
         const want = accept_key(&acc, key);
         const ok = resp.head.status == 101 and resp.head.has_token("upgrade", "websocket") and
-            resp.head.has_token("connection", "upgrade") and (resp.head.get("sec-websocket-accept") orelse "") == want;
+            resp.head.has_token("connection", "upgrade") and (resp.head.get("sec-websocket-accept") ?? "") == want;
         if (!ok) {
             resp.deinit();
             return error.websocket_handshake;
@@ -207,8 +205,7 @@ pub const Client = struct {
             sock = io.TcpStream.connect(self.io, addr) catch continue;
             break;
         }
-        const s = sock;
-        if (s == null) { mem.free(self.a, addrs); return error.connect_failed; }
+        const s = sock ?? { mem.free(self.a, addrs); return error.connect_failed; };
         const resp = mem.create(self.a, Response) catch {
             s.close(self.io);
             mem.free(self.a, addrs);
@@ -237,7 +234,7 @@ pub const Client = struct {
                 };
                 sys_roots = store.roots();
             }
-            const roots = opts.roots orelse &sys_roots;
+            const roots = opts.roots ?? &sys_roots;
             resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{ .host = url.host, .roots, .alpn = &.{"http/1.1"}, .diagnostics = opts.tls_diagnostics }) catch {
                 resp.deinit();
                 store.deinit();
@@ -283,8 +280,7 @@ pub const Client = struct {
         cw.flush() catch return error.write_failed;
         // 响应头（1xx 的跳过）
         while (true) {
-            const head_text = (try resp.input.read_head());
-            if (head_text == null) return error.truncated;
+            const head_text = (try resp.input.read_head()) ?? return error.truncated;
             resp.stale = false;
             try parse_response(head_text, &resp.head);
             if (resp.head.status >= 200 or (upgrade and resp.head.status == 101)) break;
@@ -294,7 +290,7 @@ pub const Client = struct {
             else if (resp.head.chunked) .chunked
             else if (resp.head.content_length != null) .length
             else .until_close;
-        resp.body = BodyReader.init(&resp.input, framing, resp.head.content_length orelse 0);
+        resp.body = BodyReader.init(&resp.input, framing, resp.head.content_length ?? 0);
         if (opts.decompress and framing != .none) {
             switch (resp.head.encoding) {
                 .gzip, .deflate => {
@@ -384,7 +380,7 @@ fn resolve(buf: *[2048]u8, base: Url, loc: []const u8) ![]const u8 {
     if (loc.len > 0 and loc[0] == '/') {
         ww.write(loc) catch return error.bad_url;
     } else {
-        const path = base.target[0 .. index_of_any(base.target, "?") orelse base.target.len];
+        const path = base.target[0 .. index_of_any(base.target, "?") ?? base.target.len];
         var dir = path.len;
         while (dir > 0 and path[dir - 1] != '/') dir -= 1;
         ww.write(path[0..dir]) catch return error.bad_url;

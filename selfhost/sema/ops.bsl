@@ -14,8 +14,7 @@ import .types;
 
 // t 的重载（names 里有一个写了的才算；没写运算符的枚举照普通的算）；不是具名类型给 null
 pub fn op_type(t: *Type, names: []const []const u8) ?*Type {
-    const nd = t.named();
-    if (nd == null) return null;
+    const nd = t.named() ?? return null;
     if (t.data == .enum_) {
         for n in names {
             if (nd.ops.contains(n)) return t;
@@ -42,13 +41,11 @@ fn converts(b: *Body, e: *hir.Expr, to: *Type) bool {
 
 // 在 t 的重载里按实参挑：先找每个实参的类型都一模一样的（参数是 *T、实参是 T 也算，自动取地址），再找都能不丢信息落过去的
 fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.Function {
-    const fs = t.named().!.ops.get_ptr(name);
-    if (fs == null) return null;
+    const fs = t.named().!.ops.get_ptr(name) ?? return null;
     var best: ?*hir.Function = null;
     var best_score: usize = 0;
     for f in fs.items {
-        const sc = match_score(b, f, args);
-        if (sc == null) continue;
+        const sc = match_score(b, f, args) ?? continue;
         if (best == null or sc > best_score) {
             best = f;
             best_score = sc;
@@ -60,8 +57,7 @@ fn pick_op(b: *Body, t: *Type, name: []const u8, args: []const *hir.Expr) ?*hir.
 // f 收得下这些实参时，一模一样的有几个（参数是 *T、实参是 T 也算一模一样，自动取地址）；别的都要能不丢信息落过去，不然是 null。
 // 挑重载按它从大到小，一样多的按写的先后（同 C++ 的重载决议按转换的好坏排）
 fn match_score(b: *Body, f: *hir.Function, args: []const *hir.Expr) ?usize {
-    const sig = f.ty;
-    if (sig == null) return null;
+    const sig = f.ty ?? return null;
     const ps = sig.data.function.params;
     if (ps.len != args.len) return null;
     var n: usize = 0;
@@ -86,8 +82,7 @@ fn free_op(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*
 }
 
 fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Function {
-    const list = c.ops.get_ptr(name);
-    if (list == null) return null;
+    const list = c.ops.get_ptr(name) ?? return null;
     var cands: List(OpCand) = .{};
     for i in list.items { gather_ops(c.w, c, i, null, &cands, 0); }
     var best: ?OpCand = null;
@@ -96,8 +91,7 @@ fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr
         const s = cd.sym;
         if (s.generic) continue;
         resolve(c, s);
-        const sc = match_score(b, s.func orelse continue, args);
-        if (sc == null) continue;
+        const sc = match_score(b, s.func ?? continue, args) ?? continue;
         if (best == null or sc > best_score) {
             best = cd;
             best_score = sc;
@@ -111,8 +105,7 @@ fn find_free_op(b: *Body, c: *Checker, name: []const u8, args: []const *hir.Expr
     }
     for cd in cands.items { // 再找泛型的
         if (!cd.sym.generic or !generic_fits(b, cd.sym, args)) continue;
-        const f = instantiate(b, cd.sym, args, at);
-        if (f == null) continue;
+        const f = instantiate(b, cd.sym, args, at) ?? continue;
         if (cd.via) |v| v.used = true;
         const outcome: ?*hir.Function = f;
         cands.deinit(b.al());
@@ -133,9 +126,8 @@ fn gather_ops(w: *World, m: *Checker, i: u32, via: ?*Symbol, out: *List(OpCand),
         .alias => {
             if (s.unit == no_unit or depth >= 8) return;
             const t = &w.mods[s.unit];
-            const l = t.ops.get_ptr(s.member);
-            if (l == null) return;
-            for j in l.items { gather_ops(w, t, j, via orelse s, out, depth + 1); }
+            const l = t.ops.get_ptr(s.member) ?? return;
+            for j in l.items { gather_ops(w, t, j, via ?? s, out, depth + 1); }
         },
         else => {},
     }
@@ -192,12 +184,10 @@ fn instantiate(b: *Body, s: *Symbol, args: []const *hir.Expr, at: ast.Span) ?*hi
 
 // 只有一份 n 个参数的重载时它第 i 个参数的类型（.{ … }、.名字 这种要类型的实参按它查）
 fn only_param(t: *Type, name: []const u8, n: usize, i: usize) ?*Type {
-    const fs = t.named().!.ops.get_ptr(name);
-    if (fs == null) return null;
+    const fs = t.named().!.ops.get_ptr(name) ?? return null;
     var r: ?*Type = null;
     for f in fs.items {
-        const sig = f.ty;
-        if (sig == null) continue;
+        const sig = f.ty ?? continue;
         if (sig.data.function.params.len != n) continue;
         if (r != null) return null;
         r = sig.data.function.params[i];
@@ -219,9 +209,7 @@ fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) 
         var x: *hir.Expr = undefined;
         const owner = f.owner;
         if (ptr_to(p, a.ty) or (owner != null and ptr_to(p, owner.!) and a.ty.data == .pointer)) {
-            const found_x = self_value(b, a, p, owner orelse a.ty, n_span(b, a), f.display);
-            if (found_x == null) return error_expr(b, span);
-            x = found_x;
+            x = self_value(b, a, p, owner ?? a.ty, n_span(b, a), f.display) ?? return error_expr(b, span);
         } else {
             x = coerce(b, a, p);
         }
@@ -267,7 +255,7 @@ fn overloaded_binary(b: *Body, name: []const u8, x: *hir.Expr, y: *hir.Expr, spa
 // y 为空时按左边的重载查右边
 pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: ?*hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
     const lt = op_type(x.ty, &.{name});
-    const y = y0 orelse (if (lt != null) op_operand(b, rhs.!, lt, name, 2, 1) else check(b, rhs.!, null));
+    const y = y0 ?? (if (lt != null) op_operand(b, rhs.!, lt, name, 2, 1) else check(b, rhs.!, null));
     if (is_err(y.ty)) return error_expr(b, span);
     if (overloaded_binary(b, name, x, y, span, op_span)) |result| return result;
     if (flags_enum(x.ty) and x.ty == y.ty) {
@@ -285,7 +273,7 @@ pub fn op_binary(b: *Body, name: []const u8, x: *hir.Expr, rhs: ?*ast.Node, y0: 
         rep(b, "S002", op_span, $"can't use '{name[8..]}' on {tname(b, x.ty)} and {tname(b, y.ty)}");
         return error_expr(b, span);
     }
-    return no_op(b, lt orelse y.ty, name, op_span, if (lt != null) y else x);
+    return no_op(b, lt ?? y.ty, name, op_span, if (lt != null) y else x);
 }
 
 // 只写了返回 bool 的 == / < 时推出别的比较：!= 是 !(==)，> 是 < 两边换，<= 是 !(两边换的 <)，>= 是 !(<)。
@@ -400,14 +388,12 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
         hi = check(b, h, null);
     } else { // 上界用 a.len()
         const lf = lenf.!;
-        const sig = lf.ty;
-        if (sig == null) return error_expr(b, n.span);
+        const sig = lf.ty ?? return error_expr(b, n.span);
         if (sig.data.function.params.len != 1) {
             rep(b, "S012", n.span, $"'{t.named().!.display}.len' should take only self");
             return error_expr(b, n.span);
         }
-        const self = self_value(b, base, sig.data.function.params[0], t, se.base.span, "len");
-        if (self == null) return error_expr(b, n.span);
+        const self = self_value(b, base, sig.data.function.params[0], t, se.base.span, "len") ?? return error_expr(b, n.span);
         const xs = mem.alloc(b.al(), *hir.Expr, 1).!;
         xs[0] = self;
         hi = mk(b, sig.data.function.ret, n.span, .{ .call = .{ .callee = lf, .args = xs } });
@@ -501,11 +487,10 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
             const idx = mk(b, tt.usize_t(), span, .{ .int = i as i512 });
             const ex = mk(b, t.data.array.elem, span, .{ .index = .{ .base = x, .index = idx, .checked = false } });
             const ey = mk(b, t.data.array.elem, span, .{ .index = .{ .base = y, .index = idx, .checked = false } });
-            const e = value_eq(b, ex, ey, span);
-            if (e == null) return null;
+            const e = value_eq(b, ex, ey, span) ?? return null;
             all = if (all) |prev| mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = prev, .rhs = e } }) else e;
         }
-        return all orelse mk(b, tt.bool_t, span, .{ .bool_ = true });
+        return all ?? mk(b, tt.bool_t, span, .{ .bool_ = true });
     }
     if (t.named() != null) {
         named_ready(b.x.c.w, t); // 它的 @derive 先生成
@@ -531,7 +516,7 @@ pub fn fields_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span,
         all = if (all) |prev| mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = prev, .rhs = e } }) else e;
     }
     if (bad.* != null) return null;
-    return all orelse mk(b, tt.bool_t, span, .{ .bool_ = true });
+    return all ?? mk(b, tt.bool_t, span, .{ .bool_ = true });
 }
 
 // 一对值的 <：数、bool、枚举按整数，结构体用它的 operator<；不支持给 null（字符串不收）
@@ -638,10 +623,8 @@ fn membership_value(b: *Body, pre: *hir.Block, x: *hir.Expr, span: ast.Span) *hi
 
 fn contains_call(b: *Body, n: *ast.Node, ie: ast.InExpr, set: *hir.Expr, c: ast.Call) *hir.Expr {
     if (call_builtin_method(b, n, c, set, ie.set.span, "contains")) |result| return result;
-    const func = contains_method(b, set, ie.op_span);
-    if (func == null) return error_expr(b, n.span);
-    const self = self_value(b, set, func.ty.!.data.function.params[0], func.owner.!, ie.set.span, func.display);
-    if (self == null) return error_expr(b, n.span);
+    const func = contains_method(b, set, ie.op_span) ?? return error_expr(b, n.span);
+    const self = self_value(b, set, func.ty.!.data.function.params[0], func.owner.!, ie.set.span, func.display) ?? return error_expr(b, n.span);
     return call_direct(b, n, func, self, c);
 }
 
@@ -653,8 +636,7 @@ fn contains_method(b: *Body, set: *hir.Expr, op_span: ast.Span) ?*hir.Function {
         rep(b, "S012", op_span, $"'in' calls 'contains', and {tname(b, set.ty)} has no method 'contains'");
         return null;
     }
-    const sig = func.ty;
-    if (sig == null) return null;
+    const sig = func.ty ?? return null;
     if (sig.data.function.params.len != 2) {
         rep(b, "S012", op_span, $"'{func.display}' should take self and the value for 'in'");
         return null;
@@ -680,12 +662,10 @@ fn symbol_membership(b: *Body, x: *hir.Expr, set: *hir.Expr, negated: bool, span
             rep(b, "S012", op_span, $"{tname(b, set.ty)} has no method 'contains'");
             return error_expr(b, span);
         }
-        const f = (if (sym.generic) instantiate(b, sym, &.{ recv, x }, op_span) else sym.func);
-        if (f == null) return error_expr(b, span);
+        const f = (if (sym.generic) instantiate(b, sym, &.{ recv, x }, op_span) else sym.func) ?? return error_expr(b, span);
         result = call_op(b, f, &.{ recv, x }, span);
     } else {
-        const f = contains_method(b, set, op_span);
-        if (f == null) return error_expr(b, span);
+        const f = contains_method(b, set, op_span) ?? return error_expr(b, span);
         result = call_op(b, f, &.{ set, x }, span);
     }
     if (result.data != .call) return result;

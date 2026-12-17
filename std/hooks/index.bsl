@@ -54,8 +54,7 @@ fn c_alloc(size: usize, align: usize) ?*anyopaque {
     const al = #max(align, head);
     const total = #checked_add(size, al);
     if (total == null) return null; // 对齐的指针前面至少留得下头
-    const raw = heap.gpa().alloc(total, head);
-    if (raw == null) return null;
+    const raw = heap.gpa().alloc(total, head) ?? return null;
     const base = #int_from_ptr(raw);
     const user = mem.align_forward(base + head, al);
     const h = #ptr_from_int(*Head, user - head);
@@ -72,25 +71,21 @@ export fn bs_c_malloc(size: usize) ?*anyopaque {
 }
 
 export fn bs_c_calloc(n: usize, size: usize) ?*anyopaque {
-    const total = #checked_mul(n, size);
-    if (total == null) return null;
-    const p = c_alloc(total, head);
-    if (p == null) return null;
+    const total = #checked_mul(n, size) ?? return null;
+    const p = c_alloc(total, head) ?? return null;
     mem.set(#ptr_from_int([*]u8, #int_from_ptr(p))[0..total], 0);
     return p;
 }
 
 export fn bs_c_free(p: ?*anyopaque) void {
-    const u = p;
-    if (u == null) return;
+    const u = p ?? return;
     const h = c_head(u);
     heap.gpa().free(#ptr_from_int([*]u8, #int_from_ptr(u) - h.offset), h.size, head);
 }
 
 // realloc(p, n)：放得下就原地（变小也原地），不然另要一块、拷过去；n 为 0 时放掉、给 null（同 glibc）
 export fn bs_c_realloc(p: ?*anyopaque, size: usize) ?*anyopaque {
-    const u = p;
-    if (u == null) return c_alloc(size, head);
+    const u = p ?? return c_alloc(size, head);
     if (size == 0) {
         bs_c_free(u);
         return null;
@@ -98,8 +93,7 @@ export fn bs_c_realloc(p: ?*anyopaque, size: usize) ?*anyopaque {
     const h = c_head(u);
     const room = h.size - h.offset;
     if (size <= room) return u;
-    const n = c_alloc(size, head);
-    if (n == null) return null;
+    const n = c_alloc(size, head) ?? return null;
     const src = #ptr_from_int([*]const u8, #int_from_ptr(u));
     mem.copy(#ptr_from_int([*]u8, #int_from_ptr(n))[0..size], src[0..room]);
     bs_c_free(u);
@@ -275,7 +269,7 @@ export fn bs_tasks_default() *anyopaque {
             if (tasks.Pool.init(heap.gpa(), .{})) |p| default_pool = p else |_| {}
         }
     });
-    return default_pool orelse #panic("hooks: can't create the task pool");
+    return default_pool ?? #panic("hooks: can't create the task pool");
 }
 
 // 能同时干活的线程数（池子的线程 + 等着的调用方）
@@ -300,8 +294,7 @@ export fn bs_tasks_spawn(pool: *anyopaque, f: *fn (?*anyopaque) void, ctx: ?*any
 
 // 等它做完（这个线程先去干池子里别的活）、放掉句柄；句柄是 null 时什么都不做
 export fn bs_tasks_wait(h: ?*anyopaque) void {
-    const p = h;
-    if (p == null) return;
+    const p = h ?? return;
     const t = p as *CTask;
     t.g.wait();
     mem.destroy(heap.gpa(), t);

@@ -24,8 +24,7 @@ const Target = struct { name: []const u8, func: *hir.Function };
 pub fn delegates(x: Ctx, t: *Type) void {
     if (t.data != .struct_) return;
     const nd = t.named().!;
-    const decl = nd.decl;
-    if (decl == null) return;
+    const decl = nd.decl ?? return;
     if (decl.data != .container_type) return;
     const info = t.data.struct_;
     const w = x.c.w;
@@ -35,8 +34,7 @@ pub fn delegates(x: Ctx, t: *Type) void {
     for fd in decl.data.container_type.fields {
         for *a in fd.attrs {
             if (a.name != "delegate") continue;
-            const fi = info.field_index(fd.name);
-            if (fi == null) continue;
+            const fi = info.field_index(fd.name) ?? continue;
             var ft = info.fields.items[fi].ty;
             if (ft.data == .pointer and !ft.data.pointer.many) ft = ft.data.pointer.elem;
             const fnd = ft.named();
@@ -108,7 +106,7 @@ fn forward_fn(b: *Body, t: *Type, fi: usize, name: []const u8, target: *hir.Func
     const ft = fld.ty;
     const fp = ft.data == .pointer and !ft.data.pointer.many;
     const nt = if (fp) ft.data.pointer.elem else ft;
-    const sig = (target.ty orelse return).data.function;
+    const sig = (target.ty ?? return).data.function;
     const self0: ?*Type = if (sig.params.len != 0) sig.params[0] else null;
     const sp = self0 != null and self0.!.data == .pointer and !self0.!.data.pointer.many and self0.!.data.pointer.elem == nt;
     if (self0 == null or (self0.! != nt and !sp)) {
@@ -249,8 +247,8 @@ fn param_ref(b: *Body, f: *hir.Function, i: usize) *hir.Expr {
 // 体是先跑 pre、再 return value（value 为空：报过错了，放一个出错的值，反正不会生成）
 fn set_body(b: *Body, f: *hir.Function, pre: ?*hir.Block, value: ?*hir.Expr) void {
     const span = f.owner.!.named().!.span;
-    const blk = pre orelse new_block(b, span);
-    blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = value orelse error_expr(b, span) } })).!;
+    const blk = pre ?? new_block(b, span);
+    blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = value ?? error_expr(b, span) } })).!;
     f.body = blk;
 }
 
@@ -268,10 +266,8 @@ fn derive_deinit(b: *Body, t: *Type) void {
         i -= 1;
         const ft = si.fields.items[i].ty;
         if (ft.named() == null) continue;
-        const df = method_of(b.x.c.w, ft, "deinit");
-        if (df == null) continue;
-        const sig = df.ty;
-        if (sig == null) continue;
+        const df = method_of(b.x.c.w, ft, "deinit") ?? continue;
+        const sig = df.ty ?? continue;
         if (sig.data.function.params.len == 0) continue;
         owned.push(b.al(), i).!;
         dfs.push(b.al(), df).!;
@@ -335,9 +331,7 @@ fn derive_format(b: *Body, t: *Type) void {
     const f = synth_fn(b, t, "format", &.{ .{ .name = "self", .ty = t }, .{ .name = "w", .ty = wi.! }, .{ .name = "spec", .ty = spec.! } }, tt.error_union(err.!, tt.void_t));
     nd.methods.put(b.al(), "format", f).!; // 先登记：字段里有自己类型的指针时也找得到
     const span = nd.span;
-    const found_c = open_chain(b, param_ref(b, f, 1), span, span);
-    if (found_c == null) return;
-    var c = found_c;
+    var c = open_chain(b, param_ref(b, f, 1), span, span) ?? return;
     const si = t.data.struct_;
     chain_text(b, &c, fmt.alloc_print(b.al(), $"{nd.display}{if (si.fields.items.len == 0) "{}" else "{ "}").!, span);
     for fd, i in si.fields.items, [0..) {

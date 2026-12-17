@@ -206,7 +206,7 @@ const Session = struct {
                 continue;
             }
             const old = self.bindings.swap_remove(i);
-            if ((self.entry orelse 0) != old.id) d.clear_break(old.id);
+            if ((self.entry ?? 0) != old.id) d.clear_break(old.id);
         }
         const result = mem.alloc(t, Break, args.breakpoints.len).!;
         const key = mem.dupe(self.a, u8, file).!;
@@ -223,7 +223,7 @@ const Session = struct {
             if (bp.condition) |cond| {
                 if (cond.len != 0) d.set_condition(id, cond) catch {
                     result[j].message = "expected a comparison between integer expressions";
-                    if ((self.entry orelse 0) != id) d.clear_break(id);
+                    if ((self.entry ?? 0) != id) d.clear_break(id);
                     continue;
                 };
             }
@@ -231,7 +231,7 @@ const Session = struct {
                 const n = fmt.parse_int(u32, hit, 10) catch 0;
                 if (n == 0) {
                     result[j].message = "expected a positive hit count";
-                    if ((self.entry orelse 0) != id) d.clear_break(id);
+                    if ((self.entry ?? 0) != id) d.clear_break(id);
                     continue;
                 }
                 d.set_ignore(id, n - 1);
@@ -283,7 +283,7 @@ const Session = struct {
 
     fn inspect(self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: Arguments) void {
         const w = &self.wire;
-        const id = if (req.command == "variables") args.variables_reference else args.frame_id orelse 0;
+        const id = if (req.command == "variables") args.variables_reference else args.frame_id ?? 0;
         if (req.command == "variables" and id >= self.value_base) {
             const index = (id - self.value_base) as usize;
             if (index >= self.values.items.len) {
@@ -412,7 +412,7 @@ const Session = struct {
                 return;
             },
             .breakpoint => |id| {
-                if ((self.entry orelse 0) == id) {
+                if ((self.entry ?? 0) == id) {
                     self.entry = null;
                     var keep = false;
                     for b in self.bindings.items { keep = keep or b.id == id; }
@@ -542,8 +542,7 @@ const Control = struct {
         var g = self.gate.lock();
         while (true) {
             while (self.pending == null and !self.closing) self.ready.wait(&g);
-            const body = self.pending;
-            if (body == null) break;
+            const body = self.pending ?? break;
             self.pending = null;
             self.ready.signal();
             var scratch = mem.Arena.init(mem.c_allocator());
@@ -571,8 +570,7 @@ pub fn run(a: mem.Allocator) u8 {
     const run_run: Fn() u8 = || => {
         while (true) {
             var scratch = mem.Arena.init(a);
-            const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; });
-            if (body == null) { scratch.deinit(); break; }
+            const body = (input.next(a, .content_length) catch { scratch.deinit(); return 1; }) ?? { scratch.deinit(); break; };
             const req = json.parse(Request, scratch.allocator(), body, .{}) catch { scratch.deinit(); return 1; };
             if (req.type_ == "request" and !control.submit(&session, req, body)) { scratch.deinit(); break; };
             scratch.deinit();

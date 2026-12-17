@@ -604,20 +604,19 @@ pub const known = "x86_64-linux, aarch64-linux, riscv64-linux, loongarch64-linux
 
 pub fn parse(s: []const u8) ?Target {
     if (s.index_of("android") != null) { // aarch64-linux-android24 / aarch64-android：linux 那段不算
-        const a = s[0 .. s.index_of("-") orelse s.len];
+        const a = s[0 .. s.index_of("-") ?? s.len];
         if (a == "x86_64" or a == "amd64") return .{ .arch = .x86_64, .os = .android };
         if (a == "aarch64" or a == "arm64") return .{ .arch = .aarch64, .os = .android };
         return null;
     }
     if (s == "spirv-vulkan" or s.starts_with("spirv-unknown-vulkan")) return .{ .arch = .spirv, .os = .vulkan }; // GPU 的计算核（syntax.md 第 19.2 节）
     if (s.index_of("-none") != null) { // 裸机（syntax.md 第 19.3 节）：thumbv7em-none-eabihf / thumbv7em-none
-        const a = s[0 .. s.index_of("-") orelse s.len];
+        const a = s[0 .. s.index_of("-") ?? s.len];
         const arch: Arch = if (a == "thumbv6m") .thumbv6m else if (a == "thumbv7m") .thumbv7m else if (a == "thumbv7em") .thumbv7em else if (a == "thumbv8m.main") .thumbv8m else return null;
         return .{ .arch, .os = .none };
     }
     var parts = s.split("-");
-    const first = parts.next();
-    if (first == null) return null;
+    const first = parts.next() ?? return null;
     const arch: Arch = if (first == "x86_64" or first == "amd64") .x86_64 else if (first == "aarch64" or first == "arm64") .aarch64 else if (first == "riscv64") .riscv64 else if (first == "loongarch64") .loongarch64 else if (first == "powerpc64le" or first == "ppc64le" or first == "ppc64el") .powerpc64le else if (first == "s390x") .s390x else if (first == "mips64el" or first == "mips64le") .mips64el else if (first == "i686" or first == "i586" or first == "i386" or first == "x86") .i686 else if (first == "armv7" or first == "armv7l" or first == "armv7a" or first == "armhf" or first == "arm") .armv7 else return null;
     while (parts.next()) |p| {
         if (arch != .x86_64 and arch != .aarch64 and p != "linux") continue; // riscv64、loongarch64、powerpc64le、s390x、mips64el、i686、armv7 只做 Linux（32 位的 Windows 不做）

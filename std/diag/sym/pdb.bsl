@@ -250,8 +250,7 @@ pub const Pdb = struct {
     // 自研写出器用 S_LABEL32，LLVM 用状态字段的 S_LOCAL 别名。两种标记
     // 都只在给定的恢复函数中匹配，地址必须落在函数范围内。
     pub fn coro_site(self: *const Pdb, isect: u16, entry: u32, label: []const u8) !?Spot {
-        const m = self.module_at(isect, entry);
-        if (m == null) return null;
+        const m = self.module_at(isect, entry) ?? return null;
         const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes > ms.len) return error.bad_pdb;
         var at: usize = 4;
@@ -402,8 +401,7 @@ pub const Pdb = struct {
 
     // 段号:偏移 所在函数的、这个地址上有效的局部变量和形参（S_LOCAL + S_DEFRANGE_FRAMEPOINTER_REL / S_DEFRANGE_REGISTER_REL 里相对 RBP / RSP 的）
     pub fn locals_at(self: *const Pdb, out: mem.Allocator, isect: u16, off: u32, site: usize = 0) !?Locals {
-        const m = self.module_at(isect, off);
-        if (m == null) return null;
+        const m = self.module_at(isect, off) ?? return null;
         const ms = try self.cached_stream(m.stream);
         if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
         var items: List(Local) = .{};
@@ -436,7 +434,7 @@ pub const Pdb = struct {
                         sites.push(out, at) catch return error.out_of_memory;
                         cur = null;
                     } else if (kind == 0x114e) {
-                        _ = sites.pop() orelse return error.bad_pdb;
+                        _ = sites.pop() ?? return error.bad_pdb;
                         cur = null;
                     } else if (kind == 0x1103) { // S_BLOCK32
                         if (d.len < 18) return error.bad_pdb;
@@ -590,10 +588,8 @@ pub const Pdb = struct {
         // LLVM 的 LF_MEMBER 可指向零大小的前向记录。只重定向本地偏移索引，
         // 保留原类型号，读取大小和枚举字段就会落到同一个完整定义。
         for *slot in idx {
-            const key = (aggregate_name(s, slot.*, true) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; });
-            if (key == null) continue;
-            const full = definitions.get(key);
-            if (full == null) continue;
+            const key = (aggregate_name(s, slot.*, true) catch |err| { definitions.deinit(self.a); mem.free(self.a, idx); mem.free(self.a, s); return err; }) ?? continue;
+            const full = definitions.get(key) ?? continue;
             if (full != 0) slot.* = full;
         }
         self.tpi = s;
@@ -642,8 +638,7 @@ pub const Pdb = struct {
                 const is_reference = mode == 1 or mode == 4;
                 const index = try u32_at(d, 0);
                 const target = try self.type_info(out, index);
-                const nm = std_concat(out, if (is_reference) "&" else "*", target.name);
-                if (nm == null) return error.out_of_memory;
+                const nm = std_concat(out, if (is_reference) "&" else "*", target.name) ?? return error.out_of_memory;
                 return .{ .name = nm, .size = if (sz == 0) 8 else sz, .kind = .pointer, .target = index, .is_reference };
             },
             0x1504, 0x1505, 0x1506 => { // LF_CLASS / LF_STRUCTURE / LF_UNION
@@ -792,14 +787,13 @@ pub const Pdb = struct {
             } else if ((kind == 0x114d or kind == 0x115d) and at <= proc_end) {
                 const header: usize = if (kind == 0x114d) 12 else 16;
                 if (d.len < header) continue;
-                const initial = (try tables.initial(try u32_at(d, 8)));
-                if (initial == null) continue;
+                const initial = (try tables.initial(try u32_at(d, 8))) ?? continue;
                 var ranges = codeview.Ranges.init(d[header..], initial);
                 var site_line: u32 = 0xffffffff;
                 while (ranges.next()) |row| {
                     if (row.low >= size or row.pos.line < line or row.pos.line > best.line or row.pos.line >= site_line) continue;
                     if (!self.file_matches(tables.sums, row.pos.file, suffix)) continue;
-                    try best.offer(seg, #checked_add(code, row.low) orelse continue, row.pos.line);
+                    try best.offer(seg, #checked_add(code, row.low) ?? continue, row.pos.line);
                     site_line = row.pos.line;
                 }
             }
@@ -871,8 +865,7 @@ pub const Pdb = struct {
                 break;
             }
         }
-        const mi = imod;
-        if (mi == null) return null;
+        const mi = imod ?? return null;
         if (mi >= self.modules.len or self.modules[mi].stream == 0xffff) return null;
         const m = self.modules[mi];
         const ms = try self.cached_stream(m.stream);

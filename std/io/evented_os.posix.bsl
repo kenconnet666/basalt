@@ -306,7 +306,7 @@ pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !Da
     _ = s;
     const u = &e.scratch as *UdpScratch;
     if (e.os.res < 0) return if (canceled_or(e, canceled)) error.canceled else net_error_code(-e.os.res);
-    return Datagram{ .len = e.os.res as usize, .from = sockaddr_address(&u.from) orelse Address.ip4(0, 0, 0, 0, 0) };
+    return Datagram{ .len = e.os.res as usize, .from = sockaddr_address(&u.from) ?? Address.ip4(0, 0, 0, 0, 0) };
 }
 
 // 等子进程结束（不响应取消）：pidfd 交给 io_uring 等可读；pidfd_open 不行（5.3 以前的内核）时就地阻塞地等

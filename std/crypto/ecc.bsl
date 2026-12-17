@@ -335,8 +335,7 @@ pub const Curve(C: type) = struct {
             if (is_zero(k) or !less(k[0..L], C.n[0..L])) return error.bad_encoding;
             var ctx: Ctx = undefined;
             ctx.init();
-            const p = affine(&ctx, mul_point(&ctx, generator(&ctx), &secret));
-            if (p == null) return error.identity_element;
+            const p = affine(&ctx, mul_point(&ctx, generator(&ctx), &secret)) ?? return error.identity_element;
             return .{ .secret, .public_key = .{ .x = p[0], .y = p[1] } };
         }
 
@@ -367,8 +366,7 @@ pub const Curve(C: type) = struct {
                 const kb = drbg.next();
                 const k = from_be(&kb);
                 if (is_zero(k) or !less(k[0..L], C.n[0..L])) continue;
-                const big_r = affine(&ctx, mul_point(&ctx, generator(&ctx), &kb));
-                if (big_r == null) continue;
+                const big_r = affine(&ctx, mul_point(&ctx, generator(&ctx), &kb)) ?? continue;
                 var r = big_r[0];
                 if (!less(r[0..L], C.n[0..L])) {
                     var borrow: u64 = 0;
@@ -454,8 +452,7 @@ pub const Curve(C: type) = struct {
         var ctx: Ctx = undefined;
         ctx.init();
         const q = Point{ .x = ctx.to_mont(peer.x), .y = ctx.to_mont(peer.y), .z = ctx.one };
-        const p = affine(&ctx, mul_point(&ctx, q, &secret));
-        if (p == null) return error.identity_element;
+        const p = affine(&ctx, mul_point(&ctx, q, &secret)) ?? return error.identity_element;
         var out: [C.bytes]u8 = undefined;
         to_be(&out, p[0]);
         return out;
@@ -564,8 +561,7 @@ pub const Curve(C: type) = struct {
         to_be(&u2b, u2);
         const q = Point{ .x = ctx.to_mont(pk.x), .y = ctx.to_mont(pk.y), .z = ctx.one };
         const big_r = add(&ctx, mul_point(&ctx, generator(&ctx), &u1b), mul_point(&ctx, q, &u2b));
-        const xy = affine(&ctx, big_r);
-        if (xy == null) return error.signature_verification_failed;
+        const xy = affine(&ctx, big_r) ?? return error.signature_verification_failed;
         var x = xy[0];
         // x mod n（x < p，p 和 n 差不多大：减一次就够）
         if (!less(x[0..L], C.n[0..L])) {

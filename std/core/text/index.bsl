@@ -210,7 +210,7 @@ pub fn category(cp: u32) Category {
 pub fn script(cp: u32) []const u8 {
     const v = range_value(script_table_bin, cp);
     if (v == 0) return "Unknown";
-    return script_name(v - 1) orelse "Unknown";
+    return script_name(v - 1) ?? "Unknown";
 }
 
 // 第 k 个文字的名字（script_names.bin 的第 k 行）
@@ -897,8 +897,7 @@ fn map_case(a: mem.Allocator, s: []const u8, t: []const u8, ascii_lo: u8, ascii_
         var it = chars(s);
         while (true) {
             const start = it.pos;
-            const cp = it.next();
-            if (cp == null) break;
+            const cp = it.next() ?? break;
             if (cp == 0x3A3 and lower and final_sigma(s, start, it.pos)) { // 词尾的 Σ 小写是 ς
                 try push_utf8(a, &out, 0x3C2);
                 continue;
@@ -1022,8 +1021,7 @@ const Folded = struct {
             }
             self.seq = null;
         }
-        const cp = self.it.next();
-        if (cp == null) return null;
+        const cp = self.it.next() ?? return null;
         if (cp < 0x80) return if (cp >= 'A' and cp <= 'Z') cp + 32 else cp;
         if (map_lookup(fold_table, cp)) |seq| {
             self.seq = seq;

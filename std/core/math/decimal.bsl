@@ -125,7 +125,7 @@ fn add_in(U: type, X: type, a: U, b: U, s: u32, na: bool, nb: bool) ?U {
 }
 
 pub fn add_bits(U: type, a: U, b: U) U {
-    return checked_add_bits(U, a, b) orelse overflow();
+    return checked_add_bits(U, a, b) ?? overflow();
 }
 
 pub fn negate_bits(U: type, x: U) U {
@@ -138,7 +138,7 @@ pub fn checked_sub_bits(U: type, a: U, b: U) ?U {
 }
 
 pub fn sub_bits(U: type, a: U, b: U) U {
-    return checked_sub_bits(U, a, b) orelse overflow();
+    return checked_sub_bits(U, a, b) ?? overflow();
 }
 
 pub fn checked_mul_bits(U: type, a: U, b: U) ?U {
@@ -148,7 +148,7 @@ pub fn checked_mul_bits(U: type, a: U, b: U) ?U {
 }
 
 pub fn mul_bits(U: type, a: U, b: U) U {
-    return checked_mul_bits(U, a, b) orelse overflow();
+    return checked_mul_bits(U, a, b) ?? overflow();
 }
 
 // 除以 0 是 panic（checked_div 也是：它只管溢出）
@@ -189,7 +189,7 @@ pub fn checked_div_bits(U: type, a: U, b: U) ?U {
 }
 
 pub fn div_bits(U: type, a: U, b: U) U {
-    return checked_div_bits(U, a, b) orelse overflow();
+    return checked_div_bits(U, a, b) ?? overflow();
 }
 
 // a - trunc(a / b) × b（精确，余数和被除数同号）；除以 0 是 panic
@@ -199,7 +199,7 @@ pub fn rem_bits(U: type, a: U, b: U) U {
     const s = #max(scale_of(U, a), scale_of(U, b));
     const x = aligned(U, X, a, s);
     const y = aligned(U, X, b, s);
-    return fit(U, X, is_neg(U, a), s, x % y) orelse overflow(); // 余数比两边都小，不会溢出
+    return fit(U, X, is_neg(U, a), s, x % y) ?? overflow(); // 余数比两边都小，不会溢出
 }
 
 // -1 / 0 / 1（按值：2.50 == 2.5）
@@ -242,7 +242,7 @@ pub fn checked_from_int_bits(U: type, v: $I) ?U {
 }
 
 pub fn from_int_bits(U: type, v: $I) U {
-    return checked_from_int_bits(U, v) orelse overflow();
+    return checked_from_int_bits(U, v) ?? overflow();
 }
 
 // 向 0 截断成整数类型 I；装不下是 null
@@ -263,7 +263,7 @@ pub fn checked_to_int_bits(U: type, I: type, x: U) ?I {
 }
 
 pub fn to_int_bits(U: type, I: type, x: U) I {
-    return checked_to_int_bits(U, I, x) orelse overflow();
+    return checked_to_int_bits(U, I, x) ?? overflow();
 }
 
 // 换宽度：变宽是精确的，变窄时同 fit（装不下是 null）
@@ -273,7 +273,7 @@ pub fn checked_resize_bits(U: type, V: type, x: U) ?V {
 }
 
 pub fn resize_bits(U: type, V: type, x: U) V {
-    return checked_resize_bits(U, V, x) orelse overflow();
+    return checked_resize_bits(U, V, x) ?? overflow();
 }
 
 // f64 → 十进制：取 f64 读回来一样的最短十进制写法（同 Java 的 BigDecimal.valueOf、打印 f64 用的那个，fmt/ryu.bsl：0.1 是 0.1，
@@ -292,7 +292,7 @@ pub fn checked_from_f64_bits(U: type, v: f64) ?U {
 }
 
 pub fn from_f64_bits(U: type, v: f64) U {
-    return checked_from_f64_bits(U, v) orelse overflow();
+    return checked_from_f64_bits(U, v) ?? overflow();
 }
 
 // 最接近的 f64：系数 / 10^s，用够宽的整数算出 64 位以上的商再舍入
@@ -426,8 +426,7 @@ pub fn parse_bits(U: type, text: []const u8) ?U {
     }
     var exp: i32 = 0;
     if (i < s.len) {
-        const e = fmt.parse_exponent(s[i + 1 ..], true);
-        if (e == null) return null;
+        const e = fmt.parse_exponent(s[i + 1 ..], true) ?? return null;
         if (e > 1000 or e < -1000) return null;
         exp = e as i32;
     }
@@ -471,29 +470,25 @@ pub fn rem(a: $T, b: T) T {
 
 pub fn checked_add(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_add_bits(U, #bit_cast(U, a), #bit_cast(U, b));
-    if (r == null) return null;
+    const r = checked_add_bits(U, #bit_cast(U, a), #bit_cast(U, b)) ?? return null;
     return #bit_cast(T, r);
 }
 
 pub fn checked_sub(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_sub_bits(U, #bit_cast(U, a), #bit_cast(U, b));
-    if (r == null) return null;
+    const r = checked_sub_bits(U, #bit_cast(U, a), #bit_cast(U, b)) ?? return null;
     return #bit_cast(T, r);
 }
 
 pub fn checked_mul(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_mul_bits(U, #bit_cast(U, a), #bit_cast(U, b));
-    if (r == null) return null;
+    const r = checked_mul_bits(U, #bit_cast(U, a), #bit_cast(U, b)) ?? return null;
     return #bit_cast(T, r);
 }
 
 pub fn checked_div(a: $T, b: T) ?T {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_div_bits(U, #bit_cast(U, a), #bit_cast(U, b));
-    if (r == null) return null;
+    const r = checked_div_bits(U, #bit_cast(U, a), #bit_cast(U, b)) ?? return null;
     return #bit_cast(T, r);
 }
 
@@ -531,8 +526,7 @@ pub fn from_int(T: type, v: $I) T {
 }
 
 pub fn checked_from_int(T: type, v: $I) ?T {
-    const r = checked_from_int_bits(#Int(.unsigned, #bits(T)), v);
-    if (r == null) return null;
+    const r = checked_from_int_bits(#Int(.unsigned, #bits(T)), v) ?? return null;
     return #bit_cast(T, r);
 }
 
@@ -553,8 +547,7 @@ pub fn resize(V: type, x: $T) V {
 
 pub fn checked_resize(V: type, x: $T) ?V {
     const U = #Int(.unsigned, #bits(T));
-    const r = checked_resize_bits(U, #Int(.unsigned, #bits(V)), #bit_cast(U, x));
-    if (r == null) return null;
+    const r = checked_resize_bits(U, #Int(.unsigned, #bits(V)), #bit_cast(U, x)) ?? return null;
     return #bit_cast(V, r);
 }
 
@@ -563,8 +556,7 @@ pub fn from_f64(T: type, v: f64) T {
 }
 
 pub fn checked_from_f64(T: type, v: f64) ?T {
-    const r = checked_from_f64_bits(#Int(.unsigned, #bits(T)), v);
-    if (r == null) return null;
+    const r = checked_from_f64_bits(#Int(.unsigned, #bits(T)), v) ?? return null;
     return #bit_cast(T, r);
 }
 
@@ -580,8 +572,7 @@ pub fn write(w: io.Writer, x: $T, spec: fmt.Spec) !void {
 }
 
 pub fn parse(T: type, text: []const u8) ?T {
-    const r = parse_bits(#Int(.unsigned, #bits(T)), text);
-    if (r == null) return null;
+    const r = parse_bits(#Int(.unsigned, #bits(T)), text) ?? return null;
     return #bit_cast(T, r);
 }
 

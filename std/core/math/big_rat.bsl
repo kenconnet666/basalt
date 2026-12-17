@@ -75,10 +75,8 @@ pub const RatBig = struct {
     // 写错的给 null。指数大得离谱（|指数| 超过 100000）的也给 null（自己定的：10^100000 已经有 4 万多字节）
     pub fn parse(arena: *mem.Arena, text: []const u8) ?RatBig {
         if (text.index_of("/")) |slash| {
-            const n = IntBig.parse(arena, text[0..slash]);
-            if (n == null) return null;
-            const d = IntBig.parse(arena, text[slash + 1 ..]);
-            if (d == null) return null;
+            const n = IntBig.parse(arena, text[0..slash]) ?? return null;
+            const d = IntBig.parse(arena, text[slash + 1 ..]) ?? return null;
             if (d.is_zero()) return null;
             return RatBig.from_ints(n, d);
         }
@@ -90,8 +88,7 @@ pub const RatBig = struct {
         }
         const hex = s.len > 2 and s[0] == '0' and (s[1] == 'x' or s[1] == 'X');
         if (!hex and s.len > 2 and s[0] == '0' and (s[1] == 'o' or s[1] == 'O' or s[1] == 'b' or s[1] == 'B')) {
-            const n = IntBig.parse(arena, s);
-            if (n == null) return null;
+            const n = IntBig.parse(arena, s) ?? return null;
             return .{ .num = if (neg) n.negate() else n, .den = IntBig.init(arena, 1 as i64) };
         }
         if (hex) s = s[2..];
@@ -129,9 +126,7 @@ pub const RatBig = struct {
         if (chunk_len > 0) mant = push_digits(arena, mant, digits[0..chunk_len], base);
         var exp: i64 = 0;
         if (i < s.len) { // 指数
-            const found_exp = fmt.parse_exponent(s[i + 1 ..], true);
-            if (found_exp == null) return null;
-            exp = found_exp;
+            exp = fmt.parse_exponent(s[i + 1 ..], true) ?? return null;
             if (exp > 100_000 or exp < -100_000) return null;
         } else if (hex and seen_point) {
             return null; // 十六进制浮点要有 p 指数（同 C）

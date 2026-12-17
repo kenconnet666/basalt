@@ -172,7 +172,7 @@ pub fn receive(out: *Bytes, place: Place, slot: u32) !void {
     const incoming = 16 + place.stack as i32;
     if (place.indirect) {
         if (place.first == null) (try load(out, r11, rbp, incoming, 8, false));
-        try copy(out, rbp, dest, place.first orelse r11, 0, place.size);
+        try copy(out, rbp, dest, place.first ?? r11, 0, place.size);
     } else if (place.first) |reg| {
         try unpack(out, reg, dest, #min(8, place.size));
         if (place.second) |high| (try unpack(out, high, dest + 8, place.size - 8));
@@ -215,7 +215,7 @@ pub fn invoke(out: *Bytes, windows: bool, types: []const schema.Layout, symbol: 
             space = (space + 15) & 0xfffffff0;
             if (space + part.size > max_stack) return error.invalid_object;
             try copy(out, rsp, space as i32, rbp, src, part.size);
-            try address(out, part.first orelse r11, rsp, space as i32);
+            try address(out, part.first ?? r11, rsp, space as i32);
             if (part.first == null) (try store(out, r11, rsp, part.stack as i32, 8));
             space += part.size;
         } else if (part.first) |reg| {

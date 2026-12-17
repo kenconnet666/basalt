@@ -53,8 +53,7 @@ pub const Session = struct {
             mem.free(self.a, old.key);
             mem.free(self.a, old.value);
         }
-        const t = text;
-        if (t == null) { arena.deinit(); return; }
+        const t = text ?? { arena.deinit(); return; };
         const k = mem.dupe(self.a, u8, key) catch |err| { arena.deinit(); return err; };
         const v = mem.dupe(self.a, u8, t) catch |err| { mem.free(self.a, k); arena.deinit(); return err; };
         self.overlay.put(self.a, k, v) catch |err| { mem.free(self.a, v); mem.free(self.a, k); arena.deinit(); return err; };
@@ -105,7 +104,7 @@ pub const Analysis = struct {
         self.path = mem.dupe(al, u8, path).!;
         // 包写了 "target" 按它（GPU 的计算核、固件）；打开的是某个平台的变体（evented.linux.bsl）时按它的标签，
         // 是在这个目标上被变体盖住的默认那份（Windows 上的 roots_system.bsl）时换一个用它的目标
-        const base = load.package_target(al, path) orelse platform.host;
+        const base = load.package_target(al, path) ?? platform.host;
         const target = load.target_of_file(al, path, base);
         self.reader = build.c_reader(target);
         const p = &self.prog;

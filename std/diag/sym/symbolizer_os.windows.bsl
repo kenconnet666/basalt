@@ -19,8 +19,7 @@ pub fn os_shared_image(pc: u64, buffer: []u8) ?Mapping {
 
 // 主程序映像在内存里的基址
 pub fn os_main_base() ?u64 {
-    const h = GetModuleHandleW(null);
-    if (h == null) return null;
+    const h = GetModuleHandleW(null) ?? return null;
     return #int_from_ptr(h) as u64;
 }
 

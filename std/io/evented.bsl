@@ -235,8 +235,7 @@ pub const Evented = struct {
     }
 
     fn on_loop(self: *Evented) bool {
-        const cur = current_loop;
-        if (cur == null) return false;
+        const cur = current_loop ?? return false;
         return cur == self;
     }
 
@@ -596,9 +595,7 @@ fn pool_worker(ev: *Evented) void {
         var job: *EvOp = undefined;
         var take_guard = ev.pool_lock.lock();
         if (ev.pool_stop) { take_guard.deinit(); return; };
-        const found_job = ev.pool_jobs.pop_front();
-        if (found_job == null) { take_guard.deinit(); continue; }
-        job = found_job;
+        job = ev.pool_jobs.pop_front() ?? { take_guard.deinit(); continue; };
         ev.pool_busy += 1;
         take_guard.deinit();
         job.op.res = do_blocking(job.op.req);

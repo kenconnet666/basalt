@@ -41,8 +41,7 @@ fn std_instance(b: *Body, module: []const u8, name: []const u8, args: []const *T
 
 // 选出来的值（最里层的作用域里查）：字面量要有类型
 fn query_select(b: *Body, q: *const ast.Query) *hir.Expr {
-    const sel = q.select;
-    if (sel == null) return error_expr(b, q.select_span);
+    const sel = q.select ?? return error_expr(b, q.select_span);
     const v = check(b, sel, null);
     if (v.ty.is_untyped()) {
         rep(b, "S006", sel.span, $"give the selected value a type: '{n_text(b, sel.span)} as u32'");
@@ -61,7 +60,7 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
     const src_n = c.expr.!;
     if (src_n.data == .range) { // lo..hi
         const rg = src_n.data.range;
-        var lo = check(b, rg.lo orelse return false, null);
+        var lo = check(b, rg.lo ?? return false, null);
         var hi = if (rg.hi) |h| check(b, h, null) else error_expr(b, src_n.span);
         if (!unify(b, &lo, &hi, src_n.span)) return false;
         const t = if (lo.ty.is_untyped()) tt.usize_t() else lo.ty;
@@ -113,15 +112,12 @@ fn query_source(b: *Body, r: *QueryRun, c: *const ast.QueryClause, out: *hir.Blo
             var it_v = src;
             if (!nd.!.methods.contains("next")) {
                 if (!is_place(src)) src = hoist(b, src, out, "__src");
-                const found_it_v = method_call(b, src, "iter", &.{}, s);
-                if (found_it_v == null) return false;
-                it_v = found_it_v;
+                it_v = method_call(b, src, "iter", &.{}, s) ?? return false;
             }
             const it = hidden_local(b, "__it", it_v.ty, s);
             it.is_mut = true;
             out.stmts.push(b.al(), var_stmt(b, s, it, it_v)).!;
-            const nx = method_call(b, local_ref(b, it, s), "next", &.{}, s);
-            if (nx == null) return false;
+            const nx = method_call(b, local_ref(b, it, s), "next", &.{}, s) ?? return false;
             if (nx.ty.data != .optional) {
                 rep(b, "S002", src_n.span, $"a query's 'next()' returns ?T, found {tname(b, nx.ty)}");
                 return false;
@@ -338,10 +334,8 @@ fn query_gen(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const body = new_block(&inner, s);
     body.stmts.push(b.al(), st(&inner, s, .{ .while_ = all })).!;
     inner.pop_scope();
-    const item = yt;
-    if (item == null) return error_expr(b, s);
-    const gen = std_instance(b, "std.core.co", "Gen", &.{item}, s);
-    if (gen == null) return error_expr(b, s);
+    const item = yt ?? return error_expr(b, s);
+    const gen = std_instance(b, "std.core.co", "Gen", &.{item}, s) ?? return error_expr(b, s);
     need_frames(b, s);
     func.yields = item;
     func.ty = tt.function(&.{ctx_t}, gen);
@@ -449,8 +443,7 @@ fn query_aggregate(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     query_clauses(b, &r, 0, q.clauses.len, top);
     all.body = st(b, s, .{ .block = top });
     pre.stmts.push(b.al(), st(b, s, .{ .while_ = all })).!;
-    const a = acc;
-    if (a == null) return error_expr(b, s);
+    const a = acc ?? return error_expr(b, s);
     if (q.into == .avg) { // 没有元素时是 null
         const ot = tt.optional(a.ty);
         const none = mk(b, tt.bool_t, s, .{ .compare = .{ .op = .eq, .lhs = local_ref(b, cnt.!, s), .rhs = zero_of(b, tt.usize_t(), s) } });
@@ -474,8 +467,7 @@ fn zero_of(b: *Body, t: *Type, s: ast.Span) *hir.Expr {
 
 // 出错就跳出整个查询：算 call，错误记进 res（Set.put 是 E!bool，只看错）
 fn query_step(b: *Body, into: *hir.Block, call: ?*hir.Expr, res: *hir.Local, all: *hir.While, s: ast.Span) void {
-    const c = call;
-    if (c == null) return;
+    const c = call ?? return;
     if (is_err(c.ty) or c.ty.data != .error_union) return;
     const ceu = c.ty.data.error_union;
     const step_t = res.ty;
@@ -526,15 +518,12 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
             if (is_err(k.ty) or is_err(v.ty)) return;
             if (coll == null) {
                 group_list = std_instance(b, "std.core.collections.list", "List", &.{v.ty}, s);
-                const gl = group_list;
-                if (gl == null) return;
-                const map = std_instance(b, "std.core.collections.hash_map", "HashMap", &.{ k.ty, gl }, s);
-                if (map == null) return;
+                const gl = group_list ?? return;
+                const map = std_instance(b, "std.core.collections.hash_map", "HashMap", &.{ k.ty, gl }, s) ?? return;
                 coll = coll_start(b, pre, map, s);
             }
             const kk = hoist(b, k, body, "__key");
-            const found = method_call(b, local_ref(b, coll.!, s), "get_ptr", &.{kk}, s);
-            if (found == null) return;
+            const found = method_call(b, local_ref(b, coll.!, s), "get_ptr", &.{kk}, s) ?? return;
             const slot = hidden_local(b, "__group", found.ty, s);
             slot.is_mut = true;
             body.stmts.push(b.al(), var_stmt(b, s, slot, found)).!;
@@ -551,8 +540,7 @@ fn query_collect(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
         if (is_err(v.ty)) return;
         const set = q.into == .set; // into set(a)：Set(T)，重复的只留一个
         if (coll == null) {
-            const lt = (if (set) std_instance(b, "std.core.collections.hash_map", "Set", &.{v.ty}, s) else std_instance(b, "std.core.collections.list", "List", &.{v.ty}, s));
-            if (lt == null) return;
+            const lt = (if (set) std_instance(b, "std.core.collections.hash_map", "Set", &.{v.ty}, s) else std_instance(b, "std.core.collections.list", "List", &.{v.ty}, s)) ?? return;
             coll = coll_start(b, pre, lt, s);
         }
         query_step(b, body, method_call(b, local_ref(b, coll.!, s), if (set) "put" else "push", &.{ av, v }, s), res, all, s);

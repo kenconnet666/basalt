@@ -55,17 +55,15 @@ pub const Module = struct {
 
 // 从进程里读一个模块的头和异常表；没有异常表（别的架构、被截了）返回空表的模块
 pub fn load_module(a: mem.Allocator, m: Mem, base: u64) ?Module {
-    const nt = m.u32_at(base + 0x3c);
-    if (nt == null) return null;
-    if ((m.u32_at(base + nt) orelse return null) != 0x4550) return null;
+    const nt = m.u32_at(base + 0x3c) ?? return null;
+    if ((m.u32_at(base + nt) ?? return null) != 0x4550) return null;
     const opt = base + nt + 24;
-    if ((m.u16_at(opt) orelse return null) != 0x20b) return null; // PE32+
+    if ((m.u16_at(opt) ?? return null) != 0x20b) return null; // PE32+
     const size = m.u32_at(opt + 56);
     if (size == null) return null; // SizeOfImage
     const exc_rva = m.u32_at(opt + 112 + 3 * 8);
     if (exc_rva == null) return null; // 数据目录第 4 项：异常表
-    const exc_size = m.u32_at(opt + 112 + 3 * 8 + 4);
-    if (exc_size == null) return null;
+    const exc_size = m.u32_at(opt + 112 + 3 * 8 + 4) ?? return null;
     var pdata: []u8 = &.{};
     if (exc_rva != 0 and exc_size >= 12 and exc_size < 64 * 1024 * 1024) {
         pdata = mem.alloc(a, u8, exc_size) catch return null;
@@ -110,8 +108,7 @@ pub fn step(mods: []const Module, m: Mem, regs: *Regs) bool {
 }
 
 fn pop_return(m: Mem, regs: *Regs) bool {
-    const ra = m.u64_at(regs.r[4]);
-    if (ra == null) return false;
+    const ra = m.u64_at(regs.r[4]) ?? return false;
     regs.rip = ra;
     regs.r[4] += 8;
     return ra != 0;
@@ -124,8 +121,7 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
     var depth: u32 = 0;
     while (depth < 8) : (depth += 1) {
         const at = md.base + f.info;
-        const head = m.u32_at(at);
-        if (head == null) return false;
+        const head = m.u32_at(at) ?? return false;
         const flags = (head & 0xff) >> 3;
         const prolog = (head >> 8) & 0xff;
         const ncodes = (head >> 16) & 0xff;
@@ -134,8 +130,7 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
         const off = rva - f0.begin; // 在函数里的偏移（序言没走完的，只撤销走过的那几步）
         var i: u32 = 0;
         while (i < ncodes) : (i += 1) {
-            const code = m.u16_at(at + 4 + i * 2);
-            if (code == null) return false;
+            const code = m.u16_at(at + 4 + i * 2) ?? return false;
             const code_off = (code & 0xff) as u32;
             const op = (code >> 8) & 0xf;
             const info = (code >> 12) as u32;
@@ -143,22 +138,18 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
             switch (op) {
                 0 => { // UWOP_PUSH_NONVOL
                     if (executed) {
-                        const found_r = m.u64_at(regs.r[4]);
-                        if (found_r == null) return false;
-                        regs.r[info] = found_r;
+                        regs.r[info] = m.u64_at(regs.r[4]) ?? return false;
                         regs.r[4] += 8;
                     }
                 },
                 1 => { // UWOP_ALLOC_LARGE
                     var size: u64 = 0;
                     if (info == 0) {
-                        size = (m.u16_at(at + 4 + (i + 1) * 2) orelse return false) as u64 * 8;
+                        size = (m.u16_at(at + 4 + (i + 1) * 2) ?? return false) as u64 * 8;
                         i += 1;
                     } else {
-                        const lo = m.u16_at(at + 4 + (i + 1) * 2);
-                        if (lo == null) return false;
-                        const hi = m.u16_at(at + 4 + (i + 2) * 2);
-                        if (hi == null) return false;
+                        const lo = m.u16_at(at + 4 + (i + 1) * 2) ?? return false;
+                        const hi = m.u16_at(at + 4 + (i + 2) * 2) ?? return false;
                         size = (lo as u64) | ((hi as u64) << 16);
                         i += 2;
                     }
@@ -171,28 +162,22 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
                     if (executed) regs.r[4] = regs.r[frame_reg] - frame_off;
                 },
                 4 => { // UWOP_SAVE_NONVOL：寄存器存在 rsp + 偏移
-                    const o = (m.u16_at(at + 4 + (i + 1) * 2) orelse return false) as u64 * 8;
+                    const o = (m.u16_at(at + 4 + (i + 1) * 2) ?? return false) as u64 * 8;
                     i += 1;
-                    if (executed) regs.r[info] = m.u64_at(regs.r[4] + o) orelse return false;
+                    if (executed) regs.r[info] = m.u64_at(regs.r[4] + o) ?? return false;
                 },
                 5 => { // UWOP_SAVE_NONVOL_FAR
-                    const lo = m.u16_at(at + 4 + (i + 1) * 2);
-                    if (lo == null) return false;
-                    const hi = m.u16_at(at + 4 + (i + 2) * 2);
-                    if (hi == null) return false;
+                    const lo = m.u16_at(at + 4 + (i + 1) * 2) ?? return false;
+                    const hi = m.u16_at(at + 4 + (i + 2) * 2) ?? return false;
                     i += 2;
-                    if (executed) regs.r[info] = m.u64_at(regs.r[4] + ((lo as u64) | ((hi as u64) << 16))) orelse return false;
+                    if (executed) regs.r[info] = m.u64_at(regs.r[4] + ((lo as u64) | ((hi as u64) << 16))) ?? return false;
                 },
                 8 => i += 1, // UWOP_SAVE_XMM128
                 9 => i += 2, // UWOP_SAVE_XMM128_FAR
                 10 => { // UWOP_PUSH_MACHFRAME：中断 / 异常的帧
                     const base = regs.r[4] + (if (info != 0) 8 else 0) as u64;
-                    const found_rip = m.u64_at(base);
-                    if (found_rip == null) return false;
-                    regs.rip = found_rip;
-                    const found_r2 = m.u64_at(base + 24);
-                    if (found_r2 == null) return false;
-                    regs.r[4] = found_r2;
+                    regs.rip = m.u64_at(base) ?? return false;
+                    regs.r[4] = m.u64_at(base + 24) ?? return false;
                     return regs.rip != 0;
                 },
                 else => {},
@@ -201,7 +186,7 @@ fn apply(md: *const Module, m: Mem, regs: *Regs, f0: Func, rva: u32) bool {
         if ((flags & 4) == 0) return pop_return(m, regs);
         // 带链的：后面（展开码数凑成偶数以后）跟着父函数的 RUNTIME_FUNCTION，接着展开它的码
         const after = at + 4 + ((ncodes as u64 + 1) & ~(1 as u64)) * 2;
-        f = .{ .begin = m.u32_at(after) orelse return false, .end = m.u32_at(after + 4) orelse return false, .info = m.u32_at(after + 8) orelse return false };
+        f = .{ .begin = m.u32_at(after) ?? return false, .end = m.u32_at(after + 4) ?? return false, .info = m.u32_at(after + 8) ?? return false };
         chained = true;
     }
     return false;

@@ -184,8 +184,7 @@ pub const Endpoint = struct {
     // 读到流完了、或者 stop() 为止；返回前等所有请求做完
     pub fn run(self: *Endpoint, h: Handler) !void {
         while (#atomic_load(&self.stopping, .acquire) == 0) {
-            const body = (self.reader.next(self.a, self.kind) catch |cause| { self.group.wait(); return cause; });
-            if (body == null) break;
+            const body = (self.reader.next(self.a, self.kind) catch |cause| { self.group.wait(); return cause; }) ?? break;
             self.dispatch(h, body) catch |cause| { self.group.wait(); return cause; };
         }
         self.group.wait();
@@ -360,11 +359,9 @@ pub const Endpoint = struct {
     // 对面取消一个还在跑的请求：标上 canceled，事件版再停它的任务
     fn cancel_from(self: *Endpoint, msg: *const Message) !void {
         const p = msg.params(CancelParams) catch return;
-        const target = p.id orelse p.request_id;
-        if (target == null) return;
+        const target = p.id ?? p.request_id ?? return;
         var g = self.state_lock.lock(self.fs);
-        const req = self.running.get(target.text);
-        if (req == null) { g.deinit(); return; }
+        const req = self.running.get(target.text) ?? { g.deinit(); return; };
         req.canceled = true;
         if (req.ticket) |t| self.group.cancel_unit(t);
         g.deinit();
@@ -603,9 +600,7 @@ const QueueReader = struct {
             if (self.cur.len > 0) mem.free(self.a, self.cur);
             self.cur = &.{};
             self.at = 0;
-            const found_cur = self.q.get(self.fs);
-            if (found_cur == null) return 0;
-            self.cur = found_cur;
+            self.cur = self.q.get(self.fs) ?? return 0;
         }
         const n = #min(buf.len, self.cur.len - self.at);
         mem.copy(buf[0..n], self.cur[self.at .. self.at + n]);

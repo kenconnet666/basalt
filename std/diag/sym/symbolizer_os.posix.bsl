@@ -36,11 +36,9 @@ pub fn os_main_base() ?u64 {
 fn locate(info: *DlInfo, size: usize, raw: *anyopaque) i32 {
     const search = raw as *ImageSearch;
     if (size < #offset_of(DlInfo, "count") + 2 or search.pc < info.addr) return 0;
-    const name = info.name;
-    if (name == null) return 0;
+    const name = info.name ?? return 0;
     if (name[0] == 0) return 0;
-    const headers = info.phdr;
-    if (headers == null) return 0;
+    const headers = info.phdr ?? return 0;
     const relative = search.pc - info.addr;
     for *ph in headers[0..info.count] {
         if (ph.kind != 1 or ph.flags & 1 == 0) continue; // PT_LOAD 且 PF_X

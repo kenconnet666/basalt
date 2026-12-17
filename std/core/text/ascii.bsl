@@ -5,7 +5,7 @@ ASCII 的字节分类和大小写 text.ascii（std.md 第 5 节；2026-12-13 从
 
     if (ascii.is_digit(c)) …
     const up = ascii.to_upper(c);
-    const v = ascii.hex_value(c) orelse return error.syntax;
+    const v = ascii.hex_value(c) ?? return error.syntax;
     if (ascii.eql_ignore_case(scheme, "https")) …
 *//
 

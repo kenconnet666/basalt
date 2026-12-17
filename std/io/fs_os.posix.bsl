@@ -151,8 +151,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     };
     var z: ZPath = undefined;
     const p = z_path(path, &z) catch |err| { rollback(); return err; };
-    const d = posix.dir_open(p);
-    if (d == null) { const exit_value: ![]DirEntry = posix_error(errno()); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; }
+    const d = posix.dir_open(p) ?? { const exit_value: ![]DirEntry = posix_error(errno()); if (exit_value) |_| {} else |_| { rollback(); } return exit_value; };
     var dir_flag: i32 = 0;
     while (posix.dir_next(d, &dir_flag)) |name| {
         const s = span(name);

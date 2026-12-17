@@ -247,7 +247,7 @@ pub const Cli = struct {
         var start: usize = 0;
         var line: usize = 1;
         while (start < bytes.len and line <= focus + 2) : (line += 1) {
-            const end = start + (bytes[start..].index_of_byte('\n') orelse (bytes.len - start));
+            const end = start + (bytes[start..].index_of_byte('\n') ?? (bytes.len - start));
             if (line + 2 >= focus) {
                 const stop = if (end > start and bytes[end - 1] == '\r') end - 1 else end;
                 self.put(if (line == focus) "-> " else "   ");

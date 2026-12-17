@@ -123,13 +123,11 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
 fn use_env(al: mem.Allocator, vars: []const []const u8) void {
     var mine = process.environ(al) catch return;
     for x in mine.list {
-        const eq = x.index_of("=");
-        if (eq == null) continue;
+        const eq = x.index_of("=") ?? continue;
         process.set_env(x[0..eq], null) catch {};
     }
     for x in vars {
-        const eq = x.index_of("=");
-        if (eq == null) continue;
+        const eq = x.index_of("=") ?? continue;
         process.set_env(x[0..eq], x[eq + 1 ..]) catch {};
     }
     mine.deinit(al);

@@ -313,7 +313,7 @@ pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, checked: bool, vo
 // ?*T 用空指针，其他可寄存器传递的可选值用第二个分量标记存在性。
 pub fn optional_value(e: *Emitter, v: Val, checked: bool, span: Span) Val {
     if (checked) {
-        const present = v.b orelse e.api.build_is_not_null(e.b, v.a, "");
+        const present = v.b ?? e.api.build_is_not_null(e.b, v.a, "");
         e.require(present, || => {
             e.panic(if (v.b == null) "unwrapped a null pointer ('.!')" else "unwrapped an empty optional ('.!')", span);
         });
@@ -602,7 +602,7 @@ pub fn slice_value(e: *Emitter, elem: *llvm.Type, ptr: *llvm.Value, len: ?*llvm.
         e.require(ok, || => {
             const u = e.usize_t();
             const f = e.runtime("bs_panic_slice", e.void_t(), &.{ u, u, u, e.ptr_t(), e.int_t(32) }, true);
-            _ = e.call_rt(f, &.{ lo, hi, len orelse hi, e.file_name(span), e.i32_const(e.line(span)) });
+            _ = e.call_rt(f, &.{ lo, hi, len ?? hi, e.file_name(span), e.i32_const(e.line(span)) });
         });
     }
     return .{ .a = gep1(e, elem, ptr, lo), .b = e.api.build_nuw_sub(e.b, hi, lo, "") };
@@ -654,7 +654,7 @@ fn call_with(e: *Emitter, fty: *llvm.Type, callee: *llvm.Value, has_sret: bool, 
     var args: List(?*llvm.Value) = .{};
     var sret: ?*llvm.Value = null;
     if (has_sret) {
-        sret = dst orelse e.new_slot(ret_type, "ret");
+        sret = dst ?? e.new_slot(ret_type, "ret");
         args.push(e.a, sret).!;
     }
     if (leading != null) args.push(e.a, leading).!;
@@ -1156,7 +1156,7 @@ pub fn emit_assertion(e: *Emitter, span: Span, source: []const u8, kind: hir.Exp
         .error_union => {
             name = "bs_expect_error";
             ps.append_slice(e.a, &.{ t16, t16, p }).!;
-            vs.append_slice(e.a, &.{ lhs.a, rhs.a, names orelse e.error_names() }).!;
+            vs.append_slice(e.a, &.{ lhs.a, rhs.a, names ?? e.error_names() }).!;
         },
     }
     ps.append_slice(e.a, &.{ p, t32 }).!;
@@ -1191,7 +1191,7 @@ fn mix64(e: *Emitter, a: *llvm.Value, k: u64) *llvm.Value {
 
 fn hash_u64(e: *Emitter, x: *llvm.Value) *llvm.Value {
     const i64 = e.int_t(64);
-    const g = e.api.get_named_global(e.m, "bs_hash_seed") orelse e.api.add_global(e.m, i64, "bs_hash_seed");
+    const g = e.api.get_named_global(e.m, "bs_hash_seed") ?? e.api.add_global(e.m, i64, "bs_hash_seed");
     const seed = e.api.build_load2(e.b, i64, g, "");
     return mix64(e, e.api.build_xor(e.b, x, seed, ""), 0x8bb84b93962eacc9);
 }

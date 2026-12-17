@@ -39,7 +39,7 @@ const Context = struct {
 
     fn address(self: *Context, x: *hir.Expr) !u32 {
         if (x.data != .local) return error.unsupported;
-        return self.offsets.get(x.data.local) orelse return error.unsupported;
+        return self.offsets.get(x.data.local) ?? return error.unsupported;
     }
 
     fn operand(self: *Context, x: *hir.Expr, reg: u8) !void {
@@ -91,8 +91,8 @@ const Context = struct {
 
 pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *const LineIndex) !x64.Function {
     if (f.promise != null or f.has_errors or f.naked or f.variadic or f.is_extern or f.section.len != 0 or f.target_features.len != 0) return error.unsupported;
-    if (!word(f.yields orelse return error.unsupported)) return error.unsupported;
-    const body = (f.body orelse return error.unsupported).stmts.items;
+    if (!word(f.yields ?? return error.unsupported)) return error.unsupported;
+    const body = (f.body ?? return error.unsupported).stmts.items;
     var yields: usize = 0;
     for stmt in body { if (stmt.data == .yield_) yields += 1; }
     if (yields == 0 or body.len > 65535 or f.params.len > 65535) return error.unsupported;
@@ -124,7 +124,7 @@ pub fn lower(arena: *mem.Arena, f: *hir.Function, source: []const u8, lines: *co
         try ctx.lines.push(.{ .offset, .line = lines.line_of(stmt.span.begin) });
         switch (stmt.data) {
             .var_ => |v| {
-                try ctx.value(v.init orelse return error.unsupported);
+                try ctx.value(v.init ?? return error.unsupported);
                 try ctx.save(try ctx.declare(v.local));
                 const fields = ctx.fields.items();
                 fields[^1].start = code.pos();

@@ -217,7 +217,7 @@ const Output = struct {
         const t = self.f.values.items[id].ty;
         const v = self.values[id];
         if (self.e.cat(t) == .aggregate) return self.e.read_status(t, v.a.!, false);
-        return v.b orelse v.a.!;
+        return v.b ?? v.a.!;
     }
 
     // 同一条 BIR 构造指令可以产生空指针、寄存器对或完整的内存值。失败和空值不能遗留上次循环的载荷。
@@ -227,11 +227,11 @@ const Output = struct {
         switch (e.cat(t)) {
             .scalar => {
                 if (t.data == .error_union) return .{ .a = tag };
-                return val orelse .{ .a = e.null_ptr() };
+                return val ?? .{ .a = e.null_ptr() };
             },
             .pair => return .{ .a = if (val != null) val.a else e.api.const_null(e.pair_parts(t)[0].val), .b = tag },
             .aggregate => {
-                const dst = result orelse e.new_slot(t, "wrapped");
+                const dst = result ?? e.new_slot(t, "wrapped");
                 if (item != null) {
                     e.store(e.part_addr(t, dst, 0), self.f.values.items[item].ty, self.values[item]);
                 } else e.fill(dst, 0, t);
@@ -297,7 +297,7 @@ const Output = struct {
                 return e.load_as(addr, v.ty, vol);
             },
             .array => |args| {
-                const dst = result orelse e.new_slot(v.ty, "array");
+                const dst = result ?? e.new_slot(v.ty, "array");
                 for id, i in args, [0..) {
                     const ptr = exprs.array_element(e, v.ty, dst, e.usize_const(i), false, v.span);
                     self.initialize(ptr, id);
@@ -315,7 +315,7 @@ const Output = struct {
                 return .{ .a = self.values[id].a, .b = e.usize_const(t.data.array.len) };
             },
             .record => |args| {
-                const dst = result orelse e.new_slot(v.ty, "record");
+                const dst = result ?? e.new_slot(v.ty, "record");
                 for id, i in args, [0..) {
                     self.initialize(e.field_addr(v.ty, dst, i), id);
                 }
@@ -326,7 +326,7 @@ const Output = struct {
                 return e.load(e.field_addr(base, self.values[p.base].a.!, p.index), v.ty);
             },
             .variant => |u| {
-                const dst = result orelse e.new_slot(v.ty, "variant");
+                const dst = result ?? e.new_slot(v.ty, "variant");
                 exprs.init_variant(e, v.ty, dst, u.index);
                 if (u.value) |id| e.store(exprs.variant_addr(e, v.ty, dst, u.index, false, v.span), self.f.values.items[id].ty, self.values[id]);
                 return .{ .a = dst };
@@ -371,7 +371,7 @@ const Output = struct {
                 const t = self.f.values.items[id].ty;
                 const opt = self.values[id];
                 if (e.cat(t) == .aggregate) return .{ .a = e.read_status(t, opt.a.!, false) };
-                return .{ .a = opt.b orelse e.api.build_is_not_null(e.b, opt.a, "") };
+                return .{ .a = opt.b ?? e.api.build_is_not_null(e.b, opt.a, "") };
             },
             .unwrap => |u| {
                 const t = self.f.values.items[u.value].ty;
@@ -440,7 +440,7 @@ const Output = struct {
                 const value = self.values[d.value];
                 if (e.dbg != null and !d.local.hidden) {
                     // 同一清理体可能在多个出口生成，变量的栈槽共用，调试声明按各出口所在的范围分别登记。
-                    const slot = e.locals.get(d.local) orelse e.new_slot(v.ty, d.local.name);
+                    const slot = e.locals.get(d.local) ?? e.new_slot(v.ty, d.local.name);
                     e.store(slot, v.ty, value);
                     if (d.initial) {
                         e.locals.put(e.a, d.local, slot).!;

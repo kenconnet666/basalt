@@ -231,9 +231,7 @@ const Check = struct {
             },
             .value => |base_id| {
                 const base = try self.use(base_id, at);
-                const found_elem = ir.element(base);
-                if (found_elem == null) return error.address;
-                elem = found_elem;
+                elem = ir.element(base) ?? return error.address;
                 if (a.index) |i| {
                     if (base.data == .pointer and !base.data.pointer.many) return error.address;
                     if (!ir.is_usize(try self.use(i, at))) return error.index;
@@ -252,10 +250,8 @@ const Check = struct {
     }
 
     fn view(_self: *Check, base: *Type, dest: *Type) !void {
-        const elem = ir.element(base);
-        if (elem == null) return error.type;
-        const to = ir.element(dest);
-        if (to == null) return error.type;
+        const elem = ir.element(base) ?? return error.type;
+        const to = ir.element(dest) ?? return error.type;
         if (elem != to or (ir.read_only(base) and !ir.read_only(dest))) return error.type;
         if (ir.volatile_access(base) != ir.volatile_access(dest)) return error.type;
     }
@@ -307,8 +303,7 @@ const Check = struct {
         switch (c.target) {
             .direct => |f| if (f.ty == null or f.ty.! != c.sig or f.variadic) return error.signature,
             .indirect => |ptr| {
-                const sig = ir.callback(try self.use(ptr, at));
-                if (sig == null) return error.callback;
+                const sig = ir.callback(try self.use(ptr, at)) ?? return error.callback;
                 if (sig != c.sig) return error.signature;
             },
             .method => |m| {
@@ -316,8 +311,7 @@ const Check = struct {
                 if (t.data != .interface_) return error.interface_value;
                 const methods = t.data.interface_.methods.items;
                 if (m.slot >= methods.len) return error.slot;
-                const sig = methods[m.slot].slot_sig;
-                if (sig == null) return error.slot;
+                const sig = methods[m.slot].slot_sig ?? return error.slot;
                 if (sig != c.sig or !has_context(sig)) return error.signature;
             },
             .closure => |id0| {
@@ -342,8 +336,7 @@ const Check = struct {
         switch (v.op) {
             .param => return error.parameter,
             .int => |x| {
-                const t = int_repr(v.ty);
-                if (t == null) return error.type;
+                const t = int_repr(v.ty) ?? return error.type;
                 if (!fits(x, t)) return error.range;
             },
             .float_bits => |bits| {
@@ -659,10 +652,8 @@ const Check = struct {
                         if (slot != null) return error.slot;
                         continue;
                     }
-                    const impl = slot;
-                    if (impl == null) return error.slot;
-                    const actual = impl.ty;
-                    if (actual == null) return error.signature;
+                    const impl = slot ?? return error.slot;
+                    const actual = impl.ty ?? return error.signature;
                     if (impl.variadic or !has_context(sig) or !matches_bound(actual, sig.data.function.params[1..], sig.data.function.ret)) return error.signature;
                     const declared = sig.data.function.params[0].data.pointer;
                     const receiver = actual.data.function.params[0].data.pointer;
@@ -671,16 +662,14 @@ const Check = struct {
                 }
             },
             .closure => |c| {
-                const sig = c.func.ty;
-                if (sig == null) return error.signature;
+                const sig = c.func.ty ?? return error.signature;
                 if (c.func.variadic or !matches_closure(v.ty, sig)) return error.signature;
                 if (c.context) |ctx| {
                     if ((try self.use(ctx, at)) != sig.data.function.params[0]) return error.context;
                 } else if (!c.func.nullable_context or c.func.captured.len != 0) return error.context;
             },
             .fn_ref => |f| {
-                const sig = ir.callback(v.ty);
-                if (sig == null) return error.callback;
+                const sig = ir.callback(v.ty) ?? return error.callback;
                 if (f.variadic or f.ty == null or f.ty.! != sig) return error.callback;
             },
             .call => |c| try self.call(c, at, v.ty),
@@ -771,8 +760,7 @@ const Check = struct {
                 if (ranges.items.len != 2) return error.incomplete;
                 return;
             }
-            const domain = t.data.int.switch_domain();
-            if (domain == null) return error.incomplete;
+            const domain = t.data.int.switch_domain() ?? return error.incomplete;
             if (ranges.items.len == 0 or ranges.items[0].lo != domain.lo) return error.incomplete;
             // 已排除重叠，每个后继都严格大于前一段上限。只在确有后继时计算 +1。
             for i in [1..ranges.items.len) {

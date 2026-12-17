@@ -129,8 +129,7 @@ pub const Device = struct {
             var req = vk.MemoryRequirements{};
             f.get_buffer_memory_requirements(self.device, b.handle, &req);
             const want = vk.memory_host_visible | vk.memory_host_coherent;
-            const kind = self.memory_type(req.memory_type_bits, want);
-            if (kind == null) return error.out_of_memory;
+            const kind = self.memory_type(req.memory_type_bits, want) ?? return error.out_of_memory;
             try check(f.allocate_memory(self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory));
             try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
             var mapped: ?*anyopaque = null;

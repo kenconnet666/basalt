@@ -620,7 +620,7 @@ const Lexer = struct {
                 if (block_mark(self.s, bol) == .open) {
                     const end = block_comment_end(self.s, bol);
                     if (end == null) (try self.error_text("L011", start, start + 3, "unterminated block comment: '//*' without a matching '*//' line (block comments nest)"));
-                    self.pos = end orelse self.len();
+                    self.pos = end ?? self.len();
                     if (in_hole) {
                         try self.error_text("L006", start, start + 3, "unterminated '{' in interpolated string (holes cannot span lines)");
                         self.reset_to_code();

@@ -48,8 +48,7 @@ pub const Address = struct {
             var close: usize = 1;
             while (close < s.len and s[close] != ']') close += 1;
             if (close >= s.len or close + 1 >= s.len or s[close + 1] != ':') return null;
-            const port = parse_port(s[close + 2 ..]);
-            if (port == null) return null;
+            const port = parse_port(s[close + 2 ..]) ?? return null;
             var a = Address{ .v6 = true, .ip = #zero([16]u8), .port };
             if (!parse_ip6(s[1..close], &a.ip)) return null;
             return a;
@@ -60,8 +59,7 @@ pub const Address = struct {
             if (s[colon] == ':') break;
         }
         if (colon == 0 or s[colon] != ':') return null;
-        const port = parse_port(s[colon + 1 ..]);
-        if (port == null) return null;
+        const port = parse_port(s[colon + 1 ..]) ?? return null;
         var a = Address{ .v6 = false, .ip = #zero([16]u8), .port };
         var part: usize = 0;
         var value: u32 = 0;
@@ -112,7 +110,7 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
         var v: u32 = 0;
         var digits: u32 = 0;
         while (i < s.len and s[i] != ':') {
-            const d = (ascii.hex_value(s[i]) orelse return false) as u32;
+            const d = (ascii.hex_value(s[i]) ?? return false) as u32;
             v = v * 16 + d;
             digits += 1;
             if (digits > 4) return false;
@@ -177,11 +175,8 @@ pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
 
 // sockaddr_in / sockaddr_in6 → Address，端口换成 port（别的地址族是 null）
 pub fn from_sockaddr(sa: ?*const [28]u8, port: u16) ?Address {
-    const b = sa;
-    if (b == null) return null;
-    const found_addr = sockaddr_address(b);
-    if (found_addr == null) return null;
-    var addr = found_addr;
+    const b = sa ?? return null;
+    var addr = sockaddr_address(b) ?? return null;
     addr.port = port;
     return addr;
 }
@@ -542,7 +537,7 @@ pub fn recv_from_sync(s: Socket, buf: []u8) !Datagram {
     const n = #min(buf.len, 0x40000000);
     while (true) {
         const r = sock_recvfrom(s, buf.ptr, n, &sa); // 缓冲小了时是缓冲的长度（多出来的丢掉）
-        if (r >= 0) return Datagram{ .len = r as usize, .from = sockaddr_address(&sa) orelse Address.ip4(0, 0, 0, 0, 0) };
+        if (r >= 0) return Datagram{ .len = r as usize, .from = sockaddr_address(&sa) ?? Address.ip4(0, 0, 0, 0, 0) };
         if (!sock_interrupted()) return last_error();
     }
 }

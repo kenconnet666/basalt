@@ -61,7 +61,7 @@ pub fn decode_unsigned(bytes: []const u8, at: *usize) ?u64 {
 }
 
 pub fn decode_signed(bytes: []const u8, at: *usize) ?i64 {
-    return #bit_cast(i64, decode(true, bytes, at) orelse return null);
+    return #bit_cast(i64, decode(true, bytes, at) ?? return null);
 }
 
 test "LEB128：逐位边界、最短编码和正负数往返" {

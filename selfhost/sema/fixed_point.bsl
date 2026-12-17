@@ -90,8 +90,7 @@ pub fn fixed_cast(b: *Body, e: *hir.Expr, to: *Type, span: ast.Span) *hir.Expr {
         if (from.is_int()) { // raw = v × 2^F（溢出 debug 档停）
             const w = resize(b, e, f.int, at);
             if (f.frac == 0) return as_fixed(b, to, w, at);
-            const k = pow2_in(b, f.int, f.frac, at);
-            if (k == null) return too_far(b, from, to, span);
+            const k = pow2_in(b, f.int, f.frac, at) ?? return too_far(b, from, to, span);
             return as_fixed(b, to, bin(b, f.int, .mul, w, k, at), at);
         }
         if (from.is_float()) { // raw = (v × 2^F) as T：同浮点变成整数（向 0 截断、饱和、NaN 是 0）
@@ -126,12 +125,10 @@ fn rescale(b: *Body, e: *hir.Expr, to: *Type, span: ast.Span) *hir.Expr {
     if (tf.frac >= ff.frac) {
         const w = resize(b, raw, tf.int, at);
         if (tf.frac == ff.frac) return as_fixed(b, to, w, at);
-        const k = pow2_in(b, tf.int, tf.frac - ff.frac, at);
-        if (k == null) return too_far(b, e.ty, to, span);
+        const k = pow2_in(b, tf.int, tf.frac - ff.frac, at) ?? return too_far(b, e.ty, to, span);
         return as_fixed(b, to, bin(b, tf.int, .mul, w, k, at), at);
     }
-    const k = pow2_in(b, ff.int, ff.frac - tf.frac, at);
-    if (k == null) return as_fixed(b, to, int_const(b, tf.int, 0, at), at);
+    const k = pow2_in(b, ff.int, ff.frac - tf.frac, at) ?? return as_fixed(b, to, int_const(b, tf.int, 0, at), at);
     return as_fixed(b, to, resize(b, bin(b, ff.int, .div, raw, k, at), tf.int, at), at);
 }
 
@@ -156,8 +153,7 @@ fn fixed_pair(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?[2]*hir.Exp
 }
 
 pub fn fixed_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
-    const xy = fixed_pair(b, x, y, op_span);
-    if (xy == null) return error_expr(b, span);
+    const xy = fixed_pair(b, x, y, op_span) ?? return error_expr(b, span);
     const t = xy[0].ty;
     const f = t.data.fixed;
     const at = b.at(span);
@@ -178,8 +174,7 @@ pub fn fixed_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span: a
 }
 
 pub fn fixed_compare(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
-    const xy = fixed_pair(b, x, y, op_span);
-    if (xy == null) return error_expr(b, span);
+    const xy = fixed_pair(b, x, y, op_span) ?? return error_expr(b, span);
     return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = c, .lhs = raw_of(b, xy[0]), .rhs = raw_of(b, xy[1]) } });
 }
 
@@ -190,8 +185,7 @@ pub fn fixed_negate(b: *Body, x: *hir.Expr, span: ast.Span) *hir.Expr {
 
 // #min / #max / #abs：raw 上算（同一个定点类型）
 pub fn fixed_minmax(b: *Body, is_min: bool, x: *hir.Expr, y: *hir.Expr, span: ast.Span) *hir.Expr {
-    const xy = fixed_pair(b, x, y, span);
-    if (xy == null) return error_expr(b, span);
+    const xy = fixed_pair(b, x, y, span) ?? return error_expr(b, span);
     const t = xy[0].ty;
     return as_fixed(b, t, intrinsic(b, t.data.fixed.int, span, if (is_min) .min else .max, &.{ raw_of(b, xy[0]), raw_of(b, xy[1]) }), b.at(span));
 }

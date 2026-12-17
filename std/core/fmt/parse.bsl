@@ -40,12 +40,8 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) T | !ParseError {
         const d: u8 = if (c >= '0' and c <= '9') c - '0' else if (c >= 'a' and c <= 'z') c - 'a' + 10 else if (c >= 'A' and c <= 'Z') c - 'A' + 10 else 36;
         if (d >= base or (negative and unsigned and d != 0)) return error.invalid_number;
         // 负数往下累加：最小值（-128）也装得下
-        const found_v = #checked_mul(v, base as T);
-        if (found_v == null) return error.overflow;
-        v = found_v;
-        const found_v2 = (if (negative) #checked_sub(v, d as T) else #checked_add(v, d as T));
-        if (found_v2 == null) return error.overflow;
-        v = found_v2;
+        v = #checked_mul(v, base as T) ?? return error.overflow;
+        v = (if (negative) #checked_sub(v, d as T) else #checked_add(v, d as T)) ?? return error.overflow;
     }
     return v;
 }
@@ -53,8 +49,7 @@ pub fn parse_int(T: type, s: []const u8, base0: u8) T | !ParseError {
 // 浮点：[+-]数字[.数字][e[+-]数字]、inf、nan；太大是 ±inf、太小是 0（同 Rust）；最近的那个，一样近取偶数
 pub fn parse_f64(s: []const u8) f64 | !ParseError {
     if (special(s)) |v| return v;
-    const d = scan(s);
-    if (d == null) return error.invalid_number;
+    const d = scan(s) ?? return error.invalid_number;
     if (!d.truncated and d.w <= (one << 53) and d.q >= -22 and d.q <= 22) { // w 和 10^|q| 都是精确的 f64：一次乘除就是正确舍入
         const w = d.w as f64;
         const v = if (d.q < 0) w / pow10_f64[(-d.q) as usize] else w * pow10_f64[d.q as usize];
@@ -67,8 +62,7 @@ pub fn parse_f64(s: []const u8) f64 | !ParseError {
 // 同 parse_f64，直接舍入到 f32
 pub fn parse_f32(s: []const u8) f32 | !ParseError {
     if (special(s)) |v| return v as f32;
-    const d = scan(s);
-    if (d == null) return error.invalid_number;
+    const d = scan(s) ?? return error.invalid_number;
     if (!d.truncated and d.w <= (1 << 24) and d.q >= -10 and d.q <= 10) {
         const w = d.w as f32;
         const v = if (d.q < 0) w / pow10_f32[(-d.q) as usize] else w * pow10_f32[d.q as usize];
@@ -127,7 +121,7 @@ fn scan(s: []const u8) ?Parsed {
     }
     if (!seen) return null;
     if (i < s.len and (s[i] == 'e' or s[i] == 'E')) {
-        p.q += parse_exponent(s[i + 1 ..], false) orelse return null; // 再大也是 0 或 inf（parse_exponent 封顶）
+        p.q += parse_exponent(s[i + 1 ..], false) ?? return null; // 再大也是 0 或 inf（parse_exponent 封顶）
         i = s.len;
     }
     if (i != s.len) return null;

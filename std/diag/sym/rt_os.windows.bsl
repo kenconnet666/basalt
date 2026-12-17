@@ -28,7 +28,7 @@ fn ensure_module(addr: u64, m: unwind.Mem) void {
     for md in modules.items {
         if (md.base == base) return;
     }
-    const loaded = unwind.load_module(mem.c_allocator(), m, base) orelse unwind.Module{ .base, .size = 0, .pdata = &.{} };
+    const loaded = unwind.load_module(mem.c_allocator(), m, base) ?? unwind.Module{ .base, .size = 0, .pdata = &.{} };
     modules.push(mem.c_allocator(), loaded) catch {};
 }
 

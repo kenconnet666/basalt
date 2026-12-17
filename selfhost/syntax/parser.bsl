@@ -169,7 +169,7 @@ fn right_assoc(k: Tok) bool {
 fn ends_with_block(n: *const Node) bool {
     return switch (n.data) {
         .block, .while_loop, .for_loop, .switch_expr => true,
-        .if_expr => |i| ends_with_block(i.otherwise orelse i.then),
+        .if_expr => |i| ends_with_block(i.otherwise ?? i.then),
         .unsupported => true, // 跳过的写法自己处理过了结尾
         .builtin_call => |b| b.name == "where" and b.args.len > 0 and b.args[^1].data == .block, // #where (m) { … } else { … }
         else => false,

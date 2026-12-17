@@ -32,16 +32,13 @@ const Capture = struct {
 
     fn append(self: *Capture, p: [*]const u8, n: usize) void {
         if (n == 0) return;
-        const need = #checked_add(self.len, n);
-        if (need == null) return;
+        const need = #checked_add(self.len, n) ?? return;
         const max = ~(0 as usize) >> 1;
         if (need > max) return;
         if (need > self.capacity) {
             // 要不到内存就保留已经收下的内容。不能在 panic 或测试输出路径上再报错。
             const cap = #max(need, #max(4096, #min(max, self.capacity * 2)));
-            const found_data = realloc(self.data, cap);
-            if (found_data == null) return;
-            self.data = found_data;
+            self.data = realloc(self.data, cap) ?? return;
             self.capacity = cap;
         }
         _ = memcpy(self.data.! + self.len, p, n);

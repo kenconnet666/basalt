@@ -107,8 +107,7 @@ pub const Function = struct {
     fn validate(self: *const Function, types: []const schema.Layout, extent: u32, occupied: []u16) !void {
         if (self.result == .composite) {
             _ = try self.result.layout(types);
-            const idx = self.result_local;
-            if (idx == null) return error.invalid_object;
+            const idx = self.result_local ?? return error.invalid_object;
             if (idx >= self.locals.len or self.types[self.result.composite] == .array) return error.invalid_object;
             const src = self.locals[idx];
             if (src.ty != .composite or src.ty.composite != self.result.composite or src.scope != 0 or self.live_end(src, extent) != extent) return error.invalid_object;
@@ -132,8 +131,7 @@ pub const Function = struct {
         }
         var row: usize = 0;
         for block in self.blocks {
-            const site = block.site;
-            if (site == null) continue;
+            const site = block.site ?? continue;
             if (site.origin >= self.inlinees.len or site.call_line > 0xffffff) return error.invalid_object;
             while (row < self.lines.len and self.lines[row].offset < block.begin) row += 1;
             if (row == self.lines.len or self.lines[row].offset != block.begin) return error.invalid_object;

@@ -128,12 +128,11 @@ pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
             .var_decl => |v| {
                 if (!v.is_pub or v.is_test or v.name.len == 0) continue;
                 out.append_slice(al, fmt.alloc_print(al, $"{var_head(al, text, v)} ({kind_of(v)}){dash(al, one_line(al, doc.doc_before(al, &lines, d.span.begin)))}\n").!).!;
-                const value = v.value;
-                if (value == null) continue;
+                const value = v.value ?? continue;
                 switch (value.data) {
                     .container_type => |c| {
                         for f in c.fields {
-                            const last = f.value orelse f.ty;
+                            const last = f.value ?? f.ty;
                             const shown = collapsed(al, text[f.span.begin..if (last != null) last.span.end else f.span.end]);
                             out.append_slice(al, fmt.alloc_print(al, $"    {shown}{dash(al, one_line(al, doc.doc_before(al, &lines, f.span.begin)))}\n").!).!;
                         }
@@ -178,7 +177,7 @@ fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const 
     if (c.fields.len != 0) {
         out.append_slice(al, fmt.alloc_print(al, $"**{what}**\n\n").!).!;
         for f in c.fields {
-            const last = f.value orelse f.ty;
+            const last = f.value ?? f.ty;
             const shown = collapsed(al, text[f.span.begin..if (last != null) last.span.end else f.span.end]);
             const d = one_line(al, doc.doc_before(al, lines, f.span.begin));
             out.append_slice(al, fmt.alloc_print(al, $"- `{shown}`{if (d.len == 0) "" else fmt.alloc_print(al, $" — {d}").!}\n").!).!;
@@ -204,8 +203,7 @@ fn container(al: mem.Allocator, out: *List(u8), text: []const u8, lines: *const 
 
 // 标题里的种类：struct / enum / union / interface / const / var
 fn kind_of(v: *const ast.VarDecl) []const u8 {
-    const x = v.value;
-    if (x == null) return if (v.is_const) "const" else "var";
+    const x = v.value ?? return if (v.is_const) "const" else "var";
     return switch (x.data) {
         .container_type => |c| switch (c.kind) {
             .struct_ => "struct",
@@ -245,16 +243,14 @@ fn code(al: mem.Allocator, s: []const u8) []const u8 {
 
 // 文档接在后面（没有的不接）
 fn append_doc(al: mem.Allocator, out: *List(u8), d: ?doc.DocComment) void {
-    const x = d;
-    if (x == null) return;
+    const x = d ?? return;
     const md = x.markdown(al);
     if (md.len != 0) out.append_slice(al, fmt.alloc_print(al, $"{md}\n\n").!).!;
 }
 
 // 一行的说明：文档的概要和正文压成一行（字段、成员的列表里用）
 fn one_line(al: mem.Allocator, d: ?doc.DocComment) []const u8 {
-    const x = d;
-    if (x == null) return "";
+    const x = d ?? return "";
     const s = if (x.body.len == 0) mem.dupe(al, u8, x.summary).! else fmt.alloc_print(al, $"{x.summary} {x.body}").!;
     for *ch in s {
         if (ch.* == '\n') ch.* = ' ';

@@ -150,7 +150,7 @@ pub const Server = struct {
 
     pub fn capabilities(self: *Server, p: *const lsp.protocol.InitializeParams) lsp.protocol.ServerCapabilities {
         if (p.capabilities.workspace) |w| {
-            if (w.did_change_watched_files) |f| self.watch = f.dynamic_registration orelse false;
+            if (w.did_change_watched_files) |f| self.watch = f.dynamic_registration ?? false;
         }
         const legend = queries.semantic_legend();
         return .{
@@ -211,8 +211,7 @@ pub const Server = struct {
         const a = req.arena.allocator();
         const enc = srv.docs.encoding;
         if (m == "textDocument/completion") { // 按文档现在的文字，当场再查
-            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams);
-            if (p == null) return;
+            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
             const path = lsp.uri_to_path(a, p.text_document.uri) catch return;
             const doc = (srv.docs.get(a, p.text_document.uri) catch null);
             if (doc == null) {
@@ -231,14 +230,12 @@ pub const Server = struct {
             return;
         }
         if (m == "textDocument/formatting") {
-            const p = req.params_or_fail(lsp.protocol.DocumentFormattingParams);
-            if (p == null) return;
+            const p = req.params_or_fail(lsp.protocol.DocumentFormattingParams) ?? return;
             format_document(srv, req, p.text_document.uri);
             return;
         }
         if (m == "workspace/symbol") { // 没有文档：用开着的哪个的分析都行（读进来的是整个包和它 import 的）
-            const p = req.params_or_fail(lsp.protocol.WorkspaceSymbolParams);
-            if (p == null) return;
+            const p = req.params_or_fail(lsp.protocol.WorkspaceSymbolParams) ?? return;
             const e = self.any_analysis();
             if (e == null) {
                 req.reply(json.Raw{ .text = "[]" }) catch {};
@@ -249,8 +246,7 @@ pub const Server = struct {
             return;
         }
         if (m == "callHierarchy/incomingCalls" or m == "callHierarchy/outgoingCalls") { // 参数是上一步给的那一项：按它的文件和名字的位置找回来
-            const p = req.params_or_fail(CallParams);
-            if (p == null) return;
+            const p = req.params_or_fail(CallParams) ?? return;
             const e = self.acquire(lsp.uri_to_path(a, p.item.uri) catch return);
             if (e == null) {
                 req.reply(json.Raw{ .text = "[]" }) catch {};
@@ -267,11 +263,10 @@ pub const Server = struct {
             self.release(e);
             return;
         }
-        const id = req.params_or_fail(UriOnly);
-        if (id == null) return;
+        const id = req.params_or_fail(UriOnly) ?? return;
         const path = lsp.uri_to_path(a, id.text_document.uri) catch return;
         self.wait_fresh(srv, a, id.text_document.uri, path);
-        const e = self.acquire(path) orelse self.acquire_including(a, path);
+        const e = self.acquire(path) ?? self.acquire_including(a, path);
         if (e == null) {
             req.reply(json.Raw{ .text = "null" }) catch {};
             return;
@@ -284,29 +279,25 @@ pub const Server = struct {
                 return;
             }
             if (m == "textDocument/hover" or m == "textDocument/definition") {
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
                 const at = an.offset(unit, p.position, enc);
                 if (m == "textDocument/hover") req.reply(queries.hover(an, a, unit, at, enc)) catch {} else req.reply(queries.definition(an, a, unit, at, enc)) catch {};
             } else if (m == "textDocument/references") {
-                const p = req.params_or_fail(lsp.protocol.ReferenceParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.ReferenceParams) ?? return;
                 req.reply(queries.references(an, a, unit, an.offset(unit, p.position, enc), p.context.include_declaration, enc)) catch {};
             } else if (m == "textDocument/documentSymbol") {
                 req.reply(queries.document_symbols(an, a, unit, enc)) catch {};
             } else if (m == "textDocument/foldingRange") {
                 req.reply(structure.folding_ranges(an, a, unit)) catch {};
             } else if (m == "textDocument/selectionRange") {
-                const p = req.params_or_fail(lsp.protocol.SelectionRangeParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.SelectionRangeParams) ?? return;
                 const offs = mem.alloc(a, u32, p.positions.len).!;
                 for pos, i in p.positions, [0..) { offs[i] = an.offset(unit, pos, enc); }
                 req.reply(structure.selection_ranges(an, a, unit, offs, enc)) catch {};
             } else if (m == "textDocument/documentLink") {
                 req.reply(structure.document_links(an, a, unit, enc)) catch {};
             } else if (m == "textDocument/documentHighlight" or m == "textDocument/typeDefinition" or m == "textDocument/prepareCallHierarchy") {
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
                 const at = an.offset(unit, p.position, enc);
                 if (m == "textDocument/documentHighlight") {
                     req.reply(queries.highlights(an, a, unit, at, enc)) catch {};
@@ -316,35 +307,29 @@ pub const Server = struct {
                     req.reply(queries.prepare_calls(an, a, unit, at, enc)) catch {};
                 }
             } else if (m == "textDocument/inlineValue") {
-                const p = req.params_or_fail(lsp.protocol.InlineValueParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.InlineValueParams) ?? return;
                 req.reply(queries.inline_values(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), an.offset(unit, p.context.stopped_location.start, enc), enc)) catch {};
             } else if (m == "textDocument/semanticTokens/full") {
                 req.reply(queries.semantic_tokens(an, a, unit, enc)) catch {};
             } else if (m == "textDocument/inlayHint") {
-                const p = req.params_or_fail(lsp.protocol.InlayHintParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.InlayHintParams) ?? return;
                 req.reply(queries.inlay_hints(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
             } else if (m == "textDocument/codeAction") {
-                const p = req.params_or_fail(lsp.protocol.CodeActionParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.CodeActionParams) ?? return;
                 req.reply(queries.code_actions(an, a, unit, an.offset(unit, p.range.start, enc), an.offset(unit, p.range.end, enc), enc)) catch {};
             } else if (m == "textDocument/signatureHelp") { // 按文档现在的文字找调用（可能比分析新）
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
                 const doc = srv.docs.get(a, id.text_document.uri) catch null;
                 const text = if (doc) |d| d.text else an.text_of(unit);
                 req.reply(queries.signature_help(an, a, unit, text.bytes, text.offset_of(p.position, enc) as u32, enc)) catch {};
             } else if (m == "textDocument/prepareRename") {
-                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
                 switch (queries.prepare_rename(an, a, unit, an.offset(unit, p.position, enc), enc)) {
                     .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
                     .ok => |o| req.reply(o) catch {},
                 }
             } else if (m == "textDocument/rename") {
-                const p = req.params_or_fail(lsp.protocol.RenameParams);
-                if (p == null) return;
+                const p = req.params_or_fail(lsp.protocol.RenameParams) ?? return;
                 switch (queries.rename(an, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
                     .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
                     .edit => |x| req.reply(x) catch {},
@@ -482,8 +467,7 @@ pub const Server = struct {
     // 文档的最新文字交给会话、重新查、换上新的分析、发诊断
     fn reanalyze(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) !void {
         const path = try lsp.uri_to_path(a, uri);
-        const doc = (try srv.docs.get(a, uri));
-        if (doc == null) return;
+        const doc = (try srv.docs.get(a, uri)) ?? return;
         var g = self.session_lock.lock(self.fs);
         self.session.set_file(path, doc.text.bytes) catch |cause| { g.deinit(); return cause; };
         const an = (self.session.analyze(path) catch |cause| { g.deinit(); return cause; });
@@ -516,7 +500,7 @@ pub const Server = struct {
     fn any_analysis(self: *Server) ?*Entry {
         var g = self.table_lock.lock(self.fs);
         var it = self.analyses.iter();
-        const e = (it.next() orelse { g.deinit(); return null; }).value;
+        const e = (it.next() ?? { g.deinit(); return null; }).value;
         _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
         const outcome: ?*Entry = e;
         g.deinit();
@@ -527,8 +511,7 @@ pub const Server = struct {
     // 没有排着的、在做的就不等了：查失败的、没打开的文档）。不等的话刚打开的文档回的是空的，编辑器拿空着色、
     // 文件不改就不再要——用户的 CLion 一启动开着 8 个文件，整个文件都没有语义着色（2026-12-14，请求记录里看到的）
     fn wait_fresh(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8, path: []const u8) void {
-        const doc = (srv.docs.get(a, uri) catch null);
-        if (doc == null) return;
+        const doc = (srv.docs.get(a, uri) catch null) ?? return;
         const start = time.Instant.now();
         while (start.elapsed().ms() < 10_000) {
             var table_guard = self.table_lock.lock(self.fs);
@@ -548,8 +531,7 @@ pub const Server = struct {
     // 拿最近一次分析来查（引用加一；用完 release）
     fn acquire(self: *Server, path: []const u8) ?*Entry {
         var g = self.table_lock.lock(self.fs);
-        const e = self.analyses.get(path);
-        if (e == null) { g.deinit(); return null; }
+        const e = self.analyses.get(path) ?? { g.deinit(); return null; };
         _ = #atomic_rmw(&e.refs, .add, 1, .acq_rel);
         const outcome: ?*Entry = e;
         g.deinit();
@@ -729,8 +711,7 @@ const Diagnostics = struct {
             }
             self.free_touched(old.value);
         }
-        const f = self.files.remove(doc);
-        if (f == null) { g.deinit(); return; }
+        const f = self.files.remove(doc) ?? { g.deinit(); return; };
         self.free_file(f);
         const uri = lsp.path_to_uri(tmp, doc) catch { g.deinit(); return; };
         srv.notify("textDocument/publishDiagnostics", Publish{ .uri, .diagnostics = .{ .text = "[]" } }) catch {};
@@ -785,10 +766,8 @@ const Diagnostics = struct {
 
 // 两个 Diagnostic[] 的 JSON 并成一个（null 是没有；至少一个不是 null）
 fn merge(a: mem.Allocator, x: ?[]const u8, y: ?[]const u8) ![]const u8 {
-    const p = x;
-    if (p == null) return y.!;
-    const q = y;
-    if (q == null) return p;
+    const p = x ?? return y.!;
+    const q = y ?? return p;
     return fmt.alloc_print(a, $"[{p[1 .. ^1]},{q[1 .. ^1]}]");
 }
 
@@ -1019,8 +998,7 @@ test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了�
     const run_checks: Fn() !void = || => {
         while (try r.next(a, .content_length)) |body| {
             const m = try json.parse(Seen, al, body, .{});
-            const method = m.method;
-            if (method == null) continue;
+            const method = m.method ?? continue;
             if (method == "client/registerCapability") {
                 registered = m.params.!.text.contains("workspace/didChangeWatchedFiles") and m.params.!.text.contains("**/*.bsl");
             } else if (method == "textDocument/publishDiagnostics") {

@@ -16,7 +16,7 @@ pub const ProtocolError = error{ out_of_memory, launch_failed, disconnected, pro
 pub fn field(data: []const u8, key: []const u8) ?[]const u8 {
     var rest = data;
     while (rest.len != 0) {
-        const end = rest.index_of_byte(';') orelse rest.len;
+        const end = rest.index_of_byte(';') ?? rest.len;
         const item = rest[0..end];
         if (item.len > key.len and item[key.len] == ':' and item.starts_with(key)) return item[key.len + 1 ..];
         if (end == rest.len) break;
@@ -50,8 +50,7 @@ pub const LoadedImage = struct {
     uuid: []const u8 = "",
 
     pub fn library(self: *const LoadedImage) bool {
-        const h = self.mach_header;
-        if (h == null) return false;
+        const h = self.mach_header ?? return false;
         return (h.filetype == 6 or h.filetype == 8) and self.pathname.starts_with("/") and self.load_address != 0;
     }
 
@@ -287,8 +286,7 @@ test "调试协议：与真实的调试服务握手、读取线程、继续并�
     if (builtin.os != .linux and !posix.darwin) return;
     var arena = mem.Arena.init(testing.allocator());
     const a = arena.allocator();
-    const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| { arena.deinit(); return err; });
-    if (server == null) { arena.deinit(); return; }
+    const server = (process.env_var(a, "BASALT_TEST_DEBUGSERVER") catch |err| { arena.deinit(); return err; }) ?? { arena.deinit(); return; };
     const path = (process.exe_path(a) catch |err| { arena.deinit(); return err; }).!;
     var s = Session.launch(a, server, path, &.{"rsp_fixture"}) catch |err| { arena.deinit(); return err; };
     const run_checks: Fn() !void = || => {

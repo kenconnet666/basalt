@@ -89,7 +89,7 @@ pub const Store = struct {
     }
 
     pub fn pop_id(self: *Store) void {
-        _ = self.ids.pop() orelse #panic("ui_state: pop_id without push_id");
+        _ = self.ids.pop() ?? #panic("ui_state: pop_id without push_id");
     }
 
     // 块里压着 key：ui.id(a, i, || => { … })

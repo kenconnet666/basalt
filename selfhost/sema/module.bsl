@@ -186,8 +186,7 @@ fn is_pascal(name: []const u8) bool {
 
 // 模块里 const X = 值 的值按写法看像不像类型（查名字时按类型名查 PascalCase；这时还没解析，只看写法）：同 C++ 的 looks_like_type
 pub fn looks_like_type(c: *Checker, n0: ?*ast.Node) bool {
-    const n = n0;
-    if (n == null) return false;
+    const n = n0 ?? return false;
     switch (n.data) {
         .container_type, .error_set_type, .interface_type, .distinct_type => return true,
         .ptr_type, .slice_type, .array_type, .optional_type, .error_enum_type, .error_union_type, .fn_type => return true,
@@ -236,8 +235,7 @@ pub fn is_generic_fn(f: *const ast.FnDecl) bool {
 }
 
 pub fn is_type_kw(n0: ?*ast.Node) bool {
-    const n = n0;
-    if (n == null) return false;
+    const n = n0 ?? return false;
     return switch (n.data) {
         .ident => |name| name == "type",
         else => false,
@@ -245,8 +243,7 @@ pub fn is_type_kw(n0: ?*ast.Node) bool {
 }
 
 pub fn has_infer(n0: ?*ast.Node) bool {
-    const n = n0;
-    if (n == null) return false;
+    const n = n0 ?? return false;
     switch (n.data) {
         .infer_type => return true,
         .ptr_type => |p| return has_infer(p.elem),

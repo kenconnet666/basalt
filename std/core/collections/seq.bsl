@@ -249,9 +249,7 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn min(self: Self) ?T {
         var s = self;
-        const found_out = s.next();
-        if (found_out == null) { s.deinit(); return null; }
-        var out = found_out;
+        var out = s.next() ?? { s.deinit(); return null; };
         _ = drive(&s.inner, |x| => {
             if (x < out) out = x;
             return true;
@@ -265,9 +263,7 @@ pub const Seq(I: type) = struct {
     @releases
     pub fn max(self: Self) ?T {
         var s = self;
-        const found_out2 = s.next();
-        if (found_out2 == null) { s.deinit(); return null; }
-        var out = found_out2;
+        var out = s.next() ?? { s.deinit(); return null; };
         _ = drive(&s.inner, |x| => {
             if (out < x) out = x;
             return true;
@@ -353,8 +349,7 @@ pub const Map(I: type, R: type) = struct {
     f: Fn(Item(I)) R,
 
     pub fn next(self: *Self) ?R {
-        const x = self.src.next();
-        if (x == null) return null;
+        const x = self.src.next() ?? return null;
         return self.f(x);
     }
 
@@ -404,7 +399,7 @@ pub const Skip(I: type) = struct {
     pub fn next(self: *Self) ?Item(I) {
         while (self.left > 0) {
             self.left -= 1;
-            _ = self.src.next() orelse return null;
+            _ = self.src.next() ?? return null;
         }
         return self.src.next();
     }
@@ -412,7 +407,7 @@ pub const Skip(I: type) = struct {
     pub fn each(self: *Self, f: Fn(Item(I)) bool) bool {
         while (self.left > 0) {
             self.left -= 1;
-            _ = self.src.next() orelse return true;
+            _ = self.src.next() ?? return true;
         }
         return drive(&self.src, f);
     }
@@ -429,8 +424,7 @@ pub const TakeWhile(I: type) = struct {
 
     pub fn next(self: *Self) ?Item(I) {
         if (self.done) return null;
-        const x = self.src.next();
-        if (x == null) return null;
+        const x = self.src.next() ?? return null;
         if (self.f(x)) return x;
         self.done = true;
         return null;
@@ -498,8 +492,7 @@ pub const Enumerate(I: type) = struct {
     i: usize = 0,
 
     pub fn next(self: *Self) ?Indexed(Item(I)) {
-        const x = self.src.next();
-        if (x == null) return null;
+        const x = self.src.next() ?? return null;
         const exit_value: ?Indexed(Item(I)) = .{ .index = self.i, .value = x };
         self.i += 1;
         return exit_value;
@@ -529,10 +522,8 @@ pub const Zip(I: type, J: type) = struct {
     b: J,
 
     pub fn next(self: *Self) ?Pair(Item(I), Item(J)) {
-        const x = self.a.next();
-        if (x == null) return null;
-        const y = self.b.next();
-        if (y == null) return null;
+        const x = self.a.next() ?? return null;
+        const y = self.b.next() ?? return null;
         return .{ .a = x, .b = y };
     }
 

@@ -202,8 +202,7 @@ pub const Parser = struct {
 
     // 路径加一段：.键 / .字段名（照 case 写成 JSON 的键）/ [下标]；给出加之前的长度（pop 回去用）
     fn push_key(self: *Parser, key: []const u8) usize {
-        const d = self.diag;
-        if (d == null) return 0;
+        const d = self.diag ?? return 0;
         const n = d.len;
         d.append(".");
         d.append(key);
@@ -211,8 +210,7 @@ pub const Parser = struct {
     }
 
     fn push_field(self: *Parser, name: []const u8) usize {
-        const d = self.diag;
-        if (d == null) return 0;
+        const d = self.diag ?? return 0;
         const n = d.len;
         d.append(".");
         const k = json_key(name);
@@ -234,8 +232,7 @@ pub const Parser = struct {
     }
 
     fn push_index(self: *Parser, idx: usize) usize {
-        const d = self.diag;
-        if (d == null) return 0;
+        const d = self.diag ?? return 0;
         const n = d.len;
         var digits: [20]u8 = undefined;
         var k = digits.len;
@@ -431,7 +428,7 @@ pub const Parser = struct {
         if (self.s.len - self.i < 4) return self.fail(error.unexpected_end);
         var v: u32 = 0;
         for c in self.s[self.i .. self.i + 4] {
-            const d = (ascii.hex_value(c) orelse return self.fail(error.invalid_string)) as u32;
+            const d = (ascii.hex_value(c) ?? return self.fail(error.invalid_string)) as u32;
             v = v * 16 + d;
         }
         self.i += 4;

@@ -275,7 +275,7 @@ pub fn android_tzdata_entry(d: []const u8, name: []const u8) ?[]const u8 {
     var at = index;
     while (at + 52 <= data) : (at += 52) {
         const raw = d[at .. at + 40];
-        const n = raw.index_of_byte(0) orelse 40;
+        const n = raw.index_of_byte(0) ?? 40;
         if (raw[0..n] != name) continue;
         const start = data + be32(d, at + 40) as usize;
         const len = be32(d, at + 44) as usize;
@@ -291,14 +291,12 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     var at: usize = 0;
     var size: usize = 4; // 时刻几个字节
     if (d[4] >= '2') { // 跳过第 1 版的那段
-        const n1 = tzif_body_len(d, 0, 4);
-        if (n1 == null) return error.bad_data;
+        const n1 = tzif_body_len(d, 0, 4) ?? return error.bad_data;
         at = 44 + n1;
         if (d.len < at + 44 or d[at .. at + 4] != "TZif") return error.bad_data;
         size = 8;
     }
-    const body = tzif_body_len(d, at, size);
-    if (body == null) return error.bad_data;
+    const body = tzif_body_len(d, at, size) ?? return error.bad_data;
     const timecnt = be32(d, at + 32) as usize;
     const typecnt = be32(d, at + 36) as usize;
     if (typecnt == 0 or at + 44 + body > d.len) return error.bad_data;
@@ -326,7 +324,7 @@ pub fn parse_tzif(a: mem.Allocator, d: []const u8) !Zone {
     const end = at + 44 + body;
     if (size == 8 and end < d.len and d[end] == '\n') { // 尾部：\n 规则 \n
         const e = d.line_end(end + 1);
-        if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) orelse { mem.free(a, offsets); mem.free(a, times); return error.bad_data; };
+        if (e > end + 1) rule = posix_tz(d[end + 1 .. e]) ?? { mem.free(a, offsets); mem.free(a, times); return error.bad_data; };
     }
     return .{ .a, .times, .offsets, .rule };
 }
@@ -448,13 +446,13 @@ const TzParser = struct {
             if (self.peek() == '-') sign = -1;
             self.i += 1;
         }
-        var v = (self.num() orelse return null) * 3600;
+        var v = (self.num() ?? return null) * 3600;
         if (self.peek() == ':') {
             self.i += 1;
-            v += (self.num() orelse return null) * 60;
+            v += (self.num() ?? return null) * 60;
             if (self.peek() == ':') {
                 self.i += 1;
-                v += self.num() orelse return null;
+                v += self.num() ?? return null;
             }
         }
         return sign * v;
@@ -465,27 +463,25 @@ const TzParser = struct {
         if (self.peek() == 'M') {
             self.i += 1;
             r.kind = 2;
-            r.month = (self.num() orelse return null) as u8;
+            r.month = (self.num() ?? return null) as u8;
             if (self.peek() != '.') return null;
             self.i += 1;
-            r.week = (self.num() orelse return null) as u8;
+            r.week = (self.num() ?? return null) as u8;
             if (self.peek() != '.') return null;
             self.i += 1;
-            r.wday = (self.num() orelse return null) as u8;
+            r.wday = (self.num() ?? return null) as u8;
             if (r.month < 1 or r.month > 12 or r.week < 1 or r.week > 5 or r.wday > 6) return null;
         } else {
             if (self.peek() == 'J') {
                 self.i += 1;
                 r.kind = 0;
             }
-            r.day = (self.num() orelse return null) as u16;
+            r.day = (self.num() ?? return null) as u16;
             if (r.day > 365 or (r.kind == 0 and r.day == 0)) return null;
         }
         if (self.peek() == '/') {
             self.i += 1;
-            const found_time = self.hms();
-            if (found_time == null) return null;
-            r.time = found_time;
+            r.time = self.hms() ?? return null;
         }
         return r;
     }
@@ -495,11 +491,11 @@ const TzParser = struct {
 pub fn posix_tz(s: []const u8) ?Rule {
     var p = TzParser{ .s };
     if (!p.name()) return null;
-    const std_off = -(p.hms() orelse return null);
+    const std_off = -(p.hms() ?? return null);
     if (p.done()) return Rule{ .std_off, .dst_off = std_off, .has_dst = false };
     if (!p.name()) return null;
     var dst_off = std_off + 3600;
-    if (!p.done() and p.peek() != ',') dst_off = -(p.hms() orelse return null);
+    if (!p.done() and p.peek() != ',') dst_off = -(p.hms() ?? return null);
     var r = Rule{ .std_off, .dst_off, .has_dst = true };
     if (p.done()) { // 没写规则：同 glibc 默认美国的
         r.start = .{ .kind = 2, .month = 3, .week = 2, .wday = 0 };
@@ -508,14 +504,10 @@ pub fn posix_tz(s: []const u8) ?Rule {
     }
     if (p.peek() != ',') return null;
     p.i += 1;
-    const found_start = p.day();
-    if (found_start == null) return null;
-    r.start = found_start;
+    r.start = p.day() ?? return null;
     if (p.peek() != ',') return null;
     p.i += 1;
-    const found_end = p.day();
-    if (found_end == null) return null;
-    r.end = found_end;
+    r.end = p.day() ?? return null;
     if (!p.done()) return null;
     return r;
 }

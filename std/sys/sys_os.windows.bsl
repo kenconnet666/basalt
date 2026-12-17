@@ -34,7 +34,7 @@ pub fn os_lib_open(path: []const u8) !*anyopaque {
     }
     const absolute = (n >= 3 and wide[1] == ':' and wide[2] == '\\') or (n >= 2 and wide[0] == '\\' and wide[1] == '\\');
     const h = if (absolute) LoadLibraryExW(&wide, null, 0x100 | 0x1000) else LoadLibraryW(&wide); // DLL_LOAD_DIR | DEFAULT_DIRS
-    return h orelse return error.not_found;
+    return h ?? return error.not_found;
 }
 
 // 上一次载失败的原因：GetLastError 的编号（126 是缺依赖的 DLL），写进 buf

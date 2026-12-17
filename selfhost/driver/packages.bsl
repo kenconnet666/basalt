@@ -27,8 +27,7 @@ pub fn store_dir(a: mem.Allocator) []const u8 {
     if (process.env_var(a, "BASALT_PKGS_DIR") catch null) |v| {
         if (v.len > 0) return v;
     }
-    const d = io.path.app_dir(a, .data, "basalt").!;
-    if (d == null) return "basalt-pkgs";
+    const d = io.path.app_dir(a, .data, "basalt").! ?? return "basalt-pkgs";
     return io.path.join(a, d, "pkgs").!;
 }
 
@@ -74,7 +73,7 @@ pub fn fetch(al: mem.Allocator, store: []const u8, url: []const u8, want: []cons
     const tmp = io.path.join(al, store, fmt.alloc_print(al, $"tmp-{time.Instant.now().ns}").!).!;
     const unpacked = io.path.join(al, tmp, "x").!;
     io.blocking().make_path(unpacked) catch {};
-    const base = url[0 .. url.index_of("?") orelse url.len];
+    const base = url[0 .. url.index_of("?") ?? url.len];
     const name = io.path.file_name(base);
     const archive = io.path.join(al, tmp, if (name.len == 0) "package.tar.gz" else name).!;
     if (!download(al, url, archive, why) or !extract(al, archive, unpacked, why)) { io.blocking().delete_tree(al, tmp) catch {}; return null; };
@@ -369,13 +368,12 @@ test "外部包：下载（file://）、解开、去掉唯一的顶层目录、�
         const store = io.path.join(al, tmp, "store").!;
         try blk.make_path(store);
         const url = if (archive[0] == '/') fmt.alloc_print(al, $"file://{archive}").! else fmt.alloc_print(al, $"file:///{archive}").!;
-        const hash = fetch(al, store, url, "", &why);
-        if (hash == null) return error.fetch_failed;
+        const hash = fetch(al, store, url, "", &why) ?? return error.fetch_failed;
         try #expect(hash.starts_with(hash_prefix) and hash.len == hash_prefix.len + 64);
         const dir = hash_dir(al, store, hash);
         try #expect(io.is_file(io.blocking(), io.path.join(al, dir, "index.bsl").!)); // 顶层的 geo-1.0/ 去掉了
         try #expect(tree_hash(al, dir) == hash);
-        try #expect((fetch(al, store, "file:///nowhere", hash, &why) orelse "") == hash); // 已经在仓库里：不下载
+        try #expect((fetch(al, store, "file:///nowhere", hash, &why) ?? "") == hash); // 已经在仓库里：不下载
         const wrong = fmt.alloc_print(al, $"{hash_prefix}{hash[hash_prefix.len + 1 ..]}0").!;
         try #expect(fetch(al, store, url, wrong, &why) == null and why.index_of("but package.jsonc says") != null);
     };

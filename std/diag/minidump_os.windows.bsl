@@ -28,14 +28,12 @@ const QueryThread = *fn (isize, u32, [*]u8, u32, ?*u32) i32;
 const GetVersion = *fn ([*]u8) i32;
 
 fn ntdll_fn(name: [*:0]const u8) ?*anyopaque {
-    const m = GetModuleHandleW(&ntdll_name);
-    if (m == null) return null;
+    const m = GetModuleHandleW(&ntdll_name) ?? return null;
     return GetProcAddress(m, name);
 }
 
 fn thread_teb(h: isize) u64 {
-    const p = ntdll_fn("NtQueryInformationThread");
-    if (p == null) return 0;
+    const p = ntdll_fn("NtQueryInformationThread") ?? return 0;
     const f: QueryThread = #bit_cast(QueryThread, p);
     var info: [48]u8 = undefined;
     if (f(h, 0, &info, 48, null) != 0) return 0;
@@ -75,8 +73,7 @@ fn rd64(b: []const u8, at: usize) u64 {
 
 // 内存里的映像：头里的时间戳、校验和，调试目录里的 CodeView 记录
 fn image_info(a: mem.Allocator, m: *Module) void {
-    const head = read_mem(a, m.base, 0x1000);
-    if (head == null) return;
+    const head = read_mem(a, m.base, 0x1000) ?? return;
     const nt = rd32(head, 0x3c) as usize;
     if (nt + 24 + 128 > head.len or rd32(head, nt) != 0x4550) return;
     m.timestamp = rd32(head, nt + 8);
@@ -85,8 +82,7 @@ fn image_info(a: mem.Allocator, m: *Module) void {
     const dbg_rva = rd32(head, opt + 112 + 6 * 8);
     const dbg_size = rd32(head, opt + 112 + 6 * 8 + 4);
     if (dbg_rva == 0 or dbg_size < 28 or dbg_size > 28 * 32) return;
-    const dir = read_mem(a, m.base + dbg_rva, dbg_size);
-    if (dir == null) return;
+    const dir = read_mem(a, m.base + dbg_rva, dbg_size) ?? return;
     var at: usize = 0;
     while (at + 28 <= dir.len) : (at += 28) {
         if (rd32(dir, at + 12) != 2) continue; // IMAGE_DEBUG_TYPE_CODEVIEW
@@ -174,12 +170,9 @@ pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
     var fault_tid: u32 = 0;
     var fault_ctx: []const u8 = "";
     if (ex != 0) {
-        const ptrs = read_mem(a, ex as u64, 16);
-        if (ptrs == null) return error.system_error;
-        const rec = read_mem(a, rd64(ptrs, 0), 152);
-        if (rec == null) return error.system_error;
-        const ctx = read_mem(a, rd64(ptrs, 8), context_size);
-        if (ctx == null) return error.system_error;
+        const ptrs = read_mem(a, ex as u64, 16) ?? return error.system_error;
+        const rec = read_mem(a, rd64(ptrs, 0), 152) ?? return error.system_error;
+        const ctx = read_mem(a, rd64(ptrs, 8), context_size) ?? return error.system_error;
         fault_tid = GetCurrentThreadId(); // 出事的线程在这个过滤函数里；从别的线程写时由 os_install 的 fault_thread 给
         if (fault_thread != 0) fault_tid = fault_thread;
         fault_ctx = ctx;
@@ -264,8 +257,7 @@ var fault_ex: usize = 0;
 
 fn write_in_thread(arg: ?*anyopaque) u32 {
     _ = arg;
-    const a = install_alloc;
-    if (a == null) return 1;
+    const a = install_alloc ?? return 1;
     var arena = mem.Arena.init(a);
     const aa = arena.allocator();
     const d = os_collect(aa, fault_ex, GetCurrentThreadId()) catch { arena.deinit(); return 1; };

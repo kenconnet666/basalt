@@ -9,7 +9,7 @@
     while (it.next()) |field| …
     var ls = text.lines();                       // \n 或者 \r\n 分行，不带换行符
     while (ls.next()) |l| …
-    const at = s.index_of("==") orelse return error.syntax;   // 找一个字节写 s.index_of_byte('=')
+    const at = s.index_of("==") ?? return error.syntax;   // 找一个字节写 s.index_of_byte('=')
     if (s.split_once("=")) |kv| use(kv.head, kv.tail);
     const up = try s.to_upper_ascii(a);          // 要分配的收分配器
 *//
@@ -104,7 +104,7 @@ pub fn index_of_byte(s: []const u8, c: u8) ?usize {
 
 // from 那一行的结尾：from 起第一个换行符的位置，没有是 s.len（按向量找；扫注释、按行切用）
 pub fn line_end(s: []const u8, from: usize) usize {
-    return from + (index_of_byte(s[from..], '\n') orelse s.len - from);
+    return from + (index_of_byte(s[from..], '\n') ?? s.len - from);
 }
 
 // 最后一次出现的位置（空的一段在 s.len）：同 index_of 首尾一起筛，从后往前一次看 scan 个开始的位置
@@ -188,8 +188,7 @@ pub const Split = struct {
     sep: []const u8,
 
     pub fn next(self: *Split) ?[]const u8 {
-        const s = self.rest;
-        if (s == null) return null;
+        const s = self.rest ?? return null;
         if (index_of(s, self.sep)) |i| {
             self.rest = s[i + self.sep.len ..];
             return s[0..i];
@@ -235,8 +234,7 @@ pub const Pair = struct { head: []const u8, tail: []const u8 };
 
 // 在第一个分隔符处切成两段；没有分隔符给 null
 pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
-    const at = index_of(s, sep);
-    if (at == null) return null;
+    const at = index_of(s, sep) ?? return null;
     return .{ .head = s[0..at], .tail = s[at + sep.len ..] };
 }
 
@@ -329,8 +327,8 @@ test "找一段：按向量筛和逐个比一样" {
                     }
                 }
             }
-            try #expect((index_of(t, nd) orelse 9999) == (first orelse 9999));
-            try #expect((last_index_of(t, nd) orelse 9999) == (last orelse 9999));
+            try #expect((index_of(t, nd) ?? 9999) == (first ?? 9999));
+            try #expect((last_index_of(t, nd) ?? 9999) == (last ?? 9999));
         }
     }
     try #expect(last_index_of("abc", "").! == 3);

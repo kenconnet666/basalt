@@ -257,7 +257,7 @@ def check_error_trace(compiler, root, release):
     check_chain(SOURCE.with_name("error_callback.bsl"),
                 [(6, "allocate"), (21, "serve.l1"), (10, "run"), (21, "serve"), (26, "main")])
     mem = SOURCE.parents[2] / "std/core/mem/index.bsl"
-    allocation = "if (p == null) return error.out_of_memory;"
+    allocation = "?? return error.out_of_memory;"
     mem_lines = mem.read_text(encoding="utf-8").splitlines()
     start = next(i for i, text in enumerate(mem_lines) if text.startswith("pub fn create("))
     line = next(i for i, text in enumerate(mem_lines[start:], start + 1) if allocation in text)

@@ -44,7 +44,7 @@ fn named_wait(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8) ?*hir.Expr 
         if (s.kind != .fn_ or s.decl == null or s.decl.!.data != .fn_decl) return call_failed(b, n, c);
         code_index.index_builtin(b.x.c, b.at(c.callee.span), form.signature, .function, s.span);
         const op = if (s.generic) generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, null, name)
-            else call_direct(b, n, s.func orelse return call_failed(b, n, c), null, c);
+            else call_direct(b, n, s.func ?? return call_failed(b, n, c), null, c);
         return await_value(b, n, n, op);
     }
     return null;
@@ -133,14 +133,12 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             }
             resolve(b.x.c, s);
             if (s.generic) return generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, null);
-            const func = s.func;
-            if (func == null) return call_failed(b, n, c);
+            const func = s.func ?? return call_failed(b, n, c);
             return call_direct(b, n, func, null, c);
         },
         .field => |f| {
             if (module_named(b.ctx(), f.base)) |m| { // geo.area(…)
-                const s = module_member(b.x, m, f.base, f.name, f.name_span, false);
-                if (s == null) return call_failed(b, n, c);
+                const s = module_member(b.x, m, f.base, f.name, f.name_span, false) ?? return call_failed(b, n, c);
                 if (s.kind == .type) {
                     rep(b, "S011", c.callee.span, $"'{f.name}' is a type; initialize it with '{n_text(b, f.base.span)}.{f.name}{{ … }}'");
                     return call_failed(b, n, c);
@@ -150,8 +148,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     return call_failed(b, n, c);
                 }
                 if (s.generic) return generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, null);
-                const func = s.func;
-                if (func == null) return call_failed(b, n, c);
+                const func = s.func ?? return call_failed(b, n, c);
                 return call_direct(b, n, func, null, c);
             }
             if (as_type_name(b.ctx(), f.base)) |t| { // Vec2.len(…)：类型上的函数，self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
@@ -189,8 +186,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     return call_failed(b, n, c);
                 }
                 const self_t = resolve_type(Ctx.in_type(b.x.c.w, t), gf.params[0].ty);
-                const self_arg = self_value(b, base, self_t, t, f.name_span, f.name);
-                if (self_arg == null) return call_failed(b, n, c);
+                const self_arg = self_value(b, base, self_t, t, f.name_span, f.name) ?? return call_failed(b, n, c);
                 return generic_call(b, n, gf, nd.unit, t, c, self_arg);
             }
             var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
@@ -208,8 +204,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}");
                 return call_failed(b, n, c);
             }
-            const sig = func.ty;
-            if (sig == null) return call_failed(b, n, c);
+            const sig = func.ty ?? return call_failed(b, n, c);
             if (sig.data.function.params.len == 0) {
                 rep(b, "S012", f.name_span, $"'{tname(b, t)}.{f.name}' has no self parameter; call it as '{tname(b, t)}.{f.name}(…)'");
                 return call_failed(b, n, c);
@@ -217,13 +212,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             if (f.name == "deinit" or func.releases) { // x.deinit()、@releases 的方法（t.join()）：S106 不管它了
                 if (base.data == .local) base.data.local.released = true;
             }
-            const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span, f.name);
-            if (self_arg == null) return call_failed(b, n, c);
+            const self_arg = self_value(b, base, sig.data.function.params[0], t, f.name_span, f.name) ?? return call_failed(b, n, c);
             return call_direct(b, n, func, self_arg, c);
         },
         .enum_lit => |name| { // .make(…)：声明字面量，期望的类型里的函数（syntax.md 第 5.4 节）
-            const func = decl_fn(b, c.callee, name, expected);
-            if (func == null) return call_failed(b, n, c);
+            const func = decl_fn(b, c.callee, name, expected) ?? return call_failed(b, n, c);
             return call_direct(b, n, func, null, c);
         },
         else => return call_value(b, n, check(b, c.callee, null), c.args), // f(x)：Fn / *fn 的值
@@ -234,8 +227,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
 fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self: bool) ?*hir.Expr {
     var tp = b.x.owner;
     while (tp) |t| {
-        const nd = t.named();
-        if (nd == null) break;
+        const nd = t.named() ?? break;
         if (method_of(b.x.c.w, t, name)) |mf| {
             if (has_self(mf.decl) == with_self) return call_direct(b, n, mf, null, c);
         }
@@ -249,15 +241,11 @@ fn type_fn_call(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, with_self
 
 // 普通方法调用与成员判断共用接收者转换、字符串优先级和泛型实参推断。
 pub fn call_builtin_method(b: *Body, n: *ast.Node, c: ast.Call, base: *hir.Expr, span: ast.Span, name: []const u8) ?*hir.Expr {
-    const recv = builtin_receiver(b, base, span);
-    if (recv == null) return null;
-    const s = builtin_method(b, recv.ty, name);
-    if (s == null) return null;
+    const recv = builtin_receiver(b, base, span) ?? return null;
+    const s = builtin_method(b, recv.ty, name) ?? return null;
     if (s.generic) return generic_call(b, n, s.decl.!.data.fn_decl, s.owner, null, c, recv);
-    const sf = s.func;
-    if (sf == null) return call_failed(b, n, c);
-    const ssig = sf.ty;
-    if (ssig == null) return call_failed(b, n, c);
+    const sf = s.func ?? return call_failed(b, n, c);
+    const ssig = sf.ty ?? return call_failed(b, n, c);
     if (ssig.data.function.params.len == 0) return call_failed(b, n, c);
     return call_direct(b, n, sf, coerce(b, recv, ssig.data.function.params[0]), c);
 }
@@ -288,8 +276,7 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
     const flags = flags_enum(recv);
     if (flags and name != "has_all" and name != "has_any") return null;
     if (flags or recv.data == .int or recv.data == .float) {
-        const s = std_decl(b.x.c.w, "std.core.math.num", name);
-        if (s == null) return null;
+        const s = std_decl(b.x.c.w, "std.core.math.num", name) ?? return null;
         return if (s.kind == .fn_ and s.is_pub) s else null;
     }
     if (recv.data != .slice) return null;
@@ -298,8 +285,7 @@ pub fn builtin_method(b: *Body, recv: *Type, name: []const u8) ?*Symbol {
     const mods = [_][]const u8{ "std.core.text.str", "std.core.collections.slice" };
     for mod in mods {
         if (!bytes and mod == "std.core.text.str") continue;
-        const s = std_decl(b.x.c.w, mod, name);
-        if (s == null) continue;
+        const s = std_decl(b.x.c.w, mod, name) ?? continue;
         if (s.kind == .fn_ and s.is_pub) return s;
     }
     return null;
@@ -317,8 +303,7 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
     }
     note_first_call(b, func.!, at);
     const ps = sig.!.data.function.params;
-    const self = self_value(b, recv, ps[0], t, at, name);
-    if (self == null) return null;
+    const self = self_value(b, recv, ps[0], t, at, name) ?? return null;
     var all: List(*hir.Expr) = .{};
     all.push(b.al(), self).!;
     for a, i in args, [0..) {
@@ -389,8 +374,7 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
 
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升
 fn call_fn(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, args: []*ast.Node, first: usize) *hir.Expr {
-    const sig = func.ty;
-    if (sig == null) return error_expr(b, n.span);
+    const sig = func.ty ?? return error_expr(b, n.span);
     note_first_call(b, func, n.span);
     const params = sig.data.function.params;
     // 编译期的参数、类型参数的函数按泛型调（generic_call 造实例）；走到这里的是经值、经接口这类拿不到实参的调法
@@ -459,8 +443,7 @@ fn c_vararg(b: *Body, n: *ast.Node) *hir.Expr {
 // 调用处补上没写的参数（syntax.md 第 4 节）：#src() 给调用处的位置和调用方的函数（同 C# 的 CallerLineNumber），
 // 别的是签名里查好的；ri 是运行时参数的下标、di 是声明里的下标
 fn call_default(b: *Body, func: *hir.Function, ri: usize, di: usize, at: ast.Span) ?*hir.Expr {
-    const dv = func.decl.params[di].value;
-    if (dv == null) return null;
+    const dv = func.decl.params[di].value ?? return null;
     if (is_src_call(dv)) return src_value(b, at);
     return if (ri < func.defaults.len) func.defaults[ri] else null;
 }
@@ -469,8 +452,7 @@ fn call_default(b: *Body, func: *hir.Function, ri: usize, di: usize, at: ast.Spa
 
 // $T 这些推断变量（按第一次出现的先后）
 pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void {
-    const n = n0;
-    if (n == null) return;
+    const n = n0 ?? return;
     switch (n.data) {
         .infer_type => |name| {
             if (!out.items.contains(name)) out.push(a, name).!;
@@ -496,8 +478,7 @@ pub fn infer_vars(n0: ?*ast.Node, out: *List([]const u8), a: mem.Allocator) void
 
 // 推断：参数的类型模式（$T、*T、[]T、?T、[N]T、List($T)、Fn(A) $R、#Vector($N, $T)、#Matrix($R, $C, $T)）对上实参的类型，绑还没绑的推断变量
 pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const []const u8) void {
-    const pat = pat0;
-    if (pat == null) return;
+    const pat = pat0 ?? return;
     if (is_err(t) or t.is_untyped()) return;
     switch (pat.data) {
         .infer_type, .ident => {
@@ -549,16 +530,12 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
             infer(b, c.args[dims], v.elem, env, vars);
         },
         .call => |c| { // List($T)：实参是同一个构造器的实例，按位置对它的绑定
-            const nd = t.named();
-            if (nd == null) return;
-            const ctor = nd.ctor;
-            if (ctor == null) return;
-            const te = nd.env;
-            if (te == null) return;
+            const nd = t.named() ?? return;
+            const ctor = nd.ctor ?? return;
+            const te = nd.env ?? return;
             for a, i in c.args, [0..) {
                 if (i >= ctor.params.len) break;
-                const v = te.get(ctor.params[i].name);
-                if (v == null) continue;
+                const v = te.get(ctor.params[i].name) ?? continue;
                 if (v == .ty) infer(b, a, v.ty, env, vars);
             }
         },
@@ -644,10 +621,8 @@ fn generic_call(b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type
         }
     }
     if (wait_name.len != 0 and !wait_args(b, wait_name, checked[^1], c.args[^1].span)) return error_expr(b, n.span);
-    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span);
-    if (inst == null) return error_expr(b, n.span);
-    const sig = inst.ty;
-    if (sig == null) return error_expr(b, n.span);
+    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return error_expr(b, n.span);
+    const sig = inst.ty ?? return error_expr(b, n.span);
     if (sig.data.function.ret.data == .meta) return type_fn_result(b, inst, n.span);
     if (wants_paste(b, inst)) {
         var pre: List(?*hir.Expr) = .{};
@@ -694,10 +669,8 @@ fn constant_inline(b: *Body, inst: *hir.Function) ?*hir.Expr {
     const fb = inst.decl.body.!;
     if (fb.data != .block or fb.data.block.stmts.len > 4) return null;
     if (!ensure_body(b.x.c.w, inst)) return null;
-    const body = inst.body;
-    if (body == null) return null;
-    const v = sole_return(body.stmts.items);
-    if (v == null) return null;
+    const body = inst.body ?? return null;
+    const v = sole_return(body.stmts.items) ?? return null;
     return if (is_constant(v)) v else null;
 }
 
@@ -739,8 +712,7 @@ fn empty_stmt(s: *const hir.Stmt) bool {
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：报的错、顺带造的 lambda 都不留
 // （造出来的泛型实例留着：实例的缓存记着它）
 fn lambda_body_type(b: *Body, lam: ast.Lambda, ps: []const *Type) ?*Type {
-    const body = lam.body;
-    if (body == null) return null;
+    const body = lam.body ?? return null;
     if (body.data == .block or lam.params.len != ps.len) return null;
     const w = b.x.c.w;
     const mark = w.mark();
@@ -817,8 +789,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     for p in f.params { infer_vars(p.ty, &vars, a); }
     const tpl = Ctx{ .c = m, .owner, .env };
     for p, i in f.params, [0..) {
-        const v = fixed[i];
-        if (v == null) continue;
+        const v = fixed[i] ?? continue;
         var x = v;
         if (x == .int) x = .{ .int = .{ .v = x.int.v, .ty = resolve_type(tpl, p.ty) } }; // 落到参数的类型上
         env.put(a, p.name, x).!;
@@ -832,10 +803,8 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
     }
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
     for p, i in f.params, [0..) {
-        const ln = lams[i];
-        if (ln == null) continue;
-        const pt = p.ty;
-        if (pt == null) continue;
+        const ln = lams[i] ?? continue;
+        const pt = p.ty ?? continue;
         if (pt.data != .fn_type or !pt.data.fn_type.closure or pt.data.fn_type.ret == null) continue;
         const ft = pt.data.fn_type;
         var rv: List([]const u8) = .{};
@@ -930,7 +899,7 @@ pub fn fn_instance(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: 
         key_args.push(a, bound_v).!;
     }
     for p in f.params {
-        if (p.is_comptime or is_type_kw(p.ty)) key_args.push(a, env.get(p.name) orelse { key_args.deinit(a); vars.deinit(a); return null; }).!;
+        if (p.is_comptime or is_type_kw(p.ty)) key_args.push(a, env.get(p.name) ?? { key_args.deinit(a); vars.deinit(a); return null; }).!;
     }
     for k in key_args.items {
         if (k == .ty and types.has_error(k.ty)) { key_args.deinit(a); vars.deinit(a); return null; }; // 实参里带着报过错的类型：不造实例（错报过了）
@@ -1130,8 +1099,7 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
     }
     func.ty = tt.function(ps.items, want.ret);
     func.params = params.to_owned_slice(b.al()).!;
-    const body_node = lam.body;
-    if (body_node == null) { const outcome: *hir.Expr = error_expr(b, n.span); patterns.deinit(b.al()); ps.deinit(b.al()); return outcome; }
+    const body_node = lam.body ?? { const outcome: *hir.Expr = error_expr(b, n.span); patterns.deinit(b.al()); ps.deinit(b.al()); return outcome; };
     const blk = new_block(&inner, body_node.span);
     for pp in patterns.items { destructure(&inner, pp.cap, local_ref(&inner, pp.local, pp.cap.span), blk, false); }
     if (body_node.data == .block) {
@@ -1177,18 +1145,14 @@ fn lambda_with(b: *Body, n: *ast.Node, lam: ast.Lambda, expected0: ?*Type, boxed
 
 // std.core.mem 的 Allocator（接口）和 Error（错误集）；没 import 时是空的
 fn mem_allocator(w: *World) ?*Type {
-    const s = std_decl(w, "std.core.mem", "Allocator");
-    if (s == null) return null;
-    const t = s.ty;
-    if (t == null) return null;
+    const s = std_decl(w, "std.core.mem", "Allocator") ?? return null;
+    const t = s.ty ?? return null;
     return if (s.kind == .type and t.data == .interface_) t else null;
 }
 
 fn mem_error(w: *World) ?*Type {
-    const s = std_decl(w, "std.core.mem", "Error");
-    if (s == null) return null;
-    const t = s.ty;
-    if (t == null) return null;
+    const s = std_decl(w, "std.core.mem", "Error") ?? return null;
+    const t = s.ty ?? return null;
     return if (s.kind == .type and t.data == .error_set) t else null;
 }
 
@@ -1251,8 +1215,7 @@ pub fn fn_box(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *hi
     const made = lambda_with(b, bc.args[1], bc.args[1].data.lambda, fn_t, keep.items, &ctx_t);
     if (is_err(made.ty) or made.data != .make_closure) { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; };
     const it = ai.!.data.interface_;
-    const alloc_slot = it.method_index("alloc");
-    if (alloc_slot == null) { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; }
+    const alloc_slot = it.method_index("alloc") ?? { const outcome: *hir.Expr = error_expr(b, s); keep.deinit(b.al()); return outcome; };
     const alloc_sig = iface_slot_sig(w, it, alloc_slot);
     const eut = tt.error_union(err.!, fn_t);
     const size = types.type_size(&tt.layout, ctx_t);
@@ -1316,8 +1279,7 @@ pub fn fn_free(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
         return error_expr(b, s);
     }
     const it = ai.!.data.interface_;
-    const free_slot = it.method_index("free");
-    if (free_slot == null) return error_expr(b, s);
+    const free_slot = it.method_index("free") ?? return error_expr(b, s);
     const free_sig = iface_slot_sig(w, it, free_slot);
     const bytes = tt.pointer(tt.u8_t(), false, true, false);
     const pre = new_block(b, s);
@@ -1353,8 +1315,7 @@ fn word_at(b: *Body, s: ast.Span, p: *hir.Expr) *hir.Expr {
 
 // 一个函数（具名的、别的模块的、类型上的方法）当值：交给 Fn 的用转接函数，交给 *fn 的是它的地址，没有期望的类型时是 Fn(…) R
 pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span, expected0: ?*Type) *hir.Expr {
-    const sig = f.ty;
-    if (sig == null) return error_expr(b, span);
+    const sig = f.ty ?? return error_expr(b, span);
     var expected = expected0;
     if (expected != null and expected.!.data == .optional) expected = expected.!.data.optional;
     if (expected) |t| {
@@ -1542,7 +1503,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
                 }
                 if (a.data == .ident and b.paste != null) { // 外层 fn 的 Interp 原样转交下去：洞还在最初的调用处算
                     if (find_interp(b.paste.!, a.data.ident)) |outer| {
-                        pf.interps.push(b.al(), .{ .name = p.name, .parts = outer.parts, .value = outer.value, .at = outer.at orelse b.paste.!.caller }).!;
+                        pf.interps.push(b.al(), .{ .name = p.name, .parts = outer.parts, .value = outer.value, .at = outer.at ?? b.paste.!.caller }).!;
                         continue;
                     }
                 }
@@ -1627,8 +1588,7 @@ pub fn paste_call(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.E
 
 // first 以后报在 fn 的声明里的改报在调用处，说法前面说明是贴的时候出的
 fn retarget(b: *Body, first: usize, func: *hir.Function, at: ast.Span) void {
-    const fb = func.decl.body;
-    if (fb == null) return;
+    const fb = func.decl.body ?? return;
     const w = b.x.c.w;
     const to = b.at(at);
     for *d in w.diags.items[first..] {

@@ -383,8 +383,7 @@ pub const Rope = struct {
     pub fn offset_to_point(self: *const Rope, offset_in: usize) Point {
         const offset = #min(offset_in, self.size());
         const l = self.locate(offset);
-        const ch = l.chunk;
-        if (ch == null) return .{};
+        const ch = l.chunk ?? return .{};
         return l.before.lines.plus(chunk_point(ch, offset - l.before.bytes));
     }
 
@@ -418,8 +417,7 @@ pub const Rope = struct {
     pub fn offset_to_utf16(self: *const Rope, offset_in: usize) usize {
         const offset = #min(offset_in, self.size());
         const l = self.locate(offset);
-        const ch = l.chunk;
-        if (ch == null) return 0;
+        const ch = l.chunk ?? return 0;
         return l.before.utf16 + count(ch.utf16 & below(offset - l.before.bytes));
     }
 
@@ -438,8 +436,7 @@ pub const Rope = struct {
     pub fn offset_to_point_utf16(self: *const Rope, offset_in: usize) PointUtf16 {
         const offset = #min(offset_in, self.size());
         const l = self.locate(offset);
-        const ch = l.chunk;
-        if (ch == null) return .{};
+        const ch = l.chunk ?? return .{};
         const inside = chunk_point_utf16(ch, offset - l.before.bytes);
         if (inside.row > 0) return .{ .row = l.before.lines.row + inside.row, .column = inside.column };
         return .{ .row = l.before.lines.row, .column = l.before.last_line_utf16 + inside.column };

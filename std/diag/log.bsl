@@ -206,7 +206,7 @@ const Entry = struct {
 };
 
 fn sink() io.Writer {
-    return output orelse io.stderr();
+    return output ?? io.stderr();
 }
 
 // 一行先攒在这里（满了才写出去：一行很长时分几次，都在锁里）

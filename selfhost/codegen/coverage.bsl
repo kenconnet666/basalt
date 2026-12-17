@@ -56,8 +56,7 @@ fn on(e: *Emitter, unit: u32) bool {
 
 // 函数开头：插计数的文件里、体也在这个文件里的（贴进来的另算）
 pub fn begin(e: *Emitter, f: *hir.Function) void {
-    const body = f.body;
-    if (body == null) return;
+    const body = f.body ?? return;
     if (!on(e, f.unit) or body.span.unit != f.unit) return;
     const a = e.names.allocator();
     var len: usize = 0;
@@ -121,8 +120,7 @@ pub fn cond_br(e: *Emitter, c: *llvm.Value, yes: *llvm.BasicBlock, no: *llvm.Bas
 
 // 条件是 #unpredictable(c)（或者分支体里 #branch_hint(.unpredictable) 换算来的）：跳转标 !unpredictable
 fn hint(e: *Emitter, br: *llvm.Value, cond: ?*hir.Expr) void {
-    const x = cond;
-    if (x == null) return;
+    const x = cond ?? return;
     if (x.data == .intrinsic and x.data.intrinsic.op == .unpredictable) e.mark_unpredictable(br);
 }
 
@@ -137,9 +135,7 @@ pub fn exits(e: *Emitter) u32 {
 
 // 函数生成完：按区域算哈希（改了代码对不上旧的计数；0 留给没生成的函数），填进插的计数里，记下这个函数
 pub fn end(e: *Emitter) void {
-    const found_st = e.cov;
-    if (found_st == null) return;
-    var st = found_st;
+    var st = e.cov ?? return;
     e.cov = null;
     const release: Fn() void = || => {
         st.ids.deinit(e.a);

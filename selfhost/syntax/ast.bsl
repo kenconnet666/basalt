@@ -472,7 +472,7 @@ pub fn children(a: mem.Allocator, n: *const Node, out: *List(*Node)) !void {
         },
         .test_decl => |t| {
             for p in t.fuzz { (try add(a, out, p.ty)); }
-            try add(a, out, t.table orelse t.body);
+            try add(a, out, t.table ?? t.body);
         },
         .assign => |x| {
             try out.push(a, x.lhs);
@@ -613,8 +613,7 @@ const Dumper = struct {
     }
 
     fn capture(self: *Dumper, d: u32, role: []const u8, c: ?*const Capture) !void {
-        const cp = c;
-        if (cp == null) return;
+        const cp = c ?? return;
         try self.begin(d, role);
         try self.name_at(cp.name, cp.span);
         try self.flag(cp.by_ref, "ref");

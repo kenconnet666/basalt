@@ -885,7 +885,7 @@ test "zstd 解压：带校验的帧里每个字节改一位，不崩；解得出
     var bad: List(u8) = .{};
     bad.append_slice(a, f.data) catch |err| { bad.deinit(a); return err; };
     // 只改第一个帧（带校验）：后面那个帧没有校验，改了字面量是查不出来的
-    const first = f.data.index_of(&.{ 0x5e, 0x2a, 0x4d, 0x18 }) orelse unreachable;
+    const first = f.data.index_of(&.{ 0x5e, 0x2a, 0x4d, 0x18 }) ?? unreachable;
     for i in [0..first) {
         bad.items[i] ^= (1 as u8) << ((i % 8) as u3);
         const out = decompress(a, bad.items) catch { bad.items[i] ^= (1 as u8) << ((i % 8) as u3); continue; };

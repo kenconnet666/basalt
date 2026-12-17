@@ -82,8 +82,7 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
 }
 
 fn mentions_self(n0: ?*ast.Node) bool {
-    const n = n0;
-    if (n == null) return false;
+    const n = n0 ?? return false;
     return switch (n.data) {
         .self_type => true,
         .ptr_type => |p| mentions_self(p.elem),
@@ -153,8 +152,7 @@ pub fn default_for(b: *Body, t: *Type, name: []const u8) ?*hir.Function {
 }
 
 fn default_in(b: *Body, it: *types.InterfaceInfo, t: *Type, name: []const u8) ?*hir.Function {
-    const i = it.method_index(name);
-    if (i == null) return null;
+    const i = it.method_index(name) ?? return null;
     if (it.methods.items[i].decl.body == null) return null;
     return iface_default(b, it, i, t);
 }
@@ -188,9 +186,8 @@ pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: as
         return error_expr(b, n.span);
     }
     const own: ?*hir.Function = if (recv.named() != null and !only_default) method_of(b.x.c.w, recv, m.name) else null;
-    const func = own orelse iface_default(b, it, i, recv);
-    const sig = func.ty;
-    if (sig == null) return error_expr(b, n.span);
+    const func = own ?? iface_default(b, it, i, recv);
+    const sig = func.ty ?? return error_expr(b, n.span);
     if (sig.data.function.params.len == 0) return error_expr(b, n.span);
     var rest = c;
     rest.args = c.args[1..];
@@ -227,7 +224,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
             continue;
         }
         _ = iface_slot_sig(b.x.c.w, it, i);
-        const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) orelse iface_default(b, it, i, t);
+        const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) ?? iface_default(b, it, i, t);
         if (it.name == "std.core.mem.Allocator" and m.name == "alloc") f.allocator_alloc = true;
         slots.push(b.al(), f).!;
     }
@@ -239,8 +236,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
 // s.name()：经函数表调（运行时的接口里 Self 只在 self 上，签名里的 Self 拿 u8 占位，self 按指针传）
 fn takes_interp(decl: *ast.FnDecl) bool {
     for p in decl.params {
-        const node = p.ty;
-        if (node == null) continue;
+        const node = p.ty ?? continue;
         if (node.data == .field and node.data.field.name == "Interp") return true;
     }
     return false;
@@ -258,8 +254,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     code_index.index_iface_method(b.x.c, b.at(f.name_span), it, m);
     if (m.decl.body != null and takes_interp(m.decl)) { // 插值方法不占用函数表槽，在调用处展开
         const inst = iface_default(b, it, i, it_t);
-        const isig = inst.ty;
-        if (isig == null) return error_expr(b, n.span);
+        const isig = inst.ty ?? return error_expr(b, n.span);
         if (isig.data.function.params.len == 0) return error_expr(b, n.span);
         const pre = new_block(b, n.span);
         var place = v;
@@ -305,8 +300,7 @@ pub fn find_interp(pf: *Paste, name: []const u8) ?*InterpArg {
 pub fn std_decl(w: *World, module: []const u8, name: []const u8) ?*Symbol {
     for *m, i in w.mods, [0..) {
         if (w.prog.units.items[i].prefix != module) continue;
-        const s = own_symbol(m, name);
-        if (s == null) return null;
+        const s = own_symbol(m, name) ?? return null;
         resolve(m, s);
         return s;
     }
@@ -334,9 +328,8 @@ pub fn call_std(b: *Body, module: []const u8, name: []const u8, ct: []const hir.
         lams[k] = null;
     }
     const span = ast.Span{ .begin = at.begin, .end = at.end };
-    const inst = fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, span);
-    if (inst == null) return mk_at(b, b.tt().error_t, at, .undef);
-    const sig = (inst.ty orelse return mk_at(b, b.tt().error_t, at, .undef)).data.function;
+    const inst = fn_instance(b, &w.mods[s.owner], f, null, fixed, checked, lams, span) ?? return mk_at(b, b.tt().error_t, at, .undef);
+    const sig = (inst.ty ?? return mk_at(b, b.tt().error_t, at, .undef)).data.function;
     var xs: List(*hir.Expr) = .{};
     for x, k in args, [0..) { // 实例的参数里编译期的不占位置（同 generic_call）
         if (k < sig.params.len) xs.push(al, coerce(b, x, sig.params[k])).!;
@@ -406,8 +399,7 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
         rep(b, "S004", at, $"formatting needs std.core.fmt.Spec (import std.core.fmt)");
         return error_expr(b, at);
     }
-    const t = s.ty;
-    if (t == null) return error_expr(b, at);
+    const t = s.ty ?? return error_expr(b, at);
     if (t.data != .struct_) return error_expr(b, at);
     var fields: List(*hir.Expr) = .{};
     for f in t.data.struct_.fields.items {
@@ -644,10 +636,8 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
                 checked[k] = if (k < xs.len) xs[k] else null;
                 lams[k] = null;
             }
-            const inst = fn_instance(hb, &b.x.c.w.mods[fs.!.owner], f, null, fixed, checked, lams, at);
-            if (inst == null) return;
-            const isig = inst.ty;
-            if (isig == null) return;
+            const inst = fn_instance(hb, &b.x.c.w.mods[fs.!.owner], f, null, fixed, checked, lams, at) ?? return;
+            const isig = inst.ty ?? return;
             var args: List(*hir.Expr) = .{};
             for x, k in xs, [0..) {
                 if (k < isig.data.function.params.len) args.push(b.al(), coerce(b, x, isig.data.function.params[k])).!;
@@ -676,14 +666,12 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         rep(hb, "S002", at, $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) io.Error!void')");
         return;
     }
-    const fsig = f.ty;
-    if (fsig == null) return;
+    const fsig = f.ty ?? return;
     if (fsig.data.function.params.len != 3) {
         rep(hb, "S002", at, $"'{f.display}' should be 'fn format(self, w: io.Writer, spec: fmt.Spec) io.Error!void'");
         return;
     }
-    const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at, "format");
-    if (self_arg == null) return;
+    const self_arg = self_value(hb, v, fsig.data.function.params[0], t, at, "format") ?? return;
     var args: List(*hir.Expr) = .{};
     args.push(b.al(), self_arg).!;
     args.push(b.al(), coerce(b, chain_writer(b, c), fsig.data.function.params[1])).!;
@@ -699,9 +687,7 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     }
     const w = check(b, bc.args[0], null);
     if (is_err(w.ty)) return error_expr(b, n.span);
-    const found_c = open_chain(b, w, bc.args[0].span, n.span);
-    if (found_c == null) return error_expr(b, n.span);
-    var c = found_c;
+    var c = open_chain(b, w, bc.args[0].span, n.span) ?? return error_expr(b, n.span);
     const id = if (bc.args[1].data == .ident) bc.args[1].data.ident else "";
     const pf = b.paste;
     const ia = if (pf != null and id.len != 0) find_interp(pf.!, id) else null;
@@ -721,8 +707,8 @@ pub fn write_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
                 if (part.text.len != 0) chain_bytes(b, &c, mk(b, b.tt().slice(b.tt().u8_t(), true), part.span, .{ .str = part.text }));
                 continue;
             }
-            const home = arg.at orelse pf.!.caller;
-            const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) orelse continue) else FmtSpec{};
+            const home = arg.at ?? pf.!.caller;
+            const ps = if (part.spec.len != 0) (parse_spec(home, part.spec, part.span) ?? continue) else FmtSpec{};
             // 洞在写插值字符串的那一处算（每次展开算一次）
             const v = check(home, hole, null);
             chain_hole(b, home, &c, v, ps, part.span);
@@ -780,7 +766,7 @@ pub fn parts_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
     }
     var items: List(*hir.Expr) = .{};
     if (interp_param(b, bc.args[0], "#parts")) |ia| {
-        const home = ia.at orelse b.paste.!.caller;
+        const home = ia.at ?? b.paste.!.caller;
         var parts = interp_parts(b, ia);
         for p in parts.items {
             const xs = mem.alloc(b.al(), *hir.Expr, 3).!;
@@ -831,7 +817,7 @@ pub fn hole_interp(b: *Body, n: *ast.Node, bc: ast.BuiltinCall) *hir.Expr {
         parts.deinit(b.al());
         return outcome;
     }
-    const outcome: *hir.Expr = check(ia.at orelse b.paste.!.caller, hole, null);
+    const outcome: *hir.Expr = check(ia.at ?? b.paste.!.caller, hole, null);
     parts.deinit(b.al());
     return outcome;
 }

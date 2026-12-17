@@ -102,11 +102,9 @@ pub const Ranges = struct {
         }
         const r = &self.reader;
         while (r.at < r.data.len) {
-            const op = r.number();
-            if (op == null) return null;
+            const op = r.number() ?? return null;
             if (op == 0) break;
-            const v = r.number();
-            if (v == null) return null;
+            const v = r.number() ?? return null;
             var length: ?u32 = null;
             var advance: u32 = 0;
             switch (op) {
@@ -127,23 +125,18 @@ pub const Ranges = struct {
                 },
                 12 => {
                     length = v;
-                    const found_advance = r.number();
-                    if (found_advance == null) return null;
-                    advance = found_advance;
+                    advance = r.number() ?? return null;
                 },
                 else => return null, // 分离代码段等不能套用当前函数的基址
             }
             const low = self.offset;
             const previous = self.active;
-            const found_offset = #checked_add(low, advance);
-            if (found_offset == null) return null;
-            self.offset = found_offset;
+            self.offset = #checked_add(low, advance) ?? return null;
             if (self.line < 0 or self.line > 0xffffffff) return null;
             const pos = Position{ .file = self.file, .line = self.line as u32 };
             self.active = if (op == 4 or length != null) null else pos;
             if (length) |n| {
-                const high = #checked_add(self.offset, n);
-                if (high == null) return null;
+                const high = #checked_add(self.offset, n) ?? return null;
                 if (n != 0) self.pending = .{ .low = self.offset, .high, .pos };
             }
             if (previous != null and low != self.offset) return .{ .low, .high = self.offset, .pos = previous.! };

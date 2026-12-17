@@ -171,8 +171,7 @@ pub const AppDir = enum { data, cache, runtime };
 
 pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) !?[]u8 {
     if (builtin.os == .windows) {
-        const local = (process.env_var(a, "LOCALAPPDATA") catch null);
-        if (local == null) return null;
+        const local = (process.env_var(a, "LOCALAPPDATA") catch null) ?? return null;
         const exit_value: !?[]u8 = if (kind == .cache) (fmt.alloc_print(a, $"{local}/{app}/cache") catch |err| { mem.free(a, local); return err; }) else fmt.alloc_print(a, $"{local}/{app}") catch |err| { mem.free(a, local); return err; };
         mem.free(a, local);
         return exit_value;
@@ -187,8 +186,7 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) !?[]u8 {
         mem.free(a, d);
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
-    const home = (process.env_var(a, "HOME") catch null);
-    if (home == null) return null;
+    const home = (process.env_var(a, "HOME") catch null) ?? return null;
     const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
     const outcome: !?[]u8 = fmt.alloc_print(a, $"{home}/{sub}/{app}") catch |err| { mem.free(a, home); return err; };
     mem.free(a, home);

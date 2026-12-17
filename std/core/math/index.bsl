@@ -6,7 +6,7 @@ big_int.bsl / big_rat.bsl / big_decimal.bsl / big_float.bsl（任意精度的 In
 数学（std.md 第 4 节）：向量的点积、叉积、长度，矩阵（#Matrix）的行列式、求逆，3D 的变换和投影。
 
     const mvp = math.perspective(math.radians(60), 16.0 / 9.0, 0.1, 100) * math.look_at(eye, target, .{ 0, 1, 0 }) * model;
-    const inv = math.inverse4(mvp) orelse return error.singular;
+    const inv = math.inverse4(mvp) ?? return error.singular;
 
 约定（自己定的）：列主序（同 #Matrix、GLSL；m[r, c] 是第 r 行第 c 列），右手坐标系（看向 -z），投影把深度映射到 [0, 1]
 （Vulkan / D3D12 / Metal / WebGPU 的裁剪空间，同 GLM 的 perspectiveRH_ZO / orthoRH_ZO；Vulkan 要的 y 翻转由用的人自己乘），角度是弧度。

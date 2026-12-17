@@ -308,7 +308,7 @@ test "ELF：独立调试文件的构建标识、路径和校验字段" {
     mem.write(u32, data[72..].ptr, 3, .little);
     mem.copy(data[76..], "GNU\x00\x01\xab\x0c\xff");
     var buf: [64]u8 = undefined;
-    const path = debug_path(&buf, img.build_id()) orelse "";
+    const path = debug_path(&buf, img.build_id()) ?? "";
     try #expect(path == "/usr/lib/debug/.build-id/01/ab0cff.debug");
     try #expect(debug_path(buf[0 .. path.len - 1], img.build_id()) == null);
     data[68] = 5;
@@ -316,7 +316,7 @@ test "ELF：独立调试文件的构建标识、路径和校验字段" {
     img.names = "\x00.gnu_debuglink\x00";
     mem.write(u64, data[32..].ptr, 12, .little);
     mem.copy(data[64..], "a.debug\x00\x78\x56\x34\x12");
-    const link = img.debug_link() orelse unreachable;
+    const link = img.debug_link() ?? unreachable;
     try #expect(link.name == "a.debug" and link.crc == 0x12345678);
     mem.copy(data[64..], "../file");
     try #expect(img.debug_link() == null);
@@ -353,9 +353,9 @@ test "ELF：大端符号表按节关联字符串，拒绝越界、未定义和�
     mem.write(u64, data[376..].ptr, 8, .big);
     const image = try parse(&data);
     try #expect(image.function_at(0x1003) == null and image.function_at(0x100c) == null);
-    try #expect((image.function_at(0x1004) orelse "") == "mark");
+    try #expect((image.function_at(0x1004) ?? "") == "mark");
     mem.write(u32, data[260..].ptr, 11, .big);
-    try #expect((image.function_at(0x100b) orelse "") == "mark");
+    try #expect((image.function_at(0x100b) ?? "") == "mark");
     // 每次只破坏一个字节，恢复之后再验证下一个条件。
     for i in ([_]usize{ 143, 287, 295, 299, 319, 325, 363, 364, 367, 383 }) {
         const saved = data[i];

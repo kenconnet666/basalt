@@ -76,15 +76,13 @@ pub const HashMap(K: type, V: type) = struct {
     // 键对应的值（拷一份；有 deinit 的值不给拷，用 get_ptr）；没有是 null
     pub fn get(self: *const Self, k: K) ?V {
         if (comptime #has_method(V, "deinit")) #compile_error($"HashMap.get gives a copy, and {#type_name(V)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
-        const i = self.find(k, #hash(k));
-        if (i == null) return null;
+        const i = self.find(k, #hash(k)) ?? return null;
         return self.slots[i].value;
     }
 
     // 键对应的值的指针（能改）；没有是 null。增删以后不能再用
     pub fn get_ptr(self: *const Self, k: K) ?*V {
-        const i = self.find(k, #hash(k));
-        if (i == null) return null;
+        const i = self.find(k, #hash(k)) ?? return null;
         return &self.slots[i].value;
     }
 
@@ -106,15 +104,13 @@ pub const HashMap(K: type, V: type) = struct {
 
     // 拿掉键，返回它的值；没有是 null
     pub fn remove(self: *Self, k: K) ?V {
-        const e = self.remove_entry(k);
-        if (e == null) return null;
+        const e = self.remove_entry(k) ?? return null;
         return e.value;
     }
 
     // 拿掉键，返回表里存的键和值（键是表自己的一份时用它放掉）；没有是 null
     pub fn remove_entry(self: *Self, k: K) ?Entry(K, V) {
-        const i = self.find(k, #hash(k));
-        if (i == null) return null;
+        const i = self.find(k, #hash(k)) ?? return null;
         const e = self.slots[i];
         // 这组里还有空的：探查到这组本来就会停，直接设成空；不然设成删过（后面的探查要接着往下走）
         if (match_empty(self.ctrl[i >> 3]) != 0) {
@@ -269,8 +265,7 @@ pub const Set(K: type) = struct {
 
     // 拿掉，返回集合里存的那个键（键是集合自己的一份时用它放掉）；没有是 null
     pub fn take(self: *Self, k: K) ?K {
-        const e = self.map.remove_entry(k);
-        if (e == null) return null;
+        const e = self.map.remove_entry(k) ?? return null;
         return e.key;
     }
 
@@ -287,8 +282,7 @@ pub const SetIter(K: type) = struct {
     inner: MapIter(K, Nothing),
 
     pub fn next(self: *Self) ?K {
-        const e = self.inner.next();
-        if (e == null) return null;
+        const e = self.inner.next() ?? return null;
         return e.key;
     }
 };

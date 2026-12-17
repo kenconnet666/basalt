@@ -108,8 +108,7 @@ fn read_to_end(a: mem.Allocator, fd: i32, buf: []u8) ?[]u8 {
 
 pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     if (posix.darwin) return error.unsupported;
-    const bytes = os_read_file(d.a, exe);
-    if (bytes == null) return error.launch_failed;
+    const bytes = os_read_file(d.a, exe) ?? return error.launch_failed;
     d.files.push(d.a, bytes) catch return error.out_of_memory;
     const img = elf.parse(bytes) catch return error.launch_failed;
     const secs = img.dwarf_sections() catch return error.no_symbols;
@@ -126,11 +125,10 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
     const t = scratch.allocator();
     const line = fmt.alloc_print(t, $"_ {args}") catch { scratch.deinit(); return error.out_of_memory; };
     var parsed = io.process.split_command_line(t, line) catch { scratch.deinit(); return error.out_of_memory; };
-    const path_z = dup_z(t, exe);
-    if (path_z == null) { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; }
+    const path_z = dup_z(t, exe) ?? { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
     const argv = mem.alloc(t, ?[*:0]const u8, parsed.list.len + 1) catch { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; };
     argv[0] = path_z;
-    for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) orelse { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; }; }
+    for arg, k in parsed.list[1..], [1..) { argv[k] = dup_z(t, arg) ?? { parsed.deinit(t); scratch.deinit(); return error.out_of_memory; }; }
     argv[parsed.list.len] = null;
     var fds: [2]i32 = .{ -1, -1 };
     if (d.capture) {
@@ -160,8 +158,7 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8) !void {
         _ = ptrace(pt_setoptions, pid, 0, 0x100000 | 0x8); // PTRACE_O_EXITKILL：调试器没了子进程跟着死；PTRACE_O_TRACECLONE：新线程也被跟踪
         d.tids.push(a, d.pid) catch return error.out_of_memory;
         // /proc/<pid>/mem 读内存
-        const mp = mem_path(a, d.pid);
-        if (mp == null) return error.out_of_memory;
+        const mp = mem_path(a, d.pid) ?? return error.out_of_memory;
         d.mem_fd = posix.open(mp, 2, 0); // O_RDWR
         if (d.mem_fd < 0) d.mem_fd = posix.open(mp, 0, 0);
         if (d.mem_fd < 0) return error.launch_failed;
@@ -215,8 +212,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
     p.append_slice(a, "/proc/") catch { p.deinit(a); return error.out_of_memory; };
     push_num(&p, a, pid) catch { p.deinit(a); return error.out_of_memory; };
     p.append_slice(a, "/maps") catch { p.deinit(a); return error.out_of_memory; };
-    const maps = os_read_file(a, p.items);
-    if (maps == null) { p.deinit(a); return error.launch_failed; }
+    const maps = os_read_file(a, p.items) ?? { p.deinit(a); return error.launch_failed; };
     var best: ?u64 = null;
     var it: usize = 0;
     while (it < maps.len) {
@@ -231,8 +227,7 @@ fn main_map_base(a: mem.Allocator, pid: u32, exe: []const u8) !u64 {
         for c in line[0..dash] { v = v * 16 + hex_val(c); }
         if (best == null or v < best.!) best = v;
     }
-    const outcome = best;
-    if (outcome == null) { mem.free(a, maps); p.deinit(a); return error.launch_failed; }
+    const outcome = best ?? { mem.free(a, maps); p.deinit(a); return error.launch_failed; };
     mem.free(a, maps);
     p.deinit(a);
     return outcome;
@@ -560,16 +555,14 @@ pub fn os_locations(d: *Symbols, out: mem.Allocator, addr: u64, frames: *List(Fr
 pub fn os_find_function(d: *Symbols, name: []const u8) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    const at = (d.dwarf.!.find_function(name) catch return error.no_symbols);
-    if (at == null) return null;
+    const at = (d.dwarf.!.find_function(name) catch return error.no_symbols) ?? return null;
     return at + d.base;
 }
 
 pub fn os_find_line(d: *Symbols, file: []const u8, line: u32, a: mem.Allocator, all: *List(u64)) !?u64 {
     if (posix.darwin) return error.unsupported;
     if (d.dwarf == null) return error.no_symbols;
-    const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols);
-    if (at == null) return null;
+    const at = (d.dwarf.!.find_line(a, file, line, all) catch return error.no_symbols) ?? return null;
     for *addr in all.items { addr.* += d.base; }
     return at + d.base;
 }
@@ -588,8 +581,7 @@ pub fn os_refresh(d: *Debugger) void {
     p.append_slice(a, "/proc/") catch { p.deinit(a); return; };
     push_num(&p, a, d.pid) catch { p.deinit(a); return; };
     p.append_slice(a, "/maps") catch { p.deinit(a); return; };
-    const maps = os_read_file(a, p.items);
-    if (maps == null) { p.deinit(a); return; }
+    const maps = os_read_file(a, p.items) ?? { p.deinit(a); return; };
     for *mod in d.eh_mods.items { mod.live = false; }
     var seen: List([]const u8) = .{}; // 已经处理过的路径（切片指回 maps）
     var it: usize = 0;
@@ -668,8 +660,7 @@ pub fn os_refresh(d: *Debugger) void {
 }
 
 fn add_image(d: *Debugger, a: mem.Allocator, path: []const u8, lo: u64, hi: u64) !void {
-    const bytes = os_read_file(a, path);
-    if (bytes == null) return error.not_found;
+    const bytes = os_read_file(a, path) ?? return error.not_found;
     const img = elf.parse(bytes) catch { mem.free(a, bytes); return error.no_symbols; };
     const bias = img.load_bias(lo) catch { mem.free(a, bytes); return error.no_symbols; };
     const name = mem.dupe(a, u8, path) catch { mem.free(a, bytes); return error.out_of_memory; };
@@ -765,7 +756,7 @@ fn locals_cfa(d: *Debugger, pc_now: u64, rsp: u64, rbp: u64) ?u64 {
     os_refresh(d);
     for em in d.eh_mods.items {
         if (pc_now >= em.lo and pc_now < em.hi) {
-            return eh_frame.frame_address(em.section orelse return null, .{ .rip = pc_now, .rsp, .rbp });
+            return eh_frame.frame_address(em.section ?? return null, .{ .rip = pc_now, .rsp, .rbp });
         }
     }
     return null;
@@ -787,10 +778,8 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
         var base = rbp;
         if (v.frame_cfa) {
             if (cfa == null) cfa = locals_cfa(d, pc_now, rsp, rbp);
-            const found_base = cfa;
-            if (found_base == null) continue;
-            base = found_base;
-        } else if (v.reg orelse v.base_reg) |code| {
+            base = cfa ?? continue;
+        } else if (v.reg ?? v.base_reg) |code| {
             if (code >= indices.len) continue;
             if (code == 6) {
                 base = rbp;
@@ -803,14 +792,12 @@ pub fn os_locals(d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, rsp
                 base = raw[indices[code]];
             }
             if (v.reg != null) {
-                const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base);
-                if (value == null) continue;
+                const value = register_value(d, s, out, v.name, v.is_param, ti, v.type_ref, base) ?? continue;
                 vals.push(out, value) catch return error.out_of_memory;
                 continue;
             }
         }
-        const addr = local_address(d, base, v.fbreg, v.indirect);
-        if (addr == null) continue;
+        const addr = local_address(d, base, v.fbreg, v.indirect) ?? continue;
         vals.push(out, read_value(d, s, out, v.name, v.is_param, addr, ti, v.type_ref)) catch return error.out_of_memory;
     }
     return vals.to_owned_slice(out) catch return error.out_of_memory;

@@ -306,9 +306,7 @@ pub const Buffer = struct {
     // 撤销一步，返回要恢复的选区（归调用方 deinit；没有可撤销的是 null）
     pub fn undo(self: *Buffer) !?SelectionSet {
         const a = self.a;
-        const found_t = self.undo_stack.pop();
-        if (found_t == null) return null;
-        var t = found_t;
+        var t = self.undo_stack.pop() ?? return null;
         var inverse: List(TextEdit) = .{};
         var k = t.steps.items.len;
         while (k > 0) {
@@ -332,9 +330,7 @@ pub const Buffer = struct {
     // 重做一步，返回要恢复的选区（归调用方 deinit；没有可重做的是 null）
     pub fn redo(self: *Buffer) !?SelectionSet {
         const a = self.a;
-        const found_t2 = self.redo_stack.pop();
-        if (found_t2 == null) return null;
-        var t = found_t2;
+        var t = self.redo_stack.pop() ?? return null;
         var forward: List(TextEdit) = .{};
         for *step in t.steps.items {
             forward.clear();

@@ -89,7 +89,7 @@ pub const BufferedReader = struct {
             }
             const avail = self.buf[self.start..self.end];
             const found = avail.index_of_byte(delim);
-            const take = found orelse avail.len;
+            const take = found ?? avail.len;
             if (n + take > out.len) return error.no_space;
             mem.copy(out[n .. n + take], avail[0..take]);
             n += take;
@@ -103,8 +103,7 @@ pub const BufferedReader = struct {
 
     // 一行（\n 结束，去掉行尾的 \r）；读完了是 null
     pub fn read_line(self: *BufferedReader, out: []u8) !?[]u8 {
-        const line = (try self.read_until('\n', out));
-        if (line == null) return null;
+        const line = (try self.read_until('\n', out)) ?? return null;
         if (line.len > 0 and line[^1] == '\r') return line[0..^1];
         return line;
     }

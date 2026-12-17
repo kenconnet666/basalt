@@ -57,15 +57,13 @@ pub const SlotMap(T: type) = struct {
     // 句柄指着的（拷一份；有 deinit 的不给拷，用 get_ptr）；失效了是 null
     pub fn get(self: *const Self, h: Handle) ?T {
         if (comptime #has_method(T, "deinit")) #compile_error($"SlotMap.get gives a copy, and {#type_name(T)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
-        const s = self.slot(h);
-        if (s == null) return null;
+        const s = self.slot(h) ?? return null;
         return s.value;
     }
 
     // 句柄指着的指针（能改；增删以后不能再用）；失效了是 null
     pub fn get_ptr(self: *const Self, h: Handle) ?*T {
-        const s = self.slot(h);
-        if (s == null) return null;
+        const s = self.slot(h) ?? return null;
         return &s.value;
     }
 
@@ -75,8 +73,7 @@ pub const SlotMap(T: type) = struct {
 
     // 拿掉，给回它的值；失效了是 null。之后这个句柄（和它的拷贝）都失效
     pub fn remove(self: *Self, h: Handle) ?T {
-        const s = self.slot(h);
-        if (s == null) return null;
+        const s = self.slot(h) ?? return null;
         const x = s.value;
         s.occupied = false;
         s.generation +%= 1;

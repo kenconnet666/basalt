@@ -144,14 +144,12 @@ pub fn decimal_binary(b: *Body, op: hir.BinOp, x: *hir.Expr, y: *hir.Expr, span:
             return error_expr(b, span);
         },
     };
-    const xy = decimal_pair(b, x, y, op_span);
-    if (xy == null) return error_expr(b, span);
+    const xy = decimal_pair(b, x, y, op_span) ?? return error_expr(b, span);
     return decimal_call(b, name, &.{}, &.{ xy[0], xy[1] }, b.at(span));
 }
 
 pub fn decimal_compare(b: *Body, c: hir.CmpOp, x: *hir.Expr, y: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
-    const xy = decimal_pair(b, x, y, op_span);
-    if (xy == null) return error_expr(b, span);
+    const xy = decimal_pair(b, x, y, op_span) ?? return error_expr(b, span);
     const order = decimal_call(b, "cmp", &.{}, &.{ xy[0], xy[1] }, b.at(span)); // -1 / 0 / 1，按值比（2.50 == 2.5）
     const zero = mk(b, b.tt().int_t(32, true, false), span, .{ .int = 0 });
     return mk(b, b.tt().bool_t, span, .{ .compare = .{ .op = c, .lhs = order, .rhs = zero } });

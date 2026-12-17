@@ -28,14 +28,13 @@ pub fn os_lib_open(path: []const u8) !*anyopaque {
     var z: [2048]u8 = undefined;
     for b, i in path, [0..) { z[i] = b; }
     z[path.len] = 0;
-    return dlopen(&z, 2) orelse return error.not_found;
+    return dlopen(&z, 2) ?? return error.not_found;
 }
 
 // 上一次载失败的原因：dlerror 的说明（缺哪个依赖的库、哪个符号）
 pub fn os_lib_error(buf: []u8) []const u8 {
     _ = buf;
-    const e = dlerror();
-    if (e == null) return "";
+    const e = dlerror() ?? return "";
     return c.span(e);
 }
 

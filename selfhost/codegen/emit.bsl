@@ -73,7 +73,7 @@ pub const Llvm = struct {
             mem.free(a, name);
             return err;
         };
-        const ext = Ext.load(ext_lib orelse l) catch {
+        const ext = Ext.load(ext_lib ?? l) catch {
             if (ext_lib) |*x| x.deinit();
             l.deinit();
             mem.free(a, name);
@@ -163,8 +163,7 @@ fn find_lib(a: mem.Allocator, name: []const u8) !sys.Library {
     const run_find_lib: Fn() !sys.Library = || => {
         const bases = [_]?[]u8{ near, self };
         for base in bases {
-            const bp = base;
-            if (bp == null) continue;
+            const bp = base ?? continue;
             const path = io.path.sibling(a, bp, name) catch return error.out_of_memory;
             if (sys.Library.open(path)) |lib| { const exit_value = lib; mem.free(a, path); return exit_value; } else |_| note_failure(path);
             mem.free(a, path);
@@ -332,7 +331,7 @@ pub const Emitter = struct {
         var f = api.get_first_function(self.m);
         while (f) |func| : (f = api.get_next_function(func)) {
             if (api.is_declaration(func) != 0) continue;
-            if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, (self.opts.cpu orelse platform.default_cpu(self.opts.platform)).name);
+            if (api.get_string_attribute_at_index(func, attribute_function_index, key.ptr, key.len as u32) == null) self.str_attr(func, key, (self.opts.cpu ?? platform.default_cpu(self.opts.platform)).name);
             if (base.len == 0) continue;
             if (api.get_string_attribute_at_index(func, attribute_function_index, fkey.ptr, fkey.len as u32)) |old| {
                 var n: u32 = 0;
@@ -470,7 +469,7 @@ pub const Emitter = struct {
     }
 
     pub fn error_code(self: *Emitter, name: []const u8) u16 {
-        return self.error_codes.get(name) orelse 0;
+        return self.error_codes.get(name) ?? 0;
     }
 
     // ------------------------------------------------------------ 类型
@@ -999,7 +998,7 @@ pub const Emitter = struct {
         var slots = mem.alloc(self.a, ?*llvm.Value, names.len).!;
         for n, i in names, [0..) {
             const name = if (n.len == 0) "DefaultHandler" else n;
-            slots[i] = api.get_named_function(self.m, self.z(name)) orelse api.add_function(self.m, self.z(name), fty);
+            slots[i] = api.get_named_function(self.m, self.z(name)) ?? api.add_function(self.m, self.z(name), fty);
         }
         const arr_t = api.array_type2(self.ptr_t(), names.len as u64);
         const g = api.add_global(self.m, arr_t, "__INTERRUPTS");
@@ -1028,8 +1027,7 @@ pub const Emitter = struct {
         var rows: List(?*llvm.Value) = .{};
         const none = self.null_ptr();
         for f in self.w.functions.items {
-            const t = f.test_decl;
-            if (t == null) continue;
+            const t = f.test_decl ?? continue;
             if (t.is_bench != self.opts.benches) continue;
             const func = self.declare(f).func;
             const plain = t.table == null and !t.is_fuzz;
@@ -1128,7 +1126,7 @@ pub const Emitter = struct {
             self.globals.put(self.a, g, sv).!;
             return sv;
         }
-        const gv = self.api.get_named_global(self.m, self.z(g.symbol)) orelse self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
+        const gv = self.api.get_named_global(self.m, self.z(g.symbol)) ?? self.api.add_global(self.m, self.mem_type(t), self.z(g.symbol));
         if (!g.is_extern and !g.is_export) self.own_symbol(gv); // 定义时改成 internal 的，LLVM 换回 default
         self.api.set_global_constant(gv, if (g.is_mut) 0 else 1);
         // 本模块定义的按偏好对齐放（同 C 的编译器对变量：i386 上 u64 / f64 的 ABI 对齐是 4、变量按 8，8 字节的原子才不会跨开）；
@@ -1252,7 +1250,7 @@ pub const Emitter = struct {
                 const c1 = intrinsics.cpu_supports(self, x);
                 ok = if (ok) |o| api.build_and(self.b, o, c1, "") else c1;
             }
-            chosen = api.build_select(self.b, ok orelse self.bool_const(true), self.declare(vs[i]).func, chosen, "");
+            chosen = api.build_select(self.b, ok ?? self.bool_const(true), self.declare(vs[i]).func, chosen, "");
         }
         const st = api.build_store(self.b, chosen, slot);
         api.set_alignment(st, 8);
@@ -1339,7 +1337,7 @@ pub const Emitter = struct {
 
     fn part_align(self: *Emitter, addr: *llvm.Value, p: Part) u32 {
         const natural = self.api.abi_alignment_of_type(self.dl, p.mem);
-        return #min(natural, self.low_align.get(addr) orelse natural);
+        return #min(natural, self.low_align.get(addr) ?? natural);
     }
 
     fn status_part(self: *Emitter, t: *Type) Part {
@@ -1512,8 +1510,7 @@ pub const Emitter = struct {
     }
 
     pub fn terminated(self: *Emitter) bool {
-        const bb = self.api.get_insert_block(self.b);
-        if (bb == null) return true;
+        const bb = self.api.get_insert_block(self.b) ?? return true;
         return self.api.get_basic_block_terminator(bb) != null;
     }
 
@@ -1844,7 +1841,7 @@ pub const Emitter = struct {
         self.alloca_point = self.api.build_alloca(self.b, self.int_t(8), "alloca.point"); // 栈槽都插在它前面，最后删掉
         debug.function(self, f, self.external(f));
         self.sret = if (info.sret) self.api.get_param(info.func, 0) else null;
-        self.fast = f.fast_math orelse false;
+        self.fast = f.fast_math ?? false;
         // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址
         for p, i in f.params, [0..) {
             const k = info.first[i];
@@ -2058,8 +2055,7 @@ fn attach_runtime(a: mem.Allocator, api: *const llvm.Api, jit: *llvm.OrcLljit) !
     const run_attach_runtime: Fn() !void = || => {
         const al = arena.allocator();
         var blk = io.blocking();
-        const tc = toolchain.find(al, toolchain.install_dir(al));
-        if (tc == null) return error.not_found;
+        const tc = toolchain.find(al, toolchain.install_dir(al)) ?? return error.not_found;
         const rt_dir = tc.runtime;
         const src = try fmt.alloc_print(al, $"{rt_dir}/basalt_rt.c");
         const tmp = try process.temp_dir(al);
@@ -2769,10 +2765,8 @@ fn replace_all(a: mem.Allocator, s: []const u8, from: []const u8, to: []const u8
 
 // clang 打的一行 declare 写成 render 的样子；返回（名字, 那一行）
 fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
-    const at = line.index_of("@");
-    if (at == null) return null;
-    const open = line[at..].index_of("(");
-    if (open == null) return null;
+    const at = line.index_of("@") ?? return null;
+    const open = line[at..].index_of("(") ?? return null;
     const name = line[at + 1 .. at + open];
     var out: List(u8) = .{};
     var words = line[0..at].split(" ");
@@ -2785,8 +2779,7 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
     }
     out.append_slice(a, " (").!;
     // 参数：按顶层的逗号分开；每个取类型（<…>、{…} 整个）和 signext / zeroext / sret / byval
-    const close = line.last_index_of(")");
-    if (close == null) return null;
+    const close = line.last_index_of(")") ?? return null;
     const ps = line[at + open + 1 .. close];
     var depth: i32 = 0;
     var start: usize = 0;
@@ -2803,8 +2796,8 @@ fn clang_line(a: mem.Allocator, line: []const u8) ?[2][]const u8 {
         if (p.len == 0) continue;
         if (n > 0) out.append_slice(a, ", ").!;
         n += 1;
-        var tlen: usize = p.index_of(" ") orelse p.len;
-        if (p[0] == '<' or p[0] == '{' or p[0] == '[') tlen = (p.index_of(if (p[0] == '<') ">" else if (p[0] == '[') "]" else "}") orelse p.len - 1) + 1;
+        var tlen: usize = p.index_of(" ") ?? p.len;
+        if (p[0] == '<' or p[0] == '{' or p[0] == '[') tlen = (p.index_of(if (p[0] == '<') ">" else if (p[0] == '[') "]" else "}") ?? p.len - 1) + 1;
         out.append_slice(a, p[0..tlen]).!;
         const rest = p[tlen..];
         if (rest.index_of(" alignstack(")) |k| out.append_slice(a, fmt.alloc_print(a, $" alignstack({rest[k + 12 .. k + 12 + (rest[k + 12 ..].index_of(")") orelse 0)]})").!).!;
@@ -2842,7 +2835,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
             .{ .arch = .i686, .os = .linux },
             .{ .arch = .armv7, .os = .linux },
         };
-        const clang = (toolchain.find(al, toolchain.install_dir(al)) orelse return error.not_found).clang;
+        const clang = (toolchain.find(al, toolchain.install_dir(al)) ?? return error.not_found).clang;
         var bad: usize = 0;
         for t in targets {
             // clang 的：编成 IR，取每个 declare
@@ -2895,7 +2888,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
                     continue;
                 }
                 render(&e, low, f.variadic, &mine);
-                const want = theirs.get(f.symbol) orelse "(clang didn't declare it)";
+                const want = theirs.get(f.symbol) ?? "(clang didn't declare it)";
                 if (want != mine.items) {
                     io.println($"{t.name()} {f.symbol}:\n  clang: {want}\n  ours:  {mine.items}");
                     bad += 1;

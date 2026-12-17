@@ -3,8 +3,7 @@
 // 保留 len 字节的地址（按 page 对齐：Windows 保留的地址本来就按 64 KB 对齐，page 不超过它）；不能读写，用前提交
 pub fn vm_reserve(len: usize, page: usize) ?usize {
     _ = page;
-    const p = VirtualAlloc(null, len, mem_reserve, page_noaccess);
-    if (p == null) return null;
+    const p = VirtualAlloc(null, len, mem_reserve, page_noaccess) ?? return null;
     return #int_from_ptr(p);
 }
 

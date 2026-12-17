@@ -138,7 +138,7 @@ pub const FileCache = struct {
     // stat（不存在是 not_found，也记下来）
     pub fn stat(self: *FileCache, io: Io, path: []const u8) !Stat {
         if (self.probes.get(path)) |p| {
-            if (fresh(p.seen)) return p.st orelse return error.not_found;
+            if (fresh(p.seen)) return p.st ?? return error.not_found;
         }
         const seen = self.now(path);
         var got: ?Stat = null;
@@ -155,7 +155,7 @@ pub const FileCache = struct {
                 self.probes.put(self.a, key, .{ .st = got, .seen }) catch return error.out_of_memory;
             }
         }
-        return got orelse return error.not_found;
+        return got ?? return error.not_found;
     }
 
     pub fn is_file(self: *FileCache, io: Io, path: []const u8) bool {
@@ -195,8 +195,7 @@ pub const FileCache = struct {
     }
 
     fn now(self: *FileCache, path: []const u8) Seen {
-        const r = self.root_of(path);
-        if (r == null) return .{ .root = null, .gen = 0 };
+        const r = self.root_of(path) ?? return .{ .root = null, .gen = 0 };
         return .{ .root = r, .gen = #atomic_load(&r.gen, .acquire) };
     }
 
@@ -211,8 +210,7 @@ pub const FileCache = struct {
 
 // 记下以后监视的目录里没来过变化
 fn fresh(s: FileCache.Seen) bool {
-    const r = s.root;
-    if (r == null) return false;
+    const r = s.root ?? return false;
     return #atomic_load(&r.alive, .acquire) and #atomic_load(&r.gen, .acquire) == s.gen;
 }
 

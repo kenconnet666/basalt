@@ -13,7 +13,7 @@ pub const no_reserve: i32 = anonymous | (if (darwin) 0 else if (mips) 0x400 else
 
 // MAP_FAILED 是全 1，不能拿 null 表示失败。
 pub fn mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) usize {
-    return #int_from_ptr(bs_mmap(addr, len, prot, flags, fd, off) orelse return 0);
+    return #int_from_ptr(bs_mmap(addr, len, prot, flags, fd, off) ?? return 0);
 }
 
 export fn bs_mmap(addr: ?*anyopaque, len: usize, prot: i32, flags: i32, fd: i32, off: i64) ?*anyopaque {
@@ -142,11 +142,9 @@ export fn bs_stack_free(lo: [*]u8, size: usize) void {
 fn allocate_stack(size: *usize, cached: bool) ?[*]u8 {
     const page = page_size();
     if (page == 0 or size.* == 0) return null;
-    const rounded = #checked_add(size.*, page - 1);
-    if (rounded == null) return null;
+    const rounded = #checked_add(size.*, page - 1) ?? return null;
     const usable = rounded / page * page;
-    const total = #checked_add(usable, page);
-    if (total == null) return null;
+    const total = #checked_add(usable, page) ?? return null;
     if (total > (~(0 as usize) >> 1)) return null;
     if (cached and stacks.head != null and stacks.size == usable) {
         size.* = usable;
@@ -156,8 +154,7 @@ fn allocate_stack(size: *usize, cached: bool) ?[*]u8 {
     var lo: [*]u8 = undefined;
     if (windows) {
         // 先保留整段地址，再只提交可用页。最低的一页保持不可访问。
-        const base = VirtualAlloc(null, total, reserve, no_access);
-        if (base == null) return null;
+        const base = VirtualAlloc(null, total, reserve, no_access) ?? return null;
         lo = (base as [*]u8) + page;
         if (VirtualAlloc(lo as *anyopaque, usable, commit, read_write) == null) {
             _ = VirtualFree(base, 0, release);
@@ -180,13 +177,11 @@ fn allocate_stack(size: *usize, cached: bool) ?[*]u8 {
 pub fn release_stack(lo: [*]u8, size: usize) void {
     const page = page_size();
     if (page == 0) return;
-    const base = #checked_sub(#int_from_ptr(lo), page);
-    if (base == null) return;
+    const base = #checked_sub(#int_from_ptr(lo), page) ?? return;
     if (windows) {
         _ = VirtualFree(#ptr_from_int(*anyopaque, base), 0, release);
     } else if (darwin or linux) {
-        const total = #checked_add(size, page);
-        if (total == null) return;
+        const total = #checked_add(size, page) ?? return;
         _ = munmap(base, total);
     }
 }

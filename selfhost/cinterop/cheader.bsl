@@ -281,7 +281,7 @@ fn c_name(a: mem.Allocator, s: []const u8) []const u8 {
 // std.md 第 9.1 节），别的照符号名；泛型实例的实参里的 . 不算段
 fn c_type_name(a: mem.Allocator, sym: []const u8) []const u8 {
     if (!sym.starts_with("std.")) return c_name(a, sym);
-    const open = sym.index_of("(") orelse sym.len;
+    const open = sym.index_of("(") ?? sym.len;
     var dot: usize = 0;
     for ch, i in sym[0..open], [0..) {
         if (ch == '.') dot = i;

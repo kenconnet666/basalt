@@ -183,7 +183,7 @@ pub const WebSocket = struct {
                     self.close_code = if (b.len >= 2) (b[0] as u16) << 8 | b[1] else 1005;
                     self.got_close = true;
                     if (!self.sent_close) {
-                        const code = self.close_code orelse 1000;
+                        const code = self.close_code ?? 1000;
                         self.close(if (code == 1005) 1000 else code, "") catch {};
                     }
                     data.deinit(self.a);

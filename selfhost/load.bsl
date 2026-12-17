@@ -186,12 +186,10 @@ pub fn variant_tag(name: []const u8) ?[]const u8 {
 
 // 去掉 .bsl 的文件名里的标签
 fn stem_tag(stem: []const u8) ?[]const u8 {
-    const dot = stem.last_index_of(".");
-    if (dot == null) return null;
+    const dot = stem.last_index_of(".") ?? return null;
     const tag = stem[dot + 1 ..];
     if (tag == "posix" or os_named(tag) != null or arch_named(tag) != null) return tag;
-    const dash = tag.index_of("-");
-    if (dash == null) return null;
+    const dash = tag.index_of("-") ?? return null;
     return if (os_named(tag[0..dash]) != null and arch_named(tag[dash + 1 ..]) != null) tag else null;
 }
 
@@ -200,12 +198,9 @@ pub fn tag_score(tag: []const u8, t: platform.Target) ?u8 {
     if (tag == "posix") return if (t.os == .linux or t.os == .macos or t.os == .android) 1 else null;
     if (os_named(tag)) |o| return if (t.os == o) 2 else null;
     if (arch_named(tag)) |r| return if (t.arch == r) 2 else null;
-    const dash = tag.index_of("-");
-    if (dash == null) return null;
-    const o = os_named(tag[0..dash]);
-    if (o == null) return null;
-    const r = arch_named(tag[dash + 1 ..]);
-    if (r == null) return null;
+    const dash = tag.index_of("-") ?? return null;
+    const o = os_named(tag[0..dash]) ?? return null;
+    const r = arch_named(tag[dash + 1 ..]) ?? return null;
     return if (t.os == o and t.arch == r) 3 else null;
 }
 
@@ -219,8 +214,8 @@ pub fn target_of_tag(tag: []const u8, base: platform.Target) platform.Target {
     } else if (arch_named(tag)) |r| {
         t.arch = r;
     } else if (tag.index_of("-")) |dash| {
-        t.os = os_named(tag[0..dash]) orelse t.os;
-        t.arch = arch_named(tag[dash + 1 ..]) orelse t.arch;
+        t.os = os_named(tag[0..dash]) ?? t.os;
+        t.arch = arch_named(tag[dash + 1 ..]) ?? t.arch;
     }
     return t;
 }
@@ -237,15 +232,13 @@ pub fn target_of_file(a: mem.Allocator, path: []const u8, base: platform.Target)
     const dir = io.path.parent(path);
     for e in read_dir(a, if (dir.len == 0) "." else dir) {
         if (e.is_dir or !e.name.starts_with(prefix)) continue;
-        const tag = variant_tag(e.name);
-        if (tag == null) continue;
+        const tag = variant_tag(e.name) ?? continue;
         if (e.name.len == prefix.len + tag.len + 4) tags.push(a, tag).!; // 名字.标签.bsl（不是 名字.别的.标签.bsl）
     }
     if (uses_untagged(tags.items, base)) { const outcome: platform.Target = base; tags.deinit(a); return outcome; };
     var names = platform.known.split(", ");
     while (names.next()) |n| {
-        const t = platform.parse(n);
-        if (t == null) continue;
+        const t = platform.parse(n) ?? continue;
         if (t.os == .vulkan and base.os != .vulkan) continue;
         if (uses_untagged(tags.items, t)) { const outcome: platform.Target = t; tags.deinit(a); return outcome; };
     }
@@ -278,8 +271,7 @@ fn arch_named(s: []const u8) ?platform.Arch {
 
 // 文件名去掉目标标签以后的名字（evented.windows → evented）：模块名、符号名的前缀按它
 fn logical_stem(stem: []const u8) []const u8 {
-    const tag = stem_tag(stem);
-    if (tag == null) return stem;
+    const tag = stem_tag(stem) ?? return stem;
     return stem[0 .. stem.len - tag.len - 1];
 }
 
@@ -344,8 +336,7 @@ pub fn std_dir(a: mem.Allocator) []const u8 {
     if (process.env_var(a, "BASALT_HOME") catch null) |home| {
         if (is_file(io.path.join(a, home, "std/core/index.bsl").!)) return io.path.join(a, home, "std/core").!;
     }
-    const exe = (process.exe_path(a) catch null);
-    if (exe == null) return "";
+    const exe = (process.exe_path(a) catch null) ?? return "";
     var d = io.path.parent(exe);
     while (d.len > 0) {
         if (is_file(io.path.join(a, d, "std/core/index.bsl").!)) return io.path.join(a, d, "std/core").!;
@@ -377,8 +368,7 @@ pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
     if (dir.len == 0) { arena.deinit(); return null; };
     const text = read_source(al, io.path.join(al, dir, "package.jsonc").!) catch { arena.deinit(); return null; };
     const j = json.parse(json.Value, al, text, .{ .jsonc = true }) catch { arena.deinit(); return null; };
-    const t = j.get("target");
-    if (t == null) { arena.deinit(); return null; }
+    const t = j.get("target") ?? { arena.deinit(); return null; };
     const outcome: ?platform.Target = if (t == .string) platform.parse(t.string) else null;
     arena.deinit();
     return outcome;
@@ -707,8 +697,7 @@ pub const Program = struct {
                 }
             }
         }
-        const deps = j.get("deps");
-        if (deps == null) return;
+        const deps = j.get("deps") ?? return;
         if (!(deps == .object)) {
             self.err("B001", shown, 0, 0, "\"deps\" must be an object");
             return;
@@ -783,8 +772,7 @@ pub const Program = struct {
         if (c.get("hooks")) |h| {
             if (!(h == .boolean)) self.err("B001", shown, 0, 0, "\"hooks\" must be true or false") else self.packages.items[id].hooks = h.boolean;
         }
-        const ms = c.get("modules");
-        if (ms == null) return;
+        const ms = c.get("modules") ?? return;
         if (!(ms == .object)) {
             self.err("B001", shown, 0, 0, "\"modules\" must be an object: { \"name\": { \"headers\": […] } }");
             return;
@@ -807,8 +795,7 @@ pub const Program = struct {
     // "c" 里的一串字符串；dir 不空时是相对它的路径（规整成键）
     fn c_strings(self: *Program, shown: []const u8, obj: json.Value, k: []const u8, dir: []const u8) [][]const u8 {
         const a = self.al();
-        const v = obj.get(k);
-        if (v == null) return &.{};
+        const v = obj.get(k) ?? return &.{};
         var out: List([]const u8) = .{};
         if (!(v == .array)) {
             self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"{k}\" must be a list of strings").!);
@@ -827,8 +814,7 @@ pub const Program = struct {
     // "defines": { "NAME": "value" | 数 | true / false } → NAME=value
     fn c_defines(self: *Program, shown: []const u8, obj: json.Value) [][]const u8 {
         const a = self.al();
-        const d = obj.get("defines");
-        if (d == null) return &.{};
+        const d = obj.get("defines") ?? return &.{};
         if (!(d == .object)) {
             self.err("B001", shown, 0, 0, "\"defines\" must be an object: { \"NAME\": \"value\" }");
             return &.{};
@@ -968,10 +954,8 @@ pub const Program = struct {
             var best: []const u8 = "";
             var best_score: u8 = 0;
             for f in v.files.items {
-                const tag = variant_tag(f);
-                if (tag == null) continue;
-                const s = tag_score(tag, self.target);
-                if (s == null) continue;
+                const tag = variant_tag(f) ?? continue;
+                const s = tag_score(tag, self.target) ?? continue;
                 if (s > best_score) {
                     best = f;
                     best_score = s;
@@ -1206,8 +1190,7 @@ pub const Program = struct {
     // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 no_unit
     fn module(self: *Program, file0: []const u8, from: Span, pkg: u32, entry: bool) u32 {
         const a = self.al();
-        const file = self.variant_file(file0, from, entry);
-        if (file == null) return no_unit;
+        const file = self.variant_file(file0, from, entry) ?? return no_unit;
         const key = self.key_of(file);
         if (entry) self.entry_dir = io.path.parent(key);
         if (self.by_key.get(key)) |u| return u;
@@ -1278,7 +1261,7 @@ pub const Program = struct {
         while (it.next()) |e| {
             const dir = e.key;
             for v in e.value.variants.items {
-                const chosen = e.value.real.get(v.logical) orelse v.logical;
+                const chosen = e.value.real.get(v.logical) ?? v.logical;
                 const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen).!));
                 if (unit == null) continue; // 没读进来：不查
                 if (seen.put(a, unit).!) continue; // 查过了
@@ -1323,7 +1306,7 @@ pub const Program = struct {
         }
         const lib_api = r.api(a);
         if (lib_api == null) {
-            self.err_at("C001", span, r.failure orelse "reading C headers needs libclang from the toolchain (tools/toolchain.ps1 -Sdk on Windows, tools/toolchain.sh on Linux)");
+            self.err_at("C001", span, r.failure ?? "reading C headers needs libclang from the toolchain (tools/toolchain.ps1 -Sdk on Windows, tools/toolchain.sh on Linux)");
             return no_unit;
         }
         var flags: List([]const u8) = .{};
@@ -1749,8 +1732,7 @@ fn mentions_decimal(text: []const u8) bool {
 
 // // #only: 写的不是这个平台
 pub fn other_platform(a: mem.Allocator, path: []const u8) bool {
-    const which = header_marker(a, path, "// #only:");
-    if (which == null) return false;
+    const which = header_marker(a, path, "// #only:") ?? return false;
     return !which.trim().starts_with(if (builtin.os == .windows) "windows" else "linux");
 }
 

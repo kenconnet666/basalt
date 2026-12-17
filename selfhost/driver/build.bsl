@@ -292,9 +292,7 @@ const Builder = struct {
     fn prepare(self: *Builder) bool {
         self.fuzzing = self.opts.fuzz != null;
         if (self.fuzzing) self.opts.sanitize = 1; // libFuzzer 加 ASan（同 clang 的 -fsanitize=fuzzer,address）
-        const found_cpu = resolve_cpu(self.a, self.opts);
-        if (found_cpu == null) return false;
-        self.cpu = found_cpu;
+        self.cpu = resolve_cpu(self.a, self.opts) ?? return false;
         if (self.opts.time_trace) self.trace_lib = emit.Llvm.open(self.a) catch |err| {
             io.eprintln($"error: --time-trace needs LLVM: {emit.failure_text(self.a, err)}");
             return false;
@@ -391,7 +389,7 @@ const Builder = struct {
         const opts = self.opts;
         const p = &self.p;
         const w = &self.w;
-        self.fuzz_target = if (opts.fuzz) |part| (fuzz.pick(al, w, part, self.input) orelse return false) else null;
+        self.fuzz_target = if (opts.fuzz) |part| (fuzz.pick(al, w, part, self.input) ?? return false) else null;
         // 热重载：入口模块的 on_reload 由运行时的热重载线程按名字找、调：没人调也要外部可见
         if (opts.hot) for f in w.functions.items {
             if (f.unit == 0 and f.display == "on_reload" and f.body != null) {
@@ -423,7 +421,7 @@ const Builder = struct {
         // 每个模块的键按用过数据的 IR 算，本来就跟着变）
         self.pgo = Pgo{
             .raw = if (opts.pgo_gen) c.dupe_z(al, cov_path(al, fmt.alloc_print(al, $"{opts.out_dir}/pgo/{p.units.items[0].prefix}{self.suffix}-%p.profraw").!)).!.ptr else "",
-            .data = if (opts.pgo_use.len != 0) (pgo_profile(self.a, al, opts.pgo_use) orelse return false) else "",
+            .data = if (opts.pgo_use.len != 0) (pgo_profile(self.a, al, opts.pgo_use) ?? return false) else "",
         };
         const pgo_salt = if (c.span(self.pgo.data).len == 0) "" else fmt.alloc_print(al, $"/pgo:{hash.rapidhash(io.read_file(io.blocking(), al, c.span(self.pgo.data)) catch "", 0)}").!;
         // --bir 仍逐函数构图和校验。验证后按模块的未优化位码复用目标文件，与原路径分开。
@@ -438,9 +436,7 @@ const Builder = struct {
             }
         }
         if (opts.compile_only or opts.dump_ir or opts.objects_to.len != 0 or opts.target.is_gpu()) return true;
-        const found_tc = link_toolchain(al, opts);
-        if (found_tc == null) return false;
-        self.tc = found_tc;
+        self.tc = link_toolchain(al, opts) ?? return false;
         if (opts.patch.len != 0) return true;
         // 运行时的 C 源文件在另一个线程上和各模块同时编（要链接的构建才要）
         const rt_dir = fmt.alloc_print(al, $"{self.cache_root}/{self.plat}rt{san_suffix(opts.sanitize)}{if (opts.hot) "_hot" else ""}").!; // 共用的缓存下：几个构建共用一份
@@ -462,7 +458,7 @@ const Builder = struct {
         self.fp_path = fmt.alloc_print(al, $"{self.obj_dir}/objects.fp").!;
         // 同一热会话的选项固定。启动版和补丁共用输入指纹，磁盘上的目标缓存仍按构建档隔离。
         const salt: []const u8 = if (opts.hot and opts.on_module != null) c.span(opts.target.triple()) else self.cache.salt;
-        self.fp = program_fingerprint(al, &self.p, &self.w, salt, self.cpu.name, opts.fuzz orelse "");
+        self.fp = program_fingerprint(al, &self.p, &self.w, salt, self.cpu.name, opts.fuzz ?? "");
         if (opts.on_module) |hook| {
             if (hook.before_emit) |inspect| {
                 const reusable = !opts.emit_llvm and !opts.coverage and !opts.remarks and !opts.pgo_gen and opts.pgo_use.len == 0;
@@ -564,7 +560,7 @@ const Builder = struct {
             const exe = exe_path;
             io.blocking().make_path(io.path.parent(exe)) catch {};
             if (opts.preload.len != 0) {
-                const cut = opts.preload.last_index_of(":") orelse 0; // 路径里可能有盘符：按最后一个 : 分
+                const cut = opts.preload.last_index_of(":") ?? 0; // 路径里可能有盘符：按最后一个 : 分
                 if (cut <= 1 or cut + 1 >= opts.preload.len) {
                     io.eprintln($"error: --preload wants <library>:<symbol>, got {opts.preload}");
                     return .failed;
@@ -572,8 +568,7 @@ const Builder = struct {
                 const sym = opts.preload[cut + 1 ..];
                 // lld 按库的成员被拉进来的先后排导入表，--undefined 是读完文件才处理的：最前面放一个引用这个符号的小目标文件、紧跟着库，
                 // 处理到库时就把它拉进来（别的库都在目标文件后面）
-                const stub = preload_stub(al, self.tc, opts.target, self.cpu, self.cache_root, sym);
-                if (stub == null) return .failed;
+                const stub = preload_stub(al, self.tc, opts.target, self.cpu, self.cache_root, sym) ?? return .failed;
                 self.objs.insert(al, 0, opts.preload[0..cut]).!;
                 self.objs.insert(al, 0, stub).!;
                 link_args.push(al, fmt.alloc_print(al, $"-Wl,--undefined={sym}").!).!;
@@ -828,8 +823,7 @@ const Cache = struct {
 
 // 编译器自己：可执行文件的大小和修改时间（换了编译器缓存就不认）
 fn compiler_stamp(al: mem.Allocator) []const u8 {
-    const exe = (process.exe_path(al) catch null);
-    if (exe == null) return "?";
+    const exe = (process.exe_path(al) catch null) ?? return "?";
     const st = io.blocking().stat(exe) catch return "?";
     return fmt.alloc_print(al, $"{st.size}:{st.modified_ns}").!;
 }
@@ -1025,8 +1019,7 @@ fn compile_module(work: *const Work, al: mem.Allocator, tm: *llvm.TargetMachine,
     };
     if (work.remarks_only) { e.deinit(); api.dispose_target_data(td); api.dispose_module(m); c.free_z(a, name_z); api.context_dispose(ctx); return ""; };
     if (opts.dump_ir) {
-        const text = api.print_module_to_string(m);
-        if (text == null) { e.deinit(); api.dispose_target_data(td); api.dispose_module(m); c.free_z(a, name_z); api.context_dispose(ctx); return ""; }
+        const text = api.print_module_to_string(m) ?? { e.deinit(); api.dispose_target_data(td); api.dispose_module(m); c.free_z(a, name_z); api.context_dispose(ctx); return ""; };
         if (w.prog.units.items.len > 1) io.println($"; ---- module {w.prog.units.items[unit].prefix}");
         io.print(c.span(text));
         api.dispose_message(text);
@@ -1132,8 +1125,7 @@ fn gpu_link(a: mem.Allocator, al: mem.Allocator, lib: *emit.Llvm, opts: Options,
         }
         api.dispose_memory_buffer(buf);
     }
-    const m = dest;
-    if (m == null) { release_value(); api.context_dispose(ctx); return false; }
+    const m = dest ?? { release_value(); api.context_dispose(ctx); return false; };
     const inline_kind = api.get_enum_attribute_kind_for_name("alwaysinline", 12);
     const noinline_kind = api.get_enum_attribute_kind_for_name("noinline", 8);
     const optnone_kind = api.get_enum_attribute_kind_for_name("optnone", 7);
@@ -1260,8 +1252,7 @@ const Trace = struct {
     ext: ?*const emit.Ext = null,
 
     fn begin(self: Trace, al: mem.Allocator, name: [:0]const u8, detail: []const u8) void {
-        const x = self.ext;
-        if (x == null) return;
+        const x = self.ext ?? return;
         x.time_trace_scope_begin(name.ptr, (c.dupe_z(al, detail) catch return).ptr);
     }
 
@@ -1416,8 +1407,7 @@ fn copy_objects(al: mem.Allocator, objs: []const []const u8, dir: []const u8) bo
 fn android_clang(al: mem.Allocator) ?[]const u8 {
     const host = if (builtin.os == .windows) "windows-x86_64" else if (builtin.os == .macos) "darwin-x86_64" else "linux-x86_64";
     for v in ([_][]const u8{ "ANDROID_NDK_HOME", "ANDROID_NDK_LATEST_HOME", "ANDROID_NDK_ROOT" }) {
-        const ndk = (process.env_var(al, v) catch null);
-        if (ndk == null) continue;
+        const ndk = (process.env_var(al, v) catch null) ?? continue;
         if (ndk.len == 0) continue;
         const exe = fmt.alloc_print(al, $"{ndk}/toolchains/llvm/prebuilt/{host}/bin/clang{io.path.exe_suffix}").!;
         if (io.exists(io.blocking(), exe)) return exe;
@@ -1646,8 +1636,7 @@ var lld_lock: sync.Mutex = .{};
 var lld_broken: bool = false;
 
 fn lld_in_process(al: mem.Allocator, ext: *const emit.Ext, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8) ?bool {
-    const f = ext.lld_link;
-    if (f == null) return null;
+    const f = ext.lld_link ?? return null;
     if (process.env_var(al, "BASALT_LLD_PROCESS") catch null) |v| {
         if (v.len != 0) return null;
     }
@@ -1724,7 +1713,7 @@ fn program_fingerprint(al: mem.Allocator, p: *const load.Program, w: *const Worl
 fn reuse_objects(al: mem.Allocator, fp_path: []const u8, fp: []const u8, objs: *List([]const u8)) bool {
     const text = io.read_file(io.blocking(), al, fp_path) catch return false;
     var it = text.lines();
-    if ((it.next() orelse return false) != fp) return false;
+    if ((it.next() ?? return false) != fp) return false;
     // 不在这里一个个查在不在（Windows 上 stat 一次 0.3 ms，几十个就是一二十毫秒）：没变的程序多半不用重链，
     // 要重链时 build 再查（缓存清理时删掉了就照常生成一遍）
     var list: List([]const u8) = .{};
@@ -1960,7 +1949,7 @@ fn c_side(al: mem.Allocator, tc: toolchain.Toolchain, p: *load.Program, w: *Worl
     var base: List([]const u8) = .{};
     const run_c_side: Fn() bool = || => {
         base.append_slice(al, &.{ "-std=gnu23", "-g", if (opts.release) "-O2" else "-O0", "-fms-extensions" }).!;
-        target_args(al, tc, opts.target, resolve_cpu(heap.gpa(), opts) orelse platform.default_cpu(opts.target), &base);
+        target_args(al, tc, opts.target, resolve_cpu(heap.gpa(), opts) ?? platform.default_cpu(opts.target), &base);
         if (san_flag(opts.sanitize)) |f| base.push(al, f).!; // 消毒时包里的 C 也插桩
         if (opts.profile) base.push(al, "-DBS_PROFILE=1").!; // --profile：钩子的 BS_ZONE 接到 Tracy（basalt_hooks.h）
         const c_dir = fmt.alloc_print(al, $"{obj_dir}/c").!;
@@ -2066,13 +2055,12 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
 // 跑编出来的程序以前（同 C++ 版的 add_toolchain_to_path）：编译器的 C 接口库在旁边时设 BASALT_LIB（selfhost 的外壳、它的测试按它找）；
 // 工具链的 bin/ 接到 PATH 末尾（消毒器的运行时在 PATH 里找 llvm-symbolizer 把地址翻成 .bsl 的行；接在末尾，不遮住用户自己的同名工具）
 pub fn add_toolchain_to_path(al: mem.Allocator) void {
-    const exe = (process.exe_path(al) catch null) orelse "";
+    const exe = (process.exe_path(al) catch null) ?? "";
     const lib = io.path.sibling(al, exe, platform.host.basalt_lib()).!;
     if (io.exists(io.blocking(), lib) and (process.env_var(al, "BASALT_LIB") catch null) == null) process.set_env("BASALT_LIB", lib) catch {};
-    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang");
-    if (cc == null) return;
+    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return;
     const bin = io.path.parent(cc.path);
-    const cur = (process.env_var(al, "PATH") catch null) orelse "";
+    const cur = (process.env_var(al, "PATH") catch null) ?? "";
     var it = cur.split(io.path.list_sep);
     while (it.next()) |part| {
         if (io.path.normalize(al, part).! == io.path.normalize(al, bin).!) return; // 已经在里面
@@ -2087,13 +2075,11 @@ pub fn c_reader(t: platform.Target) load.CReader {
 }
 
 fn configure_headers(r: *load.CReader, al: mem.Allocator) ?[]const u8 {
-    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang");
-    if (cc == null) return "reading C headers needs the clang toolchain (set BASALT_TOOLCHAIN_DIR)";
+    const cc = toolchain.binary(al, toolchain.install_dir(al), "clang") ?? return "reading C headers needs the clang toolchain (set BASALT_TOOLCHAIN_DIR)";
     r.root = cc.root;
     r.clang_exe = cc.path;
     if (r.target.os == .android) {
-        const ndk = android_clang(al);
-        if (ndk == null) return "reading Android C headers needs the Android NDK (set ANDROID_NDK_HOME)";
+        const ndk = android_clang(al) ?? return "reading Android C headers needs the Android NDK (set ANDROID_NDK_HOME)";
         const flags = mem.alloc(al, []const u8, 1).!;
         flags[0] = fmt.alloc_print(al, $"--sysroot={io.path.sibling(al, ndk, "../sysroot").!}").!;
         r.flags = flags;
@@ -2298,8 +2284,7 @@ test "自举：自己编自己，编出来的编译器再编一个用例、跑�
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al);
     if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
-    const tc = toolchain.find(al, dir);
-    if (tc == null) { arena.deinit(); return error.not_found; }
+    const tc = toolchain.find(al, dir) ?? { arena.deinit(); return error.not_found; };
     const root = io.path.parent(tc.runtime);
     const out_dir = io.path.join(al, root, "basalt-out/selfhost-stage2").!;
     const r = build(a, io.path.join(al, root, "selfhost/main.bsl").!, .{ .out_dir });

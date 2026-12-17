@@ -10,24 +10,20 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
     const a = d.a;
     // 先找 dSYM。系统共享缓存里的库通常没有独立的调试文件，不应逐个读入整个映像。
     const path = fmt.alloc_print(a, $"{exe}.dSYM/Contents/Resources/DWARF/{io.path.file_name(exe)}") catch return error.out_of_memory;
-    const symbols = os_read_file(a, path);
-    if (symbols == null) { mem.free(a, path); return error.no_symbols; }
+    const symbols = os_read_file(a, path) ?? { mem.free(a, path); return error.no_symbols; };
     d.files.push(a, symbols) catch {
         mem.free(a, symbols);
         mem.free(a, path);
         return error.out_of_memory;
     };
     var dsym = macho.parse(a, symbols) catch { mem.free(a, path); return error.no_symbols; };
-    const bytes = os_read_file(a, exe);
-    if (bytes == null) { dsym.deinit(a); mem.free(a, path); return error.launch_failed; }
+    const bytes = os_read_file(a, exe) ?? { dsym.deinit(a); mem.free(a, path); return error.launch_failed; };
     var img = macho.parse(a, bytes) catch { mem.free(a, bytes); dsym.deinit(a); mem.free(a, path); return error.launch_failed; };
     const run_load_macho: Fn() !void = || => {
         if (!img.matches(&dsym) or img.text_size == 0) return error.no_symbols;
         d.macho_uuid = img.uuid;
         d.lo = img.text_vmaddr;
-        const found_hi = #checked_add(img.text_vmaddr, img.text_size);
-        if (found_hi == null) return error.no_symbols;
-        d.hi = found_hi;
+        d.hi = #checked_add(img.text_vmaddr, img.text_size) ?? return error.no_symbols;
         if (loaded != null) (try relocate_macho(d, loaded));
         d.dwarf = Dwarf.open(a, dsym.dwarf_sections()) catch return error.no_symbols;
     };
@@ -43,8 +39,7 @@ pub fn load_macho(d: *Symbols, exe: []const u8, loaded: ?*const remote_protocol.
 pub fn relocate_macho(d: *Symbols, image: *const remote_protocol.LoadedImage) !void {
     if (image.load_address < d.lo or d.hi <= d.lo) return error.no_symbols;
     if ((image.library() or image.uuid.len != 0) and !image.matches(&d.macho_uuid)) return error.no_symbols;
-    const hi = #checked_add(image.load_address, d.hi - d.lo);
-    if (hi == null) return error.no_symbols;
+    const hi = #checked_add(image.load_address, d.hi - d.lo) ?? return error.no_symbols;
     d.base = image.load_address - d.lo;
     d.lo = image.load_address;
     d.hi = hi;
@@ -68,8 +63,7 @@ fn add_library(d: *Debugger, image: *const remote_protocol.LoadedImage) !void {
 
 pub fn refresh_macho(d: *Debugger, loaded: []const remote_protocol.LoadedImage) void {
     // 不完整的列表不能当成所有库都已卸载。先处理移除，再处理同一地址装入了另一份库。
-    const main_image = remote_protocol.executable(loaded);
-    if (main_image == null) return;
+    const main_image = remote_protocol.executable(loaded) ?? return;
     if (main_image.load_address != d.primary.lo) return;
     if (main_image.uuid.len != 0 and !main_image.matches(&d.primary.macho_uuid)) return;
     var i: usize = 0;
@@ -102,8 +96,7 @@ test "Mach-O：按 UUID 识别动态库，忽略残缺快照，移除同址换�
         \\]}
     ;
     const loaded = remote_protocol.images(arena.allocator(), raw) catch |err| { arena.deinit(); return err; };
-    const exe = remote_protocol.executable(loaded);
-    if (exe == null) { arena.deinit(); return error.no_symbols; }
+    const exe = remote_protocol.executable(loaded) ?? { arena.deinit(); return error.no_symbols; };
     #expect(exe.load_address == 4096 and !exe.library()) catch |err| { arena.deinit(); return err; };
     var d = Debugger{ .a, .primary = .{ .a, .lo = 4096, .hi = 8192 }, .done = true };
     const run_checks: Fn() !void = || => {

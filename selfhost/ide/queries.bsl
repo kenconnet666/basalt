@@ -87,8 +87,7 @@ fn collect_fns(a: mem.Allocator, decls: []*ast.Node, out: *List(*ast.Node)) void
         switch (n.data) {
             .fn_decl => out.push(a, n).!,
             .var_decl => |v| {
-                const val = v.value;
-                if (val == null) continue;
+                const val = v.value ?? continue;
                 switch (val.data) {
                     .container_type => |c| collect_fns(a, c.decls, out),
                     .interface_type => |i| collect_fns(a, i.methods, out),
@@ -163,10 +162,8 @@ pub fn doc_of(an: *const Analysis, a: mem.Allocator, decl: Span, kind: SymbolKin
     const lines = an.lines_of(decl.unit);
     switch (kind) {
         .param => {
-            const n = fn_of_param(an, a, decl);
-            if (n == null) return "";
-            const d = doc.doc_before(a, &lines, n.span.begin);
-            if (d == null) return "";
+            const n = fn_of_param(an, a, decl) ?? return "";
+            const d = doc.doc_before(a, &lines, n.span.begin) ?? return "";
             return if (d.param(name)) |t| t.text else "";
         },
         .local => return "",
@@ -206,7 +203,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
                 outline_regions(an, a, r.decl, &regions);
             }
         } else if (r.of_type.end > r.of_type.begin) {
-            expanded = type_outline(an, a, r.of_type) orelse "";
+            expanded = type_outline(an, a, r.of_type) ?? "";
             if (expanded.len != 0) outline_regions(an, a, r.of_type, &regions);
         }
         docs = doc_of(an, a, r.decl, r.kind, an.span_text(at));
@@ -233,8 +230,7 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
         for t, i in an.index.types.items, [0..) {
             if (covers(t.span, unit, offset) and (best == null or width(t.span) < width(an.index.types.items[best.!].span))) best = i;
         }
-        const i = best;
-        if (i == null) { regions.deinit(a); return null; }
+        const i = best ?? { regions.deinit(a); return null; };
         text = an.index.types.items[i].ty;
         at = an.index.types.items[i].span;
     }
@@ -346,7 +342,7 @@ fn has_word(text: []const u8, name: []const u8) bool {
     if (name.len == 0) return false;
     var from: usize = 0;
     while (from + name.len <= text.len) {
-        const i = from + (text[from..].index_of(name) orelse return false);
+        const i = from + (text[from..].index_of(name) ?? return false);
         const before_ok = i == 0 or !ascii.is_ident(text[i - 1]);
         const after_ok = i + name.len == text.len or !ascii.is_ident(text[i + name.len]);
         if (before_ok and after_ok) return true;
@@ -364,13 +360,10 @@ fn fn_header(n: *const ast.Node, unit: u32) Span {
 // 类型的轮廓（type_outline）照着的源码：声明头（到 { 为止）、字段、方法的签名（不含方法体：方法体里同名的局部变量不算）
 fn outline_regions(an: *const Analysis, a: mem.Allocator, decl: Span, out: *List(Span)) void {
     if (!an.known(decl)) return;
-    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin);
-    if (node == null) return;
-    const value = node.data.var_decl.value;
-    if (value == null) return;
+    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) ?? return;
+    const value = node.data.var_decl.value ?? return;
     const text = an.text_of(decl.unit).bytes;
-    const brace = text[value.span.begin..value.span.end].index_of("{");
-    if (brace == null) return;
+    const brace = text[value.span.begin..value.span.end].index_of("{") ?? return;
     out.push(a, .{ .unit = decl.unit, .begin = node.span.begin, .end = (value.span.begin + brace + 1) as u32 }).!;
     switch (value.data) {
         .container_type => |ct| {
@@ -396,10 +389,8 @@ const TypeLayout = struct { head: []const u8, fields: []const []const u8 };
 fn layout_of(an: *const Analysis, a: mem.Allocator, decl: Span) ?TypeLayout {
     if (decl.unit >= an.w.mods.len) return null;
     const m = &an.w.mods[decl.unit];
-    const i = m.syms.get(an.span_text(decl));
-    if (i == null) return null;
-    const t = m.symbols.items[i].ty;
-    if (t == null) return null;
+    const i = m.syms.get(an.span_text(decl)) ?? return null;
+    const t = m.symbols.items[i].ty ?? return null;
     const lay = &an.tt.layout;
     const size = types.type_size(lay, t);
     const head = fmt.alloc_print(a, $"{size} byte{if (size == 1) "" else "s"}, align {types.type_align(lay, t)} ({an.w.opts.target.name()})").!;
@@ -421,14 +412,11 @@ fn is_type_kind(k: SymbolKind) bool {
 // 方法写签名（同大纲）；超过 max 行的截断、说还有几个。decl 是类型的名字；找不到声明（编译器造的类型）是 null
 fn type_outline(an: *const Analysis, a: mem.Allocator, decl: Span) ?[]const u8 {
     if (!an.known(decl)) return null;
-    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin);
-    if (node == null) return null;
+    const node = type_node(an.prog.units.items[decl.unit].module.decls, decl.begin) ?? return null;
     const vd = node.data.var_decl;
-    const value = vd.value;
-    if (value == null) return null;
+    const value = vd.value ?? return null;
     const text = an.text_of(decl.unit).bytes;
-    const brace = text[value.span.begin..value.span.end].index_of("{");
-    if (brace == null) return null;
+    const brace = text[value.span.begin..value.span.end].index_of("{") ?? return null;
     var lines: List([]const u8) = .{};
     switch (value.data) {
         .container_type => |ct| {
@@ -467,8 +455,7 @@ fn type_node(decls: []*ast.Node, name_at: u32) ?*ast.Node {
         if (d.data != .var_decl) continue;
         const vd = d.data.var_decl;
         if (vd.name_span.begin == name_at) return d;
-        const v = vd.value;
-        if (v == null) continue;
+        const v = vd.value ?? continue;
         if (v.data == .container_type) {
             if (type_node(v.data.container_type.decls, name_at)) |n| return n;
         }
@@ -487,8 +474,7 @@ pub fn decl_at(an: *const Analysis, unit: u32, offset: u32) ?Span {
 
 pub fn definition(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) ?protocol.Location {
     if (lang_name_at(an, unit, offset)) |ln| return lang_location(an, a, ln.doc);
-    const d = decl_at(an, unit, offset);
-    if (d == null) return null;
+    const d = decl_at(an, unit, offset) ?? return null;
     return an.location(a, d, enc).!;
 }
 
@@ -506,8 +492,7 @@ fn lang_name_at(an: *const Analysis, unit: u32, offset: u32) ?LangName {
     if (b == 0 or e == b or (t[b - 1] != '@' and t[b - 1] != '#')) return null;
     const attr = t[b - 1] == '@';
     if (attr and e < t.len and t[e] == '.') return null; // @orm.column：库定义的属性
-    const d = lang_docs.find(if (attr) lang_docs.attributes[0..] else lang_docs.builtins[0..], t[b..e]);
-    if (d == null) return null;
+    const d = lang_docs.find(if (attr) lang_docs.attributes[0..] else lang_docs.builtins[0..], t[b..e]) ?? return null;
     return .{ .attr, .doc = d, .span = .{ .unit, .begin = (b - 1) as u32, .end = e as u32 } };
 }
 
@@ -541,8 +526,7 @@ fn key(s: Span) u64 {
 }
 
 pub fn references(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, include_decl: bool, enc: Encoding) []protocol.Location {
-    const decl = decl_at(an, unit, offset);
-    if (decl == null) return &.{};
+    const decl = decl_at(an, unit, offset) ?? return &.{};
     var out: List(protocol.Location) = .{};
     for s in uses_of(an, a, decl, include_decl) { out.push(a, an.location(a, s, enc).!).!; }
     return out.to_owned_slice(a).!;
@@ -573,9 +557,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
             break;
         }
     }
-    const found_e = open;
-    if (found_e == null) return null;
-    var e = found_e;
+    var e = open ?? return null;
     while (e > 0 and cur[e - 1] == ' ') e -= 1;
     var b = e;
     while (b > 0 and ascii.is_ident(cur[b - 1])) b -= 1;
@@ -591,8 +573,7 @@ pub fn signature_help(an: *const Analysis, a: mem.Allocator, analyzed: ?u32, cur
     }
     var k: u32 = 0;
     while (node == null and k < an.unit_count()) : (k += 1) node = fn_named(an, a, k, name);
-    const n = node;
-    if (n == null) return null;
+    const n = node ?? return null;
     const fd = n.data.fn_decl;
     const unit = unit_of_node(an, n);
     var ranges: List([2]u32) = .{};
@@ -718,8 +699,7 @@ fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
 
 // 光标处的名字改得全时给出它的声明和种类，改不全的给出为什么
 fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Renamable {
-    const decl = decl_at(an, unit, offset);
-    if (decl == null) return .{ .why = "no name here to rename" };
+    const decl = decl_at(an, unit, offset) ?? return .{ .why = "no name here to rename" };
     var ref: ?*const Ref = null;
     for *r in an.index.refs.items {
         if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) {
@@ -727,8 +707,7 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
             break;
         }
     }
-    const r = ref;
-    if (r == null) return .{ .why = "no name here to rename" };
+    const r = ref ?? return .{ .why = "no name here to rename" };
     const u = an.prog.units.items[decl.unit];
     if (u.is_c) return .{ .why = "the declaration isn't in a basalt file of this program" };
     const pkg = an.prog.packages.items[u.package];
@@ -901,14 +880,12 @@ fn param_hints(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
             },
             else => name = null,
         }
-        const r = refs.get((name orelse continue).begin);
-        if (r == null) continue;
+        const r = refs.get((name ?? continue).begin) ?? continue;
         if (!an.known(r.decl) or (r.kind != .function and r.kind != .method)) continue;
         const k = key(r.decl);
         var fnode: *ast.Node = undefined;
         if (fns.get(k)) |existing| fnode = existing else {
-            const f = fn_named_at(an, a, r.decl);
-            if (f == null) continue;
+            const f = fn_named_at(an, a, r.decl) ?? continue;
             fns.put(a, k, f).!;
             fnode = f;
         }
@@ -937,8 +914,7 @@ fn names_type(refs: *const HashMap(u32, *const Ref), base: *ast.Node) bool {
         .field => |f| f.name_span,
         else => return false,
     };
-    const r = refs.get(s.begin);
-    if (r == null) return false;
+    const r = refs.get(s.begin) ?? return false;
     return switch (r.kind) {
         .struct_, .enum_, .union_, .interface_, .type, .module => true,
         else => false,
@@ -1085,15 +1061,13 @@ fn add_doc_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, 
     for n in fn_nodes(an, a, unit) {
         if (n.span.begin <= begin and begin <= n.data.fn_decl.name_span.end) found = n;
     }
-    const n = found;
-    if (n == null) return;
+    const n = found ?? return;
     const fd = n.data.fn_decl;
     const lines = an.lines_of(unit);
     if (doc.doc_before(a, &lines, n.span.begin) != null) return;
     var at = n.span.begin;
     for x in fd.attrs { at = #min(at, x.span.begin); } // 属性写在上一行时文档放在属性上面
-    const li = line_indent(an.text_of(unit).bytes, at);
-    if (li == null) return;
+    const li = line_indent(an.text_of(unit).bytes, at) ?? return;
     var text: List(u8) = .{};
     text.append_slice(a, fmt.alloc_print(a, $"{li.indent}// \n").!).!; // 贴在声明上面的注释就是文档（syntax.md 第 1.2 节）
     for p in fd.params {
@@ -1198,8 +1172,7 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
 // 警告的快速修复：在管它的最里面那个声明 / import / test / 局部变量 / 循环上加 @allow(.种类)（build.md 第 4.5 节）；
 // 范围同检查器的 collect_allows：连同上面的属性和文档注释（S108 报在文档注释里）
 fn allow_action(an: *const Analysis, a: mem.Allocator, unit: u32, d: *const Diag, out: *List(Change)) void {
-    const k = warning_kind(d.code);
-    if (k == null) return;
+    const k = warning_kind(d.code) ?? return;
     if ((d.severity != .warning and d.severity != .hint) or d.span.unit != unit) return;
     const lines = an.lines_of(unit);
     var best_at: u32 = 0;
@@ -1264,8 +1237,7 @@ pub fn changes(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32, end
     // 语法报的带改法（缺的 ';'）
     const shown = an.prog.units.items[unit].path;
     for d in an.prog.diags.items {
-        const fix = d.fix;
-        if (fix == null) continue;
+        const fix = d.fix ?? continue;
         if (d.file != shown or d.end < begin or d.begin > end) continue;
         const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = fix.begin, .end = fix.end }, .text = fix.text }};
         out.push(a, .{ .title = fix.title, .kind = "quickfix", .preferred = true, .edits = mem.dupe(a, RenameEdit, &edits).! }).!;
@@ -1293,8 +1265,7 @@ pub fn code_actions(an: *const Analysis, a: mem.Allocator, unit: u32, begin: u32
 
 // 光标处的名字在这个文件里的声明和用处（documentHighlight）：声明和赋值的左边算写，别的算读
 pub fn highlights(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.DocumentHighlight {
-    const decl = decl_at(an, unit, offset);
-    if (decl == null) return &.{};
+    const decl = decl_at(an, unit, offset) ?? return &.{};
     const text = an.text_of(unit).bytes;
     var out: List(protocol.DocumentHighlight) = .{};
     for s in uses_of(an, a, decl, true) {
@@ -1323,8 +1294,7 @@ fn assigned(text: []const u8, end: u32) bool {
 pub fn workspace_symbols(an: *const Analysis, a: mem.Allocator, query: []const u8, enc: Encoding) []protocol.WorkspaceSymbol {
     var out: List(protocol.WorkspaceSymbol) = .{};
     for d in an.index.decls.items {
-        const kind = proto_kind(d.kind);
-        if (kind == null) continue;
+        const kind = proto_kind(d.kind) ?? continue;
         if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
         const name = an.span_text(d.name);
         if (name.len == 0 or name == "_" or !fuzzy(name, query)) continue;
@@ -1364,8 +1334,7 @@ fn proto_kind(k: SymbolKind) ?protocol.SymbolKind {
 
 // 跳到类型的定义：名字（变量、参数、字段）的类型是结构体 / 枚举 / 联合时它的声明（剥掉指针、可选）
 pub fn type_definition(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) ?protocol.Location {
-    const decl = decl_at(an, unit, offset);
-    if (decl == null) return null;
+    const decl = decl_at(an, unit, offset) ?? return null;
     for r in an.index.refs.items { // 光标在用处上、在声明上都行：找指着这个声明、知道类型的那条
         if (r.decl.unit == decl.unit and r.decl.begin == decl.begin and an.known(r.of_type)) return an.location(a, r.of_type, enc).!;
     }
@@ -1374,24 +1343,20 @@ pub fn type_definition(an: *const Analysis, a: mem.Allocator, unit: u32, offset:
 
 // 调用层次（callHierarchy）：光标处的函数 / 方法；它被谁调（incoming：每个调它的函数和调的地方）、它调了谁（outgoing）
 pub fn prepare_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyItem {
-    const decl = decl_at(an, unit, offset);
-    if (decl == null) return &.{};
-    const item = call_item(an, a, decl, enc);
-    if (item == null) return &.{};
+    const decl = decl_at(an, unit, offset) ?? return &.{};
+    const item = call_item(an, a, decl, enc) ?? return &.{};
     const out = mem.alloc(a, protocol.CallHierarchyItem, 1).!;
     out[0] = item;
     return out;
 }
 
 pub fn incoming_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyIncomingCall {
-    const decl = decl_at(an, unit, offset);
-    if (decl == null) return &.{};
+    const decl = decl_at(an, unit, offset) ?? return &.{};
     var callers: List(Span) = .{}; // 调它的函数（名字）
     var ranges: List(List(protocol.Range)) = .{};
     for r in an.index.refs.items {
         if (r.decl.unit != decl.unit or r.decl.begin != decl.begin or (r.use.unit == decl.unit and r.use.begin == decl.begin)) continue;
-        const caller = enclosing_fn(an, a, r.use);
-        if (caller == null) continue;
+        const caller = enclosing_fn(an, a, r.use) ?? continue;
         var k: usize = undefined;
         if (index_of_span(callers.items, caller.data.fn_decl.name_span, r.use.unit)) |existing| k = existing else {
             callers.push(a, .{ .unit = r.use.unit, .begin = caller.data.fn_decl.name_span.begin, .end = caller.data.fn_decl.name_span.end }).!;
@@ -1402,8 +1367,7 @@ pub fn incoming_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: 
     }
     var out: List(protocol.CallHierarchyIncomingCall) = .{};
     for c, k in callers.items, [0..) {
-        const item = call_item(an, a, c, enc);
-        if (item == null) continue;
+        const item = call_item(an, a, c, enc) ?? continue;
         out.push(a, .{ .from = item, .from_ranges = ranges.items[k].to_owned_slice(a).! }).!;
     }
     const exit_value: []protocol.CallHierarchyIncomingCall = out.to_owned_slice(a).!;
@@ -1413,10 +1377,8 @@ pub fn incoming_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: 
 }
 
 pub fn outgoing_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc: Encoding) []protocol.CallHierarchyOutgoingCall {
-    const decl = decl_at(an, unit, offset);
-    if (decl == null) return &.{};
-    const f = fn_named_at(an, a, decl);
-    if (f == null) return &.{};
+    const decl = decl_at(an, unit, offset) ?? return &.{};
+    const f = fn_named_at(an, a, decl) ?? return &.{};
     var callees: List(Span) = .{};
     var ranges: List(List(protocol.Range)) = .{};
     for r in an.index.refs.items {
@@ -1432,8 +1394,7 @@ pub fn outgoing_calls(an: *const Analysis, a: mem.Allocator, unit: u32, offset: 
     }
     var out: List(protocol.CallHierarchyOutgoingCall) = .{};
     for c, k in callees.items, [0..) {
-        const item = call_item(an, a, c, enc);
-        if (item == null) continue;
+        const item = call_item(an, a, c, enc) ?? continue;
         out.push(a, .{ .to = item, .from_ranges = ranges.items[k].to_owned_slice(a).! }).!;
     }
     const exit_value: []protocol.CallHierarchyOutgoingCall = out.to_owned_slice(a).!;
@@ -1454,8 +1415,7 @@ fn index_of_span(list: []const Span, s: ast.Span, unit: u32) ?usize {
 // 一个名字在一行上只给一次；值由调试器按名字在当前帧里找（同 C# / Java 扩展的做法）
 pub fn inline_values(an: *const Analysis, a: mem.Allocator, unit: u32, first: u32, last: u32, stopped: u32, enc: Encoding) []protocol.InlineValue {
     var out: List(protocol.InlineValue) = .{};
-    const f = enclosing_fn(an, a, .{ .unit, .begin = stopped, .end = stopped });
-    if (f == null) return out.to_owned_slice(a).!;
+    const f = enclosing_fn(an, a, .{ .unit, .begin = stopped, .end = stopped }) ?? return out.to_owned_slice(a).!;
     const lines = an.lines_of(unit);
     const stop_line = lines.line_of(stopped);
     // 用到的地方（引用表）和声明的地方（声明表：参数、const / var）；停住那一行上的声明还没执行到，不给
@@ -1495,8 +1455,7 @@ fn enclosing_fn(an: *const Analysis, a: mem.Allocator, use: Span) ?*ast.Node {
 // 名字在 decl 的函数 / 方法当调用层次的一项（不是函数的给 null）
 fn call_item(an: *const Analysis, a: mem.Allocator, decl: Span, enc: Encoding) ?protocol.CallHierarchyItem {
     if (!an.known(decl)) return null;
-    const n = fn_named_at(an, a, decl);
-    if (n == null) return null;
+    const n = fn_named_at(an, a, decl) ?? return null;
     const f = n.data.fn_decl;
     const whole = Span{ .unit = decl.unit, .begin = n.span.begin, .end = n.span.end };
     return .{

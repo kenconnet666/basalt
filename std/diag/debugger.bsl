@@ -53,7 +53,7 @@ const Expression = struct {
             if (!self.take(")")) return error.bad_state;
             return n;
         }
-        if (self.take("-")) return #checked_sub(0 as i64, try self.atom(depth + 1)) orelse return error.bad_state;
+        if (self.take("-")) return #checked_sub(0 as i64, try self.atom(depth + 1)) ?? return error.bad_state;
         if (self.take("+")) return self.atom(depth + 1);
         var i: usize = 0;
         for ch in self.rest {
@@ -83,7 +83,7 @@ const Expression = struct {
         while (true) {
             if (self.take("*")) {
                 const y = try self.atom(depth);
-                if (self.vars != null) x = #checked_mul(x, y) orelse return error.bad_state;
+                if (self.vars != null) x = #checked_mul(x, y) ?? return error.bad_state;
             } else {
                 const div = self.take("/");
                 if (!div and !self.take("%")) return x;
@@ -101,7 +101,7 @@ const Expression = struct {
             const add = self.take("+");
             if (!add and !self.take("-")) return x;
             const y = try self.product(depth);
-            if (self.vars != null) x = (if (add) #checked_add(x, y) else #checked_sub(x, y)) orelse return error.bad_state;
+            if (self.vars != null) x = (if (add) #checked_add(x, y) else #checked_sub(x, y)) ?? return error.bad_state;
         }
     }
 
@@ -335,7 +335,7 @@ pub const Debugger = struct {
     // 在函数体开头（跳过序言，帧指针、形参都建好了：局部变量和形参的值这时才读得对）下断点；条件断点用这个
     pub fn break_function_body(self: *Debugger, name: []const u8) !u32 {
         const entry = try self.find_function(name);
-        return self.add_break((try os_body_addr(self.symbols(entry), entry)) orelse entry);
+        return self.add_break((try os_body_addr(self.symbols(entry), entry)) ?? entry);
     }
 
     // 给断点加条件：`name == 5`、`n >= 10`、`x != 0`（局部变量或形参，和整数比；布尔当 0 / 1）；条件不成立时 resume 自动继续
@@ -508,7 +508,7 @@ pub const Debugger = struct {
         for b, i in self.bps.items, [0..) {
             if (b.id == id and !b.secondary) idx = i;
         }
-        const bp = &self.bps.items[idx orelse return true];
+        const bp = &self.bps.items[idx ?? return true];
         bp.hits += 1;
         if (bp.hits <= bp.ignore) return false;
         if (bp.condition.len == 0) return true;
@@ -516,7 +516,7 @@ pub const Debugger = struct {
         const vars = self.locals(arena.allocator()) catch { arena.deinit(); return true; }; // 读不到变量：停下，让人看
         var expr = Expression{ .d = self, .a = arena.allocator(), .vars, .rest = bp.condition };
         const left = expr.sum(0) catch { arena.deinit(); return true; };
-        const outcome: !bool = (expr.comparison(left) catch { arena.deinit(); return true; }) orelse true;
+        const outcome: !bool = (expr.comparison(left) catch { arena.deinit(); return true; }) ?? true;
         arena.deinit();
         return outcome;
     }
@@ -611,10 +611,8 @@ pub const Debugger = struct {
                     if (!over) {
                         if (self.locate(t, pc_after)) |entry| {
                             if (entry.file.len != 0) {
-                                const body = (try os_body_addr(self.symbols(pc_after), pc_after));
-                                if (body == null) return ev;
-                                const loc = self.locate(t, body);
-                                if (loc == null) return ev;
+                                const body = (try os_body_addr(self.symbols(pc_after), pc_after)) ?? return ev;
+                                const loc = self.locate(t, body) ?? return ev;
                                 if (body <= pc_after or loc.func != entry.func) return ev;
                                 return self.run_to(body);
                             }
@@ -623,8 +621,7 @@ pub const Debugger = struct {
                     const back = try self.run_to(ret);
                     if (back != .stepped) return back;
                 }
-                const now = self.locate(t, try self.pc());
-                if (now == null) continue;
+                const now = self.locate(t, try self.pc()) ?? continue;
                 if (now.line == 0) continue;
                 if (start == null or now.line != start.!.line or now.func != start.!.func or now.file != start.!.file) return ev;
             }
@@ -684,7 +681,7 @@ pub const Debugger = struct {
         var header: [16]u8 = undefined;
         if (!os_mem_read(self, parent.address, &header)) return error.bad_state;
         if (le_u64(header[8..]) != parent.count) return error.bad_state;
-        return slice_info(parent.symbols, out, ti, parent.type_index, &header) orelse return error.no_symbols;
+        return slice_info(parent.symbols, out, ti, parent.type_index, &header) ?? return error.no_symbols;
     }
 
     fn element(self: *Debugger, out: mem.Allocator, parent: ValueRef, index: usize) !LocalValue {
@@ -747,7 +744,7 @@ pub const Debugger = struct {
         var current: ?LocalValue = null;
         while (try path.next()) |part| {
             switch (part) {
-                .index => |i| current = try self.element(out, (current orelse return error.not_found).ref, i),
+                .index => |i| current = try self.element(out, (current ?? return error.not_found).ref, i),
                 .name => |name| {
                     var scope = vars;
                     if (current) |parent| {
@@ -765,7 +762,7 @@ pub const Debugger = struct {
                 },
             }
         }
-        return current orelse return error.not_found;
+        return current ?? return error.not_found;
     }
 
     // 现在停在哪（函数、文件、行）
@@ -789,8 +786,7 @@ const ValuePath = struct {
         self.depth += 1;
         if (self.depth > 1) {
             if (self.rest[0] == '[') {
-                const close = self.rest.index_of_byte(']');
-                if (close == null) return error.bad_state;
+                const close = self.rest.index_of_byte(']') ?? return error.bad_state;
                 const digits = self.rest[1..close];
                 if (digits.len == 0) return error.bad_state;
                 for c in digits { if (c < '0' or c > '9') return error.bad_state; }
@@ -840,10 +836,8 @@ const Indexed = struct {
     ty: TypeInfo,
 
     fn read(self: Indexed, d: *Debugger, out: mem.Allocator, symbols: *Symbols, index: usize) !LocalValue {
-        const offset = #checked_mul(index as u64, self.ty.size as u64);
-        if (offset == null) return error.bad_state;
-        const addr = #checked_add(self.address, offset);
-        if (addr == null) return error.bad_state;
+        const offset = #checked_mul(index as u64, self.ty.size as u64) ?? return error.bad_state;
+        const addr = #checked_add(self.address, offset) ?? return error.bad_state;
         const name = fmt.alloc_print(out, $"[{index}]") catch return error.out_of_memory;
         return read_value(d, symbols, out, name, false, addr, self.ty, self.element);
     }
@@ -863,9 +857,8 @@ fn slice_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, index: u32, b
     if (ptr.kind != .pointer or ptr.size != 8 or ptr.target == 0 or len.kind != .unsigned or len.size != 8) return null;
     const elem = os_type_info(symbols, out, ptr.target) catch return null;
     if (elem.size == 0) return null;
-    const width = #checked_mul(count, elem.size as u64);
-    if (width == null) return null;
-    _ = #checked_add(address, width - 1) orelse return null;
+    const width = #checked_mul(count, elem.size as u64) ?? return null;
+    _ = #checked_add(address, width - 1) ?? return null;
     return .{ .address, .element = ptr.target, .ty = elem };
 }
 
@@ -881,10 +874,8 @@ fn array_info(symbols: *Symbols, out: mem.Allocator, ti: TypeInfo) ?ArrayInfo {
 // DWARF 的 deref + plus_uconst 和 CodeView 的寄存器间接位置共用此路径。
 // 读的是被调试进程的指针。指针不可读、为空或偏移越界时，不把槽地址当成变量值。
 pub fn local_address(d: *Debugger, base: u64, offset: i64, indirect: ?i64) ?u64 {
-    const slot = offset_address(base, offset);
-    if (slot == null) return null;
-    const delta = indirect;
-    if (delta == null) return slot;
+    const slot = offset_address(base, offset) ?? return null;
+    const delta = indirect ?? return slot;
     var bytes: [8]u8 = undefined;
     if (!os_mem_read(d, slot, &bytes)) return null;
     const ptr = mem.read(u64, &bytes, .little);
@@ -1204,8 +1195,7 @@ test "调试器：函数断点、行断点、单步、退出码（Windows、Linu
         // 不同优化档的行表可能合并或拆分初始化。跨过调用，直到 y 的值在当前帧可读。
         for _ in [0..10) {
             _ = try d.next_line(a);
-            const at = d.location(a);
-            if (at == null) return error.no_symbols;
+            const at = d.location(a) ?? return error.no_symbols;
             try #expect(at.func.contains("debuggee_marker"));
             var ready = false;
             for v in (try d.locals(a)) {

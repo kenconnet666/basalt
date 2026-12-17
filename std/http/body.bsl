@@ -175,12 +175,12 @@ pub const BodyReader = struct {
     // 下一块的长度行；长度 0 是最后一块：读掉尾部的头字段
     fn chunk_header(self: *BodyReader) !void {
         const line = try self.in.read_line(4096);
-        const semi = line.index_of_byte(';') orelse line.len;
+        const semi = line.index_of_byte(';') ?? line.len;
         const digits = line[0..semi].trim_chars(" \t");
         if (digits.len == 0 or digits.len > 15) return error.bad_chunk;
         var n: u64 = 0;
         for c in digits {
-            const d = (ascii.hex_value(c) orelse return error.bad_chunk) as u64;
+            const d = (ascii.hex_value(c) ?? return error.bad_chunk) as u64;
             n = n * 16 + d;
         }
         if (n == 0) {

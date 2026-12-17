@@ -78,8 +78,7 @@ const Builder = struct {
             if (side) |expr| {
                 self.restore(before);
                 self.bb = if (i == 0) left else right;
-                const result = (try self.evaluate(expr));
-                if (result == null) continue;
+                const result = (try self.evaluate(expr)) ?? continue;
                 exits[count] = .{ .block = self.bb, .values = self.snapshot(), .result };
             } else {
                 exits[count] = .{ .block = origin, .values = before, .result = cond, .short = i == 0 };
@@ -246,7 +245,7 @@ const Builder = struct {
                 return id;
             },
             .enum_name => |src| return self.emit_op(x, if (ir.enumeration(src.ty)) .{ .enum_name = try self.expr(src) } else return error.enum_name),
-            .stmt_expr => return (try self.sequence(x)) orelse return error.terminating_expression,
+            .stmt_expr => return (try self.sequence(x)) ?? return error.terminating_expression,
             .global => |g| {
                 // 常量在使用处落地，不能把导入模块的初始化行当成当前指令的位置。
                 if (g.literal(x.ty)) |init| {
@@ -382,8 +381,7 @@ const Builder = struct {
                 if (hir.numeric_arity(i.op) != 0) {
                     return self.emit_op(x, .{ .numeric = .{ .op = i.op, .args = try self.arguments(i.args) } });
                 }
-                const op = hir.checked_op(i.op);
-                if (op == null) return error.intrinsic;
+                const op = hir.checked_op(i.op) ?? return error.intrinsic;
                 const lhs = try self.expr(i.args[0]);
                 return self.emit_op(x, .{ .binary = .{ .op, .lhs, .rhs = try self.expr(i.args[1]), .checked = true } });
             },
@@ -461,8 +459,7 @@ const Builder = struct {
         // 返回值先求值，再执行编译器生成的作用域出口。
         var result: ?Id = null;
         if (r.value) |x| {
-            const value = (try self.evaluate(x));
-            if (value == null) return;
+            const value = (try self.evaluate(x)) ?? return;
             if (x.ty.data != .void_) result = value;
         }
         try self.cleanup(0, r.errors);
@@ -499,7 +496,7 @@ const Builder = struct {
             self.bb = exits[0].block;
             return;
         }
-        const join = result_block orelse self.f.block();
+        const join = result_block ?? self.f.block();
         const offset: usize = if (result_block == null) 0 else 1;
         var changed: List(usize) = .{};
         for *b, i in self.locals.items, [0..) {
@@ -587,8 +584,7 @@ const Builder = struct {
 
     fn loop(self: *Builder, w: *hir.While, span: Span) !void {
         if (w.unroll != 0 or w.vectorize != -1 or w.vector_width != 0 or w.independent) return error.loop;
-        const body = w.body;
-        if (body == null) return error.loop;
+        const body = w.body ?? return error.loop;
         const slot = self.loops.items.len;
         self.loops.push(self.f.a, .{ .target = w, .count = self.locals.items.len, .cleanup_start = self.cleanups.items.len }).!;
         // 字符串和带守卫的 switch 只有出口，没有回边。
@@ -696,7 +692,7 @@ const Builder = struct {
                 const l = v.local;
                 if (!ir.passable(l.ty)) return error.local;
                 const init: ?Id = if (v.init) |x| try self.expr(x) else null;
-                var b = Binding{ .local = l, .id = init orelse unbound };
+                var b = Binding{ .local = l, .id = init ?? unbound };
                 // 初值表达式中的调用尚不能看见接收变量。隐藏的分支结果保持未绑定，直到各支赋值。
                 if (!l.hidden and l.name != "_") self.f.enter(l.span);
                 if (l.needs_storage) {
@@ -738,7 +734,7 @@ const Builder = struct {
 pub fn lower(a: mem.Allocator, src: *hir.Function, types: *const TypeTable, checks: bool) !ir.Function {
     const sig = src.ty.!.data.function;
     if ((!ir.result(sig.ret) and sig.ret.data != .noreturn) or src.naked or src.variadic or src.yields != null or src.promise != null) return error.signature;
-    var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math orelse false };
+    var f = ir.Function{ .a, .name = src.symbol, .args = sig.params, .ret = sig.ret, .fast = src.fast_math ?? false };
     var builder = Builder{ .f = &f, .bb = f.block(), .types, .checks };
     for p in src.params {
         if (!ir.passable(p.ty)) return error.parameter;

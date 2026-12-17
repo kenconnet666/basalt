@@ -91,7 +91,7 @@ pub const Tally = struct { passed: u32 = 0, failed: u32 = 0, skipped: u32 = 0 };
 const default_run_timeout_s: u64 = 60;
 
 fn runner_timeout(value: ?[]const u8) u64 {
-    const seconds = fmt.parse_int(u64, value orelse return default_run_timeout_s, 10) catch return default_run_timeout_s;
+    const seconds = fmt.parse_int(u64, value ?? return default_run_timeout_s, 10) catch return default_run_timeout_s;
     return if (seconds == 0) default_run_timeout_s else seconds;
 }
 
@@ -248,7 +248,7 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         if (!cfg.target.eql(platform.host)) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: cross-compiled (no Vulkan for {cfg.target.name()} here)\n").! }; arena.deinit(); return exit_value; };
         if (!has_gpu()) { const exit_value: Outcome = .{ .kind = .skip, .text = fmt.alloc_print(g, $"skip {rel}: no Vulkan device (the loader and a driver)\n").! }; arena.deinit(); return exit_value; };
     }
-    const category = rel[0 .. rel.index_of("/") orelse rel.len];
+    const category = rel[0 .. rel.index_of("/") ?? rel.len];
     var why: List(u8) = .{};
     const run_one: Fn() Outcome = || => {
         var ok = true;
@@ -344,8 +344,7 @@ fn parse_spec(al: mem.Allocator, text: []const u8, target: platform.Target) Spec
     var lines = text.lines();
     while (lines.next()) |raw| {
         const ln = raw.trim();
-        const at = ln.index_of("// #");
-        if (at == null) continue;
+        const at = ln.index_of("// #") ?? continue;
         const d = ln[at + 4 ..];
         if (d.starts_with("output:")) {
             sp.outputs.push(al, d[7..].trim()).!;
@@ -443,7 +442,7 @@ fn run_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Sp
     const kind = if (release) "release" else "debug";
     if (sp.hot_edits.items.len != 0) return if (release) true else run_hot_case(a, al, path, sp, out_dir, why); // 热重载只有开发档
     if (sp.bench and release) return true; // 基准本来就按 O2 编：跑一档
-    const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) orelse return false) else "";
+    const pgo_dir = if (sp.pgo and release) (pgo_train(a, al, path, out_dir, why) ?? return false) else "";
     const r = build.build(a, path, .{ .release = release or sp.bench, .benches = sp.bench, .tests = sp.tests, .target, .cpu = sp.cpu, .out_dir = case_dir(al, out_dir, path), .cache_dir = fmt.alloc_print(al, $"{out_dir}/cache").!, .sanitize = sp.sanitize, .profile = sp.profile, .coverage = sp.coverage, .pgo_use = pgo_dir, .fuzz = if (sp.fuzz) "" else null });
     if (!r.ok) {
         why.append_slice(al, fmt.alloc_print(al, $"  build failed ({if (release) "release" else "debug"})\n").!).!;
@@ -596,7 +595,7 @@ fn on_path(al: mem.Allocator, name: []const u8) bool {
 // // #hot 的用例（同 C++ 的 test-cases）：拷一份用例文件，起 basalt run --hot 它；程序每多打一行改一处（第一行以后改第一处），
 // 等它结束（至多 2 分钟）。起的是编译器所在目录的 basalt（build.ps1 / build.sh 编的）：没有时跳过
 fn run_hot_case(a: mem.Allocator, al: mem.Allocator, path: []const u8, sp: *const Spec, out_dir: []const u8, why: *List(u8)) bool {
-    const self_exe = io.path.join(al, toolchain.compiler_dir(al) orelse "", fmt.alloc_print(al, $"basalt{io.path.exe_suffix}").!).!;
+    const self_exe = io.path.join(al, toolchain.compiler_dir(al) ?? "", fmt.alloc_print(al, $"basalt{io.path.exe_suffix}").!).!;
     if (!io.exists(io.blocking(), self_exe)) {
         io.println($"skip {path}: no {self_exe} (build it with build.ps1 / build.sh)");
         return true;
@@ -733,8 +732,7 @@ test "自举的用例语料：tests/cases 全过（同 basalt test-cases）" {
     const al = arena.allocator();
     const dir = toolchain.compiler_dir(al);
     if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
-    const tc = toolchain.find(al, dir);
-    if (tc == null) { arena.deinit(); return error.not_found; }
+    const tc = toolchain.find(al, dir) ?? { arena.deinit(); return error.not_found; };
     const repo = io.path.parent(tc.runtime); // runtime/ 的上一层是仓库
     // 在仓库根目录跑（同 C++ 的 test-cases）：panic 打出的位置、调试信息里的文件名照它，期望写的是 tests/cases/run/…
     const here = io.path.normalize(al, process.cwd(al) catch ".").!;

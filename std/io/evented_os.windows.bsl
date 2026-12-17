@@ -38,8 +38,7 @@ const SockScratch = struct { wb: WsaBuf, flags: u32 }; // WSARecv / WSASend
 const UdpScratch = struct { wb: WsaBuf, flags: u32, from_len: i32, from: [28]u8, sa: SockAddr };
 
 pub fn ev_init(a: mem.Allocator) !Backend {
-    const port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1);
-    if (port == null) return error.system_resources;
+    const port = CreateIoCompletionPort(#ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF), null, 0, 1) ?? return error.system_resources;
     return .{ .a, .port, .files = .{}, .socks = .{}, .accept_ex = 0, .connect_ex = 0, .entries = undefined, .count = 0, .at = 0 };
 }
 
@@ -148,8 +147,7 @@ pub fn ev_process_spawn(b: *Backend, cmd: *const Command) !Child {
     var c = try spawn_child(cmd, true);
     const ends = [3]?File{ c.stdin, c.stdout, c.stderr };
     for end in ends {
-        const f = end;
-        if (f == null) continue;
+        const f = end ?? continue;
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         var ok = CreateIoCompletionPort(h, b.port, 0, 0) != null;
         if (ok) b.files.put(b.a, f.handle, .{ .pos = 0, .append = false }) catch {
@@ -197,8 +195,7 @@ fn failed(e: *EvOp, err: anyerror) Start {
 pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offset: u64, is_write: bool) Start {
     var off = offset;
     if (offset == no_offset) {
-        const at = b.files.get(f.handle);
-        if (at == null) return .here;
+        const at = b.files.get(f.handle) ?? return .here;
         off = if (is_write and at.append) 0xFFFFFFFFFFFFFFFF else at.pos; // 两半都是 0xFFFFFFFF：接在末尾
     } else if (!b.files.contains(f.handle)) {
         return .here;
@@ -266,9 +263,7 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
     if (local) {
         if (!b.socks.contains(l.handle)) return .pool;
     } else {
-        const found_v6 = b.socks.get(l.handle);
-        if (found_v6 == null) return .here;
-        v6 = found_v6;
+        v6 = b.socks.get(l.handle) ?? return .here;
     }
     if (b.accept_ex == 0) b.accept_ex = load_ext(l, &wsaid_acceptex);
     if (b.accept_ex == 0) return if (local) .pool else .here;
@@ -431,9 +426,9 @@ pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !Da
     _ = canceled;
     const u = &e.scratch as *UdpScratch;
     const unknown = Address.ip4(0, 0, 0, 0, 0);
-    if (e.os.status == 0x80000005) return Datagram{ .len = u.wb.len as usize, .from = sockaddr_address(&u.from) orelse unknown }; // STATUS_BUFFER_OVERFLOW：截断了
+    if (e.os.status == 0x80000005) return Datagram{ .len = u.wb.len as usize, .from = sockaddr_address(&u.from) ?? unknown }; // STATUS_BUFFER_OVERFLOW：截断了
     if (e.os.status != 0) return if (e.os.status == 0xC0000120) error.canceled else overlapped_error(s, &e.os.ov);
-    return Datagram{ .len = e.os.bytes as usize, .from = sockaddr_address(&u.from) orelse unknown };
+    return Datagram{ .len = e.os.bytes as usize, .from = sockaddr_address(&u.from) ?? unknown };
 }
 
 // 等子进程结束（不响应取消）：登记线程池的等待，进程结束时回调把这个操作投进完成端口；登记不了时就地阻塞地等

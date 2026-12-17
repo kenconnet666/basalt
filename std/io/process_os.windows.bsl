@@ -159,8 +159,7 @@ pub fn os_set_env(name: []const u8, value: ?[]const u8) !void {
 
 // 一项一个 "名字=值" 接到 bytes 后面，ends 记每项的 [开头, 末尾)；"=C:" 这类记各个盘的当前目录的隐藏项不算
 pub fn os_environ(a: mem.Allocator, bytes: *List(u8), ends: *List(usize)) !void {
-    const block = GetEnvironmentStringsW();
-    if (block == null) return;
+    const block = GetEnvironmentStringsW() ?? return;
     var i: usize = 0;
     while (block[i] != 0) {
         var n: usize = 0;
@@ -246,7 +245,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
         }
     }
     // 创建进程时直接进作业。先挂起再分配的话，父进程中途被停会留下一个永远挂起、占着 exe 的子进程。
-    const job = if (detached) null else CreateJobObjectW(null, null) orelse { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
+    const job = if (detached) null else CreateJobObjectW(null, null) ?? { rollback(); release(); app_w.deinit(a); dir_w.deinit(a); line.deinit(a); return error.system_resources; };
     const rollback_next: Fn() void = || => { if (job != null) _ = CloseHandle(job); };
     const attr_count: u32 = if (detached) 1 else 2;
     var attr_size: usize = 0;
@@ -307,8 +306,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
 
 // 空的、INVALID_HANDLE_VALUE 都算没有
 fn no_handle(h: ?*anyopaque) bool {
-    const p = h;
-    if (p == null) return true;
+    const p = h ?? return true;
     return #int_from_ptr(p) == ~(0 as usize);
 }
 

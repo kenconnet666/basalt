@@ -206,9 +206,7 @@ pub const AtomicStack(T: type) = struct {
         while (true) {
             #atomic_store(&n.next, (old & low) as usize, .relaxed);
             const new = (old & ~low) | (#int_from_ptr(n) as Word);
-            const found_old = #atomic_cmpxchg_weak(&self.top, old, new, .release, .relaxed);
-            if (found_old == null) return;
-            old = found_old;
+            old = #atomic_cmpxchg_weak(&self.top, old, new, .release, .relaxed) ?? return;
         }
     }
 
@@ -219,9 +217,7 @@ pub const AtomicStack(T: type) = struct {
             if (p == 0) return null;
             const next = #atomic_load(&#ptr_from_int(*Node, p).next, .relaxed);
             const new = ((old >> half) +% 1) << half | (next as Word);
-            const found_old2 = #atomic_cmpxchg_weak(&self.top, old, new, .acquire, .acquire);
-            if (found_old2 == null) return #ptr_from_int(*Node, p);
-            old = found_old2;
+            old = #atomic_cmpxchg_weak(&self.top, old, new, .acquire, .acquire) ?? return #ptr_from_int(*Node, p);
         }
     }
 

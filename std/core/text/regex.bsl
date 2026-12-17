@@ -422,8 +422,7 @@ const Vec(T: type) = struct {
     }
 
     fn grow(self: *Self, need: usize) !void {
-        const a = self.a;
-        if (a == null) return error.too_big;
+        const a = self.a ?? return error.too_big;
         var cap = if (self.cap < 16) 16 else self.cap * 2;
         if (cap < need) cap = need;
         const grown = try mem.realloc(a, self.items.ptr[0..self.cap], cap);
@@ -433,8 +432,7 @@ const Vec(T: type) = struct {
 
     // 交出装着的（按长度重新分配）；之后是空的
     fn to_owned(self: *Self) ![]T {
-        const a = self.a;
-        if (a == null) return error.too_big;
+        const a = self.a ?? return error.too_big;
         const out = try mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.items = &.{};
         self.cap = 0;
@@ -799,8 +797,7 @@ const Parser = struct {
         } else if (text.ascii.eql_ignore_case(name, "any")) {
             try self.set.push(.{ .lo = 0, .hi = max_cp });
         } else {
-            const id = text.script_id(name);
-            if (id == null) return error.syntax;
+            const id = text.script_id(name) ?? return error.syntax;
             var it = text.script_table();
             while (it.next()) |r| {
                 if (r.value == id) (try add_merged(&self.set, r.lo, r.hi));
@@ -830,7 +827,7 @@ const Parser = struct {
             self.i += 1;
             var digits: u32 = 0;
             while (self.i < self.p.len and self.p[self.i] != '}') : (self.i += 1) {
-                const d = (text.ascii.hex_value(self.p[self.i]) orelse return error.syntax) as u32;
+                const d = (text.ascii.hex_value(self.p[self.i]) ?? return error.syntax) as u32;
                 digits += 1;
                 if (digits > 6) return error.syntax;
                 v = v * 16 + d;
@@ -840,7 +837,7 @@ const Parser = struct {
         } else {
             for _ in [0..2) {
                 if (self.i >= self.p.len) return error.syntax;
-                const d = (text.ascii.hex_value(self.p[self.i]) orelse return error.syntax) as u32;
+                const d = (text.ascii.hex_value(self.p[self.i]) ?? return error.syntax) as u32;
                 v = v * 16 + d;
                 self.i += 1;
             }
@@ -1131,7 +1128,7 @@ const Emitter = struct {
         }
         const first = self.trie.items[0].first;
         if (first == nil) { // 只有 ASCII 的（或者空的：什么都不匹配）
-            try self.inst(ains orelse Inst{ .op = .range, .a = 1, .b = 0 });
+            try self.inst(ains ?? Inst{ .op = .range, .a = 1, .b = 0 });
             return;
         }
         var chain: u32 = nil;

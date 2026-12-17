@@ -234,7 +234,7 @@ fn put(c: *Classes, off: u64, cls: Class) void {
 // SysV 上多宽的向量放寄存器：按 CPU 的档（同 clang 的 X86_64ABIInfo 按 AVX 的档：没有 AVX 16 字节、AVX 32、AVX-512 64）。
 // 包里的 C 也按这一档的 -march 编，两边对得上；安卓的 x86_64 基线是 x86-64-v2（没有 AVX），256 位的向量走内存
 fn avx_bytes(e: *const Emitter) u64 {
-    const cpu = e.opts.cpu orelse platform.default_cpu(e.opts.platform);
+    const cpu = e.opts.cpu ?? platform.default_cpu(e.opts.platform);
     return #max(cpu.vector_bits / 8, 16) as u64;
 }
 
@@ -402,8 +402,7 @@ fn fp_at(e: *Emitter, ir: *llvm.Type, ir_off: u64) ?*llvm.Type {
 fn sse_type_at(e: *Emitter, ir: *llvm.Type, ir_off: u64, src: *Type, at: u64) *llvm.Type {
     const api = e.api;
     const dbl = api.double_type_in_context(e.ctx);
-    const t0 = fp_at(e, ir, ir_off);
-    if (t0 == null) return dbl;
+    const t0 = fp_at(e, ir, ir_off) ?? return dbl;
     if (t0 == dbl) return dbl;
     const rest = e.size_of(src) - at;
     const t0_size = e.alloc_size(t0);
@@ -455,8 +454,7 @@ fn promotable(t: *Type) ?bool {
 }
 
 fn extend_arg(t: *Type, ct: *llvm.Type) ?Arg {
-    const sg = promotable(t);
-    if (sg == null) return null;
+    const sg = promotable(t) ?? return null;
     return .{ .kind = .extend, .coerce = ct, .sext = sg, .zext = !sg };
 }
 
@@ -467,7 +465,7 @@ fn aggregate(t: *Type) bool {
 // 寄存器不够或者分到 memory 的参数：标量照常直接传（压栈），聚合按值压栈（8 字节对齐以上）；整数寄存器用完时 8 字节以内的按 iN
 fn indirect_arg(e: *Emitter, t: *Type, free_int: u32) Arg {
     const illegal_vector = t.data == .vector and e.size_of(t) > avx_bytes(e);
-    if (!aggregate(t) and !illegal_vector) return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (!aggregate(t) and !illegal_vector) return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
     const al = #max(e.align_of(t), 8);
     if (free_int == 0 and al == 8 and e.size_of(t) <= 8) return .{ .kind = .direct, .coerce = e.int_t((e.size_of(t) * 8) as u32) };
     return .{ .kind = .indirect, .byval = true, .align = al };
@@ -541,7 +539,7 @@ fn sysv_ret(e: *Emitter, t: *Type) Arg {
             if (c.hi == .none) return .{ .kind = .ignore };
         },
         .memory => {
-            if (!aggregate(t)) return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+            if (!aggregate(t)) return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
             return .{ .kind = .indirect, .align = e.align_of(t) };
         },
         .x87 => lo = e.api.x86_fp80_type_in_context(e.ctx), // 返回在 x87 的 st0 里
@@ -678,7 +676,7 @@ fn aapcs32(e: *Emitter, t: *Type, is_ret: bool, vfp: bool) Arg {
         if (size == 8 or size == 16) return .{ .kind = .direct, .coerce = e.api.vector_type(e.int_t(32), (size / 4) as u32) };
         return .{ .kind = .indirect, .align = e.align_of(t) };
     }
-    if (!aggregate(t)) return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (!aggregate(t)) return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
     if (size == 0) return .{ .kind = .ignore };
     var base: ?*Type = null;
     var members: u32 = 0;
@@ -854,7 +852,7 @@ fn elfv2(e: *Emitter, t: *Type, is_ret: bool) Arg {
         if (bits < 128) return .{ .kind = .direct, .coerce = e.int_t(bits as u32) };
         return .{ .kind = .direct, .coerce = e.value_type(t) };
     }
-    if (!aggregate(t)) return widen64(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    if (!aggregate(t)) return widen64(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
     if (size == 0) return .{ .kind = .ignore };
     // 参数：只有一个浮点或者 16 字节向量的结构体（一层层包着的、长 1 的数组也算）按那个元素传（同 clang 的 computeInfo：“must be passed in a register”）
     if (!is_ret) {
@@ -909,9 +907,7 @@ fn single_elem(e: *Emitter, t: *Type) ?*Type {
                     if (found != null) return null;
                     found = f.ty;
                 }
-                const found_cur = found;
-                if (found_cur == null) return null;
-                cur = found_cur;
+                cur = found ?? return null;
             },
             .array => |a| {
                 if (a.len != 1) return null;
@@ -980,7 +976,7 @@ fn zarch(e: *Emitter, t: *Type, is_ret: bool) Arg {
     if (is_ret) {
         if (t.data == .vector and size <= 16) return .{ .kind = .direct, .coerce = e.value_type(t) };
         if (aggregate(t) or t.data == .vector or size > 8) return .{ .kind = .indirect, .align = al };
-        return widen64(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+        return widen64(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
     }
     if (widen64(t, e.value_type(t))) |x| return x;
     const one = z_single(t);
@@ -1009,9 +1005,7 @@ fn z_single(t: *Type) *Type {
             if (found != null) return cur;
             found = f.ty;
         }
-        const found_cur2 = found;
-        if (found_cur2 == null) return cur;
-        cur = found_cur2;
+        cur = found ?? return cur;
     }
     return cur;
 }
@@ -1043,7 +1037,7 @@ fn x86_32(e: *Emitter, t: *Type, is_ret: bool) Arg {
     if (types.int_repr(t)) |it| {
         if (it.data.int.bits > 64) return if (is_ret) .{ .kind = .indirect, .align = e.align_of(t) } else .{ .kind = .direct, .coerce = e.value_type(t) };
     }
-    return extend_arg(t, e.value_type(t)) orelse .{ .kind = .direct, .coerce = e.value_type(t) };
+    return extend_arg(t, e.value_type(t)) ?? .{ .kind = .direct, .coerce = e.value_type(t) };
 }
 
 // 能按字段拆开传的结构体（同 clang 的 canExpandIndirectArgument）：IR 里的每个元素都是 32 / 64 位的整数、浮点或者指针，加起来就是整个的大小（没有填充）；
@@ -1201,8 +1195,7 @@ fn fp_pair(e: *Emitter, t: *Type, off: u64, fp: *FpPair) bool {
             var fs: List(Field) = .{};
             if (!fields(e, t, &fs)) { fs.deinit(e.a); return false; };
             for f in fs.items {
-                const ft = f.ty;
-                if (ft == null) { fs.deinit(e.a); return false; }
+                const ft = f.ty ?? { fs.deinit(e.a); return false; };
                 if (!fp_pair(e, ft, off + f.off, fp)) { fs.deinit(e.a); return false; };
             }
             fs.deinit(e.a);
@@ -1523,8 +1516,7 @@ pub fn c_call(e: *Emitter, l: *const Lower, ft: types.FnInfo, callee: *llvm.Valu
             res = if (dst != null and e.cat(ret_type) == .aggregate) dst.! else e.new_slot(ret_type, "cret");
             c_store(e, l.ret.coerce.!, false, false, &.{ci}, res.!, ret_type);
         }
-        const r = res;
-        if (r == null) return .{};
+        const r = res ?? return .{};
         if (e.cat(ret_type) == .aggregate) {
             if (dst != null) {
                 if (dst != r) e.store(dst, ret_type, .{ .a = r });
@@ -1628,8 +1620,7 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
 // *fn 取一个 basalt 函数的地址：给出按 C 约定的转接函数（每个模块一份，internal）；C 的函数就是它自己；签名到不了 C 的照 basalt 之间的约定
 pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
     if (f.is_extern) return e.declare(f).func;
-    const l = lower(e, sig, false);
-    if (l == null) return e.declare(f).func;
+    const l = lower(e, sig, false) ?? return e.declare(f).func;
     // 两边传法一样（每个参数、返回值都直接传、不是要扩展的小整数，IR 的原型也一样）：不用转接，直接给函数本身——
     // 经 *fn 的 #tail 一路尾调用下去要这样（转接函数里的那次调用不是尾调用）。只比原型不够：SysV 按值压栈的结构体在 IR 里也是 ptr
     const impl = e.declare(f);

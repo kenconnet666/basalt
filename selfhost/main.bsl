@@ -186,7 +186,7 @@ fn explain_cmd(a: mem.Allocator, code: []const u8) u8 {
 fn env_cmd(a: mem.Allocator) u8 {
     var arena = mem.Arena.init(a);
     const al = arena.allocator();
-    const exe = (process.exe_path(al) catch null) orelse "";
+    const exe = (process.exe_path(al) catch null) ?? "";
     var out: List(u8) = .{};
     out.append_slice(al, "{\n").!;
     json_field(al, &out, "exe", exe, false);
@@ -420,7 +420,7 @@ fn build_cmd(a: mem.Allocator, what: []const u8, rest: []const []const u8) u8 {
         pass.deinit(a);
         return 2;
     }
-    const file = input orelse if (what == "test" or what == "check") "." else {
+    const file = input ?? if (what == "test" or what == "check") "." else {
         log.err($"{what}: which file?");
         fuzz_args.deinit(a);
         pass.deinit(a);

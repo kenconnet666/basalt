@@ -35,8 +35,7 @@ pub const Reader = struct {
         self.compact(a) catch return error.out_of_memory;
         if (framing == .newline) {
             while (true) {
-                const line = (try self.line(a));
-                if (line == null) return null;
+                const line = (try self.line(a)) ?? return null;
                 if (line.len > 0) return line;
             }
         }
@@ -59,8 +58,7 @@ pub const Reader = struct {
                 length = n;
             }
         }
-        const n = length;
-        if (n == null) return error.bad_header;
+        const n = length ?? return error.bad_header;
         if (n > self.max) return error.too_big;
         while (self.buf.items.len - self.start < n) {
             if (!(try self.fill(a))) return error.end_of_stream;
@@ -168,11 +166,9 @@ test "content_length：两条、别的头跳过、头的名字不分大小写、
     var src = io.BytesReader.init("Content-Length: 7\r\nContent-Type: application/json\r\n\r\n{\"a\":1}content-length:2\r\n\r\n[]");
     var r = Reader{ .r = src.reader() };
     const run_checks: Fn() !void = || => {
-        const one = (try r.next(a, .content_length));
-        if (one == null) return error.missing;
+        const one = (try r.next(a, .content_length)) ?? return error.missing;
         try #expect(one == "{\"a\":1}");
-        const two = (try r.next(a, .content_length));
-        if (two == null) return error.missing;
+        const two = (try r.next(a, .content_length)) ?? return error.missing;
         try #expect(two == "[]");
         try #expect((try r.next(a, .content_length)) == null);
     };
@@ -186,9 +182,9 @@ test "newline：一行一条，\\r\\n 和空行，最后一行没有换行也算
     var src = io.BytesReader.init("{\"x\":1}\r\n\n{\"y\":2}\n{\"z\":3}");
     var r = Reader{ .r = src.reader() };
     const run_checks: Fn() !void = || => {
-        try #expect(((try r.next(a, .newline)) orelse "") == "{\"x\":1}");
-        try #expect(((try r.next(a, .newline)) orelse "") == "{\"y\":2}");
-        try #expect(((try r.next(a, .newline)) orelse "") == "{\"z\":3}");
+        try #expect(((try r.next(a, .newline)) ?? "") == "{\"x\":1}");
+        try #expect(((try r.next(a, .newline)) ?? "") == "{\"y\":2}");
+        try #expect(((try r.next(a, .newline)) ?? "") == "{\"z\":3}");
         try #expect((try r.next(a, .newline)) == null);
     };
     const result = run_checks();
@@ -220,8 +216,8 @@ test "写：两种分帧再读回来；一行一条时正文里的换行写成�
     write(out.writer(), .content_length, "{\"id\":2}") catch |err| { buf.deinit(a); return err; };
     var src = io.BytesReader.init(buf.items);
     var r = Reader{ .r = src.reader() };
-    #expect(((r.next(a, .content_length) catch |err| { r.deinit(a); buf.deinit(a); return err; }) orelse "") == "{\"id\":1}") catch |err| { r.deinit(a); buf.deinit(a); return err; };
-    #expect(((r.next(a, .content_length) catch |err| { r.deinit(a); buf.deinit(a); return err; }) orelse "") == "{\"id\":2}") catch |err| { r.deinit(a); buf.deinit(a); return err; };
+    #expect(((r.next(a, .content_length) catch |err| { r.deinit(a); buf.deinit(a); return err; }) ?? "") == "{\"id\":1}") catch |err| { r.deinit(a); buf.deinit(a); return err; };
+    #expect(((r.next(a, .content_length) catch |err| { r.deinit(a); buf.deinit(a); return err; }) ?? "") == "{\"id\":2}") catch |err| { r.deinit(a); buf.deinit(a); return err; };
 
     // 一行一条：正文里的换行写成空格，还是一条
     var lines: List(u8) = .{};
@@ -231,8 +227,8 @@ test "写：两种分帧再读回来；一行一条时正文里的换行写成�
     var src2 = io.BytesReader.init(lines.items);
     var r2 = Reader{ .r = src2.reader() };
     const run_checks: Fn() !void = || => {
-        try #expect(((try r2.next(a, .newline)) orelse "") == "{\"a\":   1, \"b\":2}");
-        try #expect(((try r2.next(a, .newline)) orelse "") == "{\"id\":3}");
+        try #expect(((try r2.next(a, .newline)) ?? "") == "{\"a\":   1, \"b\":2}");
+        try #expect(((try r2.next(a, .newline)) ?? "") == "{\"id\":3}");
     };
     const result = run_checks();
     r2.deinit(a);

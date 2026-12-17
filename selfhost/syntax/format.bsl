@@ -116,8 +116,7 @@ fn comment_key(a: mem.Allocator, text: []const u8, out: *List(u8)) !void {
 
 // 单独的 .名字（同名字段的简写，或者枚举字面量）
 fn is_enum_lit(n: ?*const Node) bool {
-    const x = n;
-    if (x == null) return false;
+    const x = n ?? return false;
     return x.data == .enum_lit;
 }
 
@@ -130,8 +129,7 @@ fn is_close(k: Tok) bool {
 }
 
 fn infix(n: ?*const Node) bool {
-    const x = n;
-    if (x == null) return false;
+    const x = n ?? return false;
     return x.data == .binary or x.data == .as_expr or x.data == .catch_expr or x.data == .in_expr;
 }
 
@@ -287,8 +285,7 @@ const Formatter = struct {
 
     // 捕获的 span 只是名字（或 .{ … }）：往前跳过 *，前面就是 |
     fn mark_capture(self: *Formatter, c: ?*const Capture) void {
-        const cp = c;
-        if (cp == null) return;
+        const cp = c ?? return;
         const i = self.at(cp.span.begin);
         if (i == npos or i == 0) return;
         var o = i - 1;
@@ -698,7 +695,7 @@ pub fn format(a: mem.Allocator, text: []const u8) !?[]u8 {
 import std.core.testing;
 
 fn fmt_text(a: mem.Allocator, text: []const u8) ![]u8 {
-    return (try format(a, text)) orelse (try mem.dupe(a, u8, "<format failed>"));
+    return (try format(a, text)) ?? (try mem.dupe(a, u8, "<format failed>"));
 }
 
 test "自举的格式化：记号之间的空格、缩进、空行、注释、幂等（C++ 版的用例照搬）" {

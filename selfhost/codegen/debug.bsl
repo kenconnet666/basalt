@@ -75,8 +75,7 @@ fn flag(e: *Emitter, key: []const u8, v: u32) void {
 }
 
 pub fn finish(e: *Emitter) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     e.api.di_builder_finalize(d.di);
     e.api.dispose_di_builder(d.di);
     d.files.deinit(e.a);
@@ -119,10 +118,8 @@ fn scope_for(e: *Emitter, sc: *Md, unit: u32) *Md {
 
 // 当前位置：位置不在这一层的文件里时是调用方的代码（实参、fmt.Interp 的洞），记在内联栈里同一个文件的那一层
 pub fn at(e: *Emitter, s: Span) void {
-    const d = e.dbg;
-    if (d == null) return;
-    const sc0 = d.scope;
-    if (sc0 == null) return;
+    const d = e.dbg ?? return;
+    const sc0 = d.scope ?? return;
     if (s.unit >= e.w.prog.units.items.len) {
         // 编译器造的代码（span 没有位置）：沿用上一个位置；还没有时给第 0 行（同 clang 的人造位置）——内联得进去的调用必须带位置
         if (e.api.get_current_debug_location2(e.b) == null) artificial(e);
@@ -150,10 +147,8 @@ pub fn at(e: *Emitter, s: Span) void {
 
 // 合流后的跳转不属于刚生成的分支。第 0 行仍保留内联链，避免断点错误命中另一条路径。
 pub fn artificial(e: *Emitter) void {
-    const d = e.dbg;
-    if (d == null) return;
-    const sc = d.scope;
-    if (sc == null) return;
+    const d = e.dbg ?? return;
+    const sc = d.scope ?? return;
     e.api.set_current_debug_location2(e.b, e.api.di_builder_create_debug_location(e.ctx, 0, 0, sc, d.inlined_at));
 }
 
@@ -166,8 +161,7 @@ pub fn no_location(e: *Emitter) void {
 
 // 函数的 DISubprogram（定义），之后的位置都在它里面
 pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     const api = e.api;
     const ft = f.ty.!.data.function;
     var sig: List(?*Md) = .{};
@@ -188,8 +182,7 @@ pub fn function(e: *Emitter, f: *hir.Function, external: bool) void {
 }
 
 pub fn end_function(e: *Emitter) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     if (d.scope) |sp| e.api.di_builder_finalize_subprogram(d.di, sp);
     d.scope = null;
 }
@@ -209,11 +202,9 @@ pub fn lexical(e: *Emitter, parent: *Md, span: Span) *Md {
 // dbg_declare 本身没有生效起点。初始化期间执行函数时，用初始化之后的词法范围
 // 描述接收结果的变量，防止在被调函数里停下时读到调用者尚未写入的帧槽。
 pub fn initialized(e: *Emitter, l: *hir.Local, slot: *llvm.Value, before: usize) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     const called = before != d.call_count;
-    const sc = d.scope;
-    if (sc == null) return;
+    const sc = d.scope ?? return;
     if (l.hidden or l.name == "_" or e.terminated()) return;
     // 协程的挂起点按词法范围筛选帧变量，哪怕初始化没有调用也要排除后面才声明的量。
     if (called or (e.coro != null and e.opts.checks)) d.scope = lexical(e, sc, l.span);
@@ -222,10 +213,8 @@ pub fn initialized(e: *Emitter, l: *hir.Local, slot: *llvm.Value, before: usize)
 
 // 参数（arg 从 1 数）或局部变量：栈槽上 dbg_declare
 pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
-    const d = e.dbg;
-    if (d == null) return;
-    const sc = d.scope;
-    if (sc == null) return;
+    const d = e.dbg ?? return;
+    const sc = d.scope ?? return;
     if (l.hidden or l.name == "_") return;
     const api = e.api;
     const f = file(e, l.span.unit);
@@ -249,15 +238,12 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
 // DWARF 用命名标签。LLVM 的 CodeView 后端不保留 DILabel 的名字，
 // 用帧头状态字段的调试别名标记挂起语句，依靠词法块限定地址范围。
 pub fn coro_state(e: *Emitter, state: u32, store: ?*llvm.Value) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     if (!e.opts.checks) return;
-    const f = e.cur;
-    if (f == null) return;
-    const scope = d.scope;
-    if (scope == null) return;
+    const f = e.cur ?? return;
+    const scope = d.scope ?? return;
     const api = e.api;
-    const loc = api.get_current_debug_location2(e.b) orelse api.di_builder_create_debug_location(e.ctx, e.line(fn_span(e, f)), 0, scope, d.inlined_at);
+    const loc = api.get_current_debug_location2(e.b) ?? api.di_builder_create_debug_location(e.ctx, e.line(fn_span(e, f)), 0, scope, d.inlined_at);
     const name = fmt.alloc_print(e.names.allocator(), $"{coro_marker}{state}").!;
     const origin = api.di_location_get_scope(loc);
     const src = file(e, d.unit);
@@ -299,8 +285,7 @@ fn save_frame(e: *Emitter, frame: *llvm.Value) *llvm.Value {
 // 被挪走的 alloca 只作为偏移表的键，不能再交给 LLVM。调试档每次进入恢复函数只保存
 // 一份帧指针，所有跨挂起点的变量共用它。优化档直接描述参数地址，不为调试增加栈槽。
 pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value, u64), dispatch: *llvm.Value, state_offset: u64) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     const api = e.api;
     var saved: ?*llvm.Value = null;
     if (d.states.items.len != 0) {
@@ -308,7 +293,7 @@ pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value,
         var ops = [_]u64{ 0x06, 0x23, state_offset };
         const expr = api.di_builder_create_expression(d.di, &ops, ops.len);
         for s in d.states.items {
-            _ = api.di_builder_insert_declare_record_before(d.di, saved.!, s.variable, expr, s.loc, s.store orelse dispatch);
+            _ = api.di_builder_insert_declare_record_before(d.di, saved.!, s.variable, expr, s.loc, s.store ?? dispatch);
         }
     }
     for item in d.pending.items {
@@ -342,17 +327,14 @@ pub fn bind_coro(e: *Emitter, frame: *llvm.Value, offsets: *HashMap(*llvm.Value,
 // #fn_box 的字段就是值就取字段的地址），变量记成“在这个地址指着的地方”——DWARF 是 DW_OP_deref，CodeView 是引用
 // （CodeView 对栈上的变量只认一层 deref 或一个偏移；老的调试器不认 S_DEFRANGE_REGISTER_REL_INDIR，引用谁都认）
 pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
-    const d = e.dbg;
-    if (d == null) return;
-    const sc = d.scope;
-    if (sc == null) return;
+    const d = e.dbg ?? return;
+    const sc = d.scope ?? return;
     if (f.params.len == 0) return;
     const cp = f.params[0];
     if (cp.ty.data != .pointer) return; // 查询当值的生成器：上下文按值传，不管
     const ct = cp.ty.data.pointer.elem;
     if (ct.data != .struct_) return;
-    const cslot = e.locals.get(cp);
-    if (cslot == null) return;
+    const cslot = e.locals.get(cp) ?? return;
     const api = e.api;
     const ctx = api.build_load2(e.b, e.ptr_t(), cslot, "");
     const lt = e.struct_type(ct);
@@ -378,14 +360,12 @@ fn small(n: u64) bool {
 }
 
 pub fn save(e: *Emitter) Saved {
-    const d = e.dbg;
-    if (d == null) return .{};
+    const d = e.dbg ?? return .{};
     return .{ .scope = d.scope, .inlined_at = d.inlined_at, .unit = d.unit, .caller = d.caller };
 }
 
 pub fn restore(e: *Emitter, saved: Saved) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     d.scope = saved.scope;
     d.inlined_at = saved.inlined_at;
     d.unit = saved.unit;
@@ -403,8 +383,7 @@ pub fn nested(e: *Emitter, parent: Saved, f: *hir.Function, site: Span) Saved {
 
 pub fn enter_block(e: *Emitter, blk: *hir.Block, is_body: bool) Saved {
     const saved = save(e);
-    const sc = saved.scope;
-    if (sc == null) return saved;
+    const sc = saved.scope ?? return saved;
     const d = e.dbg.!;
     if (blk.inlined) |inl| {
         d.call_count += 1;
@@ -429,8 +408,7 @@ fn inline_subprogram(e: *Emitter, f: *hir.Function) *Md {
 }
 
 pub fn global(e: *Emitter, g: *hir.Global, gv: *llvm.Value) void {
-    const d = e.dbg;
-    if (d == null) return;
+    const d = e.dbg ?? return;
     const f = file(e, g.unit);
     const span = Span{ .unit = g.unit, .begin = g.span.begin, .end = g.span.end };
     const ge = e.api.di_builder_create_global_variable_expression(d.di, d.cu, g.symbol.ptr, g.symbol.len, g.symbol.ptr, g.symbol.len, f, e.line(span), di_type(e, g.ty.!), if (g.is_export) 0 else 1, e.api.di_builder_create_expression(d.di, null, 0), null, 0);

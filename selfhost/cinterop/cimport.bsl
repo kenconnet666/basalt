@@ -267,7 +267,7 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
                     var n: u32 = 0;
                     while (i < src.len) : (n += 1) {
                         const h = src[i];
-                        const d = (ascii.hex_value(h) orelse break) as u32;
+                        const d = (ascii.hex_value(h) ?? break) as u32;
                         v = v * 16 + d;
                         i += 1;
                     }
@@ -454,18 +454,15 @@ const Tr = struct {
                     why.* = "a function pointer without a prototype";
                     return null;
                 }
-                const e = self.ty(pe, why);
-                if (e == null) return null;
+                const e = self.ty(pe, why) ?? return null;
                 return fmt.alloc_print(a, $"?*{cq}{e}").!;
             },
             T.constant_array => {
-                const e = self.ty(api.get_array_element_type(t), why);
-                if (e == null) return null;
+                const e = self.ty(api.get_array_element_type(t), why) ?? return null;
                 return fmt.alloc_print(a, $"[{api.get_array_size(t)}]{e}").!;
             },
             T.incomplete_array => {
-                const e = self.ty(api.get_array_element_type(t), why);
-                if (e == null) return null;
+                const e = self.ty(api.get_array_element_type(t), why) ?? return null;
                 return fmt.alloc_print(a, $"?[*]{e}").!;
             },
             T.record => return self.record(api.get_type_declaration(t)),
@@ -498,13 +495,11 @@ const Tr = struct {
         s.append_slice(self.a, "?*fn (").!;
         const n = api.get_num_arg_types(fp);
         for i in [0..non_neg(n)) {
-            const p = self.ty(api.get_arg_type(fp, i as u32), why);
-            if (p == null) return null;
+            const p = self.ty(api.get_arg_type(fp, i as u32), why) ?? return null;
             if (i != 0) s.append_slice(self.a, ", ").!;
             s.append_slice(self.a, p).!;
         }
-        const r = self.ty(api.get_result_type(fp), why);
-        if (r == null) return null;
+        const r = self.ty(api.get_result_type(fp), why) ?? return null;
         s.append_slice(self.a, fmt.alloc_print(self.a, $") {r}").!).!;
         return s.to_owned_slice(self.a).!;
     }
@@ -521,7 +516,7 @@ const Tr = struct {
         if (has_def) rd = def;
         const is_union = rd.kind == K.union_decl;
         const anonymous = self.unnamed(rd);
-        const cname = if (anonymous) (self.anon_names.get(k) orelse "") else self.spelling(rd);
+        const cname = if (anonymous) (self.anon_names.get(k) ?? "") else self.spelling(rd);
         var name: []const u8 = undefined;
         if (cname.len == 0) {
             self.anon += 1;
@@ -551,7 +546,7 @@ const Tr = struct {
         for f in kids.list.items {
             var fname = self.spelling(f);
             if (reserved(fname)) fname = fmt.alloc_print(a, $"{fname}_").!;
-            const ft = if (fname.len == 0) "" else (self.ty(api.get_cursor_type(f), &why) orelse "");
+            const ft = if (fname.len == 0) "" else (self.ty(api.get_cursor_type(f), &why) ?? "");
             fields.push(a, .{ .cur = f, .name = fname, .ty = ft }).!;
             if (!natural) continue;
             if (api.cursor_is_bit_field(f) != 0 or ft.len == 0) {
@@ -687,7 +682,7 @@ const Tr = struct {
         const k = self.key(ed);
         if (self.enums.get(k)) |n| return n;
         var why: []const u8 = "";
-        const it = self.ty(api.get_enum_decl_integer_type(ed), &why) orelse "i32";
+        const it = self.ty(api.get_enum_decl_integer_type(ed), &why) ?? "i32";
         const cname = if (named.len != 0) named else if (self.unnamed(ed)) "" else self.spelling(ed);
         var name = it;
         if (cname.len != 0) {
@@ -988,11 +983,8 @@ test "读 C 头文件：package_c 的 geo.h 翻出来和 C++ 版的一样（结�
     const a = arena.allocator();
     const dir = toolchain.compiler_dir(a);
     if (dir == null) { arena.deinit(); return; } // 不经 basalt 跑时没有
-    const tc = toolchain.find(a, dir);
-    if (tc == null) { arena.deinit(); return error.not_found; }
-    const found_cl = clang.Clang.open(a, tc.root);
-    if (found_cl == null) { arena.deinit(); return error.not_found; }
-    var cl = found_cl;
+    const tc = toolchain.find(a, dir) ?? { arena.deinit(); return error.not_found; };
+    var cl = clang.Clang.open(a, tc.root) ?? { arena.deinit(); return error.not_found; };
     const run_checks: Fn() !void = || => {
         const root = load_root(tc.runtime);
         const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c").!;

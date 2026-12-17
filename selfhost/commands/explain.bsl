@@ -3,7 +3,7 @@ basalt explain <编号>（build.md 第 4.5 节）：每个报错编号的详细�
 一条从 "@@ 编号" 那行起、到下一条为止；警告的说明后面接上就地消掉、按包改级别的写法。编号不复用：加了新编号就在 explain.txt 加一条
 （这里的测试查：selfhost 的源码里出现的编号都有）。C++ 版的 explain.cpp 是同一份文本（它冻结了，新编号只加在这里）。
 
-    const text = explain.explain(a, "S021") orelse …;   // 不分大小写
+    const text = explain.explain(a, "S021") ?? …;   // 不分大小写
 *//
 
 import std.core.mem;
@@ -17,10 +17,8 @@ pub fn explain(a: mem.Allocator, code: []const u8) ?[]u8 {
     if (code.len != 4) return null;
     var up: [4]u8 = undefined;
     for ch, i in code, [0..) { up[i] = if (ch >= 'a' and ch <= 'z') ch - 32 else ch; }
-    const body = find(up[0..]);
-    if (body == null) return null;
-    const kind = checker.warning_kind(up[0..]);
-    if (kind == null) return fmt.alloc_print(a, $"{body}\n").!;
+    const body = find(up[0..]) ?? return null;
+    const kind = checker.warning_kind(up[0..]) ?? return fmt.alloc_print(a, $"{body}\n").!;
     const k = checker.warning_kinds[kind];
     // 警告：都能就地消掉、按包改级别（build.md 第 4.5 节）
     return fmt.alloc_print(a, $"{body}\n\nWhen the code has to stay this way, write @allow(.{k}) in front of the declaration, field, local or loop;\nfor a whole package, \"warnings\": {{ \"{k}\": \"off\" }} in package.jsonc (\"error\" makes it an error).\n").!;
@@ -33,8 +31,7 @@ fn find(code: []const u8) ?[]const u8 {
         const start = at + rel;
         at = start + 3;
         if (start != 0 and all[start - 1] != '\n') continue; // 只认行首的
-        const line_end = all[start..].index_of("\n");
-        if (line_end == null) return null;
+        const line_end = all[start..].index_of("\n") ?? return null;
         if (all[start + 3 .. start + line_end].trim() != code) continue;
         const body = start + line_end + 1;
         var stop = all.len;

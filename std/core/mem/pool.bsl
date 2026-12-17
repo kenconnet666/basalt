@@ -71,8 +71,7 @@ pub const Pool(T: type) = struct {
         var slots = first_slots;
         if (self.blocks) |block| slots = (block.size - head) / Self.slot_size() * 2;
         const size = head + slots * Self.slot_size();
-        const p = self.backing.alloc(size, Self.slot_align());
-        if (p == null) return error.out_of_memory;
+        const p = self.backing.alloc(size, Self.slot_align()) ?? return error.out_of_memory;
         const block = p as *Block;
         block.* = .{ .next = self.blocks, .size = size };
         self.blocks = block;

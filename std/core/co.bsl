@@ -268,8 +268,7 @@ extern fn __sanitizer_finish_switch_fiber(fake_stack_save: ?*anyopaque, bottom_o
 
 // 让出：回到 resume 它的地方，下次 resume 从这里接着跑。被取消了返回 error.canceled（取消以后再让出也是）
 pub fn yield_now() !void {
-    const f = current_fiber;
-    if (f == null) #panic("co.yield_now: not inside a coroutine");
+    const f = current_fiber ?? #panic("co.yield_now: not inside a coroutine");
     if (f.canceled) return error.canceled;
     switch_out(f, .suspended);
     if (f.canceled) return error.canceled;
@@ -292,8 +291,7 @@ pub fn current() ?*Fiber {
 
 // 给调度器用的让出：不看取消（等的 IO 还在飞时不能提前回来，不然内核往已经用作别的的栈上写）
 pub fn park() void {
-    const f = current_fiber;
-    if (f == null) #panic("co.park: not inside a coroutine");
+    const f = current_fiber ?? #panic("co.park: not inside a coroutine");
     switch_out(f, .suspended);
 }
 
@@ -325,21 +323,18 @@ pub const Coroutine(R: type) = struct {
 
     // 跑到它下一次让出或者做完（做完了、正在跑的再 resume 会 panic）
     pub fn resume(self: *Self) void {
-        const f = self.fiber;
-        if (f == null) #panic("co.Coroutine.resume: already released");
+        const f = self.fiber ?? #panic("co.Coroutine.resume: already released");
         f.resume();
     }
 
     pub fn is_done(self: *const Self) bool {
-        const f = self.fiber;
-        if (f == null) return true;
+        const f = self.fiber ?? return true;
         return f.is_done();
     }
 
     // 只有入口实际运行完才写入结果。未启动就取消、已交出或已释放时都不能读取旧栈。
     pub fn result(self: *const Self) R {
-        const f = self.fiber;
-        if (f == null) #panic("co.Coroutine.result: already released");
+        const f = self.fiber ?? #panic("co.Coroutine.result: already released");
         if (f.state == .never_started) #panic("co.Coroutine.result: canceled before start");
         if (f.state != .done) #panic("co.Coroutine.result: it hasn't finished");
         return self.out.*;
@@ -352,8 +347,7 @@ pub const Coroutine(R: type) = struct {
 
     // 放掉栈：还挂着就先取消（让出点返回 error.canceled）；取消了还不做完是错（panic）
     pub fn deinit(self: *Self) void {
-        const f = self.fiber;
-        if (f == null) return;
+        const f = self.fiber ?? return;
         self.fiber = null;
         f.destroy();
     }
@@ -361,8 +355,7 @@ pub const Coroutine(R: type) = struct {
     // 交出栈：之后由拿到的一方 destroy（调度器用），这个句柄不再管它
     @releases
     pub fn into_fiber(self: *Self) *Fiber {
-        const f = self.fiber;
-        if (f == null) #panic("co.Coroutine.into_fiber: already released");
+        const f = self.fiber ?? #panic("co.Coroutine.into_fiber: already released");
         self.fiber = null;
         return f;
     }
@@ -371,13 +364,9 @@ pub const Coroutine(R: type) = struct {
 // 起一个有栈协程跑 f(args…)（args 是元组，按值拷进去）；先不跑，第一次 resume() 才开始
 pub fn spawn(opts: Options, f: $F, args: $A) !Coroutine(#return_type(F)) {
     const block_size = #size_of(Block(F, A, #return_type(F)));
-    const overhead = #checked_add(block_size, 64);
-    if (overhead == null) return error.out_of_memory;
-    const found_size = #checked_add(opts.stack_size, overhead);
-    if (found_size == null) return error.out_of_memory;
-    var size = found_size;
-    const lo = bs_stack_alloc(&size);
-    if (lo == null) return error.out_of_memory;
+    const overhead = #checked_add(block_size, 64) ?? return error.out_of_memory;
+    var size = #checked_add(opts.stack_size, overhead) ?? return error.out_of_memory;
+    const lo = bs_stack_alloc(&size) ?? return error.out_of_memory;
     // 交接的一块放在最上面（按 64 对齐），下面是栈
     const at = (#int_from_ptr(lo) + size - block_size) & ~(63 as usize);
     const b = #ptr_from_int(*Block(F, A, #return_type(F)), at);

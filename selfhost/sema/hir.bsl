@@ -32,7 +32,7 @@ pub const Env = HashMap([]const u8, Value);
 
 // 函数在哪个模块里生成：泛型实例可能不在它源码所在的模块（Function.home）
 pub fn emit_unit(f: *const Function) u32 {
-    return f.home orelse f.unit;
+    return f.home ?? f.unit;
 }
 
 pub const Function = struct {
@@ -115,8 +115,7 @@ pub const Global = struct {
     // 可直接使用初值的标量常量。跨模块也不依赖定义所在的目标文件。
     pub fn literal(self: *const Global, ty: *Type) ?*Expr {
         if (self.is_mut or self.is_extern or self.is_threadlocal) return null;
-        const v = self.init;
-        if (v == null) return null;
+        const v = self.init ?? return null;
         if (v.ty != ty) return null;
         return switch (v.data) {
             .int, .float, .bool_ => v,

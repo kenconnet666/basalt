@@ -56,13 +56,12 @@ fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect)) void {
     var line: u32 = 0;
     while (it.next()) |l| {
         line += 1;
-        const d = directive(l);
-        if (d == null) continue;
+        const d = directive(l) ?? continue;
         if (!d.starts_with("error")) continue;
         var rest = d[5..];
         var code: []const u8 = "";
         if (rest.starts_with("(")) {
-            const close = rest.index_of_byte(')') orelse rest.len;
+            const close = rest.index_of_byte(')') ?? rest.len;
             code = rest[1..close];
             rest = if (close < rest.len) rest[close + 1 ..] else "";
         }
@@ -75,7 +74,7 @@ fn parse_expects(a: mem.Allocator, text: []const u8, out: *List(Expect)) void {
 fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8) bool {
     p.tests = marked_test(a, path);
     p.test_runner = p.tests;
-    p.target = load.package_target(a, path) orelse platform.host;
+    p.target = load.package_target(a, path) ?? platform.host;
     return p.load(path);
 }
 
@@ -232,8 +231,7 @@ fn marked_test(a: mem.Allocator, path: []const u8) bool {
 
 // 一行里第一个 `// #` 后面的指令（去掉两头的空白）
 fn directive(l: []const u8) ?[]const u8 {
-    const at = l.index_of("// #");
-    if (at == null) return null;
+    const at = l.index_of("// #") ?? return null;
     return l[at + 4 ..].trim();
 }
 

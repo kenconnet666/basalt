@@ -704,7 +704,7 @@ pub fn decompress(a: mem.Allocator, data: []const u8, container: Container) ![]u
     const run_decompress: Fn() ![]u8 = || => {
         while (true) {
             try out.ensure_capacity(a, out.items.len + 64 * 1024);
-            const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure orelse error.out_of_memory;
+            const n = d.read(out.items.ptr[out.items.len..out.cap]) catch return d.failure ?? error.out_of_memory;
             if (n == 0) break;
             out.items = out.items.ptr[0 .. out.items.len + n];
         }

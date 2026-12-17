@@ -114,8 +114,7 @@ pub const TriMesh = struct {
         var it = edges.iter();
         while (it.next()) |en| {
             if (en.value != 1) { edges.deinit(a); return false; };
-            const back = edges.get(edge_key((en.key & 0xFFFFFFFF) as u32, (en.key >> 32) as u32));
-            if (back == null) { edges.deinit(a); return false; }
+            const back = edges.get(edge_key((en.key & 0xFFFFFFFF) as u32, (en.key >> 32) as u32)) ?? { edges.deinit(a); return false; };
             if (back != 1) { edges.deinit(a); return false; };
         }
         const outcome: !bool = edges.len() > 0;

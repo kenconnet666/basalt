@@ -78,7 +78,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
     }
 
     // e 在 from 下转到哪（层次状态机里子状态没写的找父状态的）；不能发生是 null
-    pub fn next_of(from: S, e: E) S | null {
+    pub fn next_of(from: S, e: E) ?S {
         const k = plan.next[index(from)][event_index(e)];
         if (k == 0) return null;
         return states[k - 1];
@@ -96,8 +96,7 @@ pub const Machine(S: type, E: type, comptime edges: []const Edge(S, E), comptime
     }
 
     pub fn fire(self: *Self, e: E) Transition | !Error {
-        const to = next_of(self.state, e);
-        if (to == null) return error.invalid_transition;
+        const to = next_of(self.state, e) ?? return error.invalid_transition;
         const t = Transition{ .from = self.state, .event = e, .to };
         self.state = to;
         return t;

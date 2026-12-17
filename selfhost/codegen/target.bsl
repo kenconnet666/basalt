@@ -164,13 +164,12 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
     const twice = api.clone_module(m);
     var report: List(u8) = .{};
     run_pipeline(api, twice, tm, "default<O2>,globaldce") catch { const outcome: []u8 = report.to_owned_slice(a).!; api.dispose_module(twice); return outcome; };
-    const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) orelse "";
+    const dump = (process.env_var(a, "BASALT_O2_DUMP") catch null) ?? "";
     var f = api.get_first_function(m);
     while (f) |fv| : (f = api.get_next_function(fv)) {
         if (api.is_declaration(fv) != 0) continue;
         var len: usize = 0;
-        const raw = api.get_value_name2(fv, &len);
-        if (raw == null) continue;
+        const raw = api.get_value_name2(fv, &len) ?? continue;
         const name = raw[0..len];
         // 协程拆出来的函数（ramp 和它的 .resume / .destroy / .cleanup / .noalloc）不算：第一遍的 CoroSplit 以后才看得出能把帧
         // 放进调用方（CoroAnnotationElide），第二遍接着消——LLVM 协程管线本来的先后（clang 一样），不是我们漏了 pass
@@ -196,8 +195,7 @@ pub fn o2_again(api: *const llvm.Api, a: mem.Allocator, m: *llvm.Module, tm: *ll
             report.append_slice(a, fmt.alloc_print(a, $"    {name}: {before} -> {after} instructions\n").!).!;
             if (dump.len != 0) {
                 for which, k in ([_]?*llvm.Value{ fv, g }), [1..) {
-                    const text = api.print_value_to_string(which orelse continue);
-                    if (text == null) continue;
+                    const text = api.print_value_to_string(which ?? continue) ?? continue;
                     io.write_file(io.blocking(), fmt.alloc_print(a, $"{dump}/{name}.{k}.ll").!, c.span(text)) catch {};
                     api.dispose_message(text);
                 }
@@ -239,10 +237,8 @@ pub fn elf_init_arrays(api: *const llvm.Api, m: *llvm.Module) !void {
 }
 
 fn init_array(api: *const llvm.Api, m: *llvm.Module, name: [*:0]const u8, section: []const u8) !void {
-    const table = api.get_named_global(m, name);
-    if (table == null) return;
-    const entries = api.get_initializer(table);
-    if (entries == null) return;
+    const table = api.get_named_global(m, name) ?? return;
+    const entries = api.get_initializer(table) ?? return;
     const count = api.get_num_operands(entries);
     for i in [0 .. count as usize) {
         const row = api.get_operand(entries, i as u32);

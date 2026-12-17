@@ -105,7 +105,7 @@ const Cursor = struct {
 
     fn uleb(self: *Cursor) u64 {
         if (self.bad) return 0;
-        return leb128.decode_unsigned(self.b, &self.at) orelse {
+        return leb128.decode_unsigned(self.b, &self.at) ?? {
             self.bad = true;
             return 0;
         };
@@ -113,7 +113,7 @@ const Cursor = struct {
 
     fn sleb(self: *Cursor) i64 {
         if (self.bad) return 0;
-        return leb128.decode_signed(self.b, &self.at) orelse {
+        return leb128.decode_signed(self.b, &self.at) ?? {
             self.bad = true;
             return 0;
         };
@@ -460,11 +460,9 @@ pub const Dwarf = struct {
     fn name_of(self: *const Dwarf, u: *const Unit, d: Die, depth: u32) []const u8 {
         if (d.linkage.len != 0) return d.linkage;
         if (d.name.len != 0) return d.name;
-        const o = d.origin;
-        if (o == null) return "";
+        const o = d.origin ?? return "";
         if (depth >= 4) return "";
-        const ou = self.unit_of(o);
-        if (ou == null) return "";
+        const ou = self.unit_of(o) ?? return "";
         var c = Cursor{ .order = self.s.order, .b = self.s.info, .at = o };
         const od = self.read_die(ou, &c);
         _ = u;
@@ -565,8 +563,7 @@ pub const Dwarf = struct {
 
     // 单元的行号程序头：版本、各个常数、目录和文件表（字符串指回段里；表是从 out 分配的）
     fn line_header(self: *const Dwarf, out: mem.Allocator, u: *const Unit) !?LineHeader {
-        const off = u.stmt_list;
-        if (off == null) return null;
+        const off = u.stmt_list ?? return null;
         const sec = self.s.line;
         if (off as usize >= sec.len) return null;
         var c = Cursor{ .order = self.s.order, .b = sec, .at = off as usize };
@@ -771,10 +768,8 @@ pub const Dwarf = struct {
         var d = entry;
         for _ in [0..5) {
             if (d.type_ref) |ref| return ref;
-            const off = d.origin;
-            if (off == null) return null;
-            const u = self.unit_of(off);
-            if (u == null) return null;
+            const off = d.origin ?? return null;
+            const u = self.unit_of(off) ?? return null;
             var c = Cursor{ .order = self.s.order, .b = self.s.info, .at = off };
             d = self.read_die(u, &c);
             if (c.bad) return null;
@@ -834,7 +829,7 @@ pub const Dwarf = struct {
                             var v = Var{ .name = "", .type_ref = type_index as u32, .is_param = d.tag == tag_formal_parameter };
                             var expr = d.loc;
                             if (d.loc_index) |index| {
-                                const base = u.loclists_base orelse 0;
+                                const base = u.loclists_base ?? 0;
                                 const list = location_list(self.s.loclists, base, index, u.offset_size, u.addr_size, self.s.order);
                                 expr = location_v5(list, 0, u.addr_size, u.low_pc, addr, self.s.order, self.s.addr, u.addr_base);
                             } else if (d.loc_offset) |off| {
@@ -867,15 +862,13 @@ pub const Dwarf = struct {
         var at = off;
         var count: u64 = 1;
         for _ in [0..32) {
-            const unit = self.unit_of(at);
-            if (unit == null) return 0;
+            const unit = self.unit_of(at) ?? return 0;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const ty = self.read_die(unit, &cur);
             if (cur.bad) return error.bad_dwarf;
             if (ty.byte_size != 0 or ty.tag == 0x0f) {
                 const size = if (ty.byte_size != 0) ty.byte_size else unit.addr_size as u64;
-                const bytes = #checked_mul(count, size);
-                if (bytes == null) return 0;
+                const bytes = #checked_mul(count, size) ?? return 0;
                 return if (bytes <= 0xffffffff) bytes as u32 else 0;
             }
             if (ty.tag == 0x01 and ty.children) {
@@ -885,17 +878,13 @@ pub const Dwarf = struct {
                     if (cur.bad) return error.bad_dwarf;
                     if (range.tag == 0) break;
                     if (range.tag != 0x21 or range.children or range.lower != 0) return 0;
-                    const n = range.count orelse (#checked_add(range.upper orelse return 0, 1) orelse return 0);
-                    const found_count = #checked_mul(count, n);
-                    if (found_count == null) return 0;
-                    count = found_count;
+                    const n = range.count ?? (#checked_add(range.upper ?? return 0, 1) ?? return 0);
+                    count = #checked_mul(count, n) ?? return 0;
                     dims += 1;
                 }
                 if (dims == 0) return 0;
             } else if (ty.tag != 0x16 and ty.tag != 0x26 and ty.tag != 0x35) return 0;
-            const found_at = ty.type_ref;
-            if (found_at == null) return 0;
-            at = found_at;
+            at = ty.type_ref ?? return 0;
         }
         return 0;
     }
@@ -905,16 +894,13 @@ pub const Dwarf = struct {
         var at = off as usize;
         var hops: u32 = 0;
         while (hops < 16) : (hops += 1) {
-            const u = self.unit_of(at);
-            if (u == null) break;
+            const u = self.unit_of(at) ?? break;
             var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
             const d = self.read_die(u, &cur);
             if (cur.bad) return error.bad_dwarf;
             switch (d.tag) {
                 0x16, 0x26, 0x35 => { // typedef、const、volatile
-                    const found_at2 = d.type_ref;
-                    if (found_at2 == null) return .{ .name = "void", .size = 0, .kind = .other };
-                    at = found_at2;
+                    at = d.type_ref ?? return .{ .name = "void", .size = 0, .kind = .other };
                     continue;
                 },
                 0x24 => { // base_type：DW_ATE_*
@@ -948,15 +934,12 @@ pub const Dwarf = struct {
             var hops: u32 = 0;
             // 先跟 typedef / const 到结构体本身
             while (hops < 16) : (hops += 1) {
-                const u = self.unit_of(at);
-                if (u == null) break;
+                const u = self.unit_of(at) ?? break;
                 var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at };
                 const d = self.read_die(u, &cur);
                 if (cur.bad) return error.bad_dwarf;
                 if (d.tag == 0x16 or d.tag == 0x26 or d.tag == 0x35) {
-                    const found_at3 = d.type_ref;
-                    if (found_at3 == null) break;
-                    at = found_at3;
+                    at = d.type_ref ?? break;
                     continue;
                 }
                 if (d.tag != 0x13 and d.tag != 0x02 and d.tag != 0x17) break;
@@ -997,10 +980,8 @@ pub const Dwarf = struct {
                 }
             }
             if (cur.bad) return error.bad_dwarf;
-            const proc = owner;
-            if (proc == null) continue;
-            const h = (try self.line_header(out, u));
-            if (h == null) continue;
+            const proc = owner ?? continue;
+            const h = (try self.line_header(out, u)) ?? continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var best: ?u64 = null;
@@ -1102,8 +1083,7 @@ pub const Dwarf = struct {
         var best: ?u64 = null;
         var best_line: u32 = 0xffffffff;
         for *u in self.units {
-            const h = (try self.line_header(out, u));
-            if (h == null) continue;
+            const h = (try self.line_header(out, u)) ?? continue;
             var c = Cursor{ .order = self.s.order, .b = h.prog };
             var st = LineState{ .is_stmt = h.default_is_stmt };
             var matches: List(?bool) = .{}; // 文件号 → 路径结尾对不对（算过的缓存）
@@ -1360,25 +1340,17 @@ fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, 
         switch (kind) {
             0 => return fallback,
             1 => { // DW_LLE_base_addressx
-                const found_base = indexed_addr(addresses, addr_base, cur.uleb(), width, order);
-                if (found_base == null) return "";
-                base = found_base;
+                base = indexed_addr(addresses, addr_base, cur.uleb(), width, order) ?? return "";
                 if (cur.bad) return "";
                 continue;
             },
             2, 3 => { // DW_LLE_startx_endx、DW_LLE_startx_length
-                const found_lo = indexed_addr(addresses, addr_base, cur.uleb(), width, order);
-                if (found_lo == null) return "";
-                lo = found_lo;
-                hi = if (kind == 2) indexed_addr(addresses, addr_base, cur.uleb(), width, order) orelse return "" else #checked_add(lo, cur.uleb()) orelse return "";
+                lo = indexed_addr(addresses, addr_base, cur.uleb(), width, order) ?? return "";
+                hi = if (kind == 2) indexed_addr(addresses, addr_base, cur.uleb(), width, order) ?? return "" else #checked_add(lo, cur.uleb()) ?? return "";
             },
             4 => { // DW_LLE_offset_pair
-                const found_lo2 = #checked_add(base, cur.uleb());
-                if (found_lo2 == null) return "";
-                lo = found_lo2;
-                const found_hi = #checked_add(base, cur.uleb());
-                if (found_hi == null) return "";
-                hi = found_hi;
+                lo = #checked_add(base, cur.uleb()) ?? return "";
+                hi = #checked_add(base, cur.uleb()) ?? return "";
             },
             5 => {}, // DW_LLE_default_location
             6 => {
@@ -1388,7 +1360,7 @@ fn location_v5(data: []const u8, offset: u64, width: u8, initial: u64, pc: u64, 
             },
             7, 8 => {
                 lo = cur.uint(width);
-                hi = if (kind == 7) cur.uint(width) else (#checked_add(lo, cur.uleb()) orelse return "");
+                hi = if (kind == 7) cur.uint(width) else (#checked_add(lo, cur.uleb()) ?? return "");
             },
             else => return "",
         }
@@ -1440,7 +1412,7 @@ fn strx(u: *const Unit, s: Sections, idx: u64) []const u8 {
 }
 
 fn addrx(u: *const Unit, s: Sections, idx: u64) u64 {
-    return indexed_addr(s.addr, u.addr_base, idx, u.addr_size, s.order) orelse 0;
+    return indexed_addr(s.addr, u.addr_base, idx, u.addr_size, s.order) ?? 0;
 }
 
 fn is_addr_form(form: u64) bool {
@@ -1515,9 +1487,9 @@ test "DWARF：序言终点只属于紧接着的一条行记录" {
     const header = LineHeader{ .version = 5, .addr_size = 8, .prog, .opcode_base = 13 };
     var cur = Cursor{ .b = prog };
     var state = LineState{ .is_stmt = true };
-    const first = Dwarf.next_row(header, &cur, &state) orelse unreachable;
-    const second = Dwarf.next_row(header, &cur, &state) orelse unreachable;
-    const end = Dwarf.next_row(header, &cur, &state) orelse unreachable;
+    const first = Dwarf.next_row(header, &cur, &state) ?? unreachable;
+    const second = Dwarf.next_row(header, &cur, &state) ?? unreachable;
+    const end = Dwarf.next_row(header, &cur, &state) ?? unreachable;
     try #expect(first.address == 0 and first.prologue_end);
     try #expect(second.address == 4 and !second.prologue_end);
     try #expect(end.end_seq and !end.prologue_end and !cur.bad);

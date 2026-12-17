@@ -153,8 +153,7 @@ pub const Body = struct {
     fn narrowable(self: *Body, l: *hir.Local) bool {
         if (!l.is_mut) return true;
         if (self.func == null) return false;
-        const body = self.func.!.decl.body;
-        if (body == null) return false;
+        const body = self.func.!.decl.body ?? return false;
         var all: List(*ast.Node) = .{};
         defer all.deinit(self.al());
         ast.walk(self.al(), body, &all).!;
@@ -226,8 +225,7 @@ pub const Body = struct {
             if (remaining != null) return null;
             remaining = i as u32;
         }
-        const k = remaining;
-        if (k == null) return null;
+        const k = remaining ?? return null;
         const ty = variants[k].payload;
         if (ty.data == .void_) return null;
         return mk(self, ty, span, .{ .payload = .{ .base = local_ref(self, l, span), .variant = k, .checked = false } });
@@ -235,10 +233,8 @@ pub const Body = struct {
 
     // 局部的类型别名（const W = #Int(.unsigned, 64);）：名字是这样一个常量时给它的类型
     pub fn local_type(self: *Body, name: []const u8) ?*Type {
-        const l = self.find_local(name);
-        if (l == null) return null;
-        const e = const_init(self, l);
-        if (e == null) return null;
+        const l = self.find_local(name) ?? return null;
+        const e = const_init(self, l) ?? return null;
         if (e.data != .type_value) return null;
         l.used = true;
         return e.data.type_value;
@@ -580,8 +576,7 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
             register_close(b, blk, s, stmts);
             continue;
         }
-        const h = stmt(b, s);
-        if (h == null) continue;
+        const h = stmt(b, s) ?? continue;
         blk.stmts.push(b.al(), h).!;
         if (k + 1 < stmts.len and !diverges(h) and diverges_here(h)) {
             skip_stmts(b, stmts[k + 1 ..]);
@@ -612,7 +607,7 @@ fn register_close(b: *Body, blk: *hir.Block, n: *ast.Node, stmts: []*ast.Node) v
     const callback = expr(b, args[0], ty);
     if (is_err(callback.ty)) return;
     // 只有已登记的回调直接释放捕获的资源，才替外层记一次释放。
-    const closure = if (callback.data == .stmt_expr) callback.data.stmt_expr.value orelse callback else callback;
+    const closure = if (callback.data == .stmt_expr) callback.data.stmt_expr.value ?? callback else callback;
     if (closure.data == .make_closure and args[0].data == .lambda) {
         if (args[0].data.lambda.body) |action| {
             for local in closure.data.make_closure.func.captured {
@@ -655,8 +650,7 @@ pub fn block(b: *Body, n: *ast.Node, stmts: []*ast.Node) *hir.Block {
 // 分支体的第一句是 #branch_hint(.likely / .unlikely / .cold / .unpredictable)：认下这句（查体时不再报放错了地方），给出提示。
 // 实参不对的在查那句时报（builtins.bsl），这里当没有
 pub fn branch_hint(b: *Body, body: ?*ast.Node) hir.Hint {
-    const n = body;
-    if (n == null) return .none;
+    const n = body ?? return .none;
     if (n.data != .block or n.data.block.stmts.len == 0) return .none;
     const first = n.data.block.stmts[0];
     if (first.data != .builtin_call or !(first.data.builtin_call.name == "branch_hint")) return .none;
@@ -699,7 +693,7 @@ pub fn branch(b: *Body, n: *ast.Node) *hir.Stmt {
     b.push_scope();
     const s = stmt(b, n);
     b.pop_scope();
-    return s orelse st(b, n.span, .{ .block = new_block(b, n.span) });
+    return s ?? st(b, n.span, .{ .block = new_block(b, n.span) });
 }
 
 pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
@@ -729,7 +723,7 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 const taken: ?*ast.Node = if (yes) i.then else i.otherwise;
                 const s = if (taken != null) branch(b, taken) else null;
                 const always = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true });
-                return st(b, n.span, .{ .if_ = .{ .cond = always, .then = s orelse st(b, n.span, .{ .block = new_block(b, n.span) }), .otherwise = null } });
+                return st(b, n.span, .{ .if_ = .{ .cond = always, .then = s ?? st(b, n.span, .{ .block = new_block(b, n.span) }), .otherwise = null } });
             }
             b.runtime_depth += 1; // 运行时才知道走哪支
             const saved = b.facts.items.len;
@@ -750,14 +744,12 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
         .return_expr => |value| return return_stmt(b, n, value),
         .throw_expr => |value| return throw_stmt(b, n, value),
         .break_expr => |label| {
-            const l = find_loop(b, label, n.span, true);
-            if (l == null) return null;
+            const l = find_loop(b, label, n.span, true) ?? return null;
             l.used_break = true;
             return st(b, n.span, .{ .break_ = .{ .target = l.w } });
         },
         .continue_expr => |cn| {
-            const l = find_loop(b, cn.label, n.span, false);
-            if (l == null) return null;
+            const l = find_loop(b, cn.label, n.span, false) ?? return null;
             if (l.dispatch) |cur| { // continue :sw 值：带标签的 switch 再分派一次
                 const v = cn.value;
                 if (v == null) {
@@ -917,8 +909,7 @@ fn can_fail(ret: *Type) bool {
 
 // throw e：同 return，但值必须是错误（error.名字，或者接住的错误原样再抛）
 fn throw_stmt(b: *Body, n: *ast.Node, value: *ast.Node) ?*hir.Stmt {
-    const s = return_stmt(b, n, value);
-    if (s == null) return null;
+    const s = return_stmt(b, n, value) ?? return null;
     if (b.func != null and can_fail(fn_body_ret(b.func.!)) and !is_error_return(s)) rep(b, "S002", value.span, $"'throw' needs an error, like 'throw error.name'; use 'return' for a value");
     return s;
 }
@@ -1046,9 +1037,7 @@ fn trace_origin(v: *hir.Expr) ?bool {
     }
     var code = v;
     if (v.data == .union_init and v.ty.data == .union_ and v.ty.data.union_.choice) {
-        const found_code = v.data.union_init.payload;
-        if (found_code == null) return null;
-        code = found_code;
+        code = v.data.union_init.payload ?? return null;
     }
     if (code.ty.error_base == null) return null;
     if (code.data == .int) return true;
@@ -1111,8 +1100,7 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
 }
 
 pub fn resource_type(t: *Type) bool {
-    const nd = t.named();
-    if (nd == null) return false;
+    const nd = t.named() ?? return false;
     return nd.methods.contains("deinit");
 }
 
@@ -1167,7 +1155,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     } else {
         rep(b, "S019", v.name_span, $"a local needs an initial value (write '= undefined' to leave it uninitialized)");
     }
-    var ty = t orelse b.tt().error_t;
+    var ty = t ?? b.tt().error_t;
     if (ty.data == .void_ or ty.data == .noreturn) {
         rep(b, "S002", v.name_span, $"a variable can't have type {tname(b, ty)}");
         ty = b.tt().error_t;
@@ -1518,12 +1506,10 @@ fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
         if (s.data != .var_decl) continue;
         const v = s.data.var_decl;
         if (v.pattern != null or v.is_comptime or v.name.len == 0 or v.name == "_") continue;
-        const l = b.find_local(v.name);
-        if (l == null) continue;
+        const l = b.find_local(v.name) ?? continue;
         if (!resource_type(l.ty)) continue;
         for sj, j in stmts[i + 1 ..], [i + 1 ..) {
-            const call = deinit_call(sj, v.name);
-            if (call == null) continue;
+            const call = deinit_call(sj, v.name) ?? continue;
             if (j + 1 < stmts.len and stmts[j + 1].data == .return_expr) {
                 if (stmts[j + 1].data.return_expr) |value| {
                     if (value.data == .ident and value.data.ident == v.name) {
@@ -1589,16 +1575,15 @@ fn switch_const(b: *Body, item: *ast.Node, sty: *Type) ?i512 {
 // switch 的内部表示仍用闭区间。先检查空区间，避免在最小值或最大值处对端点作越界运算。
 fn switch_bounds(b: *Body, item: *ast.Node, t: *Type) ?hir.Range {
     const r = item.data.switch_range;
-    const tag = types.int_repr(t);
-    if (tag == null) return null;
+    const tag = types.int_repr(t) ?? return null;
     const info = tag.data.int;
     const domain = info.switch_domain();
     if ((r.lo == null or r.hi == null) and domain == null) {
         rep(b, "S002", item.span, $"an unbounded pattern needs an integer type of at most 511 bits");
         return null;
     }
-    var lo = if (r.lo) |x| switch_const(b, x, t) orelse return null else domain.!.lo;
-    var hi = if (r.hi) |x| switch_const(b, x, t) orelse return null else domain.!.hi;
+    var lo = if (r.lo) |x| switch_const(b, x, t) ?? return null else domain.!.lo;
+    var hi = if (r.hi) |x| switch_const(b, x, t) ?? return null else domain.!.hi;
     if (lo > hi or (lo == hi and ((r.lo != null and r.open_left) or (r.hi != null and !r.inclusive)))) {
         rep(b, "S002", item.span, $"the range is empty (its start is bigger than its end)");
         return null;
@@ -1644,8 +1629,7 @@ fn ct_key(b: *Body, subj: *hir.Expr, ut: ?*types.UnionInfo) ?CtKey {
         .str => |s| return .{ .name = s },
         .error_const => |name| return .{ .name },
         .union_init => |u| {
-            const t = ut;
-            if (t == null) return null;
+            const t = ut ?? return null;
             return .{ .int = t.tag.!.data.enum_.members.items[u.variant].value as i512 };
         },
         else => return null,
@@ -1703,8 +1687,7 @@ fn prong_body(b: *Body, pr: *ast.Prong, s: Subject, variants: []u32, tuple_varia
 
 // 处理过的闭区间是不是盖住了这个整数类型的全部值
 fn covers_all(b: *Body, seen: []SeenRange, t: *Type) bool {
-    const domain = t.data.int.switch_domain();
-    if (domain == null) return false;
+    const domain = t.data.int.switch_domain() ?? return false;
     const sorted = mem.dupe(b.al(), SeenRange, seen).!;
     sorted.sort_by(less_range);
     var need = domain.lo;
@@ -1768,7 +1751,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
     // 被 switch 的值编译期就知道（builtin.os、#type_kind(T)、常量）：分支的项照常查（重复、穷尽），体只查走到的那个，
     // 别的不查也不生成（同 Zig，同编译期就知道条件的 if）。带标签的（运行时再分派）、有守卫的、按元组分的照常
     const ct: ?CtKey = if (usable and sw.label.len == 0 and !guarded_any and !tup) ct_key(b, subj, ut) else null;
-    const kc = ct orelse CtKey{};
+    const kc = ct ?? CtKey{};
     var ct_prongs: List(CtProng) = .{};
     // 带标签的 switch（sw: switch (x) { … continue :sw y; … }，syntax.md 第 7 节，同 Zig 0.14）：被 switch 的值放进隐藏的变量，
     // 整个包在一个循环里；continue :sw y 把 y 写进去再分派一次，分支走完跳出循环
@@ -1869,8 +1852,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                     rep(b, "S002", item.span, $"a range ('a...b') works on integers");
                     continue;
                 }
-                const bounds = switch_bounds(b, item, sty);
-                if (bounds == null) continue;
+                const bounds = switch_bounds(b, item, sty) ?? continue;
                 const lo = bounds.lo;
                 const hi = bounds.hi;
                 if (!mark_seen(b, &seen, lo, hi, item.span, "part of this range", guarded)) continue;
@@ -1885,7 +1867,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             var what: []const u8 = "";
             if (ut != null) {
                 var i: usize = undefined;
-                if (xp.variant) |known| i = known else if (ut.choice) i = choice_index(b, ut, item) orelse continue else {
+                if (xp.variant) |known| i = known else if (ut.choice) i = choice_index(b, ut, item) ?? continue else {
                     if (item.data != .enum_lit) {
                         rep(b, "S002", item.span, $"a union's prong names a variant: '.name'");
                         continue;
@@ -1904,9 +1886,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
                 const name = ut.variants.items[i].name;
                 what = if (ut.choice) name else fmt.alloc_print(b.al(), $"'.{name}'").!;
             } else {
-                const found_v = switch_const(b, item, sty);
-                if (found_v == null) continue;
-                v = found_v;
+                v = switch_const(b, item, sty) ?? continue;
                 what = if (item.data == .enum_lit) fmt.alloc_print(b.al(), $"'.{item.data.enum_lit}'").! else if (is_bool) (if (v == 0) "false" else "true") else fmt.alloc_print(b.al(), $"{v}").!;
             }
             if (!mark_seen(b, &seen, v, v, item.span, what, guarded)) continue;
@@ -1989,7 +1969,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
         }
     }
     if (ct != null) { // 编译期的 switch：同编译期的 if，包在 if (true) 里（走到的那支走不下去时后面的不查，见 push_stmts）
-        const then = ct_then orelse st(b, n.span, .unreachable_); // 没有对上的分支：不穷尽，上面报过
+        const then = ct_then ?? st(b, n.span, .unreachable_); // 没有对上的分支：不穷尽，上面报过
         outer.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = mk(b, tt.bool_t, n.span, .{ .bool_ = true }), .then, .otherwise = null } })).!;
         const outcome: ?*hir.Stmt = st(b, n.span, .{ .block = outer });
         seen_names.deinit(b.al());
@@ -2041,15 +2021,13 @@ fn ct_prong(b: *Body, prongs: []Expanded, cps: []CtProng, facts: Subject, result
     const chosen: ?*ast.Node = if (taken) |t| prongs[cps[t].pi].prong.body else null;
     var skipped: List(*ast.Node) = .{};
     for cp in cps {
-        const body = prongs[cp.pi].prong.body;
-        if (body == null) continue;
+        const body = prongs[cp.pi].prong.body ?? continue;
         if ((chosen != null and chosen.! == body) or skipped.items.contains(body)) continue;
         skipped.push(b.al(), body).!;
         mark_used_in(b, body);
         shadow(b, body, true, prongs[cp.pi].prong.captures); // 捕获也登记上（LSP 的着色、跳转）
     }
-    const t = taken;
-    if (t == null) { skipped.deinit(b.al()); return null; }
+    const t = taken ?? { skipped.deinit(b.al()); return null; };
     const pr = &prongs[cps[t].pi].prong;
     _ = branch_hint(b, pr.body); // 认下体里的 #branch_hint（查体时不报放错了地方）
     b.runtime_depth -= 1;
@@ -2110,8 +2088,7 @@ fn eq_key(b: *Body, key: *hir.Expr, v: *hir.Expr, span: ast.Span) *hir.Expr {
 }
 
 fn any_of(b: *Body, a: ?*hir.Expr, x: *hir.Expr) *hir.Expr {
-    const l = a;
-    if (l == null) return x;
+    const l = a ?? return x;
     return mk_at(b, b.tt().bool_t, x.span, .{ .logical = .{ .is_and = false, .lhs = l, .rhs = x } });
 }
 
@@ -2155,8 +2132,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
                 rep(b, "S002", p.span, $"a range ('a...b') works on integers known at compile time");
                 return null;
             }
-            const bounds = switch_bounds(b, p, et);
-            if (bounds == null) return null;
+            const bounds = switch_bounds(b, p, et) ?? return null;
             const lo = mk(b, et, p.span, .{ .int = bounds.lo });
             const hi = mk(b, et, p.span, .{ .int = bounds.hi });
             const ge = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .ge, .lhs = elem, .rhs = lo } });
@@ -2173,7 +2149,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
         }
         all = if (all) |a| mk(b, tt.bool_t, item.span, .{ .logical = .{ .is_and = true, .lhs = a, .rhs = cond } }) else cond;
     }
-    return all orelse mk(b, tt.bool_t, item.span, .{ .bool_ = true });
+    return all ?? mk(b, tt.bool_t, item.span, .{ .bool_ = true });
 }
 
 // 元组上 switch 的捕获 |.{ x, _ }|：按位置拿，匹配了变体的位置是它的载荷（没有载荷的是那个元素），别的是那个元素
@@ -2349,8 +2325,7 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     }
     const total = count.!;
     for o, k in open, [0..) {
-        const from = o;
-        if (from == null) continue;
+        const from = o ?? continue;
         for i in [0..total) { seqs[k].push(b.al(), mk(b, tt.usize_t(), f.operands[k].span, .{ .int = from + (i as i512) })).!; }
     }
     if (total == 0) { // 一遍都不转（空的 #fields、占位的类型）：体不查，里面的名字算用过；LSP 照样试查一遍要里面的名字（捕获的类型不知道）
@@ -2871,17 +2846,14 @@ fn async_fn(b: *Body, func: *hir.Function) void {
 
 // 类型里叫 name 的类型成员（pub const Yield = T）
 fn member_type(w: *World, t: *Type, name: []const u8) ?*Type {
-    const m = type_member(w, t, name);
-    if (m == null) return null;
+    const m = type_member(w, t, name) ?? return null;
     return if (m.kind == .type) m.ty else null;
 }
 
 // Promise 的约定：结构体，字段 0 是 v、字段 1 是等它的协程；对上给 v
 fn promise_of(ps: ?*Type, v: ?*Type) ?*Type {
-    const p = ps;
-    if (p == null) return null;
-    const x = v;
-    if (x == null) return null;
+    const p = ps ?? return null;
+    const x = v ?? return null;
     if (p.data != .struct_ or p.data.struct_.fields.items.len < 2 or p.data.struct_.fields.items[0].ty != x) return null;
     return x;
 }
@@ -2948,13 +2920,11 @@ fn await_awaiter(b: *Body, n: *ast.Node, value: *ast.Node, x: *hir.Expr) ?*hir.E
     const w = b.x.c.w;
     const p = x.ty.data == .pointer and !x.ty.data.pointer.many;
     const nt = if (p) x.ty.data.pointer.elem else x.ty;
-    const nd = nt.named();
-    if (nd == null) return null;
+    const nd = nt.named() ?? return null;
     if (!nd.methods.contains("await_suspend") or !nd.methods.contains("await_resume")) return null;
     const s = n.span;
     const sus = method_of(w, nt, "await_suspend").!;
-    const sus_t = sus.ty;
-    if (sus_t == null) return error_expr(b, s);
+    const sus_t = sus.ty ?? return error_expr(b, s);
     const sp = sus_t.data.function.params;
     const hp_ok = sp.len == 2 and sp[1].data == .pointer and !sp[1].data.pointer.many and sp[1].data.pointer.elem == tt.anyopaque();
     if (!self_ptr(sus, nt) or !hp_ok or sus_t.data.function.ret.data != .bool_) {
@@ -2975,14 +2945,12 @@ fn await_awaiter(b: *Body, n: *ast.Node, value: *ast.Node, x: *hir.Expr) ?*hir.E
     const aw = mem.create(b.al(), hir.Await).!;
     aw.* = .{ .task = self, .promise = null, .suspend = sus };
     body.stmts.push(b.al(), st(b, s, .{ .expr = mk(b, tt.void_t, s, .{ .await_ = aw }) })).!;
-    const v = method_call(b, local_ref(b, l, s), "await_resume", &.{}, s);
-    if (v == null) return error_expr(b, s);
+    const v = method_call(b, local_ref(b, l, s), "await_resume", &.{}, s) ?? return error_expr(b, s);
     return stmt_expr(b, v.ty, s, body, v);
 }
 
 fn self_ptr(f: *hir.Function, nt: *Type) bool {
-    const sig = f.ty;
-    if (sig == null) return false;
+    const sig = f.ty ?? return false;
     const ps = sig.data.function.params;
     return ps.len != 0 and ps[0].data == .pointer and !ps[0].data.pointer.many and ps[0].data.pointer.elem == nt;
 }
@@ -3082,11 +3050,11 @@ fn comptime_local(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     } else {
         rep(b, "S019", v.name_span, $"a comptime var needs an initial value (write '= undefined' to fill it in later)");
     }
-    const ty = t orelse b.tt().error_t;
+    const ty = t ?? b.tt().error_t;
     const l = declare_local(b, v.name, v.name_span, ty, !v.is_const);
     var c: ?*hir.Expr = null;
     if (init != null and !is_err(ty) and !is_err(init.!.ty)) c = if (is_constant(init.!)) init else ct_eval(b, init.!, b.at(v.value.!.span), false);
-    b.ct_values.put(b.al(), l, c orelse error_expr(b, n.span)).!; // 算不了：读到的地方不再连带报错
+    b.ct_values.put(b.al(), l, c ?? error_expr(b, n.span)).!; // 算不了：读到的地方不再连带报错
     if (l.is_mut) b.ct_vars.put(b.al(), l, b.runtime_depth).!;
     return st(b, n.span, .{ .block = new_block(b, n.span) });
 }
@@ -3136,7 +3104,7 @@ fn comptime_assign(b: *Body, n: *ast.Node, a: ast.Assign, cv: CtVar) ?*hir.Stmt 
         if (s != null) pre.stmts.push(b.al(), s).!;
         now = ct_eval(b, stmt_expr(b, l.ty, n.span, pre, local_ref(b, l, n.span)), b.at(n.span), false);
     }
-    b.ct_values.put(b.al(), l, now orelse old).!;
+    b.ct_values.put(b.al(), l, now ?? old).!;
     return empty;
 }
 
@@ -3150,8 +3118,7 @@ fn comptime_block(b: *Body, blk_n: *ast.Node, at: ast.Span) *hir.Stmt {
     var vars: List(CtVal) = .{};
     var it = b.ct_vars.iter();
     while (it.next()) |e| {
-        const v = b.ct_values.get(e.key);
-        if (v == null) continue;
+        const v = b.ct_values.get(e.key) ?? continue;
         if (b.find_local(e.key.name) == e.key) vars.push(b.al(), .{ .local = e.key, .value = v }).!;
     }
     for x in vars.items { _ = b.ct_values.remove(x.local); }
@@ -3198,7 +3165,7 @@ pub fn note_made_chain(w: *World, first_diag: usize, func: *hir.Function) void {
     while (f) |g| : (depth += 1) {
         if (depth >= 8) break;
         // 泛型类型实例的方法：第一次调它的地方（它的 site 是类型实例造出来的地方）；泛型函数的实例：造它的地方
-        const at = w.first_call.get(g) orelse (if (g.site.end > g.site.begin) g.site else break);
+        const at = w.first_call.get(g) ?? (if (g.site.end > g.site.begin) g.site else break);
         w.note_since(first_diag, at, fmt.alloc_print(w.a, $"in '{g.display}', used here").!);
         f = g.made_in;
     }
@@ -3250,8 +3217,7 @@ fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, paylo
         return null;
     }
     const u = value.ty.data.union_;
-    const i = choice_index(b, u, bin.rhs);
-    if (i == null) return null;
+    const i = choice_index(b, u, bin.rhs) ?? return null;
     const tmp = hidden_local(b, "__is", value.ty, bin.lhs.span);
     pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, value)).!;
     payload.* = mk(b, u.variants.items[i].payload, c.span, .{ .payload = .{ .base = local_ref(b, tmp, bin.lhs.span), .variant = i as u32, .checked = false } });
@@ -3320,8 +3286,7 @@ pub fn cond_capture(b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.C
     if (else_c != null) {
         if (!is_err(o.ty)) rep(b, "S002", else_c.span, $"'else |e|' needs an error union, found {tname(b, o.ty)}");
     }
-    const cap = c;
-    if (cap == null) return if (o.ty.data == .bool_) o else null;
+    const cap = c ?? return if (o.ty.data == .bool_) o else null;
     return capture_subject(b, o, cond, cap, pre, payload);
 }
 
@@ -3572,8 +3537,7 @@ pub fn const_int(e: *const hir.Expr) ?i512 {
         .int => |v| return v,
         .global => |g| {
             if (g.is_mut) return null;
-            const init = g.init;
-            if (init == null) return null;
+            const init = g.init ?? return null;
             return const_int(init);
         },
         .cast => |c| {
@@ -3627,10 +3591,8 @@ fn const_init(b: *Body, l: *hir.Local) ?*hir.Expr {
 
 // 正在查的是类型函数（返回 type 的函数：整个在编译期跑）
 pub fn in_type_fn(b: *const Body) bool {
-    const f = b.func;
-    if (f == null) return false;
-    const t = f.ty;
-    if (t == null) return false;
+    const f = b.func ?? return false;
+    const t = f.ty ?? return false;
     return t.data.function.ret.data == .meta;
 }
 
@@ -3664,7 +3626,7 @@ pub fn fold(b: *Body, e: *hir.Expr, at: ast.Span) ?*hir.Expr {
 // 编译期就知道的值折成常量（常量、初值是常量的 const 局部变量、常量的全局、它们不调函数算出来的）；不知道的原样返回，不报错
 pub fn ct_value(b: *Body, e: *hir.Expr) *hir.Expr {
     if (is_constant(e) or !ct_leaves(b, e)) return e;
-    return ct_eval(b, e, e.span, true) orelse e;
+    return ct_eval(b, e, e.span, true) ?? e;
 }
 
 fn ct_leaves(b: *Body, e: *hir.Expr) bool {
@@ -3764,7 +3726,7 @@ pub fn mark_used_in(b: *Body, n: *ast.Node) void {
 pub fn check_outside(x: Ctx, n: *ast.Node, want: ?*Type) *hir.Expr {
     var b = Body{ .x };
     const e = expr(&b, n, want);
-    return fold(&b, e, n.span) orelse e;
+    return fold(&b, e, n.span) ?? e;
 }
 
 // 编译期的整数（数组的长度、枚举成员的值……）：算不了的是 null；failed 是报过错（不再连着报）
