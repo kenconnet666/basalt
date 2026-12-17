@@ -171,7 +171,8 @@ static _Thread_local bool bs_in_stack_trace;
 // ---------------------------------------------------------------- 崩溃处理（std.md 第 0.1 节）：访问违例、栈溢出……
 // 打出是什么、正在跑的测试（有的话）、调用栈，退出码 102（panic 是 101）。调试器挂着时不管（让调试器停在出事的地方）。
 
-static _Thread_local const char *bs_current_test; // 这个线程上正在跑的测试的名字（bs_test_call 设）
+void bs_test_abort(void);
+const char *bs_current_test(void); // 这个线程上正在跑的测试的名字（std.diag.runner）
 
 static void bs_crash_frames(void **pcs, uint32_t n) {
     if (bs_in_stack_trace) return;
@@ -244,7 +245,7 @@ static uint32_t bs_walk_context(CONTEXT ctx, HANDLE thread, void **pcs, uint32_t
 
 static LONG WINAPI bs_crash_filter(EXCEPTION_POINTERS *info) {
     bs_out_dump(); // 这个测试到出事为止的输出
-    BsCrash c = { info, nullptr, bs_current_test };
+    BsCrash c = { info, nullptr, bs_current_test() };
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &c.thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
     HANDLE t = CreateThread(nullptr, 1 << 20, bs_crash_report, &c, 0, nullptr);
     if (t) WaitForSingleObject(t, 10000);
@@ -373,7 +374,7 @@ static void bs_crash_signal(int sig, siginfo_t *si, void *uctx) {
     else if (sig == SIGILL) snprintf(what, sizeof what, "illegal instruction");
     else snprintf(what, sizeof what, "arithmetic exception (signal %d)", sig);
     bs_out_dump(); // 这个测试到出事为止的输出
-    bs_crash_header(what, bs_current_test);
+    bs_crash_header(what, bs_current_test());
     void *pcs[64];
     uint32_t n = bs_capture_stack(pcs, 64, 0); // 经信号帧往上走到出事的函数
     // 展开器没跨过信号帧（静态链接的 musl：sigreturn 的跳板没有展开信息）：出事的 PC 不在里面，改按帧指针从出事时的上下文走
@@ -523,27 +524,7 @@ __asm__(".text\n"
         "  mov x0, x20\n"
         "  blr x19\n"
         "  brk #0\n"
-        BS_ASM_END("bs_ctx_start")
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址、FPCR（和 TEB 的栈范围），返回 0；bs_jmp_restore(buf) 全部恢复、
-        // 让 bs_jmp_save 再返回一次（返回 1）
-        BS_ASM_FN("bs_jmp_save") // x0 = uint64_t buf[35]
-        BS_SAVE_REGS("x0")
-        "  stp x29, x30, [x0, #80]\n"
-        "  mov x9, sp\n"
-        "  str x9, [x0, #96]\n"
-        BS_TEB_SAVE("x0")
-        "  mov x0, #0\n"
-        "  ret\n"
-        BS_ASM_END("bs_jmp_save")
-        BS_ASM_FN("bs_jmp_restore") // x0 = buf
-        BS_TEB_LOAD("x0")
-        BS_LOAD_REGS("x0")
-        "  ldp x29, x30, [x0, #80]\n"
-        "  ldr x9, [x0, #96]\n"
-        "  mov sp, x9\n"
-        "  mov x0, #1\n"
-        "  ret\n"
-        BS_ASM_END("bs_jmp_restore"));
+        BS_ASM_END("bs_ctx_start"));
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
     uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
@@ -596,20 +577,7 @@ __asm__(".text\n"
         "  jalr s1\n"
         "  unimp\n"
         "  .cfi_endproc\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n"
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
-        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 2\nbs_jmp_save:\n" // a0 = uint64_t buf[35]
-        BS_RV_SAVE("a0")
-        "  sd sp, 104(a0)\n"
-        "  li a0, 0\n"
-        "  ret\n"
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 2\nbs_jmp_restore:\n" // a0 = buf
-        BS_RV_LOAD("a0")
-        "  ld sp, 104(a0)\n"
-        "  li a0, 1\n"
-        "  ret\n"
-        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+        ".size bs_ctx_start, .-bs_ctx_start\n");
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
     uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
@@ -654,20 +622,7 @@ __asm__(".text\n"
         "  jirl $ra, $s1, 0\n"
         "  break 0\n"
         "  .cfi_endproc\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n"
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
-        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 2\nbs_jmp_save:\n" // a0 = uint64_t buf[35]
-        BS_LA_SAVE("$a0")
-        "  st.d $sp, $a0, 88\n"
-        "  move $a0, $zero\n"
-        "  jr $ra\n"
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 2\nbs_jmp_restore:\n" // a0 = buf
-        BS_LA_LOAD("$a0")
-        "  ld.d $sp, $a0, 88\n"
-        "  addi.w $a0, $zero, 1\n"
-        "  jr $ra\n"
-        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+        ".size bs_ctx_start, .-bs_ctx_start\n");
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
     uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
@@ -725,20 +680,7 @@ __asm__(".text\n"
         "  bctrl\n"
         "  trap\n"
         "  .cfi_endproc\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n"
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp、返回地址，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
-        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 4\nbs_jmp_save:\n" // r3 = 16 对齐的 uint64_t buf[BS_JMP_WORDS]
-        BS_PPC_SAVE("3")
-        "  std 1, 344(3)\n"
-        "  li 3, 0\n"
-        "  blr\n"
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 4\nbs_jmp_restore:\n" // r3 = buf
-        BS_PPC_LOAD("3")
-        "  ld 1, 344(3)\n"
-        "  li 3, 1\n"
-        "  blr\n"
-        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+        ".size bs_ctx_start, .-bs_ctx_start\n");
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
     uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
@@ -784,20 +726,7 @@ __asm__(".text\n"
         "  basr %r14, %r6\n"
         "  .word 0\n" // fn 不返回：0 是非法指令
         "  .cfi_endproc\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n"
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
-        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 4\nbs_jmp_save:\n" // r2 = uint64_t buf[BS_JMP_WORDS]
-        BS_Z_SAVE("%r2")
-        "  stg %r15, 136(%r2)\n"
-        "  lghi %r2, 0\n"
-        "  br %r14\n"
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 4\nbs_jmp_restore:\n" // r2 = buf
-        BS_Z_LOAD("%r2")
-        "  lg %r15, 136(%r2)\n"
-        "  lghi %r2, 1\n"
-        "  br %r14\n"
-        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+        ".size bs_ctx_start, .-bs_ctx_start\n");
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
     uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
@@ -847,19 +776,6 @@ __asm__(".text\n"
         "  break\n" // fn 不返回
         "  .cfi_endproc\n"
         ".size bs_ctx_start, .-bs_ctx_start\n"
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、sp，返回 0；bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）
-        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 3\nbs_jmp_save:\n" // $4 = uint64_t buf[BS_JMP_WORDS]
-        BS_MIPS_SAVE("$4")
-        "  sd $sp, 152($4)\n"
-        "  jr $31\n"
-        "  move $2, $0\n" // 延迟槽
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 3\nbs_jmp_restore:\n" // $4 = buf
-        BS_MIPS_LOAD("$4")
-        "  ld $sp, 152($4)\n"
-        "  jr $31\n"
-        "  li $2, 1\n" // 延迟槽
-        ".size bs_jmp_restore, .-bs_jmp_restore\n"
         ".set pop\n");
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
@@ -908,35 +824,7 @@ __asm__(".text\n"
         "  call *%esi\n"
         "  ud2\n"
         "  .cfi_endproc\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n"
-        ".globl bs_jmp_save\n.type bs_jmp_save, @function\n.p2align 4\nbs_jmp_save:\n" // [esp+4] = uint64_t buf[BS_JMP_WORDS]
-        "  movl 4(%esp), %eax\n"
-        "  movl %ebx, 0(%eax)\n"
-        "  movl %esi, 4(%eax)\n"
-        "  movl %edi, 8(%eax)\n"
-        "  movl %ebp, 12(%eax)\n"
-        "  leal 4(%esp), %ecx\n"
-        "  movl %ecx, 16(%eax)\n"
-        "  movl (%esp), %ecx\n"
-        "  movl %ecx, 20(%eax)\n"
-        "  stmxcsr 24(%eax)\n"
-        "  fnstcw 28(%eax)\n"
-        "  xorl %eax, %eax\n"
-        "  ret\n"
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n.type bs_jmp_restore, @function\n.p2align 4\nbs_jmp_restore:\n" // [esp+4] = buf
-        "  movl 4(%esp), %eax\n"
-        "  ldmxcsr 24(%eax)\n"
-        "  fldcw 28(%eax)\n"
-        "  movl 0(%eax), %ebx\n"
-        "  movl 4(%eax), %esi\n"
-        "  movl 8(%eax), %edi\n"
-        "  movl 12(%eax), %ebp\n"
-        "  movl 16(%eax), %esp\n"
-        "  movl 20(%eax), %ecx\n"
-        "  movl $1, %eax\n"
-        "  jmp *%ecx\n"
-        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+        ".size bs_ctx_start, .-bs_ctx_start\n");
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
     uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
@@ -974,25 +862,7 @@ __asm__(".text\n"
         "  blx r4\n"
         "  udf #0\n"
         "  .fnend\n"
-        ".size bs_ctx_start, .-bs_ctx_start\n"
-        ".globl bs_jmp_save\n.type bs_jmp_save, %function\n.p2align 2\nbs_jmp_save:\n" // r0 = uint64_t buf[BS_JMP_WORDS]
-        "  stm r0, {r4-r11}\n"
-        "  str sp, [r0, #32]\n"
-        "  str lr, [r0, #36]\n"
-        "  add r1, r0, #40\n"
-        "  vstmia r1, {d8-d15}\n"
-        "  mov r0, #0\n"
-        "  bx lr\n"
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n.type bs_jmp_restore, %function\n.p2align 2\nbs_jmp_restore:\n" // r0 = buf
-        "  ldm r0, {r4-r11}\n"
-        "  ldr sp, [r0, #32]\n"
-        "  ldr lr, [r0, #36]\n"
-        "  add r1, r0, #40\n"
-        "  vldmia r1, {d8-d15}\n"
-        "  mov r0, #1\n"
-        "  bx lr\n"
-        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+        ".size bs_ctx_start, .-bs_ctx_start\n");
 
 void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg) {
     uintptr_t top = (uintptr_t)at & ~(uintptr_t)15;
@@ -1007,126 +877,7 @@ void *bs_ctx_make(const BsStack *st, uint8_t *at, void (*fn)(void *), void *arg)
 }
 #elif defined(__i386__)
 #error "32-bit Windows isn't a target (docs/plan.md: user decision 2026-12-14)"
-#elif defined(_WIN32)
-// 有栈协程的切换在 std/core/context.windows-x86_64.bsl（basalt 的裸函数）；这里只剩测试框架跳回用的 bs_jmp_save / restore
-__asm__(".text\n"
-        // bs_jmp_save(buf)：存被调用方保存的寄存器、rsp、返回地址、xmm6..15、MXCSR 和 x87 控制字、TEB 里的栈范围和保证量，返回 0；
-        // bs_jmp_restore(buf) 全部恢复、让 bs_jmp_save 再返回一次（返回 1）。不做 SEH 展开：能从协程的栈跳回主栈
-        ".globl bs_jmp_save\n"
-        ".def bs_jmp_save; .scl 2; .type 32; .endef\n"
-        "bs_jmp_save:\n" // rcx = uint64_t buf[BS_JMP_WORDS]
-        "  movq %rbx, 0(%rcx)\n"
-        "  movq %rbp, 8(%rcx)\n"
-        "  movq %rdi, 16(%rcx)\n"
-        "  movq %rsi, 24(%rcx)\n"
-        "  movq %r12, 32(%rcx)\n"
-        "  movq %r13, 40(%rcx)\n"
-        "  movq %r14, 48(%rcx)\n"
-        "  movq %r15, 56(%rcx)\n"
-        "  leaq 8(%rsp), %rax\n"
-        "  movq %rax, 64(%rcx)\n"
-        "  movq (%rsp), %rax\n"
-        "  movq %rax, 72(%rcx)\n"
-        "  movups %xmm6, 80(%rcx)\n"
-        "  movups %xmm7, 96(%rcx)\n"
-        "  movups %xmm8, 112(%rcx)\n"
-        "  movups %xmm9, 128(%rcx)\n"
-        "  movups %xmm10, 144(%rcx)\n"
-        "  movups %xmm11, 160(%rcx)\n"
-        "  movups %xmm12, 176(%rcx)\n"
-        "  movups %xmm13, 192(%rcx)\n"
-        "  movups %xmm14, 208(%rcx)\n"
-        "  movups %xmm15, 224(%rcx)\n"
-        "  stmxcsr 240(%rcx)\n"
-        "  fnstcw 244(%rcx)\n"
-        "  movq %gs:0x30, %r10\n" // TEB
-        "  movq 0x08(%r10), %rax\n" // StackBase
-        "  movq %rax, 248(%rcx)\n"
-        "  movq 0x10(%r10), %rax\n" // StackLimit
-        "  movq %rax, 256(%rcx)\n"
-        "  movq 0x1478(%r10), %rax\n" // DeallocationStack
-        "  movq %rax, 264(%rcx)\n"
-        "  movq 0x20(%r10), %rax\n" // FiberData
-        "  movq %rax, 272(%rcx)\n"
-        "  movq 0x1748(%r10), %rax\n" // GuaranteedStackBytes
-        "  movq %rax, 280(%rcx)\n"
-        "  xorl %eax, %eax\n"
-        "  ret\n"
-        ".globl bs_jmp_restore\n"
-        ".def bs_jmp_restore; .scl 2; .type 32; .endef\n"
-        "bs_jmp_restore:\n" // rcx = buf
-        "  movq %gs:0x30, %r10\n"
-        "  movq 248(%rcx), %rax\n"
-        "  movq %rax, 0x08(%r10)\n"
-        "  movq 256(%rcx), %rax\n"
-        "  movq %rax, 0x10(%r10)\n"
-        "  movq 264(%rcx), %rax\n"
-        "  movq %rax, 0x1478(%r10)\n"
-        "  movq 272(%rcx), %rax\n"
-        "  movq %rax, 0x20(%r10)\n"
-        "  movq 280(%rcx), %rax\n"
-        "  movq %rax, 0x1748(%r10)\n"
-        "  movups 80(%rcx), %xmm6\n"
-        "  movups 96(%rcx), %xmm7\n"
-        "  movups 112(%rcx), %xmm8\n"
-        "  movups 128(%rcx), %xmm9\n"
-        "  movups 144(%rcx), %xmm10\n"
-        "  movups 160(%rcx), %xmm11\n"
-        "  movups 176(%rcx), %xmm12\n"
-        "  movups 192(%rcx), %xmm13\n"
-        "  movups 208(%rcx), %xmm14\n"
-        "  movups 224(%rcx), %xmm15\n"
-        "  ldmxcsr 240(%rcx)\n"
-        "  fldcw 244(%rcx)\n"
-        "  movq 0(%rcx), %rbx\n"
-        "  movq 8(%rcx), %rbp\n"
-        "  movq 16(%rcx), %rdi\n"
-        "  movq 24(%rcx), %rsi\n"
-        "  movq 32(%rcx), %r12\n"
-        "  movq 40(%rcx), %r13\n"
-        "  movq 48(%rcx), %r14\n"
-        "  movq 56(%rcx), %r15\n"
-        "  movq 64(%rcx), %rsp\n"
-        "  movl $1, %eax\n"
-        "  jmpq *72(%rcx)\n");
-
-#else
-// 有栈协程的切换在 std/core/context.x86_64.bsl（basalt 的裸函数）；这里只剩测试框架跳回用的 bs_jmp_save / restore
-__asm__(".text\n"
-        // bs_jmp_save / bs_jmp_restore：同 Windows 那份（SysV 没有要保存的 xmm、没有 TEB）；布局一样，用到的格子少
-        ".globl bs_jmp_save\n"
-        ".type bs_jmp_save, @function\n"
-        "bs_jmp_save:\n" // rdi = uint64_t buf[35]
-        "  movq %rbx, 0(%rdi)\n"
-        "  movq %rbp, 8(%rdi)\n"
-        "  movq %r12, 32(%rdi)\n"
-        "  movq %r13, 40(%rdi)\n"
-        "  movq %r14, 48(%rdi)\n"
-        "  movq %r15, 56(%rdi)\n"
-        "  leaq 8(%rsp), %rax\n"
-        "  movq %rax, 64(%rdi)\n"
-        "  movq (%rsp), %rax\n"
-        "  movq %rax, 72(%rdi)\n"
-        "  stmxcsr 240(%rdi)\n"
-        "  fnstcw 244(%rdi)\n"
-        "  xorl %eax, %eax\n"
-        "  ret\n"
-        ".size bs_jmp_save, .-bs_jmp_save\n"
-        ".globl bs_jmp_restore\n"
-        ".type bs_jmp_restore, @function\n"
-        "bs_jmp_restore:\n" // rdi = buf
-        "  ldmxcsr 240(%rdi)\n"
-        "  fldcw 244(%rdi)\n"
-        "  movq 0(%rdi), %rbx\n"
-        "  movq 8(%rdi), %rbp\n"
-        "  movq 32(%rdi), %r12\n"
-        "  movq 40(%rdi), %r13\n"
-        "  movq 48(%rdi), %r14\n"
-        "  movq 56(%rdi), %r15\n"
-        "  movq 64(%rdi), %rsp\n"
-        "  movl $1, %eax\n"
-        "  jmpq *72(%rdi)\n"
-        ".size bs_jmp_restore, .-bs_jmp_restore\n");
+// x86_64 的切换在 std/core/context*.bsl（basalt 的裸函数）
 #endif
 
 #if !defined(__x86_64__) // x86_64 的在 std/core/context*.bsl
@@ -1140,28 +891,17 @@ uint8_t *bs_ctx_stack_limit(void *sp) {
 }
 #endif
 
-// panic 时跳回 bs_test_invoke：用上面汇编的 bs_jmp_save / restore（恢复全部被调用方保存的寄存器、不做 SEH 展开）——
-// panic 可能发生在有栈协程的栈上：mingw 的 longjmp 会从协程的栈往主栈展开、查出栈不对（0xC0000028），
-// __builtin_longjmp 又不恢复 rbx / rsi 这些；Windows 上连 TEB 里的栈范围一起换回主栈的（切进协程时换过）
-#if defined(__powerpc64__)
-#define BS_JMP_WORDS 68 // 544 字节：带 v20～v31
-#else
-#define BS_JMP_WORDS 36 // Windows x64 用到 288 字节
-#endif
-[[gnu::returns_twice]] int bs_jmp_save(uint64_t buf[BS_JMP_WORDS]);
-[[noreturn]] void bs_jmp_restore(uint64_t buf[BS_JMP_WORDS]);
-static _Thread_local _Alignas(16) uint64_t bs_test_jmp[BS_JMP_WORDS];
 static bool bs_fuzzing; // libFuzzer 接管 abort，记录触发 panic 的输入
-static _Thread_local bool bs_test_active; // 这个线程正在跑一个测试：panic 时跳回 bs_test_invoke，这个测试算失败、别的照跑
+
+// 测试的边界在 std.diag.runner：测试跑在自己的栈上，panic 时 bs_test_abort 切回运行器（不返回）；不在测试里时它直接返回。
+// 没链测试运行器的程序（普通程序、模糊测试）用这两个空的
+[[gnu::weak]] void bs_test_abort(void) {}
+[[gnu::weak]] const char *bs_current_test(void) { return nullptr; }
 
 // ASan 在 macOS 上默认报完 abort（退出码 134）；同别的平台退出码是 1（用例照它查）。不开 ASan 时没人读它
 #if defined(__APPLE__)
 [[gnu::used, gnu::visibility("default")]] const char *__asan_default_options(void) { return "abort_on_error=0"; }
 #endif
-
-// 跳回来以后清掉“当前协程”（那个协程没跑完，可能跳过了清理）：std.co 链进来时它的定义盖掉这个空的。
-// 弱定义而不是弱引用：Mach-O 的链接器不收没定义的弱引用（ELF、COFF 也都认弱定义）
-[[gnu::weak]] void bs_co_after_panic(void) {}
 
 // 覆盖率的数据：profile 运行时（-fprofile-instr-generate）的强定义盖掉这个空的。它平时在 atexit 里写，panic 不跑 atexit，自己写
 [[gnu::weak]] int __llvm_profile_write_file(void) { return 0; }
@@ -1184,7 +924,7 @@ void bs_panic(const char *msg, const char *file, int line) {
     bs_print_stack();
     bs_flush_stderr();
     bs_stop_in_debugger();
-    if (bs_test_active) bs_jmp_restore(bs_test_jmp);
+    bs_test_abort(); // 在跑测试：切回运行器，这个测试算失败、别的照跑
     bs_out_dump();
     if (bs_fuzzing) abort();
     bs_exit_after_panic(101);
@@ -1192,26 +932,7 @@ void bs_panic(const char *msg, const char *file, int line) {
 
 // ---------------------------------------------------------------- basalt test（build.md 第 3 节）
 // std.diag.runner 导出 bs_test_main，负责筛选、并行调度、按先后报告结果、JSON 事件和语料。
-// 测试分配和输出捕获由 std.diag.runtime 管理，调试器检测归 std.sys。这里只保留非局部返回边界。
-
-// 只有保存跳转点的这层能接住 panic。正常返回的错误写进 *err。
-bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err) {
-    bs_trace_reset();
-    volatile bs_err e = 0;
-    volatile bool panicked = false;
-    bs_test_active = true;
-    bs_current_test = name; // 真崩溃不接：崩溃处理打出是哪个测试，然后结束
-    if (bs_jmp_save(bs_test_jmp) == 0) {
-        e = t->fuzz ? t->fuzz(data, size) : t->each ? t->each(which) : t->fn();
-    } else {
-        panicked = true;
-        bs_co_after_panic();
-    }
-    bs_test_active = false;
-    bs_current_test = nullptr;
-    *err = e;
-    return panicked;
-}
+// 测试分配、输出捕获、接住 panic 都在 std.diag（runtime、runner），调试器检测归 std.sys。
 
 // 整个文件读进来（malloc 的，至少 1 字节）；读不了是空指针
 static uint8_t *bs_read_file(const char *path, size_t *size) {
