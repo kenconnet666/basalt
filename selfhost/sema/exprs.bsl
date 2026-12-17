@@ -236,7 +236,11 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         return mk(b, l.ty, n.span, .{ .local = l });
     }
     if (b.parent != null) { // lambda 里用外层的：经上下文
-        if (outer_local(b, name, n.span)) |e| return e;
+        if (outer_local(b, name, n.span)) |e| {
+            // 外层判过不是 null 的局部常量，闭包里也当它的载荷
+            if (e.ty.data != .optional or b.keep_optional or !b.outer_present(name)) return e;
+            return mk(b, e.ty.data.optional, n.span, .{ .opt_value = .{ .opt = e, .checked = false } });
+        }
     }
     if (b.paste) |pf| {
         if (find_pasted(pf, name) != null) {

@@ -115,6 +115,25 @@ pub const Body = struct {
         self.facts.push(self.al(), .{ .local = base.data.local, .variant = cmp.rhs.data.int as u32, .matches = yes == (cmp.op == .eq) }).!;
     }
 
+    // 闭包体里：外层的 name 是不是判过不是 null（事实记在声明它的那一层或中间的层上）
+    pub fn outer_present(self: *Body, name: []const u8) bool {
+        var p = self.parent;
+        var found: ?*hir.Local = null;
+        while (p != null and found == null) {
+            found = p.!.find_local(name);
+            if (found == null) p = p.!.parent;
+        }
+        if (found == null) return false;
+        var q = self.parent;
+        while (q != null) {
+            for f in q.!.facts.items {
+                if (f.local == found and f.matches) return true;
+            }
+            q = q.!.parent;
+        }
+        return false;
+    }
+
     pub fn narrowed(self: *Body, l: *hir.Local, span: ast.Span) ?*hir.Expr {
         if (self.facts.items.len == 0) return null;
         if (l.ty.data == .optional) { // 判过不是 null 的 ?T：当它的载荷
