@@ -10,7 +10,6 @@ x86-64-v3 的机器（Haswell / Zen 起）、Apple M1 起和 Neoverse 都有，�
 *//
 
 import .kdf.{timing_safe_eql};
-import .chacha.{AuthenticationError};
 
 const V2 = #Vector(2, u64);
 const V4 = #Vector(4, u32);

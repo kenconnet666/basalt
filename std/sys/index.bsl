@@ -3,7 +3,6 @@
 给比 std.diag.log 低的包（std.thread）报警告用的 sys.warn。
 *//
 
-import std.core.io;
 import std.core.fmt;
 
 pub import .posix;

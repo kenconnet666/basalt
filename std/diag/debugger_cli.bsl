@@ -20,7 +20,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
-import .debugger.{Debugger, DebugError, Event, Reg, LocalValue, SourceFrame};
+import .debugger.{Debugger, Event, Reg, LocalValue, SourceFrame};
 
 pub const Result = struct { text: []const u8, quit: bool = false };
 

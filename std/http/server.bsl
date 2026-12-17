@@ -20,7 +20,7 @@ import std.core.mem;
 import std.core.time;
 import std.core.text;
 import std.core.collections.{List};
-import .head.{Head, Header, Error, parse_request, reason, status_has_body, check_header, http_date};
+import .head.{Head, Header, parse_request, reason, status_has_body, check_header, http_date};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
 import .websocket.{WebSocket, accept_key};

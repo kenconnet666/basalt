@@ -43,7 +43,6 @@
 *//
 
 import builtin;
-import std.core.mem;
 import std.core.prof; // --profile 时切换报给 Tracy 的纤程
 
 // 生成器：async fn 返回它、体里 yield 出 T。编译器认的约定（不认名字）：第一个字段是协程的句柄、有 pub const Yield = T

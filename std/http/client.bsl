@@ -23,7 +23,7 @@ import std.tls;
 import std.crypto;
 import std.core.base64;
 import .websocket.{WebSocket, accept_key};
-import .head.{Head, Header, Method, Error, parse_response, check_header, method_name};
+import .head.{Head, Header, Method, parse_response, check_header, method_name};
 import .body.{Input, BodyReader, Framing};
 
 pub const Url = struct {

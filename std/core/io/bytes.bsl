@@ -1,7 +1,7 @@
 // 读写内存（docs/std.md 第 3.3 节）：BytesReader 从一段字节里读；FixedWriter 写进调用方给的缓冲（放不下是 error.no_space）；
 // ListWriter 写进 List(u8)（要分配，要不到是 error.out_of_memory）。fmt.buf_print / fmt.alloc_print 靠后两个。
 
-import std.core.io.{Writer, Reader, Error};
+import std.core.io.{Writer, Reader};
 import std.core.mem;
 import std.core.collections.list.{List};
 

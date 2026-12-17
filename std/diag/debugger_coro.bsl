@@ -5,7 +5,7 @@ import std.core.fmt;
 import std.core.collections.{List};
 import .runtime.coro.{CoroHeader};
 import .sym.frame.{coro_marker};
-import .debugger.{Debugger, Symbols, DebugError, ValueRef, LocalValue, read_value};
+import .debugger.{Debugger, Symbols, ValueRef, LocalValue, read_value};
 
 pub const Suspension = struct {
     handle: u64,

@@ -8,7 +8,6 @@ import std.io;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.collections.{List};
-import .head.{Error};
 
 // 连接上带缓冲的读：buf[start..end] 是读进来还没用的；buf[0..floor] 是当前的头（解析出来的切片指着它），
 // 读正文时只挪它后面的，到读下一个头才放开

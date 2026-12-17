@@ -1,6 +1,5 @@
 // 系统的根证书：Windows 的证书库 ROOT（roots.bsl 的 RootStore.system 调；别的系统的在 roots_system.bsl）
 
-import std.core.mem;
 
 pub fn add_system(roots: *RootStore) !void {
     const name = [_]u16{ 'R', 'O', 'O', 'T', 0 };

@@ -16,7 +16,7 @@ import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List};
 import .lz.{copy_match};
-import .format.{Container, Error, window_len, max_match, length_base, length_extra, dist_base, dist_extra, precode_order, fixed_litlen_lens, gzip_fhcrc, gzip_fextra, gzip_fname, gzip_fcomment};
+import .format.{Container, window_len, max_match, length_base, length_extra, dist_base, dist_extra, precode_order, fixed_litlen_lens, gzip_fhcrc, gzip_fextra, gzip_fname, gzip_fcomment};
 
 // 表项（u32）：
 //   0..3   这一项吃掉的位数（码长；子表指针是主表的位数，子表里的是码长减去主表的位数）

@@ -12,7 +12,7 @@
     while (try lines.read_line(&line_buf)) |line| …
 *//
 
-import std.core.io.{Writer, Reader, Error};
+import std.core.io.{Writer, Reader};
 import std.core.mem;
 
 pub const BufferedWriter = struct {
