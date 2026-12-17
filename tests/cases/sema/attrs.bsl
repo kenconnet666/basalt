@@ -43,7 +43,7 @@ const Old = struct {
 };
 
 const Bits = struct {
-    x: u8 @bits(3), // #error(S025): '@bits' was removed
+    x: u8 @bits(3), // #error(S025): unknown attribute '@bits'
 };
 
 @layout(.packed)

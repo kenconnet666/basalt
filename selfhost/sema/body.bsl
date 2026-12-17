@@ -1146,7 +1146,7 @@ fn surely_present(n: *const ast.Node) bool {
     if (n.data == .int_lit or n.data == .float_lit or n.data == .string_lit or n.data == .istring) return true;
     if (n.data != .binary) return false;
     const op = n.data.binary.op;
-    return op != .kw_orelse and op != .kw_catch;
+    return op != .question2 and op != .kw_catch;
 }
 
 fn assigned_names(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
@@ -1789,7 +1789,7 @@ fn switch_lower(b: *Body, n: *ast.Node, sw: ast.Switch, result: ?*hir.Local, unt
             }
             if (item.data == .switch_range) {
                 if (!sty.is_int()) {
-                    rep(b, "S002", item.span, $"a range ('a...b') works on integers");
+                    rep(b, "S002", item.span, $"an interval ('in [a..b]') works on integers");
                     continue;
                 }
                 const bounds = switch_bounds(b, item, sty) ?? continue;
@@ -2059,7 +2059,7 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
             cond = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .eq, .lhs = mk(b, tag, p.span, .{ .tag_of = elem }), .rhs = tv } });
         } else if (p.data == .switch_range) {
             if (!(et.is_int() or et.data == .enum_)) {
-                rep(b, "S002", p.span, $"a range ('a...b') works on integers known at compile time");
+                rep(b, "S002", p.span, $"an interval ('in [a..b]') works on integers known at compile time");
                 return null;
             }
             const bounds = switch_bounds(b, p, et) ?? return null;
@@ -2196,7 +2196,7 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 ok = false;
                 continue;
             }
-            if (f.operands.len > 1 and r.math and (r.open_left or r.inclusive)) {
+            if (f.operands.len > 1 and (r.open_left or r.inclusive)) {
                 rep(b, "S002", op.span, $"a range alongside another sequence must be [lo..hi) or [lo..)");
                 ok = false;
                 continue;
@@ -2344,7 +2344,7 @@ fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *Raw
         for fd, i in t.data.struct_.fields.items, [0..) { out.push(b.al(), mk(b, fd.ty, at, .{ .field = .{ .base, .index = i as u32 } })); }
         return true;
     }
-    rep(b, "S019", at, $"'comptime' needs a sequence of known length (an array, a tuple, a string constant, #fields(T) or lo..hi), found {tname(b, t)}");
+    rep(b, "S019", at, $"'comptime' needs a sequence of known length (an array, a tuple, a string constant, #fields(T) or [lo..hi)), found {tname(b, t)}");
     return false;
 }
 
@@ -2401,7 +2401,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
     for op in f.operands {
         if (op.data == .range and op.data.range.hi == null) {
             open_ranges += 1;
-            if (open_ranges == 2) rep(b, "S005", op.span, $"a 'for' over several sequences counts with one '0..': the only range is one '0..'");
+            if (open_ranges == 2) rep(b, "S005", op.span, $"a 'for' over several sequences counts with one '[0..)': the only range is one '[0..)'");
         }
     }
     var srcs = List(ForSource).init(b.al());
@@ -2418,7 +2418,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                     broken = true;
                     continue;
                 }
-                if (f.operands.len > 1 and r.math and (r.open_left or r.inclusive)) {
+                if (f.operands.len > 1 and (r.open_left or r.inclusive)) {
                     rep(b, "S002", op.span, $"a range alongside another sequence must be [lo..hi) or [lo..)");
                     broken = true;
                     continue;
@@ -2495,7 +2495,7 @@ fn for_loop(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
         const guard = new_block(b, n.span);
         if (s.open_left) guard.stmts.push(b.al(), step);
         if (s.inclusive) {
-            // lo..=hi：先看 lo <= hi，体走完再看是不是到了 hi（hi 是最大值时也不回绕）
+            // [lo..hi]：先看 lo <= hi，体走完再看是不是到了 hi（hi 是最大值时也不回绕）
             const at_end = mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = .eq, .lhs = local_ref(b, counter, n.span), .rhs = local_ref(b, hi, n.span) } });
             const cont = new_block(b, n.span);
             cont.stmts.push(b.al(), st(b, n.span, .{ .if_ = .{ .cond = at_end, .then = st(b, n.span, .{ .break_ = .{ .target = loop } }), .otherwise = null } }));

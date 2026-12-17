@@ -70,7 +70,7 @@ fn first_size(s: Shape) i32 {
 
 fn sign(x: i32) i32 {
     const s = switch (x) {
-        [-2147483648..-1] => -1 as i32,
+        in [-2147483648..-1] => -1 as i32,
         0 => 0,
         else => 1,
     };

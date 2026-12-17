@@ -150,7 +150,7 @@ fn binary_prec(k: Tok) i32 {
         .kw_or => prec_or,
         .kw_and => prec_and,
         .eq_eq, .bang_eq, .lt, .gt, .lt_eq, .gt_eq, .u_approx, .u_equiv, .u_in, .u_notin, .u_subset, .u_subseteq, .u_supset, .u_supseteq => prec_cmp,
-        .amp, .caret, .pipe, .kw_orelse, .kw_catch, .lt_pipe_gt, .tilde_gt => prec_bit,
+        .amp, .caret, .pipe, .question2, .kw_catch, .lt_pipe_gt, .tilde_gt => prec_bit,
         .shl, .shr, .shl_pipe => prec_shift,
         .plus, .minus, .plus_percent, .minus_percent, .plus_pipe, .minus_pipe, .plus_plus, .lt_gt, .lt_plus_gt, .u_oplus, .u_cup => prec_add,
         .star, .slash, .percent, .star_percent, .star_pipe, .lt_star_gt, .u_otimes, .u_odot, .u_times, .u_cdot, .u_cap => prec_mul,
@@ -456,7 +456,7 @@ const Parser = struct {
         const is_pub = self.accept(.kw_pub);
         var n: ?*Node = null;
         if (self.is_ident("inline") and self.peek(1) == .kw_fn) {
-            self.error_at(self.cur_span(), "'inline fn' was removed; declare 'fn' and pass callbacks inside parentheses");
+            self.error_at(self.cur_span(), "'inline fn' isn't part of basalt: declare 'fn' (LLVM inlines small functions; '@inline(.always)' forces it)");
             _ = self.advance();
         }
         switch (self.cur()) {
@@ -938,7 +938,7 @@ const Parser = struct {
                 self.error_at(lhs.span, "write '(-x) ** n' or '-(x ** n)': a minus sign right before '**' is ambiguous");
             }
             _ = self.advance();
-            const rhs = if (k == .kw_orelse and self.cur() == .l_brace) self.block() else self.binary(if (right_assoc(k)) prec else prec + 1, flags);
+            const rhs = if (k == .question2 and self.cur() == .l_brace) self.block() else self.binary(if (right_assoc(k)) prec else prec + 1, flags);
             lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs } });
             if (prec == prec_cmp) self.reject_chained_comparison();
         }
@@ -974,7 +974,7 @@ const Parser = struct {
                 const e = self.prefix(flags);
                 return self.make(self.since(start), .{ .try_expr = e });
             },
-            .star, .star_star, .question, .kw_orelse => return self.type_prefix(),
+            .star, .star_star, .question, .question2 => return self.type_prefix(),
             .l_bracket => return self.postfix(self.type_prefix(), flags), // [3]u8{ … }
             else => return self.postfix(self.primary(flags), flags),
         }
@@ -997,7 +997,7 @@ const Parser = struct {
     fn type_expr(self: *Parser) *Node {
         if (self.is_ident("Fn") and self.peek(1) == .l_paren) return self.fn_type(true); // Fn(A, B) R
         switch (self.cur()) {
-            .star, .star_star, .l_bracket, .question, .kw_orelse, .bang, .kw_fn => return self.type_prefix(),
+            .star, .star_star, .l_bracket, .question, .question2, .bang, .kw_fn => return self.type_prefix(),
             else => {
                 const start = self.pos;
                 const t = self.postfix(self.primary(no_init), no_init);
@@ -1098,7 +1098,7 @@ const Parser = struct {
                 const elem = self.type_expr();
                 return self.make(self.since(start), .{ .optional_type = elem });
             },
-            .kw_orelse => { // ??T：词法把两个问号切成了一个记号，在类型里是两层可空
+            .question2 => { // ??T：词法把两个问号切成了一个记号，在类型里是两层可空
                 _ = self.advance();
                 const elem = self.type_expr();
                 const inner = self.make(self.since(start), .{ .optional_type = elem });
@@ -1243,7 +1243,7 @@ const Parser = struct {
                     _ = self.advance();
                     const idx = self.expr(0);
                     if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
-                        if (self.cur() == .dot2_eq) self.error_at(self.cur_span(), "slices take lo..hi (hi excluded); '..=' is for loops");
+                        if (self.cur() == .dot2_eq) self.error_at(self.cur_span(), "slices take lo..hi (hi excluded): write lo..hi + 1 to take hi");
                         _ = self.advance();
                         const hi: ?*Node = if (self.cur() != .r_bracket) self.expr(0) else null;
                         _ = self.expect(.r_bracket);
@@ -1442,7 +1442,7 @@ const Parser = struct {
         if (!right) _ = self.expect(.r_paren);
         if (lo == null and hi == null) self.error_at(self.since(start), "an interval needs at least one endpoint");
         if ((lo == null and !left) or (hi == null and right)) self.error_at(self.since(start), "an unbounded endpoint must be open");
-        const range = ast.Range{ .lo, .hi, .open_left = left, .inclusive = right, .math = true };
+        const range = ast.Range{ .lo, .hi, .open_left = left, .inclusive = right };
         return self.make(self.since(start), if (pattern) .{ .switch_range = range } else .{ .range = range });
     }
 
@@ -1452,24 +1452,28 @@ const Parser = struct {
         }
     }
 
-    // for 的区间：[lo..hi) 这种写明端点的，或者和切片一样的 lo..hi（不含 hi）、lo..=hi、lo..
+    // for 的数据源：区间只能写明两端的括号（[lo..hi]、[lo..hi)、[lo..)），用户 2026-12-17 定；不带括号的 lo..hi 只是切片的下标
     fn loop_range(self: *Parser, flags: u32) *Node {
         if (self.interval_ahead()) return self.interval(false);
-        const start = self.pos;
         const lo = self.expr(flags);
-        if (self.cur() != .dot2 and self.cur() != .dot2_eq) return lo;
-        const inclusive = self.cur() == .dot2_eq;
-        _ = self.advance();
-        var hi: ?*Node = null;
-        if (self.cur() != .comma and self.cur() != .l_brace and self.cur() != .r_paren) hi = self.expr(flags);
-        if (hi == null and inclusive) self.error_at(self.since(start), "'..=' needs an upper bound");
-        const range = ast.Range{ .lo = lo, .hi, .inclusive, .math = false };
-        return self.make(self.since(start), .{ .range = range });
+        if (self.cur() == .dot2 or self.cur() == .dot2_eq) {
+            self.error_at(self.cur_span(), "write the range with brackets: '[lo..hi)' leaves hi out, '[lo..hi]' takes it, '[lo..)' has no end");
+            _ = self.advance();
+            if (self.cur() != .comma and self.cur() != .l_brace and self.cur() != .r_paren) _ = self.expr(flags);
+        }
+        return lo;
     }
 
-    // switch 的分支项包括常量、.名字、区间和元组模式。
+    // switch 的分支项包括常量、.名字、区间和元组模式。区间写在 in 后面（in [1..5] =>，同成员测试；用户 2026-12-17 定）
     fn prong_item(self: *Parser) *Node {
-        if (self.interval_ahead()) return self.interval(true);
+        if (self.is_ident("in") or self.cur() == .u_in) {
+            if (self.cur() == .u_in) _ = self.advance() else self.keyword();
+            if (self.interval_ahead()) return self.interval(true);
+            self.error_at(self.cur_span(), "'in' in a switch prong takes an interval: 'in [lo..hi]', 'in [lo..hi)', 'in (..hi)'");
+        } else if (self.interval_ahead()) {
+            self.error_at(self.cur_span(), "write 'in' before an interval in a switch prong: 'in [lo..hi] =>'");
+            return self.interval(true);
+        }
         const is = self.pos;
         if (self.cur() == .dot_brace) {
             _ = self.advance();
@@ -1482,7 +1486,7 @@ const Parser = struct {
             return self.make(self.since(is), .{ .anon_init = elems.to_owned_slice() });
         }
         const item = self.expr(0);
-        if (self.cur() == .dot3) self.error_at(self.cur_span(), "write a closed interval as '[lo..hi]'");
+        if (self.cur() == .dot3) self.error_at(self.cur_span(), "write a closed interval as 'in [lo..hi]'");
         return item;
     }
 
@@ -1680,7 +1684,7 @@ const Parser = struct {
         switch (self.cur()) {
             .identifier => {
                 if (self.is_ident("inline") and self.peek(1) == .kw_while) return self.unsupported(start, "'inline while' isn't part of basalt: use 'while'");
-                if (self.is_ident("inline") and self.peek(1) == .kw_for) return self.unsupported(start, "'inline for' was removed: iterate over the reflection result directly");
+                if (self.is_ident("inline") and self.peek(1) == .kw_for) return self.unsupported(start, "'inline for' isn't part of basalt: iterate over the reflection result directly");
                 if (self.is_ident("f16")) self.needs.half_float = true;
                 // 标签只用于循环和 switch。
                 const k2 = self.peek(2);
@@ -1973,7 +1977,7 @@ const Parser = struct {
         return self.make(self.since(start), .{ .container_type = .{ .kind, .tag, .tag_enum, .fields = fs, .decls = ds, .packed } });
     }
 
-    // switch (x) { 值, a...b => |捕获| where (守卫) 体, else => 体 }
+    // switch (x) { 值, in [a..b] => |捕获| where (守卫) 体, else => 体 }
     fn switch_expr(self: *Parser, start: usize, label: []const u8) *Node {
         _ = self.advance(); // switch
         const operand = self.condition();

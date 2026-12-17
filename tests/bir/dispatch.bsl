@@ -69,16 +69,16 @@ fn range(n: i32) i32 {
     var a: i32 = 1;
     var b: i32 = 2;
     switch (n) {
-        [-1000..-50] => {
+        in [-1000..-50] => {
             a = 10;
             b = n;
         },
-        [-2..2] => {
+        in [-2..2] => {
             #branch_hint(.likely);
             a = n + 20;
         },
         7, 9 => return 77,
-        [100..999] => {
+        in [100..999] => {
             b = 30;
         },
         else => {
@@ -93,9 +93,9 @@ fn range(n: i32) i32 {
 @inline(.never)
 fn narrow(n: u8) u8 {
     return switch (n) {
-        [0..63] => 1,
-        [64..128] => 2,
-        [129..255] => 3,
+        in [0..63] => 1,
+        in [64..128] => 2,
+        in [129..255] => 3,
     };
 }
 
@@ -113,15 +113,15 @@ fn wide_tag(value: WideTag) u8 {
 @inline(.never)
 fn wide_range(value: u511) u8 {
     return switch (value) {
-        [0..63] => 1,
-        (63..) => 2,
+        in [0..63] => 1,
+        in (63..) => 2,
     };
 }
 
 @inline(.never)
 fn signed_range(value: i512) u8 {
     return switch (value) {
-        [-0x10000000000000000..-1] => 1,
+        in [-0x10000000000000000..-1] => 1,
         0 => 2,
         else => 3,
     };

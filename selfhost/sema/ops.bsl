@@ -564,10 +564,6 @@ fn membership_result(b: *Body, value: *hir.Expr, negated: bool, span: ast.Span) 
 fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     const tt = b.tt();
     if (ie.set.data is .range r) {
-        if (!r.math and r.hi == null) {
-            rep(b, "S002", ie.set.span, $"'in' needs both ends of the range: 'lo..hi'");
-            return error_expr(b, n.span);
-        }
         var x = check(b, ie.value, null);
         const want: ?*Type = if (x.ty.is_untyped()) null else x.ty;
         var lo = if (r.lo) |bound| check(b, bound, want) else x;

@@ -251,7 +251,7 @@ fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
                 'n' => out.push('\n'),
                 't' => out.push('\t'),
                 'r' => out.push('\r'),
-                ['0'..'7'] => { // 八进制，最多三位
+                '0', '1', '2', '3', '4', '5', '6', '7' => { // 八进制，最多三位
                     var v: u32 = e - '0';
                     var k: u32 = 1;
                     while (k < 3 and i < src.len and src[i] >= '0' and src[i] <= '7') : (k += 1) {

@@ -36,7 +36,7 @@ fn command(cmd: []const u8) []const u8 {
 
 fn classify(n: i32) u8 {
     switch (n) {
-        [0..9] => {},
+        in [0..9] => {},
         else => {},
     }
     return switch (n) {
@@ -66,16 +66,16 @@ fn first_num(x: Opt, y: Opt) i32 {
 fn grid(x: u32, y: u32) []const u8 {
     return switch (.{ x, y }) {
         .{ 0, 0 } => "origin",
-        .{ [1..8], [1..8] } => where (x == y) "diag",
-        .{ [1..8], [1..8] } => "mid",
+        .{ in [1..8], in [1..8] } => where (x == y) "diag",
+        .{ in [1..8], in [1..8] } => "mid",
         else => "edge",
     };
 }
 
 fn guard_order(n: u32) u32 {
     return switch (n) {
-        [1..9] => where (n < 2) 1,
-        [1..9] => where (n < 5) 2,
+        in [1..9] => where (n < 2) 1,
+        in [1..9] => where (n < 5) 2,
         else => 3,
     };
 }

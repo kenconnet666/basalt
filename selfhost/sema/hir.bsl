@@ -526,7 +526,7 @@ pub const Hint = enum { none, likely, unlikely, cold, unpredictable };
 pub const SwitchCase = struct {
     values: []i512 = &.{},
     errors: [][]const u8 = &.{}, // 在错误上 switch：错误的名字（编号生成时查）
-    ranges: []Range = &.{}, // 闭区间 a...b
+    ranges: []Range = &.{}, // 闭区间（in [a..b]；开的端点先换成闭的）
     body: ?*Stmt = null,
     hint: Hint = .none,
 };

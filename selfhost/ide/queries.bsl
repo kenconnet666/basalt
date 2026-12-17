@@ -1130,7 +1130,7 @@ fn extract_action(an: *const Analysis, a: mem.Allocator, unit: u32, begin0: u32,
             const p = nodes[k];
             const c = nodes[k + 1];
             switch (p.data) {
-                .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .kw_orelse)) return,
+                .binary => |b| if (c == b.rhs and (b.op == .kw_and or b.op == .kw_or or b.op == .question2)) return,
                 .catch_expr => |ct| if (c == ct.rhs) return,
                 .if_expr => |i| if (c != i.cond) return,
                 .switch_expr => |sw| if (c != sw.operand) return,
