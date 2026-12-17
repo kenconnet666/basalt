@@ -99,7 +99,9 @@ typedef struct BsTest {
 #define BS_TEST_PANICKED 1u
 #define BS_TEST_LEAKED 2u
 void bs_test_init(void); // 测试里哈希的种子固定
-bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
+bool bs_test_invoke(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err); // 测试跑在自己的栈上
+void bs_test_abort(void);            // panic 时：在跑测试就切回 bs_test_invoke（不返回），不然返回
+const char *bs_current_test(void);   // 这个线程上正在跑的测试（崩溃报告用）
 uint32_t bs_test_call(const BsTest *t, const char *name, size_t which, const uint8_t *data, size_t size, bs_err *err);
 
 // aarch64：这台机器有没有第 id 个特性（#cpu_supports；编号同 selfhost/sema/builtins.bsl 的 arm_features）

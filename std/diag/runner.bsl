@@ -25,6 +25,8 @@ import std.diag.test_tags.{TagFilter, has};
 import .test_case.{Test, selected, Options};
 import .runtime;
 import .runtime.test_alloc;
+import std.core.co.{Stack};
+import std.core.context;
 
 // #expect 失败时打的子表达式的值（power assert，syntax.md 第 11 节）：检查器在失败的那一支里按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {
@@ -112,7 +114,87 @@ fn print_lines(prefix: []const u8, text: []const u8, from: usize, count: usize) 
 const panicked_bit: u32 = 1;
 
 extern fn bs_test_init() void;
-extern fn bs_test_invoke(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) bool;
+extern fn bs_trace_reset() void;
+extern fn bs_co_after_panic() void;
+extern fn bs_stack_alloc(out: *Stack, size: usize, top: usize) bool;
+extern fn bs_stack_free(s: *const Stack) void;
+
+// ---------------------------------------------------------------- 接住 panic：测试跑在自己的栈上
+// panic（bs_panic）时调 bs_test_abort 切回 bs_test_invoke 的栈：这个测试算失败、别的照跑。不用 setjmp / longjmp
+// （panic 可能在有栈协程的栈上：只是换回这一个栈；Windows 上 TEB 里的栈范围跟着切换的帧一起换回来），也就不要各架构一份的汇编。
+// 不算有栈协程：std.core.co 的“当前协程”照旧是空的（测试里 co.in_coroutine() 还是 false）。自己定的（2026-12-17）
+
+const test_stack: usize = 8 << 20; // 同主线程的栈：按需提交、用多少占多少
+const first_frame: usize = 4096; // 第一次切进去的帧和交接的一块先提交
+
+const Run = struct {
+    t: *const Test,
+    which: usize,
+    data: ?[*]const u8,
+    size: usize,
+    err: u16 = 0,
+    sp: ?*anyopaque = null, // 测试的栈顶
+    back: ?*anyopaque = null, // bs_test_invoke 那边的栈顶
+    panicked: bool = false,
+};
+
+threadlocal var running: ?*Run = null;
+threadlocal var running_name: ?[*:0]const u8 = null; // 这个线程上正在跑的测试（崩溃报告打出来）
+
+const Plain = *fn () u16;
+const Each = *fn (usize) u16;
+const Fuzz = *fn (?[*]const u8, usize) u16;
+
+fn call(r: *Run) u16 {
+    const t = r.t;
+    if (t.fuzz) |f| return (f as Fuzz)(r.data, r.size);
+    if (t.each) |f| return (f as Each)(r.which);
+    return (t.run.! as Plain)();
+}
+
+// 测试的栈上的第一帧：跑完切回去，不再回来
+fn body(p: ?*anyopaque) void {
+    const r = p.! as *Run;
+    r.err = call(r);
+    context.context_switch(&r.sp, r.back.!);
+    unreachable;
+}
+
+// 跑一个测试；panic 了返回 true（错误码写进 err）
+export fn bs_test_invoke(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) bool {
+    bs_trace_reset();
+    var r = Run{ .t, .which, .data, .size };
+    running_name = name;
+    defer running_name = null;
+    var stack: Stack = undefined;
+    if (!bs_stack_alloc(&stack, test_stack, first_frame)) { // 要不到栈：就在这里跑（panic 不接）
+        err.* = call(&r);
+        return false;
+    }
+    r.sp = context.context_make(&stack, stack.lo + stack.size, body, &r);
+    running = &r;
+    context.context_switch(&r.back, r.sp.!);
+    running = null;
+    if (context.context_limit(r.sp)) |limit| stack.limit = limit; // Windows：用到哪提交到哪
+    bs_stack_free(&stack);
+    if (r.panicked) bs_co_after_panic(); // 那个协程没跑完（跳过了清理）：当前协程清掉
+    err.* = r.err;
+    return r.panicked;
+}
+
+// panic 时调：这个线程正在跑测试就切回 bs_test_invoke（不返回），不然返回
+export fn bs_test_abort() void {
+    const r = running ?? return;
+    running = null;
+    r.panicked = true;
+    var dead: ?*anyopaque = null; // panic 的那个栈不再回来
+    context.context_switch(&dead, r.back.!);
+}
+
+// 这个线程上正在跑的测试的名字（崩溃处理打出来）
+export fn bs_current_test() ?[*:0]const u8 {
+    return running_name;
+}
 
 // 保留 BsTest 的 ABI 和两个状态位。异常跨过了测试体的清理，回收剩余块但不再报泄漏。
 export fn bs_test_call(t: *const Test, name: [*:0]const u8, which: usize, data: ?[*]const u8, size: usize, err: *u16) u32 {

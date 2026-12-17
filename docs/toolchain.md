@@ -207,8 +207,8 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 128 位整数商和余数 | `__divti3`、`__modti3`、`__udivti3`、`__umodti3` | U/U | D/D | x86_64 Windows、Linux 宿主使用 [soft_int_abi](../std/core/math/soft_int_abi.bsl) 和 [soft_int](../std/core/math/soft_int.bsl)。按已定型的运算选择入口，单独导出的对象库由最终链接方提供。 |
 | 测试块 | `bs_test_alloc_state`、`bs_test_alloc`、`bs_test_resize`、`bs_test_free` | D/D | D/D | `core.testing` → `diag.runtime.test_alloc`，按测试记账，核对释放与处理异常回收 |
 | 栈分配 | `bs_stack_alloc`、`bs_stack_free` | D/D | D/D | `core.co` → `sys.pages`，按页检查大小、保护和复用，`sys.startup` 的信号备用栈绕过缓存 |
-| 上下文切换 | `bs_ctx_make`、`bs_ctx_switch`、`bs_ctx_stack_limit` | U/U | U/U | `core.co` → C 和汇编，布局按 ABI，切换过程不分配。Windows 上帧里带 TEB 的栈范围和保证量，协程做完时从最后的帧取回提交到哪（按需提交的栈缓存用） |
-| 栈恢复 | `bs_co_after_panic` | D/D | D/D | C → `core.co`，没有协程时由 C 的弱定义兜底，测试接住 panic 后清理协程状态 |
+| 上下文切换 | `bs_ctx_make`、`bs_ctx_switch`、`bs_ctx_stack_limit` | U/U | —/— | `core.co` → `core.context`：x86_64 是 basalt 的裸函数（Win64 的跳板 bs_ctx_start 按名字导出：`.seh_proc` 要指它自己；它的 SEH 处理当汇编的输入引用），其他架构还调 C 和汇编的这三个。布局按 ABI，切换过程不分配。Windows 上帧里带 TEB 的栈范围和保证量，协程做完时从最后的帧取回提交到哪（按需提交的栈缓存用） |
+| 栈恢复 | `bs_co_after_panic` | D/D | D/D | `diag.runner` → `core.co`：测试接住 panic 后清掉“当前协程” |
 | panic 消息 | `bs_panic_bytes`、`bs_panic_unwrap`、`bs_panic_index`、`bs_panic_slice`、`bs_panic_same_len` | D/D | D/D | 生成的检查 → `diag.runtime`，固定容量缓冲，不依赖堆 |
 | 终止 | `bs_panic` | U/U | U/U | 诊断或生成的代码 → C，允许测试恢复，普通程序不返回 |
 | 宿主入口 | `bs_rt_init`、`bs_rt_args` | D/D | D/D | 生成的 main → `sys.startup`，保存参数并初始化哈希种子。Windows 的参数另读宽字符命令行 |
@@ -219,11 +219,11 @@ x86_64 的 128 位除法共用标准库的商余实现。先按补码取无符�
 | 抓栈 | `bs_capture_stack` | D/D | D/D | `diag.runtime.frames` 直接调用 Windows 的 `RtlCaptureStackBackTrace` 或平台展开器，ARMv7 用 EHABI，采集不初始化符号库 |
 | 失败报告 | `bs_panic_header`、`bs_crash_header`、`bs_print_frames` | D/D | D/D | C → `diag.runtime`，先写头部，再展开内联或合并崩溃栈中的连续重复帧 |
 | 单帧查询 | `bs_symbolize` | D/D | D/D | `diag.runtime.frames` 提供兼容入口，异步帧及泄漏位置共用 |
-| 符号化 | `bs_symbolize_frames` | U/U | U/U | `diag.runtime.frames` → C 持锁调用 `diag.sym.rt`，按容量填入 `BsFrameInfo`，解锁后输出。ELF 主程序和共享库的 DWARF、独立调试文件与函数名由 Basalt 读取，压缩段和未命中地址仍由平台后备处理 |
+| 符号化 | `bs_symbolize_frames` | U/U | D/D | `diag.runtime.frames` → `diag.sym.rt`（自己的锁、去掉当前目录前缀，按容量填入 `BsFrameInfo`）。PE + PDB、ELF 主程序和共享库的 DWARF、独立调试文件与函数名都由 basalt 读，查不到的给 `?`；不再用 DbgHelp 的符号、Linux 不再编 libbacktrace。认不得映像格式的目标（macOS、s390x）运行时还带 libbacktrace 的那份 |
 | 反向查询 | `bs_sym_lookup_frames`、`bs_sym_lookup`、`bs_sym_unwind` | D/D | D/D | `diag.sym.rt`，同一地址的内联层只查询一次，旧的单层入口仍返回总层数。C 运行时按编译开关调用，崩溃时不可递归展开 |
 | 测试入口 | `bs_test_main` | —/— | —/— | 测试构建的入口 → `diag.runner`，运行器调度和输出顺序 |
 | 测试调度 | `bs_test_call` | —/— | —/— | `diag.runner`，进入和关闭独立的分配状态，合并 panic 与泄漏标志 |
-| 测试边界 | `bs_test_invoke` | —/— | —/— | `diag.runner` → C，捕获 panic |
+| 测试边界 | `bs_test_invoke`、`bs_test_abort`、`bs_current_test` | —/— | —/— | `diag.runner`：测试跑在自己的栈上（`core.context` 的切换），C 的 panic 调 `bs_test_abort` 切回运行器、崩溃报告调 `bs_current_test` 拿测试名；没链运行器的程序用 C 里的弱定义。不再要各架构一份的 `jmp_save` / `jmp_restore` |
 | 输出捕获 | `bs_capture_begin`、`bs_capture_end`、`bs_capture_free`、`bs_set_output_sink` | D/D | D/D | `diag.runner`、`io` → `diag.runtime.streams`，线程局部捕获优先于进程接收器，释放返回的缓冲 |
 | 标准输出 | `bs_write_stdout`、`bs_flush_stdout`、`bs_write_stderr`、`bs_flush_stderr` | D/D | D/D | `io`、诊断 → `diag.runtime.streams`，错误输出先刷新标准输出 |
 | 输出状态 | `bs_output_redirected` | D/D | D/D | `diag.runtime.streams` 判断刷新是否直达系统 stdio，保留 C 查询入口 |

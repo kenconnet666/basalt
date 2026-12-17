@@ -1377,7 +1377,7 @@ fn target_args(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, c
 fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, cpu: platform.Cpu, dir: []const u8, sanitize: u8, hot: bool, out: *RawList([]const u8)) bool {
     var sources = List([]const u8).init(al);
     sources.push("basalt_rt.c");
-    if (!t.is_windows()) { // Linux、macOS 上 panic 的栈回溯读 DWARF 用 libbacktrace（Windows 用系统的 DbgHelp）；可执行文件的格式各用各的那份
+    if (!t.symbolizable()) { // std.diag.sym 认不得映像格式的（macOS、s390x）：panic 的栈回溯用 libbacktrace；可执行文件的格式各用各的那份
         const format = if (t.os == .macos) "macho" else "elf";
         for n in ([_][]const u8{ "atomic", "dwarf", format, "fileline", "mmap", "mmapio", "posix", "sort", "state" }) { sources.push(fmt.alloc_print(al, $"third_party/libbacktrace/{n}.c")); }
     }
@@ -1411,8 +1411,8 @@ fn runtime_objects(al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Targe
         argv.push(al, fmt.alloc_print(al, $"-I{tc.runtime}/third_party/libbacktrace"));
         if (san_flag(sanitize)) |f| argv.push(al, f); // 消毒时运行时也插桩
         if (hot) argv.push(al, "-DBS_HOT=1"); // 热重载的线程
-        if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1");
-        if (t.sym_unwind()) argv.push(al, "-DBS_SYM_UNWIND=1"); // panic / 崩溃的栈展开走 std.diag.sym.unwind（Windows x64），DbgHelp 只是兜底 // panic 的调用栈先走 std.diag.sym（basalt 写的符号化，build.bsl 的 load_and_check 读进来）
+        if (t.symbolizable()) argv.push(al, "-DBS_SYM_BSL=1"); // 符号化是 std.diag.sym.rt 的 bs_symbolize_frames（build.bsl 的 load_and_check 读进来）
+        if (t.sym_unwind()) argv.push(al, "-DBS_SYM_UNWIND=1"); // panic / 崩溃的栈展开走 std.diag.sym.unwind（Windows x64），DbgHelp 只是兜底
         var h = headers;
         for x in argv.items {
             h.update(x);
